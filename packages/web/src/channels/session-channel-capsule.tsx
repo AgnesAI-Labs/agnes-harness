@@ -30,6 +30,20 @@ import {
 
 const NO_SUBSCRIBE = () => () => undefined
 const NO_SESSION = (): string | undefined => undefined
+const DETERMINISTIC_BIND_REFUSALS = new Set([
+  'SEMANTIC_REJECTED',
+  'ID_CONFLICT',
+  'CAPABILITY_DENIED',
+  'INVALID_REQUEST',
+])
+
+function errorRefusalCode(error: unknown): string | undefined {
+  if (!error || typeof error !== 'object') return undefined
+  const direct = (error as { code?: unknown }).code
+  if (typeof direct === 'string') return direct
+  const nested = (error as { data?: { code?: unknown } }).data?.code
+  return typeof nested === 'string' ? nested : undefined
+}
 
 export interface SessionChannelCapsuleProps {
   sessionId: string | undefined
@@ -91,6 +105,7 @@ export function SessionChannelCapsule({
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const alive = useRef(true)
+  const busyRef = useRef(false)
   const requestSeq = useRef(0)
   const bindCommandId = useRef<{ key: string; commandId: string }>()
 
@@ -168,10 +183,11 @@ export function SessionChannelCapsule({
     mode: AttachmentMode
     verbosity: AttachmentVerbosity
   }) => {
-    if (!sessionId || !channelCall) return
+    if (busyRef.current || !sessionId || !channelCall) return
+    busyRef.current = true
     setBusy(true)
     setError('')
-    const key = `${sessionId}:${input.instance.extension}:${input.instance.id}:${input.targetId}`
+    const key = `${sessionId}:${input.instance.extension}:${input.instance.id}:${input.targetId}:${input.instance.version}:${input.mode}:${input.verbosity}`
     if (bindCommandId.current?.key !== key) {
       bindCommandId.current = { key, commandId: crypto.randomUUID() }
     }
@@ -193,9 +209,14 @@ export function SessionChannelCapsule({
       }
       channelsChanged()
       await refresh()
-    } catch {
+    } catch (err) {
+      const code = errorRefusalCode(err)
+      if (code && DETERMINISTIC_BIND_REFUSALS.has(code)) {
+        bindCommandId.current = undefined
+      }
       if (alive.current) setError(channelText('channel.popover.mutateError', undefined, lang))
     } finally {
+      busyRef.current = false
       if (alive.current) setBusy(false)
     }
   }
@@ -208,7 +229,8 @@ export function SessionChannelCapsule({
       capabilities?: Partial<SessionChannelCapabilities>
     },
   ) => {
-    if (!sessionId || !channelCall) return
+    if (busyRef.current || !sessionId || !channelCall) return
+    busyRef.current = true
     setBusy(true)
     setError('')
     try {
@@ -228,12 +250,14 @@ export function SessionChannelCapsule({
     } catch {
       if (alive.current) setError(channelText('channel.popover.mutateError', undefined, lang))
     } finally {
+      busyRef.current = false
       if (alive.current) setBusy(false)
     }
   }
 
   const handleUnbind = async (binding: SessionChannelBinding) => {
-    if (!sessionId || !channelCall) return
+    if (busyRef.current || !sessionId || !channelCall) return
+    busyRef.current = true
     setBusy(true)
     setError('')
     try {
@@ -250,12 +274,14 @@ export function SessionChannelCapsule({
     } catch {
       if (alive.current) setError(channelText('channel.popover.mutateError', undefined, lang))
     } finally {
+      busyRef.current = false
       if (alive.current) setBusy(false)
     }
   }
 
   const handleCreateNow = async () => {
-    if (!prepareSession || !draft.selection || !channelCall) return
+    if (busyRef.current || !prepareSession || !draft.selection || !channelCall) return
+    busyRef.current = true
     setBusy(true)
     setError('')
     try {
@@ -270,6 +296,7 @@ export function SessionChannelCapsule({
     } catch {
       if (alive.current) setError(channelText('channel.popover.mutateError', undefined, lang))
     } finally {
+      busyRef.current = false
       if (alive.current) setBusy(false)
     }
   }
@@ -287,7 +314,7 @@ export function SessionChannelCapsule({
         <SessionChannelPopoverContent
           mode={isDraft ? 'draft' : 'live'}
           instances={instances}
-          draftSelection={draft.selection}
+          draftSelection={hasPendingDraft ? draft.selection : undefined}
           loading={loading}
           busy={busy}
           error={error}
@@ -296,10 +323,10 @@ export function SessionChannelCapsule({
           onAttach={(input) => void handleAttach(input)}
           onUpdateBinding={(binding, patch) => void handleUpdateBinding(binding, patch)}
           onUnbind={(binding) => void handleUnbind(binding)}
-          onSelectDraft={(selection) => draftChannelState.select(selection)}
-          onUpdateDraft={(patch) => draftChannelState.updateSelection(patch)}
-          onClearDraft={() => draftChannelState.clear()}
-          onCreateNow={prepareSession ? () => void handleCreateNow() : undefined}
+          onSelectDraft={draftChannelState.select}
+          onUpdateDraft={draftChannelState.updateSelection}
+          onClearDraft={draftChannelState.clear}
+          onCreateNow={isDraft && prepareSession ? () => void handleCreateNow() : undefined}
           onClose={() => setOpen(false)}
         />
       }

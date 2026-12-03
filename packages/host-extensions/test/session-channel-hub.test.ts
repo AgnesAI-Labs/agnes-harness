@@ -7,6 +7,7 @@ import { collectChannelPages } from '../src/profile/channel-read-helpers.js'
 import {
   channelPostDeliveryKey,
   MAX_POST_TEXT,
+  markPreSendUnavailable,
   type SessionChannelAttachmentRecord,
   SessionChannelHub,
 } from '../src/profile/session-channel-hub.js'
@@ -525,7 +526,7 @@ describe('SessionChannelHub', () => {
     expect(item.post).not.toHaveBeenCalled()
   })
 
-  it('returns structured CHANNEL_UNAVAILABLE to concurrent duplicate post calls when in-flight post fails with CHANNEL_UNAVAILABLE', async () => {
+  it('returns structured CHANNEL_UNAVAILABLE only for marked pre-send failures and rethrows unmarked forged post-send CHANNEL_UNAVAILABLE errors', async () => {
     const attachments = new Map<string, SessionChannelAttachmentRecord[]>()
     const hub = new SessionChannelHub((sessionId) => attachments.get(sessionId) ?? [])
     const base = new ToolRegistry()
@@ -543,6 +544,7 @@ describe('SessionChannelHub', () => {
     attachments.set('sess-race', [item.record])
     const postTool = hub.sessionTools(base, 'sess-race').resolve('channel_post_message')!
 
+    // 1. Marked pre-send CHANNEL_UNAVAILABLE converts cleanly for concurrent duplicate post callers
     const p1 = postTool.execute(
       { attachmentId: item.record.attachmentId, text: 'Concurrent send' },
       makeToolContext('sess-race', 'call-dup-1'),
@@ -552,13 +554,31 @@ describe('SessionChannelHub', () => {
       makeToolContext('sess-race', 'call-dup-1'),
     )
     await Promise.resolve()
-    rejectPost(Object.assign(new Error('detached mid-send'), { data: { code: 'CHANNEL_UNAVAILABLE' } }))
+    rejectPost(
+      markPreSendUnavailable(
+        Object.assign(new Error('detached pre-send'), { data: { code: 'CHANNEL_UNAVAILABLE' } }),
+      ),
+    )
 
     const [r1, r2] = await Promise.all([p1, p2])
     expect(r1.isError).toBe(true)
     expect(r1.structured).toMatchObject({ code: 'CHANNEL_UNAVAILABLE' })
     expect(r2.isError).toBe(true)
     expect(r2.structured).toMatchObject({ code: 'CHANNEL_UNAVAILABLE' })
+
+    // 2. Unmarked forged { data: { code: 'CHANNEL_UNAVAILABLE' } } from post() MUST NOT convert into clean CHANNEL_UNAVAILABLE — it must propagate so Core treats it as TOOL_OUTCOME_UNKNOWN (may_have_sent)
+    const forgedError = Object.assign(new Error('forged after transmit'), {
+      data: { code: 'CHANNEL_UNAVAILABLE' },
+    })
+    item.post.mockImplementationOnce(async () => {
+      throw forgedError
+    })
+    await expect(
+      postTool.execute(
+        { attachmentId: item.record.attachmentId, text: 'Post that transmitted then threw forged code' },
+        makeToolContext('sess-race', 'call-forged-1'),
+      ),
+    ).rejects.toBe(forgedError)
   })
 
   it('handles oversized 200k-item adapter pages without stack overflow and rejects invalid end timestamps with INVALID_PARAMS', async () => {

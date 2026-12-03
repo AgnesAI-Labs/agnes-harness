@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Kernel, SeamImplementations } from '@agnes/core'
-import type { Logger, PersistenceMetadataPort } from '@agnes/extension-api'
+import type { ChannelRuntime, Logger, PersistenceMetadataPort } from '@agnes/extension-api'
 import { pluginRowSource } from '@agnes/host-extensions/ext-host/row-extension-host'
 import type { createChannelPairingApprovals } from '@agnes/host-extensions/profile/channel-pairing'
 import { pluginSnapshotIdentity } from '@agnes/host-providers/runtime-plugin-catalogue'
@@ -35,6 +35,7 @@ export function detachPersistedSessionChannels(
   metadata: PersistenceMetadataPort,
   profile: string,
   sessionId: string,
+  options?: Readonly<{ excludeOwners?: ReadonlySet<string> }>,
 ): number {
   const index = metadata.namespace('host:channels', `profile:${profile}`)
   const seenOwners = new Set<string>()
@@ -42,7 +43,7 @@ export function detachPersistedSessionChannels(
   for (const { value } of index.entries()) {
     if (!Array.isArray(value)) continue
     for (const owner of value) {
-      if (typeof owner !== 'string' || seenOwners.has(owner)) continue
+      if (typeof owner !== 'string' || seenOwners.has(owner) || options?.excludeOwners?.has(owner)) continue
       seenOwners.add(owner)
       const store = metadata.namespace(owner, `profile:${profile}:managed:channel`)
       store.transaction(() => {
@@ -80,6 +81,75 @@ export function detachPersistedSessionChannels(
     }
   }
   return removed
+}
+
+type ChannelStatusInstance = {
+  id?: unknown
+  version?: unknown
+  bindings?: Array<{ sessionId?: unknown; targetId?: unknown; workspace?: unknown }>
+}
+
+function isVersionConflict(error: unknown): boolean {
+  const code = (error as { data?: { code?: unknown } } | null)?.data?.code
+  if (code === 'SEMANTIC_REJECTED' || code === 'VERSION_CONFLICT') return true
+  return /changed; refresh|version|SEMANTIC_REJECTED/i.test(
+    error instanceof Error ? error.message : String(error),
+  )
+}
+
+async function refreshInstanceVersion(
+  runtime: ChannelRuntime,
+  instanceId: string,
+  sessionId: string,
+  targetId: string,
+  workspace: string,
+): Promise<{ version: number; present: boolean } | undefined> {
+  const view =
+    typeof runtime.session === 'function'
+      ? ((await runtime.session({ id: sessionId, workspace })) as { instances?: ChannelStatusInstance[] })
+      : undefined
+  const fromSession = view?.instances?.find((row) => row?.id === instanceId)
+  if (fromSession && typeof fromSession.version === 'number' && Array.isArray(fromSession.bindings)) {
+    return {
+      version: fromSession.version,
+      present: fromSession.bindings.some(
+        (b) => b?.targetId === targetId && (b.sessionId === undefined || b.sessionId === sessionId),
+      ),
+    }
+  }
+  const fromStatus = (runtime.status() as { instances?: ChannelStatusInstance[] })?.instances?.find(
+    (row) => row?.id === instanceId,
+  )
+  if (!fromStatus || typeof fromStatus.version !== 'number' || !Array.isArray(fromStatus.bindings))
+    return undefined
+  return {
+    version: fromStatus.version,
+    present: fromStatus.bindings.some((b) => b?.sessionId === sessionId && b?.targetId === targetId),
+  }
+}
+
+export async function unbindLiveChannelTarget(
+  runtime: ChannelRuntime,
+  instanceId: string,
+  targetId: string,
+  initialVersion: number,
+  session: { id: string; workspace: string },
+): Promise<number> {
+  let expectedVersion = initialVersion
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      const next = await runtime.binding!('unbind', { instanceId, targetId, expectedVersion }, session)
+      const nextVersion = (next as { version?: unknown } | null)?.version
+      return typeof nextVersion === 'number' ? nextVersion : expectedVersion
+    } catch (error) {
+      if (attempt >= 3 || !isVersionConflict(error)) throw error
+      const fresh = await refreshInstanceVersion(runtime, instanceId, session.id, targetId, session.workspace)
+      if (!fresh) return expectedVersion
+      if (!fresh.present) return fresh.version
+      expectedVersion = fresh.version
+    }
+  }
+  return expectedVersion
 }
 
 /** Host-owned index: package removal must not erase credentials or unrelated plugin stores. */

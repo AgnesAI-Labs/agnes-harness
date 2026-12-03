@@ -73,6 +73,18 @@ type PostReceipt = Readonly<{
   deliveryKey: string
 }>
 
+const preSendUnavailableErrors = new WeakSet<object>()
+
+/** Marks an error guaranteed to have occurred strictly before outbound channel dispatch. */
+export function markPreSendUnavailable<T extends object>(error: T): T {
+  preSendUnavailableErrors.add(error)
+  return error
+}
+
+export function isPreSendUnavailable(error: unknown): boolean {
+  return Boolean(error && typeof error === 'object' && preSendUnavailableErrors.has(error))
+}
+
 /** Deterministic per-call idempotency key so retries/replays never emit duplicate channel posts. */
 export function channelPostDeliveryKey(sessionId: string, toolUseId: string): string {
   const digest = createHash('sha256').update(`${sessionId}\0${toolUseId}`).digest('hex').slice(0, 32)
@@ -637,8 +649,7 @@ export class SessionChannelHub {
       try {
         return structuredOk(await promise)
       } catch (error) {
-        const code = extractChannelErrorCode(error, '')
-        if (code === 'CHANNEL_UNAVAILABLE') {
+        if (isPreSendUnavailable(error)) {
           return errorToToolResult(error, 'Channel attachment is unavailable or detached.')
         }
         throw error
@@ -650,7 +661,19 @@ export class SessionChannelHub {
 
     const work = (async (): Promise<PostReceipt> => {
       // Final live check immediately before invoking outbound transport.
-      const live = this.resolveTarget(ctx.session.key, canPostMessage, target.attachmentId)
+      let live: SessionChannelAttachmentRecord
+      try {
+        live = this.resolveTarget(ctx.session.key, canPostMessage, target.attachmentId)
+      } catch (error) {
+        if (
+          error &&
+          typeof error === 'object' &&
+          extractChannelErrorCode(error, '') === 'CHANNEL_UNAVAILABLE'
+        ) {
+          markPreSendUnavailable(error)
+        }
+        throw error
+      }
       const ref = await live.post(text, deliveryKey)
       const receipt: PostReceipt = {
         attachmentId: live.attachmentId,

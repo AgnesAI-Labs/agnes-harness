@@ -342,6 +342,152 @@ it('unbinds multi-target bindings on the same session individually via channels.
   }
 })
 
+it('guards ConnectionCard unbind against double-clicks, clears deterministic refusals without deadlocking, and offers Cancel alongside Retry for unconfirmed outcomes', async () => {
+  const host = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(host)
+  const language = document.documentElement.lang
+  document.documentElement.lang = 'en'
+  const provider = {
+    extension: 'plugin/feishu',
+    manifest: { id: 'feishu', displayName: 'Feishu' },
+    bindingAvailable: true,
+  }
+  let version = 4
+  let deferUnbind = false
+  let resolveUnbind!: () => void
+  let unbindError: Error | undefined
+  const call = vi.fn(async (method: string, _params?: unknown) => {
+    if (method === 'channels.overview') {
+      return {
+        sessions: [],
+        channels: [
+          {
+            provider,
+            configurationRevision: 'rev-unbind',
+            instances: [
+              {
+                id: 'bot-unbind',
+                workspace: '/work',
+                agent: 'default',
+                version,
+                connection: { channel: 'connected', daemon: 'connected' },
+                recovery: false,
+                bindings: [
+                  {
+                    sessionId: 'sess-1',
+                    sessionTitle: 'First Session',
+                    targetId: 'target-1',
+                    label: 'Room 1',
+                    state: 'active',
+                  },
+                  {
+                    sessionId: 'sess-2',
+                    sessionTitle: 'Second Session',
+                    targetId: 'target-2',
+                    label: 'Room 2',
+                    state: 'active',
+                  },
+                ],
+                unavailable: false,
+              },
+            ],
+          },
+        ],
+      }
+    }
+    if (method === 'channels.sessionUnbind') {
+      if (deferUnbind) {
+        await new Promise<void>((resolve) => {
+          resolveUnbind = resolve
+        })
+      }
+      if (unbindError) throw unbindError
+      return { version: ++version, bindings: [] }
+    }
+    throw new Error(`unexpected ${method}`)
+  })
+  const data = {
+    call,
+    channelCall: call,
+    sessionId: () => 'sess-1',
+    openSettings: vi.fn(),
+    startDraft: vi.fn(),
+  } as unknown as HomePageData
+  const findButton = (label: string) =>
+    [...host.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === label)
+  const unbindAttempts = () =>
+    call.mock.calls
+      .filter(([method]) => method === 'channels.sessionUnbind')
+      .map(([, params]) => params as { commandId: string; expectedVersion: number; targetId: string })
+  try {
+    await act(async () => root.render(createElement(ChannelsPanel, { data })))
+    await vi.waitFor(() => expect(host.textContent).toContain('Room 1'))
+    const details = host.querySelector<HTMLButtonElement>('.channel-connection-details > button')!
+    await act(async () => details.click())
+
+    // 1. Synchronous double-click fires ONLY ONE channels.sessionUnbind RPC.
+    deferUnbind = true
+    unbindError = Object.assign(new Error('Version mismatch'), { code: 'SEMANTIC_REJECTED' })
+    const firstUnbind = host.querySelectorAll<HTMLButtonElement>('.channel-binding-detail button')[0]!
+    const overviewBefore = call.mock.calls.filter(([m]) => m === 'channels.overview').length
+    await act(async () => {
+      firstUnbind.click()
+      firstUnbind.click()
+    })
+    expect(unbindAttempts()).toHaveLength(1)
+
+    // 2. Deterministic SEMANTIC_REJECTED clears pending, refreshes overview (version 4 -> 5), and unlocks card buttons!
+    version = 5
+    await act(async () => resolveUnbind())
+    await vi.waitFor(() =>
+      expect(call.mock.calls.filter(([m]) => m === 'channels.overview').length).toBeGreaterThan(
+        overviewBefore,
+      ),
+    )
+    expect(findButton('Manage connection')?.disabled).toBe(false)
+    expect(findButton('Move to session')?.disabled).toBe(false)
+    expect(findButton('Delete instance')?.disabled).toBe(false)
+    expect(host.querySelector('[data-testid="channel-unbind-cancel"]')).toBeNull()
+
+    // Retrying after deterministic refusal mints a NEW commandId with the refreshed expectedVersion = 5.
+    deferUnbind = false
+    unbindError = new Error('503 service unavailable')
+    await act(async () =>
+      host.querySelectorAll<HTMLButtonElement>('.channel-binding-detail button')[0]!.click(),
+    )
+    await vi.waitFor(() => expect(unbindAttempts()).toHaveLength(2))
+    expect(unbindAttempts()[1]!.commandId).not.toBe(unbindAttempts()[0]!.commandId)
+    expect(unbindAttempts()[1]!.expectedVersion).toBe(5)
+
+    // 3. Unconfirmed 503 retains pending for Retry AND renders Cancel so user is never deadlocked!
+    expect(findButton('Manage connection')?.disabled).toBe(true)
+    const retryBtn = host.querySelector<HTMLButtonElement>('[data-testid="channel-unbind-retry"]')
+    const cancelBtn = host.querySelector<HTMLButtonElement>('[data-testid="channel-unbind-cancel"]')
+    expect(retryBtn).not.toBeNull()
+    expect(cancelBtn).not.toBeNull()
+
+    // Clicking Retry reuses the SAME commandId and expectedVersion.
+    await act(async () => retryBtn!.click())
+    await vi.waitFor(() => expect(unbindAttempts()).toHaveLength(3))
+    expect(unbindAttempts()[2]).toEqual(unbindAttempts()[1])
+
+    // Clicking Cancel clears pending and unlocks all card actions immediately!
+    await act(async () =>
+      host.querySelector<HTMLButtonElement>('[data-testid="channel-unbind-cancel"]')!.click(),
+    )
+    await vi.waitFor(() => expect(findButton('Manage connection')?.disabled).toBe(false))
+    expect(findButton('Move to session')?.disabled).toBe(false)
+    expect(findButton('Delete instance')?.disabled).toBe(false)
+    expect(host.querySelectorAll<HTMLButtonElement>('.channel-binding-detail button')[1]?.disabled).toBe(
+      false,
+    )
+  } finally {
+    await act(async () => root.unmount())
+    host.remove()
+    document.documentElement.lang = language
+  }
+})
+
 it('discovers installed channels and configures inside a dialog using immutable session context and native approval', async () => {
   const credentials = vi.spyOn(CredentialsApi.prototype, 'list').mockResolvedValue([])
   const writeAccess = vi.spyOn(CredentialsApi.prototype, 'context').mockRejectedValue(new Error('offline'))

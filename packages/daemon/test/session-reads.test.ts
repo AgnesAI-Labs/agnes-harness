@@ -370,4 +370,121 @@ describe('session channels resilient unbind and offline archive detach', () => {
       await tables.close()
     }
   })
+
+  it('skips unarchived sessions during drain, drains sessions enqueued mid-drain, and avoids SQLite scrubbing when worker is alive', async () => {
+    const tables = sqliteTables()
+    try {
+      const pending = new PendingChannelDetaches(tables.table('pending_channel_detaches'))
+      const archived = new Set<string>(['sess-unarchived', 'sess-1'])
+
+      // 1. Archive while worker offline -> unarchive -> starting worker / calling session.channels.* must NOT detach unarchived session.
+      await detachArchivedSessionChannels(
+        { businessWorker: () => undefined },
+        'sess-unarchived',
+        '/work/u',
+        undefined,
+        {
+          pendingDetaches: pending,
+        },
+      )
+      expect(pending.list()).toEqual([{ sessionId: 'sess-unarchived', workspace: '/work/u' }])
+      // Simulate unarchive happening (even if row remained on disk or was restored before removal): isArchived returns false
+      archived.delete('sess-unarchived')
+
+      const handlers = new Map<string, Handler>()
+      const endpoint = {
+        register: (method: string, handler: Handler) => {
+          handlers.set(method, handler)
+        },
+      } as unknown as LocalEndpoint
+      const workerCalls: Array<{ method: string; params: Record<string, unknown> }> = []
+      const liveLink = {
+        alive: true,
+        command: vi.fn(async (method: string, params: Record<string, unknown>) => {
+          workerCalls.push({ method, params })
+          return method === 'channels.session.list' ? { channels: [] } : {}
+        }),
+      }
+      registerSessionMethods(
+        endpoint,
+        { acquireSharedWorker: vi.fn(async () => liveLink) } as never,
+        {
+          registry: {} as never,
+          sessionOwnership: { resolve: () => ({ principalId: 'local' }) } as never,
+          workspaces: {
+            restoreBinding: vi.fn(async () => ({ canonicalRoot: '/work/u' })),
+            sessionPath: vi.fn(() => '/work/u'),
+          } as never,
+          activationBarrier: createExtensionActivationBarrier(),
+          journal: new MemoryJournal(() => 100),
+          commandQueue: new CommandQueue(),
+          auth: { config: { transport: 'unix' } } as never,
+        },
+        undefined,
+        pending,
+        { isArchived: (id) => archived.has(id) },
+      )
+      const call = {
+        signal: new AbortController().signal,
+        conn: { authKind: 'local', credentialKind: 'local', principalId: 'local', clientId: 'cli-1' },
+      } as unknown as CallContext
+      await handlers.get('_agnes/v1/session.channels.list')!({ sessionId: 'sess-unarchived' }, call)
+      expect(workerCalls.filter((c) => c.method === 'channels.detachSession')).toEqual([])
+      expect(pending.list()).toEqual([])
+
+      // 2. Archiving S2 while drain() is in flight for S1 causes drain() to process S2 before resolving (and failing S_fail does not infinite-loop).
+      pending.add('sess-1', '/work/1')
+      pending.add('sess-fail', '/work/fail')
+      archived.add('sess-fail')
+      let enqueuedS2 = false
+      const drainedIds: string[] = []
+      const drainLink = {
+        alive: true,
+        command: vi.fn(async (_method: string, params: Record<string, unknown>) => {
+          const id = String(params.sessionId)
+          drainedIds.push(id)
+          if (id === 'sess-1' && !enqueuedS2) {
+            enqueuedS2 = true
+            archived.add('sess-2')
+            pending.add('sess-2', '/work/2')
+          }
+          if (id === 'sess-fail') throw new Error('transient detach failure')
+          return {}
+        }),
+      }
+      await pending.drain(drainLink as never, undefined, { isArchived: (id) => archived.has(id) })
+      expect(drainedIds).toEqual(['sess-1', 'sess-fail', 'sess-2'])
+      expect(pending.list()).toEqual([{ sessionId: 'sess-fail', workspace: '/work/fail' }])
+      pending.remove('sess-fail')
+
+      // 3. When business worker is ALIVE and channels.detachSession fails/times out, do NOT scrub SQLite behind live worker's back — only enqueue pending detach.
+      const scrubbed: string[] = []
+      const liveFailingPool = {
+        businessWorker: () => ({
+          link: {
+            alive: true,
+            command: vi.fn(async () => {
+              throw new Error('RPC timeout')
+            }),
+          },
+        }),
+      }
+      await detachArchivedSessionChannels(
+        liveFailingPool as never,
+        'sess-live-timeout',
+        '/work/live',
+        undefined,
+        {
+          detachPersistedChannels: (id) => {
+            scrubbed.push(id)
+          },
+          pendingDetaches: pending,
+        },
+      )
+      expect(scrubbed).toEqual([])
+      expect(pending.list()).toEqual([{ sessionId: 'sess-live-timeout', workspace: '/work/live' }])
+    } finally {
+      await tables.close()
+    }
+  })
 })

@@ -13,7 +13,9 @@ import { SessionBindingOwner } from '../src/app/session-owner.js'
 import { createSubmissionController } from '../src/app/submission-controller.js'
 import { SubmissionOwner } from '../src/app/submission-owner.js'
 import {
+  bindPendingDraftChannel,
   type ChannelCaller,
+  channelBindingsStore,
   draftChannelState,
   registerDraftChannelBridge,
   resetDraftChannelRuntime,
@@ -724,4 +726,249 @@ it('clears draft channel state on forked open without preserveDraftChannel and g
   void sessionController.open('session-forked-2', { created: forked }).catch(() => undefined)
   expect(draftChannelState.getSnapshot().selection).toBeUndefined()
   expect(draftChannelState.getSnapshot().bindError).toBeUndefined()
+})
+
+it('treats pending/waiting bindings as not yet active on retry, deduplicates in-flight binds, fences post-await mutations by epoch, and shares attachment/composer session creation', async () => {
+  const targetId = 'a'.repeat(32)
+
+  // 1. Finding 1: pending/waiting binding in channels.sessionList must NOT short-circuit as alreadyBound.
+  draftChannelState.setWorkspace('/work/alpha')
+  const epochBeforeSameWs = draftChannelState.epoch()
+  draftChannelState.setWorkspace('/work/alpha')
+  expect(draftChannelState.epoch()).toBe(epochBeforeSameWs)
+  draftChannelState.setWorkspace('/work/beta')
+  expect(draftChannelState.epoch()).toBeGreaterThan(epochBeforeSameWs)
+
+  draftChannelState.select({
+    extension: 'plugin/feishu',
+    instanceId: 'bot-1',
+    targetId,
+    targetLabel: 'Ops Chat',
+    mode: 'sync',
+    verbosity: 'concise',
+    expectedVersion: 3,
+  })
+  draftChannelState.attachPendingSession('sess-pending')
+  draftChannelState.setBindError({
+    message: 'Unconfirmed bind',
+    sessionId: 'sess-pending',
+    commandId: 'cmd-orig',
+    mode: 'submit',
+  })
+
+  const pendingCall = vi.fn(async (method: string, _params?: unknown) => {
+    if (method === 'channels.sessionList') {
+      return {
+        channels: [
+          {
+            extension: 'plugin/feishu',
+            providerId: 'feishu',
+            instances: [
+              {
+                id: 'bot-1',
+                label: 'Ops Bot',
+                version: 4,
+                connection: { channel: 'connected', daemon: 'connected' },
+                targets: [{ id: targetId, label: 'Ops Chat', confirmed: true, unavailable: false }],
+                bindings: [
+                  { targetId, label: 'Ops Chat', mode: 'sync', verbosity: 'concise', state: 'pending' },
+                ],
+              },
+            ],
+          },
+        ],
+      }
+    }
+    if (method === 'channels.sessionBind') return { version: 5, bindings: [] }
+    throw new Error(`unexpected ${method}`)
+  })
+
+  await expect(
+    bindPendingDraftChannel({
+      sessionId: 'sess-pending',
+      createdInThisSubmit: false,
+      channelCall: pendingCall as unknown as ChannelCaller,
+    }),
+  ).resolves.toBe(true)
+
+  const bindAfterPending = pendingCall.mock.calls.filter(([method]) => method === 'channels.sessionBind')
+  expect(bindAfterPending).toHaveLength(1)
+  expect(bindAfterPending[0]?.[1]).toMatchObject({
+    sessionId: 'sess-pending',
+    expectedVersion: 4,
+  })
+  expect((bindAfterPending[0]?.[1] as { commandId?: string } | undefined)?.commandId).not.toBe('cmd-orig')
+
+  // 2. Finding 3: deduplicate concurrent binds, persist commandId before await, ignore foreign bindError, and fence post-await mutations on epoch change.
+  resetDraftChannelRuntime()
+  draftChannelState.setWorkspace('/work/beta')
+  draftChannelState.select({
+    extension: 'plugin/feishu',
+    instanceId: 'bot-1',
+    targetId,
+    targetLabel: 'Chat One',
+    mode: 'sync',
+    verbosity: 'concise',
+    expectedVersion: 1,
+  })
+  // Foreign bindError for another session must NOT be consulted when binding sess-new.
+  draftChannelState.setBindError({
+    message: 'Foreign error',
+    sessionId: 'sess-other',
+    commandId: 'cmd-foreign',
+    mode: 'create-now',
+  })
+  let resolveBind!: () => void
+  const dedupCall = vi.fn(async (method: string) => {
+    if (method === 'channels.sessionBind') {
+      await new Promise<void>((resolve) => {
+        resolveBind = resolve
+      })
+      return { version: 2, bindings: [] }
+    }
+    throw new Error(`unexpected ${method}`)
+  })
+  const firstBind = bindPendingDraftChannel({
+    sessionId: 'sess-new',
+    createdInThisSubmit: true,
+    channelCall: dedupCall as unknown as ChannelCaller,
+  })
+  // Minted commandId persisted synchronously onto selection BEFORE channels.sessionBind settles, and not cmd-foreign!
+  const persistedCmd = draftChannelState.getSnapshot().selection?.commandId
+  expect(persistedCmd).toBeTruthy()
+  expect(persistedCmd).not.toBe('cmd-foreign')
+  // Concurrent call for same (sessionId, epoch) returns same in-flight work without issuing a 2nd RPC.
+  const secondBind = bindPendingDraftChannel({
+    sessionId: 'sess-new',
+    createdInThisSubmit: true,
+    channelCall: dedupCall as unknown as ChannelCaller,
+  })
+  expect(dedupCall.mock.calls.filter(([m]) => m === 'channels.sessionBind')).toHaveLength(1)
+
+  // User starts a NEW draft while the first bind is still in flight -> epoch advances!
+  draftChannelState.select({
+    extension: 'plugin/feishu',
+    instanceId: 'bot-2',
+    targetId: 'b'.repeat(32),
+    targetLabel: 'Chat Two',
+    mode: 'notify-approve',
+    verbosity: 'verbose',
+    expectedVersion: 9,
+  })
+  resolveBind()
+  await Promise.all([firstBind, secondBind])
+  // Stale bind settling MUST NOT wipe the newly selected draft!
+  expect(draftChannelState.getSnapshot().selection?.targetLabel).toBe('Chat Two')
+
+  // Also fence error path: stale bind rejecting after epoch change must NOT write stale bindError onto the new draft!
+  let rejectStaleBind!: (err: Error) => void
+  const staleRejectCall = vi.fn(async (method: string) => {
+    if (method === 'channels.sessionBind') {
+      return new Promise((_, reject) => {
+        rejectStaleBind = reject
+      })
+    }
+    throw new Error(`unexpected ${method}`)
+  })
+  const staleRejection = bindPendingDraftChannel({
+    sessionId: 'sess-stale-err',
+    createdInThisSubmit: true,
+    channelCall: staleRejectCall as unknown as ChannelCaller,
+  })
+  draftChannelState.select({
+    extension: 'plugin/feishu',
+    instanceId: 'bot-3',
+    targetId: 'c'.repeat(32),
+    targetLabel: 'Chat Three',
+    mode: 'sync',
+    verbosity: 'concise',
+    expectedVersion: 2,
+  })
+  rejectStaleBind(new Error('network timeout'))
+  await expect(staleRejection).rejects.toThrow('network timeout')
+  expect(draftChannelState.getSnapshot().bindError).toBeUndefined()
+  expect(draftChannelState.getSnapshot().selection?.targetLabel).toBe('Chat Three')
+
+  // 3. Finding 5: concurrent prepareAttachmentSession and prepareComposerSession join ONE session.new call.
+  resetDraftChannelRuntime()
+  const binding = new SessionBindingOwner()
+  const createdSession = { id: 'unified-sess-1' } as Session
+  let resolveSessionNew!: (session: Session) => void
+  const sessionNew = vi.fn(
+    () =>
+      new Promise<Session>((resolve) => {
+        resolveSessionNew = resolve
+      }),
+  )
+  const openOpts: Record<string, unknown>[] = []
+  const unifiedContext = {
+    get current() {
+      return binding.session
+    },
+    draftingNew: true,
+    selectedWorkspace: { path: '/synthetic/work', available: true },
+    sessionPending: false,
+    sessionBinding: binding,
+    renderControls: vi.fn(),
+    draftLoopAvailable: () => true,
+    loopCatalogPending: false,
+    draftBundles: [],
+    draftSessionRequest: () => ({ preset: 'standard', permission: 'default' }),
+    client: { session: { new: sessionNew } },
+    open: async (id: string, options: Record<string, unknown>) => {
+      openOpts.push(options)
+      unifiedContext.draftingNew = false
+      const { binding: next } = binding.begin(id)
+      binding.attach(next, { session: createdSession })
+      unifiedContext.sessionPending = false
+    },
+    t: (key: string) => key,
+    settingsText: (key: string) => key,
+  }
+  const unifiedController = createSubmissionController(
+    unifiedContext as unknown as Parameters<typeof createSubmissionController>[0],
+  )
+  const attachPromise = unifiedController.prepareAttachmentSession()
+  expect(unifiedContext.sessionPending).toBe(true)
+  const composerPromise = unifiedController.prepareComposerSession({ carryDraft: true })
+  expect(sessionNew).toHaveBeenCalledTimes(1)
+  resolveSessionNew(createdSession)
+  const [attachedId, preparedSession] = await Promise.all([attachPromise, composerPromise])
+  expect(attachedId).toBe('unified-sess-1')
+  expect(preparedSession.id).toBe('unified-sess-1')
+  expect(unifiedContext.sessionPending).toBe(false)
+  expect(openOpts).toEqual([expect.objectContaining({ carryDraft: true, preserveDraftChannel: true })])
+
+  // 4. Finding 9: channelBindingsStore.runRefresh does not let an older reset run clobber a newer inflight run.
+  resetDraftChannelRuntime()
+  const availResolvers: Array<(value: unknown) => void> = []
+  const storeCall = vi.fn((method: string) => {
+    if (method === 'channels.availability') {
+      return new Promise((resolve) => {
+        availResolvers.push(resolve)
+      })
+    }
+    if (method === 'channels.overview') return Promise.resolve({ sessions: [], channels: [] })
+    throw new Error(`unexpected ${method}`)
+  })
+  registerDraftChannelBridge({ channelCall: storeCall as unknown as ChannelCaller })
+  const unsub1 = channelBindingsStore.subscribe(() => {})
+  await vi.waitFor(() => expect(availResolvers).toHaveLength(1))
+  channelBindingsStore.reset()
+  unsub1()
+  const unsub2 = channelBindingsStore.subscribe(() => {})
+  await vi.waitFor(() => expect(availResolvers).toHaveLength(2))
+  // Old run settles AFTER reset started run #2.
+  availResolvers[0]!({ providers: [], installedChannels: [] })
+  await Promise.resolve()
+  await Promise.resolve()
+  // Dispatching CHANNELS_CHANGED while run #2 is STILL in-flight must NOT start a concurrent run #3.
+  window.dispatchEvent(new Event(CHANNELS_CHANGED))
+  await Promise.resolve()
+  expect(availResolvers).toHaveLength(2)
+  availResolvers[1]!({ providers: [], installedChannels: [] })
+  await vi.waitFor(() => expect(availResolvers).toHaveLength(3))
+  availResolvers[2]!({ providers: [], installedChannels: [] })
+  await vi.waitFor(() => expect(channelBindingsStore.getSnapshot().loaded).toBe(true))
+  unsub2()
 })

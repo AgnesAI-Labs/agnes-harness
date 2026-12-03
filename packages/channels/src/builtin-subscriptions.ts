@@ -75,7 +75,8 @@ export function createSubscriptionRouter(port: ChannelSubscriptionsPort, instanc
         capabilities: () => running().adapter.capabilities(),
         send: (target, message) => running().runner.sendMessage(target, message, target.deliveryKey),
         reads() {
-          const adapter = running().adapter
+          const { adapter, runner } = running()
+          if (runner.status().channel === 'auth-expired') return {}
           const reads: Reads = {}
           for (const name of READS) {
             const read = adapter[name]

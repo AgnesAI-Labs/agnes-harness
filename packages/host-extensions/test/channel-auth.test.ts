@@ -628,4 +628,224 @@ describe('createChannelAuthManager', () => {
       expect(r3.message).not.toContain('liveSecretKey1234567890abcdef')
     }
   })
+
+  it('cancels flow once when assertCurrent throws after startAuth resolves and handles sync-throwing/void/hung cancel cleanly', async () => {
+    const unhandled: unknown[] = []
+    const onUnhandled = (reason: unknown) => unhandled.push(reason)
+    process.on('unhandledRejection', onUnhandled)
+    try {
+      // 1. entry.assertCurrent() throws immediately after startAuth resolves -> flow.cancel called once, returns CAPABILITY_DENIED
+      let loaded = true
+      const cancelAfterResolve = vi.fn(async () => {})
+      const { manager: m1 } = makeFixture({
+        assertCurrent: () => {
+          if (!loaded) throw new Error('extension unloaded')
+        },
+        startAuth: async () => {
+          loaded = false
+          return {
+            async next() {
+              return { state: 'qr', qrPayload: 'https://auth.example.com/qr', expiresAt: EXPIRES_AT }
+            },
+            cancel: cancelAfterResolve,
+          }
+        },
+      })
+      await expect(m1.start({ extension: 'plugin/wechat', mode: 'qr' })).rejects.toMatchObject({
+        data: { code: 'CAPABILITY_DENIED' },
+      })
+      expect(cancelAfterResolve).toHaveBeenCalledTimes(1)
+
+      // 2. Sync-throwing cancel() and void-returning cancel() during abort/close -> no TypeError, no unhandled rejection, CAPABILITY_DENIED
+      for (const cancelImpl of [
+        () => {
+          throw new Error('sync cancel explosion')
+        },
+        () => undefined as unknown as Promise<void>,
+      ]) {
+        // 2a. Directly inside start() catch path when assertCurrent() fails right after startAuth resolves
+        let stayLoaded = true
+        const syncCancelSpy = vi.fn(cancelImpl)
+        const { manager: mSync } = makeFixture({
+          assertCurrent: () => {
+            if (!stayLoaded) throw new Error('unloaded')
+          },
+          startAuth: async () => {
+            stayLoaded = false
+            return {
+              async next() {
+                return { state: 'qr', qrPayload: 'https://auth.example.com/qr', expiresAt: EXPIRES_AT }
+              },
+              cancel: syncCancelSpy,
+            }
+          },
+        })
+        await expect(mSync.start({ extension: 'plugin/wechat', mode: 'qr' })).rejects.toMatchObject({
+          data: { code: 'CAPABILITY_DENIED' },
+        })
+        expect(syncCancelSpy).toHaveBeenCalledTimes(1)
+
+        // 2b. Late settlement on startPromise.then after mgr.close()
+        const cancelSpy = vi.fn(cancelImpl)
+        let resolveStart!: (flow: ChannelAuthFlow) => void
+        const providers = new Map<string, () => ChannelAuthProviderEntry>()
+        const entry: ChannelAuthProviderEntry = {
+          extension: 'plugin/wechat',
+          packageId: '@acme/wechat',
+          manifest: makeManifest(),
+          capabilities: { network: ['auth.example.com'], secrets: ['secret://wechat/*'] },
+          assertCurrent: () => {},
+          startAuth: () =>
+            new Promise<ChannelAuthFlow>((resolve) => {
+              resolveStart = resolve
+            }),
+        }
+        providers.set(entry.extension, () => entry)
+        const mgr = createChannelAuthManager({ providers, stepTimeoutMs: 500 })
+        const pending = mgr.start({ extension: 'plugin/wechat', mode: 'qr' }).catch((err) => err)
+        await Promise.resolve()
+        resolveStart({
+          async next() {
+            return { state: 'qr', qrPayload: 'https://auth.example.com/qr', expiresAt: EXPIRES_AT }
+          },
+          cancel: cancelSpy,
+        })
+        await mgr.close()
+        expect(await pending).toMatchObject({ data: { code: 'CAPABILITY_DENIED' } })
+        await vi.waitFor(() => expect(cancelSpy).toHaveBeenCalledTimes(1))
+      }
+
+      // 3. Never-settling cancel() during abort/close -> bounded by cancel timeout and releases pendingStarts slot
+      vi.useFakeTimers()
+      const hungCancelSpy = vi.fn(() => new Promise<void>(() => {}))
+      let allowHungStart = true
+      const hungProviders = new Map<string, () => ChannelAuthProviderEntry>()
+      const hungEntry: ChannelAuthProviderEntry = {
+        extension: 'plugin/wechat',
+        packageId: '@acme/wechat',
+        manifest: makeManifest(),
+        capabilities: { network: ['auth.example.com'], secrets: ['secret://wechat/*'] },
+        assertCurrent: () => {
+          if (!allowHungStart) throw new Error('unloaded')
+        },
+        startAuth: async () => {
+          allowHungStart = false
+          return {
+            async next() {
+              return { state: 'qr', qrPayload: 'https://auth.example.com/qr', expiresAt: EXPIRES_AT }
+            },
+            cancel: hungCancelSpy,
+          }
+        },
+      }
+      hungProviders.set(hungEntry.extension, () => hungEntry)
+      const hungManager = createChannelAuthManager({
+        providers: hungProviders,
+        maxConcurrent: 1,
+        stepTimeoutMs: 1_000,
+      })
+      const hungStart = hungManager.start({ extension: 'plugin/wechat', mode: 'qr' }).catch((err) => err)
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(await hungStart).toMatchObject({ data: { code: 'CAPABILITY_DENIED' } })
+      expect(hungCancelSpy).toHaveBeenCalledTimes(1)
+      // Concurrency slot is freed (maxConcurrent=1) -> healthy start succeeds immediately
+      allowHungStart = true
+      hungProviders.set(hungEntry.extension, () => ({
+        ...hungEntry,
+        assertCurrent: () => {},
+        startAuth: async () => ({
+          async next() {
+            return { state: 'qr', qrPayload: 'https://auth.example.com/qr', expiresAt: EXPIRES_AT }
+          },
+        }),
+      }))
+      const recovered = await hungManager.start({ extension: 'plugin/wechat', mode: 'qr' })
+      expect(recovered.state).toBe('qr')
+      await hungManager.close()
+      vi.useRealTimers()
+
+      // 4. Concurrent abort + startPromise settlement -> flow.cancel() called at most once (no double-cancel)
+      const onceCancel = vi.fn(async () => {})
+      let resolveRace!: (flow: ChannelAuthFlow) => void
+      const raceProviders = new Map<string, () => ChannelAuthProviderEntry>()
+      const raceEntry: ChannelAuthProviderEntry = {
+        extension: 'plugin/wechat',
+        packageId: '@acme/wechat',
+        manifest: makeManifest(),
+        capabilities: { network: ['auth.example.com'], secrets: ['secret://wechat/*'] },
+        assertCurrent: () => {},
+        startAuth: () =>
+          new Promise<ChannelAuthFlow>((resolve) => {
+            resolveRace = resolve
+          }),
+      }
+      raceProviders.set(raceEntry.extension, () => raceEntry)
+      const raceManager = createChannelAuthManager({ providers: raceProviders, stepTimeoutMs: 1_000 })
+      const raceStart = raceManager.start({ extension: 'plugin/wechat', mode: 'qr' }).catch((err) => err)
+      await Promise.resolve()
+      resolveRace({
+        async next() {
+          return { state: 'qr', qrPayload: 'https://auth.example.com/qr', expiresAt: EXPIRES_AT }
+        },
+        cancel: onceCancel,
+      })
+      const cancelExtPromise = raceManager.cancelExtension('plugin/wechat')
+      await Promise.all([raceStart, cancelExtPromise])
+      await Promise.resolve()
+      expect(await raceStart).toMatchObject({ data: { code: 'CAPABILITY_DENIED' } })
+      expect(onceCancel).toHaveBeenCalledTimes(1)
+      await raceManager.close()
+
+      // 5. Extension unload during poll() and submitCode() (runFlowCall) -> CAPABILITY_DENIED (not INTERNAL_ERROR/REQUEST_TIMEOUT)
+      // 5a: cancelExtension() aborts in-flight poll()
+      let step = 0
+      const { manager: mPollAbort } = makeFixture({
+        startAuth: async () => ({
+          async next() {
+            step++
+            if (step === 1)
+              return { state: 'qr', qrPayload: 'https://auth.example.com/qr', expiresAt: EXPIRES_AT }
+            return new Promise<ChannelAuthStep>(() => {})
+          },
+          cancel: async () => {},
+        }),
+      })
+      const startedPoll = await mPollAbort.start({ extension: 'plugin/wechat', mode: 'qr' })
+      const inflightPoll = mPollAbort.poll({ attemptId: startedPoll.attemptId }).catch((err) => err)
+      await Promise.resolve()
+      await mPollAbort.cancelExtension('plugin/wechat')
+      expect(await inflightPoll).toMatchObject({ data: { code: 'CAPABILITY_DENIED' } })
+
+      // 5b: assertCurrent() throws immediately after submitCode() resolves
+      let stillLoaded = true
+      let step2 = 0
+      const { manager: mSubmitUnload } = makeFixture({
+        assertCurrent: () => {
+          if (!stillLoaded) throw new Error('unloaded during submitCode')
+        },
+        startAuth: async () => ({
+          async next() {
+            step2++
+            if (step2 === 1) return { state: 'verify-code', prompt: 'Enter code', minLength: 4, maxLength: 8 }
+            return { state: 'scanned' }
+          },
+          async submitCode() {
+            stillLoaded = false
+            return { state: 'scanned' }
+          },
+          cancel: async () => {},
+        }),
+      })
+      const startedVerify = await mSubmitUnload.start({ extension: 'plugin/wechat', mode: 'qr' })
+      await expect(
+        mSubmitUnload.submitCode({ attemptId: startedVerify.attemptId, code: '123456' }),
+      ).rejects.toMatchObject({ data: { code: 'CAPABILITY_DENIED' } })
+
+      // Flush microtasks and confirm zero unhandled rejections escaped
+      await new Promise((resolve) => setTimeout(resolve, 10))
+      expect(unhandled).toEqual([])
+    } finally {
+      process.off('unhandledRejection', onUnhandled)
+    }
+  })
 })

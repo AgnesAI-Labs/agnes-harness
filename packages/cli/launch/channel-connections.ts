@@ -65,7 +65,7 @@ function allocateStandaloneId(
   return candidate
 }
 
-function validateCredentialRefs(
+export function validateCredentialRefs(
   declared: ChannelManifest['credentials'],
   raw: unknown,
 ): Record<string, string> {

@@ -120,10 +120,16 @@ it('gives a subscribed group only to its subscriber and leaves other groups and 
 it('attaches the running adapter for sends and declared reads, and detaches it on stop', async () => {
   const f = await bridgeFixture(cleanups)
   const history = vi.fn(async () => ({ events: [groupMessage('earlier')] }))
+  let reportState: import('../src/adapter.js').ConnectOptions['onStateChange']
   const create = f.provider.create.bind(f.provider)
   // Reads are declared at run time only; the manifest check must still admit the adapter.
   f.provider.create = async (input) => {
     const adapter = await create(input)
+    const origConnect = adapter.connect.bind(adapter)
+    adapter.connect = async (options) => {
+      reportState = options.onStateChange
+      await origConnect(options)
+    }
     const capabilities = adapter.capabilities()
     return Object.assign(adapter, {
       listHistory: history,
@@ -163,6 +169,18 @@ it('attaches the running adapter for sends and declared reads, and detaches it o
     start: '2026-11-14T00:00:00Z',
     end: '2026-11-14T00:01:00Z',
   })
+  // After auth-expired, reads() must return {} and any retained read handle must reject without hitting the adapter.
+  const retainedHistory = link.reads().listHistory!
+  reportState?.({ status: 'auth-expired', code: 'token-revoked' })
+  expect(link.connected()).toBe(false)
+  expect(link.reads()).toEqual({})
+  await expect(
+    retainedHistory('group-a', {
+      start: '2026-11-14T00:00:00Z',
+      end: '2026-11-14T00:01:00Z',
+    }),
+  ).rejects.toThrow(/auth/i)
+  expect(history).toHaveBeenCalledTimes(1)
   await f.stop()
   expect(sub.links.size).toBe(0)
 })

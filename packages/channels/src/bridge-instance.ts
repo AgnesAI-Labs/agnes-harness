@@ -17,11 +17,22 @@ import { decideAttention } from './runner/attention.js'
 import type { RunnerConfig } from './runner/config.js'
 import { createRunner, type Runner, type RunnerDeps, type RunnerLog } from './runner/runner.js'
 import { createRunnerSupervisor } from './runner/supervisor.js'
+import { authExpiredError } from './runner/transport-state.js'
 import { type ChannelTargetsPort, createTargetRouter, credentialFingerprint } from './targets.js'
 
 const LIST_CHATS_TIMEOUT_MS = 5_000
 const LIST_CHATS_MAX_PAGES = 2
 const LIST_CHATS_MAX_ITEMS = 100
+const PLATFORM_IO_METHODS = new Set<PropertyKey>([
+  'send',
+  'update',
+  'react',
+  'listHistory',
+  'fetchMessages',
+  'listThread',
+  'listMembers',
+  'listChats',
+])
 
 export interface ChannelBridgeOptions {
   owner: string
@@ -201,7 +212,8 @@ export async function discoverRowChats(
         const collected: Array<{ id: string; name?: string; chatType?: 'dm' | 'group' }> = []
         let cursor: string | undefined
         for (let page = 0; page < LIST_CHATS_MAX_PAGES && collected.length < LIST_CHATS_MAX_ITEMS; page++) {
-          if (row.rowStopping || row.rowEnded) return collected
+          if (row.rowStopping || row.rowEnded || row.active?.status().channel === 'auth-expired')
+            return collected
           const result = await listChats(cursor ? { cursor } : {})
           if (!result || !Array.isArray(result.chats)) break
           for (const chat of result.chats) {
@@ -226,7 +238,13 @@ export async function discoverRowChats(
       }),
     ])
     assertCurrent()
-    if (row.rowStopping || row.rowEnded || chats.length === 0) return
+    if (
+      row.rowStopping ||
+      row.rowEnded ||
+      row.active?.status().channel === 'auth-expired' ||
+      chats.length === 0
+    )
+      return
     const rawAccountId = (adapter as { accountId?: unknown }).accountId
     const adapterAccountId = typeof rawAccountId === 'string' && rawAccountId ? rawAccountId : undefined
     const knownAccountId =
@@ -420,6 +438,12 @@ export async function startInstanceRow(input: {
               if (prop !== 'disconnect') {
                 assertCurrent()
                 if (activeRow.rowEnded) throw new Error('Channel instance is stopped')
+                if (PLATFORM_IO_METHODS.has(prop)) {
+                  const status = activeRow.active?.status()
+                  if (status?.channel === 'auth-expired') {
+                    return Promise.reject(authExpiredError(status.reasonCode))
+                  }
+                }
               }
               return Reflect.apply(value, target, args)
             }

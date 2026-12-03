@@ -587,4 +587,164 @@ describe('rendered conversation region', () => {
       expect(document.querySelector('[data-testid="draft-channel-bind-error"]')).toBeNull()
     }, committed)
   })
+
+  it('shows, updates, syncs version, and clears pending pre-attached draft inside a live session popover, blocks double-click RPCs, and scopes bindCommandId by version/mode/verbosity and deterministic refusal', async () => {
+    document.documentElement.lang = 'en'
+    const targetId = 'e'.repeat(32)
+    let serverVersion = 7
+    let deferAttach = false
+    let resolveAttach!: () => void
+    let failAttachWith: Error | undefined
+    const provider = {
+      extension: 'plugin/feishu',
+      packageId: '@test/feishu',
+      rowId: 'feishu',
+      bindingAvailable: true,
+      configSchema: {},
+      manifest: {
+        id: 'feishu',
+        displayName: 'Feishu',
+        credentials: { required: [], optional: [] },
+      },
+    }
+    const channelCall = vi.fn(async (method: string, _params?: Record<string, unknown>) => {
+      if (method === 'channels.availability') {
+        return {
+          providers: [provider],
+          installedChannels: [{ packageId: '@test/feishu', state: 'active', displayName: 'Feishu' }],
+        }
+      }
+      if (method === 'channels.sessionList') {
+        return {
+          channels: [
+            {
+              extension: 'plugin/feishu',
+              providerId: 'feishu',
+              instances: [
+                {
+                  id: 'bot-feishu-live',
+                  label: 'Release Bot',
+                  version: serverVersion,
+                  connection: { channel: 'connected', daemon: 'connected' },
+                  targets: [{ id: targetId, label: 'Release Room', confirmed: true, unavailable: false }],
+                  bindings: [],
+                },
+              ],
+            },
+          ],
+        }
+      }
+      if (method === 'channels.sessionBind') {
+        if (deferAttach) {
+          await new Promise<void>((resolve) => {
+            resolveAttach = resolve
+          })
+        }
+        if (failAttachWith) throw failAttachWith
+        return { version: ++serverVersion, bindings: [] }
+      }
+      if (method === 'channels.overview') return { channels: [], sessions: [] }
+      throw new Error(`unexpected ${method}`)
+    })
+
+    // Simulate prepareAttachmentSession having opened session-pending-attach while draft.selection is pending.
+    draftChannelState.setWorkspace('/work/project')
+    draftChannelState.select({
+      extension: 'plugin/feishu',
+      instanceId: 'bot-feishu-live',
+      targetId,
+      targetLabel: 'Release Room',
+      mode: 'sync',
+      verbosity: 'concise',
+      expectedVersion: 2,
+    })
+    draftChannelState.attachPendingSession('session-pending-attach')
+    registerDraftChannelBridge({
+      channelCall: channelCall as unknown as ChannelCaller,
+      prepareComposerSession: vi.fn(async () => ({ id: 'session-pending-attach' })),
+    })
+    runtime = await mountRenderedIndex()
+    runtime.session.setSession('session-pending-attach')
+
+    const capsule = await vi.waitFor(() => {
+      const node = document.querySelector<HTMLButtonElement>('[data-testid="session-channel-capsule"]')
+      expect(node?.textContent).toContain('Release Room')
+      expect(node?.textContent).toContain('Pending')
+      return node!
+    }, committed)
+
+    // Finding 4: opening the live popover exposes DraftSelectionCard (without Create & start syncing now),
+    // syncs expectedVersion from live sessionList (2 -> 7), allows changing mode, and allows clearing!
+    await act(async () => capsule.click())
+    await vi.waitFor(() => {
+      expect(document.querySelector('[data-testid="channel-draft-selection"]')).not.toBeNull()
+      expect(draftChannelState.getSnapshot().selection?.expectedVersion).toBe(7)
+    }, committed)
+    expect(document.querySelector('[data-testid="channel-draft-create-now"]')).toBeNull()
+
+    const draftNotify = document.querySelector<HTMLInputElement>(
+      '[data-testid="channel-mode-notify-approve"]',
+    )!
+    await act(async () => draftNotify.click())
+    expect(draftChannelState.getSnapshot().selection?.mode).toBe('notify-approve')
+
+    const clearBtn = document.querySelector<HTMLButtonElement>('[data-testid="channel-draft-clear"]')!
+    await act(async () => clearBtn.click())
+    await vi.waitFor(() => {
+      expect(draftChannelState.getSnapshot().selection).toBeUndefined()
+      expect(document.querySelector('[data-testid="channel-draft-selection"]')).toBeNull()
+    }, committed)
+
+    // Finding 3 (busyRef) + Finding 11 (bindCommandId key + refusal clear):
+    const liveTarget = document.querySelector<HTMLButtonElement>(
+      `[data-testid="channel-live-target-${targetId}"]`,
+    )!
+    await act(async () => liveTarget.click())
+
+    // Synchronous double-click on Attach dispatches only ONE channels.sessionBind RPC.
+    deferAttach = true
+    failAttachWith = Object.assign(new Error('Conflict'), { code: 'SEMANTIC_REJECTED' })
+    const attachBtn = document.querySelector<HTMLButtonElement>('[data-testid="channel-live-attach"]')!
+    await act(async () => {
+      attachBtn.click()
+      attachBtn.click()
+    })
+    expect(channelCall.mock.calls.filter(([m]) => m === 'channels.sessionBind')).toHaveLength(1)
+    await act(async () => resolveAttach())
+    await vi.waitFor(
+      () => expect(document.querySelector('[data-testid="channel-popover-error"]')).not.toBeNull(),
+      committed,
+    )
+
+    const bindCalls = () =>
+      channelCall.mock.calls
+        .filter(([m]) => m === 'channels.sessionBind')
+        .map(([, p]) => p as { commandId: string; mode: string; verbosity: string; expectedVersion: number })
+
+    const cmdAfterSemanticReject = bindCalls()[0]!.commandId
+
+    // Retry after deterministic SEMANTIC_REJECTED must mint a FRESH commandId!
+    deferAttach = false
+    failAttachWith = new Error('temporary network outage')
+    await act(async () => attachBtn.click())
+    await vi.waitFor(() => expect(bindCalls()).toHaveLength(2), committed)
+    const cmdAfterNetworkFail = bindCalls()[1]!.commandId
+    expect(cmdAfterNetworkFail).not.toBe(cmdAfterSemanticReject)
+
+    // Unconfirmed network failure with SAME mode/verbosity/version retains commandId on retry...
+    await act(async () => attachBtn.click())
+    await vi.waitFor(() => expect(bindCalls()).toHaveLength(3), committed)
+    expect(bindCalls()[2]!.commandId).toBe(cmdAfterNetworkFail)
+
+    // ...but changing mode (sync -> notify-approve) mints a NEW commandId!
+    const liveNotify = document.querySelector<HTMLInputElement>(
+      '[data-testid="channel-attach-mode-notify-approve"]',
+    )!
+    await act(async () => liveNotify.click())
+    failAttachWith = undefined
+    await act(async () => attachBtn.click())
+    await vi.waitFor(() => expect(bindCalls()).toHaveLength(4), committed)
+    expect(bindCalls()[3]!.mode).toBe('notify-approve')
+    expect(bindCalls()[3]!.commandId).not.toBe(cmdAfterNetworkFail)
+  })
 })

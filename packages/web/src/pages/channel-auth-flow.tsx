@@ -365,12 +365,16 @@ export function ChannelAuthFlow({
             ) {
               return
             }
+            const failedId = attemptIdRef.current
+            attemptIdRef.current = undefined
             terminalRef.current = true
+            cancelAttempt(failedId)
+            setStep(undefined)
             setErrorText(t('channel.auth.failed'))
           })
       }, POLL_DELAY_MS)
     },
-    [applyStep, call, clearPoll, t],
+    [applyStep, call, cancelAttempt, clearPoll, t],
   )
 
   useEffect(() => {

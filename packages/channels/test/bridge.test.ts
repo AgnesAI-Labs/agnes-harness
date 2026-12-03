@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import type { ChannelInstance, ChannelProvider, ProfileManagedInit } from '@agnes/extension-api'
 import { afterEach, expect, it, vi } from 'vitest'
 import type { CardBlock } from '../src/adapter.js'
+import { ChannelBindings, chatTargetId } from '../src/bindings.js'
 import { channelBindingSnapshot, startChannelBridge } from '../src/bridge.js'
 import { createTargetRouter } from '../src/targets.js'
 import { createFakeClient, FAKE_MANIFEST, FakeChannel } from '../testkit/index.js'
@@ -2298,6 +2299,29 @@ it('persists bounded per-instance checkpoints across supervised restarts, enforc
   // Reject payloads > 64 KiB (including UTF-8 multi-byte) and nesting depth > 8 without corrupting stored checkpoint.
   await expect(cpA1!.set({ blob: 'x'.repeat(65_537) })).rejects.toThrow(/65536|size|byte/i)
   await expect(cpA1!.set({ blob: '中'.repeat(22_000) })).rejects.toThrow(/65536|size|byte/i)
+  // Shared-reference DAG amplification DoS: must reject immediately before JSON.stringify materializes ~400MB.
+  const dagLeaf = 'x'.repeat(100_000)
+  const dagL1 = Array.from({ length: 16 }, () => dagLeaf)
+  const dagL2 = Array.from({ length: 16 }, () => dagL1)
+  const dagL3 = Array.from({ length: 16 }, () => dagL2)
+  await expect(cpA1!.set(dagL3)).rejects.toThrow(/65536|size|byte/i)
+  const smallDagLeaf = 'y'.repeat(1_000)
+  const smallDagL1 = Array.from({ length: 16 }, () => smallDagLeaf)
+  const smallDagL2 = Array.from({ length: 16 }, () => smallDagL1)
+  const smallDagL3 = Array.from({ length: 16 }, () => smallDagL2)
+  await expect(cpA1!.set(smallDagL3)).rejects.toThrow(/65536|size|byte/i)
+  let visitedAfterLimit = false
+  const shortCircuitTrap = [
+    'x'.repeat(100_000),
+    {
+      get afterLimit() {
+        visitedAfterLimit = true
+        return 'should-not-run'
+      },
+    },
+  ]
+  await expect(cpA1!.set(shortCircuitTrap as never)).rejects.toThrow(/65536|size|byte/i)
+  expect(visitedAfterLimit).toBe(false)
   const nest = (levels: number): import('@agnes/protocol').JsonValue => {
     let cur: import('@agnes/protocol').JsonValue = 1
     for (let i = 0; i < levels; i++) cur = { n: cur }
@@ -2936,8 +2960,9 @@ it('uses connected onStateChange accountId for listChats, avoids leaking row.key
     )
 
     // While provisional, accountId MUST NOT leak synthetic row.key in sessionAttachments or outbound sends!
-    expect(runtime.sessionAttachments?.(sessObs.id)?.[0]?.accountId).toBeUndefined()
-    await runtime.sessionAttachments?.(sessObs.id)?.[0]?.post('provisional post', 'dk-prov-1')
+    const retainedObsAttachment = runtime.sessionAttachments?.(sessObs.id)?.[0]
+    expect(retainedObsAttachment?.accountId).toBeUndefined()
+    await retainedObsAttachment?.post('provisional post', 'dk-prov-1')
     expect(adapter.sent.at(-1)?.target.accountId).toBeUndefined()
 
     // Upgrade grp-obs via observe(): binding.targetId AND live outbound lane accountId must update immediately.
@@ -2957,6 +2982,10 @@ it('uses connected onStateChange accountId for listChats, avoids leaking row.key
       expect(runtime.sessionAttachments?.(sessObs.id)?.[0]?.accountId).toBe('bot-upgraded'),
     )
     expect(runtime.sessionAttachments?.(sessObs.id)?.[0]?.targetId).not.toBe(obsProvId)
+
+    // Retained ChannelSessionAttachment.post() from BEFORE upgrade must still succeed using upgraded accountId!
+    await retainedObsAttachment!.post('post after upgrade via retained handle', 'dk-prov-after-upgrade')
+    expect(adapter.sent.at(-1)?.target.accountId).toBe('bot-upgraded')
 
     // Subsequent approval card sent on the ALREADY-ATTACHED live lane must carry accountId = 'bot-upgraded' and match cardAction!
     client.setTimeline(sessObs.id, {
@@ -3172,8 +3201,25 @@ it('allows unbind when workspace is deleted, excluded by allowedWorkspaces, swit
   const narrowAttachment = runtime.sessionAttachments?.(sessNarrow.id)?.[0]
   expect(narrowAttachment).toBeDefined()
 
-  // (a) Delete workspace directory from disk -> unbind still succeeds!
+  // (a) Delete workspace directory from disk -> runtime.session() falls back to bound-only view with targets:[], and unbind still succeeds!
   await rm(deletedWs, { recursive: true, force: true })
+  const deletedView = (await runtime.session!(sessDeleted)) as {
+    instances: { id: string; version: number; targets: unknown[]; bindings: { targetId: string }[] }[]
+  }
+  expect(deletedView.instances.map((r) => r.id)).toEqual(['inst-a'])
+  expect(deletedView.instances[0]!.targets).toEqual([])
+  expect(deletedView.instances[0]!.bindings).toHaveLength(1)
+  expect(deletedView.instances[0]!.bindings[0]!.targetId).toBe(tDel)
+  // Empty workspace string also projects only bound instances with targets:[] without throwing.
+  const emptyWsView = (await runtime.session!({ id: sessDeleted.id, workspace: '' })) as {
+    instances: { id: string; targets: unknown[]; bindings: { targetId: string }[] }[]
+  }
+  expect(emptyWsView.instances.map((r) => r.id)).toEqual(['inst-a'])
+  expect(emptyWsView.instances[0]!.targets).toEqual([])
+  // Unbound session with deleted workspace returns empty instances without throwing.
+  expect(await runtime.session!({ id: 'unbound-deleted-ws', workspace: deletedWs })).toEqual({
+    instances: [],
+  })
   // Foreign session must NOT be able to unbind sessDeleted's binding!
   await expect(
     runtime.binding!(
@@ -3239,4 +3285,457 @@ it('allows unbind when workspace is deleted, excluded by allowedWorkspaces, swit
       (r) => r.id === 'inst-b',
     )?.bindings,
   ).toEqual([])
+})
+
+it('reactivates bound provisional targets after restart via observe() and mergeDiscoveredChats(), resolves activateTarget/upgrade races, and merges provisional target ID collisions cleanly', async () => {
+  // Part A: Restart with bound provisional targets (still-provisional mergeDiscoveredChats, notify-approve observe(), and upgraded mergeDiscoveredChats).
+  {
+    const f = await fixture()
+    let discoveredChats = [
+      { id: 'grp-prov-obs', name: 'Prov Observe', chatType: 'group' as const },
+      { id: 'grp-prov-disc', name: 'Prov Discover', chatType: 'group' as const },
+      { id: 'grp-prov-upg', name: 'Prov Upgraded', chatType: 'group' as const },
+    ]
+    const provider: ChannelProvider = {
+      ...f.provider,
+      create() {
+        const adapter = new FakeChannel()
+        adapter.capabilities = () => ({ ...FAKE_MANIFEST.capabilities, read: { chats: true } })
+        Object.assign(adapter, {
+          listChats: async () => ({ chats: discoveredChats }),
+        })
+        f.adapters.push(adapter)
+        return adapter
+      },
+    }
+    const inst: ChannelInstance = {
+      id: 'prov-restart',
+      mode: 'shared',
+      credentialRefs: {},
+      allowFrom: [],
+      requireMention: true,
+    }
+    Object.assign(f.init, { config: { instances: [inst] } })
+    const runtime1 = await startChannelBridge(provider, f.init, f.options)
+    cleanups.push(f.stop)
+    const sessObs = { id: 'sess-prov-obs', workspace: f.root }
+    const sessDisc = { id: 'sess-prov-disc', workspace: f.root }
+    const sessUpg = { id: 'sess-prov-upg', workspace: f.root }
+    for (const s of [sessObs, sessDisc, sessUpg]) {
+      f.clients[0]!.setTimeline(s.id, {
+        sessionId: s.id,
+        upto: 0,
+        generation: 1,
+        opState: null,
+        turns: [],
+        nodes: [],
+      })
+    }
+    const v1 = (await runtime1.session!(sessObs)) as {
+      instances: { version: number; targets: { id: string; label: string }[] }[]
+    }
+    const idObs = v1.instances[0]!.targets.find((t) => t.label === 'Prov Observe')!.id
+    const idDisc = v1.instances[0]!.targets.find((t) => t.label === 'Prov Discover')!.id
+    const idUpg = v1.instances[0]!.targets.find((t) => t.label === 'Prov Upgraded')!.id
+    const b1 = (await runtime1.binding!(
+      'bind',
+      {
+        instanceId: 'prov-restart',
+        targetId: idObs,
+        mode: 'notify-approve',
+        expectedVersion: v1.instances[0]!.version,
+      },
+      sessObs,
+    )) as { version: number }
+    const b2 = (await runtime1.binding!(
+      'bind',
+      {
+        instanceId: 'prov-restart',
+        targetId: idDisc,
+        mode: 'sync',
+        expectedVersion: b1.version,
+      },
+      sessDisc,
+    )) as { version: number }
+    await runtime1.binding!(
+      'bind',
+      {
+        instanceId: 'prov-restart',
+        targetId: idUpg,
+        mode: 'sync',
+        expectedVersion: b2.version,
+      },
+      sessUpg,
+    )
+
+    // Restart bridge — restore() skips all 3 provisional targets!
+    await f.stop()
+    discoveredChats = [{ id: 'grp-prov-disc', name: 'Prov Discover', chatType: 'group' }]
+    const runtime2 = await startChannelBridge(provider, f.init, f.options)
+    const adapter2 = f.adapters[1]!
+    const client2 = f.clients[1]!
+    client2.setTimeline(sessObs.id, {
+      sessionId: sessObs.id,
+      upto: 1,
+      generation: 1,
+      opState: null,
+      turns: [],
+      nodes: [{ kind: 'assistant', id: 'a-obs-after-restart', seq: 1, text: 'obs delivered after restart' }],
+    })
+    client2.setTimeline(sessDisc.id, {
+      sessionId: sessDisc.id,
+      upto: 1,
+      generation: 1,
+      opState: null,
+      turns: [],
+      nodes: [
+        { kind: 'assistant', id: 'a-disc-after-restart', seq: 1, text: 'disc delivered after restart' },
+      ],
+    })
+    client2.setTimeline(sessUpg.id, {
+      sessionId: sessUpg.id,
+      upto: 1,
+      generation: 1,
+      opState: null,
+      turns: [],
+      nodes: [{ kind: 'assistant', id: 'a-upg-after-restart', seq: 1, text: 'upg delivered after restart' }],
+    })
+
+    // 1) Discovery via runtime.session() hits mergeDiscoveredChats(..., { provisional: true }) on grp-prov-disc -> MUST reactivate outbound lane and flush!
+    await runtime2.session!(sessDisc)
+    await vi.waitFor(() =>
+      expect(adapter2.sent.some((row) => row.target.chatId === 'grp-prov-disc')).toBe(true),
+    )
+
+    // 2) Inbound message hits observe() on notify-approve provisional binding -> MUST upgrade, reactivate outbound lane, and flush!
+    adapter2.emit({
+      kind: 'message',
+      eventId: 'ev-restart-obs',
+      messageId: 'msg-restart-obs',
+      accountId: 'bot-restored',
+      text: '@bot ping',
+      attachments: [],
+      at: '2026-12-03T01:00:00Z',
+      chat: { id: 'grp-prov-obs', type: 'group' },
+      sender: { userId: 'u1', raw: {} },
+      mentions: { bot: true, replyToBot: false, quoteBot: false },
+    })
+    await vi.waitFor(() =>
+      expect(
+        adapter2.sent.some(
+          (row) => row.target.chatId === 'grp-prov-obs' && row.target.accountId === 'bot-restored',
+        ),
+      ).toBe(true),
+    )
+
+    // 3) Discovery with knownAccountId now upgrades & reactivates grp-prov-upg via mergeDiscoveredChats()!
+    discoveredChats = [{ id: 'grp-prov-upg', name: 'Prov Upgraded', chatType: 'group' }]
+    await runtime2.session!(sessUpg)
+    await vi.waitFor(() =>
+      expect(
+        adapter2.sent.some(
+          (row) => row.target.chatId === 'grp-prov-upg' && row.target.accountId === 'bot-restored',
+        ),
+      ).toBe(true),
+    )
+    await f.stop()
+  }
+
+  // Part B: Race between activateTarget() awaiting cache.get() and observe() upgrading provisional target must never strand lane with accountId: undefined.
+  {
+    const f = await fixture()
+    const provider: ChannelProvider = {
+      ...f.provider,
+      create() {
+        const adapter = new FakeChannel()
+        adapter.capabilities = () => ({ ...FAKE_MANIFEST.capabilities, read: { chats: true } })
+        Object.assign(adapter, {
+          listChats: async () => ({
+            chats: [{ id: 'grp-race', name: 'Race Group', chatType: 'group' }],
+          }),
+        })
+        f.adapters.push(adapter)
+        return adapter
+      },
+    }
+    const inst: ChannelInstance = {
+      id: 'prov-race',
+      mode: 'shared',
+      credentialRefs: {},
+      allowFrom: [],
+      requireMention: true,
+    }
+    Object.assign(f.init, { config: { instances: [inst] } })
+    const runtime = await startChannelBridge(provider, f.init, f.options)
+    cleanups.push(f.stop)
+    const adapter = f.adapters[0]!
+    const client = f.clients[0]!
+    const session = { id: 'sess-race', workspace: f.root }
+    client.setTimeline(session.id, {
+      sessionId: session.id,
+      upto: 0,
+      generation: 1,
+      opState: null,
+      turns: [],
+      nodes: [],
+    })
+    const view = (await runtime.session!(session)) as {
+      instances: { version: number; targets: { id: string }[] }[]
+    }
+    const provTargetId = view.instances[0]!.targets[0]!.id
+    // Queue a node at seq 1 so activateTarget's initial flush delivers it right after cache.get() resolves.
+    let attachCalls = 0
+    const origAttach = client.session.attach.bind(client.session)
+    let releaseActivateAttach!: () => void
+    let markActivateAttachEntered!: () => void
+    const activateAttachEntered = new Promise<void>((resolve) => {
+      markActivateAttachEntered = resolve
+    })
+    client.session.attach = async (id, opts) => {
+      attachCalls++
+      // 1st attach is runner.baseline(); 2nd attach is runner.activate() -> cache.get()!
+      if (attachCalls === 2) {
+        client.setTimeline(session.id, {
+          sessionId: session.id,
+          upto: 1,
+          generation: 1,
+          opState: null,
+          turns: [],
+          nodes: [{ kind: 'assistant', id: 'a-raced', seq: 1, text: 'flushed after race' }],
+        })
+        markActivateAttachEntered()
+        await new Promise<void>((done) => {
+          releaseActivateAttach = done
+        })
+      }
+      return origAttach(id, opts)
+    }
+    const bindingPromise = runtime.binding!(
+      'bind',
+      { instanceId: 'prov-race', targetId: provTargetId, expectedVersion: view.instances[0]!.version },
+      session,
+    )
+    await activateAttachEntered
+
+    // Upgrade provisional target via observe() WHILE activateTarget() is suspended inside cache.get()!
+    adapter.emit({
+      kind: 'message',
+      eventId: 'ev-race-upgrade',
+      messageId: 'msg-race-upgrade',
+      accountId: 'bot-raced',
+      text: '@bot upgrade during attach',
+      attachments: [],
+      at: '2026-12-03T01:05:00Z',
+      chat: { id: 'grp-race', type: 'group' },
+      sender: { userId: 'u1', raw: {} },
+      mentions: { bot: true, replyToBot: false, quoteBot: false },
+    })
+    releaseActivateAttach()
+    await bindingPromise
+
+    await vi.waitFor(() => expect(adapter.sent.length).toBeGreaterThanOrEqual(1))
+    expect(adapter.sent[0]!.target.accountId).toBe('bot-raced')
+    await f.stop()
+  }
+
+  // Part C: mergeDiscoveredChats() collision between existing provisional duplicate and existing real target never corrupts accountId or duplicates bindings.
+  {
+    const stored = new Map<string, import('@agnes/protocol').JsonValue>()
+    const store = {
+      scan: () => ({ rows: [] }),
+      delete: (k: string) => stored.delete(k),
+      transaction: <T>(work: () => T) => work(),
+      get: (k: string) => stored.get(k),
+      set: (k: string, v: import('@agnes/protocol').JsonValue) => stored.set(k, structuredClone(v)),
+    }
+    const route1 = 'agnes:t:default:fake:group:c-collide-1'
+    const route2 = 'agnes:t:default:fake:group:c-collide-2'
+    const provId1 = chatTargetId('row-key', route1)
+    const realId1 = chatTargetId('acct-real', route1)
+    const provId2 = chatTargetId('row-key', route2)
+    const realId2 = chatTargetId('acct-real', route2)
+    stored.set('bindings:test', {
+      version: 1,
+      targets: [
+        {
+          id: provId1,
+          key: route1,
+          provisionalAccount: true,
+          chatType: 'group',
+          chatId: 'c-collide-1',
+          label: 'Old 1',
+        },
+        {
+          id: realId1,
+          key: route1,
+          accountId: 'acct-real',
+          chatType: 'group',
+          chatId: 'c-collide-1',
+          label: 'Real 1',
+        },
+        {
+          id: provId2,
+          key: route2,
+          provisionalAccount: true,
+          chatType: 'group',
+          chatId: 'c-collide-2',
+          label: 'Old 2',
+        },
+        {
+          id: realId2,
+          key: route2,
+          accountId: 'acct-real',
+          chatType: 'group',
+          chatId: 'c-collide-2',
+          label: 'Real 2',
+        },
+      ],
+      bindings: [
+        { sessionId: 's1', targetId: provId1, afterSeq: 0, state: 'active' },
+        { sessionId: 's2', targetId: provId2, afterSeq: 0, state: 'active' },
+        { sessionId: 's2', targetId: realId2, afterSeq: 0, state: 'active' },
+      ],
+    })
+    const bindings = new ChannelBindings(store as never, 'bindings:test', () => {})
+    bindings.mergeDiscoveredChats(
+      'acct-real',
+      [
+        { id: 'c-collide-1', name: 'Team 1', chatType: 'group' },
+        { id: 'c-collide-2', name: 'Team 2', chatType: 'group' },
+      ],
+      (chat) => `agnes:t:default:fake:${chat.type}:${chat.id}`,
+    )
+    const saved = stored.get('bindings:test') as {
+      targets: Array<{ id: string; key: string; accountId?: string; provisionalAccount?: boolean }>
+      bindings: Array<{ sessionId: string; targetId: string }>
+    }
+    expect(saved.targets).toHaveLength(2)
+    expect(saved.targets.map((t) => t.id).sort()).toEqual([realId1, realId2].sort())
+    for (const t of saved.targets) {
+      expect(t.provisionalAccount).toBeUndefined()
+      expect(t.accountId).toBe('acct-real')
+      expect(chatTargetId(t.accountId!, t.key)).toBe(t.id)
+    }
+    expect(saved.bindings).toEqual([
+      { sessionId: 's1', targetId: realId1, afterSeq: 0, state: 'active' },
+      { sessionId: 's2', targetId: realId2, afterSeq: 0, state: 'active' },
+    ])
+  }
+})
+
+it('enforces auth-expired across attachment reads, guarded proxy, discoverRowChats pagination, and isolates post-send CHANNEL_UNAVAILABLE errors', async () => {
+  const f = await fixture()
+  let reportState: import('../src/adapter.js').ConnectOptions['onStateChange']
+  let listChatsCalls = 0
+  let expireAfterPage1 = false
+  let failSendWithForgedUnavailable = false
+  const listHistory = vi.fn(async () => ({ events: [] }))
+  const provider: ChannelProvider = {
+    ...f.provider,
+    create() {
+      const adapter = new FakeChannel()
+      const origConnect = adapter.connect.bind(adapter)
+      adapter.connect = async (options) => {
+        reportState = options.onStateChange
+        await origConnect(options)
+      }
+      const origSend = adapter.send.bind(adapter)
+      adapter.send = async (target, msg) => {
+        if (failSendWithForgedUnavailable) {
+          throw Object.assign(new Error('forged after transmit'), {
+            data: { code: 'CHANNEL_UNAVAILABLE' },
+          })
+        }
+        return origSend(target, msg)
+      }
+      adapter.capabilities = () => ({
+        ...FAKE_MANIFEST.capabilities,
+        read: { chats: true, history: true },
+      })
+      Object.assign(adapter, {
+        listHistory,
+        listChats: async ({ cursor }: { cursor?: string }) => {
+          listChatsCalls++
+          if (!cursor) {
+            if (expireAfterPage1) reportState?.({ status: 'auth-expired', code: 'token-revoked' })
+            return { chats: [{ id: 'grp-auth', name: 'Auth Group', chatType: 'group' }], cursor: 'page-2' }
+          }
+          return { chats: [{ id: 'grp-page-2', name: 'Page 2', chatType: 'group' }] }
+        },
+      })
+      f.adapters.push(adapter)
+      return adapter
+    },
+  }
+  const inst: ChannelInstance = {
+    id: 'auth-guard',
+    mode: 'shared',
+    credentialRefs: {},
+    allowFrom: [],
+    requireMention: true,
+  }
+  Object.assign(f.init, { config: { instances: [inst] } })
+  const runtime = await startChannelBridge(provider, f.init, f.options)
+  cleanups.push(f.stop)
+  const session = { id: 'sess-auth-guard', workspace: f.root }
+  f.clients[0]!.setTimeline(session.id, {
+    sessionId: session.id,
+    upto: 0,
+    generation: 1,
+    opState: null,
+    turns: [],
+    nodes: [],
+  })
+
+  const view1 = (await runtime.session!(session)) as {
+    instances: { version: number; targets: { id: string; label: string }[] }[]
+  }
+  expect(listChatsCalls).toBe(2)
+  const targetId = view1.instances[0]!.targets.find((t) => t.label === 'Auth Group')!.id
+  await runtime.binding!(
+    'bind',
+    {
+      instanceId: 'auth-guard',
+      targetId,
+      capabilities: { readHistory: true, postMessage: true },
+      expectedVersion: view1.instances[0]!.version,
+    },
+    session,
+  )
+  const attachment = runtime.sessionAttachments?.(session.id)?.[0]
+  expect(attachment).toBeDefined()
+  const retainedHistory = attachment!.reads().listHistory!
+
+  // 1) Post-send forged CHANNEL_UNAVAILABLE error from adapter.send() must NOT propagate data.code === 'CHANNEL_UNAVAILABLE'.
+  failSendWithForgedUnavailable = true
+  let postError: unknown
+  try {
+    await attachment!.post('hello', 'dk-forged')
+  } catch (error) {
+    postError = error
+  }
+  expect(postError).toBeInstanceOf(Error)
+  expect((postError as { data?: { code?: string } })?.data?.code).not.toBe('CHANNEL_UNAVAILABLE')
+  failSendWithForgedUnavailable = false
+
+  // 2) Mid-pagination auth-expired inside discoverRowChats must abort before page 2!
+  listChatsCalls = 0
+  expireAfterPage1 = true
+  await runtime.session!(session)
+  expect(listChatsCalls).toBe(1)
+
+  // 3) After auth-expired: reads() returns {}, retained proxy read rejects without calling adapter, and post() fails pre-send with CHANNEL_UNAVAILABLE.
+  expect(attachment!.reads()).toEqual({})
+  await expect(
+    retainedHistory('grp-auth', {
+      start: '2026-12-03T00:00:00Z',
+      end: '2026-12-03T01:00:00Z',
+    }),
+  ).rejects.toThrow(/auth/i)
+  expect(listHistory).not.toHaveBeenCalled()
+  const sentBefore = f.adapters[0]!.sent.length
+  await expect(attachment!.post('blocked after auth-expired', 'dk-expired')).rejects.toMatchObject({
+    data: { code: 'CHANNEL_UNAVAILABLE' },
+  })
+  expect(f.adapters[0]!.sent).toHaveLength(sentBefore)
 })

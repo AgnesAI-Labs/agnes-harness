@@ -126,7 +126,15 @@ describe('session preferences', () => {
   it('validates real wire calls, requires local auth, rejects missing ids, and handles repeated restoration', async () => {
     const store = new SessionPreferencesStore()
     const endpoint = new LocalEndpoint({ clock: Date.now, principalId: 'local' })
-    registerSessionPreferences(endpoint, lister, store)
+    const hookEvents: string[] = []
+    registerSessionPreferences(endpoint, lister, store, {
+      onArchived: (id) => {
+        hookEvents.push(`archived:${id}`)
+      },
+      onUnarchived: (id) => {
+        hookEvents.push(`unarchived:${id}`)
+      },
+    })
     const call = (method: string, params: unknown) =>
       endpoint.handle({ jsonrpc: '2.0', id: 1, method, params })
     expect(await call('_agnes/v1/session.rename', { sessionId: 's', title: 'name' })).toHaveProperty('error')
@@ -163,6 +171,7 @@ describe('session preferences', () => {
         'result',
         { title: 'name', archived: false },
       )
+    expect(hookEvents).toEqual(['archived:s', 'unarchived:s', 'unarchived:s'])
     await endpoint.close()
   })
 

@@ -7,6 +7,7 @@ import type {
   ChannelEvent,
   ChatTarget,
   InboundIntent,
+  MessageRef,
 } from '../adapter.js'
 import { whitelistCredential } from '../adapter.js'
 import { isApprovalText } from './approval.js'
@@ -53,6 +54,7 @@ export type InboundDeps = {
   onNewSession?: (oldKey: string) => Promise<void>
   onHistoryRefused?: (key: string) => void
   assertSendable?: () => void
+  onSent?: (ref: MessageRef) => void
   signal?: AbortSignal
   maxPendingLanes?: number
   ackTimeoutMs?: number
@@ -62,7 +64,7 @@ export class Inbound {
   private readonly paused = new Set<string>()
   async pause(key: string): Promise<void> {
     this.paused.add(key)
-    await this.lanes.get(key)
+    await this.lanes.get(key)?.catch(() => undefined)
   }
   resume(key: string): void {
     this.paused.delete(key)
@@ -121,10 +123,11 @@ export class Inbound {
       this.dependencies.assertSendable?.()
       // One delivery attempt, with a stable id for adapters that support deduplication. A send
       // failure must neither retry the session nor erase its terminal marker.
-      await this.dependencies.adapter.send(
+      const ref = await this.dependencies.adapter.send(
         { ...target, deliveryKey: commandIdFor(sessionId, 'history-refusal') },
         { blocks: [{ kind: 'text', markdown: text }] },
       )
+      this.dependencies.onSent?.(ref)
     } catch {
       this.safeWarn('channel history refusal notice delivery failed')
     }
@@ -156,13 +159,15 @@ export class Inbound {
 
     if (this.refused.has(intent.sessionKey)) {
       if (this.dependencies.onNewSession === undefined) return
+      if (this.isStopped() || !this.canSendAdapter()) return
       await this.dependencies.onNewSession(intent.sessionKey)
+      if (this.isStopped() || !this.canSendAdapter()) return
       this.refused.delete(intent.sessionKey)
-      if (!this.canSendAdapter()) return
-      await this.dependencies.adapter.send(chatTarget(event), {
+      const ref = await this.dependencies.adapter.send(chatTarget(event), {
         blocks: [{ kind: 'text', markdown: '已开始新会话' }],
         ephemeral: true,
       })
+      this.dependencies.onSent?.(ref)
       return
     }
 
@@ -228,7 +233,7 @@ export class Inbound {
           },
         })
         if (!this.canSendAdapter()) return
-        await this.dependencies.adapter.send(
+        const ref = await this.dependencies.adapter.send(
           {
             chatId: event.chat.id,
             accountId: event.accountId,
@@ -236,6 +241,7 @@ export class Inbound {
           },
           { blocks: [{ kind: 'text', markdown: text }], ephemeral: true },
         )
+        this.dependencies.onSent?.(ref)
         return
       }
     }
@@ -309,9 +315,14 @@ export class Inbound {
     const reaction = this.dependencies.adapter.react
     if (reaction === undefined || this.isStopped() || !this.canSendAdapter()) return
     void settleReaction(
-      Promise.resolve().then(() =>
-        reaction.call(this.dependencies.adapter, { chatId: event.chat.id, messageId: event.messageId }, '👀'),
-      ),
+      Promise.resolve().then(() => {
+        if (this.isStopped() || !this.canSendAdapter()) return
+        return reaction.call(
+          this.dependencies.adapter,
+          { chatId: event.chat.id, messageId: event.messageId },
+          '👀',
+        )
+      }),
       this.dependencies.ackTimeoutMs ?? 1_000,
       this.dependencies.signal,
     ).catch(() => this.safeWarn('channel acknowledgement reaction failed', { eventId: event.eventId }))

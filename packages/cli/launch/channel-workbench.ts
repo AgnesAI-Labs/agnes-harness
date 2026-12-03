@@ -8,7 +8,7 @@ import {
   type SessionMeta,
 } from '@agnes/protocol'
 import type { Client } from '@agnes/sdk'
-import { unifiedConnections } from './channel-connections.js'
+import { unifiedConnections, validateCredentialRefs } from './channel-connections.js'
 import { dedicatedChannels } from './channel-dedicated.js'
 
 export type Instance = {
@@ -247,24 +247,35 @@ export function channelWorkbench(client: Client, profile: string) {
     const configuration = await scoped<{ output: { instances: Instance[] } }>(extension, 'configuration')
     if (configurationRevision(configuration.output) !== params.configurationRevision)
       throw new Error('Channel configuration changed; refresh before saving')
-    const replaceId = typeof params.replaceId === 'string' ? params.replaceId : undefined
+    const replaceId =
+      params.replaceId === undefined
+        ? undefined
+        : typeof params.replaceId === 'string' && params.replaceId.length > 0
+          ? params.replaceId
+          : refuse()
     const check = await scoped<{ output: { instances: Health[] } }>(extension, 'check')
     const old = configuration.output.instances.find((instance) => instance.id === replaceId)
     if (replaceId && !old) refuse()
     const owned = new Set((await sessions()).map((item) => item.sessionId))
-    if (
-      check?.output.instances
-        .find((item) => item.id === replaceId)
-        ?.bindings?.some((binding) => !owned.has(binding.sessionId))
-    )
-      refuse()
+    if (replaceId) {
+      const health = check.output.instances.find((item) => item.id === replaceId)
+      if (
+        !health ||
+        !Array.isArray(health.bindings) ||
+        health.bindings.some((binding) => !owned.has(binding.sessionId))
+      )
+        refuse()
+    }
     if (!replaceId && configuration.output.instances.some((instance) => instance.id === identity.instanceId))
       refuse()
+    const provider = (await catalog()).find((item) => item.extension === extension)
+    if (!provider) refuse()
+    const credentialRefs = validateCredentialRefs(provider.manifest.credentials, params.credentialRefs)
     const next: Instance = {
       id: identity.instanceId,
       workspace: identity.workspace,
       agent: identity.agent,
-      credentialRefs: params.credentialRefs as Record<string, string>,
+      credentialRefs,
       config: (params.config ?? {}) as JsonValue,
       allowFrom: (params.allowFrom ?? []) as string[],
       requireMention: params.requireMention !== false,

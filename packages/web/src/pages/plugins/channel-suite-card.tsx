@@ -302,6 +302,7 @@ export function ChannelSuiteCard({
     abortRef.current = controller
     inFlightRef.current = controller
     setPhase('installing')
+    let installedAny = false
 
     try {
       const next = [...reviews]
@@ -309,14 +310,15 @@ export function ChannelSuiteCard({
         canTrust: view.can('packages.trust'),
         canActivate: view.canEffect('packages.activate'),
       }
-      let installedAny = false
       for (let index = 0; index < next.length; index++) {
         const item = next[index]
         if (item?.status !== 'ready' || !item.preview || item.preview.blockers.length > 0) continue
         if (controller.signal.aborted) return
         next[index] = { ...item, status: 'installing' }
         setReviews([...next])
-        const outcome = await installSuiteMember(api, item.preview, permissions, controller.signal, t)
+        const outcome = await installSuiteMember(api, item.preview, permissions, controller.signal, t, () => {
+          installedAny = true
+        })
         if (controller.signal.aborted) return
         if (outcome.ok) {
           installedAny = true
@@ -330,18 +332,22 @@ export function ChannelSuiteCard({
       if (controller.signal.aborted) return
       setPhase('done')
       setSelected(new Set())
-      if (installedAny) {
-        window.dispatchEvent(new CustomEvent('agnes:packages-changed'))
-        window.dispatchEvent(new Event(PLUGINS_INVALIDATED))
-        channelsChanged()
-        await view.refresh?.()
-      }
     } catch (error) {
       if (isAbortError(error, controller.signal)) return
       throw error
     } finally {
       if (inFlightRef.current === controller) inFlightRef.current = null
       if (abortRef.current === controller) abortRef.current = null
+      if (installedAny) {
+        window.dispatchEvent(new CustomEvent('agnes:packages-changed'))
+        window.dispatchEvent(new Event(PLUGINS_INVALIDATED))
+        channelsChanged()
+        try {
+          void Promise.resolve(view.refresh?.()).catch(() => undefined)
+        } catch {
+          // Ignore synchronous refresh failure during teardown.
+        }
+      }
     }
   }
 

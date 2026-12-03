@@ -86,20 +86,34 @@ function createSimpleStore<T>(initial: T) {
 }
 
 const draftStore = createSimpleStore<DraftChannelSnapshot>({})
+let draftEpoch = 0
+let inflightBind:
+  | {
+      sessionId: string
+      epoch: number
+      promise: Promise<boolean>
+    }
+  | undefined
 
 /** Subscribable store for draft pre-assembly channel selection and fail-closed bind recovery. */
 export const draftChannelState = {
   subscribe: draftStore.subscribe,
   getSnapshot: draftStore.getSnapshot,
+  epoch(): number {
+    return draftEpoch
+  },
   setWorkspace(workspace: string | undefined): void {
     const current = draftStore.getSnapshot()
     if (current.workspace === workspace) return
+    draftEpoch++
     draftStore.set(workspace === undefined ? {} : { workspace })
   },
   resetForWorkspace(workspace: string | undefined): void {
+    draftEpoch++
     draftStore.set(workspace === undefined ? {} : { workspace })
   },
   select(selection: DraftChannelSelection): void {
+    draftEpoch++
     const current = draftStore.getSnapshot()
     draftStore.set({
       ...(current.workspace !== undefined ? { workspace: current.workspace } : {}),
@@ -130,11 +144,14 @@ export const draftChannelState = {
     draftStore.set({ ...current, bindError })
   },
   clear(): void {
+    draftEpoch++
     const current = draftStore.getSnapshot()
     if (!current.selection && !current.bindError && !current.pendingSessionId) return
     draftStore.set(current.workspace !== undefined ? { workspace: current.workspace } : {})
   },
   reset(): void {
+    draftEpoch++
+    inflightBind = undefined
     draftStore.set({})
   },
 }
@@ -192,6 +209,7 @@ async function refreshDraftBindVersion(
   selection: DraftChannelSelection,
   currentVersion: number,
   currentCommandId: string,
+  startEpoch: number,
 ): Promise<{ alreadyBound: boolean; expectedVersion: number; commandId: string }> {
   const list = await caller<SessionChannelsListResponse>('channels.sessionList', { sessionId })
   const instances = normalizeSessionChannels(list, [], false)
@@ -201,7 +219,9 @@ async function refreshDraftBindVersion(
   if (!matched) {
     return { alreadyBound: false, expectedVersion: currentVersion, commandId: currentCommandId }
   }
-  if (matched.bindings.some((binding) => binding.targetId === selection.targetId)) {
+  if (
+    matched.bindings.some((binding) => binding.targetId === selection.targetId && binding.state === 'active')
+  ) {
     return { alreadyBound: true, expectedVersion: matched.version, commandId: currentCommandId }
   }
   const target = matched.targets.find((item) => item.id === selection.targetId)
@@ -210,7 +230,9 @@ async function refreshDraftBindVersion(
   }
   if (matched.version !== currentVersion) {
     const nextCommandId = crypto.randomUUID()
-    draftChannelState.updateSelection({ expectedVersion: matched.version, commandId: nextCommandId })
+    if (draftChannelState.epoch() === startEpoch) {
+      draftChannelState.updateSelection({ expectedVersion: matched.version, commandId: nextCommandId })
+    }
     return { alreadyBound: false, expectedVersion: matched.version, commandId: nextCommandId }
   }
   return { alreadyBound: false, expectedVersion: currentVersion, commandId: currentCommandId }
@@ -227,8 +249,16 @@ export async function bindPendingDraftChannel(input: {
   mode?: DraftChannelBindMode | undefined
   channelCall?: ChannelCaller | undefined
 }): Promise<boolean> {
-  const { selection, pendingSessionId, bindError } = draftChannelState.getSnapshot()
+  const startEpoch = draftChannelState.epoch()
+  if (inflightBind && inflightBind.sessionId === input.sessionId && inflightBind.epoch === startEpoch) {
+    return inflightBind.promise
+  }
+  const { selection, pendingSessionId, bindError: rawBindError } = draftChannelState.getSnapshot()
   if (!selection) return false
+  const bindError =
+    rawBindError && (!rawBindError.sessionId || rawBindError.sessionId === input.sessionId)
+      ? rawBindError
+      : undefined
   if (
     !input.createdInThisSubmit &&
     pendingSessionId !== input.sessionId &&
@@ -240,51 +270,74 @@ export async function bindPendingDraftChannel(input: {
   const caller = input.channelCall ?? getDraftChannelBridge().channelCall
   let expectedVersion = selection.expectedVersion ?? 0
   let commandId = bindError?.commandId ?? selection.commandId ?? crypto.randomUUID()
+  if (selection.commandId !== commandId && draftChannelState.epoch() === startEpoch) {
+    draftChannelState.updateSelection({ commandId })
+  }
   if (!caller) {
     const failure = new Error('Channel operation unavailable')
-    draftChannelState.setBindError({
-      message: failure.message,
-      sessionId: input.sessionId,
-      commandId,
-      mode,
-    })
+    if (draftChannelState.epoch() === startEpoch) {
+      draftChannelState.setBindError({
+        message: failure.message,
+        sessionId: input.sessionId,
+        commandId,
+        mode,
+      })
+    }
     throw failure
   }
-  try {
-    if (bindError) {
-      const refreshed = await refreshDraftBindVersion(
-        caller,
-        input.sessionId,
-        selection,
+  let settled = false
+  const entry: NonNullable<typeof inflightBind> = {
+    sessionId: input.sessionId,
+    epoch: startEpoch,
+    promise: undefined as unknown as Promise<boolean>,
+  }
+  const promise = (async (): Promise<boolean> => {
+    try {
+      if (bindError) {
+        const refreshed = await refreshDraftBindVersion(
+          caller,
+          input.sessionId,
+          selection,
+          expectedVersion,
+          commandId,
+          startEpoch,
+        )
+        if (refreshed.alreadyBound) {
+          if (draftChannelState.epoch() === startEpoch) draftChannelState.clear()
+          channelsChanged()
+          return true
+        }
+        if (draftChannelState.epoch() !== startEpoch) return false
+        expectedVersion = refreshed.expectedVersion
+        commandId = refreshed.commandId
+      }
+      await caller('channels.sessionBind', {
+        sessionId: input.sessionId,
+        extension: selection.extension,
+        instanceId: selection.instanceId,
+        targetId: selection.targetId,
+        mode: selection.mode,
+        verbosity: selection.verbosity,
         expectedVersion,
         commandId,
-      )
-      if (refreshed.alreadyBound) {
-        draftChannelState.clear()
-        channelsChanged()
-        return true
+      })
+      if (draftChannelState.epoch() === startEpoch) draftChannelState.clear()
+      channelsChanged()
+      return true
+    } catch (error) {
+      if (draftChannelState.epoch() === startEpoch) {
+        const message = error instanceof Error && error.message ? error.message : String(error)
+        draftChannelState.setBindError({ message, sessionId: input.sessionId, commandId, mode })
       }
-      expectedVersion = refreshed.expectedVersion
-      commandId = refreshed.commandId
+      throw error
+    } finally {
+      settled = true
+      if (inflightBind === entry) inflightBind = undefined
     }
-    await caller('channels.sessionBind', {
-      sessionId: input.sessionId,
-      extension: selection.extension,
-      instanceId: selection.instanceId,
-      targetId: selection.targetId,
-      mode: selection.mode,
-      verbosity: selection.verbosity,
-      expectedVersion,
-      commandId,
-    })
-    draftChannelState.clear()
-    channelsChanged()
-    return true
-  } catch (error) {
-    const message = error instanceof Error && error.message ? error.message : String(error)
-    draftChannelState.setBindError({ message, sessionId: input.sessionId, commandId, mode })
-    throw error
-  }
+  })()
+  entry.promise = promise
+  if (!settled) inflightBind = entry
+  return promise
 }
 
 const EMPTY_BINDINGS: ChannelBindingsSnapshot = { available: false, loaded: false, bySession: {} }
@@ -344,8 +397,8 @@ function createChannelBindingsStore() {
       dirty = true
       return
     }
-    inflight = Promise.resolve()
-      .then(async () => {
+    const current = Promise.resolve().then(async () => {
+      try {
         do {
           dirty = false
           const mine = epoch
@@ -375,10 +428,11 @@ function createChannelBindingsStore() {
             if (mine === epoch) update({ available: false, loaded: true, bySession: {} })
           }
         } while (dirty && listeners.size > 0)
-      })
-      .finally(() => {
-        inflight = undefined
-      })
+      } finally {
+        if (inflight === current) inflight = undefined
+      }
+    })
+    inflight = current
   }
 
   const invalidate = () => {

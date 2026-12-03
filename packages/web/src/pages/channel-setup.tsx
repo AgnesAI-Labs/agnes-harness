@@ -71,11 +71,20 @@ export function ChannelSetup({
   const busyRef = useRef(false)
   const queuedResume = useRef(false)
   const resolveCredentials = useRef<CredentialResolver>()
+  const onStageRef = useRef(onStage)
+  onStageRef.current = onStage
+  const zhRef = useRef(zh)
+  zhRef.current = zh
   const call = data.channelCall ?? data.call
   useEffect(() => {
     alive.current = true
+    return () => {
+      alive.current = false
+    }
+  }, [])
+  useEffect(() => {
     let current = true
-    onStage?.(1)
+    onStageRef.current?.(1)
     setContext(undefined)
     void call<ChannelContext>('channels.context', {
       extension: group.provider.extension,
@@ -96,13 +105,14 @@ export function ChannelSetup({
       })
       .catch(() => {
         if (current)
-          setMessage(zh ? '无法读取会话，请重新打开重试。' : 'Unable to read the session. Reopen to retry.')
+          setMessage(
+            zhRef.current ? '无法读取会话，请重新打开重试。' : 'Unable to read the session. Reopen to retry.',
+          )
       })
     return () => {
       current = false
-      alive.current = false
     }
-  }, [call, group.provider.extension, sessionId, source, zh, onStage])
+  }, [call, group.provider.extension, sessionId, source])
   const instanceIds = useMemo(() => (context ? [context.instanceId] : []), [context])
   const clearPending = () => {
     setPending(undefined)
@@ -207,6 +217,7 @@ export function ChannelSetup({
       }
     } finally {
       busyRef.current = false
+      queuedResume.current = false
       if (alive.current) setBusy(false)
     }
   }
@@ -253,6 +264,8 @@ export function ChannelSetup({
                 onChange={(id: string) => {
                   const next = group.instances.find((item) => item.id === id)
                   setSource(next)
+                  setAuthMode(defaultAuthMode(group.provider, Boolean(next)))
+                  setAuthCompletedMeta(undefined)
                   setValue(
                     next ?? {
                       id: '',

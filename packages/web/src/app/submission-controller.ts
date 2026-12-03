@@ -83,8 +83,7 @@ export function createSubmissionController(
     | 'titleRefresh'
   >,
 ) {
-  let referenceSessionPending: Promise<Session> | undefined
-  let attachmentSessionOpening: Promise<string> | undefined
+  let openingSession: { promise: Promise<Session>; requestCarryDraft(): void } | undefined
 
   function imageSubmissionFrameBytes(
     sessionId: string,
@@ -151,7 +150,10 @@ export function createSubmissionController(
 
   async function prepareComposerSession(options?: { carryDraft?: boolean }): Promise<Session> {
     if (context.current) return context.current
-    if (referenceSessionPending) return referenceSessionPending
+    if (openingSession) {
+      if (options?.carryDraft) openingSession.requestCarryDraft()
+      return openingSession.promise
+    }
     if (
       !context.draftingNew ||
       !context.selectedWorkspace?.available ||
@@ -160,9 +162,10 @@ export function createSubmissionController(
     )
       throw new Error(context.t('app.session.createFailed'))
     const epoch = context.sessionBinding.capture()
+    let carryDraft = Boolean(options?.carryDraft)
     context.sessionPending = true
     context.renderControls()
-    referenceSessionPending = (async () => {
+    const promise = (async () => {
       const key = context.pendingSessionKey ?? crypto.randomUUID()
       const draftModel = context.knownSessionModel
       const workspace = context.selectedWorkspace
@@ -180,12 +183,13 @@ export function createSubmissionController(
         sessionKey: key,
         ...newSessionOptions(),
       })
-      if (!context.sessionBinding.isCurrent(epoch)) throw new Error(context.t('app.session.selectionChanged'))
+      if (!context.sessionBinding.isCurrent(epoch) || !context.draftingNew)
+        throw new Error(context.t('app.session.selectionChanged'))
       const opening = context.open(created.id, {
         created,
         preserveSending: true,
         preserveDraftChannel: true,
-        ...(options?.carryDraft ? { carryDraft: true } : {}),
+        ...(carryDraft ? { carryDraft: true } : {}),
         ...(workspace ? { workspace } : {}),
         ...(draftModel ? { initialModel: draftModel } : {}),
       })
@@ -193,14 +197,20 @@ export function createSubmissionController(
       await opening
       if (!context.sessionBinding.isCurrent(openedBinding, created))
         throw new Error(context.t('app.session.selectionChanged'))
-      if (!context.current) throw new Error(context.t('app.session.createFailed'))
       draftChannelState.attachPendingSession(created.id)
-      return context.current
+      return context.current ?? created
     })()
+    const entry = {
+      promise,
+      requestCarryDraft: () => {
+        carryDraft = true
+      },
+    }
+    openingSession = entry
     try {
-      return await referenceSessionPending
+      return await promise
     } finally {
-      referenceSessionPending = undefined
+      if (openingSession === entry) openingSession = undefined
       if (context.sessionBinding.isCurrent(epoch)) {
         context.sessionPending = false
         context.renderControls()
@@ -603,54 +613,10 @@ export function createSubmissionController(
 
   async function prepareAttachmentSession(): Promise<string> {
     if (context.current) return context.current.id
-    if (attachmentSessionOpening) return attachmentSessionOpening
-    attachmentSessionOpening = (async () => {
-      if (
-        !context.draftingNew ||
-        !context.selectedWorkspace?.available ||
-        context.selectedWorkspace.managedRole === 'legacy' ||
-        !context.draftLoopAvailable() ||
-        context.loopCatalogPending
-      )
-        throw new Error(context.t('app.session.createFailed'))
-      const workspace = context.selectedWorkspace
-      const model = context.knownSessionModel
-      const epoch = context.sessionBinding.capture()
-      const key = context.pendingSessionKey ?? crypto.randomUUID()
-      context.pendingSessionKey = key
-      if (
-        context.draftBundles.some(
-          (id) => !context.runtimeCatalog?.bundles?.some((bundle) => bundle.id === id),
-        )
-      )
-        throw new Error(context.settingsText('bundleUnavailable'))
-      const created = await context.client.session.new({
-        cwd: workspace.path,
-        sessionKey: key,
-        ...newSessionOptions(),
-      })
-      if (!context.sessionBinding.isCurrent(epoch) || !context.draftingNew)
-        throw new Error(context.t('app.session.selectionChanged'))
-      const opening = context.open(created.id, {
-        created,
-        preserveSending: true,
-        preserveDraftChannel: true,
-        workspace,
-        // Opening a session for an upload clears the composer; carry the text the user already
-        // typed into the new draft session instead of dropping it.
-        carryDraft: true,
-        ...(model ? { initialModel: model } : {}),
-      })
-      const openedBinding = context.sessionBinding.capture()
-      await opening
-      if (!context.sessionBinding.isCurrent(openedBinding, created))
-        throw new Error(context.t('app.session.selectionChanged'))
-      draftChannelState.attachPendingSession(created.id)
-      return created.id
-    })().finally(() => {
-      attachmentSessionOpening = undefined
-    })
-    return attachmentSessionOpening
+    // Opening a session for an upload clears the composer; carry the text the user already
+    // typed into the new draft session instead of dropping it.
+    const session = await prepareComposerSession({ carryDraft: true })
+    return session.id
   }
 
   registerDraftChannelBridge({ prepareComposerSession, submitComposer })

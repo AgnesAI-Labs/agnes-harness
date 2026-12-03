@@ -254,6 +254,28 @@ function buildStepSignal(parent: AbortSignal, timeoutMs: number): { signal: Abor
   }
 }
 
+const cancelledFlows = new WeakSet<object>()
+
+async function cancelFlowOnce(flow: unknown, stepTimeoutMs: number): Promise<void> {
+  if (!flow || typeof flow !== 'object') return
+  const candidate = flow as Partial<ChannelAuthFlow>
+  if (typeof candidate.cancel !== 'function' || cancelledFlows.has(flow)) return
+  cancelledFlows.add(flow)
+  const cancelAbort = new AbortController()
+  const cancelTimer = setTimeout(() => cancelAbort.abort('cancel-timeout'), Math.min(stepTimeoutMs, 5_000))
+  cancelTimer.unref?.()
+  try {
+    await raceWithSignal(
+      Promise.resolve().then(() => candidate.cancel?.()),
+      cancelAbort.signal,
+    )
+  } catch {
+    // Never propagate plugin cleanup exceptions or timeouts.
+  } finally {
+    clearTimeout(cancelTimer)
+  }
+}
+
 async function persistCompletedStep(
   attempt: AuthAttempt,
   step: Extract<ChannelAuthStep, { state: 'completed' }>,
@@ -436,20 +458,7 @@ export function createChannelAuthManager(deps: ChannelAuthManagerDeps): ChannelA
     clearTimeout(attempt.timer)
     if (attempts.get(attempt.attemptId) === attempt) attempts.delete(attempt.attemptId)
     if (!attempt.abort.signal.aborted) attempt.abort.abort(reason)
-    if (!attempt.flow.cancel) return
-    const cancelAbort = new AbortController()
-    const cancelTimer = setTimeout(() => cancelAbort.abort('cancel-timeout'), Math.min(stepTimeoutMs, 5_000))
-    cancelTimer.unref?.()
-    try {
-      await raceWithSignal(
-        Promise.resolve().then(() => attempt.flow.cancel?.()),
-        cancelAbort.signal,
-      )
-    } catch {
-      // Never propagate plugin cleanup exceptions or timeouts.
-    } finally {
-      clearTimeout(cancelTimer)
-    }
+    await cancelFlowOnce(attempt.flow, stepTimeoutMs)
   }
 
   const runFlowCall = async (
@@ -463,12 +472,26 @@ export function createChannelAuthManager(deps: ChannelAuthManagerDeps): ChannelA
         Promise.resolve().then(() => invoke(stepSignal.signal)),
         stepSignal.signal,
       )
-      attempt.assertCurrent()
+      try {
+        attempt.assertCurrent()
+      } catch {
+        throw rpcError('CAPABILITY_DENIED')
+      }
       return await validateAndProcessStep(attempt, step, deps, closeAttempt)
     } catch (error) {
+      let current = true
+      try {
+        attempt.assertCurrent()
+      } catch {
+        current = false
+      }
+      const abortReason = attempt.abort.signal.aborted ? attempt.abort.signal.reason : undefined
+      const unloadedOrClosed =
+        !current || managerClosed || abortReason === 'unloaded' || abortReason === 'shutdown'
       const timedOutOrAborted = stepSignal.signal.aborted || attempt.abort.signal.aborted
-      await closeAttempt(attempt, 'error')
+      await closeAttempt(attempt, unloadedOrClosed ? 'unloaded' : 'error')
       if (isRpcError(error)) throw error
+      if (unloadedOrClosed) throw rpcError('CAPABILITY_DENIED')
       if (timedOutOrAborted) throw rpcError('REQUEST_TIMEOUT')
       throw rpcError('INTERNAL_ERROR')
     } finally {
@@ -528,6 +551,7 @@ export function createChannelAuthManager(deps: ChannelAuthManagerDeps): ChannelA
       timer.unref?.()
       const startTimer = setTimeout(() => abort.abort('start-timeout'), stepTimeoutMs)
       startTimer.unref?.()
+      let producedFlow: ChannelAuthFlow | undefined
       try {
         const startPromise = Promise.resolve().then(() =>
           entry.startAuth!({
@@ -537,19 +561,28 @@ export function createChannelAuthManager(deps: ChannelAuthManagerDeps): ChannelA
             log: createAuthLog(deps.log, entry.extension, entry.manifest.id),
           }),
         )
-        void startPromise.then(
-          (lateFlow) => {
-            if ((managerClosed || abort.signal.aborted) && !attempt) {
-              void lateFlow?.cancel?.()?.catch(() => undefined)
-            }
-          },
-          () => undefined,
-        )
+        void startPromise
+          .then(
+            (lateFlow) => {
+              if ((managerClosed || abort.signal.aborted) && !attempt) {
+                return cancelFlowOnce(lateFlow, stepTimeoutMs)
+              }
+              return undefined
+            },
+            () => undefined,
+          )
+          .catch(() => undefined)
         const flow = await raceWithSignal(startPromise, abort.signal)
+        producedFlow = flow
         if (!flow || typeof flow.next !== 'function') throw rpcError('INTERNAL_ERROR')
-        entry.assertCurrent()
+        try {
+          entry.assertCurrent()
+        } catch {
+          throw rpcError('CAPABILITY_DENIED')
+        }
         if (managerClosed || abort.signal.aborted) {
-          await flow.cancel?.().catch(() => undefined)
+          const reason = abort.signal.aborted ? abort.signal.reason : undefined
+          if (reason === 'start-timeout' || reason === 'timeout') throw rpcError('REQUEST_TIMEOUT')
           throw rpcError('CAPABILITY_DENIED')
         }
         attempt = {
@@ -569,6 +602,7 @@ export function createChannelAuthManager(deps: ChannelAuthManagerDeps): ChannelA
         clearTimeout(timer)
         const abortReason = abort.signal.aborted ? abort.signal.reason : undefined
         if (!abort.signal.aborted) abort.abort('start-failed')
+        if (!attempt && producedFlow) await cancelFlowOnce(producedFlow, stepTimeoutMs)
         if (isRpcError(error)) throw error
         if (abortReason === 'start-timeout' || abortReason === 'timeout') throw rpcError('REQUEST_TIMEOUT')
         if (managerClosed || abortReason === 'unloaded' || abortReason === 'shutdown')

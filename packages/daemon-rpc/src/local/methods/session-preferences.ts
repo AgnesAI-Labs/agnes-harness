@@ -57,6 +57,7 @@ export function registerSessionPreferences(
   store: SessionPreferencesStore,
   hooks?: {
     onArchived?(sessionId: string): Promise<void> | void
+    onUnarchived?(sessionId: string): Promise<void> | void
   },
 ): void {
   const requireSession = async (sessionId: string, context: CallContext) => {
@@ -86,6 +87,12 @@ export function registerSessionPreferences(
         await hooks.onArchived(request.sessionId)
       } catch {
         // Best-effort channel detach must never block archiving a session.
+      }
+    } else if (!request.archived && hooks?.onUnarchived) {
+      try {
+        await hooks.onUnarchived(request.sessionId)
+      } catch {
+        // Best-effort pending-detach cleanup must never block unarchiving a session.
       }
     }
     return preferences

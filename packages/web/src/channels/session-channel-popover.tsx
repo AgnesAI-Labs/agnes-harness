@@ -321,14 +321,14 @@ export function SessionChannelPopoverContent({
   }, [instances, selectedKey])
 
   useEffect(() => {
-    if (mode !== 'draft' || !draftSelection) return
+    if (!draftSelection) return
     const matched = instances.find(
       (item) => item.extension === draftSelection.extension && item.id === draftSelection.instanceId,
     )
     if (matched && matched.version !== draftSelection.expectedVersion) {
       onUpdateDraft({ expectedVersion: matched.version })
     }
-  }, [mode, instances, draftSelection, onUpdateDraft])
+  }, [instances, draftSelection, onUpdateDraft])
 
   const selectedInstance =
     instances.find((item) => instanceKey(item.extension, item.id) === selectedKey) ?? instances[0]
@@ -399,14 +399,14 @@ export function SessionChannelPopoverContent({
         </section>
       )}
 
-      {mode === 'draft' && draftSelection && (
+      {draftSelection && activeBindings.length === 0 && (
         <DraftSelectionCard
           selection={draftSelection}
           busy={busy}
           zh={zh}
           onUpdate={onUpdateDraft}
           onClear={onClearDraft}
-          onCreateNow={onCreateNow}
+          onCreateNow={mode === 'draft' ? onCreateNow : undefined}
         />
       )}
 

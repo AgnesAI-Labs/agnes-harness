@@ -1425,4 +1425,50 @@ describe('Outbound', () => {
       refs.close()
     }
   })
+
+  it('persists ref.accountId returned by adapter.send in deliverNode and recoverIntent when target lacks accountId', async () => {
+    const client = createFakeClient()
+    const adapter = new FakeChannel()
+    const origSend = adapter.send.bind(adapter)
+    adapter.send = async (target, msg) => {
+      const ref = await origSend(target, msg)
+      return { ...ref, accountId: 'acct-from-ref' }
+    }
+    const cache = new SessionCache(client, { cwd: '/workspace', preset: 'channel' })
+    const { session } = await cache.get('k-ref-acct')
+    const refs = new RefStore(':memory:')
+    const outbound = new Outbound({
+      adapter,
+      refs,
+      cache,
+      cfg: { outbound: { costLine: false } },
+      caps: adapter.capabilities(),
+      limits: FAKE_MANIFEST.limits,
+      log,
+      rates: { sessionPerSec: 10_000 },
+    })
+    refs.putIntent('k-ref-acct', session.id, {
+      nodeId: 'rec-acct',
+      hash: 'h-rec-acct',
+      index: 0,
+      pieceHash: 'p-rec-acct',
+      piece: { blocks: [{ kind: 'text', markdown: 'recovered without lane account' }] },
+      target: { chatId: 'chat-1', deliveryKey: 'dk-rec-acct' },
+      parts: [],
+      isUpdate: false,
+    })
+    outbound.attach('k-ref-acct', session, { chatId: 'chat-1' })
+    client.setTimeline(
+      'k-ref-acct',
+      timeline([{ kind: 'assistant', id: 'a-ref-acct', seq: 1, text: 'delivered without lane account' }], 1),
+    )
+    try {
+      await outbound.flush('k-ref-acct')
+      expect(refs.getState('k-ref-acct', 'rec-acct', session.id)?.parts[0]?.accountId).toBe('acct-from-ref')
+      expect(refs.getState('k-ref-acct', 'a-ref-acct', session.id)?.parts[0]?.accountId).toBe('acct-from-ref')
+    } finally {
+      await outbound.stop()
+      refs.close()
+    }
+  })
 })

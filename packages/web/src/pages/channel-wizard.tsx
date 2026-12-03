@@ -274,6 +274,7 @@ export function ConnectionWizard({
       }
     } finally {
       busyRef.current = false
+      queuedResume.current = false
       if (alive.current) setBusy(false)
     }
   }

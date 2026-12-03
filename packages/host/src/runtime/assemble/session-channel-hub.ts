@@ -1,7 +1,9 @@
 import { createHash } from 'node:crypto'
 import type { ChannelRuntime } from '@agnes/extension-api'
+import { extractChannelErrorCode } from '@agnes/host-extensions/profile/channel-read-helpers'
 import type { ProfileManagedResources } from '@agnes/host-extensions/profile/managed'
 import {
+  markPreSendUnavailable,
   type SessionChannelAttachmentRecord,
   SessionChannelHub,
 } from '@agnes/host-extensions/profile/session-channel-hub'
@@ -11,7 +13,18 @@ function assertAttachmentCurrent(active: { assertCurrent(): void }): void {
   try {
     active.assertCurrent()
   } catch {
-    throw rpcError('SEMANTIC_REJECTED', { code: 'CHANNEL_UNAVAILABLE' })
+    throw markPreSendUnavailable(rpcError('SEMANTIC_REJECTED', { code: 'CHANNEL_UNAVAILABLE' }))
+  }
+}
+
+function isBridgePreSendUnavailable(error: unknown): boolean {
+  try {
+    return (
+      Boolean(error && typeof error === 'object') &&
+      extractChannelErrorCode(error, '') === 'CHANNEL_UNAVAILABLE'
+    )
+  } catch {
+    return false
   }
 }
 
@@ -69,7 +82,14 @@ export function createProcessSessionChannelHub(profileManaged: ProfileManagedRes
           },
           post: async (text, deliveryKey) => {
             assertAttachmentCurrent(active)
-            return await item.post(text, deliveryKey)
+            try {
+              return await item.post(text, deliveryKey)
+            } catch (error) {
+              if (isBridgePreSendUnavailable(error)) {
+                throw markPreSendUnavailable(error as object)
+              }
+              throw error
+            }
           },
         })
       }

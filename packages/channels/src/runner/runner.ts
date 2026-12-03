@@ -103,7 +103,7 @@ export type Runner = {
   onEvent(handler: (event: ChannelEvent) => void): void
   unlink(key: string): Promise<void>
   baseline(sessionId: string): Promise<number>
-  activate(key: string, target: ChatTarget): Promise<void>
+  activate(key: string, target: ChatTarget | (() => ChatTarget)): Promise<void>
   updateTarget(key: string, target: ChatTarget): void
   watchManaged(
     key: string,
@@ -192,6 +192,7 @@ export function createRunner(dependencies: RunnerDeps): Runner {
     log: dependencies.log,
     signal: abort.signal,
     assertSendable: () => transport.assertSendable(),
+    onSent: (ref) => sentEchoes.remember(ref),
     ...(dependencies.now === undefined ? {} : { clock: dependencies.now }),
     validateSlotAction: async (sessionKey, event, requestSeq, actionId) => {
       if (event.kind !== 'cardAction') return false
@@ -248,6 +249,7 @@ export function createRunner(dependencies: RunnerDeps): Runner {
     config: dependencies.cfg,
     signal: abort.signal,
     assertSendable: () => transport.assertSendable(),
+    onSent: (ref) => sentEchoes.remember(ref),
     maxPendingLanes: maxTrackedSessions,
     log: dependencies.log,
     handleText: (key, session, event) => approval.handleText(key, session, event),
@@ -345,8 +347,9 @@ export function createRunner(dependencies: RunnerDeps): Runner {
         transport.assertSendable()
       }
       if (abort.signal.aborted || !cache.owns(key, session)) return
-      targets.set(key, target)
-      attachOutbound(key, session, target)
+      const liveTarget = typeof target === 'function' ? target() : target
+      targets.set(key, liveTarget)
+      attachOutbound(key, session, liveTarget)
       inbound.resume(key)
       await outbound.flush(key)
     },

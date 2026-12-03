@@ -130,7 +130,7 @@ it('derives connection identity from the owned session, merges connections and r
     instanceId: context.instanceId,
     configurationRevision: overview.channels[0]!.configurationRevision,
     operationId: 'configure-1',
-    credentialRefs: {},
+    credentialRefs: refs,
   }
   expect(context).toMatchObject({ workspace: 'D:/owned', agent: 'default', title: 'Owned session' })
   expect(await f.api.configure(params)).toMatchObject({ receipt: { state: 'completed' } })
@@ -263,9 +263,88 @@ it('shows authorized session names and hides inaccessible binding identities whi
       replaceId: 'old',
       operationId: 'operation',
       configurationRevision: overview.channels[0]!.configurationRevision,
+      credentialRefs: refs,
+    }),
+  ).rejects.toThrow()
+})
+
+it('fails closed on missing health/bindings and enforces prototype-safe credentialRefs validation in legacy configure()', async () => {
+  const f = fixture()
+  f.setConfiguration({
+    instances: [{ id: 'old', workspace: 'D:/owned', agent: 'default', credentialRefs: refs }],
+  })
+  const rev = (await f.api.overview()).channels[0]!.configurationRevision!
+  const context = await f.api.context('plugin/chat', 'owned')
+
+  // 1. replaceId with missing health entry or missing health.bindings must fail closed (never overwrite)
+  const origCall = f.call.getMockImplementation()!
+  for (const checkInstances of [[], [{ id: 'old', version: 7, connection: null }]]) {
+    f.call.mockImplementation(async (method, params) =>
+      params?.service === 'channel.check'
+        ? { output: { instances: checkInstances } }
+        : origCall(method, params),
+    )
+    await expect(
+      f.api.configure({
+        extension: 'plugin/chat',
+        sessionId: 'owned',
+        instanceId: context.instanceId,
+        replaceId: 'old',
+        operationId: `legacy-missing-health-${checkInstances.length}`,
+        configurationRevision: rev,
+        credentialRefs: refs,
+      }),
+    ).rejects.toThrow()
+  }
+  f.call.mockImplementation(origCall)
+
+  // 2. Invalid credentialRefs (missing required, undeclared, non-secret://, prototype __proto__) are refused
+  for (const badRefs of [
+    {},
+    { appId: refs.appId },
+    { ...refs, extra: 'secret://generic/x' },
+    { appId: 'not-a-secret-ref', appSecret: refs.appSecret },
+    JSON.parse(
+      '{"__proto__":"secret://generic/pwn","appId":"secret://generic/a","appSecret":"secret://generic/b"}',
+    ),
+  ]) {
+    await expect(
+      f.api.configure({
+        extension: 'plugin/chat',
+        sessionId: 'owned',
+        instanceId: context.instanceId,
+        operationId: `legacy-bad-refs-${JSON.stringify(badRefs)}`,
+        configurationRevision: rev,
+        credentialRefs: badRefs,
+      }),
+    ).rejects.toThrow()
+  }
+
+  // 3. Prototype-chain required key (`toString`) cannot be satisfied via Object.prototype.toString
+  f.call.mockImplementation(async (method, params) => {
+    if (method === '_agnes/v1/channels.catalog')
+      return {
+        providers: [
+          {
+            extension: 'plugin/chat',
+            bindingAvailable: true,
+            manifest: { id: 'chat', credentials: { required: ['toString'], optional: ['constructor'] } },
+          },
+        ],
+      }
+    return origCall(method, params)
+  })
+  await expect(
+    f.api.configure({
+      extension: 'plugin/chat',
+      sessionId: 'owned',
+      instanceId: context.instanceId,
+      operationId: 'legacy-proto-required',
+      configurationRevision: rev,
       credentialRefs: {},
     }),
   ).rejects.toThrow()
+  expect(configures(f)).toHaveLength(0)
 })
 
 const refs = { appId: 'secret://generic/app-id', appSecret: 'secret://generic/app-secret' }

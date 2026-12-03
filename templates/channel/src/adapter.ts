@@ -115,29 +115,56 @@ export function createChannelAdapter(input: {
     async connect(options: ConnectOptions): Promise<void> {
       const startEpoch = epoch
       await detach()
-      if (epoch !== startEpoch + 1 || options.signal.aborted) return
+      if (options.signal.aborted) {
+        options.signal.throwIfAborted()
+        throw new DOMException('Aborted', 'AbortError')
+      }
+      if (epoch !== startEpoch + 1) return
       const myEpoch = ++epoch
       const controller = new AbortController()
       const handleAbort = () => {
-        if (myEpoch === epoch) void detach()
+        if (myEpoch === epoch) void detach().catch(() => undefined)
       }
       callerSignal = options.signal
       onCallerAbort = handleAbort
       connectionAbort = controller
       options.signal.addEventListener('abort', handleAbort, { once: true })
 
-      const opened = await gateway.connect({
-        credentials: options.credentials,
-        config,
-        signal: controller.signal,
-        onMessage: (event) => {
-          // Epoch fence: ignore any late event from a disconnected or aborted connection.
-          if (myEpoch !== epoch || controller.signal.aborted || options.signal.aborted) return
-          options.onEvent(event)
-        },
-      })
+      let opened: StarterGatewayConnection
+      try {
+        opened = await gateway.connect({
+          credentials: options.credentials,
+          config,
+          signal: controller.signal,
+          onMessage: (event) => {
+            // Epoch fence: ignore any late event from a disconnected or aborted connection.
+            if (myEpoch !== epoch || controller.signal.aborted || options.signal.aborted) return
+            options.onEvent(event)
+          },
+        })
+      } catch (error) {
+        options.signal.removeEventListener('abort', handleAbort)
+        if (myEpoch === epoch) {
+          callerSignal = undefined
+          onCallerAbort = undefined
+          connectionAbort = undefined
+          controller.abort()
+        }
+        throw error
+      }
       if (myEpoch !== epoch || controller.signal.aborted || options.signal.aborted) {
+        options.signal.removeEventListener('abort', handleAbort)
+        if (myEpoch === epoch) {
+          callerSignal = undefined
+          onCallerAbort = undefined
+          connectionAbort = undefined
+          controller.abort()
+        }
         await opened.close()
+        if (options.signal.aborted) {
+          options.signal.throwIfAborted()
+          throw new DOMException('Aborted', 'AbortError')
+        }
         return
       }
       connection = opened

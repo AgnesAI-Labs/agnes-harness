@@ -342,8 +342,13 @@ function registerSessionEndpoints(
       detachPersistedChannels: o.detachPersistedChannels,
       pendingDetaches: state.pendingChannelDetaches,
     })
-  sessionPrefs.registerSessionPreferences(ep, lister, preferences, { onArchived: detachArchived })
-  registerSessionMethods(ep, pool, cx, o.sessionViewRead, state.pendingChannelDetaches)
+  sessionPrefs.registerSessionPreferences(ep, lister, preferences, {
+    onArchived: detachArchived,
+    onUnarchived: (id) => state.pendingChannelDetaches.remove(id),
+  })
+  registerSessionMethods(ep, pool, cx, o.sessionViewRead, state.pendingChannelDetaches, {
+    isArchived: (id) => preferences.get(id).archived,
+  })
   registerWorkspaces(ep, workspaceCatalog, {
     running: (id) => Boolean(registry.get(id)?.inflight || registry.get(id)?.session.running),
     archive: (id) => {

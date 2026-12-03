@@ -51,6 +51,18 @@ export class PendingChannelDetaches {
     this.memory.delete(sessionId)
   }
 
+  has(sessionId: string): boolean {
+    if (this.table) {
+      return (
+        this.table.get<{ session_key: string }>(
+          'SELECT session_key FROM pending_channel_detaches WHERE session_key = ?',
+          [sessionId],
+        ) !== undefined
+      )
+    }
+    return this.memory.has(sessionId)
+  }
+
   list(): Array<{ sessionId: string; workspace?: string }> {
     if (this.table) {
       return this.table
@@ -70,27 +82,41 @@ export class PendingChannelDetaches {
     }))
   }
 
-  async drain(link: Pick<WorkerLink, 'alive' | 'command'>, audit?: ArchiveAudit): Promise<void> {
+  async drain(
+    link: Pick<WorkerLink, 'alive' | 'command'>,
+    audit?: ArchiveAudit,
+    options?: Readonly<{ isArchived?: (sessionId: string) => boolean }>,
+  ): Promise<void> {
     if (this.draining) return this.draining
-    const pending = this.list()
-    if (pending.length === 0 || !link.alive) return
+    if (!link.alive || this.list().length === 0) return
     const run = (async () => {
-      for (const entry of pending) {
-        if (!link.alive) break
-        try {
-          await link.command(
-            'channels.detachSession',
-            { sessionId: entry.sessionId, ...(entry.workspace ? { workspace: entry.workspace } : {}) },
-            { timeoutMs: 10_000 },
-          )
-          this.remove(entry.sessionId)
-        } catch (error) {
-          audit?.({
-            kind: 'worker.log',
-            sessionKey: entry.sessionId,
-            level: 'warn',
-            message: `failed to drain pending channel detach: ${error instanceof Error ? error.message : String(error)}`,
-          })
+      const attempted = new Set<string>()
+      while (link.alive) {
+        const batch = this.list().filter((entry) => !attempted.has(entry.sessionId))
+        if (batch.length === 0) break
+        for (const entry of batch) {
+          if (!link.alive) break
+          attempted.add(entry.sessionId)
+          if (!this.has(entry.sessionId)) continue
+          if (options?.isArchived && !options.isArchived(entry.sessionId)) {
+            this.remove(entry.sessionId)
+            continue
+          }
+          try {
+            await link.command(
+              'channels.detachSession',
+              { sessionId: entry.sessionId, ...(entry.workspace ? { workspace: entry.workspace } : {}) },
+              { timeoutMs: 10_000 },
+            )
+            this.remove(entry.sessionId)
+          } catch (error) {
+            audit?.({
+              kind: 'worker.log',
+              sessionKey: entry.sessionId,
+              level: 'warn',
+              message: `failed to drain pending channel detach: ${error instanceof Error ? error.message : String(error)}`,
+            })
+          }
         }
       }
     })().finally(() => {
@@ -131,15 +157,17 @@ export async function detachArchivedSessionChannels(
       })
     }
   }
-  try {
-    offline?.detachPersistedChannels?.(sessionId)
-  } catch (error) {
-    audit?.({
-      kind: 'worker.log',
-      sessionKey: sessionId,
-      level: 'warn',
-      message: `failed to scrub persisted channel bindings on archive: ${error instanceof Error ? error.message : String(error)}`,
-    })
+  if (!pool.businessWorker()?.link.alive) {
+    try {
+      offline?.detachPersistedChannels?.(sessionId)
+    } catch (error) {
+      audit?.({
+        kind: 'worker.log',
+        sessionKey: sessionId,
+        level: 'warn',
+        message: `failed to scrub persisted channel bindings on archive: ${error instanceof Error ? error.message : String(error)}`,
+      })
+    }
   }
   offline?.pendingDetaches?.add(sessionId, workspace)
 }
@@ -155,6 +183,7 @@ export function registerSessionMethods(
     Pick<LocalContext, 'auth'>,
   viewRead?: SessionViewRead,
   pendingDetaches?: PendingChannelDetaches,
+  options?: Readonly<{ isArchived?: (sessionId: string) => boolean }>,
 ): void {
   const owner = requireSessionOwner(context)
   registerWorkspaceReveal(endpoint, context.workspaces, {
@@ -166,7 +195,7 @@ export function registerSessionMethods(
   })
   const acquireWorker = async () => {
     const link = await pool.acquireSharedWorker()
-    await pendingDetaches?.drain(link)
+    await pendingDetaches?.drain(link, undefined, options)
     return link
   }
   registerSessionChannels(endpoint, {

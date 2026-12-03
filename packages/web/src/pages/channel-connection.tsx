@@ -10,6 +10,22 @@ import { RemoveConnection } from './channel-remove.js'
 import type { ChannelGroup, ManagedInstance } from './channel-types.js'
 import type { HomePageData } from './host.js'
 
+const DETERMINISTIC_UNBIND_REFUSALS = new Set([
+  'SEMANTIC_REJECTED',
+  'ID_CONFLICT',
+  'CAPABILITY_DENIED',
+  'INVALID_REQUEST',
+  'NOT_FOUND',
+])
+
+function refusalCode(error: unknown): string | undefined {
+  if (!error || typeof error !== 'object') return undefined
+  const direct = (error as { code?: unknown }).code
+  if (typeof direct === 'string') return direct
+  const nested = (error as { data?: { code?: unknown } }).data?.code
+  return typeof nested === 'string' ? nested : undefined
+}
+
 export function ConnectionCard({
   data,
   group,
@@ -25,6 +41,9 @@ export function ConnectionCard({
   const [busy, setBusy] = useState(false)
   const [removing, setRemoving] = useState(false)
   const [message, setMessage] = useState('')
+  const [pendingKey, setPendingKey] = useState<string>()
+  const alive = useRef(true)
+  const busyRef = useRef(false)
   const pending = useRef<{
     key: string
     commandId: string
@@ -34,6 +53,12 @@ export function ConnectionCard({
     expectedVersion: number
   }>()
   useEffect(() => {
+    alive.current = true
+    return () => {
+      alive.current = false
+    }
+  }, [])
+  useEffect(() => {
     if (
       pending.current &&
       !row.bindings.some(
@@ -42,12 +67,15 @@ export function ConnectionCard({
       )
     ) {
       pending.current = undefined
+      setPendingKey(undefined)
       setMessage('')
     }
   }, [row.bindings])
   const unbind = async (sessionId: string, targetId: string) => {
+    if (busyRef.current) return
     const key = `${sessionId}:${targetId}`
     if (pending.current && pending.current.key !== key) return
+    busyRef.current = true
     pending.current ??= {
       key,
       commandId: crypto.randomUUID(),
@@ -56,6 +84,7 @@ export function ConnectionCard({
       instanceId: row.id,
       expectedVersion: row.version,
     }
+    setPendingKey(pending.current.key)
     setBusy(true)
     setMessage('')
     try {
@@ -68,15 +97,31 @@ export function ConnectionCard({
         commandId: pending.current.commandId,
       })
       pending.current = undefined
+      if (alive.current) setPendingKey(undefined)
       channelsChanged()
-    } catch {
-      setMessage(
-        zh
-          ? '解绑未确认，请重试以核对同一次操作。'
-          : 'Unbind unconfirmed. Retry to reconcile the same operation.',
-      )
+    } catch (error) {
+      const code = refusalCode(error)
+      if (code && DETERMINISTIC_UNBIND_REFUSALS.has(code)) {
+        pending.current = undefined
+        channelsChanged()
+        if (alive.current) {
+          setPendingKey(undefined)
+          setMessage(
+            zh
+              ? '连接状态已变化或操作被拒绝，已刷新状态，请核对后重试。'
+              : 'Unbind could not be applied because connection state changed or the request was refused. State refreshed; review and try again.',
+          )
+        }
+      } else if (alive.current) {
+        setMessage(
+          zh
+            ? '解绑未确认，请重试以核对同一次操作。'
+            : 'Unbind unconfirmed. Retry to reconcile the same operation.',
+        )
+      }
     } finally {
-      setBusy(false)
+      busyRef.current = false
+      if (alive.current) setBusy(false)
     }
   }
   const first = row.bindings[0]
@@ -158,7 +203,7 @@ export function ConnectionCard({
         <ChannelStatus state={connectionState} zh={zh} />
         <Button
           size="small"
-          disabled={busy || removing || !!pending.current || row.unavailable}
+          disabled={busy || removing || !!pendingKey || row.unavailable}
           onClick={() => openChannelDialog({ extension: group.provider.extension, instanceId: row.id })}
         >
           {connectionState === 'auth-expired'
@@ -218,10 +263,7 @@ export function ConnectionCard({
                   appearance="ghost"
                   size="small"
                   disabled={
-                    busy ||
-                    removing ||
-                    row.unavailable ||
-                    (!!pending.current && pending.current.key !== bindingKey)
+                    busy || removing || row.unavailable || (!!pendingKey && pendingKey !== bindingKey)
                   }
                   onClick={() => void unbind(binding.sessionId, binding.targetId)}
                 >
@@ -242,7 +284,7 @@ export function ConnectionCard({
               size="small"
               appearance="ghost"
               disabled={
-                busy || removing || !!pending.current || row.unavailable || !group.provider.bindingAvailable
+                busy || removing || !!pendingKey || row.unavailable || !group.provider.bindingAvailable
               }
               onClick={() =>
                 openChannelDialog({ extension: group.provider.extension, instanceId: row.id, rebind: true })
@@ -258,7 +300,7 @@ export function ConnectionCard({
               onPending={setRemoving}
               disabled={
                 busy ||
-                !!pending.current ||
+                !!pendingKey ||
                 row.unavailable ||
                 row.statusUnavailable === true ||
                 !!group.error ||
@@ -283,9 +325,37 @@ export function ConnectionCard({
         </div>
       </Disclosure>
       {message && (
-        <p className="channel-connection-error" role="alert">
-          {message}
-        </p>
+        <div className="channel-connection-error" role="alert">
+          <p>{message}</p>
+          {pendingKey && !busy && pending.current && (
+            <div className="channel-card-actions">
+              <Button
+                size="small"
+                appearance="primary"
+                data-testid="channel-unbind-retry"
+                disabled={removing || row.unavailable}
+                onClick={() => {
+                  if (pending.current) void unbind(pending.current.sessionId, pending.current.targetId)
+                }}
+              >
+                {zh ? '重试解绑' : 'Retry unbind'}
+              </Button>
+              <Button
+                size="small"
+                appearance="ghost"
+                data-testid="channel-unbind-cancel"
+                onClick={() => {
+                  pending.current = undefined
+                  setPendingKey(undefined)
+                  setMessage('')
+                  channelsChanged()
+                }}
+              >
+                {zh ? '取消等待' : 'Cancel'}
+              </Button>
+            </div>
+          )}
+        </div>
       )}
     </article>
   )

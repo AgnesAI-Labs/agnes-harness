@@ -1066,17 +1066,33 @@ it.skipIf(process.platform === 'win32')(
         commandId: 'e2e-rebind-1',
       })
       expect(rebound.bindings).toMatchObject([{ targetId: teamTarget!.id, mode: 'context-only' }])
-      // Deleting the session's workspace directory must NOT prevent unbinding its channel attachment.
+      // Deleting the session's workspace directory must NOT prevent listing existing bindings or unbinding.
       rmSync(workspace, { recursive: true, force: true })
+      const listedAfterDelete = await workbench.sessionList({ sessionId: forked.id })
+      const deskBotAfterDelete = listedAfterDelete.channels
+        .find((group) => group.extension === extension)
+        ?.instances.find((instance) => instance.id === 'desk-bot')
+      expect(
+        deskBotAfterDelete,
+        'session.channels.list exposes bound instance even after workspace deletion',
+      ).toBeDefined()
+      expect(deskBotAfterDelete?.bindings).toMatchObject([{ targetId: teamTarget!.id, mode: 'context-only' }])
+      expect(deskBotAfterDelete?.targets).toEqual([])
+      expect(deskBotAfterDelete?.version).toBe(rebound.version)
       const unbound = await workbench.sessionUnbind({
         sessionId: forked.id,
         extension,
         instanceId: 'desk-bot',
         targetId: teamTarget!.id,
-        expectedVersion: rebound.version,
+        expectedVersion: deskBotAfterDelete!.version,
         commandId: 'e2e-unbind-1',
       })
       expect(unbound.bindings).toEqual([])
+      const listedAfterUnbind = await workbench.sessionList({ sessionId: forked.id })
+      const deskBotAfterUnbind = listedAfterUnbind.channels
+        .find((group) => group.extension === extension)
+        ?.instances.find((instance) => instance.id === 'desk-bot')
+      expect(deskBotAfterUnbind).toBeUndefined()
     } catch (error) {
       failures.push(
         new Error(`${String(error)}\nSource daemon stderr:\n${running.log.stderr}`, { cause: error }),

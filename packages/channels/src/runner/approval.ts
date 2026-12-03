@@ -61,6 +61,7 @@ type Dependencies = {
   clock?: () => number
   signal?: AbortSignal
   assertSendable?: () => void
+  onSent?: (ref: MessageRef) => void
   slotActionTimeoutMs?: number
   validateSlotAction?: (
     sessionKey: string,
@@ -400,13 +401,16 @@ export class Approval {
             signal.throwIfAborted()
             this.dependencies.signal?.throwIfAborted()
             this.dependencies.assertSendable?.()
-            await this.dependencies.adapter.send(chat, { blocks: [{ kind: 'text', markdown }] })
+            const planRef = await this.dependencies.adapter.send(chat, {
+              blocks: [{ kind: 'text', markdown }],
+            })
+            this.dependencies.onSent?.(planRef)
           }
         }
         signal.throwIfAborted()
         this.dependencies.signal?.throwIfAborted()
         this.dependencies.assertSendable?.()
-        return this.dependencies.adapter.send(
+        const sent = await this.dependencies.adapter.send(
           chat,
           this.dependencies.adapter.renderApproval({
             requestSeq,
@@ -417,6 +421,8 @@ export class Approval {
             ...(requesterUserId === undefined ? {} : { requesterUserId }),
           }),
         )
+        this.dependencies.onSent?.(sent)
+        return sent
       })()
       const abort = () => {
         const pending = this.pending.get(requestSeq)
@@ -499,10 +505,11 @@ export class Approval {
 
   private async notice(chat: ChatTarget, markdown: string): Promise<void> {
     if (!this.canSend()) return
-    await this.dependencies.adapter.send(chat, {
+    const ref = await this.dependencies.adapter.send(chat, {
       blocks: [{ kind: 'text', markdown }],
       ephemeral: true,
     })
+    this.dependencies.onSent?.(ref)
   }
 
   private nextSequence(): number {

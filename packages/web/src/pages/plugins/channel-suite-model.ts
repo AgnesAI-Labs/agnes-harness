@@ -270,6 +270,7 @@ export async function installSuiteMember(
   permissions: Readonly<{ canTrust: boolean; canActivate: boolean }>,
   signal: AbortSignal,
   t: Text,
+  onInstalled?: () => void,
 ): Promise<{ ok: true } | { ok: false; installed: boolean; error: string }> {
   const timeout = t('market.channelSuite.error.timeout')
   const fallback = t('market.channelSuite.error.installFailed')
@@ -281,6 +282,7 @@ export async function installSuiteMember(
     if (installedOp.state !== 'completed')
       return { ok: false, installed: false, error: installedOp.error?.safeMessage ?? fallback }
     installed = true
+    onInstalled?.()
 
     if (preview.capabilityHash && permissions.canTrust) {
       const trustReceipt = await api.trust(preview.id, preview.integrity, preview.capabilityHash)

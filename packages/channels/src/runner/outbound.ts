@@ -134,7 +134,7 @@ export class Outbound {
   async detachAndWait(key: string): Promise<void> {
     const pending = this.lanes.get(key)?.flushing
     this.detach(key)
-    await pending
+    await pending?.catch(() => undefined)
   }
 
   keys(): string[] {
@@ -515,10 +515,11 @@ export class Outbound {
           : interactive?.kind === 'approval' && interactive.decisionKey
             ? { kind: 'approval' as const, decisionKey: interactive.decisionKey }
             : undefined
+      const accountId = lane.chat.accountId ?? ref.accountId
       parts[index] = {
         ref,
         contentHash: pieceHash,
-        ...(lane.chat.accountId ? { accountId: lane.chat.accountId } : {}),
+        ...(accountId ? { accountId } : {}),
         ...(subject ? { subject } : {}),
       }
       this.persistProgress(sessionKey, lane, nodeId, hash, parts, false, isUpdate)
@@ -578,10 +579,11 @@ export class Outbound {
         : interactive?.kind === 'approval' && interactive.decisionKey
           ? { kind: 'approval' as const, decisionKey: interactive.decisionKey }
           : undefined
+    const accountId = target.accountId ?? ref.accountId
     intent.parts[intent.index] = {
       ref,
       contentHash: intent.pieceHash,
-      ...(target.accountId ? { accountId: target.accountId } : {}),
+      ...(accountId ? { accountId } : {}),
       ...(subject ? { subject } : {}),
     }
     this.persistProgress(sessionKey, lane, intent.nodeId, intent.hash, intent.parts, false, intent.isUpdate)

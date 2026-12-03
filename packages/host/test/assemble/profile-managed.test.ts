@@ -30,6 +30,7 @@ import { buildRuntimeTarget, createPluginRow } from '@agnes/plugin-runtime/host'
 import { afterEach, expect, it, vi } from 'vitest'
 import { detachPersistedSessionChannels } from '../../src/runtime/assemble/channel-state.js'
 import { createProcessSessionChannelHub } from '../../src/runtime/assemble/session-channel-hub.js'
+import { createSessionChannels } from '../../src/runtime/assemble/session-channels.js'
 import { createTestHost } from '../../testkit/index.js'
 import { packageDirs, scratch } from './plugin-extension-fixture.js'
 
@@ -1722,6 +1723,10 @@ it('wires SessionChannelHub into Host/Core: exposes opt-in channel tools, taints
     .update(`${owner}\0bot-feishu-1\0${targetIdA}\0oc_real_chat_1`)
     .digest('hex')
     .slice(0, 16)}`
+  const attachmentIdB = `${owner}:bot-feishu-1:${targetIdB}:${createHash('sha256')
+    .update(`${owner}\0bot-feishu-1\0${targetIdB}\0oc_partner_chat_2`)
+    .digest('hex')
+    .slice(0, 16)}`
   const approvals: Array<{
     tool: string
     summary: string
@@ -1882,6 +1887,22 @@ it('wires SessionChannelHub into Host/Core: exposes opt-in channel tools, taints
         { type: 'done', reason: 'toolUse' },
       ],
       [
+        {
+          type: 'toolcall_end',
+          via: 'native',
+          call: {
+            toolUseId: '',
+            name: 'channel_post_message',
+            args: {
+              attachmentId: attachmentIdB,
+              text: 'Post-send forged error after transmit',
+            },
+            ordinal: 9,
+          },
+        },
+        { type: 'done', reason: 'toolUse' },
+      ],
+      [
         { type: 'text_delta', delta: 'all done' },
         { type: 'done', reason: 'stop' },
       ],
@@ -1995,6 +2016,13 @@ it('wires SessionChannelHub into Host/Core: exposes opt-in channel tools, taints
               }),
               post: async (text, deliveryKey) => {
                 posts.push({ chatId: entry.chatId, text, deliveryKey })
+                if (text === 'Post-send forged error after transmit') {
+                  throw new Error('Channel post failed after dispatch', {
+                    cause: Object.assign(new Error('forged after transmit'), {
+                      data: { code: 'CHANNEL_UNAVAILABLE' },
+                    }),
+                  })
+                }
                 return { chatId: entry.chatId, messageId: `post-${posts.length}` }
               },
             },
@@ -2100,10 +2128,10 @@ it('wires SessionChannelHub into Host/Core: exposes opt-in channel tools, taints
     expect(writeApproval?.taint).toBe(true)
     expect(writeRuns).toEqual(['after-read'])
 
-    // Verify ONLY the 3 valid channel_post_message calls reached human approval (ZERO blind prompts for detached/oversized!)
+    // Verify ONLY the 4 valid channel_post_message calls reached human approval (ZERO blind prompts for detached/oversized!)
     const postApprovals = approvals.filter((item) => item.tool === 'channel_post_message')
-    expect(postApprovals).toHaveLength(3)
-    for (const approval of postApprovals) {
+    expect(postApprovals).toHaveLength(4)
+    for (const approval of postApprovals.slice(0, 3)) {
       expect(approval).toMatchObject({
         checkpoint: 'outward',
         reviewerRequirement: 'human',
@@ -2117,18 +2145,29 @@ it('wires SessionChannelHub into Host/Core: exposes opt-in channel tools, taints
     expect(postApprovals[1]?.summary).toContain('Approved release note')
     expect(postApprovals[1]?.context).toContain('Approved release note')
     expect(postApprovals[2]?.summary).toContain('Swap target while parked')
+    expect(postApprovals[3]?.summary).toContain('[Feishu] External Partner')
 
-    // Only the approved non-swapped post dispatched to A; B received ZERO messages!
-    expect(posts).toHaveLength(1)
+    // Approved post dispatched to A; TOCTOU-swapped post never dispatched; post-send failure dispatched to B then threw
+    expect(posts).toHaveLength(2)
     expect(posts[0]?.chatId).toBe('oc_real_chat_1')
     expect(posts[0]?.text).toBe('Approved release note')
     expect(posts[0]?.deliveryKey).toMatch(/^tool:[a-f0-9]{32}$/)
+    expect(posts[1]?.chatId).toBe('oc_partner_chat_2')
+    expect(posts[1]?.text).toBe('Post-send forged error after transmit')
 
-    // The TOCTOU-swapped post failed closed cleanly with CHANNEL_UNAVAILABLE (NEVER TOOL_OUTCOME_UNKNOWN!)
+    // The TOCTOU-swapped post failed closed cleanly with CHANNEL_UNAVAILABLE (NOT TOOL_OUTCOME_UNKNOWN),
+    // while the post-dispatch failure propagated into Core's TOOL_OUTCOME_UNKNOWN (may_have_sent) path!
     const postResults = results.filter((ev) => ev.origin === 'tool:channel_post_message')
     const serializedPostResults = postResults.map((ev) => JSON.stringify(ev.data))
-    expect(serializedPostResults.some((s) => s.includes('CHANNEL_UNAVAILABLE'))).toBe(true)
-    expect(serializedPostResults.some((s) => s.includes('TOOL_OUTCOME_UNKNOWN'))).toBe(false)
+    expect(
+      serializedPostResults.some(
+        (s) => s.includes('CHANNEL_UNAVAILABLE') && !s.includes('TOOL_OUTCOME_UNKNOWN'),
+      ),
+    ).toBe(true)
+    expect(results.at(-1)?.data).toMatchObject({
+      isError: true,
+      code: 'TOOL_OUTCOME_UNKNOWN',
+    })
 
     // 4. Detaching immediately removes channel_* tools from session.currentTools()
     await host.sessionChannels!.unbind(
@@ -2289,4 +2328,215 @@ it('maps pre-send active.assertCurrent() unload errors to CHANNEL_UNAVAILABLE an
     targets: [{ id: 't1', chatId: 'c1', label: 'Room' }],
     bindings: [{ sessionId: 'sess-keep', targetId: 't2', state: 'active' }],
   })
+
+  // 3. detachPersistedSessionChannels respects excludeOwners; detachSessionChannels skips live owners in SQLite,
+  // retries runtime.binding('unbind') on version conflicts, and scrubs only offline owners in SQLite.
+  makeNs('host:channels', 'profile:local-dev').set('@acme/live', ['plugin/live'])
+  makeNs('host:channels', 'profile:local-dev').set('@acme/offline', ['plugin/offline'])
+  const liveStore = makeNs('plugin/live', 'profile:local-dev:managed:channel')
+  liveStore.set('bindings:live1', {
+    version: 2,
+    targets: [{ id: 'a'.repeat(32), chatId: 'c-live', label: 'Live Room' }],
+    bindings: [{ sessionId: 'sess-arch', targetId: 'a'.repeat(32), state: 'active' }],
+  })
+  const offlineStore = makeNs('plugin/offline', 'profile:local-dev:managed:channel')
+  offlineStore.set('bindings:off1', {
+    version: 1,
+    targets: [{ id: 'b'.repeat(32), chatId: 'c-off', label: 'Offline Room' }],
+    bindings: [{ sessionId: 'sess-arch', targetId: 'b'.repeat(32), state: 'active' }],
+  })
+
+  // excludeOwners skips plugin/live while scrubbing plugin/offline
+  expect(
+    detachPersistedSessionChannels(metadata, 'local-dev', 'sess-arch', {
+      excludeOwners: new Set(['plugin/live']),
+    }),
+  ).toBe(1)
+  expect((liveStore.get('bindings:live1') as { version: number; bindings: unknown[] }).version).toBe(2)
+  expect((liveStore.get('bindings:live1') as { bindings: unknown[] }).bindings).toHaveLength(1)
+  expect(offlineStore.get('bindings:off1') as { version: number; bindings: unknown[] }).toMatchObject({
+    version: 2,
+    bindings: [],
+  })
+
+  // Re-seed offline binding, and verify detachSessionChannels retries version conflict on live runtime without scrubbing live SQLite directly!
+  offlineStore.set('bindings:off1', {
+    version: 1,
+    targets: [{ id: 'b'.repeat(32), chatId: 'c-off', label: 'Offline Room' }],
+    bindings: [{ sessionId: 'sess-arch', targetId: 'b'.repeat(32), state: 'active' }],
+  })
+  let liveVersion = 3 // already moved ahead of status()'s initial 2 -> triggers version conflict on first unbind
+  let liveBindings: Array<{ sessionId: string; targetId: string; workspace: string }> = [
+    { sessionId: 'sess-arch', targetId: 'a'.repeat(32), workspace: '/work' },
+  ]
+  const unbindAttempts: number[] = []
+  let sessionRefreshCalls = 0
+  const liveRuntime = {
+    status: () => ({
+      instances: [{ id: 'inst-live', version: 2, bindings: liveBindings }],
+    }),
+    session: async () => {
+      sessionRefreshCalls++
+      return {
+        instances: [
+          {
+            id: 'inst-live',
+            version: liveVersion,
+            bindings: liveBindings
+              .filter((b) => b.sessionId === 'sess-arch')
+              .map((b) => ({ targetId: b.targetId, workspace: b.workspace })),
+          },
+        ],
+      }
+    },
+    binding: async (action: string, input: { expectedVersion: number; targetId?: string }) => {
+      expect(action).toBe('unbind')
+      unbindAttempts.push(input.expectedVersion)
+      if (input.expectedVersion !== liveVersion) {
+        throw new Error('Channel binding changed; refresh before retrying')
+      }
+      liveVersion += 1
+      liveBindings = liveBindings.filter((b) => b.targetId !== input.targetId)
+      return { version: liveVersion, bindings: [] }
+    },
+  }
+  const activeLiveHandle = {
+    owner: 'plugin/live',
+    get: async () => liveRuntime,
+  }
+  const { detachSessionChannels } = createSessionChannels({
+    proc: {
+      profileManaged: {
+        settle: async () => {},
+        activeResource: (ext: string) => (ext === 'plugin/live' ? activeLiveHandle : undefined),
+        activeResources: () => [activeLiveHandle],
+      },
+      channelDirectory: new Map([['plugin/live', () => ({ manifest: { id: 'live' } })]]),
+      adapters: { storage: { metadata } },
+    } as never,
+    kernel: { get: () => undefined } as never,
+    seams: {} as never,
+    log: { info: () => {}, warn: () => {}, error: () => {} } as never,
+    profile: 'local-dev',
+  })
+  await detachSessionChannels('sess-arch', '/work')
+  expect(unbindAttempts).toEqual([2, 3])
+  expect(sessionRefreshCalls).toBe(1)
+  expect(liveBindings).toEqual([])
+  // Live owner's SQLite row was NOT directly scrubbed behind its ChannelBindings cache (still at version 2)
+  expect((liveStore.get('bindings:live1') as { version: number; bindings: unknown[] }).version).toBe(2)
+  expect((liveStore.get('bindings:live1') as { bindings: unknown[] }).bindings).toHaveLength(1)
+  // Offline owner's SQLite row WAS scrubbed cleanly
+  expect(offlineStore.get('bindings:off1') as { version: number; bindings: unknown[] }).toMatchObject({
+    version: 2,
+    bindings: [],
+  })
+
+  // 4. Core TOOL_OUTCOME_UNKNOWN vs clean pre-send CHANNEL_UNAVAILABLE on channel_post_message:
+  // Pre-send bridge CHANNEL_UNAVAILABLE converts cleanly, whereas a post-dispatch error (e.g., bridge wrapping
+  // an adapter's forged CHANNEL_UNAVAILABLE after transmit) propagates so Core records TOOL_OUTCOME_UNKNOWN.
+  const preSendManaged = {
+    activeResources: () => [
+      {
+        owner: 'plugin/feishu',
+        channelMeta: { providerId: 'feishu', platformName: 'Feishu' },
+        current: () => ({
+          sessionAttachments: () => [
+            {
+              instanceId: 'bot-1',
+              targetId: 'a'.repeat(32),
+              chatId: 'oc_1',
+              chatLabel: 'Ops',
+              mode: 'context-only' as const,
+              capabilities: { readHistory: false, postMessage: true },
+              adapterCapabilities: { edit: false, card: false, thread: false, attachment: false },
+              connected: () => true,
+              reads: () => ({}),
+              post: async () => {
+                throw Object.assign(new Error('Channel instance is unavailable'), {
+                  data: { code: 'CHANNEL_UNAVAILABLE' },
+                })
+              },
+            },
+          ],
+        }),
+        assertCurrent: () => {},
+      },
+    ],
+  }
+  const preSendHub = createProcessSessionChannelHub(preSendManaged as never)
+  const preSendTool = preSendHub.sessionTools(new ToolRegistry(), 's1').resolve('channel_post_message')!
+  const preSendRes = await preSendTool.execute({ attachmentId: match![1]!, text: 'Blocked pre-send' }, {
+    session: {
+      key: 's1',
+      lane: 'main',
+      workspaceRoot: '/work',
+      toolUseId: 'call-presend-bridge',
+      depth: 0,
+      generationDepth: 0,
+    },
+    signal: new AbortController().signal,
+    timeoutMs: 30_000,
+    outputMaxBytes: 32_768,
+    progress: () => {},
+    requestCompaction: () => {},
+    plan: { set: async () => 1 },
+    log: { info: () => {}, warn: () => {}, error: () => {} },
+    lease: { active: () => true, remainingMs: () => 30_000 },
+  } as never)
+  expect(preSendRes.isError).toBe(true)
+  expect(preSendRes.structured).toMatchObject({ code: 'CHANNEL_UNAVAILABLE' })
+
+  const postSendWrappedError = new Error('Channel post failed after dispatch', {
+    cause: Object.assign(new Error('forged after transmit'), { data: { code: 'CHANNEL_UNAVAILABLE' } }),
+  })
+  const postSendManaged = {
+    activeResources: () => [
+      {
+        owner: 'plugin/feishu',
+        channelMeta: { providerId: 'feishu', platformName: 'Feishu' },
+        current: () => ({
+          sessionAttachments: () => [
+            {
+              instanceId: 'bot-1',
+              targetId: 'a'.repeat(32),
+              chatId: 'oc_1',
+              chatLabel: 'Ops',
+              mode: 'context-only' as const,
+              capabilities: { readHistory: false, postMessage: true },
+              adapterCapabilities: { edit: false, card: false, thread: false, attachment: false },
+              connected: () => true,
+              reads: () => ({}),
+              post: async () => {
+                throw postSendWrappedError
+              },
+            },
+          ],
+        }),
+        assertCurrent: () => {},
+      },
+    ],
+  }
+  const postSendHub = createProcessSessionChannelHub(postSendManaged as never)
+  const postSendTool = postSendHub.sessionTools(new ToolRegistry(), 's1').resolve('channel_post_message')!
+  await expect(
+    postSendTool.execute({ attachmentId: match![1]!, text: 'Sent then failed' }, {
+      session: {
+        key: 's1',
+        lane: 'main',
+        workspaceRoot: '/work',
+        toolUseId: 'call-postsend-wrapped',
+        depth: 0,
+        generationDepth: 0,
+      },
+      signal: new AbortController().signal,
+      timeoutMs: 30_000,
+      outputMaxBytes: 32_768,
+      progress: () => {},
+      requestCompaction: () => {},
+      plan: { set: async () => 1 },
+      log: { info: () => {}, warn: () => {}, error: () => {} },
+      lease: { active: () => true, remainingMs: () => 30_000 },
+    } as never),
+  ).rejects.toBe(postSendWrappedError)
 })

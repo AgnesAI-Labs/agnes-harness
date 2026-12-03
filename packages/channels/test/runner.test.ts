@@ -8,6 +8,7 @@ import type { MessageEvent, MessageRef } from '../src/adapter.js'
 import { Approval } from '../src/runner/approval.js'
 import type { RunnerConfig } from '../src/runner/config.js'
 import { startHealthz } from '../src/runner/health.js'
+import { Inbound } from '../src/runner/inbound.js'
 import { Outbound } from '../src/runner/outbound.js'
 import { RefStore } from '../src/runner/ref-store.js'
 import { createRunner, type RunnerDeps } from '../src/runner/runner.js'
@@ -1435,6 +1436,271 @@ describe('createRunner', () => {
       disposeWatch()
       expect(approvalAdapter.sent).toHaveLength(0)
       expect(approvalAdapter.updates).toHaveLength(0)
+    }
+  })
+
+  it('runner.unlink drains cleanly and evicts cache despite throttled AbortError or prior inbound/outbound failures', async () => {
+    const client = createFakeClient()
+    const adapter = new FakeChannel()
+    const runner = createRunner({ adapter, cfg: config, secrets: {}, client, log: logger() })
+    const key = 'agnes:tenant:agent:fake:group:chat-1'
+    await runner.start()
+
+    // Activate lane and send one message so its per-session token bucket (1/sec) is empty.
+    client.setTimeline(key, {
+      sessionId: key,
+      upto: 1,
+      generation: 1,
+      opState: null,
+      turns: [],
+      nodes: [{ kind: 'assistant', id: 'a-1', seq: 1, text: 'first' }],
+    })
+    await runner.activate(key, { chatId: 'chat-1' })
+    expect(adapter.sent).toHaveLength(1)
+    expect(runner.cache.current(key)).toBeDefined()
+
+    // Queue a second assistant reply that blocks waiting on the 1/sec throttle bucket, AND a failing inbound task.
+    client.setTimeline(key, {
+      sessionId: key,
+      upto: 2,
+      generation: 1,
+      opState: null,
+      turns: [],
+      nodes: [
+        { kind: 'assistant', id: 'a-1', seq: 1, text: 'first' },
+        { kind: 'assistant', id: 'a-2', seq: 2, text: 'second throttled' },
+      ],
+    })
+    client.pushEvent(key, ledgerEvent(2, 'turn/end'))
+    let releaseInbound!: () => void
+    const inboundGate = new Promise<void>((resolve) => {
+      releaseInbound = resolve
+    })
+    const boundSession = runner.cache.current(key)!
+    boundSession.followUp = async () => {
+      await inboundGate
+      throw new Error('transient inbound failure')
+    }
+    const failingInbound = runner.inbound.handle({
+      ...inboundMessage,
+      eventId: 'ev-unlink-fail',
+      messageId: 'msg-unlink-fail',
+      text: '@bot fail before unlink',
+    })
+    // Observe rejection cleanly so vitest does not report unhandled rejection while unlink runs.
+    void failingInbound.catch(() => undefined)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+
+    const unlinking = runner.unlink(key)
+    releaseInbound()
+    await expect(unlinking).resolves.toBeUndefined()
+    expect(runner.cache.current(key)).toBeUndefined()
+    await runner.stop()
+  })
+
+  it('tracks Inbound and Approval adapter.send refs in sentEchoes and blocks auth-expired ack microtask and refused-lane un-refusal', async () => {
+    // Part A: Inbound (/help, /new on refused, history refusal) and Approval (ask + plan + notice) all suppress non-bot echoes.
+    {
+      const client = createFakeClient()
+      const adapter = new FakeChannel()
+      const runner = createRunner({ adapter, cfg: config, secrets: {}, client, log: logger() })
+      const key = 'agnes:tenant:agent:fake:group:chat-1'
+      await runner.start()
+
+      // Establish session with one real inbound message.
+      adapter.emit(inboundMessage)
+      await vi.waitFor(() =>
+        expect(
+          client.calls.filter((call) => call.method === 'followUp' || call.method === 'steer'),
+        ).toHaveLength(1),
+      )
+
+      // 1) Inbound /help command sends a reply via adapter.send.
+      adapter.emit({
+        ...inboundMessage,
+        eventId: 'ev-help',
+        messageId: 'msg-help',
+        text: '@bot /help',
+      })
+      await vi.waitFor(() => expect(adapter.sent.length).toBeGreaterThanOrEqual(1))
+      const helpRef = adapter.sent.at(-1)!.ref
+
+      // 2) Approval ask (with plan text chunk + approval card) and Approval notice (unknown card action).
+      const session = runner.cache.current(key) as unknown as {
+        permissionHandler?: (
+          req: {
+            toolCall: { name: string; rawInput?: { plan: string } }
+            options: { kind: 'allow_once' }[]
+          },
+          ctx: { signal: AbortSignal },
+        ) => Promise<unknown>
+      }
+      const approvalPromise = session.permissionHandler!(
+        {
+          toolCall: { name: 'bash', rawInput: { plan: 'Step 1: run checks' } },
+          options: [{ kind: 'allow_once' }],
+        },
+        { signal: new AbortController().signal },
+      )
+      await vi.waitFor(() => expect(adapter.sent.length).toBeGreaterThanOrEqual(3))
+      const planRef = adapter.sent.at(-2)!.ref
+      const cardRef = adapter.sent.at(-1)!.ref
+
+      adapter.emit({
+        kind: 'cardAction',
+        eventId: 'ev-stale-card',
+        accountId: 'acct',
+        at: '2026-09-12T00:00:01.000Z',
+        chat: { id: 'chat-1', type: 'group' },
+        sender: { userId: 'user-1', raw: {} },
+        cardBizId: 'unknown-card',
+        value: 'appr:#99999:allow_once',
+      })
+      await vi.waitFor(() => expect(adapter.sent.length).toBeGreaterThanOrEqual(4))
+      const noticeRef = adapter.sent.at(-1)!.ref
+
+      // 3) Inbound history refusal notice + /new reply on refused lane.
+      const notice = sessionVersionNotice('corrupt', {
+        sessionId: key,
+        ledgerPath: '/private/history.db',
+      })
+      await runner.inbound.refuseHistory(
+        key,
+        { chatId: 'chat-1', accountId: 'acct', chatType: 'group' },
+        new JsonRpcError(
+          rpcError('SEMANTIC_REJECTED', {
+            code: notice.code,
+            issue: notice.issue,
+            actions: notice.actions,
+            localized: notice.message,
+          }),
+        ),
+      )
+      const refusalRef = adapter.sent.at(-1)!.ref
+      adapter.emit({
+        ...inboundMessage,
+        eventId: 'ev-new-after-refuse',
+        messageId: 'msg-new-after-refuse',
+        text: '@bot /new',
+      })
+      await vi.waitFor(() => expect(adapter.sent.length).toBeGreaterThanOrEqual(6))
+      const newSessionRef = adapter.sent.at(-1)!.ref
+      await approvalPromise
+
+      // Echo ALL 6 sent refs back as non-bot user messages -> ZERO new prompts must be submitted!
+      const promptsBefore = client.calls.filter(
+        (call) => call.method === 'followUp' || call.method === 'steer',
+      ).length
+      for (const [idx, ref] of [helpRef, planRef, cardRef, noticeRef, refusalRef, newSessionRef].entries()) {
+        adapter.emit({
+          ...inboundMessage,
+          eventId: `echo-inbound-approval-${idx}`,
+          messageId: ref.messageId,
+          chat: { id: ref.chatId, type: 'group' },
+          text: `@bot echo ${idx}`,
+        })
+      }
+      await new Promise((resolve) => setTimeout(resolve, 60))
+      expect(
+        client.calls.filter((call) => call.method === 'followUp' || call.method === 'steer'),
+      ).toHaveLength(promptsBefore)
+      await runner.stop()
+    }
+
+    // Part B: Inbound acknowledge microtask re-checks canSendAdapter() and refused-lane /new keeps refusal on auth-expired.
+    {
+      const client = createFakeClient()
+      let sendable = true
+      const reactCalls: unknown[] = []
+      const adapter = new FakeChannel({ caps: { reactions: true } })
+      adapter.react = async (ref, emoji) => {
+        reactCalls.push({ ref, emoji })
+      }
+      const cache = new SessionCache(client, { cwd: '/workspace', preset: 'channel' })
+      let releaseNew!: () => void
+      const newGate = new Promise<void>((resolve) => {
+        releaseNew = resolve
+      })
+      const inbound = new Inbound({
+        adapter,
+        claim: client.claim,
+        cache,
+        config: { ...config, ackReaction: 'all' },
+        log: logger(),
+        assertSendable: () => {
+          if (!sendable) throw new Error('auth expired')
+        },
+        onNewSession: async () => {
+          await newGate
+        },
+      })
+      // 1) Microtask ack reaction race: auth expires synchronously after acknowledge() schedules microtask.
+      let claimResolve!: (v: boolean) => void
+      const origOnce = client.claim.once.bind(client.claim)
+      client.claim.once = async (kind, value) => {
+        if (value.endsWith(':ev-ack-race')) {
+          return await new Promise<boolean>((resolve) => {
+            claimResolve = resolve
+          })
+        }
+        return origOnce(kind, value)
+      }
+      const ackHandling = inbound.handle({
+        ...inboundMessage,
+        eventId: 'ev-ack-race',
+        messageId: 'msg-ack-race',
+      })
+      await vi.waitFor(() => expect(claimResolve).toBeDefined())
+      // Resolve claim -> process() calls acknowledge() (schedules Promise.resolve().then(react)) and then awaits cache.get().
+      // Flip sendable = false in the next microtask before acknowledge's microtask executes react? Even stronger: flip inside cache.get!
+      const origGet = cache.get.bind(cache)
+      cache.get = async (k) => {
+        sendable = false
+        return origGet(k)
+      }
+      claimResolve(true)
+      await ackHandling
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      expect(reactCalls).toHaveLength(0)
+
+      // 2) Refused lane /new when auth expires during onNewSession MUST NOT delete refused marker!
+      sendable = true
+      cache.get = origGet
+      const key = 'agnes:tenant:agent:fake:group:chat-1'
+      const notice = sessionVersionNotice('corrupt', { sessionId: key, ledgerPath: '/private/h.db' })
+      await inbound.refuseHistory(
+        key,
+        { chatId: 'chat-1' },
+        new JsonRpcError(
+          rpcError('SEMANTIC_REJECTED', {
+            code: notice.code,
+            issue: notice.issue,
+            actions: notice.actions,
+            localized: notice.message,
+          }),
+        ),
+      )
+      const newHandling = inbound.handle({
+        ...inboundMessage,
+        eventId: 'ev-new-expired',
+        messageId: 'msg-new-expired',
+        text: '@bot /new',
+      })
+      await new Promise((resolve) => setTimeout(resolve, 15))
+      sendable = false
+      releaseNew()
+      await newHandling
+
+      // Re-enable sendable to observe whether refused marker is still intact: a normal message MUST remain ignored!
+      sendable = true
+      const callsBefore = client.calls.filter((call) => call.method === 'followUp').length
+      await inbound.handle({
+        ...inboundMessage,
+        eventId: 'ev-after-failed-new',
+        messageId: 'msg-after-failed-new',
+        text: '@bot should stay refused',
+      })
+      expect(client.calls.filter((call) => call.method === 'followUp')).toHaveLength(callsBefore)
     }
   })
 })

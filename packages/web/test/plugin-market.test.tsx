@@ -789,4 +789,90 @@ describe('MarketTab logical Channel Suite collection & policy isolation', () => 
       await act(async () => root.unmount())
     }
   })
+
+  it('emits invalidation events and swallows refresh rejections when unmounted mid-batch after installing package 1', async () => {
+    const feishu = channelCatalogEntry('feishu', 'Feishu', '1')
+    const dingtalk = channelCatalogEntry('dingtalk', 'DingTalk', '2')
+    const feishuPreview = makePreview(feishu, '1'.repeat(64), 'https://open.feishu.cn')
+    const dingtalkPreview = makePreview(dingtalk, '2'.repeat(64), 'https://api.dingtalk.com')
+
+    const { view, api, refresh } = createMarketHarness({
+      catalog: [feishu, dingtalk],
+      kind: 'channel',
+      previewsBySourceRef: {
+        [feishu.source.ref]: feishuPreview,
+        [dingtalk.source.ref]: dingtalkPreview,
+      },
+    })
+
+    let trustStarted!: () => void
+    const trustStartedPromise = new Promise<void>((resolve) => {
+      trustStarted = resolve
+    })
+    let resolveTrust!: (value: { operationId: string; state: 'received' }) => void
+    api.trust.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          trustStarted()
+          resolveTrust = resolve
+        }),
+    )
+    refresh.mockRejectedValue(new Error('refresh failed after unmount'))
+
+    const rejections: unknown[] = []
+    const onRejection = (event: PromiseRejectionEvent) => {
+      event.preventDefault()
+      rejections.push(event.reason)
+    }
+    const packagesChanged = vi.fn()
+    const pluginsInvalidated = vi.fn()
+    const channelsUpdated = vi.fn()
+    window.addEventListener('unhandledrejection', onRejection)
+    window.addEventListener('agnes:packages-changed', packagesChanged)
+    window.addEventListener(PLUGINS_INVALIDATED, pluginsInvalidated)
+    window.addEventListener(CHANNELS_CHANGED, channelsUpdated)
+
+    const host = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(host)
+    try {
+      await act(async () => {
+        root.render(createElement(MarketTab, { view, t: (key) => key }))
+      })
+      for (const entry of [feishu, dingtalk]) {
+        await act(async () => {
+          host.querySelector<HTMLInputElement>(`[data-testid="channel-suite-check-${entry.id}"]`)?.click()
+        })
+      }
+      await act(async () => {
+        host.querySelector<HTMLButtonElement>('[data-testid="channel-suite-review"]')?.click()
+      })
+      await vi.waitFor(() => {
+        const confirmBtn = host.querySelector<HTMLButtonElement>(
+          '[data-testid="channel-suite-confirm-install"]',
+        )
+        expect(confirmBtn && !confirmBtn.disabled).toBe(true)
+      })
+      await act(async () => {
+        host.querySelector<HTMLButtonElement>('[data-testid="channel-suite-confirm-install"]')?.click()
+      })
+
+      // Wait until package 1's install completed and trust is in-flight, then unmount mid-batch!
+      await trustStartedPromise
+      await act(async () => root.unmount())
+      resolveTrust({ operationId: 'op-trust-late', state: 'received' })
+      await vi.waitFor(() => {
+        expect(packagesChanged).toHaveBeenCalledTimes(1)
+        expect(pluginsInvalidated).toHaveBeenCalledTimes(1)
+        expect(channelsUpdated).toHaveBeenCalledTimes(1)
+        expect(refresh).toHaveBeenCalledTimes(1)
+      })
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      expect(rejections).toEqual([])
+    } finally {
+      window.removeEventListener('unhandledrejection', onRejection)
+      window.removeEventListener('agnes:packages-changed', packagesChanged)
+      window.removeEventListener(PLUGINS_INVALIDATED, pluginsInvalidated)
+      window.removeEventListener(CHANNELS_CHANGED, channelsUpdated)
+    }
+  })
 })

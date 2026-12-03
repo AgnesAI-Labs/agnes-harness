@@ -1560,3 +1560,337 @@ it('syncs InstanceForm allowFromText when switching bot instances in ChannelSetu
     document.documentElement.lang = language
   }
 })
+
+it('cancels and unmounts active QR card on channels.auth.poll rejection so Host auth slots do not leak', async () => {
+  const host = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(host)
+  const language = document.documentElement.lang
+  document.documentElement.lang = 'en'
+  let rejectPoll!: (error: Error) => void
+  const call = vi.fn((method: string) => {
+    if (method === 'channels.auth.start') {
+      return Promise.resolve({
+        attemptId: 'attempt-poll-fail',
+        state: 'qr',
+        qrPayload: 'https://auth.example.com/qr/poll-fail',
+        expiresAt: '2099-01-01T00:00:00.000Z',
+      })
+    }
+    if (method === 'channels.auth.poll') {
+      return new Promise((_, reject) => {
+        rejectPoll = reject
+      })
+    }
+    if (method === 'channels.auth.cancel') return Promise.resolve({ cancelled: true })
+    throw new Error(`unexpected ${method}`)
+  })
+  const provider = {
+    extension: 'plugin/wechat',
+    packageId: '@acme/wechat',
+    rowId: 'wechat',
+    bindingAvailable: true,
+    configSchema: {},
+    manifest: {
+      id: 'wechat',
+      displayName: 'WeChat',
+      credentials: { required: ['token'], optional: [] },
+      auth: { modes: ['qr', 'credentials'] as const, default: 'qr' as const, credentialKeys: ['token'] },
+    },
+  }
+  try {
+    await act(async () =>
+      root.render(
+        createElement(ChannelAuthSection, {
+          call: call as never,
+          provider: provider as never,
+          authMode: 'qr',
+          zh: false,
+          onAuthModeChange: vi.fn(),
+          onCompleted: vi.fn(),
+          onRestart: vi.fn(),
+        }),
+      ),
+    )
+    await vi.waitFor(() => expect(host.querySelector('[data-testid="channel-auth-qr"]')).not.toBeNull())
+    await vi.waitFor(() => expect(rejectPoll).toBeTypeOf('function'), { timeout: 2000 })
+
+    // Poll rejects -> must cancel the Host attempt, unmount QR card, and display error with retry!
+    await act(async () => rejectPoll(new Error('network reset')))
+    await vi.waitFor(() => expect(host.querySelector('[data-testid="channel-auth-error"]')).not.toBeNull())
+    expect(host.querySelector('[data-testid="channel-auth-qr"]')).toBeNull()
+    expect(call).toHaveBeenCalledWith('channels.auth.cancel', { attemptId: 'attempt-poll-fail' })
+
+    // Unmounting after poll failure must NOT double-cancel the already-cancelled attempt.
+    await act(async () => root.unmount())
+    expect(call.mock.calls.filter(([m]) => m === 'channels.auth.cancel')).toHaveLength(1)
+  } finally {
+    host.remove()
+    document.documentElement.lang = language
+  }
+})
+
+it('clears stale queuedResume on error exits, resets authMode/authCompletedMeta on source switch, and preserves ChannelSetup bind phase across language/onStage changes', async () => {
+  const writable: Awaited<ReturnType<CredentialsApi['context']>> = {
+    profile: 'local-dev',
+    clientId: 'test',
+    permissions: ['packages.read', 'packages.activate', 'credentials.read', 'credentials.write'],
+    readOnly: false,
+  }
+  const contextSpy = vi.spyOn(CredentialsApi.prototype, 'context').mockResolvedValue(writable)
+  const listSpy = vi.spyOn(CredentialsApi.prototype, 'list').mockResolvedValue([])
+  const host = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(host)
+  const language = document.documentElement.lang
+  document.documentElement.lang = 'en'
+
+  const qrProvider = {
+    extension: 'plugin/wechat',
+    bindingAvailable: true,
+    configSchema: { type: 'object', properties: {} },
+    manifest: {
+      id: 'wechat',
+      displayName: 'WeChat',
+      credentials: { required: [], optional: [] },
+      auth: { modes: ['qr', 'credentials'] as const, default: 'qr' as const, credentialKeys: [] },
+    },
+  }
+  const simpleProvider = {
+    extension: 'plugin/feishu',
+    bindingAvailable: true,
+    configSchema: { type: 'object', properties: {} },
+    manifest: { id: 'feishu', displayName: 'Feishu', credentials: { required: [], optional: [] } },
+  }
+
+  // 1. Finding 8a: ConnectionWizard clears stale queuedResume on error exit.
+  const wizardDeferreds: Array<{ resolve: (v: unknown) => void; reject: (e: Error) => void }> = []
+  const wizardCall = vi.fn((method: string) => {
+    if (method === 'channels.configureConnection') {
+      return new Promise((resolve, reject) => {
+        wizardDeferreds.push({ resolve, reject })
+      })
+    }
+    throw new Error(`unexpected ${method}`)
+  })
+  const wizardData = {
+    call: wizardCall,
+    channelCall: wizardCall,
+    requestProfileApproval: vi.fn(),
+    openSettings: vi.fn(),
+  } as unknown as HomePageData
+
+  try {
+    await act(async () =>
+      root.render(
+        createElement(ConnectionWizard, {
+          data: wizardData,
+          group: { provider: simpleProvider, configurationRevision: 'rev-q', instances: [] } as never,
+          credentials: [],
+          zh: false,
+          onRefresh: vi.fn(),
+        }),
+      ),
+    )
+    const wizardBtn = () =>
+      [...host.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
+        ['Create connection', 'Continue creating'].includes(b.textContent?.trim() ?? ''),
+      )!
+    // First attempt -> approval-required so auto-resume listener becomes active.
+    await act(async () => wizardBtn().click())
+    await act(async () =>
+      wizardDeferreds[0]!.resolve({
+        receipt: { state: 'approval-required', operationId: 'op-q', decision: { id: 'dec-q', revision: 1 } },
+        instanceId: 'bot-q',
+      }),
+    )
+    // Second attempt in-flight, fire DECISIONS_CHANGED to set queuedResume = true, then REJECT!
+    await act(async () => wizardBtn().click())
+    expect(wizardDeferreds).toHaveLength(2)
+    await act(async () =>
+      window.dispatchEvent(new CustomEvent(DECISIONS_CHANGED, { detail: { decisionId: 'dec-q' } })),
+    )
+    await act(async () => wizardDeferreds[1]!.reject(new Error('network blip')))
+
+    // Third manual retry resolves with approval-required -> must NOT spuriously fire a 4th RPC from stale queuedResume!
+    await act(async () => wizardBtn().click())
+    expect(wizardDeferreds).toHaveLength(3)
+    await act(async () =>
+      wizardDeferreds[2]!.resolve({
+        receipt: { state: 'approval-required', operationId: 'op-q', decision: { id: 'dec-q', revision: 1 } },
+        instanceId: 'bot-q',
+      }),
+    )
+    expect(wizardDeferreds).toHaveLength(3)
+
+    // 2. Finding 8b + Finding 10: ChannelSetup resets authMode/authCompletedMeta on source switch,
+    // clears stale queuedResume on error, and keeps phase === 'bind' when zh or onStage changes!
+    const setupDeferreds: Array<{ resolve: (v: unknown) => void; reject: (e: Error) => void }> = []
+    let contextCalls = 0
+    const setupCall = vi.fn((method: string, params?: { instanceId?: string }) => {
+      if (method === 'channels.context') {
+        contextCalls++
+        return Promise.resolve({
+          sessionId: 'sess-setup',
+          title: 'Setup Session',
+          workspace: '/work/setup',
+          agent: 'default',
+          agentTitle: { en: 'General assistant', 'zh-CN': '通用助手' },
+          instanceId: params?.instanceId ?? 's-new-qr',
+        })
+      }
+      if (method === 'channels.auth.start') {
+        return Promise.resolve({
+          attemptId: 'att-setup-1',
+          state: 'completed',
+          credentialRefs: { botToken: 'secret://wechat/done' },
+          accountMeta: { accountId: 'wx-9', displayName: 'Done Account' },
+        })
+      }
+      if (method === 'channels.auth.cancel') return Promise.resolve({ cancelled: true })
+      if (method === 'channels.configure') {
+        return new Promise((resolve, reject) => {
+          setupDeferreds.push({ resolve, reject })
+        })
+      }
+      if (method === 'channels.sessionList' || method === '_agnes/v1/extension.call') {
+        return Promise.resolve({
+          output: {
+            instances: [
+              {
+                id: 'bot-existing',
+                version: 1,
+                connection: { channel: 'connected', daemon: 'connected' },
+                targets: [],
+                bindings: [],
+              },
+            ],
+          },
+        })
+      }
+      throw new Error(`unexpected ${method}`)
+    })
+    const setupData = {
+      call: setupCall,
+      channelCall: setupCall,
+      requestProfileApproval: vi.fn(),
+      openSettings: vi.fn(),
+    } as unknown as HomePageData
+    const qrGroup = {
+      provider: qrProvider,
+      configurationRevision: 'rev-setup',
+      instances: [
+        {
+          id: 'bot-existing',
+          workspace: '/work/ex',
+          agent: 'default',
+          version: 1,
+          credentialRefs: {},
+          config: {},
+          allowFrom: [],
+          requireMention: true,
+          bindings: [],
+          unavailable: false,
+        },
+      ],
+    }
+    const onStage1 = vi.fn()
+    await act(async () =>
+      root.render(
+        createElement(ChannelSetup, {
+          data: setupData,
+          group: qrGroup as never,
+          sessionId: 'sess-setup',
+          credentials: [],
+          zh: false,
+          onStage: onStage1,
+        }),
+      ),
+    )
+    // Initially 'new' -> QR mode completes and shows authCompletedMeta banner.
+    await vi.waitFor(() =>
+      expect(host.querySelector('[data-testid="channel-auth-completed"]')).not.toBeNull(),
+    )
+
+    // Switch Bot connection dropdown to existing 'bot-existing' -> authMode resets to 'credentials' and clears authCompletedMeta!
+    const trigger = host.querySelector<HTMLElement>('.channel-reuse input')!
+    await act(async () => {
+      trigger.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
+    })
+    const existingOpt = await vi.waitFor(() => {
+      const node = [...document.querySelectorAll<HTMLElement>('.ant-select-item-option')].find((item) =>
+        item.textContent?.includes('bot-existing'),
+      )
+      expect(node).toBeTruthy()
+      return node!
+    })
+    await act(async () => existingOpt.click())
+    await vi.waitFor(() => {
+      const credRadio = host.querySelector<HTMLInputElement>('[data-testid="channel-auth-mode-credentials"]')
+      expect(credRadio?.checked).toBe(true)
+      expect(host.querySelector('[data-testid="channel-auth-completed"]')).toBeNull()
+    })
+
+    // Exercise stale queuedResume clear in ChannelSetup.save as well:
+    const setupBtn = () =>
+      [...host.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
+        ['Connect and continue', 'Continue connecting'].includes(b.textContent?.trim() ?? ''),
+      )!
+    await vi.waitFor(() => expect(setupBtn().disabled).toBe(false))
+    await act(async () => setupBtn().click())
+    await act(async () =>
+      setupDeferreds[0]!.resolve({
+        receipt: { state: 'approval-required', operationId: 'op-s', decision: { id: 'dec-s', revision: 1 } },
+        instanceId: 'bot-existing',
+      }),
+    )
+    await act(async () => setupBtn().click())
+    expect(setupDeferreds).toHaveLength(2)
+    await act(async () =>
+      window.dispatchEvent(new CustomEvent(DECISIONS_CHANGED, { detail: { decisionId: 'dec-s' } })),
+    )
+    await act(async () => setupDeferreds[1]!.reject(new Error('network blip')))
+    await act(async () => setupBtn().click())
+    expect(setupDeferreds).toHaveLength(3)
+    await act(async () =>
+      setupDeferreds[2]!.resolve({
+        receipt: { state: 'approval-required', operationId: 'op-s', decision: { id: 'dec-s', revision: 1 } },
+        instanceId: 'bot-existing',
+      }),
+    )
+    expect(setupDeferreds).toHaveLength(3)
+
+    // Complete save -> advances to phase === 'bind' (stage 2).
+    await act(async () => setupBtn().click())
+    await act(async () =>
+      setupDeferreds[3]!.resolve({
+        receipt: { state: 'completed', operationId: 'op-s' },
+        instanceId: 'bot-existing',
+      }),
+    )
+    await vi.waitFor(() => expect(host.textContent).toContain('Only new messages are shared'))
+
+    // Finding 10: toggling zh and passing a fresh onStage callback on phase === 'bind' must NOT re-fetch context or reset stage!
+    const contextCallsBeforeToggle = contextCalls
+    const onStage2 = vi.fn()
+    await act(async () =>
+      root.render(
+        createElement(ChannelSetup, {
+          data: setupData,
+          group: qrGroup as never,
+          sessionId: 'sess-setup',
+          credentials: [],
+          zh: true,
+          onStage: onStage2,
+        }),
+      ),
+    )
+    expect(contextCalls).toBe(contextCallsBeforeToggle)
+    expect(onStage2).not.toHaveBeenCalledWith(1)
+    expect(host.textContent).toContain('仅同步绑定后的新消息')
+  } finally {
+    await act(async () => root.unmount())
+    host.remove()
+    contextSpy.mockRestore()
+    listSpy.mockRestore()
+    document.documentElement.lang = language
+  }
+})

@@ -71,6 +71,7 @@ export const chatTargetId = (accountId: string, route: string) =>
 export class ChannelBindings {
   private state: State
   private readonly fresh = new Set<string>()
+  private readonly activatingKeys = new Set<string>()
   private queue: Promise<unknown> = Promise.resolve()
   runner?: Runner
   constructor(
@@ -119,9 +120,13 @@ export class ChannelBindings {
         existing.label = chatName
         changed = true
       }
+      if (this.mergeProvisionalDuplicates(existing)) {
+        accountUpgraded = true
+        changed = true
+      }
       if (changed) this.save()
       this.fresh.add(id)
-      if (accountUpgraded) this.syncLiveTarget(existing)
+      this.ensureLiveTarget(existing, accountUpgraded)
       return
     }
     const provisional = this.state.targets.find(
@@ -147,7 +152,7 @@ export class ChannelBindings {
         }
       }
       this.save()
-      this.syncLiveTarget(provisional)
+      this.ensureLiveTarget(provisional, true)
       return
     }
     if (this.state.targets.length >= MAX_TARGETS) {
@@ -183,7 +188,8 @@ export class ChannelBindings {
   ): void {
     this.assertCurrent()
     let changed = false
-    const upgraded: Target[] = []
+    const upgraded = new Set<Target>()
+    const confirmed = new Set<Target>()
     for (const chat of chats) {
       if (!chat.id) continue
       const chatType = chat.chatType ?? 'group'
@@ -194,7 +200,14 @@ export class ChannelBindings {
         continue
       }
       const trimmedName = chat.name?.trim().slice(0, 128)
-      const existing = this.state.targets.find((target) => target.key === route)
+      const nextId = !opts?.provisional && accountId ? chatTargetId(accountId, route) : undefined
+      const realTarget = nextId ? this.state.targets.find((target) => target.id === nextId) : undefined
+      const existing =
+        realTarget ??
+        this.state.targets.find(
+          (target) => target.key === route && (target.provisionalAccount || !target.accountId),
+        ) ??
+        this.state.targets.find((target) => target.key === route)
       if (existing) {
         if (trimmedName && existing.label !== trimmedName) {
           existing.label = trimmedName
@@ -204,10 +217,22 @@ export class ChannelBindings {
           existing.chatType = chatType
           changed = true
         }
-        if (!opts?.provisional && accountId && (existing.provisionalAccount || !existing.accountId)) {
-          const nextId = chatTargetId(accountId, route)
+        if (realTarget) {
+          let targetUpgraded = false
+          if (realTarget.provisionalAccount || !realTarget.accountId) {
+            realTarget.accountId = accountId
+            delete realTarget.provisionalAccount
+            targetUpgraded = true
+            changed = true
+          }
+          if (this.mergeProvisionalDuplicates(realTarget)) {
+            targetUpgraded = true
+            changed = true
+          }
+          if (targetUpgraded) upgraded.add(realTarget)
+        } else if (!opts?.provisional && accountId && (existing.provisionalAccount || !existing.accountId)) {
           const oldId = existing.id
-          if (oldId !== nextId && !this.state.targets.some((t) => t !== existing && t.id === nextId)) {
+          if (nextId && oldId !== nextId) {
             existing.id = nextId
             if (this.fresh.delete(oldId)) this.fresh.add(nextId)
             if (!this.paired(oldId)) {
@@ -218,14 +243,16 @@ export class ChannelBindings {
           }
           existing.accountId = accountId
           delete existing.provisionalAccount
-          upgraded.push(existing)
+          upgraded.add(existing)
           changed = true
         } else if (opts?.provisional && !existing.accountId && !existing.provisionalAccount) {
           existing.provisionalAccount = true
           changed = true
         }
-        if ((existing.accountId || existing.provisionalAccount) && existing.chatType)
+        if ((existing.accountId || existing.provisionalAccount) && existing.chatType) {
           this.fresh.add(existing.id)
+          confirmed.add(existing)
+        }
         continue
       }
       if (this.state.targets.length >= MAX_TARGETS) continue
@@ -242,7 +269,10 @@ export class ChannelBindings {
       changed = true
     }
     if (changed) this.save()
-    for (const target of upgraded) this.syncLiveTarget(target)
+    for (const target of upgraded) this.ensureLiveTarget(target, true)
+    for (const target of confirmed) {
+      if (!upgraded.has(target)) this.ensureLiveTarget(target, false)
+    }
   }
 
   async restore(): Promise<void> {
@@ -363,6 +393,7 @@ export class ChannelBindings {
     this.assertCurrent()
     const out: Array<{
       targetId: string
+      routeKey: string
       chatId: string
       chatLabel: string
       chatType?: 'dm' | 'group'
@@ -384,6 +415,7 @@ export class ChannelBindings {
       if (!target) continue
       out.push({
         targetId: binding.targetId,
+        routeKey: target.key,
         chatId: target.chatId,
         chatLabel: target.label,
         ...(target.chatType ? { chatType: target.chatType } : {}),
@@ -621,11 +653,84 @@ export class ChannelBindings {
       ...(target.threadId ? { threadId: target.threadId } : {}),
     }
   }
+  private liveChatTarget(key: string, fallback: Target): ChatTarget {
+    const current =
+      this.state.targets.find((item) => item.key === key && !item.provisionalAccount && item.accountId) ??
+      this.state.targets.find((item) => item.key === key) ??
+      fallback
+    return this.chatTargetOf(current)
+  }
+  private mergeProvisionalDuplicates(realTarget: Target): boolean {
+    let merged = false
+    for (let i = this.state.targets.length - 1; i >= 0; i--) {
+      const dup = this.state.targets[i]
+      if (
+        !dup ||
+        dup === realTarget ||
+        !(dup.provisionalAccount || !dup.accountId) ||
+        dup.key !== realTarget.key
+      )
+        continue
+      if (this.paired(dup.id)) continue
+      const oldId = dup.id
+      if (this.state.bindings.some((binding) => binding.targetId === realTarget.id)) {
+        this.state.bindings = this.state.bindings.filter((binding) => binding.targetId !== oldId)
+      } else {
+        for (const binding of this.state.bindings) {
+          if (binding.targetId === oldId) binding.targetId = realTarget.id
+        }
+      }
+      this.state.targets.splice(i, 1)
+      this.fresh.delete(oldId)
+      merged = true
+    }
+    return merged
+  }
+  private shouldActivate(target: Target): boolean {
+    if (!this.runner || !this.fresh.has(target.id)) return false
+    if (this.runner.cache.current(target.key)) return false
+    return this.state.bindings.some(
+      (binding) =>
+        binding.targetId === target.id &&
+        binding.state === 'active' &&
+        !this.paired(binding.targetId) &&
+        effectiveMode(binding) !== 'context-only' &&
+        this.bindingWorkspaceAllowed(binding.workspace),
+    )
+  }
+  private ensureLiveTarget(target: Target, upgraded: boolean): void {
+    if (upgraded) this.syncLiveTarget(target)
+    if (!this.shouldActivate(target)) return
+    const routeKey = target.key
+    if (this.activatingKeys.has(routeKey)) return
+    this.activatingKeys.add(routeKey)
+    void this.serial(async () => {
+      try {
+        this.assertCurrent()
+        const current =
+          this.state.targets.find(
+            (item) =>
+              item.key === routeKey && this.fresh.has(item.id) && !item.provisionalAccount && item.accountId,
+          ) ?? this.state.targets.find((item) => item.key === routeKey && this.fresh.has(item.id))
+        if (!current) return
+        if (this.runner?.cache.current(current.key)) {
+          this.syncLiveTarget(current)
+          return
+        }
+        if (!this.shouldActivate(current)) return
+        await this.activateTarget(current)
+      } finally {
+        this.activatingKeys.delete(routeKey)
+      }
+    }).catch(() => undefined)
+  }
   private syncLiveTarget(target: Target): void {
     this.runner?.updateTarget(target.key, this.chatTargetOf(target))
   }
   private async activateTarget(target: Target): Promise<void> {
-    await this.runner?.activate(target.key, this.chatTargetOf(target))
+    const key = target.key
+    await this.runner?.activate(key, () => this.liveChatTarget(key, target))
+    this.runner?.updateTarget(key, this.liveChatTarget(key, target))
   }
   private save() {
     this.assertCurrent()

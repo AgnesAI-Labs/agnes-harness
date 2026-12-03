@@ -282,23 +282,31 @@ export async function startChannelBridge(
     return {
       async session(session) {
         assertCurrent()
-        const workspace = await realpath(session.workspace)
+        let workspace: string | undefined
+        if (session.workspace) {
+          try {
+            workspace = await realpath(session.workspace)
+          } catch {
+            workspace = undefined
+          }
+        }
+        assertCurrent()
+        if (workspace === undefined) {
+          return {
+            instances: liveRows().flatMap((row) => {
+              const view = row.bindings.view(session.id)
+              if (view.bindings.length === 0) return []
+              return [projectSessionInstance(row, { ...view, targets: [] })]
+            }),
+          }
+        }
         const eligible = liveRows().filter((row) => workspaceAllowed(row, workspace))
         await Promise.all(eligible.map((row) => discoverRowChats(row, provider.id, assertCurrent)))
         assertCurrent()
         return {
           instances: eligible
             .filter((row) => !row.rowStopping && !row.rowEnded && workspaceAllowed(row, workspace))
-            .map((row) => ({
-              id: row.id,
-              ...(row.instance.label !== undefined ? { label: row.instance.label } : {}),
-              mode: row.instance.mode ?? 'shared',
-              unboundPolicy: row.instance.unboundPolicy ?? 'silent',
-              connection: row.active?.status() ?? null,
-              adapterCapabilities: adapterCapabilitiesOf(row),
-              ...(row.failed ? { recovery: true, failed: row.failed } : {}),
-              ...row.bindings.view(session.id),
-            })),
+            .map((row) => projectSessionInstance(row, row.bindings.view(session.id))),
         }
       },
       sessionAttachments(sessionId) {
@@ -379,6 +387,19 @@ function privateDirectory(path: string): void {
   }
 }
 
+function projectSessionInstance(row: RunningInstanceRow, view: ReturnType<ChannelBindings['view']>) {
+  return {
+    id: row.id,
+    ...(row.instance.label !== undefined ? { label: row.instance.label } : {}),
+    mode: row.instance.mode ?? 'shared',
+    unboundPolicy: row.instance.unboundPolicy ?? 'silent',
+    connection: row.active?.status() ?? null,
+    adapterCapabilities: adapterCapabilitiesOf(row),
+    ...(row.failed ? { recovery: true, failed: row.failed } : {}),
+    ...view,
+  }
+}
+
 function adapterCapabilitiesOf(row: RunningInstanceRow) {
   const adapter = row.adapter
   const live = Boolean(adapter && !row.failed && !row.rowStopping && !row.rowEnded)
@@ -430,7 +451,15 @@ function buildSessionAttachments(
           row.active?.status().channel === 'connected',
         reads() {
           const current = row.adapter
-          if (!current || isStopped() || row.failed || row.rowStopping || row.rowEnded) return {}
+          if (
+            !current ||
+            isStopped() ||
+            row.failed ||
+            row.rowStopping ||
+            row.rowEnded ||
+            row.active?.status().channel === 'auth-expired'
+          )
+            return {}
           const reads: Partial<Pick<ChannelAdapter, (typeof SESSION_READ_METHODS)[number]>> = {}
           for (const name of SESSION_READ_METHODS) {
             const fn = current[name]
@@ -439,7 +468,14 @@ function buildSessionAttachments(
           return reads
         },
         async post(text, deliveryKey) {
-          if (isStopped() || row.rowStopping || row.rowEnded || row.failed || !row.active)
+          if (
+            isStopped() ||
+            row.rowStopping ||
+            row.rowEnded ||
+            row.failed ||
+            !row.active ||
+            row.active.status().channel === 'auth-expired'
+          )
             throw channelUnavailableError('Channel instance is unavailable')
           try {
             assertCurrent()
@@ -448,7 +484,11 @@ function buildSessionAttachments(
           }
           const live = row.bindings
             .activeForSession(sessionId)
-            .find((item) => item.targetId === binding.targetId && item.capabilities.postMessage)
+            .find(
+              (item) =>
+                (item.targetId === binding.targetId || item.routeKey === binding.routeKey) &&
+                item.capabilities.postMessage,
+            )
           if (!live) throw channelUnavailableError('Channel binding is unavailable')
           const target: ChatTarget = {
             chatId: live.chatId,
@@ -457,16 +497,35 @@ function buildSessionAttachments(
             ...(live.threadId ? { threadId: live.threadId } : {}),
             deliveryKey,
           }
-          return await row.active.sendMessage(
-            target,
-            { blocks: [{ kind: 'text', markdown: text }] },
-            deliveryKey,
-          )
+          try {
+            return await row.active.sendMessage(
+              target,
+              { blocks: [{ kind: 'text', markdown: text }] },
+              deliveryKey,
+            )
+          } catch (error) {
+            if (hasChannelUnavailableCode(error)) {
+              throw new Error('Channel post failed after dispatch', { cause: error })
+            }
+            throw error
+          }
         },
       })
     }
   }
   return out
+}
+
+function hasChannelUnavailableCode(error: unknown): boolean {
+  try {
+    if (typeof error !== 'object' || error === null) return false
+    const data = (error as { data?: unknown }).data
+    return (
+      typeof data === 'object' && data !== null && (data as { code?: unknown }).code === 'CHANNEL_UNAVAILABLE'
+    )
+  } catch {
+    return true
+  }
 }
 
 function channelUnavailableError(message: string): Error & { data: { code: 'CHANNEL_UNAVAILABLE' } } {
