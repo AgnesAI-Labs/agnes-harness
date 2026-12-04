@@ -1,4 +1,8 @@
-import { channelBindingSnapshot, startChannelBridge } from '@agnes/channels/bridge'
+import {
+  canRefreshChannelCredentials,
+  channelBindingSnapshot,
+  startChannelBridge,
+} from '@agnes/channels/bridge'
 import type { HostOptions } from '@agnes/host'
 import { memoryJournal } from '@agnes/sdk'
 import { backendClient } from '../worker/backend-client.js'
@@ -54,5 +58,6 @@ export const daemonChannelRuntime: NonNullable<HostOptions['channelRuntime']> = 
   runChannelRuntime,
   {
     snapshot: channelBindingSnapshot,
+    canRefreshCredentials: canRefreshChannelCredentials,
   },
 )

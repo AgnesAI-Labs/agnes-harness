@@ -1,3 +1,4 @@
+import { realpath } from 'node:fs/promises'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { ChannelConfiguration, ChannelInstance, ChannelRuntime, Logger } from '@agnes/extension-api'
 import type { ChannelAuthProviderEntry } from '@agnes/host-extensions/profile/channel-auth'
@@ -15,9 +16,20 @@ function connectionInfo(runtime: ChannelRuntime, instanceId: string) {
       id: string
       version: number
       connection?: { channel?: string } | null
+      recovery?: boolean
       bindings?: Array<{ sessionId: string; targetId: string; state: string }>
     }>
   ).find((row) => row.id === instanceId)
+}
+
+async function workspacePermitsRefresh(instance: ChannelInstance, workspace: string): Promise<boolean> {
+  if (instance.mode === 'dedicated') return false
+  const paths =
+    instance.allowedWorkspaces ??
+    (instance.mode === undefined && instance.unboundPolicy === undefined && instance.workspace
+      ? [instance.workspace]
+      : [])
+  return paths.length === 0 || (await Promise.all(paths.map((path) => realpath(path)))).includes(workspace)
 }
 
 export function createChannelAuthCompletion(
@@ -51,7 +63,6 @@ export function createChannelAuthCompletion(
         .activeResource<ChannelRuntime>(entry.extension, 'channel')
         ?.get()
       fence()
-      if (!runtime?.verifiedDirectTarget) throw new Error('Channel runtime unavailable')
       return runtime
     }
 
@@ -65,7 +76,8 @@ export function createChannelAuthCompletion(
       const key = config.accountKey(step.credentialRefs)
       if (!key) throw new Error('Channel credential identity unavailable')
       await proc.profileManaged.settle()
-      const runtime = await currentRuntime()
+      fence()
+      if (config.status().code === 'shutdown-unconfirmed') throw new Error('Channel shutdown unconfirmed')
       const previous = config.configuration()
       const matches = previous.instances.filter(
         (instance) => config.accountKey(instance.credentialRefs) === key,
@@ -75,21 +87,43 @@ export function createChannelAuthCompletion(
       const instanceId = existing?.id ?? `qr-${sha256Hex(key).slice(0, 32)}`
       let target: Awaited<ReturnType<NonNullable<ChannelRuntime['verifiedDirectTarget']>>>
       if (existing) {
-        const info = connectionInfo(runtime, instanceId)
+        const runtime = await currentRuntime()
+        const info = runtime && connectionInfo(runtime, instanceId)
         if (info?.bindings?.some((binding) => binding.sessionId !== session.id)) throw new BindingConflict()
-        target = await runtime.verifiedDirectTarget?.(instanceId, accountId, session)
-      } else {
-        if (previous.instances.some((instance) => instance.id === instanceId)) throw new BindingConflict()
-        const instance: ChannelInstance = {
-          id: instanceId,
-          mode: 'shared',
-          allowedWorkspaces: [session.workspace],
-          unboundPolicy: 'silent',
-          credentialRefs: step.credentialRefs,
-          allowFrom: [],
-          requireMention: false,
+        target = await runtime?.verifiedDirectTarget?.(instanceId, accountId, session)
+        if (!target) {
+          if (!(await workspacePermitsRefresh(existing, session.workspace)))
+            throw new Error('Existing channel is unavailable in this workspace')
+          const active = await currentRuntime()
+          const live = active && connectionInfo(active, instanceId)
+          const status = config.status()
+          const failed = active
+            ? live?.connection?.channel === 'auth-expired' ||
+              (live?.recovery === true && live.connection === null)
+            : status.state === 'failed' && status.code !== 'shutdown-unconfirmed'
+          if (!failed || config.canRefreshCredentials?.(existing) !== true)
+            throw new Error('Existing channel cannot be refreshed')
         }
-        const next = { instances: [...previous.instances, instance] }
+      } else if (previous.instances.some((instance) => instance.id === instanceId)) {
+        throw new BindingConflict()
+      }
+      if (!target) {
+        const instance: ChannelInstance = existing
+          ? { ...existing, credentialRefs: { ...existing.credentialRefs, ...step.credentialRefs } }
+          : {
+              id: instanceId,
+              mode: 'shared',
+              allowedWorkspaces: [session.workspace],
+              unboundPolicy: 'silent',
+              credentialRefs: step.credentialRefs,
+              allowFrom: [],
+              requireMention: false,
+            }
+        const next = {
+          instances: existing
+            ? previous.instances.map((row) => (row === existing ? instance : row))
+            : [...previous.instances, instance],
+        }
         fence()
         change = { previous, next, instanceId }
         retained = true
@@ -97,10 +131,15 @@ export function createChannelAuthCompletion(
         const deadline = Date.now() + 10_000
         do {
           const active = await currentRuntime()
-          target = await active.verifiedDirectTarget?.(instanceId, accountId, session)
+          target = await active?.verifiedDirectTarget?.(instanceId, accountId, session)
           if (target) break
-          const info = connectionInfo(active, instanceId)
-          if (!info || info.connection?.channel === 'auth-expired' || info.connection?.channel === 'stopped')
+          const info = active && connectionInfo(active, instanceId)
+          if (
+            config.status().state === 'failed' ||
+            info?.recovery ||
+            info?.connection?.channel === 'auth-expired' ||
+            info?.connection?.channel === 'stopped'
+          )
             break
           await delay(250, undefined, { signal })
         } while (Date.now() < deadline)

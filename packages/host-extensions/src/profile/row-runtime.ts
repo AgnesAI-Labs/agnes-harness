@@ -62,7 +62,7 @@ export function installProfileRuntime(
   const channelMeta = new WeakMap<object, Readonly<{ providerId: string; platformName: string }>>()
   const channelConfigs = new WeakMap<
     object,
-    Pick<ReturnType<ProfileManagedResources['register']>, 'configuration' | 'configure'>
+    Pick<ReturnType<ProfileManagedResources['register']>, 'configuration' | 'configure' | 'status'>
   >()
   const resolve = (context: Context) => {
     let fiber: Fiber = context.fiber
@@ -268,6 +268,23 @@ export function installProfileRuntime(
                       ),
                     ),
                   configuration: () => configuration.configuration() as unknown as ChannelConfiguration,
+                  status: () => configuration.status() as { state?: string; code?: string },
+                  canRefreshCredentials: (instance: ChannelConfiguration['instances'][number]) => {
+                    const channel = grantKey(row.origin.packageId, row.owner)
+                    const targets = deps.channelTargets?.bridge(channel)
+                    return (
+                      !targets?.pending(instance.id) &&
+                      !targets?.pairings(instance.id).length &&
+                      !deps.bundledApp?.channels
+                        ?.bridge(channel, row.origin.rowId)
+                        .claimedInstance(instance.id) &&
+                      deps.channelRuntime?.canRefreshCredentials?.(
+                        instance,
+                        ownedStore(deps.namespace(row.owner, 'managed:channel'), row.assert, false),
+                        row.owner,
+                      ) === true
+                    )
+                  },
                   configure: (next: ChannelConfiguration, revision: string) =>
                     configuration.configure(next as unknown as JsonValue, revision),
                 },

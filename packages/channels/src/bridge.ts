@@ -21,6 +21,7 @@ import {
   legacyInstanceFingerprint,
   loadStableBindings,
   pruneOrphanedBindings,
+  stableBindingKey,
 } from './binding-migration.js'
 import { ChannelBindings } from './bindings.js'
 import {
@@ -37,6 +38,21 @@ import { credentialFingerprint } from './targets.js'
 
 export type { ReadChannelArtifact } from './artifact-delivery.js'
 export type { ChannelBridgeOptions }
+
+export function canRefreshChannelCredentials(instance: ChannelInstance, store: OwnedStore, owner: string) {
+  const key = stableBindingKey(instanceStorageKey(owner, instance.id))
+  const stable = store.get(key)
+  const legacy = store.scan({ prefix: `${key}:`, limit: 1 })
+  return (
+    legacy.rows.length === 0 &&
+    (stable === undefined ||
+      (stable !== null &&
+        typeof stable === 'object' &&
+        !Array.isArray(stable) &&
+        Array.isArray(stable.bindings) &&
+        stable.bindings.length === 0))
+  )
+}
 
 /** Recovery projection for a stopped failed runtime. No credentials, fresh targets or transport. */
 export function channelBindingSnapshot(

@@ -1,10 +1,15 @@
+import { realpath } from 'node:fs/promises'
+import type { ChannelConfiguration, ChannelRuntime, Logger } from '@agnes/extension-api'
 import type {
   ChannelAuthManager,
   ChannelAuthProviderEntry,
 } from '@agnes/host-extensions/profile/channel-auth'
-import type { ProfileServiceReceipt } from '@agnes/protocol'
+import { configurationRevision, type ProfileServiceReceipt } from '@agnes/protocol'
 import { expect, it, vi } from 'vitest'
 import { createChannelAuthBinding } from '../../src/runtime/assemble/channel-auth-binding.js'
+import { createChannelAuthCompletion } from '../../src/runtime/assemble/channel-auth-complete.js'
+import type { ProcessServices } from '../../src/runtime/assemble/process-services.js'
+import type { SessionChannelControl } from '../../src/runtime/assemble/session-channels.js'
 
 function setup(finish: Parameters<typeof createChannelAuthBinding>[0]['finish']) {
   const lifetime = new AbortController()
@@ -59,6 +64,118 @@ function setup(finish: Parameters<typeof createChannelAuthBinding>[0]['finish'])
 
 const bind = { sessionId: 'session-one' }
 const workspace = '/workspace'
+
+it.each([
+  {
+    label: 'failed provider with a matching unbound connection',
+    match: true,
+    refresh: true,
+    code: 'channel-platform',
+    binds: true,
+  },
+  {
+    label: 'failed provider with a different account',
+    match: false,
+    refresh: false,
+    code: 'channel-platform',
+    binds: true,
+  },
+  {
+    label: 'failed connection with saved bindings',
+    match: true,
+    refresh: false,
+    code: 'channel-platform',
+    binds: false,
+  },
+  {
+    label: 'provider with unconfirmed shutdown',
+    match: false,
+    refresh: false,
+    code: 'shutdown-unconfirmed',
+    binds: false,
+  },
+])('uses confirmed QR credentials with $label', async ({ match, refresh, code, binds }) => {
+  const canonical = await realpath(process.cwd())
+  const original = {
+    id: 'wechat-existing',
+    label: 'Existing connection',
+    mode: 'shared' as const,
+    allowedWorkspaces: [canonical],
+    credentialRefs: { account: 'secret://wechat/old' },
+    allowFrom: [],
+    requireMention: false,
+  }
+  let config: ChannelConfiguration = { instances: [original] }
+  const refs = { account: 'secret://wechat/new' }
+  const configure = vi.fn(async (next: ChannelConfiguration, revision: string) => {
+    expect(revision).toBe(configurationRevision(config))
+    config = next
+  })
+  const runtime: ChannelRuntime = {
+    status: () => ({
+      instances: config.instances.map((row) => ({
+        id: row.id,
+        version: 0,
+        connection: { channel: 'connected' },
+        bindings: [],
+      })),
+    }),
+    verifiedDirectTarget: async () => ({ targetId: 'a'.repeat(32), version: 0, state: 'available' }),
+  }
+  const proc = {
+    profileManaged: {
+      settle: async () => {},
+      activeResource: () => (configure.mock.calls.length ? { get: async () => runtime } : undefined),
+    },
+    channelAuth: { discardCredentials: vi.fn(async () => {}) },
+  }
+  const entry: ChannelAuthProviderEntry = {
+    ...setup(async () => ({ code: 'unused' })).entry,
+    sessionBinding: {
+      accountKey: (input) =>
+        input.account === original.credentialRefs.account && !match ? 'different' : 'same',
+      configuration: () => config,
+      status: () => ({ state: 'failed', code }),
+      canRefreshCredentials: () => refresh,
+      configure,
+    },
+  }
+  const channels = { bind: vi.fn(async () => ({})) }
+  const finish = createChannelAuthCompletion(
+    proc as unknown as ProcessServices,
+    channels as unknown as SessionChannelControl,
+    { warn: vi.fn() } as unknown as Logger,
+  )
+  const result = await finish(
+    entry,
+    { id: bind.sessionId, workspace: canonical },
+    {
+      attemptId: 'b'.repeat(32),
+      credentialRefs: refs,
+      accountMeta: { accountId: 'bot' },
+    },
+    new AbortController().signal,
+    () => {},
+  )
+  if (binds) {
+    expect(config.instances).toHaveLength(match ? 1 : 2)
+    const replacement = config.instances.find((row) => row.credentialRefs.account === refs.account)
+    expect(result).toEqual({ instanceId: replacement?.id })
+    if (match) expect(replacement).toEqual({ ...original, credentialRefs: refs })
+    else expect(config.instances[0]).toEqual(original)
+    expect(channels.bind).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId: bind.sessionId }),
+      { kind: 'local' },
+      { workspace: canonical },
+    )
+    expect(proc.channelAuth.discardCredentials).not.toHaveBeenCalled()
+  } else {
+    expect(result).toEqual({ code: 'binding-unavailable' })
+    expect(configure).not.toHaveBeenCalled()
+    expect(channels.bind).not.toHaveBeenCalled()
+    expect(proc.channelAuth.discardCredentials).toHaveBeenCalledWith([refs.account])
+  }
+})
 
 it('waits for scoped native approval, then returns the bound receipt without exposing credentials', async () => {
   const finish = vi.fn<Parameters<typeof createChannelAuthBinding>[0]['finish']>(

@@ -46,6 +46,12 @@ export type ChannelRuntimeFactory = ((
     store: OwnedStore,
     owner: string,
   ): JsonValue
+  /** Checks persisted binding state before the Host refreshes a failed connection's credentials. */
+  canRefreshCredentials?(
+    instance: ChannelConfiguration['instances'][number],
+    store: OwnedStore,
+    owner: string,
+  ): boolean
 }
 
 /** Trusted registered-channel ingress. Never exposed to a managed service or public RPC caller. */

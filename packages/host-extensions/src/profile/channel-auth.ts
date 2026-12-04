@@ -42,6 +42,8 @@ export type ChannelAuthProviderEntry = Readonly<{
   sessionBinding?: {
     accountKey(refs: Record<string, string>): string | undefined
     configuration(): ChannelConfiguration
+    status(): { state?: string; code?: string }
+    canRefreshCredentials?(instance: ChannelConfiguration['instances'][number]): boolean
     configure(config: ChannelConfiguration, revision: string): Promise<unknown>
   }
 }>
