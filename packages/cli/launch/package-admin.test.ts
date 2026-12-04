@@ -1077,7 +1077,7 @@ it('fits production catalog/defaults relays without an injected provider', async
   }
 })
 
-it('relays capabilities on channels.sessionBind and channels.sessionUpdate and rejects unknown capability keys', async () => {
+it('relays session channel binding and auth scopes and rejects malformed fields', async () => {
   const origin = 'http://127.0.0.1:4180'
   const call = vi.fn(async () => ({ version: 2, bindings: [] }))
   const replies: { status: number; value: unknown }[] = []
@@ -1143,4 +1143,16 @@ it('relays capabilities on channels.sessionBind and channels.sessionUpdate and r
       })
     ).status,
   ).toBe(400)
+  const bind = { sessionId: 'session-cap' }
+  const start = { extension: 'plugin/wechat', mode: 'qr', bind }
+  const poll = { attemptId: 'a'.repeat(32), bind }
+  expect((await invoke({ method: 'channels.auth.start', params: start })).status).toBe(200)
+  expect(call).toHaveBeenCalledWith('_agnes/v1/channels.auth.start', start)
+  expect((await invoke({ method: 'channels.auth.poll', params: poll })).status).toBe(200)
+  expect(call).toHaveBeenCalledWith('_agnes/v1/channels.auth.poll', poll)
+  call.mockClear()
+  expect(
+    (await invoke({ method: 'channels.auth.poll', params: { ...poll, bind: { sessionId: '' } } })).status,
+  ).toBe(400)
+  expect(call).not.toHaveBeenCalled()
 })

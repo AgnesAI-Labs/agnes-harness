@@ -10,7 +10,7 @@ import type {
 import { sessionKeyFor } from './adapter.js'
 import type { ReadChannelArtifact } from './artifact-delivery.js'
 import { instanceStorageKey, stableBindingKey } from './binding-migration.js'
-import { ChannelBindings } from './bindings.js'
+import { ChannelBindings, chatTargetId } from './bindings.js'
 import { type ChannelSubscriptionsPort, createSubscriptionRouter, fromBot } from './builtin-subscriptions.js'
 import { createInstanceCheckpointPort } from './checkpoint.js'
 import { decideAttention } from './runner/attention.js'
@@ -190,7 +190,7 @@ export async function discoverRowChats(
   row: RunningInstanceRow,
   channelId: string,
   assertCurrent: () => void,
-): Promise<void> {
+) {
   if (
     row.failed ||
     row.rowStopping ||
@@ -207,10 +207,13 @@ export async function discoverRowChats(
   if (adapter.capabilities().read?.chats !== true || typeof adapter.listChats !== 'function') return
   const listChats = adapter.listChats.bind(adapter)
   let timer: ReturnType<typeof setTimeout> | undefined
+  let complete = false
+  let malformed = false
   try {
     const chats = await Promise.race([
       (async () => {
-        const collected: Array<{ id: string; name?: string; chatType?: 'dm' | 'group' }> = []
+        const collected: Array<{ id: string; name?: string; chatType?: 'dm' | 'group'; routeId?: string }> =
+          []
         let cursor: string | undefined
         for (let page = 0; page < LIST_CHATS_MAX_PAGES && collected.length < LIST_CHATS_MAX_ITEMS; page++) {
           const channelState = row.active?.status().channel
@@ -225,16 +228,30 @@ export async function discoverRowChats(
           if (!result || !Array.isArray(result.chats)) break
           for (const chat of result.chats) {
             if (collected.length >= LIST_CHATS_MAX_ITEMS) break
-            if (!chat || typeof chat.id !== 'string' || !chat.id) continue
-            const rawType = (chat as { chatType?: unknown }).chatType
-            const chatType = rawType === 'dm' || rawType === 'group' ? rawType : undefined
+            if (!chat || typeof chat.id !== 'string' || !chat.id) {
+              malformed = true
+              continue
+            }
+            const chatType = chat.chatType === 'dm' || chat.chatType === 'group' ? chat.chatType : undefined
+            if (
+              chat.routeId !== undefined &&
+              (typeof chat.routeId !== 'string' || !chat.routeId || chat.routeId.length > 512)
+            ) {
+              malformed = true
+              continue
+            }
             collected.push({
               id: chat.id,
               ...(typeof chat.name === 'string' ? { name: chat.name } : {}),
               ...(chatType ? { chatType } : {}),
+              ...(chat.routeId ? { routeId: chat.routeId } : {}),
             })
           }
-          if (!result.cursor || result.cursor === cursor) break
+          if (result.cursor === undefined || result.cursor === '') {
+            complete = true
+            break
+          }
+          if (typeof result.cursor !== 'string' || result.cursor === cursor) break
           cursor = result.cursor
         }
         return collected
@@ -255,21 +272,28 @@ export async function discoverRowChats(
       return
     const rawAccountId = (adapter as { accountId?: unknown }).accountId
     const adapterAccountId = typeof rawAccountId === 'string' && rawAccountId ? rawAccountId : undefined
-    const knownAccountId =
-      row.active?.status().account?.accountId ?? adapterAccountId ?? row.bindings.knownAccountId()
+    const liveAccountId = row.active?.status().account?.accountId ?? adapterAccountId
+    const knownAccountId = liveAccountId ?? row.bindings.knownAccountId()
     const accountId = knownAccountId ?? row.key
-    row.bindings.mergeDiscoveredChats(
-      accountId,
-      chats,
-      (chat) =>
-        sessionKeyFor({
-          tenant: cfg.tenant,
-          agent: cfg.agent,
-          channel: channelId,
-          chat,
-        }),
-      { provisional: knownAccountId === undefined },
-    )
+    const routeFor = (chat: { id: string; type: 'dm' | 'group' }) =>
+      sessionKeyFor({ tenant: cfg.tenant, agent: cfg.agent, channel: channelId, chat })
+    row.bindings.mergeDiscoveredChats(accountId, chats, routeFor, {
+      provisional: knownAccountId === undefined,
+    })
+    const [chat] = chats
+    if (
+      complete &&
+      !malformed &&
+      liveAccountId &&
+      chats.length === 1 &&
+      chat?.chatType === 'dm' &&
+      (cfg.allowFrom.length === 0 || cfg.allowFrom.includes(chat.id))
+    ) {
+      return {
+        accountId: liveAccountId,
+        targetId: chatTargetId(liveAccountId, routeFor({ id: chat.routeId ?? chat.id, type: 'dm' })),
+      }
+    }
   } catch {
     // Transient platform read failures or timeouts must never break runtime.session().
   } finally {

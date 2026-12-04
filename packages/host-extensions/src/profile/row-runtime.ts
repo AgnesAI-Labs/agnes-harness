@@ -1,5 +1,6 @@
 import { type Context, type Fiber, FiberState, symbols } from '@agnes/cordis'
 import type {
+  ChannelConfiguration,
   PluginProfileRuntimePort,
   PluginServicesPort,
   ProfileManagedDefinition,
@@ -7,7 +8,7 @@ import type {
 import { CHANNEL_CONFIG_SCHEMA, channelKind, channelServiceCapabilities } from '@agnes/extension-api'
 import type { HostCapabilityGrant } from '@agnes/package-manager'
 import { grantKey, type RowOrigin, type RowOriginLookup } from '@agnes/plugin-runtime/host'
-import type { PluginCapabilities } from '@agnes/protocol'
+import type { JsonValue, PluginCapabilities } from '@agnes/protocol'
 import { rpcError } from '@agnes/protocol'
 import { frozenJson } from '../ext-host/frozen-json.js'
 import { pluginRowSource } from '../ext-host/row-extension-host.js'
@@ -59,6 +60,10 @@ export function installProfileRuntime(
     ) => import('@agnes/protocol').JsonValue
   >()
   const channelMeta = new WeakMap<object, Readonly<{ providerId: string; platformName: string }>>()
+  const channelConfigs = new WeakMap<
+    object,
+    Pick<ReturnType<ProfileManagedResources['register']>, 'configuration' | 'configure'>
+  >()
   const resolve = (context: Context) => {
     let fiber: Fiber = context.fiber
     while (!origins.lookup(fiber) && fiber !== fiber.parent.fiber) fiber = fiber.parent.fiber
@@ -100,6 +105,18 @@ export function installProfileRuntime(
         throw rpcError('CAPABILITY_DENIED')
       channelKind.validate(provider)
       deps.channelRemember?.(row.origin.packageId, row.owner)
+      const resolveChannelSecret = (ref: string) => {
+        const grants = row.capabilities?.secrets ?? []
+        if (
+          !grants.some(
+            (grant) =>
+              grant === ref ||
+              (/^secret:\/\/[a-z0-9-]+\/\*$/.test(grant) && ref.startsWith(grant.slice(0, -1))),
+          )
+        )
+          throw rpcError('CAPABILITY_DENIED')
+        return deps.resolveSecret!(ref)
+      }
       const registered = Object.freeze({
         id: provider.id,
         version: provider.version,
@@ -109,6 +126,9 @@ export function installProfileRuntime(
           : {}),
         create: provider.create.bind(provider),
         ...(typeof provider.startAuth === 'function' ? { startAuth: provider.startAuth.bind(provider) } : {}),
+        ...(typeof provider.credentialAccountKey === 'function'
+          ? { credentialAccountKey: provider.credentialAccountKey.bind(provider) }
+          : {}),
       })
       // Register through the same row-attributed provider port; no plugin can select another owner.
       this.ctx.get('providers').register(channelKind, registered)
@@ -123,16 +143,7 @@ export function installProfileRuntime(
             stateDirectory: deps.channelStateDirectory!,
             resolveSecret: (ref) => {
               init.assertCurrent()
-              const grants = row.capabilities?.secrets ?? []
-              if (
-                !grants.some(
-                  (grant) =>
-                    grant === ref ||
-                    (/^secret:\/\/[a-z0-9-]+\/\*$/.test(grant) && ref.startsWith(grant.slice(0, -1))),
-                )
-              )
-                throw rpcError('CAPABILITY_DENIED')
-              return deps.resolveSecret!(ref)
+              return resolveChannelSecret(ref)
             },
             log: deps.channelLog!,
             preSendUnavailable: (message) =>
@@ -187,6 +198,7 @@ export function installProfileRuntime(
           : registered.id
       channelMeta.set(definition, Object.freeze({ providerId: registered.id, platformName: displayName }))
       const handle = (this.ctx.get('profileRuntime') as PluginProfileRuntimePort).register(definition)
+      const configuration = channelConfigs.get(definition)
       const capabilities = channelServiceCapabilities()
       const bindingAvailable = capabilities.every((cap) =>
         row.capabilities?.services?.some((d) => d.name === cap.name && d.scope === 'session'),
@@ -246,6 +258,21 @@ export function installProfileRuntime(
             deps.channelCurrent?.(row.owner, row.integrity, row.revision)
           },
           ...(registered.startAuth ? { startAuth: registered.startAuth } : {}),
+          ...(registered.manifest.auth?.sessionBinding && registered.credentialAccountKey && configuration
+            ? {
+                sessionBinding: {
+                  accountKey: (refs: Record<string, string>) =>
+                    registered.credentialAccountKey!(
+                      Object.fromEntries(
+                        Object.entries(refs).map(([key, ref]) => [key, resolveChannelSecret(ref)]),
+                      ),
+                    ),
+                  configuration: () => configuration.configuration() as unknown as ChannelConfiguration,
+                  configure: (next: ChannelConfiguration, revision: string) =>
+                    configuration.configure(next as unknown as JsonValue, revision),
+                },
+              }
+            : {}),
         }
       }
       row.fiber.effect(() => {
@@ -289,6 +316,7 @@ export function installProfileRuntime(
         descriptor,
         store: ownedStore(deps.namespace(row.owner, `managed:${definition.id}`), () => {}, true),
       })
+      if (meta) channelConfigs.set(definition, handle)
       row.fiber.effect(() => () => handle.release(), `profile.managed(${definition.id})`)
       registerManagedServices(
         definition.id,

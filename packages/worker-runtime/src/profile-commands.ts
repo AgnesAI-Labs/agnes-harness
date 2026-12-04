@@ -55,16 +55,19 @@ export async function profileServiceCommand(
       if (!host?.channelAuth) throw rpcError('CAPABILITY_DENIED')
       return host.channelAuth.start(
         p as unknown as import('@agnes/protocol').AppServerMethods['_agnes/v1/channels.auth.start']['params'],
+        typeof p.workspace === 'string' ? p.workspace : undefined,
       )
     case 'channels.auth.poll':
       if (!host?.channelAuth) throw rpcError('CAPABILITY_DENIED')
       return host.channelAuth.poll(
         p as unknown as import('@agnes/protocol').AppServerMethods['_agnes/v1/channels.auth.poll']['params'],
+        typeof p.workspace === 'string' ? p.workspace : undefined,
       )
     case 'channels.auth.submitCode':
       if (!host?.channelAuth) throw rpcError('CAPABILITY_DENIED')
       return host.channelAuth.submitCode(
         p as unknown as import('@agnes/protocol').AppServerMethods['_agnes/v1/channels.auth.submitCode']['params'],
+        typeof p.workspace === 'string' ? p.workspace : undefined,
       )
     case 'channels.auth.cancel':
       if (!host?.channelAuth) throw rpcError('CAPABILITY_DENIED')

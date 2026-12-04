@@ -2,6 +2,7 @@ import type { SessionService } from '@agnes/web-client'
 import { Banner, Button, Icon, Popover, useDocumentLanguage } from '@agnes/web-ui'
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { ComposerDraftCarry } from '../composer-drafts.js'
+import { channelDialogState, closeChannelDialog, openChannelDialog } from '../pages/channel-dialog-state.js'
 import { CHANNELS_CHANGED, channelsChanged, useChannelsAvailable } from '../pages/channel-model.js'
 import type { ChannelOverview } from '../pages/channel-types.js'
 import type { HomePageData } from '../pages/host.js'
@@ -168,6 +169,15 @@ export function SessionChannelCapsule({
     }
   }, [])
 
+  useEffect(
+    () => () => {
+      if (sessionId && channelDialogState.getSnapshot()?.sessionQr?.sessionId === sessionId) {
+        closeChannelDialog()
+      }
+    },
+    [sessionId],
+  )
+
   useEffect(() => {
     if (!availability.available || !channelCall) {
       setInstances([])
@@ -185,6 +195,9 @@ export function SessionChannelCapsule({
   if (!availability.available) return null
 
   const bindings = flattenBindings(instances)
+  const qrProvider = availability.providers.find(
+    (provider) => provider.manifest.id === 'wechat' && provider.manifest.auth?.sessionBinding === true,
+  )
   const hasBindError = Boolean(
     draft.bindError && (isDraft || !draft.bindError.sessionId || draft.bindError.sessionId === sessionId),
   )
@@ -399,6 +412,14 @@ export function SessionChannelCapsule({
           onUpdateDraft={draftChannelState.updateSelection}
           onClearDraft={cancelDraftChannelBindError}
           onCreateNow={isDraft && prepareSession ? () => void handleCreateNow() : undefined}
+          onLinkWeChat={
+            sessionId && qrProvider
+              ? () => {
+                  setOpen(false)
+                  openChannelDialog({ sessionQr: { sessionId, extension: qrProvider.extension } })
+                }
+              : undefined
+          }
           onClose={() => setOpen(false)}
         />
       }

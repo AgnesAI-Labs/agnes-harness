@@ -657,6 +657,119 @@ it('shows Attached channels section in RuntimeInfo dialog and allows quick detac
   }
 })
 
+it('links WeChat directly from the active session after approval and handles conflicts and cancellation', async () => {
+  const host = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(host)
+  const language = document.documentElement.lang
+  document.documentElement.lang = 'en'
+  const sessionId = 'session-qr-link'
+  const bind = { sessionId }
+  const extension = 'plugin/wechat'
+  const attemptId = 'a'.repeat(32)
+  const receipt = {
+    state: 'approval-required',
+    operationId: 'bind-operation',
+    decision: { id: 'bind-decision', sessionId: null, profileId: 'local-dev' },
+  }
+  const pending = { state: 'approval-required', attemptId, receipt }
+  const qr = { state: 'qr', attemptId, qrPayload: 'session-qr-fixture', expiresAt: '2100-01-01T00:00:00Z' }
+  let next = pending as Record<string, unknown>
+  let canCancel = false
+  const call = vi.fn(async (method: string, _params?: unknown) => {
+    switch (method) {
+      case 'channels.availability':
+        return { providers: [{ extension, manifest: { id: 'wechat', auth: { sessionBinding: true } } }] }
+      case 'channels.sessionList':
+        return { channels: [] }
+      case 'channels.auth.start':
+        return pending
+      case 'channels.auth.poll':
+        return next
+      case 'channels.auth.cancel':
+        return { cancelled: canCancel }
+      default:
+        throw new Error(`unexpected ${method}`)
+    }
+  })
+  const requestProfileApproval = vi.fn()
+  const data = { call, channelCall: call, requestProfileApproval } as unknown as HomePageData
+  const render = (id: string) =>
+    root.render(
+      createElement(
+        'div',
+        null,
+        createElement(SessionChannelCapsule, { data, sessionId: id }),
+        createElement(ChannelDialogHost, { data }),
+      ),
+    )
+  const open = async () => {
+    await vi.waitFor(() =>
+      expect(host.querySelector('[data-testid="session-channel-capsule"]')).not.toBeNull(),
+    )
+    await act(async () =>
+      getByRole(host, 'button', { name: 'Attach a channel to this conversation' }).click(),
+    )
+    await act(async () => getByRole(document.body, 'button', { name: 'Scan to link WeChat' }).click())
+  }
+  try {
+    await act(async () => render(sessionId))
+    await open()
+    await vi.waitFor(() => {
+      expect(call).toHaveBeenCalledWith('channels.auth.start', { extension, mode: 'qr', bind })
+      expect(requestProfileApproval).toHaveBeenCalledWith(receipt)
+      expect(document.querySelector('[data-testid="channel-auth-qr"]')).toBeNull()
+      expect(call).toHaveBeenCalledWith('channels.auth.poll', { attemptId, bind })
+      expect(requestProfileApproval).toHaveBeenCalledTimes(1)
+    })
+    next = qr
+    await vi.waitFor(() =>
+      expect(document.querySelector('[data-testid="channel-auth-qr"] svg')).not.toBeNull(),
+    )
+    next = { state: 'failed', attemptId, code: 'binding-conflict', message: 'Other session details' }
+    await vi.waitFor(() => {
+      const error = document.querySelector('[data-testid="channel-auth-error"]')
+      expect(error?.textContent).toContain('Unlink it there, then retry.')
+      expect(error?.textContent).not.toContain('Other session details')
+    })
+    next = qr
+    await act(async () => getByRole(document.body, 'button', { name: 'Try again' }).click())
+    await vi.waitFor(() =>
+      expect(document.querySelector('[data-testid="channel-auth-qr"] svg')).not.toBeNull(),
+    )
+    await act(async () => getByRole(document.body, 'button', { name: 'Cancel' }).click())
+    expect(call).toHaveBeenCalledWith('channels.auth.cancel', { attemptId, bind })
+    expect(document.querySelector('[data-testid="channel-auth-cancelled"]')).toBeNull()
+    const previousLists = call.mock.calls.filter(([method]) => method === 'channels.sessionList').length
+    next = { state: 'bound', attemptId, instanceId: 'wechat-linked' }
+    await vi.waitFor(() => {
+      expect(document.querySelector('[data-testid="channel-session-qr-bound"]')?.textContent).toContain(
+        'Send a first message in WeChat',
+      )
+      expect(call.mock.calls.filter(([method]) => method === 'channels.sessionList').length).toBeGreaterThan(
+        previousLists,
+      )
+    })
+    expect(call.mock.calls.some(([method]) => method === 'channels.sessionBind')).toBe(false)
+
+    await act(async () => closeChannelDialog())
+    next = pending
+    canCancel = true
+    call.mockClear()
+    await open()
+    await vi.waitFor(() => expect(document.body.textContent).toContain('Approve linking WeChat'))
+    await act(async () => render('other-session'))
+    await vi.waitFor(() => expect(call).toHaveBeenCalledWith('channels.auth.cancel', { attemptId, bind }))
+    expect(document.querySelector('.channel-dialog')).toBeNull()
+  } finally {
+    await act(async () => {
+      closeChannelDialog()
+      root.unmount()
+    })
+    host.remove()
+    document.documentElement.lang = language
+  }
+})
+
 it('renders Scan QR to connect in ConnectionWizard and ChannelSetup, polls through scanned to completed, and auto-fills returned credentialRefs', async () => {
   const writable: Awaited<ReturnType<CredentialsApi['context']>> = {
     profile: 'local-dev',

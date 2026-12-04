@@ -277,6 +277,7 @@ export interface SessionChannelPopoverProps {
   }): void
   onClearDraft(): void
   onCreateNow?: (() => void) | undefined
+  onLinkWeChat?: (() => void) | undefined
   onClose(): void
 }
 
@@ -298,6 +299,7 @@ export function SessionChannelPopoverContent({
   onUpdateDraft,
   onClearDraft,
   onCreateNow,
+  onLinkWeChat,
   onClose,
 }: SessionChannelPopoverProps) {
   const lang = zh ? 'zh-CN' : 'en'
@@ -386,6 +388,17 @@ export function SessionChannelPopoverContent({
         <Banner tone="error" data-testid="channel-popover-error">
           {error}
         </Banner>
+      )}
+
+      {onLinkWeChat && (
+        <Button
+          appearance="primary"
+          size="small"
+          disabled={busy || bindOutcomeUnknown}
+          onClick={onLinkWeChat}
+        >
+          {channelText('channel.sessionQr.link', undefined, lang)}
+        </Button>
       )}
 
       {mode === 'live' && activeBindings.length > 0 && (

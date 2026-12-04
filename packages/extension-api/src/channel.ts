@@ -38,6 +38,8 @@ export interface ChannelProvider extends ProviderIdentity {
   create(input: { config: JsonValue }): Promise<ChannelAdapter> | ChannelAdapter
   /** Optional Host-driven interactive authentication flow (QR or device-code). */
   startAuth?(input: ChannelAuthStartInput): Promise<ChannelAuthFlow>
+  /** Stable, opaque identity of the account and its single direct chat, derived from resolved credentials. */
+  credentialAccountKey?(credentials: Record<string, string>): string | undefined
 }
 export const channelKind = defineKind<ChannelProvider>({
   kind: 'channel',
@@ -59,7 +61,11 @@ export const channelKind = defineKind<ChannelProvider>({
       (m.events.supported.includes('cardAction') && !m.capabilities.card) ||
       (m.auth !== undefined &&
         (!m.auth.modes.includes(m.auth.default) ||
-          m.auth.credentialKeys.some((key) => !declaredCredentialKeys.has(key))))
+          m.auth.credentialKeys.some((key) => !declaredCredentialKeys.has(key)) ||
+          (m.auth.sessionBinding === true &&
+            (!m.auth.modes.includes('qr') ||
+              typeof provider.startAuth !== 'function' ||
+              typeof provider.credentialAccountKey !== 'function'))))
     )
       throw new TypeError('Invalid channel manifest relationships')
   },
@@ -132,6 +138,11 @@ export interface ChannelRuntime {
   ): Promise<JsonValue>
   reconfigure?(next: ChannelConfiguration): Promise<void>
   startAuth?(input: ChannelAuthStartInput): Promise<ChannelAuthFlow>
+  verifiedDirectTarget?(
+    instanceId: string,
+    accountId: string,
+    session: { id: string; workspace: string },
+  ): Promise<{ targetId: string; version: number; state: 'available' | 'bound' | 'conflict' } | undefined>
   sessionAttachments?(sessionId: string): readonly ChannelSessionAttachment[]
 }
 

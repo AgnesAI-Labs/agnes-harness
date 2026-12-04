@@ -209,6 +209,14 @@
       "type": "object",
       "additionalProperties": { "$ref": "#/$defs/JsonValue" }
     },
+    "ChannelAuthSessionBinding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sessionId"],
+      "properties": {
+        "sessionId": { "type": "string", "minLength": 1, "maxLength": 512 }
+      }
+    },
     "ChannelAuthStartParams": {
       "type": "object",
       "additionalProperties": false,
@@ -216,7 +224,8 @@
       "properties": {
         "extension": { "type": "string", "minLength": 1, "maxLength": 512 },
         "mode": { "enum": ["qr", "device-code"] },
-        "config": { "$ref": "#/$defs/JsonValue" }
+        "config": { "$ref": "#/$defs/JsonValue" },
+        "bind": { "$ref": "#/$defs/ChannelAuthSessionBinding" }
       }
     },
     "ChannelAuthPollParams": {
@@ -224,7 +233,8 @@
       "additionalProperties": false,
       "required": ["attemptId"],
       "properties": {
-        "attemptId": { "type": "string", "pattern": "^[a-f0-9]{32}$" }
+        "attemptId": { "type": "string", "pattern": "^[a-f0-9]{32}$" },
+        "bind": { "$ref": "#/$defs/ChannelAuthSessionBinding" }
       }
     },
     "ChannelAuthSubmitCodeParams": {
@@ -233,7 +243,8 @@
       "required": ["attemptId", "code"],
       "properties": {
         "attemptId": { "type": "string", "pattern": "^[a-f0-9]{32}$" },
-        "code": { "type": "string", "minLength": 1, "maxLength": 32 }
+        "code": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "bind": { "$ref": "#/$defs/ChannelAuthSessionBinding" }
       }
     },
     "ChannelAuthCancelParams": {
@@ -241,7 +252,8 @@
       "additionalProperties": false,
       "required": ["attemptId"],
       "properties": {
-        "attemptId": { "type": "string", "pattern": "^[a-f0-9]{32}$" }
+        "attemptId": { "type": "string", "pattern": "^[a-f0-9]{32}$" },
+        "bind": { "$ref": "#/$defs/ChannelAuthSessionBinding" }
       }
     },
     "ChannelAuthCancelResult": {
@@ -263,6 +275,26 @@
     "ChannelAuthStepResult": {
       "description": "Host-sanitized interactive channel authentication step. Plaintext credentials never cross this boundary.",
       "anyOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["attemptId", "state", "receipt"],
+          "properties": {
+            "attemptId": { "type": "string", "pattern": "^[a-f0-9]{32}$" },
+            "state": { "const": "approval-required" },
+            "receipt": { "$ref": "extension-service.json#/$defs/ProfileServiceReceipt" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["attemptId", "state", "instanceId"],
+          "properties": {
+            "attemptId": { "type": "string", "pattern": "^[a-f0-9]{32}$" },
+            "state": { "const": "bound" },
+            "instanceId": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,47}$" }
+          }
+        },
         {
           "type": "object",
           "additionalProperties": false,

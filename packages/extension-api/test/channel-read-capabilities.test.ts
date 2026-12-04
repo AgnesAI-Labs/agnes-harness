@@ -48,7 +48,10 @@ describe('channel read contract', () => {
       | undefined
     >()
     expectTypeOf<ChannelAdapter['listChats']>().toEqualTypeOf<
-      | ((opts: { cursor?: string }) => Promise<{ chats: { id: string; name?: string }[]; cursor?: string }>)
+      | ((opts: { cursor?: string }) => Promise<{
+          chats: { id: string; name?: string; chatType?: 'dm' | 'group'; routeId?: string }[]
+          cursor?: string
+        }>)
       | undefined
     >()
     expectTypeOf<ChannelAdapter['listMembers']>().toEqualTypeOf<

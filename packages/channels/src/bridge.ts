@@ -408,6 +408,34 @@ export async function startChannelBridge(
         if (!row) throw new Error('Channel workspace differs from session')
         return await row.bindings.change(action, input, session.id, workspace)
       },
+      async verifiedDirectTarget(instanceId, accountId, session) {
+        if (provider.manifest.auth?.sessionBinding !== true) return undefined
+        const workspace = await realpath(session.workspace)
+        assertCurrent()
+        const row = liveRows().find((row) => row.id === instanceId && workspaceAllowed(row, workspace))
+        if (row?.active?.status().channel !== 'connected') return undefined
+        const match = await discoverRowChats(row, provider.id, assertCurrent)
+        assertCurrent()
+        if (
+          row.rowStopping ||
+          row.rowEnded ||
+          row.active?.status().channel !== 'connected' ||
+          !workspaceAllowed(row, workspace) ||
+          match?.accountId !== accountId
+        )
+          return undefined
+        const view = row.bindings.view(session.id)
+        const target = view.targets.find((target) => target.id === match.targetId && target.confirmed)
+        if (!target) return undefined
+        const [binding] = view.bindings
+        const state =
+          target.unavailable || (binding && (binding.targetId !== target.id || binding.mode !== 'sync'))
+            ? 'conflict'
+            : binding?.state === 'active'
+              ? 'bound'
+              : 'available'
+        return { targetId: target.id, version: view.version, state }
+      },
       status() {
         assertCurrent()
         return {

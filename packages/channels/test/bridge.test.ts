@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { ChannelInstance, ChannelProvider, ProfileManagedInit } from '@agnes/extension-api'
 import { afterEach, expect, it, vi } from 'vitest'
-import type { CardBlock } from '../src/adapter.js'
+import { type CardBlock, sessionKeyFor } from '../src/adapter.js'
 import { ChannelBindings, chatTargetId } from '../src/bindings.js'
 import { channelBindingSnapshot, startChannelBridge } from '../src/bridge.js'
 import { createTargetRouter } from '../src/targets.js'
@@ -2136,6 +2136,89 @@ it('enforces notify-approve and context-only modes and re-samples afterSeq on mo
   f.adapters[1]!.emit(dm('ignored after restart', { eventId: 'co-after-restart' }))
   await new Promise((resolve) => setTimeout(resolve, 25))
   expect(f.clients[1]!.calls.some((call) => call.method === 'followUp')).toBe(false)
+})
+
+it('binds a verified direct chat before its first message using the adapter route', async () => {
+  const f = await fixture()
+  const manifest = {
+    ...FAKE_MANIFEST,
+    auth: { modes: ['qr' as const], default: 'qr' as const, credentialKeys: [], sessionBinding: true },
+  }
+  let incomplete = true
+  f.provider = {
+    ...f.provider,
+    manifest,
+    async startAuth() {
+      throw new Error('Authentication is already complete')
+    },
+    credentialAccountKey: () => 'test-key',
+    create() {
+      const adapter = new FakeChannel({ manifest })
+      adapter.capabilities = () => ({ ...manifest.capabilities, read: { chats: true } })
+      const normalize = adapter.toSession.bind(adapter)
+      adapter.toSession = (event, context) => {
+        const intent = normalize(event, context)
+        return (
+          intent && {
+            ...intent,
+            sessionKey: sessionKeyFor({
+              ...context,
+              channel: manifest.id,
+              chat: { id: 'opaque-route', type: 'dm' },
+            }),
+          }
+        )
+      }
+      Object.assign(adapter, {
+        accountId: 'account',
+        async listChats() {
+          return {
+            chats: [{ id: 'raw-user', routeId: 'opaque-route', chatType: 'dm' }],
+            ...(incomplete ? { cursor: 'incomplete-page' } : {}),
+          }
+        },
+      })
+      f.adapters.push(adapter)
+      return adapter
+    },
+  }
+  Object.assign(f.init, {
+    config: {
+      instances: [{ id: 'qr', mode: 'shared', credentialRefs: {}, allowFrom: [], requireMention: false }],
+    },
+  })
+  const runtime = await startChannelBridge(f.provider, f.init, f.options)
+  cleanups.push(f.stop)
+  const session = { id: 'session-a', workspace: f.root }
+  expect(await runtime.verifiedDirectTarget!('qr', 'account', session)).toBeUndefined()
+  incomplete = false
+  expect(await runtime.verifiedDirectTarget!('qr', 'wrong-account', session)).toBeUndefined()
+  const target = await runtime.verifiedDirectTarget!('qr', 'account', session)
+  expect(target).toMatchObject({ state: 'available' })
+  await runtime.binding!(
+    'bind',
+    {
+      instanceId: 'qr',
+      targetId: target!.targetId,
+      expectedVersion: target!.version,
+    },
+    session,
+  )
+  expect(await runtime.verifiedDirectTarget!('qr', 'account', session)).toMatchObject({ state: 'bound' })
+  expect(await runtime.verifiedDirectTarget!('qr', 'account', { ...session, id: 'session-b' })).toMatchObject(
+    { state: 'conflict' },
+  )
+  expect(runtime.sessionAttachments!(session.id)).toMatchObject([{ chatId: 'raw-user' }])
+  f.adapters[0]!.emit(dm('first message', { chat: { id: 'raw-user', type: 'dm' }, accountId: 'account' }))
+  await vi.waitFor(() => {
+    expect(f.clients[0]!.calls.find((call) => call.method === 'followUp')?.args[0]).toEqual([
+      { type: 'text', text: 'first message' },
+    ])
+  })
+  expect(
+    f.clients[0]!.calls.filter((call) => call.method === 'session.attach').map((call) => call.args[0]),
+  ).toContain(session.id)
+  expect(f.clients[0]!.calls.some((call) => call.method === 'session.new')).toBe(false)
 })
 
 it('discovers real chat names via adapter.listChats(), preserves them on observe(), and degrades cleanly on error', async () => {

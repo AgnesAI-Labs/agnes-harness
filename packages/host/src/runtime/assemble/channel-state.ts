@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import type { Kernel, SeamImplementations } from '@agnes/core'
 import type { Logger, PersistenceMetadataPort } from '@agnes/extension-api'
 import { pluginRowSource } from '@agnes/host-extensions/ext-host/row-extension-host'
+import type { createChannelBindApprovals } from '@agnes/host-extensions/profile/channel-bind-approval'
 import type { createChannelPairingApprovals } from '@agnes/host-extensions/profile/channel-pairing'
 import { pluginSnapshotIdentity } from '@agnes/host-providers/runtime-plugin-catalogue'
 import {
@@ -22,10 +23,12 @@ import {
   type PackageLock,
   rpcError,
 } from '@agnes/protocol'
+import { createChannelAuthBinding } from './channel-auth-binding.js'
+import { createChannelAuthCompletion } from './channel-auth-complete.js'
 import type { AssemblyContext } from './context.js'
 import type { ProcessServices } from './process-services.js'
 import type { RowHosts } from './row-hosts.js'
-import { createSessionChannels } from './session-channels.js'
+import { authorizeChannelAction, createSessionChannels, resolveCallerActor } from './session-channels.js'
 
 export {
   detachLiveChannelResource,
@@ -257,7 +260,10 @@ type ChannelTreeContext = Readonly<{
 export function channelControls(
   ctx: AssemblyContext,
   proc: ProcessServices,
-  pairing: Pick<ReturnType<typeof createChannelPairingApprovals>, 'mint'>,
+  approvals: {
+    pairing: Pick<ReturnType<typeof createChannelPairingApprovals>, 'mint'>
+    bindingApprovals: Pick<ReturnType<typeof createChannelBindApprovals>, 'request' | 'poll'>
+  },
   kernel: Kernel,
   tree: ChannelTreeContext,
 ) {
@@ -270,9 +276,20 @@ export function channelControls(
     currentRows: () => tree.runtimeTarget.publisher.current().value.current?.target.tree.rows ?? [],
     profilePackages: () => ctx.profile.packages,
   }
+  const channels = createSessionChannels({ proc, kernel, seams: tree.seams, log, profile })
   return {
-    ...createSessionChannels({ proc, kernel, seams: tree.seams, log, profile }),
-    channelAuth: proc.channelAuth,
+    ...channels,
+    channelAuth: createChannelAuthBinding({
+      auth: proc.channelAuth,
+      approvals: approvals.bindingApprovals,
+      provider: (extension) => proc.channelAuthProviders.get(extension)?.(),
+      authorize: async (extension) => {
+        const actor = await resolveCallerActor(tree.seams, { kind: 'local' })
+        await authorizeChannelAction(tree.seams, actor, extension, 'bind')
+      },
+      finish: createChannelAuthCompletion(proc, channels.sessionChannels, log),
+      signal: ctx.abort.signal,
+    }),
     channelCatalog: () => {
       const providers = [...proc.channelDirectory].flatMap(([extension, read]) => {
         try {
@@ -315,7 +332,7 @@ export function channelControls(
         instanceId: params.instanceId,
       }
       const target = { owner: params.target.owner, service: params.target.service }
-      return (await pairing.mint({ instance, target }, params.operationId)) as unknown as JsonValue
+      return (await approvals.pairing.mint({ instance, target }, params.operationId)) as unknown as JsonValue
     },
     channelReceipts: (params: Record<string, unknown>): JsonValue =>
       proc.channelTargets.receipts.command(params),

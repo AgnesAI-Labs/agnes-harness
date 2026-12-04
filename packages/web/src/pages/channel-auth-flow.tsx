@@ -1,4 +1,9 @@
-import type { ChannelAuthAccountMeta, ChannelAuthStepResult, JsonValue } from '@agnes/protocol'
+import type {
+  ChannelAuthAccountMeta,
+  ChannelAuthStepResult,
+  JsonValue,
+  ProfileServiceReceipt,
+} from '@agnes/protocol'
 import {
   Banner,
   Button,
@@ -51,11 +56,11 @@ function secondsUntil(expiresAt: string | undefined, nowMs: number): number | un
 }
 
 function isTerminalState(state: ChannelAuthStepResult['state'] | undefined): boolean {
-  return state === 'completed' || state === 'expired' || state === 'failed'
+  return state === 'completed' || state === 'expired' || state === 'failed' || state === 'bound'
 }
 
 function shouldPollState(state: ChannelAuthStepResult['state']): boolean {
-  return state === 'qr' || state === 'device-code' || state === 'scanned'
+  return state === 'qr' || state === 'device-code' || state === 'scanned' || state === 'approval-required'
 }
 
 function errorCode(error: unknown): string | undefined {
@@ -64,6 +69,19 @@ function errorCode(error: unknown): string | undefined {
   if (typeof direct === 'string') return direct
   const nested = (error as { data?: { code?: unknown } }).data?.code
   return typeof nested === 'string' ? nested : undefined
+}
+
+function sessionBindingError(code: string | undefined): string | undefined {
+  switch (code) {
+    case 'binding-conflict':
+      return 'channel.sessionQr.conflict'
+    case 'binding-unavailable':
+      return 'channel.sessionQr.unavailable'
+    case 'approval-refused':
+      return 'channel.sessionQr.refused'
+    default:
+      return undefined
+  }
 }
 
 export function interactiveAuthModes(provider: Provider): ChannelAuthMode[] {
@@ -86,6 +104,7 @@ function ChannelAuthStepView({
   errorText,
   remaining,
   disabled,
+  sessionBinding,
   submitting,
   codeInputId,
   codeValue,
@@ -102,6 +121,7 @@ function ChannelAuthStepView({
   errorText: string
   remaining?: number | undefined
   disabled?: boolean | undefined
+  sessionBinding: boolean
   submitting: boolean
   codeInputId: string
   codeValue: string
@@ -115,9 +135,20 @@ function ChannelAuthStepView({
   const isDisabled = Boolean(disabled)
   const verificationUrl =
     step?.state === 'device-code' ? safeHttpsVerificationUrl(step.verificationUrl) : undefined
+  const sessionError = sessionBinding && step?.state === 'failed' ? sessionBindingError(step.code) : undefined
   return (
     <div className="channel-auth-flow" data-testid="channel-auth-flow">
       {loading && <MetaText>{t('channel.auth.starting')}</MetaText>}
+      {step?.state === 'approval-required' && (
+        <div className="channel-auth-status">
+          <Banner tone="info">{t('channel.sessionQr.approval')}</Banner>
+          <div className="channel-auth-actions">
+            <Button appearance="ghost" disabled={isDisabled} onClick={onCancel}>
+              {t('channel.auth.cancel')}
+            </Button>
+          </div>
+        </div>
+      )}
       {step?.state === 'qr' && (
         <div className="channel-auth-qr-card" data-testid="channel-auth-qr">
           <QrCodeSvg
@@ -132,7 +163,9 @@ function ChannelAuthStepView({
               <MetaText>{t('channel.auth.expiresIn', { seconds: remaining })}</MetaText>
             )}
           </div>
-          <MetaText>{step.hint || t('channel.auth.qrHint')}</MetaText>
+          <MetaText>
+            {step.hint || t(sessionBinding ? 'channel.sessionQr.scan' : 'channel.auth.qrHint')}
+          </MetaText>
           <div className="channel-auth-actions">
             <Button appearance="ghost" disabled={isDisabled} onClick={onCancel}>
               {t('channel.auth.cancel')}
@@ -226,6 +259,11 @@ function ChannelAuthStepView({
           </Banner>
         </div>
       )}
+      {step?.state === 'bound' && (
+        <div className="channel-auth-completed" data-testid="channel-session-qr-bound">
+          <Banner tone="info">{t('channel.sessionQr.bound')}</Banner>
+        </div>
+      )}
       {cancelled && (
         <div className="channel-auth-cancelled" data-testid="channel-auth-cancelled">
           <Banner tone="info">{t('channel.auth.cancelled')}</Banner>
@@ -245,6 +283,7 @@ function ChannelAuthStepView({
         <div className="channel-auth-error" data-testid="channel-auth-error">
           <Banner tone={step?.state === 'expired' ? 'warning' : 'error'}>
             {errorText ||
+              (sessionError && t(sessionError)) ||
               (step?.state === 'expired'
                 ? step.message || t('channel.auth.expired')
                 : step?.state === 'failed'
@@ -269,6 +308,9 @@ export function ChannelAuthFlow({
   config,
   zh,
   disabled,
+  bindSessionId,
+  onApprovalRequired,
+  onBound,
   onCompleted,
   onCancel,
 }: {
@@ -278,7 +320,10 @@ export function ChannelAuthFlow({
   config?: JsonValue | undefined
   zh: boolean
   disabled?: boolean | undefined
-  onCompleted(result: ChannelAuthCompletedPayload): void
+  bindSessionId?: string | undefined
+  onApprovalRequired?: ((receipt: ProfileServiceReceipt) => void) | undefined
+  onBound?: (() => void) | undefined
+  onCompleted?: ((result: ChannelAuthCompletedPayload) => void) | undefined
   onCancel?(): void
 }) {
   const lang = zh ? 'zh-CN' : 'en'
@@ -302,10 +347,15 @@ export function ChannelAuthFlow({
   const attemptIdRef = useRef<string>()
   const terminalRef = useRef(false)
   const completedAttemptRef = useRef<string>()
+  const approvalIdRef = useRef<string>()
   const runIdRef = useRef(0)
   const submittingRef = useRef(false)
   const onCompletedRef = useRef(onCompleted)
   onCompletedRef.current = onCompleted
+  const onApprovalRequiredRef = useRef(onApprovalRequired)
+  onApprovalRequiredRef.current = onApprovalRequired
+  const onBoundRef = useRef(onBound)
+  onBoundRef.current = onBound
   const configRef = useRef(config)
   configRef.current = config
 
@@ -319,9 +369,12 @@ export function ChannelAuthFlow({
   const cancelAttempt = useCallback(
     (id: string | undefined) => {
       if (!id) return
-      void call('channels.auth.cancel', { attemptId: id }).catch(() => undefined)
+      void call('channels.auth.cancel', {
+        attemptId: id,
+        ...(bindSessionId ? { bind: { sessionId: bindSessionId } } : {}),
+      }).catch(() => undefined)
     },
-    [call],
+    [bindSessionId, call],
   )
 
   const applyStep = useCallback((next: ChannelAuthStepResult) => {
@@ -330,9 +383,17 @@ export function ChannelAuthFlow({
     setStep(next)
     setCancelled(false)
     setErrorText('')
+    if (next.state === 'approval-required' && next.receipt.state === 'approval-required') {
+      const approvalId = next.receipt.decision?.id
+      if (approvalId && approvalId !== approvalIdRef.current) {
+        approvalIdRef.current = approvalId
+        onApprovalRequiredRef.current?.(next.receipt)
+      }
+    }
+    if (next.state === 'bound') onBoundRef.current?.()
     if (next.state === 'completed' && completedAttemptRef.current !== next.attemptId) {
       completedAttemptRef.current = next.attemptId
-      onCompletedRef.current({
+      onCompletedRef.current?.({
         credentialRefs: next.credentialRefs,
         ...(next.accountMeta ? { accountMeta: next.accountMeta } : {}),
       })
@@ -351,7 +412,10 @@ export function ChannelAuthFlow({
         ) {
           return
         }
-        void call<ChannelAuthStepResult>('channels.auth.poll', { attemptId })
+        void call<ChannelAuthStepResult>('channels.auth.poll', {
+          attemptId,
+          ...(bindSessionId ? { bind: { sessionId: bindSessionId } } : {}),
+        })
           .then((next) => {
             if (
               runIdRef.current !== runId ||
@@ -382,7 +446,7 @@ export function ChannelAuthFlow({
           })
       }, POLL_DELAY_MS)
     },
-    [applyStep, call, cancelAttempt, clearPoll, t],
+    [applyStep, bindSessionId, call, cancelAttempt, clearPoll, t],
   )
 
   useEffect(() => {
@@ -409,6 +473,7 @@ export function ChannelAuthFlow({
       extension,
       mode,
       ...(configRef.current !== undefined ? { config: configRef.current } : {}),
+      ...(bindSessionId ? { bind: { sessionId: bindSessionId } } : {}),
     })
       .then((initial) => {
         if (runIdRef.current !== runId || !aliveRef.current || terminalRef.current) {
@@ -438,7 +503,19 @@ export function ChannelAuthFlow({
         cancelAttempt(currentId)
       }
     }
-  }, [applyStep, call, cancelAttempt, clearPoll, disabled, extension, mode, runNonce, schedulePoll, t])
+  }, [
+    applyStep,
+    bindSessionId,
+    call,
+    cancelAttempt,
+    clearPoll,
+    disabled,
+    extension,
+    mode,
+    runNonce,
+    schedulePoll,
+    t,
+  ])
 
   const expiresAt =
     step && (step.state === 'qr' || step.state === 'device-code' || step.state === 'verify-code')
@@ -470,6 +547,7 @@ export function ChannelAuthFlow({
       const next = await call<ChannelAuthStepResult>('channels.auth.submitCode', {
         attemptId,
         code: trimmed,
+        ...(bindSessionId ? { bind: { sessionId: bindSessionId } } : {}),
       })
       if (
         runIdRef.current !== runId ||
@@ -511,7 +589,7 @@ export function ChannelAuthFlow({
     }
   }
 
-  const handleCancel = () => {
+  const showCancelled = (acknowledged = false) => {
     runIdRef.current++
     clearPoll()
     submittingRef.current = false
@@ -519,7 +597,7 @@ export function ChannelAuthFlow({
     setLoading(false)
     const id = attemptIdRef.current
     attemptIdRef.current = undefined
-    if (id && !terminalRef.current) {
+    if (!acknowledged && id && !terminalRef.current) {
       terminalRef.current = true
       cancelAttempt(id)
     } else {
@@ -530,6 +608,23 @@ export function ChannelAuthFlow({
     setCodeError('')
     setCancelled(true)
     onCancel?.()
+  }
+
+  const handleCancel = () => {
+    const attemptId = attemptIdRef.current
+    if (!bindSessionId || !attemptId || terminalRef.current) {
+      showCancelled()
+      return
+    }
+    const runId = runIdRef.current
+    void call<{ cancelled: boolean }>('channels.auth.cancel', {
+      attemptId,
+      bind: { sessionId: bindSessionId },
+    })
+      .then(({ cancelled }) => {
+        if (cancelled && aliveRef.current && runIdRef.current === runId) showCancelled(true)
+      })
+      .catch(() => undefined)
   }
 
   const handleRetry = () => {
@@ -547,6 +642,7 @@ export function ChannelAuthFlow({
       errorText={errorText}
       remaining={secondsUntil(expiresAt, nowMs)}
       disabled={disabled}
+      sessionBinding={Boolean(bindSessionId)}
       submitting={submitting}
       codeInputId={codeInputId}
       codeValue={codeValue}

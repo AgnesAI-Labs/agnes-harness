@@ -3,6 +3,10 @@ import type { Kernel, SeamImplementations } from '@agnes/core'
 import { serviceContext } from '@agnes/host-extensions/ext-host/service-context'
 import { serviceInvoker } from '@agnes/host-extensions/ext-host/service-invocation'
 import {
+  CHANNEL_BIND_OWNER,
+  createChannelBindApprovals,
+} from '@agnes/host-extensions/profile/channel-bind-approval'
+import {
   CHANNEL_PAIRING_OWNER,
   createChannelPairingApprovals,
 } from '@agnes/host-extensions/profile/channel-pairing'
@@ -97,6 +101,10 @@ export function createHostServices(
     decisions: () => profileServices.hostDecisions(LOCAL_OWNER),
     clock: ctx.clock,
   })
+  const bindingApprovals = createChannelBindApprovals({
+    decisions: () => profileServices.hostDecisions(LOCAL_OWNER),
+    clock: ctx.clock,
+  })
   const profileServices = createProfileServiceRuntime({
     streams: proc.profileStreams,
     managed: proc.profileManaged,
@@ -106,7 +114,11 @@ export function createHostServices(
     ...(deps.decisionsChanged ? { decisionsChanged: deps.decisionsChanged } : {}),
     wakes: proc.profileWakes,
     profileId: ctx.profile.name,
-    hostOwners: new Map([...input.refinement.decisionOwners, [CHANNEL_PAIRING_OWNER, channelPairing.owner]]),
+    hostOwners: new Map([
+      ...input.refinement.decisionOwners,
+      [CHANNEL_PAIRING_OWNER, channelPairing.owner],
+      [CHANNEL_BIND_OWNER, bindingApprovals.owner],
+    ]),
     registry: services,
     activations: proc.profileActivations,
     storage: adapters.storage,
@@ -128,5 +140,11 @@ export function createHostServices(
     profile: ctx.profile.name,
     profileDir: deps.profileDir,
   })
-  return { servicesInvocation, sessionConfiguration, profileServices, pairing: channelPairing }
+  return {
+    servicesInvocation,
+    sessionConfiguration,
+    profileServices,
+    pairing: channelPairing,
+    bindingApprovals,
+  }
 }

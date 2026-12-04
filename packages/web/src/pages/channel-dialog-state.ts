@@ -5,6 +5,7 @@ export type ChannelDialogRequest = {
   rebind?: boolean
   /** Create a connection that binds no session; the flow ends once it exists. */
   dedicated?: boolean
+  sessionQr?: { sessionId: string; extension: string }
 }
 // Composer and home pages can live in separate lazily bundled modules. The shell event joins them.
 const eventName = 'agnes-channel-dialog'

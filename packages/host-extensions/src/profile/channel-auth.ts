@@ -3,6 +3,7 @@ import type {
   ChannelAdapterLog,
   ChannelAuthFlow,
   ChannelAuthStep,
+  ChannelConfiguration,
   ChannelProvider,
   Logger,
 } from '@agnes/extension-api'
@@ -38,13 +39,25 @@ export type ChannelAuthProviderEntry = Readonly<{
   capabilities?: PluginCapabilities | undefined
   assertCurrent(): void
   startAuth?: ChannelProvider['startAuth'] | undefined
+  sessionBinding?: {
+    accountKey(refs: Record<string, string>): string | undefined
+    configuration(): ChannelConfiguration
+    configure(config: ChannelConfiguration, revision: string): Promise<unknown>
+  }
 }>
 
 export type ChannelAuthControl = Readonly<{
-  start(params: AppServerMethods['_agnes/v1/channels.auth.start']['params']): Promise<ChannelAuthStepResult>
-  poll(params: AppServerMethods['_agnes/v1/channels.auth.poll']['params']): Promise<ChannelAuthStepResult>
+  start(
+    params: AppServerMethods['_agnes/v1/channels.auth.start']['params'],
+    workspace?: string,
+  ): Promise<ChannelAuthStepResult>
+  poll(
+    params: AppServerMethods['_agnes/v1/channels.auth.poll']['params'],
+    workspace?: string,
+  ): Promise<ChannelAuthStepResult>
   submitCode(
     params: AppServerMethods['_agnes/v1/channels.auth.submitCode']['params'],
+    workspace?: string,
   ): Promise<ChannelAuthStepResult>
   cancel(
     params: AppServerMethods['_agnes/v1/channels.auth.cancel']['params'],
@@ -53,6 +66,7 @@ export type ChannelAuthControl = Readonly<{
 
 export type ChannelAuthManager = ChannelAuthControl &
   Readonly<{
+    discardCredentials(refs: readonly string[]): Promise<void>
     cancelExtension(extension: string): Promise<void>
     close(): Promise<void>
   }>
@@ -537,7 +551,11 @@ export function createChannelAuthManager(deps: ChannelAuthManagerDeps): ChannelA
   }
 
   return {
+    async discardCredentials(refs) {
+      for (const ref of refs) await deps.removeSecret?.(ref)
+    },
     async start(params) {
+      if (params.bind !== undefined) throw hostRpcError('CAPABILITY_DENIED')
       if (managerClosed) throw hostRpcError('CAPABILITY_DENIED')
       if (attempts.size + pendingStarts.size >= maxConcurrent)
         throw hostRpcError('OVERLOADED', { reason: 'CHANNEL_AUTH_LIMIT' })
@@ -647,11 +665,13 @@ export function createChannelAuthManager(deps: ChannelAuthManagerDeps): ChannelA
     },
 
     async poll(params) {
+      if (params.bind !== undefined) throw hostRpcError('CAPABILITY_DENIED')
       const attempt = requireAttempt(params.attemptId)
       return runFlowCall(attempt, (signal) => attempt.flow.next(signal))
     },
 
     async submitCode(params) {
+      if (params.bind !== undefined) throw hostRpcError('CAPABILITY_DENIED')
       const attempt = requireAttempt(params.attemptId)
       if (typeof attempt.flow.submitCode !== 'function') throw hostRpcError('CAPABILITY_DENIED')
       if (typeof params.code !== 'string' || hasControl(params.code)) throw hostRpcError('INVALID_PARAMS')

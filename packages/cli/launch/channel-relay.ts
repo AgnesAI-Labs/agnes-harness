@@ -280,10 +280,10 @@ const WORKBENCH_FIELDS: Record<string, readonly string[]> = {
     'expectedVersion',
     'commandId',
   ],
-  'channels.auth.start': ['extension', 'mode', 'config'],
-  'channels.auth.poll': ['attemptId'],
-  'channels.auth.submitCode': ['attemptId', 'code'],
-  'channels.auth.cancel': ['attemptId'],
+  'channels.auth.start': ['extension', 'mode', 'config', 'bind'],
+  'channels.auth.poll': ['attemptId', 'bind'],
+  'channels.auth.submitCode': ['attemptId', 'code', 'bind'],
+  'channels.auth.cancel': ['attemptId', 'bind'],
 }
 
 function isNonEmptyText(record: Record<string, unknown>, key: string, max = 512): boolean {

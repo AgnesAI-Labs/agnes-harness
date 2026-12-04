@@ -339,7 +339,11 @@ export interface ChannelAdapter {
     chatId: string,
     opts: { start: string; end: string; cursor?: string },
   ): Promise<{ events: MessageEvent[]; cursor?: string }>
-  listChats?(opts: { cursor?: string }): Promise<{ chats: { id: string; name?: string }[]; cursor?: string }>
+  /** A typed chat may supply the ID used to derive its inbound route when it differs from the platform chat ID. */
+  listChats?(opts: { cursor?: string }): Promise<{
+    chats: { id: string; name?: string; chatType?: 'dm' | 'group'; routeId?: string }[]
+    cursor?: string
+  }>
   listMembers?(
     chatId: string,
     opts: { cursor?: string },

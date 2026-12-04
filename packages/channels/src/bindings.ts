@@ -176,7 +176,7 @@ export class ChannelBindings {
 
   mergeDiscoveredChats(
     accountId: string,
-    chats: ReadonlyArray<{ id: string; name?: string; chatType?: 'dm' | 'group' }>,
+    chats: ReadonlyArray<{ id: string; name?: string; chatType?: 'dm' | 'group'; routeId?: string }>,
     routeFor: (chat: { id: string; type: 'dm' | 'group' }) => string,
     opts?: { provisional?: boolean },
   ): void {
@@ -194,7 +194,7 @@ export class ChannelBindings {
       }
       let route: string
       try {
-        route = routeFor({ id: chat.id, type: chatType })
+        route = routeFor({ id: chat.routeId ?? chat.id, type: chatType })
       } catch {
         continue
       }

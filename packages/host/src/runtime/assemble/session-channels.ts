@@ -153,7 +153,7 @@ function isRpcLikeError(error: unknown): boolean {
   )
 }
 
-async function resolveCallerActor(seams: SeamImplementations, credential: unknown): Promise<Actor> {
+export async function resolveCallerActor(seams: SeamImplementations, credential: unknown): Promise<Actor> {
   let raw: Actor
   try {
     raw = await seams.principals.resolve(credential, 'service')
@@ -167,7 +167,7 @@ async function resolveCallerActor(seams: SeamImplementations, credential: unknow
   return actor
 }
 
-async function authorizeChannelAction(
+export async function authorizeChannelAction(
   seams: SeamImplementations,
   actor: Actor,
   extension: string,

@@ -48,6 +48,13 @@ approvals into the external chat. Other platform plugins reuse the same interfac
 Archiving a session waits for admitted channel binding changes before detaching. An archived session
 can still list or remove its bindings. Restore the session before adding or updating a binding.
 
+Providers with one verified direct chat per account can declare `auth.sessionBinding` with a QR
+auth flow and implement `credentialAccountKey` to identify existing connections. After native
+approval for the originating session, the Host uses the QR result to create a workspace-scoped
+shared connection or reuse a verified existing one. The adapter returns its confirmed direct chat
+from `listChats`, with the raw chat ID for sending and an optional `routeId` matching inbound
+routing. The bridge puts an exclusive binding on that route at the existing session watermark.
+
 Browser SDK control-plane restrictions remain unchanged. The fixed same-origin channel BFF checks
 the method, typed parameters and current provider catalog. Backend session ownership, workspace
 identity and native command receipts remain authoritative.

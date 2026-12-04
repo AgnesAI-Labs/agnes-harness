@@ -370,6 +370,10 @@
             "default": {
               "enum": ["credentials", "qr", "device-code"]
             },
+            "sessionBinding": {
+              "description": "Supports owner-approved QR authentication and discovery of the authenticated account's single direct chat.",
+              "type": "boolean"
+            },
             "credentialKeys": {
               "type": "array",
               "maxItems": 32,

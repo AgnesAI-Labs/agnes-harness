@@ -102,6 +102,10 @@ A failed turn shows a localized explanation and any safe HTTP status/request ID.
 
 Type `/` at the start of an empty draft to see the commands available in the composer. Use ↑ or ↓ to select a command, Tab or Enter to complete it, or Esc to close the menu. `/plan` asks for a plan before changing files. `/goal` sets or manages a long-running goal when the goal plugin is active in an open session. `/refine` reviews an open top-level conversation for lessons. After completing `/refine`, send it as is or add a focus or a save option.
 
+### Continue a conversation in WeChat
+
+Install and enable a WeChat channel plugin that supports session binding. In an open conversation, select **Channel → Scan to link WeChat**. Approve the request in AGH, then scan the QR code with your phone and confirm in WeChat. Once AGH confirms the link, send the first message in WeChat to start chatting in that conversation. If the account is linked to another conversation, unlink it from that conversation before retrying.
+
 ### Attach files and images
 
 Click the paperclip beside Send, paste files, or drag them onto the composer. Up to 50 attachments are accepted, including empty files. Files and images upload originals in sequential 1 MiB chunks with progress, verification and Cancel. Originals are limited to 100 MiB per file and message; PNG/JPEG visual originals are additionally limited to 20 MiB and 64 million pixels. An interrupted upload can resume in the same live worker by selecting Retry; a worker restart requires a new upload. Intake expires after 30 minutes and is cleared on session close. Reloading the page requires selecting the source again. Generic files retain their declared MIME; visual images are validated against their bytes.

@@ -1,8 +1,10 @@
 import { CREDENTIALS_CHANGED, CredentialsApi } from '@agnes/resource-control-web/credentials-api'
 import { Button, ChannelIcon, Dialog, Field, Select, useDocumentLanguage } from '@agnes/web-ui'
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { type ReactNode, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { channelText } from '../channels/channel-locale.js'
+import { ChannelAuthFlow } from './channel-auth-flow.js'
 import { type ChannelDialogRequest, channelDialogState, closeChannelDialog } from './channel-dialog-state.js'
-import { useChannelOverview } from './channel-model.js'
+import { channelsChanged, useChannelOverview } from './channel-model.js'
 import { channelName } from './channel-name.js'
 import { ChannelStatus, channelConnectionState } from './channel-presentation.js'
 import { ChannelSetup } from './channel-setup.js'
@@ -12,7 +14,69 @@ import type { HomePageData } from './host.js'
 
 export function ChannelDialogHost({ data }: { data: HomePageData }) {
   const request = useSyncExternalStore(channelDialogState.subscribe, channelDialogState.getSnapshot)
+  if (request?.sessionQr) {
+    const { extension, sessionId } = request.sessionQr
+    return (
+      <SessionQrDialog
+        key={`${extension}:${sessionId}`}
+        data={data}
+        extension={extension}
+        sessionId={sessionId}
+      />
+    )
+  }
   return request ? <ChannelDialog key={JSON.stringify(request)} data={data} request={request} /> : null
+}
+
+function ChannelOverlay({
+  title,
+  size,
+  children,
+}: {
+  title: string
+  size: 'sm' | 'md'
+  children: ReactNode
+}) {
+  return (
+    <Dialog
+      open
+      size={size}
+      className="channel-dialog"
+      title={title}
+      footer={null}
+      onCancel={closeChannelDialog}
+      mask={{ closable: false }}
+    >
+      {children}
+    </Dialog>
+  )
+}
+
+function SessionQrDialog({
+  data,
+  extension,
+  sessionId,
+}: {
+  data: HomePageData
+  extension: string
+  sessionId: string
+}) {
+  const zh = useDocumentLanguage() === 'zh-CN'
+  return (
+    <ChannelOverlay size="sm" title={channelText('channel.sessionQr.link', undefined, zh ? 'zh-CN' : 'en')}>
+      <div className="channel-dialog-body">
+        <ChannelAuthFlow
+          call={data.channelCall ?? data.call}
+          extension={extension}
+          mode="qr"
+          zh={zh}
+          bindSessionId={sessionId}
+          onApprovalRequired={data.requestProfileApproval}
+          onBound={channelsChanged}
+        />
+      </div>
+    </ChannelOverlay>
+  )
 }
 
 function ChannelDialog({ data, request }: { data: HomePageData; request: ChannelDialogRequest }) {
@@ -55,10 +119,8 @@ function ChannelDialog({ data, request }: { data: HomePageData; request: Channel
   const selected = existing ?? pinned.current
   const editing = !!request.instanceId
   return (
-    <Dialog
-      open
+    <ChannelOverlay
       size="md"
-      className="channel-dialog"
       title={
         editing
           ? zh
@@ -72,9 +134,6 @@ function ChannelDialog({ data, request }: { data: HomePageData; request: Channel
               ? '添加机器人连接'
               : 'Add bot connection'
       }
-      footer={null}
-      onCancel={closeChannelDialog}
-      mask={{ closable: false }}
     >
       <div className="channel-dialog-body">
         {!editing && (
@@ -217,6 +276,6 @@ function ChannelDialog({ data, request }: { data: HomePageData; request: Channel
           </>
         )}
       </div>
-    </Dialog>
+    </ChannelOverlay>
   )
 }
