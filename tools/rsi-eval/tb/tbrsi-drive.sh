@@ -3,8 +3,8 @@
 # One lane: for attempt 1..3, for each task: off, then on. On attempts of a task run in order, each starting
 # from the home the previous one left. Skips trials that already have a result (restartable); kills a trial
 # that outlives its budget and removes only its own compose project (<trial>__env).
-# A trial with an infra failure (setup that did not take, daemon not ready, gateway AUTH/TRANSPORT, storage
-# fault, verifier that could not download, killed) is moved to jobs-void/ and redone, up to three goes; an on
+# A trial with an infra failure (setup that did not take, agent never started, daemon not ready, gateway
+# AUTH/TRANSPORT, storage fault, verifier that could not download, killed) is moved to jobs-void/ and redone, up to three goes; an on
 # attempt is redone from the state it started from.
 set -u
 lane=$1; shift
@@ -17,6 +17,8 @@ gw() { ( set -a; . "$HOME/.config/tb-pk/env"; set +a
   printf 'header = "Authorization: Bearer %s"\n' "$TB_MODEL_API_KEY" |
     curl -s -o /dev/null -w "%{http_code}" --max-time 15 -K - "$TB_MODEL_BASE_URL/models" ); }
 ready() {
+  # Docker Desktop can be stopped by others on this host: wait, do not burn the trial's goes.
+  until docker info > /dev/null 2>&1; do log "docker down; waiting"; sleep 60; done
   until [ "$(gw)" = 200 ]; do log "gateway down; waiting"; sleep 60; done
   if ! curl -sf -o /dev/null http://127.0.0.1:8765/install.sh; then
     nohup /usr/bin/python3 -m http.server 8765 --bind 0.0.0.0 --directory "$H/cache" >> "$H/logs/cache-http.log" 2>&1 &
@@ -30,6 +32,7 @@ void_reason() {
   d=$(ls -d "$H/jobs/$1"/*/ 2>/dev/null | head -1)
   [ -n "$d" ] && [ -f "$d/result.json" ] || { echo killed; return; }
   [ -f "$d/agent/setup-failed" ] && { echo setup; return; }
+  [ -f "$d/agent/agh-start" ] || { echo noagent; return; }
   grep -qE 'error/(AUTH|TRANSPORT)|E_STORAGE_FAULT|did not become ready' "$d/agent/agh.err" 2>/dev/null && { echo infra; return; }
   if [ ! -f "$d/verifier/ctrf.json" ] &&
     grep -qE 'Failed to connect to host\.docker\.internal|uvx: command not found|Could not resolve host' "$d/verifier/test-stdout.txt" 2>/dev/null; then
