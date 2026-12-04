@@ -59,18 +59,19 @@ test('models and accounts relay guidance, draft preservation, endpoint validatio
     await settings(page, 'zh-CN')
     await page.locator('#model-settings').click()
 
-    // 0-account welcome wall renders all 3 tiers including Agnes AI, DeepSeek, and custom compatible endpoint without duplicate "more" tile.
-    const accountsHost = page.locator('#config-accounts')
-    await expect(accountsHost.locator('[data-provider="agnes-ai"]')).toBeVisible()
-    await expect(accountsHost.locator('[data-provider="deepseek"]')).toBeVisible()
-    await expect(accountsHost.locator('[data-provider="openai-compatible"]')).toBeVisible()
-    await expect(accountsHost.locator('[data-provider="more"]')).toHaveCount(0)
+    // 0-account welcome card opens the 3-tier provider picker wall (Agnes AI, DeepSeek, custom compatible endpoint) without a duplicate "more" tile.
+    await page.locator('#config-add-account').click()
+    const providerChoices = page.locator('#config-provider-choices')
+    await expect(providerChoices.locator('[data-provider="agnes-ai"]')).toBeVisible()
+    await expect(providerChoices.locator('[data-provider="deepseek"]')).toBeVisible()
+    await expect(providerChoices.locator('[data-provider="openai-compatible"]')).toBeVisible()
+    await expect(providerChoices.locator('[data-provider="more"]')).toHaveCount(0)
 
     // Pick DeepSeek, test BOTH 51-char and 55-char whitespace-wrapped relay keys -> trim cleanly and show 4 one-click gateway switchers.
     const syntheticRelay51 = ['sk-', 'TestRelayKey0123456789abcdefghijklmnopqrstuvwxyz'].join('')
     expect(syntheticRelay51.length).toBe(51)
     expect(syntheticRelay.length).toBe(55)
-    await accountsHost.locator('[data-provider="deepseek"]').click()
+    await providerChoices.locator('[data-provider="deepseek"]').click()
     const keyInput = page.locator('#config-api-key')
     await expect(keyInput).toBeVisible()
     await keyInput.fill(`  ${syntheticRelay51}  `)
@@ -118,8 +119,10 @@ test('models and accounts relay guidance, draft preservation, endpoint validatio
     await page.locator('#config-provider-choices [data-provider="deepseek"]').click()
     await expect(keyInput).toHaveValue(syntheticRelay)
     await page.getByTestId('settings-subpage-back').click()
-    await expect(accountsHost.locator('[data-provider="openai-compatible"]')).toBeVisible()
-    await accountsHost.locator('[data-provider="openai-compatible"]').click()
+    await expect(page.locator('#config-add-account')).toBeVisible()
+    await page.locator('#config-add-account').click()
+    await expect(providerChoices.locator('[data-provider="openai-compatible"]')).toBeVisible()
+    await providerChoices.locator('[data-provider="openai-compatible"]').click()
     await expect(keyInput).toHaveValue(syntheticRelay)
     await expect(page.locator('#config-state')).toContainText('已保留')
     const baseUrl = page.locator('#config-base-url')
@@ -171,7 +174,12 @@ test('models and accounts relay guidance, draft preservation, endpoint validatio
     expect(gateway.altHits()).toBeGreaterThanOrEqual(1)
     await expect(saveButton).toBeEnabled()
     await saveButton.click()
-    await expect(page.getByTestId('accounts-primary-summary')).toHaveAttribute('data-state', 'ready')
+    const summary = page.getByTestId('accounts-primary-summary')
+    await expect(summary).toHaveAttribute('data-state', 'ready')
+    await expect(
+      page.locator('.agnes-settings-group.config-account-list [data-testid="accounts-primary-summary"]'),
+    ).toBeVisible()
+    await expect(page.locator('.config-account[data-selected="true"]')).toHaveCount(0)
 
     // Reveal password in a second draft, save an unverified compatible endpoint, confirm unverified badge & mask reset.
     await page.locator('#config-add-account').click()
