@@ -27,6 +27,26 @@ it('builds local web assets with the shared platform vendor modules', async () =
     const imports: Record<string, string> = JSON.parse(
       pageHtml.match(/<script type="importmap">([\s\S]*?)<\/script>/)?.[1] ?? '{}',
     ).imports
+    const channelDraftCopies = [...emitted].filter(([, metadata]) =>
+      Object.keys(metadata.inputs).some((input) => input === 'src/channels/draft-channel-state.ts'),
+    )
+    expect(channelDraftCopies.map(([file]) => file)).toEqual([join(output, 'vendor/channel-draft-state.js')])
+    const channelDraftSpecifier = '@agnes/web/channel-draft-state'
+    expect(imports[channelDraftSpecifier]).toBe('/vendor/channel-draft-state.js')
+    for (const graph of [
+      builds[0],
+      builds.find((build) =>
+        Object.keys(build.metafile?.outputs ?? {}).some((file) =>
+          file.endsWith('/vendor/presentation-renderers.js'),
+        ),
+      ),
+    ]) {
+      expect(
+        Object.values(graph?.metafile?.outputs ?? {}).some((file) =>
+          file.imports.some((edge) => edge.external && edge.path === channelDraftSpecifier),
+        ),
+      ).toBe(true)
+    }
     // bootstrap chooses recovery or the normal workbench with import(). The workbench is
     // mandatory on a normal cold load even though that first edge is dynamic.
     const workbench = [...emitted].find(([, metadata]) => metadata.entryPoint === 'src/app.ts')
