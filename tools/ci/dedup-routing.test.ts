@@ -14,13 +14,13 @@ describe('single-run coverage routing', () => {
     expect(ciWebSelected('push', 'refs/heads/other')).toBe(false)
   })
 
-  it('has one 02:00 Shanghai scheduler that dispatches the full suite on develop', () => {
+  it('has reviewed nightly schedulers that target develop', () => {
     const directory = new URL('../../.github/workflows/', import.meta.url)
-    const scheduled = readdirSync(directory).filter((file) =>
-      /^  schedule:/m.test(readFileSync(new URL(file, directory), 'utf8')),
-    )
-    expect(scheduled).toEqual(['e2e-web-nightly.yml'])
-    const dispatcher = readFileSync(new URL(scheduled[0]!, directory), 'utf8')
+    const scheduled = readdirSync(directory)
+      .filter((file) => /^  schedule:/m.test(readFileSync(new URL(file, directory), 'utf8')))
+      .sort()
+    expect(scheduled).toEqual(['e2e-web-nightly.yml', 'stability-nightly.yml'])
+    const dispatcher = readFileSync(new URL('e2e-web-nightly.yml', directory), 'utf8')
     expect(dispatcher).toContain("cron: '0 18 * * *'")
     expect(dispatcher).toContain(
       'gh workflow run ci.yml --repo "$GH_REPO" --ref develop --field browsers=true',
@@ -29,6 +29,8 @@ describe('single-run coverage routing', () => {
     expect(dispatcher).toContain('actions: write')
     expect(dispatcher).not.toContain('actions/checkout')
     expect(dispatcher).not.toContain('continue-on-error')
+    const stability = readFileSync(new URL('stability-nightly.yml', directory), 'utf8')
+    expect(stability).toContain("ref: ${{ github.event_name == 'schedule' && 'develop' || github.sha }}")
   })
 
   it('preserves the full-browser manual entry on the selected ref', () => {
