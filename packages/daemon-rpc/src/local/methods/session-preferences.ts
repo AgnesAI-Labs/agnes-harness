@@ -8,6 +8,8 @@ import {
   type SessionPinParams,
   type SessionRenameParams,
 } from '@agnes/protocol'
+import { type CommandQueue, runQueued } from '../command-queue.js'
+import { sessionChannelQueueKey } from './session-channels.js'
 
 /** One page of a session's ledger, oldest first; the fork copy reads only user prompts. */
 export type ForkPromptScan = (query: {
@@ -56,6 +58,7 @@ export function registerSessionPreferences(
   lister: SessionLister,
   store: SessionPreferencesStore,
   hooks?: {
+    commandQueue?: CommandQueue
     onArchived?(sessionId: string): Promise<void> | void
     onUnarchived?(sessionId: string): Promise<void> | void
   },
@@ -81,21 +84,19 @@ export function registerSessionPreferences(
   endpoint.register('_agnes/v1/session.archive', async (params, context) => {
     const request = params as SessionArchiveParams
     await requireSession(request.sessionId, context)
-    const preferences = store.archive(request.sessionId, request.archived)
-    if (request.archived && hooks?.onArchived) {
+    const archive = async () => {
+      const preferences = store.archive(request.sessionId, request.archived)
       try {
-        await hooks.onArchived(request.sessionId)
+        if (request.archived) await hooks?.onArchived?.(request.sessionId)
+        else await hooks?.onUnarchived?.(request.sessionId)
       } catch {
-        // Best-effort channel detach must never block archiving a session.
+        // Channel cleanup is best-effort after saving the archive preference.
       }
-    } else if (!request.archived && hooks?.onUnarchived) {
-      try {
-        await hooks.onUnarchived(request.sessionId)
-      } catch {
-        // Best-effort pending-detach cleanup must never block unarchiving a session.
-      }
+      return preferences
     }
-    return preferences
+    return hooks?.commandQueue
+      ? runQueued(hooks.commandQueue, sessionChannelQueueKey(request.sessionId), context.signal, archive)
+      : archive()
   })
   endpoint.register('_agnes/v1/session.pin', async (params, context) => {
     const request = params as SessionPinParams

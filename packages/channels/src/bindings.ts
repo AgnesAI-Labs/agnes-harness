@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
 import type {
   ChannelAttachmentCapabilities,
   ChannelAttachmentMode,
@@ -6,7 +6,10 @@ import type {
   OwnedStore,
 } from '@agnes/extension-api'
 import type { ChannelEvent, ChatTarget } from './adapter.js'
+import { chatTargetId, mergeUntypedChat, type Target, takeUntypedChat } from './binding-discovery.js'
 import type { Runner } from './runner/runner.js'
+
+export { chatTargetId } from './binding-discovery.js'
 
 const MAX_TARGETS = 64
 const VALID_MODES = new Set<ChannelAttachmentMode>(['sync', 'notify-approve', 'context-only'])
@@ -17,16 +20,6 @@ const MODE_RANK: Record<ChannelAttachmentMode, number> = {
   sync: 2,
 }
 
-type Target = {
-  accountId?: string
-  provisionalAccount?: boolean
-  chatType?: 'dm' | 'group'
-  id: string
-  key: string
-  chatId: string
-  threadId?: string
-  label: string
-}
 type Binding = {
   sessionId: string
   targetId: string
@@ -36,6 +29,7 @@ type Binding = {
   verbosity?: ChannelAttachmentVerbosity
   capabilities?: ChannelAttachmentCapabilities
   workspace?: string
+  deliveryEpoch?: string
 }
 type State = { version: number; targets: Target[]; bindings: Binding[] }
 
@@ -62,10 +56,6 @@ function parseCapabilities(value: unknown): ChannelAttachmentCapabilities | unde
     ...(record.postMessage !== undefined ? { postMessage: record.postMessage as boolean } : {}),
   }
 }
-
-/** The chat target id: the same chat on the same platform account always gets the same id. */
-export const chatTargetId = (accountId: string, route: string) =>
-  createHash('sha256').update(`${accountId}\0${route}`).digest('hex').slice(0, 32)
 
 /** Stores routing metadata only. Pending transitions never resume automatically after a crash. */
 export class ChannelBindings {
@@ -99,9 +89,13 @@ export class ChannelBindings {
     const chatName =
       typeof rawChatName === 'string' && rawChatName.trim() ? rawChatName.trim().slice(0, 128) : undefined
     const id = chatTargetId(event.accountId, route)
+    const discovered =
+      event.chat.type === 'thread'
+        ? undefined
+        : takeUntypedChat(this.state.targets, event.accountId, event.chat.id)
     const existing = this.state.targets.find((t) => t.id === id)
     if (existing) {
-      let changed = false
+      let changed = discovered !== undefined
       let accountUpgraded = false
       if (!existing.accountId || !existing.chatType || existing.provisionalAccount) {
         if (!existing.accountId || existing.provisionalAccount) accountUpgraded = true
@@ -172,7 +166,7 @@ export class ChannelBindings {
       chatId: event.chat.id,
       ...(event.chat.threadId ? { threadId: event.chat.threadId } : {}),
       label:
-        `${event.chat.type === 'dm' ? (event.sender.displayName ?? event.sender.userId) : (chatName ?? event.chat.id)}`.slice(
+        `${event.chat.type === 'dm' ? (event.sender.displayName ?? discovered?.label ?? event.sender.userId) : (chatName ?? discovered?.label ?? event.chat.id)}`.slice(
           0,
           128,
         ),
@@ -192,7 +186,12 @@ export class ChannelBindings {
     const confirmed = new Set<Target>()
     for (const chat of chats) {
       if (!chat.id) continue
-      const chatType = chat.chatType ?? 'group'
+      const chatType = chat.chatType
+      if (!chatType) {
+        if (mergeUntypedChat(this.state.targets, accountId, chat, opts?.provisional === true, MAX_TARGETS))
+          changed = true
+        continue
+      }
       let route: string
       try {
         route = routeFor({ id: chat.id, type: chatType })
@@ -287,7 +286,7 @@ export class ChannelBindings {
           chatTargetId(target.accountId, target.key) !== target.id
         )
           continue
-        if (!this.bindingWorkspaceAllowed(binding.workspace)) continue
+        if (!this.ownsRoute(binding, target) || !this.bindingWorkspaceAllowed(binding.workspace)) continue
         this.fresh.add(target.id)
         if (effectiveMode(binding) === 'context-only') continue
         try {
@@ -328,6 +327,7 @@ export class ChannelBindings {
         const target = this.state.targets.find((item) => item.id === binding.targetId)
         if (
           !target ||
+          !this.ownsRoute(binding, target) ||
           !this.bindingWorkspaceAllowed(binding.workspace) ||
           !target.chatType ||
           !(target.provisionalAccount
@@ -353,35 +353,34 @@ export class ChannelBindings {
     })
   }
 
-  resolve(key: string):
+  resolve(
+    key: string,
+    accountId?: string,
+  ):
     | {
         sessionId: string
         afterSeq: number
         mode: ChannelAttachmentMode
         verbosity: ChannelAttachmentVerbosity
         workspace?: string
+        deliveryEpoch?: string
       }
     | undefined {
     this.assertCurrent()
-    const freshTargetIds = new Set(
-      this.state.targets.filter((t) => t.key === key && this.fresh.has(t.id)).map((t) => t.id),
-    )
-    const binding =
-      freshTargetIds.size > 0
-        ? this.state.bindings.find(
-            (b) =>
-              freshTargetIds.has(b.targetId) &&
-              b.state === 'active' &&
-              this.bindingWorkspaceAllowed(b.workspace),
-          )
-        : undefined
-    return binding
+    const [binding, conflict] = this.routeBindings(key)
+    if (!binding || conflict || binding.state !== 'active' || this.paired(binding.targetId)) return
+    const target = this.state.targets.find((item) => item.id === binding.targetId)
+    return target &&
+      this.fresh.has(target.id) &&
+      (accountId === undefined || target.accountId === accountId) &&
+      this.bindingWorkspaceAllowed(binding.workspace)
       ? {
           sessionId: binding.sessionId,
           afterSeq: binding.afterSeq,
           mode: effectiveMode(binding),
           verbosity: effectiveVerbosity(binding),
           ...(binding.workspace !== undefined ? { workspace: binding.workspace } : {}),
+          ...(binding.deliveryEpoch !== undefined ? { deliveryEpoch: binding.deliveryEpoch } : {}),
         }
       : undefined
   }
@@ -398,7 +397,7 @@ export class ChannelBindings {
         unavailable:
           this.paired(t.id) ||
           this.claimed(t) ||
-          this.state.bindings.some((b) => b.targetId === t.id && b.sessionId !== sessionId),
+          this.routeBindings(t.key).some((b) => b.targetId !== t.id || b.sessionId !== sessionId),
       })),
       bindings: this.state.bindings
         .filter((b) => b.sessionId === sessionId)
@@ -426,6 +425,7 @@ export class ChannelBindings {
       threadId?: string
       mode: ChannelAttachmentMode
       capabilities: { readHistory: boolean; postMessage: boolean }
+      deliveryEpoch?: string
     }> = []
     for (const binding of this.state.bindings) {
       if (
@@ -437,7 +437,7 @@ export class ChannelBindings {
       )
         continue
       const target = this.state.targets.find((item) => item.id === binding.targetId)
-      if (!target) continue
+      if (!target || !this.ownsRoute(binding, target)) continue
       out.push({
         targetId: binding.targetId,
         routeKey: target.key,
@@ -448,6 +448,7 @@ export class ChannelBindings {
         ...(target.threadId ? { threadId: target.threadId } : {}),
         mode: effectiveMode(binding),
         capabilities: effectiveCapabilities(binding),
+        ...(binding.deliveryEpoch !== undefined ? { deliveryEpoch: binding.deliveryEpoch } : {}),
       })
     }
     return out
@@ -465,10 +466,7 @@ export class ChannelBindings {
               label: target.label,
               ...(target.chatType ? { chatType: target.chatType } : {}),
               confirmed: this.fresh.has(target.id),
-              unavailable:
-                this.paired(target.id) ||
-                this.claimed(target) ||
-                this.state.bindings.some((binding) => binding.targetId === target.id),
+              unavailable: this.paired(target.id) || this.claimed(target) || this.routeReserved(target.key),
             })),
           }
         : {}),
@@ -495,8 +493,15 @@ export class ChannelBindings {
       const target = this.state.targets.find((t) => t.id === id)
       if (!target || !this.fresh.has(target.id)) return false
       if (this.paired(target.id) || this.claimed(target)) return false
-      const existing = this.state.bindings.find((b) => b.targetId === target.id)
-      if (existing) return existing.state === 'active' && effectiveMode(existing) === 'sync'
+      const [existing, conflict] = this.routeBindings(target.key)
+      if (existing)
+        return (
+          !conflict &&
+          existing.targetId === target.id &&
+          existing.sessionId === sessionId &&
+          existing.state === 'active' &&
+          effectiveMode(existing) === 'sync'
+        )
       this.state.bindings.push({
         sessionId,
         targetId: target.id,
@@ -505,6 +510,7 @@ export class ChannelBindings {
         mode: 'sync',
         verbosity: 'concise',
         workspace,
+        deliveryEpoch: randomUUID(),
       })
       this.save()
       return true
@@ -554,11 +560,15 @@ export class ChannelBindings {
         }
         this.state.bindings = this.state.bindings.filter((b) => b !== old)
         this.save()
+        const remainingId = target && this.routeBindings(target.key)[0]?.targetId
+        const remaining = this.state.targets.find((item) => item.id === remainingId)
+        if (remaining) this.ensureLiveTarget(remaining, false)
         return this.view(sessionId)
       }
       if (!target || !this.runner) throw new Error('Channel target unavailable')
       if (action === 'update') {
         if (old?.state !== 'active') throw new Error('Channel binding is not active')
+        if (!this.ownsRoute(old, target)) throw new Error('Channel target route is already bound')
         const prevMode = effectiveMode(old)
         const prevVerbosity = effectiveVerbosity(old)
         const prevCaps = effectiveCapabilities(old)
@@ -594,6 +604,7 @@ export class ChannelBindings {
         old.verbosity = nextVerbosity
         old.capabilities = nextCaps
         if (workspace !== undefined) old.workspace = workspace
+        old.deliveryEpoch = randomUUID()
         old.state = 'active'
         this.save()
         if (nextMode !== 'context-only') {
@@ -609,7 +620,7 @@ export class ChannelBindings {
       }
       if (
         !this.fresh.has(target.id) ||
-        this.state.bindings.some((b) => b.targetId === target.id && b.sessionId !== sessionId)
+        this.routeBindings(target.key).some((b) => b.targetId !== target.id || b.sessionId !== sessionId)
       )
         throw new Error('Channel target has not been confirmed or is already bound')
       if (this.paired(target.id))
@@ -639,6 +650,7 @@ export class ChannelBindings {
         postMessage: parsedCaps?.postMessage ?? old?.capabilities?.postMessage ?? false,
       }
       if (workspace !== undefined) pending.workspace = workspace
+      pending.deliveryEpoch = randomUUID()
       pending.state = 'active'
       this.save()
       if (pending.mode !== 'context-only') {
@@ -657,6 +669,9 @@ export class ChannelBindings {
   /** Whether a session is bound, or being bound, to the chat target. */
   bound(targetId: string): boolean {
     return this.state.bindings.some((b) => b.targetId === targetId)
+  }
+  routeReserved(key: string): boolean {
+    return this.routeBindings(key).length > 0
   }
   /** Whether a session is bound, or being bound, to any target of this instance. */
   boundAny(): boolean {
@@ -727,11 +742,20 @@ export class ChannelBindings {
     return this.state.bindings.some(
       (binding) =>
         binding.targetId === target.id &&
+        this.ownsRoute(binding, target) &&
         binding.state === 'active' &&
         !this.paired(binding.targetId) &&
         effectiveMode(binding) !== 'context-only' &&
         this.bindingWorkspaceAllowed(binding.workspace),
     )
+  }
+  private routeBindings(key: string): Binding[] {
+    const ids = new Set(this.state.targets.filter((item) => item.key === key).map((item) => item.id))
+    return this.state.bindings.filter((binding) => ids.has(binding.targetId))
+  }
+  private ownsRoute(binding: Binding, target: Target): boolean {
+    const [owner, conflict] = this.routeBindings(target.key)
+    return owner === binding && !conflict
   }
   private shouldActivate(target: Target): boolean {
     if (!this.runner || !this.fresh.has(target.id)) return false
@@ -780,7 +804,11 @@ export class ChannelBindings {
   }
   private bindingState(binding: Binding): 'active' | 'pending' | 'waiting' {
     if (binding.state === 'pending') return 'pending'
-    return this.bindingWorkspaceAllowed(binding.workspace) && this.fresh.has(binding.targetId)
+    const target = this.state.targets.find((item) => item.id === binding.targetId)
+    return target &&
+      this.ownsRoute(binding, target) &&
+      this.bindingWorkspaceAllowed(binding.workspace) &&
+      this.fresh.has(binding.targetId)
       ? 'active'
       : 'waiting'
   }

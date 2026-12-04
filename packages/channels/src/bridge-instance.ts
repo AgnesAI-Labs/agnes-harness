@@ -315,7 +315,7 @@ export async function startInstanceRow(input: {
   inFlight: Set<RunningInstanceRow>
   ensurePrivateDirectory: (path: string) => void
   onUnconfirmedShutdown: (row: RunningInstanceRow) => void
-  onWorkspaceResolved?: (workspace: string) => void
+  deferredMigration?: { legacyKey: string; migrate(workspace: string): void }
 }): Promise<RunningInstanceRow> {
   const {
     provider,
@@ -329,6 +329,8 @@ export async function startInstanceRow(input: {
   } = input
   const instance = structuredClone(input.instance)
   const key = instanceStorageKey(options.owner, instance.id)
+  const stableKey = stableBindingKey(key)
+  let bindingKey = input.deferredMigration?.legacyKey ?? stableKey
   const targets = options.targets
   const subscriptions = options.subscriptions
     ? createSubscriptionRouter(options.subscriptions, instance.id)
@@ -349,7 +351,8 @@ export async function startInstanceRow(input: {
     if (instance.workspace !== undefined) {
       workspace = await realpath(instance.workspace)
       assertRowCurrent()
-      input.onWorkspaceResolved?.(workspace)
+      input.deferredMigration?.migrate(workspace)
+      bindingKey = stableKey
     }
     assertRowCurrent()
     if (instance.allowedWorkspaces !== undefined) {
@@ -358,7 +361,7 @@ export async function startInstanceRow(input: {
     assertRowCurrent()
     const bindings = new ChannelBindings(
       init.store,
-      stableBindingKey(key),
+      bindingKey,
       assertRowCurrent,
       (id) => targets?.paired(instance.id, id) ?? false,
       (chat) => subscriptions?.claimsChat(chat) ?? false,
@@ -494,7 +497,8 @@ export async function startInstanceRow(input: {
           ...(options.interactions ? { interactions: options.interactions } : {}),
           ...(options.readArtifact ? { readArtifact: options.readArtifact } : {}),
           bindings: {
-            resolve: (route) => bindings.resolve(route),
+            resolve: (route, accountId) => bindings.resolve(route, accountId),
+            routeReserved: (route) => bindings.routeReserved(route),
             restore: () => bindings.restore(),
             observe(event) {
               if (event.kind !== 'message' || activeRow.subscriptions?.claims(event) || fromBot(event)) return
@@ -569,7 +573,7 @@ export async function startInstanceRow(input: {
       rowEnded: false,
       bindings: new ChannelBindings(
         init.store,
-        stableBindingKey(key),
+        bindingKey,
         () => {
           assertCurrent()
           if (isStopped() || failedRow.rowStopping || failedRow.rowEnded || failedAbort.signal.aborted)

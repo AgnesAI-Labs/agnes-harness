@@ -276,6 +276,8 @@ The bridge may degrade a definitive native image data/MIME/pixel refusal to an o
 
 Only post-binding messages are forwarded. Platform input is suppressed on outbound; AGH user text is labeled as an AGH user message and assistant replies share the queue. AGH user attachments currently produce an “open in AGH” notice, not an automatic upload to every platform.
 
+In Notify and approve mode, approvals and surfaces are delivered as they occur. Assistant text is delivered only for the final reply of a completed turn. Changing the binding's forwarding mode invalidates queued sends from the previous binding version.
+
 Use ChatTarget.deliveryKey for platform idempotency where available. MessageRef must identify an actual delivered message, including cardBizId where needed. Do not retry an uncertain send blindly or invent a success receipt. Handle formatting, text limits, splitting, rate limits and editing windows explicitly. Verify card actor, request identity and expiry; historic cards must not decide unrelated current approvals.
 
 ## 11. User configuration and binding flow
@@ -289,6 +291,8 @@ Use ChatTarget.deliveryKey for platform idempotency where available. MessageRef 
 7. The grouped overview shows channel status, instances, session titles and targets, with configure, unbind and move actions. Session composers have no channel-binding entry; existing bindings and forwarding are preserved.
 
 Configured, connected and bound are different states. Confirmed active bindings with verified account and chat type are restored after reconnect; older bindings without that context require a fresh trusted target message. Interrupted binding transitions remain pending and require native recovery/unbind. Successful uninstall clears this plugin's current-profile channel overrides, targets and bindings; credentials and conversation history remain. Disable, restart and update preserve configuration. Other profiles/namespaces and remote app state are not automatically deleted.
+
+An instance allows one binding per route. Existing bindings that share a route stay paused until the conflict is resolved by unbinding. If discovery lists a chat without its type, send a qualifying message from that chat so the bridge can confirm the target before binding.
 
 ## 12. Artwork and shared UI
 

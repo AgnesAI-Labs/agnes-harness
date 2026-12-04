@@ -473,6 +473,9 @@ export function DraftChannelBindBanner(props: {
 
   const target = selection?.targetLabel ?? selection?.targetId ?? ''
   const isCreateNow = bindError.mode === 'create-now'
+  const outcomeUnknown = bindError.outcomeUnknown === true
+  const title = isCreateNow ? 'channel.bindError.createNow.title' : 'channel.bindError.title'
+  const body = isCreateNow ? 'channel.bindError.createNow.body' : 'channel.bindError.body'
   const bannerSessionId = activeSessionId ?? bindError.sessionId
   const liveBindBusy = Boolean(
     bannerSessionId &&
@@ -546,7 +549,7 @@ export function DraftChannelBindBanner(props: {
             <Button
               size="small"
               data-testid="draft-channel-send-local"
-              disabled={isRetrying}
+              disabled={isRetrying || outcomeUnknown}
               onClick={() => {
                 if (!isBannerBusyNow()) sendDraftLocallyOnly()
               }}
@@ -558,7 +561,7 @@ export function DraftChannelBindBanner(props: {
             size="small"
             appearance="ghost"
             data-testid="draft-channel-cancel"
-            disabled={isRetrying}
+            disabled={isRetrying || outcomeUnknown}
             onClick={() => {
               if (!isBannerBusyNow()) cancelDraftChannelBindError()
             }}
@@ -573,19 +576,9 @@ export function DraftChannelBindBanner(props: {
       }
     >
       <strong>
-        {channelText(
-          isCreateNow ? 'channel.bindError.createNow.title' : 'channel.bindError.title',
-          undefined,
-          lang,
-        )}
+        {channelText(outcomeUnknown ? 'channel.bindError.unknown.title' : title, undefined, lang)}
       </strong>{' '}
-      <span>
-        {channelText(
-          isCreateNow ? 'channel.bindError.createNow.body' : 'channel.bindError.body',
-          { target },
-          lang,
-        )}
-      </span>
+      <span>{channelText(outcomeUnknown ? 'channel.bindError.unknown.body' : body, { target }, lang)}</span>
       {bindError.message ? <span className="channel-bind-banner-detail"> ({bindError.message})</span> : null}
     </Banner>
   )

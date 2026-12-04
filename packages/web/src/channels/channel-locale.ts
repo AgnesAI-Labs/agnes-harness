@@ -52,6 +52,8 @@ export const channelCapsuleLocaleCatalog: LocaleCatalog = {
     'channel.bindError.title': 'Channel binding failed — message was not sent.',
     'channel.bindError.body':
       'Your draft is preserved below. Retry binding "{target}", send locally without a channel, or cancel.',
+    'channel.bindError.unknown.title': 'Channel binding could not be confirmed.',
+    'channel.bindError.unknown.body': 'Retry to confirm whether this session is bound to "{target}".',
     'channel.bindError.retry': 'Retry bind & send',
     'channel.bindError.sendLocal': 'Send locally only',
     'channel.bindError.cancel': 'Cancel',
@@ -151,6 +153,8 @@ export const channelCapsuleLocaleCatalog: LocaleCatalog = {
     'channel.popover.mutateError': '频道操作未完成，请刷新后重试。',
     'channel.bindError.title': '频道绑定失败，消息未发送。',
     'channel.bindError.body': '你的草稿已保留在输入框中。可以重试绑定“{target}”、改为仅本地发送，或取消。',
+    'channel.bindError.unknown.title': '暂时无法确认频道绑定结果。',
+    'channel.bindError.unknown.body': '请重试以确认此会话是否已绑定到“{target}”。',
     'channel.bindError.retry': '重试绑定并发送',
     'channel.bindError.sendLocal': '仅本地发送',
     'channel.bindError.cancel': '取消',

@@ -33,6 +33,7 @@ export type DraftChannelBindError = {
   sessionId?: string
   commandId?: string
   mode: DraftChannelBindMode
+  outcomeUnknown?: true
 }
 
 export type DraftChannelSnapshot = Readonly<{
@@ -374,11 +375,13 @@ export function retryDraftChannelBindAndSend(): void {
 }
 
 export function sendDraftLocallyOnly(): void {
+  if (draftChannelState.getSnapshot().bindError?.outcomeUnknown) return
   draftChannelState.clear()
   bridgeStore.getSnapshot().submitComposer?.()
 }
 
 export function cancelDraftChannelBindError(): void {
+  if (draftChannelState.getSnapshot().bindError?.outcomeUnknown) return
   draftChannelState.clear()
 }
 
@@ -489,6 +492,7 @@ export async function bindPendingDraftChannel(input: {
         sessionId: input.sessionId,
         commandId,
         mode,
+        ...(bindError?.outcomeUnknown ? { outcomeUnknown: true } : {}),
       })
     }
     throw failure
@@ -501,6 +505,7 @@ export async function bindPendingDraftChannel(input: {
   }
   const inFlightToken = beginBindInFlight(input.sessionId)
   const promise = (async (): Promise<boolean> => {
+    let dispatched = false
     try {
       if (bindError) {
         const refreshed = await refreshDraftBindVersion(
@@ -524,6 +529,7 @@ export async function bindPendingDraftChannel(input: {
         expectedVersion = refreshed.expectedVersion
         commandId = refreshed.commandId
       }
+      dispatched = true
       await caller('channels.sessionBind', {
         sessionId: input.sessionId,
         extension: selection.extension,
@@ -543,11 +549,14 @@ export async function bindPendingDraftChannel(input: {
       if (draftChannelState.epoch() === startEpoch) {
         const message = error instanceof Error && error.message ? error.message : String(error)
         const code = errorRefusalCode(error)
-        if (code && DETERMINISTIC_BIND_REFUSALS.has(code)) {
-          draftChannelState.setBindError({ message, sessionId: input.sessionId, mode })
-        } else {
-          draftChannelState.setBindError({ message, sessionId: input.sessionId, commandId, mode })
-        }
+        const refused = code !== undefined && DETERMINISTIC_BIND_REFUSALS.has(code)
+        draftChannelState.setBindError({
+          message,
+          sessionId: input.sessionId,
+          mode,
+          ...(!refused ? { commandId } : {}),
+          ...(bindError?.outcomeUnknown || (dispatched && !refused) ? { outcomeUnknown: true } : {}),
+        })
       }
       throw error
     } finally {

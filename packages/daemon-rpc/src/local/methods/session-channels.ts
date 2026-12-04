@@ -8,11 +8,14 @@ import { runQueued } from '../command-queue.js'
 
 export type SessionChannelAction = 'list' | 'bind' | 'update' | 'unbind'
 
+export const sessionChannelQueueKey = (sessionId: string): string => `session-channels:${sessionId}`
+
 export type SessionChannelsContext = {
   activationBarrier: ExtensionActivationBarrier
   journal: CommandJournal
   commandQueue: CommandQueue
   requireOwner(method: string, sessionId: string, call: CallContext): void
+  isArchived?(sessionId: string): boolean
   resolveWorkspace(sessionId: string, action?: SessionChannelAction): Promise<string>
   list(
     params: AppServerMethods['_agnes/v1/session.channels.list']['params'],
@@ -98,7 +101,7 @@ export function registerSessionChannels(ep: LocalEndpoint, cx: SessionChannelsCo
         const credential = resolveCredential(call)
         cx.requireOwner(`session.channels.${action}`, p.sessionId, call)
         const workspace = await cx.resolveWorkspace(p.sessionId, action)
-        const queueKey = `session-channels:${p.sessionId}`
+        const queueKey = sessionChannelQueueKey(p.sessionId)
         const identity: JournalIdentity = {
           principalId: call.conn.principalId,
           clientId: call.conn.authKind === 'local' ? (call.conn.clientId ?? 'local') : call.conn.principalId,
@@ -116,6 +119,8 @@ export function registerSessionChannels(ep: LocalEndpoint, cx: SessionChannelsCo
         let result: JsonValue
         try {
           result = await runQueued(cx.commandQueue, queueKey, call.signal, () => {
+            if (action !== 'unbind' && cx.isArchived?.(p.sessionId))
+              throw rpcError('SEMANTIC_REJECTED', { code: 'SESSION_ARCHIVED' })
             dispatched = true
             return run(p, credential, workspace)
           })

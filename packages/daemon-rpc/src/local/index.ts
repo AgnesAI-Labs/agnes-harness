@@ -72,7 +72,7 @@ import { registerDiagnostics } from './methods/diagnostics.js'
 import { registerExtensions } from './methods/extensions.js'
 import { registerFactChain } from './methods/fact-chain.js'
 import { registerProfileServices } from './methods/profile-services.js'
-import { registerSessionChannels } from './methods/session-channels.js'
+import { registerSessionChannels, sessionChannelQueueKey } from './methods/session-channels.js'
 import { requireSessionHistory } from './methods/session-integrity.js'
 import { copyForkBookmarks, registerSessionPreferences } from './methods/session-preferences.js'
 import { registerSessionRuntime } from './methods/session-runtime.js'
@@ -458,6 +458,7 @@ export function createLocalEndpoint(
   })
   const lister = withSessionPreferences(opts.lister ?? new RegistryLister(registry), preferences)
   registerSessionPreferences(ep, lister, preferences, {
+    commandQueue,
     onArchived: (sessionId) => host.detachSessionChannels?.(sessionId, workspaces.sessionPath(sessionId)),
   })
   if (host.sessionChannels) {
@@ -467,6 +468,7 @@ export function createLocalEndpoint(
       journal,
       commandQueue,
       requireOwner: requireSessionOwner(cx),
+      isArchived: (id) => preferences.get(id).archived,
       resolveWorkspace: async (sessionId, action) => {
         try {
           return (await workspaces.restoreBinding(sessionId)).canonicalRoot
@@ -495,7 +497,12 @@ export function createLocalEndpoint(
     local: cx.auth.config.transport === 'unix' || cx.auth.config.localWeb === true,
   })
   registerWorkspaces(ep, workspaces, {
-    running: (id) => Boolean(registry.get(id)?.inflight || registry.get(id)?.session.isRunning),
+    running: (id) =>
+      Boolean(
+        registry.get(id)?.inflight ||
+          registry.get(id)?.session.isRunning ||
+          commandQueue.busy(sessionChannelQueueKey(id)),
+      ),
     archive: (id) => {
       preferences.archive(id, true)
       void host.detachSessionChannels?.(id, workspaces.sessionPath(id)).catch(() => undefined)
@@ -689,6 +696,7 @@ export function createLocalEndpoint(
     commandQueue,
     callService: host.callService.bind(host),
     inspectService: host.inspectService.bind(host),
+    isArchived: (id) => preferences.get(id).archived,
     resolveServiceSession: async (sessionId) => {
       try {
         registry.require(sessionId)

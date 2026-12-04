@@ -101,6 +101,10 @@ function replyWorkbenchError(
       reply(response, 429, { error: httpRpcError(429, 'OVERLOADED') })
       return
     }
+    if (code === 'OUTCOME_UNKNOWN') {
+      reply(response, 503, { error: httpRpcError(503, 'OUTCOME_UNKNOWN') })
+      return
+    }
     if (code === 'SEMANTIC_REJECTED' || code === 'ID_CONFLICT') {
       reply(response, 409, { error: httpRpcError(409, code) })
       return

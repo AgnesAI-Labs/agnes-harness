@@ -9,7 +9,9 @@ import { startChannelBridge } from '@agnes/channels/bridge'
 import { createFakeClient, FAKE_MANIFEST, FakeChannel } from '@agnes/channels/testkit'
 import type { CallContext, Handler, LocalEndpoint } from '@agnes/daemon-foundation/local/endpoint'
 import { MemoryJournal } from '@agnes/daemon-foundation/local/ports'
+import { SessionPreferencesStore } from '@agnes/daemon-foundation/storage/session-preferences'
 import { CommandQueue } from '@agnes/daemon-rpc/local/command-queue'
+import { registerSessionPreferences } from '@agnes/daemon-rpc/local/methods/session-preferences'
 import { CHANNEL_CONFIG_SCHEMA, managedServiceCapabilities } from '@agnes/extension-api'
 import { createExtensionActivationBarrier } from '@agnes/host'
 import { createTestHost } from '@agnes/host/testkit'
@@ -276,6 +278,99 @@ describe('recorded artifact history', () => {
 })
 
 describe('session channels resilient unbind and offline archive detach', () => {
+  it('finishes an admitted binding before archive detaches it and permits channel reads while archived', async () => {
+    const handlers = new Map<string, Handler>()
+    const endpoint = {
+      register: (method: string, handler: Handler) => handlers.set(method, handler),
+    } as unknown as LocalEndpoint
+    const commandQueue = new CommandQueue()
+    const preferences = new SessionPreferencesStore()
+    const sessionId = 'sess-channel-archive'
+    let markBindingStarted!: () => void
+    const bindingStarted = new Promise<void>((resolve) => {
+      markBindingStarted = resolve
+    })
+    let releaseBinding!: () => void
+    const bindingCanFinish = new Promise<void>((resolve) => {
+      releaseBinding = resolve
+    })
+    let bindingPresent = false
+    const command = vi.fn(async (method: string) => {
+      if (method === 'channels.session.list') return { channels: [] }
+      if (method === 'channels.session.bind') {
+        markBindingStarted()
+        await bindingCanFinish
+        bindingPresent = true
+      }
+      return { version: 1, bindings: [] }
+    })
+    registerSessionMethods(
+      endpoint,
+      { acquireSharedWorker: async () => ({ alive: true, command }) } as never,
+      {
+        registry: {} as never,
+        sessionOwnership: { resolve: () => ({ principalId: 'local' }) } as never,
+        workspaces: { restoreBinding: async () => ({ canonicalRoot: '/work' }) } as never,
+        activationBarrier: createExtensionActivationBarrier(),
+        journal: new MemoryJournal(() => 100),
+        commandQueue,
+        auth: { config: { transport: 'unix' } } as never,
+      },
+      undefined,
+      undefined,
+      { isArchived: (id) => preferences.get(id).archived },
+    )
+    registerSessionPreferences(
+      endpoint,
+      { list: async () => ({ items: [{ sessionId }] as never }) },
+      preferences,
+      {
+        commandQueue,
+        onArchived() {
+          bindingPresent = false
+        },
+      },
+    )
+    const call = {
+      signal: new AbortController().signal,
+      conn: { authKind: 'local', credentialKind: 'local', principalId: 'local' },
+    } as unknown as CallContext
+    const request = (method: string, params: Record<string, unknown>) =>
+      handlers.get(`_agnes/v1/session.${method}`)!({ sessionId, ...params }, call)
+    const bindParams = {
+      extension: 'plugin/chat',
+      instanceId: 'bot-1',
+      expectedVersion: 0,
+      targetId: 'a'.repeat(32),
+    }
+
+    const bind = request('channels.bind', { ...bindParams, commandId: 'initial-bind' })
+    await bindingStarted
+    const archive = request('archive', { archived: true })
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    releaseBinding()
+    await bind
+    await expect(archive).resolves.toMatchObject({ archived: true })
+    expect(bindingPresent).toBe(false)
+
+    for (const action of ['bind', 'update']) {
+      await expect(
+        request(`channels.${action}`, { ...bindParams, commandId: `${action}-while-archived` }),
+      ).rejects.toMatchObject({
+        data: { code: 'SESSION_ARCHIVED' },
+      })
+    }
+    await expect(request('channels.list', {})).resolves.toEqual({ channels: [] })
+    await expect(
+      request('channels.unbind', { ...bindParams, commandId: 'manual-unbind' }),
+    ).resolves.toMatchObject({ bindings: [] })
+    await request('archive', { archived: false })
+    await expect(
+      request('channels.bind', { ...bindParams, commandId: 'bind-while-archived' }),
+    ).resolves.toBeDefined()
+    expect(bindingPresent).toBe(true)
+  })
+
   it('allows session.channels.unbind and list when workspace directory was deleted while still rejecting bind/update', async () => {
     const handlers = new Map<string, Handler>()
     const endpoint = {

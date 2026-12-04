@@ -30,6 +30,7 @@ import { registerProfileServices } from '@agnes/daemon-rpc/local/methods/profile
 import { registerPromptTrace } from '@agnes/daemon-rpc/local/methods/prompt-trace'
 import { registerRefinement, registerSessionRefine } from '@agnes/daemon-rpc/local/methods/refinement'
 import { registerRuntimeVersion } from '@agnes/daemon-rpc/local/methods/runtime-version'
+import { sessionChannelQueueKey } from '@agnes/daemon-rpc/local/methods/session-channels'
 import * as sessionPrefs from '@agnes/daemon-rpc/local/methods/session-preferences'
 import { registerSessionSelection } from '@agnes/daemon-rpc/local/methods/session-selection'
 import { registerVoice } from '@agnes/daemon-rpc/local/methods/session-voice'
@@ -344,6 +345,7 @@ function registerSessionEndpoints(
       isArchived: (sessionId) => preferences.get(sessionId).archived,
     })
   sessionPrefs.registerSessionPreferences(ep, lister, preferences, {
+    commandQueue: cx.commandQueue,
     onArchived: detachArchived,
     onUnarchived: (id) => state.pendingChannelDetaches.remove(id),
   })
@@ -351,7 +353,12 @@ function registerSessionEndpoints(
     isArchived: (id) => preferences.get(id).archived,
   })
   registerWorkspaces(ep, workspaceCatalog, {
-    running: (id) => Boolean(registry.get(id)?.inflight || registry.get(id)?.session.running),
+    running: (id) =>
+      Boolean(
+        registry.get(id)?.inflight ||
+          registry.get(id)?.session.running ||
+          cx.commandQueue.busy(sessionChannelQueueKey(id)),
+      ),
     archive: (id) => {
       preferences.archive(id, true)
       void detachArchived(id)
@@ -702,6 +709,7 @@ function registerExtensionEndpoints(
     commandQueue,
     callService: services.callService,
     inspectService: services.inspectService,
+    isArchived: (id) => state.preferences.get(id).archived,
     resolveServiceSession: async (sessionId, call) => {
       const userId = call.conn.credential?.userId
       const subjectPrincipal =

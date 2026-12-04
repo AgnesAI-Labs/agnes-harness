@@ -500,7 +500,7 @@ it('aborts first draft submission fail-closed when channels.sessionBind fails, p
   // Case 2: Send locally only clears selection and sends on the created session without re-calling bind.
   await act(async () => resetDraftChannelRuntime())
   const h2 = createHarness(async () => {
-    throw new Error('Bot disconnected')
+    throw Object.assign(new Error('Bot disconnected'), { code: 'SEMANTIC_REJECTED' })
   })
   await act(async () => {
     draftChannelState.setWorkspace('/work/release')
@@ -526,10 +526,41 @@ it('aborts first draft submission fail-closed when channels.sessionBind fails, p
   expect(h2.channelCall.mock.calls.filter(([m]) => m === 'channels.sessionBind')).toHaveLength(1)
   expect(draftChannelState.getSnapshot().selection).toBeUndefined()
 
+  // An unconfirmed result leaves the draft available for binding recovery.
+  await act(async () => resetDraftChannelRuntime())
+  const unconfirmed = createHarness(async () => {
+    throw Object.assign(new Error('Binding outcome unknown'), { code: 'OUTCOME_UNKNOWN' })
+  })
+  await act(async () => {
+    draftChannelState.setWorkspace('/work/release')
+    draftChannelState.select({
+      extension: 'plugin/feishu',
+      instanceId: 'bot-feishu-1',
+      targetId: 'd'.repeat(32),
+      targetLabel: 'Release Chat',
+      mode: 'sync',
+      verbosity: 'concise',
+      expectedVersion: 3,
+    })
+    unconfirmed.controller.submitComposer()
+  })
+  await vi.waitFor(() => {
+    expect(host.querySelector('[data-testid="draft-channel-bind-error"]')?.textContent).toContain(
+      'Channel binding could not be confirmed.',
+    )
+    expect(host.querySelector<HTMLButtonElement>('[data-testid="draft-channel-send-local"]')?.disabled).toBe(
+      true,
+    )
+    expect(host.querySelector<HTMLButtonElement>('[data-testid="draft-channel-cancel"]')?.disabled).toBe(true)
+    expect(host.querySelector<HTMLButtonElement>('[data-testid="draft-channel-retry"]')?.disabled).toBe(false)
+  })
+  expect(unconfirmed.prompt).not.toHaveBeenCalled()
+  expect(unconfirmed.getDraft()).toBe('Ship the release notes')
+
   // Case 3: Cancel dismisses the error and preserves draft text without sending.
   await act(async () => resetDraftChannelRuntime())
   const h3 = createHarness(async () => {
-    throw new Error('Workspace disallowed')
+    throw Object.assign(new Error('Workspace disallowed'), { code: 'SEMANTIC_REJECTED' })
   })
   await act(async () => {
     draftChannelState.setWorkspace('/work/release')

@@ -259,6 +259,7 @@ export function registerSessionMethods(
     journal: context.journal,
     commandQueue: context.commandQueue,
     requireOwner: owner,
+    ...(options?.isArchived ? { isArchived: options.isArchived } : {}),
     resolveWorkspace: async (sessionId, action) => {
       try {
         return (await context.workspaces.restoreBinding(sessionId)).canonicalRoot

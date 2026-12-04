@@ -126,7 +126,12 @@ export type Runner = {
   updateDirect(ref: MessageRef, block: Block): Promise<void>
   sendDirect(chat: ChatTarget, block: Block, deliveryKey: string): Promise<MessageRef>
   /** A whole message to a chat outside any session, chunked and throttled as a session reply. */
-  sendMessage(chat: ChatTarget, message: ChannelMessage, deliveryKey?: string): Promise<MessageRef>
+  sendMessage(
+    chat: ChatTarget,
+    message: ChannelMessage,
+    deliveryKey?: string,
+    beforeSend?: () => ChatTarget,
+  ): Promise<MessageRef>
   /** At most once per event across processes, as for session-bound events; false when already claimed. */
   claim(event: ChannelEvent): Promise<boolean>
 }
@@ -240,6 +245,7 @@ export function createRunner(dependencies: RunnerDeps): Runner {
     const mode = resolved.mode ?? 'sync'
     if (mode === 'context-only') return
     outbound.attach(key, session, target, resolved.afterSeq, mode === 'notify-approve', undefined, {
+      deliveryEpoch: resolved.deliveryEpoch ?? null,
       verbosity: resolved.verbosity ?? 'verbose',
       finalSummary: mode === 'notify-approve',
     })
@@ -477,7 +483,8 @@ export function createRunner(dependencies: RunnerDeps): Runner {
       subscribers.push(handler)
     },
     sendDirect: (chat, block, deliveryKey) => outbound.sendDirect(chat, block, deliveryKey),
-    sendMessage: (chat, message, deliveryKey) => outbound.sendMessage(chat, message, deliveryKey),
+    sendMessage: (chat, message, deliveryKey, beforeSend) =>
+      outbound.sendMessage(chat, message, deliveryKey, beforeSend),
     async claim(event) {
       const key = `${dependencies.adapter.manifest.id}:${event.accountId}:${event.eventId}`
       try {
@@ -530,12 +537,16 @@ export function createRunner(dependencies: RunnerDeps): Runner {
     // A bot sender may reach a subscriber or paired service above, but never a session.
     if (fromBot(event)) return
     const routeKey = routeKeyForEvent(dependencies.adapter, dependencies.cfg, event)
+    const resolveEventBinding = dependencies.bindings
+      ? (key: string) => dependencies.bindings?.resolve(key, event.accountId)
+      : undefined
     let unboundTask: (() => Promise<void>) | undefined
     let bindingMode: 'sync' | 'notify-approve' | undefined
     let expectedSessionId: string | undefined
-    if (dependencies.bindings) {
-      const resolved = dependencies.bindings.resolve(routeKey)
+    if (resolveEventBinding) {
+      const resolved = resolveEventBinding(routeKey)
       if (!resolved) {
+        if (dependencies.bindings?.routeReserved?.(routeKey)) return
         unboundTask = unbound?.prepare(event, routeKey)
         if (!unboundTask) return
       } else {
@@ -561,7 +572,7 @@ export function createRunner(dependencies: RunnerDeps): Runner {
           return
         }
         const eventAllowed = (sessionId = expectedSessionId) =>
-          isLive() && bindingAllowsEvent(resolveBinding, routeKey, sessionId, event.kind)
+          isLive() && bindingAllowsEvent(resolveEventBinding, routeKey, sessionId, event.kind)
         if (!eventAllowed()) return
         if (await runner.handleInteraction(event, [routeKey])) return
         if (!eventAllowed()) return
@@ -578,7 +589,7 @@ export function createRunner(dependencies: RunnerDeps): Runner {
         if (
           resolveBinding &&
           (expectedSessionId === undefined ||
-            !bindingAllowsInbound(resolveBinding, routeKey, { id: expectedSessionId }))
+            !bindingAllowsInbound(resolveEventBinding, routeKey, { id: expectedSessionId }))
         )
           return
         await inbound.handle(event)

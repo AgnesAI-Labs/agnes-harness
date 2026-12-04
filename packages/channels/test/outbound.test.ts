@@ -251,6 +251,30 @@ describe('Outbound', () => {
     expect(deliveryKeys).toEqual(['stable-notice', 'stable-notice'])
   })
 
+  it('checks current authorization after throttling a direct post', async () => {
+    vi.useFakeTimers()
+    const { adapter, outbound, refs } = await setup({ sessionPerSec: 1 })
+    const target = { chatId: 'chat-1' }
+    const message = { blocks: [{ kind: 'text' as const, markdown: 'update' }] }
+    try {
+      await outbound.sendMessage(target, message, 'first')
+      let allowed = true
+      const pending = outbound.sendMessage(target, message, 'second', () => {
+        if (!allowed) throw new Error('binding unavailable')
+        return target
+      })
+      const rejected = expect(pending).rejects.toThrow('binding unavailable')
+      allowed = false
+      await vi.advanceTimersByTimeAsync(1_000)
+      await rejected
+      expect(adapter.sent.map(({ target }) => target.deliveryKey)).toEqual(['first'])
+    } finally {
+      await outbound.stop()
+      refs.close()
+      vi.useRealTimers()
+    }
+  })
+
   it('bounds permanently failing notice retries', async () => {
     const { adapter, outbound } = await setup({
       noticeRetry: { attempts: 3, baseMs: 1, maxMs: 1, jitter: () => 0.5 },
@@ -654,6 +678,37 @@ describe('Outbound', () => {
     }
   })
 
+  it('retires pending sends from a previous delivery epoch', async () => {
+    const { adapter, client, outbound, refs, session } = await setup()
+    const chat = { chatId: 'chat-1' }
+    outbound.detach('k')
+    outbound.attach('k', session, chat, 0, false, undefined, { deliveryEpoch: 'previous' })
+    client.setTimeline('k', timeline([{ kind: 'assistant', id: 'a1', seq: 1, text: 'first' }]))
+    const send = adapter.send.bind(adapter)
+    adapter.send = vi.fn(send).mockRejectedValueOnce(new Error('temporarily unavailable'))
+    try {
+      await expect(outbound.flush('k')).rejects.toThrow('temporarily unavailable')
+      outbound.detach('k')
+      outbound.attach('k', session, chat, 1, false, undefined, { deliveryEpoch: 'current' })
+      client.setTimeline(
+        'k',
+        timeline(
+          [
+            { kind: 'assistant', id: 'a1', seq: 1, text: 'first' },
+            { kind: 'assistant', id: 'a2', seq: 2, text: 'second' },
+          ],
+          2,
+        ),
+      )
+      await outbound.flush('k')
+      expect(adapter.sent.map(({ msg }) => msg.blocks)).toEqual([[{ kind: 'text', markdown: 'second' }]])
+      expect(refs.intents('k', session.id)).toHaveLength(0)
+    } finally {
+      await outbound.stop()
+      refs.close()
+    }
+  })
+
   it('persists each multipart send and resumes after an intermediate failure', async () => {
     const { adapter, client, outbound, refs } = await setup({ textChars: 4, caps: { edit: false } })
     const realSend = adapter.send.bind(adapter)
@@ -964,6 +1019,7 @@ describe('Outbound', () => {
               summary: 'ran bash',
             },
             { kind: 'assistant', id: 'a-stream', seq: 3, text: 'draft...', streaming: true },
+            { kind: 'assistant', id: 'a-progress', seq: 3, text: 'Still working.' },
             {
               kind: 'approval',
               id: 'ap1',
@@ -996,6 +1052,34 @@ describe('Outbound', () => {
         ],
       })
       await outbound.flush('k')
+      expect(JSON.stringify(adapter.sent)).not.toContain('All done.')
+      expect(JSON.stringify(adapter.sent)).not.toContain('Still working.')
+      const ongoing = await session.projectUI()
+      client.setTimeline('k', {
+        ...ongoing,
+        upto: 7,
+        turns: [
+          {
+            id: 'turn:1',
+            turn: 1,
+            startSeq: 1,
+            endSeq: 7,
+            startedAt: '2026-09-12T00:00:00.000Z',
+            status: 'completed',
+            finalAssistantId: 'a-final',
+            nodeIds: ongoing.nodes.map(({ id }) => id),
+            usage: {
+              totals: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0 },
+              reasoningComplete: true,
+              billingComplete: true,
+              calls: [],
+            },
+            inherited: false,
+            forkable: true,
+          },
+        ],
+      })
+      await outbound.flush('k')
       const notifySent = adapter.sent.map((row) => row.msg.blocks)
       expect(notifySent.some((blocks) => blocks.some((b) => b.kind === 'approval'))).toBe(true)
       expect(notifySent.some((blocks) => blocks.some((b) => b.kind === 'surface'))).toBe(true)
@@ -1005,6 +1089,7 @@ describe('Outbound', () => {
       expect(JSON.stringify(notifySent)).not.toContain('local prompt')
       expect(JSON.stringify(notifySent)).not.toContain('bash')
       expect(JSON.stringify(notifySent)).not.toContain('draft...')
+      expect(JSON.stringify(notifySent)).not.toContain('Still working.')
 
       // sync + concise lane: suppresses plain tool status line while forwarding user echo, inline card and assistant reply.
       adapter.sent.length = 0

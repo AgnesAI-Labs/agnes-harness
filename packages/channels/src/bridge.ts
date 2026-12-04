@@ -247,10 +247,13 @@ export async function startChannelBridge(
         onUnconfirmedShutdown: (row) => unconfirmed.add(row),
         ...(deferred
           ? {
-              onWorkspaceResolved: (resolvedWorkspace) => {
-                loadStableBindings(init.store, deferred.key, deferred.scopeFp, deferred.legacyFp, {
-                  legacyWorkspace: resolvedWorkspace,
-                })
+              deferredMigration: {
+                legacyKey: legacyBindingKey(deferred.key, deferred.legacyFp),
+                migrate(resolvedWorkspace) {
+                  loadStableBindings(init.store, deferred.key, deferred.scopeFp, deferred.legacyFp, {
+                    legacyWorkspace: resolvedWorkspace,
+                  })
+                },
               },
             }
           : {}),
@@ -314,11 +317,14 @@ export async function startChannelBridge(
         onUnconfirmedShutdown: (failed) => unconfirmed.add(failed),
         ...(deferred
           ? {
-              onWorkspaceResolved: (resolvedWorkspace) => {
-                loadStableBindings(init.store, deferred.key, deferred.scopeFp, deferred.legacyFp, {
-                  legacyWorkspace: resolvedWorkspace,
-                })
-                deferredLegacyKeys.delete(deferred.legacyKey)
+              deferredMigration: {
+                legacyKey: deferred.legacyKey,
+                migrate(resolvedWorkspace) {
+                  loadStableBindings(init.store, deferred.key, deferred.scopeFp, deferred.legacyFp, {
+                    legacyWorkspace: resolvedWorkspace,
+                  })
+                  deferredLegacyKeys.delete(deferred.legacyKey)
+                },
               },
             }
           : {}),
@@ -556,44 +562,56 @@ function buildSessionAttachments(
           return reads
         },
         async post(text, deliveryKey) {
-          const channel = row.active?.status().channel
-          if (
-            isStopped() ||
-            row.rowStopping ||
-            row.rowEnded ||
-            row.failed ||
-            !row.active ||
-            channel === 'auth-expired' ||
-            channel === 'stopped'
-          )
-            throw unavailable('Channel instance is unavailable')
-          try {
-            assertCurrent()
-          } catch {
-            throw unavailable('Channel instance is unavailable')
-          }
-          const live = row.bindings
-            .activeForSession(sessionId)
-            .find(
-              (item) =>
-                (item.targetId === binding.targetId || item.routeKey === binding.routeKey) &&
-                item.capabilities.postMessage,
+          const runner = row.active
+          if (!runner) throw unavailable('Channel instance is unavailable')
+          const liveTarget = (): ChatTarget => {
+            const channel = runner.status().channel
+            if (
+              isStopped() ||
+              row.rowStopping ||
+              row.rowEnded ||
+              row.failed ||
+              row.active !== runner ||
+              channel === 'auth-expired' ||
+              channel === 'stopped'
             )
-          if (!live) throw unavailable('Channel binding is unavailable')
-          const target: ChatTarget = {
-            chatId: live.chatId,
-            ...(live.accountId ? { accountId: live.accountId } : {}),
-            ...(live.chatType ? { chatType: live.chatType } : {}),
-            ...(live.threadId ? { threadId: live.threadId } : {}),
-            deliveryKey,
+              throw unavailable('Channel instance is unavailable')
+            try {
+              assertCurrent()
+            } catch {
+              throw unavailable('Channel instance is unavailable')
+            }
+            const live = row.bindings
+              .activeForSession(sessionId)
+              .find(
+                (item) =>
+                  item.capabilities.postMessage &&
+                  item.deliveryEpoch === binding.deliveryEpoch &&
+                  (binding.deliveryEpoch !== undefined || item.targetId === binding.targetId),
+              )
+            if (!live) throw unavailable('Channel binding is unavailable')
+            return {
+              chatId: live.chatId,
+              ...(live.accountId ? { accountId: live.accountId } : {}),
+              ...(live.chatType ? { chatType: live.chatType } : {}),
+              ...(live.threadId ? { threadId: live.threadId } : {}),
+            }
           }
+          const target = liveTarget()
+          let dispatched = false
           try {
-            return await row.active.sendMessage(
+            return await runner.sendMessage(
               target,
               { blocks: [{ kind: 'text', markdown: text }] },
               deliveryKey,
+              () => {
+                const current = liveTarget()
+                dispatched = true
+                return current
+              },
             )
           } catch (error) {
+            if (!dispatched) throw error
             throw new Error('Channel post failed after dispatch', { cause: error })
           }
         },

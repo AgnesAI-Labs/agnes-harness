@@ -8,7 +8,13 @@ import { backoffDelays } from './backoff.js'
 import type { RunnerConfig } from './config.js'
 import { contentHash, drawSurfaceMessage, whatToDraw } from './draw.js'
 import { historyRefusalText } from './notices.js'
-import type { DeliveryRefRow, RefPart, RefStore, SendIntent } from './ref-store.js'
+import {
+  type DeliveryRefRow,
+  type RefPart,
+  type RefStore,
+  type SendIntent,
+  sameDeliveryTarget,
+} from './ref-store.js'
 import type { SessionCache } from './session-cache.js'
 import { chunkText, TokenBucket } from './throttle.js'
 
@@ -47,6 +53,7 @@ type OutboundDeps = {
 type Watermark = Pick<UITimeline, 'generation' | 'upto'>
 type Lane = {
   afterSeq: number | undefined
+  deliveryEpoch: string | null | undefined
   interactionsOnly: boolean
   finalSummary: boolean
   verbosity: ChannelAttachmentVerbosity
@@ -86,11 +93,16 @@ export class Outbound {
     afterSeq?: number,
     interactionsOnly = false,
     assertCurrent?: () => Promise<void>,
-    options?: { verbosity?: ChannelAttachmentVerbosity; finalSummary?: boolean },
+    options?: {
+      verbosity?: ChannelAttachmentVerbosity
+      finalSummary?: boolean
+      deliveryEpoch?: string | null
+    },
   ): void {
     if (this.stopped || this.halted || this.lanes.has(sessionKey)) return
     const lane: Lane = {
       afterSeq,
+      deliveryEpoch: options?.deliveryEpoch,
       interactionsOnly,
       finalSummary: options?.finalSummary ?? false,
       verbosity: options?.verbosity ?? 'verbose',
@@ -170,7 +182,12 @@ export class Outbound {
    * A whole message outside any session lane, degraded and split into parts exactly as a session
    * reply is, each part throttled as `sendDirect`. Part `i > 0` sends under `<deliveryKey>:<i>`.
    */
-  async sendMessage(chat: ChatTarget, message: ChannelMessage, deliveryKey?: string): Promise<MessageRef> {
+  async sendMessage(
+    chat: ChatTarget,
+    message: ChannelMessage,
+    deliveryKey?: string,
+    beforeSend?: () => ChatTarget,
+  ): Promise<MessageRef> {
     this.dependencies.assertSendable?.()
     if (this.stopped || this.halted) throw new Error('channel outbound stopped')
     const pieces = this.split(
@@ -179,14 +196,19 @@ export class Outbound {
     let first: MessageRef | undefined
     for (const [index, piece] of pieces.entries()) {
       const key = deliveryKey === undefined || index === 0 ? deliveryKey : `${deliveryKey}:${index}`
-      const ref = await this.sendThrottled(chat, piece, key)
+      const ref = await this.sendThrottled(chat, piece, key, beforeSend)
       first ??= ref
     }
     if (first === undefined) throw new Error('channel outbound message has no blocks')
     return first
   }
 
-  private async sendThrottled(chat: ChatTarget, message: ChannelMessage, deliveryKey?: string) {
+  private async sendThrottled(
+    chat: ChatTarget,
+    message: ChannelMessage,
+    deliveryKey?: string,
+    beforeSend?: () => ChatTarget,
+  ) {
     this.dependencies.assertSendable?.()
     if (this.stopped || this.halted) throw new Error('channel outbound stopped')
     let bucket = this.chatBuckets.get(chat.chatId)
@@ -198,7 +220,7 @@ export class Outbound {
     await this.takeTokens(bucket, this.direct.signal)
     this.dependencies.assertSendable?.()
     if (this.stopped || this.halted) throw new Error('channel outbound stopped')
-    const { deliveryKey: _replaced, ...target } = chat
+    const { deliveryKey: _replaced, ...target } = beforeSend ? beforeSend() : chat
     const ref = await this.dependencies.adapter.send(
       deliveryKey === undefined ? target : { ...target, deliveryKey },
       message,
@@ -346,19 +368,25 @@ export class Outbound {
     await lane.assertCurrent?.()
     if (!this.isCurrent(sessionKey, lane)) return
     for (const intent of this.dependencies.refs.intents(sessionKey, lane.session.id)) {
+      if (!this.isCurrent(sessionKey, lane)) return
+      if (intent.deliveryEpoch !== lane.deliveryEpoch || !sameDeliveryTarget(intent.target, lane.chat)) {
+        this.dependencies.refs.clearIntent(sessionKey, lane.session.id, intent.nodeId)
+        continue
+      }
       await this.recoverIntent(sessionKey, lane, intent)
     }
     const timeline = await lane.session.projectUI(undefined, { surface: 'channel' })
     if (!this.isCurrent(sessionKey, lane) || stale(timeline, lane.watermark)) return
     lane.watermark = { generation: timeline.generation, upto: timeline.upto }
 
-    const known = this.dependencies.refs.forSession(sessionKey, lane.session.id)
+    const known = this.dependencies.refs.forSession(sessionKey, lane.session.id, lane.chat)
     const messages: Array<{ id: string; message: ChannelMessage }> = []
+    const finalReplies = lane.finalSummary ? completedReplies(timeline) : undefined
     for (const node of timeline.nodes) {
       if (
         lane.interactionsOnly &&
         node.kind !== 'approval' &&
-        !(lane.finalSummary && node.kind === 'assistant')
+        !(node.kind === 'assistant' && finalReplies?.has(node.id))
       )
         continue
       if (lane.afterSeq !== undefined && (node.seq ?? 0) <= lane.afterSeq && !known.has(node.id)) continue
@@ -491,6 +519,7 @@ export class Outbound {
         if (!hasBinaryFile) {
           this.dependencies.refs.putIntent(sessionKey, lane.session.id, {
             nodeId,
+            ...(lane.deliveryEpoch === undefined ? {} : { deliveryEpoch: lane.deliveryEpoch }),
             hash,
             index,
             pieceHash,
@@ -739,6 +768,14 @@ function stale(timeline: Watermark, previous: Watermark | undefined): boolean {
   if (previous === undefined) return false
   if (timeline.generation < previous.generation) return true
   return timeline.generation === previous.generation && timeline.upto < previous.upto
+}
+
+function completedReplies(timeline: UITimeline): ReadonlySet<string> {
+  const replies = new Set<string>()
+  for (const turn of timeline.turns) {
+    if (turn.status === 'completed' && turn.finalAssistantId) replies.add(turn.finalAssistantId)
+  }
+  return replies
 }
 
 function nextEvent<T>(iterator: AsyncIterator<T>, signal: AbortSignal): Promise<IteratorResult<T>> {

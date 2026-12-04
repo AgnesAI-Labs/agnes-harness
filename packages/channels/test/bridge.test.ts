@@ -1998,7 +1998,26 @@ it('enforces notify-approve and context-only modes and re-samples afterSeq on mo
     upto: 7,
     generation: 1,
     opState: null,
-    turns: [],
+    turns: [
+      {
+        id: 'turn:2',
+        turn: 2,
+        startSeq: 4,
+        endSeq: 7,
+        startedAt: '2026-11-12T00:00:00.000Z',
+        status: 'completed',
+        finalAssistantId: 'na-a',
+        nodeIds: ['na-u', 'na-t', 'na-ap', 'na-a'],
+        usage: {
+          totals: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0 },
+          reasoningComplete: true,
+          billingComplete: true,
+          calls: [],
+        },
+        inherited: false,
+        forkable: true,
+      },
+    ],
     nodes: [
       {
         kind: 'user',
@@ -2128,12 +2147,12 @@ it('discovers real chat names via adapter.listChats(), preserves them on observe
       return {
         chats: [
           { id: 'group-eng', name: 'Engineering' },
-          { id: 'group-ops', name: 'Operations' },
+          { id: 'group-ops', name: 'Operations', chatType: 'group' as const },
         ],
         cursor: 'page-2',
       }
     }
-    return { chats: [{ id: 'group-design', name: 'Design' }] }
+    return { chats: [{ id: 'design-dm', name: 'Design' }] }
   })
   f.provider = {
     ...f.provider,
@@ -2162,14 +2181,25 @@ it('discovers real chat names via adapter.listChats(), preserves them on observe
   }
   expect(listChats).toHaveBeenCalledTimes(2)
   expect(view1.instances[0]!.targets).toMatchObject([
-    { label: 'Engineering', confirmed: true },
+    { label: 'Engineering', confirmed: false },
     { label: 'Operations', confirmed: true },
-    { label: 'Design', confirmed: true },
+    { label: 'Design', confirmed: false },
   ])
 
   // Repeated session() with identical chats must NOT bump binding version.
   const view2 = (await runtime.session!(session)) as { instances: { version: number }[] }
   expect(view2.instances[0]!.version).toBe(view1.instances[0]!.version)
+  await expect(
+    runtime.binding!(
+      'bind',
+      {
+        instanceId: shared.id,
+        targetId: view1.instances[0]!.targets[2]!.id,
+        expectedVersion: view1.instances[0]!.version,
+      },
+      session,
+    ),
+  ).rejects.toThrow('has not been confirmed')
 
   // Live group message on `group-eng` must preserve the real group name 'Engineering' rather than overwriting with 'group-eng'.
   f.adapters[0]!.emit({
@@ -2184,13 +2214,23 @@ it('discovers real chat names via adapter.listChats(), preserves them on observe
     sender: { userId: 'alice', raw: {} },
     mentions: { bot: true, replyToBot: false, quoteBot: false },
   })
+  f.adapters[0]!.emit(
+    dm('hello', {
+      eventId: 'design-live',
+      chat: { id: 'design-dm', type: 'dm' },
+      accountId: 'real-account',
+    }),
+  )
   // Graceful degradation when listChats() throws.
   shouldFail = true
   const view3 = (await runtime.session!(session)) as {
-    instances: { targets: { label: string; confirmed: boolean }[] }[]
+    instances: { targets: { label: string; confirmed: boolean; chatType?: string }[] }[]
   }
-  expect(view3.instances[0]!.targets.map((t) => t.label)).toEqual(['Engineering', 'Operations', 'Design'])
-  expect(view3.instances[0]!.targets.every((t) => t.confirmed)).toBe(true)
+  expect(view3.instances[0]!.targets).toMatchObject([
+    { label: 'Operations', confirmed: true, chatType: 'group' },
+    { label: 'Engineering', confirmed: true, chatType: 'group' },
+    { confirmed: true, chatType: 'dm' },
+  ])
 })
 
 it('validates unboundPolicy auto-create fail-closed and runs guide/auto-create policies through the bridge', async () => {
@@ -3393,7 +3433,17 @@ it('reactivates bound provisional targets after restart via observe() and mergeD
       generation: 1,
       opState: null,
       turns: [],
-      nodes: [{ kind: 'assistant', id: 'a-obs-after-restart', seq: 1, text: 'obs delivered after restart' }],
+      nodes: [
+        {
+          kind: 'approval',
+          id: 'a-obs-after-restart',
+          seq: 1,
+          state: 'pending',
+          summary: 'approval after restart',
+          risk: 'always',
+          options: ['allow_once', 'reject_once'],
+        },
+      ],
     })
     client2.setTimeline(sessDisc.id, {
       sessionId: sessDisc.id,
@@ -3870,6 +3920,16 @@ it('handles same-route multi-account target selection (mergeDiscoveredChats, liv
     )
     await bindings2.serial(async () => {})
     expect(bindings2.resolve(route)).toMatchObject({ sessionId: 'sess-b', afterSeq: 5 })
+    expect(bindings2.resolve(route, 'bot-A')).toBeUndefined()
+    expect(bindings2.resolve(route, 'bot-B')).toMatchObject({ sessionId: 'sess-b' })
+    await expect(
+      bindings2.change(
+        'bind',
+        { targetId: idA, expectedVersion: bindings2.view('sess-a').version },
+        'sess-a',
+        '/ws',
+      ),
+    ).rejects.toThrow('already bound')
     expect(activated2).toHaveLength(1)
     expect(activated2[0]).toMatchObject({ chatId: 'shared-grp', accountId: 'bot-B' })
     expect(updated2.at(-1)).toMatchObject({ chatId: 'shared-grp', accountId: 'bot-B' })
@@ -5103,6 +5163,31 @@ it('avoids v1->v2 reconfigure split-brain, marks allowed context-only bindings f
     expect(f4.init.store.get(oldLegacyKey4)).toBeUndefined()
     expect(differentWsRuntime.sessionAttachments!('sess-unmounted')).toEqual([])
     await f4.stop()
+
+    const fArchived = await fixture()
+    const archivedWorkspace = join(mountParent, 'archived-ws')
+    const deferredInstance = { ...v1Unmounted, workspace: archivedWorkspace }
+    const deferredFingerprint = createHash('sha256').update(JSON.stringify(deferredInstance)).digest('hex')
+    const deferredKey = `bindings:${key3}:${deferredFingerprint}`
+    fArchived.init.store.set(deferredKey, legacyPayload3)
+    const config = { instances: [{ ...v1WsB, id: 'sibling' }, deferredInstance] }
+    Object.assign(fArchived.init, { config })
+    const deferredRuntime = await startChannelBridge(fArchived.provider, fArchived.init, fArchived.options)
+    expect(deferredRuntime.status()).toMatchObject({
+      instances: [
+        { id: 'sibling' },
+        { id: 'first', version: 2, recovery: true, bindings: [{ sessionId: 'sess-unmounted' }] },
+      ],
+    })
+    await deferredRuntime.binding!(
+      'unbind',
+      { instanceId: 'first', expectedVersion: 2, targetId: targetId3 },
+      { id: 'sess-unmounted', workspace: archivedWorkspace },
+    )
+    expect(fArchived.init.store.get(deferredKey)).toMatchObject({ bindings: [] })
+    await mkdir(archivedWorkspace)
+    await deferredRuntime.reconfigure!(config)
+    expect(deferredRuntime.sessionAttachments!('sess-unmounted')).toEqual([])
 
     // Two-loop TOCTOU: [inst1, inst2] where unmountedWs is created while inst1 is starting (between Loop 1
     // deferred loadStableBindings and Loop 2 startInstanceRow) MUST complete v1->v2 migration BEFORE

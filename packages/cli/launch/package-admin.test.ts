@@ -850,6 +850,17 @@ it('relays only a same-origin typed browser service request and strips page-supp
     const conflictSession = await sendChannel({ method: 'channels.sessionBind', params: sessionBindParams })
     expect(conflictSession.status).toBe(409)
     expect(JSON.stringify(await conflictSession.json())).not.toContain('stale version detail')
+    mocks.request.mockRejectedValueOnce(
+      Object.assign(new Error('journal detail'), { data: { code: 'OUTCOME_UNKNOWN' } }) as never,
+    )
+    const unconfirmedSession = await sendChannel({
+      method: 'channels.sessionBind',
+      params: sessionBindParams,
+    })
+    expect(unconfirmedSession.status).toBe(503)
+    const unconfirmedBody = await unconfirmedSession.json()
+    expect(unconfirmedBody).toMatchObject({ error: { data: { code: 'OUTCOME_UNKNOWN' } } })
+    expect(JSON.stringify(unconfirmedBody)).not.toContain('journal detail')
     // Happy path for channels.configureConnection through the HTTP relay.
     mocks.request
       .mockResolvedValueOnce({

@@ -20,6 +20,7 @@ export type DeliveryRefRow = RefRow & {
 
 export type SendIntent = {
   nodeId: string
+  deliveryEpoch?: string | null
   hash: string
   index: number
   pieceHash: string
@@ -27,6 +28,15 @@ export type SendIntent = {
   target: ChatTarget
   parts: RefPart[]
   isUpdate: boolean
+}
+
+export function sameDeliveryTarget(previous: Pick<ChatTarget, 'chatId' | 'accountId'>, current: ChatTarget) {
+  return (
+    previous.chatId === current.chatId &&
+    (previous.accountId === undefined ||
+      current.accountId === undefined ||
+      previous.accountId === current.accountId)
+  )
 }
 
 type StoredRef = { content_hash: string; parts_json: string; complete: number; is_update: number }
@@ -183,13 +193,26 @@ export class RefStore {
     }
   }
 
-  forSession(sessionKey: string, sessionId = sessionKey): Map<string, DeliveryRefRow> {
+  forSession(sessionKey: string, sessionId = sessionKey, target?: ChatTarget): Map<string, DeliveryRefRow> {
     const rows = this.db
       .prepare(
         'SELECT node_id, content_hash, parts_json, complete, is_update FROM refs_v2 WHERE session_key = ? AND session_id = ? ORDER BY node_id',
       )
       .all(sessionKey, sessionId) as Array<StoredRef & { node_id: string }>
-    return new Map(rows.map((row) => [row.node_id, fromStored(row)]))
+    const receipts = new Map<string, DeliveryRefRow>()
+    for (const row of rows) {
+      const receipt = fromStored(row)
+      if (
+        target &&
+        receipt.parts.some(
+          ({ accountId, ref }) =>
+            !sameDeliveryTarget({ ...ref, ...(accountId === undefined ? {} : { accountId }) }, target),
+        )
+      )
+        continue
+      receipts.set(row.node_id, receipt)
+    }
+    return receipts
   }
 
   putIntent(sessionKey: string, sessionId: string, intent: SendIntent): void {

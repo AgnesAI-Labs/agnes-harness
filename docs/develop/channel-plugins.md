@@ -45,6 +45,9 @@ session and one session per target. Unbind pauses and drains forwarding. Incompl
 remain pending across restart. Native approvals remain in AGH rather than replaying existing
 approvals into the external chat. Other platform plugins reuse the same interface and bridge.
 
+Archiving a session waits for admitted channel binding changes before detaching. An archived session
+can still list or remove its bindings. Restore the session before adding or updating a binding.
+
 Browser SDK control-plane restrictions remain unchanged. The fixed same-origin channel BFF checks
 the method, typed parameters and current provider catalog. Backend session ownership, workspace
 identity and native command receipts remain authoritative.

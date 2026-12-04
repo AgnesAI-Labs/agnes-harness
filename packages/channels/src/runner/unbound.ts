@@ -10,16 +10,21 @@ const MAX_GUIDED_CHATS = 1_024
 const GUIDE_TEXT = '此聊天尚未绑定到 AGH 会话。请在 AGH 中打开目标会话并绑定此聊天。'
 
 export type RunnerBindingHooks = {
-  resolve(key: string):
+  resolve(
+    key: string,
+    accountId?: string,
+  ):
     | {
         sessionId: string
         afterSeq: number
+        deliveryEpoch?: string
         mode?: ChannelAttachmentMode
         verbosity?: ChannelAttachmentVerbosity
         workspace?: string
       }
     | undefined
   restore?(): Promise<void>
+  routeReserved?(key: string): boolean
   observe(event: ChannelEvent): void
   /** True when the event was routed elsewhere (a pairing code or a paired chat) and must stop here. */
   intercept?(event: ChannelEvent): boolean
@@ -123,12 +128,13 @@ export function createUnboundHandler(deps: {
           .catch(() => undefined)
           .then(async () => {
             if (deps.signal.aborted) return
-            const existing = deps.bindings.resolve(routeKey)
+            const existing = deps.bindings.resolve(routeKey, event.accountId)
             if (existing) {
               if ((existing.mode ?? 'sync') === 'sync') await deps.inbound.handle(event)
               return
             }
             if (
+              deps.bindings.routeReserved?.(routeKey) ||
               deps.cfg.unboundPolicy !== 'auto-create' ||
               deps.cfg.allowFrom.length === 0 ||
               !deps.cfg.workspace ||
@@ -149,7 +155,7 @@ export function createUnboundHandler(deps: {
             if (deps.signal.aborted) return
             const bound = await deps.bindings.autoBind(event, routeKey, created.id, workspace)
             if (bound === false || deps.signal.aborted) return
-            const active = deps.bindings.resolve(routeKey)
+            const active = deps.bindings.resolve(routeKey, event.accountId)
             if (!active || (active.mode ?? 'sync') !== 'sync') return
             deps.inbound.resume(routeKey)
             await deps.inbound.handle(event)
