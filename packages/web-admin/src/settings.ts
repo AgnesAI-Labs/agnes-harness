@@ -783,6 +783,7 @@ export function createSettingsController(options: SettingsControllerOptions): Se
     testGeneration += 1
     testPending = false
     draftExpectedRevision = undefined
+    accountStep = 'connection'
     updateButtons()
     if (!accountPage.leave() && accountDialog) dlg.setDialogOpen(accountDialog, false)
   }
@@ -834,6 +835,8 @@ export function createSettingsController(options: SettingsControllerOptions): Se
     },
   })
   const renderAccounts = (force = false): void => {
+    const writable = connected && !savePending && !testPending && loadPhase !== 'error'
+    renderAuxiliaryPanels.publish(configuration, writable, force)
     if (!ui.dialog.open && !inlineHost?.isConnected && configuration === undefined) return
     syncSettingsAccountList({
       configuration,
@@ -977,6 +980,7 @@ export function createSettingsController(options: SettingsControllerOptions): Se
       void test()
     },
     onFormSubmit: () => {
+      if (!inlineHost && !accountPage.isOpen() && !accountDialog?.open) return
       if (accountStep === 'provider') {
         accountStep = 'connection'
         updateButtons()

@@ -8,6 +8,11 @@ import {
   type ChildLeaseRecord,
   isTerminalChildState,
 } from '@agnes/core'
+import {
+  checkTreeAncestorBudget,
+  type TreeBudgetScopeNode,
+  type UnboundedBudgetTask,
+} from '@agnes/core-ledger/log/child-budget'
 
 type Db = Pick<DatabaseSync, 'prepare' | 'exec'>
 
@@ -60,7 +65,6 @@ export function sameOriginEnvelope(value: unknown, expected: OriginEnvelope): bo
 }
 
 const MAX_CHILD_EVENTS = 1000
-const ONE_CREDIT_MICRO = 1_000_000n
 
 const CHILD_EVENTS_DDL = [
   `CREATE TABLE IF NOT EXISTS child_events (
@@ -113,50 +117,108 @@ function parseLease(row: Record<string, unknown>): ChildLeaseRecord {
   })
 }
 
-/**
- * Computes unconsumed cap reserved by active/non-terminal direct child scopes under `ancestorScopeId`.
- * Runs inside the same SQLite transaction as `createDelegatedChild`, preventing concurrent over-allocation.
- */
-export function sqliteUnconsumedChildCapMicro(
-  db: Db,
-  ancestorScopeId: string,
-  ancestorCapMicro: bigint,
-  maxFanOut: number,
-): bigint {
+const UNBOUNDED_FLOORS_DDL = `CREATE TABLE IF NOT EXISTS child_unbounded_floors (
+  child_key TEXT PRIMARY KEY, floor_micro TEXT NOT NULL)`
+
+function hasUnboundedFloorsTable(db: Db): boolean {
+  return Boolean(
+    db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'child_unbounded_floors'").get(),
+  )
+}
+
+export function saveSqliteUnboundedFloor(db: Db, childKey: string, floorMicro: bigint): void {
+  db.exec(UNBOUNDED_FLOORS_DDL)
+  db.prepare('INSERT INTO child_unbounded_floors (child_key, floor_micro) VALUES (?, ?)').run(
+    childKey,
+    floorMicro.toString(),
+  )
+}
+
+export function readSqliteUnboundedFloor(db: Db, childKey: string): bigint | undefined {
+  if (!hasUnboundedFloorsTable(db)) return undefined
+  const row = db
+    .prepare('SELECT floor_micro FROM child_unbounded_floors WHERE child_key = ?')
+    .get(childKey) as { floor_micro: string } | undefined
+  return row ? BigInt(row.floor_micro) : undefined
+}
+
+export function readSqliteUnboundedFloors(db: Db, childKeys: string[]): Map<string, bigint> {
+  const floors = new Map<string, bigint>()
+  if (!childKeys.length || !hasUnboundedFloorsTable(db)) return floors
   const rows = db
     .prepare(
-      `SELECT bs.cap_micro, bs.settled_micro, bs.held_micro
-       FROM budget_scopes bs
-       INNER JOIN child_tasks ct ON ct.child_key = bs.child_key
-       WHERE bs.parent_scope_id = ?
-         AND bs.child_key IS NOT NULL
-         AND ct.creation_phase != 'cancelled'
-         AND ct.state NOT IN ('completed', 'failed', 'cancelled')`,
+      'SELECT child_key, floor_micro FROM child_unbounded_floors WHERE child_key IN (SELECT value FROM json_each(?))',
     )
-    .all(ancestorScopeId) as Array<{ cap_micro: string; settled_micro: string; held_micro: string }>
-  let reserved = 0n
-  for (const row of rows) {
-    const remaining = BigInt(row.cap_micro) - BigInt(row.settled_micro) - BigInt(row.held_micro)
-    if (remaining > 0n) reserved += remaining
-  }
-  const fanDiv = BigInt(Math.max(1, maxFanOut))
-  const perUnboundedFloor =
-    ancestorCapMicro / fanDiv < ONE_CREDIT_MICRO ? ancestorCapMicro / fanDiv : ONE_CREDIT_MICRO
-  if (perUnboundedFloor > 0n) {
-    const unbounded = db
-      .prepare(
-        `SELECT COUNT(*) AS n
-         FROM child_tasks ct
-         WHERE ct.budget_scope_id = ?
-           AND ct.creation_phase != 'cancelled'
-           AND ct.state NOT IN ('completed', 'failed', 'cancelled')
-           AND NOT EXISTS (SELECT 1 FROM budget_scopes bs WHERE bs.child_key = ct.child_key)`,
-      )
-      .get(ancestorScopeId) as { n: number } | undefined
-    const count = BigInt(Number(unbounded?.n ?? 0))
-    if (count > 0n) reserved += count * perUnboundedFloor
-  }
-  return reserved
+    .all(JSON.stringify(childKeys)) as Array<{ child_key: string; floor_micro: string }>
+  for (const row of rows) floors.set(row.child_key, BigInt(row.floor_micro))
+  return floors
+}
+
+/**
+ * Evaluates ancestor budget admission across the full scope tree for `rootTaskId` inside the
+ * caller's SQLite immediate transaction, preserving surviving descendant reservations through
+ * terminal parents and keeping each unbounded child's granted floor immutable.
+ */
+export function checkSqliteAncestorBudget(
+  db: Db,
+  rootTaskId: string,
+  ancestorScopeIds: readonly string[],
+  childCapMicro: bigint | null,
+  maxFanOut: number,
+): { ok: true; grantedFloorMicro?: bigint } | { ok: false; message: string } {
+  const scopeRows = db
+    .prepare(
+      `SELECT bs.scope_id, bs.parent_scope_id, bs.child_key, bs.cap_micro, bs.settled_micro, bs.held_micro,
+              ct.state AS owner_state, ct.creation_phase AS owner_phase
+       FROM budget_scopes bs
+       LEFT JOIN child_tasks ct ON ct.child_key = bs.child_key
+       WHERE bs.root_task_id = ?`,
+    )
+    .all(rootTaskId) as Array<{
+    scope_id: string
+    parent_scope_id: string | null
+    child_key: string | null
+    cap_micro: string
+    settled_micro: string
+    held_micro: string
+    owner_state: string | null
+    owner_phase: string | null
+  }>
+  const allScopes: TreeBudgetScopeNode[] = scopeRows.map((row) => ({
+    scopeId: row.scope_id,
+    parentScopeId: row.parent_scope_id,
+    capMicro: BigInt(row.cap_micro),
+    settledMicro: BigInt(row.settled_micro),
+    heldMicro: BigInt(row.held_micro),
+    ownerActive:
+      row.child_key === null ||
+      (row.owner_state !== null &&
+        row.owner_phase !== 'cancelled' &&
+        !isTerminalChildState(row.owner_state as ChildExecutionState)),
+  }))
+  const unboundedRows = db
+    .prepare(
+      `SELECT ct.child_key, ct.budget_scope_id
+       FROM child_tasks ct
+       LEFT JOIN budget_scopes bs ON bs.scope_id = ct.budget_scope_id
+       WHERE ct.root_task_id = ?
+         AND ct.creation_phase != 'cancelled'
+         AND ct.state NOT IN ('completed', 'failed', 'cancelled')
+         AND bs.child_key IS NOT ct.child_key`,
+    )
+    .all(rootTaskId) as Array<{ child_key: string; budget_scope_id: string }>
+  const floors = readSqliteUnboundedFloors(
+    db,
+    unboundedRows.map((row) => row.child_key),
+  )
+  const unboundedTasks: UnboundedBudgetTask[] = unboundedRows.map((row) => {
+    const floor = floors.get(row.child_key)
+    return {
+      budgetScopeId: row.budget_scope_id,
+      ...(floor !== undefined ? { floorMicro: floor } : {}),
+    }
+  })
+  return checkTreeAncestorBudget(ancestorScopeIds, allScopes, unboundedTasks, childCapMicro, maxFanOut)
 }
 
 /** Durable SQLite port for child event streams and heartbeat leases (lazily initialized). */

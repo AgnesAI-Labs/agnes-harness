@@ -942,6 +942,9 @@ describe('child allowlist and continuable controls', () => {
 
   it('sends and interrupts through the external directory when the session factory misses', async () => {
     const { ctx } = context()
+    ctx.subagent.collect = async () => {
+      throw new CoreError('E_CHILD_NOT_FOUND', 'missing')
+    }
     ctx.subagent.sendMessage = async () => {
       throw new CoreError('E_CHILD_NOT_FOUND', 'missing')
     }
@@ -951,7 +954,7 @@ describe('child allowlist and continuable controls', () => {
     let sent = ''
     let interrupted = false
     const untrack = trackExternalChild(sessionKey, {
-      listing: { id: 'ext', providerId: 'acp', status: 'running', continuable: true },
+      listing: { id: 'ext', providerId: 'acp', status: 'idle', continuable: true, text: 'latest reply' },
       sendMessage: async (text) => {
         sent = text
         return { messageId: 'm1' }
@@ -962,14 +965,34 @@ describe('child allowlist and continuable controls', () => {
       },
     })
     try {
+      const collected = await subagentCollectTool(deps()).execute({ childKey: 'ext', wait: false }, ctx)
       const message = await subagentSendMessageTool.execute({ childKey: 'ext', text: 'next' }, ctx)
       const stop = await subagentInterruptTool.execute({ childKey: 'ext' }, ctx)
+      expect(collected.isError).toBeUndefined()
+      expect(collected.details).toMatchObject({ childKey: 'ext', status: 'idle' })
+      expect(JSON.stringify(collected.content)).toContain('latest reply')
       expect(sent).toBe('next')
       expect(interrupted).toBe(true)
       expect(message.details).toEqual({ childKey: 'ext', messageId: 'm1' })
       expect(stop.details).toEqual({ childKey: 'ext', accepted: true })
     } finally {
       untrack()
+    }
+    const untrackStarting = trackExternalChild(sessionKey, {
+      listing: { id: 'ext-start', providerId: 'acp', status: 'starting', continuable: true },
+    })
+    const untrackFailed = trackExternalChild(sessionKey, {
+      listing: { id: 'ext-fail', providerId: 'acp', status: 'failed', continuable: true, text: 'partial' },
+    })
+    try {
+      const starting = await subagentCollectTool(deps()).execute({ childKey: 'ext-start', wait: false }, ctx)
+      expect(starting.details).toMatchObject({ childKey: 'ext-start', status: 'running' })
+      const failed = await subagentCollectTool(deps()).execute({ childKey: 'ext-fail', wait: false }, ctx)
+      expect(failed.isError).toBe(true)
+      expect(failed.content).toEqual([{ type: 'text', text: 'child ext-fail: failed\npartial' }])
+    } finally {
+      untrackStarting()
+      untrackFailed()
     }
   })
 

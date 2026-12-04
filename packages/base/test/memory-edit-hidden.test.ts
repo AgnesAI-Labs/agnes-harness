@@ -95,6 +95,9 @@ async function setup(
       })
     const opened = await openSession({
       key: 's',
+      // The workspace the memory belongs to, spelled for this platform: under the default POSIX
+      // root a Windows memory path has no canonical identity and the command floor refuses it.
+      cwd: home,
       commandPathScope: async () => ({ root: session.root }),
       provider: fakeProvider([toolTurn('read', { path: index }), toolTurn(name, args), textTurn('done')]),
       registry,

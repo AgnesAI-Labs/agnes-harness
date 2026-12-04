@@ -18,119 +18,25 @@ import type {
 } from './reconcile/contracts.js'
 import { createReconcileLifecycle } from './reconcile/lifecycle.js'
 import { createRosterNavigation } from './reconcile/navigation.js'
+import {
+  ensureInputWatcher,
+  isChatModule,
+  isRealBrowser,
+  isSidebarModule,
+  nextFrame,
+  waitForChatView,
+  waitForInteractionQuiet,
+} from './reconcile/priority.js'
 import { validDocumentAdmission } from './reconcile/roster.js'
 import { prepareDocumentStyles } from './reconcile/styles.js'
 
-const isRealBrowser = () =>
-  typeof requestAnimationFrame === 'function' &&
-  typeof document !== 'undefined' &&
-  typeof navigator === 'object' &&
-  !/jsdom|HappyDOM/i.test(navigator.userAgent) &&
-  /\[native code\]/.test(Function.prototype.toString.call(requestAnimationFrame))
-
-const isSidebarModule = (mod: ReadyClientModule) =>
-  mod.presentationRoles?.includes('navigation') || mod.slots.includes('ui:sidebar')
-
-const isChatModule = (mod: ReadyClientModule) =>
-  mod.presentationRoles?.includes('conversation') ||
-  mod.presentationRoles?.includes('composer') ||
-  mod.slots.includes('ui:conversation') ||
-  mod.slots.includes('ui:composer')
-
-let recentInputUntil = 0
-let inputWatcherInstalled = false
-const interactionWakeups = new Set<() => void>()
-
-function ensureInputWatcher(): void {
-  if (inputWatcherInstalled || !isRealBrowser() || typeof window === 'undefined') return
-  inputWatcherInstalled = true
-  const onInput = (event: Event) => {
-    const target = event.target instanceof Element ? event.target : null
-    if (target?.closest('#sidebar-toggle, .sidebar')) {
-      recentInputUntil = 0
-      for (const wake of interactionWakeups) wake()
-      return
-    }
-    recentInputUntil = performance.now() + 650
-  }
-  window.addEventListener('pointerdown', onInput, { capture: true, passive: true })
-  window.addEventListener('keydown', onInput, { capture: true, passive: true })
-}
-
-function waitForInteractionQuiet(signal: AbortSignal): Promise<void> {
-  if (signal.aborted || !isRealBrowser() || document.visibilityState === 'hidden') return Promise.resolve()
-  ensureInputWatcher()
-  const remaining = recentInputUntil - performance.now()
-  if (remaining <= 0) return Promise.resolve()
-  return new Promise<void>((resolve) => {
-    let timer: ReturnType<typeof setTimeout> | undefined
-    const finish = () => {
-      if (timer !== undefined) clearTimeout(timer)
-      interactionWakeups.delete(finish)
-      signal.removeEventListener('abort', finish)
-      resolve()
-    }
-    const schedule = () => {
-      const left = recentInputUntil - performance.now()
-      if (left <= 0 || signal.aborted) {
-        finish()
-        return
-      }
-      timer = setTimeout(schedule, Math.ceil(left) + 8)
-    }
-    interactionWakeups.add(finish)
-    signal.addEventListener('abort', finish, { once: true })
-    schedule()
-  })
-}
-
-function nextFrame(signal: AbortSignal): Promise<void> {
-  if (signal.aborted || !isRealBrowser() || document.visibilityState === 'hidden') return Promise.resolve()
-  return new Promise<void>((resolve) => {
-    const onAbort = () => {
-      cancelAnimationFrame(frame)
-      resolve()
-    }
-    const frame = requestAnimationFrame(() => {
-      signal.removeEventListener('abort', onAbort)
-      resolve()
-    })
-    signal.addEventListener('abort', onAbort, { once: true })
-  })
-}
-
-function waitForChatView(signal: AbortSignal): Promise<void> {
-  if (!homeNavigation.getSnapshot() || signal.aborted) return Promise.resolve()
-  return new Promise<void>((resolve) => {
-    let done = false
-    let timer: ReturnType<typeof setTimeout> | undefined
-    const finish = () => {
-      if (done) return
-      done = true
-      if (timer !== undefined) clearTimeout(timer)
-      window.removeEventListener('pointerdown', bump, true)
-      window.removeEventListener('keydown', bump, true)
-      signal.removeEventListener('abort', finish)
-      stop()
-      resolve()
-    }
-    const bump = () => {
-      if (timer !== undefined) clearTimeout(timer)
-      // Preload off-screen chat modules once the user pauses interaction on a full-screen home page.
-      timer = setTimeout(finish, 1600)
-    }
-    const stop = homeNavigation.subscribe(() => {
-      if (!homeNavigation.getSnapshot()) finish()
-    })
-    window.addEventListener('pointerdown', bump, { capture: true, passive: true })
-    window.addEventListener('keydown', bump, { capture: true, passive: true })
-    signal.addEventListener('abort', finish, { once: true })
-    bump()
-  })
-}
-
 const DEFAULT_TIMEOUTS = { import: 15_000, styles: 15_000, apply: 15_000, dispose: 5_000 }
 type ReloadHint = { packageId: string; revision: string }
+type ReloadPlan = {
+  hints: ReadonlyMap<string, ReloadHint>
+  deferred: Set<ReadyClientModule>
+  work: Map<ReadyClientModule, Promise<void>>
+}
 
 /** Reuse immutable module URLs across roster rebinding; only explicit code changes bust ESM. */
 export function createModuleImportUrls() {
@@ -179,9 +85,15 @@ export function createReconciler(options: ReconcilerOptions): ClientReconciler {
   let disposed = false
   const startedExceptions = new Map<string, ReadyClientModule>()
   let reloadRequired = false
+  let retryTimer: ReturnType<typeof setTimeout> | undefined
+  let retryIdentity: string | undefined
+  let retryAttempt = 0
+  const pendingReloads = new Map<string, ReloadHint>()
   let blockedPackages = new Set<string>()
   ctx.effect(() => () => {
     disposed = true
+    clearTimeout(retryTimer)
+    pendingReloads.clear()
     generation++
     latestRead?.replace()
     for (const state of packages.values()) state.attempt?.abort()
@@ -390,7 +302,7 @@ export function createReconciler(options: ReconcilerOptions): ClientReconciler {
     const modules = roster.modules.filter((mod) =>
       validDocumentAdmission(mod.documentAdmission, mod.contentDigest),
     )
-    if (!reloadRequired && startedExceptions.size) {
+    if (roster.presentationUnavailable !== 'roster' && !reloadRequired && startedExceptions.size) {
       const byRow = new Map(modules.map((mod) => [rowKey(mod), mod]))
       reloadRequired = [...startedExceptions].some(([rowId, previous]) => {
         const next = byRow.get(rowId)
@@ -405,7 +317,7 @@ export function createReconciler(options: ReconcilerOptions): ClientReconciler {
       })
       if (reloadRequired) source.reloadRequired?.()
     }
-    if (!reloadRequired) return { ...roster, modules }
+    if (!reloadRequired && !roster.presentationUnavailable) return { ...roster, modules }
     const { application: _application, ...facts } = roster
     return { ...facts, modules: modules.filter((mod) => mod.documentAdmission.kind === 'release') }
   }
@@ -437,7 +349,7 @@ export function createReconciler(options: ReconcilerOptions): ClientReconciler {
    * returns as soon as the work is enqueued: planning never awaits an import, a stylesheet fetch,
    * an apply or a teardown, so one slow module cannot delay another module's change.
    */
-  function plan(roster: ClientRoster, fresh?: { reload: ReloadHint | undefined }): Promise<void>[] {
+  function plan(roster: ClientRoster, reloads?: ReloadPlan): Promise<void>[] {
     const wanted = new Map(roster.modules.map((mod) => [rowKey(mod), mod]))
     const blockedRows = migrateRosterAliases(roster.rowAliases, wanted)
     // A generation rebuild can withdraw executable rows before their replacement is ready.
@@ -513,8 +425,7 @@ export function createReconciler(options: ReconcilerOptions): ClientReconciler {
       state.rosterPresent = false
       fail(rowId, state, 'row-alias')
     }
-    if (!fresh) return waits
-    const { reload } = fresh
+    if (!reloads) return waits
     const prioritizeNav = isRealBrowser()
     const entries = [...wanted.entries()]
     if (prioritizeNav) {
@@ -537,6 +448,7 @@ export function createReconciler(options: ReconcilerOptions): ClientReconciler {
         JSON.stringify(state.active.presentationRoleBindings) ===
           JSON.stringify(mod.presentationRoleBindings) &&
         state.phase === 'active'
+      const reload = reloads.hints.get(mod.packageId)
       const forced =
         mod.documentAdmission.kind === 'release' &&
         reload?.packageId === mod.packageId &&
@@ -578,8 +490,10 @@ export function createReconciler(options: ReconcilerOptions): ClientReconciler {
             },
             Boolean(state.active),
           )
-        )
+        ) {
+          reloads.deferred.add(mod)
           continue
+        }
       } catch {
         fail(rowId, state, 'apply')
         continue
@@ -592,40 +506,45 @@ export function createReconciler(options: ReconcilerOptions): ClientReconciler {
       const isSelectedHomeEntry = Boolean(
         activeHome && mod.homeEntries?.some((entry) => entry.id === activeHome.id),
       )
-      const deferOffscreen = prioritizeNav && !mod.homeEntries?.length && !isSidebarModule(mod) && onHomePage
-      const gates = !prioritizeNav
-        ? undefined
-        : mod.homeEntries?.length
-          ? onHomePage && !isSelectedHomeEntry
-            ? { beforeActivate: (signal: AbortSignal) => waitForInteractionQuiet(signal) }
-            : undefined
-          : isSidebarModule(mod)
-            ? homeEntryWaits.length || onHomePage
-              ? {
-                  beforeActivate: (signal: AbortSignal) =>
-                    (homeEntryWaits.length ? Promise.allSettled([...homeEntryWaits]) : Promise.resolve())
-                      .then(() => (onHomePage ? waitForInteractionQuiet(signal) : Promise.resolve()))
-                      .then(() => nextFrame(signal)),
-                }
+      const deferOffscreen =
+        !forced && prioritizeNav && !mod.homeEntries?.length && !isSidebarModule(mod) && onHomePage
+      const gates =
+        !prioritizeNav || forced
+          ? undefined
+          : mod.homeEntries?.length
+            ? onHomePage && !isSelectedHomeEntry
+              ? { beforeActivate: (signal: AbortSignal) => waitForInteractionQuiet(signal) }
               : undefined
-            : deferOffscreen
-              ? {
-                  beforeStart: (signal: AbortSignal) =>
-                    Promise.allSettled([...homeEntryWaits, ...navWaits]).then(() => waitForChatView(signal)),
-                }
-              : !isChatModule(mod) && (homeEntryWaits.length || navWaits.length)
+            : isSidebarModule(mod)
+              ? homeEntryWaits.length || onHomePage
                 ? {
-                    beforeStart: () =>
-                      Promise.allSettled([...homeEntryWaits, ...navWaits]).then(() => undefined),
+                    beforeActivate: (signal: AbortSignal) =>
+                      (homeEntryWaits.length ? Promise.allSettled([...homeEntryWaits]) : Promise.resolve())
+                        .then(() => (onHomePage ? waitForInteractionQuiet(signal) : Promise.resolve()))
+                        .then(() => nextFrame(signal)),
                   }
                 : undefined
-      const wait = applyTarget(rowId, state, mod, gates)
+              : deferOffscreen
+                ? {
+                    beforeStart: (signal: AbortSignal) =>
+                      Promise.allSettled([...homeEntryWaits, ...navWaits]).then(() =>
+                        waitForChatView(signal),
+                      ),
+                  }
+                : !isChatModule(mod) && (homeEntryWaits.length || navWaits.length)
+                  ? {
+                      beforeStart: () =>
+                        Promise.allSettled([...homeEntryWaits, ...navWaits]).then(() => undefined),
+                    }
+                  : undefined
+      const applied = applyTarget(rowId, state, mod, gates)
+      if (forced) reloads.work.set(mod, applied)
       if (prioritizeNav) {
-        if (mod.homeEntries?.length) homeEntryWaits.push(wait)
-        else if (isSidebarModule(mod)) navWaits.push(wait)
+        if (mod.homeEntries?.length) homeEntryWaits.push(applied)
+        else if (isSidebarModule(mod)) navWaits.push(applied)
       }
-      if (!deferOffscreen) waits.push(wait)
-      else void wait.catch(() => undefined)
+      if (!deferOffscreen) waits.push(applied)
+      else void applied.catch(() => undefined)
     }
     return waits
   }
@@ -667,30 +586,89 @@ export function createReconciler(options: ReconcilerOptions): ClientReconciler {
     request: number,
     identity: string | undefined,
     raw: ClientRoster | undefined,
-    reload?: ReloadHint,
   ): Promise<Promise<void>[]> {
     const commit = planning.then(() => {
       if (request !== generation || identity !== source.identity?.()) return []
       const roster = selectRoster(
         raw ?? {
           revision: '',
-          // Keep mounted release UI for offline history, but retire exceptions and pending targets.
+          // An unreadable grant is not a withdrawal. Suspend exceptions and pending targets,
+          // retaining their imported identities for verification when authority can be read again.
+          presentationUnavailable: 'roster',
           modules: [...packages.values()].flatMap(({ active, phase }) =>
             phase === 'active' && active?.documentAdmission.kind === 'release' ? [active] : [],
           ),
           statuses: [],
         },
       )
-      const waits = plan(roster, raw && { reload })
+      const reloads: ReloadPlan = { hints: new Map(pendingReloads), deferred: new Set(), work: new Map() }
+      const waits = plan(roster, raw ? reloads : undefined)
       source.commit?.(roster)
       projectBlockedStatuses(roster)
-      return waits
+      if (raw && !raw.presentationUnavailable) retryAttempt = 0
+      else retryAuthorityRead(request, identity)
+      return raw && reloads.hints.size ? [...waits, settleReloads(request, identity, roster, reloads)] : waits
     })
     planning = commit.then(
       () => undefined,
       () => undefined,
     )
     return commit
+  }
+
+  async function settleReloads(
+    request: number,
+    identity: string | undefined,
+    roster: ClientRoster,
+    reloads: ReloadPlan,
+  ): Promise<void> {
+    await Promise.all(
+      [...reloads.hints].map(async ([packageId, hint]) => {
+        const targets = roster.modules.filter(
+          (mod) =>
+            mod.packageId === packageId &&
+            mod.revision === hint.revision &&
+            mod.documentAdmission.kind === 'release',
+        )
+        // A slow unrelated module must not keep an already completed reload pending.
+        await Promise.allSettled(targets.flatMap((mod) => reloads.work.get(mod) ?? []))
+        if (
+          request !== generation ||
+          identity !== source.identity?.() ||
+          pendingReloads.get(packageId) !== hint
+        )
+          return
+        const transitioning = roster.statuses.some(
+          (status) =>
+            status.packageId === packageId &&
+            (status.state === 'pending-activation' ||
+              (status.state === 'blocked' && status.reason === 'backend-revision-unavailable')),
+        )
+        // Cancellation is not completion. Keep a consumed hint across authority reads until
+        // every matching row mounts, or a fresh roster conclusively retires its target.
+        // An unopened lazy page already has its import URL invalidated; no mount is due yet.
+        const settled = targets.length
+          ? targets.every((mod) => {
+              const state = packages.get(rowKey(mod))
+              return reloads.deferred.has(mod) || (state?.phase === 'active' && state.active === mod)
+            })
+          : !roster.presentationUnavailable && !transitioning
+        if (settled) pendingReloads.delete(packageId)
+      }),
+    )
+  }
+
+  function retryAuthorityRead(request: number, identity: string | undefined): void {
+    if (reloadRequired || source.available?.() !== true) return
+    const delay = [1000, 2000, 5000][retryAttempt]
+    if (delay === undefined) return
+    retryAttempt++
+    retryTimer = setTimeout(() => {
+      retryTimer = undefined
+      if (disposed || request !== generation || identity !== source.identity?.() || !source.available?.())
+        return
+      void runDiff().catch(() => console.warn('[client-modules] authority retry failed'))
+    }, delay)
   }
 
   function retirePending(): number {
@@ -716,6 +694,12 @@ export function createReconciler(options: ReconcilerOptions): ClientReconciler {
   function runDiff(reload?: ReloadHint, join = false): Promise<void> {
     if (disposed) return Promise.resolve()
     const identity = source.identity?.()
+    if (identity !== retryIdentity) {
+      retryIdentity = identity
+      retryAttempt = 0
+      pendingReloads.clear()
+    }
+    if (reload) pendingReloads.set(reload.packageId, reload)
     // Readiness callers may share the same in-flight authority read. Invalidation and reload
     // always retire pending work and reread; they must not reuse a possibly revoked grant.
     if (
@@ -726,11 +710,13 @@ export function createReconciler(options: ReconcilerOptions): ClientReconciler {
       latestRead.request === generation
     )
       return awaitLatest(latestRead)
+    clearTimeout(retryTimer)
+    retryTimer = undefined
     const request = retirePending()
     const planned = Promise.resolve()
       .then(() => source.list())
       .then(
-        (roster) => commitRoster(request, identity, roster, reload),
+        (roster) => commitRoster(request, identity, roster),
         () => commitRoster(request, identity, undefined),
       )
     const work = planned.then(async (waits) => {

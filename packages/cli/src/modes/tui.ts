@@ -28,6 +28,7 @@ import { type InputStream, NodeTerminal, type OutputStream } from '../tui/termin
 import type { Booted, ParsedArgs } from '../types.js'
 import { resolveAppendSystemPrompt, verifyAppendApplied } from './append-system-prompt.js'
 import { type Breadcrumb, refuseWhatCannotBeHonoured, sessionToOpen } from './print.js'
+import { promptWords } from './prompt-input.js'
 import { applyToolFilter } from './tool-filter.js'
 import { markFirstFrame, type TuiOpening } from './tui-opening.js'
 
@@ -246,7 +247,7 @@ export async function runTui(
     if (!opening) timingMark('composer-ready', io.env)
     timingMark('session-ready', io.env)
     if (io.signal()) quit()
-    const initialPrompt = p.command === 'resume' ? p.positional.slice(1) : p.positional
+    const initialPrompt = promptWords(p)
     // Not awaited: it settles when the turn ends, and a /quit typed meanwhile must still end the run.
     if (!io.signal() && initialPrompt.length > 0) void tui.runInput(initialPrompt.join(' '))
     await finished

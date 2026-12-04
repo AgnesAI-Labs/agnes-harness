@@ -807,10 +807,13 @@ export const SettingsBuiltin = forwardRef(SettingsBuiltinImpl)
 export function SettingsPaneBuiltin({
   pane,
   translate,
+  primaryModel,
   extras,
 }: {
   translate?: (key: string) => string
   pane: SettingsPane
+  /** Everyday default model selector placed directly beneath Accounts on the Model pane. */
+  primaryModel?: ReactNode
   /** Host-owned everyday groups for the General and Model panes. */
   extras?: ReactNode
 }) {
@@ -820,8 +823,9 @@ export function SettingsPaneBuiltin({
         <SettingsModelPane
           {...(translate ? { t: translate } : {})}
           beforeAccounts={<SettingsDshHost name="settings.models.provider-card" />}
-          primaryModel={extras}
+          primaryModel={primaryModel}
           afterAccounts={<SettingsDshHost name="settings.models.footer" />}
+          extras={extras}
         />
       ) : (
         <SettingsStaticPane pane={pane} extras={extras} {...(translate ? { translate } : {})} />

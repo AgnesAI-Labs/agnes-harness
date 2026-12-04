@@ -4,7 +4,7 @@ import { documentResourceUrl, sanitizeDocumentHtml } from './document-preview-po
 import { ConversationMarkdown } from './markdown.js'
 import { PdfPreviewFrame } from './pdf-preview-frame.js'
 
-export type DocumentPreviewKind = 'text' | 'markdown' | 'html' | 'image' | 'pdf' | 'code'
+export type DocumentPreviewKind = 'text' | 'markdown' | 'html' | 'image' | 'video' | 'pdf' | 'code'
 
 export interface DocumentPreviewInput {
   readonly kind: DocumentPreviewKind
@@ -40,9 +40,9 @@ export function DocumentPreview({
   )
   const url = documentResourceUrl(resourceUrl)
   const unavailable =
-    (kind === 'image' || kind === 'pdf') && !url
+    (kind === 'image' || kind === 'video' || kind === 'pdf') && !url
       ? t('doc.preview.unavailable', {
-          kind: t(kind === 'image' ? 'doc.kind.image' : 'doc.kind.pdf'),
+          kind: t(kind === 'image' ? 'doc.kind.image' : kind === 'video' ? 'doc.kind.video' : 'doc.kind.pdf'),
           reason: t(resourceUrl ? 'doc.reason.unauthorized' : 'doc.reason.unavailable'),
         })
       : undefined
@@ -76,6 +76,19 @@ export function DocumentPreview({
       break
     case 'image':
       children = url ? <img src={url} alt={title ?? t('doc.imageFallback')} decoding="async" /> : undefined
+      break
+    case 'video':
+      children = url ? (
+        // biome-ignore lint/a11y/useMediaCaption: previewed video files come with no subtitle track.
+        <video
+          src={url}
+          controls
+          playsInline
+          preload="metadata"
+          aria-label={title ?? t('doc.videoFallback')}
+          style={{ maxWidth: '100%', maxHeight: '70vh', borderRadius: '8px', display: 'block' }}
+        />
+      ) : undefined
       break
     case 'pdf':
       children = url ? (

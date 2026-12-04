@@ -48,15 +48,35 @@ it('runs an ACP child, continues it, and rejects a permission request', async ()
     await readUntil(events, () =>
       events.some((event) => event.type === 'text' && event.text === 'unknown-ok'),
     )
+    await handle.sendMessage('direct', new AbortController().signal)
+    await readUntil(events, () =>
+      events.some((event) => event.type === 'text' && event.text === 'direct-reply'),
+    )
+    expect(events.some((event) => event.type === 'text' && event.text.includes('hidden-thought'))).toBe(false)
+    await handle.sendMessage('chunk-and-final', new AbortController().signal)
+    await readUntil(events, () => events.some((event) => event.type === 'text' && event.text === 'once'))
+    expect(events.filter((event) => event.type === 'text' && event.text === 'once')).toHaveLength(1)
+    await handle.sendMessage('multi-message', new AbortController().signal)
+    await readUntil(events, () => events.some((event) => event.type === 'text' && event.text === 'step2'))
     const listed = await child.list?.('s')
-    expect(listed?.some((entry) => entry.id === handle.id && entry.continuable)).toBe(true)
+    expect(
+      listed?.some((entry) => entry.id === handle.id && entry.continuable && entry.text === 'step1:step2'),
+    ).toBe(true)
+    await handle.sendMessage('crash', new AbortController().signal)
+    await expect(handle.result()).resolves.toEqual({ status: 'failed', text: 'step1:step2' })
+    const listedFailed = await child.list?.('s')
+    expect(
+      listedFailed?.some(
+        (entry) => entry.id === handle.id && entry.status === 'failed' && entry.text === 'step1:step2',
+      ),
+    ).toBe(true)
   } finally {
     delete process.env.ACP_CHILD_SECRET
     await handle.dispose()
     await reading
     resetChildAgentAllowlists()
   }
-  await expect(handle.result()).resolves.toMatchObject({ status: 'cancelled' })
+  expect(await child.list?.('s')).toEqual([])
 })
 
 it('interrupts an in-flight ACP turn and refuses capabilities it does not have', async () => {

@@ -92,6 +92,8 @@ export function createSessionController(
       ...(options.preserveSending ? { preserve: true } : {}),
       ...(options.carryDraft ? { carry: true } : {}),
     })
+    // Clearing the previous session's references can immediately render the workspace controls.
+    context.sessionPending = true
     const { binding: epoch, previous } = bindingOwner.begin(id)
     context.approvalRuntime.render(undefined)
     // The old projection may stay visible, but its preview/refusal no longer describes this selection.
@@ -101,7 +103,6 @@ export function createSessionController(
     if (!options.created) context.references.clear()
     let selectionReady = false
     context.topbarRuntime.setStatus('', 'idle')
-    context.sessionPending = true
     context.draftingNew = false
     context.renderControls()
     // Retain projection and transcript until the new projection is ready: keep the old view during loading (translucent

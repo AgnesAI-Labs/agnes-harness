@@ -10,6 +10,16 @@ export {
 export { documentResourceUrl, sanitizeDocumentHtml } from './conversation/document-preview-policy.js'
 export { HTML_PREVIEW_FRAME, HtmlPreviewFrame } from './conversation/html-preview-frame.js'
 export {
+  ImageEditor,
+  type ImageEditorProps,
+  type ImageEditorSubmitPayload,
+} from './conversation/image-editor.js'
+export {
+  InlineMediaCard,
+  type InlineMediaCardProps,
+  type InlineMediaOpenDetail,
+} from './conversation/inline-media-card.js'
+export {
   ConversationInteractionResult,
   interactionToolPresentation,
 } from './conversation/interaction-result.js'

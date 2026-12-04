@@ -14,6 +14,7 @@
     "large-upload.spec.ts",
     "prompt-trace.spec.ts",
     "runtime.spec.ts",
+    "presentation-recovery.ts",
     "ui-gate.spec.ts",
     "ui-flows.spec.ts",
     "mcp-management.spec.ts",

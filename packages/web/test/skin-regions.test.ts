@@ -47,9 +47,11 @@ const EXPECTED: Record<string, Record<string, readonly [string, number]>> = {
     // Also includes the Agents link row's bot and chevron, and the host application footer's puzzle.
     // The official footer has Settings only; application recovery controls appear after adoption.
     // The 项目 heading shows even with no project yet (it carries the list tools), adding its chevron,
-    // and the MCP dialog's advanced card disclosure renders one chevron glyph. Flattening the model
-    // pane's advanced-models section into an always-open block removes its two disclosure glyphs.
-    icon: ['svg', 42],
+    // and the MCP dialog's advanced card disclosure renders one chevron glyph.
+    // The Model page's Specialized models group replaced the advanced-models disclosure (its icon and
+    // chevron): the group's ⓘ plus the icon and chevron of the auxiliary, decision and voice rows. The
+    // image and video rows need the loaded configuration, so the unloaded shell has none.
+    icon: ['svg', 49],
     // 插件详情、资源详情和账户详情/新增都使用独立模态框。
     dialog: ['dialog', 9],
     'settings-pane': ['section', 3],

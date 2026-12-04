@@ -136,15 +136,39 @@ export function registerConfiguration(
       if (!validateAgainst(ModelSlotsSnapshot, params).ok)
         throw Object.assign(new Error('invalid model slots'), { code: 'CONFIG_INVALID_INPUT' })
       const input = params as ModelSlotsSnapshot
-      const targets = Object.values(input.slots).filter((target) => target != null)
-      const catalog = targets.length ? await modelSlotCatalog?.() : []
-      if (
-        targets.some(
-          (target) => !catalog?.some((model) => model.route === target.route && model.id === target.model),
-        )
+      const entries = Object.entries(input.slots).filter(
+        (
+          entry,
+        ): entry is [string, NonNullable<ModelSlotsSnapshot['slots'][keyof ModelSlotsSnapshot['slots']]>] =>
+          entry[1] != null,
       )
+      const catalog = entries.length ? await modelSlotCatalog?.() : []
+      const hasMediaTarget = entries.some(([slot]) => slot === 'image' || slot === 'video')
+      const dedicatedMedia = hasMediaTarget
+        ? ((await s.get()).accounts ?? [])
+            .filter(
+              (account) =>
+                account.providerId === 'agnes-media-image' && account.enabled && account.credentialConfigured,
+            )
+            .flatMap((account) => account.models.map((model) => ({ route: account.route, id: model.id })))
+        : []
+      const currentSlots = hasMediaTarget && s.modelSlots ? (await s.modelSlots()).slots : undefined
+      const sanitizedSlots = { ...input.slots }
+      for (const [slot, target] of entries) {
+        if (catalog?.some((model) => model.route === target.route && model.id === target.model)) continue
+        if (slot === 'image' || slot === 'video') {
+          if (dedicatedMedia.some((model) => model.route === target.route && model.id === target.model)) {
+            continue
+          }
+          const prev = currentSlots?.[slot]
+          if (prev && prev.route === target.route && prev.model === target.model) {
+            delete sanitizedSlots[slot]
+            continue
+          }
+        }
         throw Object.assign(new Error('model unavailable'), { code: 'CONFIG_MODEL_UNAVAILABLE' })
-      return s.saveModelSlots(input)
+      }
+      return s.saveModelSlots({ ...input, slots: sanitizedSlots })
     }),
   )
   endpoint.register('_agnes/v1/config.providers', (_params, context) => invoke(context, (s) => s.providers()))

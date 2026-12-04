@@ -273,6 +273,7 @@ export class WorkspaceCatalog {
   private readonly usedSessionKeys: Set<string>
   private readonly registeredListeners = new Set<(workspaceId: string, root: string) => void>()
   private readonly boundListeners = new Set<(workspaceId: string, root: string) => void>()
+  private readonly removedListeners = new Set<(workspaceId: string) => void>()
 
   constructor(
     private readonly store: WorkspaceStore,
@@ -320,6 +321,14 @@ export class WorkspaceCatalog {
     this.boundListeners.add(listener)
     return () => {
       this.boundListeners.delete(listener)
+    }
+  }
+
+  /** Observes workspace removal so Skill watchers can release directory handles immediately. */
+  onRemoved(listener: (workspaceId: string) => void): () => void {
+    this.removedListeners.add(listener)
+    return () => {
+      this.removedListeners.delete(listener)
     }
   }
 
@@ -468,7 +477,9 @@ export class WorkspaceCatalog {
         })
       await this.assertFresh(registered)
     }
-    this.notifyBound(binding)
+    // Never re-notify watch listeners for an already-removed (archived-only) workspace.
+    if (this.store.rows().some((candidate) => candidate.workspaceId === binding.workspaceId))
+      this.notifyBound(binding)
     return this.issueBinding(binding)
   }
 
@@ -519,6 +530,13 @@ export class WorkspaceCatalog {
     this.store.remove(workspaceId, () => {
       for (const key of keys) sessions.archive(key)
     })
+    for (const listener of this.removedListeners) {
+      try {
+        listener(workspaceId)
+      } catch {
+        // An advisory listener cannot undo the workspace removal.
+      }
+    }
     return { removed: true, archivedSessionCount: keys.length }
   }
 

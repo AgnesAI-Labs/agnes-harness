@@ -414,6 +414,7 @@ function localeSource(locale: UiLocale): UiLocaleSource {
 }
 
 describe('expanded preset catalog', () => {
+  // A known machine state shows its catalog label; any other value shows as written.
   it.each([
     ['', 'en', 'Active', '(25%)', 'open', 'open', 'info'],
     ['', 'en', 'Active', '(25%)', 'completed', 'Completed', 'success'],

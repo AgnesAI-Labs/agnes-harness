@@ -83,11 +83,14 @@ export function SettingsModelPane({
   beforeAccounts,
   afterAccounts,
   primaryModel,
+  extras,
   t = fallbackT,
 }: {
   beforeAccounts: ReactNode
   afterAccounts: ReactNode
   primaryModel?: ReactNode
+  /** Specialized model drill-down rows rendered directly inside the Model page frame. */
+  extras?: ReactNode
   t?: Translate
 }) {
   return (
@@ -119,22 +122,24 @@ export function SettingsModelPane({
         />
       </SettingsBlock>
       {primaryModel}
-      <SettingsBlock
-        bare
-        className="config-advanced-models-section"
-        data-testid="advanced-models"
-        data-open="true"
-        label={
-          t('settings-shell.advancedModels') === 'settings-shell.advancedModels'
-            ? fallbackT('ui.advancedModels')
-            : t('settings-shell.advancedModels')
-        }
-      >
-        <div className="advanced-models-stack">
-          <div id="config-auxiliary-models" />
-          <div id="config-side-models" />
-        </div>
-      </SettingsBlock>
+      {extras ?? (
+        <SettingsBlock
+          bare
+          className="config-advanced-models-section"
+          data-testid="advanced-models"
+          data-open="true"
+          label={
+            t('settings-shell.advancedModels') === 'settings-shell.advancedModels'
+              ? fallbackT('ui.advancedModels')
+              : t('settings-shell.advancedModels')
+          }
+        >
+          <div className="advanced-models-stack">
+            <div id="config-auxiliary-models" />
+            <div id="config-side-models" />
+          </div>
+        </SettingsBlock>
+      )}
       {afterAccounts}
       {/* The two account pages open from the add row and from an account row; their rows stay hidden. */}
       <SettingsDrill

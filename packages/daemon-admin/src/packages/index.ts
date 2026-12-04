@@ -1,3 +1,4 @@
+export { marketplaceSkillDocument, remoteCatalogBase } from '@agnes/package-manager'
 export {
   type AdminSurfaceAction,
   type AdminSurfaceLink,
@@ -31,6 +32,7 @@ export {
   type RuntimePinsAdapter,
   registerPackageAdmin,
 } from './handler.js'
+export { type AdminMcpReader, type ConfiguredMcpReader, missingMcp } from './mcp-requirements.js'
 export {
   FilePackageOperationStore,
   makePackageOperation,

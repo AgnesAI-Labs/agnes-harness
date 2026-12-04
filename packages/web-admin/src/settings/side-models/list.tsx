@@ -52,6 +52,19 @@ const LIST = {
     addAria: 'side.voiceList.add',
     removeAfter: 'side.voiceList.removeAfter',
   },
+  media: {
+    id: 'media-models',
+    add: 'media-model-add',
+    icon: 'sparkles',
+    heading: 'side.mediaList.title',
+    note: 'side.mediaList.note',
+    emptyTitle: 'side.mediaList.emptyTitle',
+    emptyNote: 'side.mediaList.emptyNote',
+    emptyInline: undefined,
+    addLabel: 'side.mediaList.add',
+    addAria: 'side.mediaList.add',
+    removeAfter: 'side.mediaList.removeAfter',
+  },
 } as const
 
 export type SideModelListProps = {

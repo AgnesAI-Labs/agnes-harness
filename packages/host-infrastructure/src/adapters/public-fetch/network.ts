@@ -64,7 +64,9 @@ export function isPublicIpAddress(input: string): boolean {
   }
   if (parsed instanceof ipaddr.IPv4) return parsed.range() === 'unicast'
   if (parsed.isIPv4MappedAddress()) return parsed.toIPv4Address().range() === 'unicast'
-  return parsed.range() === 'unicast'
+  if (parsed.range() !== 'unicast') return false
+  const first = parsed.parts[0]
+  return first !== undefined && (first & 0xe000) === 0x2000
 }
 
 /**
@@ -103,12 +105,13 @@ export async function resolvePublicAddresses(
     if (!isPublicIpAddress(entry.address)) {
       throw new WebError(`URL hostname "${hostname}" resolves to a non-public IP address`, 'WEB_BLOCKED_URL')
     }
-    const translatedIpv4 = translatedIpv4Address(entry.address, nat64Prefixes)
-    if (translatedIpv4 !== undefined && !isPublicIpAddress(translatedIpv4)) {
-      throw new WebError(
-        `URL hostname "${hostname}" resolves through NAT64 to a non-public IPv4 address`,
-        'WEB_BLOCKED_URL',
-      )
+    for (const translatedIpv4 of translatedIpv4Addresses(entry.address, nat64Prefixes)) {
+      if (!isPublicIpAddress(translatedIpv4)) {
+        throw new WebError(
+          `URL hostname "${hostname}" resolves through NAT64 to a non-public IPv4 address`,
+          'WEB_BLOCKED_URL',
+        )
+      }
     }
     addresses.push({ address: entry.address, family: entry.family })
   }
@@ -117,10 +120,18 @@ export async function resolvePublicAddresses(
 
 /** Discover the active DNS64 prefix set using RFC 7050's reserved hostname. */
 async function discoverNat64Prefixes(signal: AbortSignal, resolver: AddressResolver): Promise<Nat64Prefix[]> {
-  const discovered = await raceWithSignal(
-    resolver(IPV4ONLY_DISCOVERY_HOST, { all: true, order: 'verbatim' }),
-    signal,
-  )
+  let discovered: LookupAddress[]
+  try {
+    discovered = await raceWithSignal(
+      resolver(IPV4ONLY_DISCOVERY_HOST, { all: true, order: 'verbatim' }),
+      signal,
+    )
+  } catch (error) {
+    if (signal.aborted) throw error
+    const code = error && typeof error === 'object' ? (error as { code?: unknown }).code : undefined
+    if (code === 'ENOTFOUND' || code === 'ENODATA' || code === 'EAI_NODATA') return []
+    throw error
+  }
   const prefixes: Nat64Prefix[] = []
   const seen = new Set<string>()
   for (const entry of discovered) {
@@ -139,16 +150,17 @@ async function discoverNat64Prefixes(signal: AbortSignal, resolver: AddressResol
   return prefixes
 }
 
-/** Return the RFC 6052-embedded IPv4 address when an IPv6 address matches a discovered prefix. */
-function translatedIpv4Address(input: string, prefixes: readonly Nat64Prefix[]): string | undefined {
-  if (isIP(input) !== 6) return undefined
+/** Return every RFC 6052-embedded IPv4 address for all matching discovered prefixes. */
+function translatedIpv4Addresses(input: string, prefixes: readonly Nat64Prefix[]): string[] {
+  if (isIP(input) !== 6) return []
   const bytes = ipaddr.parse(input).toByteArray()
+  const out: string[] = []
   for (const prefix of prefixes) {
     if (!prefix.bytes.every((byte, index) => bytes[index] === byte)) continue
     const embedded = embeddedIpv4Address(bytes, prefix.length)
-    if (embedded !== undefined) return embedded
+    if (embedded !== undefined) out.push(embedded)
   }
-  return undefined
+  return out
 }
 
 /** Extract one IPv4 address from an RFC 6052 IPv6 layout. */

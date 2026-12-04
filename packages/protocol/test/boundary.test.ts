@@ -119,6 +119,7 @@ describe('protocol src boundary', () => {
         'publicErrorHelp',
         'publicErrorMessageKey',
         'publicErrorReason',
+        'publicErrorSubjects',
         'publicRejectionRpc',
         'readWorkbenchEvidence',
         'compilePluginConfig',

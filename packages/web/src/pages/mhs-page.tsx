@@ -28,39 +28,26 @@ export function MhsPage({ context }: { context: UiExtensionContext }) {
       window.removeEventListener('offline', handleOffline)
     }
   }, [])
-  useEffect(() => {
-    const narrow = window.matchMedia?.('(max-width: 900px)')
-    const isNarrow = Boolean(narrow?.matches)
-    const wasCollapsed = document.body.classList.contains('sidebar-collapsed')
-    if (!isNarrow && !wasCollapsed) {
-      document.body.classList.add('sidebar-collapsed')
-      document.getElementById('sidebar-toggle')?.setAttribute('aria-expanded', 'false')
-    }
-    return () => {
-      if (!wasCollapsed) {
-        document.body.classList.remove('sidebar-collapsed')
-        if (!narrow?.matches) document.getElementById('sidebar-toggle')?.setAttribute('aria-expanded', 'true')
-      }
-    }
-  }, [])
   const href = resolveMhsSiteUrl(locale)
   return (
     <section className="mhs-embed-page" data-testid="home-page-mhs" aria-label={context.t('home.entry.mhs')}>
-      <div className="mhs-embed-bar" data-testid="mhs-embed-bar" data-offline={offline ? 'true' : undefined}>
-        <p className="mhs-embed-hint" data-testid="mhs-network-hint" role={offline ? 'status' : undefined}>
-          {context.t(offline ? 'home.mhs.offlineHint' : 'home.mhs.networkHint')}
-        </p>
-        <a
-          className="mhs-embed-external-link"
-          data-testid="mhs-open-external"
-          href={href}
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          <span>{context.t('home.mhs.openInBrowser')}</span>
-          <Icon name="external-link" size={16} />
-        </a>
-      </div>
+      {offline ? (
+        <div className="mhs-embed-bar" data-testid="mhs-embed-bar" data-offline="true">
+          <p className="mhs-embed-hint" data-testid="mhs-network-hint" role="status">
+            {context.t('home.mhs.offlineHint')}
+          </p>
+          <a
+            className="mhs-embed-external-link"
+            data-testid="mhs-open-external"
+            href={href}
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            <span>{context.t('home.mhs.openInBrowser')}</span>
+            <Icon name="external-link" size={16} />
+          </a>
+        </div>
+      ) : null}
       <iframe
         key={`${locale}:${reloadKey}`}
         className="mhs-embed-frame"

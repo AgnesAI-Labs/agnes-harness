@@ -17,6 +17,7 @@ import {
 } from '@agnes/web-ui'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { PluginAdminApi } from '../admin/plugins/api.js'
+import { refreshMediaSettingsRevision } from './media-models.js'
 
 /** A save refused because the settings changed elsewhere since they were read. */
 class ModelSlotsConflict extends Error {}
@@ -117,9 +118,12 @@ export function modelSlotOptions(state: ModelSlotCatalog, accounts: readonly Mod
 export function ModelSlotsPanel({
   t,
   accounts = [],
+  inline = false,
 }: {
   t: Translate
   accounts?: readonly ModelSlotAccount[]
+  /** When true, renders directly inside a dedicated subpage without the collapsible disclosure wrapper. */
+  inline?: boolean
 }) {
   const showAdvanced = useAdvancedSettings()
   const [state, setState] = useState<ModelSlotsState>()
@@ -172,6 +176,7 @@ export function ModelSlotsPanel({
       const next = await modelSlotsSettings({ revision: state.revision, slots }, lifetime.current?.signal)
       if (lifetime.current?.signal.aborted) return
       setState(next)
+      refreshMediaSettingsRevision()
       reportSuccess('model-slots', t('modelSettings.slots.saved'))
       window.dispatchEvent(new Event('agnes:model-slots-changed'))
     } catch (cause) {
@@ -197,21 +202,8 @@ export function ModelSlotsPanel({
   const fastUnset = automatic
     ? t('modelSettings.slots.auto', { model: automatic })
     : t('modelSettings.slots.unset')
-  if (!showAdvanced) return null
-  return (
-    <SettingsBlock
-      bare
-      id="auxiliary-models"
-      tabIndex={-1}
-      className="auxiliary-models-block"
-      data-testid="auxiliary-models"
-      label={t('modelSettings.slots.title')}
-      actions={
-        <span className="agnes-settings-note" data-testid="model-slots-scope">
-          {t('modelSettings.slots.help')}
-        </span>
-      }
-    >
+  const content = (
+    <>
       {optionsState === 'loading' && (
         <SettingsState tone="loading" data-testid="model-slots-options-loading">
           {t('modelSettings.slots.optionsLoading')}
@@ -269,6 +261,34 @@ export function ModelSlotsPanel({
           {t(`modelSettings.slots.${message}`)}
         </Banner>
       )}
+    </>
+  )
+  if (inline) {
+    return (
+      <div className="agnes-settings-stack auxiliary-models-block" data-testid="auxiliary-models-panel">
+        <p className="agnes-settings-note" data-testid="model-slots-scope">
+          {t('modelSettings.slots.help')}
+        </p>
+        {content}
+      </div>
+    )
+  }
+  if (!showAdvanced) return null
+  return (
+    <SettingsBlock
+      bare
+      id="auxiliary-models"
+      tabIndex={-1}
+      className="auxiliary-models-block"
+      data-testid="auxiliary-models"
+      label={t('modelSettings.slots.title')}
+      actions={
+        <span className="agnes-settings-note" data-testid="model-slots-scope">
+          {t('modelSettings.slots.help')}
+        </span>
+      }
+    >
+      {content}
     </SettingsBlock>
   )
 }

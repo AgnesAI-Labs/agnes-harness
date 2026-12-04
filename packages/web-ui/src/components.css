@@ -3981,3 +3981,154 @@
     width: 100%;
   }
 }
+
+@layer ui {
+  .agh-catalog-card {
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: var(--s12);
+    padding: 0.875rem var(--s16);
+    border: 1px solid var(--agnes-line-primary);
+    border-radius: var(--radius-card);
+    background: var(--agnes-bg-surface);
+    transition:
+      border-color var(--motion-short) var(--motion-ease),
+      background var(--motion-short) var(--motion-ease);
+  }
+  .agh-catalog-card:hover {
+    border-color: var(--agnes-line-emphasis);
+    background: var(--agnes-bg-hover);
+  }
+  .agh-catalog-card-icon {
+    flex: 0 0 auto;
+  }
+  /* Skill/catalog tiles: ultra-restrained monochrome squircle matching V7 plugin & settings tiles. */
+  .agh-catalog-icon {
+    width: 2.25rem;
+    height: 2.25rem;
+    display: grid;
+    place-items: center;
+    border: 1px solid var(--agnes-line-subtle);
+    border-radius: var(--radius-tile);
+    background: var(--agnes-bg-fill);
+    color: var(--agnes-icon-secondary);
+  }
+  .agh-catalog-card-body {
+    min-width: 0;
+    flex: 1;
+    display: grid;
+    gap: var(--s2);
+  }
+  .agh-catalog-card-head {
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: calc(var(--s4) + var(--s2));
+    flex-wrap: wrap;
+  }
+  .agh-catalog-card-title.agnes-ui-button,
+  .agh-catalog-card-title.agnes-ui-button.agh-btn--ghost:not(:disabled):not([aria-disabled="true"]) {
+    min-width: 0;
+    max-width: 100%;
+    height: auto;
+    min-height: 0;
+    padding: 0;
+    border: 0;
+    justify-content: flex-start;
+    overflow: hidden;
+    color: var(--agnes-text-primary);
+    font-size: var(--font-size-body);
+    font-weight: var(--font-weight-semibold, 600);
+    line-height: 1.35;
+    text-align: start;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .agh-catalog-card-title.agnes-ui-button:hover:not(:disabled),
+  .agh-catalog-card-title.agnes-ui-button.agh-btn--ghost:hover:not(:disabled):not([aria-disabled="true"]) {
+    background: transparent;
+    color: var(--agnes-brand-primary);
+  }
+  .agh-catalog-card-title-text {
+    min-width: 0;
+    overflow: hidden;
+    color: var(--agnes-text-primary);
+    font-size: var(--font-size-body);
+    font-weight: var(--font-weight-semibold, 600);
+    line-height: 1.35;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .agh-catalog-card-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--s4);
+  }
+  .agh-catalog-card-desc {
+    margin: 0;
+    display: -webkit-box;
+    overflow: hidden;
+    color: var(--agnes-text-secondary);
+    font-size: var(--font-size-caption);
+    line-height: 1.45;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+  }
+  .agh-catalog-card-extra {
+    margin-top: var(--s2);
+    color: var(--agnes-text-tertiary);
+    font-size: var(--font-size-xs);
+  }
+  .agh-catalog-card-actions {
+    flex: 0 0 auto;
+    display: flex;
+    align-items: center;
+    gap: var(--s8);
+  }
+  .agh-catalog-chips {
+    position: sticky;
+    top: 0;
+    z-index: 4;
+    display: flex;
+    align-items: center;
+    gap: var(--s8);
+    padding: var(--s8) 0;
+    background: var(--agnes-bg-page);
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .agh-catalog-chips::-webkit-scrollbar {
+    display: none;
+  }
+  .agh-catalog-chip.agnes-ui-button,
+  .agh-catalog-chip.agnes-ui-button.agh-btn--ghost:not(:disabled):not([aria-disabled="true"]) {
+    flex: 0 0 auto;
+    height: 1.875rem;
+    min-height: 1.875rem;
+    padding: 0 var(--s12);
+    border: 1px solid var(--agnes-line-primary);
+    border-radius: var(--radius-pill);
+    background: var(--agnes-bg-surface);
+    color: var(--agnes-text-secondary);
+    font-size: var(--font-size-caption);
+    font-weight: var(--font-weight-medium, 500);
+    white-space: nowrap;
+  }
+  .agh-catalog-chip.agnes-ui-button:hover:not(:disabled),
+  .agh-catalog-chip.agnes-ui-button.agh-btn--ghost:hover:not(:disabled):not([aria-disabled="true"]) {
+    border-color: var(--agnes-line-emphasis);
+    background: var(--agnes-bg-hover);
+    color: var(--agnes-text-primary);
+  }
+  .agh-catalog-chip.agnes-ui-button[data-active="true"],
+  .agh-catalog-chip.agnes-ui-button.agh-btn--ghost[data-active="true"]:not(:disabled):not(
+    [aria-disabled="true"]
+  ) {
+    border-color: color-mix(in srgb, var(--agnes-brand-primary) 28%, transparent);
+    background: var(--agnes-brand-emphasis-soft);
+    color: var(--agnes-text-emphasis);
+    font-weight: var(--font-weight-semibold, 600);
+  }
+}

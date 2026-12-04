@@ -30,7 +30,8 @@
     white-space: normal;
   }
   .slash-option > span {
-    flex: 0 0 4.5rem;
+    flex: 0 0 auto;
+    min-width: 4.5rem;
     font: var(--font-weight-semibold) var(--font-size-sm) / 1.5 var(--font-mono);
   }
   .slash-option > small {

@@ -14,7 +14,11 @@ import type {
 } from './service-contracts.js'
 import type { SessionService } from './services-session.js'
 
-const IMAGE_MIMES = new Set(['image/png', 'image/jpeg'])
+const IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp'])
+const VIDEO_MIMES = new Set(['video/mp4', 'video/webm'])
+const MAX_DEFAULT_PREVIEW_BYTES = 1024 * 1024
+const MAX_IMAGE_PREVIEW_BYTES = 25 * 1024 * 1024
+const MAX_VIDEO_PREVIEW_BYTES = 100 * 1024 * 1024
 const SHA256 = /^[0-9a-f]{64}$/
 
 function isImageArtifact(value: unknown): value is ClientImageArtifact {
@@ -26,13 +30,13 @@ function isImageArtifact(value: unknown): value is ClientImageArtifact {
     typeof artifact.size === 'number' &&
     Number.isSafeInteger(artifact.size) &&
     artifact.size >= 0 &&
-    artifact.size <= 1024 * 1024 &&
+    artifact.size <= MAX_IMAGE_PREVIEW_BYTES &&
     typeof artifact.mime === 'string' &&
     IMAGE_MIMES.has(artifact.mime)
   )
 }
 
-function isArtifact(value: unknown): value is ClientImageArtifact {
+function isArtifact(value: unknown, maxBytes = MAX_DEFAULT_PREVIEW_BYTES): value is ClientImageArtifact {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false
   const artifact = value as Record<string, unknown>
   return (
@@ -41,7 +45,7 @@ function isArtifact(value: unknown): value is ClientImageArtifact {
     typeof artifact.size === 'number' &&
     Number.isSafeInteger(artifact.size) &&
     artifact.size >= 0 &&
-    artifact.size <= 1024 * 1024 &&
+    artifact.size <= maxBytes &&
     typeof artifact.mime === 'string' &&
     artifact.mime.length > 0 &&
     artifact.mime.length <= 128
@@ -55,6 +59,7 @@ function acceptsDocumentMime(kind: ClientDocumentKind, mime: string, name?: stri
       mime === 'image/svg+xml' ||
       (mime === 'application/octet-stream' && typeof name === 'string' && /\.svg$/i.test(name))
     )
+  if (kind === 'video') return VIDEO_MIMES.has(mime)
   if (kind === 'pdf') return mime === 'application/pdf'
   if (kind === 'html') return mime === 'text/html'
   if (kind === 'markdown') return mime === 'text/markdown' || mime === 'text/plain'
@@ -161,14 +166,52 @@ export class ClientResourceService extends Service {
   ): Promise<ClientDocumentResource> {
     const sessionId = this.session.sessionId
     if (!sessionId) throw new Error('document resource requires an active session')
+    const maxBytes =
+      input.kind === 'video'
+        ? MAX_VIDEO_PREVIEW_BYTES
+        : input.kind === 'image'
+          ? MAX_IMAGE_PREVIEW_BYTES
+          : MAX_DEFAULT_PREVIEW_BYTES
     if (
       !isBoundedText(input.laneId) ||
-      !isArtifact(input.artifact) ||
+      !isArtifact(input.artifact, maxBytes) ||
       !acceptsDocumentMime(input.kind, input.artifact.mime, input.name)
     )
       throw new TypeError('document resource reference is invalid')
 
-    const { bytes, base64 } = await this.readArtifact(sessionId, input.laneId, input.artifact)
+    if (
+      (input.kind === 'video' && VIDEO_MIMES.has(input.artifact.mime)) ||
+      (input.kind === 'image' &&
+        IMAGE_MIMES.has(input.artifact.mime) &&
+        input.artifact.size > MAX_DEFAULT_PREVIEW_BYTES)
+    ) {
+      const downloaded = await downloadArtifact(
+        this.client,
+        sessionId,
+        input.laneId,
+        input.artifact,
+        this.closed.signal,
+      )
+      if (!this.active || this.session.sessionId !== sessionId) {
+        downloaded.release()
+        throw new Error('document resource session changed')
+      }
+      this.objectUrls.add(downloaded.url)
+      let released = false
+      return Object.freeze({
+        artifact: input.artifact,
+        kind: input.kind,
+        url: downloaded.url,
+        release: () => {
+          if (released) return
+          released = true
+          this.objectUrls.delete(downloaded.url)
+          downloaded.release()
+        },
+      })
+    }
+
+    const { bytes, base64 } = await this.readArtifact(sessionId, input.laneId, input.artifact, maxBytes)
     const svg = input.kind === 'image' && !IMAGE_MIMES.has(input.artifact.mime)
     if (svg) {
       const parsed = new DOMParser().parseFromString(new TextDecoder().decode(bytes), 'image/svg+xml')
@@ -248,10 +291,15 @@ export class ClientResourceService extends Service {
     })
   }
 
-  private async readArtifact(sessionId: string, laneId: string, artifact: ClientImageArtifact) {
+  private async readArtifact(
+    sessionId: string,
+    laneId: string,
+    artifact: ClientImageArtifact,
+    maxBytes = MAX_DEFAULT_PREVIEW_BYTES,
+  ) {
     if (!this.active || this.session.sessionId !== sessionId)
       throw new Error('document resource session changed')
-    if (!isArtifact(artifact)) throw new TypeError('document resource reference is invalid')
+    if (!isArtifact(artifact, maxBytes)) throw new TypeError('document resource reference is invalid')
     const result = await this.client.call<ArtifactReadResult>('_agnes/v1/artifact.read', {
       sessionId,
       laneId,

@@ -72,14 +72,18 @@ function useSubpageEscape(root: { current: HTMLDivElement | null }, depth: numbe
     const dialog = root.current?.closest('dialog')
     if (!dialog || !depth) return
     let poppedOnKeyDown = false
-    let handledSearchClear = false
-    let searchClearTimer: ReturnType<typeof setTimeout> | undefined
-    const clearSearchFlag = () => {
-      handledSearchClear = false
-      if (searchClearTimer !== undefined) {
-        clearTimeout(searchClearTimer)
-        searchClearTimer = undefined
+    let deferredCancel = false
+    let deferCancelTimer: ReturnType<typeof setTimeout> | undefined
+    const clearDeferredCancel = () => {
+      deferredCancel = false
+      if (deferCancelTimer !== undefined) {
+        clearTimeout(deferCancelTimer)
+        deferCancelTimer = undefined
       }
+    }
+    const deferCancelOnce = () => {
+      deferredCancel = true
+      deferCancelTimer = setTimeout(clearDeferredCancel, 250)
     }
     const hasNestedOverlay = () => {
       const dialogRect = dialog.getBoundingClientRect()
@@ -87,7 +91,7 @@ function useSubpageEscape(root: { current: HTMLDivElement | null }, depth: numbe
       const overlays = [
         ...dialog.querySelectorAll('dialog[open]'),
         ...document.querySelectorAll(
-          '.ant-modal-wrap, .ant-select-dropdown:not(.ant-select-dropdown-hidden), .ant-dropdown:not(.ant-dropdown-hidden), .ant-popover:not(.ant-popover-hidden), .agh-popover, .agh-menu-popup',
+          '.ant-modal-wrap, .ant-select-dropdown:not(.ant-select-dropdown-hidden), .ant-dropdown:not(.ant-dropdown-hidden), .ant-popover:not(.ant-popover-hidden), .agh-popover, .agh-menu-popup, .select-picker-panel',
         ),
       ]
       return overlays.some((el) => isOverlayVisible(el, hasLayout))
@@ -113,7 +117,7 @@ function useSubpageEscape(root: { current: HTMLDivElement | null }, depth: numbe
     }
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented || !dialog.open) return
-      clearSearchFlag()
+      clearDeferredCancel()
       const target = event.target instanceof Element ? event.target : null
       if (target?.closest('dialog') && target.closest('dialog') !== dialog) return
       // Inside a search input with text, let Escape clear the query first without popping the subpage.
@@ -123,8 +127,11 @@ function useSubpageEscape(root: { current: HTMLDivElement | null }, depth: numbe
         target.closest('[role="search"], .account-provider-search') &&
         target.value.length > 0
       ) {
-        handledSearchClear = true
-        searchClearTimer = setTimeout(clearSearchFlag, 250)
+        deferCancelOnce()
+        return
+      }
+      if (hasNestedOverlay()) {
+        deferCancelOnce()
         return
       }
       if (!popSubpage()) return
@@ -139,8 +146,8 @@ function useSubpageEscape(root: { current: HTMLDivElement | null }, depth: numbe
     // or when focus fell to <body>; intercept it so Escape never closes the whole Settings dialog.
     const onCancel = (event: Event) => {
       if (event.target !== dialog || !dialog.open) return
-      if (handledSearchClear) {
-        clearSearchFlag()
+      if (deferredCancel) {
+        clearDeferredCancel()
         event.preventDefault()
         event.stopImmediatePropagation()
         return
@@ -153,7 +160,7 @@ function useSubpageEscape(root: { current: HTMLDivElement | null }, depth: numbe
     window.addEventListener('keydown', onKeyDown, true)
     dialog.addEventListener('cancel', onCancel, true)
     return () => {
-      clearSearchFlag()
+      clearDeferredCancel()
       window.removeEventListener('keydown', onKeyDown, true)
       dialog.removeEventListener('cancel', onCancel, true)
     }

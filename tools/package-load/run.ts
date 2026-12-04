@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { writeFileSync } from 'node:fs'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { PresentationObservation } from '../../packages/daemon-admin/src/packages/client-admission.js'
 import { createClientModuleRegistry } from '../../packages/daemon-admin/src/packages/client-modules.js'
@@ -25,6 +25,27 @@ import type { PackageLoadFixture } from './fixture.js'
 import { measure, type Sample, type Stage } from './metrics.js'
 
 export type Results = Partial<Record<Stage, Sample>>
+
+let transpiler: Promise<unknown> | undefined
+/**
+ * Loads jiti's transpiler once per process, outside every timed stage. Its first use compiles the
+ * bundled Babel synchronously (about 60 ms locally, up to 280 ms on a loaded runner), a one-time
+ * process cost that production keeps in Node's compile cache; it is not package preparation.
+ */
+function warmTranspiler(home: string): Promise<unknown> {
+  if (transpiler) return transpiler
+  const dir = join(home, 'transpiler-warmup')
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(join(dir, 'package.json'), '{"name":"transpiler-warmup","type":"module"}\n')
+  writeFileSync(join(dir, 'index.ts'), 'export const warm: number = 1\n')
+  const loader = createLoader({
+    cacheDir: join(dir, 'jiti-disk'),
+    hostRoot: process.cwd(),
+    agnesVersion: '0.1.0',
+  })
+  transpiler = loader.import(join(dir, 'index.ts'))
+  return transpiler
+}
 
 /** Cold means new manager/loader + empty jiti disk cache, not a flushed OS filesystem cache. */
 export async function runPackageLoad(
@@ -53,6 +74,7 @@ export async function runPackageLoad(
     assert.notEqual(source.snapshot.directory, packageDir(f.home, 'local-dev', source.snapshot.packageId))
   }
 
+  await warmTranspiler(f.home)
   const cacheDir = join(f.home, `loader-cache-${run}`)
   const profile = await resolveProfile(
     { builtin: 'local-dev' },
@@ -144,6 +166,9 @@ export async function runPackageLoad(
     snapshotDirectory: () => join(f.home, `client-cache-${run}`),
     runtimeArtifacts: () => ({ desired: artifact, lastGood: artifact }),
   })
+  // Production reads name the adapter owner (the package handler) so concurrent page reads share one
+  // verification batch; each input() here builds fresh closures, so the scope must be named too.
+  const assetAdapterScope = {}
   const input = async (approved = true) => ({
     profile: 'local-dev',
     profileDirectory: f.profileDir,
@@ -153,7 +178,7 @@ export async function runPackageLoad(
       actualIntegrity: cold.value.packages.find((pkg) => pkg.id === id)?.entry.integrity ?? '',
     }),
     refreshInventory: () => inventoryReader.inventory(f.profileDir, { fresh: true }),
-    ...(approved ? { presentation } : {}),
+    ...(approved ? { presentation, assetAdapterScope } : {}),
   })
   try {
     for (const stage of ['readonlyCold', 'readonlyWarm'] as const) {

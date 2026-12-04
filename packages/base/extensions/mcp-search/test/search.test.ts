@@ -494,6 +494,41 @@ describe('tool_search / tool_describe', () => {
     })
   })
 
+  it('describes an MCP tool by its bare name when one server offers it, and lists the servers when several do', async () => {
+    const index = populated()
+    index.upsert([
+      { name: 'mcp__tracker__create_issue', description: 'Create an issue', schema: '{"title":"string"}' },
+      { name: 'mcp__wiki__edit_page', description: 'Edit a page in the wiki', schema: '{}' },
+      { name: 'mcp__notes__edit_page', description: 'Edit a note page', schema: '{}' },
+    ])
+    const describe = toolDescribeTool(index)
+    const text = async (name: string) =>
+      ((await describe.execute({ name }, fakeToolContext())).content[0] as { text: string }).text
+    expect(await text('create_issue')).toBe(
+      'mcp__tracker__create_issue: Create an issue\nparameters: {"title":"string"}',
+    )
+    expect(await describe.execute({ name: 'edit_page' }, fakeToolContext())).toMatchObject({
+      content: [
+        {
+          text: 'ambiguous tool name: edit_page; more than one MCP server offers it. Use one exact name: mcp__notes__edit_page, mcp__wiki__edit_page',
+        },
+      ],
+      isError: true,
+    })
+    // A visible deferred MCP tool resolves the same way, and is the one loaded.
+    const ctx = fakeToolContext()
+    const disclosed: string[] = []
+    ctx.tools.list = () => [{ ...describe, name: 'mcp__jira__close_issue', description: 'Close an issue' }]
+    ctx.tools.disclose = async (name: string) => {
+      disclosed.push(name)
+    }
+    expect(
+      ((await describe.execute({ name: 'close_issue' }, ctx)).content[0] as { text: string }).text,
+    ).toMatch(/^mcp__jira__close_issue: Close an issue/)
+    expect(disclosed).toEqual(['mcp__jira__close_issue'])
+    expect(await text('issue')).toBe('unknown tool: issue')
+  })
+
   it('finds deferred plugin tools outside the MCP index and loads only the described available tool', async () => {
     const ctx = fakeToolContext()
     const template = toolSearchTool(populated())

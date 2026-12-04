@@ -6,7 +6,8 @@
   "exports": {
     ".": "./src/index.ts",
     "./schema": "./src/gen/resource-control.ts",
-    "./mcp-presets": "./src/mcp-presets.ts"
+    "./mcp-presets": "./src/mcp-presets.ts",
+    "./skill-feed": "./src/skill-feed.ts"
   },
   "scripts": {
     "test": "vitest run",

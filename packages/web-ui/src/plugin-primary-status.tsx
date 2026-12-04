@@ -21,6 +21,8 @@ const catalog: LocaleCatalog = {
     restart: 'Restart instructions',
     repin: 'Review pins',
     'setup-needed': 'Setup needed',
+    'needs-setup': 'Needs setup',
+    'configure-mcp': 'Set up MCP connections',
     'reason.trust-required': 'Review what this plugin can access before enabling it.',
     'reason.restart-required': 'The change takes effect after a restart.',
     'reason.historical-only': 'Existing conversations keep using their current version.',
@@ -47,6 +49,8 @@ const catalog: LocaleCatalog = {
     restart: '重启说明',
     repin: '审阅固定版本',
     'setup-needed': '待补齐配置',
+    'needs-setup': '需要配置',
+    'configure-mcp': '配置 MCP 连接',
     'reason.trust-required': '确认插件可以访问哪些内容，再决定是否启用。',
     'reason.restart-required': '变更将在重启后生效。',
     'reason.historical-only': '已有对话继续使用原来的版本。',
@@ -76,17 +80,24 @@ export function PluginPrimaryStatus({
    */
   presentation?: 'default' | 'installed-row'
 }) {
-  const { t } = useUiText('@agnes/web-ui/plugin-primary-status', catalog)
+  const { t, locale } = useUiText('@agnes/web-ui/plugin-primary-status', catalog)
   const statusId = useId()
   const reasonId = useId()
-  const state = status?.state ?? 'blocked'
   const reasonCode = status?.reasonCode
-  const setup = status?.nextAction === 'configure-credential' || reasonCode === 'dependency-missing'
+  // Installed and running, but a required MCP connection is not set up yet: not a failure.
+  const state = reasonCode === 'mcp-required' ? 'needs-setup' : (status?.state ?? 'blocked')
+  const setup =
+    state !== 'needs-setup' &&
+    (status?.nextAction === 'configure-credential' || reasonCode === 'dependency-missing')
   const reasonKey = `reason.${reasonCode}`
   const reason = t(reasonKey)
   // Only nominal enabled/disabled rows without retained older generations omit extra copy.
   const nominal = reasonCode === 'ready' || reasonCode === 'disabled'
-  const explanation = nominal ? '' : reason !== reasonKey ? reason : t('unconfirmed')
+  const mcpReason =
+    reasonCode === 'mcp-required' && status?.reason
+      ? (locale === 'zh-CN' ? status.reason['zh-CN'] : status.reason.en) || status.reason.en
+      : undefined
+  const explanation = nominal ? '' : mcpReason ? mcpReason : reason !== reasonKey ? reason : t('unconfirmed')
   const hasAction = Boolean(status && status.nextAction !== 'none' && action)
   const quiet =
     presentation === 'installed-row' &&
@@ -110,7 +121,7 @@ export function PluginPrimaryStatus({
             ? 'ok'
             : state === 'untrusted' || state === 'blocked'
               ? 'bad'
-              : state === 'restart-required'
+              : state === 'restart-required' || state === 'needs-setup'
                 ? 'warn'
                 : 'off'
         }

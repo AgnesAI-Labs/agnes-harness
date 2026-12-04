@@ -22,10 +22,16 @@ const pending = (result?: SkillImportResult) => result?.state === 'running'
 function useSkillInstall({
   view,
   initialSource,
+  enable = false,
+  onBeforeCommit,
+  onInstalled,
   onClose,
 }: {
   view: PluginView
   initialSource: string | PackageSource
+  enable?: boolean | undefined
+  onBeforeCommit?: (() => Promise<void>) | undefined
+  onInstalled?: ((result: SkillImportResult) => void) | undefined
   t: Text
   onClose(): void
 }) {
@@ -46,6 +52,9 @@ function useSkillInstall({
   const cancellingRef = useRef(new Map<string, Promise<void>>())
   const cancelledRef = useRef(new Set<string>())
   const active = useRef(false)
+  const installedReportedRef = useRef(false)
+  const onInstalledRef = useRef(onInstalled)
+  onInstalledRef.current = onInstalled
   const accept = useCallback((next: SkillImportResult) => {
     if (next.kind === 'mcp' && next.state === 'prepared' && next.mcp) {
       const available = next.mcp.skills.filter((row) => row.state === 'prepared').map((row) => row.path)
@@ -58,6 +67,10 @@ function useSkillInstall({
     }
     current.current = next
     setResult(next)
+    if (!installedReportedRef.current && (next.state === 'installed' || next.state === 'ready')) {
+      installedReportedRef.current = true
+      onInstalledRef.current?.(next)
+    }
   }, [])
   const cancel = useCallback(
     (value = current.current): Promise<void> => {
@@ -96,7 +109,7 @@ function useSkillInstall({
         action: 'check',
         source: typeof initialSource === 'string' ? { type: 'git', ref: initialSource } : initialSource,
         scope: 'user',
-        enable: false,
+        enable,
       })
       .then((next) => {
         if (mounted) accept(next)
@@ -113,7 +126,7 @@ function useSkillInstall({
       active.current = false
       void cancel().catch(() => undefined)
     }
-  }, [api, initialSource, accept, cancel])
+  }, [api, initialSource, enable, accept, cancel])
   useEffect(() => {
     if (error || result?.state !== 'running' || !result?.proposalId || !api) return
     const proposalId = result.proposalId
@@ -148,6 +161,7 @@ function useSkillInstall({
         await cancel(value)
         setTestConnection(false)
       }
+      if (action === 'commit' && onBeforeCommit) await onBeforeCommit()
       const next = await api.skillImport(
         action === 'check'
           ? {
@@ -157,7 +171,7 @@ function useSkillInstall({
                 (typeof initialSource === 'string' ? { type: 'git', ref: initialSource } : initialSource),
               ...(subdirectory ? { subdirectory } : {}),
               scope: 'user',
-              enable: false,
+              enable,
               ...(Object.keys(bindings).length ? { credentialBindings: bindings } : {}),
               mcpSandboxProfile,
               ...(value?.kind === 'mcp' ? { mcpServers: selectedServers } : {}),

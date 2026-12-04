@@ -3,6 +3,7 @@
 export { AGENTS_NAMESPACE, agentsCatalog } from './agents/agents-locale.js'
 export { ApplicationCard } from './agents/application-card.js'
 export {
+  agentMissingMcp,
   type BusinessAgent,
   type BusinessAgentState,
   businessAgentState,

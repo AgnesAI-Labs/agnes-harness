@@ -1,14 +1,22 @@
 import type { ConfigAccount, ConfigAccountInput, ConfigModel, ConfigSnapshot } from '@agnes/protocol'
 import { CredentialsApi } from '@agnes/resource-control-web/credentials-api'
 import {
+  Button,
   createDocumentLocaleSource,
+  EmptyState,
   ExpandTrack,
+  Icon,
+  preserveRouteParams,
+  SettingsGroup,
+  SettingsSubpage,
+  SIDE_MODEL_PAGE_IDS,
   SUBPAGE_CLOSE_EVENT,
   setSettingsSideModelPage,
   UiLocaleProvider,
+  useSettingsSubpages,
   useUiText,
 } from '@agnes/web-ui'
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { captureRequest, useRequestScope } from './async-request.js'
 import { configurationField } from './dialog.js'
@@ -30,6 +38,7 @@ import {
   type SideModelsCredentials,
   type SideProviderId,
   savedDraft,
+  VOICE_LIMITS,
   type VoiceError,
   voiceModels,
   voiceRows,
@@ -61,11 +70,33 @@ export function SideModelsPanel({ credentials, ...props }: PanelProps) {
 
 /** Mount helper for the settings controller's renderRegion, mirroring modelSlotsPanel. */
 export function sideModelsPanel(props: PanelProps) {
-  return <SideModelsPanel key={props.configuration?.revision ?? 'loading'} {...props} />
+  return <SideModelsPanel {...props} />
 }
 
 const closePage = (page: HTMLElement | undefined) =>
   page?.dispatchEvent(new CustomEvent(SUBPAGE_CLOSE_EVENT, { bubbles: true }))
+
+const VOICE_SUBPAGE_IDS = { edit: 'voice-account', add: 'add-voice-model' } as const
+
+function readSideAccountParam(): string | undefined {
+  if (typeof window === 'undefined') return undefined
+  const value = new URL(window.location.href).searchParams.get('account')?.trim()
+  return value || undefined
+}
+
+function syncSideAccountParam(accountId: string | undefined): void {
+  if (typeof window === 'undefined') return
+  try {
+    const url = new URL(window.location.href)
+    const current = url.searchParams.get('account') ?? undefined
+    if (current === accountId) return
+    if (accountId) url.searchParams.set('account', accountId)
+    else url.searchParams.delete('account')
+    history.replaceState(history.state, '', preserveRouteParams(url))
+  } catch {
+    // Ignore history restrictions in non-standard environments.
+  }
+}
 
 /**
  * The side-model list and its editor. Inside the settings dialog the editor is a pushed page of the
@@ -80,7 +111,10 @@ function SideModels({
   onSaved,
   credentials,
 }: Omit<PanelProps, 'credentials'> & { credentials: SideModelsCredentials }) {
-  const { t } = useUiText(SIDE_MODELS_NAMESPACE, sideModelsCatalog)
+  const { t, locale } = useUiText(SIDE_MODELS_NAMESPACE, sideModelsCatalog)
+  const zh = locale.toLowerCase().startsWith('zh')
+  const subpages = useSettingsSubpages()
+  const voicePaged = kind === 'voice' && subpages.available
   const lifetime = useRequestScope(client, canSave)
   const editorEpoch = useRef(0)
   const capture = () => {
@@ -130,6 +164,23 @@ function SideModels({
     !!draft && !draft.isNew && saved?.baseUrl.replace(/\/$/, '') !== draft.baseUrl.replace(/\/$/, '')
   const [testState, setTestState] = useState('')
   const [options, setOptions] = useState<readonly { id: string; label: string }[]>([])
+  const reusableAccountOptions =
+    kind === 'media'
+      ? (configuration?.accounts ?? [])
+          .filter(
+            (row) =>
+              row.enabled &&
+              row.credentialConfigured &&
+              row.authType !== 'oauth' &&
+              !isSideProvider(row.providerId),
+          )
+          .map((row) => ({
+            id: `account://${row.accountId}`,
+            label: `${document.documentElement.lang.toLowerCase().startsWith('zh') ? '复用已有账号' : 'Reuse account'} · ${row.label}`,
+            baseUrl: row.baseUrl,
+          }))
+      : []
+  const credentialOptions = [...reusableAccountOptions.map(({ id, label }) => ({ id, label })), ...options]
   const editorOpen = draft !== undefined
   useEffect(() => {
     // Credentials are needed only by the editor; reading the store while the hidden settings
@@ -148,12 +199,12 @@ function SideModels({
   }, [credentials, editorOpen])
 
   const revision = configuration?.revision ?? 0
-  const takenIds = new Set(accounts.map((row) => row.accountId))
-  const resetMessages = () => {
+  const takenIds = new Set((configuration?.accounts ?? []).map((row) => row.accountId))
+  const resetMessages = useCallback(() => {
     setStatus('')
     setFieldError(undefined)
     setTestState('')
-  }
+  }, [])
   /** What a preset fills in: its label, endpoint and models. The credential is the user's to pick. */
   const presetFields = (preset: AdapterPreset) => ({
     providerId: preset.provider,
@@ -206,6 +257,20 @@ function SideModels({
     setRemoving(undefined)
     setPaged(false)
     setDraft(next)
+    if (voicePaged) {
+      setPaged(true)
+      subpages.open(next.isNew ? VOICE_SUBPAGE_IDS.add : VOICE_SUBPAGE_IDS.edit)
+      if (!next.isNew) syncSideAccountParam(next.accountId)
+      return
+    }
+    const decisionPaged = kind === 'decision' && subpages.stack.includes('decision-models')
+    if (decisionPaged) {
+      const id = next.isNew ? SIDE_MODEL_PAGE_IDS.add : SIDE_MODEL_PAGE_IDS.edit
+      const row = document.querySelector<HTMLButtonElement>(`[data-settings-drill="${id}"]`)
+      setPaged(!!row)
+      if (row && row.getAttribute('aria-expanded') !== 'true') row.click()
+      if (row && !next.isNew) syncSideAccountParam(next.accountId)
+    }
   }
   const openEdit = (account: ConfigAccount) => {
     const saved = savedDraft(account)
@@ -214,31 +279,120 @@ function SideModels({
   const closeEditor = () => {
     editorEpoch.current++
     setBusy(false)
-    closePage(page)
+    if (voicePaged) subpages.close()
+    else closePage(page)
     setDraft(undefined)
   }
 
-  // The pane lends its page while it is open. A page opened by a link or by history has no draft:
-  // the add page starts one, the edit page (which names no entry) closes again.
+  // Keep Level 3 voice subpages synchronized with browser navigation, Back, and F5 deep-link reloads.
   const draftRef = useRef(draft)
   draftRef.current = draft
+  const accountsRef = useRef(accounts)
+  accountsRef.current = accounts
+  const addDraftRef = useRef(addDraft)
+  addDraftRef.current = addDraft
+  const wasVoiceEditRef = useRef(false)
+  const pendingAttachModeRef = useRef<'add' | 'edit'>()
+  useEffect(() => {
+    if (!voicePaged) return
+    const top = subpages.stack.at(-1)
+    if (top === VOICE_SUBPAGE_IDS.add) {
+      if (wasVoiceEditRef.current) {
+        wasVoiceEditRef.current = false
+        syncSideAccountParam(undefined)
+      }
+      setPaged(true)
+      if (!draftRef.current || !draftRef.current.isNew) {
+        resetMessages()
+        setDraft(addDraftRef.current())
+      }
+      return
+    }
+    if (top === VOICE_SUBPAGE_IDS.edit) {
+      wasVoiceEditRef.current = true
+      setPaged(true)
+      const currentDraft = draftRef.current
+      if (currentDraft && !currentDraft.isNew) {
+        syncSideAccountParam(currentDraft.accountId)
+        return
+      }
+      if (configuration === undefined) return
+      const requestedId = readSideAccountParam()
+      const matched = requestedId
+        ? accountsRef.current.find((row) => row.accountId === requestedId)
+        : accountsRef.current[0]
+      if (matched) {
+        const restored = savedDraft(matched)
+        if (restored) {
+          resetMessages()
+          setDraft(restored)
+          syncSideAccountParam(matched.accountId)
+        }
+      }
+      return
+    }
+    if (wasVoiceEditRef.current) {
+      wasVoiceEditRef.current = false
+      if (top !== 'account' && top !== 'side-model' && top !== 'image-account' && top !== 'video-account') {
+        syncSideAccountParam(undefined)
+      }
+    }
+    if (draftRef.current) {
+      editorEpoch.current++
+      setBusy(false)
+      setDraft(undefined)
+    }
+    setPaged(false)
+  }, [voicePaged, subpages.stack, configuration, resetMessages])
+
+  // The pane lends its page while it is open. A page opened by a link or by history has no draft:
+  // the add page starts one, the edit page restores by `?account=<id>` once configuration is loaded.
   const attach = useRef<(node: HTMLElement, mode: 'add' | 'edit') => () => void>(() => () => {})
   attach.current = (node, mode) => {
     setPage(node)
     setPaged(true)
+    pendingAttachModeRef.current = mode
     if (!draftRef.current) {
       if (mode === 'add') {
+        syncSideAccountParam(undefined)
         resetMessages()
         setDraft(addDraft())
-      } else queueMicrotask(() => closePage(node))
+      } else if (configuration !== undefined) {
+        const requestedId = readSideAccountParam()
+        const matched = requestedId ? accounts.find((row) => row.accountId === requestedId) : undefined
+        const restored = matched ? savedDraft(matched) : undefined
+        if (restored) {
+          resetMessages()
+          setDraft(restored)
+          syncSideAccountParam(restored.accountId)
+        } else {
+          queueMicrotask(() => closePage(node))
+        }
+      }
     }
     return () => {
       editorEpoch.current++
+      pendingAttachModeRef.current = undefined
       setBusy(false)
       setPage((current) => (current === node ? undefined : current))
       setDraft(undefined)
+      syncSideAccountParam(undefined)
     }
   }
+  useEffect(() => {
+    if (kind !== 'decision' || !page || pendingAttachModeRef.current !== 'edit') return
+    if (draftRef.current || configuration === undefined) return
+    const requestedId = readSideAccountParam()
+    const matched = requestedId ? accountsRef.current.find((row) => row.accountId === requestedId) : undefined
+    const restored = matched ? savedDraft(matched) : undefined
+    if (restored) {
+      resetMessages()
+      setDraft(restored)
+      syncSideAccountParam(restored.accountId)
+    } else {
+      queueMicrotask(() => closePage(page))
+    }
+  }, [kind, page, configuration, resetMessages])
   useEffect(() => {
     if (kind !== 'decision') return
     setSettingsSideModelPage({ attach: (node, mode) => attach.current(node, mode) })
@@ -253,7 +407,16 @@ function SideModels({
         next.baseUrl !== undefined &&
         next.baseUrl !== current.baseUrl &&
         (current.providerId === 'agnes-sys1' || next.providerId === 'agnes-sys1')
-      return { ...current, ...next, ...(changesSys1Endpoint ? { credentialRef: '' } : {}) }
+      const reused =
+        next.credentialRef && next.credentialRef.startsWith('account://')
+          ? reusableAccountOptions.find((item) => item.id === next.credentialRef)
+          : undefined
+      return {
+        ...current,
+        ...next,
+        ...(reused && next.baseUrl === undefined ? { baseUrl: reused.baseUrl } : {}),
+        ...(changesSys1Endpoint ? { credentialRef: '' } : {}),
+      }
     })
   }
   const valid = (current: EditorDraft): { models: ConfigModel[]; model?: string } | undefined => {
@@ -273,6 +436,17 @@ function SideModels({
         return undefined
       }
       return voice
+    }
+    if (current.providerId === 'agnes-media-image') {
+      const mediaRows = current.models.map((row) => ({
+        ...row,
+        name: row.name.trim() || row.id.trim(),
+        mediaCapabilities: row.mediaCapabilities?.length
+          ? [...row.mediaCapabilities]
+          : (['image'] as NonNullable<ConfigModel['mediaCapabilities']>),
+      }))
+      const models = readModels(mediaRows, VOICE_LIMITS)
+      return models && { models }
     }
     const models = readModels(current.models)
     return models && { models }
@@ -474,7 +648,7 @@ function SideModels({
       busy={busy}
       fieldError={fieldError}
       endpointChanged={endpointChanged}
-      options={options}
+      options={credentialOptions}
       testState={testState}
       status={statusLine}
       onPatch={patch}
@@ -514,7 +688,37 @@ function SideModels({
           {!paged && editor}
         </ExpandTrack>
       </SideModelList>
-      {paged && page && editor && createPortal(editor, page)}
+      {voicePaged ? (
+        <>
+          <SettingsSubpage id={VOICE_SUBPAGE_IDS.edit} title={zh ? '账户详情' : 'Account details'}>
+            {draft && !draft.isNew
+              ? editor
+              : configuration !== undefined && (
+                  <SettingsGroup className="side-models-empty">
+                    <EmptyState
+                      icon={<Icon name="mic" />}
+                      title={zh ? '未找到对应的语音账户' : 'Voice account not found'}
+                      description={
+                        zh
+                          ? '该账户可能已被删除，请返回列表重新选择。'
+                          : 'This account may have been removed. Go back to pick another one.'
+                      }
+                    />
+                    <div className="side-models-empty-actions">
+                      <Button htmlType="button" appearance="ghost" onClick={() => subpages.back()}>
+                        {zh ? '返回列表' : 'Back to list'}
+                      </Button>
+                    </div>
+                  </SettingsGroup>
+                )}
+          </SettingsSubpage>
+          <SettingsSubpage id={VOICE_SUBPAGE_IDS.add} title={zh ? '添加语音模型' : 'Add voice model'}>
+            {draft?.isNew ? editor : null}
+          </SettingsSubpage>
+        </>
+      ) : (
+        paged && page && editor && createPortal(editor, page)
+      )}
     </>
   )
 }

@@ -197,13 +197,15 @@ export function createComputerUseArtifactGcRuntime(
             return run()
           }
           const database = new DatabaseSync(ledgerFile)
-          // Closing the last connection checkpoints the ledger, possibly this one.
-          syncCheckpointsToMedium(database, platform)
-          database.exec('PRAGMA busy_timeout=5000; BEGIN IMMEDIATE')
-          const locked = performance.now()
-          // Every index wait under the ledger lock shares one budget.
-          const waitMs = () => Math.max(0, locked + REF_INDEX_LOCKED_WAIT_MS - performance.now())
+          let inTransaction = false
           try {
+            // Closing the last connection checkpoints the ledger, possibly this one.
+            syncCheckpointsToMedium(database, platform)
+            database.exec('PRAGMA busy_timeout=5000; BEGIN IMMEDIATE')
+            inTransaction = true
+            const locked = performance.now()
+            // Every index wait under the ledger lock shares one budget.
+            const waitMs = () => Math.max(0, locked + REF_INDEX_LOCKED_WAIT_MS - performance.now())
             // Under the ledger write lock: the indexed prefix of every live session is proven by its
             // anchor and every later row is extracted here, so the roots cover the whole ledger.
             const verified = await verifyRootsUnderLedgerLock({
@@ -240,12 +242,15 @@ export function createComputerUseArtifactGcRuntime(
               throw new Error('Computer Use artifact GC proof under lock took too long')
             const result = await run()
             database.exec('COMMIT')
+            inTransaction = false
             return result
           } catch (error) {
-            try {
-              database.exec('ROLLBACK')
-            } catch {
-              // Preserve the collection/deletion failure.
+            if (inTransaction) {
+              try {
+                database.exec('ROLLBACK')
+              } catch {
+                // Preserve the collection/deletion failure.
+              }
             }
             throw error
           } finally {

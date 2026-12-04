@@ -23,6 +23,7 @@ import {
   samePackageSource,
 } from './capability-review.js'
 import { PLUGIN_ADMIN_LOCALE_NAMESPACE, pluginAdminLocaleCatalog } from './locales/admin.js'
+import { McpRequirements } from './mcp-requirements.js'
 import type { InstallReviewState } from './types.js'
 
 /**
@@ -286,6 +287,19 @@ export function PluginInstallReview({
               requests.length ? requests.join(t('review.separator')) : t('review.noAdditionalScopes')
             }
           />
+          {!!preview.presentation?.requiredMcp?.length && (
+            <SettingsItem
+              icon="plug"
+              label={t('mcp.required')}
+              description={
+                <McpRequirements
+                  presentation={preview.presentation}
+                  requirements={preview.mcpRequirements}
+                  t={t}
+                />
+              }
+            />
+          )}
           {preview.bundledOrigin?.ownerApplication && (
             <SettingsItem
               icon="lock-keyhole"

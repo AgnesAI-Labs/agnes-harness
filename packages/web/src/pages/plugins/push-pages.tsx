@@ -1,3 +1,4 @@
+import type { SkillFeedEntry } from '@agnes/resource-control-web/types'
 import { usePushStack } from '@agnes/web-ui'
 import { type ReactNode, useEffect } from 'react'
 import type { PluginView } from './admin-view.js'
@@ -14,7 +15,9 @@ import {
   pluginPage,
   pluginPageTab,
 } from './route.js'
+import { SkillMarketPages } from './skill-market-page.js'
 import type { CapabilitySummaries } from './summaries.js'
+import type { useSkillMarket } from './use-skill-market.js'
 
 type Text = (key: string, vars?: Readonly<Record<string, string | number>>) => string
 
@@ -27,12 +30,16 @@ type Text = (key: string, vars?: Readonly<Record<string, string | number>>) => s
 export function PluginsPushPages({
   route,
   view,
+  skillMarket,
+  onInstallSkill,
   t,
   summaries,
   computerUse,
 }: {
   route: PluginsRoute
   view: PluginView | undefined
+  skillMarket?: ReturnType<typeof useSkillMarket>
+  onInstallSkill?: (entry: SkillFeedEntry) => void
   t: Text
   summaries: CapabilitySummaries
   /** Drawn only while the computer-use page is open. */
@@ -53,6 +60,25 @@ export function PluginsPushPages({
   const topPage = top ? pluginPage(top) : undefined
   const topTab = topPage ? pluginPageTab(topPage) : undefined
   const leave = pages.back
+  const listed = view?.tab
+  const wanted =
+    topPage?.kind === 'plugin'
+      ? 'installed'
+      : topPage?.kind === 'market' || route.tab === 'market'
+        ? 'discover'
+        : 'installed'
+  const selectTab = view?.selectTab
+  useEffect(() => {
+    if (!selectTab || !listed || listed === wanted) return
+    let current = true
+    // Switching lists makes the controller commit; let this commit finish first.
+    queueMicrotask(() => {
+      if (current) void selectTab(wanted)
+    })
+    return () => {
+      current = false
+    }
+  }, [selectTab, listed, wanted])
   useEffect(() => {
     if (top && !topPage) leave()
     else if (topTab && topTab !== route.tab) {
@@ -77,6 +103,9 @@ export function PluginsPushPages({
         />
       ))}
       <PluginPages view={view} />
+      {skillMarket && onInstallSkill && (
+        <SkillMarketPages skillMarket={skillMarket} view={view} t={t} onInstall={onInstallSkill} />
+      )}
       <ExternalPackagePages view={view} t={t} />
       <ExternalLifecyclePage view={view} t={t} />
       <InstallReviewPage view={view} />

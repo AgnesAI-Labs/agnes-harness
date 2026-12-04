@@ -148,7 +148,7 @@ export interface ComposerView {
   input: {
     disabled: boolean
     placeholder: string
-    commands?: readonly ('plan' | 'goal' | 'refine')[]
+    commands?: readonly ('plan' | 'goal' | 'refine' | 'skill invoke')[]
     exampleHint?: boolean
     hintScope?: import('./hint.js').HintScope
   }

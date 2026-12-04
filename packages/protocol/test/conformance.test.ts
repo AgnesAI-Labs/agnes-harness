@@ -43,11 +43,11 @@ const COUNTS = {
   migrate: 1,
   sequences: 4,
   workerRuntimeTarget: 8,
-  packageAdmin: 745,
+  packageAdmin: 747,
 } as const
 // Includes generation status, capability/source authoring, permission-profile, six MCP import fixtures
-// and four bundled-origin rows.
-const ALL_FIXTURE_COUNT = 1661
+// four bundled-origin rows and two required-MCP presentation rows.
+const ALL_FIXTURE_COUNT = 1663
 
 describe('conformance fixtures', () => {
   it('all checked-in fixtures across the complete fixture tree pass', () => {

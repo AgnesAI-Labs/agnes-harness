@@ -1,8 +1,51 @@
 @layer app {
-  @media (min-width: 901px) {
-    main[data-home-page="mhs"] > .topbar-row {
-      display: none;
-    }
+  /* Float the sidebar toggle over the full-bleed iframe only when the sidebar is collapsed or narrow;
+     when expanded on desktop, 29-home.css hides .topbar-row just like every other home page. */
+  main[data-home-page="mhs"],
+  body:has(#empty-state:not([hidden])) main[data-home-page="mhs"] {
+    position: relative;
+  }
+  main[data-home-page="mhs"] > .topbar-row,
+  body:has(#empty-state:not([hidden])) main[data-home-page="mhs"] > .topbar-row {
+    position: absolute;
+    inset: 0 auto auto 0;
+    z-index: 6;
+    min-height: 0;
+    padding: 12px;
+    border-bottom: 0;
+    background: transparent;
+    pointer-events: none;
+  }
+  main[data-home-page="mhs"] > .topbar-row .topbar {
+    flex: 0 0 auto;
+    pointer-events: none;
+  }
+  main[data-home-page="mhs"] > .topbar-row #sidebar-toggle {
+    pointer-events: auto;
+    width: 36px;
+    height: 36px;
+    border-radius: 999px;
+    border: var(--hairline) solid var(--agnes-line-hairline);
+    background: var(--agnes-bg-popover-material);
+    backdrop-filter: blur(12px);
+    box-shadow: var(--shadow-elevation-soft);
+    color: var(--agnes-text-primary);
+    transition:
+      transform 150ms ease,
+      background-color 150ms ease,
+      box-shadow 150ms ease;
+  }
+  main[data-home-page="mhs"] > .topbar-row #sidebar-toggle:hover {
+    background: var(--agnes-bg-surface);
+    box-shadow: var(--shadow-popover);
+    transform: translateY(-1px);
+  }
+  main[data-home-page="mhs"] > .topbar-row #sidebar-toggle:active {
+    transform: translateY(0);
+  }
+  main[data-home-page="mhs"] > .topbar-row #sidebar-toggle:focus-visible {
+    outline: var(--focus-outline);
+    box-shadow: var(--focus-line), var(--shadow-elevation-soft);
   }
   main[data-home-page="mhs"] > .home-page-host {
     display: flex;

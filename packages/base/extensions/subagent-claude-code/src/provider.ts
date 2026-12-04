@@ -88,6 +88,7 @@ export function claudeCodeChildAgentProvider(config: ClaudeCodeChildEngineConfig
         ...(config.windowsBatch ? { windowsBatch: config.windowsBatch } : {}),
         args: engineArgs(config.args, task),
         cwd: options.cwd as string,
+        stdin: 'ignore',
         ...(options.launch ? { launch: options.launch } : {}),
         ...(config.env ? { env: config.env } : {}),
       })
@@ -105,6 +106,7 @@ export function claudeCodeChildAgentProvider(config: ClaudeCodeChildEngineConfig
         return handle
       } catch (cause) {
         await handle.dispose()
+        options.signal.throwIfAborted()
         throw cause
       }
     },

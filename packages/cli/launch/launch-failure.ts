@@ -12,6 +12,7 @@ export function launchFailure(error: unknown): { status: number; code: string } 
     E_PRESET_UNSUPPORTED: 409,
     E_PRESET_UNRESOLVED: 409,
     E_MODEL_UNSUPPORTED: 409,
+    MCP_UNAVAILABLE: 409,
     PRESET_SWITCH_REJECTED: 409,
     OUTCOME_UNKNOWN: 409,
     INVALID_REQUEST: 409,

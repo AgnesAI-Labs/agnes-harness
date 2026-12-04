@@ -141,6 +141,7 @@ import { openStartupAnchors } from './startup-anchors.js'
 import { readTraceFactChain } from './trace-facts.js'
 import type { RunReceipt, WebView } from './view.js'
 import { unmountWorkbench } from './workbench/dock.js'
+import { registerImageEditorPanel } from './workbench/image-editor-panel.js'
 import { requestWorkspacePicker } from './workspace-picker.js'
 import { createWorkspaceSync } from './workspace-sync.js'
 
@@ -1570,7 +1571,8 @@ function setConnection(value: 'connecting' | 'connected' | 'reconnecting' | 'clo
   connected = value === 'connected'
   if (!connected) pluginUiConnection.disconnect()
   skinConnectionChanged?.(connected)
-  if (clientRoster.setOnline(connected)) scheduleClientRosterRead(connected)
+  // Revalidate UI authority on recovery even if model or session catalog refreshes fail.
+  if (clientRoster.setOnline(connected)) scheduleClientRosterRead()
   const currentSessionId = clientModules.session.sessionId
   if (currentSessionId && clientModules.session.readiness.getSnapshot().status !== 'history-only')
     clientModules.session.setReadiness(
@@ -2084,6 +2086,12 @@ clientModules.locale.subscribe(() => {
   appearance.sync()
   skinGroup.sync()
 })
+onPageHide(
+  registerImageEditorPanel({
+    onSubmit: (payload, targetSessionId) => submissionController.submitImageEdit(payload, targetSessionId),
+    isBusy: () => submissions.sending || stopping || !connected || sessionPending,
+  }),
+)
 onPageHide(composerCommands.subscribe(() => queueMicrotask(renderControls)))
 
 function handleComposerWorkspace(): void {
@@ -2131,7 +2139,6 @@ const stopConnectionEvents = bindConnectionEvents(appSessionContext, {
     void readSessionActivity()
     await modelRefresh.request()
     await list(undefined, true)
-    scheduleClientRosterRead()
   },
   recover(message) {
     if (!sessionRecovery) return false

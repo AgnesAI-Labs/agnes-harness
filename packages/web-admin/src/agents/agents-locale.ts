@@ -39,6 +39,8 @@ export const agentsCatalog: LocaleCatalog = {
     noMatchTitle: 'No matching agent',
     noMatchHelp: 'Try fewer or different words.',
     try: 'Try: “{prompt}”',
+    needsMcp:
+      'Needs setup: configure, trust and enable the MCP connection {ids} under Plugins → Connections (MCP).',
     start: 'Start now',
     startSession: 'New session',
     startLabel: 'Start now with {name}',
@@ -179,6 +181,7 @@ export const agentsCatalog: LocaleCatalog = {
     noMatchTitle: '没有匹配的智能体',
     noMatchHelp: '换几个词，或少写几个词。',
     try: '试试：“{prompt}”',
+    needsMcp: '需要配置：请在「插件 → 连接（MCP）」中配置、信任并启用 MCP 连接 {ids}。',
     start: '一键开始',
     startSession: '开始新会话',
     startLabel: '一键开始「{name}」',

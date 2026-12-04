@@ -45,6 +45,10 @@ const ACTIONS = {
 } as const satisfies Record<string, ResourceControlMethodName>
 
 export type ResourceAdminSurfaceAction = keyof typeof ACTIONS
+export type MarketFeedSnapshot = Readonly<{
+  entries: readonly unknown[]
+  status: 'ok' | 'empty' | 'failed'
+}>
 export type ResourceAdminSurfaceOptions = Readonly<{
   origin: string
   /** @deprecated Ignored legacy input; local admin access is exact-origin/Host bound (browser-only threat). */
@@ -55,6 +59,8 @@ export type ResourceAdminSurfaceOptions = Readonly<{
   invoke(action: ResourceAdminSurfaceAction, params: unknown): Promise<unknown>
   /** Resolves false while the backend is unreachable; the request then reports `unavailable`, never `internal`. */
   available?(): Promise<boolean>
+  /** Published Skill catalog supplied by the trusted launcher. */
+  skillFeed?(options?: { force?: boolean }): Promise<MarketFeedSnapshot>
   /** @deprecated Retained only for source compatibility with legacy test callers. */
   clock?: () => number
 }>
@@ -168,13 +174,25 @@ export function createResourceAdminSurface(options: ResourceAdminSurfaceOptions)
         error(response, 403, 'E_RESOURCE_ADMIN_ORIGIN', 'The resource admin request origin is not valid.')
         return true
       }
+      const action = url.pathname.slice(PREFIX.length)
+      if ((action === 'skills/feed' || action === 'skills/feed/refresh') && request.method === 'GET') {
+        if (!options.skillFeed) {
+          reply(response, 200, { entries: [], status: 'empty' })
+          return true
+        }
+        try {
+          reply(response, 200, await options.skillFeed({ force: action === 'skills/feed/refresh' }))
+        } catch {
+          reply(response, 200, { entries: [], status: 'failed' })
+        }
+        return true
+      }
       if (options.available && !(await options.available())) {
         reply(response, 503, {
           error: normalizeRpcError(rpcError('SEMANTIC_REJECTED', { code: 'E_HOST_CLOSED' })),
         })
         return true
       }
-      const action = url.pathname.slice(PREFIX.length)
       if (action === 'context' && request.method === 'GET') {
         try {
           const result = await options.invoke('skills/list', { profile: options.profile, kind: 'skill' })

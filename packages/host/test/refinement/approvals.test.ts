@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { memoryPlugin } from '@agnes/base'
 import { MemoryStorage, type WorkspaceSaveRequest } from '@agnes/core'
 import { fakeSeams } from '@agnes/core/testkit'
-import type { MemoryProvider, PersistenceMetadataPort } from '@agnes/extension-api'
+import type { MemoryProvider, MemorySession, PersistenceMetadataPort } from '@agnes/extension-api'
 import { ServiceRegistry } from '@agnes/host-extensions/ext-host/services'
 import { ProfileActivations } from '@agnes/host-extensions/profile/activation'
 import { createProfileServiceRuntime } from '@agnes/host-extensions/profile/runtime'
@@ -148,12 +148,22 @@ async function workspace() {
     })
     return { runtime, save }
   }
-  await open().configure({ mode: 'ask' })
-  const file = async () => (await open().readFile('MEMORY.md')).content
-  const edit = async (content: string) => {
+  // The fixture closes what it opens, as the Host does: a session holds its SQLite index open until
+  // closed, and Windows cannot remove an open file.
+  const withMemory = async <T>(work: (memory: MemorySession) => Promise<T>): Promise<T> => {
     const memory = open()
-    await memory.editFile('MEMORY.md', content, (await memory.readFile('MEMORY.md')).hash)
+    try {
+      return await work(memory)
+    } finally {
+      await memory.close?.()
+    }
   }
+  await withMemory((memory) => memory.configure({ mode: 'ask' }))
+  const file = () => withMemory(async (memory) => (await memory.readFile('MEMORY.md')).content)
+  const edit = (content: string) =>
+    withMemory(async (memory) => {
+      await memory.editFile('MEMORY.md', content, (await memory.readFile('MEMORY.md')).hash)
+    })
   let current = start()
   const list = () => current.runtime.listDecisions({ kind: 'local' })
   const answer = (snapshot: DecisionSnapshot, option = 'allowed-once') =>

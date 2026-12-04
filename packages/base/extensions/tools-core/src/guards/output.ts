@@ -33,13 +33,39 @@ export function outputLimits(maxBytes: number): OutputLimits {
 /** The limits of a deployment that set nothing. */
 export const OUTPUT_LIMITS = outputLimits(DEFAULT_OUTPUT_MAX_BYTES)
 
+/**
+ * What a cut left out, for machine readers: a tool result carries it as `structured.truncation`.
+ * `totalBytes` and `totalLines` are the figures the truncation notice gives; `shownBytes` and
+ * `shownLines` count the head and tail kept (a cut line counts as one); `storedBytes` is the stored
+ * copy's size and `uri` its locator, both absent-or-zero when it could not be stored.
+ * `captureLimitBytes` is set when the producer stopped capturing at that many bytes, so the stored
+ * copy holds only what was captured, not everything the command printed.
+ */
+export type OutputTruncation = {
+  totalBytes: number
+  totalLines: number
+  shownBytes: number
+  shownLines: number
+  storedBytes: number
+  uri?: string
+  captureLimitBytes?: number
+}
+
 export type GuardedOutput = {
   text: string
   ref?: ArtifactRef
   truncated: boolean
   /** When the text was cut: how many UTF-16 code units of it are kept from its start and from its end. */
   kept?: { head: number; tail: number }
+  /** When the text was cut: what was left out and where the stored copy is. */
+  truncation?: OutputTruncation
 }
+
+/**
+ * Options for a guarded output. `captureLimitBytes` is set by a producer whose capture stopped at
+ * that many bytes (a job's capture limit), so the notice does not call the stored copy the full output.
+ */
+export type GuardOptions = { mime?: string; collapse?: boolean; captureLimitBytes?: number }
 
 // The message in a store-failure note comes from outside this package — an artifact backend can
 // hand back a whole HTTP response body or a stack trace — and the note is the one part of a guarded
@@ -150,20 +176,64 @@ function reason(bytes: number, lines: number, limits: OutputLimits): string {
   return over.length === 2 ? `${over.join(' and ')} limits` : `${over[0]} limit`
 }
 
-const collapseNotice = (ref: ArtifactRef) =>
-  `[repeated output collapsed; full output stored at ${spillLocator(ref)}. To read it, call read with that full path, ?size= included]\n`
+/**
+ * How a stored output can be reached with `name` in this request. Only a definite exclusion (not
+ * selected, policy, outside the catalog, model capability) rules a tool out: a code-mode preset
+ * reports read and grep as `mode`-unavailable to the model though run_code calls them, and a
+ * runtime with no request snapshot (`unknown`), or none at all, cannot say.
+ */
+function reach(ctx: Pick<ToolContext, 'tools'>, name: string): 'callable' | 'deferred' | 'absent' {
+  const state = ctx.tools?.availability?.(name)
+  if (!state || state.status === 'offered') return 'callable'
+  if (state.status === 'deferred') return 'deferred'
+  return state.reason === 'mode' || state.reason === 'unknown' ? 'callable' : 'absent'
+}
+
+/**
+ * How to read a stored full output, naming only tools that can reach it: a subagent may have
+ * neither read nor grep, and a tool named here that is not offered is called and fails. A deferred
+ * tool is loaded with tool_describe first. A shell cannot open an artifact:// path.
+ */
+function storedOutputHint(ctx: Pick<ToolContext, 'tools'>, what: 'it' | 'the rest', paged: boolean): string {
+  const read = reach(ctx, 'read'),
+    grep = reach(ctx, 'grep')
+  const readWith = `with that full path, ?size= included${paged ? ', and an offset/limit' : ''}`
+  if (read === 'callable')
+    return `To read ${what}, call read ${readWith}${paged && grep === 'callable' ? ', or grep that full path to search it' : ''}`
+  if (grep === 'callable') return 'To search it, grep that full path, ?size= included'
+  if (read === 'deferred') return `To read ${what}, load read with tool_describe, then call it ${readWith}`
+  if (grep === 'deferred')
+    return 'To search it, load grep with tool_describe, then grep that full path, ?size= included'
+  return 'No tool offered in this request can read it: work from what is shown here, and say what was left out if it matters'
+}
+
+// A producer that stopped capturing kept only the start of what the command printed; the stored copy
+// is that, never the full output.
+const storedWhat = (ref: ArtifactRef, captureLimitBytes: number | undefined) =>
+  captureLimitBytes === undefined
+    ? `full output stored at ${spillLocator(ref)}`
+    : `output stored at ${spillLocator(ref)}, holding only the first ${captureLimitBytes} bytes the command printed (capture limit reached; the rest was not kept)`
+
+const collapseNotice = (ctx: Pick<ToolContext, 'tools'>, ref: ArtifactRef, captureLimitBytes?: number) =>
+  `[repeated output collapsed; ${storedWhat(ref, captureLimitBytes)}. ${storedOutputHint(ctx, 'it', false)}]\n`
+
+const lineCount = (text: string): number => (text === '' ? 0 : text.split('\n').length)
 
 export async function guardOutput(
   ctx: ToolContext,
   text: string,
-  opts: { mime?: string; collapse?: boolean } = {},
+  opts: GuardOptions = {},
 ): Promise<GuardedOutput> {
   const original = text
   let collapseRef: ArtifactRef | undefined
   if (opts.collapse && ctx.collapseRepeatedOutput) {
     const collapsed = collapseRepeatedLines(text)
     const locatorSize = byteLength(
-      collapseNotice({ sha256: '0'.repeat(64), size: byteLength(text), mime: 'text/plain' }),
+      collapseNotice(
+        ctx,
+        { sha256: '0'.repeat(64), size: byteLength(text), mime: 'text/plain' },
+        opts.captureLimitBytes,
+      ),
     )
     // A recovery locator can outweigh a short run. Never pay more context to announce a saving.
     if (byteLength(collapsed) + locatorSize < byteLength(text)) {
@@ -178,11 +248,12 @@ export async function guardOutput(
   const limits = outputLimits(ctx.outputMaxBytes)
   const lines = text.split('\n').length
   const bytes = byteLength(text)
-  const viewBytes = bytes + (collapseRef ? byteLength(collapseNotice(collapseRef)) : 0)
+  const viewBytes =
+    bytes + (collapseRef ? byteLength(collapseNotice(ctx, collapseRef, opts.captureLimitBytes)) : 0)
   if (viewBytes <= limits.maxBytes && lines <= limits.maxLines) {
     if (!collapseRef) return { text, truncated: false }
     return {
-      text: collapseNotice(collapseRef) + text,
+      text: collapseNotice(ctx, collapseRef, opts.captureLimitBytes) + text,
       ref: collapseRef,
       truncated: false,
     }
@@ -192,7 +263,7 @@ export async function guardOutput(
   let stored: string
   try {
     ref = collapseRef ?? (await ctx.artifacts.put(new TextEncoder().encode(original), { mime }))
-    stored = `full output stored at ${spillLocator(ref)}. To read the rest, call read with that full path, ?size= included, and an offset/limit, or grep that full path to search it`
+    stored = `${storedWhat(ref, opts.captureLimitBytes)}. ${storedOutputHint(ctx, 'the rest', true)}`
   } catch (e) {
     // Truncate anyway. Handing back the untruncated text because the store is unavailable would
     // turn a storage failure into an unbounded context, which is the failure this guard exists to
@@ -207,9 +278,30 @@ export async function guardOutput(
   const note = `\n[truncated: ${bytes} bytes, ${lines} lines; over the ${reason(viewBytes, lines, limits)}; ${stored}]\n`
   // Decoding keeps the length in code units, a lone surrogate included, so these are offsets into `text`.
   const kept = { head: head.length, tail: tail.length }
+  const truncation: OutputTruncation = {
+    totalBytes: bytes,
+    totalLines: lines,
+    shownBytes: byteLength(head) + byteLength(tail),
+    shownLines: lineCount(head) + lineCount(tail),
+    storedBytes: ref?.size ?? 0,
+    ...(ref ? { uri: spillLocator(ref) } : {}),
+    ...(opts.captureLimitBytes === undefined ? {} : { captureLimitBytes: opts.captureLimitBytes }),
+  }
   return ref === undefined
-    ? { text: head + note + tail, truncated: true, kept }
-    : { text: head + note + tail, ref, truncated: true, kept }
+    ? { text: head + note + tail, truncated: true, kept, truncation }
+    : { text: head + note + tail, ref, truncated: true, kept, truncation }
+}
+
+/**
+ * A tool's own structured fields, plus `truncation` when the guard cut its text. The tool's fields
+ * are kept as they are; with nothing to add the result has no `structured` at all.
+ */
+export function withTruncation(
+  structured: Record<string, unknown> | undefined,
+  g: Pick<GuardedOutput, 'truncation'>,
+): { structured?: Record<string, unknown> } {
+  if (!g.truncation) return structured ? { structured } : {}
+  return { structured: { ...structured, truncation: g.truncation } }
 }
 
 export function refBlock(ref: ArtifactRef, mime?: string): { type: 'ref'; ref: ArtifactRef; mime: string } {
@@ -308,7 +400,7 @@ export async function guardOutputSet(
   let stored: string
   try {
     ref = await ctx.artifacts.put(new TextEncoder().encode(manifest), { mime: 'application/json' })
-    stored = `full set stored at ${spillLocator(ref)}. To read it, call read with that full path, ?size= included, and an offset/limit, or grep that full path to search it; it is a JSON array with one entry per content block`
+    stored = `full set stored at ${spillLocator(ref)}. ${storedOutputHint(ctx, 'it', true)}; it is a JSON array with one entry per content block`
   } catch (e) {
     // Same failure mode guardOutput guards against: an artifact store outage must not turn into an
     // unbounded result just because the pointer that would have replaced it could not be written.
@@ -327,15 +419,27 @@ export async function guardOutputSet(
 // the whole of it whenever the guard had to cut. Written once so that a tool cannot accidentally
 // keep the truncated text and drop the pointer to what was truncated, which would leave the model
 // with no way to reach the rest.
-export async function guardedResult(ctx: ToolContext, text: string): Promise<ToolResult> {
+// `structured` is the tool's own machine-readable fields; a cut adds `truncation` beside them.
+export async function guardedResult(
+  ctx: ToolContext,
+  text: string,
+  structured?: Record<string, unknown>,
+): Promise<ToolResult> {
   const g = await guardOutput(ctx, text)
   const block = { type: 'text' as const, text: g.text }
-  return { content: g.ref ? [block, refBlock(g.ref)] : [block] }
+  return { content: g.ref ? [block, refBlock(g.ref)] : [block], ...withTruncation(structured, g) }
 }
 
 /** Command-only opt-in; file reads and search results remain literal. */
-export async function guardedCommandResult(ctx: ToolContext, text: string): Promise<ToolResult> {
-  const g = await guardOutput(ctx, text, { collapse: true })
+export async function guardedCommandResult(
+  ctx: ToolContext,
+  text: string,
+  opts: { structured?: Record<string, unknown>; captureLimitBytes?: number } = {},
+): Promise<ToolResult> {
+  const g = await guardOutput(ctx, text, {
+    collapse: true,
+    ...(opts.captureLimitBytes === undefined ? {} : { captureLimitBytes: opts.captureLimitBytes }),
+  })
   const block = { type: 'text' as const, text: g.text }
-  return { content: g.ref ? [block, refBlock(g.ref)] : [block] }
+  return { content: g.ref ? [block, refBlock(g.ref)] : [block], ...withTruncation(opts.structured, g) }
 }

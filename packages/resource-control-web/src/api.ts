@@ -10,8 +10,9 @@ import type {
   SkillScanReport,
   TrustState,
 } from '@agnes/protocol'
+import { isSkillFeedEntry } from '@agnes/resource-control-contracts/skill-feed'
 import { appServerErrorMessage } from '@agnes/web-ui'
-import type { ResourceAdminContext, ResourceAdminError } from './types.js'
+import type { ResourceAdminContext, ResourceAdminError, SkillFeedSnapshot } from './types.js'
 
 export const RESOURCE_ADMIN_API_ROOT = '/admin/resources/api'
 type FetchLike = typeof fetch
@@ -105,6 +106,30 @@ export class ResourceAdminApi {
         message: 'The resource admin context is invalid. Reopen the page.',
       })
     return body
+  }
+  static async skillFeed(
+    options: Readonly<{ force?: boolean }> = {},
+    fetcher: FetchLike = fetch,
+  ): Promise<SkillFeedSnapshot> {
+    const path = options.force ? 'skills/feed/refresh' : 'skills/feed'
+    const response = await fetcher(`${RESOURCE_ADMIN_API_ROOT}/${path}`, {
+      method: 'GET',
+      credentials: 'same-origin',
+      headers: { Accept: 'application/json' },
+    })
+    const body = (await json(response)) as { entries?: unknown; status?: unknown } | undefined
+    if (!response.ok)
+      throw new ResourceAdminApiError(
+        safeError(body, response.status === 403 ? 'You do not have resource admin permission.' : undefined),
+      )
+    const entries = Array.isArray(body?.entries) ? body.entries.filter(isSkillFeedEntry) : []
+    const status =
+      body?.status === 'ok' || body?.status === 'empty' || body?.status === 'failed'
+        ? body.status
+        : entries.length > 0
+          ? 'ok'
+          : 'empty'
+    return { entries, status }
   }
   async skills(cursor?: string): Promise<{
     items: SkillDescriptor[]

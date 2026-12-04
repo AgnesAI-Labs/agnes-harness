@@ -3,7 +3,9 @@ import { hasChildControl, type SeamImplementations } from '@agnes/core'
 import type { PackageModule, SeamInitContext } from '@agnes/host-extensions/assemble/packages'
 import { bindSkillRuntimeToWorkspace } from '@agnes/host-extensions/resources/skill-preload'
 import type { SkillRuntimeInput } from '@agnes/host-extensions/resources/skills'
+import { createConfigurationService } from '@agnes/host-infrastructure'
 import type { ComputerUseHost } from '../computer-use/index.js'
+import { MediaService } from '../media/media-service.js'
 import type { AssemblyContext } from './context.js'
 import type { PackageSet } from './packages.js'
 import type { ProcessServices } from './process-services.js'
@@ -51,6 +53,12 @@ export function createEcosystemContexts(
     skills: () => skillState.discovery,
     ...(deps.refinementSave ? { refinementSave: deps.refinementSave } : {}),
   })
+  const home = dirname(dirname(deps.profileDir))
+  const mediaPort =
+    deps.mediaProvider ??
+    new MediaService({
+      configuration: createConfigurationService({ home, profile: ctx.profile.name }),
+    }).asPort()
   const hookCommands =
     adapters.platform.os === 'win32'
       ? trustedHookCommands(ctx.profile.commandHooks, workspaceRoot, adapters.platform.fs())
@@ -72,6 +80,7 @@ export function createEcosystemContexts(
       ...(grant.sessionTasks && sessionTasks.current ? { sessionTasks: sessionTasks.current } : {}),
       ...(grant.childControl && childControl ? { childControl } : {}),
       ...(grant.searchProvider && deps.searchProvider ? { searchProvider: deps.searchProvider } : {}),
+      ...(grant.mediaProvider ? { mediaProvider: mediaPort } : {}),
       ...(grant.trustedHookCommands && hookCommands ? { trustedHookCommands: hookCommands } : {}),
       ...(liveResources?.includes('skills') && skills ? { skillResources: skills } : {}),
       ...(grant.skillDiscovery ? { skillDiscovery: skillState.discovery } : {}),

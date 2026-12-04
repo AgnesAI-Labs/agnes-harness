@@ -6,7 +6,7 @@ import {
   workbenchNavigation,
 } from '@agnes/web-client'
 import { Button, Disclosure, EmptyState, Icon, IconButton, ListRow, Menu, StatusMessage } from '@agnes/web-ui'
-import { DocumentPreview, HtmlPreviewFrame } from '@agnes/web-ui/conversation'
+import { DocumentPreview, HtmlPreviewFrame, InlineMediaCard } from '@agnes/web-ui/conversation'
 import { Fragment, createElement as h, useEffect, useState, useSyncExternalStore } from 'react'
 
 /** Immutable snapshot preview and download; the backend authorizes both resource loaders. */
@@ -27,6 +27,8 @@ export function FileCard({ file, ctx, inline = false, subtitle }) {
   }, [owner])
   const zh = ctx.locale.locale === 'zh-CN'
   const mime = file.artifact.mime
+  const isRasterImage = ['image/png', 'image/jpeg', 'image/webp'].includes(mime)
+  const isVideo = ['video/mp4', 'video/webm'].includes(mime)
   const kind =
     mime === 'text/html'
       ? 'html'
@@ -34,45 +36,26 @@ export function FileCard({ file, ctx, inline = false, subtitle }) {
         ? 'markdown'
         : mime === 'application/pdf'
           ? 'pdf'
-          : ['image/png', 'image/jpeg', 'image/svg+xml'].includes(mime) ||
-              (mime === 'application/octet-stream' && /\.svg$/i.test(file.name))
-            ? 'image'
-            : mime.startsWith('text/') || ['application/json', 'application/javascript'].includes(mime)
-              ? 'text'
-              : undefined
-  const previewable = Boolean(kind) && file.artifact.size <= 1024 * 1024
+          : isVideo
+            ? 'video'
+            : isRasterImage ||
+                mime === 'image/svg+xml' ||
+                (mime === 'application/octet-stream' && /\.svg$/i.test(file.name))
+              ? 'image'
+              : mime.startsWith('text/') || ['application/json', 'application/javascript'].includes(mime)
+                ? 'text'
+                : undefined
+  const maxPreviewBytes =
+    kind === 'video' ? 100 * 1024 * 1024 : kind === 'image' ? 25 * 1024 * 1024 : 1024 * 1024
+  const previewable = Boolean(kind) && file.artifact.size <= maxPreviewBytes
+  const autoInlineMedia = Boolean(inline && previewable && (isRasterImage || isVideo))
   // Inline cards carry no action of their own, so the row text must say what clicking does.
   const unsupported = previewable
     ? undefined
     : zh
       ? '不支持站内预览，点击下载'
       : 'No in-app preview — click to download'
-  async function open(ensure = false) {
-    if (busy) return
-    if (!previewable) {
-      // Only a user's click may download; replayed panel selection is not a download request.
-      // Selection that cannot open a preview still needs an answer, or the panel looks broken.
-      if (!ensure) await download()
-      else
-        setNotice(
-          zh
-            ? '该格式不支持站内预览，请在交付物卡片上点击下载。'
-            : 'This format has no in-app preview. Use Download on the card.',
-        )
-      return
-    }
-    if (inline && file.workbench) {
-      if (ctx.requestPreview) ctx.requestPreview(file.id)
-      else workbenchNavigation.open('deliverables')
-      return
-    }
-    if (preview) {
-      if (ensure) return
-      preview.release()
-      owner.releases.delete(preview.release)
-      setPreview(undefined)
-      return
-    }
+  async function loadResource() {
     setBusy(true)
     setError(undefined)
     try {
@@ -101,6 +84,40 @@ export function FileCard({ file, ctx, inline = false, subtitle }) {
     } finally {
       if (owner.live) setBusy(false)
     }
+  }
+  // Automatically load raster images and videos inline inside conversation turns.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: load once per immutable artifact snapshot.
+  useEffect(() => {
+    if (!autoInlineMedia) return
+    void loadResource()
+  }, [autoInlineMedia, file.artifact.sha256, file.laneId])
+  async function open(ensure = false) {
+    if (busy) return
+    if (!previewable) {
+      // Only a user's click may download; replayed panel selection is not a download request.
+      // Selection that cannot open a preview still needs an answer, or the panel looks broken.
+      if (!ensure) await download()
+      else
+        setNotice(
+          zh
+            ? '该格式不支持站内预览，请在交付物卡片上点击下载。'
+            : 'This format has no in-app preview. Use Download on the card.',
+        )
+      return
+    }
+    if (inline && file.workbench) {
+      if (ctx.requestPreview) ctx.requestPreview(file.id)
+      else workbenchNavigation.open('deliverables')
+      return
+    }
+    if (preview) {
+      if (ensure) return
+      preview.release()
+      owner.releases.delete(preview.release)
+      setPreview(undefined)
+      return
+    }
+    await loadResource()
   }
   async function download() {
     if (busy) return
@@ -148,20 +165,48 @@ export function FileCard({ file, ctx, inline = false, subtitle }) {
       ? 'html'
       : mime === 'application/pdf'
         ? 'pdf'
-        : mime.startsWith('image/')
-          ? 'image'
-          : mime === 'text/markdown'
-            ? 'markdown'
-            : mime.startsWith('text/')
-              ? 'text'
-              : 'file'
-  const icon = type === 'html' ? 'globe' : type === 'image' ? 'eye' : type === 'file' ? 'file' : 'file-text'
+        : mime.startsWith('video/')
+          ? 'video'
+          : mime.startsWith('image/')
+            ? 'image'
+            : mime === 'text/markdown'
+              ? 'markdown'
+              : mime.startsWith('text/')
+                ? 'text'
+                : 'file'
+  const icon =
+    type === 'html'
+      ? 'globe'
+      : type === 'video'
+        ? 'play'
+        : type === 'image'
+          ? 'eye'
+          : type === 'file'
+            ? 'file'
+            : 'file-text'
   const size = file.artifact.size
   const unit = size >= 1024 * 1024 ? 1024 * 1024 : 1024
   const formatted =
     size > 0 && size < 1024
       ? '<1 KiB'
       : `${new Intl.NumberFormat(ctx.locale.locale, { maximumFractionDigits: 1 }).format(size / unit)} ${unit === 1024 ? 'KiB' : 'MiB'}`
+  if (autoInlineMedia) {
+    return h(InlineMediaCard, {
+      url: preview?.url,
+      name: file.name,
+      description: file.description,
+      sha256: file.artifact.sha256,
+      mime,
+      sessionId: file.sessionId,
+      isVideo,
+      busy,
+      error,
+      zh,
+      onDownload: () => {
+        void download()
+      },
+    })
+  }
   return h(
     'section',
     {
@@ -558,11 +603,13 @@ export function mountPresentation(ctx) {
         component: ({ card }) =>
           h(FileCard, {
             ctx: cardContext,
+            inline: card.data.placement === 'inline',
             file: {
               ...card.data.file,
               id: card.data.file.artifact.sha256,
               sessionId: card.data.sessionId,
               laneId: card.data.laneId,
+              workbench: Boolean(card.data.workbench),
               source: { owner: 'artifact' },
             },
           }),

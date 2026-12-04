@@ -14,6 +14,8 @@ Core 冷打开检查序号/链结构并只哈希尾部，随后自动后台哈�
 
 ## 包存储与兼容
 
+Memory 和 SQLite 允许有额度上限的子任务将剩余额度分配给后代。子任务完成时，先保留后代仍占用的额度（包括暂停或空闲的子任务），再释放其余部分。没有单独上限的子任务共享上级预算，预留额度为 1 credit 和「所在预算范围的上限除以准入时的并发上限」中的较小值，并向下取整到微额度。提供器可将该值写入 `ChildTaskRecord.unboundedFloorMicro`，零同样是有效值。旧记录缺少该字段时，内置存储以 1 credit 和预算范围上限中的较小值作为预留额度，直到子任务终止。
+
 默认用量计费、MCP 索引、审批授权和锁定包操作回执均使用按所有者隔离的 metadata。包 seam 使用 `adapters.storage.namespace(name)`；Host 绑定所有者，包不能通过该句柄选择其他所有者。值必须可序列化为 JSON，读取返回独立副本。`transaction(fn)` 同步且原子，抛错或返回 Promise 会回滚。子任务身份和树预算仍归 `childControl`，过期租约及操作状态检查归 `reclaim`。
 
 包 seam 必须收到 `adapters.storage.namespace(name)`：Host 始终提供，手工构造的 seam 视图也必须提供。包状态保存在该命名空间的 metadata 中，没有 SQL 回退（`storage.sql` 已在扩展 API 5.0.0 中移除，见[变更记录](../../packages/extension-api/docs/CHANGELOG.md)）。`adapters.storage.table(name)` 仅保留给声明 SQL 支持的扩展，非 SQL 后端会明确拒绝。SQLite 内置 provider 在 `sessions.db` 的 `PRAGMA user_version` 中统一标记数据目录格式，覆盖账本、子任务控制与插件表。不兼容存储在打开前以 `E_DATA_DIR_STALE` 或 `E_DATA_DIR_NEWER` 拒绝；见[重置与升级](../guide/install.zh-CN.md#数据格式与升级)。不再从旧表复制任何数据：用量、refine、审批授权和锁定包操作回执只从 metadata 读取，MCP 索引启动时重建。存储发现旧布局时会拒绝打开，并在报错中指明需要删除或重置的对象，而不是迁移。旧数据不会被转换，删除前请先备份。

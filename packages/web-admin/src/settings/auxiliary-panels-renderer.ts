@@ -2,6 +2,7 @@ import type { ConfigSnapshot } from '@agnes/protocol'
 import type { Client } from '@agnes/sdk/browser'
 import { renderRegion, unmountRegion } from '@agnes/web-ui'
 import { optionalElement } from './dialog.js'
+import { setMediaSettingsBinding } from './media-models.js'
 import { modelSlotsPanel } from './model-slots.js'
 import { sideModelsPanel } from './side-models.js'
 
@@ -162,5 +163,24 @@ export function createAuxiliaryPanelsRenderer(params: {
       scheduleSide()
     }
   }
-  return renderNow
+  let lastBinding: { configuration: ConfigSnapshot | undefined; canSave: boolean } | undefined
+  const publish = (configuration: ConfigSnapshot | undefined, canSave: boolean, force = false): void => {
+    const writable = configuration !== undefined && canSave
+    if (
+      !force &&
+      lastBinding &&
+      lastBinding.configuration === configuration &&
+      lastBinding.canSave === writable
+    )
+      return
+    lastBinding = { configuration, canSave: writable }
+    setMediaSettingsBinding({
+      client: params.client,
+      configuration,
+      canSave: writable,
+      onSaved: params.onSaved,
+    })
+  }
+  publish(undefined, false, true)
+  return Object.assign(renderNow, { publish })
 }

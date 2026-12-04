@@ -151,6 +151,7 @@ export class PluginAdminApi {
     code?: string
     cause?: string
     diagnosticId?: string
+    subjects?: string[]
     sessionId?: string
     draft?: import('@agnes/protocol').BundleLaunch['prompt']
   }> {

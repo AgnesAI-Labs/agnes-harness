@@ -680,10 +680,16 @@ it('edits a saved OpenAI-compatible account: its models are part of the draft, a
   await settle()
   await h.click('#config-save')
   await vi.waitFor(() => expect(h.config.save).toHaveBeenCalled())
+  await vi.waitFor(() =>
+    expect(h.doc.querySelector('[data-testid="account-page-edit"] #config-base-url')).toBeNull(),
+  )
   const saved = h.config.save.mock.calls.at(-1) as unknown as [Record<string, unknown>]
   expect(saved[0]).toMatchObject({ models: [{ ...model('a'), contextWindow: 1048576 }] })
   // A new address saves without a key; the backend decides whether a stored key may follow.
   await h.click('button[aria-label="编辑 relay"]')
+  await vi.waitFor(() =>
+    expect(h.doc.querySelector('[data-testid="account-page-edit"] #config-base-url')).not.toBeNull(),
+  )
   h.input('config-base-url').value = 'http://moved.example/v1'
   h.input('config-base-url').dispatchEvent(
     new (window as Window).Event('input', { bubbles: true }) as unknown as Event,

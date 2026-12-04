@@ -1,5 +1,6 @@
 import type { ModelRecord, ProbeReport, RouteDecl } from '@agnes/protocol'
 import { deploymentFetch } from '@agnes/system-node/deployment-network'
+import { MEDIA_IMAGE_WIRE_API } from '../media/wire-image.js'
 import { ApiKeyProviderError } from './api-key-providers.js'
 
 const MAX_CATALOG_BYTES = 1024 * 1024
@@ -102,9 +103,13 @@ export async function fetchProviderModels(options: {
       ? options.credential
       : undefined
   if (
-    !['openai-completions', 'openai-responses', 'anthropic-messages', 'google-generative-ai'].includes(
-      options.api,
-    )
+    ![
+      'openai-completions',
+      'openai-responses',
+      'anthropic-messages',
+      'google-generative-ai',
+      MEDIA_IMAGE_WIRE_API,
+    ].includes(options.api)
   )
     return failed('invalid')
   let url: URL

@@ -523,6 +523,8 @@ export async function main(argv: string[], io: MainIO, boot: Partial<LocalBootDe
         }
       }
       let cancel: () => Promise<void> = async () => undefined
+      // A forced exit's own `aborted` result line, set by a machine-mode one-shot run.
+      let forcedResult: (code: number) => void = () => undefined
       let interruptIgnored: () => boolean = () => false
       // Remembered rather than acted on here: the turn the signal cancels ends as `aborted`, and which
       // code that becomes -- 130, 143 or 129 -- is only knowable from the signal that caused it. The
@@ -558,6 +560,7 @@ export async function main(argv: string[], io: MainIO, boot: Partial<LocalBootDe
           graceMs: GRACE_MS,
           exit: (code) => {
             // A forced exit must also settle the embedding contract and release its temporary home.
+            forcedResult(code)
             leave(code)
             ;(io.exit ?? hardExit)(code)
           },
@@ -640,6 +643,9 @@ export async function main(argv: string[], io: MainIO, boot: Partial<LocalBootDe
                 registerCancel: (fn) => {
                   cancel = fn
                 },
+                registerForcedResult: (fn) => {
+                  forcedResult = fn
+                },
                 signal: () => signal,
               })
         // Assigned before the first await, so a signal arriving in the same tick already has something
@@ -660,7 +666,12 @@ export async function main(argv: string[], io: MainIO, boot: Partial<LocalBootDe
         io.stderr.write((await worktreeFlag?.printWorktreeEnd(worktree, resolveLocale(io.env))) ?? '')
     }
   } catch (e) {
-    return (await import('./command-failure.js')).reportCommandFailure(e, p.command, io, p.json)
+    return (await import('./command-failure.js')).reportCommandFailure(
+      e,
+      p.command,
+      io,
+      p.json || p.mode === 'json' || p.mode === 'stream-json',
+    )
   } finally {
     stopDiagnostics?.()
     eph?.release()

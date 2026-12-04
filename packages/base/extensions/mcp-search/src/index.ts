@@ -1,6 +1,11 @@
-import type { Disposer } from '@agnes/extension-api'
+import type { Disposer, HookReturnMap } from '@agnes/extension-api'
+import { sanitize } from '@agnes/extension-api/host'
 import { type Context, defineAgnesPlugin } from '@agnes/plugin-runtime'
-import type { McpCatalogHub } from '../../mcp-server/src/catalog-hub.js'
+import type {
+  McpCatalogAdjustment,
+  McpCatalogHub,
+  McpServerReadiness,
+} from '../../mcp-server/src/catalog-hub.js'
 import type { SkillRuntimeDiscovery } from '../../skills/src/runtime.js'
 import { toolDescribeTool, toolSearchTool } from './search-tools.js'
 
@@ -22,11 +27,14 @@ export type McpSearchExtensionDeps = Readonly<{
  */
 export function mcpSearchExtension(deps: McpSearchExtensionDeps) {
   return defineAgnesPlugin({
-    inject: ['tools'],
+    inject: ['tools', 'hooks'],
     apply(ctx: Context) {
       const disposers: Disposer[] = [
         ctx.tools.register(toolSearchTool(deps.catalogHub, deps.skillDiscovery)),
         ctx.tools.register(toolDescribeTool(deps.catalogHub)),
+        ctx.hooks.register('context', async () =>
+          mcpReadinessContext(deps.catalogHub.unready(), deps.catalogHub.adjustments()),
+        ),
       ]
       let disposed = false
       return () => {
@@ -36,4 +44,102 @@ export function mcpSearchExtension(deps: McpSearchExtensionDeps) {
       }
     },
   })
+}
+
+/** Remote names come from the server: only a plain identifier is repeated to the model. */
+const PLAIN_NAME = /^[A-Za-z0-9_.:-]{1,64}$/
+const MAX_LISTED = 8
+const MAX_SERVERS = 4
+
+/**
+ * A configured display name on one bounded line: the shared sanitizer drops zero-width, bidi and
+ * framing characters, and every other control character (C0, C1, U+2028/2029) becomes a space.
+ */
+function serverName(name: string): string {
+  return (
+    sanitize(name)
+      .replace(/[\p{Cc}\u2028\u2029]+/gu, ' ')
+      .trim()
+      .slice(0, 100) || 'unnamed'
+  )
+}
+
+/** At most MAX_SERVERS names, then how many more. */
+function servers(names: readonly string[]): string {
+  const shown = names.slice(0, MAX_SERVERS).map(serverName)
+  const more = names.length - shown.length
+  return `${shown.join(', ')}${more > 0 ? `, and ${more} more` : ''}`
+}
+
+function listed(items: readonly string[], unnamed = 0): string {
+  const shown = items.slice(0, MAX_LISTED)
+  const more = items.length - shown.length + unnamed
+  return `${shown.join(', ')}${more > 0 ? `${shown.length ? ', and ' : ''}${more} more` : ''}`
+}
+
+/** One line per server whose catalog skipped or renamed tools, bounded in servers and names. */
+function adjustmentLines(adjusted: readonly McpCatalogAdjustment[]): string[] {
+  const lines = adjusted.slice(0, MAX_SERVERS).map((server) => {
+    const plain = server.skipped.filter((tool) => tool.name !== undefined && PLAIN_NAME.test(tool.name))
+    const parts = [
+      ...(server.skipped.length
+        ? [
+            `not offered: ${listed(
+              plain.map((tool) => `${tool.name} (${tool.code})`),
+              server.skipped.length - plain.length,
+            )}`,
+          ]
+        : []),
+      ...(server.renamed.length
+        ? [
+            `renamed: ${listed(
+              server.renamed
+                .filter((tool) => PLAIN_NAME.test(tool.name))
+                .map((tool) => `${tool.name} is ${tool.as}`),
+              server.renamed.filter((tool) => !PLAIN_NAME.test(tool.name)).length,
+            )}`,
+          ]
+        : []),
+    ]
+    return `MCP server ${serverName(server.name)} tools ${parts.join('; ')}.`
+  })
+  const rest = adjusted.length - MAX_SERVERS
+  return rest > 0 ? [...lines, `${rest} more MCP servers also skipped or renamed tools.`] : lines
+}
+
+/**
+ * The model's note on configured MCP servers whose tools are missing from this request: still
+ * connecting after the turn's bounded wait, or not connected after failing (the row may retry); and tools a connected server lists that are
+ * not offered (with the reason) or are offered under a changed name. Without it a missing tool reads
+ * as one that does not exist. A live note: sent when it changes, and cleared once nothing is left.
+ */
+export function mcpReadinessContext(
+  unready: readonly McpServerReadiness[],
+  adjusted: readonly McpCatalogAdjustment[] = [],
+): HookReturnMap['context'] {
+  const connecting = unready.filter((server) => server.state === 'connecting').map((server) => server.name)
+  const failed = unready.filter((server) => server.state === 'failed').map((server) => server.name)
+  const lines = [
+    ...(connecting.length
+      ? [
+          `MCP servers still connecting: ${servers(connecting)}. Their tools are not available yet; they are offered from a later turn once the server connects.`,
+        ]
+      : []),
+    ...(failed.length
+      ? [
+          `MCP servers not connected now: ${servers(failed)}. Their tools are not available now; do not wait for them, use other tools.`,
+        ]
+      : []),
+    ...adjustmentLines(adjusted),
+  ]
+  return {
+    refreshOnRequest: true,
+    ...(lines.length
+      ? {
+          sections: [
+            { id: 'mcp:readiness', order: 118, content: lines.join('\n'), delivery: 'live-note' as const },
+          ],
+        }
+      : {}),
+  }
 }

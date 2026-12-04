@@ -1,5 +1,5 @@
 import { expect, test } from './fixtures.js'
-import { expand, homePage, preferences, section, settings } from './ui.js'
+import { homePage, preferences, section, settings } from './ui.js'
 
 const RESPONSIVE_VIEWPORTS = [
   { width: 1440, height: 900, desktop: true },
@@ -480,19 +480,61 @@ test('V3.2 Apple polish: real-session single highlight, direct add-account URL, 
   expect(modelTabLabel.length).toBeGreaterThan(0)
   expect(modelTabLabel).not.toBe(groupTitle)
 
-  const advancedModels = page.getByTestId('advanced-models')
-  await expect(advancedModels).toBeVisible()
-  await expect(advancedModels).toHaveAttribute('data-open', 'true')
-  await expect(
-    advancedModels.locator(':scope > button[aria-expanded], :scope > .agh-disclosure-summary'),
-  ).toHaveCount(0)
-  await expect(advancedModels).toContainText('高级：决策模型与辅助模型')
-  await expand(advancedModels)
+  // Unified Specialized Models (Auxiliary, Decision, Voice, Image, Video) with 52px single-row drill headers, zero dashed borders, jargon-free copy, and Escape single-level pop.
+  const specializedGroup = page.getByTestId('specialized-models-group')
+  await expect(specializedGroup).toBeVisible()
+  await expect(specializedGroup.locator('.agh-disclosure-summary')).toHaveCount(0)
+  for (const id of [
+    'specialized-drill-auxiliary',
+    'specialized-drill-decision',
+    'specialized-drill-voice',
+    'media-drill-image',
+    'media-drill-video',
+  ] as const) {
+    await expect(page.getByTestId(id)).toBeVisible()
+  }
 
-  const aux = page.getByTestId('auxiliary-models')
+  const assertNoDashed = async (locator: ReturnType<typeof page.getByTestId>) => {
+    const dashedDescendants = await locator.evaluate((root) => {
+      const dashed: string[] = []
+      for (const el of [root, ...root.querySelectorAll('*')]) {
+        const style = getComputedStyle(el)
+        if (
+          style.borderTopStyle === 'dashed' ||
+          style.borderRightStyle === 'dashed' ||
+          style.borderBottomStyle === 'dashed' ||
+          style.borderLeftStyle === 'dashed'
+        )
+          dashed.push(`${el.tagName}.${el.className}`)
+      }
+      return dashed
+    })
+    expect(dashedDescendants).toEqual([])
+  }
+  const assertSingleRowDrillHeader = async () => {
+    await expect(page.locator('#settings-group-title')).toBeHidden()
+    await expect(page.locator('#settings-section-tabs')).toBeHidden()
+    const heading = page.locator(
+      '#model-settings-pane .agnes-settings-subpage-header .agnes-settings-page-heading',
+    )
+    await expect(heading).toBeVisible()
+    const box = await heading.boundingBox()
+    expect(box).not.toBeNull()
+    expect(box!.height).toBeGreaterThanOrEqual(48)
+    expect(box!.height).toBeLessThanOrEqual(56)
+  }
+  await assertNoDashed(specializedGroup)
+
+  // Level 2: Auxiliary models
+  await page.getByTestId('specialized-drill-auxiliary').click()
+  const auxSubpage = page.getByTestId('settings-subpage-auxiliary-models')
+  await expect(auxSubpage).toBeVisible()
+  await assertSingleRowDrillHeader()
+  const aux = page.getByTestId('auxiliary-models-panel')
   await expect(aux).toBeVisible()
   await expect(aux.locator('.agh-disclosure-summary')).toHaveCount(0)
   await expect(aux.locator('.agh-advanced-mark')).toHaveCount(0)
+  await assertNoDashed(aux)
   await expect(page.getByTestId('model-slot-fast')).toBeAttached()
   await expect(page.getByTestId('model-slot-verifier')).toBeAttached()
   await expect(page.locator('#model-slot-fast-trigger')).toBeVisible()
@@ -503,24 +545,17 @@ test('V3.2 Apple polish: real-session single highlight, direct add-account URL, 
     await expect(trigger).toHaveAttribute('aria-expanded', 'true')
     await page.keyboard.press('Escape')
     await expect(trigger).toHaveAttribute('aria-expanded', 'false')
+    await expect(auxSubpage).toBeVisible()
   }
-  const dashedDescendants = await page.getByTestId('advanced-models').evaluate((root) => {
-    const dashed: string[] = []
-    for (const el of [root, ...root.querySelectorAll('*')]) {
-      const style = getComputedStyle(el)
-      if (
-        style.borderTopStyle === 'dashed' ||
-        style.borderRightStyle === 'dashed' ||
-        style.borderBottomStyle === 'dashed' ||
-        style.borderLeftStyle === 'dashed'
-      )
-        dashed.push(`${el.tagName}.${el.className}`)
-    }
-    return dashed
-  })
-  expect(dashedDescendants).toEqual([])
+  await page.keyboard.press('Escape')
+  await expect(specializedGroup).toBeVisible()
 
-  const sideEmpty = page.getByTestId('side-models-empty')
+  // Level 2 -> Level 3: Decision models (jargon-free copy + 52px single-row breadcrumb header)
+  await page.getByTestId('specialized-drill-decision').click()
+  const decisionSubpage = page.getByTestId('settings-subpage-decision-models')
+  await expect(decisionSubpage).toBeVisible()
+  await assertSingleRowDrillHeader()
+  const sideEmpty = decisionSubpage.getByTestId('side-models-empty')
   await expect(sideEmpty).toBeVisible()
   const sideEmptyText = (await sideEmpty.textContent()) ?? ''
   expect(sideEmptyText).not.toContain('载荷请求')
@@ -533,9 +568,11 @@ test('V3.2 Apple polish: real-session single highlight, direct add-account URL, 
   const addSideBorder = await addSide.evaluate((node) => getComputedStyle(node).borderStyle)
   expect(addSideBorder).not.toContain('dashed')
   await addSide.click()
-  const sideEditor = page.locator('#config-side-models [data-testid="side-editor"]')
+  const addSideSubpage = page.getByTestId('settings-subpage-add-side-model')
+  await expect(addSideSubpage).toBeVisible()
+  await assertSingleRowDrillHeader()
+  const sideEditor = addSideSubpage.getByTestId('side-editor')
   await expect(sideEditor).toBeVisible()
-  await expect(page.getByTestId('settings-subpage-add-side-model')).toHaveCount(0)
   await expect(sideEditor.getByTestId('side-model-name-0')).toHaveValue('Agnes Decision 1.0')
   const editorText = (await sideEditor.textContent()) ?? ''
   expect(editorText).not.toContain('Sys1')
@@ -543,8 +580,26 @@ test('V3.2 Apple polish: real-session single highlight, direct add-account URL, 
   expect(editorText).not.toContain('适配器')
   expect(editorText).not.toContain('account-agnes')
   await expect(sideEditor.getByTestId('side-route-preview')).toHaveCount(0)
-  await page.getByTestId('side-cancel').click()
-  await expect(sideEditor).toHaveCount(0)
+  await addSideSubpage.getByTestId('side-cancel').click()
+  await expect(addSideSubpage).toBeHidden()
+  await expect(decisionSubpage).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(specializedGroup).toBeVisible()
+
+  // Level 2 -> Level 3: Image models (52px single-row breadcrumb header, zero 104px stacked double header, Escape pops 1 level at a time)
+  await page.getByTestId('media-drill-image').click()
+  const imageSubpage = page.getByTestId('settings-subpage-image-models')
+  await expect(imageSubpage).toBeVisible()
+  await assertSingleRowDrillHeader()
+  await imageSubpage.getByTestId('media-dedicated-add-image').click()
+  const addImageSubpage = page.getByTestId('settings-subpage-add-image-model')
+  await expect(addImageSubpage).toBeVisible()
+  await assertSingleRowDrillHeader()
+  await page.keyboard.press('Escape')
+  await expect(addImageSubpage).toBeHidden()
+  await expect(imageSubpage).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(specializedGroup).toBeVisible()
 
   // Real scroll verification: scrolledTop > 0 AND sticky title/tabs are 100% opaque (alpha === 1, no backdrop-filter).
   const scrollMetrics = await page.evaluate(() => {

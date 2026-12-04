@@ -1,4 +1,9 @@
-import type { PackageBlocker, PackageInstalledDescriptor, PackagePreview } from '@agnes/protocol'
+import {
+  type PackageBlocker,
+  type PackageInstalledDescriptor,
+  type PackagePreview,
+  publicErrorHelp,
+} from '@agnes/protocol'
 import {
   Banner,
   Button,
@@ -326,8 +331,17 @@ export function useBusinessAgentStart(options: {
     const receipt = async () => {
       const result = await api.readAgent(attempt.operationId)
       if (result.state === 'completed' && result.sessionId)
-        complete({ ...result, sessionId: result.sessionId })
-      else throw new Error(result.code ?? (result.state === 'running' ? 'START_PENDING' : 'OUTCOME_UNKNOWN'))
+        return complete({ ...result, sessionId: result.sessionId })
+      // A missing MCP connection is worded by its public copy, naming what to set up.
+      const help =
+        result.code === 'MCP_UNAVAILABLE'
+          ? publicErrorHelp({ data: { code: result.code, subjects: result.subjects } }, locale)
+          : undefined
+      throw new Error(
+        help
+          ? `${help.reason} ${help.action}`
+          : (result.code ?? (result.state === 'running' ? 'START_PENDING' : 'OUTCOME_UNKNOWN')),
+      )
     }
     const stopped = (error: unknown) => {
       setPhase({

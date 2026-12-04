@@ -150,10 +150,20 @@ it('a worker session commits and pushes as the agent through its CLI, never with
     expect(await call('id-probe', ENV_PROBE_TOOL, {})).toContain(`unknown tool ${ENV_PROBE_TOOL}`)
     await daemon.restart()
     expect(records()).toHaveLength(2)
+    // A timeout names the last runtime health seen, so a start that keeps failing shows why.
+    let seen: unknown = 'no answer'
     await until('Superagent runtime ready after the restart', async () => {
-      const state = await calls.service('superagent.state').catch(() => undefined)
+      const state = await calls.service('superagent.state').catch((error: unknown) => {
+        seen = String(error)
+        return undefined
+      })
       const health = state?.health as { runtime?: { state: string } } | undefined
+      if (health) seen = health.runtime
       return health?.runtime?.state === 'ready' || undefined
+    }).catch((error: unknown) => {
+      throw new Error(
+        `${error instanceof Error ? error.message : String(error)}; last runtime health ${JSON.stringify(seen)}`,
+      )
     })
     // The app can report ready before lifecycle reconciliation has released the worker's tool hook.
     let attempt = 0

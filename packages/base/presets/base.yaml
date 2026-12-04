@@ -7,7 +7,7 @@
 # inheritance ran. What this file settles is the keys the kernel has no default for at all.
 name: base
 # job_output may wait up to 300000 ms for its job; its limit leaves room to read the output after that.
-tools: { core: [read, write, edit, shell, grep, find, ls, todo, web_fetch], timeout_ms: 120000, output_max_bytes: 32768, timeouts: { web_fetch: 30000, skill_helper_import: 240000, shell: 600000, job_output: 310000 } }
+tools: { core: [read, write, edit, shell, grep, find, ls, todo, web_fetch], timeout_ms: 120000, output_max_bytes: 32768, timeouts: { web_fetch: 30000, skill_helper_import: 240000, shell: 600000, job_output: 310000, generate_image: 180000, generate_video: 900000 } }
 mcp: { servers: [], defer: true }
 # Written unexpanded on purpose: a `~` here is the operator's home, and whoever reads this key is
 # the one that knows whose home that is. Nothing expands it yet, so nothing may join these onto a

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
-import { createAgentLaunches, createExamplePackages } from '@agnes/daemon/packages'
+import { createAgentLaunches, createExamplePackages, missingMcp } from '@agnes/daemon/packages'
 import type { PackageOperationReceipt } from '@agnes/protocol'
 import type { Client } from '@agnes/sdk'
 import type { LocalBackend } from './backend.js'
@@ -212,6 +212,12 @@ export function localClientExamples(
       },
       resolve: (ref) => client.agents.resolve(ref),
       application: () => client.call('_agnes/v1/applications.get', { profile }),
+      // The agent's own bundle, read as its plugin status shows it: one source for both checks.
+      async missingMcp(plan) {
+        const owner = plan.ref.slice(0, plan.ref.lastIndexOf('#'))
+        const row = (await admin.list({ profile })).packages.find((item) => item.id === owner)
+        return row ? missingMcp(row, plan.ref) : []
+      },
       async open(plan, sessionKey, workspace) {
         return (
           await client.session.new({

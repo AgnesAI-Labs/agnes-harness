@@ -323,6 +323,67 @@ export function createSubmissionController(
     })
   }
 
+  /** Submits an image-editor instruction (and optional visual guide image) through the same guarded send path. */
+  function submitImageEdit(
+    payload: {
+      prompt: string
+      guideImageBase64?: string
+      guideImageMime?: 'image/png'
+    },
+    expectedSessionId?: string,
+  ): boolean {
+    const text = payload.prompt.trim()
+    const session = context.current
+    if (!text) return false
+    if (!session || (expectedSessionId !== undefined && session.id !== expectedSessionId)) {
+      context.showError(new Error(context.t('app.error.sessionChanged')))
+      return false
+    }
+    if (
+      !context.configured ||
+      !context.selectedModelAvailable() ||
+      context.permissionChangePending ||
+      context.permissionRefreshPending ||
+      context.sessionYoloEnabled === undefined ||
+      !canSubmitComposer({
+        connected: context.connected,
+        hasSession: true,
+        sending: context.submissions.sending,
+        stopping: context.stopping,
+        loading: context.sessionPending,
+      })
+    ) {
+      if (!context.connected) context.showError(new Error(context.t('app.error.connectionChanged')))
+      return false
+    }
+    const busy = context.projection?.opState !== null && context.projection?.opState !== undefined
+    if (busy && context.sessionControls?.sessionId !== session.id) return false
+    const content: ContentBlock[] = [{ type: 'text', text }]
+    if (payload.guideImageBase64) {
+      const imageBlock: ContentBlock = {
+        type: 'image',
+        data: payload.guideImageBase64,
+        mimeType: payload.guideImageMime ?? 'image/png',
+      }
+      const selectedRecord = context.runtimeModels.find(
+        (model) =>
+          model.route === context.knownSessionModel?.route && model.id === context.knownSessionModel?.id,
+      )
+      if (!modelImageInputError(selectedRecord, [{ content: [imageBlock] }])) {
+        try {
+          decodeSafeImages([imageBlock], USER_MESSAGE_IMAGE_LIMITS)
+          if (imageSubmissionFrameBytes(session.id, [...content, imageBlock], busy) <= MAX_FRAME_BYTES) {
+            content.push(imageBlock)
+          }
+        } catch {
+          // Fall back cleanly to text-only coordinates and artifact:// reference.
+        }
+      }
+    }
+    submitBlocks(content, [])
+    return true
+  }
+
   /**
    * The one send path. The composer and a retry of a failed turn enter here after their own
    * admission checks; everything from the content onward is shared, so a retry cannot take a
@@ -584,6 +645,7 @@ export function createSubmissionController(
     prepareComposerSession,
     retryTurn,
     submitComposer,
+    submitImageEdit,
     prepareAttachmentSession,
   }
 }

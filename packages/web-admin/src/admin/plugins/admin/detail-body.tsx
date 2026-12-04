@@ -34,6 +34,7 @@ import {
 import { PluginConfigTab } from '../config-tab.js'
 import { GenerationDrainSummary, pluginFailureMessage } from '../control-panel.js'
 import { PluginDetailCopy } from '../detail-copy.js'
+import { McpRequirements } from '../mcp-requirements.js'
 import { ADMIN_FEATURES, hasFeature } from '../types.js'
 import type { PluginAdminViewContext } from './page.js'
 
@@ -372,6 +373,22 @@ export function PluginDetailBody({
           label: t('detail.trust'),
           value: t(installed.trusted ? 'detail.trusted' : 'detail.untrusted'),
         },
+        ...(installed.presentation?.requiredMcp?.length
+          ? [
+              {
+                key: 'required-mcp',
+                label: t('mcp.required'),
+                value: (
+                  <McpRequirements
+                    presentation={installed.presentation}
+                    requirements={installed.mcpRequirements}
+                    t={t}
+                  />
+                ),
+                layout: 'stacked' as const,
+              },
+            ]
+          : []),
         { key: 'version', label: t('detail.version'), value: item.version, mono: true },
         {
           key: 'source',

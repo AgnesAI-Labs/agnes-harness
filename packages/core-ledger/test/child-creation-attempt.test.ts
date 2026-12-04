@@ -184,13 +184,33 @@ describe('durable child creation attempts', () => {
     })
     expect(next.status).toBe('created')
 
-    await storage.createDelegatedChild({
+    expect(
+      await storage.createDelegatedChild({
+        ...input,
+        childKey: 'parent/closed',
+        creationId: 'creation:closed',
+        attemptId: 'attempt:closed',
+        workspaceId: 'workspace:closed',
+      }),
+    ).toMatchObject({ status: 'refused', reason: 'budget' })
+    await storage.cancelCreatingChild({
+      childKey: 'parent/next',
+      creationId: 'creation:next',
+      attemptId: 'attempt:next',
+      expectedRevision: 1,
+      reason: 'workspace_closed',
+      cancelledAt: 250,
+    })
+    expect(await storage.lookupByKey('parent/next')).toMatchObject({ state: 'cancelled' })
+
+    const closed = await storage.createDelegatedChild({
       ...input,
       childKey: 'parent/closed',
       creationId: 'creation:closed',
       attemptId: 'attempt:closed',
       workspaceId: 'workspace:closed',
     })
+    expect(closed.status).toBe('created')
     await storage.cancelCreatingChild({
       childKey: 'parent/closed',
       creationId: 'creation:closed',

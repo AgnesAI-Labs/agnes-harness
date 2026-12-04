@@ -55,6 +55,8 @@ afterEach(() => {
   fixtureWindow?.happyDOM.abort()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
+  // An opened account page records its account in the address; the next case starts clean.
+  history.replaceState(null, '', '/')
 })
 
 function node(
@@ -124,6 +126,45 @@ function client(
       save: overrides.save ?? (async () => snapshot),
     },
   } as unknown as Client
+}
+
+// The host lists the saved provider as an account, and only that account's page shows its form.
+function withAccount(config: ConfigSnapshot): ConfigSnapshot {
+  const saved = config.provider
+  if (!saved) throw new Error('missing saved provider')
+  return {
+    ...config,
+    accounts: [
+      {
+        accountId: 'deepseek',
+        label: 'DeepSeek',
+        providerId: saved.id,
+        route: 'account-deepseek',
+        baseUrl: saved.baseUrl,
+        model: saved.model,
+        models: [],
+        enabled: true,
+        credentialConfigured: saved.credentialConfigured,
+        authType: 'api-key',
+      },
+    ],
+    defaultAccountId: 'deepseek',
+  }
+}
+
+// The form submits only while an account page shows it: open the page from its row, as a click does.
+async function openAccountPage(): Promise<void> {
+  const row = await vi.waitFor(() => {
+    const found = fixtureWindow.document.querySelector('.config-account-select')
+    if (!found) throw new Error('missing account row')
+    return found as unknown as HTMLButtonElement
+  })
+  row.click()
+  await vi.waitFor(() =>
+    expect(
+      fixtureWindow.document.querySelector('[data-testid="account-page-edit"] #config-api-key'),
+    ).not.toBeNull(),
+  )
 }
 
 describe('settings controller', () => {
@@ -334,13 +375,18 @@ describe('settings controller', () => {
 
   it('loads current revision, tests the selected provider, saves the model id, and clears the key', async () => {
     installDom()
+    const configured = withAccount(snapshot)
     const save = vi.fn(async (_input: Record<string, unknown>) => ({
-      ...snapshot,
+      ...configured,
       revision: 4,
       provider: snapshot.provider,
     }))
     const onSaved = vi.fn(async () => undefined)
-    const settings = createSettingsController({ client: client({ save }), onSaved, onError: vi.fn() })
+    const settings = createSettingsController({
+      client: client({ get: async () => configured, save }),
+      onSaved,
+      onError: vi.fn(),
+    })
     const returnFocus = fixtureWindow.document.createElement('button')
     returnFocus.id = 'settings'
     fixtureWindow.document.body.append(returnFocus)
@@ -351,6 +397,7 @@ describe('settings controller', () => {
     expect(node('config-provider').value).toBe('deepseek')
     expect(node('config-base-url').value).toBe(provider.baseUrl)
     expect(node('config-api-key').value).toBe('')
+    await openAccountPage()
 
     node('config-api-key').value = 'secret-value'
     node('config-api-key').dispatch('input')
@@ -371,6 +418,7 @@ describe('settings controller', () => {
 
     expect(save.mock.calls[0]?.[0]).toMatchObject({
       providerId: 'deepseek',
+      accountId: 'deepseek',
       apiKey: 'secret-value',
       model: 'deepseek-reasoner',
       expectedRevision: 3,
@@ -484,7 +532,7 @@ describe('settings controller', () => {
   it('submits the provider default explicitly when replacing a saved custom endpoint', async () => {
     installDom()
     const customBaseUrl = 'https://gateway.example/v1'
-    const configured = {
+    const configured = withAccount({
       ...snapshot,
       revision: 8,
       provider: {
@@ -493,7 +541,7 @@ describe('settings controller', () => {
         credentialConfigured: true,
         baseUrl: customBaseUrl,
       },
-    }
+    })
     const test = vi.fn(
       async (_input: { providerId: string; baseUrl?: string; apiKey?: string }) => testResult,
     )
@@ -504,6 +552,7 @@ describe('settings controller', () => {
       onError: vi.fn(),
     })
     await settings.open()
+    await openAccountPage()
     expect(node('config-base-url').value).toBe(customBaseUrl)
     node('config-base-url').value = provider.baseUrl
     node('config-base-url').dispatch('input')
@@ -514,6 +563,7 @@ describe('settings controller', () => {
 
     expect(test.mock.calls[0]?.[0]).toEqual({
       providerId: provider.id,
+      accountId: 'deepseek',
       baseUrl: provider.baseUrl,
       apiKey: 'temporary-key',
     })
@@ -523,6 +573,7 @@ describe('settings controller', () => {
     await vi.waitFor(() => expect(save).toHaveBeenCalledOnce())
     expect(save.mock.calls[0]?.[0]).toMatchObject({
       providerId: provider.id,
+      accountId: 'deepseek',
       baseUrl: provider.baseUrl,
       apiKey: 'temporary-key',
       model: 'deepseek-reasoner',
@@ -576,8 +627,14 @@ describe('settings controller', () => {
     const pending = deferred<ConfigSnapshot>()
     const save = vi.fn(async () => pending.promise)
     const onSaved = vi.fn(async () => undefined)
-    const settings = createSettingsController({ client: client({ save }), onSaved, onError: vi.fn() })
+    const configured = withAccount(snapshot)
+    const settings = createSettingsController({
+      client: client({ get: async () => configured, save }),
+      onSaved,
+      onError: vi.fn(),
+    })
     await settings.open()
+    await openAccountPage()
     node('config-api-key').value = 'one-shot-secret'
     node('config-api-key').dispatch('input')
     node('config-test').dispatch('click')

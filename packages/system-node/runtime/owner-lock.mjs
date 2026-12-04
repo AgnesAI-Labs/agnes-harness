@@ -1,18 +1,37 @@
 import { randomUUID } from 'node:crypto'
-import { linkSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, linkSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { sep } from 'node:path'
+
+const waiting = new Int32Array(new SharedArrayBuffer(4))
+const windows = sep === '\\'
+const isTransientBusy = (error) =>
+  windows && (error?.code === 'EBUSY' || error?.code === 'EPERM' || error?.code === 'EACCES')
+
+function retryWindowsBusy(action, budgetMs = 100) {
+  const deadline = performance.now() + budgetMs
+  for (;;) {
+    try {
+      return action()
+    } catch (error) {
+      if (!isTransientBusy(error) || performance.now() >= deadline) throw error
+      Atomics.wait(waiting, 0, 0, 5)
+    }
+  }
+}
 
 export function pidExists(pid) {
   try {
     process.kill(pid, 0)
     return true
   } catch (error) {
+    // EPERM means the process exists with higher privilege/isolation; only ESRCH proves it exited.
     return error.code !== 'ESRCH'
   }
 }
 
 export function readLockOwner(lock) {
   try {
-    const bytes = readFileSync(lock, 'utf8'),
+    const bytes = retryWindowsBusy(() => readFileSync(lock, 'utf8')),
       holder = JSON.parse(bytes),
       token = holder?.token
     return holder && Number.isSafeInteger(holder.pid) && holder.pid > 0 && typeof token === 'string'
@@ -29,7 +48,7 @@ export function readLockOwner(lock) {
 
 function removeLockFile(lock) {
   try {
-    unlinkSync(lock)
+    retryWindowsBusy(() => unlinkSync(lock))
   } catch (error) {
     if (error.code !== 'ENOENT') throw error
   }
@@ -38,16 +57,30 @@ function removeLockFile(lock) {
 /** True when this holder created the lock; false only when it already exists. Any other failure is thrown. */
 export function acquireOwnerFileLock(lock, owner) {
   const pending = `${lock}.${randomUUID()}.tmp`
+  let acquired = false
   try {
     writeFileSync(pending, JSON.stringify(owner), { flag: 'wx', mode: 0o600, flush: true })
-    linkSync(pending, lock)
-    return true
+    try {
+      retryWindowsBusy(() => linkSync(pending, lock))
+      acquired = true
+    } catch (error) {
+      if (error.code !== 'EEXIST' && !(isTransientBusy(error) && existsSync(lock))) throw error
+    }
   } catch (error) {
-    if (error.code === 'EEXIST') return false
+    try {
+      removeLockFile(pending)
+    } catch {
+      // Preserve primary error.
+    }
     throw error
-  } finally {
-    rmSync(pending, { force: true })
   }
+  try {
+    removeLockFile(pending)
+  } catch (cleanup) {
+    // Never throw after lock acquisition (would leave `lock` orphaned and self-deadlock).
+    if (!acquired) throw cleanup
+  }
+  return acquired
 }
 
 /**
@@ -57,20 +90,32 @@ export function acquireOwnerFileLock(lock, owner) {
 export function takeOverOwnerFileLock(lock, seenToken) {
   const away = `${lock}.${randomUUID()}.stale`
   try {
-    renameSync(lock, away)
+    retryWindowsBusy(() => renameSync(lock, away))
   } catch (error) {
     if (error.code === 'ENOENT') return
     throw error
   }
+  let removeAway = false
   try {
-    if (readLockOwner(away)?.token === seenToken) return
+    if (readLockOwner(away)?.token === seenToken) {
+      removeAway = true
+      return
+    }
     try {
-      linkSync(away, lock)
+      retryWindowsBusy(() => linkSync(away, lock))
+      removeAway = true
     } catch (error) {
-      if (error.code !== 'EEXIST') throw error
+      if (error.code === 'EEXIST') removeAway = true
+      else throw error
     }
   } finally {
-    rmSync(away, { force: true })
+    if (removeAway) {
+      try {
+        removeLockFile(away)
+      } catch {
+        // Inert `.stale` leftovers never block lock acquisition.
+      }
+    }
   }
 }
 

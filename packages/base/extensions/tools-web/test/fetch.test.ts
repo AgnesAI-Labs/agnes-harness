@@ -75,7 +75,97 @@ describe('web_fetch tool', () => {
       .join('')
     expect(new TextEncoder().encode(text).length).toBeLessThan(8192)
     expect(text).toContain('stored text is also partial')
-    expect(output.structured).toBeUndefined()
+    // The cut in figures: those of the notice, what is shown, and the stored copy when there is one.
+    const note = /\n\[truncated: (\d+) bytes, (\d+) lines;[^\n]*\]\n/.exec(text)
+    if (!note) throw new Error('missing truncation notice')
+    const bytes = (value: string) => new TextEncoder().encode(value).length
+    const head = text.slice(0, note.index),
+      tail = text.slice(note.index + note[0].length)
+    const ref = output.content.find((block) => block.type === 'ref')
+    expect(output.structured).toEqual({
+      truncation: {
+        totalBytes: Number(note[1]),
+        totalLines: Number(note[2]),
+        shownBytes: bytes(head) + bytes(tail),
+        shownLines: head.split('\n').length + tail.split('\n').length,
+        storedBytes: fail ? 0 : Number(note[1]),
+        ...(ref?.type === 'ref' ? { uri: `artifact://${ref.ref.sha256}?size=${ref.ref.size}` } : {}),
+      },
+    })
+    expect(ref === undefined).toBe(fail)
+  })
+  // A subagent child offered no read or grep was told to call read for the rest of a long page.
+  it.each([
+    [['read', 'grep'], 'call read with that full path, ?size= included, and an offset/limit, or grep'],
+    [['read'], 'call read with that full path, ?size= included, and an offset/limit]'],
+    [['grep'], 'To search it, grep that full path, ?size= included]'],
+    [['shell'], 'No tool offered in this request can read it: work from what is shown here'],
+  ])('names only offered tools to read the rest of a truncated page: %j', async (offered, hint) => {
+    const base = fakeToolContext({ outputMaxBytes: 8192 })
+    const ctx = {
+      ...base,
+      net: {
+        ...base.net,
+        fetchPublic: async () => result('正文'.repeat(10_000), 'text'),
+      },
+      tools: {
+        ...base.tools,
+        availability: (name: string) =>
+          (offered as string[]).includes(name)
+            ? { status: 'offered' as const, message: 'offered' }
+            : { status: 'unavailable' as const, message: 'not offered' },
+      },
+    }
+    const output = await webFetchTool.execute({ url: 'https://example.com' }, ctx)
+    const text = output.content.map((v) => (v.type === 'text' ? v.text : '')).join('')
+    expect(text).toContain('full output stored at artifact://')
+    expect(text).toContain(hint)
+    if (!offered.includes('read')) expect(text).not.toContain('call read')
+    if (!offered.includes('grep')) expect(text).not.toContain('grep that')
+  })
+  // A code-mode preset (ptc) reports read and grep as `mode`-unavailable though run_code calls
+  // them, and was told nothing could read the stored page.
+  type Reach =
+    | 'deferred'
+    | 'mode'
+    | 'unknown'
+    | 'request_selection'
+    | 'policy'
+    | 'catalog'
+    | 'model_capability'
+  it.each<[Reach, Reach, string]>([
+    ['mode', 'mode', 'call read with that full path, ?size= included, and an offset/limit, or grep'],
+    ['unknown', 'unknown', 'call read with that full path, ?size= included, and an offset/limit, or grep'],
+    ['policy', 'mode', 'To search it, grep that full path, ?size= included]'],
+    [
+      'deferred',
+      'request_selection',
+      'load read with tool_describe, then call it with that full path, ?size= included, and an offset/limit]',
+    ],
+    ['catalog', 'deferred', 'load grep with tool_describe, then grep that full path, ?size= included]'],
+    ['request_selection', 'model_capability', 'No tool offered in this request can read it'],
+  ])('reads a truncated page with read %s and grep %s', async (read, grep, hint) => {
+    const base = fakeToolContext({ outputMaxBytes: 8192 })
+    const state = (reach: Reach) =>
+      reach === 'deferred'
+        ? { status: 'deferred' as const, message: 'deferred' }
+        : { status: 'unavailable' as const, reason: reach, message: 'unavailable' }
+    const ctx = {
+      ...base,
+      net: { ...base.net, fetchPublic: async () => result('正文'.repeat(10_000), 'text') },
+      tools: {
+        ...base.tools,
+        availability: (name: string) =>
+          name === 'read'
+            ? state(read)
+            : name === 'grep'
+              ? state(grep)
+              : { status: 'offered' as const, message: 'offered' },
+      },
+    }
+    const output = await webFetchTool.execute({ url: 'https://example.com' }, ctx)
+    const text = output.content.map((v) => (v.type === 'text' ? v.text : '')).join('')
+    expect(text).toContain(hint)
   })
   it('does not fall back to ambient fetch when the host is old', async () => {
     const output = await webFetchTool.execute({ url: 'https://example.com' }, fakeToolContext())

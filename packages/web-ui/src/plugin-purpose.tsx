@@ -139,6 +139,19 @@ export function pluginIncludes(
   return ''
 }
 
+/**
+ * A package whose content is only Bundle configuration (agents, presets) has no surface of its own
+ * to appear on: it is chosen when a conversation starts. That is a fact, not a failed read. A
+ * package with any tool, skill or plugin row is not one, even while those are not running: the
+ * same test the Host uses to call such a package ready.
+ */
+const configurationOnly = (item: PluginPurposeItem): 'agents' | 'presets' | undefined => {
+  if (item.contributions.length || item.presentation?.rows.length !== 0) return undefined
+  if (item.agents?.length) return 'agents'
+  // Bundles without a launch entry add presets to compositions; there is no agent to choose.
+  return (item.presentation.includes?.counts?.bundles ?? 0) > 0 ? 'presets' : undefined
+}
+
 /** The row's small line describes the package's declared capabilities and static counts. */
 export function PluginPurposeBadges({
   item,
@@ -244,13 +257,17 @@ export function PluginPurposeSections({
           )}
         </section>
       )}
-      {(!section || (section === 'overview' && !!value?.appearsIn.length)) && (
+      {(!section || section === 'overview') && (
         <section data-testid="plugin-appears-detail" className="plugin-purpose-card">
           <h3>{t('appears')}</h3>
-          <p>
+          <p data-testid="plugin-appears">
             {value?.appearsIn.length
               ? value.appearsIn.map((surface) => t(`surface.${surface}`)).join(' · ')
-              : t('unavailable')}
+              : configurationOnly(item) === 'agents'
+                ? t('conversationOnly')
+                : configurationOnly(item) === 'presets'
+                  ? t('none')
+                  : t('unavailable')}
           </p>
         </section>
       )}

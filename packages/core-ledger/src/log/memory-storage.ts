@@ -1,5 +1,9 @@
-import { admitFanOut, inheritAncestorScopeIds } from '@agnes/core-child-control/child/admission'
-import { addMicro, fitsCap } from '@agnes/core-child-control/child/credits'
+import {
+  admitFanOut,
+  checkReservationScopes,
+  inheritAncestorScopeIds,
+} from '@agnes/core-child-control/child/admission'
+import { addMicro } from '@agnes/core-child-control/child/credits'
 import type { ChildControlStore } from '@agnes/core-child-control/child/store'
 import {
   type BeginChildAttemptInput,
@@ -578,19 +582,22 @@ export class MemoryStorage extends MemoryStorageBase implements StorageAdapter, 
     if (!root) return { status: 'refused', reason: 'budget', message: 'tree budget scope is missing' }
     const parentTask = this.childTasks.get(input.parentKey) ?? null
     const ancestorScopeIds = inheritAncestorScopeIds(parentTask, root.scopeId)
-    const budgetRefusal = checkAncestorBudget(
+    const budgetCheck = checkAncestorBudget(
       this.scopes,
       this.childTasks,
+      input.rootTaskId,
       ancestorScopeIds,
       input.childCapMicro,
       input.maxFanOut,
     )
-    if (budgetRefusal) return { status: 'refused', reason: 'budget', message: budgetRefusal }
+    if (!budgetCheck.ok) return { status: 'refused', reason: 'budget', message: budgetCheck.message }
 
     const parent = this.books.get(input.parentKey)
     if (!parent) throw new CoreError('E_STORAGE_FAULT', 'parent session missing', { parent: input.parentKey })
     if (this.books.has(input.childKey))
       throw new CoreError('E_STORAGE_FAULT', 'child key exists', { childKey: input.childKey })
+    if (this.workspaces.has(input.workspaceId))
+      throw new CoreError('E_STORAGE_FAULT', 'child workspace exists', { workspaceId: input.workspaceId })
     this.books.set(input.childKey, {
       events: [],
       integrity: new Map(),
@@ -639,6 +646,9 @@ export class MemoryStorage extends MemoryStorageBase implements StorageAdapter, 
       stateRevision: 1,
       controlFormat: CHILD_CONTROL_FORMAT,
     }
+    const floor = budgetCheck.grantedFloorMicro
+    if (floor !== undefined)
+      Object.defineProperty(record, 'unboundedFloorMicro', { value: floor, enumerable: true })
     this.childTasks.set(input.childKey, record)
     this.creationIndex.set(input.creationId, input.childKey)
     this.workspaces.set(input.workspaceId, {
@@ -743,17 +753,9 @@ export class MemoryStorage extends MemoryStorageBase implements StorageAdapter, 
         }
       return { ok: true, permitId: prior.permitId, status: prior.status, existing: true }
     }
-    const scopes: BudgetScopeRecord[] = []
-    for (const id of req.scopeIds) {
-      const scope = this.scopes.get(id)
-      if (!scope) return { ok: false, reason: 'invalid', message: `unknown budget scope ${id}` }
-      scopes.push(scope)
-    }
-    for (const scope of scopes) {
-      if (!fitsCap(scope.settledMicro, scope.heldMicro, req.qMicro, scope.capMicro))
-        return { ok: false, reason: 'cap', message: `reservation exceeds cap on ${scope.scopeId}` }
-    }
-    for (const scope of scopes) scope.heldMicro = addMicro(scope.heldMicro, req.qMicro)
+    const check = checkReservationScopes(req, (id) => this.scopes.get(id))
+    if (!check.ok) return check
+    for (const scope of check.scopes) scope.heldMicro = addMicro(scope.heldMicro, req.qMicro)
     const permitId = `p${++this.permitSeq}`
     this.reservations.set(permitId, {
       permitId,
@@ -769,6 +771,8 @@ export class MemoryStorage extends MemoryStorageBase implements StorageAdapter, 
   }
 
   async settleOrigin(req: SettleRequest): Promise<void> {
+    if (req.actualMicro !== null && req.actualMicro < 0n)
+      throw new CoreError('E_BUDGET', 'negative settlement')
     const reservation = this.reservations.get(req.permitId)
     if (!reservation) throw new CoreError('E_BUDGET', 'unknown reservation', { permitId: req.permitId })
     const currentGen = this.writerGens.get(reservation.rootTaskId) ?? 1

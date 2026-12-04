@@ -750,6 +750,13 @@ const AGNES_DEFS: Record<string, TSchema> = {
   SessionVoiceTranscribeResult: AgnesGen.SessionVoiceTranscribeResult,
   SessionVoiceSpeakParams: AgnesGen.SessionVoiceSpeakParams,
   SessionVoiceSpeakResult: AgnesGen.SessionVoiceSpeakResult,
+  MediaKind: AgnesGen.MediaKind,
+  MediaWire: AgnesGen.MediaWire,
+  MediaCandidateSource: AgnesGen.MediaCandidateSource,
+  MediaCandidate: AgnesGen.MediaCandidate,
+  MediaSlotSelection: AgnesGen.MediaSlotSelection,
+  MediaCatalogResult: AgnesGen.MediaCatalogResult,
+  MediaReferenceImage: AgnesGen.MediaReferenceImage,
   SessionPreferences: AgnesGen.SessionPreferences,
   SessionRenameParams: AgnesGen.SessionRenameParams,
   SessionArchiveParams: AgnesGen.SessionArchiveParams,
@@ -4858,6 +4865,51 @@ const AGNES_SAMPLES: Record<string, Sample> = {
     ],
     note: 'read-aloud result: base64 mp3 and its fixed mime type',
   },
+  MediaKind: {
+    valid: 'image',
+    invalid: ['audio', ''],
+    note: 'media generation kind enum',
+  },
+  MediaWire: {
+    valid: 'openrouter-images',
+    invalid: ['unknown'],
+    note: 'media wire protocol enum',
+  },
+  MediaCandidateSource: {
+    valid: 'existing-auto',
+    invalid: ['other'],
+    note: 'media candidate origin enum',
+  },
+  MediaCandidate: {
+    valid: {
+      route: 'account-or',
+      model: 'google/gemini-2.5-flash-image',
+      label: 'Gemini Image',
+      accountId: 'or',
+      accountLabel: 'OpenRouter',
+      source: 'existing-auto',
+      mediaKind: 'image',
+      wire: 'openrouter-images',
+      supportsReferenceImage: true,
+    },
+    invalid: [{ route: 'r' }],
+    note: 'resolved media candidate entry',
+  },
+  MediaSlotSelection: {
+    valid: { route: 'account-or', model: 'google/gemini-2.5-flash-image', automatic: true },
+    invalid: [{ route: '' }],
+    note: 'selected default media slot target',
+  },
+  MediaCatalogResult: {
+    valid: { candidates: [], imageReason: 'unconfigured' },
+    invalid: [{}],
+    note: 'media catalog response',
+  },
+  MediaReferenceImage: {
+    valid: { data: 'AAAA', mimeType: 'image/png' },
+    invalid: [{ data: '', mimeType: 'image/gif' }],
+    note: 'reference image for image-to-image',
+  },
   WorkspaceEntry: {
     valid: {
       path: '/workspace/project',
@@ -7804,6 +7856,26 @@ PackageAdminSamples.ContributionBinding = {
   invalid: [{ lifetime: 'profile', availability: 'active' }],
   note: 'Current roster authority binding',
 }
+Object.assign(PackageAdminSamples, {
+  PackageMcpId: {
+    valid: 'career-map',
+    invalid: ['Career Map', 'mcp/career-map', ''],
+    note: 'MCP connection id',
+  },
+  PackageRequiredMcp: {
+    valid: { id: 'career-map', bundles: ['@fixture/career#workflow'] },
+    invalid: [{ id: 'career-map', bundles: [] }, { id: 'career-map' }],
+    note: 'Required MCP connection and the bundles that need it',
+  },
+  PackageMcpRequirement: {
+    valid: { id: 'career-map', bundles: ['@fixture/career#workflow'], configured: false },
+    invalid: [
+      { id: 'career-map', bundles: ['@fixture/career#workflow'] },
+      { id: 'career-map', configured: true },
+    ],
+    note: 'Required MCP connection and whether it is configured, enabled and trusted',
+  },
+})
 const communityRelease = {
   version: '1.0.0',
   source: { type: 'git', ref: `git:https://github.com/acme/reports.git#${'a'.repeat(40)}` },
@@ -9191,6 +9263,9 @@ const DEFS_BY_FILE: Record<string, Record<string, TSchema>> = {
     PresentationRoleSelections: PackageAdminGen.PresentationRoleSelections,
     PresentationRoleState: PackageAdminGen.PresentationRoleState,
 
+    PackageMcpId: PackageAdminGen.PackageMcpId,
+    PackageMcpRequirement: PackageAdminGen.PackageMcpRequirement,
+    PackageRequiredMcp: PackageAdminGen.PackageRequiredMcp,
     PackagePresentation: PackageAdminGen.PackagePresentation,
     PluginConfigAudit: PackageAdminGen.PluginConfigAudit,
     PluginConfigEntry: PackageAdminGen.PluginConfigEntry,

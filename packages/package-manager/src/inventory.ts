@@ -112,6 +112,19 @@ export function isRuntimePackageEligible(
   return row.enabled && row.trusted && row.blockers.length === 0
 }
 
+/**
+ * The package carries only Bundle configuration: presets and launch entries, read by sessions from
+ * the verified tree. It declares no contributions and no plugin rows, so nothing of it executes.
+ * A package declaring nothing at all is not one (and installation already refuses it).
+ */
+export function isConfigurationOnlyPackage(
+  row: Pick<InstalledPackage, 'contributions' | 'presentation' | 'entry'> | undefined,
+): boolean {
+  if (!row || row.contributions.length > 0 || !row.presentation || row.presentation.rows.length > 0)
+    return false
+  return (row.presentation.includes?.counts?.bundles ?? 0) > 0 || (row.entry.agents?.length ?? 0) > 0
+}
+
 /** A candidate/rollback snapshot may be prepared before enable, but never for an untrusted/blocked row. */
 export function isSnapshotPackageEligible(row: Pick<InstalledPackage, 'trusted' | 'blockers'>): boolean {
   return row.trusted && row.blockers.length === 0

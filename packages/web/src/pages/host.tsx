@@ -225,6 +225,9 @@ export function bindHomeRouting(): () => void {
     try {
       if (page && PAGE_ID.test(page)) {
         const tab = params.get('tab')
+        const segment = params.get('segment')
+        const selection =
+          tab || segment ? { ...(tab ? { tab } : {}), ...(segment ? { segment } : {}) } : undefined
         const owner = params.get('pagePackage')
         const destination = !owner && Object.hasOwn(LEGACY_PAGES, page) ? (LEGACY_PAGES[page] ?? page) : page
         const nextWorkspace = skillsWorkspaceId(params)
@@ -237,19 +240,21 @@ export function bindHomeRouting(): () => void {
         }
         const ref = owner ? `${owner}#${destination}` : undefined
         const current = homeNavigation.getSnapshot()
-        const selection = current?.selection
+        const currentSelection = current?.selection as Record<string, unknown> | undefined
+        const selectionKeys = selection ? Object.keys(selection) : []
+        const sameSelection = selection
+          ? Boolean(
+              currentSelection &&
+                Object.keys(currentSelection).length === selectionKeys.length &&
+                selectionKeys.every(
+                  (key) => currentSelection[key] === selection[key as keyof typeof selection],
+                ),
+            )
+          : currentSelection === undefined
         // The settings address can traverse history without changing the page underneath it.
-        if (
-          sameWorkspace &&
-          current?.id === destination &&
-          current.pageRef === ref &&
-          (tab
-            ? selection && Object.keys(selection).length === 1 && (selection as { tab?: string }).tab === tab
-            : selection === undefined)
-        )
-          return
-        if (ref) homeNavigation.openRef(ref, tab ? { tab } : undefined)
-        else homeNavigation.open(destination, tab ? { tab } : undefined)
+        if (sameWorkspace && current?.id === destination && current.pageRef === ref && sameSelection) return
+        if (ref) homeNavigation.openRef(ref, selection)
+        else homeNavigation.open(destination, selection)
       } else homeNavigation.close()
     } finally {
       restoring = false
@@ -265,7 +270,9 @@ export function bindHomeRouting(): () => void {
     const url = localLocationUrl()
     const before = url.href
     const scopedSkills = skillsWorkspaceId(url.searchParams)
-    const tab = (requested?.selection as { tab?: unknown } | undefined)?.tab
+    const selection = requested?.selection as { tab?: unknown; segment?: unknown } | undefined
+    const tab = selection?.tab
+    const segment = selection?.segment
     // A page opened inside a page (`view=…`) belongs to that page and tab; another one starts at its top.
     if (
       url.searchParams.get('page') !== (requested?.id ?? null) ||
@@ -279,6 +286,8 @@ export function bindHomeRouting(): () => void {
     else url.searchParams.delete('pagePackage')
     if (requested && typeof tab === 'string') url.searchParams.set('tab', tab)
     else url.searchParams.delete('tab')
+    if (requested && typeof segment === 'string') url.searchParams.set('segment', segment)
+    else url.searchParams.delete('segment')
     // A plain tab click neither creates a scoped link nor carries that scope to another page.
     if (!isDraftRoute(url.searchParams) && scopedSkills !== skillsWorkspaceId(url.searchParams))
       url.searchParams.delete('workspaceId')

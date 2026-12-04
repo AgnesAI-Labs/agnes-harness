@@ -181,6 +181,13 @@ export { Badge } from './ui/badge.js'
 export { useBadgePresence } from './ui/badge-presence.js'
 export { Banner, type BannerProps } from './ui/banner.js'
 export { Button, type ButtonProps } from './ui/button.js'
+export { CatalogCard, type CatalogCardProps } from './ui/catalog-card.js'
+export {
+  type CatalogCategoryChipItem,
+  CatalogCategoryChips,
+  type CatalogCategoryChipsProps,
+} from './ui/catalog-category-chips.js'
+export { CatalogIcon, type CatalogIconProps, type CatalogIconTone } from './ui/catalog-icon.js'
 export { ChannelIcon } from './ui/channel-icon.js'
 export { Chart, type ChartProps, type ChartSeries } from './ui/chart.js'
 export { CompletionCheck, type CompletionCheckProps } from './ui/completion-check.js'

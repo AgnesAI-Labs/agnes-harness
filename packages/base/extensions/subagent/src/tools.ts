@@ -618,13 +618,15 @@ export function subagentCollectTool(deps: SubagentDeps): ToolDef<typeof collectP
       try {
         result = await ctx.subagent.collect(args.childKey, { wait: args.wait ?? true })
       } catch (error) {
-        return controlFailure(error)
+        const ext = missedChild(error) ? externalChild(ctx.session.key, args.childKey)?.listing : undefined
+        if (!ext) return controlFailure(error)
+        const status = ext.status === 'starting' ? 'running' : ext.status
+        result = { childKey: ext.id, status, ...(ext.text ? { text: ext.text } : {}) }
       }
       if (result.childKey !== args.childKey) return fail('subagent backend returned a mismatched child key')
 
       const runtime = runtimeOf(deps)
-      const sessionKey = ctx.session.key
-      const state = runtime.sessions.get(sessionKey)
+      const state = runtime.sessions.get(ctx.session.key)
       const record = state?.children.get(args.childKey)
       const details: Record<string, JsonValue> = {
         childKey: result.childKey,
@@ -645,16 +647,14 @@ export function subagentCollectTool(deps: SubagentDeps): ToolDef<typeof collectP
       if (!isActiveChild(result) && record) {
         record.running = false
         if (state?.children.get(args.childKey) === record) state.children.delete(args.childKey)
-        if (state) prune(runtime, sessionKey, state)
+        if (state) prune(runtime, ctx.session.key, state)
       }
 
       // A failed or cancelled child says so ahead of anything it wrote; other results are the text.
       const reason = result.status === 'failed' ? childFailureSuffix(result) : ''
       const status = `child ${args.childKey}: ${result.status}${reason}${reason ? '.' : ''}`
-      const text =
-        reason || result.status === 'cancelled'
-          ? [status, result.text].filter(Boolean).join('\n')
-          : (result.text ?? status)
+      const prefix = result.status === 'failed' || result.status === 'cancelled'
+      const text = prefix ? [status, result.text].filter(Boolean).join('\n') : (result.text ?? status)
       return {
         content: [{ type: 'text', text }],
         details,

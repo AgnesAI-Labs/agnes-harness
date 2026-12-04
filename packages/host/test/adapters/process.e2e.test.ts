@@ -99,4 +99,64 @@ describe.skipIf(process.platform === 'win32')('Host interactive processes', () =
     ).rejects.toThrow('E_FS_DENIED')
     await exec.killAll()
   })
+  // A daemon such as nginx forks, moves to its own session and keeps the command's output open.
+  // Stopping the process group cannot reach it, and 'close' waited for its end of file forever.
+  it.each([
+    ['ends by itself', ''],
+    ['is closed while running', '; sleep 30'],
+  ])(
+    'lets go of output a detached daemon still holds when the command %s',
+    async (_case, rest) => {
+      const daemon = `perl -e 'use POSIX; $| = 1; if (my $pid = fork) { print "daemon:$pid\\n"; exit 0 } POSIX::setsid(); sleep 30'`
+      const handle = await openLocalProcess({ argv: ['/bin/sh', '-c', `${daemon}${rest}`], cwd: tmpdir() })
+      let output = ''
+      handle.onOutput((chunk) => {
+        output += chunk.text
+      })
+      try {
+        await expect.poll(() => output, { timeout: 5_000 }).toMatch(/daemon:\d+/)
+        const started = Date.now()
+        if (rest) await handle.close()
+        expect(await handle.exited).toMatchObject({ detachedOutput: true })
+        await handle.close()
+        expect(Date.now() - started).toBeLessThan(2_500)
+      } finally {
+        const pid = Number(/daemon:(\d+)/.exec(output)?.[1])
+        try {
+          if (pid) process.kill(pid, 'SIGKILL')
+        } catch {
+          /* Already gone. */
+        }
+        await handle.close()
+      }
+    },
+    10_000,
+  )
+  // A closed read end killed a daemon that logged after the drain (SIGPIPE; EPIPE in Node).
+  it('keeps a detached daemon that logs after the drain alive, and forwards none of it', async () => {
+    const daemon = `perl -e 'use POSIX; $| = 1; if (my $pid = fork) { print "daemon:$pid\\n"; exit 0 } POSIX::setsid(); for (1..150) { print STDERR "tick\\n"; select(undef, undef, undef, 0.2) }'`
+    const handle = await openLocalProcess({ argv: ['/bin/sh', '-c', daemon], cwd: tmpdir() })
+    let output = ''
+    handle.onOutput((chunk) => {
+      output += chunk.text
+    })
+    let pid = 0
+    try {
+      expect(await handle.exited).toMatchObject({ code: 0, detachedOutput: true })
+      pid = Number(/daemon:(\d+)/.exec(output)?.[1])
+      expect(pid).toBeGreaterThan(0)
+      await handle.close()
+      const forwarded = output
+      await new Promise((r) => setTimeout(r, 2_000))
+      expect(() => process.kill(pid, 0)).not.toThrow()
+      expect(output).toBe(forwarded)
+    } finally {
+      try {
+        if (pid) process.kill(pid, 'SIGKILL')
+      } catch {
+        /* Already gone. */
+      }
+      await handle.close()
+    }
+  }, 10_000)
 })
