@@ -587,10 +587,6 @@ export async function guardedCommandResult(
   const hasStructured = Object.keys(merged).length > 0
   return {
     content: g.ref ? [block, refBlock(g.ref)] : [block],
-    ...(opts.fields
-      ? { details: merged, structured: merged }
-      : hasStructured
-        ? { structured: merged }
-        : {}),
+    ...(opts.fields ? { details: merged, structured: merged } : hasStructured ? { structured: merged } : {}),
   }
 }
