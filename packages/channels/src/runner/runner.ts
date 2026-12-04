@@ -62,9 +62,7 @@ type RunnerClient = {
   initialize: Client['initialize']
   apis: Client['apis']
   on: Client['on']
-  session: ConstructorParameters<typeof SessionCache>[0]['session'] & {
-    load(id: string, options?: Parameters<Client['session']['load']>[1]): Promise<unknown>
-  }
+  session: ConstructorParameters<typeof SessionCache>[0]['session']
   claim: Pick<Client['claim'], 'once'>
   approval: Pick<Client['approval'], 'decide'>
   call?: Client['call']

@@ -123,6 +123,28 @@ describe('SessionCache', () => {
     expect((await cache.get(key)).created).toBe(false)
   })
 
+  it('opens the saved conversation before restoring a cold channel binding', async () => {
+    const client = createFakeClient()
+    const cache = new SessionCache(
+      client,
+      { cwd: '/workspace', preset: 'channel' },
+      {
+        resolve: () => 'bound-conversation',
+      },
+    )
+    client.fireNotFound('bound-conversation')
+
+    const { session, created } = await cache.get('bot-route')
+
+    expect(session.id).toBe('bound-conversation')
+    expect(created).toBe(false)
+    expect(client.calls.find((call) => call.method === 'session.load')?.args).toEqual([
+      'bound-conversation',
+      { history: 'none' },
+    ])
+    expect(client.calls.some((call) => call.method === 'session.new')).toBe(false)
+  })
+
   it('coalesces concurrent opens and does not convert unrelated errors into session creation', async () => {
     const client = createFakeClient()
     const originalAttach = client.session.attach.bind(client.session)
