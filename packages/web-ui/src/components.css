@@ -3273,6 +3273,9 @@
     flex: 0 1 auto;
     max-width: 55%;
   }
+  .agnes-settings-drill > .agnes-settings-value:has(> .agnes-settings-tag) {
+    flex: 0 0 auto;
+  }
 
   /* An ID shown only because no name exists: small and monospace, never a title. */
   .agnes-settings-id {
