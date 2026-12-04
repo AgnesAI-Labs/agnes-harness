@@ -95,8 +95,9 @@ function SessionGroupBody({
   const { shown, hidden } = page
     ? { shown: rows, hidden: Math.max(0, page.total - rows.length) }
     : shownSessions(sorted, expanded, options.currentId)
+  const hasMorePages = !!page?.next && hidden > 0
   const toggleable = page
-    ? (!page.stale || page.loading) && page.loaded && (!!page.next || page.items.length > RECENT_SESSIONS)
+    ? (!page.stale || page.loading) && page.loaded && (hasMorePages || page.items.length > RECENT_SESSIONS)
     : sorted.length > RECENT_SESSIONS
   const pagedItem = (row: Row): ConversationItemType => {
     const title = untitled(options, t, row, 'nav.sessionFallback')
@@ -149,7 +150,7 @@ function SessionGroupBody({
               </Button>
             </p>
           )}
-          {page.loaded && page.items.length === 0 && !page.loading && (
+          {page.loaded && rows.length === 0 && !hasMorePages && !page.loading && (
             <p className="session-group-empty">{t('nav.empty.title')}</p>
           )}
         </>
@@ -164,14 +165,14 @@ function SessionGroupBody({
           disabled={(page?.loading && !page.refreshing) ?? false}
           onClick={() => {
             if (page) {
-              options.groupAction?.(id, page.next ? 'more' : 'collapse')
+              options.groupAction?.(id, hasMorePages ? 'more' : 'collapse')
               return
             }
             setExpanded(id, !expanded)
             redraw()
           }}
         >
-          {(page ? !page.next : expanded) ? t('nav.showLess') : t('nav.showMore', { count: hidden })}
+          {(page ? !hasMorePages : expanded) ? t('nav.showLess') : t('nav.showMore', { count: hidden })}
         </Button>
       )}
     </div>
@@ -303,7 +304,7 @@ function GroupedSections({
 }) {
   const [drag, setDrag] = useState<DragState>()
 
-  const sections = sectionViews(views, workspaces, t)
+  const sections = sectionViews(views, workspaces, t, channelBadges)
   // The chats workspace stays in `workspaces` for the chats section but never joins the saved order.
   const projects = workspaces.filter((workspace) => workspace.kind !== 'chats')
   const projectKeys = projects.map(workspaceKey)
@@ -475,7 +476,7 @@ function GroupedSections({
                   // The section body already owns `listId`; its rows take their own id.
                   listId={`${listId}-rows`}
                   rowItem={rowItem}
-                  preSorted={preSorted}
+                  preSorted={preSorted || section.id === 'channel-chats'}
                   channelBadges={channelBadges}
                 />
               )}
@@ -698,6 +699,7 @@ export function InventorySessions({
             redraw={() => redraw((value) => value + 1)}
             rowItem={(row) => item(row, false)}
             preSorted
+            channelBadges={mode === 'archived' ? undefined : channelBadges}
           />
         ) : (
           mainFlat.length > 0 && (

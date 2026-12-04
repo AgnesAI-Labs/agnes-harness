@@ -101,6 +101,7 @@ import { namedModels } from './model-picker/state.js'
 import type { ModelPickerOption } from './model-picker.js'
 import { businessAgentSuggestions } from './pages/business-agents.js'
 import { callChannel } from './pages/channel-api.js'
+import { channelsChanged } from './pages/channel-model.js'
 import { registerBuiltinHomeEntries } from './pages/entries.js'
 import { activeHomeEntry, bindHomeRouting, mountHomePages, watchActiveHomeEntry } from './pages/host.js'
 import { openPlugins } from './pages/plugins/route.js'
@@ -1350,6 +1351,7 @@ const sessionActions = createSessionActions({
   // stale as well, otherwise a pin only shows up after a page reload.
   changed: () => {
     sessionInventory.invalidate()
+    channelsChanged()
     return list()
   },
   renamed: (id, title) => {
@@ -1399,7 +1401,10 @@ const sessionActions = createSessionActions({
 sessionInventory.bind({
   list: (params) => client.session.list(params),
   restore: (id) => client.session.archive(id, false),
-  changed: () => list(),
+  changed: () => {
+    channelsChanged()
+    return list()
+  },
   error: showError,
 })
 /**

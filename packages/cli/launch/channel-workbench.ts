@@ -108,14 +108,12 @@ export function channelWorkbench(client: Client) {
                 label: instance.label,
                 connection: connection ? { channel: connection.channel, daemon: connection.daemon } : null,
                 version: health?.version ?? 0,
-                bindings: bindings
-                  .filter((binding) => ownedById.has(binding.sessionId))
-                  .map(({ sessionId, label, state }) => ({
-                    sessionId,
-                    label,
-                    state,
-                    sessionTitle: ownedById.get(sessionId)?.title || sessionId,
-                  })),
+                bindings: bindings.flatMap(({ sessionId, label, state }) => {
+                  const session = ownedById.get(sessionId)
+                  return session
+                    ? [{ sessionId, label, state, sessionTitle: session.title || sessionId, session }]
+                    : []
+                }),
                 unavailable: bindings.some((binding) => !ownedById.has(binding.sessionId)),
                 statusUnavailable: !health,
                 recovery: health?.recovery === true,

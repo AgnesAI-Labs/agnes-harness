@@ -124,7 +124,7 @@ it('renders compact channel badges on bound sidebar session rows only when chann
       const boundRow = host.querySelector('[data-session="session-bound"]')
       const badge = boundRow?.querySelector('[data-testid="session-channel-badge"]')
       expect(badge).not.toBeNull()
-      expect(badge?.getAttribute('aria-label')).toContain('Platform Ops')
+      expect(badge?.getAttribute('aria-label')).toBe('Feishu')
     })
     expect(
       host.querySelector('[data-session="session-local"] [data-testid="session-channel-badge"]'),

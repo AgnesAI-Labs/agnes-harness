@@ -1,4 +1,4 @@
-import type { ChannelManifest, InstalledChannelSummary } from '@agnes/protocol'
+import type { ChannelManifest, InstalledChannelSummary, SessionMeta } from '@agnes/protocol'
 
 export type Provider = {
   extension: string
@@ -22,7 +22,7 @@ export type ManagedInstance = {
   label?: string
   connection: { channel: string; daemon: string } | null
   version: number
-  bindings: { sessionId: string; sessionTitle: string; label: string; state: string }[]
+  bindings: { sessionId: string; sessionTitle: string; label: string; state: string; session?: SessionMeta }[]
   unavailable: boolean
   statusUnavailable?: boolean
   recovery?: boolean

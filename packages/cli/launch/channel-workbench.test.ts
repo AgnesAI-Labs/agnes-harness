@@ -184,7 +184,15 @@ it('returns only visible connection summaries and owned binding and session labe
             label: 'Chat bot',
             connection: { channel: 'connected', daemon: 'connected' },
             version: 7,
-            bindings: [{ sessionId: 'owned', sessionTitle: 'Owned session', label: 'Team', state: 'active' }],
+            bindings: [
+              {
+                sessionId: 'owned',
+                sessionTitle: 'Owned session',
+                label: 'Team',
+                state: 'active',
+                session: { sessionId: 'owned', title: 'Owned session', cwd: 'D:/owned' },
+              },
+            ],
             unavailable: true,
             statusUnavailable: false,
             recovery: false,

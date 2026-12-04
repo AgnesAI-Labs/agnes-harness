@@ -1,3 +1,4 @@
+import type { SessionMeta } from '@agnes/protocol'
 import { createExternalStore } from '@agnes/web-ui'
 import { CHANNELS_CHANGED, PLUGINS_INVALIDATED } from '../pages/channel-model.js'
 import { channelName } from '../pages/channel-name.js'
@@ -6,9 +7,9 @@ import type { ChannelAvailability, ChannelOverview } from '../pages/channel-type
 export type ChannelCaller = <T = unknown>(method: string, params: unknown) => Promise<T>
 
 export type SessionBindingBadge = Readonly<{
-  targetLabel: string
   providerName: string
-  count: number
+  icon?: string | undefined
+  session?: SessionMeta | undefined
 }>
 
 type ChannelBindingsSnapshot = Readonly<{
@@ -36,16 +37,11 @@ function projectOverviewBadges(overview: ChannelOverview | undefined): Record<st
     const providerName = channelName(group.provider.manifest, zh)
     for (const instance of group.instances) {
       for (const binding of instance.bindings) {
-        if (binding.state !== 'active') continue
-        const existing = bySession[binding.sessionId]
-        if (existing) {
-          bySession[binding.sessionId] = { ...existing, count: existing.count + 1 }
-        } else {
-          bySession[binding.sessionId] = {
-            targetLabel: binding.label || binding.sessionTitle,
-            providerName,
-            count: 1,
-          }
+        if (binding.state !== 'active' && binding.state !== 'waiting') continue
+        bySession[binding.sessionId] ??= {
+          providerName,
+          icon: group.provider.manifest.icon,
+          session: binding.session,
         }
       }
     }
@@ -90,12 +86,13 @@ function createChannelBindingsStore() {
             update(EMPTY_BINDINGS)
             return
           }
+          let available = snapshot.available
           try {
             const avail = await activeCaller<Partial<ChannelAvailability>>('channels.availability', {})
             if (mine !== epoch) continue
             const providers = Array.isArray(avail?.providers) ? avail.providers : []
             const installed = Array.isArray(avail?.installedChannels) ? avail.installedChannels : []
-            const available = providers.length > 0 || installed.length > 0
+            available = providers.length > 0 || installed.length > 0
             if (!available) {
               update({ available: false, loaded: true, bySession: {} })
               continue
@@ -108,7 +105,7 @@ function createChannelBindingsStore() {
             if (mine !== epoch) continue
             update({ available: true, loaded: true, bySession: projectOverviewBadges(overview) })
           } catch {
-            if (mine === epoch) update({ available: false, loaded: true, bySession: {} })
+            if (mine === epoch) update({ ...snapshot, available, loaded: true })
           }
         } while (dirty && listeners.size > 0)
       } finally {
@@ -134,6 +131,7 @@ function createChannelBindingsStore() {
       const nextCaller = channelCaller.getSnapshot()
       if (nextCaller === lastCaller) return
       lastCaller = nextCaller
+      update(EMPTY_BINDINGS)
       invalidate()
     })
   }

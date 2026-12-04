@@ -123,7 +123,7 @@
     flex-wrap: wrap;
     gap: var(--s8);
   }
-  /* Session header and read-only sidebar channel badge. */
+  /* Session header slots and channel branding. */
   .conversation-session-header {
     display: flex;
     align-items: center;
@@ -139,11 +139,19 @@
     align-items: center;
     justify-content: center;
     flex: none;
-    margin-left: var(--s4);
     color: var(--agnes-text-tertiary);
+    --channel-mark-size: 1rem;
   }
-  .session-channel-mark .icon {
-    width: 0.75rem;
-    height: 0.75rem;
+  .session-channel-mark > span {
+    display: inline-flex;
+  }
+  .session-channel-mark :is(img, .icon) {
+    width: var(--channel-mark-size);
+    height: var(--channel-mark-size);
+    object-fit: contain;
+    border-radius: var(--radius-xs);
+  }
+  .task-heading .session-channel-mark {
+    --channel-mark-size: 1.125rem;
   }
 }

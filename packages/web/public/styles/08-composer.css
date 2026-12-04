@@ -94,7 +94,8 @@
   body:has(#empty-state:not([hidden])) main:has(> #notice:not(:empty), > .agh-banner) {
     padding-top: 2.75rem;
   }
-  body:has(#empty-state:not([hidden])) .topbar .task-heading,
+  /* A bound channel already has a conversation identity before its first message. */
+  body:has(#empty-state:not([hidden])) .topbar .task-heading:not(:has(> .session-channel-mark)),
   body:has(#empty-state:not([hidden])) .session-tabs-bar {
     display: none;
   }

@@ -9,6 +9,11 @@ import { flushSync } from 'react-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { readWebStyleSource } from '../../../tools/web-style-source.mjs'
 import {
+  type ChannelCaller,
+  registerChannelCaller,
+  resetChannelBindingsRuntime,
+} from '../src/channels/draft-channel-state.js'
+import {
   RECENT_SESSIONS,
   renderSessionNavigation,
   resetCollapsedGroups,
@@ -16,6 +21,7 @@ import {
   SessionNavigation,
   shownSessions,
 } from '../src/navigation.js'
+import { channelsChanged } from '../src/pages/channel-model.js'
 import { sidebarOrder } from '../src/sidebar-order.js'
 import { createSidebarPagination } from '../src/sidebar-pagination.js'
 import { zhT } from './helpers/locale.js'
@@ -71,6 +77,147 @@ afterEach(() => {
 })
 
 describe('recent sessions per workspace', () => {
+  it('discloses Channel chats on install and opens older bound sessions outside the Chats page', async () => {
+    const chats: WorkspaceEntry = {
+      ...workspace,
+      workspaceId: 'chats',
+      kind: 'chats',
+      managedRole: 'current',
+    }
+    const boundSessions = Array.from({ length: 8 }, (_, index) => session(index))
+    const pinned = { ...session(7), pinnedAt: '2026-10-14T12:00:00Z' }
+    const provider = {
+      extension: 'plugin/feishu',
+      manifest: { id: 'feishu', displayName: 'Feishu' },
+    }
+    let installation: 'none' | 'disabled' | 'active' = 'none'
+    const channelCall = vi.fn(async (method: string) => {
+      if (method === 'channels.availability')
+        return {
+          providers: installation === 'active' ? [provider] : [],
+          installedChannels: installation === 'none' ? [] : [{ state: installation }],
+        }
+      if (method === 'channels.overview')
+        return {
+          channels: [
+            {
+              provider,
+              instances: [
+                {
+                  bindings: boundSessions.map((row) => ({
+                    sessionId: row.sessionId,
+                    sessionTitle: row.title,
+                    label: 'Feishu conversation',
+                    state: 'active',
+                    session: row,
+                  })),
+                },
+              ],
+            },
+          ],
+        }
+      throw new Error(`unexpected ${method}`)
+    })
+    const groupAction = vi.fn()
+    const open = vi.fn()
+    const groups: SidebarGroupState[] = [
+      {
+        groupId: 'pinned',
+        total: 1,
+        revision: 'pin',
+        lastMessageAt: null,
+        ready: true,
+        opened: true,
+        loaded: true,
+        loading: false,
+        items: [pinned],
+      },
+      {
+        groupId: 'chats',
+        workspaceId: 'chats',
+        total: 9,
+        revision: 'first',
+        lastMessageAt: null,
+        ready: true,
+        opened: true,
+        loaded: true,
+        loading: false,
+        next: 'more-chats',
+        items: boundSessions.slice(0, 5),
+      },
+    ]
+    const nav = document.body.appendChild(document.createElement('nav'))
+    const unregister = registerChannelCaller(channelCall as ChannelCaller)
+    const cleanup = mountRegion(
+      nav,
+      createElement(SessionNavigation, {
+        options: {
+          sessions: groups.flatMap(({ items }) => items),
+          workspaces: [chats],
+          currentId: 's6',
+          labels: new Map(),
+          newSession: vi.fn(),
+          groupAction,
+          open,
+          paging: { groups, ready: true, loading: false },
+        },
+        t: zhT,
+      }),
+    )
+    try {
+      const channelSection = () => nav.querySelector<HTMLElement>('[data-section="channel-chats"]')
+      await vi.waitFor(() => expect(channelCall).toHaveBeenCalledWith('channels.availability', {}))
+      expect(channelSection()).toBeNull()
+
+      installation = 'disabled'
+      channelsChanged()
+      await vi.waitFor(() =>
+        expect(channelSection()?.querySelector('.workspace-name')?.textContent).toBe('渠道会话'),
+      )
+      expect(channelSection()?.querySelectorAll('[data-session]')).toHaveLength(0)
+      expect(channelCall.mock.calls.some(([method]) => method === 'channels.overview')).toBe(false)
+
+      installation = 'active'
+      channelsChanged()
+      await vi.waitFor(() => expect(channelSection()?.querySelector('[data-session="s6"]')).not.toBeNull())
+      const section = channelSection()
+      if (!section) throw new Error('missing Channel chats section')
+      expect(section.previousElementSibling?.getAttribute('data-section')).toBe('chats')
+      expect(titles(section)).toEqual(['会话 0', '会话 1', '会话 2', '会话 3', '会话 4', '会话 6'])
+      expect(nav.querySelectorAll('[data-session="s0"]')).toHaveLength(1)
+      expect(nav.querySelectorAll('[data-session="s7"]')).toHaveLength(1)
+      expect(nav.querySelector('[data-section="pinned"] [data-session="s7"]')).not.toBeNull()
+      const channelIcon = section.querySelector('[data-session="s6"] [data-testid="session-channel-badge"]')
+      expect(channelIcon?.getAttribute('aria-label')).toBe('Feishu')
+      expect(channelIcon?.nextElementSibling?.classList.contains('session-title')).toBe(true)
+
+      const chatsMore = nav.querySelector<HTMLButtonElement>(
+        '[data-section="chats"] [data-testid="workspace-sessions-toggle"]',
+      )
+      expect(chatsMore?.textContent).toBe('显示更多 · 2')
+      flushSync(() => chatsMore?.click())
+      expect(groupAction).toHaveBeenLastCalledWith('chats', 'more')
+      groupAction.mockClear()
+
+      const more = section.querySelector<HTMLButtonElement>('[data-testid="workspace-sessions-toggle"]')
+      expect(more?.textContent).toBe('显示更多 · 1')
+      flushSync(() => more?.click())
+      expect(titles(section)).toHaveLength(7)
+      const older = section.querySelector<HTMLButtonElement>('[data-session="s5"]')
+      older?.click()
+      expect(open).toHaveBeenCalledWith('s5')
+      const heading = section.querySelector<HTMLButtonElement>('.workspace-heading')
+      flushSync(() => heading?.click())
+      expect(heading?.getAttribute('aria-expanded')).toBe('false')
+      expect(section.querySelector<HTMLElement>('.sidebar-section-body')?.hidden).toBe(true)
+      expect(groupAction).not.toHaveBeenCalled()
+    } finally {
+      cleanup()
+      unregister()
+      resetChannelBindingsRuntime()
+    }
+  })
+
   it.each(['success', 'summary failure', 'page failure'] as const)(
     'retains rows and the disabled pagination button throughout a message refresh: %s',
     async (outcome) => {
