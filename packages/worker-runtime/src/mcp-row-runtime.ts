@@ -1,5 +1,5 @@
 import type { ConnectionStatusEvent, McpServerOpener } from '@agnes/base'
-import { assertHostPublication, type Host } from '@agnes/host'
+import { assertHostPublication, bindMcpCatalogScope, type Host } from '@agnes/host'
 import {
   type McpStatus,
   type McpTool,
@@ -20,8 +20,11 @@ import {
   mcpServerRowsFromDefinitions,
 } from './mcp-server-rows.js'
 
-/** The part of Host this runtime drives. */
-export type McpRowHost = Readonly<{ extensionRows: Host['extensionRows'] }>
+/** The part of Host this runtime drives. `kernel` receives the mounted-catalog fact. */
+export type McpRowHost = Readonly<{
+  extensionRows: Host['extensionRows']
+  kernel?: Host['kernel']
+}>
 
 /** One server's live catalog, kept for `tools()` pagination independent of the status frame the
  *  daemon already has - the same content, read back on demand instead of streamed. */
@@ -242,6 +245,9 @@ export function createMcpRowRuntime(
   const bindingKinds = new Map<string, string>()
   const cap = deps.firstAttemptTimeoutMs ?? FIRST_ATTEMPT_TIMEOUT_MS
   const initialCatalogs = deps.initialCatalogs ?? createMcpInitialCatalogs()
+  // Enabled trusted rows can publish after the turn snapshot. Connection state is not the fact.
+  let publishable = false
+  if (deps.host.kernel) bindMcpCatalogScope(deps.host.kernel, () => publishable)
   return Object.freeze({
     apply: withMcpCatalogReadScope(
       async (
@@ -306,6 +312,8 @@ export function createMcpRowRuntime(
             for (const notify of statusChanged) notify()
           },
         })
+        // Enabled trusted rows can publish after the snapshot freezes. Connection state is not the fact.
+        publishable = rows.length > 0 || owned.size > 0
         const others = deps.host.extensionRows.current().filter((row) => !owned.has(row.id))
         const prepared = rows.map((dynamic) =>
           deps.host.extensionRows.prepare({ extensionId: dynamic.spec.id, dynamic }),
@@ -321,6 +329,7 @@ export function createMcpRowRuntime(
         }
         const rowIds = Object.freeze(prepared.map((row) => row.id))
         owned = new Set(rowIds)
+        publishable = rowIds.length > 0
         // Cold startup publishes the rows and returns. Named turns and live edits still wait.
         if (options?.settleCatalogs !== false) await settledWithin(started, cap)
         for (const { serverId, reason } of skipped) {

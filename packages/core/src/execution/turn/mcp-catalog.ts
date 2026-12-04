@@ -4,6 +4,7 @@ import type { EventInput } from '@agnes/core-common/types'
 import { scanAll } from '@agnes/core-ledger/log/scan-pages'
 import { mcpServerExtensionId, mcpStablePrefix } from '@agnes/extension-api/mcp-naming'
 import type { RegisteredTool, RegistrySnapshot } from '../../registry/tools.js'
+import { frozenMcpCatalogScope } from '../../runtime/mcp-catalog-scope.js'
 import { modelVisibleTool } from '../../step/model-tools.js'
 import type { SessionImpl } from '../../step/session.js'
 import { toolFilterRule } from '../../step/tool-filter.js'
@@ -171,10 +172,11 @@ function trustedTurnRows(rows: readonly { origin?: string; trust?: string; data?
 /**
  * The first MCP visibility for this turn.
  * An empty list is recorded when this turn can still gain an MCP tool: official catalog search is
- * in the snapshot, or the caller observed the built-in readiness note for a trusted server that
- * has not published yet. A later arrival stays out until admission. Filtering that search out of
- * the snapshot does not erase the note. A turn with neither an MCP tool, that search, nor that
- * note writes nothing, and its program-counter transcript stays where it was.
+ * in the snapshot, the snapshot freeze saw an enabled trusted mounted catalog, or the caller
+ * observed the built-in readiness note. The mounted-catalog fact is taken when the snapshot
+ * freezes, so a server that becomes ready before this request still commits the empty list.
+ * A later arrival stays out until admission. A turn with none of those writes nothing, and its
+ * program-counter transcript stays where it was.
  * Undefined when this turn already has a baseline, has no open operation, or has nothing to record.
  * The caller writes it in the same transaction as the model request.
  */
@@ -184,7 +186,8 @@ export async function turnMcpBaselineEvent(
 ): Promise<EventInput | undefined> {
   const turn = s.turn
   const op = s.op()
-  if (!turn || !op || (!turnHasMcpVisibility(turn) && !catalogCanPublish)) return undefined
+  if (!turn || !op || (!turnHasMcpVisibility(turn) && !catalogCanPublish && !frozenMcpCatalogScope(s)))
+    return undefined
   const rows = trustedTurnRows(
     await scanAll((query) => s.d.log.scan(query), {
       type: BASELINE,

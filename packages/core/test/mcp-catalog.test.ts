@@ -12,7 +12,10 @@ import {
   turnMcpBaselineEvent,
 } from '../src/execution/turn/mcp-catalog.js'
 import { createLoopContext } from '../src/loop/ports.js'
+import { ResourceRegistry } from '../src/registry/resources.js'
 import { ToolRegistry } from '../src/registry/tools.js'
+import type { CurrentSessionRuntime } from '../src/runtime/current.js'
+import { noopHooks } from '../src/step/session.js'
 import { filteredTools, restoreToolFilter, toolFilterRule } from '../src/step/tool-filter.js'
 import { fakeProvider, textTurn, toolTurn } from './helpers/fake-provider.js'
 import { fakeSeams } from './helpers/fake-seams.js'
@@ -576,6 +579,68 @@ describe('MCP catalog durability', () => {
       turn.snapshot = session.currentTools().snapshot(session.lastSeq)
       await restoreTurnMcpCatalog(session, op, turn)
       expect(turn.snapshot.byName.has(late)).toBe(false)
+    } finally {
+      await session.close()
+    }
+  })
+
+  it('freezes a mounted catalog at input acceptance and ignores one mounted only after that', async () => {
+    const registry = new ToolRegistry()
+    const resources = new ResourceRegistry()
+    const late = mcpPublicToolName('late', 'ping')
+    let mounted = true
+    const currentRuntime = {
+      current: (): CurrentSessionRuntime => ({
+        tools: registry,
+        hooks: noopHooks,
+        resources,
+        ...(mounted ? { mcpCatalogCanPublish: true } : {}),
+      }),
+    }
+    const opened = await openSession({
+      provider: fakeProvider([textTurn('done')]),
+      registry,
+      currentRuntime,
+    })
+    const { session } = opened
+    try {
+      await session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'start' }] })
+      expect(await session.acceptInput()).toBe(true)
+      mounted = false
+      const event = await turnMcpBaselineEvent(session)
+      expect(event?.data).toMatchObject({ tools: [] })
+      if (!event) throw new Error('expected a baseline')
+      await session.append([event])
+      registry.add(pingTool(late, 'Late'), ownerOf('late'))
+      const turn = session.turn
+      const op = session.op()
+      if (!turn || !op) throw new Error('expected an open turn')
+      turn.snapshot = session.currentTools().snapshot(session.lastSeq)
+      await restoreTurnMcpCatalog(session, op, turn)
+      expect(turn.snapshot.byName.has(late)).toBe(false)
+
+      const laterRegistry = new ToolRegistry()
+      const later = await openSession({
+        provider: fakeProvider([textTurn('done')]),
+        registry: laterRegistry,
+        currentRuntime: {
+          current: (): CurrentSessionRuntime => ({
+            tools: laterRegistry,
+            hooks: noopHooks,
+            resources,
+            ...(mounted ? { mcpCatalogCanPublish: true } : {}),
+          }),
+        },
+      })
+      try {
+        mounted = false
+        await later.session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'start' }] })
+        expect(await later.session.acceptInput()).toBe(true)
+        mounted = true
+        expect(await turnMcpBaselineEvent(later.session)).toBeUndefined()
+      } finally {
+        await later.session.close()
+      }
     } finally {
       await session.close()
     }

@@ -303,6 +303,8 @@ export {
 // MCP-ROWS stage 2b step 3 prep: worker-runtime needs this to build the rows `Assembled['extensionRows']`
 // takes (`prepare({..., dynamic})`) without reaching into Host's internal assemble/ directory.
 export type { DynamicExtension } from '@agnes/host-extensions/assemble/ext-rows'
+/** Session worker reports mounted MCP catalogs; Core freezes the fact with the turn snapshot. */
+export { bindMcpCatalogScope } from './runtime/mcp-catalog-scope.js'
 export * from '@agnes/host-extensions/assemble/packages'
 export type { HostPluginTreeBase } from '@agnes/host-extensions/assemble/seams-cordis'
 export type { DeploymentPolicy, ResolvedDeployment } from '@agnes/host-extensions/deploy/index'
