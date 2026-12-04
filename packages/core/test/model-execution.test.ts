@@ -320,9 +320,7 @@ describe('model execution guarantees across Loop implementations', () => {
         billing.push(row)
       }
       const preset = presetDefaults()
-      preset.model.retry.maxAttempts = ['no-done', 'no-sent', 'done-tail-throw', 'error-tail-throw'].includes(
-        scenario,
-      )
+      preset.model.retry.maxAttempts = ['no-sent', 'done-tail-throw', 'error-tail-throw'].includes(scenario)
         ? 3
         : 1
       const f = await openSession({ provider, loopFactory, seams, preset })

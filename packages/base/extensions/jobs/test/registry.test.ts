@@ -730,22 +730,25 @@ it.each(['fits', 'cut', 'stdout', 'stderr', 'both'])('reports shell output trunc
     `${stream} HEAD${'a'.repeat(limits[stream] / 2)}${stream} MIDDLE${'z'.repeat(limits[stream] / 2)}${stream} TAIL`
   const stdout = name === 'cut' ? 'line of output\n'.repeat(8000) : 'hello\n'
   tool.sandbox.openProcess = async () => {
-    const exit = Promise.withResolvers<import('@agnes/extension-api').ProcessExit>()
+    let exit!: (value: import('@agnes/extension-api').ProcessExit) => void
+    const exited = new Promise<import('@agnes/extension-api').ProcessExit>((resolve) => {
+      exit = resolve
+    })
     return {
       enforcement: { level: 'none', scope: [] },
-      exited: exit.promise,
+      exited,
       onOutput: (listener) => {
         setTimeout(() => {
           listener({ stream: 'stdout', text: clipped('stdout') ? output('stdout') : stdout })
           if (clipped('stderr')) listener({ stream: 'stderr', text: output('stderr') })
-          exit.resolve({ code: 0 })
+          exit({ code: 0 })
         }, 0)
         return () => {}
       },
       write: async () => {},
       resize: async () => {},
       signal: async () => {},
-      close: async () => exit.resolve({ code: -1 }),
+      close: async () => exit({ code: -1 }),
     }
   }
   try {

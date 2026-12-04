@@ -124,6 +124,40 @@ describe('verified session rules', () => {
     await reopened.session.close()
   })
 
+  it('verifies historical checkpoint anchors before recovering previously omitted updates', async () => {
+    const provider = fakeProvider([])
+    const { session, log, storage } = await openSession({ provider })
+    const keep = 'Always keep originals.'
+    const old = '本次会话始终用中文回复'
+    const update = '规则更新：本次会话改用英文回复'
+    await log.append([user(keep), user(old), user(update)])
+    const cut = session.surface()
+    const seqs = cut.filter((n) => n.kind === 'user').map((n) => n.seq)
+    // The previous parser stored both original anchors and missed the update in this cut.
+    await checkpointRules(session, 'S', cut, (event) => ({
+      ...event,
+      sourceEventSeqs: seqs.slice(0, 2),
+      data: {
+        ...(event.data as object),
+        schemaVersion: 1,
+        items: [keep, old].map((text, i) => ({
+          sourceEventSeq: seqs[i]!,
+          block: 0,
+          start: 0,
+          end: text.length,
+        })),
+      },
+    }))
+    await session.close()
+    const restored = await openSession({ provider, storage })
+    expect((await activeSessionRules(restored.session)).map((r) => r.text)).toEqual([keep, update])
+    await checkpointRules(restored.session)
+    await restored.session.close()
+    const again = await openSession({ provider, storage })
+    expect((await activeSessionRules(again.session)).map((r) => r.text)).toEqual([keep, update])
+    await again.session.close()
+  })
+
   it('uses event order for withdrawal, honors fork cuts and restores without promoting old summaries', async () => {
     const provider = fakeProvider([])
     const { log, session, storage } = await openSession({ provider })
@@ -740,6 +774,77 @@ describe('verified session rules', () => {
     ])
     expect(await activeSessionRules(reopened.session)).toEqual([])
     await reopened.session.close()
+  })
+  it.each([
+    ['本次会话每次回复必须以 [OLD] 开头', '规则更新：本次会话改用 [NEW] 开头'],
+    ['本会话以【旧】开头', '规则更新：本次会话改用新规则：每次回复必须以【新】开头'],
+    ['本次会话始终用中文回复', '规则更新：本次会话改用英文回复'],
+    ['后面所有回复都以 [OLD] 结尾', '更新：之后每次都以 [NEW] 结尾'],
+    ['今后使用蓝色标题。', '规则更新：覆盖旧规则，改为使用红色标题。'],
+    ['本会话使用 JSON 格式。', '规则更新：覆盖之前的格式规则，改为使用 Markdown 格式。'],
+    ['Always use red headings.', '规则更新：覆盖之前的格式规则，改为使用 Markdown 格式。'],
+    ['Always use [OLD] as the prefix.', 'Rule update: for this session use [NEW] as the prefix.'],
+    [
+      'Always start every response with [OLD].',
+      'Rule update: for this session start every response with [NEW].',
+    ],
+    ['For this session use red headings.', 'Rule update: for this session use blue headings.'],
+    ['Always reply in French.', 'Rule update: for this session reply in English.'],
+    ['Always set the label to [OLD].', 'Rule update: for this session set the label to [NEW].'],
+  ])('supersedes %s across compaction and cold replay', async (old, replacement) => {
+    const provider = fakeProvider([])
+    const { session, log, storage } = await openSession({ provider })
+    const unrelated = '今后保留副本。'
+    await log.append([user(old), user(unrelated)])
+    await checkpointRules(session)
+    await log.append([user(replacement)])
+    expect((await activeSessionRules(session)).map((r) => r.text)).toEqual([unrelated])
+    await checkpointRules(session)
+    await session.close()
+    const restored = await openSession({ provider, storage })
+    expect((await activeSessionRules(restored.session)).map((r) => r.text)).toEqual([unrelated, replacement])
+    await restored.log.append([user('规则更新：撤销之前的所有规则。')])
+    await checkpointRules(restored.session)
+    expect(await activeSessionRules(restored.session)).toEqual([])
+    await restored.session.close()
+  })
+
+  it('recognizes recurring Chinese scopes only in direct standing instructions', async () => {
+    const { session, log } = await openSession({ provider: fakeProvider([]) })
+    const rules = [
+      '本会话',
+      '当前会话',
+      '这个会话',
+      '后面都',
+      '后续都',
+      '之后都',
+      '以后都',
+      '接下来都',
+      '之后每次都',
+      '以后每次都',
+      '后面每次都',
+      '后续每次都',
+      '每次都',
+      '之后所有回复',
+      '后面所有回复',
+      '以后所有回复',
+    ].map((scope) => scope + '保留副本。')
+    await log.append(
+      [
+        ...rules,
+        '规则更新：本会话使用标题？',
+        '规则更新：仅限本轮，后续都使用标题。',
+        '规则更新：不要撤销之前的规则。',
+        '规则更新：请确认收到。',
+        '规则更新：“后续都使用标题。”',
+        '规则更新：例如，后续都使用标题。',
+        '示例：\n后续都使用标题。',
+        '```\n之后每次都使用标题。\n```',
+      ].map((text) => user(text)),
+    )
+    await checkpointRules(session)
+    expect((await activeSessionRules(session)).map((r) => r.text)).toEqual(rules)
+    await session.close()
   })
   it('applies Chinese replacements without whitespace and qualified universal withdrawals', async () => {
     const { session, log } = await openSession({ provider: fakeProvider([]) })

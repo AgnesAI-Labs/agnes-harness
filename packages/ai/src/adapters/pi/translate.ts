@@ -41,6 +41,7 @@ export function translateEvent(
   nextOrdinal: () => number,
   wire: ResponseMeta = {},
   badRequest?: BadRequestBody,
+  contentSeen = false,
 ): WireEvent[] {
   switch (ev.type) {
     case 'start':
@@ -122,7 +123,7 @@ export function translateEvent(
       // The window comes from the model this request actually went to. Passing nothing here left one
       // arm of the classification with a single supplier - a test - and unreachable for a user: an
       // overflow the provider did not spell out is only visible against the declared window.
-      const c = classifyPiError(ev.error, model.contextWindow, wire.status, badRequest)
+      const c = classifyPiError(ev.error, model.contextWindow, wire.status, badRequest, contentSeen)
       const measured = measuredWireTokens(ev.error.usage)
       return [
         ...(measured ? [translateUsage(ev.error, wire)] : []),

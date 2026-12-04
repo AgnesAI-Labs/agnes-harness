@@ -13,10 +13,19 @@ export type ClassifiedModelFailure = {
 
 const CLASSES: Array<[RegExp, ModelFailureClass]> = [
   [/\b429\b|rate limit/i, 'rate_limit'],
-  [/timed? ?out|ETIMEDOUT|deadline/i, 'timeout'],
+  [/\b408\b|timed? ?out|ETIMEDOUT|deadline/i, 'timeout'],
   [/overloaded|at capacity/i, 'overload'],
   [/\b5\d{2}\b|ECONN|EAI_AGAIN|socket hang up/i, 'server'],
 ]
+
+export function permanentClientError(status?: number) {
+  return status !== undefined && status >= 400 && status < 500 && status !== 408 && status !== 429
+}
+
+export function diagnosticStatus(text: string): number | undefined {
+  const prefix = /^\s*(?:HTTP\s+)?(4\d\d)\b/iu.exec(text)
+  return prefix ? Number(prefix[1]) : undefined
+}
 
 function parseRetryAfter(value: string | undefined, wallNow: number): number | undefined {
   if (!value) return
@@ -29,6 +38,7 @@ function parseRetryAfter(value: string | undefined, wallNow: number): number | u
 
 /** Classify raw provider text. Redacted messages drop the words this looks for. */
 export function classifyModelFailure(text: string): ClassifiedModelFailure {
+  if (permanentClientError(diagnosticStatus(text))) return { class: 'permanent', retryable: false }
   for (const [pattern, failureClass] of CLASSES) {
     if (!pattern.test(text)) continue
     const retryAfter = parseRetryAfter(

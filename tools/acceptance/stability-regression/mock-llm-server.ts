@@ -4,6 +4,9 @@ import type { AddressInfo } from 'node:net'
 export const faults = [
   '503',
   '429',
+  '408',
+  '408-refused',
+  'truncated-json',
   'reset',
   'pre-content-drop',
   'mid-stream-drop',
@@ -76,10 +79,12 @@ export async function startMock(options: {
   fault: Fault
   randomSeed: number
   oneshot: boolean
+  firstFault?: Fault
   retryAfter?: string
   usageDelayMs?: number
   terminal?: 'reset' | 'empty-length' | 'responses' | 'responses-no-usage' | 'responses-zero'
 }) {
+  const sequence = options.firstFault ? [options.firstFault, options.fault] : [options.fault]
   let requests = 0
   let heartbeats = 0
   let messages: Array<{ role: string; tool_call_id?: string; tool_calls?: { id: string }[] }> = []
@@ -98,7 +103,11 @@ export async function startMock(options: {
         messages = JSON.parse(raw).messages
       }
       requests++
-      const fault = !options.oneshot || requests === 1 ? options.fault : undefined
+      const fault = sequence[requests - 1] ?? (options.oneshot ? undefined : options.fault)
+      if (fault === '408' || fault === '408-refused') {
+        response.writeHead(408, fault === '408-refused' ? { 'x-should-retry': 'false' } : {}).end()
+        return
+      }
       if (fault === '503' || fault === '429') {
         response.writeHead(Number(fault), {
           'content-type': 'application/json',
@@ -182,11 +191,18 @@ export async function startMock(options: {
         response.on('close', () => clearTimeout(timer))
         return
       }
-      const first = frame({ content: 'ready' })
+      const first = frame({
+        content:
+          fault === 'truncated-json' || fault === 'mid-stream-drop' ? 'discarded mock prefix' : 'ready',
+      })
       state = (Math.imul(state, 1664525) + 1013904223) >>> 0
       const split = 1 + (state % (first.length - 1))
       response.write(first.slice(0, split))
       response.write(first.slice(split))
+      if (fault === 'truncated-json') {
+        response.end('data: {"choices":[\n\n')
+        return
+      }
       if (fault === 'mid-stream-drop') {
         response.end()
         return

@@ -59,7 +59,7 @@ export function attemptTransport(
           !response.ok &&
           !policy.refused &&
           policy.retryAt !== undefined &&
-          (response.status === 429 || response.status >= 500)
+          (response.status === 408 || response.status === 429 || response.status >= 500)
         )
           onMinimum(retryCount, policy.retryAt)
         Object.assign(wire, responseMeta(response))

@@ -399,7 +399,11 @@ describe('classifyPiError', () => {
     ['402 insufficient credit', 'QUOTA', false, undefined],
     ['request timed out after 30s', 'TIMEOUT', true, undefined],
     ['404 model gpt-x not found', 'NO_MODEL', false, undefined],
-    ['Unexpected token < in JSON', 'FORMAT', false, undefined],
+    ['bad request: malformed JSON', 'FORMAT', false, undefined],
+    ['content_refusal: parse error', 'FORMAT', false, undefined],
+    ['422 unexpected token', 'FORMAT', false, undefined],
+    ['408 status code (no body)', 'TIMEOUT', true, undefined],
+    ['Unexpected token < in JSON', 'TRANSPORT', true, undefined],
     ['503 Service Unavailable', 'TRANSPORT', true, undefined],
     ['ECONNRESET', 'TRANSPORT', true, undefined],
     ['weird failure', 'TRANSPORT', false, undefined],
@@ -524,8 +528,23 @@ describe('classifyPiError', () => {
         retryable: false,
       })
     })
-    it('no status and unexpected token stays FORMAT', () => {
-      expect(classifyPiError(msg("Unexpected token '<'"))).toMatchObject({ code: 'FORMAT', retryable: false })
+    it.each([undefined, 200, 400, 401, 402, 403, 404, 422])(
+      'limits packet recovery to successful streams or absent status (%s)',
+      (status) => {
+        for (const message of [
+          'Unexpected end of JSON input',
+          'Malformed packet',
+          'SyntaxError',
+          "Expected property name or '}' in JSON at position 1",
+        ]) {
+          expect(classifyPiError(msg(message), undefined, status).retryable).toBe(
+            status === undefined || status === 200,
+          )
+        }
+      },
+    )
+    it.each(['请求超时', ''])('uses the observed timeout status regardless of body', (body) => {
+      expect(classifyPiError(msg(body), undefined, 408)).toMatchObject({ code: 'TIMEOUT', retryable: true })
     })
     it('401 stays AUTH', () => {
       expect(classifyPiError(msg('401 Unauthorized'), undefined, 401)).toMatchObject({
@@ -539,12 +558,12 @@ describe('classifyPiError', () => {
       const [out] = translateEvent(ev, model, () => 0, { status: 520 })
       expect(out).toMatchObject({ type: 'error', code: 'TRANSPORT', retryable: true })
       const [bare] = translateEvent(ev, model, () => 0, {})
-      expect(bare).toMatchObject({ type: 'error', code: 'FORMAT', retryable: false })
+      expect(bare).toMatchObject({ type: 'error', code: 'TRANSPORT', retryable: true })
     })
     it('200 status mid-stream error falls through to the text rules', () => {
       expect(classifyPiError(msg("Unexpected token '<'"), undefined, 200)).toMatchObject({
-        code: 'FORMAT',
-        retryable: false,
+        code: 'TRANSPORT',
+        retryable: true,
       })
     })
   })
@@ -891,30 +910,40 @@ describe('timeouts and cancellation', () => {
     ])
   })
 
-  it.each(['error', 'throw'] as const)(
-    'returns a retryable mid-stream transport %s to its caller',
+  it.each(['error', 'throw', 'end', 'packet', 'syntax'] as const)(
+    'returns a mid-stream %s after a pre-content retry without appending another answer',
     async (mode) => {
+      let attempts = 0
       const stream: StreamImpl = () =>
         (async function* () {
-          yield {
-            type: 'thinking_delta',
-            delta: 'partial reasoning',
-            contentIndex: 0,
-            partial: msg(''),
-          } as never
+          if (++attempts === 1) {
+            yield { type: 'error', reason: 'error', error: msg('503') } as const
+            return
+          }
+          yield { type: 'text_delta', delta: 'partial', contentIndex: 0, partial: msg('') } as const
           if (mode === 'throw') throw new Error('private unclassified failure')
-          yield { type: 'error', reason: 'error', error: msg('private unclassified failure') } as never
+          if (mode === 'syntax') throw new SyntaxError('private damaged packet')
+          if (mode !== 'end')
+            yield {
+              type: 'error',
+              reason: 'error',
+              error: msg(mode === 'packet' ? 'Unexpected end of JSON input' : 'private unclassified failure'),
+            } as const
         })()
-      const out = await drain(adapter({ streamImpl: stream }), { timeoutMs: slow })
-      expect(out[0]).toMatchObject({ type: 'thinking_delta', delta: 'partial reasoning' })
-      expect(out.at(-1)).toMatchObject({ type: 'error', code: 'TRANSPORT', retryable: true })
+      const out = await drain(adapter({ streamImpl: stream, maxRetries: 2, sleep: async () => {} }), {
+        timeoutMs: slow,
+      })
+      expect(out).toMatchObject([
+        { type: 'text_delta', delta: 'partial' },
+        { type: 'error', code: 'TRANSPORT', retryable: true },
+      ])
+      expect(attempts).toBe(2)
       expect(JSON.stringify(out.at(-1))).not.toContain('private')
     },
   )
-
   it.each([
     ['401 Unauthorized', 'error', 'AUTH'],
-    ['Unexpected token in JSON', 'error', 'FORMAT'],
+    ['400 Unexpected token in JSON', 'error', 'FORMAT'],
     ['', 'aborted', 'ABORTED'],
   ] as const)('does not retry a classified %s after model output', async (message, reason, code) => {
     const out = await drain(
@@ -984,24 +1013,27 @@ describe('timeouts and cancellation', () => {
   // The default nobody walks. maxRetries defaults to 5 extra attempts, so one retryable failure
   // becomes six requests for anyone who does not pass the option. Every other case in this
   // package passes it explicitly, so the number a real assembly gets was proved by nothing.
-  it('the default retry budget is 5, so a retryable failure is attempted six times', async () => {
-    let attempts = 0
-    const flaky: StreamImpl = () => {
-      attempts++
-      return (async function* () {
-        yield { type: 'error', reason: 'error', error: msg('503 Service Unavailable') } as never
-      })()
-    }
-    const a = new PiAdapter({
-      manualRoutes: [route],
-      streamImpl: flaky,
-      sleep: async () => {},
-      ledger: memoryRetryLedger(),
-    })
-    a.bindCredential('gw', 'k')
-    await drain(a, { timeoutMs: slow })
-    expect(attempts).toBe(6)
-  })
+  it.each(['503 Service Unavailable', 'Unexpected end of JSON input'])(
+    'bounds persistent %s at six requests',
+    async (message) => {
+      let attempts = 0
+      const flaky: StreamImpl = () => {
+        attempts++
+        return (async function* () {
+          yield { type: 'error', reason: 'error', error: msg(message) } as never
+        })()
+      }
+      const a = new PiAdapter({
+        manualRoutes: [route],
+        streamImpl: flaky,
+        sleep: async () => {},
+        ledger: memoryRetryLedger(),
+      })
+      a.bindCredential('gw', 'k')
+      expect((await drain(a, { timeoutMs: slow })).at(-1)).toMatchObject({ retryable: false })
+      expect(attempts).toBe(6)
+    },
+  )
 
   const flakyAdapter = (config: { maxRetries?: number } = {}) => {
     const count = { attempts: 0 }

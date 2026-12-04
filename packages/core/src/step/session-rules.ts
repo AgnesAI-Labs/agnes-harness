@@ -15,7 +15,7 @@ const TEXT_BUDGET = 1024
 
 type Anchor = { sourceEventSeq: number; block: number; start: number; end: number }
 type Rule = Anchor & { text: string; heading: 'formatting' | 'session' | undefined; temporary?: string }
-type Checkpoint = { schemaVersion: 1; updatedSeq: number; items: Anchor[] }
+type Checkpoint = { schemaVersion: 1 | 2; updatedSeq: number; items: Anchor[] }
 type State = { updatedSeq: number; rules: Rule[] }
 
 // Share the recognized scope vocabulary between admission and override comparison.
@@ -25,20 +25,25 @@ const replyScope =
   /^(?:(?:for|in|on) )?(?:every|each|all) (?:of )?(?:your )?(?:future |subsequent )?(?:answers?|responses?|repl(?:y|ies))\b/iu
 const persistentLabel =
   /^(?:(?:important|critical|strict|global|persistent|standing|session|formatting|response|output|style)\s+){1,4}(?:rules?|instructions?|constraints?)\b/iu
-const chineseScope =
+// Version 1 checkpoints must be verified using the vocabulary that produced their anchors.
+const v1ChineseScope =
   /^(?:今后|从现在起|接下来每次|本次会话|整个会话|始终|每次回复|所有回复|(?:请?记住)?(?:以下)?(?:持久|永久|全局|会话|长期|后续)(?:性)?(?:的)?(?:格式)?(?:规则|要求|约束|指令))/u
-const recurringPrefixes = [
+const chineseScope =
+  /^(?:(?:后面|后续|之后|以后|接下来)(?:每次都?|都|所有回复都?)|(?:本|当前|这个)会话|每次(?:回复都|都)|所有回复都)/u
+const v1Prefixes = [
   /^(?:always|from now on)\b/iu,
   conversationScope,
   replyScope,
   persistentLabel,
-  chineseScope,
+  v1ChineseScope,
 ]
-const recurring = [
-  ...recurringPrefixes,
+const recurringPrefixes = [chineseScope, ...v1Prefixes]
+const v1Recurring = [
+  ...v1Prefixes,
   /^never\b/iu,
   /^(?:answer|respond|reply|write|use|start|begin|end|finish|include|format|wrap|sign|avoid)\b[^"“\x60\n]*?\b(?:(?:every|each|all) (?:your )?(?:repl(?:y|ies)|responses?|answers?)|from now on|for the (?:rest|remainder) of (?:this|the|our) (?:chat|session|conversation))\b/iu,
 ]
+const recurring = [chineseScope, ...v1Recurring]
 const oneTime =
   /\b(?:just this once|this time only|just for this (?:turn|reply|response)|only (?:for )?this (?:one )?(?:turn|reply|response)|this (?:one )?(?:turn|reply|response) only)\b|仅这一次|仅限本轮/iu
 const turnHandshake =
@@ -73,14 +78,29 @@ function owned(s: SessionImpl, row: Event) {
 }
 
 const listMarker = /^(?:[-*+]|\d+[.)])\s+/u
-function startsRule(text: string): boolean {
-  const directive = text.replace(listMarker, '').replace(/^(?:please|you must|you should)\s+/iu, '')
-  return recurring.some((pattern) => pattern.test(directive))
+// Compare the operative words but keep the full source span for storage and replay.
+const replacementLead =
+  /^(?:覆盖|替换)(?:(?:之前|先前|以前|原来)的?|旧|原)?(格式|输出|语言)?规则\s*[,，]\s*(?=改为|改用)/u
+function updateBody(text: string) {
+  const body = text.replace(updateLabel, '')
+  return body === text ? text : body.replace(replacementLead, '')
 }
 
-function withdrawal(text: string) {
-  const unlabelled = text.replace(updateLabel, '')
-  return withdraw.test(unlabelled) ? unlabelled.replace(withdraw, '').trim() : undefined
+function startsRule(text: string, legacy = false): boolean {
+  const unmarked = text.replace(listMarker, '')
+  const body = legacy ? unmarked : updateBody(unmarked)
+  const directive = body.replace(/^(?:please|you must|you should)\s+/iu, '')
+  return (
+    (legacy ? v1Recurring : recurring).some((pattern) => pattern.test(directive)) ||
+    (body !== unmarked &&
+      /^(?:改用|改为|使用|采用|(?:use|set|reply|respond|start|end|write|format)\b)/iu.test(directive))
+  )
+}
+
+function withdrawal(text: string, legacy = false) {
+  const unlabelled = legacy ? text.replace(updateLabel, '') : updateBody(text)
+  const body = !legacy && updateLabel.test(text) ? directiveBody(unlabelled) : unlabelled
+  return withdraw.test(body) ? body.replace(withdraw, '').trim() : undefined
 }
 
 const exampleIntro = /^(?:(?:for example|example)\b|示例|例如)/iu
@@ -88,7 +108,13 @@ function headingCategory(heading: string) {
   return /\b(?:formatting|style)\b|格式/iu.test(heading) ? 'formatting' : 'session'
 }
 
-function* blockProse(source: string, sourceEventSeq: number, block: number, steer: boolean): Generator<Rule> {
+function* blockProse(
+  source: string,
+  sourceEventSeq: number,
+  block: number,
+  steer: boolean,
+  legacy: boolean,
+): Generator<Rule> {
   let fence = ''
   let excludedParagraph = false
   let excludedItem = false
@@ -156,15 +182,16 @@ function* blockProse(source: string, sourceEventSeq: number, block: number, stee
       if (!body) continue
     }
     while (redacted && redacted.end <= offset) redacted = sensitive.next().value
-    const marker = /^(`{3,}|~{3,})/u.exec(body)?.[1]
+    const unlabelled = legacy ? body : updateBody(body)
+    const marker = /^(`{3,}|~{3,})/u.exec(unlabelled)?.[1]
     const fenced = Boolean(fence || marker)
     if (marker) {
       if (!fence) fence = marker
       else if (marker.startsWith(fence) && body === marker) fence = ''
     }
     if (bullet) excludedItem = false
-    if (!fenced && (exampleIntro.test(body) || /^(?:>|["'“‘`])/u.test(body))) {
-      if (!bullet && exampleIntro.test(body)) exampleList = true
+    if (!fenced && (exampleIntro.test(unlabelled) || /^(?:>|["'“‘`])/u.test(unlabelled))) {
+      if (!bullet && exampleIntro.test(unlabelled)) exampleList = true
       if (bullet) excludedItem = true
       else excludedParagraph = true
     }
@@ -207,9 +234,11 @@ function* blockProse(source: string, sourceEventSeq: number, block: number, stee
         continue
       }
       const scope = oneTime.exec(part.outside)
-      const withdrawTarget = withdrawal(part.text)
-      const ack = handshake(part.text)
-      const standing = startsRule(part.text)
+      const withdrawTarget = withdrawal(part.text, legacy)
+      const ack = legacy
+        ? handshake(part.text)
+        : handshake(updateBody(part.text)) || handshake(directiveBody(part.text))
+      const standing = startsRule(part.text, legacy)
       if (pending && !standing && withdrawTarget === undefined && !ack) {
         const relation = ruleContinuation(source.slice(pending.start, pending.end), part.outside)
         if (relation === 'ambiguous' || (relation === 'append' && scope)) {
@@ -247,20 +276,21 @@ function* prose(
   s: SessionImpl,
   row: Event,
   sources: Awaited<ReturnType<typeof ruleSources>>,
+  legacy: boolean,
 ): Generator<Rule> {
   if (!owned(s, row) || !directRuleMessage(row, sources)) return
   const data = row.data as UserMessage
   if (!Array.isArray(data.content)) return
   for (const [block, part] of data.content.entries()) {
     if (part?.type !== 'text' || part.reference !== undefined || typeof part.text !== 'string') continue
-    yield* blockProse(part.text, row.seq, block, data.kind === 'steer')
+    yield* blockProse(part.text, row.seq, block, data.kind === 'steer', legacy)
   }
 }
 
-function negatedRuleWithdrawal(text: string) {
+function negatedRuleWithdrawal(text: string, legacy = false) {
   const positive = text.replace(/^(?:never|do not|don't|don’t)\s+|^(?:不要|别)/iu, '')
   if (positive === text) return false
-  const object = withdrawal(positive)
+  const object = withdrawal(positive, legacy)
   if (!object) return false
   // Identify the head of the direct object. A later rule noun can belong to a
   // relative clause or a modifier of something else (files, tests, or code).
@@ -279,13 +309,15 @@ function negatedRuleWithdrawal(text: string) {
   )
 }
 
-function candidate(rule: Rule): boolean {
+function candidate(rule: Rule, legacy: boolean): boolean {
   const text = rule.text
   return (
     text.length <= MAX_CHARS &&
-    (rule.heading !== undefined || startsRule(text)) &&
+    (rule.heading !== undefined || startsRule(text, legacy)) &&
     rule.temporary === undefined &&
-    !negatedRuleWithdrawal(text) &&
+    (legacy || withdrawal(text) === undefined) &&
+    !negatedRuleWithdrawal(legacy ? text : updateBody(text), legacy) &&
+    (legacy || !negatedRuleWithdrawal(directiveBody(text))) &&
     !/[:：]$/u.test(text) &&
     !sensitiveText(text)
   )
@@ -305,13 +337,18 @@ function literalTokens(text: string): string[] {
   )
 }
 
-function directiveBody(text: string) {
-  let body = text.replace(listMarker, '').replace(/^(?:please|you must|you should)\s+/iu, '')
+function directiveBody(text: string, legacy = false) {
+  const unmarked = text.replace(listMarker, '')
+  let body = (legacy ? unmarked : updateBody(unmarked)).replace(/^(?:please|you must|you should)\s+/iu, '')
   const colon = body.search(/[:：]/u)
   if (colon >= 0 && neutralHeading.test(body.slice(0, colon + 1))) body = body.slice(colon + 1).trimStart()
   // Scope markers can be combined in either order. Keep polarity for conflict matching.
   for (;;) {
-    const prefix = recurringPrefixes.find((pattern) => pattern.test(body))
+    if (!legacy && updateLabel.test(text) && /^改用新规则\s*[:：]/u.test(body)) {
+      body = body.replace(/^改用新规则\s*[:：]\s*/u, '')
+      continue
+    }
+    const prefix = (legacy ? v1Prefixes : recurringPrefixes).find((pattern) => pattern.test(body))
     if (!prefix) break
     body = body.replace(prefix, '').replace(/^[\s,，:：]+/u, '')
   }
@@ -320,21 +357,22 @@ function directiveBody(text: string) {
       /\s+(?:(?:(?:for|in|on) )?(?:each|every|all) (?:of )?(?:your )?(?:future |subsequent )?(?:replies|reply|responses?|answers?)|from now on|for the (?:rest|remainder|duration) of (?:this|the|our) (?:chat|session|conversation))[.!]?$/iu,
       '',
     )
-    .replace(/[.!]$/u, '')
+    .replace(legacy ? /[.!]$/u : /[.!。！]$/u, '')
     .trim()
 }
 
-function formattingRule(rule: Rule) {
+function formattingRule(rule: Rule, legacy: boolean) {
   if (rule.heading === 'formatting') return true
   const colon = rule.text.search(/[:：]/u)
   if (colon >= 0) {
     const heading = rule.text.slice(0, colon + 1)
     if (neutralHeading.test(heading) && headingCategory(heading) === 'formatting') return true
   }
-  const body = directiveBody(rule.text)
+  const body = directiveBody(rule.text, legacy)
   // Require a presentation object or an explicit output format. A filename or a
   // format mentioned elsewhere in an operational instruction identifies no category.
   return (
+    (!legacy && ['prefix', 'suffix', 'heading', 'format'].includes(signedDirective(rule.text)?.key ?? '')) ||
     /^(?:use|include|write|apply)\s+(?:(?:a|an|the|exactly|one|two|three|four|five|six|seven|eight|nine|ten|\d+|red|blue|green|black|yellow|purple|orange|numbered|bulleted|short|bold|italic|markdown)\s+)*(?:headings?|paragraphs?|titles?|bullets?|bullet points?|prefix(?:es)?|suffix(?:es)?)(?:$|[,.!])/iu.test(
       body,
     ) ||
@@ -349,56 +387,109 @@ function formattingRule(rule: Rule) {
 }
 
 function headingStyle(text: string) {
-  return /^(?:use|write|apply)\s+([\p{L}-]+)\s+headings?$/iu.exec(text)?.[1]?.toLowerCase()
+  return (
+    /^(?:use|write|apply)\s+([\p{L}-]+)\s+headings?$/iu.exec(text)?.[1]?.toLowerCase() ??
+    /^(?:用|使用|采用)([\p{Script=Han}]{1,6})标题$/u.exec(text)?.[1]
+  )
 }
 
 // Resolve names against ICU's ISO 639-1 language names, only when an instruction
 // actually asks for one. "Reply in complete sentences" is a separate constraint.
-let languageNames: Set<string> | undefined
+let languageNames: Map<string, string> | undefined
 function languageDirective(text: string) {
-  const name =
-    /^(?:(?:always|please|from now on)[, ]+)?(?:speak(?: in)?|(?:reply|respond|answer|write) in)\s+(?:only )?([\p{L} -]{2,48}?)(?: only)?[.!]?$/iu
-      .exec(text)?.[1]
-      ?.toLowerCase()
+  const name = (
+    /^(?:使用|采用|用)?([\p{Script=Han}]{1,7}(?:语|文))(?:回复|回答|作答|写作)$/u.exec(text)?.[1] ??
+    /^(?:(?:always|please|from now on)[, ]+)?(?:speak(?: in)?|use|(?:reply|respond|answer|write) in)\s+(?:only )?([\p{L} -]{2,48}?)(?: only)?[.!]?$/iu.exec(
+      text,
+    )?.[1]
+  )?.toLowerCase()
   if (!name) return undefined
   if (!languageNames) {
-    languageNames = new Set()
-    const display = new Intl.DisplayNames(['en'], { type: 'language', fallback: 'none' })
+    languageNames = new Map([['汉语', 'zh']])
+    const english = new Intl.DisplayNames(['en'], { type: 'language', fallback: 'none' })
+    const chinese = new Intl.DisplayNames(['zh'], { type: 'language', fallback: 'none' })
     const letters = 'abcdefghijklmnopqrstuvwxyz'
     for (const first of letters)
       for (const second of letters) {
-        const language = display.of(first + second)
-        if (language) languageNames.add(language.toLowerCase())
+        const code = first + second
+        const en = english.of(code)
+        const zh = chinese.of(code)
+        if (en) languageNames.set(en.toLowerCase(), code)
+        if (zh) {
+          languageNames.set(zh, code)
+          languageNames.set(zh.replace(/语$/u, '文'), code)
+        }
       }
   }
-  return languageNames.has(name) ? name : undefined
+  return languageNames.get(name)
 }
 
-function signedDirective(text: string, read: (body: string) => string | undefined) {
+// Only single, unqualified values establish an exclusive setting. A compound rule can
+// carry another obligation and must not disappear because it mentions a prefix or format.
+const literalValue =
+  /^(?:\[\[[^\]\n]+\]\]|\[[^\]\n]+\]|【[^】\n]+】|“[^”\n]+”|"[^"\n]+"|`[^`\n]+`|[\p{L}\p{N}_-]+)$/u
+function replySetting(body: string) {
+  const affix = /^(?:以|用|使用)\s*(.+?)\s*(开头|结尾)$/u.exec(body)
+  const english =
+    /^(start|begin|prefix|end|finish|suffix) (?:(?:every|each|all|your|the) )*(?:repl(?:y|ies)|responses?|answers?) with (.+)$/iu.exec(
+      body,
+    )
+  const asAffix = /^use (.+) as (?:the |a |your )?(prefix|suffix)$/iu.exec(body)
+  const value = affix?.[1] ?? english?.[2] ?? asAffix?.[1]
+  if (value && literalValue.test(value)) {
+    const prefix =
+      affix?.[2] === '开头' || /^(?:start|begin|prefix)$/iu.test(english?.[1] ?? asAffix?.[2] ?? '')
+    return { key: prefix ? 'prefix' : 'suffix', value }
+  }
+  const format =
+    /^(?:(?:用|使用|采用)\s*|(?:use|write in|reply in|respond in)\s+)(markdown|json|yaml|xml|csv|plain text|纯文本)(?:\s*格式)?$/iu.exec(
+      body,
+    )
+  if (format) return { key: 'format', value: format[1]!.toLowerCase() }
+  const setting =
+    /^set (?:the )?([\w-]+) to (.+)$/iu.exec(body) ??
+    /^(?:将|把)([\p{L}\p{N}_-]+?)(?:设为|设置为|改为)\s*(.+)$/u.exec(body)
+  if (setting && literalValue.test(setting[2]!))
+    return { key: `value:${setting[1]!.toLowerCase()}`, value: setting[2]! }
+  return undefined
+}
+
+function signedDirective(text: string) {
   const body = directiveBody(text)
-  const positive = body.replace(/^(?:never|do not|don't|don’t)\s+/iu, '')
-  const value = read(positive)
-  return value && { value, negative: body !== positive }
+  const unsigned = body.replace(/^(?:never|do not|don't|don’t)\s+|^(?:不要|请勿|别)/iu, '')
+  const positive = unsigned
+    .replace(/^(?:必须|请)/u, '')
+    .replace(/^改为\s*/u, '')
+    .replace(/^改用/u, '用')
+    .trim()
+  const heading = headingStyle(positive)
+  const language = languageDirective(positive)
+  const setting = heading
+    ? { key: 'heading', value: heading }
+    : language
+      ? { key: 'language', value: language }
+      : replySetting(positive)
+  return setting && { ...setting, negative: body !== unsigned }
 }
 
-function withdrawals(line: Rule, rules: Rule[], temporary: boolean): Rule[] {
+function withdrawals(line: Rule, rules: Rule[], temporary: boolean, legacy = false): Rule[] {
   if (/[?？]$/u.test(line.text)) return []
   const eligible = rules.filter((rule) => earlier(rule, line))
   const body = line.text.replace(/[.!。！]$/u, '').trim()
-  if (temporary) {
-    for (const readDirective of [headingStyle, languageDirective]) {
-      const replacement = signedDirective(body, readDirective)
-      if (replacement)
-        return eligible.filter((rule) => {
-          const prior = signedDirective(rule.text, readDirective)
-          if (!prior) return false
-          if (prior.negative !== replacement.negative) return prior.value === replacement.value
-          return !prior.negative && prior.value !== replacement.value
-        })
-    }
+  if (!legacy && (temporary || updateLabel.test(body))) {
+    const category = replacementLead.exec(body.replace(updateLabel, ''))?.[1]
+    if (category === '格式') return eligible.filter((rule) => formattingRule(rule, false))
+    const replacement = signedDirective(body)
+    if (replacement)
+      return eligible.filter((rule) => {
+        const prior = signedDirective(rule.text)
+        if (prior?.key !== replacement.key) return false
+        if (prior.negative !== replacement.negative) return prior.value === replacement.value
+        return !prior.negative && (!temporary || prior.value !== replacement.value)
+      })
   }
   const old =
-    withdrawal(body) ??
+    withdrawal(body, legacy) ??
     /^(?:please\s+)?(?:use|write|reply|answer|respond)\b.+?\s+instead of\s+(.+)$/iu.exec(body)?.[1]
   if (!old) return []
   const target = old
@@ -413,8 +504,10 @@ function withdrawals(line: Rule, rules: Rule[], temporary: boolean): Rule[] {
   }
   // A category names only positively identifiable instructions in that category.
   const formatting = /\b(?:formatting|style)\b/iu.test(target)
-  const scoped = formatting ? eligible.filter(formattingRule) : eligible
+  const scoped = formatting ? eligible.filter((rule) => formattingRule(rule, legacy)) : eligible
   if (/^(?:the |my |our )?(?:formatting|style) rules$/iu.test(target)) return scoped
+  if (!legacy && /^(?:(?:之前|先前|原来)的?)?格式规则$/u.test(target))
+    return eligible.filter((rule) => formattingRule(rule, legacy))
   const han = /\p{Script=Han}/u.test(target)
   const phrase = target
     .replace(/^(?:之前|先前|原来)?的?/u, '')
@@ -435,13 +528,14 @@ function anchorOf({ sourceEventSeq, block, start, end }: Anchor): Anchor {
 // A checkpoint has authority only within a completed begin/replace/[settle]/end bracket.
 // Recover by replaying the same transition that produced it; a verbatim offset alone is
 // not evidence that a rule survived to the checkpoint watermark.
-type Parsed = { lines: Map<number, Rule[]>; excluded: Set<number> }
+type Parsed = { lines: Map<number, Rule[]>; excluded: Set<number>; legacy?: boolean }
 const verified = new WeakMap<
   SessionImpl,
   {
     seq: number
     sourceRevision: number
     state: State
+    legacyState: State | undefined
     history: SurfaceCache
     lane: string
     actor: string
@@ -480,6 +574,8 @@ function restore(s: SessionImpl, upto: number, parsed: Parsed) {
 async function restoreSequential(s: SessionImpl, upto: number, parsed: Parsed): Promise<State> {
   const boundary = s.d.log.parent?.boundarySeq ?? 0
   let state: State = { updatedSeq: boundary, rules: [] }
+  let legacyState: State | undefined = state
+  const legacyParsed: Parsed = { lines: new Map(), excluded: parsed.excluded, legacy: true }
   const sources = await ruleSources(s)
   const cache = verified.get(s)
   let fromSeq = boundary + 1
@@ -493,6 +589,7 @@ async function restoreSequential(s: SessionImpl, upto: number, parsed: Parsed): 
     cache.actor === s.d.actor.id
   ) {
     state = cache.state
+    legacyState = cache.legacyState
     fromSeq = cache.seq + 1
     if (fromSeq > upto) return state
     history = cache.history
@@ -506,7 +603,7 @@ async function restoreSequential(s: SessionImpl, upto: number, parsed: Parsed): 
         !owned(s, row) ||
         row.origin !== 'system' ||
         !row.ignorable ||
-        data?.schemaVersion !== 1 ||
+        (data?.schemaVersion !== 2 && (data?.schemaVersion !== 1 || !legacyState)) ||
         !Number.isSafeInteger(data.updatedSeq) ||
         data.updatedSeq! < state.updatedSeq ||
         !Array.isArray(data.items) ||
@@ -563,7 +660,15 @@ async function restoreSequential(s: SessionImpl, upto: number, parsed: Parsed): 
       }
       const seqs = await verifiedCut(s, history, replace)
       if (!seqs?.length || seqs.some((seq) => seq > data.updatedSeq!)) continue
-      const expected = await fold(s, state, data.updatedSeq!, new Set(seqs), parsed)
+      const cut = new Set(seqs)
+      const legacy = data.schemaVersion === 1
+      const expected = await fold(
+        s,
+        legacy ? legacyState! : state,
+        data.updatedSeq!,
+        cut,
+        legacy ? legacyParsed : parsed,
+      )
       if (
         !sameAnchors(
           expected,
@@ -575,7 +680,11 @@ async function restoreSequential(s: SessionImpl, upto: number, parsed: Parsed): 
         )
       )
         continue
-      state = { updatedSeq: data.updatedSeq!, rules: expected }
+      // Historical anchors attest the old interpretation. Only the independently verified cut
+      // authorizes replay with today's admission rules, including updates the old parser missed.
+      legacyState = legacy ? { updatedSeq: data.updatedSeq!, rules: expected } : undefined
+      const rules = legacy ? await fold(s, state, data.updatedSeq!, cut, parsed) : expected
+      state = { updatedSeq: data.updatedSeq!, rules }
     }
   }
   if (!cache || upto >= cache.seq)
@@ -583,6 +692,7 @@ async function restoreSequential(s: SessionImpl, upto: number, parsed: Parsed): 
       seq: upto,
       sourceRevision: sources.revision,
       state,
+      legacyState,
       history,
       lane: s.lane,
       org: s.d.actor.org,
@@ -636,7 +746,7 @@ async function fold(
       let lines = parsed.lines.get(row.seq)
       if (!lines) {
         if (!directRuleMessage(row, sources)) parsed.excluded.add(row.seq)
-        lines = [...prose(s, row, sources)]
+        lines = [...prose(s, row, sources, !!parsed.legacy)]
         parsed.lines.set(row.seq, lines)
       }
       for (const line of lines) {
@@ -646,12 +756,12 @@ async function fold(
             for (const rule of withdrawals({ ...line, text }, rules, true)) suspended.add(rule)
           }
         } else {
-          const removed = withdrawals(line, rules, false)
+          const removed = withdrawals(line, rules, false, parsed.legacy)
           rules = rules.filter((rule) => !removed.includes(rule))
         }
         if (
           admitted.has(row.seq) &&
-          candidate(line) &&
+          candidate(line, !!parsed.legacy) &&
           rules.length < MAX_ITEMS &&
           !rules.some((rule) => rule.text === line.text) &&
           estimateTokens([...rules, line].map((r) => `- ${r.text}`).join('\n')) <= TEXT_BUDGET
@@ -685,7 +795,7 @@ export async function prepareSessionRules(s: SessionImpl, cut: readonly SurfaceN
     after,
     event: s.ev(
       EVENT,
-      { schemaVersion: 1, updatedSeq, items },
+      { schemaVersion: 2, updatedSeq, items },
       {
         origin: 'system',
         trust: 'trusted',

@@ -356,11 +356,17 @@ describe('runPrint in text mode', () => {
   it.each(['attach', 'setModel'])(
     'writes one aborted result when signalled twice during %s',
     async (wait) => {
-      const entered = Promise.withResolvers<void>()
-      const release = Promise.withResolvers<void>()
+      let notifyEntered!: () => void
+      let release!: () => void
+      const entered = new Promise<void>((resolve) => {
+        notifyEntered = resolve
+      })
+      const released = new Promise<void>((resolve) => {
+        release = resolve
+      })
       const ep = scriptedEndpoint().on(`_agnes/v1/session.${wait}`, async () => {
-        entered.resolve()
-        await release.promise
+        notifyEntered()
+        await released
         return wait === 'attach'
           ? { generation: 1, lastSeq: 0, resolvedProfileHash: 'h' }
           : { effectiveFromSeq: 1 }
@@ -399,7 +405,7 @@ describe('runPrint in text mode', () => {
         },
       )
       try {
-        await entered.promise
+        await entered
         proc.emit('SIGTERM')
         proc.emit('SIGTERM')
         const forced = o.out()
@@ -408,12 +414,12 @@ describe('runPrint in text mode', () => {
           reason: 'aborted',
           exitCode: 143,
         })
-        release.resolve()
+        release()
         expect(await run).toBe(143)
         expect(o.out()).toBe(forced)
         expect(ep.calls.some((call) => call.method === 'session/prompt')).toBe(false)
       } finally {
-        release.resolve()
+        release()
         off()
         await run.catch(() => undefined)
         await b.close()

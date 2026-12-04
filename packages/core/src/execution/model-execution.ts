@@ -368,9 +368,8 @@ export class ModelExecution {
           reason: 'error',
           code: 'TRANSPORT',
           message: !sent ? 'missing sent' : 'missing done',
-          // An invalid exchange is not a transient send failure. Retrying can consume the next
-          // response after the provider already produced output or tool calls for this one.
-          retryable: false,
+          // A verified send followed by EOF is an interrupted request. Core discards its partial output.
+          retryable: sent && !this.signal.aborted,
         }
         yield this.error
       }

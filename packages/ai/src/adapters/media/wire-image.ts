@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { AiErrorCode, MediaReferenceImage } from '@agnes/protocol'
 import { getBuiltinImageModels } from '@earendil-works/pi-ai/providers/all'
+import { responseRetryPolicy } from '../../retry.js'
 import {
   appendPath,
   checkedPayloadBase,
@@ -189,7 +190,7 @@ async function fetchChecked(
       `${apiLabel} ${classified.code} (HTTP ${response.status})${detail ? `: ${detail}` : ''}`,
       {
         status: response.status,
-        retryable: classified.retryable,
+        retryable: classified.retryable && !responseRetryPolicy(response.headers).refused,
         ...(retryAfterMs === undefined ? {} : { retryAfterMs }),
       },
     )

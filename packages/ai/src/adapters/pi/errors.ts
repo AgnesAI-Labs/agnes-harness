@@ -1,6 +1,8 @@
 import type { AiErrorCode } from '@agnes/protocol'
 import { type AssistantMessage, isContextOverflow } from '@earendil-works/pi-ai'
 
+import { diagnosticStatus, permanentClientError } from '../../retry.js'
+
 export type Classified = { code: AiErrorCode; message: string; retryable: boolean; retryAfterMs?: number }
 
 const QUOTA_TEXT =
@@ -72,6 +74,9 @@ function parameterConstraint(clause: string): boolean {
   )
 }
 
+const malformedPacket =
+  /unexpected token|unexpected end of json|(?:invalid|not valid) json|malformed|parse error|syntaxerror|(?:expected|unterminated)[^\n]{0,160}\bin json\b/i
+
 /**
  * Failure text to a code and a verdict on asking again, in order. The order is the meaning: an
  * authentication failure whose text also mentions a 500 is an authentication failure, and reading it
@@ -92,13 +97,18 @@ const TABLE: Array<[Pick<RegExp, 'test'>, AiErrorCode, boolean]> = [
   [{ test: isStructuredAuthDiagnostic }, 'AUTH', false],
   // Raw SDK errors can consist solely of a status or an informal missing-key/access label.
   [/\b(?:401|403|forbidden|unauthori[sz]ed|no api[ _-]?key)\b/iu, 'AUTH', false],
+  [
+    /\bbad[ _-]request\b|\binvalid_request_error\b|\bcontent_refusal\b|\bcontent_policy_violation\b/iu,
+    'FORMAT',
+    false,
+  ],
   [/\b429\b|rate limit/i, 'RATE_LIMIT', true],
   [/\b402\b/, 'QUOTA', false],
-  [/timed? ?out|ETIMEDOUT|deadline/i, 'TIMEOUT', true],
+  [/\b408\b|timed? ?out|ETIMEDOUT|deadline/i, 'TIMEOUT', true],
   [/stream ended without finish_reason/i, 'TRANSPORT', true],
   [/overloaded|at capacity/i, 'TRANSPORT', true],
   [/\b404\b.*model|model .*not (found|exist)|unknown model/i, 'NO_MODEL', false],
-  [/unexpected token|invalid json|malformed|parse error/i, 'FORMAT', false],
+  [malformedPacket, 'FORMAT', false],
   [/\b5\d{2}\b|ECONN|EAI_AGAIN|socket hang up/i, 'TRANSPORT', true],
 ]
 
@@ -108,11 +118,10 @@ const TABLE: Array<[Pick<RegExp, 'test'>, AiErrorCode, boolean]> = [
  * Inspect the entire bounded cause tree of a 400 before accepting refusal or context overflow.
  * Conflicting and incomplete diagnostics are permanent failures. For other responses check for
  * context overflow, the transport status and the text table in order. A gateway answering 520
- * with an HTML page can make the wire library report a JSON parse error, which the text table
- * would read as a permanent FORMAT failure. A 5xx is the far end failing, so it is a
- * retryable TRANSPORT whatever the body said. Any other status (4xx, or a 200 whose stream broke
- * part way) and no status at all leave the decision to the text, so a 401 is still AUTH and a 400
- * with an unparseable body is still FORMAT. `status` is the response status the wire layer recorded,
+ * with an HTML page can make the wire library report a JSON parse error, which by itself
+ * describes only the damaged packet. A 5xx is the far end failing, so it is a
+ * retryable TRANSPORT whatever the body said. HTTP 408 carries its own timeout verdict. Other client
+ * refusals stay permanent, even if the SDK reported only a body read or JSON parse error. `status` is the response status the wire layer recorded,
  * never a number guessed out of the text.
  *
  * The fallback is deliberately not retryable. A failure nobody recognised is as likely to be a
@@ -128,10 +137,11 @@ export function classifyPiError(
   contextWindow?: number,
   status?: number,
   observed?: BadRequestBody,
+  contentSeen = false,
 ): Classified {
   if (msg.stopReason === 'aborted') return { code: 'ABORTED', message: 'aborted', retryable: false }
   const text = msg.errorMessage ?? ''
-  const badRequest = status === 400 || (status === undefined && /^\s*400\b/u.test(text))
+  const badRequest = (status ?? diagnosticStatus(text)) === 400
   if (badRequest) {
     if (observed === 'conflict') return invalidBadRequest
     const diagnostic = badRequestText(msg, status === 400)
@@ -140,24 +150,49 @@ export function classifyPiError(
     if (body === 'overflow') return { code: 'OVERFLOW', message: 'status=400', retryable: false }
     if (body === 'refusal') return { code: 'FORMAT', message: 'status=400 content_refusal', retryable: false }
     if (body === 'conflict') return invalidBadRequest
-  } else if (isContextOverflow(msg, contextWindow))
+  } else if (status !== 408 && isContextOverflow(msg, contextWindow))
     return { code: 'OVERFLOW', message: redact(text), retryable: false }
+  return classifyWireText(text, status, contentSeen)
+}
+
+export function classifyPiException(error: unknown, status: number | undefined, contentSeen: boolean) {
+  const text = error instanceof Error ? error.message : ''
+  // V8 can throw a SyntaxError without including its name or "JSON" in the message.
+  const classified = classifyWireText(text, status, contentSeen, error instanceof SyntaxError)
+  return { ...classified, message: status === undefined ? 'stream failure' : `status=${status}` }
+}
+
+function classifyWireText(
+  text: string,
+  status: number | undefined,
+  contentSeen: boolean,
+  syntaxError = false,
+): Classified {
+  const reportedStatus = status ?? diagnosticStatus(text)
+  const permanent = permanentClientError(reportedStatus)
+  const badRequest = reportedStatus === 400
+  if (status === 408) return { code: 'TIMEOUT', message: 'status=408', retryable: true }
   if (status !== undefined && status >= 500)
     return { code: 'TRANSPORT', message: redact(text), retryable: true }
   // Some SDKs return the body without a status prefix. Keep quota-specific handling for a real 429.
   const diagnostic = status === 429 ? `429 ${text}` : text
   for (const [re, code, retryable] of TABLE) {
-    if (re.test(diagnostic)) {
+    if (re.test(diagnostic) || (re === malformedPacket && syntaxError)) {
       if (badRequest && retryable) return invalidBadRequest
       const note = code === 'QUOTA' ? quotaNote(text) : undefined
       const message = note ? `${redact(diagnostic)} note=${JSON.stringify(note)}` : redact(diagnostic)
-      const c: Classified = { code, message, retryable }
+      // The public provider guard treats FORMAT as a permanent contract error. A damaged
+      // packet on an otherwise valid response is a transport interruption.
+      if (re === malformedPacket && !permanent && (status === undefined || status === 200))
+        return { code: 'TRANSPORT', message, retryable: true }
+      const c: Classified = { code, message, retryable: retryable && !permanent }
       if (code === 'RATE_LIMIT') c.retryAfterMs = statedRetryAfterMs(text) ?? 1000
       return c
     }
   }
   if (badRequest) return invalidBadRequest
-  return { code: 'TRANSPORT', message: redact(text), retryable: false }
+  if (permanent) return { code: 'FORMAT', message: redact(text), retryable: false }
+  return { code: 'TRANSPORT', message: redact(text), retryable: contentSeen }
 }
 
 const refusalCode =

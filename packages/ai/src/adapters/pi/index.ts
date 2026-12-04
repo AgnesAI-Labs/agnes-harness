@@ -19,13 +19,14 @@ import {
   fileRetryLedger,
   memoryRetryLedger,
   nextRetryDelay,
+  permanentClientError,
   type RetryAttemptLedger,
   retryAttemptFresh,
 } from '../../retry.js'
 import { attemptTransport } from './attempt-fetch.js'
 import { accumulateUsage } from './attempt-usage.js'
 import { keepCacheBreakpointOnHistory } from './cache-breakpoint.js'
-import { invalidBadRequest, statedRetryAfterMs } from './errors.js'
+import { classifyPiException, invalidBadRequest, statedRetryAfterMs } from './errors.js'
 import { providerPayloadImageError } from './input-limits.js'
 import { networkEvent, networkFailure, observable } from './network.js'
 import { probeInference } from './probe.js'
@@ -150,16 +151,6 @@ export class PiAdapter extends WireAdapter {
   private readonly maxRetries: number
   private readonly sleep: (ms: number, signal: AbortSignal) => Promise<void>
   private readonly ledger: RetryAttemptLedger
-
-  /**
-   * Whether this adapter has already asked again as often as it will. The far end was tried `maxRetries`
-   * more times after the first; a caller that asks once more gets the same answer after the same wait, so
-   * the failure it is handed is final. A call that opted out of retries, or an adapter configured not to
-   * retry, has spent nothing and leaves that decision to its caller.
-   */
-  private retriesSpent(attempt: number, retry: false | undefined): boolean {
-    return retry !== false && this.maxRetries > 0 && attempt > 0
-  }
 
   constructor(cfg: {
     id?: string
@@ -584,6 +575,8 @@ export class PiAdapter extends WireAdapter {
         })
         const provisional: WireEvent[] = []
         let provisionalChars = 0
+        const spentBeforeContent = () =>
+          !emitted && opts.retry !== false && this.maxRetries > 0 && attempt > 0
         const mayRetry = opts.retry !== false && attempt < this.maxRetries
         const it = network.run(() =>
           this.streamImpl(requestModel, context, {
@@ -662,23 +655,16 @@ export class PiAdapter extends WireAdapter {
               nextOrdinal,
               wire,
               badRequests.get(wire)?.verdict,
+              contentSeen,
             )) {
               const failure = failures.get(wire)
               let w =
-                translated.type === 'error' && translated.reason !== 'aborted' && failure
+                translated.type === 'error' &&
+                translated.reason !== 'aborted' &&
+                failure &&
+                (!permanentClientError(wire.status) || wire.status === 400)
                   ? { ...translated, ...(wire.status === 400 ? invalidBadRequest : networkEvent(failure)) }
                   : translated
-              // A route that already produced model content was configured well enough to run.
-              // An otherwise unclassified stream failure may be a dropped connection. Surface it
-              // to Core for a bounded retry; never override known network or permanent errors.
-              if (
-                w.type === 'error' &&
-                w.reason !== 'aborted' &&
-                w.code === 'TRANSPORT' &&
-                !failure &&
-                contentSeen
-              )
-                w = { ...w, retryable: true }
               if (
                 w.type === 'usage' &&
                 missingUsage.has(wire) &&
@@ -790,10 +776,10 @@ export class PiAdapter extends WireAdapter {
                 break
               }
               if (w.type !== 'error') yield* provisional.splice(0)
+              if (w.type === 'error' && w.retryable && (spentBeforeContent() || opts.signal.aborted))
+                w = { ...w, retryable: false }
               emitted = true
-              yield w.type === 'error' && w.retryable && this.retriesSpent(attempt, opts.retry)
-                ? { ...w, retryable: false }
-                : w
+              yield w
               if (w.type === 'done' || w.type === 'error') return
             }
             if (retryAfter !== undefined) break
@@ -823,16 +809,10 @@ export class PiAdapter extends WireAdapter {
                       : 'first token timeout',
                 retryable: !opts.signal.aborted,
               }
-            : failure
+            : failure && !permanentClientError(wire.status)
               ? networkEvent(failure)
-              : {
-                  type: 'error',
-                  reason: 'error',
-                  code: 'TRANSPORT',
-                  message: 'unclassified transport failure',
-                  retryable: contentSeen,
-                }
-          if (retryPolicies.get(wire)?.refused) event.retryable = false
+              : { type: 'error', reason: 'error', ...classifyPiException(error, wire.status, contentSeen) }
+          if (retryPolicies.get(wire)?.refused || permanentClientError(wire.status)) event.retryable = false
           if (
             !emitted &&
             event.retryable &&
@@ -850,7 +830,7 @@ export class PiAdapter extends WireAdapter {
           } else {
             yield {
               ...event,
-              ...(event.retryable && this.retriesSpent(attempt, opts.retry) ? { retryable: false } : {}),
+              ...(event.retryable && spentBeforeContent() ? { retryable: false } : {}),
               ...withResponse(wire),
             }
             return
@@ -880,7 +860,8 @@ export class PiAdapter extends WireAdapter {
               : firstSeen || firstTokenMs === undefined
                 ? 'total timeout'
                 : 'first token timeout',
-            retryable: !aborted && !preservePending && attempt === 0,
+            retryable:
+              !aborted && !retryPolicies.get(wire)?.refused && !preservePending && (emitted || attempt === 0),
             ...withResponse(wire),
           }
           return
@@ -896,8 +877,12 @@ export class PiAdapter extends WireAdapter {
             retryable: emitted || !mayRetry,
             ...withResponse(wire),
           } as const
+          if (retryPolicies.get(wire)?.refused || permanentClientError(wire.status)) {
+            yield { ...event, retryable: false }
+            return
+          }
           if (emitted || !mayRetry || ++emptyFailures >= 2) {
-            yield { ...event, retryable: attempt === 0 && (emitted || (this.maxRetries === 0 && !mayRetry)) }
+            yield { ...event, retryable: emitted || (attempt === 0 && this.maxRetries === 0 && !mayRetry) }
             return
           }
           retryError = event

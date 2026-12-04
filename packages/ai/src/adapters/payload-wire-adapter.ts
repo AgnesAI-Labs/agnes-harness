@@ -9,6 +9,7 @@ import { createDeploymentFetch } from '@agnes/system-node/deployment-network'
 import { type AdapterStreamOptions, WireAdapter, type WireEvent } from '../adapter.js'
 import { AiSetupError } from '../errors.js'
 import { sha256Hex } from '../hash.js'
+import { responseRetryPolicy } from '../retry.js'
 import {
   type Classified,
   failureEvent,
@@ -183,10 +184,11 @@ export abstract class PayloadWireAdapter<Payload> extends WireAdapter {
     if (status < 200 || status >= 300) {
       const cause = await this.classify(response, signal)
       const retryAfterMs =
-        cause.code === 'RATE_LIMIT'
+        cause.code === 'RATE_LIMIT' || cause.code === 'TIMEOUT'
           ? parseRetryAfter(response.headers.get('retry-after'), this.#clock())
           : undefined
-      const failure = failureEvent(this.id, cause.code, cause.retryable, {
+      const retryable = cause.retryable && !responseRetryPolicy(response.headers, this.#clock()).refused
+      const failure = failureEvent(this.id, cause.code, retryable, {
         status,
         word: cause.word,
         retryAfterMs,

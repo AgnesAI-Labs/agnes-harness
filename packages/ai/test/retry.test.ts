@@ -19,6 +19,7 @@ describe('classifyModelFailure', () => {
       retryable: true,
       retryAfterMs: 2000,
     })
+    expect(classifyModelFailure('408 请求超时')).toEqual({ class: 'timeout', retryable: true })
     expect(classifyModelFailure('ETIMEDOUT waiting for the model')).toMatchObject({
       class: 'timeout',
       retryable: true,
@@ -30,6 +31,10 @@ describe('classifyModelFailure', () => {
     expect(classifyModelFailure('503 Service Unavailable')).toMatchObject({
       class: 'server',
       retryable: true,
+    })
+    expect(classifyModelFailure('400 invalid request: 408 timeout')).toEqual({
+      class: 'permanent',
+      retryable: false,
     })
     expect(classifyModelFailure('401 unauthorized')).toEqual({ class: 'permanent', retryable: false })
   })

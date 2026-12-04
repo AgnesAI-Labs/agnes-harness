@@ -1401,6 +1401,7 @@ describe('Inference segment', () => {
     ['TIMEOUT', true],
     ['TRANSPORT', false],
     ['TRANSPORT', true],
+    ['EOF', true],
   ] as const)(
     'recovers a mid-stream %s (visible output: %s) with feedback and no replay of partial work',
     async (code, visible) => {
@@ -1417,14 +1418,15 @@ describe('Inference segment', () => {
               },
             ] satisfies Script)
           : []),
-        {
+      ]
+      if (code !== 'EOF')
+        partial.push({
           type: 'error',
           reason: 'error',
           code,
           message: code === 'TIMEOUT' ? 'total timeout' : 'status=?',
           retryable: true,
-        },
-      ]
+        })
       const { session, provider, log } = await primed([partial, textTurn('recovered')], readRegistry())
       session.preset.model.retry.baseDelayMs = 0
       expect((await session.run({ until: 'turn-end', signal: new AbortController().signal })).reason).toBe(
@@ -1433,7 +1435,7 @@ describe('Inference segment', () => {
       expect(provider.requests).toHaveLength(2)
       const retry = JSON.stringify(provider.requests[1]?.messages)
       expect(retry).toContain('interrupted')
-      expect(retry).toContain(code)
+      expect(retry).toContain(code === 'EOF' ? 'TRANSPORT' : code)
       expect(retry).not.toContain('discard this private reasoning')
       expect(retry).not.toContain('unfinished answer')
       expect(await log.scan({ type: 'tool/call', limit: 10 })).toEqual([])

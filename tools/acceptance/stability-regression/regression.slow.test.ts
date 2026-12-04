@@ -32,7 +32,7 @@ afterAll(() => {
 })
 
 it.each([1, 22, 932])(
-  '[SIMULATED] ten wire faults with and without adapter retries, seed %i',
+  '[SIMULATED] wire faults with and without adapter retries, seed %i',
   async (seed) => {
     for (const fault of faults)
       for (const retry of [false, true]) {
@@ -78,17 +78,23 @@ it.each([1, 22, 932])(
               : undefined
           const events = await Array.fromAsync(stream()).finally(() => observer?.mockRestore())
           const last = events.at(-1)
-          const recovered = retry && ['503', '429', 'reset', 'pre-content-drop', 'empty'].includes(fault)
+          const recovered =
+            retry && ['503', '429', '408', 'malformed', 'reset', 'pre-content-drop', 'empty'].includes(fault)
           if (fault === 'length') expect(last, fault).toMatchObject({ type: 'done', reason: 'length' })
           else if (fault === 'missing-done' || recovered)
             expect(last, fault).toMatchObject({ type: 'done', reason: 'stop' })
           else expect(last, fault).toMatchObject({ type: 'error' })
+          if (fault === '408-refused') {
+            expect(last).toMatchObject({ code: 'TIMEOUT', retryable: false })
+            expect(mock.requests).toBe(1)
+          }
           if (fault === 'slow-drip') {
             expect(last).toMatchObject({ code: 'TIMEOUT' })
             expect(received.size).toBeGreaterThan(1)
             expect(Math.max(...received.values()) - Math.min(...received.values())).toBeGreaterThanOrEqual(40)
           }
-          if (fault === 'mid-stream-drop') {
+          if (fault === 'mid-stream-drop' || fault === 'truncated-json') {
+            expect(last).toMatchObject({ type: 'error', retryable: true })
             expect(events.filter((event) => event.type === 'text_delta')).toHaveLength(1)
             expect(mock.requests).toBe(1)
           }
@@ -273,6 +279,51 @@ it('retains the provider cooldown across slow observation, cancellation and a ne
     await mock.close()
   }
 })
+
+it.each(['truncated-json', 'mid-stream-drop'] as const)(
+  'recovers %s through Core after an adapter timeout retry',
+  async (fault) => {
+    const mock = await startMock({ firstFault: '408', fault, randomSeed: 22, oneshot: true })
+    const model = fakeModel({ id: 'local', route: 'default', baseUrl: mock.url })
+    const adapter = new PiAdapter({
+      manualRoutes: [
+        {
+          route: 'default',
+          api: 'openai-completions',
+          baseUrl: mock.url,
+          credentialRef: 'fixture',
+          models: [model],
+        },
+      ],
+      maxRetries: 1,
+      sleep: async () => {},
+    })
+    const provider = createProvider({
+      adapters: [adapter],
+      routes: { primary: { route: 'default', model: 'local' } },
+      contract: new NullContractStore(),
+      parserVersion: '1',
+      secrets: () => 'fixture',
+      clock: performance.now.bind(performance),
+    })
+    const { session, log } = await openSession({ provider })
+    try {
+      session.preset.model.retry.baseDelayMs = 0
+      await session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'go' }] })
+      const result = await session.run({ until: 'turn-end', signal: AbortSignal.timeout(5000) })
+      expect(result, JSON.stringify(mock.violations)).toMatchObject({ reason: 'completed' })
+      expect(mock.requests).toBe(3)
+      const finalRequest = JSON.stringify(mock.messages)
+      expect(finalRequest).toContain('previous model request was interrupted')
+      expect(finalRequest).not.toContain('discarded mock prefix')
+      expect(await log.scan({ type: 'request/header', limit: 5 })).toHaveLength(2)
+      expect(mock.violations).toEqual([])
+    } finally {
+      await session.close()
+      await mock.close()
+    }
+  },
+)
 
 it('honors Retry-After through Core without resetting the adapter wire budget', async () => {
   const mock = await startMock({ fault: '429', randomSeed: 1, oneshot: false, retryAfter: '1' })
