@@ -207,7 +207,7 @@ export function createComposerController(
     context.topbarRuntime.setAgent(
       sessionLoop ? choiceName(loopEntry ?? { id: sessionLoop.id }, context.t) : undefined,
     )
-    context.topbarRuntime.setSession(workbench.session?.id)
+    context.topbarRuntime.setSession(workbench.session?.id ?? context.readOnly?.id)
     // Dim only the previous selection, not the new readable preview awaiting execution admission.
     const displayedSession = context.current?.id ?? context.readOnly?.id
     document.body.classList.toggle(
