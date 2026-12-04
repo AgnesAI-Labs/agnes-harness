@@ -60,6 +60,8 @@ Choose a returned model id through the existing session model selector, for exam
 
 `toolCallFormats` says how a model's tool calls arrive. `native` means in the server's tool-call field; AGH then never turns call-shaped text in the answer into a call, and never reads a call out of reasoning on any route. A model that writes calls as text lists those formats instead or beside `native`, for example `toolCallFormats: [hermes_tool_call]` (`<tool_call>{...}</tool_call>`), `qwen3_coder` (`<function=...>`), `anthropic_invoke` or `inline_json`; calls are then read from the answer text in those formats only. A record that lists no text format gets no text recovery, and `[]` means the same. Discovered model ids containing `qwen` default to `[native, qwen3_coder]`, as the built-in catalog does, because Qwen models are known to write that syntax into their answer; a `toolCallFormats` in `modelDefaults` or a model record replaces that default. Models of an OpenAI-compatible endpoint saved in Settings declare `native` only.
 
+For inline JSON, the leading top-level `name` must exactly match an offered tool. A status such as `ready` or a nested record naming `read` can appear in an ordinary JSON summary.
+
 ## Explicit discovery and recording
 
 ```ts
