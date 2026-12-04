@@ -262,8 +262,9 @@ it('the shipped payload starts its managed service with the bundled-app grant an
         preset: `superagent-${role}`,
         bundles: [`${PACKAGE}#${role}`],
       })
+      // web_search is offered only when a search backend is configured; the synthetic test home has none.
       expect(tools.tools.map((tool) => tool.name).sort()).toEqual(
-        [...manifest.agnes.bundles[role].profile.tools].sort(),
+        manifest.agnes.bundles[role].profile.tools.filter((name) => name !== 'web_search').sort(),
       )
     }
 

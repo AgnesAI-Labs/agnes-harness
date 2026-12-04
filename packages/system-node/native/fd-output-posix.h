@@ -52,7 +52,20 @@ static napi_value try_write_socket(napi_env env, napi_callback_info info) {
 #ifdef MSG_NOSIGNAL
   flags |= MSG_NOSIGNAL;
 #endif
-  return write_count(env, bytes.length ? send(bytes.fd, bytes.data, bytes.length, flags) : 0, "send");
+  size_t length = bytes.length;
+#ifdef __linux__
+  /* Linux AF_UNIX stream sockets allocate one sk_buff per send() and only release
+     its wmem charge once the entire sk_buff is read. Bounding each send to a small
+     fraction of SO_SNDBUF lets slow readers release write space within the stall window. */
+  int sndbuf = 0;
+  socklen_t optlen = sizeof(sndbuf);
+  if (length > 256 && getsockopt(bytes.fd, SOL_SOCKET, SO_SNDBUF, &sndbuf, &optlen) == 0 && sndbuf > 0) {
+    size_t cap = (size_t)(sndbuf / 18);
+    if (cap < 256) cap = 256;
+    if (length > cap) length = cap;
+  }
+#endif
+  return write_count(env, length ? send(bytes.fd, bytes.data, length, flags) : 0, "send");
 }
 
 static int get_flags(int fd) {

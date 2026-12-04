@@ -6,8 +6,8 @@ import { isAttestedPreEffect } from './hidden-paragraphs.js'
 import { MemoryDeleteParams } from './schemas.js'
 
 function isWithinMemoryRoot(abs: string, memoryRoot: string): boolean {
-  const root = memoryRoot.replace(/\/+$/, '')
-  const norm = abs.replace(/\/+$/, '')
+  const root = memoryRoot.replace(/\\/g, '/').replace(/\/+$/, '')
+  const norm = abs.replace(/\\/g, '/').replace(/\/+$/, '')
   if (norm.toLowerCase().startsWith(`${root.toLowerCase()}/`)) return true
   const unprivate = root.startsWith('/private/') ? root.slice('/private'.length) : undefined
   return unprivate !== undefined && norm.toLowerCase().startsWith(`${unprivate.toLowerCase()}/`)
@@ -52,7 +52,7 @@ export const memoryDeleteTool = defineTool({
     if (fullPath !== undefined) candidateSet.add(fullPath)
     if (leaf && (revision || memoryRoot)) {
       for (const path of observedPaths(ctx.session.key)) {
-        const entryLeaf = path.split('/').at(-1)?.toLowerCase() ?? ''
+        const entryLeaf = path.split(/[\\/]/).at(-1)?.toLowerCase() ?? ''
         if (entryLeaf === leaf) candidateSet.add(path)
       }
     }

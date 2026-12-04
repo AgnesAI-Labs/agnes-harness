@@ -198,6 +198,12 @@ exports[`fresh data directory schema > creates every database at its final schem
   "sessions.db": {
     "objects": [
       {
+        "name": "budget_held_effect",
+        "sql": "CREATE INDEX budget_held_effect ON budget_reservations (effect_id, permit_id) WHERE status = 'held'",
+        "tbl_name": "budget_reservations",
+        "type": "index",
+      },
+      {
         "name": "budget_reservations_root_effect",
         "sql": "CREATE UNIQUE INDEX budget_reservations_root_effect ON budget_reservations (root_task_id, effect_id)",
         "tbl_name": "budget_reservations",

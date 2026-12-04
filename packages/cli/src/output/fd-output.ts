@@ -43,7 +43,8 @@ class Destination {
   private lastPipeQueued: number | null = null
   failure?: Error
   get incomplete() {
-    return this.failure && (this.failure as NodeJS.ErrnoException).code !== 'EPIPE'
+    const code = (this.failure as NodeJS.ErrnoException | undefined)?.code
+    return this.failure && code !== 'EPIPE' && code !== 'EOF'
   }
   readonly progress = new Set<() => void>()
   readonly onFailure = new Set<(error: Error) => void>()

@@ -5,7 +5,7 @@ import './zh-financial-contracts.js'
 import './archive-contracts.js'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { pathToFileURL } from 'node:url'
@@ -622,10 +622,10 @@ it('preserves literal Qasper math and embedded placeholder text', () => {
   )
 })
 it('resolves shell operands and requires an evidenced source read', () => {
-  const root = scratch(),
+  const root = realpathSync(scratch()),
     cwd = join(root, 'workspace')
   mkdirSync(cwd)
-  symlinkSync(root, join(cwd, 'link'))
+  symlinkSync(root, join(cwd, 'link'), process.platform === 'win32' ? 'junction' : undefined)
   const inspect = (path: string) => inspectCall({ name: 'read', args: { path } }, cwd)
   expect(inspect('drafts/../notes.txt')).toEqual([])
   for (const path of ['../outside.txt', 'link/outside.txt'])

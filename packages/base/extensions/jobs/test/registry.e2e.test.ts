@@ -201,7 +201,7 @@ describe.skipIf(process.platform === 'win32')('session shell jobs', () => {
     const ctx = fakeToolContext({ cwd: tmpdir(), sessionKey: 'daemon', timeoutMs: 5_000 })
     ctx.sandbox.confine = async (argv) => ['/bin/sh', ...argv.slice(1)]
     ctx.sandbox.openProcess = async ({ argv, cwd }) => legacyProcess(ctx, [...argv], cwd ?? ctx.cwd)
-    const daemon = `perl -e 'use POSIX; $| = 1; if (my $pid = fork) { print "daemon:$pid\\n"; exit 0 } POSIX::setsid(); sleep 30'`
+    const daemon = `perl -e 'use POSIX; $| = 1; pipe(my $r, my $w); if (my $pid = fork) { close $w; <$r>; print "daemon:$pid\\n"; exit 0 } close $r; POSIX::setsid(); print $w "1\\n"; close $w; sleep 30'`
     const [, , kill] = createJobTools(jobs)
     const text = (result: { content: unknown[] }) => (result.content[0] as { text: string }).text
     const pids: number[] = []

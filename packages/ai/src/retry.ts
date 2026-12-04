@@ -54,12 +54,8 @@ export function classifyModelFailure(text: string): ClassifiedModelFailure {
   return { class: 'permanent', retryable: false }
 }
 
-// Convert wall-clock HTTP dates once, while receiving headers. Delay decisions use a monotonic clock.
-export function responseRetryPolicy(headers: Headers, wallNow = Date.now(), now = performance.now()) {
-  const value = headers.get('retry-after')?.trim()
-  const delay = parseRetryAfter(value, wallNow)
-  const refused =
-    (delay !== undefined && (!Number.isSafeInteger(delay) || delay > 8.64e15 - wallNow)) ||
+export function retryHeadersRefused(headers: Headers): boolean {
+  return (
     headers.get('x-should-retry')?.toLowerCase() === 'false' ||
     [
       'x-ratelimit-remaining-tokens',
@@ -67,6 +63,16 @@ export function responseRetryPolicy(headers: Headers, wallNow = Date.now(), now 
       'x-quota-remaining',
       'ratelimit-remaining',
     ].some((name) => headers.get(name)?.trim() === '0')
+  )
+}
+
+// Convert wall-clock HTTP dates once, while receiving headers. Delay decisions use a monotonic clock.
+export function responseRetryPolicy(headers: Headers, wallNow = Date.now(), now = performance.now()) {
+  const value = headers.get('retry-after')?.trim()
+  const delay = parseRetryAfter(value, wallNow)
+  const refused =
+    (delay !== undefined && (!Number.isSafeInteger(delay) || delay > 8.64e15 - wallNow)) ||
+    retryHeadersRefused(headers)
   return {
     refused,
     retryAt: delay !== undefined && !Number.isNaN(delay) ? now + Math.max(0, delay) : undefined,

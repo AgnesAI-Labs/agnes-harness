@@ -356,7 +356,7 @@ async function summarize(
       reservationRefused: true,
     }
   const factor = quote && s.d.provider.bindPricing?.(wire, quote)
-  if (quote && Object.values(quote.cost).some((rate) => rate > 0)) {
+  if (quote && (quote.cost.input > 0 || quote.cost.cacheRead > 0 || quote.cost.cacheWrite > 0)) {
     const count = await attemptProviderCount(s, wire, inputTokens)
     if (count.kind !== 'counted' || count.count.tokens <= 0)
       return {

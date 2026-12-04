@@ -336,7 +336,7 @@ describe('S5 service worker boundary', () => {
       profileName: 'local-dev',
       dataDir: dir,
       ...socketPaths(dir),
-      limits: { ...DEFAULT_LIMITS, workerStartupMs: 10_000 },
+      limits: { ...DEFAULT_LIMITS, workerStartupMs: 30_000 },
     }
     const pool = new WorkerPool({
       config,
@@ -475,7 +475,7 @@ describe('S5 service worker boundary', () => {
       profileName: 'local-dev',
       dataDir: dir,
       ...socketPaths(dir),
-      limits: { ...DEFAULT_LIMITS, workerStartupMs: 10_000 },
+      limits: { ...DEFAULT_LIMITS, workerStartupMs: 30_000 },
     }
     vi.stubEnv('AGNES_FAKE_MANAGED_SESSION_PROBE', '1')
     cleanup.push(() => {

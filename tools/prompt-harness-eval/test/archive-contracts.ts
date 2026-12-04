@@ -1,5 +1,5 @@
 import { cpSync, mkdirSync, realpathSync, renameSync, symlinkSync, unlinkSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, sep } from 'node:path'
 import { expect, it } from 'vitest'
 import { archiveLayout } from '../lib/archive-layout.js'
 import { assertCoverage } from '../lib/env-failures.js'
@@ -137,7 +137,7 @@ it('records denied text-task permission requests and allows only declared worksp
   const home = realpathSync(scratch()),
     workspace = join(home, 'workspace')
   mkdirSync(workspace)
-  symlinkSync(home, join(workspace, 'outside'))
+  symlinkSync(home, join(workspace, 'outside'), sep === '\\' ? 'junction' : undefined)
   const request = (name: string, path: string) => ({
     toolCallId: 'call-1',
     _meta: { 'ai.agnes.harness': { tool: name, purpose: 'tool' } },

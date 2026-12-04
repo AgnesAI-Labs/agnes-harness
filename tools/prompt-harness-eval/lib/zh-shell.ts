@@ -10,7 +10,7 @@ export function physicalPath(cwd: string, path: string, links = 0): string {
   const full = isAbsolute(path) ? path : cwd + sep + path
   const root = parse(full).root
   let current = root
-  for (const part of full.slice(root.length).split(sep)) {
+  for (const part of full.slice(root.length).split(sep === '\\' ? /[\\/]/ : sep)) {
     if (!part || part === '.') continue
     if (part === '..') {
       current = dirname(current)

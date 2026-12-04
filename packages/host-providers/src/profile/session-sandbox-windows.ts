@@ -566,3 +566,81 @@ export function planWindowsExecution(input: {
     `execution weakened or changed: recorded ${JSON.stringify(execution(facts))}, now ${JSON.stringify(current)}`,
   )
 }
+
+/**
+ * Verifies a temporary permission downgrade on a local Windows Host without rewriting the durable
+ * session execution record. Provider identity, workspace identity and actual enforcement must stay
+ * identical or strictly stronger than the durable generation; returns a generation id bound to the
+ * temporary policy for the session's ACL gate.
+ */
+export function verifyTemporaryWindowsExecution(input: {
+  key: string
+  bytes: string
+  execution: SandboxExecutionRecord
+  rootIdentity?: RootIdentity
+}): string {
+  const current = execution(input.execution)
+  if (!isExecution(current) || (current.backend === 'windows-acl' && !input.rootIdentity))
+    throw executionRecordRefusal('temporary execution or root identity is not usable')
+  const value = parse(input.bytes)
+  let prior: SandboxExecutionRecord
+  let priorRootIdentity: RootIdentity | undefined
+  let baseId: string
+  if (isRecord(value) && value.version === 1) {
+    const legacy = readLegacy(input.key, value, input.bytes)
+    if (!legacy) throw executionRecordRefusal('the saved legacy record cannot be read')
+    prior = legacy.execution
+    baseId = sha256(input.bytes)
+  } else {
+    const record = readRecord(input.key, value)
+    const head = record?.generations.at(-1)
+    if (!record || !head) throw executionRecordRefusal('the saved record cannot be read')
+    const { generationId, rootIdentity, reason: _reason, evidenceDigest: _digest, ...facts } = head
+    prior = facts
+    priorRootIdentity = rootIdentity
+    baseId = generationId
+  }
+  if (prior.workspaceId !== current.workspaceId || prior.workspaceRoot !== current.workspaceRoot)
+    throw executionRecordRefusal('another workspace')
+  if (
+    priorRootIdentity !== undefined &&
+    input.rootIdentity !== undefined &&
+    !sameIdentity(priorRootIdentity, input.rootIdentity)
+  )
+    throw confirmationRefusal(current.workspaceRoot)
+  if (
+    prior.provider !== current.provider ||
+    prior.providerVersion !== current.providerVersion ||
+    prior.target !== current.target
+  )
+    throw executionRecordRefusal('provider or target changed')
+  const sameEnforcement = isDeepStrictEqual(
+    execution({ ...prior, policyDigest: current.policyDigest, staticConfigHash: current.staticConfigHash }),
+    current,
+  )
+  const strengthensToAcl =
+    prior.backend === 'none' &&
+    !prior.enforcement.boundary &&
+    current.backend === 'windows-acl' &&
+    current.probeState === 'ready' &&
+    current.enforcement.level === 'partial' &&
+    current.enforcement.scope.includes('file') &&
+    isWindowsWriteBoundary(current.enforcement.boundary) &&
+    prior.enforcement.scope.every((scope) => current.enforcement.scope.includes(scope))
+  const strengthensToL1 =
+    (prior.backend === 'none' || prior.backend === 'windows-acl') &&
+    current.backend === 'l1' &&
+    current.probeState === 'ready' &&
+    current.enforcement.level === 'full' &&
+    current.enforcement.scope.includes('file') &&
+    (current.implementation === 'implemented' ||
+      (current.provider !== 'local' && current.implementation === 'unknown')) &&
+    prior.enforcement.scope.every((scope) => current.enforcement.scope.includes(scope))
+  if (!sameEnforcement && !strengthensToAcl && !strengthensToL1)
+    throw executionRecordRefusal(
+      `temporary execution weakened or changed: recorded ${JSON.stringify(execution(prior))}, now ${JSON.stringify(current)}`,
+    )
+  return sha256(
+    JSON.stringify(['agnes.session-execution-temporary', input.key, baseId, current.policyDigest]),
+  ).slice(0, 32)
+}

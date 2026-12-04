@@ -157,7 +157,10 @@ const callTool = (name: string, args: Record<string, string>): InferenceEvent[] 
   { type: 'toolcall_end', via: 'native', call: { toolUseId: '', name, args, ordinal: 0 } },
   { type: 'done', reason: 'toolUse' },
 ]
-const say = (text: string): InferenceEvent[] => [{ type: 'text_delta', delta: text }]
+const say = (text: string): InferenceEvent[] => [
+  { type: 'text_delta', delta: text },
+  { type: 'done', reason: 'stop' },
+]
 
 describe('the model reaches tools-search through the row it is supplied by', () => {
   it('runs the builtin tool, then the replacement after the row is handed over', async () => {
@@ -172,6 +175,7 @@ describe('the model reaches tools-search through the row it is supplied by', () 
     const { host } = await createTestHost({
       dataDir,
       packageDirs,
+      disableSessionTitle: true,
       provider: new ScriptedProvider({
         scripts: [
           callTool('ls', { path: realpathSync.native(dataDir) }),

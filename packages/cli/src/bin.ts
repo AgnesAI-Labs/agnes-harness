@@ -772,7 +772,7 @@ export async function runExecutable(boot?: Partial<LocalBootDeps>): Promise<void
   // as an unhandled 'error' event. That is a normal end of a one-shot command, not a crash: drop
   // it and let main finish cleanup. A stalled fd reports incomplete output at the shared flush.
   const ignoreClosedPipe = (error: NodeJS.ErrnoException): void => {
-    if (error.code !== 'EPIPE' && !(error instanceof OutputStall)) throw error
+    if (error.code !== 'EPIPE' && error.code !== 'EOF' && !(error instanceof OutputStall)) throw error
   }
   for (const stream of streams) stream.on('error', ignoreClosedPipe)
   let delivered = false

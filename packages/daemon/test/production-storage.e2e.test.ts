@@ -1025,8 +1025,14 @@ describe('production supervisor storage', () => {
 
         const resourceFiles = (directory: string): string[] =>
           readdirSync(directory).flatMap((entry) => {
+            if (entry.endsWith('.tmp')) return []
             const file = join(directory, entry)
-            return statSync(file).isDirectory() ? resourceFiles(file) : [readFileSync(file, 'utf8')]
+            try {
+              return statSync(file).isDirectory() ? resourceFiles(file) : [readFileSync(file, 'utf8')]
+            } catch (error) {
+              if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []
+              throw error
+            }
           })
         const durable = resourceFiles(join(dir, 'resource-control')).join('')
         expect(durable).not.toContain(sentinel)

@@ -808,8 +808,9 @@ export async function admitInferenceRequest(
   let earlyCount: ProviderCountAttempt | undefined
   const imageCount = wireImageCount(wire)
   let imageInputTokens: number | undefined
-  const paid = hard && quote && Object.values(quote.cost).some((rate) => rate > 0)
-  if (imageCount > 0 || paid) {
+  const paidInput =
+    hard && quote && (quote.cost.input > 0 || quote.cost.cacheRead > 0 || quote.cost.cacheWrite > 0)
+  if (imageCount > 0 || paidInput) {
     earlyCount = await attemptProviderCount(s, wire, estimate)
     if (s.ac.signal.aborted) {
       return finishAborted(s)
@@ -832,7 +833,7 @@ export async function admitInferenceRequest(
     }
   }
   if (treeApplies) {
-    const inputTokens = paid
+    const inputTokens = paidInput
       ? earlyCount?.kind === 'counted' && earlyCount.count.tokens > 0
         ? earlyCount.count.tokens
         : null

@@ -13,7 +13,10 @@ import { streamReceipt } from './stream-receipts.js'
 
 export { acquireOutputPipes, OutputStall } from './fd-output.js'
 
-// A reader can keep a pipe open forever. Stop waiting for it even at executable shutdown.
+const isClosedPipe = (error: unknown): boolean => {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code
+  return code === 'EPIPE' || code === 'EOF'
+}
 const stalledOutputs = new WeakSet<NodeJS.WritableStream>()
 const GRACE_MS = 250
 const POLL_MS = 25
@@ -49,7 +52,10 @@ export async function flushOutputs(streams: Writable[], deadline?: number): Prom
       for (const stream of watch.group) {
         const receipt = streamReceipt(stream)
         if (receipt) {
-          if (receipt.error) return false
+          if (receipt.error) {
+            if (isClosedPipe(receipt.error)) continue
+            return false
+          }
           receipt.probe?.()
           watch.lastProgress = Math.max(watch.lastProgress, receipt.progress)
           queued += receipt.pending
@@ -127,7 +133,7 @@ export function printOutput(stream: NodeJS.WritableStream, onProgress?: () => vo
       stalled = true
       if (!out) stalledOutputs.add(stream)
     }
-    if ((error as NodeJS.ErrnoException).code === 'EPIPE') closed = true
+    if (isClosedPipe(error)) closed = true
     else {
       failure ??= error
       notifyFailure(failure)

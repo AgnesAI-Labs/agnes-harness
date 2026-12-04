@@ -184,12 +184,16 @@ export function sessionRecordVerifier(input: {
         : undefined
     if (temporary && (!isPermission(recorded) || !input.permission || !history || inheritedStart))
       throw new HostError('E_SANDBOX_WORKSPACE', 'permission resume requires a recorded permission')
-    if (temporary && recorded !== input.permission && !input.windows) {
-      new SessionSandboxStore(input.profileDir, input.log).verifyTemporary(key, execution)
+    if (temporary && recorded !== input.permission) {
+      const store = new SessionSandboxStore(input.profileDir, input.log)
+      if (!input.windows) {
+        store.verifyTemporary(key, execution)
+        return
+      }
+      const generationId = store.verifyTemporaryWindows(key, execution, rootIdentity)
+      if (key === input.ownerKey) posture.windowsAcl?.bind(generationId)
       return
     }
-    if (temporary && input.windows && input.windows.origin?.permission !== recorded)
-      throw new HostError('E_SANDBOX_WORKSPACE', 'a temporary Windows ACL generation is unavailable')
     const generation = verifySessionRecord({
       store: new SessionSandboxStore(input.profileDir, input.log),
       key,

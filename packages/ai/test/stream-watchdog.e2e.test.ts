@@ -6,7 +6,8 @@ it('handles a synchronous first read failure before and after rotating the cance
   const child = spawnSync(
     process.execPath,
     [
-      '--experimental-transform-types',
+      '--import',
+      import.meta.resolve('tsx'),
       '--unhandled-rejections=strict',
       '--input-type=module',
       '-e',

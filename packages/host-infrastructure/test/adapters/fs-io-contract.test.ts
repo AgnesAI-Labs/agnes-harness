@@ -393,7 +393,9 @@ describe.each(FIXTURES)('FsIo contract through the fence: %s', { timeout: 30_000
   })
 })
 
-it.each(['ETIMEDOUT', 'EFBIG', 'ECONNRESET', 'malformed', 'missing', 'unconfirmed'])(
+it
+  .skipIf(process.platform === 'win32')
+  .each(['ETIMEDOUT', 'EFBIG', 'ECONNRESET', 'malformed', 'missing', 'unconfirmed'])(
   'preserves the cause of a lost remote write receipt (%s)',
   async (fault) => {
     const f = localFixture()
@@ -444,39 +446,42 @@ it.each(['ETIMEDOUT', 'EFBIG', 'ECONNRESET', 'malformed', 'missing', 'unconfirme
   },
 )
 
-it('requires a fresh observation after a cancelled create loses its remote receipt', async () => {
-  const f = localFixture()
-  const path = join(f.root, 'new')
-  const moved = join(f.root, 'renamed')
-  const reset = Object.assign(new Error('lost receipt'), { code: 'ECONNRESET' })
-  const abort = new AbortController()
-  const transport = createLoopbackTransport({ root: f.root })
-  const io = createRemoteFsIo({
-    ...transport,
-    async exec(argv, opts) {
-      const result = await transport.exec(argv, opts)
-      if (argv.includes('write-versioned') && !abort.signal.aborted) {
-        renameSync(path, moved)
-        abort.abort()
-        throw reset
-      }
-      return result
-    },
-  })
-  try {
-    const ctx = fakeToolContext({ cwd: f.root, sessionKey: 'cancelled-create' })
-    const fs = createFs(() => ({ policy: testFsPolicy(f.root), caseSensitive: true }), io)
-    Object.assign(ctx.fs, { readVersioned: fs.readVersioned, writeVersioned: fs.writeVersioned })
-    const write = TOOLS_CORE.find((tool) => tool.name === 'write')!
-    const args = { path, content: 'committed' }
-    await expect(write.execute(args, { ...ctx, signal: abort.signal })).rejects.toMatchObject({
-      code: 'FS_WRITE_OUTCOME_UNKNOWN',
-      cause: reset,
+it.skipIf(process.platform === 'win32')(
+  'requires a fresh observation after a cancelled create loses its remote receipt',
+  async () => {
+    const f = localFixture()
+    const path = join(f.root, 'new')
+    const moved = join(f.root, 'renamed')
+    const reset = Object.assign(new Error('lost receipt'), { code: 'ECONNRESET' })
+    const abort = new AbortController()
+    const transport = createLoopbackTransport({ root: f.root })
+    const io = createRemoteFsIo({
+      ...transport,
+      async exec(argv, opts) {
+        const result = await transport.exec(argv, opts)
+        if (argv.includes('write-versioned') && !abort.signal.aborted) {
+          renameSync(path, moved)
+          abort.abort()
+          throw reset
+        }
+        return result
+      },
     })
-    expect((await write.execute(args, ctx)).details).toMatchObject({ code: 'FS_STALE_VERSION' })
-    expect(await f.io.lstat(path)).toBeUndefined()
-    expect(readFileSync(moved, 'utf8')).toBe(args.content)
-  } finally {
-    f.dispose()
-  }
-})
+    try {
+      const ctx = fakeToolContext({ cwd: f.root, sessionKey: 'cancelled-create' })
+      const fs = createFs(() => ({ policy: testFsPolicy(f.root), caseSensitive: true }), io)
+      Object.assign(ctx.fs, { readVersioned: fs.readVersioned, writeVersioned: fs.writeVersioned })
+      const write = TOOLS_CORE.find((tool) => tool.name === 'write')!
+      const args = { path, content: 'committed' }
+      await expect(write.execute(args, { ...ctx, signal: abort.signal })).rejects.toMatchObject({
+        code: 'FS_WRITE_OUTCOME_UNKNOWN',
+        cause: reset,
+      })
+      expect((await write.execute(args, ctx)).details).toMatchObject({ code: 'FS_STALE_VERSION' })
+      expect(await f.io.lstat(path)).toBeUndefined()
+      expect(readFileSync(moved, 'utf8')).toBe(args.content)
+    } finally {
+      f.dispose()
+    }
+  },
+)

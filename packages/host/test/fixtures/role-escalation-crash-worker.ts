@@ -151,7 +151,8 @@ for (let attempt = 0; attempt < 200; attempt++) {
       ? await host.createSession({ key, cwd: config.dataDir })
       : undefined)
   const decision = child ? await child.decisions.get(question.decision.handle) : undefined
-  if (decision?.consumption) {
+  const results = decision?.consumption && child ? await child.scan({ type: 'tool/result', limit: 100 }) : []
+  if (decision?.consumption && results.length > 0) {
     writeFileSync(
       join(config.dataDir, 'cold-result.json'),
       JSON.stringify({

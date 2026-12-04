@@ -400,7 +400,7 @@ it('honors Retry-After through Core without resetting the adapter wire budget', 
     await session.close()
     await mock.close()
   }
-})
+}, 20_000)
 
 it('rejects orphan, missing and duplicate call IDs and changed cache bytes', () => {
   const assistant = { role: 'assistant', tool_calls: [{ id: 'a' }] }

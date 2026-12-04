@@ -17,13 +17,39 @@ const copyEvidence = promisify(execFile)
 const captures = new Map<string, Promise<void>>()
 const failedCaptures = new Map<string, unknown>()
 const copyScript = `
-  const { copyFileSync, mkdtempSync, constants } = require('node:fs')
+  const { closeSync, copyFileSync, fstatSync, mkdtempSync, openSync, readSync, writeFileSync, constants } = require('node:fs')
   const { join, basename } = require('node:path')
   const [file] = process.argv.slice(1)
   const destination = mkdtempSync(file + '.fault-')
+  const copyShmUnlocked = (source, target) => {
+    const fd = openSync(source, 'r')
+    try {
+      const size = fstatSync(fd).size
+      const data = Buffer.alloc(size)
+      const readRange = (start, end) => {
+        for (let pos = start; pos < end; ) {
+          const n = readSync(fd, data, pos, end - pos, pos)
+          if (n <= 0) break
+          pos += n
+        }
+      }
+      // Windows SQLite holds LockFileEx byte-range locks on the 8 WAL lock bytes (120..127) while open.
+      readRange(0, Math.min(120, size))
+      if (size > 128) readRange(128, size)
+      writeFileSync(target, data)
+    } finally { closeSync(fd) }
+  }
   for (const suffix of ['', '-wal', '-shm']) {
-    try { copyFileSync(file + suffix, join(destination, basename(file) + suffix), constants.COPYFILE_FICLONE) }
-    catch (error) { if (!suffix || error.code !== 'ENOENT') throw error }
+    const source = file + suffix
+    const target = join(destination, basename(file) + suffix)
+    try { copyFileSync(source, target, constants.COPYFILE_FICLONE) }
+    catch (error) {
+      if (suffix === '-shm' && (error.code === 'EBUSY' || error.code === 'EACCES')) {
+        copyShmUnlocked(source, target)
+        continue
+      }
+      if (!suffix || error.code !== 'ENOENT') throw error
+    }
   }`
 
 function canonicalFile(file: string) {
@@ -48,14 +74,22 @@ function marked(file: string) {
     throw error
   }
 }
+function assertLiveCapture(path: string) {
+  if (path === ':memory:') return
+  if (failedCaptures.has(path))
+    throw new Error('SQLite evidence capture failed; offline recovery required', {
+      cause: failedCaptures.get(path),
+    })
+  if (captures.has(path)) throw new Error('SQLite database is being preserved after corruption')
+}
 export function assertCaptureComplete(file: string) {
   if (file === ':memory:') return
-  if (failedCaptures.has(canonicalFile(file)) || (marked(file) && !captures.has(canonicalFile(file))))
+  const path = canonicalFile(file)
+  if (failedCaptures.has(path) || (marked(path) && !captures.has(path)))
     throw new Error('SQLite evidence capture failed; offline recovery required', {
-      cause: failedCaptures.get(canonicalFile(file)),
+      cause: failedCaptures.get(path),
     })
-  if (captures.has(canonicalFile(file)))
-    throw new Error('SQLite database is being preserved after corruption')
+  if (captures.has(path)) throw new Error('SQLite database is being preserved after corruption')
 }
 
 export function retireConnection(db: DatabaseSync, file: string, error: unknown): Promise<void> | undefined {
@@ -144,10 +178,12 @@ function rollback(db: DatabaseSync, original: unknown, retire: (error: unknown) 
 /** A package's prepared handles survive retirement of its own database or the separate ledger. */
 export function ownerConnections() {
   const handles = new Map<string, DatabaseSync>()
+  const canonicals = new Map<string, string>()
   const retiring = new Set<Promise<void>>()
   function retire(file: string, db: DatabaseSync, error: unknown) {
     if (handles.get(file) !== db) return
     handles.delete(file)
+    canonicals.delete(file)
     const pending = retireConnection(db, file, error)
     if (pending) {
       retiring.add(pending)
@@ -166,6 +202,7 @@ export function ownerConnections() {
       if (existing) return existing
       const db = new DatabaseSync(file)
       handles.set(file, db)
+      canonicals.set(file, file === ':memory:' ? file : canonicalFile(file))
       try {
         initialize(db)
         return db
@@ -176,7 +213,7 @@ export function ownerConnections() {
     },
     use<T>(file: string, db: DatabaseSync, run: (db: DatabaseSync) => T): T {
       if (handles.get(file) !== db) throw unknownOutcome()
-      assertCaptureComplete(file)
+      assertLiveCapture(canonicals.get(file) ?? (file === ':memory:' ? file : canonicalFile(file)))
       try {
         return run(db)
       } catch (error) {
@@ -189,6 +226,7 @@ export function ownerConnections() {
       closed = true
       for (const db of handles.values()) db.close()
       handles.clear()
+      canonicals.clear()
       await Promise.all(retiring)
     },
   }

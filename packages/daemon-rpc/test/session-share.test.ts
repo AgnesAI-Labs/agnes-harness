@@ -1,6 +1,7 @@
+import { lstatSync, mkdirSync } from 'node:fs'
 import { chmod, mkdir, mkdtemp, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { LocalEndpoint } from '@agnes/daemon-foundation/local/endpoint'
 import type {
@@ -11,9 +12,30 @@ import type {
   TreeUsageResult,
 } from '@agnes/protocol'
 import { rpcError } from '@agnes/protocol'
+import { windowsHasStableAncestorDaclSync } from '@agnes/system-node'
 import { expect, it, vi } from 'vitest'
 import { registerSessionSharing, ShareStore } from '../src/local/methods/session-share.js'
 import { openTestHost } from './host.js'
+
+function stableTempBase(): string {
+  if (process.platform !== 'win32') return tmpdir()
+  const candidates = [tmpdir(), ...(process.env.LOCALAPPDATA ? [join(process.env.LOCALAPPDATA, 'Temp')] : [])]
+  for (const base of candidates) {
+    let ok = true
+    for (let p = base; ; p = dirname(p)) {
+      if (lstatSync(p, { throwIfNoEntry: false }) && !windowsHasStableAncestorDaclSync(p)) {
+        ok = false
+        break
+      }
+      if (dirname(p) === p) break
+    }
+    if (ok) {
+      mkdirSync(base, { recursive: true })
+      return base
+    }
+  }
+  return tmpdir()
+}
 
 const event = (seq: number, type: string, data: unknown): EventEnvelope =>
   ({
@@ -150,7 +172,7 @@ it('gates sharing by owner, returns an immutable redacted snapshot, and checks a
 })
 it('enforces byte and count quotas, TTL and source cooldown across connections', async () => {
   let now = 100
-  const dir = await mkdtemp(join(tmpdir(), 'observer-share-'))
+  const dir = await mkdtemp(join(stableTempBase(), 'observer-share-'))
   const limits = { count: 2, bytes: 10, totalBytes: 3 }
   const store = new ShareStore(() => now, dir, 'profile', limits)
   try {
@@ -289,7 +311,7 @@ it('coalesces successful reads and preserves an unrelated lifecycle audit', () =
 })
 
 it('restarts idle share expiry after the last embedded endpoint closes and the Host is reused', async () => {
-  const home = await openTestHost()
+  const home = await openTestHost({ tempBase: stableTempBase() })
   const clock = () => now
   let now = 1000
   const seed = new ShareStore(clock, home.dataDir, home.host.profile.name)

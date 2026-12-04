@@ -8,6 +8,7 @@ import {
   executionRecordRefusal,
   planWindowsExecution,
   type SessionExecutionGeneration,
+  verifyTemporaryWindowsExecution,
   type WindowsExecutionVerification,
   type WindowsWorkspaceBinding,
   windowsWorkspaceBinding,
@@ -111,6 +112,25 @@ export class SessionSandboxStore {
     )
       return
     throw refusal()
+  }
+  /** Verifies a temporary permission downgrade against a Windows v2 (or legacy v1) record without modifying it. */
+  verifyTemporaryWindows(
+    key: string,
+    execution: SandboxExecutionRecord,
+    rootIdentity?: WindowsWorkspaceBinding['rootIdentity'],
+  ): string {
+    let bytes: string
+    try {
+      bytes = readFileSync(this.file(key), 'utf8')
+    } catch {
+      throw refusal()
+    }
+    return verifyTemporaryWindowsExecution({
+      key,
+      bytes,
+      execution,
+      ...(rootIdentity ? { rootIdentity } : {}),
+    })
   }
   verify(key: string, execution: SandboxExecutionRecord, hasHistory: boolean): void {
     const file = this.file(key)

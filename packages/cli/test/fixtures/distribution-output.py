@@ -16,6 +16,7 @@ node, launcher, local, addon = map(Path, sys.argv[1:])
 diagnostic = b"agh: Redirected Linux FIFO output requires the current @agnes/system-node native addon. Rebuild @agnes/system-node or update the runtime.\n"
 env = {**os.environ, "PATH": str(node.parent) + os.pathsep + os.environ["PATH"]}
 env.pop("NODE_OPTIONS", None)
+env.pop("NODE_PATH", None)
 env.pop("AGH_TIMING", None)
 release = {}
 version = subprocess.check_output([node, "-p", "process.versions.node"]).strip()

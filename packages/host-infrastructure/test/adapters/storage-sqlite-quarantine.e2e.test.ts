@@ -7,7 +7,10 @@ import { assertCaptureComplete, ownerConnections } from '../../src/adapters/sqli
 
 it('seals an uncaptured database for existing handles and future processes', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'sqlite-quarantine-'))
-  const file = join(dir, 'a'.repeat(245))
+  // On Windows, keep file + SQLite sidecars (-wal/-shm/-journal) under MAX_PATH (260) while
+  // ensuring file + '.fault-XXXXXX' exceeds MAX_PATH so evidence capture fails and seals the store.
+  const nameLen = process.platform === 'win32' ? Math.max(1, 250 - dir.length - 1) : 245
+  const file = join(dir, 'a'.repeat(nameLen))
   const a = ownerConnections(),
     b = ownerConnections()
   const db = a.open(file, (db) => db.exec('CREATE TABLE items(v)'))

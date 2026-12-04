@@ -48,10 +48,8 @@ function attach(child: SessionImpl, value: Epoch, owner: Epoch): void {
   const stop = () => {
     const reason = owner.controller.signal.reason
     revokeChildLifecycle(child, reason)
-    if (reason === 'closed') {
-      child.ac.abort(reason)
-      return
-    }
+    child.ac.abort(reason)
+    if (reason === 'closed') return
     void child.abort().catch((error: unknown) => {
       child.d.logger.warn('descendant decision withdrawal failed', {
         sessionKey: child.key,
