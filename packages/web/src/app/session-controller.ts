@@ -6,7 +6,6 @@ import { preserveRouteParams, reportSuccess } from '@agnes/web-ui'
 import type { AppSessionContext } from '../app.js'
 import { skillsWorkspaceId } from '../backends/local-route.js'
 import { localLocationUrl } from '../backends/local-workbench-bus.js'
-import { draftChannelState } from '../channels/draft-channel-state.js'
 import { measurePreparation } from '../preparation-timing.js'
 import { forkTitle } from '../session-actions.js'
 import { bindWebSession, loadWebSession } from '../session-binding.js'
@@ -20,9 +19,7 @@ export type OpenSessionOptions = {
   created?: Session
   preserveSending?: boolean
   /** An attachment or create-now action opened this session before sending; keep the typed draft in it. */
-  carryDraft?: import('../composer-drafts.js').ComposerDraftCarry
-  /** Retain pending draft channel pre-assembly across draft -> newly created session transition. */
-  preserveDraftChannel?: boolean
+  carryDraft?: boolean
   workspace?: WorkspaceEntry
   initialModel?: KnownSessionModel
 }
@@ -90,10 +87,6 @@ export function createSessionController(
 ) {
   async function open(id: string, options: OpenSessionOptions = {}): Promise<void> {
     const preserved = options.preserveSending ? context.submissions.currentComposer : undefined
-    if (!options.preserveDraftChannel) {
-      draftChannelState.clear()
-      draftChannelState.restoreForSession(id)
-    }
     context.selectComposerDraft(id, {
       ...(options.preserveSending ? { preserve: true } : {}),
       ...(options.carryDraft ? { carry: options.carryDraft } : {}),

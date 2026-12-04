@@ -1,76 +1,32 @@
-import { createHash, randomBytes } from 'node:crypto'
 import {
   type ChannelManifest,
   configurationRevision,
   type InstalledChannelSummary,
-  type JsonValue,
   type ProfileServiceReceipt,
   type SessionMeta,
 } from '@agnes/protocol'
 import type { Client } from '@agnes/sdk'
-import { unifiedConnections, validateCredentialRefs } from './channel-connections.js'
-import { dedicatedChannels } from './channel-dedicated.js'
 
-export type Instance = {
-  id: string
-  label?: string
-  mode?: 'shared' | 'dedicated'
-  allowedWorkspaces?: string[]
-  unboundPolicy?: 'guide' | 'auto-create' | 'silent'
-  workspace?: string
-  agent?: string
-  credentialRefs: Record<string, string>
-  allowFrom: string[]
-  requireMention: boolean
-  config?: JsonValue
-}
+type Instance = { id: string; label?: string }
 type Provider = {
   extension: string
   manifest: ChannelManifest
   bindingAvailable: boolean
   [key: string]: unknown
 }
-export type Binding = {
-  sessionId: string
-  targetId: string
-  label: string
-  state: string
-  mode?: 'sync' | 'notify-approve' | 'context-only'
-  verbosity?: 'concise' | 'verbose'
-  workspace?: string
-}
-type Pairing = {
-  id: string
-  label: string
-  target: { owner: string; service: string; packageId: string }
-  pairedAt: string
-  running: boolean
-}
-export type Health = {
+type Health = {
   id: string
   version: number
-  connection: {
-    channel: string
-    daemon: string
-    reasonCode?: string
-    account?: { accountId?: string; displayName?: string }
-  } | null
-  targets?: {
-    id: string
-    label: string
-    chatType?: 'dm' | 'group'
-    confirmed: boolean
-    unavailable: boolean
-  }[]
-  bindings?: Binding[]
-  pairings?: Pairing[]
+  connection: { channel: string; daemon: string } | null
+  bindings?: { sessionId: string; label: string; state: string }[]
   recovery?: boolean
 }
-const revision = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex')
-const prefix = (extension: string, sessionId: string) => `s-${revision([extension, sessionId]).slice(0, 12)}`
+
 function refuse(): never {
   throw new Error('Channel workbench request refused')
 }
+
+export class ChannelRemovalConflict extends Error {}
 
 async function listOwnedSessions(client: Client): Promise<SessionMeta[]> {
   const items: SessionMeta[] = []
@@ -86,32 +42,8 @@ async function listOwnedSessions(client: Client): Promise<SessionMeta[]> {
   return items.filter((item) => !item.archived)
 }
 
-function sessionChannelActions(client: Client) {
-  return {
-    sessionList: (params: Record<string, unknown>) =>
-      client.call<{ channels: Array<{ extension: string; providerId: string; instances: JsonValue }> }>(
-        '_agnes/v1/session.channels.list',
-        params,
-      ),
-    sessionBind: (params: Record<string, unknown>) =>
-      client.call<JsonValue>('_agnes/v1/session.channels.bind', params),
-    sessionUpdate: (params: Record<string, unknown>) =>
-      client.call<JsonValue>('_agnes/v1/session.channels.update', params),
-    sessionUnbind: (params: Record<string, unknown>) =>
-      client.call<JsonValue>('_agnes/v1/session.channels.unbind', params),
-    authStart: (params: Record<string, unknown>) =>
-      client.call<JsonValue>('_agnes/v1/channels.auth.start', params),
-    authPoll: (params: Record<string, unknown>) =>
-      client.call<JsonValue>('_agnes/v1/channels.auth.poll', params),
-    authSubmitCode: (params: Record<string, unknown>) =>
-      client.call<JsonValue>('_agnes/v1/channels.auth.submitCode', params),
-    authCancel: (params: Record<string, unknown>) =>
-      client.call<JsonValue>('_agnes/v1/channels.auth.cancel', params),
-  }
-}
-
 /** Private loopback workbench contract. Session facts and configuration merges stay server-owned. */
-export function channelWorkbench(client: Client, profile: string) {
+export function channelWorkbench(client: Client) {
   const catalogResponse = () =>
     client.call<{ providers: Provider[]; installedChannels?: InstalledChannelSummary[] }>(
       '_agnes/v1/channels.catalog',
@@ -154,33 +86,6 @@ export function channelWorkbench(client: Client, profile: string) {
     }
   }
   const sessions = () => listOwnedSessions(client)
-  const context = async (extension: string, sessionId: string, existingId?: string) => {
-    const [providers, owned, runtime] = await Promise.all([
-      catalog(),
-      sessions(),
-      client.session.runtime(sessionId),
-    ])
-    if (!providers.some((provider) => provider.extension === extension && provider.bindingAvailable)) refuse()
-    const session = owned.find((item) => item.sessionId === sessionId)
-    if (!session?.cwd) refuse()
-    const agents = (await client.packages.list({ profile })).packages.flatMap((item) => item.agents ?? [])
-    const agent = runtime.preset?.bundles.find((ref) => agents.some((item) => item.ref === ref))
-    const declaration = agents.find((item) => item.ref === agent)
-    return {
-      sessionId,
-      title: session.title || sessionId,
-      workspace: session.cwd,
-      agent: agent ?? 'default',
-      agentTitle:
-        declaration?.launch.title ??
-        (runtime.loop?.id === 'agnes.default'
-          ? { en: 'General assistant', 'zh-CN': '通用助手' }
-          : { en: 'Current session assistant', 'zh-CN': '当前会话智能体' }),
-      instanceId: existingId?.startsWith(`${prefix(extension, sessionId)}-`)
-        ? existingId
-        : `${prefix(extension, sessionId)}-${randomBytes(3).toString('hex')}`,
-    }
-  }
   const overview = async () => {
     const [providers, owned] = await Promise.all([catalog(), sessions()])
     const ownedById = new Map(owned.map((session) => [session.sessionId, session]))
@@ -197,31 +102,23 @@ export function channelWorkbench(client: Client, profile: string) {
             instances: configuration.output.instances.map((instance) => {
               const health = check?.output.instances.find((row) => row.id === instance.id)
               const bindings = health?.bindings ?? []
-              const foreignTargets = new Set(
-                bindings
-                  .filter((binding) => !ownedById.has(binding.sessionId))
-                  .map((binding) => binding.targetId),
-              )
+              const connection = health?.connection
               return {
-                ...instance,
-                connection: health?.connection ?? null,
+                id: instance.id,
+                label: instance.label,
+                connection: connection ? { channel: connection.channel, daemon: connection.daemon } : null,
                 version: health?.version ?? 0,
-                ...(health?.targets
-                  ? { targets: health.targets.filter((target) => !foreignTargets.has(target.id)) }
-                  : {}),
                 bindings: bindings
                   .filter((binding) => ownedById.has(binding.sessionId))
-                  .map((binding) => ({
-                    ...binding,
-                    sessionTitle: ownedById.get(binding.sessionId)?.title || binding.sessionId,
+                  .map(({ sessionId, label, state }) => ({
+                    sessionId,
+                    label,
+                    state,
+                    sessionTitle: ownedById.get(sessionId)?.title || sessionId,
                   })),
-                pairings: health?.pairings ?? [],
                 unavailable: bindings.some((binding) => !ownedById.has(binding.sessionId)),
                 statusUnavailable: !health,
                 recovery: health?.recovery === true,
-                intendedSession: owned.find((session) =>
-                  instance.id.startsWith(`${prefix(provider.extension, session.sessionId)}-`),
-                ),
               }
             }),
           }
@@ -230,67 +127,7 @@ export function channelWorkbench(client: Client, profile: string) {
         }
       }),
     )
-    return { channels, sessions: owned }
-  }
-  const configure = async (params: Record<string, unknown>) => {
-    const extension = String(params.extension),
-      sessionId = String(params.sessionId),
-      operationId = String(params.operationId)
-    const identity = await context(extension, sessionId, String(params.instanceId))
-    if (
-      identity.instanceId !== params.instanceId ||
-      !/^s-[a-f0-9]{12}-[a-f0-9]{6}$/.test(identity.instanceId)
-    )
-      refuse()
-    const replayed = await replay(extension, operationId)
-    if (replayed) return { receipt: replayed, instanceId: identity.instanceId }
-    const configuration = await scoped<{ output: { instances: Instance[] } }>(extension, 'configuration')
-    if (configurationRevision(configuration.output) !== params.configurationRevision)
-      throw new Error('Channel configuration changed; refresh before saving')
-    const replaceId =
-      params.replaceId === undefined
-        ? undefined
-        : typeof params.replaceId === 'string' && params.replaceId.length > 0
-          ? params.replaceId
-          : refuse()
-    if (replaceId) {
-      const old = configuration.output.instances.find((instance) => instance.id === replaceId)
-      if (!old) refuse()
-      const [check, ownedSessions] = await Promise.all([
-        scoped<{ output: { instances: Health[] } }>(extension, 'check'),
-        sessions(),
-      ])
-      const owned = new Set(ownedSessions.map((item) => item.sessionId))
-      const health = check.output.instances.find((item) => item.id === replaceId)
-      if (
-        !health ||
-        !Array.isArray(health.bindings) ||
-        health.bindings.some((binding) => !owned.has(binding.sessionId))
-      )
-        refuse()
-    }
-    if (
-      configuration.output.instances.some(
-        (instance) => instance.id === identity.instanceId && instance.id !== replaceId,
-      )
-    )
-      refuse()
-    const provider = (await catalog()).find((item) => item.extension === extension)
-    if (!provider) refuse()
-    const credentialRefs = validateCredentialRefs(provider.manifest.credentials, params.credentialRefs)
-    const next: Instance = {
-      id: identity.instanceId,
-      workspace: identity.workspace,
-      agent: identity.agent,
-      credentialRefs,
-      config: (params.config ?? {}) as JsonValue,
-      allowFrom: (params.allowFrom ?? []) as string[],
-      requireMention: params.requireMention !== false,
-    }
-    const instances = configuration.output.instances.filter((instance) => instance.id !== replaceId)
-    instances.push(next)
-    const receipt = await scoped<ProfileServiceReceipt>(extension, 'configure', { instances }, operationId)
-    return { receipt, instanceId: identity.instanceId }
+    return { channels }
   }
   const remove = async (params: Record<string, unknown>) => {
     const extension = String(params.extension),
@@ -301,19 +138,20 @@ export function channelWorkbench(client: Client, profile: string) {
     const replayed = await replay(extension, operationId)
     if (replayed) return { receipt: replayed, instanceId }
     const configuration = await scoped<{ output: { instances: Instance[] } }>(extension, 'configuration')
-    if (configurationRevision(configuration.output) !== params.configurationRevision)
-      throw new Error('Channel configuration changed; refresh before deleting')
+    const revision = configurationRevision(configuration.output)
+    if (revision !== params.configurationRevision)
+      throw new ChannelRemovalConflict('Channel configuration changed')
     if (!configuration.output.instances.some((instance) => instance.id === instanceId)) refuse()
     const check = await scoped<{ output: { instances: Health[] } }>(extension, 'check')
     const health = check.output.instances.find((instance) => instance.id === instanceId)
     const owned = new Set((await sessions()).map((session) => session.sessionId))
     if (
       !health ||
-      health.version !== params.expectedVersion ||
       !Array.isArray(health.bindings) ||
       health.bindings.some((binding) => !owned.has(binding.sessionId))
     )
       refuse()
+    if (health.version !== params.expectedVersion) throw new ChannelRemovalConflict('Channel binding changed')
     const receipt = await scoped<ProfileServiceReceipt>(
       extension,
       'configure',
@@ -321,21 +159,9 @@ export function channelWorkbench(client: Client, profile: string) {
         instances: configuration.output.instances.filter((instance) => instance.id !== instanceId),
       },
       operationId,
+      revision,
     )
     return { receipt, instanceId }
   }
-  // Pairing decisions stay in the Host; this only forwards the fixed controls.
-  const pairing = async (params: Record<string, unknown>) =>
-    client.call<Record<string, unknown>>('_agnes/v1/channels.pairing', params)
-  return {
-    availability,
-    overview,
-    context,
-    configure,
-    remove,
-    pairing,
-    ...dedicatedChannels({ client, catalog, scoped, replay }),
-    ...unifiedConnections({ client, profile, catalog, sessions, scoped, replay }),
-    ...sessionChannelActions(client),
-  }
+  return { availability, overview, remove }
 }

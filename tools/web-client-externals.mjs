@@ -44,7 +44,7 @@ export const channelDraftStateEntry = fileURLToPath(
 )
 const channelDraftStateImport = channelDraftStateEntry.replace(/\.ts$/, '.js')
 
-/** The app and the vendor conversation renderer must see the same channel bridge and draft state. */
+/** The app and the vendor conversation renderer share the read-only channel badge store. */
 export const channelDraftStateExternal = {
   name: 'channel-draft-state-external',
   setup(build) {

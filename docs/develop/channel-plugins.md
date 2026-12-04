@@ -35,8 +35,8 @@ Profile activation publication lives in `assemble/profile-publication.ts`; extra
 owner operation keeps the runtime-target assembler within its stage budget. The architecture
 guard records the exact moved `RuntimeTarget` references rather than relaxing any size ceiling.
 
-Extension API 5.6 adds Plugins → Channels for configuring and managing connections. Configuration
-uses native `channel.configure` approval; provider `configSchema` renders non-sensitive options.
+Extension API 5.6 adds channel configuration and management services. Configuration uses native
+`channel.configure` approval and provider `configSchema` describes non-sensitive options.
 Packages must declare `channelServiceCapabilities()` for Host-owned session query/bind/unbind services.
 Only authenticated, observed chat targets in the session's canonical workspace can be bound.
 Unbound chats do not create sessions. Binding exports only projection nodes after its watermark;
@@ -55,16 +55,15 @@ shared connection or reuse a verified existing one. The adapter returns its conf
 from `listChats`, with the raw chat ID for sending and an optional `routeId` matching inbound
 routing. The bridge puts an exclusive binding on that route at the existing session watermark.
 
-For the WeChat workbench flow, the same contract can prepare a verified direct route before there
-is a session. The daemon admits an empty conversation in its managed Chats workspace, then the Host
-activates the exclusive route before returning the session ID. Reauthorizing a specific connection
-rechecks its original owner, direct route and session, retaining that session for the same identity.
+For workbench bot binding, the Host verifies a direct route before the daemon admits an empty
+conversation in the managed Chats workspace. The Host activates the exclusive route before
+returning the session ID. Reauthorizing a connection rechecks the original owner, route and
+conversation. The same identity keeps the same conversation.
 
-Browser SDK control-plane restrictions remain unchanged. The fixed same-origin channel BFF checks
-the method, typed parameters and current provider catalog. Backend session ownership, workspace
-identity and native command receipts remain authoritative.
-
-The compact session dialog and connection overview discover provider declarations without a vendor list. The fixed same-origin BFF derives workspace, agent and instance identity from authorized session reads, merges managed configuration and rejects stale configuration digests. Native approvals, effect receipts and binding versions remain the authority. The overview labels only readable sessions; inaccessible bindings hide identities and prevent replacement. Removed or replaced instance fingerprints are pruned so restoring old configuration cannot restore old routing.
+The same-origin Web relay accepts catalog reads, connection overview, QR bot binding,
+reauthorization and approved removal. The backend checks ownership, workspace, native receipts
+and binding versions. The overview projects only readable conversation links and connection
+status. Removing an instance prunes routing metadata while retaining conversation history.
 
 Bound sessions mirror new AGH user text, labeled as an AGH user message, alongside assistant replies through the same durable outbound queue. Channel ingress uses a `channel:<sha256>` command correlation, preserved from the native inbox into `user/message.commandId` and the projected user node. All channel inputs are suppressed on outbound to prevent echoes. Correlation is presentation and deduplication metadata, never authorization. Only messages after the binding baseline are eligible; legacy user nodes without correlation are not backfilled. System inputs and reference material are omitted. User attachments produce an open-in-AGH notice rather than exporting their contents. Existing logs need no migration, and adapter interfaces and plugin permissions are unchanged.
 

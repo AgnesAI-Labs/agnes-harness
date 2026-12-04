@@ -174,7 +174,7 @@ await writeFile('package.json', JSON.stringify(pkg, null, 2) + '\n')
 
 Replace the `.invalid` API, stream and media hosts with actual reviewed host patterns. Network entries are hostnames/patterns, not full URLs. Secret grants must cover the namespace actually selected by the user; generic credentials need an explicit matching grant. Do not default to all network or all credentials.
 
-Declare `provides: ['channel']` so AGH dynamically enables the Plugins → Channels hub and conversation-header channel capsule once any channel package is installed (even when disabled or failed so users can recover or remove connections). The profile facade supplies `channel.status/configuration/check/retry/reconcile/configure` with native approval. On Extension API **5.26.0**, session attachment (`_agnes/v1/session.channels.*`) is routed natively by the Host, so new plugins do not need to declare `...channelServiceCapabilities()` unless maintaining compatibility with older AGH builds. Configuration retains native approval. Optional `credentials.fields` metadata in `channel-manifest.json` lets the shared setup UI render localized field labels, placeholders and HTTPS documentation links for each credential slot.
+Declare `provides: ['channel']` so AGH dynamically enables the Plugins → Channels page once a channel package is installed, including when it is disabled or failed. The profile facade supplies `channel.status/configuration/check/retry/reconcile/configure` with native approval. On Extension API **5.26.0**, session attachment (`_agnes/v1/session.channels.*`) is routed natively by the Host, so new plugins do not need to declare `...channelServiceCapabilities()` unless maintaining compatibility with older AGH builds. Configuration retains native approval. Optional `credentials.fields` metadata in `channel-manifest.json` lets the shared setup UI render localized field labels, placeholders and HTTPS documentation links for each credential slot.
 
 The empty listeners example is for an outbound stream. healthPath is managed metadata, not an instruction to open another health server. Webhook implementations need reviewed listeners and lifecycle as described in [managed transports](transports.md); changing the manifest mode alone is insufficient.
 
@@ -280,27 +280,24 @@ In Notify and approve mode, approvals and surfaces are delivered as they occur. 
 
 Use ChatTarget.deliveryKey for platform idempotency where available. MessageRef must identify an actual delivered message, including cardBizId where needed. Do not retry an uncertain send blindly or invent a success receipt. Handle formatting, text limits, splitting, rate limits and editing windows explicitly. Verify card actor, request identity and expiry; historic cards must not decide unrelated current approvals.
 
-## 11. User configuration and binding flow
+## 11. Bind and manage a robot in the workbench
 
-1. Install, review, trust and enable. The provider appears dynamically in Plugins → Channels.
-2. Create a real session; send the first message for a draft. Open **Plugins → Channels** and choose **Add connection** for the channel.
-3. Backend derives instance ID, workspace and agent. The plugin requests credentials and non-sensitive platform parameters only.
-4. Saved secret references are resolved by the backend under reviewed grants. Namespace grants must match the references users actually selected.
-5. Save through native approval; message the bot, with a mention when required, to confirm a target.
-6. Refresh and explicitly confirm/bind the target. Workspace must match and no pre-binding history is exported.
-7. The grouped overview shows channel status, instances, session titles and targets, with configure, unbind and move actions. Session composers have no channel-binding entry; existing bindings and forwarding are preserved.
+After the plugin is enabled, open **Plugins → Channels** and select the provider’s binding action.
+A provider that supplies verified QR authorization can bind a robot to a new conversation in the
+managed Chats workspace. Approve the request, scan the code and confirm the account. Open the
+conversation from the robot’s card. Reauthorizing the same bot and owner keeps the original
+conversation. Unbinding stops forwarding and retains the history.
 
-Configured, connected and bound are different states. Confirmed active bindings with verified account and chat type are restored after reconnect; older bindings without that context require a fresh trusted target message. Interrupted binding transitions remain pending and require native recovery/unbind. Successful uninstall clears this plugin's current-profile channel overrides, targets and bindings; credentials and conversation history remain. Disable, restart and update preserve configuration. Other profiles/namespaces and remote app state are not automatically deleted.
-
-An instance allows one binding per route. Existing bindings that share a route stay paused until the conflict is resolved by unbinding. If discovery lists a chat without its type, send a qualifying message from that chat so the bridge can confirm the target before binding.
-
-If the workbench cannot confirm a draft binding, the draft remains available after reopening that session in the same tab. Retry to confirm the binding, or continue editing in a new local draft.
+The backend owns profile configuration, private-route verification and routing admission.
+A provider with credential configuration alone needs a verified bot binding implementation
+before it can offer this workbench action. Published channel services and SDK methods continue
+to serve extensions and existing channel routes.
 
 ## 12. Artwork and shared UI
 
 manifest.icon is an optional PNG/JPEG base64 data URL generated from packaged artwork, never a remote URL. Maximum complete length is 32768 characters, decoded bytes 24 KiB and total pixels 1048576; prefer square artwork no larger than 512×512. Missing/invalid/failed images use the default channel icon. Provider and adapter must use identical generated manifests. Record provenance and brand rights separately from the code license.
 
-Catalog, credentials, configSchema and native binding state drive the shared interface. Use meaningful titles/descriptions, conditional requirements where appropriate and no tokens or unnecessary implementation fields in user flows.
+The workbench uses provider names, icons and verified binding state. Keep tokens and implementation details out of user flows.
 
 ## 13. Lifecycle, isolation and operating systems
 

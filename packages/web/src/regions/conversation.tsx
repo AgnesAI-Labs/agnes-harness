@@ -14,11 +14,6 @@ import {
 import type { ReactElement } from 'react'
 import { flushSync } from 'react-dom'
 import {
-  DraftChannelBindBanner,
-  DraftConversationHeader,
-  SessionChannelCapsule,
-} from '../channels/session-channel-capsule.js'
-import {
   CONVERSATION_CHILD_SLOTS,
   CONVERSATION_DSH_CHILDREN,
   CONVERSATION_HEADER_DSH_CHILDREN,
@@ -42,7 +37,6 @@ export function ConversationSessionHeaderBuiltin({ sessionId }: { sessionId?: st
       <SlotOutlet name={'conversation.session.header.lineage'} props={{ owner }} hideWhenEmpty={true} />
       <SlotOutlet name={'conversation.session.header.actions'} props={{ owner }} hideWhenEmpty={true} />
       <SlotOutlet name={'conversation.session.header.utilities'} props={{ owner }} hideWhenEmpty={true} />
-      <SessionChannelCapsule sessionId={sessionId} />
       <SlotOutlet name={'conversation.session.header.corner'} props={{ owner }} hideWhenEmpty={true} />
     </header>
   )
@@ -80,13 +74,7 @@ export function mountConversationRegion(
           : {})}
         slots={{
           session: <SlotOutlet name={'conversation.session'} hideWhenEmpty={true} />,
-          sessionHeader: (
-            <>
-              <SlotOutlet name={'conversation.session.header'} hideWhenEmpty={true} />
-              <DraftConversationHeader session={options.session} />
-              <DraftChannelBindBanner session={options.session} />
-            </>
-          ),
+          sessionHeader: <SlotOutlet name={'conversation.session.header'} hideWhenEmpty={true} />,
         }}
       />
     ),

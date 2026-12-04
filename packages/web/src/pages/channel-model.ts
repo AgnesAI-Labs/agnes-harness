@@ -5,7 +5,6 @@ import type { HomePageData } from './host.js'
 
 export const CHANNELS_CHANGED = 'agnes-channels-changed'
 export const PLUGINS_INVALIDATED = 'agnes:plugins-invalidated'
-export const DECISIONS_CHANGED = 'agnes:decisions-changed'
 
 export type ChannelProvider = Provider
 
@@ -55,8 +54,7 @@ function mergeInstalledChannels(
 }
 
 /**
- * Lightweight channel availability probe for progressive disclosure (Plugins tab bar and
- * conversation header capsule). Subscribes to plugin/channel invalidation events with zero polling.
+ * Lightweight availability probe for the Plugins tab and read-only channel labels.
  */
 export function useChannelsAvailable(
   data: Pick<HomePageData, 'call' | 'channelCall'> | undefined,
@@ -211,27 +209,4 @@ export function useChannelOverview(data: Pick<HomePageData, 'call' | 'channelCal
   return { overview, error, refresh }
 }
 
-/** Replays a pending channel operation automatically once daemon/UI reports a decision resolution. */
-export function useApprovalAutoResume(
-  active: boolean,
-  decisionId: string | undefined,
-  onResume: () => void,
-): void {
-  const latest = useRef(onResume)
-  latest.current = onResume
-  useEffect(() => {
-    if (!active) return
-    const handle = (event: Event) => {
-      const detail = (event as CustomEvent<{ decisionId?: unknown } | undefined>).detail
-      if (typeof detail?.decisionId === 'string' && decisionId && detail.decisionId !== decisionId) return
-      latest.current()
-    }
-    window.addEventListener(DECISIONS_CHANGED, handle)
-    return () => window.removeEventListener(DECISIONS_CHANGED, handle)
-  }, [active, decisionId])
-}
-
 export const channelsChanged = () => window.dispatchEvent(new Event(CHANNELS_CHANGED))
-
-export const channelBindingCompleted = (extension: string) =>
-  window.dispatchEvent(new CustomEvent(CHANNELS_CHANGED, { detail: extension }))

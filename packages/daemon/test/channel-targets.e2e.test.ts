@@ -18,7 +18,12 @@ import { fileURLToPath } from 'node:url'
 import { CHANNEL_CONFIG_SCHEMA, managedServiceCapabilities } from '@agnes/extension-api'
 import type { Block, ChannelSurfaceBlock } from '@agnes/extension-api/channel-contract'
 import { initializeHome } from '@agnes/host'
-import type { DecisionHandle, PackageOperationReceipt } from '@agnes/protocol'
+import {
+  configurationRevision,
+  type DecisionHandle,
+  type PackageOperationReceipt,
+  type ProfileServiceReceipt,
+} from '@agnes/protocol'
 import { createClient, memoryJournal } from '@agnes/sdk'
 import { expect, it } from 'vitest'
 import { startLoopProvider } from './fixtures/loop-provider.js'
@@ -66,45 +71,21 @@ const service = (id: string, extra: Record<string, unknown> = {}) => ({
 })
 const empty = { type: 'object', properties: {}, additionalProperties: false } as const
 
-/** The part of the launcher's channel workbench this test drives. */
-type Workbench = {
-  availability(): Promise<{ providers: { extension: string; bindingAvailable: boolean }[] }>
-  overview(): Promise<{
-    channels: {
-      provider: { extension: string }
-      configurationRevision?: string
-      instances: {
+type SessionChannelBindings = {
+  version: number
+  bindings: Array<{ targetId: string; mode?: string; verbosity?: string; state: string }>
+}
+
+type SessionChannelList = {
+  channels: Array<{
+    extension: string
+    instances: Array<
+      SessionChannelBindings & {
         id: string
-        bindings: unknown[]
-        pairings: unknown[]
-        intendedSession?: unknown
-        connection?: { channel: string } | null
-      }[]
-    }[]
-  }>
-  dedicatedContext(extension: string): Promise<{ instanceId: string; workspaces: { workspaceId: string }[] }>
-  configureDedicated(params: Record<string, unknown>): Promise<{ receipt: { state: string } }>
-  sessionList(params: { sessionId: string }): Promise<{
-    channels: Array<{
-      extension: string
-      providerId: string
-      instances: Array<{
-        id: string
-        version: number
         targets: Array<{ id: string; label: string; unavailable: boolean }>
-        bindings: Array<{ targetId: string; mode?: string; verbosity?: string; state: string }>
-      }>
-    }>
+      }
+    >
   }>
-  sessionBind(
-    params: Record<string, unknown>,
-  ): Promise<{ version: number; bindings: Array<Record<string, unknown>> }>
-  sessionUpdate(
-    params: Record<string, unknown>,
-  ): Promise<{ version: number; bindings: Array<Record<string, unknown>> }>
-  sessionUnbind(
-    params: Record<string, unknown>,
-  ): Promise<{ version: number; bindings: Array<Record<string, unknown>> }>
 }
 
 async function bounded<T>(promise: Promise<T>, label: string): Promise<T> {
@@ -936,31 +917,33 @@ it.skipIf(process.platform === 'win32')(
       }, 'reinstalled desk')
       expect(reinstalled.value, 'removing the package released its pairing').toBeNull()
 
-      // The launcher's own dedicated-connection code runs against this daemon. It appends one unbound
-      // connection to the reviewed configuration; a change made meanwhile is refused and journaled.
-      const { channelWorkbench } = (await import(
-        new URL('../../cli/launch/channel-workbench.ts', import.meta.url).href
-      )) as { channelWorkbench(client: unknown, profile: string): Workbench }
-      const workbench = channelWorkbench(client, 'local-dev')
+      const callChannel = <T>(service: string, input: Record<string, unknown> = {}) =>
+        client.call<{ output: T }>('_agnes/v1/extension.callScoped', { extension, service, input })
       type Configuration = { instances: { id: string; credentialRefs?: Record<string, string> }[] }
-      const stored = async () =>
+      const stored = async () => (await callChannel<Configuration>('channel.configuration')).output
+      const check = async () =>
         (
-          (await client.request('_agnes/v1/extension.callScoped', {
-            extension,
-            service: 'channel.configuration',
-            input: {},
-          } as never)) as { output: Configuration }
-        ).output
-      const legacy = async (operationId: string, id: string) => {
-        const base = await stored()
-        const params = {
+          await callChannel<{
+            instances: Array<{
+              id: string
+              bindings: unknown[]
+              pairings: unknown[]
+              connection: { channel: string } | null
+            }>
+          }>('channel.check')
+        ).output.instances
+      const configure = (operationId: string, input: Configuration, expectedConfigurationRevision?: string) =>
+        client.call<ProfileServiceReceipt>('_agnes/v1/extension.callScoped', {
           extension,
           service: 'channel.configure',
           operationId,
-          input: { instances: [...base.instances, { ...base.instances[0], id }] },
-        }
-        return () =>
-          client.request('_agnes/v1/extension.callScoped', params as never) as Promise<{ state: string }>
+          input,
+          expectedConfigurationRevision,
+        })
+      const legacy = async (operationId: string, id: string) => {
+        const base = await stored()
+        const input = { instances: [...base.instances, { ...base.instances[0], id }] }
+        return () => configure(operationId, input)
       }
       const pendingDecisions = async () =>
         (
@@ -978,78 +961,74 @@ it.skipIf(process.platform === 'win32')(
               response: { option: 'allowed-once', value: null },
             })
       }
-      const reviewed = async () =>
-        (await workbench.overview()).channels.find((row) => row.provider.extension === extension)
-          ?.configurationRevision ?? ''
-      const dedicated = await workbench.dedicatedContext(extension)
-      const workspaceId = dedicated.workspaces[0]?.workspaceId
-      expect(workspaceId, 'the registered workspace is offered').toBeTruthy()
-      const create = (operationId: string, configurationRevision: string) =>
-        workbench.configureDedicated({
-          extension,
-          workspaceId,
-          instanceId: dedicated.instanceId,
-          credentialRefs: {},
-          operationId,
-          configurationRevision,
-        })
+      // Native configuration writes carry the exact reviewed input and revision across approval and replay.
+      const reviewedInstance = {
+        id: 'reviewed-bot',
+        workspace,
+        agent: 'default',
+        credentialRefs: {},
+        allowFrom: [],
+        requireMention: true,
+      }
+      const reviewed = async () => {
+        const base = await stored()
+        const revision = configurationRevision(base)
+        const input = { instances: [...base.instances, reviewedInstance] }
+        return (operationId: string) => configure(operationId, input, revision)
+      }
       const read = (operationId: string) =>
-        client.request('_agnes/v1/extension.readOperation', {
-          extension,
-          service: 'channel.configure',
-          operationId,
-        } as never)
+        client.extensions.readOperation({ extension, service: 'channel.configure', operationId })
       const conflict = (operationId: string) => ({ state: 'refused', operationId, code: 'REVISION_CONFLICT' })
 
       // Approved, then an existing caller (no stated revision) changes the configuration first.
       const first = await reviewed()
-      expect((await create('dedicated-1', first)).receipt.state).toBe('approval-required')
+      expect((await first('reviewed-1')).state).toBe('approval-required')
       const change = await legacy('legacy-1', 'd-ba9876543210')
       expect((await change()).state).toBe('approval-required')
       await approveAll()
       expect((await change()).state).toBe('completed')
       const changed = await stored()
-      expect((await create('dedicated-1', first)).receipt, 'no overwrite after approval').toEqual(
-        conflict('dedicated-1'),
-      )
-      expect(await read('dedicated-1'), 'the refusal is journaled').toEqual(conflict('dedicated-1'))
+      expect(await first('reviewed-1'), 'no overwrite after approval').toEqual(conflict('reviewed-1'))
+      expect(await read('reviewed-1'), 'the refusal is journaled').toEqual(conflict('reviewed-1'))
       expect(await stored()).toEqual(changed)
-      // A form read before that change is refused by the Host before review, with no decision asked.
-      expect((await create('dedicated-stale', first)).receipt).toEqual(conflict('dedicated-stale'))
-      expect(await read('dedicated-stale')).toEqual(conflict('dedicated-stale'))
+      // A stale revision is refused by the Host before review, with no decision asked.
+      expect(await first('reviewed-stale')).toEqual(conflict('reviewed-stale'))
+      expect(await read('reviewed-stale')).toEqual(conflict('reviewed-stale'))
       expect(await pendingDecisions()).toEqual([])
       // A change while a decision is still open withdraws that decision from the list.
-      expect((await create('dedicated-2', await reviewed())).receipt.state).toBe('approval-required')
+      const next = await reviewed()
+      expect((await next('reviewed-2')).state).toBe('approval-required')
       const again = await legacy('legacy-2', 'd-0a0a0a0a0a0a')
       expect((await again()).state).toBe('approval-required')
       expect(await pendingDecisions()).toHaveLength(2)
       await approveAll('legacy-2')
       expect((await again()).state).toBe('completed')
       expect(await pendingDecisions(), 'the stale decision is withdrawn').toEqual([])
-      expect(await read('dedicated-2')).toEqual(conflict('dedicated-2'))
-      // A current form creates the connection, unbound, and replays its receipt.
+      expect(await read('reviewed-2')).toEqual(conflict('reviewed-2'))
+      // A current revision creates the unbound connection and replays its receipt.
       const current = await reviewed()
-      expect((await create('dedicated-3', current)).receipt.state).toBe('approval-required')
+      expect((await current('reviewed-3')).state).toBe('approval-required')
       await approveAll()
-      expect((await create('dedicated-3', current)).receipt.state).toBe('completed')
-      expect((await create('dedicated-3', current)).receipt.state).toBe('completed')
+      const completed = await current('reviewed-3')
+      expect(completed.state).toBe('completed')
+      expect(await current('reviewed-3')).toEqual(completed)
       expect((await stored()).instances.map((row) => row.id)).toEqual([
         'desk-bot',
         'd-ba9876543210',
         'd-0a0a0a0a0a0a',
-        dedicated.instanceId,
+        reviewedInstance.id,
       ])
-      const row = (await workbench.overview()).channels
-        .find((group) => group.provider.extension === extension)
-        ?.instances.find((instance) => instance.id === dedicated.instanceId)
-      expect(row).toMatchObject({ bindings: [], pairings: [] })
-      expect(row?.intendedSession).toBeUndefined()
+      expect((await check()).find((instance) => instance.id === reviewedInstance.id)).toMatchObject({
+        bindings: [],
+        pairings: [],
+      })
 
-      // Host-native session.channels.{list,bind,update,unbind} works without legacy 3 session services,
-      // session.fork does not inherit channel bindings, and session.archive auto-detaches active bindings.
-      expect(await workbench.availability()).toMatchObject({
+      // Native session channel methods also work without the legacy channel services.
+      expect(await client.request('_agnes/v1/channels.catalog', {})).toMatchObject({
         providers: [expect.objectContaining({ extension, bindingAvailable: false })],
       })
+      const sessionList = (sessionId: string) =>
+        client.call<SessionChannelList>('_agnes/v1/session.channels.list', { sessionId })
       const parent = await client.session.new({ cwd: workspace })
       await expect(parent.prompt('plain reply')).resolves.toMatchObject({ reason: 'completed' })
       const { timeline } = await parent.projectUIOpening({ surface: 'tui' })
@@ -1121,16 +1100,13 @@ it.skipIf(process.platform === 'win32')(
       ).toEqual([[{ type: 'text', text: 'plain reply' }]])
 
       const reauthBind = { sessionId: qrBound.sessionId, instanceId: qrBound.instanceId }
-      const qrInstance = async () =>
-        (await workbench.overview()).channels
-          .find((row) => row.provider.extension === extension)
-          ?.instances.find((instance) => instance.id === qrBound.instanceId)
+      const qrInstance = async () => (await check()).find((instance) => instance.id === qrBound.instanceId)
       const beforeRotation = await stored()
       const previousRef = beforeRotation.instances.find((row) => row.id === qrBound.instanceId)
         ?.credentialRefs?.account
       expect(previousRef).toEqual(expect.any(String))
       const beforeReauth = await sessionIds()
-      const qrBinding = (await workbench.sessionList({ sessionId: qrBound.sessionId })).channels
+      const qrBinding = (await sessionList(qrBound.sessionId)).channels
         .find((row) => row.extension === extension)
         ?.instances.find((instance) => instance.id === qrBound.instanceId)?.bindings
       expect(qrBinding).toEqual([expect.objectContaining({ state: 'active' })])
@@ -1178,7 +1154,7 @@ it.skipIf(process.platform === 'win32')(
       expect(newRef).toEqual(expect.any(String))
       expect(newRef).not.toBe(previousRef)
       expect(
-        (await workbench.sessionList({ sessionId: qrBound.sessionId })).channels
+        (await sessionList(qrBound.sessionId)).channels
           .find((row) => row.extension === extension)
           ?.instances.find((instance) => instance.id === qrBound.instanceId)?.bindings,
       ).toEqual(qrBinding)
@@ -1196,7 +1172,7 @@ it.skipIf(process.platform === 'win32')(
       expect(await sessionIds()).toEqual(beforeReauth)
       await qrConversation.detach()
 
-      const listed = await workbench.sessionList({ sessionId: parent.id })
+      const listed = await sessionList(parent.id)
       const deskBot = listed.channels
         .find((group) => group.extension === extension)
         ?.instances.find((instance) => instance.id === 'desk-bot')
@@ -1214,17 +1190,23 @@ it.skipIf(process.platform === 'win32')(
         expectedVersion: deskBot!.version,
         commandId: 'e2e-bind-1',
       }
-      const bound = await workbench.sessionBind(bindParams)
+      const bound = await client.call<SessionChannelBindings>('_agnes/v1/session.channels.bind', bindParams)
       expect(bound.bindings).toMatchObject([
         { targetId: teamTarget!.id, mode: 'sync', verbosity: 'concise', state: 'active' },
       ])
-      expect(await workbench.sessionBind(bindParams), 'same commandId replays idempotently').toEqual(bound)
+      expect(
+        await client.call<SessionChannelBindings>('_agnes/v1/session.channels.bind', bindParams),
+        'same commandId replays idempotently',
+      ).toEqual(bound)
       await expect(
-        workbench.sessionBind({ ...bindParams, mode: 'context-only' }),
+        client.call<SessionChannelBindings>('_agnes/v1/session.channels.bind', {
+          ...bindParams,
+          mode: 'context-only',
+        }),
         'different params on same commandId conflict',
       ).rejects.toMatchObject({ data: { code: 'ID_CONFLICT' } })
 
-      const updated = await workbench.sessionUpdate({
+      const updated = await client.call<SessionChannelBindings>('_agnes/v1/session.channels.update', {
         sessionId: parent.id,
         extension,
         instanceId: 'desk-bot',
@@ -1239,7 +1221,7 @@ it.skipIf(process.platform === 'win32')(
       ])
 
       const forked = await client.session.fork(parent.id, forkAt!)
-      const forkedDeskBot = (await workbench.sessionList({ sessionId: forked.id })).channels
+      const forkedDeskBot = (await sessionList(forked.id)).channels
         .find((group) => group.extension === extension)
         ?.instances.find((instance) => instance.id === 'desk-bot')
       expect(forkedDeskBot?.bindings, 'forked session does not inherit channel bindings').toEqual([])
@@ -1249,20 +1231,16 @@ it.skipIf(process.platform === 'win32')(
       ).toBe(true)
 
       await client.request('_agnes/v1/session.archive', { sessionId: parent.id, archived: true })
-      const afterArchive = (await workbench.sessionList({ sessionId: forked.id })).channels
+      const afterArchive = (await sessionList(forked.id)).channels
         .find((group) => group.extension === extension)
         ?.instances.find((instance) => instance.id === 'desk-bot')
       expect(
         afterArchive?.targets.find((target) => target.id === teamTarget!.id)?.unavailable,
         'archiving parent automatically detached its channel binding',
       ).toBe(false)
-      expect(
-        (await workbench.overview()).channels
-          .find((group) => group.provider.extension === extension)
-          ?.instances.find((instance) => instance.id === 'desk-bot')?.bindings,
-      ).toEqual([])
+      expect((await check()).find((instance) => instance.id === 'desk-bot')?.bindings).toEqual([])
 
-      const rebound = await workbench.sessionBind({
+      const rebound = await client.call<SessionChannelBindings>('_agnes/v1/session.channels.bind', {
         sessionId: forked.id,
         extension,
         instanceId: 'desk-bot',
@@ -1274,7 +1252,7 @@ it.skipIf(process.platform === 'win32')(
       expect(rebound.bindings).toMatchObject([{ targetId: teamTarget!.id, mode: 'context-only' }])
       // Deleting the session's workspace directory must NOT prevent listing existing bindings or unbinding.
       rmSync(workspace, { recursive: true, force: true })
-      const listedAfterDelete = await workbench.sessionList({ sessionId: forked.id })
+      const listedAfterDelete = await sessionList(forked.id)
       const deskBotAfterDelete = listedAfterDelete.channels
         .find((group) => group.extension === extension)
         ?.instances.find((instance) => instance.id === 'desk-bot')
@@ -1285,7 +1263,7 @@ it.skipIf(process.platform === 'win32')(
       expect(deskBotAfterDelete?.bindings).toMatchObject([{ targetId: teamTarget!.id, mode: 'context-only' }])
       expect(deskBotAfterDelete?.targets).toEqual([])
       expect(deskBotAfterDelete?.version).toBe(rebound.version)
-      const unbound = await workbench.sessionUnbind({
+      const unbound = await client.call<SessionChannelBindings>('_agnes/v1/session.channels.unbind', {
         sessionId: forked.id,
         extension,
         instanceId: 'desk-bot',
@@ -1294,7 +1272,7 @@ it.skipIf(process.platform === 'win32')(
         commandId: 'e2e-unbind-1',
       })
       expect(unbound.bindings).toEqual([])
-      const listedAfterUnbind = await workbench.sessionList({ sessionId: forked.id })
+      const listedAfterUnbind = await sessionList(forked.id)
       const deskBotAfterUnbind = listedAfterUnbind.channels
         .find((group) => group.extension === extension)
         ?.instances.find((instance) => instance.id === 'desk-bot')

@@ -1,54 +1,12 @@
-import type {
-  ChannelAuthAccountMeta,
-  ChannelAuthStartParams,
-  ChannelAuthStepResult,
-  JsonValue,
-  ProfileServiceReceipt,
-} from '@agnes/protocol'
-import {
-  Banner,
-  Button,
-  CopyButton,
-  Field,
-  MetaText,
-  QrCodeSvg,
-  SettingsChoice,
-  SettingsGroup,
-  SettingsInput,
-  Tag,
-} from '@agnes/web-ui'
+import type { ChannelAuthStepResult, ProfileServiceReceipt } from '@agnes/protocol'
+import { Banner, Button, Field, MetaText, QrCodeSvg, SettingsInput, Tag } from '@agnes/web-ui'
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { channelText } from '../channels/channel-locale.js'
-import type { Provider } from './channel-types.js'
+import type { BotReauthorization } from './channel-dialog-state.js'
 
-export type ChannelAuthMode = 'credentials' | 'qr' | 'device-code'
-export type ChannelAuthBound = Extract<ChannelAuthStepResult, { state: 'bound' }>
-export type ChannelAuthCompletedPayload = {
-  credentialRefs: Record<string, string>
-  accountMeta?: ChannelAuthAccountMeta | undefined
-}
+type BotAuthBinding = { kind: 'new-session'; operationId: string } | BotReauthorization
 
 const POLL_DELAY_MS = 250
-
-function hasControlOrSpace(value: string): boolean {
-  for (let i = 0; i < value.length; i++) {
-    const code = value.charCodeAt(i)
-    if (code <= 0x20 || (code >= 0x7f && code <= 0x9f)) return true
-  }
-  return false
-}
-
-function safeHttpsVerificationUrl(raw: string | undefined): string | undefined {
-  if (!raw || raw !== raw.trim() || hasControlOrSpace(raw) || !raw.startsWith('https://')) {
-    return undefined
-  }
-  try {
-    const parsed = new URL(raw)
-    return parsed.protocol === 'https:' && !parsed.username && !parsed.password ? parsed.href : undefined
-  } catch {
-    return undefined
-  }
-}
 
 function secondsUntil(expiresAt: string | undefined, nowMs: number): number | undefined {
   if (!expiresAt) return undefined
@@ -62,7 +20,7 @@ function isTerminalState(state: ChannelAuthStepResult['state'] | undefined): boo
 }
 
 function shouldPollState(state: ChannelAuthStepResult['state']): boolean {
-  return state === 'qr' || state === 'device-code' || state === 'scanned' || state === 'approval-required'
+  return state === 'qr' || state === 'scanned' || state === 'approval-required'
 }
 
 function errorCode(error: unknown): string | undefined {
@@ -73,30 +31,17 @@ function errorCode(error: unknown): string | undefined {
   return typeof nested === 'string' ? nested : undefined
 }
 
-function sessionBindingError(code: string | undefined, newSession: boolean): string | undefined {
+function bindingError(code: string | undefined): string | undefined {
   switch (code) {
     case 'binding-conflict':
-      return newSession ? 'channel.wechat.conflict' : 'channel.sessionQr.conflict'
+      return 'channel.bot.conflict'
     case 'binding-unavailable':
-      return newSession ? 'channel.wechat.unavailable' : 'channel.sessionQr.unavailable'
+      return 'channel.bot.unavailableAuth'
     case 'approval-refused':
-      return 'channel.sessionQr.refused'
+      return 'channel.bot.refused'
     default:
       return undefined
   }
-}
-
-export function interactiveAuthModes(provider: Provider): ChannelAuthMode[] {
-  const modes = provider.manifest.auth?.modes
-  if (!modes?.length) return []
-  return modes.some((mode) => mode === 'qr' || mode === 'device-code') ? [...modes] : []
-}
-
-export function defaultAuthMode(provider: Provider, hasExisting: boolean): ChannelAuthMode {
-  const modes = interactiveAuthModes(provider)
-  if (!modes.length) return 'credentials'
-  if (hasExisting && modes.includes('credentials')) return 'credentials'
-  return provider.manifest.auth?.default ?? modes[0] ?? 'credentials'
 }
 
 function ChannelAuthStepView({
@@ -105,8 +50,7 @@ function ChannelAuthStepView({
   cancelled,
   errorText,
   remaining,
-  disabled,
-  bind,
+  newSession,
   submitting,
   codeInputId,
   codeValue,
@@ -122,8 +66,7 @@ function ChannelAuthStepView({
   cancelled: boolean
   errorText: string
   remaining?: number | undefined
-  disabled?: boolean | undefined
-  bind: ChannelAuthStartParams['bind']
+  newSession: boolean
   submitting: boolean
   codeInputId: string
   codeValue: string
@@ -134,30 +77,15 @@ function ChannelAuthStepView({
   onCancel(): void
   onRetry(): void
 }) {
-  const sessionBinding = Boolean(bind)
-  const newSession = bind !== undefined && 'kind' in bind
-  const reauthorize = bind && 'instanceId' in bind && bind.instanceId
-  const isDisabled = Boolean(disabled)
-  const verificationUrl =
-    step?.state === 'device-code' ? safeHttpsVerificationUrl(step.verificationUrl) : undefined
-  const sessionError =
-    sessionBinding && step?.state === 'failed' ? sessionBindingError(step.code, newSession) : undefined
+  const sessionError = step?.state === 'failed' ? bindingError(step.code) : undefined
   return (
     <div className="channel-auth-flow" data-testid="channel-auth-flow">
       {loading && <MetaText>{t('channel.auth.starting')}</MetaText>}
       {step?.state === 'approval-required' && (
         <div className="channel-auth-status">
-          <Banner tone="info">
-            {t(
-              newSession
-                ? 'channel.wechat.approval'
-                : reauthorize
-                  ? 'channel.wechat.reauthApproval'
-                  : 'channel.sessionQr.approval',
-            )}
-          </Banner>
+          <Banner tone="info">{t(newSession ? 'channel.bot.approval' : 'channel.bot.reauthApproval')}</Banner>
           <div className="channel-auth-actions">
-            <Button appearance="ghost" disabled={isDisabled} onClick={onCancel}>
+            <Button appearance="ghost" onClick={onCancel}>
               {t('channel.auth.cancel')}
             </Button>
           </div>
@@ -177,49 +105,9 @@ function ChannelAuthStepView({
               <MetaText>{t('channel.auth.expiresIn', { seconds: remaining })}</MetaText>
             )}
           </div>
-          <MetaText>
-            {step.hint || t(sessionBinding ? 'channel.sessionQr.scan' : 'channel.auth.qrHint')}
-          </MetaText>
+          <MetaText>{step.hint || t('channel.auth.qrHint')}</MetaText>
           <div className="channel-auth-actions">
-            <Button appearance="ghost" disabled={isDisabled} onClick={onCancel}>
-              {t('channel.auth.cancel')}
-            </Button>
-          </div>
-        </div>
-      )}
-      {step?.state === 'device-code' && (
-        <div className="channel-auth-device-card" data-testid="channel-auth-device-code">
-          <div className="channel-auth-code-row">
-            <div className="channel-auth-code-box">
-              <MetaText>{t('channel.auth.deviceCodeLabel')}</MetaText>
-              <code className="channel-auth-user-code">{step.userCode}</code>
-            </div>
-            <CopyButton
-              text={step.userCode}
-              label={t('channel.auth.deviceCodeCopy')}
-              copiedLabel={t('channel.auth.deviceCodeCopied')}
-            />
-          </div>
-          {verificationUrl && (
-            <a
-              className="channel-auth-link"
-              href={verificationUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              data-testid="channel-auth-verification-link"
-            >
-              {t('channel.auth.deviceCodeOpen')}
-            </a>
-          )}
-          <div className="channel-auth-meta">
-            <Tag tone="info">{t('channel.auth.deviceCodeWaiting')}</Tag>
-            {remaining !== undefined && (
-              <MetaText>{t('channel.auth.expiresIn', { seconds: remaining })}</MetaText>
-            )}
-          </div>
-          {step.hint && <MetaText>{step.hint}</MetaText>}
-          <div className="channel-auth-actions">
-            <Button appearance="ghost" disabled={isDisabled} onClick={onCancel}>
+            <Button appearance="ghost" onClick={onCancel}>
               {t('channel.auth.cancel')}
             </Button>
           </div>
@@ -229,7 +117,7 @@ function ChannelAuthStepView({
         <div className="channel-auth-status" data-testid="channel-auth-scanned">
           <Banner tone="info">{step.hint || t('channel.auth.scanned')}</Banner>
           <div className="channel-auth-actions">
-            <Button appearance="ghost" disabled={isDisabled} onClick={onCancel}>
+            <Button appearance="ghost" onClick={onCancel}>
               {t('channel.auth.cancel')}
             </Button>
           </div>
@@ -242,7 +130,7 @@ function ChannelAuthStepView({
               id={codeInputId}
               data-testid="channel-auth-code-input"
               maxLength={step.maxLength ?? 12}
-              disabled={isDisabled || submitting}
+              disabled={submitting}
               placeholder={t('channel.auth.verifyPlaceholder')}
               value={codeValue}
               onChange={(event) => onCodeChange(event.target.value)}
@@ -250,12 +138,12 @@ function ChannelAuthStepView({
           </Field>
           {codeError && <Banner tone="error">{codeError}</Banner>}
           <div className="channel-auth-actions">
-            <Button appearance="ghost" disabled={isDisabled || submitting} onClick={onCancel}>
+            <Button appearance="ghost" disabled={submitting} onClick={onCancel}>
               {t('channel.auth.cancel')}
             </Button>
             <Button
               appearance="primary"
-              disabled={isDisabled || submitting || !codeValue.trim()}
+              disabled={submitting || !codeValue.trim()}
               loading={submitting}
               onClick={onSubmitCode}
             >
@@ -264,38 +152,11 @@ function ChannelAuthStepView({
           </div>
         </div>
       )}
-      {step?.state === 'completed' && (
-        <div className="channel-auth-completed" data-testid="channel-auth-completed">
-          <Banner tone="info">
-            {step.accountMeta?.displayName
-              ? t('channel.auth.completedAccount', { name: step.accountMeta.displayName })
-              : t('channel.auth.completed')}
-          </Banner>
-        </div>
-      )}
-      {step?.state === 'bound' && (
-        <div className="channel-auth-completed" data-testid="channel-session-qr-bound">
-          <Banner tone="info">
-            {t(
-              newSession
-                ? 'channel.wechat.firstMessage'
-                : reauthorize
-                  ? 'channel.wechat.reauthorized'
-                  : 'channel.sessionQr.bound',
-            )}
-          </Banner>
-        </div>
-      )}
       {cancelled && (
         <div className="channel-auth-cancelled" data-testid="channel-auth-cancelled">
           <Banner tone="info">{t('channel.auth.cancelled')}</Banner>
           <div className="channel-auth-actions">
-            <Button
-              appearance="secondary"
-              data-testid="channel-auth-retry"
-              disabled={isDisabled}
-              onClick={onRetry}
-            >
+            <Button appearance="secondary" data-testid="channel-auth-retry" onClick={onRetry}>
               {t('channel.auth.retry')}
             </Button>
           </div>
@@ -313,7 +174,7 @@ function ChannelAuthStepView({
                   : t('channel.auth.failed'))}
           </Banner>
           <div className="channel-auth-actions">
-            <Button appearance="secondary" disabled={isDisabled} onClick={onRetry}>
+            <Button appearance="secondary" onClick={onRetry}>
               {t('channel.auth.retry')}
             </Button>
           </div>
@@ -326,27 +187,19 @@ function ChannelAuthStepView({
 export function ChannelAuthFlow({
   call,
   extension,
-  mode,
-  config,
   zh,
-  disabled,
   bind,
   onApprovalRequired,
   onBound,
-  onCompleted,
   onCancel,
   onRetry,
 }: {
   call: <T = unknown>(method: string, params?: unknown) => Promise<T>
   extension: string
-  mode: 'qr' | 'device-code'
-  config?: JsonValue | undefined
   zh: boolean
-  disabled?: boolean | undefined
-  bind?: ChannelAuthStartParams['bind']
+  bind: BotAuthBinding
   onApprovalRequired?: ((receipt: ProfileServiceReceipt) => void) | undefined
-  onBound?: ((result: ChannelAuthBound) => void) | undefined
-  onCompleted?: ((result: ChannelAuthCompletedPayload) => void) | undefined
+  onBound(): void
   onCancel?(): void
   onRetry?(): void
 }) {
@@ -357,7 +210,7 @@ export function ChannelAuthFlow({
   )
   const tRef = useRef(t)
   tRef.current = t
-  const newSession = bind !== undefined && 'kind' in bind
+  const newSession = 'kind' in bind
   const codeInputId = useId()
   const [step, setStep] = useState<ChannelAuthStepResult>()
   const [loading, setLoading] = useState(false)
@@ -373,18 +226,13 @@ export function ChannelAuthFlow({
   const pollTimerRef = useRef<ReturnType<typeof setTimeout>>()
   const attemptIdRef = useRef<string>()
   const terminalRef = useRef(false)
-  const completedAttemptRef = useRef<string>()
   const approvalIdRef = useRef<string>()
   const runIdRef = useRef(0)
   const submittingRef = useRef(false)
-  const onCompletedRef = useRef(onCompleted)
-  onCompletedRef.current = onCompleted
   const onApprovalRequiredRef = useRef(onApprovalRequired)
   onApprovalRequiredRef.current = onApprovalRequired
   const onBoundRef = useRef(onBound)
   onBoundRef.current = onBound
-  const configRef = useRef(config)
-  configRef.current = config
 
   const clearPoll = useCallback(() => {
     if (pollTimerRef.current) {
@@ -398,7 +246,7 @@ export function ChannelAuthFlow({
       if (!id) return
       void call('channels.auth.cancel', {
         attemptId: id,
-        ...(bind ? { bind } : {}),
+        bind,
       }).catch(() => undefined)
     },
     [bind, call],
@@ -408,9 +256,13 @@ export function ChannelAuthFlow({
     (next: ChannelAuthStepResult) => {
       attemptIdRef.current = next.attemptId
       terminalRef.current = isTerminalState(next.state)
-      if (newSession && (next.state === 'completed' || (next.state === 'bound' && !next.sessionId))) {
+      if (
+        next.state === 'completed' ||
+        next.state === 'device-code' ||
+        (newSession && next.state === 'bound' && !next.sessionId)
+      ) {
         setStep(undefined)
-        setErrorText(tRef.current('channel.wechat.unconfirmed'))
+        setErrorText(tRef.current('channel.bot.unconfirmed'))
         return
       }
       setStep(next)
@@ -423,14 +275,7 @@ export function ChannelAuthFlow({
           onApprovalRequiredRef.current?.(next.receipt)
         }
       }
-      if (next.state === 'bound') onBoundRef.current?.(next)
-      if (next.state === 'completed' && completedAttemptRef.current !== next.attemptId) {
-        completedAttemptRef.current = next.attemptId
-        onCompletedRef.current?.({
-          credentialRefs: next.credentialRefs,
-          ...(next.accountMeta ? { accountMeta: next.accountMeta } : {}),
-        })
-      }
+      if (next.state === 'bound') onBoundRef.current()
     },
     [newSession],
   )
@@ -449,7 +294,7 @@ export function ChannelAuthFlow({
         }
         void call<ChannelAuthStepResult>('channels.auth.poll', {
           attemptId,
-          ...(bind ? { bind } : {}),
+          bind,
         })
           .then((next) => {
             if (
@@ -477,7 +322,7 @@ export function ChannelAuthFlow({
             terminalRef.current = true
             if (!newSession) cancelAttempt(failedId)
             setStep(undefined)
-            setErrorText(tRef.current(newSession ? 'channel.wechat.unconfirmed' : 'channel.auth.failed'))
+            setErrorText(tRef.current(newSession ? 'channel.bot.unconfirmed' : 'channel.auth.failed'))
           })
       }, POLL_DELAY_MS)
     },
@@ -485,11 +330,6 @@ export function ChannelAuthFlow({
   )
 
   useEffect(() => {
-    if (disabled || runNonce < 0) {
-      setStep(undefined)
-      setLoading(false)
-      return
-    }
     const runId = ++runIdRef.current
     aliveRef.current = true
     terminalRef.current = false
@@ -506,9 +346,8 @@ export function ChannelAuthFlow({
 
     void call<ChannelAuthStepResult>('channels.auth.start', {
       extension,
-      mode,
-      ...(configRef.current !== undefined ? { config: configRef.current } : {}),
-      ...(bind ? { bind } : {}),
+      mode: 'qr',
+      bind,
     })
       .then((initial) => {
         if (runIdRef.current !== runId || !aliveRef.current || terminalRef.current) {
@@ -523,7 +362,7 @@ export function ChannelAuthFlow({
         if (runIdRef.current !== runId || !aliveRef.current || terminalRef.current) return
         setLoading(false)
         terminalRef.current = true
-        setErrorText(tRef.current(newSession ? 'channel.wechat.unconfirmed' : 'channel.auth.failed'))
+        setErrorText(tRef.current(newSession ? 'channel.bot.unconfirmed' : 'channel.auth.failed'))
       })
 
     return () => {
@@ -538,24 +377,9 @@ export function ChannelAuthFlow({
         cancelAttempt(currentId)
       }
     }
-  }, [
-    applyStep,
-    bind,
-    call,
-    cancelAttempt,
-    clearPoll,
-    disabled,
-    extension,
-    mode,
-    newSession,
-    runNonce,
-    schedulePoll,
-  ])
+  }, [applyStep, bind, call, cancelAttempt, clearPoll, extension, newSession, runNonce, schedulePoll])
 
-  const expiresAt =
-    step && (step.state === 'qr' || step.state === 'device-code' || step.state === 'verify-code')
-      ? step.expiresAt
-      : undefined
+  const expiresAt = step && (step.state === 'qr' || step.state === 'verify-code') ? step.expiresAt : undefined
 
   useEffect(() => {
     if (!expiresAt) return
@@ -582,7 +406,7 @@ export function ChannelAuthFlow({
       const next = await call<ChannelAuthStepResult>('channels.auth.submitCode', {
         attemptId,
         code: trimmed,
-        ...(bind ? { bind } : {}),
+        bind,
       })
       if (
         runIdRef.current !== runId ||
@@ -615,7 +439,7 @@ export function ChannelAuthFlow({
       if (!newSession) cancelAttempt(failedId)
       setStep(undefined)
       setCodeError('')
-      setErrorText(t(newSession ? 'channel.wechat.unconfirmed' : 'channel.auth.failed'))
+      setErrorText(t(newSession ? 'channel.bot.unconfirmed' : 'channel.auth.failed'))
     } finally {
       if (runIdRef.current === runId) {
         submittingRef.current = false
@@ -647,7 +471,7 @@ export function ChannelAuthFlow({
 
   const handleCancel = () => {
     const attemptId = attemptIdRef.current
-    if (!bind || !attemptId || terminalRef.current) {
+    if (!attemptId || terminalRef.current) {
       showCancelled()
       return
     }
@@ -664,7 +488,6 @@ export function ChannelAuthFlow({
 
   const handleRetry = () => {
     runIdRef.current++
-    completedAttemptRef.current = undefined
     setCancelled(false)
     onRetry?.()
     setRunNonce((n) => n + 1)
@@ -677,8 +500,7 @@ export function ChannelAuthFlow({
       cancelled={cancelled}
       errorText={errorText}
       remaining={secondsUntil(expiresAt, nowMs)}
-      disabled={disabled}
-      bind={bind}
+      newSession={newSession}
       submitting={submitting}
       codeInputId={codeInputId}
       codeValue={codeValue}
@@ -692,95 +514,5 @@ export function ChannelAuthFlow({
       onCancel={handleCancel}
       onRetry={handleRetry}
     />
-  )
-}
-
-export function ChannelAuthSection({
-  call,
-  provider,
-  config,
-  authMode,
-  completedMeta,
-  zh,
-  disabled,
-  onAuthModeChange,
-  onCompleted,
-  onRestart,
-}: {
-  call: <T = unknown>(method: string, params?: unknown) => Promise<T>
-  provider: Provider
-  config?: JsonValue | undefined
-  authMode: ChannelAuthMode
-  completedMeta?: ChannelAuthAccountMeta | null | undefined
-  zh: boolean
-  disabled?: boolean | undefined
-  onAuthModeChange(mode: ChannelAuthMode): void
-  onCompleted(result: ChannelAuthCompletedPayload): void
-  onRestart(): void
-}) {
-  const radioName = useId()
-  const modes = interactiveAuthModes(provider)
-  if (!modes.length) return null
-  const lang = zh ? 'zh-CN' : 'en'
-  const t = (key: string, vars?: Readonly<Record<string, string | number>>) => channelText(key, vars, lang)
-  const isDisabled = Boolean(disabled)
-  const fallbackMode: ChannelAuthMode = modes.includes('credentials')
-    ? 'credentials'
-    : (modes[0] ?? 'credentials')
-
-  return (
-    <div className="channel-auth-section" data-testid="channel-auth-section">
-      <Field label={t('channel.auth.modeLabel')}>
-        <SettingsGroup
-          role="radiogroup"
-          aria-label={t('channel.auth.modeLabel')}
-          className="channel-auth-modes"
-        >
-          {modes.map((m) => (
-            <SettingsChoice
-              key={m}
-              type="radio"
-              name={radioName}
-              value={m}
-              label={t(`channel.auth.mode.${m}`)}
-              checked={authMode === m}
-              disabled={isDisabled}
-              data-testid={`channel-auth-mode-${m}`}
-              onChange={() => onAuthModeChange(m)}
-            />
-          ))}
-        </SettingsGroup>
-      </Field>
-      {authMode !== 'credentials' &&
-        (completedMeta !== undefined ? (
-          <div className="channel-auth-completed" data-testid="channel-auth-completed">
-            <Banner
-              tone="info"
-              action={
-                <Button appearance="ghost" disabled={isDisabled} onClick={onRestart}>
-                  {t('channel.auth.reauthenticate')}
-                </Button>
-              }
-            >
-              {completedMeta?.displayName
-                ? t('channel.auth.completedAccount', { name: completedMeta.displayName })
-                : t('channel.auth.completed')}
-            </Banner>
-          </div>
-        ) : (
-          <ChannelAuthFlow
-            call={call}
-            extension={provider.extension}
-            mode={authMode}
-            config={config}
-            zh={zh}
-            disabled={disabled}
-            onCompleted={onCompleted}
-            onCancel={() => {
-              if (fallbackMode !== authMode) onAuthModeChange(fallbackMode)
-            }}
-          />
-        ))}
-    </div>
   )
 }

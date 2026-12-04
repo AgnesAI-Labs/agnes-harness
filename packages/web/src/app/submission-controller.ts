@@ -5,7 +5,6 @@ import {
   modelImageInputError,
   type ReferenceCandidate,
   type ReferenceSelection,
-  storedAttachment,
   toAcpPrompt,
   type UINode,
   type UITurn,
@@ -23,12 +22,6 @@ import {
 import { PlanModeRequestError, submitPlanCommand } from '@agnes/web-conversation/plan-mode'
 import { canSubmitComposer } from '@agnes/web-conversation/presentation'
 import type { AppSessionContext } from '../app.js'
-import { channelText } from '../channels/channel-locale.js'
-import {
-  bindPendingDraftChannel,
-  draftChannelState,
-  registerDraftChannelBridge,
-} from '../channels/draft-channel-state.js'
 import { showCommandFeedback } from './command-feedback.js'
 import { isRefineCommand, runRefineCommand } from './refine-command.js'
 
@@ -84,17 +77,12 @@ export function createSubmissionController(
     | 't'
     | 'titleRefresh'
   >,
-  localDraft?: {
-    hasUnassignedDraft(): boolean
-    beginLocalDraft(): Promise<void>
-    persistDraft(text: string): void
-  },
 ) {
   let openingSession:
     | {
         promise: Promise<Session>
         isCurrent(): boolean
-        requestCarryDraft(carry: true | 'move'): void
+        requestCarryDraft(): void
       }
     | undefined
 
@@ -161,10 +149,10 @@ export function createSubmissionController(
     }
   }
 
-  async function prepareComposerSession(options?: { carryDraft?: boolean | 'move' }): Promise<Session> {
+  async function prepareComposerSession(options?: { carryDraft?: boolean }): Promise<Session> {
     if (context.current) return context.current
     if (openingSession?.isCurrent()) {
-      if (options?.carryDraft) openingSession.requestCarryDraft(options.carryDraft)
+      if (options?.carryDraft) openingSession.requestCarryDraft()
       return openingSession.promise
     }
     if (
@@ -202,7 +190,6 @@ export function createSubmissionController(
       const opening = context.open(created.id, {
         created,
         preserveSending: true,
-        preserveDraftChannel: true,
         ...(carryDraft ? { carryDraft } : {}),
         ...(workspace ? { workspace } : {}),
         ...(draftModel ? { initialModel: draftModel } : {}),
@@ -211,7 +198,6 @@ export function createSubmissionController(
       await opening
       if (!context.sessionBinding.isCurrent(openedBinding, created))
         throw new Error(context.t('app.session.selectionChanged'))
-      draftChannelState.attachPendingSession(created.id)
       return context.current ?? created
     })()
     const entry = {
@@ -220,8 +206,8 @@ export function createSubmissionController(
         openedBinding
           ? context.sessionBinding.isCurrent(openedBinding)
           : context.sessionBinding.isCurrent(epoch),
-      requestCarryDraft: (carry: true | 'move') => {
-        if (carryDraft !== 'move') carryDraft = carry
+      requestCarryDraft: () => {
+        carryDraft = true
       },
     }
     openingSession = entry
@@ -242,7 +228,6 @@ export function createSubmissionController(
    */
   function submitComposer(options: { steer?: boolean } = {}): void {
     if (context.sessionPending || !context.connected) return
-    if (context.current && draftChannelState.isDraftBindInFlight(context.current.id)) return
     const originalDraft = context.composerRuntime.getDraft()
     const selectedReferences = context.references.getSnapshot()
     const referenceSelections = selectedReferences.map(({ source, id }) => ({ source, id }))
@@ -444,7 +429,6 @@ export function createSubmissionController(
     const attachments = composer?.attachments ?? content.filter((block) => block.type !== 'text')
     const busy = context.projection?.opState !== null && context.projection?.opState !== undefined
     let session = context.current
-    if (session && draftChannelState.isDraftBindInFlight(session.id)) return
     if (
       attachments.length > 0 &&
       imageSubmissionFrameBytes(session?.id ?? 's'.repeat(512), content, busy, referenceSelections) >
@@ -468,46 +452,17 @@ export function createSubmissionController(
     const submission = context.submissions.beginComposer(!busy)
     if (!submission) return
     const connectionEpoch = context.permissionConnectionEpoch
-    const createdInThisSubmit = !session
-    if (session) draftChannelState.restoreForSession(session.id)
-    const startDraftEpoch = draftChannelState.epoch()
-    const requiredDraftSelection = draftChannelState.hasPendingForSession(session?.id, createdInThisSubmit)
-    let composerCleared = false
-    const clearSubmittedDraft = () => {
-      composerCleared = true
+    if (composer) {
       context.composerRuntime.setDraft('')
       context.composerRuntime.clearImageBlocks()
       context.references.clear()
       sessionStorage.removeItem(context.composerDraftKey)
     }
-    if (composer && !requiredDraftSelection) clearSubmittedDraft()
     context.renderer.pinToBottom()
     context.renderControls()
     // A prompt can remain pending for the entire run. Controls follow daemon state, not this promise.
-    const pendingBind =
-      session && requiredDraftSelection
-        ? bindPendingDraftChannel({ sessionId: session.id, createdInThisSubmit: false, mode: 'submit' })
-        : undefined
-    pendingBind?.catch(() => undefined)
     const work = submission.run(async () => {
-      if (!session) {
-        if (requiredDraftSelection && draftChannelState.epoch() !== startDraftEpoch) {
-          throw new Error('Draft channel binding cancelled')
-        }
-        session = await prepareComposerSession({
-          carryDraft: composer && requiredDraftSelection ? 'move' : false,
-        })
-      }
-      if (!session) throw new Error(context.t('app.session.createFailed'))
-      if (!pendingBind && requiredDraftSelection && draftChannelState.epoch() !== startDraftEpoch) {
-        throw new Error('Draft channel binding cancelled')
-      }
-      const bound = pendingBind
-        ? await pendingBind
-        : await bindPendingDraftChannel({ sessionId: session.id, createdInThisSubmit, mode: 'submit' })
-      if (requiredDraftSelection && !bound) {
-        throw new Error('Draft channel binding cancelled')
-      }
+      session ??= await prepareComposerSession()
       if (!context.submissions.isCurrent(submission, session))
         throw new Error(context.t('app.error.sessionChanged'))
       if (context.initialModelPending) {
@@ -559,21 +514,6 @@ export function createSubmissionController(
       }
       if (!context.submissions.isCurrent(submission, session))
         throw new Error(context.t('app.error.sessionChanged'))
-      if (composer && !composerCleared) {
-        const currentReferences = context.references.getSnapshot().map(({ source, id }) => ({ source, id }))
-        if (
-          context.composerRuntime.getDraft() !== composer.draft ||
-          context.composerRuntime.hasPendingImages() ||
-          JSON.stringify(context.composerRuntime.getAttachmentBlocks()) !==
-            JSON.stringify(composer.attachments) ||
-          JSON.stringify(currentReferences) !== JSON.stringify(referenceSelections)
-        ) {
-          const lang = context.clientModules.locale.getSnapshot() === 'zh-CN' ? 'zh-CN' : 'en'
-          context.notice.setText(channelText('channel.bindError.draftEdited', undefined, lang))
-          return
-        }
-        clearSubmittedDraft()
-      }
       const result = await (busy
         ? steer
           ? session.steer(content, { references: referenceSelections })
@@ -603,7 +543,7 @@ export function createSubmissionController(
           }
           // Closing the connection on purpose (page unload, manual disconnect) rejects a prompt the daemon
           // already accepted. That is not a failed send, so the sent text must not come back as a draft.
-          if (composer && composerCleared && !context.intentionalClose && !unresolvedSubmission(error)) {
+          if (composer && !context.intentionalClose && !unresolvedSubmission(error)) {
             const laterDraft = context.composerRuntime.getDraft()
             if (composer.draft) {
               const restoredDraft = laterDraft ? `${composer.draft}\n${laterDraft}` : composer.draft
@@ -673,51 +613,9 @@ export function createSubmissionController(
     if (context.current) return context.current.id
     // Opening a session for an upload clears the composer; carry the text the user already
     // typed into the new draft session instead of dropping it.
-    const session = await prepareComposerSession({
-      carryDraft: draftChannelState.hasPendingForSession(undefined, true) ? 'move' : true,
-    })
+    const session = await prepareComposerSession({ carryDraft: true })
     return session.id
   }
-
-  function continueInLocalDraft(sessionId: string): void {
-    if (
-      !localDraft ||
-      context.current?.id !== sessionId ||
-      context.sessionPending ||
-      context.submissions.sending
-    )
-      return
-    const attachments = context.composerRuntime.getAttachmentBlocks()
-    const blocked = localDraft.hasUnassignedDraft()
-      ? 'channel.bindError.unknown.draftOccupied'
-      : attachments.some(storedAttachment)
-        ? 'channel.bindError.unknown.uploadedFiles'
-        : context.composerRuntime.hasPendingImages()
-          ? 'channel.bindError.unknown.pendingFiles'
-          : undefined
-    if (blocked) {
-      const lang = context.clientModules.locale.getSnapshot() === 'zh-CN' ? 'zh-CN' : 'en'
-      context.showError(new Error(channelText(blocked, undefined, lang)))
-      return
-    }
-    const text = context.composerRuntime.getDraft()
-    const inlineReferences = context.composerRuntime.getDraftReferences()
-    const references = context.references.getSnapshot()
-    draftChannelState.clear()
-    context.composerRuntime.setDraft('')
-    context.composerRuntime.restoreDraftReferences({ files: [], skills: [] })
-    const opening = localDraft.beginLocalDraft()
-    if (context.draftingNew) {
-      context.composerRuntime.setDraft(text)
-      context.composerRuntime.restoreAttachmentBlocks(attachments)
-      context.composerRuntime.restoreDraftReferences(inlineReferences)
-      context.references.restore(references)
-      localDraft.persistDraft(text)
-    }
-    void opening.catch(context.showError)
-  }
-
-  registerDraftChannelBridge({ prepareComposerSession, submitComposer, continueInLocalDraft })
 
   return {
     imageSubmissionFrameBytes,

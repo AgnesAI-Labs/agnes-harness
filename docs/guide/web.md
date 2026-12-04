@@ -104,11 +104,11 @@ Type `/` at the start of an empty draft to see the commands available in the com
 
 ### Continue a conversation in WeChat
 
-Install and enable a WeChat channel plugin that supports QR session binding. Go to **Plugins → Channels → WeChat** and select **Bind WeChat**. Approve the request in AGH, then scan the QR code with your phone and confirm in WeChat. When binding finishes, select **Enter conversation** on the bot's card to open its dedicated conversation. The first message you send in WeChat appears in that conversation, even if you have yet to open it in AGH.
+Install and enable a WeChat channel plugin that supports QR session binding. Go to **Plugins → Channels → WeChat** and select **Bind WeChat**. Approve the request in AGH, then scan the QR code with your phone and confirm in WeChat. When binding finishes, select **Enter conversation** on the bot's card to open its new conversation in Chats. The first message you send in WeChat appears in that conversation, even if you have yet to open it in AGH.
 
 If authorization expires, select **Reauthorize** on the bot's connection. Scan as the original user to restore the same bot's connection to its existing conversation. If you unlink the bot and bind it again, AGH creates a fresh conversation. The original conversation remains in history.
 
-Open **Plugins → Channels** to view and manage existing connections. Other channel providers continue to use the connection and binding options they declare.
+Use **Plugins → Channels** to bind and manage robots. Select **Unbind bot** to stop forwarding and keep the conversation in history. A plugin must support verified QR bot binding to add a new robot from the workbench.
 
 ### Attach files and images
 

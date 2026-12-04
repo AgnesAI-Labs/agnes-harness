@@ -1,27 +1,12 @@
 @layer app {
-  .channel-auth-section {
-    display: grid;
-    gap: var(--s12);
-    padding: var(--s12) var(--s16);
-    border-radius: 12px;
-    background: var(--agnes-bg-subtle);
-    border: 1px solid var(--agnes-line-primary);
-  }
-  .channel-auth-modes {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--s8);
-  }
   .channel-auth-flow {
     display: grid;
     gap: var(--s12);
   }
   .channel-auth-qr-card,
-  .channel-auth-device-card,
   .channel-auth-verify,
   .channel-auth-status,
-  .channel-auth-error,
-  .channel-auth-completed {
+  .channel-auth-error {
     display: grid;
     gap: var(--s12);
   }
@@ -38,32 +23,6 @@
     align-items: center;
     flex-wrap: wrap;
     gap: var(--s8);
-  }
-  .channel-auth-code-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--s12);
-    padding: var(--s12);
-    border-radius: 10px;
-    background: var(--agnes-bg-surface);
-    border: 1px solid var(--agnes-line-primary);
-  }
-  .channel-auth-code-box {
-    display: grid;
-    gap: var(--s4);
-  }
-  .channel-auth-user-code {
-    font-size: 1.25rem;
-    font-weight: 600;
-    letter-spacing: 0.12em;
-    color: var(--agnes-text-primary);
-  }
-  .channel-auth-link {
-    font-size: 0.875rem;
-    font-weight: 500;
-    text-decoration: underline;
-    justify-self: start;
   }
   .channel-auth-actions {
     display: flex;

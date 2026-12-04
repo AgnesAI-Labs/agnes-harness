@@ -9,7 +9,6 @@ export type ComposerDraftReferences = Readonly<{
 }>
 
 const EMPTY_REFERENCES: ComposerDraftReferences = { files: [], skills: [] }
-export type ComposerDraftCarry = boolean | 'move'
 
 function referencesKey(key: string): string {
   return `${key}:references`
@@ -71,11 +70,6 @@ export class ComposerDrafts {
   readReferences(): ComposerDraftReferences {
     return readReferences(this.readStored(referencesKey(this.selected)))
   }
-  hasUnassignedDraft(profile: string): boolean {
-    const key = this.keyFor(profile)
-    const references = readReferences(this.readStored(referencesKey(key)))
-    return Boolean(this.readStored(key).trim() || references.files.length || references.skills.length)
-  }
   /** Stores reference locators separately so ordinary drafts remain plain text. */
   setReferences(references: ComposerDraftReferences): void {
     this.persist(referencesKey(this.selected), JSON.stringify(references))
@@ -89,13 +83,13 @@ export class ComposerDrafts {
     profile: string,
     id: string | undefined,
     text: string,
-    options: { preserve?: boolean; carry?: ComposerDraftCarry } = {},
+    options: { preserve?: boolean; carry?: boolean } = {},
   ): string {
     const previous = this.selected
     this.selected = this.keyFor(profile, id)
     if (options.carry) {
       this.persist(this.selected, text)
-      if (previous !== this.selected) this.persist(previous, options.carry === 'move' ? '' : text)
+      if (previous !== this.selected) this.persist(previous, text)
       return text
     }
     this.persist(previous, text)
@@ -109,14 +103,11 @@ export class ComposerDrafts {
     profile: string,
     id: string | undefined,
     current: Readonly<{ text: string; references: ComposerDraftReferences }>,
-    options: { preserve?: boolean; carry?: ComposerDraftCarry } = {},
+    options: { preserve?: boolean; carry?: boolean } = {},
   ): { text: string; references: ComposerDraftReferences } {
-    const previous = this.selected
     this.setReferences(current.references)
     const text = this.select(profile, id, current.text, options)
     if (options.carry) this.setReferences(current.references)
-    if (options.carry === 'move' && previous !== this.selected)
-      this.persist(referencesKey(previous), JSON.stringify(EMPTY_REFERENCES))
     // A lone `@` only opens the reference picker; it is not meaningful draft content to carry into
     // a later new session when the picker was dismissed before any reference was selected.
     if (text === '@') {
@@ -154,7 +145,7 @@ export function switchComposerDraft(
   composer: DraftComposer,
   profile: string,
   id: string | undefined,
-  options: { preserve?: boolean; carry?: ComposerDraftCarry } = {},
+  options: { preserve?: boolean; carry?: boolean } = {},
 ): void {
   const current = { text: composer.getDraft(), references: composer.getDraftReferences() }
   const next = drafts.selectWithReferences(profile, id, current, options)
