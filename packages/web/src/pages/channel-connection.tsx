@@ -207,6 +207,15 @@ export function ConnectionCard({
               </span>
             )}
           </div>
+          {first && (
+            <Button
+              size="small"
+              appearance="link"
+              href={withRemoteFrontend(`?session=${encodeURIComponent(first.sessionId)}`, location.href)}
+            >
+              {channelText('channel.connection.enter', undefined, lang)}
+            </Button>
+          )}
         </div>
         <ChannelStatus state={connectionState} zh={zh} />
         <Button

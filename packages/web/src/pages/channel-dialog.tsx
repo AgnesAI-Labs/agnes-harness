@@ -10,16 +10,16 @@ import { channelName } from './channel-name.js'
 import { ChannelStatus, channelConnectionState } from './channel-presentation.js'
 import { ChannelSetup } from './channel-setup.js'
 import { type ManagedInstance, supportsWeChatSession } from './channel-types.js'
-import { type ChannelSessionNavigation, WeChatSessionAuth } from './channel-wechat-session.js'
+import { WeChatSessionAuth } from './channel-wechat-session.js'
 import { ConnectionWizard } from './channel-wizard.js'
 import type { HomePageData } from './host.js'
 
 export function ChannelDialogHost({
   data,
-  navigation,
+  authScope,
 }: {
   data: HomePageData
-  navigation?: ChannelSessionNavigation | undefined
+  authScope?: (() => string) | undefined
 }) {
   const request = useSyncExternalStore(channelDialogState.subscribe, channelDialogState.getSnapshot)
   const page = useSyncExternalStore(homeNavigation.subscribe, homeNavigation.getSnapshot)
@@ -41,7 +41,7 @@ export function ChannelDialogHost({
     )
   }
   return request ? (
-    <ChannelDialog key={JSON.stringify(request)} data={data} request={request} navigation={navigation} />
+    <ChannelDialog key={JSON.stringify(request)} data={data} request={request} authScope={authScope} />
   ) : null
 }
 
@@ -103,11 +103,11 @@ function SessionQrDialog({
 function ChannelDialog({
   data,
   request,
-  navigation,
+  authScope,
 }: {
   data: HomePageData
   request: ChannelDialogRequest
-  navigation?: ChannelSessionNavigation | undefined
+  authScope?: (() => string) | undefined
 }) {
   const zh = useDocumentLanguage() === 'zh-CN'
   const { overview, error, refresh } = useChannelOverview(data, true)
@@ -263,7 +263,7 @@ function ChannelDialog({
                 data={data}
                 extension={group.provider.extension}
                 zh={zh}
-                navigation={navigation}
+                authScope={authScope}
               />
             )}
             {!sessionFlow && !newWeChatSession && (

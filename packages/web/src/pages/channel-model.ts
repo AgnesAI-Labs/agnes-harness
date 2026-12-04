@@ -232,3 +232,6 @@ export function useApprovalAutoResume(
 }
 
 export const channelsChanged = () => window.dispatchEvent(new Event(CHANNELS_CHANGED))
+
+export const channelBindingCompleted = (extension: string) =>
+  window.dispatchEvent(new CustomEvent(CHANNELS_CHANGED, { detail: extension }))

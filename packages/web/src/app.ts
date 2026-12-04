@@ -968,10 +968,7 @@ const initialSkillsBinding = sessionBinding.capture()
 let startupSkillsScope: 'loading' | 'ready' | 'unavailable' = 'loading'
 const homePages = mountHomePages(hosts.homePage, {
   locale: clientModules.locale,
-  channelSessionNavigation: {
-    scope: () => JSON.stringify([frontendBackendIdentity(), profileName]),
-    open: sessionController.openChannelSession,
-  },
+  channelAuthScope: () => JSON.stringify([frontendBackendIdentity(), profileName]),
   data: {
     call: (method, params) => client.call(method, params),
     sessionId: () => sessionBinding.session?.id,

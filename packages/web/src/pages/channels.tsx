@@ -1,10 +1,10 @@
 import type { InstalledChannelSummary } from '@agnes/protocol'
 import { Banner, Button, ChannelIcon, Disclosure, SettingsInput, useDocumentLanguage } from '@agnes/web-ui'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { channelText } from '../channels/channel-locale.js'
 import { ConnectionCard } from './channel-connection.js'
 import { openChannelPageDialog } from './channel-dialog-state.js'
-import { channelsChanged, useChannelOverview } from './channel-model.js'
+import { CHANNELS_CHANGED, channelsChanged, useChannelOverview } from './channel-model.js'
 import { channelName } from './channel-name.js'
 import { channelConnectionState } from './channel-presentation.js'
 import { type ManagedInstance, supportsWeChatSession } from './channel-types.js'
@@ -136,6 +136,19 @@ export function ChannelsPanel({
   const [query, setQuery] = useState('')
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({})
   const [showAll, setShowAll] = useState<Record<string, boolean>>({})
+  useEffect(() => {
+    if (!active) return
+    const revealBinding = (event: Event) => {
+      if (!(event instanceof CustomEvent)) return
+      const extension = event.detail as string
+      setCollapsed((previous) => ({ ...previous, [extension]: false }))
+      setShowAll((previous) => ({ ...previous, [extension]: true }))
+      setFilter((previous) => (previous === 'all' ? previous : extension))
+      setQuery('')
+    }
+    window.addEventListener(CHANNELS_CHANGED, revealBinding)
+    return () => window.removeEventListener(CHANNELS_CHANGED, revealBinding)
+  }, [active])
   const groups = overview?.channels ?? []
   const attentionChannels = (installedChannels ?? overview?.installedChannels ?? []).filter(
     (item) => item.state !== 'active',

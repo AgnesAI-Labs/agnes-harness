@@ -61,8 +61,11 @@ it('previews instances, folds groups without losing open details, and expands al
     await act(async () => root.render(createElement(ChannelsPanel, { data })))
     await vi.waitFor(() => expect(host.querySelectorAll('.channel-group-shell')).toHaveLength(3))
     const first = host.querySelector<HTMLElement>('.channel-group-shell')!
-    const rows = () => first.querySelectorAll('.channel-connection:not([hidden])')
+    const rows = () => first.querySelectorAll<HTMLElement>('.channel-connection:not([hidden])')
     expect(rows()).toHaveLength(3)
+    expect(getByRole(rows().item(0), 'link', { name: 'Enter conversation' }).getAttribute('href')).toBe(
+      '?session=session-0-0',
+    )
     await act(async () => getByRole(first, 'button', { name: 'Show 2 more connections' }).click())
     expect(rows()).toHaveLength(5)
     const details = getByRole(first, 'button', { name: 'Connection details: Session 0-4' })
@@ -786,7 +789,7 @@ it('routes new WeChat binds to Channels and retains existing-session QR approval
   }
 })
 
-it('recovers a WeChat dedicated session from the same binding attempt without late navigation', async () => {
+it('recovers the same WeChat binding attempt and reveals its conversation without leaving Channels', async () => {
   const host = document.body.appendChild(document.createElement('div'))
   const root = createRoot(host)
   const language = document.documentElement.lang
@@ -819,7 +822,15 @@ it('recovers a WeChat dedicated session from the same binding attempt without la
   })
   let start = () => pending as object
   let poll = () => Promise.resolve<object>(pending)
-  let instances: object[] = []
+  const existing = Array.from({ length: 4 }, (_, index) => ({
+    id: `existing-wechat-${index}`,
+    label: `Existing WeChat bot ${index}`,
+    version: 1,
+    connection: { channel: 'connected', daemon: 'connected' },
+    unavailable: false,
+    bindings: [],
+  }))
+  let instances: object[] = existing
   const call = vi.fn(async (method: string, _params: unknown) => {
     switch (method) {
       case 'channels.overview':
@@ -834,7 +845,7 @@ it('recovers a WeChat dedicated session from the same binding attempt without la
   })
   const requestProfileApproval = vi.fn()
   const data = { call, channelCall: call, requestProfileApproval } as unknown as HomePageData
-  const navigation = { scope: () => 'wechat-session-test', open: vi.fn(async () => false) }
+  const authScope = () => 'wechat-session-test'
   const openBinding = async () => {
     await act(async () => homeNavigation.open('plugins', { tab: 'channels' }))
     await act(async () => getByRole(host, 'button', { name: 'Bind WeChat' }).click())
@@ -847,7 +858,7 @@ it('recovers a WeChat dedicated session from the same binding attempt without la
           'div',
           null,
           createElement(ChannelsPanel, { data }),
-          dialog ? createElement(ChannelDialogHost, { data, navigation }) : null,
+          dialog ? createElement(ChannelDialogHost, { data, authScope }) : null,
         ),
       )
     await act(async () => render(false))
@@ -875,17 +886,28 @@ it('recovers a WeChat dedicated session from the same binding attempt without la
     await vi.waitFor(() =>
       expect(document.querySelector('[data-testid="channel-auth-qr"] svg')).not.toBeNull(),
     )
+    poll = () => Promise.resolve({ attemptId, state: 'failed', code: 'binding-unavailable' })
+    await vi.waitFor(() =>
+      expect(document.body.textContent).toContain('WeChat binding could not be completed.'),
+    )
+    expect(document.body.textContent).not.toContain('linked to this conversation')
+    start = () => qr
+    await act(async () => getByRole(document.body, 'button', { name: 'Try again' }).click())
+    await vi.waitFor(() =>
+      expect(document.querySelector('[data-testid="channel-auth-qr"] svg')).not.toBeNull(),
+    )
+
     poll = () => Promise.reject(new Error('fixture transport failure'))
     await vi.waitFor(() => expect(document.body.textContent).toContain('Binding could not be confirmed.'))
     expect(call.mock.calls.some(([method]) => method === 'channels.auth.cancel')).toBe(false)
-    expect(navigation.open).not.toHaveBeenCalled()
+    expect(homeNavigation.getSnapshot()).toEqual({ id: 'plugins', selection: { tab: 'channels' } })
 
     start = () => qr
     const polling = vi.fn(() => latePoll)
     poll = polling
     await act(async () => getByRole(document.body, 'button', { name: 'Try again' }).click())
     await vi.waitFor(() => expect(polling).toHaveBeenCalled())
-    expect(authStarts().map((entry) => entry[1])).toEqual([params, params])
+    expect(authStarts().map((entry) => entry[1])).toEqual([params, params, params])
     expect(call).toHaveBeenCalledWith('channels.auth.poll', {
       attemptId,
       bind: (params as { bind: unknown }).bind,
@@ -894,9 +916,13 @@ it('recovers a WeChat dedicated session from the same binding attempt without la
     await act(async () => homeNavigation.open('agents'))
     await vi.waitFor(() => expect(document.querySelector('.channel-dialog')).toBeNull())
     await act(async () => finishLatePoll(bound))
-    expect(navigation.open).not.toHaveBeenCalled()
+    expect(homeNavigation.getSnapshot()).toEqual({ id: 'agents' })
+    const group = getByRole(host, 'button', { name: 'WeChat connections' })
+    await act(async () => group.click())
+    expect(group.getAttribute('aria-expanded')).toBe('false')
     start = () => ({ ...bound, created: false })
     instances = [
+      ...existing,
       {
         id: instanceId,
         label: 'Fixture WeChat bot',
@@ -908,18 +934,23 @@ it('recovers a WeChat dedicated session from the same binding attempt without la
         ],
       },
     ]
+    const address = location.href
     await openBinding()
     await vi.waitFor(() => {
-      expect(navigation.open).toHaveBeenCalledExactlyOnceWith(sessionId, expect.any(Function))
-      expect(document.body.textContent).toContain('Send your first message in WeChat')
-      expect(getByRole(document.body, 'link', { name: 'Open conversation' }).getAttribute('href')).toBe(
+      expect(document.querySelector('.channel-dialog')).toBeNull()
+      expect(homeNavigation.getSnapshot()).toEqual({ id: 'plugins', selection: { tab: 'channels' } })
+      expect(location.href).toBe(address)
+      expect(group.getAttribute('aria-expanded')).toBe('true')
+      const card = host.querySelector<HTMLElement>(`[data-instance-id="${instanceId}"]:not([hidden])`)
+      expect(card).not.toBeNull()
+      expect(getByRole(card!, 'link', { name: 'Enter conversation' }).getAttribute('href')).toBe(
         `?session=${sessionId}`,
       )
-      expect(getByRole(host, 'link', { name: 'Fixture WeChat bot' }).getAttribute('href')).toBe(
+      expect(getByRole(card!, 'link', { name: 'Fixture WeChat bot' }).getAttribute('href')).toBe(
         `?session=${sessionId}`,
       )
     })
-    expect(authStarts().map((entry) => entry[1])).toEqual([params, params, params])
+    expect(authStarts().map((entry) => entry[1])).toEqual([params, params, params, params])
     expect(call.mock.calls.some(([method]) => method.startsWith('channels.session'))).toBe(false)
   } finally {
     await act(async () => {
@@ -927,7 +958,7 @@ it('recovers a WeChat dedicated session from the same binding attempt without la
       closeChannelDialog()
       root.unmount()
     })
-    sessionStorage.removeItem(`agnes:wechat-session:${JSON.stringify([navigation.scope(), extension])}`)
+    sessionStorage.removeItem(`agnes:wechat-session:${JSON.stringify([authScope(), extension])}`)
     host.remove()
     document.documentElement.lang = language
   }
@@ -1206,11 +1237,11 @@ it('renders localized degraded and auth-expired status badges with re-authentica
     expect(host.querySelector('[data-instance-id="bot-expired"] .agnes-ui-badge')?.textContent).toBe(
       '认证已过期',
     )
-    expect(
-      getByRole(host.querySelector<HTMLElement>('[data-instance-id="bot-expired"]')!, 'button', {
-        name: '重新授权微信',
-      }),
-    ).toBeTruthy()
+    const card = host.querySelector<HTMLElement>('[data-instance-id="bot-expired"]')!
+    expect(getByRole(card, 'button', { name: '重新授权微信' })).toBeTruthy()
+    expect(getByRole(card, 'link', { name: '进入对话' }).getAttribute('href')).toBe(
+      '?session=original-wechat-session',
+    )
   } finally {
     await act(async () => {
       closeChannelDialog()

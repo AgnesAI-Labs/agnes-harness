@@ -257,7 +257,7 @@ function specFor(input: Request): DecisionSpec {
     presentation: {
       en: {
         title: input.newSession
-          ? 'Connect bot and open a new session'
+          ? 'Connect bot and create a dedicated session'
           : input.instanceId
             ? 'Re-authorize this bot'
             : 'Bind this session to a shared channel',

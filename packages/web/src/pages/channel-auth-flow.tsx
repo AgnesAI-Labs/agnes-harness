@@ -73,12 +73,12 @@ function errorCode(error: unknown): string | undefined {
   return typeof nested === 'string' ? nested : undefined
 }
 
-function sessionBindingError(code: string | undefined): string | undefined {
+function sessionBindingError(code: string | undefined, newSession: boolean): string | undefined {
   switch (code) {
     case 'binding-conflict':
-      return 'channel.sessionQr.conflict'
+      return newSession ? 'channel.wechat.conflict' : 'channel.sessionQr.conflict'
     case 'binding-unavailable':
-      return 'channel.sessionQr.unavailable'
+      return newSession ? 'channel.wechat.unavailable' : 'channel.sessionQr.unavailable'
     case 'approval-refused':
       return 'channel.sessionQr.refused'
     default:
@@ -135,12 +135,13 @@ function ChannelAuthStepView({
   onRetry(): void
 }) {
   const sessionBinding = Boolean(bind)
-  const newSession = bind && 'kind' in bind
+  const newSession = bind !== undefined && 'kind' in bind
   const reauthorize = bind && 'instanceId' in bind && bind.instanceId
   const isDisabled = Boolean(disabled)
   const verificationUrl =
     step?.state === 'device-code' ? safeHttpsVerificationUrl(step.verificationUrl) : undefined
-  const sessionError = sessionBinding && step?.state === 'failed' ? sessionBindingError(step.code) : undefined
+  const sessionError =
+    sessionBinding && step?.state === 'failed' ? sessionBindingError(step.code, newSession) : undefined
   return (
     <div className="channel-auth-flow" data-testid="channel-auth-flow">
       {loading && <MetaText>{t('channel.auth.starting')}</MetaText>}
