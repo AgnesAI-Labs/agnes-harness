@@ -12,6 +12,8 @@ export const AuxiliaryModelSlots = Type.Object(
   {
     fast: Type.Optional(Type.Union([AuxiliaryModelTarget, Type.Null()])),
     verifier: Type.Optional(Type.Union([AuxiliaryModelTarget, Type.Null()])),
+    image: Type.Optional(Type.Union([AuxiliaryModelTarget, Type.Null()])),
+    video: Type.Optional(Type.Union([AuxiliaryModelTarget, Type.Null()])),
   },
   { additionalProperties: false },
 )
@@ -32,10 +34,18 @@ export const ModelSlotsSnapshot = Type.Object(
     slots: AuxiliaryModelSlots,
     /**
      * Read-only. `auto.fast` is present while the fast slot is unset and the default account has a
-     * model to follow; a save accepts and ignores it. The verifier slot is never automatic.
+     * model to follow; `auto.image` / `auto.video` are present while unset and a unique eligible
+     * media candidate exists. A save accepts and ignores `auto`. The verifier slot is never automatic.
      */
     auto: Type.Optional(
-      Type.Object({ fast: Type.Optional(AutomaticModelTarget) }, { additionalProperties: false }),
+      Type.Object(
+        {
+          fast: Type.Optional(AutomaticModelTarget),
+          image: Type.Optional(AutomaticModelTarget),
+          video: Type.Optional(AutomaticModelTarget),
+        },
+        { additionalProperties: false },
+      ),
     ),
   },
   { additionalProperties: false },

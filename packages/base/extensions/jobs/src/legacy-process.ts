@@ -2,6 +2,9 @@ import { spawn } from 'node:child_process'
 import { StringDecoder } from 'node:string_decoder'
 import type { SandboxProcess, ToolContext } from '@agnes/extension-api'
 
+/** How long output may still arrive after the shell exits, before a pipe held elsewhere is let go. */
+const OUTPUT_DRAIN_MS = 1_000
+
 /** Compatibility for older Hosts: still goes through the public confine port. No PTY fallback. */
 export async function legacyProcess(
   ctx: Pick<ToolContext, 'signal' | 'sandbox'>,
@@ -30,19 +33,50 @@ export async function legacyProcess(
     }
     if (signal === 'SIGKILL') killed = true
   }
-  child.once('exit', () => {
+  let drain: ReturnType<typeof setTimeout> | undefined,
+    detachedOutput = false
+  let settle!: (exit: import('@agnes/extension-api').ProcessExit) => void
+  const exited = new Promise<import('@agnes/extension-api').ProcessExit>((resolve) => {
+    settle = resolve
+  })
+  const finish = (code: number | null, signal: NodeJS.Signals | null) => {
+    ended = true
+    settle({
+      code,
+      ...(signal ? { signal } : {}),
+      ...(cleanupError ? { error: cleanupError } : {}),
+      ...(detachedOutput ? { detachedOutput: true as const } : {}),
+    })
+  }
+  child.once('exit', (code, signal) => {
     try {
       signalGroup('SIGKILL')
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ESRCH') cleanupError = error as Error
     }
+    // As the Host's process port does: a process that left the group (a daemon that called setsid)
+    // can hold the pipes open for good, so a moment after the exit the process is reported ended and
+    // its output is no longer forwarded. The pipes are still read and dropped, since a closed read
+    // end would kill that process the next time it writes; they close when it lets go of them.
+    if (child.stdout.readableEnded && child.stderr.readableEnded) return
+    drain = setTimeout(
+      () =>
+        setImmediate(() => {
+          if (ended) return
+          detachedOutput = true
+          for (const stream of [child.stdout, child.stderr]) {
+            stream.resume()
+            ;(stream as { unref?(): void }).unref?.()
+          }
+          finish(code, signal)
+        }),
+      OUTPUT_DRAIN_MS,
+    )
   })
-  const exited = new Promise<import('@agnes/extension-api').ProcessExit>((resolve) =>
-    child.once('close', (code, signal) => {
-      ended = true
-      resolve({ code, ...(signal ? { signal } : {}), ...(cleanupError ? { error: cleanupError } : {}) })
-    }),
-  )
+  child.once('close', (code, signal) => {
+    clearTimeout(drain)
+    if (!ended) finish(code, signal)
+  })
   await new Promise<void>((resolve, reject) => {
     child.once('spawn', resolve)
     child.once('error', reject)
@@ -54,8 +88,12 @@ export async function legacyProcess(
     onOutput(listener) {
       const out = new StringDecoder('utf8'),
         err = new StringDecoder('utf8')
-      const stdout = (bytes: Buffer) => listener({ stream: 'stdout', text: out.write(bytes) })
-      const stderr = (bytes: Buffer) => listener({ stream: 'stderr', text: err.write(bytes) })
+      const stdout = (bytes: Buffer) => {
+        if (!detachedOutput) listener({ stream: 'stdout', text: out.write(bytes) })
+      }
+      const stderr = (bytes: Buffer) => {
+        if (!detachedOutput) listener({ stream: 'stderr', text: err.write(bytes) })
+      }
       child.stdout.on('data', stdout)
       child.stderr.on('data', stderr)
       return () => {

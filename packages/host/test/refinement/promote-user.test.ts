@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { memoryPlugin } from '@agnes/base'
 import type { WorkspaceSaveRequest } from '@agnes/core'
-import type { MemoryProvider, MemorySession } from '@agnes/extension-api'
+import type { MemoryParagraphPort, MemoryProvider, MemorySession, MemorySource } from '@agnes/extension-api'
 import {
   normalizedContentHash,
   REVIEW_AFTER_MS,
@@ -11,6 +11,7 @@ import {
   type SaveReceipt,
 } from '@agnes/host-infrastructure/refinement-registry'
 import { RefinementSettingsStore } from '@agnes/host-infrastructure/refinement-settings'
+import { sha256Hex } from '@agnes/protocol'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createRefinementHost } from '../../src/runtime/assemble/refinement.js'
 import { WORKSPACE_MEMORY_KEY } from '../../src/runtime/refinement/reconcile.js'
@@ -20,8 +21,10 @@ import { manageUserSections } from '../../src/runtime/refinement/user-sections.j
 import { createWorkspaceSave } from '../../src/runtime/refinement/workspace-save.js'
 import { reviewCredential, reviewModel } from './service-key.js'
 
+const sessions: MemorySession[] = []
 const dirs: string[] = []
-afterEach(() => {
+afterEach(async () => {
+  await Promise.all(sessions.splice(0).map((session) => session.close?.()))
   vi.restoreAllMocks()
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
 })
@@ -62,7 +65,7 @@ async function home(o: { mode?: 'off' | 'ask' | 'auto'; userEnabled?: boolean } 
   const switchState = { enabled: true, mode: 'auto' as 'auto' | 'manual', revision: 'r1' }
   const users = () => RefinementRegistry.user(dir, clock)
   const local = () => new RefinementRegistry(dataDir, root, clock)
-  const open = (sessionKey = WORKSPACE_MEMORY_KEY) =>
+  const openSession = (sessionKey = WORKSPACE_MEMORY_KEY) =>
     provider().open({
       home: dir,
       workspaceRoot: root,
@@ -70,14 +73,24 @@ async function home(o: { mode?: 'off' | 'ask' | 'auto'; userEnabled?: boolean } 
       validity: registryView(local(), clock),
       userValidity: registryView(users(), clock),
     })
+  const open = (sessionKey = WORKSPACE_MEMORY_KEY) => {
+    const session = openSession(sessionKey)
+    sessions.push(session)
+    return session
+  }
   let wrap: Wrap = (session) => session
-  const memory = () => wrap(open())
+  const memory = () => wrap(openSession())
   const settings = () => ({ ...switchState })
   const saves = routedSaves(
     createWorkspaceSave({ registry: () => local(), settings, memory, clock }),
     createUserSave({ registry: users, workspaceRegistry: () => local(), settings, memory, clock }),
   )
-  await open().configure({ mode: o.mode ?? 'auto', userEnabled: o.userEnabled ?? true })
+  const session = openSession()
+  try {
+    await session.configure({ mode: o.mode ?? 'auto', userEnabled: o.userEnabled ?? true })
+  } finally {
+    await session.close?.()
+  }
   const userFile = join(dir, 'memory', 'user', 'MEMORY.md')
   mkdirSync(join(dir, 'memory', 'user'), { recursive: true })
   writeFileSync(userFile, HAND)
@@ -97,8 +110,14 @@ async function home(o: { mode?: 'off' | 'ask' | 'auto'; userEnabled?: boolean } 
     setWrap(next: Wrap) {
       wrap = next
     },
-    manage: (request: Parameters<typeof manageUserSections>[2]) =>
-      manageUserSections(open('human-editor'), users(), request, clock),
+    async manage(request: Parameters<typeof manageUserSections>[2]) {
+      const editor = openSession('human-editor')
+      try {
+        return await manageUserSections(editor, users(), request, clock)
+      } finally {
+        await editor.close?.()
+      }
+    },
   }
 }
 type Home = Awaited<ReturnType<typeof home>>
@@ -127,6 +146,19 @@ const request = (h: Home, over: Partial<WorkspaceSaveRequest> = {}): WorkspaceSa
 const withContent = (h: Home, content: string, over: Partial<WorkspaceSaveRequest> = {}) =>
   request(h, { entry: { ...request(h).entry, content }, ...over })
 
+function wrapUserPort(
+  change: (port: MemoryParagraphPort, source: MemorySource) => Partial<MemoryParagraphPort>,
+): Wrap {
+  return (memory) => ({
+    ...memory,
+    userParagraphs(source, signal) {
+      const port = memory.userParagraphs?.(source, signal)
+      if (!port) throw new Error('missing user paragraph port')
+      return { ...port, ...change(port, source) }
+    },
+  })
+}
+
 const marked = (id: string, text: string) =>
   `<!-- refinement:${id} -->\n${text}\n<!-- /refinement:${id} -->\n`
 const sectionId = (receipt: SaveReceipt) =>
@@ -152,6 +184,7 @@ describe('promoting a confirmed lesson to user memory', () => {
         state: 'active',
         reviewAfter: T0 + REVIEW_AFTER_MS,
         contentHash: normalizedContentHash(TEXT),
+        exactHash: sha256Hex(TEXT),
       }),
     ])
     // Nothing went to the workspace, and its registry holds nothing.
@@ -161,6 +194,104 @@ describe('promoting a confirmed lesson to user memory', () => {
     expect((await h.open('reader').snapshot(1))?.content).toContain(`- Prefer pnpm over npm.\n\n${TEXT}`)
     // The same command again is answered with the first receipt; nothing is written twice.
     expect(await h.saves.save({ ...request(h), commandId: receipt.commandId })).toEqual(receipt)
+  })
+
+  it('requires a current user file revision before recording a duplicate', async () => {
+    const h = await home()
+    expect(await h.saves.save(request(h))).toMatchObject({ outcome: 'saved' })
+    h.setWrap(({ stateRevision: _revision, ...session }) => session)
+    expect(await h.saves.save(request(h))).toMatchObject({ outcome: 'refused', reason: 'conflict' })
+    const edited = h.user().replace(BODY, 'A human edit.')
+    h.setWrap(
+      wrapUserPort((port, source) => ({
+        async list() {
+          const listed = await port.list()
+          if (source.sessionKey === 'session-1') writeFileSync(h.userFile, edited)
+          return listed
+        },
+      })),
+    )
+    expect(await h.saves.save(request(h))).toMatchObject({ outcome: 'refused', reason: 'human-edited' })
+    expect(h.user()).toBe(edited)
+  })
+
+  it('declines human renewal when the listed user section was deleted', async () => {
+    const h = await home()
+    const id = sectionId(await h.saves.save(request(h)))
+    const before = h.users().read()
+    h.now.value++
+    const session = h.open()
+    try {
+      const memory = wrapUserPort((port) => ({
+        async list() {
+          const listed = await port.list()
+          writeFileSync(h.userFile, HAND)
+          return listed
+        },
+      }))(session)
+      await expect(
+        manageUserSections(memory, h.users(), { action: 'renew', paragraphId: id }, () => h.now.value),
+      ).rejects.toMatchObject({ code: 'MEMORY_CONFLICT' })
+      expect(h.users().read()).toEqual(before)
+    } finally {
+      await session.close?.()
+    }
+  })
+
+  it('withdraws a user section when an unrelated line contains a credential', async () => {
+    const h = await home()
+    const id = sectionId(await h.saves.save(request(h)))
+    const invalid = 'password=synthetic-example\r\n'
+    writeFileSync(h.userFile, invalid + h.user())
+    expect((await h.manage({ action: 'list' })).paragraphs).toMatchObject([
+      { id, hidden: true, renewable: false },
+    ])
+    expect((await h.manage({ action: 'withdraw', paragraphId: id })).paragraphs).toEqual([])
+    expect(h.user()).toBe(invalid + HAND)
+    expect(h.users().read()).toMatchObject({
+      paragraphs: [{ id, state: 'removed' }],
+      revocations: [{ action: 'memory-withdrawn' }],
+    })
+  })
+
+  it('refuses a duplicate when its user section is withdrawn during placement', async () => {
+    const h = await home()
+    const id = sectionId(await h.saves.save(request(h)))
+    h.setWrap(
+      wrapUserPort((port, source) =>
+        source.sessionKey !== 'session-1'
+          ? {}
+          : {
+              async list() {
+                const listed = await port.list()
+                await h.manage({ action: 'withdraw', paragraphId: id })
+                return listed
+              },
+            },
+      ),
+    )
+    expect(await h.saves.save(request(h))).toMatchObject({ outcome: 'refused', reason: 'user-revoked' })
+    expect(h.user()).toBe(HAND)
+  })
+
+  it('rejects a human renewal when its checked user registry revision is revoked', async () => {
+    const h = await home()
+    const id = sectionId(await h.saves.save(request(h)))
+    const registry = h.users()
+    const [record] = registry.read().paragraphs
+    if (!record) throw new Error('missing user section')
+    h.now.value++
+    const renew = registry.renew.bind(registry)
+    vi.spyOn(registry, 'renew').mockImplementation((...args) => {
+      registry.update((draft) => {
+        draft.revocations.push({ ...record.source, action: 'memory-withdrawn', at: T0 })
+      }, registry.read().revision)
+      return renew(...args)
+    })
+    await expect(
+      manageUserSections(h.open(), registry, { action: 'renew', paragraphId: id }, () => h.now.value),
+    ).rejects.toMatchObject({ code: 'MEMORY_CONFLICT' })
+    expect(registry.read().paragraphs).toEqual([record])
   })
 
   it('a lesson that was never seen to hold is not promoted, one seen once is', async () => {
@@ -264,6 +395,115 @@ describe('promoting a confirmed lesson to user memory', () => {
     expect(await h.saves.save(request(h))).toMatchObject({ outcome: 'refused', reason: 'refinement-off' })
   })
 
+  it.each(['proposal', 'existing'] as const)(
+    'rechecks a workspace withdrawal after the %s is read',
+    async (stage) => {
+      const h = await home()
+      if (stage === 'existing') await h.saves.save(request(h))
+      const before = h.user()
+      const revoke = () => {
+        const local = h.local()
+        local.update((draft) => {
+          draft.revocations.push({
+            sessionKey: 'earlier',
+            kind: 'memory',
+            entryId: 'other',
+            contentHash: normalizedContentHash(BODY),
+            action: 'memory-withdrawn',
+            at: T0,
+          })
+        }, local.read().revision)
+      }
+      h.setWrap(
+        wrapUserPort((port, source) => ({
+          async propose(...args) {
+            const proposal = await port.propose(...args)
+            if (stage === 'proposal') revoke()
+            return proposal
+          },
+          async list() {
+            const listed = await port.list()
+            if (stage === 'existing' && source.maintenance) revoke()
+            return listed
+          },
+        })),
+      )
+      const receipt = await h.saves.save(request(h))
+      expect(receipt).toMatchObject({ outcome: 'refused', reason: 'user-revoked' })
+      expect(verdicts(receipt)).toEqual([
+        'switch:pass',
+        'revocation:fail',
+        'confirmations:skip',
+        'rules:skip',
+        'memory-mode:skip',
+        'capacity:skip',
+      ])
+      expect(h.user()).toBe(before)
+    },
+  )
+
+  it.each(['before promotion', 'after proposal'])(
+    'refuses when the workspace registry becomes unreadable %s',
+    async (when) => {
+      const h = await home()
+      const corrupt = () => {
+        const dir = join(h.dataDir, 'refinement/workspaces')
+        mkdirSync(dir, { recursive: true })
+        writeFileSync(join(dir, `${sha256Hex(h.root)}.json`), '{')
+      }
+      if (when === 'before promotion') corrupt()
+      else
+        h.setWrap(
+          wrapUserPort((port) => ({
+            async propose(...args) {
+              const proposal = await port.propose(...args)
+              corrupt()
+              return proposal
+            },
+          })),
+        )
+      expect(await h.saves.save(request(h))).toMatchObject({ outcome: 'refused', reason: 'conflict' })
+      expect(h.user()).toBe(HAND)
+      expect(h.users().read().paragraphs).toEqual([])
+    },
+  )
+
+  it('requires a fresh proposal when the matching user paragraph is hidden', async () => {
+    const h = await home()
+    await h.saves.save(request(h))
+    const before = h.user()
+    h.setWrap(
+      wrapUserPort((port) => ({
+        async list() {
+          const listed = await port.list()
+          return { ...listed, paragraphs: listed.paragraphs.map((p) => ({ ...p, visibleText: null })) }
+        },
+        async propose() {
+          throw Object.assign(new Error(), { code: 'MEMORY_USER_BUDGET' })
+        },
+      })),
+    )
+    expect(await h.saves.save(request(h))).toMatchObject({ outcome: 'refused', reason: 'user-memory-budget' })
+    expect(h.user()).toBe(before)
+  })
+
+  it('keeps unverified legacy user paragraphs available for withdrawal', async () => {
+    const h = await home()
+    const id = sectionId(await h.saves.save(request(h)))
+    const memory = wrapUserPort((port) => ({
+      async list() {
+        const { hash, paragraphs } = await port.list()
+        return { hash, paragraphs: paragraphs.map(({ id, text, validity }) => ({ id, text, validity })) }
+      },
+    }))(h.open())
+    const manage = (action: 'list' | 'withdraw' | 'renew') =>
+      manageUserSections(memory, h.users(), { action, paragraphId: id }, () => T0)
+    expect((await manage('list')).paragraphs).toMatchObject([{ id, validity: 'unknown' }])
+    await expect(manage('renew')).rejects.toMatchObject({ code: 'MEMORY_PARAGRAPH_NOT_RENEWABLE' })
+    expect((await manage('withdraw')).paragraphs).toEqual([])
+    expect(h.user()).toBe(HAND)
+  })
+
   it('withdrawing a user-level promotion removes the section and its registry entry and blocks re-promotion', async () => {
     const h = await home()
     const saved = await h.saves.save(request(h))
@@ -276,14 +516,90 @@ describe('promoting a confirmed lesson to user memory', () => {
         reviewAfter: T0 + REVIEW_AFTER_MS,
       }),
     ])
-    expect((await h.manage({ action: 'withdraw', paragraphId: id, layer: 'user' })).paragraphs).toEqual([])
+    const actor = 'user-owner'
+    expect(
+      (await h.manage({ action: 'withdraw', paragraphId: id, layer: 'user', actor })).paragraphs,
+    ).toEqual([])
     expect(h.user()).toBe(HAND)
     expect(h.users().read().paragraphs).toEqual([expect.objectContaining({ id, state: 'removed' })])
-    expect(h.users().read().revocations).toEqual([expect.objectContaining({ action: 'memory-withdrawn' })])
+    expect(h.users().read().revocations).toEqual([
+      expect.objectContaining({ action: 'memory-withdrawn', actor }),
+    ])
     // Old confirmations do not bring it back, under any command, from any session.
     const again = await h.saves.save(request(h, { session: { ...request(h).session, key: 'session-2' } }))
     expect(again).toMatchObject({ outcome: 'refused', reason: 'user-revoked' })
     expect(h.user()).toBe(HAND)
+    const second = sectionId(
+      await h.saves.save(
+        request(h, {
+          entry: {
+            ...request(h).entry,
+            id: 'second',
+            contentHash: 'core-hash-2',
+            content: 'Use pnpm -r test before push.',
+          },
+        }),
+      ),
+    )
+    expect((await h.manage({ action: 'withdraw', paragraphId: second, layer: 'user' })).paragraphs).toEqual(
+      [],
+    )
+    expect(h.users().read().revocations).toEqual([
+      expect.objectContaining({ action: 'memory-withdrawn', actor }),
+      expect.objectContaining({ entryId: 'second', action: 'memory-withdrawn', actor: 'human' }),
+    ])
+    writeFileSync(h.userFile, `${HAND}\n${marked(id, TEXT)}`)
+    await expect(h.manage({ action: 'renew', paragraphId: id, layer: 'user' })).rejects.toMatchObject({
+      code: 'MEMORY_PARAGRAPH_NOT_RENEWABLE',
+    })
+  })
+
+  it('records a withdrawal when the file was committed before metadata failed', async () => {
+    const h = await home()
+    const id = sectionId(await h.saves.save(request(h)))
+    const session = h.open()
+    const managed: MemorySession = {
+      ...session,
+      userParagraphs(source, signal) {
+        const port = session.userParagraphs?.(source, signal)
+        if (!port) throw new Error('missing user paragraph port')
+        return {
+          ...port,
+          async commit(...args) {
+            await port.commit(...args)
+            throw Object.assign(new Error('metadata failed'), { code: 'MEMORY_COMMITTED_METADATA_FAILED' })
+          },
+        }
+      },
+    }
+    const after = await manageUserSections(
+      managed,
+      h.users(),
+      { action: 'withdraw', paragraphId: id },
+      () => T0,
+    )
+    expect(after.paragraphs).toEqual([])
+    expect(h.user()).toBe(HAND)
+    expect(h.users().read().paragraphs).toMatchObject([{ id, state: 'removed' }])
+    expect(h.users().read().revocations).toMatchObject([{ action: 'memory-withdrawn' }])
+  })
+
+  it('reports a user section hidden by an annotation outside its markers', async () => {
+    const h = await home()
+    const id = sectionId(await h.saves.save(request(h)))
+    const deadline = Date.UTC(2099, 0, 1)
+    writeFileSync(
+      h.userFile,
+      `${HAND}\n<!-- expires_at: ${new Date(deadline).toISOString()} -->\n${marked(id, TEXT)}`,
+    )
+    expect((await h.manage({ action: 'list' })).paragraphs).toMatchObject([{ id, nextExpiry: deadline }])
+    writeFileSync(h.userFile, `${HAND}\n<!-- expires_at: 2020-01-01 -->\n${marked(id, TEXT)}`)
+    expect((await h.manage({ action: 'list' })).paragraphs).toMatchObject([
+      { id, validity: 'valid', hidden: true },
+    ])
+    await expect(h.manage({ action: 'renew', paragraphId: id })).rejects.toMatchObject({
+      code: 'MEMORY_PARAGRAPH_NOT_RENEWABLE',
+    })
   })
 
   it('a section the user deleted by hand is not promoted again on old confirmations', async () => {
@@ -312,14 +628,49 @@ describe('promoting a confirmed lesson to user memory', () => {
     expect(h.user()).toBe(HAND)
   })
 
-  it('a person editing a promoted section is never overwritten by a later promotion', async () => {
+  it.each([false, true])(
+    'a case-only edit survives the next promotion (legacy registry: %s)',
+    async (legacy) => {
+      const h = await home()
+      const content = 'Use pnpm when running checks.'
+      const id = sectionId(await h.saves.save(withContent(h, content)))
+      const registry = h.users()
+      if (legacy)
+        registry.update((draft) => {
+          for (const paragraph of draft.paragraphs) delete paragraph.exactHash
+        }, registry.read().revision)
+      const edited = `${HAND}\n${marked(id, `${TITLE}\n${content.replace('pnpm', 'PNPM')}`)}`
+      writeFileSync(h.userFile, edited)
+      const next = await h.saves.save(withContent(h, 'Answer in very short sentences.'))
+      expect(next).toMatchObject({ outcome: 'refused', reason: 'human-edited' })
+      expect(h.user()).toBe(edited)
+    },
+  )
+
+  it('upgrades a legacy user paragraph while the recorded file matches, then verifies the paragraph independently', async () => {
     const h = await home()
     const id = sectionId(await h.saves.save(request(h)))
-    const edited = `${HAND}\n${marked(id, `${TITLE}\nAnswer briefly, as I wrote it.`)}`
-    writeFileSync(h.userFile, edited)
-    const next = await h.saves.save(withContent(h, 'Answer in very short sentences.'))
-    expect(next).toMatchObject({ outcome: 'refused', reason: 'conflict' })
-    expect(h.user()).toBe(edited)
+    const registry = h.users()
+    registry.update((draft) => {
+      for (const paragraph of draft.paragraphs) delete paragraph.exactHash
+    }, registry.read().revision)
+    const before = h.user()
+    writeFileSync(h.userFile, `Unrelated note.\n${before}`)
+    const updated = 'Keep answers short enough to read on a phone.'
+    expect(await h.saves.save(withContent(h, updated))).toMatchObject({
+      outcome: 'refused',
+      reason: 'human-edited',
+    })
+    expect(h.user()).toBe(`Unrelated note.\n${before}`)
+    writeFileSync(h.userFile, before)
+    expect(await h.saves.save(withContent(h, updated))).toMatchObject({
+      outcome: 'saved',
+      target: { paragraphId: id },
+    })
+    expect(registry.read().paragraphs).toMatchObject([{ exactHash: sha256Hex(`${TITLE}\n${updated}`) }])
+    writeFileSync(h.userFile, `Unrelated note.\n${h.user()}`)
+    expect(await h.saves.save(request(h))).toMatchObject({ outcome: 'saved', target: { paragraphId: id } })
+    expect(h.user()).toBe(`Unrelated note.\n${before}`)
   })
 
   it('the receipt says when the current workspace does not read user memory', async () => {
@@ -533,11 +884,12 @@ describe('the user memory registry', () => {
     const id = sectionId(await h.saves.save(request(h)))
     const stored = h.user()
     h.now.value = T0 + REVIEW_AFTER_MS + 1
-    expect((await h.open('reader').snapshot(1))?.content).not.toContain(BODY)
+    const reader = h.open('reader')
+    expect((await reader.snapshot(1))?.content).not.toContain(BODY)
     await h.manage({ action: 'renew', paragraphId: id, layer: 'user' })
     expect(h.users().read().paragraphs[0]?.reviewAfter).toBe(h.now.value + REVIEW_AFTER_MS)
     expect(h.user()).toBe(stored)
-    expect((await h.open('reader').snapshot(2))?.content).toContain(BODY)
+    expect((await reader.snapshot(2))?.content).toContain(BODY)
   })
 
   it('switching refinement off writes nothing to the registry', async () => {

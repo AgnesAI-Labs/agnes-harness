@@ -11,7 +11,8 @@
         "export": "default",
         "apiRange": "^5.0.0",
         "inject": [
-          "tools"
+          "tools",
+          "hooks"
         ],
         "capabilities": {
           "tools": {
@@ -21,6 +22,10 @@
               "web_search"
             ]
           },
+          "hooks": [
+            "session_start",
+            "turn_end"
+          ],
           "network": [],
           "network.publicRead": true,
           "artifacts": true

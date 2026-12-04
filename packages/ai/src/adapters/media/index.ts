@@ -2,7 +2,7 @@ import type { ContentBlock, ModelRecord, RequestBody, RouteDecl } from '@agnes/p
 import { createModels, type ImageContent } from '@earendil-works/pi-ai'
 import { type AdapterStreamOptions, WireAdapter, type WireEvent } from '../../adapter.js'
 import { canonicalJson, sha256Hex } from '../../hash.js'
-import { pollUntilDone, type VideoClient, type VideoStatus } from './video-job.js'
+import { pollVideoStream, type VideoClient, type VideoStatus } from './video-job.js'
 
 export const IMAGE_ROUTE = 'agnes-media-image'
 export const VIDEO_ROUTE = 'agnes-media-video'
@@ -142,27 +142,34 @@ export class MediaAdapter extends WireAdapter {
     }
     const idempotencyKey = sha256Hex(canonicalJson({ prompt, model: model.id }))
     const { jobId } = await client.submit({ prompt, idempotencyKey }, opts.signal)
-    yield { type: 'media', kind: 'video_job', jobId, status: 'submitted' }
+    let enteredPoll = false
     let last: VideoStatus = 'submitted'
-    const ticks: WireEvent[] = []
-    const result = await pollUntilDone(client, jobId, {
-      sleep: this.cfg.sleep ?? defaultSleep,
-      clock: this.cfg.clock ?? Date.now,
-      timeoutMs: this.cfg.videoTimeoutMs ?? 900_000,
-      signal: opts.signal,
-      // `succeeded` is deliberately excluded from the tick log: the block below re-emits it once
-      // more anyway, carrying `url` — a field `onTick`'s bare status string cannot express. Without
-      // this exclusion a caller would see two `succeeded` events for the same job, the first (from
-      // here) with no `url` at all, which is exactly the kind of thing a caller treating the first
-      // terminal status it sees as final would act on prematurely.
-      onTick: (s) => {
-        if (s !== last && s !== 'succeeded') {
-          last = s
-          ticks.push({ type: 'media', kind: 'video_job', jobId, status: s })
+    let result: { status: VideoStatus; url?: string } = { status: 'expired' }
+    try {
+      yield { type: 'media', kind: 'video_job', jobId, status: 'submitted' }
+      enteredPoll = true
+      for await (const tick of pollVideoStream(client, jobId, {
+        sleep: this.cfg.sleep ?? defaultSleep,
+        clock: this.cfg.clock ?? Date.now,
+        timeoutMs: this.cfg.videoTimeoutMs ?? 900_000,
+        signal: opts.signal,
+      })) {
+        result = tick
+        // Stream non-succeeded transitions in real time; emit `succeeded` once below with `url`.
+        if (tick.status !== last && tick.status !== 'succeeded') {
+          last = tick.status
+          if (tick.status === 'running' || tick.status === 'submitted') {
+            yield { type: 'media', kind: 'video_job', jobId, status: tick.status }
+          }
         }
-      },
-    })
-    for (const t of ticks) yield t
+      }
+    } finally {
+      if (!enteredPoll) {
+        await Promise.resolve()
+          .then(() => client.cancel(jobId, AbortSignal.timeout(10_000)))
+          .catch(() => undefined)
+      }
+    }
     if (result.status === 'succeeded') {
       yield {
         type: 'media',
@@ -185,18 +192,20 @@ export class MediaAdapter extends WireAdapter {
   }
 }
 
-const defaultSleep = (ms: number, signal: AbortSignal) =>
-  new Promise<void>((resolve) => {
-    const t = setTimeout(resolve, ms)
-    signal.addEventListener(
-      'abort',
-      () => {
-        clearTimeout(t)
-        resolve()
-      },
-      { once: true },
-    )
+const defaultSleep = (ms: number, signal: AbortSignal) => {
+  if (signal.aborted || ms <= 0) return Promise.resolve()
+  return new Promise<void>((resolve) => {
+    const onAbort = () => {
+      clearTimeout(t)
+      resolve()
+    }
+    const t = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    signal.addEventListener('abort', onAbort, { once: true })
   })
+}
 
 /**
  * The real pi-ai call, used whenever a caller does not inject its own `imagesImpl` (every test in

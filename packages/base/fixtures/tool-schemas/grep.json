@@ -22,7 +22,7 @@
     },
     "context": {
       "minimum": 0,
-      "maximum": 10,
+      "description": "Lines shown before and after each match. Values above 10 are treated as 10.",
       "type": "integer"
     },
     "limit": {

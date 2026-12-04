@@ -1,10 +1,11 @@
-import { existsSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { existsSync, lstatSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
 import {
   type PackageBlocker,
   type PackageBundledOrigin,
   type PackageContributionSummary,
   type PackagePresentation,
+  type PackageProvenance,
   validatePluginMetadata,
 } from '@agnes/protocol'
 import { collectRead, collectReadAsync, directoryDigestSteps, type ReadSteps } from './cooperative-read.js'
@@ -16,16 +17,22 @@ import { reviewedContributionsMatch } from './inventory-client-compatibility.js'
 import type { LockEntry, Lockfile } from './lockfile.js'
 import { assertCurrentPackageFormat } from './package-format.js'
 import { readPackagePresentation } from './package-presentation.js'
-import { capabilityPolicyBlockers, readPluginCapabilityPolicy } from './plugin-capabilities.js'
+import {
+  capabilityPolicyBlockers,
+  type PluginCapabilityPolicy,
+  readPluginCapabilityPolicy,
+} from './plugin-capabilities.js'
 import type { AgnesPluginProvide } from './plugin-manifest.js'
 import {
   enforceSourceConfiguration,
   officialCatalogVerifier,
+  type PackageSourceConfiguration,
   readPackageSourceConfiguration,
   recordProvenance,
 } from './provenance.js'
 import { packageDir, parseSource } from './sources.js'
 import { previousPackageDir } from './store.js'
+import { invalidatePackageVerification } from './verification-operation.js'
 import { verifyWorkspace } from './workspace.js'
 
 export type InstalledPackage = Readonly<{
@@ -103,6 +110,19 @@ export function isRuntimePackageEligible(
   row: Pick<InstalledPackage, 'enabled' | 'trusted' | 'blockers'>,
 ): boolean {
   return row.enabled && row.trusted && row.blockers.length === 0
+}
+
+/**
+ * The package carries only Bundle configuration: presets and launch entries, read by sessions from
+ * the verified tree. It declares no contributions and no plugin rows, so nothing of it executes.
+ * A package declaring nothing at all is not one (and installation already refuses it).
+ */
+export function isConfigurationOnlyPackage(
+  row: Pick<InstalledPackage, 'contributions' | 'presentation' | 'entry'> | undefined,
+): boolean {
+  if (!row || row.contributions.length > 0 || !row.presentation || row.presentation.rows.length > 0)
+    return false
+  return (row.presentation.includes?.counts?.bundles ?? 0) > 0 || (row.entry.agents?.length ?? 0) > 0
 }
 
 /** A candidate/rollback snapshot may be prepared before enable, but never for an untrusted/blocked row. */
@@ -311,157 +331,299 @@ function* verifiedRollbackTarget(
     contributions: snapshot.contributions ?? [],
   })
 }
-/** Reads and verifies installed bytes; it never fetches, imports modules, or mutates the store. */
-function* inventoryReadSteps(
-  lock: Lockfile,
-  options: {
-    dataDir: string
-    profileDir: string
-    ceiling?: readonly string[]
-    verificationCache?: InventoryVerificationCache
-    builtinDirectory?: (id: string) => string | undefined
-  },
-): ReadSteps<InstalledInventory> {
-  const packages: InstalledPackage[] = [],
-    paths = new Set<string>()
+type InventoryOptions = Readonly<{
+  dataDir: string
+  profileDir: string
+  ceiling?: readonly string[]
+  verificationCache?: InventoryVerificationCache
+  builtinDirectory?: (id: string) => string | undefined
+}>
+
+type InventoryScope = Readonly<{
+  lock: Lockfile
+  options: InventoryOptions
+  capabilityPolicy: PluginCapabilityPolicy
+  sourceConfig: PackageSourceConfiguration
+  verifyCatalog: (id: string, provenance: PackageProvenance) => PackageProvenance
+}>
+
+function inventoryScope(lock: Lockfile, options: InventoryOptions): InventoryScope {
   const capabilityPolicy = readPluginCapabilityPolicy(options.profileDir)
   const sourceConfig = readPackageSourceConfiguration(options.profileDir)
-  const verifyCatalog = officialCatalogVerifier(sourceConfig)
-  for (const [id, entry] of Object.entries(lock.packages).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
-    yield
-    let directory: string | null = packageDir(options.dataDir, lock.profile, id)
-    if (paths.has(directory)) throw new PackageError('E_LOCK_MISMATCH', 'package store path collision')
-    paths.add(directory)
-    if (entry.trust === 'builtin') directory = options.builtinDirectory?.(id) ?? null
-    if (entry.source.type === 'workspace') {
-      parseSource(entry.source.ref)
-      const workspace = verifyWorkspace(lock, options.profileDir)
-      if (!workspace.ok) throw new PackageError('E_LOCK_MISMATCH', 'workspace inventory is not trusted')
-      directory = resolve(workspace.deployDir, entry.source.ref.slice('workspace:'.length))
-    }
-    const blockers: PackageBlocker[] = capabilityPolicyBlockers(entry.declaredCapabilities, capabilityPolicy)
-    if (
-      entry.source.type === 'local' &&
-      entry.source.ref.startsWith('local:workspace/') &&
-      lock.policySnapshot.workspacePackages === 'deny'
-    )
-      blockers.push({ code: 'policy', references: ['workspace-packages-denied'] })
-    let provenance = entry.provenance
-    let hash = capabilityHash(entry)
-    let provides: readonly AgnesPluginProvide[] | undefined
-    let uiEntries: readonly InspectedUiEntry[] | undefined
-    let bundledOrigin: PackageBundledOrigin | undefined
-    if (entry.contributions === undefined || entry.treeIntegrity === undefined)
-      blockers.push({ code: 'unknown-contribution', references: ['static-inventory-migration-required'] })
-    else {
-      if (directory === null)
-        throw new PackageError('E_LOCK_MISMATCH', 'installed inventory tree differs from lock', {
-          detail: { id },
-        })
-      const verified = yield* verifyPackageDirectorySteps(
-        id,
-        entry,
-        directory,
-        options.ceiling ?? lock.policySnapshot.capabilityCeiling,
-        options.verificationCache,
-      )
-      provenance = verifyCatalog(
-        id,
-        recordProvenance(
-          entry.source,
-          {
-            dir: directory,
-            version: entry.version,
-            integrity: entry.integrity,
-            dependencies: entry.dependencies,
-            ...(entry.provenance ? { provenance: entry.provenance } : {}),
-          },
-          entry.treeIntegrity,
-        ),
-      )
-      if (entry.trust !== 'builtin') enforceSourceConfiguration(sourceConfig, provenance)
-      hash = verified.capabilityHash
-      provides = verified.provides
-      uiEntries = verified.uiEntries
-      bundledOrigin = verified.bundledOrigin
-      blockers.push(
-        ...verified.blockers.filter(
-          (b) => !(entry.source.type === 'workspace' && b.references.includes('use-trust-workspace')),
-        ),
-      )
-    }
-    let metadata = entry.metadata
-    if (entry.trust === 'builtin' && directory && existsSync(join(directory, 'package.json'))) {
-      const pkg = readStaticJson(join(directory, 'package.json'))
-      const author = (pkg.agnes as { metadata?: unknown } | undefined)?.metadata
-      if (author !== undefined) {
-        assertCurrentPackageFormat({ metadata: author })
-        const checked = validatePluginMetadata(author).ok
-        if (!checked) throw new PackageError('E_EXT_LOAD', 'Invalid builtin plugin metadata')
-        metadata = author as NonNullable<LockEntry['metadata']>
-      }
-    }
-    const trusted =
-      entry.trust === 'builtin' ||
-      (entry.state.trusted !== null &&
-        entry.trustDecision?.integrity === entry.integrity &&
-        entry.trustDecision.capabilityHash === hash)
-    if (entry.state.trusted !== null && entry.contributions !== undefined && !trusted)
-      throw new PackageError('E_WORKSPACE_UNTRUSTED', 'installed trust snapshot differs from lock', {
+  return {
+    lock,
+    options,
+    capabilityPolicy,
+    sourceConfig,
+    verifyCatalog: officialCatalogVerifier(sourceConfig),
+  }
+}
+
+function orderedEntries(lock: Lockfile) {
+  return Object.entries(lock.packages).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+}
+
+function declareStorePath(dataDir: string, profile: string, id: string, paths: Set<string>): string {
+  const directory = packageDir(dataDir, profile, id)
+  if (paths.has(directory)) throw new PackageError('E_LOCK_MISMATCH', 'package store path collision')
+  paths.add(directory)
+  return directory
+}
+
+function* inventoryRowSteps(
+  { lock, options, capabilityPolicy, sourceConfig, verifyCatalog }: InventoryScope,
+  id: string,
+  entry: LockEntry,
+  storeDirectory: string,
+): ReadSteps<InstalledPackage> {
+  let directory: string | null = storeDirectory
+  if (entry.trust === 'builtin') directory = options.builtinDirectory?.(id) ?? null
+  if (entry.source.type === 'workspace') {
+    parseSource(entry.source.ref)
+    const workspace = verifyWorkspace(lock, options.profileDir)
+    if (!workspace.ok) throw new PackageError('E_LOCK_MISMATCH', 'workspace inventory is not trusted')
+    directory = resolve(workspace.deployDir, entry.source.ref.slice('workspace:'.length))
+  }
+  const blockers: PackageBlocker[] = capabilityPolicyBlockers(entry.declaredCapabilities, capabilityPolicy)
+  if (
+    entry.source.type === 'local' &&
+    entry.source.ref.startsWith('local:workspace/') &&
+    lock.policySnapshot.workspacePackages === 'deny'
+  )
+    blockers.push({ code: 'policy', references: ['workspace-packages-denied'] })
+  let provenance = entry.provenance
+  let hash = capabilityHash(entry)
+  let provides: readonly AgnesPluginProvide[] | undefined
+  let uiEntries: readonly InspectedUiEntry[] | undefined
+  let bundledOrigin: PackageBundledOrigin | undefined
+  if (entry.contributions === undefined || entry.treeIntegrity === undefined)
+    blockers.push({ code: 'unknown-contribution', references: ['static-inventory-migration-required'] })
+  else {
+    if (directory === null)
+      throw new PackageError('E_LOCK_MISMATCH', 'installed inventory tree differs from lock', {
         detail: { id },
       })
-    let presentation: PackagePresentation | undefined
-    if (directory && existsSync(join(directory, 'package.json'))) {
-      try {
-        presentation = readPackagePresentation(directory, entry.trust === 'builtin', entry.contributions)
-      } catch {
-        /* Supplementary author display data must not change activation/blocker semantics. */
-      }
-    }
-    packages.push({
+    const verified = yield* verifyPackageDirectorySteps(
       id,
-      entry: { ...entry, ...(provenance ? { provenance } : {}), ...(metadata ? { metadata } : {}) },
+      entry,
       directory,
-      ...(presentation ? { presentation } : {}),
-      capabilityHash: hash,
-      trusted,
-      enabled: entry.state.enabled,
-      ...(provides === undefined ? {} : { provides }),
-      ...(uiEntries === undefined ? {} : { uiEntries }),
-      ...(bundledOrigin ? { bundledOrigin } : {}),
-      contributions: entry.contributions ?? [],
-      blockers,
-      verifiedRollbackTarget: yield* verifiedRollbackTarget(id, entry, {
-        dataDir: options.dataDir,
-        profile: lock.profile,
-        ceiling: options.ceiling ?? lock.policySnapshot.capabilityCeiling,
-        ...(options.verificationCache ? { verificationCache: options.verificationCache } : {}),
-      }),
-    })
+      options.ceiling ?? lock.policySnapshot.capabilityCeiling,
+      options.verificationCache,
+    )
+    provenance = verifyCatalog(
+      id,
+      recordProvenance(
+        entry.source,
+        {
+          dir: directory,
+          version: entry.version,
+          integrity: entry.integrity,
+          dependencies: entry.dependencies,
+          ...(entry.provenance ? { provenance: entry.provenance } : {}),
+        },
+        entry.treeIntegrity,
+      ),
+    )
+    if (entry.trust !== 'builtin') enforceSourceConfiguration(sourceConfig, provenance)
+    hash = verified.capabilityHash
+    provides = verified.provides
+    uiEntries = verified.uiEntries
+    bundledOrigin = verified.bundledOrigin
+    blockers.push(
+      ...verified.blockers.filter(
+        (b) => !(entry.source.type === 'workspace' && b.references.includes('use-trust-workspace')),
+      ),
+    )
   }
-  for (const row of packages)
-    packages[packages.indexOf(row)] = {
+  let metadata = entry.metadata
+  if (entry.trust === 'builtin' && directory && existsSync(join(directory, 'package.json'))) {
+    const pkg = readStaticJson(join(directory, 'package.json'))
+    const author = (pkg.agnes as { metadata?: unknown } | undefined)?.metadata
+    if (author !== undefined) {
+      assertCurrentPackageFormat({ metadata: author })
+      const checked = validatePluginMetadata(author).ok
+      if (!checked) throw new PackageError('E_EXT_LOAD', 'Invalid builtin plugin metadata')
+      metadata = author as NonNullable<LockEntry['metadata']>
+    }
+  }
+  const trusted =
+    entry.trust === 'builtin' ||
+    (entry.state.trusted !== null &&
+      entry.trustDecision?.integrity === entry.integrity &&
+      entry.trustDecision.capabilityHash === hash)
+  if (entry.state.trusted !== null && entry.contributions !== undefined && !trusted)
+    throw new PackageError('E_WORKSPACE_UNTRUSTED', 'installed trust snapshot differs from lock', {
+      detail: { id },
+    })
+  let presentation: PackagePresentation | undefined
+  if (directory && existsSync(join(directory, 'package.json'))) {
+    try {
+      presentation = readPackagePresentation(directory, entry.trust === 'builtin', entry.contributions)
+    } catch {
+      /* Supplementary author display data must not change activation/blocker semantics. */
+    }
+  }
+  return {
+    id,
+    entry: { ...entry, ...(provenance ? { provenance } : {}), ...(metadata ? { metadata } : {}) },
+    directory,
+    ...(presentation ? { presentation } : {}),
+    capabilityHash: hash,
+    trusted,
+    enabled: entry.state.enabled,
+    ...(provides === undefined ? {} : { provides }),
+    ...(uiEntries === undefined ? {} : { uiEntries }),
+    ...(bundledOrigin ? { bundledOrigin } : {}),
+    contributions: entry.contributions ?? [],
+    blockers,
+    verifiedRollbackTarget: yield* verifiedRollbackTarget(id, entry, {
+      dataDir: options.dataDir,
+      profile: lock.profile,
+      ceiling: options.ceiling ?? lock.policySnapshot.capabilityCeiling,
+      ...(options.verificationCache ? { verificationCache: options.verificationCache } : {}),
+    }),
+  }
+}
+
+function finishInventory(profile: string, packages: InstalledPackage[]): InstalledInventory {
+  for (const [index, row] of packages.entries())
+    packages[index] = {
       ...row,
       blockers: [...row.blockers, ...exampleParentBlockers(row.entry, packages)],
     }
   // Store paths and derived manifest data stay out of the hash so it only changes with the lock.
   const stable = stableInventoryRows(packages)
   // Clone before freezing so callers cannot mutate the original lock through the snapshot.
-  return freezeData(
-    JSON.parse(
-      JSON.stringify({ profile: lock.profile, hash: `sha256-${snapshotHash(stable)}`, packages }),
-    ) as InstalledInventory,
-  )
+  const snapshot = JSON.stringify({ profile, hash: `sha256-${snapshotHash(stable)}`, packages })
+  return freezeData(JSON.parse(snapshot) as InstalledInventory)
+}
+
+function* inventoryReadSteps(lock: Lockfile, options: InventoryOptions): ReadSteps<InstalledInventory> {
+  const packages: InstalledPackage[] = []
+  const paths = new Set<string>()
+  const scope = inventoryScope(lock, options)
+  for (const [id, entry] of orderedEntries(lock)) {
+    yield
+    const directory = declareStorePath(options.dataDir, lock.profile, id, paths)
+    packages.push(yield* inventoryRowSteps(scope, id, entry, directory))
+  }
+  return finishInventory(lock.profile, packages)
+}
+
+function directoryStat(directory: string) {
+  try {
+    const stat = lstatSync(directory, { throwIfNoEntry: false, bigint: true })
+    if (stat?.isDirectory()) return stat
+  } catch {
+    // This only decides scheduling. The row verifier still reports the original error.
+  }
+  return undefined
+}
+
+type AssetRow = {
+  id: string
+  entry: LockEntry
+  directory: string
+  independent: boolean
+}
+
+function declareAssetRows(lock: Lockfile, options: InventoryOptions): AssetRow[] {
+  const paths = new Set<string>()
+  const rows = orderedEntries(lock).map(([id, entry]) => ({
+    id,
+    entry,
+    directory: declareStorePath(options.dataDir, lock.profile, id, paths),
+    independent: false,
+  }))
+  // These are sibling store slots. Only ordinary directories on the store's device may overlap.
+  const first = rows[0]
+  const store = first && directoryStat(dirname(first.directory))
+  if (!store) return rows
+  const roots = new Map<string, AssetRow>()
+  const claim = (row: AssetRow, directory: string) => {
+    const stat = directoryStat(directory)
+    if (!stat?.ino || stat.dev !== store.dev) return false
+    const identity = `${stat.dev}:${stat.ino}`
+    const claimed = roots.get(identity)
+    if (claimed) {
+      claimed.independent = false
+      return false
+    }
+    roots.set(identity, row)
+    return true
+  }
+  for (const row of rows) {
+    const { entry } = row
+    if (entry.trust === 'builtin' || entry.source.type === 'local' || entry.source.type === 'workspace')
+      continue
+    const current = claim(row, row.directory)
+    const rollback =
+      entry.previous === null ||
+      claim(row, previousPackageDir({ dataDir: options.dataDir, profile: lock.profile }, row.id))
+    row.independent = current && rollback
+  }
+  return rows
+}
+
+async function readAssetInventory(lock: Lockfile, options: InventoryOptions): Promise<InstalledInventory> {
+  const scope = inventoryScope(lock, {
+    ...options,
+    ceiling: [...(options.ceiling ?? lock.policySnapshot.capabilityCeiling)],
+  })
+  const rows = declareAssetRows(lock, options).entries()
+  const packages: InstalledPackage[] = []
+  let next = rows.next()
+  let stopped = false
+  const read = ({ id, entry, directory }: AssetRow) =>
+    collectReadAsync(inventoryRowSteps(scope, id, entry, directory))
+  const worker = async () => {
+    while (!stopped && !next.done && next.value[1].independent) {
+      const [index, row] = next.value
+      next = rows.next()
+      try {
+        packages[index] = await read(row)
+      } catch (error) {
+        stopped = true
+        return { index, error }
+      }
+    }
+  }
+  try {
+    while (!next.done) {
+      if (!next.value[1].independent) {
+        // An editable, external, or aliased root is a barrier on both sides.
+        const [index, row] = next.value
+        packages[index] = await read(row)
+        next = rows.next()
+        continue
+      }
+      const first = worker()
+      const second = !next.done && next.value[1].independent ? worker() : undefined
+      const [a, b] = second ? await Promise.all([first, second]) : [await first]
+      if (a && (!b || a.index < b.index)) throw a.error
+      if (b) throw b.error
+    }
+    return finishInventory(lock.profile, packages)
+  } catch (error) {
+    // Drain first: a sibling that hashed successfully may have added a metadata digest.
+    invalidatePackageVerification()
+    throw error
+  }
 }
 
 /** Synchronous transaction readers and async readers share every verification and refusal. */
 export function readInventory(...args: Parameters<typeof inventoryReadSteps>): InstalledInventory {
   return collectRead(inventoryReadSteps(...args))
 }
+
 export function readInventoryAsync(
-  ...args: Parameters<typeof inventoryReadSteps>
+  lock: Lockfile,
+  options: InventoryOptions,
+  purpose?: 'asset-delivery',
 ): Promise<InstalledInventory> {
-  return collectReadAsync(inventoryReadSteps(...args))
+  return purpose === 'asset-delivery'
+    ? readAssetInventory(lock, options)
+    : collectReadAsync(inventoryReadSteps(lock, options))
 }
 
 /**

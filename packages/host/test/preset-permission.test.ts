@@ -52,6 +52,16 @@ describe('permission overlays preserve real recipe documents', () => {
       const timeouts = (got.tools as { timeouts: Record<string, number> }).timeouts
       expect(timeouts.job_output).toBe(310_000)
       delete timeouts.job_output
+      // Media generation gives its two tools their own limits: an image may take three minutes,
+      // a video fifteen.
+      expect(timeouts.generate_image).toBe(180_000)
+      expect(timeouts.generate_video).toBe(900_000)
+      delete timeouts.generate_image
+      delete timeouts.generate_video
+      // Parallel subagent orchestration raised the standard/base fan-out cap from 4 to 8.
+      const subagent = got.subagent as { max_fan_out?: number } | undefined
+      const wantSubagent = want.subagent as { max_fan_out?: number } | undefined
+      if (wantSubagent?.max_fan_out === 4 && subagent?.max_fan_out === 8) subagent.max_fan_out = 4
     }
     if (name !== 'minimal-rl') {
       // Compaction now follows primary; tool discovery is a prompt section and UI has a guide.
@@ -65,6 +75,9 @@ describe('permission overlays preserve real recipe documents', () => {
       const core = (want.tools as { core: string[] }).core
       const ask = core.indexOf('ask_user_question')
       if (ask >= 0) core.splice(ask + 1, 0, 'ui_guide')
+      // Recipes that offer `present` now offer the media generation tools right after it.
+      const present = core.indexOf('present')
+      if (present >= 0) core.splice(present + 1, 0, 'generate_image', 'generate_video')
     }
     if (name === 'minimal') {
       // The tool allowlist moved from a composition entry to the preset's own `tools.allow`.

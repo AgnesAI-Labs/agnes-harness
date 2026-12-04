@@ -103,7 +103,10 @@ it('reports successful stage durations without shell facts and preserves the exe
     expect(record.stdoutBytes).toBe(Buffer.byteLength(stdout))
     expect(record.stderrBytes).toBe(Buffer.byteLength('private diagnostics'))
   }
-  expect(JSON.stringify(records())).not.toMatch(/private|26100|Desktop|Legacy/)
+  // Durations are checked above; leave them out so a value such as 0.0261000… cannot match the build number.
+  expect(JSON.stringify(records().map(({ durationMs: _, ...record }) => record))).not.toMatch(
+    /private|26100|Desktop|Legacy/,
+  )
 })
 it.each([
   ['execute', { code: 'ENOENT', errno: -4058, signal: 'SIGTERM', killed: true }, 'ENOENT', 'SIGTERM'],

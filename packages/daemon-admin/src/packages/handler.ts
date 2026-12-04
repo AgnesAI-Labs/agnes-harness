@@ -70,6 +70,13 @@ import {
   reviewedUpdateOptions,
 } from './dependent-updates.js'
 import { frontendPublicationOwner } from './frontend-publication-owner.js'
+import {
+  type AdminMcpReader,
+  type ConfiguredMcpReader,
+  readMcpFacts,
+  withAdminLayer,
+  withMcpRequirements,
+} from './mcp-requirements.js'
 import { metadataView } from './metadata-view.js'
 import { failureHelp, operationError, removalRefusal } from './operation-error.js'
 import {
@@ -460,6 +467,10 @@ type PackageAdminServiceOptions = {
   agnesVersion?: string
   activation?: PackageActivationAdapter
   runtimePins?: RuntimePinsAdapter
+  /** Which MCP connections are configured and enabled, to show what a package's bundles still need. */
+  configuredMcp?: ConfiguredMcpReader
+  /** The admin layer's MCP list for each profile; it can replace the list an agent's preset writes. */
+  adminMcp?: AdminMcpReader
   clientModules?: ClientModuleRegistry
   pluginTree?: CompositeTargetStore | (() => CompositeTargetStore | undefined)
   revokeRuntimePackage?: (packageId: string) => Promise<void>
@@ -1122,11 +1133,13 @@ class Service implements PackageAdminService {
         ...params,
         profileDirectory: directory,
         inventory,
+        assetAdapterScope: this,
         actual: async (packageId) => {
           if (!this.options.activation) return undefined
           return normalizeObservation(await this.options.activation.actual(params.profile, packageId))
         },
-        refreshInventory: () => this.options.manager.inventory(directory, { fresh: true }),
+        refreshInventory: (purpose) =>
+          this.options.manager.inventory(directory, { fresh: true, ...(purpose ? { purpose } : {}) }),
         presentation: (current) => this.applications.observePresentation(params.profile, current),
       })
     } catch {
@@ -1512,12 +1525,17 @@ class Service implements PackageAdminService {
       if (!(await this.advance(operationId, this.startState(executing.request.kind)))) return
       const outcome = await this.invoke(executing, directory, controller.signal)
       if (outcome.kind === 'preview') {
+        const { profile } = executing.operation
+        const installed = (await this.options.manager.inventory(directory)).packages
+        const mcp = await readMcpFacts(this.options.configuredMcp, profile, installed, [
+          outcome.preview.presentation,
+        ])
         await this.update(operationId, (value) =>
           withOperationState(value, {
             state: 'completed',
             progress: 100,
             now: this.options.clock(),
-            preview: projectPreview(outcome.preview),
+            preview: withMcpRequirements(projectPreview(outcome.preview), mcp, outcome.preview.dependencies),
           }),
         )
         return
@@ -1900,6 +1918,13 @@ class Service implements PackageAdminService {
     generations?: PluginGenerationStatus,
   ): Promise<PackageInstalledDescriptor[]> {
     const entries: PackageInstalledDescriptor[] = []
+    const mcp = await readMcpFacts(
+      this.options.configuredMcp,
+      profile,
+      inventory.packages,
+      [],
+      this.options.adminMcp,
+    )
     for (const row of inventory.packages) {
       let observation: PackageActivationObservation = { actual: 'unavailable' }
       if (this.options.activation) {
@@ -1911,7 +1936,16 @@ class Service implements PackageAdminService {
         }
       }
       const plugin = generations?.plugins.find((item) => item.id === row.id)
-      entries.push(projectPluginReadStatus(projectPackage(row, observation), plugin))
+      entries.push(
+        projectPluginReadStatus(
+          withMcpRequirements(
+            withAdminLayer(projectPackage(row, observation), mcp, row.directory),
+            mcp,
+            row.entry.dependencies,
+          ),
+          plugin,
+        ),
+      )
     }
     return entries
   }

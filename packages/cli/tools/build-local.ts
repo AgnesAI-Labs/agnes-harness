@@ -26,6 +26,7 @@ import { tabsAria } from '../../../tools/web-tabs-aria.mjs'
 import { consumeVendorCss } from '../../../tools/web-vendor-css.mjs'
 import { xSurface } from '../../../tools/web-x-surface.mjs'
 import { beginRuntimeDirectory } from '../../base/tools/runtime-directory.js'
+import { buildInfo } from './build-info.mjs'
 import { bundledManifests } from './bundled-manifests.mjs'
 import { copyBundledExamples, copyBundledPlugins } from './bundled-payload.js'
 import { copyPluginPackRuntime } from './plugin-pack-runtime.js'
@@ -148,6 +149,7 @@ async function runtimeDefines(version: string, distribution: string): Promise<Re
     readFile(join(code, 'presets', 'minimal-rl.sha256'), 'utf8'),
   ])
   return {
+    AGNES_BUILD_INFO: JSON.stringify(buildInfo(join(repoPackages, '..'), version, distribution)),
     AGNES_VERSION: JSON.stringify(version),
     AGNES_DISTRIBUTION: JSON.stringify(distribution),
     AGNES_BUNDLED_RIPGREP_PATH: JSON.stringify(`./ripgrep/${process.platform === 'win32' ? 'rg.exe' : 'rg'}`), // guards-allow-platform: target native executable

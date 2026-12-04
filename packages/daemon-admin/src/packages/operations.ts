@@ -157,9 +157,28 @@ const clone = <T>(value: T): T => structuredClone(value)
 /** The journal file without derived read-only facts. `bundledOrigin` is recomputed from the reviewed
  * tree, never coordination state; an older release validates this file against its own closed schemas
  * and would refuse the whole journal over it, so it stays in this process's memory only. A record read
- * back from disk, after a restart or a failed write, omits it and shows the ordinary source review. */
-function withoutDerived<T extends { bundledOrigin?: unknown }>(value: T): T {
-  const { bundledOrigin: _, ...rest } = value
+ * back from disk, after a restart or a failed write, omits it and shows the ordinary source review.
+ * The required MCP connections, their configured state and the status naming them are kept out for
+ * the same reason: they are read again on the next list. */
+type Derived = {
+  bundledOrigin?: unknown
+  mcpRequirements?: unknown
+  presentation?: { requiredMcp?: unknown }
+  primaryStatus?: { reasonCode?: unknown }
+}
+const hasDerived = (value: Derived | undefined) =>
+  value !== undefined &&
+  (value.bundledOrigin !== undefined ||
+    value.mcpRequirements !== undefined ||
+    value.presentation?.requiredMcp !== undefined ||
+    value.primaryStatus?.reasonCode === 'mcp-required')
+function withoutDerived<T extends Derived>(value: T): T {
+  const { bundledOrigin: _, mcpRequirements: _requirements, ...rest } = value
+  if (rest.presentation?.requiredMcp !== undefined) {
+    const { requiredMcp: _required, ...presentation } = rest.presentation
+    rest.presentation = presentation
+  }
+  if (rest.primaryStatus?.reasonCode === 'mcp-required') delete rest.primaryStatus
   return rest as T
 }
 function persisted(journal: Journal): Journal {
@@ -167,7 +186,7 @@ function persisted(journal: Journal): Journal {
     ...journal,
     operations: journal.operations.map((entry) => {
       const { preview, installed } = entry.operation
-      if (preview?.bundledOrigin === undefined && installed?.bundledOrigin === undefined) return entry
+      if (!hasDerived(preview) && !hasDerived(installed)) return entry
       return {
         ...entry,
         operation: {

@@ -95,24 +95,30 @@ export function createOfficialSearchProvider(
   options: SearchRuntimeOptions & { resolveSecret(ref: string): string | undefined },
 ): SearchProvider {
   const runtime = createRuntime(options)
+  // The selected backend and its key, when it is ready to search; undefined otherwise.
+  const usable = () => {
+    const loaded = readSearchConfig(options.dataDir)
+    const selected = loaded.config.defaultProvider
+    if (loaded.invalid || !selected) return undefined
+    const provider = resolveProvider(loaded.config, selected)
+    const secret = readSecret(options.resolveSecret, provider.secretRef)
+    if (!providerReady(provider, provider.needsKey ? Boolean(secret) : true)) return undefined
+    return { config: loaded.config, provider, secret }
+  }
   return {
+    ready: () => usable() !== undefined,
     async search(queries, request) {
-      const loaded = readSearchConfig(options.dataDir)
-      const selected = loaded.config.defaultProvider
-      if (loaded.invalid || !selected)
-        throw new SearchProviderError('SEARCH_NOT_CONFIGURED', 'No search provider is configured.')
-      const provider = resolveProvider(loaded.config, selected)
-      const secret = readSecret(options.resolveSecret, provider.secretRef)
-      if (!providerReady(provider, provider.needsKey ? Boolean(secret) : true))
+      const selected = usable()
+      if (!selected)
         throw new SearchProviderError('SEARCH_NOT_CONFIGURED', 'No search provider is configured.')
       return runQueries(
         runtime,
-        provider.id,
+        selected.provider.id,
         queries,
         request.signal,
         request.timeoutMs,
-        secret,
-        loaded.config,
+        selected.secret,
+        selected.config,
       )
     },
   }

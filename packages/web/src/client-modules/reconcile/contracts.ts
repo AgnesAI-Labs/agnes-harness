@@ -47,6 +47,8 @@ export interface ClientModuleStatus {
 
 export interface ClientRoster {
   application?: import('@agnes/protocol').ApplicationState
+  /** Suspend approved UI when either read fails; a readable roster can still confirm withdrawal. */
+  presentationUnavailable?: 'roster' | 'application'
   revision: string
   modules: ReadyClientModule[]
   statuses: ClientModuleStatus[]
@@ -56,6 +58,8 @@ export interface ClientRoster {
 
 /** Roster source contract, implemented by the SDK client. */
 export interface RosterSource {
+  /** Readiness hint for host loading UI only; never grants module execution authority. */
+  available?(): boolean
   /** Profile, session and selection generation of the current query scope. */
   identity?(): string
   /** Publish roster-derived facts only after the reconciler accepts this query. */
@@ -138,6 +142,7 @@ export interface PackageState {
 }
 
 export interface ClientReconciler {
+  /** Wait for the current selection's latest read, joining an in-flight read when identity matches. */
   reconcileNow(): Promise<void>
   /** Expire in-flight authority without reading or changing mounted rows. */
   retirePending(): void
@@ -147,6 +152,8 @@ export interface ClientReconciler {
    * Reload one snapshot named by the public reload hints.  The hint is never trusted as an asset URL: we
    * first reread the daemon roster, then only apply its matching immutable module row.  A failed
    * reload remains retryable on the next event/invalidation; there is intentionally no blacklist.
+   * Same-revision hints remain pending in the current identity until replacement finishes;
+   * an intervening authority read cannot silently consume a cancelled hot reload.
    */
   reload(packageId: string, revision: string): Promise<void>
   subscribe(listener: (state: PluginRuntimeState) => void): () => void

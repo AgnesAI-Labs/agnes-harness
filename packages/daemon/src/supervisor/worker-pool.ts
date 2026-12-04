@@ -34,7 +34,7 @@ import type {
 import { workerStderrEvidence } from './runtime-log.js'
 import { WorkerBootFailures } from './worker-boot-failures.js'
 import { type SessionOpenParams, WorkerLink, type WorkerSessionChannel } from './worker-link.js'
-import { waitForWorkerExit } from './worker-process-exit.js'
+import { waitForWorkerExit, workerSpawnOptions } from './worker-process-exit.js'
 
 /**
  * The narrow shape this pool needs from daemon's notice sink. The real `NoticeSink` is
@@ -531,33 +531,29 @@ export class WorkerPool {
         child = (this.o.spawn ?? nodeSpawn)(
           this.o.execPath ?? process.execPath,
           [...withNodeMemoryFlags(this.o.execArgv), this.o.workerEntry],
-          {
-            env: {
-              ...process.env,
-              ...(this.o.config.home !== undefined ? { AGH_HOME: this.o.config.home } : {}),
-              AGNES_WORKER_TOKEN: token,
-              AGNES_SUPERVISOR_SOCKET: this.o.config.workersSocketPath,
-              AGNES_SUPERVISOR_PID: supervisorStartId ? String(process.pid) : undefined,
-              AGNES_SUPERVISOR_START_ID: supervisorStartId,
-              AGNES_WORKER_KEY: workerKey,
-              AGNES_WORKER_KIND: opts.kind ?? 'session',
-              ...(workerKey === '@shared' && (opts.kind ?? 'session') === 'session'
-                ? (() => {
-                    const boot = this.o.runtimeDelivery?.bootFor(generation)
-                    return boot ? { AGNES_RUNTIME_BOOT_SOURCE: boot.source } : {}
-                  })()
-                : {}),
-              ...resourceWorkerEnvironment(opts, this.o.resourceBootstrap),
-              AGNES_WORKER_GENERATION: String(generation),
-              AGNES_GATE_FD: '3',
-              AGNES_PROFILE_FILE: selected.profileFile,
-              // The shared business worker multiplexes unrelated workspaces. Explicitly clear an
-              // inherited value so its process-wide Host cannot be pinned to the first session cwd.
-              AGNES_WORKER_ROOT: opts.kind === 'service' && opts.cwd ? opts.cwd : undefined,
-            },
-            windowsHide: true,
-            stdio: ['ignore', 'inherit', 'pipe', 'pipe', 'ipc'],
-          },
+          workerSpawnOptions(this.o, {
+            ...process.env,
+            ...(this.o.config.home !== undefined ? { AGH_HOME: this.o.config.home } : {}),
+            AGNES_WORKER_TOKEN: token,
+            AGNES_SUPERVISOR_SOCKET: this.o.config.workersSocketPath,
+            AGNES_SUPERVISOR_PID: supervisorStartId ? String(process.pid) : undefined,
+            AGNES_SUPERVISOR_START_ID: supervisorStartId,
+            AGNES_WORKER_KEY: workerKey,
+            AGNES_WORKER_KIND: opts.kind ?? 'session',
+            ...(workerKey === '@shared' && (opts.kind ?? 'session') === 'session'
+              ? (() => {
+                  const boot = this.o.runtimeDelivery?.bootFor(generation)
+                  return boot ? { AGNES_RUNTIME_BOOT_SOURCE: boot.source } : {}
+                })()
+              : {}),
+            ...resourceWorkerEnvironment(opts, this.o.resourceBootstrap),
+            AGNES_WORKER_GENERATION: String(generation),
+            AGNES_GATE_FD: '3',
+            AGNES_PROFILE_FILE: selected.profileFile,
+            // The shared business worker multiplexes unrelated workspaces. Explicitly clear an
+            // inherited value so its process-wide Host cannot be pinned to the first session cwd.
+            AGNES_WORKER_ROOT: opts.kind === 'service' && opts.cwd ? opts.cwd : undefined,
+          }),
         )
       } catch (error) {
         failStarting(

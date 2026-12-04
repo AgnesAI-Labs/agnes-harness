@@ -213,7 +213,8 @@ it('completes after invalid argument fallback with real T0 and keeps schema reje
       ...tool,
       name: 'checked',
       parameters: Type.Object({ value: Type.String() }, { additionalProperties: false }),
-      meta: { ...tool.meta, isPresentational: true },
+      // Not read-only: a read-only tool is never disabled after invalid arguments.
+      meta: { ...tool.meta, isReadOnly: false, isPresentational: true },
     },
     { source: 's', trust: 'builtin' },
   )

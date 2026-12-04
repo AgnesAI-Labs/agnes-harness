@@ -4,6 +4,34 @@ API additions require a minor version; removals or semantic changes require a ma
 
 ## Unreleased
 
+- `ProcessExit` may carry `detachedOutput: true`. The Host's process port now stops capturing a
+  non-PTY process's output about a second after the process exits when something outside the
+  process tree it stopped (such as a daemon that moved to its own session) still holds the pipes,
+  so `exited` and `close()` settle instead of waiting for that process's end of file. The flag says
+  this happened and that the process was left running; its later output is not captured. The pipes
+  are still read and dropped until that process lets go of them, so it is not killed by a closed
+  pipe (SIGPIPE, EPIPE) when it writes.
+- `SearchProvider` may implement `ready()`. When it answers false, the official `agnes/tools-web`
+  extension does not register `web_search`, so the model is not offered a tool that can only fail;
+  readiness is checked again at session start and at each turn end. A provider without `ready()` is
+  treated as ready. The official search provider is ready when a default provider is selected,
+  enabled, and has its key.
+- Tool argument recovery no longer disables a tool with `meta.isReadOnly: true`: each invalid call
+  gets its field-specific error and the model may retry. `meta.invalidArgumentLimit` still applies to
+  every other tool.
+- A decision nobody answers in an unattended turn (`agh -p`, `agh run`, `runHeadless`) whose preset
+  does not park for approval (`limits."approval.park"`) is refused instead of parking the turn. A
+  tool permission request or outward checkpoint is withdrawn after delivery and the call's result is
+  `UNATTENDED_APPROVAL_REFUSED`; a `business.confirm` request that full access cannot answer is
+  answered at once with `{ reason: 'unavailable', code: 'unattended-refused' }`, which
+  `decisions.get` and `decisions.wait` return as resolved. An unknown-outcome question refused this
+  way no longer parks: the call's result stays `TOOL_OUTCOME_UNKNOWN`, says nobody could confirm it,
+  and the turn continues (the call is never run again). This also applies to scheduled and webhook
+  runs whose input sets `unattendedApproval: 'refuse'`, and to a child session (not opened for a
+  role) started from an unattended turn, which refuses unanswered approvals instead of parking.
+- Persistence providers can record an unbounded child's admission reservation in
+  `ChildTaskRecord.unboundedFloorMicro`. This optional field keeps the original
+  grant available when another caller uses a different fan-out limit.
 - Managed input admission accepts a channel receipt (`ownerMessage`) or a turn end
   (`recoveryContinuation`). Callers with an unverified continuation receive
   `recoveryUnknown` with reason `recoveryUnverified`. `inputResult` reports
@@ -12,6 +40,16 @@ API additions require a minor version; removals or semantic changes require a ma
   with reason `legacySourceUnknown` have been removed. Supply a recorded receipt
   for owner text and start with fresh runtime data if it contains retired admissions.
 - Import the provider conformance runners from `@agnes/extension-api/testkit`.
+
+## 5.25.0
+
+Memory sessions may expose owner topic deletion by revision. Agent file ports and tool contexts may expose memory-only removal, with deletion proposals explicitly bound to the operation.
+
+## 5.24.0
+
+- `MemoryParagraphList.content?` gives callers the full stored index from the same read as the listed paragraphs and hash. The Host uses it to check visibility across marker boundaries in both memory layers.
+- `MemoryParagraph.visibleText?` and `nextExpiry?` carry the provider-filtered body and its next visibility deadline in workspace and user memory.
+- `MemorySession.stateRevision?()` fingerprints the current workspace and user indexes, topics and settings. The Host rereads saved entries on each request when this method is absent.
 
 ## 5.23.0
 
@@ -25,6 +63,9 @@ API additions require a minor version; removals or semantic changes require a ma
 - Optional ledger `tool/result.dispatchPhase` records `not_sent`, `may_have_sent` or `responded`.
   It describes backend dispatch, independently of tool-provided result content, so consumers can
   distinguish admitted attempts from pre-dispatch refusals without a second tool counter.
+- Optional `MemoryFilePort.recall?(query)` (`MemoryRecallQuery`, `MemoryRecallHit`, `MemoryRecallResult`) and optional `ToolContext.memory?: Readonly<{ recall(query): Promise<MemoryRecallResult> }>` (exposed by Core only when the selected memory provider's file port offers `recall`).
+- Optional `options?: Readonly<{ actor?: string }>` on `MemorySession.editFile(...)` (`editFile` always records a human edit, with optional authenticated actor identity).
+- Optional `expectTextHash?: string` on `MemoryParagraphChange` (`op: 'put'`) to detect human edits to managed paragraphs (`MEMORY_PARAGRAPH_EDITED`).
 
 兼容修复：新的 Core 写入改用同事务、先于结果的可忽略 `x/core/tool-dispatch` 附注，
 数据为 `{version: 1, toolUseId, phase}`，以 `sourceEventSeqs` 关联原调用。新的 `tool/result`

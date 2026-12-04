@@ -18,7 +18,7 @@ Parts of the address policy and HTML-depth guard are adapted from DeepSeek Harne
 
 ## web_search
 
-`web_search` accepts one to four `queries`. The tool contract is unchanged: it returns titles, URLs and snippets, and `WEB_SEARCH_UNAVAILABLE` when no provider is ready. A deployment can still inject its own `SearchProvider` through `createHost`. Otherwise the official registry reads `search/providers.json` under the profile data directory.
+`web_search` accepts one to four `queries`. The tool contract is unchanged: it returns titles, URLs and snippets. It is registered only while the provider is ready (`SearchProvider.ready()`, checked at start, session start and turn end), so the model is not offered it without one; a call that still reaches it without a ready provider returns `WEB_SEARCH_UNAVAILABLE`. A deployment can still inject its own `SearchProvider` through `createHost`. Otherwise the official registry reads `search/providers.json` under the profile data directory.
 
 Settings → Web search configures Brave, Tavily, Exa, Perplexity or a self-hosted SearXNG origin, result limit, timeout and request rate. Saving an enabled connection or a new API key first makes one minimal search with the candidate configuration. A failed verification leaves the saved configuration and key intact. Disabled drafts without a new key, disabling a service and removing a key do not make a search request. Verification shares the per-provider rate window with tool calls and the settings test, and may consume provider credits. The page distinguishes unverified configuration from a test passed during the current page lifetime; reopening the page does not imply a fresh connection check.
 

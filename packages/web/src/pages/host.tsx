@@ -224,6 +224,9 @@ export function bindHomeRouting(): () => void {
     try {
       if (page && PAGE_ID.test(page)) {
         const tab = params.get('tab')
+        const segment = params.get('segment')
+        const selection =
+          tab || segment ? { ...(tab ? { tab } : {}), ...(segment ? { segment } : {}) } : undefined
         const owner = params.get('pagePackage')
         const destination = !owner && Object.hasOwn(LEGACY_PAGES, page) ? (LEGACY_PAGES[page] ?? page) : page
         if (destination !== page) {
@@ -231,8 +234,8 @@ export function bindHomeRouting(): () => void {
           url.searchParams.set('page', destination)
           history.replaceState(history.state, '', preserveRouteParams(url))
         }
-        if (owner) homeNavigation.openRef(`${owner}#${destination}`, tab ? { tab } : undefined)
-        else homeNavigation.open(destination, tab ? { tab } : undefined)
+        if (owner) homeNavigation.openRef(`${owner}#${destination}`, selection)
+        else homeNavigation.open(destination, selection)
       } else homeNavigation.close()
     } finally {
       restoring = false
@@ -248,7 +251,9 @@ export function bindHomeRouting(): () => void {
     const url = localLocationUrl()
     const before = url.href
     const scopedSkills = skillsWorkspaceId(url.searchParams)
-    const tab = (requested?.selection as { tab?: unknown } | undefined)?.tab
+    const selection = requested?.selection as { tab?: unknown; segment?: unknown } | undefined
+    const tab = selection?.tab
+    const segment = selection?.segment
     // A page opened inside a page (`view=…`) belongs to that page and tab; another one starts at its top.
     if (
       url.searchParams.get('page') !== (requested?.id ?? null) ||
@@ -262,6 +267,8 @@ export function bindHomeRouting(): () => void {
     else url.searchParams.delete('pagePackage')
     if (requested && typeof tab === 'string') url.searchParams.set('tab', tab)
     else url.searchParams.delete('tab')
+    if (requested && typeof segment === 'string') url.searchParams.set('segment', segment)
+    else url.searchParams.delete('segment')
     // A plain tab click neither creates a scoped link nor carries that scope to another page.
     if (!isDraftRoute(url.searchParams) && scopedSkills !== skillsWorkspaceId(url.searchParams))
       url.searchParams.delete('workspaceId')

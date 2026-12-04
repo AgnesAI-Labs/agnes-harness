@@ -414,6 +414,8 @@ function localeSource(locale: UiLocale): UiLocaleSource {
 }
 
 describe('expanded preset catalog', () => {
+  // A known machine state shows its catalog label; any other value shows as written.
+  const shown: Record<string, string> = { completed: 'Completed', failed: 'Failed' }
   it.each([
     ['', 'en', 'Active', '(25%)', 'open', 'info'],
     ['', 'en', 'Active', '(25%)', 'completed', 'success'],
@@ -473,7 +475,9 @@ describe('expanded preset catalog', () => {
       expect(rootIds).toContain('ui-component-sections')
       expect(rootIds).not.toContain('ui-component-note')
       expect(host.querySelectorAll('[data-testid="ui-component-note"]')).toHaveLength(1)
-      expect(host.querySelector('[data-testid="ui-detail-status-card"]')?.textContent).toBe(status)
+      expect(host.querySelector('[data-testid="ui-detail-status-card"]')?.textContent).toBe(
+        shown[status] ?? status,
+      )
       expect(
         host.querySelector('[data-testid="ui-detail-status-card"] [data-tone]')?.getAttribute('data-tone'),
       ).toBe(tone)

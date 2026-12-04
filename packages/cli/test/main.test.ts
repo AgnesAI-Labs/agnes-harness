@@ -23,6 +23,7 @@ import { agnesVersion, type MainIO, main } from '../src/bin.js'
 import type { LocalBootDeps } from '../src/boot/local.js'
 import { bootLocal } from '../src/boot/local.js'
 import {
+  reportCommandFailure,
   safeDaemonDisconnectLine,
   safeExpectedResourceRpcFailureLine,
   safeExpectedSessionRpcFailureLine,
@@ -189,6 +190,49 @@ describe('main', () => {
       safeExpectedSessionRpcFailureLine({ code: -32008, data: { code: 'PRESET_SWITCH_REJECTED' } }),
     ).toBeUndefined()
     expect(safeExpectedSessionRpcFailureLine(new Error('PRESET_SWITCH_REJECTED'))).toBeUndefined()
+  })
+
+  it('prints the public preset refusal when the daemon classified the allow-list or the route table', () => {
+    const lines = (error: JsonRpcError, json = false): string => {
+      let stderr = ''
+      const sink = new PassThrough()
+      sink.on('data', (chunk: Buffer | string) => {
+        stderr += String(chunk)
+      })
+      expect(reportCommandFailure(error, undefined, { env: {}, stderr: sink }, json)).toBe(1)
+      return stderr
+    }
+    const disallowed = new JsonRpcError({
+      code: -32008,
+      message: 'PRESET_SWITCH_REJECTED',
+      data: { code: 'E_PRESET_UNSUPPORTED', reason: 'preset-not-allowed' },
+    })
+    expect(lines(disallowed)).toBe(
+      'E_PRESET_UNSUPPORTED: The preset or permission selection was refused. Choose a supported preset and a compatible permission level.\n',
+    )
+    expect(JSON.parse(lines(disallowed, true))).toEqual({
+      error: {
+        code: 'E_PRESET_UNSUPPORTED',
+        reason: 'The preset or permission selection was refused.',
+        action: 'Choose a supported preset and a compatible permission level.',
+      },
+    })
+    const unassembled = new JsonRpcError({
+      code: -32008,
+      message: 'PRESET_SWITCH_REJECTED private slot',
+      data: { code: 'E_PRESET_UNRESOLVED', reason: 'route-not-assembled' },
+    })
+    expect(lines(unassembled)).toBe(
+      'E_PRESET_UNRESOLVED: This preset asks for model slots this process did not assemble. Set that preset as the profile default and start again, or choose a preset that uses the assembled routes.\n',
+    )
+    expect(JSON.parse(lines(unassembled, true))).toEqual({
+      error: {
+        code: 'E_PRESET_UNRESOLVED',
+        reason: 'This preset asks for model slots this process did not assemble.',
+        action:
+          'Set that preset as the profile default and start again, or choose a preset that uses the assembled routes.',
+      },
+    })
   })
 
   it('renders a daemon disconnect as one safe retry line without transport diagnostics', () => {
@@ -417,13 +461,42 @@ describe('main', () => {
     },
   )
 
-  it('a --model the profile does not carry ends in one fixed line, not a JSON-RPC stack', async () => {
-    const dir = scratch()
-    const h = harness(dir)
-    expect(await main(['-p', '--model', 'primary=no-such-route/foo', 'hello'], h.io, h.boot)).toBe(1)
-    expect(h.err()).toContain('E_MODEL_UNSUPPORTED: The requested model is not available in this profile.')
-    expect(h.err()).not.toMatch(/^\s+at /m)
-    expect(h.out()).toBe('')
+  it.each(['text', 'json', 'stream-json'])(
+    'reports an unsupported model in %s mode without a stack',
+    async (mode) => {
+      const h = harness(scratch())
+      expect(
+        await main(['-p', '--mode', mode, '--model', 'primary=no-such-route/foo', 'hello'], h.io, h.boot),
+      ).toBe(1)
+      if (mode === 'text') {
+        expect(h.err()).toContain(
+          'E_MODEL_UNSUPPORTED: The requested model is not available in this profile.',
+        )
+      } else {
+        const errorLine = h.err().trimEnd().split('\n').at(-1) ?? ''
+        expect(JSON.parse(errorLine)).toMatchObject({ error: { code: 'E_MODEL_UNSUPPORTED' } })
+      }
+      expect(h.err()).not.toMatch(/^\s+at /m)
+      expect(h.out()).toBe('')
+    },
+  )
+
+  it('forwards a fallback Web startup error to the desktop and stderr', async () => {
+    const h = harness(scratch())
+    const failures: string[] = []
+    const reportReady = vi.fn(() => {
+      throw new Error('an invalid port cannot start the workbench')
+    })
+    h.io.desktop = {
+      shutdown: new AbortController().signal,
+      reportReady,
+      reportFailure: (message) => failures.push(message),
+    }
+
+    expect(await main(['serve', '--port', '0'], h.io, h.boot)).toBe(1)
+    expect(reportReady).not.toHaveBeenCalled()
+    expect(failures).toEqual(['agh: The request failed. Inspect its status with agh doctor.'])
+    expect(h.err()).toBe(`${failures[0]}\n`)
   })
 
   // Design §8.3: nothing names a home, so the run must land under <HOME>/.agh and never create

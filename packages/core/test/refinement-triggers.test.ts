@@ -456,7 +456,7 @@ function shellFailure(stderr: string, opts: { stdout?: string; exitCode?: number
  */
 function shellJobFailure(stderr: string, opts: { stdout?: string; exitCode?: number } = {}): ToolResult {
   const exitCode = opts.exitCode ?? 1
-  const text = `${opts.stdout ?? ''}${stderr ? `\n[stderr]\n${stderr}` : ''}\nCommand failed; inspect job_output and current state, correct the command/arguments before retrying.\n[exit ${exitCode}]`
+  const text = `${opts.stdout ?? ''}${stderr ? `\n[stderr]\n${stderr}` : ''}\nCommand failed; inspect the output and current state, correct the command/arguments, then retry.\n[exit ${exitCode}]`
   return {
     structured: { jobId: 'job-1', status: 'failed' },
     content: [{ type: 'text', text }],

@@ -52,11 +52,20 @@ export function publishInstallBundle(target: string, bundle: InstallBundle, chec
         throw installError('SKILL_ATOMIC_PUBLISH_UNAVAILABLE')
       throw error
     }
-  } finally {
+  } catch (error) {
     // Only this private, randomly named staging directory is ours to remove.
     if (existsSync(stage)) {
       unlinked(stage)
-      rmSync(stage, { recursive: true })
+      try {
+        rmSync(stage, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
+      } catch {
+        // Preserve the primary publication error if Windows still briefly holds a staging handle.
+      }
     }
+    throw error
+  }
+  if (existsSync(stage)) {
+    unlinked(stage)
+    rmSync(stage, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
   }
 }

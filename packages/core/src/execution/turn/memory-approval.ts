@@ -1,25 +1,63 @@
 import { sha256Hex } from '@agnes/core-common/request/hash'
 import { isApprovalReason } from '@agnes/core-effects/effects/approval-answer'
-import type { MemoryApprovalResult, MemoryProposal, ToolMeta } from '@agnes/extension-api'
+import { type MemoryInvocation, memoryRefusedBeforeEffect } from '@agnes/core-effects/effects/tool-context'
+import type { MemoryApprovalResult, MemoryProposal, MemorySession, ToolMeta } from '@agnes/extension-api'
 import { domainDecisionSource, requestDomainDecision } from '../../step/domain-decision.js'
 import { memoryWritesOff } from '../../step/opening-input.js'
 import type { SessionImpl } from '../../step/session.js'
 import { memoryAdmission } from './memory-admission.js'
 
-/** A file candidate has its own one-shot binding; session grants cannot approve it; the central full-access rule can. */
-/**
- * The memory port a tool call gets, or none. A provider in `auto` mode writes without asking, so a
- * session whose opening input turned memory writes off gets no port at all, not only refused approvals.
- */
+export type SessionMemoryDeps = {
+  memory?: MemorySession
+  /** Host verifies the session belongs to the selected, pinned file provider. */
+  trustedMemorySession?: (session: MemorySession) => boolean
+  memoryPreEffectProof?: (error: unknown, source: MemoryInvocation) => boolean
+}
+
+/** Expose only the file capabilities available to a read-only tool in a writes-off session. */
+function readOnlyMemorySession(memory: MemorySession): Pick<MemorySession, 'files'> {
+  return {
+    files(...args) {
+      const files = memory.files(...args)
+      return {
+        read: files.read.bind(files),
+        stat: files.stat.bind(files),
+        list: files.list.bind(files),
+        ...(files.revision ? { revision: files.revision.bind(files) } : {}),
+        ...(files.recall ? { recall: files.recall.bind(files) } : {}),
+        async write() {
+          throw Object.assign(new Error('Memory writes are disabled'), { code: 'MEMORY_DISABLED' })
+        },
+      }
+    },
+  }
+}
 export async function toolMemoryPort(
   session: SessionImpl,
   tool: { name: string; meta: ToolMeta },
   step: number,
   signal: AbortSignal,
 ) {
-  if (!session.d.memory || (await memoryWritesOff(session))) return undefined
+  if (!session.d.memory) return undefined
+  if (await memoryWritesOff(session)) {
+    if (!tool.meta.isReadOnly) return undefined
+    return {
+      readOnly: true as const,
+      session: readOnlyMemorySession(session.d.memory),
+      approve: async () => ({ status: 'rejected' as const }),
+    }
+  }
+  const trustedProvider = session.d.trustedMemorySession?.(session.d.memory) === true
+  const prove = trustedProvider && session.d.memoryPreEffectProof
   return {
+    trustedProvider,
     session: session.d.memory,
+    ...(prove
+      ? {
+          refusedBeforeEffect: (error: unknown, source: MemoryInvocation) =>
+            prove(error, source) ? memoryRefusedBeforeEffect(error) : undefined,
+        }
+      : {}),
     approve: (proposal: MemoryProposal) => approveMemoryFile(session, proposal, tool, step, signal),
   }
 }
@@ -33,18 +71,20 @@ export async function approveMemoryFile(
 ): Promise<MemoryApprovalResult> {
   // Checked before any decision: full access would otherwise allow the write automatically.
   if (await memoryWritesOff(session)) return { status: 'rejected' }
+  const deleting = proposal.operation === 'delete'
+  const revision = `${deleting ? 'delete:' : ''}${proposal.baseHash}:${proposal.newHash}`
   const asked = {
     requestId: session.d.ids.requestId(),
     kind: 'tool' as const,
     ...(proposal.source.toolUseId ? { toolUseId: proposal.source.toolUseId } : {}),
-    summary: 'Review memory file change',
+    summary: deleting ? 'Delete memory topic' : 'Review memory file change',
     risk: 'always' as const,
-    bindingHash: proposal.newHash,
-    scope: `memory:${proposal.baseHash}:${proposal.newHash}`,
+    bindingHash: deleting ? sha256Hex(revision) : proposal.newHash,
+    scope: `memory:${revision}`,
     approval: {
       reviewerRequirement: 'human' as const,
       grantConstraints: 'once' as const,
-      subjectRevision: sha256Hex(`${proposal.baseHash}:${proposal.newHash}`),
+      subjectRevision: sha256Hex(revision),
     },
     options: ['allowed-once', 'rejected'] as Array<'allowed-once' | 'rejected'>,
     deadline: new Date(session.d.clock() + session.preset.approval.timeoutMs).toISOString(),
@@ -55,6 +95,7 @@ export async function approveMemoryFile(
     'memory',
     operationId,
     {
+      ...(deleting ? { operation: 'delete' } : {}),
       path: proposal.path,
       baseHash: proposal.baseHash,
       newHash: proposal.newHash,

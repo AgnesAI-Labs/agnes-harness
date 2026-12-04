@@ -83,8 +83,7 @@ export function createPtyTools(jobs: ShellJobs) {
             deadlineWait(ctx, Math.min(args.waitMs ?? 0, ctx.timeoutMs)).waitMs,
           )
           return {
-            ...(await guardedResult(ctx, JSON.stringify(job))),
-            structured: { jobId: job.id, status: job.status },
+            ...(await guardedResult(ctx, JSON.stringify(job), { jobId: job.id, status: job.status })),
             details: { jobId: job.id, status: job.status },
           }
         } catch (error) {

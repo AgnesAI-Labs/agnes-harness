@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto'
-import { closeSync, fsyncSync, unlinkSync, writeFileSync } from 'node:fs'
+import { closeSync, fsyncSync, lstatSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   createPrivateFileSync,
+  hasPrivateDaclSync,
   renameWriteThroughSync,
   windowsProtectPrivateDirectorySync,
   windowsReadPrivateFileSync,
@@ -21,7 +22,11 @@ const record = (owner: Generation) => ({
 
 /** Windows-only private control file. The caller must first revalidate the current owner identity. */
 export function publishWindowsStopRequest(dataDir: string, owner: Generation): void {
-  windowsProtectPrivateDirectorySync(join(dataDir, 'daemon'))
+  const dir = join(dataDir, 'daemon')
+  const stat = lstatSync(dir)
+  if (!stat.isDirectory() || stat.isSymbolicLink())
+    throw Object.assign(new Error('Expected a real directory'), { code: 'EACCES' })
+  if (!hasPrivateDaclSync(dir)) windowsProtectPrivateDirectorySync(dir)
   const file = requestPath(dataDir)
   const temporary = `${file}.${randomUUID()}.tmp`
   let created = false
@@ -52,7 +57,9 @@ export function publishWindowsStopRequest(dataDir: string, owner: Generation): v
 /** Exact generation and shape; absence, malformed data and unsafe files never authorize a stop. */
 export function hasWindowsStopRequest(dataDir: string, owner: Generation): boolean {
   try {
-    windowsProtectPrivateDirectorySync(join(dataDir, 'daemon'))
+    const dir = join(dataDir, 'daemon')
+    const stat = lstatSync(dir)
+    if (!stat.isDirectory() || stat.isSymbolicLink() || !hasPrivateDaclSync(dir)) return false
     const bytes = windowsReadPrivateFileSync(requestPath(dataDir), 4096)
     const value: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes))
     if (!value || typeof value !== 'object' || Array.isArray(value)) return false

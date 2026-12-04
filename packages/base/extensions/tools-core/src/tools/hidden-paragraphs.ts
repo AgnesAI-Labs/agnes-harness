@@ -6,11 +6,20 @@ import { editFailure } from './edit-feedback.js'
 export const HIDDEN_PARAGRAPHS = 'MEMORY_HIDDEN_PARAGRAPHS'
 /** What it raises for a whole-file write that changes the text of a managed paragraph. */
 export const PARAGRAPH_TEXT_CHANGED = 'MEMORY_PARAGRAPH_TEXT_CHANGED'
+/** Protected human-edit / preference refusals that abort before any file write. */
+export const HUMAN_EDITED = 'MEMORY_HUMAN_EDITED'
+export const PARAGRAPH_EDITED = 'MEMORY_PARAGRAPH_EDITED'
+export const PREFERENCE_CONFLICT = 'MEMORY_PREFERENCE_CONFLICT'
+const COMMITTED_METADATA_FAILED = 'MEMORY_COMMITTED_METADATA_FAILED'
+
+/** Preserve the error object for Core to verify. The name alone grants no authority. */
+export const isAttestedPreEffect = (error: unknown): boolean =>
+  error instanceof Error && error.name === 'ToolPreEffectRefusal'
 
 /** The refusals after which a change must go through as single exact replacements. */
 export const isHiddenParagraphs = (error: unknown): boolean => {
   const code = (error as { code?: unknown } | null)?.code
-  return code === HIDDEN_PARAGRAPHS || code === PARAGRAPH_TEXT_CHANGED
+  return isAttestedPreEffect(error) && (code === HIDDEN_PARAGRAPHS || code === PARAGRAPH_TEXT_CHANGED)
 }
 
 export const refusalCode = (error: unknown): string =>
@@ -18,8 +27,14 @@ export const refusalCode = (error: unknown): string =>
     ? PARAGRAPH_TEXT_CHANGED
     : HIDDEN_PARAGRAPHS
 
-export const WRITE_HIDDEN_TEXT =
-  'write refused: this memory file has managed paragraphs (some may be hidden), so it cannot be overwritten as a whole. Nothing was written; use edit to change only the part you mean to.'
+const PROTECTED_TEXT: Readonly<Record<string, string>> = {
+  [HUMAN_EDITED]:
+    'This block was edited by a human and is protected. Ask the user to update it on the Memory page, or append new text outside human-edited blocks.',
+  [PARAGRAPH_EDITED]:
+    'The managed paragraph text was edited since last recorded. Read the file and leave human changes intact.',
+  [PREFERENCE_CONFLICT]:
+    'This preference key conflicts with a human-authored preference. Ask the user to update it on the Memory page.',
+}
 
 export const EDIT_UNSUPPORTED_TEXT =
   'edit refused: this memory file has managed paragraphs and offers no replacement of single passages. Nothing was written.'
@@ -63,8 +78,12 @@ export async function replaceOneByOne(
     try {
       await replaceExact.call(ctx.fs, path, edit.oldText, edit.newText)
     } catch (e) {
-      if (ctx.signal.aborted) throw e
-      return { applied, failure: { index, code: failureCode(e, 'FS_EDIT_REPLACE_FAILED') } }
+      const code = failureCode(e, 'FS_EDIT_REPLACE_FAILED')
+      if (code === COMMITTED_METADATA_FAILED) applied.push(index)
+      else if (!isAttestedPreEffect(e))
+        throw Object.assign(new Error(`${code}: exact edit outcome unknown`), { code })
+      else if (ctx.signal.aborted || !applied.length) throw e
+      return { applied, failure: { index, code } }
     }
     applied.push(index)
   }
@@ -79,7 +98,29 @@ export function exactFailure(ctx: ToolContext, outcome: ExactOutcome, total: num
   const index = failure?.index ?? null
   const code = failure?.code ?? HIDDEN_PARAGRAPHS
   const rest = index === null ? [] : Array.from({ length: total - index - 1 }, (_, k) => index + 1 + k)
+  if (index !== null && applied.includes(index)) {
+    const parts = [
+      `Memory edit ${index + 1} was written to the file, but the metadata update failed (${code}).`,
+    ]
+    if (applied.length > 1) parts.push('Earlier edits stay applied.')
+    if (rest.length === 1) parts.push(`Remaining edit ${nth(rest)} was not attempted.`)
+    if (rest.length > 1) parts.push(`Remaining edits ${nth(rest)} were not attempted.`)
+    const hint = rest.length
+      ? `Read the file again and resend only ${rest.length === 1 ? 'edit' : 'edits'} ${nth(rest)}.`
+      : 'All edits from this call are already in the file.'
+    parts.push(hint)
+    return editFailure(ctx, code, 'write_failed', index, true, parts.join(' '), {
+      applied,
+      notApplied: rest,
+      hint,
+    })
+  }
   const notApplied = index === null ? Array.from({ length: total }, (_, k) => k) : [index, ...rest]
+  const hint = Object.hasOwn(PROTECTED_TEXT, code)
+    ? PROTECTED_TEXT[code]
+    : index === null
+      ? 'Read the file again before retrying the batch.'
+      : `Review the failure before retrying ${notApplied.length === 1 ? 'edit' : 'edits'} ${nth(notApplied)}.`
   const parts =
     index === null
       ? [
@@ -102,19 +143,12 @@ export function exactFailure(ctx: ToolContext, outcome: ExactOutcome, total: num
                   ? `edit ${nth(rest)} was not attempted`
                   : `edits ${nth(rest)} were not attempted`,
               ]),
-          'This memory file has managed paragraphs, so its edits are applied one replacement at a time and an earlier one is not undone; read the file again and resend only the edits that are not applied.',
+          hint,
         ]
   const message = parts.join(index === null ? '. ' : '; ')
-  return editFailure(ctx, code, 'write_failed', index, applied.length > 0, message, { applied, notApplied })
-}
-
-const dec = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
-
-/** The visible content as it stands now, or `fallback` when it cannot be read back as text. */
-export async function viewAfter(ctx: ToolContext, path: string, fallback: string): Promise<string> {
-  try {
-    return dec.decode(await ctx.fs.read(path))
-  } catch {
-    return fallback
-  }
+  return editFailure(ctx, code, 'write_failed', index, applied.length > 0, message, {
+    applied,
+    notApplied,
+    hint,
+  })
 }

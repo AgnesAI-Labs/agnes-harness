@@ -1,5 +1,9 @@
 import type { ChildProcess } from 'node:child_process'
+import { statSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { tmpdir } from 'node:os'
 import { resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import {
   acquireDaemonStartup,
   type DaemonDiscovery,
@@ -322,6 +326,22 @@ function launchWorkspace(scope: DaemonScope, options: EnsureLocalBackendOptions)
   return selected ?? resolve(options.workspace ?? options.cwd ?? process.cwd())
 }
 
+function isExistingDirectory(path: string): boolean {
+  try {
+    return statSync(path).isDirectory()
+  } catch {
+    return false
+  }
+}
+
+function resolveTsxImport(): string | undefined {
+  try {
+    return pathToFileURL(createRequire(import.meta.url).resolve('tsx')).href
+  } catch {
+    return undefined
+  }
+}
+
 function launchChild(
   scope: DaemonScope,
   options: EnsureLocalBackendOptions,
@@ -337,7 +357,9 @@ function launchChild(
 
   // Source mode is explicit and exists only for the repository development launcher. A packaged
   // runtime must provide daemon.mjs next to its immutable build output; it never reaches into src.
-  const argv = withNodeMemoryFlags(/\.(?:ts|tsx)$/u.test(entry) ? ['--import', 'tsx'] : [])
+  const sourceEntry = /\.(?:ts|tsx)$/u.test(entry)
+  const tsxImport = sourceEntry ? resolveTsxImport() : undefined
+  const argv = withNodeMemoryFlags(sourceEntry ? ['--import', tsxImport ?? 'tsx'] : [])
   const workspace = launchWorkspace(scope, options)
   argv.push(entry, '--profile', scope.profile, '--workspace', workspace, '--data-dir', scope.dataDir)
   if (requested) {
@@ -355,9 +377,17 @@ function launchChild(
   const execPath = isSea() ? runtimeOverride || resources.runtimeNode : process.execPath
   if (execPath === undefined || execPath.length === 0)
     throw new BootError('packaged local startup cannot find its bundled Node runtime')
-  const spawnInput: SpawnDaemonInput = { entry, argv, cwd: workspace, env, execPath }
+  // Keep the detached daemon process cwd off the user workspace so Windows does not lock that folder;
+  // only fall back to workspace if source mode could not resolve tsx to an absolute file URL.
+  const processCwd =
+    sourceEntry && !tsxImport
+      ? workspace
+      : isExistingDirectory(scope.dataDir)
+        ? scope.dataDir
+        : resolve(tmpdir())
+  const spawnInput: SpawnDaemonInput = { entry, argv, cwd: processCwd, env, execPath }
   if (options.spawnDaemon) return options.spawnDaemon(spawnInput)
-  return spawnDetachedProcess(execPath, argv, { cwd: workspace, env })
+  return spawnDetachedProcess(execPath, argv, { cwd: processCwd, env })
 }
 
 type ReadyEndpoint = { discovery: DaemonDiscovery; client?: Client }

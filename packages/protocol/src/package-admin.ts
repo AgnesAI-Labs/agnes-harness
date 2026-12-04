@@ -235,6 +235,7 @@ export function projectClientModuleRows(result: P.ClientModuleListResult): P.Cli
   const safeResult = (rows: P.ClientModuleRosterRow[]): P.ClientModuleListResult => ({
     revision: result.revision,
     serverTime: result.serverTime,
+    ...(result.presentationAuthority === 'unavailable' ? { presentationAuthority: 'unavailable' } : {}),
     rows,
     ...(result.rowAliases === undefined
       ? {}

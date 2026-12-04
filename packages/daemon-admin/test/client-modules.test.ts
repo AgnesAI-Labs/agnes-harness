@@ -23,6 +23,7 @@ import { type ClientContribution, projectClientModuleRows } from '@agnes/protoco
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { admissionDigest } from '../src/packages/client-admission.js'
 import {
+  type ClientModulesChanged,
   createClientModuleRegistry as createRegistry,
   runtimeArtifactsFromStore,
 } from '../src/packages/client-modules.js'
@@ -452,57 +453,94 @@ describe('client module immutable snapshots', () => {
       const declaration = approved.contributions[0]
       if (declaration?.kind !== 'extension' || !declaration.client)
         throw new Error('Missing approved fixture')
-      let releaseArchive!: () => void
-      const held = new Promise<void>((resolve) => {
-        releaseArchive = resolve
-      })
-      const originalRead = RuntimeGenerationSnapshotStore.prototype.readAsync
-      const pauseArchive = vi
-        .spyOn(RuntimeGenerationSnapshotStore.prototype, 'readAsync')
-        .mockImplementation(async function (this: RuntimeGenerationSnapshotStore, id) {
-          await held
-          return originalRead.call(this, id)
-        })
       const approvedInventory = { ...inventory(row), packages: [row, approved] }
-      let consent = true
-      let consentChecks = 0
-      let pending: ReturnType<typeof registry.list> | undefined
-      try {
-        pending = registry.list({
-          ...input(),
-          sessionId: 'old-session',
-          inventory: approvedInventory,
-          refreshInventory: async () => approvedInventory,
-          presentation: async () => ({
-            revision: 17,
-            grants: [
-              {
-                packageId: approved.id,
-                rowId: `web:${approved.id}`,
-                clientId: declaration.id,
-                declarationDigest: admissionDigest(declaration.client),
-                consent: 'reviewed',
-                pages: ['home'],
-                roles: [],
-              },
-            ],
-            current: async () => {
-              consentChecks++
-              return consent
+      let consent: 'current' | 'withdrawn' | 'unavailable' = 'current'
+      let onConsentCheck: (() => void) | undefined
+      const profileInput = {
+        ...input(),
+        inventory: approvedInventory,
+        refreshInventory: async () => approvedInventory,
+        presentation: async () => ({
+          revision: 17,
+          grants: [
+            {
+              packageId: approved.id,
+              rowId: `web:${approved.id}`,
+              clientId: declaration.id,
+              declarationDigest: admissionDigest(declaration.client),
+              consent: 'reviewed',
+              pages: ['home'],
+              roles: [],
             },
-          }),
-        })
-        await vi.waitFor(() => expect(consentChecks).toBe(1), { timeout: 1_500 })
-        consent = false
-        releaseArchive()
-        const raced = await pending
-        expect(raced.rows?.map(({ packageId }) => packageId)).toEqual([row.id, row.id])
-        expect(raced.modules.map(({ packageId }) => packageId)).toEqual([row.id, row.id])
-      } finally {
-        releaseArchive()
-        await pending?.catch(() => undefined)
-        pauseArchive.mockRestore()
+          ],
+          current: async () => {
+            onConsentCheck?.()
+            if (consent === 'unavailable') throw new Error('Presentation store read failed')
+            return consent === 'current'
+          },
+        }),
       }
+      const sessionInput = { ...profileInput, sessionId: 'old-session' }
+      const notices: ClientModulesChanged[] = []
+      registry.subscribe((event) => notices.push(event))
+      // Promise.withResolvers is ES2024; the repository compiles against ES2023.
+      const deferred = () => {
+        let resolve = (): void => undefined
+        const promise = new Promise<void>((done) => {
+          resolve = () => done()
+        })
+        return { promise, resolve }
+      }
+      const raceArchive = async (outcome: 'withdrawn' | 'unavailable') => {
+        consent = 'current'
+        const { promise: checked, resolve: signalCheck } = deferred()
+        onConsentCheck = signalCheck
+        const { promise: held, resolve: releaseArchive } = deferred()
+        const originalRead = RuntimeGenerationSnapshotStore.prototype.readAsync
+        const pauseArchive = vi
+          .spyOn(RuntimeGenerationSnapshotStore.prototype, 'readAsync')
+          .mockImplementation(async function (this: RuntimeGenerationSnapshotStore, id) {
+            await held
+            return originalRead.call(this, id)
+          })
+        const pending = registry.list(sessionInput)
+        try {
+          await checked
+          consent = outcome
+          releaseArchive()
+          return await pending
+        } finally {
+          onConsentCheck = undefined
+          releaseArchive()
+          await pending.catch(() => undefined)
+          pauseArchive.mockRestore()
+        }
+      }
+
+      const unavailable = await raceArchive('unavailable')
+      expect(projectClientModuleRows(unavailable).presentationAuthority).toBe('unavailable')
+      expect(unavailable.rows?.map(({ packageId }) => packageId)).toEqual([row.id, row.id])
+      expect(unavailable.modules.map(({ packageId }) => packageId)).toEqual([row.id, row.id])
+      expect(notices).toEqual([])
+
+      consent = 'current'
+      const recovered = await registry.list(sessionInput)
+      const restored = recovered.rows?.find((row) => row.packageId === approved.id)
+      expect(restored?.documentAdmission?.kind).toBe('approved-presentation')
+      expect(recovered).not.toHaveProperty('presentationAuthority')
+      const profileRoster = await registry.list(profileInput)
+      expect(notices.splice(0)).toEqual([
+        { profile: profileInput.profile, revision: profileRoster.revision, reason: 'inventory' },
+      ])
+      if (!restored?.entryUrl) throw new Error('Missing restored approved entry')
+
+      const withdrawn = await raceArchive('withdrawn')
+      expect(withdrawn).not.toHaveProperty('presentationAuthority')
+      expect(withdrawn.rows?.map(({ packageId }) => packageId)).toEqual([row.id, row.id])
+      expect(withdrawn.modules.map(({ packageId }) => packageId)).toEqual([row.id, row.id])
+      expect(unavailable.revision).not.toBe(withdrawn.revision)
+      expect(notices).toHaveLength(1)
+      expect(await registry.read({ ...sessionInput, path: restored.entryUrl })).toEqual({ found: false })
       current = inventory({ ...row, enabled: false })
       const disabled = await registry.list({ ...input(), sessionId: 'old-session' })
       expect(disabled.rows?.some((row) => row.binding?.lifetime === 'profile')).toBe(false)
@@ -1318,6 +1356,40 @@ describe('client module immutable snapshots', () => {
     registry.close()
   })
 
+  it('serves an unchanged package when an unrelated install moved the inventory on during the read', async () => {
+    const files = fixture()
+    const row = installed({ directory: files.packageDirectory })
+    // The page's request carries the inventory it was served with; an install has since changed it.
+    const before = { ...inventory(row), hash: 'before-install' }
+    const after = { ...inventory(row), hash: 'after-install' }
+    const registry = createClientModuleRegistry({ snapshotDirectory: () => files.snapshots })
+    const input = {
+      profile: 'local-dev',
+      profileDirectory: files.root,
+      inventory: before,
+      actual: async () => undefined,
+      refreshInventory: async () => after,
+    }
+    const style = `/plugins/acme/panel/${row.entry.integrity}/dist/index.css`
+    expect(await registry.read({ ...input, path: style, purpose: 'document' })).toEqual({
+      found: true,
+      base64: Buffer.from('.panel { color: red }\n').toString('base64'),
+    })
+    // The fresh inventory still decides: a package it blocks is refused.
+    const blocked = installed({
+      directory: files.packageDirectory,
+      blockers: [{ code: 'incompatible', references: ['reserved-row-id:web:'] }],
+    })
+    expect(
+      await registry.read({
+        ...input,
+        refreshInventory: async () => ({ ...inventory(blocked), hash: 'blocked' }),
+        path: style,
+        purpose: 'document',
+      }),
+    ).toEqual({ found: false })
+  })
+
   it('serves only files declared by the verified snapshot manifest', async () => {
     const files = fixture()
     writeFileSync(join(files.packageDirectory, 'dist', 'scene.glb'), Buffer.from([1, 2, 3]))
@@ -1801,6 +1873,173 @@ describe('client module immutable snapshots', () => {
       registry.close()
     },
   )
+
+  const batchFixture = (options?: Partial<Parameters<typeof createRegistry>[0]>) => {
+    const files = fixture()
+    const row = installed({ directory: files.packageDirectory })
+    const observed = inventory(row)
+    const input = {
+      profile: observed.profile,
+      profileDirectory: files.root,
+      inventory: observed,
+      actual: async () => undefined,
+      refreshInventory: async () => observed,
+    }
+    const registry = createClientModuleRegistry({ snapshotDirectory: () => files.snapshots, ...options })
+    const path = (leaf: string) => `/plugins/${row.id}/${row.entry.integrity}/dist/${leaf}`
+    const entry = { ...input, path: path('index.js') }
+    const style = { ...input, path: path('index.css') }
+    return { registry, input, entry, style }
+  }
+
+  it.each([1, 2])('shares queued checks, not late arrivals (gate %i)', async (gate) => {
+    const { registry, input, entry, style } = batchFixture()
+    let checking!: () => void
+    let release!: () => void
+    const checkingCurrent = new Promise<void>((resolve) => {
+      checking = resolve
+    })
+    const waitForRelease = new Promise<void>((resolve) => {
+      release = resolve
+    })
+
+    let freshChecks = 0
+    const refreshInventory = async () => {
+      if (++freshChecks > 2) throw new Error('The inventory observation is no longer available')
+      if (freshChecks === gate) {
+        checking()
+        await waitForRelease
+      }
+      return input.inventory
+    }
+    try {
+      await registry.list(input)
+      const first = registry.read({ ...entry, refreshInventory })
+      const wrongPurpose = registry.read({ ...entry, refreshInventory, purpose: 'isolated-component' })
+      const second = registry.read({ ...style, refreshInventory })
+      await checkingCurrent
+      const late = registry.read({ ...style, refreshInventory })
+      release()
+      expect(await Promise.all([first, wrongPurpose, second, late])).toEqual([
+        { found: true, base64: Buffer.from('export const value = "v1"\n').toString('base64') },
+        { found: false },
+        { found: true, base64: Buffer.from('.panel { color: red }\n').toString('base64') },
+        { found: false },
+      ])
+    } finally {
+      release()
+      registry.close()
+    }
+  })
+
+  it.each(['list', 'refresh', 'inventory'] as const)(
+    'does not share results across an intervening %s observation',
+    async (boundary) => {
+      const { registry, input, entry, style } = batchFixture()
+      try {
+        await registry.list(input)
+        const first = registry.read(entry)
+        const observed =
+          boundary === 'list'
+            ? registry.list(input)
+            : boundary === 'refresh'
+              ? registry.refresh(input, 'inventory')
+              : undefined
+        const last = registry.read({
+          ...style,
+          inventory: boundary === 'inventory' ? { ...style.inventory } : style.inventory,
+          refreshInventory: async () => {
+            throw new Error('New observation unavailable')
+          },
+        })
+        expect(await first).toMatchObject({ found: true })
+        if (observed) expect((await observed).modules).toHaveLength(1)
+        expect(await last).toEqual({ found: false })
+      } finally {
+        registry.close()
+      }
+    },
+  )
+
+  it.each(['runtime', 'inventory', 'close'] as const)(
+    'refuses queued bytes when %s changes during the final freshness check',
+    async (change) => {
+      let epoch = 1
+      const { registry, input, entry, style } = batchFixture({ activationEpoch: () => epoch })
+      let checking!: () => void
+      let release!: () => void
+      const checkingFinal = new Promise<void>((resolve) => {
+        checking = resolve
+      })
+      const waitForRelease = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      let prepared = false
+      const refreshInventory = async () => {
+        if (!prepared) {
+          prepared = true
+          return input.inventory
+        }
+        checking()
+        await waitForRelease
+        return change === 'inventory' ? { ...input.inventory, hash: 'changed' } : input.inventory
+      }
+      try {
+        await registry.list(input)
+        const first = registry.read({ ...entry, refreshInventory })
+        const second = registry.read({ ...style, refreshInventory })
+        await checkingFinal
+        if (change === 'close') {
+          const queued = registry.read(entry)
+          registry.close()
+          expect(await queued).toEqual({ found: false })
+          expect(await registry.read(style)).toEqual({ found: false })
+        } else {
+          if (change === 'runtime') epoch++
+          release()
+        }
+        expect(await Promise.all([first, second])).toEqual([{ found: false }, { found: false }])
+      } finally {
+        release()
+        registry.close()
+      }
+    },
+  )
+
+  it('does not let a damaged snapshot supply bytes or disqualify another verified package', async () => {
+    const files = fixture()
+    const otherFiles = fixture()
+    const row = installed({ directory: files.packageDirectory })
+    const other = { ...installed({ directory: otherFiles.packageDirectory }), id: 'acme/second' }
+    const observed = { ...inventory(row), packages: [row, other] }
+    const registry = createClientModuleRegistry({ snapshotDirectory: () => files.snapshots })
+    const input = {
+      profile: observed.profile,
+      profileDirectory: files.root,
+      inventory: observed,
+      actual: async () => undefined,
+      refreshInventory: async () => observed,
+    }
+    try {
+      await registry.list(input)
+      const refreshInventory = async () => {
+        writeFileSync(join(files.snapshots, row.id, row.entry.integrity, 'dist/index.js'), 'corrupted')
+        return observed
+      }
+      const read = (pkg: InstalledPackage) =>
+        registry.read({
+          ...input,
+          refreshInventory,
+          path: `/plugins/${pkg.id}/${pkg.entry.integrity}/dist/index.js`,
+        })
+      expect(await Promise.all([read(row), read(other)])).toEqual([
+        { found: false },
+        { found: true, base64: Buffer.from('export const value = "v1"\n').toString('base64') },
+      ])
+    } finally {
+      registry.close()
+    }
+  })
 
   it('reads the roster and module bytes from the settled inventory, and re-checks authority fresh', async () => {
     const files = fixture()

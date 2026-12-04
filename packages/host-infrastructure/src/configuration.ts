@@ -12,6 +12,7 @@ import {
   getSubscriptionProvider,
   isChatModelId,
   knownModel,
+  MEDIA_IMAGE_WIRE_API,
   readModelCatalogueFacts,
   SUBSCRIPTION_PROVIDER_REGISTRY,
   type SubscriptionProviderEntry,
@@ -59,11 +60,7 @@ import {
 } from '@agnes/protocol'
 import { deploymentFetch, ensureDeploymentProxy } from '@agnes/system-node/deployment-network'
 import { subscriptionCredentials } from './adapters/codex-credentials.js'
-import {
-  createCredentialStore,
-  isSubscriptionCredential,
-  type StoredCredential,
-} from './adapters/credential-store.js'
+import { createCredentialStore, isSubscriptionCredential } from './adapters/credential-store.js'
 import { type CodexLoginDependencies, createCodexLogin } from './codex-login.js'
 import { automaticFastModel } from './configuration-auto-slots.js'
 import * as compatible from './configuration-compatible.js'
@@ -94,12 +91,15 @@ import {
   supportsModelSettings,
 } from './configuration-models.js'
 import {
+  ACCOUNT_CREDENTIAL_REF,
   GENERIC_CREDENTIAL_REF,
   isPayloadOnlyEntry,
   parsePayloadOnlyCredentialRef,
   payloadOnlyAccountRow,
   payloadOnlyApiCapabilities,
   payloadOnlyRoute,
+  pruneRemovedAccountSlots,
+  resolveLinkedCredentialRef,
   testPayloadOnlyAccount,
 } from './configuration-payload-only.js'
 import { presentationSnapshot, updatePresentation } from './configuration-presentation.js'
@@ -130,6 +130,10 @@ export interface ConfigurationService {
   ): Promise<SkinStoredSnapshot>
   modelSlots?(): Promise<ModelSlotsSnapshot>
   saveModelSlots?(input: ModelSlotsSnapshot): Promise<ModelSlotsSnapshot>
+  /** Backend-only credential lookup for a configured route; never exposed over RPC. */
+  resolveRouteCredential?(
+    route: string,
+  ): Promise<Readonly<{ baseUrl: string; apiKey: string; providerId: string }> | undefined>
   oauth?(input: ConfigOAuthInput, owner: object, signal: AbortSignal): Promise<ConfigOAuthResult>
   /** Local uploader only. Values are used to mask credentials in a transient trace copy. */
   telemetrySecrets?(): Promise<readonly string[]>
@@ -328,8 +332,13 @@ function parseTestInput(value: unknown): {
   if (entry.id === CODEX_ID && input.apiKey !== undefined)
     throw new ConfigurationError('CONFIG_INVALID_INPUT')
   // Each credential spelling belongs to one side: a raw key for chat, a reference for payload-only.
-  if (isPayloadOnlyEntry(entry) ? input.apiKey !== undefined : input.credentialRef !== undefined)
+  // Dedicated media accounts may test with either a raw key (before saving) or a stored/reused reference.
+  if (entry.api === MEDIA_IMAGE_WIRE_API) {
+    if (input.apiKey !== undefined && input.credentialRef !== undefined)
+      throw new ConfigurationError('CONFIG_INVALID_INPUT')
+  } else if (isPayloadOnlyEntry(entry) ? input.apiKey !== undefined : input.credentialRef !== undefined) {
     throw new ConfigurationError('CONFIG_INVALID_INPUT')
+  }
   const apiKey = input.apiKey === undefined ? undefined : parseApiKey(input.apiKey)
   return {
     entry,
@@ -337,7 +346,7 @@ function parseTestInput(value: unknown): {
     ...(apiKey === undefined ? {} : { apiKey }),
     ...(input.credentialRef === undefined
       ? {}
-      : { credentialRef: parsePayloadOnlyCredentialRef(input.credentialRef) }),
+      : { credentialRef: parsePayloadOnlyCredentialRef(input.credentialRef, entry.api) }),
     ...(input.model === undefined ? {} : { model: parseModel(input.model) }),
   }
 }
@@ -540,7 +549,10 @@ function decodeState(value: unknown, profile: string): StoredConfiguration | und
       return undefined
     const ref = row.credentialRef
     if (typeof ref !== 'string') return undefined
-    const genericRef = isPayloadOnlyEntry(entry) && GENERIC_CREDENTIAL_REF.test(ref)
+    const genericRef =
+      isPayloadOnlyEntry(entry) &&
+      (GENERIC_CREDENTIAL_REF.test(ref) ||
+        (entry.api === MEDIA_IMAGE_WIRE_API && ACCOUNT_CREDENTIAL_REF.test(ref)))
     const prefix = accountRef(entry, profile, row.accountId, 1).replace(/1$/, '')
     const suffix = ref.startsWith(prefix) ? ref.slice(prefix.length) : ''
     const grantSuffix =
@@ -686,7 +698,13 @@ export function createConfigurationService(
     readModelCatalogueFacts(API_KEY_PROVIDER_REGISTRY, staticCatalogue, api, address, byId)
   const catalogInputs = (api: string, address: string) => catalogFacts(api, address, false).then(factsInputs)
 
-  const readCredential = configurationCredentialReader(home, credentialStore)
+  const rawReadCredential = configurationCredentialReader(home, credentialStore)
+  const readCredential = async (ref: string) => {
+    const target = ref.startsWith('account://')
+      ? resolveLinkedCredentialRef(ref, (await loadState())?.accounts)
+      : ref
+    return target ? rawReadCredential(target) : null
+  }
 
   const credentialFailure = (error: unknown, operation: 'read' | 'write') =>
     configurationCredentialFailure(home, error, operation)
@@ -869,11 +887,6 @@ export function createConfigurationService(
     const baseUrl = input.baseUrl === undefined ? (row?.baseUrl ?? parsed.baseUrl) : parsed.baseUrl
     validateEndpoint(parsed.entry, baseUrl)
     await requireEndpointCredential(baseUrl, row, parsed, readCredential)
-    if (isPayloadOnlyEntry(parsed.entry))
-      return testPayloadOnlyAccount(
-        { api: parsed.entry.api, baseUrl, model: parsed.model, credentialRef: parsed.credentialRef, row },
-        { request, signal: callerSignal ?? new AbortController().signal, readCredential },
-      )
     const list = (api: string, url: string, credential: string | undefined) =>
       fetchProviderModels({
         api,
@@ -886,6 +899,18 @@ export function createConfigurationService(
           throw new ConfigurationError('CONFIG_CREDENTIAL_REJECTED')
         throw error
       })
+    if (isPayloadOnlyEntry(parsed.entry))
+      return testPayloadOnlyAccount(
+        {
+          api: parsed.entry.api,
+          baseUrl,
+          model: parsed.model,
+          apiKey: parsed.apiKey,
+          credentialRef: parsed.credentialRef,
+          row,
+        },
+        { request, signal: callerSignal ?? new AbortController().signal, readCredential, list },
+      )
     if (compatible.isCompatibleEntry(parsed.entry))
       return chatModels.testCompatibleAccount(
         { entry: parsed.entry, baseUrl, apiKey: parsed.apiKey, row },
@@ -1152,13 +1177,8 @@ export function createConfigurationService(
           ? { ...entry, enabled: input.action === 'enable' }
           : entry,
       )
-    // A removed account's route never comes back, so clear the slots on it as settings would:
-    // fast follows the default account again, the verifier becomes an explicit "none".
     const modelSlots = structuredClone(state.modelSlots)
-    if (input.action === 'remove' && modelSlots) {
-      if (modelSlots.fast?.route === row.route) delete modelSlots.fast
-      if (modelSlots.verifier?.route === row.route) modelSlots.verifier = null
-    }
+    if (input.action === 'remove') pruneRemovedAccountSlots(modelSlots, id, row.route, accounts)
     const next: StoredConfiguration = {
       ...state,
       revision: state.revision + 1,
@@ -1332,6 +1352,17 @@ export function createConfigurationService(
     async modelSlots() {
       return slotsSnapshot(await loadState())
     },
+    /** Backend-only credential resolver for a configured account route; never exposed over RPC. */
+    async resolveRouteCredential(
+      route: string,
+    ): Promise<Readonly<{ baseUrl: string; apiKey: string; providerId: string }> | undefined> {
+      const state = await loadState()
+      const row = state?.accounts.find((account) => account.route === route && account.enabled)
+      if (!row) return undefined
+      const cred = await readCredential(row.credentialRef)
+      if (cred?.kind !== 'api-key' || !isUsableCredential(cred.value)) return undefined
+      return { baseUrl: row.baseUrl, apiKey: cred.value.trim(), providerId: row.id }
+    },
     saveModelSlots: (input) =>
       serialized(async () => {
         if (!validateAgainst(ModelSlotsSnapshot, input).ok)
@@ -1415,7 +1446,9 @@ export function createConfigurationService(
         return { revision: next.revision, engines: structuredClone(next.childEngines ?? engines) }
       }),
     telemetrySecrets: async () =>
-      telemetryCredentialValues((await loadState())?.accounts ?? [], (ref) => credentialStore.read(ref)),
+      telemetryCredentialValues((await loadState())?.accounts ?? [], (ref) =>
+        ref.startsWith('account://') ? Promise.resolve(null) : credentialStore.read(ref),
+      ),
     async profileInput() {
       const state = await loadState()
       const secrets = { kind: 'file' as const, path: fileSecretsDir(home) }
@@ -1429,9 +1462,10 @@ export function createConfigurationService(
         enabled.map(async (row) => {
           const entry = providerFor(row.id, row.authType)
           if (!(await credentialAvailability(row)).credentialConfigured) return []
-          // A payload-only account has no provider catalogue to resolve against; its declared
-          // models render through the fixed payload template instead.
-          if (isPayloadOnlyEntry(entry)) return [payloadOnlyRoute(row, entry.api)]
+          if (isPayloadOnlyEntry(entry)) {
+            const effectiveRef = resolveLinkedCredentialRef(row.credentialRef, state.accounts)
+            return effectiveRef ? [payloadOnlyRoute({ ...row, credentialRef: effectiveRef }, entry.api)] : []
+          }
           if (compatible.isCompatibleEntry(entry))
             return [chatModels.compatibleRoute(row, entry.api, await catalogInputs(entry.api, row.baseUrl))]
           const catalogue = await staticCatalogue(entry)

@@ -1,4 +1,4 @@
-import type { AgentPlan, AgentRef, BundleLaunch } from '@agnes/protocol'
+import { type AgentPlan, type AgentRef, type BundleLaunch, publicErrorHelp } from '@agnes/protocol'
 import {
   AGENTS_NAMESPACE,
   AgentLaunchReview,
@@ -147,16 +147,9 @@ export function useAgentLaunch(data: BusinessAgentsData, selectedWorkspace?: () 
     const read = async () => {
       const result = await api.readAgent(attempt.operationId)
       if (result.state !== 'completed' || !result.sessionId) {
-        const code = result.code ?? (result.state === 'running' ? 'START_PENDING' : 'OUTCOME_UNKNOWN')
-        const text =
-          code === 'OUTCOME_UNKNOWN'
-            ? `${t('launch.unknown')}${result.cause ? ` (${result.cause})` : ''}`
-            : code === 'START_PENDING'
-              ? t('launch.pending')
-              : code === 'E_PACKAGE_PREVIEW_STALE'
-                ? t('reason.changed')
-                : `${t('launch.refused')} (${code})`
-        throw Object.assign(new Error(text), { definite: result.state === 'failed' })
+        throw Object.assign(new Error(launchFailureText(result, t, locale)), {
+          definite: result.state === 'failed',
+        })
       }
       complete({ ...result, sessionId: result.sessionId })
     }
@@ -300,4 +293,23 @@ export function useAgentLaunch(data: BusinessAgentsData, selectedWorkspace?: () 
       </>
     ),
   }
+}
+
+/** What a launch that did not complete says. A refusal the daemon names (a missing MCP connection,
+ * say) is worded by its public copy, naming what is missing. */
+export function launchFailureText(
+  result: Readonly<{ state: string; code?: string; cause?: string; subjects?: readonly string[] }>,
+  t: (key: string) => string,
+  locale: string,
+): string {
+  const code = result.code ?? (result.state === 'running' ? 'START_PENDING' : 'OUTCOME_UNKNOWN')
+  const help =
+    code === 'MCP_UNAVAILABLE'
+      ? publicErrorHelp({ data: { code, subjects: result.subjects } }, locale)
+      : undefined
+  if (help) return `${help.reason} ${help.action}`
+  if (code === 'OUTCOME_UNKNOWN') return `${t('launch.unknown')}${result.cause ? ` (${result.cause})` : ''}`
+  if (code === 'START_PENDING') return t('launch.pending')
+  if (code === 'E_PACKAGE_PREVIEW_STALE') return t('reason.changed')
+  return `${t('launch.refused')} (${code})`
 }

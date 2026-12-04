@@ -3,6 +3,8 @@ import { createHash } from 'node:crypto'
 import { readFile, writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import type {
+  ApplicationState,
+  ClientModuleRosterRow,
   ConfigSnapshot,
   PageSessionMeta,
   SessionGroupsResult,
@@ -512,9 +514,68 @@ describe.each(['win32', 'darwin'])('sidebar startup failure recovery (%s)', (pla
   async function boot(
     accountsReady = true,
     state: 'failed-page' | 'empty' | 'initializing' | 'failed-summary' | 'loaded' = 'failed-page',
+    {
+      skippedGuide = false,
+      beforeDoctor,
+    }: {
+      skippedGuide?: boolean
+      beforeDoctor?: () => Promise<void>
+    } = {},
   ) {
     installPublicFixture()
     history.replaceState(null, '', '/#test-launcher-token')
+    const doctor = skippedGuide ? deferred<void>() : undefined
+    const application: ApplicationState | undefined = skippedGuide
+      ? {
+          revision: 1,
+          status: 'active',
+          selection: null,
+          effective: { id: 'startup-fixture', brand: { title: { en: 'Fixture Workbench' } } },
+          assets: {},
+          candidates: [],
+        }
+      : undefined
+    const approvedRows: ClientModuleRosterRow[] = application
+      ? [
+          {
+            rowId: 'web:startup-fixture',
+            packageId: 'startup-fixture',
+            moduleName: 'startup-fixture',
+            enabled: true,
+            phase: 'ready',
+            revision: 'r1',
+            documentAdmission: {
+              kind: 'approved-presentation',
+              bindingDigest: 'd'.repeat(64),
+              presentationRevision: application.revision,
+            },
+            contentDigest: `sha256-${'c'.repeat(64)}`,
+            entryUrl: '/plugins/startup-fixture/r1/index.js',
+            styleUrls: [],
+            slots: [],
+            extIds: [],
+            binding: {
+              owner: 'web:startup-fixture',
+              packageId: 'startup-fixture',
+              integrity: 'r1',
+              profileId: 'local-dev',
+              activationId: 'r1',
+              lifetime: 'profile',
+              availability: 'active',
+            },
+          },
+        ]
+      : []
+    if (doctor) {
+      const homeId = '11111111-1111-4111-8111-111111111111'
+      localStorage.setItem(`agh-first-run:${homeId}:local-dev`, 'done')
+      vi.mocked(fetch).mockImplementation(async (url) => {
+        if (url !== '/admin/api/doctor') return Response.json({ available: false })
+        await doctor.promise
+        return Response.json({ homeId, status: 'ok', checks: [] })
+      })
+      moduleImports.load = async () => ({ apply: () => undefined })
+    }
     const rows = ['old', 'other'].map((sessionId) => ({
       sessionId,
       title: `${sessionId} task`,
@@ -532,6 +593,9 @@ describe.each(['win32', 'darwin'])('sidebar startup failure recovery (%s)', (pla
       initialize: vi.fn(async () => ({ platform })),
       on: vi.fn(),
       close: vi.fn(async () => undefined),
+      request: vi.fn(async (method: string, _params: unknown) =>
+        method === '_agnes/v1/applications.get' ? application : undefined,
+      ),
       apis: vi.fn(async () => ({ profile: { models: [{ route: 'local', id: 'model-a' }] } })),
       config: {
         get: vi.fn(async () => ({
@@ -541,7 +605,14 @@ describe.each(['win32', 'darwin'])('sidebar startup failure recovery (%s)', (pla
         })),
         providers: vi.fn(async () => ({ providers: [] })),
       },
-      clientModules: { list: vi.fn(async () => ({ revision: 'r1', modules: [], statuses: [], rows: [] })) },
+      clientModules: {
+        list: vi.fn(async (_profile: string, _sessionId: string | undefined) => ({
+          revision: 'r1',
+          modules: [],
+          statuses: [],
+          rows: approvedRows,
+        })),
+      },
       workspace: { list: vi.fn(async () => ({ items: [] })) },
       session: {
         list,
@@ -570,13 +641,27 @@ describe.each(['win32', 'darwin'])('sidebar startup failure recovery (%s)', (pla
     await vi.waitFor(() =>
       expect(vi.mocked(fetch).mock.calls.some(([url]) => url === '/admin/api/doctor')).toBe(true),
     )
+    if (doctor) {
+      try {
+        await beforeDoctor?.()
+      } finally {
+        await renderUI(async () => doctor.resolve())
+      }
+    }
     await act(async () => {})
     const retry = () => {
       const button = document.querySelector<HTMLButtonElement>('#sessions [role="alert"] button')
       if (!button) throw new Error('missing sidebar retry button')
       button.click()
     }
-    return { list, page, retry, groups: client.session.groups, roster: client.clientModules.list }
+    return {
+      list,
+      page,
+      retry,
+      groups: client.session.groups,
+      roster: client.clientModules.list,
+      request: client.request,
+    }
   }
 
   it.each([true, false])(
@@ -677,6 +762,45 @@ describe.each(['win32', 'darwin'])('sidebar startup failure recovery (%s)', (pla
       await vi.waitFor(() => expect(readsCatalog()).toBe(true))
     }
   })
+
+  it('reads the approved profile roster only for the draft when setup was already skipped', async () => {
+    const { roster, request } = await boot(false, 'empty', { skippedGuide: true })
+    await vi.waitFor(() => expect(document.title).toContain('Fixture Workbench'))
+    expect(document.querySelector('[data-testid="first-run-guide"]')).toBeNull()
+    expect((document.getElementById('new-session') as HTMLDialogElement).open).toBe(true)
+    expect(roster.mock.calls.filter(([profile]) => profile === 'local-dev')).toEqual([
+      ['local-dev', undefined],
+    ])
+    expect(request.mock.calls.filter(([method]) => method === '_agnes/v1/applications.get')).toEqual([
+      ['_agnes/v1/applications.get', { profile: 'local-dev' }],
+    ])
+  })
+
+  it.each(['session', 'home'] as const)(
+    'does not replace a %s selected while first-run diagnostics are pending',
+    async (view) => {
+      const { roster } = await boot(false, 'empty', {
+        skippedGuide: true,
+        beforeDoctor: async () => {
+          if (view === 'session') {
+            await selectionController.open?.('other')
+          } else {
+            await renderUI(async () => {
+              // Use the same routing registry as the app imported after vi.resetModules().
+              const { homeNavigation } = await import('@agnes/web-client')
+              homeNavigation.open('agents')
+            })
+            expect(new URL(location.href).searchParams.get('page')).toBe('agents')
+          }
+        },
+      })
+      expect(new URL(location.href).searchParams.get(view === 'session' ? 'session' : 'page')).toBe(
+        view === 'session' ? 'other' : 'agents',
+      )
+      expect((document.getElementById('new-session') as HTMLDialogElement).open).toBe(false)
+      expect(roster).not.toHaveBeenCalledWith('local-dev', undefined)
+    },
+  )
 
   it('still opens a successfully loaded existing session without first-run setup', async () => {
     await boot(false, 'loaded')
@@ -2415,12 +2539,24 @@ describe('web session selection', () => {
   })
 
   it.each([
-    { catalogState: 'ready', sidebarReady: true },
-    { catalogState: 'ready', sidebarReady: false },
-    { catalogState: 'empty', sidebarReady: true },
+    { catalogState: 'ready', sidebarReady: true, slowModels: false, startNew: true, launch: 'none' },
+    { catalogState: 'ready', sidebarReady: false, slowModels: false, startNew: true, launch: 'none' },
+    { catalogState: 'empty', sidebarReady: true, slowModels: false, startNew: true, launch: 'none' },
+    { catalogState: 'ready', sidebarReady: true, slowModels: true, startNew: true, launch: 'none' },
+    { catalogState: 'ready', sidebarReady: false, slowModels: false, startNew: false, launch: 'none' },
+    ...(['read-only', 'invalid-loop', 'invalid-preset', 'invalid-bundle', 'superseded'] as const).map(
+      (launch) =>
+        ({
+          catalogState: 'ready',
+          sidebarReady: true,
+          slowModels: true,
+          startNew: true,
+          launch,
+        }) as const,
+    ),
   ] as const)(
-    'initializes a cloud frame through bootstrap (catalog=$catalogState, sidebarReady=$sidebarReady)',
-    async ({ catalogState, sidebarReady }) => {
+    'initializes a cloud frame through bootstrap (catalog=$catalogState, sidebarReady=$sidebarReady, slowModels=$slowModels, startNew=$startNew, launch=$launch)',
+    async ({ catalogState, sidebarReady, slowModels, startNew, launch }) => {
       installPublicFixture()
       const remote = 'https://8443-fixture.ap-shanghai.tencentags.com'
       const parentOrigin = 'http://localhost:4177'
@@ -2428,7 +2564,16 @@ describe('web session selection', () => {
         `${(Date.now() + 3600000).toString(36)}.${'a'.repeat(22)}.${'b'.repeat(43)}`,
       )
       const { backendFrameSource } = await import('../src/backends/workbench-state.js')
-      history.replaceState(null, '', backendFrameSource(remote, ''))
+      history.replaceState(null, '', backendFrameSource(remote, startNew ? '' : undefined))
+      if (slowModels) {
+        const address = new URL(location.href)
+        address.searchParams.set('prompt', 'prefilled URL prompt')
+        if (launch !== 'none') address.searchParams.set('preset', 'read-only')
+        if (launch === 'invalid-loop') address.searchParams.set('loop', 'missing@1')
+        if (launch === 'invalid-preset') address.searchParams.set('preset', 'missing')
+        if (launch === 'invalid-bundle') address.searchParams.set('bundle', 'missing#bundle')
+        history.replaceState(null, '', address)
+      }
       const meta = document.querySelector<HTMLMetaElement>('#agnes-config')
       if (!meta) throw new Error('missing cloud configuration')
       Object.assign(meta.dataset, { backendFrame: 'cloud', remote, parentOrigin })
@@ -2455,7 +2600,11 @@ describe('web session selection', () => {
       const nativeFetch = window.fetch
       const NativeSocket = window.WebSocket
       const catalog = deferred<Response>()
+      const modelRead = deferred<void>()
+      let modelReads = 0
       const model = { route: 'fixture-cloud', id: 'cloud-model' }
+      const alternative = { route: 'fixture-cloud', id: 'cloud-alternative' }
+      const demo = { route: 'demo', id: 'demo-model' }
       const requests: string[] = []
       const serviceInputs: unknown[] = []
       window.fetch = vi.fn<typeof fetch>(async (input, init) => {
@@ -2482,7 +2631,10 @@ describe('web session selection', () => {
             providers: [],
             bundles: [],
             presets: [{ id: 'workspace-write', isDefault: true }],
-            permissions: [{ id: 'workspace-write', isDefault: true }],
+            permissions: [
+              { id: 'workspace-write', isDefault: true },
+              { id: 'read-only', isDefault: false },
+            ],
             localPluginFolders: { home: '/synthetic/plugins', workspace: '/workspace/data/.agh/plugins' },
           })
         if (resource === '/admin/api/bundles') return Response.json({ catalog: [] })
@@ -2528,7 +2680,7 @@ describe('web session selection', () => {
             ctx.slots.register(
               { name: 'conversation.input.model.catalog', id: 'fixture-cloud-catalog', priority: 40 },
               (props: DshSlotProps) => {
-                expect(props.owner).toMatchObject({ remote: true, draft: true })
+                expect(props.owner).toMatchObject({ remote: true })
                 return createElement(CloudCatalog, {
                   actions: props.actions as Parameters<typeof CloudCatalog>[0]['actions'],
                 })
@@ -2542,9 +2694,17 @@ describe('web session selection', () => {
         on: vi.fn(),
         close: vi.fn(async () => undefined),
         request: vi.fn(async () => undefined),
-        apis: vi.fn(async () => ({ profile: { models: [model] } })),
+        apis: vi.fn(async () => {
+          if (slowModels && (++modelReads === 1 || launch === 'none')) await modelRead.promise
+          return { profile: { models: [demo, model, alternative] } }
+        }),
         config: {
-          get: vi.fn(async () => ({ configured: true, profile: 'cloud-fixture', accounts: [] })),
+          get: vi.fn(async () => ({
+            configured: true,
+            profile: 'cloud-fixture',
+            accounts: [],
+            provider: { route: demo.route, model: demo.id },
+          })),
           providers: vi.fn(async () => ({ providers: [] })),
         },
         workspace: {
@@ -2622,9 +2782,24 @@ describe('web session selection', () => {
           },
         })
         expect((document.getElementById('model') as HTMLButtonElement).disabled).toBe(true)
+        await vi.waitFor(() => expect(document.getElementById('model')?.textContent).not.toContain(demo.id))
         expect(client.session.new).not.toHaveBeenCalled()
+        if (slowModels) {
+          await vi.waitFor(() =>
+            expect((document.getElementById('prompt') as HTMLTextAreaElement)?.disabled).toBe(false),
+          )
+          expect((document.getElementById('prompt') as HTMLTextAreaElement).value).toBe(
+            'prefilled URL prompt',
+          )
+          editPrompt('draft retained while the model list is loading')
+          expect((document.getElementById('send') as HTMLButtonElement).disabled).toBe(true)
+          expect(client.session.new).not.toHaveBeenCalled()
+          if (launch === 'none') modelRead.resolve()
+        }
         await renderUI(async () =>
-          catalog.resolve(Response.json({ output: { models: catalogState === 'ready' ? [model] : [] } })),
+          catalog.resolve(
+            Response.json({ output: { models: catalogState === 'ready' ? [model, alternative] : [] } }),
+          ),
         )
         await vi.waitFor(() =>
           expect(
@@ -2634,6 +2809,68 @@ describe('web session selection', () => {
         await vi.waitFor(() =>
           expect((document.getElementById('prompt') as HTMLTextAreaElement).disabled).toBe(false),
         )
+        if (slowModels)
+          expect((document.getElementById('prompt') as HTMLTextAreaElement).value).toBe(
+            'draft retained while the model list is loading',
+          )
+        if (launch !== 'none') {
+          // The contributed catalog can finish while the first model read is still stalled.
+          await vi.waitFor(() => expect(modelReads).toBeGreaterThan(1))
+          await vi.waitFor(() =>
+            expect((document.getElementById('new') as HTMLButtonElement).disabled).toBe(false),
+          )
+          expect((document.getElementById('model') as HTMLButtonElement).disabled).toBe(true)
+          expect((document.getElementById('prompt') as HTMLTextAreaElement).disabled).toBe(false)
+          expect((document.getElementById('send') as HTMLButtonElement).disabled).toBe(true)
+          submit('must not create before validating launch choices')
+          expect(client.session.new).not.toHaveBeenCalled()
+          if (launch === 'superseded') {
+            // A new user-owned draft cancels the launch, including its pending read-only choice.
+            document.getElementById('new')?.click()
+            await vi.waitFor(() =>
+              expect((document.getElementById('model') as HTMLButtonElement).disabled).toBe(false),
+            )
+            modelRead.resolve()
+            await vi.waitFor(() => expect(modelReads).toBeGreaterThan(2))
+            expect(document.querySelector('[data-permission-label]')?.textContent).toContain('可修改工作区')
+          } else {
+            modelRead.resolve()
+            if (launch.startsWith('invalid-')) {
+              await vi.waitFor(() =>
+                expect(document.querySelector('.agh-notification-message[role="alert"]')).not.toBeNull(),
+              )
+              submit('invalid launch must remain blocked after the request finishes')
+              expect((document.getElementById('send') as HTMLButtonElement).disabled).toBe(true)
+              expect(client.session.new).not.toHaveBeenCalled()
+              // Recovery is an explicit new draft, not silently ignoring the rejected URL choices.
+              document.getElementById('new')?.click()
+              await vi.waitFor(() =>
+                expect((document.getElementById('model') as HTMLButtonElement).disabled).toBe(false),
+              )
+              editPrompt('new draft after rejected launch')
+              expect((document.getElementById('send') as HTMLButtonElement).disabled).toBe(false)
+              return
+            }
+            await vi.waitFor(() =>
+              expect(document.querySelector('[data-permission-label]')?.textContent).toContain('只读'),
+            )
+            const fresh = session('read-only-cloud', async () => idleTimeline('read-only-cloud', demo))
+            client.session.new.mockResolvedValue(fresh)
+            binding.bindWebSession.mockImplementation((selected: SessionDouble) => ({
+              session: selected,
+              offPermission: vi.fn(),
+            }))
+            submit('launch parameters have now been validated')
+            await vi.waitFor(() => expect(fresh.prompt).toHaveBeenCalled())
+            expect(client.session.new).toHaveBeenCalledWith(
+              expect.objectContaining({ permission: 'read-only' }),
+            )
+            expect(fresh.setModel).toHaveBeenCalledWith(
+              expect.objectContaining({ route: model.route, model: model.id }),
+            )
+            return
+          }
+        }
         editPrompt('cloud draft without pressing plus')
         await vi.waitFor(() =>
           expect((document.getElementById('send') as HTMLButtonElement).disabled).toBe(
@@ -2644,21 +2881,86 @@ describe('web session selection', () => {
           catalogState !== 'ready',
         )
         if (catalogState === 'ready') {
+          // A cloud draft must select a listed cloud model, rather than silently creating a demo session.
+          expect(document.querySelector('[data-model-label]')?.textContent).toContain(model.id)
+          if (sidebarReady && !slowModels) {
+            for (let draft = 0; draft < 2; draft++) {
+              document.getElementById('new')?.click()
+              await vi.waitFor(() =>
+                expect((document.getElementById('model') as HTMLButtonElement).disabled).toBe(false),
+              )
+              expect(document.querySelector('[data-model-label]')?.textContent).toContain(model.id)
+              editPrompt('a new draft keeps a permitted default without refreshing the catalog')
+              expect((document.getElementById('send') as HTMLButtonElement).disabled).toBe(false)
+            }
+          }
           expect((document.getElementById('composer-attach') as HTMLButtonElement).disabled).toBe(false)
           document.getElementById('model')?.click()
           await openModelList()
           expect(modelMenu().textContent).toContain(model.id)
+          expect(modelMenu().textContent).not.toContain(demo.id)
           modelMenu().querySelector<HTMLElement>('[role="option"]')?.click()
           await vi.waitFor(() =>
             expect(document.getElementById('model')?.getAttribute('aria-label')).toContain(model.id),
           )
+          await vi.waitFor(() => expect(document.getElementById('model-listbox')).toBeNull())
         }
         expect(document.querySelector('[data-testid="first-run-guide"]')).toBeNull()
         expect(new URL(location.href).searchParams.get('new')).toBe('1')
         expect(requests.every((url) => new URL(url).origin === location.origin)).toBe(true)
         expect(client.session.new).not.toHaveBeenCalled()
         expect(binding.loadWebSession).not.toHaveBeenCalled()
+        if (catalogState === 'ready' && !sidebarReady && startNew) {
+          const fresh = session('fresh-cloud', async () => idleTimeline('fresh-cloud', demo))
+          client.session.new.mockResolvedValue(fresh)
+          binding.bindWebSession.mockImplementation((selected: SessionDouble) => ({
+            session: selected,
+            offPermission: vi.fn(),
+          }))
+          submit('send with the listed cloud model instead of the backend demo default')
+          await vi.waitFor(() => expect(fresh.prompt).toHaveBeenCalled())
+          expect(fresh.setModel).toHaveBeenCalledWith(
+            expect.objectContaining({
+              slot: 'primary',
+              route: model.route,
+              model: model.id,
+            }),
+          )
+          expect(fresh.setModel.mock.invocationCallOrder[0]).toBeLessThan(
+            fresh.prompt.mock.invocationCallOrder[0] ?? 0,
+          )
+        }
+        if (catalogState === 'ready' && sidebarReady && !slowModels) {
+          document.getElementById('model')?.click()
+          await openModelList()
+          modelMenu().querySelectorAll<HTMLElement>('[role="option"]')[1]?.click()
+          await vi.waitFor(() =>
+            expect(document.querySelector('[data-model-label]')?.textContent).toContain(alternative.id),
+          )
+          document.getElementById('new')?.click()
+          await vi.waitFor(() =>
+            expect((document.getElementById('model') as HTMLButtonElement).disabled).toBe(false),
+          )
+          expect(document.querySelector('[data-model-label]')?.textContent).toContain(alternative.id)
+          const legacy = session('legacy-demo', async () => idleTimeline('legacy-demo', demo))
+          binding.loadWebSession.mockResolvedValue({ session: legacy, offPermission: vi.fn() })
+          await selectionController.open?.('legacy-demo')
+          await vi.waitFor(() =>
+            expect(document.querySelector('[data-model-label]')?.textContent).toBe(demo.id),
+          )
+          editPrompt('legacy model requires an explicit switch')
+          await vi.waitFor(() =>
+            expect((document.getElementById('send') as HTMLButtonElement).disabled).toBe(true),
+          )
+          expect(document.body.textContent).toContain('这个会话原来的模型已不可用。')
+          expect(legacy.setModel).not.toHaveBeenCalled()
+          document.getElementById('model')?.click()
+          await openModelList()
+          expect(modelMenu().textContent).toContain(model.id)
+          expect(modelMenu().textContent).not.toContain(demo.id)
+        }
       } finally {
+        modelRead.resolve()
         catalog.resolve(Response.json({ output: { models: [] } }))
         window.fetch = nativeFetch
         window.WebSocket = NativeSocket
@@ -4528,48 +4830,74 @@ describe('incremental opening', () => {
   })
 })
 
-it('reads the plugin roster, skins and models once per burst of package notices', async () => {
-  installPublicFixture()
-  const on = vi.fn()
-  const old = session('old', async () => idleTimeline('old'))
-  const request = vi.fn(async (_method: string) => undefined)
-  const config = vi.fn(async () => ({ configured: true, profile: 'local-dev' }))
-  const skins = vi.fn(async () => ({ revision: 'r1', skins: [] }))
-  sdk.createClient.mockReturnValue({
-    initialize: vi.fn(initialized),
-    on,
-    close: vi.fn(async () => undefined),
-    request,
-    apis: vi.fn(async () => ({ profile: { models: [{ route: 'local', id: 'model-a' }] } })),
-    config: { get: config, providers: vi.fn(async () => ({ providers: [] })) },
-    clientModules: { list: vi.fn(async () => ({ revision: 'r1', modules: [], statuses: [], rows: [] })) },
-    skins: { list: skins },
-    workspace: { list: vi.fn(async () => ({ items: [] })) },
-    session: { list: vi.fn(async () => ({ items: [{ sessionId: 'old', title: 'Old' }] })) },
-    approval: { list: vi.fn(async () => ({ decisions: [] })), decide: vi.fn(async () => undefined) },
-  })
-  binding.loadWebSession.mockResolvedValue({ session: old, offPermission: vi.fn() })
-  await bootApp()
-  await vi.waitFor(() => expect(old.controls).toHaveBeenCalled())
-  await new Promise((resolve) => setTimeout(resolve, 300))
-  const rosters = () =>
-    request.mock.calls.filter(([method]) => method === '_agnes/v1/applications.get').length
-  const reads = { rosters: rosters(), configs: config.mock.calls.length, skins: skins.mock.calls.length }
-  const notice = (kind: string) => {
-    for (const [name, listener] of on.mock.calls)
-      if (name === 'notice') listener({ kind, detail: { profile: 'local-dev' } })
-  }
-  for (const kind of ['tree_changed', 'tree_changed', 'packages_changed']) notice(kind)
-  await vi.waitFor(() => expect(rosters()).toBeGreaterThan(reads.rosters))
-  await new Promise((resolve) => setTimeout(resolve, 300))
-  expect(rosters()).toBe(reads.rosters + 1)
-  expect(config).toHaveBeenCalledTimes(reads.configs + 1)
-  expect(skins).toHaveBeenCalledTimes(reads.skins + 1)
-  notice('packages_changed')
-  await vi.waitFor(() => expect(rosters()).toBe(reads.rosters + 2))
-  await vi.waitFor(() => expect(config).toHaveBeenCalledTimes(reads.configs + 2))
-  await vi.waitFor(() => expect(skins).toHaveBeenCalledTimes(reads.skins + 2))
-})
+it.each([false, true])(
+  'coalesces package notices and revalidates the roster before model refresh finishes on reconnect (saved session: %s)',
+  async (savedSession) => {
+    installPublicFixture()
+    if (!savedSession) history.replaceState(null, '', '/?new=1#test-launcher-token')
+    const on = vi.fn()
+    const old = session('old', async () => idleTimeline('old'))
+    const request = vi.fn(async (_method: string) => undefined)
+    const config = vi.fn(async () => ({ configured: true, profile: 'local-dev' }))
+    const skins = vi.fn(async () => ({ revision: 'r1', skins: [] }))
+    sdk.createClient.mockReturnValue({
+      initialize: vi.fn(initialized),
+      on,
+      close: vi.fn(async () => undefined),
+      request,
+      apis: vi.fn(async () => ({ profile: { models: [{ route: 'local', id: 'model-a' }] } })),
+      config: { get: config, providers: vi.fn(async () => ({ providers: [] })) },
+      clientModules: { list: vi.fn(async () => ({ revision: 'r1', modules: [], statuses: [], rows: [] })) },
+      skins: { list: skins },
+      workspace: { list: vi.fn(async () => ({ items: [] })) },
+      session: {
+        list: vi.fn(async () => ({ items: savedSession ? [{ sessionId: 'old', title: 'Old' }] : [] })),
+      },
+      approval: { list: vi.fn(async () => ({ decisions: [] })), decide: vi.fn(async () => undefined) },
+    })
+    binding.loadWebSession.mockResolvedValue({ session: old, offPermission: vi.fn() })
+    await bootApp()
+    if (savedSession) await vi.waitFor(() => expect(old.controls).toHaveBeenCalled())
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    const rosters = () =>
+      request.mock.calls.filter(([method]) => method === '_agnes/v1/applications.get').length
+    const reads = { rosters: rosters(), configs: config.mock.calls.length, skins: skins.mock.calls.length }
+    const notice = (kind: string) => {
+      for (const [name, listener] of on.mock.calls)
+        if (name === 'notice') listener({ kind, detail: { profile: 'local-dev' } })
+    }
+    for (const kind of ['tree_changed', 'tree_changed', 'packages_changed']) notice(kind)
+    await vi.waitFor(() => expect(rosters()).toBeGreaterThan(reads.rosters))
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    expect(rosters()).toBe(reads.rosters + 1)
+    expect(config).toHaveBeenCalledTimes(reads.configs + 1)
+    expect(skins).toHaveBeenCalledTimes(reads.skins + 1)
+    notice('packages_changed')
+    await vi.waitFor(() => expect(rosters()).toBe(reads.rosters + 2))
+    await vi.waitFor(() => expect(config).toHaveBeenCalledTimes(reads.configs + 2))
+    await vi.waitFor(() => expect(skins).toHaveBeenCalledTimes(reads.skins + 2))
+    const recoveringConfig = deferred<{ configured: boolean; profile: string }>()
+    const beforeRecovery = rosters()
+    const connection = (event: string) => {
+      for (const [name, listener] of on.mock.calls) if (name === event) listener()
+    }
+    try {
+      connection('reconnecting')
+      // Let the offline invalidation finish before returning online; it cannot stand in for recovery.
+      await new Promise((resolve) => setTimeout(resolve, 300))
+      const beforeReconnect = config.mock.calls.length
+      // Other controls also read configuration on reconnect. Hold every read so the model
+      // refresh cannot finish, without coupling this regression to those controls' read counts.
+      config.mockImplementation(() => recoveringConfig.promise)
+      connection('reconnected')
+      await vi.waitFor(() => expect(config.mock.calls.length).toBeGreaterThan(beforeReconnect))
+      await vi.waitFor(() => expect(rosters()).toBeGreaterThan(beforeRecovery))
+    } finally {
+      config.mockResolvedValue({ configured: true, profile: 'local-dev' })
+      recoveringConfig.resolve({ configured: true, profile: 'local-dev' })
+    }
+  },
+)
 
 it('renders Computer Use in the application and retires its late operation reply on pagehide', async () => {
   installPublicFixture()

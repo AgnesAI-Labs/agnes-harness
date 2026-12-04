@@ -125,6 +125,13 @@ export type {
   InitializeMeta,
   JobIdParams,
   JobIdResult,
+  MediaCandidate,
+  MediaCandidateSource,
+  MediaCatalogResult,
+  MediaKind,
+  MediaReferenceImage,
+  MediaSlotSelection,
+  MediaWire,
   ModelRequestAttempt,
   ModelRequestClearParams,
   ModelRequestClearResult,
@@ -682,6 +689,7 @@ export * from './remote-frontend.js'
 export * from './resource-control.js'
 export * from './runtime-admin.js'
 export * from './runtime-target-artifact.js'
+export type { RuntimeVersionQueryPort } from './runtime-version.js'
 export * from './schedules.js'
 export * from './sequence.js'
 export { validateExtensionCall, validateExtensionCallError, validateServiceCapability } from './services.js'

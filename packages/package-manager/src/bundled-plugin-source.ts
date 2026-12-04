@@ -23,7 +23,7 @@ export const BUNDLED_HELPERS = Object.freeze([
   {
     name: 'plugin-helper',
     id: '@agnes/plugin-helper',
-    version: '0.2.45',
+    version: '0.2.47',
     license: 'Apache-2.0',
     ref: 'file:./bundled-plugins/plugin-helper',
   },
@@ -38,7 +38,7 @@ export const BUNDLED_HELPERS = Object.freeze([
   {
     name: 'deliverables-ui',
     id: '@agnes/deliverables-ui',
-    version: '0.1.6',
+    version: '0.1.9',
     license: 'Apache-2.0',
     ref: 'file:./bundled-plugins/deliverables-ui',
     optionalUnderCeiling: true,

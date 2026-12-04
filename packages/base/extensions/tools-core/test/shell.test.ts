@@ -290,29 +290,45 @@ describe('shell', () => {
   })
 
   it.each([
-    [true, 'E_ACL_ACCESS_DENIED', 'WRITE_DAC and WRITE_OWNER'],
-    [false, 'E_ACL_ACCESS_DENIED', 'WRITE_DAC and WRITE_OWNER'],
-    [true, 'E_POWERSHELL_UNAVAILABLE', 'AGNES_POWERSHELL=auto'],
-    [false, 'E_POWERSHELL_UNAVAILABLE', 'AGNES_POWERSHELL=auto'],
-  ] as const)('explains Windows setup failure with jobs=%s and code=%s', async (useJobs, code, advice) => {
-    const denied = Object.assign(new Error('/private/native-detail'), { code })
-    const ctx = fakeToolContext({
-      exec: () => {
+    [true, 'E_ACL_ACCESS_DENIED', 'WRITE_DAC and WRITE_OWNER', 5, 'E_ACL_ACCESS_DENIED, Win32 5'],
+    [false, 'E_ACL_ACCESS_DENIED', 'WRITE_DAC and WRITE_OWNER', 5, 'E_ACL_ACCESS_DENIED, Win32 5'],
+    [true, 'E_ACL_ACCESS_DENIED', 'use file tools', '/private/native-detail', 'E_ACL_ACCESS_DENIED'],
+    [false, 'E_ACL_ACCESS_DENIED', 'use file tools', undefined, 'E_ACL_ACCESS_DENIED'],
+    [true, 'E_ACL_ROOT_OVERLAP', 'agh doctor', undefined, 'E_ACL_ROOT_OVERLAP'],
+    [false, 'E_ACL_STATE_UNSAFE', 'agh doctor', undefined, 'E_ACL_STATE_UNSAFE'],
+    [true, 'E_POWERSHELL_UNAVAILABLE', 'AGNES_POWERSHELL=auto', undefined, 'E_POWERSHELL_UNAVAILABLE'],
+    [false, 'E_POWERSHELL_UNAVAILABLE', 'AGNES_POWERSHELL=auto', 5, 'E_POWERSHELL_UNAVAILABLE, Win32 5'],
+    [true, 'EIO', 'Check whether the command ran', 193, 'EIO, Win32 193'],
+    [false, 'EIO', 'Check whether the command ran', 193, 'EIO, Win32 193'],
+  ] as const)(
+    'explains Windows setup failure with jobs=%s and code=%s',
+    async (useJobs, code, advice, win32Code, diagnostic) => {
+      const cause = Object.assign(new Error('/private/native-detail'), { win32Code })
+      const denied = new Error('/private/setup-detail', { cause })
+      Object.assign(denied, { code, ...(code.startsWith('E_ACL_') ? {} : { win32Code }) })
+      const ctx = fakeToolContext({
+        exec: () => {
+          throw denied
+        },
+      })
+      const jobs = new ShellJobs()
+      vi.spyOn(jobs, 'start').mockRejectedValue(denied)
+      ctx.sandbox.openProcess = async () => {
         throw denied
-      },
-    })
-    const jobs = new ShellJobs()
-    vi.spyOn(jobs, 'start').mockRejectedValue(denied)
-    ctx.sandbox.openProcess = async () => {
-      throw denied
-    }
-    const result = await createShellTool(useJobs ? jobs : undefined).execute({ command: 'echo ready' }, ctx)
-    expect(result.isError).toBe(true)
-    expect(result.details).toMatchObject({ code })
-    expect(textOf(result)).toContain('command did not start')
-    expect(textOf(result)).toContain(advice)
-    expect(textOf(result)).not.toContain('/private/native-detail')
-  })
+      }
+      const result = await createShellTool(useJobs ? jobs : undefined).execute({ command: 'echo ready' }, ctx)
+      expect(result.isError).toBe(true)
+      const fields = typeof win32Code === 'number' ? { code, win32Code } : { code }
+      expect(result.details).toEqual(fields)
+      expect(result.structured).toEqual(fields)
+      if (code === 'EIO') expect(textOf(result)).not.toContain('command did not start')
+      else expect(textOf(result)).toContain('command did not start')
+      expect(textOf(result)).toContain(`(${diagnostic})`)
+      expect(textOf(result)).toContain(advice)
+      expect(textOf(result)).not.toContain('/private/native-detail')
+      expect(textOf(result)).not.toContain('/private/setup-detail')
+    },
+  )
 
   it.each([
     [true, true],
@@ -1032,4 +1048,84 @@ it('reports measured descendant cleanup and PowerShell wrapper guidance, without
     expect(timeout).toContain('do not rerun it unchanged')
     if (i === 2) expect(timeout).toContain('timed out 2 times')
   }
+})
+
+describe('shell when a sandboxed command reports a permission error', () => {
+  const NOTE = 'may have blocked a path outside the folders this session may read or write'
+  type Level = 'full' | 'partial' | 'none'
+  const sandboxed = (base: ReturnType<typeof fakeToolContext>, level: Level = 'full') => ({
+    ...base,
+    sandbox: {
+      ...base.sandbox,
+      enforcement: () => ({ level, scope: level === 'none' ? [] : ['file' as const] }),
+    },
+  })
+  const viaJob = (stdout: string, stderr: string, code: number, level?: Level) => {
+    const jobs = new ShellJobs()
+    const view = { id: 'job-1', status: code === 0 ? 'completed' : 'failed', stdout, stderr, code }
+    vi.spyOn(jobs, 'start').mockResolvedValue({ ...view, status: 'running', code: null } as never)
+    vi.spyOn(jobs, 'wait').mockResolvedValue(view as never)
+    return createShellTool(jobs).execute({ command: 'touch ~/x' }, sandboxed(fakeToolContext(), level))
+  }
+  const viaExec = (stdout: string, stderr: string, code: number, level?: Level) =>
+    shellTool.execute(
+      { command: 'touch ~/x' },
+      sandboxed(fakeToolContext({ exec: () => ({ code, stdout, stderr }) }), level),
+    )
+
+  it.each([
+    ['a session job', viaJob],
+    ['the foreground executor', viaExec],
+  ] as const)('through %s, says the sandbox may have blocked it', async (_path, run) => {
+    for (const line of [
+      'touch: /etc/agh-test: Operation not permitted',
+      'bash: /etc/hosts: Permission denied',
+      "touch: cannot touch '/usr/x': Read-only file system",
+    ]) {
+      const text = textOf(await run('', `${line}\n`, 1))
+      expect(text).toContain(NOTE)
+      expect(text.indexOf(NOTE)).toBeGreaterThan(text.indexOf(line))
+      expect(text).toMatch(/\[exit 1\]$/)
+    }
+  })
+
+  it.each([
+    ['a session job', viaJob],
+    ['the foreground executor', viaExec],
+  ] as const)(
+    'through %s, adds nothing unsandboxed, on success, or without the error',
+    async (_path, run) => {
+      expect(textOf(await run('', 'touch: x: Operation not permitted\n', 1, 'none'))).not.toContain(NOTE)
+      // full-access without a working OS backend still reports partial file scope; nothing confines it.
+      expect(textOf(await run('', 'touch: x: Operation not permitted\n', 1, 'partial'))).not.toContain(NOTE)
+      expect(textOf(await run('Permission denied is a phrase\n', '', 0))).not.toContain(NOTE)
+      expect(textOf(await run('', 'make: *** [all] Error 2\n', 2))).not.toContain(NOTE)
+      // ssh and login refusals say "Permission denied" too, about credentials, not files.
+      expect(textOf(await run('', 'git@github.com: Permission denied (publickey).\n', 128))).not.toContain(
+        NOTE,
+      )
+      expect(textOf(await run('', 'Permission denied, please try again.\n', 255))).not.toContain(NOTE)
+    },
+  )
+
+  it('asks for access only when someone can be asked', async () => {
+    const line = 'bash: /etc/hosts: Permission denied\n'
+    const unattended = textOf(await viaExec('', line, 1))
+    expect(unattended).toContain('report that the sandbox blocks it')
+    expect(unattended).not.toContain('ask the user')
+    const base = sandboxed(fakeToolContext({ exec: () => ({ code: 1, stdout: '', stderr: line }) }))
+    const attended = {
+      ...base,
+      tools: {
+        ...base.tools,
+        availability: (name: string) =>
+          name === 'ask_user_question'
+            ? { status: 'offered' as const, message: 'offered' }
+            : { status: 'unavailable' as const, message: 'no' },
+      },
+    }
+    expect(textOf(await shellTool.execute({ command: 'touch ~/x' }, attended))).toContain(
+      'ask the user to allow access to it',
+    )
+  })
 })

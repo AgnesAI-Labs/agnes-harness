@@ -12,7 +12,7 @@ import {
   saveToWorkspace,
 } from '@agnes/core'
 import { actor, fakeProvider, openSession, sent, textTurn } from '@agnes/core/testkit'
-import type { MemoryProvider } from '@agnes/extension-api'
+import type { MemoryProvider, MemorySession } from '@agnes/extension-api'
 import { REVIEW_AFTER_MS, RefinementRegistry } from '@agnes/host-infrastructure/refinement-registry'
 import type { InferenceEvent, ModelRecord, Provider, RequestBody } from '@agnes/protocol'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -29,7 +29,14 @@ import { requestRefinement, saveEntryToWorkspace } from '../../src/runtime/sessi
  */
 
 const dirs: string[] = []
-afterEach(() => {
+// A session holds its SQLite index open until closed, and Windows cannot remove an open file.
+const sessions: MemorySession[] = []
+const opened = (session: MemorySession): MemorySession => {
+  sessions.push(session)
+  return session
+}
+afterEach(async () => {
+  for (const session of sessions.splice(0)) await session.close?.()
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
 })
 
@@ -152,18 +159,20 @@ async function setup(o: {
   const sw = { enabled: true, mode: o.mode ?? 'auto', revision: 'r1' } as const
   const switchState: { enabled: boolean; mode: 'manual' | 'auto'; revision: string } = { ...sw }
   const registry = () => new RefinementRegistry(dataDir, root, clock)
-  const openMemory = (sessionKey: string) =>
+  const connect = (sessionKey: string) =>
     memoryProvider().open({
       home,
       workspaceRoot: root,
       sessionKey,
       validity: registryView(registry(), clock),
     })
+  // What the fixture and the test open is closed after the test; the save service closes what it opens.
+  const openMemory = (sessionKey: string) => opened(connect(sessionKey))
   if (!o.home) await openMemory(WORKSPACE_MEMORY_KEY).configure({ mode: 'auto' })
   const saves = createWorkspaceSave({
     registry: () => registry(),
     settings: () => ({ ...switchState }),
-    memory: () => openMemory(WORKSPACE_MEMORY_KEY),
+    memory: () => connect(WORKSPACE_MEMORY_KEY),
     clock,
   })
   const workspaceRefs = createWorkspaceRefs({
@@ -378,12 +387,14 @@ describe('the entry points against the real save path', () => {
     // The person deletes the paragraph from the memory file: a revocation.
     const memory = await t.memoryText()
     expect(memory).toContain(BODY)
-    const file = memoryProvider().open({
-      home: join(t.root, '..'),
-      workspaceRoot: t.root,
-      sessionKey: WORKSPACE_MEMORY_KEY,
-      validity: registryView(t.registry(), () => t.now.value),
-    })
+    const file = opened(
+      memoryProvider().open({
+        home: join(t.root, '..'),
+        workspaceRoot: t.root,
+        sessionKey: WORKSPACE_MEMORY_KEY,
+        validity: registryView(t.registry(), () => t.now.value),
+      }),
+    )
     await file.editFile('MEMORY.md', '', (await file.readFile('MEMORY.md')).hash)
     // The model saves the same content under another id: refused as revoked, whatever it says.
     const outcome = await refinementFacade(t.session).propose(

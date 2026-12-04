@@ -67,7 +67,7 @@ Fan-out 限制统计并发预约：创建、执行、等待人类和恢复占用
 或收集结果不会消耗终身配额。已有排队续作时，预约保留至队列处理完。审批等待仍遵守配置的
 超时；无人回答时如实报告不可用原因。
 
-默认并发子任务上限为 **4**，由所选预设的 `subagent.max_fan_out` 控制，`subagent.max_depth` 限制嵌套深度。应用最多 **64** 个 `delegableAgents` 是目录上限，不代表可以同时运行 64 个子任务。
+默认并发子任务上限为 **8**，由所选预设的 `subagent.max_fan_out` 控制，`subagent.max_depth` 限制嵌套深度。应用最多 **64** 个 `delegableAgents` 是目录上限，不代表可以同时运行 64 个子任务。
 
 ## 工具
 
@@ -126,8 +126,11 @@ Web 通过现有语言目录翻译角色、子会话标签、内置操作标题�
 - `subagent_list` 列出会话里的进程内子代理和已跟踪的外部子代理。
 - `subagent_send_message` 送出后续消息，在消息被接受时返回。
 - `subagent_interrupt` 停止当前回合，子代理保持打开。
+- `subagent_pause` / `subagent_resume` 在检查点边界暂停运行中的子代理，并在之后恢复。
+- `subagent_close` 干净关闭可继续的子代理。
+- `subagent_recap` 汇总单个子代理或会话子任务树经后端核实的状态与结果。
 
-`subagent_collect` 在可继续回合停住后报告 `idle`。`list_subagent_models` 列出父会话允许选择的模型，不包含凭据未能解析的路由（按请求认证的 OAuth 路由除外）；在这类模型上启动子代理，或使用不存在的模型名，会在创建子代理之前被拒绝，工具结果写明模型和原因。保存带密钥的模型配置后，该路由重新出现在列表中。子代理因回合出错而以 `failed` 结束时，带 `wait: true` 的 `subagent_spawn` 和 `subagent_collect` 返回错误结果，在子代理已写出的文本之前给出错误码和截断后的消息（`details.error`）。因预算或步数上限停止的子代理也返回错误结果，并写明是哪个上限（`details.stopReason`）。被取消的子代理在 `subagent_cancel` 和 `subagent_collect` 的结果中都是 `cancelled`，不是错误结果。fork/spawn 接受 `toolFilter: { allow?, deny? }`，按工具名精确匹配，deny 优先；披露、执行、后续注册和后代都受限制。官方工具默认拒绝四个 `schedule_*` 管理工具。
+`subagent_collect` 在可继续回合停住后报告 `idle`。`list_subagent_models` 列出父会话允许选择的模型，不包含凭据未能解析的路由（按请求认证的 OAuth 路由除外）；在这类模型上启动子代理，或使用不存在的模型名，会在创建子代理之前被拒绝，工具结果写明模型和原因。保存带密钥的模型配置后，该路由重新出现在列表中。子代理因回合出错而以 `failed` 结束时，带 `wait: true` 的 `subagent_spawn` 和 `subagent_collect` 返回错误结果，在子代理已写出的文本之前给出错误码和截断后的消息（`details.error`）。因预算或步数上限停止的子代理也返回错误结果，并写明是哪个上限（`details.stopReason`）。被取消的子代理在 `subagent_cancel` 和 `subagent_collect` 的结果中都是 `cancelled`，不是错误结果。fork/spawn 接受 `toolFilter: { allow?, deny? }`，按工具名精确匹配，deny 优先；披露、执行、后续注册和后代都受限制。官方工具默认拒绝四个 `schedule_*` 管理工具以及六个交互/界面工具（`present`、`ui_guide`、`ui_render`、`ui_update`、`ui_close`、`ask_user_question`）。
 
 ## 完成通知
 

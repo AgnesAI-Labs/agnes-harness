@@ -1,0 +1,152 @@
+@layer app {
+  /* Plugin & Skill Marketplaces: AGH Graphite + Indigo adaptation of dual-segment catalog layout. */
+  .plugins-market-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--s12);
+  }
+  .plugins-market-toolbar-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: var(--s8);
+    flex: 1 1 18rem;
+    min-width: 0;
+  }
+  .plugins-market-toolbar-controls .agh-search-bar {
+    flex: 1 1 14rem;
+    min-width: 0;
+  }
+  .plugins-segment-label {
+    display: inline-flex;
+    align-items: center;
+    gap: calc(var(--s4) + var(--s2));
+  }
+  .plugins-market-sections {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--s20, 1.25rem);
+  }
+  .plugins-market-section {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--s10);
+  }
+  .plugins-market-section-head h2 {
+    margin: 0;
+    display: inline-flex;
+    align-items: center;
+    gap: calc(var(--s4) + var(--s2));
+    color: var(--agnes-text-secondary);
+    font-size: var(--font-size-caption);
+    font-weight: var(--font-weight-semibold, 600);
+    line-height: 1.25rem;
+  }
+  .plugins-market-section-count {
+    color: var(--agnes-text-tertiary);
+    font-weight: 400;
+    font-variant-numeric: tabular-nums;
+  }
+  .plugins-market-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--s12);
+  }
+  @media (max-width: 720px) {
+    .plugins-market-grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+  .plugins-market-fold {
+    display: flex;
+    justify-content: flex-start;
+  }
+  .plugins-market-fold .agnes-ui-button {
+    padding-inline: 0;
+  }
+
+  /* Pushed Detail Page for Skill Market */
+  .plugins-market-detail {
+    display: grid;
+    gap: var(--s20, 1.25rem);
+  }
+  .plugins-market-detail-head {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--s12);
+  }
+  .plugins-market-detail-desc {
+    margin: 0 0 var(--s4);
+    color: var(--agnes-text-secondary);
+    font-size: var(--font-size-body);
+    line-height: 1.6;
+  }
+  .plugins-market-detail-block {
+    display: grid;
+    gap: var(--s8);
+  }
+  .plugins-market-detail-block h3 {
+    margin: 0;
+    color: var(--agnes-text-primary);
+    font-size: var(--font-size-sm);
+    font-weight: var(--font-weight-semibold, 600);
+  }
+  .plugins-market-detail-notes {
+    margin: 0;
+    padding: var(--s10) var(--s12);
+    border: 1px solid var(--agnes-status-info-border);
+    border-radius: var(--radius-md);
+    background: var(--agnes-status-info-bg);
+    color: var(--agnes-status-info-text);
+    font-size: var(--font-size-caption);
+    line-height: 1.5;
+  }
+  .plugins-market-code {
+    margin: 0;
+    padding: var(--s10) var(--s12);
+    border: 1px solid var(--agnes-line-primary);
+    border-radius: var(--radius-md);
+    background: var(--agnes-bg-code);
+    color: var(--agnes-text-primary);
+    font-family: var(--font-mono);
+    font-size: var(--font-size-caption);
+    overflow-x: auto;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  .plugins-market-cred-fields {
+    display: grid;
+    gap: var(--s12);
+  }
+  .plugins-market-examples {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--s8);
+  }
+  .plugins-market-files {
+    display: flex;
+    flex-wrap: wrap;
+    gap: calc(var(--s4) + var(--s2));
+  }
+  .plugins-market-files code {
+    padding: var(--s2) var(--s8);
+    border: 1px solid var(--agnes-line-primary);
+    border-radius: var(--radius-sm);
+    background: var(--agnes-bg-subtle);
+    color: var(--agnes-text-secondary);
+    font-size: var(--font-size-xs);
+  }
+  .plugins-market-footer {
+    margin: var(--s8) 0 0;
+    padding-top: var(--s12);
+    border-top: 1px solid var(--agnes-line-primary);
+    display: flex;
+    align-items: center;
+    gap: calc(var(--s4) + var(--s2));
+    color: var(--agnes-text-tertiary);
+    font-size: var(--font-size-caption);
+  }
+}

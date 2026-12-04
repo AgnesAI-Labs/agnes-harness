@@ -55,6 +55,8 @@ type RemoteContent = { type: 'text'; text: string } | { type: 'image'; data: str
 export type RemoteToolIndexRow = { name: string; description: string; schema: string }
 /** A remote tool left out of registration, and why; `name` only when it is a usable remote name. */
 export type McpSkippedTool = NonNullable<McpStatus['skippedTools']>[number]
+/** A remote tool the model is shown under a changed name: its remote `name`, offered `as`. */
+export type McpRenamedTool = Readonly<{ name: string; as: string }>
 export type McpCheckedCatalog = Readonly<{
   tools: readonly McpRemoteTool[]
   skipped: readonly McpSkippedTool[]
@@ -576,6 +578,9 @@ export async function registerRemoteToolsStrict(
      *  status/health info independent of whether this server's tools are eagerly disclosed or
      *  deferred to `tool_search`. */
     onRemoteCatalog?: (remote: readonly McpRemoteTool[], skipped: readonly McpSkippedTool[]) => void
+    /** After names are allocated: the skipped tools, and each tool whose model-facing name is not
+     *  the plain `mcp__<server>__<tool>` spelling (a hash was added). */
+    onAdjusted?: (skipped: readonly McpSkippedTool[], renamed: readonly McpRenamedTool[]) => void
     claimedNames?: Set<string>
     catalog?: readonly McpRemoteTool[]
     /**
@@ -612,6 +617,12 @@ export async function registerRemoteToolsStrict(
       reserved.add(name)
       allocated.push({ tool, name })
     }
+    opts.onAdjusted?.(
+      skipped,
+      allocated
+        .filter((row) => row.name !== `${mcpStablePrefix(cfg.id)}${row.tool.name}`)
+        .map((row) => ({ name: row.tool.name, as: row.name })),
+    )
     const definitions = allocated.map((row) => remoteDefinition(conn, cfg, row.tool, mediaLimits, row.name))
     const admitted = admitMcpResourceTools(conn, cfg, reserved, (name) =>
       host.self.log.warn('MCP resource tool name conflicts with a registered tool', { id: cfg.id, name }),

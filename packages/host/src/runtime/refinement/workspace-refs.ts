@@ -1,12 +1,15 @@
 import type { RefinementWorkspaceRefs, SavedEntry, WorkspaceReference } from '@agnes/core'
 import type { MemorySession } from '@agnes/extension-api'
 import {
+  dependencyDeadline,
   normalizedContentHash,
   REVIEW_AFTER_MS,
   RefinementRegistry,
   type RegistryParagraph,
   type RegistrySkill,
 } from '@agnes/host-infrastructure/refinement-registry'
+import { sha256Hex } from '@agnes/protocol'
+import { fileRevisionGuard, paragraphVisibility } from './paragraph-visibility.js'
 import { registryView } from './registry-view.js'
 import { SECRET_LIKE } from './save-rules.js'
 import { workspaceSkillText } from './skill-drafts.js'
@@ -40,22 +43,6 @@ function inForce(registry: RefinementRegistry, now: number): RegistryParagraph[]
 }
 
 /**
- * The managed paragraphs of the stored memory index by id, or undefined when they cannot be read for
- * the agent: no memory, a provider without paragraph access, memory switched off, or a failed read.
- */
-async function storedParagraphs(memory: MemorySession | undefined, sessionKey: string) {
-  if (!memory || typeof memory.paragraphs !== 'function') return undefined
-  try {
-    if ((await memory.inspect()).settings.mode === 'off') return undefined
-    const port = memory.paragraphs({ sessionKey, turn: 0 }, new AbortController().signal)
-    const { paragraphs } = await port.list()
-    return new Map(paragraphs.map((p) => [p.id, p.text]))
-  } catch {
-    return undefined
-  }
-}
-
-/**
  * The managed paragraphs of one layer by id, for the snapshot: `null` when that layer is not read for
  * the agent (no memory, no paragraph access, memory off, user memory not enabled). A failed read throws:
  * it must never pass for "nothing saved", which would withdraw what the model was given.
@@ -64,20 +51,48 @@ async function layerParagraphs(
   memory: MemorySession | undefined,
   sessionKey: string,
   layer: 'workspace' | 'user',
-): Promise<ReadonlyMap<string, string> | null> {
+  registry: RefinementRegistry,
+  clock: () => number,
+  futureExpiry?: (at: number) => void,
+) {
   const open = layer === 'user' ? memory?.userParagraphs : memory?.paragraphs
   if (!memory || typeof open !== 'function') return null
   const settings = (await memory.inspect()).settings
   if (settings.mode === 'off' || (layer === 'user' && !settings.userEnabled)) return null
   const port = open.call(memory, { sessionKey, turn: 0 }, new AbortController().signal)
-  const { paragraphs } = await port.list()
-  return new Map(paragraphs.map((p) => [p.id, p.text]))
+  const listed = await port.list()
+  const paragraphs = listed.paragraphs.filter((p) => p.validity === 'valid' || p.validity === 'delivered')
+  const visible = await paragraphVisibility(memory, layer, { ...listed, paragraphs }, registry, clock)
+  const snapshot = futureExpiry && registry.read()
+  const now = clock()
+  const stored = new Map<
+    string,
+    { raw: string; text: string; refs: readonly string[]; nextExpiry?: number }
+  >()
+  for (const p of paragraphs) {
+    const projection = visible(p)
+    if (!projection) continue
+    if (snapshot && futureExpiry)
+      for (const id of projection.refs) {
+        const deadline = dependencyDeadline(snapshot, [id])
+        if (now < deadline) futureExpiry(deadline)
+      }
+    if (projection.nextExpiry !== undefined) futureExpiry?.(projection.nextExpiry)
+    if (projection.visibleText)
+      stored.set(p.id, {
+        refs: projection.refs,
+        raw: p.text,
+        text: projection.visibleText,
+        ...(projection.nextExpiry === undefined ? {} : { nextExpiry: projection.nextExpiry }),
+      })
+  }
+  return { hash: listed.hash, paragraphs: stored }
 }
 
-/** `layerParagraphs` for the planner's confirmation list, where a failed read lists nothing. */
-async function storedSections(memory: MemorySession | undefined, sessionKey: string) {
+/** A read failure lists nothing for confirmation, but propagates when building the delivery snapshot. */
+async function storedParagraphs(...args: Parameters<typeof layerParagraphs>) {
   try {
-    return (await layerParagraphs(memory, sessionKey, 'user')) ?? undefined
+    return await layerParagraphs(...args)
   } catch {
     return undefined
   }
@@ -87,16 +102,17 @@ async function storedSections(memory: MemorySession | undefined, sessionKey: str
 function savedEntries(
   prefix: 'ws.' | 'user.',
   live: readonly RegistryParagraph[],
-  stored: ReadonlyMap<string, string> | null,
+  stored: Awaited<ReturnType<typeof layerParagraphs>>,
 ): SavedEntry[] {
   if (!stored) return []
   const out: SavedEntry[] = []
   for (const p of live) {
     const kind = p.source.kind
     if (kind !== 'prompt' && kind !== 'memory') continue
-    const text = stored.get(p.id)
-    // A paragraph a person has since turned into something that looks like a secret is not delivered.
-    if (text === undefined || SECRET_LIKE.test(text)) continue
+    const paragraph = stored.paragraphs.get(p.id)
+    if (!paragraph || SECRET_LIKE.test(paragraph.raw)) continue
+    const { raw, text } = paragraph
+    const version = sha256Hex(text)
     const { title, summary } = titled(text)
     const { sessionKey, entryId } = p.source
     out.push({
@@ -104,9 +120,13 @@ function savedEntries(
       kind,
       title,
       content: summary,
-      version: normalizedContentHash(text),
+      version,
       savedAt: p.reviewAfter - REVIEW_AFTER_MS,
-      untouched: normalizedContentHash(text) === p.contentHash,
+      untouched:
+        text === raw &&
+        (p.exactHash !== undefined
+          ? version === p.exactHash
+          : !!p.fileHash && stored.hash === p.fileHash && normalizedContentHash(raw) === p.contentHash),
       source: { sessionKey, kind, entryId },
     })
   }
@@ -164,7 +184,7 @@ function titled(text: string): { title: string; summary: string } {
 /**
  * The host side of confirming entries saved to the workspace. `list` gives a session's planner the
  * memory paragraphs refinement saved to its workspace that are in force and still in the memory file,
- * each at its content version: the hash of its stored text (`normalizedContentHash`), so an edit in
+ * each at its content version: the SHA-256 digest of its exact visible text, so an edit in
  * place is a new version. `renew` starts a new review period for one of them, through the registry
  * alone: the memory file is never written and no approval is asked. It renews nothing for a paragraph
  * that is removed, converted, revoked, past its review date, edited since it was listed, gone from the
@@ -178,22 +198,32 @@ function titled(text: string): { title: string; summary: string } {
 export function createWorkspaceRefs(deps: WorkspaceRefsDeps): RefinementWorkspaceRefs {
   const registryOf = (workspaceRoot: string) =>
     new RefinementRegistry(deps.dataDir, workspaceRoot, deps.clock)
-  /** Sections saved to user memory in force, for a plan to confirm (`user-memory/<id>`). */
-  const userRefs = async (at: { key: string }, memory: MemorySession | undefined) => {
-    const registry = deps.userRegistry?.()
-    const live = registry ? inForce(registry, deps.clock()) : []
-    if (live.length === 0) return []
-    const stored = await storedSections(memory, at.key)
-    if (!stored) return []
+  // Core caches deliveries by revision. Crossing a file annotation's deadline invalidates that cache.
+  const expiries = new WeakMap<MemorySession, { last: number; next: number }>()
+  const expiryRevision = (memory: MemorySession | undefined) => {
+    const range = memory && expiries.get(memory)
+    if (!range) return 0
+    return deps.clock() >= range.next ? range.next : range.last
+  }
+  const paragraphRefs = async (
+    at: { key: string },
+    memory: MemorySession | undefined,
+    layer: 'workspace' | 'user',
+    registry: RefinementRegistry | undefined,
+  ) => {
+    if (!registry) return []
+    const live = inForce(registry, deps.clock())
+    if (!live.length) return []
+    const stored = await storedParagraphs(memory, at.key, layer, registry, deps.clock)
     const out: WorkspaceReference[] = []
     for (const p of live) {
-      const text = stored.get(p.id)
-      if (text === undefined) continue
+      const paragraph = stored?.paragraphs.get(p.id)
+      if (!paragraph) continue
       const { sessionKey, kind, entryId } = p.source
       out.push({
-        ref: `${USER_REF}${p.id}`,
-        ...titled(text),
-        version: normalizedContentHash(text),
+        ref: `${layer === 'user' ? USER_REF : MEMORY_REF}${p.id}`,
+        ...titled(paragraph.text),
+        version: sha256Hex(paragraph.text),
         source: { sessionKey, kind, entryId },
       })
       if (out.length >= MAX_LISTED) break
@@ -205,50 +235,52 @@ export function createWorkspaceRefs(deps: WorkspaceRefsDeps): RefinementWorkspac
       const where = deps.session(at)
       if (!where) return []
       const registry = registryOf(where.workspaceRoot)
-      const skills = listSkills(registry, where.workspaceRoot, deps.clock())
-      const user = await userRefs(at, where.memory)
-      const live = inForce(registry, deps.clock())
-      if (live.length === 0) return [...user, ...skills]
-      const stored = await storedParagraphs(where.memory, at.key)
-      if (!stored) return [...user, ...skills]
-      const out: WorkspaceReference[] = []
-      for (const p of live) {
-        const text = stored.get(p.id)
-        if (text === undefined) continue
-        const { sessionKey, kind, entryId } = p.source
-        out.push({
-          ref: `${MEMORY_REF}${p.id}`,
-          ...titled(text),
-          version: normalizedContentHash(text),
-          source: { sessionKey, kind, entryId },
-        })
-        if (out.length >= MAX_LISTED) break
-      }
-      return [...out, ...user, ...skills]
+      const workspace = await paragraphRefs(at, where.memory, 'workspace', registry)
+      const user = await paragraphRefs(at, where.memory, 'user', deps.userRegistry?.())
+      return [...workspace, ...user, ...listSkills(registry, where.workspaceRoot, deps.clock())]
     },
     async entries(at) {
       const where = deps.session(at)
       if (!where) return []
       const now = deps.clock()
-      const live = inForce(registryOf(where.workspaceRoot), now)
+      const registry = registryOf(where.workspaceRoot)
+      const live = inForce(registry, now)
+      let next = Infinity
+      const futureExpiry = (at: number) => {
+        next = Math.min(next, at)
+      }
       const workspace = live.length
-        ? savedEntries('ws.', live, await layerParagraphs(where.memory, at.key, 'workspace'))
+        ? savedEntries(
+            'ws.',
+            live,
+            await layerParagraphs(where.memory, at.key, 'workspace', registry, deps.clock, futureExpiry),
+          )
         : []
       const userRegistry = deps.userRegistry?.()
       const userLive = userRegistry ? inForce(userRegistry, now) : []
-      const user = userLive.length
-        ? savedEntries('user.', userLive, await layerParagraphs(where.memory, at.key, 'user'))
-        : []
+      const user =
+        userRegistry && userLive.length
+          ? savedEntries(
+              'user.',
+              userLive,
+              await layerParagraphs(where.memory, at.key, 'user', userRegistry, deps.clock, futureExpiry),
+            )
+          : []
+
+      if (where.memory) expiries.set(where.memory, { last: expiryRevision(where.memory), next })
       return [...workspace, ...user]
     },
     revision(at) {
       const where = deps.session(at)
       if (!where) return ''
       const userRegistry = deps.userRegistry?.()
-      return [
+      const base = [
         registryView(registryOf(where.workspaceRoot), deps.clock).revision(),
         userRegistry ? registryView(userRegistry, deps.clock).revision() : '',
+        expiryRevision(where.memory),
       ].join(':')
+      if (where.memory && typeof where.memory.stateRevision !== 'function') return `uncached:${base}`
+      return `${base}:${where.memory?.stateRevision?.() ?? ''}`
     },
     async renew(at, ref, version) {
       const where = deps.session(at)
@@ -262,19 +294,38 @@ export function createWorkspaceRefs(deps: WorkspaceRefsDeps): RefinementWorkspac
       // Every check is made on one snapshot, and the renewal is written only while the registry is
       // still at that snapshot's revision: any write in between (a merge, a revocation) refuses it.
       const snap = registry.read()
-      const found = snap.paragraphs.find(
-        (p) =>
-          p.id === id && p.state === 'active' && deps.clock() < p.reviewAfter && !registry.revoked(p.source),
-      )
-      if (!found) return false
-      // The version is the text as it is stored now: text edited since the planner saw it is not renewed.
-      const text = (await (user ? storedSections : storedParagraphs)(where.memory, at.key))?.get(id)
-      if (text === undefined || normalizedContentHash(text) !== version) return false
+      const validity = registryView(registry, deps.clock)
+      const beforeValidity = validity.revision()
+      const reviewAfter = dependencyDeadline(snap, [id])
+      if (deps.clock() >= reviewAfter) return false
+      let assertCurrent: ReturnType<typeof fileRevisionGuard>
       try {
-        registry.update((draft) => {
-          const p = draft.paragraphs.find((q) => q.id === id) as RegistryParagraph
-          p.reviewAfter = deps.clock() + REVIEW_AFTER_MS
-        }, snap.revision)
+        assertCurrent = fileRevisionGuard(where.memory)
+      } catch {
+        return false
+      }
+      if (!assertCurrent) return false
+      // Recheck the exact visible version the planner confirmed.
+      const stored = await storedParagraphs(
+        where.memory,
+        at.key,
+        user ? 'user' : 'workspace',
+        registry,
+        deps.clock,
+      )
+      const entry = stored?.paragraphs.get(id)
+      if (!entry || sha256Hex(entry.text) !== version || validity.revision() !== beforeValidity) return false
+      try {
+        registry.renew(
+          { paragraphId: id },
+          {
+            assertCurrent,
+            expectedRevision: snap.revision,
+            before: Math.min(reviewAfter, entry.nextExpiry ?? Infinity),
+            requireUnrevoked: true,
+            dependencyIds: entry.refs,
+          },
+        )
         return true
       } catch {
         return false
@@ -294,7 +345,7 @@ function listSkills(registry: RefinementRegistry, workspaceRoot: string, now: nu
     out.push({
       ref: `${SKILL_REF}${skill.name}`,
       ...lines,
-      version: normalizedContentHash(text),
+      version: sha256Hex(text),
       source: { sessionKey, kind, entryId },
     })
     if (out.length >= MAX_LISTED) break
@@ -317,13 +368,18 @@ function renewSkill(
   const name = ref.slice(SKILL_REF.length)
   const snap = registry.read()
   const found = snap.skills.find((k) => k.name === name && k.state === 'active' && clock() < k.reviewAfter)
-  if (!found) return false
-  const text = installedText(workspaceRoot, name)
-  if (text === undefined || normalizedContentHash(text) !== version) return false
+  const versionMatches = () => {
+    const text = installedText(workspaceRoot, name)
+    return text !== undefined && sha256Hex(text) === version
+  }
+  if (!found || !versionMatches()) return false
   try {
     registry.update((draft) => {
-      const skill = draft.skills.find((k) => k.name === name && k.state === 'active') as RegistrySkill
-      skill.reviewAfter = clock() + REVIEW_AFTER_MS
+      const skill = draft.skills.find((k) => k.name === name && k.state === 'active')
+      if (!skill || !versionMatches()) throw new Error('not-renewable')
+      const now = clock()
+      if (now >= skill.reviewAfter) throw new Error('not-renewable')
+      skill.reviewAfter = now + REVIEW_AFTER_MS
     }, snap.revision)
     return true
   } catch {

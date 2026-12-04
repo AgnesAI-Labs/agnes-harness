@@ -25,6 +25,8 @@ export const pluginPresentationCatalog: LocaleCatalog = {
     versions: 'Versions',
     docs: 'Documentation',
     unavailable: 'Plugin information is currently unavailable.',
+    conversationOnly:
+      'This plugin only provides conversation entries (agents). Choose one under Agents or when starting a new conversation.',
     none: 'No available feature information yet.',
     appearanceHelp: 'Features can appear here depending on the current conversation’s choices.',
     settingsHelp: 'Open the Configuration tab to review and edit this package’s configuration.',
@@ -98,6 +100,7 @@ export const pluginPresentationCatalog: LocaleCatalog = {
     versions: '版本',
     docs: '文档',
     unavailable: '暂时无法读取功能信息。',
+    conversationOnly: '此插件只提供对话入口（智能体），可在「智能体」或新对话中选择使用。',
     none: '暂无可用功能信息。',
     appearanceHelp: '功能可能出现在这些位置，具体取决于当前对话的选择。',
     settingsHelp: '打开“配置”标签页，查看和编辑此包的配置。',

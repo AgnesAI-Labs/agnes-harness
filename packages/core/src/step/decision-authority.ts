@@ -53,6 +53,21 @@ export function delegatedDecisionRefused(
   )
 }
 
+/**
+ * Why a request that full access cannot answer is refused as it is made, if it is: a role's gate it
+ * may not ask a person, or a business confirmation in a turn nobody attends that does not park for
+ * approval. A business confirmation has no approval delivery of its own to refuse at later.
+ */
+export function requestRefusal(
+  s: DecisionAuthority,
+  source: DecisionSource,
+  spec: DecisionSpec,
+): 'delegated-approval-refused' | 'unattended-refused' | undefined {
+  if (delegatedDecisionRefused(s, source, spec)) return 'delegated-approval-refused'
+  if (spec.purpose === 'business.confirm' && s.refuseUnanswered === true) return 'unattended-refused'
+  return undefined
+}
+
 export function humanDecisionActorAllowed(
   s: DecisionAuthority,
   context: DecisionAnswerContext,

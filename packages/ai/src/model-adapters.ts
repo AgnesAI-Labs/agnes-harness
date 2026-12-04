@@ -6,6 +6,8 @@ import {
   AgnesSys1Adapter,
 } from './adapters/agnes-sys1/index.js'
 import { JEV_ADAPTER_VERSION, JEV_WIRE_API, JevAdapter } from './adapters/jev/index.js'
+import { MediaImageSideAdapter } from './adapters/media/media-side-adapter.js'
+import { MEDIA_IMAGE_ADAPTER_VERSION, MEDIA_IMAGE_WIRE_API } from './adapters/media/wire-image.js'
 import {
   OPENAI_AUDIO_ADAPTER_VERSION,
   OPENAI_AUDIO_WIRE_API,
@@ -73,6 +75,17 @@ const openAiAudioRegistration = {
   },
 }
 
+const mediaImageRegistration = {
+  id: MEDIA_IMAGE_WIRE_API,
+  wireApi: MEDIA_IMAGE_WIRE_API,
+  version: MEDIA_IMAGE_ADAPTER_VERSION,
+  capabilities: { imageInput: false, tools: false, streaming: false, payload: true, payloadOnly: true },
+  create: (config: ModelAdapterConfig, signal?: AbortSignal) => {
+    signal?.throwIfAborted()
+    return new MediaImageSideAdapter({ routes: config.routes })
+  },
+}
+
 /** Builtin adapters contribute through the same factory port as community packages. */
 export const modelAdaptersPlugin = {
   inject: ['providers'],
@@ -81,5 +94,6 @@ export const modelAdaptersPlugin = {
     ctx.providers.register(modelAdapterKind, jevRegistration)
     ctx.providers.register(modelAdapterKind, sys1Registration)
     ctx.providers.register(modelAdapterKind, openAiAudioRegistration)
+    ctx.providers.register(modelAdapterKind, mediaImageRegistration)
   },
 }

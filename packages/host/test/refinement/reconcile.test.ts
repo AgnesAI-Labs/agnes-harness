@@ -22,8 +22,11 @@ import { workspaceMemory } from '../../src/runtime/refinement/workspace-memory.j
 import { reviewCredential, reviewModel } from './service-key.js'
 
 const dirs: string[] = []
-afterEach(() => {
+// A session holds its SQLite index open until closed, and Windows cannot remove an open file.
+const sessions: MemorySession[] = []
+afterEach(async () => {
   vi.restoreAllMocks()
+  for (const session of sessions.splice(0)) await session.close?.()
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
 })
 const scratch = () => {
@@ -74,8 +77,15 @@ function workspace() {
   mkdirSync(root)
   const dataDir = join(home, 'data')
   const registry = new RefinementRegistry(dataDir, root, clock)
-  const open = (sessionKey = WORKSPACE_MEMORY_KEY) =>
+  const connect = (sessionKey = WORKSPACE_MEMORY_KEY) =>
     provider().open({ home, workspaceRoot: root, sessionKey, validity: registryView(registry, clock) })
+  // What the test opens itself is closed after it; a session the Host opens through `connect` the
+  // Host closes.
+  const open = (sessionKey?: string) => {
+    const session = connect(sessionKey)
+    sessions.push(session)
+    return session
+  }
   const write = async (content: string) => {
     const memory = open()
     const stored = await memory.readFile('MEMORY.md')
@@ -86,39 +96,43 @@ function workspace() {
       draft.paragraphs.push(...paragraphs)
     }, registry.read().revision)
   const stateOf = (id: string) => registry.read().paragraphs.find((entry) => entry.id === id)?.state
-  return { home, root, dataDir, registry, open, write, seed, stateOf }
+  return { home, root, dataDir, registry, connect, open, write, seed, stateOf }
 }
 
 describe('reconciling saved paragraphs with the memory file', () => {
-  it('a paragraph the user deleted becomes a memory-deleted revocation', async () => {
-    const ws = workspace()
-    ws.seed(paragraph(A, LESSON), paragraph(B, 'Keep answers short.'))
-    await ws.write(`Human line.\n\n${marked(A, LESSON)}\n\n${marked(B, 'Keep answers short.')}\n`)
-    // The person deletes paragraph A, markers and all.
-    await ws.write(`Human line.\n\n${marked(B, 'Keep answers short.')}\n`)
-    const revocations = await reconcileWorkspace(ws.registry, ws.open(), clock)
-    expect(revocations).toEqual([
-      {
-        sessionKey: 'session-1',
-        kind: 'memory',
-        entryId: `entry-${A}`,
-        contentHash: source(`entry-${A}`).contentHash,
+  it.each([`<!-- ref:${A} -->`, `ref: ${A}`])(
+    'a deleted paragraph still cited by %s is revoked',
+    async (citation) => {
+      const ws = workspace()
+      const dependent = `Keep answers short.\n${citation}`
+      ws.seed(paragraph(A, LESSON), paragraph(B, dependent))
+      await ws.write(`Human line.\n\n${marked(A, LESSON)}\n\n${marked(B, dependent)}\n`)
+      // The person deletes paragraph A, markers and all.
+      await ws.write(`Human line.\n\n${marked(B, dependent)}\n`)
+      const revocations = await reconcileWorkspace(ws.registry, ws.open(), clock)
+      expect(revocations).toEqual([
+        {
+          sessionKey: 'session-1',
+          kind: 'memory',
+          entryId: `entry-${A}`,
+          contentHash: source(`entry-${A}`).contentHash,
+          action: 'memory-deleted',
+          at: T0,
+        },
+      ])
+      expect(ws.stateOf(A)).toBe('removed')
+      expect(ws.stateOf(B)).toBe('active')
+      // The same content may no longer be saved again automatically, under any entry id.
+      expect(
+        ws.registry.revoked({ ...source('another-id'), contentHash: source(`entry-${A}`).contentHash }),
+      ).toMatchObject({
         action: 'memory-deleted',
-        at: T0,
-      },
-    ])
-    expect(ws.stateOf(A)).toBe('removed')
-    expect(ws.stateOf(B)).toBe('active')
-    // The same content may no longer be saved again automatically, under any entry id.
-    expect(
-      ws.registry.revoked({ ...source('another-id'), contentHash: source(`entry-${A}`).contentHash }),
-    ).toMatchObject({
-      action: 'memory-deleted',
-    })
-    // A second pass finds nothing more to do.
-    expect(await reconcileWorkspace(ws.registry, ws.open(), clock)).toEqual([])
-    expect(ws.registry.read().revocations).toHaveLength(1)
-  })
+      })
+      // A second pass finds nothing more to do.
+      expect(await reconcileWorkspace(ws.registry, ws.open(), clock)).toEqual([])
+      expect(ws.registry.read().revocations).toHaveLength(1)
+    },
+  )
 
   it('markers removed by a person with the text kept mark the paragraph converted', async () => {
     const ws = workspace()
@@ -135,15 +149,18 @@ describe('reconciling saved paragraphs with the memory file', () => {
     expect(registryView(ws.registry, clock).validity(A)).toBe('unknown')
   })
 
-  it('damaged markers are left for repair and never read as a deletion', async () => {
-    const ws = workspace()
-    ws.seed(paragraph(A, LESSON))
-    await ws.write(`Human line.\n\n<!-- refinement:${A} -->\n${LESSON}\n`)
-    const before = ws.registry.read().revision
-    expect(await reconcileWorkspace(ws.registry, ws.open(), clock)).toEqual([])
-    expect(ws.stateOf(A)).toBe('active')
-    expect(ws.registry.read().revision).toBe(before)
-  })
+  it.each([`<!-- refinement:${A} -->`, `<!-- refinement:${A}`, `\uFEFF  <!-- / REFINEMENT : ${A}`])(
+    'leaves a damaged marker for repair (%s)',
+    async (marker) => {
+      const ws = workspace()
+      ws.seed(paragraph(A, LESSON))
+      await ws.write(`Human line.\n\n${marker}\n${LESSON}\n`)
+      const before = ws.registry.read().revision
+      expect(await reconcileWorkspace(ws.registry, ws.open(), clock)).toEqual([])
+      expect(ws.stateOf(A)).toBe('active')
+      expect(ws.registry.read().revision).toBe(before)
+    },
+  )
 
   it('a save still in flight is left alone', async () => {
     const ws = workspace()
@@ -298,7 +315,7 @@ describe('reconciling when a session opens', () => {
     ws.seed(paragraph(A, LESSON))
     await ws.write('Human line.\n')
     const host = createRefinementHost(ws.dataDir, 'p', clock)
-    const opener = vi.fn((_root: string, key: string) => ws.open(key))
+    const opener = vi.fn((_root: string, key: string) => ws.connect(key))
     host.workspace.bindMemory(opener)
     host.workspace.opened(ws.root, ws.open('session-2'))
     const second = host.workspace.reconcile(ws.root)
@@ -307,7 +324,9 @@ describe('reconciling when a session opens', () => {
     expect(opener).toHaveBeenCalledWith(ws.root, WORKSPACE_MEMORY_KEY)
     expect(ws.stateOf(A)).toBe('removed')
     // The workspace memory the Host opens for background work is the same provider, keyed for the workspace.
-    expect(host.workspace.openWorkspaceMemory(ws.root)).toBeDefined()
+    const background = host.workspace.openWorkspaceMemory(ws.root)
+    expect(background).toBeDefined()
+    await background?.close?.()
     // Switching refinement off stops it.
     await enable(ws.dataDir, false)
     ws.seed(paragraph(B, 'Keep answers short.'))

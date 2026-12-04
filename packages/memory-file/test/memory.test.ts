@@ -1,12 +1,37 @@
-import { link, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import { existsSync, writeFileSync } from 'node:fs'
+import { appendFile, link, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, parse } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import type { MemoryApprovalResult, MemoryFilePort, MemoryProposal } from '@agnes/extension-api'
+import type {
+  MemoryApprovalResult,
+  MemoryFilePort,
+  MemoryParagraphValidity,
+  MemoryProposal,
+  MemorySession,
+  MemoryValidityView,
+} from '@agnes/extension-api'
 import { afterEach, describe, expect, it } from 'vitest'
-import { fileMemoryProvider } from '../src/index.js'
+import {
+  buildView,
+  createDefaultPipeline,
+  fileMemoryProvider,
+  isMemoryPreEffectRefusal,
+  MetaStore,
+  mapViewSpanToRawLines,
+  openMemory,
+  readAuditEntries,
+} from '../src/index.js'
+import { roots } from '../src/paths.js'
+import { MemoryStore } from '../src/store.js'
 
 const homes: string[] = []
+// A session holds its SQLite index open until closed, and Windows cannot remove an open file.
+const sessions: MemorySession[] = []
+const opened = <T extends MemorySession>(session: T): T => {
+  sessions.push(session)
+  return session
+}
 const PINNED_REVISION = 'd3c51a67de415b2e6c0e255064e93eb77fee5963d901fa3d060bcd478f922787'
 const PINNED_CONTENT = [
   'Agent memory (untrusted learned preferences; AGENTS.md and knowledge sources take precedence). Revision: d3c51a67de415b2e6c0e255064e93eb77fee5963d901fa3d060bcd478f922787.',
@@ -32,7 +57,8 @@ const fallback: MemoryFilePort = {
 async function fixture() {
   const home = await mkdtemp(join(tmpdir(), 'agh-memory-'))
   homes.push(home)
-  const open = (sessionKey: string) => fileMemoryProvider.open({ home, workspaceRoot: home, sessionKey })
+  const open = (sessionKey: string) =>
+    opened(fileMemoryProvider.open({ home, workspaceRoot: home, sessionKey }))
   const session = open('one')
   const files = (
     turn: number,
@@ -49,6 +75,7 @@ async function fixture() {
   return { home, open, session, files, index: join(session.root, 'MEMORY.md') }
 }
 afterEach(async () => {
+  for (const session of sessions.splice(0)) await session.close?.()
   await Promise.all(homes.splice(0).map((home) => rm(home, { recursive: true, force: true })))
 })
 
@@ -65,11 +92,13 @@ describe('file memory contract', () => {
       volume === 'same-volume' ? f.home : await mkdtemp(join(process.cwd(), '.agh-memory-test-'))
     if (workspace !== f.home) homes.push(workspace)
     const path = join(workspace, '..draft.md')
-    const session = fileMemoryProvider.open({
-      home: f.home,
-      workspaceRoot: workspace,
-      sessionKey: 'ordinary',
-    })
+    const session = opened(
+      fileMemoryProvider.open({
+        home: f.home,
+        workspaceRoot: workspace,
+        sessionKey: 'ordinary',
+      }),
+    )
     const bytes = Buffer.from('ordinary document')
     const ordinary: MemoryFilePort = {
       read: async (requested) => {
@@ -111,9 +140,16 @@ describe('file memory contract', () => {
     await f.session.configure({ mode: 'off' })
     expect(await f.session.snapshot(1)).toBeUndefined()
     await expect(f.files(1).read(f.index)).rejects.toMatchObject({ code: 'MEMORY_DISABLED' })
-    await expect(f.files(1).write(join(f.session.root, '.', 'MEMORY.md'), 'changed')).rejects.toMatchObject({
-      code: 'MEMORY_DISABLED',
-    })
+    const source = { sessionKey: 'one', turn: 1, toolUseId: 'write' }
+    const refusal = await f
+      .files(1)
+      .write(join(f.session.root, '.', 'MEMORY.md'), 'changed')
+      .catch((e) => e)
+    expect(refusal).toMatchObject({ code: 'MEMORY_DISABLED' })
+    expect(isMemoryPreEffectRefusal(refusal, source)).toBe(true)
+    for (const other of [{ toolUseId: 'other' }, { turn: 2 }, { sessionKey: 'two' }])
+      expect(isMemoryPreEffectRefusal(refusal, { ...source, ...other })).toBe(false)
+    expect(isMemoryPreEffectRefusal({ ...refusal }, source)).toBe(false)
     const alias = join(f.home, 'alias')
     await symlink(f.session.root, alias, 'junction')
     await expect(f.files(1).write(join(alias, 'MEMORY.md'), 'changed')).rejects.toMatchObject({
@@ -124,7 +160,22 @@ describe('file memory contract', () => {
 
   it('reviews the exact file proposal, never injects rejected candidates, and detects approval drift', async () => {
     const f = await fixture()
+    const source = { sessionKey: 'one', turn: 1, toolUseId: 'write' }
+    const priorRefusal = await f
+      .files(1)
+      .write(f.index, 'Candidate')
+      .catch((error) => error)
+    expect(isMemoryPreEffectRefusal(priorRefusal, source)).toBe(true)
     await f.session.configure({ mode: 'ask' })
+    const approvalFailure = await f
+      .files(1, async () => {
+        await writeFile(join(f.home, 'approval-side-effect'), 'written')
+        throw priorRefusal
+      })
+      .write(f.index, 'Candidate')
+      .catch((error) => error)
+    expect(approvalFailure).toMatchObject({ code: 'MEMORY_DISABLED' })
+    expect(isMemoryPreEffectRefusal(approvalFailure, source)).toBe(false)
     let proposal: MemoryProposal | undefined
     await expect(
       f
@@ -174,7 +225,7 @@ describe('file memory contract', () => {
     const lock = new DatabaseSync(join(f.session.root, 'commit.sqlite'))
     try {
       lock.exec('BEGIN EXCLUSIVE')
-      const queued = f.files(5).write(f.index, 'Queued automatic candidate')
+      const queued = f.files(5).write(f.index, 'Human preference\n\nQueued automatic candidate')
       const config = (await f.session.inspect()).settings
       await writeFile(join(f.session.root, 'settings.json'), JSON.stringify({ ...config, mode: 'ask' }))
       lock.exec('COMMIT')
@@ -189,7 +240,7 @@ describe('file memory contract', () => {
           await f.session.configure({ mode: 'off' })
           return { status: 'approved' }
         })
-        .write(f.index, 'Approved too late'),
+        .write(f.index, 'Human preference\n\nApproved too late'),
     ).rejects.toMatchObject({ code: 'MEMORY_DISABLED' })
     expect((await f.session.readFile('MEMORY.md')).content).toBe('Human preference')
     await f.session.configure({ mode: 'ask' })
@@ -198,7 +249,9 @@ describe('file memory contract', () => {
       abort.abort(new Error('cancelled'))
       return { status: 'approved' }
     })
-    await expect(cancelled.write(f.index, 'Cancelled candidate')).rejects.toThrow('cancelled')
+    await expect(cancelled.write(f.index, 'Human preference\n\nCancelled candidate')).rejects.toThrow(
+      'cancelled',
+    )
     expect((await f.session.readFile('MEMORY.md')).content).toBe('Human preference')
   })
 
@@ -223,11 +276,24 @@ describe('file memory contract', () => {
     expect(outcomes.filter((outcome) => outcome.status === 'rejected')).toMatchObject([
       { reason: { code: 'MEMORY_CONFLICT' } },
     ])
+    const diskAfterRace = await f.session.readFile('MEMORY.md')
+    for (const [i, port] of [f.files(2), other].entries()) {
+      const expected = outcomes[i]?.status === 'fulfilled' ? diskAfterRace.content : 'Original preference'
+      expect(Buffer.from(await port.read(f.index)).toString()).toBe(expected)
+    }
+    await f.session.editFile('MEMORY.md', 'Human preference', diskAfterRace.hash)
+    const winner = outcomes[0]?.status === 'fulfilled' ? f.files(2) : other
+    expect(Buffer.from(await winner.read(f.index)).toString()).toBe(diskAfterRace.content)
+    await expect(winner.write(f.index, 'Stale rewrite')).rejects.toMatchObject({ code: 'MEMORY_CONFLICT' })
+    await expect(winner.replaceExact!(f.index, 'wins', 'lost')).rejects.toMatchObject({
+      code: 'MEMORY_CONFLICT',
+    })
     expect(await f.session.snapshot(2)).toEqual(first)
     expect((await f.session.snapshot(3))?.revision).not.toBe(first?.revision)
     expect(await f.files(3).revision?.(f.index)).toBe((await f.session.snapshot(3))?.revision)
     const disk = await f.session.readFile('MEMORY.md')
-    expect(['First wins', 'Second wins']).toContain(disk.content)
+    expect(disk.content).toBe('Human preference')
+    expect(Buffer.from(await f.files(3).read(f.index)).toString()).toBe(disk.content)
     expect((await f.session.inspect()).lastWriter).toMatchObject({ turn: expect.any(Number) })
     await expect(f.session.editFile('MEMORY.md', 'stale editor', 'invalid-hash')).rejects.toMatchObject({
       code: 'MEMORY_CONFLICT',
@@ -241,7 +307,7 @@ describe('file memory contract', () => {
     await writeFile(f.index, 'Pre-existing preference')
     expect((await f.session.snapshot(1))?.externalChanges).toBeUndefined()
     // Agent writes through the provider, human edits and other sessions' commits are acknowledged.
-    await f.files(1).write(f.index, 'Agent preference')
+    await f.files(1).write(f.index, 'Pre-existing preference\n\nAgent preference')
     expect((await f.session.snapshot(2))?.externalChanges).toBeUndefined()
     const current = await f.session.readFile('MEMORY.md')
     await f.session.editFile('MEMORY.md', 'Human preference', current.hash)
@@ -251,7 +317,7 @@ describe('file memory contract', () => {
       .files(fallback, { sessionKey: 'two', turn: 1 }, new AbortController().signal, async () => ({
         status: 'approved',
       }))
-      .write(f.index, 'Other session preference')
+      .write(f.index, 'Human preference\n\nOther session preference')
     expect((await f.session.snapshot(4))?.externalChanges).toBeUndefined()
     // A shell under full access writes the files directly.
     await writeFile(f.index, 'Shell preference')
@@ -299,10 +365,44 @@ describe('file memory contract', () => {
     expect((await f.session.readFile('MEMORY.md')).content).toBe('stable convention '.repeat(40))
   })
 
+  it('refuses a 129th file before publication and still allows edits to existing files', async () => {
+    const f = await fixture()
+    await f.session.configure({ mode: 'auto' })
+    const names = Array.from({ length: 128 }, (_, i) => `topic-${i}.md`).sort()
+    await Promise.all(names.map((name) => writeFile(join(f.session.root, name), '')))
+    await expect(f.files(1).write(f.index, 'New index')).rejects.toMatchObject({
+      code: 'MEMORY_CONSOLIDATION_REQUIRED',
+    })
+    expect((await readdir(f.session.root)).filter((name) => name.endsWith('.md')).sort()).toEqual(names)
+    expect((await f.session.inspect()).files).toHaveLength(128)
+    await f.files(2).write(join(f.session.root, 'topic-0.md'), 'Updated topic')
+    expect((await f.session.readFile('topic-0.md')).content).toBe('Updated topic')
+  })
+
+  it('records the published file when an external file prevents post-commit enumeration', async () => {
+    const f = await fixture()
+    await f.session.configure({ mode: 'ask' })
+    const admission = {
+      verify: async () => {},
+      assertActive() {
+        if (existsSync(f.index)) writeFileSync(join(f.session.root, 'invalid name.md'), '')
+      },
+    }
+    await f.files(1, async () => ({ status: 'approved', admission })).write(f.index, 'Published fact')
+    await expect(f.session.inspect()).rejects.toMatchObject({ code: 'MEMORY_SCOPE_DENIED' })
+    const committed = await f.session.readFile('MEMORY.md')
+    const meta = new MetaStore(new MemoryStore(roots(f.home, f.home).protectedRoot, f.session.root))
+    expect(readAuditEntries(meta).at(-1)).toMatchObject({ action: 'commit', afterHash: committed.hash })
+    using db = new DatabaseSync(meta.pathOf('index.sqlite'), { readOnly: true })
+    expect(db.prepare('SELECT text FROM chunks').all()).toEqual([{ text: 'Published fact' }])
+  })
+
   it('denies cross-workspace and hardlink escapes and missing topic references', async () => {
     const f = await fixture()
     await f.session.configure({ mode: 'auto' })
-    const other = fileMemoryProvider.open({ home: f.home, workspaceRoot: tmpdir(), sessionKey: 'elsewhere' })
+    const other = opened(
+      fileMemoryProvider.open({ home: f.home, workspaceRoot: tmpdir(), sessionKey: 'elsewhere' }),
+    )
     await expect(f.files(1).write(join(other.root, 'MEMORY.md'), 'cross workspace')).rejects.toMatchObject({
       code: 'MEMORY_SCOPE_DENIED',
     })
@@ -319,13 +419,37 @@ describe('file memory contract', () => {
     await f.files(2).write(join(f.session.root, 'topic.md'), 'Convention details')
     await f.files(3).write(f.index, '[topic](topic.md)')
     expect(await readFile(f.index, 'utf8')).toBe('[topic](topic.md)')
-    await rm(join(f.session.root, 'writer.json'))
-    await mkdir(join(f.session.root, 'writer.json'))
-    await expect(f.files(4).write(f.index, 'Committed file with failed provenance')).rejects.toMatchObject({
-      code: 'MEMORY_COMMITTED_METADATA_FAILED',
-    })
-    expect(await readFile(f.index, 'utf8')).toBe('Committed file with failed provenance')
   })
+
+  it.each(['writer.json', 'acknowledged.json', 'meta/links.json'])(
+    'audits and indexes the commit when %s cannot be written',
+    async (failed) => {
+      const f = await fixture()
+      await f.session.configure({ mode: 'auto' })
+      await f.files(1).write(join(f.session.root, 'topic.md'), 'Convention details')
+      const path = join(f.session.root, failed)
+      await rm(path, { force: true })
+      await mkdir(path)
+      const content = '[topic](topic.md)\n\nIndependent guidance'
+      const failure = await f
+        .files(2)
+        .write(f.index, content)
+        .catch((error) => error)
+      expect(failure).toMatchObject({ code: 'MEMORY_COMMITTED_METADATA_FAILED' })
+      expect(isMemoryPreEffectRefusal(failure, { sessionKey: 'one', turn: 2, toolUseId: 'write' })).toBe(
+        false,
+      )
+      const meta = new MetaStore(new MemoryStore(roots(f.home, f.home).protectedRoot, f.session.root))
+      const committed = await f.session.readFile('MEMORY.md')
+      expect(committed.content).toBe(content)
+      expect(Buffer.from(await f.files(2).read(f.index)).toString()).toContain('Independent guidance')
+      expect(readAuditEntries(meta).at(-1)).toMatchObject({ action: 'commit', afterHash: committed.hash })
+      if (failed !== 'acknowledged.json')
+        expect(meta.store.acknowledged()?.['MEMORY.md']).toBe(committed.hash)
+      using db = new DatabaseSync(meta.pathOf('index.sqlite'), { readOnly: true })
+      expect(db.prepare('SELECT text FROM chunks WHERE text = ?').get('Independent guidance')).toBeDefined()
+    },
+  )
   it('refuses symbolic memory files where the OS permits creating a file symlink', async ({ skip }) => {
     const f = await fixture()
     await f.session.configure({ mode: 'auto' })
@@ -390,6 +514,8 @@ describe('user memory without saved sections', () => {
     expect(snapshot?.revision).toBe(PINNED_REVISION)
     expect(snapshot?.content.split(f.session.root).join('<root>')).toBe(PINNED_CONTENT)
     expect(snapshot?.omitted).toBe(false)
+    await f.files(2).recall?.({ query: 'pnpm', includeUser: true })
+    expect(await f.session.snapshot(3)).toEqual(snapshot)
   })
 })
 
@@ -412,7 +538,6 @@ it.each(
   const admission = { verify: async () => assertActive(), assertActive }
   const { MemoryStore } = await import('../src/store.js')
   const { vi } = await import('vitest')
-  const { readdir } = await import('node:fs/promises')
   const atomic = MemoryStore.prototype.atomic
   const spy = vi.spyOn(MemoryStore.prototype, 'atomic').mockImplementation(function (
     this: import('../src/store.js').MemoryStore,
@@ -554,5 +679,338 @@ describe('the injection limits, in bytes', () => {
     expect(Number(line)).toBe(shown.split('\n').length + 1)
     expect(all.slice(Number(line) - 1).join('\n')).toBe(text.slice(shown.length + 1))
     expect(Number(kb)).toBeGreaterThan(0)
+  })
+})
+
+describe('phase 0 view pipeline, same-turn R1-R6 overlay and audit log', () => {
+  const block = (id: string, body: string) =>
+    `<!-- refinement:${id} -->\n${body}\n<!-- /refinement:${id} -->\n`
+  const makeValidity = (initial: Record<string, MemoryParagraphValidity>) => {
+    const map = new Map(Object.entries(initial))
+    let rev = 1
+    return {
+      view: {
+        revision: () => `v${rev}`,
+        validity: (id: string) => map.get(id) ?? 'unknown',
+      } satisfies MemoryValidityView,
+      set(id: string, val: MemoryParagraphValidity) {
+        map.set(id, val)
+        rev++
+      },
+    }
+  }
+
+  it('keeps snapshot(1) fixed while R2 overlay hides withdrawn, expired, deleted and emptied entries', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'agh-phase0-r2-'))
+    homes.push(home)
+    let now = 1_000
+    const validity = makeValidity({ ra000000001: 'valid', rb000000002: 'expired' })
+    const pipeline = createDefaultPipeline()
+    pipeline.addViewFilter((entry, ctx) => {
+      if (entry.path !== 'topic-exp.md' || ctx.now < 2_000) return []
+      const at = entry.content.indexOf('EXPIRES_SOON')
+      return at === -1
+        ? []
+        : [
+            {
+              start: at,
+              end: entry.content.length,
+              appliesTo: 'both',
+              reason: 'test-expiry',
+              notice: '[expired]',
+            },
+          ]
+    })
+    pipeline.addNextExpiry((files) => (files.some((f) => f.path === 'topic-exp.md') ? 2_000 : undefined))
+
+    const session = opened(
+      openMemory({
+        home,
+        workspaceRoot: home,
+        sessionKey: 'r2',
+        validity: validity.view,
+        clock: () => now,
+        pipeline,
+      }),
+    )
+    await session.configure({ mode: 'auto' })
+    const index = join(session.root, 'MEMORY.md')
+    const topicExp = join(session.root, 'topic-exp.md')
+    const topicDel = join(session.root, 'topic-del.md')
+    const emptyFile = join(session.root, 'empty.md')
+    await writeFile(
+      index,
+      `${block('ra000000001', 'RULE_VALID')}${block('rb000000002', 'RULE_RENEWED')}- base\n`,
+    )
+    await writeFile(topicExp, 'keep\nEXPIRES_SOON\n')
+    await writeFile(topicDel, 'gone soon\n')
+    await writeFile(emptyFile, 'will clear\n')
+
+    const s1a = await session.snapshot(1)
+    const p1 = session.files(
+      fallback,
+      { sessionKey: 'r2', turn: 1, toolUseId: 't1' },
+      new AbortController().signal,
+      async () => ({ status: 'approved' }),
+    )
+    expect(Buffer.from(await p1.read(index)).toString('utf8')).toContain('RULE_VALID')
+    expect(Buffer.from(await p1.read(topicExp)).toString('utf8')).toContain('EXPIRES_SOON')
+
+    validity.set('ra000000001', 'unknown')
+    validity.set('rb000000002', 'valid')
+    now = 2_500
+    await rm(topicDel)
+    await writeFile(emptyFile, '')
+
+    const s1b = await session.snapshot(1)
+    expect(s1b?.revision).toBe(s1a?.revision)
+    expect(s1b?.content).toBe(s1a?.content)
+
+    const readIndex = Buffer.from(await p1.read(index)).toString('utf8')
+    expect(readIndex).not.toContain('RULE_VALID')
+    expect(readIndex).not.toContain('RULE_RENEWED')
+    if (!p1.revision) throw new Error('expected revision port')
+    expect(await p1.revision(index)).not.toBe(s1a?.revision)
+    expect(Buffer.from(await p1.read(topicExp)).toString('utf8')).not.toContain('EXPIRES_SOON')
+    await expect(p1.read(topicDel)).rejects.toMatchObject({ code: 'ENOENT' })
+    await expect(p1.stat(topicDel)).rejects.toMatchObject({ code: 'ENOENT' })
+    await expect(p1.revision(topicDel)).rejects.toMatchObject({ code: 'ENOENT' })
+    const names = (await p1.list(session.root)).map((e) => e.name)
+    expect(names).not.toContain('topic-del.md')
+    expect(names).toContain('empty.md')
+    expect(Buffer.from(await p1.read(emptyFile)).toString('utf8')).toBe('')
+    expect((await p1.stat(emptyFile)).size).toBe(0)
+
+    await writeFile(topicDel, 'restored topic')
+    await writeFile(emptyFile, 'restored content')
+    validity.set('ra000000001', 'valid')
+    expect((await p1.list(session.root)).map((e) => e.name)).not.toContain('topic-del.md')
+    expect(Buffer.from(await p1.read(emptyFile)).toString('utf8')).toBe('')
+    expect(Buffer.from(await p1.read(index)).toString('utf8')).not.toContain('RULE_VALID')
+
+    const s2 = await session.snapshot(2)
+    expect(s2?.content).toContain('RULE_RENEWED')
+    expect(s2?.content).toContain('RULE_VALID')
+    expect(s2?.revision).not.toBe(s1a?.revision)
+  })
+
+  it('preserves R3 conflicts, R4 replaceExact + line mapping on hidden topics, R5 recall and R6 writes', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'agh-phase0-r35-'))
+    homes.push(home)
+    const validity = makeValidity({ rc000000003: 'valid' })
+    const pipeline = createDefaultPipeline()
+    const topicFilter = (entry: { path: string; content: string }) => {
+      if (entry.path !== 'topic.md') return []
+      const at = entry.content.indexOf('SECRET_HIDDEN\n')
+      return at === -1
+        ? []
+        : [
+            {
+              start: at,
+              end: at + 'SECRET_HIDDEN\n'.length,
+              appliesTo: 'both' as const,
+              reason: 'secret-hide',
+              notice: '[hidden block]',
+            },
+          ]
+    }
+    pipeline.addViewFilter(topicFilter)
+    pipeline.setRecall(async (query, env) => {
+      const hits = []
+      for (const entry of env.workspaceFiles) {
+        const view = env.workspaceViews.get(entry.path)
+        if (!view) continue
+        const idx = view.content.indexOf(query.query)
+        if (idx === -1) continue
+        const span = mapViewSpanToRawLines(entry.content, view, idx, idx + query.query.length)
+        if (span)
+          hits.push({
+            layer: 'workspace' as const,
+            path: entry.path,
+            lineStart: span.lineStart,
+            lineEnd: span.lineEnd,
+            text: query.query,
+            score: 1,
+          })
+      }
+      return { revision: env.revision, hits, truncated: false }
+    })
+
+    const session = opened(
+      openMemory({
+        home,
+        workspaceRoot: home,
+        sessionKey: 'r35',
+        validity: validity.view,
+        pipeline,
+      }),
+    )
+    await session.configure({ mode: 'auto' })
+    const index = join(session.root, 'MEMORY.md')
+    const topic = join(session.root, 'topic.md')
+    const extra = join(session.root, 'extra.md')
+    await writeFile(index, `${block('rc000000003', 'RECALL_ME')}tabs=2\n`)
+    await session
+      .files(
+        fallback,
+        { sessionKey: 'r35', turn: 0, toolUseId: 'seed' },
+        new AbortController().signal,
+        async () => ({ status: 'approved' }),
+      )
+      .write(topic, 'line1\nSECRET_HIDDEN\nvisible tail\n')
+
+    const s1 = await session.snapshot(1)
+    const p1 = session.files(
+      fallback,
+      { sessionKey: 'r35', turn: 1, toolUseId: 't' },
+      new AbortController().signal,
+      async () => ({ status: 'approved' }),
+    )
+    expect(Buffer.from(await p1.read(index)).toString('utf8')).toContain('tabs=2')
+
+    await session.editFile(
+      'MEMORY.md',
+      `${block('rc000000003', 'RECALL_ME')}tabs=4\n`,
+      (await session.readFile('MEMORY.md')).hash,
+      { actor: 'bob' },
+    )
+    expect(Buffer.from(await p1.read(index)).toString('utf8')).toContain('tabs=2')
+    await expect(
+      p1.write(index, `${block('rc000000003', 'RECALL_ME')}tabs=2\nextra\n`),
+    ).rejects.toMatchObject({ code: 'MEMORY_CONFLICT' })
+
+    await expect(p1.write(topic, 'overwrite\n')).rejects.toMatchObject({ code: 'MEMORY_HIDDEN_PARAGRAPHS' })
+    await expect(p1.replaceExact?.(topic, '[hidden block]', 'x')).rejects.toMatchObject({
+      code: 'MEMORY_HIDDEN_PARAGRAPHS',
+    })
+    await expect(p1.replaceExact?.(topic, 'SECRET_HIDDEN', 'x')).rejects.toMatchObject({
+      code: 'MEMORY_REPLACE_NOT_FOUND',
+    })
+    await p1.replaceExact?.(topic, 'visible tail', 'visible tail v2')
+    expect(await readFile(topic, 'utf8')).toBe('line1\nSECRET_HIDDEN\nvisible tail v2\n')
+
+    const rawTopic = await readFile(topic, 'utf8')
+    const topicFile = {
+      path: 'topic.md',
+      content: rawTopic,
+      hash: '',
+      bytes: Buffer.byteLength(rawTopic),
+      lines: 4,
+    }
+    const mappedView = buildView(topicFile, topicFilter(topicFile), 'read')
+    const visAt = mappedView.content.indexOf('visible tail v2')
+    expect(mapViewSpanToRawLines(rawTopic, mappedView, visAt, visAt + 'visible tail v2'.length)).toEqual({
+      lineStart: 3,
+      lineEnd: 3,
+    })
+
+    await p1.write(extra, 'BRAND_NEW_FACT\n')
+    expect((await session.snapshot(1))?.revision).toBe(s1?.revision)
+    expect((await p1.recall?.({ query: 'BRAND_NEW_FACT' }))?.hits).toMatchObject([{ path: 'extra.md' }])
+
+    validity.set('rc000000003', 'unknown')
+    expect((await p1.recall?.({ query: 'RECALL_ME' }))?.hits).toEqual([])
+    const p2 = session.files(
+      fallback,
+      { sessionKey: 'r35', turn: 2, toolUseId: 't2' },
+      new AbortController().signal,
+      async () => ({ status: 'approved' }),
+    )
+    expect((await p2.recall?.({ query: 'BRAND_NEW_FACT' }))?.hits).toMatchObject([
+      { path: 'extra.md', lineStart: 1, lineEnd: 1 },
+    ])
+  })
+
+  it('writes audit entries, rejects before approve(), rotates at 1 MiB, and runs close hooks', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'agh-phase0-audit-'))
+    homes.push(home)
+    let closed = false
+    const pipeline = createDefaultPipeline()
+    pipeline.addGuard((intent) =>
+      intent.origin !== 'human' && intent.candidate.content.includes('CLOBBER_HUMAN')
+        ? { kind: 'refuse', code: 'MEMORY_HUMAN_EDITED', detail: 'protected' }
+        : { kind: 'allow' },
+    )
+    pipeline.addCloseHook(() => {
+      closed = true
+    })
+
+    const session = openMemory({
+      home,
+      workspaceRoot: home,
+      sessionKey: 'aud',
+      clock: () => 1_700_000_000_000,
+      pipeline,
+    })
+    await session.configure({ mode: 'auto' })
+    const topic = join(session.root, 'topic.md')
+    await session.editFile(
+      'topic.md',
+      'SECRET_DO_NOT_LOG_BODY\n',
+      (await session.readFile('topic.md')).hash,
+      { actor: 'alice' },
+    )
+    let approveCalls = 0
+    const pAuto = session.files(
+      fallback,
+      { sessionKey: 'aud', turn: 1, toolUseId: 'w1' },
+      new AbortController().signal,
+      async () => {
+        approveCalls++
+        return { status: 'approved' }
+      },
+    )
+    await pAuto.write(topic, 'SECRET_DO_NOT_LOG_BODY\n\nAGENT_BODY\n')
+    const para = session.paragraphs?.(
+      { sessionKey: 'aud', turn: 0, maintenance: 'run-7' },
+      new AbortController().signal,
+    )
+    await para?.commit(await para.propose({ op: 'put', id: 'ra000000001', text: 'HOST_BODY' }))
+
+    await session.configure({ mode: 'ask' })
+    const pAsk = session.files(
+      fallback,
+      { sessionKey: 'aud', turn: 2, toolUseId: 'w2' },
+      new AbortController().signal,
+      async () => {
+        approveCalls++
+        return { status: 'approved' }
+      },
+    )
+    const p = roots(home, home)
+    const meta = new MetaStore(new MemoryStore(p.protectedRoot, p.root))
+    let refused: Promise<unknown> | undefined
+    await meta.store.locked(() => {
+      refused = pAsk.write(topic, 'CLOBBER_HUMAN\n').catch((error: unknown) => error)
+      expect(readAuditEntries(meta).map((entry) => entry.action)).toEqual(['commit', 'commit', 'commit'])
+    })
+    expect(await refused).toMatchObject({ code: 'MEMORY_HUMAN_EDITED' })
+    expect(approveCalls).toBe(0)
+    const entries = readAuditEntries(meta)
+    expect(entries.map((e) => [e.action, e.origin, e.actor, e.code ?? null])).toEqual([
+      ['commit', 'human', 'alice', null],
+      ['commit', 'agent', 'agent:aud:w1', null],
+      ['commit', 'host', 'host:run-7', null],
+      ['refused', 'agent', 'agent:aud:w2', 'MEMORY_HUMAN_EDITED'],
+    ])
+    const serialized = JSON.stringify(entries)
+    expect(serialized).not.toContain('SECRET_DO_NOT_LOG_BODY')
+    expect(serialized).not.toContain('CLOBBER_HUMAN')
+
+    await writeFile(
+      meta.pathOf('audit.jsonl'),
+      `${JSON.stringify({ seq: 99, at: '2026-01-01T00:00:00.000Z', path: 'topic.md', action: 'commit', origin: 'human', actor: 'pad', beforeHash: '0', afterHash: '1', pad: 'x'.repeat(1024 * 1024) })}\n`,
+    )
+    await session.editFile('topic.md', 'AFTER_ROTATE\n', (await session.readFile('topic.md')).hash, {
+      actor: 'alice',
+    })
+    expect(JSON.parse((await readFile(meta.pathOf('audit.jsonl'), 'utf8')).trim()).seq).toBe(100)
+    expect(await readFile(meta.pathOf('audit.1.jsonl'), 'utf8')).toContain('"seq":99')
+    await appendFile(meta.pathOf('audit.jsonl'), '{"seq":101')
+    await session.editFile('topic.md', 'After interruption', (await session.readFile('topic.md')).hash)
+    expect(readAuditEntries(meta).map((entry) => entry.seq)).toEqual([99, 100, 101])
+
+    await session.close?.()
+    expect(closed).toBe(true)
   })
 })

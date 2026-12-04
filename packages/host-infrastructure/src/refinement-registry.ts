@@ -54,6 +54,8 @@ export type RegistryParagraph = {
   id: string
   source: SaveSource
   contentHash: string
+  /** SHA-256 of the exact saved text. Older records can only attest the whole file. */
+  exactHash?: string
   reviewAfter: number
   state: 'active' | 'converted' | 'removed'
   fileHash: string
@@ -93,6 +95,8 @@ export type RegistryRecords = {
   skills: RegistrySkill[]
   revocations: Revocation[]
   receipts: SaveReceipt[]
+  /** SHA-256 of the proposed text by unknown receipt id, for recovery after a file change. */
+  intentTextHashes?: Record<string, string>
 }
 export type RegistrySnapshot = RegistryRecords & { revision: string }
 
@@ -125,9 +129,23 @@ export function revocationMatches(
   return lineage || sameSkill || sameContent
 }
 
+/** The earliest review date among active, unrevoked dependencies. A missing dependency fails closed. */
+export function dependencyDeadline(records: RegistryRecords, ids: readonly string[]): number {
+  let deadline = Infinity
+  for (const id of ids) {
+    const record = records.paragraphs.find((p) => p.id === id)
+    if (record?.state !== 'active' || records.revocations.some((r) => revocationMatches(r, record.source)))
+      return -Infinity
+    deadline = Math.min(deadline, record.reviewAfter)
+  }
+  return deadline
+}
+
 const failure = (code: string, extra: object = {}) => Object.assign(new Error(code), { code, ...extra })
 
 const sha256 = (text: string): string => createHash('sha256').update(text).digest('hex')
+const isDigest = (value: unknown): value is string =>
+  typeof value === 'string' && /^[a-f0-9]{64}$/.test(value)
 
 // The checks below rebuild every record from its known fields, so nothing else (an entry's text, say)
 // can ride along into the file, and a file with a wrong shape anywhere is not believed at all.
@@ -165,6 +183,8 @@ const cleanParagraph = (value: unknown): RegistryParagraph | undefined => {
   const reviewAfter = time(raw.reviewAfter)
   const state = oneOf(raw.state, ['active', 'converted', 'removed'] as const)
   const fileHash = text(raw.fileHash)
+  const exactHash = raw.exactHash
+  if (exactHash !== undefined && !isDigest(exactHash)) return undefined
   if (!every(id, source, contentHash, reviewAfter, state, fileHash)) return undefined
   return {
     id: id as string,
@@ -173,6 +193,7 @@ const cleanParagraph = (value: unknown): RegistryParagraph | undefined => {
     reviewAfter: reviewAfter as number,
     state: state as RegistryParagraph['state'],
     fileHash: fileHash as string,
+    ...(exactHash === undefined ? {} : { exactHash }),
   }
 }
 
@@ -271,7 +292,20 @@ const cleanRecords = (value: Raw): RegistryRecords | undefined => {
   const revocations = list(value.revocations, cleanRevocation)
   const receipts = list(value.receipts, cleanReceipt)
   if (!paragraphs || !skills || !revocations || !receipts) return undefined
-  return { paragraphs, skills, revocations, receipts: trimReceipts(receipts) }
+  const records: RegistryRecords = { paragraphs, skills, revocations, receipts: trimReceipts(receipts) }
+  if (value.intentTextHashes !== undefined) {
+    const hashes = obj(value.intentTextHashes)
+    if (!hashes) return undefined
+    const pending = new Set(records.receipts.filter((r) => r.outcome === 'unknown').map((r) => r.receiptId))
+    for (const [id, digest] of Object.entries(hashes)) {
+      if (!isDigest(digest)) return undefined
+      if (pending.has(id)) {
+        records.intentTextHashes ??= Object.create(null) as Record<string, string>
+        records.intentTextHashes[id] = digest
+      }
+    }
+  }
+  return records
 }
 
 const UUID = /^[0-9a-f-]{36}$/
@@ -418,18 +452,34 @@ export class RefinementRegistry {
    * the registry only; no memory file is touched. An unknown paragraph, a removed or converted one, or a skill
    * that is uninstalled or rolled back throws `REGISTRY_ENTRY_NOT_RENEWABLE`.
    */
-  renew(target: { paragraphId: string } | { skillName: string }): void {
-    const reviewAfter = this.clock() + REVIEW_AFTER_MS
+  renew(
+    target: { paragraphId: string } | { skillName: string },
+    opts?: {
+      expectedRevision?: string
+      before?: number
+      requireUnrevoked?: boolean
+      dependencyIds?: readonly string[]
+      assertCurrent?: () => void
+    },
+  ): void {
     this.transact((draft) => {
+      opts?.assertCurrent?.()
       const record =
         'paragraphId' in target
           ? draft.paragraphs.find((p) => p.id === target.paragraphId && p.state === 'active')
           : draft.skills.find(
               (s) => s.name === target.skillName && (s.state === 'active' || s.state === 'review-disabled'),
             )
-      if (!record) throw failure('REGISTRY_ENTRY_NOT_RENEWABLE')
-      record.reviewAfter = reviewAfter
-    })
+      const now = this.clock()
+      if (
+        !record ||
+        now >= (opts?.before ?? Infinity) ||
+        (opts?.requireUnrevoked && draft.revocations.some((r) => revocationMatches(r, record.source))) ||
+        now >= dependencyDeadline(draft, opts?.dependencyIds ?? [])
+      )
+        throw failure('REGISTRY_ENTRY_NOT_RENEWABLE')
+      record.reviewAfter = now + REVIEW_AFTER_MS
+    }, opts?.expectedRevision)
   }
 
   /**
@@ -455,12 +505,8 @@ export class RefinementRegistry {
       if (unreadable) throw failure('REGISTRY_UNREADABLE')
       if (expectedRevision !== undefined && snapshot.revision !== expectedRevision)
         throw failure('REGISTRY_REVISION_CONFLICT')
-      const draft: RegistryRecords = structuredClone({
-        paragraphs: snapshot.paragraphs,
-        skills: snapshot.skills,
-        revocations: snapshot.revocations,
-        receipts: snapshot.receipts,
-      })
+      const { revision: _revision, ...records } = snapshot
+      const draft: RegistryRecords = structuredClone(records)
       mutate(draft)
       const clean = cleanRecords(draft)
       if (!clean) throw failure('REGISTRY_INVALID')

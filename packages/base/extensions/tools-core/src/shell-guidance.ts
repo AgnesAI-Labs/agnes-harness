@@ -1,13 +1,77 @@
-import type { ToolContext } from '@agnes/extension-api'
+import type { ToolContext, ToolResult } from '@agnes/extension-api'
+import { failureCode, toolFailure } from './guards/feedback.js'
 
 const timeouts = new Map<string, number>()
 
-export function shellSetupAdvice(error: unknown): string | undefined {
-  if ((error as { code?: unknown } | null)?.code === 'E_POWERSHELL_UNAVAILABLE')
-    return 'The selected PowerShell cannot start as a managed Windows command (E_POWERSHELL_UNAVAILABLE); the command did not start. Set AGNES_POWERSHELL=auto or install a compatible PowerShell, then restart. Do not change permissions automatically.'
-  if ((error as { code?: unknown } | null)?.code === 'E_ACL_ACCESS_DENIED')
-    return "Windows denied setup of the workspace write restriction; the command did not start. Use an NTFS workspace where this account can change permissions (WRITE_DAC and WRITE_OWNER), or ask the user to review that directory's permissions. Ordinary file write access alone is insufficient."
-  return undefined
+export async function shellSetupFailure(ctx: ToolContext, error: unknown): Promise<ToolResult | undefined> {
+  const code = failureCode(error, '')
+  if (!code) return undefined
+  const acl = code.startsWith('E_ACL_')
+  const powerShell = code === 'E_POWERSHELL_UNAVAILABLE'
+
+  // Only report a numeric Win32 error. A native message may contain an absolute private path.
+  const setup = error as { win32Code?: unknown; cause?: { win32Code?: unknown } }
+  const nativeCode = acl ? (setup.cause?.win32Code ?? setup.win32Code) : setup.win32Code
+  const win32Code =
+    typeof nativeCode === 'number' &&
+    Number.isInteger(nativeCode) &&
+    nativeCode > 0 &&
+    nativeCode <= 0xffffffff
+      ? nativeCode
+      : undefined
+  if (!acl && !powerShell && win32Code === undefined) return undefined
+  const diagnostic = win32Code === undefined ? { code } : { code, win32Code }
+  const label = win32Code === undefined ? code : `${code}, Win32 ${win32Code}`
+  const message =
+    code === 'E_ACL_ACCESS_DENIED'
+      ? `Windows denied setup of the workspace write restriction (${label}). The command did not start. Use an NTFS workspace where this account can change permissions (WRITE_DAC and WRITE_OWNER), or ask the user to review that directory's permissions. Ordinary file write access alone is insufficient. For read-only work, use file tools such as ls, find or read when available.`
+      : acl
+        ? `Windows could not set up the workspace write restriction (${label}). The command did not start. Check the sandbox status with agh doctor before retrying.`
+        : powerShell
+          ? `The selected PowerShell cannot start as a managed Windows command (${label}). The command did not start. Set AGNES_POWERSHELL=auto or install a compatible PowerShell, then restart. Do not change permissions automatically.`
+          : `Windows reported a process error (${label}). Check whether the command ran before retrying.`
+  return { ...(await toolFailure(ctx, code, message)), details: diagnostic, structured: diagnostic }
+}
+
+/** The POSIX sandboxes' own denial wording: Seatbelt (EPERM), Landlock (EACCES) and a read-only bind (EROFS). */
+const SANDBOX_DENIAL = /operation not permitted|permission denied|read-only file system/i
+/** An ssh or login refusal ("Permission denied (publickey)", "Permission denied, please try again") is not a file denial. */
+const AUTH_DENIAL = /permission denied(?: \([^)]*\)|, please try again)/i
+
+/**
+ * A command that ran under AGH's file sandbox, exited non-zero and printed a permission error may
+ * have been stopped by the sandbox rather than by the files' own permissions. The output alone
+ * cannot tell which, so the note says "may". Only a working OS backend (bubblewrap or Seatbelt)
+ * reports `full`: `partial` file scope also describes full-access without a backend, where nothing
+ * confines the shell, and the Windows write restriction, which reports through its own setup
+ * failures. Only a turn that offers ask_user_question has someone to ask for access.
+ */
+export function sandboxDenialNote(
+  ctx: ToolContext,
+  exitCode: number,
+  stdout: string,
+  stderr: string,
+): string | undefined {
+  const enforcement = ctx.sandbox.enforcement()
+  if (exitCode <= 0 || enforcement.level !== 'full' || !enforcement.scope.includes('file')) return undefined
+  const denied = `${stdout}\n${stderr}`
+    .split('\n')
+    .some((line) => SANDBOX_DENIAL.test(line) && !AUTH_DENIAL.test(line))
+  if (!denied) return undefined
+  const attended = ctx.tools?.availability?.('ask_user_question').status === 'offered'
+  const next = attended
+    ? 'if the command needs that path, ask the user to allow access to it'
+    : 'if the command needs that path, report that the sandbox blocks it'
+  return `[the command reported a permission error while running inside AGH's sandbox, which may have blocked a path outside the folders this session may read or write. Prefer a path inside the workspace; ${next} instead of retrying it unchanged.]`
+}
+
+/** The notes a finished command's output earns, in the order they are shown. */
+export function commandNotes(ctx: ToolContext, exitCode: number, stdout: string, stderr: string): string[] {
+  return [
+    packageListsNote(stdout, stderr),
+    commandNetworkNote(ctx, stdout, stderr),
+    sandboxDenialNote(ctx, exitCode, stdout, stderr),
+  ].filter((note): note is string => note !== undefined)
 }
 
 export function commandNetworkNote(ctx: ToolContext, stdout: string, stderr: string): string | undefined {
@@ -146,6 +210,14 @@ export function jobToolsHint(ctx: Pick<ToolContext, 'tools'>, jobId: string): st
     ? 'to check on it, load job_output with tool_describe'
     : 'the job tools are not offered in this request'
 }
+
+/**
+ * A job whose command ended while a process it detached into its own session (a daemon such as
+ * nginx) still held its output. Stopping the command's process group does not reach that process,
+ * so it keeps running, and its identity is unknown to AGH.
+ */
+export const DETACHED_OUTPUT_NOTE =
+  '[after the command ended, a process it detached into its own session (such as a daemon) still held its output; AGH left the process running, and its later output is not captured. Find it with ps and stop it by PID if it should not keep running.]'
 
 /**
  * A shell that ended on a signal AGH did not send. `pkill -f` and `killall` match their own shell's

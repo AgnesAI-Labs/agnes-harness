@@ -1,12 +1,16 @@
 #!/usr/bin/env node
 import { existsSync, realpathSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { createRequire } from 'node:module'
+import { tmpdir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { type RunAgnesdArgs, runAgnesd } from '@agnes/daemon'
 import { homeVersionMessage } from '@agnes/host'
 import { trimNativeHeap } from '@agnes/system-node'
 import { publishStartupDiagnostic } from '../src/boot/startup-diagnostic.js'
 import { startupFailure } from '../src/commands/first-run-locales.js'
+import { runtimeBuildInfo } from '../src/runtime-update/build-info.js'
+import { createVersionQuery } from '../src/runtime-update/version-query.js'
 
 type LocalWeb = { addr: string; origin: string }
 
@@ -50,8 +54,22 @@ export function parseDaemonEntryArgs(argv: readonly string[]): {
   return localWeb ? { args, localWeb } : { args }
 }
 
-export async function runDaemonEntry(argv: readonly string[] = process.argv.slice(2)): Promise<void> {
+export async function runDaemonEntry(
+  argv: readonly string[] = process.argv.slice(2),
+  options: { detachCwd?: boolean } = {},
+): Promise<void> {
   const parsed = parseDaemonEntryArgs(argv)
+  if (options.detachCwd) {
+    parsed.args.workspace = resolve(parsed.args.workspace ?? process.cwd())
+    if (parsed.args.home) parsed.args.home = resolve(parsed.args.home)
+    if (parsed.args.socket && !parsed.args.socket.startsWith('\\\\.\\pipe\\'))
+      parsed.args.socket = resolve(parsed.args.socket)
+    try {
+      process.chdir(resolve(tmpdir()))
+    } catch {
+      // Keep running if the temporary directory cannot be entered.
+    }
+  }
   if (parsed.args.home !== undefined) process.env.AGH_HOME = parsed.args.home
   try {
     const packagedWorker = join(dirname(fileURLToPath(import.meta.url)), 'worker.mjs')
@@ -63,9 +81,19 @@ export async function runDaemonEntry(argv: readonly string[] = process.argv.slic
         : (() => {
             throw new Error('Agnes local worker entry is unavailable; rebuild the production distribution')
           })()
+    const tsxImport = workerEntry.endsWith('.ts')
+      ? (() => {
+          try {
+            return pathToFileURL(createRequire(import.meta.url).resolve('tsx')).href
+          } catch {
+            return 'tsx'
+          }
+        })()
+      : undefined
     await runAgnesd(parsed.args, {
+      runtimeVersion: createVersionQuery(runtimeBuildInfo()),
       workerEntry,
-      ...(workerEntry.endsWith('.ts') ? { workerExecArgv: ['--import', 'tsx'] } : {}),
+      ...(tsxImport ? { workerExecArgv: ['--import', tsxImport] } : {}),
       ...(parsed.localWeb ? { localWeb: parsed.localWeb } : {}),
     })
     // The daemon is listening; give back what start-up freed (profile, catalogue, listeners).
@@ -90,7 +118,7 @@ function isMainModule(moduleUrl: string): boolean {
 }
 
 if (isMainModule(import.meta.url))
-  void runDaemonEntry().catch((error: unknown) => {
+  void runDaemonEntry(process.argv.slice(2), { detachCwd: true }).catch((error: unknown) => {
     process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`)
     process.exitCode = 1
   })

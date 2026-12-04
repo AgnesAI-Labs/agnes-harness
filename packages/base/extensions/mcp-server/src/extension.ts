@@ -16,6 +16,8 @@ export type McpServerExtensionDeps = Readonly<{
   /** Host-private hub created once at assembly (D110'); the same handle is shared by every MCP row
    * and by `agnes/mcp-search`. */
   catalogHub: McpCatalogHub
+  /** The server's name as the user configured it; the model is told it when the server is not ready. */
+  displayName?: string
   /** Overridable for tests; production wiring binds this to `connectMcp` (src/mcp/connect.ts). */
   connect?(cfg: McpServerConfig, signal: AbortSignal): Promise<McpConnection>
   policy?: ReconnectPolicy
@@ -86,13 +88,25 @@ export function mcpServerExtension(cfg: McpServerConfig, deps: McpServerExtensio
           sync: (connection, reportCatalog) =>
             registerRemoteToolsStrict(plugin, connection, cfg, {
               onCatalog: (rows) => deps.catalogHub.upsert(cfg.id, rows, claimant),
+              onAdjusted: (skipped, renamed) =>
+                deps.catalogHub.adjusted(cfg.id, claimant, {
+                  name: deps.displayName ?? cfg.id,
+                  skipped,
+                  renamed,
+                }),
               ...(reportCatalog
                 ? { onRemoteCatalog: (remote, skipped) => reportCatalog(catalogInfoOf(remote, skipped)) }
                 : {}),
               ownsConnection: false,
             }),
           sleep: abortableSleep,
-          ...(deps.onStatus ? { onStatus: deps.onStatus } : {}),
+          onStatus: (event) => {
+            deps.catalogHub.readiness(cfg.id, claimant, {
+              name: deps.displayName ?? cfg.id,
+              state: event.state === 'unavailable' ? 'failed' : event.state,
+            })
+            deps.onStatus?.(event)
+          },
           log: plugin.self.log,
         },
         deps.policy ?? RECONNECT_DEFAULTS,
@@ -112,7 +126,11 @@ export function mcpServerExtension(cfg: McpServerConfig, deps: McpServerExtensio
         // an in-flight `sync` triggered by a last-second `tools/list_changed` could otherwise call
         // `onCatalog` (re-adding this server's rows) after an eager `remove()` already ran, leaving a
         // ghost entry nothing ever cleans up. `dispose()` guarantees no further `sync` calls follow it.
-        disposal = handle.dispose().finally(() => deps.catalogHub.remove(cfg.id, claimant))
+        disposal = handle.dispose().finally(() => {
+          deps.catalogHub.remove(cfg.id, claimant)
+          deps.catalogHub.readiness(cfg.id, claimant)
+          deps.catalogHub.adjusted(cfg.id, claimant)
+        })
         return disposal
       }
     },

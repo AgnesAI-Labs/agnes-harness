@@ -282,6 +282,16 @@
         "audioRole": {
           "enum": ["transcribe", "speech"],
           "description": "Voice side models only: the voice operation this model serves."
+        },
+        "mediaCapabilities": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "enum": ["image", "video"] },
+          "description": "Media generation capabilities declared for this model."
+        },
+        "mediaWire": {
+          "enum": ["openrouter-images", "chat-modalities", "openai-images", "openai-videos"],
+          "description": "Optional wire protocol hint for media generation."
         }
       }
     },

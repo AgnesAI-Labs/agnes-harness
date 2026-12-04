@@ -1,18 +1,10 @@
 import { createHash } from 'node:crypto'
-import {
-  lstatSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  renameSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from 'node:fs'
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { runIsolatedCommand } from '@agnes/package-isolation'
 import type { PackageProvenance } from '@agnes/protocol'
+import { replacePublishedFileSync } from '@agnes/system-node'
 import { deploymentFetch } from '@agnes/system-node/deployment-network'
 import { nativeRealpathSync } from '@agnes/system-node/realpath'
 import {
@@ -473,6 +465,7 @@ export async function fetchSource(
     }
   }
   const extract = opts.extract ?? defaultExtract
+  let result: FetchedSource
   try {
     claimFetch(work)
     let pkg: PackageJson
@@ -491,7 +484,7 @@ export async function fetchSource(
         if (contained(from, canonicalTarget))
           throw sourceError('package destination is inside its source', 'destination-inside-source')
         if (statSync(from).isFile()) {
-          await extractPluginArchive(from, payload, exec, opts.signal)
+          await extractPluginArchive(from, payload, exec, opts.signal, opts.contentOnly)
           integrity = hashDirectory(payload)
         } else integrity = await copyLocal(from, payload, opts.signal)
         pkg = opts.contentOnly
@@ -593,7 +586,7 @@ export async function fetchSource(
         }
         const archive = join(work, 'download')
         writeFileSync(archive, Buffer.concat(chunks))
-        await extractPluginArchive(archive, payload, exec, opts.signal)
+        await extractPluginArchive(archive, payload, exec, opts.signal, opts.contentOnly)
         pkg = opts.contentOnly
           ? { name: 'skill-source', version: '0.0.0', dependencies: {} }
           : metadata(payload)
@@ -624,8 +617,8 @@ export async function fetchSource(
     // Local copies now yield too. A destination created while hashing is still occupied.
     ensureEmptyDestination(target)
     readyStage(target)
-    renameSync(payload, target)
-    return {
+    replacePublishedFileSync(payload, target, sep === '\\')
+    result = {
       ...(provenance
         ? {
             provenance: {
@@ -646,11 +639,16 @@ export async function fetchSource(
       dependencies: pkg.dependencies,
     }
   } catch (error) {
+    try {
+      rmSync(work, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
+    } catch {
+      // Preserve the primary fetch error if Windows still briefly holds a handle on `work`.
+    }
     checkCancelled(opts.signal)
     throw error
-  } finally {
-    rmSync(work, { recursive: true, force: true })
   }
+  rmSync(work, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
+  return result
 }
 
 /** `<dataDir>/profiles/<profile>/packages/<id>`, with a package scope separator flattened. */

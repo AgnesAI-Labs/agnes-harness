@@ -668,7 +668,10 @@ describe('generation package trees', () => {
     const created = await store.createAsync(target, [plugin], 'compat', undefined, undefined, SEAMS)
     const archived = join(created.sources[0]!.snapshot.directory, 'index.mjs')
     expect(created.sources[0]!.snapshot.directory).not.toBe(directory)
-    expect(statSync(archived).ino).not.toBe(statSync(join(directory, 'index.mjs')).ino)
+    // NTFS file ids exceed 2^53, so only the bigint form tells two different files apart there.
+    expect(statSync(archived, { bigint: true }).ino).not.toBe(
+      statSync(join(directory, 'index.mjs'), { bigint: true }).ino,
+    )
     rmSync(directory, { recursive: true })
     expect(readFileSync(archived, 'utf8')).toBe('export const main = 1\n')
     expect((await store.readAsync(created.id)).sources).toHaveLength(1)

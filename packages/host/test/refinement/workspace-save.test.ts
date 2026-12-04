@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -17,6 +18,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { reconcileWorkspace, WORKSPACE_MEMORY_KEY } from '../../src/runtime/refinement/reconcile.js'
 import { registryView } from '../../src/runtime/refinement/registry-view.js'
 import { SECRET_LIKE } from '../../src/runtime/refinement/save-rules.js'
+import { savedParagraphs } from '../../src/runtime/refinement/saved-paragraphs.js'
 import { INTENT_SETTLE_MS } from '../../src/runtime/refinement/workspace-commit.js'
 import {
   createWorkspaceSave,
@@ -25,8 +27,10 @@ import {
 } from '../../src/runtime/refinement/workspace-save.js'
 import { reviewCredential, reviewModel } from './service-key.js'
 
+const sessions: MemorySession[] = []
 const dirs: string[] = []
-afterEach(() => {
+afterEach(async () => {
+  await Promise.all(sessions.splice(0).map((session) => session.close?.()))
   vi.restoreAllMocks()
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
 })
@@ -66,8 +70,13 @@ async function workspace(o: { mode?: 'off' | 'ask' | 'auto'; approvals?: Refinem
   const switchState = { enabled: true, mode: 'auto' as 'auto' | 'manual', revision: 'r1' }
   let registryOf = () => new RefinementRegistry(dataDir, root, clock)
   const registry = () => new RefinementRegistry(dataDir, root, clock)
-  const open = (sessionKey = WORKSPACE_MEMORY_KEY) =>
+  const openSession = (sessionKey = WORKSPACE_MEMORY_KEY) =>
     provider().open({ home, workspaceRoot: root, sessionKey, validity: registryView(registry(), clock) })
+  const open = (sessionKey = WORKSPACE_MEMORY_KEY) => {
+    const session = openSession(sessionKey)
+    sessions.push(session)
+    return session
+  }
   let wrap: Wrap = (session) => session
   const opened: MemorySession[] = []
   const service = (approvals = o.approvals) =>
@@ -75,14 +84,19 @@ async function workspace(o: { mode?: 'off' | 'ask' | 'auto'; approvals?: Refinem
       registry: () => registryOf(),
       settings: () => ({ ...switchState }),
       memory: () => {
-        const session = wrap(open())
+        const session = wrap(openSession())
         opened.push(session)
         return session
       },
       ...(approvals ? { approvals } : {}),
       clock,
     })
-  await open().configure({ mode: o.mode ?? 'auto' })
+  const session = openSession()
+  try {
+    await session.configure({ mode: o.mode ?? 'auto' })
+  } finally {
+    await session.close?.()
+  }
   const file = async () => (await open().readFile('MEMORY.md')).content
   const writeStored = async (content: string) => {
     const memory = open()
@@ -203,6 +217,91 @@ describe('the save-to-workspace decision order', () => {
     expect(await save.save(request(ws, { initiator: 'auto', confirmations: 1 }))).toMatchObject({
       reason: 'memory-off',
     })
+  })
+
+  it('preserves an out-of-band edit even when a model submits its exact text', async () => {
+    const ws = await workspace()
+    const save = ws.service()
+    const put = (content: string) => save.save(request(ws, entry({ content })))
+    expect(await put('Use pnpm')).toMatchObject({ outcome: 'saved' })
+    const edited = (await ws.file()).replace('Use pnpm', 'Use PNPM')
+    writeFileSync(join(ws.open().root, 'MEMORY.md'), edited)
+    for (const content of ['Use PNPM', 'Use npm'])
+      expect(await put(content)).toMatchObject({ outcome: 'refused', reason: 'human-edited' })
+    expect(await ws.file()).toBe(edited)
+  })
+
+  it('requires a current file revision before recording a duplicate', async () => {
+    const ws = await workspace()
+    const save = ws.service()
+    expect(await save.save(request(ws))).toMatchObject({ outcome: 'saved' })
+    ws.setWrap(({ stateRevision: _revision, ...session }) => session)
+    expect(await save.save(request(ws))).toMatchObject({ outcome: 'refused', reason: 'conflict' })
+    const editor = ws.open()
+    try {
+      const stored = await editor.readFile('MEMORY.md')
+      const edited = stored.content.replace(BODY, 'A human edit.')
+      ws.setWrap((session) => ({
+        ...session,
+        paragraphs(source, signal) {
+          const port = session.paragraphs!(source, signal)
+          if (source.sessionKey !== 'session-1') return port
+          return {
+            ...port,
+            async list() {
+              const listed = await port.list()
+              if (listed.hash === stored.hash) await editor.editFile('MEMORY.md', edited, listed.hash)
+              return listed
+            },
+          }
+        },
+      }))
+      expect(await save.save(request(ws))).toMatchObject({ outcome: 'refused', reason: 'human-edited' })
+      expect((await editor.readFile('MEMORY.md')).content).toBe(edited)
+    } finally {
+      await editor.close?.()
+    }
+    // Switching memory off while inspect() is returning must retry and refuse with memory-off.
+    const wsOff = await workspace()
+    const saveOff = wsOff.service()
+    expect(await saveOff.save(request(wsOff))).toMatchObject({ outcome: 'saved' })
+    let flipped = false
+    wsOff.setWrap((session) => ({
+      ...session,
+      async inspect() {
+        const result = await session.inspect()
+        if (!flipped) {
+          flipped = true
+          await session.configure({ mode: 'off' })
+        }
+        return result
+      },
+    }))
+    expect(await saveOff.save(request(wsOff))).toMatchObject({ outcome: 'refused', reason: 'memory-off' })
+  })
+
+  it('refuses a duplicate whose placement read overlaps a withdrawal', async () => {
+    const ws = await workspace()
+    const save = ws.service()
+    const id = paragraphOf(await save.save(request(ws)))
+    ws.setWrap((memory) => ({
+      ...memory,
+      paragraphs(source, signal) {
+        const port = memory.paragraphs?.(source, signal)
+        if (!port) throw new Error('missing workspace paragraph port')
+        if (source.sessionKey !== 'session-1') return port
+        return {
+          ...port,
+          async list() {
+            const listed = await port.list()
+            await savedParagraphs(ws)(ws.open(), ws.root, { action: 'withdraw', paragraphId: id })
+            return listed
+          },
+        }
+      },
+    }))
+    expect(await save.save(request(ws))).toMatchObject({ outcome: 'refused', reason: 'user-revoked' })
+    expect(await ws.file()).toBe('')
   })
 
   it('model saves of revoked content are refused as user-revoked and user saves clear the record', async () => {
@@ -335,6 +434,7 @@ describe('the save-to-workspace decision order', () => {
       id,
       source: receipt.source,
       contentHash: normalizedContentHash(TEXT),
+      exactHash: createHash('sha256').update(TEXT).digest('hex'),
       reviewAfter: T0 + REVIEW_AFTER_MS,
       state: 'active',
       fileHash: hash,
@@ -356,6 +456,14 @@ describe('the save-to-workspace decision order', () => {
     const once = await save.save(repeat)
     expect(await save.save(repeat)).toEqual(once)
     expect(markedIds(await ws.file())).toHaveLength(1)
+    ws.setWrap(
+      portWrap((port) => ({
+        async propose(change, base) {
+          expect(change).toMatchObject({ expectTextHash: createHash('sha256').update(TEXT).digest('hex') })
+          return port.propose(change, base)
+        },
+      })),
+    )
     const changed = await save.save(
       request(ws, entry({ content: 'Run pnpm lint and pnpm typecheck first.' })),
     )
@@ -363,7 +471,36 @@ describe('the save-to-workspace decision order', () => {
     const ids = markedIds(await ws.file())
     expect(ids).toEqual([(first.target as { paragraphId: string }).paragraphId])
     expect(await ws.file()).toContain('Run pnpm lint and pnpm typecheck first.')
-    expect(ws.registry().read().paragraphs).toHaveLength(1)
+    expect(ws.registry().read().paragraphs).toMatchObject([
+      {
+        exactHash: createHash('sha256')
+          .update(`${TITLE}\nRun pnpm lint and pnpm typecheck first.`)
+          .digest('hex'),
+      },
+    ])
+  })
+
+  it('requires a fresh proposal when the provider no longer vouches for the matching paragraph', async () => {
+    const ws = await workspace()
+    const save = ws.service()
+    await save.save(request(ws))
+    const before = await ws.file()
+    ws.setWrap(
+      portWrap((port) => ({
+        async list() {
+          const listed = await port.list()
+          return {
+            ...listed,
+            paragraphs: listed.paragraphs.map((p) => ({ ...p, validity: 'unknown' as const })),
+          }
+        },
+        async propose() {
+          throw Object.assign(new Error(), { code: 'MEMORY_CONSOLIDATION_REQUIRED' })
+        },
+      })),
+    )
+    expect(await save.save(request(ws))).toMatchObject({ outcome: 'refused', reason: 'memory-full' })
+    expect(await ws.file()).toBe(before)
   })
 
   it('a third-party provider without paragraphs refuses with unsupported-provider', async () => {
@@ -518,6 +655,67 @@ describe('the save-to-workspace decision order', () => {
 })
 
 describe('crash safety', () => {
+  it.each([
+    ['MEMORY_PARAGRAPH_EDITED', 'human-edited'],
+    ['MEMORY_HUMAN_EDITED', 'human-edited'],
+    ['MEMORY_PREFERENCE_CONFLICT', 'preference-conflict'],
+  ] as const)('settles %s from propose or commit as %s on the first attempt', async (code, reason) => {
+    for (const stage of ['propose', 'commit'] as const) {
+      const ws = await workspace()
+      const refuse = vi.fn(async () => {
+        throw Object.assign(new Error(code), { code })
+      })
+      ws.setWrap(portWrap(() => ({ [stage]: refuse })))
+      const save = ws.service()
+      const req = request(ws)
+      const receipt = await save.save(req)
+      expect(receipt).toMatchObject({ outcome: 'refused', reason })
+      expect(verdicts(receipt)).toMatchObject({ rules: 'fail', capacity: 'skip' })
+      expect(receipt.target).toBeUndefined()
+      await save.resume(ws.root)
+      expect(await save.save(req)).toEqual(receipt)
+      expect(refuse).toHaveBeenCalledTimes(1)
+      expect(ws.registry().read().receipts).toEqual([receipt])
+      expect(await ws.file()).toBe('')
+    }
+  })
+
+  it.each(['propose', 'commit'] as const)(
+    'keeps an unrecognized %s error distinct from a known refusal',
+    async (stage) => {
+      const ws = await workspace()
+      ws.setWrap(
+        portWrap(() => ({
+          [stage]: async () => {
+            throw Object.assign(new Error('provider error'), { code: 'toString' })
+          },
+        })),
+      )
+      const receipt = await ws.service().save(request(ws))
+      if (stage === 'propose') expect(receipt).toMatchObject({ outcome: 'refused', reason: 'unavailable' })
+      else {
+        expect(receipt.outcome).toBe('unknown')
+        expect(receipt.reason).toBeUndefined()
+      }
+      expect(ws.registry().read().receipts).toEqual([receipt])
+    },
+  )
+
+  it('settles MEMORY_COMMITTED_METADATA_FAILED as saved because the file already committed', async () => {
+    const ws = await workspace()
+    ws.setWrap(
+      portWrap((port) => ({
+        async commit(proposal, admission) {
+          await port.commit(proposal, admission)
+          throw Object.assign(new Error('metadata failed'), { code: 'MEMORY_COMMITTED_METADATA_FAILED' })
+        },
+      })),
+    )
+    const receipt = await ws.service().save(request(ws))
+    expect(receipt).toMatchObject({ outcome: 'saved', target: { kind: 'memory-paragraph' } })
+    expect(markedIds(await ws.file())).toHaveLength(1)
+    expect(ws.registry().read().paragraphs).toHaveLength(1)
+  })
   /** Saves with a crash injected at one point; the error escapes as the process would die. */
   async function crashAt(
     point: 'before-commit' | 'after-commit' | 'before-record',
@@ -579,6 +777,7 @@ describe('crash safety', () => {
         expect.objectContaining({
           state: 'active',
           contentHash: normalizedContentHash(TEXT),
+          exactHash: createHash('sha256').update(TEXT).digest('hex'),
           reviewAfter: T0 + REVIEW_AFTER_MS,
         }),
       ])
@@ -642,12 +841,12 @@ describe('crash safety', () => {
   it("a person's edit of a paragraph whose save was cut off is never overwritten", async () => {
     for (const point of ['after-commit', 'before-record'] as const) {
       const { ws } = await crashAt(point)
-      const edited = (await ws.file()).replace(BODY, 'A person rewrote this rule by hand.')
+      const edited = (await ws.file()).replace('pnpm', 'PNPM')
       await ws.writeStored(edited)
       const next = await ws
         .service()
         .save(request(ws, entry({ content: 'Run pnpm lint and pnpm test first.' })))
-      expect(next, point).toMatchObject({ outcome: 'refused', reason: 'conflict' })
+      expect(next, point).toMatchObject({ outcome: 'refused', reason: 'human-edited' })
       expect(await ws.file(), point).toBe(edited)
       expect(ws.registry().read().paragraphs, point).toEqual([])
     }
@@ -817,6 +1016,70 @@ describe('saves under ask', () => {
     expect(await save.commitApproved(approved(third))).toEqual({ stale: true })
     expect(await ws.file()).toBe(`${afterFirst}Human line.\n`)
   })
+
+  it.each(['before approval', 'under the commit lock', 'hidden before approval', 'hidden at commit'])(
+    'refuses a replacement that expires %s',
+    async (when) => {
+      const queue = approvals()
+      const ws = await workspace({ approvals: queue.port })
+      const save = ws.service()
+      const id = paragraphOf(await save.save(request(ws)))
+      const before = await ws.file()
+      const { paragraphs } = ws.registry().read()
+      const deadline = T0 + REVIEW_AFTER_MS
+      ws.now.value = deadline - 1
+      await ws.open().configure({ mode: 'ask' })
+      const waiting = await save.save(
+        request(
+          ws,
+          entry({
+            content: 'Run pnpm typecheck too.',
+            replaces: { layer: 'workspace', paragraphId: id },
+          }),
+        ),
+      )
+      expect(waiting.outcome).toBe('awaiting-approval')
+      const asked = queue.pending[0]
+      if (!asked) throw new Error('missing approval')
+      if (when.startsWith('hidden')) {
+        let hidden = when === 'hidden before approval'
+        ws.setWrap(
+          portWrap((port) => ({
+            async list() {
+              const result = await port.list()
+              return hidden
+                ? { ...result, paragraphs: result.paragraphs.map((p) => ({ ...p, visibleText: null })) }
+                : result
+            },
+            commit(proposal, admission) {
+              hidden = true
+              return port.commit(proposal, admission)
+            },
+          })),
+        )
+      } else if (when === 'before approval') ws.now.value = deadline
+      else
+        ws.setWrap(
+          portWrap((port) => ({
+            commit(proposal, admission) {
+              if (!admission) throw new Error('missing admission')
+              return port.commit(proposal, {
+                async verify() {
+                  await admission.verify()
+                  ws.now.value = deadline
+                },
+                assertActive: admission.assertActive,
+              })
+            },
+          })),
+        )
+      expect(await save.commitApproved({ ...asked.pending, approved: asked.proposal })).toMatchObject({
+        receipt: { outcome: 'refused', reason: 'conflict' },
+      })
+      expect(await ws.file()).toBe(before)
+      expect(ws.registry().read().paragraphs).toEqual(paragraphs)
+    },
+  )
 
   it('an approval answered after the content was revoked, or for a receipt no longer awaiting, writes nothing', async () => {
     const queue = approvals()
@@ -989,29 +1252,32 @@ describe('the assembled host', () => {
 describe('hand-written text and the rules', () => {
   const NEW = 'Run pnpm lint and pnpm typecheck first.'
 
-  it("a person's in-place edit is never overwritten by a model or automatic save", async () => {
+  it("a person's in-place edit is never overwritten by a model, automatic or Host save", async () => {
     const ws = await workspace()
     const save = ws.service()
     await save.save(request(ws))
-    const edited = (await ws.file()).replace(BODY, 'Run pnpm lint AND pnpm test before commit.')
+    const edited = (await ws.file()).replace('pnpm', 'PNPM')
     await ws.writeStored(edited)
+    expect(await save.save(request(ws))).toMatchObject({ outcome: 'refused', reason: 'human-edited' })
     for (const initiator of ['model', 'auto'] as const)
       expect(
         await save.save(request(ws, { initiator, confirmations: 2, ...entry({ content: NEW }) })),
       ).toMatchObject({
         outcome: 'refused',
-        reason: 'conflict',
+        reason: 'human-edited',
       })
     expect(await ws.file()).toBe(edited)
-    // The user's own save may replace the edited text.
+    // Under human-content protection, even a user-initiated Host save cannot overwrite an in-place
+    // human edit through the paragraph port; edits happen directly on the Memory page.
     expect(await save.save(request(ws, { initiator: 'user', ...entry({ content: NEW }) }))).toMatchObject({
-      outcome: 'saved',
+      outcome: 'refused',
+      reason: 'human-edited',
     })
-    expect(await ws.file()).toContain(NEW)
+    expect(await ws.file()).toBe(edited)
     expect(markedIds(await ws.file())).toHaveLength(1)
   })
 
-  it('saving exactly the text already in a paragraph is never a conflict', async () => {
+  it('an interrupted update can reuse its exact text after an unrelated file edit', async () => {
     const ws = await workspace()
     const save = ws.service()
     await save.save(request(ws))
@@ -1176,6 +1442,76 @@ describe('hand-written text and the rules', () => {
     // A new, visible copy: the agent sees it.
     expect((await ws.open('reader').snapshot(1))?.content).toContain(BODY)
   })
+
+  it('upgrades a legacy managed paragraph without provenance.json when fileHash verifies it, while still blocking human edits', async () => {
+    const ws = await workspace()
+    const legacyId = 'rlegacy0001'
+    const legacyContent = `<!-- refinement:${legacyId} -->\n${TEXT}\n<!-- /refinement:${legacyId} -->\n`
+    const legacyHash = createHash('sha256').update(legacyContent).digest('hex')
+    const memRoot = ws.open().root
+    writeFileSync(join(memRoot, 'MEMORY.md'), legacyContent)
+    rmSync(join(memRoot, 'meta', 'provenance.json'), { force: true })
+    const store = ws.registry()
+    store.update((draft) => {
+      draft.paragraphs.push({
+        id: legacyId,
+        source: {
+          sessionKey: 'session-1',
+          kind: 'memory',
+          entryId: 'build',
+          contentHash: 'core-hash',
+          initiator: 'auto',
+        },
+        contentHash: normalizedContentHash(TEXT),
+        reviewAfter: T0 + REVIEW_AFTER_MS,
+        state: 'active',
+        fileHash: legacyHash,
+      })
+    }, store.read().revision)
+
+    writeFileSync(join(memRoot, 'MEMORY.md'), legacyContent.replace('pnpm', 'PNPM'))
+    expect(await ws.service().save(request(ws))).toMatchObject({ outcome: 'refused', reason: 'human-edited' })
+    expect(await ws.file()).toBe(legacyContent.replace('pnpm', 'PNPM'))
+    writeFileSync(join(memRoot, 'MEMORY.md'), legacyContent)
+    const updated = await ws.service().save(
+      request(ws, {
+        session: { key: 'session-2', lane: 'main', workspaceRoot: ws.root, lastSeq: 40, child: false },
+        ...entry({
+          id: `ws.${legacyId}`,
+          content: NEW,
+          replaces: { layer: 'workspace', paragraphId: legacyId },
+        }),
+      }),
+    )
+    expect(updated).toMatchObject({ outcome: 'saved', target: { paragraphId: legacyId } })
+    expect(store.read().paragraphs).toMatchObject([
+      { exactHash: createHash('sha256').update(`${TITLE}\n${NEW}`).digest('hex') },
+    ])
+    expect(await ws.file()).toContain(NEW)
+    expect(existsSync(join(memRoot, 'meta', 'provenance.json'))).toBe(true)
+
+    // Without provenance.json, an externally human-edited legacy paragraph is never overwritten.
+    rmSync(join(memRoot, 'meta', 'provenance.json'), { force: true })
+    const edited = legacyContent.replace(BODY, 'Edited manually before upgrade.')
+    writeFileSync(join(memRoot, 'MEMORY.md'), edited)
+    const refused = await ws.service().save(
+      request(ws, {
+        initiator: 'user',
+        session: { key: 'session-2', lane: 'main', workspaceRoot: ws.root, lastSeq: 41, child: false },
+        ...entry({
+          id: `ws.${legacyId}`,
+          content: 'Attempted overwrite after manual edit.',
+          replaces: { layer: 'workspace', paragraphId: legacyId },
+        }),
+      }),
+    )
+    expect(refused).toMatchObject({ outcome: 'refused', reason: 'human-edited' })
+    expect(await ws.file()).toBe(edited)
+    const directPort = ws.open().paragraphs?.({ sessionKey: 's', turn: 0 }, new AbortController().signal)
+    await expect(
+      directPort?.propose({ op: 'put', id: legacyId, text: 'Overwrite without hash' }),
+    ).rejects.toMatchObject({ code: 'MEMORY_PARAGRAPH_EDITED' })
+  })
 })
 
 describe('rewriting a saved paragraph by id', () => {
@@ -1203,10 +1539,23 @@ describe('rewriting a saved paragraph by id', () => {
     expect(await ws.file()).toContain('Run pnpm check first.')
   })
 
+  it('refuses a rewrite hidden by a past file annotation', async () => {
+    const ws = await workspace()
+    const save = ws.service()
+    const id = paragraphOf(await save.save(request(ws)))
+    const hidden = `<!-- expires_at: 2020-01-01 -->\n${await ws.file()}`
+    await ws.writeStored(hidden)
+    expect(await save.save(later(ws, id, NEW))).toMatchObject({ outcome: 'refused', reason: 'conflict' })
+    expect(await ws.file()).toBe(hidden)
+  })
+
   it('a paragraph no longer in force is not rewritten and nothing is appended', async () => {
     const ws = await workspace()
     const save = ws.service()
     const pid = paragraphOf(await save.save(request(ws)))
+    expect(await save.save(request(ws, entry({ id: 'other', content: NEW })))).toMatchObject({
+      outcome: 'saved',
+    })
     const registry = ws.registry()
     registry.update((draft) => {
       const p = draft.paragraphs.find((q) => q.id === pid)
@@ -1226,7 +1575,7 @@ describe('rewriting a saved paragraph by id', () => {
     for (const initiator of ['model', 'auto', 'user'] as const)
       expect(await save.save(later(ws, pid, NEW, { initiator, confirmations: 2 }))).toMatchObject({
         outcome: 'refused',
-        reason: 'conflict',
+        reason: 'human-edited',
       })
     expect(await ws.file()).toBe(edited)
   })
@@ -1250,6 +1599,17 @@ describe('rewrites after the PR review', () => {
       ),
     ).toMatchObject({ outcome: 'refused', reason: 'conflict' })
     expect(await ws.file()).toBe(before)
+  })
+
+  it('a new save of identical text renews an overdue lineage paragraph in place', async () => {
+    const ws = await workspace()
+    const save = ws.service()
+    const id = paragraphOf(await save.save(request(ws)))
+    ws.now.value = T0 + REVIEW_AFTER_MS
+    expect(ws.registry().validity(id, ws.clock())).toBe('expired')
+    expect(await save.save(request(ws))).toMatchObject({ outcome: 'saved', target: { paragraphId: id } })
+    expect(ws.registry().validity(id, ws.clock())).toBe('valid')
+    expect(markedIds(await ws.file())).toEqual([id])
   })
 
   it('a paragraph past its review date is not rewritten', async () => {

@@ -605,7 +605,19 @@
           "minimum": 1
         },
         "action": {
-          "enum": ["pause", "resume", "cancel", "interrupt", "promote", "child-stop", "child-continue"]
+          "enum": [
+            "pause",
+            "resume",
+            "cancel",
+            "interrupt",
+            "promote",
+            "child-stop",
+            "child-continue",
+            "child-pause",
+            "child-resume",
+            "child-close",
+            "child-retain"
+          ]
         },
         "itemId": {
           "type": "string",
@@ -693,8 +705,39 @@
         "providerId": {
           "type": "string"
         },
+        "label": {
+          "type": "string"
+        },
         "status": {
-          "enum": ["starting", "running", "idle", "completed", "failed", "cancelled", "interrupted"]
+          "enum": [
+            "starting",
+            "running",
+            "waiting_approval",
+            "paused",
+            "disconnected",
+            "idle",
+            "completed",
+            "failed",
+            "cancelled",
+            "interrupted"
+          ]
+        },
+        "executionState": {
+          "enum": [
+            "creating",
+            "ready",
+            "idle",
+            "paused",
+            "interrupted",
+            "running",
+            "waiting_approval",
+            "disconnected",
+            "recovery_pending",
+            "cancelling",
+            "completed",
+            "failed",
+            "cancelled"
+          ]
         },
         "controls": {
           "type": "object",
@@ -706,8 +749,45 @@
             },
             "continue": {
               "type": "boolean"
+            },
+            "pause": {
+              "type": "boolean"
+            },
+            "resume": {
+              "type": "boolean"
+            },
+            "close": {
+              "type": "boolean"
+            },
+            "retain": {
+              "type": "boolean"
+            },
+            "cancel": {
+              "type": "boolean"
             }
           }
+        },
+        "lastHeartbeatAt": {
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "leaseUntil": {
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "durationMs": {
           "anyOf": [
@@ -1353,6 +1433,24 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 512
+        },
+        "childStatus": {
+          "enum": [
+            "starting",
+            "running",
+            "waiting_approval",
+            "paused",
+            "disconnected",
+            "idle",
+            "completed",
+            "failed",
+            "cancelled",
+            "interrupted"
+          ]
+        },
+        "childLabel": {
+          "type": "string",
+          "maxLength": 256
         },
         "stdout": {
           "type": "string",
@@ -3716,6 +3814,8 @@
                 "user-revoked",
                 "unconfirmed",
                 "source-rules",
+                "human-edited",
+                "preference-conflict",
                 "static-check",
                 "memory-off",
                 "memory-full",
@@ -5670,7 +5770,7 @@
         },
         "outcome": { "enum": ["saved", "installed", "awaiting-approval", "refused", "unknown"] },
         "reason": {
-          "description": "Why a save was refused. Known values: refinement-off, user-revoked, unconfirmed, source-rules, static-check, memory-off, memory-full, unsupported-provider, subagent-review-unavailable, child-session, unavailable, conflict, approval-expired, user-memory-budget, model-cannot-write-user, workflow-run-unavailable, workflow-run-not-completed, workflow-definition-too-large, workflow-already-saved. Open: a later release may add reasons, so treat an unknown one as a refusal.",
+          "description": "Why a save was refused. Known values: refinement-off, user-revoked, unconfirmed, source-rules, human-edited, preference-conflict, static-check, memory-off, memory-full, unsupported-provider, subagent-review-unavailable, child-session, unavailable, conflict, approval-expired, user-memory-budget, model-cannot-write-user, workflow-run-unavailable, workflow-run-not-completed, workflow-definition-too-large, workflow-already-saved. Open: a later release may add reasons, so treat an unknown one as a refusal.",
           "type": "string",
           "minLength": 1,
           "maxLength": 64
@@ -6047,6 +6147,72 @@
           "pattern": "^[A-Za-z0-9+/]+={0,2}$"
         },
         "mimeType": { "type": "string", "const": "audio/mpeg" }
+      }
+    },
+    "MediaKind": {
+      "enum": ["image", "video"]
+    },
+    "MediaWire": {
+      "enum": ["openrouter-images", "chat-modalities", "openai-images", "openai-videos"]
+    },
+    "MediaCandidateSource": {
+      "enum": ["existing-auto", "existing-manual", "dedicated"]
+    },
+    "MediaCandidate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "route",
+        "model",
+        "label",
+        "accountId",
+        "accountLabel",
+        "source",
+        "mediaKind",
+        "wire",
+        "supportsReferenceImage"
+      ],
+      "properties": {
+        "route": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "model": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "label": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "accountId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "accountLabel": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "source": { "$ref": "#/$defs/MediaCandidateSource" },
+        "mediaKind": { "$ref": "#/$defs/MediaKind" },
+        "wire": { "$ref": "#/$defs/MediaWire" },
+        "supportsReferenceImage": { "type": "boolean" }
+      }
+    },
+    "MediaSlotSelection": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["route", "model"],
+      "properties": {
+        "route": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "model": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "automatic": { "type": "boolean" }
+      }
+    },
+    "MediaCatalogResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["candidates"],
+      "properties": {
+        "candidates": { "type": "array", "items": { "$ref": "#/$defs/MediaCandidate" } },
+        "image": { "$ref": "#/$defs/MediaSlotSelection" },
+        "video": { "$ref": "#/$defs/MediaSlotSelection" },
+        "imageReason": { "type": "string", "enum": ["unconfigured", "ambiguous", "credential-missing"] },
+        "videoReason": { "type": "string", "enum": ["unconfigured", "ambiguous", "credential-missing"] }
+      }
+    },
+    "MediaReferenceImage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["data", "mimeType"],
+      "properties": {
+        "data": { "type": "string", "minLength": 1, "maxLength": 16777216 },
+        "mimeType": { "type": "string", "enum": ["image/png", "image/jpeg", "image/webp"] }
       }
     },
     "WorkspaceEntry": {
@@ -7157,6 +7323,16 @@
           "enum": ["transcribe", "speech"],
           "description": "Voice side models only: the voice operation this model serves."
         },
+        "mediaCapabilities": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "enum": ["image", "video"] },
+          "description": "Explicit media generation capabilities declared for this model."
+        },
+        "mediaWire": {
+          "enum": ["openrouter-images", "chat-modalities", "openai-images", "openai-videos"],
+          "description": "Optional wire protocol hint when invoking this model for media generation."
+        },
         "id": {
           "type": "string",
           "minLength": 1,
@@ -7290,7 +7466,7 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 2048,
-          "pattern": "^secret://[A-Za-z0-9_./-]+$"
+          "pattern": "^(?:secret|account)://[A-Za-z0-9_./-]+$"
         },
         "model": { "type": "string", "minLength": 1, "maxLength": 256 },
         "accountId": {
@@ -7356,7 +7532,7 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 2048,
-          "pattern": "^secret://[A-Za-z0-9_./-]+$"
+          "pattern": "^(?:secret|account)://[A-Za-z0-9_./-]+$"
         },
         "expectedRevision": {
           "type": "integer",

@@ -56,6 +56,7 @@ export type AssembleDeps = HostPaths &
     /** Host-private builtin row identities to fit before a restored generation starts. */
     generationBuiltinRows?: readonly Readonly<EntryRow>[]
     searchProvider?: import('@agnes/extension-api').SearchProvider
+    mediaProvider?: import('@agnes/extension-api').MediaGenerationPort
     publicFetch?: KernelOptions['publicFetch']
     seamTimeoutMs?: number
     /** Test override for the Host-built sandbox shell, so fixtures do not spawn real commands. */

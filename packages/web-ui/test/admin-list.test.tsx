@@ -9,6 +9,7 @@ import {
   isBundledPlugin,
   mountRegion,
   PluginList,
+  PluginPrimaryStatus,
   PluginPurposeBadges,
   PluginPurposeSections,
   pluginIncludes,
@@ -304,6 +305,58 @@ it('renders six purpose sections with localized fallback and an explicit safe do
   dispose()
 })
 
+it('says a Bundle-only plugin appears in conversations, and keeps the failure text otherwise', () => {
+  const appears = (item: PackageCatalogDescriptor, locale: 'en' | 'zh-CN') => {
+    const host = document.createElement('div')
+    const dispose = mountRegion(
+      host,
+      createElement(
+        UiLocaleProvider,
+        { source: purposeSource(locale) },
+        createElement(PluginPurposeSections, {
+          item,
+          value: { provides: [], appearsIn: [], available: false },
+          permissions: '',
+          versions: '',
+          section: 'overview',
+        }),
+      ),
+    )
+    const text = host.querySelector('[data-testid=plugin-appears]')?.textContent ?? null
+    dispose()
+    return text
+  }
+  const agent = {
+    ...purposeRow,
+    agents: [{ ref: `${purposeRow.id}#workflow`, launch: { preset: 'career-map' } }],
+  } as unknown as PackageCatalogDescriptor
+  expect(appears(agent, 'zh-CN')).toBe('此插件只提供对话入口（智能体），可在「智能体」或新对话中选择使用。')
+  expect(appears(agent, 'en')).toContain('only provides conversation entries (agents)')
+  expect(appears(purposeRow, 'zh-CN')).toBe('暂时无法读取功能信息。')
+  // A package that also has tools or plugin rows is not conversation-only, running or not.
+  const withTools = {
+    ...agent,
+    contributions: [{ kind: 'tool', id: 'lookup' }],
+  } as unknown as PackageCatalogDescriptor
+  expect(appears(withTools, 'zh-CN')).toBe('暂时无法读取功能信息。')
+  const withRows = {
+    ...agent,
+    presentation: { ...purposeRow.presentation, rows: [{ id: 'ext:lookup', settings: false }] },
+  } as unknown as PackageCatalogDescriptor
+  expect(appears(withRows, 'en')).not.toContain('only provides conversation entries')
+  // Bundles without a launch entry only add presets: no agent to point at, and no failed read either.
+  const presetsOnly = {
+    ...purposeRow,
+    contributions: [],
+    presentation: {
+      ...purposeRow.presentation,
+      rows: [],
+      includes: { provides: ['bundle'], counts: { bundles: 1 } },
+    },
+  } as unknown as PackageCatalogDescriptor
+  expect(appears(presetsOnly, 'zh-CN')).toBe('暂无可用功能信息。')
+})
+
 it('says the description once: the overview repeats nothing the detail header already shows', () => {
   const metadata = purposeRow.metadata!
   const overview = (value: NonNullable<PackageCatalogDescriptor['metadata']>) => {
@@ -538,3 +591,29 @@ it.each(['en', 'zh-CN'] as const)(
     }
   },
 )
+
+it.each([
+  ['zh-CN', '需要配置', '配置 MCP 连接'],
+  ['en', 'Needs setup', 'Set up MCP connections'],
+] as const)('shows a missing MCP connection as needs setup, not blocked (%s)', (locale, badge, action) => {
+  const host = document.createElement('div')
+  const reason = { en: 'Needs setup: career-map', 'zh-CN': '需要配置：career-map' }
+  const dispose = mountRegion(
+    host,
+    createElement(
+      UiLocaleProvider,
+      { source: purposeSource(locale) },
+      createElement(PluginPrimaryStatus, {
+        status: { state: 'ready', reasonCode: 'mcp-required', nextAction: 'configure-mcp', reason },
+        action: { disabled: false, run: () => undefined },
+      }),
+    ),
+  )
+  const status = host.querySelector('[data-testid=plugin-primary-status]')
+  expect(status?.getAttribute('data-state')).toBe('needs-setup')
+  expect(status?.textContent).toContain(badge)
+  expect(status?.textContent).not.toContain(locale === 'en' ? 'Blocked' : '受阻')
+  expect(status?.textContent).toContain(reason[locale])
+  expect(host.querySelector('button')?.textContent).toBe(action)
+  dispose()
+})

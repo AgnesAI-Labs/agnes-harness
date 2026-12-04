@@ -1,3 +1,4 @@
+import { presetDefaults } from '@agnes/core-common/step/preset'
 import { MemoryStorage } from '@agnes/core-ledger/log/memory-storage'
 import { describe, expect, it } from 'vitest'
 import { resolvedToolPolicyHash } from '../src/registry/tool-policy.js'
@@ -11,7 +12,9 @@ import { actor, openSession, openWorldTool, readTool, shellTool, writeTool } fro
 const approver = { ...actor, id: 'approver' }
 async function setup(
   scripts: Script[] = [toolTurn('shell', { command: 'echo ok' }), textTurn('finished')],
-  policy: 'notify' | 'refuse' = 'notify',
+  // `headless` is an `agh -p` prompt (a user input declaring nobody attends it); `headless-park` is the
+  // same with `limits."approval.park"` set, which keeps parking.
+  policy: 'notify' | 'refuse' | 'headless' | 'headless-park' = 'notify',
   taintOnly = false,
   legacyReview = false,
 ) {
@@ -48,12 +51,20 @@ async function setup(
   const provider = fakeProvider(
     taintOnly ? [toolTurn('fetch_page', {}), toolTurn('write_note', {}), textTurn('finished')] : scripts,
   )
-  const h = await openSession({ storage, clock, registry, seams, provider })
-  await h.session.enqueue('next-turn', {
-    actor: { ...actor, attrs: { unattendedApproval: policy } },
-    origin: 'system',
-    content: [{ type: 'text', text: 'go' }],
-  })
+  const headless = policy === 'headless' || policy === 'headless-park'
+  const preset = presetDefaults()
+  if (policy === 'headless-park') preset.approval.onUnavailable = 'park'
+  const h = await openSession({ storage, clock, registry, seams, provider, preset })
+  await h.session.enqueue(
+    'next-turn',
+    headless
+      ? { actor: { ...actor, attrs: { interaction: 'unattended' } }, content: [{ type: 'text', text: 'go' }] }
+      : {
+          actor: { ...actor, attrs: { unattendedApproval: policy } },
+          origin: 'system',
+          content: [{ type: 'text', text: 'go' }],
+        },
+  )
   if (legacyReview) {
     await h.session.acceptInput()
     await h.session.append([
@@ -68,7 +79,7 @@ async function setup(
     ])
   }
   expect((await h.session.run({ until: 'turn-end', signal: new AbortController().signal })).reason).toBe(
-    policy === 'refuse' ? 'completed' : 'parked',
+    policy === 'refuse' || policy === 'headless' ? 'completed' : 'parked',
   )
   return {
     ...h,
@@ -212,16 +223,29 @@ describe('single-tool parked continuation', () => {
       await reopened.session.close()
     }
   })
-  it('refuses an unattended approval without parking or inventing a human answer', async () => {
-    const h = await setup(undefined, 'refuse')
+  it.each(['refuse', 'headless'] as const)(
+    'refuses an unattended (%s) approval without parking or inventing a human answer',
+    async (policy) => {
+      const h = await setup(undefined, policy)
+      try {
+        expect(h.executions()).toBe(0)
+        expect((await h.session.decisions.list())[0]?.result).toMatchObject({
+          reason: 'unavailable',
+          code: 'unattended-refused',
+        })
+        expect(JSON.stringify(h.provider.requests[1]?.messages)).toContain('unattended-refused')
+        expect(await h.log.scan({ type: 'x/core/unattended-refused', limit: 10 })).toHaveLength(1)
+      } finally {
+        await h.session.close()
+      }
+    },
+  )
+  it('keeps parking an unattended approval when the preset parks for approval', async () => {
+    const h = await setup(undefined, 'headless-park')
     try {
       expect(h.executions()).toBe(0)
-      expect((await h.session.decisions.list())[0]?.result).toMatchObject({
-        reason: 'unavailable',
-        code: 'unattended-refused',
-      })
-      expect(JSON.stringify(h.provider.requests[1]?.messages)).toContain('unattended-refused')
-      expect(await h.log.scan({ type: 'x/core/unattended-refused', limit: 10 })).toHaveLength(1)
+      expect((await h.session.decisions.list())[0]?.result).toBeNull()
+      expect(await h.log.scan({ type: 'x/core/unattended-refused', limit: 10 })).toHaveLength(0)
     } finally {
       await h.session.close()
     }

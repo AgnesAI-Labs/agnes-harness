@@ -250,7 +250,8 @@ export function chatModelPolicy(chatModelAllowed: (id: string) => boolean, known
         .filter((model) => payloadOnly || chatModelAllowed(model.id))
         .map((model) => inputDefaults(model, inputs)),
     requireSlots(slots: AuxiliaryModelSlots): void {
-      for (const slot of Object.values(slots)) if (slot) requireModel(slot.model)
+      if (slots.fast) requireModel(slots.fast.model)
+      if (slots.verifier) requireModel(slots.verifier.model)
     },
     defaults(defaults: SessionDefaults | undefined): SessionDefaults | undefined {
       if (defaults?.model) requireModel(defaults.model)

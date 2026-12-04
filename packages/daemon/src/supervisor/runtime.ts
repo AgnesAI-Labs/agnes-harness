@@ -257,6 +257,7 @@ export async function startProductionSupervisor(
  * SIGTERM/SIGINT to a graceful `close()`.
  */
 export type RunAgnesdDeps = {
+  runtimeVersion?: StartSupervisorOptions['runtimeVersion']
   /** Enterprise directory implementations live outside daemon; the executable composition root
    * can fit one here without replacing the supervisor or weakening its credential gate. */
   directory?: DirectoryPort
@@ -327,6 +328,7 @@ export async function runAgnesd(args: RunAgnesdArgs = {}, deps: RunAgnesdDeps = 
     // startSupervisor ends it after rebuildClientModules, before the client socket listens.
     const startProduction = bootVerification.bind(deps.startProduction ?? startProductionSupervisor)
     const sup = await startProduction({
+      ...(deps.runtimeVersion ? { runtimeVersion: deps.runtimeVersion } : {}),
       bootVerification,
       audit,
       config,
