@@ -84,6 +84,8 @@ export function createUsageManagement(
       caller = AbortSignal.any([signal, caller])
       return mutate(async () => {
         caller.throwIfAborted()
+        // A discarded view serves no OTLP page: refuse while the session's operator export reads it.
+        if (options.otlpActive?.(input.sessionId)) throw Error('observerOtlpActive')
         const current = await requireRevision(input.sessionId, input.expectedRevision),
           { control, index, store } = await ready()
         caller.throwIfAborted()

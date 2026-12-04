@@ -115,6 +115,7 @@ export const observerCatalog: LocaleCatalog = {
     observerRebuildPending: 'Rebuilding. Refresh in a moment.',
     observerProjectionPending: 'Local records are being updated. Refresh in a moment.',
     observerRetentionUnknown: 'Some records are kept because a session grant still covers them.',
+    observerOtlpActive: 'Operator export reads these records. Revoke this session’s export first.',
     observerViewerInput: 'This page of records is no longer valid. Go to the first page.',
   },
   'zh-CN': {
@@ -221,6 +222,7 @@ export const observerCatalog: LocaleCatalog = {
     observerRebuildPending: '正在重建，请稍后刷新。',
     observerProjectionPending: '本机记录正在更新，请稍后刷新。',
     observerRetentionUnknown: '部分记录仍在会话授权范围内，因此保留。',
+    observerOtlpActive: '运维导出正在读取这些记录。请先撤销该会话的导出。',
     observerViewerInput: '这一页记录已失效，请回到第一页。',
   },
 }

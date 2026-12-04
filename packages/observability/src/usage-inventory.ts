@@ -2,7 +2,7 @@ import { lstatSync, type Stats } from 'node:fs'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { hasPrivateDaclSync } from '@agnes/system-node'
 import type { UsageStorageBudget } from './usage-budget.js'
-import { isMissing, usageFailure, usageNames } from './usage-journal.js'
+import { isMissing, retiredUsageJournal, usageFailure, usageNames } from './usage-journal.js'
 
 /** Read-only startup admission. Call once on a fresh shared budget, before opening any component. */
 export async function inventoryUsageStorage(input: {
@@ -50,6 +50,7 @@ export async function inventoryUsageStorage(input: {
     let bytes = 0
     if (inspect(directory, true))
       for await (const name of usageNames(directory, input.signal)) {
+        if (retiredUsageJournal(name)) continue
         const stat = inspect(join(directory, name), false)
         if (!stat) throw usageFailure('usageFileChanged')
         bytes += stat.size

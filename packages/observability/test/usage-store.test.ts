@@ -853,3 +853,30 @@ it('physically discards only verified never-authorized local bytes and preserves
   await expect(reopened.read(first.recordId)).rejects.toThrow('usageRecordMissing')
   expect(await reopened.read(second.recordId)).toEqual(observerRecordBytes(record(3)))
 })
+
+it('M-4 never counts retired prepared/accepted journals from external sending against usage storage', async () => {
+  const api = await import('../src/observer.js')
+  const f = await fixture()
+  const store = await f.open({ budget: api.createUsageStorageBudget(16 * 1024 * 1024) })
+  await store.put(record())
+  await store.close()
+  const measure = async () => {
+    const budget = api.createUsageStorageBudget(16 * 1024 * 1024)
+    const reopened = await f.open({ budget })
+    const opened = budget.account(f.options.directory).used
+    await reopened.close()
+    const inventoried = api.createUsageStorageBudget(16 * 1024 * 1024)
+    await api.inventoryUsageStorage({
+      budget: inventoried,
+      directories: [f.options.directory],
+      files: [],
+      signal: new AbortController().signal,
+    })
+    return { opened, inventoried: inventoried.account(f.options.directory).used }
+  }
+  const before = await measure()
+  // Never read again after the trim; their bytes stay where they are, but no longer count.
+  for (const name of ['prepared-v1-000001.jsonl', 'accepted-v1-000001.jsonl'])
+    writePrivateFileSync(join(f.options.directory, name), 'x'.repeat(512 * 1024))
+  expect(await measure()).toEqual(before)
+})

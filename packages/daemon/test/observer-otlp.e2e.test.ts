@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { setTimeout as pause } from 'node:timers/promises'
 import { createObservabilityIdentity } from '@agnes/observability'
 import { expect, it } from 'vitest'
-import { childHome, startCollector, step } from './fixtures/observer-child-home.js'
+import { childHome, ownerContext, startCollector, step } from './fixtures/observer-child-home.js'
 import { home } from './fixtures/observer-home.js'
 
 // Channel 1 (operator OTLP export) through the default home owner, the real Worker and an owned HTTP
@@ -607,6 +607,30 @@ it('A2-A7/C4/C7/E1 grants live resident children their own OTLP export, labelled
     }
     expect(exported(b).filter((span) => span.name === 'turn')).toHaveLength(2)
     expect(exported(a)).toHaveLength(aBefore)
+    // M-5: turning local usage recording on keeps the parent's existing OTLP grant current.
+    const parentGrant = app.runtime.policy.authority.current('s', 'otlp')
+    expect(parentGrant).toMatchObject({ channel: 'otlp' })
+    const cas = await scenario.ready()
+    await step(
+      'configure usage',
+      scenario.ports.observer.configure(
+        {
+          expectedPolicyNamespaceId: cas.policyNamespaceId,
+          expectedPolicyRevision: cas.revision,
+          channel: 'usage',
+          enabled: true,
+        },
+        ownerContext(),
+      ),
+    )
+    expect(app.runtime.policy.authority.current('s', 'otlp')).toEqual(parentGrant)
+    // M-6: the parent's local view cannot be discarded while its OTLP export reads it.
+    const signal = new AbortController().signal
+    const viewed = await app.runtime.usage.status({ sessionId: 's' })
+    await expect(
+      app.runtime.usage.discard({ sessionId: 's', expectedRevision: viewed.revision }, signal),
+    ).rejects.toThrow('observerOtlpActive')
+    expect(app.runtime.policy.authority.current('s', 'otlp')).toEqual(parentGrant)
     // Revoking the parent leaves B's own grant in place (C7).
     await scenario.revoke('s')
     expect(app.runtime.policy.authority.current('s', 'otlp')).toBeUndefined()
@@ -636,6 +660,11 @@ it('A2-A7/C4/C7/E1 grants live resident children their own OTLP export, labelled
     expect(
       (await step('rows', scenario.rows(c))).filter((row) => row.type.startsWith('x/observer/grant')),
     ).toEqual([])
+    // M-6: once the parent's OTLP grant is revoked, its local view can be discarded.
+    const revoked = await app.runtime.usage.status({ sessionId: 's' })
+    expect(
+      (await app.runtime.usage.discard({ sessionId: 's', expectedRevision: revoked.revision }, signal)).state,
+    ).toBe('discarded')
   } finally {
     console.info('child OTLP body settled', {
       health: scenario?.app.runtime.otlpHealth(),

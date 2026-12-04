@@ -46,6 +46,7 @@ export function registerObserverUsage(
             'observerRetentionUnknown',
             'projectionRulesUnavailable',
             'observerContinuationRequired',
+            'observerOtlpActive',
             'storageBlocked',
           ].includes(error.message)
             ? error.message

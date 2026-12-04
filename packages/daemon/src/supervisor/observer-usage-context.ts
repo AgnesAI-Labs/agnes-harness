@@ -47,6 +47,8 @@ export type ObserverUsageOptions = {
   beforeProjectionOpen?(newUsageGeneration: string): void
   /** One admitted home lifetime, shared with policy and every replacement Worker context. */
   storage?: { budget: UsageStorageBudget; admit(): Promise<void> }
+  /** The session currently holds an OTLP grant, whose export reads this local view (M-6). */
+  otlpActive?(id: string): boolean
 }
 /**
  * Every projection row of a session carries its key. A number allocated in the projection index,

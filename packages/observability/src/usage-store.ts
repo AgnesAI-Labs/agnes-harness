@@ -20,6 +20,7 @@ import {
   UsageSegments,
   usageDigest,
   usageDirectory,
+  retiredUsageJournal,
   usageFailure,
   usageNames,
 } from './usage-journal.js'
@@ -153,7 +154,7 @@ class FileUsageStore implements UsageStore {
   private async measureBytes(): Promise<number> {
     let bytes = 0
     for await (const name of usageNames(this.options.directory, this.signal))
-      bytes += lstatSync(join(this.options.directory, name)).size
+      if (!retiredUsageJournal(name)) bytes += lstatSync(join(this.options.directory, name)).size
     return bytes
   }
   private reserve = (bytes: number, control: boolean) => {

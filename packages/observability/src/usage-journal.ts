@@ -41,6 +41,11 @@ export const usageFailure = (code: string): Error => Object.assign(new Error(cod
 export const isMissing = (error: unknown): boolean => (error as NodeJS.ErrnoException).code === 'ENOENT'
 
 /** Directory enumeration must not materialize the growing collection of derived page names. */
+/**
+ * Journals an older home kept for external sending (`prepared-v1-*`, `accepted-v1-*`). Nothing reads them
+ * after the trim; they stay on disk untouched but never count against usage storage.
+ */
+export const retiredUsageJournal = (name: string) => /^(?:prepared|accepted)-v1-/.test(name)
 export async function* usageNames(directory: string, signal?: AbortSignal): AsyncGenerator<string> {
   const entries = opendirSync(directory)
   let yieldedAt = performance.now()
