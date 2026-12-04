@@ -17,9 +17,11 @@ const frozen = new WeakMap<object, boolean>()
  * scoped proxy of the session, so the fact is stored on the session's own identity.
  */
 export function freezeMcpCatalogScope(session: McpCatalogScopeSession): void {
+  const lookup = session.d.currentRuntime
+  const runtime = lookup?.current(session.key)
   frozen.set(
     sessionIdentity(session),
-    session.d.currentRuntime?.current(session.key)?.mcpCatalogCanPublish === true,
+    runtime?.mcpCatalogCanPublish === true || lookup?.mcpCatalogCanPublish?.(session.key) === true,
   )
 }
 

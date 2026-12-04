@@ -582,8 +582,6 @@ export {
   type WindowsAclRepairRequest,
   type WindowsAclReport,
 } from './runtime/lifecycle/windows-acl-maintenance.js'
-/** Session worker reports mounted MCP catalogs; Core freezes the fact with the turn snapshot. */
-export { bindMcpCatalogScope } from './runtime/mcp-catalog-scope.js'
 export {
   buildMediaCatalog,
   type MediaSelectionOutcome,

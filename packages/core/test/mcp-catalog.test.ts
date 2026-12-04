@@ -646,6 +646,59 @@ describe('MCP catalog durability', () => {
     }
   })
 
+  it('freezes a mounted catalog when the session has no published runtime view', async () => {
+    const registry = new ToolRegistry()
+    const resources = new ResourceRegistry()
+    const late = mcpPublicToolName('late', 'ping')
+    let mounted = true
+    const currentRuntime = {
+      current: (): CurrentSessionRuntime | undefined => undefined,
+      mcpCatalogCanPublish: () => mounted,
+    }
+    const opened = await openSession({
+      provider: fakeProvider([textTurn('done')]),
+      registry,
+      resources,
+      currentRuntime,
+    })
+    const { session } = opened
+    try {
+      expect(session.d.currentRuntime?.current(session.key)).toBeUndefined()
+      await session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'start' }] })
+      expect(await session.acceptInput()).toBe(true)
+      mounted = false
+      const event = await turnMcpBaselineEvent(session)
+      expect(event?.data).toMatchObject({ tools: [] })
+      if (!event) throw new Error('expected a baseline')
+      await session.append([event])
+      registry.add(pingTool(late, 'Late'), ownerOf('late'))
+      const turn = session.turn
+      const op = session.op()
+      if (!turn || !op) throw new Error('expected an open turn')
+      turn.snapshot = session.currentTools().snapshot(session.lastSeq)
+      await restoreTurnMcpCatalog(session, op, turn)
+      expect(turn.snapshot.byName.has(late)).toBe(false)
+
+      mounted = false
+      const later = await openSession({
+        provider: fakeProvider([textTurn('done')]),
+        registry: new ToolRegistry(),
+        resources,
+        currentRuntime,
+      })
+      try {
+        await later.session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'start' }] })
+        expect(await later.session.acceptInput()).toBe(true)
+        mounted = true
+        expect(await turnMcpBaselineEvent(later.session)).toBeUndefined()
+      } finally {
+        await later.session.close()
+      }
+    } finally {
+      await session.close()
+    }
+  })
+
   it('keeps a markerless turn on the legacy fallback and drops a tool registered after an empty baseline', async () => {
     const registry = new ToolRegistry()
     const early = mcpPublicToolName('early', 'ping')

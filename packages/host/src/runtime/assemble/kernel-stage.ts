@@ -16,6 +16,7 @@ import {
   toolPolicyKind,
   toolRuntimeKind,
 } from '@agnes/extension-api'
+import { isMcpServerRowId } from '@agnes/extension-api/mcp-naming'
 import { createProductionImageInputTokenFallback } from '@agnes/host-artifacts/request-media-runtime'
 import { resolvePreset } from '@agnes/host-common/presets/resolve'
 import type { HostPluginTreeBase } from '@agnes/host-extensions/assemble/seams-cordis'
@@ -28,7 +29,6 @@ import { correlatedLogger } from '@agnes/observability'
 import { RELEASE_DEFAULTS } from '@agnes/package-manager'
 import { createNetFetch } from '../adapters/index.js'
 import type { ComputerUseHost } from '../computer-use/index.js'
-import { readMcpCatalogScope } from '../mcp-catalog-scope.js'
 import { capabilityEnabled } from '../profile/session-capabilities.js'
 import { createSessionHookPort, readTelemetryConsent } from '../sessions/session-hooks.js'
 import { scopeWithGeneration } from './child-agents.js'
@@ -105,23 +105,34 @@ async function selectCoreProviders(
   return { compaction, loop, systemPromptProvider }
 }
 
+/** An enabled trusted MCP row is mounted on this assembly. Connection state is not the fact. */
+function mountedTrustedMcpCatalog(rows: AssemblyContext['live']['extensionRows']): boolean {
+  return (
+    rows
+      .peek()
+      ?.current()
+      .some((row) => isMcpServerRowId(row.id) && !row.disabled) === true
+  )
+}
+
 /**
- * The published generation, plus the worker's mounted-catalog fact when this kernel has one.
- * The fact is read live here and frozen by the turn snapshot; connection status is not consulted.
+ * The published generation, plus whether this assembly's mounted rows can publish a catalog.
+ * The fact is read live here and frozen by the turn snapshot. A missing session view still answers,
+ * so a fallback registry freezes the same fact without replacing its tools.
  */
 function sessionRuntimeLookup(
   override: CurrentRuntimeLookup | undefined,
   publisher: RuntimeTargetHost['publisher'],
-  kernelRef: { readonly current?: object },
+  rows: AssemblyContext['live']['extensionRows'],
 ): CurrentRuntimeLookup {
   const delegate = override ?? {
     current: (sessionKey: string) => publisher.current().value.sessionScopes.get(sessionKey)?.runtime,
   }
   return {
+    mcpCatalogCanPublish: () => mountedTrustedMcpCatalog(rows),
     current(sessionKey) {
       const runtime = delegate.current(sessionKey)
-      const kernel = kernelRef.current
-      if (!runtime || !kernel || !readMcpCatalogScope(kernel, sessionKey)) return runtime
+      if (!runtime || !mountedTrustedMcpCatalog(rows)) return runtime
       return { ...runtime, mcpCatalogCanPublish: true }
     },
   }
@@ -251,7 +262,6 @@ export async function createKernel(
         .filter((entry) => entry.kind === kind)
         .map(({ id, version, sourcePackage }) => Object.freeze({ id, version, sourcePackage })),
     )
-  const kernelRef: { current?: Kernel } = {}
   const kernel = Kernel.create({
     ...(deps.childRoles ? { childRoles: deps.childRoles } : {}),
     ...input.refinement.kernelOptions,
@@ -296,7 +306,7 @@ export async function createKernel(
     provider: models.provider,
     withModelSnapshot: (operation) => models.run(operation),
     operations,
-    currentRuntime: sessionRuntimeLookup(deps.currentRuntime, runtimeTargetPublisher, kernelRef),
+    currentRuntime: sessionRuntimeLookup(deps.currentRuntime, runtimeTargetPublisher, ctx.live.extensionRows),
     sessionOverlay: {
       apply: (sessionKey, overlay) => bindRuntimeSession(sessionKey, overlay.preset),
     },
@@ -392,7 +402,6 @@ export async function createKernel(
     // `children` is omitted on purpose: core's default factory refuses with a message saying
     // subagents are assembled later, which is more informative than a host-side stub.
   })
-  kernelRef.current = kernel
   ctx.live.kernel.set(kernel)
   rollback.push('kernel', () => kernel.close())
   input.refinement.bindKernel(kernel)

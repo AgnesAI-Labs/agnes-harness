@@ -37,4 +37,9 @@ export type CurrentSessionRuntime = Readonly<{
 export type CurrentRuntimeLookup = Readonly<{
   /** Missing scope means Core uses the session's assembly fallback registries and hook port. */
   current(sessionKey: string): CurrentSessionRuntime | undefined
+  /**
+   * Whether this session's owning catalog can publish tools. This answers even when `current` has
+   * no view, so a fallback registry still freezes the fact with the turn snapshot.
+   */
+  mcpCatalogCanPublish?(sessionKey: string): boolean
 }>
