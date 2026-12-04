@@ -15,6 +15,7 @@ import {
 } from './deliverables.js'
 import { completedReplies, contentHash, drawSurfaceMessage, stale, whatToDraw } from './draw.js'
 import { historyRefusalText } from './notices.js'
+import { legacyIntentIsCurrent, settledApprovalIds } from './outbound-recovery.js'
 import {
   type DeliveryRefRow,
   type RefPart,
@@ -386,6 +387,7 @@ export class Outbound {
     if (!this.isCurrent(sessionKey, lane) || stale(timeline, lane.watermark)) return
     lane.watermark = { generation: timeline.generation, upto: timeline.upto }
     const finalReplies = lane.finalSummary ? completedReplies(timeline) : undefined
+    const settled = settledApprovalIds(timeline)
     for (const intent of this.dependencies.refs.intents(sessionKey, lane.session.id)) {
       if (!this.isCurrent(sessionKey, lane)) return
       const legacyCurrent =
@@ -394,6 +396,7 @@ export class Outbound {
         (await legacyIntentIsCurrent(lane, intent, timeline, finalReplies))
       if (!this.isCurrent(sessionKey, lane)) return
       if (
+        settled.has(intent.nodeId) ||
         (!legacyCurrent && intent.deliveryEpoch !== lane.deliveryEpoch) ||
         !sameDeliveryTarget(intent.target, lane.chat)
       ) {
@@ -411,7 +414,12 @@ export class Outbound {
         !(node.kind === 'assistant' && finalReplies?.has(node.id))
       )
         continue
-      if (lane.afterSeq !== undefined && (node.seq ?? 0) <= lane.afterSeq && !known.get(node.id)?.complete)
+      const receipt = known.get(node.id)
+      if (lane.afterSeq !== undefined && (node.seq ?? 0) <= lane.afterSeq && !receipt?.complete) continue
+      if (
+        settled.has(node.id) &&
+        !(this.dependencies.caps.edit && receipt?.parts.some((part) => part.subject?.kind === 'approval'))
+      )
         continue
       if (!this.isCurrent(sessionKey, lane)) return
       const message = whatToDraw(node, {
@@ -797,34 +805,6 @@ function settleWithin(work: Promise<void>, timeoutMs: number): Promise<void> {
     timer = setTimeout(finish, timeoutMs)
     timer.unref?.()
   })
-}
-
-async function legacyIntentIsCurrent(
-  lane: Lane,
-  intent: SendIntent,
-  timeline: UITimeline,
-  finalReplies: ReadonlySet<string> | undefined,
-): Promise<boolean> {
-  const afterBaseline = (seq: number) => lane.afterSeq === undefined || seq > lane.afterSeq
-  if (intent.nodeId.startsWith('surface:') && lane.session.uiRead) {
-    const surfaceId = intent.nodeId.slice('surface:'.length)
-    try {
-      const page = await lane.session.uiRead({ surfaceId })
-      return page.surfaces.some(
-        (record) => record.surface.id === surfaceId && afterBaseline(record.createdSeq),
-      )
-    } catch (error) {
-      if (channelOptionalReadUnavailable(error)) return false
-      throw error
-    }
-  }
-  const node = timeline.nodes.find((item) => item.id === intent.nodeId)
-  return Boolean(
-    node &&
-      afterBaseline(node.seq ?? 0) &&
-      (!lane.interactionsOnly || node.kind === 'approval' || finalReplies?.has(node.id)) &&
-      (node.kind !== 'tool' || lane.verbosity === 'verbose'),
-  )
 }
 
 function nextEvent<T>(iterator: AsyncIterator<T>, signal: AbortSignal): Promise<IteratorResult<T>> {

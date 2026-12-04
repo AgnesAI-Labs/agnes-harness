@@ -205,6 +205,64 @@ it('delivers registered post-binding files as native attachments and skips their
   }
 })
 
+it.each([false, true])('only updates previously delivered editable approval cards (%s)', async (edit) => {
+  const { adapter, client, outbound, refs, session } = await setup({ caps: { card: edit, edit } })
+  const pending: Extract<UITimeline['nodes'][number], { kind: 'approval' }> = {
+    kind: 'approval',
+    id: 'existing',
+    seq: 2,
+    state: 'pending',
+    summary: 'Approve output',
+    risk: 'destructive',
+    options: ['allow_once', 'reject_once'],
+    decisionRef: { sessionId: 'k', id: 'decision', revision: 1 },
+  }
+  const decided = {
+    ...pending,
+    state: 'decided' as const,
+    decision: { verdict: 'allowed-once' as const, via: 'human' as const, byLabel: 'Owner' },
+  }
+
+  try {
+    client.setTimeline('k', timeline([pending], 2))
+    await outbound.flush('k')
+    expect(adapter.sent).toHaveLength(1)
+
+    refs.putIntent('k', session.id, {
+      nodeId: 'already-approved',
+      hash: 'settled-approval',
+      index: 0,
+      pieceHash: 'settled-approval',
+      piece: { blocks: [{ kind: 'text', markdown: '已批准 by Owner' }] },
+      target: { chatId: 'chat-1', deliveryKey: 'unconfirmed-approval' },
+      parts: [],
+      isUpdate: false,
+    })
+    client.setTimeline(
+      'k',
+      timeline(
+        [
+          { ...decided, id: 'already-approved', seq: 1 },
+          decided,
+          { ...pending, id: 'already-expired', seq: 3, state: 'expired' },
+          { kind: 'assistant', id: 'answer', seq: 4, text: 'The presentation is ready.' },
+        ],
+        4,
+      ),
+    )
+    await outbound.flush('k')
+
+    expect(adapter.sent.slice(1).map((message) => message.msg.blocks)).toEqual([
+      [{ kind: 'text', markdown: 'The presentation is ready.' }],
+    ])
+    expect(adapter.updates.map((message) => message.msg.blocks)).toEqual(
+      edit ? [[{ kind: 'text', markdown: '已批准 by Owner' }]] : [],
+    )
+  } finally {
+    await outbound.stop()
+  }
+})
+
 describe('Outbound', () => {
   it('forwards bound AGH input once, suppresses channel input across recovery, and keeps the history floor', async () => {
     vi.useFakeTimers()
