@@ -137,6 +137,48 @@ node .\packages\cli\dist\local\agnes.mjs --help
 
 Preparing headers requires network access and a Node installation that includes npm. Rebuild native helpers after upgrading Node. Windows build support and some acceptance code exist, but the PowerShell examples here have not been executed on a Windows machine in the recorded documentation verification. Symbolic links, restricted tokens, network sandboxing, installation, upgrades, and signing require separate validation. Recorded local process verification was performed on macOS.
 
+<a id="desktop"></a>
+
+## Desktop app on Windows, macOS and Linux
+
+Install the workspace dependencies and prepare the native build for your platform as described above. For the Linux desktop distribution, set `AGNES_NATIVE_BUILDER=glibc228` for the build command. Build and run from the repository root:
+
+```sh
+mise exec -- node tools/toolchain/run.mjs --filter @agnes/cli build:local --distribution desktop
+mise exec -- node tools/toolchain/run.mjs --filter @agnes/desktop start
+```
+
+The desktop app opens the existing Web workbench in its own window. The development launcher uses the ignored `.agnes-scratch/desktop-user-data/` directory in this checkout. Packaged apps use the platform's `Agnes Harness` application data directory. Set `AGH_DESKTOP_USER_DATA` to an absolute private directory to use another location. For either launch method, use a filesystem that supports atomic rename within that directory.
+
+The local workbench defaults to `http://127.0.0.1:4182/`. If that port is occupied on first launch, set `AGH_DESKTOP_PORT` to a free port between 1024 and 65535. The app remembers the last successfully used port when the variable is unset. Web preferences and saved cloud connections are scoped to the port where they were created. Use the original port to access them.
+
+Quitting the app stops its Web listener and leaves the daemon available for background tasks. Before changing ports, moving the bundle or upgrading its runtime, finish any running tasks and stop the desktop daemon. In a POSIX shell, run:
+
+```sh
+AGH_HOME="HOME_DIR" agh daemon stop --workspace "WORKSPACE_DIR" --profile local-dev
+```
+
+In Windows PowerShell, run:
+
+```powershell
+$env:AGH_HOME = 'HOME_DIR'
+agh daemon stop --workspace 'WORKSPACE_DIR' --profile local-dev
+```
+
+Use the desktop app data's `harness` directory for `HOME_DIR` and its `workspace` directory for `WORKSPACE_DIR`.
+
+Electron requires macOS 13 or Windows 10 and later. Linux also needs the system graphics libraries used by Chromium, including GTK and NSS/NSPR, and distribution support for its sandbox. Ubuntu 24.04 and later may require an [AppArmor profile](https://documentation.ubuntu.com/release-notes/24.04/#unprivileged-user-namespace-restrictions) for the application executable.
+
+To package for the current OS and CPU architecture, run the following with the same official pinned Node distribution used for the native build:
+
+```sh
+mise exec -- node tools/toolchain/run.mjs --filter @agnes/desktop package
+```
+
+Open the `.app` on macOS or run the `Agnes Harness.exe` (Windows) or `Agnes Harness` (Linux) executable inside the platform folder in `packages/desktop/dist/bundles/`. Keep the bundle together. It includes the matching Node runtime and the local CLI, daemon, worker and Web assets. The package command produces a standalone bundle for local use. Publisher signing, notarization and installer distribution are separate release steps.
+
+To run the daemon stop command with the bundled CLI, enter the app's `Contents/Resources` folder on macOS or `resources` folder on Windows and Linux. Replace `agh` in the command above with `./node/node ./runtime/agnes.mjs` on macOS and Linux, or `.\node\node.exe .\runtime\agnes.mjs` in Windows PowerShell.
+
 <a id="独立试用目录"></a>
 
 ## Use an isolated trial directory

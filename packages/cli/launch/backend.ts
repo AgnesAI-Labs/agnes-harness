@@ -22,6 +22,7 @@ export type EnsureLocalBackendOptions = {
   attach?: { scope: SharedLocalBackend['scope'] }
   signal?: AbortSignal
   readinessTimeoutMs?: number
+  desktopRuntimeKey?: string
 }
 
 /**
@@ -43,6 +44,7 @@ export function ensureLocalBackend(options: EnsureLocalBackendOptions): Promise<
     readinessTimeoutMs: options.readinessTimeoutMs ?? 120_000,
     ...(options.attach ? { attach: options.attach } : {}),
     ...(options.signal ? { signal: options.signal } : {}),
+    ...(options.desktopRuntimeKey ? { desktopRuntimeKey: options.desktopRuntimeKey } : {}),
     ...(options.exposeWeb === false
       ? {}
       : {

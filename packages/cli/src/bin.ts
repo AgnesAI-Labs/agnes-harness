@@ -11,7 +11,7 @@ import type { LocalBootDeps } from './boot/local.js'
 import { installSignalLadder } from './boot/signals.js'
 import { dispatchProfileCli, isProfileCommand, prepareCommandArgs, resolveMode } from './command-entry.js'
 import { commandHelp } from './command-help.js'
-import type { BranchContext } from './commands/bin-branches.js'
+import type { BranchContext, DaemonCommandArgs } from './commands/bin-branches.js'
 import type { ExportIntoRequest } from './commands/export-into.js'
 import { BootError, ExitCode, SIGNAL_EXIT_CODES, type SignalName, UsageError } from './errors.js'
 import { mistypedCommand } from './suggest.js'
@@ -39,7 +39,18 @@ export type MainIO = {
   exit?: (code: number) => void
   /** What the ladder listens on. Injected for the same reason: a test signals this, not the process. */
   signals?: NodeJS.EventEmitter
+  desktop?: {
+    shutdown: AbortSignal
+    runtimeKey?: string
+    reportReady: (info: DesktopReady) => void
+    reportFailure: (message: string) => void
+  }
 }
+
+type DesktopReady = { url: string; cloudFrameOrigin?: string }
+type DesktopStatus =
+  | ({ type: 'workbench-ready' } & DesktopReady)
+  | { type: 'workbench-failed'; message: string }
 
 function exitTimingMark(phase: string, io: Pick<MainIO, 'env' | 'stderr'> = process): void {
   try {
@@ -167,10 +178,19 @@ export async function main(argv: string[], io: MainIO, boot: Partial<LocalBootDe
     }
   }
 
+  if (io.desktop?.shutdown.aborted) return ExitCode.OK
+  let daemonArgs: DaemonCommandArgs | undefined
+  if (p.command === 'daemon') {
+    try {
+      daemonArgs = (await branches()).parseDaemonCommandArgs(p.rest, io)
+    } catch (error) {
+      return (await import('./command-failure.js')).reportCommandFailure(error, p.command, io, p.json)
+    }
+  }
   const { makeEphemeralHome, resolveHome } = await import('./boot/inputs.js')
   let ladderInstalled = false
   const eph = p.ephemeral ? ephemeralHome(io, () => ladderInstalled, makeEphemeralHome) : undefined
-  const home = eph?.home ?? resolveHome(io.env)
+  const home = eph?.home ?? daemonArgs?.args.home ?? resolveHome(io.env)
   if (eph) io = { ...io, env: { ...io.env, AGH_HOME: home, AGH_TELEMETRY_DISABLED: '1' } }
   const { recoveryCommand } = await import('./commands/app.js')
   const recovery = await recoveryCommand(p, io, home)
@@ -181,7 +201,7 @@ export async function main(argv: string[], io: MainIO, boot: Partial<LocalBootDe
     const { initializeHomeLocked } = await import('@agnes/host')
     const { startupFailure } = await import('./commands/first-run-locales.js')
     try {
-      let profile = p.profile ?? 'local-dev'
+      let profile = daemonArgs?.args.profile ?? p.profile ?? 'local-dev'
       if (p.command === 'serve' || p.command === 'web' || p.command === 'start') {
         const { parseWebCommand } = await import('../launch/web-command.js')
         const web = parseWebCommand(p.rest, io.env)
@@ -189,14 +209,18 @@ export async function main(argv: string[], io: MainIO, boot: Partial<LocalBootDe
         profile = web.profile ?? profile
       }
       // Publish the layout before the diagnostic journal becomes the first home writer.
+      if (io.desktop?.shutdown.aborted) return ExitCode.OK
       await initializeHomeLocked(diagnosticHome, profile)
     } catch (error) {
+      if (io.desktop?.shutdown.aborted) return ExitCode.OK
       const message = startupFailure(error, io.env)
       if (!message) throw error
+      io.desktop?.reportFailure(message)
       io.stderr.write(`${message}\n`)
       return ExitCode.ERROR
     }
   }
+  if (io.desktop?.shutdown.aborted) return ExitCode.OK
   const stopDiagnostics =
     production && p.command !== 'doctor'
       ? (await import('@agnes/observability')).installDiagnosticJournal(diagnosticHome)
@@ -254,22 +278,35 @@ export async function main(argv: string[], io: MainIO, boot: Partial<LocalBootDe
     if (p.command === 'serve' || p.command === 'web' || p.command === 'start') {
       const { runWebCommand } = await import('../launch/web-command.js')
       const { startupFailure } = await import('./commands/first-run-locales.js')
+      const desktop = io.desktop
       try {
         await runWebCommand(p.rest, {
           env: io.env,
           cwd: io.cwd,
           write: (text) => io.stdout.write(text),
           ...(io.signals ? { signals: io.signals } : {}),
+          ...(desktop
+            ? {
+                desktopShutdown: desktop.shutdown,
+                ...(desktop.runtimeKey ? { desktopRuntimeKey: desktop.runtimeKey } : {}),
+                onWebServerReady: (web) =>
+                  desktop.reportReady({
+                    url: `${web.url}/`,
+                    ...(web.cloudFrameOrigin ? { cloudFrameOrigin: web.cloudFrameOrigin } : {}),
+                  }),
+              }
+            : {}),
         })
       } catch (error) {
         const message = startupFailure(error, io.env)
         if (!message) throw error
+        desktop?.reportFailure(message)
         io.stderr.write(message + '\n')
         return ExitCode.ERROR
       }
       return ExitCode.OK
     }
-    if (p.command === 'daemon') return await (await branches()).runDaemonBranch(p, branchContext)
+    if (p.command === 'daemon') return await (await branches()).runDaemonBranch(p, branchContext, daemonArgs)
     if (p.command === 'consent') {
       const { consentCommand } = await import('./commands/consent.js')
       io.stdout.write(`${consentCommand(p, deps)}\n`)
@@ -666,10 +703,22 @@ export async function main(argv: string[], io: MainIO, boot: Partial<LocalBootDe
         io.stderr.write((await worktreeFlag?.printWorktreeEnd(worktree, resolveLocale(io.env))) ?? '')
     }
   } catch (e) {
-    return (await import('./command-failure.js')).reportCommandFailure(
+    const { reportCommandFailure } = await import('./command-failure.js')
+    const desktop = io.desktop
+    return reportCommandFailure(
       e,
       p.command,
-      io,
+      desktop
+        ? {
+            env: io.env,
+            stderr: {
+              write: (line) => {
+                desktop.reportFailure(String(line).trim())
+                return io.stderr.write(line)
+              },
+            },
+          }
+        : io,
       p.json || p.mode === 'json' || p.mode === 'stream-json',
     )
   } finally {
@@ -748,14 +797,52 @@ export async function runExecutable(): Promise<void> {
     if (error.code !== 'EPIPE') throw error
   }
   for (const stream of [process.stdout, process.stderr]) stream.on('error', ignoreClosedPipe)
-  const code = await main(process.argv.slice(2), {
+  const argv = process.argv.slice(2)
+  const desktopShutdown =
+    argv[0] === 'serve' && process.env.AGH_DESKTOP_CHILD === '1' && typeof process.send === 'function'
+      ? new AbortController()
+      : undefined
+  const disconnect = () => desktopShutdown?.abort()
+  if (desktopShutdown) {
+    process.once('disconnect', disconnect)
+    if (!process.connected) disconnect()
+  }
+  let pendingDesktopReport: Promise<void> | undefined
+  const desktopRuntimeKey = process.env.AGH_DESKTOP_RUNTIME_KEY
+  const reportDesktop = (message: DesktopStatus) => {
+    const send = process.send?.bind(process)
+    if (!process.connected || !send) {
+      disconnect()
+      return
+    }
+    pendingDesktopReport = new Promise((resolve) => {
+      send(message, (error: Error | null) => {
+        if (error) disconnect()
+        resolve()
+      })
+    })
+  }
+  const code = await main(argv, {
     env: process.env,
     stdin: process.stdin,
     stdout: process.stdout,
     stderr: process.stderr,
     cwd: process.cwd(),
     agnesVersion: agnesVersion(),
+    ...(desktopShutdown
+      ? {
+          desktop: {
+            shutdown: desktopShutdown.signal,
+            ...(desktopRuntimeKey ? { runtimeKey: desktopRuntimeKey } : {}),
+            reportReady: (info: DesktopReady) => reportDesktop({ type: 'workbench-ready', ...info }),
+            reportFailure: (message: string) => reportDesktop({ type: 'workbench-failed', message }),
+          },
+        }
+      : {}),
+  }).finally(() => {
+    if (desktopShutdown) process.off('disconnect', disconnect)
   })
+  await pendingDesktopReport
   exitTimingMark('main-returned')
   process.exitCode = code
   // main has completed all owned cleanup. Flush redirected output before ending the executable;

@@ -129,6 +129,48 @@ node .\packages\cli\dist\local\agnes.mjs --help
 
 headers 准备需要网络和包含 npm 的 Node 安装。升级 Node 后应重建原生 helper。Windows 已有构建与部分验收代码。文档中的 PowerShell 示例尚未在 Windows 实机执行；符号链接、受限 token、网络沙箱、安装升级及签名仍需分别验证。已记录的本地进程验证平台为 macOS。
 
+<a id="desktop"></a>
+
+## Windows、macOS 和 Linux 桌面端
+
+先按上文安装工作区依赖并准备对应平台的原生构建环境。在 Linux 上构建桌面分发包时，为构建命令设置 `AGNES_NATIVE_BUILDER=glibc228`。在仓库根目录构建并启动：
+
+```sh
+mise exec -- node tools/toolchain/run.mjs --filter @agnes/cli build:local --distribution desktop
+mise exec -- node tools/toolchain/run.mjs --filter @agnes/desktop start
+```
+
+桌面端在独立窗口打开现有 Web 工作台。开发预览使用当前检出目录下的 `.agnes-scratch/desktop-user-data/`，该目录由 Git 忽略。打包后的应用使用本平台的 `Agnes Harness` 应用数据目录。两种方式都可通过 `AGH_DESKTOP_USER_DATA` 指定另一个私有绝对路径，所在文件系统需支持同目录原子重命名。
+
+工作台默认监听 `http://127.0.0.1:4182/`。如果首次启动时端口已占用，将 `AGH_DESKTOP_PORT` 设为 1024 至 65535 之间的空闲端口。未设置该变量时，桌面端会沿用上一次成功启动的端口。工作台偏好和已保存的云端连接按端口存储，沿用原端口即可访问。
+
+退出桌面端会关闭工作台监听器，daemon 可继续处理后台任务。更换端口、移动应用包或升级运行时之前，先等运行中的任务结束，再停止桌面 daemon。POSIX shell 下运行：
+
+```sh
+AGH_HOME="HOME_DIR" agh daemon stop --workspace "WORKSPACE_DIR" --profile local-dev
+```
+
+Windows PowerShell 下运行：
+
+```powershell
+$env:AGH_HOME = 'HOME_DIR'
+agh daemon stop --workspace 'WORKSPACE_DIR' --profile local-dev
+```
+
+`HOME_DIR` 和 `WORKSPACE_DIR` 分别填写桌面应用数据中的 `harness` 和 `workspace` 目录。
+
+Electron 要求 macOS 13 或 Windows 10 起。Linux 还需要 Chromium 使用的系统图形库（包括 GTK 和 NSS/NSPR）和沙箱支持。Ubuntu 24.04 及之后的版本可能需要给应用可执行文件配置 [AppArmor 策略](https://documentation.ubuntu.com/release-notes/24.04/#unprivileged-user-namespace-restrictions)。
+
+使用与原生构建相同的官方固定版本 Node，可以为当前操作系统和 CPU 架构打包：
+
+```sh
+mise exec -- node tools/toolchain/run.mjs --filter @agnes/desktop package
+```
+
+在 `packages/desktop/dist/bundles/` 的对应平台目录中，打开 macOS 的 `.app`，或运行 Windows 的 `Agnes Harness.exe` 和 Linux 的 `Agnes Harness`。搬运时保留整个应用包，其中包含匹配的 Node 运行时以及本地 CLI、daemon、worker 和 Web 资源。打包命令生成供本地使用的独立应用，发布者签名、公证和安装器分发是独立的发布步骤。
+
+也可用应用包内的 CLI 停止 daemon。macOS 进入应用的 `Contents/Resources` 目录，Windows 和 Linux 进入 `resources` 目录。把上述命令中的 `agh` 换成 `./node/node ./runtime/agnes.mjs`，Windows PowerShell 使用 `.\node\node.exe .\runtime\agnes.mjs`。
+
 ## 独立试用目录
 
 开始文档实验时用独立绝对路径，避免连接已有实例。POSIX shell：
