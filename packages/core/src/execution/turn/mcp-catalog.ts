@@ -23,6 +23,23 @@ function isMcpTool(tool: RegisteredTool): boolean {
   )
 }
 
+/** The built-in discovery tool that can admit a catalog which is not in this request yet. */
+function isCatalogSearch(tool: RegisteredTool): boolean {
+  return (
+    tool.name === 'tool_search' &&
+    tool.source.trust === 'builtin' &&
+    tool.source.source === 'agnes/mcp-search' &&
+    tool.packageIdentity === '@agnes/base'
+  )
+}
+
+function turnHasMcpVisibility(turn: Turn): boolean {
+  for (const tool of turn.snapshot.byName.values()) {
+    if (isMcpTool(tool) || isCatalogSearch(tool)) return true
+  }
+  return false
+}
+
 function isOwnedMcpTool(tool: RegisteredTool, owner: string): boolean {
   return isMcpTool(tool) && tool.source.source === owner
 }
@@ -152,14 +169,17 @@ function trustedTurnRows(rows: readonly { origin?: string; trust?: string; data?
 }
 
 /**
- * The first MCP visibility for this turn, including an unambiguous empty list.
- * Undefined when this turn already has a baseline or has no open operation.
+ * The first MCP visibility for this turn.
+ * An empty list is recorded when catalog search can admit a server that is not loaded yet,
+ * so a later arrival stays out of the turn until admission. A turn with neither an MCP tool
+ * nor that search writes nothing, and its program-counter transcript stays where it was.
+ * Undefined when this turn already has a baseline, has no open operation, or has nothing to record.
  * The caller writes it in the same transaction as the model request.
  */
 export async function turnMcpBaselineEvent(s: SessionImpl): Promise<EventInput | undefined> {
   const turn = s.turn
   const op = s.op()
-  if (!turn || !op) return undefined
+  if (!turn || !op || !turnHasMcpVisibility(turn)) return undefined
   const rows = trustedTurnRows(
     await scanAll((query) => s.d.log.scan(query), {
       type: BASELINE,

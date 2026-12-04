@@ -33,6 +33,7 @@ const EXT_VALUE_ALLOWED = new Set([
   'ProviderError', // shared provider admission failures; Core session opening keeps its compatibility alias
   'createCompactionThreshold', // authority-free default threshold shared with Base
   'mcpStablePrefix', // authority-free MCP namespace binding shared with role delegation
+  'mcpServerExtensionId', // same mcp-naming module: authority-free server identity shared with catalog admission
   'defaultToolPolicy', // authority-free default risk decision shared with Base
   'APPROVAL_DEFAULTS', // single public configuration defaults, shared with Core
   'isOutwardCheckpoint', // authority-free reading of the outward checkpoint marker, shared with Effects

@@ -204,14 +204,26 @@ function matchingSkills(runtime: SkillRuntimeDiscovery | undefined, query: strin
     .map(({ skill }) => skill)
 }
 
+const SEARCH_DESCRIPTION =
+  'Search all available tools and ready Skills by name, description or parameter keywords. Call skill_read with the exact Skill name. Use tool_describe to load deferred tool schemas; each result reports availability in the current model request.'
+
+// The model keeps the historical query/limit schema. `source` stays on the execution schema so a
+// caller can name one server without rewriting provider bytes for sessions that never search MCP.
+const SEARCH_MODEL_PARAMETERS = Type.Object(
+  {
+    query: Type.String({ minLength: 1, maxLength: 256 }),
+    limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 20 })),
+  },
+  { additionalProperties: false },
+)
+
 export const toolSearchTool = (
   index: ToolIndexReader & Pick<McpCatalogHub, 'discoverySources'>,
   skills?: SkillRuntimeDiscovery,
 ) =>
   defineTool({
     name: 'tool_search',
-    description:
-      'Search all available tools and ready Skills by name, description or parameter keywords. A matching catalog may finish loading during this lookup. Call skill_read with the exact Skill name. Use tool_describe to load deferred tool schemas; each result reports availability in the current model request.',
+    description: SEARCH_DESCRIPTION,
     parameters: Type.Object(
       {
         query: Type.String({ minLength: 1, maxLength: 256 }),
@@ -226,6 +238,7 @@ export const toolSearchTool = (
       },
       { additionalProperties: false },
     ),
+    modelParameters: SEARCH_MODEL_PARAMETERS,
     meta: READ_ONLY,
     async execute(args, ctx) {
       const search = async () => {

@@ -180,14 +180,11 @@ describe('commits of one tool call', () => {
       ...count(reference),
       'x/core/tool-dispatch': reference.filter((row) => row.type === 'tool/result').length,
     })
+    // These scenarios register neither an MCP tool nor catalog search, so they keep the recorded transcript.
     const baselines = recorded.filter((commit) =>
       (commit.events as Array<{ type: string }>).some((row) => row.type === 'x/core/mcp-catalog-baseline'),
     )
-    expect(baselines.length).toBeGreaterThan(0)
-    for (const commit of baselines) {
-      const types = (commit.events as Array<{ type: string }>).map((row) => row.type)
-      expect(types.some((type) => type === 'request/header' || type === 'effect/intent')).toBe(true)
-    }
+    expect(baselines).toEqual([])
   })
 
   it.each(TRANSITION_SCENARIOS)('%s never stores a call as responded', async (name) => {

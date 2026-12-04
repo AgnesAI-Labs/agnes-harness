@@ -61,6 +61,19 @@ function waitingSearch(
   })
 }
 
+const CATALOG_SEARCH = {
+  source: 'agnes/mcp-search',
+  trust: 'builtin' as const,
+  packageIdentity: '@agnes/base',
+}
+
+function addCatalogSearch(registry: ToolRegistry): void {
+  registry.add(
+    searchStub(async () => ({ content: [{ type: 'text', text: 'none' }] })),
+    CATALOG_SEARCH,
+  )
+}
+
 function searchStub(execute: ToolDef['execute']): ToolDef {
   const base = readTool() as ToolDef
   return {
@@ -647,6 +660,7 @@ describe('MCP catalog durability', () => {
 
   it('does not restore an admission refused before it commits, and keeps one that did', async () => {
     const registry = new ToolRegistry()
+    addCatalogSearch(registry)
     const name = mcpPublicToolName('lookup', 'ping')
     const opened = await openSession({ provider: fakeProvider([textTurn('later')]), registry })
     const { session } = opened
@@ -698,6 +712,7 @@ describe('MCP catalog durability', () => {
       },
     }) as MemoryStorage
     const live = new ToolRegistry()
+    addCatalogSearch(live)
     const committed = await openSession({
       provider: fakeProvider([textTurn('later')]),
       registry: live,
@@ -736,12 +751,13 @@ describe('MCP catalog durability', () => {
 
   it('drops an admission whose turn or eligibility changed before commit and leaves the log usable', async () => {
     const registry = new ToolRegistry()
+    addCatalogSearch(registry)
     const name = mcpPublicToolName('lookup', 'ping')
     const preset = presetDefaults()
     const opened = await openSession({
       provider: fakeProvider([textTurn('later')]),
       registry,
-      preset: { ...preset, tools: { ...preset.tools, allow: [name, 'read'] } },
+      preset: { ...preset, tools: { ...preset.tools, allow: [name, 'read', 'tool_search'] } },
     })
     const { session } = opened
     await session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'start' }] })

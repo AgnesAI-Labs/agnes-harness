@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { ARTIFACT_READ_RPC_MAX_BYTES } from '@agnes/protocol'
 import { afterEach, expect, it, vi } from 'vitest'
 import { downloadArtifact } from '../src/artifact-download.js'
@@ -78,9 +79,11 @@ it('streams each bounded range into a typed document and rejects a tampered or c
   const window = ARTIFACT_READ_RPC_MAX_BYTES
   const bytes = new Uint8Array(window + 56)
   for (let i = 0; i < bytes.length; i++) bytes[i] = (i * 37 + 19) & 255
-  const digest = await crypto.subtle.digest('SHA-256', bytes)
-  const sha256 = [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('')
-  const encode = (data: Uint8Array) => btoa(Array.from(data, (byte) => String.fromCharCode(byte)).join(''))
+  // Node's hash stays off crypto.subtle. The download spy must still see no whole-buffer digest.
+  const sha256 = createHash('sha256').update(bytes).digest('hex')
+  // Encode each real range once. The join is checked by the bytes on either side of the boundary
+  // plus the whole-file digest, not by diffing every element of the megabyte body.
+  const encoded = [encodeBytes(bytes.subarray(0, window)), encodeBytes(bytes.subarray(window))]
   const hashed = vi.spyOn(crypto.subtle, 'digest')
   const slice = (args: { range?: string }, body = bytes) => {
     const match = /^bytes=(\d+)-(\d+)$/.exec(args.range ?? '')
@@ -94,29 +97,40 @@ it('streams each bounded range into a typed document and rejects a tampered or c
   const call = vi.fn(async (_method: string, args: { range?: string; artifact: { mime: string } }) => {
     expect(hashed).not.toHaveBeenCalled()
     const part = slice(args)
+    const cached = part.start === 0 ? encoded[0] : part.start === window ? encoded[1] : undefined
     return {
       ok: true as const,
       status: 206 as const,
       artifact: { sha256, size: bytes.length, mime: args.artifact.mime },
       contentLength: part.end - part.start,
       contentRange: `bytes ${part.start}-${part.end - 1}/${bytes.length}`,
-      base64: encode(part.data),
+      base64: cached ?? encodeBytes(part.data),
     }
   })
   const client = { call } as unknown as Pick<HostAgnesClient, 'call'>
   const create = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:streamed')
+  const expectDelivered = async (blob: Blob, mime: string) => {
+    expect(blob.type).toBe(mime)
+    expect(blob.size).toBe(bytes.length)
+    const actual = new Uint8Array(await blob.arrayBuffer())
+    expect([actual[0], actual[window - 1], actual[window], actual[actual.length - 1]]).toEqual([
+      bytes[0],
+      bytes[window - 1],
+      bytes[window],
+      bytes[bytes.length - 1],
+    ])
+    expect(createHash('sha256').update(actual).digest('hex')).toBe(sha256)
+  }
   for (const mime of ['application/pdf', 'text/plain'] as const) {
     const artifact = { sha256, size: bytes.length, mime }
     call.mockClear()
     await downloadArtifact(client, 'session', 'main', artifact)
+    // Two ranges, then stop. A third read would mean the tail did not end the transfer.
     expect(call.mock.calls.map((row) => row[1]?.range)).toEqual([
       `bytes=0-${window - 1}`,
       `bytes=${window}-${bytes.length - 1}`,
     ])
-    const published = create.mock.calls.at(-1)?.[0] as Blob
-    expect(published.type).toBe(mime)
-    expect(published.size).toBe(bytes.length)
-    expect(new Uint8Array(await published.arrayBuffer())).toEqual(bytes)
+    await expectDelivered(create.mock.calls.at(-1)?.[0] as Blob, mime)
   }
   expect(hashed).not.toHaveBeenCalled()
   expect(create).toHaveBeenCalledTimes(2)
@@ -124,9 +138,7 @@ it('streams each bounded range into a typed document and rejects a tampered or c
   await withoutNativeBase64(async () => {
     call.mockClear()
     await downloadArtifact(client, 'session', 'main', { sha256, size: bytes.length, mime: 'application/pdf' })
-    const published = create.mock.calls.at(-1)?.[0] as Blob
-    expect(published.type).toBe('application/pdf')
-    expect(new Uint8Array(await published.arrayBuffer())).toEqual(bytes)
+    await expectDelivered(create.mock.calls.at(-1)?.[0] as Blob, 'application/pdf')
   })
   expect(create).toHaveBeenCalledTimes(3)
 
@@ -141,7 +153,7 @@ it('streams each bounded range into a typed document and rejects a tampered or c
       artifact,
       contentLength: data.byteLength,
       contentRange: `bytes ${part.start}-${part.end - 1}/${bytes.length}`,
-      base64: encode(data),
+      base64: part.start === 0 ? encoded[0]! : encodeBytes(data),
     }
   })
   await expect(downloadArtifact(client, 'session', 'main', artifact)).rejects.toThrow(
@@ -161,7 +173,7 @@ it('streams each bounded range into a typed document and rejects a tampered or c
       artifact,
       contentLength: part.end - part.start,
       contentRange: `bytes ${part.start}-${part.end - 1}/${bytes.length}`,
-      base64: encode(part.data),
+      base64: part.start === 0 ? encoded[0]! : encoded[1]!,
     }
   })
   await expect(downloadArtifact(client, 'session', 'main', artifact, cancelled.signal)).rejects.toMatchObject(

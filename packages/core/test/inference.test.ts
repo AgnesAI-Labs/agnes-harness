@@ -840,7 +840,6 @@ describe('Inference segment', () => {
     const types = (await log.scan({ fromSeq: 6, limit: 50 })).map((e) => e.type)
     expect(types).toEqual([
       'x/core/context-breakdown',
-      'x/core/mcp-catalog-baseline',
       'step/start',
       // Core's intent precedes the provider's receipt, and both precede the model output they
       // explain. A replaying consumer therefore never reads an effect before either cause.
@@ -854,10 +853,9 @@ describe('Inference segment', () => {
       'step/end',
     ])
     expect(session.op()).toMatchObject({ step: 1, phase: { kind: 'checkpoint', continuation: 'may_finish' } })
-    expect(session.op()?.latestAssistantSeq).toBe(13)
-    expect((await log.scan({ type: 'x/core/mcp-catalog-baseline', limit: 5 }))[0]?.data).toMatchObject({
-      tools: [],
-    })
+    expect(session.op()?.latestAssistantSeq).toBe(12)
+    // No MCP tool and no catalog search: the request does not invent an empty visibility row.
+    expect(await log.scan({ type: 'x/core/mcp-catalog-baseline', limit: 5 })).toEqual([])
     const msg = (await log.scan({ type: 'assistant/message', limit: 5 }))[0]
     expect(msg?.data).toMatchObject({
       content: [{ type: 'text', text: 'hello world' }],
@@ -874,6 +872,37 @@ describe('Inference segment', () => {
     expect(ledger).not.toHaveProperty('response')
     expect((await log.scan({ type: 'effect/settled', limit: 5 }))[0]?.data).toMatchObject({ outcome: 'ok' })
     expect(session.pendingEffects()).toEqual([])
+  })
+
+  it('records an empty MCP baseline with the request when catalog search can admit a cold server', async () => {
+    const registry = new ToolRegistry()
+    const base = readTool(async () => ({ content: [{ type: 'text', text: 'none' }] })) as ToolDef
+    registry.add(
+      {
+        ...base,
+        name: 'tool_search',
+        description: 'Search tools',
+        parameters: Type.Object(
+          { query: Type.String({ minLength: 1, maxLength: 256 }) },
+          { additionalProperties: false },
+        ),
+      },
+      { source: 'agnes/mcp-search', trust: 'builtin', packageIdentity: '@agnes/base' },
+    )
+    const { session, log } = await primed([textTurn('hello world')], registry)
+    expect(await session.runInference()).toEqual({ phase: 'checkpoint' })
+    const types = (await log.scan({ fromSeq: 6, limit: 20 })).map((event) => event.type)
+    expect(types.slice(0, 5)).toEqual([
+      'x/core/context-breakdown',
+      'x/core/mcp-catalog-baseline',
+      'step/start',
+      'request/header',
+      'effect/intent',
+    ])
+    expect((await log.scan({ type: 'x/core/mcp-catalog-baseline', limit: 5 }))[0]?.data).toMatchObject({
+      tools: [],
+    })
+    await session.close()
   })
 
   it('persists a per-turn section token breakdown alongside the request header', async () => {
