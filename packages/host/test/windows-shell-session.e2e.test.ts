@@ -7,26 +7,33 @@ import { sandboxImplementation, sandboxWorkspaceProbe } from '@agnes/base'
 import { createPlatform } from '@agnes/host-infrastructure/adapters/platform'
 import { resolveConfiguredExecutionPowerShell } from '@agnes/host-infrastructure/adapters/powershell'
 import { createSandboxSeam } from '@agnes/host-infrastructure/sandbox-seam'
-import { describe, expect, it } from 'vitest'
+import * as processSpawn from '@agnes/system-node/process-spawn'
+import { describe, expect, it, vi } from 'vitest'
 import { createTestHost } from '../testkit/index.js'
 
 describe.skipIf(process.platform !== 'win32')('Windows shell in a workspace-bound session', () => {
   it.each([
     'restricted',
+    'unavailable',
     ...(process.env.AGH_TEST_INCOMPATIBLE_POWERSHELL
       ? ['full-access', 'restricted-explicit', 'full-access-auto']
       : []),
   ])(
-    'returns an approved shell result in %s mode',
+    'opens a session and reports the shell outcome in %s mode',
     async (mode) => {
       const fullAccess = mode.startsWith('full-access')
+      const unavailable = mode === 'unavailable'
       const base = realpathSync.native(mkdtempSync(join(tmpdir(), 'agh-shell-session-')))
       const workspace = join(base, 'work')
       mkdirSync(workspace)
       const marker = join(workspace, 'business-started')
       const incompatible = process.env.AGH_TEST_INCOMPATIBLE_POWERSHELL
       const env: NodeJS.ProcessEnv = { ...process.env, LOCALAPPDATA: join(base, 'local') }
-      if (incompatible) {
+      if (unavailable) {
+        env.AGNES_POWERSHELL = 'auto'
+        const pathKey = Object.keys(env).find((key) => key.toLowerCase() === 'path') ?? 'PATH'
+        env[pathKey] = `${env[pathKey] ?? ''};${workspace}`
+      } else if (incompatible) {
         for (const key of Object.keys(env)) if (key.toLowerCase() === 'path') delete env[key]
         env.PATH = `${dirname(incompatible)};${env.SystemRoot}/System32`
         env.AGNES_POWERSHELL =
@@ -38,6 +45,9 @@ describe.skipIf(process.platform !== 'win32')('Windows shell in a workspace-boun
           attempts: [{ reason: 'restricted-execution-failed' }],
         })
       }
+      using failedProbe = unavailable
+        ? vi.spyOn(processSpawn, 'startWindowsJobProcess').mockRejectedValue(new Error('Job startup failed'))
+        : undefined
       const { host } = await createTestHost({
         dataDir: join(base, 'home'),
         workspaceRoot: workspace,
@@ -73,18 +83,19 @@ describe.skipIf(process.platform !== 'win32')('Windows shell in a workspace-boun
         approval: async (request) => ({ verdict: 'allowed-once', answeredBy: request.actor }),
         script: [
           [
-            {
-              type: 'toolcall_end',
+            ...(unavailable ? [false, true] : [false]).map((persistent, ordinal) => ({
+              type: 'toolcall_end' as const,
               call: {
                 toolUseId: '',
                 name: 'shell',
                 args: {
                   command: `[IO.File]::WriteAllText('${marker.replaceAll("'", "''")}','ready'); Write-Output AGH_SESSION_OK; Write-Output "AGH_PS_MAJOR=$($PSVersionTable.PSVersion.Major)"; & "$env:SystemRoot/System32/whoami.exe" /groups /fo csv /nh | Select-String S-1-16 | ForEach-Object { $_.Line }`,
+                  ...(persistent ? { persistent } : {}),
                 },
-                ordinal: 0,
+                ordinal,
               },
-              via: 'native',
-            },
+              via: 'native' as const,
+            })),
             { type: 'done', reason: 'toolUse' },
           ],
           [
@@ -92,7 +103,11 @@ describe.skipIf(process.platform !== 'win32')('Windows shell in a workspace-boun
             { type: 'done', reason: 'stop' },
           ],
         ],
+      }).catch((error: unknown) => {
+        rmSync(base, { recursive: true, force: true, maxRetries: 5 })
+        throw error
       })
+      failedProbe?.mockRestore()
       try {
         const key = 'windows-shell-session'
         const binding = host.acceptWorkspaceBinding(
@@ -108,11 +123,13 @@ describe.skipIf(process.platform !== 'win32')('Windows shell in a workspace-boun
         const outcome = await session.run({ until: 'turn-end', signal: AbortSignal.timeout(15_000) })
         expect(outcome.reason).toBe('completed')
         const results = await session.scan({ type: 'tool/result', limit: 10 })
-        expect(results).toHaveLength(1)
-        if (mode === 'restricted-explicit' || mode === 'full-access') {
-          expect(results[0]?.data).toMatchObject({ isError: true })
-          expect(JSON.stringify(results[0]?.data)).toContain('E_POWERSHELL_UNAVAILABLE')
-          expect(JSON.stringify(results[0]?.data)).not.toContain('AGH_SESSION_OK')
+        expect(results).toHaveLength(unavailable ? 2 : 1)
+        if (unavailable || mode === 'restricted-explicit' || mode === 'full-access') {
+          for (const result of results) {
+            expect(result.data).toMatchObject({ isError: true })
+            expect(JSON.stringify(result.data)).toContain('E_POWERSHELL_UNAVAILABLE')
+            expect(JSON.stringify(result.data)).not.toContain('AGH_SESSION_OK')
+          }
           expect(existsSync(marker)).toBe(false)
           return
         }

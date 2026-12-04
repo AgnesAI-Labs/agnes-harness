@@ -246,7 +246,17 @@ it('the shipped payload starts its managed service with the bundled-app grant an
     expect(states, 'one platform state directory holds the database').toHaveLength(1)
 
     // Each bundle resolves with its preset, and every tool it names is a real one, the plugin's orchestrator_* tools
-    // included.
+    // included. web_search is offered only while a search provider is ready, so select a keyless loopback SearXNG;
+    // readiness is read when a session opens and nothing here searches.
+    mkdirSync(join(dataDir, 'search'), { recursive: true })
+    writeFileSync(
+      join(dataDir, 'search', 'providers.json'),
+      JSON.stringify({
+        version: 1,
+        defaultProvider: 'searxng',
+        providers: [{ id: 'searxng', enabled: true, endpoint: 'http://127.0.0.1:9' }],
+      }),
+    )
     const manifest = JSON.parse(readFileSync(join(payloadDirectory, 'package.json'), 'utf8')) as {
       agnes: { bundles: Record<'router' | 'worker', { profile: { tools: string[] } }> }
     }
@@ -262,9 +272,8 @@ it('the shipped payload starts its managed service with the bundled-app grant an
         preset: `superagent-${role}`,
         bundles: [`${PACKAGE}#${role}`],
       })
-      // web_search is offered only when a search backend is configured; the synthetic test home has none.
       expect(tools.tools.map((tool) => tool.name).sort()).toEqual(
-        manifest.agnes.bundles[role].profile.tools.filter((name) => name !== 'web_search').sort(),
+        [...manifest.agnes.bundles[role].profile.tools].sort(),
       )
     }
 
