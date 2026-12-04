@@ -122,7 +122,7 @@ export function mcpReadinessContext(
   const lines = [
     ...(connecting.length
       ? [
-          `MCP servers still connecting: ${servers(connecting)}. Their tools are not available yet; they are offered from a later turn once the server connects.`,
+          `MCP servers still connecting: ${servers(connecting)}. Their tools are not in this request yet. Call tool_search with the server name to wait for that catalog and use its tools in this turn.`,
         ]
       : []),
     ...(failed.length

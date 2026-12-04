@@ -6,6 +6,7 @@ import type {
   SkillResolution,
   TrustState,
 } from '@agnes/protocol'
+import { SKILL_BUNDLE_LIMITS } from '@agnes/protocol'
 import type { ResourceActivationBarrier, ResourceActivationPermit } from './activation.js'
 
 export type SkillSourceIdentity = ProtocolSkillSourceIdentity
@@ -179,8 +180,8 @@ type RegistryState = {
 export const RUNTIME_SKILL_PRIORITY = 450
 /** Name and description bounds in UTF-16 code units; the protocol SkillDescriptor uses the same. */
 export const MAX_NAME_LENGTH = 128
-/** Agent Skills specification: description is 1–1024 characters. */
-export const MAX_DESCRIPTION_LENGTH = 1024
+/** Complete Skill descriptions use the shared bundle ceiling, in UTF-16 code units. */
+export const MAX_DESCRIPTION_LENGTH = SKILL_BUNDLE_LIMITS.descriptionChars
 /** Protocol limit on a winner's shadowed list. Every loser is still reported as its own descriptor. */
 export const MAX_SHADOWED = 32
 const rootPolicy: ReadonlyMap<

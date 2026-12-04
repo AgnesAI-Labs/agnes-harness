@@ -7,6 +7,62 @@ import { SkillCandidates } from './skill-candidates.js'
 
 type Text = (key: string, vars?: Readonly<Record<string, string | number>>) => string
 const pending = (result?: SkillImportResult) => result?.state === 'running'
+const MEASURE_UNITS = ['bytes', 'depth', 'entries', 'files', 'path'] as const
+type MeasureUnit = (typeof MEASURE_UNITS)[number]
+
+function measureUnit(
+  code: string | undefined,
+  diagnostic: SkillImportResult['diagnostic'],
+): MeasureUnit | undefined {
+  const named = diagnostic && 'unit' in diagnostic ? diagnostic.unit : undefined
+  if (typeof named === 'string' && (MEASURE_UNITS as readonly string[]).includes(named))
+    return named as MeasureUnit
+  if (diagnostic?.actual === undefined || diagnostic.limit === undefined) return undefined
+  if (code === 'SKILL_PATH_INVALID') return 'path'
+  if (code === 'SKILL_SIZE_LIMIT' || code === 'SKILL_FILE_REFUSED') return 'bytes'
+  return undefined
+}
+
+/** Prefer the file, field and measured limit over the generic refusal sentence. */
+export function skillImportReason(
+  t: Text,
+  code: string | undefined,
+  diagnostic?: SkillImportResult['diagnostic'],
+): string {
+  const unit = measureUnit(code, diagnostic)
+  if (unit && diagnostic?.actual !== undefined && diagnostic.limit !== undefined)
+    return diagnostic.file
+      ? t(`skill.import.measure.${unit}`, {
+          file: diagnostic.file,
+          actual: diagnostic.actual,
+          limit: diagnostic.limit,
+        })
+      : t(`skill.import.measureTotal.${unit}`, { actual: diagnostic.actual, limit: diagnostic.limit })
+  if (diagnostic?.file && code === 'SKILL_FILE_REFUSED')
+    return t('skill.import.unsupportedFile', { file: diagnostic.file })
+  if (
+    code === 'SKILL_DESCRIPTION_TOO_LONG' &&
+    diagnostic?.actual !== undefined &&
+    diagnostic.limit !== undefined
+  )
+    return t('skill.import.descriptionLength', {
+      field: diagnostic.field ?? 'description',
+      file: diagnostic.file ?? 'SKILL.md',
+      actual: diagnostic.actual,
+      limit: diagnostic.limit,
+    })
+  if (code === 'SKILL_DOCUMENT_PROFILE_UNSUPPORTED' && diagnostic?.field)
+    return t('skill.import.unsupportedField', {
+      field: diagnostic.field,
+      file: diagnostic.file ?? 'SKILL.md',
+    })
+  if (code === 'SKILL_DOCUMENT_INVALID' && diagnostic?.file)
+    return t('skill.import.invalidDocument', { file: diagnostic.file })
+  if (!code) return t('skill.import.failed')
+  const key = `skill.import.reason.${code}`
+  const reason = t(key)
+  return reason === key ? t('skill.import.failed') : reason
+}
 
 /** Explicit community-install progress is the scoped product exception to page-based editing. */
 function useSkillInstall({
@@ -261,8 +317,7 @@ export function SkillInstallDialog(props: Parameters<typeof useSkillInstall>[0])
   const { t } = props
   const flow = useSkillInstall(props)
   const { result, busy, error, closeError, checking, phase, run, close } = flow
-  const reasonKey = `skill.import.reason.${result?.message}`
-  const reason = t(reasonKey) === reasonKey ? t('skill.import.failed') : t(reasonKey)
+  const reason = skillImportReason(t, result?.message, result?.diagnostic)
   return (
     <Dialog
       open
@@ -311,7 +366,11 @@ export function SkillInstallDialog(props: Parameters<typeof useSkillInstall>[0])
             )}
             {result.description && <p>{result.description}</p>}
             {result.message && (
-              <SettingsState tone={result.state === 'failed' ? 'error' : 'empty'}>{reason}</SettingsState>
+              <SettingsState
+                tone={result.state === 'failed' || result.state === 'unsupported' ? 'error' : 'empty'}
+              >
+                {reason}
+              </SettingsState>
             )}
             {result.state === 'selection_required' && !result.candidates?.length && (
               <p>{t('skill.import.noSkills')}</p>

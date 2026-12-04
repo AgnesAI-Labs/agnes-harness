@@ -29,7 +29,7 @@ export type ClientImageLoader = Readonly<{
 export type ClientDocumentResource = Readonly<{
   artifact: ClientImageArtifact
   kind: ClientDocumentKind
-  /** UTF-8 text for text kinds; authorized base64 bytes for PDF rasterization. */
+  /** UTF-8 text for text kinds. PDF keeps this transport base64 and does not also publish an object URL. */
   content?: string
   url?: string
   release(): void

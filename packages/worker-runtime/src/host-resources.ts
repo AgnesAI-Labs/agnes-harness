@@ -23,6 +23,8 @@ export type WorkerHostSkillResources = Readonly<{
   runtimePluginSources?: NonNullable<HostOptions['runtimePluginSources']>
   deferInitialGeneration?: boolean
   restoreGenerationExtension?: NonNullable<HostOptions['restoreGenerationExtension']>
+  /** Clean historical sessions join in-flight MCP catalogs before an unfinished turn resumes. */
+  settleRecoveryTools?: NonNullable<HostOptions['settleRecoveryTools']>
   managedExtensionPackageIds?: NonNullable<HostOptions['managedExtensionPackageIds']>
   /** Trusted daemon-to-worker authority for narrowly scoped surface service calls. */
   serviceAuthority?: NonNullable<HostOptions['serviceAuthority']>

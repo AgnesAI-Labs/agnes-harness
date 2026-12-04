@@ -114,12 +114,22 @@ export function assertKnownTools(request: SessionToolFilter, known: ReadonlySet<
 }
 
 /** The registry a session hands out once a filter is set: a live view, so late registrations and direct lookups obey it too. */
-export function filteredTools(source: ToolRegistry, filter: () => SessionToolFilter): ToolRegistry {
-  return new ToolRegistryView(source, () =>
-    source
-      .list()
-      .map((tool) => tool.name)
-      .filter((name) => toolFilterRule(filter(), name) === undefined),
+export function filteredTools(
+  source: ToolRegistry,
+  filter: () => SessionToolFilter,
+  eager: () => readonly string[] = () => {
+    const current = filter()
+    return toolFilterRule(current, 'tool_describe') ? (current.allow ?? []) : []
+  },
+): ToolRegistry {
+  return new ToolRegistryView(
+    source,
+    () =>
+      source
+        .list()
+        .map((tool) => tool.name)
+        .filter((name) => toolFilterRule(filter(), name) === undefined),
+    eager,
   )
 }
 

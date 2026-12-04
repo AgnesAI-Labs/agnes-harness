@@ -159,9 +159,32 @@ type RequestMediaAuthority = Readonly<{
 }>
 const requestMediaAuthority = new WeakMap<object, RequestMediaAuthority>()
 const memoryRevisions = new WeakMap<LedgerRequest, string>()
+const pendingMcpCatalogs = new WeakMap<LedgerRequest, true>()
 
 export function requestMemoryRevision(request: LedgerRequest): string | undefined {
   return memoryRevisions.get(request)
+}
+
+/**
+ * True when this request carried the built-in catalog note for a trusted server that can still
+ * publish. That note is a live section, so it is not one of the stable sections on the request.
+ * Remints keep the bit with the request they replace.
+ */
+export function requestPendingMcpCatalog(request: LedgerRequest): boolean {
+  return pendingMcpCatalogs.has(request)
+}
+
+function notePendingMcpCatalog(request: LedgerRequest, sections: Merged['sections']): void {
+  if (
+    sections.some(
+      (section) =>
+        section.id === 'mcp:readiness' &&
+        section.source === 'agnes/mcp-search' &&
+        section.delivery === 'live-note' &&
+        section.text.length > 0,
+    )
+  )
+    pendingMcpCatalogs.set(request, true)
 }
 
 function messagesHash(request: LedgerRequest): string {
@@ -229,6 +252,7 @@ export function remintAfterBeforeRequest(
   carryRequestMediaAuthority(source, request, media, derivedHash)
   const memoryRevision = memoryRevisions.get(source)
   if (memoryRevision !== undefined) memoryRevisions.set(request, memoryRevision)
+  if (pendingMcpCatalogs.has(source)) pendingMcpCatalogs.set(request, true)
   return Object.freeze({ request, derivedHash })
 }
 
@@ -1098,6 +1122,7 @@ export function deriveRequest(input: DeriveInput): DeriveOutput {
       (input.kind === 'summary' && input.mintedPrefix?.memoryRevision === input.memoryRevision))
   )
     memoryRevisions.set(request, input.memoryRevision)
+  if (input.kind === 'turn') notePendingMcpCatalog(request, input.merged.sections)
   if (input.media !== undefined)
     bindRequestMediaAuthority(
       request,

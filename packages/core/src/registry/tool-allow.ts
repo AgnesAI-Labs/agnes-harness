@@ -4,15 +4,16 @@ import { type RegistrySnapshot, ToolRegistry } from './tools.js'
 /** A live catalog view. Tool policy still decides what each visible tool may do. */
 export class ToolRegistryView extends ToolRegistry {
   private readonly allowed: () => ReadonlySet<string>
-  private readonly eager: ReadonlySet<string>
+  private readonly eager: () => ReadonlySet<string>
   constructor(
     source: ToolRegistry,
     names: readonly string[] | (() => readonly string[]),
-    eager: readonly string[] = [],
+    eager: readonly string[] | (() => readonly string[]) = [],
   ) {
     super()
     this.source = source
-    this.eager = new Set(eager)
+    const fixedEager = typeof eager === 'function' ? undefined : new Set(eager)
+    this.eager = () => fixedEager ?? new Set(typeof eager === 'function' ? eager() : eager)
     this.add = source.add.bind(source)
     this.registrations = source.registrations.bind(source)
     this.onChange = source.onChange.bind(source)
@@ -45,7 +46,7 @@ export class ToolRegistryView extends ToolRegistry {
         const tool = original.byName.get(name)
         if (!tool || !allowed.has(name)) return []
         return [
-          this.eager.has(name) && tool.meta.deferLoading === true
+          this.eager().has(name) && tool.meta.deferLoading === true
             ? Object.freeze({ ...tool, meta: Object.freeze({ ...tool.meta, deferLoading: false }) })
             : tool,
         ]

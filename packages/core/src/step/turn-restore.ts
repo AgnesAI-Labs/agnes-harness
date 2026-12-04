@@ -1,6 +1,7 @@
 import type { OpStateObj } from '@agnes/core-common/step/op-state'
 import { scanPages } from '@agnes/core-ledger/log/scan-pages'
 import type { Actor } from '@agnes/protocol'
+import { restoreTurnMcpCatalog } from '../execution/turn/mcp-catalog.js'
 import type { RequestHeaderData } from '../request/derive.js'
 import { UNATTENDED_ACTOR_ATTR, unattendedInput } from './inbox.js'
 import { toolsForAttendance } from './model-tools.js'
@@ -72,7 +73,9 @@ export function childInputActor(parent: Pick<SessionImpl, 'turn'>, actor: Actor)
 export async function attendRecovered(s: SessionImpl, op: OpStateObj, turn: TurnMemory): Promise<TurnMemory> {
   const range = { fromSeq: op.meta.triggerSeq, toSeq: op.meta.triggerSeq, limit: 1 }
   const [trigger] = await s.d.log.scan(range)
-  return attend(turn, trigger?.actor)
+  const attended = attend(turn, trigger?.actor)
+  await restoreTurnMcpCatalog(s, op, attended)
+  return attended
 }
 
 /** Restore request identity and tool ordinals from the persisted turn rather than a fresh counter. */
