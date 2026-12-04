@@ -1,5 +1,5 @@
 import { type ChildProcess, spawn } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import {
   existsSync,
   mkdirSync,
@@ -10,6 +10,7 @@ import {
   renameSync,
   rmSync,
   statSync,
+  truncateSync,
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -33,6 +34,19 @@ const sourceDaemon = fileURLToPath(new URL('./fixtures/source-loop-daemon.ts', i
 const CHAT = '@acme/fake-chat'
 const DESK = '@acme/desk'
 const STEP_MS = 60_000
+const channelImage = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+  'base64',
+)
+const channelReport = Buffer.from('# Synthetic channel report\n')
+const channelDeliverables = [
+  { path: 'channel-proof.png', mime: 'image/png', bytes: channelImage },
+  { path: 'channel-proof.md', mime: 'text/markdown', bytes: channelReport },
+]
+const tooLargePath = 'channel-oversized.bin'
+type SentBlock =
+  | Exclude<Block, { kind: 'file' }>
+  | (Omit<Extract<Block, { kind: 'file' }>, 'bytes'> & { bytes?: { sha256: string; size: number } })
 const manifest = {
   id: 'fake-chat',
   displayName: 'Fake chat',
@@ -42,7 +56,7 @@ const manifest = {
     edit: true,
     card: true,
     thread: false,
-    attachment: false,
+    attachment: true,
     reactions: false,
     typing: false,
     voice: false,
@@ -119,7 +133,7 @@ async function until<T>(
 // An in-memory channel adapter: the test drops inbound events into `exchange` and reads what it sent.
 function chatSource(exchange: string, workspace: string) {
   return `
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { appendFileSync, existsSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 const exchange = ${JSON.stringify(exchange)}
@@ -176,7 +190,12 @@ const adapter = () => {
     render() { return null },
     async send(target, message) {
       const messageId = 'sent-' + ++sent + '-' + process.pid
-      appendFileSync(join(exchange, 'sent.jsonl'), JSON.stringify({ target, message, messageId }) + '\\n')
+      const blocks = message.blocks.map((block) =>
+        block.kind === 'file' && block.bytes instanceof Uint8Array
+          ? { ...block, bytes: { sha256: createHash('sha256').update(block.bytes).digest('hex'), size: block.bytes.byteLength } }
+          : block
+      )
+      appendFileSync(join(exchange, 'sent.jsonl'), JSON.stringify({ target, message: { ...message, blocks }, messageId }) + '\\n')
       return { chatId: target.chatId, messageId, accountId: qr?.bot ?? 'app-1', chatType: 'dm' }
     },
     async update(ref, message) { appendFileSync(join(exchange, 'edits.jsonl'), JSON.stringify({ ref, message }) + '\\n') },
@@ -445,7 +464,10 @@ it.skipIf(process.platform === 'win32')(
     initializeHome(root, 'local-dev')
     for (const dir of [workspace, join(root, 'chat'), join(root, 'chat', 'qr'), join(root, 'desk')])
       mkdirSync(dir)
-    const provider = await startLoopProvider()
+    const files = [...channelDeliverables.map(({ path }) => ({ path })), { path: tooLargePath }]
+    const provider = await startLoopProvider({
+      toolProbes: { CHANNEL_DELIVERABLE_PROBE: { name: 'present', arguments: { files } } },
+    })
     writeProfile(root, provider.baseUrl)
     const plugins = writePlugins(root, workspace)
     let running = boot(root)
@@ -617,7 +639,7 @@ it.skipIf(process.platform === 'win32')(
               (line) =>
                 JSON.parse(line) as {
                   target: { chatId: string }
-                  message: { blocks: Block[] }
+                  message: { blocks: SentBlock[] }
                   messageId: string
                 },
             )
@@ -1170,6 +1192,61 @@ it.skipIf(process.platform === 'win32')(
         [{ type: 'text', text: 'after QR reauthorization' }],
       ])
       expect(await sessionIds()).toEqual(beforeReauth)
+
+      if (!created?.cwd) throw new Error('bound conversation has no workspace')
+      for (const { path, bytes } of channelDeliverables) writeFileSync(join(created.cwd, path), bytes)
+      const oversized = join(created.cwd, tooLargePath)
+      writeFileSync(oversized, '')
+      truncateSync(oversized, 20 * 1024 * 1024 + 1)
+      inject('CHANNEL_DELIVERABLE_PROBE', qrEvent, qrInbox)
+      const tool = await until(async () => {
+        const { timeline } = await qrConversation.projectUIOpening({ surface: 'tui' })
+        const node = timeline.nodes.findLast((item) => item.kind === 'tool' && item.name === 'present')
+        return node?.kind === 'tool' && node.resultSeq !== undefined ? node : undefined
+      }, 'the present tool finishes in the bound conversation')
+      const detail = await qrConversation.readToolDetail(tool.seq, tool.resultSeq)
+      expect(detail.result).toMatchObject({
+        isError: false,
+        structured: { deliverables: files.map(({ path }) => ({ name: path })) },
+      })
+      const delivery = await until(() => {
+        const rows = sent().flatMap(({ target, message }) =>
+          message.blocks.map((block) => ({ target, block })),
+        )
+        const sentFiles = rows.filter(({ block }) => block.kind === 'file')
+        const fallback = rows.find(
+          ({ block }) =>
+            block.kind === 'text' &&
+            block.markdown.includes(tooLargePath) &&
+            block.markdown.includes('请在 AGH 中查看'),
+        )
+        return sentFiles.length >= channelDeliverables.length && fallback
+          ? { sentFiles, fallback }
+          : undefined
+      }, 'native attachments and an oversized-file fallback reach the bound chat')
+      const ownerTarget = { chatId: qrEvent.chat.id, accountId: qrEvent.accountId, chatType: 'dm' }
+      expect(delivery.sentFiles).toEqual(
+        channelDeliverables.map(({ path, mime, bytes }) => ({
+          target: expect.objectContaining(ownerTarget),
+          block: {
+            kind: 'file',
+            name: path,
+            mime,
+            bytes: { sha256: createHash('sha256').update(bytes).digest('hex'), size: bytes.byteLength },
+          },
+        })),
+      )
+      expect(delivery.fallback.target).toMatchObject(ownerTarget)
+      const foreignRead = await client.request('_agnes/v1/artifact.read', {
+        sessionId: parent.id,
+        laneId: 'main',
+        artifact: {
+          sha256: createHash('sha256').update(channelImage).digest('hex'),
+          size: channelImage.byteLength,
+          mime: 'image/png',
+        },
+      })
+      expect(foreignRead).toMatchObject({ ok: false, status: 403, code: 'artifact_forbidden' })
       await qrConversation.detach()
 
       const listed = await sessionList(parent.id)
@@ -1313,5 +1390,5 @@ it.skipIf(process.platform === 'win32')(
     if (failures.length === 1) throw failures[0]
     if (failures.length > 1) throw new AggregateError(failures, 'channel targets e2e and cleanup failed')
   },
-  240_000,
+  300_000,
 )

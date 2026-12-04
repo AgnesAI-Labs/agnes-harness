@@ -129,16 +129,21 @@ export function createRpcChannelArtifactReader(
     try {
       return await withClient(opts.signal, async (client) => {
         if (opts.signal.aborted) return null
-        const view = await client.call<SessionViewResult>(
-          '_agnes/v1/session.view',
-          { sessionId, maxNodes: 5000 },
-          { signal: opts.signal },
-        )
-        if (opts.signal.aborted || view?.sessionId !== sessionId || !Array.isArray(view.timeline?.nodes)) {
-          return null
+        // The registered ref is only a locator. artifact.read still requires an exact
+        // session/lane authorization binding for each requested chunk.
+        let found = opts.deliverable ?? null
+        if (!found) {
+          const view = await client.call<SessionViewResult>(
+            '_agnes/v1/session.view',
+            { sessionId, maxNodes: 5000 },
+            { signal: opts.signal },
+          )
+          if (opts.signal.aborted || view?.sessionId !== sessionId || !Array.isArray(view.timeline?.nodes)) {
+            return null
+          }
+          found = findSessionArtifact(view.timeline.nodes, sha256)
         }
-        const found = findSessionArtifact(view.timeline.nodes, sha256)
-        if (!found || found.artifact.size > maxBytes) return null
+        if (!found || found.artifact.sha256 !== sha256 || found.artifact.size > maxBytes) return null
         const bytes = await readBoundedArtifactChunks(
           client,
           sessionId,

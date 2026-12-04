@@ -1,6 +1,12 @@
 import { createHash } from 'node:crypto'
 import type { ChannelAttachmentVerbosity } from '@agnes/extension-api'
-import type { AcpPermissionKind, ChannelCapabilities, UINode, UiSurfaceRecord } from '@agnes/protocol'
+import type {
+  AcpPermissionKind,
+  ChannelCapabilities,
+  UINode,
+  UITimeline,
+  UiSurfaceRecord,
+} from '@agnes/protocol'
 import { surfaceText } from '@agnes/protocol/intelligent-ui'
 import type { Block, CardBlock, ChannelMessage, FileBlock } from '../adapter.js'
 import { attachPendingArtifact, pendingArtifactOf } from '../artifact-delivery.js'
@@ -288,4 +294,19 @@ export function contentHash(message: ChannelMessage): string {
     }),
   }
   return createHash('sha256').update(JSON.stringify(normalized)).digest('hex')
+}
+type Watermark = Pick<UITimeline, 'generation' | 'upto'>
+
+export function stale(timeline: Watermark, previous: Watermark | undefined): boolean {
+  if (previous === undefined) return false
+  if (timeline.generation < previous.generation) return true
+  return timeline.generation === previous.generation && timeline.upto < previous.upto
+}
+
+export function completedReplies(timeline: UITimeline): ReadonlySet<string> {
+  const replies = new Set<string>()
+  for (const turn of timeline.turns) {
+    if (turn.status === 'completed' && turn.finalAssistantId) replies.add(turn.finalAssistantId)
+  }
+  return replies
 }

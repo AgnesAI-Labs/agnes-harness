@@ -36,6 +36,7 @@ export type InboundDeps = {
   claim: { once(kind: string, value: string, expiresAtMs?: number): Promise<boolean> }
   joinParticipant?: (sessionId: string, credential: ChannelCredential) => Promise<void>
   cache: CachePort
+  queueWhileBusy?: boolean
   config: {
     allowFrom: string[]
     requireMention: boolean
@@ -257,11 +258,10 @@ export class Inbound {
     if (intent.kind === 'command' && intent.command !== undefined) {
       const command = parseCommand(`/${intent.command.name} ${intent.command.args.join(' ')}`)
       if (command !== null) {
+        const openNew = this.dependencies.onNewSession
         const text = await runCommand(command, {
           session,
-          newSession: async () => {
-            await this.dependencies.onNewSession?.(intent.sessionKey)
-          },
+          ...(openNew ? { newSession: () => openNew(intent.sessionKey) } : {}),
         })
         if (
           !this.canSendAdapter() ||
@@ -328,7 +328,7 @@ export class Inbound {
     if (this.refused.has(intent.sessionKey)) return
     // Correlation survives queuing and restart. This namespace prevents echo; it grants no authority.
     const options = { commandId: `channel:${commandIdFor(intent.sessionKey, intent.messageId)}` }
-    if (this.dependencies.cache.busy(intent.sessionKey)) {
+    if (!this.dependencies.queueWhileBusy && this.dependencies.cache.busy(intent.sessionKey)) {
       try {
         await session.steer(intent.content, options)
         return

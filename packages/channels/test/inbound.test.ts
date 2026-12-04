@@ -30,7 +30,7 @@ function message(id: string, text = '@bot hello', extra: Partial<MessageEvent> =
   }
 }
 
-function setup() {
+function setup(queueWhileBusy = false) {
   const client = createFakeClient()
   const adapter = new FakeChannel()
   const cache = new SessionCache(client, { cwd: '/workspace', preset: 'channel' })
@@ -43,6 +43,7 @@ function setup() {
     },
     cache,
     config,
+    queueWhileBusy,
     log: { info() {}, warn, error() {} },
   })
   return { adapter, cache, client, inbound, warn }
@@ -443,6 +444,20 @@ describe('Inbound', () => {
     await inbound.handle(message('2'))
     expect(client.calls.find((call) => call.method === 'steer')?.args[1]).toEqual({
       commandId: `channel:${commandIdFor(key, 'message-2')}`,
+    })
+  })
+
+  it('queues a bound assistant message behind the running task with its command ID', async () => {
+    const { cache, client, inbound } = setup(true)
+    const key = 'agnes:tenant:agent:fake:group:chat-1'
+
+    await cache.get(key)
+    cache.markTurn(key, true)
+    await inbound.handle(message('queued'))
+
+    expect(client.calls.some((call) => call.method === 'steer')).toBe(false)
+    expect(client.calls.find((call) => call.method === 'followUp')?.args[1]).toEqual({
+      commandId: `channel:${commandIdFor(key, 'message-queued')}`,
     })
   })
 

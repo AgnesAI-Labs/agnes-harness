@@ -749,7 +749,7 @@ export class Session {
     return readToolDetail(this.client, this.id, callSeq, resultSeq, opts)
   }
 
-  /** One bounded page of `present` results recorded after `afterSeq`; continue from `nextAfterSeq`. */
+  /** One bounded page of durable deliverable results recorded after `afterSeq`; continue from `nextAfterSeq`. */
   async deliverables(opts: DeliverablesOptions = {}): Promise<SessionDeliverablesResult> {
     const params = { ...opts, sessionId: this.id }
     return checkDeliverablesPage(params, await this.reads.read('_agnes/v1/session.deliverables', params))

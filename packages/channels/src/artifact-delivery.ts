@@ -1,4 +1,4 @@
-import type { ChannelCapabilities, ChannelManifest } from '@agnes/protocol'
+import type { ArtifactRef, ChannelCapabilities, ChannelManifest } from '@agnes/protocol'
 import type { Block, ChannelMessage, FileBlock } from './adapter.js'
 
 /** Hard runtime upper bound for any outbound channel attachment (20 MiB). */
@@ -41,7 +41,7 @@ export type ReadChannelArtifactResult = {
 export type ReadChannelArtifact = (
   sessionId: string,
   sha256: string,
-  opts: { maxBytes: number; signal: AbortSignal },
+  opts: { maxBytes: number; signal: AbortSignal; deliverable?: { name: string; artifact: ArtifactRef } },
 ) => Promise<ReadChannelArtifactResult | null>
 
 export type PendingChannelArtifact = Readonly<{
@@ -49,6 +49,7 @@ export type PendingChannelArtifact = Readonly<{
   size?: number
   mime: string
   name: string
+  deliverable?: true
 }>
 
 type Log = {
@@ -161,7 +162,18 @@ async function hydrateFileBlock(input: {
   }
   let loaded: ReadChannelArtifactResult | null = null
   try {
-    loaded = await readArtifact(sessionId, pending.sha256, { maxBytes, signal })
+    loaded = await readArtifact(sessionId, pending.sha256, {
+      maxBytes,
+      signal,
+      ...(pending.deliverable && pending.size !== undefined
+        ? {
+            deliverable: {
+              name: pending.name,
+              artifact: { sha256: pending.sha256, size: pending.size, mime: pending.mime },
+            },
+          }
+        : {}),
+    })
   } catch {
     safeWarn(log, 'channel outbound artifact read failed', { sessionId })
     loaded = null

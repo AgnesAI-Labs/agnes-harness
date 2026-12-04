@@ -6,11 +6,13 @@ import {
   type EventEnvelope,
   type HarnessMeta,
   rpcError,
+  type SessionDeliverableSource,
   type UITimeline,
 } from '@agnes/protocol'
 import { JsonRpcError } from '@agnes/sdk'
 import { describe, expect, it, vi } from 'vitest'
 import type { MessageRef } from '../src/adapter.js'
+import type { ReadChannelArtifact } from '../src/artifact-delivery.js'
 import { Outbound } from '../src/runner/outbound.js'
 import { RefStore } from '../src/runner/ref-store.js'
 import { SessionCache } from '../src/runner/session-cache.js'
@@ -48,6 +50,7 @@ async function setup(
   options: {
     refsPath?: string
     nativeInteractions?: boolean
+    readArtifact?: ReadChannelArtifact
     caps?: Partial<ChannelCapabilities>
     textChars?: number
     debounceMs?: number
@@ -82,6 +85,7 @@ async function setup(
     log,
     debounceMs: options.debounceMs ?? 5,
     ...(options.nativeInteractions ? { nativeInteractions: true } : {}),
+    ...(options.readArtifact ? { readArtifact: options.readArtifact } : {}),
     ...(options.reconcileMs === undefined ? {} : { reconcileMs: options.reconcileMs }),
     rates: {
       sessionPerSec: options.sessionPerSec ?? 10_000,
@@ -121,6 +125,81 @@ it('publishes recovered surfaces through the existing outbound dedupe without cr
     expect(adapter.sent.length).toBe(count)
     expect(JSON.stringify(adapter.sent)).toContain('surface=q')
     expect(client.calls.some((call) => call.method === 'ui.respond')).toBe(false)
+  } finally {
+    await outbound.stop()
+  }
+})
+
+it('delivers registered post-binding files as native attachments and skips their Web surfaces', async () => {
+  const bytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])
+  const artifact = { sha256: 'a'.repeat(64), size: bytes.length, mime: 'image/png' }
+  const name = 'generated-image-1.png'
+  const readArtifact = vi.fn<ReadChannelArtifact>(async () => ({ name, mime: artifact.mime, bytes }))
+  const { adapter, client, session, outbound } = await setup({ readArtifact })
+  const source: SessionDeliverableSource = {
+    callSeq: 9,
+    resultSeq: 10,
+    toolUseId: 'generate',
+    structured: {
+      surfaceId: 'generated-file',
+      laneId: 'main',
+      owner: 'agnes/media-gen',
+      deliverables: [{ name, description: 'Generated image', ref: artifact }],
+    },
+  }
+  const items = [{ ...source, callSeq: 1, resultSeq: 2, toolUseId: 'old' }, source]
+  const deliverables = vi.fn(async ({ afterSeq = 0 }: { afterSeq?: number } = {}) => ({
+    sessionId: session.id,
+    upto: 10,
+    items: items.filter((item) => item.resultSeq > afterSeq),
+  }))
+  Object.assign(session, {
+    deliverables,
+    readToolDetail: vi.fn(async () => ({
+      call: { name: 'generate_image', toolUseId: source.toolUseId },
+      result: { isError: false, toolUseId: source.toolUseId },
+    })),
+  })
+  client.setTimeline('k', timeline([], 10))
+  client.setSurfaces(session.id, {
+    sessionId: session.id,
+    lastSeq: 10,
+    actions: [],
+    surfaces: [
+      {
+        surface: {
+          id: 'generated-file',
+          revision: 1,
+          title: 'Generated image',
+          placement: { inline: true, workbench: true },
+          components: [{ id: 'file', kind: 'artifact-file', dataKey: 'file' }],
+          data: {},
+          actions: [],
+        },
+        status: 'open',
+        owner: 'agnes/intelligent-ui',
+        lane: 'main',
+        taskId: 'task',
+        createdSeq: 9,
+        updatedSeq: 9,
+      },
+    ],
+  })
+  outbound.detach('k')
+  outbound.attach('k', session, { chatId: 'chat-1' }, 5)
+  try {
+    await outbound.flush('k')
+    await outbound.flush('k')
+    expect(adapter.sent.map((send) => send.msg.blocks)).toEqual([
+      [{ kind: 'file', name, mime: artifact.mime, bytes }],
+    ])
+    expect(readArtifact).toHaveBeenCalledWith(
+      session.id,
+      artifact.sha256,
+      expect.objectContaining({
+        deliverable: { name, artifact },
+      }),
+    )
   } finally {
     await outbound.stop()
   }

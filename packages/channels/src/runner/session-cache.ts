@@ -15,7 +15,8 @@ export type BoundSession = Pick<
   | 'projectUI'
   | 'uiRead'
   | 'detach'
->
+> &
+  Partial<Pick<Session, 'deliverables' | 'readToolDetail'>>
 
 type SessionClient = {
   session: {

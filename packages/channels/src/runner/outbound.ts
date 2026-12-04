@@ -6,7 +6,14 @@ import { hydrateOutboundMessage, type ReadChannelArtifact } from '../artifact-de
 import { type DegradedCap, degrade } from '../degrade.js'
 import { backoffDelays } from './backoff.js'
 import type { RunnerConfig } from './config.js'
-import { contentHash, drawSurfaceMessage, whatToDraw } from './draw.js'
+import {
+  type ChannelDeliverableProgress,
+  type ChannelDeliverableSession,
+  channelOptionalReadUnavailable,
+  isDeliveredFileSurface,
+  readChannelDeliverables,
+} from './deliverables.js'
+import { completedReplies, contentHash, drawSurfaceMessage, stale, whatToDraw } from './draw.js'
 import { historyRefusalText } from './notices.js'
 import {
   type DeliveryRefRow,
@@ -24,7 +31,9 @@ type Log = {
   error(message: string, meta?: Record<string, unknown>): void
 }
 
-type OutboundSession = Pick<Session, 'id' | 'events' | 'projectUI'> & Partial<Pick<Session, 'uiRead'>>
+type OutboundSession = Pick<Session, 'id' | 'events' | 'projectUI'> &
+  Partial<Pick<Session, 'uiRead'>> &
+  ChannelDeliverableSession
 
 type OutboundDeps = {
   adapter: ChannelAdapter
@@ -66,6 +75,7 @@ type Lane = {
   stop: AbortController
   degraded: Set<DegradedCap>
   watermark?: Watermark
+  deliveredFiles?: ChannelDeliverableProgress
   pumping?: Promise<void>
   reconcileTimer?: ReturnType<typeof setInterval>
   reconciling?: boolean
@@ -414,6 +424,16 @@ export class Outbound {
       })
       if (message !== null) messages.push({ id: node.id, message })
     }
+    const files = lane.interactionsOnly
+      ? undefined
+      : await readChannelDeliverables(
+          lane.session,
+          lane.deliveredFiles,
+          timeline,
+          lane.afterSeq ?? 0,
+          lane.stop.signal,
+        )
+    if (files) messages.push(...files.messages)
     if (lane.session.uiRead) {
       try {
         const page = await lane.session.uiRead()
@@ -438,7 +458,8 @@ export class Outbound {
             lane.afterSeq === undefined ||
             record.createdSeq > lane.afterSeq ||
             known.get(`surface:${record.surface.id}`)?.complete,
-        ))
+        )) {
+          if (isDeliveredFileSurface(record, files?.progress ?? lane.deliveredFiles)) continue
           messages.push({
             id: `surface:${record.surface.id}`,
             message: drawSurfaceMessage(
@@ -448,8 +469,9 @@ export class Outbound {
               this.dependencies.nativeInteractions === true && !!this.dependencies.adapter.onSurfaceAction,
             ),
           })
+        }
       } catch (error) {
-        if (!surfaceReadUnavailable(error)) throw error
+        if (!channelOptionalReadUnavailable(error)) throw error
       }
     }
     for (const node of messages) {
@@ -492,6 +514,7 @@ export class Outbound {
       if (!this.isCurrent(sessionKey, lane)) return
       known.set(node.id, delivered)
     }
+    if (files) lane.deliveredFiles = files.progress
   }
 
   private async deliverNode(
@@ -776,20 +799,6 @@ function settleWithin(work: Promise<void>, timeoutMs: number): Promise<void> {
   })
 }
 
-function stale(timeline: Watermark, previous: Watermark | undefined): boolean {
-  if (previous === undefined) return false
-  if (timeline.generation < previous.generation) return true
-  return timeline.generation === previous.generation && timeline.upto < previous.upto
-}
-
-function completedReplies(timeline: UITimeline): ReadonlySet<string> {
-  const replies = new Set<string>()
-  for (const turn of timeline.turns) {
-    if (turn.status === 'completed' && turn.finalAssistantId) replies.add(turn.finalAssistantId)
-  }
-  return replies
-}
-
 async function legacyIntentIsCurrent(
   lane: Lane,
   intent: SendIntent,
@@ -805,7 +814,7 @@ async function legacyIntentIsCurrent(
         (record) => record.surface.id === surfaceId && afterBaseline(record.createdSeq),
       )
     } catch (error) {
-      if (surfaceReadUnavailable(error)) return false
+      if (channelOptionalReadUnavailable(error)) return false
       throw error
     }
   }
@@ -816,11 +825,6 @@ async function legacyIntentIsCurrent(
       (!lane.interactionsOnly || node.kind === 'approval' || finalReplies?.has(node.id)) &&
       (node.kind !== 'tool' || lane.verbosity === 'verbose'),
   )
-}
-
-function surfaceReadUnavailable(error: unknown): boolean {
-  const code = (error as { data?: { code?: string } } | undefined)?.data?.code
-  return code === 'CAPABILITY_DENIED' || code === 'METHOD_NOT_FOUND'
 }
 
 function nextEvent<T>(iterator: AsyncIterator<T>, signal: AbortSignal): Promise<IteratorResult<T>> {

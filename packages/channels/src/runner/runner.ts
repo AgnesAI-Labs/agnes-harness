@@ -272,27 +272,32 @@ export function createRunner(dependencies: RunnerDeps): Runner {
     log: dependencies.log,
     ...(resolveBinding
       ? {
+          queueWhileBusy: dependencies.adapter.manifest.auth?.sessionBinding === true,
           canRoute: (key: string, session?: BoundSession) =>
             bindingAllowsInbound(resolveBinding, key, session),
         }
       : {}),
     handleText: (key, session, event, isRouteLive) =>
       approval.handleText(key, session, event, () => isLive() && isRouteLive()),
-    onNewSession: async (key) => {
-      if (abort.signal.aborted || transport.isAuthExpired()) return
-      const session = await cache.renew(key)
-      if (abort.signal.aborted || transport.isAuthExpired() || !cache.owns(key, session)) {
-        await cache.evict(key, session)
-        return
-      }
-      const target = targets.get(key)
-      outbound.detach(key, { retire: true })
-      degraded.delete(key)
-      if (target !== undefined) {
-        outbound.attach(key, session, target)
-        watchApproval(key, session, target)
-      }
-    },
+    ...(!resolveBinding
+      ? {
+          onNewSession: async (key: string) => {
+            if (abort.signal.aborted || transport.isAuthExpired()) return
+            const session = await cache.renew(key)
+            if (abort.signal.aborted || transport.isAuthExpired() || !cache.owns(key, session)) {
+              await cache.evict(key, session)
+              return
+            }
+            const target = targets.get(key)
+            outbound.detach(key, { retire: true })
+            degraded.delete(key)
+            if (target !== undefined) {
+              outbound.attach(key, session, target)
+              watchApproval(key, session, target)
+            }
+          },
+        }
+      : {}),
     onHistoryRefused: (key) => {
       // evict removes targets, output pumps and approval watches synchronously, before detach I/O.
       void cache.evict(key).catch(() => safeWarn('channel refused session detach failed'))

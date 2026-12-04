@@ -25,7 +25,7 @@ export function parseCommand(text: string): Command | null {
 
 export async function runCommand(
   command: Command,
-  context: { session: SessionLike; newSession(): Promise<void> },
+  context: { session: SessionLike; newSession?(): Promise<void> },
 ): Promise<string> {
   switch (command.name) {
     case 'help':
@@ -33,9 +33,14 @@ export async function runCommand(
     case 'cancel':
       await context.session.cancel()
       return '已取消当前任务'
-    case 'new':
+    case 'new': {
+      if (!context.newSession) return '机器人已绑定专属会话，请在 AGH 的渠道页面管理绑定。'
+      const timeline = await context.session.projectUI(undefined, { surface: 'channel' })
+      if (timeline.opState !== null) return '当前任务仍在执行，请等待完成，或先发送 /cancel。'
+      if (timeline.pendingInputs?.length) return '当前会话仍有排队任务，请等待完成后再开始新会话。'
       await context.newSession()
       return '已开始新会话'
+    }
     case 'preset': {
       const name = command.args[0]
       if (name === undefined) return '用法：/preset <名字>'
@@ -56,7 +61,11 @@ export async function runCommand(
         context.session.budget(),
       ])
       const credits = budget.ledger.reduce((total, row) => total + (row.credits ?? 0), 0)
-      if (timeline.opState === null) return `空闲；累计 credits ${credits}`
+      if (timeline.opState === null) {
+        const pending = timeline.pendingInputs?.length ?? 0
+        const state = pending > 0 ? `待处理消息 ${pending} 条` : '空闲'
+        return `${state}；累计 credits ${credits}`
+      }
       const parked = timeline.opState.parked
         ? `，等待审批 ${timeline.opState.parked.decisionRef.id.slice(0, 6)}`
         : ''
