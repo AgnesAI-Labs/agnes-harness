@@ -1,6 +1,13 @@
+import type { ComposerDraftCarry } from '../composer-drafts.js'
 import { CHANNELS_CHANGED, channelsChanged, PLUGINS_INVALIDATED } from '../pages/channel-model.js'
 import { channelName } from '../pages/channel-name.js'
 import type { ChannelAvailability, ChannelOverview } from '../pages/channel-types.js'
+import {
+  clearChannelRecovery,
+  readChannelRecovery,
+  resetChannelRecoveryForTests,
+  saveChannelRecovery,
+} from './draft-channel-recovery.js'
 import {
   type AttachmentMode,
   type AttachmentVerbosity,
@@ -34,6 +41,7 @@ export type DraftChannelBindError = {
   commandId?: string
   mode: DraftChannelBindMode
   outcomeUnknown?: true
+  journalOutcomeUnknown?: true
 }
 
 export type DraftChannelSnapshot = Readonly<{
@@ -49,7 +57,8 @@ export type DraftChannelSnapshot = Readonly<{
 
 export type DraftChannelBridge = Readonly<{
   channelCall?: ChannelCaller
-  prepareComposerSession?: (options?: { carryDraft?: boolean }) => Promise<{ id: string }>
+  prepareComposerSession?: (options?: { carryDraft?: ComposerDraftCarry }) => Promise<{ id: string }>
+  continueInLocalDraft?: (sessionId: string) => void
   submitComposer?: () => void
 }>
 
@@ -93,6 +102,8 @@ function createSimpleStore<T>(initial: T) {
 const DETERMINISTIC_BIND_REFUSALS = new Set([
   'SEMANTIC_REJECTED',
   'ID_CONFLICT',
+  'SESSION_ARCHIVED',
+  'OVERLOADED',
   'CAPABILITY_DENIED',
   'INVALID_REQUEST',
 ])
@@ -216,6 +227,13 @@ export const draftChannelState = {
     if (createdInThisSubmit) return true
     if (!sessionId) return false
     return pendingSessionId === sessionId || bindError?.sessionId === sessionId
+  },
+  restoreForSession(sessionId: string): void {
+    if (draftStore.getSnapshot().bindError?.sessionId === sessionId) return
+    const restored = readChannelRecovery(sessionId)
+    if (!restored) return
+    draftEpoch++
+    draftStore.set(withActiveBinds({ ...restored, pendingSessionId: sessionId }))
   },
   setWorkspace(workspace: string | undefined): void {
     const current = draftStore.getSnapshot()
@@ -380,6 +398,13 @@ export function sendDraftLocallyOnly(): void {
   bridgeStore.getSnapshot().submitComposer?.()
 }
 
+export function continueChannelDraftLocally(): void {
+  const error = draftChannelState.getSnapshot().bindError
+  if (error?.outcomeUnknown && error.sessionId) {
+    bridgeStore.getSnapshot().continueInLocalDraft?.(error.sessionId)
+  }
+}
+
 export function cancelDraftChannelBindError(): void {
   if (draftChannelState.getSnapshot().bindError?.outcomeUnknown) return
   draftChannelState.clear()
@@ -392,6 +417,7 @@ async function refreshDraftBindVersion(
   currentVersion: number,
   currentCommandId: string,
   startEpoch: number,
+  journalOutcomeUnknown: boolean,
 ): Promise<{ alreadyBound: boolean; expectedVersion: number; commandId: string }> {
   const list = await caller<SessionChannelsListResponse>('channels.sessionList', { sessionId })
   const instances = normalizeSessionChannels(list, [], false)
@@ -416,7 +442,10 @@ async function refreshDraftBindVersion(
   if (target?.unavailable) {
     throw new Error('Channel target is already bound to another session')
   }
-  if (matched.version !== currentVersion) {
+  if (
+    matched.version !== currentVersion ||
+    (journalOutcomeUnknown && target?.confirmed && !matched.bindings.length)
+  ) {
     const nextCommandId = crypto.randomUUID()
     if (draftChannelState.epoch() === startEpoch) {
       draftChannelState.updateSelection({ expectedVersion: matched.version, commandId: nextCommandId })
@@ -493,6 +522,7 @@ export async function bindPendingDraftChannel(input: {
         commandId,
         mode,
         ...(bindError?.outcomeUnknown ? { outcomeUnknown: true } : {}),
+        ...(bindError?.journalOutcomeUnknown ? { journalOutcomeUnknown: true } : {}),
       })
     }
     throw failure
@@ -515,11 +545,13 @@ export async function bindPendingDraftChannel(input: {
           expectedVersion,
           commandId,
           startEpoch,
+          bindError.journalOutcomeUnknown === true,
         )
         if (draftChannelState.epoch() !== startEpoch) {
           throw new Error('Draft channel binding cancelled')
         }
         if (refreshed.alreadyBound) {
+          clearChannelRecovery(input.sessionId)
           if (shouldClearConfirmedDraft(startEpoch, input.sessionId, selection)) {
             draftChannelState.clear()
           }
@@ -530,6 +562,17 @@ export async function bindPendingDraftChannel(input: {
         commandId = refreshed.commandId
       }
       dispatched = true
+      saveChannelRecovery(
+        input.sessionId,
+        { ...selection, expectedVersion, commandId },
+        {
+          message: '',
+          sessionId: input.sessionId,
+          commandId,
+          mode,
+          outcomeUnknown: true,
+        },
+      )
       await caller('channels.sessionBind', {
         sessionId: input.sessionId,
         extension: selection.extension,
@@ -540,24 +583,32 @@ export async function bindPendingDraftChannel(input: {
         expectedVersion,
         commandId,
       })
+      clearChannelRecovery(input.sessionId)
       if (shouldClearConfirmedDraft(startEpoch, input.sessionId, selection)) {
         draftChannelState.clear()
       }
       channelsChanged()
       return true
     } catch (error) {
-      if (draftChannelState.epoch() === startEpoch) {
-        const message = error instanceof Error && error.message ? error.message : String(error)
-        const code = errorRefusalCode(error)
-        const refused = code !== undefined && DETERMINISTIC_BIND_REFUSALS.has(code)
-        draftChannelState.setBindError({
-          message,
-          sessionId: input.sessionId,
-          mode,
-          ...(!refused ? { commandId } : {}),
-          ...(bindError?.outcomeUnknown || (dispatched && !refused) ? { outcomeUnknown: true } : {}),
-        })
+      const message = error instanceof Error && error.message ? error.message : String(error)
+      const code = errorRefusalCode(error)
+      const refused = code !== undefined && DETERMINISTIC_BIND_REFUSALS.has(code)
+      const next: DraftChannelBindError = {
+        message,
+        sessionId: input.sessionId,
+        mode,
+        ...(!refused ? { commandId } : {}),
+        ...(bindError?.outcomeUnknown || (dispatched && !refused) ? { outcomeUnknown: true } : {}),
+        ...(code === 'OUTCOME_UNKNOWN' || (!dispatched && bindError?.journalOutcomeUnknown)
+          ? { journalOutcomeUnknown: true }
+          : {}),
       }
+      if (next.outcomeUnknown) {
+        saveChannelRecovery(input.sessionId, { ...selection, expectedVersion }, next)
+      } else if (dispatched) {
+        clearChannelRecovery(input.sessionId)
+      }
+      if (draftChannelState.epoch() === startEpoch) draftChannelState.setBindError(next)
       throw error
     } finally {
       settled = true
@@ -746,6 +797,7 @@ export const channelBindingsStore = createChannelBindingsStore()
 /** Test helper: clears draft selection, bind errors, bridge registrations, and cached sidebar bindings. */
 export function resetDraftChannelRuntime(): void {
   draftChannelState.reset()
+  resetChannelRecoveryForTests()
   bridgeStore.set({})
   channelBindingsStore.reset()
 }

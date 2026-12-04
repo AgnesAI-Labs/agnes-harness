@@ -1,6 +1,7 @@
 import type { SessionService } from '@agnes/web-client'
 import { Banner, Button, Icon, Popover, useDocumentLanguage } from '@agnes/web-ui'
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import type { ComposerDraftCarry } from '../composer-drafts.js'
 import { CHANNELS_CHANGED, channelsChanged, useChannelsAvailable } from '../pages/channel-model.js'
 import type { ChannelOverview } from '../pages/channel-types.js'
 import type { HomePageData } from '../pages/host.js'
@@ -9,6 +10,7 @@ import {
   bindPendingDraftChannel,
   cancelDraftChannelBindError,
   channelBindingsStore,
+  continueChannelDraftLocally,
   type DraftChannelSnapshot,
   draftChannelBridge,
   draftChannelState,
@@ -66,7 +68,9 @@ export interface SessionChannelCapsuleProps {
   sessionId: string | undefined
   data?: Pick<HomePageData, 'call' | 'channelCall'> | undefined
   workspace?: string | undefined
-  prepareComposerSession?: ((options?: { carryDraft?: boolean }) => Promise<{ id: string }>) | undefined
+  prepareComposerSession?:
+    | ((options?: { carryDraft?: ComposerDraftCarry }) => Promise<{ id: string }>)
+    | undefined
   wrapAsDraftHeader?: boolean | undefined
 }
 
@@ -184,6 +188,7 @@ export function SessionChannelCapsule({
   const hasBindError = Boolean(
     draft.bindError && (isDraft || !draft.bindError.sessionId || draft.bindError.sessionId === sessionId),
   )
+  const bindOutcomeUnknown = hasBindError && draft.bindError?.outcomeUnknown === true
   const hasPendingDraft = Boolean(draft.selection && (isDraft || draft.pendingSessionId === sessionId))
   const effectiveBusy =
     busy ||
@@ -207,8 +212,11 @@ export function SessionChannelCapsule({
     mode: AttachmentMode
     verbosity: AttachmentVerbosity
   }) => {
+    if (sessionId) draftChannelState.restoreForSession(sessionId)
+    const recovery = draftChannelState.getSnapshot().bindError
     if (
       busyRef.current ||
+      (recovery?.sessionId === sessionId && recovery?.outcomeUnknown) ||
       isDraftBindInFlightForSession(draftChannelState.getSnapshot(), sessionId) ||
       draftChannelState.isSessionBindInFlight(sessionId) ||
       !sessionId ||
@@ -347,7 +355,7 @@ export function SessionChannelCapsule({
     setBusy(true)
     setError('')
     try {
-      const created = await prepareSession({ carryDraft: true })
+      const created = await prepareSession({ carryDraft: 'move' })
       await bindPendingDraftChannel({
         sessionId: created.id,
         createdInThisSubmit: true,
@@ -378,6 +386,7 @@ export function SessionChannelCapsule({
           instances={instances}
           draftSelection={hasPendingDraft ? draft.selection : undefined}
           hasBindError={hasBindError}
+          bindOutcomeUnknown={bindOutcomeUnknown}
           loading={loading}
           busy={effectiveBusy}
           error={error}
@@ -388,7 +397,7 @@ export function SessionChannelCapsule({
           onUnbind={(binding) => void handleUnbind(binding)}
           onSelectDraft={draftChannelState.select}
           onUpdateDraft={draftChannelState.updateSelection}
-          onClearDraft={draftChannelState.clear}
+          onClearDraft={cancelDraftChannelBindError}
           onCreateNow={isDraft && prepareSession ? () => void handleCreateNow() : undefined}
           onClose={() => setOpen(false)}
         />
@@ -555,6 +564,18 @@ export function DraftChannelBindBanner(props: {
               }}
             >
               {channelText('channel.bindError.sendLocal', undefined, lang)}
+            </Button>
+          )}
+          {outcomeUnknown && (
+            <Button
+              size="small"
+              data-testid="draft-channel-new-local-draft"
+              disabled={isRetrying}
+              onClick={() => {
+                if (!isBannerBusyNow()) continueChannelDraftLocally()
+              }}
+            >
+              {channelText('channel.bindError.unknown.newDraft', undefined, lang)}
             </Button>
           )}
           <Button

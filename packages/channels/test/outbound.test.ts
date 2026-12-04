@@ -602,7 +602,7 @@ describe('Outbound', () => {
     }
   })
 
-  it('replays the original send intent after restart before applying newer state', async () => {
+  it.each([undefined, null])('replays the original send intent after restart (epoch %s)', async (epoch) => {
     const dir = mkdtempSync(join(tmpdir(), 'channel-intent-'))
     const path = join(dir, 'refs.sqlite')
     const { adapter, client, cache, session, outbound, refs } = await setup({
@@ -659,7 +659,9 @@ describe('Outbound', () => {
       nativeInteractions: true,
       rates: { sessionPerSec: 10_000 },
     })
-    recovered.attach('k', session, { chatId: 'chat-1' })
+    recovered.attach('k', session, { chatId: 'chat-1' }, 0, false, undefined, {
+      ...(epoch === undefined ? {} : { deliveryEpoch: epoch }),
+    })
     try {
       await recovered.flush('k')
       expect(adapter.sent).toHaveLength(1)
@@ -679,13 +681,16 @@ describe('Outbound', () => {
   })
 
   it('retires pending sends from a previous delivery epoch', async () => {
-    const { adapter, client, outbound, refs, session } = await setup()
+    const { adapter, client, outbound, refs, session } = await setup({ textChars: 6 })
     const chat = { chatId: 'chat-1' }
     outbound.detach('k')
     outbound.attach('k', session, chat, 0, false, undefined, { deliveryEpoch: 'previous' })
-    client.setTimeline('k', timeline([{ kind: 'assistant', id: 'a1', seq: 1, text: 'first' }]))
+    client.setTimeline('k', timeline([{ kind: 'assistant', id: 'a1', seq: 1, text: 'first second' }]))
     const send = adapter.send.bind(adapter)
-    adapter.send = vi.fn(send).mockRejectedValueOnce(new Error('temporarily unavailable'))
+    adapter.send = vi
+      .fn(send)
+      .mockImplementationOnce(send)
+      .mockRejectedValueOnce(new Error('temporarily unavailable'))
     try {
       await expect(outbound.flush('k')).rejects.toThrow('temporarily unavailable')
       outbound.detach('k')
@@ -694,14 +699,17 @@ describe('Outbound', () => {
         'k',
         timeline(
           [
-            { kind: 'assistant', id: 'a1', seq: 1, text: 'first' },
-            { kind: 'assistant', id: 'a2', seq: 2, text: 'second' },
+            { kind: 'assistant', id: 'a1', seq: 1, text: 'first second' },
+            { kind: 'assistant', id: 'a2', seq: 2, text: 'new' },
           ],
           2,
         ),
       )
       await outbound.flush('k')
-      expect(adapter.sent.map(({ msg }) => msg.blocks)).toEqual([[{ kind: 'text', markdown: 'second' }]])
+      expect(adapter.sent.map(({ msg }) => msg.blocks)).toEqual([
+        [{ kind: 'text', markdown: 'first ' }],
+        [{ kind: 'text', markdown: 'new' }],
+      ])
       expect(refs.intents('k', session.id)).toHaveLength(0)
     } finally {
       await outbound.stop()

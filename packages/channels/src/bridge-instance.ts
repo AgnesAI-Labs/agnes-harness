@@ -497,7 +497,8 @@ export async function startInstanceRow(input: {
           ...(options.interactions ? { interactions: options.interactions } : {}),
           ...(options.readArtifact ? { readArtifact: options.readArtifact } : {}),
           bindings: {
-            resolve: (route, accountId) => bindings.resolve(route, accountId),
+            resolve: (route, accountId, allowProvisional) =>
+              bindings.resolve(route, accountId, allowProvisional),
             routeReserved: (route) => bindings.routeReserved(route),
             restore: () => bindings.restore(),
             observe(event) {

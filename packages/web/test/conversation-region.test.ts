@@ -402,7 +402,7 @@ describe('rendered conversation region', () => {
 
       await vi.waitFor(() => {
         expect(prepareComposerSession).toHaveBeenCalledTimes(1)
-        expect(prepareComposerSession).toHaveBeenCalledWith({ carryDraft: true })
+        expect(prepareComposerSession).toHaveBeenCalledWith({ carryDraft: 'move' })
         expect(channelCall).toHaveBeenCalledWith(
           'channels.sessionBind',
           expect.objectContaining({
@@ -430,7 +430,7 @@ describe('rendered conversation region', () => {
     let bindFail = true
     let bound = false
     const submitComposer = vi.fn()
-    const prepareComposerSession = vi.fn(async (_opts?: { carryDraft?: boolean }) => {
+    const prepareComposerSession = vi.fn(async (_opts?: { carryDraft?: boolean | 'move' }) => {
       runtime?.session.setSession('created-now-fail-1')
       return { id: 'created-now-fail-1' }
     })
@@ -539,7 +539,7 @@ describe('rendered conversation region', () => {
       expect(banner).not.toBeNull()
       expect(banner?.textContent).not.toContain('message was not sent')
     }, committed)
-    expect(prepareComposerSession).toHaveBeenCalledWith({ carryDraft: true })
+    expect(prepareComposerSession).toHaveBeenCalledWith({ carryDraft: 'move' })
     expect(document.querySelector('[data-testid="draft-channel-send-local"]')).toBeNull()
 
     // Clicking Retry invokes bindPendingDraftChannel directly WITHOUT calling submitComposer.

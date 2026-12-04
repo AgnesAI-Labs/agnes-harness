@@ -13,6 +13,7 @@ export type RunnerBindingHooks = {
   resolve(
     key: string,
     accountId?: string,
+    allowProvisional?: boolean,
   ):
     | {
         sessionId: string

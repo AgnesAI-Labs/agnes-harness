@@ -367,21 +367,28 @@ export class Outbound {
     if (!this.isCurrent(sessionKey, lane)) return
     await lane.assertCurrent?.()
     if (!this.isCurrent(sessionKey, lane)) return
+    const timeline = await lane.session.projectUI(undefined, { surface: 'channel' })
+    if (!this.isCurrent(sessionKey, lane) || stale(timeline, lane.watermark)) return
+    lane.watermark = { generation: timeline.generation, upto: timeline.upto }
+    const finalReplies = lane.finalSummary ? completedReplies(timeline) : undefined
     for (const intent of this.dependencies.refs.intents(sessionKey, lane.session.id)) {
       if (!this.isCurrent(sessionKey, lane)) return
-      if (intent.deliveryEpoch !== lane.deliveryEpoch || !sameDeliveryTarget(intent.target, lane.chat)) {
+      const legacyCurrent =
+        lane.deliveryEpoch === null &&
+        intent.deliveryEpoch === undefined &&
+        (await legacyIntentIsCurrent(lane, intent, timeline, finalReplies))
+      if (!this.isCurrent(sessionKey, lane)) return
+      if (
+        (!legacyCurrent && intent.deliveryEpoch !== lane.deliveryEpoch) ||
+        !sameDeliveryTarget(intent.target, lane.chat)
+      ) {
         this.dependencies.refs.clearIntent(sessionKey, lane.session.id, intent.nodeId)
         continue
       }
       await this.recoverIntent(sessionKey, lane, intent)
     }
-    const timeline = await lane.session.projectUI(undefined, { surface: 'channel' })
-    if (!this.isCurrent(sessionKey, lane) || stale(timeline, lane.watermark)) return
-    lane.watermark = { generation: timeline.generation, upto: timeline.upto }
-
     const known = this.dependencies.refs.forSession(sessionKey, lane.session.id, lane.chat)
     const messages: Array<{ id: string; message: ChannelMessage }> = []
-    const finalReplies = lane.finalSummary ? completedReplies(timeline) : undefined
     for (const node of timeline.nodes) {
       if (
         lane.interactionsOnly &&
@@ -389,7 +396,8 @@ export class Outbound {
         !(node.kind === 'assistant' && finalReplies?.has(node.id))
       )
         continue
-      if (lane.afterSeq !== undefined && (node.seq ?? 0) <= lane.afterSeq && !known.has(node.id)) continue
+      if (lane.afterSeq !== undefined && (node.seq ?? 0) <= lane.afterSeq && !known.get(node.id)?.complete)
+        continue
       if (!this.isCurrent(sessionKey, lane)) return
       const message = whatToDraw(node, {
         costLine: this.dependencies.cfg.outbound.costLine,
@@ -424,7 +432,7 @@ export class Outbound {
           (record) =>
             lane.afterSeq === undefined ||
             record.createdSeq > lane.afterSeq ||
-            known.has(`surface:${record.surface.id}`),
+            known.get(`surface:${record.surface.id}`)?.complete,
         ))
           messages.push({
             id: `surface:${record.surface.id}`,
@@ -436,8 +444,7 @@ export class Outbound {
             ),
           })
       } catch (error) {
-        const code = (error as { data?: { code?: string } } | undefined)?.data?.code
-        if (code !== 'CAPABILITY_DENIED' && code !== 'METHOD_NOT_FOUND') throw error
+        if (!surfaceReadUnavailable(error)) throw error
       }
     }
     for (const node of messages) {
@@ -776,6 +783,39 @@ function completedReplies(timeline: UITimeline): ReadonlySet<string> {
     if (turn.status === 'completed' && turn.finalAssistantId) replies.add(turn.finalAssistantId)
   }
   return replies
+}
+
+async function legacyIntentIsCurrent(
+  lane: Lane,
+  intent: SendIntent,
+  timeline: UITimeline,
+  finalReplies: ReadonlySet<string> | undefined,
+): Promise<boolean> {
+  const afterBaseline = (seq: number) => lane.afterSeq === undefined || seq > lane.afterSeq
+  if (intent.nodeId.startsWith('surface:') && lane.session.uiRead) {
+    const surfaceId = intent.nodeId.slice('surface:'.length)
+    try {
+      const page = await lane.session.uiRead({ surfaceId })
+      return page.surfaces.some(
+        (record) => record.surface.id === surfaceId && afterBaseline(record.createdSeq),
+      )
+    } catch (error) {
+      if (surfaceReadUnavailable(error)) return false
+      throw error
+    }
+  }
+  const node = timeline.nodes.find((item) => item.id === intent.nodeId)
+  return Boolean(
+    node &&
+      afterBaseline(node.seq ?? 0) &&
+      (!lane.interactionsOnly || node.kind === 'approval' || finalReplies?.has(node.id)) &&
+      (node.kind !== 'tool' || lane.verbosity === 'verbose'),
+  )
+}
+
+function surfaceReadUnavailable(error: unknown): boolean {
+  const code = (error as { data?: { code?: string } } | undefined)?.data?.code
+  return code === 'CAPABILITY_DENIED' || code === 'METHOD_NOT_FOUND'
 }
 
 function nextEvent<T>(iterator: AsyncIterator<T>, signal: AbortSignal): Promise<IteratorResult<T>> {

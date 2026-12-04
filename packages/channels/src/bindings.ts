@@ -198,7 +198,9 @@ export class ChannelBindings {
       } catch {
         continue
       }
-      const trimmedName = chat.name?.trim().slice(0, 128)
+      const untyped = takeUntypedChat(this.state.targets, accountId, chat.id)
+      if (untyped) changed = true
+      const trimmedName = chat.name?.trim().slice(0, 128) || untyped?.label
       const nextId = !opts?.provisional && accountId ? chatTargetId(accountId, route) : undefined
       const realTarget = nextId ? this.state.targets.find((target) => target.id === nextId) : undefined
       const existing =
@@ -286,9 +288,9 @@ export class ChannelBindings {
           chatTargetId(target.accountId, target.key) !== target.id
         )
           continue
-        if (!this.ownsRoute(binding, target) || !this.bindingWorkspaceAllowed(binding.workspace)) continue
+        if (!this.bindingWorkspaceAllowed(binding.workspace)) continue
         this.fresh.add(target.id)
-        if (effectiveMode(binding) === 'context-only') continue
+        if (!this.ownsRoute(binding, target) || effectiveMode(binding) === 'context-only') continue
         try {
           await this.activateTarget(target)
         } catch (error) {
@@ -356,6 +358,7 @@ export class ChannelBindings {
   resolve(
     key: string,
     accountId?: string,
+    allowProvisional = false,
   ):
     | {
         sessionId: string
@@ -372,7 +375,9 @@ export class ChannelBindings {
     const target = this.state.targets.find((item) => item.id === binding.targetId)
     return target &&
       this.fresh.has(target.id) &&
-      (accountId === undefined || target.accountId === accountId) &&
+      (accountId === undefined ||
+        target.accountId === accountId ||
+        (allowProvisional && target.provisionalAccount)) &&
       this.bindingWorkspaceAllowed(binding.workspace)
       ? {
           sessionId: binding.sessionId,
@@ -725,13 +730,10 @@ export class ChannelBindings {
         continue
       if (this.paired(dup.id)) continue
       const oldId = dup.id
-      if (this.state.bindings.some((binding) => binding.targetId === realTarget.id)) {
-        this.state.bindings = this.state.bindings.filter((binding) => binding.targetId !== oldId)
-      } else {
-        for (const binding of this.state.bindings) {
-          if (binding.targetId === oldId) binding.targetId = realTarget.id
-        }
-      }
+      const duplicateBinding = this.state.bindings.find((binding) => binding.targetId === oldId)
+      if (duplicateBinding && this.state.bindings.some((binding) => binding.targetId === realTarget.id))
+        continue
+      if (duplicateBinding) duplicateBinding.targetId = realTarget.id
       this.state.targets.splice(i, 1)
       this.fresh.delete(oldId)
       merged = true

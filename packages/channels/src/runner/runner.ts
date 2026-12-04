@@ -122,7 +122,11 @@ export type Runner = {
     target: ChatTarget,
     assertCurrent: () => Promise<void>,
   ): Promise<() => void>
-  handleInteraction(event: ChannelEvent, keys: readonly string[]): Promise<boolean>
+  handleInteraction(
+    event: ChannelEvent,
+    keys: readonly string[],
+    routeAllowed?: (sessionId: string) => boolean,
+  ): Promise<boolean>
   updateDirect(ref: MessageRef, block: Block): Promise<void>
   sendDirect(chat: ChatTarget, block: Block, deliveryKey: string): Promise<MessageRef>
   /** A whole message to a chat outside any session, chunked and throttled as a session reply. */
@@ -464,7 +468,7 @@ export function createRunner(dependencies: RunnerDeps): Runner {
         void session.detach().catch(() => {})
       }
     },
-    async handleInteraction(event, keys) {
+    async handleInteraction(event, keys, routeAllowed) {
       if (!dependencies.interactions || event.kind !== 'cardAction' || !isLive()) return false
       await Promise.all(keys.map((key) => outbound.flush(key)))
       if (!isLive()) return false
@@ -473,7 +477,9 @@ export function createRunner(dependencies: RunnerDeps): Runner {
         adapter: dependencies.adapter,
         refs,
         admission: dependencies.interactions,
-        routes: resolveInteractionRoutes(keys, managed, (key) => cache.current(key), resolveBinding),
+        routes: resolveInteractionRoutes(keys, managed, (key) => cache.current(key), resolveBinding).filter(
+          (route) => !routeAllowed || routeAllowed(route.sessionId),
+        ),
         allowFrom: dependencies.cfg.allowFrom,
         flush: (key) => outbound.flush(key),
       })
@@ -540,11 +546,15 @@ export function createRunner(dependencies: RunnerDeps): Runner {
     const resolveEventBinding = dependencies.bindings
       ? (key: string) => dependencies.bindings?.resolve(key, event.accountId)
       : undefined
+    const resolveCardBinding =
+      resolveEventBinding && event.kind === 'cardAction' && dependencies.interactions
+        ? (key: string) => dependencies.bindings?.resolve(key, event.accountId, true)
+        : undefined
     let unboundTask: (() => Promise<void>) | undefined
     let bindingMode: 'sync' | 'notify-approve' | undefined
     let expectedSessionId: string | undefined
     if (resolveEventBinding) {
-      const resolved = resolveEventBinding(routeKey)
+      const resolved = (resolveCardBinding ?? resolveEventBinding)(routeKey)
       if (!resolved) {
         if (dependencies.bindings?.routeReserved?.(routeKey)) return
         unboundTask = unbound?.prepare(event, routeKey)
@@ -573,8 +583,16 @@ export function createRunner(dependencies: RunnerDeps): Runner {
         }
         const eventAllowed = (sessionId = expectedSessionId) =>
           isLive() && bindingAllowsEvent(resolveEventBinding, routeKey, sessionId, event.kind)
-        if (!eventAllowed()) return
-        if (await runner.handleInteraction(event, [routeKey])) return
+        const nativeCardAllowed = (sessionId = expectedSessionId) =>
+          isLive() &&
+          (!resolveCardBinding || sessionId === expectedSessionId) &&
+          bindingAllowsEvent(resolveCardBinding, routeKey, sessionId, event.kind)
+        if (
+          event.kind === 'cardAction' &&
+          nativeCardAllowed() &&
+          (await runner.handleInteraction(event, [routeKey], nativeCardAllowed))
+        )
+          return
         if (!eventAllowed()) return
         const canDecide = resolveBinding
           ? (sessionId: string) => sessionId === expectedSessionId && eventAllowed(sessionId)

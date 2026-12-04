@@ -140,6 +140,23 @@ it('can clear the currently selected saved draft', () => {
   expect(drafts.select('profile', undefined, '@', { preserve: true })).toBe('@')
   drafts.clear()
   expect(new ComposerDrafts(persistent, 'http://synthetic').select('profile', undefined, '')).toBe('')
+  drafts.select('profile', undefined, 'separate unsent draft', { carry: true })
+  drafts.select('profile', 'bound-session', 'separate unsent draft')
+  expect(drafts.hasUnassignedDraft('profile')).toBe(true)
+  expect(new ComposerDrafts(persistent, 'http://synthetic').select('profile', undefined, '')).toBe(
+    'separate unsent draft',
+  )
+  drafts.select('profile', undefined, '')
+  const files = [{ path: '/synthetic/brief.md', name: 'brief.md', directory: false }]
+  drafts.selectWithReferences(
+    'profile',
+    'new-session',
+    { text: 'move me', references: { files, skills: [] } },
+    { carry: 'move' },
+  )
+  expect(drafts.hasUnassignedDraft('profile')).toBe(false)
+  expect(drafts.read()).toBe('move me')
+  expect(drafts.readReferences().files).toEqual(files)
 })
 
 it('restores saved file and skill references with their draft', () => {
@@ -313,7 +330,7 @@ it('aborts first draft submission fail-closed when channels.sessionBind fails, p
   ) => {
     const binding = new SessionBindingOwner()
     const submissions = new SubmissionOwner(binding)
-    const prompt = vi.fn(async () => ({ reason: 'completed' }))
+    const prompt = vi.fn(async (..._args: Parameters<Session['prompt']>) => ({ reason: 'completed' }))
     const created = {
       id: 'draft-session-1',
       prompt,
@@ -434,7 +451,9 @@ it('aborts first draft submission fail-closed when channels.sessionBind fails, p
       openCalls,
       prompt,
       showError,
+      notice: context.notice,
       getDraft: () => draft,
+      setDraft: context.composerRuntime.setDraft,
     }
   }
 
@@ -529,8 +548,10 @@ it('aborts first draft submission fail-closed when channels.sessionBind fails, p
   // An unconfirmed result leaves the draft available for binding recovery.
   await act(async () => resetDraftChannelRuntime())
   const unconfirmed = createHarness(async () => {
+    expect(sessionStorage.getItem('draft-key')).toBe('Ship the release notes')
     throw Object.assign(new Error('Binding outcome unknown'), { code: 'OUTCOME_UNKNOWN' })
   })
+  sessionStorage.setItem('draft-key', 'Ship the release notes')
   await act(async () => {
     draftChannelState.setWorkspace('/work/release')
     draftChannelState.select({
@@ -556,6 +577,20 @@ it('aborts first draft submission fail-closed when channels.sessionBind fails, p
   })
   expect(unconfirmed.prompt).not.toHaveBeenCalled()
   expect(unconfirmed.getDraft()).toBe('Ship the release notes')
+  await act(async () => {
+    draftChannelState.clear()
+    draftChannelState.restoreForSession('some-other-session')
+  })
+  expect(draftChannelState.getSnapshot().bindError).toBeUndefined()
+  await act(async () => draftChannelState.restoreForSession('draft-session-1'))
+  expect(draftChannelState.getSnapshot().bindError?.outcomeUnknown).toBe(true)
+  const continueInLocalDraft = vi.fn()
+  await act(async () => {
+    registerDraftChannelBridge({ continueInLocalDraft })
+    host.querySelector<HTMLButtonElement>('[data-testid="draft-channel-new-local-draft"]')?.click()
+  })
+  expect(continueInLocalDraft).toHaveBeenCalledWith('draft-session-1')
+  expect(unconfirmed.prompt).not.toHaveBeenCalled()
 
   // Case 3: Cancel dismisses the error and preserves draft text without sending.
   await act(async () => resetDraftChannelRuntime())
@@ -586,8 +621,18 @@ it('aborts first draft submission fail-closed when channels.sessionBind fails, p
   // Case 4 (Finding 1): When attachment/reference opens session BEFORE first Send, first Send STILL runs fail-closed bind!
   await act(async () => resetDraftChannelRuntime())
   let preOpenFail = true
+  let finishBind!: () => void
+  let finishRetry!: () => void
+  const holdBind = new Promise<void>((resolve) => {
+    finishBind = resolve
+  })
+  const holdRetry = new Promise<void>((resolve) => {
+    finishRetry = resolve
+  })
   const h4 = createHarness(async () => {
+    await holdBind
     if (preOpenFail) throw new Error('Bind failed after attachment open')
+    await holdRetry
     return { version: 4, bindings: [] }
   })
   draftChannelState.setWorkspace('/work/release')
@@ -601,15 +646,42 @@ it('aborts first draft submission fail-closed when channels.sessionBind fails, p
     expectedVersion: 3,
   })
   await expect(h4.controller.prepareAttachmentSession()).resolves.toBe('draft-session-1')
-  expect(h4.openCalls[0]).toMatchObject({ preserveDraftChannel: true, carryDraft: true })
+  expect(h4.openCalls[0]).toMatchObject({ preserveDraftChannel: true, carryDraft: 'move' })
   expect(draftChannelState.getSnapshot().pendingSessionId).toBe('draft-session-1')
-  await act(async () => h4.controller.submitComposer())
+  const activeBind = bindPendingDraftChannel({
+    sessionId: 'draft-session-1',
+    mode: 'create-now',
+    createdInThisSubmit: false,
+  })
+  void activeBind.catch(() => undefined)
+  await vi.waitFor(() => expect(h4.channelCall).toHaveBeenCalledTimes(1))
+  await act(async () => {
+    draftChannelState.clear()
+    draftChannelState.restoreForSession('draft-session-1')
+    h4.controller.submitComposer()
+    expect(h4.controller.submitImageEdit({ prompt: 'Edit the image' }, 'draft-session-1')).toBe(false)
+  })
+  expect(h4.prompt).not.toHaveBeenCalled()
+  finishBind()
+  await expect(activeBind).rejects.toThrow('Bind failed')
   await vi.waitFor(() => expect(draftChannelState.getSnapshot().bindError).toBeDefined())
   expect(h4.prompt).not.toHaveBeenCalled()
   expect(h4.getDraft()).toBe('Ship the release notes')
   preOpenFail = false
-  await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="draft-channel-retry"]')?.click())
+  await act(async () => h4.controller.submitComposer())
+  await vi.waitFor(() =>
+    expect(h4.channelCall.mock.calls.filter(([method]) => method === 'channels.sessionBind')).toHaveLength(2),
+  )
+  h4.setDraft('Updated release notes')
+  finishRetry()
+  await vi.waitFor(() =>
+    expect(h4.notice.setText).toHaveBeenCalledWith(expect.stringContaining('draft changed')),
+  )
+  expect(h4.prompt).not.toHaveBeenCalled()
+  expect(h4.getDraft()).toBe('Updated release notes')
+  await act(async () => h4.controller.submitComposer())
   await vi.waitFor(() => expect(h4.prompt).toHaveBeenCalledTimes(1))
+  expect(h4.prompt.mock.calls[0]?.[0]).toEqual([{ type: 'text', text: 'Updated release notes' }])
 
   // Case 5 (Finding 9): Retry refreshes stale expectedVersion via channels.sessionList and mints a fresh commandId;
   // if target became unavailable, Retry fails closed without calling channels.sessionBind.

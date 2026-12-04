@@ -43,7 +43,7 @@ import { installCloudConnectionSettings } from './backends/cloud-connection-sett
 import { backendFrameStartup, installBackendFrameBridge } from './backends/frame-bridge.js'
 import { backendFrame, requestDiagnosticBackend } from './backends/frame-context.js'
 import { localLocationUrl, localStartupSearchParams } from './backends/local-workbench-bus.js'
-import { ComposerDrafts, switchComposerDraft } from './composer-drafts.js'
+import { type ComposerDraftCarry, ComposerDrafts, switchComposerDraft } from './composer-drafts.js'
 import { measurePreparation, readPreparationLists } from './preparation-timing.js'
 import { frontendBackendIdentity } from './remote-frontend.js'
 import '@agnes/web-admin/settings/registry'
@@ -679,7 +679,11 @@ const appSessionContext: AppSessionContext = {
 }
 const commandController = createCommandController(appSessionContext)
 const composerController = createComposerController(appSessionContext, () => runtimePlatform)
-const submissionController = createSubmissionController(appSessionContext)
+const submissionController = createSubmissionController(appSessionContext, {
+  hasUnassignedDraft: () => composerDrafts.hasUnassignedDraft(profileName),
+  beginLocalDraft: () => beginExplicitNewDraft(false, selectedWorkspace),
+  persistDraft: handleComposerDraftChange,
+})
 const sessionController = createSessionController(appSessionContext, sessionBinding)
 const turnController = createTurnController(appSessionContext)
 const readOnlyController = createReadOnlyController(appSessionContext, {
@@ -1798,7 +1802,10 @@ async function beginNewDraft(
   }
   if (cleanupError) throw cleanupError
 }
-function selectComposerDraft(id?: string, options: { preserve?: boolean; carry?: boolean } = {}): void {
+function selectComposerDraft(
+  id?: string,
+  options: { preserve?: boolean; carry?: ComposerDraftCarry } = {},
+): void {
   switchComposerDraft(composerDrafts, composerRuntime, profileName, id, options)
 }
 let modelReadGeneration = 0
@@ -2101,7 +2108,7 @@ function handleComposerDraftChange(value: string): void {
   composerDrafts.setReferences(composerRuntime.getDraftReferences())
   composerController.handleComposerDraftChange(value)
 }
-function prepareComposerSession(options?: { carryDraft?: boolean }): Promise<Session> {
+function prepareComposerSession(options?: { carryDraft?: ComposerDraftCarry }): Promise<Session> {
   return submissionController.prepareComposerSession(options)
 }
 

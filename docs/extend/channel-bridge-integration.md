@@ -294,6 +294,8 @@ Configured, connected and bound are different states. Confirmed active bindings 
 
 An instance allows one binding per route. Existing bindings that share a route stay paused until the conflict is resolved by unbinding. If discovery lists a chat without its type, send a qualifying message from that chat so the bridge can confirm the target before binding.
 
+If the workbench cannot confirm a draft binding, the draft remains available after reopening that session in the same tab. Retry to confirm the binding, or continue editing in a new local draft.
+
 ## 12. Artwork and shared UI
 
 manifest.icon is an optional PNG/JPEG base64 data URL generated from packaged artwork, never a remote URL. Maximum complete length is 32768 characters, decoded bytes 24 KiB and total pixels 1048576; prefer square artwork no larger than 512×512. Missing/invalid/failed images use the default channel icon. Provider and adapter must use identical generated manifests. Record provenance and brand rights separately from the code license.

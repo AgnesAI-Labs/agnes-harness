@@ -247,6 +247,7 @@ export interface SessionChannelPopoverProps {
   instances: readonly SessionChannelInstance[]
   draftSelection?: DraftChannelSelection | undefined
   hasBindError?: boolean | undefined
+  bindOutcomeUnknown?: boolean | undefined
   loading: boolean
   busy: boolean
   error: string
@@ -284,6 +285,7 @@ export function SessionChannelPopoverContent({
   instances,
   draftSelection,
   hasBindError = false,
+  bindOutcomeUnknown = false,
   loading,
   busy,
   error,
@@ -340,6 +342,7 @@ export function SessionChannelPopoverContent({
   const canAttachLive =
     !!selectedInstance &&
     !busy &&
+    !bindOutcomeUnknown &&
     (chosenTarget
       ? chosenTarget.confirmed && !chosenTarget.unavailable
       : attachableTargets.length === 0 && TARGET_ID_PATTERN.test(manualTrimmed))

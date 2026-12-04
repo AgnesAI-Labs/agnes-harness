@@ -20,7 +20,7 @@ export type OpenSessionOptions = {
   created?: Session
   preserveSending?: boolean
   /** An attachment or create-now action opened this session before sending; keep the typed draft in it. */
-  carryDraft?: boolean
+  carryDraft?: import('../composer-drafts.js').ComposerDraftCarry
   /** Retain pending draft channel pre-assembly across draft -> newly created session transition. */
   preserveDraftChannel?: boolean
   workspace?: WorkspaceEntry
@@ -90,10 +90,13 @@ export function createSessionController(
 ) {
   async function open(id: string, options: OpenSessionOptions = {}): Promise<void> {
     const preserved = options.preserveSending ? context.submissions.currentComposer : undefined
-    if (!options.preserveDraftChannel) draftChannelState.clear()
+    if (!options.preserveDraftChannel) {
+      draftChannelState.clear()
+      draftChannelState.restoreForSession(id)
+    }
     context.selectComposerDraft(id, {
       ...(options.preserveSending ? { preserve: true } : {}),
-      ...(options.carryDraft ? { carry: true } : {}),
+      ...(options.carryDraft ? { carry: options.carryDraft } : {}),
     })
     const { binding: epoch, previous } = bindingOwner.begin(id)
     context.approvalRuntime.render(undefined)

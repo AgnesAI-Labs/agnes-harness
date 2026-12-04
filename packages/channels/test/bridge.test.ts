@@ -2141,6 +2141,7 @@ it('enforces notify-approve and context-only modes and re-samples afterSeq on mo
 it('discovers real chat names via adapter.listChats(), preserves them on observe(), and degrades cleanly on error', async () => {
   const f = await fixture()
   let shouldFail = false
+  let designTypeKnown = false
   const listChats = vi.fn(async (opts: { cursor?: string }) => {
     if (shouldFail) throw new Error('platform-read-outage')
     if (!opts.cursor) {
@@ -2152,7 +2153,7 @@ it('discovers real chat names via adapter.listChats(), preserves them on observe
         cursor: 'page-2',
       }
     }
-    return { chats: [{ id: 'design-dm', name: 'Design' }] }
+    return { chats: [{ id: 'design-dm', name: 'Design', ...(designTypeKnown ? { chatType: 'dm' } : {}) }] }
   })
   f.provider = {
     ...f.provider,
@@ -2200,6 +2201,11 @@ it('discovers real chat names via adapter.listChats(), preserves them on observe
       session,
     ),
   ).rejects.toThrow('has not been confirmed')
+  designTypeKnown = true
+  const typed = (await runtime.session!(session)) as typeof view1
+  expect(typed.instances[0]!.targets.filter((target) => target.label === 'Design')).toEqual([
+    expect.objectContaining({ confirmed: true, chatType: 'dm' }),
+  ])
 
   // Live group message on `group-eng` must preserve the real group name 'Engineering' rather than overwriting with 'group-eng'.
   f.adapters[0]!.emit({
@@ -2228,8 +2234,8 @@ it('discovers real chat names via adapter.listChats(), preserves them on observe
   }
   expect(view3.instances[0]!.targets).toMatchObject([
     { label: 'Operations', confirmed: true, chatType: 'group' },
-    { label: 'Engineering', confirmed: true, chatType: 'group' },
     { confirmed: true, chatType: 'dm' },
+    { label: 'Engineering', confirmed: true, chatType: 'group' },
   ])
 })
 
@@ -3018,6 +3024,50 @@ it('uses connected onStateChange accountId for listChats, avoids leaking row.key
     await retainedObsAttachment?.post('provisional post', 'dk-prov-1')
     expect(adapter.sent.at(-1)?.target.accountId).toBeUndefined()
 
+    const send = adapter.send.bind(adapter)
+    adapter.send = async (...args) => ({ ...(await send(...args)), accountId: 'bot-upgraded' })
+    client.setTimeline(sessObs.id, {
+      sessionId: sessObs.id,
+      upto: 1,
+      generation: 1,
+      opState: null,
+      turns: [],
+      nodes: [
+        {
+          kind: 'approval',
+          id: 'ap-provisional',
+          seq: 1,
+          state: 'pending',
+          summary: 'approve before account discovery',
+          risk: 'destructive',
+          options: ['allow_once', 'reject_once'],
+          decisionRef: { sessionId: sessObs.id, id: 'ap-provisional-1', revision: 1 },
+        },
+      ],
+    })
+    client.pushEvent(sessObs.id, {
+      seq: 1,
+      ts: '2026-12-03T00:00:00Z',
+      id: 'ev-before',
+      type: 'turn/end',
+      data: {},
+      actor: { id: 'u', org: 'local', role: 'owner', deptPath: [], attrs: {} },
+      origin: 'principal',
+      trust: 'trusted',
+      _meta: { promptTurnId: '1', eventSequence: 1, generation: 1, lane: 'main', phase: 'event' },
+    })
+    await vi.waitFor(() => expect(adapter.sent).toHaveLength(2))
+    adapter.emit(
+      click(`appr:${sessObs.id}/ap-provisional-1/1:allow_once`, {
+        eventId: 'click-before-discovery',
+        accountId: 'bot-upgraded',
+        chat: { id: 'grp-obs', type: 'group' },
+        cardBizId: adapter.sent.at(-1)!.ref.messageId,
+      }),
+    )
+    await vi.waitFor(() => expect(approvalCalls).toHaveLength(1))
+    approvalCalls.length = 0
+
     // Upgrade grp-obs via observe(): binding.targetId AND live outbound lane accountId must update immediately.
     adapter.emit({
       kind: 'message',
@@ -3071,10 +3121,13 @@ it('uses connected onStateChange accountId for listChats, avoids leaking row.key
       trust: 'trusted',
       _meta: { promptTurnId: '1', eventSequence: 1, generation: 1, lane: 'main', phase: 'event' },
     } as never)
-    await vi.waitFor(() =>
-      expect(adapter.sent.some((row) => row.msg.blocks.some((b) => b.kind === 'approval'))).toBe(true),
-    )
-    const obsCard = adapter.sent.find((row) => row.msg.blocks.some((b) => b.kind === 'approval'))!
+    const obsCard = await vi.waitFor(() => {
+      const card = adapter.sent.find((row) =>
+        row.msg.blocks.some((block) => block.kind === 'approval' && block.summary === 'approve obs'),
+      )
+      expect(card).toBeDefined()
+      return card!
+    })
     expect(obsCard.target.accountId).toBe('bot-upgraded')
     adapter.emit(
       click(`appr:${sessObs.id}/ap-obs-1/1:allow_once`, {
@@ -3655,7 +3708,7 @@ it('reactivates bound provisional targets after restart via observe() and mergeD
       ],
       bindings: [
         { sessionId: 's1', targetId: provId1, afterSeq: 0, state: 'active' },
-        { sessionId: 's2', targetId: provId2, afterSeq: 0, state: 'active' },
+        { sessionId: 's3', targetId: provId2, afterSeq: 0, state: 'active' },
         { sessionId: 's2', targetId: realId2, afterSeq: 0, state: 'active' },
       ],
     })
@@ -3672,17 +3725,18 @@ it('reactivates bound provisional targets after restart via observe() and mergeD
       targets: Array<{ id: string; key: string; accountId?: string; provisionalAccount?: boolean }>
       bindings: Array<{ sessionId: string; targetId: string }>
     }
-    expect(saved.targets).toHaveLength(2)
-    expect(saved.targets.map((t) => t.id).sort()).toEqual([realId1, realId2].sort())
-    for (const t of saved.targets) {
+    expect(saved.targets.map((t) => t.id).sort()).toEqual([realId1, realId2, provId2].sort())
+    for (const t of saved.targets.filter((target) => target.id !== provId2)) {
       expect(t.provisionalAccount).toBeUndefined()
       expect(t.accountId).toBe('acct-real')
       expect(chatTargetId(t.accountId!, t.key)).toBe(t.id)
     }
     expect(saved.bindings).toEqual([
       { sessionId: 's1', targetId: realId1, afterSeq: 0, state: 'active' },
+      { sessionId: 's3', targetId: provId2, afterSeq: 0, state: 'active' },
       { sessionId: 's2', targetId: realId2, afterSeq: 0, state: 'active' },
     ])
+    expect(bindings.resolve(route2)).toBeUndefined()
   }
 })
 
@@ -3933,6 +3987,24 @@ it('handles same-route multi-account target selection (mergeDiscoveredChats, liv
     expect(activated2).toHaveLength(1)
     expect(activated2[0]).toMatchObject({ chatId: 'shared-grp', accountId: 'bot-B' })
     expect(updated2.at(-1)).toMatchObject({ chatId: 'shared-grp', accountId: 'bot-B' })
+
+    const persisted = stored.get('bindings:multi-acct') as { bindings: import('@agnes/protocol').JsonValue[] }
+    stored.set('bindings:multi-acct', {
+      ...persisted,
+      bindings: [
+        ...persisted.bindings,
+        { sessionId: 'sess-a', targetId: idA, afterSeq: 0, state: 'active', mode: 'context-only' },
+      ],
+    })
+    const restarted = new ChannelBindings(store as never, 'bindings:multi-acct', () => {})
+    await restarted.restore()
+    expect(restarted.resolve(route)).toBeUndefined()
+    await restarted.change(
+      'unbind',
+      { targetId: idB, expectedVersion: restarted.view('sess-b').version },
+      'sess-b',
+    )
+    expect(restarted.activeForSession('sess-a')).toMatchObject([{ targetId: idA, mode: 'context-only' }])
   }
 
   // Part B: Bridge-level activate() suspended in cache.get() while binding workspace becomes disallowed flushes ZERO pre-binding history.

@@ -105,7 +105,7 @@ function replyWorkbenchError(
       reply(response, 503, { error: httpRpcError(503, 'OUTCOME_UNKNOWN') })
       return
     }
-    if (code === 'SEMANTIC_REJECTED' || code === 'ID_CONFLICT') {
+    if (code === 'SEMANTIC_REJECTED' || code === 'ID_CONFLICT' || code === 'SESSION_ARCHIVED') {
       reply(response, 409, { error: httpRpcError(409, code) })
       return
     }

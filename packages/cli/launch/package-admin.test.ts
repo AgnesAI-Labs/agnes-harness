@@ -851,6 +851,12 @@ it('relays only a same-origin typed browser service request and strips page-supp
     expect(conflictSession.status).toBe(409)
     expect(JSON.stringify(await conflictSession.json())).not.toContain('stale version detail')
     mocks.request.mockRejectedValueOnce(
+      Object.assign(new Error('archive detail'), { data: { code: 'SESSION_ARCHIVED' } }) as never,
+    )
+    const archivedSession = await sendChannel({ method: 'channels.sessionBind', params: sessionBindParams })
+    expect(archivedSession.status).toBe(409)
+    expect(await archivedSession.json()).toMatchObject({ error: { data: { code: 'SESSION_ARCHIVED' } } })
+    mocks.request.mockRejectedValueOnce(
       Object.assign(new Error('journal detail'), { data: { code: 'OUTCOME_UNKNOWN' } }) as never,
     )
     const unconfirmedSession = await sendChannel({
