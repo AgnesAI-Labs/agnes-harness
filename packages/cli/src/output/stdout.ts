@@ -53,7 +53,7 @@ export async function flushOutputs(streams: Writable[], deadline?: number): Prom
         const receipt = streamReceipt(stream)
         if (receipt) {
           if (receipt.error) {
-            if (isClosedPipe(receipt.error)) continue
+            if (receipt.allowClosedPipe && isClosedPipe(receipt.error)) continue
             return false
           }
           receipt.probe?.()

@@ -143,26 +143,34 @@ const question = questions.find((request) => request.delegation)
 if (!question?.decision) throw new Error('Cold child question was not reoffered')
 const key = question.decision.handle.sessionId!
 for (let attempt = 0; attempt < 200; attempt++) {
-  // Under load the revived child can finish and be retired before the parent's turn ends, so it is
-  // no longer live here; once its log shows the call, reopen it from that log, as replay does.
-  const child =
-    host.kernel.get(key) ??
-    ((await parent.d.log.storage.scan(key, { type: 'tool/call', limit: 1 })).length
-      ? await host.createSession({ key, cwd: config.dataDir })
-      : undefined)
-  const decision = child ? await child.decisions.get(question.decision.handle) : undefined
-  const results = decision?.consumption && child ? await child.scan({ type: 'tool/result', limit: 100 }) : []
-  if (decision?.consumption && results.length > 0) {
-    writeFileSync(
-      join(config.dataDir, 'cold-result.json'),
-      JSON.stringify({
+  // Wait for the child's tool/result row directly in durable storage first so we neither race the
+  // tool write nor touch a live child session while it is retiring (which would throw E_CLOSED).
+  const results = await parent.d.log.storage.scan(key, { type: 'tool/result', limit: 1 })
+  if (results.length > 0) {
+    const readChild = async (session: Awaited<ReturnType<typeof host.createSession>>) => {
+      const decision = await session.decisions.get(question.decision!.handle)
+      if (!decision?.consumption) return undefined
+      return {
         question,
         decision,
-        role: child?.d.roleDelegation,
-        calls: await child?.scan({ type: 'tool/call', limit: 100 }),
-      }),
-    )
-    break
+        role: session.d.roleDelegation,
+        calls: await session.scan({ type: 'tool/call', limit: 100 }),
+      }
+    }
+    let payload: Awaited<ReturnType<typeof readChild>>
+    const live = host.kernel.get(key)
+    if (live) {
+      try {
+        payload = await readChild(live)
+      } catch (error) {
+        if ((error as { code?: unknown })?.code !== 'E_CLOSED') throw error
+      }
+    }
+    if (!payload) payload = await readChild(await host.createSession({ key, cwd: config.dataDir }))
+    if (payload) {
+      writeFileSync(join(config.dataDir, 'cold-result.json'), JSON.stringify(payload))
+      break
+    }
   }
   if (attempt === 199) throw new Error('Cold child effect was not consumed')
   await new Promise((resolve) => setTimeout(resolve, 50))

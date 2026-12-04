@@ -192,12 +192,17 @@ export type ReceiptState = {
   progress: number
   error?: Error
   probe?: (() => void) | undefined
+  allowClosedPipe?: boolean
 }
 const receipts = new WeakMap<Writable, ReceiptState>()
 export const streamReceipt = (stream: Writable) => receipts.get(stream)
 
 export function commandStream(stream: Writable, registry: AliasRegistry, methods?: DiagnosticWriteMethods) {
-  const state: ReceiptState = { pending: 0, progress: 0 }
+  const state: ReceiptState = {
+    pending: 0,
+    progress: 0,
+    allowClosedPipe: stream === process.stdout || stream === process.stderr,
+  }
   const controller = new AbortController()
   const { signal } = controller
   const active = new Set<() => void>()

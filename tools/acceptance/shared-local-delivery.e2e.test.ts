@@ -402,36 +402,43 @@ it.skipIf(!entry)(
         ]),
       )
       await expect(readFile(join(cwd, 'shell-should-not-run.txt'))).rejects.toMatchObject({ code: 'ENOENT' })
-      // A profile that sets limits."approval.park" parks instead: the durable gate survives the
-      // one-shot caller's exit, for a person to answer later. The daemon reads the profile when it
-      // starts, so stop it; the next command starts it again with the setting.
+      // A profile that sets limits."approval.park" parks an unattended SDK turn instead of refusing
+      // it: the durable gate survives the requester's disconnect, for another client to answer later.
+      // (`agh -p` explicitly passes unattendedApproval: 'refuse'.) Restart the daemon so it reads
+      // the updated profile.yaml.
       await writeFile(join(home, 'profiles', 'local-dev', 'profile.yaml'), 'limits: { "approval.park": 1 }\n')
       await command(['daemon', 'stop'])
-      provider.queueTool(shellProbe)
-      const parked = await command(['-p', 'Run the requested shell probe.']).catch(
-        (error: { code: number; stdout: string }) => error,
-      )
-      expect(parked).toMatchObject({ code: ExitCode.PARKED })
-      const ticket = /parked ticket=(\S+) session=(\S+)/.exec(parked.stdout)
-      if (!ticket) throw new Error('print did not report its durable approval ticket')
-      await expect(readFile(join(cwd, 'shell-should-not-run.txt'))).rejects.toMatchObject({ code: 'ENOENT' })
+      await command(['sessions', '--json'])
       const parkOwner = JSON.parse(await readFile(ownerFile, 'utf8'))
+      const parkTransport = {
+        kind: 'unix' as const,
+        path: parkOwner.socketPath,
+        ...(parkOwner.socketPath.startsWith('\\\\.\\pipe\\')
+          ? { serverIdentity: { pid: parkOwner.pid, processStartId: parkOwner.processStartId } }
+          : {}),
+      }
+      const requester = createClient({
+        transport: parkTransport,
+        auth: { kind: 'local' },
+        journal: memoryJournal(),
+      })
+      clients.push(requester)
+      const parkSession = await requester.session.new({ cwd })
+      provider.queueTool(shellProbe)
+      const parked = await parkSession.prompt('Run the requested shell probe.', { unattended: true })
+      expect(parked.reason).toBe('parked')
+      await requester.close()
+      await expect(readFile(join(cwd, 'shell-should-not-run.txt'))).rejects.toMatchObject({ code: 'ENOENT' })
       const approver = createClient({
-        transport: {
-          kind: 'unix',
-          path: parkOwner.socketPath,
-          ...(parkOwner.socketPath.startsWith('\\\\.\\pipe\\')
-            ? { serverIdentity: { pid: parkOwner.pid, processStartId: parkOwner.processStartId } }
-            : {}),
-        },
+        transport: parkTransport,
         auth: { kind: 'local' },
         journal: memoryJournal(),
       })
       clients.push(approver)
-      const decision = (await approver.approval.list(ticket[2])).decisions.find(
-        (item) => item.handle.id === ticket[1] && !item.result && !item.invalidation,
+      const decision = (await approver.approval.list(parkSession.id)).decisions.find(
+        (item) => item.request.owner === 'core/tool-permission' && !item.result && !item.invalidation,
       )
-      if (!decision) throw new Error('approval did not survive the print process exit')
+      if (!decision) throw new Error('approval did not survive the requester disconnect')
       await approver.approval.decide({
         ...decision.handle,
         revision: decision.revision,
