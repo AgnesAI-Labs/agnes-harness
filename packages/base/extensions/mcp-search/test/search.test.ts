@@ -183,6 +183,108 @@ describe('tool_search / tool_describe', () => {
     expect(result.content).toEqual([{ type: 'text', text: 'no matching tools' }])
   })
 
+  it('joins the server whose id or display name is the whole query', async () => {
+    const run = async (shortId: string, shortLabel: string, query: string) => {
+      let state: 'connecting' | 'ready' = 'connecting'
+      const waited: string[] = []
+      const sources: McpDiscoverySource[] = [
+        { id: shortId, label: shortLabel, state: () => 'ready' },
+        {
+          id: 'alpha__beta',
+          label: 'Alpha Beta',
+          state: () => state,
+          waitForCatalog: async () => {
+            waited.push('alpha__beta')
+            state = 'ready'
+          },
+        },
+      ]
+      const index = Object.assign(new MemFts(), { discoverySources: () => sources })
+      const admitted: string[] = []
+      const ctx = fakeToolContext()
+      const search = toolSearchTool(index)
+      const shown = search.modelParameters as { properties?: Record<string, unknown> }
+      expect(Object.keys(shown.properties ?? {}).sort()).toEqual(['limit', 'query'])
+      await search.execute(
+        { query },
+        {
+          ...ctx,
+          tools: {
+            ...ctx.tools,
+            list: () => [],
+            authorizeMcpCatalog: () => true,
+            admitMcpCatalog: async (serverId: string) => {
+              admitted.push(serverId)
+            },
+          },
+        },
+      )
+      return { waited, admitted }
+    }
+    for (const query of ['alpha__beta', 'Alpha Beta']) {
+      expect(await run('unrelated', 'Unrelated', query)).toEqual({
+        waited: ['alpha__beta'],
+        admitted: ['alpha__beta'],
+      })
+      expect(await run('alpha', 'Alpha', query)).toEqual({
+        waited: ['alpha__beta'],
+        admitted: ['alpha__beta'],
+      })
+    }
+
+    let siblingWaited = false
+    const sibling: McpDiscoverySource[] = [
+      { id: 'alpha', label: 'Alpha', state: () => 'ready' },
+      {
+        id: 'alpha__beta',
+        label: 'Alpha Beta',
+        state: () => 'connecting',
+        waitForCatalog: async () => {
+          siblingWaited = true
+        },
+      },
+    ]
+    const admitted: string[] = []
+    const ctx = fakeToolContext()
+    const admit = async (serverId: string) => {
+      admitted.push(serverId)
+    }
+    await toolSearchTool(Object.assign(new MemFts(), { discoverySources: () => sibling })).execute(
+      { query: 'alpha' },
+      {
+        ...ctx,
+        tools: { ...ctx.tools, list: () => [], authorizeMcpCatalog: () => true, admitMcpCatalog: admit },
+      },
+    )
+    expect(siblingWaited).toBe(false)
+    expect(admitted).toEqual(['alpha'])
+
+    admitted.length = 0
+    await toolSearchTool(Object.assign(new MemFts(), { discoverySources: () => sibling })).execute(
+      { query: 'compare alpha with Alpha Beta' },
+      {
+        ...ctx,
+        tools: { ...ctx.tools, list: () => [], authorizeMcpCatalog: () => true, admitMcpCatalog: admit },
+      },
+    )
+    expect(admitted).toEqual([])
+
+    await toolSearchTool(Object.assign(new MemFts(), { discoverySources: () => sibling })).execute(
+      { query: 'Alpha Beta' },
+      {
+        ...ctx,
+        tools: {
+          ...ctx.tools,
+          list: () => [],
+          authorizeMcpCatalog: (serverId: string) => serverId !== 'alpha__beta',
+          admitMcpCatalog: admit,
+        },
+      },
+    )
+    expect(admitted).toEqual([])
+    expect(siblingWaited).toBe(false)
+  })
+
   it('selects an explicit source even when the query names a different server', async () => {
     const sources: McpDiscoverySource[] = [
       { id: 'docs', label: 'Docs', state: () => 'ready' },

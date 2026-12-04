@@ -36,6 +36,26 @@ function discoveryMatches(source: McpDiscoverySource, query: string, named: stri
   return (label.length >= 2 && query.includes(label)) || (id.length >= 2 && query.includes(id))
 }
 
+function exactDiscoveryName(source: McpDiscoverySource, query: string): boolean {
+  return discoveryName(source.id) === query || discoveryName(source.label) === query
+}
+
+/**
+ * One catalog to join. A query that is exactly one id or display name wins over a shorter name
+ * that only occurs inside it. Several exact names, or several partial names and no exact name,
+ * stay unresolved. An explicit source is already exact, so only a single match is usable.
+ */
+function selectedCatalog(
+  matches: readonly McpDiscoverySource[],
+  query: string,
+  named: string,
+): McpDiscoverySource | undefined {
+  if (named) return matches.length === 1 ? matches[0] : undefined
+  const exact = matches.filter((source) => exactDiscoveryName(source, query))
+  if (exact.length > 0) return exact.length === 1 ? exact[0] : undefined
+  return matches.length === 1 ? matches[0] : undefined
+}
+
 const HARD_CATALOG = new Set(['E_STORAGE_FAULT', 'E_LEDGER_INTEGRITY', 'E_CLOSED', 'E_WRITER_LEASE'])
 
 function isAbortError(error: unknown): boolean {
@@ -123,13 +143,13 @@ async function joinDiscoveredCatalog(
   if (!sources.length || !ctx.tools.admitMcpCatalog) return
   const query = discoveryName(args.query)
   const named = discoveryName(args.source ?? '')
-  const actionable = sources.filter(
+  const matches = sources.filter(
     (source) =>
       (source.state() === 'connecting' || source.state() === 'ready') &&
       discoveryMatches(source, query, named),
   )
-  if (actionable.length !== 1) return
-  const match = actionable[0]
+  // Authority is applied to this choice only. A denied exact name must not fall through to another match.
+  const match = selectedCatalog(matches, query, named)
   if (!match) return
   // Session authority decides before this search waits on a host-wide catalog.
   if (ctx.tools.authorizeMcpCatalog && !ctx.tools.authorizeMcpCatalog(match.id)) return
