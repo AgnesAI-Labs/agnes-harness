@@ -1,15 +1,18 @@
 import { type PageSessionMeta, readSessionTitle, type UITurn, type WorkspaceEntry } from '@agnes/protocol'
 import type { LedgerEvent, PermissionOutcome, Session } from '@agnes/sdk/browser'
+import { homeNavigation } from '@agnes/web-client'
 import { createLiveProjection } from '@agnes/web-conversation/live-projection'
 import type { KnownSessionModel } from '@agnes/web-conversation/presentation'
 import { preserveRouteParams, reportSuccess } from '@agnes/web-ui'
 import type { AppSessionContext } from '../app.js'
 import { skillsWorkspaceId } from '../backends/local-route.js'
 import { localLocationUrl } from '../backends/local-workbench-bus.js'
+import { channelText } from '../channels/channel-locale.js'
 import { draftChannelState } from '../channels/draft-channel-state.js'
 import { measurePreparation } from '../preparation-timing.js'
 import { forkTitle } from '../session-actions.js'
 import { bindWebSession, loadWebSession } from '../session-binding.js'
+import { sessionInventory } from '../session-inventory.js'
 import { sessionPermissionLevel } from '../session-permission.js'
 import { receiptFromTurns, recordRunEvent, webView } from '../view.js'
 import { broadcast } from './global-events.js'
@@ -18,6 +21,8 @@ import type { SessionBindingOwner } from './session-owner.js'
 
 export type OpenSessionOptions = {
   created?: Session
+  /** The backend already created this session, so invalidate its list without applying draft defaults. */
+  refreshCreatedSession?: boolean
   preserveSending?: boolean
   /** An attachment or create-now action opened this session before sending; keep the typed draft in it. */
   carryDraft?: import('../composer-drafts.js').ComposerDraftCarry
@@ -52,6 +57,7 @@ export function createSessionController(
     | 'modelSelectionSeq'
     | 'moduleSessionId'
     | 'notice'
+    | 'open'
     | 'permissionChangePending'
     | 'permissionMode'
     | 'permissionRefreshPending'
@@ -332,7 +338,7 @@ export function createSessionController(
       context.render()
       void context
         .list(
-          options.created
+          options.created || options.refreshCreatedSession
             ? { sessionId: loaded.id, ...(workspacePath ? { cwd: workspacePath } : {}), created: true }
             : undefined,
         )
@@ -388,6 +394,25 @@ export function createSessionController(
       }
       throw error
     }
+  }
+
+  async function openChannelSession(id: string, isCurrent: () => boolean): Promise<boolean> {
+    if (!isCurrent()) return false
+    try {
+      await context.open(id, { refreshCreatedSession: true })
+    } catch (error) {
+      if (isCurrent()) context.showError(error)
+      return false
+    }
+    const { session, sidebar, locale } = context.clientModules
+    const ready = session.readiness.getSnapshot()
+    if (!isCurrent() || ready.sessionId !== id || ready.status !== 'ready') return false
+    if (sessionInventory.getSnapshot().mode === 'archived') sessionInventory.setMode('active')
+    homeNavigation.close()
+    sidebar?.close()
+    context.notice.setText(() => channelText('channel.wechat.firstMessage', undefined, locale.getSnapshot()))
+    context.notice.setKind('')
+    return true
   }
 
   async function stopWithTimeout(stop: (() => Promise<void>) | undefined): Promise<boolean> {
@@ -496,5 +521,5 @@ export function createSessionController(
     if (namingError) throw new Error(context.t('app.fork.renameFailed'))
   }
 
-  return { open, stopWithTimeout, followEvent, forkTurn, forkSidebar }
+  return { open, openChannelSession, stopWithTimeout, followEvent, forkTurn, forkSidebar }
 }

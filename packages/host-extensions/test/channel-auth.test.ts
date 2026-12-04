@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   CHANNEL_AUTH_MAX_CONCURRENT,
   CHANNEL_AUTH_TTL_MS,
+  type ChannelAuthCredentialStages,
   type ChannelAuthProviderEntry,
   createChannelAuthManager,
 } from '../src/profile/channel-auth.js'
@@ -36,6 +37,7 @@ function makeFixture(opts: {
   assertCurrent?: () => void
   writeSecret?: (ref: string, value: string) => Promise<void>
   removeSecret?: (ref: string) => Promise<void>
+  credentialStages?: ChannelAuthCredentialStages
 }) {
   const stored = new Map<string, string>()
   const writeSecret =
@@ -72,6 +74,7 @@ function makeFixture(opts: {
     providers,
     writeSecret,
     removeSecret,
+    ...(opts.credentialStages ? { credentialStages: opts.credentialStages } : {}),
   })
   return { manager, stored, writeSecret, removeSecret, entry }
 }
@@ -81,93 +84,117 @@ afterEach(() => {
 })
 
 describe('createChannelAuthManager', () => {
-  it('runs qr -> scanned -> verify-code -> submitCode -> completed, persists secrets in Host under authorized namespace, and never returns plaintext', async () => {
-    const botCanary = ['canary', 'wechat', 'bot', '99142'].join('-')
-    const refreshCanary = ['canary', 'wechat', 'ref', '77321'].join('-')
-    const steps: ChannelAuthStep[] = [
-      {
+  it.each([undefined, true] as const)(
+    'validates and persists credentials through scoped=%s login steps',
+    async (scoped) => {
+      const botCanary = ['canary', 'wechat', 'bot', '99142'].join('-')
+      const refreshCanary = ['canary', 'wechat', 'ref', '77321'].join('-')
+      const steps: ChannelAuthStep[] = [
+        {
+          state: 'qr',
+          qrPayload: 'https://auth.example.com/qr?session=abc123',
+          expiresAt: EXPIRES_AT,
+          hint: 'Scan with mobile app',
+        },
+        { state: 'scanned', hint: 'Confirm login on your phone' },
+        { state: 'verify-code', prompt: 'Enter 6-digit confirmation code', minLength: 6, maxLength: 6 },
+      ]
+      let stepIdx = 0
+      let receivedCode: string | undefined
+      const flow: ChannelAuthFlow = {
+        async next() {
+          return steps[stepIdx++]!
+        },
+        async submitCode(code) {
+          receivedCode = code
+          return {
+            state: 'completed',
+            credentials: { botToken: botCanary, refreshToken: refreshCanary },
+            accountMeta: { accountId: 'acct-42', displayName: 'Alice Bot' },
+          }
+        },
+        cancel: vi.fn(async () => {}),
+      }
+      const stages = { reserve: vi.fn(), finish: vi.fn(), reap: vi.fn(async () => {}) }
+      const { manager, stored, writeSecret } = makeFixture({
+        startAuth: async () => flow,
+        credentialStages: stages,
+      })
+
+      const first = await manager.start(
+        { extension: 'plugin/wechat', mode: 'qr', config: { region: 'cn' } },
+        scoped,
+      )
+      expect(first).toMatchObject({
         state: 'qr',
         qrPayload: 'https://auth.example.com/qr?session=abc123',
         expiresAt: EXPIRES_AT,
         hint: 'Scan with mobile app',
-      },
-      { state: 'scanned', hint: 'Confirm login on your phone' },
-      { state: 'verify-code', prompt: 'Enter 6-digit confirmation code', minLength: 6, maxLength: 6 },
-    ]
-    let stepIdx = 0
-    let receivedCode: string | undefined
-    const flow: ChannelAuthFlow = {
-      async next() {
-        return steps[stepIdx++]!
-      },
-      async submitCode(code) {
-        receivedCode = code
-        return {
-          state: 'completed',
-          credentials: { botToken: botCanary, refreshToken: refreshCanary },
-          accountMeta: { accountId: 'acct-42', displayName: 'Alice Bot' },
-        }
-      },
-      cancel: vi.fn(async () => {}),
-    }
-    const { manager, stored, writeSecret } = makeFixture({ startAuth: async () => flow })
+      })
+      expect(first.attemptId).toMatch(/^[a-f0-9]{32}$/)
 
-    const first = await manager.start({ extension: 'plugin/wechat', mode: 'qr', config: { region: 'cn' } })
-    expect(first).toMatchObject({
-      state: 'qr',
-      qrPayload: 'https://auth.example.com/qr?session=abc123',
-      expiresAt: EXPIRES_AT,
-      hint: 'Scan with mobile app',
-    })
-    expect(first.attemptId).toMatch(/^[a-f0-9]{32}$/)
+      const second = await manager.poll({ attemptId: first.attemptId })
+      expect(second).toEqual({
+        attemptId: first.attemptId,
+        state: 'scanned',
+        hint: 'Confirm login on your phone',
+      })
 
-    const second = await manager.poll({ attemptId: first.attemptId })
-    expect(second).toEqual({
-      attemptId: first.attemptId,
-      state: 'scanned',
-      hint: 'Confirm login on your phone',
-    })
+      const third = await manager.poll({ attemptId: first.attemptId })
+      expect(third).toEqual({
+        attemptId: first.attemptId,
+        state: 'verify-code',
+        prompt: 'Enter 6-digit confirmation code',
+        minLength: 6,
+        maxLength: 6,
+      })
 
-    const third = await manager.poll({ attemptId: first.attemptId })
-    expect(third).toEqual({
-      attemptId: first.attemptId,
-      state: 'verify-code',
-      prompt: 'Enter 6-digit confirmation code',
-      minLength: 6,
-      maxLength: 6,
-    })
+      // Invalid code length is rejected without cancelling the active flow.
+      await expect(manager.submitCode({ attemptId: first.attemptId, code: '12' })).rejects.toMatchObject({
+        data: { code: 'INVALID_PARAMS' },
+      })
 
-    // Invalid code length is rejected without cancelling the active flow.
-    await expect(manager.submitCode({ attemptId: first.attemptId, code: '12' })).rejects.toMatchObject({
-      data: { code: 'INVALID_PARAMS' },
-    })
+      const done = await manager.submitCode({ attemptId: first.attemptId, code: ' 482910 ' })
+      expect(receivedCode).toBe('482910')
+      expect(done.state).toBe('completed')
+      if (done.state !== 'completed') throw new Error('expected completed')
+      expect(done.accountMeta).toEqual({ accountId: 'acct-42', displayName: 'Alice Bot' })
+      expect(done.credentialRefs.botToken).toMatch(
+        /^secret:\/\/wechat\/ch-wechat-[a-f0-9]+-bottoken-[a-f0-9]{8}$/,
+      )
+      expect(done.credentialRefs.refreshToken).toMatch(
+        /^secret:\/\/wechat\/ch-wechat-[a-f0-9]+-refreshtoken-[a-f0-9]{8}$/,
+      )
+      expect(writeSecret).toHaveBeenCalledTimes(2)
+      expect(stored.get(done.credentialRefs.botToken!)).toBe(botCanary)
+      expect(stored.get(done.credentialRefs.refreshToken!)).toBe(refreshCanary)
+      if (scoped) {
+        expect(stages.reserve).toHaveBeenCalledExactlyOnceWith({
+          attemptId: first.attemptId,
+          extension: 'plugin/wechat',
+          packageId: '@acme/wechat',
+          expiresAt: expect.any(Number),
+          refs: [done.credentialRefs.botToken, done.credentialRefs.refreshToken],
+        })
+        expect(stages.reserve).toHaveBeenCalledBefore(vi.mocked(writeSecret))
+        expect(stages.reap).toHaveBeenCalled()
+      } else {
+        expect(stages.reserve).not.toHaveBeenCalled()
+        expect(stages.reap).not.toHaveBeenCalled()
+      }
 
-    const done = await manager.submitCode({ attemptId: first.attemptId, code: ' 482910 ' })
-    expect(receivedCode).toBe('482910')
-    expect(done.state).toBe('completed')
-    if (done.state !== 'completed') throw new Error('expected completed')
-    expect(done.accountMeta).toEqual({ accountId: 'acct-42', displayName: 'Alice Bot' })
-    expect(done.credentialRefs.botToken).toMatch(
-      /^secret:\/\/wechat\/ch-wechat-[a-f0-9]+-bottoken-[a-f0-9]{8}$/,
-    )
-    expect(done.credentialRefs.refreshToken).toMatch(
-      /^secret:\/\/wechat\/ch-wechat-[a-f0-9]+-refreshtoken-[a-f0-9]{8}$/,
-    )
-    expect(writeSecret).toHaveBeenCalledTimes(2)
-    expect(stored.get(done.credentialRefs.botToken!)).toBe(botCanary)
-    expect(stored.get(done.credentialRefs.refreshToken!)).toBe(refreshCanary)
+      // Zero plaintext credential values may appear anywhere in the returned RPC payload.
+      const serialized = JSON.stringify(done)
+      expect(serialized).not.toContain(botCanary)
+      expect(serialized).not.toContain(refreshCanary)
+      expect('credentials' in done).toBe(false)
 
-    // Zero plaintext credential values may appear anywhere in the returned RPC payload.
-    const serialized = JSON.stringify(done)
-    expect(serialized).not.toContain(botCanary)
-    expect(serialized).not.toContain(refreshCanary)
-    expect('credentials' in done).toBe(false)
-
-    // Completed attempt is cleaned up immediately.
-    await expect(manager.poll({ attemptId: first.attemptId })).rejects.toMatchObject({
-      data: { code: 'SEMANTIC_REJECTED' },
-    })
-  })
+      // Completed attempt is cleaned up immediately.
+      await expect(manager.poll({ attemptId: first.attemptId })).rejects.toMatchObject({
+        data: { code: 'SEMANTIC_REJECTED' },
+      })
+    },
+  )
 
   it('rejects completed step with undeclared credential keys and writes zero secrets', async () => {
     const cancel = vi.fn(async () => {})

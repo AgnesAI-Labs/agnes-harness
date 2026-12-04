@@ -1,12 +1,13 @@
 import type { InstalledChannelSummary } from '@agnes/protocol'
 import { Banner, Button, ChannelIcon, Disclosure, SettingsInput, useDocumentLanguage } from '@agnes/web-ui'
 import { useState } from 'react'
+import { channelText } from '../channels/channel-locale.js'
 import { ConnectionCard } from './channel-connection.js'
-import { openChannelDialog } from './channel-dialog-state.js'
+import { openChannelPageDialog } from './channel-dialog-state.js'
 import { channelsChanged, useChannelOverview } from './channel-model.js'
 import { channelName } from './channel-name.js'
 import { channelConnectionState } from './channel-presentation.js'
-import type { ManagedInstance } from './channel-types.js'
+import { type ManagedInstance, supportsWeChatSession } from './channel-types.js'
 import type { HomePageData } from './host.js'
 import type { PluginView } from './plugins/admin-view.js'
 import { openPlugins } from './plugins/route.js'
@@ -184,7 +185,7 @@ export function ChannelsPanel({
             data-testid="channel-add-connection"
             disabled={!groups.length}
             disabledReason={zh ? '请先启用至少一个渠道插件。' : 'Enable at least one channel plugin first.'}
-            onClick={() => openChannelDialog({})}
+            onClick={() => openChannelPageDialog()}
           >
             {zh ? '添加机器人连接' : 'Add bot connection'}
           </Button>
@@ -299,6 +300,7 @@ export function ChannelsPanel({
       {visibleGroups.map((group) => {
         const key = group.provider.extension,
           name = channelName(group.provider.manifest, zh)
+        const weChatSession = supportsWeChatSession(group.provider)
         const rows = group.instances.filter(matches),
           showingAll = !!search || showAll[key]
         const connected = group.instances.filter(
@@ -386,10 +388,18 @@ export function ChannelsPanel({
               appearance="ghost"
               size="small"
               disabled={Boolean(group.error)}
-              aria-label={`${zh ? '添加连接' : 'Add connection'}: ${name}`}
-              onClick={() => openChannelDialog({ extension: key })}
+              aria-label={
+                weChatSession
+                  ? channelText('channel.wechat.bind', undefined, zh ? 'zh-CN' : 'en')
+                  : `${zh ? '添加连接' : 'Add connection'}: ${name}`
+              }
+              onClick={() => openChannelPageDialog({ extension: key })}
             >
-              {zh ? '添加连接' : 'Add connection'}
+              {weChatSession
+                ? channelText('channel.wechat.bind', undefined, zh ? 'zh-CN' : 'en')
+                : zh
+                  ? '添加连接'
+                  : 'Add connection'}
             </Button>
           </section>
         )

@@ -71,6 +71,9 @@ export class Inbound {
   resume(key: string): void {
     this.paused.delete(key)
   }
+  ready(key: string): boolean {
+    return !this.paused.has(key) && !this.refused.has(key)
+  }
   private readonly lanes = new Map<string, Promise<void>>()
   // Keep refusals even after cache eviction: queued/new messages must never reopen that history.
   private readonly refused = new Set<string>()

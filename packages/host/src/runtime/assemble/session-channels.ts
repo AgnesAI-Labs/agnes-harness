@@ -35,6 +35,7 @@ const TARGET_ID_PATTERN = /^[a-f0-9]{32}$/
 export type SessionChannelSession = Readonly<{
   workspace: string
   actor?: Pick<Actor, 'id' | 'org'>
+  requireReady?: true
 }>
 
 export type SessionChannelControl = Readonly<{
@@ -379,6 +380,7 @@ export function createSessionChannels(input: {
       ...(params.verbosity !== undefined ? { verbosity: params.verbosity } : {}),
       ...(params.capabilities !== undefined ? { capabilities: params.capabilities } : {}),
       expectedVersion: params.expectedVersion,
+      ...(explicit?.requireReady ? { requireReady: true } : {}),
     })
     const prev = completed.get(key)
     if (prev) {
@@ -405,6 +407,7 @@ export function createSessionChannels(input: {
             ...(params.verbosity !== undefined ? { verbosity: params.verbosity } : {}),
             ...(params.capabilities !== undefined ? { capabilities: params.capabilities } : {}),
             expectedVersion: params.expectedVersion,
+            ...(explicit?.requireReady ? { requireReady: true } : {}),
           },
           session,
         )

@@ -1,6 +1,7 @@
 import {
   canRefreshChannelCredentials,
   channelBindingSnapshot,
+  prepareChannelCredentialRotation,
   startChannelBridge,
 } from '@agnes/channels/bridge'
 import type { HostOptions } from '@agnes/host'
@@ -59,5 +60,6 @@ export const daemonChannelRuntime: NonNullable<HostOptions['channelRuntime']> = 
   {
     snapshot: channelBindingSnapshot,
     canRefreshCredentials: canRefreshChannelCredentials,
+    prepareCredentialRotation: prepareChannelCredentialRotation,
   },
 )

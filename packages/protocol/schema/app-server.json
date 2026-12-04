@@ -210,12 +210,26 @@
       "additionalProperties": { "$ref": "#/$defs/JsonValue" }
     },
     "ChannelAuthSessionBinding": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["sessionId"],
-      "properties": {
-        "sessionId": { "type": "string", "minLength": 1, "maxLength": 512 }
-      }
+      "anyOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["sessionId"],
+          "properties": {
+            "sessionId": { "type": "string", "minLength": 1, "maxLength": 512 },
+            "instanceId": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,47}$" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "operationId"],
+          "properties": {
+            "kind": { "const": "new-session" },
+            "operationId": { "type": "string", "minLength": 1, "maxLength": 128 }
+          }
+        }
+      ]
     },
     "ChannelAuthStartParams": {
       "type": "object",
@@ -292,7 +306,9 @@
           "properties": {
             "attemptId": { "type": "string", "pattern": "^[a-f0-9]{32}$" },
             "state": { "const": "bound" },
-            "instanceId": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,47}$" }
+            "instanceId": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,47}$" },
+            "sessionId": { "type": "string", "minLength": 1, "maxLength": 512 },
+            "created": { "type": "boolean" }
           }
         },
         {

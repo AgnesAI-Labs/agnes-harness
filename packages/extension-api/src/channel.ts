@@ -133,6 +133,8 @@ export interface ChannelRuntime {
       verbosity?: ChannelAttachmentVerbosity
       capabilities?: ChannelAttachmentCapabilities
       expectedVersion: number
+      /** The trusted bot connection flow requires a live routing lane before completing. */
+      requireReady?: true
     },
     session: { id: string; workspace: string },
   ): Promise<JsonValue>
@@ -143,6 +145,11 @@ export interface ChannelRuntime {
     accountId: string,
     session: { id: string; workspace: string },
   ): Promise<{ targetId: string; version: number; state: 'available' | 'bound' | 'conflict' } | undefined>
+  verifiedDirectBinding?(
+    instanceId: string,
+    targetId: string,
+    session: { id: string; workspace: string },
+  ): Promise<boolean>
   sessionAttachments?(sessionId: string): readonly ChannelSessionAttachment[]
 }
 

@@ -246,6 +246,15 @@ export function installProfileRuntime(
         } as unknown as import('@agnes/protocol').JsonValue
       }
       const authProvider = (): ChannelAuthProviderEntry => {
+        const canChangeChannelCredentials = (id: string) => {
+          const channel = grantKey(row.origin.packageId, row.owner)
+          const targets = deps.channelTargets?.bridge(channel)
+          return (
+            !targets?.pending(id) &&
+            !targets?.pairings(id).length &&
+            !deps.bundledApp?.channels?.bridge(channel, row.origin.rowId).claimedInstance(id)
+          )
+        }
         row.assert()
         deps.channelCurrent?.(row.owner, row.integrity, row.revision)
         return {
@@ -269,22 +278,22 @@ export function installProfileRuntime(
                     ),
                   configuration: () => configuration.configuration() as unknown as ChannelConfiguration,
                   status: () => configuration.status() as { state?: string; code?: string },
-                  canRefreshCredentials: (instance: ChannelConfiguration['instances'][number]) => {
-                    const channel = grantKey(row.origin.packageId, row.owner)
-                    const targets = deps.channelTargets?.bridge(channel)
-                    return (
-                      !targets?.pending(instance.id) &&
-                      !targets?.pairings(instance.id).length &&
-                      !deps.bundledApp?.channels
-                        ?.bridge(channel, row.origin.rowId)
-                        .claimedInstance(instance.id) &&
-                      deps.channelRuntime?.canRefreshCredentials?.(
-                        instance,
-                        ownedStore(deps.namespace(row.owner, 'managed:channel'), row.assert, false),
-                        row.owner,
-                      ) === true
-                    )
-                  },
+                  canRefreshCredentials: (instance: ChannelConfiguration['instances'][number]) =>
+                    canChangeChannelCredentials(instance.id) &&
+                    deps.channelRuntime?.canRefreshCredentials?.(
+                      instance,
+                      ownedStore(deps.namespace(row.owner, 'managed:channel'), row.assert, false),
+                      row.owner,
+                    ) === true,
+                  prepareCredentialRotation: (previous, next, scope) =>
+                    canChangeChannelCredentials(previous.id) &&
+                    deps.channelRuntime?.prepareCredentialRotation?.(
+                      ownedStore(deps.namespace(row.owner, 'managed:channel'), row.assert, true),
+                      row.owner,
+                      previous,
+                      next,
+                      scope,
+                    ) === true,
                   configure: (next: ChannelConfiguration, revision: string) =>
                     configuration.configure(next as unknown as JsonValue, revision),
                 },

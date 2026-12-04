@@ -44,9 +44,10 @@ const manifest = {
   },
   credentials: {
     required: [],
-    optional: [],
+    optional: ['account'],
     exposes: ['kind', 'channel', 'accountId', 'userId', 'chatId', 'chatType'],
   },
+  auth: { modes: ['qr'], default: 'qr', credentialKeys: ['account'], sessionBinding: true },
   limits: { textChars: 500, cardBytes: 4096, editWindowMs: 0 },
   events: { supported: ['message', 'cardAction'] },
   directory: { supported: false, unit: 'dept' },
@@ -72,7 +73,13 @@ type Workbench = {
     channels: {
       provider: { extension: string }
       configurationRevision?: string
-      instances: { id: string; bindings: unknown[]; pairings: unknown[]; intendedSession?: unknown }[]
+      instances: {
+        id: string
+        bindings: unknown[]
+        pairings: unknown[]
+        intendedSession?: unknown
+        connection?: { channel: string } | null
+      }[]
     }[]
   }>
   dedicatedContext(extension: string): Promise<{ instanceId: string; workspaces: { workspaceId: string }[] }>
@@ -131,33 +138,65 @@ async function until<T>(
 // An in-memory channel adapter: the test drops inbound events into `exchange` and reads what it sent.
 function chatSource(exchange: string, workspace: string) {
   return `
-import { appendFileSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import { appendFileSync, existsSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 const exchange = ${JSON.stringify(exchange)}
 const manifest = ${JSON.stringify(manifest)}
+const qrInbox = join(exchange, 'qr')
+const defaultIdentity = { bot: 'qr-account', owner: 'qr-owner-dm' }
+const identityFile = join(qrInbox, 'authorize-identity.json')
+const expireFile = join(qrInbox, 'expire')
+const qrIdentity = (value) => {
+  if (typeof value !== 'string' || !value.startsWith('synthetic-qr:')) return undefined
+  const [, bot, owner, token] = value.split(':')
+  if (bot && owner && token) return { bot, owner }
+}
 let sent = 0
 const adapter = () => {
-  let onEvent, timer
+  let onEvent, timer, qr, qrChat
   return {
     manifest,
     async connect(options) {
       onEvent = options.onEvent
+      qr = qrIdentity(options.credentials.account)
+      const inbox = qr ? qrInbox : exchange
+      if (qr) {
+        qrChat = { id: qr.owner, chatType: 'dm', routeId: qr.owner + '-route' }
+        options.onStateChange?.({ status: 'connected', accountId: qr.bot })
+      }
       timer = setInterval(() => {
-        for (const file of readdirSync(exchange).filter((name) => name.startsWith('in-')).sort()) {
-          const event = JSON.parse(readFileSync(join(exchange, file), 'utf8'))
-          rmSync(join(exchange, file))
+        if (qr && existsSync(expireFile)) {
+          rmSync(expireFile)
+          clearInterval(timer)
+          options.onStateChange?.({ status: 'auth-expired', code: 'token-revoked' })
+          return
+        }
+        for (const file of readdirSync(inbox).filter((name) => name.startsWith('in-')).sort()) {
+          const event = JSON.parse(readFileSync(join(inbox, file), 'utf8'))
+          rmSync(join(inbox, file))
           onEvent(event)
         }
       }, 50)
     },
     async disconnect() { clearInterval(timer) },
-    toSession() { return null },
+    toSession(event, context) {
+      if (!qr || event.kind !== 'message' || event.chat.type !== 'dm' || event.chat.id !== qrChat.id) return null
+      return {
+        sessionKey: ['agnes', context.tenant, context.agent, manifest.id, 'dm', qrChat.routeId].join(':'),
+        credential: this.credentialOf(event),
+        eventId: event.eventId,
+        messageId: event.messageId,
+        content: [{ type: 'text', text: event.text }],
+        kind: 'message',
+      }
+    },
     resolveScope(event) { return { scope: event.chat.id, isDirectMessage: event.chat.type === 'dm' } },
     render() { return null },
     async send(target, message) {
       const messageId = 'sent-' + ++sent + '-' + process.pid
       appendFileSync(join(exchange, 'sent.jsonl'), JSON.stringify({ target, message, messageId }) + '\\n')
-      return { chatId: target.chatId, messageId, accountId: 'app-1', chatType: 'dm' }
+      return { chatId: target.chatId, messageId, accountId: qr?.bot ?? 'app-1', chatType: 'dm' }
     },
     async update(ref, message) { appendFileSync(join(exchange, 'edits.jsonl'), JSON.stringify({ ref, message }) + '\\n') },
     renderApproval() { return { blocks: [] } },
@@ -167,14 +206,39 @@ const adapter = () => {
       return { kind: 'channel', channel: manifest.id, accountId: event.accountId, userId: event.sender.userId, chatId: event.chat.id, chatType: event.chat.type }
     },
     capabilities() { return { ...manifest.capabilities, read: { chats: true } } },
-    async listChats() { return { chats: [{ id: 'team-group', name: 'Team group', chatType: 'group' }] } },
+    async listChats() {
+      return { chats: qr ? [qrChat] : [{ id: 'team-group', name: 'Team group', chatType: 'group' }] }
+    },
   }
 }
 export const main = {
   inject: ['profileRuntime', 'services', 'providers'],
   apply(ctx) {
     ctx.profileRuntime.registerChannel(
-      { id: manifest.id, version: '1.0.0', manifest, create: adapter },
+      {
+        id: manifest.id,
+        version: '1.0.0',
+        manifest,
+        create: adapter,
+        credentialAccountKey(credentials) {
+          const identity = qrIdentity(credentials.account)
+          return identity && JSON.stringify([identity.bot, identity.owner])
+        },
+        async startAuth() {
+          const { bot, owner } = existsSync(identityFile)
+            ? JSON.parse(readFileSync(identityFile, 'utf8'))
+            : defaultIdentity
+          const account = ['synthetic-qr', bot, owner, randomUUID()].join(':')
+          let scanned = false
+          return {
+            async next() {
+              if (scanned) return { state: 'completed', credentials: { account }, accountMeta: { accountId: bot } }
+              scanned = true
+              return { state: 'qr', qrPayload: 'synthetic-qr', expiresAt: new Date(Date.now() + 60000).toISOString() }
+            },
+          }
+        },
+      },
       { instances: [{ id: 'desk-bot', workspace: ${JSON.stringify(workspace)}, agent: 'default', credentialRefs: {}, allowFrom: [], requireMention: true }] },
     )
   },
@@ -245,6 +309,7 @@ function writePlugins(root: string, workspace: string) {
         capabilities: {
           store: true,
           network: ['*'],
+          secrets: ['secret://fake-chat/*'],
           // Deliberately omit legacy channelServiceCapabilities() to prove host-native session.channels.* works without them.
           services: [...managedServiceCapabilities('channel', CHANNEL_CONFIG_SCHEMA)],
           managedServices: [service('channel')],
@@ -397,7 +462,8 @@ it.skipIf(process.platform === 'win32')(
     const root = realpathSync(mkdtempSync(join(tmpdir(), 'agnes-channel-targets-')))
     const workspace = join(root, 'workspace')
     initializeHome(root, 'local-dev')
-    for (const dir of [workspace, join(root, 'chat'), join(root, 'desk')]) mkdirSync(dir)
+    for (const dir of [workspace, join(root, 'chat'), join(root, 'chat', 'qr'), join(root, 'desk')])
+      mkdirSync(dir)
     const provider = await startLoopProvider()
     writeProfile(root, provider.baseUrl)
     const plugins = writePlugins(root, workspace)
@@ -540,9 +606,9 @@ it.skipIf(process.platform === 'win32')(
       const chatDir = join(root, 'chat'),
         deskDir = join(root, 'desk')
       let events = 0
-      const inject = (text: string, over: Record<string, unknown> = {}) => {
+      const inject = (text: string, over: Record<string, unknown> = {}, inbox = chatDir) => {
         const id = `${Date.now()}-${++events}`
-        const file = join(chatDir, `tmp-${id}.json`)
+        const file = join(inbox, `tmp-${id}.json`)
         writeFileSync(
           file,
           JSON.stringify({
@@ -559,7 +625,7 @@ it.skipIf(process.platform === 'win32')(
             ...over,
           }),
         )
-        renameSync(file, join(chatDir, `in-${id}.json`))
+        renameSync(file, join(inbox, `in-${id}.json`))
       }
       const sent = () => {
         try {
@@ -876,7 +942,7 @@ it.skipIf(process.platform === 'win32')(
         new URL('../../cli/launch/channel-workbench.ts', import.meta.url).href
       )) as { channelWorkbench(client: unknown, profile: string): Workbench }
       const workbench = channelWorkbench(client, 'local-dev')
-      type Configuration = { instances: { id: string }[] }
+      type Configuration = { instances: { id: string; credentialRefs?: Record<string, string> }[] }
       const stored = async () =>
         (
           (await client.request('_agnes/v1/extension.callScoped', {
@@ -989,6 +1055,146 @@ it.skipIf(process.platform === 'win32')(
       const { timeline } = await parent.projectUIOpening({ surface: 'tui' })
       const forkAt = timeline.turns.findLast((turn) => turn.forkable && turn.endSeq !== undefined)?.endSeq
       expect(forkAt, 'completed turn provides a fork boundary').toBeTypeOf('number')
+
+      const chats = (await client.workspace.list()).items.find((row) => row.managedRole === 'current')
+      expect(chats).toMatchObject({ kind: 'chats', available: true })
+      const sessionIds = async () =>
+        (await client.session.list({ limit: 100 })).items.map((row) => row.sessionId).sort()
+      const beforeScan = await sessionIds()
+      expect(beforeScan).toContain(parent.id)
+      const qrBind = { kind: 'new-session', operationId: randomUUID() } as const
+      const qrStart = { extension, mode: 'qr', bind: qrBind } as const
+      const requestScan = await client.request('_agnes/v1/channels.auth.start', qrStart)
+      expect(requestScan).toMatchObject({ state: 'approval-required' })
+      const qrPoll = { attemptId: requestScan.attemptId, bind: qrBind }
+      expect(await client.request('_agnes/v1/channels.auth.poll', qrPoll)).toMatchObject({
+        state: 'approval-required',
+      })
+      expect(await sessionIds(), 'approval does not create a conversation').toEqual(beforeScan)
+      await approveAll()
+      expect(await client.request('_agnes/v1/channels.auth.poll', qrPoll)).toMatchObject({
+        state: 'qr',
+        qrPayload: 'synthetic-qr',
+      })
+      expect(await sessionIds(), 'displaying the QR code does not create a conversation').toEqual(beforeScan)
+
+      const qrBound = await client.request('_agnes/v1/channels.auth.poll', qrPoll)
+      if (qrBound.state !== 'bound' || !qrBound.sessionId)
+        throw new Error(`expected a bound conversation, received ${JSON.stringify(qrBound)}`)
+      expect(beforeScan).not.toContain(qrBound.sessionId)
+      const created = (await client.session.list({ limit: 100 })).items.find(
+        (row) => row.sessionId === qrBound.sessionId,
+      )
+      expect(created).toMatchObject({ cwd: chats?.path })
+      const qrConversation = await client.session.attach(qrBound.sessionId)
+      const emptyChat = await qrConversation.projectUIOpening({ surface: 'tui' })
+      expect(emptyChat.timeline.turns).toEqual([])
+      expect(
+        emptyChat.timeline.nodes.filter((node) => node.kind === 'user' || node.kind === 'assistant'),
+      ).toEqual([])
+      expect(sent().filter((row) => row.target.chatId === 'qr-owner-dm')).toEqual([])
+      expect(await client.request('_agnes/v1/channels.auth.start', qrStart)).toEqual(qrBound)
+      expect(await client.request('_agnes/v1/channels.auth.poll', qrPoll)).toEqual(qrBound)
+      expect(await sessionIds()).toEqual([...beforeScan, qrBound.sessionId].sort())
+
+      const qrInbox = join(chatDir, 'qr')
+      const qrEvent = {
+        accountId: 'qr-account',
+        chat: { id: 'qr-owner-dm', type: 'dm' },
+        sender: { userId: 'qr-owner-dm', raw: {} },
+      }
+      const firstEvent = { ...qrEvent, eventId: 'qr-first-event', messageId: 'qr-first-message' }
+      inject('first QR message', firstEvent, qrInbox)
+      inject('first QR message', firstEvent, qrInbox)
+      inject('next QR message', qrEvent, qrInbox)
+      const fromQr = await until(async () => {
+        const { timeline } = await qrConversation.projectUIOpening({ surface: 'tui' })
+        return timeline.turns.filter((turn) => turn.endSeq !== undefined).length >= 2 ? timeline : undefined
+      }, 'messages from the QR bot finish in its own conversation')
+      expect(fromQr.nodes.filter((node) => node.kind === 'user').map((node) => node.content)).toEqual([
+        [{ type: 'text', text: 'first QR message' }],
+        [{ type: 'text', text: 'next QR message' }],
+      ])
+      const oldChat = await parent.projectUIOpening({ surface: 'tui' })
+      expect(
+        oldChat.timeline.nodes.filter((node) => node.kind === 'user').map((node) => node.content),
+      ).toEqual([[{ type: 'text', text: 'plain reply' }]])
+
+      const reauthBind = { sessionId: qrBound.sessionId, instanceId: qrBound.instanceId }
+      const qrInstance = async () =>
+        (await workbench.overview()).channels
+          .find((row) => row.provider.extension === extension)
+          ?.instances.find((instance) => instance.id === qrBound.instanceId)
+      const beforeRotation = await stored()
+      const previousRef = beforeRotation.instances.find((row) => row.id === qrBound.instanceId)
+        ?.credentialRefs?.account
+      expect(previousRef).toEqual(expect.any(String))
+      const beforeReauth = await sessionIds()
+      const qrBinding = (await workbench.sessionList({ sessionId: qrBound.sessionId })).channels
+        .find((row) => row.extension === extension)
+        ?.instances.find((instance) => instance.id === qrBound.instanceId)?.bindings
+      expect(qrBinding).toEqual([expect.objectContaining({ state: 'active' })])
+
+      writeFileSync(join(qrInbox, 'expire'), '')
+      await until(async () => {
+        const instance = await qrInstance()
+        return instance?.connection?.channel === 'auth-expired' ? instance : undefined
+      }, 'the active QR connection reports expired authorization')
+
+      const reauthorize = async () => {
+        const started = await client.request('_agnes/v1/channels.auth.start', {
+          ...qrStart,
+          bind: reauthBind,
+        })
+        expect(started.state).toBe('approval-required')
+        const params = { attemptId: started.attemptId, bind: reauthBind }
+        await approveAll()
+        expect(await client.request('_agnes/v1/channels.auth.poll', params)).toMatchObject({ state: 'qr' })
+        return params
+      }
+      const identityFile = join(qrInbox, 'authorize-identity.json')
+      writeFileSync(identityFile, JSON.stringify({ bot: qrEvent.accountId, owner: 'qr-other-owner' }))
+      const wrongReauth = await reauthorize()
+      expect(await client.request('_agnes/v1/channels.auth.poll', wrongReauth)).toMatchObject({
+        state: 'failed',
+        code: 'binding-conflict',
+      })
+      expect(await stored(), 'another owner cannot change the active instance configuration').toEqual(
+        beforeRotation,
+      )
+      expect((await qrInstance())?.connection?.channel).toBe('auth-expired')
+      expect(await sessionIds()).toEqual(beforeReauth)
+
+      rmSync(identityFile)
+      const sameReauth = await reauthorize()
+      expect(await client.request('_agnes/v1/channels.auth.poll', sameReauth)).toMatchObject({
+        state: 'bound',
+        instanceId: qrBound.instanceId,
+      })
+      expect(await client.request('_agnes/v1/channels.auth.cancel', sameReauth)).toEqual({ cancelled: false })
+      const rotated = await stored()
+      expect(rotated.instances.map((row) => row.id)).toEqual(beforeRotation.instances.map((row) => row.id))
+      const newRef = rotated.instances.find((row) => row.id === qrBound.instanceId)?.credentialRefs?.account
+      expect(newRef).toEqual(expect.any(String))
+      expect(newRef).not.toBe(previousRef)
+      expect(
+        (await workbench.sessionList({ sessionId: qrBound.sessionId })).channels
+          .find((row) => row.extension === extension)
+          ?.instances.find((instance) => instance.id === qrBound.instanceId)?.bindings,
+      ).toEqual(qrBinding)
+
+      inject('after QR reauthorization', qrEvent, qrInbox)
+      const resumed = await until(async () => {
+        const { timeline } = await qrConversation.projectUIOpening({ surface: 'tui' })
+        return timeline.turns.filter((turn) => turn.endSeq !== undefined).length >= 3 ? timeline : undefined
+      }, 'the reauthorized QR bot continues the same conversation')
+      expect(resumed.nodes.filter((node) => node.kind === 'user').map((node) => node.content)).toEqual([
+        [{ type: 'text', text: 'first QR message' }],
+        [{ type: 'text', text: 'next QR message' }],
+        [{ type: 'text', text: 'after QR reauthorization' }],
+      ])
+      expect(await sessionIds()).toEqual(beforeReauth)
+      await qrConversation.detach()
 
       const listed = await workbench.sessionList({ sessionId: parent.id })
       const deskBot = listed.channels

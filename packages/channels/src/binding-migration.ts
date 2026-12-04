@@ -1,6 +1,7 @@
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import type { ChannelInstance, OwnedStore } from '@agnes/extension-api'
 import type { JsonValue } from '@agnes/protocol'
+import { chatTargetId } from './binding-discovery.js'
 import { checkpointStorageKey } from './checkpoint.js'
 
 export function instanceStorageKey(owner: string, instanceId: string): string {
@@ -28,6 +29,99 @@ export const stableBindingKey = (instanceKey: string): string => `bindings:${ins
 export const bindingCredentialKey = (instanceKey: string): string => `bindings:cred:${instanceKey}`
 export const legacyBindingKey = (instanceKey: string, legacyInstanceFp: string): string =>
   `bindings:${instanceKey}:${legacyInstanceFp}`
+
+const rotationKey = (key: string) => `channel-credential-rotation:${key}`
+
+type CredentialRotation = {
+  previous: string
+  next: string
+  version: number
+  sessionId: string
+  workspace: string
+  accountId: string
+  targetId: string
+}
+
+/** The caller has already authenticated the same provider credential identity and session owner. */
+export function prepareChannelCredentialRotation(
+  store: OwnedStore,
+  owner: string,
+  previous: ChannelInstance,
+  next: ChannelInstance,
+  scope: { sessionId: string; workspace: string; accountId: string },
+): boolean {
+  const key = instanceStorageKey(owner, previous.id)
+  const current = bindingScopeFingerprint(previous)
+  const desired = bindingScopeFingerprint(next)
+  if (previous.id !== next.id || current === desired) return false
+  return store.transaction(() => {
+    const row = store.get(stableBindingKey(key)) as
+      | {
+          version?: number
+          bindings?: Array<{
+            sessionId: string
+            workspace?: string
+            targetId: string
+            state: string
+            mode?: string
+          }>
+          targets?: Array<{
+            id: string
+            key: string
+            accountId?: string
+            chatType?: string
+            provisionalAccount?: boolean
+          }>
+        }
+      | undefined
+    if (
+      store.get(bindingCredentialKey(key)) !== current ||
+      typeof row?.version !== 'number' ||
+      !Array.isArray(row.bindings) ||
+      row.bindings.length !== 1 ||
+      !Array.isArray(row.targets)
+    )
+      return false
+    const [binding] = row.bindings
+    const target = row.targets.find((item) => item.id === binding?.targetId)
+    if (
+      binding?.state !== 'active' ||
+      (binding.mode ?? 'sync') !== 'sync' ||
+      binding.sessionId !== scope.sessionId ||
+      binding.workspace !== scope.workspace ||
+      !target ||
+      target.chatType !== 'dm' ||
+      target.provisionalAccount ||
+      target.accountId !== scope.accountId ||
+      chatTargetId(scope.accountId, target.key) !== target.id
+    )
+      return false
+    store.set(rotationKey(key), {
+      previous: current,
+      next: desired,
+      version: row.version,
+      targetId: target.id,
+      ...scope,
+    } satisfies CredentialRotation)
+    return true
+  })
+}
+
+export function pendingChannelCredentialRotation(
+  store: OwnedStore,
+  key: string,
+  instance: ChannelInstance,
+): CredentialRotation | undefined {
+  const pending = store.get(rotationKey(key)) as CredentialRotation | undefined
+  return pending?.next === bindingScopeFingerprint(instance) ? pending : undefined
+}
+
+export function finishChannelCredentialRotation(store: OwnedStore, key: string, pending: CredentialRotation) {
+  const current = store.get(rotationKey(key)) as CredentialRotation | undefined
+  if (current?.next !== pending.next || current.version !== pending.version)
+    throw new Error('Channel rotation changed')
+  store.delete(rotationKey(key))
+}
 
 function stampLegacyBindingsWorkspace(raw: JsonValue, legacyWorkspace: string | undefined): JsonValue {
   if (
@@ -59,7 +153,7 @@ function stampLegacyBindingsWorkspace(raw: JsonValue, legacyWorkspace: string | 
  * Resolves the stable binding key `bindings:${instanceKey}` paired with its credential fingerprint
  * marker `bindings:cred:${instanceKey}`.
  * - Migrates a matching legacy `bindings:${instanceKey}:${legacyInstanceFp}` entry when present.
- * - Invalidates (clears) bindings when the stored credential fingerprint differs from `credentialFp`.
+ * - A different credential fingerprint invalidates the bindings unless a verified rotation was staged.
  * - In `readOnly` mode (recovery snapshots), inspects without mutating the store.
  */
 export function loadStableBindings(
@@ -94,10 +188,30 @@ export function loadStableBindings(
     const storedCred = store.get(credKey)
     if (existing !== undefined) {
       if (storedCred !== credentialFp) {
-        store.delete(stableKey)
+        const rotation = store.get(rotationKey(instanceKey)) as CredentialRotation | undefined
+        const state = existing as { version?: number; bindings?: Array<Record<string, JsonValue>> } | null
+        if (
+          rotation &&
+          rotation.previous === storedCred &&
+          rotation.next === credentialFp &&
+          state?.version === rotation.version &&
+          state.bindings?.length === 1 &&
+          state.bindings[0]?.sessionId === rotation.sessionId &&
+          state.bindings[0]?.targetId === rotation.targetId &&
+          state.bindings[0]?.state === 'active'
+        ) {
+          store.set(stableKey, {
+            ...state,
+            version: rotation.version + 1,
+            bindings: [{ ...state.bindings[0], deliveryEpoch: randomUUID() }],
+          })
+        } else {
+          store.delete(stableKey)
+          store.delete(rotationKey(instanceKey))
+          invalidated = true
+        }
         store.delete(checkpointStorageKey(instanceKey))
         store.set(credKey, credentialFp)
-        invalidated = true
       }
       if (store.get(legacyKey) !== undefined) store.delete(legacyKey)
       return
@@ -136,6 +250,7 @@ export function deleteInstanceBindings(
   store.transaction(() => {
     store.delete(stableBindingKey(instanceKey))
     store.delete(bindingCredentialKey(instanceKey))
+    store.delete(rotationKey(instanceKey))
     if (legacyInstanceFp !== undefined) store.delete(legacyBindingKey(instanceKey, legacyInstanceFp))
     store.delete(checkpointStorageKey(instanceKey))
   })
@@ -149,10 +264,12 @@ export function pruneOrphanedBindings(
 ): void {
   const keepBindings = new Set<string>(keepExtraBindingKeys)
   const keepCheckpoints = new Set<string>()
+  const keepRotations = new Set<string>()
   for (const key of activeInstanceKeys) {
     keepBindings.add(stableBindingKey(key))
     keepBindings.add(bindingCredentialKey(key))
     keepCheckpoints.add(checkpointStorageKey(key))
+    keepRotations.add(rotationKey(key))
   }
   const prunePrefix = (prefix: string, keep: ReadonlySet<string>): void => {
     let cursor: string | undefined
@@ -168,5 +285,6 @@ export function pruneOrphanedBindings(
   store.transaction(() => {
     prunePrefix('bindings:', keepBindings)
     prunePrefix('checkpoint:', keepCheckpoints)
+    prunePrefix('channel-credential-rotation:', keepRotations)
   })
 }

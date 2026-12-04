@@ -25,7 +25,9 @@ import { createWindowsAclExecution } from '@agnes/host-infrastructure/windows-ac
 import type { SandboxProviderSlot } from '@agnes/host-providers/adapters/sandbox-providers'
 import { SessionEnvironmentStore } from '@agnes/host-providers/profile/session-environment'
 import { RELEASE_DEFAULTS } from '@agnes/package-manager'
+import { sha256Hex } from '@agnes/protocol'
 import { type AdapterBundle, openAdapters } from '../adapters/index.js'
+import { channelAuthCredentialStages } from './channel-auth-credentials.js'
 import type { AssemblyContext } from './context.js'
 import type { PackageSet } from './packages.js'
 import { createProcessSessionChannelHub } from './session-channel-hub.js'
@@ -94,6 +96,7 @@ async function openWindowsAcl(
 
 function openChannelAuth(
   ctx: AssemblyContext,
+  adapters: AdapterBundle,
   providers: ReadonlyMap<string, () => ChannelAuthProviderEntry>,
 ): ChannelAuthManager {
   const secretsConfig = ctx.profile.adapters.secrets
@@ -107,10 +110,18 @@ function openChannelAuth(
       : undefined
   return createChannelAuthManager({
     providers,
-    ...(store
+    ...(store && secretsDir
       ? {
           writeSecret: (ref, value) => store.putApiKey(ref, value),
           removeSecret: (ref) => store.remove(ref),
+          credentialStages: channelAuthCredentialStages({
+            metadata: adapters.storage.metadata,
+            profile: ctx.profile.name,
+            storeIdentity: sha256Hex(secretsDir),
+            remove: (ref, admission) => store.remove(ref, admission),
+            log: ctx.deps.log,
+            clock: Date.now,
+          }),
         }
       : {}),
     log: ctx.deps.log,
@@ -212,7 +223,7 @@ export async function openProcessServices(ctx: AssemblyContext, pkgs: PackageSet
   const channelDirectory = new Map<string, () => import('@agnes/protocol').JsonValue>()
   const sessionChannelHub = createProcessSessionChannelHub(profileManaged)
   const channelAuthProviders = new Map<string, () => ChannelAuthProviderEntry>()
-  const channelAuth = openChannelAuth(ctx, channelAuthProviders)
+  const channelAuth = openChannelAuth(ctx, adapters, channelAuthProviders)
   rollback.push('channel-auth', () => channelAuth.close())
   return {
     channelDirectory,

@@ -2,12 +2,12 @@ import { withRemoteFrontend } from '@agnes/protocol'
 import { Button, Disclosure, MetaText, useDocumentLanguage } from '@agnes/web-ui'
 import { useEffect, useRef, useState } from 'react'
 import { channelText } from '../channels/channel-locale.js'
-import { openChannelDialog } from './channel-dialog-state.js'
+import { openChannelDialog, openChannelPageDialog } from './channel-dialog-state.js'
 import { channelsChanged } from './channel-model.js'
 import { ChannelPairings } from './channel-pairing.js'
 import { ChannelStatus, channelConnectionState } from './channel-presentation.js'
 import { RemoveConnection } from './channel-remove.js'
-import type { ChannelGroup, ManagedInstance } from './channel-types.js'
+import { type ChannelGroup, type ManagedInstance, supportsWeChatSession } from './channel-types.js'
 import type { HomePageData } from './host.js'
 
 const DETERMINISTIC_UNBIND_REFUSALS = new Set([
@@ -124,8 +124,16 @@ export function ConnectionCard({
       if (alive.current) setBusy(false)
     }
   }
+  const weChatSession = supportsWeChatSession(group.provider)
   const first = row.bindings[0]
   const connectionState = channelConnectionState(row.connection)
+  const reauthorize =
+    weChatSession &&
+    connectionState === 'auth-expired' &&
+    row.bindings.length === 1 &&
+    first?.state === 'active'
+      ? first.sessionId
+      : undefined
   const lang = zh ? 'zh-CN' : 'en'
   const title =
     row.label ||
@@ -204,12 +212,23 @@ export function ConnectionCard({
         <Button
           size="small"
           disabled={busy || removing || !!pendingKey || row.unavailable}
-          onClick={() => openChannelDialog({ extension: group.provider.extension, instanceId: row.id })}
+          onClick={() => {
+            const extension = group.provider.extension
+            if (reauthorize) {
+              openChannelPageDialog({ sessionQr: { extension, sessionId: reauthorize, instanceId: row.id } })
+            } else openChannelDialog({ extension, instanceId: row.id })
+          }}
         >
           {connectionState === 'auth-expired'
-            ? channelText('channel.status.reauthenticate', undefined, lang)
+            ? channelText(
+                reauthorize ? 'channel.wechat.reauthorize' : 'channel.status.reauthenticate',
+                undefined,
+                lang,
+              )
             : zh
-              ? '配置与绑定'
+              ? weChatSession
+                ? '管理连接'
+                : '配置与绑定'
               : 'Manage connection'}
         </Button>
       </div>
@@ -280,18 +299,20 @@ export function ConnectionCard({
             disabled={busy || removing || row.unavailable || row.statusUnavailable === true}
           />
           <div className="channel-card-actions">
-            <Button
-              size="small"
-              appearance="ghost"
-              disabled={
-                busy || removing || !!pendingKey || row.unavailable || !group.provider.bindingAvailable
-              }
-              onClick={() =>
-                openChannelDialog({ extension: group.provider.extension, instanceId: row.id, rebind: true })
-              }
-            >
-              {zh ? '换绑会话' : 'Move to session'}
-            </Button>
+            {!weChatSession && (
+              <Button
+                size="small"
+                appearance="ghost"
+                disabled={
+                  busy || removing || !!pendingKey || row.unavailable || !group.provider.bindingAvailable
+                }
+                onClick={() =>
+                  openChannelDialog({ extension: group.provider.extension, instanceId: row.id, rebind: true })
+                }
+              >
+                {zh ? '换绑会话' : 'Move to session'}
+              </Button>
+            )}
             <RemoveConnection
               data={data}
               group={group}

@@ -81,9 +81,11 @@ confirmation. Pending transitions stay paused until explicitly unbound. Handle n
 
 In Plugins → Channels, choose **Add connection** for a channel to open its compact configuration dialog. Enabled channel plugins are discovered dynamically. Select a session, stored credentials and platform options, approve the native configuration operation, then confirm an observed chat target in the same dialog. The backend derives the instance ID, workspace and agent from the authorized session. Plugins → Channels summarizes connections by provider and shows session titles, chat targets and connection status, with configure, unbind and move actions. Moving a connection replaces its old routing metadata and requires fresh target confirmation. New plugins require no frontend vendor list.
 
+For WeChat providers with QR session binding, **Bind bot** in **Plugins → Channels** approves and verifies the direct chat, then opens an empty, dedicated session. Reauthorization on the connection card keeps that session when the same bot and user are verified. The existing connection settings still manage saved bindings.
+
 Bound sessions mirror new AGH user text, labeled as an AGH user message, alongside assistant replies through the same durable outbound queue. Channel ingress uses a `channel:<sha256>` command correlation, preserved from the native inbox into `user/message.commandId` and the projected user node. All channel inputs are suppressed on outbound to prevent echoes. Correlation is presentation and deduplication metadata, never authorization. Only messages after the binding baseline are eligible; legacy user nodes without correlation are not backfilled. System inputs and reference material are omitted. User attachments produce an open-in-AGH notice rather than exporting their contents. Existing logs need no migration, and adapter interfaces and plugin permissions are unchanged.
 
-Session composers have no channel-binding entry, including the SuperAgent main session. Manage connection status and saved bindings in **Plugins → Channels**. Removing the session entry preserves existing bindings and message forwarding. Merely configuring an instance does not count as a session binding.
+Manage WeChat bindings from **Plugins → Channels**. A session with an existing binding still shows its channel status and controls. Merely configuring an instance does not count as a session binding.
 
 ## Channel icon
 

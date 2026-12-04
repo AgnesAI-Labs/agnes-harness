@@ -52,6 +52,14 @@ export type ChannelRuntimeFactory = ((
     store: OwnedStore,
     owner: string,
   ): boolean
+  /** Stages a same-identity rotation of an existing, explicitly scoped session binding. */
+  prepareCredentialRotation?(
+    store: OwnedStore,
+    owner: string,
+    previous: ChannelConfiguration['instances'][number],
+    next: ChannelConfiguration['instances'][number],
+    scope: { sessionId: string; workspace: string; accountId: string },
+  ): boolean
 }
 
 /** Trusted registered-channel ingress. Never exposed to a managed service or public RPC caller. */

@@ -8904,14 +8904,31 @@ const AppSamples: Record<string, Sample> = {
     invalid: [[], 'invalid'],
     note: 'Channel pairing result',
   },
+  ChannelAuthSessionBinding: {
+    valid: { sessionId: 'existing-session' },
+    invalid: [
+      { sessionId: '' },
+      { kind: 'new-session' },
+      { kind: 'new-session', operationId: '', sessionId: 'existing-session' },
+    ],
+    note: 'Existing session bindings and new-session operations are separate scopes',
+  },
   ChannelAuthStartParams: {
     valid: { extension: 'plugin/0a1b', mode: 'qr', config: { region: 'cn' } },
     invalid: [{}, { extension: 'plugin/0a1b', mode: 'credentials' }, { extension: '', mode: 'qr' }],
     note: 'Channel interactive auth start params',
   },
   ChannelAuthPollParams: {
-    valid: { attemptId: 'a'.repeat(32) },
-    invalid: [{}, { attemptId: 'short' }, { attemptId: 'a'.repeat(32), extra: true }],
+    valid: { attemptId: 'a'.repeat(32), bind: { kind: 'new-session', operationId: 'bind-bot-1' } },
+    invalid: [
+      {},
+      { attemptId: 'short' },
+      { attemptId: 'a'.repeat(32), extra: true },
+      {
+        attemptId: 'a'.repeat(32),
+        bind: { kind: 'new-session', operationId: 'bind-bot-1', sessionId: 'existing-session' },
+      },
+    ],
     note: 'Channel interactive auth poll params',
   },
   ChannelAuthSubmitCodeParams: {
@@ -12073,7 +12090,20 @@ const METHOD_RESULT_SAMPLE: Partial<Record<MethodName, Sample>> = {
   },
   '_agnes/v1/session.channels.list': AppSamples.SessionChannelsListResult!,
   '_agnes/v1/channels.auth.start': AppSamples.ChannelAuthStepResult!,
-  '_agnes/v1/channels.auth.poll': AppSamples.ChannelAuthStepResult!,
+  '_agnes/v1/channels.auth.poll': {
+    valid: {
+      attemptId: 'a'.repeat(32),
+      state: 'bound',
+      instanceId: 'wechat-bot',
+      sessionId: 'dedicated-session',
+      created: true,
+    },
+    invalid: [
+      { attemptId: 'a'.repeat(32), state: 'bound', instanceId: 'wechat-bot', sessionId: '' },
+      { attemptId: 'a'.repeat(32), state: 'bound', instanceId: 'wechat-bot', created: 'yes' },
+    ],
+    note: 'Bound results can identify the server-owned dedicated conversation',
+  },
   '_agnes/v1/channels.auth.submitCode': AppSamples.ChannelAuthStepResult!,
   '_agnes/v1/channels.auth.cancel': AppSamples.ChannelAuthCancelResult!,
   '_agnes/v1/session.channels.bind': AppSamples.JsonValue!,

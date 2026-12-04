@@ -71,6 +71,34 @@ function fixture(storage = new MemoryStorage()) {
 }
 
 describe('shared session binding approval', () => {
+  it('displays the original robot and session when requesting re-authorization', async () => {
+    const f = fixture()
+    const abort = new AbortController()
+    const reauth = { ...input, instanceId: 'original-bot' }
+    try {
+      await f.approvals.request(reauth, abort.signal)
+      const [pending] = await f.runtime.listDecisions('human')
+      expect(pending?.request.spec).toMatchObject({
+        subject: reauth,
+        presentation: {
+          'zh-CN': {
+            title: '重新授权此机器人',
+            fields: expect.arrayContaining([
+              { label: '机器人连接', value: reauth.instanceId },
+              { label: '会话 ID', value: reauth.sessionId },
+            ]),
+          },
+        },
+      })
+      await expect(
+        f.approvals.request({ ...reauth, instanceId: 'other-bot' }, abort.signal),
+      ).rejects.toMatchObject({ data: { code: 'ID_CONFLICT' } })
+    } finally {
+      abort.abort()
+      await f.runtime.close()
+    }
+  })
+
   it('asks for the exact session and consumes the approval before a poll authorizes authentication', async () => {
     const f = fixture()
     const abort = new AbortController()

@@ -24,6 +24,7 @@ import { registerDraftChannelBridge } from '../channels/draft-channel-state.js'
 import { pluginUiEntries } from '../declarative-ui/entries.js'
 import { PluginUiContent, returnPluginUiFocus } from '../declarative-ui/presentation.js'
 import { channelDialogState } from './channel-dialog-state.js'
+import type { ChannelSessionNavigation } from './channel-wechat-session.js'
 import { isBuiltinHomeEntry } from './entries.js'
 import { useWorkLaunchQuiet, workLaunch } from './work-launch.js'
 
@@ -31,13 +32,19 @@ const LazyChannelDialogHost = lazy(() =>
   import('./channel-dialog.js').then((module) => ({ default: module.ChannelDialogHost })),
 )
 
-function ChannelDialogPortal({ data }: { data: HomePageData }) {
+function ChannelDialogPortal({
+  data,
+  navigation,
+}: {
+  data: HomePageData
+  navigation?: ChannelSessionNavigation | undefined
+}) {
   const request = useSyncExternalStore(channelDialogState.subscribe, channelDialogState.getSnapshot)
   if (!request) return null
   return (
     <RegionErrorBoundary region="channel-dialog">
       <Suspense fallback={null}>
-        <LazyChannelDialogHost data={data} />
+        <LazyChannelDialogHost data={data} navigation={navigation} />
       </Suspense>
     </RegionErrorBoundary>
   )
@@ -176,7 +183,12 @@ export function HomePageHost({
  */
 export function mountHomePages(
   container: HTMLElement,
-  options: { locale: LocaleService; data: HomePageData; onChange?(id: string | undefined): void },
+  options: {
+    locale: LocaleService
+    data: HomePageData
+    channelSessionNavigation?: ChannelSessionNavigation
+    onChange?(id: string | undefined): void
+  },
 ): { dispose(): void } {
   const main = container.closest('main')
   const onActive = (id: string | undefined) => {
@@ -191,7 +203,7 @@ export function mountHomePages(
   const dialogRoot = createRegionRenderer(dialogContainer)
   dialogRoot.render(
     <UiLocaleProvider source={documentLocale.source}>
-      <ChannelDialogPortal data={options.data} />
+      <ChannelDialogPortal data={options.data} navigation={options.channelSessionNavigation} />
     </UiLocaleProvider>,
   )
   const render = () =>

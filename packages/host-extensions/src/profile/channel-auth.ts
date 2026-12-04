@@ -44,31 +44,74 @@ export type ChannelAuthProviderEntry = Readonly<{
     configuration(): ChannelConfiguration
     status(): { state?: string; code?: string }
     canRefreshCredentials?(instance: ChannelConfiguration['instances'][number]): boolean
+    prepareCredentialRotation?(
+      previous: ChannelConfiguration['instances'][number],
+      next: ChannelConfiguration['instances'][number],
+      scope: { sessionId: string; workspace: string; accountId: string },
+    ): boolean
     configure(config: ChannelConfiguration, revision: string): Promise<unknown>
   }
 }>
 
-export type ChannelAuthControl = Readonly<{
-  start(
-    params: AppServerMethods['_agnes/v1/channels.auth.start']['params'],
-    workspace?: string,
-  ): Promise<ChannelAuthStepResult>
-  poll(
-    params: AppServerMethods['_agnes/v1/channels.auth.poll']['params'],
-    workspace?: string,
-  ): Promise<ChannelAuthStepResult>
-  submitCode(
-    params: AppServerMethods['_agnes/v1/channels.auth.submitCode']['params'],
-    workspace?: string,
-  ): Promise<ChannelAuthStepResult>
+type SessionBind = { bind?: { sessionId: string; instanceId?: string } }
+type ChannelAuthMethod = 'start' | 'poll' | 'submitCode' | 'cancel'
+type ChannelAuthParams<Method extends ChannelAuthMethod> = Omit<
+  AppServerMethods[`_agnes/v1/channels.auth.${Method}`]['params'],
+  'bind'
+> &
+  SessionBind
+
+export type PreparedChannelAuthStep = {
+  attemptId: string
+  state: 'prepared'
+  instanceId: string
+  targetId: string
+}
+export type NewChannelAuthBinding = {
+  sessionId: string
+  workspace: string
+  extension: string
+  instanceId: string
+  targetId: string
+}
+export type NewChannelAuthResult =
+  | (Extract<ChannelAuthStepResult, { state: 'bound' }> & { sessionId: string })
+  | Extract<ChannelAuthStepResult, { state: 'failed' }>
+
+type ChannelAuthOperations = Readonly<{
+  start(params: ChannelAuthParams<'start'>, scoped?: true): Promise<ChannelAuthStepResult>
+  poll(params: ChannelAuthParams<'poll'>): Promise<ChannelAuthStepResult>
+  submitCode(params: ChannelAuthParams<'submitCode'>): Promise<ChannelAuthStepResult>
   cancel(
-    params: AppServerMethods['_agnes/v1/channels.auth.cancel']['params'],
+    params: ChannelAuthParams<'cancel'>,
   ): Promise<AppServerMethods['_agnes/v1/channels.auth.cancel']['result']>
 }>
 
-export type ChannelAuthManager = ChannelAuthControl &
+export type ChannelAuthControl = Pick<ChannelAuthOperations, 'cancel'> &
+  Readonly<{
+    start(
+      params: ChannelAuthParams<'start'>,
+      workspace?: string,
+      newSessionAttemptId?: string,
+    ): Promise<ChannelAuthStepResult>
+    poll(
+      params: ChannelAuthParams<'poll'>,
+      workspace?: string,
+    ): Promise<ChannelAuthStepResult | PreparedChannelAuthStep>
+    submitCode(
+      params: ChannelAuthParams<'submitCode'>,
+      workspace?: string,
+    ): Promise<ChannelAuthStepResult | PreparedChannelAuthStep>
+    commitNew(
+      params: Pick<NewChannelAuthBinding, 'sessionId' | 'workspace'> & { attemptId: string },
+    ): Promise<NewChannelAuthResult>
+    checkNew(params: NewChannelAuthBinding): Promise<boolean>
+  }>
+
+export type ChannelAuthManager = ChannelAuthOperations &
   Readonly<{
     discardCredentials(refs: readonly string[]): Promise<void>
+    finishCredentialStage(attemptId: string, committed: boolean): void
     cancelExtension(extension: string): Promise<void>
     close(): Promise<void>
   }>
@@ -77,10 +120,25 @@ export type ChannelAuthManagerDeps = Readonly<{
   providers: ReadonlyMap<string, () => ChannelAuthProviderEntry>
   writeSecret?: ((ref: string, value: string) => Promise<void>) | undefined
   removeSecret?: ((ref: string) => Promise<void>) | undefined
+  credentialStages?: ChannelAuthCredentialStages
   log?: Logger | undefined
   maxConcurrent?: number | undefined
   ttlMs?: number | undefined
   stepTimeoutMs?: number | undefined
+}>
+
+export type ChannelAuthCredentialStage = Readonly<{
+  attemptId: string
+  extension: string
+  packageId: string
+  expiresAt: number
+  refs: readonly string[]
+}>
+
+export type ChannelAuthCredentialStages = Readonly<{
+  reserve(stage: ChannelAuthCredentialStage): void
+  finish(attemptId: string, committed: boolean): void
+  reap(entry: ChannelAuthProviderEntry, signal: AbortSignal): Promise<void>
 }>
 
 type AuthAttempt = {
@@ -92,12 +150,13 @@ type AuthAttempt = {
   flow: ChannelAuthFlow
   abort: AbortController
   timer: ReturnType<typeof setTimeout>
+  credentialStage?: { packageId: string; ttlMs: number }
   busy: boolean
   closed: boolean
   lastVerifyBounds?: { minLength: number; maxLength: number }
 }
 
-type SecretWriterDeps = Pick<ChannelAuthManagerDeps, 'writeSecret' | 'removeSecret'>
+type SecretWriterDeps = Pick<ChannelAuthManagerDeps, 'writeSecret' | 'removeSecret' | 'credentialStages'>
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -338,6 +397,15 @@ async function persistCompletedStep(
       throw hostRpcError('CAPABILITY_DENIED')
     assertAttemptWriteActive(attempt)
     const written: string[] = []
+    if (attempt.credentialStage) {
+      secrets.credentialStages?.reserve({
+        attemptId: attempt.attemptId,
+        extension: attempt.extension,
+        packageId: attempt.credentialStage.packageId,
+        expiresAt: Date.now() + attempt.credentialStage.ttlMs,
+        refs: planned.map((item) => item.ref),
+      })
+    }
     try {
       for (const item of planned) {
         assertAttemptWriteActive(attempt)
@@ -353,6 +421,7 @@ async function persistCompletedStep(
           // Best-effort rollback of partial credential writes.
         }
       }
+      if (attempt.credentialStage) secrets.credentialStages?.finish(attempt.attemptId, false)
       if (isHostRpcError(error)) throw error
       throw hostRpcError('INTERNAL_ERROR')
     }
@@ -556,7 +625,10 @@ export function createChannelAuthManager(deps: ChannelAuthManagerDeps): ChannelA
     async discardCredentials(refs) {
       for (const ref of refs) await deps.removeSecret?.(ref)
     },
-    async start(params) {
+    finishCredentialStage(attemptId, committed) {
+      deps.credentialStages?.finish(attemptId, committed)
+    },
+    async start(params, scoped) {
       if (params.bind !== undefined) throw hostRpcError('CAPABILITY_DENIED')
       if (managerClosed) throw hostRpcError('CAPABILITY_DENIED')
       if (attempts.size + pendingStarts.size >= maxConcurrent)
@@ -596,6 +668,11 @@ export function createChannelAuthManager(deps: ChannelAuthManagerDeps): ChannelA
       startTimer.unref?.()
       let producedFlow: ChannelAuthFlow | undefined
       try {
+        if (scoped && deps.credentialStages) {
+          await raceWithSignal(deps.credentialStages.reap(entry, abort.signal), abort.signal)
+          abort.signal.throwIfAborted()
+          entry.assertCurrent()
+        }
         const startPromise = Promise.resolve().then(() =>
           entry.startAuth!({
             mode: params.mode,
@@ -637,6 +714,7 @@ export function createChannelAuthManager(deps: ChannelAuthManagerDeps): ChannelA
           flow,
           abort,
           timer,
+          ...(scoped ? { credentialStage: { packageId: entry.packageId, ttlMs } } : {}),
           busy: false,
           closed: false,
         }

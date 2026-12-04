@@ -55,6 +55,11 @@ shared connection or reuse a verified existing one. The adapter returns its conf
 from `listChats`, with the raw chat ID for sending and an optional `routeId` matching inbound
 routing. The bridge puts an exclusive binding on that route at the existing session watermark.
 
+For the WeChat workbench flow, the same contract can prepare a verified direct route before there
+is a session. The daemon admits an empty conversation in its managed Chats workspace, then the Host
+activates the exclusive route before returning the session ID. Reauthorizing a specific connection
+rechecks its original owner, direct route and session, retaining that session for the same identity.
+
 Browser SDK control-plane restrictions remain unchanged. The fixed same-origin channel BFF checks
 the method, typed parameters and current provider catalog. Backend session ownership, workspace
 identity and native command receipts remain authoritative.

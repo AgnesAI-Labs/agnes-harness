@@ -26,6 +26,7 @@ import {
 import { ChannelBindings } from './bindings.js'
 import {
   type ChannelBridgeOptions,
+  channelBindingReady,
   discoverRowChats,
   type RunningInstanceRow,
   sameNonPolicyFields,
@@ -38,6 +39,7 @@ import { credentialFingerprint } from './targets.js'
 
 export type { ReadChannelArtifact } from './artifact-delivery.js'
 export type { ChannelBridgeOptions }
+export { prepareChannelCredentialRotation } from './binding-migration.js'
 
 export function canRefreshChannelCredentials(instance: ChannelInstance, store: OwnedStore, owner: string) {
   const key = stableBindingKey(instanceStorageKey(owner, instance.id))
@@ -354,6 +356,42 @@ export async function startChannelBridge(
       throw Object.assign(new Error('Channel startup failed'), { code })
     }
     const liveRows = () => running.filter((row) => !row.rowStopping && !row.rowEnded)
+    async function findVerifiedDirectTarget(
+      instanceId: string,
+      session: { id: string; workspace: string },
+      expected: { accountId: string } | { targetId: string },
+    ) {
+      if (provider.manifest.auth?.sessionBinding !== true) return undefined
+      const workspace = await realpath(session.workspace)
+      assertCurrent()
+      const row = liveRows().find((row) => row.id === instanceId && workspaceAllowed(row, workspace))
+      if (row?.active?.status().channel !== 'connected') return undefined
+      const match = await discoverRowChats(row, provider.id, assertCurrent)
+      assertCurrent()
+      if (
+        row.rowStopping ||
+        row.rowEnded ||
+        row.active?.status().channel !== 'connected' ||
+        !workspaceAllowed(row, workspace) ||
+        !match ||
+        !row.bindings.isDirectChat(match.targetId, match.accountId, match.chatId) ||
+        ('accountId' in expected
+          ? match.accountId !== expected.accountId
+          : match.targetId !== expected.targetId)
+      )
+        return undefined
+      const view = row.bindings.view(session.id)
+      const target = view.targets.find((target) => target.id === match.targetId && target.confirmed)
+      if (!target) return undefined
+      const [binding] = view.bindings
+      const state: 'available' | 'bound' | 'conflict' =
+        target.unavailable || (binding && (binding.targetId !== target.id || binding.mode !== 'sync'))
+          ? 'conflict'
+          : binding?.state === 'active'
+            ? 'bound'
+            : 'available'
+      return { row, workspace, targetId: target.id, version: view.version, state }
+    }
     init.ready()
     return {
       async session(session) {
@@ -422,35 +460,32 @@ export async function startChannelBridge(
         const workspace = await realpath(session.workspace)
         const row = liveRows().find((row) => row.id === input.instanceId && workspaceAllowed(row, workspace))
         if (!row) throw new Error('Channel workspace differs from session')
-        return await row.bindings.change(action, input, session.id, workspace)
+        if (!input.requireReady) return row.bindings.change(action, input, session.id, workspace)
+        const runner = row.active
+        const match =
+          input.targetId &&
+          (await findVerifiedDirectTarget(input.instanceId, session, {
+            targetId: input.targetId,
+          }))
+        if (!match || match.row !== row || row.active !== runner || match.state !== 'available')
+          throw new Error('Channel direct chat changed before it could be bound')
+        const assertReady = (targetId: string) => {
+          if (row.active !== runner || !channelBindingReady(row.bindings, session.id, targetId, workspace))
+            throw new Error('Channel routing lane unavailable')
+        }
+        return await row.bindings.change(action, { ...input, assertReady }, session.id, workspace)
       },
       async verifiedDirectTarget(instanceId, accountId, session) {
-        if (provider.manifest.auth?.sessionBinding !== true) return undefined
-        const workspace = await realpath(session.workspace)
-        assertCurrent()
-        const row = liveRows().find((row) => row.id === instanceId && workspaceAllowed(row, workspace))
-        if (row?.active?.status().channel !== 'connected') return undefined
-        const match = await discoverRowChats(row, provider.id, assertCurrent)
-        assertCurrent()
-        if (
-          row.rowStopping ||
-          row.rowEnded ||
-          row.active?.status().channel !== 'connected' ||
-          !workspaceAllowed(row, workspace) ||
-          match?.accountId !== accountId
+        const match = await findVerifiedDirectTarget(instanceId, session, { accountId })
+        if (!match) return undefined
+        return { targetId: match.targetId, version: match.version, state: match.state }
+      },
+      async verifiedDirectBinding(instanceId, targetId, session) {
+        const match = await findVerifiedDirectTarget(instanceId, session, { targetId })
+        return (
+          match?.state === 'bound' &&
+          channelBindingReady(match.row.bindings, session.id, targetId, match.workspace)
         )
-          return undefined
-        const view = row.bindings.view(session.id)
-        const target = view.targets.find((target) => target.id === match.targetId && target.confirmed)
-        if (!target) return undefined
-        const [binding] = view.bindings
-        const state =
-          target.unavailable || (binding && (binding.targetId !== target.id || binding.mode !== 'sync'))
-            ? 'conflict'
-            : binding?.state === 'active'
-              ? 'bound'
-              : 'available'
-        return { targetId: target.id, version: view.version, state }
       },
       status() {
         assertCurrent()

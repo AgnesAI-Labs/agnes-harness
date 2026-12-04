@@ -38,7 +38,6 @@ import { registerSurfaces } from '@agnes/daemon-rpc/local/methods/surfaces'
 import { registerWorkspaces } from '@agnes/daemon-rpc/local/methods/workspaces'
 import { fetchRefinementModels } from '@agnes/distribution'
 import {
-  ActivationInProgressError,
   RefinementSettingsStore,
   RequestTraceStore,
   readFactChainBinding,
@@ -47,7 +46,7 @@ import {
 } from '@agnes/host'
 import { telemetrySnapshot } from '@agnes/observability'
 import { RuntimeGenerationSnapshotStore } from '@agnes/package-manager'
-import { type AppServerMethods, rpcError } from '@agnes/protocol'
+import { rpcError } from '@agnes/protocol'
 import { sessionEnvironmentAuthority } from '../superagent/sessions.js'
 import { registerSuperagentUpgrade } from '../superagent/upgrade.js'
 import type { DispatchState } from './assembly-client-dispatch.js'
@@ -58,6 +57,7 @@ import type { RuntimeState } from './assembly-runtime.js'
 import type { SessionsState } from './assembly-session-services.js'
 import type { Conn, StoresState } from './assembly-stores.js'
 import type { WorkersState } from './assembly-workers.js'
+import { channelAuthEndpoints } from './channel-auth-endpoints.js'
 import { daemonDoctor } from './doctor.js'
 import { feedbackPorts } from './feedback-ports.js'
 import { registerOwnerInputReview } from './managed-input-review.js'
@@ -81,6 +81,7 @@ type EndpointInput = AssemblyBase &
 export function createEndpoints(state: EndpointInput, _lifetime: AssemblyLifetime) {
   const { o, clock, pool, conns } = state
   const generations = new RuntimeGenerationSnapshotStore(o.profileDir)
+  const registerChannelAuth = channelAuthEndpoints(state)
   const endpoint = (transport: 'unix' | 'ws'): { ep: LocalEndpoint; onClose: () => void } => {
     const ep = new LocalEndpoint({
       clock,
@@ -105,51 +106,7 @@ export function createEndpoints(state: EndpointInput, _lifetime: AssemblyLifetim
       return link.command('channels.pairing', params as Record<string, unknown>)
     })
     const context = createEndpointContext(state, transport, ep)
-    const requireOwner = requireSessionOwner(context.cx)
-    for (const op of ['start', 'poll', 'submitCode', 'cancel'] as const) {
-      ep.register(`_agnes/v1/channels.auth.${op}`, async (params, call) => {
-        if (call.conn.authKind !== 'local' || call.conn.credentialKind !== 'local')
-          throw rpcError('CAPABILITY_DENIED')
-        const request = params as AppServerMethods[`_agnes/v1/channels.auth.${typeof op}`]['params']
-        const send = async (workspace?: string) => {
-          const link = await pool.acquireSharedWorker()
-          return link.command(`channels.auth.${op}`, {
-            ...request,
-            ...(workspace === undefined ? {} : { workspace }),
-          })
-        }
-        if (!request.bind) return send()
-        const { sessionId } = request.bind
-        requireOwner(`channels.auth.${op}`, sessionId, call)
-        if (op === 'cancel') return send()
-        let invocation: ReturnType<typeof context.cx.activationBarrier.admit>
-        try {
-          invocation = context.cx.activationBarrier.admit('service')
-        } catch (error) {
-          if (error instanceof ActivationInProgressError)
-            throw rpcError('OVERLOADED', {
-              reason: error.reason,
-              operationId: error.operationId,
-              retryAfterMs: 500,
-            })
-          throw error
-        }
-        return invocation.run(() =>
-          runQueued(context.cx.commandQueue, sessionChannelQueueKey(sessionId), call.signal, async () => {
-            requireOwner(`channels.auth.${op}`, sessionId, call)
-            if (state.preferences.get(sessionId).archived)
-              throw rpcError('SEMANTIC_REJECTED', { code: 'SESSION_ARCHIVED' })
-            let workspace: string
-            try {
-              workspace = (await context.cx.workspaces.restoreBinding(sessionId)).canonicalRoot
-            } catch {
-              throw rpcError('INTERNAL_ERROR', { code: 'E_WORKSPACE_REQUIRED', sessionId })
-            }
-            return send(workspace)
-          }),
-        )
-      })
-    }
+    registerChannelAuth(ep, context.cx)
     registerSessionEndpoints(state, transport, ep, context)
     registerEvidenceEndpoints(state, transport, ep, context)
     registerAdminEndpoints(state, transport, ep, context)

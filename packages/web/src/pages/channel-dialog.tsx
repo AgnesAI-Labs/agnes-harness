@@ -1,4 +1,5 @@
 import { CREDENTIALS_CHANGED, CredentialsApi } from '@agnes/resource-control-web/credentials-api'
+import { homeNavigation } from '@agnes/web-client'
 import { Button, ChannelIcon, Dialog, Field, Select, useDocumentLanguage } from '@agnes/web-ui'
 import { type ReactNode, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { channelText } from '../channels/channel-locale.js'
@@ -8,24 +9,40 @@ import { channelsChanged, useChannelOverview } from './channel-model.js'
 import { channelName } from './channel-name.js'
 import { ChannelStatus, channelConnectionState } from './channel-presentation.js'
 import { ChannelSetup } from './channel-setup.js'
-import type { ManagedInstance } from './channel-types.js'
+import { type ManagedInstance, supportsWeChatSession } from './channel-types.js'
+import { type ChannelSessionNavigation, WeChatSessionAuth } from './channel-wechat-session.js'
 import { ConnectionWizard } from './channel-wizard.js'
 import type { HomePageData } from './host.js'
 
-export function ChannelDialogHost({ data }: { data: HomePageData }) {
+export function ChannelDialogHost({
+  data,
+  navigation,
+}: {
+  data: HomePageData
+  navigation?: ChannelSessionNavigation | undefined
+}) {
   const request = useSyncExternalStore(channelDialogState.subscribe, channelDialogState.getSnapshot)
+  const page = useSyncExternalStore(homeNavigation.subscribe, homeNavigation.getSnapshot)
+  const pageChanged = request?.sourcePage && request.sourcePage.selection !== page
+  useEffect(() => {
+    if (pageChanged && channelDialogState.getSnapshot() === request) closeChannelDialog()
+  }, [pageChanged, request])
+  if (pageChanged) return null
   if (request?.sessionQr) {
-    const { extension, sessionId } = request.sessionQr
+    const { extension, sessionId, instanceId } = request.sessionQr
     return (
       <SessionQrDialog
-        key={`${extension}:${sessionId}`}
+        key={`${extension}:${sessionId}:${instanceId ?? ''}`}
         data={data}
         extension={extension}
         sessionId={sessionId}
+        instanceId={instanceId}
       />
     )
   }
-  return request ? <ChannelDialog key={JSON.stringify(request)} data={data} request={request} /> : null
+  return request ? (
+    <ChannelDialog key={JSON.stringify(request)} data={data} request={request} navigation={navigation} />
+  ) : null
 }
 
 function ChannelOverlay({
@@ -56,21 +73,25 @@ function SessionQrDialog({
   data,
   extension,
   sessionId,
+  instanceId,
 }: {
   data: HomePageData
   extension: string
   sessionId: string
+  instanceId?: string | undefined
 }) {
   const zh = useDocumentLanguage() === 'zh-CN'
+  const bind = useMemo(() => ({ sessionId, ...(instanceId ? { instanceId } : {}) }), [sessionId, instanceId])
+  const title = instanceId ? 'channel.wechat.reauthorize' : 'channel.sessionQr.link'
   return (
-    <ChannelOverlay size="sm" title={channelText('channel.sessionQr.link', undefined, zh ? 'zh-CN' : 'en')}>
+    <ChannelOverlay size="sm" title={channelText(title, undefined, zh ? 'zh-CN' : 'en')}>
       <div className="channel-dialog-body">
         <ChannelAuthFlow
           call={data.channelCall ?? data.call}
           extension={extension}
           mode="qr"
           zh={zh}
-          bindSessionId={sessionId}
+          bind={bind}
           onApprovalRequired={data.requestProfileApproval}
           onBound={channelsChanged}
         />
@@ -79,7 +100,15 @@ function SessionQrDialog({
   )
 }
 
-function ChannelDialog({ data, request }: { data: HomePageData; request: ChannelDialogRequest }) {
+function ChannelDialog({
+  data,
+  request,
+  navigation,
+}: {
+  data: HomePageData
+  request: ChannelDialogRequest
+  navigation?: ChannelSessionNavigation | undefined
+}) {
   const zh = useDocumentLanguage() === 'zh-CN'
   const { overview, error, refresh } = useChannelOverview(data, true)
   const [step, setStep] = useState(1)
@@ -118,6 +147,8 @@ function ChannelDialog({ data, request }: { data: HomePageData; request: Channel
   if (existing) pinned.current = existing
   const selected = existing ?? pinned.current
   const editing = !!request.instanceId
+  const newWeChatSession =
+    group && !sessionFlow && !editing && !request.dedicated && supportsWeChatSession(group.provider)
   return (
     <ChannelOverlay
       size="md"
@@ -130,9 +161,11 @@ function ChannelDialog({ data, request }: { data: HomePageData; request: Channel
             ? zh
               ? '连接渠道'
               : 'Connect a channel'
-            : zh
-              ? '添加机器人连接'
-              : 'Add bot connection'
+            : newWeChatSession
+              ? channelText('channel.wechat.bind', undefined, zh ? 'zh-CN' : 'en')
+              : zh
+                ? '添加机器人连接'
+                : 'Add bot connection'
       }
     >
       <div className="channel-dialog-body">
@@ -224,7 +257,16 @@ function ChannelDialog({ data, request }: { data: HomePageData; request: Channel
                 </Button>
               )}
             </div>
-            {!sessionFlow && (
+            {newWeChatSession && (
+              <WeChatSessionAuth
+                key={group.provider.extension}
+                data={data}
+                extension={group.provider.extension}
+                zh={zh}
+                navigation={navigation}
+              />
+            )}
+            {!sessionFlow && !newWeChatSession && (
               <ConnectionWizard
                 key={`${group.provider.extension}:${request.instanceId ?? ''}:${request.dedicated ? 'dedicated' : 'shared'}`}
                 data={data}

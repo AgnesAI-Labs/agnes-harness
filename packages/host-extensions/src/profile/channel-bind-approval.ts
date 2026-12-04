@@ -23,6 +23,8 @@ type Request = {
   providerName: string
   sessionId: string
   workspace: string
+  newSession?: true
+  instanceId?: string
 }
 type Attempt = {
   requestDigest: string
@@ -232,11 +234,12 @@ export function createChannelBindApprovals(deps: {
 
 function specFor(input: Request): DecisionSpec {
   const fields = (
-    labels: { channel: string; session: string; workspace: string; access: string },
+    labels: { channel: string; instance: string; session: string; workspace: string; access: string },
     access: string,
   ) => [
     { label: labels.channel, value: input.providerName },
-    { label: labels.session, value: input.sessionId },
+    ...(input.instanceId ? [{ label: labels.instance, value: input.instanceId }] : []),
+    ...(!input.newSession ? [{ label: labels.session, value: input.sessionId }] : []),
     { label: labels.workspace, value: input.workspace },
     { label: labels.access, value: access },
   ]
@@ -244,23 +247,54 @@ function specFor(input: Request): DecisionSpec {
     key: input.attemptId,
     purpose: 'channel.bind',
     subject: input,
-    prompt:
-      'Allow creating or reusing a shared channel connection and synchronizing messages between this session and the channel?',
+    prompt: input.newSession
+      ? 'Allow connecting this bot and synchronizing its verified direct chat with a new session?'
+      : input.instanceId
+        ? 'Allow re-authorizing this bot and resuming its existing session?'
+        : 'Allow creating or reusing a shared channel connection and synchronizing messages between this session and the channel?',
     options: ['allowed-once', 'rejected'],
     responseSchema: { type: 'null' },
     presentation: {
       en: {
-        title: 'Bind this session to a shared channel',
+        title: input.newSession
+          ? 'Connect bot and open a new session'
+          : input.instanceId
+            ? 'Re-authorize this bot'
+            : 'Bind this session to a shared channel',
         fields: fields(
-          { channel: 'Channel', session: 'Session ID', workspace: 'Workspace', access: 'Access' },
-          'Create or reuse a shared connection and synchronize this session’s messages with the channel.',
+          {
+            channel: 'Channel',
+            instance: 'Bot connection',
+            session: 'Session ID',
+            workspace: 'Workspace',
+            access: 'Access',
+          },
+          input.newSession
+            ? 'Synchronize messages between the verified direct chat and the new session.'
+            : input.instanceId
+              ? 'Resume synchronization between this bot and its original session.'
+              : 'Create or reuse a shared connection and synchronize this session’s messages with the channel.',
         ),
       },
       'zh-CN': {
-        title: '将此会话绑定到共享渠道',
+        title: input.newSession
+          ? '绑定机器人并新建专属会话'
+          : input.instanceId
+            ? '重新授权此机器人'
+            : '将此会话绑定到共享渠道',
         fields: fields(
-          { channel: '渠道', session: '会话 ID', workspace: '工作区', access: '授权范围' },
-          '创建或复用共享连接，并在此会话与渠道之间同步消息。',
+          {
+            channel: '渠道',
+            instance: '机器人连接',
+            session: '会话 ID',
+            workspace: '工作区',
+            access: '授权范围',
+          },
+          input.newSession
+            ? '在已验证私聊与新会话之间同步消息。'
+            : input.instanceId
+              ? '恢复这个机器人与原会话之间的消息同步。'
+              : '创建或复用共享连接，并在此会话与渠道之间同步消息。',
         ),
       },
     },

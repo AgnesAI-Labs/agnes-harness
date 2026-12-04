@@ -153,6 +153,11 @@ export class Outbound {
     return [...this.lanes.keys()]
   }
 
+  attached(key: string, sessionId: string): boolean {
+    const lane = this.lanes.get(key)
+    return lane !== undefined && lane.session.id === sessionId && this.isCurrent(key, lane)
+  }
+
   updateTarget(sessionKey: string, chat: ChatTarget): void {
     const lane = this.lanes.get(sessionKey)
     if (lane !== undefined) lane.chat = { ...lane.chat, ...chat }

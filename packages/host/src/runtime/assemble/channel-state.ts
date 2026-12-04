@@ -24,7 +24,7 @@ import {
   rpcError,
 } from '@agnes/protocol'
 import { createChannelAuthBinding } from './channel-auth-binding.js'
-import { createChannelAuthCompletion } from './channel-auth-complete.js'
+import { checkNewChannelBinding, createChannelAuthCompletion } from './channel-auth-complete.js'
 import type { AssemblyContext } from './context.js'
 import type { ProcessServices } from './process-services.js'
 import type { RowHosts } from './row-hosts.js'
@@ -288,6 +288,7 @@ export function channelControls(
         await authorizeChannelAction(tree.seams, actor, extension, 'bind')
       },
       finish: createChannelAuthCompletion(proc, channels.sessionChannels, log),
+      checkNew: (binding) => checkNewChannelBinding(proc, binding),
       signal: ctx.abort.signal,
     }),
     channelCatalog: () => {

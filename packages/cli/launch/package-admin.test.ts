@@ -1079,7 +1079,7 @@ it('fits production catalog/defaults relays without an injected provider', async
 
 it('relays session channel binding and auth scopes and rejects malformed fields', async () => {
   const origin = 'http://127.0.0.1:4180'
-  const call = vi.fn(async () => ({ version: 2, bindings: [] }))
+  const call = vi.fn(async (): Promise<unknown> => ({ version: 2, bindings: [] }))
   const replies: { status: number; value: unknown }[] = []
   const invoke = async (payload: Record<string, unknown>) => {
     replies.length = 0
@@ -1155,4 +1155,54 @@ it('relays session channel binding and auth scopes and rejects malformed fields'
     (await invoke({ method: 'channels.auth.poll', params: { ...poll, bind: { sessionId: '' } } })).status,
   ).toBe(400)
   expect(call).not.toHaveBeenCalled()
+
+  const newSession = { kind: 'new-session', operationId: 'a'.repeat(128) }
+  const bound = {
+    attemptId: poll.attemptId,
+    state: 'bound',
+    instanceId: 'wechat-bot',
+    sessionId: 'dedicated-session',
+    created: true,
+  }
+  const authRequests = {
+    start: {
+      params: { ...start, bind: newSession },
+      result: {
+        attemptId: poll.attemptId,
+        state: 'qr',
+        qrPayload: 'https://auth.example.test/qr',
+        expiresAt: '2026-12-04T15:00:00Z',
+      },
+    },
+    poll: { params: { ...poll, bind: newSession }, result: bound },
+    submitCode: { params: { ...poll, code: '123456', bind: newSession }, result: bound },
+    cancel: { params: { ...poll, bind: newSession }, result: { cancelled: true } },
+  }
+  for (const [action, { params, result }] of Object.entries(authRequests)) {
+    const method = `channels.auth.${action}`
+    call.mockResolvedValueOnce(result)
+    expect(await invoke({ method, params })).toEqual({ status: 200, value: result })
+    expect(call).toHaveBeenLastCalledWith(`_agnes/v1/${method}`, params)
+
+    call.mockClear()
+    for (const binding of [
+      { kind: 'new-session' },
+      { ...newSession, operationId: '' },
+      { ...newSession, operationId: 'a'.repeat(129) },
+      { ...newSession, sessionId: 'old-session' },
+      { ...newSession, workspace: '/arbitrary' },
+      { ...newSession, kind: 'other' },
+    ]) {
+      const { status } = await invoke({ method, params: { ...params, bind: binding } })
+      expect(status).toBe(400)
+    }
+    expect(call).not.toHaveBeenCalled()
+  }
+
+  call.mockRejectedValueOnce(
+    Object.assign(new Error('private operation detail'), { data: { code: 'OUTCOME_UNKNOWN' } }),
+  )
+  const uncertain = await invoke({ method: 'channels.auth.poll', params: authRequests.poll.params })
+  expect(uncertain).toMatchObject({ status: 503, value: { error: { data: { code: 'OUTCOME_UNKNOWN' } } } })
+  expect(JSON.stringify(uncertain)).not.toContain('private operation detail')
 })

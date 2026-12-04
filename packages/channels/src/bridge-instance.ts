@@ -9,7 +9,12 @@ import type {
 } from '@agnes/extension-api'
 import { sessionKeyFor } from './adapter.js'
 import type { ReadChannelArtifact } from './artifact-delivery.js'
-import { instanceStorageKey, stableBindingKey } from './binding-migration.js'
+import {
+  finishChannelCredentialRotation,
+  instanceStorageKey,
+  pendingChannelCredentialRotation,
+  stableBindingKey,
+} from './binding-migration.js'
 import { ChannelBindings, chatTargetId } from './bindings.js'
 import { type ChannelSubscriptionsPort, createSubscriptionRouter, fromBot } from './builtin-subscriptions.js'
 import { createInstanceCheckpointPort } from './checkpoint.js'
@@ -100,6 +105,26 @@ export function workspaceAllowed(
   const allowed = effectiveAllowedWorkspaces(row)
   if (!allowed) return true
   return sessionWorkspace !== undefined && allowed.includes(sessionWorkspace)
+}
+
+export function channelBindingReady(
+  bindings: ChannelBindings,
+  sessionId: string,
+  targetId: string,
+  workspace: string,
+  duringRestore = false,
+): boolean {
+  const runner = bindings.runner
+  const binding = bindings.activeForSession(sessionId).find((item) => item.targetId === targetId)
+  if (!runner || !binding?.accountId || binding.mode !== 'sync' || binding.workspace !== workspace)
+    return false
+  const status = runner.status()
+  return (
+    (status.channel === 'connected' || (duringRestore && status.channel === 'connecting')) &&
+    status.daemon === 'connected' &&
+    runner.cache.current(binding.routeKey)?.id === sessionId &&
+    runner.bindingReady(binding.routeKey, sessionId)
+  )
 }
 
 export function validateChannelConfiguration(
@@ -203,6 +228,7 @@ export async function discoverRowChats(
   )
     return
   const adapter = row.adapter
+  const runner = row.active
   const cfg = row.cfg
   if (adapter.capabilities().read?.chats !== true || typeof adapter.listChats !== 'function') return
   const listChats = adapter.listChats.bind(adapter)
@@ -267,6 +293,8 @@ export async function discoverRowChats(
       row.rowEnded ||
       row.active?.status().channel === 'auth-expired' ||
       row.active?.status().channel === 'stopped' ||
+      row.adapter !== adapter ||
+      row.active !== runner ||
       chats.length === 0
     )
       return
@@ -291,6 +319,7 @@ export async function discoverRowChats(
     ) {
       return {
         accountId: liveAccountId,
+        chatId: chat.id,
         targetId: chatTargetId(liveAccountId, routeFor({ id: chat.routeId ?? chat.id, type: 'dm' })),
       }
     }
@@ -354,6 +383,8 @@ export async function startInstanceRow(input: {
   const instance = structuredClone(input.instance)
   const key = instanceStorageKey(options.owner, instance.id)
   const stableKey = stableBindingKey(key)
+  let rotation = pendingChannelCredentialRotation(init.store, key, instance)
+  let rotationVerified = !rotation
   let bindingKey = input.deferredMigration?.legacyKey ?? stableKey
   const targets = options.targets
   const subscriptions = options.subscriptions
@@ -389,7 +420,7 @@ export async function startInstanceRow(input: {
       assertRowCurrent,
       (id) => targets?.paired(instance.id, id) ?? false,
       (chat) => subscriptions?.claimsChat(chat) ?? false,
-      (bindingWorkspace) => (row ? workspaceAllowed(row, bindingWorkspace) : false),
+      (bindingWorkspace) => rotationVerified && row !== undefined && workspaceAllowed(row, bindingWorkspace),
     )
     const state = join(options.stateDirectory, key)
     stage = 'state-directory'
@@ -521,12 +552,45 @@ export async function startInstanceRow(input: {
           ...(options.interactions ? { interactions: options.interactions } : {}),
           ...(options.readArtifact ? { readArtifact: options.readArtifact } : {}),
           bindings: {
-            resolve: (route, accountId, allowProvisional) =>
-              bindings.resolve(route, accountId, allowProvisional),
+            resolve: (route, accountId, allowProvisional, directChatId) =>
+              bindings.resolve(route, accountId, allowProvisional, directChatId),
             routeReserved: (route) => bindings.routeReserved(route),
-            restore: () => bindings.restore(),
+            async restore() {
+              if (!rotation) return bindings.restore()
+              const pending = rotation
+              const match = await discoverRowChats(activeRow, provider.id, assertRowCurrent)
+              if (
+                !match ||
+                match.accountId !== pending.accountId ||
+                match.targetId !== pending.targetId ||
+                !bindings.isDirectChat(pending.targetId, pending.accountId, match.chatId) ||
+                !workspaceAllowed(activeRow, pending.workspace) ||
+                !bindings.bound(pending.targetId)
+              )
+                throw new Error('Could not verify the original channel owner after credential rotation')
+              rotationVerified = true
+              try {
+                await bindings.restore()
+                assertRowCurrent()
+                if (
+                  !channelBindingReady(bindings, pending.sessionId, pending.targetId, pending.workspace, true)
+                )
+                  throw new Error('Channel route did not become ready after credential rotation')
+                finishChannelCredentialRotation(init.store, key, pending)
+                rotation = undefined
+              } catch (error) {
+                rotationVerified = false
+                throw error
+              }
+            },
             observe(event) {
-              if (event.kind !== 'message' || activeRow.subscriptions?.claims(event) || fromBot(event)) return
+              if (
+                !rotationVerified ||
+                event.kind !== 'message' ||
+                activeRow.subscriptions?.claims(event) ||
+                fromBot(event)
+              )
+                return
               if (decideAttention(event, cfg, false) !== 'respond') return
               const intent = adapter.toSession(event, { tenant: cfg.tenant, agent: cfg.agent })
               if (intent) bindings.observe(event, intent.sessionKey)

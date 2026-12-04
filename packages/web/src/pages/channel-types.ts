@@ -9,6 +9,16 @@ export type Provider = {
   configSchema: Record<string, unknown>
   bindingAvailable: boolean
 }
+export function supportsWeChatSession(provider: Provider): boolean {
+  const auth = provider.manifest.auth
+  return (
+    provider.bindingAvailable &&
+    provider.manifest.id === 'wechat' &&
+    auth?.sessionBinding === true &&
+    auth.modes?.includes('qr') === true
+  )
+}
+
 export type ChannelAvailability = {
   providers: Provider[]
   installedChannels: InstalledChannelSummary[]

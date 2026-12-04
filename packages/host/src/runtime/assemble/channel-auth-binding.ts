@@ -3,11 +3,14 @@ import type {
   ChannelAuthControl,
   ChannelAuthManager,
   ChannelAuthProviderEntry,
+  NewChannelAuthBinding,
+  NewChannelAuthResult,
+  PreparedChannelAuthStep,
 } from '@agnes/host-extensions/profile/channel-auth'
 import { CHANNEL_AUTH_MAX_CONCURRENT, CHANNEL_AUTH_TTL_MS } from '@agnes/host-extensions/profile/channel-auth'
 import { type ChannelAuthStepResult, type ProfileServiceReceipt, rpcError } from '@agnes/protocol'
 
-type BindingScope = { id: string; workspace: string }
+type BindingScope = { id: string; workspace: string; instanceId?: string }
 type Approval = {
   request(
     input: {
@@ -16,12 +19,16 @@ type Approval = {
       providerName: string
       sessionId: string
       workspace: string
+      newSession?: true
+      instanceId?: string
     },
     signal: AbortSignal,
   ): Promise<ProfileServiceReceipt>
   poll(attemptId: string): Promise<ProfileServiceReceipt>
 }
 type BoundAuth = Extract<ChannelAuthStepResult, { state: 'completed' }>
+type FailedAuth = Extract<ChannelAuthStepResult, { state: 'failed' }>
+type PreparedTarget = Pick<PreparedChannelAuthStep, 'instanceId' | 'targetId'>
 type Attempt = {
   id: string
   session: BindingScope
@@ -31,11 +38,16 @@ type Attempt = {
   busy: boolean
   committing?: boolean
   timedOut?: boolean
-  result?: ChannelAuthStepResult
+  initial?: Promise<ChannelAuthStepResult>
+  prepared?: {
+    receipt: PreparedChannelAuthStep
+    proceed(): void
+    completion: Promise<NewChannelAuthResult>
+  }
+  result?: ChannelAuthStepResult | NewChannelAuthResult
 }
 
-/** Pins native approval and the private login attempt to a single daemon-authorized session. */
-export function createChannelAuthBinding(deps: {
+type ChannelAuthBindingDeps = {
   auth: ChannelAuthManager
   approvals: Approval
   provider(extension: string): ChannelAuthProviderEntry | undefined
@@ -46,12 +58,102 @@ export function createChannelAuthBinding(deps: {
     step: BoundAuth,
     signal: AbortSignal,
     commit: () => void,
+    prepare?: (target: PreparedTarget) => Promise<void>,
   ): Promise<{ instanceId: string } | { code: string }>
+  checkNew?(binding: NewChannelAuthBinding): Promise<boolean>
   signal: AbortSignal
-}): ChannelAuthControl {
+}
+
+function failedAuth(attempt: Attempt, code: string): FailedAuth {
+  return {
+    attemptId: attempt.id,
+    state: 'failed',
+    code,
+  }
+}
+
+function finishWithCredentialStage({
+  auth,
+  finish,
+}: ChannelAuthBindingDeps): ChannelAuthBindingDeps['finish'] {
+  return async (...params) => {
+    let committed = false
+    try {
+      const result = await finish(...params)
+      committed = 'instanceId' in result
+      return result
+    } finally {
+      auth.finishCredentialStage(params[2].attemptId, committed)
+    }
+  }
+}
+
+function prepareNewBinding(
+  attempt: Attempt,
+  next: BoundAuth,
+  finish: ChannelAuthBindingDeps['finish'],
+  stop: (attempt: Attempt) => void,
+) {
+  const signal = attempt.abort.signal
+  let reportReady!: (receipt: PreparedChannelAuthStep) => void
+  const ready = new Promise<PreparedChannelAuthStep>((resolve) => {
+    reportReady = resolve
+  })
+  const completion: Promise<NewChannelAuthResult> = Promise.resolve()
+    .then(() =>
+      finish(
+        attempt.entry,
+        attempt.session,
+        next,
+        signal,
+        () => signal.throwIfAborted(),
+        (target) => {
+          signal.throwIfAborted()
+          const receipt: PreparedChannelAuthStep = { attemptId: attempt.id, state: 'prepared', ...target }
+          return new Promise<void>((resolve, reject) => {
+            const onAbort = () => reject(signal.reason)
+            signal.addEventListener('abort', onAbort, { once: true })
+            const proceed = () => {
+              signal.removeEventListener('abort', onAbort)
+              resolve()
+            }
+            attempt.prepared = { receipt, proceed, completion }
+            reportReady(receipt)
+          })
+        },
+      ),
+    )
+    .then(
+      (outcome): NewChannelAuthResult => {
+        if ('code' in outcome) return failedAuth(attempt, outcome.code)
+        if (!attempt.committing || attempt.prepared?.receipt.instanceId !== outcome.instanceId)
+          return failedAuth(attempt, 'binding-unavailable')
+        return {
+          attemptId: attempt.id,
+          state: 'bound',
+          instanceId: outcome.instanceId,
+          sessionId: attempt.session.id,
+        }
+      },
+      () => failedAuth(attempt, 'binding-unavailable'),
+    )
+    .then((result) => {
+      attempt.result = result
+      return result
+    })
+    .finally(() => {
+      if (attempt.committing) attempt.busy = false
+      if (attempt.timedOut) stop(attempt)
+    })
+  return Promise.race([ready, completion])
+}
+
+/** Pins native approval and the private login attempt to a single daemon-authorized session. */
+export function createChannelAuthBinding(deps: ChannelAuthBindingDeps): ChannelAuthControl {
   const attempts = new Map<string, Attempt>()
+  const finish = finishWithCredentialStage(deps)
   const stop = (attempt: Attempt) => {
-    attempts.delete(attempt.id)
+    if (attempts.get(attempt.id) === attempt) attempts.delete(attempt.id)
     attempt.abort.abort()
     if (attempt.innerId) void deps.auth.cancel({ attemptId: attempt.innerId }).catch(() => undefined)
   }
@@ -63,23 +165,28 @@ export function createChannelAuthBinding(deps: {
     { once: true },
   )
 
-  const requireAttempt = (id: string, sessionId: string, workspace: string | undefined) => {
+  const requireAttempt = (
+    id: string,
+    sessionId: string,
+    workspace: string | undefined,
+    instanceId?: string,
+  ) => {
     const attempt = attempts.get(id)
     if (
       !attempt ||
       attempt.session.id !== sessionId ||
+      attempt.session.instanceId !== instanceId ||
       (workspace !== undefined && workspace !== attempt.session.workspace)
     )
       throw rpcError('SEMANTIC_REJECTED', { reason: 'CHANNEL_AUTH_NOT_FOUND' })
     return attempt
   }
-  const failed = (attempt: Attempt, code: string): ChannelAuthStepResult => ({
-    attemptId: attempt.id,
-    state: 'failed',
-    code,
-  })
-  const step = async (attempt: Attempt, code?: string): Promise<ChannelAuthStepResult> => {
+  const step = async (
+    attempt: Attempt,
+    code?: string,
+  ): Promise<ChannelAuthStepResult | PreparedChannelAuthStep> => {
     if (attempt.result) return attempt.result
+    if (attempt.prepared) return attempt.prepared.receipt
     if (attempt.busy) throw rpcError('SEMANTIC_REJECTED', { reason: 'CHANNEL_AUTH_BUSY' })
     attempt.busy = true
     const signal = attempt.abort.signal
@@ -92,7 +199,7 @@ export function createChannelAuthBinding(deps: {
         if (receipt.state === 'approval-required')
           return { attemptId: attempt.id, state: 'approval-required', receipt }
         if (receipt.state !== 'completed') {
-          attempt.result = failed(attempt, 'approval-refused')
+          attempt.result = failedAuth(attempt, 'approval-refused')
           return attempt.result
         }
       }
@@ -100,17 +207,18 @@ export function createChannelAuthBinding(deps: {
         ? code === undefined
           ? await deps.auth.poll({ attemptId: attempt.innerId })
           : await deps.auth.submitCode({ attemptId: attempt.innerId, code })
-        : await deps.auth.start({ extension: attempt.entry.extension, mode: 'qr' })
+        : await deps.auth.start({ extension: attempt.entry.extension, mode: 'qr' }, true)
       attempt.innerId = next.attemptId
       if (next.state === 'completed') {
-        const outcome = await deps.finish(attempt.entry, attempt.session, next, signal, () => {
+        if (attempt.initial) return await prepareNewBinding(attempt, next, finish, stop)
+        const outcome = await finish(attempt.entry, attempt.session, next, signal, () => {
           signal.throwIfAborted()
           attempt.committing = true
         })
         attempt.result =
           'instanceId' in outcome
             ? { attemptId: attempt.id, state: 'bound', instanceId: outcome.instanceId }
-            : failed(attempt, outcome.code)
+            : failedAuth(attempt, outcome.code)
         return attempt.result
       }
       if (signal.aborted) {
@@ -123,28 +231,43 @@ export function createChannelAuthBinding(deps: {
     } catch (error) {
       if (signal.aborted) return { attemptId: attempt.id, state: 'expired' }
       if (code !== undefined) throw error
-      attempt.result = failed(attempt, 'binding-unavailable')
+      attempt.result = failedAuth(attempt, 'binding-unavailable')
       return attempt.result
     } finally {
-      attempt.busy = false
+      if (!attempt.committing || !attempt.initial) attempt.busy = false
       if (attempt.timedOut) stop(attempt)
     }
   }
 
   return {
-    async start(params, workspace) {
+    async start(params, workspace, newSessionAttemptId) {
+      if (
+        newSessionAttemptId !== undefined &&
+        (!params.bind || params.bind.instanceId !== undefined || !/^[a-f0-9]{32}$/.test(newSessionAttemptId))
+      )
+        throw rpcError('INVALID_PARAMS')
       if (!params.bind) return deps.auth.start(params)
       if (!workspace || params.mode !== 'qr' || params.config !== undefined) throw rpcError('INVALID_PARAMS')
+      const { sessionId, instanceId } = params.bind
+      if (instanceId !== undefined && !/^[a-z][a-z0-9-]{0,47}$/.test(instanceId))
+        throw rpcError('INVALID_PARAMS')
       deps.signal.throwIfAborted()
       const entry = deps.provider(params.extension)
       if (!entry?.sessionBinding || !entry.manifest.auth?.sessionBinding) throw rpcError('CAPABILITY_DENIED')
-      const session = { id: params.bind.sessionId, workspace }
+      const session: BindingScope = { id: sessionId, workspace, ...(instanceId ? { instanceId } : {}) }
       await deps.authorize(entry.extension, session)
       deps.signal.throwIfAborted()
+      const existing = newSessionAttemptId === undefined ? undefined : attempts.get(newSessionAttemptId)
+      if (existing) {
+        requireAttempt(existing.id, session.id, workspace)
+        if (!existing.initial || existing.entry.extension !== entry.extension)
+          throw rpcError('SEMANTIC_REJECTED', { reason: 'CHANNEL_AUTH_NOT_FOUND' })
+        return existing.initial
+      }
       if (attempts.size >= CHANNEL_AUTH_MAX_CONCURRENT)
         throw rpcError('OVERLOADED', { reason: 'CHANNEL_AUTH_LIMIT' })
       const attempt: Attempt = {
-        id: randomBytes(16).toString('hex'),
+        id: newSessionAttemptId ?? randomBytes(16).toString('hex'),
         session,
         entry,
         abort: new AbortController(),
@@ -157,40 +280,70 @@ export function createChannelAuthBinding(deps: {
       }, CHANNEL_AUTH_TTL_MS)
       timer.unref?.()
       attempt.abort.signal.addEventListener('abort', () => clearTimeout(timer), { once: true })
-      try {
-        const receipt = await deps.approvals.request(
-          {
-            attemptId: attempt.id,
-            extension: entry.extension,
-            providerName: entry.manifest.displayName ?? entry.manifest.id,
-            sessionId: session.id,
-            workspace,
-          },
-          attempt.abort.signal,
-        )
-        attempt.abort.signal.throwIfAborted()
-        return { attemptId: attempt.id, state: 'approval-required', receipt }
-      } catch (error) {
-        stop(attempt)
-        throw error
-      }
+      const initial = (async (): Promise<ChannelAuthStepResult> => {
+        try {
+          const receipt = await deps.approvals.request(
+            {
+              attemptId: attempt.id,
+              extension: entry.extension,
+              providerName: entry.manifest.displayName ?? entry.manifest.id,
+              sessionId: session.id,
+              workspace,
+              ...(newSessionAttemptId === undefined ? {} : { newSession: true }),
+              ...(instanceId ? { instanceId } : {}),
+            },
+            attempt.abort.signal,
+          )
+          attempt.abort.signal.throwIfAborted()
+          return { attemptId: attempt.id, state: 'approval-required', receipt }
+        } catch (error) {
+          stop(attempt)
+          throw error
+        }
+      })()
+      if (newSessionAttemptId !== undefined) attempt.initial = initial
+      return initial
     },
     async poll(params, workspace) {
       if (!params.bind) return deps.auth.poll(params)
       if (!workspace) throw rpcError('CAPABILITY_DENIED')
-      return step(requireAttempt(params.attemptId, params.bind.sessionId, workspace))
+      return step(requireAttempt(params.attemptId, params.bind.sessionId, workspace, params.bind.instanceId))
     },
     async submitCode(params, workspace) {
       if (!params.bind) return deps.auth.submitCode(params)
       if (!workspace) throw rpcError('CAPABILITY_DENIED')
-      return step(requireAttempt(params.attemptId, params.bind.sessionId, workspace), params.code)
+      return step(
+        requireAttempt(params.attemptId, params.bind.sessionId, workspace, params.bind.instanceId),
+        params.code,
+      )
     },
     async cancel(params) {
       if (!params.bind) return deps.auth.cancel(params)
-      const attempt = requireAttempt(params.attemptId, params.bind.sessionId, undefined)
+      const attempt = requireAttempt(
+        params.attemptId,
+        params.bind.sessionId,
+        undefined,
+        params.bind.instanceId,
+      )
       if (attempt.committing || attempt.result?.state === 'bound') return { cancelled: false }
       stop(attempt)
+      await attempt.prepared?.completion
       return { cancelled: true }
+    },
+    async commitNew({ attemptId, sessionId, workspace }) {
+      const attempt = requireAttempt(attemptId, sessionId, workspace)
+      if (!attempt.prepared) throw rpcError('SEMANTIC_REJECTED', { reason: 'CHANNEL_AUTH_NOT_PREPARED' })
+      if (!attempt.committing && !attempt.result) {
+        attempt.abort.signal.throwIfAborted()
+        attempt.committing = true
+        attempt.busy = true
+        attempt.prepared.proceed()
+      }
+      return attempt.prepared.completion
+    },
+    async checkNew(binding) {
+      await deps.authorize(binding.extension, { id: binding.sessionId, workspace: binding.workspace })
+      return (await deps.checkNew?.(binding)) === true
     },
   }
 }

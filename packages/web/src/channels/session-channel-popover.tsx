@@ -277,7 +277,7 @@ export interface SessionChannelPopoverProps {
   }): void
   onClearDraft(): void
   onCreateNow?: (() => void) | undefined
-  onLinkWeChat?: (() => void) | undefined
+  weChatExtension?: string | undefined
   onClose(): void
 }
 
@@ -299,11 +299,15 @@ export function SessionChannelPopoverContent({
   onUpdateDraft,
   onClearDraft,
   onCreateNow,
-  onLinkWeChat,
+  weChatExtension,
   onClose,
 }: SessionChannelPopoverProps) {
   const lang = zh ? 'zh-CN' : 'en'
   const activeBindings = useMemo(() => flattenBindings(instances), [instances])
+  const attachableInstances = useMemo(
+    () => instances.filter((item) => item.extension !== weChatExtension),
+    [instances, weChatExtension],
+  )
   const [selectedKey, setSelectedKey] = useState<string>('')
   const [pickedTarget, setPickedTarget] = useState<string>('')
   const [manualTarget, setManualTarget] = useState<string>('')
@@ -311,20 +315,23 @@ export function SessionChannelPopoverContent({
   const [attachVerbosity, setAttachVerbosity] = useState<AttachmentVerbosity>('concise')
 
   useEffect(() => {
-    if (!instances.length) {
+    if (!attachableInstances.length) {
       setSelectedKey('')
       return
     }
-    const stillValid = instances.some((item) => instanceKey(item.extension, item.id) === selectedKey)
+    const stillValid = attachableInstances.some(
+      (item) => instanceKey(item.extension, item.id) === selectedKey,
+    )
     if (!stillValid) {
       const preferred =
-        instances.find((item) => !item.recovery && channelConnectionState(item.connection) === 'connected') ??
-        instances[0]!
+        attachableInstances.find(
+          (item) => !item.recovery && channelConnectionState(item.connection) === 'connected',
+        ) ?? attachableInstances[0]!
       setSelectedKey(instanceKey(preferred.extension, preferred.id))
       setPickedTarget('')
       setManualTarget('')
     }
-  }, [instances, selectedKey])
+  }, [attachableInstances, selectedKey])
 
   useEffect(() => {
     if (!draftSelection || hasBindError || busy) return
@@ -337,7 +344,8 @@ export function SessionChannelPopoverContent({
   }, [instances, draftSelection, hasBindError, busy, onUpdateDraft])
 
   const selectedInstance =
-    instances.find((item) => instanceKey(item.extension, item.id) === selectedKey) ?? instances[0]
+    attachableInstances.find((item) => instanceKey(item.extension, item.id) === selectedKey) ??
+    attachableInstances[0]
   const attachableTargets = selectedInstance?.targets ?? []
   const manualTrimmed = manualTarget.trim()
   const chosenTarget = attachableTargets.find((target) => target.id === pickedTarget)
@@ -390,14 +398,17 @@ export function SessionChannelPopoverContent({
         </Banner>
       )}
 
-      {onLinkWeChat && (
+      {weChatExtension && (
         <Button
           appearance="primary"
           size="small"
           disabled={busy || bindOutcomeUnknown}
-          onClick={onLinkWeChat}
+          onClick={() => {
+            onClose()
+            openPlugins('channels')
+          }}
         >
-          {channelText('channel.sessionQr.link', undefined, lang)}
+          {channelText('channel.wechat.manage', undefined, lang)}
         </Button>
       )}
 
@@ -428,24 +439,26 @@ export function SessionChannelPopoverContent({
         />
       )}
 
-      {loading && instances.length === 0 ? (
+      {loading && attachableInstances.length === 0 ? (
         <p className="channel-popover-empty" role="status">
           {channelText('channel.popover.loading', undefined, lang)}
         </p>
-      ) : instances.length === 0 ? (
-        <p className="channel-popover-empty">
-          {channelText('channel.popover.noConnections', undefined, lang)}
-        </p>
+      ) : attachableInstances.length === 0 ? (
+        !weChatExtension && (
+          <p className="channel-popover-empty">
+            {channelText('channel.popover.noConnections', undefined, lang)}
+          </p>
+        )
       ) : (
         <section className="channel-popover-section">
           <MetaText>{channelText('channel.popover.attachSection', undefined, lang)}</MetaText>
-          {instances.length > 1 ? (
+          {attachableInstances.length > 1 ? (
             <Select
               aria-label={channelText('channel.popover.connectionLabel', undefined, lang)}
               placeholder={channelText('channel.popover.connectionPlaceholder', undefined, lang)}
               value={selectedInstance ? instanceKey(selectedInstance.extension, selectedInstance.id) : null}
               disabled={busy}
-              options={instances.map((item) => ({
+              options={attachableInstances.map((item) => ({
                 value: instanceKey(item.extension, item.id),
                 label: `${item.providerName} · ${item.label}`,
               }))}

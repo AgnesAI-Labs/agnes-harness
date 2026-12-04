@@ -11,7 +11,7 @@ import { createChannelAuthCompletion } from '../../src/runtime/assemble/channel-
 import type { ProcessServices } from '../../src/runtime/assemble/process-services.js'
 import type { SessionChannelControl } from '../../src/runtime/assemble/session-channels.js'
 
-function setup(finish: Parameters<typeof createChannelAuthBinding>[0]['finish']) {
+function setup(finish: Parameters<typeof createChannelAuthBinding>[0]['finish'], accountId?: string) {
   const lifetime = new AbortController()
   const credentialRefs = { account: 'secret://wechat/qr-account' }
   const entry = {
@@ -31,8 +31,10 @@ function setup(finish: Parameters<typeof createChannelAuthBinding>[0]['finish'])
       state: 'completed' as const,
       attemptId: 'a'.repeat(32),
       credentialRefs,
+      ...(accountId ? { accountMeta: { accountId } } : {}),
     })),
     cancel: vi.fn(async () => ({ cancelled: true })),
+    finishCredentialStage: vi.fn(),
   }
   let approved = false
   const receipt = (operationId: string): ProfileServiceReceipt => ({
@@ -70,6 +72,7 @@ it.each([
     label: 'failed provider with a matching unbound connection',
     match: true,
     refresh: true,
+    rotation: false,
     code: 'channel-platform',
     binds: true,
   },
@@ -77,6 +80,7 @@ it.each([
     label: 'failed provider with a different account',
     match: false,
     refresh: false,
+    rotation: false,
     code: 'channel-platform',
     binds: true,
   },
@@ -84,17 +88,27 @@ it.each([
     label: 'failed connection with saved bindings',
     match: true,
     refresh: false,
+    rotation: false,
     code: 'channel-platform',
     binds: false,
+  },
+  {
+    label: 'owned connection with saved bindings and scoped rotation',
+    match: true,
+    refresh: false,
+    rotation: true,
+    code: 'channel-platform',
+    binds: true,
   },
   {
     label: 'provider with unconfirmed shutdown',
     match: false,
     refresh: false,
+    rotation: false,
     code: 'shutdown-unconfirmed',
     binds: false,
   },
-])('uses confirmed QR credentials with $label', async ({ match, refresh, code, binds }) => {
+])('uses confirmed QR credentials with $label', async ({ match, refresh, rotation, code, binds }) => {
   const canonical = await realpath(process.cwd())
   const original = {
     id: 'wechat-existing',
@@ -107,8 +121,10 @@ it.each([
   }
   let config: ChannelConfiguration = { instances: [original] }
   const refs = { account: 'secret://wechat/new' }
+  let committed = false
   const configure = vi.fn(async (next: ChannelConfiguration, revision: string) => {
     expect(revision).toBe(configurationRevision(config))
+    if (rotation) expect(committed).toBe(true)
     config = next
   })
   const runtime: ChannelRuntime = {
@@ -120,7 +136,12 @@ it.each([
         bindings: [],
       })),
     }),
-    verifiedDirectTarget: async () => ({ targetId: 'a'.repeat(32), version: 0, state: 'available' }),
+    verifiedDirectTarget: async () => ({
+      targetId: 'a'.repeat(32),
+      version: 0,
+      state: rotation ? 'bound' : 'available',
+    }),
+    verifiedDirectBinding: async () => rotation,
   }
   const proc = {
     profileManaged: {
@@ -137,6 +158,7 @@ it.each([
       configuration: () => config,
       status: () => ({ state: 'failed', code }),
       canRefreshCredentials: () => refresh,
+      prepareCredentialRotation: () => rotation,
       configure,
     },
   }
@@ -148,14 +170,16 @@ it.each([
   )
   const result = await finish(
     entry,
-    { id: bind.sessionId, workspace: canonical },
+    { id: bind.sessionId, workspace: canonical, ...(rotation ? { instanceId: original.id } : {}) },
     {
       attemptId: 'b'.repeat(32),
       credentialRefs: refs,
       accountMeta: { accountId: 'bot' },
     },
     new AbortController().signal,
-    () => {},
+    () => {
+      committed = true
+    },
   )
   if (binds) {
     expect(config.instances).toHaveLength(match ? 1 : 2)
@@ -163,11 +187,13 @@ it.each([
     expect(result).toEqual({ instanceId: replacement?.id })
     if (match) expect(replacement).toEqual({ ...original, credentialRefs: refs })
     else expect(config.instances[0]).toEqual(original)
-    expect(channels.bind).toHaveBeenCalledWith(
-      expect.objectContaining({ sessionId: bind.sessionId }),
-      { kind: 'local' },
-      { workspace: canonical },
-    )
+    if (rotation) expect(channels.bind).not.toHaveBeenCalled()
+    else
+      expect(channels.bind).toHaveBeenCalledWith(
+        expect.objectContaining({ sessionId: bind.sessionId }),
+        { kind: 'local' },
+        { workspace: canonical },
+      )
     expect(proc.channelAuth.discardCredentials).not.toHaveBeenCalled()
   } else {
     expect(result).toEqual({ code: 'binding-unavailable' })
@@ -177,36 +203,151 @@ it.each([
   }
 })
 
-it('waits for scoped native approval, then returns the bound receipt without exposing credentials', async () => {
-  const finish = vi.fn<Parameters<typeof createChannelAuthBinding>[0]['finish']>(
-    async (_entry, _session, _step, _signal, commit) => {
-      commit()
-      return { instanceId: 'qr-instance' }
-    },
-  )
-  const f = setup(finish)
-  try {
-    const { attemptId } = await f.control.start({ extension: f.entry.extension, mode: 'qr', bind }, workspace)
-    expect(await f.control.poll({ attemptId, bind }, workspace)).toMatchObject({ state: 'approval-required' })
-    await expect(
-      f.control.poll({ attemptId, bind: { sessionId: 'session-two' } }, workspace),
-    ).rejects.toThrow()
-    await expect(f.control.poll({ attemptId, bind }, '/other-workspace')).rejects.toThrow()
-    expect(f.auth.start).not.toHaveBeenCalled()
-    f.approve()
-    expect(await f.control.poll({ attemptId, bind }, workspace)).toMatchObject({ state: 'qr', attemptId })
-    const terminal = { state: 'bound', attemptId, instanceId: 'qr-instance' }
-    expect(await f.control.poll({ attemptId, bind }, workspace)).toEqual(terminal)
-    expect(await f.control.poll({ attemptId, bind }, workspace)).toEqual(terminal)
-    expect(finish.mock.calls[0]?.slice(1, 3)).toEqual([
-      { id: bind.sessionId, workspace },
-      { state: 'completed', attemptId: 'a'.repeat(32), credentialRefs: f.credentialRefs },
-    ])
-    expect(finish).toHaveBeenCalledTimes(1)
-  } finally {
-    f.lifetime.abort()
-  }
-})
+it.each(['commit', 'cancel', 'changed-target'] as const)(
+  'keeps a new-session QR binding dormant until daemon commit and handles %s',
+  async (action) => {
+    const canonical = await realpath(process.cwd())
+    let configuration: ChannelConfiguration = { instances: [] }
+    let targetVersion = 1
+    const targetId = 'b'.repeat(32)
+    const runtime: ChannelRuntime = {
+      status: () => ({
+        instances: configuration.instances.map(({ id }) => ({
+          id,
+          version: targetVersion,
+          connection: { channel: 'connected' },
+          bindings: [],
+        })),
+      }),
+      verifiedDirectTarget: async () => ({ targetId, version: targetVersion, state: 'available' }),
+    }
+    const proc = {
+      profileManaged: {
+        settle: async () => {},
+        activeResource: () => ({ get: async () => runtime }),
+      },
+      channelAuth: { discardCredentials: vi.fn(async () => {}) },
+    }
+    const channels = { bind: vi.fn(async () => ({})) }
+    const finish = createChannelAuthCompletion(
+      proc as unknown as ProcessServices,
+      channels as unknown as SessionChannelControl,
+      { warn: vi.fn() } as unknown as Logger,
+    )
+    const f = setup(
+      (entry, ...input) =>
+        finish(
+          {
+            ...entry,
+            sessionBinding: {
+              accountKey: () => 'test-account',
+              configuration: () => configuration,
+              status: () => ({ state: 'running' }),
+              configure: async (next, revision) => {
+                expect(revision).toBe(configurationRevision(configuration))
+                configuration = next
+              },
+            },
+          },
+          ...input,
+        ),
+      'verified-account',
+    )
+    const attemptId = 'c'.repeat(32)
+    const input = { extension: f.entry.extension, mode: 'qr' as const, bind }
+    const request = { attemptId, bind }
+    const commit = { attemptId, sessionId: bind.sessionId, workspace: canonical }
+    try {
+      const initial = await f.control.start(input, canonical, attemptId)
+      expect(await f.control.start(input, canonical, attemptId)).toEqual(initial)
+      await expect(f.control.commitNew(commit)).rejects.toThrow()
+      f.approve()
+      await expect(f.control.poll(request, canonical)).resolves.toMatchObject({ state: 'qr' })
+      const prepared = await f.control.poll(request, canonical)
+      const instanceId = configuration.instances[0]?.id
+      expect(prepared).toEqual({ state: 'prepared', attemptId, instanceId, targetId })
+      expect(await f.control.poll(request, canonical)).toEqual(prepared)
+      expect(channels.bind).not.toHaveBeenCalled()
+      await expect(f.control.commitNew({ ...commit, workspace: '/elsewhere' })).rejects.toThrow()
+      if (action === 'commit') {
+        const expected = { state: 'bound', attemptId, instanceId, sessionId: bind.sessionId }
+        expect(await Promise.all([f.control.commitNew(commit), f.control.commitNew(commit)])).toEqual([
+          expected,
+          expected,
+        ])
+        expect(channels.bind).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ sessionId: bind.sessionId, expectedVersion: targetVersion, targetId }),
+          { kind: 'local' },
+          { workspace: canonical, requireReady: true },
+        )
+        expect(await f.control.cancel(request)).toEqual({ cancelled: false })
+        expect(proc.channelAuth.discardCredentials).not.toHaveBeenCalled()
+      } else {
+        if (action === 'cancel') {
+          expect(await f.control.cancel(request)).toEqual({ cancelled: true })
+          await expect(f.control.commitNew(commit)).rejects.toThrow()
+        } else {
+          targetVersion++
+          expect(await f.control.commitNew(commit)).toMatchObject({ state: 'failed' })
+        }
+        expect(channels.bind).not.toHaveBeenCalled()
+        expect(configuration.instances).toEqual([])
+        expect(proc.channelAuth.discardCredentials).toHaveBeenCalledWith(Object.values(f.credentialRefs))
+      }
+    } finally {
+      f.lifetime.abort()
+    }
+  },
+)
+
+it.each([undefined, 'qr-instance'])(
+  'scopes native approval and the bound receipt to instance %s',
+  async (instanceId) => {
+    const finish = vi.fn<Parameters<typeof createChannelAuthBinding>[0]['finish']>(
+      async (_entry, _session, _step, _signal, commit) => {
+        commit()
+        return { instanceId: 'qr-instance' }
+      },
+    )
+    const f = setup(finish)
+    const scope = { ...bind, ...(instanceId ? { instanceId } : {}) }
+    try {
+      const { attemptId } = await f.control.start(
+        { extension: f.entry.extension, mode: 'qr', bind: scope },
+        workspace,
+      )
+      expect(await f.control.poll({ attemptId, bind: scope }, workspace)).toMatchObject({
+        state: 'approval-required',
+      })
+      await expect(
+        f.control.poll({ attemptId, bind: { ...scope, sessionId: 'session-two' } }, workspace),
+      ).rejects.toThrow()
+      await expect(f.control.poll({ attemptId, bind: scope }, '/other-workspace')).rejects.toThrow()
+      const otherInstance = { ...scope, instanceId: 'other-instance' }
+      await expect(f.control.poll({ attemptId, bind: otherInstance }, workspace)).rejects.toThrow()
+      await expect(
+        f.control.submitCode({ attemptId, bind: otherInstance, code: '1234' }, workspace),
+      ).rejects.toThrow()
+      await expect(f.control.cancel({ attemptId, bind: otherInstance })).rejects.toThrow()
+      expect(f.auth.start).not.toHaveBeenCalled()
+      f.approve()
+      expect(await f.control.poll({ attemptId, bind: scope }, workspace)).toMatchObject({
+        state: 'qr',
+        attemptId,
+      })
+      const terminal = { state: 'bound', attemptId, instanceId: 'qr-instance' }
+      expect(await f.control.poll({ attemptId, bind: scope }, workspace)).toEqual(terminal)
+      expect(await f.control.poll({ attemptId, bind: scope }, workspace)).toEqual(terminal)
+      expect(finish.mock.calls[0]?.slice(1, 3)).toEqual([
+        { id: scope.sessionId, workspace, ...(instanceId ? { instanceId } : {}) },
+        { state: 'completed', attemptId: 'a'.repeat(32), credentialRefs: f.credentialRefs },
+      ])
+      expect(finish).toHaveBeenCalledTimes(1)
+    } finally {
+      f.lifetime.abort()
+    }
+  },
+)
 
 it('refuses cancellation after the verified binding begins to commit', async () => {
   let enter!: () => void

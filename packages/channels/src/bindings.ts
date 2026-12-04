@@ -6,7 +6,14 @@ import type {
   OwnedStore,
 } from '@agnes/extension-api'
 import type { ChannelEvent, ChatTarget } from './adapter.js'
-import { chatTargetId, mergeUntypedChat, type Target, takeUntypedChat } from './binding-discovery.js'
+import {
+  chatTargetId,
+  chatTargetOf,
+  mergeUntypedChat,
+  type Target,
+  takeUntypedChat,
+} from './binding-discovery.js'
+import { effectiveCapabilities, parseCapabilities } from './binding-options.js'
 import type { Runner } from './runner/runner.js'
 
 export { chatTargetId } from './binding-discovery.js'
@@ -35,28 +42,6 @@ type State = { version: number; targets: Target[]; bindings: Binding[] }
 
 const effectiveMode = (binding: Binding): ChannelAttachmentMode => binding.mode ?? 'sync'
 const effectiveVerbosity = (binding: Binding): ChannelAttachmentVerbosity => binding.verbosity ?? 'verbose'
-const effectiveCapabilities = (binding: Binding): { readHistory: boolean; postMessage: boolean } => ({
-  readHistory: binding.capabilities?.readHistory === true,
-  postMessage: binding.capabilities?.postMessage === true,
-})
-
-function parseCapabilities(value: unknown): ChannelAttachmentCapabilities | undefined {
-  if (value === undefined) return undefined
-  if (!value || typeof value !== 'object' || Array.isArray(value))
-    throw new Error('Invalid channel binding capabilities')
-  const record = value as Record<string, unknown>
-  for (const key of Object.keys(record)) {
-    if (key !== 'readHistory' && key !== 'postMessage')
-      throw new Error('Invalid channel binding capabilities')
-    if (record[key] !== undefined && typeof record[key] !== 'boolean')
-      throw new Error('Invalid channel binding capabilities')
-  }
-  return {
-    ...(record.readHistory !== undefined ? { readHistory: record.readHistory as boolean } : {}),
-    ...(record.postMessage !== undefined ? { postMessage: record.postMessage as boolean } : {}),
-  }
-}
-
 /** Stores routing metadata only. Pending transitions never resume automatically after a crash. */
 export class ChannelBindings {
   private state: State
@@ -95,6 +80,7 @@ export class ChannelBindings {
         : takeUntypedChat(this.state.targets, event.accountId, event.chat.id)
     const existing = this.state.targets.find((t) => t.id === id)
     if (existing) {
+      if (event.chat.type === 'dm' && existing.chatId !== event.chat.id) return
       let changed = discovered !== undefined
       let accountUpgraded = false
       if (!existing.accountId || !existing.chatType || existing.provisionalAccount) {
@@ -209,6 +195,7 @@ export class ChannelBindings {
           (target) => target.key === route && (target.provisionalAccount || !target.accountId),
         )
       if (existing) {
+        if (chatType === 'dm' && existing.chatId !== chat.id) continue
         if (trimmedName && existing.label !== trimmedName) {
           existing.label = trimmedName
           changed = true
@@ -359,6 +346,7 @@ export class ChannelBindings {
     key: string,
     accountId?: string,
     allowProvisional = false,
+    directChatId?: string,
   ):
     | {
         sessionId: string
@@ -375,6 +363,7 @@ export class ChannelBindings {
     const target = this.state.targets.find((item) => item.id === binding.targetId)
     return target &&
       this.fresh.has(target.id) &&
+      (directChatId === undefined || (target.chatType === 'dm' && target.chatId === directChatId)) &&
       (accountId === undefined ||
         target.accountId === accountId ||
         (allowProvisional && target.provisionalAccount)) &&
@@ -431,6 +420,7 @@ export class ChannelBindings {
       mode: ChannelAttachmentMode
       capabilities: { readHistory: boolean; postMessage: boolean }
       deliveryEpoch?: string
+      workspace: string | undefined
     }> = []
     for (const binding of this.state.bindings) {
       if (
@@ -454,6 +444,7 @@ export class ChannelBindings {
         mode: effectiveMode(binding),
         capabilities: effectiveCapabilities(binding),
         ...(binding.deliveryEpoch !== undefined ? { deliveryEpoch: binding.deliveryEpoch } : {}),
+        workspace: binding.workspace,
       })
     }
     return out
@@ -530,6 +521,7 @@ export class ChannelBindings {
       verbosity?: ChannelAttachmentVerbosity
       capabilities?: ChannelAttachmentCapabilities
       expectedVersion: number
+      assertReady?(targetId: string): void
     },
     sessionId: string,
     workspace?: string,
@@ -661,6 +653,7 @@ export class ChannelBindings {
       if (pending.mode !== 'context-only') {
         try {
           await this.activateTarget(target)
+          input.assertReady?.(target.id)
         } catch (error) {
           pending.state = 'pending'
           this.save()
@@ -674,6 +667,10 @@ export class ChannelBindings {
   /** Whether a session is bound, or being bound, to the chat target. */
   bound(targetId: string): boolean {
     return this.state.bindings.some((b) => b.targetId === targetId)
+  }
+  isDirectChat(targetId: string, accountId: string, chatId: string): boolean {
+    const target = this.state.targets.find((item) => item.id === targetId)
+    return target?.chatType === 'dm' && target.accountId === accountId && target.chatId === chatId
   }
   routeReserved(key: string): boolean {
     return this.routeBindings(key).length > 0
@@ -694,17 +691,9 @@ export class ChannelBindings {
     this.queue = task
     return task
   }
-  private chatTargetOf(target: Target): ChatTarget {
-    return {
-      chatId: target.chatId,
-      ...(!target.provisionalAccount && target.accountId ? { accountId: target.accountId } : {}),
-      ...(target.chatType ? { chatType: target.chatType } : {}),
-      ...(target.threadId ? { threadId: target.threadId } : {}),
-    }
-  }
   private liveChatTarget(key: string, fallback: Target): ChatTarget {
     if (!fallback.provisionalAccount && fallback.accountId && this.state.targets.includes(fallback)) {
-      return this.chatTargetOf(fallback)
+      return chatTargetOf(fallback)
     }
     const realFresh = this.state.targets.filter(
       (item) => item.key === key && this.fresh.has(item.id) && !item.provisionalAccount && item.accountId,
@@ -715,7 +704,7 @@ export class ChannelBindings {
       ) ??
       (!this.state.targets.includes(fallback) ? realFresh[0] : undefined) ??
       fallback
-    return this.chatTargetOf(current)
+    return chatTargetOf(current)
   }
   private mergeProvisionalDuplicates(realTarget: Target): boolean {
     let merged = false
@@ -797,7 +786,7 @@ export class ChannelBindings {
     }).catch(() => undefined)
   }
   private syncLiveTarget(target: Target): void {
-    this.runner?.updateTarget(target.key, this.chatTargetOf(target))
+    this.runner?.updateTarget(target.key, chatTargetOf(target))
   }
   private async activateTarget(target: Target): Promise<void> {
     const key = target.key

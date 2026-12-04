@@ -14,6 +14,7 @@ export type RunnerBindingHooks = {
     key: string,
     accountId?: string,
     allowProvisional?: boolean,
+    directChatId?: string,
   ):
     | {
         sessionId: string

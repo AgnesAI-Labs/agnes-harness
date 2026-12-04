@@ -115,6 +115,7 @@ export type Runner = {
   unlink(key: string): Promise<void>
   baseline(sessionId: string): Promise<number>
   activate(key: string, target: ChatTarget | (() => ChatTarget)): Promise<void>
+  bindingReady(key: string, sessionId: string): boolean
   updateTarget(key: string, target: ChatTarget): void
   watchManaged(
     key: string,
@@ -406,6 +407,8 @@ export function createRunner(dependencies: RunnerDeps): Runner {
       }
       if ((current.mode ?? 'sync') === 'sync') inbound.resume(key)
     },
+    bindingReady: (key, sessionId) =>
+      intake && isLive() && inbound.ready(key) && outbound.attached(key, sessionId),
     updateTarget(key, target) {
       if (targets.has(key)) targets.set(key, target)
       outbound.updateTarget(key, target)
@@ -543,12 +546,13 @@ export function createRunner(dependencies: RunnerDeps): Runner {
     // A bot sender may reach a subscriber or paired service above, but never a session.
     if (fromBot(event)) return
     const routeKey = routeKeyForEvent(dependencies.adapter, dependencies.cfg, event)
+    const directChatId = event.chat.type === 'dm' ? event.chat.id : undefined
     const resolveEventBinding = dependencies.bindings
-      ? (key: string) => dependencies.bindings?.resolve(key, event.accountId)
+      ? (key: string) => dependencies.bindings?.resolve(key, event.accountId, false, directChatId)
       : undefined
     const resolveCardBinding =
       resolveEventBinding && event.kind === 'cardAction' && dependencies.interactions
-        ? (key: string) => dependencies.bindings?.resolve(key, event.accountId, true)
+        ? (key: string) => dependencies.bindings?.resolve(key, event.accountId, true, directChatId)
         : undefined
     let unboundTask: (() => Promise<void>) | undefined
     let bindingMode: 'sync' | 'notify-approve' | undefined

@@ -86,7 +86,7 @@ it.each(['before', 'after'])(
       refreshSessionControls: () => controls,
       readSessionControls: () => controls.then(() => async () => {}),
       clearSessionRecovery() {},
-      list: async () => {},
+      list: vi.fn(async (_change?: { sessionId: string; created?: boolean }) => {}),
       projection: undefined as unknown,
       readOnly: undefined as { id: string; maxNodes: number; hasEarlier: boolean } | undefined,
       t: (key: string) => key,
@@ -98,7 +98,7 @@ it.each(['before', 'after'])(
       beginNewDraft: async () => {},
     })
     const controller = createSessionController(context as never, binding)
-    const work = controller.open('A')
+    const work = controller.open('A', { refreshCreatedSession: timing === 'after' })
     expect(context.approvalRuntime.render).toHaveBeenCalledWith(undefined)
     await vi.waitFor(() => expect(showPreview).toBeTypeOf('function'))
     const preview = { sessionId: 'A', upto: 1, nodes: [], turns: [] }
@@ -133,6 +133,9 @@ it.each(['before', 'after'])(
     finishControls()
     await work
     expect(context.clientModules.session.readiness.getSnapshot().status).toBe('ready')
+    expect(context.list).toHaveBeenCalledExactlyOnceWith(
+      timing === 'after' ? { sessionId: 'A', created: true } : undefined,
+    )
   },
 )
 

@@ -1,5 +1,6 @@
 import type {
   ChannelAuthAccountMeta,
+  ChannelAuthStartParams,
   ChannelAuthStepResult,
   JsonValue,
   ProfileServiceReceipt,
@@ -21,6 +22,7 @@ import { channelText } from '../channels/channel-locale.js'
 import type { Provider } from './channel-types.js'
 
 export type ChannelAuthMode = 'credentials' | 'qr' | 'device-code'
+export type ChannelAuthBound = Extract<ChannelAuthStepResult, { state: 'bound' }>
 export type ChannelAuthCompletedPayload = {
   credentialRefs: Record<string, string>
   accountMeta?: ChannelAuthAccountMeta | undefined
@@ -104,7 +106,7 @@ function ChannelAuthStepView({
   errorText,
   remaining,
   disabled,
-  sessionBinding,
+  bind,
   submitting,
   codeInputId,
   codeValue,
@@ -121,7 +123,7 @@ function ChannelAuthStepView({
   errorText: string
   remaining?: number | undefined
   disabled?: boolean | undefined
-  sessionBinding: boolean
+  bind: ChannelAuthStartParams['bind']
   submitting: boolean
   codeInputId: string
   codeValue: string
@@ -132,6 +134,9 @@ function ChannelAuthStepView({
   onCancel(): void
   onRetry(): void
 }) {
+  const sessionBinding = Boolean(bind)
+  const newSession = bind && 'kind' in bind
+  const reauthorize = bind && 'instanceId' in bind && bind.instanceId
   const isDisabled = Boolean(disabled)
   const verificationUrl =
     step?.state === 'device-code' ? safeHttpsVerificationUrl(step.verificationUrl) : undefined
@@ -141,7 +146,15 @@ function ChannelAuthStepView({
       {loading && <MetaText>{t('channel.auth.starting')}</MetaText>}
       {step?.state === 'approval-required' && (
         <div className="channel-auth-status">
-          <Banner tone="info">{t('channel.sessionQr.approval')}</Banner>
+          <Banner tone="info">
+            {t(
+              newSession
+                ? 'channel.wechat.approval'
+                : reauthorize
+                  ? 'channel.wechat.reauthApproval'
+                  : 'channel.sessionQr.approval',
+            )}
+          </Banner>
           <div className="channel-auth-actions">
             <Button appearance="ghost" disabled={isDisabled} onClick={onCancel}>
               {t('channel.auth.cancel')}
@@ -261,7 +274,15 @@ function ChannelAuthStepView({
       )}
       {step?.state === 'bound' && (
         <div className="channel-auth-completed" data-testid="channel-session-qr-bound">
-          <Banner tone="info">{t('channel.sessionQr.bound')}</Banner>
+          <Banner tone="info">
+            {t(
+              newSession
+                ? 'channel.wechat.firstMessage'
+                : reauthorize
+                  ? 'channel.wechat.reauthorized'
+                  : 'channel.sessionQr.bound',
+            )}
+          </Banner>
         </div>
       )}
       {cancelled && (
@@ -308,11 +329,12 @@ export function ChannelAuthFlow({
   config,
   zh,
   disabled,
-  bindSessionId,
+  bind,
   onApprovalRequired,
   onBound,
   onCompleted,
   onCancel,
+  onRetry,
 }: {
   call: <T = unknown>(method: string, params?: unknown) => Promise<T>
   extension: string
@@ -320,17 +342,21 @@ export function ChannelAuthFlow({
   config?: JsonValue | undefined
   zh: boolean
   disabled?: boolean | undefined
-  bindSessionId?: string | undefined
+  bind?: ChannelAuthStartParams['bind']
   onApprovalRequired?: ((receipt: ProfileServiceReceipt) => void) | undefined
-  onBound?: (() => void) | undefined
+  onBound?: ((result: ChannelAuthBound) => void) | undefined
   onCompleted?: ((result: ChannelAuthCompletedPayload) => void) | undefined
   onCancel?(): void
+  onRetry?(): void
 }) {
   const lang = zh ? 'zh-CN' : 'en'
   const t = useCallback(
     (key: string, vars?: Readonly<Record<string, string | number>>) => channelText(key, vars, lang),
     [lang],
   )
+  const tRef = useRef(t)
+  tRef.current = t
+  const newSession = bind !== undefined && 'kind' in bind
   const codeInputId = useId()
   const [step, setStep] = useState<ChannelAuthStepResult>()
   const [loading, setLoading] = useState(false)
@@ -371,34 +397,42 @@ export function ChannelAuthFlow({
       if (!id) return
       void call('channels.auth.cancel', {
         attemptId: id,
-        ...(bindSessionId ? { bind: { sessionId: bindSessionId } } : {}),
+        ...(bind ? { bind } : {}),
       }).catch(() => undefined)
     },
-    [bindSessionId, call],
+    [bind, call],
   )
 
-  const applyStep = useCallback((next: ChannelAuthStepResult) => {
-    attemptIdRef.current = next.attemptId
-    terminalRef.current = isTerminalState(next.state)
-    setStep(next)
-    setCancelled(false)
-    setErrorText('')
-    if (next.state === 'approval-required' && next.receipt.state === 'approval-required') {
-      const approvalId = next.receipt.decision?.id
-      if (approvalId && approvalId !== approvalIdRef.current) {
-        approvalIdRef.current = approvalId
-        onApprovalRequiredRef.current?.(next.receipt)
+  const applyStep = useCallback(
+    (next: ChannelAuthStepResult) => {
+      attemptIdRef.current = next.attemptId
+      terminalRef.current = isTerminalState(next.state)
+      if (newSession && (next.state === 'completed' || (next.state === 'bound' && !next.sessionId))) {
+        setStep(undefined)
+        setErrorText(tRef.current('channel.wechat.unconfirmed'))
+        return
       }
-    }
-    if (next.state === 'bound') onBoundRef.current?.()
-    if (next.state === 'completed' && completedAttemptRef.current !== next.attemptId) {
-      completedAttemptRef.current = next.attemptId
-      onCompletedRef.current?.({
-        credentialRefs: next.credentialRefs,
-        ...(next.accountMeta ? { accountMeta: next.accountMeta } : {}),
-      })
-    }
-  }, [])
+      setStep(next)
+      setCancelled(false)
+      setErrorText('')
+      if (next.state === 'approval-required' && next.receipt.state === 'approval-required') {
+        const approvalId = next.receipt.decision?.id
+        if (approvalId && approvalId !== approvalIdRef.current) {
+          approvalIdRef.current = approvalId
+          onApprovalRequiredRef.current?.(next.receipt)
+        }
+      }
+      if (next.state === 'bound') onBoundRef.current?.(next)
+      if (next.state === 'completed' && completedAttemptRef.current !== next.attemptId) {
+        completedAttemptRef.current = next.attemptId
+        onCompletedRef.current?.({
+          credentialRefs: next.credentialRefs,
+          ...(next.accountMeta ? { accountMeta: next.accountMeta } : {}),
+        })
+      }
+    },
+    [newSession],
+  )
 
   const schedulePoll = useCallback(
     (attemptId: string, runId: number) => {
@@ -414,7 +448,7 @@ export function ChannelAuthFlow({
         }
         void call<ChannelAuthStepResult>('channels.auth.poll', {
           attemptId,
-          ...(bindSessionId ? { bind: { sessionId: bindSessionId } } : {}),
+          ...(bind ? { bind } : {}),
         })
           .then((next) => {
             if (
@@ -440,13 +474,13 @@ export function ChannelAuthFlow({
             const failedId = attemptIdRef.current
             attemptIdRef.current = undefined
             terminalRef.current = true
-            cancelAttempt(failedId)
+            if (!newSession) cancelAttempt(failedId)
             setStep(undefined)
-            setErrorText(t('channel.auth.failed'))
+            setErrorText(tRef.current(newSession ? 'channel.wechat.unconfirmed' : 'channel.auth.failed'))
           })
       }, POLL_DELAY_MS)
     },
-    [applyStep, bindSessionId, call, cancelAttempt, clearPoll, t],
+    [applyStep, bind, call, cancelAttempt, clearPoll, newSession],
   )
 
   useEffect(() => {
@@ -473,11 +507,11 @@ export function ChannelAuthFlow({
       extension,
       mode,
       ...(configRef.current !== undefined ? { config: configRef.current } : {}),
-      ...(bindSessionId ? { bind: { sessionId: bindSessionId } } : {}),
+      ...(bind ? { bind } : {}),
     })
       .then((initial) => {
         if (runIdRef.current !== runId || !aliveRef.current || terminalRef.current) {
-          if (!isTerminalState(initial.state)) cancelAttempt(initial.attemptId)
+          if (!newSession && !isTerminalState(initial.state)) cancelAttempt(initial.attemptId)
           return
         }
         setLoading(false)
@@ -488,7 +522,7 @@ export function ChannelAuthFlow({
         if (runIdRef.current !== runId || !aliveRef.current || terminalRef.current) return
         setLoading(false)
         terminalRef.current = true
-        setErrorText(t('channel.auth.failed'))
+        setErrorText(tRef.current(newSession ? 'channel.wechat.unconfirmed' : 'channel.auth.failed'))
       })
 
     return () => {
@@ -498,23 +532,23 @@ export function ChannelAuthFlow({
       clearPoll()
       const currentId = attemptIdRef.current
       attemptIdRef.current = undefined
-      if (currentId && !terminalRef.current) {
+      if (currentId && !terminalRef.current && !newSession) {
         terminalRef.current = true
         cancelAttempt(currentId)
       }
     }
   }, [
     applyStep,
-    bindSessionId,
+    bind,
     call,
     cancelAttempt,
     clearPoll,
     disabled,
     extension,
     mode,
+    newSession,
     runNonce,
     schedulePoll,
-    t,
   ])
 
   const expiresAt =
@@ -547,7 +581,7 @@ export function ChannelAuthFlow({
       const next = await call<ChannelAuthStepResult>('channels.auth.submitCode', {
         attemptId,
         code: trimmed,
-        ...(bindSessionId ? { bind: { sessionId: bindSessionId } } : {}),
+        ...(bind ? { bind } : {}),
       })
       if (
         runIdRef.current !== runId ||
@@ -577,10 +611,10 @@ export function ChannelAuthFlow({
       attemptIdRef.current = undefined
       terminalRef.current = true
       clearPoll()
-      cancelAttempt(failedId)
+      if (!newSession) cancelAttempt(failedId)
       setStep(undefined)
       setCodeError('')
-      setErrorText(t('channel.auth.failed'))
+      setErrorText(t(newSession ? 'channel.wechat.unconfirmed' : 'channel.auth.failed'))
     } finally {
       if (runIdRef.current === runId) {
         submittingRef.current = false
@@ -612,14 +646,14 @@ export function ChannelAuthFlow({
 
   const handleCancel = () => {
     const attemptId = attemptIdRef.current
-    if (!bindSessionId || !attemptId || terminalRef.current) {
+    if (!bind || !attemptId || terminalRef.current) {
       showCancelled()
       return
     }
     const runId = runIdRef.current
     void call<{ cancelled: boolean }>('channels.auth.cancel', {
       attemptId,
-      bind: { sessionId: bindSessionId },
+      bind,
     })
       .then(({ cancelled }) => {
         if (cancelled && aliveRef.current && runIdRef.current === runId) showCancelled(true)
@@ -631,6 +665,7 @@ export function ChannelAuthFlow({
     runIdRef.current++
     completedAttemptRef.current = undefined
     setCancelled(false)
+    onRetry?.()
     setRunNonce((n) => n + 1)
   }
 
@@ -642,7 +677,7 @@ export function ChannelAuthFlow({
       errorText={errorText}
       remaining={secondsUntil(expiresAt, nowMs)}
       disabled={disabled}
-      sessionBinding={Boolean(bindSessionId)}
+      bind={bind}
       submitting={submitting}
       codeInputId={codeInputId}
       codeValue={codeValue}

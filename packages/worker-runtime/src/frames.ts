@@ -77,6 +77,8 @@ export type WorkerMethod =
   | 'channels.auth.poll'
   | 'channels.auth.submitCode'
   | 'channels.auth.cancel'
+  | 'channels.auth.commitNew'
+  | 'channels.auth.checkNew'
   | 'channels.receipts'
   | 'channels.session.list'
   | 'channels.session.bind'
