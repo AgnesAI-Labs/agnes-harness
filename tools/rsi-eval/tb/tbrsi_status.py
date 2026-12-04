@@ -2,8 +2,9 @@
 
 usage: python3 tbrsi_status.py [--jobs ~/tb-pk/jobs]
 Infra markers (the run is voided and redone): AUTH / TRANSPORT / E_STORAGE_FAULT in agh.err or agh.jsonl's
-result, a daemon that never became ready, a setup failure, or a verifier that could not run (no ctrf and a
-download error in its output).
+result, a daemon that never became ready, a setup that did not take (setup-failed, or memory not automatic /
+on-arm task experience not on when read back), or a verifier that could not run (no ctrf and a download
+error in its output).
 """
 
 from __future__ import annotations
@@ -13,7 +14,7 @@ import json
 import re
 from pathlib import Path
 
-INFRA = re.compile(r"error/(AUTH|TRANSPORT)|E_STORAGE_FAULT|did not become ready|daemon NOT ready")
+INFRA = re.compile(r"error/(AUTH|TRANSPORT)|E_STORAGE_FAULT|(did not become ready)")
 VERIFIER_INFRA = re.compile(r"Failed to connect to host\.docker\.internal|uvx: command not found|Could not resolve host")
 
 
@@ -30,18 +31,22 @@ def status(job: Path) -> str | None:
     except ValueError:
         secs = -1
     marks = []
-    text = rd(a / "agh.err") + rd(a / "rsi-setup.log") + "\n".join(rd(a / "agh.jsonl").splitlines()[-3:])
-    m = INFRA.findall(text)
+    text = rd(a / "agh.err") + "\n".join(rd(a / "agh.jsonl").splitlines()[-3:])
+    m = [x for g in INFRA.findall(text) for x in g if x]
     if m:
         marks.append("INFRA:" + ",".join(sorted(set(m))))
-    if "FAILED" in rd(a / "rsi-setup.log"):
+    mem = rd(a / "memory-settings.json")
+    rsi = rd(a / "rsi-settings.json")
+    on = "-on-r" in job.name
+    if ((a / "setup-failed").is_file() or '"mode":"auto"' not in mem
+            or (on and '"enabled":true' not in rsi)):
         marks.append("SETUP-FAILED")
     if not (v / "ctrf.json").is_file() and VERIFIER_INFRA.search(rd(v / "test-stdout.txt")):
         marks.append("VERIFIER-INFRA")
     exc = (json.loads(rd(d / "result.json")).get("exception_info") or {}).get("exception_type")
     if exc:
         marks.append("EXC:" + exc)
-    if "on-r" in job.name and not (a / "saved-ok").is_file():
+    if on and not (a / "saved-ok").is_file():
         marks.append("not-saved")
     return f"{job.name} reward={reward} agh={secs}s exit={rd(a / 'exit-code').strip() or '-'} {' '.join(marks)}"
 

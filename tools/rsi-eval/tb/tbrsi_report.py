@@ -97,8 +97,12 @@ def from_db(agent: Path, sid: str | None) -> dict:
             out["memory_note"] = True
     out["reviews"] = sum(out["review_states"].values())
     if first_snapshot:
-        text = json.loads(first_snapshot)["content"][0]["text"]
-        out["in_context"] = len(re.findall(r"<untrusted[^>]*entry", text)) or text.count("\n- ")
+        # The session's first snapshot ends its header with "Delivered: <id> v<n>#<hash>, ..." when it
+        # carries entries (saved lessons, memories); no such line means none were delivered.
+        parts = json.loads(first_snapshot).get("content") or []
+        text = "\n".join(p.get("text", "") for p in parts if isinstance(p, dict))
+        m = re.search(r"^Delivered: (.+)$", text, re.M)
+        out["in_context"] = len([x for x in m.group(1).split(",") if x.strip()]) if m else 0
     return out
 
 

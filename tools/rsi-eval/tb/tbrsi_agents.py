@@ -5,7 +5,8 @@ with these differences, the same in both arms:
   - memory is set to automatic with user memory read (the memory settings page), and the daemon is started
     on its own before `-p` (a fresh home here can take longer than the CLI's readiness deadline);
   - AGH's own `--timeout` is the task's agent limit, and Harbor's agent limit is raised by a multiplier, so
-    AGH gets the task's full budget and the work after it (review, copying the home) fits in the rest;
+    AGH gets the task's full budget and the work around it (daemon start, review, copying the home) fits in
+    the rest; when the setup does not take (setup-failed), the agent does not run and the trial is redone;
   - the review gateway proxy (container `tbrsi-reviewproxy`) joins the trial's network as `api.llm.sg`,
     and AGH trusts its CA (NODE_EXTRA_CA_CERTS). The off arm sends nothing there.
 Arm `on` (TBRSI_ARM=on) also turns task experience on with automatic reviews, asks for the end-of-task review
@@ -130,6 +131,8 @@ A="--profile local-dev --permission full-access"
 mkdir -p $L/before $L/after
 cp -r $AGH_HOME/memory $L/before/ 2>/dev/null; ls -R /app/.agh > $L/before/app-agh.txt 2>/dev/null
 bash {REMOTE}/rsi-setup.sh > $L/rsi-setup.log 2>&1
+# A setup that did not take (setup-failed) runs no agent and keeps no state: the driver redoes the trial.
+if [ ! -f $L/setup-failed ]; then
 date -u +%s > $L/agh-start
 agh -p "$(cat {prompt_file})" $A --model primary=agrouter/{q(model)} --mode stream-json --timeout {timeout} > $L/agh.jsonl 2> $L/agh.err
 echo $? > $L/exit-code
@@ -159,6 +162,7 @@ if [ "$TBRSI_ARM" = on ]; then
     [ -d /app/.agh ] && tar -czf $L/app-agh.tgz -C /app .agh
     touch $L/saved-ok
   fi
+fi
 fi
 true
 """
