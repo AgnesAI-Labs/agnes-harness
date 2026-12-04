@@ -70,6 +70,7 @@ jobs:
           packages/system-node/test/process-restricted.e2e.test.ts
           packages/host-infrastructure/test/windows-acl-recovery.e2e.test.ts
           packages/host/test/windows-acl-execution.e2e.test.ts
+          packages/host/test/windows-shell-session.e2e.test.ts
           packages/daemon/test/windows-acl-detached.e2e.test.ts
       # Installation and builds must not rewrite committed source or the lockfile.
       - name: verify working tree is clean

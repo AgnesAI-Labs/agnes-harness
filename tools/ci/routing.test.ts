@@ -474,8 +474,9 @@ const actualWorkflows: Readonly<Record<string, string>> = Object.fromEntries(
 const heavyLists: string[][] = JSON.parse(
   readFileSync(new URL('./heavy-shards.json', import.meta.url), 'utf8'),
 ).lists
+const routingHeavyShards = new Map<string, ReturnType<typeof heavyShard>>()
 const EVENTS = ['pull_request', 'push', 'schedule', 'workflow_dispatch'] as const
-const ACL_HEAVY = /(?:^|\/)(?:windows-acl[\w-]*|process-restricted)\.e2e\.test\.ts$/
+const ACL_HEAVY = /(?:^|\/)(?:windows-acl[\w-]*|windows-shell-session|process-restricted)\.e2e\.test\.ts$/
 
 /** Committed and new heavy files whose real-Windows coverage is the Windows ACL execution path. */
 function aclHeavyFiles(): string[] {
@@ -597,7 +598,12 @@ function heavyTierRuns(step: Step, leg: Leg, file: string): number {
   )
   if (!count || !exclusion) throw new Error('unexpected heavy tier step')
   if (leg.os === 'Windows' && exclusion[1]?.split(',').includes(file)) return 0
-  const shard = heavyShard(`${leg.shard}/${count}`, heavyLists)
+  const spec = `${leg.shard}/${count}`
+  let shard = routingHeavyShards.get(spec)
+  if (!shard) {
+    shard = heavyShard(spec, heavyLists)
+    routingHeavyShards.set(spec, shard)
+  }
   return (shard.files ? shard.files.includes(file) : !shard.exclude?.includes(file)) ? 1 : 0
 }
 
@@ -674,6 +680,7 @@ function editedJob(job: string, from: string, to: string): Record<string, string
 describe('Windows ACL heavy coverage', () => {
   const files = aclHeavyFiles()
   const host = 'packages/host/test/windows-acl-execution.e2e.test.ts'
+  const shell = 'packages/host/test/windows-shell-session.e2e.test.ts'
   const others = ['push', 'schedule', 'workflow_dispatch']
 
   it('finds every real-Windows ACL execution file', () => {
@@ -681,6 +688,7 @@ describe('Windows ACL heavy coverage', () => {
       'packages/daemon/test/windows-acl-detached.e2e.test.ts',
       'packages/host-infrastructure/test/windows-acl-recovery.e2e.test.ts',
       host,
+      shell,
       'packages/system-node/test/process-restricted.e2e.test.ts',
       'packages/system-node/test/windows-acl.e2e.test.ts',
     ])
@@ -691,8 +699,8 @@ describe('Windows ACL heavy coverage', () => {
   })
 
   it('reports a file that pull requests would not run on Windows', () => {
-    const dropped = edited('ci-windows-acl.yml', `\n          ${host}`, '')
-    expect(windowsAclCoverage(dropped, files)).toEqual([`${host} runs 0 times on Windows for pull_request`])
+    const dropped = edited('ci-windows-acl.yml', `\n          ${shell}`, '')
+    expect(windowsAclCoverage(dropped, files)).toEqual([`${shell} runs 0 times on Windows for pull_request`])
     const added = 'packages/system-node/test/windows-acl-added.e2e.test.ts'
     expect(windowsAclCoverage(actualWorkflows, [...files, added])).toEqual([
       `${added} runs 0 times on Windows for pull_request`,
