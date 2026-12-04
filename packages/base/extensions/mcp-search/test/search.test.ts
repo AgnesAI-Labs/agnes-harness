@@ -285,6 +285,83 @@ describe('tool_search / tool_describe', () => {
     expect(siblingWaited).toBe(false)
   })
 
+  it('does not replace a failed exact server with a shorter live name', async () => {
+    let alpha: 'connecting' | 'ready' = 'connecting'
+    const waited: string[] = []
+    const admitted: string[] = []
+    const sources: McpDiscoverySource[] = [
+      {
+        id: 'alpha',
+        label: 'Desk',
+        state: () => alpha,
+        waitForCatalog: async () => {
+          waited.push('alpha')
+          alpha = 'ready'
+        },
+      },
+      { id: 'alpha__beta', label: 'Desk Plus', state: () => 'failed' },
+    ]
+    const run = async (args: { query: string; source?: string }) => {
+      alpha = 'connecting'
+      waited.length = 0
+      admitted.length = 0
+      const ctx = fakeToolContext()
+      await toolSearchTool(Object.assign(new MemFts(), { discoverySources: () => sources })).execute(args, {
+        ...ctx,
+        tools: {
+          ...ctx.tools,
+          list: () => [],
+          authorizeMcpCatalog: () => true,
+          admitMcpCatalog: async (serverId: string) => {
+            admitted.push(serverId)
+          },
+        },
+      })
+    }
+    for (const query of ['alpha__beta', 'Desk Plus']) {
+      await run({ query })
+      expect(waited).toEqual([])
+      expect(admitted).toEqual([])
+    }
+    await run({ query: 'alpha', source: 'alpha__beta' })
+    expect(waited).toEqual([])
+    expect(admitted).toEqual([])
+    await run({ query: 'Desk Plus', source: 'Desk' })
+    expect(waited).toEqual(['alpha'])
+    expect(admitted).toEqual(['alpha'])
+
+    const ambiguous: McpDiscoverySource[] = [
+      { id: 'down', label: 'Desk', state: () => 'failed' },
+      {
+        id: 'live',
+        label: 'Desk',
+        state: () => 'connecting',
+        waitForCatalog: async () => {
+          waited.push('live')
+        },
+      },
+    ]
+    waited.length = 0
+    admitted.length = 0
+    const ctx = fakeToolContext()
+    await toolSearchTool(Object.assign(new MemFts(), { discoverySources: () => ambiguous })).execute(
+      { query: 'Desk' },
+      {
+        ...ctx,
+        tools: {
+          ...ctx.tools,
+          list: () => [],
+          authorizeMcpCatalog: () => true,
+          admitMcpCatalog: async (serverId: string) => {
+            admitted.push(serverId)
+          },
+        },
+      },
+    )
+    expect(waited).toEqual([])
+    expect(admitted).toEqual([])
+  })
+
   it('selects an explicit source even when the query names a different server', async () => {
     const sources: McpDiscoverySource[] = [
       { id: 'docs', label: 'Docs', state: () => 'ready' },

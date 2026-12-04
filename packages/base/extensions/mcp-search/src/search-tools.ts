@@ -26,11 +26,9 @@ const capUtf8 = (value: string, bytes: number): string => {
 const normalized = (value: string): string => value.trim().toLocaleLowerCase('en-US')
 const discoveryName = (value: string): string => value.normalize('NFKC').trim().toLowerCase()
 
-function discoveryMatches(source: McpDiscoverySource, query: string, named: string): boolean {
+function discoveryMatches(source: McpDiscoverySource, query: string): boolean {
   const label = discoveryName(source.label)
   const id = discoveryName(source.id)
-  // An explicit source is that server alone. The ranking query must not also select a different one.
-  if (named) return named === label || named === id
   if (!query) return false
   if (query === label || query === id) return true
   return (label.length >= 2 && query.includes(label)) || (id.length >= 2 && query.includes(id))
@@ -40,20 +38,35 @@ function exactDiscoveryName(source: McpDiscoverySource, query: string): boolean 
   return discoveryName(source.id) === query || discoveryName(source.label) === query
 }
 
+function canJoin(source: McpDiscoverySource): boolean {
+  const state = source.state()
+  return state === 'connecting' || state === 'ready'
+}
+
 /**
- * One catalog to join. A query that is exactly one id or display name wins over a shorter name
- * that only occurs inside it. Several exact names, or several partial names and no exact name,
- * stay unresolved. An explicit source is already exact, so only a single match is usable.
+ * One catalog to join. Exact id and display-name matches are taken from every configured source,
+ * including one that has failed, before any readiness filter. A unique exact name that is failed
+ * or later denied finishes this search; it must not fall through to a shorter live name. Several
+ * exact names stay unresolved in any connection state. An explicit source is that server alone.
+ * Partial matching runs only when nothing configured has the exact name, and only among sources
+ * that are still connecting or ready.
  */
-function selectedCatalog(
-  matches: readonly McpDiscoverySource[],
+function chosenCatalog(
+  sources: readonly McpDiscoverySource[],
   query: string,
   named: string,
 ): McpDiscoverySource | undefined {
-  if (named) return matches.length === 1 ? matches[0] : undefined
-  const exact = matches.filter((source) => exactDiscoveryName(source, query))
-  if (exact.length > 0) return exact.length === 1 ? exact[0] : undefined
-  return matches.length === 1 ? matches[0] : undefined
+  const exact = named
+    ? sources.filter((source) => exactDiscoveryName(source, named))
+    : query
+      ? sources.filter((source) => exactDiscoveryName(source, query))
+      : []
+  if (exact.length > 1) return undefined
+  const only = exact[0]
+  if (only) return canJoin(only) ? only : undefined
+  if (named || !query) return undefined
+  const partials = sources.filter((source) => canJoin(source) && discoveryMatches(source, query))
+  return partials.length === 1 ? partials[0] : undefined
 }
 
 const HARD_CATALOG = new Set(['E_STORAGE_FAULT', 'E_LEDGER_INTEGRITY', 'E_CLOSED', 'E_WRITER_LEASE'])
@@ -143,13 +156,8 @@ async function joinDiscoveredCatalog(
   if (!sources.length || !ctx.tools.admitMcpCatalog) return
   const query = discoveryName(args.query)
   const named = discoveryName(args.source ?? '')
-  const matches = sources.filter(
-    (source) =>
-      (source.state() === 'connecting' || source.state() === 'ready') &&
-      discoveryMatches(source, query, named),
-  )
-  // Authority is applied to this choice only. A denied exact name must not fall through to another match.
-  const match = selectedCatalog(matches, query, named)
+  // Authority is applied to this choice only. A denied or failed exact name must not fall through.
+  const match = chosenCatalog(sources, query, named)
   if (!match) return
   // Session authority decides before this search waits on a host-wide catalog.
   if (ctx.tools.authorizeMcpCatalog && !ctx.tools.authorizeMcpCatalog(match.id)) return

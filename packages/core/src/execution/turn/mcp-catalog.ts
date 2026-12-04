@@ -170,16 +170,21 @@ function trustedTurnRows(rows: readonly { origin?: string; trust?: string; data?
 
 /**
  * The first MCP visibility for this turn.
- * An empty list is recorded when catalog search can admit a server that is not loaded yet,
- * so a later arrival stays out of the turn until admission. A turn with neither an MCP tool
- * nor that search writes nothing, and its program-counter transcript stays where it was.
+ * An empty list is recorded when this turn can still gain an MCP tool: official catalog search is
+ * in the snapshot, or the caller observed the built-in readiness note for a trusted server that
+ * has not published yet. A later arrival stays out until admission. Filtering that search out of
+ * the snapshot does not erase the note. A turn with neither an MCP tool, that search, nor that
+ * note writes nothing, and its program-counter transcript stays where it was.
  * Undefined when this turn already has a baseline, has no open operation, or has nothing to record.
  * The caller writes it in the same transaction as the model request.
  */
-export async function turnMcpBaselineEvent(s: SessionImpl): Promise<EventInput | undefined> {
+export async function turnMcpBaselineEvent(
+  s: SessionImpl,
+  catalogCanPublish = false,
+): Promise<EventInput | undefined> {
   const turn = s.turn
   const op = s.op()
-  if (!turn || !op || !turnHasMcpVisibility(turn)) return undefined
+  if (!turn || !op || (!turnHasMcpVisibility(turn) && !catalogCanPublish)) return undefined
   const rows = trustedTurnRows(
     await scanAll((query) => s.d.log.scan(query), {
       type: BASELINE,

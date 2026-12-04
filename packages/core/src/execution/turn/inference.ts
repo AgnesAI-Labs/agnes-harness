@@ -53,6 +53,7 @@ import {
   type RequestHeaderData,
   remintRequestWithMaxTokens,
   requestMemoryRevision,
+  requestPendingMcpCatalog,
   SKILL_LOADED_PREFIX,
   TURN_TIME_PREFIX,
 } from '../../request/derive.js'
@@ -1007,7 +1008,9 @@ export async function runInference(s: SessionImpl): Promise<StepOutcome> {
     const writesHeader = !t.lastHeader || !headerEquals(t.lastHeader, header)
     const headerEvent = writesHeader ? s.ev('request/header', header) : undefined
     const pre: EventInput[] = [
-      ...(await turnMcpBaselineEvent(s).then((event) => (event ? [event] : []))),
+      ...(await turnMcpBaselineEvent(s, requestPendingMcpCatalog(out.request)).then((event) =>
+        event ? [event] : [],
+      )),
       s.ev('step/start', { turn: op.meta.turn, step }),
       // Only when the deny path did not already write it: that path carries the count in its own
       // transaction, and a second copy here would record one recount as two.

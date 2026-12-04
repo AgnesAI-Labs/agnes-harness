@@ -556,6 +556,31 @@ async function holdLog(session: Awaited<ReturnType<typeof openSession>>['session
 }
 
 describe('MCP catalog durability', () => {
+  it('records an empty baseline when a pending catalog is known and the snapshot has no MCP tool', async () => {
+    const registry = new ToolRegistry()
+    const late = mcpPublicToolName('late', 'ping')
+    const opened = await openSession({ provider: fakeProvider([textTurn('done')]), registry })
+    const { session } = opened
+    try {
+      await session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'start' }] })
+      expect(await session.acceptInput()).toBe(true)
+      expect(await turnMcpBaselineEvent(session)).toBeUndefined()
+      const event = await turnMcpBaselineEvent(session, true)
+      expect(event?.data).toMatchObject({ tools: [] })
+      if (!event) throw new Error('expected a baseline')
+      await session.append([event])
+      registry.add(pingTool(late, 'Late'), ownerOf('late'))
+      const turn = session.turn
+      const op = session.op()
+      if (!turn || !op) throw new Error('expected an open turn')
+      turn.snapshot = session.currentTools().snapshot(session.lastSeq)
+      await restoreTurnMcpCatalog(session, op, turn)
+      expect(turn.snapshot.byName.has(late)).toBe(false)
+    } finally {
+      await session.close()
+    }
+  })
+
   it('keeps a markerless turn on the legacy fallback and drops a tool registered after an empty baseline', async () => {
     const registry = new ToolRegistry()
     const early = mcpPublicToolName('early', 'ping')

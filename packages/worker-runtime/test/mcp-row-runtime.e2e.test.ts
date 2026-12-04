@@ -2043,6 +2043,190 @@ describe('cold historical MCP catalogs', () => {
     30_000,
   )
 
+  it.each(['alpha__beta', 'Desk Plus'] as const)(
+    'finishes a query for failed %s without joining the shorter live server',
+    async (query) => {
+      const dataDir = await mkdtemp(join(tmpdir(), 'mcp-cold-failed-exact-'))
+      const entries = [namedEntry('alpha', 'Desk'), namedEntry('alpha__beta', 'Desk Plus')]
+      const archived = await archivedHost({
+        dataDir,
+        entries,
+        key: 'failed-exact-mcp',
+        opener: countingOpener().opener,
+      })
+      await forkCode(archived.host)
+      await archived.session.close()
+      await archived.host.close()
+
+      const gate = gatedOpener()
+      const opener: McpServerOpener = {
+        async connect(definition, signal) {
+          if (definition.serverId === 'alpha__beta') throw new Error('synthetic failed exact source')
+          return gate.opener.connect(definition, signal)
+        },
+      }
+      const catalogs = createMcpInitialCatalogs()
+      let providerCalls = 0
+      const opened = await coldHost({
+        dataDir,
+        opener,
+        catalogs,
+        script: [
+          () => {
+            providerCalls += 1
+            return toolCall('tool_search', { query })
+          },
+          () => {
+            providerCalls += 1
+            return textDone()
+          },
+        ],
+      })
+      cleanup.push(() => opened.host.close())
+      const runtime = createMcpRowRuntime({
+        host: opened.host,
+        opener,
+        initialCatalogs: catalogs,
+      })
+      const applying = runtime.apply(entries)
+      cleanup.push(() =>
+        applying.then(
+          () => undefined,
+          () => undefined,
+        ),
+      )
+      cleanup.push(async () => {
+        gate.release('alpha')
+      })
+      await vi.waitFor(() => {
+        expect(gate.started).toContain('alpha')
+        expect(runtime.status('alpha__beta')?.connectionState).toBe('unavailable')
+      })
+      const session = await opened.host.createSession({ key: 'failed-exact-mcp', cwd: dataDir })
+      await session.enqueue('next-turn', {
+        actor: session.d.actor,
+        content: [{ type: 'text', text: 'search' }],
+        kind: 'prompt',
+      })
+      const pending = session.run({ until: 'turn-end', signal: AbortSignal.timeout(3_500) })
+      const early = await Promise.race([
+        pending.then(() => 'done' as const),
+        new Promise<'held'>((resolve) => setTimeout(() => resolve('held'), 300)),
+      ])
+      expect(early).toBe('done')
+      expect(providerCalls).toBe(2)
+      expect(gate.listed).not.toContain('alpha')
+      await expect(pending).resolves.toMatchObject({ reason: 'completed' })
+      const admitted = await session.scan({ type: 'x/core/mcp-catalog-admitted', toSeq: session.lastSeq })
+      expect(admitted).toEqual([])
+      await session.close()
+    },
+    30_000,
+  )
+
+  it.each(['filtered-search', 'catalog-search'] as const)(
+    'keeps a server that connects during the turn out of the reopened request when search is %s',
+    async (mode) => {
+      const name = mcpPublicToolName('alpha', 'ping')
+      const dataDir = await mkdtemp(join(tmpdir(), 'mcp-cold-filtered-baseline-'))
+      const entries = [namedEntry('alpha', 'Alpha')]
+      const archived = await archivedHost({
+        dataDir,
+        entries,
+        key: 'filtered-baseline',
+        opener: countingOpener().opener,
+      })
+      await forkCode(archived.host)
+      await archived.session.close()
+      await archived.host.close()
+
+      const gate = gatedOpener()
+      const catalogs = createMcpInitialCatalogs()
+      const requests: string[][] = []
+      const opened = await coldHost({
+        dataDir,
+        opener: gate.opener,
+        catalogs,
+        script: [
+          (request) => {
+            requests.push(request.tools.map((tool) => tool.name))
+            return toolCall('read', { path: 'missing.txt' })
+          },
+        ],
+      })
+      cleanup.push(() => opened.host.close())
+      const runtime = createMcpRowRuntime({
+        host: opened.host,
+        opener: gate.opener,
+        initialCatalogs: catalogs,
+      })
+      const applying = runtime.apply(entries)
+      cleanup.push(() =>
+        applying.then(
+          () => undefined,
+          () => undefined,
+        ),
+      )
+      cleanup.push(async () => {
+        gate.release('alpha')
+      })
+      await vi.waitFor(() => expect(gate.started).toContain('alpha'))
+      const session = await opened.host.createSession({ key: 'filtered-baseline', cwd: dataDir })
+      if (mode === 'filtered-search') await session.setToolFilter({ deny: ['tool_search'] })
+      await session.enqueue('next-turn', {
+        actor: session.d.actor,
+        content: [{ type: 'text', text: 'start' }],
+        kind: 'prompt',
+      })
+      expect(await session.acceptInput()).toBe(true)
+      await session.runInference()
+      expect(session.op()?.phase.kind).toBe('tools')
+      expect(requests[0]?.includes(name)).toBe(false)
+      expect(requests[0]?.includes('tool_search')).toBe(mode === 'catalog-search')
+      const baselines = await session.scan({ type: 'x/core/mcp-catalog-baseline', toSeq: session.lastSeq })
+      expect(baselines).toHaveLength(1)
+      expect(baselines[0]?.data).toMatchObject({ tools: [] })
+      gate.release('alpha')
+      await vi.waitFor(() => expect(session.currentTools().resolve(name)).toBeDefined())
+      expect(session.turn?.snapshot.byName.has(name)).toBe(false)
+      await session.close()
+      await opened.host.close()
+
+      const finalOpener = countingOpener().opener
+      const finalCatalogs = createMcpInitialCatalogs()
+      const restored = await coldHost({
+        dataDir,
+        opener: finalOpener,
+        catalogs: finalCatalogs,
+        script: [
+          (request) => {
+            requests.push(request.tools.map((tool) => tool.name))
+            return textDone()
+          },
+        ],
+      })
+      cleanup.push(() => restored.host.close())
+      const finalRuntime = createMcpRowRuntime({
+        host: restored.host,
+        opener: finalOpener,
+        initialCatalogs: finalCatalogs,
+      })
+      await finalRuntime.apply(entries)
+      const reopened = await restored.host.createSession({ key: 'filtered-baseline', cwd: dataDir })
+      expect(reopened.currentTools().resolve(name)).toBeDefined()
+      expect(reopened.turn?.snapshot.byName.has(name)).toBe(false)
+      await expect(
+        reopened.run({ until: 'turn-end', signal: AbortSignal.timeout(3_500) }),
+      ).resolves.toMatchObject({
+        reason: 'completed',
+      })
+      expect(requests[1]?.includes(name)).toBe(false)
+      expect(requests[1]?.includes('tool_search')).toBe(mode === 'catalog-search')
+      await reopened.close()
+    },
+    30_000,
+  )
+
   it('waits for the restored catalog before replaying an unfinished tool call', async () => {
     const ping = mcpPublicToolName('alpha', 'ping')
     const dataDir = await mkdtemp(join(tmpdir(), 'mcp-cold-recover-'))
