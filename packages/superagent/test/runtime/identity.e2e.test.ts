@@ -150,11 +150,12 @@ it('a worker session commits and pushes as the agent through its CLI, never with
     expect(await call('id-probe', ENV_PROBE_TOOL, {})).toContain(`unknown tool ${ENV_PROBE_TOOL}`)
     await daemon.restart()
     expect(records()).toHaveLength(2)
-    // A timeout names the last runtime health seen, so a start that keeps failing shows why.
+    // A timeout names the last runtime health seen, with a refused call's error data (the daemon marks a call that
+    // never reached the shared worker), and the restarted daemon's stderr, so a start that keeps failing shows why.
     let seen: unknown = 'no answer'
     await until('Superagent runtime ready after the restart', async () => {
       const state = await calls.service('superagent.state').catch((error: unknown) => {
-        seen = String(error)
+        seen = { error: String(error), data: (error as { data?: unknown }).data }
         return undefined
       })
       const health = state?.health as { runtime?: { state: string } } | undefined
@@ -162,7 +163,8 @@ it('a worker session commits and pushes as the agent through its CLI, never with
       return health?.runtime?.state === 'ready' || undefined
     }).catch((error: unknown) => {
       throw new Error(
-        `${error instanceof Error ? error.message : String(error)}; last runtime health ${JSON.stringify(seen)}`,
+        `${error instanceof Error ? error.message : String(error)}; last runtime health ${JSON.stringify(seen)}\n` +
+          `daemon stderr:\n${daemon.stderr().slice(-4000)}`,
       )
     })
     // The app can report ready before lifecycle reconciliation has released the worker's tool hook.
