@@ -496,6 +496,9 @@ it.each([
           }),
         )
         const summary = host.querySelector<HTMLElement>('[data-testid="accounts-primary-summary"]')
+        expect(summary?.closest('.agnes-settings-group.config-account-list')).not.toBeNull()
+        expect(summary?.querySelector('.agnes-settings-logo')).toBeNull()
+        expect(summary?.querySelector('.agh-tag')).toBeNull()
         expect(summary?.getAttribute('data-state')).toBe(expectedState)
         const note = summary?.querySelector('[data-testid="accounts-primary-summary-note"]')
         if (expectedNote === null) expect(note).toBeNull()
@@ -531,6 +534,8 @@ it.each([
           }
         } else if (expectedRepair) {
           expect(summaryAction?.textContent).toBe(expectedRepair[locale])
+          expect(summaryAction?.classList.contains('agh-btn--primary')).toBe(true)
+          expect(summary?.querySelector('.config-accounts-summary-copy')?.textContent).toContain('GPT-5')
           expect(rowRepair?.textContent).toBe(expectedRepair[locale])
           expect(modelPicker).toBeNull()
           if ('authType' in overrides && overrides.authType === 'oauth') {
@@ -543,6 +548,11 @@ it.each([
           expect(actions).toEqual([])
         } else {
           expect(summaryAction?.textContent).toBe(locale === 'zh-CN' ? '管理' : 'Configure')
+          expect(summaryAction?.classList.contains('agh-btn--ghost')).toBe(true)
+          expect(summary?.querySelector('.config-accounts-summary-copy')?.textContent).not.toContain('GPT-5')
+          if (expectedState === 'ready') {
+            expect(host.querySelector('.config-account-title .config-account-status')).not.toBeNull()
+          }
           expect(rowRepair).toBeNull()
           expect(modelPicker).not.toBeNull()
         }

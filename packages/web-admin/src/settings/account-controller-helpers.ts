@@ -369,6 +369,21 @@ export function resolveSavedAccountId(
   )
 }
 
+/** Keeps `editingId` scoped to an active editor so the account list never holds a stale selected row. */
+export function resolveListEditingId(
+  snapshot: ConfigSnapshot,
+  chatAccounts: readonly ConfigAccount[] | undefined,
+  visible: boolean,
+  keepId: string | undefined,
+  requireAccounts = false,
+): string | undefined {
+  if (!visible) return undefined
+  if (keepId) return keepId
+  const fallback = snapshot.defaultAccountId ?? chatAccounts?.[0]?.accountId
+  if (fallback) return fallback
+  return requireAccounts && !snapshot.accounts ? undefined : `acct-${crypto.randomUUID()}`
+}
+
 /** Validates an API-key `config.test` response, throwing a plain-language error when unusable. */
 export function validateStandardTestResult(params: {
   result: ConfigTestResult

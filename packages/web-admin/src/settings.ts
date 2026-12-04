@@ -33,6 +33,7 @@ import {
   createAccountListRenderer,
   createAuxiliaryPanelsRenderer,
   resetTestNotice,
+  resolveListEditingId,
   syncAccountDialogCopy,
   syncProviderFormFields,
 } from './settings/account-controller-helpers.js'
@@ -517,10 +518,8 @@ export function createSettingsController(options: SettingsControllerOptions): Se
         providers = nextProviders
         removingId = undefined
         draftExpectedRevision = snapshot.revision
-        if (accountBody?.dataset.page !== 'add') {
-          editingId = snapshot.defaultAccountId ?? chatAccounts()?.[0]?.accountId
-          if (snapshot.accounts && !editingId) editingId = `acct-${crypto.randomUUID()}`
-        }
+        const keepId = accountBody?.dataset.page === 'add' ? editingId : undefined
+        editingId = resolveListEditingId(snapshot, chatAccounts(), editorVisible(), keepId, true)
         if (accountName) accountName.value = selectedAccount()?.label ?? ''
         tested = undefined
         form.clearErrors()
@@ -783,9 +782,10 @@ export function createSettingsController(options: SettingsControllerOptions): Se
     testGeneration += 1
     testPending = false
     draftExpectedRevision = undefined
+    if (accountDialog && !inlineHost) editingId = undefined
     accountStep = 'connection'
-    updateButtons()
     if (!accountPage.leave() && accountDialog) dlg.setDialogOpen(accountDialog, false)
+    updateButtons()
   }
   const { accountAction, selectPrimaryModel } = createAccountRowMutations({
     client: options.client.config,
@@ -810,8 +810,7 @@ export function createSettingsController(options: SettingsControllerOptions): Se
       configuration = saved
       if (!editorVisible()) draftExpectedRevision = saved.revision
       removingId = undefined
-      if (!selectedAccount())
-        editingId = saved.defaultAccountId ?? chatAccounts()?.[0]?.accountId ?? `acct-${crypto.randomUUID()}`
+      editingId = resolveListEditingId(saved, chatAccounts(), editorVisible(), selectedAccount()?.accountId)
       if (accountName) accountName.value = selectedAccount()?.label ?? ''
       renderProviders()
       resetTest()

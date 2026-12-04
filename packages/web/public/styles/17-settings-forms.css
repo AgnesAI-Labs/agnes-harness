@@ -124,37 +124,59 @@
     gap: var(--s8);
     overflow: visible;
   }
-  /* An account is one row: logo, name over its default model and count, its state, then the menu. */
+  /* An account is one row: monochrome squircle, name + inline badge over model summary, then toggle + menu. */
   .config-account {
+    background: transparent;
     transition: background-color var(--transition-fast);
+  }
+  .config-account > .agnes-settings-logo {
+    width: 2rem;
+    height: 2rem;
   }
   .config-account[data-enabled="false"] > :not(.config-account-actions) {
     opacity: 0.6;
   }
-  .config-account:hover,
-  .config-account[data-selected="true"] {
+  .config-account:hover {
     background: var(--agnes-bg-hover);
+  }
+  .config-account-title {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--s4) var(--s8);
+    min-width: 0;
   }
   .config-account-select {
     min-width: 0;
-    min-height: var(--s32);
-    display: flex;
+    min-height: 1.25rem;
+    display: inline-flex;
     align-items: center;
     justify-content: flex-start;
     gap: var(--s8);
     padding: 0;
     overflow: hidden;
     border: 0;
-    border-radius: var(--radius-md);
+    border-radius: var(--radius-sm);
     color: var(--agnes-text-primary);
     background: transparent;
-    font-size: var(--font-size-sm);
-    font-weight: 500;
+    font-size: var(--font-size-body);
+    font-weight: var(--font-weight-medium);
+    line-height: var(--line-sm);
     text-align: start;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .config-account-select:hover:not(:disabled) {
+  .config-account .agnes-ui-button.config-account-select {
+    height: auto;
+    min-height: 1.25rem;
+    padding: 0;
+    color: var(--agnes-text-primary);
+    font-size: var(--font-size-body);
+    font-weight: var(--font-weight-medium);
+    line-height: var(--line-sm);
+  }
+  .config-account-select:hover:not(:disabled),
+  .config-account .agnes-ui-button.config-account-select:hover:not(:disabled) {
     border-color: transparent;
     color: var(--agnes-text-primary);
     background: transparent;
@@ -164,11 +186,11 @@
     display: flex;
     align-items: center;
     flex-wrap: wrap;
-    gap: var(--s4) 0.375rem;
+    gap: var(--s2) 0.375rem;
     overflow: hidden;
     color: var(--agnes-text-secondary);
-    font-size: var(--font-size-sm);
-    line-height: 1.6;
+    font-size: var(--font-size-caption);
+    line-height: 1.5;
   }
   .config-account-meta > :first-child {
     min-width: 0;
@@ -178,12 +200,19 @@
   }
   .config-account-status {
     flex: 0 0 auto;
+    padding: 0 0.375rem;
+    border-radius: var(--radius-sm);
+    font-size: 0.6875rem;
+    font-weight: var(--font-weight-medium);
+    line-height: 1.125rem;
   }
   .config-account-actions {
+    flex: 0 0 auto;
     display: flex;
+    align-items: center;
     flex-wrap: wrap;
     justify-content: flex-end;
-    gap: var(--s4);
+    gap: var(--s8);
   }
   .config-account button:focus-visible {
     outline: var(--focus-outline);
@@ -611,9 +640,6 @@
       width: 2.75rem;
       min-width: 2.75rem;
       padding: 0;
-    }
-    .config-account-select {
-      grid-template-columns: 2rem minmax(0, 1fr);
     }
     #config-form .config-validation-section .config-validation-controls,
     .config-detail-footer {
@@ -1115,38 +1141,19 @@
     max-height: none;
     overflow: visible;
   }
-  /* Primary model & connection overview card at the top of Models & Accounts. */
+  /* Primary model summary row: serene top row inside the unified SettingsGroup card. */
   .config-accounts-summary {
     display: flex;
     align-items: center;
-    gap: var(--s12);
-    padding: var(--s16) var(--s20);
-    border: 1px solid var(--agnes-line-primary);
-    border-radius: var(--radius-card);
-    background: var(--agnes-bg-surface-elevated);
-    box-shadow: var(--agnes-card-highlight), var(--shadow-card);
-  }
-  .config-accounts-summary[data-state="empty"] {
-    border-color: var(--agnes-line-primary);
-    background: var(--agnes-bg-surface);
-  }
-  .config-accounts-summary[data-state="missing"] {
-    border-color: var(--agnes-status-danger-border);
-    background: var(--agnes-status-danger-bg);
-  }
-  .config-accounts-summary[data-state="unverified"] {
-    border-color: var(--agnes-status-warning-border);
-    background: var(--agnes-bg-surface-elevated);
-  }
-  .config-accounts-summary-icon {
-    flex: 0 0 auto;
-    width: 2.25rem;
-    height: 2.25rem;
-    display: grid;
-    place-items: center;
-    border-radius: var(--radius-md);
-    color: var(--agnes-brand-primary);
-    background: var(--agnes-brand-emphasis-soft);
+    justify-content: space-between;
+    gap: var(--s12) var(--s16);
+    min-width: 0;
+    min-height: 3.5rem;
+    padding: var(--s12) var(--s16);
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
   }
   .config-accounts-summary-copy {
     flex: 1 1 auto;
@@ -1154,33 +1161,38 @@
     display: grid;
     gap: var(--s2);
   }
-  .config-accounts-summary-eyebrow {
+  .config-accounts-summary-title {
     display: inline-flex;
     align-items: center;
     gap: 0.375rem;
-    color: var(--agnes-text-tertiary);
-    font-size: var(--font-size-xs);
+    min-width: 0;
+    color: var(--agnes-text-primary);
+    font-size: var(--font-size-body);
     font-weight: var(--font-weight-medium);
+    line-height: var(--line-sm);
   }
-  .config-accounts-summary-headline {
-    display: flex;
+  .config-accounts-summary-meta {
+    display: inline-flex;
     align-items: center;
     flex-wrap: wrap;
-    gap: var(--s8);
+    gap: 0.375rem;
     min-width: 0;
+    color: var(--agnes-text-secondary);
+    font-size: var(--font-size-xs);
+    line-height: 1.45;
   }
-  .config-accounts-summary-copy strong {
-    color: var(--agnes-text-primary);
-    font-size: var(--font-size-md);
-    font-weight: var(--font-weight-semibold);
-    line-height: 1.35;
-    overflow-wrap: anywhere;
+  .config-accounts-summary-title > .agh-status-dot,
+  .config-accounts-summary-meta > .agh-status-dot {
+    flex: 0 0 auto;
   }
-  .config-accounts-summary-copy p {
-    margin: 0;
+  .config-accounts-summary-note {
+    margin: var(--s2) 0 0;
     color: var(--agnes-text-secondary);
     font-size: var(--font-size-xs);
     line-height: 1.5;
+  }
+  .config-accounts-summary[data-state="missing"] .config-accounts-summary-note {
+    color: var(--agnes-status-danger-text);
   }
   /* Inline smart gateway guide rendered right beneath the API Key field. */
   #config-relay-guide[hidden] {
@@ -1259,21 +1271,24 @@
     color: var(--agnes-brand-primary);
     background: var(--agnes-brand-emphasis-soft);
   }
-  /* Grouped inset action row at the foot of the account card: hairline separated, zero dashed border. */
+  /* Grouped inset action row at the foot of the account card: hairline separated, quiet neutral text. */
   .config-account-add.agnes-ui-button {
     width: 100%;
-    min-height: 2.875rem;
+    height: auto;
+    min-height: 2.75rem;
     justify-content: flex-start;
     gap: var(--s8);
     padding: var(--s10) var(--s16);
     border: 0;
-    border-radius: calc(var(--radius-card) - 2px);
-    color: var(--agnes-brand-primary);
+    border-radius: 0;
+    color: var(--agnes-text-secondary);
     background: transparent;
+    font-size: var(--font-size-sm);
     font-weight: var(--font-weight-medium);
+    box-shadow: none;
   }
   .config-account-add.agnes-ui-button:hover:not(:disabled) {
-    color: var(--agnes-text-emphasis);
+    color: var(--agnes-text-primary);
     background: var(--agnes-bg-hover);
   }
   .config-accounts-summary-controls {
@@ -1281,7 +1296,7 @@
     align-items: center;
     flex-wrap: wrap;
     justify-content: flex-end;
-    gap: var(--s8);
+    gap: var(--s4) var(--s8);
     flex: 0 1 auto;
     min-width: 0;
   }
@@ -1289,6 +1304,15 @@
     width: auto;
     min-width: 9rem;
     max-width: 15rem;
+    height: var(--control-height);
+    min-height: var(--control-height);
+  }
+  .config-accounts-summary-manage.agnes-ui-button {
+    height: var(--control-height);
+    min-height: var(--control-height);
+    padding-inline: var(--s8);
+    font-size: var(--font-size-sm);
+    font-weight: var(--font-weight-medium);
   }
   @container settings-content (max-width: 520px) {
     .config-accounts-summary {
@@ -1302,6 +1326,12 @@
     .config-accounts-summary-controls .select-picker-trigger {
       flex: 1 1 9rem;
       max-width: none;
+    }
+    .config-account {
+      flex-wrap: wrap;
+    }
+    .config-account-actions {
+      margin-inline-start: auto;
     }
   }
   .config-account-list {
@@ -1952,6 +1982,9 @@
     #config-add-account {
       width: auto;
       padding-inline: var(--s16);
+    }
+    #config-add-account.config-account-add {
+      width: 100%;
     }
     #config-add-account span {
       display: inline;

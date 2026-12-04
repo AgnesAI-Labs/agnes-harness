@@ -353,6 +353,7 @@ it('colours the account indicator by enablement first, then credential health', 
 it('selects an exact account, clears transient keys and sends account-scoped test/save', async () => {
   const h = await setup()
   expect(h.doc.querySelectorAll('.config-account')).toHaveLength(2)
+  expect(h.doc.querySelector('.config-account[data-selected="true"]')).toBeNull()
   expect(h.doc.querySelectorAll('.config-account-status')).toHaveLength(1)
   expect(h.doc.querySelector('button[aria-label="personal 的操作"]')).not.toBeNull()
   h.input('config-api-key').value = 'unsaved-secret'
@@ -408,6 +409,7 @@ it('selects an exact account, clears transient keys and sends account-scoped tes
       defaultSettings: { thinking: 'high', contextWindow: 32000 },
     }),
   )
+  expect(h.doc.querySelector('.config-account[data-selected="true"]')).toBeNull()
   expect(h.doc.body.textContent).not.toContain('unsaved-secret')
 })
 it('creates a distinct same-provider account and manages defaults with revision checks', async () => {

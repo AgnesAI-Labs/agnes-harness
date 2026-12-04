@@ -2,12 +2,12 @@ import type { ConfigAccount, ConfigAccountInput } from '@agnes/protocol'
 import type { ReactNode } from 'react'
 import { fallbackT, type Translate } from './locales/index.js'
 import { SettingsGroup, SettingsState } from './settings-layout.js'
-import { Badge } from './ui/badge.js'
 import { Button } from './ui/button.js'
 import { Icon } from './ui/icon.js'
 import { Loadable } from './ui/loadable.js'
 import { Menu } from './ui/menu.js'
 import { SettingsPickerSelect } from './ui/picker-select.js'
+import { SettingsTag } from './ui/settings-controls.js'
 import { StateSwitch } from './ui/state-lights.js'
 import { StatusDot } from './ui/status-dot.js'
 import { Tag } from './ui/tag.js'
@@ -94,8 +94,6 @@ export function SettingsAccounts({
   onAdd,
   providerChoices,
   onDemo,
-  saved = false,
-  onDismissSaved,
   editingId,
   removingId,
   onEdit,
@@ -153,31 +151,35 @@ export function SettingsAccounts({
           {accountMonogram(account)}
         </span>
         <span className="agnes-settings-item-copy">
-          <Button
-            htmlType="button"
-            className="config-account-select"
-            appearance="ghost"
-            aria-pressed={account.accountId === editingId}
-            aria-label={t('accounts.editAria', { label: account.label })}
-            disabled={disabled}
-            onClick={() => onEdit(account.accountId)}
-          >
-            {account.label}
-          </Button>
+          <span className="config-account-title">
+            <Button
+              htmlType="button"
+              className="config-account-select"
+              appearance="ghost"
+              aria-pressed={account.accountId === editingId}
+              aria-label={t('accounts.editAria', { label: account.label })}
+              disabled={disabled}
+              onClick={() => onEdit(account.accountId)}
+            >
+              {account.label}
+            </Button>
+            {status === 'missing' ? (
+              <Tag tone="bad">
+                {t(isOAuthAccount(account) ? 'accounts.missingOAuth' : 'accounts.missing')}
+              </Tag>
+            ) : status === 'unverified' ? (
+              <Tag tone="warn">{t('accounts.unverifiedBadge')}</Tag>
+            ) : isDefault ? (
+              <SettingsTag tone="muted" className="config-account-status">
+                {t('accounts.defaultBadge')}
+              </SettingsTag>
+            ) : !account.enabled ? (
+              <SettingsTag tone="muted">{t('accounts.disabled')}</SettingsTag>
+            ) : null}
+          </span>
           <span className="agnes-settings-item-description config-account-meta">
             {t('accounts.modelCount', { model, count: account.models.length })}
           </span>
-        </span>
-        <span className="agnes-settings-value">
-          {status === 'missing' ? (
-            <Tag tone="bad">{t(isOAuthAccount(account) ? 'accounts.missingOAuth' : 'accounts.missing')}</Tag>
-          ) : status === 'unverified' ? (
-            <Tag tone="warn">{t('accounts.unverifiedBadge')}</Tag>
-          ) : isDefault ? (
-            <Badge className="config-account-status">{t('accounts.defaultBadge')}</Badge>
-          ) : !account.enabled ? (
-            <Tag tone="info">{t('accounts.disabled')}</Tag>
-          ) : null}
         </span>
         <div className="config-account-actions">
           {(status === 'missing' || !account.credentialConfigured) && (
@@ -258,6 +260,14 @@ export function SettingsAccounts({
   const primaryModelName = primaryAccount
     ? (primaryAccount.models.find((entry) => entry.id === primaryAccount.model)?.name ?? primaryAccount.model)
     : undefined
+  const showPrimaryModelPicker = Boolean(
+    primaryAccount &&
+      primaryAccount.models.length > 1 &&
+      onSelectPrimaryModel &&
+      primaryAccount.credentialConfigured,
+  )
+  const primarySummaryNoteKey =
+    primaryAccount && primaryStatus ? summaryKeyFor(primaryStatus, primaryAccount) : null
   return (
     <>
       {phase === 'loading' && <Loadable loading hasData={false} shape="rows" />}
@@ -296,25 +306,19 @@ export function SettingsAccounts({
         </SettingsState>
       )}
       {(rows.length > 0 || phase === 'ready') && (
-        <>
+        <SettingsGroup className="config-account-list">
           {unsetDefault && (
             <div
-              className="config-accounts-summary"
+              className="agnes-settings-item config-accounts-summary"
               data-state="unset"
               data-testid="accounts-primary-summary"
             >
-              <span className="agnes-settings-logo" aria-hidden="true">
-                <Icon name="route" />
-              </span>
-              <div className="config-accounts-summary-copy">
-                <span className="config-accounts-summary-eyebrow">
+              <div className="agnes-settings-item-copy config-accounts-summary-copy">
+                <span className="agnes-settings-item-label config-accounts-summary-title">
                   <StatusDot tone="neutral" />
-                  {textOr('accounts.summaryUnsetEyebrow', 'accounts.summaryUnsetEyebrow')}
+                  <span>{textOr('accounts.summaryUnsetTitle', 'accounts.summaryUnsetTitle')}</span>
                 </span>
-                <div className="config-accounts-summary-headline">
-                  <strong>{textOr('accounts.summaryUnsetTitle', 'accounts.summaryUnsetTitle')}</strong>
-                </div>
-                <p data-testid="accounts-primary-summary-note">
+                <p className="config-accounts-summary-note" data-testid="accounts-primary-summary-note">
                   {pickableDefaults.length > 0
                     ? textOr('accounts.summaryUnsetHint', 'accounts.summaryUnsetHint')
                     : textOr('accounts.summaryUnsetNoEnabledHint', 'accounts.summaryUnsetNoEnabledHint')}
@@ -369,15 +373,15 @@ export function SettingsAccounts({
           )}
           {primaryAccount && primaryStatus && (
             <div
-              className="config-accounts-summary"
+              className="agnes-settings-item config-accounts-summary"
               data-state={primaryStatus}
               data-testid="accounts-primary-summary"
             >
-              <span className="agnes-settings-logo" aria-hidden="true">
-                {accountMonogram(primaryAccount)}
-              </span>
-              <div className="config-accounts-summary-copy">
-                <span className="config-accounts-summary-eyebrow">
+              <div className="agnes-settings-item-copy config-accounts-summary-copy">
+                <span className="agnes-settings-item-label config-accounts-summary-title">
+                  {t('accounts.summaryLabel')}
+                </span>
+                <span className="agnes-settings-item-description config-accounts-summary-meta">
                   <StatusDot
                     tone={
                       primaryStatus === 'ready'
@@ -389,56 +393,48 @@ export function SettingsAccounts({
                             : 'neutral'
                     }
                   />
-                  {t('accounts.summaryLabel')}
+                  <span>{primaryAccount.label}</span>
+                  {!showPrimaryModelPicker && primaryModelName && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span>{primaryModelName}</span>
+                    </>
+                  )}
                 </span>
-                <div className="config-accounts-summary-headline">
-                  <strong>{primaryModelName || primaryAccount.label}</strong>
-                  <Tag
-                    className="config-accounts-summary-status"
-                    tone={
-                      primaryStatus === 'missing'
-                        ? 'bad'
-                        : primaryStatus === 'unverified'
-                          ? 'warn'
-                          : primaryStatus === 'ready'
-                            ? 'info'
-                            : 'warn'
-                    }
-                  >
-                    {primaryAccount.label}
-                  </Tag>
-                </div>
-                {(() => {
-                  const key = summaryKeyFor(primaryStatus, primaryAccount)
-                  return key ? <p data-testid="accounts-primary-summary-note">{t(key)}</p> : null
-                })()}
+                {primarySummaryNoteKey && (
+                  <p className="config-accounts-summary-note" data-testid="accounts-primary-summary-note">
+                    {t(primarySummaryNoteKey)}
+                  </p>
+                )}
               </div>
               <div className="config-accounts-summary-controls">
-                {primaryAccount.models.length > 1 &&
-                  onSelectPrimaryModel &&
-                  primaryAccount.credentialConfigured && (
-                    <SettingsPickerSelect
-                      id="accounts-primary-model-select"
-                      data-testid="accounts-primary-model-select"
-                      label={t('accounts.primaryModelAria')}
-                      aria-label={t('accounts.primaryModelAria')}
-                      value={primaryAccount.model}
-                      disabled={disabled}
-                      onChange={(event) => {
-                        const nextModel = event.target.value
-                        if (nextModel && nextModel !== primaryAccount.model)
-                          onSelectPrimaryModel(primaryAccount, nextModel)
-                      }}
-                    >
-                      {primaryAccount.models.map((entry) => (
-                        <option key={entry.id} value={entry.id}>
-                          {entry.name || entry.id}
-                        </option>
-                      ))}
-                    </SettingsPickerSelect>
-                  )}
+                {showPrimaryModelPicker && onSelectPrimaryModel && (
+                  <SettingsPickerSelect
+                    id="accounts-primary-model-select"
+                    data-testid="accounts-primary-model-select"
+                    label={t('accounts.primaryModelAria')}
+                    aria-label={t('accounts.primaryModelAria')}
+                    value={primaryAccount.model}
+                    disabled={disabled}
+                    onChange={(event) => {
+                      const nextModel = event.target.value
+                      if (nextModel && nextModel !== primaryAccount.model)
+                        onSelectPrimaryModel(primaryAccount, nextModel)
+                    }}
+                  >
+                    {primaryAccount.models.map((entry) => (
+                      <option key={entry.id} value={entry.id}>
+                        {entry.name || entry.id}
+                      </option>
+                    ))}
+                  </SettingsPickerSelect>
+                )}
                 <Button
                   size="small"
+                  appearance={primaryAccount.credentialConfigured ? 'ghost' : 'primary'}
+                  {...(primaryAccount.credentialConfigured
+                    ? { className: 'config-accounts-summary-manage' }
+                    : {})}
                   htmlType="button"
                   data-testid="accounts-primary-summary-action"
                   disabled={disabled}
@@ -453,20 +449,18 @@ export function SettingsAccounts({
               </div>
             </div>
           )}
-          <SettingsGroup className="config-account-list">
-            {rows}
-            <Button
-              id="config-add-account"
-              className="config-account-add"
-              type="text"
-              disabled={disabled}
-              onClick={onAdd}
-            >
-              <Icon name="plus" />
-              {t('settings-shell.addAccount')}
-            </Button>
-          </SettingsGroup>
-        </>
+          {rows}
+          <Button
+            id="config-add-account"
+            className="config-account-add"
+            type="text"
+            disabled={disabled}
+            onClick={onAdd}
+          >
+            <Icon name="plus" />
+            {t('settings-shell.addAccount')}
+          </Button>
+        </SettingsGroup>
       )}
     </>
   )
