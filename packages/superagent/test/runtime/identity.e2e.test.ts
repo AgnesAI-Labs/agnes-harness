@@ -151,7 +151,16 @@ it('a worker session commits and pushes as the agent through its CLI, never with
     await daemon.restart()
     expect(records()).toHaveLength(2)
     // A timeout names the last runtime health seen, with a refused call's error data (the daemon marks a call that
-    // never reached the shared worker), and the restarted daemon's stderr, so a start that keeps failing shows why.
+    // never reached the shared worker), the restarted daemon's stderr, and the tail of the daemon's runtime and
+    // request logs, which keep a worker's exit code and a failed request's error code without paths or text.
+    const auditTail = () =>
+      readdirSync(aghHome, { recursive: true, encoding: 'utf8' })
+        .filter((path) => /(?:^|[\\/])audit[\\/](?:runtime|daemon)\.jsonl$/.test(path))
+        .map(
+          (path) =>
+            `${path}:\n${readFileSync(join(aghHome, path), 'utf8').split('\n').slice(-40).join('\n')}`,
+        )
+        .join('\n')
     let seen: unknown = 'no answer'
     await until('Superagent runtime ready after the restart', async () => {
       const state = await calls.service('superagent.state').catch((error: unknown) => {
@@ -164,7 +173,7 @@ it('a worker session commits and pushes as the agent through its CLI, never with
     }).catch((error: unknown) => {
       throw new Error(
         `${error instanceof Error ? error.message : String(error)}; last runtime health ${JSON.stringify(seen)}\n` +
-          `daemon stderr:\n${daemon.stderr().slice(-4000)}`,
+          `daemon stderr:\n${daemon.stderr().slice(-4000)}\n${auditTail()}`,
       )
     })
     // The app can report ready before lifecycle reconciliation has released the worker's tool hook.
