@@ -26,6 +26,9 @@ import {
 
 afterAll(stopAllDaemons)
 
+/** How long Superagent may take to be ready after the daemon restarts; the wait says why. */
+const RESTART_READY_MS = 300_000
+
 it('a worker session commits and pushes as the agent through its CLI, never with the operator identity, helper or token', async () => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'sa-identity-')))
   let handle: DaemonHandle | undefined
@@ -162,15 +165,22 @@ it('a worker session commits and pushes as the agent through its CLI, never with
         )
         .join('\n')
     let seen: unknown = 'no answer'
-    await until('Superagent runtime ready after the restart', async () => {
-      const state = await calls.service('superagent.state').catch((error: unknown) => {
-        seen = { error: String(error), data: (error as { data?: unknown }).data }
-        return undefined
-      })
-      const health = state?.health as { runtime?: { state: string } } | undefined
-      if (health) seen = health.runtime
-      return health?.runtime?.state === 'ready' || undefined
-    }).catch((error: unknown) => {
+    // Ready after the restart takes three boots in a row: the shared worker with its plugins, then the main
+    // session, then the worker session the restart interrupted. About 30 s on an idle machine; a loaded Windows
+    // runner is several times slower, past one step's budget.
+    await until(
+      'Superagent runtime ready after the restart',
+      async () => {
+        const state = await calls.service('superagent.state').catch((error: unknown) => {
+          seen = { error: String(error), data: (error as { data?: unknown }).data }
+          return undefined
+        })
+        const health = state?.health as { runtime?: { state: string } } | undefined
+        if (health) seen = health.runtime
+        return health?.runtime?.state === 'ready' || undefined
+      },
+      RESTART_READY_MS,
+    ).catch((error: unknown) => {
       throw new Error(
         `${error instanceof Error ? error.message : String(error)}; last runtime health ${JSON.stringify(seen)}\n` +
           `daemon stderr:\n${daemon.stderr().slice(-4000)}\n${auditTail()}`,
@@ -230,4 +240,4 @@ it('a worker session commits and pushes as the agent through its CLI, never with
     await remote.close()
     rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
   }
-}, 480_000)
+}, 600_000)
