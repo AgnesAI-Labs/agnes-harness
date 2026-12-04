@@ -5,7 +5,7 @@ import type { ChildRole, ToolPolicy } from '@agnes/extension-api'
 import type { Actor } from '@agnes/protocol'
 import type { SessionOptions } from '../kernel.js'
 import type { RegistrySnapshot } from '../registry/tools.js'
-import { type McpCatalogScopeSession, freezeMcpCatalogScope } from '../runtime/mcp-catalog-scope.js'
+import { freezeMcpCatalogScope, type McpCatalogScopeSession } from '../runtime/mcp-catalog-scope.js'
 import type { SessionImpl } from '../step/session.js'
 import { roleAuthority } from './role-authority.js'
 
