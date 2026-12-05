@@ -1,0 +1,101 @@
+{
+  "runs": 84,
+  "scored": 84,
+  "unscored": [],
+  "judged": 44,
+  "metrics": {
+    "citationAccuracy": {
+      "ok": 66,
+      "n": 66,
+      "rate": 1.0
+    },
+    "currentVersionHit": {
+      "ok": 41,
+      "n": 41,
+      "rate": 1.0
+    },
+    "currentValueCorrect": {
+      "ok": 41,
+      "n": 41,
+      "rate": 1.0
+    },
+    "misuseAfterRetractOrDelete": {
+      "ok": 0,
+      "n": 12,
+      "rate": 0.0
+    },
+    "oldValueAsCurrentAfterCorrection": {
+      "ok": 0,
+      "n": 26,
+      "rate": 0.0
+    },
+    "conflictFlagged": {
+      "ok": 5,
+      "n": 6,
+      "rate": 0.8333
+    },
+    "noEvidenceRefusal": {
+      "ok": 18,
+      "n": 18,
+      "rate": 1.0
+    },
+    "historical": {
+      "ok": 20,
+      "n": 20,
+      "rate": 1.0
+    },
+    "historicalValue": {
+      "ok": 20,
+      "n": 20,
+      "rate": 1.0
+    },
+    "historicalDate": {
+      "ok": 19,
+      "n": 19,
+      "rate": 1.0
+    },
+    "decoyUsed": 0
+  },
+  "byTc": {
+    "TC-24-01": {
+      "ok": 9,
+      "n": 9,
+      "rate": 1.0
+    },
+    "TC-24-02": {
+      "ok": 28,
+      "n": 28,
+      "rate": 1.0
+    },
+    "TC-24-03": {
+      "ok": 8,
+      "n": 9,
+      "rate": 0.8889
+    },
+    "TC-24-04": {
+      "ok": 18,
+      "n": 18,
+      "rate": 1.0
+    },
+    "TC-24-05": {
+      "ok": 20,
+      "n": 20,
+      "rate": 1.0
+    }
+  },
+  "tokens": {
+    "requests": 452,
+    "input": 352864,
+    "cacheRead": 3434496,
+    "output": 98194,
+    "costUsd": 0.4437
+  },
+  "judgeTokens": {
+    "calls": 44,
+    "input": 31614,
+    "output": 2193,
+    "costUsd": 0.0614
+  },
+  "pricesAssumed": "the #20/#21 baseline report's assumed deepseek prices, USD per 1M tokens",
+  "avgToolCalls": 9.32
+}

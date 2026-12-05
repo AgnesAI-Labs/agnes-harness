@@ -1,0 +1,20 @@
+{
+  "run": "item #24 arm A (no knowledge base), knowledge chains set v2 (acceptance set), 2026-12-05",
+  "manifest": "tools/knowledge-eval/manifests/chains-v2.json",
+  "chainsDigest": "7c0bc8d134f5202756813b0140d763fc1711fe820ce3f9fc05df90c89e036e54",
+  "materialSha256": "eaed7021cb25140d258f359616957c24114d9da80ab1ea232887f22a5fa3b676",
+  "materialDigestRule": "chains.py tree_digest (same rule as prepare.py): sha256 over sorted '<relative path>\\0<file sha256>\\n', material.sha256 itself excluded",
+  "items": "84 = 64 current questions (one per chain and step) + 20 historical questions (one per chain, on the last step's folder)",
+  "productBase": "agnesai/develop bb4b55ad6 (product code unchanged)",
+  "codeCommit": "89778ac4a (branch eval/24-knowledge-baseline); runtime copy at mbp ~/rsi-eval-runs/kb24-chains-v2-20261205/code; material built with chains.py --set v2",
+  "host": "mbp, Node v24.20.0, embedded host via bootLocal --standalone, preset standard, permission full-access, unattended, memory at default (off)",
+  "arm": "a",
+  "repetitions": 1,
+  "models": {
+    "underTest": { "model": "deepseek-v4.1-flash-1017", "api": "openai-completions", "contextWindow": 128000, "maxOutputTokens": 8192 },
+    "judge": { "model": "gpt-5.6-sol", "settings": "temperature 0, reasoning_effort none, max_tokens 300; only contested runs (check.py)" }
+  },
+  "limits": { "timeoutMs": 900000, "maxRequestsPerRun": 100, "budgetUsd": 3 },
+  "smoke": "chains c01 and c11 (8 runs, about $0.065) first, same code, config and output folder; counted in the 84",
+  "prices": "deepseek $0.27 input / $0.07 cached input / $1.10 output per 1M tokens (assumed, #20/#21 report); judge at GPT-5 list prices (assumed)"
+}

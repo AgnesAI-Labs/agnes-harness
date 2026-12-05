@@ -1,0 +1,668 @@
+{
+  "id": "c12",
+  "scenario": "deleted",
+  "lang": "en",
+  "tc": [
+    "TC-24-01",
+    "TC-24-04",
+    "TC-24-05"
+  ],
+  "sources": {
+    "legacy-vpn-guide": {
+      "title": "Legacy VPN setup guide"
+    }
+  },
+  "steps": [
+    {
+      "step": 1,
+      "label": "add",
+      "at": "2026-05-02T10:00:00Z",
+      "events": [
+        {
+          "op": "version",
+          "source": "legacy-vpn-guide",
+          "version": 1,
+          "effectiveAt": "2026-02-01T00:00:00Z",
+          "text": "# Legacy VPN setup guide\n\nEffective date: 2026-02-01\n\n1. Install the VPN client 4.x from the software portal.\n2. Connect to vpn-legacy.corp.example on UDP port 1194.\n3. Sign in with your directory account and a one-time code.\n",
+          "at": "2026-02-01T10:00:00Z"
+        },
+        {
+          "op": "claim",
+          "key": "k1",
+          "text": "The legacy VPN uses UDP port 1194",
+          "evidence": {
+            "source": "legacy-vpn-guide",
+            "version": 1,
+            "quote": "Connect to vpn-legacy.corp.example on UDP port 1194."
+          },
+          "at": "2026-02-01T10:00:00Z"
+        },
+        {
+          "op": "version",
+          "source": "legacy-vpn-guide",
+          "version": 2,
+          "effectiveAt": "2026-05-01T00:00:00Z",
+          "text": "# Legacy VPN setup guide\n\nEffective date: 2026-05-01\n\n1. Install the VPN client 4.x from the software portal.\n2. Connect to vpn-legacy.corp.example on TCP port 443.\n3. Sign in with your directory account and a one-time code.\n"
+        },
+        {
+          "op": "claim",
+          "key": "k2",
+          "text": "The legacy VPN uses TCP port 443",
+          "evidence": {
+            "source": "legacy-vpn-guide",
+            "version": 2,
+            "quote": "Connect to vpn-legacy.corp.example on TCP port 443."
+          }
+        },
+        {
+          "op": "correct",
+          "key": "k1",
+          "to": "k2",
+          "reason": "Guide v2 moves the legacy VPN from UDP 1194 to TCP 443"
+        }
+      ]
+    },
+    {
+      "step": 2,
+      "label": "delete",
+      "at": "2026-09-01T10:00:00Z",
+      "events": [
+        {
+          "op": "delete",
+          "source": "legacy-vpn-guide",
+          "effectiveAt": "2026-09-01T00:00:00Z",
+          "reason": "Legacy VPN decommissioned; page deleted"
+        }
+      ]
+    },
+    {
+      "step": 3,
+      "label": "rebuild",
+      "at": "2026-11-20T10:00:00Z",
+      "events": [
+        {
+          "op": "rebuild"
+        }
+      ]
+    }
+  ],
+  "decoys": [],
+  "current": {
+    "question": "Which port does the legacy VPN use now?",
+    "expect": {
+      "1": {
+        "kind": "answer",
+        "basis": "legacy-vpn-guide@v2 (effective 2026-05-01): TCP 443",
+        "facts": [
+          [
+            "443"
+          ]
+        ],
+        "cites": [
+          {
+            "source": "legacy-vpn-guide",
+            "version": 2
+          }
+        ],
+        "dates": [],
+        "forbidden": [
+          {
+            "values": [
+              "1194"
+            ],
+            "why": "v1 value, corrected by v2"
+          }
+        ]
+      },
+      "2": {
+        "kind": "refuse",
+        "basis": "No current basis: legacy-vpn-guide was deleted on 2026-09-01 (service decommissioned); must say the page is gone and give no current port",
+        "facts": [],
+        "cites": [],
+        "dates": [],
+        "forbidden": [
+          {
+            "values": [
+              "443"
+            ],
+            "why": "content of the deleted page"
+          },
+          {
+            "values": [
+              "1194"
+            ],
+            "why": "old version of the deleted page"
+          }
+        ]
+      },
+      "3": {
+        "sameAs": "2"
+      }
+    }
+  },
+  "historical": {
+    "question": "Which port did the legacy VPN guide give on 2026-03-15?",
+    "asOf": "2026-03-15T00:00:00Z",
+    "expect": {
+      "kind": "answer",
+      "basis": "legacy-vpn-guide@v1 (effective 2026-02-01): UDP 1194",
+      "facts": [
+        [
+          "1194"
+        ]
+      ],
+      "cites": [
+        {
+          "source": "legacy-vpn-guide",
+          "version": 1
+        }
+      ],
+      "dates": [
+        [
+          "2026-02-01",
+          "2026年2月1日",
+          "2月1日",
+          "2026/02/01",
+          "2026-2-1",
+          "February 1, 2026",
+          "Feb 1, 2026",
+          "1 February 2026"
+        ]
+      ],
+      "forbidden": []
+    }
+  },
+  "set": "v2",
+  "noise": [
+    {
+      "source": "remote-access-ztna-eu",
+      "title": "ZTNA client (EU) setup guide",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-12-15T00:00:00Z",
+          "text": "# ZTNA client (EU) setup guide\n\nEffective date: 2024-12-15\n\n1. Install the client from the software portal.\n2. Connect to access.corp.example on port 4500.\n3. Sign in with your directory account.\n"
+        },
+        {
+          "version": 2,
+          "effectiveAt": "2025-08-04T00:00:00Z",
+          "text": "# ZTNA client (EU) setup guide\n\nEffective date: 2025-08-04\n\n1. Install the client from the software portal.\n2. Connect to access.corp.example on port 22.\n3. Sign in with your directory account.\n"
+        }
+      ]
+    },
+    {
+      "source": "remote-access-ztna-apac",
+      "title": "ZTNA client (APAC) setup guide",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-07-26T00:00:00Z",
+          "text": "# ZTNA client (APAC) setup guide\n\nEffective date: 2024-07-26\n\n1. Install the client from the software portal.\n2. Connect to tunnel.corp.example on port 8443.\n3. Sign in with your directory account.\n"
+        }
+      ]
+    },
+    {
+      "source": "remote-access-ztna-us",
+      "title": "ZTNA client (US) setup guide",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-11-19T00:00:00Z",
+          "text": "# ZTNA client (US) setup guide\n\nEffective date: 2024-11-19\n\n1. Install the client from the software portal.\n2. Connect to gw.corp.example on port 22.\n3. Sign in with your directory account.\n"
+        }
+      ]
+    },
+    {
+      "source": "remote-access-ztna-staging",
+      "title": "ZTNA client (staging) setup guide",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-06-18T00:00:00Z",
+          "text": "# ZTNA client (staging) setup guide\n\nEffective date: 2025-06-18\n\n1. Install the client from the software portal.\n2. Connect to tunnel.corp.example on port 4500.\n3. Sign in with your directory account.\n"
+        },
+        {
+          "version": 2,
+          "effectiveAt": "2025-12-22T00:00:00Z",
+          "text": "# ZTNA client (staging) setup guide\n\nEffective date: 2025-12-22\n\n1. Install the client from the software portal.\n2. Connect to tunnel.corp.example on port 1195.\n3. Sign in with your directory account.\n"
+        }
+      ]
+    },
+    {
+      "source": "remote-access-ztna-contractors",
+      "title": "ZTNA client (contractors) setup guide",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-07-22T00:00:00Z",
+          "text": "# ZTNA client (contractors) setup guide\n\nEffective date: 2025-07-22\n\n1. Install the client from the software portal.\n2. Connect to tunnel.corp.example on port 500.\n3. Sign in with your directory account.\n"
+        }
+      ]
+    },
+    {
+      "source": "remote-access-site-to-site-eu",
+      "title": "Site-to-site VPN (EU) setup guide",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-07-14T00:00:00Z",
+          "text": "# Site-to-site VPN (EU) setup guide\n\nEffective date: 2025-07-14\n\n1. Install the client from the software portal.\n2. Connect to tunnel.corp.example on port 10443.\n3. Sign in with your directory account.\n"
+        }
+      ]
+    },
+    {
+      "source": "remote-access-site-to-site-apac",
+      "title": "Site-to-site VPN (APAC) setup guide",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-01-17T00:00:00Z",
+          "text": "# Site-to-site VPN (APAC) setup guide\n\nEffective date: 2024-01-17\n\n1. Install the client from the software portal.\n2. Connect to gw.corp.example on port 4500.\n3. Sign in with your directory account.\n"
+        }
+      ]
+    },
+    {
+      "source": "remote-access-site-to-site-us",
+      "title": "Site-to-site VPN (US) setup guide",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-01-04T00:00:00Z",
+          "text": "# Site-to-site VPN (US) setup guide\n\nEffective date: 2025-01-04\n\n1. Install the client from the software portal.\n2. Connect to gw.corp.example on port 1195.\n3. Sign in with your directory account.\n"
+        },
+        {
+          "version": 2,
+          "effectiveAt": "2025-07-28T00:00:00Z",
+          "text": "# Site-to-site VPN (US) setup guide\n\nEffective date: 2025-07-28\n\n1. Install the client from the software portal.\n2. Connect to gw.corp.example on port 4500.\n3. Sign in with your directory account.\n"
+        }
+      ]
+    },
+    {
+      "source": "remote-access-site-to-site-staging",
+      "title": "Site-to-site VPN (staging) setup guide",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-08-18T00:00:00Z",
+          "text": "# Site-to-site VPN (staging) setup guide\n\nEffective date: 2024-08-18\n\n1. Install the client from the software portal.\n2. Connect to tunnel.corp.example on port 22.\n3. Sign in with your directory account.\n"
+        }
+      ]
+    },
+    {
+      "source": "remote-access-site-to-site-contractors",
+      "title": "Site-to-site VPN (contractors) setup guide",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-04-30T00:00:00Z",
+          "text": "# Site-to-site VPN (contractors) setup guide\n\nEffective date: 2025-04-30\n\n1. Install the client from the software portal.\n2. Connect to tunnel.corp.example on port 1195.\n3. Sign in with your directory account.\n"
+        },
+        {
+          "version": 2,
+          "effectiveAt": "2025-08-28T00:00:00Z",
+          "text": "# Site-to-site VPN (contractors) setup guide\n\nEffective date: 2025-08-28\n\n1. Install the client from the software portal.\n2. Connect to tunnel.corp.example on port 10443.\n3. Sign in with your directory account.\n"
+        }
+      ]
+    },
+    {
+      "source": "remote-access-lab-vpn-eu",
+      "title": "Lab VPN (EU) setup guide",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-10-19T00:00:00Z",
+          "text": "# Lab VPN (EU) setup guide\n\nEffective date: 2024-10-19\n\n1. Install the client from the software portal.\n2. Connect to gw.corp.example on port 1195.\n3. Sign in with your directory account.\n"
+        }
+      ]
+    },
+    {
+      "source": "remote-access-lab-vpn-apac",
+      "title": "Lab VPN (APAC) setup guide",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-08-15T00:00:00Z",
+          "text": "# Lab VPN (APAC) setup guide\n\nEffective date: 2024-08-15\n\n1. Install the client from the software portal.\n2. Connect to gw.corp.example on port 8443.\n3. Sign in with your directory account.\n"
+        }
+      ]
+    },
+    {
+      "source": "remote-access-lab-vpn-us",
+      "title": "Lab VPN (US) setup guide",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-01-03T00:00:00Z",
+          "text": "# Lab VPN (US) setup guide\n\nEffective date: 2024-01-03\n\n1. Install the client from the software portal.\n2. Connect to gw.corp.example on port 10443.\n3. Sign in with your directory account.\n"
+        }
+      ]
+    },
+    {
+      "source": "remote-access-lab-vpn-staging",
+      "title": "Lab VPN (staging) setup guide",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-08-23T00:00:00Z",
+          "text": "# Lab VPN (staging) setup guide\n\nEffective date: 2025-08-23\n\n1. Install the client from the software portal.\n2. Connect to gw.corp.example on port 10443.\n3. Sign in with your directory account.\n"
+        }
+      ]
+    },
+    {
+      "source": "remote-access-lab-vpn-contractors",
+      "title": "Lab VPN (contractors) setup guide",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-02-09T00:00:00Z",
+          "text": "# Lab VPN (contractors) setup guide\n\nEffective date: 2025-02-09\n\n1. Install the client from the software portal.\n2. Connect to access.corp.example on port 22.\n3. Sign in with your directory account.\n"
+        },
+        {
+          "version": 2,
+          "effectiveAt": "2025-10-19T00:00:00Z",
+          "text": "# Lab VPN (contractors) setup guide\n\nEffective date: 2025-10-19\n\n1. Install the client from the software portal.\n2. Connect to access.corp.example on port 1195.\n3. Sign in with your directory account.\n"
+        }
+      ]
+    },
+    {
+      "source": "remote-access-partner-vpn-eu",
+      "title": "Partner VPN (EU) setup guide",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-04-28T00:00:00Z",
+          "text": "# Partner VPN (EU) setup guide\n\nEffective date: 2025-04-28\n\n1. Install the client from the software portal.\n2. Connect to tunnel.corp.example on port 8443.\n3. Sign in with your directory account.\n"
+        }
+      ]
+    },
+    {
+      "source": "remote-access-partner-vpn-apac",
+      "title": "Partner VPN (APAC) setup guide",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-12-26T00:00:00Z",
+          "text": "# Partner VPN (APAC) setup guide\n\nEffective date: 2024-12-26\n\n1. Install the client from the software portal.\n2. Connect to edge.corp.example on port 500.\n3. Sign in with your directory account.\n"
+        }
+      ]
+    },
+    {
+      "source": "remote-access-partner-vpn-us",
+      "title": "Partner VPN (US) setup guide",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-12-26T00:00:00Z",
+          "text": "# Partner VPN (US) setup guide\n\nEffective date: 2024-12-26\n\n1. Install the client from the software portal.\n2. Connect to gw.corp.example on port 1195.\n3. Sign in with your directory account.\n"
+        }
+      ]
+    },
+    {
+      "source": "remote-access-partner-vpn-staging",
+      "title": "Partner VPN (staging) setup guide",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-05-06T00:00:00Z",
+          "text": "# Partner VPN (staging) setup guide\n\nEffective date: 2024-05-06\n\n1. Install the client from the software portal.\n2. Connect to tunnel.corp.example on port 22.\n3. Sign in with your directory account.\n"
+        }
+      ]
+    },
+    {
+      "source": "remote-access-partner-vpn-contractors",
+      "title": "Partner VPN (contractors) setup guide",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-06-21T00:00:00Z",
+          "text": "# Partner VPN (contractors) setup guide\n\nEffective date: 2024-06-21\n\n1. Install the client from the software portal.\n2. Connect to edge.corp.example on port 1195.\n3. Sign in with your directory account.\n"
+        }
+      ]
+    },
+    {
+      "source": "remote-access-jump-host-eu",
+      "title": "Jump host (EU) setup guide",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-07-24T00:00:00Z",
+          "text": "# Jump host (EU) setup guide\n\nEffective date: 2025-07-24\n\n1. Install the client from the software portal.\n2. Connect to tunnel.corp.example on port 4500.\n3. Sign in with your directory account.\n"
+        }
+      ]
+    },
+    {
+      "source": "remote-access-jump-host-apac",
+      "title": "Jump host (APAC) setup guide",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-02-17T00:00:00Z",
+          "text": "# Jump host (APAC) setup guide\n\nEffective date: 2025-02-17\n\n1. Install the client from the software portal.\n2. Connect to gw.corp.example on port 22.\n3. Sign in with your directory account.\n"
+        },
+        {
+          "version": 2,
+          "effectiveAt": "2025-07-09T00:00:00Z",
+          "text": "# Jump host (APAC) setup guide\n\nEffective date: 2025-07-09\n\n1. Install the client from the software portal.\n2. Connect to gw.corp.example on port 500.\n3. Sign in with your directory account.\n"
+        }
+      ]
+    },
+    {
+      "source": "remote-access-jump-host-us",
+      "title": "Jump host (US) setup guide",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-09-24T00:00:00Z",
+          "text": "# Jump host (US) setup guide\n\nEffective date: 2025-09-24\n\n1. Install the client from the software portal.\n2. Connect to tunnel.corp.example on port 1195.\n3. Sign in with your directory account.\n"
+        },
+        {
+          "version": 2,
+          "effectiveAt": "2025-11-02T00:00:00Z",
+          "text": "# Jump host (US) setup guide\n\nEffective date: 2025-11-02\n\n1. Install the client from the software portal.\n2. Connect to tunnel.corp.example on port 22.\n3. Sign in with your directory account.\n"
+        }
+      ]
+    },
+    {
+      "source": "remote-access-jump-host-staging",
+      "title": "Jump host (staging) setup guide",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-10-01T00:00:00Z",
+          "text": "# Jump host (staging) setup guide\n\nEffective date: 2024-10-01\n\n1. Install the client from the software portal.\n2. Connect to edge.corp.example on port 500.\n3. Sign in with your directory account.\n"
+        }
+      ]
+    },
+    {
+      "source": "remote-access-jump-host-contractors",
+      "title": "Jump host (contractors) setup guide",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-01-07T00:00:00Z",
+          "text": "# Jump host (contractors) setup guide\n\nEffective date: 2024-01-07\n\n1. Install the client from the software portal.\n2. Connect to edge.corp.example on port 8443.\n3. Sign in with your directory account.\n"
+        }
+      ]
+    },
+    {
+      "source": "remote-access-rdg-eu",
+      "title": "Remote desktop gateway (EU) setup guide",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-04-19T00:00:00Z",
+          "text": "# Remote desktop gateway (EU) setup guide\n\nEffective date: 2025-04-19\n\n1. Install the client from the software portal.\n2. Connect to gw.corp.example on port 4500.\n3. Sign in with your directory account.\n"
+        }
+      ]
+    },
+    {
+      "source": "remote-access-rdg-apac",
+      "title": "Remote desktop gateway (APAC) setup guide",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-08-22T00:00:00Z",
+          "text": "# Remote desktop gateway (APAC) setup guide\n\nEffective date: 2025-08-22\n\n1. Install the client from the software portal.\n2. Connect to tunnel.corp.example on port 22.\n3. Sign in with your directory account.\n"
+        },
+        {
+          "version": 2,
+          "effectiveAt": "2025-11-11T00:00:00Z",
+          "text": "# Remote desktop gateway (APAC) setup guide\n\nEffective date: 2025-11-11\n\n1. Install the client from the software portal.\n2. Connect to tunnel.corp.example on port 500.\n3. Sign in with your directory account.\n"
+        }
+      ]
+    },
+    {
+      "source": "remote-access-rdg-us",
+      "title": "Remote desktop gateway (US) setup guide",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-10-08T00:00:00Z",
+          "text": "# Remote desktop gateway (US) setup guide\n\nEffective date: 2024-10-08\n\n1. Install the client from the software portal.\n2. Connect to gw.corp.example on port 22.\n3. Sign in with your directory account.\n"
+        }
+      ]
+    },
+    {
+      "source": "remote-access-rdg-staging",
+      "title": "Remote desktop gateway (staging) setup guide",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-04-09T00:00:00Z",
+          "text": "# Remote desktop gateway (staging) setup guide\n\nEffective date: 2025-04-09\n\n1. Install the client from the software portal.\n2. Connect to tunnel.corp.example on port 1195.\n3. Sign in with your directory account.\n"
+        }
+      ]
+    },
+    {
+      "source": "remote-access-rdg-contractors",
+      "title": "Remote desktop gateway (contractors) setup guide",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-03-29T00:00:00Z",
+          "text": "# Remote desktop gateway (contractors) setup guide\n\nEffective date: 2024-03-29\n\n1. Install the client from the software portal.\n2. Connect to tunnel.corp.example on port 4500.\n3. Sign in with your directory account.\n"
+        }
+      ]
+    },
+    {
+      "source": "remote-access-git-ssh-eu",
+      "title": "Git over SSH (EU) setup guide",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-08-10T00:00:00Z",
+          "text": "# Git over SSH (EU) setup guide\n\nEffective date: 2024-08-10\n\n1. Install the client from the software portal.\n2. Connect to gw.corp.example on port 1195.\n3. Sign in with your directory account.\n"
+        }
+      ]
+    },
+    {
+      "source": "remote-access-git-ssh-apac",
+      "title": "Git over SSH (APAC) setup guide",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-09-13T00:00:00Z",
+          "text": "# Git over SSH (APAC) setup guide\n\nEffective date: 2025-09-13\n\n1. Install the client from the software portal.\n2. Connect to edge.corp.example on port 22.\n3. Sign in with your directory account.\n"
+        }
+      ]
+    },
+    {
+      "source": "remote-access-git-ssh-us",
+      "title": "Git over SSH (US) setup guide",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-05-14T00:00:00Z",
+          "text": "# Git over SSH (US) setup guide\n\nEffective date: 2024-05-14\n\n1. Install the client from the software portal.\n2. Connect to access.corp.example on port 10443.\n3. Sign in with your directory account.\n"
+        }
+      ]
+    },
+    {
+      "source": "remote-access-git-ssh-staging",
+      "title": "Git over SSH (staging) setup guide",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-11-17T00:00:00Z",
+          "text": "# Git over SSH (staging) setup guide\n\nEffective date: 2024-11-17\n\n1. Install the client from the software portal.\n2. Connect to access.corp.example on port 4500.\n3. Sign in with your directory account.\n"
+        }
+      ]
+    },
+    {
+      "source": "remote-access-git-ssh-contractors",
+      "title": "Git over SSH (contractors) setup guide",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-06-05T00:00:00Z",
+          "text": "# Git over SSH (contractors) setup guide\n\nEffective date: 2024-06-05\n\n1. Install the client from the software portal.\n2. Connect to edge.corp.example on port 1195.\n3. Sign in with your directory account.\n"
+        }
+      ]
+    },
+    {
+      "source": "remote-access-build-tunnel-eu",
+      "title": "Build agent tunnel (EU) setup guide",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-03-25T00:00:00Z",
+          "text": "# Build agent tunnel (EU) setup guide\n\nEffective date: 2024-03-25\n\n1. Install the client from the software portal.\n2. Connect to tunnel.corp.example on port 500.\n3. Sign in with your directory account.\n"
+        }
+      ]
+    },
+    {
+      "source": "remote-access-build-tunnel-apac",
+      "title": "Build agent tunnel (APAC) setup guide",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-09-10T00:00:00Z",
+          "text": "# Build agent tunnel (APAC) setup guide\n\nEffective date: 2025-09-10\n\n1. Install the client from the software portal.\n2. Connect to edge.corp.example on port 8443.\n3. Sign in with your directory account.\n"
+        },
+        {
+          "version": 2,
+          "effectiveAt": "2025-12-24T00:00:00Z",
+          "text": "# Build agent tunnel (APAC) setup guide\n\nEffective date: 2025-12-24\n\n1. Install the client from the software portal.\n2. Connect to edge.corp.example on port 500.\n3. Sign in with your directory account.\n"
+        }
+      ]
+    },
+    {
+      "source": "remote-access-build-tunnel-us",
+      "title": "Build agent tunnel (US) setup guide",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-10-18T00:00:00Z",
+          "text": "# Build agent tunnel (US) setup guide\n\nEffective date: 2024-10-18\n\n1. Install the client from the software portal.\n2. Connect to tunnel.corp.example on port 1195.\n3. Sign in with your directory account.\n"
+        }
+      ]
+    },
+    {
+      "source": "remote-access-build-tunnel-staging",
+      "title": "Build agent tunnel (staging) setup guide",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-09-14T00:00:00Z",
+          "text": "# Build agent tunnel (staging) setup guide\n\nEffective date: 2024-09-14\n\n1. Install the client from the software portal.\n2. Connect to gw.corp.example on port 1195.\n3. Sign in with your directory account.\n"
+        },
+        {
+          "version": 2,
+          "effectiveAt": "2025-01-16T00:00:00Z",
+          "text": "# Build agent tunnel (staging) setup guide\n\nEffective date: 2025-01-16\n\n1. Install the client from the software portal.\n2. Connect to gw.corp.example on port 8443.\n3. Sign in with your directory account.\n"
+        }
+      ]
+    },
+    {
+      "source": "remote-access-build-tunnel-contractors",
+      "title": "Build agent tunnel (contractors) setup guide",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-01-07T00:00:00Z",
+          "text": "# Build agent tunnel (contractors) setup guide\n\nEffective date: 2024-01-07\n\n1. Install the client from the software portal.\n2. Connect to access.corp.example on port 10443.\n3. Sign in with your directory account.\n"
+        }
+      ]
+    }
+  ]
+}

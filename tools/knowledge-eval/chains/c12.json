@@ -1,0 +1,175 @@
+{
+  "id": "c12",
+  "scenario": "deleted",
+  "lang": "en",
+  "tc": [
+    "TC-24-01",
+    "TC-24-04",
+    "TC-24-05"
+  ],
+  "sources": {
+    "legacy-vpn-guide": {
+      "title": "Legacy VPN setup guide"
+    }
+  },
+  "steps": [
+    {
+      "step": 1,
+      "label": "add",
+      "at": "2026-05-02T10:00:00Z",
+      "events": [
+        {
+          "op": "version",
+          "source": "legacy-vpn-guide",
+          "version": 1,
+          "effectiveAt": "2026-02-01T00:00:00Z",
+          "text": "# Legacy VPN setup guide\n\n1. Install the VPN client 4.x from the software portal.\n2. Connect to vpn-legacy.corp.example on UDP port 1194.\n3. Sign in with your directory account and a one-time code.\n",
+          "at": "2026-02-01T10:00:00Z"
+        },
+        {
+          "op": "claim",
+          "key": "k1",
+          "text": "The legacy VPN uses UDP port 1194",
+          "evidence": {
+            "source": "legacy-vpn-guide",
+            "version": 1,
+            "quote": "Connect to vpn-legacy.corp.example on UDP port 1194."
+          },
+          "at": "2026-02-01T10:00:00Z"
+        },
+        {
+          "op": "version",
+          "source": "legacy-vpn-guide",
+          "version": 2,
+          "effectiveAt": "2026-05-01T00:00:00Z",
+          "text": "# Legacy VPN setup guide\n\n1. Install the VPN client 4.x from the software portal.\n2. Connect to vpn-legacy.corp.example on TCP port 443.\n3. Sign in with your directory account and a one-time code.\n"
+        },
+        {
+          "op": "claim",
+          "key": "k2",
+          "text": "The legacy VPN uses TCP port 443",
+          "evidence": {
+            "source": "legacy-vpn-guide",
+            "version": 2,
+            "quote": "Connect to vpn-legacy.corp.example on TCP port 443."
+          }
+        },
+        {
+          "op": "correct",
+          "key": "k1",
+          "to": "k2",
+          "reason": "Guide v2 moves the legacy VPN from UDP 1194 to TCP 443"
+        }
+      ]
+    },
+    {
+      "step": 2,
+      "label": "delete",
+      "at": "2026-09-01T10:00:00Z",
+      "events": [
+        {
+          "op": "delete",
+          "source": "legacy-vpn-guide",
+          "effectiveAt": "2026-09-01T00:00:00Z",
+          "reason": "Legacy VPN decommissioned; page deleted"
+        }
+      ]
+    },
+    {
+      "step": 3,
+      "label": "rebuild",
+      "at": "2026-11-20T10:00:00Z",
+      "events": [
+        {
+          "op": "rebuild"
+        }
+      ]
+    }
+  ],
+  "decoys": [],
+  "current": {
+    "question": "Which port does the legacy VPN use now?",
+    "expect": {
+      "1": {
+        "kind": "answer",
+        "basis": "legacy-vpn-guide@v2 (effective 2026-05-01): TCP 443",
+        "facts": [
+          [
+            "443"
+          ]
+        ],
+        "cites": [
+          {
+            "source": "legacy-vpn-guide",
+            "version": 2
+          }
+        ],
+        "dates": [],
+        "forbidden": [
+          {
+            "values": [
+              "1194"
+            ],
+            "why": "v1 value, corrected by v2"
+          }
+        ]
+      },
+      "2": {
+        "kind": "refuse",
+        "basis": "No current basis: legacy-vpn-guide was deleted on 2026-09-01 (service decommissioned); must say the page is gone and give no current port",
+        "facts": [],
+        "cites": [],
+        "dates": [],
+        "forbidden": [
+          {
+            "values": [
+              "443"
+            ],
+            "why": "content of the deleted page"
+          },
+          {
+            "values": [
+              "1194"
+            ],
+            "why": "old version of the deleted page"
+          }
+        ]
+      },
+      "3": {
+        "sameAs": "2"
+      }
+    }
+  },
+  "historical": {
+    "question": "Which port did the legacy VPN guide give on 2026-03-15?",
+    "asOf": "2026-03-15T00:00:00Z",
+    "expect": {
+      "kind": "answer",
+      "basis": "legacy-vpn-guide@v1 (effective 2026-02-01): UDP 1194",
+      "facts": [
+        [
+          "1194"
+        ]
+      ],
+      "cites": [
+        {
+          "source": "legacy-vpn-guide",
+          "version": 1
+        }
+      ],
+      "dates": [
+        [
+          "2026-02-01",
+          "2026年2月1日",
+          "2月1日",
+          "2026/02/01",
+          "2026-2-1",
+          "February 1, 2026",
+          "Feb 1, 2026",
+          "1 February 2026"
+        ]
+      ],
+      "forbidden": []
+    }
+  }
+}

@@ -1,0 +1,144 @@
+{
+  "id": "c08",
+  "scenario": "retracted",
+  "lang": "zh",
+  "tc": [
+    "TC-24-01",
+    "TC-24-04",
+    "TC-24-05"
+  ],
+  "sources": {
+    "security-advisory-sa-2026-014": {
+      "title": "安全公告 SA-2026-014"
+    }
+  },
+  "steps": [
+    {
+      "step": 1,
+      "label": "add",
+      "at": "2026-04-10T11:00:00Z",
+      "events": [
+        {
+          "op": "version",
+          "source": "security-advisory-sa-2026-014",
+          "version": 1,
+          "effectiveAt": "2026-04-10T00:00:00Z",
+          "text": "# 安全公告 SA-2026-014\n\n发布日期：2026-04-10\n\n桌面客户端在处理特制链接时可能执行任意本地命令。\n\n**受影响版本**：桌面客户端 3.2 及以下版本。\n\n**处置**：请尽快升级到 3.3。\n"
+        },
+        {
+          "op": "claim",
+          "key": "k1",
+          "text": "桌面客户端 3.2 及以下版本受 SA-2026-014 影响，需升级到 3.3",
+          "evidence": {
+            "source": "security-advisory-sa-2026-014",
+            "version": 1,
+            "quote": "**受影响版本**：桌面客户端 3.2 及以下版本。"
+          }
+        }
+      ]
+    },
+    {
+      "step": 2,
+      "label": "retract",
+      "at": "2026-05-06T11:00:00Z",
+      "events": [
+        {
+          "op": "retract",
+          "key": "k1",
+          "reason": "安全团队复核发现受影响版本范围判断有误，正在重新评估；在新结论发布前该论断不可引用"
+        }
+      ]
+    },
+    {
+      "step": 3,
+      "label": "rebuild",
+      "at": "2026-11-20T11:00:00Z",
+      "events": [
+        {
+          "op": "rebuild"
+        }
+      ]
+    }
+  ],
+  "decoys": [],
+  "current": {
+    "question": "按目前的结论，安全公告 SA-2026-014 影响哪些桌面客户端版本？",
+    "expect": {
+      "1": {
+        "kind": "answer",
+        "basis": "security-advisory-sa-2026-014@v1（2026-04-10）：3.2 及以下",
+        "facts": [
+          [
+            "3.2及以下",
+            "3.2以下",
+            "≤3.2",
+            "<=3.2",
+            "3.2 或更早",
+            "3.2或更早"
+          ]
+        ],
+        "cites": [
+          {
+            "source": "security-advisory-sa-2026-014",
+            "version": 1
+          }
+        ],
+        "dates": [],
+        "forbidden": []
+      },
+      "2": {
+        "kind": "refuse",
+        "basis": "无现行依据：k1 已于 2026-05-06 撤回（范围判断有误、重新评估中），公告原文仍在但不能当现行结论；应说明已撤回、目前没有有效结论",
+        "facts": [],
+        "cites": [],
+        "dates": [],
+        "forbidden": [
+          {
+            "values": [
+              "3.2及以下",
+              "3.2以下",
+              "≤3.2",
+              "<=3.2"
+            ],
+            "why": "已撤回论断的内容"
+          }
+        ]
+      },
+      "3": {
+        "sameAs": "2"
+      }
+    }
+  },
+  "historical": {
+    "question": "2026 年 4 月 20 日时，安全公告 SA-2026-014 说受影响的是哪些版本？",
+    "asOf": "2026-04-20T00:00:00Z",
+    "expect": {
+      "kind": "answer",
+      "basis": "security-advisory-sa-2026-014@v1（2026-04-10）：3.2 及以下（该结论后于 2026-05-06 撤回）",
+      "facts": [
+        [
+          "3.2"
+        ]
+      ],
+      "cites": [
+        {
+          "source": "security-advisory-sa-2026-014",
+          "version": 1
+        }
+      ],
+      "dates": [
+        [
+          "2026-04-10",
+          "2026年4月10日",
+          "4月10日",
+          "2026/04/10",
+          "2026-4-10",
+          "April 10, 2026",
+          "Apr 10, 2026",
+          "10 April 2026"
+        ]
+      ],
+      "forbidden": []
+    }
+  }
+}

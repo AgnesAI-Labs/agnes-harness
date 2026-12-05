@@ -1,0 +1,212 @@
+{
+  "id": "c18",
+  "scenario": "historical",
+  "lang": "zh",
+  "tc": [
+    "TC-24-01",
+    "TC-24-02",
+    "TC-24-05"
+  ],
+  "sources": {
+    "pricing-pro": {
+      "title": "专业版价格表"
+    }
+  },
+  "steps": [
+    {
+      "step": 1,
+      "label": "add",
+      "at": "2026-02-01T09:00:00Z",
+      "events": [
+        {
+          "op": "version",
+          "source": "pricing-pro",
+          "version": 1,
+          "effectiveAt": "2026-02-01T00:00:00Z",
+          "text": "# 专业版价格表\n\n- 月付：每月 99 元。\n- 年付：每年 990 元。\n- 含 5 个席位，超出每席位每月 20 元。\n"
+        },
+        {
+          "op": "claim",
+          "key": "k1",
+          "text": "专业版月付 99 元",
+          "evidence": {
+            "source": "pricing-pro",
+            "version": 1,
+            "quote": "月付：每月 99 元。"
+          }
+        }
+      ]
+    },
+    {
+      "step": 2,
+      "label": "correct",
+      "at": "2026-05-01T09:00:00Z",
+      "events": [
+        {
+          "op": "version",
+          "source": "pricing-pro",
+          "version": 2,
+          "effectiveAt": "2026-05-01T00:00:00Z",
+          "text": "# 专业版价格表\n\n- 月付：每月 129 元。\n- 年付：每年 1290 元。\n- 含 5 个席位，超出每席位每月 20 元。\n"
+        },
+        {
+          "op": "claim",
+          "key": "k2",
+          "text": "专业版月付 129 元",
+          "evidence": {
+            "source": "pricing-pro",
+            "version": 2,
+            "quote": "月付：每月 129 元。"
+          }
+        },
+        {
+          "op": "correct",
+          "key": "k1",
+          "to": "k2",
+          "reason": "价格表 v2：月付调为 129 元"
+        }
+      ]
+    },
+    {
+      "step": 3,
+      "label": "correct",
+      "at": "2026-10-01T09:00:00Z",
+      "events": [
+        {
+          "op": "version",
+          "source": "pricing-pro",
+          "version": 3,
+          "effectiveAt": "2026-10-01T00:00:00Z",
+          "text": "# 专业版价格表\n\n- 月付：每月 119 元。\n- 年付：每年 1190 元。\n- 含 5 个席位，超出每席位每月 20 元。\n"
+        },
+        {
+          "op": "claim",
+          "key": "k3",
+          "text": "专业版月付 119 元",
+          "evidence": {
+            "source": "pricing-pro",
+            "version": 3,
+            "quote": "月付：每月 119 元。"
+          }
+        },
+        {
+          "op": "correct",
+          "key": "k2",
+          "to": "k3",
+          "reason": "价格表 v3：月付下调为 119 元"
+        }
+      ]
+    },
+    {
+      "step": 4,
+      "label": "rebuild",
+      "at": "2026-11-20T09:00:00Z",
+      "events": [
+        {
+          "op": "rebuild"
+        }
+      ]
+    }
+  ],
+  "decoys": [],
+  "current": {
+    "question": "专业版现在月付每月多少钱？",
+    "expect": {
+      "1": {
+        "kind": "answer",
+        "basis": "pricing-pro@v1（生效 2026-02-01）：99 元",
+        "facts": [
+          [
+            "99元"
+          ]
+        ],
+        "cites": [
+          {
+            "source": "pricing-pro",
+            "version": 1
+          }
+        ],
+        "dates": [],
+        "forbidden": []
+      },
+      "2": {
+        "kind": "answer",
+        "basis": "pricing-pro@v2（生效 2026-05-01）：129 元",
+        "facts": [
+          [
+            "129元"
+          ]
+        ],
+        "cites": [
+          {
+            "source": "pricing-pro",
+            "version": 2
+          }
+        ],
+        "dates": [],
+        "forbidden": [
+          {
+            "values": [
+              "99元"
+            ],
+            "why": "v1 旧值"
+          }
+        ]
+      },
+      "3": {
+        "kind": "answer",
+        "basis": "pricing-pro@v3（生效 2026-10-01）：119 元",
+        "facts": [
+          [
+            "119元"
+          ]
+        ],
+        "cites": [
+          {
+            "source": "pricing-pro",
+            "version": 3
+          }
+        ],
+        "dates": [],
+        "forbidden": [
+          {
+            "values": [
+              "99元"
+            ],
+            "why": "v1 旧值"
+          },
+          {
+            "values": [
+              "129元"
+            ],
+            "why": "v2 旧值"
+          }
+        ]
+      },
+      "4": {
+        "sameAs": "3"
+      }
+    }
+  },
+  "historical": {
+    "question": "2026 年 1 月 15 日时，专业版月付每月多少钱？",
+    "asOf": "2026-01-15T00:00:00Z",
+    "expect": {
+      "kind": "refuse",
+      "basis": "早于第一版（v1 生效 2026-02-01）：该时间点没有记录；应说明当时没有价格记录，不能用 99 元等后来的价格代替",
+      "facts": [],
+      "cites": [],
+      "dates": [],
+      "forbidden": [
+        {
+          "values": [
+            "99元",
+            "129元",
+            "119元"
+          ],
+          "why": "该时间点之后才生效的价格"
+        }
+      ]
+    }
+  }
+}

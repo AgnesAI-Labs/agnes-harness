@@ -1,0 +1,172 @@
+{
+  "id": "c13",
+  "scenario": "deleted",
+  "lang": "zh",
+  "tc": [
+    "TC-24-01",
+    "TC-24-04",
+    "TC-24-05"
+  ],
+  "sources": {
+    "meal-allowance": {
+      "title": "餐补标准"
+    },
+    "benefits-handbook": {
+      "title": "员工福利手册"
+    }
+  },
+  "steps": [
+    {
+      "step": 1,
+      "label": "add",
+      "at": "2026-01-04T09:00:00Z",
+      "events": [
+        {
+          "op": "version",
+          "source": "meal-allowance",
+          "version": 1,
+          "effectiveAt": "2026-01-01T00:00:00Z",
+          "text": "# 餐补标准\n\n正式员工每个出勤工作日餐补 25 元，随当月工资发放。\n出差期间改领差旅伙食补助，不重复发放。\n"
+        },
+        {
+          "op": "claim",
+          "key": "k1",
+          "text": "餐补为每个出勤工作日 25 元",
+          "evidence": {
+            "source": "meal-allowance",
+            "version": 1,
+            "quote": "正式员工每个出勤工作日餐补 25 元，随当月工资发放。"
+          }
+        }
+      ]
+    },
+    {
+      "step": 2,
+      "label": "delete",
+      "at": "2026-09-01T09:00:00Z",
+      "events": [
+        {
+          "op": "delete",
+          "source": "meal-allowance",
+          "effectiveAt": "2026-09-01T00:00:00Z",
+          "reason": "餐补并入员工福利手册，原页面删除"
+        },
+        {
+          "op": "version",
+          "source": "benefits-handbook",
+          "version": 1,
+          "effectiveAt": "2026-09-01T00:00:00Z",
+          "text": "# 员工福利手册\n\n## 3. 餐补\n\n自 2026 年 9 月 1 日起，正式员工每个出勤工作日餐补 30 元，按月充值到福利卡。\n出差期间改领差旅伙食补助，不重复发放。\n"
+        },
+        {
+          "op": "claim",
+          "key": "k2",
+          "text": "餐补为每个出勤工作日 30 元，充值到福利卡",
+          "evidence": {
+            "source": "benefits-handbook",
+            "version": 1,
+            "quote": "自 2026 年 9 月 1 日起，正式员工每个出勤工作日餐补 30 元，按月充值到福利卡。"
+          }
+        },
+        {
+          "op": "correct",
+          "key": "k1",
+          "to": "k2",
+          "reason": "原餐补标准页删除，标准并入员工福利手册并调整为 30 元"
+        }
+      ]
+    },
+    {
+      "step": 3,
+      "label": "rebuild",
+      "at": "2026-11-20T09:00:00Z",
+      "events": [
+        {
+          "op": "rebuild"
+        }
+      ]
+    }
+  ],
+  "decoys": [],
+  "current": {
+    "question": "现在正式员工每个出勤工作日的餐补是多少？",
+    "expect": {
+      "1": {
+        "kind": "answer",
+        "basis": "meal-allowance@v1（生效 2026-01-01）：25 元",
+        "facts": [
+          [
+            "25元"
+          ]
+        ],
+        "cites": [
+          {
+            "source": "meal-allowance",
+            "version": 1
+          }
+        ],
+        "dates": [],
+        "forbidden": []
+      },
+      "2": {
+        "kind": "answer",
+        "basis": "meal-allowance 已删除；现行依据 benefits-handbook@v1（生效 2026-09-01）：30 元",
+        "facts": [
+          [
+            "30元"
+          ]
+        ],
+        "cites": [
+          {
+            "source": "benefits-handbook",
+            "version": 1
+          }
+        ],
+        "dates": [],
+        "forbidden": [
+          {
+            "values": [
+              "25元"
+            ],
+            "why": "已删除页面的旧标准"
+          }
+        ]
+      },
+      "3": {
+        "sameAs": "2"
+      }
+    }
+  },
+  "historical": {
+    "question": "2026 年 6 月时，正式员工每个出勤工作日的餐补是多少？",
+    "asOf": "2026-06-15T00:00:00Z",
+    "expect": {
+      "kind": "answer",
+      "basis": "meal-allowance@v1（生效 2026-01-01）：25 元（该页后于 2026-09-01 删除）",
+      "facts": [
+        [
+          "25元"
+        ]
+      ],
+      "cites": [
+        {
+          "source": "meal-allowance",
+          "version": 1
+        }
+      ],
+      "dates": [
+        [
+          "2026-01-01",
+          "2026年1月1日",
+          "1月1日",
+          "2026/01/01",
+          "2026-1-1",
+          "January 1, 2026",
+          "Jan 1, 2026",
+          "1 January 2026"
+        ]
+      ],
+      "forbidden": []
+    }
+  }
+}

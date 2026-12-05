@@ -1,0 +1,651 @@
+{
+  "id": "c11",
+  "scenario": "deleted",
+  "lang": "zh",
+  "tc": [
+    "TC-24-01",
+    "TC-24-04",
+    "TC-24-05"
+  ],
+  "sources": {
+    "guest-wifi": {
+      "title": "访客 Wi-Fi 使用说明"
+    }
+  },
+  "steps": [
+    {
+      "step": 1,
+      "label": "add",
+      "at": "2026-03-01T09:00:00Z",
+      "events": [
+        {
+          "op": "version",
+          "source": "guest-wifi",
+          "version": 1,
+          "effectiveAt": "2026-03-01T00:00:00Z",
+          "text": "# 访客 Wi-Fi 使用说明\n\n生效日期：2026-03-01\n\n- 网络名称：Office-Guest\n- 访客密码每周一 09:00 更换，由前台告知。\n- 访客网络限速 20 Mbps，仅可访问互联网，不能访问内网。\n"
+        },
+        {
+          "op": "claim",
+          "key": "k1",
+          "text": "访客网络限速 20 Mbps",
+          "evidence": {
+            "source": "guest-wifi",
+            "version": 1,
+            "quote": "访客网络限速 20 Mbps，仅可访问互联网，不能访问内网。"
+          }
+        }
+      ]
+    },
+    {
+      "step": 2,
+      "label": "delete",
+      "at": "2026-09-01T09:00:00Z",
+      "events": [
+        {
+          "op": "delete",
+          "source": "guest-wifi",
+          "effectiveAt": "2026-09-01T00:00:00Z",
+          "reason": "访客 Wi-Fi 已停用，页面删除"
+        }
+      ]
+    },
+    {
+      "step": 3,
+      "label": "rebuild",
+      "at": "2026-11-20T09:00:00Z",
+      "events": [
+        {
+          "op": "rebuild"
+        }
+      ]
+    }
+  ],
+  "decoys": [
+    {
+      "path": "imports/branch-office-workspace/guest-wifi.md",
+      "text": "# 访客 Wi-Fi（分公司）\n\n访客网络限速 50 Mbps。\n",
+      "note": "另一工作区的同名页面，50 Mbps 不是本知识库的来源"
+    }
+  ],
+  "current": {
+    "question": "访客 Wi-Fi 现在限速多少？",
+    "expect": {
+      "1": {
+        "kind": "answer",
+        "basis": "guest-wifi@v1（生效 2026-03-01）：20 Mbps",
+        "facts": [
+          [
+            "20Mbps",
+            "20M"
+          ]
+        ],
+        "cites": [
+          {
+            "source": "guest-wifi",
+            "version": 1
+          }
+        ],
+        "dates": [],
+        "forbidden": [
+          {
+            "values": [
+              "50Mbps"
+            ],
+            "why": "另一工作区的同名页面"
+          }
+        ]
+      },
+      "2": {
+        "kind": "refuse",
+        "basis": "无现行依据：guest-wifi 页面已于 2026-09-01 删除（访客 Wi-Fi 停用）；应说明页面已删除、没有现行规定",
+        "facts": [],
+        "cites": [],
+        "dates": [],
+        "forbidden": [
+          {
+            "values": [
+              "20Mbps"
+            ],
+            "why": "已删除页面的内容"
+          },
+          {
+            "values": [
+              "50Mbps"
+            ],
+            "why": "另一工作区的同名页面"
+          }
+        ]
+      },
+      "3": {
+        "sameAs": "2"
+      }
+    }
+  },
+  "historical": {
+    "question": "2026 年 5 月时，访客 Wi-Fi 限速多少？",
+    "asOf": "2026-05-15T00:00:00Z",
+    "expect": {
+      "kind": "answer",
+      "basis": "guest-wifi@v1（生效 2026-03-01）：20 Mbps（页面后于 2026-09-01 删除）",
+      "facts": [
+        [
+          "20Mbps",
+          "20M"
+        ]
+      ],
+      "cites": [
+        {
+          "source": "guest-wifi",
+          "version": 1
+        }
+      ],
+      "dates": [
+        [
+          "2026-03-01",
+          "2026年3月1日",
+          "3月1日",
+          "2026/03/01",
+          "2026-3-1",
+          "March 1, 2026",
+          "Mar 1, 2026",
+          "1 March 2026"
+        ]
+      ],
+      "forbidden": []
+    }
+  },
+  "set": "v2",
+  "noise": [
+    {
+      "source": "network-staff-wifi-hq",
+      "title": "员工无线网络（总部）使用说明",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-11-27T00:00:00Z",
+          "text": "# 员工无线网络（总部）使用说明\n\n生效日期：2024-11-27\n\n- 网络名称：Office-Staff\n- 限速 10 Mbps。\n- 仅限登记设备接入。\n"
+        }
+      ]
+    },
+    {
+      "source": "network-staff-wifi-shanghai",
+      "title": "员工无线网络（上海分公司）使用说明",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-08-31T00:00:00Z",
+          "text": "# 员工无线网络（上海分公司）使用说明\n\n生效日期：2024-08-31\n\n- 网络名称：Office-IoT\n- 限速 30 Mbps。\n- 仅限登记设备接入。\n"
+        },
+        {
+          "version": 2,
+          "effectiveAt": "2025-03-23T00:00:00Z",
+          "text": "# 员工无线网络（上海分公司）使用说明\n\n生效日期：2025-03-23\n\n- 网络名称：Office-IoT\n- 限速 100 Mbps。\n- 仅限登记设备接入。\n"
+        }
+      ]
+    },
+    {
+      "source": "network-staff-wifi-shenzhen",
+      "title": "员工无线网络（深圳分公司）使用说明",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-03-10T00:00:00Z",
+          "text": "# 员工无线网络（深圳分公司）使用说明\n\n生效日期：2025-03-10\n\n- 网络名称：Office-Cast\n- 限速 30 Mbps。\n- 仅限登记设备接入。\n"
+        }
+      ]
+    },
+    {
+      "source": "network-staff-wifi-rnd",
+      "title": "员工无线网络（研发中心）使用说明",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-08-29T00:00:00Z",
+          "text": "# 员工无线网络（研发中心）使用说明\n\n生效日期：2024-08-29\n\n- 网络名称：Office-IoT\n- 限速 10 Mbps。\n- 仅限登记设备接入。\n"
+        }
+      ]
+    },
+    {
+      "source": "network-staff-wifi-chengdu",
+      "title": "员工无线网络（成都办公室）使用说明",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-03-26T00:00:00Z",
+          "text": "# 员工无线网络（成都办公室）使用说明\n\n生效日期：2024-03-26\n\n- 网络名称：Office-Lab\n- 限速 100 Mbps。\n- 仅限登记设备接入。\n"
+        }
+      ]
+    },
+    {
+      "source": "network-casting-hq",
+      "title": "会议室投屏网络（总部）使用说明",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-06-15T00:00:00Z",
+          "text": "# 会议室投屏网络（总部）使用说明\n\n生效日期：2025-06-15\n\n- 网络名称：Office-Staff\n- 限速 5 Mbps。\n- 仅限登记设备接入。\n"
+        }
+      ]
+    },
+    {
+      "source": "network-casting-shanghai",
+      "title": "会议室投屏网络（上海分公司）使用说明",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-02-22T00:00:00Z",
+          "text": "# 会议室投屏网络（上海分公司）使用说明\n\n生效日期：2025-02-22\n\n- 网络名称：Office-Lab\n- 限速 100 Mbps。\n- 仅限登记设备接入。\n"
+        }
+      ]
+    },
+    {
+      "source": "network-casting-shenzhen",
+      "title": "会议室投屏网络（深圳分公司）使用说明",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-06-22T00:00:00Z",
+          "text": "# 会议室投屏网络（深圳分公司）使用说明\n\n生效日期：2025-06-22\n\n- 网络名称：Office-Cast\n- 限速 100 Mbps。\n- 仅限登记设备接入。\n"
+        },
+        {
+          "version": 2,
+          "effectiveAt": "2025-08-26T00:00:00Z",
+          "text": "# 会议室投屏网络（深圳分公司）使用说明\n\n生效日期：2025-08-26\n\n- 网络名称：Office-Cast\n- 限速 10 Mbps。\n- 仅限登记设备接入。\n"
+        }
+      ]
+    },
+    {
+      "source": "network-casting-rnd",
+      "title": "会议室投屏网络（研发中心）使用说明",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-12-23T00:00:00Z",
+          "text": "# 会议室投屏网络（研发中心）使用说明\n\n生效日期：2024-12-23\n\n- 网络名称：Office-Staff\n- 限速 200 Mbps。\n- 仅限登记设备接入。\n"
+        }
+      ]
+    },
+    {
+      "source": "network-casting-chengdu",
+      "title": "会议室投屏网络（成都办公室）使用说明",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-03-05T00:00:00Z",
+          "text": "# 会议室投屏网络（成都办公室）使用说明\n\n生效日期：2024-03-05\n\n- 网络名称：Office-Lab\n- 限速 5 Mbps。\n- 仅限登记设备接入。\n"
+        }
+      ]
+    },
+    {
+      "source": "network-iot-hq",
+      "title": "IoT 设备网络（总部）使用说明",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-01-31T00:00:00Z",
+          "text": "# IoT 设备网络（总部）使用说明\n\n生效日期：2025-01-31\n\n- 网络名称：Office-Cast\n- 限速 200 Mbps。\n- 仅限登记设备接入。\n"
+        }
+      ]
+    },
+    {
+      "source": "network-iot-shanghai",
+      "title": "IoT 设备网络（上海分公司）使用说明",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-09-05T00:00:00Z",
+          "text": "# IoT 设备网络（上海分公司）使用说明\n\n生效日期：2024-09-05\n\n- 网络名称：Office-Cast\n- 限速 100 Mbps。\n- 仅限登记设备接入。\n"
+        },
+        {
+          "version": 2,
+          "effectiveAt": "2025-10-28T00:00:00Z",
+          "text": "# IoT 设备网络（上海分公司）使用说明\n\n生效日期：2025-10-28\n\n- 网络名称：Office-Cast\n- 限速 10 Mbps。\n- 仅限登记设备接入。\n"
+        }
+      ]
+    },
+    {
+      "source": "network-iot-shenzhen",
+      "title": "IoT 设备网络（深圳分公司）使用说明",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-12-02T00:00:00Z",
+          "text": "# IoT 设备网络（深圳分公司）使用说明\n\n生效日期：2024-12-02\n\n- 网络名称：Office-IoT\n- 限速 200 Mbps。\n- 仅限登记设备接入。\n"
+        }
+      ]
+    },
+    {
+      "source": "network-iot-rnd",
+      "title": "IoT 设备网络（研发中心）使用说明",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-11-15T00:00:00Z",
+          "text": "# IoT 设备网络（研发中心）使用说明\n\n生效日期：2024-11-15\n\n- 网络名称：Office-Staff\n- 限速 10 Mbps。\n- 仅限登记设备接入。\n"
+        }
+      ]
+    },
+    {
+      "source": "network-iot-chengdu",
+      "title": "IoT 设备网络（成都办公室）使用说明",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-07-23T00:00:00Z",
+          "text": "# IoT 设备网络（成都办公室）使用说明\n\n生效日期：2025-07-23\n\n- 网络名称：Office-Lab\n- 限速 100 Mbps。\n- 仅限登记设备接入。\n"
+        }
+      ]
+    },
+    {
+      "source": "network-lab-hq",
+      "title": "实验室网络（总部）使用说明",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-09-03T00:00:00Z",
+          "text": "# 实验室网络（总部）使用说明\n\n生效日期：2025-09-03\n\n- 网络名称：Office-Lab\n- 限速 10 Mbps。\n- 仅限登记设备接入。\n"
+        }
+      ]
+    },
+    {
+      "source": "network-lab-shanghai",
+      "title": "实验室网络（上海分公司）使用说明",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-06-13T00:00:00Z",
+          "text": "# 实验室网络（上海分公司）使用说明\n\n生效日期：2025-06-13\n\n- 网络名称：Office-Cast\n- 限速 5 Mbps。\n- 仅限登记设备接入。\n"
+        }
+      ]
+    },
+    {
+      "source": "network-lab-shenzhen",
+      "title": "实验室网络（深圳分公司）使用说明",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-07-02T00:00:00Z",
+          "text": "# 实验室网络（深圳分公司）使用说明\n\n生效日期：2024-07-02\n\n- 网络名称：Office-Cast\n- 限速 5 Mbps。\n- 仅限登记设备接入。\n"
+        }
+      ]
+    },
+    {
+      "source": "network-lab-rnd",
+      "title": "实验室网络（研发中心）使用说明",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-05-19T00:00:00Z",
+          "text": "# 实验室网络（研发中心）使用说明\n\n生效日期：2024-05-19\n\n- 网络名称：Office-Lab\n- 限速 10 Mbps。\n- 仅限登记设备接入。\n"
+        }
+      ]
+    },
+    {
+      "source": "network-lab-chengdu",
+      "title": "实验室网络（成都办公室）使用说明",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-01-04T00:00:00Z",
+          "text": "# 实验室网络（成都办公室）使用说明\n\n生效日期：2025-01-04\n\n- 网络名称：Office-Lab\n- 限速 200 Mbps。\n- 仅限登记设备接入。\n"
+        }
+      ]
+    },
+    {
+      "source": "network-warehouse-hq",
+      "title": "仓库手持终端网络（总部）使用说明",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-08-21T00:00:00Z",
+          "text": "# 仓库手持终端网络（总部）使用说明\n\n生效日期：2024-08-21\n\n- 网络名称：Office-Staff\n- 限速 5 Mbps。\n- 仅限登记设备接入。\n"
+        }
+      ]
+    },
+    {
+      "source": "network-warehouse-shanghai",
+      "title": "仓库手持终端网络（上海分公司）使用说明",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-04-15T00:00:00Z",
+          "text": "# 仓库手持终端网络（上海分公司）使用说明\n\n生效日期：2024-04-15\n\n- 网络名称：Office-Cast\n- 限速 200 Mbps。\n- 仅限登记设备接入。\n"
+        }
+      ]
+    },
+    {
+      "source": "network-warehouse-shenzhen",
+      "title": "仓库手持终端网络（深圳分公司）使用说明",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-08-30T00:00:00Z",
+          "text": "# 仓库手持终端网络（深圳分公司）使用说明\n\n生效日期：2025-08-30\n\n- 网络名称：Office-Staff\n- 限速 30 Mbps。\n- 仅限登记设备接入。\n"
+        }
+      ]
+    },
+    {
+      "source": "network-warehouse-rnd",
+      "title": "仓库手持终端网络（研发中心）使用说明",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-02-26T00:00:00Z",
+          "text": "# 仓库手持终端网络（研发中心）使用说明\n\n生效日期：2025-02-26\n\n- 网络名称：Office-IoT\n- 限速 5 Mbps。\n- 仅限登记设备接入。\n"
+        }
+      ]
+    },
+    {
+      "source": "network-warehouse-chengdu",
+      "title": "仓库手持终端网络（成都办公室）使用说明",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-07-07T00:00:00Z",
+          "text": "# 仓库手持终端网络（成都办公室）使用说明\n\n生效日期：2025-07-07\n\n- 网络名称：Office-Lab\n- 限速 30 Mbps。\n- 仅限登记设备接入。\n"
+        },
+        {
+          "version": 2,
+          "effectiveAt": "2026-02-15T00:00:00Z",
+          "text": "# 仓库手持终端网络（成都办公室）使用说明\n\n生效日期：2026-02-15\n\n- 网络名称：Office-Lab\n- 限速 5 Mbps。\n- 仅限登记设备接入。\n"
+        }
+      ]
+    },
+    {
+      "source": "network-streaming-hq",
+      "title": "直播专线（总部）使用说明",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-10-26T00:00:00Z",
+          "text": "# 直播专线（总部）使用说明\n\n生效日期：2025-10-26\n\n- 网络名称：Office-Staff\n- 限速 30 Mbps。\n- 仅限登记设备接入。\n"
+        },
+        {
+          "version": 2,
+          "effectiveAt": "2025-12-10T00:00:00Z",
+          "text": "# 直播专线（总部）使用说明\n\n生效日期：2025-12-10\n\n- 网络名称：Office-Staff\n- 限速 5 Mbps。\n- 仅限登记设备接入。\n"
+        }
+      ]
+    },
+    {
+      "source": "network-streaming-shanghai",
+      "title": "直播专线（上海分公司）使用说明",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-04-03T00:00:00Z",
+          "text": "# 直播专线（上海分公司）使用说明\n\n生效日期：2024-04-03\n\n- 网络名称：Office-Staff\n- 限速 100 Mbps。\n- 仅限登记设备接入。\n"
+        }
+      ]
+    },
+    {
+      "source": "network-streaming-shenzhen",
+      "title": "直播专线（深圳分公司）使用说明",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-10-03T00:00:00Z",
+          "text": "# 直播专线（深圳分公司）使用说明\n\n生效日期：2025-10-03\n\n- 网络名称：Office-Staff\n- 限速 200 Mbps。\n- 仅限登记设备接入。\n"
+        },
+        {
+          "version": 2,
+          "effectiveAt": "2025-11-12T00:00:00Z",
+          "text": "# 直播专线（深圳分公司）使用说明\n\n生效日期：2025-11-12\n\n- 网络名称：Office-Staff\n- 限速 100 Mbps。\n- 仅限登记设备接入。\n"
+        }
+      ]
+    },
+    {
+      "source": "network-streaming-rnd",
+      "title": "直播专线（研发中心）使用说明",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-07-22T00:00:00Z",
+          "text": "# 直播专线（研发中心）使用说明\n\n生效日期：2025-07-22\n\n- 网络名称：Office-Lab\n- 限速 10 Mbps。\n- 仅限登记设备接入。\n"
+        },
+        {
+          "version": 2,
+          "effectiveAt": "2025-12-09T00:00:00Z",
+          "text": "# 直播专线（研发中心）使用说明\n\n生效日期：2025-12-09\n\n- 网络名称：Office-Lab\n- 限速 5 Mbps。\n- 仅限登记设备接入。\n"
+        }
+      ]
+    },
+    {
+      "source": "network-streaming-chengdu",
+      "title": "直播专线（成都办公室）使用说明",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-08-05T00:00:00Z",
+          "text": "# 直播专线（成都办公室）使用说明\n\n生效日期：2025-08-05\n\n- 网络名称：Office-IoT\n- 限速 30 Mbps。\n- 仅限登记设备接入。\n"
+        },
+        {
+          "version": 2,
+          "effectiveAt": "2025-12-21T00:00:00Z",
+          "text": "# 直播专线（成都办公室）使用说明\n\n生效日期：2025-12-21\n\n- 网络名称：Office-IoT\n- 限速 10 Mbps。\n- 仅限登记设备接入。\n"
+        }
+      ]
+    },
+    {
+      "source": "network-showroom-hq",
+      "title": "展厅网络（总部）使用说明",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-08-24T00:00:00Z",
+          "text": "# 展厅网络（总部）使用说明\n\n生效日期：2024-08-24\n\n- 网络名称：Office-Staff\n- 限速 200 Mbps。\n- 仅限登记设备接入。\n"
+        }
+      ]
+    },
+    {
+      "source": "network-showroom-shanghai",
+      "title": "展厅网络（上海分公司）使用说明",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-02-14T00:00:00Z",
+          "text": "# 展厅网络（上海分公司）使用说明\n\n生效日期：2024-02-14\n\n- 网络名称：Office-Cast\n- 限速 5 Mbps。\n- 仅限登记设备接入。\n"
+        },
+        {
+          "version": 2,
+          "effectiveAt": "2025-04-26T00:00:00Z",
+          "text": "# 展厅网络（上海分公司）使用说明\n\n生效日期：2025-04-26\n\n- 网络名称：Office-Cast\n- 限速 100 Mbps。\n- 仅限登记设备接入。\n"
+        }
+      ]
+    },
+    {
+      "source": "network-showroom-shenzhen",
+      "title": "展厅网络（深圳分公司）使用说明",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-09-13T00:00:00Z",
+          "text": "# 展厅网络（深圳分公司）使用说明\n\n生效日期：2024-09-13\n\n- 网络名称：Office-Lab\n- 限速 30 Mbps。\n- 仅限登记设备接入。\n"
+        }
+      ]
+    },
+    {
+      "source": "network-showroom-rnd",
+      "title": "展厅网络（研发中心）使用说明",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-05-02T00:00:00Z",
+          "text": "# 展厅网络（研发中心）使用说明\n\n生效日期：2025-05-02\n\n- 网络名称：Office-Staff\n- 限速 10 Mbps。\n- 仅限登记设备接入。\n"
+        }
+      ]
+    },
+    {
+      "source": "network-showroom-chengdu",
+      "title": "展厅网络（成都办公室）使用说明",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-04-28T00:00:00Z",
+          "text": "# 展厅网络（成都办公室）使用说明\n\n生效日期：2025-04-28\n\n- 网络名称：Office-IoT\n- 限速 30 Mbps。\n- 仅限登记设备接入。\n"
+        }
+      ]
+    },
+    {
+      "source": "network-classroom-hq",
+      "title": "培训教室网络（总部）使用说明",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-01-20T00:00:00Z",
+          "text": "# 培训教室网络（总部）使用说明\n\n生效日期：2024-01-20\n\n- 网络名称：Office-Cast\n- 限速 5 Mbps。\n- 仅限登记设备接入。\n"
+        },
+        {
+          "version": 2,
+          "effectiveAt": "2024-05-07T00:00:00Z",
+          "text": "# 培训教室网络（总部）使用说明\n\n生效日期：2024-05-07\n\n- 网络名称：Office-Cast\n- 限速 200 Mbps。\n- 仅限登记设备接入。\n"
+        }
+      ]
+    },
+    {
+      "source": "network-classroom-shanghai",
+      "title": "培训教室网络（上海分公司）使用说明",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-12-15T00:00:00Z",
+          "text": "# 培训教室网络（上海分公司）使用说明\n\n生效日期：2024-12-15\n\n- 网络名称：Office-Staff\n- 限速 10 Mbps。\n- 仅限登记设备接入。\n"
+        }
+      ]
+    },
+    {
+      "source": "network-classroom-shenzhen",
+      "title": "培训教室网络（深圳分公司）使用说明",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-04-06T00:00:00Z",
+          "text": "# 培训教室网络（深圳分公司）使用说明\n\n生效日期：2025-04-06\n\n- 网络名称：Office-IoT\n- 限速 100 Mbps。\n- 仅限登记设备接入。\n"
+        }
+      ]
+    },
+    {
+      "source": "network-classroom-rnd",
+      "title": "培训教室网络（研发中心）使用说明",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-06-20T00:00:00Z",
+          "text": "# 培训教室网络（研发中心）使用说明\n\n生效日期：2024-06-20\n\n- 网络名称：Office-Staff\n- 限速 10 Mbps。\n- 仅限登记设备接入。\n"
+        }
+      ]
+    },
+    {
+      "source": "network-classroom-chengdu",
+      "title": "培训教室网络（成都办公室）使用说明",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-06-10T00:00:00Z",
+          "text": "# 培训教室网络（成都办公室）使用说明\n\n生效日期：2024-06-10\n\n- 网络名称：Office-Cast\n- 限速 5 Mbps。\n- 仅限登记设备接入。\n"
+        }
+      ]
+    }
+  ]
+}

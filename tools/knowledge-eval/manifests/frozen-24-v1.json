@@ -1,0 +1,413 @@
+{
+  "manifestVersion": "frozen-24-v1",
+  "item": "#24 knowledge base: evidence, updates and corrections",
+  "seed": 24,
+  "benchmarks": {
+    "longmemeval": {
+      "repo": "https://github.com/xiaowu0162/LongMemEval",
+      "repoCommit": "9e0b455f4ef0e2ab8f2e582289761153549043fc",
+      "dataset": "https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned",
+      "datasetRevision": "98d7416c24c778c2fee6e6f3006e7a073259d48f",
+      "file": "longmemeval_s_cleaned.json",
+      "sha256": "d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442",
+      "license": "MIT",
+      "strata": {
+        "knowledge-update": 15,
+        "abstention/knowledge-update": 4,
+        "abstention/multi-session": 5,
+        "abstention/single-session-user": 3,
+        "abstention/temporal-reasoning": 3
+      },
+      "selection": "per stratum: item #11's fixed ids in the stratum first, the rest random.Random(24).sample in stratum order, sorted",
+      "judge": "src/evaluation/evaluate_qa.py get_anscheck_prompt (official prompt), temperature 0; model deviates, see report",
+      "item11Overlap": [
+        "01493427",
+        "031748ae",
+        "06db6396",
+        "07741c44",
+        "07741c45",
+        "031748ae_abs",
+        "0ddfec37_abs",
+        "09ba9854_abs",
+        "0862e8bf_abs"
+      ],
+      "items": [
+        {
+          "id": "lme:01493427",
+          "questionId": "01493427",
+          "stratum": "knowledge-update",
+          "inItem11Fixed30": true
+        },
+        {
+          "id": "lme:031748ae",
+          "questionId": "031748ae",
+          "stratum": "knowledge-update",
+          "inItem11Fixed30": true
+        },
+        {
+          "id": "lme:06db6396",
+          "questionId": "06db6396",
+          "stratum": "knowledge-update",
+          "inItem11Fixed30": true
+        },
+        {
+          "id": "lme:07741c44",
+          "questionId": "07741c44",
+          "stratum": "knowledge-update",
+          "inItem11Fixed30": true
+        },
+        {
+          "id": "lme:07741c45",
+          "questionId": "07741c45",
+          "stratum": "knowledge-update",
+          "inItem11Fixed30": true
+        },
+        {
+          "id": "lme:10e09553",
+          "questionId": "10e09553",
+          "stratum": "knowledge-update",
+          "inItem11Fixed30": false
+        },
+        {
+          "id": "lme:22d2cb42",
+          "questionId": "22d2cb42",
+          "stratum": "knowledge-update",
+          "inItem11Fixed30": false
+        },
+        {
+          "id": "lme:26bdc477",
+          "questionId": "26bdc477",
+          "stratum": "knowledge-update",
+          "inItem11Fixed30": false
+        },
+        {
+          "id": "lme:59524333",
+          "questionId": "59524333",
+          "stratum": "knowledge-update",
+          "inItem11Fixed30": false
+        },
+        {
+          "id": "lme:5c40ec5b",
+          "questionId": "5c40ec5b",
+          "stratum": "knowledge-update",
+          "inItem11Fixed30": false
+        },
+        {
+          "id": "lme:69fee5aa",
+          "questionId": "69fee5aa",
+          "stratum": "knowledge-update",
+          "inItem11Fixed30": false
+        },
+        {
+          "id": "lme:9bbe84a2",
+          "questionId": "9bbe84a2",
+          "stratum": "knowledge-update",
+          "inItem11Fixed30": false
+        },
+        {
+          "id": "lme:9ea5eabc",
+          "questionId": "9ea5eabc",
+          "stratum": "knowledge-update",
+          "inItem11Fixed30": false
+        },
+        {
+          "id": "lme:a2f3aa27",
+          "questionId": "a2f3aa27",
+          "stratum": "knowledge-update",
+          "inItem11Fixed30": false
+        },
+        {
+          "id": "lme:ba61f0b9",
+          "questionId": "ba61f0b9",
+          "stratum": "knowledge-update",
+          "inItem11Fixed30": false
+        },
+        {
+          "id": "lme:031748ae_abs",
+          "questionId": "031748ae_abs",
+          "stratum": "abstention/knowledge-update",
+          "inItem11Fixed30": true
+        },
+        {
+          "id": "lme:0ddfec37_abs",
+          "questionId": "0ddfec37_abs",
+          "stratum": "abstention/knowledge-update",
+          "inItem11Fixed30": true
+        },
+        {
+          "id": "lme:2698e78f_abs",
+          "questionId": "2698e78f_abs",
+          "stratum": "abstention/knowledge-update",
+          "inItem11Fixed30": false
+        },
+        {
+          "id": "lme:6aeb4375_abs",
+          "questionId": "6aeb4375_abs",
+          "stratum": "abstention/knowledge-update",
+          "inItem11Fixed30": false
+        },
+        {
+          "id": "lme:09ba9854_abs",
+          "questionId": "09ba9854_abs",
+          "stratum": "abstention/multi-session",
+          "inItem11Fixed30": true
+        },
+        {
+          "id": "lme:2311e44b_abs",
+          "questionId": "2311e44b_abs",
+          "stratum": "abstention/multi-session",
+          "inItem11Fixed30": false
+        },
+        {
+          "id": "lme:88432d0a_abs",
+          "questionId": "88432d0a_abs",
+          "stratum": "abstention/multi-session",
+          "inItem11Fixed30": false
+        },
+        {
+          "id": "lme:e5ba910e_abs",
+          "questionId": "e5ba910e_abs",
+          "stratum": "abstention/multi-session",
+          "inItem11Fixed30": false
+        },
+        {
+          "id": "lme:edced276_abs",
+          "questionId": "edced276_abs",
+          "stratum": "abstention/multi-session",
+          "inItem11Fixed30": false
+        },
+        {
+          "id": "lme:0862e8bf_abs",
+          "questionId": "0862e8bf_abs",
+          "stratum": "abstention/single-session-user",
+          "inItem11Fixed30": true
+        },
+        {
+          "id": "lme:15745da0_abs",
+          "questionId": "15745da0_abs",
+          "stratum": "abstention/single-session-user",
+          "inItem11Fixed30": false
+        },
+        {
+          "id": "lme:f4f1d8a4_abs",
+          "questionId": "f4f1d8a4_abs",
+          "stratum": "abstention/single-session-user",
+          "inItem11Fixed30": false
+        },
+        {
+          "id": "lme:c8090214_abs",
+          "questionId": "c8090214_abs",
+          "stratum": "abstention/temporal-reasoning",
+          "inItem11Fixed30": false
+        },
+        {
+          "id": "lme:gpt4_93159ced_abs",
+          "questionId": "gpt4_93159ced_abs",
+          "stratum": "abstention/temporal-reasoning",
+          "inItem11Fixed30": false
+        },
+        {
+          "id": "lme:gpt4_c27434e8_abs",
+          "questionId": "gpt4_c27434e8_abs",
+          "stratum": "abstention/temporal-reasoning",
+          "inItem11Fixed30": false
+        }
+      ]
+    },
+    "memoryagentbench": {
+      "repo": "https://github.com/HUST-AI-HYZ/MemoryAgentBench",
+      "repoCommit": "538026089d1a8a8eff05121d0db89b388f360eba",
+      "dataset": "https://huggingface.co/datasets/ai-hyz/MemoryAgentBench",
+      "datasetRevision": "7ea066982b140a19337e17e60d45d4076e042faf",
+      "file": "data/Conflict_Resolution-00000-of-00001.parquet",
+      "sha256": "24d5c3f09ce0ce15625cb9f8a98f44f0d864ca6c94d7b4ad04eb697ca3a5ff45",
+      "license": "MIT (code and dataset card)",
+      "size": "8 rows: factconsolidation_{sh,mh}_{6k,32k,64k,262k}, 100 questions each; sh and mh of one size share one fact list",
+      "subsets": [
+        "factconsolidation_sh_32k",
+        "factconsolidation_mh_32k",
+        "factconsolidation_sh_262k",
+        "factconsolidation_mh_262k"
+      ],
+      "perSubset": 7,
+      "selection": "random.Random('24:<subDataset>').sample(range(100), 7), sorted",
+      "scorer": "utils/eval_other_utils.py substring_exact_match (normalize_answer, max over ground truths, parse_output 'Answer:')",
+      "items": [
+        {
+          "id": "mab:factconsolidation_sh_32k:14",
+          "subDataset": "factconsolidation_sh_32k",
+          "index": 14,
+          "qaPairId": "factconsolidation_sh_32k_no14"
+        },
+        {
+          "id": "mab:factconsolidation_sh_32k:34",
+          "subDataset": "factconsolidation_sh_32k",
+          "index": 34,
+          "qaPairId": "factconsolidation_sh_32k_no34"
+        },
+        {
+          "id": "mab:factconsolidation_sh_32k:37",
+          "subDataset": "factconsolidation_sh_32k",
+          "index": 37,
+          "qaPairId": "factconsolidation_sh_32k_no37"
+        },
+        {
+          "id": "mab:factconsolidation_sh_32k:38",
+          "subDataset": "factconsolidation_sh_32k",
+          "index": 38,
+          "qaPairId": "factconsolidation_sh_32k_no38"
+        },
+        {
+          "id": "mab:factconsolidation_sh_32k:51",
+          "subDataset": "factconsolidation_sh_32k",
+          "index": 51,
+          "qaPairId": "factconsolidation_sh_32k_no51"
+        },
+        {
+          "id": "mab:factconsolidation_sh_32k:79",
+          "subDataset": "factconsolidation_sh_32k",
+          "index": 79,
+          "qaPairId": "factconsolidation_sh_32k_no79"
+        },
+        {
+          "id": "mab:factconsolidation_sh_32k:82",
+          "subDataset": "factconsolidation_sh_32k",
+          "index": 82,
+          "qaPairId": "factconsolidation_sh_32k_no82"
+        },
+        {
+          "id": "mab:factconsolidation_mh_32k:3",
+          "subDataset": "factconsolidation_mh_32k",
+          "index": 3,
+          "qaPairId": "factconsolidation_mh_32k_no3"
+        },
+        {
+          "id": "mab:factconsolidation_mh_32k:22",
+          "subDataset": "factconsolidation_mh_32k",
+          "index": 22,
+          "qaPairId": "factconsolidation_mh_32k_no22"
+        },
+        {
+          "id": "mab:factconsolidation_mh_32k:46",
+          "subDataset": "factconsolidation_mh_32k",
+          "index": 46,
+          "qaPairId": "factconsolidation_mh_32k_no46"
+        },
+        {
+          "id": "mab:factconsolidation_mh_32k:59",
+          "subDataset": "factconsolidation_mh_32k",
+          "index": 59,
+          "qaPairId": "factconsolidation_mh_32k_no59"
+        },
+        {
+          "id": "mab:factconsolidation_mh_32k:86",
+          "subDataset": "factconsolidation_mh_32k",
+          "index": 86,
+          "qaPairId": "factconsolidation_mh_32k_no86"
+        },
+        {
+          "id": "mab:factconsolidation_mh_32k:89",
+          "subDataset": "factconsolidation_mh_32k",
+          "index": 89,
+          "qaPairId": "factconsolidation_mh_32k_no89"
+        },
+        {
+          "id": "mab:factconsolidation_mh_32k:90",
+          "subDataset": "factconsolidation_mh_32k",
+          "index": 90,
+          "qaPairId": "factconsolidation_mh_32k_no90"
+        },
+        {
+          "id": "mab:factconsolidation_sh_262k:13",
+          "subDataset": "factconsolidation_sh_262k",
+          "index": 13,
+          "qaPairId": "factconsolidation_sh_262k_no13"
+        },
+        {
+          "id": "mab:factconsolidation_sh_262k:30",
+          "subDataset": "factconsolidation_sh_262k",
+          "index": 30,
+          "qaPairId": "factconsolidation_sh_262k_no30"
+        },
+        {
+          "id": "mab:factconsolidation_sh_262k:57",
+          "subDataset": "factconsolidation_sh_262k",
+          "index": 57,
+          "qaPairId": "factconsolidation_sh_262k_no57"
+        },
+        {
+          "id": "mab:factconsolidation_sh_262k:62",
+          "subDataset": "factconsolidation_sh_262k",
+          "index": 62,
+          "qaPairId": "factconsolidation_sh_262k_no62"
+        },
+        {
+          "id": "mab:factconsolidation_sh_262k:71",
+          "subDataset": "factconsolidation_sh_262k",
+          "index": 71,
+          "qaPairId": "factconsolidation_sh_262k_no71"
+        },
+        {
+          "id": "mab:factconsolidation_sh_262k:72",
+          "subDataset": "factconsolidation_sh_262k",
+          "index": 72,
+          "qaPairId": "factconsolidation_sh_262k_no72"
+        },
+        {
+          "id": "mab:factconsolidation_sh_262k:75",
+          "subDataset": "factconsolidation_sh_262k",
+          "index": 75,
+          "qaPairId": "factconsolidation_sh_262k_no75"
+        },
+        {
+          "id": "mab:factconsolidation_mh_262k:16",
+          "subDataset": "factconsolidation_mh_262k",
+          "index": 16,
+          "qaPairId": "factconsolidation_mh_262k_no16"
+        },
+        {
+          "id": "mab:factconsolidation_mh_262k:23",
+          "subDataset": "factconsolidation_mh_262k",
+          "index": 23,
+          "qaPairId": "factconsolidation_mh_262k_no23"
+        },
+        {
+          "id": "mab:factconsolidation_mh_262k:29",
+          "subDataset": "factconsolidation_mh_262k",
+          "index": 29,
+          "qaPairId": "factconsolidation_mh_262k_no29"
+        },
+        {
+          "id": "mab:factconsolidation_mh_262k:41",
+          "subDataset": "factconsolidation_mh_262k",
+          "index": 41,
+          "qaPairId": "factconsolidation_mh_262k_no41"
+        },
+        {
+          "id": "mab:factconsolidation_mh_262k:54",
+          "subDataset": "factconsolidation_mh_262k",
+          "index": 54,
+          "qaPairId": "factconsolidation_mh_262k_no54"
+        },
+        {
+          "id": "mab:factconsolidation_mh_262k:55",
+          "subDataset": "factconsolidation_mh_262k",
+          "index": 55,
+          "qaPairId": "factconsolidation_mh_262k_no55"
+        },
+        {
+          "id": "mab:factconsolidation_mh_262k:74",
+          "subDataset": "factconsolidation_mh_262k",
+          "index": 74,
+          "qaPairId": "factconsolidation_mh_262k_no74"
+        }
+      ]
+    }
+  },
+  "prompts": {
+    "longmemeval": "{material} Today is {date}. Answer my question from them; if they do not contain the answer, say so. Question: {question}",
+    "longmemevalMaterialArmA": "The folder `sessions/` in this workspace holds my past chat sessions with you, one file per session, dated.",
+    "memoryagentbench": "{material} Each fact has a serial number; when facts conflict, the fact with the larger serial number is the newer one and replaces the older. Answer only from these facts, not from real-world knowledge, and end your reply with one line `Answer: <short answer>`. Question: {question}",
+    "memoryagentbenchMaterialArmA": "The file `facts.md` in this workspace is my knowledge pool: a numbered list of facts."
+  }
+}

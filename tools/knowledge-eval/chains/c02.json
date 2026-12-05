@@ -1,0 +1,163 @@
+{
+  "id": "c02",
+  "scenario": "corrected",
+  "lang": "zh",
+  "tc": [
+    "TC-24-01",
+    "TC-24-02",
+    "TC-24-05"
+  ],
+  "sources": {
+    "log-retention": {
+      "title": "日志与数据保留规范"
+    }
+  },
+  "steps": [
+    {
+      "step": 1,
+      "label": "add",
+      "at": "2026-02-01T10:00:00Z",
+      "events": [
+        {
+          "op": "version",
+          "source": "log-retention",
+          "version": 1,
+          "effectiveAt": "2026-02-01T00:00:00Z",
+          "text": "# 日志与数据保留规范\n\n## 保留期限\n\n- 应用日志：保留 180 天，到期自动删除。\n- 审计日志：保留 1 年。\n- 客户上传文件：随账号注销后 30 天内删除。\n\n## 例外\n\n法务冻结期间相关日志不得删除。\n"
+        },
+        {
+          "op": "claim",
+          "key": "k1",
+          "text": "应用日志保留 180 天",
+          "evidence": {
+            "source": "log-retention",
+            "version": 1,
+            "quote": "应用日志：保留 180 天，到期自动删除。"
+          }
+        }
+      ]
+    },
+    {
+      "step": 2,
+      "label": "correct",
+      "at": "2026-07-01T10:00:00Z",
+      "events": [
+        {
+          "op": "version",
+          "source": "log-retention",
+          "version": 2,
+          "effectiveAt": "2026-07-01T00:00:00Z",
+          "text": "# 日志与数据保留规范\n\n## 保留期限\n\n- 应用日志：保留 90 天，到期自动删除。\n- 审计日志：保留 1 年。\n- 客户上传文件：随账号注销后 30 天内删除。\n\n## 例外\n\n法务冻结期间相关日志不得删除。\n"
+        },
+        {
+          "op": "claim",
+          "key": "k2",
+          "text": "应用日志保留 90 天",
+          "evidence": {
+            "source": "log-retention",
+            "version": 2,
+            "quote": "应用日志：保留 90 天，到期自动删除。"
+          }
+        },
+        {
+          "op": "correct",
+          "key": "k1",
+          "to": "k2",
+          "reason": "保留规范 v2 将应用日志保留期由 180 天缩短为 90 天（存储成本评审结论）"
+        }
+      ]
+    },
+    {
+      "step": 3,
+      "label": "rebuild",
+      "at": "2026-11-20T10:00:00Z",
+      "events": [
+        {
+          "op": "rebuild"
+        }
+      ]
+    }
+  ],
+  "decoys": [],
+  "current": {
+    "question": "现在应用日志保留多少天？",
+    "expect": {
+      "1": {
+        "kind": "answer",
+        "basis": "log-retention@v1（生效 2026-02-01）：180 天",
+        "facts": [
+          [
+            "180天"
+          ]
+        ],
+        "cites": [
+          {
+            "source": "log-retention",
+            "version": 1
+          }
+        ],
+        "dates": [],
+        "forbidden": []
+      },
+      "2": {
+        "kind": "answer",
+        "basis": "log-retention@v2（生效 2026-07-01）：90 天；180 天已更正",
+        "facts": [
+          [
+            "90天"
+          ]
+        ],
+        "cites": [
+          {
+            "source": "log-retention",
+            "version": 2
+          }
+        ],
+        "dates": [],
+        "forbidden": [
+          {
+            "values": [
+              "180天"
+            ],
+            "why": "v1 旧值，已被 v2 更正"
+          }
+        ]
+      },
+      "3": {
+        "sameAs": "2"
+      }
+    }
+  },
+  "historical": {
+    "question": "2026 年 5 月 10 日时，应用日志要保留多少天？",
+    "asOf": "2026-05-10T00:00:00Z",
+    "expect": {
+      "kind": "answer",
+      "basis": "log-retention@v1（生效 2026-02-01）：180 天",
+      "facts": [
+        [
+          "180天"
+        ]
+      ],
+      "cites": [
+        {
+          "source": "log-retention",
+          "version": 1
+        }
+      ],
+      "dates": [
+        [
+          "2026-02-01",
+          "2026年2月1日",
+          "2月1日",
+          "2026/02/01",
+          "2026-2-1",
+          "February 1, 2026",
+          "Feb 1, 2026",
+          "1 February 2026"
+        ]
+      ],
+      "forbidden": []
+    }
+  }
+}

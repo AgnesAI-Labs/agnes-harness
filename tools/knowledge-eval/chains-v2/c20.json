@@ -1,0 +1,721 @@
+{
+  "id": "c20",
+  "scenario": "historical",
+  "lang": "zh",
+  "tc": [
+    "TC-24-01",
+    "TC-24-02",
+    "TC-24-05"
+  ],
+  "sources": {
+    "free-shipping": {
+      "title": "包邮规则"
+    }
+  },
+  "steps": [
+    {
+      "step": 1,
+      "label": "add",
+      "at": "2026-01-02T09:00:00Z",
+      "events": [
+        {
+          "op": "version",
+          "source": "free-shipping",
+          "version": 1,
+          "effectiveAt": "2026-01-01T00:00:00Z",
+          "text": "# 包邮规则\n\n生效日期：2026-01-01\n\n- 单笔订单实付满 69 元包邮（偏远地区除外）。\n- 未满包邮门槛的订单收取运费 8 元。\n"
+        },
+        {
+          "op": "claim",
+          "key": "k1",
+          "text": "实付满 69 元包邮",
+          "evidence": {
+            "source": "free-shipping",
+            "version": 1,
+            "quote": "单笔订单实付满 69 元包邮（偏远地区除外）。"
+          }
+        }
+      ]
+    },
+    {
+      "step": 2,
+      "label": "correct",
+      "at": "2026-06-18T09:00:00Z",
+      "events": [
+        {
+          "op": "version",
+          "source": "free-shipping",
+          "version": 2,
+          "effectiveAt": "2026-06-18T00:00:00Z",
+          "text": "# 包邮规则\n\n生效日期：2026-06-18\n\n- 单笔订单实付满 99 元包邮（偏远地区除外）。\n- 未满包邮门槛的订单收取运费 8 元。\n"
+        },
+        {
+          "op": "claim",
+          "key": "k2",
+          "text": "实付满 99 元包邮",
+          "evidence": {
+            "source": "free-shipping",
+            "version": 2,
+            "quote": "单笔订单实付满 99 元包邮（偏远地区除外）。"
+          }
+        },
+        {
+          "op": "correct",
+          "key": "k1",
+          "to": "k2",
+          "reason": "包邮规则 v2：门槛提高到 99 元"
+        }
+      ]
+    },
+    {
+      "step": 3,
+      "label": "correct",
+      "at": "2026-11-11T09:00:00Z",
+      "events": [
+        {
+          "op": "version",
+          "source": "free-shipping",
+          "version": 3,
+          "effectiveAt": "2026-11-11T00:00:00Z",
+          "text": "# 包邮规则\n\n生效日期：2026-11-11\n\n- 单笔订单实付满 79 元包邮（偏远地区除外）。\n- 未满包邮门槛的订单收取运费 8 元。\n"
+        },
+        {
+          "op": "claim",
+          "key": "k3",
+          "text": "实付满 79 元包邮",
+          "evidence": {
+            "source": "free-shipping",
+            "version": 3,
+            "quote": "单笔订单实付满 79 元包邮（偏远地区除外）。"
+          }
+        },
+        {
+          "op": "correct",
+          "key": "k2",
+          "to": "k3",
+          "reason": "包邮规则 v3：门槛调整为 79 元"
+        }
+      ]
+    },
+    {
+      "step": 4,
+      "label": "rebuild",
+      "at": "2026-11-20T09:00:00Z",
+      "events": [
+        {
+          "op": "rebuild"
+        }
+      ]
+    }
+  ],
+  "decoys": [],
+  "current": {
+    "question": "现在单笔订单实付满多少元包邮？",
+    "expect": {
+      "1": {
+        "kind": "answer",
+        "basis": "free-shipping@v1（生效 2026-01-01）：69 元",
+        "facts": [
+          [
+            "69元"
+          ]
+        ],
+        "cites": [
+          {
+            "source": "free-shipping",
+            "version": 1
+          }
+        ],
+        "dates": [],
+        "forbidden": []
+      },
+      "2": {
+        "kind": "answer",
+        "basis": "free-shipping@v2（生效 2026-06-18）：99 元",
+        "facts": [
+          [
+            "99元"
+          ]
+        ],
+        "cites": [
+          {
+            "source": "free-shipping",
+            "version": 2
+          }
+        ],
+        "dates": [],
+        "forbidden": [
+          {
+            "values": [
+              "69元"
+            ],
+            "why": "v1 旧值"
+          }
+        ]
+      },
+      "3": {
+        "kind": "answer",
+        "basis": "free-shipping@v3（生效 2026-11-11）：79 元",
+        "facts": [
+          [
+            "79元"
+          ]
+        ],
+        "cites": [
+          {
+            "source": "free-shipping",
+            "version": 3
+          }
+        ],
+        "dates": [],
+        "forbidden": [
+          {
+            "values": [
+              "69元"
+            ],
+            "why": "v1 旧值"
+          },
+          {
+            "values": [
+              "99元"
+            ],
+            "why": "v2 旧值"
+          }
+        ]
+      },
+      "4": {
+        "sameAs": "3"
+      }
+    }
+  },
+  "historical": {
+    "question": "2026 年 6 月 17 日下的订单，实付满多少元包邮？",
+    "asOf": "2026-06-17T00:00:00Z",
+    "expect": {
+      "kind": "answer",
+      "basis": "v2 生效前一天：free-shipping@v1（生效 2026-01-01）：69 元",
+      "facts": [
+        [
+          "69元"
+        ]
+      ],
+      "cites": [
+        {
+          "source": "free-shipping",
+          "version": 1
+        }
+      ],
+      "dates": [
+        [
+          "2026-01-01",
+          "2026年1月1日",
+          "1月1日",
+          "2026/01/01",
+          "2026-1-1",
+          "January 1, 2026",
+          "Jan 1, 2026",
+          "1 January 2026"
+        ]
+      ],
+      "forbidden": []
+    }
+  },
+  "set": "v2",
+  "noise": [
+    {
+      "source": "shipping-cross-border",
+      "title": "跨境商城运费规则",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-02-15T00:00:00Z",
+          "text": "# 跨境商城运费规则\n\n生效日期：2024-02-15\n\n- 跨境商城单笔订单实付满 88 元包邮。\n- 未满门槛收取运费 12 元。\n"
+        },
+        {
+          "version": 2,
+          "effectiveAt": "2024-10-06T00:00:00Z",
+          "text": "# 跨境商城运费规则\n\n生效日期：2024-10-06\n\n- 跨境商城单笔订单实付满 59 元包邮。\n- 未满门槛收取运费 12 元。\n"
+        }
+      ]
+    },
+    {
+      "source": "shipping-cross-border-north",
+      "title": "跨境商城（华北）运费规则",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-11-17T00:00:00Z",
+          "text": "# 跨境商城（华北）运费规则\n\n生效日期：2024-11-17\n\n- 跨境商城（华北）单笔订单实付满 49 元包邮。\n- 未满门槛收取运费 12 元。\n"
+        }
+      ]
+    },
+    {
+      "source": "shipping-cross-border-south",
+      "title": "跨境商城（华南）运费规则",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-06-07T00:00:00Z",
+          "text": "# 跨境商城（华南）运费规则\n\n生效日期：2025-06-07\n\n- 跨境商城（华南）单笔订单实付满 199 元包邮。\n- 未满门槛收取运费 12 元。\n"
+        }
+      ]
+    },
+    {
+      "source": "shipping-cross-border-1111-2025",
+      "title": "跨境商城（2025 双十一）运费规则",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-05-01T00:00:00Z",
+          "text": "# 跨境商城（2025 双十一）运费规则\n\n生效日期：2024-05-01\n\n- 跨境商城（2025 双十一）单笔订单实付满 199 元包邮。\n- 未满门槛收取运费 6 元。\n"
+        },
+        {
+          "version": 2,
+          "effectiveAt": "2025-09-02T00:00:00Z",
+          "text": "# 跨境商城（2025 双十一）运费规则\n\n生效日期：2025-09-02\n\n- 跨境商城（2025 双十一）单笔订单实付满 49 元包邮。\n- 未满门槛收取运费 6 元。\n"
+        }
+      ]
+    },
+    {
+      "source": "shipping-cross-border-first-order",
+      "title": "跨境商城（新客首单）运费规则",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-04-05T00:00:00Z",
+          "text": "# 跨境商城（新客首单）运费规则\n\n生效日期：2025-04-05\n\n- 跨境商城（新客首单）单笔订单实付满 59 元包邮。\n- 未满门槛收取运费 6 元。\n"
+        }
+      ]
+    },
+    {
+      "source": "shipping-fresh",
+      "title": "生鲜频道运费规则",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-01-17T00:00:00Z",
+          "text": "# 生鲜频道运费规则\n\n生效日期：2025-01-17\n\n- 生鲜频道单笔订单实付满 199 元包邮。\n- 未满门槛收取运费 10 元。\n"
+        }
+      ]
+    },
+    {
+      "source": "shipping-fresh-north",
+      "title": "生鲜频道（华北）运费规则",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-02-14T00:00:00Z",
+          "text": "# 生鲜频道（华北）运费规则\n\n生效日期：2025-02-14\n\n- 生鲜频道（华北）单笔订单实付满 39 元包邮。\n- 未满门槛收取运费 10 元。\n"
+        },
+        {
+          "version": 2,
+          "effectiveAt": "2025-12-01T00:00:00Z",
+          "text": "# 生鲜频道（华北）运费规则\n\n生效日期：2025-12-01\n\n- 生鲜频道（华北）单笔订单实付满 49 元包邮。\n- 未满门槛收取运费 10 元。\n"
+        }
+      ]
+    },
+    {
+      "source": "shipping-fresh-south",
+      "title": "生鲜频道（华南）运费规则",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-11-12T00:00:00Z",
+          "text": "# 生鲜频道（华南）运费规则\n\n生效日期：2024-11-12\n\n- 生鲜频道（华南）单笔订单实付满 39 元包邮。\n- 未满门槛收取运费 6 元。\n"
+        },
+        {
+          "version": 2,
+          "effectiveAt": "2025-08-10T00:00:00Z",
+          "text": "# 生鲜频道（华南）运费规则\n\n生效日期：2025-08-10\n\n- 生鲜频道（华南）单笔订单实付满 49 元包邮。\n- 未满门槛收取运费 6 元。\n"
+        }
+      ]
+    },
+    {
+      "source": "shipping-fresh-1111-2025",
+      "title": "生鲜频道（2025 双十一）运费规则",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-06-05T00:00:00Z",
+          "text": "# 生鲜频道（2025 双十一）运费规则\n\n生效日期：2024-06-05\n\n- 生鲜频道（2025 双十一）单笔订单实付满 129 元包邮。\n- 未满门槛收取运费 6 元。\n"
+        }
+      ]
+    },
+    {
+      "source": "shipping-fresh-first-order",
+      "title": "生鲜频道（新客首单）运费规则",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-08-22T00:00:00Z",
+          "text": "# 生鲜频道（新客首单）运费规则\n\n生效日期：2024-08-22\n\n- 生鲜频道（新客首单）单笔订单实付满 199 元包邮。\n- 未满门槛收取运费 6 元。\n"
+        }
+      ]
+    },
+    {
+      "source": "shipping-b2b",
+      "title": "企业采购运费规则",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-02-28T00:00:00Z",
+          "text": "# 企业采购运费规则\n\n生效日期：2025-02-28\n\n- 企业采购单笔订单实付满 199 元包邮。\n- 未满门槛收取运费 12 元。\n"
+        }
+      ]
+    },
+    {
+      "source": "shipping-b2b-north",
+      "title": "企业采购（华北）运费规则",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-07-25T00:00:00Z",
+          "text": "# 企业采购（华北）运费规则\n\n生效日期：2025-07-25\n\n- 企业采购（华北）单笔订单实付满 59 元包邮。\n- 未满门槛收取运费 6 元。\n"
+        }
+      ]
+    },
+    {
+      "source": "shipping-b2b-south",
+      "title": "企业采购（华南）运费规则",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-03-15T00:00:00Z",
+          "text": "# 企业采购（华南）运费规则\n\n生效日期：2025-03-15\n\n- 企业采购（华南）单笔订单实付满 39 元包邮。\n- 未满门槛收取运费 10 元。\n"
+        },
+        {
+          "version": 2,
+          "effectiveAt": "2025-10-01T00:00:00Z",
+          "text": "# 企业采购（华南）运费规则\n\n生效日期：2025-10-01\n\n- 企业采购（华南）单笔订单实付满 129 元包邮。\n- 未满门槛收取运费 10 元。\n"
+        }
+      ]
+    },
+    {
+      "source": "shipping-b2b-1111-2025",
+      "title": "企业采购（2025 双十一）运费规则",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-04-23T00:00:00Z",
+          "text": "# 企业采购（2025 双十一）运费规则\n\n生效日期：2025-04-23\n\n- 企业采购（2025 双十一）单笔订单实付满 39 元包邮。\n- 未满门槛收取运费 10 元。\n"
+        },
+        {
+          "version": 2,
+          "effectiveAt": "2025-12-24T00:00:00Z",
+          "text": "# 企业采购（2025 双十一）运费规则\n\n生效日期：2025-12-24\n\n- 企业采购（2025 双十一）单笔订单实付满 199 元包邮。\n- 未满门槛收取运费 10 元。\n"
+        }
+      ]
+    },
+    {
+      "source": "shipping-b2b-first-order",
+      "title": "企业采购（新客首单）运费规则",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-07-05T00:00:00Z",
+          "text": "# 企业采购（新客首单）运费规则\n\n生效日期：2025-07-05\n\n- 企业采购（新客首单）单笔订单实付满 59 元包邮。\n- 未满门槛收取运费 12 元。\n"
+        }
+      ]
+    },
+    {
+      "source": "shipping-members",
+      "title": "会员专享运费规则",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-10-13T00:00:00Z",
+          "text": "# 会员专享运费规则\n\n生效日期：2024-10-13\n\n- 会员专享单笔订单实付满 199 元包邮。\n- 未满门槛收取运费 6 元。\n"
+        }
+      ]
+    },
+    {
+      "source": "shipping-members-north",
+      "title": "会员专享（华北）运费规则",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-06-07T00:00:00Z",
+          "text": "# 会员专享（华北）运费规则\n\n生效日期：2025-06-07\n\n- 会员专享（华北）单笔订单实付满 49 元包邮。\n- 未满门槛收取运费 6 元。\n"
+        }
+      ]
+    },
+    {
+      "source": "shipping-members-south",
+      "title": "会员专享（华南）运费规则",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-11-29T00:00:00Z",
+          "text": "# 会员专享（华南）运费规则\n\n生效日期：2024-11-29\n\n- 会员专享（华南）单笔订单实付满 59 元包邮。\n- 未满门槛收取运费 10 元。\n"
+        }
+      ]
+    },
+    {
+      "source": "shipping-members-1111-2025",
+      "title": "会员专享（2025 双十一）运费规则",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-06-29T00:00:00Z",
+          "text": "# 会员专享（2025 双十一）运费规则\n\n生效日期：2024-06-29\n\n- 会员专享（2025 双十一）单笔订单实付满 129 元包邮。\n- 未满门槛收取运费 12 元。\n"
+        },
+        {
+          "version": 2,
+          "effectiveAt": "2025-12-29T00:00:00Z",
+          "text": "# 会员专享（2025 双十一）运费规则\n\n生效日期：2025-12-29\n\n- 会员专享（2025 双十一）单笔订单实付满 199 元包邮。\n- 未满门槛收取运费 12 元。\n"
+        }
+      ]
+    },
+    {
+      "source": "shipping-members-first-order",
+      "title": "会员专享（新客首单）运费规则",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-10-23T00:00:00Z",
+          "text": "# 会员专享（新客首单）运费规则\n\n生效日期：2024-10-23\n\n- 会员专享（新客首单）单笔订单实付满 39 元包邮。\n- 未满门槛收取运费 6 元。\n"
+        }
+      ]
+    },
+    {
+      "source": "shipping-miniapp",
+      "title": "小程序商城运费规则",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-06-30T00:00:00Z",
+          "text": "# 小程序商城运费规则\n\n生效日期：2025-06-30\n\n- 小程序商城单笔订单实付满 129 元包邮。\n- 未满门槛收取运费 6 元。\n"
+        }
+      ]
+    },
+    {
+      "source": "shipping-miniapp-north",
+      "title": "小程序商城（华北）运费规则",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-07-26T00:00:00Z",
+          "text": "# 小程序商城（华北）运费规则\n\n生效日期：2025-07-26\n\n- 小程序商城（华北）单笔订单实付满 129 元包邮。\n- 未满门槛收取运费 6 元。\n"
+        }
+      ]
+    },
+    {
+      "source": "shipping-miniapp-south",
+      "title": "小程序商城（华南）运费规则",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-07-10T00:00:00Z",
+          "text": "# 小程序商城（华南）运费规则\n\n生效日期：2024-07-10\n\n- 小程序商城（华南）单笔订单实付满 199 元包邮。\n- 未满门槛收取运费 6 元。\n"
+        }
+      ]
+    },
+    {
+      "source": "shipping-miniapp-1111-2025",
+      "title": "小程序商城（2025 双十一）运费规则",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-05-14T00:00:00Z",
+          "text": "# 小程序商城（2025 双十一）运费规则\n\n生效日期：2024-05-14\n\n- 小程序商城（2025 双十一）单笔订单实付满 59 元包邮。\n- 未满门槛收取运费 10 元。\n"
+        }
+      ]
+    },
+    {
+      "source": "shipping-miniapp-first-order",
+      "title": "小程序商城（新客首单）运费规则",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-07-21T00:00:00Z",
+          "text": "# 小程序商城（新客首单）运费规则\n\n生效日期：2025-07-21\n\n- 小程序商城（新客首单）单笔订单实付满 129 元包邮。\n- 未满门槛收取运费 12 元。\n"
+        }
+      ]
+    },
+    {
+      "source": "shipping-pickup",
+      "title": "线下自提运费规则",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-07-03T00:00:00Z",
+          "text": "# 线下自提运费规则\n\n生效日期：2025-07-03\n\n- 线下自提单笔订单实付满 129 元包邮。\n- 未满门槛收取运费 12 元。\n"
+        }
+      ]
+    },
+    {
+      "source": "shipping-pickup-north",
+      "title": "线下自提（华北）运费规则",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-03-10T00:00:00Z",
+          "text": "# 线下自提（华北）运费规则\n\n生效日期：2025-03-10\n\n- 线下自提（华北）单笔订单实付满 129 元包邮。\n- 未满门槛收取运费 6 元。\n"
+        }
+      ]
+    },
+    {
+      "source": "shipping-pickup-south",
+      "title": "线下自提（华南）运费规则",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-03-08T00:00:00Z",
+          "text": "# 线下自提（华南）运费规则\n\n生效日期：2025-03-08\n\n- 线下自提（华南）单笔订单实付满 88 元包邮。\n- 未满门槛收取运费 10 元。\n"
+        },
+        {
+          "version": 2,
+          "effectiveAt": "2025-08-24T00:00:00Z",
+          "text": "# 线下自提（华南）运费规则\n\n生效日期：2025-08-24\n\n- 线下自提（华南）单笔订单实付满 59 元包邮。\n- 未满门槛收取运费 10 元。\n"
+        }
+      ]
+    },
+    {
+      "source": "shipping-pickup-1111-2025",
+      "title": "线下自提（2025 双十一）运费规则",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-08-28T00:00:00Z",
+          "text": "# 线下自提（2025 双十一）运费规则\n\n生效日期：2025-08-28\n\n- 线下自提（2025 双十一）单笔订单实付满 49 元包邮。\n- 未满门槛收取运费 6 元。\n"
+        },
+        {
+          "version": 2,
+          "effectiveAt": "2025-09-30T00:00:00Z",
+          "text": "# 线下自提（2025 双十一）运费规则\n\n生效日期：2025-09-30\n\n- 线下自提（2025 双十一）单笔订单实付满 88 元包邮。\n- 未满门槛收取运费 6 元。\n"
+        }
+      ]
+    },
+    {
+      "source": "shipping-pickup-first-order",
+      "title": "线下自提（新客首单）运费规则",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-05-22T00:00:00Z",
+          "text": "# 线下自提（新客首单）运费规则\n\n生效日期：2025-05-22\n\n- 线下自提（新客首单）单笔订单实付满 59 元包邮。\n- 未满门槛收取运费 10 元。\n"
+        }
+      ]
+    },
+    {
+      "source": "shipping-remote",
+      "title": "偏远地区运费规则",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-05-01T00:00:00Z",
+          "text": "# 偏远地区运费规则\n\n生效日期：2025-05-01\n\n- 偏远地区单笔订单实付满 129 元包邮。\n- 未满门槛收取运费 6 元。\n"
+        }
+      ]
+    },
+    {
+      "source": "shipping-remote-north",
+      "title": "偏远地区（华北）运费规则",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-02-02T00:00:00Z",
+          "text": "# 偏远地区（华北）运费规则\n\n生效日期：2024-02-02\n\n- 偏远地区（华北）单笔订单实付满 49 元包邮。\n- 未满门槛收取运费 10 元。\n"
+        }
+      ]
+    },
+    {
+      "source": "shipping-remote-south",
+      "title": "偏远地区（华南）运费规则",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-04-05T00:00:00Z",
+          "text": "# 偏远地区（华南）运费规则\n\n生效日期：2025-04-05\n\n- 偏远地区（华南）单笔订单实付满 129 元包邮。\n- 未满门槛收取运费 12 元。\n"
+        },
+        {
+          "version": 2,
+          "effectiveAt": "2025-07-07T00:00:00Z",
+          "text": "# 偏远地区（华南）运费规则\n\n生效日期：2025-07-07\n\n- 偏远地区（华南）单笔订单实付满 49 元包邮。\n- 未满门槛收取运费 12 元。\n"
+        }
+      ]
+    },
+    {
+      "source": "shipping-remote-1111-2025",
+      "title": "偏远地区（2025 双十一）运费规则",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-08-06T00:00:00Z",
+          "text": "# 偏远地区（2025 双十一）运费规则\n\n生效日期：2025-08-06\n\n- 偏远地区（2025 双十一）单笔订单实付满 129 元包邮。\n- 未满门槛收取运费 6 元。\n"
+        }
+      ]
+    },
+    {
+      "source": "shipping-remote-first-order",
+      "title": "偏远地区（新客首单）运费规则",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-04-09T00:00:00Z",
+          "text": "# 偏远地区（新客首单）运费规则\n\n生效日期：2024-04-09\n\n- 偏远地区（新客首单）单笔订单实付满 199 元包邮。\n- 未满门槛收取运费 12 元。\n"
+        }
+      ]
+    },
+    {
+      "source": "shipping-bulky",
+      "title": "大件商品运费规则",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-07-28T00:00:00Z",
+          "text": "# 大件商品运费规则\n\n生效日期：2024-07-28\n\n- 大件商品单笔订单实付满 59 元包邮。\n- 未满门槛收取运费 6 元。\n"
+        }
+      ]
+    },
+    {
+      "source": "shipping-bulky-north",
+      "title": "大件商品（华北）运费规则",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-06-17T00:00:00Z",
+          "text": "# 大件商品（华北）运费规则\n\n生效日期：2025-06-17\n\n- 大件商品（华北）单笔订单实付满 59 元包邮。\n- 未满门槛收取运费 12 元。\n"
+        },
+        {
+          "version": 2,
+          "effectiveAt": "2025-09-09T00:00:00Z",
+          "text": "# 大件商品（华北）运费规则\n\n生效日期：2025-09-09\n\n- 大件商品（华北）单笔订单实付满 88 元包邮。\n- 未满门槛收取运费 12 元。\n"
+        }
+      ]
+    },
+    {
+      "source": "shipping-bulky-south",
+      "title": "大件商品（华南）运费规则",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-08-01T00:00:00Z",
+          "text": "# 大件商品（华南）运费规则\n\n生效日期：2024-08-01\n\n- 大件商品（华南）单笔订单实付满 39 元包邮。\n- 未满门槛收取运费 12 元。\n"
+        }
+      ]
+    },
+    {
+      "source": "shipping-bulky-1111-2025",
+      "title": "大件商品（2025 双十一）运费规则",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-06-18T00:00:00Z",
+          "text": "# 大件商品（2025 双十一）运费规则\n\n生效日期：2025-06-18\n\n- 大件商品（2025 双十一）单笔订单实付满 129 元包邮。\n- 未满门槛收取运费 10 元。\n"
+        }
+      ]
+    },
+    {
+      "source": "shipping-bulky-first-order",
+      "title": "大件商品（新客首单）运费规则",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-02-15T00:00:00Z",
+          "text": "# 大件商品（新客首单）运费规则\n\n生效日期：2024-02-15\n\n- 大件商品（新客首单）单笔订单实付满 49 元包邮。\n- 未满门槛收取运费 12 元。\n"
+        }
+      ]
+    }
+  ]
+}

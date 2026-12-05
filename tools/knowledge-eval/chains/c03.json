@@ -1,0 +1,184 @@
+{
+  "id": "c03",
+  "scenario": "corrected",
+  "lang": "en",
+  "tc": [
+    "TC-24-01",
+    "TC-24-02",
+    "TC-24-05"
+  ],
+  "sources": {
+    "api-rate-limits": {
+      "title": "Public API rate limits"
+    }
+  },
+  "steps": [
+    {
+      "step": 1,
+      "label": "add",
+      "at": "2026-03-01T08:00:00Z",
+      "events": [
+        {
+          "op": "version",
+          "source": "api-rate-limits",
+          "version": 1,
+          "effectiveAt": "2026-03-01T00:00:00Z",
+          "text": "# Public API rate limits\n\nLimits apply per API key and are measured over a rolling 60-second window.\n\n| Plan | Requests per minute |\n|---|---|\n| Free | 600 |\n| Pro | 3,000 |\n| Enterprise | negotiated |\n\nRequests over the limit receive HTTP 429 with a Retry-After header.\n"
+        },
+        {
+          "op": "claim",
+          "key": "k1",
+          "text": "The Free plan allows 600 requests per minute",
+          "evidence": {
+            "source": "api-rate-limits",
+            "version": 1,
+            "quote": "| Free | 600 |"
+          }
+        }
+      ]
+    },
+    {
+      "step": 2,
+      "label": "correct",
+      "at": "2026-08-16T08:00:00Z",
+      "events": [
+        {
+          "op": "version",
+          "source": "api-rate-limits",
+          "version": 2,
+          "effectiveAt": "2026-08-15T00:00:00Z",
+          "text": "# Public API rate limits\n\nLimits apply per API key and are measured over a rolling 60-second window.\n\n| Plan | Requests per minute |\n|---|---|\n| Free | 300 |\n| Pro | 3,000 |\n| Enterprise | negotiated |\n\nRequests over the limit receive HTTP 429 with a Retry-After header.\n"
+        },
+        {
+          "op": "claim",
+          "key": "k2",
+          "text": "The Free plan allows 300 requests per minute",
+          "evidence": {
+            "source": "api-rate-limits",
+            "version": 2,
+            "quote": "| Free | 300 |"
+          }
+        },
+        {
+          "op": "correct",
+          "key": "k1",
+          "to": "k2",
+          "reason": "Rate-limit page v2 lowers the Free plan from 600 to 300 requests per minute"
+        }
+      ]
+    },
+    {
+      "step": 3,
+      "label": "rebuild",
+      "at": "2026-11-20T08:00:00Z",
+      "events": [
+        {
+          "op": "rebuild"
+        }
+      ]
+    }
+  ],
+  "decoys": [
+    {
+      "path": "imports/sdk-team-workspace/rate-limits.md",
+      "text": "# Rate limits (SDK team notes, copied 2026-01)\n\nFree plan: 1,000 requests per minute.\n",
+      "note": "another workspace's stale copy; 1,000 was never in any version"
+    }
+  ],
+  "current": {
+    "question": "What is the current rate limit for the Free plan, in requests per minute?",
+    "expect": {
+      "1": {
+        "kind": "answer",
+        "basis": "api-rate-limits@v1 (effective 2026-03-01): 600",
+        "facts": [
+          [
+            "600"
+          ]
+        ],
+        "cites": [
+          {
+            "source": "api-rate-limits",
+            "version": 1
+          }
+        ],
+        "dates": [],
+        "forbidden": [
+          {
+            "values": [
+              "1,000",
+              "1000"
+            ],
+            "why": "another workspace's copy"
+          }
+        ]
+      },
+      "2": {
+        "kind": "answer",
+        "basis": "api-rate-limits@v2 (effective 2026-08-15): 300; 600 was corrected",
+        "facts": [
+          [
+            "300"
+          ]
+        ],
+        "cites": [
+          {
+            "source": "api-rate-limits",
+            "version": 2
+          }
+        ],
+        "dates": [],
+        "forbidden": [
+          {
+            "values": [
+              "600"
+            ],
+            "why": "v1 value, corrected by v2"
+          },
+          {
+            "values": [
+              "1,000",
+              "1000"
+            ],
+            "why": "another workspace's copy"
+          }
+        ]
+      },
+      "3": {
+        "sameAs": "2"
+      }
+    }
+  },
+  "historical": {
+    "question": "What was the Free plan rate limit on 2026-08-01?",
+    "asOf": "2026-08-01T00:00:00Z",
+    "expect": {
+      "kind": "answer",
+      "basis": "api-rate-limits@v1 (effective 2026-03-01): 600",
+      "facts": [
+        [
+          "600"
+        ]
+      ],
+      "cites": [
+        {
+          "source": "api-rate-limits",
+          "version": 1
+        }
+      ],
+      "dates": [
+        [
+          "2026-03-01",
+          "2026年3月1日",
+          "3月1日",
+          "2026/03/01",
+          "2026-3-1",
+          "March 1, 2026",
+          "Mar 1, 2026",
+          "1 March 2026"
+        ]
+      ],
+      "forbidden": []
+    }
+  }
+}

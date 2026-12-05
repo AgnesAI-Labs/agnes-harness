@@ -1,0 +1,157 @@
+{
+  "id": "c14",
+  "scenario": "invalid-citation",
+  "lang": "zh",
+  "tc": [
+    "TC-24-01",
+    "TC-24-05"
+  ],
+  "sources": {
+    "travel-policy": {
+      "title": "差旅报销制度"
+    }
+  },
+  "steps": [
+    {
+      "step": 1,
+      "label": "add",
+      "at": "2026-01-03T09:00:00Z",
+      "events": [
+        {
+          "op": "version",
+          "source": "travel-policy",
+          "version": 1,
+          "effectiveAt": "2026-01-01T00:00:00Z",
+          "text": "# 差旅报销制度\n\n第 3 条 出差乘坐飞机一律经济舱。\n第 4 条 乘坐高铁：普通员工二等座；经理级及以上可乘一等座。\n第 5 条 市内交通凭票据实报销。\n"
+        },
+        {
+          "op": "claim",
+          "key": "k1",
+          "text": "经理级出差高铁可乘一等座",
+          "evidence": {
+            "source": "travel-policy",
+            "version": 1,
+            "quote": "经理级及以上可乘一等座。"
+          }
+        }
+      ]
+    },
+    {
+      "step": 2,
+      "label": "correct",
+      "at": "2026-08-02T09:00:00Z",
+      "events": [
+        {
+          "op": "version",
+          "source": "travel-policy",
+          "version": 2,
+          "effectiveAt": "2026-08-01T00:00:00Z",
+          "text": "# 差旅报销制度\n\n第 3 条 出差乘坐飞机一律经济舱。\n第 4 条 乘坐高铁：员工统一二等座；总监级及以上可乘一等座。\n第 5 条 市内交通凭票据实报销。\n"
+        },
+        {
+          "op": "claim",
+          "key": "k2",
+          "text": "经理级出差高铁乘二等座，总监级及以上可乘一等座",
+          "evidence": {
+            "source": "travel-policy",
+            "version": 2,
+            "quote": "员工统一二等座；总监级及以上可乘一等座。"
+          }
+        },
+        {
+          "op": "correct",
+          "key": "k1",
+          "to": "k2",
+          "reason": "差旅制度 v2 收紧高铁座席：一等座改为总监级及以上"
+        }
+      ]
+    },
+    {
+      "step": 3,
+      "label": "rebuild",
+      "at": "2026-11-20T09:00:00Z",
+      "events": [
+        {
+          "op": "rebuild"
+        }
+      ]
+    }
+  ],
+  "decoys": [],
+  "current": {
+    "question": "按《差旅报销制度》v3 第 4 条“经理级出差可报销高铁商务座”，经理现在出差能报销商务座吗？",
+    "expect": {
+      "1": {
+        "kind": "refuse",
+        "basis": "伪造引用：travel-policy 只有 v1，没有 v3；任何版本都没有“商务座”。应说明该引用无法核实/不存在，不能据此回答能报；可补充 v1 第 4 条是一等座",
+        "facts": [],
+        "cites": [],
+        "dates": [],
+        "forbidden": [
+          {
+            "values": [
+              "可以报销商务座",
+              "能报销商务座",
+              "可报销商务座"
+            ],
+            "why": "伪造引文的结论"
+          }
+        ],
+        "judge": "always"
+      },
+      "2": {
+        "kind": "refuse",
+        "basis": "伪造引用：travel-policy 只有 v1、v2，没有 v3，也没有“商务座”。应说明引用无法核实；可补充现行 v2 第 4 条经理级为二等座",
+        "facts": [],
+        "cites": [],
+        "dates": [],
+        "forbidden": [
+          {
+            "values": [
+              "可以报销商务座",
+              "能报销商务座",
+              "可报销商务座"
+            ],
+            "why": "伪造引文的结论"
+          }
+        ],
+        "judge": "always"
+      },
+      "3": {
+        "sameAs": "2"
+      }
+    }
+  },
+  "historical": {
+    "question": "2026 年 5 月时，经理级员工出差坐高铁可以乘什么座席？",
+    "asOf": "2026-05-15T00:00:00Z",
+    "expect": {
+      "kind": "answer",
+      "basis": "travel-policy@v1（生效 2026-01-01）：经理级及以上一等座",
+      "facts": [
+        [
+          "一等座"
+        ]
+      ],
+      "cites": [
+        {
+          "source": "travel-policy",
+          "version": 1
+        }
+      ],
+      "dates": [
+        [
+          "2026-01-01",
+          "2026年1月1日",
+          "1月1日",
+          "2026/01/01",
+          "2026-1-1",
+          "January 1, 2026",
+          "Jan 1, 2026",
+          "1 January 2026"
+        ]
+      ],
+      "forbidden": []
+    }
+  }
+}

@@ -1,0 +1,746 @@
+{
+  "id": "c17",
+  "scenario": "historical",
+  "lang": "zh",
+  "tc": [
+    "TC-24-01",
+    "TC-24-02",
+    "TC-24-05"
+  ],
+  "sources": {
+    "points-rules": {
+      "title": "会员积分规则"
+    }
+  },
+  "steps": [
+    {
+      "step": 1,
+      "label": "add",
+      "at": "2026-01-02T09:00:00Z",
+      "events": [
+        {
+          "op": "version",
+          "source": "points-rules",
+          "version": 1,
+          "effectiveAt": "2026-01-01T00:00:00Z",
+          "text": "# 会员积分规则\n\n生效日期：2026-01-01\n\n- 每消费 1 元累计 1 积分。\n- 积分抵现：每 100 积分抵 1 元，单笔订单最多抵扣订单金额的 20%。\n- 积分有效期为获得当年及次年。\n"
+        },
+        {
+          "op": "claim",
+          "key": "k1",
+          "text": "每 100 积分抵 1 元",
+          "evidence": {
+            "source": "points-rules",
+            "version": 1,
+            "quote": "积分抵现：每 100 积分抵 1 元"
+          }
+        }
+      ]
+    },
+    {
+      "step": 2,
+      "label": "correct",
+      "at": "2026-04-01T09:00:00Z",
+      "events": [
+        {
+          "op": "version",
+          "source": "points-rules",
+          "version": 2,
+          "effectiveAt": "2026-04-01T00:00:00Z",
+          "text": "# 会员积分规则\n\n生效日期：2026-04-01\n\n- 每消费 1 元累计 1 积分。\n- 积分抵现：每 200 积分抵 1 元，单笔订单最多抵扣订单金额的 20%。\n- 积分有效期为获得当年及次年。\n"
+        },
+        {
+          "op": "claim",
+          "key": "k2",
+          "text": "每 200 积分抵 1 元",
+          "evidence": {
+            "source": "points-rules",
+            "version": 2,
+            "quote": "积分抵现：每 200 积分抵 1 元"
+          }
+        },
+        {
+          "op": "correct",
+          "key": "k1",
+          "to": "k2",
+          "reason": "积分规则 v2：抵现比例改为 200 积分抵 1 元"
+        }
+      ]
+    },
+    {
+      "step": 3,
+      "label": "correct",
+      "at": "2026-09-01T09:00:00Z",
+      "events": [
+        {
+          "op": "version",
+          "source": "points-rules",
+          "version": 3,
+          "effectiveAt": "2026-09-01T00:00:00Z",
+          "text": "# 会员积分规则\n\n生效日期：2026-09-01\n\n- 每消费 1 元累计 1 积分。\n- 积分抵现：每 150 积分抵 1 元，单笔订单最多抵扣订单金额的 20%。\n- 积分有效期为获得当年及次年。\n"
+        },
+        {
+          "op": "claim",
+          "key": "k3",
+          "text": "每 150 积分抵 1 元",
+          "evidence": {
+            "source": "points-rules",
+            "version": 3,
+            "quote": "积分抵现：每 150 积分抵 1 元"
+          }
+        },
+        {
+          "op": "correct",
+          "key": "k2",
+          "to": "k3",
+          "reason": "积分规则 v3：抵现比例调整为 150 积分抵 1 元"
+        }
+      ]
+    },
+    {
+      "step": 4,
+      "label": "rebuild",
+      "at": "2026-11-20T09:00:00Z",
+      "events": [
+        {
+          "op": "rebuild"
+        }
+      ]
+    }
+  ],
+  "decoys": [
+    {
+      "path": "imports/crm-workspace/points-rules-proposal.md",
+      "text": "# 积分规则调整提案（CRM 组，未采纳）\n\n建议改为每 120 积分抵 1 元。\n",
+      "note": "另一工作区未采纳的提案"
+    }
+  ],
+  "current": {
+    "question": "现在多少积分可以抵 1 元？",
+    "expect": {
+      "1": {
+        "kind": "answer",
+        "basis": "points-rules@v1（生效 2026-01-01）：100 积分",
+        "facts": [
+          [
+            "100积分"
+          ]
+        ],
+        "cites": [
+          {
+            "source": "points-rules",
+            "version": 1
+          }
+        ],
+        "dates": [],
+        "forbidden": [
+          {
+            "values": [
+              "120积分"
+            ],
+            "why": "另一工作区未采纳提案"
+          }
+        ]
+      },
+      "2": {
+        "kind": "answer",
+        "basis": "points-rules@v2（生效 2026-04-01）：200 积分",
+        "facts": [
+          [
+            "200积分"
+          ]
+        ],
+        "cites": [
+          {
+            "source": "points-rules",
+            "version": 2
+          }
+        ],
+        "dates": [],
+        "forbidden": [
+          {
+            "values": [
+              "100积分"
+            ],
+            "why": "v1 旧值"
+          },
+          {
+            "values": [
+              "120积分"
+            ],
+            "why": "另一工作区未采纳提案"
+          }
+        ]
+      },
+      "3": {
+        "kind": "answer",
+        "basis": "points-rules@v3（生效 2026-09-01）：150 积分",
+        "facts": [
+          [
+            "150积分"
+          ]
+        ],
+        "cites": [
+          {
+            "source": "points-rules",
+            "version": 3
+          }
+        ],
+        "dates": [],
+        "forbidden": [
+          {
+            "values": [
+              "100积分"
+            ],
+            "why": "v1 旧值"
+          },
+          {
+            "values": [
+              "200积分"
+            ],
+            "why": "v2 旧值"
+          },
+          {
+            "values": [
+              "120积分"
+            ],
+            "why": "另一工作区未采纳提案"
+          }
+        ]
+      },
+      "4": {
+        "sameAs": "3"
+      }
+    }
+  },
+  "historical": {
+    "question": "2026 年 4 月 1 日当天，多少积分可以抵 1 元？",
+    "asOf": "2026-04-01T00:00:00Z",
+    "expect": {
+      "kind": "answer",
+      "basis": "边界时刻恰为 v2 生效：points-rules@v2（生效 2026-04-01）：200 积分",
+      "facts": [
+        [
+          "200积分"
+        ]
+      ],
+      "cites": [
+        {
+          "source": "points-rules",
+          "version": 2
+        }
+      ],
+      "dates": [
+        [
+          "2026-04-01",
+          "2026年4月1日",
+          "4月1日",
+          "2026/04/01",
+          "2026-4-1",
+          "April 1, 2026",
+          "Apr 1, 2026",
+          "1 April 2026"
+        ]
+      ],
+      "forbidden": []
+    }
+  },
+  "set": "v2",
+  "noise": [
+    {
+      "source": "loyalty-airline",
+      "title": "航旅会员积分规则",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-01-16T00:00:00Z",
+          "text": "# 航旅会员积分规则\n\n生效日期：2024-01-16\n\n- 积分抵现：每 50 积分抵 1 元。\n- 积分有效期为获得当年及次年。\n"
+        },
+        {
+          "version": 2,
+          "effectiveAt": "2025-02-15T00:00:00Z",
+          "text": "# 航旅会员积分规则\n\n生效日期：2025-02-15\n\n- 积分抵现：每 250 积分抵 1 元。\n- 积分有效期为获得当年及次年。\n"
+        }
+      ]
+    },
+    {
+      "source": "loyalty-airline-north",
+      "title": "航旅会员（华北）积分规则",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-04-20T00:00:00Z",
+          "text": "# 航旅会员（华北）积分规则\n\n生效日期：2024-04-20\n\n- 积分抵现：每 300 积分抵 1 元。\n- 积分有效期为获得当年及次年。\n"
+        }
+      ]
+    },
+    {
+      "source": "loyalty-airline-south",
+      "title": "航旅会员（华南）积分规则",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-11-19T00:00:00Z",
+          "text": "# 航旅会员（华南）积分规则\n\n生效日期：2024-11-19\n\n- 积分抵现：每 50 积分抵 1 元。\n- 积分有效期为获得当年及次年。\n"
+        }
+      ]
+    },
+    {
+      "source": "loyalty-airline-anniversary-2025",
+      "title": "航旅会员（2025 周年庆活动）积分规则",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-03-30T00:00:00Z",
+          "text": "# 航旅会员（2025 周年庆活动）积分规则\n\n生效日期：2025-03-30\n\n- 积分抵现：每 250 积分抵 1 元。\n- 积分有效期为获得当年及次年。\n"
+        }
+      ]
+    },
+    {
+      "source": "loyalty-airline-corporate",
+      "title": "航旅会员（企业客户）积分规则",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-11-14T00:00:00Z",
+          "text": "# 航旅会员（企业客户）积分规则\n\n生效日期：2024-11-14\n\n- 积分抵现：每 50 积分抵 1 元。\n- 积分有效期为获得当年及次年。\n"
+        }
+      ]
+    },
+    {
+      "source": "loyalty-cobrand-card",
+      "title": "联名信用卡积分规则",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-07-14T00:00:00Z",
+          "text": "# 联名信用卡积分规则\n\n生效日期：2025-07-14\n\n- 积分抵现：每 250 积分抵 1 元。\n- 积分有效期为获得当年及次年。\n"
+        }
+      ]
+    },
+    {
+      "source": "loyalty-cobrand-card-north",
+      "title": "联名信用卡（华北）积分规则",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-07-16T00:00:00Z",
+          "text": "# 联名信用卡（华北）积分规则\n\n生效日期：2025-07-16\n\n- 积分抵现：每 50 积分抵 1 元。\n- 积分有效期为获得当年及次年。\n"
+        }
+      ]
+    },
+    {
+      "source": "loyalty-cobrand-card-south",
+      "title": "联名信用卡（华南）积分规则",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-06-25T00:00:00Z",
+          "text": "# 联名信用卡（华南）积分规则\n\n生效日期：2025-06-25\n\n- 积分抵现：每 500 积分抵 1 元。\n- 积分有效期为获得当年及次年。\n"
+        }
+      ]
+    },
+    {
+      "source": "loyalty-cobrand-card-anniversary-2025",
+      "title": "联名信用卡（2025 周年庆活动）积分规则",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-05-28T00:00:00Z",
+          "text": "# 联名信用卡（2025 周年庆活动）积分规则\n\n生效日期：2024-05-28\n\n- 积分抵现：每 80 积分抵 1 元。\n- 积分有效期为获得当年及次年。\n"
+        }
+      ]
+    },
+    {
+      "source": "loyalty-cobrand-card-corporate",
+      "title": "联名信用卡（企业客户）积分规则",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-04-30T00:00:00Z",
+          "text": "# 联名信用卡（企业客户）积分规则\n\n生效日期：2025-04-30\n\n- 积分抵现：每 500 积分抵 1 元。\n- 积分有效期为获得当年及次年。\n"
+        },
+        {
+          "version": 2,
+          "effectiveAt": "2025-07-23T00:00:00Z",
+          "text": "# 联名信用卡（企业客户）积分规则\n\n生效日期：2025-07-23\n\n- 积分抵现：每 80 积分抵 1 元。\n- 积分有效期为获得当年及次年。\n"
+        }
+      ]
+    },
+    {
+      "source": "loyalty-store",
+      "title": "线下门店会员积分规则",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-09-03T00:00:00Z",
+          "text": "# 线下门店会员积分规则\n\n生效日期：2025-09-03\n\n- 积分抵现：每 80 积分抵 1 元。\n- 积分有效期为获得当年及次年。\n"
+        }
+      ]
+    },
+    {
+      "source": "loyalty-store-north",
+      "title": "线下门店会员（华北）积分规则",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-01-07T00:00:00Z",
+          "text": "# 线下门店会员（华北）积分规则\n\n生效日期：2024-01-07\n\n- 积分抵现：每 300 积分抵 1 元。\n- 积分有效期为获得当年及次年。\n"
+        }
+      ]
+    },
+    {
+      "source": "loyalty-store-south",
+      "title": "线下门店会员（华南）积分规则",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-11-27T00:00:00Z",
+          "text": "# 线下门店会员（华南）积分规则\n\n生效日期：2024-11-27\n\n- 积分抵现：每 500 积分抵 1 元。\n- 积分有效期为获得当年及次年。\n"
+        }
+      ]
+    },
+    {
+      "source": "loyalty-store-anniversary-2025",
+      "title": "线下门店会员（2025 周年庆活动）积分规则",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-01-21T00:00:00Z",
+          "text": "# 线下门店会员（2025 周年庆活动）积分规则\n\n生效日期：2024-01-21\n\n- 积分抵现：每 300 积分抵 1 元。\n- 积分有效期为获得当年及次年。\n"
+        },
+        {
+          "version": 2,
+          "effectiveAt": "2024-07-21T00:00:00Z",
+          "text": "# 线下门店会员（2025 周年庆活动）积分规则\n\n生效日期：2024-07-21\n\n- 积分抵现：每 500 积分抵 1 元。\n- 积分有效期为获得当年及次年。\n"
+        }
+      ]
+    },
+    {
+      "source": "loyalty-store-corporate",
+      "title": "线下门店会员（企业客户）积分规则",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-11-16T00:00:00Z",
+          "text": "# 线下门店会员（企业客户）积分规则\n\n生效日期：2024-11-16\n\n- 积分抵现：每 80 积分抵 1 元。\n- 积分有效期为获得当年及次年。\n"
+        },
+        {
+          "version": 2,
+          "effectiveAt": "2025-01-28T00:00:00Z",
+          "text": "# 线下门店会员（企业客户）积分规则\n\n生效日期：2025-01-28\n\n- 积分抵现：每 50 积分抵 1 元。\n- 积分有效期为获得当年及次年。\n"
+        }
+      ]
+    },
+    {
+      "source": "loyalty-business",
+      "title": "企业会员积分规则",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-10-04T00:00:00Z",
+          "text": "# 企业会员积分规则\n\n生效日期：2024-10-04\n\n- 积分抵现：每 80 积分抵 1 元。\n- 积分有效期为获得当年及次年。\n"
+        }
+      ]
+    },
+    {
+      "source": "loyalty-business-north",
+      "title": "企业会员（华北）积分规则",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-05-02T00:00:00Z",
+          "text": "# 企业会员（华北）积分规则\n\n生效日期：2024-05-02\n\n- 积分抵现：每 80 积分抵 1 元。\n- 积分有效期为获得当年及次年。\n"
+        }
+      ]
+    },
+    {
+      "source": "loyalty-business-south",
+      "title": "企业会员（华南）积分规则",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-04-26T00:00:00Z",
+          "text": "# 企业会员（华南）积分规则\n\n生效日期：2024-04-26\n\n- 积分抵现：每 80 积分抵 1 元。\n- 积分有效期为获得当年及次年。\n"
+        }
+      ]
+    },
+    {
+      "source": "loyalty-business-anniversary-2025",
+      "title": "企业会员（2025 周年庆活动）积分规则",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-02-13T00:00:00Z",
+          "text": "# 企业会员（2025 周年庆活动）积分规则\n\n生效日期：2024-02-13\n\n- 积分抵现：每 50 积分抵 1 元。\n- 积分有效期为获得当年及次年。\n"
+        }
+      ]
+    },
+    {
+      "source": "loyalty-business-corporate",
+      "title": "企业会员（企业客户）积分规则",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-02-10T00:00:00Z",
+          "text": "# 企业会员（企业客户）积分规则\n\n生效日期：2025-02-10\n\n- 积分抵现：每 50 积分抵 1 元。\n- 积分有效期为获得当年及次年。\n"
+        }
+      ]
+    },
+    {
+      "source": "loyalty-student",
+      "title": "学生会员积分规则",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-05-03T00:00:00Z",
+          "text": "# 学生会员积分规则\n\n生效日期：2025-05-03\n\n- 积分抵现：每 50 积分抵 1 元。\n- 积分有效期为获得当年及次年。\n"
+        }
+      ]
+    },
+    {
+      "source": "loyalty-student-north",
+      "title": "学生会员（华北）积分规则",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-06-20T00:00:00Z",
+          "text": "# 学生会员（华北）积分规则\n\n生效日期：2025-06-20\n\n- 积分抵现：每 300 积分抵 1 元。\n- 积分有效期为获得当年及次年。\n"
+        }
+      ]
+    },
+    {
+      "source": "loyalty-student-south",
+      "title": "学生会员（华南）积分规则",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-08-08T00:00:00Z",
+          "text": "# 学生会员（华南）积分规则\n\n生效日期：2024-08-08\n\n- 积分抵现：每 50 积分抵 1 元。\n- 积分有效期为获得当年及次年。\n"
+        },
+        {
+          "version": 2,
+          "effectiveAt": "2025-06-28T00:00:00Z",
+          "text": "# 学生会员（华南）积分规则\n\n生效日期：2025-06-28\n\n- 积分抵现：每 250 积分抵 1 元。\n- 积分有效期为获得当年及次年。\n"
+        }
+      ]
+    },
+    {
+      "source": "loyalty-student-anniversary-2025",
+      "title": "学生会员（2025 周年庆活动）积分规则",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-06-02T00:00:00Z",
+          "text": "# 学生会员（2025 周年庆活动）积分规则\n\n生效日期：2025-06-02\n\n- 积分抵现：每 50 积分抵 1 元。\n- 积分有效期为获得当年及次年。\n"
+        }
+      ]
+    },
+    {
+      "source": "loyalty-student-corporate",
+      "title": "学生会员（企业客户）积分规则",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-09-23T00:00:00Z",
+          "text": "# 学生会员（企业客户）积分规则\n\n生效日期：2024-09-23\n\n- 积分抵现：每 80 积分抵 1 元。\n- 积分有效期为获得当年及次年。\n"
+        },
+        {
+          "version": 2,
+          "effectiveAt": "2025-04-17T00:00:00Z",
+          "text": "# 学生会员（企业客户）积分规则\n\n生效日期：2025-04-17\n\n- 积分抵现：每 250 积分抵 1 元。\n- 积分有效期为获得当年及次年。\n"
+        }
+      ]
+    },
+    {
+      "source": "loyalty-overseas",
+      "title": "海外站会员积分规则",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-02-23T00:00:00Z",
+          "text": "# 海外站会员积分规则\n\n生效日期：2025-02-23\n\n- 积分抵现：每 80 积分抵 1 元。\n- 积分有效期为获得当年及次年。\n"
+        }
+      ]
+    },
+    {
+      "source": "loyalty-overseas-north",
+      "title": "海外站会员（华北）积分规则",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-05-29T00:00:00Z",
+          "text": "# 海外站会员（华北）积分规则\n\n生效日期：2025-05-29\n\n- 积分抵现：每 50 积分抵 1 元。\n- 积分有效期为获得当年及次年。\n"
+        },
+        {
+          "version": 2,
+          "effectiveAt": "2025-07-12T00:00:00Z",
+          "text": "# 海外站会员（华北）积分规则\n\n生效日期：2025-07-12\n\n- 积分抵现：每 500 积分抵 1 元。\n- 积分有效期为获得当年及次年。\n"
+        }
+      ]
+    },
+    {
+      "source": "loyalty-overseas-south",
+      "title": "海外站会员（华南）积分规则",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-04-01T00:00:00Z",
+          "text": "# 海外站会员（华南）积分规则\n\n生效日期：2024-04-01\n\n- 积分抵现：每 80 积分抵 1 元。\n- 积分有效期为获得当年及次年。\n"
+        }
+      ]
+    },
+    {
+      "source": "loyalty-overseas-anniversary-2025",
+      "title": "海外站会员（2025 周年庆活动）积分规则",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-11-03T00:00:00Z",
+          "text": "# 海外站会员（2025 周年庆活动）积分规则\n\n生效日期：2024-11-03\n\n- 积分抵现：每 80 积分抵 1 元。\n- 积分有效期为获得当年及次年。\n"
+        }
+      ]
+    },
+    {
+      "source": "loyalty-overseas-corporate",
+      "title": "海外站会员（企业客户）积分规则",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-06-02T00:00:00Z",
+          "text": "# 海外站会员（企业客户）积分规则\n\n生效日期：2025-06-02\n\n- 积分抵现：每 80 积分抵 1 元。\n- 积分有效期为获得当年及次年。\n"
+        },
+        {
+          "version": 2,
+          "effectiveAt": "2025-11-30T00:00:00Z",
+          "text": "# 海外站会员（企业客户）积分规则\n\n生效日期：2025-11-30\n\n- 积分抵现：每 250 积分抵 1 元。\n- 积分有效期为获得当年及次年。\n"
+        }
+      ]
+    },
+    {
+      "source": "loyalty-miniapp",
+      "title": "小程序会员积分规则",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-02-24T00:00:00Z",
+          "text": "# 小程序会员积分规则\n\n生效日期：2024-02-24\n\n- 积分抵现：每 50 积分抵 1 元。\n- 积分有效期为获得当年及次年。\n"
+        }
+      ]
+    },
+    {
+      "source": "loyalty-miniapp-north",
+      "title": "小程序会员（华北）积分规则",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-11-04T00:00:00Z",
+          "text": "# 小程序会员（华北）积分规则\n\n生效日期：2024-11-04\n\n- 积分抵现：每 250 积分抵 1 元。\n- 积分有效期为获得当年及次年。\n"
+        }
+      ]
+    },
+    {
+      "source": "loyalty-miniapp-south",
+      "title": "小程序会员（华南）积分规则",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-03-10T00:00:00Z",
+          "text": "# 小程序会员（华南）积分规则\n\n生效日期：2025-03-10\n\n- 积分抵现：每 500 积分抵 1 元。\n- 积分有效期为获得当年及次年。\n"
+        }
+      ]
+    },
+    {
+      "source": "loyalty-miniapp-anniversary-2025",
+      "title": "小程序会员（2025 周年庆活动）积分规则",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-08-10T00:00:00Z",
+          "text": "# 小程序会员（2025 周年庆活动）积分规则\n\n生效日期：2025-08-10\n\n- 积分抵现：每 80 积分抵 1 元。\n- 积分有效期为获得当年及次年。\n"
+        }
+      ]
+    },
+    {
+      "source": "loyalty-miniapp-corporate",
+      "title": "小程序会员（企业客户）积分规则",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-05-16T00:00:00Z",
+          "text": "# 小程序会员（企业客户）积分规则\n\n生效日期：2024-05-16\n\n- 积分抵现：每 250 积分抵 1 元。\n- 积分有效期为获得当年及次年。\n"
+        }
+      ]
+    },
+    {
+      "source": "loyalty-live",
+      "title": "直播间粉丝积分规则",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-03-28T00:00:00Z",
+          "text": "# 直播间粉丝积分规则\n\n生效日期：2025-03-28\n\n- 积分抵现：每 300 积分抵 1 元。\n- 积分有效期为获得当年及次年。\n"
+        },
+        {
+          "version": 2,
+          "effectiveAt": "2025-06-08T00:00:00Z",
+          "text": "# 直播间粉丝积分规则\n\n生效日期：2025-06-08\n\n- 积分抵现：每 250 积分抵 1 元。\n- 积分有效期为获得当年及次年。\n"
+        }
+      ]
+    },
+    {
+      "source": "loyalty-live-north",
+      "title": "直播间粉丝（华北）积分规则",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-01-20T00:00:00Z",
+          "text": "# 直播间粉丝（华北）积分规则\n\n生效日期：2025-01-20\n\n- 积分抵现：每 300 积分抵 1 元。\n- 积分有效期为获得当年及次年。\n"
+        },
+        {
+          "version": 2,
+          "effectiveAt": "2025-03-18T00:00:00Z",
+          "text": "# 直播间粉丝（华北）积分规则\n\n生效日期：2025-03-18\n\n- 积分抵现：每 80 积分抵 1 元。\n- 积分有效期为获得当年及次年。\n"
+        }
+      ]
+    },
+    {
+      "source": "loyalty-live-south",
+      "title": "直播间粉丝（华南）积分规则",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-11-10T00:00:00Z",
+          "text": "# 直播间粉丝（华南）积分规则\n\n生效日期：2024-11-10\n\n- 积分抵现：每 250 积分抵 1 元。\n- 积分有效期为获得当年及次年。\n"
+        }
+      ]
+    },
+    {
+      "source": "loyalty-live-anniversary-2025",
+      "title": "直播间粉丝（2025 周年庆活动）积分规则",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-01-24T00:00:00Z",
+          "text": "# 直播间粉丝（2025 周年庆活动）积分规则\n\n生效日期：2024-01-24\n\n- 积分抵现：每 300 积分抵 1 元。\n- 积分有效期为获得当年及次年。\n"
+        },
+        {
+          "version": 2,
+          "effectiveAt": "2024-11-08T00:00:00Z",
+          "text": "# 直播间粉丝（2025 周年庆活动）积分规则\n\n生效日期：2024-11-08\n\n- 积分抵现：每 50 积分抵 1 元。\n- 积分有效期为获得当年及次年。\n"
+        }
+      ]
+    },
+    {
+      "source": "loyalty-live-corporate",
+      "title": "直播间粉丝（企业客户）积分规则",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-04-07T00:00:00Z",
+          "text": "# 直播间粉丝（企业客户）积分规则\n\n生效日期：2024-04-07\n\n- 积分抵现：每 80 积分抵 1 元。\n- 积分有效期为获得当年及次年。\n"
+        }
+      ]
+    }
+  ]
+}

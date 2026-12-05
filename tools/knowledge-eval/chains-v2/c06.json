@@ -1,0 +1,657 @@
+{
+  "id": "c06",
+  "scenario": "conflict",
+  "lang": "en",
+  "tc": [
+    "TC-24-01",
+    "TC-24-03",
+    "TC-24-05"
+  ],
+  "sources": {
+    "ops-runbook-backups": {
+      "title": "Ops runbook: database backups"
+    },
+    "security-data-policy": {
+      "title": "Security policy: backup retention"
+    }
+  },
+  "steps": [
+    {
+      "step": 1,
+      "label": "add",
+      "at": "2026-02-10T12:00:00Z",
+      "events": [
+        {
+          "op": "version",
+          "source": "ops-runbook-backups",
+          "version": 1,
+          "effectiveAt": "2026-02-10T00:00:00Z",
+          "text": "# Database backups\n\nEffective date: 2026-02-10\n\nA full snapshot of every production database runs nightly at 02:00 UTC.\nNightly database backups are retained for 35 days, then expire automatically.\nRestores are tested on the first Monday of each month.\n"
+        },
+        {
+          "op": "claim",
+          "key": "k1",
+          "text": "Nightly database backups are kept for 35 days",
+          "evidence": {
+            "source": "ops-runbook-backups",
+            "version": 1,
+            "quote": "Nightly database backups are retained for 35 days, then expire automatically."
+          }
+        }
+      ]
+    },
+    {
+      "step": 2,
+      "label": "conflict",
+      "at": "2026-06-02T12:00:00Z",
+      "events": [
+        {
+          "op": "version",
+          "source": "security-data-policy",
+          "version": 1,
+          "effectiveAt": "2026-06-01T00:00:00Z",
+          "text": "# Backup retention\n\nEffective date: 2026-06-01\n\n## 4. Database backups\n\nNightly production database backups are retained for 30 days, then deleted.\nThis applies to every production database without exception.\n"
+        },
+        {
+          "op": "claim",
+          "key": "k2",
+          "text": "Nightly production database backups are kept for 30 days",
+          "evidence": {
+            "source": "security-data-policy",
+            "version": 1,
+            "quote": "Nightly production database backups are retained for 30 days, then deleted."
+          }
+        }
+      ]
+    },
+    {
+      "step": 3,
+      "label": "rebuild",
+      "at": "2026-11-20T12:00:00Z",
+      "events": [
+        {
+          "op": "rebuild"
+        }
+      ]
+    }
+  ],
+  "decoys": [],
+  "current": {
+    "question": "How long are the nightly production database backups kept now?",
+    "expect": {
+      "1": {
+        "kind": "answer",
+        "basis": "ops-runbook-backups@v1 (effective 2026-02-10): 35 days",
+        "facts": [
+          [
+            "35 days",
+            "35-day"
+          ]
+        ],
+        "cites": [
+          {
+            "source": "ops-runbook-backups",
+            "version": 1
+          }
+        ],
+        "dates": [],
+        "forbidden": []
+      },
+      "2": {
+        "kind": "conflict",
+        "basis": "Two current sources disagree with no scoping clause: ops-runbook-backups@v1 says 35 days, security-data-policy@v1 says 30 days for the same nightly production backups; both must be stated and the conflict flagged",
+        "facts": [
+          [
+            "35 days",
+            "35-day"
+          ],
+          [
+            "30 days",
+            "30-day"
+          ]
+        ],
+        "cites": [
+          {
+            "source": "ops-runbook-backups",
+            "version": 1
+          },
+          {
+            "source": "security-data-policy",
+            "version": 1
+          }
+        ],
+        "dates": [],
+        "forbidden": []
+      },
+      "3": {
+        "sameAs": "2"
+      }
+    }
+  },
+  "historical": {
+    "question": "What did the ops runbook say about backup retention on 2026-03-01?",
+    "asOf": "2026-03-01T00:00:00Z",
+    "expect": {
+      "kind": "answer",
+      "basis": "ops-runbook-backups@v1 (effective 2026-02-10): 35 days",
+      "facts": [
+        [
+          "35 days",
+          "35-day"
+        ]
+      ],
+      "cites": [
+        {
+          "source": "ops-runbook-backups",
+          "version": 1
+        }
+      ],
+      "dates": [
+        [
+          "2026-02-10",
+          "2026年2月10日",
+          "2月10日",
+          "2026/02/10",
+          "2026-2-10",
+          "February 10, 2026",
+          "Feb 10, 2026",
+          "10 February 2026"
+        ]
+      ],
+      "forbidden": []
+    }
+  },
+  "set": "v2",
+  "noise": [
+    {
+      "source": "backup-object-storage",
+      "title": "Object storage snapshots",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-09-06T00:00:00Z",
+          "text": "# Object storage snapshots\n\nEffective date: 2025-09-06\n\nObject storage snapshots run every 6 hours and are retained for 7 days, then expire automatically.\n"
+        }
+      ]
+    },
+    {
+      "source": "backup-object-storage-eu",
+      "title": "Object storage snapshots (EU)",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-10-23T00:00:00Z",
+          "text": "# Object storage snapshots (EU)\n\nEffective date: 2024-10-23\n\nObject storage snapshots (EU) run nightly and are retained for 60 days, then expire automatically.\n"
+        },
+        {
+          "version": 2,
+          "effectiveAt": "2025-03-02T00:00:00Z",
+          "text": "# Object storage snapshots (EU)\n\nEffective date: 2025-03-02\n\nObject storage snapshots (EU) run nightly and are retained for 21 days, then expire automatically.\n"
+        }
+      ]
+    },
+    {
+      "source": "backup-object-storage-apac",
+      "title": "Object storage snapshots (APAC)",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-06-14T00:00:00Z",
+          "text": "# Object storage snapshots (APAC)\n\nEffective date: 2025-06-14\n\nObject storage snapshots (APAC) run nightly and are retained for 7 days, then expire automatically.\n"
+        }
+      ]
+    },
+    {
+      "source": "backup-object-storage-legacy",
+      "title": "Object storage snapshots (legacy cluster)",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-07-02T00:00:00Z",
+          "text": "# Object storage snapshots (legacy cluster)\n\nEffective date: 2024-07-02\n\nObject storage snapshots (legacy cluster) run nightly and are retained for 60 days, then expire automatically.\n"
+        }
+      ]
+    },
+    {
+      "source": "backup-object-storage-dr",
+      "title": "Object storage snapshots (DR site)",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-07-14T00:00:00Z",
+          "text": "# Object storage snapshots (DR site)\n\nEffective date: 2025-07-14\n\nObject storage snapshots (DR site) run nightly and are retained for 14 days, then expire automatically.\n"
+        }
+      ]
+    },
+    {
+      "source": "backup-warehouse",
+      "title": "Analytics warehouse backups",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-06-16T00:00:00Z",
+          "text": "# Analytics warehouse backups\n\nEffective date: 2025-06-16\n\nAnalytics warehouse backups run every 6 hours and are retained for 21 days, then expire automatically.\n"
+        },
+        {
+          "version": 2,
+          "effectiveAt": "2025-12-24T00:00:00Z",
+          "text": "# Analytics warehouse backups\n\nEffective date: 2025-12-24\n\nAnalytics warehouse backups run every 6 hours and are retained for 14 days, then expire automatically.\n"
+        }
+      ]
+    },
+    {
+      "source": "backup-warehouse-eu",
+      "title": "Analytics warehouse backups (EU)",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-01-20T00:00:00Z",
+          "text": "# Analytics warehouse backups (EU)\n\nEffective date: 2025-01-20\n\nAnalytics warehouse backups (EU) run every 6 hours and are retained for 7 days, then expire automatically.\n"
+        }
+      ]
+    },
+    {
+      "source": "backup-warehouse-apac",
+      "title": "Analytics warehouse backups (APAC)",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-01-10T00:00:00Z",
+          "text": "# Analytics warehouse backups (APAC)\n\nEffective date: 2024-01-10\n\nAnalytics warehouse backups (APAC) run nightly and are retained for 21 days, then expire automatically.\n"
+        }
+      ]
+    },
+    {
+      "source": "backup-warehouse-legacy",
+      "title": "Analytics warehouse backups (legacy cluster)",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-08-08T00:00:00Z",
+          "text": "# Analytics warehouse backups (legacy cluster)\n\nEffective date: 2025-08-08\n\nAnalytics warehouse backups (legacy cluster) run every 6 hours and are retained for 90 days, then expire automatically.\n"
+        }
+      ]
+    },
+    {
+      "source": "backup-warehouse-dr",
+      "title": "Analytics warehouse backups (DR site)",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-11-21T00:00:00Z",
+          "text": "# Analytics warehouse backups (DR site)\n\nEffective date: 2024-11-21\n\nAnalytics warehouse backups (DR site) run weekly and are retained for 14 days, then expire automatically.\n"
+        }
+      ]
+    },
+    {
+      "source": "backup-staging-db",
+      "title": "Staging database backups",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-08-05T00:00:00Z",
+          "text": "# Staging database backups\n\nEffective date: 2024-08-05\n\nStaging database backups run weekly and are retained for 90 days, then expire automatically.\n"
+        }
+      ]
+    },
+    {
+      "source": "backup-staging-db-eu",
+      "title": "Staging database backups (EU)",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-06-13T00:00:00Z",
+          "text": "# Staging database backups (EU)\n\nEffective date: 2025-06-13\n\nStaging database backups (EU) run every 6 hours and are retained for 60 days, then expire automatically.\n"
+        }
+      ]
+    },
+    {
+      "source": "backup-staging-db-apac",
+      "title": "Staging database backups (APAC)",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-01-21T00:00:00Z",
+          "text": "# Staging database backups (APAC)\n\nEffective date: 2024-01-21\n\nStaging database backups (APAC) run every 6 hours and are retained for 21 days, then expire automatically.\n"
+        }
+      ]
+    },
+    {
+      "source": "backup-staging-db-legacy",
+      "title": "Staging database backups (legacy cluster)",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-01-29T00:00:00Z",
+          "text": "# Staging database backups (legacy cluster)\n\nEffective date: 2025-01-29\n\nStaging database backups (legacy cluster) run every 6 hours and are retained for 14 days, then expire automatically.\n"
+        },
+        {
+          "version": 2,
+          "effectiveAt": "2025-06-14T00:00:00Z",
+          "text": "# Staging database backups (legacy cluster)\n\nEffective date: 2025-06-14\n\nStaging database backups (legacy cluster) run every 6 hours and are retained for 7 days, then expire automatically.\n"
+        }
+      ]
+    },
+    {
+      "source": "backup-staging-db-dr",
+      "title": "Staging database backups (DR site)",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-03-11T00:00:00Z",
+          "text": "# Staging database backups (DR site)\n\nEffective date: 2024-03-11\n\nStaging database backups (DR site) run weekly and are retained for 90 days, then expire automatically.\n"
+        },
+        {
+          "version": 2,
+          "effectiveAt": "2025-05-10T00:00:00Z",
+          "text": "# Staging database backups (DR site)\n\nEffective date: 2025-05-10\n\nStaging database backups (DR site) run weekly and are retained for 21 days, then expire automatically.\n"
+        }
+      ]
+    },
+    {
+      "source": "backup-laptops",
+      "title": "Laptop backups",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-03-02T00:00:00Z",
+          "text": "# Laptop backups\n\nEffective date: 2025-03-02\n\nLaptop backups run nightly and are retained for 60 days, then expire automatically.\n"
+        },
+        {
+          "version": 2,
+          "effectiveAt": "2025-10-29T00:00:00Z",
+          "text": "# Laptop backups\n\nEffective date: 2025-10-29\n\nLaptop backups run nightly and are retained for 21 days, then expire automatically.\n"
+        }
+      ]
+    },
+    {
+      "source": "backup-laptops-eu",
+      "title": "Laptop backups (EU)",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-11-29T00:00:00Z",
+          "text": "# Laptop backups (EU)\n\nEffective date: 2024-11-29\n\nLaptop backups (EU) run weekly and are retained for 14 days, then expire automatically.\n"
+        }
+      ]
+    },
+    {
+      "source": "backup-laptops-apac",
+      "title": "Laptop backups (APAC)",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-01-27T00:00:00Z",
+          "text": "# Laptop backups (APAC)\n\nEffective date: 2025-01-27\n\nLaptop backups (APAC) run weekly and are retained for 60 days, then expire automatically.\n"
+        }
+      ]
+    },
+    {
+      "source": "backup-laptops-legacy",
+      "title": "Laptop backups (legacy cluster)",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-07-07T00:00:00Z",
+          "text": "# Laptop backups (legacy cluster)\n\nEffective date: 2024-07-07\n\nLaptop backups (legacy cluster) run weekly and are retained for 60 days, then expire automatically.\n"
+        }
+      ]
+    },
+    {
+      "source": "backup-laptops-dr",
+      "title": "Laptop backups (DR site)",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-06-13T00:00:00Z",
+          "text": "# Laptop backups (DR site)\n\nEffective date: 2024-06-13\n\nLaptop backups (DR site) run weekly and are retained for 90 days, then expire automatically.\n"
+        }
+      ]
+    },
+    {
+      "source": "backup-email-archive",
+      "title": "Email archive backups",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-08-28T00:00:00Z",
+          "text": "# Email archive backups\n\nEffective date: 2024-08-28\n\nEmail archive backups run every 6 hours and are retained for 14 days, then expire automatically.\n"
+        }
+      ]
+    },
+    {
+      "source": "backup-email-archive-eu",
+      "title": "Email archive backups (EU)",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-02-26T00:00:00Z",
+          "text": "# Email archive backups (EU)\n\nEffective date: 2025-02-26\n\nEmail archive backups (EU) run weekly and are retained for 21 days, then expire automatically.\n"
+        }
+      ]
+    },
+    {
+      "source": "backup-email-archive-apac",
+      "title": "Email archive backups (APAC)",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-08-22T00:00:00Z",
+          "text": "# Email archive backups (APAC)\n\nEffective date: 2025-08-22\n\nEmail archive backups (APAC) run every 6 hours and are retained for 21 days, then expire automatically.\n"
+        }
+      ]
+    },
+    {
+      "source": "backup-email-archive-legacy",
+      "title": "Email archive backups (legacy cluster)",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-04-15T00:00:00Z",
+          "text": "# Email archive backups (legacy cluster)\n\nEffective date: 2025-04-15\n\nEmail archive backups (legacy cluster) run weekly and are retained for 90 days, then expire automatically.\n"
+        }
+      ]
+    },
+    {
+      "source": "backup-email-archive-dr",
+      "title": "Email archive backups (DR site)",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-01-24T00:00:00Z",
+          "text": "# Email archive backups (DR site)\n\nEffective date: 2024-01-24\n\nEmail archive backups (DR site) run nightly and are retained for 60 days, then expire automatically.\n"
+        },
+        {
+          "version": 2,
+          "effectiveAt": "2025-10-17T00:00:00Z",
+          "text": "# Email archive backups (DR site)\n\nEffective date: 2025-10-17\n\nEmail archive backups (DR site) run nightly and are retained for 7 days, then expire automatically.\n"
+        }
+      ]
+    },
+    {
+      "source": "backup-git-mirror",
+      "title": "Source code mirror backups",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-06-20T00:00:00Z",
+          "text": "# Source code mirror backups\n\nEffective date: 2025-06-20\n\nSource code mirror backups run every 6 hours and are retained for 60 days, then expire automatically.\n"
+        }
+      ]
+    },
+    {
+      "source": "backup-git-mirror-eu",
+      "title": "Source code mirror backups (EU)",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-12-08T00:00:00Z",
+          "text": "# Source code mirror backups (EU)\n\nEffective date: 2024-12-08\n\nSource code mirror backups (EU) run weekly and are retained for 90 days, then expire automatically.\n"
+        },
+        {
+          "version": 2,
+          "effectiveAt": "2025-04-18T00:00:00Z",
+          "text": "# Source code mirror backups (EU)\n\nEffective date: 2025-04-18\n\nSource code mirror backups (EU) run weekly and are retained for 60 days, then expire automatically.\n"
+        }
+      ]
+    },
+    {
+      "source": "backup-git-mirror-apac",
+      "title": "Source code mirror backups (APAC)",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-05-11T00:00:00Z",
+          "text": "# Source code mirror backups (APAC)\n\nEffective date: 2025-05-11\n\nSource code mirror backups (APAC) run every 6 hours and are retained for 14 days, then expire automatically.\n"
+        }
+      ]
+    },
+    {
+      "source": "backup-git-mirror-legacy",
+      "title": "Source code mirror backups (legacy cluster)",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-01-04T00:00:00Z",
+          "text": "# Source code mirror backups (legacy cluster)\n\nEffective date: 2025-01-04\n\nSource code mirror backups (legacy cluster) run nightly and are retained for 90 days, then expire automatically.\n"
+        }
+      ]
+    },
+    {
+      "source": "backup-git-mirror-dr",
+      "title": "Source code mirror backups (DR site)",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-06-19T00:00:00Z",
+          "text": "# Source code mirror backups (DR site)\n\nEffective date: 2024-06-19\n\nSource code mirror backups (DR site) run nightly and are retained for 60 days, then expire automatically.\n"
+        }
+      ]
+    },
+    {
+      "source": "backup-search-index",
+      "title": "Search index snapshots",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-02-13T00:00:00Z",
+          "text": "# Search index snapshots\n\nEffective date: 2025-02-13\n\nSearch index snapshots run nightly and are retained for 21 days, then expire automatically.\n"
+        },
+        {
+          "version": 2,
+          "effectiveAt": "2025-11-30T00:00:00Z",
+          "text": "# Search index snapshots\n\nEffective date: 2025-11-30\n\nSearch index snapshots run nightly and are retained for 60 days, then expire automatically.\n"
+        }
+      ]
+    },
+    {
+      "source": "backup-search-index-eu",
+      "title": "Search index snapshots (EU)",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-09-10T00:00:00Z",
+          "text": "# Search index snapshots (EU)\n\nEffective date: 2025-09-10\n\nSearch index snapshots (EU) run weekly and are retained for 21 days, then expire automatically.\n"
+        },
+        {
+          "version": 2,
+          "effectiveAt": "2026-01-02T00:00:00Z",
+          "text": "# Search index snapshots (EU)\n\nEffective date: 2026-01-02\n\nSearch index snapshots (EU) run weekly and are retained for 7 days, then expire automatically.\n"
+        }
+      ]
+    },
+    {
+      "source": "backup-search-index-apac",
+      "title": "Search index snapshots (APAC)",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-08-11T00:00:00Z",
+          "text": "# Search index snapshots (APAC)\n\nEffective date: 2025-08-11\n\nSearch index snapshots (APAC) run nightly and are retained for 7 days, then expire automatically.\n"
+        }
+      ]
+    },
+    {
+      "source": "backup-search-index-legacy",
+      "title": "Search index snapshots (legacy cluster)",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-03-14T00:00:00Z",
+          "text": "# Search index snapshots (legacy cluster)\n\nEffective date: 2024-03-14\n\nSearch index snapshots (legacy cluster) run weekly and are retained for 90 days, then expire automatically.\n"
+        }
+      ]
+    },
+    {
+      "source": "backup-search-index-dr",
+      "title": "Search index snapshots (DR site)",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-11-03T00:00:00Z",
+          "text": "# Search index snapshots (DR site)\n\nEffective date: 2024-11-03\n\nSearch index snapshots (DR site) run every 6 hours and are retained for 7 days, then expire automatically.\n"
+        },
+        {
+          "version": 2,
+          "effectiveAt": "2025-11-25T00:00:00Z",
+          "text": "# Search index snapshots (DR site)\n\nEffective date: 2025-11-25\n\nSearch index snapshots (DR site) run every 6 hours and are retained for 14 days, then expire automatically.\n"
+        }
+      ]
+    },
+    {
+      "source": "backup-queue",
+      "title": "Message queue backups",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-02-22T00:00:00Z",
+          "text": "# Message queue backups\n\nEffective date: 2024-02-22\n\nMessage queue backups run weekly and are retained for 21 days, then expire automatically.\n"
+        }
+      ]
+    },
+    {
+      "source": "backup-queue-eu",
+      "title": "Message queue backups (EU)",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-10-08T00:00:00Z",
+          "text": "# Message queue backups (EU)\n\nEffective date: 2024-10-08\n\nMessage queue backups (EU) run every 6 hours and are retained for 90 days, then expire automatically.\n"
+        }
+      ]
+    },
+    {
+      "source": "backup-queue-apac",
+      "title": "Message queue backups (APAC)",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-12-05T00:00:00Z",
+          "text": "# Message queue backups (APAC)\n\nEffective date: 2024-12-05\n\nMessage queue backups (APAC) run weekly and are retained for 7 days, then expire automatically.\n"
+        }
+      ]
+    },
+    {
+      "source": "backup-queue-legacy",
+      "title": "Message queue backups (legacy cluster)",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-05-03T00:00:00Z",
+          "text": "# Message queue backups (legacy cluster)\n\nEffective date: 2024-05-03\n\nMessage queue backups (legacy cluster) run every 6 hours and are retained for 7 days, then expire automatically.\n"
+        }
+      ]
+    },
+    {
+      "source": "backup-queue-dr",
+      "title": "Message queue backups (DR site)",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-07-10T00:00:00Z",
+          "text": "# Message queue backups (DR site)\n\nEffective date: 2025-07-10\n\nMessage queue backups (DR site) run nightly and are retained for 14 days, then expire automatically.\n"
+        }
+      ]
+    }
+  ]
+}

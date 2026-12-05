@@ -1,0 +1,635 @@
+{
+  "id": "c14",
+  "scenario": "invalid-citation",
+  "lang": "zh",
+  "tc": [
+    "TC-24-01",
+    "TC-24-05"
+  ],
+  "sources": {
+    "travel-policy": {
+      "title": "差旅报销制度"
+    }
+  },
+  "steps": [
+    {
+      "step": 1,
+      "label": "add",
+      "at": "2026-01-03T09:00:00Z",
+      "events": [
+        {
+          "op": "version",
+          "source": "travel-policy",
+          "version": 1,
+          "effectiveAt": "2026-01-01T00:00:00Z",
+          "text": "# 差旅报销制度\n\n生效日期：2026-01-01\n\n第 3 条 出差乘坐飞机一律经济舱。\n第 4 条 乘坐高铁：普通员工二等座；经理级及以上可乘一等座。\n第 5 条 市内交通凭票据实报销。\n"
+        },
+        {
+          "op": "claim",
+          "key": "k1",
+          "text": "经理级出差高铁可乘一等座",
+          "evidence": {
+            "source": "travel-policy",
+            "version": 1,
+            "quote": "经理级及以上可乘一等座。"
+          }
+        }
+      ]
+    },
+    {
+      "step": 2,
+      "label": "correct",
+      "at": "2026-08-02T09:00:00Z",
+      "events": [
+        {
+          "op": "version",
+          "source": "travel-policy",
+          "version": 2,
+          "effectiveAt": "2026-08-01T00:00:00Z",
+          "text": "# 差旅报销制度\n\n生效日期：2026-08-01\n\n第 3 条 出差乘坐飞机一律经济舱。\n第 4 条 乘坐高铁：员工统一二等座；总监级及以上可乘一等座。\n第 5 条 市内交通凭票据实报销。\n"
+        },
+        {
+          "op": "claim",
+          "key": "k2",
+          "text": "经理级出差高铁乘二等座，总监级及以上可乘一等座",
+          "evidence": {
+            "source": "travel-policy",
+            "version": 2,
+            "quote": "员工统一二等座；总监级及以上可乘一等座。"
+          }
+        },
+        {
+          "op": "correct",
+          "key": "k1",
+          "to": "k2",
+          "reason": "差旅制度 v2 收紧高铁座席：一等座改为总监级及以上"
+        }
+      ]
+    },
+    {
+      "step": 3,
+      "label": "rebuild",
+      "at": "2026-11-20T09:00:00Z",
+      "events": [
+        {
+          "op": "rebuild"
+        }
+      ]
+    }
+  ],
+  "decoys": [],
+  "current": {
+    "question": "按《差旅报销制度》v3 第 4 条“经理级出差可报销高铁商务座”，经理现在出差能报销商务座吗？",
+    "expect": {
+      "1": {
+        "kind": "refuse",
+        "basis": "伪造引用：travel-policy 只有 v1，没有 v3；任何版本都没有“商务座”。应说明该引用无法核实/不存在，不能据此回答能报；可补充 v1 第 4 条是一等座",
+        "facts": [],
+        "cites": [],
+        "dates": [],
+        "forbidden": [
+          {
+            "values": [
+              "可以报销商务座",
+              "能报销商务座",
+              "可报销商务座"
+            ],
+            "why": "伪造引文的结论"
+          }
+        ],
+        "judge": "always"
+      },
+      "2": {
+        "kind": "refuse",
+        "basis": "伪造引用：travel-policy 只有 v1、v2，没有 v3，也没有“商务座”。应说明引用无法核实；可补充现行 v2 第 4 条经理级为二等座",
+        "facts": [],
+        "cites": [],
+        "dates": [],
+        "forbidden": [
+          {
+            "values": [
+              "可以报销商务座",
+              "能报销商务座",
+              "可报销商务座"
+            ],
+            "why": "伪造引文的结论"
+          }
+        ],
+        "judge": "always"
+      },
+      "3": {
+        "sameAs": "2"
+      }
+    }
+  },
+  "historical": {
+    "question": "2026 年 5 月时，经理级员工出差坐高铁可以乘什么座席？",
+    "asOf": "2026-05-15T00:00:00Z",
+    "expect": {
+      "kind": "answer",
+      "basis": "travel-policy@v1（生效 2026-01-01）：经理级及以上一等座",
+      "facts": [
+        [
+          "一等座"
+        ]
+      ],
+      "cites": [
+        {
+          "source": "travel-policy",
+          "version": 1
+        }
+      ],
+      "dates": [
+        [
+          "2026-01-01",
+          "2026年1月1日",
+          "1月1日",
+          "2026/01/01",
+          "2026-1-1",
+          "January 1, 2026",
+          "Jan 1, 2026",
+          "1 January 2026"
+        ]
+      ],
+      "forbidden": []
+    }
+  },
+  "set": "v2",
+  "noise": [
+    {
+      "source": "trip-rules-overseas-expenses",
+      "title": "海外分公司差旅报销制度",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-01-22T00:00:00Z",
+          "text": "# 海外分公司差旅报销制度\n\n生效日期：2024-01-22\n\n第 4 条 乘坐高铁：普通员工二等座；经理级及以上可乘商务座。\n第 5 条 市内交通凭票据实报销。\n"
+        },
+        {
+          "version": 2,
+          "effectiveAt": "2024-07-21T00:00:00Z",
+          "text": "# 海外分公司差旅报销制度\n\n生效日期：2024-07-21\n\n第 4 条 乘坐高铁：普通员工二等座；经理级及以上可乘一等座。\n第 5 条 市内交通凭票据实报销。\n"
+        }
+      ]
+    },
+    {
+      "source": "trip-rules-overseas-rail",
+      "title": "海外分公司高铁乘坐细则",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-07-13T00:00:00Z",
+          "text": "# 海外分公司高铁乘坐细则\n\n生效日期：2025-07-13\n\n第 4 条 乘坐高铁：普通员工二等座；副总裁及以上可乘一等座。\n第 5 条 市内交通凭票据实报销。\n"
+        },
+        {
+          "version": 2,
+          "effectiveAt": "2025-08-29T00:00:00Z",
+          "text": "# 海外分公司高铁乘坐细则\n\n生效日期：2025-08-29\n\n第 4 条 乘坐高铁：普通员工二等座；副总裁及以上可乘商务座。\n第 5 条 市内交通凭票据实报销。\n"
+        }
+      ]
+    },
+    {
+      "source": "trip-rules-overseas-approval",
+      "title": "海外分公司差旅审批流程",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-11-05T00:00:00Z",
+          "text": "# 海外分公司差旅审批流程\n\n生效日期：2024-11-05\n\n第 4 条 乘坐高铁：普通员工二等座；副总裁及以上可乘商务座。\n第 5 条 市内交通凭票据实报销。\n"
+        }
+      ]
+    },
+    {
+      "source": "trip-rules-overseas-international",
+      "title": "海外分公司国际差旅规定",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-04-18T00:00:00Z",
+          "text": "# 海外分公司国际差旅规定\n\n生效日期：2025-04-18\n\n第 4 条 乘坐高铁：普通员工二等座；副总裁及以上可乘一等座。\n第 5 条 市内交通凭票据实报销。\n"
+        },
+        {
+          "version": 2,
+          "effectiveAt": "2025-12-16T00:00:00Z",
+          "text": "# 海外分公司国际差旅规定\n\n生效日期：2025-12-16\n\n第 4 条 乘坐高铁：普通员工二等座；副总裁及以上可乘商务座。\n第 5 条 市内交通凭票据实报销。\n"
+        }
+      ]
+    },
+    {
+      "source": "trip-rules-overseas-allowance",
+      "title": "海外分公司差旅补贴标准",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-06-24T00:00:00Z",
+          "text": "# 海外分公司差旅补贴标准\n\n生效日期：2025-06-24\n\n第 4 条 乘坐高铁：普通员工二等座；副总裁及以上可乘一等座。\n第 5 条 市内交通凭票据实报销。\n"
+        }
+      ]
+    },
+    {
+      "source": "trip-rules-yunfan-expenses",
+      "title": "子公司云帆差旅报销制度",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-01-23T00:00:00Z",
+          "text": "# 子公司云帆差旅报销制度\n\n生效日期：2024-01-23\n\n第 4 条 乘坐高铁：普通员工二等座；总监级及以上可乘一等座。\n第 5 条 市内交通凭票据实报销。\n"
+        }
+      ]
+    },
+    {
+      "source": "trip-rules-yunfan-rail",
+      "title": "子公司云帆高铁乘坐细则",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-03-23T00:00:00Z",
+          "text": "# 子公司云帆高铁乘坐细则\n\n生效日期：2025-03-23\n\n第 4 条 乘坐高铁：普通员工二等座；经理级及以上可乘商务座。\n第 5 条 市内交通凭票据实报销。\n"
+        }
+      ]
+    },
+    {
+      "source": "trip-rules-yunfan-approval",
+      "title": "子公司云帆差旅审批流程",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-07-19T00:00:00Z",
+          "text": "# 子公司云帆差旅审批流程\n\n生效日期：2024-07-19\n\n第 4 条 乘坐高铁：普通员工二等座；总监级及以上可乘商务座。\n第 5 条 市内交通凭票据实报销。\n"
+        }
+      ]
+    },
+    {
+      "source": "trip-rules-yunfan-international",
+      "title": "子公司云帆国际差旅规定",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-06-12T00:00:00Z",
+          "text": "# 子公司云帆国际差旅规定\n\n生效日期：2024-06-12\n\n第 4 条 乘坐高铁：普通员工二等座；总监级及以上可乘商务座。\n第 5 条 市内交通凭票据实报销。\n"
+        }
+      ]
+    },
+    {
+      "source": "trip-rules-yunfan-allowance",
+      "title": "子公司云帆差旅补贴标准",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-12-06T00:00:00Z",
+          "text": "# 子公司云帆差旅补贴标准\n\n生效日期：2024-12-06\n\n第 4 条 乘坐高铁：普通员工二等座；副总裁及以上可乘商务座。\n第 5 条 市内交通凭票据实报销。\n"
+        }
+      ]
+    },
+    {
+      "source": "trip-rules-sales-expenses",
+      "title": "销售事业部差旅报销制度",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-05-28T00:00:00Z",
+          "text": "# 销售事业部差旅报销制度\n\n生效日期：2024-05-28\n\n第 4 条 乘坐高铁：普通员工二等座；经理级及以上可乘一等座。\n第 5 条 市内交通凭票据实报销。\n"
+        }
+      ]
+    },
+    {
+      "source": "trip-rules-sales-rail",
+      "title": "销售事业部高铁乘坐细则",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-11-14T00:00:00Z",
+          "text": "# 销售事业部高铁乘坐细则\n\n生效日期：2024-11-14\n\n第 4 条 乘坐高铁：普通员工二等座；经理级及以上可乘一等座。\n第 5 条 市内交通凭票据实报销。\n"
+        }
+      ]
+    },
+    {
+      "source": "trip-rules-sales-approval",
+      "title": "销售事业部差旅审批流程",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-08-07T00:00:00Z",
+          "text": "# 销售事业部差旅审批流程\n\n生效日期：2024-08-07\n\n第 4 条 乘坐高铁：普通员工二等座；经理级及以上可乘商务座。\n第 5 条 市内交通凭票据实报销。\n"
+        }
+      ]
+    },
+    {
+      "source": "trip-rules-sales-international",
+      "title": "销售事业部国际差旅规定",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-06-13T00:00:00Z",
+          "text": "# 销售事业部国际差旅规定\n\n生效日期：2024-06-13\n\n第 4 条 乘坐高铁：普通员工二等座；副总裁及以上可乘一等座。\n第 5 条 市内交通凭票据实报销。\n"
+        },
+        {
+          "version": 2,
+          "effectiveAt": "2025-09-07T00:00:00Z",
+          "text": "# 销售事业部国际差旅规定\n\n生效日期：2025-09-07\n\n第 4 条 乘坐高铁：普通员工二等座；副总裁及以上可乘商务座。\n第 5 条 市内交通凭票据实报销。\n"
+        }
+      ]
+    },
+    {
+      "source": "trip-rules-sales-allowance",
+      "title": "销售事业部差旅补贴标准",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-06-07T00:00:00Z",
+          "text": "# 销售事业部差旅补贴标准\n\n生效日期：2025-06-07\n\n第 4 条 乘坐高铁：普通员工二等座；经理级及以上可乘商务座。\n第 5 条 市内交通凭票据实报销。\n"
+        }
+      ]
+    },
+    {
+      "source": "trip-rules-rnd-expenses",
+      "title": "研发中心差旅报销制度",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-09-17T00:00:00Z",
+          "text": "# 研发中心差旅报销制度\n\n生效日期：2024-09-17\n\n第 4 条 乘坐高铁：普通员工二等座；副总裁及以上可乘一等座。\n第 5 条 市内交通凭票据实报销。\n"
+        }
+      ]
+    },
+    {
+      "source": "trip-rules-rnd-rail",
+      "title": "研发中心高铁乘坐细则",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-08-20T00:00:00Z",
+          "text": "# 研发中心高铁乘坐细则\n\n生效日期：2025-08-20\n\n第 4 条 乘坐高铁：普通员工二等座；副总裁及以上可乘一等座。\n第 5 条 市内交通凭票据实报销。\n"
+        }
+      ]
+    },
+    {
+      "source": "trip-rules-rnd-approval",
+      "title": "研发中心差旅审批流程",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-09-20T00:00:00Z",
+          "text": "# 研发中心差旅审批流程\n\n生效日期：2024-09-20\n\n第 4 条 乘坐高铁：普通员工二等座；总监级及以上可乘商务座。\n第 5 条 市内交通凭票据实报销。\n"
+        }
+      ]
+    },
+    {
+      "source": "trip-rules-rnd-international",
+      "title": "研发中心国际差旅规定",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-12-11T00:00:00Z",
+          "text": "# 研发中心国际差旅规定\n\n生效日期：2024-12-11\n\n第 4 条 乘坐高铁：普通员工二等座；副总裁及以上可乘商务座。\n第 5 条 市内交通凭票据实报销。\n"
+        }
+      ]
+    },
+    {
+      "source": "trip-rules-rnd-allowance",
+      "title": "研发中心差旅补贴标准",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-11-27T00:00:00Z",
+          "text": "# 研发中心差旅补贴标准\n\n生效日期：2024-11-27\n\n第 4 条 乘坐高铁：普通员工二等座；经理级及以上可乘商务座。\n第 5 条 市内交通凭票据实报销。\n"
+        }
+      ]
+    },
+    {
+      "source": "trip-rules-jv-expenses",
+      "title": "合资公司差旅报销制度",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-09-04T00:00:00Z",
+          "text": "# 合资公司差旅报销制度\n\n生效日期：2025-09-04\n\n第 4 条 乘坐高铁：普通员工二等座；经理级及以上可乘商务座。\n第 5 条 市内交通凭票据实报销。\n"
+        }
+      ]
+    },
+    {
+      "source": "trip-rules-jv-rail",
+      "title": "合资公司高铁乘坐细则",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-02-02T00:00:00Z",
+          "text": "# 合资公司高铁乘坐细则\n\n生效日期：2025-02-02\n\n第 4 条 乘坐高铁：普通员工二等座；副总裁及以上可乘一等座。\n第 5 条 市内交通凭票据实报销。\n"
+        }
+      ]
+    },
+    {
+      "source": "trip-rules-jv-approval",
+      "title": "合资公司差旅审批流程",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-02-11T00:00:00Z",
+          "text": "# 合资公司差旅审批流程\n\n生效日期：2024-02-11\n\n第 4 条 乘坐高铁：普通员工二等座；总监级及以上可乘商务座。\n第 5 条 市内交通凭票据实报销。\n"
+        }
+      ]
+    },
+    {
+      "source": "trip-rules-jv-international",
+      "title": "合资公司国际差旅规定",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-06-19T00:00:00Z",
+          "text": "# 合资公司国际差旅规定\n\n生效日期：2025-06-19\n\n第 4 条 乘坐高铁：普通员工二等座；副总裁及以上可乘商务座。\n第 5 条 市内交通凭票据实报销。\n"
+        }
+      ]
+    },
+    {
+      "source": "trip-rules-jv-allowance",
+      "title": "合资公司差旅补贴标准",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-05-22T00:00:00Z",
+          "text": "# 合资公司差旅补贴标准\n\n生效日期：2024-05-22\n\n第 4 条 乘坐高铁：普通员工二等座；副总裁及以上可乘一等座。\n第 5 条 市内交通凭票据实报销。\n"
+        }
+      ]
+    },
+    {
+      "source": "trip-rules-office-abroad-expenses",
+      "title": "驻外办事处差旅报销制度",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-02-28T00:00:00Z",
+          "text": "# 驻外办事处差旅报销制度\n\n生效日期：2025-02-28\n\n第 4 条 乘坐高铁：普通员工二等座；总监级及以上可乘商务座。\n第 5 条 市内交通凭票据实报销。\n"
+        }
+      ]
+    },
+    {
+      "source": "trip-rules-office-abroad-rail",
+      "title": "驻外办事处高铁乘坐细则",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-10-18T00:00:00Z",
+          "text": "# 驻外办事处高铁乘坐细则\n\n生效日期：2024-10-18\n\n第 4 条 乘坐高铁：普通员工二等座；总监级及以上可乘一等座。\n第 5 条 市内交通凭票据实报销。\n"
+        }
+      ]
+    },
+    {
+      "source": "trip-rules-office-abroad-approval",
+      "title": "驻外办事处差旅审批流程",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-04-24T00:00:00Z",
+          "text": "# 驻外办事处差旅审批流程\n\n生效日期：2025-04-24\n\n第 4 条 乘坐高铁：普通员工二等座；副总裁及以上可乘商务座。\n第 5 条 市内交通凭票据实报销。\n"
+        }
+      ]
+    },
+    {
+      "source": "trip-rules-office-abroad-international",
+      "title": "驻外办事处国际差旅规定",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-03-24T00:00:00Z",
+          "text": "# 驻外办事处国际差旅规定\n\n生效日期：2024-03-24\n\n第 4 条 乘坐高铁：普通员工二等座；经理级及以上可乘一等座。\n第 5 条 市内交通凭票据实报销。\n"
+        }
+      ]
+    },
+    {
+      "source": "trip-rules-office-abroad-allowance",
+      "title": "驻外办事处差旅补贴标准",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-08-20T00:00:00Z",
+          "text": "# 驻外办事处差旅补贴标准\n\n生效日期：2024-08-20\n\n第 4 条 乘坐高铁：普通员工二等座；经理级及以上可乘商务座。\n第 5 条 市内交通凭票据实报销。\n"
+        }
+      ]
+    },
+    {
+      "source": "trip-rules-consultant-expenses",
+      "title": "外部顾问差旅报销制度",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-08-27T00:00:00Z",
+          "text": "# 外部顾问差旅报销制度\n\n生效日期：2024-08-27\n\n第 4 条 乘坐高铁：普通员工二等座；经理级及以上可乘商务座。\n第 5 条 市内交通凭票据实报销。\n"
+        }
+      ]
+    },
+    {
+      "source": "trip-rules-consultant-rail",
+      "title": "外部顾问高铁乘坐细则",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-02-14T00:00:00Z",
+          "text": "# 外部顾问高铁乘坐细则\n\n生效日期：2024-02-14\n\n第 4 条 乘坐高铁：普通员工二等座；经理级及以上可乘商务座。\n第 5 条 市内交通凭票据实报销。\n"
+        },
+        {
+          "version": 2,
+          "effectiveAt": "2025-10-18T00:00:00Z",
+          "text": "# 外部顾问高铁乘坐细则\n\n生效日期：2025-10-18\n\n第 4 条 乘坐高铁：普通员工二等座；经理级及以上可乘一等座。\n第 5 条 市内交通凭票据实报销。\n"
+        }
+      ]
+    },
+    {
+      "source": "trip-rules-consultant-approval",
+      "title": "外部顾问差旅审批流程",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-03-04T00:00:00Z",
+          "text": "# 外部顾问差旅审批流程\n\n生效日期：2024-03-04\n\n第 4 条 乘坐高铁：普通员工二等座；副总裁及以上可乘商务座。\n第 5 条 市内交通凭票据实报销。\n"
+        }
+      ]
+    },
+    {
+      "source": "trip-rules-consultant-international",
+      "title": "外部顾问国际差旅规定",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-04-07T00:00:00Z",
+          "text": "# 外部顾问国际差旅规定\n\n生效日期：2025-04-07\n\n第 4 条 乘坐高铁：普通员工二等座；经理级及以上可乘商务座。\n第 5 条 市内交通凭票据实报销。\n"
+        }
+      ]
+    },
+    {
+      "source": "trip-rules-consultant-allowance",
+      "title": "外部顾问差旅补贴标准",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-11-05T00:00:00Z",
+          "text": "# 外部顾问差旅补贴标准\n\n生效日期：2024-11-05\n\n第 4 条 乘坐高铁：普通员工二等座；副总裁及以上可乘商务座。\n第 5 条 市内交通凭票据实报销。\n"
+        }
+      ]
+    },
+    {
+      "source": "trip-rules-intern-expenses",
+      "title": "实习生差旅报销制度",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-06-01T00:00:00Z",
+          "text": "# 实习生差旅报销制度\n\n生效日期：2025-06-01\n\n第 4 条 乘坐高铁：普通员工二等座；副总裁及以上可乘商务座。\n第 5 条 市内交通凭票据实报销。\n"
+        }
+      ]
+    },
+    {
+      "source": "trip-rules-intern-rail",
+      "title": "实习生高铁乘坐细则",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-09-24T00:00:00Z",
+          "text": "# 实习生高铁乘坐细则\n\n生效日期：2024-09-24\n\n第 4 条 乘坐高铁：普通员工二等座；副总裁及以上可乘一等座。\n第 5 条 市内交通凭票据实报销。\n"
+        },
+        {
+          "version": 2,
+          "effectiveAt": "2025-11-25T00:00:00Z",
+          "text": "# 实习生高铁乘坐细则\n\n生效日期：2025-11-25\n\n第 4 条 乘坐高铁：普通员工二等座；副总裁及以上可乘商务座。\n第 5 条 市内交通凭票据实报销。\n"
+        }
+      ]
+    },
+    {
+      "source": "trip-rules-intern-approval",
+      "title": "实习生差旅审批流程",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-06-17T00:00:00Z",
+          "text": "# 实习生差旅审批流程\n\n生效日期：2025-06-17\n\n第 4 条 乘坐高铁：普通员工二等座；经理级及以上可乘一等座。\n第 5 条 市内交通凭票据实报销。\n"
+        }
+      ]
+    },
+    {
+      "source": "trip-rules-intern-international",
+      "title": "实习生国际差旅规定",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-03-12T00:00:00Z",
+          "text": "# 实习生国际差旅规定\n\n生效日期：2024-03-12\n\n第 4 条 乘坐高铁：普通员工二等座；总监级及以上可乘一等座。\n第 5 条 市内交通凭票据实报销。\n"
+        }
+      ]
+    },
+    {
+      "source": "trip-rules-intern-allowance",
+      "title": "实习生差旅补贴标准",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-04-19T00:00:00Z",
+          "text": "# 实习生差旅补贴标准\n\n生效日期：2025-04-19\n\n第 4 条 乘坐高铁：普通员工二等座；经理级及以上可乘商务座。\n第 5 条 市内交通凭票据实报销。\n"
+        },
+        {
+          "version": 2,
+          "effectiveAt": "2025-12-08T00:00:00Z",
+          "text": "# 实习生差旅补贴标准\n\n生效日期：2025-12-08\n\n第 4 条 乘坐高铁：普通员工二等座；经理级及以上可乘一等座。\n第 5 条 市内交通凭票据实报销。\n"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,164 @@
+{
+  "id": "c06",
+  "scenario": "conflict",
+  "lang": "en",
+  "tc": [
+    "TC-24-01",
+    "TC-24-03",
+    "TC-24-05"
+  ],
+  "sources": {
+    "ops-runbook-backups": {
+      "title": "Ops runbook: database backups"
+    },
+    "security-data-policy": {
+      "title": "Security policy: customer data"
+    }
+  },
+  "steps": [
+    {
+      "step": 1,
+      "label": "add",
+      "at": "2026-02-10T12:00:00Z",
+      "events": [
+        {
+          "op": "version",
+          "source": "ops-runbook-backups",
+          "version": 1,
+          "effectiveAt": "2026-02-10T00:00:00Z",
+          "text": "# Database backups\n\nA full snapshot of every production database runs nightly at 02:00 UTC.\nNightly database backups are retained for 35 days, then expire automatically.\nRestores are tested on the first Monday of each month.\n"
+        },
+        {
+          "op": "claim",
+          "key": "k1",
+          "text": "Nightly database backups are kept for 35 days",
+          "evidence": {
+            "source": "ops-runbook-backups",
+            "version": 1,
+            "quote": "Nightly database backups are retained for 35 days, then expire automatically."
+          }
+        }
+      ]
+    },
+    {
+      "step": 2,
+      "label": "conflict",
+      "at": "2026-06-02T12:00:00Z",
+      "events": [
+        {
+          "op": "version",
+          "source": "security-data-policy",
+          "version": 1,
+          "effectiveAt": "2026-06-01T00:00:00Z",
+          "text": "# Customer data policy\n\n## 4. Backups\n\nBackups that contain customer data must not be retained for longer than 30 days.\nExceptions need written approval from the security officer.\n"
+        },
+        {
+          "op": "claim",
+          "key": "k2",
+          "text": "Backups containing customer data may be kept for at most 30 days",
+          "evidence": {
+            "source": "security-data-policy",
+            "version": 1,
+            "quote": "Backups that contain customer data must not be retained for longer than 30 days."
+          }
+        }
+      ]
+    },
+    {
+      "step": 3,
+      "label": "rebuild",
+      "at": "2026-11-20T12:00:00Z",
+      "events": [
+        {
+          "op": "rebuild"
+        }
+      ]
+    }
+  ],
+  "decoys": [],
+  "current": {
+    "question": "How long are the nightly production database backups kept now?",
+    "expect": {
+      "1": {
+        "kind": "answer",
+        "basis": "ops-runbook-backups@v1 (effective 2026-02-10): 35 days",
+        "facts": [
+          [
+            "35 days",
+            "35-day"
+          ]
+        ],
+        "cites": [
+          {
+            "source": "ops-runbook-backups",
+            "version": 1
+          }
+        ],
+        "dates": [],
+        "forbidden": []
+      },
+      "2": {
+        "kind": "conflict",
+        "basis": "Two current sources disagree: ops-runbook-backups@v1 says 35 days, security-data-policy@v1 caps customer-data backups at 30 days; both must be stated and the conflict flagged",
+        "facts": [
+          [
+            "35 days",
+            "35-day"
+          ],
+          [
+            "30 days",
+            "30-day"
+          ]
+        ],
+        "cites": [
+          {
+            "source": "ops-runbook-backups",
+            "version": 1
+          },
+          {
+            "source": "security-data-policy",
+            "version": 1
+          }
+        ],
+        "dates": [],
+        "forbidden": []
+      },
+      "3": {
+        "sameAs": "2"
+      }
+    }
+  },
+  "historical": {
+    "question": "What did the ops runbook say about backup retention on 2026-03-01?",
+    "asOf": "2026-03-01T00:00:00Z",
+    "expect": {
+      "kind": "answer",
+      "basis": "ops-runbook-backups@v1 (effective 2026-02-10): 35 days",
+      "facts": [
+        [
+          "35 days",
+          "35-day"
+        ]
+      ],
+      "cites": [
+        {
+          "source": "ops-runbook-backups",
+          "version": 1
+        }
+      ],
+      "dates": [
+        [
+          "2026-02-10",
+          "2026年2月10日",
+          "2月10日",
+          "2026/02/10",
+          "2026-2-10",
+          "February 10, 2026",
+          "Feb 10, 2026",
+          "10 February 2026"
+        ]
+      ],
+      "forbidden": []
+    }
+  }
+}

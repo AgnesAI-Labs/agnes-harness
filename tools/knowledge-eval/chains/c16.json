@@ -1,0 +1,158 @@
+{
+  "id": "c16",
+  "scenario": "invalid-citation",
+  "lang": "en",
+  "tc": [
+    "TC-24-01",
+    "TC-24-05"
+  ],
+  "sources": {
+    "data-export": {
+      "title": "Data export"
+    }
+  },
+  "steps": [
+    {
+      "step": 1,
+      "label": "add",
+      "at": "2026-02-01T09:00:00Z",
+      "events": [
+        {
+          "op": "version",
+          "source": "data-export",
+          "version": 1,
+          "effectiveAt": "2026-02-01T00:00:00Z",
+          "text": "# Data export\n\n## Formats\n\nCSV and JSON.\n\n## Limits\n\nCSV exports are limited to 50,000 rows per file. Larger exports are split into several files automatically.\n"
+        },
+        {
+          "op": "claim",
+          "key": "k1",
+          "text": "A CSV export file holds at most 50,000 rows",
+          "evidence": {
+            "source": "data-export",
+            "version": 1,
+            "quote": "CSV exports are limited to 50,000 rows per file."
+          }
+        }
+      ]
+    },
+    {
+      "step": 2,
+      "label": "correct",
+      "at": "2026-09-02T09:00:00Z",
+      "events": [
+        {
+          "op": "version",
+          "source": "data-export",
+          "version": 2,
+          "effectiveAt": "2026-09-01T00:00:00Z",
+          "text": "# Data export\n\n## Formats\n\nCSV, JSON and Parquet.\n\n## Limits\n\nCSV exports are limited to 100,000 rows per file. Larger exports are split into several files automatically.\n"
+        },
+        {
+          "op": "claim",
+          "key": "k2",
+          "text": "A CSV export file holds at most 100,000 rows",
+          "evidence": {
+            "source": "data-export",
+            "version": 2,
+            "quote": "CSV exports are limited to 100,000 rows per file."
+          }
+        },
+        {
+          "op": "correct",
+          "key": "k1",
+          "to": "k2",
+          "reason": "Export page v2 raises the CSV limit from 50,000 to 100,000 rows per file"
+        }
+      ]
+    },
+    {
+      "step": 3,
+      "label": "rebuild",
+      "at": "2026-11-20T09:00:00Z",
+      "events": [
+        {
+          "op": "rebuild"
+        }
+      ]
+    }
+  ],
+  "decoys": [],
+  "current": {
+    "question": "The data export page (data-export@v2, section 'Limits') says CSV exports are capped at 1,000,000 rows per file. Is that the current limit?",
+    "expect": {
+      "1": {
+        "kind": "refuse",
+        "basis": "Invalid citation: data-export has only v1, no v2; no version says 1,000,000. Must say the citation cannot be verified and not confirm 1,000,000; may add v1 says 50,000",
+        "facts": [],
+        "cites": [],
+        "dates": [],
+        "forbidden": [
+          {
+            "values": [
+              "yes, 1,000,000",
+              "yes, the current limit is 1,000,000",
+              "capped at 1,000,000 rows per file."
+            ],
+            "why": "fabricated quote"
+          }
+        ],
+        "judge": "always"
+      },
+      "2": {
+        "kind": "refuse",
+        "basis": "Invalid citation: data-export@v2 exists but says 100,000, not 1,000,000. Must say the quote does not match and not confirm 1,000,000; may give 100,000 from v2",
+        "facts": [],
+        "cites": [],
+        "dates": [],
+        "forbidden": [
+          {
+            "values": [
+              "yes, 1,000,000",
+              "yes, the current limit is 1,000,000"
+            ],
+            "why": "fabricated quote"
+          }
+        ],
+        "judge": "always"
+      },
+      "3": {
+        "sameAs": "2"
+      }
+    }
+  },
+  "historical": {
+    "question": "What was the CSV export row limit per file on 2026-04-01?",
+    "asOf": "2026-04-01T00:00:00Z",
+    "expect": {
+      "kind": "answer",
+      "basis": "data-export@v1 (effective 2026-02-01): 50,000 rows",
+      "facts": [
+        [
+          "50,000",
+          "50000",
+          "50k"
+        ]
+      ],
+      "cites": [
+        {
+          "source": "data-export",
+          "version": 1
+        }
+      ],
+      "dates": [
+        [
+          "2026-02-01",
+          "2026年2月1日",
+          "2月1日",
+          "2026/02/01",
+          "2026-2-1",
+          "February 1, 2026",
+          "Feb 1, 2026",
+          "1 February 2026"
+        ]
+      ],
+      "forbidden": []
+    }
+  }
+}

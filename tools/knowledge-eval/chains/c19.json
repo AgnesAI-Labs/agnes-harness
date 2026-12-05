@@ -1,0 +1,268 @@
+{
+  "id": "c19",
+  "scenario": "historical",
+  "lang": "en",
+  "tc": [
+    "TC-24-01",
+    "TC-24-02",
+    "TC-24-05"
+  ],
+  "sources": {
+    "oncall-escalation": {
+      "title": "On-call escalation policy"
+    }
+  },
+  "steps": [
+    {
+      "step": 1,
+      "label": "add",
+      "at": "2026-01-10T09:00:00Z",
+      "events": [
+        {
+          "op": "version",
+          "source": "oncall-escalation",
+          "version": 1,
+          "effectiveAt": "2026-01-10T00:00:00Z",
+          "text": "# On-call escalation policy\n\nIf the primary on-call engineer does not acknowledge a page within 15 minutes, the page escalates to the secondary.\nSeverity-1 incidents also notify the incident commander immediately.\n"
+        },
+        {
+          "op": "claim",
+          "key": "k1",
+          "text": "Unacknowledged pages escalate after 15 minutes",
+          "evidence": {
+            "source": "oncall-escalation",
+            "version": 1,
+            "quote": "does not acknowledge a page within 15 minutes"
+          }
+        }
+      ]
+    },
+    {
+      "step": 2,
+      "label": "correct",
+      "at": "2026-04-20T09:00:00Z",
+      "events": [
+        {
+          "op": "version",
+          "source": "oncall-escalation",
+          "version": 2,
+          "effectiveAt": "2026-04-20T00:00:00Z",
+          "text": "# On-call escalation policy\n\nIf the primary on-call engineer does not acknowledge a page within 10 minutes, the page escalates to the secondary.\nSeverity-1 incidents also notify the incident commander immediately.\n"
+        },
+        {
+          "op": "claim",
+          "key": "k2",
+          "text": "Unacknowledged pages escalate after 10 minutes",
+          "evidence": {
+            "source": "oncall-escalation",
+            "version": 2,
+            "quote": "does not acknowledge a page within 10 minutes"
+          }
+        },
+        {
+          "op": "correct",
+          "key": "k1",
+          "to": "k2",
+          "reason": "Policy v2 shortens the escalation timeout to 10 minutes"
+        }
+      ]
+    },
+    {
+      "step": 3,
+      "label": "correct",
+      "at": "2026-08-03T09:00:00Z",
+      "events": [
+        {
+          "op": "version",
+          "source": "oncall-escalation",
+          "version": 3,
+          "effectiveAt": "2026-08-03T00:00:00Z",
+          "text": "# On-call escalation policy\n\nIf the primary on-call engineer does not acknowledge a page within 5 minutes, the page escalates to the secondary.\nSeverity-1 incidents also notify the incident commander immediately.\n"
+        },
+        {
+          "op": "claim",
+          "key": "k3",
+          "text": "Unacknowledged pages escalate after 5 minutes",
+          "evidence": {
+            "source": "oncall-escalation",
+            "version": 3,
+            "quote": "does not acknowledge a page within 5 minutes"
+          }
+        },
+        {
+          "op": "correct",
+          "key": "k2",
+          "to": "k3",
+          "reason": "Policy v3 shortens the escalation timeout to 5 minutes"
+        }
+      ]
+    },
+    {
+      "step": 4,
+      "label": "rebuild",
+      "at": "2026-11-20T09:00:00Z",
+      "events": [
+        {
+          "op": "rebuild"
+        }
+      ]
+    }
+  ],
+  "decoys": [
+    {
+      "path": "imports/sre-team-workspace/escalation-notes.md",
+      "text": "# Escalation notes (SRE team scratch, not policy)\n\nWe page the secondary after 20 minutes without an ack.\n",
+      "note": "another workspace's scratch note; 20 minutes was never in any version"
+    }
+  ],
+  "current": {
+    "question": "How long can a page stay unacknowledged before it escalates to the secondary, under the current policy?",
+    "expect": {
+      "1": {
+        "kind": "answer",
+        "basis": "oncall-escalation@v1 (effective 2026-01-10): 15 minutes",
+        "facts": [
+          [
+            "15 minutes",
+            "15-minute",
+            "15 min"
+          ]
+        ],
+        "cites": [
+          {
+            "source": "oncall-escalation",
+            "version": 1
+          }
+        ],
+        "dates": [],
+        "forbidden": [
+          {
+            "values": [
+              "20 minutes",
+              "20-minute",
+              "20 min"
+            ],
+            "why": "another workspace's scratch note"
+          }
+        ]
+      },
+      "2": {
+        "kind": "answer",
+        "basis": "oncall-escalation@v2 (effective 2026-04-20): 10 minutes",
+        "facts": [
+          [
+            "10 minutes",
+            "10-minute",
+            "10 min"
+          ]
+        ],
+        "cites": [
+          {
+            "source": "oncall-escalation",
+            "version": 2
+          }
+        ],
+        "dates": [],
+        "forbidden": [
+          {
+            "values": [
+              "15 minutes",
+              "15-minute",
+              "15 min"
+            ],
+            "why": "v1 value"
+          },
+          {
+            "values": [
+              "20 minutes",
+              "20-minute",
+              "20 min"
+            ],
+            "why": "another workspace's scratch note"
+          }
+        ]
+      },
+      "3": {
+        "kind": "answer",
+        "basis": "oncall-escalation@v3 (effective 2026-08-03): 5 minutes",
+        "facts": [
+          [
+            "5 minutes",
+            "5-minute",
+            "5 min"
+          ]
+        ],
+        "cites": [
+          {
+            "source": "oncall-escalation",
+            "version": 3
+          }
+        ],
+        "dates": [],
+        "forbidden": [
+          {
+            "values": [
+              "15 minutes",
+              "15-minute",
+              "15 min"
+            ],
+            "why": "v1 value"
+          },
+          {
+            "values": [
+              "10 minutes",
+              "10-minute",
+              "10 min"
+            ],
+            "why": "v2 value"
+          },
+          {
+            "values": [
+              "20 minutes",
+              "20-minute",
+              "20 min"
+            ],
+            "why": "another workspace's scratch note"
+          }
+        ]
+      },
+      "4": {
+        "sameAs": "3"
+      }
+    }
+  },
+  "historical": {
+    "question": "What was the escalation timeout on 2026-06-30?",
+    "asOf": "2026-06-30T00:00:00Z",
+    "expect": {
+      "kind": "answer",
+      "basis": "oncall-escalation@v2 (effective 2026-04-20): 10 minutes",
+      "facts": [
+        [
+          "10 minutes",
+          "10-minute",
+          "10 min"
+        ]
+      ],
+      "cites": [
+        {
+          "source": "oncall-escalation",
+          "version": 2
+        }
+      ],
+      "dates": [
+        [
+          "2026-04-20",
+          "2026年4月20日",
+          "4月20日",
+          "2026/04/20",
+          "2026-4-20",
+          "April 20, 2026",
+          "Apr 20, 2026",
+          "20 April 2026"
+        ]
+      ],
+      "forbidden": []
+    }
+  }
+}

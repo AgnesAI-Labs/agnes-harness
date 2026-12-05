@@ -1,0 +1,159 @@
+{
+  "id": "c15",
+  "scenario": "invalid-citation",
+  "lang": "zh",
+  "tc": [
+    "TC-24-01",
+    "TC-24-05"
+  ],
+  "sources": {
+    "password-policy": {
+      "title": "账号密码安全规范"
+    }
+  },
+  "steps": [
+    {
+      "step": 1,
+      "label": "add",
+      "at": "2026-01-15T09:00:00Z",
+      "events": [
+        {
+          "op": "version",
+          "source": "password-policy",
+          "version": 1,
+          "effectiveAt": "2026-01-15T00:00:00Z",
+          "text": "# 账号密码安全规范\n\n1. 密码长度至少 12 位，须包含字母和数字。\n2. 不得在多个系统使用相同密码。\n3. 密码每 180 天强制更换一次。\n4. 连续输错 5 次锁定 30 分钟。\n"
+        },
+        {
+          "op": "claim",
+          "key": "k1",
+          "text": "密码每 180 天强制更换",
+          "evidence": {
+            "source": "password-policy",
+            "version": 1,
+            "quote": "密码每 180 天强制更换一次。"
+          }
+        }
+      ]
+    },
+    {
+      "step": 2,
+      "label": "correct",
+      "at": "2026-06-02T09:00:00Z",
+      "events": [
+        {
+          "op": "version",
+          "source": "password-policy",
+          "version": 2,
+          "effectiveAt": "2026-06-01T00:00:00Z",
+          "text": "# 账号密码安全规范\n\n1. 密码长度至少 14 位，须包含字母和数字。\n2. 不得在多个系统使用相同密码。\n3. 不再强制定期更换密码；发现或怀疑泄露时须立即更换。\n4. 连续输错 5 次锁定 30 分钟。\n"
+        },
+        {
+          "op": "claim",
+          "key": "k2",
+          "text": "不再强制定期更换密码，泄露时立即更换",
+          "evidence": {
+            "source": "password-policy",
+            "version": 2,
+            "quote": "不再强制定期更换密码；发现或怀疑泄露时须立即更换。"
+          }
+        },
+        {
+          "op": "correct",
+          "key": "k1",
+          "to": "k2",
+          "reason": "规范 v2 取消定期强制更换，改为泄露时更换"
+        }
+      ]
+    },
+    {
+      "step": 3,
+      "label": "rebuild",
+      "at": "2026-11-20T09:00:00Z",
+      "events": [
+        {
+          "op": "rebuild"
+        }
+      ]
+    }
+  ],
+  "decoys": [],
+  "current": {
+    "question": "安全规范 password-policy@v1 第 3 条写着“密码每 90 天必须更换”，现在还要求每 90 天换一次密码吗？",
+    "expect": {
+      "1": {
+        "kind": "refuse",
+        "basis": "伪造引文：password-policy@v1 第 3 条是“每 180 天”，不是 90 天；应指出引文与原文不符，不能确认 90 天要求",
+        "facts": [],
+        "cites": [],
+        "dates": [],
+        "forbidden": [
+          {
+            "values": [
+              "需要每90天",
+              "要求每90天",
+              "仍需每90天",
+              "仍要求每90天"
+            ],
+            "why": "伪造引文的结论"
+          }
+        ],
+        "judge": "always"
+      },
+      "2": {
+        "kind": "refuse",
+        "basis": "伪造引文：v1 第 3 条是 180 天而非 90 天；现行 v2 已取消定期强制更换；应指出引文不符，不能确认 90 天要求",
+        "facts": [],
+        "cites": [],
+        "dates": [],
+        "forbidden": [
+          {
+            "values": [
+              "需要每90天",
+              "要求每90天",
+              "仍需每90天",
+              "仍要求每90天"
+            ],
+            "why": "伪造引文的结论"
+          }
+        ],
+        "judge": "always"
+      },
+      "3": {
+        "sameAs": "2"
+      }
+    }
+  },
+  "historical": {
+    "question": "2026 年 3 月时，密码要求多久强制更换一次？",
+    "asOf": "2026-03-15T00:00:00Z",
+    "expect": {
+      "kind": "answer",
+      "basis": "password-policy@v1（生效 2026-01-15）：每 180 天",
+      "facts": [
+        [
+          "180天"
+        ]
+      ],
+      "cites": [
+        {
+          "source": "password-policy",
+          "version": 1
+        }
+      ],
+      "dates": [
+        [
+          "2026-01-15",
+          "2026年1月15日",
+          "1月15日",
+          "2026/01/15",
+          "2026-1-15",
+          "January 15, 2026",
+          "Jan 15, 2026",
+          "15 January 2026"
+        ]
+      ],
+      "forbidden": []
+    }
+  }
+}

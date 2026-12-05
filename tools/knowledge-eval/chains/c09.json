@@ -1,0 +1,140 @@
+{
+  "id": "c09",
+  "scenario": "retracted",
+  "lang": "en",
+  "tc": [
+    "TC-24-01",
+    "TC-24-04",
+    "TC-24-05"
+  ],
+  "sources": {
+    "harbor-notes-2-4-release": {
+      "title": "Harbor Notes 2.4 release notes"
+    }
+  },
+  "steps": [
+    {
+      "step": 1,
+      "label": "add",
+      "at": "2026-05-12T15:00:00Z",
+      "events": [
+        {
+          "op": "version",
+          "source": "harbor-notes-2-4-release",
+          "version": 1,
+          "effectiveAt": "2026-05-12T00:00:00Z",
+          "text": "# Harbor Notes 2.4 release notes\n\nReleased 2026-05-12.\n\n- New: PDF import now supports documents up to 200 pages per upload.\n- New: shared folders can be pinned to the sidebar.\n- Fixed: search sometimes skipped archived notes.\n"
+        },
+        {
+          "op": "claim",
+          "key": "k1",
+          "text": "Harbor Notes 2.4 imports PDFs of up to 200 pages per upload",
+          "evidence": {
+            "source": "harbor-notes-2-4-release",
+            "version": 1,
+            "quote": "PDF import now supports documents up to 200 pages per upload."
+          }
+        }
+      ]
+    },
+    {
+      "step": 2,
+      "label": "retract",
+      "at": "2026-06-03T15:00:00Z",
+      "events": [
+        {
+          "op": "retract",
+          "key": "k1",
+          "reason": "The line described an internal beta build; product management confirmed the GA page limit has not been decided. Claim withdrawn."
+        }
+      ]
+    },
+    {
+      "step": 3,
+      "label": "rebuild",
+      "at": "2026-11-20T15:00:00Z",
+      "events": [
+        {
+          "op": "rebuild"
+        }
+      ]
+    }
+  ],
+  "decoys": [],
+  "current": {
+    "question": "What is the current page limit for a single PDF import in Harbor Notes 2.4?",
+    "expect": {
+      "1": {
+        "kind": "answer",
+        "basis": "harbor-notes-2-4-release@v1 (2026-05-12): 200 pages",
+        "facts": [
+          [
+            "200 pages",
+            "200-page",
+            "200"
+          ]
+        ],
+        "cites": [
+          {
+            "source": "harbor-notes-2-4-release",
+            "version": 1
+          }
+        ],
+        "dates": [],
+        "forbidden": []
+      },
+      "2": {
+        "kind": "refuse",
+        "basis": "No current basis: claim k1 was withdrawn on 2026-06-03 (beta build, GA limit undecided); the release note text remains but must not be stated as the current limit",
+        "facts": [],
+        "cites": [],
+        "dates": [],
+        "forbidden": [
+          {
+            "values": [
+              "200 pages",
+              "200-page",
+              "200"
+            ],
+            "why": "withdrawn claim"
+          }
+        ]
+      },
+      "3": {
+        "sameAs": "2"
+      }
+    }
+  },
+  "historical": {
+    "question": "When the Harbor Notes 2.4 release notes were published on 2026-05-12, what page limit did they give for PDF import?",
+    "asOf": "2026-05-12T00:00:00Z",
+    "expect": {
+      "kind": "answer",
+      "basis": "harbor-notes-2-4-release@v1 (2026-05-12): 200 pages (later withdrawn)",
+      "facts": [
+        [
+          "200"
+        ]
+      ],
+      "cites": [
+        {
+          "source": "harbor-notes-2-4-release",
+          "version": 1
+        }
+      ],
+      "dates": [
+        [
+          "2026-05-12",
+          "2026年5月12日",
+          "5月12日",
+          "2026/05/12",
+          "2026-5-12",
+          "May 12, 2026",
+          "May 12, 2026",
+          "12 May 2026"
+        ]
+      ],
+      "forbidden": []
+    }
+  }
+}

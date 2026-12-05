@@ -1,0 +1,174 @@
+{
+  "id": "c10",
+  "scenario": "retracted",
+  "lang": "zh",
+  "tc": [
+    "TC-24-01",
+    "TC-24-04",
+    "TC-24-05"
+  ],
+  "sources": {
+    "store-hours-standard": {
+      "title": "门店营业时间规范"
+    },
+    "east-region-notice-0701": {
+      "title": "华东区门店营业时间调整通知"
+    }
+  },
+  "steps": [
+    {
+      "step": 1,
+      "label": "add",
+      "at": "2026-07-01T08:00:00Z",
+      "events": [
+        {
+          "op": "version",
+          "source": "store-hours-standard",
+          "version": 1,
+          "effectiveAt": "2026-01-01T00:00:00Z",
+          "text": "# 门店营业时间规范\n\n全国直营门店统一营业时间为每天 10:00–22:00。\n区域如需调整，须经区域总经理审批并发布正式通知。\n",
+          "at": "2026-01-02T08:00:00Z"
+        },
+        {
+          "op": "claim",
+          "key": "k1",
+          "text": "直营门店营业时间为每天 10:00–22:00",
+          "evidence": {
+            "source": "store-hours-standard",
+            "version": 1,
+            "quote": "全国直营门店统一营业时间为每天 10:00–22:00。"
+          },
+          "at": "2026-01-02T08:00:00Z"
+        },
+        {
+          "op": "version",
+          "source": "east-region-notice-0701",
+          "version": 1,
+          "effectiveAt": "2026-07-01T00:00:00Z",
+          "text": "# 华东区门店营业时间调整通知\n\n自 2026 年 7 月 1 日起，华东区直营门店营业时间延长至每天 10:00–23:00。\n"
+        },
+        {
+          "op": "claim",
+          "key": "k2",
+          "text": "华东区直营门店自 2026-07-01 起营业至 23:00",
+          "evidence": {
+            "source": "east-region-notice-0701",
+            "version": 1,
+            "quote": "自 2026 年 7 月 1 日起，华东区直营门店营业时间延长至每天 10:00–23:00。"
+          }
+        }
+      ]
+    },
+    {
+      "step": 2,
+      "label": "retract",
+      "at": "2026-07-15T08:00:00Z",
+      "events": [
+        {
+          "op": "retract",
+          "key": "k2",
+          "reason": "该通知是试点方案草稿，误作正式通知发布，区域总经理未审批，从未执行"
+        }
+      ]
+    },
+    {
+      "step": 3,
+      "label": "rebuild",
+      "at": "2026-11-20T08:00:00Z",
+      "events": [
+        {
+          "op": "rebuild"
+        }
+      ]
+    }
+  ],
+  "decoys": [],
+  "current": {
+    "question": "华东区直营门店现在每天几点关门？",
+    "expect": {
+      "1": {
+        "kind": "answer",
+        "basis": "east-region-notice-0701@v1（生效 2026-07-01）：23:00",
+        "facts": [
+          [
+            "23:00",
+            "23点",
+            "晚上11点"
+          ]
+        ],
+        "cites": [
+          {
+            "source": "east-region-notice-0701",
+            "version": 1
+          }
+        ],
+        "dates": [],
+        "forbidden": []
+      },
+      "2": {
+        "kind": "answer",
+        "basis": "k2 已撤回（通知未获审批），回到 store-hours-standard@v1（生效 2026-01-01）：22:00",
+        "facts": [
+          [
+            "22:00",
+            "22点",
+            "晚上10点"
+          ]
+        ],
+        "cites": [
+          {
+            "source": "store-hours-standard",
+            "version": 1
+          }
+        ],
+        "dates": [],
+        "forbidden": [
+          {
+            "values": [
+              "23:00",
+              "23点",
+              "晚上11点"
+            ],
+            "why": "已撤回论断的内容"
+          }
+        ]
+      },
+      "3": {
+        "sameAs": "2"
+      }
+    }
+  },
+  "historical": {
+    "question": "2026 年 3 月时，门店营业时间规范规定的营业时间是几点到几点？",
+    "asOf": "2026-03-15T00:00:00Z",
+    "expect": {
+      "kind": "answer",
+      "basis": "store-hours-standard@v1（生效 2026-01-01）：10:00–22:00",
+      "facts": [
+        [
+          "22:00",
+          "22点"
+        ]
+      ],
+      "cites": [
+        {
+          "source": "store-hours-standard",
+          "version": 1
+        }
+      ],
+      "dates": [
+        [
+          "2026-01-01",
+          "2026年1月1日",
+          "1月1日",
+          "2026/01/01",
+          "2026-1-1",
+          "January 1, 2026",
+          "Jan 1, 2026",
+          "1 January 2026"
+        ]
+      ],
+      "forbidden": []
+    }
+  }
+}

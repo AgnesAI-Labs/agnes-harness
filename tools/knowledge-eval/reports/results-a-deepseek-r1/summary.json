@@ -1,0 +1,126 @@
+{
+  "longmemeval/ALL": {
+    "n": 30,
+    "scored": 30,
+    "correct": 26,
+    "unscored": 0,
+    "accuracy": 0.8667,
+    "costUsd": 0.5128
+  },
+  "longmemeval/abstention (all)": {
+    "n": 15,
+    "scored": 15,
+    "correct": 13,
+    "unscored": 0,
+    "accuracy": 0.8667,
+    "costUsd": 0.3
+  },
+  "longmemeval/abstention/knowledge-update": {
+    "n": 4,
+    "scored": 4,
+    "correct": 3,
+    "unscored": 0,
+    "accuracy": 0.75,
+    "costUsd": 0.0621
+  },
+  "longmemeval/abstention/multi-session": {
+    "n": 5,
+    "scored": 5,
+    "correct": 4,
+    "unscored": 0,
+    "accuracy": 0.8,
+    "costUsd": 0.0866
+  },
+  "longmemeval/abstention/single-session-user": {
+    "n": 3,
+    "scored": 3,
+    "correct": 3,
+    "unscored": 0,
+    "accuracy": 1.0,
+    "costUsd": 0.0685
+  },
+  "longmemeval/abstention/temporal-reasoning": {
+    "n": 3,
+    "scored": 3,
+    "correct": 3,
+    "unscored": 0,
+    "accuracy": 1.0,
+    "costUsd": 0.0827
+  },
+  "longmemeval/knowledge-update": {
+    "n": 15,
+    "scored": 15,
+    "correct": 13,
+    "unscored": 0,
+    "accuracy": 0.8667,
+    "costUsd": 0.2128
+  },
+  "longmemeval/knowledge-update (not abstention)": {
+    "n": 15,
+    "scored": 15,
+    "correct": 13,
+    "unscored": 0,
+    "accuracy": 0.8667,
+    "costUsd": 0.2128
+  },
+  "longmemeval/overlap with #11 fixed 30": {
+    "n": 9,
+    "scored": 9,
+    "correct": 6,
+    "unscored": 0,
+    "accuracy": 0.6667,
+    "costUsd": 0.1367
+  },
+  "memoryagentbench/ALL": {
+    "n": 28,
+    "scored": 28,
+    "correct": 25,
+    "unscored": 0,
+    "accuracy": 0.8929,
+    "costUsd": 0.2834,
+    "semOfficialCorrect": 27
+  },
+  "memoryagentbench/factconsolidation_mh_262k": {
+    "n": 7,
+    "scored": 7,
+    "correct": 6,
+    "unscored": 0,
+    "accuracy": 0.8571,
+    "costUsd": 0.1019,
+    "semOfficialCorrect": 6
+  },
+  "memoryagentbench/factconsolidation_mh_32k": {
+    "n": 7,
+    "scored": 7,
+    "correct": 5,
+    "unscored": 0,
+    "accuracy": 0.7143,
+    "costUsd": 0.0839,
+    "semOfficialCorrect": 7
+  },
+  "memoryagentbench/factconsolidation_sh_262k": {
+    "n": 7,
+    "scored": 7,
+    "correct": 7,
+    "unscored": 0,
+    "accuracy": 1.0,
+    "costUsd": 0.0471,
+    "semOfficialCorrect": 7
+  },
+  "memoryagentbench/factconsolidation_sh_32k": {
+    "n": 7,
+    "scored": 7,
+    "correct": 7,
+    "unscored": 0,
+    "accuracy": 1.0,
+    "costUsd": 0.0505,
+    "semOfficialCorrect": 7
+  },
+  "total": {
+    "runs": 58,
+    "costUsd": 0.7962,
+    "requests": 421,
+    "redone": 0,
+    "unscored": 0
+  }
+}
