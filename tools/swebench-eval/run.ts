@@ -213,6 +213,16 @@ const sha256 = (text: string): string => createHash('sha256').update(text).diges
 const git = (cwd: string, args: string[], input?: Buffer): string =>
   execFileSync('git', args, { cwd, input, maxBuffer: 256 * 1024 * 1024, encoding: 'utf8' })
 
+/** The code's commit: git when run in a checkout, else the EVAL-COMMIT file of a `git archive` copy. */
+function codeCommit(): string {
+  try {
+    return git(process.cwd(), ['rev-parse', 'HEAD']).trim()
+  } catch {
+    const file = join(process.cwd(), 'EVAL-COMMIT')
+    return existsSync(file) ? readFileSync(file, 'utf8').trim() : 'unknown'
+  }
+}
+
 /** A fresh repository holding the tree of `base_commit` as its only commit. */
 export function checkout(mirror: string, baseCommit: string, workspace: string): void {
   mkdirSync(workspace, { recursive: true })
@@ -494,7 +504,7 @@ async function main(): Promise<void> {
     `${JSON.stringify(
       {
         startedAt: new Date().toISOString(),
-        codeCommit: git(process.cwd(), ['rev-parse', 'HEAD']).trim(),
+        codeCommit: codeCommit(),
         configSha256: sha256(cfgText),
         instancesSha256: sha256(instancesText),
         promptSha256: sha256(PROMPT),
