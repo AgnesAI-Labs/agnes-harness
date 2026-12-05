@@ -1,0 +1,14 @@
+{
+  "arm": "A",
+  "commit": "37994e4ae793cf9cc6dfe7dfaaf1720da580c744",
+  "lastProductCommit": "bb4b55ad652b71089d623a9ca8cc9fe24bc13879",
+  "branch": "eval/23-retrieval-baseline",
+  "productTreeClean": true,
+  "dirtyProductFiles": [],
+  "node": "v24.20.0",
+  "icu": "78.3",
+  "sqlite": "3.53.4",
+  "platform": "darwin-arm64",
+  "cpu": "Apple M4",
+  "startedAt": "2026-12-05T05:12:49.516Z"
+}

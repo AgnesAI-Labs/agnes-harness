@@ -1,0 +1,98 @@
+{
+  "version": "zh-30-v1",
+  "note": "Self-built Chinese corpus for #23 Stage 0 (the #12 Chinese set is not available). Memory files go through the memory tool port; history sessions go into a daemon-shaped ledger in workspace /work/zh, owner owner-a; queries come from session 'asker' there.",
+  "memory": {
+    "deploy.md": "# 部署约定\n\n生产环境部署前，必须先在预发布环境跑完冒烟测试。\n\n发布窗口固定在每周四晚上八点，节假日前一天不发布。\n",
+    "database.md": "# 数据库\n\n主库使用 PostgreSQL 16，连接池上限设为 200。\n\n慢查询阈值是 500 毫秒，超过就写进慢日志。\n",
+    "frontend.md": "# 前端规范\n\n组件统一用 TypeScript 编写，接口类型定义放在 types 目录。\n\n样式使用 CSS Modules，不要引入新的 UI 框架。\n",
+    "team.md": "# 团队协作\n\n代码评审至少需要两位同事批准才能合并。\n\n值班表每月一号更新，值班同学负责处理线上告警。\n",
+    "infra.md": "# 基础设施\n\n集群运行在 Kubernetes 上，镜像仓库部署在华东机房。\n\n日志统一采集到 Elasticsearch，保留三十天。\n",
+    "security.md": "# 安全要求\n\n访问令牌每九十天轮换一次。\n\n对外接口一律走 HTTPS，内部服务之间使用双向认证。\n",
+    "prefs.md": "# 个人偏好\n\n回答请使用简体中文，代码注释用英文。\n\n提交信息写成一句完整的英文句子。\n",
+    "caching.md": "# Caching\n\nWe deployed the new caching layer on Friday; cache entries expire after ten minutes.\n\n缓存层上线后，命中率从百分之六十提升到百分之九十。\n",
+    "notes.md": "# 杂项\n\n接口文档统一放在内部 wiki 上。\n\n测试环境的数据库每周一凌晨重置。\n\n周会改到每周二上午十点。\n"
+  },
+  "history": [
+    {
+      "session": "h-migrate",
+      "title": "数据库迁移",
+      "events": [
+        ["user", "帮我把订单表从 MySQL 迁移到 PostgreSQL，注意保留原有索引。"],
+        ["assistant", "迁移脚本已经写好，订单表的三个索引都保留了。"]
+      ]
+    },
+    {
+      "session": "h-perf",
+      "title": "接口性能排查",
+      "events": [
+        ["user", "商品详情接口的响应时间超过两秒，帮我查一下原因。"],
+        ["assistant", "瓶颈在 N+1 查询，改成批量查询后降到 180 毫秒。"]
+      ]
+    },
+    {
+      "session": "h-ci",
+      "title": "CI 提速",
+      "events": [
+        ["user", "CI 流水线经常超时，能不能把单元测试拆成四个并行任务？"],
+        ["assistant", "已经拆分，流水线总时长从二十五分钟降到九分钟。"]
+      ]
+    },
+    {
+      "session": "h-login",
+      "title": "登录问题",
+      "events": [
+        ["user", "用户反馈登录后马上被踢出，可能是会话过期时间配置错了。"],
+        ["assistant", "会话过期时间被设成了 60 秒，已经改回 24 小时。"]
+      ]
+    },
+    {
+      "session": "h-report",
+      "title": "周报",
+      "events": [
+        ["user", "把本周的线上故障整理成周报，发给运维组。"],
+        ["assistant", "周报已整理好，本周共有三次线上故障。"]
+      ]
+    },
+    {
+      "session": "h-k8s",
+      "title": "扩容",
+      "events": [
+        ["user", "双十一之前把 k8s 集群节点从 20 台扩到 50 台。"],
+        ["assistant", "扩容完成，新节点已经加入集群。"]
+      ]
+    },
+    {
+      "session": "h-backup",
+      "title": "備份",
+      "events": [
+        ["user", "請幫我檢查數據庫備份腳本，昨晚的備份沒有執行。"],
+        ["assistant", "備份腳本的定時任務被誤刪了，已經恢復。"]
+      ]
+    },
+    {
+      "session": "h-cache",
+      "title": "Caching",
+      "events": [
+        ["user", "We deployed the new caching layer on Friday; cache entries expire after ten minutes."]
+      ]
+    },
+    {
+      "session": "h-gateway",
+      "title": "网关",
+      "events": [["user", "ＡＰＩ网关限流设置为每秒１０００次请求。"]]
+    },
+    {
+      "session": "h-misc",
+      "title": "单元测试",
+      "events": [
+        ["user", "帮我写一个用户服务的单元测试。"],
+        ["assistant", "单元测试已添加，覆盖了登录和注册两个接口。"]
+      ]
+    },
+    {
+      "session": "h-misc2",
+      "title": "命名",
+      "events": [["user", "数据库字段命名统一用下划线风格。"]]
+    }
+  ]
+}

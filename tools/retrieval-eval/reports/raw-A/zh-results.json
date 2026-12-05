@@ -1,0 +1,1136 @@
+{
+  "summary": {
+    "corpus": "zh-30-v1",
+    "hashes": {
+      "zh-corpus.json": "66957b816dc62a85d4339d294f8bbd595fb8fac1768d333996c6fb09b3d80e2a",
+      "zh-queries.jsonl": "83d86a50c940b2b513ccd446ea5718c4f775e69337ded6e579fc0e8fc5326133"
+    },
+    "main": {
+      "n": 30,
+      "hit1": 25,
+      "hit5": 26,
+      "hit10": 26,
+      "mrr10": 0.8444
+    },
+    "regular": {
+      "n": 28,
+      "hit1": 24,
+      "hit5": 25,
+      "hit10": 25,
+      "mrr10": 0.869
+    },
+    "regularMemory": {
+      "n": 14,
+      "hit1": 12,
+      "hit5": 13,
+      "hit10": 13,
+      "mrr10": 0.881
+    },
+    "regularHistory": {
+      "n": 14,
+      "hit1": 12,
+      "hit5": 12,
+      "hit10": 12,
+      "mrr10": 0.8571
+    },
+    "boundary": [
+      {
+        "id": "zh-m15",
+        "rank": 1
+      },
+      {
+        "id": "zh-h15",
+        "rank": null
+      }
+    ],
+    "gate": {
+      "regularHit5": 25,
+      "of": 28,
+      "need": 26
+    },
+    "byTag": {
+      "segmentation": {
+        "n": 10,
+        "hit1": 10,
+        "hit5": 10,
+        "hit10": 10,
+        "mrr10": 1
+      },
+      "question": {
+        "n": 5,
+        "hit1": 5,
+        "hit5": 5,
+        "hit10": 5,
+        "mrr10": 1
+      },
+      "bigram": {
+        "n": 4,
+        "hit1": 4,
+        "hit5": 4,
+        "hit10": 4,
+        "mrr10": 1
+      },
+      "mixed": {
+        "n": 9,
+        "hit1": 9,
+        "hit5": 9,
+        "hit10": 9,
+        "mrr10": 1
+      },
+      "alias": {
+        "n": 5,
+        "hit1": 5,
+        "hit5": 5,
+        "hit10": 5,
+        "mrr10": 1
+      },
+      "two-char": {
+        "n": 1,
+        "hit1": 1,
+        "hit5": 1,
+        "hit10": 1,
+        "mrr10": 1
+      },
+      "single-char": {
+        "n": 2,
+        "hit1": 0,
+        "hit5": 0,
+        "hit10": 0,
+        "mrr10": 0
+      },
+      "fullwidth": {
+        "n": 2,
+        "hit1": 2,
+        "hit5": 2,
+        "hit10": 2,
+        "mrr10": 1
+      },
+      "english-inflection": {
+        "n": 2,
+        "hit1": 0,
+        "hit5": 1,
+        "hit10": 1,
+        "mrr10": 0.1667
+      },
+      "traditional": {
+        "n": 2,
+        "hit1": 1,
+        "hit5": 1,
+        "hit10": 1,
+        "mrr10": 0.5
+      },
+      "distractor": {
+        "n": 1,
+        "hit1": 1,
+        "hit5": 1,
+        "hit10": 1,
+        "mrr10": 1
+      }
+    },
+    "probes": {
+      "g7": [
+        {
+          "id": "g7-m-deployment",
+          "query": "deployment",
+          "rank": null
+        },
+        {
+          "id": "g7-m-deploys",
+          "query": "deploys",
+          "rank": 4
+        },
+        {
+          "id": "g7-m-deploying",
+          "query": "deploying",
+          "rank": 4
+        },
+        {
+          "id": "g7-m-caches",
+          "query": "caches",
+          "rank": 3
+        },
+        {
+          "id": "g7-m-cached",
+          "query": "cached",
+          "rank": 3
+        },
+        {
+          "id": "g7-m-expiry",
+          "query": "expiry",
+          "rank": null
+        },
+        {
+          "id": "g7-m-expiring",
+          "query": "expiring",
+          "rank": 1
+        },
+        {
+          "id": "g7-m-layers",
+          "query": "layers",
+          "rank": 1
+        },
+        {
+          "id": "g7-m-entry",
+          "query": "entry",
+          "rank": 1
+        },
+        {
+          "id": "g7-m-minute",
+          "query": "minute",
+          "rank": 1
+        },
+        {
+          "id": "g7-h-deployment",
+          "query": "deployment",
+          "rank": null
+        },
+        {
+          "id": "g7-h-deploys",
+          "query": "deploys",
+          "rank": null
+        },
+        {
+          "id": "g7-h-deploying",
+          "query": "deploying",
+          "rank": null
+        },
+        {
+          "id": "g7-h-caches",
+          "query": "caches",
+          "rank": null
+        },
+        {
+          "id": "g7-h-cached",
+          "query": "cached",
+          "rank": 1
+        },
+        {
+          "id": "g7-h-expiry",
+          "query": "expiry",
+          "rank": null
+        },
+        {
+          "id": "g7-h-expiring",
+          "query": "expiring",
+          "rank": 1
+        },
+        {
+          "id": "g7-h-layers",
+          "query": "layers",
+          "rank": 1
+        },
+        {
+          "id": "g7-h-entry",
+          "query": "entry",
+          "rank": null
+        },
+        {
+          "id": "g7-h-minute",
+          "query": "minute",
+          "rank": 1
+        }
+      ],
+      "g8": [
+        {
+          "id": "g8-m-shujuku-trad",
+          "query": "數據庫",
+          "rank": null
+        },
+        {
+          "id": "g8-m-lianjiechi-trad",
+          "query": "連接池",
+          "rank": 1
+        },
+        {
+          "id": "g8-m-huancun-trad",
+          "query": "緩存",
+          "rank": 1
+        },
+        {
+          "id": "g8-m-pingshen-trad",
+          "query": "評審",
+          "rank": null
+        },
+        {
+          "id": "g8-m-yufabu-simp",
+          "query": "预发布",
+          "rank": 1
+        },
+        {
+          "id": "g8-h-beifen-simp",
+          "query": "数据库备份",
+          "rank": null
+        },
+        {
+          "id": "g8-h-beifen-trad",
+          "query": "數據庫備份",
+          "rank": 1
+        },
+        {
+          "id": "g8-h-jiaoben-simp",
+          "query": "备份脚本",
+          "rank": null
+        },
+        {
+          "id": "g8-h-huifu-simp",
+          "query": "已经恢复",
+          "rank": null
+        }
+      ],
+      "g9": [
+        {
+          "id": "g9-m-pg",
+          "query": "pg",
+          "rank": 1
+        },
+        {
+          "id": "g9-m-k8s",
+          "query": "k8s",
+          "rank": 1
+        },
+        {
+          "id": "g9-m-ts",
+          "query": "ts",
+          "rank": 1
+        },
+        {
+          "id": "g9-m-postgres",
+          "query": "postgres",
+          "rank": null
+        },
+        {
+          "id": "g9-m-es",
+          "query": "es",
+          "rank": null
+        },
+        {
+          "id": "g9-h-ci",
+          "query": "continuous integration",
+          "rank": 1
+        },
+        {
+          "id": "g9-h-kubernetes",
+          "query": "kubernetes",
+          "rank": 1
+        },
+        {
+          "id": "g9-h-pg",
+          "query": "pg",
+          "rank": 1
+        },
+        {
+          "id": "g9-h-db",
+          "query": "db",
+          "rank": null
+        }
+      ]
+    }
+  },
+  "rows": [
+    {
+      "id": "zh-m01",
+      "set": "main",
+      "query": "预发布环境的冒烟测试",
+      "source": "memory",
+      "path": "deploy.md",
+      "contains": "冒烟测试",
+      "tags": ["segmentation"],
+      "rank": 1,
+      "top": [
+        "deploy.md:3 生产环境部署前，必须先在预发布环境跑完冒烟测试。",
+        "notes.md:5 测试环境的数据库每周一凌晨重置。",
+        "deploy.md:5 发布窗口固定在每周四晚上八点，节假日前一天不发布。",
+        "prefs.md:5 提交信息写成一句完整的英文句子。"
+      ]
+    },
+    {
+      "id": "zh-m02",
+      "set": "main",
+      "query": "什么时候可以发布",
+      "source": "memory",
+      "path": "deploy.md",
+      "contains": "发布窗口",
+      "tags": ["segmentation", "question"],
+      "rank": 1,
+      "top": [
+        "deploy.md:5 发布窗口固定在每周四晚上八点，节假日前一天不发布。",
+        "deploy.md:3 生产环境部署前，必须先在预发布环境跑完冒烟测试。"
+      ]
+    },
+    {
+      "id": "zh-m03",
+      "set": "main",
+      "query": "连接池上限是多少",
+      "source": "memory",
+      "path": "database.md",
+      "contains": "连接池",
+      "tags": ["segmentation", "question"],
+      "rank": 1,
+      "top": [
+        "database.md:3 主库使用 PostgreSQL 16，连接池上限设为 200。",
+        "database.md:5 慢查询阈值是 500 毫秒，超过就写进慢日志。"
+      ]
+    },
+    {
+      "id": "zh-m04",
+      "set": "main",
+      "query": "慢查询阈值",
+      "source": "memory",
+      "path": "database.md",
+      "contains": "慢查询",
+      "tags": ["bigram"],
+      "rank": 1,
+      "top": ["database.md:5 慢查询阈值是 500 毫秒，超过就写进慢日志。"]
+    },
+    {
+      "id": "zh-m05",
+      "set": "main",
+      "query": "TS接口类型放哪",
+      "source": "memory",
+      "path": "frontend.md",
+      "contains": "接口类型",
+      "tags": ["mixed", "alias"],
+      "rank": 1,
+      "top": [
+        "frontend.md:3 组件统一用 TypeScript 编写，接口类型定义放在 types 目录。",
+        "notes.md:3 接口文档统一放在内部 wiki 上。",
+        "security.md:5 对外接口一律走 HTTPS，内部服务之间使用双向认证。"
+      ]
+    },
+    {
+      "id": "zh-m06",
+      "set": "main",
+      "query": "评审",
+      "source": "memory",
+      "path": "team.md",
+      "contains": "评审",
+      "tags": ["two-char"],
+      "rank": 1,
+      "top": ["team.md:3 代码评审至少需要两位同事批准才能合并。"]
+    },
+    {
+      "id": "zh-m07",
+      "set": "main",
+      "query": "批",
+      "source": "memory",
+      "path": "team.md",
+      "contains": "批准",
+      "tags": ["single-char"],
+      "rank": null,
+      "top": []
+    },
+    {
+      "id": "zh-m08",
+      "set": "main",
+      "query": "k8s镜像仓库",
+      "source": "memory",
+      "path": "infra.md",
+      "contains": "镜像仓库",
+      "tags": ["mixed", "alias"],
+      "rank": 1,
+      "top": ["infra.md:3 集群运行在 Kubernetes 上，镜像仓库部署在华东机房。"]
+    },
+    {
+      "id": "zh-m09",
+      "set": "main",
+      "query": "日志保留多久",
+      "source": "memory",
+      "path": "infra.md",
+      "contains": "保留三十天",
+      "tags": ["segmentation", "question"],
+      "rank": 1,
+      "top": [
+        "infra.md:5 日志统一采集到 Elasticsearch，保留三十天。",
+        "database.md:5 慢查询阈值是 500 毫秒，超过就写进慢日志。"
+      ]
+    },
+    {
+      "id": "zh-m10",
+      "set": "main",
+      "query": "令牌多久轮换",
+      "source": "memory",
+      "path": "security.md",
+      "contains": "令牌",
+      "tags": ["segmentation", "question"],
+      "rank": 1,
+      "top": ["security.md:3 访问令牌每九十天轮换一次。"]
+    },
+    {
+      "id": "zh-m11",
+      "set": "main",
+      "query": "ＨＴＴＰＳ双向认证",
+      "source": "memory",
+      "path": "security.md",
+      "contains": "双向认证",
+      "tags": ["fullwidth", "mixed"],
+      "rank": 1,
+      "top": ["security.md:5 对外接口一律走 HTTPS，内部服务之间使用双向认证。"]
+    },
+    {
+      "id": "zh-m12",
+      "set": "main",
+      "query": "代码注释用什么语言",
+      "source": "memory",
+      "path": "prefs.md",
+      "contains": "代码注释",
+      "tags": ["segmentation", "question"],
+      "rank": 1,
+      "top": [
+        "prefs.md:3 回答请使用简体中文，代码注释用英文。",
+        "team.md:3 代码评审至少需要两位同事批准才能合并。",
+        "frontend.md:3 组件统一用 TypeScript 编写，接口类型定义放在 types 目录。"
+      ]
+    },
+    {
+      "id": "zh-m13",
+      "set": "main",
+      "query": "缓存命中率",
+      "source": "memory",
+      "path": "caching.md",
+      "contains": "命中率",
+      "tags": ["bigram"],
+      "rank": 1,
+      "top": ["caching.md:5 缓存层上线后，命中率从百分之六十提升到百分之九十。"]
+    },
+    {
+      "id": "zh-m14",
+      "set": "main",
+      "query": "deployment caches expiry",
+      "source": "memory",
+      "path": "caching.md",
+      "contains": "caching layer",
+      "tags": ["english-inflection"],
+      "rank": 3,
+      "top": [
+        "caching.md:1 # Caching",
+        "caching.md:5 缓存层上线后，命中率从百分之六十提升到百分之九十。",
+        "caching.md:3 We deployed the new caching layer on Fri"
+      ]
+    },
+    {
+      "id": "zh-m15",
+      "set": "main",
+      "query": "數據庫連接池",
+      "source": "memory",
+      "path": "database.md",
+      "contains": "连接池",
+      "tags": ["traditional"],
+      "boundary": true,
+      "rank": 1,
+      "top": ["database.md:3 主库使用 PostgreSQL 16，连接池上限设为 200。"]
+    },
+    {
+      "id": "zh-h01",
+      "set": "main",
+      "query": "订单表迁移",
+      "source": "history",
+      "session": "h-migrate",
+      "tags": ["segmentation"],
+      "rank": 1,
+      "top": [
+        "h-migrate#1 帮我把订单表从 MySQL 迁移到 PostgreSQL，注意保留原有索引。",
+        "h-migrate#2 迁移脚本已经写好，订单表的三个索引都保留了。"
+      ]
+    },
+    {
+      "id": "zh-h02",
+      "set": "main",
+      "query": "PostgreSQL 索引",
+      "source": "history",
+      "session": "h-migrate",
+      "tags": ["mixed"],
+      "rank": 1,
+      "top": [
+        "h-migrate#1 帮我把订单表从 MySQL 迁移到 [PostgreSQL]，注意保留原有索引。",
+        "h-migrate#2 迁移脚本已经写好，订单表的三个索引都保留了。"
+      ]
+    },
+    {
+      "id": "zh-h03",
+      "set": "main",
+      "query": "pg迁移",
+      "source": "history",
+      "session": "h-migrate",
+      "tags": ["mixed", "alias"],
+      "rank": 1,
+      "top": [
+        "h-migrate#1 帮我把订单表从 MySQL 迁移到 [PostgreSQL]，注意保留原有索引。",
+        "h-migrate#2 迁移脚本已经写好，订单表的三个索引都保留了。"
+      ]
+    },
+    {
+      "id": "zh-h04",
+      "set": "main",
+      "query": "接口响应慢",
+      "source": "history",
+      "session": "h-perf",
+      "tags": ["segmentation"],
+      "rank": 1,
+      "top": [
+        "h-perf#1 商品详情接口的响应时间超过两秒，帮我查一下原因。",
+        "h-misc#2 单元测试已添加，覆盖了登录和注册两个接口。"
+      ]
+    },
+    {
+      "id": "zh-h05",
+      "set": "main",
+      "query": "N+1查询",
+      "source": "history",
+      "session": "h-perf",
+      "tags": ["mixed"],
+      "rank": 1,
+      "top": ["h-perf#2 瓶颈在 [N]+[1] 查询，改成批量查询后降到 180 毫秒。"]
+    },
+    {
+      "id": "zh-h06",
+      "set": "main",
+      "query": "流水线超时",
+      "source": "history",
+      "session": "h-ci",
+      "tags": ["bigram"],
+      "rank": 1,
+      "top": [
+        "h-ci#1 CI 流水线经常超时，能不能把单元测试拆成四个并行任务？",
+        "h-ci#2 已经拆分，流水线总时长从二十五分钟降到九分钟。",
+        "h-misc2#1 数据库字段命名统一用下划线风格。"
+      ]
+    },
+    {
+      "id": "zh-h07",
+      "set": "main",
+      "query": "continuous integration 并行任务",
+      "source": "history",
+      "session": "h-ci",
+      "tags": ["mixed", "alias"],
+      "rank": 1,
+      "top": ["h-ci#1 [CI] 流水线经常超时，能不能把单元测试拆成四个并行任务？"]
+    },
+    {
+      "id": "zh-h08",
+      "set": "main",
+      "query": "会话过期",
+      "source": "history",
+      "session": "h-login",
+      "tags": ["bigram"],
+      "rank": 1,
+      "top": [
+        "h-login#2 会话过期时间被设成了 60 秒，已经改回 24 小时。",
+        "h-login#1 用户反馈登录后马上被踢出，可能是会话过期时间配置错了。"
+      ]
+    },
+    {
+      "id": "zh-h09",
+      "set": "main",
+      "query": "踢",
+      "source": "history",
+      "session": "h-login",
+      "tags": ["single-char"],
+      "rank": null,
+      "top": []
+    },
+    {
+      "id": "zh-h10",
+      "set": "main",
+      "query": "线上故障周报",
+      "source": "history",
+      "session": "h-report",
+      "tags": ["segmentation"],
+      "rank": 1,
+      "top": [
+        "h-report#2 周报已整理好，本周共有三次线上故障。",
+        "h-report#1 把本周的线上故障整理成周报，发给运维组。"
+      ]
+    },
+    {
+      "id": "zh-h11",
+      "set": "main",
+      "query": "kubernetes扩容",
+      "source": "history",
+      "session": "h-k8s",
+      "tags": ["mixed", "alias"],
+      "rank": 1,
+      "top": [
+        "h-k8s#1 双十一之前把 [k8s] 集群节点从 20 台扩到 50 台。",
+        "h-k8s#2 扩容完成，新节点已经加入集群。"
+      ]
+    },
+    {
+      "id": "zh-h12",
+      "set": "main",
+      "query": "deployment caches expiry",
+      "source": "history",
+      "session": "h-cache",
+      "tags": ["english-inflection"],
+      "rank": null,
+      "top": []
+    },
+    {
+      "id": "zh-h13",
+      "set": "main",
+      "query": "api网关限流",
+      "source": "history",
+      "session": "h-gateway",
+      "tags": ["fullwidth", "mixed"],
+      "rank": 1,
+      "top": ["h-gateway#1 ＡＰＩ网关限流设置为每秒１０００次请求。"]
+    },
+    {
+      "id": "zh-h14",
+      "set": "main",
+      "query": "单元测试拆分",
+      "source": "history",
+      "session": "h-ci",
+      "tags": ["segmentation", "distractor"],
+      "rank": 1,
+      "top": [
+        "h-ci#1 CI 流水线经常超时，能不能把单元测试拆成四个并行任务？",
+        "h-ci#2 已经拆分，流水线总时长从二十五分钟降到九分钟。",
+        "h-misc#1 帮我写一个用户服务的单元测试。",
+        "h-misc#2 单元测试已添加，覆盖了登录和注册两个接口。"
+      ]
+    },
+    {
+      "id": "zh-h15",
+      "set": "main",
+      "query": "数据库备份脚本",
+      "source": "history",
+      "session": "h-backup",
+      "tags": ["traditional"],
+      "boundary": true,
+      "rank": null,
+      "top": [
+        "h-misc2#1 数据库字段命名统一用下划线风格。",
+        "h-migrate#2 迁移脚本已经写好，订单表的三个索引都保留了。"
+      ]
+    },
+    {
+      "id": "g7-m-deployment",
+      "set": "g7",
+      "query": "deployment",
+      "source": "memory",
+      "path": "caching.md",
+      "contains": "caching layer",
+      "tags": ["english-inflection"],
+      "rank": null,
+      "top": []
+    },
+    {
+      "id": "g7-m-deploys",
+      "set": "g7",
+      "query": "deploys",
+      "source": "memory",
+      "path": "caching.md",
+      "contains": "caching layer",
+      "tags": ["english-inflection"],
+      "rank": 4,
+      "top": [
+        "deploy.md:1 # 部署约定",
+        "deploy.md:3 生产环境部署前，必须先在预发布环境跑完冒烟测试。",
+        "deploy.md:5 发布窗口固定在每周四晚上八点，节假日前一天不发布。",
+        "caching.md:3 We deployed the new caching layer on Fri"
+      ]
+    },
+    {
+      "id": "g7-m-deploying",
+      "set": "g7",
+      "query": "deploying",
+      "source": "memory",
+      "path": "caching.md",
+      "contains": "caching layer",
+      "tags": ["english-inflection"],
+      "rank": 4,
+      "top": [
+        "deploy.md:1 # 部署约定",
+        "deploy.md:3 生产环境部署前，必须先在预发布环境跑完冒烟测试。",
+        "deploy.md:5 发布窗口固定在每周四晚上八点，节假日前一天不发布。",
+        "caching.md:3 We deployed the new caching layer on Fri"
+      ]
+    },
+    {
+      "id": "g7-m-caches",
+      "set": "g7",
+      "query": "caches",
+      "source": "memory",
+      "path": "caching.md",
+      "contains": "caching layer",
+      "tags": ["english-inflection"],
+      "rank": 3,
+      "top": [
+        "caching.md:1 # Caching",
+        "caching.md:5 缓存层上线后，命中率从百分之六十提升到百分之九十。",
+        "caching.md:3 We deployed the new caching layer on Fri"
+      ]
+    },
+    {
+      "id": "g7-m-cached",
+      "set": "g7",
+      "query": "cached",
+      "source": "memory",
+      "path": "caching.md",
+      "contains": "caching layer",
+      "tags": ["english-inflection"],
+      "rank": 3,
+      "top": [
+        "caching.md:1 # Caching",
+        "caching.md:5 缓存层上线后，命中率从百分之六十提升到百分之九十。",
+        "caching.md:3 We deployed the new caching layer on Fri"
+      ]
+    },
+    {
+      "id": "g7-m-expiry",
+      "set": "g7",
+      "query": "expiry",
+      "source": "memory",
+      "path": "caching.md",
+      "contains": "caching layer",
+      "tags": ["english-inflection"],
+      "rank": null,
+      "top": []
+    },
+    {
+      "id": "g7-m-expiring",
+      "set": "g7",
+      "query": "expiring",
+      "source": "memory",
+      "path": "caching.md",
+      "contains": "caching layer",
+      "tags": ["english-inflection"],
+      "rank": 1,
+      "top": ["caching.md:3 We deployed the new caching layer on Fri"]
+    },
+    {
+      "id": "g7-m-layers",
+      "set": "g7",
+      "query": "layers",
+      "source": "memory",
+      "path": "caching.md",
+      "contains": "caching layer",
+      "tags": ["english-inflection"],
+      "rank": 1,
+      "top": ["caching.md:3 We deployed the new caching layer on Fri"]
+    },
+    {
+      "id": "g7-m-entry",
+      "set": "g7",
+      "query": "entry",
+      "source": "memory",
+      "path": "caching.md",
+      "contains": "caching layer",
+      "tags": ["english-inflection"],
+      "rank": 1,
+      "top": ["caching.md:3 We deployed the new caching layer on Fri"]
+    },
+    {
+      "id": "g7-m-minute",
+      "set": "g7",
+      "query": "minute",
+      "source": "memory",
+      "path": "caching.md",
+      "contains": "caching layer",
+      "tags": ["english-inflection"],
+      "rank": 1,
+      "top": ["caching.md:3 We deployed the new caching layer on Fri"]
+    },
+    {
+      "id": "g7-h-deployment",
+      "set": "g7",
+      "query": "deployment",
+      "source": "history",
+      "session": "h-cache",
+      "tags": ["english-inflection"],
+      "rank": null,
+      "top": []
+    },
+    {
+      "id": "g7-h-deploys",
+      "set": "g7",
+      "query": "deploys",
+      "source": "history",
+      "session": "h-cache",
+      "tags": ["english-inflection"],
+      "rank": null,
+      "top": []
+    },
+    {
+      "id": "g7-h-deploying",
+      "set": "g7",
+      "query": "deploying",
+      "source": "history",
+      "session": "h-cache",
+      "tags": ["english-inflection"],
+      "rank": null,
+      "top": []
+    },
+    {
+      "id": "g7-h-caches",
+      "set": "g7",
+      "query": "caches",
+      "source": "history",
+      "session": "h-cache",
+      "tags": ["english-inflection"],
+      "rank": null,
+      "top": []
+    },
+    {
+      "id": "g7-h-cached",
+      "set": "g7",
+      "query": "cached",
+      "source": "history",
+      "session": "h-cache",
+      "tags": ["english-inflection"],
+      "rank": 1,
+      "top": ["h-cache#1 We deployed the new caching layer on Fri"]
+    },
+    {
+      "id": "g7-h-expiry",
+      "set": "g7",
+      "query": "expiry",
+      "source": "history",
+      "session": "h-cache",
+      "tags": ["english-inflection"],
+      "rank": null,
+      "top": []
+    },
+    {
+      "id": "g7-h-expiring",
+      "set": "g7",
+      "query": "expiring",
+      "source": "history",
+      "session": "h-cache",
+      "tags": ["english-inflection"],
+      "rank": 1,
+      "top": ["h-cache#1 We deployed the new caching layer on Fri"]
+    },
+    {
+      "id": "g7-h-layers",
+      "set": "g7",
+      "query": "layers",
+      "source": "history",
+      "session": "h-cache",
+      "tags": ["english-inflection"],
+      "rank": 1,
+      "top": ["h-cache#1 We deployed the new caching [layer] on F"]
+    },
+    {
+      "id": "g7-h-entry",
+      "set": "g7",
+      "query": "entry",
+      "source": "history",
+      "session": "h-cache",
+      "tags": ["english-inflection"],
+      "rank": null,
+      "top": []
+    },
+    {
+      "id": "g7-h-minute",
+      "set": "g7",
+      "query": "minute",
+      "source": "history",
+      "session": "h-cache",
+      "tags": ["english-inflection"],
+      "rank": 1,
+      "top": ["h-cache#1 …the new caching layer on Friday; cache "]
+    },
+    {
+      "id": "g8-m-shujuku-trad",
+      "set": "g8",
+      "query": "數據庫",
+      "source": "memory",
+      "path": "database.md",
+      "contains": "连接池",
+      "tags": ["traditional"],
+      "rank": null,
+      "top": []
+    },
+    {
+      "id": "g8-m-lianjiechi-trad",
+      "set": "g8",
+      "query": "連接池",
+      "source": "memory",
+      "path": "database.md",
+      "contains": "连接池",
+      "tags": ["traditional"],
+      "rank": 1,
+      "top": ["database.md:3 主库使用 PostgreSQL 16，连接池上限设为 200。"]
+    },
+    {
+      "id": "g8-m-huancun-trad",
+      "set": "g8",
+      "query": "緩存",
+      "source": "memory",
+      "path": "caching.md",
+      "contains": "命中率",
+      "tags": ["traditional"],
+      "rank": 1,
+      "top": ["caching.md:5 缓存层上线后，命中率从百分之六十提升到百分之九十。"]
+    },
+    {
+      "id": "g8-m-pingshen-trad",
+      "set": "g8",
+      "query": "評審",
+      "source": "memory",
+      "path": "team.md",
+      "contains": "评审",
+      "tags": ["traditional"],
+      "rank": null,
+      "top": []
+    },
+    {
+      "id": "g8-m-yufabu-simp",
+      "set": "g8",
+      "query": "预发布",
+      "source": "memory",
+      "path": "deploy.md",
+      "contains": "冒烟测试",
+      "tags": ["simplified-control"],
+      "rank": 1,
+      "top": [
+        "deploy.md:3 生产环境部署前，必须先在预发布环境跑完冒烟测试。",
+        "deploy.md:5 发布窗口固定在每周四晚上八点，节假日前一天不发布。"
+      ]
+    },
+    {
+      "id": "g8-h-beifen-simp",
+      "set": "g8",
+      "query": "数据库备份",
+      "source": "history",
+      "session": "h-backup",
+      "tags": ["simplified"],
+      "rank": null,
+      "top": ["h-misc2#1 数据库字段命名统一用下划线风格。"]
+    },
+    {
+      "id": "g8-h-beifen-trad",
+      "set": "g8",
+      "query": "數據庫備份",
+      "source": "history",
+      "session": "h-backup",
+      "tags": ["traditional-control"],
+      "rank": 1,
+      "top": [
+        "h-backup#1 請幫我檢查數據庫備份腳本，昨晚的備份沒有執行。",
+        "h-backup#2 備份腳本的定時任務被誤刪了，已經恢復。"
+      ]
+    },
+    {
+      "id": "g8-h-jiaoben-simp",
+      "set": "g8",
+      "query": "备份脚本",
+      "source": "history",
+      "session": "h-backup",
+      "tags": ["simplified"],
+      "rank": null,
+      "top": ["h-migrate#2 迁移脚本已经写好，订单表的三个索引都保留了。"]
+    },
+    {
+      "id": "g8-h-huifu-simp",
+      "set": "g8",
+      "query": "已经恢复",
+      "source": "history",
+      "session": "h-backup",
+      "tags": ["simplified"],
+      "rank": null,
+      "top": [
+        "h-k8s#2 扩容完成，新节点已经加入集群。",
+        "h-login#2 会话过期时间被设成了 60 秒，已经改回 24 小时。",
+        "h-migrate#2 迁移脚本已经写好，订单表的三个索引都保留了。",
+        "h-ci#2 已经拆分，流水线总时长从二十五分钟降到九分钟。"
+      ]
+    },
+    {
+      "id": "g9-m-pg",
+      "set": "g9",
+      "query": "pg",
+      "source": "memory",
+      "path": "database.md",
+      "contains": "连接池",
+      "tags": ["alias"],
+      "rank": 1,
+      "top": ["database.md:3 主库使用 PostgreSQL 16，连接池上限设为 200。"]
+    },
+    {
+      "id": "g9-m-k8s",
+      "set": "g9",
+      "query": "k8s",
+      "source": "memory",
+      "path": "infra.md",
+      "contains": "镜像仓库",
+      "tags": ["alias"],
+      "rank": 1,
+      "top": ["infra.md:3 集群运行在 Kubernetes 上，镜像仓库部署在华东机房。"]
+    },
+    {
+      "id": "g9-m-ts",
+      "set": "g9",
+      "query": "ts",
+      "source": "memory",
+      "path": "frontend.md",
+      "contains": "接口类型",
+      "tags": ["alias"],
+      "rank": 1,
+      "top": ["frontend.md:3 组件统一用 TypeScript 编写，接口类型定义放在 types 目录。"]
+    },
+    {
+      "id": "g9-m-postgres",
+      "set": "g9",
+      "query": "postgres",
+      "source": "memory",
+      "path": "database.md",
+      "contains": "连接池",
+      "tags": ["alias-missing"],
+      "rank": null,
+      "top": []
+    },
+    {
+      "id": "g9-m-es",
+      "set": "g9",
+      "query": "es",
+      "source": "memory",
+      "path": "infra.md",
+      "contains": "Elasticsearch",
+      "tags": ["alias-missing"],
+      "rank": null,
+      "top": []
+    },
+    {
+      "id": "g9-h-ci",
+      "set": "g9",
+      "query": "continuous integration",
+      "source": "history",
+      "session": "h-ci",
+      "tags": ["alias"],
+      "rank": 1,
+      "top": ["h-ci#1 [CI] 流水线经常超时，能不能把单元测试拆成四个并行任务？"]
+    },
+    {
+      "id": "g9-h-kubernetes",
+      "set": "g9",
+      "query": "kubernetes",
+      "source": "history",
+      "session": "h-k8s",
+      "tags": ["alias"],
+      "rank": 1,
+      "top": ["h-k8s#1 双十一之前把 [k8s] 集群节点从 20 台扩到 50 台。"]
+    },
+    {
+      "id": "g9-h-pg",
+      "set": "g9",
+      "query": "pg",
+      "source": "history",
+      "session": "h-migrate",
+      "tags": ["alias"],
+      "rank": 1,
+      "top": ["h-migrate#1 帮我把订单表从 MySQL 迁移到 [PostgreSQL]，注意保留原有索引。"]
+    },
+    {
+      "id": "g9-h-db",
+      "set": "g9",
+      "query": "db",
+      "source": "history",
+      "session": "h-misc2",
+      "tags": ["alias-cross-language"],
+      "rank": null,
+      "top": []
+    }
+  ]
+}

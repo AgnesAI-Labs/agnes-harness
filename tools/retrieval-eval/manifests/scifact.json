@@ -1,0 +1,24 @@
+{
+  "name": "scifact-50",
+  "convention": "frozen-20-21-v1 (Baseline report #20/#21): first 50 SciFact test queries by numeric id, full 5,183-doc corpus, ranx==0.3.21",
+  "frozenManifest": {
+    "branch": "agnesai/feat/harness-stability-jev-eval",
+    "commit": "ce192df6cdb657db6d08a1f704fdbb75948e0c70",
+    "path": "tools/prompt-harness-eval/manifests/frozen-20-21-v1.json"
+  },
+  "source": {
+    "dataset": "mteb/scifact (Hugging Face), the BEIR SciFact corpus as JSONL",
+    "revision": "cf10ab6856b15b0e670ef8ae5dae4e266c12d035",
+    "baseUrl": "https://huggingface.co/datasets/mteb/scifact/resolve/cf10ab6856b15b0e670ef8ae5dae4e266c12d035",
+    "note": "The BEIR zip (public.ukp.informatik.tu-darmstadt.de/thakur/BEIR/datasets/scifact.zip) has the same qrels but different corpus/queries bytes; the frozen hashes match the mteb copy only."
+  },
+  "files": {
+    "corpus.jsonl": "f0d32db0d156b526d75921ed7a76f2cb912902631c87248c5c97c617bad0b60c",
+    "queries.jsonl": "9db7df096f7414435d52bafcbacf814c30cea50eb565c1e8fa6d11440759bba8",
+    "qrels/test.tsv": "0864bb985e0ca2367ba217977e72004d549054b2b06666ed9d4825ac7c21284c"
+  },
+  "corpusDocs": 5183,
+  "queryIdsFile": "manifests/scifact-50-query-ids.json",
+  "queryIdsFileSha256": "30579323a67db2fb714b29837c9b7cae5932413628d424aea77208fafafffc93",
+  "referenceR": { "ndcg10": 0.7972, "tolerance": 0.0005 }
+}

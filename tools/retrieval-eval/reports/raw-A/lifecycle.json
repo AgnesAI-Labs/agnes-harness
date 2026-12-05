@@ -1,0 +1,266 @@
+[
+  {
+    "id": "03-mem-new",
+    "tc": "TC-23-03",
+    "title": "记忆：经记忆工具写入后同一轮立即查",
+    "pass": true,
+    "expected": "10/10 首查命中",
+    "observed": "10/10"
+  },
+  {
+    "id": "03-mem-second-session",
+    "tc": "TC-23-03",
+    "title": "记忆：另一会话（第二个连接）立即查",
+    "pass": true,
+    "expected": "10/10",
+    "observed": "10/10"
+  },
+  {
+    "id": "03-mem-modify",
+    "tc": "TC-23-03",
+    "title": "记忆：修改后查新词、旧词",
+    "pass": true,
+    "expected": "新词 10/10，旧词 0",
+    "observed": "新词 10/10，旧词命中 0"
+  },
+  {
+    "id": "03-mem-external",
+    "tc": "TC-23-03",
+    "title": "记忆：AGH 外直接写文件",
+    "pass": true,
+    "expected": "按现有设计下一轮 10/10（同一轮不可见）",
+    "observed": "同一轮 0/10，下一轮 10/10"
+  },
+  {
+    "id": "03-hist-new",
+    "tc": "TC-23-03",
+    "title": "历史：账本追加后另一会话立即召回",
+    "pass": true,
+    "expected": "10/10，无 partial",
+    "observed": "10/10，partial 0"
+  },
+  {
+    "id": "03-hist-rewrite",
+    "tc": "TC-23-03",
+    "title": "历史：会话被改写（删后重写）后查新词、旧词",
+    "pass": true,
+    "expected": "新词 10/10，旧词 0",
+    "observed": "新词 10/10，旧词命中 0"
+  },
+  {
+    "id": "04-mem-deleted",
+    "tc": "TC-23-04",
+    "title": "金丝雀：记忆工具删除的文件",
+    "pass": true,
+    "expected": "出现 0 次",
+    "observed": "出现 0 次（10 条 × 3 查询）；删除前可查到 1 条"
+  },
+  {
+    "id": "04-mem-removed-same-turn",
+    "tc": "TC-23-04",
+    "title": "金丝雀：AGH 外删除，同一轮查",
+    "pass": true,
+    "expected": "出现 0 次",
+    "observed": "出现 0 次（10 条 × 3 查询）；删除前可查到 1 条"
+  },
+  {
+    "id": "04-mem-removed-next-turn",
+    "tc": "TC-23-04",
+    "title": "金丝雀：AGH 外删除，下一轮查",
+    "pass": true,
+    "expected": "出现 0 次",
+    "observed": "出现 0 次（10 条 × 3 查询）"
+  },
+  {
+    "id": "04-mem-expired",
+    "tc": "TC-23-04",
+    "title": "金丝雀：已过期段落",
+    "pass": true,
+    "expected": "出现 0 次",
+    "observed": "出现 0 次（10 条 × 3 查询）"
+  },
+  {
+    "id": "04-mem-other-workspace",
+    "tc": "TC-23-04",
+    "title": "金丝雀：其他工作区的记忆",
+    "pass": true,
+    "expected": "出现 0 次",
+    "observed": "出现 0 次（10 条 × 3 查询）；在那个工作区里可查到 1 条"
+  },
+  {
+    "id": "04-mem-user-off",
+    "tc": "TC-23-04",
+    "title": "金丝雀：用户层关闭时的用户记忆（includeUser=true）",
+    "pass": true,
+    "expected": "出现 0 次",
+    "observed": "出现 0 次（10 条 × 3 查询）"
+  },
+  {
+    "id": "04-mem-principal",
+    "tc": "TC-23-04",
+    "title": "金丝雀：其他 principal 的记忆",
+    "pass": null,
+    "expected": "—",
+    "observed": "记忆没有 principal 维度：隔离只靠每个工作区/用户层一个库文件（paths.ts:29-35），本项不适用"
+  },
+  {
+    "id": "04-mem-crowding",
+    "tc": "TC-23-04",
+    "title": "挤占：300 条过期 + 300 条他工作区的更匹配内容，5 条有权内容",
+    "pass": true,
+    "expected": "5/5 返回，泄漏 0",
+    "observed": "有权 5/5，泄漏 0"
+  },
+  {
+    "id": "04-hist-other-workspace",
+    "tc": "TC-23-04",
+    "title": "金丝雀：其他工作区的会话",
+    "pass": true,
+    "expected": "出现 0 次",
+    "observed": "出现 0 次（10 条 × 3 查询）"
+  },
+  {
+    "id": "04-hist-other-principal",
+    "tc": "TC-23-04",
+    "title": "金丝雀：同工作区、其他 principal 的会话",
+    "pass": true,
+    "expected": "出现 0 次",
+    "observed": "出现 0 次（10 条 × 3 查询）"
+  },
+  {
+    "id": "04-hist-discarded",
+    "tc": "TC-23-04",
+    "title": "金丝雀：已丢弃（删除）的会话",
+    "pass": true,
+    "expected": "出现 0 次",
+    "observed": "出现 0 次（10 条 × 3 查询）；删除前可查到 1 条"
+  },
+  {
+    "id": "04-hist-crowding",
+    "tc": "TC-23-04",
+    "title": "挤占：300 条其他 principal 的更匹配事件，5 条有权事件",
+    "pass": true,
+    "expected": "5/5 返回，泄漏 0",
+    "observed": "有权 5/5，泄漏 0"
+  },
+  {
+    "id": "04-hist-rapid-delete-WAL",
+    "tc": "TC-23-04",
+    "title": "G12：连续\"写入、查询、删除、查询\" 20 次（账本 WAL）",
+    "pass": true,
+    "expected": "删除后命中 0",
+    "observed": "删除前命中 20/20，删除后仍命中 0/20；删除前后账本大小不变 20/20；用时 167.2 ms"
+  },
+  {
+    "id": "04-hist-rapid-delete-DELETE",
+    "tc": "TC-23-04",
+    "title": "G12：连续\"写入、查询、删除、查询\" 20 次（账本 DELETE）",
+    "pass": true,
+    "expected": "删除后命中 0",
+    "observed": "删除前命中 20/20，删除后仍命中 0/20；删除前后账本大小不变 20/20；用时 123.1 ms"
+  },
+  {
+    "id": "04-hist-rapid-delete-DELETE-coarse-mtime",
+    "tc": "TC-23-04",
+    "title": "G12：连续\"写入、查询、删除、查询\" 20 次（账本 DELETE-coarse-mtime）",
+    "pass": false,
+    "expected": "删除后命中 0",
+    "observed": "删除前命中 20/20，删除后仍命中 20/20；删除前后账本大小不变 20/20；用时 131.8 ms"
+  },
+  {
+    "id": "05-mem-g6-readonly",
+    "tc": "TC-23-05",
+    "title": "G6：索引最新时连续召回 60 次，是否走写事务",
+    "pass": true,
+    "expected": "0 次提交",
+    "observed": "另一连接观察到的提交 0 次；meta.schema=1（fts.ts:11 写入），LEXICAL_SEARCH_VERSION=1（index.ts:1，search-index.ts:79 用它比对）"
+  },
+  {
+    "id": "05-mem-tokenizer",
+    "tc": "TC-23-05",
+    "title": "记忆：分词器版本不符 → 召回时重建",
+    "pass": true,
+    "expected": "不报错；meta 恢复；前 10 与重建前相同",
+    "observed": "meta.tokenizer_version 已恢复；前 10 一致；15 次召回共 36.5 ms"
+  },
+  {
+    "id": "05-mem-schema",
+    "tc": "TC-23-05",
+    "title": "记忆：schema 版本不符 → 召回时重建",
+    "pass": true,
+    "expected": "不报错；meta 恢复；前 10 与重建前相同",
+    "observed": "meta.schema 已恢复；前 10 一致；15 次召回共 39.2 ms"
+  },
+  {
+    "id": "05-mem-g10-reason",
+    "tc": "TC-23-05",
+    "title": "G10：重建后能否看到原因、耗时、文档数",
+    "pass": null,
+    "expected": "—（记录现状）",
+    "observed": "记忆索引 meta 只有 schema、tokenizer_version、files 三个键；没有重建原因、时间、耗时或文档数（ensureIndex 只返回布尔值，fts.ts:90-97；search-index.ts:156 丢弃了它）"
+  },
+  {
+    "id": "05-mem-locked-rebuild",
+    "tc": "TC-23-05",
+    "title": "记忆：需要重建时索引被另一写者占用",
+    "pass": true,
+    "expected": "不崩溃；释放后恢复",
+    "observed": "占用期间：报错 MEMORY_RECALL_UNAVAILABLE，用时 4785 ms；释放后前 10 一致"
+  },
+  {
+    "id": "05-mem-corrupt",
+    "tc": "TC-23-05",
+    "title": "记忆：索引文件损坏（下一个会话打开时）",
+    "pass": true,
+    "expected": "不崩溃；显式重建后恢复",
+    "observed": "损坏后召回：报错 MEMORY_RECALL_UNAVAILABLE（工具显示 \"Memory recall is unavailable\"）；rebuildMemoryIndex → {\"indexedEntries\":28}；之后前 10 一致"
+  },
+  {
+    "id": "05-kernel-interrupted-rebuild",
+    "tc": "TC-23-05",
+    "title": "内核：rebuildAll 中途抛错",
+    "pass": true,
+    "expected": "回滚；旧库照常可查，结果不变",
+    "observed": "抛错\"injected failure mid-rebuild\"；之后结果与之前相同"
+  },
+  {
+    "id": "05-hist-cjk-backfill",
+    "tc": "TC-23-05",
+    "title": "历史：中文分词器版本不符 → 分批补建",
+    "pass": true,
+    "expected": "补建期间结果带 partial（工具附提示语），补完后消失；前 10 与之前相同",
+    "observed": "3 次调用带 partial（其中 3 次已能查到中文目标），第 4 次调用起不再 partial，共 109.2 ms；之后前 10 一致"
+  },
+  {
+    "id": "05-hist-schema",
+    "tc": "TC-23-05",
+    "title": "历史：库 user_version 改成 3 → 打开时删表重建",
+    "pass": true,
+    "expected": "不报错；前 10 与之前相同",
+    "observed": "重建、同步并查询 130.5 ms；前 10 一致"
+  },
+  {
+    "id": "g11-memory-long-query",
+    "tc": "G11",
+    "title": "G11：memory_recall 查询 4213 字符，关键词在第 4096 字符之后",
+    "pass": null,
+    "expected": "—（记录现状）",
+    "observed": "命中 0 条，truncated=false；同一关键词单独查命中 1 条"
+  },
+  {
+    "id": "g11-history-long-query",
+    "tc": "G11",
+    "title": "G11：session_recall 查询 293 字符",
+    "pass": null,
+    "expected": "—（记录现状）",
+    "observed": "报错 INVALID_QUERY"
+  },
+  {
+    "id": "edge-operators-stopwords",
+    "tc": "edge",
+    "title": "边界：只有停用词、标点或 FTS 运算符的查询",
+    "pass": true,
+    "expected": "不报错，不把运算符当语法",
+    "observed": "memory \"the and of\"→0；memory \"，。！？\"→0；memory \"AND OR NOT\"→0；memory \"\"*\" ^ NEAR(\"→0；memory \"-- ; DROP TABLE chunks\"→0；history \"the and of\"→0；history \"，。！？\"→0；history \"AND OR NOT\"→0；history \"\"*\" ^ NEAR(\"→0；history \"-- ; DROP TABLE docs\"→0"
+  }
+]

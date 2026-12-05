@@ -1,0 +1,68 @@
+{"id":"zh-m01","set":"main","query":"预发布环境的冒烟测试","source":"memory","path":"deploy.md","contains":"冒烟测试","tags":["segmentation"]}
+{"id":"zh-m02","set":"main","query":"什么时候可以发布","source":"memory","path":"deploy.md","contains":"发布窗口","tags":["segmentation","question"]}
+{"id":"zh-m03","set":"main","query":"连接池上限是多少","source":"memory","path":"database.md","contains":"连接池","tags":["segmentation","question"]}
+{"id":"zh-m04","set":"main","query":"慢查询阈值","source":"memory","path":"database.md","contains":"慢查询","tags":["bigram"]}
+{"id":"zh-m05","set":"main","query":"TS接口类型放哪","source":"memory","path":"frontend.md","contains":"接口类型","tags":["mixed","alias"]}
+{"id":"zh-m06","set":"main","query":"评审","source":"memory","path":"team.md","contains":"评审","tags":["two-char"]}
+{"id":"zh-m07","set":"main","query":"批","source":"memory","path":"team.md","contains":"批准","tags":["single-char"]}
+{"id":"zh-m08","set":"main","query":"k8s镜像仓库","source":"memory","path":"infra.md","contains":"镜像仓库","tags":["mixed","alias"]}
+{"id":"zh-m09","set":"main","query":"日志保留多久","source":"memory","path":"infra.md","contains":"保留三十天","tags":["segmentation","question"]}
+{"id":"zh-m10","set":"main","query":"令牌多久轮换","source":"memory","path":"security.md","contains":"令牌","tags":["segmentation","question"]}
+{"id":"zh-m11","set":"main","query":"ＨＴＴＰＳ双向认证","source":"memory","path":"security.md","contains":"双向认证","tags":["fullwidth","mixed"]}
+{"id":"zh-m12","set":"main","query":"代码注释用什么语言","source":"memory","path":"prefs.md","contains":"代码注释","tags":["segmentation","question"]}
+{"id":"zh-m13","set":"main","query":"缓存命中率","source":"memory","path":"caching.md","contains":"命中率","tags":["bigram"]}
+{"id":"zh-m14","set":"main","query":"deployment caches expiry","source":"memory","path":"caching.md","contains":"caching layer","tags":["english-inflection"]}
+{"id":"zh-m15","set":"main","query":"數據庫連接池","source":"memory","path":"database.md","contains":"连接池","tags":["traditional"],"boundary":true}
+{"id":"zh-h01","set":"main","query":"订单表迁移","source":"history","session":"h-migrate","tags":["segmentation"]}
+{"id":"zh-h02","set":"main","query":"PostgreSQL 索引","source":"history","session":"h-migrate","tags":["mixed"]}
+{"id":"zh-h03","set":"main","query":"pg迁移","source":"history","session":"h-migrate","tags":["mixed","alias"]}
+{"id":"zh-h04","set":"main","query":"接口响应慢","source":"history","session":"h-perf","tags":["segmentation"]}
+{"id":"zh-h05","set":"main","query":"N+1查询","source":"history","session":"h-perf","tags":["mixed"]}
+{"id":"zh-h06","set":"main","query":"流水线超时","source":"history","session":"h-ci","tags":["bigram"]}
+{"id":"zh-h07","set":"main","query":"continuous integration 并行任务","source":"history","session":"h-ci","tags":["mixed","alias"]}
+{"id":"zh-h08","set":"main","query":"会话过期","source":"history","session":"h-login","tags":["bigram"]}
+{"id":"zh-h09","set":"main","query":"踢","source":"history","session":"h-login","tags":["single-char"]}
+{"id":"zh-h10","set":"main","query":"线上故障周报","source":"history","session":"h-report","tags":["segmentation"]}
+{"id":"zh-h11","set":"main","query":"kubernetes扩容","source":"history","session":"h-k8s","tags":["mixed","alias"]}
+{"id":"zh-h12","set":"main","query":"deployment caches expiry","source":"history","session":"h-cache","tags":["english-inflection"]}
+{"id":"zh-h13","set":"main","query":"api网关限流","source":"history","session":"h-gateway","tags":["fullwidth","mixed"]}
+{"id":"zh-h14","set":"main","query":"单元测试拆分","source":"history","session":"h-ci","tags":["segmentation","distractor"]}
+{"id":"zh-h15","set":"main","query":"数据库备份脚本","source":"history","session":"h-backup","tags":["traditional"],"boundary":true}
+{"id":"g7-m-deployment","set":"g7","query":"deployment","source":"memory","path":"caching.md","contains":"caching layer","tags":["english-inflection"]}
+{"id":"g7-m-deploys","set":"g7","query":"deploys","source":"memory","path":"caching.md","contains":"caching layer","tags":["english-inflection"]}
+{"id":"g7-m-deploying","set":"g7","query":"deploying","source":"memory","path":"caching.md","contains":"caching layer","tags":["english-inflection"]}
+{"id":"g7-m-caches","set":"g7","query":"caches","source":"memory","path":"caching.md","contains":"caching layer","tags":["english-inflection"]}
+{"id":"g7-m-cached","set":"g7","query":"cached","source":"memory","path":"caching.md","contains":"caching layer","tags":["english-inflection"]}
+{"id":"g7-m-expiry","set":"g7","query":"expiry","source":"memory","path":"caching.md","contains":"caching layer","tags":["english-inflection"]}
+{"id":"g7-m-expiring","set":"g7","query":"expiring","source":"memory","path":"caching.md","contains":"caching layer","tags":["english-inflection"]}
+{"id":"g7-m-layers","set":"g7","query":"layers","source":"memory","path":"caching.md","contains":"caching layer","tags":["english-inflection"]}
+{"id":"g7-m-entry","set":"g7","query":"entry","source":"memory","path":"caching.md","contains":"caching layer","tags":["english-inflection"]}
+{"id":"g7-m-minute","set":"g7","query":"minute","source":"memory","path":"caching.md","contains":"caching layer","tags":["english-inflection"]}
+{"id":"g7-h-deployment","set":"g7","query":"deployment","source":"history","session":"h-cache","tags":["english-inflection"]}
+{"id":"g7-h-deploys","set":"g7","query":"deploys","source":"history","session":"h-cache","tags":["english-inflection"]}
+{"id":"g7-h-deploying","set":"g7","query":"deploying","source":"history","session":"h-cache","tags":["english-inflection"]}
+{"id":"g7-h-caches","set":"g7","query":"caches","source":"history","session":"h-cache","tags":["english-inflection"]}
+{"id":"g7-h-cached","set":"g7","query":"cached","source":"history","session":"h-cache","tags":["english-inflection"]}
+{"id":"g7-h-expiry","set":"g7","query":"expiry","source":"history","session":"h-cache","tags":["english-inflection"]}
+{"id":"g7-h-expiring","set":"g7","query":"expiring","source":"history","session":"h-cache","tags":["english-inflection"]}
+{"id":"g7-h-layers","set":"g7","query":"layers","source":"history","session":"h-cache","tags":["english-inflection"]}
+{"id":"g7-h-entry","set":"g7","query":"entry","source":"history","session":"h-cache","tags":["english-inflection"]}
+{"id":"g7-h-minute","set":"g7","query":"minute","source":"history","session":"h-cache","tags":["english-inflection"]}
+{"id":"g8-m-shujuku-trad","set":"g8","query":"數據庫","source":"memory","path":"database.md","contains":"连接池","tags":["traditional"]}
+{"id":"g8-m-lianjiechi-trad","set":"g8","query":"連接池","source":"memory","path":"database.md","contains":"连接池","tags":["traditional"]}
+{"id":"g8-m-huancun-trad","set":"g8","query":"緩存","source":"memory","path":"caching.md","contains":"命中率","tags":["traditional"]}
+{"id":"g8-m-pingshen-trad","set":"g8","query":"評審","source":"memory","path":"team.md","contains":"评审","tags":["traditional"]}
+{"id":"g8-m-yufabu-simp","set":"g8","query":"预发布","source":"memory","path":"deploy.md","contains":"冒烟测试","tags":["simplified-control"]}
+{"id":"g8-h-beifen-simp","set":"g8","query":"数据库备份","source":"history","session":"h-backup","tags":["simplified"]}
+{"id":"g8-h-beifen-trad","set":"g8","query":"數據庫備份","source":"history","session":"h-backup","tags":["traditional-control"]}
+{"id":"g8-h-jiaoben-simp","set":"g8","query":"备份脚本","source":"history","session":"h-backup","tags":["simplified"]}
+{"id":"g8-h-huifu-simp","set":"g8","query":"已经恢复","source":"history","session":"h-backup","tags":["simplified"]}
+{"id":"g9-m-pg","set":"g9","query":"pg","source":"memory","path":"database.md","contains":"连接池","tags":["alias"]}
+{"id":"g9-m-k8s","set":"g9","query":"k8s","source":"memory","path":"infra.md","contains":"镜像仓库","tags":["alias"]}
+{"id":"g9-m-ts","set":"g9","query":"ts","source":"memory","path":"frontend.md","contains":"接口类型","tags":["alias"]}
+{"id":"g9-m-postgres","set":"g9","query":"postgres","source":"memory","path":"database.md","contains":"连接池","tags":["alias-missing"]}
+{"id":"g9-m-es","set":"g9","query":"es","source":"memory","path":"infra.md","contains":"Elasticsearch","tags":["alias-missing"]}
+{"id":"g9-h-ci","set":"g9","query":"continuous integration","source":"history","session":"h-ci","tags":["alias"]}
+{"id":"g9-h-kubernetes","set":"g9","query":"kubernetes","source":"history","session":"h-k8s","tags":["alias"]}
+{"id":"g9-h-pg","set":"g9","query":"pg","source":"history","session":"h-migrate","tags":["alias"]}
+{"id":"g9-h-db","set":"g9","query":"db","source":"history","session":"h-misc2","tags":["alias-cross-language"]}
