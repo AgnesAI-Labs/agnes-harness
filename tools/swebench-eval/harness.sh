@@ -20,4 +20,7 @@ mkdir -p "$SWE_OUT/harness"
 cd "$SWE_OUT/harness"
 "$SWE_VENV/bin/python" -m swebench.harness.run_evaluation --dataset_name princeton-nlp/SWE-bench_Lite \
   --instance_ids $ids --predictions_path "$SWE_OUT/predictions.jsonl" --run_id "$SWE_RUN_ID" \
-  --cache_level instance --max_workers 2 --timeout 1800
+  --cache_level instance --max_workers 2 --timeout 1800 || echo "run_evaluation exited $? (see summary.json)"
+# The harness's own final report can fail on a dead container of the shared daemon; this summary does not.
+/usr/bin/python3 -I "${0:A:h}/summarize.py" --harness "$SWE_OUT/harness" --run-id "$SWE_RUN_ID" \
+  --predictions "$SWE_OUT/predictions.jsonl" --out "$SWE_OUT/harness/summary.json"
