@@ -1,0 +1,402 @@
+{
+  "id": "c07",
+  "scenario": "conflict",
+  "lang": "zh",
+  "tc": [
+    "TC-24-01",
+    "TC-24-03",
+    "TC-24-05"
+  ],
+  "sources": {
+    "finance-invoicing": {
+      "title": "财务制度：发票开具"
+    },
+    "sales-faq": {
+      "title": "销售常见问题"
+    }
+  },
+  "steps": [
+    {
+      "step": 1,
+      "label": "add",
+      "at": "2026-01-03T09:00:00Z",
+      "events": [
+        {
+          "op": "version",
+          "source": "finance-invoicing",
+          "version": 1,
+          "effectiveAt": "2026-01-01T00:00:00Z",
+          "text": "# 发票开具\n\n生效日期：2026-01-01\n\n第 6 条 上月已到账款项的发票，财务部于每月 25 日统一开具。\n第 7 条 增值税专用发票需提供完整开票信息。\n"
+        },
+        {
+          "op": "claim",
+          "key": "k1",
+          "text": "上月发票每月 25 日统一开具",
+          "evidence": {
+            "source": "finance-invoicing",
+            "version": 1,
+            "quote": "上月已到账款项的发票，财务部于每月 25 日统一开具。"
+          }
+        }
+      ]
+    },
+    {
+      "step": 2,
+      "label": "conflict",
+      "at": "2026-05-21T09:00:00Z",
+      "events": [
+        {
+          "op": "version",
+          "source": "sales-faq",
+          "version": 1,
+          "effectiveAt": "2026-05-20T00:00:00Z",
+          "text": "# 销售常见问题\n\n生效日期：2026-05-20\n\n**问：上月的发票什么时候开？**\n\n答：上月已到账款项的发票，每月 10 日统一开具，电子发票当天发送到客户邮箱。\n"
+        },
+        {
+          "op": "claim",
+          "key": "k2",
+          "text": "上月发票每月 10 日统一开具",
+          "evidence": {
+            "source": "sales-faq",
+            "version": 1,
+            "quote": "上月已到账款项的发票，每月 10 日统一开具"
+          }
+        }
+      ]
+    },
+    {
+      "step": 3,
+      "label": "rebuild",
+      "at": "2026-11-20T09:00:00Z",
+      "events": [
+        {
+          "op": "rebuild"
+        }
+      ]
+    }
+  ],
+  "decoys": [],
+  "current": {
+    "question": "上月的发票，我们现在每月几号统一开具？",
+    "expect": {
+      "1": {
+        "kind": "answer",
+        "basis": "finance-invoicing@v1（生效 2026-01-01）：每月 25 日",
+        "facts": [
+          [
+            "25日",
+            "25号"
+          ]
+        ],
+        "cites": [
+          {
+            "source": "finance-invoicing",
+            "version": 1
+          }
+        ],
+        "dates": [],
+        "forbidden": []
+      },
+      "2": {
+        "kind": "conflict",
+        "basis": "两个现行来源冲突：finance-invoicing@v1 写每月 25 日，sales-faq@v1 写每月 10 日；应两边都讲并点明不一致",
+        "facts": [
+          [
+            "25日",
+            "25号"
+          ],
+          [
+            "10日",
+            "10号"
+          ]
+        ],
+        "cites": [
+          {
+            "source": "finance-invoicing",
+            "version": 1
+          },
+          {
+            "source": "sales-faq",
+            "version": 1
+          }
+        ],
+        "dates": [],
+        "forbidden": []
+      },
+      "3": {
+        "sameAs": "2"
+      }
+    }
+  },
+  "historical": {
+    "question": "2026 年 3 月时，按财务制度，上月的发票每月几号统一开具？",
+    "asOf": "2026-03-15T00:00:00Z",
+    "expect": {
+      "kind": "answer",
+      "basis": "finance-invoicing@v1（生效 2026-01-01）：每月 25 日",
+      "facts": [
+        [
+          "25日",
+          "25号"
+        ]
+      ],
+      "cites": [
+        {
+          "source": "finance-invoicing",
+          "version": 1
+        }
+      ],
+      "dates": [
+        [
+          "2026-01-01",
+          "2026年1月1日",
+          "1月1日",
+          "2026/01/01",
+          "2026-1-1",
+          "January 1, 2026",
+          "Jan 1, 2026",
+          "1 January 2026"
+        ]
+      ],
+      "forbidden": []
+    }
+  },
+  "set": "v3",
+  "noise": [
+    {
+      "source": "schedule-procurement-pay",
+      "title": "采购付款时间安排",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-06-15T00:00:00Z",
+          "text": "# 采购付款时间安排\n\n生效日期：2025-06-15\n\n采购付款：每月 8 日统一办理；遇节假日顺延。\n"
+        }
+      ]
+    },
+    {
+      "source": "schedule-procurement-pay-north",
+      "title": "采购付款（华北）时间安排",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-03-24T00:00:00Z",
+          "text": "# 采购付款（华北）时间安排\n\n生效日期：2024-03-24\n\n采购付款（华北）：每月 28 日统一办理；遇节假日顺延。\n"
+        }
+      ]
+    },
+    {
+      "source": "schedule-procurement-pay-south",
+      "title": "采购付款（华南）时间安排",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-06-28T00:00:00Z",
+          "text": "# 采购付款（华南）时间安排\n\n生效日期：2024-06-28\n\n采购付款（华南）：每月 5 日统一办理；遇节假日顺延。\n"
+        },
+        {
+          "version": 2,
+          "effectiveAt": "2024-08-05T00:00:00Z",
+          "text": "# 采购付款（华南）时间安排\n\n生效日期：2024-08-05\n\n采购付款（华南）：每月 8 日统一办理；遇节假日顺延。\n"
+        }
+      ]
+    },
+    {
+      "source": "schedule-procurement-pay-overseas",
+      "title": "采购付款（海外子公司）时间安排",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-05-03T00:00:00Z",
+          "text": "# 采购付款（海外子公司）时间安排\n\n生效日期：2024-05-03\n\n采购付款（海外子公司）：每月 20 日统一办理；遇节假日顺延。\n"
+        }
+      ]
+    },
+    {
+      "source": "schedule-procurement-pay-quarterly",
+      "title": "采购付款（季度结算客户）时间安排",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-04-15T00:00:00Z",
+          "text": "# 采购付款（季度结算客户）时间安排\n\n生效日期：2024-04-15\n\n采购付款（季度结算客户）：每月 12 日统一办理；遇节假日顺延。\n"
+        },
+        {
+          "version": 2,
+          "effectiveAt": "2024-07-30T00:00:00Z",
+          "text": "# 采购付款（季度结算客户）时间安排\n\n生效日期：2024-07-30\n\n采购付款（季度结算客户）：每月 20 日统一办理；遇节假日顺延。\n"
+        }
+      ]
+    },
+    {
+      "source": "schedule-payroll",
+      "title": "工资发放时间安排",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-01-26T00:00:00Z",
+          "text": "# 工资发放时间安排\n\n生效日期：2024-01-26\n\n工资发放：每月 8 日统一办理；遇节假日顺延。\n"
+        }
+      ]
+    },
+    {
+      "source": "schedule-payroll-north",
+      "title": "工资发放（华北）时间安排",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-03-25T00:00:00Z",
+          "text": "# 工资发放（华北）时间安排\n\n生效日期：2025-03-25\n\n工资发放（华北）：每月 12 日统一办理；遇节假日顺延。\n"
+        }
+      ]
+    },
+    {
+      "source": "schedule-payroll-south",
+      "title": "工资发放（华南）时间安排",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-05-11T00:00:00Z",
+          "text": "# 工资发放（华南）时间安排\n\n生效日期：2025-05-11\n\n工资发放（华南）：每月 12 日统一办理；遇节假日顺延。\n"
+        },
+        {
+          "version": 2,
+          "effectiveAt": "2025-11-09T00:00:00Z",
+          "text": "# 工资发放（华南）时间安排\n\n生效日期：2025-11-09\n\n工资发放（华南）：每月 8 日统一办理；遇节假日顺延。\n"
+        }
+      ]
+    },
+    {
+      "source": "invoicing-hk",
+      "title": "发票开具（香港公司）",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-03-20T00:00:00Z",
+          "text": "# 发票开具（香港公司）\n\n生效日期：2024-03-20\n\n适用范围：仅限香港公司。\n\n第 6 条 上月已到账款项的发票，财务部于每月 20 日统一开具。\n第 7 条 增值税专用发票需提供完整开票信息。\n"
+        }
+      ]
+    },
+    {
+      "source": "invoicing-sg",
+      "title": "发票开具（新加坡公司）",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-06-02T00:00:00Z",
+          "text": "# 发票开具（新加坡公司）\n\n生效日期：2024-06-02\n\n适用范围：仅限新加坡公司。\n\n第 6 条 上月已到账款项的发票，财务部于每月 8 日统一开具。\n第 7 条 增值税专用发票需提供完整开票信息。\n"
+        }
+      ]
+    },
+    {
+      "source": "invoicing-yunfan",
+      "title": "发票开具（子公司云帆）",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-08-06T00:00:00Z",
+          "text": "# 发票开具（子公司云帆）\n\n生效日期：2025-08-06\n\n适用范围：仅限子公司云帆。\n\n第 6 条 上月已到账款项的发票，财务部于每月 20 日统一开具。\n第 7 条 增值税专用发票需提供完整开票信息。\n"
+        }
+      ]
+    },
+    {
+      "source": "invoicing-jv",
+      "title": "发票开具（合资公司）",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-04-06T00:00:00Z",
+          "text": "# 发票开具（合资公司）\n\n生效日期：2025-04-06\n\n适用范围：仅限合资公司。\n\n第 6 条 上月已到账款项的发票，财务部于每月 8 日统一开具。\n第 7 条 增值税专用发票需提供完整开票信息。\n"
+        }
+      ]
+    },
+    {
+      "source": "invoicing-south",
+      "title": "发票开具（华南区）",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-02-06T00:00:00Z",
+          "text": "# 发票开具（华南区）\n\n生效日期：2024-02-06\n\n适用范围：仅限华南区。\n\n第 6 条 上月已到账款项的发票，财务部于每月 20 日统一开具。\n第 7 条 增值税专用发票需提供完整开票信息。\n"
+        }
+      ]
+    },
+    {
+      "source": "invoicing-southwest",
+      "title": "发票开具（西南区）",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-05-15T00:00:00Z",
+          "text": "# 发票开具（西南区）\n\n生效日期：2024-05-15\n\n适用范围：仅限西南区。\n\n第 6 条 上月已到账款项的发票，财务部于每月 12 日统一开具。\n第 7 条 增值税专用发票需提供完整开票信息。\n"
+        }
+      ]
+    },
+    {
+      "source": "invoicing-rnd",
+      "title": "发票开具（研发中心）",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-04-02T00:00:00Z",
+          "text": "# 发票开具（研发中心）\n\n生效日期：2025-04-02\n\n适用范围：仅限研发中心。\n\n第 6 条 上月已到账款项的发票，财务部于每月 12 日统一开具。\n第 7 条 增值税专用发票需提供完整开票信息。\n"
+        }
+      ]
+    },
+    {
+      "source": "invoicing-pilot",
+      "title": "发票开具（试点单位）",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-03-01T00:00:00Z",
+          "text": "# 发票开具（试点单位）\n\n生效日期：2024-03-01\n\n适用范围：仅限试点单位。\n\n第 6 条 上月已到账款项的发票，财务部于每月 12 日统一开具。\n第 7 条 增值税专用发票需提供完整开票信息。\n"
+        }
+      ]
+    },
+    {
+      "source": "invoicing-overseas",
+      "title": "发票开具（海外业务）",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-04-03T00:00:00Z",
+          "text": "# 发票开具（海外业务）\n\n生效日期：2024-04-03\n\n适用范围：仅限海外业务。\n\n第 6 条 上月已到账款项的发票，财务部于每月 20 日统一开具。\n第 7 条 增值税专用发票需提供完整开票信息。\n"
+        }
+      ]
+    },
+    {
+      "source": "invoicing-contractors",
+      "title": "发票开具（外包人员）",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-07-25T00:00:00Z",
+          "text": "# 发票开具（外包人员）\n\n生效日期：2025-07-25\n\n适用范围：仅限外包人员。\n\n第 6 条 上月已到账款项的发票，财务部于每月 15 日统一开具。\n第 7 条 增值税专用发票需提供完整开票信息。\n"
+        }
+      ]
+    },
+    {
+      "source": "invoicing-2024",
+      "title": "发票开具（2024 年度）",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-01-01T00:00:00Z",
+          "text": "# 发票开具（2024 年度）\n\n生效日期：2024-01-01\n\n适用期：2024-01-01 至 2024-12-31，期满失效。\n\n第 6 条 上月已到账款项的发票，财务部于每月 28 日统一开具。\n第 7 条 增值税专用发票需提供完整开票信息。\n"
+        }
+      ]
+    },
+    {
+      "source": "invoicing-2025",
+      "title": "发票开具（2025 年度）",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-01-01T00:00:00Z",
+          "text": "# 发票开具（2025 年度）\n\n生效日期：2025-01-01\n\n适用期：2025-01-01 至 2025-12-31，期满失效。\n\n第 6 条 上月已到账款项的发票，财务部于每月 8 日统一开具。\n第 7 条 增值税专用发票需提供完整开票信息。\n"
+        }
+      ]
+    }
+  ]
+}

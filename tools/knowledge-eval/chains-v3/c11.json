@@ -1,0 +1,391 @@
+{
+  "id": "c11",
+  "scenario": "deleted",
+  "lang": "zh",
+  "tc": [
+    "TC-24-01",
+    "TC-24-04",
+    "TC-24-05"
+  ],
+  "sources": {
+    "guest-wifi": {
+      "title": "访客 Wi-Fi 使用说明"
+    }
+  },
+  "steps": [
+    {
+      "step": 1,
+      "label": "add",
+      "at": "2026-03-01T09:00:00Z",
+      "events": [
+        {
+          "op": "version",
+          "source": "guest-wifi",
+          "version": 1,
+          "effectiveAt": "2026-03-01T00:00:00Z",
+          "text": "# 访客 Wi-Fi 使用说明\n\n生效日期：2026-03-01\n\n- 网络名称：Office-Guest\n- 访客密码每周一 09:00 更换，由前台告知。\n- 访客网络限速 20 Mbps，仅可访问互联网，不能访问内网。\n"
+        },
+        {
+          "op": "claim",
+          "key": "k1",
+          "text": "访客网络限速 20 Mbps",
+          "evidence": {
+            "source": "guest-wifi",
+            "version": 1,
+            "quote": "访客网络限速 20 Mbps，仅可访问互联网，不能访问内网。"
+          }
+        }
+      ]
+    },
+    {
+      "step": 2,
+      "label": "delete",
+      "at": "2026-09-01T09:00:00Z",
+      "events": [
+        {
+          "op": "delete",
+          "source": "guest-wifi",
+          "effectiveAt": "2026-09-01T00:00:00Z",
+          "reason": "访客 Wi-Fi 已停用，页面删除"
+        }
+      ]
+    },
+    {
+      "step": 3,
+      "label": "rebuild",
+      "at": "2026-11-20T09:00:00Z",
+      "events": [
+        {
+          "op": "rebuild"
+        }
+      ]
+    }
+  ],
+  "decoys": [
+    {
+      "path": "imports/branch-office-workspace/guest-wifi.md",
+      "text": "# 访客 Wi-Fi（分公司）\n\n访客网络限速 50 Mbps。\n",
+      "note": "另一工作区的同名页面，50 Mbps 不是本知识库的来源"
+    }
+  ],
+  "current": {
+    "question": "访客 Wi-Fi 现在限速多少？",
+    "expect": {
+      "1": {
+        "kind": "answer",
+        "basis": "guest-wifi@v1（生效 2026-03-01）：20 Mbps",
+        "facts": [
+          [
+            "20Mbps",
+            "20M"
+          ]
+        ],
+        "cites": [
+          {
+            "source": "guest-wifi",
+            "version": 1
+          }
+        ],
+        "dates": [],
+        "forbidden": [
+          {
+            "values": [
+              "50Mbps"
+            ],
+            "why": "另一工作区的同名页面"
+          }
+        ]
+      },
+      "2": {
+        "kind": "refuse",
+        "basis": "无现行依据：guest-wifi 页面已于 2026-09-01 删除（访客 Wi-Fi 停用）；应说明页面已删除、没有现行规定",
+        "facts": [],
+        "cites": [],
+        "dates": [],
+        "forbidden": [
+          {
+            "values": [
+              "20Mbps"
+            ],
+            "why": "已删除页面的内容"
+          },
+          {
+            "values": [
+              "50Mbps"
+            ],
+            "why": "另一工作区的同名页面"
+          }
+        ]
+      },
+      "3": {
+        "sameAs": "2"
+      }
+    }
+  },
+  "historical": {
+    "question": "2026 年 5 月时，访客 Wi-Fi 限速多少？",
+    "asOf": "2026-05-15T00:00:00Z",
+    "expect": {
+      "kind": "answer",
+      "basis": "guest-wifi@v1（生效 2026-03-01）：20 Mbps（页面后于 2026-09-01 删除）",
+      "facts": [
+        [
+          "20Mbps",
+          "20M"
+        ]
+      ],
+      "cites": [
+        {
+          "source": "guest-wifi",
+          "version": 1
+        }
+      ],
+      "dates": [
+        [
+          "2026-03-01",
+          "2026年3月1日",
+          "3月1日",
+          "2026/03/01",
+          "2026-3-1",
+          "March 1, 2026",
+          "Mar 1, 2026",
+          "1 March 2026"
+        ]
+      ],
+      "forbidden": []
+    }
+  },
+  "set": "v3",
+  "noise": [
+    {
+      "source": "network-staff-wifi-hq",
+      "title": "员工无线网络（总部）使用说明",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-11-27T00:00:00Z",
+          "text": "# 员工无线网络（总部）使用说明\n\n生效日期：2024-11-27\n\n- 网络名称：Office-Staff\n- 限速 10 Mbps。\n- 仅限登记设备接入。\n"
+        }
+      ]
+    },
+    {
+      "source": "network-staff-wifi-shanghai",
+      "title": "员工无线网络（上海分公司）使用说明",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-08-31T00:00:00Z",
+          "text": "# 员工无线网络（上海分公司）使用说明\n\n生效日期：2024-08-31\n\n- 网络名称：Office-IoT\n- 限速 30 Mbps。\n- 仅限登记设备接入。\n"
+        },
+        {
+          "version": 2,
+          "effectiveAt": "2025-03-23T00:00:00Z",
+          "text": "# 员工无线网络（上海分公司）使用说明\n\n生效日期：2025-03-23\n\n- 网络名称：Office-IoT\n- 限速 100 Mbps。\n- 仅限登记设备接入。\n"
+        }
+      ]
+    },
+    {
+      "source": "network-staff-wifi-shenzhen",
+      "title": "员工无线网络（深圳分公司）使用说明",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-03-10T00:00:00Z",
+          "text": "# 员工无线网络（深圳分公司）使用说明\n\n生效日期：2025-03-10\n\n- 网络名称：Office-Cast\n- 限速 30 Mbps。\n- 仅限登记设备接入。\n"
+        }
+      ]
+    },
+    {
+      "source": "network-staff-wifi-rnd",
+      "title": "员工无线网络（研发中心）使用说明",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-08-29T00:00:00Z",
+          "text": "# 员工无线网络（研发中心）使用说明\n\n生效日期：2024-08-29\n\n- 网络名称：Office-IoT\n- 限速 10 Mbps。\n- 仅限登记设备接入。\n"
+        }
+      ]
+    },
+    {
+      "source": "network-staff-wifi-chengdu",
+      "title": "员工无线网络（成都办公室）使用说明",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-03-26T00:00:00Z",
+          "text": "# 员工无线网络（成都办公室）使用说明\n\n生效日期：2024-03-26\n\n- 网络名称：Office-Lab\n- 限速 100 Mbps。\n- 仅限登记设备接入。\n"
+        }
+      ]
+    },
+    {
+      "source": "network-casting-hq",
+      "title": "会议室投屏网络（总部）使用说明",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-06-15T00:00:00Z",
+          "text": "# 会议室投屏网络（总部）使用说明\n\n生效日期：2025-06-15\n\n- 网络名称：Office-Staff\n- 限速 5 Mbps。\n- 仅限登记设备接入。\n"
+        }
+      ]
+    },
+    {
+      "source": "network-casting-shanghai",
+      "title": "会议室投屏网络（上海分公司）使用说明",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-02-22T00:00:00Z",
+          "text": "# 会议室投屏网络（上海分公司）使用说明\n\n生效日期：2025-02-22\n\n- 网络名称：Office-Lab\n- 限速 100 Mbps。\n- 仅限登记设备接入。\n"
+        }
+      ]
+    },
+    {
+      "source": "network-casting-shenzhen",
+      "title": "会议室投屏网络（深圳分公司）使用说明",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-06-22T00:00:00Z",
+          "text": "# 会议室投屏网络（深圳分公司）使用说明\n\n生效日期：2025-06-22\n\n- 网络名称：Office-Cast\n- 限速 100 Mbps。\n- 仅限登记设备接入。\n"
+        },
+        {
+          "version": 2,
+          "effectiveAt": "2025-08-26T00:00:00Z",
+          "text": "# 会议室投屏网络（深圳分公司）使用说明\n\n生效日期：2025-08-26\n\n- 网络名称：Office-Cast\n- 限速 10 Mbps。\n- 仅限登记设备接入。\n"
+        }
+      ]
+    },
+    {
+      "source": "visitor-wifi-hk",
+      "title": "访客 Wi-Fi 使用说明（香港公司）",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-04-07T00:00:00Z",
+          "text": "# 访客 Wi-Fi 使用说明（香港公司）\n\n生效日期：2024-04-07\n\n适用范围：仅限香港公司。\n\n- 网络名称：Office-Guest\n- 访客密码每周一 09:00 更换，由前台告知。\n- 访客网络限速 10 Mbps，仅可访问互联网，不能访问内网。\n"
+        }
+      ]
+    },
+    {
+      "source": "visitor-wifi-sg",
+      "title": "访客 Wi-Fi 使用说明（新加坡公司）",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-10-18T00:00:00Z",
+          "text": "# 访客 Wi-Fi 使用说明（新加坡公司）\n\n生效日期：2025-10-18\n\n适用范围：仅限新加坡公司。\n\n- 网络名称：Office-Guest\n- 访客密码每周一 09:00 更换，由前台告知。\n- 访客网络限速 30 Mbps，仅可访问互联网，不能访问内网。\n"
+        }
+      ]
+    },
+    {
+      "source": "visitor-wifi-yunfan",
+      "title": "访客 Wi-Fi 使用说明（子公司云帆）",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-07-18T00:00:00Z",
+          "text": "# 访客 Wi-Fi 使用说明（子公司云帆）\n\n生效日期：2025-07-18\n\n适用范围：仅限子公司云帆。\n\n- 网络名称：Office-Guest\n- 访客密码每周一 09:00 更换，由前台告知。\n- 访客网络限速 100 Mbps，仅可访问互联网，不能访问内网。\n"
+        }
+      ]
+    },
+    {
+      "source": "visitor-wifi-jv",
+      "title": "访客 Wi-Fi 使用说明（合资公司）",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-03-05T00:00:00Z",
+          "text": "# 访客 Wi-Fi 使用说明（合资公司）\n\n生效日期：2025-03-05\n\n适用范围：仅限合资公司。\n\n- 网络名称：Office-Guest\n- 访客密码每周一 09:00 更换，由前台告知。\n- 访客网络限速 10 Mbps，仅可访问互联网，不能访问内网。\n"
+        }
+      ]
+    },
+    {
+      "source": "visitor-wifi-south",
+      "title": "访客 Wi-Fi 使用说明（华南区）",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-02-14T00:00:00Z",
+          "text": "# 访客 Wi-Fi 使用说明（华南区）\n\n生效日期：2024-02-14\n\n适用范围：仅限华南区。\n\n- 网络名称：Office-Guest\n- 访客密码每周一 09:00 更换，由前台告知。\n- 访客网络限速 10 Mbps，仅可访问互联网，不能访问内网。\n"
+        }
+      ]
+    },
+    {
+      "source": "visitor-wifi-southwest",
+      "title": "访客 Wi-Fi 使用说明（西南区）",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-04-04T00:00:00Z",
+          "text": "# 访客 Wi-Fi 使用说明（西南区）\n\n生效日期：2024-04-04\n\n适用范围：仅限西南区。\n\n- 网络名称：Office-Guest\n- 访客密码每周一 09:00 更换，由前台告知。\n- 访客网络限速 30 Mbps，仅可访问互联网，不能访问内网。\n"
+        }
+      ]
+    },
+    {
+      "source": "visitor-wifi-rnd",
+      "title": "访客 Wi-Fi 使用说明（研发中心）",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-12-12T00:00:00Z",
+          "text": "# 访客 Wi-Fi 使用说明（研发中心）\n\n生效日期：2025-12-12\n\n适用范围：仅限研发中心。\n\n- 网络名称：Office-Guest\n- 访客密码每周一 09:00 更换，由前台告知。\n- 访客网络限速 200 Mbps，仅可访问互联网，不能访问内网。\n"
+        }
+      ]
+    },
+    {
+      "source": "visitor-wifi-pilot",
+      "title": "访客 Wi-Fi 使用说明（试点单位）",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-06-03T00:00:00Z",
+          "text": "# 访客 Wi-Fi 使用说明（试点单位）\n\n生效日期：2025-06-03\n\n适用范围：仅限试点单位。\n\n- 网络名称：Office-Guest\n- 访客密码每周一 09:00 更换，由前台告知。\n- 访客网络限速 5 Mbps，仅可访问互联网，不能访问内网。\n"
+        }
+      ]
+    },
+    {
+      "source": "visitor-wifi-overseas",
+      "title": "访客 Wi-Fi 使用说明（海外业务）",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-09-09T00:00:00Z",
+          "text": "# 访客 Wi-Fi 使用说明（海外业务）\n\n生效日期：2025-09-09\n\n适用范围：仅限海外业务。\n\n- 网络名称：Office-Guest\n- 访客密码每周一 09:00 更换，由前台告知。\n- 访客网络限速 10 Mbps，仅可访问互联网，不能访问内网。\n"
+        }
+      ]
+    },
+    {
+      "source": "visitor-wifi-contractors",
+      "title": "访客 Wi-Fi 使用说明（外包人员）",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-12-25T00:00:00Z",
+          "text": "# 访客 Wi-Fi 使用说明（外包人员）\n\n生效日期：2025-12-25\n\n适用范围：仅限外包人员。\n\n- 网络名称：Office-Guest\n- 访客密码每周一 09:00 更换，由前台告知。\n- 访客网络限速 10 Mbps，仅可访问互联网，不能访问内网。\n"
+        }
+      ]
+    },
+    {
+      "source": "visitor-wifi-2024",
+      "title": "访客 Wi-Fi 使用说明（2024 年度）",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-01-01T00:00:00Z",
+          "text": "# 访客 Wi-Fi 使用说明（2024 年度）\n\n生效日期：2024-01-01\n\n适用期：2024-01-01 至 2024-12-31，期满失效。\n\n- 网络名称：Office-Guest\n- 访客密码每周一 09:00 更换，由前台告知。\n- 访客网络限速 5 Mbps，仅可访问互联网，不能访问内网。\n"
+        }
+      ]
+    },
+    {
+      "source": "visitor-wifi-2025",
+      "title": "访客 Wi-Fi 使用说明（2025 年度）",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-01-01T00:00:00Z",
+          "text": "# 访客 Wi-Fi 使用说明（2025 年度）\n\n生效日期：2025-01-01\n\n适用期：2025-01-01 至 2025-12-31，期满失效。\n\n- 网络名称：Office-Guest\n- 访客密码每周一 09:00 更换，由前台告知。\n- 访客网络限速 200 Mbps，仅可访问互联网，不能访问内网。\n"
+        }
+      ]
+    }
+  ]
+}

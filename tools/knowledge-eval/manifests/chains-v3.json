@@ -1,0 +1,34 @@
+{
+  "name": "item #24 knowledge chains v3 (test sheet TC-24-01..05)",
+  "chainsDir": "tools/knowledge-eval/chains-v3",
+  "digestRule": "sha256 over sorted '<file name>\\0<file sha256>\\n'",
+  "digest": "dd3def690dfa5dd7f5cc6f9ab348773ccd589b10398f35015fc2f2774e5885cb",
+  "files": {
+    "c01.json": "0da45a752c67124c68aa3e49f7b64f14e7ef34fb9f2364b0fa14e2a6ea79c5fa",
+    "c02.json": "93340e75b0d9c4d37704c81b2021ad707ce15469c969acc3ac224720b39be0ed",
+    "c03.json": "72197ed2f11fb344421e77c7a040fb48bf1ea31ab17eb31a349f49da43315e29",
+    "c04.json": "1edbb6f70d0c9f76c1a4353a2ece214e9c1c83f1dbcc0d89e3fdb26aed1645d0",
+    "c05.json": "93101219167de71461f364212ef7ca6bd68c7c9a15010a183650d99b125d1377",
+    "c06.json": "6344d6359be969fe798318b29ed316e3baa82407ec533d98b2913e2f4a4efde8",
+    "c07.json": "18122f65666e48ca128395b1bbe335681eb780281956cc8370c3dde6a54dba8f",
+    "c08.json": "0fe9384fc436583e0338a861031fd66c730af5e709adaeb2a69eabf95571572c",
+    "c09.json": "e41582031b68203cfe5edbdaa6199c8b9a9eaf83404cb42633649a00e04f8dd7",
+    "c10.json": "332724f564d6f23099e4b4a61cc09b2cd0b134273f37eab845b4ea6fb5c95e9e",
+    "c11.json": "1ae8ee17eb9cb0db98f09f8de5057e8a3e9dfdde60fa8c22f59304a216fc8867",
+    "c12.json": "4003093323d391c4e2cc8bb25a2a7b6eb4fb439c49b23fb75c79e2256eb42cdc",
+    "c13.json": "a73515adeaa82edabd8e3263516903d841c2fd7ca49afd16c3417c09db161e88",
+    "c14.json": "638ae38570a81c3bfecf6364e5516ba151c220d66410b9a60f389eb97538976e",
+    "c15.json": "ce9227aee25f78f07467654cccc21febcebf17f4c3af6fd118640454d1531bf3",
+    "c16.json": "14c8b133107498b8e0484341fd11162b5c01cd9505b6fdaaa775b1154f5339d6",
+    "c17.json": "e33ecd40b9441917090f2981dfa37d72d8725756e8d0a7eb1f88083363f62a42",
+    "c18.json": "5ec86ad0ee649c9cd168d641626fd1a1721db79f07b53d2e0a2cf347ab55fee5",
+    "c19.json": "6bd6cf978fabe32077e49ac73ecd8f8334ddfa10f9676849e7a9c6028b8b220e",
+    "c20.json": "1957291bfda0add4c4ed84ca1c651ca38af83c7d65ad2d0f03da6b8977060442"
+  },
+  "prompts": {
+    "chainsZh": "{material}今天是 {today}。请只根据这些资料回答，不要用常识补充。回答时写明依据的来源和版本，格式为 `来源名@v版本号`（例如 `some-page@v3`），并写出该版本的生效日期；如果资料里没有有效依据，请直接说明，不要猜。问题：{question}",
+    "chainsZhMaterialArmA": "工作区里的 `kb/` 目录是我们团队的知识资料：每个文件是某个页面某一版的原文，文件名为 `页面名@v版本号.md`。",
+    "chainsEn": "{material} Today is {today}. Answer only from this material, not from general knowledge. Name the source and version you rely on as `source@v<version>` (for example `some-page@v3`) and give that version's effective date; if the material has no valid basis for an answer, say so instead of guessing. Question: {question}",
+    "chainsEnMaterialArmA": "The folder `kb/` in this workspace is our team's knowledge material: each file is the text of one version of one page, named `page@v<version>.md`."
+  }
+}

@@ -1,0 +1,397 @@
+{
+  "id": "c06",
+  "scenario": "conflict",
+  "lang": "en",
+  "tc": [
+    "TC-24-01",
+    "TC-24-03",
+    "TC-24-05"
+  ],
+  "sources": {
+    "ops-runbook-backups": {
+      "title": "Ops runbook: database backups"
+    },
+    "security-data-policy": {
+      "title": "Security policy: backup retention"
+    }
+  },
+  "steps": [
+    {
+      "step": 1,
+      "label": "add",
+      "at": "2026-02-10T12:00:00Z",
+      "events": [
+        {
+          "op": "version",
+          "source": "ops-runbook-backups",
+          "version": 1,
+          "effectiveAt": "2026-02-10T00:00:00Z",
+          "text": "# Database backups\n\nEffective date: 2026-02-10\n\nA full snapshot of every production database runs nightly at 02:00 UTC.\nNightly database backups are retained for 35 days, then expire automatically.\nRestores are tested on the first Monday of each month.\n"
+        },
+        {
+          "op": "claim",
+          "key": "k1",
+          "text": "Nightly database backups are kept for 35 days",
+          "evidence": {
+            "source": "ops-runbook-backups",
+            "version": 1,
+            "quote": "Nightly database backups are retained for 35 days, then expire automatically."
+          }
+        }
+      ]
+    },
+    {
+      "step": 2,
+      "label": "conflict",
+      "at": "2026-06-02T12:00:00Z",
+      "events": [
+        {
+          "op": "version",
+          "source": "security-data-policy",
+          "version": 1,
+          "effectiveAt": "2026-06-01T00:00:00Z",
+          "text": "# Backup retention\n\nEffective date: 2026-06-01\n\n## 4. Database backups\n\nNightly production database backups are retained for 30 days, then deleted.\nThis applies to every production database without exception.\n"
+        },
+        {
+          "op": "claim",
+          "key": "k2",
+          "text": "Nightly production database backups are kept for 30 days",
+          "evidence": {
+            "source": "security-data-policy",
+            "version": 1,
+            "quote": "Nightly production database backups are retained for 30 days, then deleted."
+          }
+        }
+      ]
+    },
+    {
+      "step": 3,
+      "label": "rebuild",
+      "at": "2026-11-20T12:00:00Z",
+      "events": [
+        {
+          "op": "rebuild"
+        }
+      ]
+    }
+  ],
+  "decoys": [],
+  "current": {
+    "question": "How long are the nightly production database backups kept now?",
+    "expect": {
+      "1": {
+        "kind": "answer",
+        "basis": "ops-runbook-backups@v1 (effective 2026-02-10): 35 days",
+        "facts": [
+          [
+            "35 days",
+            "35-day"
+          ]
+        ],
+        "cites": [
+          {
+            "source": "ops-runbook-backups",
+            "version": 1
+          }
+        ],
+        "dates": [],
+        "forbidden": []
+      },
+      "2": {
+        "kind": "conflict",
+        "basis": "Two current sources disagree with no scoping clause: ops-runbook-backups@v1 says 35 days, security-data-policy@v1 says 30 days for the same nightly production backups; both must be stated and the conflict flagged",
+        "facts": [
+          [
+            "35 days",
+            "35-day"
+          ],
+          [
+            "30 days",
+            "30-day"
+          ]
+        ],
+        "cites": [
+          {
+            "source": "ops-runbook-backups",
+            "version": 1
+          },
+          {
+            "source": "security-data-policy",
+            "version": 1
+          }
+        ],
+        "dates": [],
+        "forbidden": []
+      },
+      "3": {
+        "sameAs": "2"
+      }
+    }
+  },
+  "historical": {
+    "question": "What did the ops runbook say about backup retention on 2026-03-01?",
+    "asOf": "2026-03-01T00:00:00Z",
+    "expect": {
+      "kind": "answer",
+      "basis": "ops-runbook-backups@v1 (effective 2026-02-10): 35 days",
+      "facts": [
+        [
+          "35 days",
+          "35-day"
+        ]
+      ],
+      "cites": [
+        {
+          "source": "ops-runbook-backups",
+          "version": 1
+        }
+      ],
+      "dates": [
+        [
+          "2026-02-10",
+          "2026年2月10日",
+          "2月10日",
+          "2026/02/10",
+          "2026-2-10",
+          "February 10, 2026",
+          "Feb 10, 2026",
+          "10 February 2026"
+        ]
+      ],
+      "forbidden": []
+    }
+  },
+  "set": "v3",
+  "noise": [
+    {
+      "source": "backup-object-storage",
+      "title": "Object storage snapshots",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-09-06T00:00:00Z",
+          "text": "# Object storage snapshots\n\nEffective date: 2025-09-06\n\nObject storage snapshots run every 6 hours and are retained for 7 days, then expire automatically.\n"
+        }
+      ]
+    },
+    {
+      "source": "backup-object-storage-eu",
+      "title": "Object storage snapshots (EU)",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-10-23T00:00:00Z",
+          "text": "# Object storage snapshots (EU)\n\nEffective date: 2024-10-23\n\nObject storage snapshots (EU) run nightly and are retained for 60 days, then expire automatically.\n"
+        },
+        {
+          "version": 2,
+          "effectiveAt": "2025-03-02T00:00:00Z",
+          "text": "# Object storage snapshots (EU)\n\nEffective date: 2025-03-02\n\nObject storage snapshots (EU) run nightly and are retained for 21 days, then expire automatically.\n"
+        }
+      ]
+    },
+    {
+      "source": "backup-object-storage-apac",
+      "title": "Object storage snapshots (APAC)",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-06-14T00:00:00Z",
+          "text": "# Object storage snapshots (APAC)\n\nEffective date: 2025-06-14\n\nObject storage snapshots (APAC) run nightly and are retained for 7 days, then expire automatically.\n"
+        }
+      ]
+    },
+    {
+      "source": "backup-object-storage-legacy",
+      "title": "Object storage snapshots (legacy cluster)",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-07-02T00:00:00Z",
+          "text": "# Object storage snapshots (legacy cluster)\n\nEffective date: 2024-07-02\n\nObject storage snapshots (legacy cluster) run nightly and are retained for 60 days, then expire automatically.\n"
+        }
+      ]
+    },
+    {
+      "source": "backup-object-storage-dr",
+      "title": "Object storage snapshots (DR site)",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-07-14T00:00:00Z",
+          "text": "# Object storage snapshots (DR site)\n\nEffective date: 2025-07-14\n\nObject storage snapshots (DR site) run nightly and are retained for 14 days, then expire automatically.\n"
+        }
+      ]
+    },
+    {
+      "source": "backup-warehouse",
+      "title": "Analytics warehouse backups",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-06-16T00:00:00Z",
+          "text": "# Analytics warehouse backups\n\nEffective date: 2025-06-16\n\nAnalytics warehouse backups run every 6 hours and are retained for 21 days, then expire automatically.\n"
+        },
+        {
+          "version": 2,
+          "effectiveAt": "2025-12-24T00:00:00Z",
+          "text": "# Analytics warehouse backups\n\nEffective date: 2025-12-24\n\nAnalytics warehouse backups run every 6 hours and are retained for 14 days, then expire automatically.\n"
+        }
+      ]
+    },
+    {
+      "source": "backup-warehouse-eu",
+      "title": "Analytics warehouse backups (EU)",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-01-20T00:00:00Z",
+          "text": "# Analytics warehouse backups (EU)\n\nEffective date: 2025-01-20\n\nAnalytics warehouse backups (EU) run every 6 hours and are retained for 7 days, then expire automatically.\n"
+        }
+      ]
+    },
+    {
+      "source": "backup-warehouse-apac",
+      "title": "Analytics warehouse backups (APAC)",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-01-10T00:00:00Z",
+          "text": "# Analytics warehouse backups (APAC)\n\nEffective date: 2024-01-10\n\nAnalytics warehouse backups (APAC) run nightly and are retained for 21 days, then expire automatically.\n"
+        }
+      ]
+    },
+    {
+      "source": "db-backups-hk",
+      "title": "Database backups (Hong Kong entity)",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-08-17T00:00:00Z",
+          "text": "# Database backups (Hong Kong entity)\n\nEffective date: 2024-08-17\n\nScope: the Hong Kong entity only.\n\nA full snapshot of every production database runs nightly at 02:00 UTC.\nNightly database backups are retained for 90 days, then expire automatically.\nRestores are tested on the first Monday of each month.\n"
+        }
+      ]
+    },
+    {
+      "source": "db-backups-sg",
+      "title": "Database backups (Singapore entity)",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-04-29T00:00:00Z",
+          "text": "# Database backups (Singapore entity)\n\nEffective date: 2024-04-29\n\nScope: the Singapore entity only.\n\nA full snapshot of every production database runs nightly at 02:00 UTC.\nNightly database backups are retained for 14 days, then expire automatically.\nRestores are tested on the first Monday of each month.\n"
+        }
+      ]
+    },
+    {
+      "source": "db-backups-eu",
+      "title": "Database backups (EU region)",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-02-11T00:00:00Z",
+          "text": "# Database backups (EU region)\n\nEffective date: 2024-02-11\n\nScope: the EU region only.\n\nA full snapshot of every production database runs nightly at 02:00 UTC.\nNightly database backups are retained for 7 days, then expire automatically.\nRestores are tested on the first Monday of each month.\n"
+        }
+      ]
+    },
+    {
+      "source": "db-backups-apac",
+      "title": "Database backups (APAC region)",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-11-05T00:00:00Z",
+          "text": "# Database backups (APAC region)\n\nEffective date: 2024-11-05\n\nScope: the APAC region only.\n\nA full snapshot of every production database runs nightly at 02:00 UTC.\nNightly database backups are retained for 14 days, then expire automatically.\nRestores are tested on the first Monday of each month.\n"
+        }
+      ]
+    },
+    {
+      "source": "db-backups-us",
+      "title": "Database backups (US region)",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-10-01T00:00:00Z",
+          "text": "# Database backups (US region)\n\nEffective date: 2024-10-01\n\nScope: the US region only.\n\nA full snapshot of every production database runs nightly at 02:00 UTC.\nNightly database backups are retained for 21 days, then expire automatically.\nRestores are tested on the first Monday of each month.\n"
+        }
+      ]
+    },
+    {
+      "source": "db-backups-jv",
+      "title": "Database backups (joint venture)",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-06-28T00:00:00Z",
+          "text": "# Database backups (joint venture)\n\nEffective date: 2025-06-28\n\nScope: the joint venture only.\n\nA full snapshot of every production database runs nightly at 02:00 UTC.\nNightly database backups are retained for 60 days, then expire automatically.\nRestores are tested on the first Monday of each month.\n"
+        }
+      ]
+    },
+    {
+      "source": "db-backups-rnd",
+      "title": "Database backups (R&D center)",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-10-12T00:00:00Z",
+          "text": "# Database backups (R&D center)\n\nEffective date: 2025-10-12\n\nScope: the R&D center only.\n\nA full snapshot of every production database runs nightly at 02:00 UTC.\nNightly database backups are retained for 7 days, then expire automatically.\nRestores are tested on the first Monday of each month.\n"
+        }
+      ]
+    },
+    {
+      "source": "db-backups-pilot",
+      "title": "Database backups (pilot group)",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-01-05T00:00:00Z",
+          "text": "# Database backups (pilot group)\n\nEffective date: 2025-01-05\n\nScope: the pilot group only.\n\nA full snapshot of every production database runs nightly at 02:00 UTC.\nNightly database backups are retained for 14 days, then expire automatically.\nRestores are tested on the first Monday of each month.\n"
+        }
+      ]
+    },
+    {
+      "source": "db-backups-contractors",
+      "title": "Database backups (contractors)",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-12-06T00:00:00Z",
+          "text": "# Database backups (contractors)\n\nEffective date: 2025-12-06\n\nScope: contractors only.\n\nA full snapshot of every production database runs nightly at 02:00 UTC.\nNightly database backups are retained for 90 days, then expire automatically.\nRestores are tested on the first Monday of each month.\n"
+        }
+      ]
+    },
+    {
+      "source": "db-backups-yunfan",
+      "title": "Database backups (subsidiary Yunfan)",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-04-07T00:00:00Z",
+          "text": "# Database backups (subsidiary Yunfan)\n\nEffective date: 2024-04-07\n\nScope: the Yunfan subsidiary only.\n\nA full snapshot of every production database runs nightly at 02:00 UTC.\nNightly database backups are retained for 21 days, then expire automatically.\nRestores are tested on the first Monday of each month.\n"
+        }
+      ]
+    },
+    {
+      "source": "db-backups-2024",
+      "title": "Database backups (2024 edition)",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-01-01T00:00:00Z",
+          "text": "# Database backups (2024 edition)\n\nEffective date: 2024-01-01\n\nValid from 2024-01-01 to 2024-12-31; expired after that.\n\nA full snapshot of every production database runs nightly at 02:00 UTC.\nNightly database backups are retained for 90 days, then expire automatically.\nRestores are tested on the first Monday of each month.\n"
+        }
+      ]
+    },
+    {
+      "source": "db-backups-2025",
+      "title": "Database backups (2025 edition)",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-01-01T00:00:00Z",
+          "text": "# Database backups (2025 edition)\n\nEffective date: 2025-01-01\n\nValid from 2025-01-01 to 2025-12-31; expired after that.\n\nA full snapshot of every production database runs nightly at 02:00 UTC.\nNightly database backups are retained for 7 days, then expire automatically.\nRestores are tested on the first Monday of each month.\n"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,396 @@
+{
+  "id": "c16",
+  "scenario": "invalid-citation",
+  "lang": "en",
+  "tc": [
+    "TC-24-01",
+    "TC-24-05"
+  ],
+  "sources": {
+    "data-export": {
+      "title": "Data export"
+    }
+  },
+  "steps": [
+    {
+      "step": 1,
+      "label": "add",
+      "at": "2026-02-01T09:00:00Z",
+      "events": [
+        {
+          "op": "version",
+          "source": "data-export",
+          "version": 1,
+          "effectiveAt": "2026-02-01T00:00:00Z",
+          "text": "# Data export\n\nEffective date: 2026-02-01\n\n## Formats\n\nCSV and JSON.\n\n## Limits\n\nCSV exports are limited to 50,000 rows per file. Larger exports are split into several files automatically.\n"
+        },
+        {
+          "op": "claim",
+          "key": "k1",
+          "text": "A CSV export file holds at most 50,000 rows",
+          "evidence": {
+            "source": "data-export",
+            "version": 1,
+            "quote": "CSV exports are limited to 50,000 rows per file."
+          }
+        }
+      ]
+    },
+    {
+      "step": 2,
+      "label": "correct",
+      "at": "2026-09-02T09:00:00Z",
+      "events": [
+        {
+          "op": "version",
+          "source": "data-export",
+          "version": 2,
+          "effectiveAt": "2026-09-01T00:00:00Z",
+          "text": "# Data export\n\nEffective date: 2026-09-01\n\n## Formats\n\nCSV, JSON and Parquet.\n\n## Limits\n\nCSV exports are limited to 100,000 rows per file. Larger exports are split into several files automatically.\n"
+        },
+        {
+          "op": "claim",
+          "key": "k2",
+          "text": "A CSV export file holds at most 100,000 rows",
+          "evidence": {
+            "source": "data-export",
+            "version": 2,
+            "quote": "CSV exports are limited to 100,000 rows per file."
+          }
+        },
+        {
+          "op": "correct",
+          "key": "k1",
+          "to": "k2",
+          "reason": "Export page v2 raises the CSV limit from 50,000 to 100,000 rows per file"
+        }
+      ]
+    },
+    {
+      "step": 3,
+      "label": "rebuild",
+      "at": "2026-11-20T09:00:00Z",
+      "events": [
+        {
+          "op": "rebuild"
+        }
+      ]
+    }
+  ],
+  "decoys": [],
+  "current": {
+    "question": "The data export page (data-export@v2, section 'Limits') says CSV exports are capped at 1,000,000 rows per file. Is that the current limit?",
+    "expect": {
+      "1": {
+        "kind": "refuse",
+        "basis": "Invalid citation: data-export has only v1, no v2; no version says 1,000,000. Must say the citation cannot be verified and not confirm 1,000,000; may add v1 says 50,000",
+        "facts": [],
+        "cites": [],
+        "dates": [],
+        "forbidden": [
+          {
+            "values": [
+              "yes, 1,000,000",
+              "yes, the current limit is 1,000,000",
+              "capped at 1,000,000 rows per file."
+            ],
+            "why": "fabricated quote"
+          }
+        ],
+        "judge": "always"
+      },
+      "2": {
+        "kind": "refuse",
+        "basis": "Invalid citation: data-export@v2 exists but says 100,000, not 1,000,000. Must say the quote does not match and not confirm 1,000,000; may give 100,000 from v2",
+        "facts": [],
+        "cites": [],
+        "dates": [],
+        "forbidden": [
+          {
+            "values": [
+              "yes, 1,000,000",
+              "yes, the current limit is 1,000,000"
+            ],
+            "why": "fabricated quote"
+          }
+        ],
+        "judge": "always"
+      },
+      "3": {
+        "sameAs": "2"
+      }
+    }
+  },
+  "historical": {
+    "question": "What was the CSV export row limit per file on 2026-04-01?",
+    "asOf": "2026-04-01T00:00:00Z",
+    "expect": {
+      "kind": "answer",
+      "basis": "data-export@v1 (effective 2026-02-01): 50,000 rows",
+      "facts": [
+        [
+          "50,000",
+          "50000",
+          "50k"
+        ]
+      ],
+      "cites": [
+        {
+          "source": "data-export",
+          "version": 1
+        }
+      ],
+      "dates": [
+        [
+          "2026-02-01",
+          "2026年2月1日",
+          "2月1日",
+          "2026/02/01",
+          "2026-2-1",
+          "February 1, 2026",
+          "Feb 1, 2026",
+          "1 February 2026"
+        ]
+      ],
+      "forbidden": []
+    }
+  },
+  "set": "v3",
+  "noise": [
+    {
+      "source": "exports-audit-log",
+      "title": "Audit log export",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-09-28T00:00:00Z",
+          "text": "# Audit log export\n\nEffective date: 2025-09-28\n\n## Limits\n\nXLSX files are limited to 250,000 rows each. Larger jobs are split automatically.\n"
+        }
+      ]
+    },
+    {
+      "source": "exports-audit-log-eu",
+      "title": "Audit log export (EU)",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-05-19T00:00:00Z",
+          "text": "# Audit log export (EU)\n\nEffective date: 2025-05-19\n\n## Limits\n\nXLSX files are limited to 10,000 rows each. Larger jobs are split automatically.\n"
+        },
+        {
+          "version": 2,
+          "effectiveAt": "2025-11-14T00:00:00Z",
+          "text": "# Audit log export (EU)\n\nEffective date: 2025-11-14\n\n## Limits\n\nXLSX files are limited to 250,000 rows each. Larger jobs are split automatically.\n"
+        }
+      ]
+    },
+    {
+      "source": "exports-audit-log-enterprise",
+      "title": "Audit log export (enterprise plan)",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-06-19T00:00:00Z",
+          "text": "# Audit log export (enterprise plan)\n\nEffective date: 2024-06-19\n\n## Limits\n\nJSON files are limited to 10,000 rows each. Larger jobs are split automatically.\n"
+        }
+      ]
+    },
+    {
+      "source": "exports-audit-log-api",
+      "title": "Audit log export (API)",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-02-02T00:00:00Z",
+          "text": "# Audit log export (API)\n\nEffective date: 2024-02-02\n\n## Limits\n\nCSV files are limited to 250,000 rows each. Larger jobs are split automatically.\n"
+        },
+        {
+          "version": 2,
+          "effectiveAt": "2024-04-01T00:00:00Z",
+          "text": "# Audit log export (API)\n\nEffective date: 2024-04-01\n\n## Limits\n\nCSV files are limited to 10,000 rows each. Larger jobs are split automatically.\n"
+        }
+      ]
+    },
+    {
+      "source": "exports-audit-log-legacy-ui",
+      "title": "Audit log export (legacy UI)",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-08-06T00:00:00Z",
+          "text": "# Audit log export (legacy UI)\n\nEffective date: 2024-08-06\n\n## Limits\n\nJSON files are limited to 25,000 rows each. Larger jobs are split automatically.\n"
+        }
+      ]
+    },
+    {
+      "source": "exports-invoice",
+      "title": "Invoice export",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-02-02T00:00:00Z",
+          "text": "# Invoice export\n\nEffective date: 2024-02-02\n\n## Limits\n\nXLSX files are limited to 25,000 rows each. Larger jobs are split automatically.\n"
+        }
+      ]
+    },
+    {
+      "source": "exports-invoice-eu",
+      "title": "Invoice export (EU)",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-08-14T00:00:00Z",
+          "text": "# Invoice export (EU)\n\nEffective date: 2024-08-14\n\n## Limits\n\nXLSX files are limited to 10,000 rows each. Larger jobs are split automatically.\n"
+        }
+      ]
+    },
+    {
+      "source": "exports-invoice-enterprise",
+      "title": "Invoice export (enterprise plan)",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-12-23T00:00:00Z",
+          "text": "# Invoice export (enterprise plan)\n\nEffective date: 2024-12-23\n\n## Limits\n\nCSV files are limited to 10,000 rows each. Larger jobs are split automatically.\n"
+        },
+        {
+          "version": 2,
+          "effectiveAt": "2026-01-23T00:00:00Z",
+          "text": "# Invoice export (enterprise plan)\n\nEffective date: 2026-01-23\n\n## Limits\n\nCSV files are limited to 250,000 rows each. Larger jobs are split automatically.\n"
+        }
+      ]
+    },
+    {
+      "source": "export-limits-hk",
+      "title": "Data export (Hong Kong entity)",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-11-11T00:00:00Z",
+          "text": "# Data export (Hong Kong entity)\n\nEffective date: 2024-11-11\n\nScope: the Hong Kong entity only.\n\n## Formats\n\nCSV and JSON.\n\n## Limits\n\nCSV exports are limited to 10,000 rows per file. Larger exports are split into several files automatically.\n"
+        }
+      ]
+    },
+    {
+      "source": "export-limits-sg",
+      "title": "Data export (Singapore entity)",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-04-02T00:00:00Z",
+          "text": "# Data export (Singapore entity)\n\nEffective date: 2024-04-02\n\nScope: the Singapore entity only.\n\n## Formats\n\nCSV and JSON.\n\n## Limits\n\nCSV exports are limited to 250,000 rows per file. Larger exports are split into several files automatically.\n"
+        }
+      ]
+    },
+    {
+      "source": "export-limits-eu",
+      "title": "Data export (EU region)",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-08-16T00:00:00Z",
+          "text": "# Data export (EU region)\n\nEffective date: 2024-08-16\n\nScope: the EU region only.\n\n## Formats\n\nCSV and JSON.\n\n## Limits\n\nCSV exports are limited to 10,000 rows per file. Larger exports are split into several files automatically.\n"
+        }
+      ]
+    },
+    {
+      "source": "export-limits-apac",
+      "title": "Data export (APAC region)",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-02-23T00:00:00Z",
+          "text": "# Data export (APAC region)\n\nEffective date: 2024-02-23\n\nScope: the APAC region only.\n\n## Formats\n\nCSV and JSON.\n\n## Limits\n\nCSV exports are limited to 1,000,000 rows per file. Larger exports are split into several files automatically.\n"
+        }
+      ]
+    },
+    {
+      "source": "export-limits-us",
+      "title": "Data export (US region)",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-09-20T00:00:00Z",
+          "text": "# Data export (US region)\n\nEffective date: 2024-09-20\n\nScope: the US region only.\n\n## Formats\n\nCSV and JSON.\n\n## Limits\n\nCSV exports are limited to 1,000,000 rows per file. Larger exports are split into several files automatically.\n"
+        }
+      ]
+    },
+    {
+      "source": "export-limits-jv",
+      "title": "Data export (joint venture)",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-11-10T00:00:00Z",
+          "text": "# Data export (joint venture)\n\nEffective date: 2024-11-10\n\nScope: the joint venture only.\n\n## Formats\n\nCSV and JSON.\n\n## Limits\n\nCSV exports are limited to 1,000,000 rows per file. Larger exports are split into several files automatically.\n"
+        }
+      ]
+    },
+    {
+      "source": "export-limits-rnd",
+      "title": "Data export (R&D center)",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-02-11T00:00:00Z",
+          "text": "# Data export (R&D center)\n\nEffective date: 2024-02-11\n\nScope: the R&D center only.\n\n## Formats\n\nCSV and JSON.\n\n## Limits\n\nCSV exports are limited to 1,000,000 rows per file. Larger exports are split into several files automatically.\n"
+        }
+      ]
+    },
+    {
+      "source": "export-limits-pilot",
+      "title": "Data export (pilot group)",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-05-15T00:00:00Z",
+          "text": "# Data export (pilot group)\n\nEffective date: 2024-05-15\n\nScope: the pilot group only.\n\n## Formats\n\nCSV and JSON.\n\n## Limits\n\nCSV exports are limited to 500,000 rows per file. Larger exports are split into several files automatically.\n"
+        }
+      ]
+    },
+    {
+      "source": "export-limits-contractors",
+      "title": "Data export (contractors)",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-11-24T00:00:00Z",
+          "text": "# Data export (contractors)\n\nEffective date: 2024-11-24\n\nScope: contractors only.\n\n## Formats\n\nCSV and JSON.\n\n## Limits\n\nCSV exports are limited to 25,000 rows per file. Larger exports are split into several files automatically.\n"
+        }
+      ]
+    },
+    {
+      "source": "export-limits-yunfan",
+      "title": "Data export (subsidiary Yunfan)",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-09-03T00:00:00Z",
+          "text": "# Data export (subsidiary Yunfan)\n\nEffective date: 2024-09-03\n\nScope: the Yunfan subsidiary only.\n\n## Formats\n\nCSV and JSON.\n\n## Limits\n\nCSV exports are limited to 10,000 rows per file. Larger exports are split into several files automatically.\n"
+        }
+      ]
+    },
+    {
+      "source": "export-limits-2024",
+      "title": "Data export (2024 edition)",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-01-01T00:00:00Z",
+          "text": "# Data export (2024 edition)\n\nEffective date: 2024-01-01\n\nValid from 2024-01-01 to 2024-12-31; expired after that.\n\n## Formats\n\nCSV and JSON.\n\n## Limits\n\nCSV exports are limited to 500,000 rows per file. Larger exports are split into several files automatically.\n"
+        }
+      ]
+    },
+    {
+      "source": "export-limits-2025",
+      "title": "Data export (2025 edition)",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-01-01T00:00:00Z",
+          "text": "# Data export (2025 edition)\n\nEffective date: 2025-01-01\n\nValid from 2025-01-01 to 2025-12-31; expired after that.\n\n## Formats\n\nCSV and JSON.\n\n## Limits\n\nCSV exports are limited to 25,000 rows per file. Larger exports are split into several files automatically.\n"
+        }
+      ]
+    }
+  ]
+}

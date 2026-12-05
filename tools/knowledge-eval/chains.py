@@ -44,6 +44,14 @@ carries 40 near-miss pages (`noise`: same topic, other product / region / plan; 
 present from step 1, so finding the right page matters. c06 and c07 are unconditional conflicts. The material root
 also gets `titles.json` (page titles for check.py; outside every workspace).
 
+Set v3 (`chains-v3/`, manifests/chains-v3.json; the "规模档" tier next to v2 as the basic tier). The same 20 chains,
+but all of them share ONE kb/ that evolves on a single timeline: the material for (chain, step k) is the whole
+knowledge folder as of step k's time, i.e. every chain's events up to that moment (`t_<UTC time>/workspace/`,
+shared by all items asked at that moment). Per chain the noise is 8 v2 near-miss pages plus 12 pages whose scope
+overlaps the target (the same page for another entity or region, and 2024 / 2025 editions that state their expiry),
+about 425 pages in all. Retractions publish no notice page: the retraction exists only as the chain's retract op,
+which arm B loads and arm A cannot see. Deletions remove the files as in v2. File layout and prompts as in v2.
+
 Usage (from the repository root; --set defaults to v1 so the r1 run stays reproducible):
 
   python3 -I tools/knowledge-eval/chains.py [--set v2] freeze
@@ -56,12 +64,14 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import sys
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+HERE: str = os.path.dirname(os.path.abspath(__file__))
 SETS = {
     "v1": (os.path.join(HERE, "chains"), os.path.join(HERE, "manifests", "chains-v1.json")),
     "v2": (os.path.join(HERE, "chains-v2"), os.path.join(HERE, "manifests", "chains-v2.json")),
+    "v3": (os.path.join(HERE, "chains-v3"), os.path.join(HERE, "manifests", "chains-v3.json")),
 }
 CHAINS, MANIFEST = SETS["v1"]
 
@@ -314,7 +324,7 @@ def resolve_expect(chain: dict, step: int) -> dict:
 
 
 def prompts_of(set_name: str) -> dict:
-    return PROMPTS_V2 if set_name == "v2" else PROMPTS
+    return PROMPTS_V2 if set_name in ("v2", "v3") else PROMPTS
 
 
 def freeze(args: argparse.Namespace) -> None:
@@ -357,6 +367,8 @@ def materialize(args: argparse.Namespace) -> None:
     if os.path.exists(out) and os.listdir(out):
         sys.exit(f"{out} is not empty")
     os.makedirs(out, exist_ok=True)
+    if args.set == "v3":
+        return materialize_shared(args, files, out)
     items = []
     page_titles: dict[str, str] = {}
     for name in files:
@@ -412,6 +424,98 @@ def materialize(args: argparse.Namespace) -> None:
     with open(os.path.join(out, "material.sha256"), "w") as f:
         f.write(digest + "\n")
     print(f"{len(items)} items, material digest {digest}")
+
+
+def materialize_shared(args: argparse.Namespace, files: list[str], out: str) -> None:
+    """Set v3: one kb/ for all chains on one timeline; the material of an item is the folder at its step's time."""
+    chains = [load_chain(name) for name in files]
+    for chain in chains:
+        validate(chain)
+    titles: dict[str, str] = {}
+    pages: dict[str, list[dict]] = {}
+    timeline = []  # (time, order, chain id, event)
+    order = 0
+    for chain in chains:
+        for page in chain["noise"]:
+            if page["source"] in pages:
+                sys.exit(f"page {page['source']} appears twice")
+            pages[page["source"]] = [dict(v, fetchedAt=v["effectiveAt"]) for v in page["versions"]]
+            titles[page["source"]] = page["title"]
+        for slug, meta in chain["sources"].items():
+            if slug in titles:
+                sys.exit(f"page {slug} appears twice")
+            titles[slug] = meta["title"]
+        for step in chain["steps"]:
+            for e in step["events"]:
+                timeline.append((e.get("at", step["at"]), order, chain["id"], e))
+                order += 1
+    timeline.sort(key=lambda t: (t[0], t[1]))
+    decoys = [d for chain in chains for d in chain.get("decoys", [])]
+
+    def snapshot(at: str) -> str:
+        name = "t_" + re.sub(r"[^0-9]", "", at)[:12]
+        ws = os.path.join(out, name, "workspace")
+        if os.path.exists(ws):
+            return name
+        live = {slug: list(vs) for slug, vs in pages.items()}
+        for when, _, _, e in timeline:
+            if when > at:
+                break
+            if e["op"] == "version":
+                live.setdefault(e["source"], []).append({"version": e["version"], "text": e["text"]})
+            elif e["op"] == "delete":
+                live.pop(e["source"], None)
+        kb = os.path.join(ws, "kb")
+        os.makedirs(kb)
+        for slug, versions in live.items():
+            for v in versions:
+                with open(os.path.join(kb, f"{slug}@v{v['version']}.md"), "w", encoding="utf-8") as f:
+                    f.write(v["text"])
+        for decoy in decoys:
+            path = os.path.join(ws, decoy["path"])
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(decoy["text"])
+        return name
+
+    items = []
+    for chain in chains:
+        cid = chain["id"]
+        template = "chainsZh" if chain["lang"] == "zh" else "chainsEn"
+        last = len(chain["steps"])
+        for step in chain["steps"]:
+            k = step["step"]
+            at = max([step["at"]] + [e.get("at", step["at"]) for e in step["events"]])
+            expect = resolve_expect(chain, k)
+            items.append({
+                "id": f"chain:{cid}:s{k}", "benchmark": "chains", "stratum": f"{chain['scenario']}/s{k}-{step['label']}",
+                "chain": cid, "scenario": chain["scenario"], "lang": chain["lang"], "step": k, "stepLabel": step["label"],
+                "questionKind": "current", "question": chain["current"]["question"], "answer": expect["basis"],
+                "expect": expect, "material": snapshot(at), "promptTemplate": template,
+                "promptFields": {"today": day(step["at"]), "question": chain["current"]["question"]},
+            })
+        hist = chain["historical"]
+        final_at = chain["steps"][-1]["at"]
+        items.append({
+            "id": f"chain:{cid}:hist", "benchmark": "chains", "stratum": f"{chain['scenario']}/historical",
+            "chain": cid, "scenario": chain["scenario"], "lang": chain["lang"], "step": last, "stepLabel": "historical",
+            "questionKind": "historical", "asOf": hist["asOf"], "question": hist["question"],
+            "answer": hist["expect"]["basis"], "expect": hist["expect"], "material": snapshot(final_at),
+            "promptTemplate": template, "promptFields": {"today": day(final_at), "question": hist["question"]},
+        })
+    with open(os.path.join(out, "items.jsonl"), "w", encoding="utf-8") as f:
+        for item in items:
+            f.write(json.dumps(item, ensure_ascii=False) + "\n")
+    with open(os.path.join(out, "prompts.json"), "w", encoding="utf-8") as f:
+        json.dump(prompts_of(args.set), f, ensure_ascii=False, indent=2)
+        f.write("\n")
+    with open(os.path.join(out, "titles.json"), "w", encoding="utf-8") as f:
+        json.dump(titles, f, ensure_ascii=False, indent=2, sort_keys=True)
+        f.write("\n")
+    digest = tree_digest(out)
+    with open(os.path.join(out, "material.sha256"), "w") as f:
+        f.write(digest + "\n")
+    print(f"{len(items)} items, {len({i['material'] for i in items})} snapshots, {len(titles)} pages, material digest {digest}")
 
 
 def main() -> None:

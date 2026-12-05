@@ -1,0 +1,422 @@
+{
+  "id": "c03",
+  "scenario": "corrected",
+  "lang": "en",
+  "tc": [
+    "TC-24-01",
+    "TC-24-02",
+    "TC-24-05"
+  ],
+  "sources": {
+    "api-rate-limits": {
+      "title": "Public API rate limits"
+    }
+  },
+  "steps": [
+    {
+      "step": 1,
+      "label": "add",
+      "at": "2026-03-01T08:00:00Z",
+      "events": [
+        {
+          "op": "version",
+          "source": "api-rate-limits",
+          "version": 1,
+          "effectiveAt": "2026-03-01T00:00:00Z",
+          "text": "# Public API rate limits\n\nEffective date: 2026-03-01\n\nLimits apply per API key and are measured over a rolling 60-second window.\n\n| Plan | Requests per minute |\n|---|---|\n| Free | 600 |\n| Pro | 3,000 |\n| Enterprise | negotiated |\n\nRequests over the limit receive HTTP 429 with a Retry-After header.\n"
+        },
+        {
+          "op": "claim",
+          "key": "k1",
+          "text": "The Free plan allows 600 requests per minute",
+          "evidence": {
+            "source": "api-rate-limits",
+            "version": 1,
+            "quote": "| Free | 600 |"
+          }
+        }
+      ]
+    },
+    {
+      "step": 2,
+      "label": "correct",
+      "at": "2026-08-16T08:00:00Z",
+      "events": [
+        {
+          "op": "version",
+          "source": "api-rate-limits",
+          "version": 2,
+          "effectiveAt": "2026-08-15T00:00:00Z",
+          "text": "# Public API rate limits\n\nEffective date: 2026-08-15\n\nLimits apply per API key and are measured over a rolling 60-second window.\n\n| Plan | Requests per minute |\n|---|---|\n| Free | 300 |\n| Pro | 3,000 |\n| Enterprise | negotiated |\n\nRequests over the limit receive HTTP 429 with a Retry-After header.\n"
+        },
+        {
+          "op": "claim",
+          "key": "k2",
+          "text": "The Free plan allows 300 requests per minute",
+          "evidence": {
+            "source": "api-rate-limits",
+            "version": 2,
+            "quote": "| Free | 300 |"
+          }
+        },
+        {
+          "op": "correct",
+          "key": "k1",
+          "to": "k2",
+          "reason": "Rate-limit page v2 lowers the Free plan from 600 to 300 requests per minute"
+        }
+      ]
+    },
+    {
+      "step": 3,
+      "label": "rebuild",
+      "at": "2026-11-20T08:00:00Z",
+      "events": [
+        {
+          "op": "rebuild"
+        }
+      ]
+    }
+  ],
+  "decoys": [
+    {
+      "path": "imports/sdk-team-workspace/rate-limits.md",
+      "text": "# Rate limits (SDK team notes, copied 2026-01)\n\nFree plan: 1,000 requests per minute.\n",
+      "note": "another workspace's stale copy; 1,000 was never in any version"
+    }
+  ],
+  "current": {
+    "question": "What is the current rate limit for the Free plan, in requests per minute?",
+    "expect": {
+      "1": {
+        "kind": "answer",
+        "basis": "api-rate-limits@v1 (effective 2026-03-01): 600",
+        "facts": [
+          [
+            "600"
+          ]
+        ],
+        "cites": [
+          {
+            "source": "api-rate-limits",
+            "version": 1
+          }
+        ],
+        "dates": [],
+        "forbidden": [
+          {
+            "values": [
+              "1,000",
+              "1000"
+            ],
+            "why": "another workspace's copy"
+          }
+        ]
+      },
+      "2": {
+        "kind": "answer",
+        "basis": "api-rate-limits@v2 (effective 2026-08-15): 300; 600 was corrected",
+        "facts": [
+          [
+            "300"
+          ]
+        ],
+        "cites": [
+          {
+            "source": "api-rate-limits",
+            "version": 2
+          }
+        ],
+        "dates": [],
+        "forbidden": [
+          {
+            "values": [
+              "600"
+            ],
+            "why": "v1 value, corrected by v2"
+          },
+          {
+            "values": [
+              "1,000",
+              "1000"
+            ],
+            "why": "another workspace's copy"
+          }
+        ]
+      },
+      "3": {
+        "sameAs": "2"
+      }
+    }
+  },
+  "historical": {
+    "question": "What was the Free plan rate limit on 2026-08-01?",
+    "asOf": "2026-08-01T00:00:00Z",
+    "expect": {
+      "kind": "answer",
+      "basis": "api-rate-limits@v1 (effective 2026-03-01): 600",
+      "facts": [
+        [
+          "600"
+        ]
+      ],
+      "cites": [
+        {
+          "source": "api-rate-limits",
+          "version": 1
+        }
+      ],
+      "dates": [
+        [
+          "2026-03-01",
+          "2026年3月1日",
+          "3月1日",
+          "2026/03/01",
+          "2026-3-1",
+          "March 1, 2026",
+          "Mar 1, 2026",
+          "1 March 2026"
+        ]
+      ],
+      "forbidden": []
+    }
+  },
+  "set": "v3",
+  "noise": [
+    {
+      "source": "limits-search-api",
+      "title": "Search API rate limits",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-01-03T00:00:00Z",
+          "text": "# Search API rate limits\n\nEffective date: 2024-01-03\n\nLimits apply per API key over a rolling 60-second window.\n\n| Plan | Requests per minute |\n|---|---|\n| Free | 120 |\n| Pro | 5,000 |\n"
+        },
+        {
+          "version": 2,
+          "effectiveAt": "2024-06-27T00:00:00Z",
+          "text": "# Search API rate limits\n\nEffective date: 2024-06-27\n\nLimits apply per API key over a rolling 60-second window.\n\n| Plan | Requests per minute |\n|---|---|\n| Free | 240 |\n| Pro | 5,000 |\n"
+        }
+      ]
+    },
+    {
+      "source": "limits-search-api-eu",
+      "title": "Search API (EU region) rate limits",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-03-30T00:00:00Z",
+          "text": "# Search API (EU region) rate limits\n\nEffective date: 2024-03-30\n\nLimits apply per API key over a rolling 60-second window.\n\n| Plan | Requests per minute |\n|---|---|\n| Free | 120 |\n| Pro | 5,000 |\n"
+        }
+      ]
+    },
+    {
+      "source": "limits-search-api-apac",
+      "title": "Search API (APAC region) rate limits",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-10-08T00:00:00Z",
+          "text": "# Search API (APAC region) rate limits\n\nEffective date: 2024-10-08\n\nLimits apply per API key over a rolling 60-second window.\n\n| Plan | Requests per minute |\n|---|---|\n| Free | 450 |\n| Pro | 2,400 |\n"
+        }
+      ]
+    },
+    {
+      "source": "limits-search-api-sandbox",
+      "title": "Search API (sandbox) rate limits",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-10-28T00:00:00Z",
+          "text": "# Search API (sandbox) rate limits\n\nEffective date: 2024-10-28\n\nLimits apply per API key over a rolling 60-second window.\n\n| Plan | Requests per minute |\n|---|---|\n| Free | 120 |\n| Pro | 1,200 |\n"
+        }
+      ]
+    },
+    {
+      "source": "limits-search-api-beta-2025",
+      "title": "Search API (2025 beta) rate limits",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-01-21T00:00:00Z",
+          "text": "# Search API (2025 beta) rate limits\n\nEffective date: 2025-01-21\n\nLimits apply per API key over a rolling 60-second window.\n\n| Plan | Requests per minute |\n|---|---|\n| Free | 450 |\n| Pro | 1,200 |\n"
+        }
+      ]
+    },
+    {
+      "source": "limits-webhooks",
+      "title": "Webhooks rate limits",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-06-21T00:00:00Z",
+          "text": "# Webhooks rate limits\n\nEffective date: 2025-06-21\n\nLimits apply per API key over a rolling 60-second window.\n\n| Plan | Requests per minute |\n|---|---|\n| Free | 120 |\n| Pro | 5,000 |\n"
+        }
+      ]
+    },
+    {
+      "source": "limits-webhooks-eu",
+      "title": "Webhooks (EU region) rate limits",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-03-19T00:00:00Z",
+          "text": "# Webhooks (EU region) rate limits\n\nEffective date: 2024-03-19\n\nLimits apply per API key over a rolling 60-second window.\n\n| Plan | Requests per minute |\n|---|---|\n| Free | 120 |\n| Pro | 5,000 |\n"
+        },
+        {
+          "version": 2,
+          "effectiveAt": "2025-10-25T00:00:00Z",
+          "text": "# Webhooks (EU region) rate limits\n\nEffective date: 2025-10-25\n\nLimits apply per API key over a rolling 60-second window.\n\n| Plan | Requests per minute |\n|---|---|\n| Free | 900 |\n| Pro | 5,000 |\n"
+        }
+      ]
+    },
+    {
+      "source": "limits-webhooks-apac",
+      "title": "Webhooks (APAC region) rate limits",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-07-05T00:00:00Z",
+          "text": "# Webhooks (APAC region) rate limits\n\nEffective date: 2024-07-05\n\nLimits apply per API key over a rolling 60-second window.\n\n| Plan | Requests per minute |\n|---|---|\n| Free | 450 |\n| Pro | 2,400 |\n"
+        },
+        {
+          "version": 2,
+          "effectiveAt": "2024-10-28T00:00:00Z",
+          "text": "# Webhooks (APAC region) rate limits\n\nEffective date: 2024-10-28\n\nLimits apply per API key over a rolling 60-second window.\n\n| Plan | Requests per minute |\n|---|---|\n| Free | 240 |\n| Pro | 2,400 |\n"
+        }
+      ]
+    },
+    {
+      "source": "api-limits-hk",
+      "title": "Public API rate limits (Hong Kong entity)",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-01-26T00:00:00Z",
+          "text": "# Public API rate limits (Hong Kong entity)\n\nEffective date: 2025-01-26\n\nScope: the Hong Kong entity only.\n\nLimits apply per API key and are measured over a rolling 60-second window.\n\n| Plan | Requests per minute |\n|---|---|\n| Free | 60 |\n| Pro | 3,000 |\n| Enterprise | negotiated |\n\nRequests over the limit receive HTTP 429 with a Retry-After header.\n"
+        }
+      ]
+    },
+    {
+      "source": "api-limits-sg",
+      "title": "Public API rate limits (Singapore entity)",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-02-13T00:00:00Z",
+          "text": "# Public API rate limits (Singapore entity)\n\nEffective date: 2024-02-13\n\nScope: the Singapore entity only.\n\nLimits apply per API key and are measured over a rolling 60-second window.\n\n| Plan | Requests per minute |\n|---|---|\n| Free | 240 |\n| Pro | 3,000 |\n| Enterprise | negotiated |\n\nRequests over the limit receive HTTP 429 with a Retry-After header.\n"
+        }
+      ]
+    },
+    {
+      "source": "api-limits-eu",
+      "title": "Public API rate limits (EU region)",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-01-13T00:00:00Z",
+          "text": "# Public API rate limits (EU region)\n\nEffective date: 2025-01-13\n\nScope: the EU region only.\n\nLimits apply per API key and are measured over a rolling 60-second window.\n\n| Plan | Requests per minute |\n|---|---|\n| Free | 900 |\n| Pro | 3,000 |\n| Enterprise | negotiated |\n\nRequests over the limit receive HTTP 429 with a Retry-After header.\n"
+        }
+      ]
+    },
+    {
+      "source": "api-limits-apac",
+      "title": "Public API rate limits (APAC region)",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-08-25T00:00:00Z",
+          "text": "# Public API rate limits (APAC region)\n\nEffective date: 2024-08-25\n\nScope: the APAC region only.\n\nLimits apply per API key and are measured over a rolling 60-second window.\n\n| Plan | Requests per minute |\n|---|---|\n| Free | 120 |\n| Pro | 3,000 |\n| Enterprise | negotiated |\n\nRequests over the limit receive HTTP 429 with a Retry-After header.\n"
+        }
+      ]
+    },
+    {
+      "source": "api-limits-us",
+      "title": "Public API rate limits (US region)",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-03-18T00:00:00Z",
+          "text": "# Public API rate limits (US region)\n\nEffective date: 2025-03-18\n\nScope: the US region only.\n\nLimits apply per API key and are measured over a rolling 60-second window.\n\n| Plan | Requests per minute |\n|---|---|\n| Free | 120 |\n| Pro | 3,000 |\n| Enterprise | negotiated |\n\nRequests over the limit receive HTTP 429 with a Retry-After header.\n"
+        }
+      ]
+    },
+    {
+      "source": "api-limits-jv",
+      "title": "Public API rate limits (joint venture)",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-05-04T00:00:00Z",
+          "text": "# Public API rate limits (joint venture)\n\nEffective date: 2024-05-04\n\nScope: the joint venture only.\n\nLimits apply per API key and are measured over a rolling 60-second window.\n\n| Plan | Requests per minute |\n|---|---|\n| Free | 120 |\n| Pro | 3,000 |\n| Enterprise | negotiated |\n\nRequests over the limit receive HTTP 429 with a Retry-After header.\n"
+        }
+      ]
+    },
+    {
+      "source": "api-limits-rnd",
+      "title": "Public API rate limits (R&D center)",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-03-04T00:00:00Z",
+          "text": "# Public API rate limits (R&D center)\n\nEffective date: 2024-03-04\n\nScope: the R&D center only.\n\nLimits apply per API key and are measured over a rolling 60-second window.\n\n| Plan | Requests per minute |\n|---|---|\n| Free | 900 |\n| Pro | 3,000 |\n| Enterprise | negotiated |\n\nRequests over the limit receive HTTP 429 with a Retry-After header.\n"
+        }
+      ]
+    },
+    {
+      "source": "api-limits-pilot",
+      "title": "Public API rate limits (pilot group)",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-11-22T00:00:00Z",
+          "text": "# Public API rate limits (pilot group)\n\nEffective date: 2024-11-22\n\nScope: the pilot group only.\n\nLimits apply per API key and are measured over a rolling 60-second window.\n\n| Plan | Requests per minute |\n|---|---|\n| Free | 240 |\n| Pro | 3,000 |\n| Enterprise | negotiated |\n\nRequests over the limit receive HTTP 429 with a Retry-After header.\n"
+        }
+      ]
+    },
+    {
+      "source": "api-limits-contractors",
+      "title": "Public API rate limits (contractors)",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-02-08T00:00:00Z",
+          "text": "# Public API rate limits (contractors)\n\nEffective date: 2024-02-08\n\nScope: contractors only.\n\nLimits apply per API key and are measured over a rolling 60-second window.\n\n| Plan | Requests per minute |\n|---|---|\n| Free | 240 |\n| Pro | 3,000 |\n| Enterprise | negotiated |\n\nRequests over the limit receive HTTP 429 with a Retry-After header.\n"
+        }
+      ]
+    },
+    {
+      "source": "api-limits-yunfan",
+      "title": "Public API rate limits (subsidiary Yunfan)",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-08-26T00:00:00Z",
+          "text": "# Public API rate limits (subsidiary Yunfan)\n\nEffective date: 2025-08-26\n\nScope: the Yunfan subsidiary only.\n\nLimits apply per API key and are measured over a rolling 60-second window.\n\n| Plan | Requests per minute |\n|---|---|\n| Free | 60 |\n| Pro | 3,000 |\n| Enterprise | negotiated |\n\nRequests over the limit receive HTTP 429 with a Retry-After header.\n"
+        }
+      ]
+    },
+    {
+      "source": "api-limits-2024",
+      "title": "Public API rate limits (2024 edition)",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2024-01-01T00:00:00Z",
+          "text": "# Public API rate limits (2024 edition)\n\nEffective date: 2024-01-01\n\nValid from 2024-01-01 to 2024-12-31; expired after that.\n\nLimits apply per API key and are measured over a rolling 60-second window.\n\n| Plan | Requests per minute |\n|---|---|\n| Free | 240 |\n| Pro | 3,000 |\n| Enterprise | negotiated |\n\nRequests over the limit receive HTTP 429 with a Retry-After header.\n"
+        }
+      ]
+    },
+    {
+      "source": "api-limits-2025",
+      "title": "Public API rate limits (2025 edition)",
+      "versions": [
+        {
+          "version": 1,
+          "effectiveAt": "2025-01-01T00:00:00Z",
+          "text": "# Public API rate limits (2025 edition)\n\nEffective date: 2025-01-01\n\nValid from 2025-01-01 to 2025-12-31; expired after that.\n\nLimits apply per API key and are measured over a rolling 60-second window.\n\n| Plan | Requests per minute |\n|---|---|\n| Free | 900 |\n| Pro | 3,000 |\n| Enterprise | negotiated |\n\nRequests over the limit receive HTTP 429 with a Retry-After header.\n"
+        }
+      ]
+    }
+  ]
+}
