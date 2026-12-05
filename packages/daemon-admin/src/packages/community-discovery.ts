@@ -2,7 +2,13 @@ import { lstat, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { replaceFileAtomicSync } from '@agnes/system-node'
 import { deploymentFetch } from '@agnes/system-node/deployment-network'
-import { type CommunitySnapshot, isCommunitySnapshot } from './community-catalog.js'
+import {
+  CHANNEL_SUITE_COLLECTION_ID,
+  type CommunitySnapshot,
+  isCommunitySnapshot,
+  itemProvides,
+  projectCatalogCollections,
+} from './community-catalog.js'
 import { COMMUNITY_INDEX_URL, indexedCommunityCatalog } from './community-index.js'
 
 export type { CommunitySnapshot } from './community-catalog.js'
@@ -57,6 +63,36 @@ async function boundedJson(response: Response): Promise<unknown> {
   }
 }
 
+function overlayCatalog(
+  snapshot: CommunitySnapshot,
+  overrides: ReturnType<typeof indexedCommunityCatalog>,
+): CommunitySnapshot {
+  const { collections: declared, ...official } = snapshot
+  const byId = new Map(official.items.map((item) => [item.id, item]))
+  for (const item of overrides.items) byId.set(item.id, item)
+  const items = [...byId.values()]
+  const collections = projectCatalogCollections(
+    items.map((item) => ({ id: item.id, provides: itemProvides(item) })),
+    declared?.filter(({ id, curated }) => id !== CHANNEL_SUITE_COLLECTION_ID || curated !== false),
+  )
+  const merged = {
+    ...official,
+    items,
+    totalReported: items.length,
+    ...(collections ? { collections } : {}),
+  }
+  if (isCommunitySnapshot(merged, 5)) return merged
+  // An oversized combined catalog must still have a readable local catalog, without rewriting the official cache.
+  return {
+    ...official,
+    state: 'failed',
+    error: 'storage',
+    items: overrides.items,
+    totalReported: overrides.items.length,
+    ...(overrides.collections ? { collections: overrides.collections } : {}),
+  }
+}
+
 /** One daemon/profile-owned synchronizer. read() never fetches, schedules, or writes. */
 export async function openCommunityDiscovery(options: {
   directory: string
@@ -69,6 +105,7 @@ export async function openCommunityDiscovery(options: {
   const fetcher = options.fetch ?? deploymentFetch
   let enabled = true
   let configError = false
+  let overrides: ReturnType<typeof indexedCommunityCatalog> = { items: [] }
   try {
     const raw = (await boundedFile(join(options.directory, 'community-discovery.json'))) as Record<
       string,
@@ -78,7 +115,7 @@ export async function openCommunityDiscovery(options: {
       !raw ||
       typeof raw !== 'object' ||
       Array.isArray(raw) ||
-      Object.keys(raw).some((key) => !['enabled', 'topics'].includes(key)) ||
+      Object.keys(raw).some((key) => !['enabled', 'topics', 'overrides'].includes(key)) ||
       (raw.enabled !== undefined && typeof raw.enabled !== 'boolean') ||
       (raw.topics !== undefined &&
         (!Array.isArray(raw.topics) ||
@@ -87,6 +124,8 @@ export async function openCommunityDiscovery(options: {
           raw.topics.some((topic) => !LEGACY_TOPICS.includes(topic as (typeof LEGACY_TOPICS)[number]))))
     )
       throw new Error('configuration')
+    if (raw.overrides !== undefined)
+      overrides = indexedCommunityCatalog({ format: 1, plugins: raw.overrides })
     enabled = raw.enabled !== false
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
@@ -127,6 +166,7 @@ export async function openCommunityDiscovery(options: {
       /* Missing or damaged discovery is not a startup failure. */
     }
   }
+  let presentation: { official: CommunitySnapshot; combined: CommunitySnapshot } | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
   let active: Promise<void> | undefined
   let stopped = false
@@ -232,7 +272,12 @@ export async function openCommunityDiscovery(options: {
     return active
   }
   return {
-    read: (): CommunitySnapshot => structuredClone(snapshot),
+    read(): CommunitySnapshot {
+      if (!enabled || !overrides.items.length) return structuredClone(snapshot)
+      if (presentation?.official !== snapshot)
+        presentation = { official: snapshot, combined: overlayCatalog(snapshot, overrides) }
+      return structuredClone(presentation.combined)
+    },
     start() {
       if (started || stopped || !enabled) return
       started = true

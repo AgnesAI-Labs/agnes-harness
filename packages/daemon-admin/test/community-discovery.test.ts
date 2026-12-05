@@ -44,9 +44,11 @@ const fixtureSource = {
   ref: `git:https://github.com/example/plugin-1.git#${'a'.repeat(40)}`,
 }
 const index = (plugins: unknown[] = [entry()]) => ({ format: 1, plugins })
-async function setup(fetcher: typeof fetch = async () => Response.json(index())) {
+async function setup(fetcher: typeof fetch = async () => Response.json(index()), config?: unknown) {
   const directory = await mkdtemp(join(tmpdir(), 'agh-community-'))
   directories.push(directory)
+  if (config !== undefined)
+    await writeFile(join(directory, 'community-discovery.json'), JSON.stringify(config))
   const network = vi.fn<typeof fetch>(async (url, init) => {
     expect(String(url)).toBe(COMMUNITY_INDEX_URL)
     expect(init?.redirect).toBe('error')
@@ -56,6 +58,69 @@ async function setup(fetcher: typeof fetch = async () => Response.json(index()))
   owners.push(owner)
   return { owner, directory, network }
 }
+
+it('overlays complete local pins offline and across official refresh and cache reuse', async () => {
+  fakeTimers()
+  const upstream = {
+    ...entry(),
+    versions: [{ ...entry().versions[0], provides: ['channel'] }],
+  }
+  const other = entry('https://github.com/example/other', '@example/other')
+  const fork = entry('https://github.com/fork/plugin')
+  const localOnly = entry('https://github.com/fork/local-only', '@example/local-only')
+  const overrides = [fork, localOnly].map((row) => ({
+    ...row,
+    versions: row.versions.map((release) => ({
+      ...release,
+      version: '1.1.0',
+      provides: ['channel'],
+      source: { ...release.source, commit: 'b'.repeat(40) },
+    })),
+  }))
+  let online = false
+  const { owner, directory, network } = await setup(
+    async () => (online ? Response.json(index([other, upstream])) : new Response('', { status: 503 })),
+    { overrides },
+  )
+  const localPin = {
+    version: '1.1.0',
+    source: { type: 'git', ref: `git:https://github.com/fork/plugin.git#${'b'.repeat(40)}` },
+  }
+  expect(owner.read()).toMatchObject({ state: 'pending', totalReported: 2 })
+  expect(network).not.toHaveBeenCalled()
+  owner.start()
+  await vi.advanceTimersByTimeAsync(10_000)
+  await vi.waitFor(() => expect(owner.read().state).toBe('failed'))
+  expect(projectCommunitySnapshot(owner.read(), 2).items[0]?.versions).toEqual([localPin])
+  online = true
+  await vi.advanceTimersByTimeAsync(60_000)
+  await vi.waitFor(() => expect(owner.read().state).toBe('ready'))
+  const reviewed = owner.read()
+  expect(reviewed.totalReported).toBe(3)
+  expect(reviewed.items.map((row) => row.fullName)).toEqual([
+    'example/other',
+    'fork/plugin',
+    'fork/local-only',
+  ])
+  expect(projectCommunitySnapshot(reviewed, 2).items[1]?.versions).toEqual([localPin])
+  expect(projectCommunitySnapshot(reviewed, 3).items[1]?.versions).toEqual([
+    { ...localPin, provides: ['channel'], compatibility: { kind: 'undeclared' } },
+  ])
+  expect(reviewed.collections?.find((row) => row.id === CHANNEL_SUITE_COLLECTION_ID)?.memberIds).toEqual([
+    fork.name,
+    localOnly.name,
+  ])
+  const cache = JSON.parse(await readFile(join(directory, 'community-discovery-cache.json'), 'utf8'))
+  expect(cache.snapshot.items.map((row: { fullName: string }) => row.fullName)).toEqual([
+    'example/other',
+    'example/plugin-1',
+  ])
+  await owner.close()
+  const reopened = await openCommunityDiscovery({ directory, fetch: network, random: () => 0 })
+  owners.push(reopened)
+  expect(reopened.read()).toEqual(reviewed)
+  expect(network).toHaveBeenCalledTimes(2)
+})
 
 it('fakes the timers these cases advance, but not the monotonic clock a bounded synchronous retry waits by', () => {
   fakeTimers()
@@ -251,6 +316,7 @@ it('retains the previous complete snapshot on failure and respects server retry 
 it.each([
   'disabled',
   'invalid',
+  'invalid-override',
   'legacy-topic',
   'legacy-disabled',
   'corrupt-cache',
@@ -262,14 +328,16 @@ it.each([
   fakeTimers()
   const { owner: unused, directory } = await setup()
   await unused.close()
-  const config =
-    mode === 'disabled'
-      ? { enabled: false }
-      : mode === 'invalid'
-        ? { topics: ['secret-topic'] }
-        : mode === 'legacy-topic' || mode === 'legacy-disabled'
-          ? { enabled: mode !== 'legacy-disabled', topics: ['agh-plugin', 'dsh-plugin'] }
-          : undefined
+  const configurations: Partial<Record<typeof mode, unknown>> = {
+    disabled: { enabled: false, overrides: [entry()] },
+    invalid: { topics: ['secret-topic'] },
+    'invalid-override': {
+      overrides: [{ ...entry(), repository: { url: 'https://github.com/fork/plugin' } }],
+    },
+    'legacy-topic': { topics: ['agh-plugin', 'dsh-plugin'] },
+    'legacy-disabled': { enabled: false, topics: ['agh-plugin', 'dsh-plugin'] },
+  }
+  const config = configurations[mode]
   if (config) await writeFile(join(directory, 'community-discovery.json'), JSON.stringify(config))
   if (mode === 'corrupt-cache') await writeFile(join(directory, 'community-discovery-cache.json'), 'not JSON')
   if (mode === 'legacy-cache')
@@ -316,11 +384,11 @@ it.each([
   expect(owner.read().items).toEqual([])
   owner.start()
   await vi.advanceTimersByTimeAsync(10_000)
-  if (['disabled', 'invalid', 'legacy-disabled'].includes(mode)) {
+  if (['disabled', 'invalid', 'invalid-override', 'legacy-disabled'].includes(mode)) {
     expect(network).not.toHaveBeenCalled()
     expect(owner.read()).toMatchObject({
       state: 'disabled',
-      error: mode === 'invalid' ? 'configuration' : null,
+      error: mode === 'invalid' || mode === 'invalid-override' ? 'configuration' : null,
     })
   } else {
     await vi.waitFor(() => expect(owner.read().state).toBe(mode === 'storage' ? 'failed' : 'ready'))
