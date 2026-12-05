@@ -11,8 +11,9 @@ import {
 } from '@agnes/protocol'
 import { JsonRpcError } from '@agnes/sdk'
 import { describe, expect, it, vi } from 'vitest'
-import type { MessageRef } from '../src/adapter.js'
+import type { ChannelAdapter, MessageRef } from '../src/adapter.js'
 import type { ReadChannelArtifact } from '../src/artifact-delivery.js'
+import { contentHash } from '../src/runner/draw.js'
 import { Outbound } from '../src/runner/outbound.js'
 import { RefStore } from '../src/runner/ref-store.js'
 import { SessionCache } from '../src/runner/session-cache.js'
@@ -45,6 +46,44 @@ function event(seq: number, type: string, data: unknown = {}): EventEnvelope & {
 function timeline(nodes: UITimeline['nodes'], upto = 1, generation = 1): UITimeline {
   return { sessionId: 'k', upto, generation, opState: null, nodes, turns: [] }
 }
+
+const channelCommand = (hex: string) => `channel:${hex.repeat(64)}`
+const userNode = (seq: number, commandId: string, text: string): UITimeline['nodes'][number] => ({
+  kind: 'user',
+  id: `u${seq}`,
+  seq,
+  commandId,
+  content: [{ type: 'text', text }],
+})
+const assistantNode = (seq: number, text: string): UITimeline['nodes'][number] => ({
+  kind: 'assistant',
+  id: `a${seq}`,
+  seq,
+  text,
+  streaming: false,
+})
+const completedTurn = (
+  startSeq: number,
+  finalSeq: number,
+  nodeIds: string[],
+): UITimeline['turns'][number] => ({
+  id: `turn:${startSeq}`,
+  turn: startSeq,
+  startSeq,
+  startedAt: '2026-12-01T00:00:00.000Z',
+  endSeq: finalSeq + 1,
+  status: 'completed',
+  nodeIds,
+  finalAssistantId: `a${finalSeq}`,
+  inherited: false,
+  forkable: true,
+  usage: {
+    totals: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0 },
+    calls: [],
+    reasoningComplete: true,
+    billingComplete: true,
+  },
+})
 
 async function setup(
   options: {
@@ -129,6 +168,139 @@ it('publishes recovered surfaces through the existing outbound dedupe without cr
     await outbound.stop()
   }
 })
+
+it('sends passive replies only for complete, unedited single-input channel turns with their original message IDs', async () => {
+  const { adapter, client, session, outbound } = await setup()
+  const chat = { chatId: 'chat-1', chatType: 'dm' as const, accountId: 'bot' }
+  const anchors = new Map<string, [string, string]>([
+    [channelCommand('a'), ['one', 'msg-one']],
+    [channelCommand('b'), ['two', 'msg-two']],
+    [channelCommand('c'), ['before edit', 'msg-old']],
+    [channelCommand('d'), ['failed original', 'msg-failed']],
+  ])
+  const renderPassiveReply = vi.fn<NonNullable<ChannelAdapter['renderPassiveReply']>>((node, source) => {
+    const anchor = anchors.get(source.commandId)
+    if (!anchor || source.content[0]?.type !== 'text' || source.content[0].text !== anchor[0]) return null
+    return { blocks: [{ kind: 'text', markdown: node.text }], replyTo: { ...chat, messageId: anchor[1] } }
+  })
+  Object.assign(adapter, { renderPassiveReply })
+  const projection = timeline(
+    [
+      userNode(1, channelCommand('a'), 'one'),
+      assistantNode(3, 'intermediate'),
+      assistantNode(4, 'first final'),
+      userNode(6, 'web-command', 'web'),
+      assistantNode(8, 'web final'),
+      userNode(10, channelCommand('b'), 'two'),
+      assistantNode(12, 'second final'),
+      userNode(14, channelCommand('c'), 'after edit'),
+      assistantNode(16, 'edited final'),
+      userNode(18, channelCommand('a'), 'one'),
+      userNode(20, 'web-steer', 'mixed'),
+      assistantNode(21, 'mixed final'),
+      userNode(23, channelCommand('a'), 'one'),
+      assistantNode(25, 'inherited final'),
+      userNode(27, channelCommand('d'), 'failed original'),
+      userNode(30, channelCommand('d'), 'failed original'),
+      assistantNode(32, 'replayed failed original'),
+      userNode(34, channelCommand('a'), 'one'),
+      assistantNode(36, 'replayed delivered original'),
+    ],
+    37,
+  )
+  projection.turns = [
+    completedTurn(2, 4, ['u1', 'a3', 'a4']),
+    completedTurn(7, 8, ['u6', 'a8']),
+    completedTurn(11, 12, ['u10', 'a12']),
+    completedTurn(15, 16, ['u14', 'a16']),
+    completedTurn(19, 21, ['u18', 'u20', 'a21']),
+    { ...completedTurn(24, 25, ['u23', 'a25']), inherited: true },
+    { ...completedTurn(28, 28, ['u27']), status: 'failed' },
+    completedTurn(31, 32, ['u30', 'a32']),
+    completedTurn(35, 36, ['u34', 'a36']),
+  ]
+  client.setTimeline('k', projection)
+  outbound.detach('k')
+  outbound.attach('k', session, chat, 0)
+  try {
+    await outbound.sendNotice('k', { blocks: [{ kind: 'text', markdown: 'daemon notice' }] }, 'notice')
+    await outbound.flush('k')
+    await outbound.flush('k')
+    expect(adapter.sent.map(({ msg }) => msg)).toEqual([
+      { blocks: [{ kind: 'text', markdown: 'first final' }], replyTo: { ...chat, messageId: 'msg-one' } },
+      { blocks: [{ kind: 'text', markdown: 'second final' }], replyTo: { ...chat, messageId: 'msg-two' } },
+    ])
+  } finally {
+    await outbound.stop()
+  }
+})
+
+it.each(['replayable', 'expired', 'terminal refusal', 'previous recipient'] as const)(
+  'continues after a %s passive send intent without changing either reply anchor',
+  async (state) => {
+    const { adapter, client, session, outbound, refs } = await setup()
+    const chat = { chatId: 'chat-1', chatType: 'dm' as const, accountId: 'bot' }
+    const earlierChat = state === 'previous recipient' ? { ...chat, chatId: 'before-reauth' } : chat
+    const first = {
+      blocks: [{ kind: 'text' as const, markdown: 'first' }],
+      replyTo: { ...earlierChat, messageId: 'first-id' },
+    }
+    const next = {
+      blocks: [{ kind: 'text' as const, markdown: 'next' }],
+      replyTo: { ...chat, messageId: 'next-id' },
+    }
+    let expired = state === 'expired'
+    const canSendPassiveReply: ChannelAdapter['canSendPassiveReply'] = (_target, { replyTo }) =>
+      replyTo?.messageId !== 'first-id' || !expired
+    const renderPassiveReply: ChannelAdapter['renderPassiveReply'] = (node) =>
+      node.id === 'a3' ? first : next
+    Object.assign(adapter, { renderPassiveReply, canSendPassiveReply })
+    const send = adapter.send.bind(adapter)
+    const sent = vi.spyOn(adapter, 'send').mockImplementation(async (target, message) => {
+      if (state === 'terminal refusal' && message.replyTo?.messageId === 'first-id') {
+        expired = true
+        throw new Error('Platform definitively refused this anchor')
+      }
+      return send(target, message)
+    })
+
+    const projection = timeline(
+      [
+        userNode(1, channelCommand('a'), 'request one'),
+        assistantNode(3, 'first'),
+        userNode(6, channelCommand('b'), 'request two'),
+        assistantNode(8, 'next'),
+      ],
+      9,
+    )
+    projection.turns = [completedTurn(2, 3, ['u1', 'a3']), completedTurn(7, 8, ['u6', 'a8'])]
+    client.setTimeline('k', projection)
+    refs.putIntent('k', session.id, {
+      nodeId: 'a3',
+      deliveryEpoch: 'live',
+      hash: contentHash(first),
+      index: 0,
+      pieceHash: contentHash(first),
+      piece: first,
+      target: earlierChat,
+      parts: [],
+      isUpdate: false,
+    })
+    outbound.detach('k')
+    outbound.attach('k', session, chat, 0, false, undefined, { deliveryEpoch: 'live' })
+    try {
+      await outbound.flush('k')
+      await outbound.flush('k')
+      expect(adapter.sent.map(({ msg }) => msg)).toEqual(state === 'replayable' ? [first, next] : [next])
+      expect(refs.intents('k', session.id)).toEqual([])
+      expect(sent.mock.calls.map(([, msg]) => msg.replyTo?.messageId)).toEqual(
+        state === 'replayable' || state === 'terminal refusal' ? ['first-id', 'next-id'] : ['next-id'],
+      )
+    } finally {
+      await outbound.stop()
+    }
+  },
+)
 
 it('delivers registered post-binding files as native attachments and skips their Web surfaces', async () => {
   const bytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])

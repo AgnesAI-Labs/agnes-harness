@@ -335,6 +335,13 @@ export interface ChannelAdapter {
   attention?(event: ChannelEvent): Attention
   resolveScope(event: ChannelEvent): { scope: string; isDirectMessage: boolean }
   render(node: UINode, context: RenderContext): ChannelMessage | null
+  /** Opts into final replies to a single verified inbound message in a bound direct chat. */
+  renderPassiveReply?(
+    node: Extract<UINode, { kind: 'assistant' }>,
+    source: { sessionKey: string; chat: ChatTarget; commandId: string; content: ContentBlock[] },
+  ): ChannelMessage | null
+  /** Refuses an expired or terminal reply before sending or replaying it. */
+  canSendPassiveReply?(target: ChatTarget, message: ChannelMessage): boolean
   send(target: ChatTarget, message: ChannelMessage): Promise<MessageRef>
   update(reference: MessageRef, message: ChannelMessage): Promise<void>
   react?(reference: MessageRef, emoji: string): Promise<void>

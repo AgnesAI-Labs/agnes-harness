@@ -4,7 +4,7 @@ English | [简体中文](contracts-v0.1.zh-CN.md)
 
 [Plugin architecture](architecture-plugins.md) · [Author guide](../extend/README.md) · [Versions](../maintainers/versioning.md)
 
-This page maintains the author-contract inventory for product v0.1. Extension API is **5.26.0**. Source, schemas and declared package exports define current behavior; pin the source revision. This inventory is not a release or a deployment acceptance report. Record release results with version-matched CI and acceptance evidence.
+This page maintains the author-contract inventory for product v0.1. Extension API is **5.27.0**. Source, schemas and declared package exports define current behavior; pin the source revision. This inventory is not a release or a deployment acceptance report. Record release results with version-matched CI and acceptance evidence.
 
 ## Stability and compatibility policy
 

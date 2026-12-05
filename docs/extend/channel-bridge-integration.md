@@ -278,6 +278,8 @@ Only post-binding messages are forwarded. Platform input is suppressed on outbou
 
 In Notify and approve mode, approvals and surfaces are delivered as they occur. Assistant text is delivered only for the final reply of a completed turn. Changing the binding's forwarding mode invalidates queued sends from the previous binding version.
 
+Platforms that require an original inbound message ID can opt into `ChannelAdapter.renderPassiveReply` with Extension API `^5.27.0`. The Host calls it for the final answer of a completed turn with one channel input in a bound direct chat. Match the `commandId`, chat and input content to the original authenticated inbound message in the instance checkpoint. Return that message's ID, account and chat in `replyTo`; return `null` if that match is unavailable. Web-originated or mixed turns, tool output and unsolicited notices do not use passive replies. Use `canSendPassiveReply` to enforce the platform's active reply window and discard a pending send after a definitive rejection.
+
 Use ChatTarget.deliveryKey for platform idempotency where available. MessageRef must identify an actual delivered message, including cardBizId where needed. Do not retry an uncertain send blindly or invent a success receipt. Handle formatting, text limits, splitting, rate limits and editing windows explicitly. Verify card actor, request identity and expiry; historic cards must not decide unrelated current approvals.
 
 ## 11. Bind and manage a robot in the workbench

@@ -325,6 +325,8 @@ const chunks = splitChannelText(markdownReply, manifest.limits.textChars)
 
 通知与审批模式会即时转发审批和交互卡片，只在整轮完成后转发该轮最终回复。切换绑定的转发模式会让上一版本仍在队列中的投递任务失效。
 
+平台要求填写原始入站消息 ID 时，可使用 Extension API `^5.27.0` 的 `ChannelAdapter.renderPassiveReply`。宿主只对已绑定私聊中由单条渠道输入触发的完整轮次交付最终回复。通过实例 checkpoint，用 `commandId`、聊天与输入内容核对原始已认证消息，并在 `replyTo` 返回原消息 ID、机器人账号和聊天 ID。无法核对时返回 `null`。从 Web 发起或混合来源的轮次、工具输出和主动通知均不会走被动回复。用 `canSendPassiveReply` 检查平台回复时限，并在平台明确拒绝后放弃待重放的投递。
+
 `ChatTarget.deliveryKey` 是稳定投递标识；平台有幂等键时应映射使用。返回的 `MessageRef` 要足以定位真实消息，支持时保存 cardBizId。操作已成功但响应丢失时，不要盲目再发一条；按平台查询/幂等能力确认，无法确认就保持不确定状态。
 
 处理平台文本长度、Markdown 差异、频率限制、消息拆分和编辑窗口。不能声明 edit/card 后再把所有 update 当 send。卡片与按钮回调要校验真实操作者、请求标识和时效；历史卡片不应决定当前会话的审批。

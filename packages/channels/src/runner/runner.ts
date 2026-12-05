@@ -564,6 +564,7 @@ export function createRunner(dependencies: RunnerDeps): Runner {
     } else if (resolveEventBinding) {
       const resolved = (resolveCardBinding ?? resolveEventBinding)(routeKey)
       if (!resolved) {
+        if (dependencies.adapter.renderPassiveReply) return
         if (dependencies.bindings?.routeReserved?.(routeKey)) return
         unboundTask = unbound?.prepare(event, routeKey)
         if (!unboundTask) return
@@ -811,7 +812,7 @@ export function createRunner(dependencies: RunnerDeps): Runner {
   }
 
   function watchApproval(key: string, session: BoundSession, target: ChatTarget): void {
-    if (abort.signal.aborted || transport.isAuthExpired()) return
+    if (dependencies.adapter.renderPassiveReply || abort.signal.aborted || transport.isAuthExpired()) return
     const current = approvalWatches.get(key)
     if (current?.session === session) return
     current?.dispose()

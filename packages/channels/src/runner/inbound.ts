@@ -155,7 +155,8 @@ export class Inbound {
     this.refused.add(key)
     const sessionId = this.dependencies.cache.current(key)?.id ?? key
     this.dependencies.onHistoryRefused?.(key)
-    if (this.isStopped() || !this.canSendAdapter()) return true
+    if (this.dependencies.adapter.renderPassiveReply || this.isStopped() || !this.canSendAdapter())
+      return true
     try {
       this.dependencies.assertSendable?.()
       // One delivery attempt, with a stable id for adapters that support deduplication. A send
@@ -182,7 +183,8 @@ export class Inbound {
     const attention =
       this.dependencies.adapter.attention?.(event) ??
       decideAttention(event, this.dependencies.config, intent.kind === 'command')
-    const possibleApproval = event.kind === 'message' && isApprovalText(event.text)
+    const possibleApproval =
+      !this.dependencies.adapter.renderPassiveReply && event.kind === 'message' && isApprovalText(event.text)
     if (attention !== 'respond' && !possibleApproval) return
 
     const claimKey = `${this.dependencies.adapter.manifest.id}:${intent.credential.accountId}:${intent.eventId}`
@@ -201,6 +203,7 @@ export class Inbound {
       return
 
     if (this.refused.has(intent.sessionKey)) {
+      if (this.dependencies.adapter.renderPassiveReply) return
       if (this.dependencies.onNewSession === undefined) return
       if (
         this.isStopped() ||
@@ -277,6 +280,7 @@ export class Inbound {
     if (intent.kind === 'command' && intent.command !== undefined) {
       const command = parseCommand(`/${intent.command.name} ${intent.command.args.join(' ')}`)
       if (command !== null) {
+        if (this.dependencies.adapter.renderPassiveReply) return
         const openNew = this.dependencies.onNewSession
         const text = await runCommand(command, {
           session,

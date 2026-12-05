@@ -34,6 +34,14 @@ API additions require a minor version; removals or semantic changes require a ma
   for owner text and start with fresh runtime data if it contains retired admissions.
 - Import the provider conformance runners from `@agnes/extension-api/testkit`.
 
+## 5.27.0
+
+- `ChannelAdapter.renderPassiveReply` opts a provider into replying only to completed turns started by a
+  single inbound input in its bound direct chat. Resolve the supplied `commandId` and source content to the
+  exact authenticated platform message and return it in `ChannelMessage.replyTo`. `canSendPassiveReply` can
+  reject expired or definitively refused replies before send and recovery. Existing providers retain their
+  session mirroring behavior.
+
 ## 5.26.0
 
 ### Added
