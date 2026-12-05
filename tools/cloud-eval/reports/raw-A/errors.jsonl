@@ -1,0 +1,9 @@
+{"ts":"2026-12-05T05:25:23.164Z","runId":"tc03-during-tool","status":502,"body":"upstream unreachable: ECONNRESET"}
+{"ts":"2026-12-05T05:26:11.158Z","runId":"tc03-during-stream","status":502,"body":"upstream unreachable: ECONNRESET"}
+{"ts":"2026-12-05T05:27:00.936Z","runId":"tc03-before-answer","status":502,"body":"upstream unreachable: ECONNRESET"}
+{"ts":"2026-12-05T05:27:37.809Z","runId":"tc04-s14-idle3000","status":502,"body":"upstream unreachable: ECONNRESET"}
+{"ts":"2026-12-05T05:28:12.521Z","runId":"tc04-s14-idle0","status":502,"body":"upstream unreachable: ECONNRESET"}
+{"ts":"2026-12-05T05:30:17.315Z","runId":"tc04-kill-during-tool","status":502,"body":"upstream unreachable: ECONNRESET"}
+{"ts":"2026-12-05T05:32:32.048Z","runId":"tc04-kill-during-stream","status":502,"body":"upstream unreachable: ECONNRESET"}
+{"ts":"2026-12-05T05:32:42.270Z","runId":"tc05-s09a","status":403,"body":"{\"error\":{\"message\":\"用户额度不足, 剩余额度: $0.000000\",\"type\":\"insufficient_user_quota\",\"code\":\"insufficient_user_quota\"}}"}
+{"ts":"2026-12-05T05:32:44.035Z","runId":"tc05-s09b","status":403,"body":"{\"error\":{\"message\":\"用户额度不足, 剩余额度: $0.000000\",\"type\":\"insufficient_user_quota\",\"code\":\"insufficient_user_quota\"}}"}

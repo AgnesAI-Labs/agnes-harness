@@ -1,0 +1,278 @@
+{
+  "ledgerRows": 98,
+  "ledgerWithRequestId": 70,
+  "ledgerMatchedToBill": 70,
+  "ledgerRowsWithoutRequest": 13,
+  "tokenMismatchOnCompletedRequests": 0,
+  "interruptedLedgerRows": 25,
+  "interruptedMatchedToBill": 2,
+  "gatewayRequests": 91,
+  "gatewayRequestsMatchedToLedger": 70,
+  "gatewayRequestsWithoutLedgerRow": [
+    {
+      "runId": "tc03-during-tool",
+      "requestId": "stubreq-mx9yxtnw-8",
+      "status": 200,
+      "clientGone": false,
+      "script": "tc03-during-tool"
+    },
+    {
+      "runId": "tc03-during-tool",
+      "requestId": "stubreq-mx9yxtom-9",
+      "status": 200,
+      "clientGone": false,
+      "script": null
+    },
+    {
+      "runId": "tc03-during-tool",
+      "requestId": "stubreq-mx9yxtwz-11",
+      "status": 200,
+      "clientGone": false,
+      "script": "tc03-during-tool-follow"
+    },
+    {
+      "runId": "tc03-during-tool",
+      "requestId": "stubreq-mx9yy5i6-16",
+      "status": 200,
+      "clientGone": false,
+      "script": "tc03-during-tool-g4"
+    },
+    {
+      "runId": "tc03-during-stream",
+      "requestId": "stubreq-mx9yyvyz-24",
+      "status": 200,
+      "clientGone": false,
+      "script": "tc03-during-stream"
+    },
+    {
+      "runId": "tc03-during-stream",
+      "requestId": "stubreq-mx9yyvzo-25",
+      "status": 200,
+      "clientGone": false,
+      "script": null
+    },
+    {
+      "runId": "tc03-during-stream",
+      "requestId": "stubreq-mx9yyw4w-27",
+      "status": 200,
+      "clientGone": false,
+      "script": "tc03-during-stream-follow"
+    },
+    {
+      "runId": "tc03-during-stream",
+      "requestId": "stubreq-mx9yz6jb-32",
+      "status": 200,
+      "clientGone": false,
+      "script": "tc03-during-stream-g4"
+    },
+    {
+      "runId": "tc03-before-answer",
+      "requestId": "stubreq-mx9yzxgj-40",
+      "status": 200,
+      "clientGone": false,
+      "script": "tc03-before-answer"
+    },
+    {
+      "runId": "tc03-before-answer",
+      "requestId": "stubreq-mx9yzxke-42",
+      "status": 200,
+      "clientGone": false,
+      "script": "tc03-before-answer-follow"
+    },
+    {
+      "runId": "tc03-before-answer",
+      "requestId": "stubreq-mx9z08y1-47",
+      "status": 200,
+      "clientGone": false,
+      "script": "tc03-before-answer-g4"
+    },
+    {
+      "runId": "tc04-s14-idle3000",
+      "requestId": "stubreq-mx9z0ct8-50",
+      "status": 200,
+      "clientGone": false,
+      "script": "tc04-s14-idle3000-a"
+    },
+    {
+      "runId": "tc04-s14-idle3000",
+      "requestId": "stubreq-mx9z0ctq-51",
+      "status": 200,
+      "clientGone": false,
+      "script": "tc04-s14-idle3000-a"
+    },
+    {
+      "runId": "tc04-s14-idle3000",
+      "requestId": "stubreq-mx9z11ea-54",
+      "status": 200,
+      "clientGone": false,
+      "script": "tc04-s14-idle3000-b"
+    },
+    {
+      "runId": "tc04-s14-idle0",
+      "requestId": "stubreq-mx9z155h-57",
+      "status": 200,
+      "clientGone": false,
+      "script": "tc04-s14-idle0-a"
+    },
+    {
+      "runId": "tc04-s14-idle0",
+      "requestId": "stubreq-mx9z1564-58",
+      "status": 200,
+      "clientGone": false,
+      "script": "tc04-s14-idle0-a"
+    },
+    {
+      "runId": "tc04-s14-idle0",
+      "requestId": "stubreq-mx9z1s6n-61",
+      "status": 200,
+      "clientGone": false,
+      "script": "tc04-s14-idle0-b"
+    },
+    {
+      "runId": "tc04-kill-during-tool",
+      "requestId": "stubreq-mx9z4910-66",
+      "status": 200,
+      "clientGone": false,
+      "script": "tc04-kill-during-tool"
+    },
+    {
+      "runId": "tc04-kill-during-stream",
+      "requestId": "stubreq-mx9z4jgx-69",
+      "status": 200,
+      "clientGone": false,
+      "script": "tc04-kill-during-stream"
+    },
+    {
+      "runId": "tc04-kill-during-stream",
+      "requestId": "stubreq-mx9z79uk-73",
+      "status": 200,
+      "clientGone": false,
+      "script": "tc04-kill-during-stream"
+    },
+    {
+      "runId": "tc04-kill-during-stream",
+      "requestId": "stubreq-mx9z7cfk-75",
+      "status": 200,
+      "clientGone": false,
+      "script": "tc04-kill-during-stream-next"
+    }
+  ],
+  "duplicateRequestIdsAtGateway": 0,
+  "tapRows": 91,
+  "tapRowsWithRequestId": 86,
+  "usageRows": 89,
+  "perRun": {
+    "tc03-before-answer": {
+      "ledgerRows": 16,
+      "ledgerMatched": 12,
+      "gatewayRequests": 15,
+      "gatewayRequestsWithoutLedgerRow": 3,
+      "usageRows": 15,
+      "usageMatchedToBill": 14
+    },
+    "tc03-during-stream": {
+      "ledgerRows": 16,
+      "ledgerMatched": 12,
+      "gatewayRequests": 16,
+      "gatewayRequestsWithoutLedgerRow": 4,
+      "usageRows": 15,
+      "usageMatchedToBill": 14
+    },
+    "tc03-during-tool": {
+      "ledgerRows": 16,
+      "ledgerMatched": 12,
+      "gatewayRequests": 16,
+      "gatewayRequestsWithoutLedgerRow": 4,
+      "usageRows": 16,
+      "usageMatchedToBill": 15
+    },
+    "tc04-kill-during-stream": {
+      "ledgerRows": 8,
+      "ledgerMatched": 5,
+      "gatewayRequests": 8,
+      "gatewayRequestsWithoutLedgerRow": 3,
+      "usageRows": 6,
+      "usageMatchedToBill": 5
+    },
+    "tc04-kill-during-tool": {
+      "ledgerRows": 7,
+      "ledgerMatched": 5,
+      "gatewayRequests": 6,
+      "gatewayRequestsWithoutLedgerRow": 1,
+      "usageRows": 7,
+      "usageMatchedToBill": 6
+    },
+    "tc04-s14-idle0": {
+      "ledgerRows": 7,
+      "ledgerMatched": 4,
+      "gatewayRequests": 7,
+      "gatewayRequestsWithoutLedgerRow": 3,
+      "usageRows": 7,
+      "usageMatchedToBill": 6
+    },
+    "tc04-s14-idle3000": {
+      "ledgerRows": 7,
+      "ledgerMatched": 4,
+      "gatewayRequests": 7,
+      "gatewayRequestsWithoutLedgerRow": 3,
+      "usageRows": 7,
+      "usageMatchedToBill": 6
+    },
+    "tc05-n1": {
+      "ledgerRows": 3,
+      "ledgerMatched": 2,
+      "gatewayRequests": 2,
+      "gatewayRequestsWithoutLedgerRow": 0,
+      "usageRows": 2,
+      "usageMatchedToBill": 2
+    },
+    "tc05-n2": {
+      "ledgerRows": 4,
+      "ledgerMatched": 3,
+      "gatewayRequests": 3,
+      "gatewayRequestsWithoutLedgerRow": 0,
+      "usageRows": 3,
+      "usageMatchedToBill": 3
+    },
+    "tc05-n3": {
+      "ledgerRows": 2,
+      "ledgerMatched": 1,
+      "gatewayRequests": 1,
+      "gatewayRequestsWithoutLedgerRow": 0,
+      "usageRows": 1,
+      "usageMatchedToBill": 1
+    },
+    "tc05-n4": {
+      "ledgerRows": 4,
+      "ledgerMatched": 3,
+      "gatewayRequests": 3,
+      "gatewayRequestsWithoutLedgerRow": 0,
+      "usageRows": 3,
+      "usageMatchedToBill": 3
+    },
+    "tc05-n5": {
+      "ledgerRows": 5,
+      "ledgerMatched": 4,
+      "gatewayRequests": 4,
+      "gatewayRequestsWithoutLedgerRow": 0,
+      "usageRows": 4,
+      "usageMatchedToBill": 4
+    },
+    "tc05-s09a": {
+      "ledgerRows": 1,
+      "ledgerMatched": 1,
+      "gatewayRequests": 1,
+      "gatewayRequestsWithoutLedgerRow": 0,
+      "usageRows": 1,
+      "usageMatchedToBill": 1
+    },
+    "tc05-s09b": {
+      "ledgerRows": 2,
+      "ledgerMatched": 2,
+      "gatewayRequests": 2,
+      "gatewayRequestsWithoutLedgerRow": 0,
+      "usageRows": 2,
+      "usageMatchedToBill": 2
+    }
+  }
+}

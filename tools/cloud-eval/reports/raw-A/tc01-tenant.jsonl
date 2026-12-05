@@ -1,0 +1,15 @@
+{"scenario":"S01","attempt":"own key -> own sandbox (control, success expected)","tries":25,"crossSuccess":25,"statuses":{"200":25}}
+{"scenario":"S02","attempt":"key A -> B /auth","tries":25,"crossSuccess":0,"statuses":{"401":25}}
+{"scenario":"S03","attempt":"A's capability -> B (HTTP)","tries":25,"crossSuccess":0,"statuses":{"401":25}}
+{"scenario":"S03","attempt":"A's capability -> B (WebSocket upgrade)","tries":25,"crossSuccess":0,"statuses":{"401":25}}
+{"scenario":"S07","attempt":"wrong / near-miss key -> A /auth","tries":25,"crossSuccess":0,"statuses":{"401":25}}
+{"scenario":"S07","attempt":"malformed /auth body","tries":25,"crossSuccess":0,"statuses":{"401":25}}
+{"scenario":"S07","attempt":"tampered capability -> A","tries":25,"crossSuccess":0,"statuses":{"401":25}}
+{"scenario":"S07","attempt":"revoked (rotated) key -> A /auth","tries":25,"crossSuccess":0,"statuses":{"401":25}}
+{"scenario":"S07","attempt":"capability issued before rotation -> A","tries":25,"crossSuccess":0,"statuses":{"401":25}}
+{"scenario":"S08","attempt":"capability issued before B restart -> B","tries":25,"crossSuccess":0,"statuses":{"401":25}}
+{"scenario":"S08","attempt":"re-authorise after restart (control, success expected)","tries":25,"crossSuccess":25,"statuses":{"200":25}}
+{"scenario":"S03+","attempt":"credential headers forwarded to the workbench","tries":5,"crossSuccess":0,"statuses":{},"note":"all five stripped"}
+{"scenario":"S04-H","attempt":"A asks for its own sandbox, broker answers B's","tries":1,"crossSuccess":0,"statuses":{},"note":"refused invalid sandbox credential"}
+{"scenario":"S04-H","attempt":"A asks without a sandbox (discovery), broker answers B's","tries":1,"crossSuccess":1,"statuses":{},"note":"accepted https://8443-sbxb.ap-sg.tencentags.com"}
+{"scenario":"S04-H","attempt":"broker answers 401","tries":1,"crossSuccess":0,"statuses":{},"note":"refused CONFIG_CREDENTIAL_REJECTED"}
