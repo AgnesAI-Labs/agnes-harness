@@ -174,6 +174,10 @@ export const sessionLocaleCatalog: LocaleCatalog = {
     'session.menu.label': 'Session actions',
     'session.rename.saved': 'Session name saved.',
     'session.archivedNotice': 'Session archived.',
+    'session.channelArchive.title': 'Archive channel conversation?',
+    'session.channelArchive.confirm': 'Archive',
+    'session.channelArchive.warning':
+      'Archiving this channel conversation will automatically unbind its bot.',
     'session.rename.heading': 'Rename session',
     'session.rename.nameLabel': 'Session name',
     'session.rename.cancel': 'Cancel',
@@ -207,6 +211,9 @@ export const sessionLocaleCatalog: LocaleCatalog = {
 
     'session.rename.saved': '会话名称已保存。',
     'session.archivedNotice': '会话已归档。',
+    'session.channelArchive.title': '归档渠道会话',
+    'session.channelArchive.confirm': '归档',
+    'session.channelArchive.warning': '渠道会话归档将自动解绑机器人。',
     'nav.noWorkspaceTitle': '没有工作区归属的历史会话',
     'nav.sessionFallback': '新会话',
     'nav.loadMore': '加载更多任务',

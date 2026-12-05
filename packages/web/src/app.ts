@@ -79,6 +79,7 @@ import { createWorkspaceController } from './app/workspace-controller.js'
 import { appNotice, setConnectionNotice, setReconnectNotice } from './app-notices.js'
 import { mountAppShell } from './app-shell.js'
 import { createLocalManagementSettings as createSettingsController } from './backends/local-management.js'
+import { channelBindingsStore } from './channels/draft-channel-state.js'
 import { startClientModules } from './client-modules/boot.js'
 import { startPluginHotReload } from './client-modules/hot-reload.js'
 import { bindJobsClient } from './client-modules/jobs.js'
@@ -1341,6 +1342,7 @@ const sessionActions = createSessionActions({
   client,
   loopLabel: (id) => newSessionCatalog?.loops.find((loop) => loop.id === id)?.label,
   permissionOf: (id) => sessionRows.find((row) => row.sessionId === id)?.permission,
+  isChannelSession: channelBindingsStore.hasBinding,
   // Pin/unpin move a row between groups; the full-list views read their own cache, so mark it
   // stale as well, otherwise a pin only shows up after a page reload.
   changed: () => {
@@ -1394,7 +1396,10 @@ const sessionActions = createSessionActions({
 })
 sessionInventory.bind({
   list: (params) => client.session.list(params),
-  restore: (id) => client.session.archive(id, false),
+  restore: async (id) => {
+    await client.session.archive(id, false)
+    channelBindingsStore.forgetSession(id)
+  },
   changed: () => {
     channelsChanged()
     return list()

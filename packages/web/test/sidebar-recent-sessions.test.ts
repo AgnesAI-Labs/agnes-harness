@@ -10,6 +10,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { readWebStyleSource } from '../../../tools/web-style-source.mjs'
 import {
   type ChannelCaller,
+  channelBindingsStore,
   registerChannelCaller,
   resetChannelBindingsRuntime,
 } from '../src/channels/draft-channel-state.js'
@@ -91,6 +92,7 @@ describe('recent sessions per workspace', () => {
       manifest: { id: 'feishu', displayName: 'Feishu' },
     }
     let installation: 'none' | 'disabled' | 'active' = 'none'
+    let restoredId: string | undefined
     const channelCall = vi.fn(async (method: string) => {
       if (method === 'channels.availability')
         return {
@@ -104,13 +106,15 @@ describe('recent sessions per workspace', () => {
               provider,
               instances: [
                 {
-                  bindings: boundSessions.map((row) => ({
-                    sessionId: row.sessionId,
-                    sessionTitle: row.title,
-                    label: 'Feishu conversation',
-                    state: 'active',
-                    session: row,
-                  })),
+                  bindings: boundSessions
+                    .filter((row) => row.sessionId !== restoredId)
+                    .map((row) => ({
+                      sessionId: row.sessionId,
+                      sessionTitle: row.title,
+                      label: 'Feishu conversation',
+                      state: 'active',
+                      session: row,
+                    })),
                 },
               ],
             },
@@ -206,6 +210,16 @@ describe('recent sessions per workspace', () => {
       const older = section.querySelector<HTMLButtonElement>('[data-session="s5"]')
       older?.click()
       expect(open).toHaveBeenCalledWith('s5')
+
+      restoredId = 's0'
+      channelBindingsStore.forgetSession(restoredId)
+      await vi.waitFor(() => {
+        const restored = nav.querySelector('[data-section="chats"] [data-session="s0"]')
+        if (!restored) throw new Error('restored conversation is missing from Temporary chats')
+        expect(restored.querySelector('[data-testid="session-channel-badge"]')).toBeNull()
+        expect(section.querySelector('[data-session="s0"]')).toBeNull()
+      })
+
       const heading = section.querySelector<HTMLButtonElement>('.workspace-heading')
       flushSync(() => heading?.click())
       expect(heading?.getAttribute('aria-expanded')).toBe('false')

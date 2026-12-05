@@ -278,6 +278,7 @@ export function installProfileRuntime(
                     ),
                   configuration: () => configuration.configuration() as unknown as ChannelConfiguration,
                   status: () => configuration.status() as { state?: string; code?: string },
+                  canRemoveInstance: canChangeChannelCredentials,
                   canRefreshCredentials: (instance: ChannelConfiguration['instances'][number]) =>
                     canChangeChannelCredentials(instance.id) &&
                     deps.channelRuntime?.canRefreshCredentials?.(

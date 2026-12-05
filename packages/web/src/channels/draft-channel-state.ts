@@ -147,6 +147,24 @@ function createChannelBindingsStore() {
 
   return {
     getSnapshot: () => snapshot,
+    async hasBinding(id: string): Promise<boolean> {
+      if (snapshot.bySession[id]) return true
+      if (!/^channel:[a-f0-9]{32}$/.test(id)) return false
+      const caller = channelCaller.getSnapshot()
+      if (!caller) return false
+      // A newly paired robot can be ready before the sidebar has refreshed its badges.
+      const overview = await caller<ChannelOverview>('channels.overview', {})
+      return overview.channels.some((group) =>
+        group.instances.some((instance) => instance.bindings.some((binding) => binding.sessionId === id)),
+      )
+    },
+    forgetSession(id: string): void {
+      if (!snapshot.bySession[id]) return
+      const bySession = { ...snapshot.bySession }
+      delete bySession[id]
+      update({ ...snapshot, bySession })
+      invalidate()
+    },
     subscribe(listener: () => void): () => void {
       const first = listeners.size === 0
       listeners.add(listener)

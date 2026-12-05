@@ -48,6 +48,7 @@ export type ChannelAuthProviderEntry = Readonly<{
     accountKey(refs: Record<string, string>): string | undefined
     configuration(): ChannelConfiguration
     status(): { state?: string; code?: string }
+    canRemoveInstance?(instanceId: string): boolean
     canRefreshCredentials?(instance: ChannelConfiguration['instances'][number]): boolean
     prepareCredentialRotation?(
       previous: ChannelConfiguration['instances'][number],
