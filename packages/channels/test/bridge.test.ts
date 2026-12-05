@@ -2198,42 +2198,63 @@ it('binds a verified direct chat before its first message using the adapter rout
   expect(target).toMatchObject({ state: 'available' })
   if (!target) throw new Error('Expected a verified target')
   expect(await runtime.verifiedDirectBinding?.('qr', target.targetId, session)).toBe(false)
-  await runtime.binding!(
-    'bind',
-    {
-      instanceId: 'qr',
-      targetId: target.targetId,
-      expectedVersion: target.version,
-      requireReady: true,
-    },
-    session,
-  )
-  expect(await runtime.verifiedDirectTarget!('qr', 'account', session)).toMatchObject({ state: 'bound' })
-  expect(await runtime.verifiedDirectBinding?.('qr', target.targetId, session)).toBe(true)
-  expect(await runtime.verifiedDirectBinding?.('qr', target.targetId, { ...session, id: 'session-b' })).toBe(
-    false,
-  )
-  expect(await runtime.verifiedDirectTarget!('qr', 'account', { ...session, id: 'session-b' })).toMatchObject(
-    { state: 'conflict' },
-  )
-  expect(runtime.sessionAttachments!(session.id)).toMatchObject([{ chatId: 'raw-user' }])
+  const input = {
+    instanceId: 'qr',
+    targetId: target.targetId,
+    expectedVersion: target.version,
+    requireReady: true as const,
+  }
+  const firstMessage = {
+    messageId: 'verified-message',
+    chatId: 'raw-user',
+    userId: 'owner',
+    content: [{ type: 'text' as const, text: 'pairing message' }],
+  }
+  await expect(
+    runtime.binding!(
+      'bind',
+      { ...input, firstMessage: { ...firstMessage, chatId: 'different-user' } },
+      session,
+    ),
+  ).rejects.toThrow('does not match the verified direct chat')
+  const attached = await f.clients[0]!.session.attach(session.id)
+  const followUp = attached.followUp.bind(attached)
+  vi.spyOn(attached, 'followUp').mockImplementationOnce(async (...args) => {
+    await followUp(...args)
+    throw new Error('lost acknowledgement')
+  })
+  await runtime.binding!('bind', { ...input, firstMessage }, session)
+  const submitted = f.clients[0]!.calls.find((call) => call.method === 'followUp')
+  expect(submitted?.args).toEqual([firstMessage.content, { commandId: expect.stringMatching(/^channel:/) }])
+  await f.stop()
+  const restarted = await startChannelBridge(f.provider, f.init, f.options)
+  const retries = f.clients[1]!.calls.filter((call) => call.method === 'followUp')
+  expect(retries.map((call) => call.args)).toEqual([submitted?.args])
+  expect(await restarted.verifiedDirectBinding?.('qr', target.targetId, session)).toBe(true)
+  expect(f.clients[1]!.calls.filter((call) => call.method === 'followUp')).toEqual(retries)
+  expect(await restarted.verifiedDirectTarget!('qr', 'account', session)).toMatchObject({ state: 'bound' })
+  expect(await restarted.verifiedDirectBinding?.('qr', target.targetId, session)).toBe(true)
+  expect(
+    await restarted.verifiedDirectBinding?.('qr', target.targetId, { ...session, id: 'session-b' }),
+  ).toBe(false)
+  expect(
+    await restarted.verifiedDirectTarget!('qr', 'account', { ...session, id: 'session-b' }),
+  ).toMatchObject({ state: 'conflict' })
+  expect(restarted.sessionAttachments!(session.id)).toMatchObject([{ chatId: 'raw-user' }])
   directChat = 'different-user'
-  expect(await runtime.verifiedDirectBinding?.('qr', target.targetId, session)).toBe(false)
-  f.adapters[0]!.emit(dm('other chat', { chat: { id: directChat, type: 'dm' }, accountId: 'account' }))
+  expect(await restarted.verifiedDirectBinding?.('qr', target.targetId, session)).toBe(false)
+  f.adapters[1]!.emit(dm('other chat', { chat: { id: directChat, type: 'dm' }, accountId: 'account' }))
   directChat = 'raw-user'
-  f.adapters[0]!.emit(dm('first message', { chat: { id: 'raw-user', type: 'dm' }, accountId: 'account' }))
+  f.adapters[1]!.emit(dm('first message', { chat: { id: 'raw-user', type: 'dm' }, accountId: 'account' }))
   await vi.waitFor(() => {
-    expect(f.clients[0]!.calls.find((call) => call.method === 'followUp')?.args[0]).toEqual([
+    expect(f.clients[1]!.calls.findLast((call) => call.method === 'followUp')?.args[0]).toEqual([
       { type: 'text', text: 'first message' },
     ])
   })
   expect(
-    f.clients[0]!.calls.filter((call) => call.method === 'session.attach').map((call) => call.args[0]),
+    f.clients[1]!.calls.filter((call) => call.method === 'session.attach').map((call) => call.args[0]),
   ).toContain(session.id)
-  expect(f.clients[0]!.calls.some((call) => call.method === 'session.new')).toBe(false)
-  await f.stop()
-  const restarted = await startChannelBridge(f.provider, f.init, f.options)
-  expect(await restarted.verifiedDirectBinding?.('qr', target.targetId, session)).toBe(true)
+  expect(f.clients[1]!.calls.some((call) => call.method === 'session.new')).toBe(false)
 })
 
 it('discovers real chat names via adapter.listChats(), preserves them on observe(), and degrades cleanly on error', async () => {

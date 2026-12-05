@@ -62,6 +62,8 @@ export type MessageEvent = EventBase & {
   mentions: { bot: boolean; replyToBot: boolean; quoteBot: boolean }
   /** The platform id of the message this one replies to or quotes, when the channel reports it. */
   quotedMessageId?: string
+  /** A mention from the group assistant lane of a matched bot, not an ordinary channel route. */
+  groupQuestion?: true
 }
 
 export type CardActionEvent = EventBase & {
@@ -250,13 +252,27 @@ export type ChannelAuthAccountMeta = {
   displayName?: string
 }
 
+/** A normal private message from the verified sender that completed a new bot binding. */
+export type ChannelAuthFirstMessage = {
+  messageId: string
+  chatId: string
+  userId: string
+  content: ContentBlock[]
+}
+
 /** Step yielded by a channel provider's `startAuth` flow to the Host. Plaintext credentials stay inside Host. */
 export type ChannelAuthStep =
   | { state: 'qr'; qrPayload: string; expiresAt: string; hint?: string }
   | { state: 'device-code'; userCode: string; verificationUrl: string; expiresAt: string; hint?: string }
   | { state: 'scanned'; hint?: string }
   | { state: 'verify-code'; prompt?: string; minLength?: number; maxLength?: number; expiresAt?: string }
-  | { state: 'completed'; credentials: Record<string, string>; accountMeta?: ChannelAuthAccountMeta }
+  | {
+      state: 'completed'
+      credentials: Record<string, string>
+      accountMeta?: ChannelAuthAccountMeta
+      /** Host-only input, used after admitting a new verified session. Never sent to auth clients. */
+      firstMessage?: ChannelAuthFirstMessage
+    }
   | { state: 'expired'; message?: string }
   | { state: 'failed'; code?: string; message?: string }
 
@@ -305,6 +321,7 @@ export type ConnectOptions = {
   onEvent: (event: ChannelEvent) => void
   log: ChannelAdapterLog
   checkpoint?: ChannelCheckpointPort
+  receiveGroupQuestions?: boolean
   onStateChange?: (update: ChannelTransportStateUpdate) => void
 }
 
@@ -324,6 +341,8 @@ export interface ChannelAdapter {
   onSurfaceAction?(payload: ChannelEvent): ChannelSurfaceAction | null
   onSlotAction?(payload: ChannelEvent): SlotActionIntent | null
   credentialOf(event: ChannelEvent): ChannelCredential
+  /** Rechecks whether the original group permits an assistant reply. */
+  verifyGroupQuestion?(event: MessageEvent, signal: AbortSignal): Promise<boolean>
   syncDirectory?(options: { since?: string; signal: AbortSignal }): AsyncIterable<DirectoryEntry>
   capabilities(): ChannelCapabilities
   // Optional reads, each declared in `capabilities().read`. Messages have the shape of live events.

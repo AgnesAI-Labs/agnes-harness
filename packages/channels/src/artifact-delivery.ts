@@ -1,8 +1,9 @@
 import type { ArtifactRef, ChannelCapabilities, ChannelManifest } from '@agnes/protocol'
 import type { Block, ChannelMessage, FileBlock } from './adapter.js'
 
-/** Hard runtime upper bound for any outbound channel attachment (20 MiB). */
-export const MAX_CHANNEL_ATTACHMENT_BYTES = 20 * 1024 * 1024
+/** Hard runtime upper bound when a channel declares its attachment limit. */
+export const MAX_CHANNEL_ATTACHMENT_BYTES = 30_000_000
+const DEFAULT_CHANNEL_ATTACHMENT_BYTES = 20 * 1024 * 1024
 
 const SHA256_RE = /^[0-9a-f]{64}$/
 const MIME_RE = /^[a-z0-9][a-z0-9!#$&^_.+-]{0,63}\/[a-z0-9][a-z0-9!#$&^_.+-]{0,127}$/
@@ -69,7 +70,7 @@ export function pendingArtifactOf(block: FileBlock): PendingChannelArtifact | un
 }
 
 export function effectiveMaxAttachmentBytes(manifestMax?: number): number {
-  if (manifestMax === undefined) return MAX_CHANNEL_ATTACHMENT_BYTES
+  if (manifestMax === undefined) return DEFAULT_CHANNEL_ATTACHMENT_BYTES
   if (typeof manifestMax !== 'number' || !Number.isFinite(manifestMax) || manifestMax < 1) return 0
   return Math.min(Math.floor(manifestMax), MAX_CHANNEL_ATTACHMENT_BYTES)
 }

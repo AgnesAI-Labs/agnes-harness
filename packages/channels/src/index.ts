@@ -1,5 +1,6 @@
 export * from './adapter.js'
 export {
+  effectiveMaxAttachmentBytes,
   MAX_CHANNEL_ATTACHMENT_BYTES,
   type ReadChannelArtifact,
   type ReadChannelArtifactResult,

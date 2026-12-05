@@ -1,4 +1,8 @@
-import type { ChannelAttachmentCapabilities } from '@agnes/extension-api'
+import type {
+  ChannelAttachmentCapabilities,
+  ChannelAttachmentMode,
+  ChannelAttachmentVerbosity,
+} from '@agnes/extension-api'
 
 export const effectiveCapabilities = (binding: {
   capabilities?: ChannelAttachmentCapabilities
@@ -23,3 +27,28 @@ export function parseCapabilities(value: unknown): ChannelAttachmentCapabilities
     ...(record.postMessage !== undefined ? { postMessage: record.postMessage as boolean } : {}),
   }
 }
+
+export const VALID_MODES = new Set<ChannelAttachmentMode>(['sync', 'notify-approve', 'context-only'])
+export const VALID_VERBOSITIES = new Set<ChannelAttachmentVerbosity>(['concise', 'verbose'])
+export const MODE_RANK: Record<ChannelAttachmentMode, number> = {
+  'context-only': 0,
+  'notify-approve': 1,
+  sync: 2,
+}
+
+export type Binding = {
+  sessionId: string
+  targetId: string
+  afterSeq: number
+  state: 'active' | 'pending'
+  mode?: ChannelAttachmentMode
+  verbosity?: ChannelAttachmentVerbosity
+  capabilities?: ChannelAttachmentCapabilities
+  workspace?: string
+  deliveryEpoch?: string
+  firstMessage?: true
+}
+
+export const effectiveMode = (binding: Binding): ChannelAttachmentMode => binding.mode ?? 'sync'
+export const effectiveVerbosity = (binding: Binding): ChannelAttachmentVerbosity =>
+  binding.verbosity ?? 'verbose'

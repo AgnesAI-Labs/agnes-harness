@@ -12,7 +12,7 @@ import {
   type PackageManager,
   parseAgnesPluginEntries,
 } from '@agnes/package-manager'
-import { rpcError } from '@agnes/protocol'
+import { rpcError, type SessionBtwResult, validateCredential } from '@agnes/protocol'
 import type { HostInputResolution } from './managed-input-admission.js'
 import { parseResolution } from './managed-input-resolution.js'
 import type { ManagedSessionCaller } from './managed-sessions.js'
@@ -22,6 +22,7 @@ import type { WorkerPool } from './worker-pool.js'
 
 /** The session key the worker's profile-scope producers send under (worker-runtime profile-*-producer.ts). */
 const PROFILE_LANE = '@profile'
+const GROUP_REQUEST_KEY = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/u
 
 const MANAGED_SESSION_ACTIONS = new Set<string>([
   'start',
@@ -90,21 +91,24 @@ function createChannelInteractionAdmission(
 ) {
   const channelInteractions: {
     submit?: (kind: 'surface' | 'approval', params: unknown, credential: unknown) => Promise<unknown>
+    groupQuestion?: (
+      params: { sessionId: string; question: string },
+      signal: AbortSignal,
+    ) => Promise<SessionBtwResult>
   } = {}
+  const groupQuestions = new Map<string, { owner: string; integrity: string; abort: AbortController }>()
   const channelInteraction = async (
     lane: { sharedWorker: boolean; sessionKey: string },
     inputValue: unknown,
+    workerSignal: AbortSignal,
   ) => {
-    if (
-      !lane.sharedWorker ||
-      lane.sessionKey !== PROFILE_LANE ||
-      !input.runtime ||
-      !channelInteractions.submit
-    )
+    const runtime = input.runtime
+    if (!lane.sharedWorker || lane.sessionKey !== PROFILE_LANE || !runtime)
       throw rpcError('CAPABILITY_DENIED')
     const p = inputValue as {
       caller?: { owner?: string; packageId?: string; integrity?: string; provider?: string }
       kind?: string
+      requestKey?: unknown
       params?: unknown
       credential?: unknown
     }
@@ -114,22 +118,81 @@ function createChannelInteractionAdmission(
       typeof caller.packageId !== 'string' ||
       typeof caller.integrity !== 'string' ||
       typeof caller.owner !== 'string' ||
-      typeof caller.provider !== 'string' ||
-      (p.kind !== 'surface' && p.kind !== 'approval')
+      typeof caller.provider !== 'string'
     )
       throw rpcError('CAPABILITY_DENIED')
-    await profileAuthority({ packageId: caller.packageId, integrity: caller.integrity })
-    const directory = await input.runtime.profileDirectory(input.profile)
-    const inventory = await input.runtime.manager.inventory(directory, { fresh: true })
-    const pkg = inventory.packages.find((row) => row.id === caller.packageId)
-    if (
-      !pkg?.directory ||
-      !(await packageRowOwners(pkg.id, pkg.directory)).has(caller.owner) ||
-      !pkg.entry.declaredCapabilities?.managedServices?.some(
-        (d) => d.id === 'channel' && d.scope === 'profile',
+    const { packageId, owner, integrity, provider } = caller
+    const authorize = async () => {
+      await profileAuthority({ packageId, integrity })
+      const directory = await runtime.profileDirectory(input.profile)
+      const inventory = await runtime.manager.inventory(directory, { fresh: true })
+      const pkg = inventory.packages.find((row) => row.id === packageId)
+      if (
+        !pkg?.directory ||
+        !isRuntimePackageEligible(pkg) ||
+        pkg.entry.integrity !== integrity ||
+        !(await packageRowOwners(pkg.id, pkg.directory)).has(owner) ||
+        !pkg.entry.declaredCapabilities?.managedServices?.some(
+          (d) => d.id === 'channel' && d.scope === 'profile',
+        )
       )
-    )
+        throw rpcError('CAPABILITY_DENIED')
+    }
+    if (p.kind === 'group' || p.kind === 'cancel-group') {
+      if (provider !== 'feishu' || packageId !== '@agnes/channel-feishu') throw rpcError('CAPABILITY_DENIED')
+      const { requestKey } = p
+      if (typeof requestKey !== 'string' || !GROUP_REQUEST_KEY.test(requestKey))
+        throw rpcError('INVALID_PARAMS')
+      if (p.kind === 'cancel-group') {
+        const active = groupQuestions.get(requestKey)
+        if (active?.owner === owner && active.integrity === integrity) active.abort.abort()
+        return null
+      }
+      const ask = channelInteractions.groupQuestion
+      const credential = validateCredential(p.credential)
+      if (
+        !ask ||
+        !credential.ok ||
+        credential.value.kind !== 'channel' ||
+        credential.value.channel !== provider ||
+        credential.value.chatType !== 'group' ||
+        !credential.value.accountId ||
+        !credential.value.chatId ||
+        !credential.value.userId
+      )
+        throw rpcError('CAPABILITY_DENIED')
+      const params = p.params as { sessionId?: unknown; question?: unknown } | undefined
+      if (
+        typeof params?.sessionId !== 'string' ||
+        !params.sessionId.trim() ||
+        params.sessionId.length > 512 ||
+        typeof params.question !== 'string' ||
+        !params.question.trim() ||
+        params.question.length > 4000 ||
+        Object.keys(params).length !== 2 ||
+        groupQuestions.has(requestKey)
+      )
+        throw rpcError('INVALID_PARAMS')
+      const abort = new AbortController()
+      const signal = AbortSignal.any([workerSignal, abort.signal, AbortSignal.timeout(75_000)])
+      // Register before awaiting package reads so a cancel can stop a request still in admission.
+      groupQuestions.set(requestKey, { owner, integrity, abort })
+      try {
+        signal.throwIfAborted()
+        await authorize()
+        signal.throwIfAborted()
+        const answer = await ask({ sessionId: params.sessionId, question: params.question }, signal)
+        signal.throwIfAborted()
+        await authorize()
+        signal.throwIfAborted()
+        return answer
+      } finally {
+        groupQuestions.delete(requestKey)
+      }
+    }
+    if ((p.kind !== 'surface' && p.kind !== 'approval') || !channelInteractions.submit)
       throw rpcError('CAPABILITY_DENIED')
+    await authorize()
     const credential = p.credential as { kind?: string; channel?: string; userId?: string }
     if (credential?.kind !== 'channel' || credential.channel !== caller.provider || !credential.userId)
       throw rpcError('CAPABILITY_DENIED')

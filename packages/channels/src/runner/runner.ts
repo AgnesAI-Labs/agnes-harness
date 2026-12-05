@@ -9,6 +9,7 @@ import type {
   ChannelEvent,
   ChannelMessage,
   ChatTarget,
+  MessageEvent,
   MessageRef,
 } from '../adapter.js'
 import type { ReadChannelArtifact } from '../artifact-delivery.js'
@@ -27,6 +28,7 @@ import {
   bindingAllowsInbound,
   bindingAllowsSession,
   cancelled,
+  createChannelClaim,
   createSentEchoTracker,
   createSlotActionValidator,
   isDaemonNotice,
@@ -36,6 +38,7 @@ import {
   resolveInteractionRoutes,
   routeKeyForEvent,
   safeLog,
+  scheduleInboundTask,
   sessionIdOf,
   settlePromises,
   settleTasks,
@@ -85,6 +88,7 @@ export type RunnerDeps = {
   strictShutdown?: boolean
   bindings?: RunnerBindingHooks
   interactions?: InteractionAdmission
+  groupQuestion?: (event: MessageEvent, signal: AbortSignal) => Promise<void>
   checkpoint?: ChannelCheckpointPort
   readArtifact?: ReadChannelArtifact
   onAuthExpired?: (reasonCode?: string) => void
@@ -497,15 +501,7 @@ export function createRunner(dependencies: RunnerDeps): Runner {
     sendDirect: (chat, block, deliveryKey) => outbound.sendDirect(chat, block, deliveryKey),
     sendMessage: (chat, message, deliveryKey, beforeSend) =>
       outbound.sendMessage(chat, message, deliveryKey, beforeSend),
-    async claim(event) {
-      const key = `${dependencies.adapter.manifest.id}:${event.accountId}:${event.eventId}`
-      try {
-        return await dependencies.client.claim.once('channel-event', key)
-      } catch {
-        safeWarn('channel event claim unavailable; treating event as already processed')
-        return false
-      }
-    },
+    claim: createChannelClaim(dependencies.client.claim, dependencies.adapter.manifest.id, safeWarn),
 
     start() {
       if (phase === 'running') return Promise.resolve()
@@ -541,7 +537,8 @@ export function createRunner(dependencies: RunnerDeps): Runner {
 
   const receive = (event: ChannelEvent): void => {
     if (!intake || transport.isAuthExpired() || abort.signal.aborted || sentEchoes.isEcho(event)) return
-    dependencies.bindings?.observe(event)
+    const groupQuestion = event.kind === 'message' && event.groupQuestion === true
+    if (!groupQuestion) dependencies.bindings?.observe(event)
     if (dependencies.bindings?.intercept?.(event)) {
       lastEventAt = new Date().toISOString()
       return
@@ -560,7 +557,11 @@ export function createRunner(dependencies: RunnerDeps): Runner {
     let unboundTask: (() => Promise<void>) | undefined
     let bindingMode: 'sync' | 'notify-approve' | undefined
     let expectedSessionId: string | undefined
-    if (resolveEventBinding) {
+    if (groupQuestion) {
+      const answer = dependencies.groupQuestion
+      if (!answer || event.chat.type !== 'group' || !event.mentions.bot) return
+      unboundTask = () => answer(event, abort.signal)
+    } else if (resolveEventBinding) {
       const resolved = (resolveCardBinding ?? resolveEventBinding)(routeKey)
       if (!resolved) {
         if (dependencies.bindings?.routeReserved?.(routeKey)) return
@@ -575,14 +576,10 @@ export function createRunner(dependencies: RunnerDeps): Runner {
       }
     }
     lastEventAt = new Date().toISOString()
-    if (pendingInbound.size >= maxTrackedSessions) {
-      safeWarn('channel inbound task capacity reached; dropping event', { eventId: event.eventId })
-      notifyEventSubscribers(subscribers, event, safeWarn)
-      return
-    }
-    let task: Promise<void>
-    task = Promise.resolve()
-      .then(async () => {
+    scheduleInboundTask(
+      pendingInbound,
+      maxTrackedSessions,
+      async () => {
         if (!isLive()) return
         if (unboundTask) {
           await unboundTask()
@@ -618,12 +615,13 @@ export function createRunner(dependencies: RunnerDeps): Runner {
         )
           return
         await inbound.handle(event)
-      })
-      .catch(() => {
-        safeError('channel inbound dispatch failed', { eventId: event.eventId })
-      })
-      .finally(() => pendingInbound.delete(task))
-    pendingInbound.add(task)
+      },
+      {
+        dropped: () =>
+          safeWarn('channel inbound task capacity reached; dropping event', { eventId: event.eventId }),
+        failed: () => safeError('channel inbound dispatch failed', { eventId: event.eventId }),
+      },
+    )
     notifyEventSubscribers(subscribers, event, safeWarn)
   }
 
@@ -709,6 +707,7 @@ export function createRunner(dependencies: RunnerDeps): Runner {
         signal: abort.signal,
         ...(dependencies.backoff ? { backoff: dependencies.backoff } : {}),
         ...(dependencies.checkpoint ? { checkpoint: dependencies.checkpoint } : {}),
+        ...(dependencies.groupQuestion ? { receiveGroupQuestions: true } : {}),
         maxAttempts: 3,
         transport,
         onEvent: receive,

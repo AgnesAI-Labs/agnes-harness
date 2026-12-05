@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import {
-  MAX_CHANNEL_ATTACHMENT_BYTES,
+  effectiveMaxAttachmentBytes,
   type ReadChannelArtifact,
   sanitizeAttachmentName,
 } from '@agnes/channels'
@@ -106,12 +106,14 @@ async function readBoundedArtifactChunks(
 
 /**
  * Session-scoped outbound artifact reader backed by the daemon's authenticated `session.view` and
- * `_agnes/v1/artifact.read` RPC boundaries. Enforces strict session ownership, a hard 20 MiB cap,
+ * `_agnes/v1/artifact.read` RPC boundaries. Enforces strict session ownership, the channel byte cap,
  * basename-only filename sanitization, and fail-closed null returns with zero path leakage.
  */
 export function createRpcChannelArtifactReader(
   withClient: <T>(signal: AbortSignal, work: (client: ChannelArtifactRpcClient) => Promise<T>) => Promise<T>,
+  manifestMaxBytes?: number,
 ): ReadChannelArtifact {
+  const limit = effectiveMaxAttachmentBytes(manifestMaxBytes)
   return async (sessionId, sha256, opts) => {
     if (
       !validSessionId(sessionId) ||
@@ -125,7 +127,7 @@ export function createRpcChannelArtifactReader(
     ) {
       return null
     }
-    const maxBytes = Math.min(Math.floor(opts.maxBytes), MAX_CHANNEL_ATTACHMENT_BYTES)
+    const maxBytes = Math.min(Math.floor(opts.maxBytes), limit)
     try {
       return await withClient(opts.signal, async (client) => {
         if (opts.signal.aborted) return null

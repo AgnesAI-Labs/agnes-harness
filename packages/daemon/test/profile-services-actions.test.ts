@@ -1,4 +1,8 @@
-import { expect, it } from 'vitest'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { pluginRowSource } from '@agnes/host'
+import { expect, it, vi } from 'vitest'
 import { createSupervisorProfileServices } from '../src/supervisor/profile-services.js'
 
 const lane = { sharedWorker: true, sessionKey: '@profile' }
@@ -9,9 +13,9 @@ const identity = {
   service: 'engine',
 }
 
-function services() {
+function services(runtime?: unknown) {
   const created = createSupervisorProfileServices({
-    runtime: undefined,
+    runtime,
     profile: 'p',
     pool: {},
     repo: undefined,
@@ -55,4 +59,98 @@ it('an unlisted action is still refused', async () => {
       data: { code: 'CAPABILITY_DENIED' },
     })
   expect(calls).toEqual([])
+})
+
+it('admits only the active Feishu row and trusted group credentials, and withdraws an in-flight answer', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'agh-channel-group-admission-'))
+  const rowId = 'ext:agnes.channel-feishu'
+  const packageId = '@agnes/channel-feishu'
+  const integrity = 'sha256-feishu-test'
+  const pkg = {
+    id: packageId,
+    directory,
+    enabled: true,
+    trusted: true,
+    blockers: [],
+    entry: { integrity, declaredCapabilities: { managedServices: [{ id: 'channel', scope: 'profile' }] } },
+  }
+  try {
+    writeFileSync(
+      join(directory, 'package.json'),
+      JSON.stringify({ agnes: { plugins: [{ id: rowId, export: 'main', apiRange: '^5.26.0' }] } }),
+    )
+    const { created } = services({
+      manager: { inventory: async () => ({ packages: [pkg] }) },
+      profileDirectory: async () => directory,
+    })
+    const answer = { text: 'public answer', model: 'model' }
+    const ask = vi.fn(async (_input: unknown, _signal: AbortSignal) => answer)
+    created.channelInteractions.groupQuestion = ask
+    const caller = { owner: pluginRowSource(rowId), packageId, integrity, provider: 'feishu' }
+    const credential = {
+      kind: 'channel',
+      channel: 'feishu',
+      accountId: 'bound-bot',
+      chatId: 'group-chat',
+      chatType: 'group',
+      userId: 'group-member',
+    }
+    const params = { sessionId: 'owner-chat', question: 'public question' }
+    const frame = {
+      kind: 'group',
+      requestKey: '00000000-0000-4000-a000-000000000001',
+      caller,
+      params,
+      credential,
+    }
+    const worker = new AbortController()
+    const dispatch = (value: unknown, source = lane) =>
+      created.channelInteraction(source, value, worker.signal)
+    for (const invalid of [
+      { ...frame, caller: { ...caller, provider: 'dingtalk' } },
+      { ...frame, caller: { ...caller, packageId: '@other/feishu' } },
+      { ...frame, caller: { ...caller, owner: 'different' } },
+      { ...frame, caller: { ...caller, integrity: 'stale' } },
+      { ...frame, credential: { ...credential, chatType: 'dm' } },
+      { ...frame, credential: { ...credential, channel: 'dingtalk' } },
+    ])
+      await expect(dispatch(invalid)).rejects.toMatchObject({ data: { code: 'CAPABILITY_DENIED' } })
+    await expect(dispatch(frame, { ...lane, sharedWorker: false })).rejects.toMatchObject({
+      data: { code: 'CAPABILITY_DENIED' },
+    })
+    await expect(
+      dispatch({ ...frame, params: { ...params, ownerContext: 'forbidden' } }),
+    ).rejects.toMatchObject({
+      data: { code: 'INVALID_PARAMS' },
+    })
+    expect(ask).not.toHaveBeenCalled()
+    await expect(dispatch(frame)).resolves.toEqual(answer)
+    expect(ask).toHaveBeenCalledWith(params, expect.any(AbortSignal))
+
+    const cancel = { caller, kind: 'cancel-group', requestKey: frame.requestKey }
+    const admitting = expect(dispatch(frame)).rejects.toMatchObject({ name: 'AbortError' })
+    await dispatch(cancel)
+    await admitting
+    expect(ask).toHaveBeenCalledTimes(1)
+
+    const pending = Promise.withResolvers<typeof answer>()
+    ask.mockReturnValueOnce(pending.promise)
+    const inFlight = dispatch(frame)
+    await vi.waitFor(() => expect(ask).toHaveBeenCalledTimes(2))
+    const signal = ask.mock.calls[1]?.[1]
+    await dispatch({ ...cancel, caller: { ...caller, owner: 'different' } })
+    expect(signal?.aborted).toBe(false)
+    await dispatch(cancel)
+    expect(signal?.aborted).toBe(true)
+    pending.resolve(answer)
+    await expect(inFlight).rejects.toMatchObject({ name: 'AbortError' })
+
+    ask.mockImplementationOnce(async () => {
+      pkg.enabled = false
+      return answer
+    })
+    await expect(dispatch(frame)).rejects.toMatchObject({ data: { code: 'CAPABILITY_DENIED' } })
+  } finally {
+    rmSync(directory, { recursive: true, force: true })
+  }
 })

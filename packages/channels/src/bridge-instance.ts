@@ -7,7 +7,7 @@ import type {
   ChannelProvider,
   ProfileManagedInit,
 } from '@agnes/extension-api'
-import { sessionKeyFor } from './adapter.js'
+import { sessionKeyFor, whitelistCredential } from './adapter.js'
 import type { ReadChannelArtifact } from './artifact-delivery.js'
 import {
   finishChannelCredentialRotation,
@@ -20,6 +20,7 @@ import { type ChannelSubscriptionsPort, createSubscriptionRouter, fromBot } from
 import { createInstanceCheckpointPort } from './checkpoint.js'
 import { decideAttention } from './runner/attention.js'
 import type { RunnerConfig } from './runner/config.js'
+import { createGroupQuestionHandler } from './runner/group-question.js'
 import { createRunner, type Runner, type RunnerDeps, type RunnerLog } from './runner/runner.js'
 import { createRunnerSupervisor } from './runner/supervisor.js'
 import { authExpiredError } from './runner/transport-state.js'
@@ -34,6 +35,7 @@ const READ_IO_METHODS = new Set<PropertyKey>([
   'listThread',
   'listMembers',
   'listChats',
+  'verifyGroupQuestion',
 ])
 const PLATFORM_IO_METHODS = new Set<PropertyKey>(['send', 'update', 'react', ...READ_IO_METHODS])
 
@@ -537,7 +539,37 @@ export async function startInstanceRow(input: {
           },
         })
         const checkpoint = createInstanceCheckpointPort(init.store, key, assertRowCurrent)
-        const runner = createRunner({
+        const groupAnswer = options.interactions?.groupQuestion
+        const verifyGroup = guarded.verifyGroupQuestion
+        const groupQuestion =
+          provider.id === 'feishu' && provider.manifest.auth?.sessionBinding && groupAnswer && verifyGroup
+            ? createGroupQuestionHandler({
+                direct(accountId) {
+                  if (!rotationVerified || activeRow.active?.status().channel !== 'connected') return
+                  const routes = bindings.summary().bindings.flatMap(({ sessionId }) =>
+                    bindings
+                      .activeForSession(sessionId)
+                      .filter(
+                        (route) =>
+                          route.chatType === 'dm' && route.accountId === accountId && route.mode === 'sync',
+                      )
+                      .map(({ targetId, deliveryEpoch }) => ({
+                        sessionId,
+                        targetId,
+                        ...(deliveryEpoch ? { deliveryEpoch } : {}),
+                      })),
+                  )
+                  return routes.length === 1 ? routes[0] : undefined
+                },
+                verify: verifyGroup,
+                answer: groupAnswer,
+                credential: (event) =>
+                  whitelistCredential(guarded.credentialOf(event), provider.manifest.credentials.exposes)
+                    .cred,
+                runner: () => runner,
+              })
+            : undefined
+        const runner: Runner = createRunner({
           adapter: guarded,
           client,
           cfg,
@@ -550,6 +582,7 @@ export async function startInstanceRow(input: {
             generationAuthReason = reasonCode
           },
           ...(options.interactions ? { interactions: options.interactions } : {}),
+          ...(groupQuestion ? { groupQuestion } : {}),
           ...(options.readArtifact ? { readArtifact: options.readArtifact } : {}),
           bindings: {
             resolve: (route, accountId, allowProvisional, directChatId) =>

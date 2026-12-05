@@ -1,17 +1,93 @@
 import {
+  type ArtifactRef,
+  type ChannelCapabilities,
   isSessionDeliverableTool,
   parseSessionDeliverableFiles,
   type SessionDeliverableSource,
+  type UINode,
   type UITimeline,
   type UiSurfaceRecord,
 } from '@agnes/protocol'
 import { JsonRpcError, type Session } from '@agnes/sdk'
-import type { ChannelMessage } from '../adapter.js'
-import { attachPendingArtifact } from '../artifact-delivery.js'
+import type { ChannelAdapter, ChannelMessage, ChatTarget } from '../adapter.js'
+import {
+  type AttachmentLimits,
+  attachPendingArtifact,
+  effectiveMaxAttachmentBytes,
+  isAllowedAttachmentMime,
+} from '../artifact-delivery.js'
 import { contentHash } from './draw.js'
+import type { RefStore } from './ref-store.js'
 
 export type ChannelDeliverableSession = Partial<Pick<Session, 'deliverables' | 'readToolDetail'>>
 export type ChannelDeliverableProgress = Pick<UITimeline, 'generation' | 'upto'> & { surfaces: Set<string> }
+type AdmitChannelDeliverable = (seq: number, id: string, ref: ArtifactRef) => boolean
+
+const FEISHU_PRIVATE_ATTACHMENTS = { files: 16, bytes: 80_000_000 }
+
+export function createDeliverableBudget(
+  deps: {
+    adapter: Pick<ChannelAdapter, 'manifest'>
+    caps: Pick<ChannelCapabilities, 'attachment'>
+    limits: AttachmentLimits
+    refs: Pick<RefStore, 'reserveTurnAttachment'>
+  },
+  context: {
+    chatType: ChatTarget['chatType']
+    sessionKey: string
+    sessionId: string
+    deliveryEpoch: string | null | undefined
+    turns: UITimeline['turns']
+    known: ReadonlyMap<string, { complete: boolean }>
+    signal: AbortSignal
+  },
+) {
+  if (deps.adapter.manifest.id !== 'feishu' || context.chatType !== 'dm' || !deps.caps.attachment) return
+  const { sessionKey, sessionId, deliveryEpoch, turns, known, signal } = context
+  const { maxAttachmentBytes, allowedAttachmentMimes } = deps.limits
+  const maxBytes = effectiveMaxAttachmentBytes(maxAttachmentBytes)
+  const omittedTurns = new Set<number>()
+  const admit: AdmitChannelDeliverable = (seq, nodeId, ref) => {
+    signal.throwIfAborted()
+    const turnSeq =
+      turns.findLast(
+        (turn) =>
+          !turn.inherited && turn.startSeq <= seq && (turn.endSeq === undefined || seq <= turn.endSeq),
+      )?.startSeq ?? seq
+    if (
+      ref.size > 0 &&
+      ref.size <= maxBytes &&
+      isAllowedAttachmentMime(ref.mime, allowedAttachmentMimes) &&
+      deps.refs.reserveTurnAttachment(
+        { sessionKey, sessionId, epoch: deliveryEpoch ?? '', turnSeq, nodeId },
+        ref.size,
+        FEISHU_PRIVATE_ATTACHMENTS,
+      )
+    )
+      return true
+    if (!known.get(nodeId)?.complete) omittedTurns.add(turnSeq)
+    return false
+  }
+  return {
+    admit,
+    allowsNode(node: UINode) {
+      return node.kind !== 'artifact' || admit(node.seq, node.id, node.ref)
+    },
+    notices(): Array<{ id: string; message: ChannelMessage }> {
+      return [...omittedTurns].map((turnSeq) => ({
+        id: `attachment-limit:${turnSeq}`,
+        message: {
+          blocks: [
+            {
+              kind: 'text',
+              markdown: '部分附件超过飞书私聊的大小或数量限制，或格式不受支持。请在 AGH 中查看原文件。',
+            },
+          ],
+        },
+      }))
+    },
+  }
+}
 
 export async function readChannelDeliverables(
   session: ChannelDeliverableSession,
@@ -19,6 +95,7 @@ export async function readChannelDeliverables(
   timeline: Pick<UITimeline, 'generation' | 'upto'>,
   baseline: number,
   signal: AbortSignal,
+  admit?: AdmitChannelDeliverable,
 ) {
   if (!session.deliverables || !session.readToolDetail) return
   const previous = timeline.generation === committed?.generation ? committed : undefined
@@ -32,6 +109,7 @@ export async function readChannelDeliverables(
       previous?.upto ?? baseline,
       timeline.upto,
       signal,
+      admit,
     )
     const surfaces =
       outputs.surfaces.size > 0
@@ -77,6 +155,7 @@ async function channelDeliverables(
   startAfter: number,
   upto: number,
   signal: AbortSignal,
+  admit: AdmitChannelDeliverable | undefined,
 ) {
   const messages: Array<{ id: string; message: ChannelMessage }> = []
   const surfaces = new Set<string>()
@@ -120,10 +199,9 @@ async function channelDeliverables(
         },
       )
       const message = { blocks: [file] }
-      messages.push({
-        id: ['deliverable', source.callSeq, index, contentHash(message)].join(':'),
-        message,
-      })
+      const id = ['deliverable', source.callSeq, index, contentHash(message)].join(':')
+      if (admit && !admit(source.callSeq, id, ref)) continue
+      messages.push({ id, message })
     }
   }
   return { messages, surfaces }

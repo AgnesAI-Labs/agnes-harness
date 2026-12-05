@@ -14,7 +14,7 @@ vi.mock('../src/grant-commands.js', () => ({
   grantCommand: vi.fn(),
 }))
 const { handleCommand } = await import('../src/commands.js')
-const { VoiceError } = await import('@agnes/host')
+const { SideQuestionError, VoiceError } = await import('@agnes/host')
 
 const WAV = 'UklGR'.padEnd(64, 'A')
 const session = { key: 'held' } as unknown as HostSession
@@ -110,7 +110,7 @@ it('aborts a running voice call by run id', async () => {
 
 it('still answers btw through the same hook', async () => {
   const aborts = new Map<string, AbortController>()
-  await expect(run('btw', { runId: 'btw:1', question: 'q' }, aborts)).resolves.toEqual({
+  await expect(run('btw', { runId: 'btw:1', question: 'q', contextOnly: true }, aborts)).resolves.toEqual({
     text: 'answer',
     model: 'm',
   })
@@ -118,6 +118,39 @@ it('still answers btw through the same hook', async () => {
   await expect(run('btw', { runId: 'voice:9', question: 'q' }, aborts)).rejects.toThrow(
     'Invalid side question id',
   )
+  expect(aborts.size).toBe(0)
+})
+
+it('isolates and cancels internal channel group questions through the side-call hook', async () => {
+  const aborts = new Map<string, AbortController>()
+  const method = 'channels.group.answer'
+  const runId = 'channel-group:1'
+  for (const question of [undefined, '', ' ', 'x'.repeat(4001)])
+    await expect(run(method, { runId, question }, aborts)).rejects.toThrow('Invalid channel group question')
+  await expect(run(method, { runId: 'btw:1', question: 'q' }, aborts)).rejects.toThrow(
+    'Invalid side question id',
+  )
+  expect(host.ask).not.toHaveBeenCalled()
+
+  host.ask.mockImplementationOnce(
+    (_session, _question, { signal }: { signal: AbortSignal }) =>
+      new Promise((_resolve, reject) => {
+        signal.addEventListener('abort', () => reject(new SideQuestionError('timeout', 'stopped')), {
+          once: true,
+        })
+      }),
+  )
+  const asking = run(method, { runId, question: ' public question ', system: 'private instructions' }, aborts)
+  const cancelled = expect(asking).rejects.toMatchObject({ data: { code: 'REQUEST_TIMEOUT' } })
+  await vi.waitFor(() =>
+    expect(host.ask).toHaveBeenCalledWith(session, 'public question', {
+      contextOnly: true,
+      label: 'channel-group',
+      signal: expect.any(AbortSignal),
+    }),
+  )
+  await run('abort', { runId }, aborts)
+  await cancelled
   expect(aborts.size).toBe(0)
 })
 

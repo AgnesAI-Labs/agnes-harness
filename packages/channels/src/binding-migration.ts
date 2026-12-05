@@ -26,6 +26,7 @@ export function bindingScopeFingerprint(instance: Pick<ChannelInstance, 'credent
 }
 
 export const stableBindingKey = (instanceKey: string): string => `bindings:${instanceKey}`
+export const bindingFirstMessageKey = (bindingKey: string): string => `bindings:first:${bindingKey}`
 export const bindingCredentialKey = (instanceKey: string): string => `bindings:cred:${instanceKey}`
 export const legacyBindingKey = (instanceKey: string, legacyInstanceFp: string): string =>
   `bindings:${instanceKey}:${legacyInstanceFp}`
@@ -207,6 +208,7 @@ export function loadStableBindings(
           })
         } else {
           store.delete(stableKey)
+          store.delete(bindingFirstMessageKey(stableKey))
           store.delete(rotationKey(instanceKey))
           invalidated = true
         }
@@ -249,6 +251,7 @@ export function deleteInstanceBindings(
 ): void {
   store.transaction(() => {
     store.delete(stableBindingKey(instanceKey))
+    store.delete(bindingFirstMessageKey(stableBindingKey(instanceKey)))
     store.delete(bindingCredentialKey(instanceKey))
     store.delete(rotationKey(instanceKey))
     if (legacyInstanceFp !== undefined) store.delete(legacyBindingKey(instanceKey, legacyInstanceFp))
@@ -267,6 +270,7 @@ export function pruneOrphanedBindings(
   const keepRotations = new Set<string>()
   for (const key of activeInstanceKeys) {
     keepBindings.add(stableBindingKey(key))
+    keepBindings.add(bindingFirstMessageKey(stableBindingKey(key)))
     keepBindings.add(bindingCredentialKey(key))
     keepCheckpoints.add(checkpointStorageKey(key))
     keepRotations.add(rotationKey(key))

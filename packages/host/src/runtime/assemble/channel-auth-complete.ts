@@ -1,6 +1,12 @@
 import { realpath } from 'node:fs/promises'
 import { setTimeout as delay } from 'node:timers/promises'
-import type { ChannelConfiguration, ChannelInstance, ChannelRuntime, Logger } from '@agnes/extension-api'
+import type {
+  ChannelAuthFirstMessage,
+  ChannelConfiguration,
+  ChannelInstance,
+  ChannelRuntime,
+  Logger,
+} from '@agnes/extension-api'
 import type {
   ChannelAuthProviderEntry,
   NewChannelAuthBinding,
@@ -153,6 +159,13 @@ async function reconcileChannelAuth(
   }
 }
 
+type CompletedChannelAuth = {
+  attemptId: string
+  credentialRefs: Record<string, string>
+  accountMeta?: { accountId?: string }
+  firstMessage?: ChannelAuthFirstMessage
+}
+
 export function createChannelAuthCompletion(
   proc: ProcessServices,
   channels: SessionChannelControl,
@@ -162,7 +175,7 @@ export function createChannelAuthCompletion(
   return async (
     entry: ChannelAuthProviderEntry,
     session: { id: string; workspace: string; instanceId?: string },
-    step: { attemptId: string; credentialRefs: Record<string, string>; accountMeta?: { accountId?: string } },
+    step: CompletedChannelAuth,
     signal: AbortSignal,
     commit: () => void,
     prepare?: (target: Pick<PreparedChannelAuthStep, 'instanceId' | 'targetId'>) => Promise<void>,
@@ -335,7 +348,11 @@ export function createChannelAuthCompletion(
             verbosity: 'concise',
           },
           { kind: 'local' },
-          { workspace: session.workspace, ...(prepare ? { requireReady: true } : {}) },
+          {
+            workspace: session.workspace,
+            ...(prepare ? { requireReady: true } : {}),
+            ...(step.firstMessage ? { firstMessage: step.firstMessage } : {}),
+          },
         )
       }
       committed = true

@@ -3,6 +3,7 @@ import type {
   ChannelAttachmentCapabilities,
   ChannelAttachmentMode,
   ChannelAttachmentVerbosity,
+  ChannelAuthFirstMessage,
   OwnedStore,
 } from '@agnes/extension-api'
 import type { ChannelEvent, ChatTarget } from './adapter.js'
@@ -13,38 +14,28 @@ import {
   type Target,
   takeUntypedChat,
 } from './binding-discovery.js'
-import { effectiveCapabilities, parseCapabilities } from './binding-options.js'
+import { createBindingFirstMessages } from './binding-first-message.js'
+import {
+  type Binding,
+  effectiveCapabilities,
+  effectiveMode,
+  effectiveVerbosity,
+  MODE_RANK,
+  parseCapabilities,
+  VALID_MODES,
+  VALID_VERBOSITIES,
+} from './binding-options.js'
 import type { Runner } from './runner/runner.js'
 
 export { chatTargetId } from './binding-discovery.js'
 
 const MAX_TARGETS = 64
-const VALID_MODES = new Set<ChannelAttachmentMode>(['sync', 'notify-approve', 'context-only'])
-const VALID_VERBOSITIES = new Set<ChannelAttachmentVerbosity>(['concise', 'verbose'])
-const MODE_RANK: Record<ChannelAttachmentMode, number> = {
-  'context-only': 0,
-  'notify-approve': 1,
-  sync: 2,
-}
-
-type Binding = {
-  sessionId: string
-  targetId: string
-  afterSeq: number
-  state: 'active' | 'pending'
-  mode?: ChannelAttachmentMode
-  verbosity?: ChannelAttachmentVerbosity
-  capabilities?: ChannelAttachmentCapabilities
-  workspace?: string
-  deliveryEpoch?: string
-}
 type State = { version: number; targets: Target[]; bindings: Binding[] }
 
-const effectiveMode = (binding: Binding): ChannelAttachmentMode => binding.mode ?? 'sync'
-const effectiveVerbosity = (binding: Binding): ChannelAttachmentVerbosity => binding.verbosity ?? 'verbose'
 /** Stores routing metadata only. Pending transitions never resume automatically after a crash. */
 export class ChannelBindings {
   private state: State
+  private readonly firstMessages: ReturnType<typeof createBindingFirstMessages>
   private readonly fresh = new Set<string>()
   private readonly activatingKeys = new Set<string>()
   private queue: Promise<unknown> = Promise.resolve()
@@ -60,6 +51,7 @@ export class ChannelBindings {
     /** Dynamic workspace policy check for explicit bindings. */
     private readonly bindingWorkspaceAllowed: (workspace: string | undefined) => boolean = () => true,
   ) {
+    this.firstMessages = createBindingFirstMessages(store, key, () => this.save())
     this.state = (store.get(key) as unknown as State | undefined) ?? { version: 0, targets: [], bindings: [] }
   }
 
@@ -280,6 +272,7 @@ export class ChannelBindings {
         if (!this.ownsRoute(binding, target) || effectiveMode(binding) === 'context-only') continue
         try {
           await this.activateTarget(target)
+          await this.submitFirstMessage(binding, target)
         } catch (error) {
           this.fresh.delete(target.id)
           throw error
@@ -522,6 +515,7 @@ export class ChannelBindings {
       capabilities?: ChannelAttachmentCapabilities
       expectedVersion: number
       assertReady?(targetId: string): void
+      firstMessage?: ChannelAuthFirstMessage
     },
     sessionId: string,
     workspace?: string,
@@ -556,7 +550,7 @@ export class ChannelBindings {
           this.assertCurrent()
         }
         this.state.bindings = this.state.bindings.filter((b) => b !== old)
-        this.save()
+        this.firstMessages.remove(old)
         const remainingId = target && this.routeBindings(target.key)[0]?.targetId
         const remaining = this.state.targets.find((item) => item.id === remainingId)
         if (remaining) this.ensureLiveTarget(remaining, false)
@@ -648,8 +642,7 @@ export class ChannelBindings {
       }
       if (workspace !== undefined) pending.workspace = workspace
       pending.deliveryEpoch = randomUUID()
-      pending.state = 'active'
-      this.save()
+      this.firstMessages.activate(pending, input.firstMessage)
       if (pending.mode !== 'context-only') {
         try {
           await this.activateTarget(target)
@@ -660,6 +653,7 @@ export class ChannelBindings {
           throw error
         }
       }
+      await this.submitFirstMessage(pending, target)
       return this.view(sessionId)
     })
   }
@@ -671,6 +665,16 @@ export class ChannelBindings {
   isDirectChat(targetId: string, accountId: string, chatId: string): boolean {
     const target = this.state.targets.find((item) => item.id === targetId)
     return target?.chatType === 'dm' && target.accountId === accountId && target.chatId === chatId
+  }
+
+  async retryFirstMessage(sessionId: string, targetId: string): Promise<void> {
+    await this.serial(async () => {
+      const binding = this.state.bindings.find(
+        (item) => item.sessionId === sessionId && item.targetId === targetId && item.state === 'active',
+      )
+      const target = this.state.targets.find((item) => item.id === targetId)
+      if (binding && target && this.ownsRoute(binding, target)) await this.submitFirstMessage(binding, target)
+    })
   }
   routeReserved(key: string): boolean {
     return this.routeBindings(key).length > 0
@@ -792,6 +796,10 @@ export class ChannelBindings {
     const key = target.key
     await this.runner?.activate(key, () => this.liveChatTarget(key, target))
     this.runner?.updateTarget(key, this.liveChatTarget(key, target))
+  }
+  private async submitFirstMessage(binding: Binding, target: Target): Promise<void> {
+    if (this.bindingWorkspaceAllowed(binding.workspace))
+      await this.firstMessages.submit(binding, target, this.runner)
   }
   private bindingState(binding: Binding): 'active' | 'pending' | 'waiting' {
     if (binding.state === 'pending') return 'pending'

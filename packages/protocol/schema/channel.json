@@ -294,7 +294,7 @@
               "minimum": 0
             },
             "maxAttachmentBytes": {
-              "description": "Optional per-attachment byte cap declared by the channel adapter. The runtime hard-caps outbound attachments at min(maxAttachmentBytes, 20 MiB).",
+              "description": "Optional per-attachment byte cap declared by the channel adapter. Outbound attachments default to 20 MiB and a declared limit is capped at 30,000,000 bytes.",
               "type": "integer",
               "minimum": 1
             },

@@ -232,7 +232,17 @@ export const main = {
           let scanned = false
           return {
             async next() {
-              if (scanned) return { state: 'completed', credentials: { account }, accountMeta: { accountId: bot } }
+              if (scanned) return {
+                state: 'completed',
+                credentials: { account },
+                accountMeta: { accountId: bot },
+                firstMessage: {
+                  messageId: 'qr-first-message',
+                  chatId: owner,
+                  userId: owner,
+                  content: [{ type: 'text', text: 'first QR message' }],
+                },
+              }
               scanned = true
               return { state: 'qr', qrPayload: 'synthetic-qr', expiresAt: new Date(Date.now() + 60000).toISOString() }
             },
@@ -1088,12 +1098,14 @@ it.skipIf(process.platform === 'win32')(
       )
       expect(created).toMatchObject({ cwd: chats?.path })
       const qrConversation = await client.session.attach(qrBound.sessionId)
-      const emptyChat = await qrConversation.projectUIOpening({ surface: 'tui' })
-      expect(emptyChat.timeline.turns).toEqual([])
-      expect(
-        emptyChat.timeline.nodes.filter((node) => node.kind === 'user' || node.kind === 'assistant'),
-      ).toEqual([])
-      expect(sent().filter((row) => row.target.chatId === 'qr-owner-dm')).toEqual([])
+      expect(qrBound).not.toHaveProperty('firstMessage')
+      const firstQrTurn = await until(async () => {
+        const { timeline } = await qrConversation.projectUIOpening({ surface: 'tui' })
+        return timeline.turns.some((turn) => turn.endSeq !== undefined) ? timeline : undefined
+      }, 'the identity-verified private message is submitted with the QR binding')
+      expect(firstQrTurn.nodes.filter((node) => node.kind === 'user').map((node) => node.content)).toEqual([
+        [{ type: 'text', text: 'first QR message' }],
+      ])
       expect(await client.request('_agnes/v1/channels.auth.start', qrStart)).toEqual(qrBound)
       expect(await client.request('_agnes/v1/channels.auth.poll', qrPoll)).toEqual(qrBound)
       expect(await sessionIds()).toEqual([...beforeScan, qrBound.sessionId].sort())

@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto'
+import type { ChannelAuthFirstMessage } from '@agnes/extension-api'
 import type {
   ChannelAuthControl,
   ChannelAuthManager,
@@ -26,7 +27,9 @@ type Approval = {
   ): Promise<ProfileServiceReceipt>
   poll(attemptId: string): Promise<ProfileServiceReceipt>
 }
-type BoundAuth = Extract<ChannelAuthStepResult, { state: 'completed' }>
+type BoundAuth = Extract<ChannelAuthStepResult, { state: 'completed' }> & {
+  firstMessage?: ChannelAuthFirstMessage
+}
 type FailedAuth = Extract<ChannelAuthStepResult, { state: 'failed' }>
 type PreparedTarget = Pick<PreparedChannelAuthStep, 'instanceId' | 'targetId'>
 type Attempt = {
@@ -35,6 +38,7 @@ type Attempt = {
   entry: ChannelAuthProviderEntry
   abort: AbortController
   innerId?: string
+  firstMessage?: ChannelAuthFirstMessage
   busy: boolean
   committing?: boolean
   timedOut?: boolean
@@ -148,6 +152,18 @@ function prepareNewBinding(
   return Promise.race([ready, completion])
 }
 
+function startScopedAuth(auth: ChannelAuthManager, attempt: Attempt) {
+  return auth.start(
+    { extension: attempt.entry.extension, mode: 'qr' },
+    true,
+    attempt.initial
+      ? (message) => {
+          attempt.firstMessage = message
+        }
+      : undefined,
+  )
+}
+
 /** Pins native approval and the private login attempt to a single daemon-authorized session. */
 export function createChannelAuthBinding(deps: ChannelAuthBindingDeps): ChannelAuthControl {
   const attempts = new Map<string, Attempt>()
@@ -207,10 +223,19 @@ export function createChannelAuthBinding(deps: ChannelAuthBindingDeps): ChannelA
         ? code === undefined
           ? await deps.auth.poll({ attemptId: attempt.innerId })
           : await deps.auth.submitCode({ attemptId: attempt.innerId, code })
-        : await deps.auth.start({ extension: attempt.entry.extension, mode: 'qr' }, true)
+        : await startScopedAuth(deps.auth, attempt)
       attempt.innerId = next.attemptId
       if (next.state === 'completed') {
-        if (attempt.initial) return await prepareNewBinding(attempt, next, finish, stop)
+        if (attempt.initial) {
+          const firstMessage = attempt.firstMessage
+          delete attempt.firstMessage
+          return await prepareNewBinding(
+            attempt,
+            { ...next, ...(firstMessage ? { firstMessage } : {}) },
+            finish,
+            stop,
+          )
+        }
         const outcome = await finish(attempt.entry, attempt.session, next, signal, () => {
           signal.throwIfAborted()
           attempt.committing = true

@@ -3,6 +3,7 @@ import {
   type ChannelAttachmentCapabilities,
   type ChannelAttachmentMode,
   type ChannelAttachmentVerbosity,
+  type ChannelAuthFirstMessage,
   type ChannelRuntime,
   channelServiceCapabilities,
   type ExtensionManifest,
@@ -12,6 +13,7 @@ import type { ServiceRegistration } from '@agnes/host-extensions/ext-host/servic
 import {
   type Actor,
   type AppServerMethods,
+  configurationRevision,
   inspectJsonData,
   type JsonValue,
   jcs,
@@ -36,6 +38,7 @@ export type SessionChannelSession = Readonly<{
   workspace: string
   actor?: Pick<Actor, 'id' | 'org'>
   requireReady?: true
+  firstMessage?: ChannelAuthFirstMessage
 }>
 
 export type SessionChannelControl = Readonly<{
@@ -381,6 +384,7 @@ export function createSessionChannels(input: {
       ...(params.capabilities !== undefined ? { capabilities: params.capabilities } : {}),
       expectedVersion: params.expectedVersion,
       ...(explicit?.requireReady ? { requireReady: true } : {}),
+      ...(explicit?.firstMessage ? { firstMessage: configurationRevision(explicit.firstMessage) } : {}),
     })
     const prev = completed.get(key)
     if (prev) {
@@ -408,6 +412,7 @@ export function createSessionChannels(input: {
             ...(params.capabilities !== undefined ? { capabilities: params.capabilities } : {}),
             expectedVersion: params.expectedVersion,
             ...(explicit?.requireReady ? { requireReady: true } : {}),
+            ...(explicit?.firstMessage ? { firstMessage: explicit.firstMessage } : {}),
           },
           session,
         )

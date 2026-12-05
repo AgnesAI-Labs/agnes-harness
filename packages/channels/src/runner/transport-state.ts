@@ -193,6 +193,7 @@ export async function connectAdapterWithRetry(input: {
   backoff?: { baseMs: number; maxMs: number; jitter?: () => number }
   checkpoint?: ChannelCheckpointPort
   maxAttempts: number
+  receiveGroupQuestions?: boolean
   transport: ReturnType<typeof createTransportController>
   onEvent: (event: ChannelEvent) => void
   restore?: () => Promise<void>
@@ -213,6 +214,7 @@ export async function connectAdapterWithRetry(input: {
         log,
         onStateChange: handle.onStateChange,
         ...(handle.checkpoint ? { checkpoint: handle.checkpoint } : {}),
+        ...(input.receiveGroupQuestions ? { receiveGroupQuestions: true } : {}),
       })
       if (transport.isAuthExpired()) {
         await adapter.disconnect().catch(() => undefined)

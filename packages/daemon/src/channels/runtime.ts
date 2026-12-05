@@ -38,7 +38,7 @@ const runChannelRuntime: NonNullable<HostOptions['channelRuntime']> = (provider,
     } finally {
       await client.close().catch(() => undefined)
     }
-  })
+  }, provider.manifest.limits.maxAttachmentBytes)
   return startChannelBridge(provider, init, {
     ...context,
     ...(context.preSendUnavailable ? { preSendUnavailable: context.preSendUnavailable } : {}),

@@ -44,6 +44,8 @@ export function detachPersistedSessionChannels(
               ),
           )
           if (kept.length === state.bindings.length) continue
+          if (state.bindings.some((item) => item?.sessionId === sessionId && item.firstMessage === true))
+            store.delete(`bindings:first:${key}`)
           removed += state.bindings.length - kept.length
           const nextVersion =
             typeof state.version === 'number' && Number.isSafeInteger(state.version) ? state.version + 1 : 1

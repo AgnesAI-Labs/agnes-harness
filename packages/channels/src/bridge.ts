@@ -38,8 +38,8 @@ import {
 import { credentialFingerprint } from './targets.js'
 
 export type { ReadChannelArtifact } from './artifact-delivery.js'
-export type { ChannelBridgeOptions }
 export { prepareChannelCredentialRotation } from './binding-migration.js'
+export type { ChannelBridgeOptions }
 
 export function canRefreshChannelCredentials(instance: ChannelInstance, store: OwnedStore, owner: string) {
   const key = stableBindingKey(instanceStorageKey(owner, instance.id))
@@ -390,7 +390,7 @@ export async function startChannelBridge(
           : binding?.state === 'active'
             ? 'bound'
             : 'available'
-      return { row, workspace, targetId: target.id, version: view.version, state }
+      return { row, workspace, targetId: target.id, chatId: match.chatId, version: view.version, state }
     }
     init.ready()
     return {
@@ -460,6 +460,8 @@ export async function startChannelBridge(
         const workspace = await realpath(session.workspace)
         const row = liveRows().find((row) => row.id === input.instanceId && workspaceAllowed(row, workspace))
         if (!row) throw new Error('Channel workspace differs from session')
+        if (input.firstMessage && !input.requireReady)
+          throw new Error('Initial input requires a verified binding')
         if (!input.requireReady) return row.bindings.change(action, input, session.id, workspace)
         const runner = row.active
         const match =
@@ -469,6 +471,8 @@ export async function startChannelBridge(
           }))
         if (!match || match.row !== row || row.active !== runner || match.state !== 'available')
           throw new Error('Channel direct chat changed before it could be bound')
+        if (input.firstMessage && input.firstMessage.chatId !== match.chatId)
+          throw new Error('Initial channel message does not match the verified direct chat')
         const assertReady = (targetId: string) => {
           if (row.active !== runner || !channelBindingReady(row.bindings, session.id, targetId, workspace))
             throw new Error('Channel routing lane unavailable')
@@ -482,10 +486,13 @@ export async function startChannelBridge(
       },
       async verifiedDirectBinding(instanceId, targetId, session) {
         const match = await findVerifiedDirectTarget(instanceId, session, { targetId })
-        return (
-          match?.state === 'bound' &&
-          channelBindingReady(match.row.bindings, session.id, targetId, match.workspace)
+        if (
+          match?.state !== 'bound' ||
+          !channelBindingReady(match.row.bindings, session.id, targetId, match.workspace)
         )
+          return false
+        await match.row.bindings.retryFirstMessage(session.id, targetId)
+        return channelBindingReady(match.row.bindings, session.id, targetId, match.workspace)
       },
       status() {
         assertCurrent()

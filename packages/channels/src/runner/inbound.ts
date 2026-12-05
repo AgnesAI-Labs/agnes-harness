@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import type { ChannelAuthFirstMessage } from '@agnes/extension-api'
 import { AGNES_ERRORS, attachmentErrorCode } from '@agnes/protocol'
 import { JsonRpcError } from '@agnes/sdk'
 import type {
@@ -74,6 +75,36 @@ export class Inbound {
   }
   ready(key: string): boolean {
     return !this.paused.has(key) && !this.refused.has(key)
+  }
+
+  /** A durably staged binding input retries the same native command, even after losing its reply. */
+  async submitBindingMessage(
+    key: string,
+    sessionId: string,
+    accountId: string,
+    message: ChannelAuthFirstMessage,
+  ) {
+    const session = this.dependencies.cache.current(key)
+    if (session?.id !== sessionId) return false
+    await this.joinParticipant(key, sessionId, {
+      kind: 'channel',
+      channel: this.dependencies.adapter.manifest.id,
+      accountId,
+      userId: message.userId,
+      chatId: message.chatId,
+      chatType: 'dm',
+      raw: {},
+    })
+    try {
+      return await this.submit(
+        session,
+        { sessionKey: key, messageId: message.messageId, content: message.content },
+        false,
+      )
+    } catch {
+      this.safeWarn('channel binding input could not be submitted', { sessionKey: key })
+      return false
+    }
   }
   private readonly lanes = new Map<string, Promise<void>>()
   // Keep refusals even after cache eviction: queued/new messages must never reopen that history.
@@ -240,19 +271,7 @@ export class Inbound {
       },
       credential.userId,
     )
-    if (
-      this.dependencies.joinParticipant !== undefined &&
-      this.dependencies.cache.markParticipant(intent.sessionKey, credential.userId)
-    ) {
-      try {
-        await this.dependencies.joinParticipant(session.id, credential)
-      } catch {
-        // A failed daemon call must remain retryable on the next event. Keeping the optimistic
-        // marker would permanently skip identity binding while continuing to submit messages.
-        this.dependencies.cache.unmarkParticipant(intent.sessionKey, credential.userId)
-        this.safeWarn('channel participant join failed', { sessionKey: intent.sessionKey })
-      }
-    }
+    await this.joinParticipant(intent.sessionKey, session.id, credential)
     if (!isRouteLive()) return
 
     if (intent.kind === 'command' && intent.command !== undefined) {
@@ -317,21 +336,39 @@ export class Inbound {
     }
   }
 
-  private async submit(session: BoundSession, intent: InboundIntent): Promise<void> {
+  private async joinParticipant(sessionKey: string, sessionId: string, credential: ChannelCredential) {
+    if (
+      !this.dependencies.joinParticipant ||
+      !this.dependencies.cache.markParticipant(sessionKey, credential.userId)
+    )
+      return
+    try {
+      await this.dependencies.joinParticipant(sessionId, credential)
+    } catch {
+      this.dependencies.cache.unmarkParticipant(sessionKey, credential.userId)
+      this.safeWarn('channel participant join failed', { sessionKey })
+    }
+  }
+
+  private async submit(
+    session: BoundSession,
+    intent: Pick<InboundIntent, 'sessionKey' | 'messageId' | 'content'>,
+    allowSteer = true,
+  ): Promise<boolean> {
     if (
       !this.canSendAdapter() ||
       this.paused.has(intent.sessionKey) ||
       this.dependencies.cache.current(intent.sessionKey) !== session ||
       !this.canRoute(intent.sessionKey, session)
     )
-      return
-    if (this.refused.has(intent.sessionKey)) return
+      return false
+    if (this.refused.has(intent.sessionKey)) return false
     // Correlation survives queuing and restart. This namespace prevents echo; it grants no authority.
     const options = { commandId: `channel:${commandIdFor(intent.sessionKey, intent.messageId)}` }
-    if (!this.dependencies.queueWhileBusy && this.dependencies.cache.busy(intent.sessionKey)) {
+    if (allowSteer && !this.dependencies.queueWhileBusy && this.dependencies.cache.busy(intent.sessionKey)) {
       try {
         await session.steer(intent.content, options)
-        return
+        return true
       } catch (error) {
         if (!(error instanceof JsonRpcError) || error.code !== AGNES_ERRORS.SESSION_BUSY) throw error
       }
@@ -343,8 +380,9 @@ export class Inbound {
       this.dependencies.cache.current(intent.sessionKey) !== session ||
       !this.canRoute(intent.sessionKey, session)
     )
-      return
+      return false
     await session.followUp(intent.content, options)
+    return true
   }
 
   private safeWarn(message: string, meta?: Record<string, unknown>): void {

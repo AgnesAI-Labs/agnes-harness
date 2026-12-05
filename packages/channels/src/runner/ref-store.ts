@@ -84,6 +84,15 @@ export class RefStore {
       this.db.exec(
         `CREATE TABLE IF NOT EXISTS send_intents (session_key TEXT NOT NULL, session_id TEXT NOT NULL, node_id TEXT NOT NULL, intent_json TEXT NOT NULL, PRIMARY KEY (session_key, session_id, node_id))`,
       )
+      this.db.exec(`CREATE TABLE IF NOT EXISTS turn_attachment_reservations (
+        session_key TEXT NOT NULL,
+        session_id TEXT NOT NULL,
+        delivery_epoch TEXT NOT NULL,
+        turn_seq INTEGER NOT NULL,
+        node_id TEXT NOT NULL,
+        bytes INTEGER NOT NULL,
+        PRIMARY KEY (session_key, session_id, delivery_epoch, turn_seq, node_id)
+      )`)
       this.db.exec(`CREATE TABLE IF NOT EXISTS ref_sessions (
         session_key TEXT NOT NULL,
         session_id TEXT NOT NULL,
@@ -235,6 +244,43 @@ export class RefStore {
       .run(sessionKey, sessionId, nodeId)
   }
 
+  /** Reserve before sending. Retrying an existing delivery uses the same slot and bytes. */
+  reserveTurnAttachment(
+    key: { sessionKey: string; sessionId: string; epoch: string; turnSeq: number; nodeId: string },
+    bytes: number,
+    limits: { files: number; bytes: number },
+  ): boolean {
+    const { sessionKey, sessionId, epoch, turnSeq, nodeId } = key
+    this.db
+      .prepare(`INSERT OR IGNORE INTO turn_attachment_reservations
+      SELECT ?, ?, ?, ?, ?, ? WHERE (
+        SELECT COUNT(*) < ? AND COALESCE(SUM(bytes), 0) + ? <= ?
+        FROM turn_attachment_reservations
+        WHERE session_key = ? AND session_id = ? AND delivery_epoch = ? AND turn_seq = ?
+      )`)
+      .run(
+        sessionKey,
+        sessionId,
+        epoch,
+        turnSeq,
+        nodeId,
+        bytes,
+        limits.files,
+        bytes,
+        limits.bytes,
+        sessionKey,
+        sessionId,
+        epoch,
+        turnSeq,
+      )
+    return (
+      this.db
+        .prepare(`SELECT 1 FROM turn_attachment_reservations
+      WHERE session_key = ? AND session_id = ? AND delivery_epoch = ? AND turn_seq = ? AND node_id = ?`)
+        .get(sessionKey, sessionId, epoch, turnSeq, nodeId) !== undefined
+    )
+  }
+
   retireSession(sessionKey: string, sessionId: string): void {
     if (this.closed) return
     this.db
@@ -263,6 +309,14 @@ export class RefStore {
         .prepare(
           `DELETE FROM send_intents WHERE EXISTS (SELECT 1 FROM ref_sessions s WHERE s.session_key = send_intents.session_key AND s.session_id = send_intents.session_id AND s.retired_at IS NOT NULL AND s.retired_at < ?)`,
         )
+        .run(cutoffMs)
+      this.db
+        .prepare(`DELETE FROM turn_attachment_reservations WHERE EXISTS (
+        SELECT 1 FROM ref_sessions s
+        WHERE s.session_key = turn_attachment_reservations.session_key
+          AND s.session_id = turn_attachment_reservations.session_id
+          AND s.retired_at IS NOT NULL AND s.retired_at < ?
+      )`)
         .run(cutoffMs)
       this.db
         .prepare(`DELETE FROM ref_sessions

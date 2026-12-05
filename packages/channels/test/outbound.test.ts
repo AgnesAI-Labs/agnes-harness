@@ -205,6 +205,134 @@ it('delivers registered post-binding files as native attachments and skips their
   }
 })
 
+it('limits Feishu private deliverables across flushes, revised sources and restarts, and resets the budget for a new turn', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'feishu-output-budget-'))
+  const path = join(directory, 'refs.sqlite')
+  const client = createFakeClient()
+  const cache = new SessionCache(client, { cwd: '/workspace', preset: 'channel' })
+  const { session } = await cache.get('k')
+  const manifest = {
+    ...FAKE_MANIFEST,
+    id: 'feishu',
+    limits: {
+      ...FAKE_MANIFEST.limits,
+      maxAttachmentBytes: 30_000_000,
+      allowedAttachmentMimes: ['application/pdf'],
+      rate: { perAccountPerSec: 10_000 },
+    },
+  }
+  const adapter = new FakeChannel({ manifest })
+  const source = (callSeq: number, sizes: number[], mime = 'application/pdf'): SessionDeliverableSource => ({
+    callSeq,
+    resultSeq: callSeq + 1,
+    toolUseId: `generate-${callSeq}`,
+    structured: {
+      laneId: 'main',
+      owner: 'agnes/media-gen',
+      deliverables: sizes.map((size, index) => ({
+        name: `${callSeq}-${index}.pdf`,
+        description: 'Generated fixture',
+        ref: {
+          sha256: (callSeq * 100 + index).toString(16).padStart(64, '0'),
+          size,
+          mime,
+        },
+      })),
+    },
+  })
+  const retained = source(5, [1])
+  let sources = [source(3, [30_000_000]), retained]
+  const turn = (startSeq: number, endSeq?: number): UITimeline['turns'][number] => ({
+    id: `turn:${startSeq}`,
+    turn: startSeq,
+    startSeq,
+    ...(endSeq === undefined ? {} : { endSeq }),
+    startedAt: '2026-09-12T00:00:00.000Z',
+    status: endSeq === undefined ? 'running' : 'completed',
+    nodeIds: [],
+    usage: {
+      totals: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0 },
+      reasoningComplete: true,
+      billingComplete: true,
+      calls: [],
+    },
+    inherited: false,
+    forkable: true,
+  })
+  Object.assign(session, {
+    deliverables: async ({ afterSeq = 0 } = {}) => ({
+      sessionId: session.id,
+      upto: 28,
+      items: sources.filter(({ resultSeq }) => resultSeq > afterSeq),
+    }),
+    readToolDetail: async () => ({ call: { name: 'generate_image' }, result: { isError: false } }),
+  })
+  const readArtifact = vi.fn<ReadChannelArtifact>(async (_sessionId, _sha256, { deliverable }) => {
+    if (!deliverable) throw new Error('missing registered artifact')
+    return { name: deliverable.name, mime: deliverable.artifact.mime, bytes: new Uint8Array([1]) }
+  })
+  const start = () => {
+    const refs = new RefStore(path)
+    const outbound = new Outbound({
+      adapter,
+      refs,
+      cache,
+      cfg: { outbound: { costLine: false } },
+      caps: adapter.capabilities(),
+      limits: manifest.limits,
+      log,
+      readArtifact,
+      rates: { sessionPerSec: 10_000 },
+    })
+    outbound.attach('k', session, { chatId: 'chat-1', chatType: 'dm' }, 0, false, undefined, {
+      deliveryEpoch: 'binding',
+    })
+    return { refs, outbound }
+  }
+  const names = () =>
+    adapter.sent.flatMap(({ msg }) =>
+      msg.blocks.flatMap((block) => (block.kind === 'file' ? [block.name] : [])),
+    )
+  const notices = () => adapter.sent.flatMap(({ msg }) => msg.blocks.filter((block) => block.kind === 'text'))
+  let active = start()
+  try {
+    client.setTimeline('k', { ...timeline([], 6), turns: [turn(2)] })
+    await active.outbound.flush('k')
+    expect(names()).toEqual(['3-0.pdf', '5-0.pdf'])
+    await active.outbound.stop()
+    active.refs.close()
+
+    // The projection replaces the earlier tool result. Its already delivered bytes still count.
+    sources = [retained, source(7, [1], 'image/svg+xml'), source(9, [30_000_000, 19_999_999, 1, 30_000_001])]
+    client.setTimeline('k', { ...timeline([], 11), turns: [turn(2, 11)] })
+    active = start()
+    await active.outbound.flush('k')
+    await active.outbound.flush('k')
+    expect(names()).toEqual(['3-0.pdf', '5-0.pdf', '9-0.pdf', '9-1.pdf'])
+    expect(readArtifact).toHaveBeenCalledTimes(4)
+    expect(notices()).toEqual([{ kind: 'text', markdown: expect.stringContaining('请在 AGH 中查看') }])
+
+    sources.push(source(13, Array<number>(16).fill(1)))
+    client.setTimeline('k', { ...timeline([], 14), turns: [turn(2, 11), turn(12)] })
+    await active.outbound.flush('k')
+    sources.push(source(15, [1]))
+    client.setTimeline('k', { ...timeline([], 17), turns: [turn(2, 11), turn(12, 17)] })
+    await active.outbound.flush('k')
+    expect(names()).toEqual([
+      '3-0.pdf',
+      '5-0.pdf',
+      '9-0.pdf',
+      '9-1.pdf',
+      ...Array.from({ length: 16 }, (_, i) => `13-${i}.pdf`),
+    ])
+    expect(notices()).toHaveLength(2)
+  } finally {
+    await active.outbound.stop()
+    active.refs.close()
+    rmSync(directory, { recursive: true, force: true })
+  }
+})
+
 it.each([false, true])('only updates previously delivered editable approval cards (%s)', async (edit) => {
   const { adapter, client, outbound, refs, session } = await setup({ caps: { card: edit, edit } })
   const pending: Extract<UITimeline['nodes'][number], { kind: 'approval' }> = {
@@ -1348,7 +1476,7 @@ describe('Outbound', () => {
       await outbound.flush('k')
       expect(readArtifact).toHaveBeenCalledTimes(1)
       expect(readArtifact).toHaveBeenCalledWith(session.id, sha, {
-        maxBytes: 20 * 1024 * 1024,
+        maxBytes: 30_000_000,
         signal: expect.any(AbortSignal),
       })
       expect(adapter.sent).toHaveLength(2)

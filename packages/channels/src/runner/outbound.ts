@@ -10,6 +10,7 @@ import {
   type ChannelDeliverableProgress,
   type ChannelDeliverableSession,
   channelOptionalReadUnavailable,
+  createDeliverableBudget,
   isDeliveredFileSurface,
   readChannelDeliverables,
 } from './deliverables.js'
@@ -407,6 +408,15 @@ export class Outbound {
     }
     const known = this.dependencies.refs.forSession(sessionKey, lane.session.id, lane.chat)
     const messages: Array<{ id: string; message: ChannelMessage }> = []
+    const budget = createDeliverableBudget(this.dependencies, {
+      chatType: lane.chat.chatType,
+      sessionKey,
+      sessionId: lane.session.id,
+      deliveryEpoch: lane.deliveryEpoch,
+      turns: timeline.turns,
+      known,
+      signal: lane.stop.signal,
+    })
     for (const node of timeline.nodes) {
       if (
         lane.interactionsOnly &&
@@ -422,6 +432,7 @@ export class Outbound {
       )
         continue
       if (!this.isCurrent(sessionKey, lane)) return
+      if (budget?.allowsNode(node) === false) continue
       const message = whatToDraw(node, {
         costLine: this.dependencies.cfg.outbound.costLine,
         caps: this.dependencies.caps,
@@ -440,8 +451,10 @@ export class Outbound {
           timeline,
           lane.afterSeq ?? 0,
           lane.stop.signal,
+          budget?.admit,
         )
     if (files) messages.push(...files.messages)
+    if (budget) messages.push(...budget.notices())
     if (lane.session.uiRead) {
       try {
         const page = await lane.session.uiRead()

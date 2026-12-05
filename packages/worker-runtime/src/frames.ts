@@ -39,6 +39,7 @@ export type SessionMethod =
   | 'readDeliverables'
   | 'feedback.draft'
   | 'btw'
+  | 'channels.group.answer'
   | 'refine'
   | 'refineRollback'
   | 'refineSave'

@@ -8,6 +8,39 @@ export function cancelled(): ChannelError {
   return new ChannelError('E_CONNECT_FAILED', 'channel runner startup was cancelled')
 }
 
+/** Track channel work for shutdown with the same capacity limit for all message lanes. */
+export function scheduleInboundTask(
+  pending: Set<Promise<void>>,
+  capacity: number,
+  work: () => Promise<void>,
+  log: { dropped(): void; failed(): void },
+): void {
+  if (pending.size >= capacity) {
+    log.dropped()
+    return
+  }
+  const task = Promise.resolve()
+    .then(work)
+    .catch(log.failed)
+    .finally(() => pending.delete(task))
+  pending.add(task)
+}
+
+export function createChannelClaim(
+  claim: { once(namespace: string, key: string): Promise<boolean> },
+  channel: string,
+  warn: (message: string) => void,
+) {
+  return async (event: ChannelEvent): Promise<boolean> => {
+    try {
+      return await claim.once('channel-event', `${channel}:${event.accountId}:${event.eventId}`)
+    } catch {
+      warn('channel event claim unavailable; treating event as already processed')
+      return false
+    }
+  }
+}
+
 export function nodeHasSlotAction(node: UINode, requestSeq: number, actionId: string): boolean {
   const fills = node.kind === 'tool' ? (node.slots ?? []) : node.kind === 'slot' ? [node.fill] : []
   return fills.some((fill) => {

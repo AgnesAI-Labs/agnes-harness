@@ -293,6 +293,11 @@ A provider with credential configuration alone needs a verified bot binding impl
 before it can offer this workbench action. Published channel services and SDK methods continue
 to serve extensions and existing channel routes.
 
+Outbound attachments default to 20 MiB per file. A plugin can declare `limits.maxAttachmentBytes`
+up to 30,000,000 bytes. Feishu private conversations can receive up to 16 registered files
+and 80,000,000 bytes combined per model turn. AGH retains the originals and sends a notice
+for files beyond the limit. The per-turn reservation lasts through retries and daemon restarts.
+
 ## 12. Artwork and shared UI
 
 manifest.icon is an optional PNG/JPEG base64 data URL generated from packaged artwork, never a remote URL. Maximum complete length is 32768 characters, decoded bytes 24 KiB and total pixels 1048576; prefer square artwork no larger than 512×512. Missing/invalid/failed images use the default channel icon. Provider and adapter must use identical generated manifests. Record provenance and brand rights separately from the code license.

@@ -313,7 +313,7 @@ describe('default durable production artifact projection', () => {
     await item.ownershipTables.close()
   })
 
-  it('enforces session ownership, 20 MiB cap, and bounded multi-chunk reads in createRpcChannelArtifactReader', async () => {
+  it('enforces session ownership and reads chunked artifacts within the default or declared channel cap', async () => {
     const dataDir = await mkdtemp(join(tmpdir(), 'agnes-channel-artifact-reader-'))
     roots.push(dataDir)
     const smallBytes = new TextEncoder().encode('session-a owned payload')
@@ -323,10 +323,13 @@ describe('default durable production artifact projection', () => {
     const multiChunkBytes = new Uint8Array(ARTIFACT_READ_RPC_MAX_BYTES + 128)
     for (let i = 0; i < multiChunkBytes.length; i++) multiChunkBytes[i] = i & 0xff
     const multiSha = createHash('sha256').update(multiChunkBytes).digest('hex')
+    const largeBytes = new Uint8Array(30_000_000)
+    const largeSha = createHash('sha256').update(largeBytes).digest('hex')
     for (const [sha, bytes] of [
       [smallSha, smallBytes],
       [otherSha, otherBytes],
       [multiSha, multiChunkBytes],
+      [largeSha, largeBytes],
     ] as const) {
       const dir = join(dataDir, 'artifacts', 'sha256', sha.slice(0, 2))
       await mkdir(dir, { recursive: true })
@@ -344,7 +347,7 @@ describe('default durable production artifact projection', () => {
     const composed = composeDefaultProductionProjectedArtifactRead(dataDir, {
       artifactAuthority,
       sessionOwnership,
-      limits: { maxArtifactBytes: 25 * 1024 * 1024, maxResponseBytes: 4 * 1024 * 1024 },
+      limits: { maxArtifactBytes: 32 * 1024 * 1024, maxResponseBytes: 4 * 1024 * 1024 },
       operationTimeoutMs: 5_000,
       scopeTimeoutMs: 5_000,
       readTimeoutMs: 5_000,
@@ -380,6 +383,11 @@ describe('default durable production artifact projection', () => {
     await composed.projection.observe(
       'session-b',
       registerEvent(1, otherSha, otherBytes.byteLength, 'application/pdf'),
+      new AbortController().signal,
+    )
+    await composed.projection.observe(
+      'session-a',
+      registerEvent(3, largeSha, largeBytes.byteLength, 'application/pdf'),
       new AbortController().signal,
     )
 
@@ -487,6 +495,26 @@ describe('default durable production artifact projection', () => {
       readArtifact('session-a', oversizedSha, { maxBytes: 30 * 1024 * 1024, signal }),
     ).resolves.toBeNull()
     expect(artifactReadCalls.length).toBe(callsBeforeHuge)
+
+    // An explicit platform limit authorizes the larger artifact, with the same chunk and digest checks.
+    const large = {
+      maxBytes: 30_000_000,
+      signal,
+      deliverable: {
+        name: 'large.pdf',
+        artifact: { sha256: largeSha, size: largeBytes.byteLength, mime: 'application/pdf' },
+      },
+    }
+    await expect(readArtifact('session-a', largeSha, large)).resolves.toBeNull()
+    const declaredReader = createRpcChannelArtifactReader(
+      async (_signal, work) => work(rpcClient),
+      30_000_000,
+    )
+    const result = await declaredReader('session-a', largeSha, large)
+    expect(result).not.toBeNull()
+    const returnedBytes = result?.bytes ?? new Uint8Array()
+    expect(returnedBytes.byteLength).toBe(largeBytes.byteLength)
+    expect(createHash('sha256').update(returnedBytes).digest('hex')).toBe(largeSha)
 
     await artifactTables.close()
     await ownershipTables.close()

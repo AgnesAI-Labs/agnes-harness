@@ -2313,16 +2313,23 @@ it('maps pre-send active.assertCurrent() unload errors to CHANNEL_UNAVAILABLE an
   makeNs('host:channels', 'profile:local-dev').set('@acme/im', ['plugin/im'])
   const chStore = makeNs('plugin/im', 'profile:local-dev:managed:channel')
   chStore.set('bindings:cred:inst1', 'cred-fp-123')
+  chStore.set('bindings:first:bindings:inst1', {
+    messageId: 'initial',
+    chatId: 'c1',
+    userId: 'owner',
+    content: [{ type: 'text', text: 'First private message' }],
+  })
   chStore.set('bindings:inst1', {
     version: 4,
     targets: [{ id: 't1', chatId: 'c1', label: 'Room' }],
     bindings: [
-      { sessionId: 'sess-archived', targetId: 't1', state: 'active' },
+      { sessionId: 'sess-archived', targetId: 't1', state: 'active', firstMessage: true },
       { sessionId: 'sess-keep', targetId: 't2', state: 'active' },
     ],
   })
   expect(detachPersistedSessionChannels(metadata, 'local-dev', 'sess-archived')).toBe(1)
   expect(chStore.get('bindings:cred:inst1')).toBe('cred-fp-123')
+  expect(chStore.get('bindings:first:bindings:inst1')).toBeUndefined()
   expect(chStore.get('bindings:inst1')).toEqual({
     version: 5,
     targets: [{ id: 't1', chatId: 'c1', label: 'Room' }],

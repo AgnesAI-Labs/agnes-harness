@@ -5,6 +5,36 @@ import { encodeFrame } from '../src/supervisor/framing.js'
 import { RemoteSession } from '../src/supervisor/remote-session.js'
 import { handleCommand } from '../src/worker/commands.js'
 
+it('leases the worker for a group answer and discards a response after cancellation', async () => {
+  const response = Promise.withResolvers<unknown>()
+  const commands: Array<{ method: string; params: Record<string, unknown> }> = []
+  const remote = new RemoteSession(
+    'owner-session',
+    'writer',
+    1,
+    {
+      async command(method: string, params: Record<string, unknown>) {
+        commands.push({ method, params })
+        return method === 'abort' ? {} : response.promise
+      },
+    } as never,
+    '/test',
+  )
+  const abort = new AbortController()
+  const answer = remote.answerChannelGroup('public question', abort.signal)
+  expect(remote.running).toBe(true)
+  const [submitted] = commands
+  expect(submitted).toEqual({
+    method: 'channels.group.answer',
+    params: { question: 'public question', runId: expect.stringMatching(/^channel-group:/) },
+  })
+  abort.abort(new Error('group request cancelled'))
+  expect(commands[1]).toEqual({ method: 'abort', params: { runId: submitted?.params.runId } })
+  response.resolve({ text: 'late reply', model: 'm' })
+  await expect(answer).rejects.toThrow('group request cancelled')
+  expect(remote.running).toBe(false)
+})
+
 it('propagates unrelated scan errors and refuses an indivisible oversized row', async () => {
   for (const code of ['SCAN_PAGE_TOO_LARGE', 'UNAUTHORIZED']) {
     const error = { code: -32603, message: 'refused', data: { code } }

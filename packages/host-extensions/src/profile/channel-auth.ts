@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto'
 import type {
   ChannelAdapterLog,
+  ChannelAuthFirstMessage,
   ChannelAuthFlow,
   ChannelAuthStep,
   ChannelConfiguration,
@@ -16,7 +17,8 @@ import type {
   JsonValue,
   PluginCapabilities,
 } from '@agnes/protocol'
-import { inspectJsonData, rpcError as protocolRpcError } from '@agnes/protocol'
+import { inspectJsonData, rpcError as protocolRpcError, validateAgainst } from '@agnes/protocol'
+import { ContentBlock as ContentBlockSchema } from '@agnes/protocol/gen/session-v1'
 
 export const CHANNEL_AUTH_MAX_CONCURRENT = 8
 export const CHANNEL_AUTH_TTL_MS = 300_000
@@ -79,7 +81,11 @@ export type NewChannelAuthResult =
   | Extract<ChannelAuthStepResult, { state: 'failed' }>
 
 type ChannelAuthOperations = Readonly<{
-  start(params: ChannelAuthParams<'start'>, scoped?: true): Promise<ChannelAuthStepResult>
+  start(
+    params: ChannelAuthParams<'start'>,
+    scoped?: true,
+    onFirstMessage?: (message: ChannelAuthFirstMessage) => void,
+  ): Promise<ChannelAuthStepResult>
   poll(params: ChannelAuthParams<'poll'>): Promise<ChannelAuthStepResult>
   submitCode(params: ChannelAuthParams<'submitCode'>): Promise<ChannelAuthStepResult>
   cancel(
@@ -151,6 +157,7 @@ type AuthAttempt = {
   abort: AbortController
   timer: ReturnType<typeof setTimeout>
   credentialStage?: { packageId: string; ttlMs: number }
+  onFirstMessage?: (message: ChannelAuthFirstMessage) => void
   busy: boolean
   closed: boolean
   lastVerifyBounds?: { minLength: number; maxLength: number }
@@ -262,6 +269,29 @@ function parseAccountMeta(raw: unknown): ChannelAuthAccountMeta | undefined {
   return {
     ...(accountId !== undefined ? { accountId } : {}),
     ...(displayName !== undefined ? { displayName } : {}),
+  }
+}
+
+function parseFirstMessage(raw: unknown): ChannelAuthFirstMessage {
+  const checked = inspectJsonData(raw)
+  const message = checked.ok ? checked.value : undefined
+  if (
+    !isPlainObject(message) ||
+    !Array.isArray(message.content) ||
+    message.content.length === 0 ||
+    !message.content.every(
+      (block) =>
+        isPlainObject(block) &&
+        (block.type === 'text' || block.type === 'image' || block.type === 'file') &&
+        validateAgainst(ContentBlockSchema, block).ok,
+    )
+  )
+    throw hostRpcError('INVALID_PARAMS')
+  return {
+    messageId: requireBoundedText(message.messageId, 1, 512),
+    chatId: requireBoundedText(message.chatId, 1, 512),
+    userId: requireBoundedText(message.userId, 1, 512),
+    content: message.content as ChannelAuthFirstMessage['content'],
   }
 }
 
@@ -386,6 +416,10 @@ async function persistCompletedStep(
     const namespace = resolveAuthorizedSecretNamespace(attempt.manifest.id, grants)
     if (!namespace || !secrets.writeSecret) throw hostRpcError('CAPABILITY_DENIED')
     const accountMeta = parseAccountMeta(step.accountMeta)
+    const firstMessage =
+      attempt.onFirstMessage && step.firstMessage !== undefined
+        ? parseFirstMessage(step.firstMessage)
+        : undefined
     const nonce = randomBytes(8).toString('hex')
     const planned = entries.map(([key, value]) => {
       const slug = makeCredentialSlug(attempt.manifest.id, nonce, key)
@@ -427,6 +461,7 @@ async function persistCompletedStep(
     }
     const credentialRefs: Record<string, string> = {}
     for (const item of planned) credentialRefs[item.key] = item.ref
+    if (firstMessage) attempt.onFirstMessage?.(firstMessage)
     await closeAttempt(attempt, 'completed')
     return {
       attemptId: attempt.attemptId,
@@ -628,7 +663,7 @@ export function createChannelAuthManager(deps: ChannelAuthManagerDeps): ChannelA
     finishCredentialStage(attemptId, committed) {
       deps.credentialStages?.finish(attemptId, committed)
     },
-    async start(params, scoped) {
+    async start(params, scoped, onFirstMessage) {
       if (params.bind !== undefined) throw hostRpcError('CAPABILITY_DENIED')
       if (managerClosed) throw hostRpcError('CAPABILITY_DENIED')
       if (attempts.size + pendingStarts.size >= maxConcurrent)
@@ -715,6 +750,7 @@ export function createChannelAuthManager(deps: ChannelAuthManagerDeps): ChannelA
           abort,
           timer,
           ...(scoped ? { credentialStage: { packageId: entry.packageId, ttlMs } } : {}),
+          ...(scoped && onFirstMessage ? { onFirstMessage } : {}),
           busy: false,
           closed: false,
         }

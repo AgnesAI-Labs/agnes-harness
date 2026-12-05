@@ -57,8 +57,12 @@ routing. The bridge puts an exclusive binding on that route at the existing sess
 
 For workbench bot binding, the Host verifies a direct route before the daemon admits an empty
 conversation in the managed Chats workspace. The Host activates the exclusive route before
-returning the session ID. Reauthorizing a connection rechecks the original owner, route and
-conversation. The same identity keeps the same conversation.
+returning the session ID. A provider can include an identity-verified private message in
+`ChannelAuthStep.completed.firstMessage`. The Host checks the raw chat ID against the verified
+route and stores the message with the active binding until its session command is acknowledged.
+The field stays inside the Host and uses the existing 64 KiB metadata entry limit. Reauthorizing a
+connection rechecks the original owner, route and conversation. The same identity keeps the same
+conversation.
 
 The same-origin Web relay accepts catalog reads, connection overview, QR bot binding,
 reauthorization and approved removal. The backend checks ownership, workspace, native receipts

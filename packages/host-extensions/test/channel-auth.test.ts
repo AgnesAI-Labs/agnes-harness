@@ -89,6 +89,13 @@ describe('createChannelAuthManager', () => {
     async (scoped) => {
       const botCanary = ['canary', 'wechat', 'bot', '99142'].join('-')
       const refreshCanary = ['canary', 'wechat', 'ref', '77321'].join('-')
+      const firstMessage = {
+        messageId: 'first',
+        chatId: 'direct-chat',
+        userId: 'owner',
+        content: [{ type: 'text' as const, text: 'First private message' }],
+      }
+      const capture = vi.fn()
       const steps: ChannelAuthStep[] = [
         {
           state: 'qr',
@@ -111,6 +118,7 @@ describe('createChannelAuthManager', () => {
             state: 'completed',
             credentials: { botToken: botCanary, refreshToken: refreshCanary },
             accountMeta: { accountId: 'acct-42', displayName: 'Alice Bot' },
+            firstMessage,
           }
         },
         cancel: vi.fn(async () => {}),
@@ -124,6 +132,7 @@ describe('createChannelAuthManager', () => {
       const first = await manager.start(
         { extension: 'plugin/wechat', mode: 'qr', config: { region: 'cn' } },
         scoped,
+        capture,
       )
       expect(first).toMatchObject({
         state: 'qr',
@@ -169,6 +178,7 @@ describe('createChannelAuthManager', () => {
       expect(stored.get(done.credentialRefs.botToken!)).toBe(botCanary)
       expect(stored.get(done.credentialRefs.refreshToken!)).toBe(refreshCanary)
       if (scoped) {
+        expect(capture).toHaveBeenCalledExactlyOnceWith(firstMessage)
         expect(stages.reserve).toHaveBeenCalledExactlyOnceWith({
           attemptId: first.attemptId,
           extension: 'plugin/wechat',
@@ -179,6 +189,7 @@ describe('createChannelAuthManager', () => {
         expect(stages.reserve).toHaveBeenCalledBefore(vi.mocked(writeSecret))
         expect(stages.reap).toHaveBeenCalled()
       } else {
+        expect(capture).not.toHaveBeenCalled()
         expect(stages.reserve).not.toHaveBeenCalled()
         expect(stages.reap).not.toHaveBeenCalled()
       }
@@ -187,6 +198,7 @@ describe('createChannelAuthManager', () => {
       const serialized = JSON.stringify(done)
       expect(serialized).not.toContain(botCanary)
       expect(serialized).not.toContain(refreshCanary)
+      expect(serialized).not.toContain(firstMessage.content[0]!.text)
       expect('credentials' in done).toBe(false)
 
       // Completed attempt is cleaned up immediately.

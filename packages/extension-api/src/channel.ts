@@ -4,6 +4,7 @@ import type {
   ChannelAdapter,
   ChannelAdapterLog,
   ChannelAuthAccountMeta,
+  ChannelAuthFirstMessage,
   ChannelAuthFlow,
   ChannelAuthMode,
   ChannelAuthPublicStep,
@@ -19,6 +20,7 @@ import { defineKind, type ProviderIdentity } from './provider-kind.js'
 export type {
   ChannelAdapterLog,
   ChannelAuthAccountMeta,
+  ChannelAuthFirstMessage,
   ChannelAuthFlow,
   ChannelAuthMode,
   ChannelAuthPublicStep,
@@ -135,6 +137,8 @@ export interface ChannelRuntime {
       expectedVersion: number
       /** The trusted bot connection flow requires a live routing lane before completing. */
       requireReady?: true
+      /** Authenticated initial input from the Host's new bot binding operation. */
+      firstMessage?: ChannelAuthFirstMessage
     },
     session: { id: string; workspace: string },
   ): Promise<JsonValue>

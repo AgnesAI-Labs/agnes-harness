@@ -11,6 +11,7 @@ import type {
   ChannelCredential,
   DecisionCommandReceipt,
   JsonValue,
+  SessionBtwResult,
   UiActionParams,
   UiActionReceipt,
 } from '@agnes/protocol'
@@ -66,6 +67,11 @@ export type ChannelRuntimeFactory = ((
 export interface ChannelInteractionPort {
   surface(params: UiActionParams, credential: ChannelCredential): Promise<UiActionReceipt>
   approval(params: ApprovalDecideParams, credential: ChannelCredential): Promise<DecisionCommandReceipt>
+  groupQuestion?(
+    params: { sessionId: string; question: string },
+    credential: ChannelCredential,
+    signal: AbortSignal,
+  ): Promise<SessionBtwResult>
 }
 export type ChannelInteractionsFactory = (caller: {
   owner: string
