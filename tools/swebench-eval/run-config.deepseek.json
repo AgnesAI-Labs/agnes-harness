@@ -1,0 +1,12 @@
+{
+  "provider": "swebench-eval",
+  "api": "openai-completions",
+  "upstream": "https://agrouter-test.agnes-ai.com/v1",
+  "model": "deepseek-v4.1-flash-1017",
+  "keyEnv": "RSI_EVAL_API_KEY",
+  "prices": { "input": 0.27, "output": 1.1, "cacheRead": 0.07, "cacheWrite": 0 },
+  "pricesAssumed": "the #20/#21 baseline report's assumed deepseek prices, USD per 1M tokens",
+  "proxyPort": 4731,
+  "contextWindow": 128000,
+  "maxOutputTokens": 8192
+}
