@@ -1,0 +1,25 @@
+{
+  "rule": "sorted task ids of test_normal, random.Random(29).shuffle, first 15",
+  "split": "test_normal",
+  "splitFileSha256": "c3af41497b6f2f0860a2ff8c09b335dca527e2cf48e59b4aabdb301b6b68db8f",
+  "eligible": 168,
+  "seed": 29,
+  "count": 15,
+  "chosen": [
+    "ccf4b82_2",
+    "cef9191_1",
+    "0a9d82a_3",
+    "90adc3f_2",
+    "13547f5_3",
+    "ffe6d5e_3",
+    "21abae1_2",
+    "32616b5_2",
+    "c77c005_1",
+    "2c544f9_3",
+    "b6d1104_2",
+    "21abae1_1",
+    "552869a_3",
+    "31dc501_3",
+    "83a7951_3"
+  ]
+}

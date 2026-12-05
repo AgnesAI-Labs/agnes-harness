@@ -1,0 +1,62 @@
+{
+  "manifestVersion": "frozen-29-appworld-v1",
+  "item": "#29 SuperAgent eval, AppWorld leg: 15 test_normal tasks, direct AGH, k=1",
+  "arm": "A = develop bb4b55ad6 (bundled plugin version); arm B reruns this file unchanged on its own build",
+  "aghCommit": "bb4b55ad6",
+  "appworld": {
+    "package": "appworld==0.1.3.post1",
+    "python": "3.11",
+    "data": "appworld download data (data-0.1.0.bundle)",
+    "split": "test_normal",
+    "splitFileSha256": "c3af41497b6f2f0860a2ff8c09b335dca527e2cf48e59b4aabdb301b6b68db8f",
+    "worldDefaults": "AppWorld(task_id, experiment_name) with library defaults (raise_on_unsafe_syntax, timeout 100 s, max_interactions 1000)",
+    "experiment": "agh29-appworld-A"
+  },
+  "selection": {
+    "file": "selection/selection.json",
+    "rule": "sorted task ids of test_normal, random.Random(29).shuffle, first 15",
+    "seed": 29,
+    "tasksFile": "selection/tasks.txt",
+    "tasksSha256": "8bd01d823fbf2f3784ed1a1dd3917bb18c9dcf023931c53e3e3187d80b8c59a6",
+    "taskIds": [
+      "ccf4b82_2",
+      "cef9191_1",
+      "0a9d82a_3",
+      "90adc3f_2",
+      "13547f5_3",
+      "ffe6d5e_3",
+      "21abae1_2",
+      "32616b5_2",
+      "c77c005_1",
+      "2c544f9_3",
+      "b6d1104_2",
+      "21abae1_1",
+      "552869a_3",
+      "31dc501_3",
+      "83a7951_3"
+    ]
+  },
+  "runConfig": "../swebench-eval/run-config.deepseek.json (same file as the SWE-bench leg; run.sh moves only the proxy port, +50)",
+  "runConfigSha256": "b4cffad7dab8bf04f114433667c1349d0c38710e417dd3869b875cc976f7113d",
+  "model": "deepseek-v4.1-flash-1017",
+  "modelParams": { "api": "openai-completions", "contextWindow": 128000, "maxTokens": 8192, "reasoning": false },
+  "gateway": "rsi-eval gateway (agrouter-test), key from ~/.config/rsi-eval/env",
+  "prices": "run-config prices (input 0.27 / output 1.1 / cacheRead 0.07 / cacheWrite 0 USD per 1M), pricesAssumed as in the SWE-bench report",
+  "agh": {
+    "boot": "bootLocal --standalone",
+    "preset": "standard",
+    "permission": "full-access",
+    "unattended": true,
+    "memory": "default (off)",
+    "refinement": "off",
+    "toolFilter": { "deny": ["web_fetch", "web_search"], "note": "web_search is only registered with a search backend; result.json records the filter actually applied" }
+  },
+  "integration": "agent's cwd = empty folder with aw-exec; aw-exec POSTs code to world_server.py (127.0.0.1, POST /execute only) which calls world.execute(code)",
+  "prompt": "run.ts PROMPT (task instruction, supervisor and world date in a fixed template); sha256 in each run-manifest",
+  "network": "web tools denied; swebench-eval NETWORK_ENV is set in the host process as in the SWE-bench leg, but AGH's shell tool passes only a fixed env floor (PATH, HOME, ...) to commands, so it does not reach them; shell URLs audited (webCalls)",
+  "audit": "per run: webCalls, suspectCalls (AppWorld root, ground_truth, package, port), awExecCalls",
+  "limits": { "timeoutMs": 1800000, "maxRequests": 150, "budgetUsd": 3 },
+  "retry": "a task the infrastructure ended (gateway failure, host error, verifier block) is redone once, as in swebench-eval",
+  "scoring": "official evaluator: appworld evaluate <experiment> agh29_15 (dataset file = selection/tasks.txt); metric task_goal_completion (share of tasks whose tests all pass)",
+  "k": 1
+}

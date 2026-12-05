@@ -1,0 +1,46 @@
+#!/usr/bin/env python3
+"""Runs Python code in the AppWorld task world and prints the output (#29 AppWorld eval, agent-side CLI).
+
+    ./aw-exec <<'EOF'
+    print(apis.api_docs.show_app_descriptions())
+    EOF
+    ./aw-exec -c 'print(1 + 1)'
+    ./aw-exec path/to/file.py
+
+The code runs in the world's persistent Python session (variables survive between calls; `apis` is
+predefined). The runner copies this file into the agent's working directory with the world's URL
+written in (the agent's shell does not inherit the runner's environment; AW_EXEC_URL overrides it).
+Standard library only, so any python3 can run it.
+"""
+
+import json
+import os
+import sys
+import urllib.request
+
+url = os.environ.get("AW_EXEC_URL") or "__AW_EXEC_URL__"
+if url.startswith("__"):
+    sys.exit("aw-exec: no world URL (the runner writes it in; or set AW_EXEC_URL)")
+if len(sys.argv) >= 3 and sys.argv[1] == "-c":
+    code = sys.argv[2]
+elif len(sys.argv) == 2 and sys.argv[1] not in ("-h", "--help"):
+    with open(sys.argv[1]) as f:
+        code = f.read()
+elif len(sys.argv) == 1:
+    code = sys.stdin.read()
+else:
+    sys.exit(__doc__)
+request = urllib.request.Request(
+    url.rstrip("/") + "/execute",
+    data=json.dumps({"code": code}).encode(),
+    headers={"Content-Type": "application/json"},
+    method="POST",
+)
+opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+try:
+    with opener.open(request, timeout=600) as response:
+        print(json.loads(response.read())["output"])
+except urllib.error.HTTPError as error:
+    sys.exit(f"aw-exec: HTTP {error.code}: {error.read().decode(errors='replace')}")
+except OSError as error:
+    sys.exit(f"aw-exec: cannot reach the AppWorld world at {url}: {error}")
