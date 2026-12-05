@@ -286,6 +286,8 @@ export type ChannelAuthStartInput = {
   config: JsonValue
   signal: AbortSignal
   log: ChannelAdapterLog
+  /** After verifying the published bot and its owner, start the private-message phase and get its deadline in epoch milliseconds. */
+  beginPrivateMessageWait?: () => number
 }
 
 export interface ChannelAuthFlow {
@@ -343,6 +345,8 @@ export interface ChannelAdapter {
   credentialOf(event: ChannelEvent): ChannelCredential
   /** Rechecks whether the original group permits an assistant reply. */
   verifyGroupQuestion?(event: MessageEvent, signal: AbortSignal): Promise<boolean>
+  /** Recent messages visible to the same group or topic, after platform authorization. */
+  readGroupQuestionContext?(event: MessageEvent, signal: AbortSignal): Promise<string[]>
   syncDirectory?(options: { since?: string; signal: AbortSignal }): AsyncIterable<DirectoryEntry>
   capabilities(): ChannelCapabilities
   // Optional reads, each declared in `capabilities().read`. Messages have the shape of live events.

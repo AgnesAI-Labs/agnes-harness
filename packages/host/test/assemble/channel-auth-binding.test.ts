@@ -1,8 +1,15 @@
 import { realpath } from 'node:fs/promises'
-import type { ChannelConfiguration, ChannelRuntime, Logger } from '@agnes/extension-api'
 import type {
-  ChannelAuthManager,
-  ChannelAuthProviderEntry,
+  ChannelAuthStartInput,
+  ChannelConfiguration,
+  ChannelRuntime,
+  Logger,
+} from '@agnes/extension-api'
+import {
+  CHANNEL_AUTH_TTL_MS,
+  type ChannelAuthManager,
+  type ChannelAuthProviderEntry,
+  createChannelAuthManager,
 } from '@agnes/host-extensions/profile/channel-auth'
 import { configurationRevision, type ProfileServiceReceipt } from '@agnes/protocol'
 import { expect, it, vi } from 'vitest'
@@ -66,6 +73,83 @@ function setup(finish: Parameters<typeof createChannelAuthBinding>[0]['finish'],
 
 const bind = { sessionId: 'session-one' }
 const workspace = '/workspace'
+
+it.each([undefined, 'qr-feishu'])(
+  'keeps the Feishu private-message wait alive through both original QR deadlines (instanceId=%s)',
+  async (instanceId) => {
+    vi.useFakeTimers()
+    const lifetime = new AbortController()
+    let beginPrivateMessageWait: ChannelAuthStartInput['beginPrivateMessageWait']
+    let showingQr = true
+    const entry = {
+      extension: 'plugin/feishu',
+      packageId: '@fixture/feishu',
+      manifest: {
+        id: 'feishu',
+        auth: { modes: ['qr'], sessionBinding: true },
+      } as ChannelAuthProviderEntry['manifest'],
+      sessionBinding: {
+        accountKey: () => undefined,
+        configuration: () => ({ instances: [] }),
+        status: () => ({ state: 'active' }),
+        configure: async () => {},
+      },
+      assertCurrent() {},
+      async startAuth(input) {
+        beginPrivateMessageWait = input.beginPrivateMessageWait
+        return {
+          async next() {
+            if (!showingQr) return { state: 'scanned', hint: 'Send a private message' }
+            showingQr = false
+            return {
+              state: 'qr',
+              qrPayload: 'synthetic-qr',
+              expiresAt: new Date(Date.now() + CHANNEL_AUTH_TTL_MS).toISOString(),
+            }
+          },
+        }
+      },
+    } satisfies ChannelAuthProviderEntry
+    const auth = createChannelAuthManager({ providers: new Map([[entry.extension, () => entry]]) })
+    const control = createChannelAuthBinding({
+      auth,
+      approvals: {
+        request: async ({ attemptId }) => ({ state: 'approval-required', operationId: attemptId }),
+        poll: async (operationId) => ({ state: 'completed', operationId }),
+      },
+      provider: () => entry,
+      authorize: async () => {},
+      finish: async () => ({ instanceId: 'qr-feishu' }),
+      signal: lifetime.signal,
+    })
+    try {
+      const scope = { ...bind, ...(instanceId ? { instanceId } : {}) }
+      const initial = await control.start(
+        { extension: entry.extension, mode: 'qr', bind: scope },
+        workspace,
+        instanceId ? undefined : 'b'.repeat(32),
+      )
+      const request = { attemptId: initial.attemptId, bind: scope }
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(await control.poll(request, workspace)).toMatchObject({ state: 'qr' })
+      await vi.advanceTimersByTimeAsync(CHANNEL_AUTH_TTL_MS - 2_000)
+      expect(beginPrivateMessageWait?.()).toBe(Date.now() + CHANNEL_AUTH_TTL_MS)
+      const deadline = beginPrivateMessageWait?.()
+      await vi.advanceTimersByTimeAsync(2_001)
+      expect(await control.poll(request, workspace)).toMatchObject({ state: 'scanned' })
+      expect(beginPrivateMessageWait?.()).toBe(deadline)
+      await vi.advanceTimersByTimeAsync(CHANNEL_AUTH_TTL_MS - 2_001)
+      await expect(control.poll(request, workspace)).rejects.toMatchObject({
+        data: { reason: 'CHANNEL_AUTH_NOT_FOUND' },
+      })
+      expect(() => beginPrivateMessageWait?.()).toThrow()
+    } finally {
+      lifetime.abort()
+      await auth.close()
+      vi.useRealTimers()
+    }
+  },
+)
 
 it.each([
   {

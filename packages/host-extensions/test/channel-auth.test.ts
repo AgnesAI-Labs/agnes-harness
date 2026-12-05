@@ -1,4 +1,4 @@
-import type { ChannelAuthFlow, ChannelAuthStep } from '@agnes/extension-api'
+import type { ChannelAuthFlow, ChannelAuthStartInput, ChannelAuthStep } from '@agnes/extension-api'
 import type { ChannelManifest, PluginCapabilities } from '@agnes/protocol'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
@@ -38,6 +38,7 @@ function makeFixture(opts: {
   writeSecret?: (ref: string, value: string) => Promise<void>
   removeSecret?: (ref: string) => Promise<void>
   credentialStages?: ChannelAuthCredentialStages
+  sessionBinding?: ChannelAuthProviderEntry['sessionBinding']
 }) {
   const stored = new Map<string, string>()
   const writeSecret =
@@ -60,6 +61,7 @@ function makeFixture(opts: {
     },
     assertCurrent: opts.assertCurrent ?? (() => {}),
     ...(opts.startAuth ? { startAuth: opts.startAuth } : {}),
+    ...(opts.sessionBinding ? { sessionBinding: opts.sessionBinding } : {}),
   }
   const providers = new Map<string, () => ChannelAuthProviderEntry>([
     [
@@ -132,7 +134,7 @@ describe('createChannelAuthManager', () => {
       const first = await manager.start(
         { extension: 'plugin/wechat', mode: 'qr', config: { region: 'cn' } },
         scoped,
-        capture,
+        { firstMessage: capture },
       )
       expect(first).toMatchObject({
         state: 'qr',
@@ -205,6 +207,55 @@ describe('createChannelAuthManager', () => {
       await expect(manager.poll({ attemptId: first.attemptId })).rejects.toMatchObject({
         data: { code: 'SEMANTIC_REJECTED' },
       })
+    },
+  )
+
+  it.each([
+    { provider: 'wechat', scoped: true, automatic: true, enabled: false },
+    { provider: 'feishu', scoped: undefined, automatic: true, enabled: false },
+    { provider: 'feishu', scoped: true, automatic: false, enabled: false },
+    { provider: 'feishu', scoped: true, automatic: true, enabled: true },
+  ] as const)(
+    'limits private-message wait to eligible Feishu QR ($provider, $scoped, $automatic)',
+    async ({ provider, scoped, automatic, enabled }) => {
+      vi.useFakeTimers()
+      let wait: ChannelAuthStartInput['beginPrivateMessageWait']
+      const cancel = vi.fn(async () => {})
+      const { manager } = makeFixture({
+        manifest: makeManifest({
+          id: provider,
+          auth: { modes: ['qr'], default: 'qr', credentialKeys: ['botToken'], sessionBinding: true },
+        }),
+        ...(automatic
+          ? {
+              sessionBinding: {
+                accountKey: () => undefined,
+                configuration: () => ({ instances: [] }),
+                status: () => ({ state: 'active' }),
+                configure: async () => {},
+              },
+            }
+          : {}),
+        async startAuth(input) {
+          wait = input.beginPrivateMessageWait
+          return {
+            async next() {
+              return { state: 'qr', qrPayload: 'test', expiresAt: EXPIRES_AT }
+            },
+            cancel,
+          }
+        },
+      })
+      const first = await manager.start({ extension: 'plugin/wechat', mode: 'qr' }, scoped)
+      if (enabled) {
+        expect(wait?.()).toBe(Date.now() + CHANNEL_AUTH_TTL_MS)
+        await manager.cancel({ attemptId: first.attemptId })
+        expect(() => wait?.()).toThrow()
+      } else {
+        expect(wait).toBeUndefined()
+        await vi.advanceTimersByTimeAsync(CHANNEL_AUTH_TTL_MS)
+      }
+      expect(cancel).toHaveBeenCalledOnce()
     },
   )
 

@@ -60,9 +60,11 @@ conversation in the managed Chats workspace. The Host activates the exclusive ro
 returning the session ID. A provider can include an identity-verified private message in
 `ChannelAuthStep.completed.firstMessage`. The Host checks the raw chat ID against the verified
 route and stores the message with the active binding until its session command is acknowledged.
-The field stays inside the Host and uses the existing 64 KiB metadata entry limit. Reauthorizing a
-connection rechecks the original owner, route and conversation. The same identity keeps the same
-conversation.
+The field stays inside the Host and uses the existing 64 KiB metadata entry limit. After Feishu
+confirms the published bot and its owner, a scoped QR flow can invoke `beginPrivateMessageWait`
+to start one five-minute private-message window. The callback returns the Host deadline as an epoch
+timestamp in milliseconds. Reauthorizing a connection rechecks the original owner, route and
+conversation. The same identity keeps the same conversation.
 
 The same-origin Web relay accepts catalog reads, connection overview, QR bot binding,
 reauthorization and approved removal. The backend checks ownership, workspace, native receipts

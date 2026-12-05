@@ -116,6 +116,8 @@ New Feishu and Lark bindings open their new conversations when the binding compl
 
 With a compatible Feishu channel plugin, the ordinary text message that confirms a new binding also starts the first task. Send attachments after binding. An authorized bot in an internal group can answer a text question when mentioned, or summarize text supplied with `/summarize`. It replies to the original message or topic. The group question uses the bound conversation's model and budget in isolation from its private history and tools.
 
+When the bot is ready and the binding screen asks for a private message, Feishu and Lark give you five minutes to send it. An app with approved history permissions can use recent public text from the same group or topic. The binding owner can use `/deliver` followed by one registered deliverable filename per line to send those originals to the original group or topic.
+
 ### Attach files and images
 
 Click the paperclip beside Send, paste files, or drag them onto the composer. Up to 50 attachments are accepted, including empty files. Files and images upload originals in sequential 1 MiB chunks with progress, verification and Cancel. Originals are limited to 100 MiB per file and message; PNG/JPEG visual originals are additionally limited to 20 MiB and 64 million pixels. An interrupted upload can resume in the same live worker by selecting Retry; a worker restart requires a new upload. Intake expires after 30 minutes and is cleared on session close. Reloading the page requires selecting the source again. Generic files retain their declared MIME; visual images are validated against their bytes.

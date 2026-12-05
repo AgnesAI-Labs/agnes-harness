@@ -8,7 +8,11 @@ import type {
   NewChannelAuthResult,
   PreparedChannelAuthStep,
 } from '@agnes/host-extensions/profile/channel-auth'
-import { CHANNEL_AUTH_MAX_CONCURRENT, CHANNEL_AUTH_TTL_MS } from '@agnes/host-extensions/profile/channel-auth'
+import {
+  CHANNEL_AUTH_MAX_CONCURRENT,
+  CHANNEL_AUTH_TTL_MS,
+  createChannelAuthDeadline,
+} from '@agnes/host-extensions/profile/channel-auth'
 import { type ChannelAuthStepResult, type ProfileServiceReceipt, rpcError } from '@agnes/protocol'
 
 type BindingScope = { id: string; workspace: string; instanceId?: string }
@@ -37,6 +41,7 @@ type Attempt = {
   session: BindingScope
   entry: ChannelAuthProviderEntry
   abort: AbortController
+  deadline: ReturnType<typeof createChannelAuthDeadline>
   innerId?: string
   firstMessage?: ChannelAuthFirstMessage
   busy: boolean
@@ -153,15 +158,20 @@ function prepareNewBinding(
 }
 
 function startScopedAuth(auth: ChannelAuthManager, attempt: Attempt) {
-  return auth.start(
-    { extension: attempt.entry.extension, mode: 'qr' },
-    true,
-    attempt.initial
-      ? (message) => {
-          attempt.firstMessage = message
+  return auth.start({ extension: attempt.entry.extension, mode: 'qr' }, true, {
+    ...(attempt.initial
+      ? {
+          firstMessage(message) {
+            attempt.firstMessage = message
+          },
         }
-      : undefined,
-  )
+      : {}),
+    privateMessageWait(deadline) {
+      attempt.abort.signal.throwIfAborted()
+      attempt.deadline.assertActive()
+      attempt.deadline.schedule(deadline)
+    },
+  })
 }
 
 /** Pins native approval and the private login attempt to a single daemon-authorized session. */
@@ -291,20 +301,20 @@ export function createChannelAuthBinding(deps: ChannelAuthBindingDeps): ChannelA
       }
       if (attempts.size >= CHANNEL_AUTH_MAX_CONCURRENT)
         throw rpcError('OVERLOADED', { reason: 'CHANNEL_AUTH_LIMIT' })
+      const deadline = createChannelAuthDeadline(CHANNEL_AUTH_TTL_MS, () => {
+        if (attempt.committing && attempt.busy) attempt.timedOut = true
+        else stop(attempt)
+      })
       const attempt: Attempt = {
         id: newSessionAttemptId ?? randomBytes(16).toString('hex'),
         session,
         entry,
         abort: new AbortController(),
+        deadline,
         busy: false,
       }
       attempts.set(attempt.id, attempt)
-      const timer = setTimeout(() => {
-        if (attempt.committing && attempt.busy) attempt.timedOut = true
-        else stop(attempt)
-      }, CHANNEL_AUTH_TTL_MS)
-      timer.unref?.()
-      attempt.abort.signal.addEventListener('abort', () => clearTimeout(timer), { once: true })
+      attempt.abort.signal.addEventListener('abort', () => deadline.close(), { once: true })
       const initial = (async (): Promise<ChannelAuthStepResult> => {
         try {
           const receipt = await deps.approvals.request(

@@ -19,6 +19,9 @@ import type {
 } from '@agnes/protocol'
 import { inspectJsonData, rpcError as protocolRpcError, validateAgainst } from '@agnes/protocol'
 import { ContentBlock as ContentBlockSchema } from '@agnes/protocol/gen/session-v1'
+import { createChannelAuthDeadline, createPrivateMessageWait } from './channel-auth-deadline.js'
+
+export { createChannelAuthDeadline } from './channel-auth-deadline.js'
 
 export const CHANNEL_AUTH_MAX_CONCURRENT = 8
 export const CHANNEL_AUTH_TTL_MS = 300_000
@@ -80,11 +83,16 @@ export type NewChannelAuthResult =
   | (Extract<ChannelAuthStepResult, { state: 'bound' }> & { sessionId: string })
   | Extract<ChannelAuthStepResult, { state: 'failed' }>
 
+type ScopedAuthCallbacks = {
+  firstMessage?(message: ChannelAuthFirstMessage): void
+  privateMessageWait?(deadline: number): void
+}
+
 type ChannelAuthOperations = Readonly<{
   start(
     params: ChannelAuthParams<'start'>,
     scoped?: true,
-    onFirstMessage?: (message: ChannelAuthFirstMessage) => void,
+    callbacks?: ScopedAuthCallbacks,
   ): Promise<ChannelAuthStepResult>
   poll(params: ChannelAuthParams<'poll'>): Promise<ChannelAuthStepResult>
   submitCode(params: ChannelAuthParams<'submitCode'>): Promise<ChannelAuthStepResult>
@@ -155,7 +163,7 @@ type AuthAttempt = {
   assertCurrent: () => void
   flow: ChannelAuthFlow
   abort: AbortController
-  timer: ReturnType<typeof setTimeout>
+  deadline: ReturnType<typeof createChannelAuthDeadline>
   credentialStage?: { packageId: string; ttlMs: number }
   onFirstMessage?: (message: ChannelAuthFirstMessage) => void
   busy: boolean
@@ -580,7 +588,7 @@ export function createChannelAuthManager(deps: ChannelAuthManagerDeps): ChannelA
   const closeAttempt = async (attempt: AuthAttempt, reason: string): Promise<void> => {
     if (attempt.closed) return
     attempt.closed = true
-    clearTimeout(attempt.timer)
+    attempt.deadline.close()
     if (attempts.get(attempt.attemptId) === attempt) attempts.delete(attempt.attemptId)
     if (!attempt.abort.signal.aborted) attempt.abort.abort(reason)
     await cancelFlowOnce(attempt.flow, stepTimeoutMs)
@@ -663,7 +671,7 @@ export function createChannelAuthManager(deps: ChannelAuthManagerDeps): ChannelA
     finishCredentialStage(attemptId, committed) {
       deps.credentialStages?.finish(attemptId, committed)
     },
-    async start(params, scoped, onFirstMessage) {
+    async start(params, scoped, callbacks) {
       if (params.bind !== undefined) throw hostRpcError('CAPABILITY_DENIED')
       if (managerClosed) throw hostRpcError('CAPABILITY_DENIED')
       if (attempts.size + pendingStarts.size >= maxConcurrent)
@@ -694,11 +702,24 @@ export function createChannelAuthManager(deps: ChannelAuthManagerDeps): ChannelA
       const pendingEntry = { extension: entry.extension, abort }
       pendingStarts.add(pendingEntry)
       let attempt: AuthAttempt | undefined
-      const timer = setTimeout(() => {
+      const deadline = createChannelAuthDeadline(ttlMs, () => {
         if (attempt) void closeAttempt(attempt, 'timeout')
         else abort.abort('timeout')
-      }, ttlMs)
-      timer.unref?.()
+      })
+      const privateMessageWait =
+        scoped &&
+        params.mode === 'qr' &&
+        entry.manifest.id === 'feishu' &&
+        entry.manifest.auth.sessionBinding &&
+        entry.sessionBinding
+          ? createPrivateMessageWait(
+              entry,
+              abort.signal,
+              deadline,
+              CHANNEL_AUTH_TTL_MS,
+              callbacks?.privateMessageWait,
+            )
+          : undefined
       const startTimer = setTimeout(() => abort.abort('start-timeout'), stepTimeoutMs)
       startTimer.unref?.()
       let producedFlow: ChannelAuthFlow | undefined
@@ -714,6 +735,7 @@ export function createChannelAuthManager(deps: ChannelAuthManagerDeps): ChannelA
             config: configChecked.value,
             signal: abort.signal,
             log: createAuthLog(deps.log, entry.extension, entry.manifest.id),
+            ...(privateMessageWait ? { beginPrivateMessageWait: privateMessageWait } : {}),
           }),
         )
         void startPromise
@@ -748,15 +770,15 @@ export function createChannelAuthManager(deps: ChannelAuthManagerDeps): ChannelA
           assertCurrent: entry.assertCurrent,
           flow,
           abort,
-          timer,
+          deadline,
           ...(scoped ? { credentialStage: { packageId: entry.packageId, ttlMs } } : {}),
-          ...(scoped && onFirstMessage ? { onFirstMessage } : {}),
+          ...(scoped && callbacks?.firstMessage ? { onFirstMessage: callbacks.firstMessage } : {}),
           busy: false,
           closed: false,
         }
         attempts.set(attemptId, attempt)
       } catch (error) {
-        clearTimeout(timer)
+        deadline.close()
         let current = true
         try {
           entry.assertCurrent()

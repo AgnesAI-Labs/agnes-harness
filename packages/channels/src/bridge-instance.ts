@@ -20,6 +20,7 @@ import { type ChannelSubscriptionsPort, createSubscriptionRouter, fromBot } from
 import { createInstanceCheckpointPort } from './checkpoint.js'
 import { decideAttention } from './runner/attention.js'
 import type { RunnerConfig } from './runner/config.js'
+import { readGroupArtifactDelivery } from './runner/group-artifact-delivery.js'
 import { createGroupQuestionHandler } from './runner/group-question.js'
 import { createRunner, type Runner, type RunnerDeps, type RunnerLog } from './runner/runner.js'
 import { createRunnerSupervisor } from './runner/supervisor.js'
@@ -36,6 +37,7 @@ const READ_IO_METHODS = new Set<PropertyKey>([
   'listMembers',
   'listChats',
   'verifyGroupQuestion',
+  'readGroupQuestionContext',
 ])
 const PLATFORM_IO_METHODS = new Set<PropertyKey>(['send', 'update', 'react', ...READ_IO_METHODS])
 
@@ -541,6 +543,7 @@ export async function startInstanceRow(input: {
         const checkpoint = createInstanceCheckpointPort(init.store, key, assertRowCurrent)
         const groupAnswer = options.interactions?.groupQuestion
         const verifyGroup = guarded.verifyGroupQuestion
+        const readArtifact = options.readArtifact
         const groupQuestion =
           provider.id === 'feishu' && provider.manifest.auth?.sessionBinding && groupAnswer && verifyGroup
             ? createGroupQuestionHandler({
@@ -553,15 +556,36 @@ export async function startInstanceRow(input: {
                         (route) =>
                           route.chatType === 'dm' && route.accountId === accountId && route.mode === 'sync',
                       )
-                      .map(({ targetId, deliveryEpoch }) => ({
+                      .map(({ targetId, routeKey, deliveryEpoch }) => ({
                         sessionId,
                         targetId,
+                        routeKey,
                         ...(deliveryEpoch ? { deliveryEpoch } : {}),
                       })),
                   )
                   return routes.length === 1 ? routes[0] : undefined
                 },
                 verify: verifyGroup,
+                ...(guarded.readGroupQuestionContext ? { context: guarded.readGroupQuestionContext } : {}),
+                ...(readArtifact
+                  ? {
+                      async deliver(binding, event, names, signal) {
+                        if (event.sender.userId !== secrets.ownerOpenId)
+                          return [{ kind: 'text', markdown: '仅绑定人可以用 /deliver 分享私聊会话的产物。' }]
+                        const session = runner.cache.current(binding.routeKey)
+                        if (session?.id !== binding.sessionId)
+                          return [{ kind: 'text', markdown: '暂时无法读取已绑定的私聊会话。' }]
+                        const result = await readGroupArtifactDelivery(names, {
+                          session,
+                          readArtifact,
+                          signal,
+                        })
+                        return result.state === 'ready'
+                          ? result.files
+                          : [{ kind: 'text', markdown: result.message }]
+                      },
+                    }
+                  : {}),
                 answer: groupAnswer,
                 credential: (event) =>
                   whitelistCredential(guarded.credentialOf(event), provider.manifest.credentials.exposes)
