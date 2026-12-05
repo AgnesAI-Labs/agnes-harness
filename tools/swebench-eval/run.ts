@@ -69,7 +69,7 @@ const WEB = /github|gitlab|githubusercontent|bitbucket|https?:\/\//i
 export const webCalls = (calls: ToolCallSummary[]): { name: string; args: string; isError?: boolean }[] =>
   calls
     .filter((c) => /^web/i.test(c.name) || WEB.test(JSON.stringify(c.args)))
-    .map((c) => ({ name: c.name, args: JSON.stringify(c.args).slice(0, 300), isError: c.isError }))`
+    .map((c) => ({ name: c.name, args: JSON.stringify(c.args).slice(0, 300), isError: c.isError }))
 
 /** Paths left out of the patch: caches, virtual environments and build output the agent may leave behind. */
 export const EXCLUDE = [
