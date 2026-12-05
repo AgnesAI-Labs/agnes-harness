@@ -9,10 +9,10 @@
 # never printed. Each shard gets its own proxy port (the config's port + shard - 1) and usage log.
 set -eu
 : ${SWE_ENV:?} ${SWE_MIRRORS:?} ${SWE_OUT:?}
-SWE_SHARDS=${SWE_SHARDS:-1}
-SWE_BUDGET=${SWE_BUDGET:-8}
-SWE_CONFIG=${SWE_CONFIG:-tools/swebench-eval/run-config.deepseek.json}
-SWE_INSTANCES=${SWE_INSTANCES:-tools/swebench-eval/selection/instances.jsonl}
+: "${SWE_SHARDS:=1}"
+: "${SWE_BUDGET:=8}"
+: "${SWE_CONFIG:=tools/swebench-eval/run-config.deepseek.json}"
+: "${SWE_INSTANCES:=tools/swebench-eval/selection/instances.jsonl}"
 export PATH=$HOME/.local/bin:/opt/homebrew/bin:$PATH
 set -a; . "$SWE_ENV"; set +a
 mkdir -p "$SWE_OUT"

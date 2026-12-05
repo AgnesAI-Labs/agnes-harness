@@ -1,0 +1,30 @@
+#!/bin/sh
+# Bot-only lark-cli wrapper for Superagent + TC-29-04b (Feishu half) fault injection. Install it in place of the
+# lark-cli wrapper the Feishu source points at (keep the original). Without a flag it behaves like the original.
+#
+# Flag file $TC29_DIR/feishu/flags/reply, fires once:
+#   line 1: "pre"  = let the reply really go to Feishu, then crash BEFORE the result returns to the daemon
+#           "after" = return the result, crash 0.2 s later
+#   line 2: token=<text>  the flag fires only for a reply to a message whose text contains <text> (default TC04B).
+TC29_DIR=${TC29_DIR:-$HOME/tc29-0304}
+. "$TC29_DIR/env.sh"
+export HOME="${LARK_HOME:-$HOME}"          # the lark-cli config lives under this HOME (the daemon may start us with another)
+T=$TC29_DIR/feishu
+case " $* " in
+  *" +messages-reply "*)
+    echo "$(ts) reply call pid=$$" >> "$T/calls.log"
+    if [ -e "$T/flags/reply" ]; then
+      token=$(sed -n 's/^token=//p' "$T/flags/reply" | head -1); token=${token:-TC04B}
+      mid=$(printf '%s\n' "$@" | awk 'f{print;exit} $0=="--message-id"{f=1}')
+      if "$LARK_REAL" im +messages-mget --message-ids "$mid" --as bot --format json </dev/null 2>/dev/null | grep -q "$token" \
+        && mv "$T/flags/reply" "$T/flags/reply.claimed.$$" 2>/dev/null; then
+        mode=$(head -1 "$T/flags/reply.claimed.$$")
+        out=$T/reply.$$.out
+        "$LARK_REAL" "$@" > "$out"; rc=$?
+        echo "$(ts) INJECT reply mid=$mid rc=$rc mode=$mode out=$(head -c 200 "$out" | tr '\n' ' ')" >> "$T/calls.log"
+        if [ "$mode" = pre ]; then echo "0 feishu-reply-pre" > "$TC29_DIR/req/feishu.$$"; sleep 300; exit 1; fi
+        cat "$out"; echo "0.2 feishu-reply-after" > "$TC29_DIR/req/feishu.$$"; exit $rc
+      fi
+    fi ;;
+esac
+exec "$LARK_REAL" "$@"

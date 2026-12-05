@@ -1,0 +1,90 @@
+#!/bin/sh
+# TC-29-03/04 fault-injection wrapper for the execution account's gh. Install it in place of gh-agent (keep the original).
+# Without flag files it only logs the call and execs the real gh.
+#
+# Flag files in $TC29_DIR/flags/<point>, each fires once:
+#   line 1: delay in seconds before the crash, or "pre" = crash after the call succeeded but BEFORE its result returns
+#   line 2: scope=<text>  REQUIRED. The flag fires only when <text> appears in the working directory (worker calls run
+#           in <stateDir>/work/<name>-<12-char ticket id>, so use the ticket id) or in the gh arguments (for Superagent's
+#           own calls, e.g. the issue number "issues/9/"). A flag without a scope never fires: it cannot hit other tickets.
+# Points: prcreate (gh pr create), comment (gh pr/issue comment, review, POST …/comments), reply (Superagent's own
+# marked comment POST), push (first `gh auth git-credential get` = git push), read (GET …/comments?since=…; fires only
+# when the response contains the text in flags/read.token).
+TC29_DIR=${TC29_DIR:-$HOME/tc29-0304}
+. "$TC29_DIR/env.sh"
+export GH_CONFIG_DIR="$GH_AGENT_CONFIG"
+F=$TC29_DIR/flags
+LOG=$TC29_DIR/gh-calls.log
+full=$(printf '%s ' "$@" | tr '\n\r' '  ')
+echo "$(ts) pid=$$ ppid=$PPID cwd=$PWD $(printf '%s' "$full" | cut -c1-260)" >> "$LOG"
+point=""
+case "$full" in
+  "auth git-credential get"*) [ -e "$F/push" ] && point=push ;;
+  "pr create "*) [ -e "$F/prcreate" ] && point=prcreate ;;
+  "pr comment "*|"issue comment "*|"pr review "*) [ -e "$F/comment" ] && point=comment ;;
+  "api "*POST*-superagent:*) [ -e "$F/reply" ] && point=reply ;;
+  "api "*comments*POST*|"api "*POST*comments*) [ -e "$F/comment" ] && point=comment ;;
+  "api "*comments\?*since=*) [ -e "$F/read" ] && point=read ;;
+esac
+# Scope check (read is scoped by read.token instead).
+if [ -n "$point" ] && [ "$point" != read ]; then
+  scope=$(sed -n 's/^scope=//p' "$F/$point" 2>/dev/null | head -1)
+  case "$PWD $full" in
+    *"$scope"*) [ -n "$scope" ] || point="" ;;
+    *) point="" ;;
+  esac
+  [ -z "$point" ] && echo "$(ts) pid=$$ flag present but out of scope; not injected" >> "$LOG"
+fi
+if [ -z "$point" ]; then
+  case "$full" in
+    "api "*comments\?*since=*)
+      out=$TC29_DIR/r.$$.out; "$GH_REAL" "$@" > "$out"; rc=$?; cat "$out"
+      ids=$(/usr/bin/perl -MJSON::PP -e 'local $/; my $d=eval{decode_json(<STDIN>)}; my @a=map { ref $_ eq "ARRAY" ? @$_ : $_ } (ref $d eq "ARRAY" ? @$d : ()); print join(",", map { $_->{id} } grep { ref $_ eq "HASH" } @a)' < "$out")
+      echo "$(ts) pid=$$ read-ids rc=$rc [$ids]" >> "$LOG"; rm -f "$out"; exit $rc ;;
+  esac
+  exec "$GH_REAL" "$@"
+fi
+# Claim the flag once.
+mv "$F/$point" "$F/$point.claimed.$$" 2>/dev/null || exec "$GH_REAL" "$@"
+delay=$(head -1 "$F/$point.claimed.$$" 2>/dev/null); delay=${delay:-0}
+if [ "$point" = push ]; then
+  echo "$(ts) pid=$$ INJECT point=push crash in ${delay}s while push runs" >> "$LOG"
+  echo "$delay push" > "$TC29_DIR/req/push.$$"
+  exec "$GH_REAL" "$@"
+fi
+if [ "$point" = read ]; then
+  out=$TC29_DIR/read.$$.out
+  "$GH_REAL" "$@" > "$out"; rc=$?
+  cat "$out"
+  token=$(cat "$F/read.token" 2>/dev/null)
+  if [ "$rc" = 0 ] && [ -n "$token" ] && grep -q "$token" "$out"; then
+    if [ "$delay" = pre ]; then
+      echo "$(ts) pid=$$ INJECT point=read token=$token found; crash BEFORE the read returns to the daemon" >> "$LOG"
+      echo "0 read-pre:$token" > "$TC29_DIR/req/read.$$"
+      w=0; while [ ! -e "$TC29_DIR/crashed.read-pre:$token" ] && [ $w -lt 200 ]; do sleep 1; w=$((w+1)); done
+    else
+      echo "$(ts) pid=$$ INJECT point=read token=$token found; crash in ${delay}s after return" >> "$LOG"
+      echo "$delay read:$token" > "$TC29_DIR/req/read.$$"
+    fi
+    cp "$out" "$TC29_DIR/read.$token.out"; rm -f "$out"
+  else
+    echo "$(ts) pid=$$ read rc=$rc (armed, token absent)" >> "$LOG"
+    rm -f "$out"; mv "$F/$point.claimed.$$" "$F/$point" 2>/dev/null
+  fi
+  exit $rc
+fi
+"$GH_REAL" "$@"; rc=$?
+echo "$(ts) pid=$$ end rc=$rc point=$point" >> "$LOG"
+if [ "$rc" = 0 ]; then
+  if [ "$delay" = pre ]; then
+    echo "$(ts) pid=$$ INJECT point=$point succeeded; crash BEFORE the result returns to the caller" >> "$LOG"
+    echo "0 $point-pre-$$" > "$TC29_DIR/req/$point.$$"
+    w=0; while [ ! -e "$TC29_DIR/crashed.$point-pre-$$" ] && [ $w -lt 200 ]; do sleep 1; w=$((w+1)); done
+  else
+    echo "$(ts) pid=$$ INJECT point=$point succeeded; crash in ${delay}s after return" >> "$LOG"
+    echo "$delay $point" > "$TC29_DIR/req/$point.$$"
+  fi
+else
+  mv "$F/$point.claimed.$$" "$F/$point" 2>/dev/null
+fi
+exit $rc

@@ -28,9 +28,9 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { parseArgs } from 'node:util'
+import type { LedgerRow } from '../rsi-eval/agh/run-agh.js'
 import { blockedReasons } from '../rsi-eval/blocked.js'
 import { infraFromLedger, infraFromStatuses } from '../rsi-eval/infra.js'
-import type { LedgerRow } from '../rsi-eval/agh/run-agh.js'
 import type { UsageRow } from '../rsi-eval/types.js'
 
 const PACKAGES = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'packages')
@@ -112,7 +112,8 @@ export const buildPrompt = (instance: Instance): string =>
   PROMPT.replace('{problem_statement}', () => instance.problem_statement.trim())
 
 export const runIdOf = (instanceId: string): string => instanceId.replace(/[^A-Za-z0-9_-]/g, '_')
-export const proxyIdOf = (runId: string, attempt: number): string => (attempt === 0 ? runId : `${runId}~a${attempt}`)
+export const proxyIdOf = (runId: string, attempt: number): string =>
+  attempt === 0 ? runId : `${runId}~a${attempt}`
 
 export function shardOf<T>(items: T[], shard: string | undefined): T[] {
   if (!shard) return items
@@ -124,7 +125,8 @@ export function shardOf<T>(items: T[], shard: string | undefined): T[] {
   return items.filter((_, index) => index % n === i - 1)
 }
 
-const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
+const isObj = (v: unknown): v is Record<string, unknown> =>
+  typeof v === 'object' && v !== null && !Array.isArray(v)
 
 export function textFromBlocks(content: unknown): string {
   if (typeof content === 'string') return content
@@ -179,7 +181,10 @@ export function usageCost(rows: UsageRow[], ids: Set<string>, prices: RunConfig[
     t.cacheWrite += row.cacheWrite ?? 0
   }
   t.costUsd =
-    (t.input * prices.input + t.output * prices.output + t.cacheRead * prices.cacheRead + t.cacheWrite * prices.cacheWrite) /
+    (t.input * prices.input +
+      t.output * prices.output +
+      t.cacheRead * prices.cacheRead +
+      t.cacheWrite * prices.cacheWrite) /
     1_000_000
   return t
 }
@@ -257,7 +262,17 @@ export function checkout(mirror: string, baseCommit: string, workspace: string):
   execFileSync('tar', ['-x', '-C', workspace], { input: tar })
   git(workspace, ['init', '-q', '-b', 'main'])
   git(workspace, ['add', '-A'])
-  git(workspace, ['-c', 'user.name=eval', '-c', 'user.email=eval@localhost', 'commit', '-q', '--no-verify', '-m', `base ${baseCommit}`])
+  git(workspace, [
+    '-c',
+    'user.name=eval',
+    '-c',
+    'user.email=eval@localhost',
+    'commit',
+    '-q',
+    '--no-verify',
+    '-m',
+    `base ${baseCommit}`,
+  ])
 }
 
 /** The agent's change to the working tree, as a patch against the base commit. */
@@ -306,9 +321,17 @@ type SdkSession = {
 type Booted = {
   client: {
     workspace: { add(path: string): Promise<unknown> }
-    createSession(options: { cwd: string; sessionKey: string; preset: string; permission: string }): Promise<SdkSession>
+    createSession(options: {
+      cwd: string
+      sessionKey: string
+      preset: string
+      permission: string
+    }): Promise<SdkSession>
   }
-  host?: { profile: { dataDir: string }; kernel: { get(key: string): { close(): Promise<void> } | undefined } }
+  host?: {
+    profile: { dataDir: string }
+    kernel: { get(key: string): { close(): Promise<void> } | undefined }
+  }
   close(): Promise<void>
 }
 
@@ -346,7 +369,13 @@ async function runOne(input: {
   const { prepareHome, readLedger } = await import('../rsi-eval/agh/launch.js')
   const baseUrl = `http://127.0.0.1:${cfg.proxyPort}/run/${proxyId}/`
   const prepared = await prepareHome(
-    { home, profile: PROFILE, profileDocument: profileDocument(cfg, baseUrl), refinement: undefined, env: process.env },
+    {
+      home,
+      profile: PROFILE,
+      profileDocument: profileDocument(cfg, baseUrl),
+      refinement: undefined,
+      env: process.env,
+    },
     hostModule,
   )
   const { bootLocal } = (await import(pathToFileURL(join(CLI, 'src', 'boot', 'local.ts')).href)) as {
@@ -355,7 +384,8 @@ async function runOne(input: {
   const { parseArgs: cliArgs } = (await import(pathToFileURL(join(CLI, 'src', 'args.ts')).href)) as {
     parseArgs(argv: string[]): unknown
   }
-  const agnesVersion = (JSON.parse(readFileSync(join(CLI, 'package.json'), 'utf8')) as { version: string }).version
+  const agnesVersion = (JSON.parse(readFileSync(join(CLI, 'package.json'), 'utf8')) as { version: string })
+    .version
   const runEnv: Record<string, string> = {
     AGH_HOME: home,
     // `pip install --user` by the agent lands in the run folder, not in the machine's user site.
@@ -367,11 +397,22 @@ async function runOne(input: {
   let sessionId: string | undefined
   try {
     const booted = await bootLocal(
-      cliArgs(['--profile', PROFILE, '--cwd', workspace, '--standalone', '--preset', 'standard', '--permission', 'full-access']),
+      cliArgs([
+        '--profile',
+        PROFILE,
+        '--cwd',
+        workspace,
+        '--standalone',
+        '--preset',
+        'standard',
+        '--permission',
+        'full-access',
+      ]),
       { env: process.env, home, cwd: workspace, agnesVersion, log: () => {} },
     )
     try {
-      if (booted.host?.profile.dataDir !== prepared.data) throw new Error(`the host does not use ${prepared.data}`)
+      if (booted.host?.profile.dataDir !== prepared.data)
+        throw new Error(`the host does not use ${prepared.data}`)
       await booted.client.workspace.add(workspace)
       const session = await booted.client.createSession({
         cwd: workspace,
@@ -401,7 +442,10 @@ async function runOne(input: {
         clearTimeout(timer)
         proxy.unlimit(proxyId)
         offPermission()
-        await booted.host?.kernel.get(session.id)?.close().catch(() => undefined)
+        await booted.host?.kernel
+          .get(session.id)
+          ?.close()
+          .catch(() => undefined)
         await session.detach().catch(() => undefined)
       }
     } finally {
@@ -433,7 +477,9 @@ async function runOne(input: {
   }
   writeFileSync(join(runDir, `model.patch${suffix}`), patch)
   const summary = summarizeLedger(rows)
-  const infra = infraFromLedger(rows) ?? (summary.endReason === 'completed' ? undefined : infraFromStatuses(proxy.statuses(proxyId)))
+  const infra =
+    infraFromLedger(rows) ??
+    (summary.endReason === 'completed' ? undefined : infraFromStatuses(proxy.statuses(proxyId)))
   const blocked = infra ? undefined : blockedReasons(rows)
   const toolNames: Record<string, number> = {}
   for (const call of summary.calls) toolNames[call.name] = (toolNames[call.name] ?? 0) + 1
@@ -444,7 +490,9 @@ async function runOne(input: {
     endReason: summary.endReason !== 'none' ? summary.endReason : endReason,
     timedOut,
     capped,
-    ...(infra ? { infraFailed: { reason: infra.reason, ...(infra.status ? { status: infra.status } : {}) } } : {}),
+    ...(infra
+      ? { infraFailed: { reason: infra.reason, ...(infra.status ? { status: infra.status } : {}) } }
+      : {}),
     ...(blocked ? { blocked } : {}),
     ...(error ? { error } : {}),
     patchChars: patch.length,
@@ -484,7 +532,9 @@ export function writePredictions(out: string): number {
     const r = JSON.parse(readFileSync(file, 'utf8')) as RunResult
     const suffix = r.proxyId === r.runId ? '' : r.proxyId.slice(r.runId.length)
     const patch = readFileSync(join(out, name, `model.patch${suffix}`), 'utf8')
-    lines.push(JSON.stringify({ instance_id: r.instanceId, model_name_or_path: MODEL_NAME, model_patch: patch }))
+    lines.push(
+      JSON.stringify({ instance_id: r.instanceId, model_name_or_path: MODEL_NAME, model_patch: patch }),
+    )
   }
   writeFileSync(join(out, 'predictions.jsonl'), lines.length ? `${lines.join('\n')}\n` : '')
   return lines.length
@@ -513,7 +563,8 @@ async function main(): Promise<void> {
     console.error(`predictions: ${writePredictions(out)}`)
     return
   }
-  if (!values.config || !values.instances || !values.mirrors) throw new Error('--config, --instances and --mirrors are required')
+  if (!values.config || !values.instances || !values.mirrors)
+    throw new Error('--config, --instances and --mirrors are required')
   const cfgText = readFileSync(values.config, 'utf8')
   const cfg = JSON.parse(cfgText) as RunConfig
   const key = process.env[cfg.keyEnv]?.trim()
@@ -554,7 +605,12 @@ async function main(): Promise<void> {
 
   const budget = Number(values['budget-usd'])
   const { startUsageProxy } = await import('../rsi-eval/usage-proxy.js')
-  const proxy = await startUsageProxy({ upstream: cfg.upstream, port: cfg.proxyPort, logFile: usageLog, redact: [key] })
+  const proxy = await startUsageProxy({
+    upstream: cfg.upstream,
+    port: cfg.proxyPort,
+    logFile: usageLog,
+    redact: [key],
+  })
   process.env[SECRET_ENV] = key
   try {
     for (const instance of instances) {
@@ -567,12 +623,15 @@ async function main(): Promise<void> {
       }
       const runId = runIdOf(instance.instance_id)
       const resultFile = join(out, runId, 'result.json')
-      const previous = existsSync(resultFile) ? (JSON.parse(readFileSync(resultFile, 'utf8')) as RunResult) : undefined
+      const previous = existsSync(resultFile)
+        ? (JSON.parse(readFileSync(resultFile, 'utf8')) as RunResult)
+        : undefined
       if (previous && !(infraReason(previous) && previous.proxyId === runId)) {
         console.error(`skipped ${runId} (done)`)
         continue
       }
-      if (previous) writeFileSync(join(out, runId, 'result~a0.json'), `${JSON.stringify(previous, null, 2)}\n`)
+      if (previous)
+        writeFileSync(join(out, runId, 'result~a0.json'), `${JSON.stringify(previous, null, 2)}\n`)
       const result = await runOne({
         instance,
         attempt: previous ? 1 : 0,

@@ -8,7 +8,14 @@
   "instancesSha256": "1cebd7e3e6026dadeddc220bf46d7eb8eaa2580f232b5ca3edcbe5e979ebda53",
   "runConfig": "run-config.deepseek.json",
   "runConfigSha256": "b4cffad7dab8bf04f114433667c1349d0c38710e417dd3869b875cc976f7113d",
-  "agh": { "boot": "bootLocal --standalone", "preset": "standard", "permission": "full-access", "unattended": true, "memory": "default (off)", "refinement": "off" },
+  "agh": {
+    "boot": "bootLocal --standalone",
+    "preset": "standard",
+    "permission": "full-access",
+    "unattended": true,
+    "memory": "default (off)",
+    "refinement": "off"
+  },
   "model": "deepseek-v4.1-flash-1017",
   "gateway": "rsi-eval gateway (agrouter-test), key from ~/.config/rsi-eval/env",
   "prices": "run-config prices, pricesAssumed (the #20/#21 baseline's assumed deepseek prices)",
@@ -17,6 +24,11 @@
   "network": "agent subprocesses get a dead HTTP(S) proxy (NETWORK_ENV in run.ts), PyPI allowed; web tool calls audited per run (webCalls)",
   "workspace": "git archive of base_commit, committed as the only commit of a new repository",
   "patch": "git add -A; git diff --cached HEAD, EXCLUDE paths in run.ts",
-  "harness": { "package": "swebench==4.1.0", "images": "published x86_64 instance images (namespace swebench), amd64 emulation on arm64 Docker Desktop", "maxWorkers": 2, "timeoutS": 1800 },
+  "harness": {
+    "package": "swebench==4.1.0",
+    "images": "published x86_64 instance images (namespace swebench), amd64 emulation on arm64 Docker Desktop",
+    "maxWorkers": 2,
+    "timeoutS": 1800
+  },
   "k": 1
 }
