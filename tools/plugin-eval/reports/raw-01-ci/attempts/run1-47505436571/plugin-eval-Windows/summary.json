@@ -1,0 +1,236 @@
+{
+  "runs": 36,
+  "byKind": {
+    "event": {
+      "runs": 11,
+      "drift": 0,
+      "wrongVersionCalls": 0,
+      "lostResults": 0,
+      "duplicateRegistrations": 0,
+      "upgradeFailNotReverted": 0,
+      "missingDependencyFalseSuccess": 0,
+      "outsideWrites": 0,
+      "infraFailures": 0
+    },
+    "memory": {
+      "runs": 12,
+      "drift": 0,
+      "wrongVersionCalls": 0,
+      "lostResults": 0,
+      "duplicateRegistrations": 0,
+      "upgradeFailNotReverted": 0,
+      "missingDependencyFalseSuccess": 0,
+      "outsideWrites": 0,
+      "infraFailures": 0
+    },
+    "tool": {
+      "runs": 11,
+      "drift": 0,
+      "wrongVersionCalls": 0,
+      "lostResults": 0,
+      "duplicateRegistrations": 0,
+      "upgradeFailNotReverted": 0,
+      "missingDependencyFalseSuccess": 0,
+      "outsideWrites": 0,
+      "infraFailures": 0
+    },
+    "all": {
+      "runs": 2,
+      "drift": 0,
+      "wrongVersionCalls": 0,
+      "lostResults": 0,
+      "duplicateRegistrations": 0,
+      "upgradeFailNotReverted": 0,
+      "missingDependencyFalseSuccess": 0,
+      "outsideWrites": 0,
+      "infraFailures": 0
+    }
+  },
+  "flaky": [],
+  "consistency": 1,
+  "failedChecks": [],
+  "restartDrift": [],
+  "errors": [
+    {
+      "run": "S-event-disable",
+      "error": "System module is missing or incompatible; rebuild the native artifact",
+      "root": "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\e15xVvTS\\r17"
+    },
+    {
+      "run": "S-event-enable",
+      "error": "System module is missing or incompatible; rebuild the native artifact",
+      "root": "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\e15xVvTS\\r16"
+    },
+    {
+      "run": "S-event-install",
+      "error": "System module is missing or incompatible; rebuild the native artifact",
+      "root": "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\e15xVvTS\\r15"
+    },
+    {
+      "run": "S-event-rollback",
+      "error": "System module is missing or incompatible; rebuild the native artifact",
+      "root": "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\e15xVvTS\\r20"
+    },
+    {
+      "run": "S-event-uninstall",
+      "error": "System module is missing or incompatible; rebuild the native artifact",
+      "root": "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\e15xVvTS\\r21"
+    },
+    {
+      "run": "S-event-upgrade-fail",
+      "error": "System module is missing or incompatible; rebuild the native artifact",
+      "root": "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\e15xVvTS\\r19"
+    },
+    {
+      "run": "S-event-upgrade",
+      "error": "System module is missing or incompatible; rebuild the native artifact",
+      "root": "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\e15xVvTS\\r18"
+    },
+    {
+      "run": "S-memory-disable",
+      "error": "System module is missing or incompatible; rebuild the native artifact",
+      "root": "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\e15xVvTS\\r10"
+    },
+    {
+      "run": "S-memory-enable",
+      "error": "System module is missing or incompatible; rebuild the native artifact",
+      "root": "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\e15xVvTS\\r9"
+    },
+    {
+      "run": "S-memory-install",
+      "error": "System module is missing or incompatible; rebuild the native artifact",
+      "root": "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\e15xVvTS\\r8"
+    },
+    {
+      "run": "S-memory-rollback",
+      "error": "System module is missing or incompatible; rebuild the native artifact",
+      "root": "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\e15xVvTS\\r13"
+    },
+    {
+      "run": "S-memory-uninstall",
+      "error": "System module is missing or incompatible; rebuild the native artifact",
+      "root": "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\e15xVvTS\\r14"
+    },
+    {
+      "run": "S-memory-upgrade-fail",
+      "error": "System module is missing or incompatible; rebuild the native artifact",
+      "root": "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\e15xVvTS\\r12"
+    },
+    {
+      "run": "S-memory-upgrade",
+      "error": "System module is missing or incompatible; rebuild the native artifact",
+      "root": "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\e15xVvTS\\r11"
+    },
+    {
+      "run": "S-tool-disable",
+      "error": "System module is missing or incompatible; rebuild the native artifact",
+      "root": "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\e15xVvTS\\r3"
+    },
+    {
+      "run": "S-tool-enable",
+      "error": "System module is missing or incompatible; rebuild the native artifact",
+      "root": "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\e15xVvTS\\r2"
+    },
+    {
+      "run": "S-tool-install",
+      "error": "System module is missing or incompatible; rebuild the native artifact",
+      "root": "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\e15xVvTS\\r1"
+    },
+    {
+      "run": "S-tool-rollback",
+      "error": "System module is missing or incompatible; rebuild the native artifact",
+      "root": "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\e15xVvTS\\r6"
+    },
+    {
+      "run": "S-tool-uninstall",
+      "error": "System module is missing or incompatible; rebuild the native artifact",
+      "root": "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\e15xVvTS\\r7"
+    },
+    {
+      "run": "S-tool-upgrade-fail",
+      "error": "System module is missing or incompatible; rebuild the native artifact",
+      "root": "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\e15xVvTS\\r5"
+    },
+    {
+      "run": "S-tool-upgrade",
+      "error": "System module is missing or incompatible; rebuild the native artifact",
+      "root": "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\e15xVvTS\\r4"
+    },
+    {
+      "run": "TC-01-01",
+      "error": "System module is missing or incompatible; rebuild the native artifact",
+      "root": "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\e15xVvTS\\r22"
+    },
+    {
+      "run": "TC-01-02-event",
+      "error": "System module is missing or incompatible; rebuild the native artifact",
+      "root": "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\e15xVvTS\\r25"
+    },
+    {
+      "run": "TC-01-02-memory",
+      "error": "System module is missing or incompatible; rebuild the native artifact",
+      "root": "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\e15xVvTS\\r24"
+    },
+    {
+      "run": "TC-01-02-tool",
+      "error": "System module is missing or incompatible; rebuild the native artifact",
+      "root": "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\e15xVvTS\\r23"
+    },
+    {
+      "run": "TC-01-03a-event",
+      "error": "System module is missing or incompatible; rebuild the native artifact",
+      "root": "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\e15xVvTS\\r30"
+    },
+    {
+      "run": "TC-01-03a-memory",
+      "error": "System module is missing or incompatible; rebuild the native artifact",
+      "root": "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\e15xVvTS\\r28"
+    },
+    {
+      "run": "TC-01-03a-tool",
+      "error": "System module is missing or incompatible; rebuild the native artifact",
+      "root": "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\e15xVvTS\\r26"
+    },
+    {
+      "run": "TC-01-03b-event",
+      "error": "System module is missing or incompatible; rebuild the native artifact",
+      "root": "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\e15xVvTS\\r31"
+    },
+    {
+      "run": "TC-01-03b-memory",
+      "error": "System module is missing or incompatible; rebuild the native artifact",
+      "root": "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\e15xVvTS\\r29"
+    },
+    {
+      "run": "TC-01-03b-tool",
+      "error": "System module is missing or incompatible; rebuild the native artifact",
+      "root": "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\e15xVvTS\\r27"
+    },
+    {
+      "run": "TC-01-04-event",
+      "error": "System module is missing or incompatible; rebuild the native artifact",
+      "root": "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\e15xVvTS\\r34"
+    },
+    {
+      "run": "TC-01-04-memory",
+      "error": "System module is missing or incompatible; rebuild the native artifact",
+      "root": "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\e15xVvTS\\r33"
+    },
+    {
+      "run": "TC-01-04-tool",
+      "error": "System module is missing or incompatible; rebuild the native artifact",
+      "root": "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\e15xVvTS\\r32"
+    },
+    {
+      "run": "TC-01-05ab",
+      "error": "System module is missing or incompatible; rebuild the native artifact",
+      "root": "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\e15xVvTS\\r35"
+    },
+    {
+      "run": "TC-01-05c",
+      "error": "System module is missing or incompatible; rebuild the native artifact",
+      "root": "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\e15xVvTS\\r36"
+    }
+  ],
+  "outside": []
+}

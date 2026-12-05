@@ -1,0 +1,20 @@
+{
+  "commit": "bfcf1d0762791c26545143c7b5592272d770e23e",
+  "productDirty": false,
+  "os": "win32 10.0.26100 x64",
+  "node": "v24.20.0",
+  "k": 1,
+  "only": "^(TC-01-04-|S-tool-upgrade-fail$|TC-01-01$)",
+  "startedAt": "2026-12-05T11:18:00.455Z",
+  "frozen": {
+    "driver.ts": "6afe56e51544b34b2a053a5c8ad528f332e2c250e5631e39904982d2b20c4103",
+    "export.ts": "af5b00126334c21f46843e1cecca2125485a033f8870febbe1ad6c44f5e57295",
+    "fixtures.ts": "815b9e360511ead812577ed9c33774d6e8579c9d19280fd74388c2e1670693da",
+    "harness.ts": "eb981bc97941457cdd5de747b373a39589ab80752fb46b21b2cbc599ae79dab0",
+    "noise-whitelist.json": "4885d40e7b69273e2f6d7ac07975d436a010bc11c865a6988132d04654fa29a5",
+    "report.ts": "ebd6664de6939b0f83fd2aee042cd6accd1d032dc7672328d356aca3ca36a6e2",
+    "run.ts": "d2cf0d96fa3d4fc8c424a5523c60ed94eb5f7464eef41763b1d3acb6c499b1e5",
+    "scenarios.ts": "570034f5ea4d32524315bf1cfb08302d5198e474b3849555e13711f537a2cc94"
+  },
+  "whitelist": "tools/plugin-eval/noise-whitelist.json"
+}

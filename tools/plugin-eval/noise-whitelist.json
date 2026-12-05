@@ -1,0 +1,9 @@
+{
+  "note": "Outside-root changes that are not attributed to the run. Fixed in Wave 0 (A/A); each entry is listed in the baseline report.",
+  "patterns": [
+    {
+      "pattern": "\\(other process\\)$",
+      "why": "/tmp/agnes-<uid>-<hash> socket directory whose hash is not one of this root's data dirs: another AGH process on the same machine"
+    }
+  ]
+}

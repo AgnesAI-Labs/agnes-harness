@@ -1,0 +1,36 @@
+{
+  "startedAt": "2026-12-05T09:42:57.462Z",
+  "durationMs": 538,
+  "restartDrift": [],
+  "audit": [],
+  "facts": {
+    "root": "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\e15xVvTS\\r20"
+  },
+  "id": "S-event-rollback",
+  "group": "matrix",
+  "kind": "event",
+  "op": "rollback",
+  "counters": {
+    "drift": 0,
+    "wrongVersionCalls": 0,
+    "lostResults": 0,
+    "duplicateRegistrations": 0,
+    "outsideWrites": 0,
+    "upgradeFailNotReverted": 0,
+    "missingDependencyFalseSuccess": 0,
+    "infraFailures": 0
+  },
+  "checks": [],
+  "steps": [],
+  "turns": [],
+  "exports": {},
+  "outside": [],
+  "outsideRaw": [],
+  "leftovers": [],
+  "notes": [
+    "runner error: System module is missing or incompatible; rebuild the native artifact"
+  ],
+  "infra": [],
+  "error": "System module is missing or incompatible; rebuild the native artifact",
+  "rep": 1
+}

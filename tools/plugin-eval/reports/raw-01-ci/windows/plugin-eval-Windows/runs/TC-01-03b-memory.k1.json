@@ -1,0 +1,486 @@
+{
+  "startedAt": "2026-12-05T10:42:51.343Z",
+  "durationMs": 328002,
+  "restartDrift": [],
+  "audit": [
+    {
+      "at": "2026-12-05T10:44:23.532Z",
+      "kind": "plugin.tree.reverted",
+      "detail": {
+        "digest": "sha256-7922548d1b493fe044e06fe37f3a2924762d6eeef0a326ed8d40ef5fc389581a",
+        "target": "sha256-091fe6cb7f284f732e24d1eb7aefce2d33999c83aeb10f7fe00b1de390c3cdaf",
+        "level": "previous",
+        "packages": [
+          "@agh-eval01/memory"
+        ],
+        "unattributed": 0,
+        "phase": "apply",
+        "message": "E_COMPOSITION_PUBLICATION: runtime-target applied to 1/2 containers; retry the same input; HostError: E_SEAM_INIT: E_PROVIDER_UNKNOWN: memory provider is not registered: eval01-memory; install and enable its package, or change memory.provider"
+      }
+    },
+    {
+      "at": "2026-12-05T10:44:29.107Z",
+      "kind": "plugin.tree.reverted",
+      "detail": {
+        "digest": "sha256-091fe6cb7f284f732e24d1eb7aefce2d33999c83aeb10f7fe00b1de390c3cdaf",
+        "target": "sha256-f9357953d300b983947c45fe0839245380e6b78cd7f78590d97b412054dc52e3",
+        "level": "empty",
+        "packages": [
+          "@agnes/browser",
+          "@agnes/conversation-ui",
+          "@agnes/deliverables-ui",
+          "@agnes/document-reader",
+          "@agnes/goal-ui",
+          "@agnes/interaction-ui",
+          "@agnes/mcp-helper",
+          "@agnes/navigation-ui",
+          "@agnes/plugin-helper",
+          "@agnes/skill-helper",
+          "@agnes/superagent"
+        ],
+        "unattributed": 0,
+        "phase": "apply",
+        "message": "E_COMPOSITION_PUBLICATION: runtime-target applied to 1/2 containers; retry the same input; HostError: E_SEAM_INIT: E_PROVIDER_UNKNOWN: memory provider is not registered: eval01-memory; install and enable its package, or change memory.provider"
+      }
+    }
+  ],
+  "facts": {
+    "waitNotRunning": {
+      "ok": false,
+      "ms": 120910,
+      "last": {
+        "desired": "installed-disabled",
+        "actual": "failed"
+      }
+    },
+    "snapshotsLeft": [
+      "v1"
+    ],
+    "generationPlugin": {
+      "state": "active",
+      "boundSessions": 1,
+      "drainingSessions": 0
+    },
+    "generationsWithPackage": [
+      {
+        "state": "active",
+        "sessions": [
+          "A"
+        ],
+        "current": true
+      }
+    ],
+    "aAfterRemove": "v1",
+    "aToolResults": {
+      "before": 1,
+      "after": 2
+    }
+  },
+  "id": "TC-01-03b-memory",
+  "group": "tc",
+  "kind": "memory",
+  "op": "uninstall-with-session",
+  "counters": {
+    "drift": 4,
+    "wrongVersionCalls": 0,
+    "lostResults": 0,
+    "duplicateRegistrations": 0,
+    "outsideWrites": 1,
+    "upgradeFailNotReverted": 0,
+    "missingDependencyFalseSuccess": 0,
+    "infraFailures": 0
+  },
+  "checks": [
+    {
+      "name": "remove succeeds",
+      "expected": 0,
+      "actual": 1,
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "name": "lock has no entry",
+      "expected": null,
+      "actual": {
+        "version": "v1",
+        "trust": "trusted",
+        "enabled": false,
+        "previous": null
+      },
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "name": "status has no row",
+      "expected": false,
+      "actual": true,
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "name": "runtime target has no row",
+      "expected": 0,
+      "actual": 0,
+      "ok": true,
+      "counter": "drift"
+    },
+    {
+      "name": "package dirs gone",
+      "expected": [],
+      "actual": [
+        "@agh-eval01__memory",
+        "@agh-eval01__memory/index.mjs",
+        "@agh-eval01__memory/package.json"
+      ],
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "name": "pins inspect names no eval01 package",
+      "expected": false,
+      "actual": false,
+      "ok": true,
+      "counter": "drift"
+    },
+    {
+      "name": "new session has no observation of the plugin",
+      "expected": "none",
+      "actual": "none",
+      "ok": true,
+      "counter": "drift"
+    },
+    {
+      "name": "generations: package kept for A (draining, bound 1)",
+      "expected": true,
+      "actual": true,
+      "ok": true,
+      "counter": "info"
+    }
+  ],
+  "steps": [
+    {
+      "name": "daemon start",
+      "code": 0,
+      "ms": 16427,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "name": "plugins add memory v1",
+      "code": 0,
+      "ms": 7772,
+      "stderr": "",
+      "stdout": "fb78020c7f3ff28eb16ec1d235f93a1a2a6b74f960523d5468c0d75287a26\npreflight deployment-dependent: validate-deployment\ncapabilityHash e3de4e5f2da4b8aa2650af5c4f822d397c2dadd7a6695e5071c0444d26a22b01\ndeclared capabilities not declared\nblockers none\ncontributions none\nwarnings Package provenance has not been independently verified.\nConfirmation will install, trust and enable this reviewed version.\ninstall completed (100%)\n@agh-eval01/memory@1.0.0\ndesired installed-disabled; actual not-running; trusted false\nenable completed (100%)\n@agh-eval01/memory@1.0.0\ndesired enabled; actual running; trusted true"
+    },
+    {
+      "name": "note",
+      "note": "profile providers.memory set to eval01-memory; daemon restarted (G9)"
+    },
+    {
+      "name": "daemon stop",
+      "code": 0,
+      "ms": 1872,
+      "stderr": "",
+      "stdout": "stopped"
+    },
+    {
+      "name": "daemon start",
+      "code": 0,
+      "ms": 8047,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "name": "note",
+      "note": "profile providers.memory removed; daemon restarted (G9)"
+    },
+    {
+      "name": "daemon stop",
+      "code": 0,
+      "ms": 1567,
+      "stderr": "",
+      "stdout": "stopped"
+    },
+    {
+      "name": "daemon start",
+      "code": 0,
+      "ms": 7988,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "name": "plugins disable",
+      "code": 1,
+      "ms": 8634,
+      "stderr": "E_PACKAGE_STATE: the package cannot run this operation in its current state. Check `agh package status`.",
+      "stdout": ""
+    },
+    {
+      "name": "plugins remove",
+      "code": 1,
+      "ms": 1655,
+      "stderr": "E_PACKAGE_STATE: the package is still running. Run `agh package disable <id>`, wait until it stops, then retry.",
+      "stdout": ""
+    },
+    {
+      "name": "note",
+      "note": "remove refused once; retrying after 5 s as the plan allows"
+    },
+    {
+      "name": "plugins remove (retry)",
+      "code": 1,
+      "ms": 1643,
+      "stderr": "E_PACKAGE_STATE: the package is still running. Run `agh package disable <id>`, wait until it stops, then retry.",
+      "stdout": ""
+    },
+    {
+      "name": "note",
+      "note": "waiting 65 s for idle container close (host-idle.ts:19)"
+    },
+    {
+      "name": "packages pins inspect",
+      "code": 0,
+      "ms": 1263,
+      "stderr": "",
+      "stdout": "No orphaned pins found."
+    }
+  ],
+  "turns": [
+    {
+      "label": "A turn 1",
+      "session": "A",
+      "ok": true,
+      "versions": {
+        "tool": [],
+        "memory": [
+          "v1"
+        ],
+        "event": []
+      },
+      "rows": {
+        "memory:snapshot": 2
+      },
+      "reason": "completed"
+    },
+    {
+      "label": "B new session after remove",
+      "session": "B",
+      "ok": true,
+      "versions": {
+        "tool": [],
+        "memory": [],
+        "event": []
+      },
+      "rows": {},
+      "reason": "completed"
+    },
+    {
+      "label": "A turn after remove",
+      "session": "A",
+      "ok": true,
+      "versions": {
+        "tool": [],
+        "memory": [
+          "v1"
+        ],
+        "event": []
+      },
+      "rows": {
+        "memory:snapshot": 2
+      },
+      "reason": "completed"
+    }
+  ],
+  "exports": {
+    "before": {
+      "ok": {
+        "status": true,
+        "generations": true,
+        "tree": true
+      },
+      "status": {
+        "memory": {
+          "version": "v1",
+          "desired": "enabled",
+          "actual": "running",
+          "trusted": true,
+          "actualVersion": "v1",
+          "actualReason": null,
+          "primary": "ready/ready",
+          "rollbackTarget": null
+        }
+      },
+      "lock": {
+        "memory": {
+          "version": "v1",
+          "trust": "trusted",
+          "enabled": true,
+          "previous": null
+        }
+      },
+      "tree": {
+        "rows": {
+          "memory": 1
+        },
+        "disabledRows": {},
+        "pending": false,
+        "actual": true
+      },
+      "generations": [
+        {
+          "current": true,
+          "state": "active",
+          "live": true,
+          "packages": {
+            "memory": "v1"
+          },
+          "sessions": [],
+          "boundSessions": 0
+        },
+        {
+          "current": true,
+          "state": "active",
+          "live": true,
+          "packages": {
+            "memory": "v1"
+          },
+          "sessions": [
+            "A"
+          ],
+          "boundSessions": 1
+        }
+      ],
+      "generationPlugins": {
+        "memory": {
+          "state": "active",
+          "boundSessions": 1,
+          "drainingSessions": 0
+        }
+      },
+      "snapshots": {
+        "memory": [
+          "v1"
+        ]
+      },
+      "pinFiles": 1,
+      "packageDirs": [
+        "@agh-eval01__memory",
+        "@agh-eval01__memory/index.mjs",
+        "@agh-eval01__memory/package.json"
+      ]
+    },
+    "after": {
+      "ok": {
+        "status": true,
+        "generations": true,
+        "tree": true
+      },
+      "status": {
+        "memory": {
+          "version": "v1",
+          "desired": "installed-disabled",
+          "actual": "failed",
+          "trusted": true,
+          "actualVersion": null,
+          "actualReason": "Runtime activation failed.",
+          "primary": "disabled/disabled",
+          "rollbackTarget": null
+        }
+      },
+      "lock": {
+        "memory": {
+          "version": "v1",
+          "trust": "trusted",
+          "enabled": false,
+          "previous": null
+        }
+      },
+      "tree": {
+        "rows": {},
+        "disabledRows": {},
+        "pending": true,
+        "actual": false
+      },
+      "generations": [
+        {
+          "current": true,
+          "state": "active",
+          "live": true,
+          "packages": {},
+          "sessions": [],
+          "boundSessions": 0
+        },
+        {
+          "current": true,
+          "state": "active",
+          "live": true,
+          "packages": {
+            "memory": "v1"
+          },
+          "sessions": [
+            "A"
+          ],
+          "boundSessions": 1
+        },
+        {
+          "current": false,
+          "state": "failed",
+          "live": false,
+          "packages": {},
+          "sessions": [],
+          "boundSessions": 0
+        },
+        {
+          "current": false,
+          "state": "failed",
+          "live": false,
+          "packages": {},
+          "sessions": [],
+          "boundSessions": 0
+        },
+        {
+          "current": false,
+          "state": "failed",
+          "live": false,
+          "packages": {},
+          "sessions": [],
+          "boundSessions": 0
+        }
+      ],
+      "generationPlugins": {
+        "memory": {
+          "state": "active",
+          "boundSessions": 1,
+          "drainingSessions": 0
+        }
+      },
+      "snapshots": {
+        "memory": [
+          "v1"
+        ]
+      },
+      "pinFiles": 1,
+      "packageDirs": [
+        "@agh-eval01__memory",
+        "@agh-eval01__memory/index.mjs",
+        "@agh-eval01__memory/package.json"
+      ]
+    }
+  },
+  "outside": [
+    "changed userhome:AppData\\Local\\Microsoft\\PowerShell\\StartupProfileData-NonInteractive"
+  ],
+  "outsideRaw": [
+    "changed userhome:AppData\\Local\\Microsoft\\PowerShell\\StartupProfileData-NonInteractive"
+  ],
+  "leftovers": [],
+  "notes": [
+    "profile providers.memory set to eval01-memory; daemon restarted (G9)",
+    "profile providers.memory removed; daemon restarted (G9)",
+    "remove refused once; retrying after 5 s as the plan allows",
+    "waiting 65 s for idle container close (host-idle.ts:19)",
+    "runtime target not settled after 30000 ms"
+  ],
+  "infra": [],
+  "rep": 1
+}

@@ -1,0 +1,22 @@
+{
+  "runs": 1,
+  "byKind": {
+    "all": {
+      "runs": 1,
+      "drift": 0,
+      "wrongVersionCalls": 0,
+      "lostResults": 0,
+      "duplicateRegistrations": 0,
+      "upgradeFailNotReverted": 0,
+      "missingDependencyFalseSuccess": 0,
+      "outsideWrites": 0,
+      "infraFailures": 0
+    }
+  },
+  "flaky": [],
+  "consistency": 1,
+  "failedChecks": [],
+  "restartDrift": [],
+  "errors": [],
+  "outside": []
+}

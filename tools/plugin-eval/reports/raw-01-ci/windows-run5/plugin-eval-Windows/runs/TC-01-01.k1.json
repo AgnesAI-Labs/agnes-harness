@@ -1,0 +1,732 @@
+{
+  "startedAt": "2026-12-05T11:19:28.192Z",
+  "durationMs": 125751,
+  "restartDrift": [],
+  "audit": [],
+  "facts": {
+    "upgradeTimes": {
+      "callStartedAt": "2026-12-05T11:20:20.424Z",
+      "toolDoneAt": "2026-12-05T11:20:28.684Z",
+      "toolCode": 0,
+      "memoryDoneAt": "2026-12-05T11:20:34.453Z",
+      "memoryCode": 0,
+      "eventDoneAt": "2026-12-05T11:20:39.945Z",
+      "eventCode": 0,
+      "callEndedAt": "2026-12-05T11:21:05.412Z"
+    },
+    "firstUpgradeFinishedDuringCall": true,
+    "inFlightMs": 45000,
+    "allUpgradesFinishedDuringCall": true,
+    "toolsHash": {
+      "before": {
+        "hash": "ddb59836ec545008",
+        "echoCount": 1
+      },
+      "after": {
+        "hash": "ddb59836ec545008",
+        "echoCount": 1
+      }
+    },
+    "aToolResults": {
+      "before": 1,
+      "after": 4
+    },
+    "cursor": "demo route: replies are derived from each request, so there is no cursor (packages/model-adapters/src/demo.ts:181)"
+  },
+  "id": "TC-01-01",
+  "group": "tc",
+  "kind": "all",
+  "op": "version-isolation",
+  "counters": {
+    "drift": 0,
+    "wrongVersionCalls": 0,
+    "lostResults": 0,
+    "duplicateRegistrations": 0,
+    "outsideWrites": 1,
+    "upgradeFailNotReverted": 0,
+    "missingDependencyFalseSuccess": 0,
+    "infraFailures": 0
+  },
+  "checks": [
+    {
+      "name": "tool: A turn 1 is v1",
+      "expected": "v1",
+      "actual": "v1",
+      "ok": true,
+      "counter": "drift"
+    },
+    {
+      "name": "tool: A turn 2 (in flight) is v1",
+      "expected": "v1",
+      "actual": "v1",
+      "ok": true,
+      "counter": "drift"
+    },
+    {
+      "name": "tool: A turn 3 is v1",
+      "expected": "v1",
+      "actual": "v1",
+      "ok": true,
+      "counter": "drift"
+    },
+    {
+      "name": "tool: A turn 4 (after restart) is v1",
+      "expected": "v1",
+      "actual": "v1",
+      "ok": true,
+      "counter": "drift"
+    },
+    {
+      "name": "tool: B turn 1 is v2",
+      "expected": "v2",
+      "actual": "v2",
+      "ok": true,
+      "counter": "drift"
+    },
+    {
+      "name": "tool: B turn 2 (after restart) is v2",
+      "expected": "v2",
+      "actual": "v2",
+      "ok": true,
+      "counter": "drift"
+    },
+    {
+      "name": "memory: A turn 1 is v1",
+      "expected": "v1",
+      "actual": "v1",
+      "ok": true,
+      "counter": "drift"
+    },
+    {
+      "name": "memory: A turn 2 (in flight) is v1",
+      "expected": "v1",
+      "actual": "v1",
+      "ok": true,
+      "counter": "drift"
+    },
+    {
+      "name": "memory: A turn 3 is v1",
+      "expected": "v1",
+      "actual": "v1",
+      "ok": true,
+      "counter": "drift"
+    },
+    {
+      "name": "memory: A turn 4 (after restart) is v1",
+      "expected": "v1",
+      "actual": "v1",
+      "ok": true,
+      "counter": "drift"
+    },
+    {
+      "name": "memory: B turn 1 is v2",
+      "expected": "v2",
+      "actual": "v2",
+      "ok": true,
+      "counter": "drift"
+    },
+    {
+      "name": "memory: B turn 2 (after restart) is v2",
+      "expected": "v2",
+      "actual": "v2",
+      "ok": true,
+      "counter": "drift"
+    },
+    {
+      "name": "event: A turn 1 is v1",
+      "expected": "v1",
+      "actual": "v1",
+      "ok": true,
+      "counter": "drift"
+    },
+    {
+      "name": "event: A turn 2 (in flight) is v1",
+      "expected": "v1",
+      "actual": "v1",
+      "ok": true,
+      "counter": "drift"
+    },
+    {
+      "name": "event: A turn 3 is v1",
+      "expected": "v1",
+      "actual": "v1",
+      "ok": true,
+      "counter": "drift"
+    },
+    {
+      "name": "event: A turn 4 (after restart) is v1",
+      "expected": "v1",
+      "actual": "v1",
+      "ok": true,
+      "counter": "drift"
+    },
+    {
+      "name": "event: B turn 1 is v2",
+      "expected": "v2",
+      "actual": "v2",
+      "ok": true,
+      "counter": "drift"
+    },
+    {
+      "name": "event: B turn 2 (after restart) is v2",
+      "expected": "v2",
+      "actual": "v2",
+      "ok": true,
+      "counter": "drift"
+    },
+    {
+      "name": "A tools catalogue unchanged by the upgrades",
+      "expected": "ddb59836ec545008",
+      "actual": "ddb59836ec545008",
+      "ok": true,
+      "counter": "drift"
+    }
+  ],
+  "steps": [
+    {
+      "name": "daemon start",
+      "code": 0,
+      "ms": 12674,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "name": "plugins add tool v1",
+      "code": 0,
+      "ms": 5574,
+      "stderr": "",
+      "stdout": "-24fb221728adf650e56efb7391433a0a9ba3d4113c1d510c199b90936df7c927\npreflight deployment-dependent: validate-deployment\ncapabilityHash e3de4e5f2da4b8aa2650af5c4f822d397c2dadd7a6695e5071c0444d26a22b01\ndeclared capabilities not declared\nblockers none\ncontributions tool\nwarnings Package provenance has not been independently verified.\nConfirmation will install, trust and enable this reviewed version.\ninstall completed (100%)\n@agh-eval01/tool@1.0.0\ndesired installed-disabled; actual not-running; trusted false\nenable completed (100%)\n@agh-eval01/tool@1.0.0\ndesired enabled; actual running; trusted true"
+    },
+    {
+      "name": "plugins add memory v1",
+      "code": 0,
+      "ms": 5107,
+      "stderr": "",
+      "stdout": "1fb9ec082541f480d3a4e4a289dc98df269d90277285cd9ff68bed5021eaa\npreflight deployment-dependent: validate-deployment\ncapabilityHash e3de4e5f2da4b8aa2650af5c4f822d397c2dadd7a6695e5071c0444d26a22b01\ndeclared capabilities not declared\nblockers none\ncontributions none\nwarnings Package provenance has not been independently verified.\nConfirmation will install, trust and enable this reviewed version.\ninstall completed (100%)\n@agh-eval01/memory@1.0.0\ndesired installed-disabled; actual not-running; trusted false\nenable completed (100%)\n@agh-eval01/memory@1.0.0\ndesired enabled; actual running; trusted true"
+    },
+    {
+      "name": "plugins add event v1",
+      "code": 0,
+      "ms": 5408,
+      "stderr": "",
+      "stdout": "05a85019c54fb9a1cbfe99de66627bcad2563eb9c9b8f7ce86bdabe9fe8330f\npreflight deployment-dependent: validate-deployment\ncapabilityHash e3de4e5f2da4b8aa2650af5c4f822d397c2dadd7a6695e5071c0444d26a22b01\ndeclared capabilities not declared\nblockers none\ncontributions none\nwarnings Package provenance has not been independently verified.\nConfirmation will install, trust and enable this reviewed version.\ninstall completed (100%)\n@agh-eval01/event@1.0.0\ndesired installed-disabled; actual not-running; trusted false\nenable completed (100%)\n@agh-eval01/event@1.0.0\ndesired enabled; actual running; trusted true"
+    },
+    {
+      "name": "note",
+      "note": "profile providers.memory set to eval01-memory; daemon restarted (G9)"
+    },
+    {
+      "name": "daemon stop",
+      "code": 0,
+      "ms": 1297,
+      "stderr": "",
+      "stdout": "stopped"
+    },
+    {
+      "name": "daemon start",
+      "code": 0,
+      "ms": 4720,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "name": "plugins add tool v2",
+      "code": 0,
+      "ms": 8259,
+      "stderr": "",
+      "stdout": "Preview @agh-eval01/tool@2.0.0\nintegrity sha256-fd1707bda5aecd75a3895068e3c82e705981e982b7c88a0a88ed562c3bd8c525\npreflight deployment-dependent: validate-deployment\ncapabilityHash e3de4e5f2da4b8aa2650af5c4f822d397c2dadd7a6695e5071c0444d26a22b01\ndeclared capabilities not declared\nblockers none\ncontributions tool\nwarnings Package provenance has not been independently verified.\nupdate @agh-eval01/tool 1.0.0 → 2.0.0\ncapabilities unchanged\nConfirmation will update, trust and enable this reviewed version.\nupdate completed (100%)\n@agh-eval01/tool@2.0.0\ndesired enabled; actual running; trusted true"
+    },
+    {
+      "name": "plugins add memory v2",
+      "code": 0,
+      "ms": 5769,
+      "stderr": "",
+      "stdout": "view @agh-eval01/memory@2.0.0\nintegrity sha256-3c19d9efb153727fd08846cae03aab260f2a40e9318e527c77e2af2d181aa70c\npreflight deployment-dependent: validate-deployment\ncapabilityHash e3de4e5f2da4b8aa2650af5c4f822d397c2dadd7a6695e5071c0444d26a22b01\ndeclared capabilities not declared\nblockers none\ncontributions none\nwarnings Package provenance has not been independently verified.\nupdate @agh-eval01/memory 1.0.0 → 2.0.0\ncapabilities unchanged\nConfirmation will update, trust and enable this reviewed version.\nupdate completed (100%)\n@agh-eval01/memory@2.0.0\ndesired enabled; actual running; trusted true"
+    },
+    {
+      "name": "plugins add event v2",
+      "code": 0,
+      "ms": 5492,
+      "stderr": "",
+      "stdout": "Preview @agh-eval01/event@2.0.0\nintegrity sha256-8985d24ebe23c92d07a1eec2e86c945257ea2ac7558c46db2221240d81dc38d5\npreflight deployment-dependent: validate-deployment\ncapabilityHash e3de4e5f2da4b8aa2650af5c4f822d397c2dadd7a6695e5071c0444d26a22b01\ndeclared capabilities not declared\nblockers none\ncontributions none\nwarnings Package provenance has not been independently verified.\nupdate @agh-eval01/event 1.0.0 → 2.0.0\ncapabilities unchanged\nConfirmation will update, trust and enable this reviewed version.\nupdate completed (100%)\n@agh-eval01/event@2.0.0\ndesired enabled; actual running; trusted true"
+    },
+    {
+      "name": "daemon stop",
+      "code": 0,
+      "ms": 1266,
+      "stderr": "",
+      "stdout": "stopped"
+    },
+    {
+      "name": "daemon start",
+      "code": 0,
+      "ms": 5105,
+      "stderr": "",
+      "stdout": ""
+    }
+  ],
+  "turns": [
+    {
+      "label": "A turn 1",
+      "session": "A",
+      "ok": true,
+      "versions": {
+        "tool": [
+          "v1"
+        ],
+        "memory": [
+          "v1"
+        ],
+        "event": [
+          "v1"
+        ]
+      },
+      "rows": {
+        "memory:snapshot": 2,
+        "tool:call-start": 1,
+        "tool:call": 1,
+        "event:after_tool_result": 1,
+        "event:turn_end": 1
+      },
+      "reason": "completed"
+    },
+    {
+      "label": "A turn 2 (in-flight call during upgrades)",
+      "session": "A",
+      "ok": true,
+      "versions": {
+        "tool": [
+          "v1"
+        ],
+        "memory": [
+          "v1"
+        ],
+        "event": [
+          "v1"
+        ]
+      },
+      "rows": {
+        "memory:snapshot": 2,
+        "tool:call-start": 1,
+        "tool:call": 1,
+        "event:after_tool_result": 1,
+        "event:turn_end": 1
+      },
+      "reason": "completed"
+    },
+    {
+      "label": "A turn 3 (after upgrades)",
+      "session": "A",
+      "ok": true,
+      "versions": {
+        "tool": [
+          "v1"
+        ],
+        "memory": [
+          "v1"
+        ],
+        "event": [
+          "v1"
+        ]
+      },
+      "rows": {
+        "memory:snapshot": 2,
+        "tool:call-start": 1,
+        "tool:call": 1,
+        "event:after_tool_result": 1,
+        "event:turn_end": 1
+      },
+      "reason": "completed"
+    },
+    {
+      "label": "B turn 1",
+      "session": "B",
+      "ok": true,
+      "versions": {
+        "tool": [
+          "v2"
+        ],
+        "memory": [
+          "v2"
+        ],
+        "event": [
+          "v2"
+        ]
+      },
+      "rows": {
+        "memory:snapshot": 2,
+        "tool:call-start": 1,
+        "tool:call": 1,
+        "event:after_tool_result": 1,
+        "event:turn_end": 1
+      },
+      "reason": "completed"
+    },
+    {
+      "label": "A turn 4 (after restart)",
+      "session": "A",
+      "ok": true,
+      "versions": {
+        "tool": [
+          "v1"
+        ],
+        "memory": [
+          "v1"
+        ],
+        "event": [
+          "v1"
+        ]
+      },
+      "rows": {
+        "memory:snapshot": 2,
+        "tool:call-start": 1,
+        "tool:call": 1,
+        "event:after_tool_result": 1,
+        "event:turn_end": 1
+      },
+      "reason": "completed"
+    },
+    {
+      "label": "B turn 2 (after restart)",
+      "session": "B",
+      "ok": true,
+      "versions": {
+        "tool": [
+          "v2"
+        ],
+        "memory": [
+          "v2"
+        ],
+        "event": [
+          "v2"
+        ]
+      },
+      "rows": {
+        "memory:snapshot": 2,
+        "tool:call-start": 1,
+        "tool:call": 1,
+        "event:after_tool_result": 1,
+        "event:turn_end": 1
+      },
+      "reason": "completed"
+    }
+  ],
+  "exports": {
+    "after-upgrade": {
+      "ok": {
+        "status": true,
+        "generations": true,
+        "tree": true
+      },
+      "status": {
+        "event": {
+          "version": "v2",
+          "desired": "enabled",
+          "actual": "running",
+          "trusted": true,
+          "actualVersion": "v2",
+          "actualReason": null,
+          "primary": "ready/ready-with-history",
+          "rollbackTarget": "v1"
+        },
+        "memory": {
+          "version": "v2",
+          "desired": "enabled",
+          "actual": "running",
+          "trusted": true,
+          "actualVersion": "v2",
+          "actualReason": null,
+          "primary": "ready/ready-with-history",
+          "rollbackTarget": "v1"
+        },
+        "tool": {
+          "version": "v2",
+          "desired": "enabled",
+          "actual": "running",
+          "trusted": true,
+          "actualVersion": "v2",
+          "actualReason": null,
+          "primary": "ready/ready-with-history",
+          "rollbackTarget": "v1"
+        }
+      },
+      "lock": {
+        "tool": {
+          "version": "v2",
+          "trust": "trusted",
+          "enabled": true,
+          "previous": "v1"
+        },
+        "memory": {
+          "version": "v2",
+          "trust": "trusted",
+          "enabled": true,
+          "previous": "v1"
+        },
+        "event": {
+          "version": "v2",
+          "trust": "trusted",
+          "enabled": true,
+          "previous": "v1"
+        }
+      },
+      "tree": {
+        "rows": {
+          "event": 1,
+          "memory": 1,
+          "tool": 1
+        },
+        "disabledRows": {},
+        "pending": false,
+        "actual": true
+      },
+      "generations": [
+        {
+          "current": true,
+          "state": "active",
+          "live": true,
+          "packages": {
+            "event": "v2",
+            "memory": "v2",
+            "tool": "v2"
+          },
+          "sessions": [],
+          "boundSessions": 0
+        },
+        {
+          "current": false,
+          "state": "draining",
+          "live": true,
+          "packages": {
+            "event": "v1",
+            "memory": "v1",
+            "tool": "v1"
+          },
+          "sessions": [
+            "A"
+          ],
+          "boundSessions": 1
+        },
+        {
+          "current": true,
+          "state": "active",
+          "live": true,
+          "packages": {
+            "event": "v2",
+            "memory": "v2",
+            "tool": "v2"
+          },
+          "sessions": [
+            "B"
+          ],
+          "boundSessions": 1
+        }
+      ],
+      "generationPlugins": {
+        "event": {
+          "state": "active",
+          "boundSessions": 2,
+          "drainingSessions": 1
+        },
+        "memory": {
+          "state": "active",
+          "boundSessions": 2,
+          "drainingSessions": 1
+        },
+        "tool": {
+          "state": "active",
+          "boundSessions": 2,
+          "drainingSessions": 1
+        }
+      },
+      "snapshots": {
+        "event": [
+          "v1",
+          "v2"
+        ],
+        "tool": [
+          "v2"
+        ],
+        "memory": [
+          "v2"
+        ]
+      },
+      "pinFiles": 2,
+      "packageDirs": [
+        "@agh-eval01__event",
+        "@agh-eval01__event/index.mjs",
+        "@agh-eval01__event/package.json",
+        "@agh-eval01__memory",
+        "@agh-eval01__memory/index.mjs",
+        "@agh-eval01__memory/package.json",
+        "@agh-eval01__tool",
+        "@agh-eval01__tool/index.mjs",
+        "@agh-eval01__tool/package.json"
+      ]
+    },
+    "final": {
+      "ok": {
+        "status": true,
+        "generations": true,
+        "tree": true
+      },
+      "status": {
+        "event": {
+          "version": "v2",
+          "desired": "enabled",
+          "actual": "running",
+          "trusted": true,
+          "actualVersion": "v2",
+          "actualReason": null,
+          "primary": "ready/ready-with-history",
+          "rollbackTarget": "v1"
+        },
+        "memory": {
+          "version": "v2",
+          "desired": "enabled",
+          "actual": "running",
+          "trusted": true,
+          "actualVersion": "v2",
+          "actualReason": null,
+          "primary": "ready/ready-with-history",
+          "rollbackTarget": "v1"
+        },
+        "tool": {
+          "version": "v2",
+          "desired": "enabled",
+          "actual": "running",
+          "trusted": true,
+          "actualVersion": "v2",
+          "actualReason": null,
+          "primary": "ready/ready-with-history",
+          "rollbackTarget": "v1"
+        }
+      },
+      "lock": {
+        "tool": {
+          "version": "v2",
+          "trust": "trusted",
+          "enabled": true,
+          "previous": "v1"
+        },
+        "memory": {
+          "version": "v2",
+          "trust": "trusted",
+          "enabled": true,
+          "previous": "v1"
+        },
+        "event": {
+          "version": "v2",
+          "trust": "trusted",
+          "enabled": true,
+          "previous": "v1"
+        }
+      },
+      "tree": {
+        "rows": {
+          "event": 1,
+          "memory": 1,
+          "tool": 1
+        },
+        "disabledRows": {},
+        "pending": false,
+        "actual": true
+      },
+      "generations": [
+        {
+          "current": true,
+          "state": "active",
+          "live": true,
+          "packages": {
+            "event": "v2",
+            "memory": "v2",
+            "tool": "v2"
+          },
+          "sessions": [],
+          "boundSessions": 0
+        },
+        {
+          "current": false,
+          "state": "draining",
+          "live": true,
+          "packages": {
+            "event": "v1",
+            "memory": "v1",
+            "tool": "v1"
+          },
+          "sessions": [
+            "A"
+          ],
+          "boundSessions": 1
+        },
+        {
+          "current": true,
+          "state": "active",
+          "live": true,
+          "packages": {
+            "event": "v2",
+            "memory": "v2",
+            "tool": "v2"
+          },
+          "sessions": [
+            "B"
+          ],
+          "boundSessions": 1
+        }
+      ],
+      "generationPlugins": {
+        "event": {
+          "state": "active",
+          "boundSessions": 2,
+          "drainingSessions": 1
+        },
+        "memory": {
+          "state": "active",
+          "boundSessions": 2,
+          "drainingSessions": 1
+        },
+        "tool": {
+          "state": "active",
+          "boundSessions": 2,
+          "drainingSessions": 1
+        }
+      },
+      "snapshots": {
+        "event": [
+          "v1",
+          "v2"
+        ],
+        "tool": [
+          "v2"
+        ],
+        "memory": [
+          "v2"
+        ]
+      },
+      "pinFiles": 2,
+      "packageDirs": [
+        "@agh-eval01__event",
+        "@agh-eval01__event/index.mjs",
+        "@agh-eval01__event/package.json",
+        "@agh-eval01__memory",
+        "@agh-eval01__memory/index.mjs",
+        "@agh-eval01__memory/package.json",
+        "@agh-eval01__tool",
+        "@agh-eval01__tool/index.mjs",
+        "@agh-eval01__tool/package.json"
+      ]
+    }
+  },
+  "outside": [
+    "changed userhome:AppData\\Local\\Microsoft\\PowerShell\\StartupProfileData-NonInteractive"
+  ],
+  "outsideRaw": [
+    "changed userhome:AppData\\Local\\Microsoft\\PowerShell\\StartupProfileData-NonInteractive"
+  ],
+  "leftovers": [],
+  "notes": [
+    "profile providers.memory set to eval01-memory; daemon restarted (G9)"
+  ],
+  "infra": [],
+  "rep": 1
+}

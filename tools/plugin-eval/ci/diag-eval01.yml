@@ -1,0 +1,59 @@
+# Temporary workflow for the #01 plugin-lifecycle baseline on Linux and Windows (plan D4).
+# It is kept here, outside .github/workflows, so it never runs from this branch. To use it, copy it to
+# .github/workflows/diag-eval01.yml on a diag/* branch, push that branch, collect the artifacts, then
+# delete the branch. Uses the offline demo model only: no secrets, no network model.
+name: diag-eval01
+on:
+  push:
+    branches: ['diag/eval01-*']
+  workflow_dispatch:
+permissions:
+  contents: read
+# Same as ci-local.yml: the Linux local build checks native helpers against the glibc 2.28 baseline.
+env: { AGNES_NATIVE_BUILDER: glibc228 }
+jobs:
+  plugin-eval:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, k: 1, only: '' }
+          - { os: windows-latest, k: 1, only: '' }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 240
+    steps:
+      - name: preserve repository line endings
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with: { node-version-file: .node-version, cache: pnpm }
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - run: pnpm run doctor:toolchain
+      # Sessions run under the L1 sandbox; Ubuntu ships no bubblewrap (same step as ci.yml).
+      - name: Linux sandbox
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update && sudo apt-get install -y bubblewrap
+          bash tools/e2e-web/provision-linux-sandbox.sh
+      - name: prepare Windows native headers
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./.github/scripts/prepare-windows-native.ps1 -CacheRoot "$env:RUNNER_TEMP/agnes-node-headers"
+      # The runner imports @agnes/host from source, which loads the package-local native helpers
+      # (packages/*/dist/native); build:local only builds the copies inside dist/local.
+      - run: pnpm --filter @agnes/host build:native
+      - run: pnpm --filter @agnes/system-node build:native
+      - run: pnpm --filter @agnes/cli build:local
+      - name: run the matrix and TC-01-01..05
+        shell: bash
+        run: |
+          out="$RUNNER_TEMP/plugin-eval-${{ runner.os }}"
+          mkdir -p "$out"
+          node --import tsx tools/plugin-eval/run.ts --k ${{ matrix.k }} --out "$out" ${{ matrix.only && format('--only "{0}"', matrix.only) || '' }} 2>&1 | tee "$out/console.log"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: plugin-eval-${{ runner.os }}
+          path: ${{ runner.temp }}/plugin-eval-${{ runner.os }}
+          if-no-files-found: warn

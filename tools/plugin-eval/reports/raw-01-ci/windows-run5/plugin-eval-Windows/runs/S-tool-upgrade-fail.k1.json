@@ -1,0 +1,738 @@
+{
+  "startedAt": "2026-12-05T11:18:00.457Z",
+  "durationMs": 87726,
+  "restartDrift": [],
+  "audit": [
+    {
+      "at": "2026-12-05T11:18:49.806Z",
+      "kind": "plugin.tree.reverted",
+      "detail": {
+        "digest": "sha256-976ecb4f74189454bd91ba25073b428df9703484d9cc0ba6fc09a6184bc45d53",
+        "target": "sha256-2fd808a72e967bf4ff5e7579c3c09c235a282fdc87802b2f51c337ae57a277df",
+        "level": "previous",
+        "packages": [
+          "@agh-eval01/tool"
+        ],
+        "unattributed": 0,
+        "phase": "apply",
+        "message": "eval01 broken fixture: failed after registering"
+      }
+    }
+  ],
+  "facts": {
+    "upgradeFailCli": {
+      "code": 1,
+      "stderr": "E_PACKAGE_STATE: the package cannot run this operation in its current state. Check `agh package status`."
+    },
+    "opExitCode": 1,
+    "revertAudit": 1,
+    "aToolResults": {
+      "before": 1,
+      "after": 3
+    }
+  },
+  "id": "S-tool-upgrade-fail",
+  "group": "matrix",
+  "kind": "tool",
+  "op": "upgrade-fail",
+  "counters": {
+    "drift": 3,
+    "wrongVersionCalls": 0,
+    "lostResults": 0,
+    "duplicateRegistrations": 0,
+    "outsideWrites": 2,
+    "upgradeFailNotReverted": 1,
+    "missingDependencyFalseSuccess": 0,
+    "infraFailures": 0
+  },
+  "checks": [
+    {
+      "name": "cli exits non-zero",
+      "expected": true,
+      "actual": true,
+      "ok": true,
+      "counter": "drift"
+    },
+    {
+      "name": "cli says it went back to v1",
+      "expected": true,
+      "actual": false,
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "name": "lock.version",
+      "expected": "v1",
+      "actual": "v3",
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "name": "status.version",
+      "expected": "v1",
+      "actual": "v3",
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "name": "status.desired",
+      "expected": "enabled",
+      "actual": "enabled",
+      "ok": true,
+      "counter": "drift"
+    },
+    {
+      "name": "status.actual",
+      "expected": "running",
+      "actual": "running",
+      "ok": true,
+      "counter": "drift"
+    },
+    {
+      "name": "status.trusted",
+      "expected": true,
+      "actual": true,
+      "ok": true,
+      "counter": "drift"
+    },
+    {
+      "name": "status.actualVersion",
+      "expected": "v1",
+      "actual": "v1",
+      "ok": true,
+      "counter": "drift"
+    },
+    {
+      "name": "tree.rows",
+      "expected": 1,
+      "actual": 1,
+      "ok": true,
+      "counter": "drift"
+    },
+    {
+      "name": "new session sees",
+      "expected": "v1",
+      "actual": "v1",
+      "ok": true,
+      "counter": "drift"
+    },
+    {
+      "name": "bound session A sees",
+      "expected": "v1",
+      "actual": "v1",
+      "ok": true,
+      "counter": "drift"
+    }
+  ],
+  "steps": [
+    {
+      "name": "daemon start",
+      "code": 0,
+      "ms": 13197,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "name": "plugins add tool v1",
+      "code": 0,
+      "ms": 7833,
+      "stderr": "",
+      "stdout": "-24fb221728adf650e56efb7391433a0a9ba3d4113c1d510c199b90936df7c927\npreflight deployment-dependent: validate-deployment\ncapabilityHash e3de4e5f2da4b8aa2650af5c4f822d397c2dadd7a6695e5071c0444d26a22b01\ndeclared capabilities not declared\nblockers none\ncontributions tool\nwarnings Package provenance has not been independently verified.\nConfirmation will install, trust and enable this reviewed version.\ninstall completed (100%)\n@agh-eval01/tool@1.0.0\ndesired installed-disabled; actual not-running; trusted false\nenable completed (100%)\n@agh-eval01/tool@1.0.0\ndesired enabled; actual running; trusted true"
+    },
+    {
+      "name": "plugins add tool v3",
+      "code": 1,
+      "ms": 10488,
+      "stderr": "E_PACKAGE_STATE: the package cannot run this operation in its current state. Check `agh package status`.",
+      "stdout": "Preview @agh-eval01/tool@3.0.0\nintegrity sha256-5a24954773123602bc2e45fcd5e3dd1a08880a941a5b35d587ce75ae708effd9\npreflight deployment-dependent: validate-deployment\ncapabilityHash e3de4e5f2da4b8aa2650af5c4f822d397c2dadd7a6695e5071c0444d26a22b01\ndeclared capabilities not declared\nblockers none\ncontributions tool\nwarnings Package provenance has not been independently verified.\nupdate @agh-eval01/tool 1.0.0 → 3.0.0\ncapabilities unchanged\nConfirmation will update, trust and enable this reviewed version."
+    },
+    {
+      "name": "daemon stop",
+      "code": 0,
+      "ms": 1385,
+      "stderr": "",
+      "stdout": "stopped"
+    },
+    {
+      "name": "daemon start",
+      "code": 0,
+      "ms": 5009,
+      "stderr": "",
+      "stdout": ""
+    }
+  ],
+  "turns": [
+    {
+      "label": "A turn 1 (v1 running)",
+      "session": "A",
+      "ok": true,
+      "versions": {
+        "tool": [
+          "v1"
+        ],
+        "memory": [],
+        "event": []
+      },
+      "rows": {
+        "tool:call-start": 1,
+        "tool:call": 1
+      },
+      "reason": "completed"
+    },
+    {
+      "label": "B new session after op",
+      "session": "B",
+      "ok": true,
+      "versions": {
+        "tool": [
+          "v1"
+        ],
+        "memory": [],
+        "event": []
+      },
+      "rows": {
+        "tool:call-start": 1,
+        "tool:call": 1
+      },
+      "reason": "completed"
+    },
+    {
+      "label": "A turn after op",
+      "session": "A",
+      "ok": true,
+      "versions": {
+        "tool": [
+          "v1"
+        ],
+        "memory": [],
+        "event": []
+      },
+      "rows": {
+        "tool:call-start": 1,
+        "tool:call": 1
+      },
+      "reason": "completed"
+    },
+    {
+      "label": "C new session after restart",
+      "session": "C",
+      "ok": true,
+      "versions": {
+        "tool": [
+          "v1"
+        ],
+        "memory": [],
+        "event": []
+      },
+      "rows": {
+        "tool:call-start": 1,
+        "tool:call": 1
+      },
+      "reason": "completed"
+    },
+    {
+      "label": "A cold resume after restart",
+      "session": "A",
+      "ok": true,
+      "versions": {
+        "tool": [
+          "v1"
+        ],
+        "memory": [],
+        "event": []
+      },
+      "rows": {
+        "tool:call-start": 1,
+        "tool:call": 1
+      },
+      "reason": "completed"
+    }
+  ],
+  "exports": {
+    "before": {
+      "ok": {
+        "status": true,
+        "generations": true,
+        "tree": true
+      },
+      "status": {
+        "tool": {
+          "version": "v1",
+          "desired": "enabled",
+          "actual": "running",
+          "trusted": true,
+          "actualVersion": "v1",
+          "actualReason": null,
+          "primary": "ready/ready",
+          "rollbackTarget": null
+        }
+      },
+      "lock": {
+        "tool": {
+          "version": "v1",
+          "trust": "trusted",
+          "enabled": true,
+          "previous": null
+        }
+      },
+      "tree": {
+        "rows": {
+          "tool": 1
+        },
+        "disabledRows": {},
+        "pending": false,
+        "actual": true
+      },
+      "generations": [
+        {
+          "current": true,
+          "state": "active",
+          "live": true,
+          "packages": {
+            "tool": "v1"
+          },
+          "sessions": [],
+          "boundSessions": 0
+        },
+        {
+          "current": true,
+          "state": "active",
+          "live": true,
+          "packages": {
+            "tool": "v1"
+          },
+          "sessions": [
+            "A"
+          ],
+          "boundSessions": 1
+        }
+      ],
+      "generationPlugins": {
+        "tool": {
+          "state": "active",
+          "boundSessions": 1,
+          "drainingSessions": 0
+        }
+      },
+      "snapshots": {
+        "tool": [
+          "v1"
+        ]
+      },
+      "pinFiles": 1,
+      "packageDirs": [
+        "@agh-eval01__tool",
+        "@agh-eval01__tool/index.mjs",
+        "@agh-eval01__tool/package.json"
+      ]
+    },
+    "after": {
+      "ok": {
+        "status": true,
+        "generations": true,
+        "tree": true
+      },
+      "status": {
+        "tool": {
+          "version": "v3",
+          "desired": "enabled",
+          "actual": "running",
+          "trusted": true,
+          "actualVersion": "v1",
+          "actualReason": null,
+          "primary": "blocked/not-running",
+          "rollbackTarget": "v1"
+        }
+      },
+      "lock": {
+        "tool": {
+          "version": "v3",
+          "trust": "trusted",
+          "enabled": true,
+          "previous": "v1"
+        }
+      },
+      "tree": {
+        "rows": {
+          "tool": 1
+        },
+        "disabledRows": {},
+        "pending": false,
+        "actual": true
+      },
+      "generations": [
+        {
+          "current": false,
+          "state": "failed",
+          "live": false,
+          "packages": {
+            "tool": "v3"
+          },
+          "sessions": [],
+          "boundSessions": 0
+        },
+        {
+          "current": true,
+          "state": "active",
+          "live": true,
+          "packages": {
+            "tool": "v1"
+          },
+          "sessions": [],
+          "boundSessions": 0
+        },
+        {
+          "current": true,
+          "state": "active",
+          "live": true,
+          "packages": {
+            "tool": "v1"
+          },
+          "sessions": [
+            "A"
+          ],
+          "boundSessions": 1
+        },
+        {
+          "current": false,
+          "state": "failed",
+          "live": false,
+          "packages": {
+            "tool": "v3"
+          },
+          "sessions": [],
+          "boundSessions": 0
+        }
+      ],
+      "generationPlugins": {
+        "tool": {
+          "state": "active",
+          "boundSessions": 1,
+          "drainingSessions": 0
+        }
+      },
+      "snapshots": {
+        "tool": [
+          "v1"
+        ]
+      },
+      "pinFiles": 1,
+      "packageDirs": [
+        "@agh-eval01__tool",
+        "@agh-eval01__tool/index.mjs",
+        "@agh-eval01__tool/package.json"
+      ]
+    },
+    "pre-restart": {
+      "ok": {
+        "status": true,
+        "generations": true,
+        "tree": true
+      },
+      "status": {
+        "tool": {
+          "version": "v3",
+          "desired": "enabled",
+          "actual": "running",
+          "trusted": true,
+          "actualVersion": "v1",
+          "actualReason": null,
+          "primary": "blocked/not-running",
+          "rollbackTarget": "v1"
+        }
+      },
+      "lock": {
+        "tool": {
+          "version": "v3",
+          "trust": "trusted",
+          "enabled": true,
+          "previous": "v1"
+        }
+      },
+      "tree": {
+        "rows": {
+          "tool": 1
+        },
+        "disabledRows": {},
+        "pending": false,
+        "actual": true
+      },
+      "generations": [
+        {
+          "current": false,
+          "state": "failed",
+          "live": false,
+          "packages": {
+            "tool": "v3"
+          },
+          "sessions": [],
+          "boundSessions": 0
+        },
+        {
+          "current": true,
+          "state": "active",
+          "live": true,
+          "packages": {
+            "tool": "v1"
+          },
+          "sessions": [],
+          "boundSessions": 0
+        },
+        {
+          "current": true,
+          "state": "active",
+          "live": true,
+          "packages": {
+            "tool": "v1"
+          },
+          "sessions": [
+            "A"
+          ],
+          "boundSessions": 1
+        },
+        {
+          "current": true,
+          "state": "active",
+          "live": true,
+          "packages": {
+            "tool": "v1"
+          },
+          "sessions": [
+            "B"
+          ],
+          "boundSessions": 1
+        },
+        {
+          "current": false,
+          "state": "failed",
+          "live": false,
+          "packages": {
+            "tool": "v3"
+          },
+          "sessions": [],
+          "boundSessions": 0
+        }
+      ],
+      "generationPlugins": {
+        "tool": {
+          "state": "active",
+          "boundSessions": 2,
+          "drainingSessions": 0
+        }
+      },
+      "snapshots": {
+        "tool": [
+          "v1"
+        ]
+      },
+      "pinFiles": 2,
+      "packageDirs": [
+        "@agh-eval01__tool",
+        "@agh-eval01__tool/index.mjs",
+        "@agh-eval01__tool/package.json"
+      ]
+    },
+    "post-restart": {
+      "ok": {
+        "status": true,
+        "generations": true,
+        "tree": true
+      },
+      "status": {
+        "tool": {
+          "version": "v3",
+          "desired": "enabled",
+          "actual": "running",
+          "trusted": true,
+          "actualVersion": "v1",
+          "actualReason": null,
+          "primary": "blocked/not-running",
+          "rollbackTarget": "v1"
+        }
+      },
+      "lock": {
+        "tool": {
+          "version": "v3",
+          "trust": "trusted",
+          "enabled": true,
+          "previous": "v1"
+        }
+      },
+      "tree": {
+        "rows": {
+          "tool": 1
+        },
+        "disabledRows": {},
+        "pending": false,
+        "actual": true
+      },
+      "generations": [
+        {
+          "current": true,
+          "state": "active",
+          "live": true,
+          "packages": {
+            "tool": "v1"
+          },
+          "sessions": [],
+          "boundSessions": 0
+        },
+        {
+          "current": false,
+          "state": "historical",
+          "live": false,
+          "packages": {
+            "tool": "v1"
+          },
+          "sessions": [
+            "A"
+          ],
+          "boundSessions": 1
+        },
+        {
+          "current": false,
+          "state": "historical",
+          "live": false,
+          "packages": {
+            "tool": "v1"
+          },
+          "sessions": [
+            "B"
+          ],
+          "boundSessions": 1
+        }
+      ],
+      "generationPlugins": {
+        "tool": {
+          "state": "active",
+          "boundSessions": 2,
+          "drainingSessions": 2
+        }
+      },
+      "snapshots": {
+        "tool": [
+          "v1"
+        ]
+      },
+      "pinFiles": 2,
+      "packageDirs": [
+        "@agh-eval01__tool",
+        "@agh-eval01__tool/index.mjs",
+        "@agh-eval01__tool/package.json"
+      ]
+    },
+    "final": {
+      "ok": {
+        "status": true,
+        "generations": true,
+        "tree": true
+      },
+      "status": {
+        "tool": {
+          "version": "v3",
+          "desired": "enabled",
+          "actual": "running",
+          "trusted": true,
+          "actualVersion": "v1",
+          "actualReason": null,
+          "primary": "blocked/not-running",
+          "rollbackTarget": "v1"
+        }
+      },
+      "lock": {
+        "tool": {
+          "version": "v3",
+          "trust": "trusted",
+          "enabled": true,
+          "previous": "v1"
+        }
+      },
+      "tree": {
+        "rows": {
+          "tool": 1
+        },
+        "disabledRows": {},
+        "pending": false,
+        "actual": true
+      },
+      "generations": [
+        {
+          "current": true,
+          "state": "active",
+          "live": true,
+          "packages": {
+            "tool": "v1"
+          },
+          "sessions": [],
+          "boundSessions": 0
+        },
+        {
+          "current": true,
+          "state": "active",
+          "live": true,
+          "packages": {
+            "tool": "v1"
+          },
+          "sessions": [
+            "C"
+          ],
+          "boundSessions": 1
+        },
+        {
+          "current": false,
+          "state": "draining",
+          "live": true,
+          "packages": {
+            "tool": "v1"
+          },
+          "sessions": [
+            "A"
+          ],
+          "boundSessions": 1
+        },
+        {
+          "current": true,
+          "state": "active",
+          "live": true,
+          "packages": {
+            "tool": "v1"
+          },
+          "sessions": [
+            "B"
+          ],
+          "boundSessions": 1
+        }
+      ],
+      "generationPlugins": {
+        "tool": {
+          "state": "active",
+          "boundSessions": 3,
+          "drainingSessions": 1
+        }
+      },
+      "snapshots": {
+        "tool": [
+          "v1"
+        ]
+      },
+      "pinFiles": 3,
+      "packageDirs": [
+        "@agh-eval01__tool",
+        "@agh-eval01__tool/index.mjs",
+        "@agh-eval01__tool/package.json"
+      ]
+    }
+  },
+  "outside": [
+    "added userhome:AppData\\Local\\Microsoft\\PowerShell\\StartupProfileData-NonInteractive",
+    "added userhome:AppData\\Local\\Microsoft\\Windows\\Caches"
+  ],
+  "outsideRaw": [
+    "added userhome:AppData\\Local\\Microsoft\\PowerShell\\StartupProfileData-NonInteractive",
+    "added userhome:AppData\\Local\\Microsoft\\Windows\\Caches"
+  ],
+  "leftovers": [],
+  "notes": [],
+  "infra": [],
+  "rep": 1
+}

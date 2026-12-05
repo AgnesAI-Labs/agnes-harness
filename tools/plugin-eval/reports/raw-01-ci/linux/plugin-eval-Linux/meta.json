@@ -1,0 +1,20 @@
+{
+  "commit": "46865f54d066c188f415e5f3d82dd7b48e39a71b",
+  "productDirty": false,
+  "os": "linux 7.0.0-1020-azure x64",
+  "node": "v24.20.0",
+  "k": 1,
+  "only": null,
+  "startedAt": "2026-12-05T09:43:04.820Z",
+  "frozen": {
+    "driver.ts": "6afe56e51544b34b2a053a5c8ad528f332e2c250e5631e39904982d2b20c4103",
+    "export.ts": "f82bdd495b28e986fe1216369f37906e5229839a879555625714f44e7dd9d693",
+    "fixtures.ts": "815b9e360511ead812577ed9c33774d6e8579c9d19280fd74388c2e1670693da",
+    "harness.ts": "eb981bc97941457cdd5de747b373a39589ab80752fb46b21b2cbc599ae79dab0",
+    "noise-whitelist.json": "4885d40e7b69273e2f6d7ac07975d436a010bc11c865a6988132d04654fa29a5",
+    "report.ts": "ebd6664de6939b0f83fd2aee042cd6accd1d032dc7672328d356aca3ca36a6e2",
+    "run.ts": "d2cf0d96fa3d4fc8c424a5523c60ed94eb5f7464eef41763b1d3acb6c499b1e5",
+    "scenarios.ts": "d6e14bffd99c9112cce48a9966058322afa79415e47f788b34765044fb5df5b8"
+  },
+  "whitelist": "tools/plugin-eval/noise-whitelist.json"
+}

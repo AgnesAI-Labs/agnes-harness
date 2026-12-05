@@ -1,0 +1,455 @@
+{
+  "runs": 36,
+  "byKind": {
+    "event": {
+      "runs": 11,
+      "drift": 7,
+      "wrongVersionCalls": 0,
+      "lostResults": 0,
+      "duplicateRegistrations": 0,
+      "upgradeFailNotReverted": 2,
+      "missingDependencyFalseSuccess": 0,
+      "outsideWrites": 0,
+      "infraFailures": 0
+    },
+    "memory": {
+      "runs": 12,
+      "drift": 29,
+      "wrongVersionCalls": 0,
+      "lostResults": 0,
+      "duplicateRegistrations": 0,
+      "upgradeFailNotReverted": 2,
+      "missingDependencyFalseSuccess": 0,
+      "outsideWrites": 0,
+      "infraFailures": 0
+    },
+    "tool": {
+      "runs": 11,
+      "drift": 7,
+      "wrongVersionCalls": 0,
+      "lostResults": 0,
+      "duplicateRegistrations": 0,
+      "upgradeFailNotReverted": 2,
+      "missingDependencyFalseSuccess": 0,
+      "outsideWrites": 0,
+      "infraFailures": 0
+    },
+    "all": {
+      "runs": 2,
+      "drift": 2,
+      "wrongVersionCalls": 0,
+      "lostResults": 0,
+      "duplicateRegistrations": 0,
+      "upgradeFailNotReverted": 0,
+      "missingDependencyFalseSuccess": 1,
+      "outsideWrites": 0,
+      "infraFailures": 0
+    }
+  },
+  "flaky": [],
+  "consistency": 1,
+  "failedChecks": [
+    {
+      "run": "S-event-rollback",
+      "rep": 1,
+      "name": "rollback: one command is enough (rollback alone leaves v1 trusted+enabled+running)",
+      "expected": true,
+      "actual": false,
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "run": "S-event-uninstall",
+      "rep": 1,
+      "name": "remove: one command is enough for a running plugin",
+      "expected": 0,
+      "actual": 1,
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "run": "S-event-upgrade-fail",
+      "rep": 1,
+      "name": "cli says it went back to v1",
+      "expected": true,
+      "actual": false,
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "run": "S-event-upgrade-fail",
+      "rep": 1,
+      "name": "lock.version",
+      "expected": "v1",
+      "actual": "v3",
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "run": "S-event-upgrade-fail",
+      "rep": 1,
+      "name": "status.version",
+      "expected": "v1",
+      "actual": "v3",
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "run": "S-memory-disable",
+      "rep": 1,
+      "name": "op cli exit code",
+      "expected": 0,
+      "actual": 1,
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "run": "S-memory-disable",
+      "rep": 1,
+      "name": "status.actual",
+      "expected": "not-running",
+      "actual": "failed",
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "run": "S-memory-disable",
+      "rep": 1,
+      "name": "new session sees",
+      "expected": "none",
+      "actual": "failed",
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "run": "S-memory-rollback",
+      "rep": 1,
+      "name": "rollback: one command is enough (rollback alone leaves v1 trusted+enabled+running)",
+      "expected": true,
+      "actual": false,
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "run": "S-memory-uninstall",
+      "rep": 1,
+      "name": "remove: one command is enough for a running plugin",
+      "expected": 0,
+      "actual": 1,
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "run": "S-memory-upgrade-fail",
+      "rep": 1,
+      "name": "cli says it went back to v1",
+      "expected": true,
+      "actual": false,
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "run": "S-memory-upgrade-fail",
+      "rep": 1,
+      "name": "lock.version",
+      "expected": "v1",
+      "actual": "v3",
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "run": "S-memory-upgrade-fail",
+      "rep": 1,
+      "name": "status.version",
+      "expected": "v1",
+      "actual": "v3",
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "run": "S-memory-upgrade-fail",
+      "rep": 1,
+      "name": "new session sees",
+      "expected": "v1",
+      "actual": "failed",
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "run": "S-tool-rollback",
+      "rep": 1,
+      "name": "rollback: one command is enough (rollback alone leaves v1 trusted+enabled+running)",
+      "expected": true,
+      "actual": false,
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "run": "S-tool-uninstall",
+      "rep": 1,
+      "name": "remove: one command is enough for a running plugin",
+      "expected": 0,
+      "actual": 1,
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "run": "S-tool-upgrade-fail",
+      "rep": 1,
+      "name": "cli says it went back to v1",
+      "expected": true,
+      "actual": false,
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "run": "S-tool-upgrade-fail",
+      "rep": 1,
+      "name": "lock.version",
+      "expected": "v1",
+      "actual": "v3",
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "run": "S-tool-upgrade-fail",
+      "rep": 1,
+      "name": "status.version",
+      "expected": "v1",
+      "actual": "v3",
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "run": "TC-01-02-event",
+      "rep": 1,
+      "name": "B sees v1",
+      "expected": "v1",
+      "actual": "none",
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "run": "TC-01-02-event",
+      "rep": 1,
+      "name": "install record back to v1",
+      "expected": "v1",
+      "actual": "v3",
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "run": "TC-01-02-memory",
+      "rep": 1,
+      "name": "B sees v1",
+      "expected": "v1",
+      "actual": "failed",
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "run": "TC-01-02-memory",
+      "rep": 1,
+      "name": "install record back to v1",
+      "expected": "v1",
+      "actual": "v3",
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "run": "TC-01-02-memory",
+      "rep": 1,
+      "name": "other kind tool still v1 in B (no cascade)",
+      "expected": "v1",
+      "actual": "failed",
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "run": "TC-01-02-memory",
+      "rep": 1,
+      "name": "other kind event still v1 in B (no cascade)",
+      "expected": "v1",
+      "actual": "failed",
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "run": "TC-01-02-tool",
+      "rep": 1,
+      "name": "B sees v1",
+      "expected": "v1",
+      "actual": "none",
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "run": "TC-01-02-tool",
+      "rep": 1,
+      "name": "install record back to v1",
+      "expected": "v1",
+      "actual": "v3",
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "run": "TC-01-03b-memory",
+      "rep": 1,
+      "name": "remove succeeds",
+      "expected": 0,
+      "actual": 1,
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "run": "TC-01-03b-memory",
+      "rep": 1,
+      "name": "lock has no entry",
+      "expected": null,
+      "actual": {
+        "version": "v1",
+        "trust": "trusted",
+        "enabled": false,
+        "previous": null
+      },
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "run": "TC-01-03b-memory",
+      "rep": 1,
+      "name": "status has no row",
+      "expected": false,
+      "actual": true,
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "run": "TC-01-03b-memory",
+      "rep": 1,
+      "name": "package dirs gone",
+      "expected": [],
+      "actual": ["@agh-eval01__memory", "@agh-eval01__memory/index.mjs", "@agh-eval01__memory/package.json"],
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "run": "TC-01-04-memory",
+      "rep": 1,
+      "name": "runtime matches lock",
+      "expected": "v2",
+      "actual": null,
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "run": "TC-01-04-memory",
+      "rep": 1,
+      "name": "new session sees the lock version",
+      "expected": "v2",
+      "actual": "failed",
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "run": "TC-01-04-memory",
+      "rep": 1,
+      "name": "A still v1 after crash",
+      "expected": "v1",
+      "actual": "failed",
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "run": "TC-01-04-memory",
+      "rep": 1,
+      "name": "worker restarted",
+      "expected": true,
+      "actual": false,
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "run": "TC-01-04-memory",
+      "rep": 1,
+      "name": "new session after worker kill sees the lock version",
+      "expected": "v2",
+      "actual": "failed",
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "run": "TC-01-05ab",
+      "rep": 1,
+      "name": "05a primaryStatus is blocked/dependency-missing",
+      "expected": "blocked/dependency-missing",
+      "actual": "blocked/activation-failed",
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "run": "TC-01-05ab",
+      "rep": 1,
+      "name": "05b launch refused with MCP_UNAVAILABLE naming the connection",
+      "expected": true,
+      "actual": false,
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "run": "TC-01-05c",
+      "rep": 1,
+      "name": "05c new session refused with E_PROVIDER_UNKNOWN",
+      "expected": true,
+      "actual": false,
+      "ok": false,
+      "counter": "drift"
+    }
+  ],
+  "restartDrift": [
+    {
+      "run": "S-memory-disable",
+      "drift": ["currentGenerationPackages", "A after restart sees failed (want v1)"]
+    },
+    {
+      "run": "S-memory-upgrade-fail",
+      "drift": [
+        "status.memory.actual",
+        "status.memory.actualVersion",
+        "currentGenerationPackages",
+        "A after restart sees failed (want v1)"
+      ]
+    }
+  ],
+  "errors": [],
+  "outside": [
+    {
+      "run": "S-memory-disable",
+      "counted": [],
+      "raw": ["changed tmp:/tmp/agnes-501-d28c170133681ff47c46e2c2d700a144 (other process)"]
+    },
+    {
+      "run": "S-tool-disable",
+      "counted": [],
+      "raw": ["added tmp:/tmp/agnes-501-d9953e2470db36f70e631a15787007eb (other process)"]
+    },
+    {
+      "run": "S-tool-install",
+      "counted": [],
+      "raw": ["added tmp:/tmp/agnes-501-c8170528e3848057d5935187fee23c48 (other process)"]
+    },
+    {
+      "run": "S-tool-rollback",
+      "counted": [],
+      "raw": [
+        "added tmp:/tmp/agnes-501-37dac0883e2e8e5d44727a4a666683aa (other process)",
+        "added tmp:/tmp/agnes-501-d28c170133681ff47c46e2c2d700a144 (other process)"
+      ]
+    },
+    {
+      "run": "S-tool-uninstall",
+      "counted": [],
+      "raw": ["changed tmp:/tmp/agnes-501-d28c170133681ff47c46e2c2d700a144 (other process)"]
+    }
+  ]
+}

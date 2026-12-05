@@ -1,0 +1,38 @@
+# Probe outputs (darwin, bb4b55ad6 + tools/plugin-eval only). Paths shortened to <root>.
+
+## TC-01-02 follow-up: tools/plugin-eval/probes/revert-after-restart.ts (tool kind only)
+RESTART=0 (v1 installed, no daemon restart, then add v3):
+[A] reason=completed echoInTools=1 obs=["tool:v1:call-start","tool:v1:call"]
+v3 add exit 1
+[B] reason=completed echoInTools=1 obs=["tool:v1:call-start","tool:v1:call"]
+gens [[false,"failed",["3.0.0"],0],[true,"active",["1.0.0"],0],[true,"active",["1.0.0"],1],[true,"active",["1.0.0"],1],[false,"failed",["3.0.0"],0]]
+
+RESTART=1 (v1 installed, daemon stop/start, then add v3) -- reproduced 3 of 3 times:
+[A] reason=completed echoInTools=1 obs=["tool:v1:call-start","tool:v1:call"]
+v3 add exit 1
+[B] reason=completed echoInTools=0 obs=[]
+desired target rows: [["ext:agh-eval01/tool", ".../evalTool", "sha256-...", disabled=false]]  (the v1 row is in the reverted target)
+audit plugin.tree.reverted level=previous
+gens [[false,"failed",["3.0.0"],0],[true,"active",["1.0.0"],0],[true,"active",["1.0.0"],1],[true,"active",[],1],[false,"failed",["3.0.0"],0]]
+     -> B is bound to a current "active" generation that has no eval01 package at all.
+
+## needs-mcp inspect (fixture bug found while building TC-01-05b; fixed in bd4224f83)
+CLI:  E_PACKAGE_STATE: the package cannot run this operation in its current state. Check `agh package status`.
+SDK packages.operation.get error: {"code":"E_PACKAGE_STATE","safeMessage":"The package operation cannot run in the current state.","blockers":[],"diagnostics":[],"fixHint":"Check the plugin entry and activation logs, fix the package, then retry."}
+Real cause (parsePackageBundleContract called directly): "composition: invalid launch in agent" (launch.description is required)
+
+## TC-01-04-memory, root kept after the run, daemon started again by hand
+local daemon scope resolution failed: E_PACKAGE_INTEGRITY: runtime source changed during snapshot read
+local daemon startup failed: daemon child exited before readiness (1): E_PACKAGE_INTEGRITY: runtime source changed during snapshot read
+left on disk: <home>/profiles/local-dev/.agnes-package-transaction.json  {"operation":"update","id":"@agh-eval01/memory","stage":".stage-…",...}
+              <home>/data/profiles/local-dev/packages/.stage-….owner, .previous-…
+
+## G9 probe (probe3, earlier debug session)
+profile providers.memory edited while the daemon runs -> new session still uses the old selection; after daemon stop/start the new selection applies.
+memory disable with providers.memory=eval01-memory -> exit 1; audit: revert "previous" E_SEAM_INIT/E_PROVIDER_UNKNOWN, then revert "empty";
+all bundled @agnes/* plugins actual=failed; new sessions E_PROVIDER_UNKNOWN; after restart WORKER_BOOT_BLOCKED.
+
+## Outside-root write seen once (debug run S-memory-disable, 12:51 local), not seen again in the formal run
+added ~/.agh/cache/compile/v25.9.0-arm64-392347a2-501/be1857e9 (4 MB, node 25.9.0 compile cache)
+Not attributed: every process the runner starts has AGH_HOME set; the fake HOME has no .agh directory;
+other agents on this machine run AGH builds at the same time.

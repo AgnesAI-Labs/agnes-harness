@@ -1,0 +1,388 @@
+{
+  "startedAt": "2026-12-05T05:30:28.341Z",
+  "durationMs": 38318,
+  "restartDrift": [],
+  "audit": [],
+  "facts": {
+    "directRemove": {
+      "code": 1,
+      "stderr": "E_PACKAGE_STATE: the package is still running. Run `agh package disable <id>`, wait until it stops, then retry."
+    },
+    "waitNotRunningMs": 583,
+    "waitNotRunningOk": true,
+    "opExitCode": 0
+  },
+  "id": "S-tool-uninstall",
+  "group": "matrix",
+  "kind": "tool",
+  "op": "uninstall",
+  "counters": {
+    "drift": 1,
+    "wrongVersionCalls": 0,
+    "lostResults": 0,
+    "duplicateRegistrations": 0,
+    "outsideWrites": 0,
+    "upgradeFailNotReverted": 0,
+    "missingDependencyFalseSuccess": 0,
+    "infraFailures": 0
+  },
+  "checks": [
+    {
+      "name": "remove: one command is enough for a running plugin",
+      "expected": 0,
+      "actual": 1,
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "name": "lock.version",
+      "expected": null,
+      "actual": null,
+      "ok": true,
+      "counter": "drift"
+    },
+    {
+      "name": "status.version",
+      "expected": null,
+      "actual": null,
+      "ok": true,
+      "counter": "drift"
+    },
+    {
+      "name": "tree.rows",
+      "expected": 0,
+      "actual": 0,
+      "ok": true,
+      "counter": "drift"
+    },
+    {
+      "name": "status row gone",
+      "expected": false,
+      "actual": false,
+      "ok": true,
+      "counter": "drift"
+    },
+    {
+      "name": "package dirs gone",
+      "expected": [],
+      "actual": [],
+      "ok": true,
+      "counter": "drift"
+    },
+    {
+      "name": "new session sees",
+      "expected": "none",
+      "actual": "none",
+      "ok": true,
+      "counter": "drift"
+    }
+  ],
+  "steps": [
+    {
+      "name": "daemon start",
+      "code": 0,
+      "ms": 5990,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "name": "plugins add tool v1",
+      "code": 0,
+      "ms": 2535,
+      "stderr": "",
+      "stdout": "-3aec88e7c316e9401d2c56d8371d84cc28baa86a5a698aaac9793059da3eee9c\npreflight deployment-dependent: validate-deployment\ncapabilityHash e3de4e5f2da4b8aa2650af5c4f822d397c2dadd7a6695e5071c0444d26a22b01\ndeclared capabilities not declared\nblockers none\ncontributions tool\nwarnings Package provenance has not been independently verified.\nConfirmation will install, trust and enable this reviewed version.\ninstall completed (100%)\n@agh-eval01/tool@1.0.0\ndesired installed-disabled; actual not-running; trusted false\nenable completed (100%)\n@agh-eval01/tool@1.0.0\ndesired enabled; actual running; trusted true"
+    },
+    {
+      "name": "plugins remove (direct, G6 probe)",
+      "code": 1,
+      "ms": 745,
+      "stderr": "E_PACKAGE_STATE: the package is still running. Run `agh package disable <id>`, wait until it stops, then retry.",
+      "stdout": ""
+    },
+    {
+      "name": "plugins disable",
+      "code": 0,
+      "ms": 1834,
+      "stderr": "",
+      "stdout": "disable completed (100%)\n@agh-eval01/tool@1.0.0\ndesired installed-disabled; actual not-running; trusted true"
+    },
+    {
+      "name": "plugins remove",
+      "code": 0,
+      "ms": 1218,
+      "stderr": "",
+      "stdout": "remove completed (100%)"
+    },
+    {
+      "name": "daemon stop",
+      "code": 0,
+      "ms": 1590,
+      "stderr": "",
+      "stdout": "stopped"
+    },
+    {
+      "name": "daemon start",
+      "code": 0,
+      "ms": 2122,
+      "stderr": "",
+      "stdout": ""
+    }
+  ],
+  "turns": [
+    {
+      "label": "B new session after op",
+      "session": "B",
+      "ok": true,
+      "versions": {
+        "tool": [],
+        "memory": [],
+        "event": []
+      },
+      "rows": {},
+      "reason": "completed"
+    },
+    {
+      "label": "C new session after restart",
+      "session": "C",
+      "ok": true,
+      "versions": {
+        "tool": [],
+        "memory": [],
+        "event": []
+      },
+      "rows": {},
+      "reason": "completed"
+    }
+  ],
+  "exports": {
+    "before": {
+      "ok": {
+        "status": true,
+        "generations": true,
+        "tree": true
+      },
+      "status": {
+        "tool": {
+          "version": "v1",
+          "desired": "enabled",
+          "actual": "running",
+          "trusted": true,
+          "actualVersion": "v1",
+          "actualReason": null,
+          "primary": "ready/ready",
+          "rollbackTarget": null
+        }
+      },
+      "lock": {
+        "tool": {
+          "version": "v1",
+          "trust": "trusted",
+          "enabled": true,
+          "previous": null
+        }
+      },
+      "tree": {
+        "rows": {
+          "tool": 1
+        },
+        "disabledRows": {},
+        "pending": false,
+        "actual": true
+      },
+      "generations": [
+        {
+          "current": true,
+          "state": "active",
+          "live": true,
+          "packages": {
+            "tool": "v1"
+          },
+          "sessions": [],
+          "boundSessions": 0
+        }
+      ],
+      "generationPlugins": {
+        "tool": {
+          "state": "active",
+          "boundSessions": 0,
+          "drainingSessions": 0
+        }
+      },
+      "snapshots": {
+        "tool": [
+          "v1"
+        ]
+      },
+      "pinFiles": 0,
+      "packageDirs": [
+        "@agh-eval01__tool",
+        "@agh-eval01__tool/index.mjs",
+        "@agh-eval01__tool/package.json"
+      ]
+    },
+    "after": {
+      "ok": {
+        "status": true,
+        "generations": true,
+        "tree": true
+      },
+      "status": {},
+      "lock": {},
+      "tree": {
+        "rows": {},
+        "disabledRows": {},
+        "pending": false,
+        "actual": true
+      },
+      "generations": [
+        {
+          "current": true,
+          "state": "active",
+          "live": true,
+          "packages": {},
+          "sessions": [],
+          "boundSessions": 0
+        }
+      ],
+      "generationPlugins": {},
+      "snapshots": {},
+      "pinFiles": 0,
+      "packageDirs": []
+    },
+    "pre-restart": {
+      "ok": {
+        "status": true,
+        "generations": true,
+        "tree": true
+      },
+      "status": {},
+      "lock": {},
+      "tree": {
+        "rows": {},
+        "disabledRows": {},
+        "pending": false,
+        "actual": true
+      },
+      "generations": [
+        {
+          "current": true,
+          "state": "active",
+          "live": true,
+          "packages": {},
+          "sessions": [],
+          "boundSessions": 0
+        },
+        {
+          "current": true,
+          "state": "active",
+          "live": true,
+          "packages": {},
+          "sessions": [
+            "B"
+          ],
+          "boundSessions": 1
+        }
+      ],
+      "generationPlugins": {},
+      "snapshots": {},
+      "pinFiles": 1,
+      "packageDirs": []
+    },
+    "post-restart": {
+      "ok": {
+        "status": true,
+        "generations": true,
+        "tree": true
+      },
+      "status": {},
+      "lock": {},
+      "tree": {
+        "rows": {},
+        "disabledRows": {},
+        "pending": false,
+        "actual": true
+      },
+      "generations": [
+        {
+          "current": true,
+          "state": "active",
+          "live": true,
+          "packages": {},
+          "sessions": [],
+          "boundSessions": 0
+        },
+        {
+          "current": false,
+          "state": "historical",
+          "live": false,
+          "packages": {},
+          "sessions": [
+            "B"
+          ],
+          "boundSessions": 1
+        }
+      ],
+      "generationPlugins": {},
+      "snapshots": {},
+      "pinFiles": 1,
+      "packageDirs": []
+    },
+    "final": {
+      "ok": {
+        "status": true,
+        "generations": true,
+        "tree": true
+      },
+      "status": {},
+      "lock": {},
+      "tree": {
+        "rows": {},
+        "disabledRows": {},
+        "pending": false,
+        "actual": true
+      },
+      "generations": [
+        {
+          "current": true,
+          "state": "active",
+          "live": true,
+          "packages": {},
+          "sessions": [],
+          "boundSessions": 0
+        },
+        {
+          "current": false,
+          "state": "historical",
+          "live": false,
+          "packages": {},
+          "sessions": [
+            "B"
+          ],
+          "boundSessions": 1
+        },
+        {
+          "current": true,
+          "state": "active",
+          "live": true,
+          "packages": {},
+          "sessions": [
+            "C"
+          ],
+          "boundSessions": 1
+        }
+      ],
+      "generationPlugins": {},
+      "snapshots": {},
+      "pinFiles": 2,
+      "packageDirs": []
+    }
+  },
+  "outside": [],
+  "outsideRaw": [
+    "changed tmp:/tmp/agnes-501-d28c170133681ff47c46e2c2d700a144 (other process)"
+  ],
+  "leftovers": [],
+  "notes": [],
+  "infra": [],
+  "rep": 1
+}

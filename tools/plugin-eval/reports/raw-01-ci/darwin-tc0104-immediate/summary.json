@@ -1,0 +1,261 @@
+{
+  "runs": 3,
+  "byKind": {
+    "event": {
+      "runs": 1,
+      "drift": 8,
+      "wrongVersionCalls": 0,
+      "lostResults": 0,
+      "duplicateRegistrations": 0,
+      "upgradeFailNotReverted": 0,
+      "missingDependencyFalseSuccess": 0,
+      "outsideWrites": 0,
+      "infraFailures": 1
+    },
+    "memory": {
+      "runs": 1,
+      "drift": 8,
+      "wrongVersionCalls": 0,
+      "lostResults": 0,
+      "duplicateRegistrations": 0,
+      "upgradeFailNotReverted": 0,
+      "missingDependencyFalseSuccess": 0,
+      "outsideWrites": 0,
+      "infraFailures": 1
+    },
+    "tool": {
+      "runs": 1,
+      "drift": 8,
+      "wrongVersionCalls": 0,
+      "lostResults": 0,
+      "duplicateRegistrations": 0,
+      "upgradeFailNotReverted": 0,
+      "missingDependencyFalseSuccess": 0,
+      "outsideWrites": 0,
+      "infraFailures": 1
+    }
+  },
+  "flaky": [],
+  "consistency": 1,
+  "failedChecks": [
+    {
+      "run": "TC-01-04-event",
+      "rep": 1,
+      "name": "runtime matches lock",
+      "expected": "v1",
+      "actual": null,
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "run": "TC-01-04-event",
+      "rep": 1,
+      "name": "one runtime-target row",
+      "expected": 1,
+      "actual": 0,
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "run": "TC-01-04-event",
+      "rep": 1,
+      "name": "transaction log cleared",
+      "expected": false,
+      "actual": true,
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "run": "TC-01-04-event",
+      "rep": 1,
+      "name": "new session sees the lock version",
+      "expected": "v1",
+      "actual": "failed",
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "run": "TC-01-04-event",
+      "rep": 1,
+      "name": "A still v1 after crash",
+      "expected": "v1",
+      "actual": "failed",
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "run": "TC-01-04-event",
+      "rep": 1,
+      "name": "worker restarted",
+      "expected": true,
+      "actual": false,
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "run": "TC-01-04-event",
+      "rep": 1,
+      "name": "new session after worker kill sees the lock version",
+      "expected": "v1",
+      "actual": "failed",
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "run": "TC-01-04-event",
+      "rep": 1,
+      "name": "one runtime-target row after worker kill",
+      "expected": 1,
+      "actual": 0,
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "run": "TC-01-04-memory",
+      "rep": 1,
+      "name": "runtime matches lock",
+      "expected": "v1",
+      "actual": null,
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "run": "TC-01-04-memory",
+      "rep": 1,
+      "name": "one runtime-target row",
+      "expected": 1,
+      "actual": 0,
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "run": "TC-01-04-memory",
+      "rep": 1,
+      "name": "transaction log cleared",
+      "expected": false,
+      "actual": true,
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "run": "TC-01-04-memory",
+      "rep": 1,
+      "name": "new session sees the lock version",
+      "expected": "v1",
+      "actual": "failed",
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "run": "TC-01-04-memory",
+      "rep": 1,
+      "name": "A still v1 after crash",
+      "expected": "v1",
+      "actual": "failed",
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "run": "TC-01-04-memory",
+      "rep": 1,
+      "name": "worker restarted",
+      "expected": true,
+      "actual": false,
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "run": "TC-01-04-memory",
+      "rep": 1,
+      "name": "new session after worker kill sees the lock version",
+      "expected": "v1",
+      "actual": "failed",
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "run": "TC-01-04-memory",
+      "rep": 1,
+      "name": "one runtime-target row after worker kill",
+      "expected": 1,
+      "actual": 0,
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "run": "TC-01-04-tool",
+      "rep": 1,
+      "name": "runtime matches lock",
+      "expected": "v1",
+      "actual": null,
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "run": "TC-01-04-tool",
+      "rep": 1,
+      "name": "one runtime-target row",
+      "expected": 1,
+      "actual": 0,
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "run": "TC-01-04-tool",
+      "rep": 1,
+      "name": "transaction log cleared",
+      "expected": false,
+      "actual": true,
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "run": "TC-01-04-tool",
+      "rep": 1,
+      "name": "new session sees the lock version",
+      "expected": "v1",
+      "actual": "failed",
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "run": "TC-01-04-tool",
+      "rep": 1,
+      "name": "A still v1 after crash",
+      "expected": "v1",
+      "actual": "failed",
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "run": "TC-01-04-tool",
+      "rep": 1,
+      "name": "worker restarted",
+      "expected": true,
+      "actual": false,
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "run": "TC-01-04-tool",
+      "rep": 1,
+      "name": "new session after worker kill sees the lock version",
+      "expected": "v1",
+      "actual": "failed",
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "run": "TC-01-04-tool",
+      "rep": 1,
+      "name": "one runtime-target row after worker kill",
+      "expected": 1,
+      "actual": 0,
+      "ok": false,
+      "counter": "drift"
+    }
+  ],
+  "restartDrift": [],
+  "errors": [],
+  "outside": []
+}

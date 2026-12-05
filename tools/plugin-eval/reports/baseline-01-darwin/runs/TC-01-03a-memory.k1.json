@@ -1,0 +1,288 @@
+{
+  "startedAt": "2026-12-05T05:49:13.765Z",
+  "durationMs": 92340,
+  "restartDrift": [],
+  "audit": [],
+  "facts": {
+    "waitNotRunning": {
+      "ok": true,
+      "ms": 541,
+      "last": {
+        "desired": "installed-disabled",
+        "actual": "not-running"
+      }
+    },
+    "snapshotsLeft": [],
+    "generationPlugin": null,
+    "generationsWithPackage": []
+  },
+  "id": "TC-01-03a-memory",
+  "group": "tc",
+  "kind": "memory",
+  "op": "uninstall-no-session",
+  "counters": {
+    "drift": 0,
+    "wrongVersionCalls": 0,
+    "lostResults": 0,
+    "duplicateRegistrations": 0,
+    "outsideWrites": 0,
+    "upgradeFailNotReverted": 0,
+    "missingDependencyFalseSuccess": 0,
+    "infraFailures": 0
+  },
+  "checks": [
+    {
+      "name": "remove succeeds",
+      "expected": 0,
+      "actual": 0,
+      "ok": true,
+      "counter": "drift"
+    },
+    {
+      "name": "lock has no entry",
+      "expected": null,
+      "actual": null,
+      "ok": true,
+      "counter": "drift"
+    },
+    {
+      "name": "status has no row",
+      "expected": false,
+      "actual": false,
+      "ok": true,
+      "counter": "drift"
+    },
+    {
+      "name": "runtime target has no row",
+      "expected": 0,
+      "actual": 0,
+      "ok": true,
+      "counter": "drift"
+    },
+    {
+      "name": "package dirs gone",
+      "expected": [],
+      "actual": [],
+      "ok": true,
+      "counter": "drift"
+    },
+    {
+      "name": "pins inspect names no eval01 package",
+      "expected": false,
+      "actual": false,
+      "ok": true,
+      "counter": "drift"
+    },
+    {
+      "name": "no generation still holds the package",
+      "expected": 0,
+      "actual": 0,
+      "ok": true,
+      "counter": "drift"
+    },
+    {
+      "name": "new session has no observation of the plugin",
+      "expected": "none",
+      "actual": "none",
+      "ok": true,
+      "counter": "drift"
+    }
+  ],
+  "steps": [
+    {
+      "name": "daemon start",
+      "code": 0,
+      "ms": 5655,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "name": "plugins add memory v1",
+      "code": 0,
+      "ms": 2276,
+      "stderr": "",
+      "stdout": "080db80b7a2231142e0f975b1d8eed6d67f928a44cfdb363293860dba45cf\npreflight deployment-dependent: validate-deployment\ncapabilityHash e3de4e5f2da4b8aa2650af5c4f822d397c2dadd7a6695e5071c0444d26a22b01\ndeclared capabilities not declared\nblockers none\ncontributions none\nwarnings Package provenance has not been independently verified.\nConfirmation will install, trust and enable this reviewed version.\ninstall completed (100%)\n@agh-eval01/memory@1.0.0\ndesired installed-disabled; actual not-running; trusted false\nenable completed (100%)\n@agh-eval01/memory@1.0.0\ndesired enabled; actual running; trusted true"
+    },
+    {
+      "name": "note",
+      "note": "profile providers.memory set to eval01-memory; daemon restarted (G9)"
+    },
+    {
+      "name": "daemon stop",
+      "code": 0,
+      "ms": 820,
+      "stderr": "",
+      "stdout": "stopped"
+    },
+    {
+      "name": "daemon start",
+      "code": 0,
+      "ms": 1827,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "name": "note",
+      "note": "profile providers.memory removed; daemon restarted (G9)"
+    },
+    {
+      "name": "daemon stop",
+      "code": 0,
+      "ms": 594,
+      "stderr": "",
+      "stdout": "stopped"
+    },
+    {
+      "name": "daemon start",
+      "code": 0,
+      "ms": 1819,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "name": "plugins disable",
+      "code": 0,
+      "ms": 1322,
+      "stderr": "",
+      "stdout": "disable completed (100%)\n@agh-eval01/memory@1.0.0\ndesired installed-disabled; actual not-running; trusted true"
+    },
+    {
+      "name": "plugins remove",
+      "code": 0,
+      "ms": 1145,
+      "stderr": "",
+      "stdout": "remove completed (100%)"
+    },
+    {
+      "name": "note",
+      "note": "waiting 65 s for idle container close (host-idle.ts:19)"
+    },
+    {
+      "name": "packages pins inspect",
+      "code": 0,
+      "ms": 542,
+      "stderr": "",
+      "stdout": "No orphaned pins found."
+    }
+  ],
+  "turns": [
+    {
+      "label": "B new session after remove",
+      "session": "B",
+      "ok": true,
+      "versions": {
+        "tool": [],
+        "memory": [],
+        "event": []
+      },
+      "rows": {},
+      "reason": "completed"
+    }
+  ],
+  "exports": {
+    "before": {
+      "ok": {
+        "status": true,
+        "generations": true,
+        "tree": true
+      },
+      "status": {
+        "memory": {
+          "version": "v1",
+          "desired": "enabled",
+          "actual": "running",
+          "trusted": true,
+          "actualVersion": "v1",
+          "actualReason": null,
+          "primary": "ready/ready",
+          "rollbackTarget": null
+        }
+      },
+      "lock": {
+        "memory": {
+          "version": "v1",
+          "trust": "trusted",
+          "enabled": true,
+          "previous": null
+        }
+      },
+      "tree": {
+        "rows": {
+          "memory": 1
+        },
+        "disabledRows": {},
+        "pending": false,
+        "actual": true
+      },
+      "generations": [
+        {
+          "current": true,
+          "state": "active",
+          "live": true,
+          "packages": {
+            "memory": "v1"
+          },
+          "sessions": [],
+          "boundSessions": 0
+        }
+      ],
+      "generationPlugins": {
+        "memory": {
+          "state": "active",
+          "boundSessions": 0,
+          "drainingSessions": 0
+        }
+      },
+      "snapshots": {
+        "memory": [
+          "v1"
+        ]
+      },
+      "pinFiles": 0,
+      "packageDirs": [
+        "@agh-eval01__memory",
+        "@agh-eval01__memory/index.mjs",
+        "@agh-eval01__memory/package.json"
+      ]
+    },
+    "after": {
+      "ok": {
+        "status": true,
+        "generations": true,
+        "tree": true
+      },
+      "status": {},
+      "lock": {},
+      "tree": {
+        "rows": {},
+        "disabledRows": {},
+        "pending": false,
+        "actual": true
+      },
+      "generations": [
+        {
+          "current": true,
+          "state": "active",
+          "live": true,
+          "packages": {},
+          "sessions": [],
+          "boundSessions": 0
+        }
+      ],
+      "generationPlugins": {},
+      "snapshots": {},
+      "pinFiles": 0,
+      "packageDirs": []
+    }
+  },
+  "outside": [],
+  "outsideRaw": [],
+  "leftovers": [],
+  "notes": [
+    "profile providers.memory set to eval01-memory; daemon restarted (G9)",
+    "profile providers.memory removed; daemon restarted (G9)",
+    "waiting 65 s for idle container close (host-idle.ts:19)"
+  ],
+  "infra": [],
+  "rep": 1
+}

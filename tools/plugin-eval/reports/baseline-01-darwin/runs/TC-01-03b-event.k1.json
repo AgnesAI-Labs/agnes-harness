@@ -1,0 +1,339 @@
+{
+  "startedAt": "2026-12-05T05:56:24.987Z",
+  "durationMs": 87001,
+  "restartDrift": [],
+  "audit": [],
+  "facts": {
+    "waitNotRunning": {
+      "ok": true,
+      "ms": 556,
+      "last": {
+        "desired": "installed-disabled",
+        "actual": "not-running"
+      }
+    },
+    "snapshotsLeft": [],
+    "generationPlugin": {
+      "state": "draining",
+      "boundSessions": 1,
+      "drainingSessions": 1
+    },
+    "generationsWithPackage": [
+      {
+        "state": "draining",
+        "sessions": [
+          "A"
+        ],
+        "current": false
+      }
+    ],
+    "aAfterRemove": "v1",
+    "aToolResults": {
+      "before": 1,
+      "after": 2
+    }
+  },
+  "id": "TC-01-03b-event",
+  "group": "tc",
+  "kind": "event",
+  "op": "uninstall-with-session",
+  "counters": {
+    "drift": 0,
+    "wrongVersionCalls": 0,
+    "lostResults": 0,
+    "duplicateRegistrations": 0,
+    "outsideWrites": 0,
+    "upgradeFailNotReverted": 0,
+    "missingDependencyFalseSuccess": 0,
+    "infraFailures": 0
+  },
+  "checks": [
+    {
+      "name": "remove succeeds",
+      "expected": 0,
+      "actual": 0,
+      "ok": true,
+      "counter": "drift"
+    },
+    {
+      "name": "lock has no entry",
+      "expected": null,
+      "actual": null,
+      "ok": true,
+      "counter": "drift"
+    },
+    {
+      "name": "status has no row",
+      "expected": false,
+      "actual": false,
+      "ok": true,
+      "counter": "drift"
+    },
+    {
+      "name": "runtime target has no row",
+      "expected": 0,
+      "actual": 0,
+      "ok": true,
+      "counter": "drift"
+    },
+    {
+      "name": "package dirs gone",
+      "expected": [],
+      "actual": [],
+      "ok": true,
+      "counter": "drift"
+    },
+    {
+      "name": "pins inspect names no eval01 package",
+      "expected": false,
+      "actual": false,
+      "ok": true,
+      "counter": "drift"
+    },
+    {
+      "name": "new session has no observation of the plugin",
+      "expected": "none",
+      "actual": "none",
+      "ok": true,
+      "counter": "drift"
+    },
+    {
+      "name": "generations: package kept for A (draining, bound 1)",
+      "expected": true,
+      "actual": true,
+      "ok": true,
+      "counter": "info"
+    }
+  ],
+  "steps": [
+    {
+      "name": "daemon start",
+      "code": 0,
+      "ms": 5489,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "name": "plugins add event v1",
+      "code": 0,
+      "ms": 2266,
+      "stderr": "",
+      "stdout": "c2364c171a6f003019951ca7fe01ee79b52143fb649e0a89f4080730cf5d142\npreflight deployment-dependent: validate-deployment\ncapabilityHash e3de4e5f2da4b8aa2650af5c4f822d397c2dadd7a6695e5071c0444d26a22b01\ndeclared capabilities not declared\nblockers none\ncontributions none\nwarnings Package provenance has not been independently verified.\nConfirmation will install, trust and enable this reviewed version.\ninstall completed (100%)\n@agh-eval01/event@1.0.0\ndesired installed-disabled; actual not-running; trusted false\nenable completed (100%)\n@agh-eval01/event@1.0.0\ndesired enabled; actual running; trusted true"
+    },
+    {
+      "name": "plugins disable",
+      "code": 0,
+      "ms": 2540,
+      "stderr": "",
+      "stdout": "disable completed (100%)\n@agh-eval01/event@1.0.0\ndesired installed-disabled; actual not-running; trusted true"
+    },
+    {
+      "name": "plugins remove",
+      "code": 0,
+      "ms": 1180,
+      "stderr": "",
+      "stdout": "remove completed (100%)"
+    },
+    {
+      "name": "note",
+      "note": "waiting 65 s for idle container close (host-idle.ts:19)"
+    },
+    {
+      "name": "packages pins inspect",
+      "code": 0,
+      "ms": 524,
+      "stderr": "",
+      "stdout": "No orphaned pins found."
+    }
+  ],
+  "turns": [
+    {
+      "label": "A turn 1",
+      "session": "A",
+      "ok": true,
+      "versions": {
+        "tool": [],
+        "memory": [],
+        "event": [
+          "v1"
+        ]
+      },
+      "rows": {
+        "event:after_tool_result": 1,
+        "event:turn_end": 1
+      },
+      "reason": "completed"
+    },
+    {
+      "label": "B new session after remove",
+      "session": "B",
+      "ok": true,
+      "versions": {
+        "tool": [],
+        "memory": [],
+        "event": []
+      },
+      "rows": {},
+      "reason": "completed"
+    },
+    {
+      "label": "A turn after remove",
+      "session": "A",
+      "ok": true,
+      "versions": {
+        "tool": [],
+        "memory": [],
+        "event": [
+          "v1"
+        ]
+      },
+      "rows": {
+        "event:after_tool_result": 1,
+        "event:turn_end": 1
+      },
+      "reason": "completed"
+    }
+  ],
+  "exports": {
+    "before": {
+      "ok": {
+        "status": true,
+        "generations": true,
+        "tree": true
+      },
+      "status": {
+        "event": {
+          "version": "v1",
+          "desired": "enabled",
+          "actual": "running",
+          "trusted": true,
+          "actualVersion": "v1",
+          "actualReason": null,
+          "primary": "ready/ready",
+          "rollbackTarget": null
+        }
+      },
+      "lock": {
+        "event": {
+          "version": "v1",
+          "trust": "trusted",
+          "enabled": true,
+          "previous": null
+        }
+      },
+      "tree": {
+        "rows": {
+          "event": 1
+        },
+        "disabledRows": {},
+        "pending": false,
+        "actual": true
+      },
+      "generations": [
+        {
+          "current": true,
+          "state": "active",
+          "live": true,
+          "packages": {
+            "event": "v1"
+          },
+          "sessions": [],
+          "boundSessions": 0
+        },
+        {
+          "current": true,
+          "state": "active",
+          "live": true,
+          "packages": {
+            "event": "v1"
+          },
+          "sessions": [
+            "A"
+          ],
+          "boundSessions": 1
+        }
+      ],
+      "generationPlugins": {
+        "event": {
+          "state": "active",
+          "boundSessions": 1,
+          "drainingSessions": 0
+        }
+      },
+      "snapshots": {
+        "event": [
+          "v1"
+        ]
+      },
+      "pinFiles": 1,
+      "packageDirs": [
+        "@agh-eval01__event",
+        "@agh-eval01__event/index.mjs",
+        "@agh-eval01__event/package.json"
+      ]
+    },
+    "after": {
+      "ok": {
+        "status": true,
+        "generations": true,
+        "tree": true
+      },
+      "status": {},
+      "lock": {},
+      "tree": {
+        "rows": {},
+        "disabledRows": {},
+        "pending": false,
+        "actual": true
+      },
+      "generations": [
+        {
+          "current": true,
+          "state": "active",
+          "live": true,
+          "packages": {},
+          "sessions": [],
+          "boundSessions": 0
+        },
+        {
+          "current": false,
+          "state": "draining",
+          "live": true,
+          "packages": {
+            "event": "v1"
+          },
+          "sessions": [
+            "A"
+          ],
+          "boundSessions": 1
+        },
+        {
+          "current": true,
+          "state": "active",
+          "live": true,
+          "packages": {},
+          "sessions": [],
+          "boundSessions": 0
+        }
+      ],
+      "generationPlugins": {
+        "event": {
+          "state": "draining",
+          "boundSessions": 1,
+          "drainingSessions": 1
+        }
+      },
+      "snapshots": {},
+      "pinFiles": 1,
+      "packageDirs": []
+    }
+  },
+  "outside": [],
+  "outsideRaw": [],
+  "leftovers": [],
+  "notes": [
+    "waiting 65 s for idle container close (host-idle.ts:19)"
+  ],
+  "infra": [],
+  "rep": 1
+}

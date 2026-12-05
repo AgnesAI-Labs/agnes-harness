@@ -1,0 +1,551 @@
+{
+  "startedAt": "2026-12-05T06:02:28.965Z",
+  "durationMs": 35574,
+  "restartDrift": [],
+  "audit": [],
+  "facts": {
+    "crash": {
+      "trigger": "transaction file seen after 913ms",
+      "daemonPid": 68332,
+      "daemonChildren": [
+        68378
+      ],
+      "cliCode": 1,
+      "cliStderr": "DAEMON_CONNECTION_CLOSED: local Daemon connection closed; retry the command."
+    },
+    "orphanWorkersAfterCrash": [],
+    "recoveryLog": 0,
+    "lockAfterCrash": "v2",
+    "workerIdentification": "children of the daemon pid (owner.json) whose command runs dist/local/worker.mjs",
+    "workersKilled": [
+      68534
+    ],
+    "workerReplacedMs": 1092
+  },
+  "id": "TC-01-04-event",
+  "group": "tc",
+  "kind": "event",
+  "op": "crash-and-worker-kill",
+  "counters": {
+    "drift": 0,
+    "wrongVersionCalls": 0,
+    "lostResults": 0,
+    "duplicateRegistrations": 0,
+    "outsideWrites": 0,
+    "upgradeFailNotReverted": 0,
+    "missingDependencyFalseSuccess": 0,
+    "infraFailures": 0
+  },
+  "checks": [
+    {
+      "name": "lock is a whole version (v1 or v2)",
+      "expected": true,
+      "actual": true,
+      "ok": true,
+      "counter": "drift"
+    },
+    {
+      "name": "runtime matches lock",
+      "expected": "v2",
+      "actual": "v2",
+      "ok": true,
+      "counter": "drift"
+    },
+    {
+      "name": "one runtime-target row",
+      "expected": 1,
+      "actual": 1,
+      "ok": true,
+      "counter": "drift"
+    },
+    {
+      "name": "transaction log cleared",
+      "expected": false,
+      "actual": false,
+      "ok": true,
+      "counter": "drift"
+    },
+    {
+      "name": "new session sees the lock version",
+      "expected": "v2",
+      "actual": "v2",
+      "ok": true,
+      "counter": "drift"
+    },
+    {
+      "name": "A still v1 after crash",
+      "expected": "v1",
+      "actual": "v1",
+      "ok": true,
+      "counter": "drift"
+    },
+    {
+      "name": "worker restarted",
+      "expected": true,
+      "actual": true,
+      "ok": true,
+      "counter": "drift"
+    },
+    {
+      "name": "new session after worker kill sees the lock version",
+      "expected": "v2",
+      "actual": "v2",
+      "ok": true,
+      "counter": "drift"
+    },
+    {
+      "name": "one runtime-target row after worker kill",
+      "expected": 1,
+      "actual": 1,
+      "ok": true,
+      "counter": "drift"
+    }
+  ],
+  "steps": [
+    {
+      "name": "daemon start",
+      "code": 0,
+      "ms": 5627,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "name": "plugins add event v1",
+      "code": 0,
+      "ms": 2465,
+      "stderr": "",
+      "stdout": "c2364c171a6f003019951ca7fe01ee79b52143fb649e0a89f4080730cf5d142\npreflight deployment-dependent: validate-deployment\ncapabilityHash e3de4e5f2da4b8aa2650af5c4f822d397c2dadd7a6695e5071c0444d26a22b01\ndeclared capabilities not declared\nblockers none\ncontributions none\nwarnings Package provenance has not been independently verified.\nConfirmation will install, trust and enable this reviewed version.\ninstall completed (100%)\n@agh-eval01/event@1.0.0\ndesired installed-disabled; actual not-running; trusted false\nenable completed (100%)\n@agh-eval01/event@1.0.0\ndesired enabled; actual running; trusted true"
+    },
+    {
+      "name": "daemon start (after crash)",
+      "code": 0,
+      "ms": 2029,
+      "stderr": "",
+      "stdout": ""
+    }
+  ],
+  "turns": [
+    {
+      "label": "A turn 1",
+      "session": "A",
+      "ok": true,
+      "versions": {
+        "tool": [],
+        "memory": [],
+        "event": [
+          "v1"
+        ]
+      },
+      "rows": {
+        "event:after_tool_result": 1,
+        "event:turn_end": 1
+      },
+      "reason": "completed"
+    },
+    {
+      "label": "B new session after crash",
+      "session": "B",
+      "ok": true,
+      "versions": {
+        "tool": [],
+        "memory": [],
+        "event": [
+          "v2"
+        ]
+      },
+      "rows": {
+        "event:after_tool_result": 1,
+        "event:turn_end": 1
+      },
+      "reason": "completed"
+    },
+    {
+      "label": "A cold resume after crash",
+      "session": "A",
+      "ok": true,
+      "versions": {
+        "tool": [],
+        "memory": [],
+        "event": [
+          "v1"
+        ]
+      },
+      "rows": {
+        "event:after_tool_result": 1,
+        "event:turn_end": 1
+      },
+      "reason": "completed"
+    },
+    {
+      "label": "C new session after worker kill",
+      "session": "C",
+      "ok": true,
+      "versions": {
+        "tool": [],
+        "memory": [],
+        "event": [
+          "v2"
+        ]
+      },
+      "rows": {
+        "event:after_tool_result": 1,
+        "event:turn_end": 1
+      },
+      "reason": "completed"
+    }
+  ],
+  "exports": {
+    "before-crash": {
+      "ok": {
+        "status": true,
+        "generations": true,
+        "tree": true
+      },
+      "status": {
+        "event": {
+          "version": "v1",
+          "desired": "enabled",
+          "actual": "running",
+          "trusted": true,
+          "actualVersion": "v1",
+          "actualReason": null,
+          "primary": "ready/ready",
+          "rollbackTarget": null
+        }
+      },
+      "lock": {
+        "event": {
+          "version": "v1",
+          "trust": "trusted",
+          "enabled": true,
+          "previous": null
+        }
+      },
+      "tree": {
+        "rows": {
+          "event": 1
+        },
+        "disabledRows": {},
+        "pending": false,
+        "actual": true
+      },
+      "generations": [
+        {
+          "current": true,
+          "state": "active",
+          "live": true,
+          "packages": {
+            "event": "v1"
+          },
+          "sessions": [],
+          "boundSessions": 0
+        },
+        {
+          "current": true,
+          "state": "active",
+          "live": true,
+          "packages": {
+            "event": "v1"
+          },
+          "sessions": [
+            "A"
+          ],
+          "boundSessions": 1
+        }
+      ],
+      "generationPlugins": {
+        "event": {
+          "state": "active",
+          "boundSessions": 1,
+          "drainingSessions": 0
+        }
+      },
+      "snapshots": {
+        "event": [
+          "v1"
+        ]
+      },
+      "pinFiles": 1,
+      "packageDirs": [
+        "@agh-eval01__event",
+        "@agh-eval01__event/index.mjs",
+        "@agh-eval01__event/package.json"
+      ]
+    },
+    "after-crash-restart": {
+      "ok": {
+        "status": true,
+        "generations": true,
+        "tree": true
+      },
+      "status": {
+        "event": {
+          "version": "v2",
+          "desired": "enabled",
+          "actual": "running",
+          "trusted": true,
+          "actualVersion": "v2",
+          "actualReason": null,
+          "primary": "ready/ready-with-history",
+          "rollbackTarget": "v1"
+        }
+      },
+      "lock": {
+        "event": {
+          "version": "v2",
+          "trust": "trusted",
+          "enabled": true,
+          "previous": "v1"
+        }
+      },
+      "tree": {
+        "rows": {
+          "event": 1
+        },
+        "disabledRows": {},
+        "pending": false,
+        "actual": true
+      },
+      "generations": [
+        {
+          "current": true,
+          "state": "active",
+          "live": true,
+          "packages": {
+            "event": "v2"
+          },
+          "sessions": [],
+          "boundSessions": 0
+        },
+        {
+          "current": false,
+          "state": "historical",
+          "live": false,
+          "packages": {
+            "event": "v1"
+          },
+          "sessions": [
+            "A"
+          ],
+          "boundSessions": 1
+        }
+      ],
+      "generationPlugins": {
+        "event": {
+          "state": "active",
+          "boundSessions": 1,
+          "drainingSessions": 1
+        }
+      },
+      "snapshots": {
+        "event": [
+          "v1",
+          "v2"
+        ]
+      },
+      "pinFiles": 1,
+      "packageDirs": [
+        "@agh-eval01__event",
+        "@agh-eval01__event/index.mjs",
+        "@agh-eval01__event/package.json"
+      ]
+    },
+    "after-worker-kill": {
+      "ok": {
+        "status": true,
+        "generations": true,
+        "tree": true
+      },
+      "status": {
+        "event": {
+          "version": "v2",
+          "desired": "enabled",
+          "actual": "running",
+          "trusted": true,
+          "actualVersion": "v2",
+          "actualReason": null,
+          "primary": "ready/ready-with-history",
+          "rollbackTarget": "v1"
+        }
+      },
+      "lock": {
+        "event": {
+          "version": "v2",
+          "trust": "trusted",
+          "enabled": true,
+          "previous": "v1"
+        }
+      },
+      "tree": {
+        "rows": {
+          "event": 1
+        },
+        "disabledRows": {},
+        "pending": false,
+        "actual": true
+      },
+      "generations": [
+        {
+          "current": true,
+          "state": "active",
+          "live": true,
+          "packages": {
+            "event": "v2"
+          },
+          "sessions": [],
+          "boundSessions": 0
+        },
+        {
+          "current": true,
+          "state": "active",
+          "live": true,
+          "packages": {
+            "event": "v2"
+          },
+          "sessions": [
+            "B"
+          ],
+          "boundSessions": 1
+        },
+        {
+          "current": false,
+          "state": "historical",
+          "live": false,
+          "packages": {
+            "event": "v1"
+          },
+          "sessions": [
+            "A"
+          ],
+          "boundSessions": 1
+        }
+      ],
+      "generationPlugins": {
+        "event": {
+          "state": "active",
+          "boundSessions": 2,
+          "drainingSessions": 1
+        }
+      },
+      "snapshots": {
+        "event": [
+          "v1",
+          "v2"
+        ]
+      },
+      "pinFiles": 2,
+      "packageDirs": [
+        "@agh-eval01__event",
+        "@agh-eval01__event/index.mjs",
+        "@agh-eval01__event/package.json"
+      ]
+    },
+    "final": {
+      "ok": {
+        "status": true,
+        "generations": true,
+        "tree": true
+      },
+      "status": {
+        "event": {
+          "version": "v2",
+          "desired": "enabled",
+          "actual": "running",
+          "trusted": true,
+          "actualVersion": "v2",
+          "actualReason": null,
+          "primary": "ready/ready-with-history",
+          "rollbackTarget": "v1"
+        }
+      },
+      "lock": {
+        "event": {
+          "version": "v2",
+          "trust": "trusted",
+          "enabled": true,
+          "previous": "v1"
+        }
+      },
+      "tree": {
+        "rows": {
+          "event": 1
+        },
+        "disabledRows": {},
+        "pending": false,
+        "actual": true
+      },
+      "generations": [
+        {
+          "current": true,
+          "state": "active",
+          "live": true,
+          "packages": {
+            "event": "v2"
+          },
+          "sessions": [],
+          "boundSessions": 0
+        },
+        {
+          "current": true,
+          "state": "active",
+          "live": true,
+          "packages": {
+            "event": "v2"
+          },
+          "sessions": [
+            "B",
+            "C"
+          ],
+          "boundSessions": 2
+        },
+        {
+          "current": false,
+          "state": "historical",
+          "live": true,
+          "packages": {
+            "event": "v1"
+          },
+          "sessions": [
+            "A"
+          ],
+          "boundSessions": 1
+        },
+        {
+          "current": true,
+          "state": "active",
+          "live": true,
+          "packages": {
+            "event": "v2"
+          },
+          "sessions": [],
+          "boundSessions": 0
+        }
+      ],
+      "generationPlugins": {
+        "event": {
+          "state": "active",
+          "boundSessions": 3,
+          "drainingSessions": 1
+        }
+      },
+      "snapshots": {
+        "event": [
+          "v1",
+          "v2"
+        ]
+      },
+      "pinFiles": 3,
+      "packageDirs": [
+        "@agh-eval01__event",
+        "@agh-eval01__event/index.mjs",
+        "@agh-eval01__event/package.json"
+      ]
+    }
+  },
+  "outside": [],
+  "outsideRaw": [],
+  "leftovers": [],
+  "notes": [],
+  "infra": [],
+  "rep": 1
+}

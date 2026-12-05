@@ -1,0 +1,392 @@
+{
+  "startedAt": "2026-12-05T10:49:01.885Z",
+  "durationMs": 384876,
+  "restartDrift": [],
+  "audit": [],
+  "facts": {
+    "crash": {
+      "trigger": "transaction file seen after 946ms",
+      "daemonPid": 75602,
+      "daemonChildren": [
+        75684
+      ],
+      "cliCode": 1,
+      "cliStderr": "DAEMON_CONNECTION_CLOSED: local Daemon connection closed; retry the command."
+    },
+    "orphanWorkersAfterCrash": [],
+    "recoveryLog": 0,
+    "lockAfterCrash": "v1",
+    "workerIdentification": "children of the daemon pid (owner.json) whose command runs dist/local/worker.mjs",
+    "workersKilled": [],
+    "workerReplacedMs": null
+  },
+  "id": "TC-01-04-event",
+  "group": "tc",
+  "kind": "event",
+  "op": "crash-and-worker-kill",
+  "counters": {
+    "drift": 8,
+    "wrongVersionCalls": 0,
+    "lostResults": 0,
+    "duplicateRegistrations": 0,
+    "outsideWrites": 0,
+    "upgradeFailNotReverted": 0,
+    "missingDependencyFalseSuccess": 0,
+    "infraFailures": 1
+  },
+  "checks": [
+    {
+      "name": "lock is a whole version (v1 or v2)",
+      "expected": true,
+      "actual": true,
+      "ok": true,
+      "counter": "drift"
+    },
+    {
+      "name": "runtime matches lock",
+      "expected": "v1",
+      "actual": null,
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "name": "one runtime-target row",
+      "expected": 1,
+      "actual": 0,
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "name": "transaction log cleared",
+      "expected": false,
+      "actual": true,
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "name": "new session sees the lock version",
+      "expected": "v1",
+      "actual": "failed",
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "name": "A still v1 after crash",
+      "expected": "v1",
+      "actual": "failed",
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "name": "worker restarted",
+      "expected": true,
+      "actual": false,
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "name": "new session after worker kill sees the lock version",
+      "expected": "v1",
+      "actual": "failed",
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "name": "one runtime-target row after worker kill",
+      "expected": 1,
+      "actual": 0,
+      "ok": false,
+      "counter": "drift"
+    }
+  ],
+  "steps": [
+    {
+      "name": "daemon start",
+      "code": 0,
+      "ms": 5492,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "name": "plugins add event v1",
+      "code": 0,
+      "ms": 2307,
+      "stderr": "",
+      "stdout": "554e3feab4c95696ddf5f67257b59a2d94102d8283f0a1c93f96cd65355931c\npreflight deployment-dependent: validate-deployment\ncapabilityHash e3de4e5f2da4b8aa2650af5c4f822d397c2dadd7a6695e5071c0444d26a22b01\ndeclared capabilities not declared\nblockers none\ncontributions none\nwarnings Package provenance has not been independently verified.\nConfirmation will install, trust and enable this reviewed version.\ninstall completed (100%)\n@agh-eval01/event@1.0.0\ndesired installed-disabled; actual not-running; trusted false\nenable completed (100%)\n@agh-eval01/event@1.0.0\ndesired enabled; actual running; trusted true"
+    },
+    {
+      "name": "daemon start (after crash)",
+      "code": 2,
+      "ms": 14861,
+      "stderr": "local daemon scope resolution failed: E_PACKAGE_INTEGRITY: runtime source changed during snapshot read; run agh daemon --help for usage",
+      "stdout": ""
+    }
+  ],
+  "turns": [
+    {
+      "label": "A turn 1",
+      "session": "A",
+      "ok": true,
+      "versions": {
+        "tool": [],
+        "memory": [],
+        "event": [
+          "v1"
+        ]
+      },
+      "rows": {
+        "event:after_tool_result": 1,
+        "event:turn_end": 1
+      },
+      "reason": "completed"
+    },
+    {
+      "label": "B open",
+      "session": "B",
+      "ok": false,
+      "error": "transport closed: error",
+      "versions": {},
+      "rows": {}
+    },
+    {
+      "label": "B new session after crash",
+      "session": "B",
+      "ok": false,
+      "versions": {},
+      "rows": {},
+      "error": "no session"
+    },
+    {
+      "label": "A load",
+      "session": "A",
+      "ok": false,
+      "error": "transport closed: error",
+      "versions": {},
+      "rows": {}
+    },
+    {
+      "label": "A cold resume after crash",
+      "session": "A",
+      "ok": false,
+      "versions": {
+        "tool": [],
+        "memory": [],
+        "event": []
+      },
+      "rows": {},
+      "error": "transport closed: closed"
+    },
+    {
+      "label": "C open",
+      "session": "C",
+      "ok": false,
+      "error": "transport closed: error",
+      "versions": {},
+      "rows": {}
+    },
+    {
+      "label": "C new session after worker kill",
+      "session": "C",
+      "ok": false,
+      "versions": {},
+      "rows": {},
+      "error": "no session"
+    }
+  ],
+  "exports": {
+    "before-crash": {
+      "ok": {
+        "status": true,
+        "generations": true,
+        "tree": true
+      },
+      "status": {
+        "event": {
+          "version": "v1",
+          "desired": "enabled",
+          "actual": "running",
+          "trusted": true,
+          "actualVersion": "v1",
+          "actualReason": null,
+          "primary": "ready/ready",
+          "rollbackTarget": null
+        }
+      },
+      "lock": {
+        "event": {
+          "version": "v1",
+          "trust": "trusted",
+          "enabled": true,
+          "previous": null
+        }
+      },
+      "tree": {
+        "rows": {
+          "event": 1
+        },
+        "disabledRows": {},
+        "pending": false,
+        "actual": true
+      },
+      "generations": [
+        {
+          "current": true,
+          "state": "active",
+          "live": true,
+          "packages": {
+            "event": "v1"
+          },
+          "sessions": [],
+          "boundSessions": 0
+        },
+        {
+          "current": true,
+          "state": "active",
+          "live": true,
+          "packages": {
+            "event": "v1"
+          },
+          "sessions": [
+            "A"
+          ],
+          "boundSessions": 1
+        }
+      ],
+      "generationPlugins": {
+        "event": {
+          "state": "active",
+          "boundSessions": 1,
+          "drainingSessions": 0
+        }
+      },
+      "snapshots": {
+        "event": [
+          "v1"
+        ]
+      },
+      "pinFiles": 1,
+      "packageDirs": [
+        "@agh-eval01__event",
+        "@agh-eval01__event/index.mjs",
+        "@agh-eval01__event/package.json"
+      ]
+    },
+    "after-crash-restart": {
+      "ok": {
+        "status": false,
+        "generations": false,
+        "tree": false
+      },
+      "status": {},
+      "lock": {
+        "event": {
+          "version": "v1",
+          "trust": "trusted",
+          "enabled": true,
+          "previous": null
+        }
+      },
+      "tree": {
+        "rows": {},
+        "disabledRows": {},
+        "pending": null,
+        "actual": null
+      },
+      "generations": [],
+      "generationPlugins": {},
+      "snapshots": {
+        "event": [
+          "v1"
+        ]
+      },
+      "pinFiles": 1,
+      "packageDirs": [
+        "@agh-eval01__event",
+        "@agh-eval01__event/index.mjs",
+        "@agh-eval01__event/package.json"
+      ]
+    },
+    "after-worker-kill": {
+      "ok": {
+        "status": false,
+        "generations": false,
+        "tree": false
+      },
+      "status": {},
+      "lock": {
+        "event": {
+          "version": "v1",
+          "trust": "trusted",
+          "enabled": true,
+          "previous": null
+        }
+      },
+      "tree": {
+        "rows": {},
+        "disabledRows": {},
+        "pending": null,
+        "actual": null
+      },
+      "generations": [],
+      "generationPlugins": {},
+      "snapshots": {
+        "event": [
+          "v1"
+        ]
+      },
+      "pinFiles": 1,
+      "packageDirs": [
+        "@agh-eval01__event",
+        "@agh-eval01__event/index.mjs",
+        "@agh-eval01__event/package.json"
+      ]
+    },
+    "final": {
+      "ok": {
+        "status": false,
+        "generations": false,
+        "tree": false
+      },
+      "status": {},
+      "lock": {
+        "event": {
+          "version": "v1",
+          "trust": "trusted",
+          "enabled": true,
+          "previous": null
+        }
+      },
+      "tree": {
+        "rows": {},
+        "disabledRows": {},
+        "pending": null,
+        "actual": null
+      },
+      "generations": [],
+      "generationPlugins": {},
+      "snapshots": {
+        "event": [
+          "v1"
+        ]
+      },
+      "pinFiles": 1,
+      "packageDirs": [
+        "@agh-eval01__event",
+        "@agh-eval01__event/index.mjs",
+        "@agh-eval01__event/package.json"
+      ]
+    }
+  },
+  "outside": [],
+  "outsideRaw": [],
+  "leftovers": [],
+  "notes": [
+    "runtime target not settled after 30000 ms",
+    "runtime target not settled after 30000 ms",
+    "runtime target not settled after 30000 ms"
+  ],
+  "infra": [
+    "daemon start after crash: local daemon scope resolution failed: E_PACKAGE_INTEGRITY: runtime source changed during snapshot read; run agh daemon --help for usage\n"
+  ],
+  "rep": 1
+}

@@ -1,0 +1,79 @@
+{
+  "startedAt": "2026-12-05T11:02:00.659Z",
+  "durationMs": 84129,
+  "restartDrift": [],
+  "audit": [],
+  "facts": {
+    "bundledPluginsActual": {
+      "@agnes/browser": "not-running",
+      "@agnes/conversation-ui": "not-running",
+      "@agnes/deliverables-ui": "not-running",
+      "@agnes/document-reader": "not-running",
+      "@agnes/goal-ui": "not-running",
+      "@agnes/interaction-ui": "not-running",
+      "@agnes/mcp-helper": "not-running",
+      "@agnes/navigation-ui": "not-running",
+      "@agnes/plugin-helper": "not-running",
+      "@agnes/skill-helper": "not-running",
+      "@agnes/superagent": "not-running"
+    },
+    "sessionOpen": "WORKER_BOOT_BLOCKED INTERNAL_ERROR (-32603)",
+    "turn": null,
+    "audit": []
+  },
+  "id": "TC-01-05c",
+  "group": "tc",
+  "kind": "memory",
+  "op": "missing-memory-provider",
+  "counters": {
+    "drift": 1,
+    "wrongVersionCalls": 0,
+    "lostResults": 0,
+    "duplicateRegistrations": 0,
+    "outsideWrites": 1,
+    "upgradeFailNotReverted": 0,
+    "missingDependencyFalseSuccess": 0,
+    "infraFailures": 0
+  },
+  "checks": [
+    {
+      "name": "05c new session refused with E_PROVIDER_UNKNOWN",
+      "expected": true,
+      "actual": false,
+      "ok": false,
+      "counter": "drift"
+    }
+  ],
+  "steps": [
+    {
+      "name": "daemon start",
+      "code": 0,
+      "ms": 15697,
+      "stderr": "",
+      "stdout": ""
+    }
+  ],
+  "turns": [
+    {
+      "label": "S open",
+      "session": "S",
+      "ok": false,
+      "error": "WORKER_BOOT_BLOCKED INTERNAL_ERROR (-32603)",
+      "versions": {},
+      "rows": {}
+    }
+  ],
+  "exports": {},
+  "outside": [
+    "changed userhome:AppData\\Local\\Microsoft\\PowerShell\\StartupProfileData-NonInteractive"
+  ],
+  "outsideRaw": [
+    "changed userhome:AppData\\Local\\Microsoft\\PowerShell\\StartupProfileData-NonInteractive"
+  ],
+  "leftovers": [],
+  "notes": [
+    "runtime target not settled after 60000 ms"
+  ],
+  "infra": [],
+  "rep": 1
+}

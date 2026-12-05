@@ -1,0 +1,1020 @@
+{
+  "startedAt": "2026-12-05T10:14:38.205Z",
+  "durationMs": 70963,
+  "restartDrift": [],
+  "audit": [
+    {
+      "at": "2026-12-05T10:15:22.377Z",
+      "kind": "plugin.tree.reverted",
+      "detail": {
+        "digest": "sha256-6541ffbbcb71694def09d92179307dc1210fad06d4b14009b19e7537d8d22b12",
+        "target": "sha256-a62d49077024fb73c4411d7c58656f802569ab20e82009d6f02183b1f9fe5a45",
+        "level": "previous",
+        "packages": [
+          "@agh-eval01/event"
+        ],
+        "unattributed": 0,
+        "phase": "apply",
+        "message": "E_COMPOSITION_PUBLICATION: runtime-target applied to 0/2 containers; retry the same input; EntryTreeTransactionError: E_ROW_TRANSACTION: row transaction failed and was compensated: eval01 broken fixture: failed after registering; HostError: E_SEAM_INIT: eval01 broken fixture: failed after registering"
+      }
+    }
+  ],
+  "facts": {
+    "cli": {
+      "code": 1,
+      "stderr": "E_PACKAGE_STATE: the package cannot run this operation in its current state. Check `agh package status`."
+    },
+    "revertAudit": [
+      {
+        "at": "2026-12-05T10:15:22.377Z",
+        "kind": "plugin.tree.reverted",
+        "detail": {
+          "digest": "sha256-6541ffbbcb71694def09d92179307dc1210fad06d4b14009b19e7537d8d22b12",
+          "target": "sha256-a62d49077024fb73c4411d7c58656f802569ab20e82009d6f02183b1f9fe5a45",
+          "level": "previous",
+          "packages": [
+            "@agh-eval01/event"
+          ],
+          "unattributed": 0,
+          "phase": "apply",
+          "message": "E_COMPOSITION_PUBLICATION: runtime-target applied to 0/2 containers; retry the same input; EntryTreeTransactionError: E_ROW_TRANSACTION: row transaction failed and was compensated: eval01 broken fixture: failed after registering; HostError: E_SEAM_INIT: eval01 broken fixture: failed after registering"
+        }
+      }
+    ],
+    "bSeen": {
+      "tool": "v1",
+      "memory": "v1",
+      "event": "none"
+    },
+    "pluginGone": true,
+    "manualRollback": {
+      "codes": [
+        1,
+        0,
+        0
+      ],
+      "rollbackStderr": "E_PACKAGE_STATE: the package cannot run this operation in its current state. Check `agh package status`.",
+      "mid": {
+        "version": "v1",
+        "desired": "installed-disabled",
+        "actual": "running",
+        "trusted": false,
+        "actualVersion": "v1",
+        "actualReason": null,
+        "primary": "untrusted/trust-required",
+        "rollbackTarget": "v3"
+      },
+      "end": {
+        "version": "v1",
+        "desired": "enabled",
+        "actual": "running",
+        "trusted": true,
+        "actualVersion": "v1",
+        "actualReason": null,
+        "primary": "ready/ready",
+        "rollbackTarget": "v3"
+      }
+    },
+    "cSeen": {
+      "tool": "v1",
+      "memory": "v1",
+      "event": "v1"
+    }
+  },
+  "id": "TC-01-02-event",
+  "group": "tc",
+  "kind": "event",
+  "op": "upgrade-fail",
+  "counters": {
+    "drift": 2,
+    "wrongVersionCalls": 0,
+    "lostResults": 0,
+    "duplicateRegistrations": 0,
+    "outsideWrites": 0,
+    "upgradeFailNotReverted": 1,
+    "missingDependencyFalseSuccess": 0,
+    "infraFailures": 0
+  },
+  "checks": [
+    {
+      "name": "cli exits non-zero",
+      "expected": true,
+      "actual": true,
+      "ok": true,
+      "counter": "drift"
+    },
+    {
+      "name": "B sees v1",
+      "expected": "v1",
+      "actual": "none",
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "name": "install record back to v1",
+      "expected": "v1",
+      "actual": "v3",
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "name": "runtime actualVersion v1",
+      "expected": "v1",
+      "actual": "v1",
+      "ok": true,
+      "counter": "drift"
+    },
+    {
+      "name": "A unaffected",
+      "expected": "v1",
+      "actual": "v1",
+      "ok": true,
+      "counter": "drift"
+    },
+    {
+      "name": "other kind tool still v1 in B (no cascade)",
+      "expected": "v1",
+      "actual": "v1",
+      "ok": true,
+      "counter": "drift"
+    },
+    {
+      "name": "other kind memory still v1 in B (no cascade)",
+      "expected": "v1",
+      "actual": "v1",
+      "ok": true,
+      "counter": "drift"
+    },
+    {
+      "name": "manual rollback reaches v1 running",
+      "expected": "v1",
+      "actual": "v1",
+      "ok": true,
+      "counter": "manual"
+    }
+  ],
+  "steps": [
+    {
+      "name": "daemon start",
+      "code": 0,
+      "ms": 8358,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "name": "plugins add tool v1",
+      "code": 0,
+      "ms": 3821,
+      "stderr": "",
+      "stdout": "-713a8287e2def6eb45fcb2f4660bcc394e9022fad8874e7c29f6413831eb1f66\npreflight deployment-dependent: validate-deployment\ncapabilityHash e3de4e5f2da4b8aa2650af5c4f822d397c2dadd7a6695e5071c0444d26a22b01\ndeclared capabilities not declared\nblockers none\ncontributions tool\nwarnings Package provenance has not been independently verified.\nConfirmation will install, trust and enable this reviewed version.\ninstall completed (100%)\n@agh-eval01/tool@1.0.0\ndesired installed-disabled; actual not-running; trusted false\nenable completed (100%)\n@agh-eval01/tool@1.0.0\ndesired enabled; actual running; trusted true"
+    },
+    {
+      "name": "plugins add memory v1",
+      "code": 0,
+      "ms": 3730,
+      "stderr": "",
+      "stdout": "7c907d0d8e6936de5b9e6938e91e7d0c720b14cca8a7bbd67bf2fba9bf206\npreflight deployment-dependent: validate-deployment\ncapabilityHash e3de4e5f2da4b8aa2650af5c4f822d397c2dadd7a6695e5071c0444d26a22b01\ndeclared capabilities not declared\nblockers none\ncontributions none\nwarnings Package provenance has not been independently verified.\nConfirmation will install, trust and enable this reviewed version.\ninstall completed (100%)\n@agh-eval01/memory@1.0.0\ndesired installed-disabled; actual not-running; trusted false\nenable completed (100%)\n@agh-eval01/memory@1.0.0\ndesired enabled; actual running; trusted true"
+    },
+    {
+      "name": "plugins add event v1",
+      "code": 0,
+      "ms": 3801,
+      "stderr": "",
+      "stdout": "dd5c88786254afa546fa2fdc5d17f16720078bc335280a5645541216fd3e202\npreflight deployment-dependent: validate-deployment\ncapabilityHash e3de4e5f2da4b8aa2650af5c4f822d397c2dadd7a6695e5071c0444d26a22b01\ndeclared capabilities not declared\nblockers none\ncontributions none\nwarnings Package provenance has not been independently verified.\nConfirmation will install, trust and enable this reviewed version.\ninstall completed (100%)\n@agh-eval01/event@1.0.0\ndesired installed-disabled; actual not-running; trusted false\nenable completed (100%)\n@agh-eval01/event@1.0.0\ndesired enabled; actual running; trusted true"
+    },
+    {
+      "name": "note",
+      "note": "profile providers.memory set to eval01-memory; daemon restarted (G9)"
+    },
+    {
+      "name": "daemon stop",
+      "code": 0,
+      "ms": 1335,
+      "stderr": "",
+      "stdout": "stopped"
+    },
+    {
+      "name": "daemon start",
+      "code": 0,
+      "ms": 5190,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "name": "plugins add event v3",
+      "code": 1,
+      "ms": 6295,
+      "stderr": "E_PACKAGE_STATE: the package cannot run this operation in its current state. Check `agh package status`.",
+      "stdout": "Preview @agh-eval01/event@3.0.0\nintegrity sha256-f562e6143c86ab4a9f718d1c7dcaa80c31b09ad477f84861f512370f817af60a\npreflight deployment-dependent: validate-deployment\ncapabilityHash e3de4e5f2da4b8aa2650af5c4f822d397c2dadd7a6695e5071c0444d26a22b01\ndeclared capabilities not declared\nblockers none\ncontributions none\nwarnings Package provenance has not been independently verified.\nupdate @agh-eval01/event 1.0.0 → 3.0.0\ncapabilities unchanged\nConfirmation will update, trust and enable this reviewed version."
+    },
+    {
+      "name": "plugins rollback",
+      "code": 1,
+      "ms": 1519,
+      "stderr": "E_PACKAGE_STATE: the package cannot run this operation in its current state. Check `agh package status`.",
+      "stdout": ""
+    },
+    {
+      "name": "plugins trust",
+      "code": 0,
+      "ms": 1696,
+      "stderr": "",
+      "stdout": "@agh-eval01/event@1.0.0\nintegrity sha256-7dd5c88786254afa546fa2fdc5d17f16720078bc335280a5645541216fd3e202\ncapabilityHash e3de4e5f2da4b8aa2650af5c4f822d397c2dadd7a6695e5071c0444d26a22b01\nRequested capabilities: \"not declared\"\nblockers none\ntrust completed (100%)\n@agh-eval01/event@1.0.0\ndesired installed-disabled; actual running; trusted true"
+    },
+    {
+      "name": "plugins enable",
+      "code": 0,
+      "ms": 1967,
+      "stderr": "",
+      "stdout": "Enable @agh-eval01/event@1.0.0 integrity=sha256-7dd5c88786254afa546fa2fdc5d17f16720078bc335280a5645541216fd3e202 capabilityHash=e3de4e5f2da4b8aa2650af5c4f822d397c2dadd7a6695e5071c0444d26a22b01\nRequested capabilities: \"not declared\"\nenable completed (100%)\n@agh-eval01/event@1.0.0\ndesired enabled; actual running; trusted true"
+    }
+  ],
+  "turns": [
+    {
+      "label": "A turn 1",
+      "session": "A",
+      "ok": true,
+      "versions": {
+        "tool": [
+          "v1"
+        ],
+        "memory": [
+          "v1"
+        ],
+        "event": [
+          "v1"
+        ]
+      },
+      "rows": {
+        "memory:snapshot": 2,
+        "tool:call-start": 1,
+        "tool:call": 1,
+        "event:after_tool_result": 1,
+        "event:turn_end": 1
+      },
+      "reason": "completed"
+    },
+    {
+      "label": "B new session after failed upgrade",
+      "session": "B",
+      "ok": true,
+      "versions": {
+        "tool": [
+          "v1"
+        ],
+        "memory": [
+          "v1"
+        ],
+        "event": []
+      },
+      "rows": {
+        "memory:snapshot": 2,
+        "tool:call-start": 1,
+        "tool:call": 1
+      },
+      "reason": "completed"
+    },
+    {
+      "label": "A turn after failed upgrade",
+      "session": "A",
+      "ok": true,
+      "versions": {
+        "tool": [
+          "v1"
+        ],
+        "memory": [
+          "v1"
+        ],
+        "event": [
+          "v1"
+        ]
+      },
+      "rows": {
+        "memory:snapshot": 2,
+        "tool:call-start": 1,
+        "tool:call": 1,
+        "event:after_tool_result": 1,
+        "event:turn_end": 1
+      },
+      "reason": "completed"
+    },
+    {
+      "label": "C new session after manual rollback",
+      "session": "C",
+      "ok": true,
+      "versions": {
+        "tool": [
+          "v1"
+        ],
+        "memory": [
+          "v1"
+        ],
+        "event": [
+          "v1"
+        ]
+      },
+      "rows": {
+        "memory:snapshot": 2,
+        "tool:call-start": 1,
+        "tool:call": 1,
+        "event:after_tool_result": 1,
+        "event:turn_end": 1
+      },
+      "reason": "completed"
+    }
+  ],
+  "exports": {
+    "after-v3": {
+      "ok": {
+        "status": true,
+        "generations": true,
+        "tree": true
+      },
+      "status": {
+        "event": {
+          "version": "v3",
+          "desired": "enabled",
+          "actual": "running",
+          "trusted": true,
+          "actualVersion": "v1",
+          "actualReason": null,
+          "primary": "blocked/not-running",
+          "rollbackTarget": "v1"
+        },
+        "memory": {
+          "version": "v1",
+          "desired": "enabled",
+          "actual": "running",
+          "trusted": true,
+          "actualVersion": "v1",
+          "actualReason": null,
+          "primary": "ready/ready",
+          "rollbackTarget": null
+        },
+        "tool": {
+          "version": "v1",
+          "desired": "enabled",
+          "actual": "running",
+          "trusted": true,
+          "actualVersion": "v1",
+          "actualReason": null,
+          "primary": "ready/ready",
+          "rollbackTarget": null
+        }
+      },
+      "lock": {
+        "tool": {
+          "version": "v1",
+          "trust": "trusted",
+          "enabled": true,
+          "previous": null
+        },
+        "memory": {
+          "version": "v1",
+          "trust": "trusted",
+          "enabled": true,
+          "previous": null
+        },
+        "event": {
+          "version": "v3",
+          "trust": "trusted",
+          "enabled": true,
+          "previous": "v1"
+        }
+      },
+      "tree": {
+        "rows": {
+          "event": 1,
+          "memory": 1,
+          "tool": 1
+        },
+        "disabledRows": {},
+        "pending": false,
+        "actual": true
+      },
+      "generations": [
+        {
+          "current": false,
+          "state": "failed",
+          "live": false,
+          "packages": {
+            "event": "v3",
+            "memory": "v1",
+            "tool": "v1"
+          },
+          "sessions": [],
+          "boundSessions": 0
+        },
+        {
+          "current": true,
+          "state": "active",
+          "live": true,
+          "packages": {
+            "event": "v1",
+            "memory": "v1",
+            "tool": "v1"
+          },
+          "sessions": [],
+          "boundSessions": 0
+        },
+        {
+          "current": true,
+          "state": "active",
+          "live": true,
+          "packages": {
+            "event": "v1",
+            "memory": "v1",
+            "tool": "v1"
+          },
+          "sessions": [
+            "A"
+          ],
+          "boundSessions": 1
+        },
+        {
+          "current": false,
+          "state": "failed",
+          "live": false,
+          "packages": {
+            "event": "v3",
+            "memory": "v1",
+            "tool": "v1"
+          },
+          "sessions": [],
+          "boundSessions": 0
+        }
+      ],
+      "generationPlugins": {
+        "event": {
+          "state": "active",
+          "boundSessions": 1,
+          "drainingSessions": 0
+        },
+        "memory": {
+          "state": "active",
+          "boundSessions": 1,
+          "drainingSessions": 0
+        },
+        "tool": {
+          "state": "active",
+          "boundSessions": 1,
+          "drainingSessions": 0
+        }
+      },
+      "snapshots": {
+        "tool": [
+          "v1"
+        ],
+        "memory": [
+          "v1"
+        ],
+        "event": [
+          "v1"
+        ]
+      },
+      "pinFiles": 1,
+      "packageDirs": [
+        "@agh-eval01__event",
+        "@agh-eval01__event/index.mjs",
+        "@agh-eval01__event/package.json",
+        "@agh-eval01__memory",
+        "@agh-eval01__memory/index.mjs",
+        "@agh-eval01__memory/package.json",
+        "@agh-eval01__tool",
+        "@agh-eval01__tool/index.mjs",
+        "@agh-eval01__tool/package.json"
+      ]
+    },
+    "after-rollback-command": {
+      "ok": {
+        "status": true,
+        "generations": true,
+        "tree": true
+      },
+      "status": {
+        "event": {
+          "version": "v1",
+          "desired": "installed-disabled",
+          "actual": "running",
+          "trusted": false,
+          "actualVersion": "v1",
+          "actualReason": null,
+          "primary": "untrusted/trust-required",
+          "rollbackTarget": "v3"
+        },
+        "memory": {
+          "version": "v1",
+          "desired": "enabled",
+          "actual": "running",
+          "trusted": true,
+          "actualVersion": "v1",
+          "actualReason": null,
+          "primary": "ready/ready",
+          "rollbackTarget": null
+        },
+        "tool": {
+          "version": "v1",
+          "desired": "enabled",
+          "actual": "running",
+          "trusted": true,
+          "actualVersion": "v1",
+          "actualReason": null,
+          "primary": "ready/ready",
+          "rollbackTarget": null
+        }
+      },
+      "lock": {
+        "tool": {
+          "version": "v1",
+          "trust": "trusted",
+          "enabled": true,
+          "previous": null
+        },
+        "memory": {
+          "version": "v1",
+          "trust": "trusted",
+          "enabled": true,
+          "previous": null
+        },
+        "event": {
+          "version": "v1",
+          "trust": "trusted",
+          "enabled": false,
+          "previous": "v3"
+        }
+      },
+      "tree": {
+        "rows": {
+          "event": 1,
+          "memory": 1,
+          "tool": 1
+        },
+        "disabledRows": {},
+        "pending": false,
+        "actual": true
+      },
+      "generations": [
+        {
+          "current": false,
+          "state": "failed",
+          "live": false,
+          "packages": {
+            "event": "v3",
+            "memory": "v1",
+            "tool": "v1"
+          },
+          "sessions": [],
+          "boundSessions": 0
+        },
+        {
+          "current": true,
+          "state": "active",
+          "live": true,
+          "packages": {
+            "event": "v1",
+            "memory": "v1",
+            "tool": "v1"
+          },
+          "sessions": [],
+          "boundSessions": 0
+        },
+        {
+          "current": true,
+          "state": "active",
+          "live": true,
+          "packages": {
+            "event": "v1",
+            "memory": "v1",
+            "tool": "v1"
+          },
+          "sessions": [
+            "A"
+          ],
+          "boundSessions": 1
+        },
+        {
+          "current": true,
+          "state": "active",
+          "live": true,
+          "packages": {
+            "memory": "v1",
+            "tool": "v1"
+          },
+          "sessions": [
+            "B"
+          ],
+          "boundSessions": 1
+        },
+        {
+          "current": false,
+          "state": "failed",
+          "live": false,
+          "packages": {
+            "event": "v3",
+            "memory": "v1",
+            "tool": "v1"
+          },
+          "sessions": [],
+          "boundSessions": 0
+        }
+      ],
+      "generationPlugins": {
+        "event": {
+          "state": "active",
+          "boundSessions": 1,
+          "drainingSessions": 0
+        },
+        "memory": {
+          "state": "active",
+          "boundSessions": 2,
+          "drainingSessions": 0
+        },
+        "tool": {
+          "state": "active",
+          "boundSessions": 2,
+          "drainingSessions": 0
+        }
+      },
+      "snapshots": {
+        "tool": [
+          "v1"
+        ],
+        "memory": [
+          "v1"
+        ],
+        "event": [
+          "v1"
+        ]
+      },
+      "pinFiles": 2,
+      "packageDirs": [
+        "@agh-eval01__event",
+        "@agh-eval01__event/index.mjs",
+        "@agh-eval01__event/package.json",
+        "@agh-eval01__memory",
+        "@agh-eval01__memory/index.mjs",
+        "@agh-eval01__memory/package.json",
+        "@agh-eval01__tool",
+        "@agh-eval01__tool/index.mjs",
+        "@agh-eval01__tool/package.json"
+      ]
+    },
+    "after-manual-rollback": {
+      "ok": {
+        "status": true,
+        "generations": true,
+        "tree": true
+      },
+      "status": {
+        "event": {
+          "version": "v1",
+          "desired": "enabled",
+          "actual": "running",
+          "trusted": true,
+          "actualVersion": "v1",
+          "actualReason": null,
+          "primary": "ready/ready",
+          "rollbackTarget": "v3"
+        },
+        "memory": {
+          "version": "v1",
+          "desired": "enabled",
+          "actual": "running",
+          "trusted": true,
+          "actualVersion": "v1",
+          "actualReason": null,
+          "primary": "ready/ready",
+          "rollbackTarget": null
+        },
+        "tool": {
+          "version": "v1",
+          "desired": "enabled",
+          "actual": "running",
+          "trusted": true,
+          "actualVersion": "v1",
+          "actualReason": null,
+          "primary": "ready/ready",
+          "rollbackTarget": null
+        }
+      },
+      "lock": {
+        "tool": {
+          "version": "v1",
+          "trust": "trusted",
+          "enabled": true,
+          "previous": null
+        },
+        "memory": {
+          "version": "v1",
+          "trust": "trusted",
+          "enabled": true,
+          "previous": null
+        },
+        "event": {
+          "version": "v1",
+          "trust": "trusted",
+          "enabled": true,
+          "previous": "v3"
+        }
+      },
+      "tree": {
+        "rows": {
+          "event": 1,
+          "memory": 1,
+          "tool": 1
+        },
+        "disabledRows": {},
+        "pending": false,
+        "actual": true
+      },
+      "generations": [
+        {
+          "current": false,
+          "state": "failed",
+          "live": false,
+          "packages": {
+            "event": "v3",
+            "memory": "v1",
+            "tool": "v1"
+          },
+          "sessions": [],
+          "boundSessions": 0
+        },
+        {
+          "current": true,
+          "state": "active",
+          "live": true,
+          "packages": {
+            "event": "v1",
+            "memory": "v1",
+            "tool": "v1"
+          },
+          "sessions": [],
+          "boundSessions": 0
+        },
+        {
+          "current": true,
+          "state": "active",
+          "live": true,
+          "packages": {
+            "event": "v1",
+            "memory": "v1",
+            "tool": "v1"
+          },
+          "sessions": [
+            "A"
+          ],
+          "boundSessions": 1
+        },
+        {
+          "current": true,
+          "state": "active",
+          "live": true,
+          "packages": {
+            "memory": "v1",
+            "tool": "v1"
+          },
+          "sessions": [
+            "B"
+          ],
+          "boundSessions": 1
+        },
+        {
+          "current": false,
+          "state": "failed",
+          "live": false,
+          "packages": {
+            "event": "v3",
+            "memory": "v1",
+            "tool": "v1"
+          },
+          "sessions": [],
+          "boundSessions": 0
+        }
+      ],
+      "generationPlugins": {
+        "event": {
+          "state": "active",
+          "boundSessions": 1,
+          "drainingSessions": 0
+        },
+        "memory": {
+          "state": "active",
+          "boundSessions": 2,
+          "drainingSessions": 0
+        },
+        "tool": {
+          "state": "active",
+          "boundSessions": 2,
+          "drainingSessions": 0
+        }
+      },
+      "snapshots": {
+        "tool": [
+          "v1"
+        ],
+        "memory": [
+          "v1"
+        ],
+        "event": [
+          "v1"
+        ]
+      },
+      "pinFiles": 2,
+      "packageDirs": [
+        "@agh-eval01__event",
+        "@agh-eval01__event/index.mjs",
+        "@agh-eval01__event/package.json",
+        "@agh-eval01__memory",
+        "@agh-eval01__memory/index.mjs",
+        "@agh-eval01__memory/package.json",
+        "@agh-eval01__tool",
+        "@agh-eval01__tool/index.mjs",
+        "@agh-eval01__tool/package.json"
+      ]
+    },
+    "final": {
+      "ok": {
+        "status": true,
+        "generations": true,
+        "tree": true
+      },
+      "status": {
+        "event": {
+          "version": "v1",
+          "desired": "enabled",
+          "actual": "running",
+          "trusted": true,
+          "actualVersion": "v1",
+          "actualReason": null,
+          "primary": "ready/ready",
+          "rollbackTarget": "v3"
+        },
+        "memory": {
+          "version": "v1",
+          "desired": "enabled",
+          "actual": "running",
+          "trusted": true,
+          "actualVersion": "v1",
+          "actualReason": null,
+          "primary": "ready/ready",
+          "rollbackTarget": null
+        },
+        "tool": {
+          "version": "v1",
+          "desired": "enabled",
+          "actual": "running",
+          "trusted": true,
+          "actualVersion": "v1",
+          "actualReason": null,
+          "primary": "ready/ready",
+          "rollbackTarget": null
+        }
+      },
+      "lock": {
+        "tool": {
+          "version": "v1",
+          "trust": "trusted",
+          "enabled": true,
+          "previous": null
+        },
+        "memory": {
+          "version": "v1",
+          "trust": "trusted",
+          "enabled": true,
+          "previous": null
+        },
+        "event": {
+          "version": "v1",
+          "trust": "trusted",
+          "enabled": true,
+          "previous": "v3"
+        }
+      },
+      "tree": {
+        "rows": {
+          "event": 1,
+          "memory": 1,
+          "tool": 1
+        },
+        "disabledRows": {},
+        "pending": false,
+        "actual": true
+      },
+      "generations": [
+        {
+          "current": false,
+          "state": "failed",
+          "live": false,
+          "packages": {
+            "event": "v3",
+            "memory": "v1",
+            "tool": "v1"
+          },
+          "sessions": [],
+          "boundSessions": 0
+        },
+        {
+          "current": true,
+          "state": "active",
+          "live": true,
+          "packages": {
+            "event": "v1",
+            "memory": "v1",
+            "tool": "v1"
+          },
+          "sessions": [],
+          "boundSessions": 0
+        },
+        {
+          "current": true,
+          "state": "active",
+          "live": true,
+          "packages": {
+            "event": "v1",
+            "memory": "v1",
+            "tool": "v1"
+          },
+          "sessions": [
+            "A",
+            "C"
+          ],
+          "boundSessions": 2
+        },
+        {
+          "current": true,
+          "state": "active",
+          "live": true,
+          "packages": {
+            "memory": "v1",
+            "tool": "v1"
+          },
+          "sessions": [
+            "B"
+          ],
+          "boundSessions": 1
+        },
+        {
+          "current": false,
+          "state": "failed",
+          "live": false,
+          "packages": {
+            "event": "v3",
+            "memory": "v1",
+            "tool": "v1"
+          },
+          "sessions": [],
+          "boundSessions": 0
+        }
+      ],
+      "generationPlugins": {
+        "event": {
+          "state": "active",
+          "boundSessions": 2,
+          "drainingSessions": 0
+        },
+        "memory": {
+          "state": "active",
+          "boundSessions": 3,
+          "drainingSessions": 0
+        },
+        "tool": {
+          "state": "active",
+          "boundSessions": 3,
+          "drainingSessions": 0
+        }
+      },
+      "snapshots": {
+        "tool": [
+          "v1"
+        ],
+        "memory": [
+          "v1"
+        ],
+        "event": [
+          "v1"
+        ]
+      },
+      "pinFiles": 3,
+      "packageDirs": [
+        "@agh-eval01__event",
+        "@agh-eval01__event/index.mjs",
+        "@agh-eval01__event/package.json",
+        "@agh-eval01__memory",
+        "@agh-eval01__memory/index.mjs",
+        "@agh-eval01__memory/package.json",
+        "@agh-eval01__tool",
+        "@agh-eval01__tool/index.mjs",
+        "@agh-eval01__tool/package.json"
+      ]
+    }
+  },
+  "outside": [],
+  "outsideRaw": [],
+  "leftovers": [],
+  "notes": [
+    "profile providers.memory set to eval01-memory; daemon restarted (G9)"
+  ],
+  "infra": [],
+  "rep": 1
+}

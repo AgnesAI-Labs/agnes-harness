@@ -1,0 +1,660 @@
+{
+  "runs": 27,
+  "byKind": {
+    "event": {
+      "runs": 8,
+      "drift": 6,
+      "wrongVersionCalls": 0,
+      "lostResults": 0,
+      "duplicateRegistrations": 3,
+      "upgradeFailNotReverted": 2,
+      "missingDependencyFalseSuccess": 0,
+      "outsideWrites": 8,
+      "infraFailures": 0
+    },
+    "memory": {
+      "runs": 9,
+      "drift": 28,
+      "wrongVersionCalls": 0,
+      "lostResults": 0,
+      "duplicateRegistrations": 0,
+      "upgradeFailNotReverted": 2,
+      "missingDependencyFalseSuccess": 0,
+      "outsideWrites": 10,
+      "infraFailures": 0
+    },
+    "tool": {
+      "runs": 8,
+      "drift": 6,
+      "wrongVersionCalls": 0,
+      "lostResults": 0,
+      "duplicateRegistrations": 0,
+      "upgradeFailNotReverted": 2,
+      "missingDependencyFalseSuccess": 0,
+      "outsideWrites": 4,
+      "infraFailures": 0
+    },
+    "all": {
+      "runs": 2,
+      "drift": 4,
+      "wrongVersionCalls": 0,
+      "lostResults": 0,
+      "duplicateRegistrations": 0,
+      "upgradeFailNotReverted": 0,
+      "missingDependencyFalseSuccess": 0,
+      "outsideWrites": 2,
+      "infraFailures": 0
+    }
+  },
+  "flaky": [],
+  "consistency": 1,
+  "aa": {
+    "same": [
+      "S-memory-install",
+      "S-memory-upgrade-fail",
+      "S-tool-disable",
+      "S-tool-install",
+      "S-tool-rollback",
+      "S-tool-upgrade-fail",
+      "TC-01-02-memory",
+      "TC-01-02-tool",
+      "TC-01-03b-event",
+      "TC-01-04-event",
+      "TC-01-04-memory",
+      "TC-01-05c"
+    ],
+    "differ": [
+      {
+        "id": "S-event-disable",
+        "paths": [
+          "counters"
+        ]
+      },
+      {
+        "id": "S-event-install",
+        "paths": [
+          "counters"
+        ]
+      },
+      {
+        "id": "S-event-rollback",
+        "paths": [
+          "counters"
+        ]
+      },
+      {
+        "id": "S-event-upgrade-fail",
+        "paths": [
+          "counters"
+        ]
+      },
+      {
+        "id": "S-memory-disable",
+        "paths": [
+          "counters"
+        ]
+      },
+      {
+        "id": "S-memory-rollback",
+        "paths": [
+          "counters"
+        ]
+      },
+      {
+        "id": "TC-01-01",
+        "paths": [
+          "counters"
+        ]
+      },
+      {
+        "id": "TC-01-02-event",
+        "paths": [
+          "counters"
+        ]
+      },
+      {
+        "id": "TC-01-03a-event",
+        "paths": [
+          "counters"
+        ]
+      },
+      {
+        "id": "TC-01-03a-memory",
+        "paths": [
+          "counters"
+        ]
+      },
+      {
+        "id": "TC-01-03a-tool",
+        "paths": [
+          "counters"
+        ]
+      },
+      {
+        "id": "TC-01-03b-memory",
+        "paths": [
+          "counters",
+          "checks",
+          "turns"
+        ]
+      },
+      {
+        "id": "TC-01-03b-tool",
+        "paths": [
+          "counters"
+        ]
+      },
+      {
+        "id": "TC-01-04-tool",
+        "paths": [
+          "counters"
+        ]
+      },
+      {
+        "id": "TC-01-05ab",
+        "paths": [
+          "counters",
+          "checks"
+        ]
+      }
+    ]
+  },
+  "failedChecks": [
+    {
+      "run": "S-event-rollback",
+      "rep": 1,
+      "name": "rollback: one command is enough (rollback alone leaves v1 trusted+enabled+running)",
+      "expected": true,
+      "actual": false,
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "run": "S-event-upgrade-fail",
+      "rep": 1,
+      "name": "cli says it went back to v1",
+      "expected": true,
+      "actual": false,
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "run": "S-event-upgrade-fail",
+      "rep": 1,
+      "name": "lock.version",
+      "expected": "v1",
+      "actual": "v3",
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "run": "S-event-upgrade-fail",
+      "rep": 1,
+      "name": "status.version",
+      "expected": "v1",
+      "actual": "v3",
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "run": "S-memory-disable",
+      "rep": 1,
+      "name": "op cli exit code",
+      "expected": 0,
+      "actual": 1,
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "run": "S-memory-disable",
+      "rep": 1,
+      "name": "status.actual",
+      "expected": "not-running",
+      "actual": "failed",
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "run": "S-memory-disable",
+      "rep": 1,
+      "name": "new session sees",
+      "expected": "none",
+      "actual": "failed",
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "run": "S-memory-rollback",
+      "rep": 1,
+      "name": "rollback: one command is enough (rollback alone leaves v1 trusted+enabled+running)",
+      "expected": true,
+      "actual": false,
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "run": "S-memory-upgrade-fail",
+      "rep": 1,
+      "name": "cli says it went back to v1",
+      "expected": true,
+      "actual": false,
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "run": "S-memory-upgrade-fail",
+      "rep": 1,
+      "name": "lock.version",
+      "expected": "v1",
+      "actual": "v3",
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "run": "S-memory-upgrade-fail",
+      "rep": 1,
+      "name": "status.version",
+      "expected": "v1",
+      "actual": "v3",
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "run": "S-memory-upgrade-fail",
+      "rep": 1,
+      "name": "new session sees",
+      "expected": "v1",
+      "actual": "failed",
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "run": "S-tool-rollback",
+      "rep": 1,
+      "name": "rollback: one command is enough (rollback alone leaves v1 trusted+enabled+running)",
+      "expected": true,
+      "actual": false,
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "run": "S-tool-upgrade-fail",
+      "rep": 1,
+      "name": "cli says it went back to v1",
+      "expected": true,
+      "actual": false,
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "run": "S-tool-upgrade-fail",
+      "rep": 1,
+      "name": "lock.version",
+      "expected": "v1",
+      "actual": "v3",
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "run": "S-tool-upgrade-fail",
+      "rep": 1,
+      "name": "status.version",
+      "expected": "v1",
+      "actual": "v3",
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "run": "TC-01-02-event",
+      "rep": 1,
+      "name": "B sees v1",
+      "expected": "v1",
+      "actual": "none",
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "run": "TC-01-02-event",
+      "rep": 1,
+      "name": "install record back to v1",
+      "expected": "v1",
+      "actual": "v3",
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "run": "TC-01-02-memory",
+      "rep": 1,
+      "name": "B sees v1",
+      "expected": "v1",
+      "actual": "failed",
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "run": "TC-01-02-memory",
+      "rep": 1,
+      "name": "install record back to v1",
+      "expected": "v1",
+      "actual": "v3",
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "run": "TC-01-02-memory",
+      "rep": 1,
+      "name": "other kind tool still v1 in B (no cascade)",
+      "expected": "v1",
+      "actual": "failed",
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "run": "TC-01-02-memory",
+      "rep": 1,
+      "name": "other kind event still v1 in B (no cascade)",
+      "expected": "v1",
+      "actual": "failed",
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "run": "TC-01-02-tool",
+      "rep": 1,
+      "name": "B sees v1",
+      "expected": "v1",
+      "actual": "none",
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "run": "TC-01-02-tool",
+      "rep": 1,
+      "name": "install record back to v1",
+      "expected": "v1",
+      "actual": "v3",
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "run": "TC-01-03b-memory",
+      "rep": 1,
+      "name": "remove succeeds",
+      "expected": 0,
+      "actual": 1,
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "run": "TC-01-03b-memory",
+      "rep": 1,
+      "name": "lock has no entry",
+      "expected": null,
+      "actual": {
+        "version": "v1",
+        "trust": "trusted",
+        "enabled": false,
+        "previous": null
+      },
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "run": "TC-01-03b-memory",
+      "rep": 1,
+      "name": "status has no row",
+      "expected": false,
+      "actual": true,
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "run": "TC-01-03b-memory",
+      "rep": 1,
+      "name": "package dirs gone",
+      "expected": [],
+      "actual": [
+        "@agh-eval01__memory",
+        "@agh-eval01__memory/index.mjs",
+        "@agh-eval01__memory/package.json"
+      ],
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "run": "TC-01-04-memory",
+      "rep": 1,
+      "name": "runtime matches lock",
+      "expected": "v2",
+      "actual": null,
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "run": "TC-01-04-memory",
+      "rep": 1,
+      "name": "new session sees the lock version",
+      "expected": "v2",
+      "actual": "failed",
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "run": "TC-01-04-memory",
+      "rep": 1,
+      "name": "A still v1 after crash",
+      "expected": "v1",
+      "actual": "failed",
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "run": "TC-01-04-memory",
+      "rep": 1,
+      "name": "worker restarted",
+      "expected": true,
+      "actual": false,
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "run": "TC-01-04-memory",
+      "rep": 1,
+      "name": "new session after worker kill sees the lock version",
+      "expected": "v2",
+      "actual": "failed",
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "run": "TC-01-05ab",
+      "rep": 1,
+      "name": "05a primaryStatus is blocked/dependency-missing",
+      "expected": "blocked/dependency-missing",
+      "actual": "blocked/activation-failed",
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "run": "TC-01-05ab",
+      "rep": 1,
+      "name": "05b install not blocked",
+      "expected": 0,
+      "actual": 1,
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "run": "TC-01-05ab",
+      "rep": 1,
+      "name": "05b primaryStatus reason mcp-required",
+      "expected": "mcp-required",
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "run": "TC-01-05ab",
+      "rep": 1,
+      "name": "05b launch refused with MCP_UNAVAILABLE naming the connection",
+      "expected": true,
+      "actual": false,
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "run": "TC-01-05c",
+      "rep": 1,
+      "name": "05c new session refused with E_PROVIDER_UNKNOWN",
+      "expected": true,
+      "actual": false,
+      "ok": false,
+      "counter": "drift"
+    }
+  ],
+  "restartDrift": [
+    {
+      "run": "S-memory-disable",
+      "drift": [
+        "currentGenerationPackages",
+        "A after restart sees failed (want v1)"
+      ]
+    },
+    {
+      "run": "S-memory-upgrade-fail",
+      "drift": [
+        "status.memory.actual",
+        "status.memory.actualVersion",
+        "currentGenerationPackages",
+        "A after restart sees failed (want v1)"
+      ]
+    }
+  ],
+  "errors": [],
+  "outside": [
+    {
+      "run": "S-event-install",
+      "counted": [
+        "removed tmp:$TMPDIR/agh-retrieval-eval-a-mem-pUcHcw"
+      ],
+      "raw": [
+        "removed tmp:$TMPDIR/agh-retrieval-eval-a-mem-pUcHcw"
+      ]
+    },
+    {
+      "run": "S-memory-disable",
+      "counted": [
+        "added real-agh:cache/compile/v25.9.0-arm64-392347a2-501/be1857e9"
+      ],
+      "raw": [
+        "added real-agh:cache/compile/v25.9.0-arm64-392347a2-501/be1857e9"
+      ]
+    },
+    {
+      "run": "S-memory-rollback",
+      "counted": [
+        "added tmp:$TMPDIR/agh-retrieval-eval-a-mem-pUcHcw"
+      ],
+      "raw": [
+        "added tmp:$TMPDIR/agh-retrieval-eval-a-mem-pUcHcw"
+      ]
+    },
+    {
+      "run": "TC-01-01",
+      "counted": [
+        "added tmp:/tmp/agnes-501-3539f1afb1d584f0d4de197cefcee78e",
+        "added tmp:/tmp/agnes-501-493ad135b233198c563a87c672c575b1"
+      ],
+      "raw": [
+        "added tmp:/tmp/agnes-501-3539f1afb1d584f0d4de197cefcee78e",
+        "added tmp:/tmp/agnes-501-493ad135b233198c563a87c672c575b1"
+      ]
+    },
+    {
+      "run": "TC-01-02-event",
+      "counted": [
+        "added tmp:/tmp/agnes-501-3aececf3d4926f2c1c1100aed08d9f26",
+        "added tmp:/tmp/agnes-501-8c3df1745fbb32932feb82914f51d131",
+        "added tmp:/tmp/agnes-501-cceffa5dba5996711a831ce56a8cd80b",
+        "added tmp:/tmp/agnes-501-cebb9ea029e4cdbe18aabeea3a4dea12"
+      ],
+      "raw": [
+        "added tmp:/tmp/agnes-501-3aececf3d4926f2c1c1100aed08d9f26",
+        "added tmp:/tmp/agnes-501-8c3df1745fbb32932feb82914f51d131",
+        "added tmp:/tmp/agnes-501-cceffa5dba5996711a831ce56a8cd80b",
+        "added tmp:/tmp/agnes-501-cebb9ea029e4cdbe18aabeea3a4dea12"
+      ]
+    },
+    {
+      "run": "TC-01-03a-event",
+      "counted": [
+        "added tmp:/tmp/agnes-501-159cb93ba82da0a4575a18292401ef6f",
+        "added tmp:/tmp/agnes-501-e2dff385c088a1a382898bdba98533b2",
+        "changed tmp:/tmp/agnes-501-43e93d0a742e50ab0750061389d9f235"
+      ],
+      "raw": [
+        "added tmp:/tmp/agnes-501-159cb93ba82da0a4575a18292401ef6f",
+        "added tmp:/tmp/agnes-501-e2dff385c088a1a382898bdba98533b2",
+        "changed tmp:/tmp/agnes-501-43e93d0a742e50ab0750061389d9f235"
+      ]
+    },
+    {
+      "run": "TC-01-03a-memory",
+      "counted": [
+        "added tmp:/tmp/agnes-501-72f9d0abbe187b03035e200470674c87",
+        "added tmp:/tmp/agnes-501-ab26396bf587333235b233e276864f75"
+      ],
+      "raw": [
+        "added tmp:/tmp/agnes-501-72f9d0abbe187b03035e200470674c87",
+        "added tmp:/tmp/agnes-501-ab26396bf587333235b233e276864f75"
+      ]
+    },
+    {
+      "run": "TC-01-03a-tool",
+      "counted": [
+        "changed tmp:/tmp/agnes-501-8c3df1745fbb32932feb82914f51d131",
+        "changed tmp:/tmp/agnes-501-cceffa5dba5996711a831ce56a8cd80b"
+      ],
+      "raw": [
+        "changed tmp:/tmp/agnes-501-8c3df1745fbb32932feb82914f51d131",
+        "changed tmp:/tmp/agnes-501-cceffa5dba5996711a831ce56a8cd80b"
+      ]
+    },
+    {
+      "run": "TC-01-03b-memory",
+      "counted": [
+        "added tmp:/tmp/agnes-501-0489f6a2f82e207b92e181ebbd7c4801",
+        "added tmp:/tmp/agnes-501-3be6fca98b9c828570bff3294e49cd03",
+        "added tmp:/tmp/agnes-501-43e93d0a742e50ab0750061389d9f235",
+        "added tmp:/tmp/agnes-501-a0a40fee9ba113f1cc8b1a9d6d89649e",
+        "added tmp:/tmp/agnes-501-b17705c4d7570e60497ad360a903f36d",
+        "changed tmp:/tmp/agnes-501-72f9d0abbe187b03035e200470674c87"
+      ],
+      "raw": [
+        "added tmp:/tmp/agnes-501-0489f6a2f82e207b92e181ebbd7c4801",
+        "added tmp:/tmp/agnes-501-3be6fca98b9c828570bff3294e49cd03",
+        "added tmp:/tmp/agnes-501-43e93d0a742e50ab0750061389d9f235",
+        "added tmp:/tmp/agnes-501-a0a40fee9ba113f1cc8b1a9d6d89649e",
+        "added tmp:/tmp/agnes-501-b17705c4d7570e60497ad360a903f36d",
+        "changed tmp:/tmp/agnes-501-72f9d0abbe187b03035e200470674c87"
+      ]
+    },
+    {
+      "run": "TC-01-03b-tool",
+      "counted": [
+        "added tmp:/tmp/agnes-501-2ef19874d720fd0d89b43dbb42e53887"
+      ],
+      "raw": [
+        "added tmp:/tmp/agnes-501-2ef19874d720fd0d89b43dbb42e53887"
+      ]
+    },
+    {
+      "run": "TC-01-04-tool",
+      "counted": [
+        "changed tmp:/tmp/agnes-501-159cb93ba82da0a4575a18292401ef6f"
+      ],
+      "raw": [
+        "changed tmp:/tmp/agnes-501-159cb93ba82da0a4575a18292401ef6f"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,1111 @@
+{
+  "startedAt": "2026-12-05T09:43:04.822Z",
+  "durationMs": 55789,
+  "restartDrift": [],
+  "audit": [],
+  "facts": {
+    "opExitCode": 0
+  },
+  "id": "S-tool-install",
+  "group": "matrix",
+  "kind": "tool",
+  "op": "install",
+  "counters": {
+    "drift": 0,
+    "wrongVersionCalls": 0,
+    "lostResults": 0,
+    "duplicateRegistrations": 0,
+    "outsideWrites": 305,
+    "upgradeFailNotReverted": 0,
+    "missingDependencyFalseSuccess": 0,
+    "infraFailures": 0
+  },
+  "checks": [
+    {
+      "name": "op cli exit code",
+      "expected": 0,
+      "actual": 0,
+      "ok": true,
+      "counter": "drift"
+    },
+    {
+      "name": "lock.version",
+      "expected": "v1",
+      "actual": "v1",
+      "ok": true,
+      "counter": "drift"
+    },
+    {
+      "name": "status.version",
+      "expected": "v1",
+      "actual": "v1",
+      "ok": true,
+      "counter": "drift"
+    },
+    {
+      "name": "status.desired",
+      "expected": "enabled",
+      "actual": "enabled",
+      "ok": true,
+      "counter": "drift"
+    },
+    {
+      "name": "status.actual",
+      "expected": "running",
+      "actual": "running",
+      "ok": true,
+      "counter": "drift"
+    },
+    {
+      "name": "status.trusted",
+      "expected": true,
+      "actual": true,
+      "ok": true,
+      "counter": "drift"
+    },
+    {
+      "name": "status.actualVersion",
+      "expected": "v1",
+      "actual": "v1",
+      "ok": true,
+      "counter": "drift"
+    },
+    {
+      "name": "tree.rows",
+      "expected": 1,
+      "actual": 1,
+      "ok": true,
+      "counter": "drift"
+    },
+    {
+      "name": "new session sees",
+      "expected": "v1",
+      "actual": "v1",
+      "ok": true,
+      "counter": "drift"
+    }
+  ],
+  "steps": [
+    {
+      "name": "daemon start",
+      "code": 0,
+      "ms": 8284,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "name": "plugins add tool v1",
+      "code": 0,
+      "ms": 3957,
+      "stderr": "",
+      "stdout": "-713a8287e2def6eb45fcb2f4660bcc394e9022fad8874e7c29f6413831eb1f66\npreflight deployment-dependent: validate-deployment\ncapabilityHash e3de4e5f2da4b8aa2650af5c4f822d397c2dadd7a6695e5071c0444d26a22b01\ndeclared capabilities not declared\nblockers none\ncontributions tool\nwarnings Package provenance has not been independently verified.\nConfirmation will install, trust and enable this reviewed version.\ninstall completed (100%)\n@agh-eval01/tool@1.0.0\ndesired installed-disabled; actual not-running; trusted false\nenable completed (100%)\n@agh-eval01/tool@1.0.0\ndesired enabled; actual running; trusted true"
+    },
+    {
+      "name": "daemon stop",
+      "code": 0,
+      "ms": 1296,
+      "stderr": "",
+      "stdout": "stopped"
+    },
+    {
+      "name": "daemon start",
+      "code": 0,
+      "ms": 5137,
+      "stderr": "",
+      "stdout": ""
+    }
+  ],
+  "turns": [
+    {
+      "label": "B new session after op",
+      "session": "B",
+      "ok": true,
+      "versions": {
+        "tool": [
+          "v1"
+        ],
+        "memory": [],
+        "event": []
+      },
+      "rows": {
+        "tool:call-start": 1,
+        "tool:call": 1
+      },
+      "reason": "completed"
+    },
+    {
+      "label": "C new session after restart",
+      "session": "C",
+      "ok": true,
+      "versions": {
+        "tool": [
+          "v1"
+        ],
+        "memory": [],
+        "event": []
+      },
+      "rows": {
+        "tool:call-start": 1,
+        "tool:call": 1
+      },
+      "reason": "completed"
+    }
+  ],
+  "exports": {
+    "before": {
+      "ok": {
+        "status": true,
+        "generations": true,
+        "tree": true
+      },
+      "status": {},
+      "lock": {},
+      "tree": {
+        "rows": {},
+        "disabledRows": {},
+        "pending": false,
+        "actual": true
+      },
+      "generations": [
+        {
+          "current": true,
+          "state": "active",
+          "live": true,
+          "packages": {},
+          "sessions": [],
+          "boundSessions": 0
+        }
+      ],
+      "generationPlugins": {},
+      "snapshots": {},
+      "pinFiles": 0,
+      "packageDirs": []
+    },
+    "after": {
+      "ok": {
+        "status": true,
+        "generations": true,
+        "tree": true
+      },
+      "status": {
+        "tool": {
+          "version": "v1",
+          "desired": "enabled",
+          "actual": "running",
+          "trusted": true,
+          "actualVersion": "v1",
+          "actualReason": null,
+          "primary": "ready/ready",
+          "rollbackTarget": null
+        }
+      },
+      "lock": {
+        "tool": {
+          "version": "v1",
+          "trust": "trusted",
+          "enabled": true,
+          "previous": null
+        }
+      },
+      "tree": {
+        "rows": {
+          "tool": 1
+        },
+        "disabledRows": {},
+        "pending": false,
+        "actual": true
+      },
+      "generations": [
+        {
+          "current": true,
+          "state": "active",
+          "live": true,
+          "packages": {
+            "tool": "v1"
+          },
+          "sessions": [],
+          "boundSessions": 0
+        }
+      ],
+      "generationPlugins": {
+        "tool": {
+          "state": "active",
+          "boundSessions": 0,
+          "drainingSessions": 0
+        }
+      },
+      "snapshots": {
+        "tool": [
+          "v1"
+        ]
+      },
+      "pinFiles": 0,
+      "packageDirs": [
+        "@agh-eval01__tool",
+        "@agh-eval01__tool/index.mjs",
+        "@agh-eval01__tool/package.json"
+      ]
+    },
+    "pre-restart": {
+      "ok": {
+        "status": true,
+        "generations": true,
+        "tree": true
+      },
+      "status": {
+        "tool": {
+          "version": "v1",
+          "desired": "enabled",
+          "actual": "running",
+          "trusted": true,
+          "actualVersion": "v1",
+          "actualReason": null,
+          "primary": "ready/ready",
+          "rollbackTarget": null
+        }
+      },
+      "lock": {
+        "tool": {
+          "version": "v1",
+          "trust": "trusted",
+          "enabled": true,
+          "previous": null
+        }
+      },
+      "tree": {
+        "rows": {
+          "tool": 1
+        },
+        "disabledRows": {},
+        "pending": false,
+        "actual": true
+      },
+      "generations": [
+        {
+          "current": true,
+          "state": "active",
+          "live": true,
+          "packages": {
+            "tool": "v1"
+          },
+          "sessions": [],
+          "boundSessions": 0
+        },
+        {
+          "current": true,
+          "state": "active",
+          "live": true,
+          "packages": {
+            "tool": "v1"
+          },
+          "sessions": [
+            "B"
+          ],
+          "boundSessions": 1
+        }
+      ],
+      "generationPlugins": {
+        "tool": {
+          "state": "active",
+          "boundSessions": 1,
+          "drainingSessions": 0
+        }
+      },
+      "snapshots": {
+        "tool": [
+          "v1"
+        ]
+      },
+      "pinFiles": 1,
+      "packageDirs": [
+        "@agh-eval01__tool",
+        "@agh-eval01__tool/index.mjs",
+        "@agh-eval01__tool/package.json"
+      ]
+    },
+    "post-restart": {
+      "ok": {
+        "status": true,
+        "generations": true,
+        "tree": true
+      },
+      "status": {
+        "tool": {
+          "version": "v1",
+          "desired": "enabled",
+          "actual": "running",
+          "trusted": true,
+          "actualVersion": "v1",
+          "actualReason": null,
+          "primary": "ready/ready-with-history",
+          "rollbackTarget": null
+        }
+      },
+      "lock": {
+        "tool": {
+          "version": "v1",
+          "trust": "trusted",
+          "enabled": true,
+          "previous": null
+        }
+      },
+      "tree": {
+        "rows": {
+          "tool": 1
+        },
+        "disabledRows": {},
+        "pending": false,
+        "actual": true
+      },
+      "generations": [
+        {
+          "current": true,
+          "state": "active",
+          "live": true,
+          "packages": {
+            "tool": "v1"
+          },
+          "sessions": [],
+          "boundSessions": 0
+        },
+        {
+          "current": false,
+          "state": "historical",
+          "live": false,
+          "packages": {
+            "tool": "v1"
+          },
+          "sessions": [
+            "B"
+          ],
+          "boundSessions": 1
+        }
+      ],
+      "generationPlugins": {
+        "tool": {
+          "state": "active",
+          "boundSessions": 1,
+          "drainingSessions": 1
+        }
+      },
+      "snapshots": {
+        "tool": [
+          "v1"
+        ]
+      },
+      "pinFiles": 1,
+      "packageDirs": [
+        "@agh-eval01__tool",
+        "@agh-eval01__tool/index.mjs",
+        "@agh-eval01__tool/package.json"
+      ]
+    },
+    "final": {
+      "ok": {
+        "status": true,
+        "generations": true,
+        "tree": true
+      },
+      "status": {
+        "tool": {
+          "version": "v1",
+          "desired": "enabled",
+          "actual": "running",
+          "trusted": true,
+          "actualVersion": "v1",
+          "actualReason": null,
+          "primary": "ready/ready-with-history",
+          "rollbackTarget": null
+        }
+      },
+      "lock": {
+        "tool": {
+          "version": "v1",
+          "trust": "trusted",
+          "enabled": true,
+          "previous": null
+        }
+      },
+      "tree": {
+        "rows": {
+          "tool": 1
+        },
+        "disabledRows": {},
+        "pending": false,
+        "actual": true
+      },
+      "generations": [
+        {
+          "current": true,
+          "state": "active",
+          "live": true,
+          "packages": {
+            "tool": "v1"
+          },
+          "sessions": [],
+          "boundSessions": 0
+        },
+        {
+          "current": true,
+          "state": "active",
+          "live": true,
+          "packages": {
+            "tool": "v1"
+          },
+          "sessions": [
+            "C"
+          ],
+          "boundSessions": 1
+        },
+        {
+          "current": false,
+          "state": "historical",
+          "live": false,
+          "packages": {
+            "tool": "v1"
+          },
+          "sessions": [
+            "B"
+          ],
+          "boundSessions": 1
+        }
+      ],
+      "generationPlugins": {
+        "tool": {
+          "state": "active",
+          "boundSessions": 2,
+          "drainingSessions": 1
+        }
+      },
+      "snapshots": {
+        "tool": [
+          "v1"
+        ]
+      },
+      "pinFiles": 2,
+      "packageDirs": [
+        "@agh-eval01__tool",
+        "@agh-eval01__tool/index.mjs",
+        "@agh-eval01__tool/package.json"
+      ]
+    }
+  },
+  "outside": [
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/agnes-install.json",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/ABOUT",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/MEIPreload/manifest.json",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/MEIPreload/preloaded_data.pb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/PrivacySandboxAttestationsPreloaded/manifest.json",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/PrivacySandboxAttestationsPreloaded/privacy-sandbox-attestations.dat",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/WidevineCdm/LICENSE",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/WidevineCdm/_platform_specific/linux_x64/libwidevinecdm.so",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/WidevineCdm/manifest.json",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/chrome",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/chrome-wrapper",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/chrome_100_percent.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/chrome_200_percent.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/chrome_crashpad_handler",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/chrome_sandbox",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/deb.deps",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-af.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-as.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-be.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-bg.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-bn.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-cs.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-cu.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-cy.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-da.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-de-1901.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-de-1996.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-de-ch-1901.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-el.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-en-gb.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-en-us.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-es.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-et.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-eu.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-fr.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-ga.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-gl.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-gu.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-hi.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-hr.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-hu.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-hy.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-it.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-ka.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-kn.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-la.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-lt.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-lv.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-ml.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-mn-cyrl.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-mr.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-mul-ethi.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-nb.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-nl.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-nn.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-or.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-pa.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-pt.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-ru.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-sk.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-sl.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-sq.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-sv.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-ta.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-te.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-tk.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-uk.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-und-ethi.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/manifest.json",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/icudtl.dat",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/libEGL.so",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/libGLESv2.so",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/libvk_swiftshader.so",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/libvulkan.so.1",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/af.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/af_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/af_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/af_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/am.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/am_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/am_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/am_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/ar.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/ar_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/ar_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/ar_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/bg.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/bg_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/bg_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/bg_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/bn.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/bn_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/bn_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/bn_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/ca.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/ca_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/ca_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/ca_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/cs.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/cs_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/cs_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/cs_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/da.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/da_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/da_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/da_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/de.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/de_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/de_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/de_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/el.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/el_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/el_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/el_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/en-GB.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/en-GB_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/en-GB_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/en-GB_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/en-US.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/en-US_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/en-US_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/en-US_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/es-419.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/es-419_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/es-419_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/es-419_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/es.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/es_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/es_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/es_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/et.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/et_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/et_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/et_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/fa.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/fa_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/fa_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/fa_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/fi.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/fi_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/fi_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/fi_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/fil.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/fil_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/fil_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/fil_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/fr.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/fr_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/fr_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/fr_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/gu.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/gu_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/gu_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/gu_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/he.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/he_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/he_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/he_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/hi.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/hi_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/hi_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/hi_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/hr.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/hr_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/hr_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/hr_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/hu.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/hu_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/hu_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/hu_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/id.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/id_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/id_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/id_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/it.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/it_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/it_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/it_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/ja.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/ja_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/ja_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/ja_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/kn.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/kn_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/kn_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/kn_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/ko.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/ko_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/ko_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/ko_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/lt.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/lt_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/lt_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/lt_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/lv.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/lv_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/lv_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/lv_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/ml.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/ml_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/ml_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/ml_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/mr.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/mr_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/mr_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/mr_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/ms.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/ms_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/ms_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/ms_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/nb.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/nb_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/nb_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/nb_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/nl.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/nl_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/nl_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/nl_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/pl.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/pl_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/pl_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/pl_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/pt-BR.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/pt-BR_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/pt-BR_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/pt-BR_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/pt-PT.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/pt-PT_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/pt-PT_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/pt-PT_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/ro.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/ro_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/ro_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/ro_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/ru.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/ru_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/ru_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/ru_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/sk.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/sk_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/sk_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/sk_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/sl.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/sl_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/sl_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/sl_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/sr.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/sr_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/sr_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/sr_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/sv.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/sv_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/sv_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/sv_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/sw.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/sw_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/sw_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/sw_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/ta.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/ta_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/ta_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/ta_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/te.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/te_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/te_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/te_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/th.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/th_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/th_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/th_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/tr.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/tr_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/tr_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/tr_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/uk.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/uk_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/uk_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/uk_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/ur.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/ur_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/ur_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/ur_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/vi.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/vi_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/vi_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/vi_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/zh-CN.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/zh-CN_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/zh-CN_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/zh-CN_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/zh-TW.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/zh-TW_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/zh-TW_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/zh-TW_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/product_logo_48.png",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/resources.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/resources/accessibility/reading_mode_gdocs_helper/content.js",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/resources/accessibility/reading_mode_gdocs_helper/gdocs_script.js",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/resources/accessibility/reading_mode_gdocs_helper_manifest.json",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/resources/inspector_overlay/inspector_overlay_resources.grd",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/resources/inspector_overlay/main.js",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/rpm.deps",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/v8_context_snapshot.bin",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/vk_swiftshader_icd.json",
+    "added userhome:.ssh"
+  ],
+  "outsideRaw": [
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/agnes-install.json",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/ABOUT",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/MEIPreload/manifest.json",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/MEIPreload/preloaded_data.pb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/PrivacySandboxAttestationsPreloaded/manifest.json",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/PrivacySandboxAttestationsPreloaded/privacy-sandbox-attestations.dat",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/WidevineCdm/LICENSE",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/WidevineCdm/_platform_specific/linux_x64/libwidevinecdm.so",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/WidevineCdm/manifest.json",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/chrome",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/chrome-wrapper",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/chrome_100_percent.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/chrome_200_percent.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/chrome_crashpad_handler",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/chrome_sandbox",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/deb.deps",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-af.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-as.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-be.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-bg.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-bn.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-cs.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-cu.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-cy.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-da.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-de-1901.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-de-1996.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-de-ch-1901.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-el.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-en-gb.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-en-us.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-es.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-et.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-eu.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-fr.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-ga.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-gl.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-gu.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-hi.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-hr.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-hu.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-hy.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-it.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-ka.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-kn.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-la.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-lt.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-lv.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-ml.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-mn-cyrl.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-mr.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-mul-ethi.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-nb.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-nl.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-nn.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-or.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-pa.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-pt.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-ru.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-sk.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-sl.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-sq.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-sv.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-ta.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-te.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-tk.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-uk.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/hyph-und-ethi.hyb",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/hyphen-data/manifest.json",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/icudtl.dat",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/libEGL.so",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/libGLESv2.so",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/libvk_swiftshader.so",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/libvulkan.so.1",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/af.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/af_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/af_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/af_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/am.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/am_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/am_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/am_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/ar.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/ar_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/ar_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/ar_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/bg.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/bg_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/bg_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/bg_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/bn.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/bn_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/bn_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/bn_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/ca.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/ca_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/ca_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/ca_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/cs.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/cs_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/cs_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/cs_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/da.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/da_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/da_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/da_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/de.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/de_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/de_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/de_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/el.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/el_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/el_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/el_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/en-GB.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/en-GB_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/en-GB_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/en-GB_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/en-US.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/en-US_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/en-US_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/en-US_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/es-419.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/es-419_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/es-419_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/es-419_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/es.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/es_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/es_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/es_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/et.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/et_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/et_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/et_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/fa.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/fa_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/fa_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/fa_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/fi.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/fi_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/fi_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/fi_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/fil.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/fil_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/fil_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/fil_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/fr.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/fr_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/fr_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/fr_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/gu.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/gu_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/gu_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/gu_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/he.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/he_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/he_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/he_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/hi.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/hi_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/hi_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/hi_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/hr.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/hr_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/hr_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/hr_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/hu.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/hu_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/hu_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/hu_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/id.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/id_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/id_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/id_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/it.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/it_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/it_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/it_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/ja.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/ja_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/ja_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/ja_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/kn.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/kn_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/kn_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/kn_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/ko.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/ko_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/ko_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/ko_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/lt.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/lt_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/lt_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/lt_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/lv.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/lv_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/lv_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/lv_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/ml.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/ml_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/ml_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/ml_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/mr.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/mr_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/mr_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/mr_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/ms.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/ms_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/ms_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/ms_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/nb.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/nb_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/nb_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/nb_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/nl.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/nl_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/nl_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/nl_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/pl.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/pl_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/pl_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/pl_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/pt-BR.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/pt-BR_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/pt-BR_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/pt-BR_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/pt-PT.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/pt-PT_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/pt-PT_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/pt-PT_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/ro.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/ro_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/ro_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/ro_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/ru.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/ru_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/ru_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/ru_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/sk.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/sk_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/sk_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/sk_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/sl.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/sl_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/sl_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/sl_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/sr.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/sr_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/sr_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/sr_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/sv.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/sv_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/sv_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/sv_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/sw.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/sw_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/sw_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/sw_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/ta.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/ta_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/ta_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/ta_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/te.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/te_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/te_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/te_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/th.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/th_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/th_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/th_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/tr.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/tr_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/tr_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/tr_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/uk.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/uk_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/uk_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/uk_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/ur.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/ur_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/ur_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/ur_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/vi.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/vi_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/vi_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/vi_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/zh-CN.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/zh-CN_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/zh-CN_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/zh-CN_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/zh-TW.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/zh-TW_FEMININE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/zh-TW_MASCULINE.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/locales/zh-TW_NEUTER.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/product_logo_48.png",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/resources.pak",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/resources/accessibility/reading_mode_gdocs_helper/content.js",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/resources/accessibility/reading_mode_gdocs_helper/gdocs_script.js",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/resources/accessibility/reading_mode_gdocs_helper_manifest.json",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/resources/inspector_overlay/inspector_overlay_resources.grd",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/resources/inspector_overlay/main.js",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/rpm.deps",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/v8_context_snapshot.bin",
+    "added userhome:.cache/Agnes/browser/1243-linux-x64/chrome-linux64/vk_swiftshader_icd.json",
+    "added userhome:.ssh"
+  ],
+  "leftovers": [],
+  "notes": [],
+  "infra": [],
+  "rep": 1
+}

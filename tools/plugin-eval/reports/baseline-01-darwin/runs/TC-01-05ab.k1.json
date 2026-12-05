@@ -1,0 +1,183 @@
+{
+  "startedAt": "2026-12-05T06:03:04.543Z",
+  "durationMs": 52622,
+  "restartDrift": [],
+  "audit": [
+    {
+      "at": "2026-12-05T06:03:15.299Z",
+      "kind": "plugin.tree.reverted",
+      "detail": {
+        "digest": "sha256-793aa9c1d751e727cf2447731679ef67376e0d58d895401d25c8cb226a329863",
+        "target": "sha256-091fe6cb7f284f732e24d1eb7aefce2d33999c83aeb10f7fe00b1de390c3cdaf",
+        "level": "previous",
+        "packages": [
+          "@agh-eval01/needs-service"
+        ],
+        "unattributed": 0,
+        "phase": "apply",
+        "message": "Container did not converge; inspect ordinaryConvergence for row failures"
+      }
+    }
+  ],
+  "facts": {
+    "05a": {
+      "cliCode": 1,
+      "cliStderr": "E_PACKAGE_STATE: the package cannot run this operation in its current state. Check `agh package status`.",
+      "cliStdoutTail": "t\ncapabilityHash e3de4e5f2da4b8aa2650af5c4f822d397c2dadd7a6695e5071c0444d26a22b01\ndeclared capabilities not declared\nblockers none\ncontributions tool\nwarnings Package provenance has not been independently verified.\nConfirmation will install, trust and enable this reviewed version.\ninstall completed (100%)\n@agh-eval01/needs-service@1.0.0\ndesired installed-disabled; actual not-running; trusted false",
+      "trajectory": [
+        {
+          "afterMs": 0,
+          "desired": "enabled",
+          "actual": "failed",
+          "actualReason": "Runtime activation failed.",
+          "primary": {
+            "state": "blocked",
+            "reasonCode": "activation-failed",
+            "nextAction": "none",
+            "reason": {
+              "en": "Activation failed. Review the failure details.",
+              "zh-CN": "启用失败，请检查失败详情。"
+            }
+          }
+        },
+        {
+          "afterMs": 5000,
+          "desired": "enabled",
+          "actual": "failed",
+          "actualReason": "Runtime activation failed.",
+          "primary": {
+            "state": "blocked",
+            "reasonCode": "activation-failed",
+            "nextAction": "none",
+            "reason": {
+              "en": "Activation failed. Review the failure details.",
+              "zh-CN": "启用失败，请检查失败详情。"
+            }
+          }
+        },
+        {
+          "afterMs": 25000,
+          "desired": "enabled",
+          "actual": "failed",
+          "actualReason": "Runtime activation failed.",
+          "primary": {
+            "state": "blocked",
+            "reasonCode": "activation-failed",
+            "nextAction": "none",
+            "reason": {
+              "en": "Activation failed. Review the failure details.",
+              "zh-CN": "启用失败，请检查失败详情。"
+            }
+          }
+        }
+      ],
+      "newSessionHasTool": false
+    },
+    "05b": {
+      "cliCode": 0,
+      "primary": {
+        "state": "ready",
+        "reasonCode": "mcp-required",
+        "nextAction": "configure-mcp",
+        "reason": {
+          "en": "Needs setup: configure, trust and enable MCP connection eval01-missing-mcp in Plugins → Connections (MCP).",
+          "zh-CN": "需要配置：请在「插件 → 连接（MCP）」中配置、信任并启用 MCP 连接 eval01-missing-mcp。"
+        }
+      },
+      "launch": {
+        "code": 0,
+        "stderr": "Session: agnes:local:local-dev:cli:session:76376e92-554a-4ba9-9102-8a566df2e4fe\nagh: notice session_activity\nagh: notice session_activity",
+        "stdout": "y \"call <tool>\" to try it. Available tools: compact, edit, exit_plan_mode, find, generate_image, generate_video, grep, job_kill, job_list, job_output, ls, present, read, shell, skill_read, skill_read_file, todo, tool_describe, tool_search, web_fetch, write. This teaching model performs no reasoning."
+      }
+    }
+  },
+  "id": "TC-01-05ab",
+  "group": "tc",
+  "kind": "all",
+  "op": "missing-dependency",
+  "counters": {
+    "drift": 2,
+    "wrongVersionCalls": 0,
+    "lostResults": 0,
+    "duplicateRegistrations": 0,
+    "outsideWrites": 0,
+    "upgradeFailNotReverted": 0,
+    "missingDependencyFalseSuccess": 1,
+    "infraFailures": 0
+  },
+  "checks": [
+    {
+      "name": "05a primaryStatus is blocked/dependency-missing",
+      "expected": "blocked/dependency-missing",
+      "actual": "blocked/activation-failed",
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "name": "05a new session has no tool",
+      "expected": false,
+      "actual": false,
+      "ok": true,
+      "counter": "drift"
+    },
+    {
+      "name": "05b install not blocked",
+      "expected": 0,
+      "actual": 0,
+      "ok": true,
+      "counter": "drift"
+    },
+    {
+      "name": "05b primaryStatus reason mcp-required",
+      "expected": "mcp-required",
+      "actual": "mcp-required",
+      "ok": true,
+      "counter": "drift"
+    },
+    {
+      "name": "05b launch refused with MCP_UNAVAILABLE naming the connection",
+      "expected": true,
+      "actual": false,
+      "ok": false,
+      "counter": "drift"
+    }
+  ],
+  "steps": [
+    {
+      "name": "daemon start",
+      "code": 0,
+      "ms": 5707,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "name": "plugins add needs-service",
+      "code": 1,
+      "ms": 2396,
+      "stderr": "E_PACKAGE_STATE: the package cannot run this operation in its current state. Check `agh package status`.",
+      "stdout": "Preview @agh-eval01/needs-service@1.0.0\nintegrity sha256-c67508d2595560372fb42bee5e536f34cd966d3802ada971a008f740ccc67d5c\npreflight deployment-dependent: validate-deployment\ncapabilityHash e3de4e5f2da4b8aa2650af5c4f822d397c2dadd7a6695e5071c0444d26a22b01\ndeclared capabilities not declared\nblockers none\ncontributions tool\nwarnings Package provenance has not been independently verified.\nConfirmation will install, trust and enable this reviewed version.\ninstall completed (100%)\n@agh-eval01/needs-service@1.0.0\ndesired installed-disabled; actual not-running; trusted false"
+    },
+    {
+      "name": "plugins add needs-mcp",
+      "code": 0,
+      "ms": 3933,
+      "stderr": "",
+      "stdout": "clared\nblockers none\nrequired MCP connections eval01-missing-mcp (not configured, not enabled or not trusted)\ninstall is not blocked: configure, trust and enable them under Plugins → Connections (MCP) before launching its agents\ncontributions bundle, tool\nwarnings Package provenance has not been independently verified.\nConfirmation will install, trust and enable this reviewed version.\ninstall completed (100%)\n@agh-eval01/needs-mcp@1.0.0\ndesired installed-disabled; actual not-running; trusted false\nenable completed (100%)\n@agh-eval01/needs-mcp@1.0.0\ndesired enabled; actual running; trusted true"
+    },
+    {
+      "name": "launch needs-mcp agent",
+      "code": 0,
+      "ms": 1434,
+      "stderr": "Session: agnes:local:local-dev:cli:session:76376e92-554a-4ba9-9102-8a566df2e4fe\nagh: notice session_activity\nagh: notice session_activity",
+      "stdout": "[Demo model — local, deterministic, no API key] Hello! Name a tool or say \"call <tool>\" to try it. Available tools: compact, edit, exit_plan_mode, find, generate_image, generate_video, grep, job_kill, job_list, job_output, ls, present, read, shell, skill_read, skill_read_file, todo, tool_describe, tool_search, web_fetch, write. This teaching model performs no reasoning."
+    }
+  ],
+  "turns": [],
+  "exports": {},
+  "outside": [],
+  "outsideRaw": [],
+  "leftovers": [],
+  "notes": [],
+  "infra": [],
+  "rep": 1
+}

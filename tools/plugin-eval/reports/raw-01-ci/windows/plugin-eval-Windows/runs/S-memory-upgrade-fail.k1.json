@@ -1,0 +1,653 @@
+{
+  "startedAt": "2026-12-05T10:07:49.680Z",
+  "durationMs": 225792,
+  "restartDrift": [
+    "status.memory.actual",
+    "status.memory.actualVersion",
+    "currentGenerationPackages",
+    "A after restart sees failed (want v1)"
+  ],
+  "audit": [
+    {
+      "at": "2026-12-05T10:09:02.719Z",
+      "kind": "plugin.tree.reverted",
+      "detail": {
+        "digest": "sha256-1eca64dee5a0e37e2bde268da2a2c774cfdb4ebf46e66a504738c0427f098008",
+        "target": "sha256-c17a4e19b07b48aad4faaaa42cf58add7e79748f865f67280abf871c03d922b7",
+        "level": "previous",
+        "packages": [
+          "@agh-eval01/memory"
+        ],
+        "unattributed": 0,
+        "phase": "apply",
+        "message": "E_COMPOSITION_PUBLICATION: runtime-target applied to 0/2 containers; retry the same input; EntryTreeTransactionError: E_ROW_TRANSACTION: row transaction failed and was compensated: eval01 broken fixture: failed after registering; HostError: E_SEAM_INIT: eval01 broken fixture: failed after registering"
+      }
+    }
+  ],
+  "facts": {
+    "upgradeFailCli": {
+      "code": 1,
+      "stderr": "E_PACKAGE_STATE: the package cannot run this operation in its current state. Check `agh package status`."
+    },
+    "opExitCode": 1,
+    "revertAudit": 1,
+    "aToolResults": {
+      "before": 1,
+      "after": 2
+    }
+  },
+  "id": "S-memory-upgrade-fail",
+  "group": "matrix",
+  "kind": "memory",
+  "op": "upgrade-fail",
+  "counters": {
+    "drift": 8,
+    "wrongVersionCalls": 0,
+    "lostResults": 0,
+    "duplicateRegistrations": 0,
+    "outsideWrites": 1,
+    "upgradeFailNotReverted": 1,
+    "missingDependencyFalseSuccess": 0,
+    "infraFailures": 0
+  },
+  "checks": [
+    {
+      "name": "cli exits non-zero",
+      "expected": true,
+      "actual": true,
+      "ok": true,
+      "counter": "drift"
+    },
+    {
+      "name": "cli says it went back to v1",
+      "expected": true,
+      "actual": false,
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "name": "lock.version",
+      "expected": "v1",
+      "actual": "v3",
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "name": "status.version",
+      "expected": "v1",
+      "actual": "v3",
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "name": "status.desired",
+      "expected": "enabled",
+      "actual": "enabled",
+      "ok": true,
+      "counter": "drift"
+    },
+    {
+      "name": "status.actual",
+      "expected": "running",
+      "actual": "running",
+      "ok": true,
+      "counter": "drift"
+    },
+    {
+      "name": "status.trusted",
+      "expected": true,
+      "actual": true,
+      "ok": true,
+      "counter": "drift"
+    },
+    {
+      "name": "status.actualVersion",
+      "expected": "v1",
+      "actual": "v1",
+      "ok": true,
+      "counter": "drift"
+    },
+    {
+      "name": "tree.rows",
+      "expected": 1,
+      "actual": 1,
+      "ok": true,
+      "counter": "drift"
+    },
+    {
+      "name": "new session sees",
+      "expected": "v1",
+      "actual": "failed",
+      "ok": false,
+      "counter": "drift"
+    },
+    {
+      "name": "bound session A sees",
+      "expected": "v1",
+      "actual": "v1",
+      "ok": true,
+      "counter": "drift"
+    }
+  ],
+  "steps": [
+    {
+      "name": "daemon start",
+      "code": 0,
+      "ms": 16763,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "name": "plugins add memory v1",
+      "code": 0,
+      "ms": 8384,
+      "stderr": "",
+      "stdout": "fb78020c7f3ff28eb16ec1d235f93a1a2a6b74f960523d5468c0d75287a26\npreflight deployment-dependent: validate-deployment\ncapabilityHash e3de4e5f2da4b8aa2650af5c4f822d397c2dadd7a6695e5071c0444d26a22b01\ndeclared capabilities not declared\nblockers none\ncontributions none\nwarnings Package provenance has not been independently verified.\nConfirmation will install, trust and enable this reviewed version.\ninstall completed (100%)\n@agh-eval01/memory@1.0.0\ndesired installed-disabled; actual not-running; trusted false\nenable completed (100%)\n@agh-eval01/memory@1.0.0\ndesired enabled; actual running; trusted true"
+    },
+    {
+      "name": "note",
+      "note": "profile providers.memory set to eval01-memory; daemon restarted (G9)"
+    },
+    {
+      "name": "daemon stop",
+      "code": 0,
+      "ms": 1874,
+      "stderr": "",
+      "stdout": "stopped"
+    },
+    {
+      "name": "daemon start",
+      "code": 0,
+      "ms": 8146,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "name": "plugins add memory v3",
+      "code": 1,
+      "ms": 10829,
+      "stderr": "E_PACKAGE_STATE: the package cannot run this operation in its current state. Check `agh package status`.",
+      "stdout": "Preview @agh-eval01/memory@3.0.0\nintegrity sha256-78da1a7819a048c3f5afe2c6c2ad5be999a73a995cd84aa4e3ecf1798e35ac07\npreflight deployment-dependent: validate-deployment\ncapabilityHash e3de4e5f2da4b8aa2650af5c4f822d397c2dadd7a6695e5071c0444d26a22b01\ndeclared capabilities not declared\nblockers none\ncontributions none\nwarnings Package provenance has not been independently verified.\nupdate @agh-eval01/memory 1.0.0 → 3.0.0\ncapabilities unchanged\nConfirmation will update, trust and enable this reviewed version."
+    },
+    {
+      "name": "daemon stop",
+      "code": 0,
+      "ms": 1709,
+      "stderr": "",
+      "stdout": "stopped"
+    },
+    {
+      "name": "daemon start",
+      "code": 0,
+      "ms": 8025,
+      "stderr": "",
+      "stdout": ""
+    }
+  ],
+  "turns": [
+    {
+      "label": "A turn 1 (v1 running)",
+      "session": "A",
+      "ok": true,
+      "versions": {
+        "tool": [],
+        "memory": [
+          "v1"
+        ],
+        "event": []
+      },
+      "rows": {
+        "memory:snapshot": 2
+      },
+      "reason": "completed"
+    },
+    {
+      "label": "B open",
+      "session": "B",
+      "ok": false,
+      "error": "E_PROVIDER_UNKNOWN INTERNAL_ERROR (-32603)",
+      "versions": {},
+      "rows": {}
+    },
+    {
+      "label": "B new session after op",
+      "session": "B",
+      "ok": false,
+      "versions": {},
+      "rows": {},
+      "error": "no session"
+    },
+    {
+      "label": "A turn after op",
+      "session": "A",
+      "ok": true,
+      "versions": {
+        "tool": [],
+        "memory": [
+          "v1"
+        ],
+        "event": []
+      },
+      "rows": {
+        "memory:snapshot": 2
+      },
+      "reason": "completed"
+    },
+    {
+      "label": "C open",
+      "session": "C",
+      "ok": false,
+      "error": "WORKER_BOOT_BLOCKED INTERNAL_ERROR (-32603)",
+      "versions": {},
+      "rows": {}
+    },
+    {
+      "label": "C new session after restart",
+      "session": "C",
+      "ok": false,
+      "versions": {},
+      "rows": {},
+      "error": "no session"
+    },
+    {
+      "label": "A load",
+      "session": "A",
+      "ok": false,
+      "error": "WORKER_BOOT_BLOCKED INTERNAL_ERROR (-32603)",
+      "versions": {},
+      "rows": {}
+    },
+    {
+      "label": "A cold resume after restart",
+      "session": "A",
+      "ok": false,
+      "versions": {},
+      "rows": {},
+      "error": "no session"
+    }
+  ],
+  "exports": {
+    "before": {
+      "ok": {
+        "status": true,
+        "generations": true,
+        "tree": true
+      },
+      "status": {
+        "memory": {
+          "version": "v1",
+          "desired": "enabled",
+          "actual": "running",
+          "trusted": true,
+          "actualVersion": "v1",
+          "actualReason": null,
+          "primary": "ready/ready",
+          "rollbackTarget": null
+        }
+      },
+      "lock": {
+        "memory": {
+          "version": "v1",
+          "trust": "trusted",
+          "enabled": true,
+          "previous": null
+        }
+      },
+      "tree": {
+        "rows": {
+          "memory": 1
+        },
+        "disabledRows": {},
+        "pending": false,
+        "actual": true
+      },
+      "generations": [
+        {
+          "current": true,
+          "state": "active",
+          "live": true,
+          "packages": {
+            "memory": "v1"
+          },
+          "sessions": [],
+          "boundSessions": 0
+        },
+        {
+          "current": true,
+          "state": "active",
+          "live": true,
+          "packages": {
+            "memory": "v1"
+          },
+          "sessions": [
+            "A"
+          ],
+          "boundSessions": 1
+        }
+      ],
+      "generationPlugins": {
+        "memory": {
+          "state": "active",
+          "boundSessions": 1,
+          "drainingSessions": 0
+        }
+      },
+      "snapshots": {
+        "memory": [
+          "v1"
+        ]
+      },
+      "pinFiles": 1,
+      "packageDirs": [
+        "@agh-eval01__memory",
+        "@agh-eval01__memory/index.mjs",
+        "@agh-eval01__memory/package.json"
+      ]
+    },
+    "after": {
+      "ok": {
+        "status": true,
+        "generations": true,
+        "tree": true
+      },
+      "status": {
+        "memory": {
+          "version": "v3",
+          "desired": "enabled",
+          "actual": "running",
+          "trusted": true,
+          "actualVersion": "v1",
+          "actualReason": null,
+          "primary": "blocked/not-running",
+          "rollbackTarget": "v1"
+        }
+      },
+      "lock": {
+        "memory": {
+          "version": "v3",
+          "trust": "trusted",
+          "enabled": true,
+          "previous": "v1"
+        }
+      },
+      "tree": {
+        "rows": {
+          "memory": 1
+        },
+        "disabledRows": {},
+        "pending": false,
+        "actual": true
+      },
+      "generations": [
+        {
+          "current": false,
+          "state": "failed",
+          "live": false,
+          "packages": {
+            "memory": "v3"
+          },
+          "sessions": [],
+          "boundSessions": 0
+        },
+        {
+          "current": true,
+          "state": "active",
+          "live": true,
+          "packages": {
+            "memory": "v1"
+          },
+          "sessions": [],
+          "boundSessions": 0
+        },
+        {
+          "current": true,
+          "state": "active",
+          "live": true,
+          "packages": {
+            "memory": "v1"
+          },
+          "sessions": [
+            "A"
+          ],
+          "boundSessions": 1
+        },
+        {
+          "current": false,
+          "state": "failed",
+          "live": false,
+          "packages": {
+            "memory": "v3"
+          },
+          "sessions": [],
+          "boundSessions": 0
+        }
+      ],
+      "generationPlugins": {
+        "memory": {
+          "state": "active",
+          "boundSessions": 1,
+          "drainingSessions": 0
+        }
+      },
+      "snapshots": {
+        "memory": [
+          "v1"
+        ]
+      },
+      "pinFiles": 1,
+      "packageDirs": [
+        "@agh-eval01__memory",
+        "@agh-eval01__memory/index.mjs",
+        "@agh-eval01__memory/package.json"
+      ]
+    },
+    "pre-restart": {
+      "ok": {
+        "status": true,
+        "generations": true,
+        "tree": true
+      },
+      "status": {
+        "memory": {
+          "version": "v3",
+          "desired": "enabled",
+          "actual": "running",
+          "trusted": true,
+          "actualVersion": "v1",
+          "actualReason": null,
+          "primary": "blocked/not-running",
+          "rollbackTarget": "v1"
+        }
+      },
+      "lock": {
+        "memory": {
+          "version": "v3",
+          "trust": "trusted",
+          "enabled": true,
+          "previous": "v1"
+        }
+      },
+      "tree": {
+        "rows": {
+          "memory": 1
+        },
+        "disabledRows": {},
+        "pending": false,
+        "actual": true
+      },
+      "generations": [
+        {
+          "current": false,
+          "state": "failed",
+          "live": false,
+          "packages": {
+            "memory": "v3"
+          },
+          "sessions": [],
+          "boundSessions": 0
+        },
+        {
+          "current": true,
+          "state": "active",
+          "live": true,
+          "packages": {
+            "memory": "v1"
+          },
+          "sessions": [],
+          "boundSessions": 0
+        },
+        {
+          "current": true,
+          "state": "active",
+          "live": true,
+          "packages": {
+            "memory": "v1"
+          },
+          "sessions": [
+            "A"
+          ],
+          "boundSessions": 1
+        },
+        {
+          "current": false,
+          "state": "failed",
+          "live": false,
+          "packages": {
+            "memory": "v3"
+          },
+          "sessions": [],
+          "boundSessions": 0
+        }
+      ],
+      "generationPlugins": {
+        "memory": {
+          "state": "active",
+          "boundSessions": 1,
+          "drainingSessions": 0
+        }
+      },
+      "snapshots": {
+        "memory": [
+          "v1"
+        ]
+      },
+      "pinFiles": 1,
+      "packageDirs": [
+        "@agh-eval01__memory",
+        "@agh-eval01__memory/index.mjs",
+        "@agh-eval01__memory/package.json"
+      ]
+    },
+    "post-restart": {
+      "ok": {
+        "status": true,
+        "generations": false,
+        "tree": true
+      },
+      "status": {
+        "memory": {
+          "version": "v3",
+          "desired": "enabled",
+          "actual": "not-running",
+          "trusted": true,
+          "actualVersion": null,
+          "actualReason": null,
+          "primary": "blocked/not-running",
+          "rollbackTarget": "v1"
+        }
+      },
+      "lock": {
+        "memory": {
+          "version": "v3",
+          "trust": "trusted",
+          "enabled": true,
+          "previous": "v1"
+        }
+      },
+      "tree": {
+        "rows": {
+          "memory": 1
+        },
+        "disabledRows": {},
+        "pending": true,
+        "actual": false
+      },
+      "generations": [],
+      "generationPlugins": {},
+      "snapshots": {
+        "memory": [
+          "v1"
+        ]
+      },
+      "pinFiles": 1,
+      "packageDirs": [
+        "@agh-eval01__memory",
+        "@agh-eval01__memory/index.mjs",
+        "@agh-eval01__memory/package.json"
+      ]
+    },
+    "final": {
+      "ok": {
+        "status": true,
+        "generations": false,
+        "tree": true
+      },
+      "status": {
+        "memory": {
+          "version": "v3",
+          "desired": "enabled",
+          "actual": "not-running",
+          "trusted": true,
+          "actualVersion": null,
+          "actualReason": null,
+          "primary": "blocked/not-running",
+          "rollbackTarget": "v1"
+        }
+      },
+      "lock": {
+        "memory": {
+          "version": "v3",
+          "trust": "trusted",
+          "enabled": true,
+          "previous": "v1"
+        }
+      },
+      "tree": {
+        "rows": {
+          "memory": 1
+        },
+        "disabledRows": {},
+        "pending": true,
+        "actual": false
+      },
+      "generations": [],
+      "generationPlugins": {},
+      "snapshots": {
+        "memory": [
+          "v1"
+        ]
+      },
+      "pinFiles": 1,
+      "packageDirs": [
+        "@agh-eval01__memory",
+        "@agh-eval01__memory/index.mjs",
+        "@agh-eval01__memory/package.json"
+      ]
+    }
+  },
+  "outside": [
+    "changed userhome:AppData\\Local\\Microsoft\\PowerShell\\StartupProfileData-NonInteractive"
+  ],
+  "outsideRaw": [
+    "changed userhome:AppData\\Local\\Microsoft\\PowerShell\\StartupProfileData-NonInteractive"
+  ],
+  "leftovers": [],
+  "notes": [
+    "profile providers.memory set to eval01-memory; daemon restarted (G9)",
+    "runtime target not settled after 60000 ms",
+    "runtime target not settled after 30000 ms",
+    "runtime target not settled after 30000 ms"
+  ],
+  "infra": [],
+  "rep": 1
+}
