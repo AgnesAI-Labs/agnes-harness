@@ -45,11 +45,36 @@ export const PROMPT = `<issue>
 {problem_statement}
 </issue>
 
-The repository in the current directory is checked out at the commit where the issue above was reported. Change the code so that the issue is resolved. Do not change the existing tests. Your edits to the working tree are the result; when you are done, stop.`
+The repository in the current directory is checked out at the commit where the issue above was reported. Change the code so that the issue is resolved. Do not change the existing tests. Work only from this repository and the issue text: do not look up the project's upstream code, commits, pull requests or patches online. Your edits to the working tree are the result; when you are done, stop.`
+
+/**
+ * The agent's subprocesses (shell: curl, git, pip, python) get a dead HTTP proxy, so they cannot fetch the
+ * upstream fix; PyPI stays reachable so dependencies can be installed. The smoke run showed the agent reading
+ * the fix commit from the GitHub API. The host's own requests (model, in-process tools) do not read these.
+ */
+export const NETWORK_ENV: Record<string, string> = {
+  HTTP_PROXY: 'http://127.0.0.1:9',
+  HTTPS_PROXY: 'http://127.0.0.1:9',
+  ALL_PROXY: 'http://127.0.0.1:9',
+  http_proxy: 'http://127.0.0.1:9',
+  https_proxy: 'http://127.0.0.1:9',
+  all_proxy: 'http://127.0.0.1:9',
+  NO_PROXY: 'localhost,127.0.0.1,pypi.org,files.pythonhosted.org',
+  no_proxy: 'localhost,127.0.0.1,pypi.org,files.pythonhosted.org',
+}
+
+const WEB = /github|gitlab|githubusercontent|bitbucket|https?:\/\//i
+
+/** Tool calls that reached for the web (web tools, or a URL in the arguments): kept so leaks can be judged. */
+export const webCalls = (calls: ToolCallSummary[]): { name: string; args: string; isError?: boolean }[] =>
+  calls
+    .filter((c) => /^web/i.test(c.name) || WEB.test(JSON.stringify(c.args)))
+    .map((c) => ({ name: c.name, args: JSON.stringify(c.args).slice(0, 300), isError: c.isError }))`
 
 /** Paths left out of the patch: caches, virtual environments and build output the agent may leave behind. */
 export const EXCLUDE = [
   ':(exclude,glob).agh/**',
+  ':(exclude,glob).agnes-tmp/**',
   ':(exclude,glob)**/__pycache__/**',
   ':(exclude,glob)**/*.pyc',
   ':(exclude,glob)**/.pytest_cache/**',
@@ -262,6 +287,7 @@ export type RunResult = {
   answer: string
   toolCalls: number
   toolNames: Record<string, number>
+  webCalls: ReturnType<typeof webCalls>
   compactions: number
   ms: number
   usage: ReturnType<typeof usageCost>
@@ -330,10 +356,14 @@ async function runOne(input: {
     parseArgs(argv: string[]): unknown
   }
   const agnesVersion = (JSON.parse(readFileSync(join(CLI, 'package.json'), 'utf8')) as { version: string }).version
-  const saved = { AGH_HOME: process.env.AGH_HOME, PYTHONUSERBASE: process.env.PYTHONUSERBASE }
-  process.env.AGH_HOME = home
-  // `pip install --user` by the agent lands in the run folder, not in the machine's user site.
-  process.env.PYTHONUSERBASE = join(runDir, `pyuser${suffix}`)
+  const runEnv: Record<string, string> = {
+    AGH_HOME: home,
+    // `pip install --user` by the agent lands in the run folder, not in the machine's user site.
+    PYTHONUSERBASE: join(runDir, `pyuser${suffix}`),
+    ...NETWORK_ENV,
+  }
+  const saved = Object.fromEntries(Object.keys(runEnv).map((k) => [k, process.env[k]]))
+  Object.assign(process.env, runEnv)
   let sessionId: string | undefined
   try {
     const booted = await bootLocal(
@@ -422,6 +452,7 @@ async function runOne(input: {
     answer: summary.answer.slice(0, 4000),
     toolCalls: summary.calls.length,
     toolNames,
+    webCalls: webCalls(summary.calls),
     compactions: summary.compactions,
     ms,
     usage: usageCost(readJsonl<UsageRow>(input.usageLog), new Set([proxyId]), cfg.prices),
@@ -555,7 +586,7 @@ async function main(): Promise<void> {
       })
       const flag = infraReason(result) ? ` ${infraReason(result)}` : ''
       console.error(
-        `ran ${runId} end=${result.endReason}${result.timedOut ? ' TIMEOUT' : ''}${result.capped ? ' CAPPED' : ''}${flag} patch=${result.patchChars}c/${result.patchFiles.length}f tools=${result.toolCalls} reqs=${result.usage.requests} $${result.usage.costUsd.toFixed(4)} ${Math.round(result.ms / 1000)}s`,
+        `ran ${runId} end=${result.endReason}${result.timedOut ? ' TIMEOUT' : ''}${result.capped ? ' CAPPED' : ''}${flag} patch=${result.patchChars}c/${result.patchFiles.length}f web=${result.webCalls.length} tools=${result.toolCalls} reqs=${result.usage.requests} $${result.usage.costUsd.toFixed(4)} ${Math.round(result.ms / 1000)}s`,
       )
     }
   } finally {
