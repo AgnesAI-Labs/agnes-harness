@@ -147,13 +147,6 @@ function createChannelBindingsStore() {
 
   return {
     getSnapshot: () => snapshot,
-    forgetSession(id: string): void {
-      if (!snapshot.bySession[id]) return
-      const bySession = { ...snapshot.bySession }
-      delete bySession[id]
-      update({ ...snapshot, bySession })
-      invalidate()
-    },
     subscribe(listener: () => void): () => void {
       const first = listeners.size === 0
       listeners.add(listener)

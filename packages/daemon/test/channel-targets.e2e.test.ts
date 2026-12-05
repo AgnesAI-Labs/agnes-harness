@@ -1261,29 +1261,6 @@ it.skipIf(process.platform === 'win32')(
       expect(foreignRead).toMatchObject({ ok: false, status: 403, code: 'artifact_forbidden' })
       await qrConversation.detach()
 
-      const qrSessionId = qrBound.sessionId
-      expect(
-        await client.request('_agnes/v1/session.archive', { sessionId: qrSessionId, archived: true }),
-      ).toMatchObject({ archived: true })
-      expect((await stored()).instances.map((row) => row.id)).toEqual(
-        rotated.instances.filter((row) => row.id !== qrBound.instanceId).map((row) => row.id),
-      )
-      expect(await qrInstance(), 'archiving shuts down the dedicated bot connection').toBeUndefined()
-      expect(
-        await client.request('_agnes/v1/session.archive', { sessionId: qrSessionId, archived: false }),
-      ).toMatchObject({ archived: false })
-      const restored = await client.session.attach(qrSessionId)
-      const restoredView = await restored.projectUIOpening({ surface: 'tui' })
-      expect(
-        restoredView.timeline.nodes.filter((node) => node.kind === 'user').map((node) => node.content),
-      ).toContainEqual([{ type: 'text', text: 'first QR message' }])
-      expect(
-        (await sessionList(qrSessionId)).channels
-          .flatMap((group) => group.instances)
-          .flatMap((instance) => instance.bindings),
-      ).toEqual([])
-      await restored.detach()
-
       const listed = await sessionList(parent.id)
       const deskBot = listed.channels
         .find((group) => group.extension === extension)

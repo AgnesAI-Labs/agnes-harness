@@ -59,7 +59,6 @@ export function registerSessionPreferences(
   store: SessionPreferencesStore,
   hooks?: {
     commandQueue?: CommandQueue
-    onArchiving?(sessionId: string): Promise<boolean>
     onArchived?(sessionId: string): Promise<void> | void
     onUnarchived?(sessionId: string): Promise<void> | void
   },
@@ -86,14 +85,10 @@ export function registerSessionPreferences(
     const request = params as SessionArchiveParams
     await requireSession(request.sessionId, context)
     const archive = async () => {
-      const detached =
-        request.archived && !store.get(request.sessionId).archived
-          ? await hooks?.onArchiving?.(request.sessionId)
-          : false
       const preferences = store.archive(request.sessionId, request.archived)
       try {
-        if (!request.archived) await hooks?.onUnarchived?.(request.sessionId)
-        else if (!detached) await hooks?.onArchived?.(request.sessionId)
+        if (request.archived) await hooks?.onArchived?.(request.sessionId)
+        else await hooks?.onUnarchived?.(request.sessionId)
       } catch {
         // Channel cleanup is best-effort after saving the archive preference.
       }

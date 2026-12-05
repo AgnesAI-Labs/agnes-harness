@@ -127,13 +127,7 @@ describe('session preferences', () => {
     const store = new SessionPreferencesStore()
     const endpoint = new LocalEndpoint({ clock: Date.now, principalId: 'local' })
     const hookEvents: string[] = []
-    let blocked = true
     registerSessionPreferences(endpoint, lister, store, {
-      onArchiving: async (id) => {
-        if (blocked) throw new Error('Bot is still shutting down')
-        hookEvents.push(`archiving:${id}`)
-        return false
-      },
       onArchived: (id) => {
         hookEvents.push(`archived:${id}`)
       },
@@ -169,11 +163,6 @@ describe('session preferences', () => {
       'name',
     )
     expect(await call('_agnes/v1/session.archive', { sessionId: 's', archived: true })).toHaveProperty(
-      'error',
-    )
-    expect(store.get('s').archived).toBe(false)
-    blocked = false
-    expect(await call('_agnes/v1/session.archive', { sessionId: 's', archived: true })).toHaveProperty(
       'result.archived',
       true,
     )
@@ -182,7 +171,7 @@ describe('session preferences', () => {
         'result',
         { title: 'name', archived: false },
       )
-    expect(hookEvents).toEqual(['archiving:s', 'archived:s', 'unarchived:s', 'unarchived:s'])
+    expect(hookEvents).toEqual(['archived:s', 'unarchived:s', 'unarchived:s'])
     await endpoint.close()
   })
 

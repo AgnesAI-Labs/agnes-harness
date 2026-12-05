@@ -341,17 +341,6 @@ function registerSessionEndpoints(
     })
   sessionPrefs.registerSessionPreferences(ep, lister, preferences, {
     commandQueue: cx.commandQueue,
-    onArchiving: async (sessionId) => {
-      if (!/^channel:[a-f0-9]{32}$/.test(sessionId)) return false
-      const workspace = workspaceCatalog.sessionPath(sessionId)
-      const worker = await pool.acquireSharedWorker()
-      await worker.command(
-        'channels.detachSession',
-        { sessionId, ...(workspace ? { workspace } : {}) },
-        { timeoutMs: 10_000 },
-      )
-      return true
-    },
     onArchived: detachArchived,
     onUnarchived: (id) => state.pendingChannelDetaches.remove(id),
   })

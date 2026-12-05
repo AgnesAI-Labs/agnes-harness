@@ -155,7 +155,6 @@ export async function detachLiveChannelResource(
   fallbackWorkspace: string,
   log: Logger,
   recordError: (error: unknown) => void,
-  removeBot: (instanceId: string) => Promise<boolean>,
 ): Promise<void> {
   try {
     const runtime = await active.get()
@@ -175,10 +174,6 @@ export async function detachLiveChannelResource(
         const matching = instance.bindings.filter(
           (binding) => binding?.sessionId === sessionId && typeof binding.targetId === 'string',
         )
-        if (matching.length === 1 && instance.bindings.length === 1 && (await removeBot(instance.id))) {
-          attempted = true
-          continue
-        }
         let expectedVersion = instance.version
         for (const binding of matching) {
           const targetId = String(binding.targetId)

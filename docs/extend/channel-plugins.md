@@ -51,9 +51,6 @@ credentials remain available. The backend checks the reviewed configuration, bin
 session access. A connection with a failed runtime can be removed once its persisted status and
 shutdown have been confirmed.
 
-Archiving a channel conversation prompts for confirmation and unbinds its dedicated robot.
-Restoring the conversation keeps its history and places it under **Temporary chats**.
-
 The backend owns session namespaces, agent launch admission, SDK discovery/journals, durable
 outbound references, queue/reconnect supervision, identity/approval forwarding and shutdown.
 It stops intake on retirement and refuses post-retirement adapter calls. An uncertain teardown
