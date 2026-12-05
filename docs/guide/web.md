@@ -112,6 +112,8 @@ If authorization expires, select **Reauthorize** on the bot's connection. Scan a
 
 Use **Plugins → Channels** to bind and manage robots. Select **Unbind bot** to stop forwarding and keep the conversation in history. A plugin must support verified QR bot binding to add a new robot from the workbench.
 
+New Feishu and Lark bindings open their new conversations when the binding completes. The bot card's **Enter conversation** link is also available, including when you leave the binding dialog before it finishes.
+
 ### Attach files and images
 
 Click the paperclip beside Send, paste files, or drag them onto the composer. Up to 50 attachments are accepted, including empty files. Files and images upload originals in sequential 1 MiB chunks with progress, verification and Cancel. Originals are limited to 100 MiB per file and message; PNG/JPEG visual originals are additionally limited to 20 MiB and 64 million pixels. An interrupted upload can resume in the same live worker by selecting Retry; a worker restart requires a new upload. Intake expires after 30 minutes and is cleared on session close. Reloading the page requires selecting the source again. Generic files retain their declared MIME; visual images are validated against their bytes.
@@ -198,6 +200,8 @@ Search tasks by name or instructions, and filter by workspace, enabled, paused, 
 View run history loads saved records newest first in pages of 20, with Load earlier records. All saved history stays on this computer without automatic age or count pruning, including archived tasks. Records snapshot the task's instructions, schedule and selected running settings; unspecified settings follow that session's defaults. Unavailable snapshots or summaries are explicitly identified instead of substituting current settings. Task/order, global unread and task-specific unread indexes support seek pagination without offsets. This release uses data-directory format 2: an empty database starts with the final structure, and older formats are refused without modifying or migrating data. See [data format and upgrade](install.md#data-format-and-upgrade) before switching versions. Retention applies during normal use and does not preserve history across a data-directory reset. A failed read preserves loaded records and can be retried; late responses after switching tasks cannot replace the current history. An expanded history on its latest page follows the task list refresh. Loading earlier records pauses automatic replacement of that page; Refresh records returns to the latest page. Marking a result handled keeps the loaded pages and leaves older unread records accessible. On the latest page, results that finish while that mark is being saved appear after the response arrives.
 
 ## Current interaction boundaries
+
+For a downloadable offline bundle, ask the assistant to present the entry file first and list its local dependencies with `present bundle=true`. The result is one ZIP of up to 64 explicitly listed files under the entry file's directory, with a 100 MiB archive limit.
 
 Deliverable image cards support PNG/JPEG/SVG. Legacy `application/octet-stream` records ending in `.svg` are checked after authorized reading and rendered as images without executing SVG scripts. Markdown task lists remain read-only snapshots with document-sized checkboxes and no writeback.
 

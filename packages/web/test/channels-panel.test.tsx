@@ -17,6 +17,11 @@ const wechat = {
   bindingAvailable: true,
   manifest: { id: 'wechat', displayName: 'WeChat', auth: { modes: ['qr'], sessionBinding: true } },
 }
+const feishu = {
+  extension: 'plugin/feishu',
+  bindingAvailable: true,
+  manifest: { id: 'feishu', displayName: 'Feishu', auth: { modes: ['qr'], sessionBinding: true } },
+}
 const attemptId = 'd'.repeat(32)
 const qr = {
   state: 'qr',
@@ -38,7 +43,10 @@ function connectedBot(channel = 'connected') {
   }
 }
 
-async function mountChannels(call: unknown, options?: { approval?: unknown; language?: 'en' | 'zh-CN' }) {
+async function mountChannels(
+  call: unknown,
+  options?: { approval?: unknown; language?: 'en' | 'zh-CN'; openConversation?(id: string): void },
+) {
   const previousLanguage = document.documentElement.lang
   document.documentElement.lang = options?.language ?? 'en'
   const host = document.body.appendChild(document.createElement('div'))
@@ -52,7 +60,7 @@ async function mountChannels(call: unknown, options?: { approval?: unknown; lang
         'div',
         null,
         createElement(ChannelsPanel, { data }),
-        createElement(ChannelDialogHost, { data, authScope }),
+        createElement(ChannelDialogHost, { data, authScope, openConversation: options?.openConversation }),
       ),
     )
   })
@@ -65,6 +73,7 @@ async function mountChannels(call: unknown, options?: { approval?: unknown; lang
         root.unmount()
       })
       sessionStorage.removeItem(`agnes:wechat-session:${JSON.stringify([authScope(), wechat.extension])}`)
+      sessionStorage.removeItem(`agnes:wechat-session:${JSON.stringify([authScope(), feishu.extension])}`)
       host.remove()
       document.documentElement.lang = previousLanguage
     },
@@ -72,15 +81,11 @@ async function mountChannels(call: unknown, options?: { approval?: unknown; lang
 }
 
 it('offers robot binding only for verified QR providers and keeps legacy conversation links readable', async () => {
-  const feishu = {
-    extension: 'plugin/feishu',
-    bindingAvailable: true,
-    manifest: { id: 'feishu', displayName: 'Feishu' },
-  }
+  const legacyFeishu = { ...feishu, manifest: { id: 'feishu', displayName: 'Feishu' } }
   const call = vi.fn(async () => ({
     channels: [
       { provider: wechat, instances: [] },
-      { provider: feishu, instances: [{ ...connectedBot('stopped'), mode: 'dedicated' }] },
+      { provider: legacyFeishu, instances: [{ ...connectedBot('stopped'), mode: 'dedicated' }] },
     ],
   }))
   const page = await mountChannels(call)
@@ -121,7 +126,8 @@ it('replays an unconfirmed binding, then leaves Channels open with a link to the
     }
   })
   const approval = vi.fn()
-  const page = await mountChannels(call, { approval })
+  const openConversation = vi.fn()
+  const page = await mountChannels(call, { approval, openConversation })
   try {
     const bind = await vi.waitFor(() => getByRole(page.host, 'button', { name: 'Bind WeChat' }))
     await act(async () => bind.click())
@@ -153,40 +159,119 @@ it('replays an unconfirmed binding, then leaves Channels open with a link to the
       ['channels.auth.start', startParams],
     ])
     expect(call.mock.calls.some(([method]) => method === 'channels.auth.cancel')).toBe(false)
+    expect(openConversation).not.toHaveBeenCalled()
   } finally {
     await page.dispose()
   }
 })
 
-it('reauthorizes only the bound robot and leaves its conversation openable', async () => {
+it.each(['current', 'left page', 'asked to cancel'] as const)(
+  'only enters a new Feishu conversation from a current uncancelled dialog (%s)',
+  async (selection) => {
+    const bound = Promise.withResolvers<object>()
+    const cancel = Promise.withResolvers<object>()
+    const openConversation = vi.fn()
+    let connected = false
+    const call = vi.fn(async (method: string) => {
+      if (method === 'channels.overview') {
+        return { channels: [{ provider: feishu, instances: connected ? [connectedBot()] : [] }] }
+      }
+      if (method === 'channels.auth.start') return qr
+      if (method === 'channels.auth.poll') return bound.promise
+      if (method === 'channels.auth.cancel') return cancel.promise
+      throw new Error(`Unexpected method ${method}`)
+    })
+    const page = await mountChannels(call, { openConversation })
+    try {
+      const bind = await vi.waitFor(() => getByRole(page.host, 'button', { name: 'Bind Feishu' }))
+      await act(async () => bind.click())
+      await vi.waitFor(() => expect(call).toHaveBeenCalledWith('channels.auth.poll', expect.anything()))
+      if (selection === 'left page') await act(async () => homeNavigation.open('agents'))
+      if (selection === 'asked to cancel') {
+        await act(async () => getByRole(document.body, 'button', { name: 'Cancel', exact: true }).click())
+        expect(call).toHaveBeenCalledWith('channels.auth.cancel', expect.anything())
+      }
+      connected = true
+      await act(async () =>
+        bound.resolve({ state: 'bound', attemptId, instanceId, sessionId, created: true }),
+      )
+      await act(async () => cancel.resolve({ cancelled: false }))
+      expect(queryByRole(document.body, 'dialog', { name: 'Bind Feishu' })).toBeNull()
+      if (selection === 'current') expect(openConversation).toHaveBeenCalledExactlyOnceWith(sessionId)
+      else expect(openConversation).not.toHaveBeenCalled()
+      if (selection === 'left page') expect(homeNavigation.getSnapshot()?.id).toBe('agents')
+      else {
+        const link = await vi.waitFor(() => getByRole(page.host, 'link', { name: 'Enter conversation' }))
+        expect(link.getAttribute('href')).toBe(`?session=${encodeURIComponent(sessionId)}`)
+      }
+    } finally {
+      await page.dispose()
+    }
+  },
+)
+
+it.each([
+  ['https://applink.feishu.cn/client/bot/open?appId=cli_robot', true],
+  ['https://applink.larksuite.com/client/bot/open?appId=cli_robot-_1', true],
+  ['https://applink.feishu.cn.invalid/client/bot/open?appId=cli_robot', false],
+  ['https://applink.feishu.cn/client/bot/open?appId=cli_robot&redirect=https://invalid.example', false],
+])('keeps the Feishu hint readable and links trusted robot destinations (%s)', async (url, trusted) => {
+  const hint = `打开机器人（${url}），发送一条消息。`
+  const call = vi.fn(async (method: string) => {
+    if (method === 'channels.overview') return { channels: [{ provider: feishu, instances: [] }] }
+    return { state: 'scanned', attemptId, hint }
+  })
+  const page = await mountChannels(call)
+  try {
+    const bind = await vi.waitFor(() => getByRole(page.host, 'button', { name: 'Bind Feishu' }))
+    await act(async () => bind.click())
+    const dialog = getByRole(document.body, 'dialog', { name: 'Bind Feishu' })
+    await vi.waitFor(() => expect(dialog.textContent).toContain(hint))
+    const link = queryByRole(dialog, 'link', { name: url })
+    if (trusted) {
+      expect(link?.getAttribute('href')).toBe(url)
+      expect(link?.getAttribute('target')).toBe('_blank')
+      expect(link?.getAttribute('rel')).toBe('noopener noreferrer')
+    } else expect(link).toBeNull()
+  } finally {
+    await page.dispose()
+  }
+})
+
+it.each([
+  [wechat, '微信'],
+  [feishu, '飞书'],
+])('reauthorizes only the bound robot and leaves its conversation openable (%j)', async (provider, name) => {
   const call = vi.fn(async (method: string, _params: unknown) => {
     if (method === 'channels.auth.start') return { state: 'bound', attemptId, instanceId, sessionId }
     return {
       channels: [
         {
-          provider: { ...wechat, manifest: { ...wechat.manifest, displayNames: { 'zh-CN': '微信' } } },
+          provider: { ...provider, manifest: { ...provider.manifest, displayNames: { 'zh-CN': name } } },
           configurationRevision: 'rev',
           instances: [connectedBot('auth-expired')],
         },
       ],
     }
   })
-  const page = await mountChannels(call, { language: 'zh-CN' })
+  const openConversation = vi.fn()
+  const page = await mountChannels(call, { language: 'zh-CN', openConversation })
   try {
-    const reauthorize = await vi.waitFor(() => getByRole(page.host, 'button', { name: '重新授权微信' }))
+    const reauthorize = await vi.waitFor(() => getByRole(page.host, 'button', { name: `重新授权${name}` }))
     expect(page.host.textContent).toContain('认证已过期')
     await act(async () => reauthorize.click())
     await vi.waitFor(() => {
       expect(call).toHaveBeenCalledWith('channels.auth.start', {
-        extension: wechat.extension,
+        extension: provider.extension,
         mode: 'qr',
         bind: { sessionId, instanceId },
       })
-      expect(queryByRole(document.body, 'dialog', { name: '重新授权微信' })).toBeNull()
+      expect(queryByRole(document.body, 'dialog', { name: `重新授权${name}` })).toBeNull()
     })
     expect(getByRole(page.host, 'link', { name: '进入对话' }).getAttribute('href')).toBe(
       `?session=${encodeURIComponent(sessionId)}`,
     )
+    expect(openConversation).not.toHaveBeenCalled()
   } finally {
     await page.dispose()
   }

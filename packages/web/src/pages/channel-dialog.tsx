@@ -10,9 +10,11 @@ import type { HomePageData } from './host.js'
 export function ChannelDialogHost({
   data,
   authScope,
+  openConversation,
 }: {
   data: HomePageData
   authScope?: (() => string) | undefined
+  openConversation?: ((sessionId: string) => void) | undefined
 }) {
   const request = useSyncExternalStore(channelDialogState.subscribe, channelDialogState.getSnapshot)
   const page = useSyncExternalStore(homeNavigation.subscribe, homeNavigation.getSnapshot)
@@ -44,8 +46,10 @@ export function ChannelDialogHost({
           key={JSON.stringify([provider.extension, reauthorization])}
           data={data}
           extension={provider.extension}
+          feishu={provider.manifest.id === 'feishu'}
           reauthorization={reauthorization}
           authScope={authScope}
+          openConversation={openConversation}
           zh={zh}
         />
       </div>

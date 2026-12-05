@@ -31,15 +31,19 @@ function finishOperation(key: string, operationId: string): void {
 export function ChannelBotAuth({
   data,
   extension,
+  feishu,
   zh,
   reauthorization,
   authScope,
+  openConversation,
 }: {
   data: HomePageData
   extension: string
+  feishu: boolean
   zh: boolean
   reauthorization?: BotReauthorization | undefined
   authScope?: (() => string) | undefined
+  openConversation?: ((sessionId: string) => void) | undefined
 }) {
   const [scope] = useState(() => authScope?.() ?? frontendBackendIdentity())
   const key = `agnes:wechat-session:${JSON.stringify([scope, extension])}`
@@ -52,6 +56,7 @@ export function ChannelBotAuth({
   const [page] = useState(() => request?.page ?? homeNavigation.getSnapshot())
   const alive = useRef(false)
   const cancelled = useRef(false)
+  const cancelRequested = useRef(false)
 
   const isCurrent = () =>
     alive.current &&
@@ -71,15 +76,22 @@ export function ChannelBotAuth({
     <ChannelAuthFlow
       call={data.channelCall ?? data.call}
       extension={extension}
+      feishu={feishu}
       zh={zh}
       bind={bind}
       onApprovalRequired={(receipt) => {
         if (isCurrent()) data.requestProfileApproval?.(receipt)
       }}
-      onBound={() => {
+      onBound={({ sessionId, created }) => {
         if (!reauthorization) finishOperation(key, operationId)
         channelsChanged()
-        if (isCurrent()) closeChannelDialog()
+        if (!isCurrent()) return
+        closeChannelDialog()
+        if (feishu && !reauthorization && !cancelRequested.current && created && sessionId)
+          openConversation?.(sessionId)
+      }}
+      onCancelRequested={() => {
+        cancelRequested.current = true
       }}
       onCancel={() => {
         if (reauthorization) return
@@ -87,6 +99,7 @@ export function ChannelBotAuth({
         finishOperation(key, operationId)
       }}
       onRetry={() => {
+        cancelRequested.current = false
         if (!cancelled.current) return
         cancelled.current = false
         setOperationId(recoverOperation(key))

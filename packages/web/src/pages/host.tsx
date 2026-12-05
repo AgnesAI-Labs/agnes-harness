@@ -34,16 +34,18 @@ const LazyChannelDialogHost = lazy(() =>
 function ChannelDialogPortal({
   data,
   authScope,
+  openConversation,
 }: {
   data: HomePageData
   authScope?: (() => string) | undefined
+  openConversation?: ((sessionId: string) => void) | undefined
 }) {
   const request = useSyncExternalStore(channelDialogState.subscribe, channelDialogState.getSnapshot)
   if (!request) return null
   return (
     <RegionErrorBoundary region="channel-dialog">
       <Suspense fallback={null}>
-        <LazyChannelDialogHost data={data} authScope={authScope} />
+        <LazyChannelDialogHost data={data} authScope={authScope} openConversation={openConversation} />
       </Suspense>
     </RegionErrorBoundary>
   )
@@ -186,6 +188,7 @@ export function mountHomePages(
     locale: LocaleService
     data: HomePageData
     channelAuthScope?: () => string
+    openChannelConversation?(sessionId: string): void
     onChange?(id: string | undefined): void
   },
 ): { dispose(): void } {
@@ -202,7 +205,11 @@ export function mountHomePages(
   const dialogRoot = createRegionRenderer(dialogContainer)
   dialogRoot.render(
     <UiLocaleProvider source={documentLocale.source}>
-      <ChannelDialogPortal data={options.data} authScope={options.channelAuthScope} />
+      <ChannelDialogPortal
+        data={options.data}
+        authScope={options.channelAuthScope}
+        openConversation={options.openChannelConversation}
+      />
     </UiLocaleProvider>,
   )
   const render = () =>

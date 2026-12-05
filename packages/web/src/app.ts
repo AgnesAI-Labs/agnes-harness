@@ -795,14 +795,7 @@ const clientModules = await startClientModules({
         settingsRegion.open('model')
         run(() => settings.open())
       },
-      openSession: (id) =>
-        run(async () => {
-          pluginUiEntries.close('sidebar')
-          homeNavigation.close()
-          // The session already showing behind a page needs no second open.
-          if (id !== sessionBinding.session?.id || draftingNew) await open(id)
-          clientModules.sidebar?.close()
-        }),
+      openSession: openWorkbenchSession,
       workspaceAction: async (action, workspace) => {
         if (action === 'reveal') {
           await client.call(
@@ -966,6 +959,7 @@ let startupSkillsScope: 'loading' | 'ready' | 'unavailable' = 'loading'
 const homePages = mountHomePages(hosts.homePage, {
   locale: clientModules.locale,
   channelAuthScope: () => JSON.stringify([frontendBackendIdentity(), profileName]),
+  openChannelConversation: openWorkbenchSession,
   data: {
     call: (method, params) => client.call(method, params),
     sessionId: () => sessionBinding.session?.id,
@@ -1685,6 +1679,15 @@ async function list(
 function open(id: string, options: OpenSessionOptions = {}): Promise<void> {
   pluginUiEntries.close('sidebar')
   return sessionController.open(id, options)
+}
+function openWorkbenchSession(id: string): void {
+  run(async () => {
+    pluginUiEntries.close('sidebar')
+    homeNavigation.close()
+    // The session already showing behind a page needs no second open.
+    if (id !== sessionBinding.session?.id || draftingNew) await open(id)
+    clientModules.sidebar?.close()
+  })
 }
 function forkSidebar(id: string, title: string): Promise<void> {
   pluginUiEntries.close('sidebar')

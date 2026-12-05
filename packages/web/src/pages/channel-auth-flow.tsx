@@ -7,6 +7,8 @@ import type { BotReauthorization } from './channel-dialog-state.js'
 type BotAuthBinding = { kind: 'new-session'; operationId: string } | BotReauthorization
 
 const POLL_DELAY_MS = 250
+const FEISHU_BOT_APPLINK =
+  /(?:^|[（(\s])(https:\/\/applink\.(?:feishu\.cn|larksuite\.com)\/client\/bot\/open\?appId=cli_[A-Za-z0-9_-]{1,240})(?=$|[）)\s])/u
 
 function secondsUntil(expiresAt: string | undefined, nowMs: number): number | undefined {
   if (!expiresAt) return undefined
@@ -44,8 +46,25 @@ function bindingError(code: string | undefined): string | undefined {
   }
 }
 
+function feishuBotHint(hint: string) {
+  const match = FEISHU_BOT_APPLINK.exec(hint)
+  const href = match?.[1]
+  if (!match || !href) return hint
+  const start = match.index + match[0].length - href.length
+  return (
+    <>
+      {hint.slice(0, start)}
+      <a href={href} target="_blank" rel="noopener noreferrer">
+        {href}
+      </a>
+      {hint.slice(start + href.length)}
+    </>
+  )
+}
+
 function ChannelAuthStepView({
   step,
+  feishu,
   loading,
   cancelled,
   errorText,
@@ -62,6 +81,7 @@ function ChannelAuthStepView({
   onRetry,
 }: {
   step?: ChannelAuthStepResult | undefined
+  feishu: boolean
   loading: boolean
   cancelled: boolean
   errorText: string
@@ -115,7 +135,9 @@ function ChannelAuthStepView({
       )}
       {step?.state === 'scanned' && (
         <div className="channel-auth-status" data-testid="channel-auth-scanned">
-          <Banner tone="info">{step.hint || t('channel.auth.scanned')}</Banner>
+          <Banner tone="info">
+            {step.hint ? (feishu ? feishuBotHint(step.hint) : step.hint) : t('channel.auth.scanned')}
+          </Banner>
           <div className="channel-auth-actions">
             <Button appearance="ghost" onClick={onCancel}>
               {t('channel.auth.cancel')}
@@ -187,19 +209,23 @@ function ChannelAuthStepView({
 export function ChannelAuthFlow({
   call,
   extension,
+  feishu,
   zh,
   bind,
   onApprovalRequired,
   onBound,
+  onCancelRequested,
   onCancel,
   onRetry,
 }: {
   call: <T = unknown>(method: string, params?: unknown) => Promise<T>
   extension: string
+  feishu: boolean
   zh: boolean
   bind: BotAuthBinding
   onApprovalRequired?: ((receipt: ProfileServiceReceipt) => void) | undefined
-  onBound(): void
+  onBound(receipt: Extract<ChannelAuthStepResult, { state: 'bound' }>): void
+  onCancelRequested?(): void
   onCancel?(): void
   onRetry?(): void
 }) {
@@ -275,7 +301,7 @@ export function ChannelAuthFlow({
           onApprovalRequiredRef.current?.(next.receipt)
         }
       }
-      if (next.state === 'bound') onBoundRef.current()
+      if (next.state === 'bound') onBoundRef.current(next)
     },
     [newSession],
   )
@@ -329,6 +355,7 @@ export function ChannelAuthFlow({
     [applyStep, bind, call, cancelAttempt, clearPoll, newSession],
   )
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: Each retry starts the same binding again.
   useEffect(() => {
     const runId = ++runIdRef.current
     aliveRef.current = true
@@ -470,6 +497,7 @@ export function ChannelAuthFlow({
   }
 
   const handleCancel = () => {
+    onCancelRequested?.()
     const attemptId = attemptIdRef.current
     if (!attemptId || terminalRef.current) {
       showCancelled()
@@ -496,6 +524,7 @@ export function ChannelAuthFlow({
   return (
     <ChannelAuthStepView
       step={step}
+      feishu={feishu}
       loading={loading}
       cancelled={cancelled}
       errorText={errorText}
