@@ -69,7 +69,7 @@ const runtimeDescriptor = (id: string) => ({
   restartRequired: ['sandbox'],
 })
 
-function setup(translate = zhT) {
+function setup(translate = zhT, isChannelSession: (id: string) => boolean = () => false) {
   document.body.innerHTML = `<button id="trigger">菜单</button>`
   const session = {
     list: vi.fn<(options: unknown) => Promise<PageSessionMeta>>(async () => ({ items: [] })),
@@ -90,6 +90,7 @@ function setup(translate = zhT) {
     changed,
     fork,
     error,
+    isChannelSession,
     translate,
   })
   controllers.push(actions)
@@ -282,6 +283,28 @@ it('retries only refresh after a successful rename and failed list read', async 
   expect(session.rename).toHaveBeenCalledOnce()
   expect(changed).toHaveBeenCalledTimes(2)
   await vi.waitFor(() => expect(visible(dialog)).toBe(false))
+})
+
+it('warns before archiving a channel conversation, and only archives on confirmation', async () => {
+  const { actions, session, trigger } = setup(zhT, (id) => id === 'channel-session')
+  const click = (label: string) => {
+    const button = [...document.querySelectorAll('button')].find((node) => node.textContent === label)
+    if (!button) throw new Error(`Missing button: ${label}`)
+    button.click()
+  }
+
+  const cancelled = actions.act('archive', 'channel-session', '微信', trigger)
+  await vi.waitFor(() => expect(document.body.textContent).toContain('渠道会话归档将自动解绑机器人。'))
+  expect(session.archive).not.toHaveBeenCalled()
+  click('取消')
+  await cancelled
+  expect(session.archive).not.toHaveBeenCalled()
+
+  const confirmed = actions.act('archive', 'channel-session', '微信', trigger)
+  await vi.waitFor(() => expect(document.body.textContent).toContain('渠道会话归档将自动解绑机器人。'))
+  click('归档')
+  await confirmed
+  expect(session.archive).toHaveBeenCalledExactlyOnceWith('channel-session', true)
 })
 
 it('distinguishes a committed archive from a failed refresh', async () => {

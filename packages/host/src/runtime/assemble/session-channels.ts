@@ -220,6 +220,20 @@ async function detachAllSessionChannels(
   const recordError = (error: unknown) => {
     if (firstError === undefined) firstError = error
   }
+  // These IDs are assigned by the QR flow to dedicated conversations and bot instances.
+  const removeBot = async (extension: string, instanceId: string): Promise<boolean> => {
+    if (!/^channel:[a-f0-9]{32}$/.test(sessionId) || !/^qr-[a-f0-9]{32}$/.test(instanceId)) return false
+    const binding = proc.channelAuthProviders.get(extension)?.().sessionBinding
+    if (!binding?.canRemoveInstance?.(instanceId)) return false
+    const current = binding.configuration()
+    const instance = current.instances.find((row) => row.id === instanceId)
+    if (instance?.unboundPolicy !== 'silent') return false
+    await binding.configure(
+      { instances: current.instances.filter((row) => row.id !== instanceId) },
+      configurationRevision(current),
+    )
+    return true
+  }
   const inspectedLiveOwners = new Set<string>()
   for (const [extension, read] of proc.channelDirectory) {
     try {
@@ -236,7 +250,9 @@ async function detachAllSessionChannels(
     const active = proc.profileManaged.activeResource<ChannelRuntime>(extension, 'channel')
     if (!active) continue
     inspectedLiveOwners.add(active.owner ?? extension)
-    await detachLiveChannelResource(extension, active, sessionId, fallbackWorkspace, log, recordError)
+    await detachLiveChannelResource(extension, active, sessionId, fallbackWorkspace, log, recordError, (id) =>
+      removeBot(extension, id),
+    )
   }
   for (let pass = 0; pass < MAX_FOLLOWUP_LIVE_PASSES; pass++) {
     const uninspected = (proc.profileManaged.activeResources?.<ChannelRuntime>('channel') ?? []).filter(
@@ -245,7 +261,15 @@ async function detachAllSessionChannels(
     if (uninspected.length === 0) break
     for (const active of uninspected) {
       inspectedLiveOwners.add(active.owner)
-      await detachLiveChannelResource(active.owner, active, sessionId, fallbackWorkspace, log, recordError)
+      await detachLiveChannelResource(
+        active.owner,
+        active,
+        sessionId,
+        fallbackWorkspace,
+        log,
+        recordError,
+        (id) => removeBot(active.owner, id),
+      )
     }
   }
   const liveOwners = new Set<string>()
