@@ -71,6 +71,9 @@
       min-width: 34rem;
     }
   }
+  .security-details-panel {
+    padding: var(--s16);
+  }
   .security-details-section {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
