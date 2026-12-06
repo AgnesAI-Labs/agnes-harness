@@ -1,5 +1,5 @@
 import { type ChildProcess, execFile, spawn } from 'node:child_process'
-import { cp, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { cp, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -140,6 +140,22 @@ it.skipIf(!entry)(
         generation: string
         socketPath: string
       }
+      const legacyHome = join(root, 'legacy-default-home')
+      const legacyCache = join(legacyHome, 'cache')
+      await mkdir(legacyCache, { recursive: true })
+      const legacyEnv = { ...env, AGH_HOME: legacyHome }
+      const status = await command(['daemon', 'status', '--home', home], cwd, legacyEnv)
+      expect(JSON.parse(status.stdout)).toMatchObject({ running: true, owner: { pid: owner.pid } })
+      expect(await readdir(legacyCache)).toEqual([])
+      const legacyTarget = join(root, 'legacy-explicit-home')
+      await mkdir(legacyTarget)
+      await writeFile(join(legacyTarget, 'legacy.txt'), 'legacy layout')
+      await expect(
+        command(['start', '--home', legacyTarget], cwd, legacyEnv, join(portableRoot, 'daemon.mjs')),
+      ).rejects.toMatchObject({ code: 1 })
+      expect(await readdir(legacyCache)).toEqual([])
+      expect(await readdir(legacyTarget)).toEqual(['legacy.txt'])
+
       const secondWorkspace = join(root, 'another-workspace')
       await mkdir(secondWorkspace)
       await command(['sessions', '--json'], secondWorkspace)
@@ -432,6 +448,7 @@ it.skipIf(!entry)(
         (item) => item.handle.id === ticket[1] && !item.result && !item.invalidation,
       )
       if (!decision) throw new Error('approval did not survive the print process exit')
+      const requestsBeforeRejection = provider.requests.length
       await approver.approval.decide({
         ...decision.handle,
         revision: decision.revision,
@@ -440,13 +457,14 @@ it.skipIf(!entry)(
       })
       await vi.waitFor(
         () =>
-          expect(provider.requests.at(-1)?.messages).toEqual(
-            expect.arrayContaining([
-              expect.objectContaining({
-                role: 'tool',
-                content: 'the user rejected this action; do not retry the same call without asking',
-              }),
-            ]),
+          expect(
+            provider.requests.slice(requestsBeforeRejection).flatMap(({ messages }) => messages),
+          ).toContainEqual(
+            expect.objectContaining({
+              role: 'tool',
+              tool_call_id: decision.request.operationId,
+              content: 'the user rejected this action; do not retry the same call without asking',
+            }),
           ),
         { timeout: 15_000 },
       )

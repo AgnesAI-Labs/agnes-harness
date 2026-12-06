@@ -78,7 +78,9 @@ if (typeof AGNES_BOOTSTRAP_MAIN === 'string') {
     process.stdout.write(versionLine(AGNES_BOOTSTRAP_VERSION))
     process.exitCode = 0
   } else {
-    enableLocalCompileCache()
+    // Defer to the bundled entry to select and validate an explicit daemon home.
+    const daemonCommand = args[0] === 'daemon' || AGNES_BOOTSTRAP_MAIN === './daemon-main.mjs'
+    if (!daemonCommand || !args.includes('--home')) enableLocalCompileCache()
     const main = fileURLToPath(new URL(AGNES_BOOTSTRAP_MAIN, import.meta.url))
     // The bundles keep their own main-module guards, which compare argv[1] with their own file.
     process.argv[1] = main

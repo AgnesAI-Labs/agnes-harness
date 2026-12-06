@@ -468,9 +468,16 @@ export function resolveBuildTarget(args: BuildArgs, declaredVersion: string, env
   }
 }
 
-async function writeDesktopRuntimeManifest(directory: string, version: string): Promise<void> {
+export async function writeDesktopRuntimeManifest(directory: string, version: string): Promise<void> {
   const hash = createHash('sha256')
-  for (const entry of ['agnes.mjs', 'daemon.mjs', 'worker.mjs']) {
+  for (const entry of [
+    'agnes.mjs',
+    'daemon.mjs',
+    'worker.mjs',
+    'agnes-main.mjs',
+    'daemon-main.mjs',
+    'worker-main.mjs',
+  ]) {
     const bytes = await readFile(join(directory, entry))
     hash.update(createHash('sha256').update(bytes).digest())
   }
