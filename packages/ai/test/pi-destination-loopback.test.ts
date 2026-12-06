@@ -1,5 +1,6 @@
-import { createServer, type Server } from 'node:http'
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
+import { createServer, type Server, type ServerResponse } from 'node:http'
+import type { ModelRecord, RequestBody } from '@agnes/protocol'
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { ManualRoute } from '../src/adapters/pi/index.js'
 import type { WireEvent } from '../src/index.js'
 import { PiAdapter } from '../src/index.js'
@@ -30,7 +31,7 @@ import { assertLoopbackOnly, installLoopbackOnly, restoreLoopbackOnly } from './
 
 type Hit = {
   where: Where
-  kind: 'request' | 'upgrade'
+  kind: 'request' | 'upgrade' | 'connect'
   url: string
   headers: Record<string, string>
   body: string
@@ -39,10 +40,11 @@ type Where = 'DECLARED' | 'ELSEWHERE'
 
 let hits: Hit[] = []
 let blocked: string[] = []
+let stall: ((response: ServerResponse) => void) | undefined
 
 function record(
   where: Where,
-  kind: 'request' | 'upgrade',
+  kind: Hit['kind'],
   url: string,
   headers: Record<string, unknown>,
   body: string,
@@ -62,6 +64,7 @@ function listen(where: Where): Promise<{ server: Server; port: number }> {
     req.on('data', (c: Buffer) => chunks.push(c))
     req.on('end', () => {
       record(where, 'request', req.url ?? '', req.headers, Buffer.concat(chunks).toString('utf8'))
+      if (stall) return stall(res)
       res.writeHead(500, { 'content-type': 'application/json' })
       res.end('{"message":"the test answered this"}')
     })
@@ -71,6 +74,10 @@ function listen(where: Where): Promise<{ server: Server; port: number }> {
   server.on('upgrade', (req, socket) => {
     record(where, 'upgrade', req.url ?? '', req.headers, '')
     socket.destroy()
+  })
+  server.on('connect', (req, socket) => {
+    record(where, 'connect', req.url ?? '', req.headers, '')
+    socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n')
   })
   return new Promise((resolve) => {
     server.listen(0, '127.0.0.1', () => {
@@ -166,6 +173,11 @@ beforeAll(async () => {
   // speak, and the EC2 metadata service must not be reached for a credential.
   setEnv('AWS_BEDROCK_FORCE_HTTP1', '1')
   setEnv('AWS_EC2_METADATA_DISABLED', 'true')
+  setEnv('AWS_MAX_ATTEMPTS', '1')
+  for (const key of ['http_proxy', 'https_proxy', 'all_proxy', 'no_proxy']) {
+    setEnv(key, undefined)
+    setEnv(key.toUpperCase(), undefined)
+  }
   setEnv('GCE_METADATA_HOST', `127.0.0.1:${declaredPort}`)
   setEnv('GOOGLE_APPLICATION_CREDENTIALS', undefined)
   setEnv('GOOGLE_CLOUD_PROJECT', 'proj-for-the-test')
@@ -185,6 +197,7 @@ afterAll(async () => {
 afterEach(() => {
   hits = []
   blocked = []
+  vi.unstubAllEnvs()
   // Whatever the body of the test asserted, this is the one that cannot be satisfied by contacting
   // nothing: any connection attempted off this machine, on any transport, fails the test that made
   // it — including one whose client caught the guard's own throw.
@@ -197,31 +210,43 @@ const run = async (
   api: string,
   credential: string,
   baseUrl = declaredUrl(),
-  cacheProbe = false,
+  options: {
+    cacheProbe?: boolean
+    model?: Partial<ModelRecord>
+    sampling?: RequestBody['sampling']
+    networkTimeouts?: ManualRoute['networkTimeouts']
+    signal?: AbortSignal
+  } = {},
 ): Promise<WireEvent[]> => {
+  const model = fakeModel({
+    id: 'm1',
+    route: 'gw',
+    api,
+    baseUrl,
+    ...(options.cacheProbe ? { compat: { supportsLongCacheRetention: true } } : {}),
+    ...options.model,
+  })
   const decl: ManualRoute = {
     route: 'gw',
     api,
     baseUrl,
     credentialRef: 'secret://agnes/gw',
-    models: [
-      fakeModel({
-        id: 'm1',
-        route: 'gw',
-        api,
-        baseUrl,
-        ...(cacheProbe ? { compat: { supportsLongCacheRetention: true } } : {}),
-      }),
-    ],
+    models: [model],
+    ...(options.networkTimeouts ? { networkTimeouts: options.networkTimeouts } : {}),
   }
   const adapter = new PiAdapter({ manualRoutes: [decl], maxRetries: 0, sleep: async () => {} })
   adapter.bindCredential('gw', credential)
   const out: WireEvent[] = []
   for await (const event of adapter.stream(
     'gw',
-    fakeRequest({ route: 'gw', model: 'm1', ...(cacheProbe ? { system: 'stable system' } : {}) }),
+    fakeRequest({
+      route: 'gw',
+      model: model.id,
+      ...(options.cacheProbe ? { system: 'stable system' } : {}),
+      ...(options.sampling ? { sampling: options.sampling } : {}),
+    }),
     {
-      signal: new AbortController().signal,
+      signal: options.signal ?? new AbortController().signal,
       toolNames: [],
       sessionKey: 'agnes:t:a:cli:dm:x',
       timeoutMs: { firstToken: 2000, total: 8000 },
@@ -237,7 +262,7 @@ describe('the request goes to the endpoint the route declared', () => {
     const previous = process.env.PI_CACHE_RETENTION
     setEnv('PI_CACHE_RETENTION', 'long')
     try {
-      const events = await run('anthropic-messages', 'BOUND-KEY', declaredUrl(), true)
+      const events = await run('anthropic-messages', 'BOUND-KEY', declaredUrl(), { cacheProbe: true })
       expect(hits[0], JSON.stringify(events)).toMatchObject({ where: 'DECLARED', kind: 'request' })
       const anthropic = JSON.parse(hits[0]?.body ?? '{}')
       expect(JSON.stringify(anthropic)).toContain('cache_control')
@@ -251,7 +276,7 @@ describe('the request goes to the endpoint the route declared', () => {
     const previous = process.env.PI_CACHE_RETENTION
     setEnv('PI_CACHE_RETENTION', 'long')
     try {
-      const events = await run('openai-completions', 'BOUND-KEY', declaredUrl(), true)
+      const events = await run('openai-completions', 'BOUND-KEY', declaredUrl(), { cacheProbe: true })
       expect(hits[0], JSON.stringify(events)).toMatchObject({ where: 'DECLARED', kind: 'request' })
       const compatible = JSON.parse(hits[0]?.body ?? '{}')
       expect(compatible).not.toHaveProperty('prompt_cache_key')
@@ -382,6 +407,78 @@ describe('the request goes to the endpoint the route declared', () => {
     expect(hits.length).toBeGreaterThan(0)
     expect(hits.every((h) => h.where === 'DECLARED')).toBe(true)
   })
+
+  it.each([
+    [{ high: 'max' }, 'high', 'max'],
+    [{ off: 'none' }, 'off', 'none'],
+    [undefined, 'off', undefined],
+  ] as const)(
+    'bedrock emits the declared effort %j for %s and omits unmapped effort',
+    async (map, thinking, effort) => {
+      vi.stubEnv('AWS_BEDROCK_FORCE_HTTP1', undefined)
+      await run('bedrock-converse-stream', 'BOUND-KEY', declaredUrl(), {
+        model: { id: 'moonshot.kimi-k3.1', reasoning: true, ...(map ? { thinkingLevelMap: map } : {}) },
+        sampling: { thinking },
+      })
+      expect(hits).toMatchObject([{ where: 'DECLARED', url: '/model/moonshot.kimi-k3.1/converse-stream' }])
+      const request = JSON.parse(hits[0]!.body)
+      if (effort === undefined) expect(request).not.toHaveProperty('additionalModelRequestFields')
+      else expect(request).toMatchObject({ additionalModelRequestFields: { reasoning_effort: effort } })
+    },
+  )
+
+  it('uses the lower-case Bedrock proxy, honors NO_PROXY, and does not override an explicit empty proxy', async () => {
+    vi.stubEnv('http_proxy', `http://127.0.0.1:${elsewherePort}`)
+    vi.stubEnv('HTTP_PROXY', declaredUrl())
+    vi.stubEnv('no_proxy', '')
+    vi.stubEnv('NO_PROXY', '127.0.0.1')
+    await run('bedrock-converse-stream', 'BOUND-KEY')
+    expect(hits.map(({ where }) => where)).toEqual(['ELSEWHERE'])
+    expect(hits[0]?.url).toBe(`${declaredUrl()}/model/m1/converse-stream`)
+
+    vi.stubEnv('no_proxy', undefined)
+    await run('bedrock-converse-stream', 'BOUND-KEY')
+    vi.stubEnv('no_proxy', '')
+    vi.stubEnv('http_proxy', '')
+    vi.stubEnv('HTTP_PROXY', `http://127.0.0.1:${elsewherePort}`)
+    await run('bedrock-converse-stream', 'BOUND-KEY')
+    expect(hits.map(({ where }) => where)).toEqual(['ELSEWHERE', 'DECLARED', 'DECLARED'])
+  })
+
+  it('uses HTTP_PROXY to tunnel an HTTPS Bedrock endpoint when HTTPS_PROXY is unset', async () => {
+    vi.stubEnv('HTTP_PROXY', `http://127.0.0.1:${elsewherePort}`)
+    await run('bedrock-converse-stream', 'BOUND-KEY', `https://127.0.0.1:${declaredPort}`)
+    expect(hits).toMatchObject([{ where: 'ELSEWHERE', kind: 'connect', url: `127.0.0.1:${declaredPort}` }])
+  })
+
+  it.each(['DECLARED', 'ELSEWHERE'] as const)(
+    'closes a stalled Bedrock HTTP connection to %s',
+    async (where) => {
+      if (where === 'ELSEWHERE') vi.stubEnv('HTTP_PROXY', `http://127.0.0.1:${elsewherePort}`)
+      const fallback = AbortSignal.timeout(1500)
+      let pending: ServerResponse | undefined
+      let connectionClosed = false
+      stall = (res) => {
+        pending = res
+        res.once('close', () => {
+          connectionClosed = true
+        })
+      }
+      try {
+        const events = await run('bedrock-converse-stream', 'BOUND-KEY', declaredUrl(), {
+          networkTimeouts: { streamIdleMs: 75 },
+          signal: fallback,
+        })
+        expect(hits).toMatchObject([{ where, kind: 'request' }])
+        expect(events.at(-1)).toMatchObject({ type: 'error' })
+        await expect.poll(() => connectionClosed, { timeout: 1000 }).toBe(true)
+        expect(fallback.aborted).toBe(false)
+      } finally {
+        stall = undefined
+        pending?.destroy()
+      }
+    },
+  )
 })
 
 /**

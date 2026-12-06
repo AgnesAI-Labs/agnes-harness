@@ -357,6 +357,115 @@ it('retains saved Qwen credential destinations and keeps surviving model selecti
   }
 })
 
+it('keeps the retired Qwen preview in Settings but out of runtime accounts and credential access', async () => {
+  const retired = 'qwen4-max-preview'
+  const current = 'qwen4-max'
+  const probe = await fixture([current, 'qwen3.8-max'])
+  const root = await home()
+  const service = createConfigurationService({ home: root, profile: 'local-dev' })
+  await service.save({
+    providerId: 'qwen',
+    baseUrl: probe.baseUrl,
+    apiKey: 'qwen-test-value',
+    model: current,
+  })
+  const linkedRoute = 'account-linked-media'
+  const original = await service.save({
+    providerId: 'agnes-media-image',
+    accountId: 'linked-media',
+    baseUrl: probe.baseUrl,
+    credentialRef: 'account://legacy-qwen',
+    model: 'gpt-image-2',
+    models: [{ id: 'gpt-image-2', name: 'GPT Image 2', contextWindow: 128_000, maxTokens: 8192 }],
+  })
+  const configPath = await savedModelPath(root)
+  const stored = JSON.parse(await readFile(configPath, 'utf8')) as {
+    accounts: [{ model: string; models: { id: string; name: string; mediaCapabilities?: string[] }[] }]
+  }
+  stored.accounts[0].models = [
+    { id: current, name: 'Qwen 4 Max' },
+    { id: retired, name: 'Qwen 4 Max Preview', mediaCapabilities: ['image'] },
+    { id: 'qwen3.8-max', name: 'Qwen 3.8 Max', mediaCapabilities: ['image'] },
+    { id: 'operator-image', name: 'Operator Image', mediaCapabilities: ['image'] },
+  ]
+  await writeFile(configPath, JSON.stringify(stored))
+  probe.requests.length = 0
+
+  const reopened = createConfigurationService({ home: root, profile: 'local-dev' })
+  const access = { baseUrl: probe.baseUrl, apiKey: 'qwen-test-value' }
+  const media = await reopened.mediaAccounts()
+  expect(media.find(({ route }) => route === 'qwen')?.models.map(({ id }) => id)).toEqual([
+    current,
+    'qwen3.8-max',
+    'operator-image',
+  ])
+  const settings = await reopened.get()
+  expect(settings.accounts?.find(({ route }) => route === 'qwen')?.models.map(({ id }) => id)).toEqual([
+    current,
+    retired,
+    'qwen3.8-max',
+    'operator-image',
+  ])
+  const profile = await reopened.profileInput()
+  expect(
+    profile.provider?.routes?.find(({ route }) => route === 'qwen')?.models?.map(({ id }) => id),
+  ).toEqual([current, 'qwen3.8-max'])
+  await expect(reopened.resolveRouteCredential?.('qwen')).resolves.toEqual({ ...access, providerId: 'qwen' })
+
+  stored.accounts[0].model = retired
+  stored.accounts[0].models.shift()
+  const stale = JSON.stringify(stored)
+  await writeFile(configPath, stale)
+  expect((await reopened.profileInput()).provider?.routes?.map(({ route }) => route)).toEqual([linkedRoute])
+  expect((await reopened.mediaAccounts()).map(({ route }) => route)).toEqual([linkedRoute])
+  await expect(reopened.resolveRouteCredential?.('qwen')).resolves.toBeUndefined()
+  await expect(reopened.resolveRouteCredential?.(linkedRoute)).resolves.toEqual({
+    ...access,
+    providerId: 'agnes-media-image',
+  })
+  expect(probe.requests).toEqual([])
+  expect(await reopened.get()).toMatchObject({
+    revision: original.revision,
+    defaultAccountId: original.defaultAccountId,
+    provider: { id: 'qwen', model: retired, credentialConfigured: true },
+    accounts: [
+      {
+        enabled: true,
+        model: retired,
+        models: [{ id: retired }, { id: 'qwen3.8-max' }, { id: 'operator-image' }],
+      },
+      { route: linkedRoute, credentialConfigured: true },
+    ],
+  })
+  const tested = await reopened.test({ providerId: 'qwen' })
+  expect(tested.verified).toBe(true)
+  expect(tested.models.map(({ id }) => id)).toContain(current)
+  expect(tested.models.map(({ id }) => id)).not.toContain(retired)
+  expect(requestsHeaders(probe.requests).at(-1)?.authorization).toBe('Bearer qwen-test-value')
+  await expect(reopened.save({ providerId: 'qwen', model: retired })).rejects.toMatchObject({
+    code: 'CONFIG_MODEL_UNAVAILABLE',
+  })
+  expect(await readFile(configPath, 'utf8')).toBe(stale)
+  expect((await reopened.profileInput()).provider?.routes?.map(({ route }) => route)).toEqual([linkedRoute])
+
+  const recovered = await reopened.save({
+    providerId: 'qwen',
+    model: current,
+    expectedRevision: original.revision,
+  })
+  expect(recovered).toMatchObject({
+    defaultAccountId: original.defaultAccountId,
+    provider: { id: 'qwen', model: current, baseUrl: probe.baseUrl, credentialConfigured: true },
+  })
+  const routes = (await reopened.profileInput()).provider?.routes
+  expect(routes?.find(({ route }) => route === 'qwen')?.models?.map(({ id }) => id)).toEqual([
+    current,
+    'qwen3.8-max',
+  ])
+  expect((await reopened.mediaAccounts()).find(({ route }) => route === 'qwen')?.model).toBe(current)
+  await expect(reopened.resolveRouteCredential?.('qwen')).resolves.toEqual({ ...access, providerId: 'qwen' })
+})
+
 it('keeps an OpenRouter account usable when a secondary model leaves the installed catalogue', async () => {
   const entry = getApiKeyProvider('openrouter')
   const model = (await entry?.createAdapter())?.models('openrouter')[0]?.id

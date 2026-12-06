@@ -15,25 +15,32 @@
   },
   {
     "name": "@earendil-works/pi-ai",
-    "version": "1.6.0",
+    "version": "1.8.0",
     "declaredLicense": "MIT",
-    "source": "https://raw.githubusercontent.com/earendil-works/pi/faac585884ae2c013a6b1400f3e9e77f10b34bac/LICENSE",
+    "source": [
+      "https://raw.githubusercontent.com/earendil-works/pi/867444aa64f64a5dd69efe74a620530fa5fd37ea/LICENSE",
+      "https://raw.githubusercontent.com/earendil-works/pi/faac585884ae2c013a6b1400f3e9e77f10b34bac/LICENSE"
+    ],
     "file": "earendil-works-pi-ai.txt"
   },
   {
     "name": "@earendil-works/pi-telemetry",
-    "version": "1.6.0",
+    "version": "1.8.0",
     "declaredLicense": "MIT",
-    "source": "https://raw.githubusercontent.com/earendil-works/pi/faac585884ae2c013a6b1400f3e9e77f10b34bac/LICENSE",
+    "source": [
+      "https://raw.githubusercontent.com/earendil-works/pi/867444aa64f64a5dd69efe74a620530fa5fd37ea/LICENSE",
+      "https://raw.githubusercontent.com/earendil-works/pi/faac585884ae2c013a6b1400f3e9e77f10b34bac/LICENSE"
+    ],
     "file": "earendil-works-pi-telemetry.txt"
   },
   {
     "name": "@earendil-works/pi-schema",
-    "version": "1.6.0",
+    "version": "1.8.0",
     "declaredLicense": "MIT",
     "source": [
+      "https://raw.githubusercontent.com/earendil-works/pi/867444aa64f64a5dd69efe74a620530fa5fd37ea/LICENSE",
       "https://raw.githubusercontent.com/earendil-works/pi/faac585884ae2c013a6b1400f3e9e77f10b34bac/LICENSE",
-      "https://raw.githubusercontent.com/earendil-works/pi/faac585884ae2c013a6b1400f3e9e77f10b34bac/packages/schema/THIRD_PARTY_NOTICES/typebox-LICENSE"
+      "https://raw.githubusercontent.com/earendil-works/pi/867444aa64f64a5dd69efe74a620530fa5fd37ea/packages/schema/THIRD_PARTY_NOTICES/typebox-LICENSE"
     ],
     "file": "earendil-works-pi-schema.txt"
   },
