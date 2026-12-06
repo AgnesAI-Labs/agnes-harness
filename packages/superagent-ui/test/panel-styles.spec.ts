@@ -155,6 +155,21 @@ test('a narrow panel replaces the settings side list with one picker', async ({ 
   expect(overflow).toBeLessThanOrEqual(0)
 })
 
+for (const [group, label] of [
+  ['source', '来源'],
+  ['eval', '评估'],
+] as const)
+  test(`the wheel reaches the bottom of Settings ${label}`, async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 640 })
+    await openPanel(page, { route: { page: 'settings', query: { group } }, language: 'zh-CN' })
+    const history = page.getByRole('button', { name: '配置历史', exact: true })
+    await expect(history).toBeAttached()
+    await expect(history).not.toBeInViewport()
+    await page.getByRole('heading', { name: label, exact: true, level: 2 }).hover()
+    await page.mouse.wheel(0, 3000)
+    await expect(history).toBeInViewport({ ratio: 1 })
+  })
+
 test('the offline state is the AGH empty state', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 900 })
   const opened = await openPanel(page, { route: { page: 'overview' }, language: 'zh-CN', offline: true })

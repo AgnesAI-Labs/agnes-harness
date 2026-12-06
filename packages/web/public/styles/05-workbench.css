@@ -22,7 +22,12 @@
     }
   }
   main[data-home-page="superagent"] main[role="tabpanel"] {
+    height: auto;
+    overflow: visible;
     padding: clamp(var(--s12), 2vw, var(--s16));
+  }
+  main[data-home-page="superagent"] .dt-settings-body .dt-field small {
+    overflow-wrap: anywhere;
   }
   /* The main area is focusable only as the skip link's target. A ring around the whole pane says
    nothing about where typing goes, so it draws none; the next Tab lands on a real control. */
