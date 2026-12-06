@@ -61,6 +61,13 @@ describe('mcpSearchExtension', () => {
 
     expect(tools.map((tool) => tool.name)).toEqual(['tool_search', 'tool_describe'])
     expect(hooks).toEqual(['context'])
+    const search = tools.find((tool) => tool.name === 'tool_search') as ToolDef
+    const properties = (schema: ToolDef['parameters'] | undefined) =>
+      Object.keys((schema as { properties?: Record<string, unknown> } | undefined)?.properties ?? {}).sort()
+    // Provider bytes stay on the historical description and query/limit schema. Execution still accepts source.
+    expect(search.description).not.toContain('finish loading')
+    expect(properties(search.parameters)).toEqual(['limit', 'query', 'source'])
+    expect(properties(search.modelParameters)).toEqual(['limit', 'query'])
   })
 
   it('tool_search reads through the given catalog hub, not some other index', async () => {
@@ -118,7 +125,7 @@ describe('mcpReadinessContext', () => {
           order: 118,
           delivery: 'live-note',
           content:
-            'MCP servers still connecting: Tracker, Wiki. Their tools are not available yet; they are offered from a later turn once the server connects.\n' +
+            'MCP servers still connecting: Tracker, Wiki. Their tools are not in this request yet. Call tool_search with the server name to wait for that catalog and use its tools in this turn.\n' +
             'MCP servers not connected now: Database. Their tools are not available now; do not wait for them, use other tools.',
         },
       ],

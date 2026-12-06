@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { SKILL_BUNDLE_FRONTMATTER_KEYS } from '@agnes/protocol'
+import { SKILL_BUNDLE_FRONTMATTER_KEYS, SKILL_BUNDLE_LIMITS } from '@agnes/protocol'
 import { isMap, isScalar, isSeq, parseDocument } from 'yaml'
 
 /** Explicit SKILL.md invocation. Omitted flags permit both surfaces. */
@@ -19,8 +19,10 @@ export type SkillFrontmatter = Readonly<{
 
 const MAX_FRONTMATTER_BYTES = 16 * 1024
 export const MAX_NAME_LENGTH = 128
-/** Agent Skills specification: description is 1–1024 characters. */
-export const MAX_DESCRIPTION_LENGTH = 1024
+/** Flat disk Skills still take the description from the first nonempty line, truncated here. */
+const FLAT_DESCRIPTION_LENGTH = 1024
+/** Complete bundles and Skill descriptors share this ceiling, in UTF-16 code units. */
+export const MAX_DESCRIPTION_LENGTH = SKILL_BUNDLE_LIMITS.descriptionChars
 
 const sha256 = (value: string): string => createHash('sha256').update(value).digest('hex')
 const FLAG_TRUE = new Set(['true', 'yes', 'on', '1'])
@@ -94,7 +96,7 @@ export function parseSkillDocument(
           .trim(),
       )
       .find(Boolean)
-      ?.slice(0, MAX_DESCRIPTION_LENGTH)
+      ?.slice(0, FLAT_DESCRIPTION_LENGTH)
     if (!name || !description) return undefined
     const parsed = parseSkillDocument(
       `---\nname: ${JSON.stringify(name)}\ndescription: ${JSON.stringify(description)}\n---\n`,

@@ -371,6 +371,7 @@ export async function createSession(
     children: Pick<SessionWorkspaceRuntimeTable, 'reserve'>
     invocation: WorkspaceInvocationPort
   }>,
+  settleRecoveryTools?: (signal?: AbortSignal) => Promise<void>,
 ): Promise<HostSession> {
   // 1 preset. The allowed-list check runs before resolvePreset, not folded into
   // checkPresetHardRequirements's own copy of it: resolvePreset raises its own E_PRESET_UNSUPPORTED
@@ -626,6 +627,15 @@ export async function createSession(
   // this line. That matters: resuming underneath a turn already running on that session would be two
   // writers to one program counter, which no lease is watching for.
   const tailRecovery = session.d.log.recovery
+  if (!tailRecovery && session.op() && settleRecoveryTools) {
+    try {
+      await settleRecoveryTools(opts.historySignal)
+      opts.historySignal?.throwIfAborted()
+    } catch (error) {
+      await session.close()
+      throw error
+    }
+  }
   const recovery = await session.resume(tailRecovery ? { mode: 'close' } : {})
   // `resumed` alone is not news - it says a turn was open, which a parked session is too. What the
   // caller is told about is work that was actually settled, which is what makes the report honest on

@@ -1,6 +1,7 @@
 import { defineTool } from '@agnes/plugin-runtime'
 import { Type } from '@sinclair/typebox'
 import { scoreToolIndexRows, type ToolIndexReader } from '../../../src/mcp/index-table.js'
+import type { McpCatalogHub, McpDiscoverySource } from '../../mcp-server/src/catalog-hub.js'
 import { modelVisibleSkill, type SkillRuntimeDiscovery } from '../../skills/src/runtime.js'
 
 const READ_ONLY = {
@@ -23,6 +24,155 @@ const capUtf8 = (value: string, bytes: number): string => {
 }
 
 const normalized = (value: string): string => value.trim().toLocaleLowerCase('en-US')
+const discoveryName = (value: string): string => value.normalize('NFKC').trim().toLowerCase()
+
+function discoveryMatches(source: McpDiscoverySource, query: string): boolean {
+  const label = discoveryName(source.label)
+  const id = discoveryName(source.id)
+  if (!query) return false
+  if (query === label || query === id) return true
+  return (label.length >= 2 && query.includes(label)) || (id.length >= 2 && query.includes(id))
+}
+
+function exactDiscoveryName(source: McpDiscoverySource, query: string): boolean {
+  return discoveryName(source.id) === query || discoveryName(source.label) === query
+}
+
+function canJoin(source: McpDiscoverySource): boolean {
+  const state = source.state()
+  return state === 'connecting' || state === 'ready'
+}
+
+/**
+ * One catalog to join. Exact id and display-name matches are taken from every configured source,
+ * including one that has failed, before any readiness filter. A unique exact name that is failed
+ * or later denied finishes this search; it must not fall through to a shorter live name. Several
+ * exact names stay unresolved in any connection state. An explicit source is that server alone.
+ * Partial matching runs only when nothing configured has the exact name, and only among sources
+ * that are still connecting or ready.
+ */
+function chosenCatalog(
+  sources: readonly McpDiscoverySource[],
+  query: string,
+  named: string,
+): McpDiscoverySource | undefined {
+  const exact = named
+    ? sources.filter((source) => exactDiscoveryName(source, named))
+    : query
+      ? sources.filter((source) => exactDiscoveryName(source, query))
+      : []
+  if (exact.length > 1) return undefined
+  const only = exact[0]
+  if (only) return canJoin(only) ? only : undefined
+  if (named || !query) return undefined
+  const partials = sources.filter((source) => canJoin(source) && discoveryMatches(source, query))
+  return partials.length === 1 ? partials[0] : undefined
+}
+
+const HARD_CATALOG = new Set(['E_STORAGE_FAULT', 'E_LEDGER_INTEGRITY', 'E_CLOSED', 'E_WRITER_LEASE'])
+
+function isAbortError(error: unknown): boolean {
+  return error instanceof Error && error.name === 'AbortError'
+}
+
+function hardCatalogError(error: unknown): boolean {
+  if (isAbortError(error)) return true
+  const code =
+    error && typeof error === 'object' && 'code' in error ? (error as { code?: unknown }).code : undefined
+  return typeof code === 'string' && HARD_CATALOG.has(code)
+}
+
+type CatalogPorts = {
+  admitMcpCatalog?(serverId: string): Promise<void>
+  authorizeMcpCatalog?(serverId: string): boolean
+  watchMcpCatalog?(serverId: string, onWithdrawn: () => void): () => void
+}
+
+/**
+ * Wait for one connecting catalog. A live authority subscription ends this search's wait only:
+ * the caller signal, the catalog connection, and that connection's original deadline stay as they were.
+ */
+async function waitForNamedCatalog(
+  match: McpDiscoverySource,
+  signal: AbortSignal,
+  tools: CatalogPorts,
+): Promise<void> {
+  if (match.state() !== 'connecting' || !match.waitForCatalog) return
+  const watch = tools.watchMcpCatalog
+  if (!watch) {
+    await match.waitForCatalog(signal)
+    return
+  }
+  let withdrawn = false
+  let wake: (() => void) | undefined
+  const stop = watch(match.id, () => {
+    withdrawn = true
+    wake?.()
+  })
+  const release = new AbortController()
+  let finish = (): void => undefined
+  try {
+    const stillAuthorized = !tools.authorizeMcpCatalog || tools.authorizeMcpCatalog(match.id)
+    if (withdrawn || !stillAuthorized) return
+    const child = AbortSignal.any([signal, release.signal])
+    const lost = new Promise<void>((resolve) => {
+      finish = () => {
+        release.abort()
+        resolve()
+      }
+      wake = finish
+      if (withdrawn) finish()
+    })
+    const waiting = match.waitForCatalog(child).then(
+      () => undefined,
+      (error: unknown) => {
+        if (withdrawn && !signal.aborted && isAbortError(error)) return undefined
+        throw error
+      },
+    )
+    // The loser can still reject after the race returns. Observe it so withdrawal cannot surface later.
+    void waiting.catch(() => undefined)
+    await Promise.race([waiting, lost])
+  } finally {
+    wake = undefined
+    finish()
+    stop()
+    release.abort()
+  }
+}
+
+/** Join one uniquely named connecting catalog, then admit its tools into this turn. */
+async function joinDiscoveredCatalog(
+  index: ToolIndexReader & Pick<McpCatalogHub, 'discoverySources'>,
+  args: { query: string; source?: string },
+  ctx: {
+    signal: AbortSignal
+    tools: {
+      list(): { name: string }[]
+    } & CatalogPorts
+  },
+): Promise<void> {
+  const sources = index.discoverySources?.() ?? []
+  if (!sources.length || !ctx.tools.admitMcpCatalog) return
+  const query = discoveryName(args.query)
+  const named = discoveryName(args.source ?? '')
+  // Authority is applied to this choice only. A denied or failed exact name must not fall through.
+  const match = chosenCatalog(sources, query, named)
+  if (!match) return
+  // Session authority decides before this search waits on a host-wide catalog.
+  if (ctx.tools.authorizeMcpCatalog && !ctx.tools.authorizeMcpCatalog(match.id)) return
+  try {
+    await waitForNamedCatalog(match, ctx.signal, ctx.tools)
+  } catch (error) {
+    if (hardCatalogError(error)) throw error
+    // A failed catalog still leaves the ordinary search result.
+  }
+  ctx.signal.throwIfAborted()
+  if (match.state() !== 'ready') return
+  if (ctx.tools.authorizeMcpCatalog && !ctx.tools.authorizeMcpCatalog(match.id)) return
+  // Core drops a call that committed nothing. An unexpected admission failure is not that case.
+  await ctx.tools.admitMcpCatalog(match.id)
+}
 
 const asksForSkills = (query: string): boolean => {
   const input = normalized(query)
@@ -82,21 +232,45 @@ function matchingSkills(runtime: SkillRuntimeDiscovery | undefined, query: strin
     .map(({ skill }) => skill)
 }
 
-export const toolSearchTool = (index: ToolIndexReader, skills?: SkillRuntimeDiscovery) =>
+const SEARCH_DESCRIPTION =
+  'Search all available tools and ready Skills by name, description or parameter keywords. Call skill_read with the exact Skill name. Use tool_describe to load deferred tool schemas; each result reports availability in the current model request.'
+
+// The model keeps the historical query/limit schema. `source` stays on the execution schema so a
+// caller can name one server without rewriting provider bytes for sessions that never search MCP.
+const SEARCH_MODEL_PARAMETERS = Type.Object(
+  {
+    query: Type.String({ minLength: 1, maxLength: 256 }),
+    limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 20 })),
+  },
+  { additionalProperties: false },
+)
+
+export const toolSearchTool = (
+  index: ToolIndexReader & Pick<McpCatalogHub, 'discoverySources'>,
+  skills?: SkillRuntimeDiscovery,
+) =>
   defineTool({
     name: 'tool_search',
-    description:
-      'Search all available tools and ready Skills by name, description or parameter keywords. Call skill_read with the exact Skill name. Use tool_describe to load deferred tool schemas; each result reports availability in the current model request.',
+    description: SEARCH_DESCRIPTION,
     parameters: Type.Object(
       {
         query: Type.String({ minLength: 1, maxLength: 256 }),
+        source: Type.Optional(
+          Type.String({
+            minLength: 1,
+            maxLength: 128,
+            description: 'MCP server display name or id explicitly requested for this lookup',
+          }),
+        ),
         limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 20 })),
       },
       { additionalProperties: false },
     ),
+    modelParameters: SEARCH_MODEL_PARAMETERS,
     meta: READ_ONLY,
     async execute(args, ctx) {
-      const search = () => {
+      const search = async () => {
+        await joinDiscoveredCatalog(index, args, ctx)
         const limit = args.limit ?? 5
         const skillHits = matchingSkills(skills, args.query, limit)
         const exactSkill = skillHits.some((skill) => normalized(skill.name) === normalized(args.query))

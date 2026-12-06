@@ -16,6 +16,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { PluginView } from './admin-view.js'
 import { ExternalOperationResult, externalIssueText } from './external-operation-result.js'
 import { openPlugins, pluginPage, pluginPageId } from './route.js'
+import { skillImportReason } from './skill-import.js'
 
 type Text = (key: string, vars?: Readonly<Record<string, string | number>>) => string
 type Package = NonNullable<PackageListResult['externalPackages']>[number]
@@ -147,7 +148,9 @@ function LifecycleReview({
         </SettingsState>
       )}
       {(error || result?.message) && (
-        <SettingsState tone="error">{error || t(`skill.import.reason.${result?.message}`)}</SettingsState>
+        <SettingsState tone="error">
+          {error || skillImportReason(t, result?.message, result?.diagnostic)}
+        </SettingsState>
       )}
       {preview?.errorCode && !preview.outcomes && (
         <SettingsState tone="error">

@@ -3285,7 +3285,7 @@
         },
         "proposalId": { "type": "string", "maxLength": 128 },
         "name": { "type": "string", "maxLength": 128 },
-        "description": { "type": "string", "maxLength": 1024 },
+        "description": { "type": "string", "maxLength": 2048 },
         "digest": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
         "sourceDigest": { "type": "string", "maxLength": 256 },
         "resolvedSource": { "$ref": "#/$defs/PackageSource" },
@@ -3297,6 +3297,17 @@
         "revision": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
         "phase": { "type": "string", "maxLength": 128 },
         "message": { "type": "string", "maxLength": 1024 },
+        "diagnostic": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "file": { "type": "string", "minLength": 1, "maxLength": 2048 },
+            "field": { "type": "string", "minLength": 1, "maxLength": 128 },
+            "actual": { "type": "integer", "minimum": 0 },
+            "limit": { "type": "integer", "minimum": 1 },
+            "unit": { "enum": ["bytes", "depth", "entries", "files", "path"] }
+          }
+        },
         "environment": {
           "type": "array",
           "maxItems": 32,

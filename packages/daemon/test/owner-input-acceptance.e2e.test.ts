@@ -32,9 +32,10 @@ describe.skipIf(process.platform === 'win32')('owner input admission on a real d
       try {
         await work()
       } catch (error) {
-        throw new Error(`${String(error)}\nSource daemon stderr:\n${h.stderr().slice(-6000)}`, {
-          cause: error,
-        })
+        throw new Error(
+          `${String(error)}\nSource daemon stderr:\n${h.stderr().slice(-6000)}\nLogs:\n${h.logTails()}`,
+          { cause: error },
+        )
       }
     }
 

@@ -96,6 +96,8 @@ export type HostOptions = Omit<AssembleDeps, 'audit' | 'loader'> & {
   autoTitleEligible?: AutoTitleEligibility
   /** Host-private per-binding runtime constructor. Required for authenticated multi-workspace opens. */
   openWorkspaceRuntime?: Assembled['openWorkspaceRuntime']
+  /** Join in-flight MCP catalogs before resuming an unfinished turn. Not an assembly setting. */
+  settleRecoveryTools?: (signal?: AbortSignal) => Promise<void>
 }
 
 export interface Host extends HostManagement {
@@ -309,8 +311,9 @@ async function createHostInstance(profile: ResolvedProfile, opts: HostOptions): 
   }
   audit.write({ kind: 'profile.resolved', detail: { hash: profile.hash, chain: profile.chain } })
   const workspaceRuntimes = new SessionWorkspaceRuntimeTable((key) => a.kernel.get(key)?.yolo === true)
+  const { settleRecoveryTools, ...assemblyOptions } = opts
   const a = await assemble(profile, {
-    ...opts,
+    ...assemblyOptions,
     loader,
     audit,
     workspaceInvocationFor: (sessionKey) => workspaceRuntimes.invocation(sessionKey),
@@ -687,7 +690,7 @@ async function createHostInstance(profile: ResolvedProfile, opts: HostOptions): 
         }
         let s: HostSession
         try {
-          s = await openSession(profile, a, o, audit, workspace)
+          s = await openSession(profile, a, o, audit, workspace, settleRecoveryTools)
           try {
             await computerUse?.setSessionYolo({ key: s.key, lane: s.lane }, s.yolo)
           } catch (error) {

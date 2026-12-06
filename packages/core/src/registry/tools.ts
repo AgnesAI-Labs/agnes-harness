@@ -375,7 +375,7 @@ function attestExecutionDomain(meta: ToolSource): ExecutionDomain {
   return domain
 }
 
-function fingerprintToolDefinition(def: ToolDef, meta: ToolSource): string {
+export function fingerprintToolDefinition(def: ToolDef, meta: ToolSource): string {
   if (def.classify) {
     if (
       !presentString(meta.packageIdentity, IDENTITY_LIMIT) ||

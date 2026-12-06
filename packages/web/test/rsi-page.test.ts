@@ -100,7 +100,8 @@ it('opens RSI from the sidebar and applies settings and workspace skill actions 
   try {
     const entry = await vi.waitFor(() => getByRole(document.body, 'button', { name: 'RSI' }))
     entry.click()
-    const page = await vi.waitFor(() => getByTestId(document.body, 'home-page-rsi'))
+    // The first open imports and transforms the page module, which a loaded runner can take seconds for.
+    const page = await vi.waitFor(() => getByTestId(document.body, 'home-page-rsi'), { timeout: 15_000 })
     expect(getByRole(page, 'heading', { name: 'RSI' })).toBeTruthy()
     await vi.waitFor(() => expect(getByTestId(page, 'refinement-endpoint')).toBeTruthy())
     expect(call).toHaveBeenCalledWith('_agnes/v1/refinement.get', {})

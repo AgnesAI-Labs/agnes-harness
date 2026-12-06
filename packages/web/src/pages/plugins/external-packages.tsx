@@ -22,6 +22,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { PluginView } from './admin-view.js'
 import { ExternalOperationResult } from './external-operation-result.js'
 import { openPlugins, pluginPage, pluginPageId } from './route.js'
+import { skillImportReason } from './skill-import.js'
 
 type ExternalPackage = NonNullable<PackageListResult['externalPackages']>[number]
 type Text = (key: string, vars?: Readonly<Record<string, string | number>>) => string
@@ -310,7 +311,9 @@ function ExternalPackageDetail({ item, view, t }: { item: ExternalPackage; view:
         />
       </SettingsDetails>
       {(error || result.message) && (
-        <SettingsState tone="error">{error || t(`skill.import.reason.${result.message}`)}</SettingsState>
+        <SettingsState tone="error">
+          {error || skillImportReason(t, result.message, result.diagnostic)}
+        </SettingsState>
       )}
       {confirmed && <SettingsState tone="error">{t('external.uninstallHelp')}</SettingsState>}
       <SettingsToolbar>

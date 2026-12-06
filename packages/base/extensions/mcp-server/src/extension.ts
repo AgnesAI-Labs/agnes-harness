@@ -4,7 +4,7 @@ import type { McpServerConfig } from '../../../src/mcp/config.js'
 import { connectMcp } from '../../../src/mcp/connect.js'
 import type { McpConnection } from '../../../src/mcp/register.js'
 import { registerRemoteToolsStrict } from '../../../src/mcp/register.js'
-import type { McpCatalogHub } from './catalog-hub.js'
+import type { McpCatalogHub, McpDiscoverySource } from './catalog-hub.js'
 import {
   type ConnectionStatusEvent,
   RECONNECT_DEFAULTS,
@@ -16,6 +16,8 @@ export type McpServerExtensionDeps = Readonly<{
   /** Host-private hub created once at assembly (D110'); the same handle is shared by every MCP row
    * and by `agnes/mcp-search`. */
   catalogHub: McpCatalogHub
+  /** Lets tool discovery join this row's first catalog attempt. */
+  discovery?: Readonly<{ label: string; startupWaitMs?: number }>
   /** The server's name as the user configured it; the model is told it when the server is not ready. */
   displayName?: string
   /** Overridable for tests; production wiring binds this to `connectMcp` (src/mcp/connect.ts). */
@@ -79,6 +81,7 @@ export function mcpServerExtension(cfg: McpServerConfig, deps: McpServerExtensio
       // This row instance's identity in the catalog hub: an update replaces the row under the same
       // server id, and only the instance that made the current claim may release it.
       const claimant = {}
+      let discoveryState: ReturnType<McpDiscoverySource['state']> = 'connecting'
       const connect =
         deps.connect ??
         ((config: McpServerConfig, signal: AbortSignal) => connectMcp(config, undefined, { signal }))
@@ -101,6 +104,8 @@ export function mcpServerExtension(cfg: McpServerConfig, deps: McpServerExtensio
             }),
           sleep: abortableSleep,
           onStatus: (event) => {
+            discoveryState =
+              event.state === 'ready' ? 'ready' : event.state === 'unavailable' ? 'failed' : 'connecting'
             deps.catalogHub.readiness(cfg.id, claimant, {
               name: deps.displayName ?? cfg.id,
               state: event.state === 'unavailable' ? 'failed' : event.state,
@@ -116,12 +121,43 @@ export function mcpServerExtension(cfg: McpServerConfig, deps: McpServerExtensio
       // already reports failures through `deps.log`, so this exists purely to keep it quiet.
       void handle.ready.catch(() => undefined)
       deps.onFirstAttempt?.(handle.ready)
+      const discovery = deps.discovery
+      const deadline = performance.now() + (discovery?.startupWaitMs ?? 0)
+      const untrackDiscovery =
+        discovery &&
+        deps.catalogHub.trackDiscoverySource?.({
+          id: cfg.id,
+          label: discovery.label,
+          state: () => discoveryState,
+          ...(discovery.startupWaitMs === undefined
+            ? {}
+            : {
+                waitForCatalog: async (signal) => {
+                  signal.throwIfAborted()
+                  const remaining = deadline - performance.now()
+                  if (remaining <= 0 || discoveryState !== 'connecting') return
+                  const timeout = new AbortController()
+                  try {
+                    await Promise.race([
+                      handle.ready,
+                      abortableSleep(remaining, AbortSignal.any([signal, timeout.signal])),
+                    ])
+                  } catch (error) {
+                    if (signal.aborted) throw error
+                  } finally {
+                    timeout.abort()
+                  }
+                  signal.throwIfAborted()
+                },
+              }),
+        })
 
       let disposed = false
       let disposal: Promise<void> | undefined
       return () => {
         if (disposed) return disposal
         disposed = true
+        untrackDiscovery?.()
         // `catalogHub.remove` must wait for `handle.dispose()` to fully drain the sync chain first --
         // an in-flight `sync` triggered by a last-second `tools/list_changed` could otherwise call
         // `onCatalog` (re-adding this server's rows) after an eager `remove()` already ran, leaving a

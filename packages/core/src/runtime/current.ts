@@ -22,6 +22,12 @@ export type CurrentSessionRuntime = Readonly<{
   hooks: HookPort
   resources: ResourceRegistry
   runtimePromptPreloader?: RuntimePromptPreloader
+  /**
+   * An enabled trusted MCP catalog is mounted for this session and can publish tools. Connection
+   * state is not this fact: the catalog may still be connecting, or may become ready after the turn
+   * freezes its snapshot. Omission means this session has no such catalog.
+   */
+  mcpCatalogCanPublish?: boolean
 }>
 
 /**
@@ -31,4 +37,9 @@ export type CurrentSessionRuntime = Readonly<{
 export type CurrentRuntimeLookup = Readonly<{
   /** Missing scope means Core uses the session's assembly fallback registries and hook port. */
   current(sessionKey: string): CurrentSessionRuntime | undefined
+  /**
+   * Whether this session's owning catalog can publish tools. This answers even when `current` has
+   * no view, so a fallback registry still freezes the fact with the turn snapshot.
+   */
+  mcpCatalogCanPublish?(sessionKey: string): boolean
 }>
