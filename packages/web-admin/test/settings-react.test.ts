@@ -912,7 +912,7 @@ it('loads registered diagnostics independently of the plugin catalog with one tr
   }
 })
 
-it('loads bookmarked runtime details and re-reads them after a local plugin rescan', async () => {
+it('re-reads the runtime details after a local plugin rescan, not only the page around them', async () => {
   const host = document.createElement('div')
   host.id = 'config-form'
   host.dataset.runtimePage = 'diagnostics'
@@ -928,27 +928,14 @@ it('loads bookmarked runtime details and re-reads them after a local plugin resc
   diagnosticsFetch.mockImplementation(async () =>
     Response.json({ error: { message: 'off' } }, { status: 503 }),
   )
-  history.replaceState(null, '', '/?settings=diagnostics/runtime-details')
   try {
     await act(async () =>
       root.render(
-        createElement(SettingsPages, {
-          admin: adminOf(
-            {
-              runtime,
-              reloadLocal,
-              bundles: async () => ({ revision: 2, bundles: [], catalog: [], effect: 'restart-required' }),
-              composition: async () => {
-                throw new Error('off')
-              },
-              list: async () => {
-                throw new Error('off')
-              },
-            },
-            ['packages.activate'],
-          ),
-        }),
+        createElement(SettingsPages, { admin: adminOf({ runtime, reloadLocal }, ['packages.activate']) }),
       ),
+    )
+    await act(async () =>
+      host.querySelector<HTMLButtonElement>('[data-testid="plugin-diagnostics"]')?.click(),
     )
     await vi.waitFor(() => expect(host.querySelector('[data-testid="runtime-local-toggle"]')).not.toBeNull())
     const reads = runtime.mock.calls.length
@@ -964,7 +951,6 @@ it('loads bookmarked runtime details and re-reads them after a local plugin resc
   } finally {
     flushSync(() => root.unmount())
     host.remove()
-    history.replaceState(null, '', '/')
   }
 })
 
@@ -1006,12 +992,8 @@ it('opens the application adoption page in its stable group independently of the
       ['context', 'context'],
     ] as const)
       expect(settingsRoute(old)).toEqual({ id: 'models', anchor: `settings-subsection-${anchor}` })
-    for (const id of ['bundles', 'agent-fde', 'additional-combinations']) {
-      expect(settingsRoute(id)).toEqual({
-        id: 'diagnostics',
-        anchor: 'settings-subsection-runtime-details',
-      })
-    }
+    for (const id of ['bundles', 'agent-fde', 'additional-combinations'])
+      expect(settingsRoute(id)).toEqual({ id: 'diagnostics', anchor: 'settings-subsection-bundles' })
     expect(settingsSections.get('models')?.group).toBe('accounts')
     expect(settingsSections.get('diagnostics')?.group).toBe('advanced')
   } finally {
@@ -1019,14 +1001,13 @@ it('opens the application adoption page in its stable group independently of the
   }
 })
 
-it('keeps Security in Troubleshooting and opens the bundle list through Integrations', async () => {
+it('opens default bundles directly from diagnostics without waiting for the preset catalog', async () => {
   const form = document.createElement('div')
   form.id = 'config-form'
-  form.dataset.runtimePage = 'diagnostics'
+  form.dataset.runtimePage = 'models'
   const host = document.createElement('div')
   document.body.append(form, host)
   const root = createRoot(host)
-  history.replaceState(null, '', '/?settings=diagnostics')
   vi.stubGlobal('fetch', async () => Response.json({ error: { message: 'off' } }, { status: 503 }))
   const runtime = vi.fn(
     async (): Promise<RuntimeAdminSnapshot> => ({
@@ -1035,14 +1016,12 @@ it('keeps Security in Troubleshooting and opens the bundle list through Integrat
       localPluginFolders: { home: '/fixture/plugins', workspace: '/fixture/workspace' },
     }),
   )
-  const bundles: PluginAdminApi['bundles'] = async () => ({
+  const bundles = vi.fn(async () => ({
     revision: 2,
     bundles: [],
-    effect: 'restart-required',
-    catalog: [
-      { id: '@fixture/plugin#bundle', sourcePackage: '@fixture/plugin', displayName: 'Fixture bundle' },
-    ],
-  })
+    effect: 'restart-required' as const,
+    catalog: [],
+  }))
   try {
     await act(async () =>
       root.render(
@@ -1050,6 +1029,8 @@ it('keeps Security in Troubleshooting and opens the bundle list through Integrat
           admin: adminOf({
             runtime,
             bundles,
+            loops: async () => ({ loops: [], defaults: {}, revision: 1 }),
+            modelAdapters: async () => ({ modelAdapters: [] }),
             composition: async () => {
               throw new Error('off')
             },
@@ -1060,31 +1041,38 @@ it('keeps Security in Troubleshooting and opens the bundle list through Integrat
         }),
       ),
     )
-    const troubleshoot = host.querySelector<HTMLElement>('[data-testid="diagnostics-troubleshoot"]')
-    const security = troubleshoot?.querySelector<HTMLButtonElement>('[data-testid="sandbox-isolation"]')
-    expect(security?.textContent).toBe('Security')
-    expect(troubleshoot?.textContent).not.toContain('Technical details')
+    await vi.waitFor(() => expect(host.textContent).toContain('New session defaults'))
     expect(host.querySelector('[data-testid="settings-drill-bundles"]')).toBeNull()
-    await act(async () => security?.click())
-    expect(host.querySelector('[data-testid="settings-subpage-isolation"]:not([hidden])')).not.toBeNull()
-
+    const runtimeReads = runtime.mock.calls.length
+    runtime.mockRejectedValueOnce(new Error('Preset catalog unavailable'))
+    history.replaceState(null, '', '/?settings=diagnostics')
+    await act(async () =>
+      document.dispatchEvent(new CustomEvent('agnes:settings-page', { detail: 'diagnostics' })),
+    )
+    const drill = host.querySelector<HTMLButtonElement>(
+      '[data-testid="diagnostics-troubleshoot"] [data-testid="settings-drill-bundles"]',
+    )
+    if (!drill) throw new Error('bundle drill missing from Troubleshooting')
+    expect(drill.id).toBe('settings-subsection-bundles')
+    expect(drill.textContent).toBe('Default bundles for new sessions')
+    expect(bundles).not.toHaveBeenCalled()
+    expect(runtime.mock.calls).toHaveLength(runtimeReads)
+    await act(async () => drill.click())
+    const panel = host.querySelector(
+      '[data-testid="settings-subpage-bundles"]:not([hidden]) [data-testid="bundles-panel"]',
+    )
+    expect(panel?.firstElementChild).toMatchObject({
+      tagName: 'P',
+      textContent:
+        'Bundles layer reusable plugin settings; Preset IDs identify permission profiles. These advanced defaults apply to all new sessions, including agents. Review the effective configuration before saving.',
+    })
+    expect(location.search).toBe('?settings=diagnostics/bundles')
+    await vi.waitFor(() => expect(host.querySelector('[data-testid="bundles-empty"]')).not.toBeNull())
     await act(async () =>
       host.querySelector<HTMLButtonElement>('[data-testid="settings-subpage-back"]')?.click(),
     )
-    const integrations = host.querySelector('[data-testid="diagnostics-runtime"]:not([hidden])')
-    const technical = integrations?.querySelector<HTMLButtonElement>('[data-testid="plugin-diagnostics"]')
-    expect(technical?.textContent).toBe('Technical details')
-    await act(async () => technical?.click())
-    const runtimeDetails = host.querySelector(
-      '[data-testid="settings-subpage-runtime-details"]:not([hidden])',
-    )
-    expect(runtimeDetails?.textContent).toContain('Preset IDs identify permission profiles')
-    await act(async () =>
-      runtimeDetails?.querySelector<HTMLButtonElement>('[data-testid="settings-drill-bundles"]')?.click(),
-    )
-    const panel = host.querySelector('[data-testid="settings-subpage-bundles"]:not([hidden])')
-    await vi.waitFor(() => expect(panel?.textContent).toContain('Fixture bundle'))
-    expect(new URL(location.href).searchParams.get('settings')).toBe('diagnostics/runtime-details/bundles')
+    await vi.waitFor(() => expect(drill.closest('[hidden]')).toBeNull())
+    expect(location.search).toBe('?settings=diagnostics')
   } finally {
     await act(async () => root.unmount())
     history.replaceState(null, '', '/')

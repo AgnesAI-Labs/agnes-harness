@@ -24,19 +24,18 @@ export function redirectFrameSettingsLink(
   return true
 }
 
-const BUNDLES_SETTINGS = ['diagnostics', 'runtime-details', 'bundles'] as const
-const LEGACY_COMPOSITION_HASH = '#settings-subsection-composition'
-
 /** Keep old bookmarks pointing at the panels that moved into Advanced & diagnostics. */
-function relocatedSettings(levels: readonly string[], compositionAnchor = false): readonly string[] {
+function relocatedSettings(levels: readonly string[], bundleAnchor = false): readonly string[] {
   const [page, panel, ...rest] = levels
   if (page === 'bundles' || page === 'agent-fde' || page === 'additional-combinations')
-    return [...BUNDLES_SETTINGS, ...levels.slice(1)]
-  if ((page === 'diagnostics' || page === 'models') && panel === 'bundles')
-    return [...BUNDLES_SETTINGS, ...rest]
-  if (page === 'diagnostics' && !panel && compositionAnchor) return BUNDLES_SETTINGS
-  if (page === 'security' && panel === 'isolation') return ['diagnostics', panel, ...rest]
-  return levels
+    return ['diagnostics', 'bundles', ...levels.slice(1)]
+  if (page === 'diagnostics') {
+    if (!panel && bundleAnchor) return ['diagnostics', 'bundles']
+    if (panel === 'runtime-details' && rest[0] === 'bundles') return ['diagnostics', ...rest]
+  }
+  return (page === 'security' && panel === 'isolation') || (page === 'models' && panel === 'bundles')
+    ? ['diagnostics', panel, ...rest]
+    : levels
 }
 
 export function needsSettingsSectionRoute(form: HTMLFormElement | null, section: string): boolean {
@@ -193,21 +192,21 @@ export function consumeSettingsLink(): { id: string; anchor: string } {
   const deferred = isDeferredCloudSettings()
   const address = searchParamRoute('settings')
   const url = localLocationUrl()
-  const compositionAnchor = url.hash === LEGACY_COMPOSITION_HASH
+  const bundleAnchor =
+    url.hash === '#settings-subsection-composition' || url.hash === '#settings-subsection-bundles'
   const levels = relocatedSettings(
     deferred ? (url.searchParams.get('settings')?.split('/').filter(Boolean) ?? []) : address.read(),
-    compositionAnchor,
+    bundleAnchor,
   )
   const requested = levels[0] ?? ''
   const route = settingsRoute(requested)
-  const replacedAnchor =
-    compositionAnchor && BUNDLES_SETTINGS.every((level, index) => levels[index] === level)
-  const subsection = !replacedAnchor && url.hash.startsWith('#settings-subsection-')
+  const consumeAnchor = bundleAnchor && requested === 'diagnostics' && levels[1] === 'bundles'
+  const subsection = !consumeAnchor && url.hash.startsWith('#settings-subsection-')
   const anchor = requested ? (subsection ? url.hash.slice(1) : (route.anchor ?? '')) : ''
   const currentHref = `${location.pathname}${location.search}${location.hash}`
   if (!deferred && requested) {
     const href = address.href(normalizeSettingsLevels(levels))
-    const nextHref = replacedAnchor ? href.slice(0, -LEGACY_COMPOSITION_HASH.length) : href
+    const nextHref = consumeAnchor ? href.slice(0, -url.hash.length) : href
     if (nextHref !== currentHref) {
       history.replaceState(history.state, '', nextHref)
       window.dispatchEvent(new Event(SETTINGS_ROUTE_EVENT))

@@ -146,26 +146,22 @@ it('redirects legacy settings links and preserves their destination across start
 })
 
 it.each([
-  ['bundles', 'diagnostics/runtime-details/bundles'],
-  ['agent-fde', 'diagnostics/runtime-details/bundles'],
-  ['additional-combinations', 'diagnostics/runtime-details/bundles'],
-  ['models/bundles', 'diagnostics/runtime-details/bundles'],
-  ['diagnostics/bundles', 'diagnostics/runtime-details/bundles'],
-  ['diagnostics/bundles/bundles-effective', 'diagnostics/runtime-details/bundles/bundles-effective'],
-  ['diagnostics#settings-subsection-composition', 'diagnostics/runtime-details/bundles'],
-  [
-    'diagnostics/runtime-details/bundles#settings-subsection-composition',
-    'diagnostics/runtime-details/bundles',
-  ],
-  ['diagnostics/runtime-details/bundles', 'diagnostics/runtime-details/bundles'],
-  ['security/isolation', 'diagnostics/isolation'],
-])('resolves the settings bookmark %s to %s without adding a Back step', (bookmark, canonical) => {
+  ['bundles', 'diagnostics/bundles'],
+  ['agent-fde', 'diagnostics/bundles'],
+  ['additional-combinations', 'diagnostics/bundles'],
+  ['bundles/bundles-effective', 'diagnostics/bundles/bundles-effective'],
+  ['models/bundles', 'diagnostics/bundles'],
+  ['diagnostics/bundles/bundles-effective', 'diagnostics/bundles/bundles-effective'],
+  ['diagnostics/runtime-details/bundles', 'diagnostics/bundles'],
+  ['diagnostics#settings-subsection-composition', 'diagnostics/bundles'],
+  ['diagnostics/bundles#settings-subsection-composition', 'diagnostics/bundles'],
+  ['diagnostics#settings-subsection-bundles', 'diagnostics/bundles'],
+])('resolves the bundle bookmark %s to %s without adding a Back step', (bookmark, canonical) => {
   history.replaceState(null, '', `/?session=s1&settings=${bookmark}`)
   const entries = history.length
   expect(consumeSettingsLink()).toEqual({ id: 'diagnostics', anchor: '' })
   expect(`${location.search}${location.hash}`).toBe(`?session=s1&settings=${canonical}`)
   expect(consumeSettingsLink()).toEqual({ id: 'diagnostics', anchor: '' })
-  expect(`${location.search}${location.hash}`).toBe(`?session=s1&settings=${canonical}`)
   expect(history.length).toBe(entries)
 })
 

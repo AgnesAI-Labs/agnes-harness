@@ -94,11 +94,9 @@ for (const [id, group, pane, navigationId, key, order] of [
  * cached when the subpage opens and revalidated on window focus.
  */
 function RuntimeDetails({ c, t }: { c: RuntimeSettingsContext; t: UiExtensionContext['t'] }) {
-  const { stack } = useSettingsSubpages()
-  const [visited, setVisited] = useState(false)
-  const read = visited || stack.includes('runtime-details')
+  const [open, setOpen] = useState(false)
   const resource = useResource(
-    read && c.api ? scopedResourceKey(c.api, 'settings:runtime:details') : undefined,
+    open && c.api ? scopedResourceKey(c.api, 'settings:runtime:details') : undefined,
     () => {
       if (!c.api) throw new Error('Admin unavailable')
       return c.api.runtime()
@@ -121,7 +119,7 @@ function RuntimeDetails({ c, t }: { c: RuntimeSettingsContext; t: UiExtensionCon
       data-testid="plugin-diagnostics"
       label={t('technicalDetails')}
       description={t('runtimeDetailsHelp')}
-      onClick={() => setVisited(true)}
+      onClick={() => setOpen(true)}
     >
       <SettingsBlock
         state={failed ? 'error' : busy && !snapshot ? 'loading' : undefined}
@@ -183,8 +181,6 @@ function RuntimeDetails({ c, t }: { c: RuntimeSettingsContext; t: UiExtensionCon
           </SettingsExpand>
         )}
       </SettingsBlock>
-      <p>{t('compositionDetailsHelp')}</p>
-      <BundlesPanel api={c.api} canSave={c.canSave} t={c.pluginText} presets={snapshot?.presets ?? []} />
     </SettingsDrill>
   )
 }
@@ -328,6 +324,7 @@ const definitions: readonly [
               </SettingsItem>
             )}
             <DiagnosticIsolation api={c.api} t={t} />
+            <BundlesPanel api={c.api} canSave={c.canSave} t={c.pluginText} />
             <SettingsDrill
               id="plugin-file-cleanup"
               data-testid="runtime-pins"
