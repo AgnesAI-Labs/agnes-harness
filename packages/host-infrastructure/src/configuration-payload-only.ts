@@ -4,6 +4,7 @@ import {
   API_KEY_PROVIDER_REGISTRY,
   callChatModalitiesImage,
   callOpenAiImages,
+  callOpenRouterImages,
   DEFAULT_VIDEO_TIMEOUT_MS,
   generateOpenAiVideo,
   getApiKeyProvider,
@@ -22,6 +23,7 @@ import {
 export {
   callChatModalitiesImage,
   callOpenAiImages,
+  callOpenRouterImages,
   DEFAULT_VIDEO_TIMEOUT_MS,
   generateOpenAiVideo,
   KNOWN_IMAGE_MODELS,

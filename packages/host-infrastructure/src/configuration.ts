@@ -137,6 +137,7 @@ export interface ConfigurationService {
   oauth?(input: ConfigOAuthInput, owner: object, signal: AbortSignal): Promise<ConfigOAuthResult>
   /** Local uploader only. Values are used to mask credentials in a transient trace copy. */
   telemetrySecrets?(): Promise<readonly string[]>
+  mediaAccounts?(): Promise<readonly ConfigAccount[]>
   get(): Promise<ConfigSnapshot>
   providers(): Promise<ConfigProvidersResult>
   test(input: ConfigTestInput, signal?: AbortSignal): Promise<ConfigTestResult>
@@ -210,6 +211,7 @@ type StoredConfiguration = {
   /** Defaults-only writes must preserve the existing YAML provider overlay. */
   inheritProvider?: true
 }
+const QWEN_PREVIEW_MODEL = 'qwen4-max-preview'
 const ACCOUNT = /^[a-z0-9][a-z0-9-]{0,47}$/
 function accountId(value: unknown): string {
   if (typeof value !== 'string' || !ACCOUNT.test(value)) throw new ConfigurationError('CONFIG_INVALID_INPUT')
@@ -641,12 +643,8 @@ export function createConfigurationService(
 ): ConfigurationService &
   SessionDefaultsConfigurationService &
   ChildEnginesConfigurationService &
-  Required<
-    Pick<
-      ConfigurationService,
-      'application' | 'saveApplication' | 'modelSlots' | 'saveModelSlots' | 'skin' | 'saveSkin'
-    >
-  > {
+  Required<Pick<ConfigurationService, 'mediaAccounts' | 'modelSlots' | 'saveModelSlots'>> &
+  Required<Pick<ConfigurationService, 'application' | 'saveApplication' | 'skin' | 'saveSkin'>> {
   const chatModels = compatible.chatModelPolicy(isChatModelId, knownModel)
   const home = resolve(options.home)
   if (!PROFILE.test(options.profile)) throw new ConfigurationError('CONFIG_INVALID_INPUT')
@@ -693,6 +691,13 @@ export function createConfigurationService(
     catalogueCache.set(cacheKey, next)
     return next
   }
+  const retiredQwenPreview = async (row: StoredAccount) => {
+    if (row.id !== 'qwen' || row.authType !== 'api-key') return
+    const selection = row.model === QWEN_PREVIEW_MODEL ? 'selected' : 'secondary'
+    if (selection === 'secondary' && !row.models.some(({ id }) => id === QWEN_PREVIEW_MODEL)) return
+    const { records } = await staticCatalogue(providerFor(row.id, row.authType))
+    if (!records.some(({ id }) => id === QWEN_PREVIEW_MODEL)) return selection
+  }
 
   const catalogFacts = (api: string, address: string, byId = true) =>
     readModelCatalogueFacts(API_KEY_PROVIDER_REGISTRY, staticCatalogue, api, address, byId)
@@ -738,6 +743,33 @@ export function createConfigurationService(
       configuredCredential(row.credentialRef, providerFor(row.id, row.authType), row.authType),
     )
 
+  const accountSnapshot = async (row: StoredAccount): Promise<ConfigAccount> => {
+    const entry = providerFor(row.id, row.authType)
+    const inputs = await catalogInputs(entry.api, row.baseUrl)
+    return {
+      accountId: row.accountId,
+      label: row.label,
+      providerId: row.id,
+      route: row.route,
+      baseUrl: row.baseUrl,
+      ...(row.networkTimeouts === undefined ? {} : { networkTimeouts: row.networkTimeouts }),
+      model: row.model,
+      models: compatible.declaresModels(entry)
+        ? chatModels.models(row.models, isPayloadOnlyEntry(entry), inputs)
+        : await staticCatalogue(entry)
+            .catch(() => ({ records: [] as ModelRecord[] }))
+            .then(({ records }) =>
+              row.models.map((saved) => {
+                const record = records.find((m) => m.id === saved.id)
+                return record ? configModel(record, saved) : structuredClone(saved)
+              }),
+            ),
+      enabled: row.enabled,
+      authType: row.authType,
+      ...(await credentialAvailability(row)),
+    }
+  }
+
   const snapshot = async (state: StoredConfiguration | undefined): Promise<ConfigSnapshot> => {
     if (!state)
       return {
@@ -749,34 +781,7 @@ export function createConfigurationService(
         defaultAccountId: null,
         effect: 'new-sessions',
       }
-    const accounts: ConfigAccount[] = await Promise.all(
-      state.accounts.map(async (row) => {
-        const entry = providerFor(row.id, row.authType)
-        const inputs = await catalogInputs(entry.api, row.baseUrl)
-        return {
-          accountId: row.accountId,
-          label: row.label,
-          providerId: row.id,
-          route: row.route,
-          baseUrl: row.baseUrl,
-          ...(row.networkTimeouts === undefined ? {} : { networkTimeouts: row.networkTimeouts }),
-          model: row.model,
-          models: compatible.declaresModels(entry)
-            ? chatModels.models(row.models, isPayloadOnlyEntry(entry), inputs)
-            : await staticCatalogue(entry)
-                .catch(() => ({ records: [] as ModelRecord[] }))
-                .then(({ records }) =>
-                  row.models.map((saved) => {
-                    const record = records.find((m) => m.id === saved.id)
-                    return record ? configModel(record, saved) : structuredClone(saved)
-                  }),
-                ),
-          enabled: row.enabled,
-          authType: row.authType,
-          ...(await credentialAvailability(row)),
-        }
-      }),
-    )
+    const accounts = await Promise.all(state.accounts.map(accountSnapshot))
     const selected = effectiveDefaultAccount(
       accounts,
       state.defaultAccountId,
@@ -1352,13 +1357,22 @@ export function createConfigurationService(
     async modelSlots() {
       return slotsSnapshot(await loadState())
     },
+    async mediaAccounts() {
+      const accounts = await Promise.all(
+        ((await loadState())?.accounts ?? []).map(async (row) => {
+          const retired = await retiredQwenPreview(row)
+          if (retired === 'selected') return undefined
+          if (!retired) return accountSnapshot(row)
+          return accountSnapshot({ ...row, models: row.models.filter(({ id }) => id !== QWEN_PREVIEW_MODEL) })
+        }),
+      )
+      return accounts.filter((account) => account !== undefined)
+    },
     /** Backend-only credential resolver for a configured account route; never exposed over RPC. */
-    async resolveRouteCredential(
-      route: string,
-    ): Promise<Readonly<{ baseUrl: string; apiKey: string; providerId: string }> | undefined> {
+    async resolveRouteCredential(route) {
       const state = await loadState()
       const row = state?.accounts.find((account) => account.route === route && account.enabled)
-      if (!row) return undefined
+      if (!row || (await retiredQwenPreview(row)) === 'selected') return undefined
       const cred = await readCredential(row.credentialRef)
       if (cred?.kind !== 'api-key' || !isUsableCredential(cred.value)) return undefined
       return { baseUrl: row.baseUrl, apiKey: cred.value.trim(), providerId: row.id }
@@ -1462,44 +1476,34 @@ export function createConfigurationService(
         enabled.map(async (row) => {
           const entry = providerFor(row.id, row.authType)
           if (!(await credentialAvailability(row)).credentialConfigured) return []
+          if ((await retiredQwenPreview(row)) === 'selected') return []
           if (isPayloadOnlyEntry(entry)) {
             const effectiveRef = resolveLinkedCredentialRef(row.credentialRef, state.accounts)
             return effectiveRef ? [payloadOnlyRoute({ ...row, credentialRef: effectiveRef }, entry.api)] : []
           }
           if (compatible.isCompatibleEntry(entry))
             return [chatModels.compatibleRoute(row, entry.api, await catalogInputs(entry.api, row.baseUrl))]
-          const catalogue = await staticCatalogue(entry)
-          const byId = new Map(catalogue.records.map((record) => [record.id, record]))
-          const records: { record: ModelRecord; model: ConfigModel }[] = []
+          const byId = new Map((await staticCatalogue(entry)).records.map((record) => [record.id, record]))
+          const records: { record: ModelRecord; model: ConfigModel; api: string }[] = []
           // Saved catalogues can outlive individual upstream models. Don't publish missing
           // entries or alter the saved list; the selected model still has to resolve below.
           for (const model of row.models) {
             const record = byId.get(model.id)
-            if (record) records.push({ record, model })
+            if (!record) continue
+            const api = row.authType === 'oauth' && 'api' in record ? String(record.api) : entry.api
+            records.push({ record, model, api })
           }
           const selected = records.find(({ model }) => model.id === row.model)
           if (!selected) throw new ConfigurationError('CONFIG_MODEL_UNAVAILABLE')
-          const selectedApi =
-            row.authType === 'oauth' && 'api' in selected.record ? String(selected.record.api) : entry.api
-          const apis = [
-            selectedApi,
-            ...new Set(
-              records
-                .map(({ record }) =>
-                  row.authType === 'oauth' && 'api' in record ? String(record.api) : entry.api,
-                )
-                .filter((api) => api !== selectedApi),
-            ),
-          ]
-          return apis.map((api, index) => {
+          const apis = new Set([selected.api])
+          for (const { api } of records) apis.add(api)
+          return Array.from(apis, (api, index) => {
             const route =
               index === 0
                 ? row.route
                 : `${row.route}-${createHash('sha256').update(api).digest('hex').slice(0, 6)}`
             const models = records
-              .filter(({ record }) =>
-                row.authType === 'oauth' && 'api' in record ? record.api === api : entry.api === api,
-              )
+              .filter((item) => item.api === api)
               .map(({ record, model }) => {
                 const effective = applyModelConfiguration(cloneRecord(record, row.baseUrl, route), model)
                 if (effective.defaultSettings && !supportsModelSettings(effective, effective.defaultSettings))
