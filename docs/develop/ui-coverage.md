@@ -4,7 +4,7 @@ English | [简体中文](ui-coverage.zh-CN.md)
 
 This inventory covers the current plugin architecture, shared workbench and settings controls. It records available controls separately from backend support and browser acceptance. The product remains a developer preview. See [architecture](architecture.md), [provider architecture](architecture-plugins.md), [source map](source-map.md) and [Web guide](../guide/web.md).
 
-One settings shell owns group navigation, layout, keyboard tabs and `?settings=<section-id>` deep links. `/admin/plugins` redirects there. Everyday pages are General, Models, Permissions and Application; Models contains Run configuration; Advanced contains Jobs and Run diagnostics. Plugins and Automation have their own pages. Native accounts/resources retain their controllers through registry bridges. See [registry APIs](ui-extension-registries.md) and [terminology](ui-glossary.md).
+One settings shell owns group navigation, layout, keyboard tabs and `?settings=<section-id>` deep links. `/admin/plugins` redirects there. Everyday pages are General, Models, Permissions and Application. Models contains Run configuration, and Jobs opens from Advanced & diagnostics. Plugins and Automation have their own pages. Native accounts/resources retain their controllers through registry bridges. See [registry APIs](ui-extension-registries.md) and [terminology](ui-glossary.md).
 
 | Architectural capability | UI exposure and operation | Limits / acceptance evidence still needed |
 | --- | --- | --- |

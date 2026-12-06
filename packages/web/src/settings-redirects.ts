@@ -29,6 +29,7 @@ function relocatedSettings(levels: readonly string[], bundleAnchor = false): rea
   const [page, panel, ...rest] = levels
   if (page === 'bundles' || page === 'agent-fde' || page === 'additional-combinations')
     return ['diagnostics', 'bundles', ...levels.slice(1)]
+  if (page === 'background-jobs') return ['diagnostics', 'background-jobs', ...levels.slice(1)]
   if (page === 'diagnostics') {
     if (!panel && bundleAnchor) return ['diagnostics', 'bundles']
     if (panel === 'runtime-details' && rest[0] === 'bundles') return ['diagnostics', ...rest]

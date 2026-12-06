@@ -15,6 +15,7 @@ import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { PluginAdminApi } from '../src/admin/plugins/api.js'
+import { bindJobsSessions } from '../src/settings/jobs-api.js'
 import { type SettingsAdmin, SettingsPages } from '../src/settings/pages.js'
 import { createSettingsController } from '../src/settings.js'
 
@@ -1075,6 +1076,80 @@ it('opens default bundles directly from diagnostics without waiting for the pres
     expect(location.search).toBe('?settings=diagnostics')
   } finally {
     await act(async () => root.unmount())
+    history.replaceState(null, '', '/')
+    vi.unstubAllGlobals()
+  }
+})
+
+it('opens Jobs from the Diagnostics row only while an authenticated session source is bound', async () => {
+  const form = document.createElement('div')
+  form.id = 'config-form'
+  form.dataset.runtimePage = 'diagnostics'
+  const host = document.createElement('div')
+  form.append(host)
+  document.body.append(form)
+  const root = createRoot(host)
+  const list = vi.fn(async () => [])
+  const source = { list, call: async () => ({ jobs: [], completions: [] }), current: () => undefined }
+  const row = '[data-testid="diagnostics-troubleshoot"] [data-testid="diagnostics-open-jobs"]'
+  const panel = '[data-testid="jobs-panel"]'
+  const address = '?settings=diagnostics/background-jobs'
+  let release: (() => void) | undefined
+  vi.stubGlobal('fetch', diagnosticsFetch)
+  try {
+    history.replaceState(null, '', address)
+    await act(async () => root.render(createElement(SettingsPages, { admin: adminOf({}) })))
+    expect(location.search).toBe('?settings=diagnostics')
+    expect(host.querySelector(row)).toBeNull()
+    expect(host.querySelector(panel)).toBeNull()
+
+    await act(async () => {
+      const releasePrevious = bindJobsSessions({ ...source })
+      release = bindJobsSessions(source)
+      releasePrevious()
+    })
+    const drill = host.querySelector(row)
+    if (!(drill instanceof HTMLButtonElement)) throw new Error('Jobs row is not a button')
+    expect(drill.textContent).toBe('Jobs')
+    expect(host.querySelector(panel)).toBeNull()
+    expect(list).not.toHaveBeenCalled()
+    await act(async () => {
+      drill.focus()
+      drill.querySelector<HTMLElement>('.agnes-settings-item-label')?.click()
+    })
+    expect(location.search).toBe(address)
+    const openedPanel = `[data-testid="settings-subpage-background-jobs"]:not([hidden]) ${panel}`
+    expect(host.querySelector(openedPanel)).not.toBeNull()
+    const header = host.querySelector('[data-testid="settings-subpage-header"]')
+    expect(header?.querySelector('h2')?.textContent).toBe('Jobs')
+    expect(header?.querySelector('[data-testid="settings-subpage-back"]')?.textContent).toBe(
+      'Advanced & diagnostics',
+    )
+    const emptyBack = host.querySelector<HTMLButtonElement>('[data-testid="jobs-back-diagnostics"]')
+    if (!emptyBack) throw new Error('Jobs empty-state Back is missing')
+    await act(async () => {
+      emptyBack.focus()
+      emptyBack.click()
+    })
+    await vi.waitFor(() => expect(document.activeElement).toBe(drill))
+    expect(location.search).toBe('?settings=diagnostics')
+    expect(host.querySelector(panel)).toBeNull()
+
+    await act(async () => {
+      history.replaceState(null, '', address)
+      window.dispatchEvent(new PopStateEvent('popstate'))
+    })
+    expect(host.querySelector(panel)?.closest('[hidden]')).toBeNull()
+    await act(async () =>
+      host.querySelector<HTMLButtonElement>('[data-testid="settings-subpage-back"]')?.click(),
+    )
+    expect(location.search).toBe('?settings=diagnostics')
+    expect(host.querySelector(panel)).toBeNull()
+    await act(async () => release?.())
+    expect(host.querySelector(row)).toBeNull()
+  } finally {
+    await act(async () => root.unmount())
+    release?.()
     history.replaceState(null, '', '/')
     vi.unstubAllGlobals()
   }

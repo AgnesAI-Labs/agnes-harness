@@ -11,6 +11,7 @@ const merged: Readonly<Record<string, readonly [string, string]>> = {
   'auto-review': ['security', 'auto-review'],
   'approval-rules': ['security', 'approval-rules'],
   isolation: ['diagnostics', 'isolation'],
+  'background-jobs': ['diagnostics', 'background-jobs'],
   // Subpages of Runtime configuration open from their rows.
   'prompt-preview': ['models', 'prompt-preview'],
   'agent-fde': ['diagnostics', 'bundles'],

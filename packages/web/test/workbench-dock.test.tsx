@@ -1,6 +1,6 @@
 /** @vitest-environment happy-dom */
 import { resolve } from 'node:path'
-import { settingsSections, workbenchNavigation, workbenchPanels } from '@agnes/web-client'
+import { workbenchNavigation, workbenchPanels } from '@agnes/web-client'
 import { renderRegion, unmountRegion } from '@agnes/web-ui'
 import { flushSync } from 'react-dom'
 import { expect, it, vi } from 'vitest'
@@ -513,13 +513,13 @@ it('shows a tab count beside the title and re-reads it when its source notifies'
   }
 })
 
-it('registers and retires the shared jobs client contribution without owning a backend', () => {
+it('keeps the terminal dock registered until its owning Jobs contribution is released', () => {
   const release = registerJobsClientContribution()
+  const releaseDuplicate = registerJobsClientContribution()
+  releaseDuplicate()
   expect(workbenchPanels.get('terminal')?.titleKey).toBe('workbench.terminal.title')
-  expect(settingsSections.get('background-jobs')?.runtimeCatalog).toBe(false)
   release()
   expect(workbenchPanels.get('terminal')).toBeUndefined()
-  expect(settingsSections.get('background-jobs')).toBeUndefined()
 })
 
 it('defers a session-switch unmount past the current task and cancels it when the dock renders again', async () => {

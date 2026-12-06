@@ -4,6 +4,7 @@ import { SETTINGS_ROUTE_EVENT } from '@agnes/web-ui'
 import { settingsRoute } from '@agnes/web-units'
 import { afterEach, expect, it, vi } from 'vitest'
 import {
+  applySettingsSectionRoute,
   clearSettingsLink,
   consumeSettingsLink,
   movedSettingsTarget,
@@ -49,6 +50,7 @@ it('leaves links to pages the dialog still owns, and to sidebar targets, for the
     'personalization',
     'execution',
     'custom-instructions',
+    'background-jobs',
   ]) {
     history.replaceState(null, '', `/?settings=${id}#keep`)
     expect(rewriteMovedSettingsLink()).toBeUndefined()
@@ -163,6 +165,32 @@ it.each([
   expect(`${location.search}${location.hash}`).toBe(`?session=s1&settings=${canonical}`)
   expect(consumeSettingsLink()).toEqual({ id: 'diagnostics', anchor: '' })
   expect(history.length).toBe(entries)
+})
+
+it.each(['background-jobs', 'diagnostics/background-jobs'])(
+  'opens the Jobs bookmark %s under Diagnostics without adding a Back step',
+  (bookmark) => {
+    history.replaceState(null, '', `/?session=s1&settings=${bookmark}`)
+    const entries = history.length
+    expect(consumeSettingsLink()).toEqual({ id: 'diagnostics', anchor: '' })
+    expect(location.search).toBe('?session=s1&settings=diagnostics/background-jobs')
+    expect(history.length).toBe(entries)
+  },
+)
+
+it('routes a requested Background Jobs section to Diagnostics and keeps the terminal aliases separate', () => {
+  expect(settingsRoute('background-jobs')).toEqual({
+    id: 'diagnostics',
+    anchor: 'settings-subsection-background-jobs',
+  })
+  history.replaceState(null, '', '/?session=s1')
+  expect(applySettingsSectionRoute('background-jobs')).toBe('diagnostics')
+  expect(location.search).toBe('?session=s1&settings=diagnostics/background-jobs')
+  for (const bookmark of ['jobs', 'terminal']) {
+    history.replaceState(null, '', `/?session=s1&settings=${bookmark}`)
+    expect(consumeSettingsLink()).toEqual({ id: 'jobs', anchor: '' })
+    expect(settingsRoute(bookmark)).toEqual({ id: 'jobs', terminal: true })
+  }
 })
 
 it('keeps a settings address readable across repeated startup reads', () => {

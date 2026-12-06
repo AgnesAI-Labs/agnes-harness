@@ -26,6 +26,7 @@ import { AutoReviewPanel } from './auto-review.js'
 import { ContextPanel } from './context.js'
 import { DiagnosticsPanel } from './diagnostics.js'
 import { ExamplesPanel } from './examples.js'
+import { useJobsAvailable } from './jobs-api.js'
 import { JobsPanel } from './jobs-panel.js'
 import { PermissionDefaults } from './permission-defaults.js'
 import { PinsPanel } from './pins.js'
@@ -184,6 +185,21 @@ function RuntimeDetails({ c, t }: { c: RuntimeSettingsContext; t: UiExtensionCon
     </SettingsDrill>
   )
 }
+
+function DiagnosticJobs({ t }: { t: UiExtensionContext['t'] }) {
+  const available = useJobsAvailable()
+  const { stack, back, close } = useSettingsSubpages()
+  useEffect(() => {
+    if (!available && stack.at(-1) === 'background-jobs') close()
+  }, [available, stack, close])
+  if (!available) return null
+  return (
+    <SettingsDrill id="background-jobs" data-testid="diagnostics-open-jobs" label={t('settings-shell.jobs')}>
+      <JobsPanel onBackToDiagnostics={back} />
+    </SettingsDrill>
+  )
+}
+
 function DiagnosticIsolation({
   api,
   t,
@@ -312,17 +328,7 @@ const definitions: readonly [
       <DiagnosticsPanel
         maintenance={
           <>
-            {settingsSections.get('background-jobs') && (
-              <SettingsItem label={t('settings-shell.jobs')}>
-                <Button
-                  appearance="link"
-                  data-testid="diagnostics-open-jobs"
-                  onClick={() => c.navigate('background-jobs')}
-                >
-                  {t('open')} <Icon name="chevron-right" />
-                </Button>
-              </SettingsItem>
-            )}
+            <DiagnosticJobs t={t} />
             <DiagnosticIsolation api={c.api} t={t} />
             <BundlesPanel api={c.api} canSave={c.canSave} t={c.pluginText} />
             <SettingsDrill
@@ -403,24 +409,3 @@ export const PLUGIN_ADMIN_PAGES: readonly SettingsSection[] = (
   runtimeCatalog: false,
   component: ({ context }) => render(context.data as RuntimeSettingsContext, context.t),
 }))
-
-/** Installed by the provider-independent jobs client contribution. */
-export function registerJobsSettingsContribution(): () => void {
-  if (settingsSections.get('background-jobs')) return () => undefined
-  return settingsSections.register({
-    id: 'background-jobs',
-    group: 'advanced',
-    order: 82,
-    icon: 'terminal',
-    runtimeCatalog: false,
-    titleKey: 'settings-shell.jobs',
-    groupTitleKey: 'settings-shell.advanced',
-    component: ({ context }) => (
-      <JobsPanel
-        onBackToDiagnostics={() =>
-          (context.data as RuntimeSettingsContext | undefined)?.navigate('diagnostics')
-        }
-      />
-    ),
-  })
-}

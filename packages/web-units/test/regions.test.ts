@@ -352,7 +352,7 @@ describe('independent core web-unit implementations', () => {
     expect(document.activeElement?.getAttribute('data-settings-section')).toBe('diagnostics')
     // The new navigation does not overwrite the old browser preference.
     expect(localStorage.getItem(ADVANCED_SETTINGS_STORAGE_KEY)).toBe('0')
-    // The background tasks page is gone: its links open the workbench terminal, like the terminal's.
+    // The `jobs` and `terminal` aliases still open the workbench terminal.
     for (const [index, id] of ['terminal', 'jobs'].entries()) {
       await act(async () => {
         form.dispatchEvent(new CustomEvent('agnes:settings-route', { detail: id, bubbles: true }))
@@ -539,20 +539,11 @@ describe('independent core web-unit implementations', () => {
         icon: 'diagnostics',
         order: 80,
       },
-      {
-        id: 'background-jobs',
-        group: 'advanced',
-        titleKey: 'settings-shell.jobs',
-        groupTitleKey: 'settings-shell.advanced',
-        icon: 'terminal',
-        order: 82,
-      },
     ]
     const localeLabels: Record<string, string> = {
       'settings-shell.railTitle': 'Settings',
       'settings-shell.page.diagnostics': 'Advanced & diagnostics',
       'settings-shell.advanced': 'Advanced & diagnostics',
-      'settings-shell.jobs': 'Jobs',
     }
     const options = {
       sections: { entries: () => entries, subscribe: () => () => undefined },
@@ -751,16 +742,13 @@ describe('independent core web-unit implementations', () => {
         expect(document.activeElement).toBe(remountedMobileManage)
         remountedMobileManage.remove()
 
-        // Fix 3: Mobile Jobs (background-jobs) displays "Jobs", distinct from parent Diagnostics ("Advanced & diagnostics"),
-        // and Security shares one unified title across locales.
-        form.dispatchEvent(new CustomEvent('agnes:settings-route', { detail: 'diagnostics', bubbles: true }))
-        expect(host.querySelector('#settings-content-slots > .agh-push-crumbs h2')?.textContent).toBe(
-          'Advanced & diagnostics',
-        )
+        // Mobile uses Diagnostics for the old Jobs section, rather than adding a separate top-level page.
         form.dispatchEvent(
           new CustomEvent('agnes:settings-route', { detail: 'background-jobs', bubbles: true }),
         )
-        expect(host.querySelector('#settings-content-slots > .agh-push-crumbs h2')?.textContent).toBe('Jobs')
+        expect(host.querySelector('#settings-content-slots > .agh-push-crumbs h2')?.textContent).toBe(
+          'Advanced & diagnostics',
+        )
         const { settingsShellLocaleCatalog } = await import('../src/locales/settings-shell.js')
         expect(settingsShellLocaleCatalog.en['settings-shell.page.security']).toBe(
           settingsShellLocaleCatalog.en['settings-shell.group.security'],
@@ -768,8 +756,6 @@ describe('independent core web-unit implementations', () => {
         expect(settingsShellLocaleCatalog['zh-CN']?.['settings-shell.page.security']).toBe(
           settingsShellLocaleCatalog['zh-CN']?.['settings-shell.group.security'],
         )
-        expect(settingsShellLocaleCatalog.en['settings-shell.jobs']).toBe('Jobs')
-        expect(settingsShellLocaleCatalog['zh-CN']?.['settings-shell.jobs']).toBe('作业')
 
         // Fix 2: Same-row pointer/touch return on mobile focuses #settings-back with data-pointer-focus="true",
         // while keyboard navigation clears it so the crisp solid keyboard focus ring appears.
