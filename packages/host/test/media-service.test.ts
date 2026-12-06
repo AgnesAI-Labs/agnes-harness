@@ -1,3 +1,4 @@
+import type { MediaImageRequest } from '@agnes/extension-api'
 import type { ConfigAccount, ModelSlotsSnapshot } from '@agnes/protocol'
 import { describe, expect, it } from 'vitest'
 import { buildMediaCatalog, MediaService, resolveMediaCandidates } from '../src/index.js'
@@ -234,7 +235,7 @@ describe('MediaCapabilityResolver & MediaService', () => {
       })
       const port = service.asPort()
       const signal = new AbortController().signal
-      const req =
+      const req: MediaImageRequest =
         path === '/images'
           ? {
               prompt: 'draw a cat',
