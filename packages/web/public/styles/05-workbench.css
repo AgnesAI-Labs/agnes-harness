@@ -21,6 +21,9 @@
       overflow: hidden;
     }
   }
+  main[data-home-page="superagent"] main[role="tabpanel"] {
+    padding: clamp(var(--s12), 2vw, var(--s16));
+  }
   /* The main area is focusable only as the skip link's target. A ring around the whole pane says
    nothing about where typing goes, so it draws none; the next Tab lands on a real control. */
   #main-content:focus {
