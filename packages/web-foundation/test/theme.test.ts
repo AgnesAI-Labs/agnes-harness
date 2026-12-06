@@ -265,22 +265,19 @@ describe('主题色偏好', () => {
     expect(readThemePalette(fakeStorage())).toBe(DEFAULT_PALETTE)
     expect(readThemePalette(fakeStorage({ [PALETTE_STORAGE_KEY]: 'sapphire' }))).toBe('graphite')
     expect(readThemePalette(fakeStorage({ [PALETTE_STORAGE_KEY]: 'LINEN' }))).toBe('graphite')
-  })
-
-  it('读写并应用三套内置主题色到根元素 data-agnes-palette', () => {
-    const storage = fakeStorage()
-    const root: { dataset: { agnesPalette?: string } } = { dataset: {} }
-    writeThemePalette(storage, 'linen')
-    expect(readThemePalette(storage)).toBe('linen')
-    applyThemePalette(root, 'linen')
-    expect(root.dataset.agnesPalette).toBe('linen')
-    writeThemePalette(storage, 'fjord')
-    expect(readThemePalette(storage)).toBe('fjord')
-    applyThemePalette(root, 'fjord')
-    expect(root.dataset.agnesPalette).toBe('fjord')
-    expect(isThemePalette('graphite')).toBe(true)
-    expect(isThemePalette('linen')).toBe(true)
-    expect(isThemePalette('fjord')).toBe(true)
     expect(isThemePalette('unknown')).toBe(false)
   })
+
+  it.each(['graphite', 'linen', 'fjord', 'agnes'] as const)(
+    '读写并应用 %s 主题色到根元素 data-agnes-palette',
+    (palette) => {
+      const storage = fakeStorage()
+      const root: { dataset: { agnesPalette?: string } } = { dataset: {} }
+      expect(isThemePalette(palette)).toBe(true)
+      writeThemePalette(storage, palette)
+      expect(readThemePalette(storage)).toBe(palette)
+      applyThemePalette(root, palette)
+      expect(root.dataset.agnesPalette).toBe(palette)
+    },
+  )
 })

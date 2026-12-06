@@ -3,11 +3,11 @@
 
 @layer tokens {
   /* ═══════════════════════════════════════════════════════════════════════
-     Built-in Restrained Theme Palettes (Light + Dark).
-     Three calibrated low-chroma palettes:
+     Built-in Theme Palettes (Light + Dark).
        - Graphite (default — neutral stone ink, calm charcoal emphasis)
        - Linen    (warm paper surfaces, muted sage-olive emphasis)
        - Fjord    (cool mist surfaces, desaturated slate-blue emphasis)
+       - Agnes    (Graphite neutrals, Agnes blue emphasis)
      All color literals live exclusively inside @layer tokens so external
      @layer skin overrides always take precedence without !important.
      ═══════════════════════════════════════════════════════════════════════ */
@@ -112,6 +112,7 @@
     --agnes-palette-linen-accent: #414c3f;
     --agnes-palette-fjord-surface: #f4f6f6;
     --agnes-palette-fjord-accent: #364f59;
+    --agnes-palette-agnes-accent: #3248af;
 
     /* Restrained elevation & neutral focus halos */
     --agnes-card-highlight: inset 0 0.5px 0 rgb(255 255 255 / 95%);
@@ -510,6 +511,37 @@
     --agnes-status-info-bg: #1f2d34;
     --agnes-status-info-solid: #92b2bf;
     --agnes-trace-badge-tool-text: #dec292;
+  }
+
+  /* ── Palette 4: Agnes accent on Graphite neutrals ── */
+  :root[data-agnes-palette="agnes"] {
+    --agnes-brand-primary: var(--agnes-palette-agnes-accent);
+    --agnes-brand-mark: var(--agnes-brand-primary);
+    --agnes-brand-focus-ring: var(--agnes-brand-primary);
+    --agnes-brand-emphasis-soft: #edf0fc;
+    --agnes-text-emphasis: #2b3e9a;
+    --agnes-bg-selected: #e2e7f9;
+
+    --agnes-input-border-focus: var(--agnes-brand-focus-ring);
+    --agnes-switch-checked-bg: var(--agnes-brand-primary);
+    --agnes-button-primary-bg: var(--agnes-brand-primary);
+    --agnes-button-primary-bg-hover: #293c94;
+    --agnes-menu-active-bg: var(--agnes-brand-primary);
+  }
+
+  .dark[data-agnes-palette="agnes"] {
+    --agnes-brand-primary: #9eaefb;
+    --agnes-brand-mark: #aab7ff;
+    --agnes-brand-focus-ring: var(--agnes-brand-primary);
+    --agnes-brand-emphasis-soft: #272d43;
+    --agnes-text-emphasis: #c0cbff;
+    --agnes-bg-selected: #2c344e;
+
+    --agnes-input-border-focus: var(--agnes-brand-focus-ring);
+    --agnes-switch-checked-bg: var(--agnes-brand-primary);
+    --agnes-button-primary-bg: var(--agnes-brand-primary);
+    --agnes-button-primary-bg-hover: #bec9ff;
+    --agnes-menu-active-bg: var(--agnes-brand-primary);
   }
 }
 

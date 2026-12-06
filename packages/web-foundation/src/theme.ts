@@ -125,18 +125,18 @@ export function applyTheme(root: ThemeRoot, theme: ResolvedTheme): void {
 }
 
 // ── Theme palette ──────────────────────────────────────────────────────
-// Three restrained built-in palettes; Graphite is the default. Applied pre-paint via `data-agnes-palette`.
+// Graphite is the default. The palette is applied pre-paint via `data-agnes-palette`.
 
-export type ThemePalette = 'graphite' | 'linen' | 'fjord'
+export const THEME_PALETTES = ['graphite', 'linen', 'fjord', 'agnes'] as const
+export type ThemePalette = (typeof THEME_PALETTES)[number]
 
 export const PALETTE_STORAGE_KEY = 'agnes-palette'
 export const DEFAULT_PALETTE: ThemePalette = 'graphite'
-export const THEME_PALETTES: readonly ThemePalette[] = ['graphite', 'linen', 'fjord']
 
 export type PaletteRoot = { dataset: { agnesPalette?: string } }
 
 export function isThemePalette(value: unknown): value is ThemePalette {
-  return typeof value === 'string' && THEME_PALETTES.includes(value as ThemePalette)
+  return THEME_PALETTES.some((palette) => palette === value)
 }
 
 export function readThemePalette(storage: Pick<Storage, 'getItem'>): ThemePalette {

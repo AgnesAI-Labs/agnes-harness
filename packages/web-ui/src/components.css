@@ -3608,7 +3608,8 @@
     border-radius: var(--radius-full);
     box-shadow: inset 0 0 0 1px var(--agnes-line-subtle);
   }
-  .agh-palette-thumbnail[data-palette="graphite"] {
+  .agh-palette-thumbnail[data-palette="graphite"],
+  .agh-palette-thumbnail[data-palette="agnes"] {
     background: var(--agnes-palette-graphite-surface);
   }
   .agh-palette-thumbnail[data-palette="graphite"] .agh-palette-thumbnail-swatch {
@@ -3625,6 +3626,9 @@
   }
   .agh-palette-thumbnail[data-palette="fjord"] .agh-palette-thumbnail-swatch {
     background: var(--agnes-palette-fjord-accent);
+  }
+  .agh-palette-thumbnail[data-palette="agnes"] .agh-palette-thumbnail-swatch {
+    background: var(--agnes-palette-agnes-accent);
   }
 
   /* Apple-style toggle switch built directly on the native checkbox input so contracts stay intact. */

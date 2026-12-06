@@ -95,7 +95,7 @@ export function SettingsStaticPane({
               </SettingsItem>
               <SettingsItem label={text('settings-shell.themeColor', '主题色')}>
                 <fieldset
-                  className="appearance-thumbs agnes-settings-fieldset"
+                  className="appearance-thumbs appearance-palette-thumbs agnes-settings-fieldset"
                   aria-label={text('settings-shell.themeColor', '主题色')}
                 >
                   <SettingsChoice
@@ -118,6 +118,13 @@ export function SettingsStaticPane({
                     value="fjord"
                     preview={<PaletteThumbnail palette="fjord" />}
                     label={<span>{text('settings-shell.themeFjord', '雾蓝')}</span>}
+                  />
+                  <SettingsChoice
+                    type="radio"
+                    name="agnes-palette"
+                    value="agnes"
+                    preview={<PaletteThumbnail palette="agnes" />}
+                    label={<span>Agnes</span>}
                   />
                 </fieldset>
               </SettingsItem>

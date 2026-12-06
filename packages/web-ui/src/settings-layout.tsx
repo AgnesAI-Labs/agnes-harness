@@ -568,8 +568,8 @@ export function SchemeThumbnail({ scheme }: { scheme: 'system' | 'light' | 'dark
   )
 }
 
-/** A miniature surface + emphasis swatch previewing one of the three built-in restrained palettes. */
-export function PaletteThumbnail({ palette }: { palette: 'graphite' | 'linen' | 'fjord' }) {
+/** A miniature surface and emphasis swatch previewing a built-in palette. */
+export function PaletteThumbnail({ palette }: { palette: 'graphite' | 'linen' | 'fjord' | 'agnes' }) {
   return (
     <span className="agh-palette-thumbnail" data-palette={palette} aria-hidden="true">
       <span className="agh-palette-thumbnail-swatch" />

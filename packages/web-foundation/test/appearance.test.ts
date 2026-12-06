@@ -562,12 +562,16 @@ describe('bindAppearance 主题色组', () => {
         <label><input type="radio" name="agnes-palette" value="graphite" /></label>
         <label><input type="radio" name="agnes-palette" value="linen" /></label>
         <label><input type="radio" name="agnes-palette" value="fjord" /></label>
+        <label><input type="radio" name="agnes-palette" value="agnes" /></label>
       </fieldset>
     `
     delete document.documentElement.dataset.agnesPalette
   })
 
-  it('默认回填 graphite，切换 linen / fjord 立即写存储并同步 data-agnes-palette', () => {
+  it.each([
+    ['linen', 'agnes'],
+    ['agnes', 'fjord'],
+  ])('默认回填 graphite，切换到 %s 后保存，并回填 %s', (selected, stored) => {
     const storage = fakeStorage()
     const controller = bindAppearance({ scope: document, root: document.documentElement, storage })
     const paletteRadio = (value: string): HTMLInputElement => {
@@ -576,12 +580,13 @@ describe('bindAppearance 主题色组', () => {
       return radio
     }
     expect(paletteRadio('graphite').checked).toBe(true)
-    paletteRadio('linen').checked = true
-    paletteRadio('linen').dispatchEvent(new Event('change'))
-    expect(storage.read(PALETTE_STORAGE_KEY)).toBe('linen')
-    expect(document.documentElement.dataset.agnesPalette).toBe('linen')
-    storage.setItem(PALETTE_STORAGE_KEY, 'fjord')
+    const input = paletteRadio(selected)
+    input.checked = true
+    input.dispatchEvent(new Event('change'))
+    expect(storage.read(PALETTE_STORAGE_KEY)).toBe(selected)
+    expect(document.documentElement.dataset.agnesPalette).toBe(selected)
+    storage.setItem(PALETTE_STORAGE_KEY, stored)
     controller.sync()
-    expect(paletteRadio('fjord').checked).toBe(true)
+    expect(paletteRadio(stored).checked).toBe(true)
   })
 })

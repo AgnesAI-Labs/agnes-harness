@@ -959,6 +959,14 @@
     justify-content: flex-end;
     gap: var(--s10);
   }
+  .appearance-palette-thumbs {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(3.125rem, 100%), 1fr));
+    gap: var(--s8);
+  }
+  .appearance-palette-thumbs .agh-palette-thumbnail {
+    max-width: 100%;
+  }
   .appearance-thumbs .appearance-option {
     flex-direction: column;
     align-items: center;

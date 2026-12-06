@@ -92,17 +92,11 @@ function declarationsOf(rule: Rule): Declaration[] {
 
 type Color = { rgb: [number, number, number]; alpha: number }
 type Theme = 'light' | 'dark'
-type Palette = 'graphite' | 'linen' | 'fjord'
+const PALETTE_OVERRIDES = ['linen', 'fjord', 'agnes'] as const
+type PaletteOverride = (typeof PALETTE_OVERRIDES)[number]
+type Palette = 'graphite' | PaletteOverride
 
-const PALETTES: readonly Palette[] = ['graphite', 'linen', 'fjord']
-const PALETTE_ROOT_SELECTORS = new Set<string>([
-  ':root',
-  '.dark',
-  ':root[data-agnes-palette="linen"]',
-  '.dark[data-agnes-palette="linen"]',
-  ':root[data-agnes-palette="fjord"]',
-  '.dark[data-agnes-palette="fjord"]',
-])
+const PALETTES: readonly Palette[] = ['graphite', ...PALETTE_OVERRIDES]
 
 const isBaseColor = (name: string): boolean => name.startsWith('--agnes-color-')
 const isThemedToken = (name: string): boolean =>
@@ -110,50 +104,41 @@ const isThemedToken = (name: string): boolean =>
 
 const lightTokens = new Map<string, string>()
 const darkTokens = new Map<string, string>()
-const paletteOverrides: Record<
-  Exclude<Palette, 'graphite'>,
-  { light: Map<string, string>; dark: Map<string, string> }
-> = {
+const paletteOverrides: Record<PaletteOverride, Record<Theme, Map<string, string>>> = {
   linen: { light: new Map(), dark: new Map() },
   fjord: { light: new Map(), dark: new Map() },
+  agnes: { light: new Map(), dark: new Map() },
 }
 const paletteTokens: Record<Palette, Record<Theme, Map<string, string>>> = {
   graphite: { light: new Map(), dark: new Map() },
   linen: { light: new Map(), dark: new Map() },
   fjord: { light: new Map(), dark: new Map() },
+  agnes: { light: new Map(), dark: new Map() },
+}
+const tokenSources = new Map<string, Map<string, string>>([
+  [':root', lightTokens],
+  ['.dark', darkTokens],
+])
+for (const name of PALETTE_OVERRIDES) {
+  tokenSources.set(`:root[data-agnes-palette="${name}"]`, paletteOverrides[name].light)
+  tokenSources.set(`.dark[data-agnes-palette="${name}"]`, paletteOverrides[name].dark)
 }
 
 function collectTokens(): void {
-  lightTokens.clear()
-  darkTokens.clear()
-  for (const name of ['linen', 'fjord'] as const) {
-    paletteOverrides[name].light.clear()
-    paletteOverrides[name].dark.clear()
-  }
+  for (const tokens of tokenSources.values()) tokens.clear()
   for (const rule of rules) {
     // 媒体查询里的 :root（reduced-motion 的 --transition）不属于主题 token 层。
     if (rule.atContext !== null) continue
-    const isLightRoot = rule.selector === ':root'
-    const isDarkRoot = rule.selector === '.dark'
-    const paletteMatch = rule.selector.match(/^(:root|\.dark)\[data-agnes-palette="(linen|fjord)"\]$/)
-    if (!isLightRoot && !isDarkRoot && !paletteMatch) continue
+    const tokens = tokenSources.get(rule.selector)
+    if (!tokens) continue
     for (const { property, value } of declarationsOf(rule)) {
-      if (!property.startsWith('--')) continue
-      if (paletteMatch) {
-        const [, mode, palette] = paletteMatch
-        const bucket = paletteOverrides[palette as Exclude<Palette, 'graphite'>]
-        ;(mode === '.dark' ? bucket.dark : bucket.light).set(property, value)
-      } else if (isDarkRoot) {
-        darkTokens.set(property, value)
-      } else {
-        lightTokens.set(property, value)
-      }
+      if (property.startsWith('--')) tokens.set(property, value)
     }
   }
   for (const [name, value] of lightTokens) if (!darkTokens.has(name)) darkTokens.set(name, value)
   paletteTokens.graphite.light = new Map(lightTokens)
   paletteTokens.graphite.dark = new Map(darkTokens)
-  for (const name of ['linen', 'fjord'] as const) {
+  for (const name of PALETTE_OVERRIDES) {
     paletteTokens[name].light = new Map([...lightTokens, ...paletteOverrides[name].light])
     paletteTokens[name].dark = new Map([...darkTokens, ...paletteOverrides[name].dark])
   }
@@ -238,6 +223,9 @@ const TEXT_PAIRS: Array<[string, string]> = [
   ['--agnes-text-tertiary', '--agnes-bg-hover'],
   ['--agnes-text-tertiary', '--agnes-bg-card'],
   ['--agnes-text-emphasis', '--agnes-bg-page'],
+  ['--agnes-brand-primary', '--agnes-bg-page'],
+  ['--agnes-brand-mark', '--agnes-bg-app-sidebar'],
+  ['--agnes-brand-mark', '--agnes-bg-app-content'],
   ['--agnes-text-primary', '--agnes-bg-app-content'],
   ['--agnes-text-secondary', '--agnes-bg-app-content'],
   ['--agnes-text-tertiary', '--agnes-bg-app-content'],
@@ -245,6 +233,7 @@ const TEXT_PAIRS: Array<[string, string]> = [
   ['--agnes-input-content-strong', '--agnes-input-surface'],
   ['--agnes-button-primary-content', '--agnes-button-primary-bg'],
   ['--agnes-button-primary-content', '--agnes-button-primary-bg-hover'],
+  ['--agnes-menu-active-text', '--agnes-menu-active-bg'],
   ['--agnes-status-warning-text', '--agnes-status-warning-bg'],
   ['--agnes-status-danger-text', '--agnes-status-danger-bg'],
   ['--agnes-status-success-text', '--agnes-bg-page'],
@@ -360,7 +349,7 @@ describe('style.css token 门禁', () => {
     expect(darkTokens.size).toBeGreaterThan(60)
   })
 
-  it('三套内置主题（Graphite / Linen / Fjord）深浅正文对比度都不低于 4.5:1', () => {
+  it('所有内置主题的深浅正文对比度都不低于 4.5:1', () => {
     const failures: string[] = []
     for (const palette of PALETTES) {
       for (const [fg, bg] of [
@@ -433,16 +422,18 @@ describe('style.css token 门禁', () => {
     expect(failures.join('\n')).toBe('')
   })
 
-  it('三套内置主题控件文本满足 4.5:1 AA、焦点环与开关滑块满足 3:1、且可交互态与禁用态表面层次分明', () => {
+  it('所有内置主题控件文本满足 4.5:1 AA、焦点与选择指示满足 3:1、且可交互态与禁用态表面层次分明', () => {
     const focusPairs: Array<[string, string]> = [
       ['--agnes-brand-focus-ring', '--agnes-bg-surface'],
       ['--agnes-brand-focus-ring', '--agnes-bg-page'],
       ['--agnes-input-border-focus', '--agnes-input-surface'],
       ['--agnes-input-border-focus', '--agnes-input-surface-focus'],
       ['--agnes-switch-checked-knob', '--agnes-switch-checked-bg'],
+      ['--agnes-switch-checked-bg', '--agnes-bg-surface'],
       ['--agnes-switch-knob', '--agnes-switch-track'],
       ['--agnes-switch-track', '--agnes-bg-surface'],
       ['--agnes-brand-primary', '--agnes-bg-selected'],
+      ['--agnes-menu-active-bg', '--agnes-bg-popover'],
     ]
     const controlTextPairs: Array<[string, string]> = [
       ['--agnes-text-primary', '--agnes-bg-control'],
@@ -507,12 +498,31 @@ describe('style.css token 门禁', () => {
     }
   })
 
+  it('Agnes 色样在深浅主题中均为 #3248af，浅色 Agnes 主色也使用该值', () => {
+    const agnesBlue: Color = { rgb: [50, 72, 175], alpha: 1 }
+    for (const palette of PALETTES) {
+      for (const theme of ['light', 'dark'] as const) {
+        expect(resolveColor('--agnes-palette-agnes-accent', theme, palette)).toEqual(agnesBlue)
+      }
+    }
+    expect(resolveColor('--agnes-brand-primary', 'light', 'agnes')).toEqual(agnesBlue)
+  })
+
+  it('Agnes 被选中的行保留可读的辅助文字', () => {
+    for (const theme of ['light', 'dark'] as const) {
+      expect(
+        contrast('--agnes-text-tertiary', '--agnes-bg-selected', theme, 1, '--agnes-bg-page', 'agnes'),
+        `agnes/${theme} selected row text`,
+      ).toBeGreaterThanOrEqual(4.5)
+    }
+  })
+
   it('组件层没有裸色值（mask 停靠点是唯一豁免）且 web-ui tokens 无残留亮蓝', () => {
     const violations: string[] = []
     const exemptions: string[] = []
     const bareColor = /#[0-9a-fA-F]{3,8}\b|rgba?\(|hsla?\(/
     for (const rule of rules) {
-      if (PALETTE_ROOT_SELECTORS.has(rule.selector)) continue
+      if (tokenSources.has(rule.selector)) continue
       for (const { property, value } of declarationsOf(rule)) {
         if (!bareColor.test(value)) continue
         const where = `${rule.selector} @${rule.line} { ${property}: ${value} }`
@@ -561,12 +571,13 @@ describe('style.css token 门禁', () => {
     expect([...dangling].sort().join('\n')).toBe('')
   })
 
-  it('深浅两套的主题 token 及 Linen / Fjord 覆盖名字成对', () => {
+  it('深浅两套的主题 token 及各内置主题的覆盖名字成对', () => {
     const light = [...lightTokens.keys()].filter(isThemedToken).sort()
     const dark = [...darkTokens.keys()].filter(isThemedToken).sort()
     expect(dark).toEqual(light)
-    for (const name of ['linen', 'fjord'] as const) {
+    for (const name of PALETTE_OVERRIDES) {
       const pLight = [...paletteOverrides[name].light.keys()].sort()
+      expect(pLight.length, `${name} light overrides`).toBeGreaterThan(0)
       const pDark = [...paletteOverrides[name].dark.keys()].sort()
       expect(pDark, `${name} light/dark override parity`).toEqual(pLight)
       for (const token of pLight) expect(lightTokens.has(token), `${name} unknown token ${token}`).toBe(true)
@@ -575,7 +586,7 @@ describe('style.css token 门禁', () => {
 
   it('组件规则不直接引用基础色层', () => {
     const violations = rules
-      .filter((rule) => !PALETTE_ROOT_SELECTORS.has(rule.selector))
+      .filter((rule) => !tokenSources.has(rule.selector))
       .filter((rule) => rule.body.includes('var(--agnes-color-'))
       .map((rule) => `${rule.selector} @${rule.line}`)
     expect(violations.join('\n')).toBe('')
