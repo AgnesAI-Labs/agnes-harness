@@ -912,7 +912,7 @@ it('loads registered diagnostics independently of the plugin catalog with one tr
   }
 })
 
-it('re-reads the runtime details after a local plugin rescan, not only the page around them', async () => {
+it('loads bookmarked runtime details and re-reads them after a local plugin rescan', async () => {
   const host = document.createElement('div')
   host.id = 'config-form'
   host.dataset.runtimePage = 'diagnostics'
@@ -928,14 +928,27 @@ it('re-reads the runtime details after a local plugin rescan, not only the page 
   diagnosticsFetch.mockImplementation(async () =>
     Response.json({ error: { message: 'off' } }, { status: 503 }),
   )
+  history.replaceState(null, '', '/?settings=diagnostics/runtime-details')
   try {
     await act(async () =>
       root.render(
-        createElement(SettingsPages, { admin: adminOf({ runtime, reloadLocal }, ['packages.activate']) }),
+        createElement(SettingsPages, {
+          admin: adminOf(
+            {
+              runtime,
+              reloadLocal,
+              bundles: async () => ({ revision: 2, bundles: [], catalog: [], effect: 'restart-required' }),
+              composition: async () => {
+                throw new Error('off')
+              },
+              list: async () => {
+                throw new Error('off')
+              },
+            },
+            ['packages.activate'],
+          ),
+        }),
       ),
-    )
-    await act(async () =>
-      host.querySelector<HTMLButtonElement>('[data-testid="plugin-diagnostics"]')?.click(),
     )
     await vi.waitFor(() => expect(host.querySelector('[data-testid="runtime-local-toggle"]')).not.toBeNull())
     const reads = runtime.mock.calls.length
@@ -951,6 +964,7 @@ it('re-reads the runtime details after a local plugin rescan, not only the page 
   } finally {
     flushSync(() => root.unmount())
     host.remove()
+    history.replaceState(null, '', '/')
   }
 })
 
@@ -992,10 +1006,12 @@ it('opens the application adoption page in its stable group independently of the
       ['context', 'context'],
     ] as const)
       expect(settingsRoute(old)).toEqual({ id: 'models', anchor: `settings-subsection-${anchor}` })
-    expect(settingsRoute('agent-fde')).toEqual({
-      id: 'diagnostics',
-      anchor: 'settings-subsection-composition',
-    })
+    for (const id of ['bundles', 'agent-fde', 'additional-combinations']) {
+      expect(settingsRoute(id)).toEqual({
+        id: 'diagnostics',
+        anchor: 'settings-subsection-runtime-details',
+      })
+    }
     expect(settingsSections.get('models')?.group).toBe('accounts')
     expect(settingsSections.get('diagnostics')?.group).toBe('advanced')
   } finally {
@@ -1003,13 +1019,14 @@ it('opens the application adoption page in its stable group independently of the
   }
 })
 
-it('keeps advanced composition reachable behind technical details while leading with agent tasks', async () => {
+it('keeps Security in Troubleshooting and opens the bundle list through Integrations', async () => {
   const form = document.createElement('div')
   form.id = 'config-form'
-  form.dataset.runtimePage = 'models'
+  form.dataset.runtimePage = 'diagnostics'
   const host = document.createElement('div')
   document.body.append(form, host)
   const root = createRoot(host)
+  history.replaceState(null, '', '/?settings=diagnostics')
   vi.stubGlobal('fetch', async () => Response.json({ error: { message: 'off' } }, { status: 503 }))
   const runtime = vi.fn(
     async (): Promise<RuntimeAdminSnapshot> => ({
@@ -1018,12 +1035,14 @@ it('keeps advanced composition reachable behind technical details while leading 
       localPluginFolders: { home: '/fixture/plugins', workspace: '/fixture/workspace' },
     }),
   )
-  const bundles = vi.fn(async () => ({
+  const bundles: PluginAdminApi['bundles'] = async () => ({
     revision: 2,
     bundles: [],
-    effect: 'restart-required' as const,
-    catalog: [],
-  }))
+    effect: 'restart-required',
+    catalog: [
+      { id: '@fixture/plugin#bundle', sourcePackage: '@fixture/plugin', displayName: 'Fixture bundle' },
+    ],
+  })
   try {
     await act(async () =>
       root.render(
@@ -1031,8 +1050,6 @@ it('keeps advanced composition reachable behind technical details while leading 
           admin: adminOf({
             runtime,
             bundles,
-            loops: async () => ({ loops: [], defaults: {}, revision: 1 }),
-            modelAdapters: async () => ({ modelAdapters: [] }),
             composition: async () => {
               throw new Error('off')
             },
@@ -1043,26 +1060,34 @@ it('keeps advanced composition reachable behind technical details while leading 
         }),
       ),
     )
-    await vi.waitFor(() => expect(host.textContent).toContain('New session defaults'))
-    expect(host.querySelector('[data-testid="run-config-technical"]')).toBeNull()
+    const troubleshoot = host.querySelector<HTMLElement>('[data-testid="diagnostics-troubleshoot"]')
+    const security = troubleshoot?.querySelector<HTMLButtonElement>('[data-testid="sandbox-isolation"]')
+    expect(security?.textContent).toBe('Security')
+    expect(troubleshoot?.textContent).not.toContain('Technical details')
+    expect(host.querySelector('[data-testid="settings-drill-bundles"]')).toBeNull()
+    await act(async () => security?.click())
+    expect(host.querySelector('[data-testid="settings-subpage-isolation"]:not([hidden])')).not.toBeNull()
+
     await act(async () =>
-      document.dispatchEvent(new CustomEvent('agnes:settings-page', { detail: 'diagnostics' })),
+      host.querySelector<HTMLButtonElement>('[data-testid="settings-subpage-back"]')?.click(),
     )
-    await vi.waitFor(() => expect(host.querySelector('[data-testid="run-config-technical"]')).not.toBeNull())
-    const technical = host.querySelector<HTMLElement>('[data-testid="run-config-technical"]')
-    const toggle = technical?.querySelector<HTMLButtonElement>(':scope > button')
-    if (!technical || !toggle) throw new Error('technical details missing')
-    expect(toggle.getAttribute('aria-expanded')).toBe('false')
-    await act(async () => toggle.click())
-    expect(toggle.getAttribute('aria-expanded')).toBe('true')
-    expect(technical.textContent).toContain('Preset IDs identify permission profiles')
+    const integrations = host.querySelector('[data-testid="diagnostics-runtime"]:not([hidden])')
+    const technical = integrations?.querySelector<HTMLButtonElement>('[data-testid="plugin-diagnostics"]')
+    expect(technical?.textContent).toBe('Technical details')
+    await act(async () => technical?.click())
+    const runtimeDetails = host.querySelector(
+      '[data-testid="settings-subpage-runtime-details"]:not([hidden])',
+    )
+    expect(runtimeDetails?.textContent).toContain('Preset IDs identify permission profiles')
     await act(async () =>
-      host.querySelector<HTMLButtonElement>('[data-testid="settings-drill-bundles"]')?.click(),
+      runtimeDetails?.querySelector<HTMLButtonElement>('[data-testid="settings-drill-bundles"]')?.click(),
     )
-    await vi.waitFor(() => expect(host.querySelector('[data-testid="bundles-empty"]')).not.toBeNull())
-    expect(bundles).toHaveBeenCalled()
+    const panel = host.querySelector('[data-testid="settings-subpage-bundles"]:not([hidden])')
+    await vi.waitFor(() => expect(panel?.textContent).toContain('Fixture bundle'))
+    expect(new URL(location.href).searchParams.get('settings')).toBe('diagnostics/runtime-details/bundles')
   } finally {
     await act(async () => root.unmount())
+    history.replaceState(null, '', '/')
     vi.unstubAllGlobals()
   }
 })

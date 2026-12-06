@@ -2,7 +2,7 @@ import { setDisclosureOpen } from '@agnes/web-ui'
 import type { SettingsNavigationEntry } from './settings.js'
 
 const merged: Readonly<Record<string, readonly [string, string]>> = {
-  bundles: ['diagnostics', 'composition'],
+  bundles: ['diagnostics', 'runtime-details'],
   'system-prompt': ['models', 'system-prompt'],
   context: ['models', 'context'],
   // Adding an account is a page of Models and accounts.
@@ -13,10 +13,10 @@ const merged: Readonly<Record<string, readonly [string, string]>> = {
   isolation: ['diagnostics', 'isolation'],
   // Subpages of Runtime configuration open from their rows.
   'prompt-preview': ['models', 'prompt-preview'],
-  'agent-fde': ['diagnostics', 'composition'],
+  'agent-fde': ['diagnostics', 'runtime-details'],
   'runtime-config': ['models', 'models'],
   'runtime-configuration': ['models', 'models'],
-  'additional-combinations': ['diagnostics', 'composition'],
+  'additional-combinations': ['diagnostics', 'runtime-details'],
   'session-slots': ['models', 'session-slots'],
   // The loop is chosen in New session defaults → Execution method; memory and instructions are the General page's Personalization.
   execution: ['models', 'session-loop'],

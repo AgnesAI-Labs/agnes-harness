@@ -341,7 +341,7 @@ export async function section(page: Page, id: string) {
   if (id === 'background-jobs') await page.getByTestId('diagnostics-open-jobs').click()
   if (id === 'models') await expect(page.locator('#settings-subsection-models')).toBeVisible()
   else if (id === 'bundles') {
-    await expand(page.getByTestId('run-config-technical'))
+    await expand(page.getByTestId('plugin-diagnostics'))
     await expand(page.getByTestId('settings-drill-bundles'))
   } else if (id === 'system-prompt') await expand(page.getByTestId('settings-drill-system-prompt'))
   else if (id === 'context') await expect(page.locator('#settings-subsection-context')).toBeVisible()

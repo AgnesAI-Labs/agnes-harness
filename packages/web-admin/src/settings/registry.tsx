@@ -14,7 +14,6 @@ import {
   SettingsExpand,
   SettingsGroup,
   SettingsItem,
-  SettingsTechnicalDetails,
   scopedResourceKey,
   useResource,
   useSettingsSubpages,
@@ -95,9 +94,11 @@ for (const [id, group, pane, navigationId, key, order] of [
  * cached when the subpage opens and revalidated on window focus.
  */
 function RuntimeDetails({ c, t }: { c: RuntimeSettingsContext; t: UiExtensionContext['t'] }) {
-  const [open, setOpen] = useState(false)
+  const { stack } = useSettingsSubpages()
+  const [visited, setVisited] = useState(false)
+  const read = visited || stack.includes('runtime-details')
   const resource = useResource(
-    open && c.api ? scopedResourceKey(c.api, 'settings:runtime:details') : undefined,
+    read && c.api ? scopedResourceKey(c.api, 'settings:runtime:details') : undefined,
     () => {
       if (!c.api) throw new Error('Admin unavailable')
       return c.api.runtime()
@@ -120,7 +121,7 @@ function RuntimeDetails({ c, t }: { c: RuntimeSettingsContext; t: UiExtensionCon
       data-testid="plugin-diagnostics"
       label={t('technicalDetails')}
       description={t('runtimeDetailsHelp')}
-      onClick={() => setOpen(true)}
+      onClick={() => setVisited(true)}
     >
       <SettingsBlock
         state={failed ? 'error' : busy && !snapshot ? 'loading' : undefined}
@@ -182,6 +183,8 @@ function RuntimeDetails({ c, t }: { c: RuntimeSettingsContext; t: UiExtensionCon
           </SettingsExpand>
         )}
       </SettingsBlock>
+      <p>{t('compositionDetailsHelp')}</p>
+      <BundlesPanel api={c.api} canSave={c.canSave} t={c.pluginText} presets={snapshot?.presets ?? []} />
     </SettingsDrill>
   )
 }
@@ -217,38 +220,6 @@ function DiagnosticIsolation({
         {status.data && <SecurityStatusPanel status={status.data.security} t={t} view="details" />}
       </SettingsBlock>
     </SettingsDrill>
-  )
-}
-function AdvancedComposition({ c, t }: { c: RuntimeSettingsContext; t: UiExtensionContext['t'] }) {
-  const [visited, setVisited] = useState(false)
-  const { stack } = useSettingsSubpages()
-  const load = visited || stack.includes('bundles')
-  const capability = useResource(
-    load && c.api ? scopedResourceKey(c.api, 'settings:bundle-presets') : undefined,
-    async () => {
-      if (!c.api) throw new Error('Admin unavailable')
-      return c.api.runtime()
-    },
-  )
-  return (
-    <SettingsTechnicalDetails
-      title={t('technicalDetails')}
-      id="settings-subsection-composition"
-      data-testid="run-config-technical"
-      onOpenChange={(open) => {
-        if (open) setVisited(true)
-      }}
-    >
-      <p>{t('compositionDetailsHelp')}</p>
-      {load && (
-        <BundlesPanel
-          api={c.api}
-          canSave={c.canSave}
-          t={c.pluginText}
-          presets={capability.data?.presets ?? []}
-        />
-      )}
-    </SettingsTechnicalDetails>
   )
 }
 function hasNativeRaf(): boolean {
@@ -357,7 +328,6 @@ const definitions: readonly [
               </SettingsItem>
             )}
             <DiagnosticIsolation api={c.api} t={t} />
-            <AdvancedComposition c={c} t={t} />
             <SettingsDrill
               id="plugin-file-cleanup"
               data-testid="runtime-pins"
