@@ -92,6 +92,8 @@ let declaredPort = 0
 let elsewherePort = 0
 let originalFetch: typeof globalThis.fetch
 const savedEnv: Record<string, string | undefined> = {}
+// Windows process.env aliases these spellings, so saving both records an intermediate value.
+const hasDistinctEnvAliases = process.platform !== 'win32'
 
 function setEnv(key: string, value: string | undefined): void {
   if (!(key in savedEnv)) savedEnv[key] = process.env[key]
@@ -174,9 +176,9 @@ beforeAll(async () => {
   setEnv('AWS_BEDROCK_FORCE_HTTP1', '1')
   setEnv('AWS_EC2_METADATA_DISABLED', 'true')
   setEnv('AWS_MAX_ATTEMPTS', '1')
-  for (const key of ['http_proxy', 'https_proxy', 'all_proxy', 'no_proxy']) {
+  for (const key of ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY']) {
     setEnv(key, undefined)
-    setEnv(key.toUpperCase(), undefined)
+    if (hasDistinctEnvAliases) setEnv(key.toLowerCase(), undefined)
   }
   setEnv('GCE_METADATA_HOST', `127.0.0.1:${declaredPort}`)
   setEnv('GOOGLE_APPLICATION_CREDENTIALS', undefined)
@@ -427,20 +429,25 @@ describe('the request goes to the endpoint the route declared', () => {
     },
   )
 
-  it('uses the lower-case Bedrock proxy, honors NO_PROXY, and does not override an explicit empty proxy', async () => {
-    vi.stubEnv('http_proxy', `http://127.0.0.1:${elsewherePort}`)
-    vi.stubEnv('HTTP_PROXY', declaredUrl())
-    vi.stubEnv('no_proxy', '')
-    vi.stubEnv('NO_PROXY', '127.0.0.1')
+  it('uses the Bedrock proxy, honors NO_PROXY, and does not override an explicit empty proxy', async () => {
+    const proxy = `http://127.0.0.1:${elsewherePort}`
+    const proxyKey = hasDistinctEnvAliases ? 'http_proxy' : 'HTTP_PROXY'
+    const noProxyKey = hasDistinctEnvAliases ? 'no_proxy' : 'NO_PROXY'
+    vi.stubEnv(proxyKey, proxy)
+    vi.stubEnv(noProxyKey, '')
+    if (hasDistinctEnvAliases) {
+      vi.stubEnv('HTTP_PROXY', declaredUrl())
+      vi.stubEnv('NO_PROXY', '127.0.0.1')
+    }
     await run('bedrock-converse-stream', 'BOUND-KEY')
     expect(hits.map(({ where }) => where)).toEqual(['ELSEWHERE'])
     expect(hits[0]?.url).toBe(`${declaredUrl()}/model/m1/converse-stream`)
 
-    vi.stubEnv('no_proxy', undefined)
+    vi.stubEnv(noProxyKey, hasDistinctEnvAliases ? undefined : '127.0.0.1')
     await run('bedrock-converse-stream', 'BOUND-KEY')
-    vi.stubEnv('no_proxy', '')
-    vi.stubEnv('http_proxy', '')
-    vi.stubEnv('HTTP_PROXY', `http://127.0.0.1:${elsewherePort}`)
+    vi.stubEnv(noProxyKey, '')
+    vi.stubEnv(proxyKey, '')
+    if (hasDistinctEnvAliases) vi.stubEnv('HTTP_PROXY', proxy)
     await run('bedrock-converse-stream', 'BOUND-KEY')
     expect(hits.map(({ where }) => where)).toEqual(['ELSEWHERE', 'DECLARED', 'DECLARED'])
   })
