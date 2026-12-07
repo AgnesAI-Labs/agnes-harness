@@ -13,6 +13,8 @@ E26="${E26:-$HOME/eval-26-harness2}"
 T=$E26/agh-src/tools/harness2-eval
 OUT="$E26/runs/accept"
 FROZEN="$E26/frozen"
+# Trials land in Harness²'s rollouts dir as wb-code-ag-<arm>__<task>__r1 (the arm is B-<role> or A-rerun).
+ROLLOUTS="$E26/runs/wb/code/rollouts"
 CAP_USD=${CAP_USD:-8}
 ROLES="algo developer ops pm qa"
 export PATH=$HOME/.local/share/mise/installs/node/24.20.0/bin:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/Applications/Docker.app/Contents/Resources/bin:$PATH
@@ -85,12 +87,15 @@ PY
       --workers 2 ${3:+--first $3} < /dev/null ;;
   homecheck)
     cd "$E26/harness2"; set --
-    for role in $ROLES; do h="$FROZEN/B/$role"; [ -d "$h" ] || h=base; set -- "$@" --trials "$OUT/B-$role" --harness "$h"; done
-    .venv/bin/python -I "$T/home_check.py" "$@" --trials "$OUT/A-rerun" --harness base --out "$OUT/home-check.json" ;;
+    for role in $ROLES; do h="$FROZEN/B/$role"; [ -d "$h" ] || h=base
+      for d in "$ROLLOUTS"/wb-code-ag-B-"$role"__*; do set -- "$@" --trials "$d" --harness "$h"; done; done
+    for d in "$ROLLOUTS"/wb-code-ag-A-rerun__*; do set -- "$@" --trials "$d" --harness base; done
+    .venv/bin/python -I "$T/home_check.py" "$@" --out "$OUT/home-check.json" ;;
   ledger)
-    set --; for role in $ROLES; do set -- "$@" --trials "$OUT/B-$role"; done
+    set --; for d in "$ROLLOUTS"/wb-code-ag-B-*; do set -- "$@" --trials "$d"; done
     python3 -I "$T/ledger_check.py" --usage "$OUT/usage.jsonl" --run-id acc-B "$@" --out "$OUT/ledger-B.json"
-    python3 -I "$T/ledger_check.py" --usage "$OUT/usage.jsonl" --run-id acc-A --trials "$OUT/A-rerun" --out "$OUT/ledger-A.json" ;;
+    set --; for d in "$ROLLOUTS"/wb-code-ag-A-rerun__*; do set -- "$@" --trials "$d"; done
+    python3 -I "$T/ledger_check.py" --usage "$OUT/usage.jsonl" --run-id acc-A "$@" --out "$OUT/ledger-A.json" ;;
   spend)
     cd "$E26/agh-src" && node_modules/.bin/tsx -e "
       import { readFileSync } from 'node:fs'
