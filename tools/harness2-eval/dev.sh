@@ -3,6 +3,7 @@
 # through the budget proxy, under separate run ids, so the two kinds of tokens are counted apart.
 #   dev.sh proxy                 restart the budget proxy on the dev log (CAP_USD, default 25)
 #   dev.sh sweep [run_sweep args] one adaptation sweep on the dev split, in the background; log under runs/dev
+#                                (DEV_SPLIT: split file under frozen/; DEV_RUNS_DIR: a separate runs dir for a reserve round)
 #   dev.sh spend                 tokens and dollars per run id of the dev log
 set -euo pipefail
 E26="${E26:-$HOME/eval-26-harness2}"
@@ -32,6 +33,8 @@ case "${1:-}" in
     set -a; . "$HOME/.config/rsi-eval/env"; set +a
     cd "$E26/harness2"
     set -a; . ./.env; set +a
+    # A reserve round runs in its own runs dir (DEV_RUNS_DIR): the first namespace's identity pins its task list.
+    if [ -n "${DEV_RUNS_DIR:-}" ]; then export HARNESS2_RUNS_DIR="$DEV_RUNS_DIR"; fi
     export HARNESS2_WB_BACKEND_URL="http://127.0.0.1:$PORT/run/dev-exec/chat/completions"
     export HARNESS2_WB_BACKEND_KEY="$RSI_EVAL_API_KEY"
     # The improver: OpenCode's `gw` provider (opencode-gw.json) to the proxy; its key comes from RSI_EVAL_API_KEY,

@@ -3,7 +3,7 @@
 Run with the Harness² venv, from the harness2 checkout:
 
     .venv/bin/python -I ../agh-src/tools/harness2-eval/freeze_b.py \
-        --library <runs>/wb/code/library/wb-code/k1-ag --order <dev order JSON> --out <E26>/frozen/B
+        --library <runs>/wb/code/library/wb-code/k1-ag [--library <reserve runs>/…] --order <dev order JSON> --out <E26>/frozen/B
 
 `--order` is a JSON object role -> task ids in the order the dev stream ran them (the dev task, then any reserve).
 The last of them that the library holds an adopted harness for is B for that role; a role with none has B = A
@@ -28,9 +28,10 @@ from harness2.substrate import agh as AG
 ROLES = ("algo", "developer", "ops", "pm", "qa")
 
 
-def adopted(library: Path, role: str, task: str) -> Path | None:
-    """The adopted tree of `task` in the role's library, wherever the mode / run-tag level puts it."""
-    hits = sorted(library.glob(f"**/{role}/harnesses/{task}/harness"))
+def adopted(libraries: list[Path], role: str, task: str) -> Path | None:
+    """The adopted tree of `task` in the role's library, wherever the mode / run-tag level puts it. A reserve round
+    runs in its own runs dir, so there can be several library roots."""
+    hits = sorted(h for lib in libraries for h in lib.glob(f"**/{role}/harnesses/{task}/harness"))
     if len(hits) > 1:
         raise SystemExit(f"{role}/{task}: more than one adopted tree: {hits}")
     return hits[0] if hits else None
@@ -64,7 +65,7 @@ def read_only(root: Path) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument("--library", type=Path, required=True)
+    p.add_argument("--library", type=Path, action="append", required=True)
     p.add_argument("--order", type=Path, required=True)
     p.add_argument("--out", type=Path, required=True)
     args = p.parse_args(argv)
@@ -88,7 +89,7 @@ def main(argv: list[str] | None = None) -> int:
         entry = {
             "b_equals_a": False,
             "from_task": chosen,
-            "source": str(src.relative_to(args.library)),
+            "source": next(f"{lib.name}/{src.relative_to(lib)}" for lib in args.library if src.is_relative_to(lib)),
             "fingerprint": fingerprint(dst),
             "source_fingerprint": fingerprint(src),
             "limits": limits(dst),
