@@ -75,7 +75,7 @@ it(`stops ${SESSIONS} running sessions within the stop budget`, async () => {
     const lifecycle = createLifecycle({
       store,
       sessions,
-      control: sdkSessionControl(client),
+      control: sdkSessionControl(client, sessions),
       hooks: createHookStateCell(),
       hookState: sessionsOnly,
       environment: async () => ({

@@ -9,7 +9,12 @@ import type { Thread } from '../../src/core/index.js'
 import { KV } from '../../src/kv.js'
 import { createHookStateCell, type HookState } from '../../src/runtime/hook-state.js'
 import { DATABASE_FILE } from '../../src/runtime/index.js'
-import { createLifecycle, type LifecycleDeps, sessionsOnly } from '../../src/runtime/lifecycle.js'
+import {
+  createLifecycle,
+  type LifecycleDeps,
+  sdkSessionControl,
+  sessionsOnly,
+} from '../../src/runtime/lifecycle.js'
 import { SetupError } from '../../src/setup.js'
 import {
   AT,
@@ -795,5 +800,48 @@ describe('the hooks snapshot', () => {
       state.guardTool({ sessionId: 'superagent:worker:T', toolName: 'shell', input: {} }),
     ).toBeUndefined()
     expect(state.promptSections('superagent:worker:T')).toEqual({ stable: [] })
+  })
+})
+
+describe('sdkSessionControl', () => {
+  it('reuses cached session handles across kill sweeps and reopens once if a cached handle fails', async () => {
+    let opens = 0
+    let failNextRead = false
+    const killed: string[] = []
+    const client = {
+      session: {
+        open: async () => {
+          opens++
+          const generation = opens
+          return {
+            sendNow: async () => 1,
+            jobsRead: async () => {
+              if (failNextRead && generation === 1) {
+                failNextRead = false
+                throw new Error('stale session handle')
+              }
+              return {
+                jobs: [
+                  { id: `j-${generation}`, owner: 'agent', status: 'running' },
+                  { id: 'human-1', owner: 'human', status: 'running' },
+                ],
+              }
+            },
+            jobsControl: async ({ jobId }: { jobId: string }) => {
+              killed.push(jobId)
+              return {}
+            },
+          }
+        },
+      },
+    }
+    const control = sdkSessionControl(client as never)
+    expect(await control.killAgentJobs('superagent:worker:T-1')).toBe(1)
+    expect(await control.killAgentJobs('superagent:worker:T-1')).toBe(1)
+    expect(opens).toBe(1)
+    failNextRead = true
+    expect(await control.killAgentJobs('superagent:worker:T-1')).toBe(1)
+    expect(opens).toBe(2)
+    expect(killed).toEqual(['j-1', 'j-1', 'j-2'])
   })
 })

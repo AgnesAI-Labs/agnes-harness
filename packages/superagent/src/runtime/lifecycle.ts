@@ -266,11 +266,22 @@ async function quiet(
         sessionId,
         state.pending.map((item) => item.itemId),
       )
-    cancelling ??= sessions.cancel(sessionId).then(returned, returned)
-    await sweep()
-    await new Promise((resolve) =>
-      setTimeout(resolve, Math.max(0, Math.min(QUIET_PAUSE_MS, deadline - Date.now()))),
-    )
+    const needsCancel = pass === 0 || state.running || (!keepPending && state.pending.length > 0)
+    const startedCancel = needsCancel && !cancelling
+    if (startedCancel) cancelling = sessions.cancel(sessionId).then(returned, returned)
+    if (startedCancel || state.jobs > 0) await sweep()
+    const waitMs = Math.max(0, Math.min(QUIET_PAUSE_MS, deadline - Date.now()))
+    if (waitMs > 0) {
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const pause = new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, waitMs)
+      })
+      try {
+        await (cancelling ? Promise.race([pause, cancelling]) : pause)
+      } finally {
+        clearTimeout(timer)
+      }
+    }
   }
 }
 
@@ -639,20 +650,63 @@ const real = (path: string): string => {
   }
 }
 
+type ControlSession = Pick<
+  Awaited<ReturnType<SdkClient['session']['open']>>,
+  'sendNow' | 'jobsRead' | 'jobsControl'
+>
+
 /** The session operations, done with the owner-level SDK client the bundled-app grant carries. */
-export function sdkSessionControl(client: SdkClient): SessionControl {
+export function sdkSessionControl(
+  client: SdkClient,
+  sessions?: { handle(sessionId: string): Promise<ControlSession>; forget?(sessionId: string): void },
+): SessionControl {
+  const handles = new Map<string, Promise<ControlSession>>()
+  const open = (sessionId: string): Promise<ControlSession> => {
+    if (sessions) return sessions.handle(sessionId)
+    let handle = handles.get(sessionId)
+    if (!handle) {
+      handle = client.session.open(sessionId)
+      handle.catch(() => {
+        if (handles.get(sessionId) === handle) handles.delete(sessionId)
+      })
+      handles.set(sessionId, handle)
+    }
+    return handle
+  }
+  const forget = (sessionId: string, stale?: Promise<ControlSession>): void => {
+    if (sessions) sessions.forget?.(sessionId)
+    else if (!stale || handles.get(sessionId) === stale) handles.delete(sessionId)
+  }
+  const withSession = async <T>(
+    sessionId: string,
+    run: (session: ControlSession) => Promise<T>,
+  ): Promise<T> => {
+    const cached = sessions ? undefined : handles.get(sessionId)
+    const pending = cached ?? open(sessionId)
+    const session = await pending
+    try {
+      return await run(session)
+    } catch (error) {
+      // Re-open once if a cached handle went stale (e.g. after daemon restart or idle reclaim).
+      if (!sessions && !cached) throw error
+      forget(sessionId, pending)
+      return await run(await open(sessionId))
+    }
+  }
   return {
     async sendNow(sessionId, itemId) {
-      const session = await client.session.open(sessionId)
       // A fixed command id: a retried resume of the same item runs it once.
-      await session.sendNow(itemId, { commandId: `${DELIVERY_PREFIX}resume:${itemId}`.slice(0, 128) })
+      await withSession(sessionId, (session) =>
+        session.sendNow(itemId, { commandId: `${DELIVERY_PREFIX}resume:${itemId}`.slice(0, 128) }),
+      )
     },
     async killAgentJobs(sessionId) {
-      const session = await client.session.open(sessionId)
-      const { jobs } = await session.jobsRead()
-      const running = jobs.filter((job) => job.owner === 'agent' && job.status === 'running')
-      for (const job of running) await session.jobsControl({ operation: 'kill', jobId: job.id })
-      return running.length
+      return withSession(sessionId, async (session) => {
+        const { jobs } = await session.jobsRead()
+        const running = jobs.filter((job) => job.owner === 'agent' && job.status === 'running')
+        await Promise.all(running.map((job) => session.jobsControl({ operation: 'kill', jobId: job.id })))
+        return running.length
+      })
     },
     async removeWorkspaces(dirs) {
       const wanted = new Set(dirs.map(real))
