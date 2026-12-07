@@ -5,6 +5,7 @@ import type { VerifierVerdict } from '@agnes/core-effects/effects/seams'
 import { scanAll } from '@agnes/core-ledger/log/scan-pages'
 import type { BudgetState, Inbox, PlanItems, RepairDecision } from '@agnes/core-ledger/reduce/shapes'
 import { minimumContextBudget } from '@agnes/protocol'
+import { compactionGate, installedCompaction, type Pressure } from '../../loop/background-compaction.js'
 import { quoteBudget } from '../../step/calibrate.js'
 import { finishAborted } from '../../step/control.js'
 import { claimFrom } from '../../step/inbox.js'
@@ -550,6 +551,131 @@ async function claimCheckpointInbox(s: SessionImpl, inbox: Inbox | undefined) {
   }
 }
 
+function compactionBudget(s: SessionImpl) {
+  return !(s.turn?.hardBudgetCap !== undefined && s.turnBudgetCap() === 0)
+}
+
+async function stopCompactionBudget(s: SessionImpl): Promise<StepOutcome> {
+  installedCompaction(s)?.revoke('budget', 'failed')
+  await s.endTurn('budget', {
+    error: { code: 'BUDGET_EXCEEDED', message: 'The turn budget cannot fund compaction.' },
+  })
+  return { phase: 'terminal', reason: 'budget' }
+}
+
+async function thresholdCheckpoint(
+  s: SessionImpl,
+  op: OpStateObj,
+  ph: CheckpointPhase,
+): Promise<StepOutcome | undefined> {
+  const { route, model } = resolveModel(s, 'primary')
+  const contextWindow = contextWindowFor(s, route, model)
+  const { reserveTokens } = compactionSettingsFor(s, contextWindow)
+  const policy = installedCompaction(s)
+  const cache = lastCacheHint(s)
+  const pressure: Pressure = {
+    input: compactionTriggerTokens(s),
+    window: contextWindow,
+    reserve: reserveTokens,
+  }
+  const cancelled = () =>
+    s.closingOrClosed ||
+    s.ac.signal.aborted ||
+    s.op()?.control.status === 'cancel_requested' ||
+    !!policy?.cancelled(op.meta.triggerSeq)
+  if (cancelled()) return s.closingOrClosed ? { phase: 'terminal', reason: 'aborted' } : finishAborted(s)
+  const strict = policy?.producer?.strictThreshold || policy?.takeoverUnresolved(ph.triggerSeq)
+  const held =
+    !strict && s.compaction.suspended?.(op.meta.turn) === true && !nearlyFull(s, contextWindow, reserveTokens)
+  const threshold = strict
+    ? undefined
+    : !held &&
+      s.compaction.shouldCompact({
+        contextTokens: pressure.input,
+        contextWindow,
+        reserveTokens,
+        ...(cache ? { cache } : {}),
+      })
+  const stamp = s.admittedInputStamp
+  const revision = s.contextAbortRevision
+  const moved = new Error('compaction checkpoint changed')
+  const check = () => {
+    if (
+      cancelled() ||
+      s.admittedInputStamp !== stamp ||
+      s.contextAbortRevision !== revision ||
+      s.op()?.meta.triggerSeq !== op.meta.triggerSeq ||
+      s.op()?.phase.kind !== 'checkpoint'
+    )
+      throw moved
+  }
+  for (;;) {
+    const decision = compactionGate(
+      {
+        ...pressure,
+        ...(threshold === undefined ? {} : { threshold }),
+        cancelled: cancelled() || s.contextAbortRevision !== revision,
+        budget: !policy?.producer || compactionBudget(s),
+        safeRange: !policy?.takeoverUnresolved(ph.triggerSeq),
+      },
+      policy?.poll() ?? { state: 'empty' },
+    )
+    if (decision.choice === 'stop' && decision.reason === 'cancelled')
+      return s.closingOrClosed ? { phase: 'terminal', reason: 'aborted' } : finishAborted(s)
+    if (s.admittedInputStamp !== stamp || s.op()?.phase.kind !== 'checkpoint') return { phase: 'checkpoint' }
+    if (decision.choice === 'continue-original') {
+      if (policy?.takeDegradation()) {
+        const reason = 'Background summary unavailable. The original conversation has been retained.'
+        try {
+          await s.d.log.append(
+            [
+              s.ev('x/core/compaction-failed', { reason }, { ignorable: true }),
+              s.ev('user/message', { kind: 'runtime_context', content: [{ type: 'text', text: reason }] }),
+            ],
+            { commitCheck: check },
+          )
+        } catch (error) {
+          if (error !== moved) throw error
+        }
+        // This notice is part of the next wire. Measure the changed surface before continuing.
+        return { phase: 'checkpoint' }
+      }
+      policy?.start(pressure, ph.continuation === 'need_assistant')
+      return
+    }
+    if (decision.choice === 'await-running') {
+      await policy!.wait()
+      continue
+    }
+    if (decision.choice === 'apply-ready') {
+      if ((await policy!.apply()).kind === 'applied') return { phase: 'checkpoint' }
+      continue
+    }
+    if (decision.choice === 'stop' && decision.reason === 'budget') return stopCompactionBudget(s)
+    if (decision.choice === 'stop' || (policy?.producer && !policy.takeover(ph.triggerSeq))) {
+      await s.endTurn('budget', {
+        error: { code: 'CONTEXT_WINDOW', message: 'Compaction could not retain the required context.' },
+      })
+      return { phase: 'terminal', reason: 'budget' }
+    }
+    try {
+      await s.transition(
+        [],
+        withPhase(op, {
+          kind: 'compaction',
+          reason: 'threshold',
+          resumeAfter: { ...cleared(ph), thresholdCheckedSeq: ph.triggerSeq },
+        }),
+        { commitCheck: check },
+      )
+    } catch (error) {
+      if (error !== moved) throw error
+      return { phase: 'checkpoint' }
+    }
+    return { phase: 'compaction' }
+  }
+}
+
 export async function checkpointRoutine(s: SessionImpl): Promise<StepOutcome> {
   const op = s.op() as OpStateObj
   const ph = op.phase as CheckpointPhase
@@ -562,6 +688,25 @@ export async function checkpointRoutine(s: SessionImpl): Promise<StepOutcome> {
   }
   const t = s.turn
   if (t && t.compactionRequested !== false && s.preset.compaction.enabled) {
+    const policy = installedCompaction(s)
+    const gate = compactionGate(
+      {
+        input: 0,
+        window: 0,
+        reserve: 0,
+        manual: true,
+        budget: !policy?.producer || compactionBudget(s),
+        cancelled:
+          s.ac.signal.aborted ||
+          !!policy?.cancelled(op.meta.triggerSeq) ||
+          op.control.status === 'cancel_requested',
+      },
+      policy?.poll() ?? { state: 'empty' },
+    )
+    if (gate.choice === 'stop' && gate.reason === 'budget') return stopCompactionBudget(s)
+    if (gate.choice === 'stop')
+      return s.closingOrClosed ? { phase: 'terminal', reason: 'aborted' } : finishAborted(s)
+    policy?.revoke('stale', 'takeover')
     const custom = t.compactionRequested
     t.compactionRequested = false
     await s.transition(
@@ -575,33 +720,12 @@ export async function checkpointRoutine(s: SessionImpl): Promise<StepOutcome> {
     )
     return { phase: 'compaction' }
   }
-  if (s.preset.compaction.enabled && ph.thresholdCheckedSeq !== ph.triggerSeq) {
-    const { route, model } = resolveModel(s, 'primary')
-    const contextWindow = contextWindowFor(s, route, model)
-    const { reserveTokens } = compactionSettingsFor(s, contextWindow)
-    const cache = lastCacheHint(s)
-    // A route that failed outright is spared attempts, but never once the window is nearly full.
-    const held =
-      s.compaction.suspended?.(op.meta.turn) === true && !nearlyFull(s, contextWindow, reserveTokens)
-    if (
-      !held &&
-      s.compaction.shouldCompact({
-        contextTokens: compactionTriggerTokens(s),
-        contextWindow,
-        reserveTokens,
-        ...(cache ? { cache } : {}),
-      })
-    ) {
-      await s.transition(
-        [],
-        withPhase(op, {
-          kind: 'compaction',
-          reason: 'threshold',
-          resumeAfter: { ...cleared(ph), thresholdCheckedSeq: ph.triggerSeq },
-        }),
-      )
-      return { phase: 'compaction' }
-    }
+  if (
+    s.preset.compaction.enabled &&
+    (ph.thresholdCheckedSeq !== ph.triggerSeq || installedCompaction(s)?.takeoverUnresolved(ph.triggerSeq))
+  ) {
+    const outcome = await thresholdCheckpoint(s, op, ph)
+    if (outcome) return outcome
   }
   if (ph.continuation === 'need_assistant') {
     const pre = await budgetPreflight(s)

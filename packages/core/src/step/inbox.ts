@@ -2,6 +2,19 @@ import type { EventInput } from '@agnes/core-common/types'
 import type { Inbox, InboxItem } from '@agnes/core-ledger/reduce/shapes'
 import type { Actor, ContentBlock, InputDeliverer, SystemInput } from '@agnes/protocol'
 
+import type { SessionImpl } from './session.js'
+
+/** W0's ledger observer owns the stamp. Its already-folded value lets waiters distinguish
+ * a genuinely new identity from a claim, a duplicate delivery or an empty register. */
+export function observeAdmittedInput(s: SessionImpl, wake: () => void) {
+  let stamp = s.admittedInputStamp
+  return s.d.log.observeCommitted(['inbox'], () => {
+    if (stamp === s.admittedInputStamp) return
+    stamp = s.admittedInputStamp
+    wake()
+  })
+}
+
 export type EnqueueMsg = {
   /** Backend cancellation for attachment admission; never persisted. */
   signal?: AbortSignal

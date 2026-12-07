@@ -5,7 +5,7 @@ import {
   type WorkspaceBinding,
   workerHistoryContext,
 } from '@agnes/host'
-import { rpcError, type WorkerGeneration } from '@agnes/protocol'
+import { type Provider, rpcError, type WorkerGeneration } from '@agnes/protocol'
 import { handleCommand, type WorkerResourceSlot } from './commands.js'
 import { closeSessionFileUploads } from './file-upload.js'
 import {
@@ -18,6 +18,68 @@ import {
 } from './frames.js'
 import type { SharedSessionChannel } from './shared-session-channel.js'
 import { type TailHandle, tailSession } from './tail.js'
+
+/** Keep the adapter's drain proof with a paid reservation even when an intermediate
+ * authorization wrapper exposes only the attempt. The Host still acquires and releases the permit. */
+export function withCompactionDrain(context: ReturnType<typeof workerHistoryContext>): typeof context {
+  const proofs = new Map<string, Promise<void>>()
+  return {
+    ...context,
+    provider(source) {
+      const provider = context.provider!(source)
+      return new Proxy(provider, {
+        get(target, key) {
+          if (key !== 'infer') {
+            const value = Reflect.get(target, key, target)
+            return typeof value === 'function' ? value.bind(target) : value
+          }
+          return (wire: Parameters<Provider['infer']>[0], opts: Parameters<Provider['infer']>[1]) =>
+            target.infer(wire, {
+              ...opts,
+              ...(opts.beforePhysicalSend
+                ? {
+                    beforePhysicalSend: async (attempt, transport) => {
+                      if (!transport?.drained || proofs.has(attempt.attemptId))
+                        throw new Error('missing or duplicate transport drain')
+                      proofs.set(attempt.attemptId, transport.drained)
+                      try {
+                        return await opts.beforePhysicalSend!(attempt, transport)
+                      } finally {
+                        proofs.delete(attempt.attemptId)
+                      }
+                    },
+                  }
+                : {}),
+            })
+        },
+      })
+    },
+    ports() {
+      const ports = context.ports()
+      const reserve = ports.sideCallQuota
+      return {
+        ...ports,
+        ...(reserve
+          ? {
+              sideCallQuota: async (attempt) => {
+                const proof = proofs.get(attempt.attemptId)
+                if (!proof) throw new Error('physical transport drain unavailable')
+                // The effect port gives completed-source paid calls a side: identity. Synchronous
+                // compaction uses a foreground effect and the Host provider's ordinary foreground
+                // acquisition at this same physical send, including the reserved slot.
+                const release = attempt.effectId.startsWith('side:') ? await reserve(attempt) : undefined
+                // Rejection cannot prove drain. Keep the job visible to the bounded shutdown wait.
+                const drained = new Promise<void>((resolve) => {
+                  void proof.then(resolve, () => undefined)
+                })
+                return Object.assign(() => release?.(), { drained })
+              },
+            }
+          : {}),
+      }
+    },
+  }
+}
 
 type HistoryOpening = Pick<Parameters<Host['createSession']>[0], 'historySignal' | 'onHistoryProgress'>
 
@@ -578,7 +640,9 @@ export class HostedSessions {
   private context(binding: WorkspaceBinding) {
     const host = this.options.host
     return {
-      ...workerHistoryContext(host.profile?.dataDir, '@agnes/daemon', host.kernel?.o?.storage, binding),
+      ...withCompactionDrain(
+        workerHistoryContext(host.profile?.dataDir, '@agnes/daemon', host.kernel?.o?.storage, binding),
+      ),
       ...(this.options.contextPipeline ? { pins: this.options.contextPipeline } : {}),
     }
   }

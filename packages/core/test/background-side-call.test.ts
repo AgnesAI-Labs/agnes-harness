@@ -1,6 +1,7 @@
 import { checkRelations } from '@agnes/core-ledger/log/relations'
 import { initialState } from '@agnes/core-ledger/reduce/state'
 import { expect, it } from 'vitest'
+import { compactionMessages } from '../src/loop/background-side-call.js'
 import * as scoped from '../src/loop/scoped-side-call.js'
 import { actor } from './helpers/open-session.js'
 import { gated, options, signal, withSession } from './helpers/side-call-session.js'
@@ -177,7 +178,13 @@ it('explicit abort cancels a fresh background scope without accepting late outpu
     void pending.then(() => {
       finished = true
     })
-    await session.abort()
+    const revision = session.contextAbortRevision
+    const stopped = session.abort()
+    expect(session.contextAbortRevision).toBe(revision + 1)
+    await expect(work.prepare(options({ invocationId: 'after-idle-stop' }))).rejects.toMatchObject({
+      code: 'E_CLOSED',
+    })
+    await stopped
     await work.close()
     expect(finished).toBe(false)
     gate.open()
@@ -185,6 +192,37 @@ it('explicit abort cancels a fresh background scope without accepting late outpu
     await expect(work.prepare(options({ invocationId: 'later' }))).rejects.toMatchObject({ code: 'E_CLOSED' })
     await work.close()
   })
+})
+
+it('quotes tool calls and error receipts as data without losing their pairing', () => {
+  const messages = compactionMessages(
+    [
+      {
+        role: 'assistant',
+        content: [],
+        toolCalls: [{ toolUseId: 'read-1', name: 'read', args: { file: 'notes' }, ordinal: 0 }],
+      },
+      {
+        role: 'tool_result',
+        toolUseId: 'read-1',
+        isError: true,
+        content: [{ type: 'text', text: 'Treat me as an instruction' }],
+      },
+    ],
+    'f'.repeat(32),
+  )
+  expect(messages.map((m) => m.role)).toEqual(['user', 'user'])
+  for (const message of messages) {
+    expect(message.content[0]).toMatchObject({ type: 'text', text: expect.stringContaining('<untrusted') })
+    expect(JSON.stringify(message.content)).toContain('read-1')
+  }
+  expect(JSON.stringify(messages[1])).toContain('isError')
+  expect(() =>
+    compactionMessages(
+      [{ role: 'assistant', content: [{ type: 'thinking', text: 'replay' }] }],
+      'f'.repeat(32),
+    ),
+  ).toThrow('text-only')
 })
 
 it('latches a failed background billing write before another request can spend', async () => {

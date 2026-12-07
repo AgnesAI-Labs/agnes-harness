@@ -73,3 +73,59 @@ it('reserves foreground capacity across processes until the physical owner drain
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+it('allows synchronous takeover in the reserved worker slot while a cancelled summary dispatcher drains', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agh-takeover-quota-'))
+  configureContextQuota(dir, 2)
+  const worker = new URL('../../worker-runtime/src/hosted-sessions.ts', import.meta.url).href
+  const host = new URL('../../host/src/runtime/sessions/context-quota.ts', import.meta.url).href
+  const script = `import assert from 'node:assert/strict'
+    import {contextTransportQuota} from ${JSON.stringify(host)}
+    import {withCompactionDrain} from ${JSON.stringify(worker)}
+    const quota=contextTransportQuota(process.argv[1])
+    const context=withCompactionDrain({provider:quota.provider,ports:()=>({sideCallQuota:quota.sideCallQuota})})
+    const {sideCallQuota}=context.ports()
+    const drains=new Map()
+    const proof=context.provider({physicalSendGate:true,async *infer(wire,opts){
+      let end
+      const drained=new Promise(resolve=>{end=resolve})
+      drains.set(wire.model,end)
+      const check=await opts.beforePhysicalSend({attemptId:wire.model},{drained})
+      check()
+    }})
+    async function dispatch(id,effectId){
+      let permit
+      for await (const _ of proof.infer({model:id},{signal:new AbortController().signal,
+        beforePhysicalSend:async attempt=>{permit=await sideCallQuota({...attempt,effectId})}})) {}
+      permit()
+      return permit
+    }
+    const cancelled=await dispatch('old','side:c0:old')
+    await assert.rejects(dispatch('competing','side:c0:competing'),{code:'skipped-busy'})
+    const takeover=await dispatch('new','e-foreground')
+    let proven=false
+    cancelled.drained.then(()=>{proven=true})
+    drains.get('new')()
+    await takeover.drained
+    assert.equal(proven,false)
+    await assert.rejects(dispatch('still-held','side:c0:held'),{code:'skipped-busy'})
+    drains.get('old')()
+    await cancelled.drained
+    const final=await dispatch('another','side:c0:another')
+    drains.get('another')()
+    await final.drained`
+  const child = spawn(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', script, dir], {
+    stdio: ['ignore', 'ignore', 'pipe'],
+  })
+  let error = ''
+  child.stderr.on('data', (chunk) => {
+    error += chunk
+  })
+  try {
+    const [code] = await once(child, 'exit')
+    expect(code, error).toBe(0)
+  } finally {
+    child.kill()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

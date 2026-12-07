@@ -12,6 +12,8 @@ import {
   type TreeReservationHandle,
 } from '../child/runtime-budget.js'
 import { ModelExecution } from '../execution/model-execution.js'
+import { speculativeSpend } from '../loop/late-receipt.js'
+import type { ContextHistory } from '../request/context-history.js'
 import { freezeContextHistory } from '../request/context-history.js'
 import { bindWire } from '../request/context-send.js'
 import type { SessionImpl } from '../step/session.js'
@@ -53,6 +55,12 @@ export type SideCallExecutionSource = Readonly<{
 export type IndependentSideCallExecution = {
   source: SideCallExecutionSource
   ledgerFailed: boolean
+  compaction?: {
+    history: ContextHistory
+    current(): void
+    attempted(id: string): void
+    evidence(value: SummaryEvidence): void
+  }
   retainTransport?: (work: Promise<void>) => void
 }
 
@@ -266,10 +274,10 @@ export async function executeSideCall(
   independent?: IndependentSideCallExecution,
 ): Promise<SideCallResult> {
   const { prepared, binding, audit } = plan
-  const history = await freezeContextHistory(s)
+  const history = independent?.compaction?.history ?? (await freezeContextHistory(s))
   if (binding.compaction && !history)
     throw new CoreError('E_ENVELOPE', 'paid compaction requires a bound history snapshot')
-  bindWire(plan.request, history)
+  bindWire(plan.request, history, independent?.compaction?.current)
   const { invocationId, estimate } = prepared
   const projected = estimate.projectedCredits
   if (independent ? independent.ledgerFailed : s.turn?.ledgerFailed)
@@ -310,6 +318,73 @@ export async function executeSideCall(
   return dispatch(s, effects, plan, signal, intentSeq, hold, independent)
 }
 
+function paidTransport(
+  s: SessionImpl,
+  binding: SideCallEffectBinding,
+  quote: number | null,
+  independent?: IndependentSideCallExecution,
+) {
+  const evidence = new SummaryEvidence()
+  const context = independent?.compaction
+  const drains: Promise<void>[] = []
+  let refusal: unknown
+  context?.evidence(evidence)
+  const transport: NonNullable<ConstructorParameters<typeof ModelExecution>[1]['transport']> = {
+    beforePhysicalSend: async (attempt, proof) => {
+      let guard: Awaited<ReturnType<typeof speculativeSpend>> | undefined
+      try {
+        if (context && independent) {
+          const caps = [independent.source.budgetCap, independent.source.treeBudgetCap].filter(
+            (n): n is number => n !== null,
+          )
+          guard = await speculativeSpend(s, binding.compaction!.logicalId, context.current, {
+            credits: quote,
+            cap: caps.length ? Math.min(...caps) : null,
+          })
+        }
+        const release = await reservePaidAttempt(
+          s,
+          binding.effectId,
+          binding.compaction!,
+          attempt,
+          guard?.check,
+        )
+        evidence.dispatched(attempt, release)
+        context?.attempted(attempt.attemptId)
+        if (context) {
+          const drained = proof?.drained ?? (release && 'drained' in release ? release.drained : undefined)
+          if (!(drained instanceof Promise))
+            throw new CoreError('E_ENVELOPE', 'physical drain proof unavailable')
+          drains.push(
+            new Promise<void>((resolve) => {
+              void drained.then(resolve, () => undefined)
+            }),
+          )
+        }
+        return context?.current
+      } catch (error) {
+        refusal = error
+        throw error
+      } finally {
+        guard?.off()
+      }
+    },
+    observeTerminal: evidence.observed,
+  }
+  return {
+    transport,
+    evidence,
+    async drain(execution: ModelExecution) {
+      await execution.transportSettled()
+      await Promise.all(drains)
+      evidence.releaseQuota()
+    },
+    check() {
+      if (refusal) throw refusal
+    },
+  }
+}
+
 async function dispatch(
   s: SessionImpl,
   effects: SideCallEffectPort,
@@ -326,7 +401,8 @@ async function dispatch(
   const projected = prepared.estimate.projectedCredits
   const adapter = prepared.adapter
   const seen: Observed = { text: '', done: false }
-  const evidence = binding.compaction ? new SummaryEvidence() : undefined
+  const paid = binding.compaction ? paidTransport(s, binding, projected, independent) : undefined
+  const evidence = paid?.evidence
   const reasons: string[] = []
   let toolCall = false,
     deviation = false
@@ -358,17 +434,7 @@ async function dispatch(
   }
   const execution = new ModelExecution(s, {
     wire: plan.request,
-    ...(binding.compaction && evidence
-      ? {
-          transport: {
-            beforePhysicalSend: async (attempt) => {
-              const release = await reservePaidAttempt(s, binding.effectId, binding.compaction!, attempt)
-              evidence.dispatched(attempt, release)
-            },
-            observeTerminal: evidence.observed,
-          },
-        }
-      : {}),
+    ...(paid ? { transport: paid.transport } : {}),
     effect,
     intentSeq,
     signal,
@@ -520,11 +586,12 @@ async function dispatch(
       result = await settle()
     } finally {
       if (independent?.retainTransport || evidence) {
-        const drained = execution.transportSettled().finally(() => evidence?.releaseQuota())
+        const drained = paid ? paid.drain(execution) : execution.transportSettled()
         if (independent?.retainTransport) independent.retainTransport(drained)
         else await drained
       }
     }
   }
+  paid?.check()
   return result
 }

@@ -1,14 +1,20 @@
+import { type FrozenPlan, ticketId } from '@agnes/core-common/context-pipeline'
 import { CoreError } from '@agnes/core-common/types'
 import { createBackgroundAppendAuthority } from '@agnes/core-ledger/log/session-log'
 import type { SideCallPort } from '@agnes/extension-api'
+import type { RequestBody } from '@agnes/protocol'
+import type { SummaryEvidence } from '../orchestrator/context-paid-attempt.js'
 import { createSideCallEffectPort } from '../orchestrator/side-call-effect-port.js'
 import {
   executeSideCall,
   type IndependentSideCallExecution,
   type SideCallExecutionSource,
 } from '../orchestrator/side-call-executor.js'
+import type { ContextHistory } from '../request/context-history.js'
+import { wrapNoteData } from '../request/envelope.js'
 import { LoopScope } from '../step/loop-deadline.js'
 import type { SessionImpl } from '../step/session.js'
+import { type SegmentReceipt, summaryCaller } from './late-receipt.js'
 import { sessionForLoop, sessionIdentity } from './scope.js'
 import { namespacedInvocationId, type ScopedSideCallPort } from './scoped-side-call.js'
 import { inFlight } from './side-call-receipts.js'
@@ -22,6 +28,16 @@ export function createSessionWorkSideCall(
   session: SessionImpl,
   input: { caller: string; source: SideCallExecutionSource; signal?: AbortSignal },
 ): ScopedSideCallPort & { spendAllowed(): boolean; billingFailed(): void; drained(): Promise<void> } {
+  return sessionWorkPort(session, input)
+}
+
+type WorkInput = { caller: string; source: SideCallExecutionSource; signal?: AbortSignal }
+type PaidSegment = NonNullable<IndependentSideCallExecution['compaction']> & {
+  logicalId: string
+  segment: number
+}
+
+function sessionWorkPort(session: SessionImpl, input: WorkInput, paid?: PaidSegment) {
   const controller = new AbortController()
   const scope = new LoopScope()
   const authority = createBackgroundAppendAuthority(session.d.log, input.source, input.caller)
@@ -55,6 +71,7 @@ export function createSessionWorkSideCall(
     if (closed || controller.signal.aborted || session.closingOrClosed || session.state.session !== identity)
       throw new CoreError('E_CLOSED', 'Background invocation is closed')
     scope.assertAlive()
+    paid?.current()
     const actual = session.state.completedTurns.get(endSeq)
     if (
       !execution.source.hard &&
@@ -111,7 +128,14 @@ export function createSessionWorkSideCall(
             throw new CoreError('E_RELATION', 'Side call identity reused', { reason: 'invocation-reused' })
           return prior.result
         }
-        return executeSideCall(s, effects, call, AbortSignal.any([signal, controller.signal]), {
+        const plan = paid
+          ? {
+              ...call,
+              binding: { ...call.binding, compaction: { logicalId: paid.logicalId, segment: paid.segment } },
+            }
+          : call
+        return executeSideCall(s, effects, plan, AbortSignal.any([signal, controller.signal]), {
+          ...(paid ? { compaction: paid } : {}),
           source: execution.source,
           get ledgerFailed() {
             return execution.ledgerFailed
@@ -122,13 +146,14 @@ export function createSessionWorkSideCall(
           retainTransport(work) {
             transport = work
             transports.add(work)
-            void work.finally(() => {
-              transports.delete(work)
-            })
+            void work.then(
+              () => transports.delete(work),
+              () => transports.delete(work),
+            )
           },
         })
       })
-      return logical
+      const physical = logical
         .then(
           async (result) => {
             await transport
@@ -140,12 +165,16 @@ export function createSessionWorkSideCall(
           },
         )
         .finally(() => release())
+      if (!paid) return physical
+      void physical.catch(() => undefined)
+      return logical
     },
     status: (id) => track(() => effects.status(namespacedInvocationId(input.caller, id))),
   }
   return Object.freeze({
     ...port,
     drained: async () => {
+      await Promise.allSettled([...pending])
       while (transports.size) await Promise.allSettled([...transports])
     },
     spendAllowed: () => !execution.ledgerFailed && !execution.source.hard,
@@ -160,4 +189,110 @@ export function createSessionWorkSideCall(
       await Promise.allSettled([...pending])
     },
   })
+}
+
+/** The C5 producer supplies a narrow, already authorised summary request. Side calls have
+ * no tools: preserve call/result identity as quoted data and reject non-text media/replay. */
+export function compactionMessages(
+  messages: RequestBody['messages'],
+  nonce: string,
+): RequestBody['messages'] {
+  return messages.map((message, index) => {
+    if (message.content.some((block) => block.type !== 'text'))
+      throw new CoreError('E_ENVELOPE', 'background summary requires text-only frozen sources')
+    if (message.role === 'tool_result' || (message.role === 'assistant' && message.toolCalls?.length))
+      return {
+        role: 'user',
+        content: [{ type: 'text', text: wrapNoteData(nonce, JSON.stringify(message), index) }],
+      }
+    return { role: message.role, content: message.content } as RequestBody['messages'][number]
+  })
+}
+
+export async function runBackgroundSegment(
+  session: SessionImpl,
+  source: SideCallExecutionSource,
+  plan: FrozenPlan,
+  segment: number,
+  wire: RequestBody,
+  history: ContextHistory,
+  signal: AbortSignal,
+  register: (
+    receipt: SegmentReceipt,
+    evidence: () => SummaryEvidence | undefined,
+    drained: () => Promise<void>,
+  ) => void,
+) {
+  const ticket = plan.ticket
+  const current = () => {
+    signal.throwIfAborted()
+    session.contextWriter.assertCurrent(ticket)
+    history.check()
+    if (
+      source.hard ||
+      !session.d.sideCallQuota ||
+      wire.kind !== 'summary' ||
+      wire.tools.length ||
+      history.session !== ticket.session ||
+      history.lane !== ticket.lane ||
+      history.cut !== ticket.baseUpto ||
+      history.consumer !== session.envelopeCache ||
+      history.incarnation !== ticket.incarnation ||
+      history.authEpoch !== ticket.authEpoch ||
+      wire.sessionKey !== session.key ||
+      ticket.range.endSeq > source.endSeq
+    )
+      throw new CoreError('E_RELATION', 'background summary is outside its frozen scope')
+  }
+  current()
+  let evidence: SummaryEvidence | undefined
+  const attemptIds: string[] = []
+  const work = sessionWorkPort(
+    session,
+    { caller: summaryCaller, source, signal },
+    {
+      history,
+      current,
+      logicalId: ticket.logicalId,
+      segment,
+      attempted: (id) => attemptIds.push(id),
+      evidence: (value) => {
+        evidence = value
+      },
+    },
+  )
+  try {
+    const prepared = await work.prepare({
+      label: 'core.compaction',
+      target: { route: wire.route, model: wire.model },
+      invocationId: ticketId(ticket) + ':' + segment,
+      system: wire.system,
+      messages: compactionMessages(wire.messages, session.turn!.nonce),
+      sampling: {
+        ...wire.sampling,
+        maxTokens: Math.min(plan.maxSummaryTokens, wire.sampling?.maxTokens ?? plan.maxSummaryTokens),
+      },
+    })
+    register(
+      { segment, effectId: 'side:' + prepared.invocationId, requestHash: prepared.requestHash, attemptIds },
+      () => evidence,
+      work.drained,
+    )
+    if (
+      prepared.estimate.contextWindow !== null &&
+      prepared.estimate.inputTokens + plan.maxSummaryTokens > prepared.estimate.contextWindow
+    )
+      throw new CoreError('E_BUDGET', 'background summary exceeds its route window')
+    const result = await work.invoke(prepared, signal)
+    current()
+    if (result.status !== 'ok')
+      throw new CoreError(
+        result.status === 'refused' ? 'E_BUDGET' : 'E_ENVELOPE',
+        'background summary terminal rejected',
+        { reason: 'terminal-rejected' },
+      )
+    return result.text
+  } finally {
+    await work.close()
+  }
 }

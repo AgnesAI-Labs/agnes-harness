@@ -4,6 +4,7 @@ import { settlesWithin } from '@agnes/core-effects/effects/wrap'
 import type { Actor } from '@agnes/protocol'
 import { persistChildLifecycleStop, revokeChildLifecycle } from '../child/lifecycle.js'
 import { refusalNotes } from '../execution/turn/nested-note.js'
+import { installedCompaction } from '../loop/background-compaction.js'
 import { deferredEffectId } from './deferred.js'
 import type { SessionImpl, StepOutcome, TurnEndReason } from './session.js'
 
@@ -50,10 +51,17 @@ export async function abortSession(s: SessionImpl, by: Actor): Promise<AbortResu
 
 /** Keep the owning writer alive while cancelled producers settle, with the existing time bound. */
 export async function drainClosingWork(s: SessionImpl, work: ReadonlySet<Promise<unknown>>): Promise<void> {
-  if (!(await settlesWithin(Promise.allSettled([...work]), s.d.closeDrainMs ?? 30_000)))
+  const compaction = installedCompaction(s)
+  const background = compaction?.pending
+  const drained = async () => {
+    await Promise.allSettled([...work])
+    while (background?.size) await Promise.allSettled([...background])
+  }
+  if (!(await settlesWithin(drained(), s.d.closeDrainMs ?? 30_000)))
     s.d.logger.warn('session closed with work still in flight', {
       sessionKey: s.key,
       pending: work.size,
+      pendingCompactionReconciliation: compaction?.outstanding() ?? [],
       drainMs: s.d.closeDrainMs ?? 30_000,
     })
 }
