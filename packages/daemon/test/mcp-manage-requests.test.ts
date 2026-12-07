@@ -729,3 +729,154 @@ it.each(['same-chunk', 'next-chunk'] as const)(
     }
   },
 )
+
+/** Every file under the daemon's directory, so any receipt or resource record a request writes shows. */
+async function files(root: string): Promise<Record<string, string>> {
+  const out: Record<string, string> = {}
+  for (const relative of await readdir(root, { recursive: true }))
+    out[String(relative)] = await readFile(join(root, String(relative)), 'utf8').catch(() => '<directory>')
+  return out
+}
+/** Registers `fixture` under another definition, and waits until that operation has settled. */
+async function seedConflict(s: Awaited<ReturnType<typeof setup>>) {
+  const authority = localResourceAuthority()({ conn: s.ep.conn })!
+  const { operationId } = (await s.service.call(
+    '_agnes/v1/mcp.servers.create',
+    {
+      profile: 'local-dev',
+      definition: { ...definition, displayName: 'Other' },
+      clientId: 'client',
+      commandId: 'seed-conflict',
+    },
+    authority,
+  )) as { operationId: string }
+  await vi.waitFor(async () => {
+    const operation = (await s.service.call(
+      '_agnes/v1/resources.operation.get',
+      { profile: 'local-dev', operationId },
+      authority,
+    )) as { state: string }
+    expect(['received', 'running']).not.toContain(operation.state)
+  })
+}
+type Setup = Awaited<ReturnType<typeof setup>>
+/** Arranges a refusal and returns the refused request plus what releases anything it held. */
+const refusals: Record<string, (s: Setup) => Promise<[() => Promise<unknown>, () => Promise<unknown>]>> = {
+  MCP_DEFINITION_CONFLICT: async (s) => {
+    // Raised twice: at prepare, and at commit after the user approved and the server list changed.
+    await seedConflict(s)
+    return [() => s.request({ action: 'prepare', definition }), async () => undefined]
+  },
+  MCP_EXECUTABLE_NOT_FOUND: async (s) => [
+    () =>
+      s.request({
+        action: 'prepare',
+        definition: {
+          ...definition,
+          transport: { ...definition.transport, executable: '/nonexistent/agh-mcp' },
+        },
+      }),
+    async () => undefined,
+  ],
+  MCP_DEPLOYMENT_POLICY_DENIED: async (s) => {
+    vi.stubEnv('AGNES_MCP_STDIO_ALLOWLIST', '')
+    s.restart()
+    return [() => s.request({ action: 'prepare', definition }), async () => undefined]
+  },
+  MCP_CREDENTIALS_USE_AGH_SETTINGS: async (s) => [
+    () =>
+      s.request({
+        action: 'prepare',
+        definition: {
+          ...definition,
+          secretBinding: { kind: 'stdio-env', env: { TOKEN: 'secret://audit/token' } },
+        },
+      }),
+    async () => undefined,
+  ],
+  MCP_PROPOSAL_LIMIT: async (s) => {
+    for (let i = 0; i < 32; i++) await s.request({ action: 'prepare', definition })
+    return [() => s.request({ action: 'prepare', definition }), async () => undefined]
+  },
+  MCP_REQUEST_LIMIT: async (s) => {
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const call = s.service.call.bind(s.service)
+    vi.spyOn(s.service, 'call').mockImplementation(async (method, params, authority) => {
+      if (method === '_agnes/v1/mcp.servers.list') await gate
+      return call(method, params, authority)
+    })
+    const held = Array.from({ length: 32 }, () => s.request({ action: 'list' }))
+    return [() => s.request({ action: 'list' }), async () => (release(), Promise.all(held))]
+  },
+  MCP_REQUEST_NOT_FOUND: async (s) => [
+    () => s.request({ action: 'commit', proposalId: 'mcp-onboard-00000000-0000-0000-0000-000000000000' }),
+    async () => undefined,
+  ],
+  MCP_REQUEST_BUSY: async (s) => {
+    const p = await s.request({ action: 'prepare', definition })
+    let answer!: (value: unknown) => void
+    s.ask.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          answer = resolve
+        }) as never,
+    )
+    const first = s.request({ action: 'commit', proposalId: p.proposalId })
+    await vi.waitFor(() => expect(s.ask).toHaveBeenCalled())
+    return [
+      () => s.request({ action: 'commit', proposalId: p.proposalId }),
+      async () => (answer({ outcome: { outcome: 'selected', optionId: 'reject_once' } }), first),
+    ]
+  },
+  MCP_PROPOSAL_EXPIRED: async (s) => {
+    const p = await s.request({ action: 'prepare', definition })
+    const later = Date.now() + 600_001
+    return [
+      async () => {
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(later)
+        try {
+          return await s.request({ action: 'commit', proposalId: p.proposalId })
+        } finally {
+          clock.mockRestore()
+        }
+      },
+      async () => undefined,
+    ]
+  },
+}
+
+// The tool reads these codes as "nothing happened" (host-extensions mcpManageRefusal), so the
+// handler must raise each before it saves a receipt or changes a server.
+it('lists exactly the refusal codes the tool reads as raised before any write', () => {
+  const source = readFileSync(
+    new URL('../../host-extensions/src/resources/management-refusal.ts', import.meta.url),
+    'utf8',
+  )
+  const listed = [...source.matchAll(/^ {2}(MCP_[A-Z_]+):/gm)].map((match) => match[1])
+  expect(listed.sort()).toEqual(Object.keys(refusals).sort())
+})
+it.each(Object.keys(refusals))('raises %s before writing a receipt or a record', async (code) => {
+  vi.stubEnv('AGNES_MCP_STDIO_ALLOWLIST', undefined)
+  const s = await setup()
+  const [refused, release] = await refusals[code]!(s)
+  const before = await files(s.root)
+  await expect(refused()).rejects.toMatchObject({ data: { code } })
+  expect(await files(s.root)).toEqual(before)
+  await release()
+  vi.restoreAllMocks()
+})
+it('raises MCP_DEFINITION_CONFLICT at commit before writing a receipt or a record', async () => {
+  vi.stubEnv('AGNES_MCP_STDIO_ALLOWLIST', undefined)
+  const s = await setup()
+  const p = await s.request({ action: 'prepare', definition })
+  await seedConflict(s)
+  const before = await files(s.root)
+  await expect(s.request({ action: 'commit', proposalId: p.proposalId })).rejects.toMatchObject({
+    data: { code: 'MCP_DEFINITION_CONFLICT' },
+  })
+  expect(s.ask).toHaveBeenCalledTimes(1)
+  expect(await files(s.root)).toEqual(before)
+})

@@ -1356,6 +1356,40 @@ describe('client module immutable snapshots', () => {
     registry.close()
   })
 
+  it('serves an unchanged package when an unrelated install moved the inventory on during the read', async () => {
+    const files = fixture()
+    const row = installed({ directory: files.packageDirectory })
+    // The page's request carries the inventory it was served with; an install has since changed it.
+    const before = { ...inventory(row), hash: 'before-install' }
+    const after = { ...inventory(row), hash: 'after-install' }
+    const registry = createClientModuleRegistry({ snapshotDirectory: () => files.snapshots })
+    const input = {
+      profile: 'local-dev',
+      profileDirectory: files.root,
+      inventory: before,
+      actual: async () => undefined,
+      refreshInventory: async () => after,
+    }
+    const style = `/plugins/acme/panel/${row.entry.integrity}/dist/index.css`
+    expect(await registry.read({ ...input, path: style, purpose: 'document' })).toEqual({
+      found: true,
+      base64: Buffer.from('.panel { color: red }\n').toString('base64'),
+    })
+    // The fresh inventory still decides: a package it blocks is refused.
+    const blocked = installed({
+      directory: files.packageDirectory,
+      blockers: [{ code: 'incompatible', references: ['reserved-row-id:web:'] }],
+    })
+    expect(
+      await registry.read({
+        ...input,
+        refreshInventory: async () => ({ ...inventory(blocked), hash: 'blocked' }),
+        path: style,
+        purpose: 'document',
+      }),
+    ).toEqual({ found: false })
+  })
+
   it('serves only files declared by the verified snapshot manifest', async () => {
     const files = fixture()
     writeFileSync(join(files.packageDirectory, 'dist', 'scene.glb'), Buffer.from([1, 2, 3]))

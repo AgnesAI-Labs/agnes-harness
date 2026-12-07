@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { dirname } from 'node:path'
 import {
   type ApprovalGrantsPort,
+  type CurrentRuntimeLookup,
   type HookEngine,
   type HookPort,
   Kernel,
@@ -16,6 +17,7 @@ import {
   toolPolicyKind,
   toolRuntimeKind,
 } from '@agnes/extension-api'
+import { isMcpServerRowId } from '@agnes/extension-api/mcp-naming'
 import { createProductionImageInputTokenFallback } from '@agnes/host-artifacts/request-media-runtime'
 import { resolvePreset } from '@agnes/host-common/presets/resolve'
 import type { HostPluginTreeBase } from '@agnes/host-extensions/assemble/seams-cordis'
@@ -103,6 +105,39 @@ async function selectCoreProviders(
   )
     pluginTree.root.providers.select('system-prompt', promptSelection, 'preset')
   return { compaction, loop, systemPromptProvider }
+}
+
+/** An enabled trusted MCP row is mounted on this assembly. Connection state is not the fact. */
+function mountedTrustedMcpCatalog(rows: AssemblyContext['live']['extensionRows']): boolean {
+  return (
+    rows
+      .peek()
+      ?.current()
+      .some((row) => isMcpServerRowId(row.id) && !row.disabled) === true
+  )
+}
+
+/**
+ * The published generation, plus whether this assembly's mounted rows can publish a catalog.
+ * The fact is read live here and frozen by the turn snapshot. A missing session view still answers,
+ * so a fallback registry freezes the same fact without replacing its tools.
+ */
+function sessionRuntimeLookup(
+  override: CurrentRuntimeLookup | undefined,
+  publisher: RuntimeTargetHost['publisher'],
+  rows: AssemblyContext['live']['extensionRows'],
+): CurrentRuntimeLookup {
+  const delegate = override ?? {
+    current: (sessionKey: string) => publisher.current().value.sessionScopes.get(sessionKey)?.runtime,
+  }
+  return {
+    mcpCatalogCanPublish: () => mountedTrustedMcpCatalog(rows),
+    current(sessionKey) {
+      const runtime = delegate.current(sessionKey)
+      if (!runtime || !mountedTrustedMcpCatalog(rows)) return runtime
+      return { ...runtime, mcpCatalogCanPublish: true }
+    },
+  }
 }
 
 /**
@@ -333,9 +368,7 @@ export async function createKernel(
     provider: models.provider,
     withModelSnapshot: (operation) => models.run(operation),
     operations,
-    currentRuntime: deps.currentRuntime ?? {
-      current: (sessionKey) => runtimeTargetPublisher.current().value.sessionScopes.get(sessionKey)?.runtime,
-    },
+    currentRuntime: sessionRuntimeLookup(deps.currentRuntime, runtimeTargetPublisher, ctx.live.extensionRows),
     sessionOverlay: {
       apply: (sessionKey, overlay) => bindRuntimeSession(sessionKey, overlay.preset),
     },

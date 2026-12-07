@@ -1,10 +1,18 @@
-import { isMcpServerRowId, type McpConnection, mcpPublicToolName, mcpStablePrefix } from '@agnes/base'
+import {
+  isMcpServerRowId,
+  type McpConnection,
+  mcpPublicToolName,
+  mcpServerExtensionId,
+  mcpStablePrefix,
+} from '@agnes/base'
 import { MemNamespace, MemTable } from '@agnes/base/testkit'
 import type { McpServerDefinitionInput } from '@agnes/protocol'
 import * as workerResources from '@agnes/resource-control-worker'
 import { describe, expect, it, vi } from 'vitest'
+import { explicitTurnTools } from '../src/explicit-turn-tools.js'
 import { withMcpCatalogReadScope } from '../src/mcp-catalog-scope.js'
 import { leaseMcpConnection } from '../src/mcp-connection-pool.js'
+import { createMcpInitialCatalogs } from '../src/mcp-initial-catalogs.js'
 import { type McpServerSnapshotEntry, mcpServerRowsFromDefinitions } from '../src/mcp-server-rows.js'
 import { generationExtensionRestorer } from '../src/runtime-generation-restore.js'
 
@@ -176,13 +184,18 @@ it('reconstructs a cold generation MCP factory from SecretRefs and refuses unkno
   const entry = stdioEntry('pinned', 'original-revision')
   const row = mcpServerRowsFromDefinitions([entry], fakeOpener).rows[0]
   if (!row?.generation) throw new Error('missing MCP resource factory metadata')
-  const restore = generationExtensionRestorer({
-    env: {},
-    profile: { name: 'local-dev', dataDir: '/synthetic-resource-data' },
-    createSecrets: () => {
-      throw new Error('SecretRefs must be resolved only when connecting')
-    },
-  } as unknown as Parameters<typeof generationExtensionRestorer>[0])
+  const catalogs = createMcpInitialCatalogs()
+  const restore = generationExtensionRestorer(
+    {
+      env: {},
+      profile: { name: 'local-dev', dataDir: '/synthetic-resource-data' },
+      createSecrets: () => {
+        throw new Error('SecretRefs must be resolved only when connecting')
+      },
+    } as unknown as Parameters<typeof generationExtensionRestorer>[0],
+    undefined,
+    catalogs,
+  )
   const rebuilt = await restore(structuredClone(row.generation))
   expect(rebuilt.spec).toEqual(row.spec)
   expect(rebuilt.generation).toEqual(row.generation)
@@ -246,9 +259,20 @@ it('reconstructs a cold generation MCP factory from SecretRefs and refuses unkno
       const dispose = await activation
       await dispose?.()
     }
+    await vi.waitFor(() => expect(activated).toBe(true))
     await vi.waitFor(() => expect(listing).toBe(true))
-    expect(activated).toBe(false)
+    expect(tools.size).toBe(0)
+    await catalogs.settle(undefined, () => ['other_tool'])
+    expect(tools.size).toBe(0)
+    let joined = false
+    const joining = catalogs.settle().then(() => {
+      joined = true
+    })
+    await Promise.resolve()
+    expect(joined).toBe(false)
     release()
+    await joining
+    expect(joined).toBe(true)
     const dispose = await activation
     expect([...tools]).toEqual([mcpPublicToolName('pinned', 'ping')])
     await dispose?.()
@@ -604,4 +628,252 @@ it('refuses a lease and cleans up when internal catalog listener setup fails', a
   ).rejects.toThrow('listener failed')
   expect(stopped).toBe(1)
   expect(closed).toBe(1)
+})
+
+describe('createMcpInitialCatalogs', () => {
+  it('joins only a named background server and returns when the caller aborts or the deadline is already gone', async () => {
+    const catalogs = createMcpInitialCatalogs()
+    let release!: () => void
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    catalogs.track(held, 10_000, 'other')
+    catalogs.track(held, 10_000, 'lookup')
+    await catalogs.settle(undefined, () => ['unrelated_tool'])
+    let joined = false
+    const joining = catalogs
+      .settle(undefined, () => [`${mcpStablePrefix('lookup')}ping`])
+      .then(() => {
+        joined = true
+      })
+    await Promise.resolve()
+    expect(joined).toBe(false)
+    const aborted = new AbortController()
+    aborted.abort()
+    await catalogs.settle(aborted.signal)
+    expect(joined).toBe(false)
+    release()
+    await joining
+    expect(joined).toBe(true)
+    catalogs.track(new Promise(() => undefined), 0)
+    await catalogs.settle()
+  })
+
+  it('drops the shorter server once the allowed name is attested to the longer one', async () => {
+    const catalogs = createMcpInitialCatalogs()
+    let releaseAlpha!: () => void
+    let releaseBeta!: () => void
+    const alpha = new Promise<void>((resolve) => {
+      releaseAlpha = resolve
+    })
+    const beta = new Promise<void>((resolve) => {
+      releaseBeta = resolve
+    })
+    catalogs.track(alpha, 10_000, 'alpha')
+    catalogs.track(beta, 10_000, 'alpha__beta')
+    const shared = mcpPublicToolName('alpha__beta', 'ping')
+    let owner: string | undefined
+    const listeners = new Set<() => void>()
+    let settled = false
+    const pending = catalogs
+      .settle(undefined, () => [shared], {
+        owner: () => owner,
+        subscribe: (listener) => {
+          listeners.add(listener)
+          return () => listeners.delete(listener)
+        },
+      })
+      .then(() => {
+        settled = true
+      })
+    try {
+      await Promise.resolve()
+      expect(settled).toBe(false)
+      releaseBeta()
+      await Promise.resolve()
+      await Promise.resolve()
+      expect(settled).toBe(false)
+      owner = mcpServerExtensionId('alpha__beta')
+      for (const listener of [...listeners]) listener()
+      await pending
+      expect(settled).toBe(true)
+      let alphaSettled = false
+      void alpha.then(() => {
+        alphaSettled = true
+      })
+      await Promise.resolve()
+      expect(alphaSettled).toBe(false)
+    } finally {
+      releaseAlpha()
+      releaseBeta()
+    }
+  })
+
+  it('keeps an unresolved overlapping name waiting on both servers', async () => {
+    const catalogs = createMcpInitialCatalogs()
+    let releaseAlpha!: () => void
+    let releaseBeta!: () => void
+    const alpha = new Promise<void>((resolve) => {
+      releaseAlpha = resolve
+    })
+    const beta = new Promise<void>((resolve) => {
+      releaseBeta = resolve
+    })
+    catalogs.track(alpha, 10_000, 'alpha')
+    catalogs.track(beta, 10_000, 'alpha__beta')
+    const shared = mcpPublicToolName('alpha__beta', 'ping')
+    let settled = false
+    const pending = catalogs
+      .settle(undefined, () => [shared], {
+        owner: () => undefined,
+        subscribe: () => () => undefined,
+      })
+      .then(() => {
+        settled = true
+      })
+    try {
+      releaseBeta()
+      await Promise.resolve()
+      await Promise.resolve()
+      expect(settled).toBe(false)
+      releaseAlpha()
+      await pending
+      expect(settled).toBe(true)
+    } finally {
+      releaseAlpha()
+      releaseBeta()
+    }
+  })
+
+  it('waits for alpha when alpha owns the remote tool beta__ping', async () => {
+    const shared = mcpPublicToolName('alpha', 'beta__ping')
+    expect(shared).toBe(mcpPublicToolName('alpha__beta', 'ping'))
+    const catalogs = createMcpInitialCatalogs()
+    let releaseAlpha!: () => void
+    const alpha = new Promise<void>((resolve) => {
+      releaseAlpha = resolve
+    })
+    const beta = new Promise<void>(() => undefined)
+    catalogs.track(alpha, 10_000, 'alpha')
+    catalogs.track(beta, 10_000, 'alpha__beta')
+    const owner = mcpServerExtensionId('alpha')
+    let settled = false
+    const pending = catalogs
+      .settle(undefined, () => [shared], {
+        owner: () => owner,
+        subscribe: () => () => undefined,
+      })
+      .then(() => {
+        settled = true
+      })
+    try {
+      await Promise.resolve()
+      expect(settled).toBe(false)
+      releaseAlpha()
+      await pending
+      expect(settled).toBe(true)
+    } finally {
+      releaseAlpha()
+    }
+  })
+
+  it('does not let owner evidence skip a recovery wait that named no tools', async () => {
+    const catalogs = createMcpInitialCatalogs()
+    let release!: () => void
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    catalogs.track(held, 10_000, 'alpha')
+    let settled = false
+    const pending = catalogs
+      .settle(undefined, undefined, {
+        owner: () => mcpServerExtensionId('alpha__beta'),
+        subscribe: () => () => undefined,
+      })
+      .then(() => {
+        settled = true
+      })
+    try {
+      await Promise.resolve()
+      expect(settled).toBe(false)
+      release()
+      await pending
+      expect(settled).toBe(true)
+    } finally {
+      release()
+    }
+  })
+})
+
+describe('explicitTurnTools', () => {
+  const source = { layer: 'session' as const, name: 'tool-filter' }
+  const capability = (id: string, enabled: boolean, rule: string) => ({
+    id,
+    enabled,
+    reasons: [{ source, rule }],
+  })
+  const host = (tools: ReturnType<typeof capability>[] = []) =>
+    ({ sessionCapabilities: () => ({ tools }) }) as never
+  const session = (over: Record<string, unknown> = {}) =>
+    ({ key: 'k', preset: { tools: {} }, toolFilter: {}, ...over }) as never
+
+  it('waits on the effective intersection and a real capability deny', () => {
+    const preset = mcpPublicToolName('lookup', 'alpha')
+    const narrowed = mcpPublicToolName('lookup', 'beta')
+    const role = mcpPublicToolName('rolebox', 'ping')
+    const hidden = mcpPublicToolName('lookup', 'hidden')
+    const denied = mcpPublicToolName('lookup', 'denied')
+    expect(
+      explicitTurnTools(
+        session({
+          preset: { tools: { allow: [preset, narrowed, hidden] } },
+          toolFilter: { allow: [narrowed, hidden] },
+        }),
+        host([capability(hidden, false, 'tool-unavailable')]),
+      ),
+    ).toEqual([narrowed, hidden])
+    expect(
+      explicitTurnTools(
+        session({
+          preset: { tools: { allow: [preset] } },
+          toolFilter: { allow: [narrowed] },
+        }),
+        host(),
+      ),
+    ).toEqual([])
+    expect(
+      explicitTurnTools(
+        session({
+          preset: { tools: { allow: [preset] } },
+          roleAuthority: { tools: { ids: [role] } },
+        }),
+        host(),
+      ),
+    ).toEqual([role])
+    expect(
+      explicitTurnTools(
+        session({
+          preset: { tools: { allow: [preset] } },
+          roleAuthority: { tools: { ids: [] } },
+        }),
+        host([capability(preset, false, 'tool-unavailable')]),
+      ),
+    ).toEqual([])
+    expect(explicitTurnTools(session(), host([capability(hidden, false, 'tool-unavailable')]))).toEqual([
+      hidden,
+    ])
+    expect(explicitTurnTools(session(), host([capability(denied, false, 'session-deny')]))).toEqual([])
+    expect(
+      explicitTurnTools(
+        session({ preset: { tools: { allow: [preset, denied] } } }),
+        host([capability(denied, false, 'session-deny')]),
+      ),
+    ).toEqual([preset])
+    expect(
+      explicitTurnTools(
+        session({ preset: { tools: { allow: [preset] } }, toolFilter: { deny: [preset] } }),
+        host(),
+      ),
+    ).toEqual([])
+  })
 })

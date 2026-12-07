@@ -50,6 +50,7 @@
   "buildStamp",
   "callChatModalitiesImage",
   "callOpenAiImages",
+  "callOpenRouterImages",
   "classifyModelFailure",
   "clearImageEditStrategyCache",
   "codexAuth",

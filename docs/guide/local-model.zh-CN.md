@@ -58,6 +58,8 @@ discover: true 在创建 adapter 时读取 /v1/models。容量和能力声明应
 
 `toolCallFormats` 说明模型的工具调用以什么形式返回。`native` 表示通过服务的原生 tool-call 字段返回；此时 AGH 不会把回答中形似调用的文本当作调用执行，且在任何路由上都不从推理中读取调用。若模型以文本形式写出调用，就在 `native` 之外或代替它列出这些格式，例如 `toolCallFormats: [hermes_tool_call]`（`<tool_call>{...}</tool_call>`）、`qwen3_coder`（`<function=...>`）、`anthropic_invoke` 或 `inline_json`；AGH 只按这些格式从回答文本中读取调用。没有列出任何文本格式的记录不做文本恢复，`[]` 也一样。自动发现的模型中 ID 含 `qwen` 的默认取 `[native, qwen3_coder]`，与内置目录一致，因为 Qwen 模型已知会把这种语法写进回答；`modelDefaults` 或模型记录中写明的 `toolCallFormats` 会替换这个默认值。在设置中保存的 OpenAI-compatible 端点，其模型只声明 `native`。
 
+识别行内 JSON 调用时，开头的顶层 `name` 必须与本次提供的工具名完全相同。普通 JSON 总结可以包含 `ready` 状态值，也可以在嵌套记录里写出 `read`。
+
 ## 显式发现与录制
 
 ```ts

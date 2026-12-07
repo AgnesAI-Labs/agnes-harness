@@ -121,10 +121,7 @@ export function PluginsPage({ context }: { context: UiExtensionContext }) {
   const workspace = data.plugins?.skillsWorkspace ?? noSkillsWorkspace
   const sessionWorkspace = useSyncExternalStore(workspace.subscribe, workspace.getSnapshot)
   const skillsWorkspace = skillsWorkspaceId(new URLSearchParams(location.search)) ?? sessionWorkspace
-  const skillMarket = useSkillMarket(
-    route.tab === 'skills',
-    typeof skillsWorkspace === 'string' ? skillsWorkspace : undefined,
-  )
+  const skillMarket = useSkillMarket(route.tab === 'skills', skillsWorkspace)
   const [marketSkillInstall, setMarketSkillInstall] = useState<SkillFeedEntry | null>(null)
   const sources = useCandidateSources(data)
   const { host, view, sourceImport, closeSourceImport } = usePluginAdmin({

@@ -21,16 +21,17 @@ export async function verifySkillsScopeBeforeStartupRead(page: Page, runtime: Ru
   await page.routeWebSocket('**', (socket) => {
     const server = socket.connectToServer()
     const workspaceReads = new Set()
-    let configId: number | string | undefined
+    // The handshake gates startup even when multiple components read their config in parallel.
+    let initializeId: number | string | undefined
     socket.onMessage((raw) => {
       const message = JSON.parse(raw.toString())
-      if (message.method === '_agnes/v1/config.get' && configId === undefined) configId = message.id
+      if (message.method === 'initialize') initializeId = message.id
       if (roster !== 'normal' && message.method === '_agnes/v1/workspace.list') workspaceReads.add(message.id)
       server.send(raw)
     })
     server.onMessage((raw) => {
       const { id } = JSON.parse(raw.toString())
-      if (id !== undefined && id === configId) {
+      if (id !== undefined && id === initializeId) {
         startup.release = () =>
           socket.send(
             rejectStartup

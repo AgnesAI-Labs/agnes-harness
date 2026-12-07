@@ -1,3 +1,4 @@
+import type { MediaImageRequest } from '@agnes/extension-api'
 import type { ConfigAccount, ModelSlotsSnapshot } from '@agnes/protocol'
 import { describe, expect, it } from 'vitest'
 import { buildMediaCatalog, MediaService, resolveMediaCandidates } from '../src/index.js'
@@ -117,29 +118,23 @@ describe('MediaCapabilityResolver & MediaService', () => {
   it('generates images through MediaGenerationPort using resolved route credentials', async () => {
     const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3, 4])
     const pngB64 = pngBytes.toString('base64')
+    const urls: string[] = []
     const slots: ModelSlotsSnapshot = {
       revision: 1,
       slots: { image: { route: 'account-acct-or', model: 'google/gemini-2.5-flash-image' } },
     }
     const service = new MediaService({
       configuration: {
-        get: async () => ({
-          profile: 'local-dev',
-          revision: 1,
-          configured: true,
-          provider: null,
-          accounts: [openRouterAccount],
-          defaultAccountId: 'acct-or',
-          effect: 'new-sessions',
-        }),
+        mediaAccounts: async () => [openRouterAccount],
         modelSlots: async () => slots,
         resolveRouteCredential: async (route: string) =>
           route === 'account-acct-or'
             ? { baseUrl: 'https://openrouter.ai/api/v1', apiKey: 'sk-test', providerId: 'openrouter' }
             : undefined,
       },
-      fetchImpl: (async () =>
-        new Response(
+      fetchImpl: async (url) => {
+        urls.push(String(url))
+        return new Response(
           JSON.stringify({
             choices: [
               {
@@ -151,7 +146,8 @@ describe('MediaCapabilityResolver & MediaService', () => {
             ],
           }),
           { status: 200, headers: { 'content-type': 'application/json' } },
-        )) as typeof globalThis.fetch,
+        )
+      },
     })
 
     const port = service.asPort()
@@ -160,6 +156,7 @@ describe('MediaCapabilityResolver & MediaService', () => {
       { prompt: 'draw a neon cat', aspectRatio: '16:9' },
       new AbortController().signal,
     )
+    expect(urls).toEqual(['https://openrouter.ai/api/v1/chat/completions'])
     expect(outputs).toHaveLength(1)
     expect(outputs[0]?.model).toBe('google/gemini-2.5-flash-image')
     expect(outputs[0]?.mimeType).toBe('image/png')
@@ -168,15 +165,7 @@ describe('MediaCapabilityResolver & MediaService', () => {
     // Upstream image errors must preserve the model tag and real upstream error body.
     const failingService = new MediaService({
       configuration: {
-        get: async () => ({
-          profile: 'local-dev',
-          revision: 1,
-          configured: true,
-          provider: null,
-          accounts: [openRouterAccount],
-          defaultAccountId: 'acct-or',
-          effect: 'new-sessions',
-        }),
+        mediaAccounts: async () => [openRouterAccount],
         modelSlots: async () => slots,
         resolveRouteCredential: async (route: string) =>
           route === 'account-acct-or'
@@ -193,6 +182,102 @@ describe('MediaCapabilityResolver & MediaService', () => {
       failingService.asPort().generateImage({ prompt: 'edit cat' }, new AbortController().signal),
     ).rejects.toThrow(/google\/gemini-2\.5-flash-image.*HTTP 403.*edits endpoint not permitted/)
   })
+
+  it.each([
+    ['native OpenRouter', 'https://openrouter.ai/api/v1', 'openrouter-images', '/images'],
+    ['explicit chat', 'https://openrouter.ai/api/v1', 'chat-modalities', '/chat/completions'],
+    ['compatible gateway', 'https://relay.example/v1', 'openrouter-images', '/chat/completions'],
+    ['OpenAI wire', 'https://api.openai.com/v1', 'openai-images', '/images/generations'],
+  ] as const)(
+    'routes %s using the saved wire and credential endpoint',
+    async (_name, baseUrl, mediaWire, path) => {
+      const { route, model } = dedicatedAccount
+      const account = {
+        ...dedicatedAccount,
+        baseUrl,
+        models: dedicatedAccount.models.map((m) => ({ ...m, mediaWire })),
+      }
+      const bytes = Buffer.from([0xff, 0xd8, 0xff, 0xe0])
+      const inline = bytes.toString('base64')
+      const calls: {
+        url: string
+        token: string | null
+        body: unknown
+        redirect: RequestRedirect | undefined
+      }[] = []
+      let upstream: Response | undefined
+      const service = new MediaService({
+        configuration: {
+          mediaAccounts: async () => [account],
+          resolveRouteCredential: async (selected) =>
+            selected === route ? { baseUrl, apiKey: 'sk-test', providerId: account.providerId } : undefined,
+        },
+        fetchImpl: async (url, init) => {
+          calls.push({
+            url: String(url),
+            token: new Headers(init?.headers).get('authorization'),
+            body: JSON.parse(String(init?.body)),
+            redirect: init?.redirect,
+          })
+          return (
+            upstream ??
+            Response.json(
+              path === '/chat/completions'
+                ? {
+                    choices: [
+                      { message: { images: [{ image_url: { url: `data:image/jpeg;base64,${inline}` } }] } },
+                    ],
+                  }
+                : { data: [{ b64_json: inline, media_type: 'image/jpeg' }] },
+            )
+          )
+        },
+      })
+      const port = service.asPort()
+      const signal = new AbortController().signal
+      const req: MediaImageRequest =
+        path === '/images'
+          ? {
+              prompt: 'draw a cat',
+              size: '1280x720',
+              aspectRatio: '16:9',
+              referenceImages: [{ data: inline, mimeType: 'image/jpeg' }],
+            }
+          : { prompt: 'draw a cat' }
+      const images = await port.generateImage(req, signal)
+      expect(images).toMatchObject([
+        { route, model, mimeType: mediaWire === 'openai-images' ? 'image/png' : 'image/jpeg' },
+      ])
+      expect(Buffer.from(images[0]!.bytes)).toEqual(bytes)
+      expect(calls.map(({ url, token, redirect }) => ({ url, token, redirect }))).toEqual([
+        { url: `${baseUrl}${path}`, token: 'Bearer sk-test', redirect: 'error' },
+      ])
+      if (path !== '/images') return
+      expect(calls[0]?.body).toEqual({
+        model,
+        prompt: 'draw a cat',
+        response_format: 'b64_json',
+        aspect_ratio: '16:9',
+        size: '1280x720',
+        input_references: [{ type: 'image_url', image_url: { url: `data:image/jpeg;base64,${inline}` } }],
+      })
+      upstream = Response.json({ error: { message: 'no endpoint' } }, { status: 404 })
+      await expect(port.generateImage(req, signal)).rejects.toMatchObject({
+        code: 'provider',
+        detail: { providerCode: 'CONTRACT_MISMATCH', retryable: false },
+      })
+      upstream = Response.json({ data: [{ url: 'https://cdn.example/cat.jpg' }] })
+      await expect(port.generateImage(req, signal)).rejects.toMatchObject({
+        code: 'provider',
+        detail: { providerCode: 'FORMAT', retryable: false },
+      })
+      expect(calls.map(({ url }) => url)).toEqual([
+        `${baseUrl}/images`,
+        `${baseUrl}/images`,
+        `${baseUrl}/images`,
+      ])
+    },
+  )
 
   it('resolves video candidates and executes async video generation through MediaGenerationPort', async () => {
     const mp4Bytes = Buffer.from([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70])
@@ -214,15 +299,7 @@ describe('MediaCapabilityResolver & MediaService', () => {
     const progressEvents: number[] = []
     const service = new MediaService({
       configuration: {
-        get: async () => ({
-          profile: 'local-dev',
-          revision: 1,
-          configured: true,
-          provider: null,
-          accounts: [openaiAccount],
-          defaultAccountId: 'acct-oai',
-          effect: 'new-sessions',
-        }),
+        mediaAccounts: async () => [openaiAccount],
         modelSlots: async () => ({ revision: 1, slots: {} }),
         resolveRouteCredential: async (route: string) =>
           route === 'account-acct-oai'
@@ -285,15 +362,7 @@ describe('MediaCapabilityResolver & MediaService', () => {
     const downloadCalls: string[] = []
     const service = new MediaService({
       configuration: {
-        get: async () => ({
-          profile: 'local-dev',
-          revision: 1,
-          configured: true,
-          provider: null,
-          accounts: [customAccount],
-          defaultAccountId: 'acct-custom',
-          effect: 'new-sessions',
-        }),
+        mediaAccounts: async () => [customAccount],
         modelSlots: async () => slots,
         resolveRouteCredential: async (route: string) =>
           route === 'account-acct-custom'

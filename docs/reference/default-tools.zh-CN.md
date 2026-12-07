@@ -14,10 +14,10 @@
 | `web_search` | `{"queries":["主题"]}`；一至四条非空查询。宿主提供搜索标题、链接和摘要。只有选定了搜索提供方且所需密钥已配置时才提供给模型；否则模型看不到这个工具，仍可用 `web_fetch` 抓取搜索结果页，或站点自己的搜索、API 地址。会话中途配置的提供方从下一轮开始提供。没有可用提供方却仍被调用时返回 `WEB_SEARCH_UNAVAILABLE`。 |
 | `ask_user_question` | `{"questions":[{"id":"route","question":"请选择路线","options":["A","B"]}]}`。省略 options 使用自由文本；`multiple:true` 允许多选，`allowFreeText:true` 允许补充答案。一至四个问题，id 必须唯一。`timeoutMs` 默认为 0（立即继续），1–60000 可选择等待至持久化截止时间。同批其他工具仍可执行；晚答作为新输入送达。 |
 | `present` | `{"files":[{"path":"report.pdf","name":"Report.pdf","description":"供审阅"}]}`。注册已存在、可读取的普通文件，将内容复制为会话产物。新登记的展示及下载名称保留源文件后缀：`name: "报告"` 会登记为 `报告.pdf`；已有相同后缀时忽略大小写、不重复添加，名称超过 256 字符时裁剪主体并保留后缀。不重命名工作区文件，已有登记记录保留原名称。最多十六个文件，每个文件和总量都不超过 32 MiB。surface 列出名称、说明及产物身份；工具结果保留需授权读取的 artifact 引用。 |
-| `shell` | `{"command":"npm run build","background":true}` 启动会话任务。`timeoutMs` 设置前台等待时间；超时或等满 5 分钟（取较早者）后，同一个进程作为后台任务继续运行，结果会给出任务 ID。未指定 `timeoutMs` 时等待预设默认值（随包预设为 2 分钟）。`timeoutToBackground:false` 则在 `timeoutMs` 时终止进程，不受 5 分钟上限约束。结果只提及该次请求中完整提供的任务工具。在有时间上限的回合（`agh -p --timeout`）中，前台等待还会在回合截止前结束，预留 15 秒与上限 5% 中的较大者；此时结果会说明回合时间即将用完以及还剩多少。后台任务不受此限制。在 macOS 或 Linux 沙箱中运行的命令以非零状态退出、且输出含 `Operation not permitted`、`Permission denied` 或 `Read-only file system` 时，结果会附一条说明：沙箱可能拦截了会话允许范围之外的路径，并建议改用工作区内的路径；只有本轮能向用户提问时（`agh -p` 不能）才建议请用户授予访问权限，否则建议说明这一限制。`Permission denied (publickey)` 这类 ssh 或登录拒绝不会触发该说明。 |
+| `shell` | `{"command":"npm run build","background":true}` 启动会话任务。`timeoutMs` 设置前台等待时间；超时或等满 5 分钟（取较早者）后，同一个进程作为后台任务继续运行，结果会给出任务 ID。未指定 `timeoutMs` 时等待预设默认值（随包预设为 2 分钟）。`timeoutToBackground:false` 则在 `timeoutMs` 时终止进程，不受 5 分钟上限约束。结果只提及该次请求中完整提供的任务工具。在有时间上限的回合（`agh -p --timeout`）中，前台等待还会在回合截止前结束，预留 15 秒与上限 5% 中的较大者；此时结果会说明回合时间即将用完以及还剩多少。后台任务不受此限制。在 macOS（Seatbelt）或 Linux（bubblewrap）沙箱中运行的命令以非零状态退出、且输出含 `Operation not permitted`、`Permission denied` 或 `Read-only file system` 时，结果会附一条说明：沙箱可能拦截了会话允许范围之外的路径，并建议改用工作区内的路径；只有本轮能向用户提问时（`agh -p` 不能）才建议请用户授予访问权限，否则建议说明这一限制。`Permission denied (publickey)` 这类 ssh 或登录拒绝不会触发该说明；没有可用的操作系统沙箱后端时运行的命令也不会触发，因为此时 shell 不受任何限制。 |
 | `job_list` | `{}` 列出当前会话与分支的运行中和已完成任务。 |
 | `job_output` | `{"jobId":"返回的任务ID","waitMs":1000}` 读取输出和状态，可选等待最多 5 分钟，任务一结束即返回；等待受工具期限限制（随包 base 预设给 `job_output` 310 秒），在有时间上限的回合中，等待也像前台 `shell` 一样在回合截止前结束。运行中的任务状态会写明已运行时长（`[running for 4m20s; exit pending]`），因此反复查询无新输出的任务不会被当作循环。长输出存为可读取产物。 |
-| `job_kill` | `{"jobId":"返回的任务ID"}` 终止当前会话拥有的任务及进程组。 |
+| `job_kill` | `{"jobId":"返回的任务ID"}` 终止当前会话拥有的任务及进程组。命令放入独立会话的进程不会被终止；若它仍占用输出，结果会说明。 |
 | `lsp_diagnostics` | `{"paths":["src/a.ts"],"severity":"error"}` 向语言服务器查询最多 20 个文件的错误（TypeScript/JavaScript、Python、Go；Rust 仅限受信任的工作区）；`severity` 为 `error`、`warning` 或 `all`。按需加载。只读：服务器以不执行工作区代码的静态分析模式启动。`write` 和 `edit` 也会把被修改文件的错误附在结果后。详见[代码诊断](../guide/lsp.zh-CN.md)。 |
 | `schedule_create` | 创建定时任务。`after_seconds`、`at`、`every_seconds`、`daily`、`weekly`、`cron` 只能提供其中一项，并用 `target` 选择在哪里运行：`new_session` 每次运行都在当前会话的工作区开一个新会话（适合重复的工作）；`current_session` 把提示发到当前会话，空闲时开始一轮，运行中则并入（适合一次性提醒）。结果里的 `runsIn` 说明在哪里运行。 |
 | `schedule_list` | 列出当前会话创建或接收的有效定时任务、运行位置、下次运行和最近的运行记录。 |
@@ -37,7 +37,7 @@
 
 Web 问答使用同一个预设 surface 表单，提供单选、多选与自由文本控件。TUI 读取同一批 surface：单个问题可输入标签或编号，多选使用逗号分隔标签或编号，多个问题使用以问题 id 为键的 JSON 对象。两者均通过 `ui.action` 进入普通 deferred `ui_submit` 收集工具。无效、陈旧回答及普通工具策略拒绝保留表单；成功回答关闭表单，经 SC1 保留认证 actor 与 untrusted 内容送达 Agent。回答不授予工具权限。`timeoutMs` 只限制等待，晚答仍有效。重新加载从账本恢复表单与动作回执。渠道显示编号选项，通过需认证的 Web 链接回答；`outbound.webUrl` 应配置为可访问的 Web 基址。
 
-Shell 命令默认获得 `PYTHONUNBUFFERED=1` 和 `PYTHONUTF8=1`。PowerShell 使用 Host 选定的解释器；5.1 以命令文本启动，避免序列化 CLIXML。非 UTF-8 输出按行回退到受支持的实测控制台代码页。超时结果说明空输出和重复超时次数，不猜测原因；命令自己放到后台的进程（`server &`、`nohup server &`、`setsid server &`）作为该命令的任务继续运行：命令本身结束时调用即返回，带上它的退出码，并说明任务仍在运行。任务的 shell 退出时，进程组中其余仍在运行的进程（例如子 shell 启动的）会被停止，结果会说明停止了几个并提示改用 `background: true`。Linux 上从 `/proc` 计数，因此没有 `ps` 的镜像同样会报告。离开进程组的进程（自行守护化的程序）不会被停止。命令的 shell 被并非 AGH 发出的信号终止时，结果会说明；命令里用了 `pkill -f` 或 `killall` 时，还会说明它们会匹配到自己所在 shell 的命令行。输出中出现 apt 的 `E: Unable to locate package` 行时，结果会附一条说明，提示先运行 `apt-get update` 再重试：新建的容器往往还没有软件包列表。
+Shell 命令默认获得 `PYTHONUNBUFFERED=1` 和 `PYTHONUTF8=1`。PowerShell 使用 Host 选定的解释器；5.1 以命令文本启动，避免序列化 CLIXML。非 UTF-8 输出按行回退到受支持的实测控制台代码页。超时结果说明空输出和重复超时次数，不猜测原因；命令自己放到后台的进程（`server &`、`nohup server &`、`setsid server &`）作为该命令的任务继续运行：命令本身结束时调用即返回，带上它的退出码，并说明任务仍在运行。任务的 shell 退出时，进程组中其余仍在运行的进程（例如子 shell 启动的）会被停止，结果会说明停止了几个并提示改用 `background: true`。Linux 上从 `/proc` 计数，因此没有 `ps` 的镜像同样会报告。离开进程组的进程（自行守护化的程序）不会被停止；它若仍占用命令的输出，AGH 会在命令的 shell 退出约一秒后停止收集该输出，调用和任务随即结束而不再等它；该进程继续运行（之后的输出仍被读取并丢弃，因此不会因管道关闭而退出，但不再收集），结果、`job_output` 和 `job_kill` 会说明这一点。命令的 shell 被并非 AGH 发出的信号终止时，结果会说明；命令里用了 `pkill -f` 或 `killall` 时，还会说明它们会匹配到自己所在 shell 的命令行。输出中出现 apt 的 `E: Unable to locate package` 行时，结果会附一条说明，提示先运行 `apt-get update` 再重试：新建的容器往往还没有软件包列表。
 
 后台任务跨轮次保留，但不跨宿主重启。会话关闭时终止并清理全部所属任务。活跃进程句柄会阻止会话因空闲而休眠。清理失败保持可见，并保留句柄供后续重试关闭。每个任务最多捕获 4 MiB 输出，达到上限时会提示。每个会话与分支最多保留 128 个任务，优先淘汰已完成项。进程由选定沙箱提供方负责；缺失交互进程入口时明确拒绝，不回退本地执行。前台调用取消会终止任务；成功返回后台任务的工具调用结束不会终止任务。
 
@@ -74,7 +74,7 @@ PTY 工具：`pty_open/read/send/signal/resize/list/close` 分别负责打开、
 
 ## 持久目标工具
 
-goal_get {} 读取会话目标、续轮与额度用量。goal_update 接受 status "complete" 或 "blocked" 和非空 reason。模型不能创建或恢复目标。通过 Web 目标卡片或 [会话指南](../guide/sessions.zh-CN.md#persistent-goals) 中的 /goal 命令控制。
+goal_get {} 读取会话目标、续轮与额度用量。没有目标时，它回复当前未设置目标、只有用户能创建目标、可用 `todo` 规划模型自己的步骤；其 details 仍为 `{ goal: null }`。goal_update 接受 status "complete" 或 "blocked" 和非空 reason。模型不能创建或恢复目标。通过 Web 目标卡片或 [会话指南](../guide/sessions.zh-CN.md#persistent-goals) 中的 /goal 命令控制。
 
 已存附件在 inbox 和消息中保留 artifact 引用。Core 在接纳前核验精确的 session/lane 授权、MIME、大小和摘要；fork 只能读取父会话的可见前缀。普通 CAS 对象至少保留 24 小时，只有在持锁核验完整 ledger 与回执根、确认不可达后才可回收。原件、缩略图与派生产物引用都作为根保留；索引损坏或不完整时禁止删除。
 

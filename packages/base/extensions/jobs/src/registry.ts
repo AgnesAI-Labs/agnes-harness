@@ -37,6 +37,8 @@ interface Job {
   done: Promise<ShellJobView>
   /** Settles when the command itself has ended, even while processes it backgrounded still run. */
   foreground: Promise<void>
+  /** The command's shell has waited for what it backgrounded and is exiting; only output may remain. */
+  shellExiting?: boolean
   finish(code: number | null): void
   endForeground(code: number): void
   stop(): Promise<void>
@@ -44,8 +46,9 @@ interface Job {
   /** The child's newest message as last read; a child reports one message, never a stream. */
   childText?: string
 }
-const MAX_JOBS = 128,
-  MAX_OUTPUT = 4 * 1024 * 1024
+const MAX_JOBS = 128
+/** The most output one job captures; past it the command's output is not kept (`truncated`). */
+export const JOB_CAPTURE_LIMIT_BYTES = 4 * 1024 * 1024
 /**
  * A persistent shell with no command running, or a terminal nobody has written to, read or heard
  * from, is closed after these. Both otherwise keep a process alive for the whole daemon lifetime and
@@ -56,6 +59,8 @@ export const TERMINAL_IDLE_MS = 2 * 60 * 60_000
 const IDLE_SWEEP_MS = 60_000
 /** How long a command's shell may take to exit after reporting its own code. */
 const FOREGROUND_SETTLE_MS = 100
+/** How long a shell that said it is exiting is waited for: the Host lets go of held output after 1 s. */
+const EXITING_SETTLE_MS = 1_500
 const owner = (ctx: JobOwner) => `${ctx.session.key}\0${ctx.session.lane}`
 const copy = (job: Job) => ({ ...job.view })
 
@@ -168,7 +173,7 @@ export class ShellJobs {
   }
   private append(job: Job, chunk: ProcessOutput) {
     job.activeAt = Date.now()
-    const available = Math.max(0, MAX_OUTPUT - job.capturedBytes)
+    const available = Math.max(0, JOB_CAPTURE_LIMIT_BYTES - job.capturedBytes)
     const bytes = Buffer.from(chunk.text)
     let end = Math.min(available, bytes.length)
     // Do not expose half of a UTF-8 character at the byte limit.
@@ -280,7 +285,8 @@ export class ShellJobs {
     // from /dev/null makes it fail at once instead of leaving a process nobody can answer.
     // The process group is stopped when the shell exits, so the shell's exit trap reports the
     // command's own code on stderr and then waits for what the command started with & or nohup:
-    // those stay this job, under job_kill and session close, instead of being reaped at once.
+    // those stay this job, under job_kill and session close, instead of being reaped at once. A
+    // second mark says that wait is over and the shell is exiting.
     const mark = `AGH_FG_${randomUUID().slice(0, 8)}:`
     const argv =
       ctx.platform.shell === 'powershell'
@@ -288,7 +294,7 @@ export class ShellJobs {
         : [
             'sh',
             '-c',
-            `exec </dev/null; trap '__agh_rc=$?; printf "\\n${mark}%s\\n" "$__agh_rc" >&2; wait; exit "$__agh_rc"' EXIT\n${command}`,
+            `exec </dev/null; trap '__agh_rc=$?; printf "\\n${mark}%s\\n" "$__agh_rc" >&2; wait; printf "${mark}exit\\n" >&2; exit "$__agh_rc"' EXIT\n${command}`,
           ]
     const handle = await this.open(ctx, argv, cwd)
     let job: Job
@@ -300,15 +306,20 @@ export class ShellJobs {
     }
     this.calls.set(call, job.view.id)
     const ended = new RegExp(`\\n?${mark}(-?\\d+)\\n?`)
+    const exiting = `${mark}exit\n`
     const off = handle.onOutput((chunk) => {
       const found = chunk.stream === 'stderr' ? ended.exec(chunk.text) : null
-      if (!found) return this.append(job, chunk)
-      this.append(job, { stream: 'stderr', text: chunk.text.replace(found[0], '') })
-      job.endForeground(Number(found[1]))
+      const exits = chunk.stream === 'stderr' && chunk.text.includes(exiting)
+      if (!found && !exits) return this.append(job, chunk)
+      const text = found ? chunk.text.replace(found[0], '') : chunk.text
+      this.append(job, { stream: 'stderr', text: text.replace(exiting, '') })
+      if (found) job.endForeground(Number(found[1]))
+      if (exits) job.shellExiting = true
     })
-    void handle.exited.then(({ code, error, stoppedProcesses, signal }) => {
+    void handle.exited.then(({ code, error, stoppedProcesses, signal, detachedOutput }) => {
       off()
       if (stoppedProcesses !== undefined) job.view.stoppedProcesses = stoppedProcesses
+      if (detachedOutput) job.view.detachedOutput = true
       if (code === null && signal && !error) job.view.signal = signal
       job.cleanupPending = error !== undefined
       if (error) this.append(job, { stream: 'stderr', text: String(error) })
@@ -643,13 +654,18 @@ export class ShellJobs {
       if (ctx.signal.aborted) abort()
       // bash also runs the exit trap when a signal ends the shell, then dies of that signal; the
       // brief settle lets that exit, or a plain one with nothing in the background, win the report.
-      void (
-        opts.foreground
-          ? job.foreground.then(() =>
-              Promise.race([job.done, new Promise((r) => setTimeout(r, FOREGROUND_SETTLE_MS))]),
-            )
-          : job.done
-      ).then(finish)
+      // A shell that has said it is exiting is waited for: when a detached process still holds the
+      // output, the Host stops capturing it about a second later and the job ends then. A provider
+      // that never lets go of such output is waited for only briefly, and the job left running.
+      const settled = () =>
+        new Promise((r) => setTimeout(r, FOREGROUND_SETTLE_MS)).then(() =>
+          job.shellExiting
+            ? Promise.race([job.done, new Promise((r) => setTimeout(r, EXITING_SETTLE_MS))])
+            : undefined,
+        )
+      void (opts.foreground ? job.foreground.then(() => Promise.race([job.done, settled()])) : job.done).then(
+        finish,
+      )
     })
   }
   async kill(ctx: JobOwner, id: string): Promise<ShellJobView> {

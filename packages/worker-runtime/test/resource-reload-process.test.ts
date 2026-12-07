@@ -577,4 +577,143 @@ describe('worker-runtime end-to-end: an idle worker prepares a newly enabled MCP
     expect(removeEvents).toHaveLength(1)
     expect(removeEvents[0]).toMatch(/^extension\.revoked agnes\/mcp-b-[0-9a-f]{8}$/)
   }, 60_000)
+
+  it('publishes rows and opens a session while an unrelated catalog is still held', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'wre2e-held-'))
+    cleanup.push(() => rm(root, { recursive: true, force: true }))
+    let releaseCatalog = () => {}
+    const gate = new Promise<void>((resolve) => {
+      releaseCatalog = () => resolve()
+    })
+    const server = createServer((req, res) => {
+      void (async () => {
+        const mcp = new Server({ name: 'held-catalog', version: '1' }, { capabilities: { tools: {} } })
+        mcp.setRequestHandler(ListToolsRequestSchema, async () => {
+          await gate
+          return {
+            tools: [
+              {
+                name: 'toolA',
+                description: 'held until the ordinary session has opened',
+                inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+              },
+            ],
+          }
+        })
+        const transport = new StreamableHTTPServerTransport({
+          sessionIdGenerator: undefined,
+          enableJsonResponse: true,
+        })
+        await mcp.connect(transport)
+        await transport.handleRequest(req, res)
+        await mcp.close().catch(() => undefined)
+      })()
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    const address = server.address()
+    if (!address || typeof address === 'string') throw new Error('missing fixture address')
+    cleanup.push(
+      () =>
+        new Promise<void>((resolve, reject) => {
+          releaseCatalog()
+          server.closeAllConnections()
+          server.close((error) => (error ? reject(error) : resolve()))
+        }),
+    )
+    const url = `http://127.0.0.1:${address.port}/mcp`
+    const snapshotPath = join(root, 'snapshot.json')
+    await writeFile(snapshotPath, JSON.stringify(snapshotDoc([{ serverId: 'a', url, toolName: 'toolA' }])))
+    const profile = join(root, 'profile.json')
+    await writeFile(
+      profile,
+      JSON.stringify({
+        name: 'local-dev',
+        dataDir: root,
+        cacheDir: join(root, 'cache'),
+        adapters: { secrets: { kind: 'env' } },
+        packages: [],
+        hash: `sha256-${'0'.repeat(64)}`,
+      }),
+    )
+    let capturedHost: Host | undefined
+    const { link, fromWorker } = fakeLink()
+    cleanup.push(async () => {
+      link.removeAllListeners()
+      link.destroy()
+      await capturedHost?.close()
+    })
+    await runWorker(
+      {
+        AGNES_WORKER_TOKEN: 'tok',
+        AGNES_SUPERVISOR_SOCKET: '/tmp/wre2e-held.sock',
+        AGNES_WORKER_KEY: '@shared',
+        AGNES_PROFILE_FILE: profile,
+        AGNES_WORKER_GENERATION: '1',
+        AGNES_WORKER_ROOT: root,
+        AGH_HOME: root,
+        HOME: root,
+        AGNES_RESOURCE_SNAPSHOT: snapshotPath,
+        AGNES_RESOURCE_MCP_POLICY: JSON.stringify({
+          allowedExecutables: [],
+          allowLoopbackHttp: true,
+          localDaemon: true,
+        }),
+      },
+      { connect: async () => link, gate: null },
+      {
+        buildHost: async (_profile, _prompter, resources) => {
+          const { host } = await createTestHost({
+            dataDir: root,
+            disableSessionTitle: true,
+            packageDirs: { '@agnes/base': baseDir },
+            ...resources,
+          })
+          capturedHost = host
+          return host
+        },
+      },
+    )
+    const openedAt = Date.now()
+    await vi.waitFor(
+      () =>
+        expect(fromWorker).toContainEqual(expect.objectContaining({ kind: 'hello', workerKey: '@shared' })),
+      { timeout: 3_000, interval: 20 },
+    )
+    const canonicalRoot = await realpath(root)
+    link.push(
+      encodeFrame({
+        kind: 'session.open',
+        requestId: 'open:held',
+        sessionKey: 'session',
+        params: {
+          binding: {
+            version: 1,
+            sessionKey: 'session',
+            workspaceId: createHash('sha256').update(canonicalRoot).digest('hex'),
+            revision: 1,
+            canonicalRoot,
+          },
+        },
+      }),
+    )
+    const reply = await vi.waitFor(
+      () => {
+        const found = fromWorker.find(
+          (frame): frame is ReplyFrame =>
+            (frame as ReplyFrame).kind === 'reply' && (frame as ReplyFrame).requestId === 'open:held',
+        )
+        if (!found) throw new Error('session.open has not replied')
+        return found
+      },
+      { timeout: 3_000, interval: 20 },
+    )
+    expect(reply.error).toBeUndefined()
+    expect(Date.now() - openedAt).toBeLessThan(3_000)
+    expect(capturedHost?.kernel.tools.resolve(`${A_PREFIX}toolA`)).toBeUndefined()
+    releaseCatalog()
+    await vi.waitFor(() => expect(capturedHost?.kernel.tools.resolve(`${A_PREFIX}toolA`)).toBeDefined(), {
+      timeout: 10_000,
+      interval: 20,
+    })
+  }, 20_000)
 })

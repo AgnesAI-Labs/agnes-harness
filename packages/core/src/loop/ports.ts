@@ -19,11 +19,12 @@ import { guardRecapMessage } from '../child/recap-validator.js'
 import { releaseTreeReservation } from '../child/runtime-budget.js'
 import { ModelExecution } from '../execution/model-execution.js'
 import { recordRequestComposition } from '../execution/request-composition.js'
+import { turnMcpBaselineEvent } from '../execution/turn/mcp-catalog.js'
 import { approvalContinuation, continueParked } from '../execution/turn/parked.js'
 import { approveAndExecute } from '../execution/turn/tools.js'
 import { unrecordedParkEvents } from '../execution/turn/unknown-outcome.js'
 import { hasCompleteToolPolicyEnvelope } from '../registry/tool-policy.js'
-import type { DeriveOutput } from '../request/derive.js'
+import { type DeriveOutput, requestPendingMcpCatalog } from '../request/derive.js'
 import { type ExperienceStamp, markExperienceCommitted } from '../request/experience.js'
 import {
   ExperienceChangedSinceDerive,
@@ -233,7 +234,9 @@ export async function createLoopContext(s: SessionImpl, restoreCheckpoint = fals
   ): AsyncIterable<InferenceEvent> {
     await recordRequestComposition(s, output, request, requireOp().step)
     const effect = s.effects.start({ kind: 'inference', replay: 'never', slot: request.slot })
+    const baseline = await turnMcpBaselineEvent(s, requestPendingMcpCatalog(output.request))
     const pre = [
+      ...(baseline ? [baseline] : []),
       s.ev('x/core/loop-effect', { invocationId, effectId: effect.effectId }, { ignorable: true }),
       ...output.notes,
       s.ev('request/header', output.header),

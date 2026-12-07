@@ -24,6 +24,15 @@ import type { SeamAdaptersView } from '../../../src/seam-init.js'
  * matching the design's "one handle, handed to mcp-search and every MCP row alike". Read access
  * needs no per-server authority; only the write side does.
  */
+/** A mounted MCP row that tool discovery can join without opening a second connection. */
+export type McpDiscoverySource = Readonly<{
+  id: string
+  label: string
+  state(): 'connecting' | 'ready' | 'failed'
+  /** Joins this row's existing first attempt within its original deadline. */
+  waitForCatalog?(signal: AbortSignal): Promise<void>
+}>
+
 export type McpCatalogHub = Readonly<{
   /**
    * Registers `serverId`'s current tool catalog. Rejects (and writes nothing) if any row's name is
@@ -65,6 +74,9 @@ export type McpCatalogHub = Readonly<{
   search(query: string, limit: number): ToolIndexHit[]
   /** Read-through to the wrapped index; see `ToolIndex.get`. */
   get(name: string): ToolIndexRow | undefined
+  /** Optional so existing hub fakes stay valid. The real hub always provides both. */
+  discoverySources?(): readonly McpDiscoverySource[]
+  trackDiscoverySource?(source: McpDiscoverySource): () => void
 }>
 
 export class McpCatalogNameConflictError extends Error {
@@ -104,6 +116,7 @@ export function createMcpCatalogHub(index: ToolIndex): McpCatalogHub {
   const owners = new Map<string, string>()
   /** serverId -> whoever made its latest upsert (only when the caller passed a claimant). */
   const claimants = new Map<string, object>()
+  const sources = new Set<McpDiscoverySource>()
 
   return Object.freeze({
     upsert(serverId, rows, claimant) {
@@ -141,6 +154,7 @@ export function createMcpCatalogHub(index: ToolIndex): McpCatalogHub {
       claimants.clear()
       readiness.clear()
       adjustments.clear()
+      sources.clear()
     },
     readiness(serverId, claimant, value) {
       claim(readiness, serverId, claimant, value)
@@ -161,6 +175,13 @@ export function createMcpCatalogHub(index: ToolIndex): McpCatalogHub {
     },
     get(name) {
       return index.get(name)
+    },
+    discoverySources: () => [...new Map([...sources].map((source) => [source.id, source])).values()],
+    trackDiscoverySource(source) {
+      sources.add(source)
+      return () => {
+        sources.delete(source)
+      }
     },
   })
 }

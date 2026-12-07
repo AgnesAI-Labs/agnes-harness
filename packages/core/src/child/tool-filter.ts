@@ -60,12 +60,15 @@ export function sessionToolView(
   }
 }
 
-/** A published runtime lookup whose tools are seen through `view`. */
+/** A published runtime lookup whose tools are seen through `view`. The catalog fact is forwarded. */
 export function narrowedRuntime(
   lookup: CurrentRuntimeLookup,
   view: (tools: ToolRegistry) => ToolRegistry,
 ): CurrentRuntimeLookup {
   return {
+    ...(lookup.mcpCatalogCanPublish
+      ? { mcpCatalogCanPublish: (key: string) => lookup.mcpCatalogCanPublish?.(key) === true }
+      : {}),
     current: (key) => {
       const current = lookup.current(key)
       return current && { ...current, tools: view(current.tools) }

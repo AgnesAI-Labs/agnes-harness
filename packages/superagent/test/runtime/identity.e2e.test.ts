@@ -26,6 +26,9 @@ import {
 
 afterAll(stopAllDaemons)
 
+/** How long Superagent may take to be ready after the daemon restarts; the wait says why. */
+const RESTART_READY_MS = 300_000
+
 it('a worker session commits and pushes as the agent through its CLI, never with the operator identity, helper or token', async () => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'sa-identity-')))
   let handle: DaemonHandle | undefined
@@ -150,10 +153,38 @@ it('a worker session commits and pushes as the agent through its CLI, never with
     expect(await call('id-probe', ENV_PROBE_TOOL, {})).toContain(`unknown tool ${ENV_PROBE_TOOL}`)
     await daemon.restart()
     expect(records()).toHaveLength(2)
-    await until('Superagent runtime ready after the restart', async () => {
-      const state = await calls.service('superagent.state').catch(() => undefined)
-      const health = state?.health as { runtime?: { state: string } } | undefined
-      return health?.runtime?.state === 'ready' || undefined
+    // A timeout names the last runtime health seen, with a refused call's error data (the daemon marks a call that
+    // never reached the shared worker), the restarted daemon's stderr, and the tail of the daemon's runtime and
+    // request logs, which keep a worker's exit code and a failed request's error code without paths or text.
+    const auditTail = () =>
+      readdirSync(aghHome, { recursive: true, encoding: 'utf8' })
+        .filter((path) => /(?:^|[\\/])audit[\\/](?:runtime|daemon)\.jsonl$/.test(path))
+        .map(
+          (path) =>
+            `${path}:\n${readFileSync(join(aghHome, path), 'utf8').split('\n').slice(-40).join('\n')}`,
+        )
+        .join('\n')
+    let seen: unknown = 'no answer'
+    // Ready after the restart takes three boots in a row: the shared worker with its plugins, then the main
+    // session, then the worker session the restart interrupted. About 30 s on an idle machine; a loaded Windows
+    // runner is several times slower, past one step's budget.
+    await until(
+      'Superagent runtime ready after the restart',
+      async () => {
+        const state = await calls.service('superagent.state').catch((error: unknown) => {
+          seen = { error: String(error), data: (error as { data?: unknown }).data }
+          return undefined
+        })
+        const health = state?.health as { runtime?: { state: string } } | undefined
+        if (health) seen = health.runtime
+        return health?.runtime?.state === 'ready' || undefined
+      },
+      RESTART_READY_MS,
+    ).catch((error: unknown) => {
+      throw new Error(
+        `${error instanceof Error ? error.message : String(error)}; last runtime health ${JSON.stringify(seen)}\n` +
+          `daemon stderr:\n${daemon.stderr().slice(-4000)}\n${auditTail()}`,
+      )
     })
     // The app can report ready before lifecycle reconciliation has released the worker's tool hook.
     let attempt = 0
@@ -209,4 +240,4 @@ it('a worker session commits and pushes as the agent through its CLI, never with
     await remote.close()
     rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
   }
-}, 480_000)
+}, 600_000)

@@ -297,4 +297,5 @@ it('disable mid-turn stops the push, the job and the queue; enable reconciles by
   await second.lifecycle.ticketEnded('T-1')
   expect(await listed(), 'the retired ticket loses its workspace').not.toContain(ticketDir)
   await daemon.stop()
-}, 240_000)
+  // Windows runners take up to about 190 s here; leave the same room as the identity flow.
+}, 480_000)

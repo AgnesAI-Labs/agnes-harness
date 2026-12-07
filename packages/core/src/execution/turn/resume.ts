@@ -6,6 +6,7 @@ import type { EffectNode } from '@agnes/core-ledger/reduce/state'
 import type { DispatchPhase } from '@agnes/protocol'
 import { anySideCallInFlight, settleSideCalls } from '../../loop/side-call-receipts.js'
 import { readSideCallBinding } from '../../orchestrator/side-call-effect-port.js'
+import { persistedDefinitionMatches } from '../../registry/persisted-definition.js'
 import {
   hasCompleteToolPolicyEnvelope,
   hasTrustedToolCallProvenance,
@@ -382,7 +383,7 @@ export async function resumeSession(s: SessionImpl, o: { mode?: ResumeMode } = {
         persisted.effectId === root.effectId &&
         persisted.resolvedPolicy.replay === root.replay &&
         registered !== undefined &&
-        persisted.definitionFingerprint === registered.definitionFingerprint
+        persistedDefinitionMatches(registered, persisted.definitionFingerprint)
           ? persisted.dispatchPhase
           : undefined
       // A parent whose own children are still unsettled: the process died somewhere inside the
@@ -441,7 +442,7 @@ export async function resumeSession(s: SessionImpl, o: { mode?: ResumeMode } = {
       else if (persisted.resolvedPolicy.replay !== root.replay)
         recoveryRefusal = 'persisted-effect-replay-mismatch'
       else if (!registered) recoveryRefusal = 'tool-definition-missing'
-      else if (persisted.definitionFingerprint !== registered.definitionFingerprint)
+      else if (!persistedDefinitionMatches(registered, persisted.definitionFingerprint))
         recoveryRefusal = 'tool-definition-drift'
       if (
         [...s.state.registers.decisionStates.values()].some(
@@ -686,7 +687,7 @@ export async function closeInterrupted(
         stateEffectId === n.effectId &&
         call.resolvedPolicy.replay === n.replay &&
         registered !== undefined &&
-        call.definitionFingerprint === registered.definitionFingerprint
+        persistedDefinitionMatches(registered, call.definitionFingerprint)
       const decision = call
         ? classifyToolRecovery({
             mode: 'close',

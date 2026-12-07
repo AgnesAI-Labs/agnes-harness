@@ -227,4 +227,22 @@ describe('deliverable surface', () => {
       }
     },
   )
+
+  // An unattended turn (`agh -p`) offers no ask_user_question; an unconditional "Use
+  // ask_user_question" in this description drew calls to a tool that was not there.
+  it('names other tools only as alternatives for when they are offered', () => {
+    const tools: ToolDef[] = []
+    extensionFactoryOf(deliverables)({
+      registerProjection: () => () => {},
+      registerTool: (tool: ToolDef) => {
+        tools.push(tool)
+        return () => {}
+      },
+      events: { append: async () => {} },
+    } as unknown as ExtensionAPI)
+    const { description } = tools[0]!
+    expect(description).not.toMatch(/\bUse (ask_user_question|ui_render)\b/)
+    expect(description).toContain('use ask_user_question when it is offered')
+    expect(description).toContain('use ui_render when it is offered')
+  })
 })

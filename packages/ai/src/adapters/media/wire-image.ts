@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto'
 import type { AiErrorCode, MediaReferenceImage } from '@agnes/protocol'
-import { getBuiltinImageModels } from '@earendil-works/pi-ai/providers/all'
 import {
   appendPath,
   checkedPayloadBase,
@@ -12,40 +11,15 @@ import {
   WireFailure,
 } from '../payload-wire.js'
 import { assertPublicMediaHost, isBlockedDownloadError, validateMediaDownloadUrl } from './download-policy.js'
+import { buildNativeOpenRouterImageRequest } from './openrouter-image-request.js'
+
+export { KNOWN_IMAGE_MODELS } from './openrouter-image-request.js'
 
 export const MEDIA_IMAGE_WIRE_API = 'agnes-media-image'
 export const MEDIA_IMAGE_ADAPTER_VERSION = '1.0.0'
 export const MAX_GENERATED_IMAGE_BYTES = 25 * 1024 * 1024
 const MAX_CHAT_RESPONSE_BYTES = 40 * 1024 * 1024
 const ALLOWED_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp'])
-
-const EXTRA_KNOWN_IMAGE_MODELS = [
-  'gpt-image-1',
-  'gpt-image-1-mini',
-  'gpt-image-2',
-  'dall-e-3',
-  'gemini-2.5-flash-image',
-  'gemini-3-pro-image',
-  'gemini-3-pro-image-preview',
-  'gemini-3.1-flash-image',
-  'gemini-3.1-flash-image-preview',
-  'gemini-3.1-flash-lite-image',
-] as const
-
-function loadKnownImageModels(): ReadonlySet<string> {
-  const ids = new Set<string>(EXTRA_KNOWN_IMAGE_MODELS)
-  try {
-    for (const model of getBuiltinImageModels('openrouter')) {
-      if (model?.id) ids.add(model.id)
-    }
-  } catch {
-    // Keep the static fallback list if the generated catalog cannot be read.
-  }
-  return ids
-}
-
-/** Built-in model IDs known to natively generate images (OpenRouter catalog + core image IDs). */
-export const KNOWN_IMAGE_MODELS: ReadonlySet<string> = loadKnownImageModels()
 
 export type MediaImageWireInput = Readonly<{
   baseUrl: string
@@ -389,6 +363,111 @@ export async function callChatModalitiesImage(input: MediaImageWireInput): Promi
   if (images.length === 0) {
     throw new MediaImageWireError('FORMAT', 'model returned no image output', { retryable: false })
   }
+  const requestId = response.headers.get('x-request-id') ?? undefined
+  return { images, ...(requestId ? { requestId } : {}) }
+}
+
+type NativeImageVisitor = (encoded: string, mimeType: string, revisedPrompt: string | undefined) => void
+
+function validateNativeInlineImage(
+  item: Record<string, unknown>,
+  value: string,
+  visit?: NativeImageVisitor,
+): void {
+  const inline = /^data:([^;,]+);base64,/i.exec(value)
+  const declaredMime = typeof item.media_type === 'string' ? item.media_type.trim().toLowerCase() : undefined
+  const mimeType = inline?.[1]?.trim().toLowerCase() ?? declaredMime
+  if (
+    !mimeType ||
+    !ALLOWED_IMAGE_MIMES.has(mimeType) ||
+    (item.media_type !== undefined && declaredMime !== mimeType)
+  ) {
+    throw new MediaImageWireError(
+      'FORMAT',
+      'openrouter-images returned an unsupported or missing image media type',
+    )
+  }
+  const encoded = inline ? value.slice(inline[0].length) : value
+  const remainder = encoded.length % 4
+  if (
+    encoded.length > 4 * Math.ceil(MAX_GENERATED_IMAGE_BYTES / 3) ||
+    remainder === 1 ||
+    (remainder !== 0 && encoded.endsWith('=')) ||
+    !/^[A-Za-z0-9+/]+={0,2}$/.test(encoded) ||
+    Buffer.byteLength(encoded, 'base64') > MAX_GENERATED_IMAGE_BYTES
+  ) {
+    throw new MediaImageWireError(
+      'FORMAT',
+      'openrouter-images returned invalid or oversized inline image data',
+    )
+  }
+  visit?.(encoded, mimeType, typeof item.revised_prompt === 'string' ? item.revised_prompt : undefined)
+}
+
+export async function readNativeOpenRouterImageResponse(
+  response: Response,
+  signal: AbortSignal,
+  visit?: NativeImageVisitor,
+): Promise<string> {
+  let raw: string
+  let body: unknown
+  try {
+    raw = await readCapped(response, MAX_CHAT_RESPONSE_BYTES, signal)
+    signal.throwIfAborted()
+    body = JSON.parse(raw)
+  } catch (error) {
+    if (signal.aborted) throw new MediaImageWireError('ABORTED', 'openrouter-images aborted')
+    if (error instanceof WireFailure || error instanceof SyntaxError) {
+      throw new MediaImageWireError('FORMAT', 'openrouter-images returned an invalid or oversized response')
+    }
+    throw error
+  }
+  if (!plain(body) || body.error != null || !Array.isArray(body.data)) {
+    throw new MediaImageWireError('FORMAT', 'openrouter-images returned an unexpected response')
+  }
+  let hasInlineImages = false
+  for (const item of body.data) {
+    if (plain(item) && typeof item.b64_json === 'string' && item.b64_json) {
+      validateNativeInlineImage(item, item.b64_json, visit)
+      hasInlineImages = true
+    }
+  }
+  if (!hasInlineImages) throw new MediaImageWireError('FORMAT', 'openrouter-images returned no inline images')
+  return raw
+}
+
+export async function callOpenRouterImages(input: MediaImageWireInput): Promise<MediaImageWireResult> {
+  const base = checkedPayloadBase(input.baseUrl)
+  if (typeof base === 'string') {
+    throw new MediaImageWireError('CONTRACT_MISMATCH', `openrouter-images invalid base URL: ${base}`)
+  }
+  const request = buildNativeOpenRouterImageRequest(base, input)
+  if (!request) return callChatModalitiesImage(input)
+  const response = await fetchChecked(
+    input.fetchImpl ?? globalThis.fetch,
+    request.url,
+    {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        accept: 'application/json',
+        authorization: `Bearer ${input.apiKey}`,
+      },
+      body: request.body,
+      signal: input.signal,
+    },
+    'openrouter-images',
+    input.clock ?? Date.now,
+    input.apiKey,
+  )
+  const images: MediaImageWireItem[] = []
+  await readNativeOpenRouterImageResponse(response, input.signal, (encoded, mimeType, revisedPrompt) => {
+    images.push({
+      bytes: Buffer.from(encoded, 'base64'),
+      mimeType,
+      ...(revisedPrompt ? { revisedPrompt } : {}),
+    })
+  })
   const requestId = response.headers.get('x-request-id') ?? undefined
   return { images, ...(requestId ? { requestId } : {}) }
 }
