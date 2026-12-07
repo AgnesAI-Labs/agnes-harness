@@ -32,6 +32,14 @@ const qr = {
 const sessionId = 'channel:temporary-conversation'
 const instanceId = 'wechat-bot'
 
+function deferred<T>(): { promise: Promise<T>; resolve(value: T): void } {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>((done) => {
+    resolve = done
+  })
+  return { promise, resolve }
+}
+
 function connectedBot(channel = 'connected') {
   return {
     id: instanceId,
@@ -168,8 +176,8 @@ it('replays an unconfirmed binding, then leaves Channels open with a link to the
 it.each(['current', 'left page', 'asked to cancel'] as const)(
   'only enters a new Feishu conversation from a current uncancelled dialog (%s)',
   async (selection) => {
-    const bound = Promise.withResolvers<object>()
-    const cancel = Promise.withResolvers<object>()
+    const bound = deferred<object>()
+    const cancel = deferred<object>()
     const openConversation = vi.fn()
     let connected = false
     const call = vi.fn(async (method: string) => {
@@ -188,7 +196,7 @@ it.each(['current', 'left page', 'asked to cancel'] as const)(
       await vi.waitFor(() => expect(call).toHaveBeenCalledWith('channels.auth.poll', expect.anything()))
       if (selection === 'left page') await act(async () => homeNavigation.open('agents'))
       if (selection === 'asked to cancel') {
-        await act(async () => getByRole(document.body, 'button', { name: 'Cancel', exact: true }).click())
+        await act(async () => getByRole(document.body, 'button', { name: 'Cancel' }).click())
         expect(call).toHaveBeenCalledWith('channels.auth.cancel', expect.anything())
       }
       connected = true

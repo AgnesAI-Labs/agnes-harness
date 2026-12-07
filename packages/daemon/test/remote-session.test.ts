@@ -6,7 +6,10 @@ import { RemoteSession } from '../src/supervisor/remote-session.js'
 import { handleCommand } from '../src/worker/commands.js'
 
 it('leases the worker for a group answer and discards a response after cancellation', async () => {
-  const response = Promise.withResolvers<unknown>()
+  let resolveResponse!: (value: unknown) => void
+  const response = new Promise<unknown>((resolve) => {
+    resolveResponse = resolve
+  })
   const commands: Array<{ method: string; params: Record<string, unknown> }> = []
   const remote = new RemoteSession(
     'owner-session',
@@ -15,7 +18,7 @@ it('leases the worker for a group answer and discards a response after cancellat
     {
       async command(method: string, params: Record<string, unknown>) {
         commands.push({ method, params })
-        return method === 'abort' ? {} : response.promise
+        return method === 'abort' ? {} : response
       },
     } as never,
     '/test',
@@ -30,7 +33,7 @@ it('leases the worker for a group answer and discards a response after cancellat
   })
   abort.abort(new Error('group request cancelled'))
   expect(commands[1]).toEqual({ method: 'abort', params: { runId: submitted?.params.runId } })
-  response.resolve({ text: 'late reply', model: 'm' })
+  resolveResponse({ text: 'late reply', model: 'm' })
   await expect(answer).rejects.toThrow('group request cancelled')
   expect(remote.running).toBe(false)
 })

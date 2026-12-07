@@ -133,8 +133,11 @@ it('admits only the active Feishu row and trusted group credentials, and withdra
     await admitting
     expect(ask).toHaveBeenCalledTimes(1)
 
-    const pending = Promise.withResolvers<typeof answer>()
-    ask.mockReturnValueOnce(pending.promise)
+    let resolvePending!: (value: typeof answer) => void
+    const pending = new Promise<typeof answer>((resolve) => {
+      resolvePending = resolve
+    })
+    ask.mockReturnValueOnce(pending)
     const inFlight = dispatch(frame)
     await vi.waitFor(() => expect(ask).toHaveBeenCalledTimes(2))
     const signal = ask.mock.calls[1]?.[1]
@@ -142,7 +145,7 @@ it('admits only the active Feishu row and trusted group credentials, and withdra
     expect(signal?.aborted).toBe(false)
     await dispatch(cancel)
     expect(signal?.aborted).toBe(true)
-    pending.resolve(answer)
+    resolvePending(answer)
     await expect(inFlight).rejects.toMatchObject({ name: 'AbortError' })
 
     ask.mockImplementationOnce(async () => {
