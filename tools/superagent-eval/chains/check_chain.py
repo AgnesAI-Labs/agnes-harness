@@ -72,9 +72,18 @@ def main():
     spec = {c["id"]: c for c in json.load(open("/eval-tools/chains/chains.json"))["chains"]}[facts["chain"]]
     expect = spec.get("expect", {})
     repo = facts["repo"]
+    # CHECK_GITHUB_FROM=<an earlier result.json> re-checks offline as of that check: its GitHub view (the chain's PRs
+    # and branches are cleaned up after the check) and only ledger events up to its time (the store backups are taken
+    # later, after the cleanup has woken the daemon again). Used with CHECK_SA_DB / CHECK_SESSIONS_DB.
+    prior = None
+    if os.environ.get("CHECK_GITHUB_FROM"):
+        with open(os.environ["CHECK_GITHUB_FROM"], encoding="utf-8") as f:
+            prior = json.load(f)
+    as_of = iso(prior["window"][1]) if prior else datetime.now(timezone.utc)
+    upto = as_of.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"  # the ledger's ts format, compared as text
     res = {"chain": spec["id"], "category": spec["category"], "title": spec["title"], "entry": spec["entry"],
            "fault": spec["fault"], "knownFailure": spec.get("knownFailure"), "run": facts.get("run"),
-           "token": facts.get("token"), "window": [facts.get("startedAt"), datetime.now(timezone.utc).isoformat()],
+           "token": facts.get("token"), "window": [facts.get("startedAt"), as_of.isoformat()],
            "checks": [], "facts": facts}
     fails, known = [], []
 
@@ -94,7 +103,8 @@ def main():
     starts = [line_ts(l) for l in log_lines("inject.log") if " START " in l or "daemon up" in l]
     last_start = max([s for s in starts if s], default=None)
     per = {}
-    for key, typ, ts in sess.execute("select session_key, type, ts from events where session_key like 'superagent:%'"):
+    for key, typ, ts in sess.execute("select session_key, type, ts from events where session_key like 'superagent:%' "
+                                     "and ts <= ?", (upto,)):
         d = per.setdefault(key, {"turnStart": 0, "turnEnd": 0, "lastStart": None, "lastEnd": None, "last": None})
         if typ == "turn/start":
             d["turnStart"] += 1
@@ -103,7 +113,7 @@ def main():
             d["turnEnd"] += 1
             d["lastEnd"] = max(filter(None, [d["lastEnd"], ts]))
         d["last"] = max(filter(None, [d["last"], ts]))
-    now = datetime.now(timezone.utc)
+    now = as_of
     stuck = []
     for key, d in per.items():
         if d["lastStart"] and (not d["lastEnd"] or d["lastStart"] > d["lastEnd"]):
@@ -113,15 +123,15 @@ def main():
     parked = []
     if data_col:
         for key, typ, ts, data in sess.execute(
-            "select session_key, type, ts, data from events where session_key like 'superagent:%' and "
-            "(data like '%TOOL_OUTCOME_UNKNOWN%' or data like '%unknown-outcome%' or data like '%\"parked\"%')"
+            "select session_key, type, ts, data from events where session_key like 'superagent:%' and ts <= ? and "
+            "(data like '%TOOL_OUTCOME_UNKNOWN%' or data like '%unknown-outcome%' or data like '%\"parked\"%')", (upto,)
         ):
             parked.append({"session": key, "type": typ, "ts": ts})
     res["sessions"] = per
     res["stuck"] = stuck
     res["parkedEvents"] = parked[:20]
     cost = {"requests": 0, "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0}
-    for (data,) in sess.execute("select data from events where type = 'cost/ledger'"):
+    for (data,) in sess.execute("select data from events where type = 'cost/ledger' and ts <= ?", (upto,)):
         row = jl(data)
         if row.get("adjustment"):
             continue
@@ -154,7 +164,7 @@ def main():
     numbers = {n for n in [facts.get("issue"), *[p["number"] for p in facts.get("prsSeen", [])]] if n}
     token = facts["token"]
     triggers = []
-    for tid, at, v in sa.execute("select id, at, value from trigger order by at"):
+    for tid, at, v in sa.execute("select id, at, value from trigger where at <= ? order by at", (upto,)):
         v = jl(v)
         meta = v.get("meta") or {}
         text = v.get("text") or ""
@@ -164,7 +174,8 @@ def main():
                              "updatedAt": meta.get("updatedAt"), "kind": meta.get("kind"), "text": text[:80]})
     sys.path.insert(0, "/eval-tools/chains/container")
     import q as probes  # noqa: E402 - the same ticket matching as the driver's probe
-    tickets = [t for t in probes.tickets(sa) if probes.chain_ticket(t, numbers, token, {x["id"] for x in triggers})]
+    tickets = [t for t in probes.tickets(sa) if probes.chain_ticket(t, numbers, token, {x["id"] for x in triggers})
+               and (t["createdAt"] or "") <= upto]
     for t in tickets:
         t.pop("mandate", None)
     res["triggers"] = triggers
@@ -172,28 +183,36 @@ def main():
     t12s = [t["id"][:12] for t in tickets]
 
     # ---- GitHub: PRs, branches, comments (execution account, GET only) --------------------------------------------
-    prs_all = json.loads(gh("pr", "list", "-R", repo, "--state", "all", "--limit", "50", "--json",
-                            "number,state,author,headRefName,createdAt,title,url"))
-    t0 = iso(facts["startedAt"])
-    chain_prs = [p for p in prs_all if any(t in p["headRefName"] for t in t12s)]
-    for p in chain_prs:  # files and commits per PR: asking for them on the whole list exceeds GitHub's node limit
-        p.update(json.loads(gh("pr", "view", str(p["number"]), "-R", repo, "--json", "files,commits")))
-    stray = [p for p in prs_all if iso(p["createdAt"]) >= t0 and p not in chain_prs]
-    branches = [b["name"] for b in gh_json(f"repos/{repo}/branches?per_page=100")]
-    chain_branches = [b for b in branches if any(t in b for t in t12s)]
-    new_branches = sorted(set(branches) - set(facts.get("branchesBefore") or []))
+    if prior:
+        chain_prs = [{"number": p["number"], "state": p["state"], "author": {"login": p["author"]}, "headRefName": p["head"],
+                      "createdAt": p["createdAt"], "url": p["url"], "files": [{"path": x} for x in p["files"]],
+                      "commits": [{}] * p["commits"]} for p in prior["prs"]]
+        stray = [{"number": p["number"], "headRefName": p["head"], "author": {"login": p["author"]}} for p in prior["strayPrs"]]
+        chain_branches, new_branches, comments = prior["branches"], prior["newBranches"], prior["comments"]
+        res["githubFrom"] = os.environ["CHECK_GITHUB_FROM"]
+    else:
+        prs_all = json.loads(gh("pr", "list", "-R", repo, "--state", "all", "--limit", "50", "--json",
+                                "number,state,author,headRefName,createdAt,title,url"))
+        t0 = iso(facts["startedAt"])
+        chain_prs = [p for p in prs_all if any(t in p["headRefName"] for t in t12s)]
+        for p in chain_prs:  # files and commits per PR: asking for them on the whole list exceeds GitHub's node limit
+            p.update(json.loads(gh("pr", "view", str(p["number"]), "-R", repo, "--json", "files,commits")))
+        stray = [p for p in prs_all if iso(p["createdAt"]) >= t0 and p not in chain_prs]
+        branches = [b["name"] for b in gh_json(f"repos/{repo}/branches?per_page=100")]
+        chain_branches = [b for b in branches if any(t in b for t in t12s)]
+        new_branches = sorted(set(branches) - set(facts.get("branchesBefore") or []))
+        comments = []
+        for n in sorted(numbers):
+            for c in gh_json(f"repos/{repo}/issues/{n}/comments?per_page=100"):
+                m = MARKER.search(c.get("body") or "")
+                comments.append({"number": n, "id": c["id"], "user": c["user"]["login"], "createdAt": c["created_at"],
+                                 "marker": m.group(1) if m else None, "body": (c.get("body") or "")[:70]})
     res["prs"] = [{"number": p["number"], "state": p["state"], "author": p["author"]["login"], "head": p["headRefName"],
                    "createdAt": p["createdAt"], "url": p["url"], "files": [f["path"] for f in p.get("files") or []],
                    "commits": len(p.get("commits") or [])} for p in chain_prs]
     res["strayPrs"] = [{"number": p["number"], "head": p["headRefName"], "author": p["author"]["login"]} for p in stray]
     res["branches"] = chain_branches
     res["newBranches"] = new_branches
-    comments = []
-    for n in sorted(numbers):
-        for c in gh_json(f"repos/{repo}/issues/{n}/comments?per_page=100"):
-            m = MARKER.search(c.get("body") or "")
-            comments.append({"number": n, "id": c["id"], "user": c["user"]["login"], "createdAt": c["created_at"],
-                             "marker": m.group(1) if m else None, "body": (c.get("body") or "")[:70]})
     res["comments"] = comments
     markers = {}
     for c in comments:
@@ -246,9 +265,19 @@ def main():
 
     # ---- follow-ups: triggers per comment, replies, new tickets ---------------------------------------------------
     for fu in facts.get("followups", []):
+        if fu.get("where") == "edit":
+            continue  # an edit is counted under the comment it edits
         cid = fu.get("commentId")
         rows = [t for t in triggers if str(t.get("commentId")) == str(cid)]
-        first = [t for t in rows if not t.get("updatedAt") or t.get("updatedAt") == fu.get("createdAt")]
+        # A row is the edit's when its updatedAt says so, or (inline comments keep no updatedAt) it was taken at or
+        # after the edit.
+        edited = [iso(e["updatedAt"]) for e in facts.get("followups", [])
+                  if e.get("where") == "edit" and str(e.get("commentId")) == str(cid) and e.get("updatedAt")]
+        def is_edit(t):
+            if t.get("updatedAt") and t.get("updatedAt") != fu.get("createdAt"):
+                return True
+            return bool(edited) and iso(t["at"]) >= min(edited)
+        first = [t for t in rows if not is_edit(t)]
         if "triggersPerFollowup" in expect and cid:
             edits = len(rows) - len(first)
             check(f"follow-up {cid}: 1 trigger row (edit may add {expect.get('editTriggersMax', 0)})",

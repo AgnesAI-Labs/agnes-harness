@@ -8,9 +8,12 @@
 #   dx.sh watcher <run> <chain>     start the crash watcher in the container (detached)
 #   dx.sh put <run> <chain> <file>  write stdin to the chain's evidence dir on the host
 #   dx.sh down <run> <chain>        copy the stores into the evidence dir, remove the container
+#   dx.sh set-aside <run> <chain> <label>  move a removed chain's evidence to runs/<run>/_aborted/<chain>-<label>
+#   dx.sh recheck <run> <chain>     re-run the checker offline on a finished chain's evidence (writes <evidence>/recheck/)
 #   dx.sh ps                        list chain containers
-#   dx.sh lark-init <dir> <app-id>  for Feishu chains, run ONCE by the bot's owner: makes a Linux lark-cli HOME in <dir>
-#                                   (app secret read from the owner's stdin, strict-mode bot); pass it as LARK_CONFIG_DIR
+#   dx.sh lark-init <dir> <app-id>  for Feishu chains, run ONCE by the bot's owner in a terminal (over ssh: ssh -t): makes
+#                                   a Linux lark-cli HOME in <dir> (app secret typed hidden, strict-mode bot); pass it
+#                                   as LARK_CONFIG_DIR
 #
 # Settings (environment; defaults are the mbp run):
 #   EVAL_ROOT       evidence and tools root on this host            ($HOME/eval-29-chains)
@@ -65,6 +68,22 @@ case "$op" in
   put)
     e=$(evid "$1" "$2"); mkdir -p "$(dirname "$e/$3")"
     cat > "$e/$3"
+    ;;
+  set-aside)
+    # Moves a chain attempt's evidence out of the way (after down) so the chain can run again: runs/<run>/_aborted/.
+    run=$1 chain=$2 label=$3 e=$(evid "$1" "$2")
+    mkdir -p "$(dirname "$e")/_aborted"; mv "$e" "$(dirname "$e")/_aborted/$chain-$label"
+    echo "set aside $chain-$label"
+    ;;
+  recheck)
+    # Re-runs the checker on a finished chain's evidence (store backups + the GitHub view saved in result.json) in a
+    # throwaway container without a daemon; writes <evidence>/recheck/result.json and keeps the first result as is.
+    run=$1 chain=$2 e=$(evid "$1" "$2")
+    [ -f "$e/result.json" ] && [ -d "$e/stores" ] || { echo "no result.json or stores in $e" >&2; exit 1; }
+    rm -rf "$e/recheck"; mkdir -p "$e/recheck"; cp -R "$e/facts.json" "$e/fault" "$e/stores" "$e/recheck/"
+    docker run --rm --entrypoint "" -u sa -v "$e:/eval-src:ro" -v "$e/recheck:/eval" -v "$TOOLS:/eval-tools:ro" \
+      -e CHECK_SA_DB=/eval/stores/superagent.sqlite -e CHECK_SESSIONS_DB=/eval/stores/sessions.db \
+      -e CHECK_GITHUB_FROM=/eval-src/result.json "$SA_IMAGE" python3 -I /eval-tools/chains/check_chain.py
     ;;
   down)
     c=$(name "$1" "$2") e=$(evid "$1" "$2")

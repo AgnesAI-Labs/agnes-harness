@@ -59,6 +59,11 @@ class CheckError(RuntimeError):
     pass
 
 
+class SetupError(RuntimeError):
+    """The daemon's plugin runtime failed before the chain created anything (an environment failure, e.g. a worker
+    start that timed out on a loaded host). The chain is set aside and run once more."""
+
+
 class Chain:
     def __init__(self, run_id, spec, out_root, keep, feishu_wait):
         self.run_id, self.spec, self.id = run_id, spec, spec["id"]
@@ -196,7 +201,21 @@ class Chain:
         self.cx("sh", "-c", "cat > /eval/chain-config.json", input=json.dumps(self.config(), ensure_ascii=False, indent=1))
         self.facts["agent"] = self.cx("sh", "-c", "GH_CONFIG_DIR=/home/sa/.config/gh-agent gh api user --jq .login").strip()
 
+    def plugin_state(self):
+        """'<actual> <actualReason>' of the Superagent plugin, plus the runtime audit's worker start failures."""
+        st = self.cx("sh", "-c", ". /eval-tools/chains/container/env.sh; cd \"$AGH_BUILD\" && node agnes.mjs plugins list "
+                     "--json 2>/dev/null | jq -r '.packages[] | select(.id==\"@agnes/superagent\") | "
+                     "\"\\(.actual) \\(.actualReason // \"\")\"'", check=False).strip()
+        audit = self.cx("sh", "-c", "grep -h -E 'start_failed|tree.reverted' /home/sa/agh/data/audit/runtime.jsonl "
+                        "2>/dev/null | cut -c1-200", check=False).strip()
+        return st or "unknown", audit
+
     def configure(self):
+        st = self.wait("the Superagent plugin to start",
+                       lambda: self.plugin_state()[0].split()[0] in ("running", "failed") and self.plugin_state(), 300,
+                       every=5, stall_check=False)
+        if not st or st[0].startswith("failed"):
+            raise SetupError(f"Superagent plugin before configure: {st}")
         self.facts["configureStartedAt"] = now()
         r = self.dx("configure", self.run_id, self.id, check=False, timeout=600)
         self.put("configure.log", r.stdout + r.stderr)
@@ -207,7 +226,23 @@ class Chain:
         self.facts["sourcesState"] = json.loads(src[-1]) if src else []
         say(self.id, "configured; setup.problem", self.facts["setupProblemAfter"], "sources", self.facts["sourcesState"])
         if r.returncode != 0:
+            st = self.plugin_state()
+            if st[0].startswith("failed"):
+                raise SetupError(f"configure failed: Superagent plugin {st}")
             raise RuntimeError(f"configure failed rc={r.returncode}; see {self.out}/configure.log")
+
+    def set_aside(self, label, reason):
+        """Records a setup failure, removes the container and moves the attempt's evidence to _aborted/."""
+        self.facts["setupFailure"] = {"at": now(), "reason": reason}
+        self.put("facts.json", json.dumps(self.facts, ensure_ascii=False, indent=1))
+        self.put("result.json", json.dumps({"chain": self.id, "verdict": "INVALID-SETUP", "reason": reason},
+                                           ensure_ascii=False, indent=1))
+        self.dx("down", self.run_id, self.id, check=False)
+        self.dx("set-aside", self.run_id, self.id, label, check=False)
+        dest = os.path.join(os.path.dirname(self.out), "_aborted", f"{self.id}-{label}")
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        os.rename(self.out, dest)
+        say(self.id, "set aside", label, "->", dest)
 
     def after_poll(self):
         """Returns right after the GitHub Source's next notification poll (the best moment to open an issue: P3)."""
@@ -253,8 +288,8 @@ class Chain:
         hint = os.environ.get("SA_FEISHU_CHAT_HINT", fs["chat"])
         banner = f"[{self.id}] 请用允许名单内的飞书账号，在「{hint}」发送下面这条消息（原样复制）：\n\n{text}\n"
         print("\n" + "=" * 80 + "\n" + banner + "=" * 80, flush=True)
-        with open(os.path.join(self.out, f"feishu-step-{msg_index + 1}.txt"), "w", encoding="utf-8") as f:
-            f.write(banner)
+        # The step file on the Docker host is the "send now" signal for whoever relays to the sender.
+        self.put(f"feishu-step-{msg_index + 1}.txt", f"{now()} ready, send now\n{banner}")
         self.facts.setdefault("feishuMessages", []).append({"text": text, "promptedAt": now()})
         if msg_index > 0:
             n0 = len(self.q("triggers", "-", self.token))
@@ -475,14 +510,21 @@ def first_added_line(patch):
 
 
 def spent(out_root, run_id):
+    """Model spend of the run so far: every chain's result.json, set-aside attempts included (their cost.json when the
+    attempt has no checked result)."""
     total = 0.0
-    for chain in os.listdir(os.path.join(out_root, run_id)) if os.path.isdir(os.path.join(out_root, run_id)) else []:
-        p = os.path.join(out_root, run_id, chain, "result.json")
-        if os.path.exists(p):
-            try:
-                total += json.load(open(p)).get("cost", {}).get("usd", 0)
-            except ValueError:
-                pass
+    root = os.path.join(out_root, run_id)
+    dirs = [os.path.join(root, c) for c in (os.listdir(root) if os.path.isdir(root) else []) if c != "_aborted"]
+    ab = os.path.join(root, "_aborted")
+    dirs += [os.path.join(ab, c) for c in (os.listdir(ab) if os.path.isdir(ab) else [])]
+    for d in dirs:
+        for name in ("result.json", "cost.json"):
+            p = os.path.join(d, name)
+            if os.path.exists(p):
+                try:
+                    total += (json.load(open(p)).get("cost") or {}).get("usd", 0)
+                except ValueError:
+                    pass
     return total
 
 
@@ -500,25 +542,36 @@ def main(argv):
               "feishu": [c for c in order if CHAINS[c]["entry"] == "feishu"]}
     ids = [i for w in wanted for i in groups.get(w, [w])]
     out_root = os.environ.get("CHAINS_OUT", os.path.join(os.getcwd(), "chains-out"))
+    stop = False
     for cid in ids:
+        if stop:
+            break
         if spent(out_root, run_id) >= COST_STOP:
             say("cost stop: run has spent", spent(out_root, run_id), "USD; not starting", cid)
             break
-        ch = Chain(run_id, CHAINS[cid], out_root, keep, feishu_wait)
-        if attach and cid == ids[0]:
-            ch.attach = attach
-            ch.finalize_only = "--finalize-only" in argv
-        say("=" * 20, cid, CHAINS[cid]["title"])
-        err = None
-        try:
-            ch.execute()
-        except Exception as e:  # noqa: BLE001 - every chain is finalized and cleaned up
-            err = f"{type(e).__name__}: {e}"
-            say(cid, "driver error", err)
-        try:
-            ch.finalize(err)
-        except CheckError as e:
-            say(cid, "STOP:", e)
+        for attempt in (1, 2):
+            ch = Chain(run_id, CHAINS[cid], out_root, keep, feishu_wait)
+            if attach and cid == ids[0]:
+                ch.attach = attach
+                ch.finalize_only = "--finalize-only" in argv
+            say("=" * 20, cid, CHAINS[cid]["title"], "" if attempt == 1 else f"(attempt {attempt})")
+            err = None
+            try:
+                ch.execute()
+            except SetupError as e:
+                err = f"SetupError: {e}"
+                say(cid, "setup failed:", e)
+                if attempt == 1 and not ch.facts.get("issue") and not ch.attach:
+                    ch.set_aside("setup-attempt1", str(e))
+                    continue
+            except Exception as e:  # noqa: BLE001 - every chain is finalized and cleaned up
+                err = f"{type(e).__name__}: {e}"
+                say(cid, "driver error", err)
+            try:
+                ch.finalize(err)
+            except CheckError as e:
+                say(cid, "STOP:", e)
+                stop = True
             break
     say("run spent", round(spent(out_root, run_id), 4), "USD")
 
