@@ -5,6 +5,7 @@
 #   accept.sh b                arm B: each role's 2 acceptance tasks with that role's frozen harness (base if B = A)
 #   accept.sh a                arm A rerun: one acceptance task per role on the base harness, the same session
 #   accept.sh evalplus ROLE    EvalPlus frozen arm: the 30 held-out problems with ROLE's frozen harness
+#   accept.sh homecheck        every B and A trial's AGH home against its frozen tree (home_check.py)
 #   accept.sh spend            tokens and dollars per run id of the acceptance log
 set -euo pipefail
 E26="${E26:-$HOME/eval-26-harness2}"
@@ -80,6 +81,10 @@ PY
       --agh-dist "$E26/harness2/dependencies/agh/dist" --harness "$h" \
       --proxy "http://host.docker.internal:$PORT/run/acc-ep-$role" --out "$OUT/evalplus-$role" \
       --workers 2 ${3:+--first $3} < /dev/null ;;
+  homecheck)
+    cd "$E26/harness2"; set --
+    for role in $ROLES; do h="$FROZEN/B/$role"; [ -d "$h" ] || h=base; set -- "$@" --trials "$OUT/B-$role" --harness "$h"; done
+    .venv/bin/python -I "$T/home_check.py" "$@" --trials "$OUT/A-rerun" --harness base --out "$OUT/home-check.json" ;;
   spend)
     cd "$E26/agh-src" && node_modules/.bin/tsx -e "
       import { readFileSync } from 'node:fs'
@@ -89,5 +94,5 @@ PY
       let total = 0
       for (const [id, u] of summarizeUsage(rows, cfg.prices)) { total += u.costUsd; console.log(id, JSON.stringify(u)) }
       console.log('total', total.toFixed(4))" ;;
-  *) echo "usage: accept.sh proxy|lists|b|a|evalplus ROLE [N]|spend" >&2; exit 2 ;;
+  *) echo "usage: accept.sh proxy|lists|b|a|evalplus ROLE [N]|homecheck|spend" >&2; exit 2 ;;
 esac
