@@ -69,7 +69,8 @@ PY
     for role in $ROLES; do
       h="$FROZEN/B/$role"; [ -d "$h" ] || h=""
       echo "== B $role ${h:-(B = A: base)}"
-      accept_run acc-B "B-$role" "acceptance-$role" "$h"
+      # exit 2 = some task unscored: record it and go on to the next role (unscored is reported, never 0).
+      accept_run acc-B "B-$role" "acceptance-$role" "$h" || echo "!! B $role: accept exit $?"
     done ;;
   a) accept_run acc-A "A-rerun" a-rerun ;;
   evalplus)
