@@ -77,6 +77,8 @@ export type LocalContext = {
   sessionOwnership?: SessionPrincipalOwnership
   /** Trusted durable/live existence check. Supervisor implementations must not touch a worker kernel. */
   hasSessionFact?: (sessionId: string) => boolean
+  /** Whether the Host's session store holds a ledger for this key, read without opening it. */
+  hasSessionLedger?: (sessionId: string) => Promise<boolean>
   /** The same read-only check `systemPrompt.save` makes; absent means it cannot be made. */
   configurationReadOnly?: (context: CallContext) => Promise<boolean>
   /** Where session environments are kept; absent, every session environment is refused. */
