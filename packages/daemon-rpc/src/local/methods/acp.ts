@@ -35,7 +35,7 @@ import {
 } from '@agnes/protocol'
 import { type AuthConfig, authGate, type NonceConsume } from '../auth.js'
 import { type CommandQueue, runQueued } from '../command-queue.js'
-import { authenticatedInputActor } from '../delivered-by.js'
+import { authenticatedInputActor, unattendedActor } from '../delivered-by.js'
 import { createFollowUpRunner } from '../follow-up-runner.js'
 import { toSessionUpdates } from '../project.js'
 import type { PrompterRouter } from '../prompter.js'
@@ -742,16 +742,12 @@ export function registerAcp(
           await entry.session.enqueue('next-turn', {
             content,
             actor: unattended
-              ? {
-                  ...actor,
-                  attrs: {
-                    ...actor.attrs,
-                    interaction: 'unattended',
-                    ...(unattendedApproval === 'notify' || unattendedApproval === 'refuse'
-                      ? { unattendedApproval }
-                      : {}),
-                  },
-                }
+              ? unattendedActor(
+                  actor,
+                  unattendedApproval === 'notify' || unattendedApproval === 'refuse'
+                    ? unattendedApproval
+                    : undefined,
+                )
               : actor,
             kind: 'prompt',
             commandId,

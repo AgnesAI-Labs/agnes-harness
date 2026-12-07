@@ -243,12 +243,17 @@ export async function resendPending(client: Client, sessionId: string, commandId
   }
 }
 
+/**
+ * `unattended: true` says nobody attends the input, as `session.prompt` does: a turn it opens offers no tool that waits
+ * on a person, and a decision nobody answers there is refused back to the model unless the preset parks for approval.
+ * A steer into a running turn leaves that turn as it is.
+ */
 export function submitInput(
   client: Client,
   sessionId: string,
   kind: 'steer' | 'followUp',
   input: ContentBlock[] | string,
-  opts: { commandId?: string; references?: readonly ReferenceSelection[] },
+  opts: { commandId?: string; references?: readonly ReferenceSelection[]; unattended?: boolean },
 ): Promise<number> {
   return submitCommand(
     client,
@@ -258,6 +263,7 @@ export function submitInput(
       sessionId,
       content: toContentBlocks(input),
       ...(opts.references?.length ? { references: opts.references } : {}),
+      ...(opts.unattended ? { unattended: true } : {}),
     },
     opts.commandId,
   )
