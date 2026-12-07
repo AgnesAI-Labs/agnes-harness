@@ -27,6 +27,11 @@ const def = {
 
 describe('tooldef', () => {
   it('accepts the base read tool', () => {
+    const resultPolicy = { volatility: 'volatile', rereadCost: 'expensive', evidenceFields: ['revision'] }
+    expect(validateToolDef({ ...def, meta: { ...meta, resultPolicy } }).ok).toBe(true)
+    expect(
+      validateToolDef({ ...def, meta: { ...meta, resultPolicy: { ...resultPolicy, maxAgeMs: -1 } } }).ok,
+    ).toBe(false)
     const r = validateToolDef(def)
     expect(r.ok, r.ok ? '' : JSON.stringify(r.errors)).toBe(true)
     expect(

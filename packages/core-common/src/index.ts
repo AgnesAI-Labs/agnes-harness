@@ -1,4 +1,5 @@
 export * from './context-diagnostics.js'
+export * from './context-pipeline/index.js'
 export * from './ids.js'
 export * from './loop/registry.js'
 export * from './request/hash.js'

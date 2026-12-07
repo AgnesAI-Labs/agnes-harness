@@ -41,6 +41,10 @@ API additions require a minor version; removals or semantic changes require a ma
   for owner text and start with fresh runtime data if it contains retired admissions.
 - Import the provider conformance runners from `@agnes/extension-api/testkit`.
 
+## 5.26.0
+
+- Add optional tool result policies, a Host-bound paged reference reader and read-only compaction capability pins. Existing tools and engines may omit these fields.
+
 ## 5.25.0
 
 Memory sessions may expose owner topic deletion by revision. Agent file ports and tool contexts may expose memory-only removal, with deletion proposals explicitly bound to the operation.

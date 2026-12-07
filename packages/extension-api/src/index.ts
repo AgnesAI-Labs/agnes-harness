@@ -22,6 +22,14 @@ export type {
   CompactionReplacement,
 } from './compaction-engine.js'
 export { createCompactionThreshold } from './compaction-engine.js'
+export type {
+  BoundRefReader,
+  ContextPipelinePins,
+  ReadMode,
+  RefReply,
+  ResultPolicy,
+  ShortRef,
+} from './context-pipeline.js'
 export * from './decisions.js'
 export * from './errors.js'
 export * from './extension.js'

@@ -10,6 +10,7 @@
     "./command-table/prefix": "./src/command-table/prefix.ts",
     "./command-table/rules": "./src/command-table/rules.ts",
     "./command-table/split": "./src/command-table/split.ts",
+    "./context-pipeline": "./src/context-pipeline/index.ts",
     "./context-diagnostics": "./src/context-diagnostics.ts",
     "./ids": "./src/ids.ts",
     "./request/sha256-node": "./src/request/sha256-node.ts",

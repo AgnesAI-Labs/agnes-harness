@@ -285,6 +285,7 @@
       "required": ["key", "resolvedProfileHash", "preset", "agnesVersion"],
       "properties": {
         "key": { "type": "string", "maxLength": 512 },
+        "contextPipeline": { "$ref": "context-pipeline.json#/$defs/ContextPipelinePins" },
         "resolvedProfileHash": { "type": ["string", "null"], "maxLength": 128 },
         "preset": { "type": ["string", "null"], "maxLength": 128 },
         "agnesVersion": { "type": "string", "maxLength": 64 },
@@ -655,6 +656,7 @@
       "additionalProperties": false,
       "required": ["toolUseId", "content", "isError", "enforcement", "authz"],
       "properties": {
+        "resultPolicy": { "$ref": "context-pipeline.json#/$defs/ResultPolicy" },
         "dispatchPhase": { "enum": ["not_sent", "may_have_sent", "responded"] },
         "toolUseId": { "type": "string", "maxLength": 128 },
         "content": { "type": "array", "items": { "$ref": "#/$defs/ContentBlock" } },

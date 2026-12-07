@@ -11,6 +11,7 @@ import type {
   Seq,
   SessionRef,
 } from './common.js'
+import { type BoundRefReader, isResultPolicy, type ResultPolicy } from './context-pipeline.js'
 import type { DecisionPort } from './decisions.js'
 import type { ProjectionReader } from './projections.js'
 
@@ -65,6 +66,7 @@ export interface WorkspacePathArgument {
   nonWorkspaceSchemes?: readonly string[]
 }
 export interface ToolMeta {
+  readonly resultPolicy?: ResultPolicy
   /** Evidence exports/reports must wait for the session history hash check before dispatch. */
   attestsHistory?: boolean
 
@@ -286,6 +288,7 @@ export type ToolRequestAvailability = Readonly<{
 }>
 
 export interface ToolContext {
+  readonly refReader?: BoundRefReader
   /** Invocation-scoped side calls, present only with Host authorization. */
   readonly sideCall?: import('./side-call.js').SideCallPort
   /** Read-only session resource access. Each operation acquires a fresh workspace invocation;
@@ -574,6 +577,8 @@ export function checkToolMeta(meta: unknown): CheckResult {
   for (const k of ['isReadOnly', 'isDestructive', 'isConcurrencySafe', 'isOpenWorld'] as const)
     if (typeof m[k] !== 'boolean') problems.push(`${k}: expected boolean`)
   if (!REPLAY.has(String(m.replay))) problems.push('replay: expected safe | never | idempotent')
+  if (m.resultPolicy !== undefined && !isResultPolicy(m.resultPolicy))
+    problems.push('resultPolicy: invalid policy')
   if (m.presentation !== undefined) {
     const view = m.presentation
     if (!view || typeof view !== 'object' || Array.isArray(view))

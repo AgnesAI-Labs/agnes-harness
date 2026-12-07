@@ -30,6 +30,12 @@ const fullMeta = {
 describe('checkToolMeta (explicit safety keys, optional hints)', () => {
   it('accepts omitted optional hints and validates declared fields', () => {
     expect(checkToolMeta(fullMeta)).toEqual({ ok: true })
+    const resultPolicy = { volatility: 'transient', rereadCost: 'unavailable', evidenceFields: ['code'] }
+    expect(checkToolMeta({ ...fullMeta, resultPolicy }).ok).toBe(true)
+    expect(checkToolMeta({ ...fullMeta, resultPolicy: { ...resultPolicy, maxAgeMs: -1 } }).ok).toBe(false)
+    expect(checkToolMeta({ ...fullMeta, resultPolicy: { ...resultPolicy, evidenceFields: [42] } }).ok).toBe(
+      false,
+    )
     for (const invalidArgumentLimit of [1, 2, 5])
       expect(checkToolMeta({ ...fullMeta, invalidArgumentLimit }).ok).toBe(true)
     for (const invalidArgumentLimit of [0, 6, 1.5, '2', null])

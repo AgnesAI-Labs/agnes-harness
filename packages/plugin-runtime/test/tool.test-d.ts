@@ -123,6 +123,7 @@ describe('tool types', () => {
   })
   it('ToolMeta requires safety keys and permits omitted hints', () => {
     expectTypeOf<keyof ToolMeta>().toEqualTypeOf<
+      | 'resultPolicy'
       | 'attestsHistory'
       | 'presentation'
       | 'isReadOnly'
@@ -188,6 +189,7 @@ describe('tool types', () => {
   })
   it('pins the exact key set: nine seam windows plus kernel facilities, nothing else (spec §6.1)', () => {
     expectTypeOf<keyof ToolContext>().toEqualTypeOf<
+      | 'refReader'
       | 'store'
       | 'wake'
       | 'skillInstall'

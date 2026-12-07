@@ -15,6 +15,7 @@
       "additionalProperties": false,
       "required": ["name"],
       "properties": {
+        "contextPipeline": { "$ref": "context-pipeline.json#/$defs/ContextPipelinePins" },
         "bundles": {
           "type": "array",
           "maxItems": 256,

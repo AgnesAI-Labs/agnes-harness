@@ -1,0 +1,465 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agnes.ai/schema/context-pipeline.json",
+  "title": "Opt-in context pipeline data",
+  "x-agnes-context-records": {
+    "x/core/context-summary": "ContextSummaryData",
+    "x/core/context-ref-batch": "ContextRefBatchData",
+    "x/core/context-breakdown": "ContextBreakdownData"
+  },
+  "$defs": {
+    "DiscardReason": {
+      "enum": [
+        "stale",
+        "cancelled",
+        "closed",
+        "unsafe",
+        "budget",
+        "invalid-output",
+        "terminal-rejected",
+        "auth-changed"
+      ]
+    },
+    "JobState": { "enum": ["idle", "running", "ready", "applied", "revoked", "failed"] },
+    "GateChoice": { "enum": ["continue-original", "apply-ready", "await-running", "takeover", "stop"] },
+    "MissReason": {
+      "enum": [
+        "no-completed-source",
+        "skipped-hook",
+        "skipped-busy",
+        "stale",
+        "ready-unused",
+        "adopted",
+        "failed",
+        "takeover"
+      ]
+    },
+    "ExecutionOutcome": { "enum": ["ok", "error", "aborted", "unknown", "pending"] },
+    "RefError": {
+      "enum": [
+        "DENIED",
+        "NOT_FOUND",
+        "EXPIRED",
+        "VERSION_MISMATCH",
+        "UNVERIFIED",
+        "UNAVAILABLE",
+        "INVALID_REF"
+      ]
+    },
+    "KeepDecision": { "enum": ["inline", "excerpt-with-ref", "protected", "require-source", "unavailable"] },
+    "Stage": {
+      "enum": [
+        "assemble",
+        "disclose",
+        "retain",
+        "issue",
+        "generate",
+        "validate",
+        "commit",
+        "discard",
+        "takeover",
+        "reread",
+        "recall",
+        "answer",
+        "judge"
+      ]
+    },
+    "Bytes": {
+      "description": "Half-open UTF-8 byte interval. The reader also checks endpoint order and code point boundaries against the selected text.",
+      "type": "array",
+      "items": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+      "minItems": 2,
+      "maxItems": 2
+    },
+    "ShortRef": {
+      "type": "string",
+      "pattern": "^r1\\.[1-9a-z][0-9a-z]{0,5}\\.(?:[1-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-6])$"
+    },
+    "Coord": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["session", "incarnation", "lane", "seq", "eventId"],
+      "properties": {
+        "session": { "type": "string", "minLength": 1 },
+        "incarnation": { "type": "string", "minLength": 1 },
+        "lane": { "type": "string", "minLength": 1 },
+        "seq": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+        "eventId": { "type": "string", "minLength": 1 }
+      }
+    },
+    "AuthDep": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["origin", "requiredSeq"],
+      "properties": {
+        "origin": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["session", "incarnation", "lane"],
+          "properties": {
+            "session": { "type": "string", "minLength": 1 },
+            "incarnation": { "type": "string", "minLength": 1 },
+            "lane": { "type": "string", "minLength": 1 }
+          }
+        },
+        "requiredSeq": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
+      }
+    },
+    "ResultPolicy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["volatility", "rereadCost"],
+      "properties": {
+        "volatility": { "enum": ["immutable", "volatile", "transient"] },
+        "rereadCost": { "enum": ["cheap", "expensive", "unavailable"] },
+        "maxAgeMs": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+        "evidenceFields": { "type": "array", "items": { "type": "string", "minLength": 1 } }
+      }
+    },
+    "ContextPipelinePins": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["assembly", "results", "summary", "refs"],
+          "properties": {
+            "assembly": { "enum": ["legacy", "layered"] },
+            "results": { "const": "legacy" },
+            "summary": { "const": "legacy" },
+            "refs": { "const": "legacy" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["assembly", "results", "summary", "refs"],
+          "properties": {
+            "assembly": { "enum": ["legacy", "layered"] },
+            "results": { "enum": ["legacy", "typed"] },
+            "summary": { "enum": ["legacy", "structured-sync", "structured-async"] },
+            "refs": { "const": "scoped-v1" }
+          }
+        }
+      ]
+    },
+    "ContextMetadataV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["formatVersion", "contextPipeline"],
+      "properties": {
+        "formatVersion": { "const": 2 },
+        "contextPipeline": { "$ref": "#/$defs/ContextPipelinePins" },
+        "parentAnchor": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["parentKey", "parentIncarnation", "boundarySeq", "boundaryEventId", "delegationKind"],
+          "properties": {
+            "delegationKind": { "enum": ["fork", "spawn", "fresh"] },
+            "parentKey": { "type": "string", "minLength": 1 },
+            "parentIncarnation": { "type": "string", "minLength": 1 },
+            "boundarySeq": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+            "boundaryEventId": { "type": "string", "minLength": 1 }
+          }
+        }
+      }
+    },
+    "SourceBlock": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "origin",
+        "role",
+        "trust",
+        "purpose",
+        "objectDigest",
+        "block",
+        "bytes",
+        "spanSha",
+        "deps"
+      ],
+      "properties": {
+        "id": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+        "origin": { "$ref": "#/$defs/Coord" },
+        "role": { "type": "string", "minLength": 1 },
+        "trust": { "type": "string", "minLength": 1 },
+        "purpose": { "enum": ["owner-task", "material", "kernel-receipt", "derived"] },
+        "objectDigest": { "type": "string", "minLength": 64, "maxLength": 64, "pattern": "^[a-f0-9]{64}$" },
+        "block": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+        "bytes": { "$ref": "#/$defs/Bytes" },
+        "spanSha": { "type": "string", "minLength": 64, "maxLength": 64, "pattern": "^[a-f0-9]{64}$" },
+        "deps": { "type": "array", "items": { "$ref": "#/$defs/AuthDep" } }
+      }
+    },
+    "StructuredSummaryV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "language",
+        "rendererVersion",
+        "sourceBlocks",
+        "coreQuotes",
+        "effects",
+        "modelBlock",
+        "refTable",
+        "coverage"
+      ],
+      "properties": {
+        "schema": { "const": "agh.summary/1" },
+        "language": { "type": "string", "minLength": 1 },
+        "rendererVersion": { "type": "string", "minLength": 1 },
+        "sourceBlocks": { "type": "array", "items": { "$ref": "#/$defs/SourceBlock" } },
+        "coreQuotes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["source", "bytes", "reason"],
+            "properties": {
+              "source": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+              "bytes": { "$ref": "#/$defs/Bytes" },
+              "reason": { "enum": ["owner-task", "owner-constraint", "protected-evidence"] },
+              "supersedes": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 }
+            }
+          }
+        },
+        "effects": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "effectId",
+              "intentSeq",
+              "executionOutcome",
+              "settlementSeq",
+              "businessProofSeq",
+              "source"
+            ],
+            "properties": {
+              "effectId": { "type": "string", "minLength": 1 },
+              "intentSeq": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+              "executionOutcome": { "$ref": "#/$defs/ExecutionOutcome" },
+              "settlementSeq": {
+                "anyOf": [
+                  { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+                  { "type": "null" }
+                ]
+              },
+              "businessProofSeq": {
+                "anyOf": [
+                  { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+                  { "type": "null" }
+                ]
+              },
+              "source": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 }
+            }
+          }
+        },
+        "modelBlock": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["text", "markers", "deps"],
+          "properties": {
+            "text": { "type": "string" },
+            "markers": {
+              "type": "array",
+              "items": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 }
+            },
+            "deps": { "type": "array", "items": { "$ref": "#/$defs/AuthDep" } }
+          }
+        },
+        "refTable": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["source", "provisionalId", "ref"],
+            "properties": {
+              "source": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+              "provisionalId": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+              "ref": { "anyOf": [{ "$ref": "#/$defs/ShortRef" }, { "type": "null" }] }
+            }
+          }
+        },
+        "coverage": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["status", "omittedSources", "gaps"],
+          "properties": {
+            "status": { "enum": ["complete-for-range", "partial"] },
+            "omittedSources": {
+              "type": "array",
+              "items": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 }
+            },
+            "gaps": { "type": "array", "items": { "type": "string", "minLength": 1 } }
+          }
+        }
+      }
+    },
+    "ContextSummaryData": {
+      "description": "Committed companion to the matching preceding replace in the same batch. The writer resolves provisional refs before append.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ticketId", "replaceEventId", "summary"],
+      "properties": {
+        "ticketId": { "type": "string", "pattern": "^.+:[1-9][0-9]*$" },
+        "replaceEventId": { "type": "string", "minLength": 1 },
+        "summary": { "$ref": "#/$defs/StructuredSummaryV1" }
+      }
+    },
+    "ContextRefBatchData": {
+      "description": "sourceOffset is relative to this row and sourceEventId identifies the preceding approved receipt or summary within the same commit. Each entry selects evidence from that row. Its one-based position is its decimal slot.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sourceEventId", "sourceOffset", "batch", "entries"],
+      "properties": {
+        "sourceEventId": { "type": "string", "minLength": 1 },
+        "sourceOffset": { "type": "integer", "maximum": -1, "minimum": -9007199254740991 },
+        "batch": { "type": "integer", "minimum": 1, "maximum": 2176782335 },
+        "entries": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["source", "block", "byteBounds", "spanSha"],
+            "properties": {
+              "source": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+              "block": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+              "byteBounds": { "$ref": "#/$defs/Bytes" },
+              "spanSha": { "type": "string", "minLength": 64, "maxLength": 64, "pattern": "^[a-f0-9]{64}$" }
+            }
+          },
+          "minItems": 1,
+          "maxItems": 256
+        }
+      }
+    },
+    "ContextDiagnosticV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "v",
+        "session",
+        "lane",
+        "turn",
+        "stage",
+        "step",
+        "ticketId",
+        "requestHash",
+        "attemptId",
+        "sourceSeqs",
+        "decision",
+        "reason",
+        "prefixEpoch",
+        "generation",
+        "estimatedTokens",
+        "elapsedMs"
+      ],
+      "properties": {
+        "v": { "const": 1 },
+        "session": { "type": "string", "minLength": 1 },
+        "lane": { "type": "string", "minLength": 1 },
+        "turn": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+        "stage": { "$ref": "#/$defs/Stage" },
+        "step": {
+          "anyOf": [{ "type": "integer", "minimum": 0, "maximum": 9007199254740991 }, { "type": "null" }]
+        },
+        "ticketId": { "anyOf": [{ "type": "string", "pattern": "^.+:[1-9][0-9]*$" }, { "type": "null" }] },
+        "requestHash": {
+          "anyOf": [
+            { "type": "string", "minLength": 64, "maxLength": 64, "pattern": "^[a-f0-9]{64}$" },
+            { "type": "null" }
+          ]
+        },
+        "attemptId": { "anyOf": [{ "type": "string", "minLength": 1 }, { "type": "null" }] },
+        "sourceSeqs": {
+          "type": "array",
+          "items": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
+        },
+        "decision": { "type": "string", "minLength": 1 },
+        "reason": { "type": "string", "minLength": 1 },
+        "prefixEpoch": {
+          "anyOf": [{ "type": "integer", "minimum": 0, "maximum": 9007199254740991 }, { "type": "null" }]
+        },
+        "generation": {
+          "anyOf": [{ "type": "integer", "minimum": 0, "maximum": 9007199254740991 }, { "type": "null" }]
+        },
+        "estimatedTokens": {
+          "anyOf": [{ "type": "integer", "minimum": 0, "maximum": 9007199254740991 }, { "type": "null" }]
+        },
+        "elapsedMs": { "anyOf": [{ "type": "number", "minimum": 0 }, { "type": "null" }] }
+      }
+    },
+    "ContextBreakdownData": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sections"],
+      "properties": {
+        "sections": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "order", "source", "tokens"],
+            "properties": {
+              "id": { "type": "string", "minLength": 1 },
+              "order": { "type": "number" },
+              "source": { "type": "string", "minLength": 1 },
+              "tokens": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 }
+            }
+          }
+        },
+        "turn": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+        "step": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+        "composition": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["tokens", "total", "toolResultCount", "largestToolResult"],
+          "properties": {
+            "tokens": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "fixedPrefix",
+                "conversation",
+                "toolResultsCurrentStep",
+                "toolResultsEarlier",
+                "thinking",
+                "runtimeNotes",
+                "framing"
+              ],
+              "properties": {
+                "fixedPrefix": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+                "conversation": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+                "toolResultsCurrentStep": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+                "toolResultsEarlier": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+                "thinking": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+                "runtimeNotes": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+                "framing": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 }
+              }
+            },
+            "total": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+            "toolResultCount": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+            "largestToolResult": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["bytes", "tool"],
+                  "properties": {
+                    "bytes": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+                    "tool": { "type": "string", "minLength": 1 }
+                  }
+                },
+                { "type": "null" }
+              ]
+            }
+          }
+        },
+        "diagnostics": { "type": "array", "items": { "$ref": "#/$defs/ContextDiagnosticV1" } }
+      }
+    }
+  }
+}
