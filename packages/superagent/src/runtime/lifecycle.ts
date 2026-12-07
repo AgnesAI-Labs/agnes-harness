@@ -299,18 +299,22 @@ function upkeepOf(deps: LifecycleDeps, now: () => number, warn: (text: string) =
  * stop within the stop budget is left alone. When the ticket's running assignment would restart, the inputs queued
  * behind the aborted turn are dropped — the restart puts back what no step took and delivers it again — and the Engine
  * re-dispatches it once with a recovery note. Otherwise the oldest queued input is run: nothing resumes it after a daemon
- * restart. A worker with nothing queued gets its waiting inputs flushed.
+ * restart. A worker with nothing queued gets its waiting inputs flushed. Once `stopped`, nothing more is done: a stop
+ * that came during the wind-down owns the Session.
  */
 async function reconcileSession(
   { store, sessions, control, stopBudgetMs }: LifecycleDeps,
   running: SuperagentApp,
   sessionId: string,
   read: SessionState,
+  stopped: () => boolean,
 ): Promise<void> {
   let state = read
   if (state.running || state.parked) {
     await quiet(sessions, control, sessionId, true, Date.now() + (stopBudgetMs ?? STOP_BUDGET_MS))
+    if (stopped()) return
     state = await sessions.state(sessionId)
+    if (stopped()) return
     if (state.running) throw new Error('the turn an earlier process left did not stop')
   }
   const ticket = sessionId.startsWith(WORKER_PREFIX)
@@ -427,7 +431,7 @@ export function createLifecycle(deps: LifecycleDeps): Lifecycle {
 
   const { upkeep, retire } = upkeepOf(deps, now, warn)
   const reconcile = (running: SuperagentApp, sessionId: string, state: SessionState) =>
-    reconcileSession(deps, running, sessionId, state)
+    reconcileSession(deps, running, sessionId, state, () => stopping)
 
   /** Refuses the tools of every Superagent session the store knows, for `reason`; the owner's sessions are untouched. */
   const refuse = (reason: string): void => {

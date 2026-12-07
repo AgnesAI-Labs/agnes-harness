@@ -674,6 +674,28 @@ describe('disable', () => {
     expect(lifecycle.status()).toEqual({ state: 'stopped' })
   })
 
+  it('during the wind-down of a turn an earlier process left starts nothing in the session after the stop', async () => {
+    // A's turn still runs from before the restart, with a delivery queued behind it; the disable comes while the start
+    // winds that turn down.
+    store.tickets.save(runningTicket('A'))
+    let stopped: Promise<void> | undefined
+    sessions.set(workerKey('A'), {
+      running: true,
+      pending: [{ itemId: 'a1', commandId: 'superagent:m-a' }],
+      jobs: 0,
+      onCancel: () => {
+        stopped ??= lifecycle.stop('disable')
+      },
+    })
+    const { lifecycle } = setup()
+    await lifecycle.start()
+    const started = lifecycle.settled()
+    await vi.waitFor(() => expect(stopped).toBeDefined())
+    await Promise.all([stopped, started])
+    expect(log.filter((line) => /^(interrupted|sendNow) /.test(line))).toEqual([])
+    expect(lifecycle.status()).toEqual({ state: 'stopped' })
+  })
+
   it("kills a session's jobs while its cancel waits for a command that holds the turn up, and counts it stopped", async () => {
     // The turn runs a command (a job). Its cancel returns only once that command ended, which it does when killed.
     let release: () => void = () => {}
