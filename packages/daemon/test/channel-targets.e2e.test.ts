@@ -1,5 +1,5 @@
 import { type ChildProcess, spawn } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import {
   existsSync,
   mkdirSync,
@@ -10,21 +10,24 @@ import {
   renameSync,
   rmSync,
   statSync,
+  truncateSync,
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import {
-  CHANNEL_CONFIG_SCHEMA,
-  channelServiceCapabilities,
-  managedServiceCapabilities,
-} from '@agnes/extension-api'
+import { CHANNEL_CONFIG_SCHEMA, managedServiceCapabilities } from '@agnes/extension-api'
 import type { Block, ChannelSurfaceBlock } from '@agnes/extension-api/channel-contract'
-import { initializeHome } from '@agnes/host'
-import type { DecisionHandle, PackageOperationReceipt } from '@agnes/protocol'
+import { dataDir, initializeHome } from '@agnes/host'
+import {
+  configurationRevision,
+  type DecisionHandle,
+  type PackageOperationReceipt,
+  type ProfileServiceReceipt,
+} from '@agnes/protocol'
 import { createClient, memoryJournal } from '@agnes/sdk'
 import { expect, it } from 'vitest'
+import { prepareManagedChatRoot } from '../src/supervisor/managed-chat-root.js'
 import { startLoopProvider } from './fixtures/loop-provider.js'
 import { SOURCE_WORKER_STARTUP_MS, sourceTranspileCache } from './source-transpile-cache.js'
 
@@ -32,6 +35,19 @@ const sourceDaemon = fileURLToPath(new URL('./fixtures/source-loop-daemon.ts', i
 const CHAT = '@acme/fake-chat'
 const DESK = '@acme/desk'
 const STEP_MS = 60_000
+const channelImage = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+  'base64',
+)
+const channelReport = Buffer.from('# Synthetic channel report\n')
+const channelDeliverables = [
+  { path: 'channel-proof.png', mime: 'image/png', bytes: channelImage },
+  { path: 'channel-proof.md', mime: 'text/markdown', bytes: channelReport },
+]
+const tooLargePath = 'channel-oversized.bin'
+type SentBlock =
+  | Exclude<Block, { kind: 'file' }>
+  | (Omit<Extract<Block, { kind: 'file' }>, 'bytes'> & { bytes?: { sha256: string; size: number } })
 const manifest = {
   id: 'fake-chat',
   displayName: 'Fake chat',
@@ -41,16 +57,17 @@ const manifest = {
     edit: true,
     card: true,
     thread: false,
-    attachment: false,
+    attachment: true,
     reactions: false,
     typing: false,
     voice: false,
   },
   credentials: {
     required: [],
-    optional: [],
+    optional: ['account'],
     exposes: ['kind', 'channel', 'accountId', 'userId', 'chatId', 'chatType'],
   },
+  auth: { modes: ['qr'], default: 'qr', credentialKeys: ['account'], sessionBinding: true },
   limits: { textChars: 500, cardBytes: 4096, editWindowMs: 0 },
   events: { supported: ['message', 'cardAction'] },
   directory: { supported: false, unit: 'dept' },
@@ -69,17 +86,21 @@ const service = (id: string, extra: Record<string, unknown> = {}) => ({
 })
 const empty = { type: 'object', properties: {}, additionalProperties: false } as const
 
-/** The part of the launcher's channel workbench this test drives. */
-type Workbench = {
-  overview(): Promise<{
-    channels: {
-      provider: { extension: string }
-      configurationRevision?: string
-      instances: { id: string; bindings: unknown[]; pairings: unknown[]; intendedSession?: unknown }[]
-    }[]
+type SessionChannelBindings = {
+  version: number
+  bindings: Array<{ targetId: string; mode?: string; verbosity?: string; state: string }>
+}
+
+type SessionChannelList = {
+  channels: Array<{
+    extension: string
+    instances: Array<
+      SessionChannelBindings & {
+        id: string
+        targets: Array<{ id: string; label: string; unavailable: boolean }>
+      }
+    >
   }>
-  dedicatedContext(extension: string): Promise<{ instanceId: string; workspaces: { workspaceId: string }[] }>
-  configureDedicated(params: Record<string, unknown>): Promise<{ receipt: { state: string } }>
 }
 
 async function bounded<T>(promise: Promise<T>, label: string): Promise<T> {
@@ -113,33 +134,70 @@ async function until<T>(
 // An in-memory channel adapter: the test drops inbound events into `exchange` and reads what it sent.
 function chatSource(exchange: string, workspace: string) {
   return `
-import { appendFileSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import { createHash, randomUUID } from 'node:crypto'
+import { appendFileSync, existsSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 const exchange = ${JSON.stringify(exchange)}
 const manifest = ${JSON.stringify(manifest)}
+const qrInbox = join(exchange, 'qr')
+const defaultIdentity = { bot: 'qr-account', owner: 'qr-owner-dm' }
+const identityFile = join(qrInbox, 'authorize-identity.json')
+const expireFile = join(qrInbox, 'expire')
+const qrIdentity = (value) => {
+  if (typeof value !== 'string' || !value.startsWith('synthetic-qr:')) return undefined
+  const [, bot, owner, token] = value.split(':')
+  if (bot && owner && token) return { bot, owner }
+}
 let sent = 0
 const adapter = () => {
-  let onEvent, timer
+  let onEvent, timer, qr, qrChat
   return {
     manifest,
     async connect(options) {
       onEvent = options.onEvent
+      qr = qrIdentity(options.credentials.account)
+      const inbox = qr ? qrInbox : exchange
+      if (qr) {
+        qrChat = { id: qr.owner, chatType: 'dm', routeId: qr.owner + '-route' }
+        options.onStateChange?.({ status: 'connected', accountId: qr.bot })
+      }
       timer = setInterval(() => {
-        for (const file of readdirSync(exchange).filter((name) => name.startsWith('in-')).sort()) {
-          const event = JSON.parse(readFileSync(join(exchange, file), 'utf8'))
-          rmSync(join(exchange, file))
+        if (qr && existsSync(expireFile)) {
+          rmSync(expireFile)
+          clearInterval(timer)
+          options.onStateChange?.({ status: 'auth-expired', code: 'token-revoked' })
+          return
+        }
+        for (const file of readdirSync(inbox).filter((name) => name.startsWith('in-')).sort()) {
+          const event = JSON.parse(readFileSync(join(inbox, file), 'utf8'))
+          rmSync(join(inbox, file))
           onEvent(event)
         }
       }, 50)
     },
     async disconnect() { clearInterval(timer) },
-    toSession() { return null },
+    toSession(event, context) {
+      if (!qr || event.kind !== 'message' || event.chat.type !== 'dm' || event.chat.id !== qrChat.id) return null
+      return {
+        sessionKey: ['agnes', context.tenant, context.agent, manifest.id, 'dm', qrChat.routeId].join(':'),
+        credential: this.credentialOf(event),
+        eventId: event.eventId,
+        messageId: event.messageId,
+        content: [{ type: 'text', text: event.text }],
+        kind: 'message',
+      }
+    },
     resolveScope(event) { return { scope: event.chat.id, isDirectMessage: event.chat.type === 'dm' } },
     render() { return null },
     async send(target, message) {
       const messageId = 'sent-' + ++sent + '-' + process.pid
-      appendFileSync(join(exchange, 'sent.jsonl'), JSON.stringify({ target, message, messageId }) + '\\n')
-      return { chatId: target.chatId, messageId, accountId: 'app-1', chatType: 'dm' }
+      const blocks = message.blocks.map((block) =>
+        block.kind === 'file' && block.bytes instanceof Uint8Array
+          ? { ...block, bytes: { sha256: createHash('sha256').update(block.bytes).digest('hex'), size: block.bytes.byteLength } }
+          : block
+      )
+      appendFileSync(join(exchange, 'sent.jsonl'), JSON.stringify({ target, message: { ...message, blocks }, messageId }) + '\\n')
+      return { chatId: target.chatId, messageId, accountId: qr?.bot ?? 'app-1', chatType: 'dm' }
     },
     async update(ref, message) { appendFileSync(join(exchange, 'edits.jsonl'), JSON.stringify({ ref, message }) + '\\n') },
     renderApproval() { return { blocks: [] } },
@@ -148,14 +206,50 @@ const adapter = () => {
     credentialOf(event) {
       return { kind: 'channel', channel: manifest.id, accountId: event.accountId, userId: event.sender.userId, chatId: event.chat.id, chatType: event.chat.type }
     },
-    capabilities() { return manifest.capabilities },
+    capabilities() { return { ...manifest.capabilities, read: { chats: true } } },
+    async listChats() {
+      return { chats: qr ? [qrChat] : [{ id: 'team-group', name: 'Team group', chatType: 'group' }] }
+    },
   }
 }
 export const main = {
   inject: ['profileRuntime', 'services', 'providers'],
   apply(ctx) {
     ctx.profileRuntime.registerChannel(
-      { id: manifest.id, version: '1.0.0', manifest, create: adapter },
+      {
+        id: manifest.id,
+        version: '1.0.0',
+        manifest,
+        create: adapter,
+        credentialAccountKey(credentials) {
+          const identity = qrIdentity(credentials.account)
+          return identity && JSON.stringify([identity.bot, identity.owner])
+        },
+        async startAuth() {
+          const { bot, owner } = existsSync(identityFile)
+            ? JSON.parse(readFileSync(identityFile, 'utf8'))
+            : defaultIdentity
+          const account = ['synthetic-qr', bot, owner, randomUUID()].join(':')
+          let scanned = false
+          return {
+            async next() {
+              if (scanned) return {
+                state: 'completed',
+                credentials: { account },
+                accountMeta: { accountId: bot },
+                firstMessage: {
+                  messageId: 'qr-first-message',
+                  chatId: owner,
+                  userId: owner,
+                  content: [{ type: 'text', text: 'first QR message' }],
+                },
+              }
+              scanned = true
+              return { state: 'qr', qrPayload: 'synthetic-qr', expiresAt: new Date(Date.now() + 60000).toISOString() }
+            },
+          }
+        },
+      },
       { instances: [{ id: 'desk-bot', workspace: ${JSON.stringify(workspace)}, agent: 'default', credentialRefs: {}, allowFrom: [], requireMention: true }] },
     )
   },
@@ -226,10 +320,9 @@ function writePlugins(root: string, workspace: string) {
         capabilities: {
           store: true,
           network: ['*'],
-          services: [
-            ...managedServiceCapabilities('channel', CHANNEL_CONFIG_SCHEMA),
-            ...channelServiceCapabilities(),
-          ],
+          secrets: ['secret://fake-chat/*'],
+          // Deliberately omit legacy channelServiceCapabilities() to prove host-native session.channels.* works without them.
+          services: [...managedServiceCapabilities('channel', CHANNEL_CONFIG_SCHEMA)],
           managedServices: [service('channel')],
         },
       },
@@ -377,11 +470,23 @@ function filesUnder(path: string): string[] {
 it.skipIf(process.platform === 'win32')(
   'pairs a channel chat with a plugin service after approval, routes owner text, sends back and releases on removal',
   async () => {
-    const root = realpathSync(mkdtempSync(join(tmpdir(), 'agnes-channel-targets-')))
+    const fixtureRoot = realpathSync(mkdtempSync(join(tmpdir(), 'agnes-channel-targets-')))
+    const root = join(fixtureRoot, 'home')
+    const documents = join(fixtureRoot, 'Documents')
     const workspace = join(root, 'workspace')
     initializeHome(root, 'local-dev')
-    for (const dir of [workspace, join(root, 'chat'), join(root, 'desk')]) mkdirSync(dir)
-    const provider = await startLoopProvider()
+    for (const dir of [workspace, join(root, 'chat'), join(root, 'chat', 'qr'), join(root, 'desk')])
+      mkdirSync(dir)
+    mkdirSync(documents, { mode: 0o700 })
+    const managedChats = await prepareManagedChatRoot({
+      dataDir: dataDir(root),
+      privateRoots: [root],
+      documentsDirectory: async () => documents,
+    })
+    const files = [...channelDeliverables.map(({ path }) => ({ path })), { path: tooLargePath }]
+    const provider = await startLoopProvider({
+      toolProbes: { CHANNEL_DELIVERABLE_PROBE: { name: 'present', arguments: { files } } },
+    })
     writeProfile(root, provider.baseUrl)
     const plugins = writePlugins(root, workspace)
     let running = boot(root)
@@ -523,9 +628,9 @@ it.skipIf(process.platform === 'win32')(
       const chatDir = join(root, 'chat'),
         deskDir = join(root, 'desk')
       let events = 0
-      const inject = (text: string, over: Record<string, unknown> = {}) => {
+      const inject = (text: string, over: Record<string, unknown> = {}, inbox = chatDir) => {
         const id = `${Date.now()}-${++events}`
-        const file = join(chatDir, `tmp-${id}.json`)
+        const file = join(inbox, `tmp-${id}.json`)
         writeFileSync(
           file,
           JSON.stringify({
@@ -542,7 +647,7 @@ it.skipIf(process.platform === 'win32')(
             ...over,
           }),
         )
-        renameSync(file, join(chatDir, `in-${id}.json`))
+        renameSync(file, join(inbox, `in-${id}.json`))
       }
       const sent = () => {
         try {
@@ -553,7 +658,7 @@ it.skipIf(process.platform === 'win32')(
               (line) =>
                 JSON.parse(line) as {
                   target: { chatId: string }
-                  message: { blocks: Block[] }
+                  message: { blocks: SentBlock[] }
                   messageId: string
                 },
             )
@@ -853,31 +958,33 @@ it.skipIf(process.platform === 'win32')(
       }, 'reinstalled desk')
       expect(reinstalled.value, 'removing the package released its pairing').toBeNull()
 
-      // The launcher's own dedicated-connection code runs against this daemon. It appends one unbound
-      // connection to the reviewed configuration; a change made meanwhile is refused and journaled.
-      const { channelWorkbench } = (await import(
-        new URL('../../cli/launch/channel-workbench.ts', import.meta.url).href
-      )) as { channelWorkbench(client: unknown, profile: string): Workbench }
-      const workbench = channelWorkbench(client, 'local-dev')
-      type Configuration = { instances: { id: string }[] }
-      const stored = async () =>
+      const callChannel = <T>(service: string, input: Record<string, unknown> = {}) =>
+        client.call<{ output: T }>('_agnes/v1/extension.callScoped', { extension, service, input })
+      type Configuration = { instances: { id: string; credentialRefs?: Record<string, string> }[] }
+      const stored = async () => (await callChannel<Configuration>('channel.configuration')).output
+      const check = async () =>
         (
-          (await client.request('_agnes/v1/extension.callScoped', {
-            extension,
-            service: 'channel.configuration',
-            input: {},
-          } as never)) as { output: Configuration }
-        ).output
-      const legacy = async (operationId: string, id: string) => {
-        const base = await stored()
-        const params = {
+          await callChannel<{
+            instances: Array<{
+              id: string
+              bindings: unknown[]
+              pairings: unknown[]
+              connection: { channel: string } | null
+            }>
+          }>('channel.check')
+        ).output.instances
+      const configure = (operationId: string, input: Configuration, expectedConfigurationRevision?: string) =>
+        client.call<ProfileServiceReceipt>('_agnes/v1/extension.callScoped', {
           extension,
           service: 'channel.configure',
           operationId,
-          input: { instances: [...base.instances, { ...base.instances[0], id }] },
-        }
-        return () =>
-          client.request('_agnes/v1/extension.callScoped', params as never) as Promise<{ state: string }>
+          input,
+          expectedConfigurationRevision,
+        })
+      const legacy = async (operationId: string, id: string) => {
+        const base = await stored()
+        const input = { instances: [...base.instances, { ...base.instances[0], id }] }
+        return () => configure(operationId, input)
       }
       const pendingDecisions = async () =>
         (
@@ -895,72 +1002,402 @@ it.skipIf(process.platform === 'win32')(
               response: { option: 'allowed-once', value: null },
             })
       }
-      const reviewed = async () =>
-        (await workbench.overview()).channels.find((row) => row.provider.extension === extension)
-          ?.configurationRevision ?? ''
-      const dedicated = await workbench.dedicatedContext(extension)
-      const workspaceId = dedicated.workspaces[0]?.workspaceId
-      expect(workspaceId, 'the registered workspace is offered').toBeTruthy()
-      const create = (operationId: string, configurationRevision: string) =>
-        workbench.configureDedicated({
-          extension,
-          workspaceId,
-          instanceId: dedicated.instanceId,
-          credentialRefs: {},
-          operationId,
-          configurationRevision,
-        })
+      // Native configuration writes carry the exact reviewed input and revision across approval and replay.
+      const reviewedInstance = {
+        id: 'reviewed-bot',
+        workspace,
+        agent: 'default',
+        credentialRefs: {},
+        allowFrom: [],
+        requireMention: true,
+      }
+      const reviewed = async () => {
+        const base = await stored()
+        const revision = configurationRevision(base)
+        const input = { instances: [...base.instances, reviewedInstance] }
+        return (operationId: string) => configure(operationId, input, revision)
+      }
       const read = (operationId: string) =>
-        client.request('_agnes/v1/extension.readOperation', {
-          extension,
-          service: 'channel.configure',
-          operationId,
-        } as never)
+        client.extensions.readOperation({ extension, service: 'channel.configure', operationId })
       const conflict = (operationId: string) => ({ state: 'refused', operationId, code: 'REVISION_CONFLICT' })
 
       // Approved, then an existing caller (no stated revision) changes the configuration first.
       const first = await reviewed()
-      expect((await create('dedicated-1', first)).receipt.state).toBe('approval-required')
+      expect((await first('reviewed-1')).state).toBe('approval-required')
       const change = await legacy('legacy-1', 'd-ba9876543210')
       expect((await change()).state).toBe('approval-required')
       await approveAll()
       expect((await change()).state).toBe('completed')
       const changed = await stored()
-      expect((await create('dedicated-1', first)).receipt, 'no overwrite after approval').toEqual(
-        conflict('dedicated-1'),
-      )
-      expect(await read('dedicated-1'), 'the refusal is journaled').toEqual(conflict('dedicated-1'))
+      expect(await first('reviewed-1'), 'no overwrite after approval').toEqual(conflict('reviewed-1'))
+      expect(await read('reviewed-1'), 'the refusal is journaled').toEqual(conflict('reviewed-1'))
       expect(await stored()).toEqual(changed)
-      // A form read before that change is refused by the Host before review, with no decision asked.
-      expect((await create('dedicated-stale', first)).receipt).toEqual(conflict('dedicated-stale'))
-      expect(await read('dedicated-stale')).toEqual(conflict('dedicated-stale'))
+      // A stale revision is refused by the Host before review, with no decision asked.
+      expect(await first('reviewed-stale')).toEqual(conflict('reviewed-stale'))
+      expect(await read('reviewed-stale')).toEqual(conflict('reviewed-stale'))
       expect(await pendingDecisions()).toEqual([])
       // A change while a decision is still open withdraws that decision from the list.
-      expect((await create('dedicated-2', await reviewed())).receipt.state).toBe('approval-required')
+      const next = await reviewed()
+      expect((await next('reviewed-2')).state).toBe('approval-required')
       const again = await legacy('legacy-2', 'd-0a0a0a0a0a0a')
       expect((await again()).state).toBe('approval-required')
       expect(await pendingDecisions()).toHaveLength(2)
       await approveAll('legacy-2')
       expect((await again()).state).toBe('completed')
       expect(await pendingDecisions(), 'the stale decision is withdrawn').toEqual([])
-      expect(await read('dedicated-2')).toEqual(conflict('dedicated-2'))
-      // A current form creates the connection, unbound, and replays its receipt.
+      expect(await read('reviewed-2')).toEqual(conflict('reviewed-2'))
+      // A current revision creates the unbound connection and replays its receipt.
       const current = await reviewed()
-      expect((await create('dedicated-3', current)).receipt.state).toBe('approval-required')
+      expect((await current('reviewed-3')).state).toBe('approval-required')
       await approveAll()
-      expect((await create('dedicated-3', current)).receipt.state).toBe('completed')
-      expect((await create('dedicated-3', current)).receipt.state).toBe('completed')
+      const completed = await current('reviewed-3')
+      expect(completed.state).toBe('completed')
+      expect(await current('reviewed-3')).toEqual(completed)
       expect((await stored()).instances.map((row) => row.id)).toEqual([
         'desk-bot',
         'd-ba9876543210',
         'd-0a0a0a0a0a0a',
-        dedicated.instanceId,
+        reviewedInstance.id,
       ])
-      const row = (await workbench.overview()).channels
-        .find((group) => group.provider.extension === extension)
-        ?.instances.find((instance) => instance.id === dedicated.instanceId)
-      expect(row).toMatchObject({ bindings: [], pairings: [] })
-      expect(row?.intendedSession).toBeUndefined()
+      expect((await check()).find((instance) => instance.id === reviewedInstance.id)).toMatchObject({
+        bindings: [],
+        pairings: [],
+      })
+
+      // Native session channel methods also work without the legacy channel services.
+      expect(await client.request('_agnes/v1/channels.catalog', {})).toMatchObject({
+        providers: [expect.objectContaining({ extension, bindingAvailable: false })],
+      })
+      const sessionList = (sessionId: string) =>
+        client.call<SessionChannelList>('_agnes/v1/session.channels.list', { sessionId })
+      const parent = await client.session.new({ cwd: workspace })
+      await expect(parent.prompt('plain reply')).resolves.toMatchObject({ reason: 'completed' })
+      const { timeline } = await parent.projectUIOpening({ surface: 'tui' })
+      const forkAt = timeline.turns.findLast((turn) => turn.forkable && turn.endSeq !== undefined)?.endSeq
+      expect(forkAt, 'completed turn provides a fork boundary').toBeTypeOf('number')
+
+      const chats = (await client.workspace.list()).items.find((row) => row.managedRole === 'current')
+      expect(chats).toMatchObject({ path: managedChats.root, kind: 'chats', available: true })
+      const sessionIds = async () =>
+        (await client.session.list({ limit: 100 })).items.map((row) => row.sessionId).sort()
+      const beforeScan = await sessionIds()
+      expect(beforeScan).toContain(parent.id)
+      const qrBind = { kind: 'new-session', operationId: randomUUID() } as const
+      const qrStart = { extension, mode: 'qr', bind: qrBind } as const
+      const requestScan = await client.request('_agnes/v1/channels.auth.start', qrStart)
+      expect(requestScan).toMatchObject({ state: 'approval-required' })
+      const qrPoll = { attemptId: requestScan.attemptId, bind: qrBind }
+      expect(await client.request('_agnes/v1/channels.auth.poll', qrPoll)).toMatchObject({
+        state: 'approval-required',
+      })
+      expect(await sessionIds(), 'approval does not create a conversation').toEqual(beforeScan)
+      await approveAll()
+      expect(await client.request('_agnes/v1/channels.auth.poll', qrPoll)).toMatchObject({
+        state: 'qr',
+        qrPayload: 'synthetic-qr',
+      })
+      expect(await sessionIds(), 'displaying the QR code does not create a conversation').toEqual(beforeScan)
+
+      const qrBound = await client.request('_agnes/v1/channels.auth.poll', qrPoll)
+      if (qrBound.state !== 'bound' || !qrBound.sessionId)
+        throw new Error(`expected a bound conversation, received ${JSON.stringify(qrBound)}`)
+      expect(beforeScan).not.toContain(qrBound.sessionId)
+      const created = (await client.session.list({ limit: 100 })).items.find(
+        (row) => row.sessionId === qrBound.sessionId,
+      )
+      expect(created).toMatchObject({ cwd: chats?.path })
+      const qrConversation = await client.session.attach(qrBound.sessionId)
+      expect(qrBound).not.toHaveProperty('firstMessage')
+      const firstQrTurn = await until(async () => {
+        const { timeline } = await qrConversation.projectUIOpening({ surface: 'tui' })
+        return timeline.turns.some((turn) => turn.endSeq !== undefined) ? timeline : undefined
+      }, 'the identity-verified private message is submitted with the QR binding')
+      expect(firstQrTurn.nodes.filter((node) => node.kind === 'user').map((node) => node.content)).toEqual([
+        [{ type: 'text', text: 'first QR message' }],
+      ])
+      expect(await client.request('_agnes/v1/channels.auth.start', qrStart)).toEqual(qrBound)
+      expect(await client.request('_agnes/v1/channels.auth.poll', qrPoll)).toEqual(qrBound)
+      expect(await sessionIds()).toEqual([...beforeScan, qrBound.sessionId].sort())
+
+      const qrInbox = join(chatDir, 'qr')
+      const qrEvent = {
+        accountId: 'qr-account',
+        chat: { id: 'qr-owner-dm', type: 'dm' },
+        sender: { userId: 'qr-owner-dm', raw: {} },
+      }
+      const firstEvent = { ...qrEvent, eventId: 'qr-first-event', messageId: 'qr-first-message' }
+      inject('first QR message', firstEvent, qrInbox)
+      inject('first QR message', firstEvent, qrInbox)
+      inject('next QR message', qrEvent, qrInbox)
+      const fromQr = await until(async () => {
+        const { timeline } = await qrConversation.projectUIOpening({ surface: 'tui' })
+        return timeline.turns.filter((turn) => turn.endSeq !== undefined).length >= 2 ? timeline : undefined
+      }, 'messages from the QR bot finish in its own conversation')
+      expect(fromQr.nodes.filter((node) => node.kind === 'user').map((node) => node.content)).toEqual([
+        [{ type: 'text', text: 'first QR message' }],
+        [{ type: 'text', text: 'next QR message' }],
+      ])
+      const oldChat = await parent.projectUIOpening({ surface: 'tui' })
+      expect(
+        oldChat.timeline.nodes.filter((node) => node.kind === 'user').map((node) => node.content),
+      ).toEqual([[{ type: 'text', text: 'plain reply' }]])
+
+      const reauthBind = { sessionId: qrBound.sessionId, instanceId: qrBound.instanceId }
+      const qrInstance = async () => (await check()).find((instance) => instance.id === qrBound.instanceId)
+      const beforeRotation = await stored()
+      const previousRef = beforeRotation.instances.find((row) => row.id === qrBound.instanceId)
+        ?.credentialRefs?.account
+      expect(previousRef).toEqual(expect.any(String))
+      const beforeReauth = await sessionIds()
+      const qrBinding = (await sessionList(qrBound.sessionId)).channels
+        .find((row) => row.extension === extension)
+        ?.instances.find((instance) => instance.id === qrBound.instanceId)?.bindings
+      expect(qrBinding).toEqual([expect.objectContaining({ state: 'active' })])
+
+      writeFileSync(join(qrInbox, 'expire'), '')
+      await until(async () => {
+        const instance = await qrInstance()
+        return instance?.connection?.channel === 'auth-expired' ? instance : undefined
+      }, 'the active QR connection reports expired authorization')
+
+      const reauthorize = async () => {
+        const started = await client.request('_agnes/v1/channels.auth.start', {
+          ...qrStart,
+          bind: reauthBind,
+        })
+        expect(started.state).toBe('approval-required')
+        const params = { attemptId: started.attemptId, bind: reauthBind }
+        await approveAll()
+        expect(await client.request('_agnes/v1/channels.auth.poll', params)).toMatchObject({ state: 'qr' })
+        return params
+      }
+      const identityFile = join(qrInbox, 'authorize-identity.json')
+      writeFileSync(identityFile, JSON.stringify({ bot: qrEvent.accountId, owner: 'qr-other-owner' }))
+      const wrongReauth = await reauthorize()
+      expect(await client.request('_agnes/v1/channels.auth.poll', wrongReauth)).toMatchObject({
+        state: 'failed',
+        code: 'binding-conflict',
+      })
+      expect(await stored(), 'another owner cannot change the active instance configuration').toEqual(
+        beforeRotation,
+      )
+      expect((await qrInstance())?.connection?.channel).toBe('auth-expired')
+      expect(await sessionIds()).toEqual(beforeReauth)
+
+      rmSync(identityFile)
+      const sameReauth = await reauthorize()
+      expect(await client.request('_agnes/v1/channels.auth.poll', sameReauth)).toMatchObject({
+        state: 'bound',
+        instanceId: qrBound.instanceId,
+      })
+      expect(await client.request('_agnes/v1/channels.auth.cancel', sameReauth)).toEqual({ cancelled: false })
+      const rotated = await stored()
+      expect(rotated.instances.map((row) => row.id)).toEqual(beforeRotation.instances.map((row) => row.id))
+      const newRef = rotated.instances.find((row) => row.id === qrBound.instanceId)?.credentialRefs?.account
+      expect(newRef).toEqual(expect.any(String))
+      expect(newRef).not.toBe(previousRef)
+      expect(
+        (await sessionList(qrBound.sessionId)).channels
+          .find((row) => row.extension === extension)
+          ?.instances.find((instance) => instance.id === qrBound.instanceId)?.bindings,
+      ).toEqual(qrBinding)
+
+      inject('after QR reauthorization', qrEvent, qrInbox)
+      const resumed = await until(async () => {
+        const { timeline } = await qrConversation.projectUIOpening({ surface: 'tui' })
+        return timeline.turns.filter((turn) => turn.endSeq !== undefined).length >= 3 ? timeline : undefined
+      }, 'the reauthorized QR bot continues the same conversation')
+      expect(resumed.nodes.filter((node) => node.kind === 'user').map((node) => node.content)).toEqual([
+        [{ type: 'text', text: 'first QR message' }],
+        [{ type: 'text', text: 'next QR message' }],
+        [{ type: 'text', text: 'after QR reauthorization' }],
+      ])
+      expect(await sessionIds()).toEqual(beforeReauth)
+
+      if (!created?.cwd) throw new Error('bound conversation has no workspace')
+      for (const { path, bytes } of channelDeliverables) writeFileSync(join(created.cwd, path), bytes)
+      const oversized = join(created.cwd, tooLargePath)
+      writeFileSync(oversized, '')
+      truncateSync(oversized, 20 * 1024 * 1024 + 1)
+      inject('CHANNEL_DELIVERABLE_PROBE', qrEvent, qrInbox)
+      const tool = await until(async () => {
+        const { timeline } = await qrConversation.projectUIOpening({ surface: 'tui' })
+        const node = timeline.nodes.findLast((item) => item.kind === 'tool' && item.name === 'present')
+        return node?.kind === 'tool' && node.resultSeq !== undefined ? node : undefined
+      }, 'the present tool finishes in the bound conversation')
+      const detail = await qrConversation.readToolDetail(tool.seq, tool.resultSeq)
+      expect(detail.result).toMatchObject({
+        isError: false,
+        structured: { deliverables: files.map(({ path }) => ({ name: path })) },
+      })
+      const delivery = await until(() => {
+        const rows = sent().flatMap(({ target, message }) =>
+          message.blocks.map((block) => ({ target, block })),
+        )
+        const sentFiles = rows.filter(({ block }) => block.kind === 'file')
+        const fallback = rows.find(
+          ({ block }) =>
+            block.kind === 'text' &&
+            block.markdown.includes(tooLargePath) &&
+            block.markdown.includes('请在 AGH 中查看'),
+        )
+        return sentFiles.length >= channelDeliverables.length && fallback
+          ? { sentFiles, fallback }
+          : undefined
+      }, 'native attachments and an oversized-file fallback reach the bound chat')
+      const ownerTarget = { chatId: qrEvent.chat.id, accountId: qrEvent.accountId, chatType: 'dm' }
+      expect(delivery.sentFiles).toEqual(
+        channelDeliverables.map(({ path, mime, bytes }) => ({
+          target: expect.objectContaining(ownerTarget),
+          block: {
+            kind: 'file',
+            name: path,
+            mime,
+            bytes: { sha256: createHash('sha256').update(bytes).digest('hex'), size: bytes.byteLength },
+          },
+        })),
+      )
+      expect(delivery.fallback.target).toMatchObject(ownerTarget)
+      const foreignRead = await client.request('_agnes/v1/artifact.read', {
+        sessionId: parent.id,
+        laneId: 'main',
+        artifact: {
+          sha256: createHash('sha256').update(channelImage).digest('hex'),
+          size: channelImage.byteLength,
+          mime: 'image/png',
+        },
+      })
+      expect(foreignRead).toMatchObject({ ok: false, status: 403, code: 'artifact_forbidden' })
+      await qrConversation.detach()
+
+      const qrSessionId = qrBound.sessionId
+      expect(
+        await client.request('_agnes/v1/session.archive', { sessionId: qrSessionId, archived: true }),
+      ).toMatchObject({ archived: true })
+      expect((await stored()).instances.map((row) => row.id)).toEqual(
+        rotated.instances.filter((row) => row.id !== qrBound.instanceId).map((row) => row.id),
+      )
+      expect(await qrInstance(), 'archiving shuts down the dedicated bot connection').toBeUndefined()
+      expect(
+        await client.request('_agnes/v1/session.archive', { sessionId: qrSessionId, archived: false }),
+      ).toMatchObject({ archived: false })
+      const restored = await client.session.attach(qrSessionId)
+      const restoredView = await restored.projectUIOpening({ surface: 'tui' })
+      expect(
+        restoredView.timeline.nodes.filter((node) => node.kind === 'user').map((node) => node.content),
+      ).toContainEqual([{ type: 'text', text: 'first QR message' }])
+      expect(
+        (await sessionList(qrSessionId)).channels
+          .flatMap((group) => group.instances)
+          .flatMap((instance) => instance.bindings),
+      ).toEqual([])
+      await restored.detach()
+
+      const listed = await sessionList(parent.id)
+      const deskBot = listed.channels
+        .find((group) => group.extension === extension)
+        ?.instances.find((instance) => instance.id === 'desk-bot')
+      const teamTarget = deskBot?.targets.find((target) => target.label === 'Team group')
+      expect(deskBot, 'host-native list exposes desk-bot without legacy services').toBeDefined()
+      expect(teamTarget, 'listChats discovered Team group target').toBeDefined()
+
+      const bindParams = {
+        sessionId: parent.id,
+        extension,
+        instanceId: 'desk-bot',
+        targetId: teamTarget!.id,
+        mode: 'sync',
+        verbosity: 'concise',
+        expectedVersion: deskBot!.version,
+        commandId: 'e2e-bind-1',
+      }
+      const bound = await client.call<SessionChannelBindings>('_agnes/v1/session.channels.bind', bindParams)
+      expect(bound.bindings).toMatchObject([
+        { targetId: teamTarget!.id, mode: 'sync', verbosity: 'concise', state: 'active' },
+      ])
+      expect(
+        await client.call<SessionChannelBindings>('_agnes/v1/session.channels.bind', bindParams),
+        'same commandId replays idempotently',
+      ).toEqual(bound)
+      await expect(
+        client.call<SessionChannelBindings>('_agnes/v1/session.channels.bind', {
+          ...bindParams,
+          mode: 'context-only',
+        }),
+        'different params on same commandId conflict',
+      ).rejects.toMatchObject({ data: { code: 'ID_CONFLICT' } })
+
+      const updated = await client.call<SessionChannelBindings>('_agnes/v1/session.channels.update', {
+        sessionId: parent.id,
+        extension,
+        instanceId: 'desk-bot',
+        targetId: teamTarget!.id,
+        mode: 'notify-approve',
+        verbosity: 'verbose',
+        expectedVersion: bound.version,
+        commandId: 'e2e-update-1',
+      })
+      expect(updated.bindings).toMatchObject([
+        { targetId: teamTarget!.id, mode: 'notify-approve', verbosity: 'verbose', state: 'active' },
+      ])
+
+      const forked = await client.session.fork(parent.id, forkAt!)
+      const forkedDeskBot = (await sessionList(forked.id)).channels
+        .find((group) => group.extension === extension)
+        ?.instances.find((instance) => instance.id === 'desk-bot')
+      expect(forkedDeskBot?.bindings, 'forked session does not inherit channel bindings').toEqual([])
+      expect(
+        forkedDeskBot?.targets.find((target) => target.id === teamTarget!.id)?.unavailable,
+        'target remains occupied by parent before archive',
+      ).toBe(true)
+
+      await client.request('_agnes/v1/session.archive', { sessionId: parent.id, archived: true })
+      const afterArchive = (await sessionList(forked.id)).channels
+        .find((group) => group.extension === extension)
+        ?.instances.find((instance) => instance.id === 'desk-bot')
+      expect(
+        afterArchive?.targets.find((target) => target.id === teamTarget!.id)?.unavailable,
+        'archiving parent automatically detached its channel binding',
+      ).toBe(false)
+      expect((await check()).find((instance) => instance.id === 'desk-bot')?.bindings).toEqual([])
+
+      const rebound = await client.call<SessionChannelBindings>('_agnes/v1/session.channels.bind', {
+        sessionId: forked.id,
+        extension,
+        instanceId: 'desk-bot',
+        targetId: teamTarget!.id,
+        mode: 'context-only',
+        expectedVersion: afterArchive!.version,
+        commandId: 'e2e-rebind-1',
+      })
+      expect(rebound.bindings).toMatchObject([{ targetId: teamTarget!.id, mode: 'context-only' }])
+      // Deleting the session's workspace directory must NOT prevent listing existing bindings or unbinding.
+      rmSync(workspace, { recursive: true, force: true })
+      const listedAfterDelete = await sessionList(forked.id)
+      const deskBotAfterDelete = listedAfterDelete.channels
+        .find((group) => group.extension === extension)
+        ?.instances.find((instance) => instance.id === 'desk-bot')
+      expect(
+        deskBotAfterDelete,
+        'session.channels.list exposes bound instance even after workspace deletion',
+      ).toBeDefined()
+      expect(deskBotAfterDelete?.bindings).toMatchObject([{ targetId: teamTarget!.id, mode: 'context-only' }])
+      expect(deskBotAfterDelete?.targets).toEqual([])
+      expect(deskBotAfterDelete?.version).toBe(rebound.version)
+      const unbound = await client.call<SessionChannelBindings>('_agnes/v1/session.channels.unbind', {
+        sessionId: forked.id,
+        extension,
+        instanceId: 'desk-bot',
+        targetId: teamTarget!.id,
+        expectedVersion: deskBotAfterDelete!.version,
+        commandId: 'e2e-unbind-1',
+      })
+      expect(unbound.bindings).toEqual([])
+      const listedAfterUnbind = await sessionList(forked.id)
+      const deskBotAfterUnbind = listedAfterUnbind.channels
+        .find((group) => group.extension === extension)
+        ?.instances.find((instance) => instance.id === 'desk-bot')
+      expect(deskBotAfterUnbind).toBeUndefined()
     } catch (error) {
       failures.push(
         new Error(`${String(error)}\nSource daemon stderr:\n${running.log.stderr}`, { cause: error }),
@@ -972,7 +1409,7 @@ it.skipIf(process.platform === 'win32')(
         () => stop(running.daemon, running.exited),
         () => {
           if (code) {
-            const leaked = filesUnder(root).filter((file) => {
+            const leaked = filesUnder(fixtureRoot).filter((file) => {
               try {
                 return readFileSync(file).includes(code)
               } catch {
@@ -983,7 +1420,7 @@ it.skipIf(process.platform === 'win32')(
           }
         },
         () => {
-          rmSync(root, { recursive: true, force: true })
+          rmSync(fixtureRoot, { recursive: true, force: true })
           for (const socket of sockets) rmSync(dirname(socket), { recursive: true, force: true })
         },
       ]) {
@@ -997,5 +1434,5 @@ it.skipIf(process.platform === 'win32')(
     if (failures.length === 1) throw failures[0]
     if (failures.length > 1) throw new AggregateError(failures, 'channel targets e2e and cleanup failed')
   },
-  240_000,
+  300_000,
 )

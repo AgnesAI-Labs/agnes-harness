@@ -343,6 +343,71 @@ const fullRead = async (source: ReturnType<typeof ledger>) => {
   store.dispose()
   return files
 }
+
+it('files generated media under its turn when an older daemon has no artifact-file surface', async () => {
+  const source = ledger()
+  source.commit((timeline) => {
+    timeline.turns.push(turnOf(1, 1, 10))
+    timeline.nodes.push(
+      { ...present(3, 'generated', 4), name: 'generate_image' } as Node,
+      { ...present(5, 'unregistered', 6), name: 'generate_image' } as Node,
+    )
+  })
+  const image = { ...artifact, mime: 'image/png' }
+  const structured = {
+    deliverables: [{ name: 'picture.png', description: '', ref: image }],
+    surfaceId: `card-${'a'.repeat(48)}`,
+    owner: 'agnes/media-gen',
+    laneId: 'main',
+  }
+  const connection = source.connect()
+  connection.readToolDetail.mockImplementation(async (callSeq) => {
+    const result = { structured, isError: false, artifactRefs: callSeq === 3 ? [image] : [] }
+    return { result }
+  })
+  const { store } = mount(connection)
+  try {
+    expect(await loaded(store)).toMatchObject([
+      { name: 'picture.png', artifact: image, turnId: 'turn-1', inline: true, workbench: true },
+    ])
+  } finally {
+    store.dispose()
+  }
+})
+
+it('uses registered WebP and video results from the durable query without render surfaces', async () => {
+  const connection = ledger().connect()
+  const imagesAndVideo = [
+    { name: 'picture.webp', ref: { ...artifact, mime: 'image/webp' } },
+    { name: 'clip.mp4', ref: { ...artifact, sha256: 'b'.repeat(64), mime: 'video/mp4' } },
+  ]
+  connection.deliverables.mockResolvedValue({
+    sessionId: 's',
+    upto: 10,
+    items: imagesAndVideo.map(({ name, ref }, index) => ({
+      callSeq: index + 3,
+      resultSeq: index + 6,
+      toolUseId: `generate-${index}`,
+      turnId: 'turn-1',
+      structured: {
+        deliverables: [{ name, description: '', ref }],
+        surfaceId: `card-${String(index).repeat(48)}`,
+        laneId: 'main',
+        owner: 'agnes/media-gen',
+      },
+    })),
+  })
+  const { store } = offering(connection).mounted()
+  try {
+    expect(await loaded(store)).toMatchObject(
+      imagesAndVideo.map(({ name, ref }) => ({ name, artifact: ref, turnId: 'turn-1', inline: true })),
+    )
+    expect(connection.projectUI).not.toHaveBeenCalled()
+  } finally {
+    store.dispose()
+  }
+})
+
 const seeded = () => {
   const source = ledger()
   source.commit((timeline) => {

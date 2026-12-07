@@ -16,15 +16,40 @@ import {
   UiLocaleProvider,
   type UiLocaleSource,
 } from '@agnes/web-ui'
-import { useEffect, useRef, useSyncExternalStore } from 'react'
+import { lazy, Suspense, useEffect, useRef, useSyncExternalStore } from 'react'
 import { backendFrame } from '../backends/frame-context.js'
 import { isDraftRoute, skillsWorkspaceId } from '../backends/local-route.js'
 import { localLocationUrl } from '../backends/local-workbench-bus.js'
+import { registerChannelCaller } from '../channels/draft-channel-state.js'
 import { pluginUiEntries } from '../declarative-ui/entries.js'
 import { PluginUiContent, returnPluginUiFocus } from '../declarative-ui/presentation.js'
-import { ChannelDialogHost } from './channel-dialog.js'
+import { channelDialogState } from './channel-dialog-state.js'
 import { isBuiltinHomeEntry } from './entries.js'
 import { useWorkLaunchQuiet, workLaunch } from './work-launch.js'
+
+const LazyChannelDialogHost = lazy(() =>
+  import('./channel-dialog.js').then((module) => ({ default: module.ChannelDialogHost })),
+)
+
+function ChannelDialogPortal({
+  data,
+  authScope,
+  openConversation,
+}: {
+  data: HomePageData
+  authScope?: (() => string) | undefined
+  openConversation?: ((sessionId: string) => void) | undefined
+}) {
+  const request = useSyncExternalStore(channelDialogState.subscribe, channelDialogState.getSnapshot)
+  if (!request) return null
+  return (
+    <RegionErrorBoundary region="channel-dialog">
+      <Suspense fallback={null}>
+        <LazyChannelDialogHost data={data} authScope={authScope} openConversation={openConversation} />
+      </Suspense>
+    </RegionErrorBoundary>
+  )
+}
 
 /**
  * What the workbench hands a built-in home page as `context.data`. Plugin pages receive it too but
@@ -159,7 +184,13 @@ export function HomePageHost({
  */
 export function mountHomePages(
   container: HTMLElement,
-  options: { locale: LocaleService; data: HomePageData; onChange?(id: string | undefined): void },
+  options: {
+    locale: LocaleService
+    data: HomePageData
+    channelAuthScope?: () => string
+    openChannelConversation?(sessionId: string): void
+    onChange?(id: string | undefined): void
+  },
 ): { dispose(): void } {
   const main = container.closest('main')
   const onActive = (id: string | undefined) => {
@@ -174,7 +205,11 @@ export function mountHomePages(
   const dialogRoot = createRegionRenderer(dialogContainer)
   dialogRoot.render(
     <UiLocaleProvider source={documentLocale.source}>
-      <ChannelDialogHost data={options.data} />
+      <ChannelDialogPortal
+        data={options.data}
+        authScope={options.channelAuthScope}
+        openConversation={options.openChannelConversation}
+      />
     </UiLocaleProvider>,
   )
   const render = () =>
@@ -188,8 +223,12 @@ export function mountHomePages(
     )
   render()
   const stopLocale = options.locale.subscribe(render)
+  const stopChannelCaller = options.data.channelCall
+    ? registerChannelCaller(options.data.channelCall)
+    : undefined
   return {
     dispose() {
+      stopChannelCaller?.()
       dialogRoot.unmount()
       dialogContainer.remove()
       stopLocale()
@@ -225,8 +264,11 @@ export function bindHomeRouting(): () => void {
       if (page && PAGE_ID.test(page)) {
         const tab = params.get('tab')
         const segment = params.get('segment')
+        const kind = params.get('kind')
         const selection =
-          tab || segment ? { ...(tab ? { tab } : {}), ...(segment ? { segment } : {}) } : undefined
+          tab || segment || kind
+            ? { ...(tab ? { tab } : {}), ...(segment ? { segment } : {}), ...(kind ? { kind } : {}) }
+            : undefined
         const owner = params.get('pagePackage')
         const destination = !owner && Object.hasOwn(LEGACY_PAGES, page) ? (LEGACY_PAGES[page] ?? page) : page
         if (destination !== page) {
@@ -251,9 +293,10 @@ export function bindHomeRouting(): () => void {
     const url = localLocationUrl()
     const before = url.href
     const scopedSkills = skillsWorkspaceId(url.searchParams)
-    const selection = requested?.selection as { tab?: unknown; segment?: unknown } | undefined
+    const selection = requested?.selection as { tab?: unknown; segment?: unknown; kind?: unknown } | undefined
     const tab = selection?.tab
     const segment = selection?.segment
+    const kind = selection?.kind
     // A page opened inside a page (`view=…`) belongs to that page and tab; another one starts at its top.
     if (
       url.searchParams.get('page') !== (requested?.id ?? null) ||
@@ -269,6 +312,8 @@ export function bindHomeRouting(): () => void {
     else url.searchParams.delete('tab')
     if (requested && typeof segment === 'string') url.searchParams.set('segment', segment)
     else url.searchParams.delete('segment')
+    if (requested && typeof kind === 'string') url.searchParams.set('kind', kind)
+    else url.searchParams.delete('kind')
     // A plain tab click neither creates a scoped link nor carries that scope to another page.
     if (!isDraftRoute(url.searchParams) && scopedSkills !== skillsWorkspaceId(url.searchParams))
       url.searchParams.delete('workspaceId')

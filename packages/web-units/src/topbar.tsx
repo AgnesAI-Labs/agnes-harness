@@ -1,5 +1,13 @@
 import { Button, IconButton } from '@agnes/web-ui'
-import { type ForwardedRef, forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react'
+import {
+  type ForwardedRef,
+  forwardRef,
+  type ReactNode,
+  useEffect,
+  useImperativeHandle,
+  useRef,
+  useState,
+} from 'react'
 import { flushSync } from 'react-dom'
 import type { Translate } from './locales/index.js'
 import { RunStatus, type TopbarStatusDetails } from './run-status.js'
@@ -27,13 +35,15 @@ export interface TopbarHandle {
 interface TopbarProps {
   translate: Translate
   productTitle?: string
+  renderSessionMark?(sessionId: string): ReactNode
 }
 export const Topbar = forwardRef<TopbarHandle, TopbarProps>(function Topbar(
-  { translate: t, productTitle = 'Agnes Harness' }: TopbarProps,
+  { translate: t, productTitle = 'Agnes Harness', renderSessionMark }: TopbarProps,
   ref: ForwardedRef<TopbarHandle>,
 ) {
   const [taskTitle, setTaskTitle] = useState<string>()
   const sessionId = useRef<string>()
+  const [selectedSession, setSelectedSession] = useState<string>()
   const [edit, setEdit] = useState<TitleEditRequest>()
   const [status, setStatus] = useState<{
     text: string
@@ -56,7 +66,10 @@ export const Topbar = forwardRef<TopbarHandle, TopbarProps>(function Topbar(
       setSession(id) {
         if (id === sessionId.current) return
         sessionId.current = id
-        flushSync(() => setEdit(undefined))
+        flushSync(() => {
+          setEdit(undefined)
+          setSelectedSession(id)
+        })
       },
       editTitle(request) {
         if (request.sessionId === sessionId.current) flushSync(() => setEdit(request))
@@ -133,6 +146,7 @@ export const Topbar = forwardRef<TopbarHandle, TopbarProps>(function Topbar(
           onStop={onStop}
           translate={t}
         />
+        {selectedSession && renderSessionMark?.(selectedSession)}
       </div>
       <div className="connection-group">
         <span id="connection" role="status" aria-live="polite" data-state={connection}>

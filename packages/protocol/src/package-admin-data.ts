@@ -72,6 +72,7 @@ export type PackageAdminDataName =
   | 'PackageOperationReceipt'
   | 'PackageOperation'
   | 'PackageCatalogPage'
+  | 'PackageCollectionSummary'
   | 'PluginGenerationStatus'
   | 'PluginPublicationReport'
   | 'PluginPublicationStatusResult'
@@ -181,6 +182,7 @@ const DATA_SCHEMAS: Record<PackageAdminDataName, TSchema> = {
   PackageOperationReceipt: P.PackageOperationReceipt,
   PackageOperation: P.PackageOperation,
   PackageCatalogPage: P.PackageCatalogPage,
+  PackageCollectionSummary: P.PackageCollectionSummary,
   PluginGenerationStatus: P.PluginGenerationStatus,
   PluginPublicationReport: P.PluginPublicationReport,
   PluginPublicationStatusResult: P.PluginPublicationStatusResult,

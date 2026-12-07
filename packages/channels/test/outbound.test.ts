@@ -6,11 +6,14 @@ import {
   type EventEnvelope,
   type HarnessMeta,
   rpcError,
+  type SessionDeliverableSource,
   type UITimeline,
 } from '@agnes/protocol'
 import { JsonRpcError } from '@agnes/sdk'
 import { describe, expect, it, vi } from 'vitest'
-import type { MessageRef } from '../src/adapter.js'
+import type { ChannelAdapter, MessageRef } from '../src/adapter.js'
+import type { ReadChannelArtifact } from '../src/artifact-delivery.js'
+import { contentHash } from '../src/runner/draw.js'
 import { Outbound } from '../src/runner/outbound.js'
 import { RefStore } from '../src/runner/ref-store.js'
 import { SessionCache } from '../src/runner/session-cache.js'
@@ -44,10 +47,49 @@ function timeline(nodes: UITimeline['nodes'], upto = 1, generation = 1): UITimel
   return { sessionId: 'k', upto, generation, opState: null, nodes, turns: [] }
 }
 
+const channelCommand = (hex: string) => `channel:${hex.repeat(64)}`
+const userNode = (seq: number, commandId: string, text: string): UITimeline['nodes'][number] => ({
+  kind: 'user',
+  id: `u${seq}`,
+  seq,
+  commandId,
+  content: [{ type: 'text', text }],
+})
+const assistantNode = (seq: number, text: string): UITimeline['nodes'][number] => ({
+  kind: 'assistant',
+  id: `a${seq}`,
+  seq,
+  text,
+  streaming: false,
+})
+const completedTurn = (
+  startSeq: number,
+  finalSeq: number,
+  nodeIds: string[],
+): UITimeline['turns'][number] => ({
+  id: `turn:${startSeq}`,
+  turn: startSeq,
+  startSeq,
+  startedAt: '2026-12-01T00:00:00.000Z',
+  endSeq: finalSeq + 1,
+  status: 'completed',
+  nodeIds,
+  finalAssistantId: `a${finalSeq}`,
+  inherited: false,
+  forkable: true,
+  usage: {
+    totals: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0 },
+    calls: [],
+    reasoningComplete: true,
+    billingComplete: true,
+  },
+})
+
 async function setup(
   options: {
     refsPath?: string
     nativeInteractions?: boolean
+    readArtifact?: ReadChannelArtifact
     caps?: Partial<ChannelCapabilities>
     textChars?: number
     debounceMs?: number
@@ -82,6 +124,7 @@ async function setup(
     log,
     debounceMs: options.debounceMs ?? 5,
     ...(options.nativeInteractions ? { nativeInteractions: true } : {}),
+    ...(options.readArtifact ? { readArtifact: options.readArtifact } : {}),
     ...(options.reconcileMs === undefined ? {} : { reconcileMs: options.reconcileMs }),
     rates: {
       sessionPerSec: options.sessionPerSec ?? 10_000,
@@ -121,6 +164,400 @@ it('publishes recovered surfaces through the existing outbound dedupe without cr
     expect(adapter.sent.length).toBe(count)
     expect(JSON.stringify(adapter.sent)).toContain('surface=q')
     expect(client.calls.some((call) => call.method === 'ui.respond')).toBe(false)
+  } finally {
+    await outbound.stop()
+  }
+})
+
+it('sends passive replies only for complete, unedited single-input channel turns with their original message IDs', async () => {
+  const { adapter, client, session, outbound } = await setup()
+  const chat = { chatId: 'chat-1', chatType: 'dm' as const, accountId: 'bot' }
+  const anchors = new Map<string, [string, string]>([
+    [channelCommand('a'), ['one', 'msg-one']],
+    [channelCommand('b'), ['two', 'msg-two']],
+    [channelCommand('c'), ['before edit', 'msg-old']],
+    [channelCommand('d'), ['failed original', 'msg-failed']],
+  ])
+  const renderPassiveReply = vi.fn<NonNullable<ChannelAdapter['renderPassiveReply']>>((node, source) => {
+    const anchor = anchors.get(source.commandId)
+    if (!anchor || source.content[0]?.type !== 'text' || source.content[0].text !== anchor[0]) return null
+    return { blocks: [{ kind: 'text', markdown: node.text }], replyTo: { ...chat, messageId: anchor[1] } }
+  })
+  Object.assign(adapter, { renderPassiveReply })
+  const projection = timeline(
+    [
+      userNode(1, channelCommand('a'), 'one'),
+      assistantNode(3, 'intermediate'),
+      assistantNode(4, 'first final'),
+      userNode(6, 'web-command', 'web'),
+      assistantNode(8, 'web final'),
+      userNode(10, channelCommand('b'), 'two'),
+      assistantNode(12, 'second final'),
+      userNode(14, channelCommand('c'), 'after edit'),
+      assistantNode(16, 'edited final'),
+      userNode(18, channelCommand('a'), 'one'),
+      userNode(20, 'web-steer', 'mixed'),
+      assistantNode(21, 'mixed final'),
+      userNode(23, channelCommand('a'), 'one'),
+      assistantNode(25, 'inherited final'),
+      userNode(27, channelCommand('d'), 'failed original'),
+      userNode(30, channelCommand('d'), 'failed original'),
+      assistantNode(32, 'replayed failed original'),
+      userNode(34, channelCommand('a'), 'one'),
+      assistantNode(36, 'replayed delivered original'),
+    ],
+    37,
+  )
+  projection.turns = [
+    completedTurn(2, 4, ['u1', 'a3', 'a4']),
+    completedTurn(7, 8, ['u6', 'a8']),
+    completedTurn(11, 12, ['u10', 'a12']),
+    completedTurn(15, 16, ['u14', 'a16']),
+    completedTurn(19, 21, ['u18', 'u20', 'a21']),
+    { ...completedTurn(24, 25, ['u23', 'a25']), inherited: true },
+    { ...completedTurn(28, 28, ['u27']), status: 'failed' },
+    completedTurn(31, 32, ['u30', 'a32']),
+    completedTurn(35, 36, ['u34', 'a36']),
+  ]
+  client.setTimeline('k', projection)
+  outbound.detach('k')
+  outbound.attach('k', session, chat, 0)
+  try {
+    await outbound.sendNotice('k', { blocks: [{ kind: 'text', markdown: 'daemon notice' }] }, 'notice')
+    await outbound.flush('k')
+    await outbound.flush('k')
+    expect(adapter.sent.map(({ msg }) => msg)).toEqual([
+      { blocks: [{ kind: 'text', markdown: 'first final' }], replyTo: { ...chat, messageId: 'msg-one' } },
+      { blocks: [{ kind: 'text', markdown: 'second final' }], replyTo: { ...chat, messageId: 'msg-two' } },
+    ])
+  } finally {
+    await outbound.stop()
+  }
+})
+
+it.each(['replayable', 'expired', 'terminal refusal', 'previous recipient'] as const)(
+  'continues after a %s passive send intent without changing either reply anchor',
+  async (state) => {
+    const { adapter, client, session, outbound, refs } = await setup()
+    const chat = { chatId: 'chat-1', chatType: 'dm' as const, accountId: 'bot' }
+    const earlierChat = state === 'previous recipient' ? { ...chat, chatId: 'before-reauth' } : chat
+    const first = {
+      blocks: [{ kind: 'text' as const, markdown: 'first' }],
+      replyTo: { ...earlierChat, messageId: 'first-id' },
+    }
+    const next = {
+      blocks: [{ kind: 'text' as const, markdown: 'next' }],
+      replyTo: { ...chat, messageId: 'next-id' },
+    }
+    let expired = state === 'expired'
+    const canSendPassiveReply: ChannelAdapter['canSendPassiveReply'] = (_target, { replyTo }) =>
+      replyTo?.messageId !== 'first-id' || !expired
+    const renderPassiveReply: ChannelAdapter['renderPassiveReply'] = (node) =>
+      node.id === 'a3' ? first : next
+    Object.assign(adapter, { renderPassiveReply, canSendPassiveReply })
+    const send = adapter.send.bind(adapter)
+    const sent = vi.spyOn(adapter, 'send').mockImplementation(async (target, message) => {
+      if (state === 'terminal refusal' && message.replyTo?.messageId === 'first-id') {
+        expired = true
+        throw new Error('Platform definitively refused this anchor')
+      }
+      return send(target, message)
+    })
+
+    const projection = timeline(
+      [
+        userNode(1, channelCommand('a'), 'request one'),
+        assistantNode(3, 'first'),
+        userNode(6, channelCommand('b'), 'request two'),
+        assistantNode(8, 'next'),
+      ],
+      9,
+    )
+    projection.turns = [completedTurn(2, 3, ['u1', 'a3']), completedTurn(7, 8, ['u6', 'a8'])]
+    client.setTimeline('k', projection)
+    refs.putIntent('k', session.id, {
+      nodeId: 'a3',
+      deliveryEpoch: 'live',
+      hash: contentHash(first),
+      index: 0,
+      pieceHash: contentHash(first),
+      piece: first,
+      target: earlierChat,
+      parts: [],
+      isUpdate: false,
+    })
+    outbound.detach('k')
+    outbound.attach('k', session, chat, 0, false, undefined, { deliveryEpoch: 'live' })
+    try {
+      await outbound.flush('k')
+      await outbound.flush('k')
+      expect(adapter.sent.map(({ msg }) => msg)).toEqual(state === 'replayable' ? [first, next] : [next])
+      expect(refs.intents('k', session.id)).toEqual([])
+      expect(sent.mock.calls.map(([, msg]) => msg.replyTo?.messageId)).toEqual(
+        state === 'replayable' || state === 'terminal refusal' ? ['first-id', 'next-id'] : ['next-id'],
+      )
+    } finally {
+      await outbound.stop()
+    }
+  },
+)
+
+it('delivers registered post-binding files as native attachments and skips their Web surfaces', async () => {
+  const bytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])
+  const artifact = { sha256: 'a'.repeat(64), size: bytes.length, mime: 'image/png' }
+  const name = 'generated-image-1.png'
+  const readArtifact = vi.fn<ReadChannelArtifact>(async () => ({ name, mime: artifact.mime, bytes }))
+  const { adapter, client, session, outbound } = await setup({ readArtifact })
+  const source: SessionDeliverableSource = {
+    callSeq: 9,
+    resultSeq: 10,
+    toolUseId: 'generate',
+    structured: {
+      surfaceId: 'generated-file',
+      laneId: 'main',
+      owner: 'agnes/media-gen',
+      deliverables: [{ name, description: 'Generated image', ref: artifact }],
+    },
+  }
+  const items = [{ ...source, callSeq: 1, resultSeq: 2, toolUseId: 'old' }, source]
+  const deliverables = vi.fn(async ({ afterSeq = 0 }: { afterSeq?: number } = {}) => ({
+    sessionId: session.id,
+    upto: 10,
+    items: items.filter((item) => item.resultSeq > afterSeq),
+  }))
+  Object.assign(session, {
+    deliverables,
+    readToolDetail: vi.fn(async () => ({
+      call: { name: 'generate_image', toolUseId: source.toolUseId },
+      result: { isError: false, toolUseId: source.toolUseId },
+    })),
+  })
+  client.setTimeline('k', timeline([], 10))
+  client.setSurfaces(session.id, {
+    sessionId: session.id,
+    lastSeq: 10,
+    actions: [],
+    surfaces: [
+      {
+        surface: {
+          id: 'generated-file',
+          revision: 1,
+          title: 'Generated image',
+          placement: { inline: true, workbench: true },
+          components: [{ id: 'file', kind: 'artifact-file', dataKey: 'file' }],
+          data: {},
+          actions: [],
+        },
+        status: 'open',
+        owner: 'agnes/intelligent-ui',
+        lane: 'main',
+        taskId: 'task',
+        createdSeq: 9,
+        updatedSeq: 9,
+      },
+    ],
+  })
+  outbound.detach('k')
+  outbound.attach('k', session, { chatId: 'chat-1' }, 5)
+  try {
+    await outbound.flush('k')
+    await outbound.flush('k')
+    expect(adapter.sent.map((send) => send.msg.blocks)).toEqual([
+      [{ kind: 'file', name, mime: artifact.mime, bytes }],
+    ])
+    expect(readArtifact).toHaveBeenCalledWith(
+      session.id,
+      artifact.sha256,
+      expect.objectContaining({
+        deliverable: { name, artifact },
+      }),
+    )
+  } finally {
+    await outbound.stop()
+  }
+})
+
+it('limits Feishu private deliverables across flushes, revised sources and restarts, and resets the budget for a new turn', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'feishu-output-budget-'))
+  const path = join(directory, 'refs.sqlite')
+  const client = createFakeClient()
+  const cache = new SessionCache(client, { cwd: '/workspace', preset: 'channel' })
+  const { session } = await cache.get('k')
+  const manifest = {
+    ...FAKE_MANIFEST,
+    id: 'feishu',
+    limits: {
+      ...FAKE_MANIFEST.limits,
+      maxAttachmentBytes: 30_000_000,
+      allowedAttachmentMimes: ['application/pdf'],
+      rate: { perAccountPerSec: 10_000 },
+    },
+  }
+  const adapter = new FakeChannel({ manifest })
+  const source = (callSeq: number, sizes: number[], mime = 'application/pdf'): SessionDeliverableSource => ({
+    callSeq,
+    resultSeq: callSeq + 1,
+    toolUseId: `generate-${callSeq}`,
+    structured: {
+      laneId: 'main',
+      owner: 'agnes/media-gen',
+      deliverables: sizes.map((size, index) => ({
+        name: `${callSeq}-${index}.pdf`,
+        description: 'Generated fixture',
+        ref: {
+          sha256: (callSeq * 100 + index).toString(16).padStart(64, '0'),
+          size,
+          mime,
+        },
+      })),
+    },
+  })
+  const retained = source(5, [1])
+  let sources = [source(3, [30_000_000]), retained]
+  const turn = (startSeq: number, endSeq?: number): UITimeline['turns'][number] => ({
+    id: `turn:${startSeq}`,
+    turn: startSeq,
+    startSeq,
+    ...(endSeq === undefined ? {} : { endSeq }),
+    startedAt: '2026-09-12T00:00:00.000Z',
+    status: endSeq === undefined ? 'running' : 'completed',
+    nodeIds: [],
+    usage: {
+      totals: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0 },
+      reasoningComplete: true,
+      billingComplete: true,
+      calls: [],
+    },
+    inherited: false,
+    forkable: true,
+  })
+  Object.assign(session, {
+    deliverables: async ({ afterSeq = 0 } = {}) => ({
+      sessionId: session.id,
+      upto: 28,
+      items: sources.filter(({ resultSeq }) => resultSeq > afterSeq),
+    }),
+    readToolDetail: async () => ({ call: { name: 'generate_image' }, result: { isError: false } }),
+  })
+  const readArtifact = vi.fn<ReadChannelArtifact>(async (_sessionId, _sha256, { deliverable }) => {
+    if (!deliverable) throw new Error('missing registered artifact')
+    return { name: deliverable.name, mime: deliverable.artifact.mime, bytes: new Uint8Array([1]) }
+  })
+  const start = () => {
+    const refs = new RefStore(path)
+    const outbound = new Outbound({
+      adapter,
+      refs,
+      cache,
+      cfg: { outbound: { costLine: false } },
+      caps: adapter.capabilities(),
+      limits: manifest.limits,
+      log,
+      readArtifact,
+      rates: { sessionPerSec: 10_000 },
+    })
+    outbound.attach('k', session, { chatId: 'chat-1', chatType: 'dm' }, 0, false, undefined, {
+      deliveryEpoch: 'binding',
+    })
+    return { refs, outbound }
+  }
+  const names = () =>
+    adapter.sent.flatMap(({ msg }) =>
+      msg.blocks.flatMap((block) => (block.kind === 'file' ? [block.name] : [])),
+    )
+  const notices = () => adapter.sent.flatMap(({ msg }) => msg.blocks.filter((block) => block.kind === 'text'))
+  let active = start()
+  try {
+    client.setTimeline('k', { ...timeline([], 6), turns: [turn(2)] })
+    await active.outbound.flush('k')
+    expect(names()).toEqual(['3-0.pdf', '5-0.pdf'])
+    await active.outbound.stop()
+    active.refs.close()
+
+    // The projection replaces the earlier tool result. Its already delivered bytes still count.
+    sources = [retained, source(7, [1], 'image/svg+xml'), source(9, [30_000_000, 19_999_999, 1, 30_000_001])]
+    client.setTimeline('k', { ...timeline([], 11), turns: [turn(2, 11)] })
+    active = start()
+    await active.outbound.flush('k')
+    await active.outbound.flush('k')
+    expect(names()).toEqual(['3-0.pdf', '5-0.pdf', '9-0.pdf', '9-1.pdf'])
+    expect(readArtifact).toHaveBeenCalledTimes(4)
+    expect(notices()).toEqual([{ kind: 'text', markdown: expect.stringContaining('请在 AGH 中查看') }])
+
+    sources.push(source(13, Array<number>(16).fill(1)))
+    client.setTimeline('k', { ...timeline([], 14), turns: [turn(2, 11), turn(12)] })
+    await active.outbound.flush('k')
+    sources.push(source(15, [1]))
+    client.setTimeline('k', { ...timeline([], 17), turns: [turn(2, 11), turn(12, 17)] })
+    await active.outbound.flush('k')
+    expect(names()).toEqual([
+      '3-0.pdf',
+      '5-0.pdf',
+      '9-0.pdf',
+      '9-1.pdf',
+      ...Array.from({ length: 16 }, (_, i) => `13-${i}.pdf`),
+    ])
+    expect(notices()).toHaveLength(2)
+  } finally {
+    await active.outbound.stop()
+    active.refs.close()
+    rmSync(directory, { recursive: true, force: true })
+  }
+})
+
+it.each([false, true])('only updates previously delivered editable approval cards (%s)', async (edit) => {
+  const { adapter, client, outbound, refs, session } = await setup({ caps: { card: edit, edit } })
+  const pending: Extract<UITimeline['nodes'][number], { kind: 'approval' }> = {
+    kind: 'approval',
+    id: 'existing',
+    seq: 2,
+    state: 'pending',
+    summary: 'Approve output',
+    risk: 'destructive',
+    options: ['allow_once', 'reject_once'],
+    decisionRef: { sessionId: 'k', id: 'decision', revision: 1 },
+  }
+  const decided = {
+    ...pending,
+    state: 'decided' as const,
+    decision: { verdict: 'allowed-once' as const, via: 'human' as const, byLabel: 'Owner' },
+  }
+
+  try {
+    client.setTimeline('k', timeline([pending], 2))
+    await outbound.flush('k')
+    expect(adapter.sent).toHaveLength(1)
+
+    refs.putIntent('k', session.id, {
+      nodeId: 'already-approved',
+      hash: 'settled-approval',
+      index: 0,
+      pieceHash: 'settled-approval',
+      piece: { blocks: [{ kind: 'text', markdown: '已批准 by Owner' }] },
+      target: { chatId: 'chat-1', deliveryKey: 'unconfirmed-approval' },
+      parts: [],
+      isUpdate: false,
+    })
+    client.setTimeline(
+      'k',
+      timeline(
+        [
+          { ...decided, id: 'already-approved', seq: 1 },
+          decided,
+          { ...pending, id: 'already-expired', seq: 3, state: 'expired' },
+          { kind: 'assistant', id: 'answer', seq: 4, text: 'The presentation is ready.' },
+        ],
+        4,
+      ),
+    )
+    await outbound.flush('k')
+
+    expect(adapter.sent.slice(1).map((message) => message.msg.blocks)).toEqual([
+      [{ kind: 'text', markdown: 'The presentation is ready.' }],
+    ])
+    expect(adapter.updates.map((message) => message.msg.blocks)).toEqual(
+      edit ? [[{ kind: 'text', markdown: '已批准 by Owner' }]] : [],
+    )
   } finally {
     await outbound.stop()
   }
@@ -249,6 +686,30 @@ describe('Outbound', () => {
 
     expect(adapter.send).toHaveBeenCalledTimes(2)
     expect(deliveryKeys).toEqual(['stable-notice', 'stable-notice'])
+  })
+
+  it('checks current authorization after throttling a direct post', async () => {
+    vi.useFakeTimers()
+    const { adapter, outbound, refs } = await setup({ sessionPerSec: 1 })
+    const target = { chatId: 'chat-1' }
+    const message = { blocks: [{ kind: 'text' as const, markdown: 'update' }] }
+    try {
+      await outbound.sendMessage(target, message, 'first')
+      let allowed = true
+      const pending = outbound.sendMessage(target, message, 'second', () => {
+        if (!allowed) throw new Error('binding unavailable')
+        return target
+      })
+      const rejected = expect(pending).rejects.toThrow('binding unavailable')
+      allowed = false
+      await vi.advanceTimersByTimeAsync(1_000)
+      await rejected
+      expect(adapter.sent.map(({ target }) => target.deliveryKey)).toEqual(['first'])
+    } finally {
+      await outbound.stop()
+      refs.close()
+      vi.useRealTimers()
+    }
   })
 
   it('bounds permanently failing notice retries', async () => {
@@ -578,7 +1039,7 @@ describe('Outbound', () => {
     }
   })
 
-  it('replays the original send intent after restart before applying newer state', async () => {
+  it.each([undefined, null])('replays the original send intent after restart (epoch %s)', async (epoch) => {
     const dir = mkdtempSync(join(tmpdir(), 'channel-intent-'))
     const path = join(dir, 'refs.sqlite')
     const { adapter, client, cache, session, outbound, refs } = await setup({
@@ -635,7 +1096,9 @@ describe('Outbound', () => {
       nativeInteractions: true,
       rates: { sessionPerSec: 10_000 },
     })
-    recovered.attach('k', session, { chatId: 'chat-1' })
+    recovered.attach('k', session, { chatId: 'chat-1' }, 0, false, undefined, {
+      ...(epoch === undefined ? {} : { deliveryEpoch: epoch }),
+    })
     try {
       await recovered.flush('k')
       expect(adapter.sent).toHaveLength(1)
@@ -651,6 +1114,43 @@ describe('Outbound', () => {
       await recovered.stop()
       recoveredRefs.close()
       rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('retires pending sends from a previous delivery epoch', async () => {
+    const { adapter, client, outbound, refs, session } = await setup({ textChars: 6 })
+    const chat = { chatId: 'chat-1' }
+    outbound.detach('k')
+    outbound.attach('k', session, chat, 0, false, undefined, { deliveryEpoch: 'previous' })
+    client.setTimeline('k', timeline([{ kind: 'assistant', id: 'a1', seq: 1, text: 'first second' }]))
+    const send = adapter.send.bind(adapter)
+    adapter.send = vi
+      .fn(send)
+      .mockImplementationOnce(send)
+      .mockRejectedValueOnce(new Error('temporarily unavailable'))
+    try {
+      await expect(outbound.flush('k')).rejects.toThrow('temporarily unavailable')
+      outbound.detach('k')
+      outbound.attach('k', session, chat, 1, false, undefined, { deliveryEpoch: 'current' })
+      client.setTimeline(
+        'k',
+        timeline(
+          [
+            { kind: 'assistant', id: 'a1', seq: 1, text: 'first second' },
+            { kind: 'assistant', id: 'a2', seq: 2, text: 'new' },
+          ],
+          2,
+        ),
+      )
+      await outbound.flush('k')
+      expect(adapter.sent.map(({ msg }) => msg.blocks)).toEqual([
+        [{ kind: 'text', markdown: 'first ' }],
+        [{ kind: 'text', markdown: 'new' }],
+      ])
+      expect(refs.intents('k', session.id)).toHaveLength(0)
+    } finally {
+      await outbound.stop()
+      refs.close()
     }
   })
 
@@ -931,5 +1431,574 @@ describe('Outbound', () => {
     const tracked = (outbound as unknown as { detachedPumps: Set<Promise<void>> }).detachedPumps
     expect(tracked.size).toBeLessThanOrEqual(2)
     await expect(outbound.stop()).resolves.toBeUndefined()
+  })
+
+  it('applies verbosity and notify-approve finalSummary filtering per attached lane', async () => {
+    const { adapter, client, outbound, session } = await setup({ nativeInteractions: true })
+    const { choiceSurface } = await import('../testkit/choice-surface.js')
+    try {
+      outbound.detach('k')
+      // notify-approve lane: interactionsOnly + finalSummary forwards approvals, surfaces and final assistant replies only.
+      outbound.attach('k', session, { chatId: 'chat-1' }, 0, true, undefined, {
+        finalSummary: true,
+        verbosity: 'concise',
+      })
+      client.setTimeline(
+        'k',
+        timeline(
+          [
+            {
+              kind: 'user',
+              id: 'u1',
+              seq: 1,
+              commandId: 'web-1',
+              content: [{ type: 'text', text: 'local prompt' }],
+            },
+            {
+              kind: 'tool',
+              id: 't1',
+              seq: 2,
+              toolUseId: 'tu1',
+              name: 'bash',
+              status: 'completed',
+              summary: 'ran bash',
+            },
+            { kind: 'assistant', id: 'a-stream', seq: 3, text: 'draft...', streaming: true },
+            { kind: 'assistant', id: 'a-progress', seq: 3, text: 'Still working.' },
+            {
+              kind: 'approval',
+              id: 'ap1',
+              seq: 4,
+              state: 'pending',
+              summary: 'deploy prod',
+              risk: 'destructive',
+              options: ['allow_once', 'reject_once'],
+              decisionRef: { sessionId: 'k', id: 'dec1', revision: 1 },
+            },
+            { kind: 'assistant', id: 'a-final', seq: 5, text: 'All done.' },
+          ],
+          5,
+        ),
+      )
+      client.setSurfaces('k', {
+        sessionId: 'k',
+        lastSeq: 6,
+        actions: [],
+        surfaces: [
+          {
+            surface: choiceSurface('q-notify'),
+            status: 'open',
+            owner: 'agnes/intelligent-ui',
+            lane: 'main',
+            taskId: 'task',
+            createdSeq: 6,
+            updatedSeq: 6,
+          },
+        ],
+      })
+      await outbound.flush('k')
+      expect(JSON.stringify(adapter.sent)).not.toContain('All done.')
+      expect(JSON.stringify(adapter.sent)).not.toContain('Still working.')
+      const ongoing = await session.projectUI()
+      client.setTimeline('k', {
+        ...ongoing,
+        upto: 7,
+        turns: [
+          {
+            id: 'turn:1',
+            turn: 1,
+            startSeq: 1,
+            endSeq: 7,
+            startedAt: '2026-09-12T00:00:00.000Z',
+            status: 'completed',
+            finalAssistantId: 'a-final',
+            nodeIds: ongoing.nodes.map(({ id }) => id),
+            usage: {
+              totals: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0 },
+              reasoningComplete: true,
+              billingComplete: true,
+              calls: [],
+            },
+            inherited: false,
+            forkable: true,
+          },
+        ],
+      })
+      await outbound.flush('k')
+      const notifySent = adapter.sent.map((row) => row.msg.blocks)
+      expect(notifySent.some((blocks) => blocks.some((b) => b.kind === 'approval'))).toBe(true)
+      expect(notifySent.some((blocks) => blocks.some((b) => b.kind === 'surface'))).toBe(true)
+      expect(
+        notifySent.some((blocks) => blocks.some((b) => b.kind === 'text' && b.markdown === 'All done.')),
+      ).toBe(true)
+      expect(JSON.stringify(notifySent)).not.toContain('local prompt')
+      expect(JSON.stringify(notifySent)).not.toContain('bash')
+      expect(JSON.stringify(notifySent)).not.toContain('draft...')
+      expect(JSON.stringify(notifySent)).not.toContain('Still working.')
+
+      // sync + concise lane: suppresses plain tool status line while forwarding user echo, inline card and assistant reply.
+      adapter.sent.length = 0
+      outbound.detach('k', { retire: true })
+      outbound.attach('k', session, { chatId: 'chat-1' }, 0, false, undefined, { verbosity: 'concise' })
+      client.setSurfaces('k', { sessionId: 'k', lastSeq: 0, actions: [], surfaces: [] })
+      client.setTimeline(
+        'k',
+        timeline(
+          [
+            {
+              kind: 'user',
+              id: 'u2',
+              seq: 1,
+              commandId: 'web-2',
+              content: [{ type: 'text', text: 'hello from web' }],
+            },
+            {
+              kind: 'tool',
+              id: 't2',
+              seq: 2,
+              toolUseId: 'tu2',
+              name: 'read_file',
+              status: 'completed',
+              summary: 'read file',
+            },
+            {
+              kind: 'tool',
+              id: 't3',
+              seq: 3,
+              toolUseId: 'tu3',
+              name: 'chart_tool',
+              status: 'completed',
+              summary: 'rendered chart',
+              slots: [
+                {
+                  slot: 'tool.card.inline',
+                  extId: 'ext/chart',
+                  requestSeq: 3,
+                  payload: { title: 'Revenue', actions: [{ id: 'open', label: 'Open' }] },
+                },
+              ],
+            },
+            { kind: 'assistant', id: 'a2', seq: 4, text: 'Concise reply' },
+          ],
+          4,
+        ),
+      )
+      await outbound.flush('k')
+      expect(JSON.stringify(adapter.sent)).not.toContain('read_file')
+      expect(JSON.stringify(adapter.sent)).not.toContain('⚙ chart_tool')
+      expect(JSON.stringify(adapter.sent)).toContain('hello from web')
+      expect(JSON.stringify(adapter.sent)).toContain('Revenue')
+      expect(JSON.stringify(adapter.sent)).toContain('Concise reply')
+    } finally {
+      await outbound.stop()
+    }
+  })
+
+  it('hydrates authorized outbound artifacts within byte and MIME limits without leaking paths or sha256', async () => {
+    const sha = 'a'.repeat(64)
+    const payload = new Uint8Array([0x89, 0x50, 0x4e, 0x47])
+    const readArtifact = vi.fn(async () => ({
+      name: '/var/private/dir/chart.png',
+      mime: 'IMAGE/PNG; charset=binary',
+      bytes: payload,
+    }))
+    const client = createFakeClient()
+    const manifest = {
+      ...FAKE_MANIFEST,
+      limits: {
+        ...FAKE_MANIFEST.limits,
+        maxAttachmentBytes: 50 * 1024 * 1024,
+        allowedAttachmentMimes: ['image/*', 'application/pdf'],
+      },
+    }
+    const adapter = new FakeChannel({ manifest, caps: { attachment: true } })
+    const cache = new SessionCache(client, { cwd: '/workspace', preset: 'channel' })
+    const { session } = await cache.get('k')
+    const refs = new RefStore(':memory:')
+    const outbound = new Outbound({
+      adapter,
+      refs,
+      cache,
+      cfg: { outbound: { costLine: false } },
+      caps: adapter.capabilities(),
+      limits: manifest.limits,
+      log,
+      rates: { sessionPerSec: 10_000 },
+      readArtifact,
+    })
+    outbound.attach('k', session, { chatId: 'chat-1' })
+    client.setTimeline(
+      'k',
+      timeline(
+        [
+          {
+            kind: 'artifact',
+            id: 'art-1',
+            seq: 1,
+            name: '../../tmp/chart.png',
+            ref: { sha256: sha, size: payload.byteLength, mime: 'image/png' },
+          },
+          { kind: 'assistant', id: 'a-1', seq: 2, text: 'Chart attached.' },
+        ],
+        2,
+      ),
+    )
+    try {
+      await outbound.flush('k')
+      await outbound.flush('k')
+      expect(readArtifact).toHaveBeenCalledTimes(1)
+      expect(readArtifact).toHaveBeenCalledWith(session.id, sha, {
+        maxBytes: 30_000_000,
+        signal: expect.any(AbortSignal),
+      })
+      expect(adapter.sent).toHaveLength(2)
+      const fileBlock = adapter.sent[0]?.msg.blocks[0]
+      expect(fileBlock).toEqual({
+        kind: 'file',
+        name: 'chart.png',
+        mime: 'image/png',
+        bytes: payload,
+      })
+      expect(Object.keys(fileBlock ?? {}).sort()).toEqual(['bytes', 'kind', 'mime', 'name'])
+      expect(JSON.stringify(adapter.sent[0]?.msg)).not.toContain('/var/private')
+      expect(JSON.stringify(adapter.sent[0]?.msg)).not.toContain(sha)
+      expect(adapter.sent[1]?.msg.blocks).toEqual([{ kind: 'text', markdown: 'Chart attached.' }])
+    } finally {
+      await outbound.stop()
+      refs.close()
+    }
+  })
+
+  it('never calls readArtifact when caps.attachment is false and degrades without blocking text replies', async () => {
+    const sha = 'b'.repeat(64)
+    const readArtifact = vi.fn(async () => ({
+      name: 'report.pdf',
+      mime: 'application/pdf',
+      bytes: new Uint8Array([1, 2, 3]),
+    }))
+    const client = createFakeClient()
+    const adapter = new FakeChannel({ caps: { attachment: false } })
+    const cache = new SessionCache(client, { cwd: '/workspace', preset: 'channel' })
+    const { session } = await cache.get('k')
+    const refs = new RefStore(':memory:')
+    const outbound = new Outbound({
+      adapter,
+      refs,
+      cache,
+      cfg: { outbound: { costLine: false } },
+      caps: adapter.capabilities(),
+      limits: FAKE_MANIFEST.limits,
+      log,
+      rates: { sessionPerSec: 10_000 },
+      readArtifact,
+    })
+    outbound.attach('k', session, { chatId: 'chat-1' })
+    client.setTimeline(
+      'k',
+      timeline(
+        [
+          {
+            kind: 'artifact',
+            id: 'art-no-cap',
+            seq: 1,
+            name: 'report.pdf',
+            ref: { sha256: sha, size: 3, mime: 'application/pdf' },
+          },
+          { kind: 'assistant', id: 'a-no-cap', seq: 2, text: 'Summary ready.' },
+        ],
+        2,
+      ),
+    )
+    try {
+      await outbound.flush('k')
+      expect(readArtifact).not.toHaveBeenCalled()
+      expect(adapter.sent.map((row) => row.msg.blocks)).toEqual([
+        [{ kind: 'text', markdown: 'report.pdf (请在 AGH 中查看)' }],
+        [{ kind: 'text', markdown: 'Summary ready.' }],
+      ])
+    } finally {
+      await outbound.stop()
+      refs.close()
+    }
+  })
+
+  it.each([
+    {
+      label: 'oversized manifest cap',
+      size: 2048,
+      mime: 'image/png',
+      maxAttachmentBytes: 1024,
+      allowedAttachmentMimes: ['image/*'],
+      reader: async () => ({ name: 'big.png', mime: 'image/png', bytes: new Uint8Array(2048) }),
+      expectReadCalled: false,
+    },
+    {
+      label: 'returned bytes exceed maxBytes',
+      size: 10,
+      mime: 'image/png',
+      maxAttachmentBytes: 16,
+      allowedAttachmentMimes: ['image/*'],
+      reader: async () => ({ name: 'sneaky.png', mime: 'image/png', bytes: new Uint8Array(32) }),
+      expectReadCalled: true,
+    },
+    {
+      label: 'disallowed MIME pre-flight',
+      size: 10,
+      mime: 'application/x-msdownload',
+      maxAttachmentBytes: 1024,
+      allowedAttachmentMimes: ['image/*', 'application/pdf'],
+      reader: async () => ({ name: 'bad.exe', mime: 'application/x-msdownload', bytes: new Uint8Array(10) }),
+      expectReadCalled: false,
+    },
+    {
+      label: 'disallowed MIME returned by reader',
+      size: 10,
+      mime: 'image/png',
+      maxAttachmentBytes: 1024,
+      allowedAttachmentMimes: ['image/*'],
+      reader: async () => ({ name: 'spoof.png', mime: 'text/html', bytes: new Uint8Array(10) }),
+      expectReadCalled: true,
+    },
+    {
+      label: 'unauthorized null result',
+      size: 10,
+      mime: 'application/pdf',
+      maxAttachmentBytes: 1024,
+      allowedAttachmentMimes: ['application/pdf'],
+      reader: async () => null,
+      expectReadCalled: true,
+    },
+    {
+      label: 'reader rejection',
+      size: 10,
+      mime: 'application/pdf',
+      maxAttachmentBytes: 1024,
+      allowedAttachmentMimes: ['application/pdf'],
+      reader: async () => {
+        throw new Error('EACCES: /private/secret/path')
+      },
+      expectReadCalled: true,
+    },
+  ])(
+    'degrades outbound artifact cleanly on $label without failing assistant text',
+    async ({ size, mime, maxAttachmentBytes, allowedAttachmentMimes, reader, expectReadCalled }) => {
+      const sha = 'c'.repeat(64)
+      const readArtifact = vi.fn(reader)
+      const warnings: Array<{ message: string; meta?: Record<string, unknown> }> = []
+      const client = createFakeClient()
+      const manifest = {
+        ...FAKE_MANIFEST,
+        limits: { ...FAKE_MANIFEST.limits, maxAttachmentBytes, allowedAttachmentMimes },
+      }
+      const adapter = new FakeChannel({ manifest, caps: { attachment: true } })
+      const cache = new SessionCache(client, { cwd: '/workspace', preset: 'channel' })
+      const { session } = await cache.get('k')
+      const refs = new RefStore(':memory:')
+      const outbound = new Outbound({
+        adapter,
+        refs,
+        cache,
+        cfg: { outbound: { costLine: false } },
+        caps: adapter.capabilities(),
+        limits: manifest.limits,
+        log: {
+          info() {},
+          warn(message, meta) {
+            warnings.push({ message, ...(meta ? { meta } : {}) })
+          },
+          error() {},
+        },
+        rates: { sessionPerSec: 10_000 },
+        readArtifact,
+      })
+      outbound.attach('k', session, { chatId: 'chat-1' })
+      client.setTimeline(
+        'k',
+        timeline(
+          [
+            {
+              kind: 'artifact',
+              id: 'art-degrade',
+              seq: 1,
+              name: '/secret/dir/file.bin',
+              ref: { sha256: sha, size, mime },
+            },
+            { kind: 'assistant', id: 'a-after', seq: 2, text: 'Reply still delivered.' },
+          ],
+          2,
+        ),
+      )
+      try {
+        await outbound.flush('k')
+        expect(readArtifact.mock.calls.length > 0).toBe(expectReadCalled)
+        expect(adapter.sent.map((row) => row.msg.blocks)).toEqual([
+          [{ kind: 'text', markdown: 'file.bin (请在 AGH 中查看)' }],
+          [{ kind: 'text', markdown: 'Reply still delivered.' }],
+        ])
+        expect(JSON.stringify(warnings)).not.toContain('/private/secret/path')
+      } finally {
+        await outbound.stop()
+        refs.close()
+      }
+    },
+  )
+
+  it('hydrates AGH stored user attachments and persists binary file delivery safely on disk RefStore', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'channel-file-ref-'))
+    const sha = 'd'.repeat(64)
+    const bytes = new Uint8Array([10, 20, 30, 40])
+    const readArtifact = vi.fn(async () => ({
+      name: '../nested/photo.png',
+      mime: 'image/png',
+      bytes,
+    }))
+    const client = createFakeClient()
+    const manifest = {
+      ...FAKE_MANIFEST,
+      limits: { ...FAKE_MANIFEST.limits, maxAttachmentBytes: 1024, allowedAttachmentMimes: ['image/*'] },
+    }
+    const adapter = new FakeChannel({ manifest, caps: { attachment: true } })
+    const cache = new SessionCache(client, { cwd: '/workspace', preset: 'channel' })
+    const { session } = await cache.get('k')
+    const refsPath = join(dir, 'refs.sqlite')
+    const refs = new RefStore(refsPath)
+    const outbound = new Outbound({
+      adapter,
+      refs,
+      cache,
+      cfg: { outbound: { costLine: false } },
+      caps: adapter.capabilities(),
+      limits: manifest.limits,
+      log,
+      rates: { sessionPerSec: 10_000 },
+      readArtifact,
+    })
+    outbound.attach('k', session, { chatId: 'chat-1' })
+    client.setTimeline(
+      'k',
+      timeline(
+        [
+          {
+            kind: 'user',
+            id: 'u-stored',
+            seq: 1,
+            commandId: 'web-stored-1',
+            content: [
+              { type: 'text', text: 'Look at this image' },
+              {
+                type: 'resource_link',
+                uri: `artifact://${sha}`,
+                name: 'photo.png',
+                mimeType: 'image/png',
+                attachment: { artifact: { sha256: sha, size: bytes.byteLength, mime: 'image/png' } },
+              },
+            ],
+          },
+        ],
+        1,
+      ),
+    )
+    try {
+      await outbound.flush('k')
+      expect(readArtifact).toHaveBeenCalledTimes(1)
+      expect(adapter.sent).toHaveLength(1)
+      expect(adapter.sent[0]?.msg.blocks).toEqual([
+        { kind: 'text', markdown: '来自 AGH 的用户消息：\n\nLook at this image' },
+        { kind: 'file', name: 'photo.png', mime: 'image/png', bytes },
+      ])
+      expect(refs.intents('k', session.id)).toEqual([])
+      expect(refs.getState('k', 'u-stored', session.id)?.complete).toBe(true)
+    } finally {
+      await outbound.stop()
+      refs.close()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('invokes onSent for deliverNode, recoverIntent, and sendNotice so echoes are tracked', async () => {
+    const client = createFakeClient()
+    const adapter = new FakeChannel()
+    const cache = new SessionCache(client, { cwd: '/workspace', preset: 'channel' })
+    const { session } = await cache.get('k')
+    const refs = new RefStore(':memory:')
+    const sentRefs: MessageRef[] = []
+    const outbound = new Outbound({
+      adapter,
+      refs,
+      cache,
+      cfg: { outbound: { costLine: false } },
+      caps: adapter.capabilities(),
+      limits: FAKE_MANIFEST.limits,
+      log,
+      rates: { sessionPerSec: 10_000 },
+      onSent: (ref) => sentRefs.push(ref),
+    })
+    refs.putIntent('k', session.id, {
+      nodeId: 'recovered-1',
+      hash: 'h-rec',
+      index: 0,
+      pieceHash: 'p-rec',
+      piece: { blocks: [{ kind: 'text', markdown: 'recovered text' }] },
+      target: { chatId: 'chat-1', deliveryKey: 'dk-rec' },
+      parts: [],
+      isUpdate: false,
+    })
+    outbound.attach('k', session, { chatId: 'chat-1' })
+    client.setTimeline('k', timeline([{ kind: 'assistant', id: 'a-1', seq: 1, text: 'assistant reply' }], 1))
+    try {
+      await outbound.flush('k')
+      await outbound.sendNotice('k', { blocks: [{ kind: 'text', markdown: 'notice text' }] }, 'dk-notice')
+      expect(adapter.sent).toHaveLength(3)
+      expect(sentRefs.map((ref) => ref.messageId)).toEqual(adapter.sent.map((row) => row.ref.messageId))
+    } finally {
+      await outbound.stop()
+      refs.close()
+    }
+  })
+
+  it('persists ref.accountId returned by adapter.send in deliverNode and recoverIntent when target lacks accountId', async () => {
+    const client = createFakeClient()
+    const adapter = new FakeChannel()
+    const origSend = adapter.send.bind(adapter)
+    adapter.send = async (target, msg) => {
+      const ref = await origSend(target, msg)
+      return { ...ref, accountId: 'acct-from-ref' }
+    }
+    const cache = new SessionCache(client, { cwd: '/workspace', preset: 'channel' })
+    const { session } = await cache.get('k-ref-acct')
+    const refs = new RefStore(':memory:')
+    const outbound = new Outbound({
+      adapter,
+      refs,
+      cache,
+      cfg: { outbound: { costLine: false } },
+      caps: adapter.capabilities(),
+      limits: FAKE_MANIFEST.limits,
+      log,
+      rates: { sessionPerSec: 10_000 },
+    })
+    refs.putIntent('k-ref-acct', session.id, {
+      nodeId: 'rec-acct',
+      hash: 'h-rec-acct',
+      index: 0,
+      pieceHash: 'p-rec-acct',
+      piece: { blocks: [{ kind: 'text', markdown: 'recovered without lane account' }] },
+      target: { chatId: 'chat-1', deliveryKey: 'dk-rec-acct' },
+      parts: [],
+      isUpdate: false,
+    })
+    outbound.attach('k-ref-acct', session, { chatId: 'chat-1' })
+    client.setTimeline(
+      'k-ref-acct',
+      timeline([{ kind: 'assistant', id: 'a-ref-acct', seq: 1, text: 'delivered without lane account' }], 1),
+    )
+    try {
+      await outbound.flush('k-ref-acct')
+      expect(refs.getState('k-ref-acct', 'rec-acct', session.id)?.parts[0]?.accountId).toBe('acct-from-ref')
+      expect(refs.getState('k-ref-acct', 'a-ref-acct', session.id)?.parts[0]?.accountId).toBe('acct-from-ref')
+    } finally {
+      await outbound.stop()
+      refs.close()
+    }
   })
 })

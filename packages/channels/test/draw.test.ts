@@ -118,6 +118,100 @@ describe('whatToDraw', () => {
     expect(JSON.stringify(message)).not.toContain('secret')
   })
 
+  it('omits tool status lines in concise verbosity while keeping inline cards, replies, approvals and artifacts', () => {
+    const concise = { ...context, verbosity: 'concise' as const }
+    const verbose = { ...context, verbosity: 'verbose' as const }
+    const plainTool: UINode = {
+      kind: 'tool',
+      id: 't-plain',
+      seq: 3,
+      toolUseId: 'x1',
+      name: 'shell',
+      status: 'running',
+      summary: 'running shell',
+    }
+    expect(whatToDraw(plainTool, concise)).toBeNull()
+    expect(whatToDraw(plainTool, verbose)).toEqual({
+      blocks: [{ kind: 'text', markdown: '⚙ shell · 运行中' }],
+    })
+
+    const inlineTool: UINode = {
+      kind: 'tool',
+      id: 't-inline',
+      seq: 4,
+      toolUseId: 'x2',
+      name: 'query',
+      status: 'completed',
+      summary: 'sales query',
+      slots: [
+        {
+          slot: 'tool.card.inline',
+          extId: 'xinwei/sales',
+          requestSeq: 4,
+          payload: {
+            title: '销售',
+            actions: [{ id: 'export', label: '导出' }],
+          },
+        },
+      ],
+    }
+    expect(whatToDraw(inlineTool, concise)).toEqual({
+      blocks: [
+        {
+          kind: 'card',
+          title: '销售',
+          body: '',
+          actions: [{ id: 'export', label: '导出' }],
+          requestSeq: 4,
+        },
+      ],
+    })
+    expect(whatToDraw(inlineTool, verbose)?.blocks).toHaveLength(2)
+
+    expect(whatToDraw({ kind: 'assistant', id: 'a', seq: 5, text: 'final answer' }, concise)).toEqual({
+      blocks: [{ kind: 'text', markdown: 'final answer' }],
+    })
+    expect(
+      whatToDraw(
+        {
+          kind: 'user',
+          id: 'u',
+          seq: 6,
+          commandId: 'web-1',
+          content: [{ type: 'text', text: 'local prompt' }],
+        },
+        concise,
+      ),
+    ).toEqual({ blocks: [{ kind: 'text', markdown: '来自 AGH 的用户消息：\n\nlocal prompt' }] })
+    expect(
+      whatToDraw(
+        {
+          kind: 'approval',
+          id: 'ap',
+          seq: 7,
+          state: 'pending',
+          summary: 'rm file',
+          risk: 'destructive',
+          options: ['allow_once', 'reject_once'],
+          decisionRef: { sessionId: 's', id: 'req1', revision: 1 },
+        },
+        concise,
+      )?.blocks[0],
+    ).toMatchObject({ kind: 'approval', summary: 'rm file' })
+    expect(
+      whatToDraw(
+        {
+          kind: 'artifact',
+          id: 'art',
+          seq: 8,
+          name: 'out.txt',
+          ref: { sha256: 'abc', size: 4, mime: 'text/plain' },
+        },
+        concise,
+      )?.blocks[0],
+    ).toMatchObject({ kind: 'file', name: 'out.txt' })
+  })
+
   it('draws approval, cost, artifact, notification, and status states', () => {
     const pending: UINode = {
       kind: 'approval',
@@ -241,6 +335,58 @@ describe('whatToDraw', () => {
       contentHash({ blocks: [{ kind: 'file', name: 'x', mime: 'm', bytes: new Uint8Array(3) }] }),
     )
     expect(message.blocks[0]?.bytes).toBe(bytes)
+  })
+
+  it('projects stored user attachments as file blocks without leaking sha256 or paths and differentiates artifact hashes', () => {
+    const shaA = 'a'.repeat(64)
+    const shaB = 'b'.repeat(64)
+    const userWithStored: UINode = {
+      kind: 'user',
+      id: 'u-att',
+      seq: 9,
+      commandId: 'web-att',
+      content: [
+        { type: 'text', text: 'check this report' },
+        {
+          type: 'resource_link',
+          uri: `artifact://${shaA}`,
+          name: 'report.pdf',
+          mimeType: 'application/pdf',
+          attachment: { artifact: { sha256: shaA, size: 128, mime: 'application/pdf' } },
+        },
+      ],
+    }
+    const drawn = whatToDraw(userWithStored, context)
+    expect(drawn).toEqual({
+      blocks: [
+        { kind: 'text', markdown: '来自 AGH 的用户消息：\n\ncheck this report' },
+        { kind: 'file', name: 'report.pdf', mime: 'application/pdf' },
+      ],
+    })
+    expect(Object.keys(drawn?.blocks[1] ?? {})).toEqual(['kind', 'name', 'mime'])
+
+    const artA = whatToDraw(
+      {
+        kind: 'artifact',
+        id: 'art-1',
+        seq: 10,
+        name: 'same.png',
+        ref: { sha256: shaA, size: 64, mime: 'image/png' },
+      },
+      context,
+    )
+    const artB = whatToDraw(
+      {
+        kind: 'artifact',
+        id: 'art-1',
+        seq: 11,
+        name: 'same.png',
+        ref: { sha256: shaB, size: 64, mime: 'image/png' },
+      },
+      context,
+    )
+    expect(artA?.blocks[0]).toEqual({ kind: 'file', name: 'same.png', mime: 'image/png' })
+    expect(contentHash(artA!)).not.toBe(contentHash(artB!))
   })
 })
 

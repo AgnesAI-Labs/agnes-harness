@@ -84,6 +84,23 @@ function observeLiveWorkerEvent(
   if (hasChildFollowUpInbox(event)) childFollowUps.wake?.(sessionKey)
 }
 
+function handleWorkerLifecycle(
+  o: AssemblyBase['o'],
+  pool: WorkerPool,
+  pendingDetaches: StoresState['pendingChannelDetaches'],
+  preferences: SessionPreferencesStore,
+  phase: 'start' | 'stop' | 'restart',
+  id: string,
+): void {
+  o.observability?.lifecycle('worker', phase, undefined, id)
+  if (phase !== 'start' || !id.startsWith('@shared:')) return
+  const link = pool.businessWorker()?.link
+  if (link)
+    void pendingDetaches.drain(link, (event) => o.audit?.(event), {
+      isArchived: (sessionId) => preferences.get(sessionId).archived,
+    })
+}
+
 export async function openWorkers(state: AssemblyBase & StoresState, lifetime: AssemblyLifetime) {
   const {
     o,
@@ -105,6 +122,7 @@ export async function openWorkers(state: AssemblyBase & StoresState, lifetime: A
     inflightConn,
     projectedArtifactRead,
   } = state
+  const preferences = new SessionPreferencesStore(jobTables?.table('session_preferences'))
   const runtimeStore = jobTables
     ? new CompositeTargetStore(jobTables.table('composite_runtime'), o.profile.name)
     : undefined
@@ -174,7 +192,8 @@ export async function openWorkers(state: AssemblyBase & StoresState, lifetime: A
     onResourceStatus: (input) => resourceAdapters?.observeMcpStatus(input),
     onRuntimeLog: (record) => o.audit?.(record),
     onLog: (input) => o.audit?.({ kind: 'worker.log', ...input }),
-    onLifecycle: (phase, id) => o.observability?.lifecycle('worker', phase, undefined, id),
+    onLifecycle: (phase, id) =>
+      handleWorkerLifecycle(o, pool, state.pendingChannelDetaches, preferences, phase, id),
     onSessionFailure: (sessionKey, error) => registry.interrupt(sessionKey, error),
     ...(runtimeDelivery ? { runtimeDelivery } : {}),
     onRequest: (...args) => workerRequests.read()(...args),
@@ -263,7 +282,6 @@ export async function openWorkers(state: AssemblyBase & StoresState, lifetime: A
     },
   })
   const supervisorRegistry = new SupervisorRegistry(registry, workspaces)
-  const preferences = new SessionPreferencesStore(jobTables?.table('session_preferences'))
   const sessionFactRead = o.sessionFactRead
   const sidebarSessions = jobTables
     ? new SidebarSessions(

@@ -42,6 +42,11 @@ export function summarizePackageIncludes(input: {
   }
   const proven: Record<AgnesPluginProvide, boolean> = {
     service: false,
+    channel: input.plugins.some((plugin) =>
+      plugin.capabilities?.managedServices?.some(
+        (service) => service.id === 'channel' && service.scope === 'profile',
+      ),
+    ),
     tool: found.tools > 0,
     loop: false,
     'model-adapter': false,

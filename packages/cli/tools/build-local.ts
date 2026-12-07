@@ -13,7 +13,11 @@ import { checkGlibc } from '../../../tools/native/check-glibc.mjs'
 import { buildPdfPreview, copyPdfPreviewNotice } from '../../../tools/pdf-preview-build.mjs'
 import { collectThirdPartyNotices } from '../../../tools/third-party-notices.mjs'
 import { productionWebOptions } from '../../../tools/web-build-options.mjs'
-import { clientPlatformExternals } from '../../../tools/web-client-externals.mjs'
+import {
+  channelDraftStateEntry,
+  channelDraftStateExternal,
+  clientPlatformExternals,
+} from '../../../tools/web-client-externals.mjs'
 import { scrollbarCsp } from '../../../tools/web-scrollbar-csp.mjs'
 import {
   inCssLayer,
@@ -203,7 +207,7 @@ export async function buildLocalWeb(webOut: string): Promise<readonly BuildResul
     banner: {
       js: "import __agnesSharedReact from 'react'; var require = (id) => { if (id === 'react') return __agnesSharedReact; throw Error('Unexpected external require: ' + id) };",
     },
-    plugins: [clientPlatformExternals, scrollbarCsp],
+    plugins: [clientPlatformExternals, channelDraftStateExternal, scrollbarCsp],
   })
   // Keep the local launcher's import-map targets and platform singleton graph identical to the
   // standalone Web build.
@@ -249,6 +253,7 @@ export async function buildLocalWeb(webOut: string): Promise<readonly BuildResul
       'web-locale-catalog': join(repoPackages, 'web', 'tools', 'vendor', 'web-locale-catalog-entry.js'),
       'goal-renderers': join(repoPackages, 'web', 'tools', 'vendor', 'goal-renderers-entry.js'),
       'interaction-renderer': join(repoPackages, 'web', 'tools', 'vendor', 'interaction-renderer-entry.js'),
+      'channel-draft-state': channelDraftStateEntry,
       'presentation-renderers': join(
         repoPackages,
         'web',
@@ -258,7 +263,7 @@ export async function buildLocalWeb(webOut: string): Promise<readonly BuildResul
       ),
     },
     ...vendorOptions,
-    plugins: [scrollbarCsp, tabsAria, xSurface],
+    plugins: [channelDraftStateExternal, scrollbarCsp, tabsAria, xSurface],
     external: ['react', 'react/jsx-runtime', 'react/jsx-dev-runtime', 'react-dom', 'react-dom/client'],
     banner: {
       js: "import * as __agnesSharedReact from 'react'; var require = (id) => { if (id === 'react') return __agnesSharedReact; throw Error('Unexpected external require: ' + id) };",

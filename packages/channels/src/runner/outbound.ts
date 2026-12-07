@@ -1,12 +1,37 @@
+import type { ChannelAttachmentVerbosity } from '@agnes/extension-api'
 import type { ChannelCapabilities, ChannelManifest, UITimeline } from '@agnes/protocol'
 import type { Session } from '@agnes/sdk'
 import type { Block, ChannelAdapter, ChannelMessage, ChatTarget, MessageRef } from '../adapter.js'
+import { hydrateOutboundMessage, type ReadChannelArtifact } from '../artifact-delivery.js'
 import { type DegradedCap, degrade } from '../degrade.js'
 import { backoffDelays } from './backoff.js'
 import type { RunnerConfig } from './config.js'
-import { contentHash, drawSurfaceMessage, whatToDraw } from './draw.js'
+import {
+  type ChannelDeliverableProgress,
+  type ChannelDeliverableSession,
+  channelOptionalReadUnavailable,
+  createDeliverableBudget,
+  isDeliveredFileSurface,
+  readChannelDeliverables,
+} from './deliverables.js'
+import {
+  completedReplies,
+  contentHash,
+  drawSurfaceMessage,
+  splitChannelMessage,
+  stale,
+  whatToDraw,
+} from './draw.js'
 import { historyRefusalText } from './notices.js'
-import type { DeliveryRefRow, RefPart, RefStore, SendIntent } from './ref-store.js'
+import { legacyIntentIsCurrent, settledApprovalIds } from './outbound-recovery.js'
+import { passiveIntentIsCurrent, renderPassiveReplies, sendChannelSessionPiece } from './passive-replies.js'
+import {
+  type DeliveryRefRow,
+  type RefPart,
+  type RefStore,
+  type SendIntent,
+  sameDeliveryTarget,
+} from './ref-store.js'
 import type { SessionCache } from './session-cache.js'
 import { chunkText, TokenBucket } from './throttle.js'
 
@@ -16,7 +41,9 @@ type Log = {
   error(message: string, meta?: Record<string, unknown>): void
 }
 
-type OutboundSession = Pick<Session, 'id' | 'events' | 'projectUI'> & Partial<Pick<Session, 'uiRead'>>
+type OutboundSession = Pick<Session, 'id' | 'events' | 'projectUI'> &
+  Partial<Pick<Session, 'uiRead'>> &
+  ChannelDeliverableSession
 
 type OutboundDeps = {
   adapter: ChannelAdapter
@@ -37,12 +64,18 @@ type OutboundDeps = {
   reconcileMs?: number
   nativeInteractions?: boolean
   onHistoryRefused?: (key: string, error: unknown) => Promise<boolean>
+  assertSendable?: () => void
+  onSent?: (ref: MessageRef) => void
+  readArtifact?: ReadChannelArtifact
 }
 
 type Watermark = Pick<UITimeline, 'generation' | 'upto'>
 type Lane = {
   afterSeq: number | undefined
+  deliveryEpoch: string | null | undefined
   interactionsOnly: boolean
+  finalSummary: boolean
+  verbosity: ChannelAttachmentVerbosity
   assertCurrent?: () => Promise<void>
   session: OutboundSession
   chat: ChatTarget
@@ -52,6 +85,7 @@ type Lane = {
   stop: AbortController
   degraded: Set<DegradedCap>
   watermark?: Watermark
+  deliveredFiles?: ChannelDeliverableProgress
   pumping?: Promise<void>
   reconcileTimer?: ReturnType<typeof setInterval>
   reconciling?: boolean
@@ -64,6 +98,7 @@ export class Outbound {
   private readonly chatBuckets = new Map<string, TokenBucket>()
   private readonly direct = new AbortController()
   private stopped = false
+  private halted = false
   onDegraded?: (sessionKey: string, capability: DegradedCap) => void
 
   constructor(private readonly dependencies: OutboundDeps) {
@@ -78,11 +113,19 @@ export class Outbound {
     afterSeq?: number,
     interactionsOnly = false,
     assertCurrent?: () => Promise<void>,
+    options?: {
+      verbosity?: ChannelAttachmentVerbosity
+      finalSummary?: boolean
+      deliveryEpoch?: string | null
+    },
   ): void {
-    if (this.stopped || this.lanes.has(sessionKey)) return
+    if (this.stopped || this.halted || this.lanes.has(sessionKey)) return
     const lane: Lane = {
       afterSeq,
+      deliveryEpoch: options?.deliveryEpoch,
       interactionsOnly,
+      finalSummary: options?.finalSummary ?? false,
+      verbosity: options?.verbosity ?? 'verbose',
       ...(assertCurrent ? { assertCurrent } : {}),
       session,
       chat,
@@ -123,11 +166,21 @@ export class Outbound {
   async detachAndWait(key: string): Promise<void> {
     const pending = this.lanes.get(key)?.flushing
     this.detach(key)
-    await pending
+    await pending?.catch(() => undefined)
   }
 
   keys(): string[] {
     return [...this.lanes.keys()]
+  }
+
+  attached(key: string, sessionId: string): boolean {
+    const lane = this.lanes.get(key)
+    return lane !== undefined && lane.session.id === sessionId && this.isCurrent(key, lane)
+  }
+
+  updateTarget(sessionKey: string, chat: ChatTarget): void {
+    const lane = this.lanes.get(sessionKey)
+    if (lane !== undefined) lane.chat = { ...lane.chat, ...chat }
   }
 
   flushSession(sessionId: string, reason: 'gap' | 'generationChanged'): Promise<void> {
@@ -142,27 +195,48 @@ export class Outbound {
    * owner. It shares the account rate with session lanes and keeps one message per second per chat.
    */
   async sendDirect(chat: ChatTarget, block: Block, deliveryKey: string): Promise<MessageRef> {
-    return this.sendThrottled(chat, degrade({ blocks: [block] }, this.dependencies.caps).msg, deliveryKey)
+    this.dependencies.assertSendable?.()
+    return this.sendThrottled(
+      chat,
+      degrade({ blocks: [block] }, this.dependencies.caps, { limits: this.dependencies.limits }).msg,
+      deliveryKey,
+    )
   }
 
   /**
    * A whole message outside any session lane, degraded and split into parts exactly as a session
    * reply is, each part throttled as `sendDirect`. Part `i > 0` sends under `<deliveryKey>:<i>`.
    */
-  async sendMessage(chat: ChatTarget, message: ChannelMessage, deliveryKey?: string): Promise<MessageRef> {
-    const pieces = this.split(degrade(message, this.dependencies.caps).msg)
+  async sendMessage(
+    chat: ChatTarget,
+    message: ChannelMessage,
+    deliveryKey?: string,
+    beforeSend?: () => ChatTarget,
+  ): Promise<MessageRef> {
+    this.dependencies.assertSendable?.()
+    if (this.stopped || this.halted) throw new Error('channel outbound stopped')
+    const pieces = splitChannelMessage(
+      degrade(message, this.dependencies.caps, { limits: this.dependencies.limits }).msg,
+      this.dependencies.limits,
+    )
     let first: MessageRef | undefined
     for (const [index, piece] of pieces.entries()) {
       const key = deliveryKey === undefined || index === 0 ? deliveryKey : `${deliveryKey}:${index}`
-      const ref = await this.sendThrottled(chat, piece, key)
+      const ref = await this.sendThrottled(chat, piece, key, beforeSend)
       first ??= ref
     }
     if (first === undefined) throw new Error('channel outbound message has no blocks')
     return first
   }
 
-  private async sendThrottled(chat: ChatTarget, message: ChannelMessage, deliveryKey?: string) {
-    if (this.stopped) throw new Error('channel outbound stopped')
+  private async sendThrottled(
+    chat: ChatTarget,
+    message: ChannelMessage,
+    deliveryKey?: string,
+    beforeSend?: () => ChatTarget,
+  ) {
+    this.dependencies.assertSendable?.()
+    if (this.stopped || this.halted) throw new Error('channel outbound stopped')
     let bucket = this.chatBuckets.get(chat.chatId)
     if (bucket === undefined) {
       if (this.chatBuckets.size >= 1024) this.chatBuckets.clear()
@@ -170,16 +244,30 @@ export class Outbound {
       this.chatBuckets.set(chat.chatId, bucket)
     }
     await this.takeTokens(bucket, this.direct.signal)
-    const { deliveryKey: _replaced, ...target } = chat
-    return this.dependencies.adapter.send(
+    this.dependencies.assertSendable?.()
+    if (this.stopped || this.halted) throw new Error('channel outbound stopped')
+    const { deliveryKey: _replaced, ...target } = beforeSend ? beforeSend() : chat
+    const ref = await this.dependencies.adapter.send(
       deliveryKey === undefined ? target : { ...target, deliveryKey },
       message,
     )
+    this.dependencies.onSent?.(ref)
+    return ref
   }
 
   async updateDirect(ref: MessageRef, block: Block): Promise<void> {
-    if (this.stopped) throw new Error('channel outbound stopped')
-    await this.dependencies.adapter.update(ref, degrade({ blocks: [block] }, this.dependencies.caps).msg)
+    this.dependencies.assertSendable?.()
+    if (this.stopped || this.halted) throw new Error('channel outbound stopped')
+    await this.dependencies.adapter.update(
+      ref,
+      degrade({ blocks: [block] }, this.dependencies.caps, { limits: this.dependencies.limits }).msg,
+    )
+  }
+
+  halt(): void {
+    this.halted = true
+    this.direct.abort()
+    for (const key of this.keys()) this.detach(key)
   }
 
   async stop(): Promise<void> {
@@ -217,7 +305,12 @@ export class Outbound {
 
   sendNotice(sessionKey: string, message: ChannelMessage, deliveryKey: string): Promise<void> {
     const lane = this.lanes.get(sessionKey)
-    if (lane === undefined || !this.isCurrent(sessionKey, lane)) return Promise.resolve()
+    if (
+      this.dependencies.adapter.renderPassiveReply ||
+      lane === undefined ||
+      !this.isCurrent(sessionKey, lane)
+    )
+      return Promise.resolve()
     lane.flushing = lane.flushing
       .catch(() => undefined)
       .then(async () => {
@@ -227,11 +320,17 @@ export class Outbound {
         const delays = backoffDelays(retry)
         for (let attempt = 1; attempt <= attempts; attempt++) {
           try {
+            this.dependencies.assertSendable?.()
+            if (this.stopped || this.halted) throw new Error('channel outbound stopped')
             await this.take(lane)
-            await this.dependencies.adapter.send({ ...lane.chat, deliveryKey }, message)
+            this.dependencies.assertSendable?.()
+            if (this.stopped || this.halted) throw new Error('channel outbound stopped')
+            const ref = await this.dependencies.adapter.send({ ...lane.chat, deliveryKey }, message)
+            this.dependencies.onSent?.(ref)
             return
           } catch (error) {
             if (!this.isCurrent(sessionKey, lane) || attempt === attempts) throw error
+            this.dependencies.assertSendable?.()
             await delay(delays.next().value, lane.stop.signal)
           }
         }
@@ -299,28 +398,138 @@ export class Outbound {
     if (!this.isCurrent(sessionKey, lane)) return
     await lane.assertCurrent?.()
     if (!this.isCurrent(sessionKey, lane)) return
-    for (const intent of this.dependencies.refs.intents(sessionKey, lane.session.id)) {
-      await this.recoverIntent(sessionKey, lane, intent)
-    }
     const timeline = await lane.session.projectUI(undefined, { surface: 'channel' })
     if (!this.isCurrent(sessionKey, lane) || stale(timeline, lane.watermark)) return
     lane.watermark = { generation: timeline.generation, upto: timeline.upto }
-
-    const known = this.dependencies.refs.forSession(sessionKey, lane.session.id)
-    const messages: Array<{ id: string; message: ChannelMessage }> = []
-    for (const node of timeline.nodes) {
-      if (lane.interactionsOnly && node.kind !== 'approval') continue
-      if (lane.afterSeq !== undefined && (node.seq ?? 0) <= lane.afterSeq && !known.has(node.id)) continue
+    const finalReplies = lane.finalSummary ? completedReplies(timeline) : undefined
+    const settled = settledApprovalIds(timeline)
+    const adapter = this.dependencies.adapter
+    const passive = adapter.renderPassiveReply
+      ? renderPassiveReplies(timeline, { ...lane, sessionKey }, adapter.renderPassiveReply.bind(adapter))
+      : undefined
+    for (const intent of this.dependencies.refs.intents(sessionKey, lane.session.id)) {
       if (!this.isCurrent(sessionKey, lane)) return
+      const legacyCurrent =
+        !passive &&
+        lane.deliveryEpoch === null &&
+        intent.deliveryEpoch === undefined &&
+        (await legacyIntentIsCurrent(lane, intent, timeline, finalReplies))
+      if (!this.isCurrent(sessionKey, lane)) return
+      if (
+        settled.has(intent.nodeId) ||
+        (!legacyCurrent && intent.deliveryEpoch !== lane.deliveryEpoch) ||
+        !sameDeliveryTarget(intent.target, lane.chat) ||
+        (passive && !passiveIntentIsCurrent(lane.chat, intent, passive.get(intent.nodeId)))
+      ) {
+        this.dependencies.refs.clearIntent(sessionKey, lane.session.id, intent.nodeId)
+        continue
+      }
+      await this.recoverIntent(sessionKey, lane, intent)
+    }
+    const known = this.dependencies.refs.forSession(sessionKey, lane.session.id, lane.chat)
+    const projected = passive
+      ? { messages: [...passive].map(([id, message]) => ({ id, message })) }
+      : await this.normalMessages(sessionKey, lane, timeline, known, settled, finalReplies)
+    if (!projected) return
+    for (const node of projected.messages) {
+      if (!this.isCurrent(sessionKey, lane)) return
+      const message = node.message
+      const hash = contentHash(message)
+      const previous = known.get(node.id)
+      if (previous?.contentHash === hash && previous.complete) continue
+
+      // An incomplete first delivery is still a new message on retry; changing degradation
+      // semantics mid-revision would invalidate already persisted multipart progress.
+      const updating = previous?.complete === true || previous?.isUpdate === true
+      const hydrated = await hydrateOutboundMessage({
+        sessionId: lane.session.id,
+        message,
+        caps: this.dependencies.caps,
+        limits: this.dependencies.limits,
+        ...(this.dependencies.readArtifact ? { readArtifact: this.dependencies.readArtifact } : {}),
+        signal: lane.stop.signal,
+        log: this.dependencies.log,
+      })
+      if (!this.isCurrent(sessionKey, lane)) return
+      const rendered = degrade(hydrated.message, this.dependencies.caps, {
+        updating,
+        limits: this.dependencies.limits,
+      })
+      const degradedCaps: DegradedCap[] = hydrated.degradedAttachment
+        ? [...new Set<DegradedCap>([...rendered.degraded, 'attachment'])]
+        : rendered.degraded
+      this.recordDegradation(sessionKey, lane, degradedCaps)
+      const delivered = await this.deliverNode(
+        sessionKey,
+        lane,
+        node.id,
+        hash,
+        rendered.msg,
+        previous,
+        updating,
+      )
+      if (!this.isCurrent(sessionKey, lane)) return
+      if (delivered) known.set(node.id, delivered)
+    }
+    if ('fileProgress' in projected && projected.fileProgress) lane.deliveredFiles = projected.fileProgress
+  }
+
+  private async normalMessages(
+    sessionKey: string,
+    lane: Lane,
+    timeline: UITimeline,
+    known: Map<string, DeliveryRefRow>,
+    settled: ReadonlySet<string>,
+    finalReplies: ReadonlySet<string> | undefined,
+  ) {
+    const messages: Array<{ id: string; message: ChannelMessage }> = []
+    const budget = createDeliverableBudget(this.dependencies, {
+      chatType: lane.chat.chatType,
+      sessionKey,
+      sessionId: lane.session.id,
+      deliveryEpoch: lane.deliveryEpoch,
+      turns: timeline.turns,
+      known,
+      signal: lane.stop.signal,
+    })
+    for (const node of timeline.nodes) {
+      if (
+        lane.interactionsOnly &&
+        node.kind !== 'approval' &&
+        !(node.kind === 'assistant' && finalReplies?.has(node.id))
+      )
+        continue
+      const receipt = known.get(node.id)
+      if (lane.afterSeq !== undefined && (node.seq ?? 0) <= lane.afterSeq && !receipt?.complete) continue
+      if (
+        settled.has(node.id) &&
+        !(this.dependencies.caps.edit && receipt?.parts.some((part) => part.subject?.kind === 'approval'))
+      )
+        continue
+      if (!this.isCurrent(sessionKey, lane)) return
+      if (budget?.allowsNode(node) === false) continue
       const message = whatToDraw(node, {
         costLine: this.dependencies.cfg.outbound.costLine,
         caps: this.dependencies.caps,
+        verbosity: lane.verbosity,
         ...(this.dependencies.artifactsUrl === undefined
           ? {}
           : { artifactsUrl: this.dependencies.artifactsUrl }),
       })
       if (message !== null) messages.push({ id: node.id, message })
     }
+    const files = lane.interactionsOnly
+      ? undefined
+      : await readChannelDeliverables(
+          lane.session,
+          lane.deliveredFiles,
+          timeline,
+          lane.afterSeq ?? 0,
+          lane.stop.signal,
+          budget?.admit,
+        )
+    if (files) messages.push(...files.messages)
+    if (budget) messages.push(...budget.notices())
     if (lane.session.uiRead) {
       try {
         const page = await lane.session.uiRead()
@@ -344,8 +553,9 @@ export class Outbound {
           (record) =>
             lane.afterSeq === undefined ||
             record.createdSeq > lane.afterSeq ||
-            known.has(`surface:${record.surface.id}`),
-        ))
+            known.get(`surface:${record.surface.id}`)?.complete,
+        )) {
+          if (isDeliveredFileSurface(record, files?.progress ?? lane.deliveredFiles)) continue
           messages.push({
             id: `surface:${record.surface.id}`,
             message: drawSurfaceMessage(
@@ -355,35 +565,12 @@ export class Outbound {
               this.dependencies.nativeInteractions === true && !!this.dependencies.adapter.onSurfaceAction,
             ),
           })
+        }
       } catch (error) {
-        const code = (error as { data?: { code?: string } } | undefined)?.data?.code
-        if (code !== 'CAPABILITY_DENIED' && code !== 'METHOD_NOT_FOUND') throw error
+        if (!channelOptionalReadUnavailable(error)) throw error
       }
     }
-    for (const node of messages) {
-      if (!this.isCurrent(sessionKey, lane)) return
-      const message = node.message
-      const hash = contentHash(message)
-      const previous = known.get(node.id)
-      if (previous?.contentHash === hash && previous.complete) continue
-
-      // An incomplete first delivery is still a new message on retry; changing degradation
-      // semantics mid-revision would invalidate already persisted multipart progress.
-      const updating = previous?.complete === true || previous?.isUpdate === true
-      const rendered = degrade(message, this.dependencies.caps, { updating })
-      this.recordDegradation(sessionKey, lane, rendered.degraded)
-      const delivered = await this.deliverNode(
-        sessionKey,
-        lane,
-        node.id,
-        hash,
-        rendered.msg,
-        previous,
-        updating,
-      )
-      if (!this.isCurrent(sessionKey, lane)) return
-      known.set(node.id, delivered)
-    }
+    return { messages, fileProgress: files?.progress }
   }
 
   private async deliverNode(
@@ -394,8 +581,8 @@ export class Outbound {
     message: ChannelMessage,
     previous: DeliveryRefRow | undefined,
     isUpdate: boolean,
-  ): Promise<DeliveryRefRow> {
-    const pieces = this.split(message)
+  ): Promise<DeliveryRefRow | undefined> {
+    const pieces = splitChannelMessage(message, this.dependencies.limits)
     if (pieces.length === 0) throw new Error('channel outbound message has no blocks')
     const canReuse = this.dependencies.caps.edit
     const continuing = previous?.contentHash === hash && !previous.complete
@@ -405,7 +592,11 @@ export class Outbound {
       const pieceHash = contentHash(piece)
       const existing = parts[index]
       if (existing?.contentHash === pieceHash) continue
+      this.dependencies.assertSendable?.()
+      if (this.halted) throw new Error('channel outbound stopped')
       await this.take(lane)
+      this.dependencies.assertSendable?.()
+      if (this.halted) throw new Error('channel outbound stopped')
       let ref: MessageRef
       if (existing !== undefined && canReuse) {
         await this.dependencies.adapter.update(existing.ref, piece)
@@ -415,17 +606,27 @@ export class Outbound {
           ...lane.chat,
           deliveryKey: `${sessionKey}\0${lane.session.id}\0${nodeId}\0${index}\0${pieceHash}`,
         }
-        this.dependencies.refs.putIntent(sessionKey, lane.session.id, {
-          nodeId,
-          hash,
-          index,
-          pieceHash,
-          piece,
-          target,
-          parts: [...parts],
-          isUpdate,
-        })
-        ref = await this.dependencies.adapter.send(target, piece)
+        const hasBinaryFile = piece.blocks.some((block) => block.kind === 'file' && block.bytes !== undefined)
+        if (!hasBinaryFile) {
+          this.dependencies.refs.putIntent(sessionKey, lane.session.id, {
+            nodeId,
+            ...(lane.deliveryEpoch === undefined ? {} : { deliveryEpoch: lane.deliveryEpoch }),
+            hash,
+            index,
+            pieceHash,
+            piece,
+            target,
+            parts: [...parts],
+            isUpdate,
+          })
+        }
+        const sent = await sendChannelSessionPiece(this.dependencies.adapter, lane.chat, target, piece)
+        if (!sent) {
+          this.dependencies.refs.clearIntent(sessionKey, lane.session.id, nodeId)
+          return
+        }
+        ref = sent
+        this.dependencies.onSent?.(ref)
       }
       const interactive = piece.blocks.find((block) => block.kind === 'surface' || block.kind === 'approval')
       const subject =
@@ -439,10 +640,11 @@ export class Outbound {
           : interactive?.kind === 'approval' && interactive.decisionKey
             ? { kind: 'approval' as const, decisionKey: interactive.decisionKey }
             : undefined
+      const accountId = lane.chat.accountId ?? ref.accountId
       parts[index] = {
         ref,
         contentHash: pieceHash,
-        ...(lane.chat.accountId ? { accountId: lane.chat.accountId } : {}),
+        ...(accountId ? { accountId } : {}),
         ...(subject ? { subject } : {}),
       }
       this.persistProgress(sessionKey, lane, nodeId, hash, parts, false, isUpdate)
@@ -459,7 +661,11 @@ export class Outbound {
         blocks: [{ kind: 'text', markdown: tombstoneText }],
       }
       for (const extra of parts.slice(pieces.length)) {
+        this.dependencies.assertSendable?.()
+        if (this.halted) throw new Error('channel outbound stopped')
         await this.take(lane)
+        this.dependencies.assertSendable?.()
+        if (this.halted) throw new Error('channel outbound stopped')
         await this.dependencies.adapter.update(extra.ref, tombstone)
       }
       parts.length = pieces.length
@@ -473,8 +679,21 @@ export class Outbound {
   private async recoverIntent(sessionKey: string, lane: Lane, intent: SendIntent): Promise<void> {
     if (!this.isCurrent(sessionKey, lane)) return
     await lane.assertCurrent?.()
+    this.dependencies.assertSendable?.()
+    if (this.halted) throw new Error('channel outbound stopped')
     await this.take(lane)
-    const ref = await this.dependencies.adapter.send(intent.target, intent.piece)
+    this.dependencies.assertSendable?.()
+    if (this.halted) throw new Error('channel outbound stopped')
+    const target =
+      !intent.target.accountId && lane.chat.accountId
+        ? { ...intent.target, accountId: lane.chat.accountId }
+        : intent.target
+    const ref = await sendChannelSessionPiece(this.dependencies.adapter, lane.chat, target, intent.piece)
+    if (!ref) {
+      this.dependencies.refs.clearIntent(sessionKey, lane.session.id, intent.nodeId)
+      return
+    }
+    this.dependencies.onSent?.(ref)
     const interactive = intent.piece.blocks.find(
       (block) => block.kind === 'surface' || block.kind === 'approval',
     )
@@ -489,66 +708,16 @@ export class Outbound {
         : interactive?.kind === 'approval' && interactive.decisionKey
           ? { kind: 'approval' as const, decisionKey: interactive.decisionKey }
           : undefined
+    const accountId = target.accountId ?? ref.accountId
     intent.parts[intent.index] = {
       ref,
       contentHash: intent.pieceHash,
-      ...(intent.target.accountId ? { accountId: intent.target.accountId } : {}),
+      ...(accountId ? { accountId } : {}),
       ...(subject ? { subject } : {}),
     }
     this.persistProgress(sessionKey, lane, intent.nodeId, intent.hash, intent.parts, false, intent.isUpdate)
     if (this.isCurrent(sessionKey, lane))
       this.dependencies.refs.clearIntent(sessionKey, lane.session.id, intent.nodeId)
-  }
-
-  private split(message: ChannelMessage): ChannelMessage[] {
-    const messages: ChannelMessage[] = []
-    let blocks: ChannelMessage['blocks'] = []
-    const flush = (): void => {
-      if (blocks.length === 0) return
-      messages.push({ ...message, blocks })
-      blocks = []
-    }
-    const review = message.blocks.some((block) => block.kind === 'approval')
-    const limit = review
-      ? Math.max(
-          1,
-          Math.min(
-            this.dependencies.limits.textChars,
-            Math.floor((this.dependencies.limits.cardBytes - 1024) / 12),
-          ),
-        )
-      : this.dependencies.limits.textChars
-    let textChars = 0
-    for (const block of message.blocks) {
-      if (block.kind !== 'text') {
-        if (block.kind === 'approval' || block.kind === 'surface') {
-          flush()
-          textChars = 0
-        }
-        blocks.push(block)
-        if (block.kind === 'approval' || block.kind === 'surface') flush()
-        continue
-      }
-      if (block.markdown.length === 0) {
-        blocks.push(block)
-        continue
-      }
-      let remaining = block.markdown
-      while (remaining.length > 0) {
-        if (textChars === limit) {
-          flush()
-          textChars = 0
-        }
-        const capacity = limit - textChars
-        const markdown = chunkText(remaining, capacity)[0]
-        if (markdown === undefined || markdown.length === 0) throw new Error('text chunker made no progress')
-        blocks.push({ kind: 'text', markdown })
-        textChars += markdown.length
-        remaining = remaining.slice(markdown.length)
-      }
-    }
-    flush()
-    return messages
   }
 
   private take(lane: Lane): Promise<void> {
@@ -615,7 +784,7 @@ export class Outbound {
   }
 
   private isCurrent(sessionKey: string, lane: Lane): boolean {
-    return !lane.stop.signal.aborted && this.lanes.get(sessionKey) === lane
+    return !this.halted && !lane.stop.signal.aborted && this.lanes.get(sessionKey) === lane
   }
 
   private safeError(message: string, meta: Record<string, unknown>): void {
@@ -642,12 +811,6 @@ function settleWithin(work: Promise<void>, timeoutMs: number): Promise<void> {
     timer = setTimeout(finish, timeoutMs)
     timer.unref?.()
   })
-}
-
-function stale(timeline: Watermark, previous: Watermark | undefined): boolean {
-  if (previous === undefined) return false
-  if (timeline.generation < previous.generation) return true
-  return timeline.generation === previous.generation && timeline.upto < previous.upto
 }
 
 function nextEvent<T>(iterator: AsyncIterator<T>, signal: AbortSignal): Promise<IteratorResult<T>> {

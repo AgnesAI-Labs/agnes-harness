@@ -24,6 +24,7 @@
     "./local/methods/extensions": "./src/local/methods/extensions.ts",
     "./local/methods/session-workspace-reveal": "./src/local/methods/session-workspace-reveal.ts",
     "./local/methods/session-preferences": "./src/local/methods/session-preferences.ts",
+    "./local/methods/session-channels": "./src/local/methods/session-channels.ts",
     "./local/methods/session-selection": "./src/local/methods/session-selection.ts",
     "./local/methods/refinement": "./src/local/methods/refinement.ts",
     "./local/methods/session-voice": "./src/local/methods/session-voice.ts",

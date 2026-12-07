@@ -6,6 +6,7 @@ export { checkApiRange, parseSemver, type Semver, satisfiesApiRange } from './ap
 export * from './attachments.js'
 export type * from './bundled-app.js'
 export * from './channel.js'
+export * from './channel-helpers.js'
 export * from './channel-targets.js'
 export * from './child-agent.js'
 export type * from './child-control.js'

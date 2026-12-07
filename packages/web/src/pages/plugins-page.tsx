@@ -4,11 +4,23 @@ import { PluginRowConfiguration } from '@agnes/web-admin/admin/plugins/admin'
 import { sessionStartUrl } from '@agnes/web-admin/settings/runtime-panels'
 import type { UiExtensionContext } from '@agnes/web-client'
 import { createComputerUsePaneController } from '@agnes/web-conversation/computer-use-pane'
-import { Banner, Button, Count, Icon, IconButton, Menu, Tabs, useUiText } from '@agnes/web-ui'
+import {
+  Banner,
+  Button,
+  Count,
+  EmptyState,
+  Icon,
+  IconButton,
+  Menu,
+  SettingsState,
+  Tabs,
+  useUiText,
+} from '@agnes/web-ui'
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { skillsWorkspaceId } from '../backends/local-route.js'
 import { matchesUiConfiguration, pluginUiConfiguration } from '../declarative-ui/configuration.js'
 import { pluginUiLabels } from '../declarative-ui/presentation.js'
+import { channelsChanged, useChannelsAvailable } from './channel-model.js'
 import { ChannelsPanel } from './channels.js'
 import type { HomePageData } from './host.js'
 import { HomePageFrame } from './page-frame.js'
@@ -161,6 +173,24 @@ export function PluginsPage({ context }: { context: UiExtensionContext }) {
     return () => clearTimeout(timer)
   }, [moved, data])
   const pending = usePendingReviews(view?.api)
+  const channelsAvailable = useChannelsAvailable(data, view?.state.installed)
+  const appliedRouteKind = useRef<string | undefined>()
+  useEffect(() => {
+    if (!view || route.tab !== 'market' || !route.kind) {
+      if (route.tab !== 'market') appliedRouteKind.current = undefined
+      return
+    }
+    if (appliedRouteKind.current === route.kind) return
+    appliedRouteKind.current = route.kind
+    if (view.kind !== route.kind) {
+      view.kind = route.kind
+      view.render()
+    }
+  }, [route.kind, route.tab, view])
+  const visibleTabs = useMemo(
+    () => (channelsAvailable.available ? PLUGIN_TABS : PLUGIN_TABS.filter((id) => id !== 'channels')),
+    [channelsAvailable.available],
+  )
   const computerUse = useMemo(() => createComputerUsePaneController({ call: data.call }), [data])
   useEffect(() => () => computerUse.dispose(), [computerUse])
   const canInstall = view?.canEffect('packages.install') ?? false
@@ -225,7 +255,12 @@ export function PluginsPage({ context }: { context: UiExtensionContext }) {
       skillsWorkspace === false ? (
       <Banner tone="error">{t('resource.failed')}</Banner>
     ) : tab === 'channels' ? (
-      <ChannelsPanel data={data} />
+      <ChannelsPanel
+        data={data}
+        view={view}
+        installedChannels={channelsAvailable.installedChannels}
+        active={route.tab === 'channels'}
+      />
     ) : tab === 'skills' ? (
       <SkillMarketTab
         segment={segment ?? 'market'}
@@ -346,10 +381,12 @@ export function PluginsPage({ context }: { context: UiExtensionContext }) {
                   name="refresh-cw"
                   label={t('refresh')}
                   data-testid="plugins-refresh"
-                  disabled={!view || view.state.loading}
+                  disabled={route.tab !== 'channels' && (!view || view.state.loading)}
                   onClick={() => {
                     void view?.refresh()
                     window.dispatchEvent(new Event('agnes:candidates-changed'))
+                    if (route.tab === 'channels') channelsChanged()
+                    channelsAvailable.refresh()
                   }}
                 />
               )}
@@ -375,7 +412,7 @@ export function PluginsPage({ context }: { context: UiExtensionContext }) {
             activeKey={route.tab}
             destroyOnHidden
             onChange={(key) => openPlugins(PLUGIN_TABS.find((id) => id === key) ?? 'plugins')}
-            items={PLUGIN_TABS.map((id) => ({
+            items={visibleTabs.map((id) => ({
               key: id,
               label:
                 id === 'review' ? (
@@ -389,6 +426,34 @@ export function PluginsPage({ context }: { context: UiExtensionContext }) {
               children: <div className="plugins-page-panel">{body(id)}</div>,
             }))}
           />
+          {route.tab === 'channels' && !channelsAvailable.available && (
+            <div className="plugins-page-panel" data-testid="channels-install-guidance">
+              {channelsAvailable.loading ? (
+                <SettingsState tone="loading">{t('channels.loading')}</SettingsState>
+              ) : (
+                <EmptyState
+                  icon={<Icon name="puzzle" size={48} />}
+                  title={t('channels.empty.title')}
+                  description={t('channels.empty.description')}
+                  actions={
+                    <Button
+                      appearance="primary"
+                      data-testid="channels-browse-market"
+                      onClick={() => {
+                        if (view) {
+                          view.kind = 'channel'
+                          view.render()
+                        }
+                        openPlugins('market', undefined, { kind: 'channel' })
+                      }}
+                    >
+                      {t('channels.empty.cta')}
+                    </Button>
+                  }
+                />
+              )}
+            </div>
+          )}
         </HomePageFrame>
       }
     </>

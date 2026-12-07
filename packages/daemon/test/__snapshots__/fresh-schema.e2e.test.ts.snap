@@ -570,6 +570,12 @@ exports[`fresh data directory schema > creates every database at its final schem
         "type": "index",
       },
       {
+        "name": "sqlite_autoindex_channel_auth_sessions_1",
+        "sql": null,
+        "tbl_name": "channel_auth_sessions",
+        "type": "index",
+      },
+      {
         "name": "sqlite_autoindex_command_journal_1",
         "sql": null,
         "tbl_name": "command_journal",
@@ -639,6 +645,12 @@ exports[`fresh data directory schema > creates every database at its final schem
         "name": "sqlite_autoindex_managed_sessions_2",
         "sql": null,
         "tbl_name": "managed_sessions",
+        "type": "index",
+      },
+      {
+        "name": "sqlite_autoindex_pending_channel_detaches_1",
+        "sql": null,
+        "tbl_name": "pending_channel_detaches",
         "type": "index",
       },
       {
@@ -746,6 +758,12 @@ exports[`fresh data directory schema > creates every database at its final schem
   PRIMARY KEY (client_id, nonce)
 )",
         "tbl_name": "auth_nonces",
+        "type": "table",
+      },
+      {
+        "name": "channel_auth_sessions",
+        "sql": "CREATE TABLE channel_auth_sessions (scope TEXT PRIMARY KEY, record TEXT NOT NULL)",
+        "tbl_name": "channel_auth_sessions",
         "type": "table",
       },
       {
@@ -899,6 +917,15 @@ exports[`fresh data directory schema > creates every database at its final schem
       archived INTEGER NOT NULL DEFAULT 0, UNIQUE (owner, start_key)
     )",
         "tbl_name": "managed_sessions",
+        "type": "table",
+      },
+      {
+        "name": "pending_channel_detaches",
+        "sql": "CREATE TABLE pending_channel_detaches (
+        session_key TEXT PRIMARY KEY,
+        workspace TEXT
+      )",
+        "tbl_name": "pending_channel_detaches",
         "type": "table",
       },
       {

@@ -3,7 +3,7 @@ import type { Runner, RunnerLog } from './runner.js'
 
 type Instance = Readonly<{
   client: Pick<Client, 'on'>
-  runner: Pick<Runner, 'start' | 'stopIntake' | 'stop'>
+  runner: Pick<Runner, 'start' | 'stopIntake' | 'stop'> & Partial<Pick<Runner, 'status'>>
 }>
 
 async function backoff(ms: number, signal: AbortSignal): Promise<void> {
@@ -30,9 +30,15 @@ export function createRunnerSupervisor(
   let starting: Promise<void> | undefined
   let recovery: Promise<void> | undefined
   let stopping = false
+  let authExpired = false
   let stopPromise: Promise<void> | undefined
   let retirementFailure: Error | undefined
   let retiring: Promise<void> | undefined
+
+  function isAuthExpired(instance: Instance | undefined = active): boolean {
+    if (instance?.runner.status?.().channel === 'auth-expired') authExpired = true
+    return authExpired
+  }
 
   function retire(drainMs = 5_000): Promise<void> {
     if (retirementFailure) return Promise.reject(retirementFailure)
@@ -62,44 +68,59 @@ export function createRunnerSupervisor(
   }
 
   async function startFresh(): Promise<void> {
+    if (isAuthExpired()) return
     const instance = await create()
     if (stopping) {
       active = { ...instance, unsubscribe: () => {}, intakeStopped: false }
       await retire(0)
       return
     }
+    if (isAuthExpired(instance)) {
+      active = { ...instance, unsubscribe: () => {}, intakeStopped: false }
+      return
+    }
     let closedDuringStart = false
     const unsubscribe = instance.client.on('closed', () => {
-      if (stopping) return
+      if (stopping || isAuthExpired(instance)) return
       closedDuringStart = true
       scheduleRecovery()
     })
     active = { ...instance, unsubscribe, intakeStopped: false }
     try {
       await instance.runner.start()
+      if (isAuthExpired(instance)) {
+        unsubscribe()
+        return
+      }
       if (closedDuringStart) throw new Error('channel SDK closed during startup')
     } catch (error) {
+      if (isAuthExpired(instance)) {
+        unsubscribe()
+        return
+      }
       await retire()
       throw error
     }
   }
 
   function scheduleRecovery(): void {
-    if (stopping || recovery) return
+    if (stopping || recovery || isAuthExpired()) return
     recovery = (async () => {
       // A terminal event may arrive while runner.start is still subscribing. Let that startup
       // settle before teardown so a late subscription cannot outlive the retired runner.
       await starting?.catch(() => undefined)
+      if (stopping || isAuthExpired()) return
       await retire()
       let delay = options.baseMs ?? 250
       const max = options.maxMs ?? 5_000
-      while (!stopping) {
+      while (!stopping && !isAuthExpired()) {
         await (options.wait ?? backoff)(delay, abort.signal)
-        if (stopping) break
+        if (stopping || isAuthExpired()) break
         try {
           await startFresh()
           return
         } catch {
+          if (isAuthExpired()) return
           if (retirementFailure) throw retirementFailure
           if (!stopping) log.warn('channel daemon client rebuild failed; retrying')
           delay = Math.min(max, delay * 2)

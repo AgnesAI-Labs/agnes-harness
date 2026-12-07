@@ -21,6 +21,8 @@ import {
 } from '@agnes/web-ui'
 import { useEffect, useRef, useState } from 'react'
 import type { PluginView } from './admin-view.js'
+import { ChannelSuiteCard } from './channel-suite-card.js'
+import { resolveChannelSuites } from './channel-suite-model.js'
 import {
   CommunityCard,
   CommunityDetails,
@@ -197,6 +199,16 @@ export function MarketTab({ view, t }: { view: PluginView; t: Text }) {
     ...groups.map((group) => ({ kind: 'package' as const, group })),
     ...community.map((row) => ({ kind: 'community' as const, row })),
   ]
+  const showChannelSuites = !unknown && (!view.kind || view.kind === 'channel')
+  const channelSuites = showChannelSuites
+    ? resolveChannelSuites({
+        groups,
+        community,
+        installed: view.state.installed,
+        collections: [...(view.state.catalogCollections ?? []), ...(snapshot?.collections ?? [])],
+        locale,
+      })
+    : []
   const closeDetail = () => {
     setSelectedId(null)
     requestAnimationFrame(() => {
@@ -285,23 +297,28 @@ export function MarketTab({ view, t }: { view: PluginView; t: Text }) {
           )}
         />
       ) : (
-        <div className="plugins-page-gallery" data-testid="market-list">
-          {entries.slice(0, count).map((entry) =>
-            entry.kind === 'package' ? (
-              <MarketCard key={`package:${entry.group[0]!.id}`} group={entry.group} view={view} t={t} />
-            ) : (
-              <CommunityCard
-                key={`community:${entry.row.id}`}
-                row={entry.row}
-                t={t}
-                onView={(row, trigger) => {
-                  detailTrigger.current = trigger
-                  setSelectedId(row.id)
-                }}
-              />
-            ),
-          )}
-        </div>
+        <>
+          {channelSuites.map((suite) => (
+            <ChannelSuiteCard key={suite.id} suite={suite} view={view} t={t} />
+          ))}
+          <div className="plugins-page-gallery" data-testid="market-list">
+            {entries.slice(0, count).map((entry) =>
+              entry.kind === 'package' ? (
+                <MarketCard key={`package:${entry.group[0]!.id}`} group={entry.group} view={view} t={t} />
+              ) : (
+                <CommunityCard
+                  key={`community:${entry.row.id}`}
+                  row={entry.row}
+                  t={t}
+                  onView={(row, trigger) => {
+                    detailTrigger.current = trigger
+                    setSelectedId(row.id)
+                  }}
+                />
+              ),
+            )}
+          </div>
+        </>
       )}
       {hasMore && <div ref={tail} className="plugins-page-gallery-tail" aria-hidden="true" />}
       <CommunityDetails

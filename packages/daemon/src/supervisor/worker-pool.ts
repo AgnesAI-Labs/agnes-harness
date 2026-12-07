@@ -34,7 +34,7 @@ import type {
 import { workerStderrEvidence } from './runtime-log.js'
 import { WorkerBootFailures } from './worker-boot-failures.js'
 import { type SessionOpenParams, WorkerLink, type WorkerSessionChannel } from './worker-link.js'
-import { waitForWorkerExit, workerSpawnOptions } from './worker-process-exit.js'
+import { isWorkerChildAlive, waitForWorkerExit, workerSpawnOptions } from './worker-process-exit.js'
 
 /**
  * The narrow shape this pool needs from daemon's notice sink. The real `NoticeSink` is
@@ -333,7 +333,7 @@ export class WorkerPool {
     }
     if (cur?.starting) return cur.starting
     if (cur?.child?.exitCode === null && cur.child.signalCode === null) {
-      await new Promise<void>((resolve) => cur.child?.once('exit', () => resolve()))
+      await waitForWorkerExit(cur.child)
       await cur.exitRecovery
       return this.startWorker(workerKey, opts)
     }
@@ -576,6 +576,7 @@ export class WorkerPool {
         bootFailure.observe(message)
       })
       spawnedChild.once('error', (error) => {
+        if (spawnedChild.pid === undefined && slot.child === spawnedChild) delete slot.child
         if (!slot.link)
           failStarting(
             new Error(
@@ -753,6 +754,13 @@ export class WorkerPool {
     return slots.some(
       (slot) => slot && !slot.resourceControl && (slot.link?.alive || slot.starting !== undefined),
     )
+  }
+
+  /** Includes retiring/exiting Host-bearing child processes after their IPC link closes. */
+  hasLiveHostProcess(workerKey?: string): boolean {
+    if (this.hasHostActivity(workerKey)) return true
+    const slots = workerKey === undefined ? [...this.slots.values()] : [this.slots.get(workerKey)]
+    return slots.some((slot) => Boolean(slot && !slot.resourceControl && isWorkerChildAlive(slot.child)))
   }
 
   isQuarantined(workerKey: string): boolean {
@@ -941,8 +949,6 @@ export class WorkerPool {
   }
 
   private hasLiveChildren(): boolean {
-    return [...this.slots.values()].some(
-      (slot) => slot.child?.exitCode === null && slot.child.signalCode === null,
-    )
+    return [...this.slots.values()].some((slot) => isWorkerChildAlive(slot.child))
   }
 }

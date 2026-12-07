@@ -41,6 +41,28 @@ API additions require a minor version; removals or semantic changes require a ma
   for owner text and start with fresh runtime data if it contains retired admissions.
 - Import the provider conformance runners from `@agnes/extension-api/testkit`.
 
+## 5.27.0
+
+- `ChannelAdapter.renderPassiveReply` opts a provider into replying only to completed turns started by a
+  single inbound input in its bound direct chat. Resolve the supplied `commandId` and source content to the
+  exact authenticated platform message and return it in `ChannelMessage.replyTo`. `canSendPassiveReply` can
+  reject expired or definitively refused replies before send and recovery. Existing providers retain their
+  session mirroring behavior.
+
+## 5.26.0
+
+### Added
+
+All additions are optional; `^5.0.0` ranges admit 5.26.0, and channel plugins that use the new helpers, v2 instance fields, or `provides: ['channel']` should declare `apiRange: "^5.26.0"`.
+
+- Decoupled profile-level `ChannelInstance` v2 fields (`label`, `mode: 'shared' | 'dedicated'`, `allowedWorkspaces`, `unboundPolicy: 'guide' | 'auto-create' | 'silent'`, optional `workspace` and `agent`), attachment collaboration modes (`ChannelAttachmentMode`: `'sync' | 'notify-approve' | 'context-only'`, `ChannelAttachmentVerbosity`: `'concise' | 'verbose'`), optional `ChannelRuntime.reconfigure?(next)` and `ProfileManagedDefinition.reconfigure?`, and `ChannelRuntime.binding('update', ...)`.
+- Optional `ChannelManifest.credentials.fields` UI metadata (localized labels, placeholders, HTTPS documentation links) and first-class `provides: ['channel']` package capability declaration.
+- Channel authoring helpers: `splitChannelText(text, maxChars)` and `ChannelMediaFetchError` / `CHANNEL_MEDIA_FETCH_ERROR_CODES` / `isChannelMediaFetchError` exported from `@agnes/extension-api` and `@agnes/extension-api/channel-contract`, plus `safeFetchPublicMedia(url, opts)` (HTTPS-only, fail-closed public DNS/IP filtering, IP-pinned TLS connection, no redirects, streaming byte cap, sanitized error codes) exported from `@agnes/plugin-runtime/channel-contract`.
+- Testkit `channelConformance({ createProvider, fakeGateway })` exported from `@agnes/extension-api/testkit` verifying manifest validity, manifest identity, capability ceilings, multi-instance isolation, abort/disconnect epoch fencing, duplicate `eventId` preservation, and safe outbound/error handling.
+- Optional declarative interactive channel authentication (`ChannelManifest.auth?: { modes, default, credentialKeys }`, `ChannelProvider.startAuth?(input: ChannelAuthStartInput): Promise<ChannelAuthFlow>`, `ChannelAuthFlow`, `ChannelAuthStep`, `ChannelAuthPublicStep`, `ChannelAdapterLog`). Plaintext credentials returned by `completed` are persisted directly by the Host into the encrypted secret store under an authorized `secret://<ns>/*` grant; RPC/client callers receive only `credentialRefs` and non-sensitive `accountMeta`.
+- Optional per-instance bounded checkpoint storage (`ConnectOptions.checkpoint?: ChannelCheckpointPort`, max 64 KiB serialized UTF-8 and max nesting depth 8, retired-instance fenced and cleared on instance deletion, credential rotation, or package state clear) and real-time transport state reporting (`ConnectOptions.onStateChange?: (update: ChannelTransportStateUpdate) => void` with `ChannelTransportState`, sanitized `code`, live liveness propagation, and fail-closed `'auth-expired'` reconnect/outbound halting).
+- Optional outbound attachment bounds on `ChannelManifest.limits` (`maxAttachmentBytes?: number` and `allowedAttachmentMimes?: string[]`) enabling session-scoped outbound artifact hydration with hard 20 MiB runtime capping, filename sanitization, and automatic text fallback when unavailable, unauthorized, oversized, or disallowed.
+
 ## 5.25.0
 
 Memory sessions may expose owner topic deletion by revision. Agent file ports and tool contexts may expose memory-only removal, with deletion proposals explicitly bound to the operation.
