@@ -28,6 +28,8 @@ const stopSourceDaemon = fileURLToPath(
 )
 const exec = promisify(execFile)
 const WORKER_STARTUP_MS = 120_000
+/** Covers both worker hello and boot_ready phases (each bounded by WORKER_STARTUP_MS) on loaded Windows runners. */
+const WORKER_READY_MS = WORKER_STARTUP_MS * 2
 
 export async function bounded<T>(promise: Promise<T>, label: string, ms = 120_000): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -282,7 +284,7 @@ export async function judgmentDaemon(
     socketDirectory = pipe ? undefined : dirname(owner.socketPath)
     sdk = createClient({
       journal: memoryJournal(),
-      timeouts: { request: WORKER_STARTUP_MS },
+      timeouts: { request: WORKER_READY_MS },
       transport: {
         kind: 'unix',
         path: owner.socketPath,
@@ -299,7 +301,7 @@ export async function judgmentDaemon(
     await bounded(client.initialize(), 'SDK initialize')
     async function operation(receipt: PackageOperationReceipt, stage = 'package-operation') {
       // Enabling the package waits for a replacement @shared worker to mount.
-      const deadline = Date.now() + WORKER_STARTUP_MS
+      const deadline = Date.now() + WORKER_READY_MS
       let last: Awaited<ReturnType<Sdk['packages']['operation']['get']>> | undefined
       let previous = ''
       const stages: { stage: string; operation: string; state: string; progress: number }[] = []
