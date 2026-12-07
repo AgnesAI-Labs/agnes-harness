@@ -24,6 +24,7 @@ import type { Actor } from '@agnes/protocol'
 import type { CheckpointWorkspaceContext, WorkspaceHookSandbox } from '../workspace/runtime.js'
 import { ToolEffectScope } from './effect-scope.js'
 import { assertNotDenied, FS_DENIED, isDenial } from './fs-guard.js'
+import { bindResultRetention, type RetentionAttempt } from './result-retention.js'
 import type { RejectedBeforeEffectError } from './tool-dispatch.js'
 import type { SeamRuntime } from './wrap.js'
 
@@ -216,6 +217,7 @@ export type FsOps = {
 }
 
 export type ToolContextDeps = {
+  retention?: RetentionAttempt
   decisions?: import('@agnes/extension-api').DecisionPort
   sessionKey: string
   lane: string
@@ -275,9 +277,7 @@ export type ToolContextDeps = {
 }
 
 /**
- * Every side effect a tool can reach, and nothing else. A tool is handed this object and no
- * ambient capability: the sandbox, the approval-bearing seams and the ledger are all on the other
- * side of it, so what a tool did is recoverable from the ledger rather than from the process.
+ * The sandbox, approval seams and ledger stay behind the capabilities bound to this invocation.
  *
  * The path policy is not applied here. It used to be, on the raw string the caller wrote, while the
  * file system underneath applied the same rule again after resolving symlinks and folding case -
@@ -755,7 +755,7 @@ export function buildToolContext(
     )
   const remove = files.remove?.bind(files)
   const replaceExact = files.replaceExact?.bind(files)
-  return effects.bind({
+  const bound = effects.bind({
     ...(call.sideCall ? { sideCall: effects.guard(call.sideCall, ['invoke']) } : {}),
     ...effects.guard(context, ['exec', 'requestCompaction']),
     ...(files.recall ? { memory: Object.freeze({ recall: (query) => files.recall!(query) }) } : {}),
@@ -796,4 +796,5 @@ export function buildToolContext(
     decisions: effects.guard(context.decisions),
     plan: effects.guard(context.plan),
   })
+  return bindResultRetention(bound, d.retention)
 }

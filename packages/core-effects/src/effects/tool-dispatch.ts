@@ -4,6 +4,7 @@ import type { ToolContext, ToolResult, ToolRuntime } from '@agnes/extension-api'
 import { type ExecutionDomain, inspectJsonData } from '@agnes/protocol'
 import { attestedRejection } from './effect-scope.js'
 import type { ExecuteAttempt } from './execute-permits.js'
+import { boundTyped, retentionOf } from './result-retention.js'
 
 /** Bounded diagnostic data; only platform-owned ports can attest no effect. */
 export type RejectedBeforeEffectError = Readonly<{
@@ -302,6 +303,33 @@ type BoundContext = Readonly<{ outputMaxBytes: number; artifacts?: Pick<ToolCont
  */
 async function boundAndKeep(value: unknown, context: BoundContext): Promise<unknown> {
   const max = context.outputMaxBytes
+  const attempt = retentionOf(context)
+  if (attempt) {
+    if (!isRecord(value) || !Array.isArray(value.content)) return value
+    // Validate block shapes before inspecting or staging them. Only text length is
+    // allowed to exceed the normal envelope at this upstream observation boundary.
+    for (const block of value.content) {
+      if (
+        isRecord(block) &&
+        block.type === 'text' &&
+        typeof block.text === 'string' &&
+        hasOnlyKeys(block, new Set(['type', 'text']))
+      )
+        continue
+      if (!isContentBlock(block)) return undefined
+    }
+    const bounded = boundToolResult({ ...value, content: [] as ToolResult['content'] }, max)
+    if (!isToolResult(bounded)) return undefined
+    if (isRecord(bounded.structured)) {
+      const version = bounded.structured.sourceVersion ?? bounded.structured.version
+      if (typeof version === 'string' && version.length <= 256) attempt.sourceVersion = version
+    }
+    const content = value.content as ToolResult['content']
+    return {
+      ...bounded,
+      content: await boundTyped(bounded.content.length ? [...content, ...bounded.content] : content, attempt),
+    }
+  }
   if (!context.artifacts || !cutsContent(value, max)) return boundToolResult(value, max)
   let kept: string
   try {

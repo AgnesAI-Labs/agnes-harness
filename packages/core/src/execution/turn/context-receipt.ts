@@ -5,6 +5,7 @@ import { createContextAppendAuthority } from '@agnes/core-ledger'
 import { sessionIdentity } from '../../loop/scope.js'
 import type { SessionImpl } from '../../step/session.js'
 import { approveReceiptArtifacts } from './context-artifact-approval.js'
+import { bindRetentionArchive, receiptAttempt, retentionRecord } from './tool-result-records.js'
 
 /** Only approve the final text blocks in the settled receipt. Artifact locators
  * alone convey no approval over the object they name. The ledger computes its
@@ -14,9 +15,10 @@ export async function contextReceipt(
   events: EventInput[],
   effectId: string,
   deps?: readonly AuthDep[],
+  approved = true,
 ) {
   const pins = s.d.log.contextIdentity?.metadata.contextPipeline
-  if (!pins) return {}
+  if (!pins || (pins.results === 'typed' && !approved)) return {}
   const index = events.findIndex((e) => e.type === 'tool/result')
   if (index < 0) return {}
   if (!deps?.length) throw new CoreError('E_RELATION', 'context receipt lacks input provenance')
@@ -31,7 +33,40 @@ export async function contextReceipt(
     return [{ block, byteBounds: [0, bytes.length] as const, spanSha: sha256Hex(b.text), deps }]
   })
   const staged = await approveReceiptArtifacts(s, row, effectId, deps)
-  const evidence = [...inline, ...staged.evidence]
+  const attempt = receiptAttempt(s, (row.data as { toolUseId: string }).toolUseId)
+  const object = attempt?.archiveDigest
+  const archived = object
+    ? staged.evidence.findIndex((e) => e.artifact.objectSha === object)
+    : staged.evidence.length && !attempt?.archiveFailed
+      ? 0
+      : -1
+  const record =
+    pins.results === 'typed'
+      ? retentionRecord(
+          s,
+          row,
+          deps,
+          archived >= 0 ? inline.length + archived : -1,
+          pins.refs === 'scoped-v1',
+        )
+      : undefined
+  const selected = record?.evidence ?? []
+  const evidence = [
+    ...inline,
+    ...staged.evidence,
+    ...selected
+      .filter(
+        (span) =>
+          !inline.some(
+            (b) =>
+              b.block === span.block &&
+              b.byteBounds[0] === span.bytes[0] &&
+              b.byteBounds[1] === span.bytes[1],
+          ),
+      )
+      .map((span) => ({ block: span.block, byteBounds: span.bytes, spanSha: span.spanSha, deps })),
+  ]
+  if (record) events.push(record.event)
   const log = (sessionIdentity(s) as SessionImpl).d.log
   const authority = createContextAppendAuthority(log, new Map([[row.id, { effectId, evidence }]]))
   if (pins.refs === 'scoped-v1' && evidence.length) {
@@ -60,5 +95,9 @@ export async function contextReceipt(
 export function numberReceiptRefs(s: SessionImpl, rows: EventInput[]) {
   if (!rows.some((r) => r.type === 'tool/result')) return
   const ref = rows.find((r) => r.type === 'x/core/context-ref-batch')
-  if (ref) (ref.data as { batch: number }).batch = s.d.log.contextRefHighWater(s.lane) + 1
+  if (ref) {
+    const batch = s.d.log.contextRefHighWater(s.lane) + 1
+    ;(ref.data as { batch: number }).batch = batch
+    bindRetentionArchive(rows, batch)
+  }
 }

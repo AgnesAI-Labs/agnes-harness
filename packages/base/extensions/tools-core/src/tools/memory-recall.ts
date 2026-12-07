@@ -18,6 +18,7 @@ export const memoryRecallTool = defineTool({
     'Search learned memory for relevant preferences and notes. Each match includes its file and line range.',
   parameters: MemoryRecallParams,
   meta: {
+    resultPolicy: { volatility: 'volatile', rereadCost: 'cheap', maxAgeMs: 0 },
     isReadOnly: true,
     isDestructive: false,
     isConcurrencySafe: true,

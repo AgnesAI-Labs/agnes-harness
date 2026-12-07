@@ -2,13 +2,14 @@ import { type OpStateObj, type ToolCallState, withPhase } from '@agnes/core-comm
 import { CoreError, type EventInput } from '@agnes/core-common/types'
 import { type EffectHandle, effectOutcome } from '@agnes/core-effects/effects/effect'
 import type { ExecuteAttempt } from '@agnes/core-effects/effects/execute-permits'
-import { toLedgerContent } from '@agnes/core-effects/effects/tool-result'
+import { finalRetention, toLedgerContent } from '@agnes/core-effects/effects/tool-result'
 import type { ToolResult } from '@agnes/extension-api'
 import type { Actor, ArtifactRef, ContentBlock, ResolvedToolCallPolicy } from '@agnes/protocol'
 import { deferredEffectId } from '../../step/deferred.js'
 import type { SessionImpl } from '../../step/session.js'
+import { reviewedArchive } from './context-artifact-approval.js'
 import { contextReceipt } from './context-receipt.js'
-import { toolResultRecords } from './tool-result-records.js'
+import { receiptAttempt, toolResultRecords } from './tool-result-records.js'
 import type { PlannedCall } from './tools.js'
 
 /**
@@ -112,7 +113,7 @@ type ToolSettlement = {
 
 export function settlementRows(
   s: SessionImpl,
-  { call, effect, recordedResult, settledDispatchPhase, deferred, cancelled }: ToolSettlement,
+  settlement: ToolSettlement,
   details: {
     policy: ResolvedToolCallPolicy
     identifiedLoopCall: boolean
@@ -122,6 +123,15 @@ export function settlementRows(
   },
 ): EventInput[] {
   const { policy, identifiedLoopCall, attachmentRead, decisionId, hasDeferredMarker } = details
+  const { call, effect, settledDispatchPhase, deferred, cancelled } = settlement
+  const retention = receiptAttempt(s, call.toolUseId)
+  if (retention?.observedAt && !cancelled && !deferred) {
+    settlement.recordedResult = {
+      ...settlement.recordedResult,
+      content: finalRetention(settlement.recordedResult.content, retention),
+    }
+  }
+  const recordedResult = settlement.recordedResult
   return deferred
     ? [
         s.ev(
@@ -143,6 +153,8 @@ export function settlementRows(
           s,
           {
             toolUseId: call.toolUseId,
+            ...(retention?.declared ? { resultPolicy: retention.policy } : {}),
+            ...(retention?.cut ? { partial: true } : {}),
             content: toLedgerContent(
               cancelled
                 ? [
@@ -225,20 +237,55 @@ export async function commitToolSettlement(
   )
     return write()
   row.id ??= s.d.ids.ulid()
-  return publication(
-    { session: s.key, incarnation: identity.incarnation, lane: s.lane, effectId: effect.effectId },
-    row,
-    () =>
-      write(
+  const scope = { session: s.key, incarnation: identity.incarnation, lane: s.lane, effectId: effect.effectId }
+  const attemptState = receiptAttempt(s, settlement.call.toolUseId)
+  const original = row.data as { content: ContentBlock[]; artifactRefs?: ArtifactRef[] }
+  const keepInline = attemptState && (attemptState.declared || attemptState.cut)
+  if (keepInline && !attemptState.cut) return write()
+  if (keepInline && ((original.artifactRefs?.length ?? 0) >= 64 || original.content.length >= 256))
+    return write()
+  // Only the final reviewed block enters publication. Keeping the inline view independent
+  // of the store also lets a partial approval disclose just its own selected bytes.
+  const candidate = keepInline
+    ? original.content.find((b) => b.type === 'text' && Buffer.byteLength(b.text) > 8192)
+    : undefined
+  if (keepInline && !candidate) return write()
+  const stageRow = candidate ? { ...row, data: { content: [candidate] } } : row
+  let started = false
+  try {
+    return await publication(scope, stageRow, async () => {
+      started = true
+      if (candidate && attemptState) {
+        const approved = stageRow.data as typeof original
+        const link = approved.content[0]
+        if (
+          candidate.type === 'text' &&
+          link?.type === 'resource_link' &&
+          approved.artifactRefs?.length &&
+          (await reviewedArchive(s, effect.effectId, stageRow, candidate.text))
+        ) {
+          attemptState.archiveDigest = approved.artifactRefs[0]!.sha256
+          row.data = {
+            ...original,
+            content: [...original.content, link],
+            artifactRefs: [...(original.artifactRefs ?? []), ...approved.artifactRefs],
+          }
+        } else {
+          delete attemptState.archiveDigest
+          row.data = original
+          attemptState.archiveFailed = true
+        }
+      }
+      const receipt = row.data as typeof original
+      return write(
         resultRows.map((event) => {
           if (event.type !== 'x/core/tool-response') return { ...event }
-          const receipt = row.data as { content: ContentBlock[]; artifactRefs?: ArtifactRef[] }
-          const content = recordedResult.content.map((block, i) => {
-            if (block.type !== 'text') return block
-            const final = receipt.content[i]
-            if (final?.type === 'text') return { type: 'text' as const, text: final.text }
+          const content = receipt.content.map((final, i) => {
+            if (final.type === 'text') return { type: 'text' as const, text: final.text }
+            const initial = recordedResult.content[i]
+            if (initial && initial.type !== 'text') return initial
             const ref =
-              final?.type === 'resource_link' &&
+              final.type === 'resource_link' &&
               receipt.artifactRefs?.find(
                 (r) => final.uri === 'artifact://' + r.sha256 && final.mimeType === r.mime,
               )
@@ -252,8 +299,15 @@ export async function commitToolSettlement(
             header,
           )
         }),
-      ),
-  )
+      )
+    })
+  } catch (error) {
+    // A storage failure before the writer ran cannot have committed a settlement.
+    if (started) throw error
+    if (attemptState) attemptState.archiveFailed = true
+    row.data = original
+    return write()
+  }
 }
 
 async function writeSettlement(
@@ -265,7 +319,12 @@ async function writeSettlement(
   verifierSignal: EventInput,
   deps?: readonly import('@agnes/core-common/context-pipeline').AuthDep[],
 ) {
-  const options = await contextReceipt(s, resultRows, effect.effectId, deps)
+  const approved =
+    !cancelled &&
+    !failed &&
+    !recordedResult.isError &&
+    (verifierSignal.data as { verdict?: string }).verdict === 'pass'
+  const options = await contextReceipt(s, resultRows, effect.effectId, deps, approved)
   if (settledDispatchPhase === 'may_have_sent') {
     // A workspace/Host call that threw after dispatch keeps the transport fact while preserving
     // the long-standing ordinary tool error contract. It cannot enter `responded`, whose schema

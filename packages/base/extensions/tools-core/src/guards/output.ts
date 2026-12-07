@@ -219,11 +219,51 @@ const collapseNotice = (ctx: Pick<ToolContext, 'tools'>, ref: ArtifactRef, captu
 
 const lineCount = (text: string): number => (text === '' ? 0 : text.split('\n').length)
 
+// The trusted invocation owns the budget and policy. A source guard can request a bounded
+// view, but receives neither a quarantine handle nor a capability to publish the observation.
+const resultGuard = Symbol.for('agnes.context.resultGuard.v1')
+type SourceGuard = (
+  content: ToolResult['content'],
+  force?: boolean,
+  transport?: { extraBytes: number; original: ToolResult['content'] },
+) => Promise<{
+  content: ToolResult['content']
+  cut: boolean
+}>
+const typedGuard = (ctx: ToolContext) => (ctx as ToolContext & { [resultGuard]?: SourceGuard })[resultGuard]
+
+async function typedText(guard: SourceGuard, text: string, opts: GuardOptions): Promise<GuardedOutput> {
+  const lines = lineCount(text)
+  const result = await guard([{ type: 'text', text }], lines > OUTPUT_LIMITS.maxLines)
+  if (!result.cut && opts.captureLimitBytes === undefined) return { text, truncated: false }
+  const parts = result.content.flatMap((b) => (b.type === 'text' ? [b.text] : []))
+  const body = parts.join('\n')
+  let head = 0,
+    tail = 0
+  while (head < body.length && body[head] === text[head]) head++
+  while (tail < body.length - head && body[body.length - 1 - tail] === text[text.length - 1 - tail]) tail++
+  return {
+    text: body,
+    truncated: true,
+    kept: { head, tail },
+    truncation: {
+      totalBytes: byteLength(text),
+      totalLines: lines,
+      shownBytes: byteLength(text.slice(0, head)) + byteLength(text.slice(text.length - tail)),
+      shownLines: lineCount(text.slice(0, head)) + lineCount(text.slice(text.length - tail)),
+      storedBytes: 0,
+      ...(opts.captureLimitBytes === undefined ? {} : { captureLimitBytes: opts.captureLimitBytes }),
+    },
+  }
+}
+
 export async function guardOutput(
   ctx: ToolContext,
   text: string,
   opts: GuardOptions = {},
 ): Promise<GuardedOutput> {
+  const guard = typedGuard(ctx)
+  if (guard) return typedText(guard, text, opts)
   const original = text
   let collapseRef: ArtifactRef | undefined
   if (opts.collapse && ctx.collapseRepeatedOutput) {
@@ -354,6 +394,35 @@ export async function guardOutputSet(
   input: readonly GuardedBlock[],
   opts: { mime?: string } = {},
 ): Promise<GuardedSet> {
+  const guard = typedGuard(ctx)
+  if (guard) {
+    const blocks: ToolResult['content'] = []
+    const original = input.map((block) =>
+      block.kind === 'text' ? { type: 'text' as const, text: block.text } : block.content,
+    )
+    let omitted = 0,
+      physical = 0,
+      extraBytes = 0
+    for (const [i, block] of input.entries()) {
+      if (block.kind === 'passthrough') {
+        if (
+          !Number.isSafeInteger(block.bytes) ||
+          block.bytes < 0 ||
+          physical + block.bytes > ctx.outputMaxBytes
+        ) {
+          omitted++
+          continue
+        }
+        physical += block.bytes
+        // The private guard already charges the block's JSON representation.
+        extraBytes += Math.max(0, block.bytes - byteLength(JSON.stringify(block.content)))
+      }
+      blocks.push(original[i]!)
+    }
+    if (omitted) blocks.push({ type: 'text', text: `[Partial tool output: omitted ${omitted} blocks.]` })
+    const result = await guard(blocks, omitted > 0, { extraBytes, original })
+    return { blocks: result.content, omitted }
+  }
   const blocks: ToolResult['content'] = []
   const callLimit = callOutputLimitBytes(ctx)
   let remaining = callLimit

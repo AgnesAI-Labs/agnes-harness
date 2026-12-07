@@ -26,6 +26,7 @@ export type ContextArtifactPort = ((binding: Binding) => Promise<
     }
   | undefined
 >) & {
+  stage?(scope: Pick<Binding, 'session' | 'incarnation' | 'lane' | 'effectId'>, text: string): Promise<void>
   withSettlement?<T>(
     scope: Pick<Binding, 'session' | 'incarnation' | 'lane' | 'effectId'>,
     receipt: EventInput,
@@ -98,7 +99,15 @@ export async function approveReceiptArtifacts(
       } else if (codec !== 'utf8' || block !== 0 || !mime?.startsWith('text/')) invalid()
       else decoder.decode(plain)
       const [lo, hi] = staged.bytes
-      if (hi > plain.length || sha256Hex(decoder.decode(plain.subarray(lo, hi))) !== staged.spanSha) invalid()
+      // Even an empty span must start and end on a UTF-8 code point boundary.
+      const boundary = (offset: number) => offset === plain.length || ((plain[offset] ?? 0) & 0xc0) !== 0x80
+      if (
+        hi > plain.length ||
+        !boundary(lo) ||
+        !boundary(hi) ||
+        sha256Hex(plain.subarray(lo, hi)) !== staged.spanSha
+      )
+        invalid()
       checks.push(() => staged.current())
       evidence.push({
         block,
@@ -109,4 +118,25 @@ export async function approveReceiptArtifacts(
       })
     }
   return { evidence, check }
+}
+
+/** A quarantined object has no authority. Even a Host publication must match the final
+ * reviewed text and the live, receipt-bound selection before a locator can enter that row. */
+export async function reviewedArchive(s: SessionImpl, effectId: string, row: EventInput, text: string) {
+  const data = row.data as { artifactRefs?: Attachment[] }
+  const ref = data.artifactRefs?.[0]
+  if (
+    !ref ||
+    data.artifactRefs?.length !== 1 ||
+    ref.mime !== 'text/plain' ||
+    ref.size !== Buffer.byteLength(text) ||
+    ref.sha256 !== sha256Hex(text)
+  )
+    return false
+  try {
+    const selection = await approveReceiptArtifacts(s, row, effectId, [])
+    return selection.evidence.length === 1
+  } catch {
+    return false
+  }
 }

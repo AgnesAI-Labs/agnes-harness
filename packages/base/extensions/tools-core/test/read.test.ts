@@ -148,6 +148,7 @@ describe('read', () => {
 
   it('declares itself read-only, replay-safe and never in need of approval', () => {
     expect(readTool.meta).toEqual({
+      resultPolicy: { volatility: 'volatile', rereadCost: 'cheap', maxAgeMs: 0 },
       isReadOnly: true,
       isDestructive: false,
       isConcurrencySafe: true,
