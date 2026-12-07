@@ -1,4 +1,5 @@
 import type { RequestBody } from '@agnes/protocol'
+import { sha256Hex } from '../../hash.js'
 
 type Json = Record<string, unknown>
 type Block = Json & { type?: unknown; text?: unknown }
@@ -111,5 +112,126 @@ export function keepCacheBreakpointOnHistory(api: string, payload: unknown, req:
   for (let i = messages.length - count - 1; i >= 0; i--) {
     const message = messages[i]
     if (isObject(message) && marks.put(message, mark)) return
+  }
+}
+
+// Only these provider field names cross the observer boundary. Paths into tool arguments,
+// reasoning, media or arbitrary user objects stay private to this comparison.
+type Field =
+  | 'scope'
+  | 'system'
+  | 'tools'
+  | 'messages'
+  | 'media'
+  | 'thinking-replay'
+  | 'cache-breakpoint'
+  | 'output-cap'
+  | 'other'
+export type PhysicalPrefix = {
+  attemptId: string
+  sentHash: string
+  commonPrefixBytes: number | null
+  firstDifference: Field | 'unknown' | 'identical'
+  fields: Partial<Record<Field, string>>
+}
+function fieldFor(key: string, parent: Field): Field {
+  if (['cache_control', 'cachePoint'].includes(key)) return 'cache-breakpoint'
+  if (['reasoning_content', 'reasoning', 'thinking', 'signature', 'encrypted_content'].includes(key))
+    return 'thinking-replay'
+  if (['image_url', 'image', 'inlineData', 'input_image'].includes(key)) return 'media'
+  if (parent !== 'other') return parent
+  if (['messages', 'input', 'contents'].includes(key)) return 'messages'
+  if (['system', 'instructions', 'systemInstruction'].includes(key)) return 'system'
+  if (['tools', 'toolConfig'].includes(key)) return 'tools'
+  if (['max_tokens', 'max_completion_tokens', 'max_output_tokens'].includes(key)) return 'output-cap'
+  if (key === 'model') return 'scope'
+  return parent
+}
+
+/** Classify bytes in the actual serializer order. Noncompact JSON still gets an exact byte LCP,
+ * with unknown attribution when its encoding cannot be reproduced. */
+function payloadFields(bytes: Uint8Array) {
+  const json = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+  const payload: unknown = JSON.parse(json)
+  const compact = JSON.stringify(payload) === json
+  const encoder = new TextEncoder()
+  let offset = 0
+  const parts: Partial<Record<Field, string[]>> = {}
+  const ranges: { end: number; field: Field }[] = []
+  const add = (s: string, field: Field) => {
+    offset += encoder.encode(s).length
+    if (ranges.at(-1)?.field === field) ranges[ranges.length - 1]!.end = offset
+    else ranges.push({ end: offset, field })
+    const part = parts[field] ?? []
+    part.push(s)
+    parts[field] = part
+  }
+  function visit(value: unknown, field: Field) {
+    if (Array.isArray(value)) {
+      add('[', field)
+      for (const [i, item] of value.entries()) {
+        if (i) add(',', field)
+        visit(item, field)
+      }
+      add(']', field)
+    } else if (isObject(value)) {
+      if (value.role === 'system' || value.role === 'developer') field = 'system'
+      if (value.type === 'thinking' || value.type === 'reasoning') field = 'thinking-replay'
+      if (value.type === 'image' || value.type === 'input_image') field = 'media'
+      add('{', field)
+      for (const [i, [k, v]] of Object.entries(value).entries()) {
+        const child = fieldFor(k, field)
+        if (i) add(',', child)
+        add(JSON.stringify(k) + ':', child)
+        visit(v, child)
+      }
+      add('}', field)
+    } else add(JSON.stringify(value), field)
+  }
+  visit(payload, 'other')
+  const fields = Object.fromEntries(Object.entries(parts).map(([k, v]) => [k, sha256Hex(v.join(''))]))
+  return { fields, ranges: compact ? ranges : [] }
+}
+
+/** Bounded, adapter-local adjacent physical sends. Eviction and unobservable transports yield unknown. */
+export class PhysicalPrefixObserver {
+  private previous = new Map<string, { bytes: Uint8Array; route: string; model: string }>()
+  observe(
+    key: string,
+    route: string,
+    model: string,
+    attemptId: string,
+    bytes: Uint8Array,
+    sentHash: string,
+  ): PhysicalPrefix {
+    const previous = this.previous.get(key)
+    this.previous.delete(key)
+    const unknown: PhysicalPrefix = {
+      attemptId,
+      sentHash,
+      fields: {},
+      commonPrefixBytes: null,
+      firstDifference: 'unknown',
+    }
+    // Bounds apply to observation only. Larger payloads still reach the provider.
+    if (bytes.byteLength > 2 * 1024 * 1024) return unknown
+    try {
+      const { fields, ranges } = payloadFields(bytes)
+      this.previous.set(key, { bytes, route, model })
+      if (this.previous.size > 8) this.previous.delete(this.previous.keys().next().value!)
+      if (!previous) return { ...unknown, fields }
+      let i = 0
+      const length = Math.min(bytes.length, previous.bytes.length)
+      while (i < length && bytes[i] === previous.bytes[i]) i++
+      const firstDifference =
+        previous.route !== route || previous.model !== model
+          ? 'scope'
+          : i === bytes.length && i === previous.bytes.length
+            ? 'identical'
+            : (ranges.find((r) => i < r.end)?.field ?? 'unknown')
+      return { attemptId, sentHash, fields, commonPrefixBytes: i, firstDifference }
+    } catch {
+      return unknown
+    }
   }
 }

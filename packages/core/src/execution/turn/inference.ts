@@ -1,9 +1,17 @@
 import { guardRecapMessage, recapTurnScope } from '../../child/recap-validator.js'
+import {
+  admittedAssembly,
+  assemblyObservation,
+  attachAssembly,
+  planDisclosure,
+} from '../../request/assembly-snapshot.js'
 import { attachmentOmittedThrough, attachmentSurface } from '../../request/attachment-surface.js'
-import { freezeContextHistory } from '../../request/context-history.js'
+import { type ContextHistory, freezeContextHistory } from '../../request/context-history.js'
+import { usesLayeredAssembly } from '../../request/context-layers.js'
 import { bindPreparedWire, rememberHistory } from '../../request/context-send.js'
+import { toolFilterRule } from '../../step/tool-filter.js'
 import { estimateTokens } from '../model-tokens.js'
-import { recordRequestComposition } from '../request-composition.js'
+import { observePrefixAttempts, recordRequestComposition } from '../request-composition.js'
 import { freezeRequestMedia, freezeRequestModel } from './request-freeze.js'
 
 export { estimateTokens } from '../model-tokens.js'
@@ -226,6 +234,7 @@ export async function assembleRequestPrefix(
   s: SessionImpl,
   ctx: OpContext,
   triggerSeq: number,
+  history?: ContextHistory,
 ): Promise<{
   merged: Merged
   disclosed: DeriveInput['disclosed']
@@ -242,7 +251,16 @@ export async function assembleRequestPrefix(
       .filter((o) => o.contribute)
       .map((o) => ({ op: o.name, ...(o.contribute as NonNullable<typeof o.contribute>)(ctx) })),
   ]
-  const deferred = deferredToolsSection(ctx.snapshot.defs)
+  const layered = usesLayeredAssembly(s)
+  const catalog = layered
+    ? ctx.snapshot.defs.filter(
+        (tool) =>
+          modelVisibleTool(tool, s.computerUseAllowed(ctx.model)) &&
+          !toolFilterRule(s.toolFilter, tool.name) &&
+          !disclosureRestriction(s, tool),
+      )
+    : ctx.snapshot.defs
+  const deferred = deferredToolsSection(catalog, layered)
   if (deferred) contribs.push({ op: 'core:deferred-tools', promptSections: [deferred] })
   const memory = await s.d.memory?.snapshot(ctx.state?.meta.turn ?? 0)
   if (memory) {
@@ -290,7 +308,9 @@ export async function assembleRequestPrefix(
   for (const conflict of merged.conflicts) await s.diag('contribute-conflict', conflict)
   if (t.preload === undefined) t.preload = (await preloadRuntimeSection(s, triggerSeq)) ?? null
   const preloaded = t.preload
-  const permitted = new Set(ctx.disclosed)
+  const permitted = new Set(
+    layered ? ctx.disclosed.filter((name) => catalog.some((tool) => tool.name === name)) : ctx.disclosed,
+  )
   merged.tools = merged.tools.filter((name) => permitted.has(name))
   // Cache ordinary context hooks for identical assembly inputs; opted-in contributors refresh. Current-prompt
   // matching and the selected Skill body remain Host-private until their note lands.
@@ -300,6 +320,9 @@ export async function assembleRequestPrefix(
     s.preset.name,
     s.preset.disclosure,
     t.snapshot.hash,
+    ...(layered && history
+      ? [history.incarnation, history.lane, history.rendererPolicyHash, history.authEpoch, t.nonce]
+      : []),
     sha256Hex(canonicalJson(merged.sections)),
   ])
   const hookContext =
@@ -467,7 +490,7 @@ export async function prepareInferenceRequest(
   if (!op || !t) throw new CoreError('E_RELATION', 'Request preparation requires an accepted input')
   const history = await freezeContextHistory(s)
   const tailNote = loopTailNote(options)
-  await restoreToolDisclosure(s)
+  await restoreToolDisclosure(s, history)
   await restoreToolArgumentRecovery(s)
   const attempt = op.phase.kind === 'inference' ? op.phase.gen.attempt : 0
   const step = op.step + 1
@@ -499,10 +522,21 @@ export async function prepareInferenceRequest(
   // go out rather than having to recompute either one itself.
   await runSlot(s, 'before-inference', ctx)
   const { merged, disclosed, additionalContext, untrustedContext, preloaded, memoryRevision } =
-    await assembleRequestPrefix(s, ctx, op.meta.triggerSeq)
+    await assembleRequestPrefix(s, ctx, op.meta.triggerSeq, history)
   // A loop's own message list is not the ledger surface, so a row written for it would never be read.
   if (!options.messages) await appendHookData(s, untrustedContext)
   const { surface, imageIndices } = await attachmentSurface(s, loopRequestHistory(s, merged, options))
+  const assembly = planDisclosure(
+    s,
+    ctx,
+    history,
+    merged,
+    inlineImageModel,
+    surface.map((node) => node.seq),
+  )
+  const offeredDefs = assembly
+    ? assembly.plan.offered.map((name) => ctx.snapshot.byName.get(name)!)
+    : disclosed
   const mediaRuntime = s.d.requestMedia
   const frozen = mediaRuntime
     ? await freezeRequestMedia(s, mediaRuntime, op, t, step, attempt, surface, modelInput)
@@ -527,11 +561,11 @@ export async function prepareInferenceRequest(
     inlineImages: {
       model: inlineImageModel,
       selectedImageIndices: imageIndices,
-      canRead: Boolean(s.d.requestMedia && disclosed.some((tool) => tool.name === 'read')),
+      canRead: Boolean(s.d.requestMedia && offeredDefs.some((tool) => tool.name === 'read')),
     },
     merged,
     surface,
-    disclosed,
+    disclosed: offeredDefs,
     ...(await historyFacts(s, surface)),
     model: {
       slot,
@@ -573,10 +607,10 @@ export async function prepareInferenceRequest(
   }
   out = await beforeLoopModelRequest(s, withLoopSampling(out, options), slot, attempt)
   return rememberHistory(
-    prepareToolAvailability(
-      { ...out, stamp },
-      { imageInput: computerUseAllowed, defaultSelection: options.tools === undefined },
-    ),
+    prepareToolAvailability(attachAssembly({ ...out, stamp }, assembly), {
+      imageInput: computerUseAllowed,
+      defaultSelection: options.tools === undefined,
+    }),
     history,
   )
 }
@@ -741,6 +775,7 @@ export async function admitInferenceRequest(
     await s.endTurn('aborted')
     return { phase: 'terminal', reason: 'aborted' }
   }
+  admittedAssembly(initial, out)
   bindToolAvailability(initial, wire)
   bindPreparedWire(wire, initial)
   return { output: out, wire, calibration: cal }
@@ -818,7 +853,7 @@ export async function runInference(s: SessionImpl): Promise<StepOutcome> {
   const { effect, header, effectIntentSeq, headerSeq } = await releaseTreeReservationOnError(s, async () => {
     const effect = s.effects.start({ kind: 'inference', replay: 'never', slot })
     const header: RequestHeaderData = out.header
-    const writesHeader = !t.lastHeader || !headerEquals(t.lastHeader, header)
+    const writesHeader = !!assemblyObservation(out) || !t.lastHeader || !headerEquals(t.lastHeader, header)
     const headerEvent = writesHeader ? s.ev('request/header', header) : undefined
     const pre: EventInput[] = [
       ...(await turnMcpBaselineEvent(s, requestPendingMcpCatalog(out.request)).then((event) =>
@@ -862,7 +897,9 @@ export async function runInference(s: SessionImpl): Promise<StepOutcome> {
   })
 
   const sessionSignal = s.ac.signal
+  const prefixAttempts = observePrefixAttempts(s, out, step)
   const execution = new ModelExecution(s, {
+    ...(prefixAttempts ? { transport: prefixAttempts.transport } : {}),
     wire,
     header,
     effect,
@@ -1064,6 +1101,7 @@ export async function runInference(s: SessionImpl): Promise<StepOutcome> {
   // has ended but before the settlement is written would otherwise take the whole text with it.
   const settle = async (): Promise<StepOutcome> => {
     cancelFlushTimer()
+    await prefixAttempts?.record()
     try {
       await flush()
     } finally {

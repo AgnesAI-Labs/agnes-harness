@@ -39,8 +39,9 @@ function groupLine(label: string, names: readonly string[]): { name: string; des
 }
 
 /** Live turn catalog, including loaded deferred tools so discovery does not churn the cached prefix. */
-export function deferredToolsSection(defs: readonly ToolDef[]): PromptSection | undefined {
+export function deferredToolsSection(defs: readonly ToolDef[], layered = false): PromptSection | undefined {
   const deferred = defs.filter((tool) => tool.meta.deferLoading === true && modelVisibleTool(tool, true))
+  if (layered) return groupedCatalog(deferred)
   const groups = new Map<string, string[]>()
   for (const tool of deferred) {
     const label = tool.meta.discoveryGroup
@@ -77,5 +78,59 @@ export function deferredToolsSection(defs: readonly ToolDef[]): PromptSection | 
     order: 155,
     source: 'core',
     text: PREFIX + lines.join('') + note + SUFFIX,
+  }
+}
+
+/** Shrink the most costly group first. Small groups keep every name for as long as space allows. */
+function groupedCatalog(defs: readonly ToolDef[]): PromptSection | undefined {
+  if (!defs.length) return
+  const groups = new Map<string, ToolDef[]>()
+  for (const tool of defs) {
+    const label = tool.meta.discoveryGroup ?? ''
+    const group = groups.get(label) ?? []
+    group.push(tool)
+    groups.set(label, group)
+  }
+  const lines = [...groups]
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .map(([label, group]) => {
+      const tools = group.sort((a, b) => (a.name < b.name ? -1 : 1))
+      const heading = label ? label + '\n' : ''
+      const names = tools.map((t) => t.name).join(', ')
+      const full = heading + tools.map((t) => t.name + ' — ' + sentence(t.description)).join('\n') + '\n'
+      return {
+        count: tools.length,
+        text: full,
+        size: bytes(full),
+        names: heading + names + '\n',
+        omitted: heading + 'omitted ' + tools.length + ' deferred tools; use tool_search\n',
+      }
+    })
+  let size = bytes(PREFIX + SUFFIX) + lines.reduce((sum, l) => sum + l.size, 0)
+  for (const format of ['names', 'omitted'] as const) {
+    for (const row of [...lines].sort((a, b) => b.size - a.size)) {
+      if (size <= MAX_BYTES) break
+      const next = bytes(row[format])
+      if (next >= row.size) continue
+      size += next - row.size
+      row.size = next
+      row.text = row[format]
+    }
+  }
+  // Even the group labels can exceed the entire budget. Retain the cheapest groups intact.
+  let omitted = 0
+  let footer = ''
+  for (const row of [...lines].sort((a, b) => b.size - a.size)) {
+    if (size + bytes(footer) <= MAX_BYTES) break
+    size -= row.size
+    row.text = ''
+    omitted += row.count
+    footer = 'omitted ' + omitted + ' deferred tools; use tool_search\n'
+  }
+  return {
+    id: 'core:deferred-tools',
+    order: 155,
+    source: 'core',
+    text: PREFIX + lines.map((r) => r.text).join('') + footer + SUFFIX,
   }
 }

@@ -580,3 +580,19 @@ it('offers explicit session names without adding discovery authority or changing
     await session.close()
   }
 })
+
+it('preserves every name of a small group when the layered catalog folds a large one', () => {
+  const tool = readTool() as ToolDef
+  const defs = Array.from({ length: 600 }, (_, i) => ({
+    ...tool,
+    name: 'large_group_tool_' + i,
+    description: '界'.repeat(200),
+    meta: { ...tool.meta, deferLoading: true, discoveryGroup: 'large' },
+  }))
+  defs.push({ ...defs[0]!, name: 'history_read', meta: { ...defs[0]!.meta, discoveryGroup: 'history' } })
+  const text = deferredToolsSection(defs, true)!.text
+  expect(new TextEncoder().encode(text).length).toBeLessThanOrEqual(8192)
+  expect(text).toContain('history_read')
+  expect(text).toContain('omitted 600 deferred tools; use tool_search')
+  expect(deferredToolsSection(defs.reverse(), true)?.text).toBe(text)
+})

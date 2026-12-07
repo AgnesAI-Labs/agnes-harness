@@ -601,3 +601,25 @@ it('commits the newest ticket once when a duplicate races it and an older candid
   await s.runCompaction()
   expect(observed).toEqual([s.surface().find((n) => n.kind === 'summary')!.seq])
 })
+
+it('replays primary prefix epochs from committed headers across reopen and authority changes', async () => {
+  const { session, revoke, open } = await fixture()
+  const send = async (s: typeof session) => {
+    await s.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'read status' }] })
+    await s.run({ until: 'turn-end', signal: new AbortController().signal })
+  }
+  await send(session)
+  await send(session)
+  await session.close()
+  revoke()
+  const { session: reopened } = await open()
+  cleanup.push(() => reopened.close())
+  await send(reopened)
+  const rows = await reopened.scan({ type: 'x/core/context-breakdown', toSeq: reopened.lastSeq })
+  const diagnostics = rows.flatMap(
+    (row) =>
+      (row.data as import('@agnes/core-common/context-diagnostics').ContextBreakdownDiag).diagnostics ?? [],
+  )
+  expect(diagnostics.filter((d) => d.decision === 'auth-epoch').map((d) => d.prefixEpoch)).toEqual([1, 1, 2])
+  expect(diagnostics.filter((d) => d.decision === 'physical-prefix')).toHaveLength(3)
+})

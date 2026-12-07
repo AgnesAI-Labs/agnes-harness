@@ -159,6 +159,7 @@ export class PiTerminalEvidence {
   private readonly finishReasons: string[] = []
   private inputTotal: number | null = null
   private output: number | null = null
+  private cachedRead: number | null = null
   private usages = 0
   constructor(private readonly api: string) {}
 
@@ -184,6 +185,10 @@ export class PiTerminalEvidence {
       if (usage) {
         this.usages++
         this.inputTotal = rawCount(usage.prompt_tokens)
+        this.cachedRead = rawCount(
+          usage.prompt_cache_hit_tokens ??
+            (usage.prompt_tokens_details as { cached_tokens?: unknown } | undefined)?.cached_tokens,
+        )
         this.output = rawCount(usage.completion_tokens)
       }
     } else if (
@@ -199,6 +204,9 @@ export class PiTerminalEvidence {
         )
       this.usages++
       this.inputTotal = rawCount(response?.usage?.input_tokens)
+      this.cachedRead = rawCount(
+        (response?.usage?.input_tokens_details as { cached_tokens?: unknown } | undefined)?.cached_tokens,
+      )
       this.output = rawCount(response?.usage?.output_tokens)
     } else if (this.api === 'anthropic-messages') {
       if (event.type === 'message_start') {
@@ -206,6 +214,7 @@ export class PiTerminalEvidence {
         const buckets = [u?.input_tokens, u?.cache_read_input_tokens, u?.cache_creation_input_tokens].map(
           rawCount,
         )
+        this.cachedRead = rawCount(u?.cache_read_input_tokens)
         this.inputTotal = buckets.every((n) => n !== null)
           ? rawCount(buckets.reduce((total, n) => total + n, 0))
           : null
@@ -230,6 +239,7 @@ export class PiTerminalEvidence {
         this.api === 'mistral-conversations'
           ? [...this.finishReasons]
           : [raw],
+      cachedRead: this.usages === 1 ? this.cachedRead : null,
       inputTotal: this.usages === 1 ? this.inputTotal : null,
       output: this.usages === 1 ? this.output : null,
     }

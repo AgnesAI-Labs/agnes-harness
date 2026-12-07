@@ -212,6 +212,15 @@ it.each(['stop', 'length', 'missing'])('records raw terminal and usage presence 
       finishReasons: [reason === 'missing' ? 'stop' : reason],
       inputTotal: reason === 'missing' ? null : 0,
       output: reason === 'missing' ? null : 1,
+      cachedRead: null,
+      physical: [
+        expect.objectContaining({
+          attemptId: attempts[0],
+          firstDifference: 'unknown',
+          sentHash: expect.stringMatching(/^[a-f0-9]{64}$/),
+          commonPrefixBytes: null,
+        }),
+      ],
     },
   ])
 })

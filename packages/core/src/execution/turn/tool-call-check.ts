@@ -4,6 +4,7 @@ import {
   type ResolvedToolPolicyEnvelope,
   resolveValidatedToolCallPolicy,
 } from '../../registry/tool-policy.js'
+import { usesLayeredAssembly } from '../../request/context-layers.js'
 import type { SessionImpl } from '../../step/session.js'
 import { toolArgumentError } from '../../step/tool-args.js'
 import {
@@ -48,7 +49,7 @@ export function checkModelToolCall(
     }
   if (!offered.has(call.name)) {
     const availability = toolAvailability(s, call.name)
-    if (availability.status === 'deferred')
+    if (availability.status === 'deferred' && !usesLayeredAssembly(s))
       return {
         refusal: {
           code: 'TOOL_NOT_DISCLOSED',
