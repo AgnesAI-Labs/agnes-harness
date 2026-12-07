@@ -3,22 +3,30 @@ import {
   type CompactionTicket,
   formatShortRef,
   type SourceBlock,
-  type StructuredSummaryV1,
   ticketId,
 } from '@agnes/core-common/context-pipeline'
 import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
 import { CoreError, type EventInput, type Seq } from '@agnes/core-common/types'
 import { createContextAppendAuthority } from '@agnes/core-ledger'
 import type { SurfaceNode } from '@agnes/core-ledger/project/surface'
+import { DEFAULT_JSON_DATA_MAX_BYTES } from '@agnes/protocol'
 import type { ContextRefBatchData } from '@agnes/protocol/gen/context-pipeline'
 import { sessionIdentity } from '../../loop/scope.js'
 import { type ContextHistory, freezeContextHistory } from '../../request/context-history.js'
-import { toMessage } from '../../request/render-history.js'
 import { structuredBlocks } from '../../request/structured-history.js'
 import { contextConfigHash } from '../../step/context-writer.js'
 import type { SessionImpl } from '../../step/session.js'
-import { estimateTokens } from '../model-tokens.js'
 import type { Attempt } from './compaction-commit.js'
+import type { Prefix } from './compaction-summary.js'
+import {
+  measureProjection,
+  receiptApprovals,
+  receiptStamps,
+  sourcePurpose,
+  sourceSpans,
+  summaryFacts,
+  summaryLanguage,
+} from './summary-fidelity.js'
 
 const hash = (obj: unknown) => sha256Hex(canonicalJson(obj))
 const surfaceStamp = (surface: readonly SurfaceNode[]) => hash(surface.map((n) => [n.seq, n.event.id]))
@@ -40,39 +48,31 @@ export async function startPlanning(s: SessionImpl) {
   if (!history) throw new CoreError('E_ENVELOPE', 'structured compaction requires history authority')
   return {
     stamps,
+    retained: receiptStamps(history),
     history,
     surface,
     trigger,
     tail: surfaceStamp(surface),
     room: 0,
     callHashes: new Map<number, string[]>(),
-    sizes: new Map<number, number>(),
+    budget: undefined as { prefix: Prefix; calls: Attempt['calls']; visible: number } | undefined,
   }
 }
 export type Planning = NonNullable<Awaited<ReturnType<typeof startPlanning>>>
 
 export function budgetPlanning(
-  s: SessionImpl,
   p: Planning,
   room: number,
-  args: ReadonlyMap<Seq, number>,
+  prefix: Prefix,
+  visible: number,
   calls: Attempt['calls'],
 ) {
   p.room = room
+  p.budget = { prefix, calls, visible }
   for (const call of calls) {
     const hashes = p.callHashes.get(call.assistantSeq) ?? []
     hashes.push(hash(call))
     p.callHashes.set(call.assistantSeq, hashes)
-  }
-  for (const n of p.surface) {
-    const message = toMessage(
-      n,
-      s.envelopeNonceFor(n.seq) ?? s.turn!.nonce,
-      s.envelopeCache,
-      false,
-      p.history,
-    )
-    p.sizes.set(n.seq, estimateTokens(canonicalJson(message.content)) + (args.get(n.seq) ?? 0))
   }
 }
 
@@ -82,13 +82,13 @@ async function sources(s: SessionImpl, p: Planning, seqs: readonly number[]) {
   for (const seq of seqs) {
     const row = p.history.rows.get(seq)
     if (!row) throw new CoreError('E_RELATION', 'missing physical context source')
-    const digest = await s.d.log.storage.integrityDigestAt?.(s.key, seq)
+    const digest = await s.d.log.storage.integrityDigestAt?.(row.origin.session, seq)
     if (!digest || !/^[0-9a-f]{64}$/.test(digest))
       throw new CoreError('E_RELATION', 'unverified source digest')
     roots.push(hash([row.origin, digest, p.callHashes.get(seq) ?? []]))
     const earlier = p.history.summaries.get(seq)?.summary
-    if (earlier) roots.push(hash(earlier))
     if (earlier) {
+      roots.push(hash(earlier))
       // Flatten original evidence before masking a previous structured summary. Re-read its
       // immutable bytes and verify the exact span; the old model prose cannot replace an owner quote.
       for (const old of earlier.sourceBlocks) {
@@ -103,18 +103,26 @@ async function sources(s: SessionImpl, p: Planning, seqs: readonly number[]) {
           throw new CoreError('E_RELATION', 'prior summary text is unavailable')
         const bytes = new TextEncoder().encode(block.text)
         if (
+          old.trust !== original.event.trust ||
+          sourcePurpose(original.event, old.block) !== old.purpose ||
           span[1]! > bytes.length ||
           sha256Hex(bytes.subarray(span[0], span[1])) !== old.spanSha ||
-          (await s.d.log.storage.integrityDigestAt?.(s.key, old.origin.seq)) !== old.objectDigest
+          (await s.d.log.storage.integrityDigestAt?.(old.origin.session, old.origin.seq)) !== old.objectDigest
         )
           throw new CoreError('E_RELATION', 'prior summary source changed')
         if (
           !blocks.some(
-            (b) => b.origin.seq === old.origin.seq && b.block === old.block && b.spanSha === old.spanSha,
+            (b) =>
+              b.origin.seq === old.origin.seq &&
+              b.block === old.block &&
+              b.bytes[0] === span[0] &&
+              b.bytes[1] === span[1] &&
+              b.spanSha === old.spanSha,
           )
         )
           blocks.push({ ...old, id: blocks.length + 1, bytes: [span[0]!, span[1]!], deps: p.history.deps })
       }
+      continue
     }
     const { event, origin } = row
     const content = (event.data as { content?: { type: string; text?: string }[] }).content ?? []
@@ -122,29 +130,33 @@ async function sources(s: SessionImpl, p: Planning, seqs: readonly number[]) {
       if (value.type !== 'text' || !value.text) continue
       const role =
         event.type === 'user/message' ? 'user' : event.type === 'tool/result' ? 'tool' : 'assistant'
-      blocks.push({
-        id: blocks.length + 1,
-        origin,
-        role,
-        trust: event.trust,
-        purpose:
-          event.origin === 'principal' && event.trust === 'trusted'
-            ? 'owner-task'
-            : role === 'assistant'
-              ? 'derived'
-              : 'material',
-        objectDigest: digest,
-        block,
-        bytes: [0, new TextEncoder().encode(value.text).length],
-        spanSha: sha256Hex(value.text),
-        deps: p.history.deps,
-      })
+      const purpose = sourcePurpose(event, block)
+      for (const span of sourceSpans(value.text, purpose))
+        blocks.push({
+          id: blocks.length + 1,
+          origin,
+          role,
+          trust: event.trust,
+          purpose,
+          objectDigest: digest,
+          block,
+          ...span,
+          deps: p.history.deps,
+        })
     }
   }
   return { blocks, sourceHash: hash(roots) }
 }
 
 export async function issueStructured(s: SessionImpl, p: Planning, a: Pick<Attempt, 'replace' | 'plan'>) {
+  const lastOwner = p.surface.findLastIndex(
+    (n) =>
+      n.kind === 'user' &&
+      n.event.origin === 'principal' &&
+      (n.event.data as { kind?: string }).kind !== 'runtime_context',
+  )
+  if (lastOwner >= 0 && p.surface.findIndex((n) => n.seq === a.replace.end) >= lastOwner)
+    throw new CoreError('E_ENVELOPE', 'selected range would mask the current owner turn')
   const { blocks, sourceHash } = await sources(s, p, a.replace.seqs)
   const basis = {
     ...p.stamps,
@@ -156,14 +168,9 @@ export async function issueStructured(s: SessionImpl, p: Planning, a: Pick<Attem
     authEpoch: p.history.authEpoch,
   }
   const selected = new Set(a.replace.seqs)
-  let span = 0,
-    tail = 0
-  for (const [seq, cost] of p.sizes) {
-    if (selected.has(seq)) span += cost
-    else tail += cost
-  }
-  const visible = Math.min(span - 1, p.room - tail)
-  const language = /[\u3400-\u9fff]/.test(a.plan.prompts.history) ? 'zh' : 'en'
+  if (!blocks.length || !p.budget) throw new CoreError('E_BUDGET', 'no mappable sources or primary budget')
+  const visible = p.budget.visible
+  const language = summaryLanguage(p.history, blocks, a.plan.customInstructions)
   const logicalId = hash([basis.incarnation, s.lane, p.trigger])
   p.history.check()
   const plan = s.contextWriter.issue(
@@ -176,11 +183,33 @@ export async function issueStructured(s: SessionImpl, p: Planning, a: Pick<Attem
     basis,
     logicalId,
   )
-  const issued = { p, blocks, plan, attemptIds: [] as string[], span, visible, selected }
-  const minimum = facts(issued, '…', true)
-  const content = structuredBlocks(p.history, p.stamps.baseUpto, { ...minimum, refTable: [] }, s.turn!.nonce)
-  if (estimateTokens(canonicalJson(content)) > visible || plan.maxSummaryTokens < 1)
-    throw new CoreError('E_BUDGET', 'retained history and protected summary exceed the primary window')
+  const approvals = await receiptApprovals(s, p, blocks)
+  const issued: Issued = {
+    p,
+    blocks,
+    plan,
+    attemptIds: [],
+    visible,
+    selected,
+    approvals,
+    archived: sourceRefs(s, p.history, blocks),
+  }
+  // Include a real first local citation (or its scoped ref), localized coverage and the envelope.
+  const id = blocks.find((b) => b.purpose !== 'owner-task')?.id ?? blocks[0]!.id
+  const minimum = summaryFacts(issued, (language === 'zh' ? '述' : 'A') + `[${id}]`, true)
+  const { modelBlock } = minimum
+  const { refs } = summaryRefs(s, issued, modelBlock.text, [id])
+  const refTable = [...refs].map(([source, ref], i) => ({ source, ref, provisionalId: i + 1 }))
+  const summary = { ...minimum, modelBlock, refTable }
+  if (new TextEncoder().encode(canonicalJson(summary)).length + 4096 > DEFAULT_JSON_DATA_MAX_BYTES)
+    throw new CoreError('E_BUDGET', 'summary evidence exceeds persistence budget')
+  const content = structuredBlocks(p.history, p.stamps.baseUpto, summary, s.turn!.nonce)
+  const { visibleTokens } = await measureProjection(s, issued, content)
+  issued.modelRoom = Math.min(
+    plan.maxSummaryTokens,
+    visible - visibleTokens + new TextEncoder().encode(modelBlock.text).length,
+  )
+
   return issued
 }
 export type Issued = {
@@ -188,8 +217,13 @@ export type Issued = {
   blocks: SourceBlock[]
   plan: ReturnType<SessionImpl['contextWriter']['issue']>
   attemptIds: string[]
-  span: number
   visible: number
+  archived: ReadonlyMap<number, string>
+  approvals: Awaited<ReturnType<typeof receiptApprovals>>
+  citable?: Set<number>
+  modelRoom?: number
+  excerpt?: boolean
+  modelText?: string
   selected: Set<number>
 }
 
@@ -223,7 +257,7 @@ function sourceRefs(s: SessionImpl, history: ContextHistory, blocks: SourceBlock
 /** A new ref is explicitly a selection of the derived companion. Reuse a receipt's
  * original selection where possible; the ledger derives both kinds of physical origin. */
 function summaryRefs(s: SessionImpl, issued: Issued, text: string, markers: number[]) {
-  const refs = sourceRefs(s, issued.p.history, issued.blocks)
+  const refs = new Map(issued.archived)
   const high = s.d.log.contextRefHighWater(s.lane)
   const entries: ContextRefBatchData['entries'] = []
   if (s.d.log.contextIdentity?.metadata.contextPipeline.refs === 'scoped-v1') {
@@ -245,122 +279,11 @@ function summaryRefs(s: SessionImpl, issued: Issued, text: string, markers: numb
   return { refs, high, entries }
 }
 
-/** Only link a correction when the owner's new statement explicitly names the key,
- * its unique preceding value, and its replacement. Ambiguous corrections keep both quotes. */
-function ownerQuotes(issued: Issued, gaps: Set<string>): StructuredSummaryV1['coreQuotes'] {
-  const quotes: StructuredSummaryV1['coreQuotes'][number][] = []
-  const assignments = new Map<string, number[]>()
-  for (const block of issued.blocks.filter((b) => b.purpose === 'owner-task')) {
-    const data = issued.p.history.rows.get(block.origin.seq)?.event.data as { content?: { text?: string }[] }
-    const statement = data.content?.[block.block]?.text?.trim() ?? ''
-    const correction =
-      /^(?:correction|更正)\s*[：:]\s*([^：:=\n]+?)\s*[：:=]\s*(.+?)\s*(?:->|→|改为)\s*(.+)$/iu.exec(
-        statement,
-      )
-    const previous =
-      correction && assignments.get(canonicalJson([correction[1]!.trim(), correction[2]!.trim()]))
-    const supersedes = previous?.length === 1 ? previous[0] : undefined
-    if (/^(?:correction\b|更正)/iu.test(statement) && supersedes === undefined)
-      gaps.add('unresolved-owner-correction')
-    quotes.push({
-      source: block.id,
-      bytes: block.bytes,
-      reason: supersedes === undefined ? 'owner-task' : 'owner-constraint',
-      ...(supersedes === undefined ? {} : { supersedes }),
-    })
-    const assignment = correction
-      ? [correction[1]!, correction[3]!]
-      : /^([^：:=\n]+?)\s*[：:=]\s*(.+)$/u.exec(statement)?.slice(1)
-    if (assignment) {
-      const key = canonicalJson(assignment.map((x) => x.trim()))
-      assignments.set(key, [...(assignments.get(key) ?? []), block.id])
-    }
-  }
-  return quotes
-}
-
-function facts(issued: Issued, text: string, minimum = false) {
-  const { p, blocks, plan } = issued
-  const markers = [...new Set(Array.from(text.matchAll(/\[(\d+)\]/g), (m) => Number(m[1])))]
-  if (
-    !minimum &&
-    (new TextEncoder().encode(text).length > 4096 ||
-      markers.length > 32 ||
-      estimateTokens(text) > plan.maxSummaryTokens ||
-      /\[r1\.[a-z0-9]+\.\d+\]/.test(text) ||
-      (plan.language === 'zh' && !/[\u3400-\u9fff]/.test(text)))
-  )
-    throw new CoreError('E_ENVELOPE', 'summary text violates its language, reference or length budget')
-  if (!text.trim() || markers.some((id) => !blocks.some((b) => b.id === id)))
-    throw new CoreError('E_ENVELOPE', 'invalid structured summary text or source marker')
-  const gaps = new Set<string>()
-  if (text.split(/\n+/).some((line) => line.trim() && !/\[\d+\]/.test(line))) gaps.add('unmarked-model-text')
-  for (const seq of issued.selected) {
-    if (p.history.summaries.get(seq)?.summary.coverage.status === 'partial') gaps.add('partial-prior-summary')
-    const data = p.history.rows.get(seq)?.event.data as {
-      content?: { type: string }[]
-      toolCalls?: unknown[]
-    }
-    if (data.content?.some((b) => b.type !== 'text') || data.toolCalls?.length) gaps.add('non-text-history')
-  }
-  const coreQuotes = ownerQuotes(issued, gaps)
-  const effects: StructuredSummaryV1['effects'][number][] = []
-  const settled = new Map<string, { seq: number; outcome: string }>()
-  for (const { event } of p.history.rows.values())
-    if (event.type === 'effect/settled') {
-      const data = event.data as { effectId: string; outcome: string }
-      settled.set(data.effectId, { seq: event.seq, outcome: data.outcome })
-    }
-  for (const { event } of p.history.rows.values()) {
-    if (event.type !== 'effect/intent') continue
-    const d = event.data as { effectId: string; tool?: { toolUseId: string } }
-    if (!d.tool) continue
-    const source = blocks.find(
-      (b) =>
-        (p.history.rows.get(b.origin.seq)?.event.data as { toolUseId?: string })?.toolUseId ===
-        d.tool!.toolUseId,
-    )
-    if (!source) continue
-    const e = settled.get(d.effectId)
-    const outcome = e?.outcome
-    effects.push({
-      effectId: d.effectId,
-      intentSeq: event.seq,
-      settlementSeq: e?.seq ?? null,
-      businessProofSeq: null,
-      source: source.id,
-      executionOutcome: !e
-        ? 'pending'
-        : outcome === 'ok' || outcome === 'aborted' || outcome === 'error'
-          ? outcome
-          : 'unknown',
-    })
-  }
-  const omittedSources = blocks
-    .filter((b) => !markers.includes(b.id) && !plan.required.includes(b.id))
-    .map((b) => b.id)
-  return {
-    schema: 'agh.summary/1' as const,
-    language: plan.language,
-    rendererVersion: '1',
-    sourceBlocks: blocks,
-    coreQuotes,
-    effects,
-    modelBlock: { text, markers, deps: p.history.deps },
-    coverage: {
-      status: omittedSources.length || gaps.size ? ('partial' as const) : ('complete-for-range' as const),
-      omittedSources,
-      gaps: [...gaps],
-    },
-  }
-}
-
 export async function structuredReplace(
   s: SessionImpl,
   issued: Issued,
   events: EventInput[],
   index: number,
-  previousTokens: number,
   next: Parameters<SessionImpl['transition']>[1],
   onApplied: (seq: Seq) => Promise<void>,
 ) {
@@ -369,9 +292,11 @@ export async function structuredReplace(
   const replacement = events[index]!
   replacement.id ??= s.d.ids.ulid()
   const text = (replacement.data as { content: { text: string }[] }).content[0]!.text
-  let summary: ReturnType<typeof facts>
+  let summary: ReturnType<typeof summaryFacts>
   try {
-    summary = facts(issued, text)
+    if (issued.attemptIds.length && issued.modelText !== text)
+      throw new CoreError('E_ENVELOPE', 'replacement differs from the accepted physical attempt')
+    summary = summaryFacts(issued, text)
   } catch (error) {
     if (error instanceof CoreError && error.code === 'E_ENVELOPE')
       return { kind: 'discarded', reason: 'invalid-output' } as const
@@ -385,13 +310,27 @@ export async function structuredReplace(
   const summaryRow = s.ev('x/core/context-summary', companion)
   summaryRow.id ??= s.d.ids.ulid()
   const content = structuredBlocks(p.history, p.stamps.baseUpto, final, s.turn!.nonce)
+  let measured: Awaited<ReturnType<typeof measureProjection>>
+  try {
+    measured = await measureProjection(s, issued, content)
+    if (new TextEncoder().encode(canonicalJson(companion)).length > DEFAULT_JSON_DATA_MAX_BYTES)
+      throw new CoreError('E_BUDGET', 'summary exceeds persistence budget')
+  } catch (error) {
+    if (error instanceof CoreError && error.code === 'E_BUDGET')
+      return { kind: 'discarded', reason: 'budget' } as const
+    throw error
+  }
+  const end = events.find((e) => e.type === 'x/core/compaction-end')
+  if (end) end.data = { ...(end.data as object), tokensAfter: measured.tokens }
+  const begin = events.find((e) => e.type === 'x/core/compaction-begin')
+  if (begin) begin.data = { ...(begin.data as object), tokensBefore: measured.before }
   const candidate: Candidate = {
     ticket,
     proposed,
     attemptIds: [...issued.attemptIds],
     checkedTailStamp: p.tail,
-    projectedWireHash: hash(content),
-    measuredTokens: estimateTokens(canonicalJson(content)),
+    projectedWireHash: measured.hash,
+    measuredTokens: measured.tokens,
   }
   const expected = hash(candidate)
   const batch = [
@@ -427,12 +366,6 @@ export async function structuredReplace(
   }
   s.contextWriter.bind(ticket, async (value) => {
     if (hash(value) !== expected) return 'unsafe'
-    if (
-      value.measuredTokens > issued.visible ||
-      value.measuredTokens >= issued.span ||
-      value.measuredTokens >= previousTokens
-    )
-      return 'budget'
     if (!original || original.phase.kind !== 'compaction') return 'stale'
     try {
       await p.history.recheck()
@@ -440,6 +373,12 @@ export async function structuredReplace(
       return 'auth-changed'
     }
     check()
+    try {
+      if ((await measureProjection(s, issued, content)).hash !== value.projectedWireHash) return 'stale'
+    } catch (error) {
+      if (error instanceof CoreError && error.code === 'E_BUDGET') return 'budget'
+      throw error
+    }
     return {
       append: async (validate) => {
         const seqs = await s.transition(batch, next, {

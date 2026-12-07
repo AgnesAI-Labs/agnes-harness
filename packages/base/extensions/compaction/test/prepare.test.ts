@@ -176,3 +176,64 @@ describe('prepareCompaction and delivered experience notes', () => {
     expect(prepared.text).not.toContain('omitted]')
   })
 })
+
+it('keeps the active turn and proposes a structured excerpt only for a cheap transient receipt', async () => {
+  const middle = node(3, 'tool_result', 6000, { content: [{ type: 'text', text: longText }] })
+  const conversation = [
+    node(1, 'user', 20, { content: [{ type: 'text', text: '禁止重做。' }] }),
+    node(2, 'assistant', 1, { content: [] }),
+    middle,
+    node(4, 'user', 20, { content: [{ type: 'text', text: 'The later question uses English.' }] }),
+    node(5, 'assistant', 10, { content: [] }),
+  ]
+  const scope = {
+    ...input(conversation, 1),
+    beforeCompact: {
+      contextTokens: 8000,
+      contextWindow: 8000,
+      reserveTokens: 512,
+      reason: 'threshold' as const,
+      getSurface: () =>
+        conversation.map((n) => ({
+          seq: n.seq,
+          type:
+            n.kind === 'tool_result'
+              ? ('tool/result' as const)
+              : n.kind === 'assistant'
+                ? ('assistant/message' as const)
+                : ('user/message' as const),
+          tokensEstimate: n.tokensEstimate,
+        })),
+    },
+    contextPipeline: {
+      assembly: 'layered',
+      results: 'typed',
+      summary: 'structured-sync',
+      refs: 'scoped-v1',
+    } as const,
+  }
+  const engine = await createDefaultCompactionEngine().create()
+  const plan = await engine.compact(scope, {
+    signal: new AbortController().signal,
+    model: {
+      summarize: async () => {
+        throw new Error('unexpected dispatch')
+      },
+    },
+  })
+  expect(plan).toMatchObject({
+    kind: 'plan',
+    plan: { summarizeRange: [1, 3], keepFromSeq: 4, maxTokens: 409 },
+  })
+  if (plan?.kind !== 'plan') throw new Error('expected plan')
+  expect(plan.plan.prompts.history).toContain('覆盖它的新决定')
+  expect(plan.plan.prompts.system).not.toContain('Goal')
+  conversation[2] = {
+    ...middle,
+    data: {
+      content: [{ type: 'text', text: longText }],
+      resultPolicy: { volatility: 'transient', rereadCost: 'cheap' },
+    },
+  }
+  expect(prepareCompaction(scope)).toMatchObject({ kind: 'replacement', mode: 'elision', range: [1, 3] })
+})

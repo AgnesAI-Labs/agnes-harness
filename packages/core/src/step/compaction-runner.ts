@@ -70,7 +70,38 @@ export class CompactionRunner implements CompactionPort {
     ports: { signal: AbortSignal; model: CompactionModelPort },
   ): Promise<CompactionOutput | null> {
     ports.signal.throwIfAborted()
-    if (this.options.engine) return this.options.engine.compact(input, ports)
+    if (this.options.engine) {
+      if (!input.contextPipeline || input.contextPipeline.summary === 'legacy')
+        return this.options.engine.compact(input, ports)
+      const controller = new AbortController()
+      const signal = AbortSignal.any([controller.signal, ports.signal])
+      let proposal: Promise<string> | undefined
+      const model: CompactionModelPort = {
+        summarize: (request, requestSignal) => {
+          signal.throwIfAborted()
+          if (proposal) throw new CoreError('E_BUDGET', 'structured engine requested a second proposal')
+          proposal = ports.model.summarize(
+            request,
+            requestSignal ? AbortSignal.any([signal, requestSignal]) : signal,
+          )
+          // The engine may abandon the promise. Always observe and drain its settlement.
+          void proposal.catch(() => {})
+          return proposal
+        },
+      }
+      try {
+        const output = await this.options.engine.compact(input, { model, signal })
+        if (
+          proposal &&
+          (output?.kind !== 'replacement' || output.mode !== 'summary' || output.text !== (await proposal))
+        )
+          throw new CoreError('E_ENVELOPE', 'engine did not return its settled model proposal')
+        return output
+      } finally {
+        controller.abort()
+        if (proposal) await Promise.allSettled([proposal])
+      }
+    }
     const plan = await this.options.plan?.(input.beforeCompact, {
       keepRecentTokens: input.budget.keepRecentTokens,
     })

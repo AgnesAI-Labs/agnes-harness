@@ -1,4 +1,4 @@
-import { sha256Hex } from '@agnes/core-common/request/hash'
+import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
 import type { OpStateObj } from '@agnes/core-common/step/op-state'
 import type { EventInput } from '@agnes/core-common/types'
 import { withTimeout } from '@agnes/core-effects/effects/wrap'
@@ -7,6 +7,7 @@ import { type CountResult, type RequestBody, validateAgainst } from '@agnes/prot
 import { CountResult as CountResultSchema } from '@agnes/protocol/gen/model'
 import { hookedAsk } from './approval-ask.js'
 import { domainDecisionEvents, requestDomainDecision } from './domain-decision.js'
+import { resolvedModelRecord } from './model-tools.js'
 import type { SessionImpl, TurnEndReason } from './session.js'
 
 /** How long a recount may take before the estimate is used instead. */
@@ -20,9 +21,19 @@ export type CalibrationOutcome = {
 export type ProviderCountAttempt =
   | {
       kind: 'counted'
+      wireStamp: string
       count: { tokens: number; boundHash: string }
     }
   | { kind: 'unavailable'; reason: 'missing' | 'unsupported' | 'failed' }
+
+const wireStampFor = (s: SessionImpl, wire: RequestBody) =>
+  sha256Hex(
+    canonicalJson([
+      wire,
+      s.d.surface.replaceGeneration,
+      resolvedModelRecord(s.d.provider, { route: wire.route, model: wire.model }) ?? null,
+    ]),
+  )
 
 /** One provider count attempt that admission and calibration may share without recounting. */
 export async function attemptProviderCount(
@@ -31,6 +42,7 @@ export async function attemptProviderCount(
   estimate: number,
 ): Promise<ProviderCountAttempt> {
   if (!s.d.provider.count) return { kind: 'unavailable', reason: 'missing' }
+  const wireStamp = wireStampFor(s, wire)
   let raw: unknown
   try {
     raw = await withTimeout(
@@ -58,7 +70,12 @@ export async function attemptProviderCount(
   }
   const r = checked.value
   if (r.source === 'unsupported') return { kind: 'unavailable', reason: 'unsupported' }
-  if (!Number.isSafeInteger(r.tokens) || r.tokens < 0 || r.boundHash !== wire.derivedHash) {
+  if (
+    !Number.isSafeInteger(r.tokens) ||
+    r.tokens < 0 ||
+    r.boundHash !== wire.derivedHash ||
+    wireStamp !== wireStampFor(s, wire)
+  ) {
     await s.diag('budget-recount', {
       failed: true,
       estimate,
@@ -66,7 +83,7 @@ export async function attemptProviderCount(
     })
     return { kind: 'unavailable', reason: 'failed' }
   }
-  return { kind: 'counted', count: { tokens: r.tokens, boundHash: r.boundHash } }
+  return { kind: 'counted', wireStamp, count: { tokens: r.tokens, boundHash: r.boundHash } }
 }
 
 /**
@@ -86,7 +103,12 @@ export async function countCalibration(
   imageFallbackTokens?: number,
 ): Promise<CalibrationOutcome> {
   if (s.preset.budget.preflight !== 'count') return {}
-  const attempt = prior ?? (await attemptProviderCount(s, wire, estimate))
+  const attempt =
+    prior &&
+    (prior.kind !== 'counted' ||
+      (prior.count.boundHash === wire.derivedHash && prior.wireStamp === wireStampFor(s, wire)))
+      ? prior
+      : await attemptProviderCount(s, wire, estimate)
   const resolved =
     attempt.kind === 'counted'
       ? { tokens: attempt.count.tokens, source: 'count' as const, boundHash: attempt.count.boundHash }

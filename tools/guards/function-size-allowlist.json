@@ -1,5 +1,4 @@
 {
-  "packages/core/src/execution/turn/compaction.ts#<module>/FunctionDeclaration:runCompaction": 375,
   "packages/core/src/execution/turn/inference.ts#<module>/FunctionDeclaration:runInference": 520,
   "packages/core/src/execution/turn/parked.ts#<module>/FunctionDeclaration:continueParked": 240,
   "packages/core/src/execution/turn/policy-review.ts#<module>/FunctionDeclaration:decideToolPolicy": 220,

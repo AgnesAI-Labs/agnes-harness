@@ -35,6 +35,7 @@ import {
   type Planning,
   startPlanning,
 } from './structured-compaction.js'
+import { planningNodeData, primaryProjection } from './summary-fidelity.js'
 
 export { CompactionRunner } from '../../step/compaction-runner.js'
 export type { BeforeCompactPayload, CompactionPlan, CompactPayload } from './compaction-summary.js'
@@ -178,24 +179,32 @@ export async function runCompaction(s: SessionImpl, signal = s.ac.signal): Promi
     phase.plan && typeof phase.plan === 'object' && !Array.isArray(phase.plan)
       ? (phase.plan as { customInstructions?: unknown }).customInstructions
       : undefined
-  const calls: ToolCallForSummary[] = [
-    ...(await surfaceToolCalls(s, surface, planning?.stamps.baseUpto)),
-  ].map(({ assistantSeq, toolUseId, name, args, ordinal }) => ({
-    assistantSeq,
-    toolUseId,
-    name,
-    args,
-    ordinal,
-  }))
+  const calls = [...(await surfaceToolCalls(s, surface, planning?.stamps.baseUpto))]
   const argsTokens = callArgsTokens(calls)
   if (planning)
     budgetPlanning(
-      s,
       planning,
-      contextWindow - reserveTokens - fixedPrefixTokens(fixedInstructions),
-      argsTokens,
+      Math.min(
+        contextWindow,
+        s.d.provider.models().find((m) => m.route === primary.route && m.id === primary.model)
+          ?.contextWindow ?? contextWindow,
+      ) - Math.max(reserveTokens, s.preset.model.maxTokens ?? 0),
+      currentPrefix,
+      Math.max(1, Math.floor(reserveTokens * 0.8)),
       calls,
     )
+  if (planning && phase.reason === 'threshold') {
+    try {
+      if ((await primaryProjection(s, planning, surface)).tokens <= planning.room) {
+        await s.transition([], withPhase(op, phase.resumeAfter as OpStatePhase))
+        return { phase: 'checkpoint' }
+      }
+    } catch (error) {
+      if (error instanceof CoreError && error.code === 'E_BUDGET')
+        return leaveWithoutEffect(s, op, error.message)
+      throw error
+    }
+  }
   const payload: BeforeCompactPayload & { toolCalls: Array<{ name: string; args: unknown }> } = {
     contextTokens: tokensBefore,
     contextWindow,
@@ -237,7 +246,7 @@ export async function runCompaction(s: SessionImpl, signal = s.ac.signal): Promi
           node.kind === 'summary' ? 0 : (boundaries.findLast((start) => start.seq <= node.seq)?.turn ?? 0),
         pinned: node.pinned,
         tokensEstimate: nodeTokens(node, argsTokens),
-        data: structuredClone(node.event.data),
+        data: planningNodeData(node, planning),
       })),
       system: fixedInstructions.system,
       budget: { contextTokens: tokensBefore, contextWindow, reserveTokens, keepRecentTokens },
@@ -261,13 +270,23 @@ export async function runCompaction(s: SessionImpl, signal = s.ac.signal): Promi
           engineTicket.plan.ticket.range.endSeq !== output.range[1])
       )
         throw new CoreError('E_RELATION', 'engine replacement changed its frozen range')
-      return commitEngineReplacement(s, output, surface, {
+      const result = commitEngineReplacement(s, output, surface, {
         phase,
         calls,
         argsTokens,
         tokensBefore,
         planning,
         issued: engineTicket,
+      })
+      return result.catch((error) => {
+        if (
+          error instanceof CoreError &&
+          (error.code === 'E_SURFACE_RANGE' ||
+            error.code === 'E_ENVELOPE' ||
+            (planning && error.code === 'E_BUDGET'))
+        )
+          return leaveWithoutEffect(s, s.op() as OpStateObj, error.message)
+        throw error
       })
     }
     if (output && output.kind !== 'plan')
@@ -279,6 +298,8 @@ export async function runCompaction(s: SessionImpl, signal = s.ac.signal): Promi
     return leaveWithoutEffect(s, s.op() as OpStateObj, error instanceof Error ? error.message : String(error))
   }
   if (!plan) {
+    if (planning && phase.reason !== 'requested')
+      return leaveWithoutEffect(s, op, 'no safe structured replacement fits the primary window')
     const cache = lastCacheHint(s)
     const triggerTokens = compactionTriggerTokens(s)
     const stillOver =
@@ -307,6 +328,38 @@ export async function runCompaction(s: SessionImpl, signal = s.ac.signal): Promi
     return { phase: 'checkpoint' }
   }
 
+  return executePlan(
+    s,
+    op,
+    phase,
+    plan,
+    surface,
+    calls,
+    argsTokens,
+    tokensBefore,
+    planning,
+    currentPrefix,
+    contextWindow,
+    reserveTokens,
+    signal,
+  )
+}
+
+async function executePlan(
+  s: SessionImpl,
+  op: OpStateObj,
+  phase: Attempt['phase'],
+  plan: CompactionPlan,
+  surface: readonly SurfaceNode[],
+  calls: ToolCallForSummary[],
+  argsTokens: Map<number, number>,
+  tokensBefore: number,
+  planning: Planning | undefined,
+  currentPrefix: Prefix,
+  contextWindow: number,
+  reserveTokens: number,
+  signal: AbortSignal,
+): Promise<StepOutcome> {
   let replace: ReturnType<typeof summaryRange>
   try {
     replace = summaryRange(plan, surface)
@@ -347,110 +400,126 @@ export async function runCompaction(s: SessionImpl, signal = s.ac.signal): Promi
     .models()
     .find((record) => record.route === target.route && record.id === target.model)?.maxTokens
   if (outputCap && outputCap > 0) plan = { ...plan, maxTokens: Math.min(plan.maxTokens, outputCap) }
-  const from = surface.findIndex((node) => node.seq === replace.start)
-  const primaryTarget = resolveModel(s, 'primary')
-  const turn = s.turn
-  if (!turn) throw new CoreError('E_RELATION', 'compaction outside an active turn')
-  const prefix: Prefix =
-    from === 0 && primaryTarget.route === target.route && primaryTarget.model === target.model
-      ? currentPrefix
-      : (turn.lastPrefix ?? {
-          sections: [],
-          tools: [],
-          model: { slot: 'primary', ...primaryTarget },
-          ...(s.preset.model.thinking.primary === undefined
-            ? {}
-            : { samplingParams: { thinking: s.preset.model.thinking.primary } }),
-        })
-  const to = surface.findIndex((node) => node.seq === replace.nodes.at(-1)?.seq)
-  const spanTo = surface.findIndex((node) => node.seq === replace.end)
-  const trigger = plan.turnPrefixRange
-    ? surface.find((node) => node.seq === plan.turnPrefixRange?.[0])
-    : undefined
-  const triggerText =
-    (trigger?.event.data as { content?: Array<{ text?: string }> } | undefined)?.content
-      ?.map((part) => part.text ?? '')
-      .join('\n') ?? ''
-  const quoteText = [...triggerText].slice(0, 200).join('')
-  const triggerQuote = trigger
-    ? trigger.event.trust === 'untrusted'
-      ? wrapUntrusted(trigger, s.envelopeNonceFor(trigger.seq) ?? turn.nonce, quoteText, -1)
-      : sanitize(quoteText)
-    : ''
-  const candidates = [
-    { nodes: replace.nodes, wideNodes: surface.slice(0, to + 1), instruction: plan.prompts.history },
-    ...(replace.prefixNodes
-      ? [
-          {
-            nodes: replace.prefixNodes,
-            wideNodes: surface.slice(0, spanTo + 1),
-            instruction: `${plan.prompts.prefix as string}\nOnly summarize the trailing in-progress turn opened by this request:`,
-            ...(trigger
-              ? { quote: { node: trigger, text: quoteText }, quoteEstimate: ` 「${triggerQuote}」` }
-              : {}),
-          },
-        ]
-      : []),
-  ]
   const segments: SummarySegment[] = []
-  const receipts = await childReceiptNarrative(s)
-  const system = [plan.prompts.system, receipts].filter(Boolean).join('\n\n')
-  const fitsWindow = (segment: SummarySegment): boolean => {
-    const prefixTokens = segment.wide
-      ? prefix.sections.reduce((sum, section) => sum + estimateTokens(section.text), 0) +
-        estimateTokens(canonicalJson(prefix.tools))
-      : estimateTokens(system)
-    const instruction = segment.wide
-      ? `${SUMMARY_NO_TOOLS_PREAMBLE}\n\n${system}\n\n${segment.instruction}`
-      : segment.instruction
-    return (
-      plan.maxTokens +
-        prefixTokens +
-        estimateTokens(instruction + (segment.quoteEstimate ?? '')) +
-        segment.nodes.reduce((sum, node) => sum + nodeTokens(node, argsTokens), 0) <=
-      window
-    )
-  }
-  for (const candidate of candidates) {
-    const wide: SummarySegment = {
-      nodes: candidate.wideNodes,
-      narrowNodes: candidate.nodes,
-      instruction: candidate.instruction,
-      wide: true,
-      ...('quote' in candidate ? { quote: candidate.quote, quoteEstimate: candidate.quoteEstimate } : {}),
-    }
-    const useWide =
-      from === 0 &&
-      prefix.model.model === target.model &&
-      prefix.model.route === target.route &&
-      fitsWindow(wide)
-    const selected: SummarySegment = useWide
-      ? wide
-      : {
-          nodes: candidate.nodes,
-          instruction: candidate.instruction,
-          wide: false,
-          ...('quote' in candidate ? { quote: candidate.quote, quoteEstimate: candidate.quoteEstimate } : {}),
-        }
-    if (!fitsWindow(selected))
-      return elide(
-        s,
-        { phase, plan, replace, calls, argsTokens, tokensBefore, planning },
-        'preflight-overflow',
-        'summary request would not fit the compaction window',
-      )
-    segments.push(selected)
-  }
+  let prefix = currentPrefix
   const attempt: Attempt = { phase, plan, replace, calls, argsTokens, tokensBefore, planning }
 
   if (planning) {
-    attempt.issued = await issueStructured(s, planning, attempt)
-    for (const [index, segment] of segments.entries()) {
-      segment.issued = attempt.issued
-      segment.paid = { logicalId: attempt.issued.plan.ticket.logicalId, segment: index }
+    try {
+      attempt.issued = await issueStructured(s, planning, attempt)
+      // One bounded proposal covers the whole validated range, including a legal split prefix.
+      const issued = attempt.issued
+      const segment: SummarySegment = {
+        nodes: [...replace.nodes, ...(replace.prefixNodes ?? [])],
+        instruction: plan.prompts.history,
+        wide: false,
+        issued,
+        paid: { logicalId: issued.plan.ticket.logicalId, segment: 0 },
+      }
+      await summaryRequest(s, plan, segment, calls, target, prefix)
+      segments.push(segment)
+    } catch (error) {
+      if (error instanceof CoreError && (error.code === 'E_BUDGET' || error.code === 'E_ENVELOPE'))
+        return leaveWithoutEffect(s, op, error.message)
+      throw error
+    }
+  } else {
+    const from = surface.findIndex((node) => node.seq === replace.start)
+    const primaryTarget = resolveModel(s, 'primary')
+    const turn = s.turn
+    if (!turn) throw new CoreError('E_RELATION', 'compaction outside an active turn')
+    prefix =
+      from === 0 && primaryTarget.route === target.route && primaryTarget.model === target.model
+        ? currentPrefix
+        : (turn.lastPrefix ?? {
+            sections: [],
+            tools: [],
+            model: { slot: 'primary', ...primaryTarget },
+            ...(s.preset.model.thinking.primary === undefined
+              ? {}
+              : { samplingParams: { thinking: s.preset.model.thinking.primary } }),
+          })
+    const to = surface.findIndex((node) => node.seq === replace.nodes.at(-1)?.seq)
+    const spanTo = surface.findIndex((node) => node.seq === replace.end)
+    const trigger = plan.turnPrefixRange
+      ? surface.find((node) => node.seq === plan.turnPrefixRange?.[0])
+      : undefined
+    const triggerText =
+      (trigger?.event.data as { content?: Array<{ text?: string }> } | undefined)?.content
+        ?.map((part) => part.text ?? '')
+        .join('\n') ?? ''
+    const quoteText = [...triggerText].slice(0, 200).join('')
+    const triggerQuote = trigger
+      ? trigger.event.trust === 'untrusted'
+        ? wrapUntrusted(trigger, s.envelopeNonceFor(trigger.seq) ?? turn.nonce, quoteText, -1)
+        : sanitize(quoteText)
+      : ''
+    const candidates = [
+      { nodes: replace.nodes, wideNodes: surface.slice(0, to + 1), instruction: plan.prompts.history },
+      ...(replace.prefixNodes
+        ? [
+            {
+              nodes: replace.prefixNodes,
+              wideNodes: surface.slice(0, spanTo + 1),
+              instruction: `${plan.prompts.prefix as string}\nOnly summarize the trailing in-progress turn opened by this request:`,
+              ...(trigger
+                ? { quote: { node: trigger, text: quoteText }, quoteEstimate: ` 「${triggerQuote}」` }
+                : {}),
+            },
+          ]
+        : []),
+    ]
+    const receipts = await childReceiptNarrative(s)
+    const system = [plan.prompts.system, receipts].filter(Boolean).join('\n\n')
+    const fitsWindow = (segment: SummarySegment): boolean => {
+      const prefixTokens = segment.wide
+        ? prefix.sections.reduce((sum, section) => sum + estimateTokens(section.text), 0) +
+          estimateTokens(canonicalJson(prefix.tools))
+        : estimateTokens(system)
+      const instruction = segment.wide
+        ? `${SUMMARY_NO_TOOLS_PREAMBLE}\n\n${system}\n\n${segment.instruction}`
+        : segment.instruction
+      return (
+        plan.maxTokens +
+          prefixTokens +
+          estimateTokens(instruction + (segment.quoteEstimate ?? '')) +
+          segment.nodes.reduce((sum, node) => sum + nodeTokens(node, argsTokens), 0) <=
+        window
+      )
+    }
+    for (const candidate of candidates) {
+      const wide: SummarySegment = {
+        nodes: candidate.wideNodes,
+        narrowNodes: candidate.nodes,
+        instruction: candidate.instruction,
+        wide: true,
+        ...('quote' in candidate ? { quote: candidate.quote, quoteEstimate: candidate.quoteEstimate } : {}),
+      }
+      const useWide =
+        from === 0 &&
+        prefix.model.model === target.model &&
+        prefix.model.route === target.route &&
+        fitsWindow(wide)
+      const selected: SummarySegment = useWide
+        ? wide
+        : {
+            nodes: candidate.nodes,
+            instruction: candidate.instruction,
+            wide: false,
+            ...('quote' in candidate
+              ? { quote: candidate.quote, quoteEstimate: candidate.quoteEstimate }
+              : {}),
+          }
+      if (!fitsWindow(selected))
+        return elide(
+          s,
+          { phase, plan, replace, calls, argsTokens, tokensBefore, planning },
+          'preflight-overflow',
+          'summary request would not fit the compaction window',
+        )
+      segments.push(selected)
     }
   }
-
   const effect = s.effects.start({ kind: 'compaction', replay: 'never', slot: 'compaction' })
   await s.transition(
     [effect.intent],
@@ -463,28 +532,7 @@ export async function runCompaction(s: SessionImpl, signal = s.ac.signal): Promi
 
   const selected = plan
   const attempts = await Promise.allSettled(
-    planning
-      ? await serialSummarySegments(segments, (segment) =>
-          summarizeWithRetry(s, selected, segment, calls, target, prefix, signal),
-        )
-      : segments.map((segment) => summarizeWithRetry(s, selected, segment, calls, target, prefix, signal)),
+    segments.map((segment) => summarizeWithRetry(s, selected, segment, calls, target, prefix, signal)),
   )
   return finishCompaction(s, attempt, effect, attempts, signal, op.meta.turn, contextWindow, reserveTokens)
-}
-
-async function serialSummarySegments<T>(
-  segments: SummarySegment[],
-  run: (segment: SummarySegment) => Promise<T>,
-) {
-  const completed: Promise<T>[] = []
-  for (const segment of segments) {
-    const call = run(segment)
-    completed.push(call)
-    try {
-      await call
-    } catch {
-      break
-    }
-  }
-  return completed
 }

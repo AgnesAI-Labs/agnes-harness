@@ -25,6 +25,7 @@ import { contextWindowFor } from './gate.js'
 import { assembleRequestPrefix, estimateTokens, resolveModel, wireInputUpperBound } from './inference.js'
 import { surfaceProducers } from './message-producers.js'
 import type { Issued } from './structured-compaction.js'
+import { structuredInputBound } from './summary-fidelity.js'
 
 export type CompactionPlan = Exclude<HookReturnMap['before_compact'], null>
 export type BeforeCompactPayload = HookPayloadMap['before_compact']
@@ -236,6 +237,40 @@ export async function primaryPrefix(s: SessionImpl): Promise<Prefix> {
   }
 }
 
+// Derivation can reorder tool results around a runtime note. Number positions after it
+// has formed the message sequence, including an earlier summary's original marker mapping.
+function sourceLabels(issued: Issued, messages: MintedRequestBody['messages']) {
+  const labels: string[] = []
+  const citable = new Set<number>()
+  for (const [at, message] of messages.entries()) {
+    const prior = issued.p.history.summaries.get(message.seq)?.summary
+    for (const b of issued.blocks) {
+      const old = prior?.sourceBlocks.find(
+        (old) =>
+          old.origin.eventId === b.origin.eventId &&
+          old.block === b.block &&
+          old.spanSha === b.spanSha &&
+          old.bytes[0] === b.bytes[0] &&
+          old.bytes[1] === b.bytes[1],
+      )
+      if (
+        b.origin.seq !== message.seq &&
+        (!old ||
+          !(prior!.coreQuotes.some((q) => q.source === old.id) || prior!.modelBlock.markers.includes(old.id)))
+      )
+        continue
+      const previous =
+        old && (issued.p.history.recall ? prior!.refTable.find((m) => m.source === old.id)?.ref : old.id)
+      labels.push(
+        `[${b.id}] ${issued.plan.language === 'zh' ? '消息' : 'message'} ${at + 1}, ${b.role}, ${b.block}, UTF-8 [${b.bytes[0]},${b.bytes[1]})${previous ? ' ← [' + previous + ']' : ''}`,
+      )
+      citable.add(b.id)
+    }
+  }
+  issued.citable = citable
+  return labels
+}
+
 export async function summaryRequest(
   s: SessionImpl,
   plan: CompactionPlan,
@@ -257,54 +292,53 @@ export async function summaryRequest(
     ? `${SUMMARY_NO_TOOLS_PREAMBLE}\n\n${system}\n\n${segment.instruction}`
     : segment.instruction
   const issued = segment.issued
-  const sourceLabels = issued?.blocks
-    .filter((b) => segment.nodes.some((n) => n.seq === b.origin.seq))
-    .map((b) => '[' + b.id + '] ' + b.role + ' seq=' + b.origin.seq + ' block=' + b.block)
-  const instruction = sourceLabels?.length
-    ? taskInstruction +
-      '\n' +
-      (issued?.plan.language === 'zh'
-        ? '用 [编号] 标注来源。写明旧决策和取代它的新决定，并列出待证假设与缺口。'
-        : 'Cite sources with [n]. Identify superseded decisions and their replacements. Include unverified assumptions and gaps.') +
-      '\n' +
-      sourceLabels.join('\n')
-    : taskInstruction
+  const languageInstruction =
+    issued?.plan.language === 'zh'
+      ? `仅写中文纯文本，标题用中文。进展、已被覆盖的旧决策及覆盖它的新决定、待证假设与缺口。事实后标 [编号]。执行状态未知或尚未结算时禁止重做，不得声称已完成。正文限 ${issued.modelRoom} 个计量单位。`
+      : `Write plain English text with local source markers [n] after facts. Include progress, superseded decisions and their replacements, unverified assumptions and gaps. Never repeat pending or unknown effects or report them as complete. Visible text budget: ${issued?.modelRoom} tokens.`
   const history = issued?.p.history ?? (await freezeContextHistory(s))
   if (issued) s.contextWriter.assertCurrent(issued.plan.ticket)
 
-  let derived = deriveRequest({
-    history,
-    kind: 'summary',
-    inlineImages: {
-      model: resolvedModelRecord(s.d.provider, target),
-      canRead: false,
-    },
-    merged: { tools: [], sections: [], runtimeContext: {}, conflicts: [] },
-    surface: segment.nodes,
-    disclosed: [],
-    toolCalls: calls,
-    producers: await surfaceProducers(s, segment.nodes),
-    model: {
-      slot: 'compaction',
-      ...target,
-      ...(thinking === undefined ? {} : { thinking }),
-    },
-    contract: Object.freeze({ ...(s.d.contractForModel?.(target) ?? s.d.contract) }),
-    nonce: t.nonce,
-    envelopeNonceFor: (nodeSeq) => s.envelopeNonceFor(nodeSeq),
-    envelopeCache: s.envelopeCache,
-    ...(segment.wide
-      ? {
-          mintedPrefix: prefix,
-          ...(prefix.memoryRevision === undefined ? {} : { memoryRevision: prefix.memoryRevision }),
-        }
-      : {}),
-    summaryPlan: {
-      ...(segment.wide ? {} : { system }),
-      instruction,
-      ...(segment.quote ? { quote: segment.quote } : {}),
-    },
-  })
+  const producers = await surfaceProducers(s, segment.nodes)
+  const derive = (instruction: string) =>
+    deriveRequest({
+      history,
+      kind: 'summary',
+      inlineImages: {
+        model: resolvedModelRecord(s.d.provider, target),
+        canRead: false,
+      },
+      merged: { tools: [], sections: [], runtimeContext: {}, conflicts: [] },
+      surface: segment.nodes,
+      disclosed: [],
+      toolCalls: calls,
+      producers,
+      model: {
+        slot: 'compaction',
+        ...target,
+        ...(thinking === undefined ? {} : { thinking }),
+      },
+      contract: Object.freeze({ ...(s.d.contractForModel?.(target) ?? s.d.contract) }),
+      nonce: t.nonce,
+      envelopeNonceFor: (nodeSeq) => s.envelopeNonceFor(nodeSeq),
+      envelopeCache: s.envelopeCache,
+      ...(segment.wide
+        ? {
+            mintedPrefix: prefix,
+            ...(prefix.memoryRevision === undefined ? {} : { memoryRevision: prefix.memoryRevision }),
+          }
+        : {}),
+      summaryPlan: {
+        ...(segment.wide ? {} : { system }),
+        instruction,
+        ...(segment.quote ? { quote: segment.quote } : {}),
+      },
+    })
+  let derived = derive(taskInstruction)
+  if (issued) {
+    const labels = sourceLabels(issued, derived.request.messages)
+    derived = derive([taskInstruction, languageInstruction, ...labels].join('\n'))
+  }
   derived = applyBeforeRequestPatches(derived, [
     { ext: 'core:compaction', patch: { maxTokens: plan.maxTokens } },
   ])
@@ -312,6 +346,19 @@ export async function summaryRequest(
     sessionKey: s.key,
     derivedHash: derived.header.derived_hash,
   })
+  if (issued) {
+    const record = resolvedModelRecord(s.d.provider, target)
+    const window = Math.min(
+      record?.contextWindow ?? Infinity,
+      contextWindowFor(s, target.route, target.model, 'compaction'),
+    )
+    const bound = structuredInputBound(wire)
+    if (bound === null || bound + plan.maxTokens > window)
+      throw new CoreError(
+        'E_BUDGET',
+        'authorized summary input and thinking/output reserve exceed compaction window',
+      )
+  }
   bindWire(wire, history, issued && (() => s.contextWriter.assertCurrent(issued.plan.ticket)))
   return { derived, wire }
 }
@@ -335,7 +382,7 @@ async function summarize(
   signal = s.ac.signal,
 ): Promise<SummaryResult> {
   const { wire } = await summaryRequest(s, plan, segment, calls, target, prefix, thinkingOverride)
-  const inputTokens = summaryInputTokens(wire)
+  const inputTokens = segment.issued ? structuredInputBound(wire)! : summaryInputTokens(wire)
   if (
     segment.issued &&
     inputTokens + plan.maxTokens > contextWindowFor(s, target.route, target.model, 'compaction')
@@ -522,6 +569,10 @@ export async function summarizeWithRetry(
   signal = s.ac.signal,
 ): Promise<SummaryResult> {
   const first = await summarize(s, plan, segment, calls, target, prefix, undefined, signal)
+  if (segment.issued) {
+    if (!first.failed) segment.issued.modelText = first.text
+    return first
+  }
   if (signal.aborted || first.failure === 'cancelled') return first
   // A call the model wrote as text is the same failure as one it made: the decoder reports it as a
   // deviation rather than a call when the model record does not opt into reading calls from prose.

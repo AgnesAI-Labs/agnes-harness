@@ -3,7 +3,7 @@ import { CoreError, type EventInput, type Seq } from '@agnes/core-common/types'
 import type { SurfaceNode } from '@agnes/core-ledger/project/surface'
 import type { CompactionOutput } from '@agnes/extension-api'
 import { onCompactionCommitted, replaceMode } from '../../refinement/triggers.js'
-import { elideSpan } from '../../step/compaction-elide.js'
+import { elideSpan, structuredExcerpt } from '../../step/compaction-elide.js'
 import type { CompactionRunner } from '../../step/compaction-runner.js'
 import type { SessionImpl, StepOutcome } from '../../step/session.js'
 import type { SummaryResult } from './compaction-summary.js'
@@ -20,7 +20,18 @@ import { contextTokens, nearlyFull } from './gate.js'
 import { estimateTokens } from './inference.js'
 import { type Issued, issueStructured, type Planning, structuredReplace } from './structured-compaction.js'
 
-function failedPhase(phase: Extract<OpStatePhase, { kind: 'compaction' }>, message: string): OpStatePhase {
+function failedPhase(
+  s: SessionImpl,
+  phase: Extract<OpStatePhase, { kind: 'compaction' }>,
+  message: string,
+): OpStatePhase {
+  const pins = s.d.log.contextIdentity?.metadata.contextPipeline
+  if (phase.reason === 'threshold' && pins && pins.summary !== 'legacy')
+    return {
+      kind: 'failure_drain',
+      error: { code: 'COMPACTION_UNAVAILABLE', message },
+      provenance: { kind: 'inference' },
+    }
   return phase.reason === 'overflow'
     ? { kind: 'failure_drain', error: { code: 'OVERFLOW', message }, provenance: { kind: 'inference' } }
     : (phase.resumeAfter as OpStatePhase)
@@ -32,11 +43,12 @@ export async function leaveWithoutEffect(
   message: string,
 ): Promise<StepOutcome> {
   if (op.phase.kind !== 'compaction') return { phase: 'checkpoint' }
+  const next = failedPhase(s, op.phase, message)
   await s.transition(
     [s.ev('x/core/compaction-failed', { reason: message }, { ignorable: true })],
-    withPhase(op, failedPhase(op.phase, message)),
+    withPhase(op, next),
   )
-  return op.phase.reason === 'overflow' ? { phase: 'failure_drain' } : { phase: 'checkpoint' }
+  return next.kind === 'failure_drain' ? { phase: 'failure_drain' } : { phase: 'checkpoint' }
 }
 
 type CompactionPhase = Extract<OpStatePhase, { kind: 'compaction' }>
@@ -169,7 +181,7 @@ async function commitReplace(
   }
   if (a.planning) {
     const issued = a.issued ?? (await issueStructured(s, a.planning, a))
-    const result = await structuredReplace(s, issued, events, replaceIndex, spanTokens(a), next, published)
+    const result = await structuredReplace(s, issued, events, replaceIndex, next, published)
     if (result.kind === 'discarded') {
       const settle = events.find((e) => e.type === 'effect/settled')
       if (settle)
@@ -196,6 +208,7 @@ async function settleFailed(
   stop?: { code: string; message: string },
 ): Promise<StepOutcome> {
   const current = s.op() as OpStateObj
+  const fallback = failedPhase(s, phase, message)
   await s.transition(
     [
       call.effect.settle(outcome),
@@ -207,12 +220,10 @@ async function settleFailed(
     ],
     withPhase(
       current,
-      stop
-        ? { kind: 'failure_drain', error: stop, provenance: { kind: 'inference' } }
-        : failedPhase(phase, message),
+      stop ? { kind: 'failure_drain', error: stop, provenance: { kind: 'inference' } } : fallback,
     ),
   )
-  return stop || phase.reason === 'overflow' ? { phase: 'failure_drain' } : { phase: 'checkpoint' }
+  return stop || fallback.kind === 'failure_drain' ? { phase: 'failure_drain' } : { phase: 'checkpoint' }
 }
 
 /**
@@ -227,6 +238,12 @@ export async function elide(
   failed: string,
   call?: SummaryCall,
 ): Promise<StepOutcome> {
+  if (a.planning) {
+    const message = failed + '; original protected history retained'
+    return call
+      ? settleFailed(s, a.phase, call, 'error', message)
+      : leaveWithoutEffect(s, s.op() as OpStateObj, message)
+  }
   const shadowed = spanTokens(a)
   const nodes = [...a.replace.nodes, ...(a.replace.prefixNodes ?? [])]
   const text = elideSpan(nodes, a.calls, cause, Math.min(a.plan.maxTokens, Math.floor(shadowed / 2)))
@@ -260,7 +277,7 @@ export function rangePlan(range: readonly [number, number], surface: readonly Su
   }
 }
 
-export function commitEngineReplacement(
+export async function commitEngineReplacement(
   s: SessionImpl,
   output: Extract<CompactionOutput, { kind: 'replacement' }>,
   surface: readonly SurfaceNode[],
@@ -271,12 +288,14 @@ export function commitEngineReplacement(
   const replacementPlan = rangePlan(output.range, surface)
   const replacement = summaryRange(replacementPlan, surface)
   const attempt: Attempt = { ...base, plan: replacementPlan, replace: replacement }
-  if (estimateTokens(output.text) >= spanTokens(attempt))
+  if (base.planning && !attempt.issued) attempt.issued = await issueStructured(s, base.planning, attempt)
+  const text = attempt.issued && output.mode === 'elision' ? structuredExcerpt(attempt.issued) : output.text
+  if (!base.planning && estimateTokens(text) >= spanTokens(attempt))
     throw new CoreError('E_ENVELOPE', 'engine replacement is not smaller than the replaced context')
   const events = [
     beginEvent(s, attempt, {}, { mode: output.mode === 'elision' ? 'elided' : 'summary' }),
-    replaceEvent(s, attempt, output.text, output.mode === 'elision' ? 'system' : 'model'),
-    s.ev('x/core/compaction-end', { tokensAfter: tokensAfter(attempt, output.text) }, { ignorable: true }),
+    replaceEvent(s, attempt, text, output.mode === 'elision' ? 'system' : 'model'),
+    s.ev('x/core/compaction-end', { tokensAfter: tokensAfter(attempt, text) }, { ignorable: true }),
   ]
   return commitReplace(s, attempt, events, 1)
 }
@@ -345,7 +364,7 @@ export async function finishCompaction(
   // spent real credits even though its output is unusable, so the spend is recorded either way.
   const shadowedTokens = spanTokens(attempt)
   const summaryTokens = estimateTokens(summary)
-  if (summaryTokens >= shadowedTokens)
+  if (!attempt.planning && summaryTokens >= shadowedTokens)
     return elide(
       s,
       attempt,
