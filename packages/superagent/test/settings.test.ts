@@ -147,6 +147,13 @@ it('refuses a Policy sync that a Policy save outran, reports it on sync:<id>, an
     detail: expect.stringContaining('Policy changed during synchronization'),
   })
   expect(store.settings().policy).toMatchObject({ rules, sources: { roster: { allowed: [ALICE] } } })
+  // A sync that goes through saves the roster as it is, and says whom it added and whom it removed.
+  sync.mockResolvedValueOnce({ allowed: [{ id: 'u_new', name: 'New' }] })
+  expect(await settings.sync('roster')).toMatchObject({
+    added: [{ id: 'u_new', name: 'New' }],
+    removed: [ALICE],
+  })
+  expect(store.settings().policy.sources.roster).toMatchObject({ allowed: [{ id: 'u_new', name: 'New' }] })
 })
 
 it('syncs a Policy part again after a failed sync, a minute later and then after a wait that doubles, until it succeeds', async () => {

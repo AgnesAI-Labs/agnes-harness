@@ -351,7 +351,8 @@ export class Settings {
   /**
    * Synchronizes source `id`'s policy section from its external source of truth, saves it as a `'policy'` revision when
    * changed, and records the outcome in the `sync:<id>` health entry (scheduling exponential-backoff retries via `retrySync` on failure).
-   * @returns The synchronized policy section for `id`.
+   * @returns The synchronized policy section for `id` (`policy`), and the entries of its `allowed` list the sync added and
+   * removed, by id.
    * @throws UserError (`nothingToSync`) when `id` cannot sync now, `SettingsConflict` if the `'policy'` block changed during synchronization, or the underlying sync error on failure.
    */
   async sync(id: string) {
@@ -360,9 +361,8 @@ export class Settings {
     const health = this.syncHealth(id)
     try {
       const revision = store.blockRevision('policy')
-      const part = await sources
-        .kind(id)!
-        .policy!.sync!.run(this.host.sourceHost, sources.policyPart(id)!, this.host.lifetime)
+      const before = sources.policyPart(id)!
+      const part = await sources.kind(id)!.policy!.sync!.run(this.host.sourceHost, before, this.host.lifetime)
       if (revision !== store.blockRevision('policy'))
         throw new SettingsConflict('Policy changed during synchronization. Retry with the current settings.')
       const policy = store.settings().policy
@@ -372,7 +372,14 @@ export class Settings {
       }
       health.set({ state: 'ready', detail: `${part.allowed.length} allowed`, at: now() })
       this.retrySync(id, false)
-      return part
+      // Whom the sync added and whom it removed, by id, with the names their list gives.
+      const only = (list: typeof part.allowed, other: typeof part.allowed) =>
+        list.filter((entry) => !other.some((each) => each.id === entry.id))
+      return {
+        policy: part,
+        added: only(part.allowed, before.allowed),
+        removed: only(before.allowed, part.allowed),
+      }
     } catch (error) {
       health.set({ state: 'error', detail: String(error), at: now() })
       this.retrySync(id, true)
