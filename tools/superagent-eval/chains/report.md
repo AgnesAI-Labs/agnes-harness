@@ -73,9 +73,10 @@
 - **U01（新问题）**：
   - 确认回帖已发出，崩溃发生在结果返回前（05:16:22）；
   - 重启后回帖没有重发（outbox 状态为 sent），这部分正确；
-  - 但重启后工单的执行指派启动先遇 CAPABILITY_DENIED，随后被拒为 **SEMANTIC_REJECTED (-32011)**，停在 pending/failed；
+  - 但重启后工单的执行指派被拒为 **SEMANTIC_REJECTED (-32011)**，停在 pending/failed（根因见下一条）；
   - orchestrator 回合卡住（P1）。停用再启用插件后回合被取消，排队中的 worker_report 一并被撤回；
   - 之后停用再启用插件、重启 daemon 都没让工单重新执行，最终 0 个 PR。
+  - 根因（12-07 复跑 r1207u 定位，同一注入点 2/2 复现）：路由接单后，回帖与 worker 启动两个 effect 同时入队，回帖 POST 后的崩溃落在 worker 的 `session/new` 中途。daemon 先写 pending 预留与工作区绑定（`packages/daemon-rpc/src/local/session-create.ts:151`），再建账本（:176）；崩溃落在两者之间。重启后同一 key 再 `session/new`，绑定还在，`hasSessionFact` 为真（:136-139），worker 带的 `systemPromptAppend` 被拒，reason 为 "systemPromptAppend applies only to a new session"（:140-144，复跑容器里用同参数探针直接拿到）。Superagent 不把它当暂时错误，指派直接判失败；人点"重试"也得到同一拒绝。早先写的"先遇 CAPABILITY_DENIED"不对：U01 的证据里没有这个错误，它只出现在作废的 U01 第一次搭环境里。
 - **U02（P2）**：
   - pr create 成功后、结果返回前崩溃（05:45:28），PR #32 只有 1 个；
   - 重启后 worker 回合以 parked 结束（未明结果，waitEndedBy no-approver）；
@@ -111,7 +112,7 @@
 
 ## 5. 对设计的输入
 
-1. **崩溃后执行指派被拒且不重试（U01，新问题）**：恢复后的执行指派应当幂等地重新启动；被拒的指派要能被重试，不能停在 pending/failed。
+1. **崩溃后执行指派被拒且不重试（U01，新问题）**：会话创建做到一半的 key，重启后应仍按新会话处理（宿主 `session/new` 的追加提示判断），见 #29 设计 v2.1 的 2.12。
 2. **P1 两处复现（G02 worker、U01 orchestrator）**：推理中途崩溃后回合永远不结束。停用再启用插件会把排队中的 worker_report 一起撤回，失败就没人看见了。
 3. **P2 复现（U02）**：未明结果挂起后没有审批人，后面的执行指派排在挂起的会话后面，永远起不来。PR 创建这类可以查证的动作，应该先按分支查（如 `pr list --head`），不要挂起。
 4. **首启失败不自愈**：一次 worker 启动超时（90 s）就回退插件树，所有内置插件停在 failed，也不重试。全新 home 共 19 次启动（12 条链 + 7 次作废尝试）里有 5 次中招：U01、W01 各 1 次，M01 连续 3 次，都发生在主机负载约 15–16 时；负载约 3 时 M01、M02 都一次起来。
@@ -129,6 +130,7 @@
   - fault/gh-calls.log、fault/inject.log；
   - serve.log、stores/（superagent.sqlite、sessions.db）。
 - **作废的尝试**：`runs/r1207a/_aborted/`。
+- **U01 复跑定位**：`~/eval-29-chains/runs/r1207u/U01/`（`DIAG.md`、`stores/daemon-tables.db`、`stores/inject.log`、`container.log`）。只为定位，没跑完判定，费用未单独统计；issue #47 已关闭，没有 PR。
 - **驱动日志**：`runs/r1207a/driver-I01.log`、`driver-github.log`、`driver-feishu.log`。
 - **1205 暂停、恢复与停机**：`~/eval-29-chains/ref/1205-github-source-before.json`、`1205-pause.log`、`1205-sample-after-pause.txt`、`1205-sample-after-restore.txt`。
 
