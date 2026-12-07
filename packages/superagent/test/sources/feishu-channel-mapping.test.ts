@@ -128,17 +128,47 @@ describe('CLI replies', () => {
     expect(args[0]).toContain('--reply-in-thread')
     expect(h.ctx.state.get(KV.feishu.delivery('r1'))).toBe('sent')
   })
-  it('distinguishes a recalled message from uncertain delivery and refuses silent replay', async () => {
-    const h = ready(),
-      send = (id: string) => h.kind.channel!.send({ commands: h.ctx.commands }, reply(id))
+  it('distinguishes a recalled message from uncertain delivery, which it reads back before any resend', async () => {
+    const h = open({ fake: fakeCli({ history: [message('om_1', { mentioned: true, thread: 'omt_1' })] }) }),
+      send = (id: string) => h.kind.channel!.send({ commands: h.ctx.commands }, reply(id)),
+      replies = () => h.fake.calls.filter((args) => args[1] === '+messages-reply')
+    const botReply = (id: string, at: number) =>
+      message(id, { sender: BOT.appId, bot: true, thread: 'omt_1', text: '@not-a-file\nDone', at })
     h.fake.state.sendErrors.push(new FeishuRefusal('recalled', 230011))
     expect(await send('gone')).toBe('gone')
-    h.fake.state.sendErrors.push(new Error('timeout: recalled'))
-    await expect(send('uncertain')).rejects.toThrow('timeout')
-    await expect(send('uncertain')).rejects.toThrow('uncertain')
-    expect(h.ctx.state.get(KV.feishu.delivery('uncertain'))).toBe('uncertain')
+    // The reply went out but its result was lost; an identical reply from before the attempt is not it.
+    h.fake.state.history.push(botReply('om_earlier', Date.now() - 600_000))
+    h.fake.state.sendErrors.push(new Error('timeout: lost'))
+    await expect(send('lost')).rejects.toThrow('timeout')
+    h.fake.state.history.push(botReply('om_landed', Date.now()))
+    expect(await send('lost')).toBe('sent')
+    expect(replies()).toHaveLength(2)
+    expect(h.ctx.state.get(KV.feishu.delivery('lost'))).toBe('sent')
+    expect(h.ctx.state.get(KV.feishu.sent)?.om_landed).toBe('om_1')
+    // A topic read that fails leaves the marker for the next round and sends nothing.
+    h.fake.state.history.pop()
+    h.fake.state.sendErrors.push(new Error('timeout: unknown'))
+    await expect(send('unknown')).rejects.toThrow('timeout')
+    const marker = h.ctx.state.get(KV.feishu.delivery('unknown'))
+    expect(marker).toBeTruthy()
+    const read = h.fake.lark.getMockImplementation()!
+    h.fake.lark.mockImplementation(async (args, ...rest) => {
+      if (args[1] === '+threads-messages-list') throw new FeishuRefusal('Feishu command refused', 230027)
+      return read(args, ...rest)
+    })
+    await expect(send('unknown')).rejects.toThrow('refused')
+    expect(h.ctx.state.get(KV.feishu.delivery('unknown'))).toEqual(marker)
+    expect(replies()).toHaveLength(3)
+    // Nothing in the topic since the attempt: one resend with the original idempotency key.
+    h.fake.lark.mockImplementation(read)
+    expect(await send('unknown')).toBe('sent')
+    expect(replies()).toHaveLength(4)
+    expect(replies()[3]).toEqual(replies()[2])
+    expect(h.fake.sent).toHaveLength(1)
+    // A marker written before read-back existed carries no time; the whole topic is read.
     h.ctx.state.set(KV.feishu.delivery('crashed'), 'sending')
-    await expect(send('crashed')).rejects.toThrow('uncertain')
+    expect(await send('crashed')).toBe('sent')
+    expect(replies()).toHaveLength(4)
     const old = reply('old')
     delete old.channel.address.botIdentity
     await expect(h.kind.channel!.send({ commands: h.ctx.commands }, old)).rejects.toThrow(
