@@ -140,18 +140,18 @@
     justify-content: center;
     flex: none;
     color: var(--agnes-text-tertiary);
-    --channel-mark-size: 1rem;
   }
   .session-channel-mark > span {
     display: inline-flex;
   }
   .session-channel-mark :is(img, .icon) {
-    width: var(--channel-mark-size);
-    height: var(--channel-mark-size);
+    width: 1rem;
+    height: 1rem;
     object-fit: contain;
     border-radius: var(--radius-xs);
   }
-  .task-heading .session-channel-mark {
-    --channel-mark-size: 1.125rem;
+  .task-heading .session-channel-mark :is(img, .icon) {
+    width: 1.125rem;
+    height: 1.125rem;
   }
 }
