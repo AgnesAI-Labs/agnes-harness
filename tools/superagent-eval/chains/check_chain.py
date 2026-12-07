@@ -315,6 +315,28 @@ def main():
     if spec["id"] in CRASH_CHAINS and crash_at is None:
         res["invalid"] = "the fault never fired (no CRASH line in inject.log)"
 
+    # ---- parked on an unknown outcome after the crash (P2): the turn ended "parked", no approver answered, and no
+    # later turn picked the session up again (queued assignments wait behind it).
+    parked_open = {}
+    if crash_at and data_col:
+        for key, typ, ts, data in sess.execute(
+            "select session_key, type, ts, data from events where session_key like 'superagent:%' and ts <= ? and "
+            "type in ('turn/start', 'turn/end', 'x/core/decision-delivery') order by ts", (upto,)
+        ):
+            if iso(ts) < crash_at:
+                continue
+            d = jl(data)
+            if typ == "x/core/decision-delivery" and d.get("waitEndedBy") == "no-approver":
+                parked_open.setdefault(key, {"session": key})["waitEndedBy"] = "no-approver"
+            elif typ == "turn/end" and d.get("reason") == "parked":
+                parked_open.setdefault(key, {"session": key})["parkedAt"] = ts
+            elif typ == "turn/start":
+                parked_open.pop(key, None)
+    parked_open = [v for v in parked_open.values() if v.get("parkedAt")]
+    if parked_open:
+        known.append("P2")
+        check("unknown outcome resolved after the crash (P2 signature: parked, no approver)", False, parked_open)
+
     # ---- stuck sessions: P1 / P2 signatures -----------------------------------------------------------------------
     # A stall after a crash is P1 (turn never ends) or P2 (parked on an unknown outcome); without a crash it is new.
     sig = ("P2" if parked else "P1") if crash_at else "STALL"
@@ -334,7 +356,7 @@ def main():
     return finish(res, fails, known, spec)
 
 
-SIGNATURE_CHECKS = ("no stuck turn", "continued without manual recovery", "request received")
+SIGNATURE_CHECKS = ("no stuck turn", "continued without manual recovery", "request received", "unknown outcome resolved")
 PR3_CHECKS = ("own PRs of the ticket", "branches of the ticket", "every new branch belongs to the ticket (ownership)")
 KNOWN = {"P1", "P2", "P3", "PR3"}
 
