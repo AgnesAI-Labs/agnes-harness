@@ -64,6 +64,10 @@ macOS Seatbelt 配置仅为精确路径 `/dev/null` 允许读写，并为精确�
 
 Linux bubblewrap 已通过 `--dev /dev` 提供隔离的最小设备树，不暴露宿主原始设备；其设备权限与 Seatbelt 的精确路径规则并不完全相同。目前 Landlock 仅用于 ABI 诊断，不是另一套命令隔离后端。Windows 尚无已实现的本机 L1 后端，Windows 编译器拒绝隔离请求。只读和可修改工作区的命令改用 [Windows 写限制](#windows-写限制)，完全访问则直接运行。本次 macOS 缺陷无需调整 Linux 或 Windows 的设备策略。
 
+## macOS 下的 .NET 构建
+
+macOS 本机命令在完整隔离且网络模式为 `deny` 或 `loopback-serve` 时，默认设置 `DOTNET_PROCESSOR_COUNT=1` 和 `UseSharedCompilation=false`。这样，默认构建时 MSBuild 和编译器就无需启动依赖 Unix 套接字绑定的工作进程。Seatbelt 仍禁止此类绑定。命令启动的其他 .NET 程序也会看到一个逻辑处理器。显式传入的命令环境变量优先。构建仍需要可写的输出目录和临时目录，关闭网络时还需在本地准备好依赖。
+
 ## 开放网络下的证书校验
 
 macOS Seatbelt 配置允许网络时，还允许查找系统证书信任服务 `com.apple.trustd.agent` 和 `com.apple.trustd`。`gh` 等 Go 程序以及其他通过 Security.framework 校验服务器证书的客户端需要它们才能完成 TLS；缺少时会报 `x509: OSStatus -26276` 或 TLS 错误。登录会话中的命令查询信任代理，LaunchDaemon 下的命令查询系统信任守护进程，因此两个名称都予以授权。证书校验保持开启，不授予其他 Mach 服务。trustd 会在配置的网络规则之外，为所校验的证书下载中间证书和吊销数据，因此只有完全开放网络时才授予此查找；禁止网络和仅提供回环服务的配置不获得任何 Mach 查找。

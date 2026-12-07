@@ -25,6 +25,25 @@ function platformOf(os: string): readonly SandboxPlatform[] {
 
 type LaunchRequest = Readonly<{ policy?: SandboxExecutionPolicy; enforcement?: SandboxEnforcement }>
 
+// Closed Seatbelt profiles prohibit Unix socket binds, including the named pipes used
+// by parallel MSBuild workers and the shared compiler. Keep explicit caller settings.
+function launchEnvironment(
+  os: string,
+  policy: SandboxExecutionPolicy,
+  actual: SandboxEnforcement,
+  env?: Readonly<Record<string, string>>,
+  activation?: Readonly<Record<string, string>>,
+) {
+  const serialBuild =
+    os === 'darwin' &&
+    actual.level === 'full' &&
+    actual.scope.includes('network') &&
+    (policy.network.mode === 'deny' || policy.network.mode === 'loopback-serve')
+  if (!serialBuild && !env && !activation) return {}
+  const defaults = serialBuild ? { DOTNET_PROCESSOR_COUNT: '1', UseSharedCompilation: 'false' } : {}
+  return { env: { ...defaults, ...env, ...activation } }
+}
+
 const marked = (request: LaunchRequest) =>
   request.enforcement?.boundary !== undefined || request.policy?.requiredEnforcement.boundary !== undefined
 
@@ -171,7 +190,7 @@ export function createLocalSandboxProvider(
             handle = await exec.openProcess([...request.argv], {
               cwd: request.cwd,
               ...(request.stdin === undefined ? {} : { stdin: request.stdin }),
-              ...(request.env || activation ? { env: { ...request.env, ...activation?.env } } : {}),
+              ...launchEnvironment(os, request.policy, actual, request.env, activation?.env),
               ...(activation ? { loopbackFd: activation.fd, onExit: activation.close } : {}),
               ...(request.pty ? { pty: request.pty } : {}),
               ...(request.signal ? { signal: request.signal } : {}),
@@ -241,7 +260,7 @@ export function createLocalSandboxProvider(
             invocation = exec
               .run([...request.argv], {
                 cwd: request.cwd,
-                ...(request.env || activation ? { env: { ...request.env, ...activation?.env } } : {}),
+                ...launchEnvironment(os, request.policy, actual, request.env, activation?.env),
                 ...(activation ? { loopbackFd: activation.fd, onExit: activation.close } : {}),
                 ...(request.stdin === undefined ? {} : { stdin: request.stdin }),
                 ...(request.bridge ? { bridge: request.bridge } : {}),

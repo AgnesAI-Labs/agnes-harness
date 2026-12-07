@@ -162,6 +162,40 @@ describe('sandbox providers', () => {
     await expect(registry.select('missing')).rejects.toThrow(/requires a restart/)
   })
 
+  it.each([
+    ['darwin', 'deny', true, '1:false'],
+    ['darwin', 'allow', true, ':'],
+    ['darwin', 'deny', false, ':'],
+    ['linux', 'deny', true, ':'],
+  ] as const)('sets .NET defaults for %s network=%s confined=%s', async (os, mode, confined, expected) => {
+    const instance = await createLocalSandboxProvider(createExec(), os).create({ workspaceRoot: cwd })
+    const actual: SandboxEnforcement = confined
+      ? { level: 'full', scope: ['file', 'network', 'process'] }
+      : enforcement
+    const request = {
+      cwd,
+      policy: { ...policy, network: { mode, hosts: [] }, requiredEnforcement: actual },
+      enforcement: actual,
+      argv: [
+        process.execPath,
+        '-e',
+        'console.log([process.env.DOTNET_PROCESSOR_COUNT, process.env.UseSharedCompilation].join(":"))',
+      ],
+      env: nodeEnv,
+    }
+    try {
+      const result = await instance.exec(request)
+      expect(result.stdout.trim()).toBe(expected)
+      const explicit = await instance.exec({
+        ...request,
+        env: { ...nodeEnv, DOTNET_PROCESSOR_COUNT: '4', UseSharedCompilation: 'true' },
+      })
+      expect(explicit.stdout.trim()).toBe('4:true')
+    } finally {
+      await instance.dispose()
+    }
+  })
+
   it('runs a local command and stops it when the signal aborts', async () => {
     const exec = createExec({ detached: false })
     const preaborted = new AbortController()

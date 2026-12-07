@@ -74,6 +74,10 @@ Local stdio MCP isolation uses the same compiler, so its strict, workspace-write
 
 Linux bubblewrap already supplies an isolated minimal device tree through `--dev /dev`, rather than exposing host raw devices. Its device permissions are not identical to Seatbelt's literal rules. Landlock is currently a diagnostic ABI check, not an alternative command confinement backend. Windows has no implemented local L1 backend; the Windows compiler refuses confinement. Read-only and workspace-write commands use the [Windows write restriction](#windows-write-restriction) instead, and full access runs directly. Neither Linux nor Windows needs a device-policy change for this macOS defect.
 
+## .NET builds on macOS
+
+For local macOS commands with full network enforcement in `deny` or `loopback-serve` mode, the provider defaults to `DOTNET_PROCESSOR_COUNT=1` and `UseSharedCompilation=false`. This keeps default MSBuild builds and the compiler from starting workers that need to bind Unix sockets. Seatbelt still denies those binds. Other .NET programs launched by the command also see one logical processor. Explicit command environment values take precedence. Builds still need writable output and temporary directories, and offline dependencies when networking is closed.
+
 ## Certificate verification with an open network
 
 When the macOS Seatbelt profile allows the network, it also permits looking up the system certificate trust services `com.apple.trustd.agent` and `com.apple.trustd`. Go programs such as `gh`, and other clients that verify server certificates with Security.framework, need them to complete TLS; without them they fail with `x509: OSStatus -26276` or a TLS error. Commands in a login session ask the trust agent and commands under a LaunchDaemon ask the system trust daemon, so both names are granted. Certificate verification stays on and no other Mach service is granted. trustd downloads intermediate certificates and revocation data for the certificates it checks, outside the profile's network rules, so the lookup comes only with a fully open network: closed-network and loopback-serving profiles receive no Mach lookup.
