@@ -58,9 +58,12 @@ def limits(tree: Path) -> dict:
 
 
 def read_only(root: Path) -> None:
+    """Files read-only; directories stay writable: Harness²'s materialise copies the tree with its modes into a
+    staging dir it then writes into and removes, which a read-only directory breaks. The manifest's sha256 and the
+    fingerprint the acceptance driver checks before every task are what pin the tree."""
     for p in sorted(root.rglob("*"), reverse=True):
-        p.chmod(p.stat().st_mode & ~(stat.S_IWUSR | stat.S_IWGRP | stat.S_IWOTH))
-    root.chmod(root.stat().st_mode & ~(stat.S_IWUSR | stat.S_IWGRP | stat.S_IWOTH))
+        if p.is_file():
+            p.chmod(p.stat().st_mode & ~(stat.S_IWUSR | stat.S_IWGRP | stat.S_IWOTH))
 
 
 def main(argv: list[str] | None = None) -> int:
