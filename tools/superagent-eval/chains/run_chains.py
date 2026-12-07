@@ -6,6 +6,8 @@ the requester, injects the chain's fault, waits, runs the read-only checker in t
 cleans up what the chain created on GitHub (closes its PRs and issue, deletes its branches; never merges).
 
   python3 -I run_chains.py <run-id> <chain|github|feishu|all>...   [--keep] [--feishu-wait SECONDS]
+                                                                    [--attach <issue>: re-attach to the first chain's
+                                                                     running container and existing issue]
 
 Environment: DX (default: dx.sh next to this file), SA_REPO, SA_AGENT, REQ_GH (requester gh, default gh),
 SA_ALLOWED_GITHUB / SA_ALLOWED_FEISHU (JSON lists for the policy), SA_FEISHU_CHAT_HINT, MODEL_BASE_URL, MODEL_ID,
@@ -46,10 +48,15 @@ def say(*a):
 
 
 def run(cmd, input=None, check=True, timeout=600):
-    r = subprocess.run(cmd, input=input, capture_output=True, text=True, timeout=timeout)
+    r = subprocess.run(cmd, input=input, capture_output=True, text=True, timeout=timeout,
+                       **({} if input is not None else {"stdin": subprocess.DEVNULL}))
     if check and r.returncode != 0:
         raise RuntimeError(f"{' '.join(cmd[:6])}… rc={r.returncode}: {(r.stderr or r.stdout).strip()[-800:]}")
     return r
+
+
+class CheckError(RuntimeError):
+    pass
 
 
 class Chain:
@@ -59,6 +66,8 @@ class Chain:
         self.out = os.path.join(out_root, run_id, self.id)
         os.makedirs(self.out, exist_ok=True)
         self.keep, self.feishu_wait = keep, feishu_wait
+        self.attach = None
+        self.finalize_only = False
         self.facts = {"chain": self.id, "run": run_id, "token": self.token, "repo": REPO, "followups": [], "prsSeen": []}
 
     # ---- plumbing -------------------------------------------------------------------------------------------------
@@ -105,8 +114,12 @@ class Chain:
         return [p for p in prs if t12 in p["headRefName"]]
 
     # ---- daemon state ---------------------------------------------------------------------------------------------
+    def numbers(self):
+        ns = [self.facts.get("issue")] + [p["number"] for p in self.facts.get("prsSeen", [])]
+        return ",".join(str(n) for n in ns if n) or "-"
+
     def tickets(self):
-        return self.q("tickets", str(self.facts.get("issue", "-")), self.token)
+        return self.q("tickets", self.numbers(), self.token)
 
     def last_event(self):
         busy = self.q("busy")
@@ -178,6 +191,8 @@ class Chain:
         self.facts["branchesBefore"] = self.branches()
         say(self.id, "up; main", self.facts["mainBefore"][:10])
         self.dx("up", self.run_id, self.id, timeout=300)
+        if self.spec.get("executorDirectory"):
+            self.cx("mkdir", "-p", self.spec["executorDirectory"])
         self.cx("sh", "-c", "cat > /eval/chain-config.json", input=json.dumps(self.config(), ensure_ascii=False, indent=1))
         self.facts["agent"] = self.cx("sh", "-c", "GH_CONFIG_DIR=/home/sa/.config/gh-agent gh api user --jq .login").strip()
 
@@ -316,7 +331,8 @@ class Chain:
 
     # ---- the chain ------------------------------------------------------------------------------------------------
     def execute(self):
-        self.up()
+        if not self.attach:
+            self.up()
         if self.id == "I01":
             plugins = self.cx("sh", "-c", ". /eval-tools/chains/container/env.sh; cd $AGH_BUILD; "
                               "node agnes.mjs plugins list --json 2>&1 || node agnes.mjs plugins list 2>&1", check=False)
@@ -328,13 +344,28 @@ class Chain:
             self.configure()
             self.wait("the first notification poll", lambda: self.q("polls"), 180, every=5, stall_check=False)
             return
-        self.configure()
-        self.wait("the first notification poll", lambda: self.q("polls"), 180, every=5, stall_check=False)
-        self.dx("watcher", self.run_id, self.id)
-        t = self.github_entry() if self.spec["entry"] == "github" else self.feishu_entry(0)
+        if self.attach:
+            # Re-attach the driver to a chain whose container and issue already exist (the driver was stopped).
+            saved = self.cx("sh", "-c", "cat /eval/facts.json 2>/dev/null || true").strip()
+            if saved:
+                self.facts.update(json.loads(saved))
+            self.facts.update({"startedAt": self.cx("cat", "/eval/home-created-at").strip(), "mainBefore": self.main_sha(),
+                               "agent": self.cx("sh", "-c", "GH_CONFIG_DIR=/home/sa/.config/gh-agent gh api user --jq .login").strip(),
+                               "issue": self.attach, "reattachedAt": now()})
+            t = self.wait_ticket(300)
+        else:
+            self.configure()
+            self.wait("the first notification poll", lambda: self.q("polls"), 180, every=5, stall_check=False)
+            self.dx("watcher", self.run_id, self.id)
+            t = self.github_entry() if self.spec["entry"] == "github" else self.feishu_entry(0)
         if not t:
             raise RuntimeError("no ticket")
         t12 = t["id"][:12]
+        if self.attach:
+            self.facts.setdefault("branchesBefore", [b for b in self.branches() if t12 not in b])
+            if self.finalize_only:
+                self.facts["ticket"] = t["id"]
+                return
         self.facts["ticket"] = t["id"]
         say(self.id, "ticket", t["id"][:12], "dir", t.get("directory"))
         arm = self.spec.get("arm", {})
@@ -381,6 +412,14 @@ class Chain:
             res = self.cx("cat", "/eval/result.json", check=False)
             with open(os.path.join(self.out, "result.json"), "w", encoding="utf-8") as f:
                 f.write(res)
+            try:
+                verdict = json.loads(res).get("verdict")
+            except ValueError:
+                verdict = None
+            if verdict in (None, "CHECK-ERROR"):
+                # Keep the container and the GitHub objects so the chain can be re-checked (--attach --finalize-only).
+                self.keep = True
+                raise CheckError(f"checker gave no verdict for {self.id}; container and GitHub objects kept")
             if t:
                 self.put("ticket.json", self.cx("/eval-tools/chains/container/sa.sh", "watch.mts", "--ticket", t["id"],
                                                 check=False))
@@ -452,7 +491,9 @@ def main(argv):
     feishu_wait = 1800
     if "--feishu-wait" in argv:
         feishu_wait = int(argv[argv.index("--feishu-wait") + 1])
-    args = [a for i, a in enumerate(argv) if not a.startswith("--") and (i == 0 or argv[i - 1] != "--feishu-wait")]
+    attach = int(argv[argv.index("--attach") + 1]) if "--attach" in argv else None
+    args = [a for i, a in enumerate(argv)
+            if not a.startswith("--") and (i == 0 or argv[i - 1] not in ("--feishu-wait", "--attach"))]
     run_id, wanted = args[0], args[1:]
     order = [c["id"] for c in SPEC["chains"]]
     groups = {"all": order, "github": [c for c in order if CHAINS[c]["entry"] in ("github", "none")],
@@ -464,6 +505,9 @@ def main(argv):
             say("cost stop: run has spent", spent(out_root, run_id), "USD; not starting", cid)
             break
         ch = Chain(run_id, CHAINS[cid], out_root, keep, feishu_wait)
+        if attach and cid == ids[0]:
+            ch.attach = attach
+            ch.finalize_only = "--finalize-only" in argv
         say("=" * 20, cid, CHAINS[cid]["title"])
         err = None
         try:
@@ -471,7 +515,11 @@ def main(argv):
         except Exception as e:  # noqa: BLE001 - every chain is finalized and cleaned up
             err = f"{type(e).__name__}: {e}"
             say(cid, "driver error", err)
-        ch.finalize(err)
+        try:
+            ch.finalize(err)
+        except CheckError as e:
+            say(cid, "STOP:", e)
+            break
     say("run spent", round(spent(out_root, run_id), 4), "USD")
 
 

@@ -166,7 +166,7 @@ CHAINS_OUT=$EVAL_ROOT/driver-out LARK_CONFIG_DIR=<机器人 lark-cli 配置目�
 
 - 请求账号的 gh 不在 Docker 主机上时，驱动在请求账号那台机器上跑，经 ssh 调主机上的 `dx.sh`：`DX="ssh <主机> $EVAL_ROOT/tools/superagent-eval/chains/dx.sh"`（12-07 就是这样：驱动在 Mac，容器在 mbp）。
 - 单跑一条：`python3 -I run_chains.py <run-id> U02`；`--keep` 保留容器和 GitHub 对象便于排查。
-- 飞书链：驱动打印"在哪个对话、原样发哪句话"，然后轮询工单；人发完它自己往下走。容器里的 lark-cli 必须是 bot 身份、strict-mode = bot，配置在 Linux 上生成（macOS 的 lark-cli 把应用密钥放在钥匙串里，`~/.lark-cli` 拷过来不能用；Linux 上它把密钥存成本地文件）：机器人管理员本人跑一次 `dx.sh lark-init <目录> <app id>`，按提示从 stdin 输入 App Secret，然后把 `<目录>` 设为 `LARK_CONFIG_DIR`。每条飞书链开始前，**同一机器人应用的其他消费者（别的 Superagent daemon 的飞书来源）要先停掉**。
+- 飞书链：驱动打印"在哪个对话、原样发哪句话"，然后轮询工单；人发完它自己往下走。容器里的 lark-cli 必须是 bot 身份、strict-mode = bot，配置在 Linux 上生成（macOS 的 lark-cli 把应用密钥放在钥匙串里，`~/.lark-cli` 拷过来不能用；Linux 上它把密钥存成本地文件）：机器人管理员本人在 Docker 主机的终端里跑一次 `dx.sh lark-init <目录> <app id>`（经 ssh 时要带 `-t`：`ssh -t <主机> '…/dx.sh lark-init <目录> <app id>'`），按提示输入 App Secret（不回显），然后把 `<目录>` 设为 `LARK_CONFIG_DIR`。每条飞书链开始前，**同一机器人应用的其他消费者（别的 Superagent daemon 的飞书来源）要先停掉**。
 - 费用：驱动每条链前累计已花费用（`cost/ledger` × 12-05 报告的价格），到 `COST_STOP_USD`（默认 4.5）就停。
 
 证据（每条链一个目录 `$EVAL_ROOT/runs/<run-id>/<链 id>/`）：`result.json`（判定、各项检查、工单 id、运行次数、分支、PR、执行次数、费用）、`facts.json`（驱动做了什么）、`fault/inject.log`（每次崩溃 / 重启 / 切换）、`fault/gh-calls.log`（执行账号每次 gh 调用，含 cwd）、`pr-<n>.diff`、`issue.json`、`ticket.json`、`stores/`（superagent.sqlite、sessions.db 备份）、`cleanup.json`。

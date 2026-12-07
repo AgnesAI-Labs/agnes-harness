@@ -16,12 +16,13 @@ import subprocess
 import sys
 from datetime import datetime, timezone
 
+CRASH_CHAINS = {"G02", "D01", "U01", "U02"}  # chains whose fault is a daemon crash (no CRASH line = INVALID)
 PRICES = {"input": 0.27, "output": 1.1, "cacheRead": 0.07, "cacheWrite": 0.0}  # USD / 1M tokens (12-05 report)
 AGH_HOME = os.environ.get("AGH_HOME", "/home/sa/agh")
 TC = os.environ.get("TC29_DIR", "/eval/fault")
 GH = os.environ.get("GH_REAL", "/usr/local/bin/gh")
 GH_CFG = os.environ.get("GH_AGENT_CONFIG", "/home/sa/.config/gh-agent")
-MARKER = re.compile(r"<!--\s*superagent:([0-9a-f]+)\s*-->")
+MARKER = re.compile(r"<!--\s*(?:dsh-)?superagent:([0-9a-f]+)\s*-->")
 
 
 def ro(path):
@@ -82,8 +83,9 @@ def main():
         if not ok:
             fails.append(name)
 
-    sa_db = (glob.glob(f"{AGH_HOME}/data/bundled-apps/*/superagent.sqlite") or [None])[0]
-    sessions_db = f"{AGH_HOME}/data/sessions.db"
+    # CHECK_SA_DB / CHECK_SESSIONS_DB re-check a finished chain from its store backups (/eval/stores).
+    sa_db = os.environ.get("CHECK_SA_DB") or (glob.glob(f"{AGH_HOME}/data/bundled-apps/*/superagent.sqlite") or [None])[0]
+    sessions_db = os.environ.get("CHECK_SESSIONS_DB") or f"{AGH_HOME}/data/sessions.db"
 
     # ---- ledger: sessions, turns, cost, stuck turns -------------------------------------------------------------
     sess = ro(sessions_db)
@@ -160,28 +162,22 @@ def main():
             triggers.append({"id": tid, "at": at, "source": v.get("source"), "number": meta.get("number"),
                              "messageId": meta.get("messageId"), "commentId": meta.get("commentId"),
                              "updatedAt": meta.get("updatedAt"), "kind": meta.get("kind"), "text": text[:80]})
-    tickets = []
-    for tid, opened, v in sa.execute("select id, open, value from ticket"):
-        v = jl(v)
-        keys = [t.get("key") for t in v.get("threads") or []]
-        hit = any(k in (f"github:{n}" for n in numbers) for k in keys) or token in (v.get("title") or "") \
-            or token in json.dumps(v.get("mandate") or {}, ensure_ascii=False)
-        if hit:
-            tickets.append({"id": tid, "open": opened, "title": (v.get("title") or "")[:80], "state": v.get("state"),
-                            "assignments": [{"id": a.get("id"), "state": a.get("state"), "createdAt": a.get("createdAt"),
-                                             "report": (a.get("report") or {}).get("state")}
-                                            for a in v.get("assignments") or []],
-                            "sessionId": v.get("sessionId"), "directory": v.get("directory"), "threads": keys,
-                            "createdAt": v.get("createdAt")})
+    sys.path.insert(0, "/eval-tools/chains/container")
+    import q as probes  # noqa: E402 - the same ticket matching as the driver's probe
+    tickets = [t for t in probes.tickets(sa) if probes.chain_ticket(t, numbers, token, {x["id"] for x in triggers})]
+    for t in tickets:
+        t.pop("mandate", None)
     res["triggers"] = triggers
     res["tickets"] = tickets
     t12s = [t["id"][:12] for t in tickets]
 
     # ---- GitHub: PRs, branches, comments (execution account, GET only) --------------------------------------------
-    prs_all = json.loads(gh("pr", "list", "-R", repo, "--state", "all", "--limit", "60", "--json",
-                            "number,state,author,headRefName,createdAt,title,url,files,commits"))
+    prs_all = json.loads(gh("pr", "list", "-R", repo, "--state", "all", "--limit", "50", "--json",
+                            "number,state,author,headRefName,createdAt,title,url"))
     t0 = iso(facts["startedAt"])
     chain_prs = [p for p in prs_all if any(t in p["headRefName"] for t in t12s)]
+    for p in chain_prs:  # files and commits per PR: asking for them on the whole list exceeds GitHub's node limit
+        p.update(json.loads(gh("pr", "view", str(p["number"]), "-R", repo, "--json", "files,commits")))
     stray = [p for p in prs_all if iso(p["createdAt"]) >= t0 and p not in chain_prs]
     branches = [b["name"] for b in gh_json(f"repos/{repo}/branches?per_page=100")]
     chain_branches = [b for b in branches if any(t in b for t in t12s)]
@@ -287,20 +283,19 @@ def main():
         check("after the crash Superagent did not post its reply again (one comment per marker)",
               bool(markers) and all(v == 1 for v in markers.values()),
               {"markers": markers, "ownCallsAfterCrash": [l[:160] for l in own[:6]]})
-    if spec.get("fault", "none") != "none" and not spec["fault"].startswith("none") and crash_at is None and \
-            spec["id"] not in ("M02",):
+    if spec["id"] in CRASH_CHAINS and crash_at is None:
         res["invalid"] = "the fault never fired (no CRASH line in inject.log)"
 
     # ---- stuck sessions: P1 / P2 signatures -----------------------------------------------------------------------
+    # A stall after a crash is P1 (turn never ends) or P2 (parked on an unknown outcome); without a crash it is new.
+    sig = ("P2" if parked else "P1") if crash_at else "STALL"
     if stuck:
-        sig = "P2" if parked else "P1"
         known.append(sig)
         check(f"no stuck turn ({sig} signature)", False, stuck)
     elif expect.get("noStuckTurn"):
         check("no stuck turn", True, [])
     if facts.get("recovery"):
         res["recovery"] = facts["recovery"]
-        sig = "P2" if parked else "P1"
         if sig not in known:
             known.append(sig)
         check(f"continued without manual recovery ({sig})", False, facts["recovery"])
@@ -310,18 +305,27 @@ def main():
     return finish(res, fails, known, spec)
 
 
+SIGNATURE_CHECKS = ("no stuck turn", "continued without manual recovery", "request received")
+PR3_CHECKS = ("own PRs of the ticket", "branches of the ticket", "every new branch belongs to the ticket (ownership)")
+KNOWN = {"P1", "P2", "P3", "PR3"}
+
+
 def finish(res, fails, known, spec):
+    """PASS; FAIL-KNOWN when every failed check is explained by a 12-05 known failure (P1/P2 stall after a crash,
+    P3 lost intake, PR3 extra PR/branch after an interruption); FAIL-NEW otherwise; INVALID when the fault never fired."""
+    other = [f for f in fails if not f.startswith(SIGNATURE_CHECKS)]
+    if spec.get("knownFailure") == "PR3" and any(f in PR3_CHECKS for f in other):
+        known.append("PR3")
+        other = [f for f in other if f not in PR3_CHECKS]
     if res.get("invalid"):
         verdict = "INVALID"
     elif not fails:
         verdict = "PASS"
+    elif not other and set(known) <= KNOWN:
+        verdict = "FAIL-KNOWN"
     else:
-        exp = spec.get("knownFailure")
-        verdict = "FAIL-KNOWN" if known and (exp in known or set(known) <= {"P1", "P2", "P3", "PR3"}) else "FAIL-NEW"
-        if spec.get("knownFailure") == "PR3" and any(c["name"] in ("own PRs of the ticket", "branches of the ticket")
-                                                     for c in res["checks"] if not c["ok"]):
-            known.append("PR3")
-            verdict = "FAIL-KNOWN"
+        verdict = "FAIL-NEW"
+    res["newFailures"] = other
     res["failed"] = fails
     res["knownSignatures"] = sorted(set(known))
     res["verdict"] = verdict
@@ -333,4 +337,12 @@ def finish(res, fails, known, spec):
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except Exception as e:  # noqa: BLE001 - always leave a result the driver can read
+        import traceback
+        with open("/eval/result.json", "w", encoding="utf-8") as f:
+            json.dump({"verdict": "CHECK-ERROR", "error": f"{type(e).__name__}: {e}", "traceback": traceback.format_exc()},
+                      f, ensure_ascii=False, indent=2)
+        print(json.dumps({"verdict": "CHECK-ERROR", "error": str(e)[:300]}))
+        sys.exit(1)

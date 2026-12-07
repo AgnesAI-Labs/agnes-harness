@@ -76,9 +76,14 @@ case "$op" in
     ;;
   lark-init)
     dir=$1 app=$2; mkdir -p "$dir"; chmod 700 "$dir"
-    echo "paste the App Secret of $app and press Enter (read from stdin, not echoed by this script):" >&2
-    docker run -i --rm --entrypoint "" -e HOME=/lark-home -v "$dir:/lark-home" "$SA_IMAGE" sh -c \
+    printf 'App Secret of %s (typed input is hidden; press Enter): ' "$app" >&2
+    # A secret piped in without a final newline makes read return 1; keep what was read (set -e would exit here).
+    IFS= read -rs secret || [ -n "$secret" ]; echo >&2
+    printf '%s\n' "$secret" | docker run -i --rm --entrypoint "" -e HOME=/lark-home -v "$dir:/lark-home" "$SA_IMAGE" sh -c \
       "lark-cli config init --app-id '$app' --app-secret-stdin --brand feishu && lark-cli config strict-mode bot && lark-cli config default-as bot"
+    unset secret
+    docker run --rm --entrypoint "" -e HOME=/lark-home -v "$dir:/lark-home" "$SA_IMAGE" sh -c \
+      "lark-cli config strict-mode; lark-cli api GET /open-apis/bot/v3/info --as bot --format json | jq -c '{app_name: .bot.app_name, open_id: .bot.open_id}'"
     ;;
   ps)
     docker ps -a --filter label=sa-chains=1 --format '{{.Names}} {{.Status}}'

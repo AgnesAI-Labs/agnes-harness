@@ -42,35 +42,46 @@ def lines(name):
     return open(p, encoding="utf-8", errors="replace").read().splitlines() if os.path.exists(p) else []
 
 
+def tickets(db):
+    """Stored tickets with the fields the driver and the checker use (the store keeps threads in channels/follows)."""
+    out = []
+    for tid, opened, v in db.execute("select id, open, value from ticket"):
+        v = jl(v)
+        threads = [c.get("thread") for c in v.get("channels") or []] + [f.get("thread") for f in v.get("follows") or []]
+        out.append({"id": tid, "open": opened, "title": v.get("title") or "", "threads": [t for t in threads if t],
+                    "triggerIds": (v.get("origin") or {}).get("triggerIds") or [],
+                    "mandate": json.dumps(v.get("mandate") or {}, ensure_ascii=False),
+                    "sessionId": f"superagent:worker:{tid}", "directory": (v.get("execution") or {}).get("directory"),
+                    "branchName": (v.get("execution") or {}).get("name"), "createdAt": v.get("createdAt"),
+                    "assignments": [{"id": a.get("id"), "state": a.get("state"), "report": (a.get("report") or {}).get("state"),
+                                     "createdAt": a.get("createdAt"), "startedAt": a.get("startedAt"),
+                                     "idleAt": a.get("idleAt")} for a in v.get("assignments") or []]})
+    return out
+
+
+def chain_ticket(t, numbers, token, trigger_ids):
+    return (any(th in {f"github:{n}" for n in numbers} for th in t["threads"]) or bool(set(t["triggerIds"]) & trigger_ids)
+            or token in t["title"] or token in t["mandate"])
+
+
 def main(argv):
     probe = argv[0]
     if probe in ("tickets", "triggers"):
-        number = None if argv[1] == "-" else int(argv[1])
+        numbers = set() if argv[1] == "-" else {int(n) for n in argv[1].split(",") if n}
         token = argv[2]
         db = sa()
         if db is None:
             return []
-        if probe == "triggers":
-            out = []
-            for tid, at, v in db.execute("select id, at, value from trigger order by at"):
-                v = jl(v)
-                meta = v.get("meta") or {}
-                if (number is not None and meta.get("number") == number) or token in (v.get("text") or ""):
-                    out.append({"id": tid, "at": at, "commentId": meta.get("commentId"), "number": meta.get("number"),
-                                "updatedAt": meta.get("updatedAt"), "text": (v.get("text") or "")[:60]})
-            return out
-        out = []
-        for tid, opened, v in db.execute("select id, open, value from ticket"):
+        trig = []
+        for tid, at, v in db.execute("select id, at, value from trigger order by at"):
             v = jl(v)
-            keys = [t.get("key") for t in v.get("threads") or []]
-            if (number is not None and f"github:{number}" in keys) or token in (v.get("title") or "") or \
-                    token in json.dumps(v.get("mandate") or {}, ensure_ascii=False):
-                out.append({"id": tid, "open": opened, "state": v.get("state"), "sessionId": v.get("sessionId"),
-                            "directory": v.get("directory"), "threads": keys,
-                            "assignments": [{"state": a.get("state"), "report": (a.get("report") or {}).get("state"),
-                                             "startedAt": a.get("startedAt"), "idleAt": a.get("idleAt")}
-                                            for a in v.get("assignments") or []]})
-        return out
+            meta = v.get("meta") or {}
+            if meta.get("number") in numbers or token in (v.get("text") or ""):
+                trig.append({"id": tid, "at": at, "commentId": meta.get("commentId"), "number": meta.get("number"),
+                             "updatedAt": meta.get("updatedAt"), "text": (v.get("text") or "")[:60]})
+        if probe == "triggers":
+            return trig
+        return [t for t in tickets(db) if chain_ticket(t, numbers, token, {x["id"] for x in trig})]
     if probe == "polls":
         return [l.split(" ")[0] for l in lines("gh-calls.log") if "notifications?all=true" in l]
     if probe == "turns":
