@@ -229,4 +229,11 @@ HumanEval+ 留出 30 题，每个 B 装上自己的冻结树跑一次；对照�
 7. **冻结树只读到文件**。Harness² 的 materialise 会连权限一起复制再写入，目录只读会让每题失败；完整性靠逐文件 sha256 和开跑前指纹核对。
 8. **评测机排程**：WB 和 EvalPlus 不能在 8 GB 的 Docker VM 上并发；长时间跑之前、每批之前先测一次空容器启动时间（正常 < 1 秒），超过 10 秒就先停下处理 Docker；判分超时、容器没起来都要记为 infra，不能当失败分。
 
-AGH 产品本身：本轮没有发现影响结果的 AGH 缺陷。AGH 账本和代理逐次对得上；home 前后检查没有发现任何学习状态或额外文件。
+### 给 owner 的产品问题清单（AGH）
+
+| # | 问题 | 影响 | 本轮怎么绕开 | 建议 |
+|---|---|---|---|---|
+| 1 | 打包版 `agh -p --standalone`（`bb4b55ad6`）拒绝 `--append-system-prompt-file`：CLI 回读会话 system prompt 失败，报 "daemon did not apply the appended system prompt"，然后不发提示 | 无法用官方参数注入 c1 | c1 写进 home 里 AGENTS.md 的第一节 `## System instructions`（WB 和 EvalPlus 冻结臂一致） | 提 issue，修复回读校验 |
+| 2 | profile 名不是 `local-dev` 时，打包版一律报 `E_DEP_MISSING`（"required backend is unavailable"），不说原因 | 排查成本高 | profile 固定用 `local-dev` | 报错里写明是 profile 名不被识别 |
+
+两条都在阶段 0 发现（见 Baseline 报告），本轮 dev / 验收没有新增 AGH 产品缺陷：AGH 账本和代理逐次对得上；home 前后检查没有发现任何学习状态或额外文件。
