@@ -26,6 +26,7 @@ import {
 
 const member = { source: 'chat', id: 'alice' }
 const guest = { source: 'chat', id: 'guest' }
+const UNAVAILABLE = 'This message could not be handled right now. Please send it again later.'
 function trigger(id: string, overrides: Partial<Trigger> = {}): Trigger {
   return {
     id,
@@ -372,6 +373,29 @@ describe('eval', () => {
     expect(h.repo.threads.get('chat:t1')).toMatchObject({ pending: [] })
     expect(h.repo.threads.get('chat:t1')).not.toHaveProperty('evaluating')
     expect(h.repo.threads.get('chat:t1')).not.toHaveProperty('expired')
+    // The person who addressed it hears so where they wrote it.
+    expect(h.outbox).toEqual([
+      { id: expect.any(String), channel: trigger('1').channel, text: UNAVAILABLE, kind: 'reply' },
+    ])
+  })
+  it('tells the sender of an explicit message the assessor found unavailable once, and stays silent on an inferred one', () => {
+    const h = harness({
+      gate: (t) =>
+        t.actor.id === 'alice'
+          ? { admissible: true, strength: 'explicit', basis: { via: 'listed' } }
+          : { admissible: true, strength: 'inferred', basis: { via: 'listed' } },
+    })
+    h.engine.receive(trigger('1'))
+    h.engine.receive(trigger('2', { actor: guest, threads: [{ source: 'chat', id: 'other' }] }))
+    h.pump()
+    const [explicit, inferred] = h.requests
+    h.decide(explicit!, { kind: 'unavailable', reason: 'model down' })
+    // A replay of the same Decision queues nothing more.
+    expect(() => h.decide(explicit!, { kind: 'unavailable', reason: 'model down' })).toThrow(UserError)
+    h.decide(inferred!, { kind: 'unavailable', reason: 'model down' })
+    expect(h.outbox).toEqual([
+      { id: expect.any(String), channel: trigger('1').channel, text: UNAVAILABLE, kind: 'reply' },
+    ])
   })
 })
 describe('subscription fan-out', () => {
