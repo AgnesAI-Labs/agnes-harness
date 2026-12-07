@@ -1,8 +1,8 @@
 /**
  * The plugin end to end below the daemon, for the fault tests: Superagent's real store (SQLite in a temporary
- * directory), engine, effect queue, executor, sessions and delivery, over the in-memory SDK client of `fake-sdk.ts`,
- * with the prepare command run as a real shell. A test makes a fault on the fake session or client and reads the
- * states Superagent records.
+ * directory), engine, effect queue, executor, sessions and delivery, over the in-memory SDK client of `fake-sdk.ts`
+ * (or `client`, a real daemon's), with the prepare command run as a real shell. A test makes a fault on the fake session
+ * or client and reads the states Superagent records.
  */
 import { join } from 'node:path'
 import { expect, vi } from 'vitest'
@@ -13,7 +13,7 @@ import { HealthBoard } from '../../src/infra/health.js'
 import { SettingsSchema } from '../../src/policy.js'
 import { SessionDelivery } from '../../src/runtime/delivery.js'
 import { SuperagentExecutor } from '../../src/runtime/executor.js'
-import { SessionRegistry, Sessions } from '../../src/runtime/sessions.js'
+import { type SessionClient, SessionRegistry, Sessions } from '../../src/runtime/sessions.js'
 import { fakeClient } from '../runtime/fake-sdk.js'
 
 /** A person's message on the ticket's thread. */
@@ -36,7 +36,7 @@ export const message = (id: string, text = `please fix ${id}`): Trigger => ({
 export function world(
   store: Store,
   dir: string,
-  opts: { prepare?: string; fake?: ReturnType<typeof fakeClient> } = {},
+  opts: { prepare?: string; fake?: ReturnType<typeof fakeClient>; client?: SessionClient } = {},
 ) {
   store.saveSettings(
     SettingsSchema.parse({ executor: { prepare: opts.prepare ?? '', directory: join(dir, 'work') } }),
@@ -44,7 +44,7 @@ export function world(
   const fake = opts.fake ?? fakeClient()
   const lifetime = new AbortController()
   const sessions = new Sessions({
-    client: fake.client,
+    client: opts.client ?? fake.client,
     registry: new SessionRegistry(store),
     orchestratorDir: () => dir,
     prepareCommand: () => store.settings().executor.prepare,
