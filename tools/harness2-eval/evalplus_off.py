@@ -140,6 +140,7 @@ def main() -> int:
     p.add_argument("--first", type=int, default=0)
     p.add_argument("--skip", type=int, default=0)
     p.add_argument("--workers", type=int, default=2)
+    p.add_argument("--only", default="", help="comma list of task ids (ep-humaneval-NNN): an infra rerun or a regression recheck")
     p.add_argument("--timeout", type=int, default=900)
     p.add_argument("--harness", type=Path, default=None,
                    help="frozen harness tree (TC-26-03 frozen arm); needs the Harness² venv python")
@@ -158,6 +159,12 @@ def main() -> int:
     ids = split["heldOut"][a.skip:]
     if a.first:
         ids = ids[: a.first]
+    if a.only:
+        want = [t.strip() for t in a.only.split(",") if t.strip()]
+        unknown = [t for t in want if t not in split["heldOut"]]
+        if unknown:
+            raise SystemExit(f"not held-out tasks: {unknown}")
+        ids = want
     key = os.environ.get(cfg["keyEnv"])
     if not key:
         raise SystemExit(f"{cfg['keyEnv']} is not set (load the env file first)")
@@ -219,8 +226,11 @@ def main() -> int:
             capture_output=True, text=True, timeout=300,
         )
         verdict = (grade.stdout.strip().splitlines() or [""])[-1]
+        ec = (d / "out" / "exit-code").read_text().strip() if (d / "out" / "exit-code").is_file() else ""
         row = {"task": tid, "problem": rec["task_id"], "pass": verdict.startswith("EVALPLUS PASS"),
                "verdict": verdict[:200], "wall_s": round(wall, 1), "docker_rc": run.returncode, "fingerprint": fp,
+               # AGH killed (137 = SIGKILL, e.g. the Docker VM out of memory) is an infra failure: rerun once.
+               "agent_exit": ec, "infra": ec == "137",
                **ledger(d / "out" / "agh.jsonl")}
         with (a.out / "results.jsonl").open("a") as f:
             f.write(json.dumps(row) + "\n")

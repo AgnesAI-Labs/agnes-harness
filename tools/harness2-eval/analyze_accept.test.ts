@@ -69,3 +69,22 @@ it('computes arm means and the cost ratio over score pairs', () => {
   expect(result.gates.cost).toMatchObject({ threshold: 1.3, pass: true })
   expect(result.gates.cost.value).toBeCloseTo(1.2)
 })
+
+it('lists an AGH killed with exit 137 as infra even when the verifier scored it', () => {
+  const input = fixture()
+  input.b[2]!.exit_code = 137
+  input.b[3]!.exit_code = 0
+  const result = analyze(input)
+  expect(result.infra.b).toMatchObject([{ task: 't3', error: ' agent exit 137' }])
+  expect(result.main.tasks).toBe(10)
+})
+
+it('prices rows without cost_usd from their tokens', () => {
+  const input = fixture()
+  for (const row of [...input.a, ...input.b]) row.cost_usd = null
+  input.b = input.b.map((row) => ({ ...row, tokens: { input: 1e6, output: 0, cacheRead: 0 } }))
+  input.a = input.a.map((row) => ({ ...row, tokens: { input: 0, output: 0, cacheRead: 1e6 } }))
+  const result = analyze(input)
+  expect(result.cost.b.meanCostUsd).toBeCloseTo(0.27)
+  expect(result.gates.cost.value).toBeCloseTo(0.27 / 0.07)
+})

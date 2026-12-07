@@ -30,6 +30,15 @@ const armNames = { a: '阶段 0 A', b: 'B', aRerun: 'A 重跑' }
 const unscoredLimit = 0.1
 const flipThreshold = 0.05
 const costLimit = 1.3
+// USD per 1M tokens (the Stage 0 report's assumed deepseek prices), for rows without cost_usd.
+const prices = { input: 0.27, output: 1.1, cacheRead: 0.07 }
+const costOf = (row: Row | undefined): number | null => {
+  if (!row) return null
+  if (finite(row.cost_usd)) return row.cost_usd
+  const t = row.tokens
+  if (!t) return null
+  return (t.input * prices.input + t.output * prices.output + t.cacheRead * prices.cacheRead) / 1e6
+}
 const finite = (value: number | null | undefined): value is number =>
   typeof value === 'number' && Number.isFinite(value)
 const mean = (values: number[]): number | null =>
@@ -55,10 +64,16 @@ function summarize(perTask: Pair[], minTasksForCi = 1): Summary {
 function armStats(rows: Row[], byTask: Map<string, Row>) {
   const tasks = rows.filter((row) => scoreOf(row) === null).map((row) => row.task)
   const share = rows.length ? tasks.length / rows.length : null
-  const infra = rows.flatMap(({ task, error, result }) => {
+  // AGH killed (exit 137, e.g. the Docker VM out of memory) or no result at all is infra, even when the
+  // verifier still scored the partial workspace.
+  const infra = rows.flatMap(({ task, error, result, exit_code: exitCode }) => {
     const reason = result?.reason ?? null
-    if (!error && (reason === null || reason === 'completed')) return []
-    return [{ task, error: redactPaths(error ?? ''), reason: reason === null ? null : redactPaths(reason) }]
+    const exit = exitCode === undefined || exitCode === null ? null : String(exitCode)
+    const killed = exit !== null && exit !== '0'
+    if (!error && reason === 'completed' && !killed) return []
+    if (!error && reason === null && exit === null) return []
+    return [{ task, error: redactPaths(error ?? '') + (killed ? ` agent exit ${exit}` : ''),
+      reason: reason === null ? null : redactPaths(reason) }]
   })
   const latest = [...byTask.values()]
   const meanToken = (key: 'input' | 'output' | 'cacheRead') => mean(latest.map((row) => row.tokens?.[key]).filter(finite))
@@ -69,7 +84,7 @@ function armStats(rows: Row[], byTask: Map<string, Row>) {
     },
     infra,
     cost: {
-      meanCostUsd: mean(latest.map((row) => row.cost_usd).filter(finite)),
+      meanCostUsd: mean(latest.map((row) => costOf(row)).filter(finite)),
       meanTokens: { input: meanToken('input'), output: meanToken('output'), cacheRead: meanToken('cacheRead') },
     },
   }
@@ -125,7 +140,7 @@ export function analyze(input: Input): Result {
   })
   const regressionLimit = flips.length * 2 + 1
   const pairedMeanCost = (arm: 'a' | 'b') => {
-    const values = main.perTask.map(({ task }) => data[arm].byTask.get(task)?.cost_usd).filter(finite)
+    const values = main.perTask.map(({ task }) => costOf(data[arm].byTask.get(task))).filter(finite)
     return values.length === main.tasks ? mean(values) : null
   }
   const aCost = pairedMeanCost('a')
