@@ -1,22 +1,90 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { httpRpcError, validateMethod } from '@agnes/protocol'
+import { type AppServerMethods, httpRpcError, validateMethod } from '@agnes/protocol'
 import type { Client } from '@agnes/sdk'
-import { ChannelRefusal } from './channel-dedicated.js'
-import { channelWorkbench } from './channel-workbench.js'
+import { ChannelRemovalConflict, channelWorkbench } from './channel-workbench.js'
 
-const PAIRING_REFUSALS = [
-  'TARGET_PAIRED',
-  'TARGET_UNAVAILABLE',
-  'CHANNEL_UNAVAILABLE',
-  'CHANNEL_CLAIMED',
-  'ID_CONFLICT',
-]
+const CHANNEL_AUTH_METHODS = {
+  'channels.auth.start': '_agnes/v1/channels.auth.start',
+  'channels.auth.poll': '_agnes/v1/channels.auth.poll',
+  'channels.auth.submitCode': '_agnes/v1/channels.auth.submitCode',
+  'channels.auth.cancel': '_agnes/v1/channels.auth.cancel',
+} as const
+
+const WORKBENCH_FIELDS = {
+  'channels.availability': [],
+  'channels.overview': [],
+  'channels.remove': ['extension', 'instanceId', 'operationId', 'configurationRevision', 'expectedVersion'],
+  'channels.auth.start': ['extension', 'mode', 'bind'],
+  'channels.auth.poll': ['attemptId', 'bind'],
+  'channels.auth.submitCode': ['attemptId', 'code', 'bind'],
+  'channels.auth.cancel': ['attemptId', 'bind'],
+} as const
+
+type ChannelAuthMethod = keyof typeof CHANNEL_AUTH_METHODS
+type WorkbenchMethod = keyof typeof WORKBENCH_FIELDS
+type AuthBinding = AppServerMethods['_agnes/v1/channels.auth.start']['params']['bind']
+
+function isWorkbenchMethod(method: unknown): method is WorkbenchMethod {
+  return typeof method === 'string' && Object.hasOwn(WORKBENCH_FIELDS, method)
+}
+
+function isChannelAuthMethod(method: WorkbenchMethod): method is ChannelAuthMethod {
+  return Object.hasOwn(CHANNEL_AUTH_METHODS, method)
+}
+
+function dispatchWorkbench(client: Client, method: WorkbenchMethod, record: Record<string, unknown>) {
+  if (isChannelAuthMethod(method)) return client.call(CHANNEL_AUTH_METHODS[method], record)
+  const api = channelWorkbench(client)
+  switch (method) {
+    case 'channels.availability':
+      return api.availability()
+    case 'channels.overview':
+      return api.overview()
+    case 'channels.remove':
+      return api.remove(record)
+  }
+}
+
+function replyWorkbenchError(
+  reply: (response: ServerResponse, status: number, value: unknown) => void,
+  response: ServerResponse,
+  method: WorkbenchMethod,
+  error: unknown,
+) {
+  if (error instanceof ChannelRemovalConflict) {
+    reply(response, 409, { error: httpRpcError(409, 'REVISION_CONFLICT') })
+    return
+  }
+  if (isChannelAuthMethod(method)) {
+    const code = (error as { data?: { code?: unknown } }).data?.code
+    if (code === 'CAPABILITY_DENIED') {
+      reply(response, 403, { error: httpRpcError(403, 'CAPABILITY_DENIED') })
+      return
+    }
+    if (code === 'INVALID_PARAMS') {
+      reply(response, 400, { error: httpRpcError(400, 'INVALID_REQUEST') })
+      return
+    }
+    if (code === 'OVERLOADED') {
+      reply(response, 429, { error: httpRpcError(429, 'OVERLOADED') })
+      return
+    }
+    if (code === 'OUTCOME_UNKNOWN') {
+      reply(response, 503, { error: httpRpcError(503, 'OUTCOME_UNKNOWN') })
+      return
+    }
+    if (code === 'SEMANTIC_REJECTED' || code === 'ID_CONFLICT' || code === 'SESSION_ARCHIVED') {
+      reply(response, 409, { error: httpRpcError(409, code) })
+      return
+    }
+  }
+  reply(response, 503, { error: httpRpcError(503, 'UNAVAILABLE') })
+}
 
 /** Fixed workbench controls. Browser SDK control-plane restrictions remain in force. */
 export function channelRelay(input: {
   client: Client
   origin: string
-  profile: string
   initialize(): Promise<unknown>
   body(request: IncomingMessage): Promise<Record<string, unknown> | undefined>
   reply(response: ServerResponse, status: number, value: unknown): void
@@ -35,181 +103,60 @@ export function channelRelay(input: {
       return true
     }
     const body = await input.body(request)
-    if (body?.method === 'channels.pairing') {
-      const params = pairingParams(body)
-      if (!params) {
-        input.reply(response, 400, { error: httpRpcError(400, 'INVALID_REQUEST') })
-        return true
-      }
-      try {
-        await input.initialize()
-        input.reply(response, 200, await channelWorkbench(input.client, input.profile).pairing(params))
-      } catch (error) {
-        // Only the fixed refusal codes pass through; the daemon's message never does.
-        const code = String((error as { data?: { code?: unknown } }).data?.code)
-        input.reply(response, PAIRING_REFUSALS.includes(code) ? 409 : 503, {
-          error: PAIRING_REFUSALS.includes(code) ? httpRpcError(409, code) : httpRpcError(503, 'UNAVAILABLE'),
-        })
-      }
+    if (!body || !isWorkbenchMethod(body.method)) {
+      input.reply(response, 400, { error: httpRpcError(400, 'INVALID_REQUEST') })
       return true
     }
-    if (typeof body?.method === 'string' && Object.hasOwn(WORKBENCH_FIELDS, body.method)) {
-      const record = workbenchParams(body.method, body)
-      if (!record) {
-        input.reply(response, 400, { error: httpRpcError(400, 'INVALID_REQUEST') })
-        return true
-      }
-      try {
-        await input.initialize()
-        const api = channelWorkbench(input.client, input.profile)
-        const result =
-          body.method === 'channels.overview'
-            ? await api.overview()
-            : body.method === 'channels.context'
-              ? await api.context(
-                  String(record.extension),
-                  String(record.sessionId),
-                  typeof record.instanceId === 'string' ? record.instanceId : undefined,
-                )
-              : body.method === 'channels.remove'
-                ? await api.remove(record)
-                : body.method === 'channels.dedicatedContext'
-                  ? await api.dedicatedContext(String(record.extension))
-                  : body.method === 'channels.configureDedicated'
-                    ? await api.configureDedicated(record)
-                    : await api.configure(record)
-        input.reply(response, 200, result)
-      } catch (error) {
-        // A deterministic dedicated-connection refusal is distinct from an unconfirmed outcome.
-        if (error instanceof ChannelRefusal) {
-          const refused = httpRpcError(409, 'CHANNEL_REFUSED')
-          const reason = error.reason ? { reason: error.reason } : {}
-          input.reply(response, 409, { error: { ...refused, data: { ...refused.data, ...reason } } })
-        } else input.reply(response, 503, { error: httpRpcError(503, 'UNAVAILABLE') })
-      }
-      return true
-    }
-    const method =
-      body?.method === '_agnes/v1/extension.callScoped' || body?.method === '_agnes/v1/extension.call'
-        ? body.method
-        : undefined
-    const params = body?.params
-    const profile = method === '_agnes/v1/extension.callScoped'
-    const session = method === '_agnes/v1/extension.call'
-    const allowed = profile
-      ? ['channel.configuration', 'channel.status', 'channel.check', 'channel.configure']
-      : session
-        ? ['channel.session', 'channel.bind', 'channel.unbind']
-        : []
-    if (
-      !body ||
-      Object.keys(body).some((key) => !['method', 'params'].includes(key)) ||
-      !params ||
-      typeof params !== 'object' ||
-      Array.isArray(params) ||
-      typeof method !== 'string' ||
-      !allowed.includes(String((params as Record<string, unknown>).service)) ||
-      !validateMethod(method, 'params', params).ok
-    ) {
+    const { method } = body
+    const record = workbenchParams(method, body)
+    if (!record) {
       input.reply(response, 400, { error: httpRpcError(400, 'INVALID_REQUEST') })
       return true
     }
     try {
       await input.initialize()
-      const catalog = await input.client.call<{
-        providers: { extension: string; bindingAvailable: boolean }[]
-      }>('_agnes/v1/channels.catalog', {})
-      const provider = catalog.providers.find(
-        (row) => row.extension === (params as Record<string, unknown>).extension,
-      )
-      if (!provider || (session && !provider.bindingAvailable)) {
-        input.reply(response, 403, { error: httpRpcError(403, 'CAPABILITY_DENIED') })
-        return true
-      }
-      input.reply(response, 200, await input.client.call(method, params))
-    } catch {
-      input.reply(response, 503, { error: httpRpcError(503, 'UNAVAILABLE') })
+      input.reply(response, 200, await dispatchWorkbench(input.client, method, record))
+    } catch (error) {
+      replyWorkbenchError(input.reply, response, method, error)
     }
     return true
   }
 }
 
-const CONNECTION_FIELDS = ['credentialRefs', 'config', 'allowFrom', 'requireMention', 'operationId']
-/** Workbench methods and the only fields each accepts. Identity, paths and agents are server-derived. */
-const WORKBENCH_FIELDS: Record<string, readonly string[]> = {
-  'channels.overview': [],
-  'channels.context': ['extension', 'sessionId', 'instanceId'],
-  'channels.configure': [
-    'extension',
-    'sessionId',
-    'instanceId',
-    'replaceId',
-    ...CONNECTION_FIELDS,
-    'configurationRevision',
-  ],
-  'channels.remove': ['extension', 'instanceId', 'operationId', 'configurationRevision', 'expectedVersion'],
-  'channels.dedicatedContext': ['extension'],
-  'channels.configureDedicated': [
-    'extension',
-    'workspaceId',
-    'instanceId',
-    ...CONNECTION_FIELDS,
-    'configurationRevision',
-  ],
+function isNonEmptyText(record: Record<string, unknown>, key: string): boolean {
+  const value = record[key]
+  return typeof value === 'string' && value.length > 0 && value.length <= 512
 }
 
-function workbenchParams(method: string, body: Record<string, unknown>) {
+function workbenchParams(method: WorkbenchMethod, body: Record<string, unknown>) {
   const { params } = body
-  const record =
-    params && typeof params === 'object' && !Array.isArray(params)
-      ? (params as Record<string, unknown>)
-      : undefined
-  const text = (key: string) =>
-    typeof record?.[key] === 'string' &&
-    (record[key] as string).length > 0 &&
-    (record[key] as string).length <= 512
-  const refs = record?.credentialRefs
-  const connection = () =>
-    text('instanceId') &&
-    text('operationId') &&
-    text('configurationRevision') &&
-    !!refs &&
-    typeof refs === 'object' &&
-    !Array.isArray(refs) &&
-    Object.keys(refs).length <= 32 &&
-    Object.values(refs).every(
-      (ref) => typeof ref === 'string' && /^secret:\/\/[a-z0-9-]+\/[a-z0-9._-]+$/.test(ref),
-    ) &&
-    (record.allowFrom === undefined ||
-      (Array.isArray(record.allowFrom) &&
-        record.allowFrom.length <= 1024 &&
-        record.allowFrom.every((id) => typeof id === 'string' && id.length <= 256))) &&
-    (record.requireMention === undefined || typeof record.requireMention === 'boolean')
   if (
     Object.keys(body).some((key) => !['method', 'params'].includes(key)) ||
-    !record ||
-    Object.keys(record).some((key) => !WORKBENCH_FIELDS[method]?.includes(key)) ||
-    (method !== 'channels.overview' && !text('extension')) ||
-    (['channels.context', 'channels.configure'].includes(method) && !text('sessionId')) ||
-    (method === 'channels.remove' &&
-      (!text('instanceId') ||
-        !text('operationId') ||
-        !text('configurationRevision') ||
-        !Number.isSafeInteger(record.expectedVersion) ||
-        Number(record.expectedVersion) < 0)) ||
-    (method === 'channels.configure' && !connection()) ||
-    (method === 'channels.configureDedicated' && (!text('workspaceId') || !connection()))
+    !params ||
+    typeof params !== 'object' ||
+    Array.isArray(params)
+  )
+    return undefined
+  const record = params as Record<string, unknown>
+  const fields: readonly string[] = WORKBENCH_FIELDS[method]
+  if (Object.keys(record).some((key) => !fields.includes(key))) return undefined
+
+  if (isChannelAuthMethod(method)) {
+    if (!validateMethod(CHANNEL_AUTH_METHODS[method], 'params', record).ok) return undefined
+    if (method === 'channels.auth.start' && record.mode !== 'qr') return undefined
+    const bind = record.bind as AuthBinding
+    return bind && ('kind' in bind || bind.instanceId !== undefined) ? record : undefined
+  }
+
+  if (
+    method === 'channels.remove' &&
+    (!isNonEmptyText(record, 'extension') ||
+      !isNonEmptyText(record, 'instanceId') ||
+      !isNonEmptyText(record, 'operationId') ||
+      !isNonEmptyText(record, 'configurationRevision') ||
+      !Number.isSafeInteger(record.expectedVersion) ||
+      Number(record.expectedVersion) < 0)
   )
     return undefined
   return record
-}
-
-/** The pairing controls: list targets, mint a code (behind a person's approval) and revoke a pairing. */
-function pairingParams(body: Record<string, unknown>): Record<string, unknown> | undefined {
-  const { params } = body
-  if (Object.keys(body).some((key) => !['method', 'params'].includes(key))) return undefined
-  if (!params || typeof params !== 'object' || Array.isArray(params)) return undefined
-  return validateMethod('_agnes/v1/channels.pairing', 'params', params).ok
-    ? (params as Record<string, unknown>)
-    : undefined
 }

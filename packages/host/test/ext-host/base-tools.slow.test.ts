@@ -1715,8 +1715,8 @@ describe('a host assembled from a profile naming @agnes/base', () => {
           .snapshot()
           .entries('tool_call')
           .map((entry) => entry.meta.source),
-        // heads-up only observes tool calls (it always answers allow); hooks-runner is the one that blocks.
-      ).toEqual(['agnes/hooks-runner', 'agnes/heads-up'])
+        // The channel hook only gates channel posts, and heads-up only observes tool calls.
+      ).toEqual(['host/session-channels', 'agnes/hooks-runner', 'agnes/heads-up'])
       const session = await host.createSession({ cwd: dataDir })
       const payload = {
         toolUseId: 'tool-1',

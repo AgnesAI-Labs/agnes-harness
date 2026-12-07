@@ -7,8 +7,10 @@ import {
   validateApprovalAction,
   validateBridgeFrame,
   validateChannelCapabilities,
+  validateChannelManifest,
   validateCredential,
   validateDecision,
+  validateMethod,
 } from '../src/index.js'
 
 describe('Task21 public contracts and existing consumer', () => {
@@ -118,5 +120,101 @@ describe('Task21 public contracts and existing consumer', () => {
       { kind: 'surface', sourceId: 'reports', source, subject: { kind: 'local' } },
     ])
       expect(validateAgainst(Auth, invalid).ok).toBe(false)
+  })
+  it('validates optional ChannelManifest credentials.fields metadata and ChannelCatalogResult installedChannels', () => {
+    const manifest = {
+      id: 'feishu',
+      displayName: 'Feishu',
+      version: '1.0.0',
+      connection: { modes: ['websocket'], default: 'websocket' },
+      capabilities: { edit: true, card: true, thread: true, attachment: true },
+      credentials: {
+        required: ['appId', 'appSecret'],
+        optional: [],
+        exposes: [],
+        fields: {
+          appId: {
+            label: { en: 'App ID', 'zh-CN': '应用 ID' },
+            placeholder: 'cli_xxxx',
+            docsUrl: 'https://open.feishu.cn/document/home/index',
+          },
+        },
+      },
+      limits: { textChars: 4000, cardBytes: 30000, editWindowMs: 60000 },
+      events: { supported: ['message'] },
+    }
+    expect(validateChannelManifest(manifest).ok).toBe(true)
+    expect(
+      validateChannelManifest({
+        ...manifest,
+        credentials: {
+          ...manifest.credentials,
+          fields: { appId: { docsUrl: 'http://insecure.example.com' } },
+        },
+      }).ok,
+    ).toBe(false)
+    expect(
+      validateChannelManifest({
+        ...manifest,
+        credentials: {
+          ...manifest.credentials,
+          fields: { appId: { label: { en: 'App ID' }, unknown: true } },
+        },
+      }).ok,
+    ).toBe(false)
+    expect(
+      validateChannelManifest({
+        ...manifest,
+        limits: {
+          ...manifest.limits,
+          maxAttachmentBytes: 10 * 1024 * 1024,
+          allowedAttachmentMimes: ['image/*', 'application/pdf', 'text/plain'],
+        },
+      }).ok,
+    ).toBe(true)
+    expect(
+      validateChannelManifest({
+        ...manifest,
+        limits: { ...manifest.limits, maxAttachmentBytes: 0 },
+      }).ok,
+    ).toBe(false)
+    expect(
+      validateChannelManifest({
+        ...manifest,
+        limits: { ...manifest.limits, allowedAttachmentMimes: ['*/*'] },
+      }).ok,
+    ).toBe(false)
+    expect(
+      validateChannelManifest({
+        ...manifest,
+        limits: { ...manifest.limits, allowedAttachmentMimes: ['image/png\nX-Injected: 1'] },
+      }).ok,
+    ).toBe(false)
+    expect(
+      validateChannelManifest({
+        ...manifest,
+        limits: {
+          ...manifest.limits,
+          allowedAttachmentMimes: Array.from({ length: 65 }, (_, i) => `application/x-t${i}`),
+        },
+      }).ok,
+    ).toBe(false)
+    expect(
+      validateMethod('_agnes/v1/channels.catalog', 'result', {
+        providers: [],
+        installedChannels: [
+          { packageId: '@acme/feishu', state: 'active', displayName: 'Feishu' },
+          { packageId: '@acme/slack', state: 'disabled' },
+          { packageId: '@acme/broken', state: 'failed' },
+          { packageId: '@acme/new', state: 'untrusted' },
+        ],
+      }).ok,
+    ).toBe(true)
+    expect(
+      validateMethod('_agnes/v1/channels.catalog', 'result', {
+        providers: [],
+        installedChannels: [{ packageId: '@acme/bad', state: 'unknown' }],
+      }).ok,
+    ).toBe(false)
   })
 })

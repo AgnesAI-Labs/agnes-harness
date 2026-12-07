@@ -7,7 +7,6 @@ import type {
   PackageInstalledDescriptor,
   SkillImportResult,
 } from '@agnes/protocol'
-import { CredentialError, CredentialsApi } from '@agnes/resource-control-web/credentials-api'
 import { mountPluginAdmin, type PluginAdminViewContext } from '@agnes/web-admin/admin/plugins/admin'
 import type { AdminContext } from '@agnes/web-admin/admin/plugins/types'
 import {
@@ -20,13 +19,8 @@ import { act, createElement } from 'react'
 import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { ChannelDialogHost } from '../src/pages/channel-dialog.js'
-import { closeChannelDialog } from '../src/pages/channel-dialog-state.js'
-import { ChannelPairings } from '../src/pages/channel-pairing.js'
 import { RemoveConnection } from '../src/pages/channel-remove.js'
-import { SessionBindings } from '../src/pages/channel-session.js'
 import type { ChannelGroup, ManagedInstance } from '../src/pages/channel-types.js'
-import { ChannelsPanel } from '../src/pages/channels.js'
 import type { HomePageData } from '../src/pages/host.js'
 import type { PluginView } from '../src/pages/plugins/admin-view.js'
 import { ExternalOperationResult } from '../src/pages/plugins/external-operation-result.js'
@@ -131,13 +125,14 @@ it.each([
   }
 })
 
-it('confirms instance deletion, requests native approval and retries the same uncertain operation', async () => {
+it('confirms robot unbinding, requests native approval and retries the same uncertain operation', async () => {
   const host = document.body.appendChild(document.createElement('div')),
     root = createRoot(host)
   const requestProfileApproval = vi.fn(),
     onPending = vi.fn()
   const call = vi
     .fn()
+    .mockRejectedValueOnce(Object.assign(new Error('connection changed'), { code: 'REVISION_CONFLICT' }))
     .mockResolvedValueOnce({ receipt: { state: 'approval-required' } })
     .mockRejectedValueOnce(new Error('lost response'))
     .mockResolvedValueOnce({ receipt: { state: 'completed' } })
@@ -159,427 +154,40 @@ it('confirms instance deletion, requests native approval and retries the same un
     )
     await act(async () => host.querySelector<HTMLButtonElement>('button')!.click())
     expect(call).not.toHaveBeenCalled()
-    expect(document.body.textContent).toContain('Existing sessions and saved credentials are kept')
+    expect(document.body.textContent).toContain('Existing conversations and saved credentials are kept')
     await act(async () => button('Cancel').click())
     expect(call).not.toHaveBeenCalled()
     await act(async () => host.querySelector<HTMLButtonElement>('button')!.click())
-    await act(async () => button('Delete instance').click())
-    expect(requestProfileApproval).toHaveBeenCalledWith({ state: 'approval-required' })
-    await act(async () => button('Continue deletion').click())
-    expect(document.body.textContent).toContain('Deletion is unconfirmed')
-    await act(async () => button('Continue deletion').click())
-    expect(call).toHaveBeenCalledTimes(3)
-    expect(call.mock.calls[0]).toEqual(call.mock.calls[1])
-    expect(call.mock.calls[0]).toEqual(call.mock.calls[2])
-    expect(call.mock.calls[0]).toMatchObject([
-      'channels.remove',
-      { instanceId: 'bot', expectedVersion: 7, configurationRevision: 'revision' },
-    ])
-    expect(onPending).toHaveBeenLastCalledWith(false)
-  } finally {
-    await act(async () => root.unmount())
-  }
-})
-
-it('mints a pairing code after native approval, shows it once and unpairs', async () => {
-  const host = document.body.appendChild(document.createElement('div')),
-    root = createRoot(host)
-  const requestProfileApproval = vi.fn()
-  const target = { owner: '@acme/desk#ext:acme/desk/main', service: 'desk', packageId: '@acme/desk' }
-  const call = vi.fn(async (_method: string, params: { action: string }) =>
-    params.action === 'targets'
-      ? { targets: [{ ...target, label: 'Desk', paired: false }] }
-      : params.action === 'revoke'
-        ? {}
-        : call.mock.calls.filter(([, p]) => p.action === 'mint').length === 1
-          ? { receipt: { state: 'approval-required', operationId: 'x' } }
-          : { receipt: { state: 'completed', operationId: 'x' }, code: 'ABCD-EFGH', expiresAt: 1 },
-  )
-  const data = { call, requestProfileApproval } as unknown as HomePageData
-  const group = { provider: { extension: 'plugin/example' } } as ChannelGroup
-  const row = {
-    id: 'bot',
-    pairings: [{ id: 'p'.repeat(32), label: 'Owner', target, pairedAt: '', running: true }],
-  } as unknown as ManagedInstance
-  const button = (text: string) =>
-    [...document.querySelectorAll<HTMLButtonElement>('button')]
-      .filter((entry) => entry.textContent === text)
-      .at(-1)!
-  try {
+    await act(async () => button('Unbind bot').click())
+    expect(document.body.textContent).toContain('The connection changed')
     await act(async () =>
-      root.render(createElement(ChannelPairings, { data, group, row, zh: false, disabled: false })),
-    )
-    await act(async () => button('Pair with a plugin service').click())
-    await act(async () => button('Create code').click())
-    expect(requestProfileApproval).toHaveBeenCalledWith({ state: 'approval-required', operationId: 'x' })
-    expect(document.body.textContent).not.toContain('ABCD-EFGH')
-    await act(async () => button('Continue').click())
-    expect(document.body.textContent).toContain('ABCD-EFGH')
-    const mints = call.mock.calls.filter(([, params]) => params.action === 'mint')
-    expect(mints[0]).toEqual(mints[1])
-    expect(mints[0]?.[1]).toEqual({
-      action: 'mint',
-      extension: 'plugin/example',
-      instanceId: 'bot',
-      target: { owner: target.owner, service: 'desk' },
-      operationId: expect.any(String),
-    })
-    await act(async () => button('Done').click())
-    await act(async () => button('Pair with a plugin service').click())
-    expect(document.body.textContent, 'the code is shown once').not.toContain('ABCD-EFGH')
-    await act(async () => button('Cancel').click())
-    await act(async () => button('Unpair').click())
-    expect(call).toHaveBeenLastCalledWith('channels.pairing', { action: 'revoke', pairingId: 'p'.repeat(32) })
-  } finally {
-    await act(async () => root.unmount())
-  }
-})
-
-it.each([false, true])('shows connection names and reconciles unbind (recovery=%s)', async (recovery) => {
-  const host = document.body.appendChild(document.createElement('div')),
-    root = createRoot(host)
-  const provider = {
-    extension: 'plugin/example',
-    manifest: { id: 'example', displayName: 'Example Chat' },
-    bindingAvailable: true,
-  }
-  let bound = true,
-    fail = true
-  const call = vi.fn(async (method: string) => {
-    if (method === 'channels.overview')
-      return {
-        sessions: [],
-        channels: [
-          {
-            provider,
-            configurationRevision: 'revision',
-            instances: [
-              {
-                id: 'bot',
-                workspace: 'D:/work',
-                agent: 'default',
-                version: 7,
-                connection: recovery ? null : { channel: 'connected', daemon: 'connected' },
-                recovery,
-                bindings: bound
-                  ? [
-                      {
-                        sessionId: 'current-session',
-                        sessionTitle: 'Design review',
-                        targetId: 'peer',
-                        label: 'Engineering team',
-                        state: 'active',
-                      },
-                    ]
-                  : [],
-                unavailable: false,
-              },
-            ],
-          },
-        ],
-      }
-    if (fail) {
-      fail = false
-      throw new Error('lost response')
-    }
-    bound = false
-    return { output: {} }
-  })
-  const data = {
-    call,
-    sessionId: () => 'current-session',
-    openSettings: vi.fn(),
-    startDraft: vi.fn(),
-  } as unknown as HomePageData
-  await act(async () => root.render(createElement(ChannelsPanel, { data })))
-  await vi.waitFor(() => expect(host.textContent).toContain('Design review'))
-  expect(host.textContent).toContain('Engineering team')
-  expect(host.querySelector('.channel-glyph svg')).not.toBeNull()
-  expect(host.querySelector('.channel-glyph img')).toBeNull()
-  expect(host.querySelector('a')?.getAttribute('href')).toBe('?session=current-session')
-  expect(host.querySelector('input[aria-label="Instance ID"]')).toBeNull()
-  const details = host.querySelector<HTMLButtonElement>('.channel-connection-details > button')!
-  expect(details.getAttribute('aria-expanded')).toBe('false')
-  await act(async () => details.click())
-  expect(details.getAttribute('aria-expanded')).toBe('true')
-  const remove = [...host.querySelectorAll<HTMLButtonElement>('button')].find(
-    (button) => button.textContent === 'Delete instance',
-  )!
-  expect(remove.disabled).toBe(false)
-  if (recovery) expect(host.textContent).toContain('Startup failed; instance can be deleted')
-  const unbind = [...host.querySelectorAll('button')].find((button) => button.textContent === 'Unbind')!
-  await act(async () => unbind.click())
-  expect(host.textContent).toContain('Unbind unconfirmed')
-  await act(async () => unbind.click())
-  await vi.waitFor(() => expect(host.textContent).not.toContain('Engineering team'))
-  const attempts = call.mock.calls.filter(([method]) => method === '_agnes/v1/extension.call') as unknown as [
-    string,
-    { commandId: string; sessionId: string; input: unknown },
-  ][]
-  expect(attempts).toHaveLength(2)
-  expect(attempts[0]![1]).toEqual(attempts[1]![1])
-  expect(attempts[0]![1]).toMatchObject({
-    sessionId: 'current-session',
-    input: { instanceId: 'bot', expectedVersion: 7 },
-  })
-  await act(async () => root.unmount())
-})
-
-it('discovers installed channels and configures inside a dialog using immutable session context and native approval', async () => {
-  const credentials = vi.spyOn(CredentialsApi.prototype, 'list').mockResolvedValue([])
-  const writeAccess = vi.spyOn(CredentialsApi.prototype, 'context').mockRejectedValue(new Error('offline'))
-  const host = document.body.appendChild(document.createElement('div')),
-    root = createRoot(host)
-  const provider = {
-    extension: 'plugin/future',
-    revision: 'v1',
-    bindingAvailable: true,
-    configSchema: { type: 'object', properties: {} },
-    manifest: { id: 'future', displayName: 'Future Chat', credentials: { required: [], optional: [] } },
-  }
-  const requestProfileApproval = vi.fn()
-  let approved = false
-  let failOverview = false
-  const call = vi.fn(async (method: string) => {
-    if (method === 'channels.overview' && failOverview) throw new Error('temporary catalog failure')
-    if (method === 'channels.overview')
-      return {
-        sessions: [{ sessionId: 'current', title: 'Release planning', cwd: 'D:/session' }],
-        channels: [{ provider, configurationRevision: 'revision', instances: [] }],
-      }
-    if (method === 'channels.context')
-      return {
-        sessionId: 'current',
-        title: 'Release planning',
-        workspace: 'D:/session',
-        agent: 'default',
-        agentTitle: { en: 'General assistant', 'zh-CN': '通用助手' },
-        instanceId: 's-123456abcdef-123456',
-      }
-    if (method === 'channels.configure')
-      return {
-        receipt: { state: approved ? 'completed' : 'approval-required' },
-        instanceId: 's-123456abcdef-123456',
-      }
-    return {
-      output: {
-        instances: [
-          {
-            id: 's-123456abcdef-123456',
-            version: 1,
-            connection: { channel: 'connected', daemon: 'connected' },
-            targets: [],
-            bindings: [{ targetId: 'peer', label: 'Verified chat', state: 'active' }],
-          },
-        ],
-      },
-    }
-  })
-  const data = {
-    call,
-    requestProfileApproval,
-    sessionId: () => 'current',
-    openSettings: vi.fn(),
-    startDraft: vi.fn(),
-  } as unknown as HomePageData
-  await act(async () => {
-    root.render(createElement(ChannelDialogHost, { data }))
-  })
-  // The composer lives in another lazy bundle: exercise the shell event, not a module-local store.
-  await act(async () =>
-    window.dispatchEvent(new CustomEvent('agnes-channel-dialog', { detail: { sessionId: 'current' } })),
-  )
-  await vi.waitFor(() => expect(host.textContent).toContain('Future Chat'))
-  await act(async () =>
-    [...host.querySelectorAll('button')]
-      .find((button) => button.textContent?.includes('Future Chat'))!
-      .click(),
-  )
-  await vi.waitFor(() => expect(host.textContent).toContain('Release planning'))
-  expect(host.textContent).toContain('D:/session')
-  expect(host.querySelector('input[aria-label="Instance ID"]')).toBeNull()
-  expect(host.querySelector('input[aria-label="Absolute workspace path"]')).toBeNull()
-  await act(async () =>
-    [...host.querySelectorAll('button')]
-      .find((button) => button.textContent === 'Connect and continue')!
-      .click(),
-  )
-  expect(requestProfileApproval).toHaveBeenCalledWith({ state: 'approval-required' })
-  approved = true
-  await act(async () =>
-    [...host.querySelectorAll('button')]
-      .find((button) => button.textContent === 'Continue connecting')!
-      .click(),
-  )
-  await vi.waitFor(() => expect(host.textContent).toContain('Verified chat'))
-  failOverview = true
-  await act(async () => window.dispatchEvent(new Event('agnes-channels-changed')))
-  await vi.waitFor(() => expect(host.textContent).toContain('Unable to load channels'))
-  expect(host.textContent).toContain('Verified chat')
-  failOverview = false
-  await act(async () => window.dispatchEvent(new Event('agnes-channels-changed')))
-  const inputs = call.mock.calls.filter(([method]) => method === 'channels.configure') as unknown as [
-    string,
-    Record<string, unknown>,
-  ][]
-  expect(inputs[0]![1]).toEqual(inputs[1]![1])
-  expect(inputs[0]![1]).toMatchObject({
-    sessionId: 'current',
-    instanceId: 's-123456abcdef-123456',
-    configurationRevision: 'revision',
-  })
-  expect(inputs[0]![1]).not.toHaveProperty('workspace')
-  expect(inputs[0]![1]).not.toHaveProperty('agent')
-  await act(async () => {
-    closeChannelDialog()
-    root.unmount()
-  })
-  credentials.mockRestore()
-  writeAccess.mockRestore()
-})
-
-it('creates a write-only credential next to the field it fills and keeps failures editable', async () => {
-  const canary = 'SYNTHETIC_CHANNEL_SECRET_51873'
-  const writable: Awaited<ReturnType<CredentialsApi['context']>> = {
-    profile: 'local-dev',
-    clientId: 'test',
-    permissions: ['packages.read', 'packages.activate', 'credentials.read', 'credentials.write'],
-    readOnly: false,
-  }
-  const context = vi.spyOn(CredentialsApi.prototype, 'context').mockResolvedValue(writable)
-  const list = vi.spyOn(CredentialsApi.prototype, 'list').mockResolvedValue([])
-  const create = vi
-    .spyOn(CredentialsApi.prototype, 'create')
-    .mockResolvedValueOnce({
-      id: 'secret://generic/feishu-app-id',
-      label: 'Feishu app id',
-      kind: 'api-key',
-      createdAt: '2026-11-16T00:00:00Z',
-      references: [],
-    })
-    .mockRejectedValueOnce(new CredentialError('denied'))
-  const host = document.body.appendChild(document.createElement('div')),
-    root = createRoot(host)
-  const provider = {
-    extension: 'plugin/feishu',
-    bindingAvailable: true,
-    configSchema: { type: 'object', properties: {} },
-    manifest: {
-      id: 'feishu',
-      displayName: 'Feishu',
-      credentials: { required: ['appId', 'appSecret'], optional: [] },
-    },
-  }
-  const call = vi.fn(async (method: string) => {
-    if (method === 'channels.overview')
-      return {
-        sessions: [{ sessionId: 'current', title: 'Release planning', cwd: 'D:/session' }],
-        channels: [{ provider, configurationRevision: 'revision', instances: [] }],
-      }
-    if (method === 'channels.context')
-      return {
-        sessionId: 'current',
-        title: 'Release planning',
-        workspace: 'D:/session',
-        agent: 'default',
-        agentTitle: { en: 'General assistant', 'zh-CN': '通用助手' },
-        instanceId: 's-123456abcdef-123456',
-      }
-    return { receipt: { state: 'approval-required' }, instanceId: 's-123456abcdef-123456' }
-  })
-  const data = {
-    call,
-    requestProfileApproval: vi.fn(),
-    sessionId: () => 'current',
-    openSettings: vi.fn(),
-  } as unknown as HomePageData
-  const byTestId = (id: string) => document.querySelector<HTMLElement>(`[data-testid="${id}"]`)
-  const fill = async (id: string, value: string) =>
-    act(async () => {
-      const input = byTestId(id) as HTMLInputElement
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value)
-      input.dispatchEvent(new Event('input', { bubbles: true }))
-    })
-  const field = (key: string) =>
-    document.querySelector(`[aria-label="${key}"]`)?.closest<HTMLElement>('.channel-credential-field')
-  const createFor = (key: string) =>
-    field(key)?.querySelector<HTMLButtonElement>('[data-testid="channel-credential-create"]')
-  const clean = () =>
-    !document.body.innerHTML.includes(canary) &&
-    ![...document.querySelectorAll<HTMLInputElement>('input')].some((input) =>
-      input.value.includes(canary),
-    ) &&
-    !JSON.stringify(call.mock.calls).includes(canary)
-  try {
-    await act(async () => root.render(createElement(ChannelDialogHost, { data })))
-    await act(async () =>
-      window.dispatchEvent(new CustomEvent('agnes-channel-dialog', { detail: { sessionId: 'current' } })),
-    )
-    await vi.waitFor(() => expect(host.textContent).toContain('Feishu'))
-    await act(async () =>
-      [...host.querySelectorAll('button')].find((button) => button.textContent?.includes('Feishu'))!.click(),
-    )
-    // The entry sits beside the field it fills, not only behind Manage credentials.
-    await vi.waitFor(() => expect(createFor('appId')?.disabled).toBe(false))
-    expect(createFor('appSecret')?.disabled).toBe(false)
-    // One permission lookup serves every credential field of the form.
-    expect(context).toHaveBeenCalledTimes(1)
-    await act(async () => createFor('appId')!.click())
-    await fill('credential-label', 'Feishu app id')
-    await fill('credential-value', canary)
-    await act(async () => byTestId('credential-save')!.click())
-    await vi.waitFor(() => expect(byTestId('credential-editor')).toBeNull())
-    expect(create).toHaveBeenCalledWith('Feishu app id', canary)
-    expect(field('appId')?.textContent).toContain('Feishu app id')
-    expect(clean()).toBe(true)
-
-    // A refused save keeps the editor and the connection form usable, with a safe reason only.
-    await act(async () => createFor('appSecret')!.click())
-    await fill('credential-label', 'Feishu app secret')
-    await fill('credential-value', `${canary}-2`)
-    await act(async () => byTestId('credential-save')!.click())
-    await vi.waitFor(() => expect(byTestId('credential-error')?.textContent).toContain('permission'))
-    // The refused value is gone at once; only the name stays, and nothing resubmits a kept secret.
-    expect(clean()).toBe(true)
-    expect((byTestId('credential-value') as HTMLInputElement).value).toBe('')
-    expect((byTestId('credential-value') as HTMLInputElement).type).toBe('password')
-    expect(byTestId('credential-error')?.textContent).toContain('enter it again')
-    expect(byTestId('credential-error')?.querySelector('button')).toBeNull()
-    expect(byTestId('credential-editor')).toBeTruthy()
-    expect((byTestId('credential-label') as HTMLInputElement).disabled).toBe(false)
-    expect((byTestId('credential-label') as HTMLInputElement).value).toBe('Feishu app secret')
-    expect(create).toHaveBeenCalledTimes(2)
-    expect(field('appSecret')?.textContent).not.toContain('Feishu app secret')
-    await act(async () => byTestId('credential-cancel')!.click())
-    await vi.waitFor(() => expect(byTestId('credential-editor')).toBeNull())
-    expect(clean()).toBe(true)
-
-    await act(async () =>
-      [...host.querySelectorAll('button')]
-        .find((button) => button.textContent === 'Connect and continue')!
-        .click(),
-    )
-    // The required secret is still missing, so nothing is configured with a partial reference set.
-    expect(call.mock.calls.some(([method]) => method === 'channels.configure')).toBe(false)
-    expect(list).toHaveBeenCalled()
-
-    // Without write permission the entry is offered but disabled with the reason.
-    await act(async () => closeChannelDialog())
-    context.mockResolvedValue({ ...writable, permissions: ['credentials.read'] })
-    await act(async () =>
-      window.dispatchEvent(
-        new CustomEvent('agnes-channel-dialog', {
-          detail: { sessionId: 'current', extension: 'plugin/feishu' },
+      root.render(
+        createElement(RemoveConnection, {
+          data,
+          group: { ...group, configurationRevision: 'new-revision' },
+          row: { ...row, version: 8 },
+          zh: false,
+          disabled: false,
+          onPending,
         }),
       ),
     )
-    await vi.waitFor(() => expect(createFor('appId')?.disabled).toBe(true))
+    await act(async () => button('Unbind bot').click())
+    expect(requestProfileApproval).toHaveBeenCalledWith({ state: 'approval-required' })
+    await act(async () => button('Continue unbinding').click())
+    expect(document.body.textContent).toContain('Unbinding is unconfirmed')
+    await act(async () => button('Continue unbinding').click())
+    expect(call).toHaveBeenCalledTimes(4)
+    expect(call.mock.calls[1]).toEqual(call.mock.calls[2])
+    expect(call.mock.calls[1]).toEqual(call.mock.calls[3])
+    expect(call.mock.calls[1]).toMatchObject([
+      'channels.remove',
+      { instanceId: 'bot', expectedVersion: 8, configurationRevision: 'new-revision' },
+    ])
+    expect(call.mock.calls[0]?.[1]?.operationId).not.toBe(call.mock.calls[1]?.[1]?.operationId)
+    expect(onPending).toHaveBeenLastCalledWith(false)
   } finally {
-    await act(async () => {
-      closeChannelDialog()
-      root.unmount()
-    })
-    vi.restoreAllMocks()
+    await act(async () => root.unmount())
   }
 })
 
@@ -746,6 +354,8 @@ describe('plugins page pushed pages', () => {
       undefined,
     ])
     expect(pluginsRoute({ tab: 'market' })).toEqual({ tab: 'market' })
+    expect(pluginsRoute({ tab: 'market', kind: 'channel' })).toEqual({ tab: 'market', kind: 'channel' })
+    expect(pluginsRoute({ tab: 'market', kind: 'unknown' })).toEqual({ tab: 'market' })
     expect(pluginsRoute({ tab: 'skills', segment: 'installed' })).toEqual({
       tab: 'skills',
       segment: 'installed',
@@ -2151,74 +1761,253 @@ it('coalesces pending-review reads and rejects a response invalidated in flight'
   }
 })
 
-it.each([false, true])(
-  'keeps the chat selector on an empty or failed runtime and recovers after refresh (failed=%s)',
-  async (failed) => {
-    const host = document.body.appendChild(document.createElement('div')),
-      root = createRoot(host)
-    let unavailable = failed,
-      hasTarget = false
-    const configure = vi.fn()
-    const call = vi.fn(async (_method: string, params: any) => {
-      if (params.service === 'channel.status') return { output: { state: 'failed', code: 'unavailable' } }
-      if (unavailable) throw Error('runtime failed')
-      return {
-        output: {
-          instances: [
-            {
-              id: 'bot',
-              version: 4,
-              connection: { channel: 'connected', daemon: 'connected' },
-              bindings: [],
-              targets: hasTarget
-                ? [{ id: 'peer', label: 'Verified peer', confirmed: true, unavailable: false }]
-                : [],
-            },
-          ],
-        },
-      }
+describe('dynamic channels tab visibility and recovery', () => {
+  const makeChannelPackage = (
+    overrides: Partial<PackageInstalledDescriptor> = {},
+  ): PackageInstalledDescriptor => ({
+    id: '@acme/channel-feishu',
+    version: '1.0.0',
+    source: { type: 'npm', ref: 'npm:@acme/channel-feishu@1.0.0' },
+    integrity: `sha256-${'a'.repeat(64)}`,
+    capabilityHash: 'b'.repeat(64),
+    trusted: true,
+    desired: 'installed-disabled',
+    actual: 'not-running',
+    provides: ['channel'],
+    contributions: [],
+    blockers: [],
+    metadata: { displayName: 'Feishu Channel', summary: 'Connect Feishu bots', description: 'Feishu' },
+    ...overrides,
+  })
+
+  async function mountPluginsPage(options: {
+    selection?: Record<string, unknown>
+    packages?: () => PackageInstalledDescriptor[]
+    availability: () => {
+      providers: unknown[]
+      installedChannels: {
+        packageId: string
+        state: 'active' | 'disabled' | 'failed' | 'untrusted'
+        displayName?: string
+      }[]
+    }
+    overview?: () => unknown
+  }) {
+    const { PluginAdminApi } = await import('@agnes/web-admin/admin/plugins/api')
+    const { homeNavigation } = await import('@agnes/web-client')
+    const { PluginsPage } = await import('../src/pages/plugins-page.js')
+    const adminContext = {
+      profile: 'synthetic',
+      clientId: 'web',
+      permissions: ['packages.read' as const, 'packages.activate' as const, 'packages.trust' as const],
+      readOnly: false,
+    }
+    const readPackages = () => options.packages?.() ?? []
+    const fetcher = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({}))
+    vi.spyOn(PluginAdminApi, 'context').mockResolvedValue(adminContext)
+    vi.spyOn(PluginAdminApi, 'overview').mockImplementation(async () => ({
+      context: adminContext,
+      inventory: { packages: readPackages() },
+    }))
+    vi.spyOn(PluginAdminApi.prototype, 'list').mockImplementation(
+      async () => ({ packages: readPackages() }) as never,
+    )
+    vi.spyOn(PluginAdminApi.prototype, 'treeList').mockResolvedValue({ nodes: [] } as never)
+    vi.spyOn(PluginAdminApi.prototype, 'surfaceLinks').mockResolvedValue({ surfaces: [] })
+    vi.spyOn(PluginAdminApi.prototype, 'runtime').mockRejectedValue(new Error('optional'))
+    vi.spyOn(PluginAdminApi.prototype, 'composition').mockRejectedValue(new Error('optional'))
+    vi.spyOn(PluginAdminApi.prototype, 'catalog').mockResolvedValue({ items: [], nextCursor: null })
+    vi.spyOn(PluginAdminApi.prototype, 'candidatesList').mockResolvedValue({ candidates: [] } as never)
+    const call = vi.fn(async (method: string) => {
+      if (method === 'channels.availability') return options.availability()
+      if (method === 'channels.overview') return options.overview?.() ?? { channels: [], sessions: [] }
+      return {}
     })
-    const data = { call } as unknown as HomePageData
-    try {
+    for (const id of ['plugin-detail', 'source-dialog', 'plugin-confirm']) {
+      const dialog = document.createElement('dialog')
+      dialog.id = id
+      document.body.append(dialog)
+    }
+    const host = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(host)
+    const render = async (selection = options.selection) => {
       await act(async () =>
         root.render(
-          createElement(SessionBindings, {
-            data,
-            provider: { extension: 'plugin/wechat' } as any,
-            sessionId: 'session',
-            instanceIds: ['bot'],
-            refreshKey: 'one',
-            zh: false,
-            onConfigure: configure,
+          createElement(PluginsPage, {
+            context: {
+              t: (key: string) => key,
+              ...(selection ? { selection } : {}),
+              data: {
+                call,
+                sessionId: () => undefined,
+                openSettings() {},
+                startDraft() {},
+              },
+            },
           }),
         ),
       )
-      await vi.waitFor(() => expect(host.querySelector('[role="combobox"]')).not.toBeNull())
-      const button = (name: string) =>
-        [...host.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === name)!
-      expect(button('Bind this session').disabled).toBe(true)
-      if (failed) {
-        expect(host.textContent).toContain('channel failed to start')
-        await act(async () => button('Connection settings').click())
-        expect(configure).toHaveBeenCalled()
-      } else expect(host.textContent).toContain('Send the bot a message')
-      unavailable = false
-      hasTarget = true
-      await act(async () => button('Refresh bindings and targets').click())
-      expect(host.textContent).not.toContain('channel failed to start')
-      await act(async () =>
-        host
-          .querySelector('[role="combobox"]')
-          ?.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })),
+    }
+    await render()
+    return {
+      host,
+      call,
+      homeNavigation,
+      render,
+      cleanup: async () => {
+        await act(async () => root.unmount())
+        homeNavigation.close()
+        fetcher.mockRestore()
+        vi.restoreAllMocks()
+      },
+    }
+  }
+
+  it('hides the Channels tab when 0 channel packages are installed and guides deep-links to the channel market', async () => {
+    const mounted = await mountPluginsPage({
+      selection: { tab: 'plugins' },
+      availability: () => ({ providers: [], installedChannels: [] }),
+    })
+    try {
+      await vi.waitFor(() =>
+        expect(mounted.call.mock.calls.some(([method]) => method === 'channels.availability')).toBe(true),
       )
-      expect(document.body.textContent).toContain('Verified peer')
-      expect(
-        call.mock.calls.every(
-          ([, params]) => !['channel.bind', 'channel.configure', 'channel.retry'].includes(params.service),
-        ),
-      ).toBe(true)
+      expect(mounted.host.querySelector('[data-testid="plugins-tab-channels"]')).toBeNull()
+      expect(mounted.call.mock.calls.some(([method]) => method === 'channels.context')).toBe(false)
+
+      // Direct deep-link to ?page=plugins&tab=channels shows install guidance without crashing.
+      await mounted.render({ tab: 'channels' })
+      await vi.waitFor(() =>
+        expect(mounted.host.querySelector('[data-testid="channels-install-guidance"]')).not.toBeNull(),
+      )
+      expect(mounted.host.querySelector('[data-testid="plugins-tab-channels"]')).toBeNull()
+      const cta = mounted.host.querySelector<HTMLButtonElement>('[data-testid="channels-browse-market"]')
+      expect(cta).not.toBeNull()
+      await act(async () => cta!.click())
+      expect(mounted.homeNavigation.getSnapshot()).toEqual({
+        id: 'plugins',
+        selection: { tab: 'market', kind: 'channel' },
+      })
+    } finally {
+      await mounted.cleanup()
+    }
+  })
+
+  it.each(['disabled', 'failed', 'untrusted'] as const)(
+    'keeps the Channels tab visible and surfaces recovery controls for a %s channel package',
+    async (state) => {
+      const pkg = makeChannelPackage({
+        trusted: state !== 'untrusted',
+        desired: state === 'failed' ? 'enabled' : 'installed-disabled',
+        actual: state === 'failed' ? 'failed' : 'not-running',
+      })
+      const mounted = await mountPluginsPage({
+        selection: { tab: 'channels' },
+        packages: () => [pkg],
+        availability: () => ({
+          providers: [],
+          installedChannels: [{ packageId: pkg.id, state, displayName: 'Feishu Channel' }],
+        }),
+      })
+      try {
+        await vi.waitFor(() =>
+          expect(mounted.host.querySelector('[data-testid="plugins-tab-channels"]')).not.toBeNull(),
+        )
+        await vi.waitFor(() =>
+          expect(
+            mounted.host.querySelector(`[data-testid="channel-package-banner-${state}"]`),
+          ).not.toBeNull(),
+        )
+        expect(mounted.host.textContent).toContain('Feishu Channel')
+        if (state === 'disabled') {
+          expect(mounted.host.querySelector('[data-testid="channel-package-enable"]')).not.toBeNull()
+        } else if (state === 'untrusted') {
+          expect(mounted.host.querySelector('[data-testid="channel-package-review"]')).not.toBeNull()
+        } else {
+          expect(mounted.host.querySelector('[data-testid="channel-package-inspect"]')).not.toBeNull()
+        }
+        // Topbar refresh on the Channels tab dispatches agnes-channels-changed and refreshes availability.
+        const channelEvents = vi.fn()
+        window.addEventListener('agnes-channels-changed', channelEvents)
+        const availBefore = mounted.call.mock.calls.filter(([m]) => m === 'channels.availability').length
+        try {
+          const refreshButton = mounted.host.querySelector<HTMLButtonElement>(
+            '[data-testid="plugins-refresh"]',
+          )
+          expect(refreshButton?.disabled).toBe(false)
+          await act(async () => refreshButton!.click())
+          expect(channelEvents).toHaveBeenCalledTimes(1)
+          await vi.waitFor(() =>
+            expect(
+              mounted.call.mock.calls.filter(([m]) => m === 'channels.availability').length,
+            ).toBeGreaterThan(availBefore),
+          )
+        } finally {
+          window.removeEventListener('agnes-channels-changed', channelEvents)
+        }
+      } finally {
+        await mounted.cleanup()
+      }
+    },
+  )
+
+  it('updates Channels tab visibility immediately on agnes:plugins-invalidated without waiting for a 5s timer', async () => {
+    let installed: {
+      packageId: string
+      state: 'active' | 'disabled' | 'failed' | 'untrusted'
+      displayName?: string
+    }[] = []
+    const mounted = await mountPluginsPage({
+      selection: { tab: 'plugins' },
+      availability: () => ({ providers: [], installedChannels: installed }),
+    })
+    try {
+      await vi.waitFor(() =>
+        expect(mounted.call.mock.calls.some(([method]) => method === 'channels.availability')).toBe(true),
+      )
+      expect(mounted.host.querySelector('[data-testid="plugins-tab-channels"]')).toBeNull()
+
+      installed = [{ packageId: '@acme/channel-feishu', state: 'active', displayName: 'Feishu' }]
+      await act(async () => window.dispatchEvent(new Event('agnes:plugins-invalidated')))
+      await vi.waitFor(() =>
+        expect(mounted.host.querySelector('[data-testid="plugins-tab-channels"]')).not.toBeNull(),
+      )
+
+      installed = []
+      await act(async () => window.dispatchEvent(new Event('agnes:plugins-invalidated')))
+      await vi.waitFor(() =>
+        expect(mounted.host.querySelector('[data-testid="plugins-tab-channels"]')).toBeNull(),
+      )
+    } finally {
+      await mounted.cleanup()
+    }
+  })
+
+  it('does not poll channels.overview while inactive', async () => {
+    vi.useFakeTimers()
+    const { useChannelOverview } = await import('../src/pages/channel-model.js')
+    const call = vi.fn(async () => ({ channels: [], sessions: [] }))
+    const data = { call } as unknown as HomePageData
+    function Probe({ active }: { active: boolean }) {
+      useChannelOverview(data, active)
+      return null
+    }
+    const host = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(host)
+    try {
+      await act(async () => root.render(createElement(Probe, { active: false })))
+      await vi.advanceTimersByTimeAsync(15_000)
+      expect(call).not.toHaveBeenCalled()
+      await act(async () => root.render(createElement(Probe, { active: true })))
+      expect(call).toHaveBeenCalledTimes(1)
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(call).toHaveBeenCalledTimes(2)
+      await act(async () => root.render(createElement(Probe, { active: false })))
+      await vi.advanceTimersByTimeAsync(15_000)
+      expect(call).toHaveBeenCalledTimes(2)
     } finally {
       await act(async () => root.unmount())
+      vi.useRealTimers()
     }
-  },
-)
+  })
+})

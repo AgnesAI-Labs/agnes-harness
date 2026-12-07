@@ -2,6 +2,7 @@ import type { Client } from '@agnes/sdk/browser'
 import type { Translate } from '@agnes/web-conversation/presentation'
 import {
   Button,
+  ConfirmDialog,
   createRegionHost,
   Dialog,
   renderRegion,
@@ -45,6 +46,7 @@ export function createSessionActions(options: {
   error(error: unknown): void
   /** A session left the list for the archive; the host says where it went. */
   archived?(id: string): void
+  isChannelSession?(id: string): boolean | Promise<boolean>
   translate: Translate
   /** Names a loop for the runtime info dialog; ids are shown when it knows none. */
   loopLabel?: ((id: string) => string | undefined) | undefined
@@ -193,8 +195,32 @@ export function createSessionActions(options: {
     )
 
   let disposed = false
+  let cancelArchive: (() => void) | undefined
+  const confirmChannelArchive = () =>
+    new Promise<boolean>((resolve) => {
+      const finish = (confirmed: boolean) => {
+        cancelArchive = undefined
+        if (!disposed) renderRegion(host, null)
+        resolve(confirmed)
+      }
+      cancelArchive = () => finish(false)
+      renderRegion(
+        host,
+        <ConfirmDialog
+          open
+          title={t('session.channelArchive.title')}
+          confirmLabel={t('session.channelArchive.confirm')}
+          cancelLabel={t('session.rename.cancel')}
+          onConfirm={() => finish(true)}
+          onCancel={cancelArchive}
+        >
+          <p>{t('session.channelArchive.warning')}</p>
+        </ConfirmDialog>,
+      )
+    })
   const dispose = () => {
     disposed = true
+    cancelArchive?.()
     runtimeDialog?.dispose()
     window.removeEventListener('pagehide', dispose)
     unmountRegion(host)
@@ -226,7 +252,7 @@ export function createSessionActions(options: {
       }
     },
     async act(action: SessionAction, id: string, title: string, trigger: HTMLElement) {
-      if (disposed) return
+      if (disposed || cancelArchive) return
       if (action === 'rename') {
         if (opened) return
         target = id
@@ -265,6 +291,9 @@ export function createSessionActions(options: {
           await options.client.session.pin(id, action === 'pin')
           await options.changed()
         } else {
+          const channelSession = await options.isChannelSession?.(id)
+          if (disposed || (channelSession && (opened || cancelArchive || !(await confirmChannelArchive()))))
+            return
           await options.client.session.archive(id, true)
           archivedSuccessfully = true
           reportSuccess('session-archive', t('session.archivedNotice'))

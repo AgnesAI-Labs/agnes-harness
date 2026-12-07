@@ -30,6 +30,7 @@ import { registerProfileServices } from '@agnes/daemon-rpc/local/methods/profile
 import { registerPromptTrace } from '@agnes/daemon-rpc/local/methods/prompt-trace'
 import { registerRefinement, registerSessionRefine } from '@agnes/daemon-rpc/local/methods/refinement'
 import { registerRuntimeVersion } from '@agnes/daemon-rpc/local/methods/runtime-version'
+import { sessionChannelQueueKey } from '@agnes/daemon-rpc/local/methods/session-channels'
 import * as sessionPrefs from '@agnes/daemon-rpc/local/methods/session-preferences'
 import { registerSessionSelection } from '@agnes/daemon-rpc/local/methods/session-selection'
 import { registerSessionSharing, ShareStore } from '@agnes/daemon-rpc/local/methods/session-share'
@@ -57,13 +58,14 @@ import type { RuntimeState } from './assembly-runtime.js'
 import type { SessionsState } from './assembly-session-services.js'
 import type { Conn, StoresState } from './assembly-stores.js'
 import type { WorkersState } from './assembly-workers.js'
+import { channelAuthEndpoints } from './channel-auth-endpoints.js'
 import { daemonDoctor } from './doctor.js'
 import { feedbackPorts } from './feedback-ports.js'
 import { registerOwnerInputReview } from './managed-input-review.js'
 import { registerManagedWorkspaceGrants } from './managed-workspace-grants.js'
 import { registerPluginRuntimeIngress } from './plugin-runtime-ingress.js'
 import { activateForkOwnership } from './registry-facade.js'
-import { registerSessionMethods } from './session-methods.js'
+import { detachArchivedSessionChannels, registerSessionMethods } from './session-methods.js'
 import { telemetrySurface } from './telemetry/wire.js'
 import { workspaceDeployments } from './workspace-deployments.js'
 
@@ -82,6 +84,7 @@ export function createEndpoints(state: EndpointInput, lifetime: AssemblyLifetime
   const generations = new RuntimeGenerationSnapshotStore(o.profileDir)
   const shares = new ShareStore(clock, o.config.dataDir, o.profile.name)
   lifetime.own(shares)
+  const registerChannelAuth = channelAuthEndpoints(state)
   const endpoint = (transport: 'unix' | 'ws'): { ep: LocalEndpoint; onClose: () => void } => {
     const ep = new LocalEndpoint({
       clock,
@@ -112,6 +115,7 @@ export function createEndpoints(state: EndpointInput, lifetime: AssemblyLifetime
       workspaceRoot: (key) => context.cx.workspaces.sessionPath(key),
       extraRoots: (key) => context.cx.workspaces.extraRoots(key),
     })
+    registerChannelAuth(ep, context.cx)
     registerSessionEndpoints(state, transport, ep, context)
     registerEvidenceEndpoints(state, transport, ep, context)
     registerAdminEndpoints(state, transport, ep, context)
@@ -338,12 +342,41 @@ function registerSessionEndpoints(
       : denyPackageAdminAuthority,
     effectivePackageAdmin?.service,
   )
-  sessionPrefs.registerSessionPreferences(ep, lister, preferences)
-  registerSessionMethods(ep, pool, cx, o.sessionViewRead)
+  const detachArchived = (id: string) =>
+    detachArchivedSessionChannels(pool, id, workspaceCatalog.sessionPath(id), (event) => o.audit?.(event), {
+      detachPersistedChannels: o.detachPersistedChannels,
+      pendingDetaches: state.pendingChannelDetaches,
+      isArchived: (sessionId) => preferences.get(sessionId).archived,
+    })
+  sessionPrefs.registerSessionPreferences(ep, lister, preferences, {
+    commandQueue: cx.commandQueue,
+    onArchiving: async (sessionId) => {
+      if (!/^channel:[a-f0-9]{32}$/.test(sessionId)) return false
+      const workspace = workspaceCatalog.sessionPath(sessionId)
+      const worker = await pool.acquireSharedWorker()
+      await worker.command(
+        'channels.detachSession',
+        { sessionId, ...(workspace ? { workspace } : {}) },
+        { timeoutMs: 10_000 },
+      )
+      return true
+    },
+    onArchived: detachArchived,
+    onUnarchived: (id) => state.pendingChannelDetaches.remove(id),
+  })
+  registerSessionMethods(ep, pool, cx, o.sessionViewRead, state.pendingChannelDetaches, {
+    isArchived: (id) => preferences.get(id).archived,
+  })
   registerWorkspaces(ep, workspaceCatalog, {
-    running: (id) => Boolean(registry.get(id)?.inflight || registry.get(id)?.session.running),
+    running: (id) =>
+      Boolean(
+        registry.get(id)?.inflight ||
+          registry.get(id)?.session.running ||
+          cx.commandQueue.busy(sessionChannelQueueKey(id)),
+      ),
     archive: (id) => {
       preferences.archive(id, true)
+      void detachArchived(id)
     },
   })
   registerAcp(ep, cx, feeds, attached)
@@ -695,6 +728,7 @@ function registerExtensionEndpoints(
     commandQueue,
     callService: services.callService,
     inspectService: services.inspectService,
+    isArchived: (id) => state.preferences.get(id).archived,
     resolveServiceSession: async (sessionId, call) => {
       const userId = call.conn.credential?.userId
       const subjectPrincipal =

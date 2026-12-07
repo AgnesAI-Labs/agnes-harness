@@ -21,6 +21,7 @@ export const PLUGIN_KINDS = [
   'ui',
   'bundle',
   'service',
+  'channel',
 ] as const
 export type PluginKind = (typeof PLUGIN_KINDS)[number]
 

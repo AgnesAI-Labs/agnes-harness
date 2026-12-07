@@ -36,6 +36,23 @@ export function checkManifest(input: unknown): ChannelManifest {
       'events.supported has cardAction but capabilities.card is false',
     )
   }
+
+  if (manifest.auth !== undefined) {
+    if (!manifest.auth.modes.includes(manifest.auth.default)) {
+      throw new ChannelError(
+        'E_MANIFEST_INVALID',
+        `auth.default ${manifest.auth.default} not in modes ${manifest.auth.modes.join(',')}`,
+      )
+    }
+    const declared = new Set([...manifest.credentials.required, ...manifest.credentials.optional])
+    const undeclared = manifest.auth.credentialKeys.filter((key) => !declared.has(key))
+    if (undeclared.length > 0) {
+      throw new ChannelError(
+        'E_MANIFEST_INVALID',
+        `auth.credentialKeys not declared in credentials: ${undeclared.join(',')}`,
+      )
+    }
+  }
   return manifest
 }
 

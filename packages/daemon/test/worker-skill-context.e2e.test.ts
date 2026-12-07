@@ -32,7 +32,8 @@ const roots: string[] = []
 // because no search provider is configured here.
 // shell says each call runs in a fresh shell (#728); present names ask_user_question and ui_render
 // only for when they are offered (#729).
-const EXPECTED_SKILL_TOOL_SCHEMA_HASH = 'e0e96faa66399a1509a8c1e0307d877817c585059b50fc3cf72f78488219ea26'
+// present now exposes the optional ZIP bundle argument and accepts up to 64 file entries.
+const EXPECTED_SKILL_TOOL_SCHEMA_HASH = 'ccf48f49361e202a1e24779b87440553a0a87f495946b925de242abffa69d256'
 const expectedToolNames = [
   'ask_user_question',
   'compact',

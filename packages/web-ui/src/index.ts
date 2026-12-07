@@ -95,6 +95,8 @@ export {
 export * from './popover.js'
 export { promptSourceLabel } from './prompt-source.js'
 export * from './provider-config-form.js'
+export { QrCodeSvg, type QrCodeSvgProps } from './qr-code.js'
+export { encodeQrMatrix, type QrMatrix, qrMatrixToSvgPath } from './qr-encode.js'
 export { RegionErrorBoundary } from './region-error-boundary.js'
 export {
   createRegionHost,

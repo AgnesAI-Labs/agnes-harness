@@ -42,6 +42,7 @@ import {
 import {
   closeUnpublishedSession,
   fenceWorker,
+  isWorkerChildAlive,
   waitForWorkerExit,
   workerSpawnOptions,
 } from './worker-process-exit.js'
@@ -333,7 +334,7 @@ export class WorkerPool {
     }
     if (cur?.starting) return cur.starting
     if (cur?.child?.exitCode === null && cur.child.signalCode === null) {
-      await new Promise<void>((resolve) => cur.child?.once('exit', () => resolve()))
+      await waitForWorkerExit(cur.child)
       await cur.exitRecovery
       return this.startWorker(workerKey, opts)
     }
@@ -576,6 +577,7 @@ export class WorkerPool {
         bootFailure.observe(message)
       })
       spawnedChild.once('error', (error) => {
+        if (spawnedChild.pid === undefined && slot.child === spawnedChild) delete slot.child
         if (!slot.link)
           failStarting(
             new Error(
@@ -753,6 +755,13 @@ export class WorkerPool {
     return slots.some(
       (slot) => slot && !slot.resourceControl && (slot.link?.alive || slot.starting !== undefined),
     )
+  }
+
+  /** Includes retiring/exiting Host-bearing child processes after their IPC link closes. */
+  hasLiveHostProcess(workerKey?: string): boolean {
+    if (this.hasHostActivity(workerKey)) return true
+    const slots = workerKey === undefined ? [...this.slots.values()] : [this.slots.get(workerKey)]
+    return slots.some((slot) => Boolean(slot && !slot.resourceControl && isWorkerChildAlive(slot.child)))
   }
 
   isQuarantined(workerKey: string): boolean {
@@ -941,8 +950,6 @@ export class WorkerPool {
   }
 
   private hasLiveChildren(): boolean {
-    return [...this.slots.values()].some(
-      (slot) => slot.child?.exitCode === null && slot.child.signalCode === null,
-    )
+    return [...this.slots.values()].some((slot) => isWorkerChildAlive(slot.child))
   }
 }

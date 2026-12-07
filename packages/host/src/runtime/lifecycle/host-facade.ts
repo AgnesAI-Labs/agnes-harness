@@ -9,7 +9,14 @@ export type HostManagement = Readonly<
     Partial<
       Pick<
         Assembled,
-        'profileServices' | 'channelCatalog' | 'clearChannelState' | 'channelPairing' | 'channelReceipts'
+        | 'profileServices'
+        | 'channelCatalog'
+        | 'clearChannelState'
+        | 'channelPairing'
+        | 'channelAuth'
+        | 'channelReceipts'
+        | 'sessionChannels'
+        | 'detachSessionChannels'
       >
     >
 >
@@ -21,7 +28,10 @@ export const hostManagement = (a: Assembled): HostManagement => ({
   channelCatalog: a.channelCatalog,
   clearChannelState: a.clearChannelState,
   channelPairing: a.channelPairing,
+  channelAuth: a.channelAuth,
   channelReceipts: a.channelReceipts,
+  sessionChannels: a.sessionChannels,
+  detachSessionChannels: a.detachSessionChannels,
 })
 
 const sources = new WeakMap<Host, () => Host>()

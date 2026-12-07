@@ -3,7 +3,7 @@ import { type DaemonNotice, type EventEnvelope, MAX_FRAME_BYTES, META_KEY } from
 import type { PreviewSnapshotEntry, PreviewUpdate } from '../registry.js'
 import { notify } from '../rpc.js'
 import { type AttachPrefs, type LocalEndpoint, utf8JsonBytes } from './endpoint.js'
-import { type MetaState, stampMeta, terminalErrorMeta } from './meta.js'
+import { type MetaState, stampMeta } from './meta.js'
 import { PreviewPipe } from './preview.js'
 
 export type Limits = { subscribeBufferEvents: number; subscribeBufferBytes: number }
@@ -224,7 +224,7 @@ export class AttachedFeed {
     const frame = notify('_agnes/v1/session.event', {
       sessionId: this.o.key,
       event: e,
-      _meta: { [META_KEY]: meta, ...terminalErrorMeta(e) },
+      _meta: { [META_KEY]: meta },
     })
     const incoming = utf8JsonBytes(frame)
     if (p.bytes + incoming > this.o.limits.subscribeBufferBytes) {

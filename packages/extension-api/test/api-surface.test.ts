@@ -27,6 +27,7 @@ describe('author API consistency', () => {
     expect(Object.keys(testkit).sort()).toEqual([
       'NEGATIVE_ACTIONS',
       'TRANSPORT_CONTRACT_CASES',
+      'channelConformance',
       'childAgentConformance',
       'compactionConformance',
       'defineFixture',

@@ -1,10 +1,14 @@
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import type { CallContext, Handler, LocalEndpoint } from '@agnes/daemon-foundation/local/endpoint'
 import { PersistentCommandJournal } from '@agnes/daemon-foundation/storage/command-journal'
-import { afterEach, describe, expect, it } from 'vitest'
+import { createExtensionActivationBarrier } from '@agnes/host'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { sqliteTables } from '../../daemon-foundation/test/sqlite-tables.js'
 import { commandBinding } from '../src/local/command-binding.js'
+import { CommandQueue } from '../src/local/command-queue.js'
+import { registerSessionChannels } from '../src/local/methods/session-channels.js'
 
 const dirs: string[] = []
 afterEach(() => {
@@ -134,6 +138,70 @@ describe('PersistentCommandJournal', () => {
       await journal.begin(identity('bad-result'), bound)
       table.exec("UPDATE command_journal SET result = '[]' WHERE command_id = 'bad-result'")
       expect(await journal.begin(identity('bad-result'), bound)).toEqual({ state: 'corrupt' })
+    } finally {
+      await tables.close()
+    }
+  })
+
+  it('pins remote session.channels journal identity clientId to principalId so spoofed clientIds cannot bypass idempotency', async () => {
+    const tables = sqliteTables()
+    try {
+      const journal = new PersistentCommandJournal(tables.table('command_journal'), () => 10)
+      const handlers = new Map<string, Handler>()
+      const ep = {
+        register: (method: string, handler: Handler) => {
+          handlers.set(method, handler)
+        },
+      } as unknown as LocalEndpoint
+      const bindCalls = vi.fn(async () => ({ version: 2, bindings: [] }))
+      const resolveWorkspace = vi.fn(async () => '/work')
+      registerSessionChannels(ep, {
+        activationBarrier: createExtensionActivationBarrier(),
+        journal,
+        commandQueue: new CommandQueue(),
+        requireOwner: () => {},
+        resolveWorkspace,
+        list: async () => ({ channels: [] }),
+        bind: bindCalls,
+        update: async () => ({ version: 2, bindings: [] }),
+        unbind: async () => ({ version: 2, bindings: [] }),
+      })
+      const bindHandler = handlers.get('_agnes/v1/session.channels.bind')!
+      const params = {
+        sessionId: 'sess-1',
+        extension: 'plugin/chat',
+        instanceId: 'bot-1',
+        targetId: 'a'.repeat(32),
+        expectedVersion: 0,
+        commandId: 'cmd-remote-1',
+      }
+      const makeRemoteCall = (spoofedClientId: string) =>
+        ({
+          signal: new AbortController().signal,
+          conn: {
+            authKind: 'jwt',
+            credentialKind: 'jwt',
+            credential: { token: 't' },
+            principalId: 'jwt:alice',
+            clientId: spoofedClientId,
+          },
+        }) as unknown as CallContext
+
+      // First remote call with clientId = 'spoof-1' executes bind once.
+      const first = await bindHandler(params, makeRemoteCall('spoof-1'))
+      expect(first).toEqual({ version: 2, bindings: [] })
+      expect(bindCalls).toHaveBeenCalledTimes(1)
+
+      // Second remote call with DIFFERENT spoofed clientId = 'spoof-2' and SAME commandId MUST replay idempotently.
+      const second = await bindHandler(params, makeRemoteCall('spoof-2'))
+      expect(second).toEqual({ version: 2, bindings: [] })
+      expect(bindCalls).toHaveBeenCalledTimes(1)
+
+      // Third remote call with spoofed clientId = 'spoof-3', SAME commandId, and DIFFERENT payload MUST return ID_CONFLICT.
+      await expect(
+        bindHandler({ ...params, mode: 'context-only' }, makeRemoteCall('spoof-3')),
+      ).rejects.toMatchObject({ data: { code: 'ID_CONFLICT' } })
+      expect(bindCalls).toHaveBeenCalledTimes(1)
     } finally {
       await tables.close()
     }

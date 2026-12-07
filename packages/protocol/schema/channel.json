@@ -239,6 +239,40 @@
                 "type": "string",
                 "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$"
               }
+            },
+            "fields": {
+              "description": "Optional UI metadata per credential slot (localized labels, placeholders, and HTTPS documentation links).",
+              "type": "object",
+              "propertyNames": {
+                "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,63}$"
+              },
+              "maxProperties": 32,
+              "additionalProperties": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "label": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["en"],
+                    "properties": {
+                      "en": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "\\S" },
+                      "zh-CN": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "\\S" }
+                    }
+                  },
+                  "placeholder": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256
+                  },
+                  "docsUrl": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 2048,
+                    "format": "agnes-plugin-docs-url"
+                  }
+                }
+              }
             }
           }
         },
@@ -258,6 +292,23 @@
             "editWindowMs": {
               "type": "integer",
               "minimum": 0
+            },
+            "maxAttachmentBytes": {
+              "description": "Optional per-attachment byte cap declared by the channel adapter. Outbound attachments default to 20 MiB and a declared limit is capped at 30,000,000 bytes.",
+              "type": "integer",
+              "minimum": 1
+            },
+            "allowedAttachmentMimes": {
+              "description": "Optional allowlist of exact MIME types or type wildcards (e.g. 'image/png', 'image/*', 'application/pdf') supported for outbound attachments.",
+              "type": "array",
+              "maxItems": 64,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "minLength": 3,
+                "maxLength": 192,
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]{0,63}/(?:\\*|[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]{0,127})$"
+              }
             },
             "rate": {
               "type": "object",
@@ -298,6 +349,39 @@
             },
             "unit": {
               "enum": ["dept", "group"]
+            }
+          }
+        },
+        "auth": {
+          "description": "Optional declarative interactive authentication modes supported by the channel provider.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["modes", "default", "credentialKeys"],
+          "properties": {
+            "modes": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 3,
+              "uniqueItems": true,
+              "items": {
+                "enum": ["credentials", "qr", "device-code"]
+              }
+            },
+            "default": {
+              "enum": ["credentials", "qr", "device-code"]
+            },
+            "sessionBinding": {
+              "description": "Supports owner-approved QR authentication and discovery of the authenticated account's single direct chat.",
+              "type": "boolean"
+            },
+            "credentialKeys": {
+              "type": "array",
+              "maxItems": 32,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,63}$"
+              }
             }
           }
         }

@@ -57,6 +57,7 @@ export type AdminPageState = {
   externalPackages?: PackageListResult['externalPackages']
   surfaceLinks: readonly AdminSurfaceLink[]
   catalog: readonly PackageCatalogDescriptor[]
+  catalogCollections?: PackageCatalogPage['collections']
   community?: PackageCatalogPage['communityIndex']
   communityVersion?: 2 | 3 | undefined
   communityReadFailed?: boolean

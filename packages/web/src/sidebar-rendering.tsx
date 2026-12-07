@@ -7,9 +7,17 @@ import {
   untitledSessionLabel,
 } from '@agnes/web-units/shell'
 import type { DragEvent as ReactDragEvent, KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react'
+import { ChannelSessionIcon } from './channels/channel-session-icon.js'
+import type { SessionBindingBadge } from './channels/draft-channel-state.js'
 import { navigationHistory } from './navigation-history.js'
 import { SessionMenu } from './session-menu.js'
-import { isLeadingKind, type Row, type SessionGroupView } from './sidebar-groups.js'
+import {
+  isLeadingKind,
+  isPinned,
+  type Row,
+  type SessionGroupView,
+  sortSessionsByActivity,
+} from './sidebar-groups.js'
 import { workspaceLabel } from './sidebar-label.js'
 import {
   type DropPosition,
@@ -86,6 +94,7 @@ export function SessionRowLabel({
   archived,
   restoring,
   chats,
+  channelBadge,
 }: {
   options: SidebarNavigationOptions
   t: Translate
@@ -103,6 +112,8 @@ export function SessionRowLabel({
   archived: boolean
   restoring: boolean
   chats: boolean
+  /** Active channel sync indicator when at least one channel package is installed. */
+  channelBadge?: SessionBindingBadge | undefined
 }) {
   const waiting = !active && (mark === 'approval' || mark === 'question')
   const unread = !active && !running && (mark === 'completed' || mark === 'ended')
@@ -124,6 +135,7 @@ export function SessionRowLabel({
         {unread && mark && (
           <span className="session-unread" data-mark={mark} role="img" aria-label={t(MARK_LABELS[mark])} />
         )}
+        {channelBadge && !archived && <ChannelSessionIcon binding={channelBadge} />}
         <span className="session-title">{title}</span>
         {workspaceName && <span className="session-workspace-label">{workspaceName}</span>}
         {running ? (
@@ -267,11 +279,11 @@ export const untitled = (options: SidebarNavigationOptions, t: Translate, row: R
   options.labels.get(row.sessionId) ||
   untitledSessionLabel(t(key), row.createdAt, document.documentElement.lang || 'en')
 
-/** One of the three peer sections: 置顶 / 项目 / 临时会话. */
+/** One heading and its session group or project folders. */
 export type SidebarSectionView = {
   id: SidebarSectionId
   title: string
-  /** The pinned or chats group rendered directly under the section heading. */
+  /** Sessions rendered directly under the section heading. */
   group?: SessionGroupView
   /** The project groups inside the workspace section. */
   groups: SessionGroupView[]
@@ -282,21 +294,49 @@ const workspaceRank = (view: SessionGroupView, rank: ReadonlyMap<string, number>
   return rank.get(workspaceKey(view.workspace)) ?? Number.MAX_SAFE_INTEGER - 1
 }
 
-/**
- * The three sections in a fixed membership and a fixed order, 置顶 → 项目 → 临时会话: pinned and
- * chats hold one group each and are left out while empty; 项目 holds every project and always
- * shows, because its heading carries the list tools and the way to open a project folder.
- */
+function channelChatRows(
+  views: readonly SessionGroupView[],
+  workspaces: readonly WorkspaceEntry[],
+  bindings: Readonly<Record<string, SessionBindingBadge>>,
+): Row[] {
+  const managed = new Set(workspaces.filter(({ kind }) => kind === 'chats').map(({ path }) => path))
+  const loaded = new Map(views.flatMap(({ rows }) => rows.map((row) => [row.sessionId, row] as const)))
+  return sortSessionsByActivity(
+    Object.entries(bindings).flatMap(([id, binding]) => {
+      const row = loaded.get(id) ?? binding.session
+      return row && !row.archived && !isPinned(row) && managed.has(row.cwd ?? '') ? [row] : []
+    }),
+  )
+}
+
+function withoutChannelChats(view: SessionGroupView, channelRows: readonly Row[]): SessionGroupView {
+  const moved = new Set(
+    channelRows.filter((row) => row.cwd === view.workspace?.path).map((row) => row.sessionId),
+  )
+  if (!moved.size) return view
+  return {
+    ...view,
+    rows: view.rows.filter((row) => !moved.has(row.sessionId)),
+    ...(view.page ? { page: { ...view.page, total: Math.max(0, view.page.total - moved.size) } } : {}),
+  }
+}
+
+/** Group channel chats independently of the managed workspace's currently loaded pages. */
 export function sectionViews(
   views: readonly SessionGroupView[],
   workspaces: readonly WorkspaceEntry[],
   t: Translate,
+  channelBadges?: Readonly<Record<string, SessionBindingBadge>>,
 ): SidebarSectionView[] {
   const hasRows = (view: SessionGroupView): boolean =>
     view.page ? view.page.total > 0 : view.rows.length > 0
+  const channels = channelBadges ? channelChatRows(views, workspaces, channelBadges) : undefined
   const pinned = views.find((view) => view.kind === 'pinned')
-  const chats = views.find((view) => view.kind === 'chats' && view.workspace?.managedRole !== 'legacy')
-  const legacyChats = views.find((view) => view.kind === 'chats' && view.workspace?.managedRole === 'legacy')
+  const managed = views
+    .filter((view) => view.kind === 'chats')
+    .map((view) => (channels ? withoutChannelChats(view, channels) : view))
+  const chats = managed.find((view) => view.workspace?.managedRole !== 'legacy')
+  const legacyChats = managed.find((view) => view.workspace?.managedRole === 'legacy')
   const rank = new Map(workspaces.map((workspace, index) => [workspaceKey(workspace), index]))
   // Registered folders stay visible while empty; an empty 「未分类」 bucket has nothing to say.
   const projects = views
@@ -315,6 +355,14 @@ export function sectionViews(
         : undefined,
     chats:
       chats && hasRows(chats) ? { id: 'chats', title: t('nav.chats'), group: chats, groups: [] } : undefined,
+    'channel-chats': channels
+      ? {
+          id: 'channel-chats',
+          title: t('nav.channelChats'),
+          group: { id: 'channel-chats', kind: 'channel-chats', rows: channels },
+          groups: [],
+        }
+      : undefined,
   }
   return SIDEBAR_SECTION_ORDER.flatMap((id) => byId[id] ?? [])
 }

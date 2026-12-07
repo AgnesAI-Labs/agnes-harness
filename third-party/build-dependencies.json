@@ -2,6 +2,24 @@
   "scope": "External dependencies directly used for building, testing, type checking or development.",
   "packages": [
     {
+      "name": "@electron/packager",
+      "version": "20.3.1",
+      "license": "BSD-2-Clause",
+      "source": "https://github.com/electron/packager",
+      "purpose": "Assemble a native Agnes Harness desktop bundle for the local platform and architecture.",
+      "rationale": "Uses upstream Electron bundles and keeps the CLI payload and its Node.js executable outside the application archive.",
+      "consumers": ["packages/desktop"]
+    },
+    {
+      "name": "electron",
+      "version": "45.5.0",
+      "license": "MIT",
+      "source": "https://github.com/electron/electron",
+      "purpose": "Host the existing local web workbench in an Agnes Harness desktop window.",
+      "rationale": "Pins the same native window runtime for development and desktop packaging across Windows, macOS and Linux.",
+      "consumers": ["packages/desktop"]
+    },
+    {
       "name": "pdfjs-dist",
       "version": "6.5.438",
       "license": "Apache-2.0",

@@ -1,0 +1,146 @@
+@layer tokens, base, vendor, ui, app, skin;
+
+@layer app {
+  html[data-agh-desktop-chrome] {
+    --agh-desktop-caption-inset: 36px;
+  }
+
+  html[data-agh-desktop-chrome="overlay"] {
+    --agh-desktop-caption-inset: env(titlebar-area-height, 36px);
+  }
+
+  html[data-agh-desktop-chrome]:has(:fullscreen) {
+    --agh-desktop-caption-inset: 0px;
+  }
+
+  html[data-agh-desktop-chrome] body:has(> #agh-desktop-chrome:not([hidden])) {
+    box-sizing: border-box;
+    padding-top: var(--agh-desktop-caption-inset);
+  }
+
+  html[data-agh-desktop-chrome]
+    body:has(> #agh-desktop-chrome:not([hidden]))
+    :is(#main-content, .backend-cloud-stage) {
+    height: calc(100dvh - var(--agh-desktop-caption-inset));
+  }
+
+  html[data-agh-desktop-chrome] body:has(> #agh-desktop-chrome:not([hidden])) .agh-top-progress {
+    top: var(--agh-desktop-caption-inset);
+  }
+
+  html[data-agh-desktop-chrome] body:has(> #agh-desktop-chrome:not([hidden])) .skip-link:focus {
+    top: calc(0.75rem + var(--agh-desktop-caption-inset));
+  }
+
+  html[data-agh-desktop-chrome] #agh-desktop-chrome {
+    position: fixed;
+    inset: 0 0 auto;
+    z-index: calc(var(--agh-z-drawer, 1100) - 2);
+    height: var(--agh-desktop-caption-inset);
+    background: var(--agnes-bg-app-sidebar, Canvas);
+    color: var(--agnes-text-primary, CanvasText);
+    font-family: var(--font-sans, system-ui);
+    font-size: min(var(--font-size-caption, 12px), calc(var(--agh-desktop-caption-inset) * 0.45));
+    line-height: 1;
+    user-select: none;
+  }
+
+  html[data-agh-desktop-chrome]:has(:fullscreen) #agh-desktop-chrome,
+  html[data-agh-desktop-chrome] #agh-desktop-chrome[hidden] {
+    display: none;
+  }
+
+  #agh-desktop-chrome .agh-desktop-caption {
+    position: absolute;
+    top: 0;
+    box-sizing: border-box;
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    height: 100%;
+    padding-inline: 10px;
+    overflow: hidden;
+    -webkit-app-region: drag;
+  }
+
+  html[data-agh-desktop-chrome="overlay"] #agh-desktop-chrome .agh-desktop-caption {
+    left: env(titlebar-area-x, 0px);
+    width: env(titlebar-area-width, calc(100% - 140px));
+  }
+
+  html[data-agh-desktop-chrome="mac"] #agh-desktop-chrome .agh-desktop-caption {
+    left: 76px;
+    right: 0;
+  }
+
+  #agh-desktop-chrome .agh-desktop-mark {
+    display: block;
+    flex: none;
+    width: 16px;
+    height: 16px;
+    margin-inline-end: 6px;
+    object-fit: contain;
+    pointer-events: none;
+  }
+
+  html[data-agh-desktop-chrome]:not(.dark) #agh-desktop-chrome .agh-desktop-mark {
+    filter: brightness(0.2);
+  }
+
+  #agh-desktop-chrome :is(.agh-desktop-history, .agh-desktop-menu) {
+    display: grid;
+    flex: none;
+    place-items: center;
+    height: min(26px, var(--agh-desktop-caption-inset));
+    margin: 0;
+    padding: 0 8px;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    white-space: nowrap;
+    -webkit-app-region: no-drag;
+  }
+
+  #agh-desktop-chrome .agh-desktop-history {
+    width: 28px;
+    padding: 0;
+  }
+
+  #agh-desktop-chrome .agh-desktop-history svg {
+    width: 16px;
+    height: 16px;
+    pointer-events: none;
+  }
+
+  #agh-desktop-chrome :is(.agh-desktop-history, .agh-desktop-menu):enabled:hover {
+    background: var(--agnes-bg-hover, ButtonFace);
+  }
+
+  #agh-desktop-chrome :is(.agh-desktop-history, .agh-desktop-menu):enabled:active {
+    background: var(--agnes-bg-selected, ButtonFace);
+  }
+
+  #agh-desktop-chrome :is(.agh-desktop-history, .agh-desktop-menu):focus-visible {
+    outline: 1px solid var(--agnes-brand-focus-ring, Highlight);
+    outline-offset: -2px;
+  }
+
+  #agh-desktop-chrome .agh-desktop-history:disabled {
+    color: var(--agnes-text-disabled, GrayText);
+  }
+
+  @media (max-width: 900px) {
+    html[data-agh-desktop-chrome]
+      body:has(> #agh-desktop-chrome:not([hidden]))
+      :is(.sidebar, .sidebar-backdrop) {
+      top: var(--agh-desktop-caption-inset);
+    }
+
+    html[data-agh-desktop-chrome] body:has(> #agh-desktop-chrome:not([hidden])) .sidebar-backdrop {
+      height: auto;
+      min-height: 0;
+    }
+  }
+}

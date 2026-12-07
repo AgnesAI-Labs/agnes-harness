@@ -51,9 +51,85 @@ export async function profileServiceCommand(
       return host.channelPairing(
         p as unknown as import('@agnes/protocol').AppServerMethods['_agnes/v1/channels.pairing']['params'],
       )
+    case 'channels.auth.start':
+      if (!host?.channelAuth) throw rpcError('CAPABILITY_DENIED')
+      if (p.newSessionAttemptId !== undefined && typeof p.newSessionAttemptId !== 'string')
+        throw rpcError('INVALID_PARAMS')
+      return host.channelAuth.start(
+        p as unknown as Parameters<typeof host.channelAuth.start>[0],
+        typeof p.workspace === 'string' ? p.workspace : undefined,
+        p.newSessionAttemptId,
+      )
+    case 'channels.auth.poll':
+      if (!host?.channelAuth) throw rpcError('CAPABILITY_DENIED')
+      return host.channelAuth.poll(
+        p as unknown as Parameters<typeof host.channelAuth.poll>[0],
+        typeof p.workspace === 'string' ? p.workspace : undefined,
+      )
+    case 'channels.auth.submitCode':
+      if (!host?.channelAuth) throw rpcError('CAPABILITY_DENIED')
+      return host.channelAuth.submitCode(
+        p as unknown as Parameters<typeof host.channelAuth.submitCode>[0],
+        typeof p.workspace === 'string' ? p.workspace : undefined,
+      )
+    case 'channels.auth.cancel':
+      if (!host?.channelAuth) throw rpcError('CAPABILITY_DENIED')
+      return host.channelAuth.cancel(p as unknown as Parameters<typeof host.channelAuth.cancel>[0])
+    case 'channels.auth.commitNew': {
+      if (!host?.channelAuth) throw rpcError('CAPABILITY_DENIED')
+      const { attemptId, sessionId, workspace } = p
+      if (typeof attemptId !== 'string' || typeof sessionId !== 'string' || typeof workspace !== 'string')
+        throw rpcError('INVALID_PARAMS')
+      return host.channelAuth.commitNew({ attemptId, sessionId, workspace })
+    }
+    case 'channels.auth.checkNew': {
+      if (!host?.channelAuth) throw rpcError('CAPABILITY_DENIED')
+      const { sessionId, workspace, extension, instanceId, targetId } = p
+      if (
+        typeof sessionId !== 'string' ||
+        typeof workspace !== 'string' ||
+        typeof extension !== 'string' ||
+        typeof instanceId !== 'string' ||
+        typeof targetId !== 'string'
+      )
+        throw rpcError('INVALID_PARAMS')
+      return host.channelAuth.checkNew({ sessionId, workspace, extension, instanceId, targetId })
+    }
     case 'channels.receipts':
       if (!host?.channelReceipts) throw rpcError('CAPABILITY_DENIED')
       return host.channelReceipts(p)
+    case 'channels.session.list':
+      if (!host?.sessionChannels) throw rpcError('CAPABILITY_DENIED')
+      return host.sessionChannels.list(
+        p.params as import('@agnes/protocol').AppServerMethods['_agnes/v1/session.channels.list']['params'],
+        p.credential,
+        typeof p.workspace === 'string' ? { workspace: p.workspace } : undefined,
+      )
+    case 'channels.session.bind':
+      if (!host?.sessionChannels) throw rpcError('CAPABILITY_DENIED')
+      return host.sessionChannels.bind(
+        p.params as import('@agnes/protocol').AppServerMethods['_agnes/v1/session.channels.bind']['params'],
+        p.credential,
+        typeof p.workspace === 'string' ? { workspace: p.workspace } : undefined,
+      )
+    case 'channels.session.update':
+      if (!host?.sessionChannels) throw rpcError('CAPABILITY_DENIED')
+      return host.sessionChannels.update(
+        p.params as import('@agnes/protocol').AppServerMethods['_agnes/v1/session.channels.update']['params'],
+        p.credential,
+        typeof p.workspace === 'string' ? { workspace: p.workspace } : undefined,
+      )
+    case 'channels.session.unbind':
+      if (!host?.sessionChannels) throw rpcError('CAPABILITY_DENIED')
+      return host.sessionChannels.unbind(
+        p.params as import('@agnes/protocol').AppServerMethods['_agnes/v1/session.channels.unbind']['params'],
+        p.credential,
+        typeof p.workspace === 'string' ? { workspace: p.workspace } : undefined,
+      )
+    case 'channels.detachSession':
+      if (!host?.detachSessionChannels || typeof p.sessionId !== 'string') throw rpcError('CAPABILITY_DENIED')
+      await host.detachSessionChannels(p.sessionId, typeof p.workspace === 'string' ? p.workspace : undefined)
+      return {}
     case 'profileManaged.status': {
       const manager = host?.profileServices?.managed
       if (!manager) throw rpcError('CAPABILITY_DENIED')

@@ -16,6 +16,7 @@ import {
 import { commandBinding } from '../command-binding.js'
 import type { CommandQueue } from '../command-queue.js'
 import { runQueued } from '../command-queue.js'
+import { sessionChannelQueueKey } from './session-channels.js'
 
 export type ExtensionMethodsContext = {
   activationBarrier: ExtensionActivationBarrier
@@ -23,6 +24,7 @@ export type ExtensionMethodsContext = {
   commandQueue: CommandQueue
   callService: Host['callService']
   inspectService: Host['inspectService']
+  isArchived?(sessionId: string): boolean
   /** Resolves only a server-authorized live session; returned key must equal the public id. */
   resolveServiceSession(sessionId: string, call: CallContext): Promise<string>
 }
@@ -93,6 +95,7 @@ function sanitizedServiceFailure(error: unknown): never {
     throw rpcError('OVERLOADED')
   if (code === 'INTERNAL_ERROR') throw rpcError('INTERNAL_ERROR')
   if (code === 'E_WORKSPACE_REQUIRED') throw rpcError('INTERNAL_ERROR', { code: 'E_WORKSPACE_REQUIRED' })
+  if (code === 'SESSION_ARCHIVED') throw rpcError('SEMANTIC_REJECTED', { code })
   if (code === 'CAPABILITY_DENIED') throw rpcError('CAPABILITY_DENIED')
   if (code === 'GENERATION_STALE') throw rpcError('GENERATION_STALE')
   throw rpcError('INTERNAL_ERROR')
@@ -111,6 +114,7 @@ export async function executeJournaledEffect(input: {
   serviceId: string
   identity: JournalIdentity
   bindingKind: string
+  queue?: { key: string; guard(): void }
 }): Promise<ExtensionCallResult> {
   const binding = commandBinding(input.bindingKind, input.serviceId, undefined, input.params)
   const state = await input.journal.begin(input.identity, binding)
@@ -123,12 +127,18 @@ export async function executeJournaledEffect(input: {
   let dispatched = false
   try {
     result = checkedResult(
-      await runQueued(input.commandQueue, input.serviceId, input.signal, (signal) => {
-        dispatched = true
-        return input.callService(input.params, input.credential, signal, {
-          commandId: input.params.commandId,
-        })
-      }),
+      await runQueued(
+        input.commandQueue,
+        input.queue?.key ?? input.serviceId,
+        input.signal,
+        (signal) => {
+          dispatched = true
+          return input.callService(input.params, input.credential, signal, {
+            commandId: input.params.commandId,
+          })
+        },
+        input.queue?.guard,
+      ),
     )
   } catch (error) {
     if (!dispatched) {
@@ -213,6 +223,7 @@ export function registerExtensions(ep: LocalEndpoint, cx: ExtensionMethodsContex
     // repeat one effect under arbitrarily many labels.
     const serviceId = `service:${surface.sourceId}:${p.extension}/${p.service}`
     const journalIdentity = identity({ ...p, commandId: p.commandId }, surface, call)
+    const channelMutation = p.service === 'channel.bind' || p.service === 'channel.unbind'
     return await executeJournaledEffect({
       journal: cx.journal,
       commandQueue: cx.commandQueue,
@@ -223,6 +234,17 @@ export function registerExtensions(ep: LocalEndpoint, cx: ExtensionMethodsContex
       serviceId,
       identity: journalIdentity,
       bindingKind: 'extension.call',
+      ...(channelMutation
+        ? {
+            queue: {
+              key: sessionChannelQueueKey(sessionKey),
+              guard() {
+                if (p.service === 'channel.bind' && cx.isArchived?.(sessionKey))
+                  throw rpcError('SEMANTIC_REJECTED', { code: 'SESSION_ARCHIVED' })
+              },
+            },
+          }
+        : {}),
     })
   }
   ep.register('_agnes/v1/extension.call', (params, call) => {
