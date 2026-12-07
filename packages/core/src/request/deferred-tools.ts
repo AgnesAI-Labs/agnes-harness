@@ -130,6 +130,7 @@ function groupedCatalog(defs: readonly ToolDef[]): PromptSection | undefined {
   return {
     id: 'core:deferred-tools',
     order: 155,
+    delivery: 'live-note',
     source: 'core',
     text: PREFIX + lines.map((r) => r.text).join('') + footer + SUFFIX,
   }

@@ -51,6 +51,7 @@ import { summarizeCall } from '../../step/summarize-call.js'
 import { toolFilterRule } from '../../step/tool-filter.js'
 import { dispatchable } from '../../step/tool-recovery.js'
 import { stepVerifyInput, toolVerifyInput } from '../../step/verify-input.js'
+import { actionDispatchGuard, actionSendAuthorization, observeActionResult } from './action-evidence.js'
 import { contextReceipt } from './context-receipt.js'
 import { deferredMarker } from './deferred-marker.js'
 import { searchCatalogAdmission } from './mcp-catalog.js'
@@ -273,6 +274,7 @@ export async function approveAndExecute(
   const history = await freezeContextHistory(s)
   const def = t.snapshot.byName.get(call.name)
   if (!def) return { result: await refuse(s, call.toolUseId, 'TOOL_NOT_FOUND', `unknown tool ${call.name}`) }
+  const actionGuard = actionDispatchGuard(s, history, call, def, o.resumeDispatch?.effectId)
   if (!o.resumeDispatch && toolFilterRule(s.toolFilter, call.name))
     return {
       result: await refuse(
@@ -1067,6 +1069,7 @@ export async function approveAndExecute(
     const [, startedSeqs] = await s.transitionChain(chain, {
       beforeCommit: () => recheckPermission?.(),
       commitCheck: () => {
+        actionGuard?.()
         s.decisions.consumptionEvents(approvalRefs, toolDecisionSource(s, call, true), started.effectId)
       },
     })
@@ -1176,20 +1179,19 @@ export async function approveAndExecute(
             ...(scoped ? { sideCall: scoped } : {}),
           },
         )
-      const invoke = (ctx: ReturnType<typeof context>) =>
-        s.executeTool(
-          call.name,
-          call.args,
-          ctx,
-          { effectId: effect.effectId, startSeq },
-          () =>
-            dispatchChildEffect(s, call, effect.effectId, policy, () => def.execute(call.args as never, ctx)),
-          {
-            executionDomain: call.executionDomain,
-            attempt,
-            ...(history ? { authorize: history.recheck } : {}),
-          },
-        )
+      const invoke = (ctx: ReturnType<typeof context>) => {
+        const permit = { effectId: effect.effectId, startSeq }
+        const execute = () => def.execute(call.args as never, ctx)
+        const child = () => dispatchChildEffect(s, call, effect.effectId, policy, execute)
+        const authorize = history && actionSendAuthorization(history, actionGuard, effect.effectId)
+        const options = {
+          executionDomain: call.executionDomain,
+          attempt,
+          ...(authorize ? { authorize } : {}),
+        }
+        const result = s.executeTool(call.name, call.args, ctx, permit, child, options)
+        return observeActionResult(s, history, call, effect.effectId, result)
+      }
       const workspaceInvocation = s.d.workspaceInvocation
       if (workspaceInvocation) {
         const handler = async (

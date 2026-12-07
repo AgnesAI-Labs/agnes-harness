@@ -3,7 +3,7 @@ import type { Event } from '@agnes/core-common/types'
 import type { RequestBody } from '@agnes/protocol'
 import { describe, expect, it } from 'vitest'
 import { estimateTokens } from '../src/execution/model-tokens.js'
-import { requestComposition } from '../src/execution/request-composition.js'
+import { cacheReadTotals, requestComposition } from '../src/execution/request-composition.js'
 import { turnWaitSummary } from '../src/execution/turn-wait.js'
 import type { RequestMessage } from '../src/request/mint.js'
 
@@ -106,4 +106,32 @@ describe('request composition diagnostics', () => {
       ],
     })
   })
+})
+
+it('weights cache reads by tokens, counts retries, and preserves unknown billing', () => {
+  const row = (id: string, conditional: boolean, cachedRead: number | null, inputTotal: number) => ({
+    v: 1 as const,
+    session: 's',
+    lane: 'main',
+    turn: 1,
+    step: 1,
+    stage: 'assemble' as const,
+    ticketId: null,
+    requestHash: null,
+    attemptId: id,
+    sourceSeqs: [],
+    decision: 'physical-prefix',
+    prefixEpoch: 1,
+    generation: 0,
+    elapsedMs: null,
+    estimatedTokens: null,
+    reason: JSON.stringify({ provider: 'p', account: 'a', conditional, cachedRead, inputTotal }),
+  })
+  const discovery = row('discovery', false, 0, 100)
+  const hit = row('hit', true, 90, 100)
+  const warm = row('retry', true, 5, 10)
+  const rates = cacheReadTotals([discovery, hit, warm, hit])
+  expect(rates.all).toMatchObject({ attempts: 3, rate: 95 / 210 })
+  expect(rates.sameEpoch).toMatchObject({ attempts: 2, rate: 95 / 110 })
+  expect(cacheReadTotals([hit, row('missing', false, null, 100)]).all.rate).toBeNull()
 })

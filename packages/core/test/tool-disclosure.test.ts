@@ -1,4 +1,4 @@
-import { canonicalJson } from '@agnes/core-common/request/hash'
+import { canonicalJson, sha256Hex, utf8 } from '@agnes/core-common/request/hash'
 import { presetDefaults } from '@agnes/core-common/step/preset'
 import { type LoopFactory, loopCheckpointCodec, type ToolDef } from '@agnes/extension-api'
 import { Type } from '@sinclair/typebox'
@@ -7,6 +7,7 @@ import { toolAvailability } from '../src/execution/turn/tool-availability.js'
 import { createLoopContext } from '../src/loop/ports.js'
 import { ToolRegistryView } from '../src/registry/tool-allow.js'
 import { AUTO_DEFER_MAX_TOOLS, ToolRegistry } from '../src/registry/tools.js'
+import { type LayerInput, layeredAssembly } from '../src/request/context-layers.js'
 import { deferredToolsSection } from '../src/request/deferred-tools.js'
 import type { RequestHeaderData } from '../src/request/derive.js'
 import { discloseTools } from '../src/step/inference.js'
@@ -595,4 +596,35 @@ it('preserves every name of a small group when the layered catalog folds a large
   expect(text).toContain('history_read')
   expect(text).toContain('omitted 600 deferred tools; use tool_search')
   expect(deferredToolsSection(defs.reverse(), true)?.text).toBe(text)
+})
+
+it('plans only admitted schemas and advances epochs from the last committed observation', () => {
+  const input: LayerInput = Object.freeze({
+    snapshotHash: 'snapshot',
+    route: 'pi',
+    model: 'm',
+    systemBytes: utf8('rules'),
+    catalogBytes: utf8('directory'),
+    schemas: { a: utf8('{"name":"a"}'), b: utf8('{"name":"b"}') },
+    admittedNames: ['b', 'a', 'a'],
+    eagerNames: ['b', 'denied'],
+    loadedNames: ['a'],
+    previous: null,
+    visible: { lane: 'main', visibleSeqs: [7], replaceGeneration: 1, notes: [] },
+    viewIncarnation: 'session-A',
+    lane: 'main',
+    rendererPolicyHash: 'renderer',
+    authEpoch: 'authorization',
+    capabilitiesHash: 'adapter',
+    replayMode: 'default',
+  })
+  const plan = layeredAssembly.plan(input)
+  expect(plan.offered).toEqual(['a', 'b'])
+  expect(plan.prefix.offeredSchemaHash).toBe(sha256Hex('[{"name":"a"},{"name":"b"}]'))
+  const committed = { ...input, previous: plan.prefix }
+  expect(layeredAssembly.plan({ ...committed, loadedNames: [] }).prefix.schemaEpoch).toBe(2)
+  expect(layeredAssembly.plan({ ...committed, catalogBytes: utf8('new directory') }).prefix.schemaEpoch).toBe(
+    1,
+  )
+  expect(layeredAssembly.plan({ ...committed, authEpoch: 'revoked' }).prefix.schemaEpoch).toBe(2)
 })

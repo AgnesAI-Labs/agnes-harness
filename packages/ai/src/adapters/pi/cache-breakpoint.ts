@@ -132,6 +132,7 @@ export type PhysicalPrefix = {
   sentHash: string
   commonPrefixBytes: number | null
   firstDifference: Field | 'unknown' | 'identical'
+  outputCapOnly?: boolean
   fields: Partial<Record<Field, string>>
 }
 function fieldFor(key: string, parent: Field): Field {
@@ -166,12 +167,12 @@ function payloadFields(bytes: Uint8Array) {
     part.push(s)
     parts[field] = part
   }
-  function visit(value: unknown, field: Field) {
+  function visit(value: unknown, field: Field, path: readonly (string | number)[]) {
     if (Array.isArray(value)) {
       add('[', field)
       for (const [i, item] of value.entries()) {
         if (i) add(',', field)
-        visit(item, field)
+        visit(item, field, [...path, i])
       }
       add(']', field)
     } else if (isObject(value)) {
@@ -183,19 +184,27 @@ function payloadFields(bytes: Uint8Array) {
         const child = fieldFor(k, field)
         if (i) add(',', child)
         add(JSON.stringify(k) + ':', child)
-        visit(v, child)
+        if (child === 'cache-breakpoint' || child === 'media' || child === 'thinking-replay') {
+          const pieces = parts[child] ?? []
+          pieces.push(JSON.stringify([...path, k]))
+          parts[child] = pieces
+        }
+        visit(v, child, [...path, k])
       }
       add('}', field)
     } else add(JSON.stringify(value), field)
   }
-  visit(payload, 'other')
+  visit(payload, 'other', [])
   const fields = Object.fromEntries(Object.entries(parts).map(([k, v]) => [k, sha256Hex(v.join(''))]))
   return { fields, ranges: compact ? ranges : [] }
 }
 
 /** Bounded, adapter-local adjacent physical sends. Eviction and unobservable transports yield unknown. */
 export class PhysicalPrefixObserver {
-  private previous = new Map<string, { bytes: Uint8Array; route: string; model: string }>()
+  private previous = new Map<
+    string,
+    { bytes: Uint8Array; route: string; model: string; fields: PhysicalPrefix['fields'] }
+  >()
   observe(
     key: string,
     route: string,
@@ -217,7 +226,8 @@ export class PhysicalPrefixObserver {
     if (bytes.byteLength > 2 * 1024 * 1024) return unknown
     try {
       const { fields, ranges } = payloadFields(bytes)
-      this.previous.set(key, { bytes, route, model })
+      fields.scope = sha256Hex(JSON.stringify([route, model, fields.scope]))
+      this.previous.set(key, { bytes, route, model, fields })
       if (this.previous.size > 8) this.previous.delete(this.previous.keys().next().value!)
       if (!previous) return { ...unknown, fields }
       let i = 0
@@ -229,9 +239,43 @@ export class PhysicalPrefixObserver {
           : i === bytes.length && i === previous.bytes.length
             ? 'identical'
             : (ranges.find((r) => i < r.end)?.field ?? 'unknown')
-      return { attemptId, sentHash, fields, commonPrefixBytes: i, firstDifference }
+      const others = new Set([...Object.keys(fields), ...Object.keys(previous.fields)] as Field[])
+      others.delete('output-cap')
+      const outputCapOnly =
+        firstDifference === 'output-cap' && [...others].every((k) => fields[k] === previous.fields[k])
+      return { attemptId, sentHash, fields, commonPrefixBytes: i, firstDifference, outputCapOnly }
     } catch {
       return unknown
     }
+  }
+}
+
+const observers = new WeakMap<object, PhysicalPrefixObserver>()
+/** Core supplies one terminal observer per physical view, lane and authorization epoch.
+ * A new observer starts cold. No payload bytes cross observers or persist in the trace. */
+export function physicalPrefixCapture(observer: object | undefined, req: RequestBody, route: string) {
+  if (!observer) return
+  const store = observers.get(observer) ?? new PhysicalPrefixObserver()
+  observers.set(observer, store)
+  const key = JSON.stringify([req.sessionKey, req.slot])
+  const attempts: PhysicalPrefix[] = []
+  return {
+    attempts,
+    record(attemptId: string, bytes: Uint8Array, hash: string, endpoint: string) {
+      const physical = store.observe(
+        key,
+        JSON.stringify([route, endpoint]),
+        req.model,
+        attemptId,
+        bytes,
+        hash,
+      )
+      attempts.push(physical)
+      if ('observePhysicalPrefix' in observer && typeof observer.observePhysicalPrefix === 'function')
+        observer.observePhysicalPrefix(attemptId, physical)
+    },
+    report(attemptId?: string) {
+      return attempts.length ? { physical: attempts.filter((p) => p.attemptId === attemptId) } : {}
+    },
   }
 }

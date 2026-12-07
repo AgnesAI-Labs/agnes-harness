@@ -15,6 +15,7 @@ describe('physical prefix observation', () => {
     expect(first.commonPrefixBytes).toBeNull()
     expect(observed(m, 200)).toMatchObject({
       firstDifference: 'output-cap',
+      outputCapOnly: true,
       commonPrefixBytes: new TextEncoder().encode(
         JSON.stringify({ messages: [m], max_tokens: 100 }).split('100}')[0],
       ).length,

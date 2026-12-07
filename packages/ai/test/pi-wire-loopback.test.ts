@@ -190,6 +190,7 @@ it.each(['stop', 'length', 'missing'])('records raw terminal and usage presence 
   const attempts: string[] = []
   let drained: Promise<void> | undefined
   const terminals: unknown[] = []
+  const sends: unknown[] = []
   const events = []
   for await (const event of adapter.stream(decl.route, fakeRequest({ route: decl.route, model: 'm1' }), {
     signal: new AbortController().signal,
@@ -200,12 +201,17 @@ it.each(['stop', 'length', 'missing'])('records raw terminal and usage presence 
       drained = transport?.drained
       attempts.push(a.attemptId)
     },
-    observeTerminal: (e) => terminals.push(e),
+    observeTerminal: Object.assign((e: unknown) => terminals.push(e), {
+      observePhysicalPrefix: (attemptId: string, prefix: unknown) => sends.push({ attemptId, prefix }),
+    }),
   }))
     events.push(event)
   expect(events.at(-1)).toMatchObject({ type: 'done', reason: reason === 'length' ? 'length' : 'stop' })
   expect(drained).toBeInstanceOf(Promise)
   await drained
+  expect(sends).toMatchObject([
+    { attemptId: attempts[0], prefix: { sentHash: expect.stringMatching(/^[a-f0-9]{64}$/) } },
+  ])
   expect(terminals).toMatchObject([
     {
       attemptId: attempts[0],

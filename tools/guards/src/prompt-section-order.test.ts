@@ -75,6 +75,7 @@ const CANONICAL_PROMPT_SECTIONS: ReadonlyArray<{
   { id: 'plan-mode', order: 162, owner: 'base' },
   { id: 'persistent-goal', order: 164, owner: 'base' },
   { id: 'session-query', order: 168, owner: 'base' },
+  { id: 'core:context-permission', order: 169, owner: 'core' },
   { id: 'channel-style', order: 170, owner: 'code' },
   // packages/core/src/loop/request-options.ts: a loop's own system text, after everything else.
   // packages/superagent's context hook: its prompt section after channel style, and its one live note right after it.

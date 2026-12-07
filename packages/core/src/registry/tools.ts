@@ -20,7 +20,16 @@ export type ToolExecutionBinding = Readonly<{
   snapshotId: string
   configDigest: string
 }>
+/** Host adapter for a literal write. Receipt paths address the tool's structured business result. */
+export type ActionRoles = Readonly<{
+  verb: string
+  target: string
+  body: string
+  receipt?: Readonly<{ target: string; body: string }>
+  readSource?: Readonly<{ tool: string; argument: string; resource: string; body: string; complete: string }>
+}>
 export type ToolSource = {
+  action?: ActionRoles
   source: string
   /** Canonical installed row identity supplied only by Host assembly, distinct from internal owner. */
   pluginRowId?: string
@@ -83,7 +92,7 @@ export class ToolRegistry {
     // metadata must not be able to answer validation, fingerprinting and ownership with different
     // values during one registration.
     const input = { ...def } as ToolDef
-    const registeredSource = Object.freeze({ ...meta }) as ToolSource
+    const source = { ...meta }
     const materializedMeta = materializeToolMeta(input.meta)
     const candidateDefinition: ToolDef = {
       ...input,
@@ -93,6 +102,10 @@ export class ToolRegistry {
         : { modelParameters: cloneFrozenSchema(input.modelParameters) }),
       meta: materializedMeta as ToolMeta,
     }
+    const registeredSource = Object.freeze({
+      ...source,
+      ...(source.action ? { action: freezeActionRoles(source.action, candidateDefinition) } : {}),
+    })
     // The author-facing package owns what "well formed" means: the name grammar, required safety
     // keys, the replay and requiresApproval enums, the per-key costHint shape and the four
     // booleans. Re-stating any of it here would let a tool that fails the author-facing check still
@@ -131,6 +144,7 @@ export class ToolRegistry {
       source: Object.freeze({
         source: registeredSource.source,
         trust: registeredSource.trust,
+        ...(registeredSource.action ? { action: registeredSource.action } : {}),
         ...(registeredSource.pluginRowId ? { pluginRowId: registeredSource.pluginRowId } : {}),
         ...(registeredSource.sideCall === true ? { sideCall: true as const } : {}),
       }),
@@ -391,6 +405,7 @@ export function fingerprintToolDefinition(def: ToolDef, meta: ToolSource): strin
       )
     return sha256Hex(
       canonicalJson({
+        ...(meta.action ? { action: meta.action } : {}),
         packageIdentity: meta.packageIdentity,
         packageVersion: meta.packageVersion,
         name: def.name,
@@ -409,6 +424,7 @@ export function fingerprintToolDefinition(def: ToolDef, meta: ToolSource): strin
   // that are converted into their persisted call policy so a change parks an old open call.
   return sha256Hex(
     canonicalJson({
+      ...(meta.action ? { action: meta.action } : {}),
       packageIdentity: meta.packageIdentity ?? meta.source,
       packageVersion: meta.packageVersion ?? 'legacy',
       name: def.name,
@@ -431,4 +447,42 @@ export function fingerprintToolDefinition(def: ToolDef, meta: ToolSource): strin
       },
     }),
   )
+}
+
+function freezeActionRoles(input: ActionRoles, def: ToolDef): ActionRoles {
+  const { verb, target, body, receipt, readSource } = structuredClone(input)
+  const field = (value: string) => typeof value === 'string' && /^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(value)
+  if (
+    !verb ||
+    !/^[\p{L}][\p{L} _-]{0,63}$/u.test(verb) ||
+    !field(target) ||
+    !field(body) ||
+    target === body ||
+    def.meta.isReadOnly ||
+    ![target, body].every(
+      (k) =>
+        Object.hasOwn(def.parameters.properties ?? {}, k) && def.parameters.properties[k].type === 'string',
+    ) ||
+    (readSource &&
+      ![
+        readSource.tool,
+        readSource.argument,
+        readSource.resource,
+        readSource.body,
+        readSource.complete,
+      ].every(field)) ||
+    (receipt && (!field(receipt.target) || !field(receipt.body) || receipt.target === receipt.body))
+  ) {
+    throw new CoreError(
+      'E_TOOLDEF_META',
+      'literal action roles must bind distinct string fields on a writing tool',
+    )
+  }
+  return Object.freeze({
+    verb,
+    target,
+    body,
+    ...(receipt ? { receipt: Object.freeze(receipt) } : {}),
+    ...(readSource ? { readSource: Object.freeze(readSource) } : {}),
+  })
 }

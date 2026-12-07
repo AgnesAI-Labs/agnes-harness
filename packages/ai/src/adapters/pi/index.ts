@@ -22,11 +22,7 @@ import {
   type RetryAttemptLedger,
   retryAttemptFresh,
 } from '../../retry.js'
-import {
-  keepCacheBreakpointOnHistory,
-  type PhysicalPrefix,
-  PhysicalPrefixObserver,
-} from './cache-breakpoint.js'
+import { keepCacheBreakpointOnHistory, physicalPrefixCapture } from './cache-breakpoint.js'
 import { providerPayloadImageError } from './input-limits.js'
 import { networkEvent, networkFailure, watchResponse } from './network.js'
 import { guardedApis, sendRefused } from './physical-send.js'
@@ -225,7 +221,6 @@ export function toPiModel(
  */
 export class PiAdapter extends WireAdapter {
   readonly toolUpdate = 'schema-epoch' as const
-  private readonly prefixes = new PhysicalPrefixObserver()
   override readonly physicalSendGate = true
   override readonly version = '0.0.0'
   readonly id: string
@@ -485,7 +480,7 @@ export class PiAdapter extends WireAdapter {
       yield sendRefused
       return
     }
-    const physical: PhysicalPrefix[] = []
+    const prefix = physicalPrefixCapture(opts.observeTerminal, req, route)
     let refused = false
     const physicalIds = new WeakMap<ModelAdapterAttemptObservation, string>()
     // `wire` belongs to one attempt: an abandoned attempt's late response must not overwrite the
@@ -532,17 +527,7 @@ export class PiAdapter extends WireAdapter {
           const sending = network.fetch(request, opts.beforePhysicalSend ? { redirect: 'error' } : undefined)
           try {
             opts.reportDispatch?.()
-            if (opts.observeTerminal)
-              physical.push(
-                this.prefixes.observe(
-                  JSON.stringify([req.sessionKey, req.slot]),
-                  route,
-                  req.model,
-                  attemptId,
-                  bytes,
-                  sentHash,
-                ),
-              )
+            prefix?.record(attemptId, bytes, sentHash, observed.adapter.endpoint)
           } catch {
             /* Transport already owns the request. */
           }
@@ -793,7 +778,7 @@ export class PiAdapter extends WireAdapter {
                   route,
                   next.value.message.rawStopReason,
                 ),
-                physical,
+                physical: prefix?.attempts,
               }
               opts.observeTerminal?.(evidence)
             }
@@ -928,12 +913,7 @@ export class PiAdapter extends WireAdapter {
           // when the thing it is hung on does, which is the case this exists for.
           if (inner.signal.aborted) observed.status = opts.signal.aborted ? 'cancelled' : 'failed'
           else if (observed.status === 'sent') observed.status = 'failed'
-          observed.response = {
-            ...wire,
-            ...(physical.length
-              ? { physical: physical.filter((p) => p.attemptId === physicalIds.get(observed)) }
-              : {}),
-          }
+          observed.response = { ...wire, ...prefix?.report(physicalIds.get(observed)) }
           if (opts.reportAttempt) await reportAttempt()
           void it.return?.(undefined)?.then(undefined, () => {})
         }
