@@ -24,6 +24,7 @@ import {
 } from './environment.js'
 import type { HookState, HookStateCell } from './hook-state.js'
 import type { SdkClient } from './sdk.js'
+import { RETRY_DELAYS_MS, startRetries } from './start-retries.js'
 
 export type StopReason = 'disable' | 'generation' | 'shutdown'
 export type LifecycleStatus =
@@ -37,7 +38,7 @@ export interface Lifecycle {
   start(): Promise<void>
   /** Turns Superagent off; waits for a start in progress, which then opens nothing more. Never rejects. */
   stop(reason: StopReason): Promise<void>
-  /** Resolves once the work `start()` began has finished, whatever its outcome. */
+  /** Resolves once the work `start()` or a recheck began has finished, whatever its outcome. */
   settled(): Promise<void>
   status(): LifecycleStatus
   /**
@@ -47,8 +48,10 @@ export interface Lifecycle {
    */
   ticketEnded(ticketId: string): Promise<void>
   /**
-   * Checks the setup again, as "check again" in the panel and a saved GitHub Source ask: a start that waits for setup or
-   * failed runs again, from the agent environment on; a running app resolves its deployment again. Returns at once.
+   * Checks the setup again, as "check again" in the panel and a saved Source ask: a start that waits for setup or failed
+   * runs again, from the agent environment on. A running app resolves its agent account again, has its environment
+   * written and checked as a start does, and resolves its deployment again; a check that fails refuses its sessions as a
+   * failed start does, until a recheck passes. Returns at once.
    */
   recheck(): void
 }
@@ -128,41 +131,6 @@ export interface LifecycleDeps {
 }
 
 const ARCHIVE_EVERY_MS = 24 * 3600_000
-/** A failed start is tried again after these pauses, growing to every 10 minutes while it keeps failing. */
-const RETRY_DELAYS_MS: readonly number[] = [
-  1_000, 2_000, 5_000, 10_000, 30_000, 60_000, 120_000, 300_000, 600_000,
-]
-
-/**
- * The next attempts of a failed start: each after the next pause of `delays` (the last repeats), running `due`. A reset
- * starts the pauses over; a cancel drops the attempt that waits.
- */
-function startRetries(delays: readonly number[], due: () => void) {
-  let timer: ReturnType<typeof setTimeout> | undefined
-  let failures = 0
-  const cancel = (): void => {
-    clearTimeout(timer)
-    timer = undefined
-  }
-  return {
-    /** Waits the next pause and returns it. */
-    schedule(): number {
-      const delay = delays[Math.min(failures, delays.length - 1)] ?? 600_000
-      failures++
-      cancel()
-      timer = setTimeout(() => {
-        timer = undefined
-        due()
-      }, delay)
-      timer.unref?.()
-      return delay
-    },
-    cancel,
-    reset(): void {
-      failures = 0
-    },
-  }
-}
 /** Below the 5 s shutdown deadline the manifest declares, with room for the Host's own steps. */
 const STOP_BUDGET_MS = 4_000
 /** The pause between passes over one Session in a stop. */
@@ -410,6 +378,36 @@ function recordPause(
   }
 }
 
+/**
+ * What a start does before its app, and a recheck of a running app again: resolves the agent account, writes the agent
+ * environment for it, checks it there, and sets the environment of Superagent's own commands. Undefined once `stopped`.
+ * @throws SetupError when the configuration is incomplete or a check fails.
+ */
+async function applyEnvironment(
+  deps: LifecycleDeps,
+  signal: AbortSignal,
+  stopped: () => boolean,
+): Promise<EnvironmentPlan | undefined> {
+  const platform = deps.platform ?? HOST_PLATFORM
+  const plan = await deps.environment(signal)
+  if (stopped()) return
+  await (deps.writeEnvironment ?? writeEnvironment)(plan.stateDir, plan.account, platform)
+  if (stopped()) return
+  const verify =
+    deps.verifyEnvironment ??
+    ((dir: string, cfg: { login: string; cli?: string }, s: AbortSignal) =>
+      verifyEnvironment(dir, cfg, process.env, s, platform))
+  await verify(
+    plan.stateDir,
+    { login: plan.account.login, ...(plan.account.cli ? { cli: plan.account.cli } : {}) },
+    signal,
+  )
+  if (stopped()) return
+  // The runtime's own git, gh and prepare commands act as the agent too.
+  setAgentVariables(agentCommandVariables(plan.stateDir, process.env.PATH ?? '', platform))
+  return plan
+}
+
 export function createLifecycle(deps: LifecycleDeps): Lifecycle {
   const { store, sessions, control, hooks } = deps
   const now = deps.now ?? Date.now
@@ -462,31 +460,23 @@ export function createLifecycle(deps: LifecycleDeps): Lifecycle {
   }
   /** The app this lifecycle started; a recheck reconfigures it instead of starting it again. */
   let begun: SuperagentApp | undefined
+  /** The app once it runs, with the hooks its reconcile set, which a recheck that passes sets again. */
+  let live: { app: SuperagentApp; hooks: HookState } | undefined
+
+  /** A start or recheck that failed: a setup problem waits for a recheck, any other failure is tried again. */
+  const checkFailed = (error: unknown): void => {
+    if (stopping) return
+    if (error instanceof SetupError) waitForSetup(error.problem)
+    else startFailed(message(error))
+  }
 
   const open = async (signal: AbortSignal): Promise<void> => {
     // Nothing of the start runs before `start()` has returned and its caller has gone on.
     await new Promise<void>((resolve) => setImmediate(resolve))
     try {
-      if (stopping) return
-      const platform = deps.platform ?? HOST_PLATFORM
-      const plan = await deps.environment(signal)
-      if (stopping) return
-      await (deps.writeEnvironment ?? writeEnvironment)(plan.stateDir, plan.account, platform)
-      if (stopping) return
-      const verify =
-        deps.verifyEnvironment ??
-        ((dir: string, cfg: { login: string; cli?: string }, s: AbortSignal) =>
-          verifyEnvironment(dir, cfg, process.env, s, platform))
-      await verify(
-        plan.stateDir,
-        { login: plan.account.login, ...(plan.account.cli ? { cli: plan.account.cli } : {}) },
-        signal,
-      )
-      if (stopping) return
+      if (stopping || !(await applyEnvironment(deps, signal, () => stopping))) return
       await deps.prepareSessionUpgrade?.()
       if (stopping) return
-      // The runtime's own git, gh and prepare commands act as the agent too.
-      setAgentVariables(agentCommandVariables(plan.stateDir, process.env.PATH ?? '', platform))
       // `stopping` is checked right before, and nothing awaits in between: a stop either sees this app or none.
       const started = deps.createApp(signal)
       app = started
@@ -527,15 +517,29 @@ export function createLifecycle(deps: LifecycleDeps): Lifecycle {
       timer = setInterval(() => void upkeep(), ARCHIVE_EVERY_MS)
       timer.unref?.()
       status = { state: 'running' }
+      // The guarded snapshot the reconcile set.
+      live = { app: started, hooks: hooks.get() }
       startSucceeded()
     } catch (error) {
+      checkFailed(error)
+    }
+  }
+  /**
+   * A recheck of the running app: the agent environment is applied again as its start applied it, and the app resolves
+   * its deployment again. A check that fails refuses its sessions; the next one that passes lets them use tools again.
+   */
+  const recheckRunning = async (running: NonNullable<typeof live>, signal: AbortSignal): Promise<void> => {
+    try {
+      if (stopping || !(await applyEnvironment(deps, signal, () => stopping))) return
+      await running.app.reconfigure?.()
       if (stopping) return
-      if (error instanceof SetupError) {
-        const unconfigured = UNCONFIGURED.has(error.code)
-        status = { state: unconfigured ? 'setupRequired' : 'setupFailed', problem: error.problem }
-        refuse(`${unconfigured ? 'Superagent is not set up' : 'Superagent cannot start'}: ${error.message}`)
-        startSucceeded()
-      } else startFailed(message(error))
+      const problem = running.app.setupProblem?.()
+      if (problem) return waitForSetup(problem)
+      hooks.set(running.hooks)
+      status = { state: 'running' }
+      startSucceeded()
+    } catch (error) {
+      checkFailed(error)
     }
   }
   /** A start that ran, or waits for setup: the pauses start over and the panel shows no start failure. */
@@ -567,10 +571,12 @@ export function createLifecycle(deps: LifecycleDeps): Lifecycle {
   }
   function attempt(): void {
     if (!work || stopping || !aborter) return
-    if (status.state === 'running') {
-      void app?.reconfigure?.().catch((error: unknown) => {
-        warn(`Superagent could not check its setup again: ${message(error)}`)
-      })
+    const { signal } = aborter
+    if (live) {
+      // After the one before it, if any; this replaces a pending attempt.
+      const running = live
+      retries.cancel()
+      work = work.then(() => recheckRunning(running, signal))
       return
     }
     if (status.state !== 'setupRequired' && status.state !== 'setupFailed' && status.state !== 'failed')
@@ -579,7 +585,7 @@ export function createLifecycle(deps: LifecycleDeps): Lifecycle {
     retries.cancel()
     status = { state: 'starting' }
     holdWhileStarting()
-    work = open(aborter.signal)
+    work = open(signal)
   }
 
   return {
@@ -613,6 +619,7 @@ export function createLifecycle(deps: LifecycleDeps): Lifecycle {
       if (starting && !app) await within(starting, Math.min(START_ABORT_WAIT_MS, left()))
       const running = app
       app = undefined
+      live = undefined
       if (!running) {
         hooks.clear()
         status = { state: 'stopped' }

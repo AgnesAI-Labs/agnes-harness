@@ -259,8 +259,9 @@ export class Settings {
     const old = store.settings()
     const settings = rules.merge(old, parsed, id)
     if (JSON.stringify(SettingsSchema.parse(settings)) === JSON.stringify(old)) {
-      // An operator may repair the wrapper's authentication without changing its saved path.
-      const restarting = block === 'source:feishu' && origin === 'panel'
+      // An operator may repair the wrapper's authentication, or log the agent's CLI in as another account, without
+      // changing its saved path.
+      const restarting = (block === 'source:feishu' || block === 'source:github') && origin === 'panel'
       const delivery = restarting ? 'pending' : await sessions.delivery(`settings:${block}`)
       if (restarting) this.host.setup.restart()
       return {

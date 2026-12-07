@@ -238,3 +238,19 @@ it('validates a bot CLI before saving, preserves old chat policy and restricts a
     restarting: true,
   })
 })
+
+it('checks the setup again when the GitHub Source is saved unchanged from the panel, as its CLI may act as another account', async () => {
+  const first = settings.block('source:github')
+  await settings.save('source:github', first.value, first.revision, 'panel')
+  host.setup.restart.mockClear()
+  const github = settings.block('source:github')
+  expect(await settings.save('source:github', github.value, github.revision, 'tool')).toMatchObject({
+    restarting: false,
+  })
+  expect(host.setup.restart).not.toHaveBeenCalled()
+  expect(await settings.save('source:github', github.value, github.revision, 'panel')).toMatchObject({
+    revision: github.revision,
+    restarting: true,
+  })
+  expect(host.setup.restart).toHaveBeenCalledTimes(1)
+})

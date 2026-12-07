@@ -343,12 +343,25 @@ describe('enable', () => {
     expect(hooks.get().isSuperagentSession('owner-session')).toBe(false)
   })
 
-  it('reports a started app that waits for setup, reconciles nothing until it is set up, and reconciles once a recheck has set it up', async () => {
+  it('reports a started app that waits for setup, reconciles nothing until it is set up, reconciles once a recheck has set it up, and applies a changed agent account on a recheck while it runs', async () => {
     // A session with a queued input and no assignment to restart: its reconcile runs the input.
     sessions.set(workerKey('A'), { running: false, pending: [{ itemId: 'q1' }], jobs: 0 })
     let problem: ReturnType<typeof setupTaken> | undefined = setupTaken()
     const refusals: string[] = []
+    let account = plan.account
+    let mismatch = false
     const { lifecycle, app, hooks } = setup({
+      environment: async () => {
+        log.push('environment')
+        return { stateDir: '/state', account }
+      },
+      writeEnvironment: async (stateDir, cfg) => {
+        log.push(`write ${stateDir} ${cfg.login} ${cfg.email}`)
+      },
+      verifyEnvironment: async (stateDir, cfg) => {
+        log.push(`verify ${stateDir} ${cfg.login}`)
+        if (mismatch) throw new SetupError('agentLoginMismatch', { account: 'operator', login: cfg.login })
+      },
       startingState: () => {
         refusals.push('starting')
         return refusingState('starting')
@@ -384,6 +397,46 @@ describe('enable', () => {
     expect(log).toContain('app.reconfigure')
     expect(log).toContain(`sendNow ${workerKey('A')} q1`)
     expect(lifecycle.status()).toEqual({ state: 'running' })
+    const guard = () => hooks.get().guardTool({ sessionId: workerKey('A'), toolName: 'shell', input: {} })
+    expect(guard()).toBeUndefined()
+
+    // While it runs, the agent CLI is logged in as another account: a recheck resolves the account again, writes the
+    // environment for it and checks it there, and resolves the app's deployment again, as a start does.
+    account = { login: 'agent-two', email: '2+agent-two@users.noreply.github.com', blocked: [] }
+    log.length = 0
+    lifecycle.recheck()
+    await lifecycle.settled()
+    expect(log).toEqual([
+      'environment',
+      'write /state agent-two 2+agent-two@users.noreply.github.com',
+      'verify /state agent-two',
+      'app.reconfigure',
+    ])
+    expect(lifecycle.status()).toEqual({ state: 'running' })
+
+    // A check that fails is handled as a start that fails: the problem shows and the sessions are refused.
+    mismatch = true
+    log.length = 0
+    lifecycle.recheck()
+    await lifecycle.settled()
+    expect(lifecycle.status()).toMatchObject({
+      state: 'setupFailed',
+      problem: { code: 'agentLoginMismatch' },
+    })
+    expect(guard()).toMatch(
+      /^Superagent cannot start: gh acts as @operator, not the agent account @agent-two/,
+    )
+    expect(log).not.toContain('app.reconfigure')
+
+    // The next check that passes runs it again as it ran, without another start or reconcile.
+    mismatch = false
+    log.length = 0
+    lifecycle.recheck()
+    await lifecycle.settled()
+    expect(lifecycle.status()).toEqual({ state: 'running' })
+    expect(guard()).toBeUndefined()
+    expect(log.filter((line) => /^(app\.start|state|sendNow|interrupted|drop) /.test(`${line} `))).toEqual([])
+    expect(log).toContain('app.reconfigure')
   })
 
   it('runs a start that waited for setup again on a recheck, from the agent environment on, and ignores a recheck while it starts', async () => {
