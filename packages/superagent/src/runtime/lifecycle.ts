@@ -24,6 +24,7 @@ import {
 } from './environment.js'
 import type { HookState, HookStateCell } from './hook-state.js'
 import type { SdkClient } from './sdk.js'
+import { reconcileStart } from './start-reconcile.js'
 import { RETRY_DELAYS_MS, startRetries } from './start-retries.js'
 
 export type StopReason = 'disable' | 'generation' | 'shutdown'
@@ -121,6 +122,8 @@ export interface LifecycleDeps {
   /**
    * The pauses before each new attempt of a start that failed for a reason other than its setup, such as its daemon
    * client not yet reaching a daemon that has just restarted; the last pause repeats. A setup problem waits for a recheck.
+   * A Session the daemon refuses to load at start-up while an earlier writer's lease holds is tried again after each of
+   * them once (see `reconcileStart`).
    */
   retryDelaysMs?: readonly number[]
   /**
@@ -409,7 +412,7 @@ async function applyEnvironment(
 }
 
 export function createLifecycle(deps: LifecycleDeps): Lifecycle {
-  const { store, sessions, control, hooks } = deps
+  const { store, sessions, hooks } = deps
   const now = deps.now ?? Date.now
   const warn = (text: string) => deps.log?.warn(text)
   let status: LifecycleStatus = { state: 'stopped' }
@@ -492,25 +495,17 @@ export function createLifecycle(deps: LifecycleDeps): Lifecycle {
       if (problem) return waitForSetup(problem)
       const ids = started.executor.sessionIds()
       // Read every Session first, while they are still refused; then guard them before anything runs in one.
-      const states = new Map<string, SessionState>()
-      for (const id of ids) {
-        if (stopping) return
-        try {
-          states.set(id, await sessions.state(id))
-        } catch (error) {
-          warn(`Superagent could not read session ${id}: ${message(error)}`)
-        }
-      }
-      if (stopping) return
-      hooks.set(deps.hookState(new Set(ids)))
-      for (const [id, state] of states) {
-        if (stopping) return
-        try {
-          await reconcile(started, id, state)
-        } catch (error) {
-          warn(`Superagent could not reconcile session ${id}: ${message(error)}`)
-        }
-      }
+      const reconciled = await reconcileStart({
+        ids,
+        read: (id) => sessions.state(id),
+        guard: () => hooks.set(deps.hookState(new Set(ids))),
+        reconcile: (id, state) => reconcile(started, id, state),
+        delays: deps.retryDelaysMs ?? RETRY_DELAYS_MS,
+        signal,
+        stopped: () => stopping,
+        warn,
+      })
+      if (!reconciled) return
       store.delete(KV.runtime.paused)
       await upkeep()
       if (stopping) return

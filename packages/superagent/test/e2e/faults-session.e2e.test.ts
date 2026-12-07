@@ -3,13 +3,19 @@
 // a kill left in inference is wound down by the next start and re-dispatched with a recovery note; a delivery whose
 // outcome cannot be confirmed is recorded as such and never sent a second time or under another id. On a real daemon,
 // a worker's shell call a crash cut off leaves its outcome unknown: nobody is asked whether it happened, the turn does
-// not park, the worker goes on after the restart, and nothing runs the call again.
+// not park, the worker goes on after a restart whose start the daemon refused its session at first, and nothing runs
+// the call again.
 import { existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterAll, afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { latestReport, ticketStage } from '../../src/core/index.js'
 import { createHookStateCell } from '../../src/runtime/hook-state.js'
-import { createLifecycle, sdkSessionControl, sessionsOnly } from '../../src/runtime/lifecycle.js'
+import {
+  createLifecycle,
+  type LifecycleDeps,
+  sdkSessionControl,
+  sessionsOnly,
+} from '../../src/runtime/lifecycle.js'
 import { type SessionClient, SessionRegistry, Sessions } from '../../src/runtime/sessions.js'
 import { type DaemonHandle, readOwner, startDaemon, stopAllDaemons } from '../fixtures/daemon-harness.js'
 import { crashTree } from '../fixtures/process-tree.js'
@@ -32,7 +38,7 @@ const parsed = (text: string) => JSON.parse(text) as Record<string, unknown>
  * Superagent started again, as the Host starts it after a restart (no disable and enable in between), over `client`:
  * the app watches its workers and leaves the interrupted ones to the reconcile, as the composed app does.
  */
-const restarted = (again: ReturnType<typeof world>, client: unknown) =>
+const restarted = (again: ReturnType<typeof world>, client: unknown, more: Partial<LifecycleDeps> = {}) =>
   createLifecycle({
     store: temp.store,
     sessions: again.sessions,
@@ -53,6 +59,7 @@ const restarted = (again: ReturnType<typeof world>, client: unknown) =>
       executor: again.executor,
       engine: again.engine,
     }),
+    ...more,
   })
 
 it('fails the assignment when the owner archived the worker session, hands it to a person and opens no other session', async () => {
@@ -269,9 +276,24 @@ it('lets a worker turn whose shell call a crash left unknown go on without a per
     await until('the shell call running', () => existsSync(join(directory, 'ran.txt')))
     crashTree(readOwner(aghHome).pid)
     await daemon.restart()
-    // The daemon that comes back takes the turn over once the dead writer's lease lapses, and finds the call's outcome
-    // unknown. Nobody attends Superagent's sessions, so nobody is asked whether it happened: the question is refused,
-    // and the turn stays open for the worker instead of parking on a person.
+    // Superagent starts again at once, as the Host starts it after a restart. The daemon refuses to load the worker's
+    // session until the dead writer's lease lapses; the start reads it again until it loads, and the daemon then takes
+    // the turn over and finds the call's outcome unknown. Superagent winds the turn down once and gives the worker its
+    // assignment again with the recovery note.
+    const again = world(temp.store, root, { client: client() })
+    const warnings: string[] = []
+    const lifecycle = restarted(again, daemon.client, { log: { warn: (text) => warnings.push(text) } })
+    await lifecycle.start()
+    await lifecycle.settled()
+    expect(lifecycle.status()).toEqual({ state: 'running' })
+    expect(warnings).toEqual([])
+    await again.effects.idle('launch')
+    await until('the worker going on after the restart', () => model.recovery)
+    expect(model.recovery).toContainEqual(
+      expect.stringContaining('the outcome of shell is unknown: the process died after the call went out'),
+    )
+    // Nobody attends Superagent's sessions, so nobody was asked whether the call happened: the question was refused,
+    // and the turn never parked on a person.
     const reader = new Sessions({
       client: daemon.client as unknown as SessionClient,
       registry: new SessionRegistry(temp.store),
@@ -281,40 +303,16 @@ it('lets a worker turn whose shell call a crash left unknown go on without a per
       lifetime: new AbortController().signal,
     })
     type Approval = { kind: 'approval'; purpose: string; state: string; decision?: { reason?: string } }
-    const question = await until(
-      'the turn taken over',
-      async () => {
-        const ui = await reader
-          .handle(session)
-          .then((handle) => handle.projectUI())
-          .catch(() => {
-            // Refused while the dead writer's lease holds.
-            reader.forget(session)
-            return undefined
-          })
-        const asked = ui?.nodes.find(
-          (node) => node.kind === 'approval' && (node as Approval).purpose === 'unknown-outcome',
-        ) as Approval | undefined
-        return asked && { asked, opState: ui!.opState }
-      },
-      120_000,
+    const { nodes } = await (await reader.handle(session)).projectUI()
+    const asked = nodes.filter(
+      (node) => node.kind === 'approval' && (node as Approval).purpose === 'unknown-outcome',
     )
-    expect(question.asked).toMatchObject({ state: 'expired', decision: { reason: 'unattended-refused' } })
-    expect(question.opState).toMatchObject({ phase: 'tools' })
-    expect(question.opState?.parked).toBeUndefined()
-    expect(await reader.state(session)).toMatchObject({ running: true, parked: false })
-    // Superagent starts again: it winds the turn down once and gives the worker its assignment again with the
-    // recovery note. The worker goes on, with the unknown outcome in its history.
-    const again = world(temp.store, root, { client: client() })
-    const lifecycle = restarted(again, daemon.client)
-    await lifecycle.start()
-    await lifecycle.settled()
-    expect(lifecycle.status()).toEqual({ state: 'running' })
-    await again.effects.idle('launch')
-    await until('the worker going on after the restart', () => model.recovery)
-    expect(model.recovery).toContainEqual(
-      expect.stringContaining('the outcome of shell is unknown: the process died after the call went out'),
-    )
+    expect(asked).toEqual([
+      expect.objectContaining({
+        state: 'expired',
+        decision: expect.objectContaining({ reason: 'unattended-refused' }),
+      }),
+    ])
     const ticket = ticketOf(ticketId)
     expect(ticket.assignments).toHaveLength(2)
     expect(ticket.assignments[0]!.endedReason).toBe('hostRestarted')

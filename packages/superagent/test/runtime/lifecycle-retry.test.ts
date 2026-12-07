@@ -1,6 +1,7 @@
 // A start that fails for a reason other than its setup, such as a daemon client that does not yet reach a daemon that
 // has just restarted: it is tried again after growing pauses, shown with the time of the next attempt and warned once
-// while it repeats; a recheck tries at once, and a stop cancels the attempt that waits.
+// while it repeats; a recheck tries at once, and a stop cancels the attempt that waits. A session the daemon refuses to
+// load while a dead writer's lease holds is read and reconciled again after the same pauses, and only that session.
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -10,7 +11,16 @@ import { createHookStateCell } from '../../src/runtime/hook-state.js'
 import { DATABASE_FILE } from '../../src/runtime/index.js'
 import { createLifecycle, type LifecycleDeps, sessionsOnly } from '../../src/runtime/lifecycle.js'
 import { SetupError } from '../../src/setup.js'
-import { AT, type FakeSession, fakeApp, fakeControl, fakeSessions } from './lifecycle-fakes.js'
+import {
+  AT,
+  type FakeSession,
+  fakeApp,
+  fakeControl,
+  fakeSessions,
+  ORCHESTRATOR,
+  runningTicket,
+  workerKey,
+} from './lifecycle-fakes.js'
 
 let directory: string
 let store: Store
@@ -40,9 +50,10 @@ function setup(environment: () => Promise<typeof plan>, more: Partial<LifecycleD
   const app = fakeApp(log, () => [...sessions.keys()])
   const problems: ({ detail: string; retryAt: string } | undefined)[] = []
   const warnings: string[] = []
+  const adapter = fakeSessions(log, sessions)
   const lifecycle = createLifecycle({
     store,
-    sessions: fakeSessions(log, sessions),
+    sessions: adapter,
     control: fakeControl(log, sessions),
     hooks: createHookStateCell(),
     hookState: sessionsOnly,
@@ -60,7 +71,7 @@ function setup(environment: () => Promise<typeof plan>, more: Partial<LifecycleD
     ...more,
   })
   const attempts = () => log.filter((line) => line === 'environment').length
-  return { lifecycle, app, problems, warnings, attempts }
+  return { lifecycle, app, problems, warnings, attempts, sessions, adapter }
 }
 const unreachable = () => Promise.reject(new Error('daemon discovery owner identity is unavailable'))
 const retryAt = (ms: number) => new Date(Date.parse(AT) + ms).toISOString()
@@ -183,4 +194,81 @@ it('leaves a setup problem to a recheck, and takes back a failure shown before i
   expect(attempts(), 'a setup problem waits for a recheck').toBe(2)
   expect(vi.getTimerCount()).toBe(0)
   await lifecycle.stop('disable')
+})
+
+/** The daemon's refusal to load a session while the writer that held it before a crash still holds its lease. */
+const leaseHeld = () =>
+  Object.assign(new Error('Internal error (-32603)'), { code: -32603, data: { code: 'E_WRITER_LEASE' } })
+
+it('reconciles a session the daemon refused to load at start-up once it loads, and no other session twice', async () => {
+  const { lifecycle, sessions, adapter, warnings } = setup(() => Promise.resolve(plan), {
+    retryDelaysMs: [5, 10, 20],
+  })
+  // A's worker was mid-turn when the host was killed: the daemon refuses to load it twice while the dead writer's lease
+  // holds. The main session loads at once, and its queued input runs.
+  store.tickets.save(runningTicket('A'))
+  sessions.set(workerKey('A'), { running: true, pending: [], jobs: 0 })
+  sessions.set(ORCHESTRATOR, {
+    running: false,
+    pending: [{ itemId: 'o1', commandId: 'superagent:m-o' }],
+    jobs: 0,
+  })
+  let refusals = 2
+  const { state } = adapter
+  adapter.state = (id) => (id === workerKey('A') && refusals-- > 0 ? Promise.reject(leaseHeld()) : state(id))
+  await lifecycle.start()
+  await lifecycle.settled()
+  expect(lifecycle.status()).toEqual({ state: 'running' })
+  // A is wound down once and re-dispatched; the main session, reconciled before, is not cancelled after its input ran.
+  expect(log.filter((line) => /^(cancel|drop|interrupted|sendNow) /.test(line))).toEqual([
+    'sendNow superagent:orchestrator o1',
+    'cancel superagent:worker:A',
+    'interrupted A a-A',
+  ])
+  expect(warnings).toEqual([])
+  await lifecycle.stop('shutdown')
+})
+
+it('gives up on a session still refused after the last pause, and at once on one refused for another reason', async () => {
+  const { lifecycle, sessions, adapter, warnings } = setup(() => Promise.resolve(plan), {
+    retryDelaysMs: [5, 10],
+  })
+  sessions.set(workerKey('A'), { running: false, pending: [], jobs: 0 })
+  sessions.set(workerKey('B'), { running: false, pending: [], jobs: 0 })
+  const tries: string[] = []
+  adapter.state = (id) => {
+    tries.push(id)
+    return Promise.reject(
+      id === workerKey('A') ? leaseHeld() : new Error('E_STORAGE_FAULT: storage unavailable'),
+    )
+  }
+  await lifecycle.start()
+  await lifecycle.settled()
+  expect(lifecycle.status()).toEqual({ state: 'running' })
+  // A: read once, then after each of the two pauses; B: read once.
+  expect(tries).toEqual([workerKey('A'), workerKey('B'), workerKey('A'), workerKey('A')])
+  expect(warnings).toEqual([
+    `Superagent could not read session ${workerKey('B')}: E_STORAGE_FAULT: storage unavailable`,
+    `Superagent could not read session ${workerKey('A')}: Internal error (-32603)`,
+  ])
+  await lifecycle.stop('shutdown')
+})
+
+it('stops trying a refused session once Superagent stops', async () => {
+  fakeTimers()
+  const { lifecycle, sessions, adapter } = setup(() => Promise.resolve(plan), { retryDelaysMs: [60_000] })
+  sessions.set(workerKey('A'), { running: false, pending: [], jobs: 0 })
+  let tries = 0
+  adapter.state = () => {
+    tries++
+    return Promise.reject(leaseHeld())
+  }
+  await lifecycle.start()
+  await vi.waitFor(() => expect(tries).toBe(1))
+  // The stop reads it once more as it stops every session, and nothing reads it after that.
+  await lifecycle.stop('disable')
+  const stopped = tries
+  await vi.advanceTimersByTimeAsync(120_000)
+  expect(tries).toBe(stopped)
+  expect(lifecycle.status()).toEqual({ state: 'stopped' })
 })
