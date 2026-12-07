@@ -9,6 +9,7 @@ import {
   type SessionKey,
 } from '@agnes/core-common/types'
 import { describeValidationErrors, validateOpState } from '@agnes/protocol'
+import { classifyAppend } from './context-session.js'
 import { withoutInlineMarkers } from './delivery-marker.js'
 import { forkChecks } from './fork-seed.js'
 import type { FullVerifyReport } from './history-verification.js'
@@ -17,6 +18,8 @@ import type { IntegrityCommit, OpWrite, StorageAdapter } from './storage.js'
 import { prepareEvents } from './validate.js'
 
 export type AppendOptions = {
+  contextAuthority?: object
+
   /** Internal per-invocation writer claim, never serialized or exposed to extensions. */
   backgroundAuthority?: object
   /** Backend command authority recheck after queued writes, immediately before storage commit. */
@@ -47,6 +50,11 @@ export type Timers = {
 }
 
 export type OpenLogOptions = {
+  contextPipeline?: import('@agnes/core-common/context-pipeline').ContextPipelinePins
+  /** Creation batch required for a new v2 ledger (or matching delegated shell). */
+  contextStart?: EventInput[]
+  contextCreationCheck?: () => void
+
   storage: StorageAdapter
   key: SessionKey
   writerRunId: string
@@ -71,7 +79,7 @@ export type OpenLogOptions = {
   onFullVerify?: (r: FullVerifyReport) => void
 }
 
-export function prepareAppend(log: SessionLogImpl, o: OpenLogOptions, tx: EventInput[], opts: AppendOptions) {
+export function prepareAppend(o: OpenLogOptions, tx: EventInput[], opts: AppendOptions) {
   // No closed row is written with a delivery marker inline; see delivery-marker.ts.
   const events = prepareEvents(withoutInlineMarkers(tx), {
     ids: o.ids,
@@ -86,22 +94,7 @@ export function prepareAppend(log: SessionLogImpl, o: OpenLogOptions, tx: EventI
         errors: checked.errors,
       })
   }
-  o.relationCheck?.(events, log, op, opts.backgroundAuthority)
   return { events, op }
-}
-
-/** Evidence-bearing decisions, permission reviews and final gate verdicts use the same ledger fence. */
-function attestsHistory(event: EventInput): boolean {
-  if (event.type === 'verifier/signal') return (event.data as { scope?: unknown })?.scope === 'turn'
-  if (event.type === 'x/core/permission-auto-allowed') return true
-  if (event.type === 'x/approval/review') return true
-  if (event.register !== 'decision/state') return false
-  const data = event.data as {
-    result?: { reason?: string }
-    consumption?: unknown
-    invalidation?: unknown
-  } | null
-  return !data?.invalidation && (data?.result?.reason === 'answered' || !!data?.consumption)
 }
 
 export class AppendGate {
@@ -120,18 +113,24 @@ export class AppendGate {
 
 export function verifyAppendHistory(
   log: SessionLogImpl,
-  tx: EventInput[],
+  tx: PreparedEvent[],
   opts: AppendOptions,
 ): Promise<void> | undefined {
   // Decisions and final verifier conclusions attest history; ordinary execution remains available.
-  if (!tx.some(attestsHistory)) return
+  if (!classifyAppend(log, tx, opts).history) return
   if (opts.beforeFullVerify !== 'refuse') return log.fullVerified()
   requireVerifiedHistory(log)
 }
 
 function requireVerifiedHistory(log: SessionLogImpl): void {
+  log.sealCheck()
+  if (log.isClosed || log.integrityStatus().state === 'stopped')
+    throw new CoreError('E_CLOSED', 'session closed before history verification')
+
   if (!log.historyVerified)
-    throw new CoreError('E_LANE_BUSY', 'verifying history; retry the evidence operation after verification')
+    throw new CoreError('E_LANE_BUSY', 'verifying history; retry the evidence operation after verification', {
+      cause: 'HISTORY_VERIFICATION_PENDING',
+    })
 }
 
 export function checkAppendCommit(
@@ -140,10 +139,12 @@ export function checkAppendCommit(
   events: PreparedEvent[],
   op: OpWrite | undefined,
   opts: AppendOptions,
-): void {
-  o.relationCheck?.(events, log, op, opts.backgroundAuthority)
+): boolean {
   log.sealCheck()
-  if (events.some(attestsHistory)) requireVerifiedHistory(log)
+  const batch = classifyAppend(log, events, opts)
+  o.relationCheck?.(events, log, op, opts.backgroundAuthority)
+  if (batch.history) requireVerifiedHistory(log)
   opts.commitCheck?.()
   forkChecks.get(log)?.()
+  return batch.protocol
 }

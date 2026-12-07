@@ -1,5 +1,6 @@
 import { CoreError, type Event, type EventInput, type Seq, type SessionKey } from '@agnes/core-common/types'
 import type { ThinkingLevel } from '@agnes/protocol'
+import { assertLegalContextCut, checkPhysicalRow, optedIn } from './context-storage.js'
 import {
   type ForkBase,
   forkBaseProviders,
@@ -36,6 +37,7 @@ export async function forkInto(
   boundarySeq: Seq,
   childKey: SessionKey,
   opener: {
+    contextPipeline?: import('@agnes/core-common/context-pipeline').ContextPipelinePins
     actor: Event['actor']
     agnesVersion: string
     preset: string | null
@@ -74,7 +76,19 @@ export async function forkInto(
 
   // A delegated child of a live parent starts from the parent's own state at a fork point at or
   // before the boundary. The point is taken synchronously, before anything else can append.
-  const provider = opener.delegation ? forkBaseProviders.get(parent) : undefined
+  const identity = parent.contextIdentity
+  const pins = opener.contextPipeline ?? identity?.metadata.contextPipeline
+  const v2 = !!identity || optedIn(pins)
+  let boundaryEventId: string | undefined
+  if (v2 && !o.storage.contextV2) throw new CoreError('E_FORMAT', 'fork storage does not declare context v2')
+  if (v2) {
+    const [cut] = await o.storage.scanIntegrity(o.key, { fromSeq: boundarySeq, toSeq: boundarySeq, limit: 1 })
+    if (!cut) throw new CoreError('E_SURFACE_RANGE', 'missing context cut')
+    checkPhysicalRow(cut)
+    assertLegalContextCut(cut.event)
+    boundaryEventId = cut.event.id
+  }
+  const provider = !v2 && opener.delegation ? forkBaseProviders.get(parent) : undefined
   const base = provider?.(boundarySeq, opener.lane)
   let boundaryState: IntegrityState | undefined
   let inherited: IntegrityRow[] = []
@@ -92,14 +106,79 @@ export async function forkInto(
     inherited = range.rows
   }
   checkParent()
-  await o.storage.createChild(o.key, boundarySeq, childKey)
+  await o.storage.createChild(o.key, boundarySeq, childKey, {
+    ...(pins ? { contextPipeline: pins } : {}),
+    delegationKind: opener.delegation?.kind ?? 'fork',
+    ...(identity ? { expectedParentIncarnation: identity.incarnation } : {}),
+    ...(boundaryEventId ? { expectedBoundaryEventId: boundaryEventId } : {}),
+  })
   checkParent()
   // Parent callbacks close over the parent's tracker and surface. The child is attached to its
   // own callbacks by the higher-level session assembler; inheriting these would cross-contaminate
   // the two branch projections as soon as session/start is appended.
+  const start: EventInput[] = [
+    {
+      type: 'session/start',
+      actor: opener.actor,
+      origin: 'system',
+      trust: 'trusted',
+      data: {
+        key: childKey,
+        ...(pins ? { contextPipeline: pins } : {}),
+        ...(opener.loop ? { loop: { ...opener.loop } } : {}),
+        parent: { key: o.key, boundarySeq },
+        resolvedProfileHash: opener.resolvedProfileHash,
+        ...(opener.resolvedPresetHash ? { resolvedPresetHash: opener.resolvedPresetHash } : {}),
+        preset: opener.preset,
+        ...(opener.permission ? { permission: opener.permission } : {}),
+        agnesVersion: opener.agnesVersion,
+        ...(opener.delegation ? { delegation: opener.delegation } : {}),
+      },
+    },
+    {
+      type: 'budget.state',
+      actor: opener.actor,
+      origin: 'system',
+      trust: 'trusted',
+      lane: opener.lane,
+      register: 'budget.state',
+      data: null,
+    },
+    {
+      type: 'inbox',
+      actor: opener.actor,
+      origin: 'system',
+      trust: 'trusted',
+      lane: opener.lane,
+      register: 'inbox',
+      data: null,
+    },
+    ...(opener.modelSelections ?? []).map(
+      (selection): EventInput => ({
+        type: 'x/core/model-switch',
+        actor: opener.actor,
+        origin: 'system',
+        trust: 'trusted',
+        lane: opener.lane,
+        ignorable: true,
+        data: {
+          slot: selection.slot,
+          from: { route: selection.route, model: selection.model },
+          to: {
+            route: selection.route,
+            model: selection.model,
+            ...(selection.thinking === undefined ? {} : { thinking: selection.thinking }),
+            ...(selection.contextWindow === undefined ? {} : { contextWindow: selection.contextWindow }),
+          },
+          reason: 'fork-origin',
+        },
+      }),
+    ),
+  ]
   const childOptions: OpenLogOptions = {
     storage: o.storage,
     key: childKey,
+    ...(v2 && pins ? { contextPipeline: pins, contextStart: start, contextCreationCheck: checkParent } : {}),
     writerRunId: opener.writerRunId,
     ttlMs: o.ttlMs,
     ids: o.ids,
@@ -142,67 +221,7 @@ export async function forkInto(
       checkParent()
       return child
     }
-    await child.append(
-      [
-        {
-          type: 'session/start',
-          actor: opener.actor,
-          origin: 'system',
-          trust: 'trusted',
-          data: {
-            key: childKey,
-            ...(opener.loop ? { loop: { ...opener.loop } } : {}),
-            parent: { key: o.key, boundarySeq },
-            resolvedProfileHash: opener.resolvedProfileHash,
-            ...(opener.resolvedPresetHash ? { resolvedPresetHash: opener.resolvedPresetHash } : {}),
-            preset: opener.preset,
-            ...(opener.permission ? { permission: opener.permission } : {}),
-            agnesVersion: opener.agnesVersion,
-            ...(opener.delegation ? { delegation: opener.delegation } : {}),
-          },
-        },
-        {
-          type: 'budget.state',
-          actor: opener.actor,
-          origin: 'system',
-          trust: 'trusted',
-          lane: opener.lane,
-          register: 'budget.state',
-          data: null,
-        },
-        {
-          type: 'inbox',
-          actor: opener.actor,
-          origin: 'system',
-          trust: 'trusted',
-          lane: opener.lane,
-          register: 'inbox',
-          data: null,
-        },
-        ...(opener.modelSelections ?? []).map(
-          (selection): EventInput => ({
-            type: 'x/core/model-switch',
-            actor: opener.actor,
-            origin: 'system',
-            trust: 'trusted',
-            lane: opener.lane,
-            ignorable: true,
-            data: {
-              slot: selection.slot,
-              from: { route: selection.route, model: selection.model },
-              to: {
-                route: selection.route,
-                model: selection.model,
-                ...(selection.thinking === undefined ? {} : { thinking: selection.thinking }),
-                ...(selection.contextWindow === undefined ? {} : { contextWindow: selection.contextWindow }),
-              },
-              reason: 'fork-origin',
-            },
-          }),
-        ),
-      ],
-      { beforeCommit: checkParent, commitCheck: checkParent },
-    )
+    await child.append(start, { beforeCommit: checkParent, commitCheck: checkParent })
     checkParent()
   } catch (err) {
     await child.abandon().catch(() => undefined)
@@ -243,4 +262,28 @@ export async function verifiedRange(
   if (state.lastSeq !== toSeq)
     throw new LedgerIntegrityFailure('ledger exceeds advertised sequence', { seq: state.lastSeq })
   return { state, rows }
+}
+
+export async function readLiveFork(
+  o: OpenLogOptions,
+  opened: import('./storage.js').OpenResult,
+  parent: { key: SessionKey; boundarySeq: Seq },
+  start: IntegrityState,
+  checkParent: () => void,
+) {
+  if (opened.formatVersion !== 1)
+    throw new CoreError('E_FORMAT', 'context forks require verified ancestry replay')
+  if (
+    opened.parent?.key !== parent.key ||
+    opened.parent.boundarySeq !== parent.boundarySeq ||
+    opened.lastSeq < parent.boundarySeq
+  )
+    throw new CoreError('E_STORAGE_FAULT', 'child ledger ancestry does not match its live parent', {
+      childKey: o.key,
+    })
+  const own = await verifiedRange(o.storage, o.key, start, opened.lastSeq, checkParent)
+  checkParent()
+  const rows = await o.storage.registers(o.key)
+  checkParent()
+  return { own, rows }
 }

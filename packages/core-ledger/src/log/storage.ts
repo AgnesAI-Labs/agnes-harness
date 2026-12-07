@@ -7,6 +7,8 @@ import {
   type SessionKey,
 } from '@agnes/core-common/types'
 import type { OpState } from '@agnes/protocol'
+import type { ContextMetadataV2 } from '@agnes/protocol/gen/context-pipeline'
+import type { ContextChild, ContextClaim, ContextStorage } from './context-storage.js'
 import type { VerifiedHead } from './verified-head.js'
 
 /** The most rows one adapter scan call returns. */
@@ -70,6 +72,8 @@ export type IntegrityScanQuery = { fromSeq: Seq; toSeq: Seq; limit: number }
  * inside the same transaction that writes the register rows.
  */
 export type CommitTx = {
+  /** Physical instance expected at this commit. Null denotes the unfinished creation. */
+  contextIncarnation?: string | null
   events: PreparedEvent[]
   /** Omitted only by legacy/rollback writers. New core appends always provide one entry per event. */
   integrity?: IntegrityCommit[]
@@ -98,6 +102,7 @@ export type LeaseClaim = { ttlMs: number; expectedLastSeq: Seq }
 
 export type OpenResult = {
   lastSeq: Seq
+  contextMetadata?: ContextMetadataV2
   formatVersion: number
   created?: boolean
   parent?: { key: SessionKey; boundarySeq: Seq }
@@ -105,7 +110,8 @@ export type OpenResult = {
 }
 
 export interface StorageAdapter {
-  open(key: SessionKey, claim: { writerRunId: string; ttlMs: number }): Promise<OpenResult>
+  readonly contextV2?: ContextStorage
+  open(key: SessionKey, claim: ContextClaim): Promise<OpenResult>
   commit(key: SessionKey, tx: CommitTx): Promise<CommitReceipt>
   /** With a claim, a lapsed or missing lease is taken back as a claimed commit would take it. */
   renew(key: SessionKey, writerRunId: string, claim?: LeaseClaim): Promise<void>
@@ -135,7 +141,12 @@ export interface StorageAdapter {
   integrityDigestAt?(key: SessionKey, seq: Seq): Promise<string | null | undefined>
   /** Remove a session only after Core proves this open created it and storage verifies its writer lease. */
   discardNewSession?(key: SessionKey, expectedWriterRunId: string, claim?: LeaseClaim): Promise<void>
-  createChild(parentKey: SessionKey, boundarySeq: Seq, childKey: SessionKey): Promise<void>
+  createChild(
+    parentKey: SessionKey,
+    boundarySeq: Seq,
+    childKey: SessionKey,
+    options?: ContextChild,
+  ): Promise<void>
   close(): Promise<void>
 }
 

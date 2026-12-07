@@ -132,6 +132,10 @@ function pageLimit(value: number | undefined): number {
 }
 
 export function openHistoryIndex(indexPath: string): HistoryIndex {
+  return openGeneration(indexPath, APPLICATION_ID)
+}
+
+function openGeneration(indexPath: string, expectedId: number): HistoryIndex {
   if (basename(indexPath) === 'sessions.db') throw new HistoryIndexError('INDEX')
   const dir = dirname(indexPath)
   mkdirSync(dir, { recursive: true, mode: 0o700 })
@@ -155,9 +159,9 @@ export function openHistoryIndex(indexPath: string): HistoryIndex {
     const tables = db.prepare(`SELECT count(*) AS n FROM sqlite_master WHERE type = 'table'`).get() as {
       n: number
     }
-    if (applicationId !== APPLICATION_ID && (applicationId !== 0 || tables.n > 0))
+    if (applicationId !== expectedId && (applicationId !== 0 || tables.n > 0))
       throw new HistoryIndexError('INDEX')
-    if (applicationId === APPLICATION_ID && version !== SCHEMA_VERSION) {
+    if (applicationId === expectedId && version !== SCHEMA_VERSION) {
       db.exec('DROP TABLE IF EXISTS docs_cjk')
       db.exec('DROP TABLE IF EXISTS docs_fts')
       db.exec('DROP TABLE IF EXISTS docs')
@@ -165,7 +169,7 @@ export function openHistoryIndex(indexPath: string): HistoryIndex {
       db.exec('DROP TABLE IF EXISTS sessions')
       db.exec('DROP TABLE IF EXISTS meta')
     }
-    db.exec(`PRAGMA application_id = ${APPLICATION_ID}`)
+    db.exec(`PRAGMA application_id = ${expectedId}`)
     db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`)
     db.exec(`CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`)
     db.exec(`CREATE TABLE IF NOT EXISTS sessions (
@@ -210,7 +214,18 @@ export function openHistoryIndex(indexPath: string): HistoryIndex {
   }
 }
 
+const V2_APPLICATION_ID = 0x41474832
+const V2_DIRECTORY = 'history-index-v2'
+const V2_FILENAME = 'index.db'
 export class HistoryIndex {
+  static v2Path(dataDir: string): string {
+    return join(dataDir, V2_DIRECTORY, V2_FILENAME)
+  }
+
+  static openV2(dataDir: string): HistoryIndex {
+    return openGeneration(HistoryIndex.v2Path(dataDir), V2_APPLICATION_ID)
+  }
+
   private closed = false
 
   constructor(

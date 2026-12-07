@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import * as ledgerSource from '../src/ledger.js'
-import { type HistoryIndex, openHistoryIndex } from '../src/store.js'
+import { HistoryIndex, openHistoryIndex } from '../src/store.js'
 
 const dirs: string[] = []
 const indexes: HistoryIndex[] = []
@@ -375,4 +375,18 @@ describe('incremental history sync', () => {
     book.close()
     tables.close()
   })
+})
+
+it('rejects the other index generation before rebuilding any tables', () => {
+  const dir = tempDir()
+  const path = HistoryIndex.v2Path(dir)
+  HistoryIndex.openV2(dir).close()
+  const db = new DatabaseSync(path)
+  db.exec("INSERT INTO meta(key,value) VALUES ('sentinel','preserved')")
+  db.exec('PRAGMA user_version = 1')
+  expect(() => openHistoryIndex(path)).toThrow(expect.objectContaining({ code: 'INDEX' }))
+  expect(db.prepare("SELECT value FROM meta WHERE key='sentinel'").get()?.value).toBe('preserved')
+  expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(1)
+  db.close()
+  openHistoryIndex(join(dir, 'history-index.db')).close()
 })

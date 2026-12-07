@@ -97,7 +97,8 @@ function creationCasError(input: ChildCreationCasInput): CoreError {
 export function sqliteChildControl(
   db: Db,
   tx: <T>(fn: () => T) => T,
-  clock: () => number = Date.now,
+  clock: () => number,
+  context: import('./sqlite-context.js').SqliteContext,
 ): ChildControlStore {
   const q = {
     task: db.prepare(`${TASK_SELECT} WHERE t.child_key = ?`),
@@ -157,7 +158,7 @@ export function sqliteChildControl(
     ),
     session: db.prepare('SELECT session_key FROM sessions WHERE session_key = ?'),
     insertChildSession: db.prepare(
-      'INSERT INTO sessions (session_key, format_version, parent_key, boundary_seq, created_at) VALUES (?, 1, ?, ?, ?)',
+      'INSERT INTO sessions (session_key, format_version, parent_key, boundary_seq, created_at) VALUES (?, ?, ?, ?, ?)',
     ),
     scope: db.prepare('SELECT * FROM budget_scopes WHERE scope_id = ?'),
     insertScope: db.prepare(
@@ -436,11 +437,25 @@ export function sqliteChildControl(
       const task = q.task.get(childKey)
       return task ? scopeOf(String(task.budget_scope_id)) : null
     },
-    async createDelegatedChild(input: CreateDelegatedChildInput): Promise<CreateDelegatedChildResult> {
+    async createDelegatedChild(
+      input: CreateDelegatedChildInput & {
+        contextPipeline?: import('@agnes/protocol/gen/context-pipeline').ContextPipelinePins
+      },
+    ): Promise<CreateDelegatedChildResult> {
       return tx(() => {
         const existingRow = q.byCreation.get(input.creationId) as Record<string, unknown> | undefined
         if (existingRow) {
           const record = readTask(existingRow)
+          if (record.inputHash === input.inputHash)
+            context.match(
+              input.childKey,
+              context.child(
+                input.parentKey,
+                input.boundarySeq,
+                input.fresh ? 'fresh' : input.kind,
+                input.contextPipeline,
+              ),
+            )
           return { status: record.inputHash === input.inputHash ? 'existing' : 'conflict', record }
         }
         const now = clock()
@@ -481,7 +496,14 @@ export function sqliteChildControl(
           throw new CoreError('E_STORAGE_FAULT', 'parent session missing', { parent: input.parentKey })
         if (q.session.get(input.childKey))
           throw new CoreError('E_STORAGE_FAULT', 'child key exists', { childKey: input.childKey })
-        insertChildSession(q, input, parentTask, root.scopeId, ancestorScopeIds, clock)
+        const metadata = context.child(
+          input.parentKey,
+          input.boundarySeq,
+          input.fresh ? 'fresh' : input.kind,
+          input.contextPipeline,
+        )
+        insertChildSession(q, input, parentTask, root.scopeId, ancestorScopeIds, clock, metadata ? 2 : 1)
+        context.save(input.childKey, metadata)
         if (budgetCheck.grantedFloorMicro !== undefined)
           saveSqliteUnboundedFloor(db, input.childKey, budgetCheck.grantedFloorMicro)
         q.insertWs.run(input.workspaceId, input.childKey, input.isolation, input.cwd, 'planned')

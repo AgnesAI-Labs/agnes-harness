@@ -38,6 +38,8 @@ describe('storage-sqlite', () => {
       'child_writer_gens',
       'cost_origins',
       'events',
+      'ledger_context_rows_v2',
+      'ledger_context_sessions_v2',
       'ledger_integrity_failure_v1',
       'ledger_verified_head_v1',
       'registers',
@@ -768,16 +770,16 @@ describe('storage-sqlite', () => {
       n: 3,
     })
     expect(readdirSync(dir).some((name) => name.includes('.tail-'))).toBe(false)
-    db.prepare("UPDATE sessions SET format_version = 2 WHERE session_key = 'middle'").run()
+    db.prepare("UPDATE sessions SET format_version = 3 WHERE session_key = 'middle'").run()
     await expect(s.open('middle', { writerRunId: 'future-reader', ttlMs: 1000 })).rejects.toMatchObject({
       code: 'E_FORMAT_NEWER',
-      detail: { sessionKey: 'middle', formatVersion: 2, supported: 1, location: s.file },
+      detail: { sessionKey: 'middle', formatVersion: 3, supported: [1, 2], location: s.file },
     })
     db.close()
   })
 
   it.each([
-    [2, 'E_FORMAT_NEWER'],
+    [3, 'E_FORMAT_NEWER'],
     [0, 'E_FORMAT_OLDER'],
     [-3, 'E_FORMAT_CORRUPT'],
   ])(

@@ -53,9 +53,11 @@ export function insertChildSession(
   rootScopeId: string,
   ancestorScopeIds: string[],
   clock: () => number,
+  formatVersion: 1 | 2,
 ): void {
   q.insertChildSession.run(
     input.childKey,
+    formatVersion,
     input.fresh ? null : input.parentKey,
     input.fresh ? null : input.boundarySeq,
     new Date().toISOString(),

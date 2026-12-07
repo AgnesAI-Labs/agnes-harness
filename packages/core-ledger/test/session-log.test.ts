@@ -701,3 +701,19 @@ describe('SessionLogImpl renews its lease during turns and on writes', () => {
     expect(log.fault).toEqual({ reason: 'renew', code: 'E_WRITER_LEASE' })
   })
 })
+
+it('refuses context pins on undeclared storage before acquiring a writer lease', async () => {
+  const storage = new MemoryStorage()
+  await expect(
+    SessionLogImpl.open({
+      key: 'v2',
+      writerRunId: 'w',
+      storage,
+      ttlMs: 1000,
+      ids: defaultIds(),
+      clock: Date.now,
+      contextPipeline: { assembly: 'layered', results: 'legacy', summary: 'legacy', refs: 'legacy' },
+    }),
+  ).rejects.toMatchObject({ code: 'E_FORMAT' })
+  expect(await storage.existsSession('v2')).toBe(false)
+})
