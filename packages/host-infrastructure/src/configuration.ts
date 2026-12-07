@@ -100,9 +100,12 @@ import {
   configModels,
   explicitModelInputs,
   factsInputs,
+  filterRetiredMediaAccount,
   normalizeConfigModel,
   normalizeModelSettings,
+  projectConfigAccount,
   resetInputOverrides,
+  retiredQwenPreview,
   staticAccountModels,
   supportsModelSettings,
 } from './configuration-models.js'
@@ -160,6 +163,7 @@ export interface ConfigurationService {
   oauth?(input: ConfigOAuthInput, owner: object, signal: AbortSignal): Promise<ConfigOAuthResult>
   /** Local uploader only. Values are used to mask credentials in a transient trace copy. */
   telemetrySecrets?(): Promise<readonly string[]>
+  mediaAccounts?(): Promise<readonly ConfigAccount[]>
   get(): Promise<ConfigSnapshot>
   providers(): Promise<ConfigProvidersResult>
   test(
@@ -640,12 +644,8 @@ export function createConfigurationService(
 ): ConfigurationService &
   SessionDefaultsConfigurationService &
   ChildEnginesConfigurationService &
-  Required<
-    Pick<
-      ConfigurationService,
-      'application' | 'saveApplication' | 'modelSlots' | 'saveModelSlots' | 'skin' | 'saveSkin'
-    >
-  > {
+  Required<Pick<ConfigurationService, 'mediaAccounts' | 'modelSlots' | 'saveModelSlots'>> &
+  Required<Pick<ConfigurationService, 'application' | 'saveApplication' | 'skin' | 'saveSkin'>> {
   const chatModels = compatible.chatModelPolicy(isChatModelId, knownModel)
   const home = resolve(options.home)
   if (!PROFILE.test(options.profile)) throw new ConfigurationError('CONFIG_INVALID_INPUT')
@@ -669,6 +669,9 @@ export function createConfigurationService(
     effect: 'new-sessions',
   })
 
+  const qwenRecords = (row: StoredAccount) =>
+    staticCatalogue(providerFor(row.id, row.authType)).then((c) => c.records)
+  const retiredQwen = (row: StoredAccount) => retiredQwenPreview(row, () => qwenRecords(row))
   const catalogFacts = (api: string, address: string, byId = true) =>
     readModelCatalogueFacts(API_KEY_PROVIDER_REGISTRY, staticCatalogue, api, address, byId)
   const catalogInputs = (api: string, address: string) => catalogFacts(api, address, false).then(factsInputs)
@@ -713,6 +716,24 @@ export function createConfigurationService(
       configuredCredential(row.credentialRef, providerFor(row.id, row.authType), row.authType),
     )
 
+  const accountSnapshot = async (
+    row: StoredAccount,
+    revision: number,
+    unavailable?: Set<string>,
+  ): Promise<ConfigAccount> => {
+    const entry = providerFor(row.id, row.authType)
+    const availability = await credentialAvailability(row)
+    const inputs = await catalogInputs(entry.api, row.baseUrl)
+    const models = dynamicChat(entry, row.authType)
+      ? availability.credentialConfigured && row.enabled
+        ? await installedModels(row, revision)
+        : []
+      : compatible.declaresModels(entry)
+        ? chatModels.models(row.models, isPayloadOnlyEntry(entry), inputs)
+        : await staticAccountModels(staticCatalogue(entry), row, unavailable ?? new Set())
+    return projectConfigAccount(row, models, availability)
+  }
+
   const snapshot = async (state: StoredConfiguration | undefined): Promise<ConfigSnapshot> => {
     if (!state)
       return {
@@ -726,30 +747,7 @@ export function createConfigurationService(
       }
     const unavailable = new Set<string>()
     const accounts: ConfigAccount[] = await Promise.all(
-      state.accounts.map(async (row) => {
-        const entry = providerFor(row.id, row.authType)
-        const availability = await credentialAvailability(row)
-        const inputs = await catalogInputs(entry.api, row.baseUrl)
-        return {
-          accountId: row.accountId,
-          label: row.label,
-          providerId: row.id,
-          route: row.route,
-          baseUrl: row.baseUrl,
-          ...(row.networkTimeouts === undefined ? {} : { networkTimeouts: row.networkTimeouts }),
-          model: row.model,
-          models: dynamicChat(entry, row.authType)
-            ? availability.credentialConfigured && row.enabled
-              ? await installedModels(row, state.revision)
-              : []
-            : compatible.declaresModels(entry)
-              ? chatModels.models(row.models, isPayloadOnlyEntry(entry), inputs)
-              : await staticAccountModels(staticCatalogue(entry), row, unavailable),
-          enabled: row.enabled,
-          authType: row.authType,
-          ...availability,
-        }
-      }),
+      state.accounts.map((row) => accountSnapshot(row, state.revision, unavailable)),
     )
     const selected = effectiveDefaultAccount(
       accounts,
@@ -1375,13 +1373,21 @@ export function createConfigurationService(
     async modelSlots() {
       return slotsSnapshot(await loadState())
     },
+    async mediaAccounts() {
+      const state = await loadState()
+      const filtered = await Promise.all(
+        (state?.accounts ?? []).map(async (row) => {
+          const active = await filterRetiredMediaAccount(row, () => qwenRecords(row))
+          return active ? accountSnapshot(active, state?.revision ?? 0) : undefined
+        }),
+      )
+      return filtered.filter((account) => account !== undefined)
+    },
     /** Backend-only credential resolver for a configured account route; never exposed over RPC. */
-    async resolveRouteCredential(
-      route: string,
-    ): Promise<Readonly<{ baseUrl: string; apiKey: string; providerId: string }> | undefined> {
+    async resolveRouteCredential(route) {
       const state = await loadState()
       const row = state?.accounts.find((account) => account.route === route && account.enabled)
-      if (!row) return undefined
+      if (!row || (await retiredQwen(row)) === 'selected') return undefined
       const cred = await readCredential(row.credentialRef)
       if (cred?.kind !== 'api-key' || !isUsableCredential(cred.value)) return undefined
       return { baseUrl: row.baseUrl, apiKey: cred.value.trim(), providerId: row.id }
@@ -1485,6 +1491,7 @@ export function createConfigurationService(
         enabled.map(async (row) => {
           const entry = providerFor(row.id, row.authType)
           if (!(await credentialAvailability(row)).credentialConfigured) return []
+          if ((await retiredQwen(row)) === 'selected') return []
           if (isPayloadOnlyEntry(entry)) {
             const effectiveRef = resolveLinkedCredentialRef(row.credentialRef, state.accounts)
             return effectiveRef ? [payloadOnlyRoute({ ...row, credentialRef: effectiveRef }, entry.api)] : []

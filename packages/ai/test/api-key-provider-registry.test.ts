@@ -408,14 +408,18 @@ describe('API-key provider registry', () => {
     })
 
     const configs = await createApiKeyProviderConfigs()
-    expect(configs.find(({ id }) => id === 'qwen')?.routes).toMatchObject([
+    const routes = configs.find(({ id }) => id === 'qwen')?.routes
+    expect(routes).toMatchObject([
       {
         route: 'qwen',
         api: 'openai-completions',
         baseUrl,
-        models: expect.arrayContaining([expect.objectContaining({ id: 'qwen4-max-preview', baseUrl })]),
+        models: expect.arrayContaining([
+          expect.objectContaining({ id: 'qwen4-max', baseUrl, input: ['text', 'image'] }),
+        ]),
       },
     ])
+    expect(routes?.[0]?.models?.map(({ id }) => id)).not.toContain('qwen4-max-preview')
   })
 
   // Calls are read out of prose only for a family shown to write them there despite native tool

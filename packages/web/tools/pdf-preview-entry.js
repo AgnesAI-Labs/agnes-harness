@@ -87,9 +87,13 @@ addEventListener('message', async (event) => {
   try {
     if (typeof labels.base64 !== 'string' || !labels.base64 || labels.base64.length > 1398104)
       throw Error('byte limit')
-    const binary = atob(labels.base64)
-    if (binary.length > 1024 * 1024 || !binary.slice(0, 1024).includes('%PDF-')) throw Error('format')
+    // One decode. A second atob of the same payload copied the file again before PDF.js saw it.
     const bytes = decode(labels.base64)
+    if (bytes.length > 1024 * 1024) throw Error('format')
+    let prefix = ''
+    for (let index = 0; index < Math.min(bytes.length, 1024); index++)
+      prefix += String.fromCharCode(bytes[index])
+    if (!prefix.includes('%PDF-')) throw Error('format')
     loading = getDocument({
       data: bytes,
       BinaryDataFactory: OfflineBinaryData,

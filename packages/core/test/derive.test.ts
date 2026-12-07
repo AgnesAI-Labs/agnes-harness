@@ -11,6 +11,8 @@ import {
   assertNonce,
   deriveRequest,
   headerEquals,
+  remintAfterBeforeRequest,
+  requestPendingMcpCatalog,
   sanitize,
   TOOL_RECOVERY_SECTION,
   UNTRUSTED_RULE_SECTION,
@@ -103,6 +105,38 @@ describe('deriveRequest', () => {
     expect(() =>
       deriveRequest({ ...base(), model: { ...base().model, thinking: 'extreme' as never }, surface: [] }),
     ).toThrow(CoreError)
+  })
+
+  it('remembers a built-in pending MCP catalog without putting that note in the stable prompt', () => {
+    const section = {
+      id: 'mcp:readiness',
+      order: 118,
+      text: 'MCP servers still connecting: Alpha.',
+      source: 'agnes/mcp-search',
+      delivery: 'live-note' as const,
+    }
+    const pending = deriveRequest({
+      ...base(),
+      surface: [],
+      merged: { ...base().merged, sections: [...base().merged.sections, section] },
+    })
+    expect(requestPendingMcpCatalog(pending.request)).toBe(true)
+    expect(pending.request.sections.some((item) => item.id === 'mcp:readiness')).toBe(false)
+    const carried = remintAfterBeforeRequest(pending.request, undefined, { ...pending.request, maxTokens: 8 })
+    expect(requestPendingMcpCatalog(carried.request)).toBe(true)
+    for (const sections of [
+      [{ ...section, source: 'plugin/other' }],
+      [{ ...section, delivery: 'stable-section' as const }],
+      [{ ...section, text: '' }],
+      [],
+    ]) {
+      const out = deriveRequest({
+        ...base(),
+        surface: [],
+        merged: { ...base().merged, sections: [...base().merged.sections, ...sections] },
+      })
+      expect(requestPendingMcpCatalog(out.request)).toBe(false)
+    }
   })
 
   it('mints a frozen branded request with four segments and a header', () => {

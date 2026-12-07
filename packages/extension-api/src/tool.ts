@@ -436,6 +436,15 @@ export interface ToolContext {
     availability?(name: string): ToolRequestAvailability
     /** Include an available tool's schema in later model requests. Grants no execution permission. */
     disclose?(name: string): Promise<void>
+    /** Admit one already-authorized MCP server into the current turn. Builtin discovery only. */
+    admitMcpCatalog?(serverId: string): Promise<void>
+    /** Whether this turn may wait for one MCP server. Builtin discovery only. */
+    authorizeMcpCatalog?(serverId: string): boolean
+    /**
+     * Notifies when one server loses scoped discovery authority, including once if it already has.
+     * The returned function removes the subscription. Builtin discovery only.
+     */
+    watchMcpCatalog?(serverId: string, onWithdrawn: () => void): () => void
   }
   readonly codeRuntime?: {
     state: 'persistent' | 'stateless'

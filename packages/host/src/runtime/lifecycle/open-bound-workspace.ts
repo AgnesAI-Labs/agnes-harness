@@ -23,6 +23,7 @@ export async function openBoundWorkspace(
   o: CreateSessionOptions,
   workspaceRuntimes: SessionWorkspaceRuntimeTable,
   openWorkspaceRuntime: Assembled['openWorkspaceRuntime'],
+  settleRecoveryTools?: (signal?: AbortSignal) => Promise<void>,
   recovering = false,
 ): Promise<{
   options: CreateSessionOptions
@@ -60,10 +61,19 @@ export async function openBoundWorkspace(
         },
         workspaceRuntimes,
         openWorkspaceRuntime,
+        settleRecoveryTools,
         true,
       )
       try {
-        const session = await createSession(profile, a, scoped.options, undefined, scoped.workspace, true)
+        const session = await createSession(
+          profile,
+          a,
+          scoped.options,
+          undefined,
+          scoped.workspace,
+          settleRecoveryTools,
+          true,
+        )
         try {
           await endPermissionResume(session, interrupted.receipt)
         } finally {

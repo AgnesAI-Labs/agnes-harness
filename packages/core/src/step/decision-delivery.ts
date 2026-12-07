@@ -5,6 +5,7 @@ import { type DecisionSnapshot, isOutwardCheckpoint } from '@agnes/extension-api
 import { delegatedApprovalRequest } from '../child/approval.js'
 import { childLifecycle } from '../child/lifecycle.js'
 import { rememberRefusalReminder } from '../execution/turn/repeat-reminder.js'
+import { persistedDefinitionMatches } from '../registry/persisted-definition.js'
 import type { DecisionSource } from './decisions.js'
 import { isUnattendedRefuse } from './inbox.js'
 import { runCoreReplacement } from './reentry.js'
@@ -38,9 +39,12 @@ export async function deliverDecision(
   signal: AbortSignal,
   authorize: () => void = () => {
     const call = snapshot.request.spec.subject as { call?: { name?: string; definitionFingerprint?: string } }
+    const current = call.call?.name ? s.currentTools().resolve(call.call.name) : undefined
     if (
       !call.call?.name ||
-      s.currentTools().resolve(call.call.name)?.definitionFingerprint !== call.call.definitionFingerprint
+      !current ||
+      !call.call.definitionFingerprint ||
+      !persistedDefinitionMatches(current, call.call.definitionFingerprint)
     )
       throw new CoreError('E_RELATION', 'DECISION_SOURCE_CHANGED')
   },

@@ -64,6 +64,7 @@ import {
   type RequestHeaderData,
   remintRequestWithMaxTokens,
   requestMemoryRevision,
+  requestPendingMcpCatalog,
   SKILL_LOADED_PREFIX,
   TURN_TIME_PREFIX,
 } from '../../request/derive.js'
@@ -103,6 +104,7 @@ import { beforeStepGate, builtinBudgetPreflight, contextBudgetError } from './ga
 import { appendHookData } from './hook-data-note.js'
 import { settleInferenceFailure } from './inference-failure.js'
 import { planModelToolCalls } from './inference-tools.js'
+import { turnMcpBaselineEvent } from './mcp-catalog.js'
 import { surfaceProducers } from './message-producers.js'
 import { appendContinuation, continuationThinking } from './output-limit.js'
 import { progressCheckNote } from './progress-check.js'
@@ -1027,6 +1029,9 @@ export async function runInference(s: SessionImpl): Promise<StepOutcome> {
     const headerEvent = writesHeader ? s.ev('request/header', header) : undefined
     const permit = treePermitOf(s)
     const pre: EventInput[] = [
+      ...(await turnMcpBaselineEvent(s, requestPendingMcpCatalog(out.request)).then((event) =>
+        event ? [event] : [],
+      )),
       s.ev('step/start', { turn: op.meta.turn, step }),
       ...(permit
         ? [

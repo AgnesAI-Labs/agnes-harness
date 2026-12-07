@@ -374,6 +374,7 @@ export async function createSession(
     children: Pick<SessionWorkspaceRuntimeTable, 'reserve'>
     invocation: WorkspaceInvocationPort
   }>,
+  settleRecoveryTools?: (signal?: AbortSignal) => Promise<void>,
   recoveringPermission = false,
 ): Promise<HostSession> {
   // 1 preset. The allowed-list check runs before resolvePreset, not folded into
@@ -643,6 +644,10 @@ export async function createSession(
       if (tailRecovery || session.d.log.parent || session.op() || inbox?.items?.length || pendingDecision) {
         throw new HostError('E_PRESET_UNSUPPORTED', 'permission resume requires an idle root session')
       }
+    }
+    if (!tailRecovery && session.op() && settleRecoveryTools) {
+      await settleRecoveryTools(opts.historySignal)
+      opts.historySignal?.throwIfAborted()
     }
     const recovery = await session.resume(tailRecovery ? { mode: 'close' } : {})
     // `resumed` alone is not news - it says a turn was open, which a parked session is too. What the

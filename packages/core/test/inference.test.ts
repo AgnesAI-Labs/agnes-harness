@@ -3,6 +3,8 @@ import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
 import { presetDefaults } from '@agnes/core-common/step/preset'
 import { CoreError } from '@agnes/core-common/types'
 import type { HostToolDispatchPort } from '@agnes/core-effects/effects/tool-dispatch'
+import { MemoryStorage } from '@agnes/core-ledger/log/memory-storage'
+import { scanAll } from '@agnes/core-ledger/log/scan-pages'
 import type { ToolDef } from '@agnes/extension-api'
 import type { InferenceEvent, ModelRecord, Provider, RequestBody } from '@agnes/protocol'
 import { Type } from '@sinclair/typebox'
@@ -29,6 +31,12 @@ import {
 import { fakeSeams } from './helpers/fake-seams.js'
 import { actor, immediateTimers, openSession, readTool, shellTool } from './helpers/open-session.js'
 import { mediaPng } from './helpers/request-media-png.js'
+
+async function copyLedger(opened: Awaited<ReturnType<typeof openSession>>) {
+  const rows = await scanAll((query) => opened.log.scan(query), { fromSeq: 1, toSeq: opened.log.lastSeq })
+  const opCells = structuredClone(opened.log.allRegisters().filter((row) => row.register === 'op.state'))
+  return MemoryStorage.fromEvents('k', rows, { opCells })
+}
 
 async function primed(
   scripts: Script[],
@@ -846,6 +854,8 @@ describe('Inference segment', () => {
     ])
     expect(session.op()).toMatchObject({ step: 1, phase: { kind: 'checkpoint', continuation: 'may_finish' } })
     expect(session.op()?.latestAssistantSeq).toBe(12)
+    // No MCP tool and no catalog search: the request does not invent an empty visibility row.
+    expect(await log.scan({ type: 'x/core/mcp-catalog-baseline', limit: 5 })).toEqual([])
     const msg = (await log.scan({ type: 'assistant/message', limit: 5 }))[0]
     expect(msg?.data).toMatchObject({
       content: [{ type: 'text', text: 'hello world' }],
@@ -862,6 +872,37 @@ describe('Inference segment', () => {
     expect(ledger).not.toHaveProperty('response')
     expect((await log.scan({ type: 'effect/settled', limit: 5 }))[0]?.data).toMatchObject({ outcome: 'ok' })
     expect(session.pendingEffects()).toEqual([])
+  })
+
+  it('records an empty MCP baseline with the request when catalog search can admit a cold server', async () => {
+    const registry = new ToolRegistry()
+    const base = readTool(async () => ({ content: [{ type: 'text', text: 'none' }] })) as ToolDef
+    registry.add(
+      {
+        ...base,
+        name: 'tool_search',
+        description: 'Search tools',
+        parameters: Type.Object(
+          { query: Type.String({ minLength: 1, maxLength: 256 }) },
+          { additionalProperties: false },
+        ),
+      },
+      { source: 'agnes/mcp-search', trust: 'builtin', packageIdentity: '@agnes/base' },
+    )
+    const { session, log } = await primed([textTurn('hello world')], registry)
+    expect(await session.runInference()).toEqual({ phase: 'checkpoint' })
+    const types = (await log.scan({ fromSeq: 6, limit: 20 })).map((event) => event.type)
+    expect(types.slice(0, 5)).toEqual([
+      'x/core/context-breakdown',
+      'x/core/mcp-catalog-baseline',
+      'step/start',
+      'request/header',
+      'effect/intent',
+    ])
+    expect((await log.scan({ type: 'x/core/mcp-catalog-baseline', limit: 5 }))[0]?.data).toMatchObject({
+      tools: [],
+    })
+    await session.close()
   })
 
   it('persists a per-turn section token breakdown alongside the request header', async () => {
@@ -1048,6 +1089,89 @@ describe('Inference segment', () => {
     expect(await session.runToolsPhase()).toEqual({ phase: 'checkpoint' })
     expect(execute).toHaveBeenCalledTimes(1)
     expect(await log.scan({ type: 'x/core/tool-definition-drift', limit: 5 })).toHaveLength(0)
+  })
+
+  it('resumes a query-only tool_search call and still parks an unrelated schema change', async () => {
+    const meta = {
+      isReadOnly: true,
+      isDestructive: false,
+      isConcurrencySafe: true,
+      isOpenWorld: false,
+      replay: 'safe' as const,
+      costHint: {},
+      deferLoading: false,
+      requiresApproval: 'never' as const,
+    }
+    const provenance = {
+      source: 'agnes/mcp-search',
+      trust: 'builtin' as const,
+      packageIdentity: '@agnes/base',
+      packageVersion: '1.2.3',
+    }
+    const schema = (maxLength: number, source: boolean) =>
+      Type.Object(
+        {
+          query: Type.String({ minLength: 1, maxLength }),
+          ...(source ? { source: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })) } : {}),
+        },
+        { additionalProperties: false },
+      )
+    const define = (parameters: ReturnType<typeof schema>, execute: ToolDef['execute']): ToolDef => ({
+      name: 'tool_search',
+      description: 'Search tools',
+      parameters,
+      meta,
+      execute,
+    })
+    const legacyRegistry = new ToolRegistry()
+    legacyRegistry.add(
+      define(schema(256, false), async () => ({ content: [{ type: 'text', text: 'old' }] })),
+      provenance,
+    )
+    const legacy = await primed([toolTurn('tool_search', { query: 'lookup' })], legacyRegistry)
+    expect(await legacy.session.runInference()).toEqual({ phase: 'tools' })
+    const saved = legacy.session.op()
+    if (saved?.phase.kind !== 'tools') throw new Error('missing tools phase')
+    const oldFingerprint = saved.phase.batch.calls[0]?.definitionFingerprint
+    if (!oldFingerprint) throw new Error('missing fingerprint')
+    const stored = await copyLedger(legacy)
+    const driftedStore = await copyLedger(legacy)
+    await legacy.session.close()
+
+    const execute = vi.fn(async () => ({ content: [{ type: 'text' as const, text: 'found' }] }))
+    const current = new ToolRegistry()
+    current.add(define(schema(256, true), execute), provenance)
+    const resumed = await openSession({
+      provider: fakeProvider([textTurn('after')]),
+      registry: current,
+      storage: stored,
+      key: 'k',
+      writerRunId: 'reopened',
+    })
+    await resumed.session.resume()
+    const resumedCall = resumed.session.op()
+    if (resumedCall?.phase.kind !== 'tools') throw new Error('missing tools phase')
+    expect(resumedCall.phase.batch.calls[0]?.definitionFingerprint).toBe(oldFingerprint)
+    expect(current.resolve('tool_search')?.definitionFingerprint).not.toBe(oldFingerprint)
+    expect(await resumed.session.runToolsPhase()).toEqual({ phase: 'checkpoint' })
+    expect(execute).toHaveBeenCalledTimes(1)
+    expect(await resumed.log.scan({ type: 'x/core/tool-definition-drift', limit: 5 })).toHaveLength(0)
+    await resumed.session.close()
+
+    const driftedExecute = vi.fn(async () => ({ content: [{ type: 'text' as const, text: 'no' }] }))
+    const drifted = new ToolRegistry()
+    drifted.add(define(schema(128, true), driftedExecute), provenance)
+    const changed = await openSession({
+      provider: fakeProvider([textTurn('after')]),
+      registry: drifted,
+      storage: driftedStore,
+      key: 'k',
+      writerRunId: 'drifted',
+    })
+    await changed.session.resume()
+    expect(await changed.session.runToolsPhase()).toEqual({ phase: 'terminal', reason: 'parked' })
+    expect(driftedExecute).not.toHaveBeenCalled()
+    await changed.session.close()
   })
 
   it('parks before hooks, approval, or execution when op.state carries a coherently rehashed policy that disagrees with the ledger', async () => {

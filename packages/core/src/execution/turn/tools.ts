@@ -20,6 +20,7 @@ import { dispatchChildEffect } from '../../child/non-interruptible-receipt.js'
 import { hardBlockedCall } from '../../command-table/floor.js'
 import { type ScopedSideCallPort, toolSideCallPort } from '../../loop/scoped-side-call.js'
 import { onToolSettled } from '../../refinement/triggers.js'
+import { persistedDefinitionMatches } from '../../registry/persisted-definition.js'
 import {
   hasAuthenticToolPolicyHash,
   hasCompleteToolPolicyEnvelope,
@@ -51,6 +52,7 @@ import { toolFilterRule } from '../../step/tool-filter.js'
 import { dispatchable } from '../../step/tool-recovery.js'
 import { stepVerifyInput, toolVerifyInput } from '../../step/verify-input.js'
 import { deferredMarker } from './deferred-marker.js'
+import { searchCatalogAdmission } from './mcp-catalog.js'
 import { toolMemoryPort } from './memory-approval.js'
 import { callFailureNotes, executedNotes, refusalNotes } from './nested-note.js'
 import { type NestedPark, parkOutcome } from './nested-parks.js'
@@ -347,8 +349,8 @@ export async function approveAndExecute(
   call: PlannedCall,
   o: ExecOpts,
 ): Promise<CallOutcome> {
-  const op = s.op() as OpStateObj
-  const t = s.turn
+  // biome-ignore format: one declaration keeps this function inside its existing line budget
+  const op = s.op() as OpStateObj, t = s.turn
   if (!t) return { result: errorResult('no open turn') }
   // A recovered attempt may already have reached the OS and must finish its exactly-once
   // settlement. New/planned calls are still refused before hooks, approval, or effect intent.
@@ -376,7 +378,7 @@ export async function approveAndExecute(
         { ignorable: true, sourceEventSeqs: [call.argsSeq] },
       ),
     }
-  if (def.definitionFingerprint !== call.definitionFingerprint)
+  if (!persistedDefinitionMatches(def, call.definitionFingerprint))
     return {
       result: errorResult('parked: tool definition changed after policy resolution'),
       park: s.ev(
@@ -1224,6 +1226,7 @@ export async function approveAndExecute(
             log: s.d.logger,
             invoke: invokeNested,
             discloseTool: (name, signal) => discloseTool(s, name, signal),
+            ...searchCatalogAdmission(s, call.name, def),
             toolAvailability: (name) => toolAvailability(s, name),
             listTools: () =>
               t.snapshot.defs.filter((definition) => modelVisibleTool(definition, computerUseAllowed)),

@@ -6,13 +6,14 @@ import {
   deploymentMcpPolicy,
   type WorkerResourceBootstrapInput,
 } from '@agnes/resource-control-worker'
-import { FIRST_ATTEMPT_TIMEOUT_MS, settledWithin } from './mcp-row-runtime.js'
+import { FIRST_ATTEMPT_TIMEOUT_MS, type McpInitialCatalogs } from './mcp-initial-catalogs.js'
 import { type McpServerSnapshotEntry, mcpServerRowsFromDefinitions } from './mcp-server-rows.js'
 
 /** Recreate current resource factories for cold code generations; resolve SecretRefs only when connecting. */
 export function generationExtensionRestorer(
   input: WorkerResourceBootstrapInput,
   sharedOpener?: McpServerOpener,
+  initialCatalogs?: McpInitialCatalogs,
 ): NonNullable<HostOptions['restoreGenerationExtension']> {
   return (metadata) => {
     if (metadata.kind !== 'mcp-server')
@@ -44,28 +45,16 @@ export function generationExtensionRestorer(
         stdioPolicy: { allowedExecutables: policy.allowedExecutables },
         httpPolicy: { allowLoopbackHttp: policy.allowLoopbackHttp, localDaemon: policy.localDaemon },
       })
-    const { rows, skipped } = mcpServerRowsFromDefinitions([entry], opener)
+    const { rows, skipped } = mcpServerRowsFromDefinitions([entry], opener, {
+      startupCatalogWaitMs: FIRST_ATTEMPT_TIMEOUT_MS,
+      onFirstAttempt: (serverId, ready) => {
+        initialCatalogs?.track(ready, FIRST_ATTEMPT_TIMEOUT_MS, serverId)
+      },
+    })
     const row = rows[0]
     if (!row) throw new Error(`E_GENERATION_MCP_UNRESTORABLE: ${skipped[0]?.reason ?? 'factory unavailable'}`)
-    return {
-      ...row,
-      async factory(ctx) {
-        let firstAttempt: Promise<unknown> | undefined
-        const restored = mcpServerRowsFromDefinitions([entry], opener, {
-          onFirstAttempt: (_serverId, ready) => {
-            firstAttempt = ready
-          },
-        }).rows[0]
-        const activate = await restored?.factory(ctx)
-        if (!activate) throw new Error('E_GENERATION_MCP_UNRESTORABLE: factory unavailable')
-        return async (api) => {
-          const dispose = await activate(api)
-          // Cold sessions capture their tool registry after activation. Complete the first catalog
-          // sync (or its bounded failure) before that capture, as the ordinary MCP apply path does.
-          await settledWithin(firstAttempt ? [firstAttempt] : [], FIRST_ATTEMPT_TIMEOUT_MS, ctx.signal)
-          return dispose
-        }
-      },
-    }
+    // The row returns while its catalog loads. Ordinary messages do not wait on unrelated servers.
+    // A turn that names this server's tool joins the same attempt inside its original deadline.
+    return row
   }
 }

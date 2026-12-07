@@ -695,6 +695,20 @@ export async function openHarness(name: string) {
     reaches,
     target,
     stderr: () => [...stderr, daemon?.output.stderr ?? ''].join('\n---\n'),
+    /** The last lines of the owner input trace and of the daemon's runtime, request and owner input logs, across
+     *  restarts: which step of a sweep or submission ran when, and when a worker started or exited. */
+    logTails: (count = 40) =>
+      readdirSync(root, { recursive: true, encoding: 'utf8' })
+        .filter(
+          (path) =>
+            path === 'owner-input-trace.jsonl' ||
+            /(?:^|[\\/])audit[\\/](?:runtime|daemon|owner-input)\.jsonl$/.test(path),
+        )
+        .map(
+          (path) =>
+            `${path}:\n${readFileSync(join(root, path), 'utf8').trim().split('\n').slice(-count).join('\n')}`,
+        )
+        .join('\n'),
     close,
   }
 }

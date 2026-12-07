@@ -1760,7 +1760,7 @@ export class SessionImpl {
    */
   freshTurn(ordinal = 0, asOf: Seq = this.lastSeq): TurnMemory {
     return {
-      snapshot: roleToolSnapshot(this.currentTools().snapshot(asOf), this.availableRoles),
+      snapshot: roleToolSnapshot(this.currentTools().snapshot(asOf), this.availableRoles, this),
       nonce: this.d.ids.nonce(),
       lastHeader: null,
       lastHeaderSeq: null,

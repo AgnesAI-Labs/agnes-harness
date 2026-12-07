@@ -1,4 +1,4 @@
-import type { ConfigModel, ModelRecord, ModelSettings } from '@agnes/protocol'
+import type { ConfigAccount, ConfigModel, ModelRecord, ModelSettings } from '@agnes/protocol'
 import { minimumContextBudget } from '@agnes/protocol'
 import { ConfigurationError } from './configuration-error.js'
 
@@ -294,4 +294,48 @@ export function factsInputs(
   const inputs = new Map<string, ModelRecord['input']>()
   for (const [id, fact] of facts) if (fact.input) inputs.set(id, fact.input)
   return inputs
+}
+
+export const QWEN_PREVIEW_MODEL = 'qwen4-max-preview'
+
+export async function retiredQwenPreview(
+  row: { id: string; authType: string; model: string; models: readonly { id: string }[] },
+  records: () => Promise<readonly { id: string }[]>,
+): Promise<'selected' | 'secondary' | undefined> {
+  if (row.id !== 'qwen' || row.authType !== 'api-key') return
+  const selection = row.model === QWEN_PREVIEW_MODEL ? 'selected' : 'secondary'
+  if (selection === 'secondary' && !row.models.some(({ id }) => id === QWEN_PREVIEW_MODEL)) return
+  if (!(await records()).some(({ id }) => id === QWEN_PREVIEW_MODEL)) return selection
+}
+
+export async function filterRetiredMediaAccount<
+  T extends { id: string; authType: string; model: string; models: ConfigModel[] },
+>(row: T, records: () => Promise<readonly { id: string }[]>): Promise<T | undefined> {
+  const retired = await retiredQwenPreview(row, records)
+  if (retired === 'selected') return undefined
+  return retired ? { ...row, models: row.models.filter(({ id }) => id !== QWEN_PREVIEW_MODEL) } : row
+}
+
+export function projectConfigAccount(
+  row: Pick<ConfigAccount, 'accountId' | 'label' | 'route' | 'baseUrl' | 'model' | 'enabled'> & {
+    id: string
+    authType: 'api-key' | 'oauth'
+    networkTimeouts?: ConfigAccount['networkTimeouts'] | undefined
+  },
+  models: ConfigModel[],
+  availability: Pick<ConfigAccount, 'credentialConfigured' | 'credentialIssue'>,
+): ConfigAccount {
+  return {
+    accountId: row.accountId,
+    label: row.label,
+    providerId: row.id,
+    route: row.route,
+    baseUrl: row.baseUrl,
+    ...(row.networkTimeouts === undefined ? {} : { networkTimeouts: row.networkTimeouts }),
+    model: row.model,
+    models,
+    enabled: row.enabled,
+    authType: row.authType,
+    ...availability,
+  }
 }

@@ -160,7 +160,7 @@ export function accountModelInputs(host: HTMLElement | undefined, changed: () =>
                   >
                     <option value="">{zh ? '协议：自动识别' : 'Protocol: Auto'}</option>
                     <option value="openrouter-images">
-                      {zh ? 'OpenRouter / 对话多模态输出' : 'OpenRouter / Chat Modalities'}
+                      {zh ? 'OpenRouter（按模型选择端点）' : 'OpenRouter (endpoint depends on model)'}
                     </option>
                     <option value="openai-images">
                       {zh ? 'OpenAI Images 兼容（/v1/images）' : 'OpenAI Images (/v1/images/generations)'}

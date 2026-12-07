@@ -244,6 +244,117 @@ describe('controlled Skill installer', () => {
       expect(existsSync(join(s.home, 'skills/demo'))).toBe(false)
     },
   )
+  it('prepares portable attachment names and names an oversized file', async () => {
+    const s = setup()
+    mkdirSync(join(s.source, 'notes'))
+    writeFileSync(join(s.source, 'notes', 'Quick Start (1).md'), '# start\n')
+    writeFileSync(join(s.source, 'view.vue'), '<template><p>inert</p></template>\n')
+    writeFileSync(join(s.source, 'experiment.ipynb'), '{}\n')
+    writeFileSync(join(s.source, 'graph.dot'), 'digraph { a -> b }\n')
+    writeFileSync(join(s.source, 'templates.tar.gz'), Buffer.from([1, 2, 3]))
+    const prepared = await s.prepare({
+      action: 'prepare-bundle',
+      sourceDirectory: s.source,
+      scope: 'user',
+      enable: false,
+    })
+    expect(prepared.files).toEqual(
+      expect.arrayContaining([
+        'notes/Quick Start (1).md',
+        'view.vue',
+        'experiment.ipynb',
+        'graph.dot',
+        'templates.tar.gz',
+      ]),
+    )
+    expect(prepared.fileCount).toBe(prepared.files?.length)
+    const limit = 8 * 1024 * 1024
+    writeFileSync(join(s.source, 'blob.txt'), Buffer.alloc(limit + 1))
+    await expect(
+      s.prepare({ action: 'prepare-bundle', sourceDirectory: s.source, scope: 'user', enable: false }),
+    ).rejects.toMatchObject({
+      code: 'SKILL_FILE_REFUSED',
+      skillFile: 'blob.txt',
+      actual: limit + 1,
+      limit,
+      unit: 'bytes',
+    })
+  })
+  it('names a..b.bin and reports depth and path length in their own units', async () => {
+    const accepted = setup()
+    writeFileSync(join(accepted.source, 'a..b.txt'), 'kept\n')
+    const prepared = await accepted.prepare({
+      action: 'prepare-bundle',
+      sourceDirectory: accepted.source,
+      scope: 'user',
+      enable: false,
+    })
+    expect(prepared.files).toContain('a..b.txt')
+    const refused = setup()
+    writeFileSync(join(refused.source, 'a..b.bin'), 'no')
+    await expect(
+      refused.prepare({
+        action: 'prepare-bundle',
+        sourceDirectory: refused.source,
+        scope: 'user',
+        enable: false,
+      }),
+    ).rejects.toMatchObject({ code: 'SKILL_FILE_REFUSED', skillFile: 'a..b.bin' })
+    const oversized = setup()
+    const fileLimit = 8 * 1024 * 1024
+    writeFileSync(join(oversized.source, 'a..b.txt'), Buffer.alloc(fileLimit + 1))
+    await expect(
+      oversized.prepare({
+        action: 'prepare-bundle',
+        sourceDirectory: oversized.source,
+        scope: 'user',
+        enable: false,
+      }),
+    ).rejects.toMatchObject({
+      code: 'SKILL_FILE_REFUSED',
+      skillFile: 'a..b.txt',
+      actual: fileLimit + 1,
+      limit: fileLimit,
+      unit: 'bytes',
+    })
+    const deep = setup()
+    let directory = deep.source
+    for (let depth = 1; depth <= 16; depth += 1) {
+      directory = join(directory, `d${depth}`)
+      mkdirSync(directory)
+    }
+    await expect(
+      deep.prepare({ action: 'prepare-bundle', sourceDirectory: deep.source, scope: 'user', enable: false }),
+    ).rejects.toMatchObject({
+      code: 'SKILL_SIZE_LIMIT',
+      skillFile: Array.from({ length: 16 }, (_, index) => `d${index + 1}`).join('/'),
+      actual: 16,
+      limit: 15,
+      unit: 'depth',
+    })
+    expect(directory.startsWith(deep.source)).toBe(true)
+    const paths = setup()
+    const segments = Array.from({ length: 4 }, () => 'p'.repeat(100))
+    const file = `${'f'.repeat(111)}.txt`
+    mkdirSync(join(paths.source, ...segments), { recursive: true })
+    writeFileSync(join(paths.source, ...segments, file), 'x')
+    const relative = [...segments, file].join('/')
+    expect(relative).toHaveLength(519)
+    await expect(
+      paths.prepare({
+        action: 'prepare-bundle',
+        sourceDirectory: paths.source,
+        scope: 'user',
+        enable: false,
+      }),
+    ).rejects.toMatchObject({
+      code: 'SKILL_PATH_INVALID',
+      skillFile: relative,
+      actual: 519,
+      limit: 512,
+      unit: 'path',
+    })
+  })
   it('refuses an unsupported file nested in a complete bundle', async () => {
     const s = setup()
     mkdirSync(join(s.source, 'bin'))

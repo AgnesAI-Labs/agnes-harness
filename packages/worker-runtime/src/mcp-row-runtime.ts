@@ -9,13 +9,21 @@ import {
 import { McpOAuthNeedsReconnectError, mcpConnectionFailure } from '@agnes/resource-control-runtime'
 import { withMcpCatalogReadScope } from './mcp-catalog-scope.js'
 import {
+  createMcpInitialCatalogs,
+  type McpCatalogEvidence,
+  type McpInitialCatalogs,
+  settledWithin,
+} from './mcp-initial-catalogs.js'
+import {
   type McpServerRowsResult,
   type McpServerSnapshotEntry,
   mcpServerRowsFromDefinitions,
 } from './mcp-server-rows.js'
 
-/** The part of Host this runtime drives. */
-export type McpRowHost = Readonly<{ extensionRows: Host['extensionRows'] }>
+/** The part of Host this runtime drives. Mounted rows are the catalog fact. */
+export type McpRowHost = Readonly<{
+  extensionRows: Host['extensionRows']
+}>
 
 /** One server's live catalog, kept for `tools()` pagination independent of the status frame the
  *  daemon already has - the same content, read back on demand instead of streamed. */
@@ -140,12 +148,19 @@ export type McpRowApplyResult = Readonly<{
 
 /** Keeps the tree's MCP rows equal to one resource snapshot's MCP entries. */
 export type McpRowRuntime = Readonly<{
-  apply(entries: readonly McpServerSnapshotEntry[]): Promise<McpRowApplyResult>
+  apply(
+    entries: readonly McpServerSnapshotEntry[],
+    options?: { settleCatalogs?: boolean },
+  ): Promise<McpRowApplyResult>
   /** This server's last-known status, or `undefined` if it has never been part of any applied
    *  snapshot. Read after an out-of-band status frame, or by a caller that only has a serverId. */
   status(serverId: string): McpStatus | undefined
-  /** Join first attempts started by cold composition mounts, within their original deadline. */
-  prepareTurn?(signal?: AbortSignal): Promise<void>
+  /** Join first attempts still inside their original deadline. Named tools skip unrelated cold servers. */
+  prepareTurn?(
+    signal?: AbortSignal,
+    explicitTools?: () => Iterable<string>,
+    evidence?: McpCatalogEvidence,
+  ): Promise<void>
   /** Wait for the current row's ready/failure observation, including a generation remount. */
   waitForStatus(serverId: string, timeoutMs?: number, signal?: AbortSignal): Promise<McpStatus | undefined>
   /** A page of this server's live tool catalog, or `undefined` if it has no row, no successful sync
@@ -199,6 +214,8 @@ export function createMcpRowRuntime(
     beforeApply?(entries: readonly McpServerSnapshotEntry[]): Promise<void>
     /** Upper bound on waiting for started rows' first connection attempts. */
     firstAttemptTimeoutMs?: number
+    /** Shared with cold generation restore so a later turn joins those attempts. */
+    initialCatalogs?: McpInitialCatalogs
     /** Every server's live `McpStatus` as it changes, including a skip's synthesized one (design
      *  §3.2) - the daemon's only source of MCP status once management-plane connections are gone.
      *  `apply()`'s own return also carries the settled-by-then value; this is for everything after. */
@@ -226,10 +243,13 @@ export function createMcpRowRuntime(
   const displayNames = new Map<string, string>()
   const bindingKinds = new Map<string, string>()
   const cap = deps.firstAttemptTimeoutMs ?? FIRST_ATTEMPT_TIMEOUT_MS
-  const attempts = new Map<Promise<unknown>, number>()
+  const initialCatalogs = deps.initialCatalogs ?? createMcpInitialCatalogs()
   return Object.freeze({
     apply: withMcpCatalogReadScope(
-      async (entries: readonly McpServerSnapshotEntry[]): Promise<McpRowApplyResult> => {
+      async (
+        entries: readonly McpServerSnapshotEntry[],
+        options?: { settleCatalogs?: boolean },
+      ): Promise<McpRowApplyResult> => {
         await deps.beforeApply?.(entries)
         const present = new Set(entries.map((entry) => entry.definition.serverId))
         for (const serverId of [...revisions.keys()])
@@ -269,11 +289,12 @@ export function createMcpRowRuntime(
             return epoch === undefined ? entry : { ...entry, revision: `${entry.revision}#${epoch}` }
           })
         const { rows, skipped } = mcpServerRowsFromDefinitions(mounting, deps.opener, {
-          onFirstAttempt: (_serverId, ready) => {
+          // The same bound apply() waits. A later turn joins only the time still left on this attempt.
+          startupCatalogWaitMs: cap,
+          onFirstAttempt: (serverId, ready) => {
             started.push(ready)
-            attempts.set(ready, Date.now() + cap)
-            const settled = () => attempts.delete(ready)
-            void ready.then(settled, settled)
+            // Named turns join this attempt. Unrelated servers stay in the background.
+            initialCatalogs.track(ready, cap, serverId)
           },
           onStatus: (serverId, event) => {
             const revision = revisions.get(serverId)
@@ -302,7 +323,8 @@ export function createMcpRowRuntime(
         }
         const rowIds = Object.freeze(prepared.map((row) => row.id))
         owned = new Set(rowIds)
-        await settledWithin(started, cap)
+        // Cold startup publishes the rows and returns. Named turns and live edits still wait.
+        if (options?.settleCatalogs !== false) await settledWithin(started, cap)
         for (const { serverId, reason } of skipped) {
           const status = statusForSkip(serverId, reason)
           statuses.set(serverId, status)
@@ -323,14 +345,10 @@ export function createMcpRowRuntime(
         return Object.freeze({ rowIds, skipped, statuses: settled })
       },
     ),
-    async prepareTurn(signal) {
+    async prepareTurn(signal, explicitTools, evidence) {
       // A composition can mount these factories after apply() has returned. Its first model
-      // request must join those attempts too, without restarting an expired connection budget.
-      await Promise.all(
-        [...attempts].map(([ready, deadline]) =>
-          settledWithin([ready], Math.max(0, deadline - Date.now()), signal),
-        ),
-      )
+      // request joins those attempts inside the deadline they already started with.
+      await initialCatalogs.settle(signal, explicitTools, evidence)
     },
     status: (serverId) => statuses.get(serverId),
     waitForStatus(serverId, timeoutMs = cap, signal) {
@@ -391,40 +409,13 @@ export function createMcpRowRuntime(
 
 /** How long a turn waits for a newly enabled server's first connection. A server still connecting
  * after this starts the turn without its tools, and the session shows a quiet notice instead; its
- * tools join the next turn once connected. */
+ * tools join the next turn once connected. Cold historical restore uses the same cap but does not
+ * spend it on servers the turn did not name. */
 export const FIRST_ATTEMPT_TIMEOUT_MS = 10_000
+export { settledWithin }
+
 /** Matches the protocol schema's `McpToolCatalogPage.items` cap. */
 const PAGE_SIZE = 100
-
-/** Waits until every attempt settled or `ms` elapsed, whichever comes first. Never rejects. */
-export async function settledWithin(
-  attempts: readonly Promise<unknown>[],
-  ms: number,
-  signal?: AbortSignal,
-): Promise<void> {
-  if (!attempts.length || signal?.aborted) return
-  let timer: ReturnType<typeof setTimeout> | undefined
-  let aborted: (() => void) | undefined
-  try {
-    await Promise.race([
-      Promise.allSettled(attempts),
-      new Promise<void>((resolve) => {
-        timer = setTimeout(resolve, ms)
-      }),
-      ...(signal
-        ? [
-            new Promise<void>((resolve) => {
-              aborted = resolve
-              signal.addEventListener('abort', aborted, { once: true })
-            }),
-          ]
-        : []),
-    ])
-  } finally {
-    clearTimeout(timer)
-    if (aborted) signal?.removeEventListener('abort', aborted)
-  }
-}
 
 /** A decimal-offset cursor over an already-sorted tool list; same semantics as the retired
  *  management-plane manager's own (`resource-control-runtime/src/mcp.ts`'s `catalogPage`), kept here

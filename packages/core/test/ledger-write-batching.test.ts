@@ -171,13 +171,20 @@ describe('commits of one tool call', () => {
     const reference = readGolden(name).flatMap((commit) => commit.events as Array<{ type: string }>)
     const count = (list: Array<{ type: string }>) => {
       const by: Record<string, number> = {}
-      for (const row of list) if (row.type !== 'x/core/op-mark') by[row.type] = (by[row.type] ?? 0) + 1
+      for (const row of list)
+        if (row.type !== 'x/core/op-mark' && row.type !== 'x/core/mcp-catalog-baseline')
+          by[row.type] = (by[row.type] ?? 0) + 1
       return by
     }
     expect(count(rows)).toEqual({
       ...count(reference),
       'x/core/tool-dispatch': reference.filter((row) => row.type === 'tool/result').length,
     })
+    // These scenarios register neither an MCP tool nor catalog search, so they keep the recorded transcript.
+    const baselines = recorded.filter((commit) =>
+      (commit.events as Array<{ type: string }>).some((row) => row.type === 'x/core/mcp-catalog-baseline'),
+    )
+    expect(baselines).toEqual([])
   })
 
   it.each(TRANSITION_SCENARIOS)('%s never stores a call as responded', async (name) => {

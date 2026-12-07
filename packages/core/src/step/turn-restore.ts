@@ -2,6 +2,7 @@ import type { OpStateObj } from '@agnes/core-common/step/op-state'
 import { CoreError } from '@agnes/core-common/types'
 import { scanPages } from '@agnes/core-ledger/log/scan-pages'
 import type { Actor } from '@agnes/protocol'
+import { restoreTurnMcpCatalog } from '../execution/turn/mcp-catalog.js'
 import type { RequestHeaderData } from '../request/derive.js'
 import { isUnattendedRefuse, UNATTENDED_ACTOR_ATTR, unattendedInput } from './inbox.js'
 import { toolsForAttendance } from './model-tools.js'
@@ -89,7 +90,9 @@ export function childInputActor(parent: Pick<SessionImpl, 'turn'>, actor: Actor)
 
 /** Recovery reads the declaration back from the trigger row itself, never from process memory. */
 export async function attendRecovered(s: SessionImpl, op: OpStateObj, turn: TurnMemory): Promise<TurnMemory> {
-  return attend(turn, await inputTrigger(s, op))
+  const attended = attend(turn, await inputTrigger(s, op))
+  await restoreTurnMcpCatalog(s, op, attended)
+  return attended
 }
 
 export async function inputTrigger(s: SessionImpl, op: OpStateObj) {
