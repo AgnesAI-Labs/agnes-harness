@@ -69,7 +69,9 @@ function mountCaption() {
     const entry = navigation.entries()[navigation.currentEntry.index + (back ? -1 : 1)]
     if (!entry?.url) return false
     const target = new URL(entry.url)
-    return target.origin === trustedOrigin && target.pathname === location.pathname
+    return (
+      target.protocol === 'http:' && target.origin === trustedOrigin && !target.username && !target.password
+    )
   }
 
   const historyButtons = ['back', 'forward'].map((direction) => {

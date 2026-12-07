@@ -6,6 +6,10 @@ import { createServer } from 'node:net'
 import { dirname, join } from 'node:path'
 
 const DEFAULT_PORT = 4182
+// Chromium 156.0.8078.109 (Electron 45.5.0), net/base/port_util.cc, kRestrictedPorts >= 1024.
+const BLOCKED_HTTP_PORTS = new Set([
+  1719, 1720, 1723, 2049, 3659, 4045, 5060, 5061, 6000, 6566, 6665, 6666, 6667, 6668, 6669, 6697, 10080,
+])
 // Allow the CLI's 120-second readiness deadline plus time for profile and listener setup.
 const STARTUP_TIMEOUT_MS = 150_000
 const SHUTDOWN_TIMEOUT_MS = 8_000
@@ -30,12 +34,18 @@ function savedPort(portFile) {
 }
 
 export function workbenchPort(env = process.env, portFile) {
-  const value = env.AGH_DESKTOP_PORT ?? (portFile ? savedPort(portFile) : undefined)
+  const explicit = env.AGH_DESKTOP_PORT
+  const value = explicit ?? (portFile ? savedPort(portFile) : undefined)
   if (value === undefined) return DEFAULT_PORT
-  if (!/^[0-9]+$/.test(value) || Number(value) < 1024 || Number(value) > 65_535) {
+  const port = Number(value)
+  if (!/^[0-9]+$/.test(value) || port < 1024 || port > 65_535) {
     throw new Error('Set AGH_DESKTOP_PORT to an integer between 1024 and 65535')
   }
-  return Number(value)
+  if (BLOCKED_HTTP_PORTS.has(port)) {
+    if (explicit === undefined) return DEFAULT_PORT
+    throw new Error(`Chromium blocks HTTP on port ${port}. Set AGH_DESKTOP_PORT to a different free port.`)
+  }
+  return port
 }
 
 export function workbenchPaths({ appPath, resourcesPath, userData, packaged, env = process.env }) {
@@ -70,7 +80,7 @@ function runtimeKey(paths) {
     .digest('hex')
 }
 
-async function rememberPort(portFile, port) {
+export async function rememberPort(portFile, port) {
   if (!portFile || savedPort(portFile) === String(port)) return
   const temporary = `${portFile}.${randomUUID()}.tmp`
   try {
@@ -171,12 +181,7 @@ export function startWorkbench(paths, port, locale) {
     child.once('close', (code, signal) => {
       reject(new Error(`The local Harness runtime exited before startup (${code ?? signal ?? 'unknown'})`))
     })
-  })
-    .finally(() => clearTimeout(startupTimer))
-    .then(async (info) => {
-      await rememberPort(paths.portFile, port)
-      return info
-    })
+  }).finally(() => clearTimeout(startupTimer))
 
   let stopping
   function stop() {

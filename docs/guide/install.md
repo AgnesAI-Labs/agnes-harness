@@ -150,7 +150,7 @@ mise exec -- node tools/toolchain/run.mjs --filter @agnes/desktop start
 
 The desktop app opens the existing Web workbench in its own window. The development launcher uses the ignored `.agnes-scratch/desktop-user-data/` directory in this checkout. Packaged apps use the platform's `Agnes Harness` application data directory. Set `AGH_DESKTOP_USER_DATA` to an absolute private directory to use another location. For either launch method, use a filesystem that supports atomic rename within that directory.
 
-The local workbench defaults to `http://127.0.0.1:4182/`. If that port is occupied on first launch, set `AGH_DESKTOP_PORT` to a free port between 1024 and 65535. The app remembers the last successfully used port when the variable is unset. Web preferences and saved cloud connections are scoped to the port where they were created. Use the original port to access them.
+The local workbench defaults to `http://127.0.0.1:4182/`. If that port is occupied on first launch, set `AGH_DESKTOP_PORT` to a free port between 1024 and 65535 that Chromium allows. The app remembers the port after the workbench window loads successfully and uses it when the variable is unset. Web preferences and saved cloud connections are scoped to the port where they were created. Use the original port to access them.
 
 Quitting the app stops its Web listener and leaves the daemon available for background tasks. Before changing ports, moving the bundle or upgrading its runtime, finish any running tasks and stop the desktop daemon. In a POSIX shell, run:
 

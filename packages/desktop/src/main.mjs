@@ -2,7 +2,7 @@ import { mkdirSync, readFileSync } from 'node:fs'
 import { isAbsolute, parse } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { app, BrowserWindow, dialog, ipcMain, Menu, shell, systemPreferences } from 'electron'
-import { prepareWorkbench, startWorkbench, workbenchPaths, workbenchPort } from './runtime.mjs'
+import { prepareWorkbench, rememberPort, startWorkbench, workbenchPaths, workbenchPort } from './runtime.mjs'
 
 const APP_NAME = 'Agnes Harness'
 const APP_ID = 'com.agnesai.harness.desktop'
@@ -228,7 +228,7 @@ function focusWorkbench() {
     return
   }
 
-  const { url, origin, cloudFrameOrigin, icon } = windowConfig
+  const { url, origin, cloudFrameOrigin, icon, portFile, port } = windowConfig
   const window = new BrowserWindow({
     title: APP_NAME,
     width: 1280,
@@ -263,8 +263,16 @@ function focusWorkbench() {
   window.webContents.on('render-process-gone', () =>
     fail(new Error('The workbench window stopped responding')),
   )
+  let responseSucceeded = false
+  window.webContents.once('did-navigate', (_event, loadedUrl, status) => {
+    responseSucceeded = status >= 200 && status < 300 && workbenchUrl(parsedUrl(loadedUrl), origin)
+  })
   void Promise.all([window.loadURL(url), captionReady])
-    .then(() => {
+    .then(async () => {
+      if (window.isDestroyed() || shuttingDown) return
+      if (responseSucceeded && workbenchUrl(parsedUrl(window.webContents.getURL()), origin)) {
+        await rememberPort(portFile, port)
+      }
       if (!window.isDestroyed() && !shuttingDown) window.show()
     })
     .catch((error) => {
@@ -356,6 +364,8 @@ async function launch() {
     origin,
     cloudFrameOrigin: isolatedCloudOrigin(cloudFrameOrigin, origin),
     icon: paths.icon,
+    portFile: paths.portFile,
+    port,
   }
   focusWorkbench()
 }
