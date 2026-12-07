@@ -24,7 +24,8 @@ import {
 } from './envelope.js'
 import type { EnvelopeCache } from './envelope-cache.js'
 import { EXPERIENCE_PREFIX } from './experience-guidance.js'
-import { type InlineImagePolicy, selectInlineImages } from './inline-images.js'
+import { type InlineImagePolicy, selectRequestImages } from './inline-images.js'
+import { inheritRenderedImage, inheritRenderedMessages } from './legacy-image-surface.js'
 import { LIVE_CONTEXT_PREFIX, liveContextNotes } from './live-context.js'
 import { type LedgerRequest, mintFrom, type RequestBody, type RequestMessage } from './mint.js'
 import { composeSystemPrompt, type PinnedSystemPrompt } from './system-prompt.js'
@@ -249,6 +250,7 @@ export function remintAfterBeforeRequest(
     throw new CoreError('E_ENVELOPE', 'before_request changed immutable request fields')
   const derivedHash = hashDerivedRequest(body, media?.hashMaterial)
   const request = mintFrom(body)
+  inheritRenderedMessages(source.messages, request.messages)
   carryRequestMediaAuthority(source, request, media, derivedHash)
   const memoryRevision = memoryRevisions.get(source)
   if (memoryRevision !== undefined) memoryRevisions.set(request, memoryRevision)
@@ -411,7 +413,7 @@ export function toMessage(
   const memoizable = node.seq > 0
   const memoKey = `${node.seq}\0${nonce}`
   const cached = memoizable ? envelopeCache.get(memoKey) : undefined
-  const produced: string[] = []
+  const produced: { source: string; dataNote: boolean; text: string }[] = []
   // One region per wrapped block, numbered within the node, so no two envelopes in the request
   // carry the same id — see wrapUntrusted. The count and order are a function of the node's own
   // content, which is immutable, so a cache hit always has exactly as many entries as this pass
@@ -425,8 +427,12 @@ export function toMessage(
     const idx = block++
     const hit = cached?.[idx]
     const text =
-      hit !== undefined ? hit : dataNote ? wrapNoteData(nonce, t, idx) : wrapUntrusted(node, nonce, t, idx)
-    produced.push(text)
+      hit?.source === t && hit.dataNote === dataNote
+        ? hit.text
+        : dataNote
+          ? wrapNoteData(nonce, t, idx)
+          : wrapUntrusted(node, nonce, t, idx)
+    produced.push({ source: t, dataNote, text })
     return text
   }
   let msg: RequestMessage
@@ -450,7 +456,7 @@ export function toMessage(
     // adapter, where image parts are shaped anyway. Both fields are scrubbed all the same: a base64
     // payload is unaffected by the scrub, and `mimeType` is a short string an adapter is going to
     // interpolate somewhere.
-    for (const b of blocks) if (b.type === 'image') content.push(imageBlock(b))
+    for (const b of blocks) if (b.type === 'image') content.push(inheritRenderedImage(b, imageBlock(b)))
     msg = { role: 'tool', seq: node.seq, content }
   } else if (node.kind === 'user') {
     const content: RequestMessage['content'] = []
@@ -526,7 +532,7 @@ export function toMessage(
     msg = { role: 'assistant', seq: node.seq, content }
   }
   // Locked in the first time this node is rendered, never again.
-  if (memoizable && produced.length > 0 && !cached) envelopeCache.set(memoKey, produced)
+  if (memoizable && produced.length > 0) envelopeCache.set(memoKey, produced)
   return msg
 }
 
@@ -1084,17 +1090,13 @@ export function deriveRequest(input: DeriveInput): DeriveOutput {
     ...(requestOnly.length ? { requestOnlyMessages: requestOnly.length } : {}),
     ...(input.model.thinking === undefined ? {} : { samplingParams: { thinking: input.model.thinking } }),
   }
-  if (input.inlineImages)
-    selectInlineImages(
-      body,
-      input.inlineImages,
-      input.media?.header.route === 'native-image' ? input.media.selected : [],
-    )
+  const { media, omittedThrough } = selectRequestImages(body, input.inlineImages, input.media)
   const request = mintFrom(body)
+  inheritRenderedMessages(body.messages, request.messages)
   const header: RequestHeaderData = {
     // The nonce is dropped: it is minted once per turn and does not vary within one, so leaving it
     // in would only make two derivations of the same turn look different.
-    derived_hash: hashDerivedRequest(body, input.media?.hashMaterial),
+    derived_hash: hashDerivedRequest(body, media?.hashMaterial),
     // Hashed even when there is no contract prefix, so the two derivations of one turn compare
     // equal; the real prefix bytes are injected by the provider and reported back on `sent.stamp`.
     // The kind is hashed in front of the text: every `turn` carries the rule section and so cannot
@@ -1114,7 +1116,8 @@ export function deriveRequest(input: DeriveInput): DeriveOutput {
     contract_id: contractId,
     model: model.model,
     envelopeNonce: input.nonce,
-    ...(input.media === undefined ? {} : { media: input.media.header }),
+    ...(media === undefined ? {} : { media: media.header }),
+    ...(omittedThrough === undefined ? {} : { attachmentImagesOmittedThrough: omittedThrough }),
   }
   if (
     input.memoryRevision !== undefined &&
@@ -1123,10 +1126,10 @@ export function deriveRequest(input: DeriveInput): DeriveOutput {
   )
     memoryRevisions.set(request, input.memoryRevision)
   if (input.kind === 'turn') notePendingMcpCatalog(request, input.merged.sections)
-  if (input.media !== undefined)
+  if (media !== undefined)
     bindRequestMediaAuthority(
       request,
-      input.media,
+      media,
       input.mediaSessionKey as string,
       header.derived_hash,
       auxiliaryVisionBindingHash,
@@ -1134,7 +1137,7 @@ export function deriveRequest(input: DeriveInput): DeriveOutput {
   return {
     request,
     header,
-    ...(input.media === undefined ? {} : { media: input.media }),
+    ...(media === undefined ? {} : { media: media }),
     runtimeContext: { changed, ...(event ? { event } : {}) },
     notes,
   }

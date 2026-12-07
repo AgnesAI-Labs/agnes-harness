@@ -49,3 +49,17 @@ export function prepareCommandArgs(argv: string[], cwd: string): ParsedArgs {
   }
   return parsed.cwd === undefined ? parsed : { ...parsed, cwd: resolve(cwd, parsed.cwd) }
 }
+
+export function routesProtocolConsole(args: string[]): boolean {
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]
+    if (arg === '--') break
+    if (arg === '--prompt') {
+      i++
+      continue
+    }
+    if (arg === '--json' || arg === '--mode=json' || arg === '--mode=stream-json') return true
+    if (arg === '--mode' && (args[i + 1] === 'json' || args[i + 1] === 'stream-json')) return true
+  }
+  return false
+}

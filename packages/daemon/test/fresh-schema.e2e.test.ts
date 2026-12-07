@@ -141,6 +141,8 @@ describe('fresh data directory schema', () => {
       expect(sessions.tables).toEqual([
         'budget_reservations',
         'budget_scopes',
+        'child_admissions',
+        'child_attendance',
         'child_ordinals',
         'child_tasks',
         'child_workspaces',

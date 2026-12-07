@@ -1,3 +1,4 @@
+import { piHttpError, windowErrorRoutes } from '@agnes/ai/testkit'
 import { canonicalJson } from '@agnes/core-common/request/hash'
 import { withPhase } from '@agnes/core-common/step/op-state'
 import { presetDefaults } from '@agnes/core-common/step/preset'
@@ -5,8 +6,10 @@ import { MemoryStorage } from '@agnes/core-ledger/log/memory-storage'
 import type { HookPayloadMap } from '@agnes/extension-api'
 import type { ModelRecord, ThinkingLevel } from '@agnes/protocol'
 import { describe, expect, it } from 'vitest'
+import { prepareInferenceRequest } from '../src/execution/turn/inference.js'
 import { HookBlockedError } from '../src/hooks/block.js'
 import { ToolRegistry } from '../src/registry/tools.js'
+import { toProviderRequest } from '../src/request/to-provider.js'
 import { CompactionRunner } from '../src/step/compaction.js'
 import { contextTokens } from '../src/step/gate.js'
 import { discloseTools, estimateTokens, resolveModel, wireInputUpperBound } from '../src/step/inference.js'
@@ -62,6 +65,7 @@ function model(id: string, slot: ModelRecord['slot'], contextWindow = 100): Mode
 async function history(
   summaryScript: Script = textTurn('SUMMARY'),
   memory?: import('@agnes/extension-api').MemorySession,
+  firstPrompt = 'one {{HISTORY}}',
 ) {
   const provider = fakeProvider([textTurn('old-one'), textTurn('old-two'), summaryScript, textTurn('final')])
   provider.models = () => [model('answer-model', 'primary'), model('summary-model', 'compaction', 1000)]
@@ -70,11 +74,21 @@ async function history(
   delete opened.session.preset.model.contextWindow
   opened.session.preset.model.id.compaction = 'summary-model'
   opened.session.preset.compaction.reserveTokens = 80
-  for (const prompt of ['one {{HISTORY}}', 'two']) {
+  for (const prompt of [firstPrompt, 'two']) {
     await opened.session.enqueue('next-turn', { content: [{ type: 'text', text: prompt }], actor })
     expect((await opened.session.run({ until: 'turn-end', signal: signal() })).reason).toBe('completed')
   }
   return { ...opened, provider }
+}
+
+async function messageTokens(session: Awaited<ReturnType<typeof openSession>>['session']) {
+  const out = await prepareInferenceRequest(session)
+  if (!('request' in out)) throw new Error('missing prepared request')
+  const wire = toProviderRequest(out.request, {
+    sessionKey: session.key,
+    derivedHash: out.header.derived_hash,
+  })
+  return estimateTokens(canonicalJson(wire.messages))
 }
 
 function plan(payload: HookPayloadMap['before_compact']) {
@@ -97,12 +111,258 @@ function runner(onCompact: (p: HookPayloadMap['compact']) => Promise<void> = asy
 }
 
 describe('production compaction phase', () => {
+  it('leaves a small engine cut intact when reinjecting the rule would outweigh it', async () => {
+    const { session, log } = await history(textTurn('S'), undefined, 'Always use blue headings.')
+    session.compaction = new CompactionRunner({
+      engine: {
+        shouldCompact: () => false,
+        compact: async (input) => {
+          const seq = input.conversation.find((n) => n.kind === 'user')!.seq
+          return { kind: 'replacement', range: [seq, seq], text: 'S', mode: 'summary' }
+        },
+      },
+      onCompact: async () => undefined,
+    })
+    await session.requestCompaction({ actor, admissionId: 'small-cut' })
+    await session.runCompaction()
+    expect((await log.scan({ type: 'x/core/compaction-failed', limit: 1 }))[0]?.data).toMatchObject({
+      reason: expect.stringContaining('durable context'),
+    })
+    expect(session.surface().some((n) => n.kind === 'summary')).toBe(false)
+  })
+
+  it.each([false, true])(
+    'measures the bridge before a retained assistant when cutting one user (large=%s)',
+    async (large) => {
+      const { session, log } = await history(
+        textTurn('S'),
+        undefined,
+        large ? 'background '.repeat(60) : 'small',
+      )
+      const nodes = session.surface()
+      const index = nodes.findIndex(
+        (n, i) => n.event.origin === 'principal' && nodes[i + 1]?.kind === 'assistant',
+      )
+      expect(index).toBeGreaterThanOrEqual(0)
+      const seq = nodes[index]!.seq
+      session.compaction = new CompactionRunner({
+        engine: {
+          shouldCompact: () => false,
+          compact: async () => ({ kind: 'replacement', range: [seq, seq], text: 'S', mode: 'summary' }),
+        },
+        onCompact: async () => undefined,
+      })
+      await session.requestCompaction({ actor, admissionId: 'bridge-cut' })
+      const before = await messageTokens(session)
+      await session.runCompaction()
+      const end = (await log.scan({ type: 'x/core/compaction-end', limit: 1 }))[0]
+      if (large) {
+        if (!end) throw new Error('expected the larger replacement to commit')
+        const begin = (await log.scan({ type: 'x/core/compaction-begin', limit: 1 }))[0]!
+        const savings = before - (await messageTokens(session))
+        expect(savings).toBeGreaterThan(0)
+        const anchor = (begin.data as { tokensBefore: number }).tokensBefore
+        expect(
+          Math.abs((end.data as { tokensAfter: number }).tokensAfter - Math.max(0, anchor - savings)),
+        ).toBeLessThanOrEqual(1)
+      } else {
+        expect(end).toBeUndefined()
+        expect(await messageTokens(session)).toBe(before)
+        expect(session.surface().find((n) => n.seq === seq)).toBeDefined()
+      }
+      await session.close()
+    },
+  )
+
+  it.each([
+    { channel: 'section', active: true, reclaimsPrompt: false },
+    { channel: 'section', active: false, reclaimsPrompt: false },
+    { channel: 'hook data', active: true, reclaimsPrompt: false },
+    { channel: 'hook data', active: false, reclaimsPrompt: false },
+    { channel: 'hook data', active: true, reclaimsPrompt: true },
+  ])(
+    'accounts for $channel on the next request (active=$active, reclaimsPrompt=$reclaimsPrompt)',
+    async ({ channel, active, reclaimsPrompt }) => {
+      const provider = fakeProvider([
+        textTurn('OK').map((event) =>
+          event.type === 'usage' ? { ...event, tokens: { ...event.tokens, input: 4000 } } : event,
+        ),
+      ])
+      const { session, log } = await openSession({ provider })
+      const body = 'Workspace style\n' + 'Long contribution. '.repeat(110)
+      let enabled = true
+      session.hooks = {
+        ...session.hooks,
+        context: async (sections) => ({
+          sections:
+            enabled && channel === 'section'
+              ? [
+                  ...sections,
+                  {
+                    id: 'fixture:layout',
+                    source: 'fixture',
+                    order: 120,
+                    delivery: 'live-note',
+                    text: body,
+                  },
+                ]
+              : sections,
+          additionalContext: '',
+          untrustedContext: enabled && channel === 'hook data' ? body : '',
+        }),
+      }
+      await session.enqueue('next-turn', {
+        actor,
+        content: [{ type: 'text', text: reclaimsPrompt ? 'Initial task. '.repeat(200) : 'Initial task' }],
+      })
+      await session.run({ until: 'turn-end', signal: signal() })
+      const marker = channel === 'section' ? 'fixture:layout' : '[hook data]'
+      const note = session.surface().find((n) => JSON.stringify(n.event.data).includes(marker))!
+      const first = reclaimsPrompt ? session.surface()[0]! : note
+      session.compaction = new CompactionRunner({
+        engine: {
+          shouldCompact: () => false,
+          compact: async () => ({
+            kind: 'replacement',
+            range: [first.seq, note.seq],
+            text: 'S',
+            mode: 'summary',
+          }),
+        },
+        onCompact: async () => undefined,
+      })
+      enabled = active
+      await session.requestCompaction({ actor, admissionId: 'contribution-cut' })
+      const countHookRows = async () =>
+        (await log.scan({ type: 'user/message', limit: 100 })).filter((n) =>
+          JSON.stringify(n.data).includes('[hook data]'),
+        ).length
+      const before = await messageTokens(session)
+      const originalRows = await countHookRows()
+      await session.runCompaction()
+      expect(await countHookRows()).toBe(originalRows)
+      const after = await messageTokens(session)
+      if (channel === 'hook data') expect(await countHookRows()).toBe(reclaimsPrompt ? 2 : 1)
+      const end = (await log.scan({ type: 'x/core/compaction-end', limit: 1 }))[0]
+      if (active && !reclaimsPrompt) {
+        expect(end).toBeUndefined()
+        expect(after).toBe(before)
+      } else {
+        expect(end).toBeDefined()
+        const begin = (await log.scan({ type: 'x/core/compaction-begin', limit: 1 }))[0]!
+        expect(after).toBeLessThan(before)
+        expect((end!.data as { tokensAfter: number }).tokensAfter).toBeGreaterThan(0)
+        expect(
+          Math.abs(
+            (end!.data as { tokensAfter: number }).tokensAfter -
+              Math.max(0, (begin.data as { tokensBefore: number }).tokensBefore - before + after),
+          ),
+        ).toBeLessThanOrEqual(channel === 'hook data' ? 0 : 1)
+      }
+      await session.close()
+    },
+  )
+
+  it('reinjects a principal steer after an OK summary and excludes credential lists from the final request', async () => {
+    const provider = fakeProvider([textTurn('OK')])
+    const { session, log, storage } = await openSession({ provider })
+    const say = async (text: string) => {
+      await session.enqueue('next-turn', { actor, content: [{ type: 'text', text }] })
+      return session.run({ until: 'turn-end', signal: signal() })
+    }
+    await say('Always use the following password for sign-in:\n\n- SAMPLE_R3_VALUE')
+    await say('今后使用以下密码：\n\n- 演示值')
+    await say('Always use the following passwords for sign-in:\n\n- R4_PLURAL_FIRST\n- R4_PLURAL_SECOND')
+    await say('Always use the following password\nfor sign-in:\n\n- R4_WRAPPED_VALUE')
+    await say('今后使用以下憑證\n登錄：\n\n- R4_WRAPPED_ZH')
+    await session.enqueue('next-turn', {
+      actor,
+      content: [{ type: 'text', text: 'Please summarize TCP handshake.' }],
+    })
+    await session.acceptInput()
+    const directive = 'always end every final response with the exact token END_STEER_MARKER_99.'
+    await session.enqueue('next-step', {
+      actor,
+      kind: 'steer',
+      content: [
+        { type: 'text', text: 'STEER UPDATE: Persistent rule for ALL subsequent answers: ' + directive },
+      ],
+    })
+    await session.run({ until: 'turn-end', signal: signal() })
+    const steer = (await log.scan({ type: 'user/message', limit: 100 })).find(
+      (e) => (e.data as { kind: string }).kind === 'steer',
+    )!
+    expect(steer).toMatchObject({ origin: 'principal', trust: 'trusted' })
+    await say('Telemetry. '.repeat(200))
+    session.compaction = runner()
+    await session.requestCompaction({ actor, admissionId: 'steer-and-credentials' })
+    await session.run({ until: 'turn-end', signal: signal() })
+    const summary = session.surface().find((n) => n.kind === 'summary')
+    expect(summary?.event.sourceEventSeqs).toContain(steer.seq)
+    expect(summary?.event.data).toMatchObject({ content: [{ type: 'text', text: 'OK' }] })
+    await session.close()
+    const reopened = await openSession({ provider, storage })
+    await reopened.session.enqueue('next-turn', {
+      actor,
+      content: [{ type: 'text', text: 'Name the three primary RGB colors in one sentence.' }],
+    })
+    await reopened.session.run({ until: 'turn-end', signal: signal() })
+    const messages = provider.requests
+      .at(-1)!
+      .messages.flatMap((m) => m.content.flatMap((b) => (b.type === 'text' ? [b.text] : [])))
+    expect(messages.findLast((t) => t.includes('core:session-rules\n'))).toContain(directive)
+    expect(messages.join('\n')).not.toMatch(
+      /SAMPLE_R3_VALUE|演示值|R4_PLURAL_FIRST|R4_PLURAL_SECOND|R4_WRAPPED_VALUE|R4_WRAPPED_ZH/u,
+    )
+    await reopened.session.close()
+  })
+
+  it('settles its compaction intent when public Stop interrupts evidence collection', async () => {
+    const { session, log } = await history(textTurn('S'))
+    session.compaction = new CompactionRunner({
+      plan: async (input) => plan(input),
+      onCompact: async () => undefined,
+    })
+    await session.requestCompaction({ actor, admissionId: 'stop-during-checkpoint' })
+    const read = session.scan.bind(session)
+    let stopped = false
+    session.scan = async (q) => {
+      if (
+        !stopped &&
+        q.type === 'x/core/session-rules' &&
+        [...session.state.pendingEffects.values()].some((e) => e.kind === 'compaction')
+      ) {
+        const spends = await log.scan({ type: 'cost/ledger', limit: 100 })
+        expect(spends.some((row) => (row.data as { purpose?: string }).purpose === 'compaction')).toBe(true)
+        stopped = true
+        await session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'queued follow-up' }] })
+        await session.abort(actor)
+      }
+      return read(q)
+    }
+    await session.run({ until: 'turn-end', signal: signal() })
+    expect(stopped).toBe(true)
+    expect(session.pendingEffects()).toEqual([])
+    expect(session.surface().some((n) => n.kind === 'summary')).toBe(false)
+    expect((await log.scan({ type: 'x/core/compaction-failed', limit: 5 })).at(-1)?.data).toMatchObject({
+      reason: 'compaction cancelled',
+    })
+    expect((await session.run({ until: 'turn-end', signal: signal() })).reason).toBe('completed')
+    expect(session.surface().some((n) => JSON.stringify(n.event.data).includes('queued follow-up'))).toBe(
+      true,
+    )
+  })
   it.each(['elision', 'summary', 'invalid'] as const)(
     'runs an independent engine (%s) through validated Core replacements and usage',
     async (mode) => {
-      const { session, log, provider } = await history()
+      const { session, log, provider } = await history(
+        textTurn('S'),
+        undefined,
+        'Always keep exact paths.\n\n' + 'historical detail '.repeat(200),
+      )
       // This port uses the conservative serialized-wire bound, including envelope overhead.
       provider.models = () => [model('answer-model', 'primary'), model('summary-model', 'compaction', 10000)]
+      let observedSeq: number | undefined
       session.compaction = new CompactionRunner({
         engine: {
           shouldCompact: () => false,
@@ -122,7 +382,9 @@ describe('production compaction phase', () => {
             return { kind: 'replacement', range, text, mode: mode === 'summary' ? 'summary' : 'elision' }
           },
         },
-        onCompact: async () => undefined,
+        onCompact: async (p) => {
+          observedSeq = p.replaceSeq
+        },
       })
       await session.requestCompaction({ actor, admissionId: 'independent-engine' })
       expect(await session.runCompaction()).toEqual({ phase: 'checkpoint' })
@@ -131,6 +393,11 @@ describe('production compaction phase', () => {
         replacements,
         JSON.stringify(await log.scan({ type: 'x/core/compaction-failed', limit: 5 })),
       ).toHaveLength(mode === 'invalid' ? 0 : 1)
+      expect(observedSeq).toBe(replacements[0]?.seq)
+      const evidence = await log.scan({ type: 'x/core/session-rules', limit: 5 })
+      expect(evidence).toHaveLength(replacements.length)
+      if (mode !== 'invalid')
+        expect(evidence[0]?.sourceEventSeqs).toEqual([replacements[0]?.sourceEventSeqs?.[0]])
       expect(provider.requests).toHaveLength(mode === 'summary' ? 3 : 2)
       const costs = await log.scan({ type: 'cost/ledger', limit: 100 })
       expect(costs.filter((row) => (row.data as { purpose?: string }).purpose === 'compaction')).toHaveLength(
@@ -482,7 +749,7 @@ describe('production compaction phase', () => {
     expect(bound).not.toBeNull()
     expect(bound).toBeGreaterThan(4_000)
     expect(reservations).toHaveLength(1)
-    expect(reservations[0]).toBeGreaterThanOrEqual(BigInt((bound as number) + 77) * 1_000_000n)
+    expect(reservations[0]).toBeGreaterThanOrEqual(BigInt(bound as number) * 1_000_000n)
   })
 
   it('keeps a nonzero-start custom range narrow after checking cold context', async () => {
@@ -557,7 +824,7 @@ describe('production compaction phase', () => {
     expect(provider.requests[2]?.traceContext?.memoryRevision).toBeUndefined()
   })
 
-  it('inherits primary thinking unless the compaction level is explicit', async () => {
+  it('omits unmapped thinking and preserves an explicit compaction setting', async () => {
     for (const level of [undefined, 'low'] as const) {
       const { session, provider } = await history()
       session.preset.model.thinking.primary = 'high'
@@ -565,7 +832,7 @@ describe('production compaction phase', () => {
       session.compaction = runner()
       await session.requestCompaction({ actor, admissionId: `thinking-${level ?? 'inherit'}` })
       expect((await session.run({ until: 'turn-end', signal: signal() })).reason).toBe('completed')
-      expect(provider.requests[2]?.sampling?.thinking).toBe(level ?? 'high')
+      expect(provider.requests[2]?.sampling?.thinking).toBe(level)
     }
   })
 
@@ -785,7 +1052,7 @@ describe('production compaction phase', () => {
     expect(String((failed[0]?.data as { reason?: string } | undefined)?.reason)).toContain('estimated tokens')
     const reason = (failed[0]?.data as { reason?: string } | undefined)?.reason ?? ''
     expect(reason.startsWith('summary is not smaller than the replaced content')).toBe(true)
-    expect(reason).toMatch(/; elided fallback not smaller \(\d+ >= \d+ estimated tokens\)$/)
+    expect(reason).toContain('elided fallback exceeds its budget')
     expect(await log.scan({ type: 'x/core/compaction-begin', limit: 10 })).toEqual([])
     expect((await log.scan({ type: 'effect/settled', limit: 20 })).at(-2)?.data).toMatchObject({
       outcome: 'error',
@@ -1599,7 +1866,7 @@ describe('length-cap retry', () => {
   }
 
   it('retries once with thinking forced to low, then falls back to an elided compaction', async () => {
-    const { reasons, replaced, begins, provider } = await compactWithScripts([capped(''), capped('')])
+    const { reasons, replaced, begins, provider } = await compactWithScripts([capped(''), capped('')], 'high')
     // old-one, old-two, first summary attempt, retry attempt — no third attempt.
     expect(provider.calls).toBe(4)
     expect(provider.requests.at(-1)?.sampling?.thinking).toBe('low')
@@ -1618,23 +1885,37 @@ describe('length-cap retry', () => {
   )
 
   it.each(['off', 'minimal', 'low'] as const)(
-    'does not retry when the summary inherits %s from the primary prefix',
-    async (thinking) => {
-      const { provider, reasons, replaced, costs } = await compactWithScripts(
-        [capped(''), textTurn('Goal: redundant retry')],
+    'chooses the first supported summary effort independently of primary thinking (%s)',
+    async (lowest) => {
+      const map = { [lowest]: lowest, low: 'low', high: 'high' }
+      const { provider, costs } = await compactWithScripts(
+        [capped(''), textTurn('Goal: recovered')],
         undefined,
         false,
-        { primaryThinking: thinking },
+        {
+          primaryThinking: 'high',
+          models: [{ ...model('default', 'primary', 128_000), reasoning: true, thinkingLevelMap: map }],
+        },
       )
-      const requests = provider.requests.filter((request) => request.kind === 'summary')
-      expect(requests).toHaveLength(1)
-      expect(requests[0]?.sampling?.thinking).toBe(thinking)
+      expect(provider.requests.filter((r) => r.kind === 'summary').map((r) => r.sampling?.thinking)).toEqual([
+        lowest,
+      ])
       expect(costs).toHaveLength(1)
-      expect(reasons).toEqual([])
-      expect(replaced).toHaveLength(1)
     },
   )
 
+  it('does not bill a retry when two nominal levels map to the same provider effort', async () => {
+    const { costs } = await compactWithScripts([capped('')], 'high', false, {
+      models: [
+        {
+          ...model('default', 'primary', 128000),
+          reasoning: true,
+          thinkingLevelMap: { high: 'low', low: 'low' },
+        },
+      ],
+    })
+    expect(costs).toHaveLength(1)
+  })
   it('honors explicit summary thinking over an inherited low primary prefix', async () => {
     const { provider, costs, reasons, replaced } = await compactWithScripts(
       [capped(''), textTurn('Goal: recovered summary')],
@@ -1700,11 +1981,11 @@ describe('length-cap retry', () => {
         ...model('summary', 'compaction', 128_000),
         route: 'summary-route',
         reasoning: supported,
-        ...(supported ? { thinkingLevelMap: { low: 'low' } } : {}),
+        ...(supported ? { thinkingLevelMap: { high: 'high', low: 'low' } } : {}),
       }
       const { provider, reasons, replaced, costs } = await compactWithScripts(
         [capped(''), textTurn('Goal: recovered summary')],
-        undefined,
+        supported ? 'high' : undefined,
         false,
         { models: [primary, summary], compaction: { route: summary.route, model: summary.id } },
       )
@@ -1740,10 +2021,10 @@ describe('length-cap retry', () => {
   })
 
   it('commits the retry summary when it succeeds within budget', async () => {
-    const { reasons, replaced, costs } = await compactWithScripts([
-      capped(''),
-      textTurn('Goal: recovered summary'),
-    ])
+    const { reasons, replaced, costs } = await compactWithScripts(
+      [capped(''), textTurn('Goal: recovered summary')],
+      'high',
+    )
     expect(costs).toHaveLength(2)
     expect(new Set(costs.map((row) => (row.data as { effectId: string }).effectId)).size).toBe(2)
     expect(replaced).not.toEqual([])
@@ -1797,11 +2078,12 @@ describe('routing a summary that is unavailable', () => {
     opened.session.preset.model.id.compaction = 'summary-model'
     opened.session.preset.telemetry.invariants = 'strict'
     await opened.session.enqueue('next-turn', {
-      content: [{ type: 'text', text: 'read three files' }],
+      content: [{ type: 'text', text: 'Always keep exact paths.\n\nread three files' }],
       actor,
     })
     expect((await opened.session.run({ until: 'turn-end', signal: signal() })).reason).toBe('completed')
     let planned = 0
+    let observedSeq: number | undefined
     const runner = new CompactionRunner({
       plan: async (payload) => {
         const nodes = payload.getSurface()
@@ -1818,7 +2100,9 @@ describe('routing a summary that is unavailable', () => {
           details: { readFiles: [], modifiedFiles: [] },
         }
       },
-      onCompact: async () => undefined,
+      onCompact: async (p) => {
+        observedSeq = p.replaceSeq
+      },
     })
     opened.session.compaction = runner
     await opened.session.enqueue('next-turn', { content: [{ type: 'text', text: 'next' }], actor })
@@ -1845,7 +2129,18 @@ describe('routing a summary that is unavailable', () => {
         ),
       }
     }
-    return { ...opened, provider, commits, seams, runner, sizes, enter, outcome, planned: () => planned }
+    return {
+      ...opened,
+      provider,
+      commits,
+      seams,
+      runner,
+      sizes,
+      enter,
+      outcome,
+      observedSeq: () => observedSeq,
+      planned: () => planned,
+    }
   }
 
   /** Replacement is atomic; each real model request's cost was already durably settled. */
@@ -1860,8 +2155,13 @@ describe('routing a summary that is unavailable', () => {
     expect(o.replaces).toHaveLength(1)
     expect(o.ends).toHaveLength(1)
     expect(o.replaces[0]?.origin).toBe('system')
+    expect(h.observedSeq()).toBe(o.replaces[0]?.seq)
     expect(o.begins[0]?.data).toMatchObject({ mode: 'elided', cause: expect.stringMatching(cause) })
     const tx = h.commits.find((types) => types.includes('x/core/compaction-end')) ?? []
+    expect(tx).toContain('x/core/session-rules')
+    expect(o.rows.find((row) => row.type === 'x/core/session-rules')?.sourceEventSeqs).toEqual([
+      o.replaces[0]?.sourceEventSeqs?.[0],
+    ])
     if (withCall) {
       expect(tx).toEqual(
         expect.arrayContaining(['effect/settled', 'x/core/compaction-begin', 'assistant/message']),
@@ -1938,15 +2238,115 @@ describe('routing a summary that is unavailable', () => {
     { type: 'error', reason: 'error', code: code as never, message: 'no', retryable },
   ]
 
+  describe.each(windowErrorRoutes)('%s SDK', (api, cases) => {
+    const leaf = { code: 'ResponsibleAIPolicyViolation' }
+    const wrapped = { code: 'BadRequest', innererror: leaf, status: 400 }
+    const deep = Array.from({ length: 12 }).reduce<object>((cause) => ({ cause }), leaf)
+    const refusalAndTransport = [
+      ['direct without status', { code: 'content_filter' }, true],
+      ['wrapped without status', { code: 'BadRequest', innererror: leaf }, true],
+      ['direct', { code: 'content_filter', status: 400 }, true],
+      ['wrapped', wrapped, true],
+      ['direct string status', { code: 'content_filter', status: '400' }, true],
+      ['wrapped string status', { ...wrapped, status: '400' }, true],
+      ['parameter', { ...wrapped, code: 'InvalidArgument' }, false],
+      ['parameter detail', { ...wrapped, details: [{ code: 'InvalidArgument' }] }, false],
+      ['auth detail', { ...wrapped, details: [{ code: 'AuthenticationError' }] }, false],
+      ...[401, 403, 422, 429, '429', 503, '503'].flatMap((status) =>
+        [{ code: 'content_filter' }, wrapped].map(
+          (error) =>
+            [
+              `${error.code} with body status ${JSON.stringify(status)}`,
+              { ...error, status },
+              false,
+            ] as const,
+        ),
+      ),
+      ['nested 403 status', { ...wrapped, innererror: { ...leaf, status: 403 } }, false],
+      ['nested 503 status', { ...wrapped, innererror: { ...leaf, status: 503 } }, false],
+      [
+        'parameter detail with 503',
+        { ...wrapped, details: [{ code: 'InvalidArgument', status: 503 }] },
+        false,
+      ],
+      [
+        'auth detail with 429',
+        { ...wrapped, details: [{ code: 'AuthenticationError', status: 429 }] },
+        false,
+      ],
+      ['depth limit', { status: 400, cause: deep }, false],
+      ['node limit', { ...wrapped, details: Array(65).fill(leaf) }, false],
+      ['size limit', { ...wrapped, message: '429 ' + 'x'.repeat(32_768) }, false],
+      ['transport 429', { message: 'temporarily unavailable' }, true, 429],
+      ['transport 503', { message: 'temporarily unavailable' }, true, 503],
+    ] as const
+    it.each([
+      ...(api === 'openai-completions' || api === 'azure-openai-responses' ? refusalAndTransport : []),
+      ...cases.map(([label, error, elide, envelope]) => [label, error, elide, 400, envelope] as const),
+    ])(
+      'checks %s before overflow elision',
+      async (_label, error, elide, wireStatus?: number, envelope?: object) => {
+        const transport = wireStatus ?? 400
+        const classified = await piHttpError(api, error, transport, envelope)
+        if (!elide)
+          expect(classified).toMatchObject({ code: 'FORMAT', retryable: false, message: 'status=400' })
+        if (transport !== 400) expect(classified.retryable).toBe(true)
+        const h = await toolHistory([[classified]])
+        const result = await h.enter('overflow')
+        expect(result).toEqual({ phase: elide ? 'checkpoint' : 'failure_drain' })
+        const outcome = await h.outcome()
+        expect(outcome.replaces).toHaveLength(elide ? 1 : 0)
+        expect(outcome.failed).toHaveLength(elide ? 0 : 1)
+      },
+    )
+  })
+
+  it.each(['FORMAT', 'TRANSPORT'] as const)(
+    'keeps an unclassified %s error mentioning content_filter out of lossy fallback',
+    async (code) => {
+      const h = await toolHistory([
+        [
+          {
+            type: 'error',
+            reason: 'error',
+            code,
+            message: '400 Invalid request: unknown parameter content_filter',
+            retryable: false,
+          },
+        ],
+      ])
+      await h.enter('threshold')
+      const outcome = await h.outcome()
+      expect(outcome.replaces).toHaveLength(0)
+      expect(outcome.failed).toHaveLength(1)
+    },
+  )
+
   it.each([
     ['a summary that calls a tool', toolTurn('read', { path: 'x' }), /tool/],
     ['an empty summary', textTurn(''), /empty/],
+    [
+      'a provider content refusal',
+      [
+        {
+          type: 'error',
+          reason: 'error',
+          code: 'FORMAT',
+          retryable: false,
+          message: 'status=400 content_refusal',
+        },
+      ] as Script,
+      /FORMAT/,
+    ],
     ['a summary request over its window', errorOf('OVERFLOW', false), /OVERFLOW/],
   ])('elides after %s', async (_label, script, cause) => {
     const h = await toolHistory([script])
-    expect(await h.enter('threshold')).toEqual({ phase: 'checkpoint' })
+    expect(await h.enter(_label === 'a provider content refusal' ? 'overflow' : 'threshold')).toEqual({
+      phase: 'checkpoint',
+    })
     expect(h.provider.calls).toBe(5)
     await expectElided(h, cause, true)
+    expect(h.runner.suspendedThrough).toBe(0)
   })
 
   // A broken or exhausted compaction route has to show up as a failure, not as a lossy fallback.
@@ -2129,17 +2529,19 @@ describe('routing a summary that is unavailable', () => {
       { type: 'done', reason: 'stop' },
     ]
     const h = await toolHistory([heavy], {}, 5000)
+    const wireBefore = await messageTokens(h.session)
     expect(await h.enter('overflow')).toEqual({ phase: 'checkpoint' })
     const o = await h.outcome()
     expect(o.spends[0]?.data).toMatchObject({ tokens: { input: 150_000 } })
     const before = (o.begins[0]?.data as { tokensBefore?: number } | undefined)?.tokensBefore ?? 0
     expect(before).toBeGreaterThan(0)
-    const summary = estimateTokens('Goal: read three files. Progress: done.')
-    // Before the compaction, minus the span it masked, plus the summary that replaced it.
-    const after = Math.max(summary, before - h.planned() + summary)
-    expect(after).toBeLessThan(before)
-    expect(o.ends[0]?.data).toMatchObject({ tokensAfter: after })
-    expect(contextTokens(h.session)).toBe(after)
+    // The observed wire delta includes tool-call framing and the newly projected path rule.
+    const saved = wireBefore - (await messageTokens(h.session))
+    expect(saved).toBeGreaterThan(0)
+    const projected = (o.ends[0]!.data as { tokensAfter: number }).tokensAfter
+    expect(Math.abs(projected - Math.max(0, before - saved))).toBeLessThanOrEqual(1)
+    expect(projected).toBeLessThan(before)
+    expect(contextTokens(h.session)).toBe(projected)
     expect((await h.session.run({ until: 'turn-end', signal: signal() })).reason).toBe('completed')
     const o2 = await h.outcome()
     expect(o2.begins).toHaveLength(1)

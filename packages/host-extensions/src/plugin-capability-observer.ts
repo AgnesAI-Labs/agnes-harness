@@ -1,5 +1,5 @@
 import { isAbsolute, relative, resolve } from 'node:path'
-import type { ExtensionContext, ToolContext } from '@agnes/extension-api'
+import { type ExtensionContext, supportsBoundCreate, type ToolContext } from '@agnes/extension-api'
 import type { PluginCapabilities } from '@agnes/protocol'
 
 function matches(pattern: string, value: string): boolean {
@@ -123,6 +123,28 @@ export function observePluginCapabilities(
               fs('write', path)
               return context.fs.write(path, data)
             },
+            ...(context.fs.readVersioned
+              ? {
+                  readVersioned: (path: string, limit?: number) => {
+                    fs('read', path)
+                    return context.fs.readVersioned!(path, limit)
+                  },
+                }
+              : {}),
+            ...(context.fs.writeVersioned
+              ? {
+                  bindsCreatePath: supportsBoundCreate(context.fs),
+                  writeVersioned: (
+                    path: string,
+                    data: Uint8Array,
+                    expected: string | null,
+                    lexicalPath?: string,
+                  ) => {
+                    fs('write', path)
+                    return context.fs.writeVersioned!(path, data, expected, lexicalPath)
+                  },
+                }
+              : {}),
             ...(context.fs.create
               ? {
                   create: (path: string, data: Uint8Array) => {

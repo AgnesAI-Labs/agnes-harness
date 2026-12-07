@@ -1,6 +1,9 @@
 import { VERIFIED_HEAD_DDL } from './storage-sqlite-verified-head.js'
 
 export const DDL = [
+  `CREATE TABLE IF NOT EXISTS child_attendance (
+     child_key TEXT PRIMARY KEY REFERENCES child_tasks(child_key) ON DELETE CASCADE,
+     mode TEXT NOT NULL CHECK (mode IN ('attended', 'unattended', 'notify', 'refuse')))`,
   // `lane` is a BLOB for the same reason `key` below is, and it is the same value: a lane is the
   // register key for every register except harness/entry and artifact/job. Read back through a TEXT
   // column a lane stops at its first NUL, so the durable event and the register it keys disagreed -
@@ -51,6 +54,7 @@ export const DDL = [
      q_micro TEXT NOT NULL, effect_id TEXT NOT NULL, request_hash TEXT NOT NULL,
      writer_generation INTEGER NOT NULL, status TEXT NOT NULL)`,
   `CREATE UNIQUE INDEX IF NOT EXISTS budget_reservations_root_effect ON budget_reservations (root_task_id, effect_id)`,
+  `CREATE INDEX IF NOT EXISTS budget_held_effect ON budget_reservations (effect_id, permit_id) WHERE status = 'held'`,
   `CREATE TABLE IF NOT EXISTS cost_origins (
      origin_key TEXT PRIMARY KEY, micro TEXT NOT NULL, scope_ids TEXT NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS child_workspaces (
@@ -62,5 +66,6 @@ export const DDL = [
      PRIMARY KEY (parent_key, effect_id))`,
   `CREATE TABLE IF NOT EXISTS child_writer_gens (
      root_task_id TEXT PRIMARY KEY, generation INTEGER NOT NULL)`,
+  'CREATE TABLE IF NOT EXISTS child_admissions (child_key TEXT PRIMARY KEY REFERENCES child_tasks(child_key) ON DELETE CASCADE, parent_seq INTEGER NOT NULL)',
   VERIFIED_HEAD_DDL,
 ]

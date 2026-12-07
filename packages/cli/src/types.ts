@@ -168,6 +168,7 @@ export type ParsedArgs = {
 export type CliRpcEndpoint = {
   // biome-ignore lint/suspicious/noConfusingVoidType: mirrors daemon/sdk's structural endpoint seam
   handle(message: JsonRpcMessage): Promise<JsonRpcMessage | void>
+  beforeSend?(message: JsonRpcMessage): JsonRpcMessage
   notifications: AsyncIterable<JsonRpcMessage>
   close(): Promise<void>
 }

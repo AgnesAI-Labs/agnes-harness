@@ -408,7 +408,7 @@ describe('diagnostics.events', () => {
       await call(ep, 'session/prompt', { sessionId, prompt: [{ type: 'text', text: 'one' }] }),
     ).toHaveProperty('result')
     await session.append([
-      session.ev('user/message', text('two')),
+      session.ev('user/message', text('two in `' + h.dataDir + '`.')),
       session.ev('user/message', text('three')),
       session.ev('user/message', {
         content: [
@@ -437,6 +437,7 @@ describe('diagnostics.events', () => {
         { type: 'file', name: 'private.txt', mimeType: 'text/plain', data: '[OMITTED:file:base64]' },
       ],
     })
+    expect(JSON.stringify(events)).not.toContain(h.dataDir)
     expect(JSON.stringify(events)).not.toContain('AAAA')
     expect(JSON.stringify(events)).not.toContain('cHJpdmF0ZSBjb250ZW50')
     // The end is decided by lastSeq, not by row count: a full page that reaches lastSeq is the last.
@@ -459,7 +460,13 @@ describe('diagnostics.events', () => {
     )
     for (const event of privateEvents) expect(event.data).toMatchObject({ memoryContentOmitted: true })
     expect(JSON.stringify(privateEvents)).not.toContain('MEMORY_PRIVATE_PREFERENCE_ECHO')
-    expect(privateEvents.find((event) => event.type === 'user/message')?.data).not.toHaveProperty('content')
+    const privateMessage = privateEvents.at(-1)
+    expect(privateMessage).toMatchObject({
+      type: 'x/observability/redacted-event',
+      ignorable: true,
+      data: { originalType: 'user/message' },
+    })
+    expect(privateMessage?.data).not.toHaveProperty('content')
   })
 
   it('events maxBytes cuts pages by bytes, at least one row', async () => {

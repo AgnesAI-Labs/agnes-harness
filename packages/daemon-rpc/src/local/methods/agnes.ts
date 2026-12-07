@@ -12,6 +12,7 @@ import type {
   SchedulesPort,
   SessionLister,
 } from '@agnes/daemon-foundation/local/ports'
+import { checkPermissionTurn } from '@agnes/daemon-foundation/registry'
 import type { TicketPort } from '@agnes/daemon-foundation/storage/lister'
 import type { SidebarSessionPort } from '@agnes/daemon-foundation/storage/sidebar-sessions'
 import type { WorkspaceBindingEnvelope } from '@agnes/daemon-foundation/storage/workspaces'
@@ -71,6 +72,7 @@ import {
 import { commandAdmissionId, commandBinding } from '../command-binding.js'
 import { runQueued } from '../command-queue.js'
 import { createBlockedComputerUseControlPlane } from '../computer-use-control.js'
+import { authenticatedInputActor } from '../delivered-by.js'
 import { registerFileUpload } from '../file-upload.js'
 import { enqueueFollowUp } from '../follow-up-runner.js'
 import { approvalActor, notifyApprovalConnectionAttached, type SourceApprovalVerifier } from '../prompter.js'
@@ -132,10 +134,7 @@ export type AgnesContext = LocalContext & {
     /** Directories the child may reach in addition to the parent's; absent means none added. */
     additionalDirectories?: readonly string[],
   ) => Promise<JournalResult>
-  /** Host's principals seam resolver. Optional for supervisor/transport adapters that do not fit
-   * participant or approval identity support. */
   verifyApprovalSource?: SourceApprovalVerifier
-  resolveActor?: (credential: unknown, surface: 'session' | 'approval', sessionId?: string) => Promise<Actor>
   /** Persistent in production, memory-backed in the embedded endpoint. A supervisor that has not
    * fitted the port keeps the bounded open-registry fallback below. */
   tickets?: TicketPort
@@ -1375,10 +1374,12 @@ export function registerAgnes(
   }
   ep.register('_agnes/v1/jobs.enqueue', async (params, c) => {
     const sessionKey = (params as { sessionKey: string }).sessionKey
-    if (typeof sessionKey === 'string') requireOwner('jobs.enqueue', sessionKey, c)
-    return runQueued(cx.commandQueue, sessionKey, neverAbort(), () =>
-      jobs('jobs.enqueue').enqueue(params, { local: c.conn.authKind === 'local' }),
-    )
+    requireOwner('jobs.enqueue', sessionKey, c)
+    checkPermissionTurn(sessionKey, cx.registry.permissionScope ?? cx.registry)
+    return runQueued(cx.commandQueue, sessionKey, neverAbort(), () => {
+      checkPermissionTurn(sessionKey, cx.registry.permissionScope ?? cx.registry)
+      return jobs('jobs.enqueue').enqueue(params, { local: c.conn.authKind === 'local' })
+    })
   })
   ep.register('_agnes/v1/jobs.poll', async (params, c) => {
     const jobId = (params as { jobId: string }).jobId
@@ -1575,7 +1576,9 @@ export function registerAgnes(
         const seq = await (kind === 'control'
           ? entry.session.controls.apply(
               payload.action as SessionControlParams['action'],
-              connActor(c.conn),
+              payload.action === 'child-continue'
+                ? await authenticatedInputActor(c.conn, entry.key, cx.resolveActor)
+                : connActor(c.conn),
               admissionId,
               typeof payload.itemId === 'string' ? payload.itemId : undefined,
               typeof payload.childId === 'string'
@@ -1585,7 +1588,7 @@ export function registerAgnes(
           : entry.session.controls.edit(
               String(payload.itemId),
               await resolvePromptReferences(entry.session, payload.content as never, undefined),
-              connActor(c.conn),
+              await authenticatedInputActor(c.conn, entry.key, cx.resolveActor),
               admissionId,
             )
         ).catch(controlRefusal)
@@ -1616,7 +1619,7 @@ export function registerAgnes(
         // Input targets the existing pinned session; generation publication cannot block control.
         const seq = await enqueueFollowUp(cx, entry, kind, c.conn, {
           content: await resolvePromptReferences(entry.session, payload.content as never, payload.references),
-          actor: connActor(c.conn),
+          actor: await authenticatedInputActor(c.conn, entry.key, cx.resolveActor),
           kind: kind === 'steer' ? 'steer' : 'follow_up',
           commandId,
           admissionId,
@@ -1683,6 +1686,7 @@ export function registerAgnes(
           forkDirectories(payload.additionalDirectories),
         )
       case 'jobs.enqueue': {
+        checkPermissionTurn(String(payload.sessionKey), cx.registry.permissionScope ?? cx.registry)
         if (!cx.jobs) throw rpcError('CAPABILITY_DENIED', { method: 'jobs.enqueue' })
         return { result: await cx.jobs.enqueue(payload, { local: c.conn.authKind === 'local' }) }
       }
@@ -1834,22 +1838,9 @@ export function registerAgnes(
     generation?: number,
   ): Promise<Ack> => {
     const sessionId = String(payload.sessionId ?? payload.sessionKey ?? `command:${commandId}`)
-    if (
-      kind === 'control' ||
-      kind === 'editQueued' ||
-      kind === 'steer' ||
-      kind === 'followUp' ||
-      kind === 'sendNow' ||
-      kind === 'removeQueued' ||
-      kind === 'compact' ||
-      kind === 'undo' ||
-      kind === 'fork' ||
-      kind === 'setToolFilter' ||
-      kind === 'jobs.enqueue'
-    )
-      requireOwner(`submit.${kind}`, sessionId, c)
     const guard = () => {
       requireOwner(`submit.${kind}`, sessionId, c)
+      if (kind === 'jobs.enqueue') checkPermissionTurn(sessionId, cx.registry.permissionScope ?? cx.registry)
       generationGuard(sessionId, generation)()
     }
     guard()

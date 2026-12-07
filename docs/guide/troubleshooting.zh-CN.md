@@ -42,7 +42,7 @@ Web 会话诊断 ZIP 会遮盖云 Key 和云连接路径里的票据段，导出
 | `--model` 返回 `E_MODEL_UNSUPPORTED` | 运行中的配置没有该 route/model。若错误说明改动需重启后台才生效，说明账户或模型改动以 `restart-required` 保存：运行 `agh daemon stop` 后重试，下一条命令会以已保存的配置启动后台。否则运行 `agh doctor provider` 并选择列出的路由 |
 | `COMPACTION_UNAVAILABLE` / 压缩后仍提示上下文已满 | 核对 `cost/ledger` 中 `purpose: compaction` 的实际模型与凭据；切换对话模型不会替换已经固定的压缩模型。当前内置预设未单独选择压缩模型时会跟随会话主模型；旧会话保留已有选择，可用 `session.setModel` 将 `compaction` 槽位改为可用的文本模型后重试，或修正默认模型后新建会话。诊断包里的 `TRANSPORT` 本身不能确定 HTTP 错误原因 |
 | `TOOL_ARGS_INVALID` | 按错误中的参数路径补齐符合工具定义的参数再重试。`write` 必须同时传入 `path` 和 `content`；被拒绝的调用不会写文件 |
-| 输出以 `max_tokens` / `OUTPUT_LIMIT` 结束 | 模型回复达到输出额度，保留已生成文字、丢弃未完成的工具调用并停止本轮，不自动重试。可要求分步继续，或在 Provider 支持范围内配置 preset 的 `model.max_tokens`；这与输入上下文超限不同 |
+| 输出以 `max_tokens` / `OUTPUT_LIMIT` 结束 | Core 保留已有回复并丢弃未完成的调用。仅有文字或思考时，若上下文、预算和时间充足，且末尾仍有进展，可自动续写一次。若最终仍达上限，可要求分步继续，或调整 preset 的 `model.max_tokens`。 |
 | `RATE_LIMIT` / HTTP 429 | 模型服务返回限流错误，稍后重试；若持续出现，检查账号的服务限制或联系 Provider。该错误不能证明输入上下文或输出 token 超限 |
 | `CONFIG_CREDENTIAL_REJECTED` / 推理 HTTP 401 或 403 | 已保存的凭据被拒绝。已保存 API Key 的鉴权失败属于永久错误，不会自动重试或退避。点击**修复模型账户**进入对应账户，更正凭据或重新授权，测试并保存后，在同一会话发起新一轮即可，无需重启 daemon |
 | 读取文件后显示通用后台错误 | 保留诊断编号并匹配 daemon 审计记录。仅凭通用提示不能判定是 token 超限 |
@@ -94,6 +94,12 @@ Linux daemon 身份绑定 `/proc/sys/kernel/random/boot_id`、PID 与 `/proc/<pi
 带有 `kind: deferred-invocation-chain` 的 `E_LEDGER_INTEGRITY` 表示保存的延迟调用队列无法安全重建。错误包含 `sessionKey`、`lane`、`invocationId`、出错的 `seq` 和 `reason`：`previous-seq-mismatch`（前序记录断链）、`invocation-changed`（调用绑定变化或会话/分支不符）、`not-queued-first`（缺少最初的 queued 记录）、`terminal-reset`（已完成/失败的调用被再次使用）。队列会停止，绝不会静默跳过。
 
 停止使用受影响会话。保留错误并[导出会话记录](sessions.zh-CN.md)，停止本地服务并备份数据目录，再交由维护者诊断。查看该调用的工具回执，在人工向新会话提交工作前，先核对任何结果不明的外部操作。不要编辑或删除 ledger 行、重置终态调用或反复重试损坏队列。此版本没有自动修复命令；维护者指导下的恢复必须保留原始证据。
+
+## 恢复已隔离的 SQLite 数据库
+
+打开数据库时若提示需要离线恢复，先停止使用该数据目录的全部 daemon 和 worker。保全数据库、现有的 `-wal` 和 `-shm` 文件，以及同目录下对应的 `.fault-*` 取证副本。隔离标记位于数据库旁，文件名为 `.agnes-quarantine-` 加上规范路径中文件名的 UTF-8 字节的 SHA-256 小写十六进制值。
+
+将可信备份还原至独立目录，或在单独副本上恢复。对恢复的副本执行 SQLite 的 `PRAGMA integrity_check`，确认唯一结果为 `ok`，并核实会话历史和最后一次已提交写入。保持所有写入方停止，安装已验证的数据库及匹配的附属文件，仅移除对应的隔离标记，再启动一个写入方。保留原始取证材料以备调查。
 
 ## 检查运行状态与版本
 

@@ -35,10 +35,15 @@ export const STEP_CAP_MAX = 1000
 export const validStepCap = (n: unknown): n is number =>
   typeof n === 'number' && Number.isInteger(n) && n >= 1 && n <= STEP_CAP_MAX
 
+type StepCap = { maxSteps: number; wrapUpOnMaxSteps?: boolean }
+const wrapUpCaps = new WeakMap<TurnMemory, boolean>()
+export const wrapUpEnabled = (s: SessionImpl) =>
+  (s.turn && wrapUpCaps.get(s.turn)) ?? s.preset.budget.wrapUpOnMaxSteps ?? false
+
 export function stepCapEvent(
   type: typeof INBOX_STEP_CAP_EVENT | typeof TURN_STEP_CAP_EVENT,
   actor: Actor,
-  data: { itemId: string; maxSteps: number } | { turn: number; maxSteps: number },
+  data: ({ itemId: string } | { turn: number }) & StepCap,
 ): EventInput {
   return { type, origin: 'system', trust: 'trusted', actor, data, ignorable: true }
 }
@@ -48,14 +53,14 @@ export function effectiveMaxSteps(preset: number | null, cap: number | undefined
   return cap === undefined ? preset : preset === null ? cap : Math.min(preset, cap)
 }
 
-type Row = { itemId?: unknown; turn?: unknown; maxSteps?: unknown }
+type Row = { itemId?: unknown; turn?: unknown; maxSteps?: unknown; wrapUpOnMaxSteps?: unknown }
 
 async function readCap(
   s: SessionImpl,
   type: string,
   range: { fromSeq: Seq } | undefined,
   matches: (row: Row) => boolean,
-): Promise<number | undefined> {
+): Promise<StepCap | undefined> {
   let toSeq: Seq | undefined
   for (;;) {
     const rows = await s.d.log.scan({
@@ -68,9 +73,15 @@ async function readCap(
     for (const event of rows) {
       const data = (event.data ?? {}) as Row
       if (!matches(data)) continue
-      if (!validStepCap(data.maxSteps))
+      if (
+        !validStepCap(data.maxSteps) ||
+        (data.wrapUpOnMaxSteps !== undefined && typeof data.wrapUpOnMaxSteps !== 'boolean')
+      )
         throw new CoreError('E_ENVELOPE', 'stored per-turn step cap is invalid')
-      return data.maxSteps
+      return {
+        maxSteps: data.maxSteps,
+        ...(typeof data.wrapUpOnMaxSteps === 'boolean' ? { wrapUpOnMaxSteps: data.wrapUpOnMaxSteps } : {}),
+      }
     }
     const oldest = rows.at(-1)
     if (rows.length < SCAN_PAGE_MAX || !oldest || oldest.seq <= 1) return undefined
@@ -90,8 +101,11 @@ export async function inboxTurnCaps(s: SessionImpl, itemId: string) {
   return { stepCap: await inboxStepCap(s, itemId), timeLimit: await inboxTimeLimit(s, itemId) }
 }
 
-export function applyTurnCaps(turn: TurnMemory, stepCap: number | undefined, timeLimit?: TurnTimeLimit) {
-  if (stepCap !== undefined) turn.maxStepsCap = stepCap
+export function applyTurnCaps(turn: TurnMemory, stepCap: StepCap | undefined, timeLimit?: TurnTimeLimit) {
+  if (stepCap !== undefined) {
+    turn.maxStepsCap = stepCap.maxSteps
+    if (stepCap.wrapUpOnMaxSteps !== undefined) wrapUpCaps.set(turn, stepCap.wrapUpOnMaxSteps)
+  }
   setTurnTimeLimit(turn, timeLimit)
 }
 
@@ -110,9 +124,22 @@ export function turnMaxSteps(s: SessionImpl): number | null {
 
 /** What a queued input may carry for the one turn it opens; refused before the inbox changes. */
 export function validateTurnOverrides(
-  msg: Pick<EnqueueMsg, 'budget' | 'hardBudget' | 'maxSteps' | 'timeLimitMs'>,
+  msg: Pick<
+    EnqueueMsg,
+    'budget' | 'hardBudget' | 'maxSteps' | 'timeLimitMs' | 'hardTimeLimit' | 'wrapUpOnMaxSteps'
+  >,
   target: string,
 ): void {
+  if (
+    msg.hardTimeLimit !== undefined &&
+    (typeof msg.hardTimeLimit !== 'boolean' || msg.timeLimitMs === undefined)
+  )
+    throw new CoreError('E_ENVELOPE', 'hard time limit requires a prompt time limit')
+  if (
+    msg.wrapUpOnMaxSteps !== undefined &&
+    (typeof msg.wrapUpOnMaxSteps !== 'boolean' || msg.maxSteps === undefined)
+  )
+    throw new CoreError('E_ENVELOPE', 'prompt wrap-up requires a prompt step cap')
   if (msg.hardBudget !== undefined && (msg.hardBudget !== true || msg.budget === undefined))
     throw new CoreError('E_ENVELOPE', 'hard budget requires a credit ceiling')
   if (msg.budget !== undefined) {
@@ -143,7 +170,16 @@ export function validateTurnOverrides(
 export function inboxOverrideEvents(
   actor: Actor,
   itemId: string,
-  msg: Pick<EnqueueMsg, 'budget' | 'hardBudget' | 'maxSteps' | 'timeLimitMs' | 'deliveredBy'>,
+  msg: Pick<
+    EnqueueMsg,
+    | 'budget'
+    | 'hardBudget'
+    | 'maxSteps'
+    | 'timeLimitMs'
+    | 'hardTimeLimit'
+    | 'wrapUpOnMaxSteps'
+    | 'deliveredBy'
+  >,
   now: number,
 ): EventInput[] {
   const deliveredBy = deliverer(msg.deliveredBy)
@@ -160,7 +196,13 @@ export function inboxOverrideEvents(
         ]),
     ...(msg.maxSteps === undefined
       ? []
-      : [stepCapEvent(INBOX_STEP_CAP_EVENT, actor, { itemId, maxSteps: msg.maxSteps })]),
+      : [
+          stepCapEvent(INBOX_STEP_CAP_EVENT, actor, {
+            itemId,
+            maxSteps: msg.maxSteps,
+            ...(msg.wrapUpOnMaxSteps === undefined ? {} : { wrapUpOnMaxSteps: msg.wrapUpOnMaxSteps }),
+          }),
+        ]),
     ...(msg.timeLimitMs === undefined
       ? []
       : [
@@ -168,6 +210,7 @@ export function inboxOverrideEvents(
             itemId,
             timeLimitMs: msg.timeLimitMs,
             deadlineAt: now + msg.timeLimitMs,
+            ...(msg.hardTimeLimit ? { hardTimeLimit: true } : {}),
           }),
         ]),
   ]
@@ -177,12 +220,12 @@ export function turnOverrideEvents(
   actor: Actor,
   turn: number,
   budget: InboxBudgetOverride | undefined,
-  stepCap: number | undefined,
+  stepCap: StepCap | undefined,
   timeLimit?: TurnTimeLimit,
 ): EventInput[] {
   return [
     ...(budget === undefined ? [] : [budgetOverrideEvent(TURN_BUDGET_EVENT, actor, { turn, ...budget })]),
-    ...(stepCap === undefined ? [] : [stepCapEvent(TURN_STEP_CAP_EVENT, actor, { turn, maxSteps: stepCap })]),
+    ...(stepCap === undefined ? [] : [stepCapEvent(TURN_STEP_CAP_EVENT, actor, { turn, ...stepCap })]),
     ...(timeLimit === undefined
       ? []
       : [timeLimitEvent(TURN_TIME_LIMIT_EVENT, actor, { turn, ...timeLimit })]),

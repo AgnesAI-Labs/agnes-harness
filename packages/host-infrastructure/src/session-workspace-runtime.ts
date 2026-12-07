@@ -14,7 +14,7 @@ import type {
   WorkspaceInvocationSource,
 } from '@agnes/core'
 import { createWorkspaceInvocationPort } from '@agnes/core'
-import type { HookInvocationSnapshot, SandboxProcess } from '@agnes/extension-api'
+import { type HookInvocationSnapshot, type SandboxProcess, supportsBoundCreate } from '@agnes/extension-api'
 import { withSessionFileAccess } from '@agnes/host-common/session-file-access'
 import {
   assertWorkspaceBinding,
@@ -35,7 +35,7 @@ export type WorkspaceRuntimeResource = Readonly<{ close(): Promise<void> | void 
 export type SessionWorkspaceRuntime = Readonly<{
   binding: WorkspaceBinding
   /** Production callback verifies durable execution evidence before opening a session. */
-  verifySession?(key: string): Promise<void>
+  verifySession?(key: string, temporary?: boolean): Promise<void>
   root: string
   fs: FsOps
   /** Host-only fenced operations available on production runtimes. */
@@ -73,7 +73,7 @@ export type SessionWorkspaceRuntimeFactoryInput = Readonly<{
   binding: WorkspaceBinding
   allowsUnconfined?: boolean
   /** Production callback verifies durable execution evidence before opening a session. */
-  verifySession?(key: string): Promise<void>
+  verifySession?(key: string, temporary?: boolean): Promise<void>
   invocation?: WorkspaceInvocationPort
   signal?: AbortSignal
   openWorkspace(binding: WorkspaceBinding): Promise<WorkspaceRuntimeHandle>
@@ -471,7 +471,8 @@ export class SessionWorkspaceRuntimeTable implements ChildWorkspaceRuntimePort {
       fs: {
         ...(authorizeWrite
           ? {
-              authorizeWrite: (path: string) => withAccess(() => authorizeWrite.call(writeAuthority, path)),
+              authorizeWrite: (path: string, createTarget?: string | null) =>
+                withAccess(() => authorizeWrite.call(writeAuthority, path, createTarget)),
             }
           : {}),
         ...(writeAuthority.authorizeRemove
@@ -492,8 +493,14 @@ export class SessionWorkspaceRuntimeTable implements ChildWorkspaceRuntimePort {
                 withAccess(() => runtime.fs.preflight!(path, mode)),
             }
           : {}),
+        ...(runtime.fencedFs?.withReviewedResources
+          ? {
+              withReviewedResources: runtime.fencedFs.withReviewedResources.bind(runtime.fencedFs),
+            }
+          : {}),
         ...(runtime.fencedFs
           ? {
+              resolveResource: (path: string) => withAccess(() => runtime.fencedFs!.canonicalize(path)),
               isConfigPath: (path: string) => withAccess(() => runtime.fencedFs!.isConfigPath(path)),
             }
           : {}),
@@ -504,6 +511,23 @@ export class SessionWorkspaceRuntimeTable implements ChildWorkspaceRuntimePort {
               : runtime.fs.read(path, opts),
           ),
         write: (path, data) => withAccess(() => runtime.fs.write(path, data)),
+        ...(runtime.fs.readVersioned
+          ? {
+              readVersioned: (path: string, limit?: number) =>
+                withAccess(() => runtime.fs.readVersioned!(path, limit)),
+            }
+          : {}),
+        ...(runtime.fs.writeVersioned
+          ? {
+              bindsCreatePath: supportsBoundCreate(runtime.fs),
+              writeVersioned: (
+                path: string,
+                data: Uint8Array,
+                expected: string | null,
+                lexicalPath?: string,
+              ) => withAccess(() => runtime.fs.writeVersioned!(path, data, expected, lexicalPath)),
+            }
+          : {}),
         ...(runtime.fs.create
           ? { create: (path: string, data: Uint8Array) => withAccess(() => runtime.fs.create!(path, data)) }
           : {}),

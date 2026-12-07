@@ -16,6 +16,7 @@ import type { SentReport } from './stamp.js'
 // wire and does not get to claim how it was recovered.
 export type WireEvent =
   | Exclude<InferenceEvent, { type: 'sent' } | { type: 'deviation' } | { type: 'toolcall_end' }>
+  | (Extract<InferenceEvent, { type: 'error' }> & { dispatched: false })
   | { type: 'toolcall_end'; call: ToolCall }
 
 export type AdapterStreamOptions = {
@@ -26,6 +27,7 @@ export type AdapterStreamOptions = {
   reportRequest?: (body: unknown, attemptId?: string) => Promise<void>
   reportAttempt?: (event: import('@agnes/extension-api').ModelAdapterAttemptObservation) => Promise<void>
   signal: AbortSignal
+  inputTokens?: number
   toolNames: string[]
   /** A caller can disable this call's retries, but cannot increase the adapter's retry budget. */
   retry?: false

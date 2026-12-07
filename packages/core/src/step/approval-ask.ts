@@ -1,5 +1,6 @@
 import type { JsonValue } from '@agnes/protocol'
 import type { SessionImpl } from './session.js'
+import { turnRefusesApproval } from './turn-restore.js'
 
 type Risk = 'budget' | 'destructive' | 'always' | 'unknown'
 const RANK: Record<Risk, number> = { budget: 0, destructive: 1, always: 2, unknown: 2 }
@@ -37,11 +38,11 @@ export async function hookedAsk<A extends { summary: string; risk: Risk }>(
   rewrite?: AskRewrite
 }> {
   const answer =
-    hooked && s.hooks.approvalRequest
+    hooked && !turnRefusesApproval(s.turn) && s.hooks.approvalRequest
       ? await s.hooks.approvalRequest({
           request: {
             tool,
-            argv,
+            argv: structuredClone(argv),
             risk: asked.risk === 'unknown' ? 'always' : asked.risk,
             actor: s.d.actor,
             summary: asked.summary,

@@ -22,8 +22,8 @@ import type {
 import { unavailableDecisions, unavailableProjections } from '@agnes/extension-api'
 import type { Actor } from '@agnes/protocol'
 import type { CheckpointWorkspaceContext, WorkspaceHookSandbox } from '../workspace/runtime.js'
+import { checkpointedFiles } from './checkpointed-files.js'
 import { ToolEffectScope } from './effect-scope.js'
-import { assertNotDenied, FS_DENIED, isDenial } from './fs-guard.js'
 import type { RejectedBeforeEffectError } from './tool-dispatch.js'
 import type { SeamRuntime } from './wrap.js'
 
@@ -197,10 +197,12 @@ export type ChildrenFactory = {
  * message carries it. Core checks that before a session opens and refuses to open one otherwise.
  */
 export type FsOps = {
+  withReviewedResources?<T>(resources: ReadonlyMap<string, string>, run: () => Promise<T>): Promise<T>
   /** Host-owned admission for bounded native writes; never grants an arbitrary filesystem path. */
-  authorizeWrite?(path: string): Promise<void>
+  authorizeWrite?(path: string, createTarget?: string | null): Promise<void>
   authorizeRemove?(path: string, opts?: { recursive?: boolean }): Promise<void>
   rm?(path: string, opts?: { recursive?: boolean }): Promise<void>
+  resolveResource?(path: string): Promise<string | undefined>
   preflight?(path: string, mode: 'read' | 'write'): Promise<void>
   /**
    * Whether the path, resolved through symlinks, names an agh configuration or instruction file:
@@ -210,12 +212,22 @@ export type FsOps = {
   isConfigPath?(path: string): Promise<boolean>
   read(path: string, opts?: { offset?: number; limit?: number }): Promise<Uint8Array>
   write(path: string, data: Uint8Array | string): Promise<void>
+  readVersioned?(path: string, limit?: number): Promise<{ bytes: Uint8Array; version: string }>
+  readonly bindsCreatePath?: boolean
+  writeVersioned?(
+    path: string,
+    data: Uint8Array,
+    expected: string | null,
+    lexicalPath?: string,
+  ): Promise<string>
   create?(path: string, data: Uint8Array): Promise<{ size: number; sha256: string }>
   list(path: string): Promise<FsEntry[]>
   stat(path: string): Promise<FsStat>
 }
 
 export type ToolContextDeps = {
+  boundResources?: ReadonlyMap<string, string>
+  lexicalPaths?: ReadonlyMap<string, string>
   decisions?: import('@agnes/extension-api').DecisionPort
   sessionKey: string
   lane: string
@@ -301,45 +313,15 @@ export function buildToolContext(
     turnTimeLimit?: { timeLimitMs: number; deadlineAt: number }
   },
 ): ToolContext {
-  const stepId = `${d.turn}/${d.step}`
   const publicFetch = d.publicFetch
   // Every call gets one: a memory write and a Host-owned port can both prove a refusal before effect.
   const effects = new ToolEffectScope()
-  // The checkpoint taken before each write of this call, so a receipt can name what restores it.
-  const checkpoints = new Map<string, string>()
+  const { checkpoints, checkpointWrite, workspaceFiles, writeVersioned } = checkpointedFiles(
+    d,
+    effects,
+    call.signal,
+  )
   const memory = d.memory
-  // Ask the Host about the path before snapshotting it. A missing file may be created,
-  // while an unavailable checkpoint stops the write so its old bytes remain recoverable.
-  const checkpointWrite = async (path: string, attestPolicy: boolean) => {
-    try {
-      await assertNotDenied(d.fsOps, path)
-      await d.fsOps.preflight?.(path, 'write')
-      await d.fsOps.authorizeWrite?.(path)
-    } catch (error) {
-      if (attestPolicy && isDenial(error))
-        effects.reject({
-          code: FS_DENIED,
-          message:
-            (error instanceof Error && error.message) || 'E_FS_DENIED: filesystem write denied by policy',
-          path,
-        })
-      throw error
-    }
-    effects.beginEffect()
-    const snap = await d.runtime.checkpointSnapshot([path], stepId, d.workspace?.checkpoint, d.sessionKey)
-    if (!snap.ok) throw new CoreError('E_SEAM_MISSING', `checkpoint unavailable: ${snap.reason}`, { path })
-    checkpoints.set(path, snap.id)
-  }
-  const workspaceFiles: FsOps = {
-    read: (path, opts) => d.fsOps.read(path, opts),
-    // A custom provider can perform its own mutation before delegating to the workspace.
-    write: async (path, data) => {
-      await checkpointWrite(path, !memory || memory.trustedProvider === true)
-      return d.fsOps.write(path, data)
-    },
-    list: (path) => d.fsOps.list(path),
-    stat: (path) => d.fsOps.stat(path),
-  }
   let approvalRequested = false
   const memorySource = Object.freeze({ sessionKey: d.sessionKey, turn: d.turn, toolUseId: call.toolUseId })
   const files: MemoryFilePort = memory
@@ -745,7 +727,7 @@ export function buildToolContext(
   }
   const proof = memory?.refusedBeforeEffect
   const refuseMemory = proof ? (error: unknown) => proof(error, memorySource) : undefined
-  const write = (run: () => Promise<void>) =>
+  const write = <T>(run: () => Promise<T>) =>
     effects.write(
       () =>
         memory?.readOnly
@@ -753,6 +735,7 @@ export function buildToolContext(
           : run(),
       refuseMemory,
     )
+  const resource = (path: string) => d.boundResources?.get(path) ?? path
   const remove = files.remove?.bind(files)
   const replaceExact = files.replaceExact?.bind(files)
   return effects.bind({
@@ -760,33 +743,49 @@ export function buildToolContext(
     ...effects.guard(context, ['exec', 'requestCompaction']),
     ...(files.recall ? { memory: Object.freeze({ recall: (query) => files.recall!(query) }) } : {}),
     fs: {
-      read: (path, options) => files.read(path, options),
-      write: (path, content) => write(() => files.write(path, content)),
+      read: (path, options) => files.read(resource(path), options),
+      write: (path, content) => write(() => files.write(resource(path), content)),
+      ...(files.readVersioned
+        ? { readVersioned: (path: string, limit?: number) => files.readVersioned!(resource(path), limit) }
+        : {}),
+      ...(files.writeVersioned
+        ? {
+            bindsCreatePath: true,
+            writeVersioned: (path: string, data: Uint8Array, expected: string | null, lexicalPath?: string) =>
+              write(() => writeVersioned(files, path, data, expected, lexicalPath)),
+          }
+        : {}),
       ...(d.fsOps.create
         ? {
             create: (path: string, data: Uint8Array) =>
               effects.write(async () => {
                 const bytes = data.slice()
-                await checkpointWrite(path, true)
+                await checkpointWrite(resource(path), true)
                 call.signal.throwIfAborted()
-                return d.fsOps.create!(path, bytes)
+                return d.fsOps.create!(resource(path), bytes)
               }),
           }
         : {}),
-      list: (path) => files.list(path),
-      stat: (path) => files.stat(path),
-      ...(files.revision ? { revision: (path: string) => files.revision!(path) } : {}),
-      ...(remove ? { remove: (path: string) => write(() => remove(path)) } : {}),
+      list: (path) => files.list(resource(path)),
+      stat: (path) => files.stat(resource(path)),
+      ...(d.boundResources || files.resolveResource
+        ? {
+            resolveResource: async (path: string) =>
+              d.boundResources?.get(path) ?? files.resolveResource?.(path),
+          }
+        : {}),
+      ...(files.revision ? { revision: (path: string) => files.revision!(resource(path)) } : {}),
+      ...(remove ? { remove: (path: string) => write(() => remove(resource(path))) } : {}),
       ...(memory && 'root' in memory.session && typeof memory.session.root === 'string'
         ? { [Symbol.for('agnes.fs.memoryRoot')]: memory.session.root }
         : {}),
       ...(replaceExact
         ? {
             replaceExact: (path: string, oldText: string, newText: string) =>
-              write(() => replaceExact(path, oldText, newText)),
+              write(() => replaceExact(resource(path), oldText, newText)),
           }
         : {}),
-      checkpointOf: (path) => checkpoints.get(path),
+      checkpointOf: (path) => checkpoints.get(resource(path)),
     },
     net: effects.guard(context.net),
     sandbox: effects.guard(context.sandbox, ['openProcess']),

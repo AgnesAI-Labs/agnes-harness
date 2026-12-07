@@ -1,10 +1,11 @@
-import type { Bytes, ToolResult } from '@agnes/extension-api'
+import { type Bytes, supportsBoundCreate, type ToolResult } from '@agnes/extension-api'
 import { defineTool } from '@agnes/plugin-runtime'
 import type { LspSessions } from '../../../lsp/src/registry.js'
 import type { FileChangeRecorder } from '../file-change.js'
 import { fsFailure, notObservedText } from '../guards/feedback.js'
 import { withFileLock } from '../guards/mutation-queue.js'
 import { ABSENT, observe, observedVersion, UNKNOWN_VERSION, versionOf } from '../guards/observed.js'
+import { osWriteFailure } from '../guards/os-write-errors.js'
 import { looksTruncated } from '../guards/truncation.js'
 import { usesCrlf, writeContent } from '../line-endings.js'
 import { normalizeWorkspacePath } from '../paths.js'
@@ -36,16 +37,23 @@ export function createWriteTool(record?: FileChangeRecorder, lsp?: LspSessions) 
     execute: async (args, ctx): Promise<ToolResult> => {
       // Keyed on the resolved path rather than on the argument: `a.ts` and `/work/proj/a.ts` are one
       // file, and two spellings taking two locks is the same as taking no lock at all.
-      const abs = normalizeWorkspacePath(args.path, ctx.cwd).abs
+      const resource = await ctx.fs.resolveResource?.(args.path)
+      const abs = resource ?? normalizeWorkspacePath(args.path, ctx.cwd).abs
+      const target = resource ?? args.path
       const wrote: { text?: string } = {}
       const result = await withFileLock<ToolResult>(abs, async () => {
         let old = ''
         let oldBytes: Bytes = new Uint8Array()
+        let currentVersion: string | undefined
+        let writtenVersion: string
         let existed = true
         try {
-          oldBytes = await ctx.fs.read(args.path)
+          const read = await ctx.fs.readVersioned?.(target)
+          currentVersion = read?.version
+          oldBytes = read?.bytes ?? (await ctx.fs.read(target))
           old = dec.decode(oldBytes)
         } catch (e) {
+          if (e instanceof TypeError) throw e
           // Only "the file is not there" means a new file. A permission error, a directory, or a
           // refusal from the sandbox arriving here as "no previous content" would switch the
           // truncation guard off on precisely the reads that failed for a reason, and the overwrite
@@ -67,21 +75,24 @@ export function createWriteTool(record?: FileChangeRecorder, lsp?: LspSessions) 
             details: { code: 'FS_NOT_OBSERVED', path: args.path },
           }
         if (seen !== undefined) {
-          const now = existed ? await versionOf(ctx, args.path, oldBytes, MAX_READ_BYTES) : ABSENT
-          // No version to name (the file system could not say) is not a change.
-          if (seen !== UNKNOWN_VERSION && now !== undefined && now !== seen)
+          const now = existed
+            ? seen.startsWith('sha256:')
+              ? await versionOf(ctx, target, oldBytes, MAX_READ_BYTES)
+              : (currentVersion ?? (await versionOf(ctx, target, oldBytes, MAX_READ_BYTES)))
+            : ABSENT
+          if (seen === UNKNOWN_VERSION || now === undefined || now !== seen)
             return {
               content: [
                 {
                   type: 'text',
-                  text: `write refused (stale read): ${args.path} changed after you last read it - another session, a shell command or an external process modified it, and writing now would discard those changes. Read the file again, merge your intended change into the current content, then write; or use edit to change only the part you mean to.`,
+                  text: `write refused (stale read): ${args.path} ${seen === UNKNOWN_VERSION || now === undefined ? 'could not be verified since you last read it' : 'changed after you last read it'} - another session, a shell command or an external process modified it, and writing now would discard those changes. Read the file again, merge your intended change into the current content, then write; or use edit to change only the part you mean to.`,
                 },
               ],
               isError: true,
               details: { code: 'FS_STALE_VERSION', path: args.path },
             }
         }
-        const content = writeContent(args.path, args.content, old)
+        const content = writeContent(target, args.content, old)
         const after = enc.encode(content)
         const t = looksTruncated(old, content, { allowShrink: args.allowShrink === true })
         if (t.truncated)
@@ -101,8 +112,56 @@ export function createWriteTool(record?: FileChangeRecorder, lsp?: LspSessions) 
             details: { code: 'FS_TRUNCATION_GUARD' },
           }
         try {
-          await ctx.fs.write(args.path, after)
+          if (!ctx.fs.writeVersioned || (existed && currentVersion === undefined))
+            return {
+              isError: true,
+              content: [
+                {
+                  type: 'text',
+                  text: 'Verified write unavailable on this filesystem. Read the file again using a provider that supports conditional writes.',
+                },
+              ],
+              details: { code: 'FS_STALE_VERSION', path: args.path },
+            }
+          writtenVersion =
+            !existed && resource !== undefined && supportsBoundCreate(ctx.fs)
+              ? await ctx.fs.writeVersioned(target, after, null, args.path)
+              : await ctx.fs.writeVersioned(existed ? target : args.path, after, currentVersion ?? null)
         } catch (e) {
+          const code = (e as { code?: string } | null)?.code
+          const uncertain = ['ESTALE', 'EEXIST', 'ENOENT', 'FS_WRITE_OUTCOME_UNKNOWN'].includes(code ?? '')
+          if (uncertain) observe(ctx.session.key, abs, UNKNOWN_VERSION)
+          if (ctx.signal.aborted || e instanceof TypeError) throw e
+          if (code === 'FS_STALE_VERSION')
+            return {
+              isError: true,
+              content: [
+                {
+                  type: 'text',
+                  text: 'File changed during write admission. Read the file again and merge the current content.',
+                },
+              ],
+              details: { code: 'FS_STALE_VERSION', path: args.path },
+            }
+          if (uncertain) {
+            const cause = (e as { cause?: { code?: unknown } }).cause?.code
+            return {
+              isError: true,
+              content: [
+                {
+                  type: 'text',
+                  text: 'Write outcome unknown. Verify file state and any renamed file before retrying.',
+                },
+              ],
+              details: {
+                code: 'FS_WRITE_OUTCOME_UNKNOWN',
+                path: args.path,
+                ...(typeof cause === 'string' && /^E[A-Z0-9_]{1,32}$/.test(cause) ? { errno: cause } : {}),
+              },
+            }
+          }
+          const refused = osWriteFailure(e, args.path)
+          if (refused) return refused
           // A file the fence lets the model read but not replace fails here, not at the read above.
           // Left to propagate, a refusal that wrote nothing would reach the model as a call whose
           // outcome is unknown, and nothing in it would say the policy said no.
@@ -114,7 +173,7 @@ export function createWriteTool(record?: FileChangeRecorder, lsp?: LspSessions) 
             await record(
               {
                 operation: 'write',
-                path: args.path,
+                path: target,
                 before: oldBytes,
                 after,
                 existed,
@@ -126,11 +185,7 @@ export function createWriteTool(record?: FileChangeRecorder, lsp?: LspSessions) 
             ctx.log.warn('File review receipt unavailable', { operation: 'write' })
           }
         // What was just written is what this session now knows of the file.
-        observe(
-          ctx.session.key,
-          abs,
-          (await versionOf(ctx, args.path, after, MAX_READ_BYTES)) ?? UNKNOWN_VERSION,
-        )
+        observe(ctx.session.key, abs, (await versionOf(ctx, target, after, MAX_READ_BYTES)) ?? writtenVersion)
         wrote.text = content
         return {
           content: [

@@ -68,7 +68,10 @@ describe('web_fetch tool', () => {
       truncation: { bytes: true, decoded: false },
     })
     const output = await webFetchTool.execute({ url: 'https://example.com' }, ctx)
-    expect(output.details).toMatchObject({ truncated: true, truncation: { bytes: true, output: true } })
+    expect(output.details).toMatchObject({
+      truncated: true,
+      truncation: { bytes: true, decoded: false, output: true },
+    })
     const text = output.content
       .filter((v) => v.type === 'text')
       .map((v) => v.text)
@@ -83,6 +86,15 @@ describe('web_fetch tool', () => {
       tail = text.slice(note.index + note[0].length)
     const ref = output.content.find((block) => block.type === 'ref')
     expect(output.structured).toEqual({
+      ...(fail
+        ? {}
+        : {
+            total_bytes: expect.any(Number),
+            offset: 0,
+            length: expect.any(Number),
+            next_cursor: expect.any(Number),
+            artifact_uri: expect.stringMatching(/^artifact:\/\//),
+          }),
       truncation: {
         totalBytes: Number(note[1]),
         totalLines: Number(note[2]),

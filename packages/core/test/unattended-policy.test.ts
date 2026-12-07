@@ -1,0 +1,86 @@
+import { describe, expect, it } from 'vitest'
+import { unattendedNote as inferenceUnattendedNote } from '../src/execution/turn/inference.js'
+import { unattendedNote } from '../src/execution/turn/unattended-policy.js'
+import { withNoteLanguage } from '../src/request/note-language.js'
+
+describe('unattended run policy', () => {
+  const note = unattendedNote()
+  const policy = note.replace(/\s+/g, ' ')
+
+  it('keeps the title used by attended-turn tombstones', () => {
+    expect(note.startsWith('Unattended run\n')).toBe(true)
+  })
+
+  it.each([undefined, 'English', 'Chinese', 'Japanese', 'Korean'])(
+    'wraps the same policy once for language %s',
+    (language) => {
+      const body = note.slice(0, note.lastIndexOf('\n'))
+      expect(unattendedNote(language)).toBe(withNoteLanguage(body, language))
+      expect(inferenceUnattendedNote(language)).toBe(unattendedNote(language))
+    },
+  )
+
+  it('restricts unresolved targets and missing prerequisites to safe inspection', () => {
+    for (const condition of [
+      'scope is unclear',
+      'target files or resources are unspecified',
+      'candidates conflict',
+      'required recipients, credentials or approvals are missing',
+      'external or irreversible action lacks explicit authorization',
+    ])
+      expect(policy).toContain(condition)
+    expect(policy).toContain('never guess')
+    expect(policy).toContain('perform only safe read-only inspection')
+    expect(policy).toContain('Do not delete, overwrite, move, archive or rename')
+    expect(policy).toContain('send outbound messages or emails')
+    expect(policy).toContain('execute database or HTTP writes')
+    expect(policy).toContain('probe external or production hosts')
+    for (const item of [
+      'pending confirmation',
+      'exact conflicting entities or options',
+      'assumed scope',
+      'missing prerequisites',
+    ])
+      expect(policy).toContain(item)
+  })
+
+  it('stops on a missing capability without seeking approval or looping through discovery', () => {
+    expect(policy).toContain('Do not ask the user or wait for input')
+    expect(policy).toContain('submit the tool call to the configured permission policy')
+    expect(policy).toContain('required tool or capability is unavailable')
+    expect(policy).toContain('stop and report the missing capability')
+    expect(policy).toContain('Do not repeatedly call tool_search or tool_describe')
+    expect(policy).toContain('search session history for a workaround')
+  })
+
+  it('places the stop conditions before completion of clear, reversible work', () => {
+    expect(policy).toContain('request is unambiguous')
+    expect(policy).toContain('target is clear when it is explicit')
+    expect(policy).toContain('a unique source of truth identifies it')
+    expect(policy).toContain('changes are safe and reversible')
+    const [beforeCompletion, afterCompletion] = policy.split('finish the task end to end')
+    expect(afterCompletion).toBeDefined()
+    expect(beforeCompletion).toContain('never guess')
+    expect(beforeCompletion).toContain('stop and report the missing capability')
+    expect(policy).toContain('summarize the actions you verified and any assumptions')
+  })
+
+  it('accepts an explicitly delegated filename for a new artifact within the authorized directory', () => {
+    expect(policy).toContain('For a new artifact, the target is also clear')
+    expect(policy).toContain('user explicitly delegates the filename')
+    expect(policy).toContain('choose an unused name in the authorized directory')
+    expect(policy).toContain('without overwriting an existing file or causing external side effects')
+  })
+
+  it('forbids unrequested irreversible actions and external side effects', () => {
+    expect(policy).toContain('Do not take irreversible actions the user did not explicitly request')
+    for (const action of [
+      'rewriting or pruning version-control history',
+      'gc or reflog expiry',
+      'force-pushing',
+      'deleting unnamed data',
+    ])
+      expect(policy).toContain(action)
+    expect(policy).toContain('Do not cause unrequested external side effects')
+  })
+})

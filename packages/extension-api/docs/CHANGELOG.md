@@ -32,6 +32,14 @@ API additions require a minor version; removals or semantic changes require a ma
 - Persistence providers can record an unbounded child's admission reservation in
   `ChildTaskRecord.unboundedFloorMicro`. This optional field keeps the original
   grant available when another caller uses a different fan-out limit.
+- Tool providers can resolve a path and its default against their working directory
+  with `relativeTo: 'cwd'`. The built-in reader supplies source-derived lexical facts for
+  credentials masked on continuation pages. Core identifies its original
+  results with `builtinReadPage` on the result hook.
+- Projection readers can request a fresh current-lane replay with
+  `readOwn(name, { currentLaneOnly: true })`. Concurrent reads each observe the
+  ledger through the sequence they captured.
+
 - Managed input admission accepts a channel receipt (`ownerMessage`) or a turn end
   (`recoveryContinuation`). Callers with an unverified continuation receive
   `recoveryUnknown` with reason `recoveryUnverified`. `inputResult` reports
@@ -40,6 +48,30 @@ API additions require a minor version; removals or semantic changes require a ma
   with reason `legacySourceUnknown` have been removed. Supply a recorded receipt
   for owner text and start with fresh runtime data if it contains retired admissions.
 - Import the provider conformance runners from `@agnes/extension-api/testkit`.
+
+## 5.28.0
+
+- A registered `tool_result` handler can return a structured `reminder` with a reason code,
+  rule identifiers and an optional redaction flag. Core delivers fixed platform text after
+  the batch settles. A Host-granted `tool_call` timeout can now reach 3,500 ms.
+- Core supplies declared workspace paths to tool-call hooks and the registered tool's optional
+  `authenticationArgs` on result hooks, resolving declared paths during direct tool-call review.
+- Conditional creates can pass the original lexical path as the optional fourth argument to
+  `ToolContext.fs.writeVersioned`. The first argument identifies the resolved destination.
+  Memory file providers that delegate creates should forward both arguments to the workspace
+  port so it can verify the binding at the write. Existing three-argument calls remain supported.
+  Conditional writers can set `ToolContext.fs.bindsCreatePath` to advertise support for both
+  destination spellings even through wrappers. Workspace and memory adapters propagate this
+  capability. `supportsBoundCreate(fs)` recognizes the four-parameter `writeVersioned` method
+  on older hosts. Three-parameter create methods receive the lexical name.
+- The public `redactionEdits` and `redactionEditSteps` helpers return ordered source-coordinate
+  replacements, accept an optional scan limit and raise a `RangeError` when their redaction
+  index exceeds it. For page indexing, pass `{ secretsOnly: true }` as the third argument to
+  `redactionEdits` to retain secret spans in original text coordinates. ANSI formatting consumes
+  no secret spans.
+- `checkToolDef` accepts up to 32 top-level string fields annotated with `x-agnes-authentication`,
+  with names up to 64 UTF-16 code units.
+- `session.readImages` accepts an optional `max_edge` of 8 through 1456 pixels for each requested rendition.
 
 ## 5.27.0
 

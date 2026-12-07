@@ -46,6 +46,7 @@ import {
   SchedulesUpsertParams,
   SchedulesUpsertResult,
 } from './schedules.js'
+import { ScopedPromptRequest } from './scoped-prompt.js'
 import { validateExtensionCall } from './services.js'
 import { SessionIntegrityParams, SessionIntegrityStatus } from './session-integrity.js'
 import { SessionRuntimeDescriptor, SessionRuntimeParams } from './session-runtime.js'
@@ -107,6 +108,13 @@ export type MethodName =
   | '_agnes/v1/autoReview.save'
   | '_agnes/v1/systemPrompt.get'
   | '_agnes/v1/systemPrompt.save'
+  | '_agnes/v1/session.share.create'
+  | '_agnes/v1/session.share.open'
+  | '_agnes/v1/session.share.revoke'
+  | '_agnes/v1/session.share.audit'
+  | '_agnes/v1/session.resumePermission'
+  | '_agnes/v1/session.promptWithPermission'
+  | '_agnes/v1/session.treeUsage'
   | '_agnes/v1/session.factChain'
   | '_agnes/v1/managedInput.list'
   | '_agnes/v1/managedInput.get'
@@ -278,6 +286,13 @@ export const METHODS: Record<MethodName, MethodSpec> = {
   '_agnes/v1/systemPrompt.get': clientRequest(A.SystemPromptGetParams, A.SystemPromptSnapshot),
   '_agnes/v1/systemPrompt.save': clientRequest(A.SystemPromptSaveParams, A.SystemPromptSnapshot),
   '_agnes/v1/trace.clear': clientRequest(A.ModelRequestClearParams, A.ModelRequestClearResult),
+  '_agnes/v1/session.share.create': clientRequest(A.ShareCreateParams, A.ShareCreateResult),
+  '_agnes/v1/session.share.open': clientRequest(A.ShareOpenParams, A.ShareSnapshot),
+  '_agnes/v1/session.share.revoke': clientRequest(A.ShareRevokeParams, A.Empty),
+  '_agnes/v1/session.share.audit': clientRequest(A.SessionIdParams, A.ShareAuditResult),
+  '_agnes/v1/session.resumePermission': clientRequest(A.ResumePermissionParams, A.PermissionAdmission),
+  '_agnes/v1/session.promptWithPermission': clientRequest(ScopedPromptRequest, Acp.PromptResponse),
+  '_agnes/v1/session.treeUsage': clientRequest(A.SessionIdParams, A.TreeUsageResult),
   '_agnes/v1/session.factChain': clientRequest(A.FactChainParams, A.FactChainResult),
   '_agnes/v1/managedInput.list': clientRequest(A.ManagedInputListParams, A.ManagedInputListResult),
   '_agnes/v1/managedInput.get': clientRequest(A.ManagedInputGetParams, A.ManagedInputGetResult),

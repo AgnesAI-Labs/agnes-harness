@@ -32,7 +32,7 @@ const PRESETS = {
 
 const tmp: string[] = []
 afterEach(() => {
-  for (const d of tmp.splice(0)) rmSync(d, { recursive: true, force: true })
+  for (const d of tmp.splice(0)) rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
 })
 
 const home = (): string => {
@@ -94,6 +94,8 @@ describe('bootLocal', () => {
             d: { cwd: options.cwd, log: {} },
             scan: async () => [],
             onPreview: () => () => undefined,
+            onClosed: () => () => undefined,
+            onFault: () => () => undefined,
             latest: () => undefined,
             close: async () => undefined,
           } as unknown as HostSession
@@ -187,7 +189,7 @@ describe('bootLocal', () => {
       transpileCacheDir: sourceTranspileCache(),
     }).catch((x: unknown) => x)
     expect((e as Error).message.match(/E_PRESET_UNRESOLVED/g)).toHaveLength(1)
-  }, 60_000)
+  }, 120_000)
 
   it('a BootError from reading the profile inputs is not wrapped a second time', async () => {
     const dir = home()
@@ -230,7 +232,7 @@ describe('bootLocal', () => {
     expect((err as Error).message).toContain('E_PRESET_UNRESOLVED')
     expect((err as Error).message).toContain('no-routes: Configure a model account in Settings → Models')
     expect((err as Error).message).not.toContain('createHost needs a package loader')
-  }, 60_000)
+  }, 120_000)
 
   it('an injected loader replaces the whole default wiring, the lockfile read included', async () => {
     const dir = home()

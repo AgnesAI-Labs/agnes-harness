@@ -36,7 +36,7 @@ const CHAT = '@acme/fake-chat'
 const DESK = '@acme/desk'
 const STEP_MS = 60_000
 const channelImage = Buffer.from(
-  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+  'iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAAAAAA6mKC9AAAADUlEQVR4nGNgGAXIAAABEAABoJMRpQAAAABJRU5ErkJggg==',
   'base64',
 )
 const channelReport = Buffer.from('# Synthetic channel report\n')
@@ -260,7 +260,7 @@ export const main = {
 // The target service answers the test through request and reply files, and records its events.
 function deskSource(exchange: string) {
   return `
-import { appendFileSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs'
+import { appendFileSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 const exchange = ${JSON.stringify(exchange)}
 const pending = new Set()
@@ -275,6 +275,8 @@ async function answer(init, file) {
     reply(id, { ok: true, value: (await (op.startsWith('sessions.') ? init.sessions[op.slice(9)](...args) : init.channels[op](...args))) ?? null })
   } catch (error) {
     reply(id, { ok: false, error: { message: String(error?.message), data: error?.data } })
+  } finally {
+    rmSync(join(exchange, file), { force: true })
   }
 }
 export const main = {
@@ -923,6 +925,13 @@ it.skipIf(process.platform === 'win32')(
       await stop(running.daemon, running.exited)
       running = boot(root)
       client = await connect()
+      // The listener can be ready before the shared worker. Wait for a normal service read
+      // before exercising the synthetic request mailbox in the restarted process.
+      await client.request('_agnes/v1/extension.callScoped', {
+        extension,
+        service: 'channel.configuration',
+        input: {},
+      } as never)
       const afterRestart = await until(async () => {
         const value = await asDesk('pairing')
         return value.ok ? value : undefined

@@ -365,7 +365,7 @@ export class RemoteSession {
   }): Promise<{ reason: string; lastSeq: number; error?: unknown }> {
     const runNumber = ++this.runSeq
     const runId = `${this.key}#${runNumber}`
-    const onAbort = (): void => void this.link.command('abort', { runId })
+    const onAbort = (): void => void this.link.command('abort', { runId }).catch(() => undefined)
     // A registry caller may still hold this proxy after its entry was removed on socket close.
     // Never create a fresh durable turn lease for a worker generation already known dead.
     if (!this.link.alive) throw new Error('worker link closed')
@@ -668,6 +668,7 @@ export class RemoteSession {
   }
 
   async close(): Promise<void> {
-    await this.link.closeSession().catch(() => undefined)
+    if (this.link.permissionScoped) await this.link.closeSession()
+    else await this.link.closeSession().catch(() => undefined)
   }
 }

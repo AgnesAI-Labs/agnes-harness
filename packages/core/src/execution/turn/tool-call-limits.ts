@@ -15,10 +15,12 @@ const DEADLINE_FLOOR_MS = 1_000
  */
 export function toolCallLimits(s: SessionImpl, t: TurnMemory | null, timeoutMs: number) {
   const limit = turnTimeLimit(t)
+  const left = limit && Math.max(1, limit.deadlineAt - s.d.clock())
   return {
-    timeoutMs: limit
-      ? Math.min(timeoutMs, Math.max(DEADLINE_FLOOR_MS, limit.deadlineAt - s.d.clock() - DEADLINE_MARGIN_MS))
-      : timeoutMs,
+    timeoutMs:
+      left !== undefined
+        ? Math.min(timeoutMs, left, Math.max(DEADLINE_FLOOR_MS, left - DEADLINE_MARGIN_MS))
+        : timeoutMs,
     defaultTimeoutMs: s.preset.tools.timeoutMs,
     outputMaxBytes: s.preset.tools.outputMaxBytes,
     collapseRepeatedOutput: s.preset.tools.collapseRepeatedOutput,

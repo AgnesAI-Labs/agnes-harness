@@ -33,8 +33,19 @@ import type {
 } from './publication/composite-runtime-delivery.js'
 import { workerStderrEvidence } from './runtime-log.js'
 import { WorkerBootFailures } from './worker-boot-failures.js'
-import { type SessionOpenParams, WorkerLink, type WorkerSessionChannel } from './worker-link.js'
-import { isWorkerChildAlive, waitForWorkerExit, workerSpawnOptions } from './worker-process-exit.js'
+import {
+  type SessionOpenParams,
+  sessionOpenFrame,
+  WorkerLink,
+  type WorkerSessionChannel,
+} from './worker-link.js'
+import {
+  closeUnpublishedSession,
+  fenceWorker,
+  isWorkerChildAlive,
+  waitForWorkerExit,
+  workerSpawnOptions,
+} from './worker-process-exit.js'
 
 /**
  * The narrow shape this pool needs from daemon's notice sink. The real `NoticeSink` is
@@ -254,25 +265,13 @@ export class WorkerPool {
     if (!slot) throw new Error('shared worker slot disappeared')
     const existing = slot.channels.get(sessionKey)
     if (existing?.alive) {
-      if (opts.outwardCommandRules && !existing.outwardCommandRules)
-        throw rpcError('CAPABILITY_DENIED', { reason: 'OUTWARD_COMMAND_RULES_OFF', sessionId: sessionKey })
+      existing.assertReusable(opts)
       return existing
     }
+    const processGeneration = slot.child
     const channel: WorkerSessionChannel = link.session(
       sessionKey,
-      {
-        binding: opts.binding,
-        ...(opts.preset ? { preset: opts.preset } : {}),
-        ...(opts.permission ? { permission: opts.permission } : {}),
-        ...(opts.agent !== undefined ? { agent: opts.agent } : {}),
-        ...(opts.agentDigest !== undefined ? { agentDigest: opts.agentDigest } : {}),
-        ...(opts.bundles !== undefined ? { bundles: opts.bundles } : {}),
-        ...(opts.systemPromptAppend !== undefined ? { systemPromptAppend: opts.systemPromptAppend } : {}),
-        ...(opts.loop ? { loop: opts.loop } : {}),
-        ...(opts.resume ? { resume: true } : {}),
-        ...(opts.parent ? { parent: opts.parent } : {}),
-        ...(opts.outwardCommandRules ? { outwardCommandRules: true as const } : {}),
-      },
+      sessionOpenFrame({ ...opts, binding: opts.binding }),
       () => {
         if (slot.channels.get(sessionKey) !== channel) return
         slot.channels.delete(sessionKey)
@@ -280,6 +279,7 @@ export class WorkerPool {
       },
       opts.onHistoryProgress,
       opts.historySignal,
+      fenceWorker(link, processGeneration),
     )
     slot.channels.set(sessionKey, channel)
     try {
@@ -287,6 +287,7 @@ export class WorkerPool {
       slot.sessions.add(sessionKey)
       return channel
     } catch (error) {
+      if (channel.permissionScoped) await closeUnpublishedSession(channel, processGeneration)
       if (slot.channels.get(sessionKey) === channel) slot.channels.delete(sessionKey)
       throw error
     }

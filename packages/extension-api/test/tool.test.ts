@@ -246,6 +246,19 @@ describe('checkToolDef', () => {
     expect(r.ok).toBe(false)
     if (!r.ok) expect(r.problems).toEqual(["name: must start with prefix 'erp_'"])
   })
+  it.each([
+    [32, 64, true],
+    [33, 64, false],
+    [1, 65, false],
+  ] as const)('validates %i authentication fields of length %i', (count, length, ok) => {
+    const properties = Object.fromEntries(
+      Array.from({ length: count }, (_, i) => [
+        String(i).padStart(length, 'a'),
+        Type.String({ 'x-agnes-authentication': true }),
+      ]),
+    )
+    expect(checkToolDef({ ...def, parameters: Type.Object(properties) }).ok).toBe(ok)
+  })
   it('rejects bad names, missing execute, bad meta', () => {
     expect(TOOL_NAME_PATTERN.test('9bad')).toBe(false)
     const r = checkToolDef({

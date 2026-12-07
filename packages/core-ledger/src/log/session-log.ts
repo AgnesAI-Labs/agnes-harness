@@ -14,7 +14,7 @@ import {
 } from '@agnes/core-common/types'
 import { describeValidationErrors, type ThinkingLevel, validateOpState } from '@agnes/protocol'
 import { DeliveryMarkerIndex, withoutInlineMarkers } from './delivery-marker.js'
-import { forkInto, verifiedRange } from './fork-log.js'
+import { type ForkOpener, forkInto, verifiedRange } from './fork-log.js'
 import { type ForkBase, forkChecks, seededLogs } from './fork-seed.js'
 import {
   type FullVerifyReport,
@@ -46,6 +46,8 @@ export type { FullVerifyReport } from './history-verification.js'
 export type AppendOptions = {
   /** Internal per-invocation writer claim, never serialized or exposed to extensions. */
   backgroundAuthority?: object
+  /** Cancellation discards optional rule notifications while preserving settled effects and row indices. */
+  reminderSignal?: AbortSignal
   /** Backend command authority recheck after queued writes, immediately before storage commit. */
   beforeCommit?: () => void | Promise<void>
   /** Synchronous authority fence after async rechecks, with no await before commit admission. */
@@ -55,6 +57,7 @@ export type AppendOptions = {
   refineCaller?: boolean
   /** The program counter of one lane, committed as a register cell at the seq of the batch's last row. */
   opState?: OpWrite
+  opStateAt?: (firstSeq: Seq) => OpWrite
   /** Refuse a pending evidence write when the caller already holds its own writer lock. */
   beforeFullVerify?: 'allow' | 'refuse'
 }
@@ -163,6 +166,12 @@ export class SessionLogImpl {
   ): void {
     if (this.faultedValue) return
     this.faultedValue = true
+    this.syncRenewal()
+    if (reason === 'commit') {
+      this.faultRelease = this.releaseAfterRenewals()
+      // A failed release leaves an expiring claim; close observes the failure.
+      void this.faultRelease.catch(() => undefined)
+    }
     this.faultCause =
       cause instanceof CoreError ? cause : new CoreError('E_STORAGE_FAULT', 'session is faulted; reopen')
     this.faultValue = Object.freeze({ reason, code: this.faultCause.code })
@@ -179,6 +188,8 @@ export class SessionLogImpl {
 
   private lastSeqValue: Seq
   private readonly registersCache = new RegisterMap()
+  private faultRelease?: Promise<void>
+  private readonly renewals = new Set<Promise<void>>()
   private closed = false
   private faultedValue = false
   // Verification gates attestations only; execution and appends retain their normal writer gate.
@@ -407,7 +418,9 @@ export class SessionLogImpl {
     if (signal?.aborted) return Promise.reject(new CoreError('E_CLOSED', 'audit wait cancelled'))
     // Each request gets a scan started after it arrived. Coalescing with an older scan could miss a
     // row changed after that scan passed it, or newly appended rows beyond its captured cut.
+    const committed = this.drain
     const audit = this.auditTail.then(async () => {
+      await committed
       await this.fullVerified()
       this.guard()
       this.fullVerifyPromise = this.startBackgroundVerify({ ...this.integrityState })
@@ -647,7 +660,8 @@ export class SessionLogImpl {
    * back.
    */
   private syncRenewal(): void {
-    const wanted = !this.closed && (this.registersCache.hasOpLane || this.renewalHolds > 0)
+    const wanted =
+      !this.closed && !this.faultedValue && (this.registersCache.hasOpLane || this.renewalHolds > 0)
     if (wanted && this.timer === undefined) this.scheduleRenew()
     if (!wanted && this.timer !== undefined) {
       this.timers().clearTimeout(this.timer)
@@ -667,7 +681,7 @@ export class SessionLogImpl {
         this.timer = undefined
         if (this.closed || this.faultedValue) return
         const claim = { ttlMs: this.o.ttlMs, expectedLastSeq: this.lastSeqValue }
-        void this.o.storage
+        const pending = this.o.storage
           .renew(this.o.key, this.o.writerRunId, claim)
           .then(() => {
             this.leaseRenewedAt = this.o.clock()
@@ -675,11 +689,18 @@ export class SessionLogImpl {
           .catch((error: unknown) => {
             this.markFaulted(error, 'renew')
           })
+        this.renewals.add(pending)
+        void pending.then(() => this.renewals.delete(pending))
         this.scheduleRenew()
       },
       Math.max(1, Math.floor(this.o.ttlMs / 3)),
     )
     this.timer = handle
+  }
+
+  private async releaseAfterRenewals(): Promise<void> {
+    if (this.renewals.size) await Promise.allSettled(this.renewals)
+    await this.o.storage.release(this.o.key, this.o.writerRunId)
   }
 
   /** Throws if the log sealed itself: the integrity failure as itself, any other fault as E_STORAGE_FAULT. */
@@ -714,15 +735,6 @@ export class SessionLogImpl {
       clock: this.o.clock,
       refineCaller: opts.refineCaller === true,
     })
-    const op = opts.opState
-    if (op) {
-      const checked = validateOpState(op.data)
-      if (!checked.ok)
-        throw new CoreError('E_ENVELOPE', describeValidationErrors(checked.errors), {
-          errors: checked.errors,
-        })
-    }
-    this.o.relationCheck?.(events, this, op, opts.backgroundAuthority)
     let release!: () => void
     const gate = new Promise<void>((res) => {
       release = res
@@ -735,6 +747,14 @@ export class SessionLogImpl {
       // one must not reach storage if that earlier batch sealed the session while this one waited.
       // `closed` is deliberately not re-checked, because close() promises to drain what it admitted.
       this.sealCheck()
+      const op = opts.opStateAt?.((this.lastSeqValue + 1) as Seq) ?? opts.opState
+      if (op) {
+        const checked = validateOpState(op.data)
+        if (!checked.ok)
+          throw new CoreError('E_ENVELOPE', describeValidationErrors(checked.errors), {
+            errors: checked.errors,
+          })
+      }
       this.o.relationCheck?.(events, this, op, opts.backgroundAuthority)
       if (opts.beforeCommit) await opts.beforeCommit()
       this.o.relationCheck?.(events, this, op, opts.backgroundAuthority)
@@ -745,6 +765,12 @@ export class SessionLogImpl {
           'verifying history; retry the evidence operation after verification',
         )
       opts.commitCheck?.()
+      if (opts.reminderSignal?.aborted) {
+        for (const [i, row] of events.entries())
+          if (row.type === 'x/core/tool-reminder') {
+            events[i] = { ...row, type: 'x/core/cancelled-reminder', data: {} }
+          }
+      }
       forkChecks.get(this)?.()
       let committed: CommitReceipt
       const stamped = events.map((e, i) => ({ ...e, seq: this.lastSeqValue + i + 1 }))
@@ -877,35 +903,7 @@ export class SessionLogImpl {
    * Forks this ledger at an existing row. Storage owns the immutable-prefix view and sequence
    * continuation; the facade owns the child session's first durable row, including its ancestry.
    */
-  async forkInto(
-    boundarySeq: Seq,
-    childKey: SessionKey,
-    opener: {
-      actor: Event['actor']
-      agnesVersion: string
-      preset: string | null
-      permission?: 'read-only' | 'workspace-write' | 'full-access'
-      resolvedProfileHash: string | null
-      resolvedPresetHash?: string
-      writerRunId: string
-      commitCheck?: () => void
-      lane: string
-      loop?: { id: string; version: string }
-      modelSelections?: Array<{
-        slot: string
-        route: string
-        model: string
-        thinking?: ThinkingLevel
-        contextWindow?: number
-      }>
-      delegation?: {
-        kind: 'fork' | 'spawn'
-        creationId: string
-        rootTaskId: string
-        generationDepth: number
-      }
-    },
-  ): Promise<SessionLogImpl> {
+  async forkInto(boundarySeq: Seq, childKey: SessionKey, opener: ForkOpener): Promise<SessionLogImpl> {
     this.guard()
     return forkInto(
       this,
@@ -958,7 +956,7 @@ export class SessionLogImpl {
     await this.fullVerifyPromise.catch(() => undefined)
     await this.writeHead().catch(() => undefined)
     await this.checkpointOperations
-    if (release) await this.o.storage.release(this.o.key, this.o.writerRunId)
+    if (release) await (this.faultRelease ?? this.releaseAfterRenewals())
   }
 }
 

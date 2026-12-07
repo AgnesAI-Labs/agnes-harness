@@ -1,6 +1,18 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { TOOLS_CORE } from '@agnes/base'
+import { fakeToolContext } from '@agnes/base/testkit'
+import { WorkspaceOpenRefusal } from '@agnes/core'
 import { testFsPolicy } from '@agnes/core/testkit'
 import { afterEach, describe, expect, it } from 'vitest'
 import { memoryFsIo } from '../../../host/testkit/fs-io-memory.js'
@@ -124,6 +136,94 @@ describe.each(FIXTURES)('FsIo contract through the fence: %s', { timeout: 30_000
   const fence = (f: Fixture, deny: string[] = ['.git']) =>
     createFs(() => ({ policy: testFsPolicy(f.root, { deny }), caseSensitive: true }), f.io)
 
+  it.skipIf(name === 'memory' || process.platform === 'win32')(
+    'reports the uncertain outcome of renaming the open file during a write',
+    async () => {
+      const f = fixture()
+      f.seed('original', 'before')
+      const path = join(f.root, 'original')
+      const moved = path + '.moved'
+      let io = f.io
+      const remote = name.startsWith('remote')
+      if (remote) {
+        const transport = createLoopbackTransport({ root: f.root })
+        // Rename immediately after the real write syscall, before the helper checks the directory entry.
+        const renameAfterWrite = [
+          'import os, sys',
+          'original_write = os.write',
+          'def write_and_rename(fd, data):',
+          '    n = original_write(fd, data)',
+          '    os.rename(sys.argv[2], sys.argv[2] + ".moved")',
+          '    return n',
+          'os.write = write_and_rename',
+        ].join('\n')
+        io = createRemoteFsIo({
+          ...transport,
+          exec: (argv, opts) =>
+            transport.exec([argv[0]!, argv[1]!, renameAfterWrite + '\n' + argv[2], ...argv.slice(3)], opts),
+        })
+      }
+      const { version } = await io.readVersioned!(path)
+      const write = io.writeVersioned!(path, enc('after'), version)
+      // Local admission opens and checks the fd synchronously before yielding at truncate.
+      if (!remote) renameSync(path, moved)
+      await expect(write).rejects.toMatchObject({ code: 'FS_WRITE_OUTCOME_UNKNOWN' })
+      expect(readFileSync(moved, 'utf8')).toBe('after')
+    },
+  )
+  it('binds partial reads and conditional writes to the observed file and creates exclusively', async () => {
+    const fixtureRoot = fixture()
+    fixtureRoot.seed('observed', 'abcdef')
+    const fs = createFs(
+      () => ({ policy: testFsPolicy(fixtureRoot.root), caseSensitive: true }),
+      fixtureRoot.io,
+    )
+    fixtureRoot.mkdir('real-parent')
+    fixtureRoot.link('parent-alias', join(fixtureRoot.root, 'real-parent'))
+    await fs.writeVersioned!('parent-alias/new', Buffer.from('admitted parent'), null)
+    expect(dec(await fs.read('real-parent/new'))).toBe('admitted parent')
+    fixtureRoot.link('dangling', join(fixtureRoot.root, 'missing'))
+    await expect(fs.writeVersioned!('dangling', Buffer.from('unwanted'), null)).rejects.toThrow()
+    const missing = join(fixtureRoot.root, 'missing')
+    await expect(fs.authorizeWrite!('dangling', missing)).rejects.toMatchObject({ code: 'E_FS_DENIED' })
+    await expect(fs.writeVersioned!(missing, enc('refused'), null, 'dangling')).rejects.toBeInstanceOf(
+      WorkspaceOpenRefusal,
+    )
+    const other = join(fixtureRoot.root, 'other-parent', 'absent')
+    await expect(
+      fs.writeVersioned!(other, enc('refused'), null, 'parent-alias/absent'),
+    ).rejects.toMatchObject({ code: 'E_FS_DENIED' })
+    expect(await fixtureRoot.io.lstat(other)).toBeUndefined()
+    expect(await fixtureRoot.io.lstat(join(fixtureRoot.root, 'real-parent', 'absent'))).toBeUndefined()
+    const write = TOOLS_CORE.find((tool) => tool.name === 'write')!
+    const writeCtx = fakeToolContext({ cwd: fixtureRoot.root, sessionKey: 'dangling-create' })
+    Object.assign(writeCtx.fs, {
+      readVersioned: fs.readVersioned,
+      writeVersioned: fs.writeVersioned,
+      resolveResource: (p: string) => fs.canonicalize(p),
+    })
+    await expect(write.execute({ path: 'dangling', content: 'unwanted' }, writeCtx)).rejects.toThrow(
+      'contains a symbolic link or alias',
+    )
+    expect(await fixtureRoot.io.lstat(join(fixtureRoot.root, 'missing'))).toBeUndefined()
+    const read = await fs.readVersioned!('observed', 2)
+    expect(dec(read.bytes)).toBe('ab')
+    fixtureRoot.seed('observed', 'new content')
+    await expect(
+      fs.writeVersioned!('observed', Buffer.from('replacement'), read.version),
+    ).rejects.toMatchObject({ code: 'FS_STALE_VERSION' })
+    await expect(fs.writeVersioned!('observed', Buffer.from('replacement'), null)).rejects.toThrow()
+    expect(dec(await fs.read('observed'))).toBe('new content')
+    const created = await fs.writeVersioned!('new', Buffer.from('first'), null)
+    const writers = ['updated', 'other revision']
+    const results = await Promise.allSettled(
+      writers.map((value) => fs.writeVersioned!('new', Buffer.from(value), created)),
+    )
+    expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1)
+    expect(dec(await fs.read('new'))).toBe(
+      writers[results.findIndex((result) => result.status === 'fulfilled')],
+    )
+  })
   it('reads a line window, one-based and clamped', async () => {
     const f = fixture()
     f.seed('a.txt', 'l1\nl2\nl3\n')
@@ -292,3 +392,96 @@ describe.each(FIXTURES)('FsIo contract through the fence: %s', { timeout: 30_000
     await expect(fs.mkdir('afile')).rejects.toMatchObject({ code: 'EEXIST' })
   })
 })
+
+it
+  .skipIf(process.platform === 'win32')
+  .each(['ETIMEDOUT', 'EFBIG', 'ECONNRESET', 'malformed', 'missing', 'unconfirmed'])(
+  'preserves the cause of a lost remote write receipt (%s)',
+  async (fault) => {
+    const f = localFixture()
+    const transport = createLoopbackTransport({ root: f.root })
+    const io = createRemoteFsIo({
+      ...transport,
+      async exec(argv, opts) {
+        const result = await transport.exec(argv, opts)
+        if (!argv.includes('write-versioned')) return result
+        if (fault === 'ECONNRESET') throw Object.assign(new Error('reset'), { code: fault })
+        if (fault === 'ETIMEDOUT') return { ...result, timedOut: true }
+        if (fault === 'EFBIG') return { ...result, truncated: true }
+        if (fault === 'unconfirmed') return { ...result, code: 1, stdout: '', stderr: 'FS_STALE_VERSION' }
+        return { ...result, stdout: fault === 'missing' ? '' : ':-12' }
+      },
+    })
+    try {
+      const path = join(f.root, 'file')
+      await expect(io.writeVersioned!(path, enc('committed'), null)).rejects.toMatchObject({
+        code: 'FS_WRITE_OUTCOME_UNKNOWN',
+        cause: { code: fault.startsWith('E') ? fault : 'EIO' },
+      })
+      expect(readFileSync(path, 'utf8')).toBe('committed')
+      if (fault.startsWith('E')) {
+        const ctx = fakeToolContext({ cwd: f.root, sessionKey: 'lost-receipt-' + fault })
+        const fs = createFs(() => ({ policy: testFsPolicy(f.root), caseSensitive: true }), io)
+        Object.assign(ctx.fs, {
+          read: fs.read,
+          stat: fs.stat,
+          readVersioned: fs.readVersioned,
+          writeVersioned: fs.writeVersioned,
+        })
+        const read = TOOLS_CORE.find((tool) => tool.name === 'read')!
+        const write = TOOLS_CORE.find((tool) => tool.name === 'write')!
+        expect((await read.execute({ path }, ctx)).isError).toBeFalsy()
+        const receipt = await write.execute({ path, content: 'changed remotely' }, ctx)
+        expect(receipt.details).toMatchObject({ code: 'FS_WRITE_OUTCOME_UNKNOWN', errno: fault })
+        expect(readFileSync(path, 'utf8')).toBe('changed remotely')
+        const retry = await write.execute({ path, content: 'retry' }, ctx)
+        expect(retry.content[0]).toMatchObject({
+          text: expect.stringContaining('could not be verified since you last read it'),
+        })
+        expect(readFileSync(path, 'utf8')).toBe('changed remotely')
+      }
+    } finally {
+      f.dispose()
+    }
+  },
+)
+
+it.skipIf(process.platform === 'win32')(
+  'requires a fresh observation after a cancelled create loses its remote receipt',
+  async () => {
+    const f = localFixture()
+    const path = join(f.root, 'new')
+    const moved = join(f.root, 'renamed')
+    const reset = Object.assign(new Error('lost receipt'), { code: 'ECONNRESET' })
+    const abort = new AbortController()
+    const transport = createLoopbackTransport({ root: f.root })
+    const io = createRemoteFsIo({
+      ...transport,
+      async exec(argv, opts) {
+        const result = await transport.exec(argv, opts)
+        if (argv.includes('write-versioned') && !abort.signal.aborted) {
+          renameSync(path, moved)
+          abort.abort()
+          throw reset
+        }
+        return result
+      },
+    })
+    try {
+      const ctx = fakeToolContext({ cwd: f.root, sessionKey: 'cancelled-create' })
+      const fs = createFs(() => ({ policy: testFsPolicy(f.root), caseSensitive: true }), io)
+      Object.assign(ctx.fs, { readVersioned: fs.readVersioned, writeVersioned: fs.writeVersioned })
+      const write = TOOLS_CORE.find((tool) => tool.name === 'write')!
+      const args = { path, content: 'committed' }
+      await expect(write.execute(args, { ...ctx, signal: abort.signal })).rejects.toMatchObject({
+        code: 'FS_WRITE_OUTCOME_UNKNOWN',
+        cause: reset,
+      })
+      expect((await write.execute(args, ctx)).details).toMatchObject({ code: 'FS_STALE_VERSION' })
+      expect(await f.io.lstat(path)).toBeUndefined()
+      expect(readFileSync(moved, 'utf8')).toBe(args.content)
+    } finally {
+      f.dispose()
+    }
+  },
+)

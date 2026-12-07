@@ -198,6 +198,12 @@ exports[`fresh data directory schema > creates every database at its final schem
   "sessions.db": {
     "objects": [
       {
+        "name": "budget_held_effect",
+        "sql": "CREATE INDEX budget_held_effect ON budget_reservations (effect_id, permit_id) WHERE status = 'held'",
+        "tbl_name": "budget_reservations",
+        "type": "index",
+      },
+      {
         "name": "budget_reservations_root_effect",
         "sql": "CREATE UNIQUE INDEX budget_reservations_root_effect ON budget_reservations (root_task_id, effect_id)",
         "tbl_name": "budget_reservations",
@@ -243,6 +249,18 @@ exports[`fresh data directory schema > creates every database at its final schem
         "name": "sqlite_autoindex_budget_scopes_1",
         "sql": null,
         "tbl_name": "budget_scopes",
+        "type": "index",
+      },
+      {
+        "name": "sqlite_autoindex_child_admissions_1",
+        "sql": null,
+        "tbl_name": "child_admissions",
+        "type": "index",
+      },
+      {
+        "name": "sqlite_autoindex_child_attendance_1",
+        "sql": null,
+        "tbl_name": "child_attendance",
         "type": "index",
       },
       {
@@ -332,6 +350,20 @@ exports[`fresh data directory schema > creates every database at its final schem
      scope_id TEXT PRIMARY KEY, root_task_id TEXT NOT NULL, child_key TEXT, parent_scope_id TEXT,
      cap_micro TEXT NOT NULL, settled_micro TEXT NOT NULL, held_micro TEXT NOT NULL)",
         "tbl_name": "budget_scopes",
+        "type": "table",
+      },
+      {
+        "name": "child_admissions",
+        "sql": "CREATE TABLE child_admissions (child_key TEXT PRIMARY KEY REFERENCES child_tasks(child_key) ON DELETE CASCADE, parent_seq INTEGER NOT NULL)",
+        "tbl_name": "child_admissions",
+        "type": "table",
+      },
+      {
+        "name": "child_attendance",
+        "sql": "CREATE TABLE child_attendance (
+     child_key TEXT PRIMARY KEY REFERENCES child_tasks(child_key) ON DELETE CASCADE,
+     mode TEXT NOT NULL CHECK (mode IN ('attended', 'unattended', 'notify', 'refuse')))",
+        "tbl_name": "child_attendance",
         "type": "table",
       },
       {

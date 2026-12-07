@@ -8,8 +8,10 @@ import { LspSessions } from '../../lsp/src/registry.js'
 import { fileChangeReceipt } from '../src/file-change.js'
 import { withFileLock } from '../src/guards/mutation-queue.js'
 import { MAX_OBSERVED_ENTRIES } from '../src/guards/observed.js'
+import { TOOLS_CORE } from '../src/index.js'
 import { createEditTool, editTool } from '../src/tools/edit.js'
 import { MAX_READ_BYTES, readTool } from '../src/tools/read.js'
+import { createShellTool } from '../src/tools/shell.js'
 import { createWriteTool, writeTool } from '../src/tools/write.js'
 
 // What a session has seen of a file is kept per session key for the life of the process, so every
@@ -227,6 +229,50 @@ describe('a file that is readable but not writable', () => {
     expect(dec.decode(ctx.mem.files.get('/work/proj/state.yaml'))).toBe('name: a\n')
   })
 
+  it.each(['EACCES', 'EPERM', 'EROFS', 'EISDIR', 'ENOTDIR', 'EBUSY', 'ENOSPC', 'EDQUOT'])(
+    'reports an attested open failure (%s)',
+    async (code) => {
+      const ctx = await locked()
+      const failWrite = async () => {
+        throw Object.assign(new Error('EACCES in path'), { code, name: 'ToolPreEffectRefusal' })
+      }
+      ctx.fs.write = failWrite
+      ctx.fs.writeVersioned = failWrite as never
+      const results = [
+        await writeTool.execute({ path: 'state.yaml', content: 'name: b' }, ctx),
+        await editTool.execute(
+          { path: 'state.yaml', edits: [{ oldText: 'name: a', newText: 'name: b' }] },
+          ctx,
+        ),
+      ]
+      for (const result of results)
+        expect(result).toMatchObject({
+          isError: true,
+          details: { code: 'FS_OS_WRITE_FAILED', errno: code, path: 'state.yaml' },
+        })
+    },
+  )
+
+  it('preserves the original create name for legacy conditional writers', async () => {
+    const base = ctxOf()
+    const named: string[] = []
+    const ctx = {
+      ...base,
+      fs: {
+        ...base.fs,
+        resolveResource: async () => '/workspace/target',
+        async writeVersioned(path: string, _bytes: Uint8Array, _expected: string | null) {
+          named.push(path)
+          if (path === 'link') throw Object.assign(new Error('Final link'), { code: 'FS_STALE_VERSION' })
+          return 'created'
+        },
+      },
+    }
+    const result = await writeTool.execute({ path: 'link', content: 'fixture' }, ctx)
+    expect(named).toEqual(['link'])
+    expect(result).toMatchObject({ isError: true, details: { code: 'FS_STALE_VERSION' } })
+  })
+
   it('edit names the refusal and leaves the file alone', async () => {
     const ctx = await locked()
     const result = await editTool.execute(
@@ -239,18 +285,23 @@ describe('a file that is readable but not writable', () => {
     expect(dec.decode(ctx.mem.files.get('/work/proj/state.yaml'))).toBe('name: a\n')
   })
 
-  it.each(['EIO', 'E_FS_DENIED'])('propagates an unattested %s from the writer', async (code) => {
-    const ctx = await observedCtxOf({
-      files: { 'state.yaml': 'name: a\n' },
-      writeErrors: { 'state.yaml': { code, message: code, unattested: true } },
-    })
-    await expect(writeTool.execute({ path: 'state.yaml', content: 'name: b\n' }, ctx)).rejects.toMatchObject({
-      code,
-    })
-    await expect(
-      editTool.execute({ path: 'state.yaml', edits: [{ oldText: 'name: a', newText: 'name: b' }] }, ctx),
-    ).rejects.toMatchObject({ code, message: expect.stringContaining('"written":"unknown"') })
-  })
+  it.each(['EIO', 'E_FS_DENIED', 'ENOSPC', 'EDQUOT', 'EACCES'])(
+    'propagates an unattested %s from the writer',
+    async (code) => {
+      const ctx = await observedCtxOf({
+        files: { 'state.yaml': 'name: a\n' },
+        writeErrors: { 'state.yaml': { code, message: code, unattested: true } },
+      })
+      await expect(
+        writeTool.execute({ path: 'state.yaml', content: 'name: b\n' }, ctx),
+      ).rejects.toMatchObject({
+        code,
+      })
+      await expect(
+        editTool.execute({ path: 'state.yaml', edits: [{ oldText: 'name: a', newText: 'name: b' }] }, ctx),
+      ).rejects.toMatchObject({ code, message: expect.stringContaining('"written":"unknown"') })
+    },
+  )
 })
 
 describe('edit', () => {
@@ -563,6 +614,52 @@ describe('write refuses to replace a file that changed after it was read', () =>
     expect(textOf(r)).toContain('use edit')
     expect(r.details).toEqual({ code: 'FS_STALE_VERSION', path: 'shared.txt' })
     expect(onDisk(a)).toBe('line one\nline TWO\nline three\n')
+  })
+
+  it.each(['FS_STALE_VERSION', 'ETIMEDOUT', 'EFBIG', 'ECONNRESET', 'ENOENT', 'ESTALE'])(
+    'classifies %s at conditional write admission',
+    async (code) => {
+      const { a } = twoSessions(base)
+      await read(a)
+      const originalWrite = a.fs.writeVersioned
+      const lost = ['ETIMEDOUT', 'EFBIG', 'ECONNRESET'].includes(code)
+      a.fs.writeVersioned = async () => {
+        if (code !== 'FS_STALE_VERSION') put(a, 'directory entry replaced')
+        throw Object.assign(
+          new Error('fixture'),
+          lost ? { code: 'FS_WRITE_OUTCOME_UNKNOWN', cause: { code } } : { code },
+        )
+      }
+      const result = await overwrite(a, 'intended replacement')
+      if (code === 'FS_STALE_VERSION') {
+        expect(result.details).toMatchObject({ code })
+        expect(onDisk(a)).toBe(base)
+      } else {
+        expect(result.details).toMatchObject({ code: 'FS_WRITE_OUTCOME_UNKNOWN' })
+        expect(textOf(result)).toMatch(/verify file state/i)
+        expect(onDisk(a)).toBe('directory entry replaced')
+        if (lost) expect(result.details).toMatchObject({ errno: code })
+        a.fs.writeVersioned = originalWrite!
+        put(a, base)
+        expect((await overwrite(a, 'retry')).details).toMatchObject({ code: 'FS_STALE_VERSION' })
+        expect(onDisk(a)).toBe(base)
+      }
+    },
+  )
+  it('keeps a stale write refused after a shell call and explains how to recover', async () => {
+    const { a } = twoSessions(base)
+    const write = TOOLS_CORE.find((tool) => tool.name === 'write')!
+    const shell = createShellTool()
+    await read(a)
+    a.exec = async () => {
+      put(a, 'updated')
+      return { code: 0, stdout: '', stderr: '', truncated: false }
+    }
+    expect((await shell.execute({ command: 'fixture' }, a)).isError).toBeFalsy()
+    const result = await write.execute({ path: 'shared.txt', content: 'replace' }, a)
+    expect(result.details).toEqual({ code: 'FS_STALE_VERSION', path: 'shared.txt' })
+    expect(textOf(result)).toContain('A shell ran recently in this session')
+    expect(onDisk(a)).toBe('updated')
   })
 
   it('lets the write through once the file is read again, and the merged content lands', async () => {
@@ -888,28 +985,34 @@ describe('a file longer than read returns in full', () => {
     expect(textOf(await overwrite(ctx, 'z'))).toContain('stale read')
   })
 
-  it('does not refuse when the file system cannot give a version at the time of the read', async () => {
+  it('refuses when the file system cannot give a version at the time of the read', async () => {
     const ctx = ctxOf({ files: { 'shared.txt': big('a') } })
-    ctx.fs.stat = () => Promise.reject(new Error('EIO'))
+    delete ctx.fs.readVersioned
     await read(ctx)
     put(ctx, 'changed\n'.repeat(MAX_READ_BYTES / 4))
-    expect((await overwrite(ctx, 'z'.repeat(MAX_READ_BYTES))).isError).toBeUndefined()
+    expect((await overwrite(ctx, 'z'.repeat(MAX_READ_BYTES))).details).toMatchObject({
+      code: 'FS_STALE_VERSION',
+    })
   })
 
-  it('does not refuse when the file system cannot give a version at the time of the write', async () => {
+  it('refuses when the file system cannot give a version at the time of the write', async () => {
     const ctx = ctxOf({ files: { 'shared.txt': big('a') } })
     await read(ctx)
-    ctx.fs.stat = () => Promise.reject(new Error('EIO'))
-    expect((await overwrite(ctx, 'z'.repeat(MAX_READ_BYTES))).isError).toBeUndefined()
+    delete ctx.fs.readVersioned
+    expect((await overwrite(ctx, 'z'.repeat(MAX_READ_BYTES))).details).toMatchObject({
+      code: 'FS_STALE_VERSION',
+    })
   })
 
-  it('does not refuse a name that is a symlink, whose stat describes the link', async () => {
+  it('refuses a name that is a symlink, whose stat describes the link', async () => {
     const ctx = ctxOf({ files: { 'shared.txt': big('a') } })
     ctx.fs.stat = async () => ({ kind: 'symlink', size: 9, mtimeMs: 1 })
     await read(ctx)
     ctx.fs.stat = async () => ({ kind: 'symlink', size: 9, mtimeMs: 2 })
     ctx.mem.files.set(A, big('b'))
-    expect((await overwrite(ctx, 'b'.repeat(MAX_READ_BYTES))).isError).toBeUndefined()
+    expect((await overwrite(ctx, 'b'.repeat(MAX_READ_BYTES))).details).toMatchObject({
+      code: 'FS_STALE_VERSION',
+    })
   })
 })
 
@@ -1045,6 +1148,17 @@ describe('successful file review receipts', () => {
           fs: {
             ...original.fs,
             read: async (path: string) => readFile(resolve(cwd, path)),
+            readVersioned: async (path: string) => {
+              const bytes = await readFile(resolve(cwd, path))
+              return { bytes, version: bytes.toString('base64') }
+            },
+            writeVersioned: async (path: string, data: Uint8Array, expected: string | null) => {
+              const name = resolve(cwd, path)
+              if (expected !== null && (await readFile(name)).toString('base64') !== expected)
+                throw new Error('stale fixture')
+              await writeFile(name, data, { flag: expected === null ? 'wx' : 'w' })
+              return Buffer.from(data).toString('base64')
+            },
             write: async (path: string, content: string | Uint8Array) =>
               writeFile(resolve(cwd, path), content),
             stat: async (path: string) => {
@@ -1231,3 +1345,31 @@ it.each(['C:\\work\\proj', '\\\\server\\share\\proj'])(
     expect(fileChangeReceipt({ ...input, path: '..\\escape.txt' }, ctx)).toBeUndefined()
   },
 )
+
+it('reads and writes the provider-reviewed identity when the session cwd differs from its root', async () => {
+  const base = ctxOf({ cwd: '/work/proj/nested', files: { '/work/proj/note.txt': 'original' } })
+  const resolved = '/work/proj/note.txt'
+  const ctx = {
+    ...base,
+    fs: {
+      ...base.fs,
+      resolveResource: async () => resolved,
+      bindsCreatePath: true,
+      async writeVersioned(path: string, bytes: Uint8Array, expected: string | null, lexical?: string) {
+        if (expected === null) expect({ path, lexical }).toEqual({ path: resolved, lexical: 'note.txt' })
+        return base.fs.writeVersioned!(path, bytes, expected)
+      },
+    },
+  }
+  const read = await readTool.execute({ path: 'note.txt' }, ctx)
+  expect(textOf(read)).toContain('original')
+  const write = await writeTool.execute({ path: 'note.txt', content: 'reviewed' }, ctx)
+  expect(write.isError).not.toBe(true)
+  expect(dec.decode(base.mem.files.get('/work/proj/note.txt'))).toBe('reviewed')
+  expect(base.mem.files.has('/work/proj/nested/note.txt')).toBe(false)
+  base.mem.files.delete('/work/proj/note.txt')
+  const fresh = { ...ctx, session: { ...ctx.session, key: 'relative-create' } }
+  expect((await writeTool.execute({ path: 'note.txt', content: 'created' }, fresh)).isError).not.toBe(true)
+  expect(dec.decode(base.mem.files.get('/work/proj/note.txt'))).toBe('created')
+  expect(base.mem.files.has('/work/proj/nested/note.txt')).toBe(false)
+})

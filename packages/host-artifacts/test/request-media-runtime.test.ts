@@ -33,6 +33,12 @@ describe('production request-media composition', () => {
     const input = configuration()
     const runtime = composeProductionRequestMedia(input)
 
+    const withMinimum = (minDimensionPerImage: number) => ({
+      ...input,
+      mediaLimits: { ...input.mediaLimits, minDimensionPerImage },
+    })
+    expect(composeProductionRequestMedia(withMinimum(17)).mediaLimits.minDimensionPerImage).toBe(17)
+    expect(() => composeProductionRequestMedia(withMinimum(0))).toThrow()
     expect(runtime.readArtifact).toBe(input.readArtifact)
     expect(runtime.surfaceLimits).toEqual(input.surfaceLimits)
     expect(runtime.mediaLimits).toEqual(input.mediaLimits)

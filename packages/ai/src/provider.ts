@@ -1,5 +1,12 @@
 import type { ModelRequestTrace, ModelRequestTraceHandle } from '@agnes/extension-api'
-import type { CountResult, InferenceEvent, Provider, RequestBody, RouteTable } from '@agnes/protocol'
+import type {
+  CountResult,
+  InferenceEvent,
+  ModelRecord,
+  Provider,
+  RequestBody,
+  RouteTable,
+} from '@agnes/protocol'
 import type { WireAdapter } from './adapter.js'
 import type { ContractStore } from './contract-store.js'
 import { resolveCredentials } from './credentials.js'
@@ -11,6 +18,7 @@ import { AiSetupError } from './errors.js'
 import { checkedResponse, guardSequence } from './guard.js'
 import { canonicalJson, sha256Hex } from './hash.js'
 import { InferenceTiming } from './inference-timing.js'
+import { observeBounded } from './passive-observer.js'
 import { buildRegistry, type Registry } from './registry.js'
 import { resolveSelection, SlotUnresolved } from './route.js'
 import { buildStamp, renderPrefixedPrompt, type SentReport } from './stamp.js'
@@ -53,11 +61,22 @@ export async function* runInference(
   deps: InferenceDeps,
   req: RequestBody,
   opts: Parameters<Provider['infer']>[1],
+  tariff?: ModelRecord,
 ): AsyncIterable<InferenceEvent> {
   const timing = new InferenceTiming(deps.clock)
   let resolved: ReturnType<typeof resolveSelection>
   try {
     resolved = resolveSelection(deps.registry, req.slot, req.route, req.model)
+    if (tariff && canonicalJson(tariff) !== canonicalJson(resolved.model)) {
+      yield {
+        type: 'error',
+        reason: 'error',
+        code: 'QUOTA',
+        message: 'Model tariff changed',
+        retryable: false,
+      }
+      return
+    }
   } catch (e) {
     if (e instanceof SlotUnresolved) {
       yield { type: 'error', reason: 'error', code: e.code, message: e.detail, retryable: false }
@@ -135,13 +154,20 @@ export async function* runInference(
     }
     const traceStore = deps.trace
     if (traceStore)
-      trace = await timing.capture(() =>
-        traceStore.begin(wireReq, {
-          id: hit.adapter.id,
-          version: hit.adapter.version ?? null,
-          api: hit.decl.api,
-          endpoint,
-        }),
+      trace = await observeBounded(
+        opts.signal,
+        () =>
+          timing.capture(() =>
+            traceStore.begin(wireReq, {
+              id: hit.adapter.id,
+              version: hit.adapter.version ?? null,
+              api: hit.decl.api,
+              endpoint,
+            }),
+          ),
+        (late) => {
+          void Promise.resolve(late.finish()).catch(() => {})
+        },
       )
   } catch {
     /* Passive local capture cannot interrupt a request. */
@@ -180,7 +206,10 @@ export async function* runInference(
     reportAttempt: async (event: import('@agnes/extension-api').ModelAdapterAttemptObservation) => {
       try {
         const attempt = trace?.attempt?.bind(trace)
-        if (attempt) await timing.capture(() => attempt(event))
+        if (attempt)
+          await observeBounded(event.status === 'cancelled' ? undefined : opts.signal, () =>
+            timing.capture(() => attempt(event)),
+          )
       } catch {
         /* Passive attempt observation. */
       }
@@ -188,13 +217,15 @@ export async function* runInference(
     reportRequest: async (body: unknown, attemptId?: string) => {
       try {
         const handle = trace
-        if (handle) await timing.capture(() => handle.wire(body, attemptId))
+        if (handle)
+          await observeBounded(opts.signal, () => timing.capture(() => handle.wire(body, attemptId)))
       } catch {
         /* A failed capture never changes transport. */
       }
     },
     signal: opts.signal,
     toolNames: opts.toolNames,
+    ...(opts.inputTokens === undefined ? {} : { inputTokens: opts.inputTokens }),
     ...(opts.retry === false ? { retry: false as const } : {}),
     sessionKey: req.sessionKey,
     timeoutMs: req.timeoutMs ?? DEFAULT_TIMEOUT,
@@ -223,6 +254,12 @@ export async function* runInference(
   let outcome: Extract<InferenceEvent, { type: 'done' | 'error' }> | undefined
   try {
     for await (const ev of hit.adapter.stream(resolved.route, wireReq, streamOpts)) {
+      if (!sentEmitted && ev.type === 'error' && 'dispatched' in ev && ev.dispatched === false) {
+        const { dispatched: _, ...refusal } = ev
+        outcome = refusal
+        terminal = true
+        break
+      }
       if (!sentEmitted) yield emitSent()
       if (terminal) break
       recordEvent(ev)
@@ -299,7 +336,9 @@ export async function* runInference(
               ? ev.creditSource
               : gatewayCredits !== undefined
                 ? 'gateway'
-                : 'estimated',
+                : Number.isFinite(credits)
+                  ? 'estimated'
+                  : 'unknown',
           ...(safeBilling ? { billing: safeBilling } : {}),
           timing: {
             ...timing.snapshot(false),
@@ -319,7 +358,7 @@ export async function* runInference(
       if (ev.type === 'media') timing.output()
       yield ev
     }
-    if (!sentEmitted) yield emitSent()
+    if (!sentEmitted && !terminal) yield emitSent()
     if (!terminal) {
       for (const e of flush()) {
         timing.output()
@@ -359,7 +398,11 @@ export async function* runInference(
   } finally {
     try {
       const handle = trace
-      if (handle) await timing.capture(() => handle.finish())
+      if (handle) {
+        await observeBounded(opts.signal.aborted ? undefined : opts.signal, () =>
+          timing.capture(() => handle.finish()),
+        )
+      }
     } catch {
       /* Local storage failure is isolated from inference. */
     }
@@ -428,12 +471,35 @@ export function createProvider(opts: {
     },
   }
   const anyCounts = opts.adapters.some((a) => typeof a.count === 'function')
+  const tariffs = new WeakMap<RequestBody, { model: ModelRecord; factor: number }>()
   const provider: Provider & { registry: Registry; unboundRoutes: readonly string[] } = {
     registry,
     unboundRoutes,
     // Guarded on the way out, not inside runInference: the guard is a property of what this facade
     // promises a caller, and tests that build the deps by hand still reach the unguarded stream.
-    infer: (req, o) => guardSequence(runInference(deps, req, o)),
+    bindPricing(req, model) {
+      const actual = resolveSelection(registry, req.slot, req.route, req.model).model
+      const configured = deps.creditsPerUsd
+      const factor =
+        (!Number.isFinite(configured) || configured <= 0) && Object.values(actual.cost).every((n) => n === 0)
+          ? 1
+          : configured
+      if (
+        actual.pricingUnknown ||
+        canonicalJson(actual) !== canonicalJson(model) ||
+        !Number.isFinite(factor) ||
+        factor <= 0
+      )
+        return undefined
+      tariffs.set(req, { model: structuredClone(actual), factor })
+      return factor
+    },
+    infer: (req, o) => {
+      const tariff = tariffs.get(req)
+      return guardSequence(
+        runInference(tariff ? { ...deps, creditsPerUsd: tariff.factor } : deps, req, o, tariff?.model),
+      )
+    },
     models: () => registry.models(),
     describeRoute: (route, model) => {
       const hit = registry.lookup(route)

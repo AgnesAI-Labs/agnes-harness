@@ -1,9 +1,20 @@
-import { spawn, spawnSync } from 'node:child_process'
+import { execFile, spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
-import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import {
+  closeSync,
+  constants,
+  existsSync,
+  mkdtempSync,
+  openSync,
+  readFileSync,
+  readSync,
+  rmSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
+import { fileURLToPath } from 'node:url'
+import { promisify } from 'node:util'
 import { expect, it, vi } from 'vitest'
 
 const launcher = resolve(import.meta.dirname, '../bin/agh')
@@ -94,3 +105,190 @@ it('delivers all pending stdout to a live pipe reader that resumes after a delay
     await closed.catch(() => undefined)
   }
 }, 60_000)
+
+it.skipIf(process.platform === 'win32').each(['separate', 'merged', 'slow'])(
+  'exits through real headless executable shutdown on a %s POSIX pipe',
+  async (mode) => {
+    const root = mkdtempSync(join(tmpdir(), 'agh-print-pipe-'))
+    const path = join(root, 'fifo')
+    expect(spawnSync('mkfifo', [path]).status).toBe(0)
+    const reader = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK)
+    const writer = openSync(path, constants.O_WRONLY)
+    const fixture = resolve(import.meta.dirname, 'fixtures/print-pipe.ts')
+    const child = spawn(
+      process.execPath,
+      ['--import', import.meta.resolve('tsx'), fixture, '-p', 'reply', '--mode', 'stream-json'],
+      {
+        cwd: root,
+        env: { ...process.env, AGH_HOME: root, AGH_TELEMETRY_DISABLED: '1' },
+        stdio: ['ignore', writer, mode === 'merged' ? writer : 'pipe'],
+        timeout: 60_000,
+      },
+    )
+    closeSync(writer)
+    const chunks: Buffer[] = []
+    const take = () => {
+      const buf = readAvailable(reader, 4096)
+      if (buf.length) chunks.push(buf)
+      return buf.length
+    }
+    let stderr = ''
+    child.stderr?.on('data', (chunk) => {
+      stderr += chunk
+    })
+    const timer = mode === 'slow' ? setInterval(take, 5) : undefined
+    try {
+      const [code, signal] = await once(child, 'exit')
+      expect(signal, stderr).toBeNull()
+      expect(code, stderr).toBe(mode === 'slow' ? 0 : 1)
+      if (mode === 'separate') expect(stderr).toMatch(/stdout.*incomplete/i)
+      if (mode === 'slow') {
+        while (take()) {
+          /* read the tail after exit */
+        }
+        const frames = Buffer.concat(chunks)
+          .toString()
+          .trim()
+          .split('\n')
+          .map((line) => JSON.parse(line))
+        expect(frames.at(-1)).toMatchObject({ v: 'agnes-cli-result/v1', exitCode: 0 })
+        const sequences = frames.slice(0, -1).map((frame) => frame.event.seq)
+        expect(sequences.length).toBeGreaterThan(1)
+        expect(sequences).toEqual(sequences.map((_, i) => sequences[0] + i))
+        expect(frames.at(-2)?.event.type).toBe('turn/end')
+      }
+    } finally {
+      clearInterval(timer)
+      if (child.exitCode === null && child.signalCode === null) child.kill()
+      closeSync(reader)
+      rmSync(root, { recursive: true, force: true })
+    }
+  },
+  70_000,
+)
+
+it.skipIf(process.platform === 'win32')(
+  'exits with an unread merged FIFO switched back to blocking',
+  async () => {
+    const root = mkdtempSync(join(tmpdir(), 'agh-reblocked-'))
+    try {
+      const fixtures = resolve(import.meta.dirname, 'fixtures')
+      const { stdout } = await promisify(execFile)(
+        'python3',
+        [
+          join(fixtures, 'reblocked-fifo.py'),
+          process.execPath,
+          '--import',
+          import.meta.resolve('tsx'),
+          join(fixtures, 'print-pipe.ts'),
+          '-p',
+          'reply',
+          '--mode',
+          'stream-json',
+        ],
+        { cwd: root, env: { ...process.env, AGH_HOME: root, AGH_TELEMETRY_DISABLED: '1' }, timeout: 60_000 },
+      )
+      const result = JSON.parse(stdout)
+      expect(result.code).toBe(1)
+      expect(result.elapsed).toBeGreaterThanOrEqual(10)
+      expect(result.elapsed).toBeLessThan(15)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  },
+  70_000,
+)
+
+function readAvailable(fd: number, length: number): Buffer {
+  const buf = Buffer.alloc(length)
+  try {
+    return buf.subarray(0, readSync(fd, buf))
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'EAGAIN') return buf.subarray(0, 0)
+    throw error
+  }
+}
+
+it.skipIf(process.platform === 'win32')(
+  'delivers the complete default export during sustained slow reading',
+  async () => {
+    const root = mkdtempSync(join(tmpdir(), 'agh-export-pipe-'))
+    const args = [
+      '--import',
+      import.meta.resolve('tsx'),
+      resolve(import.meta.dirname, 'fixtures/print-pipe.ts'),
+    ]
+    const options = {
+      cwd: root,
+      env: { ...process.env, AGH_HOME: root, AGH_TELEMETRY_DISABLED: '1' },
+      timeout: 60_000,
+    }
+    try {
+      const seed = spawnSync(process.execPath, [...args, '-p', 'reply', '--mode', 'json'], options)
+      expect(seed.status, seed.stderr.toString()).toBe(0)
+      const { sessionId } = JSON.parse(seed.stdout.toString())
+      const command = [...args, 'export', sessionId]
+      const path = join(root, 'expected.ndjson')
+      const file = spawnSync(process.execPath, [...command, '--out', path], options)
+      expect(file.status, file.stderr.toString()).toBe(0)
+      const expected = readFileSync(path)
+      expect(expected.length).toBeGreaterThan(256 * 1024)
+      const fifo = join(root, 'fifo')
+      expect(spawnSync('mkfifo', [fifo]).status).toBe(0)
+      const reader = openSync(fifo, constants.O_RDONLY | constants.O_NONBLOCK)
+      const writer = openSync(fifo, constants.O_WRONLY)
+      const child = spawn(process.execPath, command, { ...options, stdio: ['ignore', writer, 'pipe'] })
+      closeSync(writer)
+      let firstByte = 0
+      const chunks: Buffer[] = []
+      const timer = setInterval(() => {
+        const chunk = readAvailable(reader, 1024)
+        if (chunk.length) {
+          firstByte ||= performance.now()
+          chunks.push(chunk)
+        }
+      }, 85)
+      let stderr = ''
+      child.stderr?.on('data', (chunk) => {
+        stderr += chunk
+      })
+      try {
+        const [code, signal] = await once(child, 'exit')
+        clearInterval(timer)
+        expect(signal, stderr).toBeNull()
+        expect(code, stderr).toBe(0)
+        expect(firstByte).toBeGreaterThan(0)
+        expect(performance.now() - firstByte).toBeGreaterThan(10_000)
+        for (let tail = readAvailable(reader, 65536); tail.length; tail = readAvailable(reader, 65536))
+          chunks.push(tail)
+        expect(Buffer.concat(chunks).equals(expected)).toBe(true)
+      } finally {
+        clearInterval(timer)
+        if (child.exitCode === null && child.signalCode === null) child.kill()
+        closeSync(reader)
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  },
+  150_000,
+)
+
+it.skipIf(!built || process.platform === 'win32')(
+  'honors output admission and the FIFO deadline through all three shipped entries',
+  async () => {
+    const { stdout } = await promisify(execFile)('python3', [
+      resolve(import.meta.dirname, 'fixtures/distribution-output.py'),
+      process.execPath,
+      launcher,
+      resolve(import.meta.dirname, '../dist/local'),
+      fileURLToPath(import.meta.resolve('@agnes/system-node/native')),
+    ])
+    const rows = stdout
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line))
+    expect(rows).toHaveLength(process.platform === 'linux' ? 22 : 6)
+  },
+  60_000,
+)

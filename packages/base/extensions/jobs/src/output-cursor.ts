@@ -39,8 +39,7 @@ export class OutputCursors {
         if (!data.slice(3).every((value) => Number.isSafeInteger(value) && value >= 0)) throw new Error()
         offsets = [data[3], data[4]]
         if (offsets.some((value, i) => value > ends[i]!) || data[5] > position.lost) throw new Error()
-        gap =
-          offsets[0]! < position.stdoutStart || offsets[1]! < position.stderrStart || data[5] < position.lost
+        gap = offsets[0]! < position.stdoutStart || offsets[1]! < position.stderrStart
       } catch {
         throw new Error(
           'JOB_CURSOR_INVALID: cursor is invalid, belongs to another session/lane/job, or predates a restart; read without a cursor',

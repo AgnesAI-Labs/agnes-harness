@@ -33,6 +33,7 @@ import { registerRuntimeVersion } from '@agnes/daemon-rpc/local/methods/runtime-
 import { sessionChannelQueueKey } from '@agnes/daemon-rpc/local/methods/session-channels'
 import * as sessionPrefs from '@agnes/daemon-rpc/local/methods/session-preferences'
 import { registerSessionSelection } from '@agnes/daemon-rpc/local/methods/session-selection'
+import { registerSessionSharing, ShareStore } from '@agnes/daemon-rpc/local/methods/session-share'
 import { registerVoice } from '@agnes/daemon-rpc/local/methods/session-voice'
 import { registerSurfaces } from '@agnes/daemon-rpc/local/methods/surfaces'
 import { registerWorkspaces } from '@agnes/daemon-rpc/local/methods/workspaces'
@@ -78,9 +79,11 @@ type EndpointInput = AssemblyBase &
   SessionsState &
   ClientsState
 
-export function createEndpoints(state: EndpointInput, _lifetime: AssemblyLifetime) {
+export function createEndpoints(state: EndpointInput, lifetime: AssemblyLifetime) {
   const { o, clock, pool, conns } = state
   const generations = new RuntimeGenerationSnapshotStore(o.profileDir)
+  const shares = new ShareStore(clock, o.config.dataDir, o.profile.name)
+  lifetime.own(shares)
   const registerChannelAuth = channelAuthEndpoints(state)
   const endpoint = (transport: 'unix' | 'ws'): { ep: LocalEndpoint; onClose: () => void } => {
     const ep = new LocalEndpoint({
@@ -106,6 +109,12 @@ export function createEndpoints(state: EndpointInput, _lifetime: AssemblyLifetim
       return link.command('channels.pairing', params as Record<string, unknown>)
     })
     const context = createEndpointContext(state, transport, ep)
+    registerSessionSharing(ep, shares, {
+      registry: context.cx.registry,
+      owner: requireSessionOwner(context.cx),
+      workspaceRoot: (key) => context.cx.workspaces.sessionPath(key),
+      extraRoots: (key) => context.cx.workspaces.extraRoots(key),
+    })
     registerChannelAuth(ep, context.cx)
     registerSessionEndpoints(state, transport, ep, context)
     registerEvidenceEndpoints(state, transport, ep, context)
@@ -359,12 +368,7 @@ function registerSessionEndpoints(
     isArchived: (id) => preferences.get(id).archived,
   })
   registerWorkspaces(ep, workspaceCatalog, {
-    running: (id) =>
-      Boolean(
-        registry.get(id)?.inflight ||
-          registry.get(id)?.session.running ||
-          cx.commandQueue.busy(sessionChannelQueueKey(id)),
-      ),
+    running: (id) => Boolean(registry.isBusy(id) || cx.commandQueue.busy(sessionChannelQueueKey(id))),
     archive: (id) => {
       preferences.archive(id, true)
       void detachArchived(id)
@@ -570,6 +574,10 @@ function registerAdminEndpoints(
   } = state
   const { cx } = context
   registerDiagnostics(ep, {
+    workspacePaths: (key) => ({
+      ...(cx.workspaces.sessionPath(key) ? { workspaceRoot: cx.workspaces.sessionPath(key)! } : {}),
+      extraRoots: cx.workspaces.extraRoots(key) ?? [],
+    }),
     ...(o.telemetry ? { administerTelemetry: o.telemetry.admin } : {}),
     authority:
       transport === 'unix'

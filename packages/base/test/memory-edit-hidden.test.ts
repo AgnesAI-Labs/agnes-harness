@@ -313,6 +313,10 @@ describe('edit through the memory provider with a hidden paragraph', () => {
               await files.write(path, data)
               throw Object.assign(new Error('provider failed after publishing'), { code: 'E_FS_DENIED' })
             },
+            async writeVersioned(path, data, expected) {
+              await files.writeVersioned!(path, data, expected)
+              throw Object.assign(new Error('provider failed after publishing'), { code: 'E_FS_DENIED' })
+            },
           }
         },
       }

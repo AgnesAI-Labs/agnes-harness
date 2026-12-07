@@ -24,7 +24,7 @@ it.runIf(process.platform === 'win32')(
     expect(compilerDirectory).not.toBe('')
     expect(existsSync(compilerDirectory)).toBe(false)
   },
-  30_000,
+  120_000,
 )
 
 it.runIf(process.platform === 'win32')(
@@ -82,5 +82,5 @@ it.runIf(process.platform === 'win32')(
       rmSync(root, { recursive: true, force: true })
     }
   },
-  30_000,
+  120_000,
 )

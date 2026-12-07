@@ -225,7 +225,7 @@ export async function openWorkers(state: AssemblyBase & StoresState, lifetime: A
       sessionActivity,
       tickets,
       clock,
-      cwd: (key) => registry.get(key)?.session.cwd,
+      cwd: (key) => registry.liveFacts(key)?.cwd,
     }),
   })
   const prompter = new PrompterRouter({

@@ -86,7 +86,7 @@ it.each(['binary', 'invalid-json', 'invalid-utf8', 'oversize'])(
       if (mode === 'binary') socket.send(Buffer.from('{"jsonrpc":"2.0","method":"x"}'))
       else if (mode === 'invalid-json') socket.send('secret malformed input')
       else if (mode === 'invalid-utf8') socket.send(Buffer.from([0xc3, 0x28]), { binary: false })
-      else socket.send('中'.repeat(Math.ceil(MAX_FRAME_BYTES / 3)))
+      else socket.send('中'.repeat(Math.floor(MAX_FRAME_BYTES / 3) + 1))
     })
     let resolve!: (info: CloseInfo) => void
     const ended = new Promise<CloseInfo>((done) => {

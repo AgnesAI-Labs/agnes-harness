@@ -28,6 +28,7 @@ const messages: Readonly<Record<string, string>> = Object.freeze({
   ATTACHMENT_BYTES: 'composer.attachment.tooLarge',
   ATTACHMENT_TOO_LARGE: 'composer.attachment.tooLarge',
   ATTACHMENT_PIXELS: 'composer.image.tooLargePixels',
+  ATTACHMENT_MODEL_UNSUPPORTED: 'composer.attachment.imageModelRequired',
   ATTACHMENT_MIME: 'composer.attachment.nameInvalid',
   ATTACHMENT_HASH_MISMATCH: 'composer.attachment.hashMismatch',
   ATTACHMENT_NOT_AUTHORIZED: 'composer.attachment.notAuthorized',

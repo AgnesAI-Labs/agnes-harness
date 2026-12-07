@@ -21,6 +21,7 @@ export {
 export { modelImageInputError, userImagePolicy } from '../../protocol-validation/src/model-images.js'
 export {
   decodeAttachmentData,
+  decodeOriginalImage,
   decodeSafeImageBytes,
   decodeSafeImages,
   USER_IMAGE_ORIGINAL_LIMITS,

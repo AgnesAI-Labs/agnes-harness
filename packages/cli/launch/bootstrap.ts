@@ -1,8 +1,9 @@
 #!/usr/bin/env node
-import { lstatSync } from 'node:fs'
+import { fstatSync, lstatSync } from 'node:fs'
 import { constants, enableCompileCache } from 'node:module'
 import { homedir } from 'node:os'
 import { isAbsolute, join, parse, sep } from 'node:path'
+import { isatty } from 'node:tty'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createPrivateDirectorySync, hasPrivateDaclSync, trimNativeHeap } from '@agnes/system-node'
 import { timingMark } from '../src/timing.js'
@@ -71,10 +72,11 @@ if (typeof AGNES_BOOTSTRAP_MAIN === 'string') {
   if (
     typeof AGNES_BOOTSTRAP_VERSION === 'string' &&
     args.length === 1 &&
+    [1, 2].every((fd) => isatty(fd) || fstatSync(fd).isFile()) &&
     (args[0] === '--version' || args[0] === '-v')
   ) {
-    // Exactly the line the main bundle prints for these arguments, without the 25 MB load. Left to
-    // exit on its own so a piped stdout drains.
+    // Exactly the line the main bundle prints for these arguments, without the 25 MB load. Redirected pipes
+    // and sockets use the main entry's admission, ordering and bounded drain.
     process.stdout.write(versionLine(AGNES_BOOTSTRAP_VERSION))
     process.exitCode = 0
   } else {

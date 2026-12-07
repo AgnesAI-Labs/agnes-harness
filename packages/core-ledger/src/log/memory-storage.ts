@@ -26,8 +26,10 @@ import {
   type TreeUsage,
 } from '@agnes/core-child-control/child/types'
 import { type Clock, CoreError, type Event, type Seq, type SessionKey } from '@agnes/core-common/types'
+import { budgetEffectIdError } from '@agnes/extension-api'
 import { assertMemoryCreationCas, checkAncestorBudget, memoryChildEventPort } from './memory-child-events.js'
 import { lostChildPort, transitionMemoryChild } from './memory-child-state.js'
+import { MemoryReservations, settleMemoryOrigin } from './memory-reservations.js'
 import { MemoryStorageBase } from './memory-storage-base.js'
 import {
   type CommitReceipt,
@@ -72,7 +74,7 @@ export class MemoryStorage extends MemoryStorageBase implements StorageAdapter, 
   private readonly childTasks = new Map<SessionKey, ChildTaskRecord>()
   private readonly creationIndex = new Map<string, SessionKey>()
   private readonly scopes = new Map<string, BudgetScopeRecord>()
-  private readonly reservations = new Map<string, ReservationRecord>()
+  private readonly reservations = new MemoryReservations()
   private readonly origins = new Map<string, CostOriginBinding>()
   private readonly workspaces = new Map<string, PlannedWorkspace>()
   private readonly ordinals = new Map<string, number>()
@@ -513,6 +515,8 @@ export class MemoryStorage extends MemoryStorageBase implements StorageAdapter, 
   private readonly slot = this.lost.takesSlot
 
   async nextOrdinal(parentKey: SessionKey, effectId: string): Promise<number> {
+    const error = budgetEffectIdError(effectId)
+    if (error) throw error
     const key = `${parentKey}\0${effectId}`
     const n = (this.ordinals.get(key) ?? 0) + 1
     this.ordinals.set(key, n)
@@ -634,8 +638,10 @@ export class MemoryStorage extends MemoryStorageBase implements StorageAdapter, 
       generationDepth: input.generationDepth,
       generationLimit: input.generationLimit,
       boundarySeq: input.fresh ? 0 : input.boundarySeq,
+      ...(input.admissionSeq === undefined ? {} : { admissionSeq: input.admissionSeq }),
       inputHash: input.inputHash,
       inputText: input.inputText,
+      ...(input.attendance === undefined ? {} : { attendance: input.attendance }),
       cwd: input.cwd,
       actorId: input.actorId,
       budgetScopeId,
@@ -673,11 +679,11 @@ export class MemoryStorage extends MemoryStorageBase implements StorageAdapter, 
   }
 
   async takeoverReservation(permitId: string, expectedWriterGeneration: number): Promise<ReservationRecord> {
-    const reservation = this.reservations.get(permitId)
+    const reservation = this.reservations.byId.get(permitId)
     if (reservation?.status !== 'held')
       throw new CoreError('E_BUDGET', 'only a held reservation can be taken over', { permitId })
     const current = this.writerGens.get(reservation.rootTaskId) ?? 1
-    const held = [...this.reservations.values()].filter(
+    const held = [...this.reservations.byId.values()].filter(
       (candidate) => candidate.rootTaskId === reservation.rootTaskId && candidate.status === 'held',
     )
     if (
@@ -697,7 +703,11 @@ export class MemoryStorage extends MemoryStorageBase implements StorageAdapter, 
   }
 
   async peekReservation(permitId: string): Promise<ReservationRecord | null> {
-    return this.reservations.get(permitId) ?? null
+    return this.reservations.byId.get(permitId) ?? null
+  }
+
+  async listHeldReservations(prefix: string) {
+    return this.reservations.listHeld(prefix)
   }
 
   async lookupReservationByIdentity(
@@ -705,12 +715,7 @@ export class MemoryStorage extends MemoryStorageBase implements StorageAdapter, 
     effectId: string,
     requestHash: string,
   ): Promise<ReservationRecord | null> {
-    return (
-      [...this.reservations.values()].find(
-        (row) =>
-          row.rootTaskId === rootTaskId && row.effectId === effectId && row.requestHash === requestHash,
-      ) ?? null
-    )
+    return this.reservations.lookup(rootTaskId, effectId, requestHash)
   }
 
   async updateWorkspace(
@@ -729,13 +734,13 @@ export class MemoryStorage extends MemoryStorageBase implements StorageAdapter, 
 
   async reserve(req: ReserveRequest): Promise<ReserveResult> {
     this.assertWritableFormat()
+    const error = budgetEffectIdError(req.effectId)
+    if (error) return { ok: false, reason: 'invalid', message: error.message }
     if (req.qMicro < 0n) return { ok: false, reason: 'invalid', message: 'reservation is negative' }
     const currentGen = this.writerGens.get(req.rootTaskId) ?? 1
     if (req.writerGeneration !== currentGen)
       return { ok: false, reason: 'invalid', message: 'writer generation is not current' }
-    const prior = [...this.reservations.values()].find(
-      (row) => row.rootTaskId === req.rootTaskId && row.effectId === req.effectId,
-    )
+    const prior = this.reservations.find(req.rootTaskId, req.effectId)
     if (prior) {
       const sameScopes =
         prior.scopeIds.length === req.scopeIds.length &&
@@ -757,7 +762,7 @@ export class MemoryStorage extends MemoryStorageBase implements StorageAdapter, 
     if (!check.ok) return check
     for (const scope of check.scopes) scope.heldMicro = addMicro(scope.heldMicro, req.qMicro)
     const permitId = `p${++this.permitSeq}`
-    this.reservations.set(permitId, {
+    this.reservations.add({
       permitId,
       rootTaskId: req.rootTaskId,
       scopeIds: [...req.scopeIds],
@@ -771,99 +776,20 @@ export class MemoryStorage extends MemoryStorageBase implements StorageAdapter, 
   }
 
   async settleOrigin(req: SettleRequest): Promise<void> {
-    if (req.actualMicro !== null && req.actualMicro < 0n)
-      throw new CoreError('E_BUDGET', 'negative settlement')
-    const reservation = this.reservations.get(req.permitId)
-    if (!reservation) throw new CoreError('E_BUDGET', 'unknown reservation', { permitId: req.permitId })
-    const currentGen = this.writerGens.get(reservation.rootTaskId) ?? 1
-    if (
-      req.writerGeneration !== undefined &&
-      (req.writerGeneration !== reservation.writerGeneration || req.writerGeneration !== currentGen)
+    settleMemoryOrigin(
+      {
+        reservations: this.reservations,
+        writerGens: this.writerGens,
+        origins: this.origins,
+        scopes: this.scopes,
+      },
+      req,
     )
-      throw new CoreError('E_BUDGET', 'stale reservation writer generation', {
-        permitId: req.permitId,
-      })
-    const originKey = `${req.originSessionKey}:${req.originCostSeq}`
-    const prior = this.origins.get(originKey)
-    if (prior) {
-      const sameScopes =
-        prior.scopeIds.length === reservation.scopeIds.length &&
-        prior.scopeIds.every((scopeId, index) => scopeId === reservation.scopeIds[index])
-      if (
-        prior.permitId !== reservation.permitId ||
-        prior.effectId !== reservation.effectId ||
-        prior.requestHash !== reservation.requestHash ||
-        prior.writerGeneration !== reservation.writerGeneration ||
-        prior.actualMicro !== req.actualMicro ||
-        !sameScopes
-      )
-        throw new CoreError('E_BUDGET', 'cost origin conflicts with its durable reservation binding', {
-          permitId: req.permitId,
-        })
-      return
-    }
-    if (reservation.status === 'settled' || reservation.status === 'released')
-      throw new CoreError('E_BUDGET', 'permit already consumed', {
-        permitId: req.permitId,
-        status: reservation.status,
-      })
-    const actual = req.actualMicro
-    if (actual === null) {
-      reservation.status = 'unknown'
-      this.origins.set(originKey, {
-        permitId: reservation.permitId,
-        effectId: reservation.effectId,
-        requestHash: reservation.requestHash,
-        writerGeneration: reservation.writerGeneration,
-        actualMicro: null,
-        scopeIds: [...reservation.scopeIds],
-      })
-      return
-    }
-    if (actual > reservation.qMicro) {
-      for (const id of reservation.scopeIds) {
-        const scope = this.scopes.get(id)
-        if (!scope) continue
-        if (scope.heldMicro >= reservation.qMicro) scope.heldMicro -= reservation.qMicro
-        scope.settledMicro = addMicro(scope.settledMicro, actual)
-      }
-      reservation.status = 'unknown'
-      this.origins.set(originKey, {
-        permitId: reservation.permitId,
-        effectId: reservation.effectId,
-        requestHash: reservation.requestHash,
-        writerGeneration: reservation.writerGeneration,
-        actualMicro: actual,
-        scopeIds: [...reservation.scopeIds],
-      })
-      throw new CoreError('E_BUDGET', 'settled cost overruns reservation', {
-        permitId: req.permitId,
-        actual: actual.toString(),
-        reserved: reservation.qMicro.toString(),
-      })
-    }
-    for (const id of reservation.scopeIds) {
-      const scope = this.scopes.get(id)
-      if (!scope) continue
-      if (scope.heldMicro < reservation.qMicro)
-        throw new CoreError('E_BUDGET', 'held balance would go negative', { scopeId: id })
-      scope.heldMicro -= reservation.qMicro
-      scope.settledMicro = addMicro(scope.settledMicro, actual)
-    }
-    reservation.status = 'settled'
-    this.origins.set(originKey, {
-      permitId: reservation.permitId,
-      effectId: reservation.effectId,
-      requestHash: reservation.requestHash,
-      writerGeneration: reservation.writerGeneration,
-      actualMicro: actual,
-      scopeIds: [...reservation.scopeIds],
-    })
   }
 
   async releaseReservation(request: string | { permitId: string; writerGeneration: number }): Promise<void> {
     const permitId = typeof request === 'string' ? request : request.permitId
-    const reservation = this.reservations.get(permitId)
+    const reservation = this.reservations.byId.get(permitId)
     if (typeof request !== 'string' && reservation) {
       const currentGen = this.writerGens.get(reservation.rootTaskId) ?? 1
       if (
@@ -877,7 +803,7 @@ export class MemoryStorage extends MemoryStorageBase implements StorageAdapter, 
       const scope = this.scopes.get(id)
       if (scope) scope.heldMicro -= reservation.qMicro
     }
-    reservation.status = 'released'
+    this.reservations.finish(reservation, 'released')
   }
 
   async projectTree(rootTaskId: string): Promise<TreeUsage | null> {
@@ -887,7 +813,7 @@ export class MemoryStorage extends MemoryStorageBase implements StorageAdapter, 
       settledMicro: root.settledMicro,
       heldMicro: root.heldMicro,
       capMicro: root.capMicro,
-      unknownHeld: [...this.reservations.values()].some(
+      unknownHeld: [...this.reservations.byId.values()].some(
         (row) => row.rootTaskId === rootTaskId && row.status === 'unknown',
       ),
     }

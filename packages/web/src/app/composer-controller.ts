@@ -1,4 +1,10 @@
-import { defaultLoop, type SessionMeta, userImagePolicy, type WorkspaceEntry } from '@agnes/protocol'
+import {
+  defaultLoop,
+  type SessionMeta,
+  storedAttachment,
+  userImagePolicy,
+  type WorkspaceEntry,
+} from '@agnes/protocol'
 import { sessionLoopSelection } from '@agnes/web-admin/admin/plugins/session-loop'
 import { choiceName } from '@agnes/web-admin/settings/choices'
 import { composerCommands, effectiveApplication } from '@agnes/web-client'
@@ -280,8 +286,11 @@ export function createComposerController(
       ...context.knownSessionModel,
       ...(selectedRecord?.name ? { name: selectedRecord.name } : {}),
     }
-    const imageUnsupported =
-      images.some((block) => block.type === 'image') && !userImagePolicy(selectedRecord).supported
+    const count = images.filter(
+      (b) => b.type === 'image' || (storedAttachment(b) && b.attachment.image),
+    ).length
+    const policy = userImagePolicy(selectedRecord)
+    const imageUnsupported = count > 0 && (!policy.supported || count > policy.maxCount)
     const queueAction = context.submissions.queueAction
     const composerView: ComposerView = {
       imagePolicy: userImagePolicy(selectedRecord),

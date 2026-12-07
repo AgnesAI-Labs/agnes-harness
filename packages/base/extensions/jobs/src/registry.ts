@@ -3,6 +3,7 @@ import { resolve as resolvePath } from 'node:path'
 import type { ProcessOutput, SandboxProcess, SessionChildJobs, ToolContext } from '@agnes/extension-api'
 import { SHELL_SENTINEL, SHELL_STDIN_SENTINEL } from '@agnes/extension-api'
 import {
+  CHILD_OUTPUT_LIMIT,
   type ChildJobListing,
   collectBoundedJobs,
   type ExtendedChildJobsPort,
@@ -14,6 +15,7 @@ import {
   upsertChildProjection,
 } from './child-jobs.js'
 import { legacyProcess } from './legacy-process.js'
+import { OutputCapture } from './output-capture.js'
 import { OutputCursors, type OutputPosition, outputPosition } from './output-cursor.js'
 import { PersistentShell, type PersistentShellName, type ShellName, shellArgv } from './persistent-shell.js'
 
@@ -31,7 +33,7 @@ interface Job {
   readOnly?: boolean
   /** Last output, input or read; an idle persistent shell or terminal is closed from it. */
   activeAt: number
-  capturedBytes: number
+  capture: OutputCapture
   position: OutputPosition
   cleanupPending?: boolean
   done: Promise<ShellJobView>
@@ -47,8 +49,6 @@ interface Job {
   childText?: string
 }
 const MAX_JOBS = 128
-/** The most output one job captures; past it the command's output is not kept (`truncated`). */
-export const JOB_CAPTURE_LIMIT_BYTES = 4 * 1024 * 1024
 /**
  * A persistent shell with no command running, or a terminal nobody has written to, read or heard
  * from, is closed after these. Both otherwise keep a process alive for the whole daemon lifetime and
@@ -62,7 +62,22 @@ const FOREGROUND_SETTLE_MS = 100
 /** How long a shell that said it is exiting is waited for: the Host lets go of held output after 1 s. */
 const EXITING_SETTLE_MS = 1_500
 const owner = (ctx: JobOwner) => `${ctx.session.key}\0${ctx.session.lane}`
-const copy = (job: Job) => ({ ...job.view })
+const captureBounds = (job: Job): ShellJobView['capture'] =>
+  job.view.kind === 'child' && job.view.truncated
+    ? { kind: 'child-transcript', limitCodeUnits: CHILD_OUTPUT_LIMIT }
+    : job.capture.bounds()
+const copy = (job: Job) => {
+  const view = job.capture.preview(job.view)
+  const capture = captureBounds(job)
+  if (capture) view.capture = capture
+  return view
+}
+const copySummary = (outputLimit?: number) => (job: Job) => {
+  const view = job.capture.summary(job.view, outputLimit)
+  const capture = captureBounds(job)
+  if (capture) view.capture = capture
+  return view
+}
 
 /** One owner-scoped registry for every executable kind. Handles live until session/provider shutdown. */
 export class ShellJobs {
@@ -115,7 +130,7 @@ export class ShellJobs {
       ...(readOnly ? { readOnly: true } : {}),
       startedAt: Date.now(),
       activeAt: Date.now(),
-      capturedBytes: 0,
+      capture: new OutputCapture(),
       position: outputPosition(),
       done: new Promise((r) => {
         resolve = r
@@ -173,17 +188,7 @@ export class ShellJobs {
   }
   private append(job: Job, chunk: ProcessOutput) {
     job.activeAt = Date.now()
-    const available = Math.max(0, JOB_CAPTURE_LIMIT_BYTES - job.capturedBytes)
-    const bytes = Buffer.from(chunk.text)
-    let end = Math.min(available, bytes.length)
-    // Do not expose half of a UTF-8 character at the byte limit.
-    if (end < bytes.length) while (end > 0 && (bytes[end]! & 0xc0) === 0x80) end--
-    job.capturedBytes += end
-    job.view[chunk.stream] += bytes.subarray(0, end).toString('utf8')
-    if (end < bytes.length) {
-      job.view.truncated = true
-      job.position.lost += bytes.length - end
-    }
+    job.capture.append(job.view, job.position, chunk)
   }
   private watchIdle(): void {
     if (this.sweeper) return
@@ -316,8 +321,9 @@ export class ShellJobs {
       if (found) job.endForeground(Number(found[1]))
       if (exits) job.shellExiting = true
     })
-    void handle.exited.then(({ code, error, stoppedProcesses, signal, detachedOutput }) => {
+    void handle.exited.then(({ code, error, stoppedProcesses, signal, sandboxDenial, detachedOutput }) => {
       off()
+      if (sandboxDenial) job.view.sandboxDenial = sandboxDenial
       if (stoppedProcesses !== undefined) job.view.stoppedProcesses = stoppedProcesses
       if (detachedOutput) job.view.detachedOutput = true
       if (code === null && signal && !error) job.view.signal = signal
@@ -476,19 +482,20 @@ export class ShellJobs {
       ...(this.sessions.get(key)?.values() ?? []),
       ...(this.directChildren.get(key)?.values() ?? []),
       ...(this.descendants.get(key)?.values() ?? []),
-    ].map(copy)
+    ].map(copySummary())
   }
   /**
    * Bounded list for the public `jobs.read` RPC (`maxItems: 128`). Real session jobs always come
    * first, then direct children, then read-only descendants, while preserving an explicitly
    * selected job if it falls past the window.
    */
-  listBounded(ctx: JobOwner, selectedJobId?: string, limit = MAX_JOBS): ShellJobView[] {
+  listBounded(ctx: JobOwner, selectedJobId?: string, limit = MAX_JOBS, outputLimit = 65536): ShellJobView[] {
     const key = owner(ctx)
     return collectBoundedJobs(
       [this.sessions.get(key), this.directChildren.get(key), this.descendants.get(key)],
       selectedJobId,
       limit,
+      copySummary(outputLimit),
     )
   }
   findLocalJob(ctx: JobOwner, id: string): ShellJobView | undefined {
@@ -606,10 +613,25 @@ export class ShellJobs {
   output(ctx: JobOwner, id: string, cursor?: string) {
     const job = this.get(ctx, id)
     job.activeAt = Date.now()
+    const page = this.cursors.read(
+      owner(ctx),
+      id,
+      job.position,
+      job.capture.tail(job.view, 'stdout'),
+      job.capture.tail(job.view, 'stderr'),
+      cursor,
+    )
+    const capture = captureBounds(job)
     return {
-      ...copy(job),
+      ...job.view,
       startedAt: job.startedAt,
-      ...this.cursors.read(owner(ctx), id, job.position, job.view.stdout, job.view.stderr, cursor),
+      ...page,
+      capture,
+      // Stream reads page the rolling tail. A foreground shell preview also has the retained prefix.
+      cursorSlice:
+        cursor !== undefined || capture?.kind === 'prefix-tail'
+          ? { stdoutBytes: Buffer.byteLength(page.stdout), stderrBytes: Buffer.byteLength(page.stderr) }
+          : undefined,
     }
   }
   async wait(

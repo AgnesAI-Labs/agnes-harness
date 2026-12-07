@@ -439,6 +439,10 @@ export class SeamRuntime {
     return this.#seams.artifacts.put(...args)
   }
 
+  async artifactAvailable(ref: Parameters<SeamImplementations['artifacts']['get']>[0]) {
+    return (await this.#seams.artifacts.available?.(ref)) === true
+  }
+
   artifactGet(...args: Parameters<SeamImplementations['artifacts']['get']>) {
     return this.#seams.artifacts.get(...args)
   }

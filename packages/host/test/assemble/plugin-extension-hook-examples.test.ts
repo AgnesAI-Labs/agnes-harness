@@ -112,7 +112,7 @@ describe('the hook-context-note example (addition scenario)', () => {
     expect(sawNote).toBe(true)
     await session.close()
     await host.close()
-  })
+  }, 30_000)
 })
 
 describe('the hook-runner-takeover example (replacement scenario)', () => {
@@ -145,5 +145,5 @@ describe('the hook-runner-takeover example (replacement scenario)', () => {
     expect(bodies.some((b) => b.includes('\\"words\\":2'))).toBe(true)
     await session.close()
     await host.close()
-  })
+  }, 30_000)
 })

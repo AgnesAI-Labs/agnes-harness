@@ -1,6 +1,7 @@
 import { CoreError, type Event, type Seq } from '@agnes/core-common/types'
 import { isEventType, normalize, type SessionStart } from '@agnes/protocol'
 import { isRegisterTombstone, registerKey } from '../log/storage.js'
+import { addCredits } from '../project/credits-math.js'
 import { contextAnchorOf } from './anchor.js'
 import { ChunkedMap } from './chunked-map.js'
 import { reduceDecision } from './decision.js'
@@ -24,6 +25,8 @@ type Tables =
   | 'lastTurn'
   | 'lastStep'
   | 'pendingEffects'
+  | 'securityRevision'
+  | 'pendingReminder'
   | 'taint'
   | 'refinementRuns'
   | 'refinementEntryMeta'
@@ -194,10 +197,14 @@ export function reduce(prev: LedgerState, raw: Event): LedgerState {
         reset('pendingEffects')
         reset('resumedRequests')
         reset('taint')
+        reset('securityRevision')
+        reset('pendingReminder')
         // A child never takes over the parent's runs, planned or pending, nor the receipts of its saves.
         reset('refinementRuns')
         reset('refinementSaves')
         s.toolCalls = ChunkedMap.empty()
+        s.budgetEffects = ChunkedMap.empty()
+        delete s.exactCreditsUsed
         s.creditsUsed = 0
         if (start.delegation?.kind === 'spawn') s.lastLedgerTokens = null
       }
@@ -385,15 +392,39 @@ export function reduce(prev: LedgerState, raw: Event): LedgerState {
       const c = d as unknown as CostLedger
       const inherited = s.session?.parent !== undefined && e.seq <= s.session.parent.boundarySeq
       // Background maintenance has its own budget root; its spend never counts against a turn's cap.
-      if (!inherited && lane !== MAINTENANCE_LANE) {
-        if (!c.adjustment || !s.session?.parent || c.adjustment.of > s.session.parent.boundarySeq)
-          s.creditsUsed += c.adjustment?.delta ?? c.credits ?? 0
+      if (!inherited && lane !== MAINTENANCE_LANE && !s.budgetEffects.has(c.effectId)) {
+        s.budgetEffects = s.budgetEffects.set(c.effectId, true)
+        if (!c.adjustment || !s.session?.parent || c.adjustment.of > s.session.parent.boundarySeq) {
+          const total = addCredits(s.exactCreditsUsed ?? s.creditsUsed, c.adjustment?.delta ?? c.credits ?? 0)
+          s.creditsUsed = Number(total)
+          if (typeof total === 'string') s.exactCreditsUsed = total
+          else delete s.exactCreditsUsed
+        }
       }
       break
     }
     case 'subagent/cost':
       break
   }
+  if (e.origin === 'system' && e.trust === 'trusted') {
+    if (e.type === 'x/core/tool-reminder') table('pendingReminder').set(lane, e.seq)
+    if (
+      e.type === 'x/core/reminder-delivered' &&
+      (s.pendingReminder.get(lane) ?? Infinity) <= (typeof d?.through === 'number' ? d.through : e.seq)
+    )
+      table('pendingReminder').delete(lane)
+  }
+  if (
+    e.type === 'turn/start' ||
+    (s.openTurn.has(lane) &&
+      ((e.type === 'tool/result' && e.trust === 'untrusted') ||
+        (e.type === 'user/message' &&
+          ['prompt', 'steer', 'follow_up'].includes(String(d?.kind ?? 'prompt'))) ||
+        (e.origin === 'system' &&
+          e.trust === 'trusted' &&
+          ['x/core/tool-reminder', 'x/core/reminder-delivered'].includes(e.type))))
+  )
+    table('securityRevision').set(lane, e.seq)
   const anchor = contextAnchorOf(e)
   if (anchor) s.lastLedgerTokens = anchor
   // Taint is a property of the turn in progress, so a row arriving outside one taints nothing, and

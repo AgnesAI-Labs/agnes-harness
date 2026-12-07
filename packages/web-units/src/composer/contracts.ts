@@ -29,6 +29,7 @@ export type ComposerChildControlOutcome = {
 }
 
 export type ModelPickerOption = {
+  authority?: 'backend' | 'cloud'
   id: string
   route: string
   name?: string

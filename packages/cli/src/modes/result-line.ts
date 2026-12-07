@@ -8,6 +8,7 @@ export type CliResult = {
   exitCode: number
   lastSeq: number
   credits?: unknown
+  cancelledTools?: Array<{ toolUseId: string; name: string; outcome: 'aborted' }>
   ticket?: string
   text?: string
   /** An `error` turn's code (never its message, which can carry provider text). */
@@ -19,6 +20,37 @@ export type CliResult = {
 /** One line, machine-first: the last thing `--mode json` writes, and the only thing it promises. */
 export function cliResultLine(o: CliResult): string {
   return `${JSON.stringify({ v: RESULT_V, ...o })}\n`
+}
+
+/** Keep only the current answer and the candidate needed if completion review is interrupted. */
+export function collectPrintAnswer() {
+  let latest = '',
+    nonempty = '',
+    completed = ''
+  let interruptedLane: string | undefined
+  let continuationLane: string | undefined
+  return {
+    observe(event: EventEnvelope) {
+      const lane = event.lane ?? 'main'
+      if (
+        event.type === 'x/core/output-continuation' &&
+        event.origin === 'system' &&
+        event.trust === 'trusted' &&
+        lane === interruptedLane
+      )
+        continuationLane = lane
+      if (event.type !== 'assistant/message') return
+      const message = event.data as { stopReason?: string }
+      latest = (continuationLane === lane ? latest : '') + lastAssistantText([event])
+      continuationLane = undefined
+      interruptedLane = message.stopReason === 'max_tokens' ? lane : undefined
+      if (latest) {
+        nonempty = latest
+        if (message.stopReason === 'end_turn') completed = latest
+      }
+    },
+    text: (review: boolean) => (review ? completed || nonempty : latest),
+  }
 }
 
 export const EVENT_V = 'agnes-cli-event/v1' as const

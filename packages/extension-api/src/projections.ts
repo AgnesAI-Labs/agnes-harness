@@ -15,7 +15,11 @@ export type ProjectionReadResult<T extends JsonValue = JsonValue> =
   | (Omit<Extract<WireResult, { status: 'available' }>, 'value'> & { value: T })
   | Extract<WireResult, { status: 'unavailable' }>
 export interface ProjectionReader {
-  readOwn<T extends JsonValue = JsonValue>(name: string): Promise<ProjectionReadResult<T>>
+  /** Current-lane replay retains session provenance and reads at this invocation's horizon. */
+  readOwn<T extends JsonValue = JsonValue>(
+    name: string,
+    options?: { currentLaneOnly?: boolean },
+  ): Promise<ProjectionReadResult<T>>
 }
 
 /** Core callbacks have no extension authority. Host injects its owner-bound reader at invocation. */

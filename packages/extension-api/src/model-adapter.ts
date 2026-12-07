@@ -16,6 +16,7 @@ export type ModelAdapterEvent =
 
 export type ModelAdapterStreamOptions = {
   signal: AbortSignal
+  inputTokens?: number
   toolNames: string[]
   retry?: false
   sessionKey: string

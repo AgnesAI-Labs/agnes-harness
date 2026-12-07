@@ -1,7 +1,7 @@
 import type { HookEvent, HookRegisterOptions, Logger } from '@agnes/extension-api'
 import type { HostCapabilityGrant } from '@agnes/package-manager'
 
-export const HOOK_TIMEOUT_EVENTS = ['turn_stopping', 'tool_result'] as const
+const caps: Partial<Record<HookEvent, number>> = { turn_stopping: 15000, tool_result: 15000, tool_call: 3500 }
 
 /** Author options never become Core metadata without a distribution-owned grant. */
 export function hookTimeout(
@@ -12,6 +12,7 @@ export function hookTimeout(
 ): number | undefined {
   const request = options?.timeoutMs
   if (request === undefined) return undefined
+  const cap = caps[event]
   const limit = grant?.hookTimeoutMs
   if (
     limit !== undefined &&
@@ -19,9 +20,9 @@ export function hookTimeout(
     limit > 0 &&
     Number.isFinite(request) &&
     request > 0 &&
-    HOOK_TIMEOUT_EVENTS.some((allowed) => allowed === event)
+    cap !== undefined
   )
-    return Math.min(request, limit, 15000)
+    return Math.min(request, limit, cap)
   try {
     log.warn('hook-timeout-ignored', { event })
   } catch {

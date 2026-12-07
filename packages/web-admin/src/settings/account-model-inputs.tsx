@@ -1,9 +1,11 @@
 import type { ConfigModel, MediaKind, MediaWire } from '@agnes/protocol'
 import { tr } from '@agnes/web-foundation/locale-bridge'
-import { renderRegion, SettingsCheckbox, SettingsSelect } from '@agnes/web-ui'
+import { Button, renderRegion, SettingsCheckbox, SettingsSelect } from '@agnes/web-ui'
+
+import { modelInputChanges } from './model-input-changes.js'
 
 type ModelOverride = {
-  input?: NonNullable<ConfigModel['input']>
+  input?: NonNullable<ConfigModel['input']> | null | undefined
   mediaCapabilities?: MediaKind[]
   mediaWire?: MediaWire | undefined
 }
@@ -16,10 +18,15 @@ export function accountModelInputs(host: HTMLElement | undefined, changed: () =>
   const drafts = new Map<string, ModelOverride>()
   const patch = (id: string, next: Partial<ModelOverride>) => {
     const prev = drafts.get(id) ?? {}
-    drafts.set(id, { ...prev, ...next })
+    const merged = { ...prev, ...next }
+    if (Object.values(merged).every((v) => v === undefined)) drafts.delete(id)
+    else drafts.set(id, merged)
     changed()
   }
   return {
+    changes(chosen: ConfigModel[] | undefined, tested: { models: ConfigModel[] } | undefined) {
+      return modelInputChanges(this, chosen, tested)
+    },
     reset(): void {
       drafts.clear()
     },
@@ -32,7 +39,11 @@ export function accountModelInputs(host: HTMLElement | undefined, changed: () =>
         if (!over) return model
         const next: ConfigModel = {
           ...model,
-          ...(over.input ? { input: [...over.input] } : {}),
+          ...(over.input
+            ? { input: [...over.input], inputUserOverride: true }
+            : over.input === null
+              ? { inputUserOverride: false }
+              : {}),
         }
         if (over.mediaCapabilities !== undefined) {
           if (over.mediaCapabilities.length > 0) next.mediaCapabilities = [...over.mediaCapabilities]
@@ -47,12 +58,14 @@ export function accountModelInputs(host: HTMLElement | undefined, changed: () =>
     declarations(models: readonly ConfigModel[]): ConfigModel[] {
       return models
         .filter((model) => drafts.has(model.id))
-        .map(({ id, name }) => {
+        .map(({ id, name, input }) => {
           const over = drafts.get(id)!
           return {
             id,
             name,
-            ...(over.input ? { input: [...over.input] } : {}),
+            ...(over.input === undefined
+              ? {}
+              : { input: over.input ?? input ?? ['text'], inputUserOverride: over.input !== null }),
             ...(over.mediaCapabilities !== undefined
               ? { mediaCapabilities: [...over.mediaCapabilities] }
               : {}),
@@ -74,25 +87,41 @@ export function accountModelInputs(host: HTMLElement | undefined, changed: () =>
         host,
         model && selected ? (
           <>
-            <fieldset aria-label={tr('accounts.input.types')}>
-              <legend>{tr('accounts.input.types')}</legend>
-              {(['text', 'image'] as const).map((type) => (
-                <SettingsCheckbox
-                  key={type}
-                  label={tr(`accounts.input.${type}`)}
-                  value={type}
-                  checked={selected.includes(type)}
-                  disabled={disabled || (selected.length === 1 && selected.includes(type))}
-                  onChange={(event) => {
-                    const input = (['text', 'image'] as const).filter((one) =>
-                      one === type ? event.currentTarget.checked : selected.includes(one),
-                    )
-                    if (input.length) patch(model.id, { input })
-                  }}
-                />
-              ))}
-              <p className="field-hint">{tr('accounts.input.hint')}</p>
-            </fieldset>
+            {over?.input === null ? (
+              <p role="status">{tr('accounts.input.pending')}</p>
+            ) : (
+              <fieldset aria-label={tr('accounts.input.types')}>
+                <legend>{tr('accounts.input.types')}</legend>
+                {(['text', 'image'] as const).map((type) => (
+                  <SettingsCheckbox
+                    key={type}
+                    label={tr(`accounts.input.${type}`)}
+                    value={type}
+                    checked={selected.includes(type)}
+                    disabled={disabled || (selected.length === 1 && selected.includes(type))}
+                    onChange={(event) => {
+                      const input = (['text', 'image'] as const).filter((one) =>
+                        one === type ? event.currentTarget.checked : selected.includes(one),
+                      )
+                      if (input.length) patch(model.id, { input })
+                    }}
+                  />
+                ))}
+                {(model.inputUserOverride || over?.input) && (
+                  <Button
+                    appearance="link"
+                    htmlType="button"
+                    disabled={disabled}
+                    onClick={() => {
+                      patch(model.id, { input: model.inputUserOverride ? null : undefined })
+                    }}
+                  >
+                    {tr('accounts.input.inherit')}
+                  </Button>
+                )}
+                <p className="field-hint">{tr('accounts.input.hint')}</p>
+              </fieldset>
+            )}
             <fieldset aria-label={zh ? '媒体生成能力' : 'Media generation capabilities'}>
               <legend>{zh ? '媒体生成能力（可选）' : 'Media generation capabilities (optional)'}</legend>
               {(['image', 'video'] as const).map((kind) => (

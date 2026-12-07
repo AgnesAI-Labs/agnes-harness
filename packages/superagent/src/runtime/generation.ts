@@ -107,7 +107,7 @@ export function composeGeneration(input: GenerationInput): Generation {
   lifecycle = createLifecycle({
     store,
     sessions: runtime.sessions,
-    control: sdkSessionControl(asSdkClient(grant.client)),
+    control: sdkSessionControl(asSdkClient(grant.client), runtime.sessions),
     hooks,
     hookState: (ids) => built.hookState(ids),
     registeredSessions: () => runtime.registry.ids(),

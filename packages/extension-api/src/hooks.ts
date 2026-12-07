@@ -79,7 +79,8 @@ export interface HookPayloadMap {
   }
   request_error: Readonly<Omit<Wire.RequestErrorPayload, 'code'>> & { readonly code: AiErrorCode }
   tool_call: Readonly<Omit<Wire.ToolCallPayload, 'meta'>> & { readonly meta: ToolMeta }
-  tool_result: Readonly<Omit<Wire.ToolResultPayload, 'result' | 'enforcement'>> & {
+  tool_result: Readonly<Omit<Wire.ToolResultPayload, 'result' | 'originalResult' | 'enforcement'>> & {
+    readonly originalResult?: ToolResult
     readonly result: ToolResult
     readonly enforcement: {
       readonly level: 'full' | 'partial' | 'none'
@@ -130,7 +131,7 @@ export interface HookReturnMap {
   // biome-ignore lint/suspicious/noConfusingVoidType: observe handler return type
   request_error: void
   tool_call: { allow: true } | { allow: false; reason: string }
-  tool_result: { result?: ToolResult }
+  tool_result: Omit<Wire.ToolResultReturn, 'result'> & { result?: ToolResult }
   turn_stopping: { action: 'stop' } | { action: 'continue'; note: string }
   /**
    * A returned `risk` only raises what the person is shown (`budget` < `destructive` < `always`); a

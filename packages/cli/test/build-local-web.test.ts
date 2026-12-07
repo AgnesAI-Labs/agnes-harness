@@ -68,10 +68,9 @@ it('builds local web assets with the shared platform vendor modules', async () =
     const coldJsBytes = [...cold].reduce((bytes, file) => bytes + (emitted.get(file)?.bytes ?? 0), 0)
     // Keep the plot engine and offline diagnostics renderer out of home; allow a small
     // margin above the measured delivery graph, rather than the old 9 MiB ceiling. Measured at
-    // 7195930 bytes after Channel Hub added session.channels.*/channels.auth.* protocol schemas,
-    // conversation-header draft/channel state, and the local QR SVG encoder (7151382 before,
-    // with channel-dialog/wizard/auth-flow split out lazily).
-    expect(coldJsBytes).toBeLessThan(6.89 * 1024 * 1024)
+    // Combined budget after dynamic catalog configuration, visual upload controls, and Channel Hub
+    // (session.channels.*/channels.auth.*, conversation-header draft/channel state, local QR SVG).
+    expect(coldJsBytes).toBeLessThan(6.92 * 1024 * 1024)
     for (const file of cold)
       for (const input of Object.keys(emitted.get(file)?.inputs ?? {}))
         expect(input).not.toMatch(

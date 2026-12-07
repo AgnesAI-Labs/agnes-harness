@@ -14,7 +14,7 @@
 | --- | --- |
 | `agh run --bundle ID_OR_PATH --input FILE_OR_DASH --json [--batch]` | 新会话无界面运行和版本化 JSONL，见[指南](../guide/headless.zh-CN.md) |
 | `agh [prompt]` | TTY 为 TUI；非 TTY 为 print |
-| `agh -p [prompt]` / `agh -p --prompt TEXT` | 一次性任务，读取管道输入；除非给出 `--continue` 或 `--resume`，每次运行都新建会话。`--prompt` 原样读取下一个参数，提示词可以以短横线开头；以短横线开头、且在任何 `=` 之前含空格的参数也按提示词读取 |
+| `agh -p [prompt]` / `agh -p --prompt TEXT` | 一次性任务，读取管道输入；除非用 `--continue`、`--resume ID` 或 `--session ID` 选择已有会话，每次运行都新建会话。`--prompt` 原样读取下一个参数，提示词可以以短横线开头；以短横线开头、且在任何 `=` 之前含空格的参数也按提示词读取 |
 | `agh -p --output-schema FILE` | 要求最终回复是一个符合 `FILE` 里 JSON Schema（2020-12，最大 64 KiB）的 JSON 值并加以校验；不符合时退出码 6，文件不可用时退出码 2 |
 | `agh --mode text\|json\|stream-json` | 自动 print（`stream-json`：每个事件一行，最后是结果行）；ACP 为单独模式 |
 | `agh --model main=ROUTE/MODEL` | 显式槽位与运行目录中的路由/模型 |
@@ -56,7 +56,7 @@
 
 `--preset` 选择配方（`standard`、`minimal`、`ptc` 或其他允许的预设），`--permission` 选择会话能做什么；任何允许的组合均可，例如 `agh --preset ptc --permission read-only`，或只写 `agh --permission read-only`。旧的权限配方别名（`read-only`、`workspace-write`、`full-access`）已拒绝，请分别指定配方与权限。省略权限或选择 `default` 均跟随部署默认值。见[权限与预设](../guide/security.zh-CN.md#permissions-and-presets)。
 
-Print 输出用 `--mode text|json|stream-json` 选择；等待审批是配置项（`limits."approval.park"`），不是命令行参数。退出码见[CLI 指南](../guide/cli.zh-CN.md)。当前无 `--session` 或命令行明文 API key 开关。
+用 `--mode text|json|stream-json` 选择打印格式，用 `agh -p --session ID "提示"` 在指定会话中运行一轮。即使已启用 `limits."approval.park"`，打印模式也会显式拒绝无人回答的 Core 审批。命令行不接受明文 API key 参数。退出码见 [CLI 指南](../guide/cli.zh-CN.md)。
 
 ## 控制面
 

@@ -31,8 +31,11 @@ using Local = std::unique_ptr<void, LocalRelease>;
 static napi_value failure(napi_env env, const char* operation, DWORD error) {
   const char* code = "EIO";
   switch (error) {
+    case ERROR_DISK_QUOTA_EXCEEDED: code = "EDQUOT"; break;
+    case ERROR_DISK_FULL: case ERROR_HANDLE_DISK_FULL: code = "ENOSPC"; break;
     case ERROR_FILE_NOT_FOUND: case ERROR_PATH_NOT_FOUND: code = "ENOENT"; break;
     case ERROR_ACCESS_DENIED: code = "EACCES"; break;
+    case ERROR_WRITE_PROTECT: code = "EROFS"; break;
     case ERROR_SHARING_VIOLATION: case ERROR_LOCK_VIOLATION: code = "EBUSY"; break;
     case ERROR_ALREADY_EXISTS: case ERROR_FILE_EXISTS: code = "EEXIST"; break;
     case ERROR_NOT_SAME_DEVICE: code = "EXDEV"; break;
@@ -170,7 +173,7 @@ static PrivatePrincipal privatePrincipal(PSID sid, PSID user) {
   if (IsWellKnownSid(sid, WinBuiltinAdministratorsSid)) return PrivatePrincipal::Administrators;
   return PrivatePrincipal::Other;
 }
-static bool checkPrivateDacl(napi_env env, HANDLE file, bool& valid, bool requireProtected = true) {
+static bool checkPrivateDacl(napi_env env, HANDLE file, bool& valid, bool requireProtected = true, bool ancestor = false) {
   BY_HANDLE_FILE_INFORMATION attributes;
   if (!GetFileInformationByHandle(file, &attributes)) {
     failure(env, "GetFileInformationByHandle", GetLastError()); return false;
@@ -188,7 +191,17 @@ static bool checkPrivateDacl(napi_env env, HANDLE file, bool& valid, bool requir
   if (!GetSecurityDescriptorControl(raw, &control, &revision)) {
     failure(env, "GetSecurityDescriptorControl", GetLastError()); return false;
   }
-  valid = owner && privateOwnerTrusted(privatePrincipal(owner, user)) && dacl &&
+  // TrustedInstaller can own Windows volume roots. Its authority is recognized only for traversal.
+  PSID installerSid = nullptr;
+  if (ancestor && !ConvertStringSidToSidW(L"S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464", &installerSid)) {
+    failure(env, "ConvertStringSidToSidW", GetLastError()); return false;
+  }
+  Local installer(installerSid);
+  auto principal = [&](PSID sid) {
+    return ancestor && EqualSid(sid, installerSid) ? PrivatePrincipal::LocalSystem : privatePrincipal(sid, user);
+  };
+  valid = owner && (privateOwnerTrusted(principal(owner)) || (ancestor && principal(owner) == PrivatePrincipal::LocalSystem)) &&
+          (!ancestor || (attributes.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) && dacl &&
           (!requireProtected || (control & SE_DACL_PROTECTED)) &&
           !(attributes.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT);
   if (valid) {
@@ -196,17 +209,19 @@ static bool checkPrivateDacl(napi_env env, HANDLE file, bool& valid, bool requir
       void* rawAce = nullptr;
       if (!GetAce(dacl, i, &rawAce)) { failure(env, "GetAce", GetLastError()); return false; }
       auto* header = static_cast<ACE_HEADER*>(rawAce);
+      if (ancestor && (header->AceFlags & INHERIT_ONLY_ACE)) continue;
       PrivateAce entry{PrivateAceKind::Unsupported, 0, PrivatePrincipal::Other};
       if (header->AceType == ACCESS_DENIED_ACE_TYPE) entry.kind = PrivateAceKind::Denied;
       if (header->AceType == ACCESS_ALLOWED_ACE_TYPE) {
         auto* ace = static_cast<ACCESS_ALLOWED_ACE*>(rawAce);
-        entry = {PrivateAceKind::Allowed, ace->Mask, privatePrincipal(&ace->SidStart, user)};
+        entry = {PrivateAceKind::Allowed, ace->Mask, principal(&ace->SidStart)};
       }
-      if (!privateAceTrusted(entry)) { valid = false; break; }
+      if (!(ancestor ? stableAncestorAce(entry) : privateAceTrusted(entry))) { valid = false; break; }
     }
   }
   return true;
 }
+template<bool Ancestor = false>
 static napi_value privateDacl(napi_env env, napi_callback_info info) {
   napi_value args[1]; std::wstring path;
   if (!arguments(env, info, 1, args) || !stringArgument(env, args[0], path)) return nullptr;
@@ -215,7 +230,7 @@ static napi_value privateDacl(napi_env env, napi_callback_info info) {
                          FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
   if (file.value == INVALID_HANDLE_VALUE) return failure(env, "CreateFileW", GetLastError());
   bool valid = false;
-  if (!checkPrivateDacl(env, file.value, valid)) return nullptr;
+  if (!checkPrivateDacl(env, file.value, valid, !Ancestor, Ancestor)) return nullptr;
   napi_value result; napi_get_boolean(env, valid, &result); return result;
 }
 struct WipeBytes {
@@ -934,6 +949,7 @@ static napi_value initialize(napi_env env, napi_value exports) {
     return nullptr;
   }
   napi_property_descriptor functions[] = {
+    {"openCanonicalExistingFile", nullptr, guarded<openCanonicalExistingFile>, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"openCanonicalWritableFile", nullptr, guarded<openCanonicalWritableFile>, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"openCanonicalExclusiveFile", nullptr, guarded<openCanonicalExclusiveFile>, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"canonicalFs", nullptr, guarded<canonicalFs>, nullptr, nullptr, nullptr, napi_default, nullptr},
@@ -952,7 +968,8 @@ static napi_value initialize(napi_env env, napi_value exports) {
     {"createPrivateDirectory", nullptr, guarded<createDirectory>, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"renameDirectoryNoReplace", nullptr, guarded<renameDirectoryNoReplace>, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"renameWriteThrough", nullptr, guarded<renameWriteThrough>, nullptr, nullptr, nullptr, napi_default, nullptr},
-    {"hasPrivateDacl", nullptr, guarded<privateDacl>, nullptr, nullptr, nullptr, napi_default, nullptr},
+    {"hasStableAncestorDacl", nullptr, guarded<privateDacl<true>>, nullptr, nullptr, nullptr, napi_default, nullptr},
+    {"hasPrivateDacl", nullptr, guarded<privateDacl<>>, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"syncDirectory", nullptr, guarded<syncDirectory>, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"deleteSkillEntry", nullptr, guarded<deleteSkillEntry>, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"deletePrivateArtifact", nullptr, guarded<deletePrivateArtifact>, nullptr, nullptr, nullptr, napi_default, nullptr},

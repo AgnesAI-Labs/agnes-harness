@@ -45,6 +45,7 @@ export const webFetchTool = defineTool({
       const guarded = await guardOutput(ctx, heading + body, { mime: 'text/markdown' })
       ctx.signal.throwIfAborted()
       const details = {
+        ...guarded.page,
         url: response.url,
         statusCode: response.statusCode,
         contentType: response.contentType,

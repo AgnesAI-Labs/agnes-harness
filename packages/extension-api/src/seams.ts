@@ -100,7 +100,7 @@ export type CostLedger = {
   effectId: string
   tokens: TokenCounts
   credits?: number
-  creditSource: 'gateway' | 'estimated'
+  creditSource: 'gateway' | 'estimated' | 'unknown'
   model: string
   timing?: Record<string, number | string>
   interrupted?: boolean
@@ -170,6 +170,8 @@ export type JobSpec = {
   protected?: boolean
 }
 export interface ArtifactsSeam {
+  /** Bounded metadata admission for an already authorized reference. */
+  available?(ref: ArtifactRef): Promise<boolean>
   /** Absent providers retain inline input compatibility; supplied references fail closed. */
   readonly attachments?: AttachmentStore
   put(bytes: Uint8Array, meta?: { mime?: string; name?: string }): Promise<ArtifactRef>

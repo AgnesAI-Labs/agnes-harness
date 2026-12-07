@@ -209,6 +209,7 @@ export type KernelOptions = {
 }
 export type { RuntimePromptPreload } from './runtime/current.js'
 export type SessionOptions = {
+  scopedPermission?: boolean
   roleDelegation?: RoleDelegation
   /**
    * Hold calls whose shell text trips an outward command rule for a person, and refuse terminals and
@@ -454,13 +455,9 @@ export class Kernel {
     if (isProfileDecisionJournal(key))
       return Promise.reject(new CoreError('E_ENVELOPE', 'Reserved decision journal scope'))
     if (this.construction.signal.aborted) return Promise.reject(new CoreError('E_CLOSED', 'kernel closed'))
-    const creating = this.openSession(key, so)
-    this.creating.add(creating)
-    void creating.then(
-      () => this.creating.delete(creating),
-      () => this.creating.delete(creating),
-    )
-    return creating
+    const opened = this.openSession(key, so).finally(() => this.creating.delete(opened))
+    this.creating.add(opened)
+    return opened
   }
 
   private async bindSessionScope(session: SessionImpl, options: SessionOptions): Promise<void> {
@@ -766,6 +763,7 @@ export class Kernel {
         ...(so.childWorkspaceRuntime ? { childWorkspaceRuntime: so.childWorkspaceRuntime } : {}),
         ids: this.ids,
         clock: this.clock,
+        ...(so.scopedPermission ? { scopedPermission: true } : {}),
         actor: so.actor,
         resolvedProfileHash: so.resolvedProfileHash,
         ...(so.resolvedPresetHash ? { resolvedPresetHash: so.resolvedPresetHash } : {}),

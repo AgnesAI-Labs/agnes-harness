@@ -18,7 +18,7 @@ import { toContext } from '../src/adapters/pi/to-context.js'
 import type { WireEvent } from '../src/index.js'
 import { createProvider, NullContractStore, PiAdapter, toPiModel } from '../src/index.js'
 import { memoryRetryLedger } from '../src/retry.js'
-import { fakeModel, fakeRequest } from '../testkit/index.js'
+import { fakeModel, fakeRequest, piHttpError } from '../testkit/index.js'
 
 const route = {
   route: 'gw',
@@ -40,9 +40,9 @@ function assistant(over: Partial<AssistantMessage> = {}): AssistantMessage {
     stopReason: 'stop',
     timestamp: 0,
     usage: {
-      input: 3,
-      output: 2,
-      cacheRead: 1,
+      input: over.stopReason === 'error' || over.stopReason === 'aborted' ? 0 : 3,
+      output: over.stopReason === 'error' || over.stopReason === 'aborted' ? 0 : 2,
+      cacheRead: over.stopReason === 'error' || over.stopReason === 'aborted' ? 0 : 1,
       cacheWrite: 0,
       totalTokens: 5,
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
@@ -298,7 +298,11 @@ it('fails closed without leaking refresh errors and cancels hung authentication 
 const err = (m: string): AssistantMessageEvent => ({
   type: 'error',
   reason: 'error',
-  error: assistant({ stopReason: 'error', errorMessage: m }),
+  error: assistant({
+    stopReason: 'error',
+    errorMessage: m,
+    usage: { ...assistant().usage, input: 0, output: 0, cacheRead: 0, totalTokens: 0 },
+  }),
 })
 
 describe('toContext', () => {
@@ -499,6 +503,37 @@ describe('toContext', () => {
 })
 
 describe('PiAdapter', () => {
+  it.each(['openai-completions', 'azure-openai-responses'] as const)(
+    'delivers a redacted structured refusal through the installed %s SDK',
+    async (api) => {
+      const error = {
+        code: 'BadRequest',
+        message: 'private prompt',
+        innererror: { code: 'ResponsibleAIPolicyViolation' },
+      }
+      const refused = await piHttpError(api, error)
+      expect(refused).toMatchObject({
+        code: 'FORMAT',
+        message: 'status=400 content_refusal',
+        retryable: false,
+        response: { status: 400 },
+      })
+      const conflict = await piHttpError(api, error, 400, {
+        details: [{ message: 'Invalid API key' }],
+        private: 'private diagnostic',
+      })
+      expect(conflict).toMatchObject({
+        code: 'FORMAT',
+        message: 'status=400',
+        retryable: false,
+        response: { status: 400 },
+      })
+      expect(JSON.stringify([refused, conflict])).not.toMatch(
+        /private (?:diagnostic|prompt)|content_filter|ResponsibleAIPolicyViolation/u,
+      )
+    },
+  )
+
   it('reports incompatible tool schemas before invoking the provider', async () => {
     const wire = fakeStream([[{ type: 'done', reason: 'stop', message: assistant() }]])
     const adapter = bound({ manualRoutes: [route], streamImpl: wire.impl })
@@ -533,6 +568,77 @@ describe('PiAdapter', () => {
     expect(a.id).toBe('pi')
     expect(new PiAdapter({ id: 'other', manualRoutes: [] }).id).toBe('other')
   })
+
+  it.each(['openai-completions', 'openai-responses'] as const)(
+    'bounds unknown reasoning output by the prompt on %s',
+    async (api) => {
+      const wire = fakeStream([[{ type: 'done', reason: 'stop', message: assistant() }]])
+      const model = fakeModel({
+        id: 'flash',
+        route: 'gw',
+        api,
+        reasoning: true,
+        contextWindow: 20_000,
+        maxTokens: 32_000,
+      })
+      const adapter = bound({ manualRoutes: [{ ...route, api, models: [model] }], streamImpl: wire.impl })
+      for (const size of [1, 78_000, 80_000]) {
+        const events = await collect(
+          adapter.stream(
+            'gw',
+            fakeRequest({ route: 'gw', model: 'flash', system: 'a'.repeat(size) }),
+            opts(),
+          ),
+        )
+        if (size === 80_000) {
+          expect(events.at(-1)).toMatchObject({ type: 'error', code: 'OVERFLOW' })
+          expect(wire.seen).toHaveLength(2)
+        } else if (size === 1) expect(wire.seen.at(-1)?.options?.maxTokens).toBe(16_384)
+        else {
+          expect(wire.seen.at(-1)?.options?.maxTokens).toBeGreaterThan(0)
+          expect(wire.seen.at(-1)?.options?.maxTokens).toBeLessThan(500)
+        }
+      }
+    },
+  )
+
+  it.each(['https://api.deepseek.com/v1', route.baseUrl])(
+    'serializes the default output cap for each model class at %s',
+    async (baseUrl) => {
+      const bodies: Record<string, unknown>[] = []
+      const send = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+        const request = new Request(input, init)
+        expect(request.url).toBe(baseUrl + '/chat/completions')
+        bodies.push((await request.json()) as Record<string, unknown>)
+        return new Response('{"error":{"message":"fixture"}}', { status: 400 })
+      })
+      try {
+        for (const [id, reasoning, gatewayCap] of [
+          ['deepseek-v4-flash', true, 256_000],
+          ['reasoner', true, 16_384],
+          ['flash', false, undefined],
+        ] as const) {
+          const model = fakeModel({
+            id,
+            reasoning,
+            route: 'gw',
+            baseUrl,
+            contextWindow: 1_000_000,
+            maxTokens: 384_000,
+          })
+          const adapter = bound({ manualRoutes: [{ ...route, baseUrl, models: [model] }], maxRetries: 0 })
+          await collect(adapter.stream('gw', fakeRequest({ route: 'gw', model: id }), opts()))
+          const body = bodies.at(-1)!
+          expect(body.model).toBe(id)
+          expect(body.max_tokens ?? body.max_completion_tokens).toBe(
+            baseUrl === route.baseUrl ? gatewayCap : 32_768,
+          )
+        }
+      } finally {
+        send.mockRestore()
+      }
+    },
+  )
 
   it('hands pi the bound credential and the declared endpoint', async () => {
     const { impl, seen } = fakeStream([[{ type: 'done', reason: 'stop', message: assistant() }]])
@@ -657,6 +763,17 @@ describe('PiAdapter', () => {
     expect(events[5]).toEqual({ type: 'done', reason: 'toolUse' })
   })
 
+  it('marks a truncated terminal-only tool block without producing a complete call', async () => {
+    const message = assistant({
+      stopReason: 'length',
+      content: [{ type: 'toolCall', id: 'partial', name: 'read', arguments: {} }],
+    })
+    const wire = fakeStream([[{ type: 'done', reason: 'length', message }]])
+    const adapter = bound({ manualRoutes: [route], streamImpl: wire.impl })
+    const events = await collect(adapter.stream('gw', fakeRequest({ route: 'gw', model: 'flash' }), opts()))
+    expect(events.map((e) => e.type)).toEqual(['toolcall_delta', 'usage', 'done'])
+  })
+
   it('done carries the first thinking block signature', async () => {
     const signed = assistant({
       content: [
@@ -724,14 +841,14 @@ describe('PiAdapter', () => {
   it('maps each stop reason pi reports and carries reasoning tokens when it reports them', async () => {
     const reasons = ['stop', 'length', 'toolUse', 'deferred'] as const
     for (const reason of reasons) {
-      const msg = assistant({ usage: { ...assistant().usage, reasoning: 7 } })
+      const msg = assistant({ usage: { ...assistant().usage, output: 9, reasoning: 7 } })
       const { impl } = fakeStream([[{ type: 'done', reason, message: msg }]])
       const a = bound({ manualRoutes: [route], streamImpl: impl })
       const events = await collect(a.stream('gw', fakeRequest({ route: 'gw', model: 'flash' }), opts()))
       // pi's `deferred` has no outward counterpart yet, so it lands on the closest honest reading
       expect(events.at(-1)).toEqual({ type: 'done', reason: reason === 'deferred' ? 'stop' : reason })
       expect(events[0]).toMatchObject({
-        tokens: { input: 3, output: 2, cacheRead: 1, cacheWrite: 0, reasoning: 7 },
+        tokens: { input: 3, output: 9, cacheRead: 1, cacheWrite: 0, reasoning: 7 },
       })
     }
   })
@@ -820,7 +937,7 @@ describe('PiAdapter', () => {
             {
               type: 'error',
               code: outcome === 'cancel' ? 'ABORTED' : 'TIMEOUT',
-              retryable: outcome !== 'cancel',
+              retryable: false,
             },
           ])
           expect(ledger.read(key)?.count).toBe(2)
@@ -863,6 +980,20 @@ describe('PiAdapter', () => {
       expect(late.seen).toHaveLength(1)
     },
   )
+
+  it('discards whitespace when retrying a stream before its first visible text', async () => {
+    const wire = fakeStream([
+      [{ type: 'text_delta', contentIndex: 0, delta: ' ', partial }, err('503 upstream')],
+      [
+        { type: 'text_delta', contentIndex: 0, delta: 'ready', partial },
+        { type: 'done', reason: 'stop', message: assistant() },
+      ],
+    ])
+    const adapter = bound({ manualRoutes: [route], streamImpl: wire.impl, sleep: async () => {} })
+    const events = await collect(adapter.stream('gw', fakeRequest({ route: 'gw', model: 'flash' }), opts()))
+    expect(events.filter((e) => e.type === 'text_delta')).toEqual([{ type: 'text_delta', delta: 'ready' }])
+    expect(wire.seen).toHaveLength(2)
+  })
 
   it('gives up after the configured number of attempts and reports the failure', async () => {
     const waits: number[] = []
@@ -985,6 +1116,27 @@ describe('PiAdapter', () => {
     expect(events.map((event) => event.type)).toEqual(['usage', 'done'])
   })
 
+  it('waits the full live Retry-After before dispatching with a fresh first-token timer', async () => {
+    vi.useFakeTimers()
+    try {
+      const wire = fakeStream([[err('429 Too Many Requests, retry-after: 1')], [err('503 upstream')]])
+      const adapter = bound({ manualRoutes: [route], streamImpl: wire.impl, maxRetries: 1 })
+      const pending = collect(
+        adapter.stream('gw', fakeRequest({ route: 'gw', model: 'flash' }), {
+          ...opts(),
+          timeoutMs: { firstToken: 20, total: 5000 },
+        }),
+      )
+      await vi.advanceTimersByTimeAsync(999)
+      expect(wire.seen).toHaveLength(1)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(wire.seen).toHaveLength(2)
+      expect((await pending).at(-1)).toMatchObject({ type: 'error', retryable: false })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('writes retry state under the injected directory', async () => {
     const root = mkdtempSync(join(tmpdir(), 'agh-home-'))
     const dir = join(root, 'model-retry')
@@ -1060,11 +1212,21 @@ describe('PiAdapter', () => {
 
   it('reports an abort as ABORTED and does not offer a retry', async () => {
     const { impl } = fakeStream([
-      [{ type: 'error', reason: 'aborted', error: assistant({ stopReason: 'aborted' }) }],
+      [
+        {
+          type: 'error',
+          reason: 'aborted',
+          error: assistant({ stopReason: 'aborted', usage: assistant().usage }),
+        },
+      ],
     ])
     const a = bound({ manualRoutes: [route], streamImpl: impl, maxRetries: 2, sleep: async () => {} })
     const events = await collect(a.stream('gw', fakeRequest({ route: 'gw', model: 'flash' }), opts()))
     expect(events).toEqual([
+      expect.objectContaining({
+        type: 'usage',
+        tokens: { input: 3, output: 2, cacheRead: 1, cacheWrite: 0 },
+      }),
       { type: 'error', reason: 'aborted', code: 'ABORTED', message: 'aborted', retryable: false },
     ])
   })
@@ -1095,7 +1257,7 @@ describe('PiAdapter', () => {
     ])
     const a = bound({ manualRoutes: [route], streamImpl: impl, maxRetries: 0 })
     const events = await collect(a.stream('gw', fakeRequest({ route: 'gw', model: 'flash' }), opts()))
-    expect(events[0]).toMatchObject({ type: 'error', requestId: 'resp_42' })
+    expect(events.at(-1)).toMatchObject({ type: 'error', requestId: 'resp_42' })
     expect(JSON.stringify(events)).not.toContain('sk-live-secret')
     expect(JSON.stringify(events)).not.toContain('/v1/chat')
   })
@@ -1139,7 +1301,8 @@ describe('toPiModel', () => {
   })
 })
 
-const tinyPng = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
+const tinyPng =
+  'iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAAAAAA6mKC9AAAADUlEQVR4nGNgGAXIAAABEAABoJMRpQAAAABJRU5ErkJggg=='
 const pngBlock = { type: 'image' as const, data: tinyPng, mimeType: 'image/png' }
 it.each([
   ['text-only', { input: ['text'] }, [{ role: 'user', content: [pngBlock] }]],
@@ -1194,7 +1357,7 @@ it.each([1, 6])('passes %s supported images and catalogue limits unchanged to pi
     images: {
       maxPerMessage: count,
       maxPerRequest: count,
-      resize: { maxWidth: 1, maxHeight: 1, maxBytes: tinyPng.length },
+      resize: { maxWidth: 16, maxHeight: 16, maxBytes: tinyPng.length },
     },
   }
   const content = Array.from({ length: count }, () => pngBlock)
@@ -1440,6 +1603,12 @@ describe('request deadlines', () => {
     },
   )
 
+  it('bounds a continuously producing stream by its lifetime', async () => {
+    const adapter = bound({ manualRoutes: [route], streamLifetimeMs: 100, streamImpl: timed(every(10, 200)) })
+    const events = await play(adapter, { openAt: 99, overBy: 101 })
+    expect(events.at(-1)).toMatchObject({ type: 'error', code: 'TIMEOUT' })
+  })
+
   it('buffered route: 600 s of silence after content is a stream-idle TIMEOUT', async () => {
     const adapter = bound({
       manualRoutes: [agnes],
@@ -1532,7 +1701,7 @@ describe('request deadlines', () => {
       ),
     })
     expect(await play(adapter, { openAt: 299_999, overBy: 300_000 })).toEqual([
-      { type: 'error', reason: 'error', code: 'TIMEOUT', message: 'total timeout', retryable: true },
+      { type: 'error', reason: 'error', code: 'TIMEOUT', message: 'total timeout', retryable: false },
     ])
   })
 })

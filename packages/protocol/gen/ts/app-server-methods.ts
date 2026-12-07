@@ -136,6 +136,13 @@ export interface AppServerMethods {
   "_agnes/v1/systemPrompt.get": { params: Static<typeof import("./agnes-v1.js").SystemPromptGetParams>; result: Static<typeof import("./agnes-v1.js").SystemPromptSnapshot>; direction: "c2s"; kind: "request" }
   "_agnes/v1/systemPrompt.save": { params: Static<typeof import("./agnes-v1.js").SystemPromptSaveParams>; result: Static<typeof import("./agnes-v1.js").SystemPromptSnapshot>; direction: "c2s"; kind: "request" }
   "_agnes/v1/trace.clear": { params: Static<typeof import("./agnes-v1.js").ModelRequestClearParams>; result: Static<typeof import("./agnes-v1.js").ModelRequestClearResult>; direction: "c2s"; kind: "request" }
+  "_agnes/v1/session.share.create": { params: Static<typeof import("./agnes-v1.js").ShareCreateParams>; result: Static<typeof import("./agnes-v1.js").ShareCreateResult>; direction: "c2s"; kind: "request" }
+  "_agnes/v1/session.share.open": { params: Static<typeof import("./agnes-v1.js").ShareOpenParams>; result: Static<typeof import("./agnes-v1.js").ShareSnapshot>; direction: "c2s"; kind: "request" }
+  "_agnes/v1/session.share.revoke": { params: Static<typeof import("./agnes-v1.js").ShareRevokeParams>; result: Static<typeof import("./agnes-v1.js").Empty>; direction: "c2s"; kind: "request" }
+  "_agnes/v1/session.share.audit": { params: Static<typeof import("./agnes-v1.js").SessionIdParams>; result: Static<typeof import("./agnes-v1.js").ShareAuditResult>; direction: "c2s"; kind: "request" }
+  "_agnes/v1/session.resumePermission": { params: Static<typeof import("./agnes-v1.js").ResumePermissionParams>; result: Static<typeof import("./agnes-v1.js").PermissionAdmission>; direction: "c2s"; kind: "request" }
+  "_agnes/v1/session.promptWithPermission": { params: Static<typeof import("../../src/scoped-prompt.js").ScopedPromptRequest>; result: Static<typeof import("./acp.js").PromptResponse>; direction: "c2s"; kind: "request" }
+  "_agnes/v1/session.treeUsage": { params: Static<typeof import("./agnes-v1.js").SessionIdParams>; result: Static<typeof import("./agnes-v1.js").TreeUsageResult>; direction: "c2s"; kind: "request" }
   "_agnes/v1/session.factChain": { params: Static<typeof import("./agnes-v1.js").FactChainParams>; result: Static<typeof import("./agnes-v1.js").FactChainResult>; direction: "c2s"; kind: "request" }
   "_agnes/v1/managedInput.list": { params: Static<typeof import("./agnes-v1.js").ManagedInputListParams>; result: Static<typeof import("./agnes-v1.js").ManagedInputListResult>; direction: "c2s"; kind: "request" }
   "_agnes/v1/managedInput.get": { params: Static<typeof import("./agnes-v1.js").ManagedInputGetParams>; result: Static<typeof import("./agnes-v1.js").ManagedInputGetResult>; direction: "c2s"; kind: "request" }

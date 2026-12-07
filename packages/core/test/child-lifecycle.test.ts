@@ -504,6 +504,15 @@ it('preserves idle resident and paused checkpoint children across parent close a
       expect(snap?.idle).toBe(true)
     })
 
+    expect(
+      (await storage.scan(idleChild.key, { type: 'user/message', order: 'desc', limit: 30 })).find((row) =>
+        JSON.stringify(row.data).includes('follow up idle'),
+      ),
+    ).toMatchObject({
+      origin: 'system',
+      trust: 'untrusted',
+      data: { kind: 'steer' },
+    })
     // Turn-2 resume + continuation of the preserved paused checkpoint child succeeds in the fresh Kernel.
     await parent2.d.children.resume!(pausedChild.key)
     const sentPaused = await parent2.d.children.sendMessage!(
@@ -669,9 +678,22 @@ it.each(['removed', 'replaced'] as const)(
       await applyChildControl(parent2, restricted.key, 'resume', actor, 'adm-cold-resume')
 
       // 4. Cold Web continue reopens the restricted child AND preserves its exact toolFilter.
-      await applyChildControl(parent2, restricted.key, 'continue', actor, 'adm-web-1', 'continue from web')
+      await applyChildControl(
+        parent2,
+        restricted.key,
+        'continue',
+        { ...actor, attrs: { inputAuthor: 'application' } },
+        'adm-web-1',
+        'continue from web',
+      )
       await vi.waitFor(async () => {
         const s = await parent2.d.children.inspect!(restricted.key)
+        const messages = await second.get(restricted.key)!.scan({ type: 'user/message', limit: 100 })
+        expect(messages.find((m) => JSON.stringify(m.data).includes('continue from web'))).toMatchObject({
+          origin: 'system',
+          trust: 'untrusted',
+          actor: { attrs: { inputAuthor: 'application' } },
+        })
         expect(s?.text).toBe('web turn 3')
         expect(s?.idle).toBe(true)
       })
@@ -1154,6 +1176,11 @@ it('reopens a cold paused role ancestor through its pinned composition without c
   })
   await roleHandle.run('role parent')
   const roleSession = firstRoleKernel.get(roleHandle.key)!
+  expect(
+    (await roleSession.scan({ type: 'user/message', limit: 20 })).find((r) =>
+      JSON.stringify(r.data).includes('role parent'),
+    ),
+  ).toMatchObject({ origin: 'system', trust: 'untrusted' })
   // Nested role grandchild G under role R (different preset & policyDigest from root!) with narrow toolFilter.
   const grand = await roleSession.d.children.createWithKind!('spawn', {
     parent: roleSession.key,

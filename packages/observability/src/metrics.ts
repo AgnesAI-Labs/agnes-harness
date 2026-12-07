@@ -7,7 +7,7 @@ type Point = {
   sum?: number
   bucketCounts?: string[]
 }
-type Metric = { name: string; unit: string } & Partial<
+export type Metric = { name: string; unit: string } & Partial<
   Record<
     'sum' | 'histogram' | 'gauge',
     { dataPoints: Point[]; aggregationTemporality?: number; isMonotonic?: boolean }
@@ -15,7 +15,11 @@ type Metric = { name: string; unit: string } & Partial<
 >
 
 /** One data point per metric/attribute identity in a batch; delta intervals do not overlap. */
-export function aggregateMetrics(values: unknown[], previous: Map<string, string>): Metric[] {
+export function aggregateMetrics(
+  values: unknown[],
+  previous: Map<string, string>,
+  resourceKey = '',
+): Metric[] {
   const metrics = new Map<string, Metric>()
   const points = new Map<string, Point>()
   for (const input of values) {
@@ -29,7 +33,7 @@ export function aggregateMetrics(values: unknown[], previous: Map<string, string
       metrics.set(identity, output)
     }
     for (const point of data.dataPoints) {
-      const key = JSON.stringify([identity, point.attributes])
+      const key = JSON.stringify([resourceKey, identity, point.attributes])
       const found = points.get(key)
       if (!found) {
         const first = {
