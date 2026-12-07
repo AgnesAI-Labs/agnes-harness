@@ -84,6 +84,17 @@ printf '{"version":1,"instanceId":"%s"}\n' "$(cat /proc/sys/kernel/random/uuid)"
 chmod 600 $AGH_HOME/home-layout.json
 mkdir -m 700 $AGH_HOME/profiles $AGH_HOME/profiles/local-dev
 cp /run-in/profile.yaml $AGH_HOME/profiles/local-dev/profile.yaml
+# A frozen harness (--harness), installed as the WorkBuddy AGH agent installs it: the home overlay, the helper
+# scripts, and c1 as the first section of the user AGENTS.md.
+if [ -d /run-in/h ]; then
+  [ ! -d /run-in/h/home ] || cp -R /run-in/h/home/. $AGH_HOME/
+  [ ! -d /run-in/h/scripts ] || { mkdir -p "$HOME/harness_scripts" && cp -R /run-in/h/scripts/. "$HOME/harness_scripts/"; }
+  if [ -s /run-in/h/systemprompt.md ]; then
+    { printf '## System instructions\n\n'; cat /run-in/h/systemprompt.md; printf '\n\n'
+      [ ! -f $AGH_HOME/AGENTS.md ] || cat $AGH_HOME/AGENTS.md; } > /tmp/agents.md && cp /tmp/agents.md $AGH_HOME/AGENTS.md
+  fi
+fi
+find $AGH_HOME -type f ! -name '*.db*' | sed "s#^$AGH_HOME/##" | sort > /run-out/home-before.txt
 ln -sf "$(ls /opt/agh/agnes-linux-* | head -1)" /usr/local/bin/agh
 cd /workspace
 date -u +%s > /run-out/agh-start
@@ -91,6 +102,7 @@ agh -p "$(cat /run-in/prompt.txt)" --standalone --profile local-dev --permission
   --model primary=eval/"$MODEL" --mode stream-json --timeout "$TIMEOUT" > /run-out/agh.jsonl 2> /run-out/agh.err
 echo $? > /run-out/exit-code
 date -u +%s > /run-out/agh-end
+find $AGH_HOME -type f ! -name '*.db*' | sed "s#^$AGH_HOME/##" | sort > /run-out/home-after.txt
 """
 
 
@@ -129,6 +141,8 @@ def main() -> int:
     p.add_argument("--skip", type=int, default=0)
     p.add_argument("--workers", type=int, default=2)
     p.add_argument("--timeout", type=int, default=900)
+    p.add_argument("--harness", type=Path, default=None,
+                   help="frozen harness tree (TC-26-03 frozen arm); needs the Harness² venv python")
     a = p.parse_args()
 
     cfg = json.loads(a.config.read_text())
@@ -151,6 +165,17 @@ def main() -> int:
     a.out.mkdir(parents=True, exist_ok=True)
     dist = a.agh_dist.resolve()
     prof = json.dumps(profile(cfg, a.proxy), indent=2) + "\n"
+    staged, fp = None, "base"
+    if a.harness:
+        # The same materialisation the WorkBuddy `ag` substrate uses, so both frozen arms install one tree alike.
+        from types import SimpleNamespace
+
+        from harness2.core.runmark import fingerprint
+        from harness2.substrate.agh import AghSubstrate
+
+        harness = a.harness.resolve()
+        fp = fingerprint(harness)
+        staged = AghSubstrate().materialise(harness, SimpleNamespace(install_mode="agh_home"), {}).staging_dir
 
     def one(tid: str) -> dict:
         rec, line = records[tid]
@@ -163,6 +188,17 @@ def main() -> int:
         (d / "in" / "prompt.txt").write_text(prompt_text(rec["entry_point"]))
         (d / "in" / "profile.yaml").write_text(prof)
         (d / "in" / "run.sh").write_text(RUN)
+        if staged is not None:
+            if fingerprint(harness) != fp:
+                raise SystemExit(f"frozen harness {harness} changed during the run")
+            h = d / "in" / "h"
+            h.mkdir()
+            if (staged / "_agh").is_dir():
+                shutil.copytree(staged / "_agh", h / "home")
+            if (staged / "scripts").is_dir():
+                shutil.copytree(staged / "scripts", h / "scripts")
+            if (staged / "systemprompt.md").is_file():
+                shutil.copy2(staged / "systemprompt.md", h / "systemprompt.md")
         (d / "grader" / "problem.json").write_text(line + "\n")
         shutil.copy2(GRADER, d / "grader" / "evalplus_grade.py")
         name = f"h2eval-ep-{tid}-{os.getpid()}"
@@ -184,7 +220,7 @@ def main() -> int:
         )
         verdict = (grade.stdout.strip().splitlines() or [""])[-1]
         row = {"task": tid, "problem": rec["task_id"], "pass": verdict.startswith("EVALPLUS PASS"),
-               "verdict": verdict[:200], "wall_s": round(wall, 1), "docker_rc": run.returncode,
+               "verdict": verdict[:200], "wall_s": round(wall, 1), "docker_rc": run.returncode, "fingerprint": fp,
                **ledger(d / "out" / "agh.jsonl")}
         with (a.out / "results.jsonl").open("a") as f:
             f.write(json.dumps(row) + "\n")

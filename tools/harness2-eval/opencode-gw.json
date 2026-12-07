@@ -1,0 +1,20 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "provider": {
+    "gw": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "eval gateway via budget proxy",
+      "options": {
+        "baseURL": "{env:H2_IMPROVER_BASE_URL}",
+        "apiKey": "{env:RSI_EVAL_API_KEY}",
+        "includeUsage": true
+      },
+      "models": {
+        "deepseek-v4.1-flash-1017": {
+          "name": "deepseek-v4.1-flash-1017",
+          "limit": { "context": 128000, "output": 8192 }
+        }
+      }
+    }
+  }
+}
