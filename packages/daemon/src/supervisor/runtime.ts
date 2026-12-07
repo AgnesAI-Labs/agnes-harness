@@ -4,6 +4,7 @@ import type { DirectoryPort } from '@agnes/daemon-foundation/local/ports'
 import {
   compositionPreset,
   compositionSurfaceAllowed,
+  configureContextQuota,
   createPlatform,
   createSqliteStorage,
   defaultProcessIdentity,
@@ -14,6 +15,7 @@ import {
   resolveComposition,
 } from '@agnes/host'
 import { acquireObservability, installDiagnosticJournal } from '@agnes/observability'
+import { connectContextProjection } from './artifact-authority-projection.js'
 import { createClientDispatch } from './assembly-client-dispatch.js'
 import { listenClients } from './assembly-client-listener.js'
 import { rebuildClientModules } from './assembly-client-modules.js'
@@ -56,6 +58,7 @@ type SupervisorOwnership = {
   home: string
   lock: Awaited<ReturnType<typeof acquireOwnerLock>>
   storageLocked: boolean
+  storage?: ReturnType<typeof createSqliteStorage>
 }
 
 export async function startSupervisor(
@@ -123,6 +126,19 @@ export async function startSupervisor(
   }
   try {
     const { ready: stores } = await lifetime.assemble((owner) => openStores(base, owner))
+    if (ownership?.storage && !o.profile.persistence) {
+      configureContextQuota(o.config.dataDir, o.profile.limits?.['context.maxConcurrent'])
+    }
+    if (ownership?.storage && !o.profile.persistence && o.artifactAuthorityProjection === undefined) {
+      const close = connectContextProjection(
+        o.config.dataDir,
+        ownership.storage,
+        stores,
+        Math.max(100 * 1024 * 1024, o.profile.computerUse?.capture.maxBytesPerImage ?? 0),
+        Math.max(1024 * 1024, o.profile.computerUse?.capture.maxBytesPerImage ?? 4 * 1024 * 1024),
+      )
+      if (close) lifetime.own({ dispose: close })
+    }
     const { ready: workers } = await lifetime.assemble((owner) => openWorkers({ ...base, ...stores }, owner))
     const { ready: listener } = await lifetime.assemble((owner) =>
       listenWorkers({ ...base, ...workers }, owner),
@@ -234,7 +250,7 @@ export async function startProductionSupervisor(
         ...reads,
         telemetry,
       },
-      { home, lock, storageLocked: true },
+      { home, lock, storageLocked: true, storage },
     )
     lifetime.own({ dispose: () => supervisor.close() })
     return {

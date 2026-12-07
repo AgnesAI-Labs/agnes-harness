@@ -507,7 +507,10 @@ export class PiAdapter extends WireAdapter {
         if (opts.beforePhysicalSend) {
           try {
             if (refused) throw new Error()
-            const check = await opts.beforePhysicalSend({ attemptId, route, model: req.model, sentHash })
+            const check = await opts.beforePhysicalSend(
+              { attemptId, route, model: req.model, sentHash },
+              { drained },
+            )
             check?.()
             inner.signal.throwIfAborted()
           } catch {
@@ -564,6 +567,10 @@ export class PiAdapter extends WireAdapter {
       ...networkTimeouts,
       streamIdleMs: idleMs,
       firstByteMs: Math.min(firstTokenMs ?? firstContentMs, firstContentMs),
+    })
+    let markDrained!: () => void
+    const drained = new Promise<void>((resolve) => {
+      markDrained = resolve
     })
     const inner = new AbortController()
     const onAbort = () => inner.abort()
@@ -972,7 +979,7 @@ export class PiAdapter extends WireAdapter {
       }
     } finally {
       clearTimeout(idle)
-      void network.close().catch(() => undefined)
+      void network.close().then(markDrained, () => undefined)
       clearTimeout(total)
       if (first) clearTimeout(first)
       opts.signal.removeEventListener('abort', onAbort)

@@ -14,6 +14,7 @@ export {
 } from '@agnes/core'
 // Whether a session's policy holds outward commands for a person; the worker answers it for the daemon.
 export { outwardCheckpointEnforced } from '@agnes/core/command-table'
+export { createContextSpillStore, createSpillProjection } from '@agnes/host-artifacts'
 export {
   ARTIFACT_RECLAIMED_FAILURE,
   createLocalArtifactReadStore,
@@ -618,6 +619,8 @@ export {
   type UserSkillRevocation,
   uninstallSkillForUser,
 } from './runtime/refinement/skill-review.js'
+export { openHistoryBindings, workerHistoryContext } from './runtime/sessions/context-bindings.js'
+export { acquireContextTransport, configureContextQuota } from './runtime/sessions/context-quota.js'
 export { readFactChainBinding } from './runtime/sessions/fact-chain-binding.js'
 export {
   type CreateSessionOptions,

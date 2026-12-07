@@ -462,6 +462,25 @@ export function createAuthenticatedArtifactReadHandler(
   }
 }
 
+export function snapshotWorkerArtifactRequest(requestValue: unknown) {
+  const request = exactOwn(requestValue, ['sessionId', 'laneId', 'ownerId', 'sha256'])
+  if (
+    !request ||
+    !boundedText(request.sessionId, 512) ||
+    !boundedText(request.laneId, 512) ||
+    !boundedText(request.ownerId, 512) ||
+    typeof request.sha256 !== 'string' ||
+    !HASH.test(request.sha256)
+  )
+    return undefined
+  return {
+    sessionId: request.sessionId,
+    laneId: request.laneId,
+    ownerId: request.ownerId,
+    sha256: request.sha256,
+  }
+}
+
 /**
  * Private worker read path. The supervisor supplies the session identity from the authenticated
  * worker link; the worker may name only a lane and digest. The durable authority still supplies the
@@ -479,17 +498,8 @@ export function createTrustedSessionArtifactReadHandler(
   if (!configuration) throw new TypeError('artifact read configuration is invalid')
   const read = createAuthenticatedArtifactReadHandler(input)
   return async (requestValue, signal) => {
-    const request = exactOwn(requestValue, ['sessionId', 'laneId', 'ownerId', 'sha256'])
-    if (
-      !request ||
-      !boundedText(request.sessionId, 512) ||
-      !boundedText(request.laneId, 512) ||
-      !boundedText(request.ownerId, 512) ||
-      typeof request.sha256 !== 'string' ||
-      !HASH.test(request.sha256) ||
-      signal?.aborted
-    )
-      return undefined
+    const request = snapshotWorkerArtifactRequest(requestValue)
+    if (!request || signal?.aborted) return undefined
     const resolved = await runPort(
       (operationSignal) =>
         Reflect.apply(configuration.resolve, undefined, [
@@ -524,5 +534,69 @@ export function createTrustedSessionArtifactReadHandler(
     if (!result.ok)
       return result.code === 'artifact_reclaimed' ? Object.freeze({ reclaimed: true }) : undefined
     return result
+  }
+}
+
+/** Use the same caller, size, digest and Range validation for a ledger-approved spill. The bytes
+ * stay on this one authenticated request and are never installed in the public digest store. */
+export function contextArtifactReader(input: {
+  contains(sha: string, session: string): Promise<boolean> | boolean
+  lookup(
+    session: string,
+    lane: string,
+    sha: string,
+    principal: string,
+    signal?: AbortSignal,
+  ): Promise<import('./artifact-read-authority.js').ContextArtifactLookup>
+  fallback(
+    request: ArtifactReadRequest,
+    caller: AuthenticatedArtifactCaller,
+    signal?: AbortSignal,
+  ): Promise<unknown>
+  maxArtifactBytes: number
+  maxResponseBytes: number
+}) {
+  return async (raw: unknown, owner: unknown, signal?: AbortSignal) => {
+    const request = snapshotRequest(raw)
+    const caller = snapshotCaller(owner)
+    if (!request) return failure(400, 'invalid_request')
+    if (!caller) return failure(401, 'authentication_required')
+    if (request.sessionId !== caller.sessionId || request.laneId !== caller.laneId)
+      return failure(403, 'artifact_forbidden')
+    if (request.artifact.size > input.maxArtifactBytes) return failure(413, 'artifact_too_large')
+    if (signal?.aborted) return failure(500, 'artifact_unavailable')
+    try {
+      if (!(await input.contains(request.artifact.sha256, request.sessionId)))
+        return input.fallback(request, caller, signal)
+      const found = await input.lookup(
+        request.sessionId,
+        request.laneId,
+        request.artifact.sha256,
+        caller.principalId,
+        signal,
+      )
+      if ('code' in found)
+        return found.code === 'UNAVAILABLE'
+          ? failure(500, 'artifact_unavailable')
+          : failure(403, 'artifact_forbidden')
+      const handler = createAuthenticatedArtifactReadHandler({
+        authority: {
+          resolve: async () => ({
+            sessionId: request.sessionId,
+            laneId: request.laneId,
+            ownerId: caller.principalId,
+            artifact: found.artifact,
+          }),
+        },
+        artifacts: { get: async () => found.bytes },
+        limits: { maxArtifactBytes: input.maxArtifactBytes, maxResponseBytes: input.maxResponseBytes },
+        operationTimeoutMs: 10_000,
+      })
+      const result = await handler(request, caller, signal)
+      if (!(await found.caughtUp())) return failure(500, 'artifact_unavailable')
+      return found.current() && !signal?.aborted ? result : failure(403, 'artifact_forbidden')
+    } catch {
+      return failure(500, 'artifact_unavailable')
+    }
   }
 }

@@ -38,6 +38,7 @@ export function modelRuntime(initial: ModelSnapshot, onDisposeError: (error: unk
     void disposal.then(() => retiring.delete(disposal), onDisposeError)
   }
   const provider: Provider = {
+    physicalSendGate: true,
     models: () => current().provider.models(),
     describeRoute: (route, model) => current().provider.describeRoute?.(route, model),
     get audio() {
@@ -45,6 +46,8 @@ export function modelRuntime(initial: ModelSnapshot, onDisposeError: (error: unk
     },
     infer: (request, options) => {
       const snapshot = current()
+      if (options.beforePhysicalSend && !snapshot.provider.physicalSendGate)
+        throw new Error('model provider lacks a physical send gate')
       return (async function* () {
         const release = use(snapshot)
         try {

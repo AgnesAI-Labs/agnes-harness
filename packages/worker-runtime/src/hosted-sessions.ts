@@ -3,6 +3,7 @@ import {
   type HostSession,
   sameWorkspaceBindingAuthority,
   type WorkspaceBinding,
+  workerHistoryContext,
 } from '@agnes/host'
 import { rpcError, type WorkerGeneration } from '@agnes/protocol'
 import { handleCommand, type WorkerResourceSlot } from './commands.js'
@@ -103,6 +104,8 @@ export class HostedSessions {
   constructor(
     private readonly options: {
       host: Host
+      /** Trusted supervisor admission for new ledgers. No worker frame can enable a format. */
+      contextPipeline?: NonNullable<import('@agnes/protocol').SessionStart['contextPipeline']>
       channel: SharedSessionChannel
       send(frame: unknown): void
       workerGeneration: WorkerGeneration
@@ -182,6 +185,7 @@ export class HostedSessions {
             key: frame.sessionKey,
             ...history,
             binding,
+            context: this.context(binding),
             ...(frame.params.preset ? { preset: frame.params.preset } : {}),
             ...(frame.params.permission ? { permission: frame.params.permission } : {}),
             ...(!frame.params.resume && frame.params.agent !== undefined
@@ -474,6 +478,7 @@ export class HostedSessions {
       const session = await this.options.host.createSession({
         key,
         binding: stub.binding,
+        context: this.context(stub.binding),
         preset: stub.preset,
         ...(stub.permission ? { permission: stub.permission } : {}),
         ...(stub.outwardCommandRules ? { outwardCommandRules: true as const } : {}),
@@ -554,6 +559,7 @@ export class HostedSessions {
       const child = await this.options.host.createSession({
         key: input.childKey,
         credential: input.credential,
+        context: this.context(binding),
         binding,
         preset: parentSession.preset.name,
         parent,
@@ -566,6 +572,14 @@ export class HostedSessions {
       return { sessionId: hosted.session.key, parent: hosted.session.d.log.parent }
     } finally {
       if (this.opening.get(input.childKey) === opening) this.opening.delete(input.childKey)
+    }
+  }
+
+  private context(binding: WorkspaceBinding) {
+    const host = this.options.host
+    return {
+      ...workerHistoryContext(host.profile?.dataDir, '@agnes/daemon', host.kernel?.o?.storage, binding),
+      ...(this.options.contextPipeline ? { pins: this.options.contextPipeline } : {}),
     }
   }
 

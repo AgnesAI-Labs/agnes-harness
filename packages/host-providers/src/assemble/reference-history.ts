@@ -6,6 +6,7 @@ import {
   historyIndexPath,
   openHistoryIndex,
 } from '@agnes/history-index'
+import { referencePrefix } from './reference-prefix.js'
 import { boundReferenceText } from './reference-text.js'
 
 export function referenceHistory(
@@ -13,7 +14,9 @@ export function referenceHistory(
   self: string,
   workspace: string,
   limits: ReferenceLimits,
+  deps?: import('@agnes/core').SessionDeps,
 ): ReferenceContext['sessions'] {
+  if (deps?.log.contextIdentity) return referencePrefix(deps, limits)
   const withIndex = <T>(read: (index: HistoryIndex, access: HistoryAccess) => T): T => {
     const index = openHistoryIndex(historyIndexPath(dataDir))
     try {
@@ -68,3 +71,5 @@ export function referenceHistory(
     },
   }
 }
+
+export { createHistoryAuthority, type HistoryBinding, historyBinding } from './history-authorizer.js'

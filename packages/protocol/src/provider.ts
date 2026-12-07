@@ -77,6 +77,8 @@ export interface Provider {
           model: string
           sentHash: string
         }>,
+        /** Resolves after the physical dispatcher drains, including after cancellation. */
+        transport?: Readonly<{ drained?: Promise<void> }>,
       ) => Promise<void | (() => void)>
       /** Process-local evidence from the physical response. Kept outside the v1 event schema. */
       observeTerminal?: (

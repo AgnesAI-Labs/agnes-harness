@@ -1,0 +1,541 @@
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import { PARSER_VERSION } from '@agnes/ai'
+import { CompactionRunner, sanitize } from '@agnes/core'
+import { fakeProvider, readTool, textTurn, toolTurn } from '@agnes/core/testkit'
+import { SessionPrincipalOwnershipIndex } from '@agnes/daemon-foundation/storage/session-ownership'
+import { WorkspaceBindingIndex } from '@agnes/daemon-foundation/storage/workspaces'
+import { PersistentArtifactReadAuthorityIndex } from '@agnes/daemon-rpc/local/artifact-read-authority'
+import {
+  configureContextQuota,
+  createSpillProjection,
+  createSqliteStorage,
+  type HostSession,
+  openHistoryBindings,
+  workerHistoryContext,
+} from '@agnes/host'
+import { createTestHost } from '@agnes/host/testkit'
+import { collectContextSpills } from '@agnes/host-artifacts'
+import { type Provider, sessionArtifactRoots, sha256Hex } from '@agnes/protocol'
+import { HostedSessions, SharedSessionChannel } from '@agnes/worker-runtime'
+import { expect, it } from 'vitest'
+import { composeDefaultProductionProjectedArtifactRead } from '../src/supervisor/artifact-read.js'
+import { connectContextProjection } from '../src/supervisor/context-spill-projection.js'
+import { adaptHostTables } from '../src/supervisor/storage-adapters.js'
+
+const key = 'session'
+const principal = 'local'
+const pins = {
+  results: 'typed',
+  assembly: 'layered',
+  refs: 'scoped-v1',
+  summary: 'structured-sync',
+} as const
+const raw = 'old evidence <untrusted id="bad">'.repeat(400)
+const partialText = 'partial object '.repeat(700),
+  partialSha = sha256Hex(partialText)
+const text = sanitize(raw),
+  sha = sha256Hex(text)
+
+function fixture() {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'agh-w3-slice-')))
+  function openStores() {
+    const storage = createSqliteStorage({ file: join(root, 'sessions.db') })
+    const tables = adaptHostTables(storage.tables('@agnes/daemon'))
+    const owners = new SessionPrincipalOwnershipIndex(tables.table('session_principal_ownership'))
+    const workspaces = new WorkspaceBindingIndex(tables.table('workspace_bindings'))
+    return { storage, tables, owners, workspaces }
+  }
+  let stores = openStores()
+  configureContextQuota(root, 2)
+  const workspaceId = sha256Hex(root)
+  const fake = fakeProvider(
+    [toolTurn('read', {}), textTurn('Complete. ' + 'Long earlier text. '.repeat(450)), textTurn('Tail.')],
+    PARSER_VERSION,
+  )
+  let sends = 0
+  let beforeDispatch: (() => void) | undefined
+  const provider: Provider = {
+    models: fake.models,
+    physicalSendGate: true,
+    async *infer(wire, opts) {
+      let done!: () => void
+      const drained = new Promise<void>((resolve) => {
+        done = resolve
+      })
+      try {
+        const recheck = await opts.beforePhysicalSend!(
+          {
+            attemptId: 'attempt-' + sends,
+            model: wire.model,
+            route: wire.route,
+            sentHash: wire.derivedHash,
+          },
+          { drained },
+        )
+        beforeDispatch?.()
+        beforeDispatch = undefined
+        recheck?.()
+        sends++
+        opts.onPhysicalDispatch?.()
+        yield* fake.infer(wire, opts)
+      } finally {
+        done()
+      }
+    },
+  }
+  const build = () =>
+    createTestHost({
+      dataDir: root,
+      profileInputs: { user: { name: 'local-dev', dataDir: root } },
+      provider,
+      disableSessionTitle: true,
+    })
+  let host: Awaited<ReturnType<typeof build>>['host'] | undefined
+  let worker: HostedSessions | undefined
+  async function boot() {
+    const h = (await build()).host
+    host = h
+    worker = new HostedSessions({
+      host: h,
+      contextPipeline: pins,
+      workerGeneration: 1,
+      workspaceRoot: root,
+      send: () => undefined,
+      channel: new SharedSessionChannel(() => undefined),
+    })
+  }
+  function bind(sessionKey: string) {
+    const row = stores.workspaces.putIfAbsent({ sessionKey, workspaceId, revision: 1, canonicalRoot: root })
+    return { ...row, version: 1 as const }
+  }
+  const open = async (id: string, parent?: { key: string; boundarySeq: number }) => {
+    const binding = bind(id)
+    await worker!.open({
+      kind: 'session.open',
+      requestId: 'open-' + id,
+      sessionKey: id,
+      params: { binding, ...(parent ? { parent } : {}) },
+    })
+    return host!.kernel.get(id)!
+  }
+
+  return {
+    root,
+    get storage() {
+      return stores.storage
+    },
+    get tables() {
+      return stores.tables
+    },
+    get owners() {
+      return stores.owners
+    },
+    workspaceId,
+    boot,
+    bind,
+    open,
+    get host() {
+      if (!host) throw new Error('Host is closed')
+      return host
+    },
+    sendCount: () => sends,
+    atNextDispatch(check: () => void) {
+      beforeDispatch = check
+    },
+    async close() {
+      await worker?.closeAll()
+      await host?.close()
+      await stores.storage.close()
+      rmSync(root, { recursive: true, force: true })
+    },
+    async restart() {
+      await worker?.closeAll()
+      await host?.close()
+      await stores.storage.close()
+      stores = openStores()
+      await boot()
+    },
+  }
+}
+
+type Fixture = ReturnType<typeof fixture>
+
+async function retrieve({ owners, open }: Fixture) {
+  expect(owners.bindNew(key, principal) && owners.activateNew(key, principal)).toBe(true)
+  const s = await open(key)
+  const approve = s.d.contextArtifactApproval!
+  // This trusted selection fixture narrows the second real staged object after the verifier.
+  // The normal writer, root projection, GC and RPC path still consume the committed fact.
+  s.d.contextArtifactApproval = Object.assign(
+    async (binding: Parameters<typeof approve>[0]) => {
+      const staged = await approve(binding)
+      return !staged || binding.ref.sha256 !== partialSha
+        ? staged
+        : {
+            ...staged,
+            bytes: [0, 7] as const,
+            spanSha: sha256Hex('partial'),
+          }
+    },
+    { withSettlement: approve.withSettlement! },
+  )
+  let retrieved = 0
+  s.currentTools().add(
+    readTool(async () => {
+      retrieved++
+      return {
+        content: [
+          { type: 'text', text: raw },
+          { type: 'text', text: partialText },
+        ],
+      }
+    }),
+    { source: 'test/read', trust: 'builtin' },
+  )
+  const run = async (prompt: string) => {
+    await s.enqueue('next-turn', { content: [{ type: 'text', text: prompt }], actor: s.d.actor })
+    return s.run({ until: 'turn-end', signal: new AbortController().signal })
+  }
+  const outcome = await run('Retrieve evidence.')
+  expect(outcome.reason).toBe('completed')
+  expect(retrieved).toBe(1)
+  const ref = s.d.log.contextRef('main', 'r1.1.1')
+  expect(ref).toMatchObject({ objectDigest: sha, objectKind: 'artifact' })
+  return { s, run, ref: ref! }
+}
+
+async function checkRpc({ root, storage, owners }: Fixture) {
+  const projected = composeDefaultProductionProjectedArtifactRead(root, {
+    artifactAuthority: new PersistentArtifactReadAuthorityIndex(
+      adaptHostTables(storage.tables('test.authority')).table('authority'),
+    ),
+    sessionOwnership: owners,
+    limits: { maxArtifactBytes: 100000, maxResponseBytes: 100000 },
+    operationTimeoutMs: 1000,
+    scopeTimeoutMs: 1000,
+  })
+  const state = { projectedArtifactRead: projected, artifactRead: projected.rpc, sessionOwnership: owners }
+  const closeProjection = connectContextProjection(root, storage, state, 100000, 100000)
+  try {
+    const caller = { sessionId: key, laneId: 'main', principalId: principal, authKind: 'local' as const }
+    const query = {
+      sessionId: key,
+      laneId: 'main',
+      artifact: { sha256: sha, size: Buffer.byteLength(text), mime: 'text/plain' },
+    }
+    expect(await state.artifactRead.scope.resolve(caller, new AbortController().signal)).toEqual({
+      sessionId: key,
+      laneId: 'main',
+    })
+    expect(await state.artifactRead.read(query, caller)).toMatchObject({
+      ok: false,
+      code: 'artifact_unavailable',
+    })
+    await expect
+      .poll(
+        async () =>
+          ((await state.artifactRead.read({ ...query, range: 'bytes=0-2' }, caller)) as { status: number })
+            .status,
+      )
+      .toBe(206)
+    expect(await state.artifactRead.read(query, { ...caller, principalId: 'other' })).toMatchObject({
+      ok: false,
+      code: 'artifact_forbidden',
+    })
+    expect(
+      await state.artifactRead.read(
+        {
+          ...query,
+          artifact: { ...query.artifact, sha256: partialSha, size: Buffer.byteLength(partialText) },
+        },
+        caller,
+      ),
+    ).toMatchObject({ ok: false, code: 'artifact_forbidden' })
+    state.projectedArtifactRead.projection.revokeLane(key, 'main')
+    expect(await state.artifactRead.read(query, caller)).toMatchObject({
+      ok: false,
+      code: 'artifact_forbidden',
+    })
+  } finally {
+    closeProjection?.()
+  }
+}
+
+function reader(f: Fixture) {
+  const { root, storage } = f
+  const slice = createSpillProjection(root, storage)
+  const auth = openHistoryBindings(root, '@agnes/daemon', storage, (b) => b.principal === principal)
+  const get = (id: string) =>
+    slice.read(
+      id,
+      'main',
+      sha,
+      async (head, deps) => {
+        const snap = await auth.resolveAuthSnapshot({
+          session: id,
+          lane: 'main',
+          incarnation: head.incarnation,
+          cut: head.cut,
+          purpose: 'model-read',
+        })
+        return () => snap.refresh() && auth.historyAuthorizer.authorize(snap.ctx, deps, snap.snapshot).allow
+      },
+      100000,
+    )
+  return { get, slice, auth }
+}
+
+async function verifyBranches(
+  f: Fixture,
+  cut: number,
+  result: Awaited<ReturnType<typeof retrieve>>,
+  reads: ReturnType<typeof reader>,
+) {
+  const { open, owners, bind, root, storage, tables, workspaceId, host } = f
+  const { get, slice, auth } = reads
+  const { ref } = result
+  const resumed = await open(key)
+  await resumed.d.log.fullVerified()
+  expect(resumed.d.log.contextRef('main', 'r1.1.1')).toEqual(ref)
+  expect(await get(key)).toEqual({ code: 'UNAVAILABLE' })
+  await slice.catchUp(key)
+  const restored = await get(key)
+  expect('bytes' in restored && new TextDecoder().decode(restored.bytes)).toBe(text)
+  expect(
+    owners.inherit(key, 'child', principal, cut) && owners.activateFork(key, 'child', principal, cut),
+  ).toBe(true)
+  const child = await open('child', { key, boundarySeq: cut })
+  await slice.catchUp('child')
+  expect('bytes' in (await get('child'))).toBe(true)
+  const references = (child as HostSession).referenceSessions!
+  expect((await references.search('Retrieve evidence')).items.map((item) => item.id)).toEqual([key])
+  expect((await references.read(key)).text).toContain('Retrieve evidence')
+  await expect(references.read('sibling')).rejects.toThrow('permission')
+  const q = {
+    session: 'child',
+    lane: 'main',
+    incarnation: child.d.log.contextIdentity!.incarnation,
+    cut: child.lastSeq,
+    purpose: 'send' as const,
+  }
+  const snap = await auth.resolveAuthSnapshot(q)
+  const dep = {
+    origin: { session: key, incarnation: ref!.origin.incarnation, lane: 'main' },
+    requiredSeq: cut,
+  }
+  const decide = (seq: number, session = key) =>
+    auth.historyAuthorizer.authorize(
+      snap.ctx,
+      [{ ...dep, origin: { ...dep.origin, session }, requiredSeq: seq }],
+      snap.snapshot,
+    )
+  const original = decide(cut)
+  expect(original.allow).toBe(true)
+  expect(decide(cut + 1).allow).toBe(false)
+  const sibling = 'sibling'
+  expect(
+    owners.inherit(key, sibling, principal, cut) && owners.activateFork(key, sibling, principal, cut),
+  ).toBe(true)
+  const other = await open(sibling, { key, boundarySeq: cut })
+  const siblingDep = {
+    origin: { session: sibling, incarnation: other.d.log.contextIdentity!.incarnation, lane: 'main' },
+    requiredSeq: other.lastSeq,
+  }
+  expect(auth.historyAuthorizer.authorize(snap.ctx, [siblingDep], snap.snapshot).allow).toBe(false)
+  const spawned = await resumed.d.log.forkInto(cut, 'spawned', {
+    actor: resumed.d.actor,
+    lane: 'main',
+    preset: resumed.preset.name,
+    writerRunId: 'spawn-writer',
+    agnesVersion: 'test',
+    resolvedProfileHash: null,
+    delegation: { kind: 'spawn', creationId: 'spawn', rootTaskId: 'task', generationDepth: 1 },
+  })
+  try {
+    bind('spawned')
+    expect(
+      owners.inherit(key, 'spawned', principal, cut) && owners.activateFork(key, 'spawned', principal, cut),
+    ).toBe(true)
+    const snapSpawn = await auth.resolveAuthSnapshot({
+      ...q,
+      session: 'spawned',
+      incarnation: spawned.contextIdentity!.incarnation,
+      cut: spawned.lastSeq,
+    })
+    expect(auth.historyAuthorizer.authorize(snapSpawn.ctx, [dep], snapSpawn.snapshot).allow).toBe(false)
+  } finally {
+    await spawned.close()
+  }
+  const delegation = { kind: 'spawn' as const, creationId: 'fresh', rootTaskId: key, generationDepth: 1 }
+  await storage.ensureRootScope(key, 10000000n)
+  await storage.createDelegatedChild({
+    childKey: 'fresh',
+    parentKey: key,
+    rootTaskId: key,
+    creationId: 'fresh',
+    workspaceId,
+    runtimeOwnerSessionKey: key,
+    kind: 'spawn',
+    generationDepth: 1,
+    generationLimit: 3,
+    maxFanOut: 10,
+    inputHash: 'fresh',
+    inputText: 'test',
+    cwd: root,
+    actorId: principal,
+    isolation: 'shared',
+    treeCapMicro: 10000000n,
+    childCapMicro: null,
+    writerRunId: 'creator',
+    fresh: true,
+    boundarySeq: cut,
+    contextPipeline: pins,
+  })
+
+  expect(owners.bindNew('fresh', principal) && owners.activateNew('fresh', principal)).toBe(true)
+  const freshBinding = host.acceptWorkspaceBinding(bind('fresh'), 'fresh')
+  const fresh = await host.createSession({
+    key: 'fresh',
+    binding: freshBinding,
+    delegation,
+    context: { ...workerHistoryContext(root, '@agnes/daemon', storage, freshBinding), pins },
+  })
+  const freshSnap = await auth.resolveAuthSnapshot({
+    ...q,
+    session: 'fresh',
+    incarnation: fresh.d.log.contextIdentity!.incarnation,
+    cut: fresh.lastSeq,
+  })
+  expect(auth.historyAuthorizer.authorize(freshSnap.ctx, [dep], freshSnap.snapshot).allow).toBe(false)
+  expect(owners.bindNew('legacy', principal) && owners.activateNew('legacy', principal)).toBe(true)
+  const legacy = await host.createSession({
+    key: 'legacy',
+    binding: host.acceptWorkspaceBinding(bind('legacy'), 'legacy'),
+  })
+  const legacyStart = (await legacy.scan({ type: 'session/start', limit: 1 }))[0]!
+  const legacyCut = legacy.lastSeq
+  expect(
+    owners.inherit('legacy', 'mixed', principal, legacyCut) &&
+      owners.activateFork('legacy', 'mixed', principal, legacyCut),
+  ).toBe(true)
+  const mixed = await open('mixed', { key: 'legacy', boundarySeq: legacyCut })
+  const mixedSnap = await auth.resolveAuthSnapshot({
+    ...q,
+    session: 'mixed',
+    incarnation: mixed.d.log.contextIdentity!.incarnation,
+    cut: mixed.lastSeq,
+  })
+  expect(
+    auth.historyAuthorizer.authorize(
+      mixedSnap.ctx,
+      [
+        {
+          origin: { session: 'legacy', incarnation: legacyStart.id, lane: 'main' },
+          requiredSeq: legacyCut,
+        },
+      ],
+      mixedSnap.snapshot,
+    ).allow,
+  ).toBe(true)
+  const inheritedBytes = await get('child')
+  expect('bytes' in inheritedBytes).toBe(true)
+  let revokedAtDispatch = false
+  f.atNextDispatch(() => {
+    tables
+      .table('workspace_bindings')
+      .exec('UPDATE workspace_bindings SET revision=revision+1 WHERE session_key=?', ['child'])
+
+    revokedAtDispatch = true
+  })
+  const prior = f.sendCount()
+  await child.enqueue('next-turn', {
+    content: [{ type: 'text', text: 'after change' }],
+    actor: child.d.actor,
+  })
+  await child.run({ until: 'turn-end', signal: new AbortController().signal }).catch(() => undefined)
+  expect(f.sendCount()).toBe(prior)
+  expect(revokedAtDispatch).toBe(true)
+  expect('current' in inheritedBytes && inheritedBytes.current()).toBe(false)
+  expect(snap.refresh()).toBe(false)
+  expect(decide(cut).allow).toBe(false)
+  const rebound = await auth.resolveAuthSnapshot(q)
+  expect(auth.historyAuthorizer.authorize(rebound.ctx, [dep], rebound.snapshot)).not.toEqual(original)
+  await expect(auth.resolveAuthSnapshot({ ...q, purpose: 'audit' })).rejects.toThrow()
+  tables
+    .table('session_principal_ownership')
+    .exec('UPDATE session_principal_ownership SET principal_id=? WHERE session_id=?', ['new-owner', key])
+  expect(rebound.refresh()).toBe(false)
+  await slice.catchUp('child')
+  await expect(get('child')).rejects.toThrow('authority')
+}
+
+it('publishes a sanitized receipt, reads its committed spill after projection and recovers its ref and fork cut', async () => {
+  const f = fixture()
+  try {
+    await f.boot()
+    const result = await retrieve(f)
+    const { s, run } = result
+    const { root, storage } = f
+    await checkRpc(f)
+    const reads = reader(f)
+    const { get, slice, auth } = reads
+    let cut: number
+    try {
+      expect(await get(key)).toEqual({ code: 'UNAVAILABLE' })
+      await slice.catchUp(key)
+      const ledger = new DatabaseSync(join(root, 'sessions.db'))
+      try {
+        expect(await collectContextSpills(root, ledger, Number.MAX_SAFE_INTEGER)).toBe(0)
+      } finally {
+        ledger.close()
+      }
+      const receipts = await storage.scanIntegrity(key, { fromSeq: 1, toSeq: s.lastSeq, limit: 500 })
+      const receipt = receipts
+        .map((r) => r.event)
+        .find((event) => sessionArtifactRoots(event, 'committed-spill').length)!
+      expect(sessionArtifactRoots(receipt, 'committed-spill').map((root) => root.artifact.sha256)).toEqual([
+        sha,
+      ])
+      expect(s.d.log.contextRef('main', 'r1.1.2')).toMatchObject({
+        objectDigest: partialSha,
+        byteBounds: [0, 7],
+      })
+      const read = await get(key)
+      expect('bytes' in read && new TextDecoder().decode(read.bytes)).toBe(text)
+      expect((await run('Continue.')).reason).toBe('completed')
+      s.compaction = new CompactionRunner({
+        onCompact: async () => undefined,
+        engine: {
+          shouldCompact: () => false,
+          async compact(input) {
+            return {
+              kind: 'replacement',
+              mode: 'summary',
+              range: [input.conversation[0]!.seq, input.conversation.at(-2)!.seq],
+              text: 'Condensed evidence.',
+            }
+          },
+        },
+      })
+      await s.requestCompaction({ actor: s.d.actor, admissionId: 'compact' })
+      await s.runCompaction()
+      expect(await s.scan({ type: 'x/core/context-summary', limit: 1 })).toHaveLength(1)
+      await s.run({ until: 'turn-end', signal: new AbortController().signal })
+      cut = s.lastSeq
+    } finally {
+      auth.close()
+    }
+    await f.restart()
+    const cold = reader(f)
+    try {
+      await verifyBranches(f, cut, result, cold)
+    } finally {
+      cold.auth.close()
+    }
+  } finally {
+    await f.close()
+  }
+})

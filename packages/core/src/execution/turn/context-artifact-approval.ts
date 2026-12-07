@@ -15,7 +15,7 @@ type Binding = {
 
 /** Host supplies bytes from a live stage bound to this receipt, after verification, hooks and
  * cancellation. A locator alone cannot mint a selection. current is checked at the drain head. */
-export type ContextArtifactPort = (binding: Binding) => Promise<
+export type ContextArtifactPort = ((binding: Binding) => Promise<
   | {
       current(): boolean
       object: Uint8Array
@@ -25,7 +25,13 @@ export type ContextArtifactPort = (binding: Binding) => Promise<
       spanSha: string
     }
   | undefined
->
+>) & {
+  withSettlement?<T>(
+    scope: Pick<Binding, 'session' | 'incarnation' | 'lane' | 'effectId'>,
+    receipt: EventInput,
+    commit: () => Promise<T>,
+  ): Promise<T>
+}
 
 function invalid(): never {
   throw new CoreError('E_ENVELOPE', 'tool artifact approval does not match the final receipt')

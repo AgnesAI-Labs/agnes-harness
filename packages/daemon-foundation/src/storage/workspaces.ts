@@ -169,6 +169,12 @@ export class WorkspaceBindingIndex implements WorkspaceBindingStore {
         roots TEXT NOT NULL
       )`,
     )
+    ensure(
+      table,
+      `CREATE VIEW IF NOT EXISTS context_workspace_bindings AS
+      SELECT b.session_key, b.workspace_id, b.revision, b.canonical_root, e.roots
+      FROM workspace_bindings b LEFT JOIN workspace_binding_extra_roots e USING(session_key)`,
+    )
   }
 
   get(sessionKey: string): WorkspaceBindingRecord | undefined {

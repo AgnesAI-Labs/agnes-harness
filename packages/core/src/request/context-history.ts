@@ -23,6 +23,8 @@ export type Snapshot = {
   snapshot: VerifiedAuthSnapshot
   /** Synchronous invalidation check on the Host-owned snapshot, including binding changes. */
   current(): boolean
+  /** Re-read Host binding evidence outside the writer lock, at read and physical send boundaries. */
+  refresh?(): boolean
   /** Additional origins of material read via Host, including scoped ref reads. */
   deps: readonly AuthDep[]
 }
@@ -34,7 +36,7 @@ export interface ContextPorts {
     session: string
     incarnation: string
     lane: string
-    purpose: Purpose
+    purpose: CallerCtx['purpose']
     cut: number
   }) => Promise<Snapshot>
   beforePhysicalSend?: Send
@@ -155,6 +157,7 @@ export async function freezeContextHistory(s: SessionImpl, cut: Seq = s.lastSeq)
     if (!result.allow || !snap.current()) denied()
     return result.authEpoch
   }
+  if (read.refresh?.() === false || send.refresh?.() === false) denied()
   const authEpoch = authorize(read)
   const sendEpoch = authorize(send)
   const generation = selectRenderEpoch(s.envelopeCache, authEpoch, sendEpoch)
@@ -174,12 +177,16 @@ export async function freezeContextHistory(s: SessionImpl, cut: Seq = s.lastSeq)
       throw error
     }
   }
+  const liveCheck = () => {
+    if (read.refresh?.() === false || send.refresh?.() === false) denied()
+    check()
+  }
   const recheck = async () => {
     try {
       const fresh = await snapshot('send', incarnation!)
       if (!fresh.deps.every(covered) || authorize(fresh) !== sendEpoch) denied()
       check()
-      return check
+      return liveCheck
     } catch (err) {
       generation.invalidate()
       throw err
@@ -190,7 +197,7 @@ export async function freezeContextHistory(s: SessionImpl, cut: Seq = s.lastSeq)
     await recheck()
     return () => {
       hostCheck?.()
-      check()
+      liveCheck()
     }
   }
   const recall = !!s.d.contextRecall

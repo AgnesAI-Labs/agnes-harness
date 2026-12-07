@@ -55,6 +55,7 @@ export type SessionRecovery = Awaited<ReturnType<HostSession['resume']>>
 type PinnedSeamKind = (typeof PINNED_SEAM_KINDS)[number]
 
 export type CreateSessionOptions = {
+  context?: import('@agnes/core').SessionOptions['context']
   /** Backend-only role admission; never part of session.new JSON. */
   roleDelegation?: import('@agnes/core').RoleDelegation
   /**
@@ -538,6 +539,7 @@ export async function createSession(
   // 5 open: core takes the writer lease and writes session/start. `writerRunId` is required and
   // nothing upstream mints it, so it is minted here when the caller did not bring one.
   const session = await a.kernel.session(key, {
+    ...(opts.context ? { context: opts.context } : {}),
     ...(opts.roleDelegation
       ? {
           roleDelegation: { ...opts.roleDelegation, filesystem: structuredClone(sandbox.fsPolicy()) },
@@ -686,6 +688,7 @@ export async function createSession(
       key,
       session.workspaceRoot,
       referenceLimits(a.referenceLimits),
+      session.d,
     ),
     referenceLimits: referenceLimits(a.referenceLimits),
   })

@@ -100,6 +100,11 @@ export class SessionPrincipalOwnershipIndex implements SessionPrincipalOwnership
           boundary_seq INTEGER
         )`,
       )
+      this.table.exec(`CREATE VIEW IF NOT EXISTS context_active_owners AS
+        SELECT session_id, principal_id, parent_session_id, boundary_seq FROM session_principal_ownership
+        WHERE reservation_state = 'active' AND
+          ((reservation_kind = 'new' AND parent_session_id IS NULL AND boundary_seq IS NULL) OR
+           (reservation_kind = 'fork' AND parent_session_id IS NOT NULL AND boundary_seq >= 1))`)
       // A side table, so a database written before creators were kept needs no migration: its sessions have none.
       this.table.exec(
         `CREATE TABLE IF NOT EXISTS session_principal_creator (

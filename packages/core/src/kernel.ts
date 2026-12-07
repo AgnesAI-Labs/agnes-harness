@@ -1,5 +1,6 @@
 import { hasChildControl } from '@agnes/core-child-control/child/store'
 import { isActiveChildState } from '@agnes/core-child-control/child/types'
+import { authEpoch } from '@agnes/core-common/context-pipeline'
 import { defaultIds } from '@agnes/core-common/ids'
 import { LEGACY_LOOP, LoopRegistry, loopKey } from '@agnes/core-common/loop/registry'
 import type { PresetView } from '@agnes/core-common/step/preset'
@@ -17,13 +18,14 @@ import type {
   SessionWorkspaceRuntime,
   WorkspaceInvocationPort,
 } from '@agnes/core-effects/workspace/runtime'
+import { readContextPrefix } from '@agnes/core-ledger'
 import { CORE_CHECKS } from '@agnes/core-ledger/invariants/core-checks'
 import { InvariantRegistry } from '@agnes/core-ledger/invariants/registry'
 import { forkChecks, forkPaths } from '@agnes/core-ledger/log/fork-seed'
 import type { Timers } from '@agnes/core-ledger/log/session-log'
 import type { StorageAdapter } from '@agnes/core-ledger/log/storage'
 import { ProjectionRegistry } from '@agnes/core-ledger/project/named'
-import { openTracked } from '@agnes/core-ledger/reduce/tracker'
+import type { openTracked } from '@agnes/core-ledger/reduce/tracker'
 import type {
   ChildAgentParentScope,
   ChildAgentSessionService,
@@ -47,6 +49,12 @@ import { readRoleDelegation } from './child/role-snapshot.js'
 import { type ChildRolePort, ROLE_DELEGATION, type RoleDelegation } from './child/roles.js'
 import { bindChildFactory } from './child/sessions.js'
 import { bindChildSessionToolFilter, narrowedRuntime, sessionToolView } from './child/tool-filter.js'
+import {
+  type ContextSessionOpen,
+  contextSessionPorts,
+  contextStartRow,
+  openContextTracked,
+} from './context-session-open.js'
 import { type DispatchContext, HookEngine } from './hooks/engine.js'
 import { LoopEventRegistry } from './loop/events.js'
 import { hookSideCallFactory } from './loop/scoped-side-call.js'
@@ -73,43 +81,7 @@ import {
 } from './step/session.js'
 import { restoreToolFilter } from './step/tool-filter.js'
 
-/**
- * The closed set of `x/core/*` diagnostic names. Five of them are written outside this file:
- * `registers-rebuilt` by the materialization check on open, `contribute-conflict`,
- * `context-breakdown` and `request-media-window` by the inference segment, plus
- * `manual-compaction` by the explicit session operation. A name missing from here stops `diag`
- * compiling at its call site, which is the point of closing the set rather than accepting any string.
- */
-export const CORE_DIAG_NAMES = [
-  'projection-failed',
-  'seam-failed',
-  'hook-failed',
-  'hook-context-overflow',
-  'hook-compact-plan-ignored',
-  'hook-quota',
-  'operation-failed',
-  'compaction-failed',
-  'manual-compaction',
-  'approval-callback-rejected',
-  'invariant',
-  'preset-switch',
-  'refine-rollback',
-  'budget-recount',
-  'child-interrupted',
-  'resume-closed',
-  'ledger-tail-recovered',
-  'tool-missing-on-resume',
-  'tool-policy-refused-on-resume',
-  'registers-rebuilt',
-  'contribute-conflict',
-  'context-breakdown',
-  'turn-wait',
-  'request-media-window',
-  'tool-source-pending',
-  'memory-external-change',
-  'refinement-prefix-change',
-] as const
-export type CoreDiagName = (typeof CORE_DIAG_NAMES)[number]
+export { CORE_DIAG_NAMES, type CoreDiagName } from './kernel-diagnostics.js'
 
 export type KernelOptions = {
   childRoles?: ChildRolePort
@@ -209,6 +181,7 @@ export type KernelOptions = {
 }
 export type { RuntimePromptPreload } from './runtime/current.js'
 export type SessionOptions = {
+  context?: ContextSessionOpen
   roleDelegation?: RoleDelegation
   /**
    * Hold calls whose shell text trips an outward command rule for a person, and refuse terminals and
@@ -336,6 +309,7 @@ function lifecyclePort(session: SessionImpl, hooks: HookEngine, logger: Logger):
 
 /** The composition root: it fits the seams, opens ledgers, and hands back assembled sessions. */
 export class Kernel {
+  static readonly contextHistory = Object.freeze({ authEpoch, readContextPrefix })
   readonly toolRuntimes: ToolRuntimeRegistryPort
   readonly toolPolicies: ToolPolicyRegistryPort
   readonly loopEvents: LoopEventRegistryPort
@@ -584,6 +558,7 @@ export class Kernel {
             : []
         }),
         ...(so.delegation ? { delegation: so.delegation } : {}),
+        ...(so.context?.pins ? { contextPipeline: so.context.pins } : {}),
       })
       const path = forkPaths.get(forked)
       forkPaths.delete(forked)
@@ -595,22 +570,27 @@ export class Kernel {
     // report nothing and the model would never see the conversation.
     let tracked: Awaited<ReturnType<typeof openTracked>>
     try {
-      tracked = await openTracked({
-        storage: this.o.storage,
-        verification: {
-          ...(so.onHistoryProgress ? { onProgress: so.onHistoryProgress } : {}),
-          ...(so.historySignal ? { signal: so.historySignal } : {}),
+      tracked = await openContextTracked(
+        {
+          storage: this.o.storage,
+          verification: {
+            ...(so.onHistoryProgress ? { onProgress: so.onHistoryProgress } : {}),
+            ...(so.historySignal ? { signal: so.historySignal } : {}),
+          },
+          key,
+          writerRunId: so.writerRunId,
+          ttlMs: this.o.leaseTtlMs ?? 30_000,
+          ids: this.ids,
+          clock: this.clock,
+          lane,
+          ...(forked ? { existing: forked } : {}),
+          ...(this.o.timers ? { timers: this.o.timers } : {}),
+          ...(this.o.loopStepTimeoutMs ? { loopStepTimeoutMs: this.o.loopStepTimeoutMs } : {}),
         },
-        key,
-        writerRunId: so.writerRunId,
-        ttlMs: this.o.leaseTtlMs ?? 30_000,
-        ids: this.ids,
-        clock: this.clock,
-        lane,
-        ...(forked ? { existing: forked } : {}),
-        ...(this.o.timers ? { timers: this.o.timers } : {}),
-        ...(this.o.loopStepTimeoutMs ? { loopStepTimeoutMs: this.o.loopStepTimeoutMs } : {}),
-      })
+        so.context,
+        async () => contextStartRow(key, so, preset, await requestedLoop(), this.o),
+        so.actor,
+      )
       if (forked) forkChecks.get(forked)?.()
     } catch (error) {
       // Abandoned rather than closed: a writer whose open never finished is marked faulted before its
@@ -632,7 +612,10 @@ export class Kernel {
       const persistedPrompt = tracker.state.session?.systemPrompt
       if (persistedPrompt && !promptPort)
         throw new CoreError('E_ENVELOPE', 'pinned system prompt provider is unavailable')
-      if (so.systemPromptAppend !== undefined && (!promptPort || tracker.state.session || so.parent))
+      if (
+        so.systemPromptAppend !== undefined &&
+        (!promptPort || (tracker.state.session && !log.created) || so.parent)
+      )
         throw new CoreError(
           'E_ENVELOPE',
           'system prompt append applies only to a new session',
@@ -699,6 +682,7 @@ export class Kernel {
       const workspaceRoot = workspaceIdentity?.canonicalRoot ?? so.cwd
       memory = this.o.memoryFor?.({ key, workspaceRoot, child })
       session = new SessionImpl({
+        ...contextSessionPorts(so.context, log),
         ...(this.o.commandPathScopeFor
           ? {
               commandPathScope: this.o.commandPathScopeFor({
@@ -728,7 +712,10 @@ export class Kernel {
         },
         lane,
         runtime,
-        provider: this.o.provider,
+        provider:
+          log.contextIdentity && so.context?.provider
+            ? so.context.provider(this.o.provider)
+            : this.o.provider,
         loopFactory,
         loopSourcePackage: this.loops
           .catalog()
@@ -738,7 +725,7 @@ export class Kernel {
         toolRuntimes: this.toolRuntimes,
         toolPolicies: this.toolPolicies,
         loopEvents: this.loopEvents,
-        loopResume: !forked && Boolean(tracker.state.session),
+        loopResume: !forked && !log.created && Boolean(tracker.state.session),
         ...(this.o.withModelSnapshot ? { withModelSnapshot: this.o.withModelSnapshot } : {}),
         registry: sessionTools ? sessionTools(this.tools) : this.tools,
         resources: this.resources,
@@ -838,7 +825,7 @@ export class Kernel {
         so.historySignal?.throwIfAborted()
         // Before anything can resume or run: a damaged filter row refuses the open, never "no filter".
         await restoreToolFilter(session)
-        const reason = forked ? 'new' : session.state.session ? 'resume' : 'new'
+        const reason = forked || log.created ? 'new' : session.state.session ? 'resume' : 'new'
         resumed = reason === 'resume'
         await session.start()
         if (so.roleDelegation && !capturedRole)

@@ -4,7 +4,7 @@ import { type EffectHandle, effectOutcome } from '@agnes/core-effects/effects/ef
 import type { ExecuteAttempt } from '@agnes/core-effects/effects/execute-permits'
 import { toLedgerContent } from '@agnes/core-effects/effects/tool-result'
 import type { ToolResult } from '@agnes/extension-api'
-import type { Actor, ResolvedToolCallPolicy } from '@agnes/protocol'
+import type { Actor, ArtifactRef, ContentBlock, ResolvedToolCallPolicy } from '@agnes/protocol'
 import { deferredEffectId } from '../../step/deferred.js'
 import type { SessionImpl } from '../../step/session.js'
 import { contextReceipt } from './context-receipt.js'
@@ -199,6 +199,64 @@ export function settlementRows(
 }
 
 export async function commitToolSettlement(
+  s: SessionImpl,
+  settlement: ToolSettlement,
+  attempt: ExecuteAttempt,
+  failed: boolean,
+  resultRows: EventInput[],
+  verifierSignal: EventInput,
+  deps?: readonly import('@agnes/core-common/context-pipeline').AuthDep[],
+) {
+  const { effect, cancelled, recordedResult } = settlement
+  const write = (rows = resultRows) =>
+    writeSettlement(s, settlement, attempt, failed, rows, verifierSignal, deps)
+  const publication = s.d.contextArtifactApproval?.withSettlement
+  const identity = s.d.log.contextIdentity
+  const row = resultRows.find((event) => event.type === 'tool/result')
+  if (
+    !publication ||
+    !row ||
+    !identity ||
+    s.state.session?.contextPipeline?.results !== 'typed' ||
+    cancelled ||
+    failed ||
+    recordedResult.isError ||
+    (verifierSignal.data as { verdict?: string }).verdict !== 'pass'
+  )
+    return write()
+  row.id ??= s.d.ids.ulid()
+  return publication(
+    { session: s.key, incarnation: identity.incarnation, lane: s.lane, effectId: effect.effectId },
+    row,
+    () =>
+      write(
+        resultRows.map((event) => {
+          if (event.type !== 'x/core/tool-response') return { ...event }
+          const receipt = row.data as { content: ContentBlock[]; artifactRefs?: ArtifactRef[] }
+          const content = recordedResult.content.map((block, i) => {
+            if (block.type !== 'text') return block
+            const final = receipt.content[i]
+            if (final?.type === 'text') return { type: 'text' as const, text: final.text }
+            const ref =
+              final?.type === 'resource_link' &&
+              receipt.artifactRefs?.find(
+                (r) => final.uri === 'artifact://' + r.sha256 && final.mimeType === r.mime,
+              )
+            if (!ref) throw new CoreError('E_RELATION', 'staged tool response differs from its receipt')
+            return { type: 'ref' as const, ref }
+          })
+          const { data: _original, ...header } = event
+          return s.ev(
+            event.type,
+            { version: 1, toolUseId: settlement.call.toolUseId, result: { ...recordedResult, content } },
+            header,
+          )
+        }),
+      ),
+  )
+}
+
+async function writeSettlement(
   s: SessionImpl,
   { call, effect, recordedResult, settledDispatchPhase, deferred, cancelled }: ToolSettlement,
   attempt: ExecuteAttempt,

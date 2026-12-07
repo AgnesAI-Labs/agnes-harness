@@ -24,7 +24,19 @@ const ARTIFACT_URI = /^artifact:\/\/([0-9a-f]{64})$/u
  */
 export function sessionArtifactRoots(
   event: EventEnvelope,
-): readonly Readonly<{ sha256: string; mime: string; size?: number }>[] | undefined {
+  mode: 'committed-spill',
+): ReturnType<typeof committedSpillRoots>
+export function sessionArtifactRoots(
+  event: EventEnvelope,
+): readonly Readonly<{ sha256: string; mime: string; size?: number }>[] | undefined
+export function sessionArtifactRoots(
+  event: EventEnvelope,
+  mode?: 'committed-spill',
+):
+  | ReturnType<typeof committedSpillRoots>
+  | readonly Readonly<{ sha256: string; mime: string; size?: number }>[]
+  | undefined {
+  if (mode === 'committed-spill') return committedSpillRoots(event)
   if (event.type === ARTIFACT_REGISTERED_EVENT) {
     if (event.origin !== 'system' || event.trust !== 'trusted') return undefined
     const checked = validateAgainst<ArtifactRef>(
@@ -99,4 +111,39 @@ export function sessionArtifactRoots(
     if (roots.size > MAX_ROOTS) throw new Error('artifact roots invalid')
   }
   return [...roots.values()]
+}
+
+/** Only a verified storage page carries this private receipt metadata. Public events and links
+ * cannot attest a spill. A partial span, or one decoded JSON block, never grants whole-object get. */
+function committedSpillRoots(event: EventEnvelope) {
+  type Evidence = {
+    block: number
+    byteBounds: readonly [number, number]
+    spanSha: string
+    deps: import('../gen/ts/context-pipeline.js').AuthDep[]
+    artifact?: { objectSha: string; objectSize: number; codec: string; mime: string }
+  }
+  const fields = (
+    event as EventEnvelope & {
+      ledgerContext?: {
+        member?: { id: string }
+        approval?: { effectId: string; evidence: Evidence[] }
+      }
+    }
+  ).ledgerContext
+  if (event.type !== 'tool/result' || !fields?.member?.id || !fields.approval?.effectId) return []
+  return fields.approval.evidence.flatMap((e) => {
+    const a = e.artifact
+    if (
+      !a ||
+      a.codec !== 'utf8' ||
+      e.block !== 0 ||
+      !a.mime.startsWith('text/') ||
+      e.byteBounds[0] !== 0 ||
+      e.byteBounds[1] !== a.objectSize ||
+      e.spanSha !== a.objectSha
+    )
+      return []
+    return [{ artifact: { sha256: a.objectSha, size: a.objectSize, mime: a.mime }, deps: e.deps }]
+  })
 }

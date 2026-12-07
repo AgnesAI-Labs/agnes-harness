@@ -188,6 +188,7 @@ it.each(['stop', 'length', 'missing'])('records raw terminal and usage presence 
   const adapter = new PiAdapter({ manualRoutes: [decl] })
   adapter.bindCredential(decl.route, 'fixture')
   const attempts: string[] = []
+  let drained: Promise<void> | undefined
   const terminals: unknown[] = []
   const events = []
   for await (const event of adapter.stream(decl.route, fakeRequest({ route: decl.route, model: 'm1' }), {
@@ -195,13 +196,16 @@ it.each(['stop', 'length', 'missing'])('records raw terminal and usage presence 
     sessionKey: 'test',
     toolNames: [],
     timeoutMs: { firstToken: 3000, total: 5000 },
-    beforePhysicalSend: async (a) => {
+    beforePhysicalSend: async (a, transport) => {
+      drained = transport?.drained
       attempts.push(a.attemptId)
     },
     observeTerminal: (e) => terminals.push(e),
   }))
     events.push(event)
   expect(events.at(-1)).toMatchObject({ type: 'done', reason: reason === 'length' ? 'length' : 'stop' })
+  expect(drained).toBeInstanceOf(Promise)
+  await drained
   expect(terminals).toMatchObject([
     {
       attemptId: attempts[0],

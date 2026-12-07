@@ -475,6 +475,7 @@ export function createArtifactAuthorityProjection(
   resetSession(sessionId: string): void
   detachSession(sessionId: string): void
   scope: ArtifactReadScopeAuthority
+  captureLane(session: string, lane: string): () => boolean
 }> {
   const { writer, inspector, ownership, history } = projectionConfiguration(input)
   const lanes = new Map<string, Map<string, LaneState>>()
@@ -562,5 +563,11 @@ export function createArtifactAuthorityProjection(
       clearSession(sessionId, false)
     },
     scope,
+    captureLane(session, lane) {
+      const captured = epoch(session, lane)
+      return () => current(session, lane, captured) && coldAllowed(session, lane)
+    },
   })
 }
+
+export { connectContextProjection } from './context-spill-projection.js'
