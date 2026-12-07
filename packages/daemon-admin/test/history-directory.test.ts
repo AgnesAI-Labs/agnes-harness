@@ -1,0 +1,72 @@
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import { HistoryIndex, searchHistoryDirectory } from '@agnes/history-index'
+import { expect, it } from 'vitest'
+import { createAppServerAdmin } from '../src/app-server.js'
+
+it('pages the directory inside the available workspace domain, including sessions below the old hit cap', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'agh-admin-history-'))
+  const dataDir = join(home, 'data')
+  const workspace = join(home, 'allowed'),
+    hidden = join(home, 'withdrawn')
+  mkdirSync(join(dataDir, 'tables'), { recursive: true })
+  try {
+    using db = new DatabaseSync(join(dataDir, 'sessions.db'))
+    db.exec('CREATE TABLE events(session_key,seq,ts,id,type,origin,trust,source_event_seqs,data)')
+    using side = new DatabaseSync(join(dataDir, 'tables/daemon.db'))
+    side.exec('CREATE TABLE session_workspaces(session_key,cwd,title)')
+    const put = db.prepare("INSERT INTO events VALUES(?,?,'t',?,'user/message','user','untrusted',NULL,?)")
+    for (const [id, path, n] of [
+      ['hidden', hidden, 420],
+      ['many', workspace, 420],
+      ['last', workspace, 1],
+    ] as const) {
+      side.prepare('INSERT INTO session_workspaces VALUES(?,?,?)').run(id, path, id)
+      for (let seq = 1; seq <= n; seq++) put.run(id, seq, id + seq, JSON.stringify({ text: 'needle ' + id }))
+    }
+    const options = {
+      home,
+      dataDir,
+      profileDir: join(home, 'profiles'),
+      resolveProfile: async () => {
+        throw new Error('unused')
+      },
+      workspaces: async () => ({
+        items: [
+          { path: hidden, available: false },
+          { path: workspace, available: true },
+        ],
+      }),
+    }
+    const admin = createAppServerAdmin(options)
+    const withdrawn = createAppServerAdmin({
+      ...options,
+      historyAuditView: async () => {
+        throw new Error('withdrawn audit authority')
+      },
+    })
+    await expect(withdrawn.history({ query: 'needle', title: '', workspace: '' })).rejects.toMatchObject({
+      data: { code: 'CAPABILITY_DENIED' },
+    })
+    for (const query of ['needle', '']) {
+      const q = { query, title: '', workspace: '', limit: 1 }
+      const first = await admin.history(q)
+      expect(first.items).toHaveLength(1)
+      expect(first.next).toBeTruthy()
+      const next = await admin.history({ ...q, cursor: first.next! })
+      expect(next.next).toBeUndefined()
+      expect([...first.items, ...next.items].map((x) => x.sessionId).sort()).toEqual(['last', 'many'])
+      expect(JSON.stringify([first, next])).not.toContain(hidden)
+      expect(searchHistoryDirectory(dataDir, q, { workspaces: [] }).items).toEqual([])
+      expect(() =>
+        searchHistoryDirectory(dataDir, { ...q, cursor: first.next! }, { workspaces: [hidden] }),
+      ).toThrow()
+    }
+    expect(existsSync(HistoryIndex.v2Path(dataDir))).toBe(true)
+    expect(existsSync(join(dataDir, 'history-index.db'))).toBe(false)
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})

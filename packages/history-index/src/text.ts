@@ -55,6 +55,7 @@ export function eventBody(raw: string): { body: string; truncated: boolean } {
 }
 
 export type HistoryCursor = {
+  scope?: string
   workspaceMatch?: 'exact' | 'contains'
   g: number
   o: number
@@ -71,7 +72,7 @@ export function encodeCursor(cursor: HistoryCursor): string {
 }
 
 export function decodeCursor(value: string): HistoryCursor | undefined {
-  if (value.length === 0 || value.length > 512) return undefined
+  if (value.length === 0 || value.length > 16384) return undefined
   let parsed: unknown
   try {
     parsed = JSON.parse(Buffer.from(value, 'base64url').toString('utf8'))
@@ -90,6 +91,7 @@ export function decodeCursor(value: string): HistoryCursor | undefined {
   if (row.workspaceMatch !== undefined && row.workspaceMatch !== 'exact' && row.workspaceMatch !== 'contains')
     return undefined
   return {
+    ...(typeof row.scope === 'string' ? { scope: row.scope } : {}),
     g: row.g,
     o: row.o,
     n: row.n,

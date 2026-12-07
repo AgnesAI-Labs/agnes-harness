@@ -13,7 +13,7 @@ import {
 /** The seq of a session's title document, below every ledger seq. */
 export const TITLE_SEQ = -1
 /** Documents per index transaction: a search in another process waits for one batch, not a whole build. */
-const BATCH = 2000
+const BATCH = 500
 const LAST_SEQ = Number.MAX_SAFE_INTEGER
 
 /** What the index derived from a session's events, up to the last one it indexed. */
@@ -25,6 +25,7 @@ type Derived = {
   prompt: string | null
 }
 type Shown = {
+  basis: string
   workspace: string
   title: string
   createdAt: string
@@ -35,6 +36,7 @@ type Row = Derived & Shown
 
 const BLANK: Derived = { seq: 0, id: null, firstTs: null, generated: null, prompt: null }
 const FIELDS = [
+  'basis',
   'seq',
   'id',
   'firstTs',
@@ -52,22 +54,22 @@ function statements(db: DatabaseSync) {
   return {
     load: db.prepare(
       `SELECT indexed_seq AS seq, indexed_id AS id, first_ts AS firstTs, generated_title AS generated, prompt,
-       workspace, title, created_at AS createdAt, parent_id AS parentId, principal FROM sessions WHERE session_id = ?`,
+       workspace, title, created_at AS createdAt, parent_id AS parentId, principal, basis FROM sessions WHERE session_id = ?`,
     ),
     all: db.prepare(
       `SELECT session_id AS key, indexed_seq AS seq, indexed_id AS id, first_ts AS firstTs, generated_title AS generated,
-       prompt, workspace, title, created_at AS createdAt, parent_id AS parentId, principal FROM sessions`,
+       prompt, workspace, title, created_at AS createdAt, parent_id AS parentId, principal, basis FROM sessions`,
     ),
     upsert: db.prepare(
       `INSERT INTO sessions (session_id, workspace, title, created_at, parent_id, principal,
-       indexed_seq, indexed_id, first_ts, generated_title, prompt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       indexed_seq, indexed_id, first_ts, generated_title, prompt, basis) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(session_id) DO UPDATE SET workspace = excluded.workspace, title = excluded.title,
        created_at = excluded.created_at, parent_id = excluded.parent_id, principal = excluded.principal,
        indexed_seq = excluded.indexed_seq, indexed_id = excluded.indexed_id, first_ts = excluded.first_ts,
-       generated_title = excluded.generated_title, prompt = excluded.prompt`,
+       generated_title = excluded.generated_title, prompt = excluded.prompt, basis = excluded.basis`,
     ),
     insert: db.prepare(
-      `INSERT INTO docs (session_id, seq, ts, type, text, body, sources, truncated) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO docs (session_id, seq, ts, type, text, body, sources, truncated, event_id, lane, trusted_title, derived) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ),
     // The FTS table holds no text of its own: it is told each row, and a delete must repeat the row's
     // text. Kept here rather than in triggers, which made each insert several times slower.
@@ -206,12 +208,21 @@ function syncSession({ sql, batch, ledger, side }: Context, key: string): void {
     batch.begin()
     const stored = sql.load.get(key) as Row | undefined
     let derived: Derived = stored ? pick(stored) : BLANK
+    const replaced = stored && session && stored.basis !== session.basis
     const lost =
       !present ||
+      replaced ||
       (derived.seq > 0 &&
         (tail === undefined || derived.seq > tail || ledger?.idAt(key, derived.seq) !== derived.id))
     // Another process may have indexed from a newer commit than this snapshot; leave its work alone.
-    if (lost && stored && ledger?.holds(key, derived.seq, derived.id)) return
+    if (lost && stored) {
+      const prior = JSON.parse(stored.basis)
+      if (
+        (!replaced || (prior.incarnation && prior.incarnation !== JSON.parse(session.basis).incarnation)) &&
+        ledger?.holds(key, derived.seq, derived.id, prior)
+      )
+        return
+    }
     if (!present) {
       if (!stored) return
       batch.write()
@@ -263,6 +274,7 @@ function advance(derived: Derived, event: LedgerEvent): Derived {
 function shown(key: string, derived: Derived, session: LedgerSession | undefined, side: SideTables): Shown {
   const workspace = side.workspaces.get(key)
   return {
+    basis: session?.basis ?? '{}',
     workspace: workspace?.cwd ?? '',
     title: side.titles.get(key) ?? derived.generated ?? workspace?.title ?? derived.prompt ?? '',
     createdAt: session?.createdAt || derived.firstTs || '',
@@ -285,6 +297,7 @@ function write(sql: Statements, key: string, stored: Row | undefined, next: Row)
     next.firstTs,
     next.generated,
     next.prompt,
+    next.basis,
   )
   if (stored && stored.title === next.title && stored.createdAt === next.createdAt) return
   removeDocs(sql, key, TITLE_SEQ, TITLE_SEQ)
@@ -312,6 +325,10 @@ function insertDoc(sql: Statements, event: LedgerEvent): void {
     event.body,
     JSON.stringify(event.sources),
     event.truncated ? 1 : 0,
+    event.id,
+    Buffer.from(event.lane ?? 'main'),
+    event.title ?? null,
+    event.derived ? 1 : 0,
   )
   sql.index.run(lastInsertRowid, event.text)
   if (event.seq >= 1) sql.indexCjk(lastInsertRowid, event.text)

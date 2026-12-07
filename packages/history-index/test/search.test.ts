@@ -206,6 +206,48 @@ describe('history index', () => {
     expect(() => index.query(recall)).toThrowError(error('FAILED'))
   })
 
+  it('ranks an original fact ahead of a search receipt and summary that repeat it', () => {
+    const { index, access } = openSeed((dir) => {
+      using db = new DatabaseSync(join(dir, 'sessions.db'))
+      const insert = db.prepare("INSERT INTO events VALUES('self',?,'t',?,?,?,'trusted',NULL,?)")
+      for (const [seq, type, origin, text] of [
+        [4, 'user/message', 'user', 'grounding: river birch'],
+        [5, 'tool/result', 'tool:session_recall', 'grounding'],
+        [6, 'x/core/context-summary', 'system', 'grounding'],
+      ] as const)
+        insert.run(seq, 'id-' + seq, type, origin, JSON.stringify({ text }))
+    })
+    for (const kind of ['search', 'recall'] as const) {
+      const result = index.query({
+        access,
+        kind,
+        sessionId: 'self',
+        query: 'grounding',
+        title: '',
+        workspace: '',
+        omitSelf: false,
+      })
+      expect(result.items.map((r) => r.seq)[0]).toBe(4)
+      expect(result.items).toHaveLength(3)
+    }
+  })
+
+  it('reads the legacy authorization and event from the same snapshot during v2 replacement', () => {
+    const { dir, index, access } = openSeed()
+    using writer = new DatabaseSync(join(dir, 'history-index.db'))
+    const allowed = index.canRead.bind(index)
+    vi.spyOn(index, 'canRead').mockImplementationOnce((id, caller) => {
+      const visible = allowed(id, caller)
+      writer.exec('BEGIN IMMEDIATE')
+      writer.prepare('UPDATE sessions SET basis=? WHERE session_id=?').run('{"format":2}', id)
+      writer.prepare('UPDATE docs SET text=? WHERE session_id=?').run('replacement text', id)
+      writer.exec('COMMIT')
+      return visible
+    })
+    expect(index.readEvent(access, 'peer', 1, 0, 0).event.text).toBe('alpha bridge repair extra')
+    expect(() => index.readEvent(access, 'peer', 1, 0, 0)).toThrowError(new HistoryIndexError('DENIED'))
+  })
+
   it('pins recall hits and backfill status to the generation read before a concurrent sync', () => {
     const { dir, index, access } = openSeed()
     const path = join(dir, 'history-index.db')
@@ -285,12 +327,12 @@ describe('history index', () => {
     ).toEqual([['peer', 2]])
   })
 
-  it('creates the v4 schema: indexed tails, parent index and external-content FTS', () => {
+  it('creates the v5 schema: indexed tails, parent index and external-content FTS', () => {
     const { dir, index } = openSeed()
     index.close()
     const db = new DatabaseSync(join(dir, 'history-index.db'), { readOnly: true })
     try {
-      expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 4 })
+      expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 5 })
       expect(
         db
           .prepare(`SELECT type, name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name`)
@@ -322,6 +364,7 @@ describe('history index', () => {
         'created_at',
         'parent_id',
         'principal',
+        'basis',
         'indexed_seq',
         'indexed_id',
         'first_ts',
@@ -352,7 +395,7 @@ describe('history index', () => {
     }
   })
 
-  it('drops a v2 index with a readers table and recreates it at v4', () => {
+  it('drops a v2 index with a readers table and recreates it at v5', () => {
     const dir = tempDir()
     const path = join(dir, 'history-index.db')
     const old = new DatabaseSync(path)
@@ -367,7 +410,7 @@ describe('history index', () => {
     index.close()
     const db = new DatabaseSync(path, { readOnly: true })
     try {
-      expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 4 })
+      expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 5 })
       expect(db.prepare(`SELECT name FROM sqlite_master WHERE name = 'readers'`).get()).toBeUndefined()
     } finally {
       db.close()

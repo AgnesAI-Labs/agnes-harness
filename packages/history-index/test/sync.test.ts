@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { historyIndexPath, openHistoryIndex as openPublicIndex } from '../src/index.js'
 import * as ledgerSource from '../src/ledger.js'
 import { HistoryIndex, openHistoryIndex } from '../src/store.js'
 
@@ -233,7 +234,7 @@ describe('incremental history sync', () => {
     book.close()
   })
 
-  it('backfills legacy v4 rows in bounded batches and resets only CJK on tokenizer changes', () => {
+  it('backfills legacy rows in bounded batches and resets only CJK on tokenizer changes', () => {
     const dir = tempDir()
     const path = join(dir, 'history-index.db')
     const book = ledger(dir)
@@ -268,7 +269,13 @@ describe('incremental history sync', () => {
     })
     expect(index.query({ ...request, query: '高原' }).items).toEqual([])
     expect(
-      Number(db.prepare("SELECT value FROM meta WHERE key='cjk_backfill_rowid'").get()?.value),
+      Number(
+        db
+          .prepare(
+            "SELECT count(*) AS n FROM docs WHERE seq>=1 AND rowid <= (SELECT CAST(value AS INTEGER) FROM meta WHERE key='cjk_backfill_rowid')",
+          )
+          .get()?.n,
+      ),
     ).toBeLessThanOrEqual(2000)
     for (let i = 0; i < 20 && index.query(request).partial; i++) index.sync(dir)
     expect(index.query(request).partial).toBeUndefined()
@@ -285,7 +292,7 @@ describe('incremental history sync', () => {
     expect(index.query(request).partial).toBe(true)
     expect(index.query({ ...request, query: '高原' }).items).toEqual([])
     expect(dump(path)).toEqual(current)
-    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 4 })
+    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 5 })
     book.close()
   })
 
@@ -380,6 +387,8 @@ describe('incremental history sync', () => {
 it('rejects the other index generation before rebuilding any tables', () => {
   const dir = tempDir()
   const path = HistoryIndex.v2Path(dir)
+  expect(historyIndexPath(dir)).toBe(path)
+  openPublicIndex(historyIndexPath(dir)).close()
   HistoryIndex.openV2(dir).close()
   const db = new DatabaseSync(path)
   db.exec("INSERT INTO meta(key,value) VALUES ('sentinel','preserved')")

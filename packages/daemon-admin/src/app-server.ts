@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { loadContextRules, readContextConfig, writeContextConfig } from '@agnes/base'
 import { AutoReviewSettingsStore } from '@agnes/base/approval-policy'
 import { createSearchAdmin } from '@agnes/base/search'
-import { HistoryIndexError, searchHistoryDirectory } from '@agnes/history-index'
+import { HistoryIndexError, type HistoryView, searchHistoryDirectory } from '@agnes/history-index'
 import {
   CredentialStoreError,
   createCompositionAdmin,
@@ -66,6 +66,7 @@ export function createAppServerAdmin(options: {
   credentialConfigurations?(): Promise<CredentialConfiguration[]>
   onCredentialDeleted?(id: string): void
   plan?(input: AdminPlanParams): Promise<{ active: boolean; text: string }>
+  historyAuditView?(): Promise<HistoryView>
   workspaces(): Promise<{ items: { path: string; available: boolean }[] }>
   /** One MCP server definition of a profile, or undefined when there is none. */
   mcpServer?(profile: string, serverId: string): Promise<McpServerDescriptor['definition'] | undefined>
@@ -274,13 +275,24 @@ export function createAppServerAdmin(options: {
     },
     async history(input: AdminHistoryParams) {
       try {
-        const page = searchHistoryDirectory(options.dataDir, input)
+        const { items } = await options.workspaces()
+        const view = await options.historyAuditView?.().catch(() => undefined)
+        if (options.historyAuditView && !view) throw new HistoryIndexError('DENIED')
+        const page = searchHistoryDirectory(options.dataDir, input, {
+          workspaces: items.filter((item) => item.available).map((item) => item.path),
+          ...(view ? { view } : {}),
+        })
         return { items: page.items, truncated: page.truncated, ...(page.next ? { next: page.next } : {}) }
       } catch (error) {
         if (error instanceof HistoryIndexError)
-          throw rpcError(error.code === 'MULTIPLE_OWNERS' ? 'CAPABILITY_DENIED' : 'INVALID_PARAMS', {
-            reason: error.code,
-          })
+          throw rpcError(
+            error.code === 'MULTIPLE_OWNERS' || error.code === 'DENIED'
+              ? 'CAPABILITY_DENIED'
+              : 'INVALID_PARAMS',
+            {
+              reason: error.code,
+            },
+          )
         throw error
       }
     },

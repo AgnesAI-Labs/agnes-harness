@@ -6,7 +6,20 @@ import { eventBody, extractText } from './text.js'
 
 const TITLE_EVENT = 'x/host/session-title'
 
+export type SessionBasis = {
+  format: number
+  incarnation: string | null
+  boundary: number | null
+  edge: {
+    delegationKind: string
+    parentKey: string
+    parentIncarnation: string
+    boundarySeq: number
+    boundaryEventId: string
+  } | null
+}
 export type LedgerSession = {
+  basis: string
   parentId: string | null
   createdAt: string
   /** The ledger's append watermark: the seq of the session's last event, when the ledger records one. */
@@ -14,6 +27,8 @@ export type LedgerSession = {
 }
 
 export type LedgerEvent = {
+  derived?: boolean
+  lane?: string
   sessionId: string
   seq: number
   /** The ledger's event id: the index checks it to tell an appended session from a rewritten one. */
@@ -49,12 +64,13 @@ export type LedgerReader = {
    * Whether the newest commit, read outside this snapshot, still holds the session up to `seq` with event
    * `id` there. Asked before the index drops what another process indexed from a later snapshot.
    */
-  holds(sessionId: string, seq: number, id: string | null): boolean
+  holds(sessionId: string, seq: number, id: string | null, basis?: SessionBasis): boolean
   close(): void
 }
 
 type WorkspaceRow = { cwd: string; title?: string }
 type EventRow = {
+  lane?: Uint8Array | string
   seq: number
   id: string | null
   ts: string | number
@@ -203,18 +219,26 @@ function toEvent(sessionId: string, row: EventRow): LedgerEvent {
   } catch {
     data = undefined
   }
+  const sources = sourcesOf(row.source_event_seqs)
+  const derived =
+    row.type === 'x/core/context-summary' ||
+    (row.type === 'assistant/message' && sources.length > 0) ||
+    (row.type === 'tool/result' &&
+      /^tool:session_(?:search|recall|trace|event_search|event_read|event_trace|ref_read)$/.test(row.origin))
   const packed = eventBody(typeof row.data === 'string' ? row.data : '')
   const title = row.type === TITLE_EVENT ? generatedTitle(data, row.origin, row.trust) : undefined
   return {
     sessionId,
     seq: row.seq,
+    lane: typeof row.lane === 'string' ? row.lane : Buffer.from(row.lane ?? []).toString('utf8'),
     id: row.id ?? null,
     ts: String(row.ts),
     type: row.type,
     text: data === undefined ? '' : extractText(data),
     body: packed.body,
     truncated: packed.truncated,
-    sources: sourcesOf(row.source_event_seqs),
+    sources,
+    derived,
     ...(title ? { title } : {}),
   }
 }
@@ -227,10 +251,25 @@ function readSessions(db: DatabaseSync, tables: Set<string>): Map<string, Ledger
     columns.has('head_version') && columns.has('head_seq')
       ? 'head_version, head_seq'
       : 'NULL AS head_version, NULL AS head_seq'
+  const format = columns.has('format_version') ? 'format_version' : '1'
+  const boundary = columns.has('boundary_seq') ? 'boundary_seq' : 'NULL'
+  const meta = tables.has('ledger_context_sessions_v2')
+    ? '(SELECT metadata FROM ledger_context_sessions_v2 m WHERE m.session_key=s.session_key)'
+    : 'NULL'
+  const creation = columnNames(db, 'events').has('id')
+    ? db.prepare(
+        "SELECT id FROM events WHERE session_key=? AND seq=? AND type='session/start' AND json_valid(data) AND json_extract(data,'$.key')=?",
+      )
+    : undefined
   const rows = db
-    .prepare(`SELECT session_key, parent_key, created_at, ${head} FROM sessions`)
-    .all() as Array<{
+    .prepare(
+      `SELECT session_key, parent_key, created_at, ${head}, ${format} AS format, ${boundary} AS boundary, ${meta} AS metadata FROM sessions s`,
+    )
+    .iterate() as Iterable<{
     session_key: string
+    format: number
+    boundary: number | null
+    metadata: string | null
     parent_key: string | null
     created_at: string
     head_version: number | null
@@ -240,7 +279,19 @@ function readSessions(db: DatabaseSync, tables: Set<string>): Map<string, Ledger
     const parent = row.parent_key && row.parent_key !== row.session_key ? row.parent_key : null
     const watermark =
       row.head_version === 1 && Number.isSafeInteger(row.head_seq) ? { head: row.head_seq as number } : {}
-    sessions.set(row.session_key, { parentId: parent, createdAt: String(row.created_at ?? ''), ...watermark })
+    const start = creation?.get(row.session_key, (row.boundary ?? 0) + 1, row.session_key)?.id
+    const basis: SessionBasis = {
+      format: row.format,
+      incarnation: typeof start === 'string' ? start : null,
+      boundary: row.boundary,
+      edge: row.format === 2 && row.metadata ? (JSON.parse(row.metadata)?.parentAnchor ?? null) : null,
+    }
+    sessions.set(row.session_key, {
+      basis: JSON.stringify(basis),
+      parentId: parent,
+      createdAt: String(row.created_at ?? ''),
+      ...watermark,
+    })
   }
   return sessions
 }
@@ -249,8 +300,15 @@ function readSessions(db: DatabaseSync, tables: Set<string>): Map<string, Ledger
 function newestReader(path: string, id: string) {
   let db: DatabaseSync | undefined
   return {
-    holds(sessionId: string, seq: number, expected: string | null): boolean {
+    holds(sessionId: string, seq: number, expected: string | null, basis?: SessionBasis): boolean {
       db ??= new DatabaseSync(path, { readOnly: true })
+      if (
+        basis?.incarnation &&
+        db
+          .prepare(`SELECT ${id} FROM events WHERE session_key=? AND seq=?`)
+          .get(sessionId, (basis.boundary ?? 0) + 1)?.id !== basis.incarnation
+      )
+        return false
       if (seq <= 0)
         return db.prepare('SELECT 1 FROM events WHERE session_key = ? LIMIT 1').get(sessionId) !== undefined
       const row = db
@@ -299,11 +357,13 @@ export function openLedger(dataDir: string): LedgerReader | undefined {
       db.exec('BEGIN')
       const tables = tableNames(db)
       if (!tables.has('events')) throw new HistoryIndexError('LEDGER')
-      const id = columnNames(db, 'events').has('id') ? 'id' : 'NULL AS id'
+      const columns = columnNames(db, 'events')
+      const lane = columns.has('lane') ? 'lane' : "'main' AS lane"
+      const id = columns.has('id') ? 'id' : 'NULL AS id'
       const tail = db.prepare('SELECT MAX(seq) AS tail FROM events WHERE session_key = ?')
       const at = db.prepare(`SELECT ${id} FROM events WHERE session_key = ? AND seq = ?`)
       const rows = db.prepare(
-        `SELECT seq, ${id}, ts, type, origin, trust, source_event_seqs, data FROM events
+        `SELECT seq, ${id}, ${lane}, ts, type, origin, trust, source_event_seqs, data FROM events
          WHERE session_key = ? AND seq > ? ORDER BY seq LIMIT ?`,
       )
       const newest = newestReader(path, id)
@@ -322,11 +382,12 @@ export function openLedger(dataDir: string): LedgerReader | undefined {
           }),
         events: (sessionId, after, limit) =>
           guard(() =>
-            (rows.all(sessionId, after, limit) as EventRow[])
+            (rows.all(sessionId, after, Math.max(0, Math.min(500, limit))) as EventRow[])
               .filter((row) => Number.isSafeInteger(row.seq))
               .map((row) => toEvent(sessionId, row)),
           ),
-        holds: (sessionId, seq, expected) => guard(() => newest.holds(sessionId, seq, expected)),
+        holds: (sessionId, seq, expected, basis) =>
+          guard(() => newest.holds(sessionId, seq, expected, basis)),
         close: () => {
           newest.close()
           db.close()

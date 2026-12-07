@@ -1,4 +1,4 @@
-export { historyIndexPath, searchHistoryDirectory } from './directory.js'
+export { historyIndexPath, openHistoryIndex, searchHistoryDirectory } from './directory.js'
 export {
   HISTORY_DENIED,
   HISTORY_FAILED,
@@ -9,6 +9,7 @@ export {
   HISTORY_UNMOUNTED,
   HistoryIndexError,
 } from './errors.js'
+export type { HistoryView } from './recall.js'
 export {
   type EventTrace,
   type HistoryAccess,
@@ -17,7 +18,6 @@ export {
   type HistoryPage,
   type HistoryQuery,
   type LineageNode,
-  openHistoryIndex,
   type SessionTrace,
   type StoredEvent,
   type StoredSession,

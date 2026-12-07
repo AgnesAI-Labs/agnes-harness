@@ -10,6 +10,7 @@ import {
   createSessionQueryExtension,
   sessionEventReadTool,
   sessionEventSearchTool,
+  sessionRefReadTool,
   sessionSearchTool,
   sessionTraceTool,
 } from '../src/index.js'
@@ -129,6 +130,8 @@ describe('session query tools', () => {
     expect(text(hidden)).toBe(text(missing))
     expect(hidden.isError).toBe(true)
     expect(text(hidden)).not.toContain('secret')
+    const legacy = await sessionEventReadTool.execute({ sessionId: 'self', seq: 2 }, caller('/work/a'))
+    expect(text(legacy)).toMatch(/freshness: unknown\nversion: legacy:/)
     const own = await sessionEventReadTool.execute({ sessionId: 'self', seq: 99 }, caller('/work/a'))
     expect(text(own)).toBe('Event not found.')
     const trace = await sessionTraceTool.execute({ sessionId: 'self' }, caller('/work/a'))
@@ -166,4 +169,37 @@ describe('session query tools', () => {
     expect(typeof dispose).toBe('function')
     if (typeof dispose === 'function') dispose()
   })
+})
+
+it('uses the invocation capability for first and next and preserves exact failures without searching', async () => {
+  const base = caller('/work/a')
+  const ctx = {
+    ...base,
+    refReader: {
+      async first() {
+        return { ok: false, code: 'UNVERIFIED' } as const
+      },
+      async next() {
+        return { ok: false, code: 'EXPIRED' } as const
+      },
+    },
+  }
+  for (const [args, code] of [
+    [{ ref: 'r1.1.1', mode: 'current' }, 'UNVERIFIED'],
+    [{ cursor: 'opaque' }, 'EXPIRED'],
+    [{ ref: 'self#2', mode: 'snapshot' }, 'INVALID_REF'],
+    [{ ref: 'r1.1.1', mode: 'snapshot', cursor: 'mixed' }, 'INVALID_REF'],
+    [{ ref: 'r1.1.257', mode: 'snapshot' }, 'INVALID_REF'],
+  ] as const) {
+    expect(JSON.parse(text(await sessionRefReadTool.execute(args, ctx)))).toEqual({ ok: false, code })
+  }
+  expect(
+    JSON.parse(text(await sessionRefReadTool.execute({ ref: 'r1.1.1', mode: 'snapshot' }, base))),
+  ).toEqual({ ok: false, code: 'DENIED' })
+  const dir = tempDir()
+  seed(dir)
+  mountSessionQuery(dir)
+  expect(text(await sessionEventReadTool.execute({ sessionId: 'peer', seq: 1 }, ctx))).toBe(
+    'Not authorized to read that session.',
+  )
 })

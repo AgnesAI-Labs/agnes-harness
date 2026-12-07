@@ -1,4 +1,4 @@
-import { join } from 'node:path'
+import { createHash } from 'node:crypto'
 import type { ToolContext, ToolResult } from '@agnes/extension-api'
 import {
   HISTORY_DENIED,
@@ -9,34 +9,41 @@ import {
   HISTORY_UNAVAILABLE,
   HISTORY_UNMOUNTED,
   type HistoryAccess,
-  type HistoryIndex,
+  HistoryIndex,
   HistoryIndexError,
   type HistoryItem,
   type HistoryPage,
+  type HistoryView,
   type LineageNode,
-  openHistoryIndex,
   type StoredEvent,
 } from '@agnes/history-index'
 
-let boundDir: string | undefined
-let boundIndex: HistoryIndex | undefined
+export type ResolveHistoryView = (ctx: ToolContext) => Promise<HistoryView>
+export type QueryMount = {
+  dataDir: string | undefined
+  authorize: ResolveHistoryView | undefined
+  index?: HistoryIndex
+}
+let defaultMount: QueryMount | undefined
 
-/** Open the index now. Tests use this; the extension binds the directory and opens on first use. */
 export function mountSessionQuery(dataDir: string): void {
   closeSessionQuery()
-  boundDir = dataDir
-  boundIndex = openHistoryIndex(join(dataDir, 'history-index.db'))
+  const mount = bindSessionQuery(dataDir)
+  mount.index = HistoryIndex.openV2(dataDir)
 }
 
-export function bindSessionQuery(dataDir: string): void {
-  closeSessionQuery()
-  boundDir = dataDir
+export function bindSessionQuery(dataDir?: string, authorize?: ResolveHistoryView): QueryMount {
+  const mount = { dataDir, authorize }
+  defaultMount = mount
+  return mount
 }
 
-export function closeSessionQuery(): void {
-  boundIndex?.close()
-  boundIndex = undefined
-  boundDir = undefined
+export function closeSessionQuery(mount = defaultMount): void {
+  if (!mount) return
+  mount.index?.close()
+  mount.dataDir = undefined
+  delete mount.index
+  if (defaultMount === mount) defaultMount = undefined
 }
 
 function textResult(text: string, isError = false): ToolResult {
@@ -55,31 +62,48 @@ function fail(error: unknown): ToolResult {
   return textResult(HISTORY_FAILED, true)
 }
 
-function ready(): HistoryIndex {
-  const dataDir = boundDir
-  if (!dataDir) throw new HistoryIndexError('UNMOUNTED')
-  if (!boundIndex) {
-    try {
-      boundIndex = openHistoryIndex(join(dataDir, 'history-index.db'))
-    } catch {
-      throw new HistoryIndexError('FAILED')
-    }
-  }
-  try {
-    boundIndex.sync(dataDir)
-    return boundIndex
-  } catch (error) {
-    if (error instanceof HistoryIndexError && error.code === 'INVALID_QUERY') throw error
-    throw new HistoryIndexError('FAILED')
-  }
+function ready(mount?: QueryMount): HistoryIndex {
+  if (!mount?.dataDir) throw new HistoryIndexError('UNMOUNTED')
+  mount.index ??= HistoryIndex.openV2(mount.dataDir)
+  mount.index.sync(mount.dataDir)
+  return mount.index
 }
 
-function accessOf(index: HistoryIndex, ctx: ToolContext): Extract<HistoryAccess, { kind: 'caller' }> {
-  return {
-    kind: 'caller',
-    self: ctx.session.key,
-    workspace: ctx.session.workspaceRoot,
-    principal: index.principalOf(ctx.session.key),
+type Access = Extract<HistoryAccess, { kind: 'caller' }>
+async function queryHistory(
+  mount: QueryMount | undefined,
+  ctx: ToolContext,
+  target: string,
+  seq: number | undefined,
+  run: (index: HistoryIndex, access: Access) => ToolResult,
+): Promise<ToolResult> {
+  try {
+    const index = ready(mount)
+    const resolveView = mount?.authorize
+    const access: Access = {
+      kind: 'caller',
+      self: ctx.session.key,
+      workspace: ctx.session.workspaceRoot,
+      principal: '',
+    }
+    if (!resolveView) {
+      if (ctx.refReader || index.requiresView(access.self)) throw new HistoryIndexError('DENIED')
+      return run(index, { ...access, principal: index.principalOf(access.self) })
+    }
+    const view = await resolveView(ctx).catch(() => {
+      throw new HistoryIndexError('DENIED')
+    })
+    if (
+      index !== mount?.index ||
+      view.session !== access.self ||
+      view.lane !== ctx.session.lane ||
+      view.workspace !== access.workspace ||
+      view.purpose !== 'search'
+    )
+      throw new HistoryIndexError('DENIED')
+    return index.withView(view, target, () => run(index, access), seq)
+  } catch (error) {
+    return fail(error)
   }
 }
 
@@ -117,10 +141,14 @@ function windowCount(value: number | undefined): number {
   return Math.min(value, 20)
 }
 
-function findEarlier(kind: 'search' | 'recall', query: string, limit: number, ctx: ToolContext): ToolResult {
-  try {
-    const index = ready()
-    const access = accessOf(index, ctx)
+function findEarlier(
+  kind: 'search' | 'recall',
+  query: string,
+  limit: number,
+  ctx: ToolContext,
+  mount = defaultMount,
+): Promise<ToolResult> {
+  return queryHistory(mount, ctx, '', undefined, (index, access) => {
     const page = index.query({
       access,
       kind,
@@ -133,23 +161,29 @@ function findEarlier(kind: 'search' | 'recall', query: string, limit: number, ct
     })
     const body = renderPage(page, kind === 'recall')
     return textResult(page.partial ? body + '\n\nChinese history indexing is still in progress.' : body)
-  } catch (error) {
-    return fail(error)
-  }
+  })
 }
 
-export function runSessionSearch(query: string, ctx: ToolContext): ToolResult {
-  return findEarlier('search', query, 20, ctx)
+export function runSessionSearch(query: string, ctx: ToolContext, mount = defaultMount): Promise<ToolResult> {
+  return findEarlier('search', query, 20, ctx, mount)
 }
 
-export function runSessionRecall(query: string, limit: number | undefined, ctx: ToolContext): ToolResult {
-  return findEarlier('recall', query, limit ?? 8, ctx)
+export function runSessionRecall(
+  query: string,
+  limit: number | undefined,
+  ctx: ToolContext,
+  mount = defaultMount,
+): Promise<ToolResult> {
+  return findEarlier('recall', query, limit ?? 8, ctx, mount)
 }
 
-export function runSessionEventSearch(sessionId: string, query: string, ctx: ToolContext): ToolResult {
-  try {
-    const index = ready()
-    const access = accessOf(index, ctx)
+export function runSessionEventSearch(
+  sessionId: string,
+  query: string,
+  ctx: ToolContext,
+  mount = defaultMount,
+): Promise<ToolResult> {
+  return queryHistory(mount, ctx, sessionId, undefined, (index, access) => {
     if (sessionId !== access.self && !index.canRead(sessionId, access)) throw new HistoryIndexError('DENIED')
     const page = index.query({
       access,
@@ -162,15 +196,16 @@ export function runSessionEventSearch(sessionId: string, query: string, ctx: Too
       limit: 20,
     })
     return textResult(renderPage(page, true))
-  } catch (error) {
-    return fail(error)
-  }
+  })
 }
 
-export function runSessionTrace(sessionId: string, ctx: ToolContext): ToolResult {
-  try {
-    const index = ready()
-    const trace = index.traceSession(accessOf(index, ctx), sessionId)
+export function runSessionTrace(
+  sessionId: string,
+  ctx: ToolContext,
+  mount = defaultMount,
+): Promise<ToolResult> {
+  return queryHistory(mount, ctx, '', undefined, (index, access) => {
+    const trace = index.traceSession(access, sessionId)
     const title = trace.session?.title ? ` ${trace.session.title}` : ''
     const lines = [
       `session ${sessionId}${title}`,
@@ -181,15 +216,17 @@ export function runSessionTrace(sessionId: string, ctx: ToolContext): ToolResult
     ]
     if (trace.truncated) lines.push(HISTORY_NARROW)
     return textResult(lines.join('\n'))
-  } catch (error) {
-    return fail(error)
-  }
+  })
 }
 
-export function runSessionEventTrace(sessionId: string, seq: number, ctx: ToolContext): ToolResult {
-  try {
-    const index = ready()
-    const trace = index.traceEvent(accessOf(index, ctx), sessionId, seq)
+export function runSessionEventTrace(
+  sessionId: string,
+  seq: number,
+  ctx: ToolContext,
+  mount = defaultMount,
+): Promise<ToolResult> {
+  return queryHistory(mount, ctx, sessionId, seq, (index, access) => {
+    const trace = index.traceEvent(access, sessionId, seq)
     const sources = trace.sources.map((source) =>
       source.kind === 'unavailable' ? `  ${HISTORY_UNAVAILABLE}` : `  ${brief(source.event)}`,
     )
@@ -203,9 +240,7 @@ export function runSessionEventTrace(sessionId: string, seq: number, ctx: ToolCo
         ...(cited.length ? cited : ['  none']),
       ].join('\n'),
     )
-  } catch (error) {
-    return fail(error)
-  }
+  })
 }
 
 export function runSessionEventRead(
@@ -214,22 +249,23 @@ export function runSessionEventRead(
   before: number | undefined,
   after: number | undefined,
   ctx: ToolContext,
-): ToolResult {
-  try {
-    const index = ready()
-    const read = index.readEvent(
-      accessOf(index, ctx),
-      sessionId,
-      seq,
-      windowCount(before),
-      windowCount(after),
-    )
-    const lines = [`event ${read.event.sessionId} #${read.event.seq} ${read.event.type}`, read.event.body]
+  mount = defaultMount,
+): Promise<ToolResult> {
+  return queryHistory(mount, ctx, sessionId, seq, (index, access) => {
+    const read = index.readEvent(access, sessionId, seq, windowCount(before), windowCount(after))
+    const version =
+      'legacy:' +
+      createHash('sha256')
+        .update(JSON.stringify([sessionId, seq, read.event.body]))
+        .digest('hex')
+    const lines = [
+      `event ${read.event.sessionId} #${read.event.seq} ${read.event.type}`,
+      `freshness: unknown\nversion: ${version}`,
+      read.event.body,
+    ]
     if (read.event.truncated) lines.push('[truncated]')
     if (read.before.length) lines.push('before:', ...read.before.map((event) => brief(event)))
     if (read.after.length) lines.push('after:', ...read.after.map((event) => brief(event)))
     return textResult(lines.join('\n'))
-  } catch (error) {
-    return fail(error)
-  }
+  })
 }
