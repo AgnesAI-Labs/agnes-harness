@@ -1,0 +1,43 @@
+{
+  "derived_from": "lists-26.json",
+  "derived_from_sha256": "d03f252857f5b27a450e431e9e048e0e43fb8fc8f8be37fc8df9952dc5e83def",
+  "acceptance_roles": {
+    "model_evaluation-hard-ranking_metrics": "algo",
+    "bug_fix-easy-a_crash_in_local": "developer",
+    "feature-easy-add_python_dotenv_disabled": "ops",
+    "product_policy-medium-refund_policy": "pm",
+    "tool_behavior-hard-testing_and_automation": "qa",
+    "model_evaluation-hard-multiclass_report": "algo",
+    "feature-medium-humanize_metric_for_converting": "developer",
+    "feature-easy-dictofitems_type_for_configura": "ops",
+    "product_analytics-hard-ab_test_analysis": "pm",
+    "testing-medium-format_errors": "qa"
+  },
+  "acceptance-algo": [
+    "model_evaluation-hard-ranking_metrics",
+    "model_evaluation-hard-multiclass_report"
+  ],
+  "acceptance-developer": [
+    "bug_fix-easy-a_crash_in_local",
+    "feature-medium-humanize_metric_for_converting"
+  ],
+  "acceptance-ops": [
+    "feature-easy-add_python_dotenv_disabled",
+    "feature-easy-dictofitems_type_for_configura"
+  ],
+  "acceptance-pm": [
+    "product_policy-medium-refund_policy",
+    "product_analytics-hard-ab_test_analysis"
+  ],
+  "acceptance-qa": [
+    "tool_behavior-hard-testing_and_automation",
+    "testing-medium-format_errors"
+  ],
+  "a-rerun": [
+    "model_evaluation-hard-ranking_metrics",
+    "bug_fix-easy-a_crash_in_local",
+    "feature-easy-add_python_dotenv_disabled",
+    "product_policy-medium-refund_policy",
+    "tool_behavior-hard-testing_and_automation"
+  ]
+}

@@ -1,0 +1,236 @@
+{
+  "trials": 23,
+  "failed": 0,
+  "rows": [
+    {
+      "trial": "2026-12-07__15-25-59/model_evaluation-hard-multiclass__cweofvj",
+      "harness": "algo",
+      "missing": [],
+      "extra": [],
+      "added_after": [],
+      "learning_paths": [],
+      "has_after": true,
+      "ok": true
+    },
+    {
+      "trial": "2026-12-07__15-31-39/model_evaluation-hard-ranking_me__x8GTD5P",
+      "harness": "algo",
+      "missing": [],
+      "extra": [],
+      "added_after": [],
+      "learning_paths": [],
+      "has_after": true,
+      "ok": true
+    },
+    {
+      "trial": "2026-12-07__20-45-08/model_evaluation-hard-multiclass__NnUu4dj",
+      "harness": "algo",
+      "missing": [],
+      "extra": [],
+      "added_after": [],
+      "learning_paths": [],
+      "has_after": true,
+      "ok": true
+    },
+    {
+      "trial": "2026-12-07__20-39-33/model_evaluation-hard-ranking_me__9Uk4mnC",
+      "harness": "algo",
+      "missing": [],
+      "extra": [],
+      "added_after": [],
+      "learning_paths": [],
+      "has_after": true,
+      "ok": true
+    },
+    {
+      "trial": "2026-12-07__16-05-39/bug_fix-easy-a_crash_in_local__pwnBdfa",
+      "harness": "developer",
+      "missing": [],
+      "extra": [],
+      "added_after": [],
+      "learning_paths": [],
+      "has_after": true,
+      "ok": true
+    },
+    {
+      "trial": "2026-12-07__15-37-09/feature-medium-humanize_metric_f__N376GKD",
+      "harness": "developer",
+      "missing": [],
+      "extra": [],
+      "added_after": [],
+      "learning_paths": [],
+      "has_after": true,
+      "ok": true
+    },
+    {
+      "trial": "2026-12-07__20-49-19/bug_fix-easy-a_crash_in_local__5iRsEFV",
+      "harness": "developer",
+      "missing": [],
+      "extra": [],
+      "added_after": [],
+      "learning_paths": [],
+      "has_after": true,
+      "ok": true
+    },
+    {
+      "trial": "2026-12-07__20-53-39/feature-medium-humanize_metric_f__4iWCxjB",
+      "harness": "developer",
+      "missing": [],
+      "extra": [],
+      "added_after": [],
+      "learning_paths": [],
+      "has_after": true,
+      "ok": true
+    },
+    {
+      "trial": "2026-12-07__16-11-28/feature-easy-add_python_dotenv_d__wonBxWH",
+      "harness": "ops",
+      "missing": [],
+      "extra": [],
+      "added_after": [],
+      "learning_paths": [],
+      "has_after": true,
+      "ok": true
+    },
+    {
+      "trial": "2026-12-07__16-16-56/feature-easy-dictofitems_type_fo__os67gxa",
+      "harness": "ops",
+      "missing": [],
+      "extra": [],
+      "added_after": [],
+      "learning_paths": [],
+      "has_after": true,
+      "ok": true
+    },
+    {
+      "trial": "2026-12-07__20-58-36/feature-easy-add_python_dotenv_d__LqXPKCC",
+      "harness": "ops",
+      "missing": [],
+      "extra": [],
+      "added_after": [],
+      "learning_paths": [],
+      "has_after": true,
+      "ok": true
+    },
+    {
+      "trial": "2026-12-07__21-02-09/feature-easy-dictofitems_type_fo__HS3fMGj",
+      "harness": "ops",
+      "missing": [],
+      "extra": [],
+      "added_after": [],
+      "learning_paths": [],
+      "has_after": true,
+      "ok": true
+    },
+    {
+      "trial": "2026-12-07__16-34-14/product_analytics-hard-ab_test_a__GCxcD9U",
+      "harness": "pm",
+      "missing": [],
+      "extra": [],
+      "added_after": [],
+      "learning_paths": [],
+      "has_after": true,
+      "ok": true
+    },
+    {
+      "trial": "2026-12-07__16-41-18/product_policy-medium-refund_pol__oXiNDdb",
+      "harness": "pm",
+      "missing": [],
+      "extra": [],
+      "added_after": [],
+      "learning_paths": [],
+      "has_after": true,
+      "ok": true
+    },
+    {
+      "trial": "2026-12-07__16-49-22/testing-medium-format_errors__zrFuBAr",
+      "harness": "qa",
+      "missing": [],
+      "extra": [],
+      "added_after": [],
+      "learning_paths": [],
+      "has_after": true,
+      "ok": true
+    },
+    {
+      "trial": "2026-12-07__17-00-20/tool_behavior-hard-testing_and_a__Skb7eWs",
+      "harness": "qa",
+      "missing": [],
+      "extra": [],
+      "added_after": [],
+      "learning_paths": [],
+      "has_after": true,
+      "ok": true
+    },
+    {
+      "trial": "2026-12-07__21-14-50/testing-medium-format_errors__Gibvb5d",
+      "harness": "qa",
+      "missing": [],
+      "extra": [],
+      "added_after": [],
+      "learning_paths": [],
+      "has_after": true,
+      "ok": true
+    },
+    {
+      "trial": "2026-12-07__21-09-50/tool_behavior-hard-testing_and_a__Z4AJDNT",
+      "harness": "qa",
+      "missing": [],
+      "extra": [],
+      "added_after": [],
+      "learning_paths": [],
+      "has_after": true,
+      "ok": true
+    },
+    {
+      "trial": "2026-12-07__14-49-31/bug_fix-easy-a_crash_in_local__pyPeyGu",
+      "harness": "base",
+      "missing": [],
+      "extra": [],
+      "added_after": [],
+      "learning_paths": [],
+      "has_after": true,
+      "ok": true
+    },
+    {
+      "trial": "2026-12-07__14-56-44/feature-easy-add_python_dotenv_d__Phviony",
+      "harness": "base",
+      "missing": [],
+      "extra": [],
+      "added_after": [],
+      "learning_paths": [],
+      "has_after": true,
+      "ok": true
+    },
+    {
+      "trial": "2026-12-07__14-43-24/model_evaluation-hard-ranking_me__ajGj9EF",
+      "harness": "base",
+      "missing": [],
+      "extra": [],
+      "added_after": [],
+      "learning_paths": [],
+      "has_after": true,
+      "ok": true
+    },
+    {
+      "trial": "2026-12-07__15-02-02/product_policy-medium-refund_pol__fFDNYYQ",
+      "harness": "base",
+      "missing": [],
+      "extra": [],
+      "added_after": [],
+      "learning_paths": [],
+      "has_after": true,
+      "ok": true
+    },
+    {
+      "trial": "2026-12-07__15-06-43/tool_behavior-hard-testing_and_a__QDVzSnC",
+      "harness": "base",
+      "missing": [],
+      "extra": [],
+      "added_after": [],
+      "learning_paths": [],
+      "has_after": true,
+      "ok": true
+    }
+  ]
+}

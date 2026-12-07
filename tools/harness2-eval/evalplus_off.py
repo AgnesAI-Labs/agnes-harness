@@ -219,18 +219,24 @@ def main() -> int:
             env=env, capture_output=True, text=True, timeout=a.timeout + 300,
         )
         wall = time.time() - t0
-        grade = subprocess.run(
-            [DOCKER, "run", "--rm", "--network", "none", "--memory", "2g",
-             "-v", f"{d/'grader'}:/g:ro", "-v", f"{d/'ws'}:/ws:ro", IMAGE,
-             "python3", "-I", "/g/evalplus_grade.py", "/g/problem.json", "/ws/solution.py"],
-            capture_output=True, text=True, timeout=300,
-        )
-        verdict = (grade.stdout.strip().splitlines() or [""])[-1]
+        # The grader's own budget allows for a slow container start (seen: 4-6 min under Docker VM load); a grader
+        # that still times out is an infra failure for this task, not a crash of the whole arm.
+        try:
+            grade = subprocess.run(
+                [DOCKER, "run", "--rm", "--network", "none", "--memory", "2g",
+                 "-v", f"{d/'grader'}:/g:ro", "-v", f"{d/'ws'}:/ws:ro", IMAGE,
+                 "python3", "-I", "/g/evalplus_grade.py", "/g/problem.json", "/ws/solution.py"],
+                capture_output=True, text=True, timeout=900,
+            )
+            verdict = (grade.stdout.strip().splitlines() or [""])[-1]
+        except subprocess.TimeoutExpired:
+            verdict = "GRADER TIMEOUT"
         ec = (d / "out" / "exit-code").read_text().strip() if (d / "out" / "exit-code").is_file() else ""
         row = {"task": tid, "problem": rec["task_id"], "pass": verdict.startswith("EVALPLUS PASS"),
                "verdict": verdict[:200], "wall_s": round(wall, 1), "docker_rc": run.returncode, "fingerprint": fp,
                # AGH killed (137 = SIGKILL, e.g. the Docker VM out of memory) is an infra failure: rerun once.
-               "agent_exit": ec, "infra": ec == "137",
+               # So is a container that never ran (Docker down) or a grader that gave no verdict.
+               "agent_exit": ec, "infra": ec == "137" or not ec or not verdict.startswith("EVALPLUS "),
                **ledger(d / "out" / "agh.jsonl")}
         with (a.out / "results.jsonl").open("a") as f:
             f.write(json.dumps(row) + "\n")

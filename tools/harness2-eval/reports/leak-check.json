@@ -1,0 +1,2399 @@
+{
+  "params": {
+    "ngram": 5,
+    "top": 20,
+    "acceptance": [
+      "model_evaluation-hard-ranking_metrics",
+      "bug_fix-easy-a_crash_in_local",
+      "feature-easy-add_python_dotenv_disabled",
+      "product_policy-medium-refund_policy",
+      "tool_behavior-hard-testing_and_automation",
+      "model_evaluation-hard-multiclass_report",
+      "feature-medium-humanize_metric_for_converting",
+      "feature-easy-dictofitems_type_for_configura",
+      "product_analytics-hard-ab_test_analysis",
+      "testing-medium-format_errors"
+    ],
+    "dev_used": [
+      "bug_fix-easy-filtered_relation_queryset_arg",
+      "bug_fix-medium-error_key_uses_data_key",
+      "bug_fix-medium-matching_absolute_paths",
+      "data_reporting-medium-audit_event_export",
+      "feature-medium-add_support_for_dependencies",
+      "product_policy-medium-seat_limit_policy",
+      "testing-hard-router_matching",
+      "testing-medium-option_resolution"
+    ],
+    "train": [
+      "api_contract-hard-markup_errors",
+      "api_contract-hard-token_errors",
+      "api_contract-hard-validation_errors",
+      "bug_fix-easy-filtered_relation_queryset_arg",
+      "bug_fix-easy-invalid_filterwarnings_regex_error",
+      "bug_fix-medium-error_key_uses_data_key",
+      "bug_fix-medium-errors_from_earlier_indices",
+      "bug_fix-medium-incorrect_linenos_on_fstring",
+      "bug_fix-medium-matching_absolute_paths",
+      "bug_fix-medium-permission_error_skip_continue",
+      "bug_fix-medium-properly_render_double_braces",
+      "bug_fix-medium-use_correct_runtime_dir",
+      "data_quality-hard-outlier_winsorize",
+      "data_quality-hard-schema_drift",
+      "data_reporting-medium-audit_event_export",
+      "data_reporting-medium-customer_health_export",
+      "feature-easy-lru_caching_to_tzoffset",
+      "feature-hard-fallback_signers_and_switch",
+      "feature-medium-add_support_for_dependencies",
+      "feature-medium-install_and_run_script",
+      "feature_pipeline-hard-text_hashing",
+      "feature_pipeline-hard-train_serve_parity",
+      "feature_pipeline-hard-window_aggregates",
+      "model_evaluation-hard-threshold_slices",
+      "performance-hard-help_format_cache",
+      "product_analytics-hard-day7_retention",
+      "product_analytics-hard-signup_funnel",
+      "product_policy-medium-seat_limit_policy",
+      "python_port-medium-blog_tags",
+      "refactor-hard-sync_async_bridge",
+      "refactor-hard-validation_error_paths",
+      "reliability-hard-stream_release",
+      "reliability-medium-pool_release",
+      "repo_understanding-hard-interface_http_flow",
+      "repo_understanding-hard-request_architecture",
+      "security_hardening-hard-archive_path_traversal",
+      "security_hardening-hard-redirect_validation",
+      "testing-hard-router_matching",
+      "testing-medium-option_resolution"
+    ],
+    "test": [
+      "api_contract-hard-openapi_params",
+      "bug_fix-easy-a_crash_in_local",
+      "data_quality-hard-label_conflicts",
+      "data_quality-hard-time_leakage",
+      "data_reporting-hard-invoice_line_export",
+      "data_reporting-hard-support_sla",
+      "feature-easy-add_python_dotenv_disabled",
+      "feature-easy-dictofitems_type_for_configura",
+      "feature-medium-envless_file_load",
+      "feature-medium-etag_header_for_static",
+      "feature-medium-humanize_metric_for_converting",
+      "feature-medium-validation_to_eliminate_uriref",
+      "feature_pipeline-hard-cross_categorical",
+      "model_evaluation-hard-calibration_bins",
+      "model_evaluation-hard-multiclass_report",
+      "model_evaluation-hard-ranking_metrics",
+      "performance-hard-selector_cache",
+      "performance-hard-template_cache",
+      "performance-hard-validator_cache",
+      "product_analytics-hard-ab_test_analysis",
+      "product_policy-medium-coupon_eligibility",
+      "product_policy-medium-refund_policy",
+      "python_port-medium-audio_scan",
+      "python_port-medium-header_dimensions",
+      "python_port-medium-svg_cleaner",
+      "refactor-medium-config_validation_errors",
+      "refactor-medium-request_merge_path",
+      "reliability-hard-ack_after_success",
+      "reliability-hard-pipeline_reconnect",
+      "repo_understanding-hard-build_pipeline",
+      "repo_understanding-hard-search_pipeline",
+      "schema_behavior-hard-oneof_best_error",
+      "schema_behavior-hard-unevaluated_properties",
+      "schema_behavior-medium-datakey_errors",
+      "schema_behavior-medium-extra_field_path",
+      "security_hardening-hard-proxy_auth_header_leak",
+      "security_hardening-medium-header_injection",
+      "testing-medium-format_errors",
+      "testing-medium-request_builder",
+      "tool_behavior-easy-diagnostics_and_observability",
+      "tool_behavior-hard-testing_and_automation"
+    ],
+    "library_count": 4
+  },
+  "threshold": 0.2,
+  "same_repo": [
+    {
+      "acceptance": "model_evaluation-hard-ranking_metrics",
+      "repo": "synthetic/algo-workspace",
+      "match_basis": "similarity",
+      "dev_used": [],
+      "train": [],
+      "test_only_repo": false
+    },
+    {
+      "acceptance": "bug_fix-easy-a_crash_in_local",
+      "repo": "asgiref",
+      "match_basis": "repo",
+      "dev_used": [],
+      "train": [],
+      "test_only_repo": true
+    },
+    {
+      "acceptance": "feature-easy-add_python_dotenv_disabled",
+      "repo": "python-dotenv",
+      "match_basis": "repo",
+      "dev_used": [],
+      "train": [],
+      "test_only_repo": true
+    },
+    {
+      "acceptance": "product_policy-medium-refund_policy",
+      "repo": "synthetic/pm-data-workspace",
+      "match_basis": "similarity",
+      "dev_used": [],
+      "train": [],
+      "test_only_repo": false
+    },
+    {
+      "acceptance": "tool_behavior-hard-testing_and_automation",
+      "repo": "sqlfluff",
+      "match_basis": "repo",
+      "dev_used": [],
+      "train": [],
+      "test_only_repo": true
+    },
+    {
+      "acceptance": "model_evaluation-hard-multiclass_report",
+      "repo": "synthetic/algo-workspace",
+      "match_basis": "similarity",
+      "dev_used": [],
+      "train": [],
+      "test_only_repo": false
+    },
+    {
+      "acceptance": "feature-medium-humanize_metric_for_converting",
+      "repo": "humanize",
+      "match_basis": "repo",
+      "dev_used": [],
+      "train": [],
+      "test_only_repo": true
+    },
+    {
+      "acceptance": "feature-easy-dictofitems_type_for_configura",
+      "repo": "mkdocs",
+      "match_basis": "repo",
+      "dev_used": [],
+      "train": [],
+      "test_only_repo": true
+    },
+    {
+      "acceptance": "product_analytics-hard-ab_test_analysis",
+      "repo": "synthetic/pm-data-workspace",
+      "match_basis": "similarity",
+      "dev_used": [],
+      "train": [],
+      "test_only_repo": false
+    },
+    {
+      "acceptance": "testing-medium-format_errors",
+      "repo": "pallets/markupsafe",
+      "match_basis": "repo",
+      "dev_used": [],
+      "train": [],
+      "test_only_repo": true
+    }
+  ],
+  "similarity": {
+    "pairs_above": [],
+    "top": [
+      {
+        "acceptance": "testing-medium-format_errors",
+        "peer": "testing-hard-router_matching",
+        "dev_used": true,
+        "train": true,
+        "jaccard": 0.06906906906906907
+      },
+      {
+        "acceptance": "testing-medium-format_errors",
+        "peer": "testing-medium-option_resolution",
+        "dev_used": true,
+        "train": true,
+        "jaccard": 0.06388888888888888
+      },
+      {
+        "acceptance": "model_evaluation-hard-multiclass_report",
+        "peer": "model_evaluation-hard-threshold_slices",
+        "dev_used": false,
+        "train": true,
+        "jaccard": 0.06164383561643835
+      },
+      {
+        "acceptance": "model_evaluation-hard-ranking_metrics",
+        "peer": "model_evaluation-hard-threshold_slices",
+        "dev_used": false,
+        "train": true,
+        "jaccard": 0.05426356589147287
+      },
+      {
+        "acceptance": "feature-easy-dictofitems_type_for_configura",
+        "peer": "bug_fix-easy-invalid_filterwarnings_regex_error",
+        "dev_used": false,
+        "train": true,
+        "jaccard": 0.028409090909090908
+      },
+      {
+        "acceptance": "feature-easy-dictofitems_type_for_configura",
+        "peer": "testing-medium-option_resolution",
+        "dev_used": true,
+        "train": true,
+        "jaccard": 0.02416918429003021
+      },
+      {
+        "acceptance": "feature-easy-dictofitems_type_for_configura",
+        "peer": "refactor-hard-validation_error_paths",
+        "dev_used": false,
+        "train": true,
+        "jaccard": 0.023026315789473683
+      },
+      {
+        "acceptance": "testing-medium-format_errors",
+        "peer": "bug_fix-easy-invalid_filterwarnings_regex_error",
+        "dev_used": false,
+        "train": true,
+        "jaccard": 0.01809954751131222
+      },
+      {
+        "acceptance": "feature-easy-dictofitems_type_for_configura",
+        "peer": "data_quality-hard-schema_drift",
+        "dev_used": false,
+        "train": true,
+        "jaccard": 0.01694915254237288
+      },
+      {
+        "acceptance": "testing-medium-format_errors",
+        "peer": "performance-hard-help_format_cache",
+        "dev_used": false,
+        "train": true,
+        "jaccard": 0.01509433962264151
+      },
+      {
+        "acceptance": "feature-easy-add_python_dotenv_disabled",
+        "peer": "bug_fix-medium-properly_render_double_braces",
+        "dev_used": false,
+        "train": true,
+        "jaccard": 0.014705882352941176
+      },
+      {
+        "acceptance": "feature-easy-add_python_dotenv_disabled",
+        "peer": "python_port-medium-blog_tags",
+        "dev_used": false,
+        "train": true,
+        "jaccard": 0.01327433628318584
+      },
+      {
+        "acceptance": "tool_behavior-hard-testing_and_automation",
+        "peer": "bug_fix-medium-properly_render_double_braces",
+        "dev_used": false,
+        "train": true,
+        "jaccard": 0.012903225806451613
+      },
+      {
+        "acceptance": "testing-medium-format_errors",
+        "peer": "api_contract-hard-markup_errors",
+        "dev_used": false,
+        "train": true,
+        "jaccard": 0.011320754716981131
+      },
+      {
+        "acceptance": "tool_behavior-hard-testing_and_automation",
+        "peer": "reliability-medium-pool_release",
+        "dev_used": false,
+        "train": true,
+        "jaccard": 0.007194244604316547
+      },
+      {
+        "acceptance": "product_policy-medium-refund_policy",
+        "peer": "product_policy-medium-seat_limit_policy",
+        "dev_used": true,
+        "train": true,
+        "jaccard": 0.006802721088435374
+      },
+      {
+        "acceptance": "tool_behavior-hard-testing_and_automation",
+        "peer": "bug_fix-medium-incorrect_linenos_on_fstring",
+        "dev_used": false,
+        "train": true,
+        "jaccard": 0.006578947368421052
+      },
+      {
+        "acceptance": "tool_behavior-hard-testing_and_automation",
+        "peer": "bug_fix-medium-errors_from_earlier_indices",
+        "dev_used": false,
+        "train": true,
+        "jaccard": 0.006097560975609756
+      },
+      {
+        "acceptance": "model_evaluation-hard-ranking_metrics",
+        "peer": "reliability-medium-pool_release",
+        "dev_used": false,
+        "train": true,
+        "jaccard": 0.005
+      },
+      {
+        "acceptance": "tool_behavior-hard-testing_and_automation",
+        "peer": "model_evaluation-hard-threshold_slices",
+        "dev_used": false,
+        "train": true,
+        "jaccard": 0.004761904761904762
+      }
+    ]
+  },
+  "overlap": [
+    {
+      "acceptance": "model_evaluation-hard-ranking_metrics",
+      "dev_used": "bug_fix-easy-filtered_relation_queryset_arg",
+      "shared_paths": [
+        "solution/solve.sh",
+        "tests/gold.patch",
+        "tests/test.sh",
+        "tests/verifier.toml"
+      ],
+      "identical_contents": [
+        {
+          "sha256": "9a9f5c6cc9aac4bb59dff52e8e8d205c8d05de83a0d269986a507862d4b22a02",
+          "acceptance_paths": [
+            "tests/test.sh"
+          ],
+          "dev_paths": [
+            "tests/test.sh"
+          ]
+        }
+      ],
+      "shared_gold_paths": []
+    },
+    {
+      "acceptance": "model_evaluation-hard-ranking_metrics",
+      "dev_used": "bug_fix-medium-error_key_uses_data_key",
+      "shared_paths": [
+        "solution/solve.sh",
+        "tests/gold.patch",
+        "tests/test.sh",
+        "tests/verifier.toml"
+      ],
+      "identical_contents": [
+        {
+          "sha256": "9a9f5c6cc9aac4bb59dff52e8e8d205c8d05de83a0d269986a507862d4b22a02",
+          "acceptance_paths": [
+            "tests/test.sh"
+          ],
+          "dev_paths": [
+            "tests/test.sh"
+          ]
+        }
+      ],
+      "shared_gold_paths": []
+    },
+    {
+      "acceptance": "model_evaluation-hard-ranking_metrics",
+      "dev_used": "bug_fix-medium-matching_absolute_paths",
+      "shared_paths": [
+        "solution/solve.sh",
+        "tests/gold.patch",
+        "tests/test.sh",
+        "tests/verifier.toml"
+      ],
+      "identical_contents": [
+        {
+          "sha256": "9a9f5c6cc9aac4bb59dff52e8e8d205c8d05de83a0d269986a507862d4b22a02",
+          "acceptance_paths": [
+            "tests/test.sh"
+          ],
+          "dev_paths": [
+            "tests/test.sh"
+          ]
+        }
+      ],
+      "shared_gold_paths": []
+    },
+    {
+      "acceptance": "model_evaluation-hard-ranking_metrics",
+      "dev_used": "data_reporting-medium-audit_event_export",
+      "shared_paths": [
+        "solution/solve.sh",
+        "tests/gold.patch",
+        "tests/test.sh",
+        "tests/verifier.py",
+        "tests/verifier.toml"
+      ],
+      "identical_contents": [
+        {
+          "sha256": "626fcf05dd4f78562a2936e0807a1e9f8628b606c417a36bde7805b282c53acb",
+          "acceptance_paths": [
+            "tests/verifier.toml"
+          ],
+          "dev_paths": [
+            "tests/verifier.toml"
+          ]
+        },
+        {
+          "sha256": "9a9f5c6cc9aac4bb59dff52e8e8d205c8d05de83a0d269986a507862d4b22a02",
+          "acceptance_paths": [
+            "tests/test.sh"
+          ],
+          "dev_paths": [
+            "tests/test.sh"
+          ]
+        },
+        {
+          "sha256": "ca6a0934e9ae8666501c9f67b6659a8d3e384f0179c93706493d18e88eddd2b6",
+          "acceptance_paths": [
+            "solution/solve.sh"
+          ],
+          "dev_paths": [
+            "solution/solve.sh"
+          ]
+        }
+      ],
+      "shared_gold_paths": []
+    },
+    {
+      "acceptance": "model_evaluation-hard-ranking_metrics",
+      "dev_used": "feature-medium-add_support_for_dependencies",
+      "shared_paths": [
+        "solution/solve.sh",
+        "tests/gold.patch",
+        "tests/test.sh",
+        "tests/verifier.toml"
+      ],
+      "identical_contents": [
+        {
+          "sha256": "9a9f5c6cc9aac4bb59dff52e8e8d205c8d05de83a0d269986a507862d4b22a02",
+          "acceptance_paths": [
+            "tests/test.sh"
+          ],
+          "dev_paths": [
+            "tests/test.sh"
+          ]
+        }
+      ],
+      "shared_gold_paths": []
+    },
+    {
+      "acceptance": "model_evaluation-hard-ranking_metrics",
+      "dev_used": "product_policy-medium-seat_limit_policy",
+      "shared_paths": [
+        "solution/solve.sh",
+        "tests/gold.patch",
+        "tests/test.sh",
+        "tests/verifier.py",
+        "tests/verifier.toml"
+      ],
+      "identical_contents": [
+        {
+          "sha256": "626fcf05dd4f78562a2936e0807a1e9f8628b606c417a36bde7805b282c53acb",
+          "acceptance_paths": [
+            "tests/verifier.toml"
+          ],
+          "dev_paths": [
+            "tests/verifier.toml"
+          ]
+        },
+        {
+          "sha256": "9a9f5c6cc9aac4bb59dff52e8e8d205c8d05de83a0d269986a507862d4b22a02",
+          "acceptance_paths": [
+            "tests/test.sh"
+          ],
+          "dev_paths": [
+            "tests/test.sh"
+          ]
+        },
+        {
+          "sha256": "ca6a0934e9ae8666501c9f67b6659a8d3e384f0179c93706493d18e88eddd2b6",
+          "acceptance_paths": [
+            "solution/solve.sh"
+          ],
+          "dev_paths": [
+            "solution/solve.sh"
+          ]
+        }
+      ],
+      "shared_gold_paths": []
+    },
+    {
+      "acceptance": "model_evaluation-hard-ranking_metrics",
+      "dev_used": "testing-hard-router_matching",
+      "shared_paths": [
+        "solution/solve.sh",
+        "tests/gold.patch",
+        "tests/test.sh",
+        "tests/verifier.py",
+        "tests/verifier.toml"
+      ],
+      "identical_contents": [
+        {
+          "sha256": "626fcf05dd4f78562a2936e0807a1e9f8628b606c417a36bde7805b282c53acb",
+          "acceptance_paths": [
+            "tests/verifier.toml"
+          ],
+          "dev_paths": [
+            "tests/verifier.toml"
+          ]
+        },
+        {
+          "sha256": "9a9f5c6cc9aac4bb59dff52e8e8d205c8d05de83a0d269986a507862d4b22a02",
+          "acceptance_paths": [
+            "tests/test.sh"
+          ],
+          "dev_paths": [
+            "tests/test.sh"
+          ]
+        }
+      ],
+      "shared_gold_paths": []
+    },
+    {
+      "acceptance": "model_evaluation-hard-ranking_metrics",
+      "dev_used": "testing-medium-option_resolution",
+      "shared_paths": [
+        "solution/solve.sh",
+        "tests/gold.patch",
+        "tests/test.sh",
+        "tests/verifier.py",
+        "tests/verifier.toml"
+      ],
+      "identical_contents": [
+        {
+          "sha256": "626fcf05dd4f78562a2936e0807a1e9f8628b606c417a36bde7805b282c53acb",
+          "acceptance_paths": [
+            "tests/verifier.toml"
+          ],
+          "dev_paths": [
+            "tests/verifier.toml"
+          ]
+        },
+        {
+          "sha256": "9a9f5c6cc9aac4bb59dff52e8e8d205c8d05de83a0d269986a507862d4b22a02",
+          "acceptance_paths": [
+            "tests/test.sh"
+          ],
+          "dev_paths": [
+            "tests/test.sh"
+          ]
+        }
+      ],
+      "shared_gold_paths": []
+    },
+    {
+      "acceptance": "bug_fix-easy-a_crash_in_local",
+      "dev_used": "bug_fix-easy-filtered_relation_queryset_arg",
+      "shared_paths": [
+        "solution/solve.sh",
+        "tests/gold.patch",
+        "tests/test.sh",
+        "tests/verifier.toml"
+      ],
+      "identical_contents": [
+        {
+          "sha256": "9a9f5c6cc9aac4bb59dff52e8e8d205c8d05de83a0d269986a507862d4b22a02",
+          "acceptance_paths": [
+            "tests/test.sh"
+          ],
+          "dev_paths": [
+            "tests/test.sh"
+          ]
+        }
+      ],
+      "shared_gold_paths": []
+    },
+    {
+      "acceptance": "bug_fix-easy-a_crash_in_local",
+      "dev_used": "bug_fix-medium-error_key_uses_data_key",
+      "shared_paths": [
+        "solution/solve.sh",
+        "tests/gold.patch",
+        "tests/test.sh",
+        "tests/verifier.toml"
+      ],
+      "identical_contents": [
+        {
+          "sha256": "9a9f5c6cc9aac4bb59dff52e8e8d205c8d05de83a0d269986a507862d4b22a02",
+          "acceptance_paths": [
+            "tests/test.sh"
+          ],
+          "dev_paths": [
+            "tests/test.sh"
+          ]
+        }
+      ],
+      "shared_gold_paths": []
+    },
+    {
+      "acceptance": "bug_fix-easy-a_crash_in_local",
+      "dev_used": "bug_fix-medium-matching_absolute_paths",
+      "shared_paths": [
+        "solution/solve.sh",
+        "tests/gold.patch",
+        "tests/test.sh",
+        "tests/verifier.toml"
+      ],
+      "identical_contents": [
+        {
+          "sha256": "9a9f5c6cc9aac4bb59dff52e8e8d205c8d05de83a0d269986a507862d4b22a02",
+          "acceptance_paths": [
+            "tests/test.sh"
+          ],
+          "dev_paths": [
+            "tests/test.sh"
+          ]
+        }
+      ],
+      "shared_gold_paths": []
+    },
+    {
+      "acceptance": "bug_fix-easy-a_crash_in_local",
+      "dev_used": "data_reporting-medium-audit_event_export",
+      "shared_paths": [
+        "solution/solve.sh",
+        "tests/gold.patch",
+        "tests/test.sh",
+        "tests/verifier.toml"
+      ],
+      "identical_contents": [
+        {
+          "sha256": "9a9f5c6cc9aac4bb59dff52e8e8d205c8d05de83a0d269986a507862d4b22a02",
+          "acceptance_paths": [
+            "tests/test.sh"
+          ],
+          "dev_paths": [
+            "tests/test.sh"
+          ]
+        }
+      ],
+      "shared_gold_paths": []
+    },
+    {
+      "acceptance": "bug_fix-easy-a_crash_in_local",
+      "dev_used": "feature-medium-add_support_for_dependencies",
+      "shared_paths": [
+        "solution/solve.sh",
+        "tests/gold.patch",
+        "tests/test.sh",
+        "tests/verifier.toml"
+      ],
+      "identical_contents": [
+        {
+          "sha256": "9a9f5c6cc9aac4bb59dff52e8e8d205c8d05de83a0d269986a507862d4b22a02",
+          "acceptance_paths": [
+            "tests/test.sh"
+          ],
+          "dev_paths": [
+            "tests/test.sh"
+          ]
+        }
+      ],
+      "shared_gold_paths": []
+    },
+    {
+      "acceptance": "bug_fix-easy-a_crash_in_local",
+      "dev_used": "product_policy-medium-seat_limit_policy",
+      "shared_paths": [
+        "solution/solve.sh",
+        "tests/gold.patch",
+        "tests/test.sh",
+        "tests/verifier.toml"
+      ],
+      "identical_contents": [
+        {
+          "sha256": "9a9f5c6cc9aac4bb59dff52e8e8d205c8d05de83a0d269986a507862d4b22a02",
+          "acceptance_paths": [
+            "tests/test.sh"
+          ],
+          "dev_paths": [
+            "tests/test.sh"
+          ]
+        }
+      ],
+      "shared_gold_paths": []
+    },
+    {
+      "acceptance": "bug_fix-easy-a_crash_in_local",
+      "dev_used": "testing-hard-router_matching",
+      "shared_paths": [
+        "solution/solve.sh",
+        "tests/gold.patch",
+        "tests/test.sh",
+        "tests/verifier.toml"
+      ],
+      "identical_contents": [
+        {
+          "sha256": "9a9f5c6cc9aac4bb59dff52e8e8d205c8d05de83a0d269986a507862d4b22a02",
+          "acceptance_paths": [
+            "tests/test.sh"
+          ],
+          "dev_paths": [
+            "tests/test.sh"
+          ]
+        }
+      ],
+      "shared_gold_paths": []
+    },
+    {
+      "acceptance": "bug_fix-easy-a_crash_in_local",
+      "dev_used": "testing-medium-option_resolution",
+      "shared_paths": [
+        "solution/solve.sh",
+        "tests/gold.patch",
+        "tests/test.sh",
+        "tests/verifier.toml"
+      ],
+      "identical_contents": [
+        {
+          "sha256": "9a9f5c6cc9aac4bb59dff52e8e8d205c8d05de83a0d269986a507862d4b22a02",
+          "acceptance_paths": [
+            "tests/test.sh"
+          ],
+          "dev_paths": [
+            "tests/test.sh"
+          ]
+        }
+      ],
+      "shared_gold_paths": []
+    },
+    {
+      "acceptance": "feature-easy-add_python_dotenv_disabled",
+      "dev_used": "bug_fix-easy-filtered_relation_queryset_arg",
+      "shared_paths": [
+        "solution/solve.sh",
+        "tests/gold.patch",
+        "tests/test.sh",
+        "tests/verifier.toml"
+      ],
+      "identical_contents": [
+        {
+          "sha256": "9a9f5c6cc9aac4bb59dff52e8e8d205c8d05de83a0d269986a507862d4b22a02",
+          "acceptance_paths": [
+            "tests/test.sh"
+          ],
+          "dev_paths": [
+            "tests/test.sh"
+          ]
+        }
+      ],
+      "shared_gold_paths": []
+    },
+    {
+      "acceptance": "feature-easy-add_python_dotenv_disabled",
+      "dev_used": "bug_fix-medium-error_key_uses_data_key",
+      "shared_paths": [
+        "solution/solve.sh",
+        "tests/gold.patch",
+        "tests/test.sh",
+        "tests/verifier.toml"
+      ],
+      "identical_contents": [
+        {
+          "sha256": "9a9f5c6cc9aac4bb59dff52e8e8d205c8d05de83a0d269986a507862d4b22a02",
+          "acceptance_paths": [
+            "tests/test.sh"
+          ],
+          "dev_paths": [
+            "tests/test.sh"
+          ]
+        }
+      ],
+      "shared_gold_paths": []
+    },
+    {
+      "acceptance": "feature-easy-add_python_dotenv_disabled",
+      "dev_used": "bug_fix-medium-matching_absolute_paths",
+      "shared_paths": [
+        "solution/solve.sh",
+        "tests/gold.patch",
+        "tests/test.sh",
+        "tests/verifier.toml"
+      ],
+      "identical_contents": [
+        {
+          "sha256": "9a9f5c6cc9aac4bb59dff52e8e8d205c8d05de83a0d269986a507862d4b22a02",
+          "acceptance_paths": [
+            "tests/test.sh"
+          ],
+          "dev_paths": [
+            "tests/test.sh"
+          ]
+        }
+      ],
+      "shared_gold_paths": []
+    },
+    {
+      "acceptance": "feature-easy-add_python_dotenv_disabled",
+      "dev_used": "data_reporting-medium-audit_event_export",
+      "shared_paths": [
+        "solution/solve.sh",
+        "tests/gold.patch",
+        "tests/test.sh",
+        "tests/verifier.toml"
+      ],
+      "identical_contents": [
+        {
+          "sha256": "9a9f5c6cc9aac4bb59dff52e8e8d205c8d05de83a0d269986a507862d4b22a02",
+          "acceptance_paths": [
+            "tests/test.sh"
+          ],
+          "dev_paths": [
+            "tests/test.sh"
+          ]
+        }
+      ],
+      "shared_gold_paths": []
+    },
+    {
+      "acceptance": "feature-easy-add_python_dotenv_disabled",
+      "dev_used": "feature-medium-add_support_for_dependencies",
+      "shared_paths": [
+        "solution/solve.sh",
+        "tests/gold.patch",
+        "tests/test.sh",
+        "tests/verifier.toml"
+      ],
+      "identical_contents": [
+        {
+          "sha256": "9a9f5c6cc9aac4bb59dff52e8e8d205c8d05de83a0d269986a507862d4b22a02",
+          "acceptance_paths": [
+            "tests/test.sh"
+          ],
+          "dev_paths": [
+            "tests/test.sh"
+          ]
+        }
+      ],
+      "shared_gold_paths": []
+    },
+    {
+      "acceptance": "feature-easy-add_python_dotenv_disabled",
+      "dev_used": "product_policy-medium-seat_limit_policy",
+      "shared_paths": [
+        "solution/solve.sh",
+        "tests/gold.patch",
+        "tests/test.sh",
+        "tests/verifier.toml"
+      ],
+      "identical_contents": [
+        {
+          "sha256": "9a9f5c6cc9aac4bb59dff52e8e8d205c8d05de83a0d269986a507862d4b22a02",
+          "acceptance_paths": [
+            "tests/test.sh"
+          ],
+          "dev_paths": [
+            "tests/test.sh"
+          ]
+        }
+      ],
+      "shared_gold_paths": []
+    },
+    {
+      "acceptance": "feature-easy-add_python_dotenv_disabled",
+      "dev_used": "testing-hard-router_matching",
+      "shared_paths": [
+        "solution/solve.sh",
+        "tests/gold.patch",
+        "tests/test.sh",
+        "tests/verifier.toml"
+      ],
+      "identical_contents": [
+        {
+          "sha256": "9a9f5c6cc9aac4bb59dff52e8e8d205c8d05de83a0d269986a507862d4b22a02",
+          "acceptance_paths": [
+            "tests/test.sh"
+          ],
+          "dev_paths": [
+            "tests/test.sh"
+          ]
+        }
+      ],
+      "shared_gold_paths": []
+    },
+    {
+      "acceptance": "feature-easy-add_python_dotenv_disabled",
+      "dev_used": "testing-medium-option_resolution",
+      "shared_paths": [
+        "solution/solve.sh",
+        "tests/gold.patch",
+        "tests/test.sh",
+        "tests/verifier.toml"
+      ],
+      "identical_contents": [
+        {
+          "sha256": "9a9f5c6cc9aac4bb59dff52e8e8d205c8d05de83a0d269986a507862d4b22a02",
+          "acceptance_paths": [
+            "tests/test.sh"
+          ],
+          "dev_paths": [
+            "tests/test.sh"
+          ]
+        }
+      ],
+      "shared_gold_paths": []
+    },
+    {
+      "acceptance": "product_policy-medium-refund_policy",
+      "dev_used": "bug_fix-easy-filtered_relation_queryset_arg",
+      "shared_paths": [
+        "solution/solve.sh",
+        "tests/gold.patch",
+        "tests/test.sh",
+        "tests/verifier.toml"
+      ],
+      "identical_contents": [
+        {
+          "sha256": "9a9f5c6cc9aac4bb59dff52e8e8d205c8d05de83a0d269986a507862d4b22a02",
+          "acceptance_paths": [
+            "tests/test.sh"
+          ],
+          "dev_paths": [
+            "tests/test.sh"
+          ]
+        }
+      ],
+      "shared_gold_paths": []
+    },
+    {
+      "acceptance": "product_policy-medium-refund_policy",
+      "dev_used": "bug_fix-medium-error_key_uses_data_key",
+      "shared_paths": [
+        "solution/solve.sh",
+        "tests/gold.patch",
+        "tests/test.sh",
+        "tests/verifier.toml"
+      ],
+      "identical_contents": [
+        {
+          "sha256": "9a9f5c6cc9aac4bb59dff52e8e8d205c8d05de83a0d269986a507862d4b22a02",
+          "acceptance_paths": [
+            "tests/test.sh"
+          ],
+          "dev_paths": [
+            "tests/test.sh"
+          ]
+        }
+      ],
+      "shared_gold_paths": []
+    },
+    {
+      "acceptance": "product_policy-medium-refund_policy",
+      "dev_used": "bug_fix-medium-matching_absolute_paths",
+      "shared_paths": [
+        "solution/solve.sh",
+        "tests/gold.patch",
+        "tests/test.sh",
+        "tests/verifier.toml"
+      ],
+      "identical_contents": [
+        {
+          "sha256": "9a9f5c6cc9aac4bb59dff52e8e8d205c8d05de83a0d269986a507862d4b22a02",
+          "acceptance_paths": [
+            "tests/test.sh"
+          ],
+          "dev_paths": [
+            "tests/test.sh"
+          ]
+        }
+      ],
+      "shared_gold_paths": []
+    },
+    {
+      "acceptance": "product_policy-medium-refund_policy",
+      "dev_used": "data_reporting-medium-audit_event_export",
+      "shared_paths": [
+        "solution/solve.sh",
+        "tests/gold.patch",
+        "tests/test.sh",
+        "tests/verifier.py",
+        "tests/verifier.toml"
+      ],
+      "identical_contents": [
+        {
+          "sha256": "626fcf05dd4f78562a2936e0807a1e9f8628b606c417a36bde7805b282c53acb",
+          "acceptance_paths": [
+            "tests/verifier.toml"
+          ],
+          "dev_paths": [
+            "tests/verifier.toml"
+          ]
+        },
+        {
+          "sha256": "9a9f5c6cc9aac4bb59dff52e8e8d205c8d05de83a0d269986a507862d4b22a02",
+          "acceptance_paths": [
+            "tests/test.sh"
+          ],
+          "dev_paths": [
+            "tests/test.sh"
+          ]
+        },
+        {
+          "sha256": "ca6a0934e9ae8666501c9f67b6659a8d3e384f0179c93706493d18e88eddd2b6",
+          "acceptance_paths": [
+            "solution/solve.sh"
+          ],
+          "dev_paths": [
+            "solution/solve.sh"
+          ]
+        }
+      ],
+      "shared_gold_paths": []
+    },
+    {
+      "acceptance": "product_policy-medium-refund_policy",
+      "dev_used": "feature-medium-add_support_for_dependencies",
+      "shared_paths": [
+        "solution/solve.sh",
+        "tests/gold.patch",
+        "tests/test.sh",
+        "tests/verifier.toml"
+      ],
+      "identical_contents": [
+        {
+          "sha256": "9a9f5c6cc9aac4bb59dff52e8e8d205c8d05de83a0d269986a507862d4b22a02",
+          "acceptance_paths": [
+            "tests/test.sh"
+          ],
+          "dev_paths": [
+            "tests/test.sh"
+          ]
+        }
+      ],
+      "shared_gold_paths": []
+    },
+    {
+      "acceptance": "product_policy-medium-refund_policy",
+      "dev_used": "product_policy-medium-seat_limit_policy",
+      "shared_paths": [
+        "solution/solve.sh",
+        "tests/gold.patch",
+        "tests/test.sh",
+        "tests/verifier.py",
+        "tests/verifier.toml"
+      ],
+      "identical_contents": [
+        {
+          "sha256": "626fcf05dd4f78562a2936e0807a1e9f8628b606c417a36bde7805b282c53acb",
+          "acceptance_paths": [
+            "tests/verifier.toml"
+          ],
+          "dev_paths": [
+            "tests/verifier.toml"
+          ]
+        },
+        {
+          "sha256": "9a9f5c6cc9aac4bb59dff52e8e8d205c8d05de83a0d269986a507862d4b22a02",
+          "acceptance_paths": [
+            "tests/test.sh"
+          ],
+          "dev_paths": [
+            "tests/test.sh"
+          ]
+        },
+        {
+          "sha256": "ca6a0934e9ae8666501c9f67b6659a8d3e384f0179c93706493d18e88eddd2b6",
+          "acceptance_paths": [
+            "solution/solve.sh"
+          ],
+          "dev_paths": [
+            "solution/solve.sh"
+          ]
+        }
+      ],
+      "shared_gold_paths": [
+        "app/policy.py"
+      ]
+    },
+    {
+      "acceptance": "product_policy-medium-refund_policy",
+      "dev_used": "testing-hard-router_matching",
+      "shared_paths": [
+        "solution/solve.sh",
+        "tests/gold.patch",
+        "tests/test.sh",
+        "tests/verifier.py",
+        "tests/verifier.toml"
+      ],
+      "identical_contents": [
+        {
+          "sha256": "626fcf05dd4f78562a2936e0807a1e9f8628b606c417a36bde7805b282c53acb",
+          "acceptance_paths": [
+            "tests/verifier.toml"
+          ],
+          "dev_paths": [
+            "tests/verifier.toml"
+          ]
+        },
+        {
+          "sha256": "9a9f5c6cc9aac4bb59dff52e8e8d205c8d05de83a0d269986a507862d4b22a02",
+          "acceptance_paths": [
+            "tests/test.sh"
+          ],
+          "dev_paths": [
+            "tests/test.sh"
+          ]
+        }
+      ],
+      "shared_gold_paths": []
+    },
+    {
+      "acceptance": "product_policy-medium-refund_policy",
+      "dev_used": "testing-medium-option_resolution",
+      "shared_paths": [
+        "solution/solve.sh",
+        "tests/gold.patch",
+        "tests/test.sh",
+        "tests/verifier.py",
+        "tests/verifier.toml"
+      ],
+      "identical_contents": [
+        {
+          "sha256": "626fcf05dd4f78562a2936e0807a1e9f8628b606c417a36bde7805b282c53acb",
+          "acceptance_paths": [
+            "tests/verifier.toml"
+          ],
+          "dev_paths": [
+            "tests/verifier.toml"
+          ]
+        },
+        {
+          "sha256": "9a9f5c6cc9aac4bb59dff52e8e8d205c8d05de83a0d269986a507862d4b22a02",
+          "acceptance_paths": [
+            "tests/test.sh"
+          ],
+          "dev_paths": [
+            "tests/test.sh"
+          ]
+        }
+      ],
+      "shared_gold_paths": []
+    },
+    {
+      "acceptance": "tool_behavior-hard-testing_and_automation",
+      "dev_used": "bug_fix-easy-filtered_relation_queryset_arg",
+      "shared_paths": [
+        "solution/solve.sh",
+        "tests/gold.patch",
+        "tests/test.sh",
+        "tests/verifier.toml"
+      ],
+      "identical_contents": [
+        {
+          "sha256": "9a9f5c6cc9aac4bb59dff52e8e8d205c8d05de83a0d269986a507862d4b22a02",
+          "acceptance_paths": [
+            "tests/test.sh"
+          ],
+          "dev_paths": [
+            "tests/test.sh"
+          ]
+        }
+      ],
+      "shared_gold_paths": []
+    },
+    {
+      "acceptance": "tool_behavior-hard-testing_and_automation",
+      "dev_used": "bug_fix-medium-error_key_uses_data_key",
+      "shared_paths": [
+        "solution/solve.sh",
+        "tests/gold.patch",
+        "tests/test.sh",
+        "tests/verifier.toml"
+      ],
+      "identical_contents": [
+        {
+          "sha256": "9a9f5c6cc9aac4bb59dff52e8e8d205c8d05de83a0d269986a507862d4b22a02",
+          "acceptance_paths": [
+            "tests/test.sh"
+          ],
+          "dev_paths": [
+            "tests/test.sh"
+          ]
+        }
+      ],
+      "shared_gold_paths": []
+    },
+    {
+      "acceptance": "tool_behavior-hard-testing_and_automation",
+      "dev_used": "bug_fix-medium-matching_absolute_paths",
+      "shared_paths": [
+        "solution/solve.sh",
+        "tests/gold.patch",
+        "tests/test.sh",
+        "tests/verifier.toml"
+      ],
+      "identical_contents": [
+        {
+          "sha256": "9a9f5c6cc9aac4bb59dff52e8e8d205c8d05de83a0d269986a507862d4b22a02",
+          "acceptance_paths": [
+            "tests/test.sh"
+          ],
+          "dev_paths": [
+            "tests/test.sh"
+          ]
+        }
+      ],
+      "shared_gold_paths": []
+    },
+    {
+      "acceptance": "tool_behavior-hard-testing_and_automation",
+      "dev_used": "data_reporting-medium-audit_event_export",
+      "shared_paths": [
+        "solution/solve.sh",
+        "tests/gold.patch",
+        "tests/test.sh",
+        "tests/verifier.toml"
+      ],
+      "identical_contents": [
+        {
+          "sha256": "9a9f5c6cc9aac4bb59dff52e8e8d205c8d05de83a0d269986a507862d4b22a02",
+          "acceptance_paths": [
+            "tests/test.sh"
+          ],
+          "dev_paths": [
+            "tests/test.sh"
+          ]
+        }
+      ],
+      "shared_gold_paths": []
+    },
+    {
+      "acceptance": "tool_behavior-hard-testing_and_automation",
+      "dev_used": "feature-medium-add_support_for_dependencies",
+      "shared_paths": [
+        "solution/solve.sh",
+        "tests/gold.patch",
+        "tests/test.sh",
+        "tests/verifier.toml"
+      ],
+      "identical_contents": [
+        {
+          "sha256": "9a9f5c6cc9aac4bb59dff52e8e8d205c8d05de83a0d269986a507862d4b22a02",
+          "acceptance_paths": [
+            "tests/test.sh"
+          ],
+          "dev_paths": [
+            "tests/test.sh"
+          ]
+        }
+      ],
+      "shared_gold_paths": []
+    },
+    {
+      "acceptance": "tool_behavior-hard-testing_and_automation",
+      "dev_used": "product_policy-medium-seat_limit_policy",
+      "shared_paths": [
+        "solution/solve.sh",
+        "tests/gold.patch",
+        "tests/test.sh",
+        "tests/verifier.toml"
+      ],
+      "identical_contents": [
+        {
+          "sha256": "9a9f5c6cc9aac4bb59dff52e8e8d205c8d05de83a0d269986a507862d4b22a02",
+          "acceptance_paths": [
+            "tests/test.sh"
+          ],
+          "dev_paths": [
+            "tests/test.sh"
+          ]
+        }
+      ],
+      "shared_gold_paths": []
+    },
+    {
+      "acceptance": "tool_behavior-hard-testing_and_automation",
+      "dev_used": "testing-hard-router_matching",
+      "shared_paths": [
+        "solution/solve.sh",
+        "tests/gold.patch",
+        "tests/test.sh",
+        "tests/verifier.toml"
+      ],
+      "identical_contents": [
+        {
+          "sha256": "9a9f5c6cc9aac4bb59dff52e8e8d205c8d05de83a0d269986a507862d4b22a02",
+          "acceptance_paths": [
+            "tests/test.sh"
+          ],
+          "dev_paths": [
+            "tests/test.sh"
+          ]
+        }
+      ],
+      "shared_gold_paths": []
+    },
+    {
+      "acceptance": "tool_behavior-hard-testing_and_automation",
+      "dev_used": "testing-medium-option_resolution",
+      "shared_paths": [
+        "solution/solve.sh",
+        "tests/gold.patch",
+        "tests/test.sh",
+        "tests/verifier.toml"
+      ],
+      "identical_contents": [
+        {
+          "sha256": "9a9f5c6cc9aac4bb59dff52e8e8d205c8d05de83a0d269986a507862d4b22a02",
+          "acceptance_paths": [
+            "tests/test.sh"
+          ],
+          "dev_paths": [
+            "tests/test.sh"
+          ]
+        }
+      ],
+      "shared_gold_paths": []
+    },
+    {
+      "acceptance": "model_evaluation-hard-multiclass_report",
+      "dev_used": "bug_fix-easy-filtered_relation_queryset_arg",
+      "shared_paths": [
+        "solution/solve.sh",
+        "tests/gold.patch",
+        "tests/test.sh",
+        "tests/verifier.toml"
+      ],
+      "identical_contents": [
+        {
+          "sha256": "9a9f5c6cc9aac4bb59dff52e8e8d205c8d05de83a0d269986a507862d4b22a02",
+          "acceptance_paths": [
+            "tests/test.sh"
+          ],
+          "dev_paths": [
+            "tests/test.sh"
+          ]
+        }
+      ],
+      "shared_gold_paths": []
+    },
+    {
+      "acceptance": "model_evaluation-hard-multiclass_report",
+      "dev_used": "bug_fix-medium-error_key_uses_data_key",
+      "shared_paths": [
+        "solution/solve.sh",
+        "tests/gold.patch",
+        "tests/test.sh",
+        "tests/verifier.toml"
+      ],
+      "identical_contents": [
+        {
+          "sha256": "9a9f5c6cc9aac4bb59dff52e8e8d205c8d05de83a0d269986a507862d4b22a02",
+          "acceptance_paths": [
+            "tests/test.sh"
+          ],
+          "dev_paths": [
+            "tests/test.sh"
+          ]
+        }
+      ],
+      "shared_gold_paths": []
+    },
+    {
+      "acceptance": "model_evaluation-hard-multiclass_report",
+      "dev_used": "bug_fix-medium-matching_absolute_paths",
+      "shared_paths": [
+        "solution/solve.sh",
+        "tests/gold.patch",
+        "tests/test.sh",
+        "tests/verifier.toml"
+      ],
+      "identical_contents": [
+        {
+          "sha256": "9a9f5c6cc9aac4bb59dff52e8e8d205c8d05de83a0d269986a507862d4b22a02",
+          "acceptance_paths": [
+            "tests/test.sh"
+          ],
+          "dev_paths": [
+            "tests/test.sh"
+          ]
+        }
+      ],
+      "shared_gold_paths": []
+    },
+    {
+      "acceptance": "model_evaluation-hard-multiclass_report",
+      "dev_used": "data_reporting-medium-audit_event_export",
+      "shared_paths": [
+        "solution/solve.sh",
+        "tests/gold.patch",
+        "tests/test.sh",
+        "tests/verifier.py",
+        "tests/verifier.toml"
+      ],
+      "identical_contents": [
+        {
+          "sha256": "626fcf05dd4f78562a2936e0807a1e9f8628b606c417a36bde7805b282c53acb",
+          "acceptance_paths": [
+            "tests/verifier.toml"
+          ],
+          "dev_paths": [
+            "tests/verifier.toml"
+          ]
+        },
+        {
+          "sha256": "9a9f5c6cc9aac4bb59dff52e8e8d205c8d05de83a0d269986a507862d4b22a02",
+          "acceptance_paths": [
+            "tests/test.sh"
+          ],
+          "dev_paths": [
+            "tests/test.sh"
+          ]
+        },
+        {
+          "sha256": "ca6a0934e9ae8666501c9f67b6659a8d3e384f0179c93706493d18e88eddd2b6",
+          "acceptance_paths": [
+            "solution/solve.sh"
+          ],
+          "dev_paths": [
+            "solution/solve.sh"
+          ]
+        }
+      ],
+      "shared_gold_paths": []
+    },
+    {
+      "acceptance": "model_evaluation-hard-multiclass_report",
+      "dev_used": "feature-medium-add_support_for_dependencies",
+      "shared_paths": [
+        "solution/solve.sh",
+        "tests/gold.patch",
+        "tests/test.sh",
+        "tests/verifier.toml"
+      ],
+      "identical_contents": [
+        {
+          "sha256": "9a9f5c6cc9aac4bb59dff52e8e8d205c8d05de83a0d269986a507862d4b22a02",
+          "acceptance_paths": [
+            "tests/test.sh"
+          ],
+          "dev_paths": [
+            "tests/test.sh"
+          ]
+        }
+      ],
+      "shared_gold_paths": []
+    },
+    {
+      "acceptance": "model_evaluation-hard-multiclass_report",
+      "dev_used": "product_policy-medium-seat_limit_policy",
+      "shared_paths": [
+        "solution/solve.sh",
+        "tests/gold.patch",
+        "tests/test.sh",
+        "tests/verifier.py",
+        "tests/verifier.toml"
+      ],
+      "identical_contents": [
+        {
+          "sha256": "626fcf05dd4f78562a2936e0807a1e9f8628b606c417a36bde7805b282c53acb",
+          "acceptance_paths": [
+            "tests/verifier.toml"
+          ],
+          "dev_paths": [
+            "tests/verifier.toml"
+          ]
+        },
+        {
+          "sha256": "9a9f5c6cc9aac4bb59dff52e8e8d205c8d05de83a0d269986a507862d4b22a02",
+          "acceptance_paths": [
+            "tests/test.sh"
+          ],
+          "dev_paths": [
+            "tests/test.sh"
+          ]
+        },
+        {
+          "sha256": "ca6a0934e9ae8666501c9f67b6659a8d3e384f0179c93706493d18e88eddd2b6",
+          "acceptance_paths": [
+            "solution/solve.sh"
+          ],
+          "dev_paths": [
+            "solution/solve.sh"
+          ]
+        }
+      ],
+      "shared_gold_paths": []
+    },
+    {
+      "acceptance": "model_evaluation-hard-multiclass_report",
+      "dev_used": "testing-hard-router_matching",
+      "shared_paths": [
+        "solution/solve.sh",
+        "tests/gold.patch",
+        "tests/test.sh",
+        "tests/verifier.py",
+        "tests/verifier.toml"
+      ],
+      "identical_contents": [
+        {
+          "sha256": "626fcf05dd4f78562a2936e0807a1e9f8628b606c417a36bde7805b282c53acb",
+          "acceptance_paths": [
+            "tests/verifier.toml"
+          ],
+          "dev_paths": [
+            "tests/verifier.toml"
+          ]
+        },
+        {
+          "sha256": "9a9f5c6cc9aac4bb59dff52e8e8d205c8d05de83a0d269986a507862d4b22a02",
+          "acceptance_paths": [
+            "tests/test.sh"
+          ],
+          "dev_paths": [
+            "tests/test.sh"
+          ]
+        }
+      ],
+      "shared_gold_paths": []
+    },
+    {
+      "acceptance": "model_evaluation-hard-multiclass_report",
+      "dev_used": "testing-medium-option_resolution",
+      "shared_paths": [
+        "solution/solve.sh",
+        "tests/gold.patch",
+        "tests/test.sh",
+        "tests/verifier.py",
+        "tests/verifier.toml"
+      ],
+      "identical_contents": [
+        {
+          "sha256": "626fcf05dd4f78562a2936e0807a1e9f8628b606c417a36bde7805b282c53acb",
+          "acceptance_paths": [
+            "tests/verifier.toml"
+          ],
+          "dev_paths": [
+            "tests/verifier.toml"
+          ]
+        },
+        {
+          "sha256": "9a9f5c6cc9aac4bb59dff52e8e8d205c8d05de83a0d269986a507862d4b22a02",
+          "acceptance_paths": [
+            "tests/test.sh"
+          ],
+          "dev_paths": [
+            "tests/test.sh"
+          ]
+        }
+      ],
+      "shared_gold_paths": []
+    },
+    {
+      "acceptance": "feature-medium-humanize_metric_for_converting",
+      "dev_used": "bug_fix-easy-filtered_relation_queryset_arg",
+      "shared_paths": [
+        "solution/solve.sh",
+        "tests/gold.patch",
+        "tests/test.sh",
+        "tests/verifier.toml"
+      ],
+      "identical_contents": [
+        {
+          "sha256": "9a9f5c6cc9aac4bb59dff52e8e8d205c8d05de83a0d269986a507862d4b22a02",
+          "acceptance_paths": [
+            "tests/test.sh"
+          ],
+          "dev_paths": [
+            "tests/test.sh"
+          ]
+        }
+      ],
+      "shared_gold_paths": []
+    },
+    {
+      "acceptance": "feature-medium-humanize_metric_for_converting",
+      "dev_used": "bug_fix-medium-error_key_uses_data_key",
+      "shared_paths": [
+        "solution/solve.sh",
+        "tests/gold.patch",
+        "tests/test.sh",
+        "tests/verifier.toml"
+      ],
+      "identical_contents": [
+        {
+          "sha256": "9a9f5c6cc9aac4bb59dff52e8e8d205c8d05de83a0d269986a507862d4b22a02",
+          "acceptance_paths": [
+            "tests/test.sh"
+          ],
+          "dev_paths": [
+            "tests/test.sh"
+          ]
+        }
+      ],
+      "shared_gold_paths": []
+    },
+    {
+      "acceptance": "feature-medium-humanize_metric_for_converting",
+      "dev_used": "bug_fix-medium-matching_absolute_paths",
+      "shared_paths": [
+        "solution/solve.sh",
+        "tests/gold.patch",
+        "tests/test.sh",
+        "tests/verifier.toml"
+      ],
+      "identical_contents": [
+        {
+          "sha256": "9a9f5c6cc9aac4bb59dff52e8e8d205c8d05de83a0d269986a507862d4b22a02",
+          "acceptance_paths": [
+            "tests/test.sh"
+          ],
+          "dev_paths": [
+            "tests/test.sh"
+          ]
+        }
+      ],
+      "shared_gold_paths": []
+    },
+    {
+      "acceptance": "feature-medium-humanize_metric_for_converting",
+      "dev_used": "data_reporting-medium-audit_event_export",
+      "shared_paths": [
+        "solution/solve.sh",
+        "tests/gold.patch",
+        "tests/test.sh",
+        "tests/verifier.toml"
+      ],
+      "identical_contents": [
+        {
+          "sha256": "9a9f5c6cc9aac4bb59dff52e8e8d205c8d05de83a0d269986a507862d4b22a02",
+          "acceptance_paths": [
+            "tests/test.sh"
+          ],
+          "dev_paths": [
+            "tests/test.sh"
+          ]
+        }
+      ],
+      "shared_gold_paths": []
+    },
+    {
+      "acceptance": "feature-medium-humanize_metric_for_converting",
+      "dev_used": "feature-medium-add_support_for_dependencies",
+      "shared_paths": [
+        "solution/solve.sh",
+        "tests/gold.patch",
+        "tests/test.sh",
+        "tests/verifier.toml"
+      ],
+      "identical_contents": [
+        {
+          "sha256": "9a9f5c6cc9aac4bb59dff52e8e8d205c8d05de83a0d269986a507862d4b22a02",
+          "acceptance_paths": [
+            "tests/test.sh"
+          ],
+          "dev_paths": [
+            "tests/test.sh"
+          ]
+        }
+      ],
+      "shared_gold_paths": []
+    },
+    {
+      "acceptance": "feature-medium-humanize_metric_for_converting",
+      "dev_used": "product_policy-medium-seat_limit_policy",
+      "shared_paths": [
+        "solution/solve.sh",
+        "tests/gold.patch",
+        "tests/test.sh",
+        "tests/verifier.toml"
+      ],
+      "identical_contents": [
+        {
+          "sha256": "9a9f5c6cc9aac4bb59dff52e8e8d205c8d05de83a0d269986a507862d4b22a02",
+          "acceptance_paths": [
+            "tests/test.sh"
+          ],
+          "dev_paths": [
+            "tests/test.sh"
+          ]
+        }
+      ],
+      "shared_gold_paths": []
+    },
+    {
+      "acceptance": "feature-medium-humanize_metric_for_converting",
+      "dev_used": "testing-hard-router_matching",
+      "shared_paths": [
+        "solution/solve.sh",
+        "tests/gold.patch",
+        "tests/test.sh",
+        "tests/verifier.toml"
+      ],
+      "identical_contents": [
+        {
+          "sha256": "9a9f5c6cc9aac4bb59dff52e8e8d205c8d05de83a0d269986a507862d4b22a02",
+          "acceptance_paths": [
+            "tests/test.sh"
+          ],
+          "dev_paths": [
+            "tests/test.sh"
+          ]
+        }
+      ],
+      "shared_gold_paths": []
+    },
+    {
+      "acceptance": "feature-medium-humanize_metric_for_converting",
+      "dev_used": "testing-medium-option_resolution",
+      "shared_paths": [
+        "solution/solve.sh",
+        "tests/gold.patch",
+        "tests/test.sh",
+        "tests/verifier.toml"
+      ],
+      "identical_contents": [
+        {
+          "sha256": "9a9f5c6cc9aac4bb59dff52e8e8d205c8d05de83a0d269986a507862d4b22a02",
+          "acceptance_paths": [
+            "tests/test.sh"
+          ],
+          "dev_paths": [
+            "tests/test.sh"
+          ]
+        }
+      ],
+      "shared_gold_paths": []
+    },
+    {
+      "acceptance": "feature-easy-dictofitems_type_for_configura",
+      "dev_used": "bug_fix-easy-filtered_relation_queryset_arg",
+      "shared_paths": [
+        "solution/solve.sh",
+        "tests/gold.patch",
+        "tests/test.sh",
+        "tests/verifier.toml"
+      ],
+      "identical_contents": [
+        {
+          "sha256": "9a9f5c6cc9aac4bb59dff52e8e8d205c8d05de83a0d269986a507862d4b22a02",
+          "acceptance_paths": [
+            "tests/test.sh"
+          ],
+          "dev_paths": [
+            "tests/test.sh"
+          ]
+        }
+      ],
+      "shared_gold_paths": []
+    },
+    {
+      "acceptance": "feature-easy-dictofitems_type_for_configura",
+      "dev_used": "bug_fix-medium-error_key_uses_data_key",
+      "shared_paths": [
+        "solution/solve.sh",
+        "tests/gold.patch",
+        "tests/test.sh",
+        "tests/verifier.toml"
+      ],
+      "identical_contents": [
+        {
+          "sha256": "9a9f5c6cc9aac4bb59dff52e8e8d205c8d05de83a0d269986a507862d4b22a02",
+          "acceptance_paths": [
+            "tests/test.sh"
+          ],
+          "dev_paths": [
+            "tests/test.sh"
+          ]
+        }
+      ],
+      "shared_gold_paths": []
+    },
+    {
+      "acceptance": "feature-easy-dictofitems_type_for_configura",
+      "dev_used": "bug_fix-medium-matching_absolute_paths",
+      "shared_paths": [
+        "solution/solve.sh",
+        "tests/gold.patch",
+        "tests/test.sh",
+        "tests/verifier.toml"
+      ],
+      "identical_contents": [
+        {
+          "sha256": "9a9f5c6cc9aac4bb59dff52e8e8d205c8d05de83a0d269986a507862d4b22a02",
+          "acceptance_paths": [
+            "tests/test.sh"
+          ],
+          "dev_paths": [
+            "tests/test.sh"
+          ]
+        }
+      ],
+      "shared_gold_paths": []
+    },
+    {
+      "acceptance": "feature-easy-dictofitems_type_for_configura",
+      "dev_used": "data_reporting-medium-audit_event_export",
+      "shared_paths": [
+        "solution/solve.sh",
+        "tests/gold.patch",
+        "tests/test.sh",
+        "tests/verifier.toml"
+      ],
+      "identical_contents": [
+        {
+          "sha256": "9a9f5c6cc9aac4bb59dff52e8e8d205c8d05de83a0d269986a507862d4b22a02",
+          "acceptance_paths": [
+            "tests/test.sh"
+          ],
+          "dev_paths": [
+            "tests/test.sh"
+          ]
+        }
+      ],
+      "shared_gold_paths": []
+    },
+    {
+      "acceptance": "feature-easy-dictofitems_type_for_configura",
+      "dev_used": "feature-medium-add_support_for_dependencies",
+      "shared_paths": [
+        "solution/solve.sh",
+        "tests/gold.patch",
+        "tests/test.sh",
+        "tests/verifier.toml"
+      ],
+      "identical_contents": [
+        {
+          "sha256": "9a9f5c6cc9aac4bb59dff52e8e8d205c8d05de83a0d269986a507862d4b22a02",
+          "acceptance_paths": [
+            "tests/test.sh"
+          ],
+          "dev_paths": [
+            "tests/test.sh"
+          ]
+        }
+      ],
+      "shared_gold_paths": []
+    },
+    {
+      "acceptance": "feature-easy-dictofitems_type_for_configura",
+      "dev_used": "product_policy-medium-seat_limit_policy",
+      "shared_paths": [
+        "solution/solve.sh",
+        "tests/gold.patch",
+        "tests/test.sh",
+        "tests/verifier.toml"
+      ],
+      "identical_contents": [
+        {
+          "sha256": "9a9f5c6cc9aac4bb59dff52e8e8d205c8d05de83a0d269986a507862d4b22a02",
+          "acceptance_paths": [
+            "tests/test.sh"
+          ],
+          "dev_paths": [
+            "tests/test.sh"
+          ]
+        }
+      ],
+      "shared_gold_paths": []
+    },
+    {
+      "acceptance": "feature-easy-dictofitems_type_for_configura",
+      "dev_used": "testing-hard-router_matching",
+      "shared_paths": [
+        "solution/solve.sh",
+        "tests/gold.patch",
+        "tests/test.sh",
+        "tests/verifier.toml"
+      ],
+      "identical_contents": [
+        {
+          "sha256": "9a9f5c6cc9aac4bb59dff52e8e8d205c8d05de83a0d269986a507862d4b22a02",
+          "acceptance_paths": [
+            "tests/test.sh"
+          ],
+          "dev_paths": [
+            "tests/test.sh"
+          ]
+        }
+      ],
+      "shared_gold_paths": []
+    },
+    {
+      "acceptance": "feature-easy-dictofitems_type_for_configura",
+      "dev_used": "testing-medium-option_resolution",
+      "shared_paths": [
+        "solution/solve.sh",
+        "tests/gold.patch",
+        "tests/test.sh",
+        "tests/verifier.toml"
+      ],
+      "identical_contents": [
+        {
+          "sha256": "9a9f5c6cc9aac4bb59dff52e8e8d205c8d05de83a0d269986a507862d4b22a02",
+          "acceptance_paths": [
+            "tests/test.sh"
+          ],
+          "dev_paths": [
+            "tests/test.sh"
+          ]
+        }
+      ],
+      "shared_gold_paths": []
+    },
+    {
+      "acceptance": "product_analytics-hard-ab_test_analysis",
+      "dev_used": "bug_fix-easy-filtered_relation_queryset_arg",
+      "shared_paths": [
+        "solution/solve.sh",
+        "tests/gold.patch",
+        "tests/test.sh",
+        "tests/verifier.toml"
+      ],
+      "identical_contents": [
+        {
+          "sha256": "9a9f5c6cc9aac4bb59dff52e8e8d205c8d05de83a0d269986a507862d4b22a02",
+          "acceptance_paths": [
+            "tests/test.sh"
+          ],
+          "dev_paths": [
+            "tests/test.sh"
+          ]
+        }
+      ],
+      "shared_gold_paths": []
+    },
+    {
+      "acceptance": "product_analytics-hard-ab_test_analysis",
+      "dev_used": "bug_fix-medium-error_key_uses_data_key",
+      "shared_paths": [
+        "solution/solve.sh",
+        "tests/gold.patch",
+        "tests/test.sh",
+        "tests/verifier.toml"
+      ],
+      "identical_contents": [
+        {
+          "sha256": "9a9f5c6cc9aac4bb59dff52e8e8d205c8d05de83a0d269986a507862d4b22a02",
+          "acceptance_paths": [
+            "tests/test.sh"
+          ],
+          "dev_paths": [
+            "tests/test.sh"
+          ]
+        }
+      ],
+      "shared_gold_paths": []
+    },
+    {
+      "acceptance": "product_analytics-hard-ab_test_analysis",
+      "dev_used": "bug_fix-medium-matching_absolute_paths",
+      "shared_paths": [
+        "solution/solve.sh",
+        "tests/gold.patch",
+        "tests/test.sh",
+        "tests/verifier.toml"
+      ],
+      "identical_contents": [
+        {
+          "sha256": "9a9f5c6cc9aac4bb59dff52e8e8d205c8d05de83a0d269986a507862d4b22a02",
+          "acceptance_paths": [
+            "tests/test.sh"
+          ],
+          "dev_paths": [
+            "tests/test.sh"
+          ]
+        }
+      ],
+      "shared_gold_paths": []
+    },
+    {
+      "acceptance": "product_analytics-hard-ab_test_analysis",
+      "dev_used": "data_reporting-medium-audit_event_export",
+      "shared_paths": [
+        "solution/solve.sh",
+        "tests/gold.patch",
+        "tests/test.sh",
+        "tests/verifier.py",
+        "tests/verifier.toml"
+      ],
+      "identical_contents": [
+        {
+          "sha256": "626fcf05dd4f78562a2936e0807a1e9f8628b606c417a36bde7805b282c53acb",
+          "acceptance_paths": [
+            "tests/verifier.toml"
+          ],
+          "dev_paths": [
+            "tests/verifier.toml"
+          ]
+        },
+        {
+          "sha256": "9a9f5c6cc9aac4bb59dff52e8e8d205c8d05de83a0d269986a507862d4b22a02",
+          "acceptance_paths": [
+            "tests/test.sh"
+          ],
+          "dev_paths": [
+            "tests/test.sh"
+          ]
+        },
+        {
+          "sha256": "ca6a0934e9ae8666501c9f67b6659a8d3e384f0179c93706493d18e88eddd2b6",
+          "acceptance_paths": [
+            "solution/solve.sh"
+          ],
+          "dev_paths": [
+            "solution/solve.sh"
+          ]
+        }
+      ],
+      "shared_gold_paths": []
+    },
+    {
+      "acceptance": "product_analytics-hard-ab_test_analysis",
+      "dev_used": "feature-medium-add_support_for_dependencies",
+      "shared_paths": [
+        "solution/solve.sh",
+        "tests/gold.patch",
+        "tests/test.sh",
+        "tests/verifier.toml"
+      ],
+      "identical_contents": [
+        {
+          "sha256": "9a9f5c6cc9aac4bb59dff52e8e8d205c8d05de83a0d269986a507862d4b22a02",
+          "acceptance_paths": [
+            "tests/test.sh"
+          ],
+          "dev_paths": [
+            "tests/test.sh"
+          ]
+        }
+      ],
+      "shared_gold_paths": []
+    },
+    {
+      "acceptance": "product_analytics-hard-ab_test_analysis",
+      "dev_used": "product_policy-medium-seat_limit_policy",
+      "shared_paths": [
+        "solution/solve.sh",
+        "tests/gold.patch",
+        "tests/test.sh",
+        "tests/verifier.py",
+        "tests/verifier.toml"
+      ],
+      "identical_contents": [
+        {
+          "sha256": "626fcf05dd4f78562a2936e0807a1e9f8628b606c417a36bde7805b282c53acb",
+          "acceptance_paths": [
+            "tests/verifier.toml"
+          ],
+          "dev_paths": [
+            "tests/verifier.toml"
+          ]
+        },
+        {
+          "sha256": "9a9f5c6cc9aac4bb59dff52e8e8d205c8d05de83a0d269986a507862d4b22a02",
+          "acceptance_paths": [
+            "tests/test.sh"
+          ],
+          "dev_paths": [
+            "tests/test.sh"
+          ]
+        },
+        {
+          "sha256": "ca6a0934e9ae8666501c9f67b6659a8d3e384f0179c93706493d18e88eddd2b6",
+          "acceptance_paths": [
+            "solution/solve.sh"
+          ],
+          "dev_paths": [
+            "solution/solve.sh"
+          ]
+        }
+      ],
+      "shared_gold_paths": []
+    },
+    {
+      "acceptance": "product_analytics-hard-ab_test_analysis",
+      "dev_used": "testing-hard-router_matching",
+      "shared_paths": [
+        "solution/solve.sh",
+        "tests/gold.patch",
+        "tests/test.sh",
+        "tests/verifier.py",
+        "tests/verifier.toml"
+      ],
+      "identical_contents": [
+        {
+          "sha256": "626fcf05dd4f78562a2936e0807a1e9f8628b606c417a36bde7805b282c53acb",
+          "acceptance_paths": [
+            "tests/verifier.toml"
+          ],
+          "dev_paths": [
+            "tests/verifier.toml"
+          ]
+        },
+        {
+          "sha256": "9a9f5c6cc9aac4bb59dff52e8e8d205c8d05de83a0d269986a507862d4b22a02",
+          "acceptance_paths": [
+            "tests/test.sh"
+          ],
+          "dev_paths": [
+            "tests/test.sh"
+          ]
+        }
+      ],
+      "shared_gold_paths": []
+    },
+    {
+      "acceptance": "product_analytics-hard-ab_test_analysis",
+      "dev_used": "testing-medium-option_resolution",
+      "shared_paths": [
+        "solution/solve.sh",
+        "tests/gold.patch",
+        "tests/test.sh",
+        "tests/verifier.py",
+        "tests/verifier.toml"
+      ],
+      "identical_contents": [
+        {
+          "sha256": "626fcf05dd4f78562a2936e0807a1e9f8628b606c417a36bde7805b282c53acb",
+          "acceptance_paths": [
+            "tests/verifier.toml"
+          ],
+          "dev_paths": [
+            "tests/verifier.toml"
+          ]
+        },
+        {
+          "sha256": "9a9f5c6cc9aac4bb59dff52e8e8d205c8d05de83a0d269986a507862d4b22a02",
+          "acceptance_paths": [
+            "tests/test.sh"
+          ],
+          "dev_paths": [
+            "tests/test.sh"
+          ]
+        }
+      ],
+      "shared_gold_paths": []
+    },
+    {
+      "acceptance": "testing-medium-format_errors",
+      "dev_used": "bug_fix-easy-filtered_relation_queryset_arg",
+      "shared_paths": [
+        "solution/solve.sh",
+        "tests/gold.patch",
+        "tests/test.sh",
+        "tests/verifier.toml"
+      ],
+      "identical_contents": [
+        {
+          "sha256": "9a9f5c6cc9aac4bb59dff52e8e8d205c8d05de83a0d269986a507862d4b22a02",
+          "acceptance_paths": [
+            "tests/test.sh"
+          ],
+          "dev_paths": [
+            "tests/test.sh"
+          ]
+        }
+      ],
+      "shared_gold_paths": []
+    },
+    {
+      "acceptance": "testing-medium-format_errors",
+      "dev_used": "bug_fix-medium-error_key_uses_data_key",
+      "shared_paths": [
+        "solution/solve.sh",
+        "tests/gold.patch",
+        "tests/test.sh",
+        "tests/verifier.toml"
+      ],
+      "identical_contents": [
+        {
+          "sha256": "9a9f5c6cc9aac4bb59dff52e8e8d205c8d05de83a0d269986a507862d4b22a02",
+          "acceptance_paths": [
+            "tests/test.sh"
+          ],
+          "dev_paths": [
+            "tests/test.sh"
+          ]
+        }
+      ],
+      "shared_gold_paths": []
+    },
+    {
+      "acceptance": "testing-medium-format_errors",
+      "dev_used": "bug_fix-medium-matching_absolute_paths",
+      "shared_paths": [
+        "solution/solve.sh",
+        "tests/gold.patch",
+        "tests/test.sh",
+        "tests/verifier.toml"
+      ],
+      "identical_contents": [
+        {
+          "sha256": "9a9f5c6cc9aac4bb59dff52e8e8d205c8d05de83a0d269986a507862d4b22a02",
+          "acceptance_paths": [
+            "tests/test.sh"
+          ],
+          "dev_paths": [
+            "tests/test.sh"
+          ]
+        }
+      ],
+      "shared_gold_paths": []
+    },
+    {
+      "acceptance": "testing-medium-format_errors",
+      "dev_used": "data_reporting-medium-audit_event_export",
+      "shared_paths": [
+        "solution/solve.sh",
+        "tests/gold.patch",
+        "tests/test.sh",
+        "tests/verifier.py",
+        "tests/verifier.toml"
+      ],
+      "identical_contents": [
+        {
+          "sha256": "626fcf05dd4f78562a2936e0807a1e9f8628b606c417a36bde7805b282c53acb",
+          "acceptance_paths": [
+            "tests/verifier.toml"
+          ],
+          "dev_paths": [
+            "tests/verifier.toml"
+          ]
+        },
+        {
+          "sha256": "9a9f5c6cc9aac4bb59dff52e8e8d205c8d05de83a0d269986a507862d4b22a02",
+          "acceptance_paths": [
+            "tests/test.sh"
+          ],
+          "dev_paths": [
+            "tests/test.sh"
+          ]
+        }
+      ],
+      "shared_gold_paths": []
+    },
+    {
+      "acceptance": "testing-medium-format_errors",
+      "dev_used": "feature-medium-add_support_for_dependencies",
+      "shared_paths": [
+        "solution/solve.sh",
+        "tests/gold.patch",
+        "tests/test.sh",
+        "tests/verifier.toml"
+      ],
+      "identical_contents": [
+        {
+          "sha256": "9a9f5c6cc9aac4bb59dff52e8e8d205c8d05de83a0d269986a507862d4b22a02",
+          "acceptance_paths": [
+            "tests/test.sh"
+          ],
+          "dev_paths": [
+            "tests/test.sh"
+          ]
+        }
+      ],
+      "shared_gold_paths": []
+    },
+    {
+      "acceptance": "testing-medium-format_errors",
+      "dev_used": "product_policy-medium-seat_limit_policy",
+      "shared_paths": [
+        "solution/solve.sh",
+        "tests/gold.patch",
+        "tests/test.sh",
+        "tests/verifier.py",
+        "tests/verifier.toml"
+      ],
+      "identical_contents": [
+        {
+          "sha256": "626fcf05dd4f78562a2936e0807a1e9f8628b606c417a36bde7805b282c53acb",
+          "acceptance_paths": [
+            "tests/verifier.toml"
+          ],
+          "dev_paths": [
+            "tests/verifier.toml"
+          ]
+        },
+        {
+          "sha256": "9a9f5c6cc9aac4bb59dff52e8e8d205c8d05de83a0d269986a507862d4b22a02",
+          "acceptance_paths": [
+            "tests/test.sh"
+          ],
+          "dev_paths": [
+            "tests/test.sh"
+          ]
+        }
+      ],
+      "shared_gold_paths": []
+    },
+    {
+      "acceptance": "testing-medium-format_errors",
+      "dev_used": "testing-hard-router_matching",
+      "shared_paths": [
+        "solution/solve.sh",
+        "tests/gold.patch",
+        "tests/test.sh",
+        "tests/verifier.py",
+        "tests/verifier.toml"
+      ],
+      "identical_contents": [
+        {
+          "sha256": "626fcf05dd4f78562a2936e0807a1e9f8628b606c417a36bde7805b282c53acb",
+          "acceptance_paths": [
+            "tests/verifier.toml"
+          ],
+          "dev_paths": [
+            "tests/verifier.toml"
+          ]
+        },
+        {
+          "sha256": "9a9f5c6cc9aac4bb59dff52e8e8d205c8d05de83a0d269986a507862d4b22a02",
+          "acceptance_paths": [
+            "tests/test.sh"
+          ],
+          "dev_paths": [
+            "tests/test.sh"
+          ]
+        }
+      ],
+      "shared_gold_paths": [
+        "tests/test_regression.py"
+      ]
+    },
+    {
+      "acceptance": "testing-medium-format_errors",
+      "dev_used": "testing-medium-option_resolution",
+      "shared_paths": [
+        "solution/solve.sh",
+        "tests/gold.patch",
+        "tests/test.sh",
+        "tests/verifier.py",
+        "tests/verifier.toml"
+      ],
+      "identical_contents": [
+        {
+          "sha256": "626fcf05dd4f78562a2936e0807a1e9f8628b606c417a36bde7805b282c53acb",
+          "acceptance_paths": [
+            "tests/verifier.toml"
+          ],
+          "dev_paths": [
+            "tests/verifier.toml"
+          ]
+        },
+        {
+          "sha256": "9a9f5c6cc9aac4bb59dff52e8e8d205c8d05de83a0d269986a507862d4b22a02",
+          "acceptance_paths": [
+            "tests/test.sh"
+          ],
+          "dev_paths": [
+            "tests/test.sh"
+          ]
+        }
+      ],
+      "shared_gold_paths": [
+        "tests/test_regression.py"
+      ]
+    }
+  ],
+  "identifiers": {
+    "count": 55,
+    "by_kind": {
+      "task_id": 30,
+      "repo": 6,
+      "gold_path": 6,
+      "injected_basename": 13
+    }
+  },
+  "hits": [],
+  "review_hits": [],
+  "near_duplicates": [],
+  "verdict": {
+    "pass": true,
+    "reasons": [
+      "未发现验收专属标识命中。"
+    ]
+  }
+}

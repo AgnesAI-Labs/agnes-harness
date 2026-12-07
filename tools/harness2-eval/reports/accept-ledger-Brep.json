@@ -1,0 +1,26 @@
+{
+  "run_id": "acc-Brep",
+  "trials": 8,
+  "ledger_calls": 183,
+  "proxy_rows": 183,
+  "ledger": {
+    "input": 346159,
+    "cacheRead": 4290048,
+    "output": 96329,
+    "total": 4732536
+  },
+  "proxy": {
+    "input": 346159,
+    "cacheRead": 4290048,
+    "output": 96329,
+    "total": 4732536
+  },
+  "rel_diff": {
+    "input": 0.0,
+    "cacheRead": 0.0,
+    "output": 0.0,
+    "total": 0.0
+  },
+  "threshold": 0.05,
+  "pass": true
+}

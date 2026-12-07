@@ -95,14 +95,17 @@ PY
   homecheck)
     cd "$E26/harness2"; set --
     for role in $ROLES; do h="$FROZEN/B/$role"; [ -d "$h" ] || h=base
-      for d in "$ROLLOUTS"/wb-code-ag-B-"$role"__*; do set -- "$@" --trials "$d" --harness "$h"; done; done
+      for d in "$ROLLOUTS"/wb-code-ag-B-"$role"__* "$ROLLOUTS"/wb-code-ag-Brep-"$role"__*; do
+        [ -d "$d" ] && set -- "$@" --trials "$d" --harness "$h"; done; done
     for d in "$ROLLOUTS"/wb-code-ag-A-rerun__*; do set -- "$@" --trials "$d" --harness base; done
     .venv/bin/python -I "$T/home_check.py" "$@" --out "$OUT/home-check.json" ;;
   ledger)
     set --; for d in "$ROLLOUTS"/wb-code-ag-B-*; do set -- "$@" --trials "$d"; done
     python3 -I "$T/ledger_check.py" --usage "$OUT/usage.jsonl" --run-id acc-B "$@" --out "$OUT/ledger-B.json"
     set --; for d in "$ROLLOUTS"/wb-code-ag-A-rerun__*; do set -- "$@" --trials "$d"; done
-    python3 -I "$T/ledger_check.py" --usage "$OUT/usage.jsonl" --run-id acc-A "$@" --out "$OUT/ledger-A.json" ;;
+    python3 -I "$T/ledger_check.py" --usage "$OUT/usage.jsonl" --run-id acc-A "$@" --out "$OUT/ledger-A.json"
+    set --; for d in "$ROLLOUTS"/wb-code-ag-Brep-*; do [ -d "$d" ] && set -- "$@" --trials "$d"; done
+    python3 -I "$T/ledger_check.py" --usage "$OUT/usage.jsonl" --run-id acc-Brep "$@" --out "$OUT/ledger-Brep.json" ;;
   spend)
     cd "$E26/agh-src" && node_modules/.bin/tsx -e "
       import { readFileSync } from 'node:fs'

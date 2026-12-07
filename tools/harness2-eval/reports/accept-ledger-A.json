@@ -1,0 +1,26 @@
+{
+  "run_id": "acc-A",
+  "trials": 5,
+  "ledger_calls": 108,
+  "proxy_rows": 108,
+  "ledger": {
+    "input": 193858,
+    "cacheRead": 3106304,
+    "output": 53091,
+    "total": 3353253
+  },
+  "proxy": {
+    "input": 193858,
+    "cacheRead": 3106304,
+    "output": 53091,
+    "total": 3353253
+  },
+  "rel_diff": {
+    "input": 0.0,
+    "cacheRead": 0.0,
+    "output": 0.0,
+    "total": 0.0
+  },
+  "threshold": 0.05,
+  "pass": true
+}

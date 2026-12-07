@@ -1,0 +1,128 @@
+{
+  "rule": "D6: the last adopted harness of each role's dev stream; none -> B = A",
+  "order": {
+    "algo": [
+      "bug_fix-easy-filtered_relation_queryset_arg",
+      "bug_fix-medium-error_key_uses_data_key"
+    ],
+    "developer": [
+      "feature-medium-add_support_for_dependencies"
+    ],
+    "ops": [
+      "bug_fix-medium-matching_absolute_paths"
+    ],
+    "pm": [
+      "data_reporting-medium-audit_event_export",
+      "product_policy-medium-seat_limit_policy"
+    ],
+    "qa": [
+      "testing-medium-option_resolution",
+      "testing-hard-router_matching"
+    ]
+  },
+  "order_sha256": "4c1680520774f7ada6a731ee6fb4f5389a0fd073816e75f2fa2308cbc1c176c6",
+  "roles": {
+    "algo": {
+      "b_equals_a": false,
+      "from_task": "bug_fix-medium-error_key_uses_data_key",
+      "source": "k1-ag/agg/algo/harnesses/bug_fix-medium-error_key_uses_data_key/harness",
+      "fingerprint": "ce83536fca48adfb",
+      "source_fingerprint": "ce83536fca48adfb",
+      "limits": {
+        "c1_bytes": 222,
+        "always_on_bytes": 222,
+        "c1_max": 8192,
+        "always_on_max": 24000
+      },
+      "files": {
+        "LongTermMEMORY.md": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "guardrails.md": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "skills/external-key-error-mapping/SKILL.md": "61447fef08d1e2638b9d0d571c01cac2e3578fb215e58516110b2fd62bda0489",
+        "systemprompt.md": "4db946d5ac17df44d09dba989ee9c28ada622bec875c87d64c8c70e3b78ec81e",
+        "tool_descriptions/tool_guidance.md": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    },
+    "developer": {
+      "b_equals_a": false,
+      "from_task": "feature-medium-add_support_for_dependencies",
+      "source": "k1-ag/agg/developer/harnesses/feature-medium-add_support_for_dependencies/harness",
+      "fingerprint": "da36c09c00ba9cc3",
+      "source_fingerprint": "da36c09c00ba9cc3",
+      "limits": {
+        "c1_bytes": 1380,
+        "always_on_bytes": 1769,
+        "c1_max": 8192,
+        "always_on_max": 24000
+      },
+      "files": {
+        "LongTermMEMORY.md": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "guardrails.md": "bdd159a808cbf97f57c5628d84b7c6521c83dd5346564c59b8fe63176475ab36",
+        "skills/fastapi-route-dependencies/SKILL.md": "d3505ea2993a0a170a6fe705e1119a886dd27e2941b556c1ce588e212f1bd030",
+        "systemprompt.md": "cff80d87d1e621aad70c2b39b659d40c56755f64c6deb0f01dab75da94144ac8",
+        "tool_descriptions/tool_guidance.md": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    },
+    "ops": {
+      "b_equals_a": false,
+      "from_task": "bug_fix-medium-matching_absolute_paths",
+      "source": "k1-ag/agg/ops/harnesses/bug_fix-medium-matching_absolute_paths/harness",
+      "fingerprint": "3fdb9cb4c15278c9",
+      "source_fingerprint": "3fdb9cb4c15278c9",
+      "limits": {
+        "c1_bytes": 1049,
+        "always_on_bytes": 1049,
+        "c1_max": 8192,
+        "always_on_max": 24000
+      },
+      "files": {
+        "LongTermMEMORY.md": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "guardrails.md": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "skills/repo-bugfix/SKILL.md": "8a0e54b6a66f2c8447cc6d2b2d43f20cb09362afc26686405970282435e6d9f1",
+        "systemprompt.md": "ebfb8a6f4b5304c232ccc42e2c0e65a9b1b11cd401d419eadd37f05afdd49135",
+        "tool_descriptions/tool_guidance.md": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    },
+    "pm": {
+      "b_equals_a": false,
+      "from_task": "product_policy-medium-seat_limit_policy",
+      "source": "k1-ag/agg/pm/harnesses/product_policy-medium-seat_limit_policy/harness",
+      "fingerprint": "2fca2d4b31f8c732",
+      "source_fingerprint": "2fca2d4b31f8c732",
+      "limits": {
+        "c1_bytes": 1058,
+        "always_on_bytes": 1058,
+        "c1_max": 8192,
+        "always_on_max": 24000
+      },
+      "files": {
+        "LongTermMEMORY.md": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "guardrails.md": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "scripts/verify_decisions.py": "9955805c4e259f712a4a4faa9bf8fc00c7af4b99d9db2453d85608ff2a3818e0",
+        "skills/seat-limit-policy/SKILL.md": "f05e2f1fd657ba91ea0e5903e3f82361da5cbf8b6e7687064f15234528c2d7de",
+        "systemprompt.md": "30a607840a32ed8b8697c8cb4b1d5ff319c5c1f054ad4f58219058fbac2a2e04",
+        "tool_descriptions/tool_guidance.md": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    },
+    "qa": {
+      "b_equals_a": false,
+      "from_task": "testing-hard-router_matching",
+      "source": "k1-ag/agg/qa/harnesses/testing-hard-router_matching/harness",
+      "fingerprint": "02b71e798b24d184",
+      "source_fingerprint": "02b71e798b24d184",
+      "limits": {
+        "c1_bytes": 141,
+        "always_on_bytes": 141,
+        "c1_max": 8192,
+        "always_on_max": 24000
+      },
+      "files": {
+        "LongTermMEMORY.md": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "guardrails.md": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "scripts/check_test_change.py": "02e626ad5f78a868ae2e35a0a64f0e2aa88d3c34751f9cec54f58d83f43945f5",
+        "skills/regression-test-authoring/SKILL.md": "fdb0b0a731f0fce63ec344c261b67b7819a47a68ae22978d5dd99caa2be7c21f",
+        "systemprompt.md": "a1d74d9a4cad010b129fdf17dd6cf10f774d6a01e058d85c94905f99d5eda211",
+        "tool_descriptions/tool_guidance.md": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    }
+  }
+}

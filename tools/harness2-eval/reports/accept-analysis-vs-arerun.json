@@ -1,0 +1,379 @@
+{
+  "void": false,
+  "voidReasons": [],
+  "verdict": "fail",
+  "main": {
+    "tasks": 5,
+    "estimate": -0.022,
+    "ci95": [
+      -0.35,
+      0.235
+    ],
+    "perTask": [
+      {
+        "task": "model_evaluation-hard-ranking_metrics",
+        "role": "algo",
+        "off": 0.538,
+        "on": 0.846,
+        "diff": 0.308
+      },
+      {
+        "task": "bug_fix-easy-a_crash_in_local",
+        "role": "developer",
+        "off": 1,
+        "on": 0.333,
+        "diff": -0.667
+      },
+      {
+        "task": "feature-easy-add_python_dotenv_disabled",
+        "role": "ops",
+        "off": 0.75,
+        "on": 1,
+        "diff": 0.25
+      },
+      {
+        "task": "product_policy-medium-refund_policy",
+        "role": "pm",
+        "off": 0.769,
+        "on": 0.769,
+        "diff": 0
+      },
+      {
+        "task": "tool_behavior-hard-testing_and_automation",
+        "role": "qa",
+        "off": 1,
+        "on": 1,
+        "diff": 0
+      }
+    ]
+  },
+  "excludedTasks": [
+    "model_evaluation-hard-multiclass_report",
+    "feature-medium-humanize_metric_for_converting",
+    "feature-easy-dictofitems_type_for_configura",
+    "product_analytics-hard-ab_test_analysis",
+    "testing-medium-format_errors"
+  ],
+  "byRole": {
+    "algo": {
+      "tasks": 1,
+      "estimate": 0.308,
+      "ci95": null,
+      "perTask": [
+        {
+          "task": "model_evaluation-hard-ranking_metrics",
+          "role": "algo",
+          "off": 0.538,
+          "on": 0.846,
+          "diff": 0.308
+        }
+      ]
+    },
+    "developer": {
+      "tasks": 1,
+      "estimate": -0.667,
+      "ci95": null,
+      "perTask": [
+        {
+          "task": "bug_fix-easy-a_crash_in_local",
+          "role": "developer",
+          "off": 1,
+          "on": 0.333,
+          "diff": -0.667
+        }
+      ]
+    },
+    "ops": {
+      "tasks": 1,
+      "estimate": 0.25,
+      "ci95": null,
+      "perTask": [
+        {
+          "task": "feature-easy-add_python_dotenv_disabled",
+          "role": "ops",
+          "off": 0.75,
+          "on": 1,
+          "diff": 0.25
+        }
+      ]
+    },
+    "pm": {
+      "tasks": 1,
+      "estimate": 0,
+      "ci95": null,
+      "perTask": [
+        {
+          "task": "product_policy-medium-refund_policy",
+          "role": "pm",
+          "off": 0.769,
+          "on": 0.769,
+          "diff": 0
+        }
+      ]
+    },
+    "qa": {
+      "tasks": 1,
+      "estimate": 0,
+      "ci95": null,
+      "perTask": [
+        {
+          "task": "tool_behavior-hard-testing_and_automation",
+          "role": "qa",
+          "off": 1,
+          "on": 1,
+          "diff": 0
+        }
+      ]
+    }
+  },
+  "subsets": {
+    "testOnlyRepo": {
+      "tasks": 3,
+      "estimate": -0.139,
+      "ci95": [
+        -0.667,
+        0.25
+      ],
+      "perTask": [
+        {
+          "task": "bug_fix-easy-a_crash_in_local",
+          "role": "developer",
+          "off": 1,
+          "on": 0.333,
+          "diff": -0.667
+        },
+        {
+          "task": "feature-easy-add_python_dotenv_disabled",
+          "role": "ops",
+          "off": 0.75,
+          "on": 1,
+          "diff": 0.25
+        },
+        {
+          "task": "tool_behavior-hard-testing_and_automation",
+          "role": "qa",
+          "off": 1,
+          "on": 1,
+          "diff": 0
+        }
+      ]
+    },
+    "withoutNearDuplicates": {
+      "tasks": 5,
+      "estimate": -0.022,
+      "ci95": [
+        -0.35,
+        0.235
+      ],
+      "perTask": [
+        {
+          "task": "model_evaluation-hard-ranking_metrics",
+          "role": "algo",
+          "off": 0.538,
+          "on": 0.846,
+          "diff": 0.308
+        },
+        {
+          "task": "bug_fix-easy-a_crash_in_local",
+          "role": "developer",
+          "off": 1,
+          "on": 0.333,
+          "diff": -0.667
+        },
+        {
+          "task": "feature-easy-add_python_dotenv_disabled",
+          "role": "ops",
+          "off": 0.75,
+          "on": 1,
+          "diff": 0.25
+        },
+        {
+          "task": "product_policy-medium-refund_policy",
+          "role": "pm",
+          "off": 0.769,
+          "on": 0.769,
+          "diff": 0
+        },
+        {
+          "task": "tool_behavior-hard-testing_and_automation",
+          "role": "qa",
+          "off": 1,
+          "on": 1,
+          "diff": 0
+        }
+      ]
+    }
+  },
+  "regressions": [
+    {
+      "task": "bug_fix-easy-a_crash_in_local",
+      "role": "developer",
+      "a": 1,
+      "b": 0.333,
+      "diff": -0.667
+    }
+  ],
+  "aa": {
+    "tasks": 5,
+    "estimate": 0,
+    "ci95": [
+      0,
+      0
+    ],
+    "perTask": [
+      {
+        "task": "model_evaluation-hard-ranking_metrics",
+        "role": "algo",
+        "off": 0.538,
+        "on": 0.538,
+        "diff": 0
+      },
+      {
+        "task": "bug_fix-easy-a_crash_in_local",
+        "role": "developer",
+        "off": 1,
+        "on": 1,
+        "diff": 0
+      },
+      {
+        "task": "feature-easy-add_python_dotenv_disabled",
+        "role": "ops",
+        "off": 0.75,
+        "on": 0.75,
+        "diff": 0
+      },
+      {
+        "task": "product_policy-medium-refund_policy",
+        "role": "pm",
+        "off": 0.769,
+        "on": 0.769,
+        "diff": 0
+      },
+      {
+        "task": "tool_behavior-hard-testing_and_automation",
+        "role": "qa",
+        "off": 1,
+        "on": 1,
+        "diff": 0
+      }
+    ]
+  },
+  "flips": [],
+  "flipThreshold": 0.05,
+  "cost": {
+    "a": {
+      "meanCostUsd": 0.0656,
+      "meanTokens": {
+        "input": 38771.6,
+        "output": 10618.2,
+        "cacheRead": 621260.8
+      }
+    },
+    "b": {
+      "meanCostUsd": 0.0696,
+      "meanTokens": {
+        "input": 41827,
+        "output": 12091.5,
+        "cacheRead": 643046.4
+      }
+    },
+    "aRerun": {
+      "meanCostUsd": 0.0656,
+      "meanTokens": {
+        "input": 38771.6,
+        "output": 10618.2,
+        "cacheRead": 621260.8
+      }
+    },
+    "paired": {
+      "aCost": 0.0656,
+      "bCost": 0.0454
+    }
+  },
+  "unscored": {
+    "a": {
+      "rows": 5,
+      "count": 0,
+      "share": 0,
+      "tasks": [],
+      "gate": {
+        "value": 0,
+        "threshold": 0.1,
+        "pass": true
+      }
+    },
+    "b": {
+      "rows": 14,
+      "count": 0,
+      "share": 0,
+      "tasks": [],
+      "gate": {
+        "value": 0,
+        "threshold": 0.1,
+        "pass": true
+      }
+    },
+    "aRerun": {
+      "rows": 5,
+      "count": 0,
+      "share": 0,
+      "tasks": [],
+      "gate": {
+        "value": 0,
+        "threshold": 0.1,
+        "pass": true
+      }
+    }
+  },
+  "infra": {
+    "a": [],
+    "b": [
+      {
+        "task": "bug_fix-easy-a_crash_in_local",
+        "error": " agent exit 137",
+        "reason": null
+      },
+      {
+        "task": "feature-easy-add_python_dotenv_disabled",
+        "error": " agent exit 137",
+        "reason": null
+      },
+      {
+        "task": "feature-easy-dictofitems_type_for_configura",
+        "error": " agent exit 137",
+        "reason": null
+      },
+      {
+        "task": "tool_behavior-hard-testing_and_automation",
+        "error": " agent exit 137",
+        "reason": null
+      }
+    ],
+    "aRerun": []
+  },
+  "gates": {
+    "main": {
+      "value": -0.35,
+      "threshold": 0,
+      "pass": false
+    },
+    "regressions": {
+      "value": 1,
+      "threshold": 1,
+      "pass": true
+    },
+    "aa": {
+      "value": [
+        0,
+        0
+      ],
+      "threshold": 0,
+      "pass": true
+    },
+    "cost": {
+      "value": 0.6923298047333586,
+      "threshold": 1.3,
+      "pass": true
+    }
+  }
+}
