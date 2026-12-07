@@ -22,8 +22,8 @@ import {
   checkReservationScopes,
   inheritAncestorScopeIds,
 } from '@agnes/core-ledger/log/child-budget'
+import { CHILD_CONTROL_FORMAT, insertChildSession, parseTask } from './child-session-create.js'
 
-const CHILD_CONTROL_FORMAT = 4
 /** Active states a live child may sit in without writing: they take a fan-out slot regardless. */
 const UNLEASED = ['creating', 'ready'] as const
 /**
@@ -84,44 +84,6 @@ function parseWorkspace(row: WorkspaceRow | undefined): PlannedWorkspace | null 
 
 const TASK_SELECT =
   'SELECT t.*, s.boundary_seq AS boundary_seq FROM child_tasks t LEFT JOIN sessions s ON s.session_key = t.child_key'
-
-function parseTask(row: Record<string, unknown>, unboundedFloorMicro?: bigint): ChildTaskRecord {
-  const deferredFact = row.deferred_fact
-    ? (JSON.parse(String(row.deferred_fact)) as DeferredChildFact)
-    : undefined
-  const cancelledFact = row.cancelled_fact
-    ? (JSON.parse(String(row.cancelled_fact)) as CancelledChildFact)
-    : undefined
-  return {
-    childKey: String(row.child_key),
-    creationId: String(row.creation_id),
-    attemptId: String(row.attempt_id),
-    creationPhase: row.creation_phase as ChildTaskRecord['creationPhase'],
-    creationRevision: Number(row.creation_revision),
-    attemptStartedAt: Number(row.attempt_started_at),
-    ...(deferredFact ? { deferredFact } : {}),
-    ...(cancelledFact ? { cancelledFact } : {}),
-    parentKey: String(row.parent_key),
-    rootTaskId: String(row.root_task_id),
-    runtimeOwnerSessionKey: String(row.runtime_owner),
-    kind: row.kind as ChildTaskRecord['kind'],
-    generationDepth: Number(row.generation_depth),
-    generationLimit: Number(row.generation_limit),
-    boundarySeq: Number(row.boundary_seq ?? 0),
-    inputHash: String(row.input_hash),
-    inputText: String(row.input_text ?? ''),
-    cwd: String(row.cwd),
-    actorId: String(row.actor_id),
-    budgetScopeId: String(row.budget_scope_id),
-    ancestorScopeIds: JSON.parse(String(row.ancestor_scope_ids)) as string[],
-    ...(unboundedFloorMicro !== undefined ? { unboundedFloorMicro } : {}),
-    workspaceId: row.workspace_id === null ? null : String(row.workspace_id),
-    isolation: row.isolation as ChildTaskRecord['isolation'],
-    state: row.state as ChildTaskRecord['state'],
-    stateRevision: Number(row.state_revision),
-    controlFormat: Number(row.control_format),
-  }
-}
 
 function creationCasError(input: ChildCreationCasInput): CoreError {
   return new CoreError('E_CAS', 'child creation attempt changed', {
@@ -519,53 +481,7 @@ export function sqliteChildControl(
           throw new CoreError('E_STORAGE_FAULT', 'parent session missing', { parent: input.parentKey })
         if (q.session.get(input.childKey))
           throw new CoreError('E_STORAGE_FAULT', 'child key exists', { childKey: input.childKey })
-        q.insertChildSession.run(
-          input.childKey,
-          input.fresh ? null : input.parentKey,
-          input.fresh ? null : input.boundarySeq,
-          new Date().toISOString(),
-        )
-        let budgetScopeId = parentTask?.budgetScopeId ?? root.scopeId
-        if (input.childCapMicro !== null) {
-          budgetScopeId = `child:${input.childKey}`
-          q.insertScope.run(
-            budgetScopeId,
-            input.rootTaskId,
-            input.childKey,
-            parentTask?.budgetScopeId ?? root.scopeId,
-            input.childCapMicro.toString(),
-            '0',
-            '0',
-          )
-          ancestorScopeIds.push(budgetScopeId)
-        }
-        q.insertTask.run(
-          input.childKey,
-          input.creationId,
-          input.parentKey,
-          input.rootTaskId,
-          parentTask?.runtimeOwnerSessionKey ?? input.runtimeOwnerSessionKey,
-          input.kind,
-          input.generationDepth,
-          input.generationLimit,
-          input.inputHash,
-          input.inputText,
-          input.cwd,
-          input.actorId,
-          budgetScopeId,
-          JSON.stringify(ancestorScopeIds),
-          input.workspaceId,
-          input.isolation,
-          'creating',
-          1,
-          CHILD_CONTROL_FORMAT,
-          input.attemptId ?? `legacy:${input.writerRunId}`,
-          'creating',
-          1,
-          input.attemptStartedAt ?? clock(),
-          null,
-          null,
-        )
+        insertChildSession(q, input, parentTask, root.scopeId, ancestorScopeIds, clock)
         if (budgetCheck.grantedFloorMicro !== undefined)
           saveSqliteUnboundedFloor(db, input.childKey, budgetCheck.grantedFloorMicro)
         q.insertWs.run(input.workspaceId, input.childKey, input.isolation, input.cwd, 'planned')

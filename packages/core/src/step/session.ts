@@ -31,7 +31,7 @@ import {
 import { ToolPolicyRegistry, ToolRuntimeRegistry } from '@agnes/core-effects/effects/tool-providers'
 import type { SeamRuntime } from '@agnes/core-effects/effects/wrap'
 import type { InvariantRegistry } from '@agnes/core-ledger/invariants/registry'
-import { scanAll, scanPages } from '@agnes/core-ledger/log/scan-pages'
+import { scanPages } from '@agnes/core-ledger/log/scan-pages'
 import type { AppendOptions, SessionLogImpl, Timers } from '@agnes/core-ledger/log/session-log'
 import { SCAN_PAGE_MAX, type ScanQuery } from '@agnes/core-ledger/log/storage'
 import {
@@ -62,7 +62,7 @@ import {
 import { fillInlineNodes, fillInlinePage } from '@agnes/core-ledger/project/ui-inline-slots'
 import { fillLiveSlots } from '@agnes/core-ledger/project/ui-live-slots'
 import { contextTokensAtCut, projectUsage } from '@agnes/core-ledger/project/usage'
-import type { Inbox, InboxItem } from '@agnes/core-ledger/reduce/shapes'
+import type { Inbox } from '@agnes/core-ledger/reduce/shapes'
 import { type EffectTree, effectTree, MAINTENANCE_LANE } from '@agnes/core-ledger/reduce/state'
 import { currentOp, type StateTracker } from '@agnes/core-ledger/reduce/tracker'
 import type {
@@ -87,7 +87,6 @@ import { ProviderError } from '@agnes/extension-api'
 import type {
   Actor,
   ApprovalMode,
-  ContentBlock,
   ExecutionDomain,
   InferenceEvent,
   ModelRecord,
@@ -101,14 +100,10 @@ import type {
   UITurn,
 } from '@agnes/protocol'
 import {
-  MAX_FRAME_BYTES,
-  modelImageInputError,
   UI_HISTORY_DEFAULT_LIMIT,
   UI_OPENING_DEFAULT_MAX_NODES,
   UI_PROJECTION_DEFAULT_MAX_BYTES,
-  validateAgainst,
 } from '@agnes/protocol'
-import { SystemInput as SystemInputSchema } from '@agnes/protocol/gen/session-v1'
 import { bestEffort, quietly } from '../best-effort.js'
 import { forgetIdleChild, idleChildReady } from '../child/idle-retirement.js'
 import {
@@ -149,7 +144,6 @@ import type { RefinementTriggerSink } from '../refinement/triggers.js'
 import { ResourceRegistry } from '../registry/resources.js'
 import { ToolRegistryView } from '../registry/tool-allow.js'
 import type { RegistrySnapshot, ToolRegistry, ToolSource } from '../registry/tools.js'
-import { commitSessionAttachments, queuedInputSizeFloor } from '../request/attachment-admission.js'
 import type { PromptSection } from '../request/contribute.js'
 import { mergeContributions } from '../request/contribute.js'
 import type { ContractRef, DeriveOutput, RequestHeaderData } from '../request/derive.js'
@@ -158,7 +152,6 @@ import { createEnvelopeCache, type EnvelopeCache } from '../request/envelope-cac
 import { type EnvelopeEpochs, nonceFor, recordHeader } from '../request/envelope-epochs.js'
 import type { RequestBody as MintedRequestBody } from '../request/mint.js'
 import { composeSystemPrompt, type PinnedSystemPrompt } from '../request/system-prompt.js'
-import { validateUserMessageImages } from '../request/user-message-images.js'
 import type {
   CurrentRuntimeLookup,
   RuntimePromptPreload,
@@ -185,6 +178,7 @@ import { compactionSettingsFor, contextWindowFor } from './gate.js'
 import { createChildTraceCache, exportVerifiedRlaf } from './history.js'
 import { claimFrom, type EnqueueMsg, inboxEvent, inputTainted, TRIGGER } from './inbox.js'
 import { discloseTools, resolveModel, runInference } from './inference.js'
+import { enqueueInput, removeQueuedInput } from './input-admission.js'
 import { LoopScope, stepWithinLoopDeadline } from './loop-deadline.js'
 import { resolvedModelInput, supportsComputerUse, toolNamesForModel, toolsForModel } from './model-tools.js'
 import type { OperationCommon } from './operation-common.js'
@@ -202,20 +196,14 @@ import {
   type RunFailureSink,
   stepFailure,
 } from './run-failure.js'
+import { openCompactionTurn } from './session-compaction.js'
 import {
   permissionOperator,
   SessionPermissionAuthority,
   setSessionYolo,
 } from './session-permission-authority.js'
 import { invalidatePermissionProjection } from './session-permission-projection.js'
-import {
-  applyTurnCaps,
-  inboxOverrideEvents,
-  inboxTurnCaps,
-  rehydrateTurnCaps,
-  turnOverrideEvents,
-  validateTurnOverrides,
-} from './step-cap.js'
+import { applyTurnCaps, inboxTurnCaps, rehydrateTurnCaps, turnOverrideEvents } from './step-cap.js'
 import { sessionToolCatalog } from './tool-catalog.js'
 import { filteredTools, NO_TOOL_FILTER, type SessionToolFilter, setToolFilter } from './tool-filter.js'
 import { effectiveToolPolicy, sessionFloor } from './tool-policy.js'
@@ -1434,129 +1422,17 @@ export class SessionImpl {
    * enqueues drop one item, and one landing mid-transition shifts the sequence numbers the turn's
    * anchor and its tool arguments are addressed by.
    */
-  async enqueue(
+  enqueue(
     target: 'next-turn' | 'next-step',
     msg: EnqueueMsg,
     options: { dedupeByCommandId?: boolean; skipIf?: () => boolean | Promise<boolean> } = {},
   ): Promise<Seq> {
-    let content: ContentBlock[]
-    const system = msg.system === undefined ? undefined : structuredClone(msg.system)
-    try {
-      content = structuredClone(msg.content)
-    } catch (error) {
-      return Promise.reject(error)
-    }
-    if (system !== undefined) {
-      if (msg.origin !== 'system' || !validateAgainst(SystemInputSchema, system).ok)
-        throw new CoreError('E_ENVELOPE', 'structured system input requires platform provenance')
-    }
-    if (target === 'next-step' || msg.kind === 'steer') await this.controls.require('steer', msg.actor)
-    return this.locked(async () => {
-      // Backend lifecycle checks must share the inbox writer lock with result collection.
-      if (this.closingOrClosed) throw new CoreError('E_CLOSED', 'session closed')
-      if (await options.skipIf?.()) return this.lastSeq
-      if (options.dedupeByCommandId) {
-        if (!msg.commandId) throw new CoreError('E_ENVELOPE', 'input deduplication requires commandId')
-        const rows = await scanAll((query) => this.scan(query), {
-          type: 'inbox',
-          lane: this.lane,
-          toSeq: this.lastSeq,
-        })
-        const original = rows.find(
-          (row) =>
-            row.origin === 'system' &&
-            row.trust === 'trusted' &&
-            (row.data as Inbox | null)?.items.some((item) => item.commandId === msg.commandId),
-        )
-        if (original) return original.seq
-      }
-      validateTurnOverrides(msg, target)
-      const cur = (this.latest('inbox') as Inbox | undefined) ?? { items: [] }
-      const oversized = () =>
-        new CoreError(
-          'E_ENVELOPE',
-          'Queued inputs are too large. Wait for a pending message to finish or remove one before sending more attachments.',
-        )
-      // String lengths are a conservative UTF-8/JSON lower bound. Refuse a known-oversized
-      // inbox before decoding large media or allocating its entire serialized frame.
-      if (queuedInputSizeFloor([...cur.items, { content }], MAX_FRAME_BYTES - 4096) > MAX_FRAME_BYTES - 4096)
-        throw oversized()
-      validateUserMessageImages(content)
-      if (content.some((block) => block.type === 'image')) {
-        const target = resolveModel(this, 'primary')
-        const model = this.d.provider.models().find((m) => m.route === target.route && m.id === target.model)
-        const error = modelImageInputError(model, [{ content }])
-        if (error) throw new CoreError('E_ENVELOPE', error)
-      }
-      if (msg.ifEmpty && cur.items.length)
-        throw new CoreError('E_RELATION', 'continuation input competed with pending input')
-      // Completion and admission share this lock. A late steer has the same next-turn
-      // destination as one carried by endTurn; stopped or failed turns stay untouched.
-      const [end] =
-        target === 'next-step' && !this.op()
-          ? await this.scan({ type: 'turn/end', order: 'desc', limit: 1, lane: this.lane })
-          : []
-      const completed = (end?.data as { reason?: TurnEndReason } | undefined)?.reason === 'completed'
-      return commitSessionAttachments(this, content, msg.signal, async (content) => {
-        const item: InboxItem = {
-          itemId: this.d.ids.requestId(),
-          target: completed ? 'next-turn' : target,
-          content,
-          actor: msg.actor,
-          enqueuedAt: new Date(this.d.clock()).toISOString(),
-          ...(msg.commandId ? { commandId: msg.commandId } : {}),
-          ...(msg.admissionId ? { admissionId: msg.admissionId } : {}),
-          kind: msg.kind ?? (target === 'next-turn' ? 'prompt' : 'steer'),
-          ...(system ? { system } : {}),
-          ...(msg.titleLocale ? { titleLocale: msg.titleLocale } : {}),
-          trust: msg.origin === 'system' ? 'untrusted' : (msg.trust ?? 'trusted'),
-          ...(msg.origin ? { origin: msg.origin } : {}),
-        }
-        const nextInbox = inboxEvent(this.lane, this.d.actor, { items: [...cur.items, item] })
-        if (encoder.encode(JSON.stringify(nextInbox)).byteLength > MAX_FRAME_BYTES - 4096) throw oversized()
-        // Queuing input is the one write let through while the history is still being verified.
-        const r = await this.d.log.append(
-          [
-            nextInbox,
-            ...(item.kind === 'steer'
-              ? [this.controls.fact('steer', 'queued', msg.actor, { itemId: item.itemId })]
-              : []),
-            ...inboxOverrideEvents(this.d.actor, item.itemId, msg, this.d.clock()),
-          ],
-          { beforeFullVerify: 'allow' },
-        )
-        return r.firstSeq
-      })
-    })
+    return enqueueInput(this, target, msg, options)
   }
 
   /** Withdraw unclaimed input under the same lock as enqueue and delivery. */
   removeQueuedInput(itemId: string, by: Actor, admissionId: string): Promise<Seq> {
-    return this.locked(async () => {
-      const inbox = (this.latest('inbox') as Inbox | undefined) ?? { items: [] }
-      if (!inbox.items.some((item) => item.itemId === itemId)) {
-        await this.d.log.append([
-          this.controls.fact('steer', 'refused', by, {
-            itemId,
-            admissionId,
-            operation: 'withdraw',
-            reason: 'QUEUED_INPUT_GONE',
-          }),
-        ])
-        throw new CoreError('E_RELATION', 'queued input is no longer pending', { itemId })
-      }
-      const written = await this.d.log.append(
-        [
-          inboxEvent(this.lane, this.d.actor, {
-            items: inbox.items.filter((item) => item.itemId !== itemId),
-          }),
-          this.ev('x/core/queued-input-removed', { itemId, admissionId, by }, { ignorable: true }),
-          this.controls.fact('steer', 'withdrawn', by, { itemId, admissionId }),
-        ],
-        { beforeFullVerify: 'allow' },
-      )
-      return written.firstSeq
-    })
+    return removeQueuedInput(this, itemId, by, admissionId)
   }
 
   /** Atomically prioritize existing input and cancel the current turn; wait for its drain before resuming. */
@@ -1708,59 +1584,7 @@ export class SessionImpl {
     if (input.instructions !== undefined && input.instructions.length > 4096)
       throw new CoreError('E_ENVELOPE', 'manual compaction instructions are too long')
     await this.restoreGrants()
-    const turn = this.lastTurnNumber() + 1
-    const command = input.instructions ? `/compact ${input.instructions}` : '/compact'
-    const seqs = await this.transition(
-      [
-        this.ev(
-          'user/message',
-          { content: [{ type: 'text', text: command }], kind: 'steer' },
-          { origin: 'principal', trust: 'trusted', actor: input.actor },
-        ),
-        this.ev('turn/start', {
-          turn,
-          trigger: 'steer',
-        }),
-        this.ev(
-          'x/core/manual-compaction',
-          {
-            admissionId: input.admissionId,
-            ...(input.instructions ? { instructions: input.instructions } : {}),
-          },
-          { ignorable: true },
-        ),
-      ],
-      (_cur, nextSeq) => {
-        const checkpoint = {
-          kind: 'checkpoint' as const,
-          continuation: 'may_finish' as const,
-          triggerSeq: nextSeq,
-        }
-        return withPhase(
-          newOpState(
-            {
-              turn,
-              lane: this.lane,
-              acceptedAt: new Date(this.d.clock()).toISOString(),
-              triggerSeq: nextSeq,
-              presetName: this.preset.name,
-              profileHash: this.d.resolvedProfileHash,
-              depthLimit: this.preset.depthLimit,
-            },
-            nextSeq,
-          ),
-          {
-            kind: 'compaction',
-            reason: 'requested',
-            resumeAfter: checkpoint,
-            ...(input.instructions ? { plan: { customInstructions: input.instructions } } : {}),
-          },
-        )
-      },
-    )
-    this.hooks.resetTurn?.()
-    this.turn = this.freshTurn()
-    return seqs[2] as Seq
+    return openCompactionTurn(this, input)
   }
 
   /**

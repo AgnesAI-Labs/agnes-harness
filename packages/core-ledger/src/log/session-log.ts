@@ -1,21 +1,29 @@
+import {
+  AppendGate,
+  type AppendOptions,
+  checkAppendCommit,
+  type OpenLogOptions,
+  prepareAppend,
+  type Timers,
+  verifyAppendHistory,
+} from './append-gate.js'
+
+export type { AppendedExtra, AppendOptions, OpenLogOptions, Timers } from './append-gate.js'
 export { createBackgroundAppendAuthority } from './background-authority.js'
 
 import {
-  type Clock,
   CoreError,
   type Event,
   type EventInput,
-  type IdMinter,
   LEDGER_FORMAT_VERSION,
   ledgerFormatError,
-  type PreparedEvent,
   type Seq,
   type SessionKey,
 } from '@agnes/core-common/types'
-import { describeValidationErrors, type ThinkingLevel, validateOpState } from '@agnes/protocol'
-import { DeliveryMarkerIndex, withoutInlineMarkers } from './delivery-marker.js'
+import type { ThinkingLevel } from '@agnes/protocol'
+import { DeliveryMarkerIndex } from './delivery-marker.js'
 import { forkInto, verifiedRange } from './fork-log.js'
-import { type ForkBase, forkChecks, seededLogs } from './fork-seed.js'
+import { type ForkBase, seededLogs } from './fork-seed.js'
 import {
   type FullVerifyReport,
   verifyCheckpointHistory,
@@ -30,73 +38,15 @@ import {
 } from './integrity.js'
 import {
   type CommitReceipt,
-  type IntegrityCommit,
-  type OpWrite,
   RegisterMap,
   type RegisterRow,
   registerKey,
   type ScanQuery,
   type StorageAdapter,
 } from './storage.js'
-import { prepareEvents } from './validate.js'
 import { makeVerifiedHead } from './verified-head.js'
 
 export type { FullVerifyReport } from './history-verification.js'
-
-export type AppendOptions = {
-  /** Internal per-invocation writer claim, never serialized or exposed to extensions. */
-  backgroundAuthority?: object
-  /** Backend command authority recheck after queued writes, immediately before storage commit. */
-  beforeCommit?: () => void | Promise<void>
-  /** Synchronous authority fence after async rechecks, with no await before commit admission. */
-  commitCheck?: () => void
-
-  expectedRegisterSeq?: { register: string; key: string; seq: Seq | null }
-  refineCaller?: boolean
-  /** The program counter of one lane, committed as a register cell at the seq of the batch's last row. */
-  opState?: OpWrite
-  /** Refuse a pending evidence write when the caller already holds its own writer lock. */
-  beforeFullVerify?: 'allow' | 'refuse'
-}
-
-/** What one committed batch carried besides its rows. */
-export type AppendedExtra = {
-  /** One entry per event; implementers may ignore it. */
-  integrity?: readonly IntegrityCommit[]
-  /** The program-counter cell this batch wrote, when it wrote one. */
-  op?: OpWrite
-}
-
-/** Injectable timer pair, so lease renewal can be driven by hand in tests. */
-export type Timers = {
-  setTimeout(fn: () => void, ms: number): unknown
-  clearTimeout(handle: unknown): void
-}
-
-export type OpenLogOptions = {
-  storage: StorageAdapter
-  key: SessionKey
-  writerRunId: string
-  ttlMs: number
-  ids: IdMinter
-  clock: Clock
-  timers?: Timers
-  /** `op` is the program-counter cell the batch will write, when it writes one. */
-  relationCheck?: (
-    events: PreparedEvent[],
-    log: SessionLogImpl,
-    op: OpWrite | undefined,
-    backgroundAuthority?: object,
-  ) => void
-  onAppended?: (events: Event[], extra: AppendedExtra) => void
-  /** Folds open-time checked pages in order; the prefix remains provisional until fullVerified(). */
-  verification?: import('./integrity.js').VerificationOptions
-  replay?: {
-    page(events: Event[]): void
-  }
-  /** Called once per background full verification, including the one started on open. */
-  onFullVerify?: (r: FullVerifyReport) => void
-}
 
 /** What opening a session did, for diagnostics and tests: sizes carry no content. */
 export type SessionOpenStats = {
@@ -197,7 +147,7 @@ export class SessionLogImpl {
   // Appends are serialized through a promise chain rather than run concurrently: seq assignment and
   // the register cache update must observe each batch in commit order. close() awaits the chain,
   // which is what "drain the appends already admitted" means.
-  private drain: Promise<void> = Promise.resolve()
+  private readonly appendGate = new AppendGate()
   private timer: unknown
   /** Work outside any turn that still needs the lease kept, such as a background model call. */
   private renewalHolds = 0
@@ -697,55 +647,19 @@ export class SessionLogImpl {
 
   async append(tx: EventInput[], opts: AppendOptions = {}): Promise<{ firstSeq: Seq; seqs: Seq[] }> {
     this.guard()
-    // Decisions and final verifier conclusions attest history; ordinary execution remains available.
-    const attests = tx.some(attestsHistory)
-    if (attests) {
-      if (opts.beforeFullVerify === 'refuse') {
-        if (!this.historyVerified)
-          throw new CoreError(
-            'E_LANE_BUSY',
-            'verifying history; retry the evidence operation after verification',
-          )
-      } else await this.fullVerified()
-    }
-    // No closed row is written with a delivery marker inline; see delivery-marker.ts.
-    const events = prepareEvents(withoutInlineMarkers(tx), {
-      ids: this.o.ids,
-      clock: this.o.clock,
-      refineCaller: opts.refineCaller === true,
-    })
-    const op = opts.opState
-    if (op) {
-      const checked = validateOpState(op.data)
-      if (!checked.ok)
-        throw new CoreError('E_ENVELOPE', describeValidationErrors(checked.errors), {
-          errors: checked.errors,
-        })
-    }
-    this.o.relationCheck?.(events, this, op, opts.backgroundAuthority)
-    let release!: () => void
-    const gate = new Promise<void>((res) => {
-      release = res
-    })
-    const prev = this.drain
-    this.drain = prev.then(() => gate)
+    const verification = verifyAppendHistory(this, tx, opts)
+    if (verification) await verification
+    const { events, op } = prepareAppend(this, this.o, tx, opts)
+    const { previous, release } = this.appendGate.enter()
     try {
-      await prev
+      await previous
       // The fault seal is re-checked here, not only on entry: a batch that queued behind an earlier
       // one must not reach storage if that earlier batch sealed the session while this one waited.
       // `closed` is deliberately not re-checked, because close() promises to drain what it admitted.
       this.sealCheck()
       this.o.relationCheck?.(events, this, op, opts.backgroundAuthority)
       if (opts.beforeCommit) await opts.beforeCommit()
-      this.o.relationCheck?.(events, this, op, opts.backgroundAuthority)
-      this.sealCheck()
-      if (events.some(attestsHistory) && !this.historyVerified)
-        throw new CoreError(
-          'E_LANE_BUSY',
-          'verifying history; retry the evidence operation after verification',
-        )
-      opts.commitCheck?.()
-      forkChecks.get(this)?.()
+      checkAppendCommit(this, this.o, events, op, opts)
       let committed: CommitReceipt
       const stamped = events.map((e, i) => ({ ...e, seq: this.lastSeqValue + i + 1 }))
       const nextIntegrity = prepareIntegrity(this.o.key, stamped, this.integrityState)
@@ -828,14 +742,9 @@ export class SessionLogImpl {
    */
   async claimLease(): Promise<void> {
     this.guard()
-    let release!: () => void
-    const gate = new Promise<void>((res) => {
-      release = res
-    })
-    const prev = this.drain
-    this.drain = prev.then(() => gate)
+    const { previous, release } = this.appendGate.enter()
     try {
-      await prev
+      await previous
       this.sealCheck()
       const claimedAt = this.o.clock()
       const claim = { ttlMs: this.o.ttlMs, expectedLastSeq: this.lastSeqValue }
@@ -953,25 +862,11 @@ export class SessionLogImpl {
     this.observers.clear()
     this.faultListeners.clear()
     this.timers().clearTimeout(this.timer)
-    await this.drain.catch(() => undefined)
+    await this.appendGate.drain.catch(() => undefined)
     // Never publish a checkpoint for a background verification cancelled by close.
     await this.fullVerifyPromise.catch(() => undefined)
     await this.writeHead().catch(() => undefined)
     await this.checkpointOperations
     if (release) await this.o.storage.release(this.o.key, this.o.writerRunId)
   }
-}
-
-/** Evidence-bearing decisions, permission reviews and final gate verdicts use the same ledger fence. */
-function attestsHistory(event: EventInput): boolean {
-  if (event.type === 'verifier/signal') return (event.data as { scope?: unknown })?.scope === 'turn'
-  if (event.type === 'x/core/permission-auto-allowed') return true
-  if (event.type === 'x/approval/review') return true
-  if (event.register !== 'decision/state') return false
-  const data = event.data as {
-    result?: { reason?: string }
-    consumption?: unknown
-    invalidation?: unknown
-  } | null
-  return !data?.invalidation && (data?.result?.reason === 'answered' || !!data?.consumption)
 }
