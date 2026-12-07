@@ -56,6 +56,21 @@ describe.skipIf(process.platform === 'win32')('session shell jobs', () => {
       await handle.close()
     }
   })
+  it('treats EPERM after exit with no live group members as already gone', async () => {
+    const eperm = Object.assign(new Error('kill EPERM'), { code: 'EPERM' })
+    const signal = vi.spyOn(process, 'kill').mockImplementation(() => {
+      throw eperm
+    })
+    const handle = await legacyProcess(context(), ['sh', '-c', 'exit 0'], tmpdir())
+    try {
+      await expect(handle.exited).resolves.toEqual({ code: 0 })
+      await expect(handle.close()).resolves.toBeUndefined()
+      expect(signal).toHaveBeenCalledTimes(1)
+    } finally {
+      signal.mockRestore()
+      await handle.close().catch(() => undefined)
+    }
+  })
   it('does not signal a process group again after successfully killing it', async () => {
     const ctx = context()
     const handle = await legacyProcess(ctx, ['sh', '-c', 'sleep 30'], tmpdir())

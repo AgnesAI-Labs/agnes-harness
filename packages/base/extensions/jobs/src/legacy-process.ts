@@ -1,9 +1,62 @@
-import { spawn } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
+import { readdirSync, readFileSync } from 'node:fs'
 import { StringDecoder } from 'node:string_decoder'
 import type { SandboxProcess, ToolContext } from '@agnes/extension-api'
 
 /** How long output may still arrive after the shell exits, before a pipe held elsewhere is let go. */
 const OUTPUT_DRAIN_MS = 1_000
+
+/**
+ * Live (non-zombie, non-exiting) members of process group `pid`, including the leader if still live.
+ * Returns undefined when no process table can be read so genuine EPERM refusals stay fail-closed.
+ */
+function liveGroupMembers(pid: number): number | undefined {
+  try {
+    const entries = readdirSync('/proc')
+    let count = 0
+    let parsed = false
+    for (const entry of entries) {
+      if (!/^\d+$/.test(entry)) continue
+      let stat: string
+      try {
+        stat = readFileSync(`/proc/${entry}/stat`, 'utf8')
+      } catch {
+        continue
+      }
+      const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ')
+      const state = fields[0]
+      const pgid = Number(fields[2])
+      if (!Number.isFinite(pgid)) continue
+      parsed = true
+      if (pgid === pid && state !== 'Z' && state !== 'X') count++
+    }
+    if (parsed) return count
+  } catch {
+    /* non-/proc POSIX (macOS): fall through to ps */
+  }
+  try {
+    const table = execFileSync('/bin/ps', ['-axo', 'pid=,pgid=,stat='], {
+      encoding: 'utf8',
+      timeout: 2000,
+      maxBuffer: 4 * 1024 * 1024,
+    })
+    return table.split('\n').filter((row) => {
+      const [, group, state] = row.trim().split(/\s+/)
+      return Number(group) === pid && !state?.startsWith('Z') && !state?.includes('E')
+    }).length
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * ESRCH: no such group. macOS also answers EPERM for a group whose remaining members are all
+ * zombies or already exiting before launchd reaps them; confirm via process table (fail-closed).
+ */
+function groupAlreadyGone(pid: number, error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException).code
+  return code === 'ESRCH' || (code === 'EPERM' && liveGroupMembers(pid) === 0)
+}
 
 /** Compatibility for older Hosts: still goes through the public confine port. No PTY fallback. */
 export async function legacyProcess(
@@ -28,7 +81,7 @@ export async function legacyProcess(
       process.kill(-child.pid, signal)
     } catch (error) {
       // Once absent, this identity must never be signalled again after a delayed exit event.
-      if ((error as NodeJS.ErrnoException).code === 'ESRCH') killed = true
+      if (groupAlreadyGone(child.pid, error)) killed = true
       throw error
     }
     if (signal === 'SIGKILL') killed = true
@@ -52,7 +105,7 @@ export async function legacyProcess(
     try {
       signalGroup('SIGKILL')
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ESRCH') cleanupError = error as Error
+      if (!child.pid || !groupAlreadyGone(child.pid, error)) cleanupError = error as Error
     }
     // As the Host's process port does: a process that left the group (a daemon that called setsid)
     // can hold the pipes open for good, so a moment after the exit the process is reported ended and
@@ -116,7 +169,7 @@ export async function legacyProcess(
       try {
         if (!ended) signalGroup('SIGKILL')
       } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error
+        if (!child.pid || !groupAlreadyGone(child.pid, error)) throw error
       }
       const result = await exited
       if (result.error) throw result.error
