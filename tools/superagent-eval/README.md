@@ -118,3 +118,71 @@
 ## 6. SWE-bench（TC-29-01）
 
 见 `tools/swebench-eval/`：`pick_instances.py` 选题（规则固定，结果在 `selection/`），`run.sh` 直跑 10 题（`SWE_ENV` 指向网关 env 文件，只 source 不打印），`harness.sh` 跑官方 harness 4.1.0（`DOCKER_CONFIG` 指向空配置），`summarize.py` 汇总。冻结配置 `frozen-29-01.json`。
+
+## 7. 12 条隔离工单链（#29 第 576–580 行；Linux 在 Docker 中跑，Windows 由测试团队跑）
+
+脚本在 `chains/`。12 条链 = 6 类 × 每类 2 条，定义冻结在 `chains/chains.json`（消息原文、注入点、通过检查都在里面）。报告见 `chains/report.md`。
+
+| id | 类别 | 入口 | 注入 | 预期 / 通过检查 | 基线已知失败 |
+| --- | --- | --- | --- | --- | --- |
+| I01 | 首次安装 | 无 | 无 | 全新 home 自动装入 `file:./bundled-plugins/superagent`；未配置 180 s 内 0 会话、0 模型调用、0 次 gh 调用；配置后 setup.problem = null、GitHub 来源 ready | — |
+| I02 | 首次安装 | GitHub issue | 无 | 首装后第一单：1 工单、1 次运行、1 条分支 `agent/<名>-<工单 id 前 12 位>`、1 个 PR | — |
+| M01 | 消息派工 | 飞书私聊 | 无 | 1 工单 → 1 PR；同一对话追问不新开工单 | — |
+| M02 | 消息派工 | 飞书私聊 | 执行中（开 PR 前）停用再启用插件 | 仍是 1 工单、1 分支、1 个 PR | PR3（一单 3 个 PR） |
+| G01 | 代码仓事件 | GitHub issue | 无 | issue 下追加要求 → 同一 PR 多 1 个提交，0 新工单 | — |
+| G02 | 代码仓事件 | GitHub issue | worker 第一轮开始 4 s 后 SIGKILL 守护进程（推理中），5 s 后拉起 | 不需人工恢复就继续；1 分支、1 PR | P1 |
+| D01 | 重复投递 | GitHub issue + 评论 | 读到评论、结果交回后 0 s 崩溃（`flags/read`=0） | 这条评论 1 行 trigger、≤ 1 条回复、0 新工单 | — |
+| D02 | 重复投递 | PR 行内评论 + 编辑 | 同一评论经通知和 PR 轮询两路到达；随后编辑 | 1 行 trigger（编辑可再加 1 行）、同一 PR 多 1 个提交、0 新工单 / PR | — |
+| U01 | 未知结果 | GitHub issue | Superagent 回帖 POST 成功、结果返回前崩溃（`flags/reply`=pre） | 重启后先读再决定，每个回帖标记恰好 1 条；工单仍出 1 个 PR | — |
+| U02 | 未知结果 | GitHub issue | worker `gh pr create` 成功、结果返回前崩溃（`flags/prcreate`=pre） | 恰好 1 个 PR；重启后任何写之前先读；工单继续 | P2 |
+| W01 | Windows 路径差异 | GitHub issue | 工单目录根 = `/home/sa/工单 目录/Work Tree` | clone、测试、推送、PR 都正常；目录在该根下；分支名 ASCII | — |
+| W02 | Windows 路径差异 | GitHub issue | 需求里新建 `docs/使用 指南/快速 开始.md`，并用小写 `readme.md` 指代 README | PR 恰好改 `README.md` 与新增 `docs/使用 指南/快速 开始.md`（不新建 `readme.md`） | — |
+
+每条链都检查的断言（`check_chain.py`）：一单一执行（工单数、分支数、自有 PR 数）；成果归属（链期间所有新分支 / PR 都属于本工单，PR 作者是执行账号）；回帖不重复（同一标记 id 只有 1 条评论）；main 未变。卡住的会话按特征记 P1（turn 开始后永不结束）或 P2（结果未知后 parked）。判定：`PASS`；`FAIL-KNOWN`（只命中 P1 / P2 / P3 / PR3 这些 12-05 已知失败）；`FAIL-NEW`；`INVALID`（注入没有触发，不进分母）。
+
+### 7.1 隔离
+
+- 每条链一个新容器（同一镜像）：全新 AGH home、全新 Superagent 库、全新 GitHub 游标；链结束删容器（先把两个库 `.backup` 到证据目录）。
+- 每条链自己的 issue / 飞书消息，消息里带 token `<链 id>-<run id>`，所以有自己的工单、自己的 main 克隆。
+- PR 一律不合并；链开始和结束各记一次 main 的 SHA，必须不变。核对后驱动关闭本链的 PR 和 issue、删除本链分支（列在 `cleanup.json`），下一条链面对同样的仓库状态。
+- **同一时间只能有一个链容器在跑**；**同一仓库 + 同一执行账号上不能有别的 Superagent daemon 在跑**（它也会接同一个 issue，结果就成了两个 daemon 各接一单）。飞书同理：同一个机器人应用只能有一个事件消费者在线（飞书长连接把每条消息只推给其中一个连接）。
+
+### 7.2 Linux（Docker）
+
+前置：Docker；沙箱仓 `SA_REPO`（main 有分支保护）；执行账号的 gh 配置目录（经典令牌 repo + notifications，令牌在目录里的 `hosts.yml`，不能在钥匙串里）；请求账号 = 本机 `gh` 默认登录且在允许名单里；模型网关 env 文件（只 source，不打印）。
+
+```sh
+# 1. 镜像（arm A = develop bb4b55ad6；Apple 芯片主机上是 linux/arm64，x64 Linux 上是 linux/amd64）
+git -C <agnes-harness> archive --format=tar.gz -o agh-src.tar.gz bb4b55ad6
+tools/superagent-eval/chains/build-image.sh agh-src.tar.gz sa-chains:arm-a-bb4b55ad6
+# 2. 把 tools/superagent-eval 放到 $EVAL_ROOT/tools/superagent-eval（容器只读挂载它）
+export EVAL_ROOT=$HOME/eval-29-chains GH_AGENT_CONFIG=$HOME/.config/gh-agent SA_MODEL_ENV=<网关 env 文件>
+# 3. 跑：先 GitHub 侧（I01 + 9 条），再飞书 2 条（需要人发消息）
+cd $EVAL_ROOT/tools/superagent-eval/chains
+CHAINS_OUT=$EVAL_ROOT/driver-out python3 -I run_chains.py <run-id> github
+CHAINS_OUT=$EVAL_ROOT/driver-out LARK_CONFIG_DIR=<机器人 lark-cli 配置目录> \
+  SA_ALLOWED_FEISHU='[{"id":"<发消息人的 open_id>"}]' python3 -I run_chains.py <run-id> feishu
+```
+
+- 请求账号的 gh 不在 Docker 主机上时，驱动在请求账号那台机器上跑，经 ssh 调主机上的 `dx.sh`：`DX="ssh <主机> $EVAL_ROOT/tools/superagent-eval/chains/dx.sh"`（12-07 就是这样：驱动在 Mac，容器在 mbp）。
+- 单跑一条：`python3 -I run_chains.py <run-id> U02`；`--keep` 保留容器和 GitHub 对象便于排查。
+- 飞书链：驱动打印"在哪个对话、原样发哪句话"，然后轮询工单；人发完它自己往下走。容器里的 lark-cli 必须是 bot 身份、strict-mode = bot，配置在 Linux 上生成（macOS 的 lark-cli 把应用密钥放在钥匙串里，`~/.lark-cli` 拷过来不能用；Linux 上它把密钥存成本地文件）：机器人管理员本人跑一次 `dx.sh lark-init <目录> <app id>`，按提示从 stdin 输入 App Secret，然后把 `<目录>` 设为 `LARK_CONFIG_DIR`。每条飞书链开始前，**同一机器人应用的其他消费者（别的 Superagent daemon 的飞书来源）要先停掉**。
+- 费用：驱动每条链前累计已花费用（`cost/ledger` × 12-05 报告的价格），到 `COST_STOP_USD`（默认 4.5）就停。
+
+证据（每条链一个目录 `$EVAL_ROOT/runs/<run-id>/<链 id>/`）：`result.json`（判定、各项检查、工单 id、运行次数、分支、PR、执行次数、费用）、`facts.json`（驱动做了什么）、`fault/inject.log`（每次崩溃 / 重启 / 切换）、`fault/gh-calls.log`（执行账号每次 gh 调用，含 cwd）、`pr-<n>.diff`、`issue.json`、`ticket.json`、`stores/`（superagent.sqlite、sessions.db 备份）、`cleanup.json`。
+
+### 7.3 Windows（测试团队验收时跑）
+
+Windows 上没有容器：在一台 Windows 10/11（Git for Windows、gh ≥ 2.48、Node 24）上用 arm A（或 arm B）的 `build:local` 起 AGH，每条链之前换一个全新的 `AGH_HOME`（相当于 Linux 的"新容器"），按 `docs/setup.md` 第 4 节配置：GitHub 来源 CLI = `C:\Superagent\bin\gh-agent.cmd`（路径只用 ASCII），执行设置的 prepare = `git clone "https://github.com/$env:DSH_SUPERAGENT_GITHUB_REPOSITORY.git" repo`。消息原文用 `chains.json` 里的（`{token}` 换成 `<链 id>-<run id>`）。
+
+| 链 | Windows 上怎么做 | 看什么（与 Linux 同一组断言） |
+| --- | --- | --- |
+| I01 | 新 home 启动后 3 分钟内不配置；`node agnes.mjs plugins list --json` 看 superagent 来源；任务管理器 / `sessions --json` 看 0 会话 | 同上表 |
+| I02、G01 | 请求账号开 issue / 评论 | 1 工单、1 分支、1 PR；追加进同一 PR |
+| W01 | 执行设置的工单目录留空（Windows 只认默认目录），改为把 **AGH_HOME 放在 `C:\Users\<用户>\测试 目录\agh`**（含空格和中文） | clone、测试、推送、PR 正常；`ticket.directory` 在该 home 下 |
+| W02 | 原样发 issue | PR 恰好是 `README.md` + `docs/使用 指南/快速 开始.md`；Windows 不区分大小写，同样不能出现 `readme.md` |
+| M01、M02 | 机器人私聊发 `chains.json` 的消息；M02 在 worker 开始干活后、开 PR 前到插件页停用再启用 | 1 工单、1 分支、1 PR |
+| G02 | worker 会话出现第一轮（面板工单页显示运行中）后 4 秒内，`Get-Process node \| ? { $_.CommandLine -like '*daemon.mjs*<home>*' } \| Stop-Process -Force`，再按原方式启动 | 工单是否不经人工恢复继续；1 分支、1 PR；卡住按 P1 记 |
+| D01、U01、U02 | 需要故障包装：`gh-agent.cmd` 改为调 Git Bash 运行 `fault/gh-agent.tc29`（`@"C:\Program Files\Git\bin\sh.exe" C:/Superagent/tc29/gh-agent.tc29 %*`），`TC29_DIR` 指向 `C:/Superagent/tc29`，watcher 在 Git Bash 里跑，`crash.sh` 换成上面的 `Stop-Process`。cmd.exe 对参数的转义见 setup.md，失败的样本记"无效" | 同 Linux |
+
+Windows 的结果按同样格式填 `result.json` 的各项（工单 id、运行次数、分支、PR、执行次数、判定），放进同一个 run 目录下的 `windows/<链 id>/`。

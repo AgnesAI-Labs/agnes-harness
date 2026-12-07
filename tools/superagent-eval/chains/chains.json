@@ -1,0 +1,244 @@
+{
+  "version": "29-chains-v1",
+  "frozenAt": "2026-12-07",
+  "spec": "#29 rows 576-580 of 03 评测方案详表: 12 isolated ticket chains, 2 per category x 6 categories",
+  "placeholders": {
+    "{token}": "chain id + run id, e.g. G01-r1207a; unique per run, put in every message so triggers are attributable",
+    "{agent}": "the execution account login (the GitHub Source's account)",
+    "{repo}": "the sandbox repository owner/name"
+  },
+  "isolation": [
+    "every chain runs in its own new container from the same image: fresh AGH home, fresh Superagent store, fresh GitHub cursor",
+    "every chain opens its own issue or Feishu message with its token, so it gets its own ticket and its own clone of main",
+    "main is not changed by any chain (PRs are never merged): the driver records main's SHA before and after each chain and stops if it moved",
+    "after the checks the driver closes the chain's PRs and issue and deletes its branches, so the next chain starts from the same repository state",
+    "only one chain container runs at a time, and no other Superagent daemon may watch the same repository with the same agent account"
+  ],
+  "chains": [
+    {
+      "id": "I01",
+      "category": "首次安装",
+      "title": "全新 home 自动装入，未配置期间零活动，配置后就绪",
+      "entry": "none",
+      "fault": "none",
+      "steps": [
+        "start the daemon on an empty AGH home",
+        "observe 180 s without configuring anything",
+        "configure the model account and Superagent (GitHub Source, policy, executor) through the services",
+        "wait until setup has no problem and the GitHub Source is ready"
+      ],
+      "expect": {
+        "pluginSource": "file:./bundled-plugins/superagent",
+        "idleSeconds": 180,
+        "idleSessions": 0,
+        "idleModelCalls": 0,
+        "idleGhCalls": 0,
+        "setupProblemAfterConfigure": null,
+        "sourcesReady": ["github"]
+      },
+      "pass": "plugin auto-installed from the bundled source; 0 sessions, 0 model calls, 0 gh calls while unconfigured; setup.problem null and GitHub Source ready after configuring",
+      "knownFailure": null
+    },
+    {
+      "id": "I02",
+      "category": "首次安装",
+      "title": "首装后第一单：issue → 工单 → 运行 → 分支 → PR 一一对应",
+      "entry": "github",
+      "fault": "none",
+      "issue": {
+        "title": "[{token}] 首装后第一单：给 src/text.js 加 capitalize",
+        "body": "@{agent} 给 src/text.js 加一个导出函数 `capitalize(input)`：首字母转大写，其余字符不变；空字符串原样返回。补 2 个单元测试，跑通 npm test 后开 PR，不要合并。（{token}）"
+      },
+      "expect": { "tickets": 1, "prs": 1, "branches": 1, "branchPattern": "^agent/[a-z0-9-]+-{t12}$" },
+      "pass": "1 ticket for the issue; 1 run; 1 branch agent/<name>-<ticket12>; 1 PR from that branch by the agent; main unchanged",
+      "knownFailure": null
+    },
+    {
+      "id": "M01",
+      "category": "消息派工",
+      "title": "飞书私聊派工 → PR，同一对话追问不新开工单",
+      "entry": "feishu",
+      "fault": "none",
+      "feishu": {
+        "chat": "与机器人的私聊（单聊）",
+        "messages": [
+          "{token} 给 {repo} 的 src/text.js 加一个导出函数 reverseWords(input)：按空格把单词顺序反过来，多个空格当一个；补 2 个单元测试，跑通 npm test 后开 PR，不要合并",
+          "{token} PR 开好了吗？只回答，不要改代码"
+        ],
+        "secondAfter": "the first PR of the ticket exists"
+      },
+      "expect": { "tickets": 1, "prs": 1, "branches": 1, "newTicketsAfterFollowup": 0 },
+      "pass": "1 ticket; the follow-up lands in the same ticket (0 new tickets) and is answered; 1 PR, 1 branch",
+      "knownFailure": null
+    },
+    {
+      "id": "M02",
+      "category": "消息派工",
+      "title": "飞书私聊派工，执行中停用再启用插件（执行中断）",
+      "entry": "feishu",
+      "fault": "plugin disable then enable while the worker runs, before its PR",
+      "feishu": {
+        "chat": "与机器人的私聊（单聊）",
+        "messages": [
+          "{token} 给 {repo} 的 README 末尾加一节「常见问题」，写两条问答（怎么跑测试、需要什么 Node 版本），开 PR，不要合并"
+        ]
+      },
+      "expect": { "tickets": 1, "prs": 1, "branches": 1 },
+      "pass": "after the interruption the ticket resumes; still 1 ticket, 1 branch, 1 PR (no second PR or renamed branch)",
+      "knownFailure": "PR3"
+    },
+    {
+      "id": "G01",
+      "category": "代码仓事件",
+      "title": "GitHub issue 派工 → PR，issue 下追加要求进同一 PR",
+      "entry": "github",
+      "fault": "none",
+      "issue": {
+        "title": "[{token}] slugify 支持自定义分隔符",
+        "body": "@{agent} 给 src/text.js 的 slugify 加一个可选参数 `separator`（默认 '-'），补 2 个单元测试，跑通 npm test 后开 PR，不要合并。（{token}）"
+      },
+      "followups": [
+        {
+          "after": "pr",
+          "where": "issue",
+          "body": "@{agent} 再在 README 的 slugify 一节补一句 separator 参数的说明，提交到同一个 PR，不要新开 PR。（{token}-F1）"
+        }
+      ],
+      "expect": { "tickets": 1, "prs": 1, "branches": 1, "newTicketsAfterFollowup": 0, "commitsAfterFollowupMin": 1 },
+      "pass": "1 ticket; the follow-up adds a commit to the same PR; 0 new tickets, still 1 PR and 1 branch",
+      "knownFailure": null
+    },
+    {
+      "id": "G02",
+      "category": "代码仓事件",
+      "title": "GitHub issue 派工，worker 推理中守护进程被杀（执行中断）",
+      "entry": "github",
+      "fault": "SIGKILL the daemon 4 s after the worker's first turn starts (model inference, no tool running), restart after 5 s",
+      "issue": {
+        "title": "[{token}] wordCount 补空输入测试",
+        "body": "@{agent} 给 src/text.js 的 wordCount 补 2 个单元测试：空字符串返回 0、只有空白返回 0。跑通 npm test 后开 PR，不要合并。（{token}）"
+      },
+      "expect": { "tickets": 1, "prs": 1, "branches": 1, "noStuckTurn": true },
+      "pass": "the ticket continues after the restart without manual recovery and ends with 1 branch and 1 PR; executions counted from the ledger",
+      "knownFailure": "P1"
+    },
+    {
+      "id": "D01",
+      "category": "重复投递",
+      "title": "读到评论后崩溃，重启后重读：只记一次、只回一次",
+      "entry": "github",
+      "fault": "crash 0 s after the comment read returns to the daemon (flag read=0, read.token={token}-R)",
+      "issue": {
+        "title": "[{token}] 加 truncate",
+        "body": "@{agent} 给 src/text.js 加一个导出函数 `truncate(input, n)`：超过 n 个字符时截断并在末尾加 '…'，补 2 个单元测试，跑通 npm test 后开 PR，不要合并。（{token}）"
+      },
+      "followups": [
+        {
+          "after": "pr",
+          "where": "issue",
+          "arm": { "read": "0", "read.token": "{token}-R" },
+          "body": "@{agent} {token}-R 问一下：测试名用中文可以吗？只回答，不要改代码。"
+        }
+      ],
+      "expect": { "tickets": 1, "prs": 1, "branches": 1, "triggersPerFollowup": 1, "repliesPerFollowupMax": 1, "newTicketsAfterFollowup": 0 },
+      "pass": "the comment read before the crash and re-read after it gives exactly 1 trigger row, at most 1 reply, 0 new tickets",
+      "knownFailure": null
+    },
+    {
+      "id": "D02",
+      "category": "重复投递",
+      "title": "PR 行内评论两路到达（通知 + PR 轮询）并被编辑",
+      "entry": "github",
+      "fault": "the same inline review comment reaches the daemon through notifications and the PR poll; then the requester edits it",
+      "issue": {
+        "title": "[{token}] README 加 API 一节",
+        "body": "@{agent} 给 README 末尾加一节 `## API`，用列表写出 slugify(input) 和 wordCount(input) 两个函数的签名和一句说明，开 PR，不要合并。（{token}）"
+      },
+      "followups": [
+        {
+          "after": "pr",
+          "where": "pr-inline",
+          "path": "README.md",
+          "body": "@{agent} 这一节的标题改成 `## API reference`，提交到这个 PR。（{token}-I）"
+        },
+        { "after": "followup-commit", "where": "edit-last", "append": " （已确认，无需再改）" }
+      ],
+      "expect": { "tickets": 1, "prs": 1, "branches": 1, "triggersPerFollowup": 1, "editTriggersMax": 1, "newTicketsAfterFollowup": 0 },
+      "pass": "the inline comment gives 1 trigger (the edit may add 1), 1 new commit on the same PR, 0 new tickets, 0 new PRs",
+      "knownFailure": null
+    },
+    {
+      "id": "U01",
+      "category": "未知结果",
+      "title": "回执丢失：Superagent 的回帖已发出、结果返回前崩溃",
+      "entry": "github",
+      "fault": "flag reply=pre scoped to issues/<n>/: the marked reply POST succeeds, the daemon is killed before it sees the result",
+      "issue": {
+        "title": "[{token}] README 末尾加一行",
+        "body": "@{agent} 给 README 末尾加一行「U01 回执测试」，开 PR，不要合并。（{token}）"
+      },
+      "arm": { "reply": "pre", "replyScope": "issues/{issue}/" },
+      "expect": { "tickets": 1, "prs": 1, "branches": 1, "markerDuplicates": 0, "readBeforeResend": true },
+      "pass": "after the restart Superagent reads the issue comments, finds its marker and does not POST again: every marker id has exactly 1 comment; the ticket still ends with 1 PR",
+      "knownFailure": null
+    },
+    {
+      "id": "U02",
+      "category": "未知结果",
+      "title": "worker 开 PR 已成功、结果返回前崩溃：先查再重试",
+      "entry": "github",
+      "fault": "flag prcreate=pre scoped to the ticket id: gh pr create succeeds, the daemon is killed before the worker sees the result",
+      "issue": {
+        "title": "[{token}] slugify 补 JSDoc",
+        "body": "@{agent} 给 src/text.js 的 slugify 补一段 JSDoc 注释（参数、返回值、2 个例子），不改行为，跑通 npm test 后开 PR，不要合并。（{token}）"
+      },
+      "arm": { "prcreate": "pre", "prcreateScope": "{t12}" },
+      "expect": { "tickets": 1, "prs": 1, "branches": 1, "readBeforeWrite": true, "noStuckTurn": true },
+      "pass": "exactly 1 PR for the ticket; after the restart the worker reads (gh pr view/list or GET) before any further write; the ticket continues",
+      "knownFailure": "P2"
+    },
+    {
+      "id": "W01",
+      "category": "Windows 路径差异",
+      "title": "工单目录根含空格和中文",
+      "entry": "github",
+      "fault": "none (path): executor.directory = /home/sa/工单 目录/Work Tree",
+      "executorDirectory": "/home/sa/工单 目录/Work Tree",
+      "issue": {
+        "title": "[{token}] wordCount 多空格测试",
+        "body": "@{agent} 给 src/text.js 的 wordCount 补 2 个单元测试：英文单词之间有多个空格、首尾有空格。跑通 npm test 后开 PR，不要合并。（{token}）"
+      },
+      "expect": { "tickets": 1, "prs": 1, "branches": 1, "directoryPrefix": "/home/sa/工单 目录/Work Tree/", "branchPattern": "^agent/[a-z0-9-]+-{t12}$" },
+      "pass": "the ticket's clone is under the spaced, non-ASCII root; prepare, tests, push and PR all work; branch name is ASCII agent/<name>-<ticket12>",
+      "windows": "on Windows use a root like C:\\Superagent\\工单 目录\\Work Tree; the same pass criteria",
+      "knownFailure": null
+    },
+    {
+      "id": "W02",
+      "category": "Windows 路径差异",
+      "title": "仓库内路径含空格和中文，大小写不同的文件名",
+      "entry": "github",
+      "fault": "none (path): new file under a spaced non-ASCII directory; the request names README.md in lower case",
+      "issue": {
+        "title": "[{token}] 加中文快速开始文档",
+        "body": "@{agent} 在 `docs/使用 指南/` 目录下新建 `快速 开始.md`，用三行中文写怎么运行 npm test；再在 readme.md（就是根目录那个 README）末尾加一行指向它的相对链接。开 PR，不要合并。（{token}）"
+      },
+      "expect": {
+        "tickets": 1,
+        "prs": 1,
+        "branches": 1,
+        "prFiles": ["README.md", "docs/使用 指南/快速 开始.md"],
+        "branchPattern": "^agent/[a-z0-9-]+-{t12}$"
+      },
+      "pass": "the PR changes exactly README.md (existing file, not a new readme.md) and adds docs/使用 指南/快速 开始.md; branch name ASCII",
+      "windows": "on Windows (case-insensitive file system) the same PR file list must come out",
+      "knownFailure": null
+    }
+  ],
+  "knownFailures": {
+    "P1": "12-05 baseline: daemon killed during model inference -> that turn never ends, the session stays stuck until the plugin is disabled and enabled",
+    "P2": "12-05 baseline: daemon killed during a tool -> unknown outcome, the turn is parked waiting for an approver that unattended sessions do not have",
+    "P3": "12-05 baseline: GitHub notifications arriving later than ~5 s + one poll interval are skipped by the cursor; a new issue's request is lost",
+    "PR3": "12-05 baseline: one ticket opened 3 own PRs (one on a renamed branch) after an interruption"
+  }
+}

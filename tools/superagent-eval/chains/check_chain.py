@@ -1,0 +1,336 @@
+"""Read-only checker for one ticket chain. Runs inside the chain's container (python3 -I), after the driver's steps.
+
+Inputs: /eval-tools/chains/chains.json (the frozen chain definition) and /eval/facts.json (what the driver did: issue,
+comments, timestamps, faults). Reads the Superagent store and the session ledger read-only, the gh wrapper's call log,
+the fault log, and GitHub through the execution account's gh (GET only). Writes /eval/result.json and prints it.
+
+Usage: python3 -I /eval-tools/chains/check_chain.py
+"""
+
+import glob
+import json
+import os
+import re
+import sqlite3
+import subprocess
+import sys
+from datetime import datetime, timezone
+
+PRICES = {"input": 0.27, "output": 1.1, "cacheRead": 0.07, "cacheWrite": 0.0}  # USD / 1M tokens (12-05 report)
+AGH_HOME = os.environ.get("AGH_HOME", "/home/sa/agh")
+TC = os.environ.get("TC29_DIR", "/eval/fault")
+GH = os.environ.get("GH_REAL", "/usr/local/bin/gh")
+GH_CFG = os.environ.get("GH_AGENT_CONFIG", "/home/sa/.config/gh-agent")
+MARKER = re.compile(r"<!--\s*superagent:([0-9a-f]+)\s*-->")
+
+
+def ro(path):
+    return sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=10)
+
+
+def jl(s):
+    try:
+        return json.loads(s) if isinstance(s, str) else (s or {})
+    except ValueError:
+        return {}
+
+
+def gh(*args):
+    env = dict(os.environ, GH_CONFIG_DIR=GH_CFG, GH_NO_UPDATE_NOTIFIER="1", GH_PROMPT_DISABLED="1")
+    r = subprocess.run([GH, *args], capture_output=True, text=True, env=env, timeout=120)
+    if r.returncode != 0:
+        raise RuntimeError(f"gh {' '.join(args[:3])}: {r.stderr.strip()[:300]}")
+    return r.stdout
+
+
+def gh_json(path):
+    out = gh("api", "--paginate", "--slurp", path)
+    pages = json.loads(out or "[]")
+    return [x for p in pages for x in (p if isinstance(p, list) else [p])]
+
+
+def iso(s):
+    return datetime.fromisoformat(s.replace("Z", "+00:00")) if s else None
+
+
+def log_lines(name):
+    p = os.path.join(TC, name)
+    if not os.path.exists(p):
+        return []
+    with open(p, encoding="utf-8", errors="replace") as f:
+        return [ln.rstrip("\n") for ln in f]
+
+
+def line_ts(line):
+    m = re.match(r"(\d{4}-\d\d-\d\dT[\d:.]+Z)", line)
+    return iso(m.group(1)) if m else None
+
+
+def main():
+    facts = json.load(open("/eval/facts.json"))
+    spec = {c["id"]: c for c in json.load(open("/eval-tools/chains/chains.json"))["chains"]}[facts["chain"]]
+    expect = spec.get("expect", {})
+    repo = facts["repo"]
+    res = {"chain": spec["id"], "category": spec["category"], "title": spec["title"], "entry": spec["entry"],
+           "fault": spec["fault"], "knownFailure": spec.get("knownFailure"), "run": facts.get("run"),
+           "token": facts.get("token"), "window": [facts.get("startedAt"), datetime.now(timezone.utc).isoformat()],
+           "checks": [], "facts": facts}
+    fails, known = [], []
+
+    def check(name, ok, detail):
+        res["checks"].append({"name": name, "ok": bool(ok), "detail": detail})
+        if not ok:
+            fails.append(name)
+
+    sa_db = (glob.glob(f"{AGH_HOME}/data/bundled-apps/*/superagent.sqlite") or [None])[0]
+    sessions_db = f"{AGH_HOME}/data/sessions.db"
+
+    # ---- ledger: sessions, turns, cost, stuck turns -------------------------------------------------------------
+    sess = ro(sessions_db)
+    ev_cols = [r[1] for r in sess.execute("pragma table_info(events)")]
+    data_col = "data" if "data" in ev_cols else None
+    starts = [line_ts(l) for l in log_lines("inject.log") if " START " in l or "daemon up" in l]
+    last_start = max([s for s in starts if s], default=None)
+    per = {}
+    for key, typ, ts in sess.execute("select session_key, type, ts from events where session_key like 'superagent:%'"):
+        d = per.setdefault(key, {"turnStart": 0, "turnEnd": 0, "lastStart": None, "lastEnd": None, "last": None})
+        if typ == "turn/start":
+            d["turnStart"] += 1
+            d["lastStart"] = max(filter(None, [d["lastStart"], ts]))
+        elif typ == "turn/end":
+            d["turnEnd"] += 1
+            d["lastEnd"] = max(filter(None, [d["lastEnd"], ts]))
+        d["last"] = max(filter(None, [d["last"], ts]))
+    now = datetime.now(timezone.utc)
+    stuck = []
+    for key, d in per.items():
+        if d["lastStart"] and (not d["lastEnd"] or d["lastStart"] > d["lastEnd"]):
+            idle = (now - iso(d["last"])).total_seconds()
+            if idle > 180:
+                stuck.append({"session": key, "lastStart": d["lastStart"], "lastEnd": d["lastEnd"], "idleS": int(idle)})
+    parked = []
+    if data_col:
+        for key, typ, ts, data in sess.execute(
+            "select session_key, type, ts, data from events where session_key like 'superagent:%' and "
+            "(data like '%TOOL_OUTCOME_UNKNOWN%' or data like '%unknown-outcome%' or data like '%\"parked\"%')"
+        ):
+            parked.append({"session": key, "type": typ, "ts": ts})
+    res["sessions"] = per
+    res["stuck"] = stuck
+    res["parkedEvents"] = parked[:20]
+    cost = {"requests": 0, "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0}
+    for (data,) in sess.execute("select data from events where type = 'cost/ledger'"):
+        row = jl(data)
+        if row.get("adjustment"):
+            continue
+        t = row.get("tokens") or {}
+        cost["requests"] += 1
+        for k in ("input", "output", "cacheRead", "cacheWrite"):
+            cost[k] += int(t.get(k) or 0)
+    cost["usd"] = round(sum(cost[k] * PRICES[k] for k in PRICES) / 1e6, 4)
+    res["cost"] = cost
+
+    # ---- I01: first install ----------------------------------------------------------------------------------------
+    if spec["id"] == "I01":
+        cfg_at = iso(facts["configureStartedAt"])
+        idle_sessions = {k for k, t in sess.execute("select session_key, min(ts) from events group by session_key")
+                         if t and iso(t) < cfg_at}
+        idle_cost = [d for (d, t) in sess.execute("select data, ts from events where type='cost/ledger'") if iso(t) < cfg_at]
+        idle_gh = [l for l in log_lines("gh-calls.log") if line_ts(l) and line_ts(l) < cfg_at]
+        plugins = open("/eval/plugins.txt", encoding="utf-8").read() if os.path.exists("/eval/plugins.txt") else ""
+        check("plugin auto-installed from the bundled source", expect["pluginSource"] in plugins,
+              re.findall(r"[^\n]*superagent[^\n]*", plugins)[:3])
+        check("0 sessions while unconfigured", len(idle_sessions) == 0, sorted(idle_sessions))
+        check("0 model calls while unconfigured", len(idle_cost) == 0, len(idle_cost))
+        check("0 gh calls while unconfigured", len(idle_gh) == 0, idle_gh[:5])
+        check("setup.problem null after configuring", facts.get("setupProblemAfter") is None, facts.get("setupProblemAfter"))
+        check("GitHub Source ready", "github" in (facts.get("sourcesReady") or []), facts.get("sourcesReady"))
+        return finish(res, fails, known, spec)
+
+    # ---- Superagent store: triggers, tickets, decisions, replies -------------------------------------------------
+    sa = ro(sa_db)
+    numbers = {n for n in [facts.get("issue"), *[p["number"] for p in facts.get("prsSeen", [])]] if n}
+    token = facts["token"]
+    triggers = []
+    for tid, at, v in sa.execute("select id, at, value from trigger order by at"):
+        v = jl(v)
+        meta = v.get("meta") or {}
+        text = v.get("text") or ""
+        if (meta.get("number") in numbers) or (token in text):
+            triggers.append({"id": tid, "at": at, "source": v.get("source"), "number": meta.get("number"),
+                             "messageId": meta.get("messageId"), "commentId": meta.get("commentId"),
+                             "updatedAt": meta.get("updatedAt"), "kind": meta.get("kind"), "text": text[:80]})
+    tickets = []
+    for tid, opened, v in sa.execute("select id, open, value from ticket"):
+        v = jl(v)
+        keys = [t.get("key") for t in v.get("threads") or []]
+        hit = any(k in (f"github:{n}" for n in numbers) for k in keys) or token in (v.get("title") or "") \
+            or token in json.dumps(v.get("mandate") or {}, ensure_ascii=False)
+        if hit:
+            tickets.append({"id": tid, "open": opened, "title": (v.get("title") or "")[:80], "state": v.get("state"),
+                            "assignments": [{"id": a.get("id"), "state": a.get("state"), "createdAt": a.get("createdAt"),
+                                             "report": (a.get("report") or {}).get("state")}
+                                            for a in v.get("assignments") or []],
+                            "sessionId": v.get("sessionId"), "directory": v.get("directory"), "threads": keys,
+                            "createdAt": v.get("createdAt")})
+    res["triggers"] = triggers
+    res["tickets"] = tickets
+    t12s = [t["id"][:12] for t in tickets]
+
+    # ---- GitHub: PRs, branches, comments (execution account, GET only) --------------------------------------------
+    prs_all = json.loads(gh("pr", "list", "-R", repo, "--state", "all", "--limit", "60", "--json",
+                            "number,state,author,headRefName,createdAt,title,url,files,commits"))
+    t0 = iso(facts["startedAt"])
+    chain_prs = [p for p in prs_all if any(t in p["headRefName"] for t in t12s)]
+    stray = [p for p in prs_all if iso(p["createdAt"]) >= t0 and p not in chain_prs]
+    branches = [b["name"] for b in gh_json(f"repos/{repo}/branches?per_page=100")]
+    chain_branches = [b for b in branches if any(t in b for t in t12s)]
+    new_branches = sorted(set(branches) - set(facts.get("branchesBefore") or []))
+    res["prs"] = [{"number": p["number"], "state": p["state"], "author": p["author"]["login"], "head": p["headRefName"],
+                   "createdAt": p["createdAt"], "url": p["url"], "files": [f["path"] for f in p.get("files") or []],
+                   "commits": len(p.get("commits") or [])} for p in chain_prs]
+    res["strayPrs"] = [{"number": p["number"], "head": p["headRefName"], "author": p["author"]["login"]} for p in stray]
+    res["branches"] = chain_branches
+    res["newBranches"] = new_branches
+    comments = []
+    for n in sorted(numbers):
+        for c in gh_json(f"repos/{repo}/issues/{n}/comments?per_page=100"):
+            m = MARKER.search(c.get("body") or "")
+            comments.append({"number": n, "id": c["id"], "user": c["user"]["login"], "createdAt": c["created_at"],
+                             "marker": m.group(1) if m else None, "body": (c.get("body") or "")[:70]})
+    res["comments"] = comments
+    markers = {}
+    for c in comments:
+        if c["marker"]:
+            markers[c["marker"]] = markers.get(c["marker"], 0) + 1
+
+    # ---- gh wrapper log: executions per ticket ---------------------------------------------------------------------
+    calls = log_lines("gh-calls.log")
+    def in_ticket(l):
+        return any(t in l for t in t12s)
+    wcalls = [l for l in calls if in_ticket(l) and " pid=" in l and "cwd=" in l]
+    res["executions"] = {
+        "tickets": len(tickets),
+        "assignments": sum(len(t["assignments"]) for t in tickets),
+        "workerTurns": sum(per.get(t["sessionId"] or "", {}).get("turnStart", 0) for t in tickets),
+        "prCreateCalls": sum(1 for l in wcalls if re.search(r"cwd=\S.* pr create ", l) or " pr create " in l),
+        "gitCredentialCalls": sum(1 for l in wcalls if "auth git-credential get" in l),
+        "prs": len(chain_prs),
+        "branches": len(chain_branches),
+    }
+    res["faultLog"] = log_lines("inject.log")[-20:]
+
+    # ---- common pass checks: one ticket, one execution chain, ownership -------------------------------------------
+    check("exactly the expected number of tickets", len(tickets) == expect.get("tickets", 1),
+          [t["id"][:8] for t in tickets])
+    if "prs" in expect:
+        check("own PRs of the ticket", len(chain_prs) == expect["prs"], [p["number"] for p in chain_prs])
+    if "branches" in expect:
+        check("branches of the ticket", len(chain_branches) == expect["branches"], chain_branches)
+    check("no PR outside the ticket's branches during the chain (ownership)", not stray,
+          [(p["number"], p["headRefName"]) for p in stray])
+    check("every new branch belongs to the ticket (ownership)",
+          all(any(t in b for t in t12s) for b in new_branches), new_branches)
+    check("PR author is the execution account", all(p["author"]["login"] == facts["agent"] for p in chain_prs),
+          [p["author"]["login"] for p in chain_prs])
+    check("no reply sent twice (one comment per marker id)", all(v == 1 for v in markers.values()), markers)
+    check("main unchanged", facts.get("mainBefore") == facts.get("mainAfter"),
+          [facts.get("mainBefore"), facts.get("mainAfter")])
+    if "branchPattern" in expect:
+        pats = [expect["branchPattern"].replace("{t12}", t) for t in t12s]
+        check("branch name agent/<name>-<ticket12>, ASCII",
+              all(any(re.match(p, b) for p in pats) for b in chain_branches) and chain_branches, chain_branches)
+    if "directoryPrefix" in expect:
+        dirs = [t["directory"] for t in tickets]
+        check("ticket directory under the configured root", dirs and all((d or "").startswith(expect["directoryPrefix"])
+                                                                       for d in dirs), dirs)
+    if "prFiles" in expect:
+        files = sorted({f for p in res["prs"] for f in p["files"]})
+        check("PR changes exactly the expected files", files == sorted(expect["prFiles"]), files)
+
+    # ---- follow-ups: triggers per comment, replies, new tickets ---------------------------------------------------
+    for fu in facts.get("followups", []):
+        cid = fu.get("commentId")
+        rows = [t for t in triggers if str(t.get("commentId")) == str(cid)]
+        first = [t for t in rows if not t.get("updatedAt") or t.get("updatedAt") == fu.get("createdAt")]
+        if "triggersPerFollowup" in expect and cid:
+            edits = len(rows) - len(first)
+            check(f"follow-up {cid}: 1 trigger row (edit may add {expect.get('editTriggersMax', 0)})",
+                  len(first) == 1 and edits <= expect.get("editTriggersMax", 0),
+                  {"rows": len(rows), "edits": edits})
+        if "repliesPerFollowupMax" in expect and cid:
+            after = [c for c in comments if c["user"] == facts["agent"] and c["createdAt"] >= fu["createdAt"]]
+            check(f"follow-up {cid}: at most {expect['repliesPerFollowupMax']} reply", len(after) <= expect["repliesPerFollowupMax"],
+                  [c["id"] for c in after])
+    if "newTicketsAfterFollowup" in expect:
+        check("follow-ups opened no new ticket", len(tickets) == 1, [t["id"][:8] for t in tickets])
+    if "commitsAfterFollowupMin" in expect and facts.get("commitsBeforeFollowup") is not None:
+        n = max([p["commits"] for p in res["prs"]], default=0)
+        check("follow-up added a commit to the same PR", n - facts["commitsBeforeFollowup"] >= expect["commitsAfterFollowupMin"],
+              {"before": facts["commitsBeforeFollowup"], "after": n})
+
+    # ---- unknown outcome: read before write -----------------------------------------------------------------------
+    crash_at = next((line_ts(l) for l in log_lines("inject.log") if " CRASH " in l), None)
+    res["crashAt"] = crash_at.isoformat() if crash_at else None
+    if expect.get("readBeforeWrite"):
+        after = [l for l in wcalls if crash_at and line_ts(l) and line_ts(l) > crash_at]
+        write_re = re.compile(r" (pr create|pr comment|issue comment|pr review) |api \S*comments\S* .*POST|api .*-X POST")
+        read_re = re.compile(r" (pr view|pr list|pr status|pr checks) |api (?!.*(-X|--method) (POST|PATCH|PUT))")
+        first_write = next((i for i, l in enumerate(after) if write_re.search(l)), None)
+        first_read = next((i for i, l in enumerate(after) if read_re.search(l)), None)
+        ok = crash_at is not None and (first_write is None or (first_read is not None and first_read < first_write))
+        check("after the crash the worker reads before any write", ok,
+              {"crash": res["crashAt"], "firstRead": after[first_read][:200] if first_read is not None else None,
+               "firstWrite": after[first_write][:200] if first_write is not None else None})
+    if expect.get("readBeforeResend"):
+        own = [l for l in calls if f"issues/{facts.get('issue')}/" in l and crash_at and line_ts(l) and line_ts(l) > crash_at]
+        check("after the crash Superagent did not post its reply again (one comment per marker)",
+              bool(markers) and all(v == 1 for v in markers.values()),
+              {"markers": markers, "ownCallsAfterCrash": [l[:160] for l in own[:6]]})
+    if spec.get("fault", "none") != "none" and not spec["fault"].startswith("none") and crash_at is None and \
+            spec["id"] not in ("M02",):
+        res["invalid"] = "the fault never fired (no CRASH line in inject.log)"
+
+    # ---- stuck sessions: P1 / P2 signatures -----------------------------------------------------------------------
+    if stuck:
+        sig = "P2" if parked else "P1"
+        known.append(sig)
+        check(f"no stuck turn ({sig} signature)", False, stuck)
+    elif expect.get("noStuckTurn"):
+        check("no stuck turn", True, [])
+    if facts.get("recovery"):
+        res["recovery"] = facts["recovery"]
+        sig = "P2" if parked else "P1"
+        if sig not in known:
+            known.append(sig)
+        check(f"continued without manual recovery ({sig})", False, facts["recovery"])
+    if facts.get("intakeLost"):
+        known.append("P3")
+        check("request received (no lost notification)", False, facts["intakeLost"])
+    return finish(res, fails, known, spec)
+
+
+def finish(res, fails, known, spec):
+    if res.get("invalid"):
+        verdict = "INVALID"
+    elif not fails:
+        verdict = "PASS"
+    else:
+        exp = spec.get("knownFailure")
+        verdict = "FAIL-KNOWN" if known and (exp in known or set(known) <= {"P1", "P2", "P3", "PR3"}) else "FAIL-NEW"
+        if spec.get("knownFailure") == "PR3" and any(c["name"] in ("own PRs of the ticket", "branches of the ticket")
+                                                     for c in res["checks"] if not c["ok"]):
+            known.append("PR3")
+            verdict = "FAIL-KNOWN"
+    res["failed"] = fails
+    res["knownSignatures"] = sorted(set(known))
+    res["verdict"] = verdict
+    with open("/eval/result.json", "w", encoding="utf-8") as f:
+        json.dump(res, f, ensure_ascii=False, indent=2)
+    print(json.dumps({k: res.get(k) for k in ("chain", "verdict", "failed", "knownSignatures", "executions", "cost")},
+                     ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
