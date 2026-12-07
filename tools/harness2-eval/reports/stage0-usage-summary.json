@@ -1,0 +1,74 @@
+{
+ "prices_usd_per_1M": {
+  "input": 0.27,
+  "output": 1.1,
+  "cacheRead": 0.07,
+  "cacheWrite": 0
+ },
+ "pricesAssumed": "the #20/#21 baseline report's assumed deepseek prices",
+ "runs": {
+  "probe": {
+   "requests": 1,
+   "status": {
+    "502": 1
+   },
+   "first": "2026-12-05T15:22:26.044Z",
+   "last": "2026-12-05T15:22:26.044Z",
+   "tokens": {
+    "input": 0,
+    "output": 0,
+    "cacheRead": 0,
+    "cacheWrite": 0
+   },
+   "cost_usd": 0.0
+  },
+  "probe2": {
+   "requests": 2,
+   "status": {
+    "404": 1,
+    "200": 1
+   },
+   "first": "2026-12-07T01:26:14.222Z",
+   "last": "2026-12-07T01:26:15.252Z",
+   "tokens": {
+    "input": 31,
+    "output": 5,
+    "cacheRead": 0,
+    "cacheWrite": 0
+   },
+   "cost_usd": 1.4e-05
+  },
+  "s0-A-deepseek": {
+   "requests": 184,
+   "status": {
+    "404": 2,
+    "200": 182
+   },
+   "first": "2026-12-07T01:24:17.544Z",
+   "last": "2026-12-07T01:53:44.148Z",
+   "tokens": {
+    "input": 350447,
+    "output": 105201,
+    "cacheRead": 4029184,
+    "cacheWrite": 0
+   },
+   "cost_usd": 0.492385
+  },
+  "s0-off-deepseek": {
+   "requests": 142,
+   "status": {
+    "200": 142
+   },
+   "first": "2026-12-07T01:54:38.483Z",
+   "last": "2026-12-07T02:13:45.357Z",
+   "tokens": {
+    "input": 186697,
+    "output": 57786,
+    "cacheRead": 1086080,
+    "cacheWrite": 0
+   },
+   "cost_usd": 0.189998
+  }
+ },
+ "total_cost_usd": 0.682397
+}

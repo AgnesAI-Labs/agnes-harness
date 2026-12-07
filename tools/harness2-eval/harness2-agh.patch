@@ -1,0 +1,1550 @@
+diff --git a/harness2/benchmarks/workbuddy.py b/harness2/benchmarks/workbuddy.py
+index c420ed2..b5cacbb 100644
+--- a/harness2/benchmarks/workbuddy.py
++++ b/harness2/benchmarks/workbuddy.py
+@@ -41,6 +41,8 @@ from ..core import tree as HT
+ from ..core.selection import order_graded_first
+ from ..core.spec import BenchPrompts, BenchSpec, resolve_channel_model
+ from ..substrate import opencode as OC
++from ..substrate import agh as AG
++from ..substrate.agh import AGH_SURFACE, AghSubstrate
+ from ..substrate.base import Install, RunRequest
+ from ..substrate.codex import CODEX_SURFACE, CodexSubstrate
+ from ..substrate.opencode import OPENCODE_SURFACE, OpencodeSubstrate
+@@ -48,7 +50,7 @@ from . import wb_render as RENDER
+ from .tasks import discover, select
+ 
+ SCOREABLE = frozenset({"code", "web", "office"})
+-SUBSTRATES = ("oc", "cx")
++SUBSTRATES = ("oc", "cx", "ag")
+ 
+ _BASE_LOCK = threading.Lock()
+ _BASE_DONE: set[Path] = set()
+@@ -64,6 +66,10 @@ def _harness_cx() -> str:
+     return f"codex-harness/{config.WB_CX_HARNESS_VER}"
+ 
+ 
++def _harness_ag() -> str:
++    return f"agh-harness/{config.WB_AG_HARNESS_VER}"
++
++
+ @dataclass(frozen=True)
+ class Subset:
+     """One WB subset: its dataset, domain unit, deliverable and scoring."""
+@@ -510,6 +516,26 @@ def _job_yaml(
+                 hp["prompt_template_path"] = str(composed.resolve())
+         hp_lines = "\n".join(f"  {key}: {json.dumps(val)}" for key, val in sorted(hp.items()))
+         extra = f"harness_params_override:\n{hp_lines}\n"
++    elif substrate == "ag":
++        harness = _harness_ag()
++        hp = {
++            "AGH_CONTEXT_WINDOW": config.AGH_CONTEXT_WINDOW,
++            "AGH_MAX_OUTPUT_TOKENS": config.AGH_MAX_OUTPUT_TOKENS,
++        }
++        if ws is not None:
++            hp["WB_HARNESS_WS"] = str(ws.resolve())
++        hp_lines = "\n".join(f"  {key}: {json.dumps(val)}" for key, val in sorted(hp.items()))
++        extra = (
++            "extra_allowed_hosts:\n"
++            "  - host.docker.internal\n"
++            "environment_override:\n"
++            "  mounts:\n"
++            "    - type: bind\n"
++            f"      source: {config.AGH_DIST}\n"
++            "      target: /opt/agh\n"
++            "      read_only: true\n"
++            f"harness_params_override:\n{hp_lines}\n"
++        )
+     else:
+         harness = _harness_cx()
+         hp = {"CODEX_MODEL": config.SOLVER_MODEL_CX}
+@@ -656,7 +682,7 @@ def spec_for(subset: str, substrate: str) -> BenchSpec:
+     return BenchSpec(
+         name=f"wb-{subset}",
+         runs_root=config.RUNS / "wb" / subset,
+-        install_mode="home_dir_jinja" if substrate == "oc" else "codex_root",
++        install_mode={"oc": "home_dir_jinja", "cx": "codex_root", "ag": "agh_home"}[substrate],
+         prompts=workbuddy_prompts(subset),
+         channels={"proposer": channel, "selector": channel},
+         domain_word="category",
+@@ -682,11 +708,11 @@ class WbAdapter:
+         self.subset = subset
+         self.subset_info = SUBSETS[subset]
+         self.spec = spec_for(subset, substrate)
+-        self.substrate = (
+-            OpencodeSubstrate(launcher=self._launch)
+-            if substrate == "oc"
+-            else CodexSubstrate(launcher=self._launch)
+-        )
++        self.substrate = {
++            "oc": OpencodeSubstrate,
++            "cx": CodexSubstrate,
++            "ag": AghSubstrate,
++        }[substrate](launcher=self._launch)
+ 
+     def tasks(self, split: str = "all") -> list[str]:
+         return select(
+@@ -737,13 +763,16 @@ class WbAdapter:
+ 
+     def _cell_identity(self) -> dict:
+         """What makes two rollouts of one label the same rollout, beyond the harness."""
+-        return {
+-            "solver": config.SOLVER_MODEL_OC
+-            if self.substrate.name == "oc"
+-            else config.SOLVER_MODEL_CX,
++        ident = {
++            "solver": config.SOLVER_MODEL_CX
++            if self.substrate.name == "cx"
++            else config.SOLVER_MODEL_OC,
+             "oc_ver": config.WB_OC_HARNESS_VER,
+             "connection": config.WB_MODEL_CONNECTION,
+         }
++        if self.substrate.name == "ag":
++            ident["agh_ver"] = config.WB_AG_HARNESS_VER
++        return ident
+ 
+     def _identity_matches(self, trial: Path) -> bool:
+         """True when `trial`'s marker names this cell's executor identity."""
+@@ -861,7 +890,9 @@ class WbAdapter:
+         return RENDER.body_chars(Path(run_dir), self.subset) >= 200
+ 
+     def trajectory_path(self, run_dir: Path) -> Path:
+-        stream = "oc-output.txt" if self.substrate.name == "oc" else "codex-output.jsonl"
++        stream = {"oc": "oc-output.txt", "cx": "codex-output.jsonl", "ag": "agh.jsonl"}[
++            self.substrate.name
++        ]
+         return Path(run_dir) / "agent" / stream
+ 
+     def trajectory(self, run_dir: Path, *, obs_trunc: int) -> str:
+@@ -907,6 +938,19 @@ class WbAdapter:
+                         d,
+                         stubs=True,
+                     )
++                elif self.substrate.name == "ag":
++                    # A = stock AGH: the four always-on files empty, no other component.
++                    HT.write_tree(
++                        AGH_SURFACE,
++                        {
++                            "systemprompt.md": "",
++                            "guardrails.md": "",
++                            "LongTermMEMORY.md": "",
++                            "tool_descriptions/tool_guidance.md": "",
++                        },
++                        d,
++                        stubs=True,
++                    )
+                 else:
+                     HT.write_tree(
+                         CODEX_SURFACE,
+@@ -924,7 +968,11 @@ class WbAdapter:
+ 
+     def validate_tree(self, tree: dict[str, str]) -> None:
+         """oc: check the Jinja invariant on the COMPOSED template, so a brace in a skill's
+-        `description:` is a rejected proposal rather than a dead trial. cx: nothing."""
++        `description:` is a rejected proposal rather than a dead trial. ag: AGH's size and
++        sub-agent limits. cx: nothing."""
++        if self.substrate.name == "ag":
++            AG.check_tree(tree)
++            return
+         if self.substrate.name != "oc":
+             return
+         with tempfile.TemporaryDirectory() as td:
+@@ -944,11 +992,11 @@ class WbAdapter:
+                 f"the WorkBuddy-Bench checkout at {repo} has no scripts/run.sh — run "
+                 f"scripts/setup_benchmark.py wb"
+             )
+-        slugs = (
+-            [_harness_oc(fork=False), _harness_oc(fork=True)]
+-            if self.substrate.name == "oc"
+-            else [_harness_cx()]
+-        )
++        slugs = {
++            "oc": [_harness_oc(fork=False), _harness_oc(fork=True)],
++            "cx": [_harness_cx()],
++            "ag": [_harness_ag()],
++        }[self.substrate.name]
+         for slug in slugs:
+             family, _, ver = slug.partition("/")
+             entry = repo / "configs" / "harnesses" / family / "versions" / f"{ver}.yaml"
+diff --git a/harness2/cli/_common.py b/harness2/cli/_common.py
+index 06d4130..a4d6599 100644
+--- a/harness2/cli/_common.py
++++ b/harness2/cli/_common.py
+@@ -29,7 +29,7 @@ from ..core.spec import BenchmarkAdapter
+ 
+ BENCHES = ("jb", "wb", "lab")
+ WB_SUBSETS = ("office", "web", "code")
+-SUBSTRATES = ("oc", "cx")
++SUBSTRATES = ("oc", "cx", "ag")
+ 
+ MODES_DEFAULT = "parallel"
+ MODES_HELP = (
+@@ -104,7 +104,7 @@ def add_cell_args(p: argparse._ActionsContainer) -> None:
+         "--substrate",
+         default="oc",
+         choices=SUBSTRATES,
+-        help="task-executor substrate: oc (opencode) | cx (codex)",
++        help="task-executor substrate: oc (opencode) | cx (codex) | ag (AGH)",
+     )
+ 
+ 
+diff --git a/harness2/cli/accept.py b/harness2/cli/accept.py
+new file mode 100644
+index 0000000..49a3123
+--- /dev/null
++++ b/harness2/cli/accept.py
+@@ -0,0 +1,176 @@
++# Copyright 2026 Google LLC
++#
++# Licensed under the Apache License, Version 2.0 (the "License");
++# you may not use this file except in compliance with the License.
++# You may obtain a copy of the License at
++#
++#     https://www.apache.org/licenses/LICENSE-2.0
++#
++# Unless required by applicable law or agreed to in writing, software
++# distributed under the License is distributed on an "AS IS" BASIS,
++# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++# See the License for the specific language governing permissions and
++# limitations under the License.
++
++"""Frozen acceptance: run ONE fixed harness (the base, or a frozen one) on a frozen task list.
++
++No improvement step runs and the improver never sees these tasks or their scores. Each task is
++one fresh-container rollout (`execute_many` with one run id) scored by the benchmark's own
++verifier (`score`; None is unscored, never 0). The task list file and the harness tree are
++checked against their sha256 before every task, so a list or harness that changed mid-run stops
++the run instead of mixing configurations.
++
++Writes <out>/results.jsonl (one row per task: score, wall time, AGH ledger tokens, exit reason)
++and <out>/base_judged.json (the harness2-judge --bases row shape).
++
++  python -m harness2.cli.accept --bench wb --subset code --substrate ag \
++    --lists frozen/lists-26.json --list acceptance --arm s0-A --out runs/accept/s0-A [--first 2]
++"""
++
++from __future__ import annotations
++
++import argparse
++import concurrent.futures as cf
++import hashlib
++import json
++import time
++from pathlib import Path
++
++from .. import config
++from ..core import runmark as RM
++from . import _common as C
++
++
++def _sha(p: Path) -> str:
++    return hashlib.sha256(p.read_bytes()).hexdigest()
++
++
++def _check_list(lists: Path) -> None:
++    side = Path(str(lists) + ".sha256")
++    if side.is_file():
++        want = side.read_text().split()[0]
++        if _sha(lists) != want:
++            raise SystemExit(f"{lists} changed since it was frozen (sha256 != {want})")
++
++
++def ledger(stream: Path) -> dict:
++    """Token totals from AGH's cost/ledger events in agent/agh.jsonl, plus the result line."""
++    out = {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "reasoning": 0, "calls": 0}
++    result = {}
++    if not stream.is_file():
++        return {"tokens": None, "result": None}
++    for ln in stream.read_text(encoding="utf-8", errors="replace").splitlines():
++        if '"agnes-cli-result/v1"' in ln:
++            try:
++                result = json.loads(ln)
++            except json.JSONDecodeError:
++                pass
++            continue
++        if '"cost/ledger"' not in ln:
++            continue
++        try:
++            data = (json.loads(ln).get("event") or {}).get("data") or {}
++        except json.JSONDecodeError:
++            continue
++        tok = data.get("tokens") or {}
++        for k in ("input", "output", "cacheRead", "cacheWrite", "reasoning"):
++            out[k] += int(tok.get(k) or 0)
++        out["calls"] += 1
++    return {
++        "tokens": out,
++        "result": {k: result.get(k) for k in ("reason", "exitCode", "error")} if result else None,
++    }
++
++
++def main(argv=None) -> int:
++    p = argparse.ArgumentParser(description=__doc__, formatter_class=C.HelpFormatter)
++    C.add_cell_args(p)
++    p.add_argument("--lists", type=Path, required=True, help="frozen list file (JSON)")
++    p.add_argument("--list", default="acceptance", help="key in the list file")
++    p.add_argument("--first", type=int, default=0, help="only the first N tasks of the list")
++    p.add_argument("--skip", type=int, default=0, help="skip the first N tasks of the list")
++    p.add_argument("--harness", type=Path, default=None, help="frozen harness tree; default base")
++    p.add_argument("--arm", required=True, help="arm label, e.g. s0-A (enters the run ids)")
++    p.add_argument("--out", type=Path, required=True)
++    p.add_argument("--workers", type=int, default=1)
++    p.add_argument("--timeout", type=int, default=0, help="per-batch timeout seconds (0 = WB default)")
++    args = p.parse_args(argv)
++
++    config.validate_models(judge=False)
++    adapter = C.make_adapter(args.bench, args.subset, args.substrate)
++    _check_list(args.lists)
++    tasks = list(json.loads(args.lists.read_text())[args.list])[args.skip :]
++    if args.first:
++        tasks = tasks[: args.first]
++    known = set(adapter.tasks())
++    unknown = [t for t in tasks if t not in known]
++    if unknown:
++        raise SystemExit(f"not in this benchmark: {unknown}")
++    harness = args.harness.resolve() if args.harness else None
++    fp = RM.fingerprint(harness) if harness else "base"
++    if harness:
++        adapter.validate_tree(
++            {str(f.relative_to(harness)): f.read_text(errors="replace")
++             for f in harness.rglob("*") if f.is_file()}
++        )
++    args.out.mkdir(parents=True, exist_ok=True)
++    meta = {
++        "arm": args.arm, "cell": f"{adapter.spec.name}/{adapter.substrate.name}",
++        "lists": str(args.lists), "lists_sha256": _sha(args.lists), "list": args.list,
++        "tasks": tasks, "harness": str(harness) if harness else "base", "fingerprint": fp,
++        "solver": config.SOLVER_MODEL_OC, "agh_version": config.WB_AG_HARNESS_VER,
++        "backend_url": config.env(config.WB_BACKEND_URL_ENV, ""),
++        "started": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
++    }
++    (args.out / f"meta-{int(time.time())}.json").write_text(json.dumps(meta, indent=2))
++    prefix = f"{adapter.spec.name}-{adapter.substrate.name}-{args.arm}"
++
++    def one(task: str) -> dict:
++        _check_list(args.lists)
++        if harness and RM.fingerprint(harness) != fp:
++            raise SystemExit(f"frozen harness {harness} changed during the run")
++        run_id = f"{prefix}/{task}/r1"
++        t0 = time.time()
++        err = ""
++        trial = None
++        try:
++            trials = adapter.execute_many(task, harness, [run_id], timeout=args.timeout or None)
++            trial = trials[0] if trials else None
++        except Exception as exc:  # an infra failure is recorded, not scored
++            err = f"{type(exc).__name__}: {exc}"[:500]
++        wall = time.time() - t0
++        score = adapter.score(trial, task) if trial is not None else None
++        stream = adapter.trajectory_path(trial) if trial is not None else Path("/nonexistent")
++        row = {
++            "task": task, "role": adapter.domain_of(task), "arm": args.arm, "run_id": run_id,
++            "trial": str(trial) if trial else None, "score": score, "wall_s": round(wall, 1),
++            "error": err, **ledger(stream),
++        }
++        if trial is not None:
++            for name in ("agh-start", "agh-end", "exit-code"):
++                f = Path(trial) / "agent" / name
++                if f.is_file():
++                    row[name.replace("-", "_")] = f.read_text().strip()
++        with (args.out / "results.jsonl").open("a") as f:
++            f.write(json.dumps(row, default=str) + "\n")
++        shown = "-" if score is None else f"{score['raw_score']:.2f}"
++        print(f"[{time.strftime('%H:%M:%S')}] {task[:52]:<52} score={shown} wall={wall:.0f}s "
++              f"{err[:120]}", flush=True)
++        return row
++
++    with cf.ThreadPoolExecutor(max_workers=max(1, args.workers)) as pool:
++        rows = list(pool.map(one, tasks))
++    latest = {}
++    for ln in (args.out / "results.jsonl").read_text().splitlines():
++        r = json.loads(ln)
++        latest[r["task"]] = r
++    judged = [{"task": r["task"], "label": r["arm"], "run_id": r["run_id"], "score": r["score"]}
++              for r in latest.values()]
++    (args.out / "base_judged.json").write_text(json.dumps(judged, indent=1, default=str))
++    graded = sum(1 for r in rows if r["score"] is not None)
++    print(f"{args.arm}: {len(rows)} task(s), {graded} scored; {args.out}/results.jsonl")
++    return 0 if graded == len(rows) else 2
++
++
++if __name__ == "__main__":
++    raise SystemExit(main())
+diff --git a/harness2/cli/check.py b/harness2/cli/check.py
+index 638eaab..5b169ed 100644
+--- a/harness2/cli/check.py
++++ b/harness2/cli/check.py
+@@ -26,7 +26,7 @@ def main(argv=None):
+     p = argparse.ArgumentParser(description=__doc__)
+     p.add_argument("--bench", choices=("jb", "lab", "wb"), required=True)
+     p.add_argument("--subset", choices=("office", "web", "code"))
+-    p.add_argument("--substrate", choices=("oc", "cx"), default="oc")
++    p.add_argument("--substrate", choices=("oc", "cx", "ag"), default="oc")
+     args = p.parse_args(argv)
+     try:
+         adapter = make_adapter(args.bench, args.subset, args.substrate)
+diff --git a/harness2/cli/demo.py b/harness2/cli/demo.py
+index 2d957db..d3ba665 100644
+--- a/harness2/cli/demo.py
++++ b/harness2/cli/demo.py
+@@ -29,11 +29,12 @@ def main(argv=None) -> int:
+     parser.add_argument("--output", type=Path, default=Path("runs/demo"))
+     parser.add_argument("--k", type=int, default=2)
+     parser.add_argument("--mode", choices=("parallel", "sequential", "both"), default="both")
++    parser.add_argument("--substrate", choices=("oc", "ag"), default="oc")
+     args = parser.parse_args(argv)
+     if args.k < 1:
+         parser.error("--k must be positive")
+     root = args.output.expanduser().resolve()
+-    adapter = DemoAdapter(root)
++    adapter = DemoAdapter(root, args.substrate)
+     proposer = DemoProposer(adapter.spec.channels["proposer"])
+     modes = ("agg", "seq") if args.mode == "both" else (mode_token(args.mode),)
+     result = run_domain(
+diff --git a/harness2/cli/setup.py b/harness2/cli/setup.py
+index 6c9afc3..d1b4790 100644
+--- a/harness2/cli/setup.py
++++ b/harness2/cli/setup.py
+@@ -32,7 +32,7 @@ def main(argv=None):
+         default=None,
+         help="wb only: one subset to install; omitted installs office, web, and code",
+     )
+-    p.add_argument("--substrate", choices=("oc", "cx"), default="oc")
++    p.add_argument("--substrate", choices=("oc", "cx", "ag"), default="oc")
+     p.add_argument("--dry-run", action="store_true")
+     args = p.parse_args(argv)
+     if args.subset and args.benchmark != "wb":
+@@ -106,6 +106,8 @@ def main(argv=None):
+                 )
+         if args.substrate == "cx":
+             install.codex(dry_run=dry)
++        if args.substrate == "ag":
++            install.agh_runtime(dry_run=dry)
+     except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as exc:
+         p.exit(1, f"setup failed: {exc}\n")
+     print(
+diff --git a/harness2/config.py b/harness2/config.py
+index 3228888..607b55a 100644
+--- a/harness2/config.py
++++ b/harness2/config.py
+@@ -168,8 +168,23 @@ WB_WEB_JUDGE = "harness2/judge"
+ WB_RENDER_PY = sys.executable
+ WB_OC_HARNESS_VER = "1.14.18"
+ WB_CX_HARNESS_VER = CODEX_VERSION
+-WB_MAX_JOBS = {"oc": 1, "cx": 1}
+-WB_MAX_TRIALS = {"oc": 2, "cx": 2}
++WB_MAX_JOBS = {"oc": 1, "cx": 1, "ag": env_int("HARNESS2_AG_MAX_JOBS", 1)}
++WB_MAX_TRIALS = {"oc": 2, "cx": 2, "ag": env_int("HARNESS2_AG_MAX_TRIALS", 2)}
++
++# AGH substrate (ag). The runtime is a linux SEA build of agnes-harness, unpacked under
++# AGH_DIST and bind-mounted read-only into each task container at /opt/agh.
++AGH_TARBALL = env("HARNESS2_AGH_TARBALL", "")
++AGH_DIST = str(DEPENDENCIES / "agh" / "dist")
++WB_AG_HARNESS_VER = env("HARNESS2_AGH_VERSION", "bb4b55ad6")
++AGH_CONTEXT_WINDOW = env_int("HARNESS2_AGH_CONTEXT_WINDOW", 128_000)
++AGH_MAX_OUTPUT_TOKENS = env_int("HARNESS2_AGH_MAX_OUTPUT_TOKENS", 8_192)
++
++# Gateway routing for WorkBuddy (instead of the Vertex routes): a static OpenAI-compatible
++# endpoint for the solver route. The URL and key are read from these two variables by the
++# WorkBuddy job proxy; the key never enters a generated file.
++WB_BACKEND_URL_ENV = "HARNESS2_WB_BACKEND_URL"
++WB_BACKEND_KEY_ENV = "HARNESS2_WB_BACKEND_KEY"
++WB_GATEWAY = bool(env(WB_BACKEND_URL_ENV))
+ WB_MODEL_CONNECTION = "local_proxy"
+ 
+ DEFAULT_PROPOSER_CHANNEL = "opencode"
+diff --git a/harness2/core/prompts.py b/harness2/core/prompts.py
+index 9ccacf2..d126005 100644
+--- a/harness2/core/prompts.py
++++ b/harness2/core/prompts.py
+@@ -604,6 +604,66 @@ and you cite it in your notes. If you cannot name the moment, the edit is specul
+ context for nothing."""
+ 
+ 
++
++def _swap(text: str, pairs: tuple[tuple[str, str], ...]) -> str:
++    """Exact replacements that must each hit once, so the AGH text cannot drift silently."""
++    for old, new in pairs:
++        if text.count(old) != 1:
++            raise RuntimeError(f"AGH surface text: anchor not found once: {old[:60]!r}")
++        text = text.replace(old, new)
++    return text
++
++
++_AGH_TABLE_OLD = """| `sub_agents/<name>/AGENT.md` | a delegated subagent | runs in its OWN context, returns text |
++| `scripts/<name>.py` | a deterministic helper | run on demand via bash |
++| `plugin/<name>.ts` | a plugin | ALWAYS REGISTERED, and acts INSIDE the tool loop |"""
++_AGH_TABLE_NEW = """| `scripts/<name>.py` | a deterministic helper | installed at `~/harness_scripts/`, run on demand via the shell |
++| `plugin/<name>.ts` | an AGH local plugin | ALWAYS REGISTERED, and acts INSIDE the tool loop |
++
++This agent is AGH. `systemprompt.md` is appended to its system prompt (at most 8192 bytes);
++`guardrails.md`, `LongTermMEMORY.md` and `tool_guidance.md` become sections of the user-level
++AGENTS.md it reads before the repository's own rules. There are NO subagent files on this
++surface: do not write `sub_agents/`."""
++
++_AGH_SUBAGENT_OLD = """`sub_agents/` -- frontmatter needs `mode: subagent` and `description:`. It sees only what its
++own file and the call say, never the main conversation, and it returns text. So it is worth it
++for exactly one shape of problem: a bounded sub-task whose INPUT is large and whose ANSWER is
++small. It is a bad trade when the output is as big as the input.
++
++`plugin/` -- the only component that acts in the tool loop rather than in the prompt, and
++therefore the only way to enforce something the model cannot skip. Prose can be stopped
++reading; a hook cannot."""
++_AGH_SUBAGENT_NEW = """`scripts/` -- a helper is installed at `~/harness_scripts/<name>.py`, outside the repository,
++so it never shows up in the change the agent delivers. Name it by that path wherever you
++tell the agent to run it.
++
++`plugin/` -- the only component that acts in the tool loop rather than in the prompt, and
++therefore the only way to enforce something the model cannot skip. Prose can be stopped
++reading; a hook cannot. One TypeScript file with a default export made by `defineTool` (a new
++deterministic tool) or `defineAgnesPlugin` from `@agnes/plugin-runtime`; no third-party
++imports. It is NOT an OpenCode plugin: OpenCode hook names do not exist here."""
++
++_AGH_SUBAGENT_LEVER_OLD = """  - a SUBAGENT for a bounded investigation whose input is large and whose answer is small.
++"""
++
++_AGH_JINJA_OLD = """2. NO TEMPLATE BRACES IN ALWAYS-ON TEXT. Those files are rendered through Jinja with
++   StrictUndefined before the run: a doubled `{{` placeholder, or a brace-percent statement
++   tag, kills the job before any work starts. Use a single brace, or words."""
++_AGH_JINJA_NEW = """2. SIZE LIMITS ARE HARD. `systemprompt.md` over 8192 bytes, or the four always-on files over
++   their shared cap, discard the proposal; so does any file under `sub_agents/`."""
++
++_SURFACE_AGH = _swap(
++    _SURFACE_OPENCODE,
++    (
++        (_AGH_TABLE_OLD, _AGH_TABLE_NEW),
++        (_AGH_SUBAGENT_OLD, _AGH_SUBAGENT_NEW),
++        (_AGH_SUBAGENT_LEVER_OLD, ""),
++        (_AGH_JINJA_OLD, _AGH_JINJA_NEW),
++        ("load the `<name>` skill.", "use the `<name>` skill."),
++    ),
++)
++
++
+ @dataclass(frozen=True)
+ class _SurfaceText:
+     """The per-substrate prompt fragments, resolved once at module load."""
+@@ -629,7 +689,28 @@ def _build_surface_texts() -> dict[str, _SurfaceText]:
+             _surface_part(_SURFACE_CODEX, "# HOW TO MAKE A CHANGE"),
+         ]
+     )
++    ag_tts = "\n\n".join(
++        [
++            _TTS_SURFACE_HEAD_OPENCODE,
++            _surface_part(_SURFACE_AGH, "THREE RULES THAT DISCARD", "THE DELIVERABLE'S SHAPE"),
++            _surface_part(_SURFACE_AGH, "# HOW TO MAKE A CHANGE"),
++        ]
++    )
+     return {
++        "agh": _SurfaceText(
++            surface_md=_SURFACE_AGH,
++            inv=_INV_TEMPLATE.replace(
++                "__LOOP_LEVER__",
++                "`plugin/<name>.ts` AGH local plugin -- for example, a deterministic tool that "
++                "checks a {deliverable} before the agent finishes",
++            ),
++            dom=_DOM_TEMPLATE.replace(
++                "__TRIGGER_SENTENCE__",
++                "A skill exists only once its name appears in the always-on text: write that "
++                "trigger line in the same edit.",
++            ),
++            tts_surface=ag_tts,
++        ),
+         "opencode": _SurfaceText(
+             surface_md=_SURFACE_OPENCODE,
+             inv=_INV_TEMPLATE.replace(
+diff --git a/harness2/core/spec.py b/harness2/core/spec.py
+index e58d148..f30def5 100644
+--- a/harness2/core/spec.py
++++ b/harness2/core/spec.py
+@@ -126,7 +126,13 @@ class BenchPrompts:
+                     )
+ 
+ 
+-INSTALL_MODES = ("workspace_agents_md", "home_dir_jinja", "workspace_config", "codex_root")
++INSTALL_MODES = (
++    "workspace_agents_md",
++    "home_dir_jinja",
++    "workspace_config",
++    "codex_root",
++    "agh_home",
++)
+ 
+ 
+ @dataclass(frozen=True)
+diff --git a/harness2/demo.py b/harness2/demo.py
+index befb05a..8edcb1b 100644
+--- a/harness2/demo.py
++++ b/harness2/demo.py
+@@ -26,6 +26,7 @@ from . import config
+ from .core import tree
+ from .core.proposer import Proposer, Reply
+ from .core.spec import BenchPrompts, BenchSpec, ChannelSpec
++from .substrate.agh import AghSubstrate
+ from .substrate.opencode import OpencodeSubstrate
+ 
+ BASE_SCRIPT = """import csv
+@@ -40,14 +41,14 @@ print(f'Total: {total:.2f}')
+ 
+ 
+ class DemoAdapter:
+-    def __init__(self, root: Path):
++    def __init__(self, root: Path, substrate: str = "oc"):
+         self.root = root
+-        self.substrate = OpencodeSubstrate()
++        self.substrate = AghSubstrate() if substrate == "ag" else OpencodeSubstrate()
+         channel = ChannelSpec("opencode", "local/deterministic")
+         self.spec = BenchSpec(
+             name="demo",
+             runs_root=root / "runs",
+-            install_mode="workspace_config",
++            install_mode="agh_home" if substrate == "ag" else "workspace_config",
+             prompts=BenchPrompts(work="reconcile signed amounts in a transaction ledger"),
+             channels={"proposer": channel, "selector": channel},
+             leak_globs=("reference_answer.txt",),
+@@ -81,6 +82,10 @@ class DemoAdapter:
+         return self.root / "base"
+ 
+     def validate_tree(self, harness: tree.Tree) -> None:
++        if self.substrate.name == "ag":
++            from .substrate.agh import check_tree
++
++            check_tree(harness)
+         if "scripts/summarize.py" not in harness:
+             raise ValueError("The local executor requires scripts/summarize.py")
+ 
+diff --git a/harness2/install.py b/harness2/install.py
+index e126bc4..2617ec0 100644
+--- a/harness2/install.py
++++ b/harness2/install.py
+@@ -103,9 +103,18 @@ def clone(name: str, *, dry_run=False):
+     run(["git", "-C", repo, "checkout", "--detach", "FETCH_HEAD"], dry_run=dry_run)
+ 
+ 
++EXTRA_PATCHES = {"workbuddy-bench": ("workbuddy-bench-agh.diff",)}
++
++
+ def patch(name: str, *, dry_run=False):
++    _patch_one(name, PATCHES[name], dry_run=dry_run)
++    for extra in EXTRA_PATCHES.get(name, ()):
++        _patch_one(name, extra, dry_run=dry_run)
++
++
++def _patch_one(name: str, patch_file: str, *, dry_run=False):
+     repo = config.DEPENDENCIES / name
+-    source = config.THIRD_PARTY / "patches" / PATCHES[name]
++    source = config.THIRD_PARTY / "patches" / patch_file
+     if dry_run:
+         run(["git", "-C", repo, "apply", "--check", source], dry_run=True)
+         run(["git", "-C", repo, "apply", source], dry_run=True)
+@@ -148,8 +157,56 @@ def overlays(name: str, *, dry_run=False):
+             )
+ 
+ 
++def workbuddy_gateway_models(*, dry_run=False):
++    """Gateway mode: static OpenAI-compatible routes read from HARNESS2_WB_BACKEND_URL /
++    HARNESS2_WB_BACKEND_KEY at run time, never credentials in the file. The backend model id is
++    the part of HARNESS2_SOLVER_MODEL after its provider prefix (gw/<model> -> <model>)."""
++    solver = config.SOLVER_MODEL_OC.split("/", 1)[-1]
++    judge = (config.JUDGE_MODEL or solver).split("/", 1)[-1]
++    if not solver:
++        raise config.ConfigError("Set HARNESS2_SOLVER_MODEL (gw/<model>) for the gateway routes")
++    for role, model in (("solver", solver), ("judge", judge)):
++        payload = {
++            "model": {
++                "name": model,
++                "protocols": ["openai"],
++                "backend_url_env": config.WB_BACKEND_URL_ENV,
++                "backend_key_env": config.WB_BACKEND_KEY_ENV,
++                "params": {"max_output_tokens": config.AGH_MAX_OUTPUT_TOKENS},
++            }
++        }
++        path = config.wb_repo() / "configs" / "models" / "harness2" / f"{role}.yaml"
++        print(f"Configure WorkBuddy {role} (gateway): {model}", flush=True)
++        if not dry_run:
++            path.parent.mkdir(parents=True, exist_ok=True)
++            path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
++
++
++def agh_runtime(*, dry_run=False):
++    """Unpack the AGH linux SEA tarball (HARNESS2_AGH_TARBALL) into dependencies/agh/dist and
++    record its sha256; the WorkBuddy containers mount that directory read-only at /opt/agh."""
++    import hashlib
++
++    tarball = Path(config.AGH_TARBALL).expanduser() if config.AGH_TARBALL else None
++    if tarball is None or not tarball.is_file():
++        raise config.ConfigError("Set HARNESS2_AGH_TARBALL to the AGH linux SEA tarball")
++    digest = hashlib.sha256(tarball.read_bytes()).hexdigest()
++    dest = Path(config.AGH_DIST)
++    print(f"Unpack AGH runtime {tarball.name} ({digest[:12]}) -> {dest}", flush=True)
++    if dry_run:
++        return
++    if dest.exists():
++        shutil.rmtree(dest)
++    dest.mkdir(parents=True)
++    run(["tar", "-xzf", tarball, "-C", dest])
++    _share_with_containers(dest)
++    (dest / "SOURCE.sha256").write_text(f"{digest}  {tarball.name}\n", encoding="utf-8")
++
++
+ def workbuddy_models(*, dry_run=False):
+     """Generate the two Vertex routes from the user's model IDs, never credentials."""
++    if config.WB_GATEWAY:
++        return workbuddy_gateway_models(dry_run=dry_run)
+     solver = config.SOLVER_MODEL_OC.removeprefix("google-vertex/")
+     judge = config.JUDGE_MODEL
+     problem = ""
+diff --git a/harness2/preflight.py b/harness2/preflight.py
+index 93651cd..2a8da59 100644
+--- a/harness2/preflight.py
++++ b/harness2/preflight.py
+@@ -21,7 +21,7 @@ import shutil
+ import subprocess
+ 
+ from . import config
+-from .install import PATCHES, missing_runners
++from .install import EXTRA_PATCHES, PATCHES, missing_runners
+ from .substrate.opencode import OpencodeSubstrate
+ 
+ 
+@@ -68,17 +68,22 @@ def check(adapter, *, judge=False) -> list[str]:
+                     errors.append(f"{dependency}: checkout differs from the supported pin")
+             except subprocess.CalledProcessError:
+                 errors.append(f"{dependency}: cannot read checkout revision")
+-        patch = config.THIRD_PARTY / "patches" / PATCHES[dependency]
+-        probe(
+-            f"{dependency} patch",
+-            ["git", "-C", target, "apply", "--reverse", "--check", patch],
+-        )
++        for patch_file in (PATCHES[dependency], *EXTRA_PATCHES.get(dependency, ())):
++            patch = config.THIRD_PARTY / "patches" / patch_file
++            probe(
++                f"{dependency} patch {patch_file}",
++                ["git", "-C", target, "apply", "--reverse", "--check", patch],
++            )
+     if not (config.OPENCODE_DIR / "node_modules").is_dir():
+         errors.append(f"OpenCode dependencies missing; run harness2-setup {bench}")
+ 
+     if any(
+         m.startswith("google-vertex") for m in (config.SOLVER_MODEL_OC, config.IMPROVER_MODEL)
+-    ) or (judge and (bench == "wb" or config.JUDGE_MODEL.startswith(("claude", "gemini")))):
++    ) or (
++        judge
++        and not (bench == "wb" and config.WB_GATEWAY)
++        and (bench == "wb" or config.JUDGE_MODEL.startswith(("claude", "gemini")))
++    ):
+         probe(
+             "Google Application Default Credentials",
+             ["gcloud", "auth", "application-default", "print-access-token"],
+@@ -127,17 +132,23 @@ def check(adapter, *, judge=False) -> list[str]:
+                 repo / ".venv/bin/python",
+                 "-c",
+                 "import harbor; from workbuddy_bench.runner.harness_adapters import HARNESS_ADAPTERS; "
+-                "assert all(k in HARNESS_ADAPTERS for k in ('opencode', 'oc-harness', 'codex-harness'))",
++                "assert all(k in HARNESS_ADAPTERS for k in "
++                "('opencode', 'oc-harness', 'codex-harness', 'agh-harness'))",
+             ],
+             cwd=repo,
+         )
+-        for role, expected in (
+-            ("solver", config.SOLVER_MODEL_OC.removeprefix("google-vertex/")),
+-            ("judge", config.JUDGE_MODEL),
+-        ):
++        if config.WB_GATEWAY:
++            solver = config.SOLVER_MODEL_OC.split("/", 1)[-1]
++            expect = {"solver": solver, "judge": (config.JUDGE_MODEL or solver).split("/", 1)[-1]}
++        else:
++            expect = {
++                "solver": "google/" + config.SOLVER_MODEL_OC.removeprefix("google-vertex/"),
++                "judge": "google/" + config.JUDGE_MODEL,
++            }
++        for role, expected in expect.items():
+             path = repo / "configs/models/harness2" / f"{role}.yaml"
+             try:
+-                if json.loads(path.read_text())["model"]["name"] != "google/" + expected:
++                if json.loads(path.read_text())["model"]["name"] != expected:
+                     errors.append(f"WorkBuddy {role} configuration is stale; rerun setup")
+             except (OSError, ValueError, KeyError, TypeError):
+                 errors.append(f"WorkBuddy {role} configuration missing; rerun setup")
+diff --git a/harness2/substrate/agh.py b/harness2/substrate/agh.py
+new file mode 100644
+index 0000000..9e744c4
+--- /dev/null
++++ b/harness2/substrate/agh.py
+@@ -0,0 +1,323 @@
++# Copyright 2026 Google LLC
++#
++# Licensed under the Apache License, Version 2.0 (the "License");
++# you may not use this file except in compliance with the License.
++# You may obtain a copy of the License at
++#
++#     https://www.apache.org/licenses/LICENSE-2.0
++#
++# Unless required by applicable law or agreed to in writing, software
++# distributed under the License is distributed on an "AS IS" BASIS,
++# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++# See the License for the specific language governing permissions and
++# limitations under the License.
++
++"""AghSubstrate: AGH (agnes-harness, `agh -p` headless) as a third solver substrate.
++
++One install mode, `agh_home`: every component except c7 lands in the run's own AGH home inside
++the task container, never in /workspace, so a task's own AGENTS.md is not overwritten and
++nothing of the harness enters the agent's diff.
++
++    c1 systemprompt.md                      -> first AGENTS.md section (the agent adds it; the
++                                               packaged -p refuses --append-system-prompt-file)
++    c2 guardrails.md                        -> $AGH_HOME/AGENTS.md, "Guardrails" section
++    c3 LongTermMEMORY.md                    -> $AGH_HOME/AGENTS.md, "Experience" section
++    c4 tool_descriptions/tool_guidance.md   -> $AGH_HOME/AGENTS.md, "Tools" section
++    c5 sub_agents/                          -> not mapped (allow_subagents=False)
++    c6 skills/<name>/SKILL.md               -> $AGH_HOME/skills/<name>/SKILL.md
++    c7 scripts/<name>.py                    -> ~/harness_scripts/<name>.py
++    c8 plugin/<name>.ts                     -> $AGH_HOME/plugins/<name>/plugin.ts
++
++The staged directory holds `_agh/` (copied as the AGH home overlay) and `scripts/`; the
++benchmark's container agent installs both.
++"""
++
++from __future__ import annotations
++
++import json
++import shutil
++import tempfile
++from pathlib import Path
++from typing import Mapping
++
++from .. import config
++from ..core import runmark as RM
++from ..core import tree as HT
++from ..core.tree import SurfaceSpec
++from .base import Install, Launcher, RunRequest
++
++AGH_SURFACE = SurfaceSpec(
++    name="agh",
++    always_on=(
++        "systemprompt.md",
++        "guardrails.md",
++        "LongTermMEMORY.md",
++        "tool_descriptions/tool_guidance.md",
++    ),
++    # AGH reads its user AGENTS.md plus the task repository's AGENTS.md/CLAUDE.md under one
++    # 32 KiB budget and skips a file that does not fit whole; 24000 leaves room for the
++    # task's own rules (one code task ships an 8 KB AGENTS.md).
++    always_on_max=24_000,
++    always_on_cap_reason=(
++        "every token here competes with the agent's own output budget, and AGH skips an "
++        "AGENTS.md that does not fit its 32 KiB rules budget whole"
++    ),
++    skill_dir="skills",
++    skill_name_rule="must_match",
++    trigger_hint=(
++        "Fix it by adding a trigger line naming `{name}` to systemprompt.md or "
++        'guardrails.md, e.g. "When <the situation this skill handles>, use the '
++        '`{name}` skill."'
++    ),
++    autotrigger_file="guardrails.md",
++    trigger_line="- When {desc}, use the `{name}` skill.\n",
++    subagent_requires_mode=True,
++    plugin_dir="plugin",
++    hooks_file=None,
++    stubs=(
++        (
++            "scripts/README.md",
++            "<!-- c7: deterministic helpers, installed at ~/harness_scripts/ and run as "
++            "`python3 ~/harness_scripts/<name>.py`. Add one by emitting scripts/<name>.py. -->\n",
++        ),
++        (
++            "plugin/README.md",
++            "<!-- c8: AGH local plugins. Acts INSIDE the tool loop. Add one as plugin/<name>.ts "
++            "with a default export made by defineTool or defineAgnesPlugin from "
++            "'@agnes/plugin-runtime'. -->\n",
++        ),
++        (
++            "skills/README.md",
++            "<!-- c6: reusable workflows the agent loads when it needs them. Add one as "
++            "skills/<name>/SKILL.md with frontmatter `name:` matching the directory and a "
++            "`description:`. -->\n",
++        ),
++    ),
++)
++
++# --append-system-prompt-file refuses a file over this many bytes, and an empty one
++# (packages/protocol/src/session-composition.ts).
++SYSTEM_PROMPT_MAX = 8192
++
++HOME_DIR = "_agh"
++SYSTEM_PROMPT_FILE = "systemprompt.md"
++
++_SECTIONS = (
++    ("guardrails.md", "Guardrails"),
++    ("LongTermMEMORY.md", "Experience"),
++    ("tool_descriptions/tool_guidance.md", "Tools"),
++)
++
++
++def _text(staged: Path, rel: str) -> str:
++    p = staged / rel
++    return p.read_text(encoding="utf-8", errors="replace").strip() if p.is_file() else ""
++
++
++def compose_agents_md(staged: Path) -> str:
++    """The user-level AGENTS.md for the run's AGH home: c2..c4 as sections, then the c7 index.
++    Empty when every part is empty, so the base harness adds no file at all."""
++    parts = [f"## {title}\n\n{body}" for rel, title in _SECTIONS if (body := _text(staged, rel))]
++    scripts = sorted(p.name for p in staged.glob("scripts/*.py"))
++    if scripts:
++        parts.append(
++            "## Helper scripts\n\nAvailable at `~/harness_scripts/`: "
++            f"{', '.join(scripts)}. Run with `python3 ~/harness_scripts/<name>.py`."
++        )
++    return "\n\n".join(parts) + ("\n" if parts else "")
++
++
++def check_tree(tree: Mapping[str, str]) -> None:
++    """AGH-specific limits the generic surface validator does not know."""
++    c1 = (tree.get("systemprompt.md") or "").encode("utf-8")
++    if len(c1) > SYSTEM_PROMPT_MAX:
++        raise ValueError(
++            f"systemprompt.md is {len(c1)} bytes; AGH's --append-system-prompt-file takes at "
++            f"most {SYSTEM_PROMPT_MAX}. Move procedure into a skill."
++        )
++    bad = [rel for rel in tree if rel.startswith("sub_agents/") and not rel.endswith("README.md")]
++    if bad:
++        raise ValueError(f"AGH has no sub-agent definition files; drop {bad}")
++
++
++class AghSubstrate:
++    """AGH behind the one Substrate interface; the launcher body is benchmark-supplied."""
++
++    name = "ag"
++
++    def __init__(self, launcher: Launcher | None = None):
++        self._launcher = launcher
++
++    def surface(self) -> SurfaceSpec:
++        return AGH_SURFACE
++
++    def materialise(self, tree_dir: Path, spec, ctx: Mapping[str, str]) -> Install:
++        if spec.install_mode != "agh_home":
++            raise ValueError(
++                f"install_mode {spec.install_mode!r} is not the AGH mode; this substrate has "
++                f"exactly one: 'agh_home'"
++            )
++        tree_dir = Path(tree_dir)
++        if not HT.is_tree(AGH_SURFACE, tree_dir):
++            raise ValueError(f"{tree_dir} is not an AGH harness tree (no always-on file present)")
++        staged = Path(tempfile.mkdtemp(prefix="adapt-ag-home-"))
++        try:
++            shutil.copytree(tree_dir, staged / "_src", dirs_exist_ok=True)
++            src = staged / "_src"
++            for key, body in ctx.items():
++                if key.startswith("file:"):
++                    p = src / HT.normalize_rel(key[len("file:") :])
++                    p.parent.mkdir(parents=True, exist_ok=True)
++                    p.write_text(body, encoding="utf-8")
++            check_tree({rel: p.read_text(errors="replace") for rel, p in _files(src).items()})
++            home = staged / HOME_DIR
++            home.mkdir()
++            agents = compose_agents_md(src)
++            if agents:
++                (home / "AGENTS.md").write_text(agents, encoding="utf-8")
++            c1 = _text(src, "systemprompt.md")
++            if c1:
++                (staged / SYSTEM_PROMPT_FILE).write_text(c1 + "\n", encoding="utf-8")
++            for skill in sorted(src.glob("skills/*/SKILL.md")):
++                dest = home / "skills" / skill.parent.name
++                shutil.copytree(skill.parent, dest, dirs_exist_ok=True)
++            for plugin in sorted(src.glob("plugin/*.ts")):
++                dest = home / "plugins" / plugin.stem
++                dest.mkdir(parents=True, exist_ok=True)
++                shutil.copy2(plugin, dest / "plugin.ts")
++            scripts = sorted(src.glob("scripts/*.py"))
++            if scripts:
++                (staged / "scripts").mkdir()
++                for script in scripts:
++                    shutil.copy2(script, staged / "scripts" / script.name)
++            shutil.rmtree(src)
++        except BaseException:
++            shutil.rmtree(staged, ignore_errors=True)
++            raise
++        return Install(
++            staging_dir=staged,
++            fingerprint=RM.fingerprint(tree_dir),
++            extras={"install_mode": "agh_home"},
++        )
++
++    def execute(
++        self, task_ref: str, install: Install, run_ids: list[str], timeout: int
++    ) -> list[Path]:
++        if self._launcher is None:
++            raise RuntimeError(
++                "AghSubstrate was constructed without a launcher body; the benchmark adapter "
++                "must supply one"
++            )
++        return self._launcher(
++            RunRequest(task_ref=task_ref, run_ids=tuple(run_ids), timeout=int(timeout)), install
++        )
++
++    def read_trajectory(
++        self, stream_path: Path, *, obs_trunc: int, max_chars: int, args_trunc: int = 2000
++    ) -> str:
++        return render_events(
++            Path(stream_path), obs_trunc=obs_trunc, max_chars=max_chars, args_trunc=args_trunc
++        )
++
++    def preflight(self) -> None:
++        """The AGH runtime the containers mount exists and matches its recorded digest."""
++        dist = Path(config.AGH_DIST)
++        if not any(dist.glob("agnes-linux-*")):
++            raise RuntimeError(
++                f"AGH runtime missing under {dist}: build it with tools/harness2-eval/build-agh.sh "
++                f"(agnes-harness) and unpack it with harness2-setup wb --substrate ag"
++            )
++        if not (dist / "SOURCE.sha256").is_file():
++            raise RuntimeError(f"{dist}/SOURCE.sha256 missing: rerun harness2-setup wb --substrate ag")
++
++
++def _files(d: Path) -> dict[str, Path]:
++    return {str(p.relative_to(d)): p for p in sorted(d.rglob("*")) if p.is_file()}
++
++
++_TRUNC_FMT = "…(+{n} chars — render truncation)"
++_RESULT_V = "agnes-cli-result/v1"
++
++
++def _clip(s, n: int) -> str:
++    s = "" if s is None else str(s)
++    s = s.replace("\x00", "")
++    if n <= 0 or len(s) <= n:
++        return s
++    return s[:n] + _TRUNC_FMT.format(n=len(s) - n)
++
++
++def _blocks_text(content) -> str:
++    if isinstance(content, str):
++        return content
++    if not isinstance(content, list):
++        return ""
++    out = []
++    for b in content:
++        if isinstance(b, dict) and isinstance(b.get("text"), str):
++            out.append(b["text"])
++        elif isinstance(b, dict) and b.get("type") not in (None, "text"):
++            out.append(f"<{b.get('type')}>")
++    return "\n".join(out)
++
++
++def render_events(path: Path, *, obs_trunc: int, max_chars: int, args_trunc: int = 2000) -> str:
++    """Render `agh -p --mode stream-json` (one `agnes-cli-event/v1` per line, then the
++    `agnes-cli-result/v1` line) into the shared grammar."""
++    try:
++        raw = Path(path).read_text(encoding="utf-8", errors="replace")
++    except OSError as e:
++        return f"(failed to read trajectory: {e})"
++    lines: list[str] = []
++    for ln in raw.splitlines():
++        ln = ln.strip()
++        if not ln.startswith("{"):
++            continue
++        try:
++            row = json.loads(ln)
++        except json.JSONDecodeError:
++            continue
++        if not isinstance(row, dict):
++            continue
++        if row.get("v") == _RESULT_V:
++            err = row.get("error")
++            reason = row.get("reason")
++            if isinstance(err, dict):
++                lines.append(f"[ERROR] {_clip(err.get('code'), 300)} (turn ended: {reason})")
++            elif reason not in ("completed", None):
++                lines.append(f"[ERROR] turn ended: {reason}")
++            continue
++        ev = row.get("event")
++        if not isinstance(ev, dict):
++            continue
++        et, data = ev.get("type"), ev.get("data")
++        if not isinstance(data, dict):
++            continue
++        if et == "user/message":
++            txt = _blocks_text(data.get("content"))
++            if txt.strip():
++                lines.append(f"[USER] {_clip(txt, obs_trunc)}")
++        elif et == "assistant/message":
++            for b in data.get("content") or []:
++                if not isinstance(b, dict) or not isinstance(b.get("text"), str):
++                    continue
++                if not b["text"].strip():
++                    continue
++                tag = "REASONING" if b.get("type") == "thinking" else "ASSISTANT"
++                lines.append(f"[{tag}] {_clip(b['text'], obs_trunc)}")
++        elif et == "tool/call":
++            args = json.dumps(data.get("args"), default=str, ensure_ascii=False)
++            lines.append(f"[ACTION] {data.get('name', 'tool')}({_clip(args, args_trunc)})")
++        elif et == "tool/result":
++            tag = "OBSERVATION ERROR" if data.get("isError") else "OBSERVATION"
++            lines.append(f"[{tag}] {_clip(_blocks_text(data.get('content')), obs_trunc)}")
++    rendered = "\n".join(lines).strip()
++    if not rendered:
++        return "(no parseable events in trajectory)"
++    if len(rendered) > max_chars:
++        dropped = len(rendered) - max_chars
++        rendered = rendered[:max_chars] + "\n" + _TRUNC_FMT.format(n=dropped)
++    return rendered
++
++
++__all__ = ["AGH_SURFACE", "AghSubstrate", "compose_agents_md", "check_tree", "render_events"]
+diff --git a/scripts/wb_agent_allowlist.py b/scripts/wb_agent_allowlist.py
+new file mode 100644
+index 0000000..e30510a
+--- /dev/null
++++ b/scripts/wb_agent_allowlist.py
+@@ -0,0 +1,86 @@
++# Copyright 2026 Google LLC
++#
++# Licensed under the Apache License, Version 2.0 (the "License");
++# you may not use this file except in compliance with the License.
++# You may obtain a copy of the License at
++#
++#     https://www.apache.org/licenses/LICENSE-2.0
++#
++# Unless required by applicable law or agreed to in writing, software
++# distributed under the License is distributed on an "AS IS" BASIS,
++# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++# See the License for the specific language governing permissions and
++# limitations under the License.
++
++"""Restrict the AGENT phase of installed WorkBuddy tasks to an egress allowlist.
++
++Every WorkBuddy code task ships `network_mode = "public"`, under which Harbor ignores host
++allowlists, so an executor could fetch the benchmark's own tests from Hugging Face or GitHub.
++This writes `network_mode = "allowlist"` and `allowed_hosts` into each task's `[agent]` table
++(the environment build and the verifier phase stay public). Harbor then runs the trial under
++its egress-control sidecar. Idempotent; `--revert` restores the saved originals.
++
++Harbor enables that sidecar only where the Docker kernel has nftables `fib inet`
++(CONFIG_NFT_FIB_INET); Docker Desktop's does not, and Harbor then rejects every allowlisted
++task. On such a host leave the tasks public: the AGH agent blocks the answer-key hosts through
++/etc/hosts during the agent phase instead (third_party/wb_runner/agents/agh_harness_agent.py).
++"""
++
++from __future__ import annotations
++
++import argparse
++import re
++import shutil
++import tomllib
++from pathlib import Path
++
++from harness2 import config
++
++DEFAULT_HOSTS = ("host.docker.internal", "pypi.org", "files.pythonhosted.org")
++MARK = "# harness2: agent egress allowlist"
++
++
++def apply(task_toml: Path, hosts: tuple[str, ...]) -> bool:
++    text = task_toml.read_text(encoding="utf-8")
++    if MARK in text:
++        return False
++    cfg = tomllib.loads(text)
++    if "agent" not in cfg or "network_mode" in cfg["agent"]:
++        raise SystemExit(f"{task_toml}: unexpected [agent] table; not touching it")
++    backup = task_toml.with_suffix(".toml.orig")
++    if not backup.exists():
++        shutil.copy2(task_toml, backup)
++    block = (
++        f"{MARK}\nnetwork_mode = \"allowlist\"\n"
++        f"allowed_hosts = [{', '.join(repr(h).replace(chr(39), chr(34)) for h in hosts)}]\n"
++    )
++    new, n = re.subn(r"(?m)^\[agent\]\n", "[agent]\n" + block, text, count=1)
++    if n != 1:
++        raise SystemExit(f"{task_toml}: no [agent] table header")
++    tomllib.loads(new)
++    task_toml.write_text(new, encoding="utf-8")
++    return True
++
++
++def main(argv=None) -> int:
++    p = argparse.ArgumentParser(description=__doc__)
++    p.add_argument("--subset", default="code", choices=("code", "office", "web"))
++    p.add_argument("--host", action="append", help="allowed host (repeatable)")
++    p.add_argument("--revert", action="store_true")
++    args = p.parse_args(argv)
++    tasks = config.wb_repo() / "datasets" / f"wb-bench-{args.subset}-v1.0" / "tasks"
++    changed = 0
++    for toml in sorted(tasks.glob("*/task.toml")):
++        if args.revert:
++            backup = toml.with_suffix(".toml.orig")
++            if backup.exists():
++                shutil.move(backup, toml)
++                changed += 1
++            continue
++        changed += apply(toml, tuple(args.host or DEFAULT_HOSTS))
++    print(f"{'reverted' if args.revert else 'allowlisted'} {changed} task(s) under {tasks}")
++    return 0
++
++
++if __name__ == "__main__":
++    raise SystemExit(main())
+diff --git a/third_party/patches/workbuddy-bench-agh.diff b/third_party/patches/workbuddy-bench-agh.diff
+new file mode 100644
+index 0000000..4ba5fd3
+--- /dev/null
++++ b/third_party/patches/workbuddy-bench-agh.diff
+@@ -0,0 +1,34 @@
++--- a/src/workbuddy_bench/runner/harness_adapters.py
+++++ b/src/workbuddy_bench/runner/harness_adapters.py
++@@ -62,6 +62,18 @@
++ # Adapter definitions
++ 
++ HARNESS_ADAPTERS: dict[str, HarnessRuntimeAdapter] = {
+++    # AGH (agnes-harness) headless agent + a Harness² agh_home workspace. AGH speaks OpenAI
+++    # Chat Completions; the agent reads the job proxy URL from its connection block, so no
+++    # backend env pair is exported to it (the env names are declared for DIRECT-mode coherence).
+++    "agh-harness": HarnessRuntimeAdapter(
+++        harness_name="agh-harness",
+++        canonical_display_name="AGH (harness-adaptive)",
+++        harness_protocol="openai",
+++        backend_base_env="AGH_BASE_URL",
+++        backend_key_env="AGH_API_KEY",
+++        proxy_url_env="AGH_PROXY_URL",
+++        uses_anthropic_env=False,
+++    ),
++     "claude-code": HarnessRuntimeAdapter(
++         harness_name="claude-code",
++         canonical_display_name="Claude Code",
++--- a/scripts/dataset/fetch-dataset.sh
+++++ b/scripts/dataset/fetch-dataset.sh
++@@ -88,7 +88,9 @@
++ trap 'rm -rf "$TMP" "$DATASETS_DIR"/.stage-*.$$' EXIT
++ 
++ names_out="$(resolve_names)" || exit 1
++-mapfile -t NAMES <<< "$names_out"
+++# bash 3 compatible (macOS /bin/bash has no mapfile).
+++NAMES=()
+++while IFS= read -r line; do NAMES+=("$line"); done <<< "$names_out"
++ for name in "${NAMES[@]}"; do
++     target="$DATASETS_DIR/$name"
++     if [ -d "$target" ] && [ "$FORCE" -ne 1 ]; then
+diff --git a/third_party/wb_runner/agents/agh_harness_agent.py b/third_party/wb_runner/agents/agh_harness_agent.py
+new file mode 100644
+index 0000000..2eb29d2
+--- /dev/null
++++ b/third_party/wb_runner/agents/agh_harness_agent.py
+@@ -0,0 +1,288 @@
++"""AghHarnessAgent -- AGH (`agh -p`, headless) as a WorkBuddy-Bench installed agent, with the
++Harness² `agh_home` install: an empty harness workspace reproduces stock AGH.
++
++The runtime is a prebuilt linux SEA tree bind-mounted read-only at /opt/agh (nothing is
++downloaded in the container). Each trial gets a fresh AGH home in the container with one
++OpenAI-compatible route pointing at the job's WorkBuddy proxy, which forwards to the backend
++named in the model YAML. The harness components land in that home (AGENTS.md, skills/,
++plugins/), helper scripts in ~/harness_scripts; none of it is written to /workspace. c1 becomes
++the first section of that AGENTS.md (`## System instructions`): at this AGH build the packaged
++`-p --standalone` refuses --append-system-prompt-file (it cannot read the session prompt back to
++confirm the append and stops before the first prompt). `.agh/` (AGH's per-workspace state) is excluded from the repo so it
++cannot enter the graded diff.
++"""
++
++from __future__ import annotations
++
++import base64
++import io
++import json
++import shlex
++import tarfile
++import tomllib
++from pathlib import Path
++
++from harbor.agents.installed.base import BaseInstalledAgent
++from harbor.environments.base import BaseEnvironment
++from harbor.models.agent.context import AgentContext
++
++from workbuddy_bench.agents._agent_user import ensure_agent_user
++
++_OUTPUT = "agh.jsonl"
++_REMOTE = "/tmp/agh-run"
++_HOME = "/tmp/agh-home"
++# The packaged (SEA) build boots only its own profile name; any other name fails with E_DEP_MISSING.
++_PROFILE = "local-dev"
++_ROUTE = "wb"
++_RESULT_V = "agnes-cli-result/v1"
++
++# Hosts that serve the benchmark's own tasks, tests and solutions (Hugging Face, GitHub and the
++# common Hugging Face mirror). Harbor's allowlist needs nftables `fib inet` support that Docker
++# Desktop's kernel lacks, so during the agent phase these names resolve to 0.0.0.0 through
++# /etc/hosts (root-owned; the agent runs as the non-root agent user). Restored after the agent.
++DENY_HOSTS = (
++    "huggingface.co", "www.huggingface.co", "hf.co", "www.hf.co", "cdn-lfs.hf.co",
++    "cdn-lfs.huggingface.co", "cdn-lfs-us-1.hf.co", "cdn-lfs-eu-1.hf.co",
++    "cdn-lfs-us-1.huggingface.co", "cdn-lfs-eu-1.huggingface.co", "cas-bridge.xethub.hf.co",
++    "cas-server.xethub.hf.co", "transfer.xethub.hf.co", "datasets-server.huggingface.co",
++    "router.huggingface.co", "hf-mirror.com", "www.hf-mirror.com",
++    "github.com", "www.github.com", "api.github.com", "raw.githubusercontent.com",
++    "codeload.github.com", "objects.githubusercontent.com", "gist.github.com",
++    "gist.githubusercontent.com", "media.githubusercontent.com", "github.githubassets.com",
++    "uploads.github.com", "release-assets.githubusercontent.com",
++)
++_DENY_MARK = "# harness2-agh-deny"
++
++
++class AghHarnessAgent(BaseInstalledAgent):
++    """AGH CLI agent for harbor; WB_HARNESS_WS is a staged Harness² `agh_home` tree."""
++
++    SUPPORTS_ATIF: bool = False
++
++    def __init__(self, logs_dir: Path, *args, **kwargs):
++        ws = kwargs.pop("WB_HARNESS_WS", None)
++        self._harness_ws: Path | None = Path(ws) if ws else None
++        self._bin_dir = str(kwargs.pop("AGH_BIN_DIR", "/opt/agh")).rstrip("/")
++        self._agh_version = str(kwargs.pop("AGH_VERSION", "") or "")
++        self._context_window = int(kwargs.pop("AGH_CONTEXT_WINDOW", None) or 128000)
++        self._max_output = int(kwargs.pop("AGH_MAX_OUTPUT_TOKENS", None) or 8192)
++        self._timeout_mult = float(kwargs.pop("AGH_TIMEOUT_MULTIPLIER", None) or 2.0)
++        model_params = kwargs.pop("model_params", None) or {}
++        if model_params.get("max_output_tokens"):
++            self._max_output = int(model_params["max_output_tokens"])
++        connection = kwargs.pop("connection", None) or {}
++        self._conn_mode = str(connection.get("mode") or "direct")
++        self._proxy_url = str(connection.get("proxy_url") or "")
++        for k in ("context_window", "context_compact_pct", "settings_preset", "models_preset",
++                  "mount_path", "instance_id"):
++            kwargs.pop(k, None)
++        self._trial = Path(logs_dir).parent.name if Path(logs_dir).name == "agent" else ""
++        super().__init__(logs_dir, *args, version=self._agh_version or None, **kwargs)
++
++    @staticmethod
++    def name() -> str:
++        return "agh-harness"
++
++    def get_version_command(self) -> str | None:
++        return "AGH_HOME=/tmp/agh-version agh --version"
++
++    async def install(self, environment: BaseEnvironment) -> None:
++        """Link the mounted runtime onto PATH; refuse when it is missing or the wrong arch."""
++        b = self._bin_dir
++        await self.exec_as_root(
++            environment,
++            command=(
++                f'exe="$(ls {b}/agnes-linux-* 2>/dev/null | grep -v smoke | head -1)"; '
++                f'if [ -z "$exe" ]; then echo "ERROR: no AGH runtime under {b}; the job must '
++                f'bind-mount dependencies/agh/dist at {b}" >&2; exit 1; fi; '
++                'case "$(uname -m)" in x86_64|amd64) want=x64;; aarch64|arm64) want=arm64;; '
++                '*) want=unknown;; esac; '
++                'case "$exe" in *-$want) : ;; *) echo "ERROR: AGH runtime $exe does not match '
++                'container arch $(uname -m)" >&2; exit 1;; esac; '
++                'ln -sf "$exe" /usr/local/bin/agh && '
++                f"mkdir -p {_REMOTE} && chmod 777 {_REMOTE} && "
++                "AGH_HOME=/tmp/agh-version agh --version && rm -rf /tmp/agh-version"
++            ),
++        )
++        await ensure_agent_user(self, environment)
++
++    def _timeout(self, environment: BaseEnvironment) -> int:
++        """AGH's own --timeout: the agent limit Harbor enforces (task limit x multiplier)
++        minus 60 s, so AGH ends the turn and writes its result line before it is killed."""
++        try:
++            cfg = tomllib.loads((Path(environment.environment_dir).parent / "task.toml").read_text())
++            base = float(cfg.get("agent", {}).get("timeout_sec") or 1800)
++        except Exception:
++            base = 1800.0
++        return max(60, int(base * self._timeout_mult) - 60)
++
++    def _profile(self, base_url: str) -> dict:
++        model = {
++            "id": self.model_name,
++            "name": self.model_name,
++            "api": "openai-completions",
++            "route": _ROUTE,
++            "baseUrl": base_url,
++            "reasoning": True,
++            "input": ["text"],
++            "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
++            "contextWindow": self._context_window,
++            "maxTokens": self._max_output,
++            "toolCallFormats": ["native"],
++            "thinkingReplay": "native",
++            "contract_id": None,
++        }
++        return {
++            "name": _PROFILE,
++            "adapters": {"secrets": {"kind": "env"}},
++            "provider": {
++                "package": "@agnes/ai",
++                "routes": [
++                    {
++                        "route": _ROUTE,
++                        "api": "openai-completions",
++                        "baseUrl": base_url,
++                        "credentialRef": "secret://wb/key",
++                        "models": [model],
++                    }
++                ],
++            },
++        }
++
++    def _harness_tar(self) -> tuple[str, bool, int]:
++        """(base64 tar of the staged harness, has c1, file count). Layout in the tar:
++        home/... -> $AGH_HOME, scripts/... -> ~/harness_scripts, systemprompt.md."""
++        ws = self._harness_ws
++        payload = io.BytesIO()
++        n, has_c1 = 0, False
++        if ws is not None and ws.is_dir():
++            with tarfile.open(fileobj=payload, mode="w:gz") as tar:
++                for src_name, arc in (("_agh", "home"), ("scripts", "scripts")):
++                    src = ws / src_name
++                    if src.is_dir():
++                        for p in sorted(src.rglob("*")):
++                            if p.is_file():
++                                tar.add(p, arcname=f"{arc}/{p.relative_to(src)}")
++                                n += 1
++                c1 = ws / "systemprompt.md"
++                if c1.is_file() and c1.read_text(errors="replace").strip():
++                    tar.add(c1, arcname="systemprompt.md")
++                    n += 1
++                    has_c1 = True
++        return base64.b64encode(payload.getvalue()).decode() if n else "", has_c1, n
++
++    async def run(
++        self, instruction: str, environment: BaseEnvironment, context: AgentContext
++    ) -> None:
++        instruction = self.render_instruction(instruction)
++        if self._conn_mode == "local_proxy":
++            base_url = self._proxy_url.rstrip("/")
++            # `{trial}::{route}`: the WB proxy logs the trial half and routes on the other.
++            key = f"{self._trial}::{self.model_name}" if self._trial else "dummy-for-proxy"
++        else:
++            base_url = (self._get_env("AGH_BASE_URL") or "").rstrip("/")
++            key = self._get_env("AGH_API_KEY") or ""
++        if not base_url.endswith("/v1"):
++            base_url += "/v1"
++
++        logs = Path(self.logs_dir)
++        (logs / "upload-instruction.md").write_text(instruction, encoding="utf-8")
++        (logs / "upload-profile.yaml").write_text(
++            json.dumps(self._profile(base_url), indent=2) + "\n", encoding="utf-8"
++        )
++        await environment.upload_file(logs / "upload-instruction.md", f"{_REMOTE}/instruction.md")
++        await environment.upload_file(logs / "upload-profile.yaml", f"{_REMOTE}/profile.yaml")
++        (logs / "upload-instruction.md").unlink(missing_ok=True)
++        (logs / "upload-profile.yaml").unlink(missing_ok=True)
++
++        blob, has_c1, n = self._harness_tar()
++        if blob:
++            (logs / "harness.tgz.b64").write_text(blob)
++            await environment.upload_file(logs / "harness.tgz.b64", f"{_REMOTE}/harness.tgz.b64")
++            (logs / "harness.tgz.b64").unlink(missing_ok=True)
++        (logs / "harness-files.txt").write_text(f"{n}\n")
++
++        # AGH keeps per-workspace state in .agh/; the verifier runs `git add -A` before it
++        # diffs, so keep that directory out of the repository (same for every arm).
++        await self.exec_as_root(
++            environment,
++            command=(
++                "cd /workspace 2>/dev/null && git rev-parse --git-dir >/dev/null 2>&1 && "
++                'g="$(git rev-parse --git-dir)" && mkdir -p "$g/info" && '
++                '{ grep -qx ".agh/" "$g/info/exclude" 2>/dev/null || echo ".agh/" >> "$g/info/exclude"; }; '
++                f"chmod -R a+rwX {_REMOTE}; true"
++            ),
++        )
++
++        deny = " ".join(DENY_HOSTS)
++        await self.exec_as_root(
++            environment,
++            command=(
++                f"for h in {deny}; do printf '0.0.0.0 %s {_DENY_MARK}\\n:: %s {_DENY_MARK}\\n' "
++                '"$h" "$h"; done >> /etc/hosts'
++            ),
++        )
++        limit = self._timeout(environment)
++        command = (
++            'export HOME="$(getent passwd "$(id -u)" | cut -d: -f6)"; '
++            f"export AGH_HOME={_HOME} L=/logs/agent; "
++            # A fresh AGH home: private dir + layout marker, then the one-route profile.
++            f"rm -rf {_HOME} && mkdir -m 700 {_HOME} && "
++            'printf \'{"version":1,"instanceId":"%s"}\\n\' "$(cat /proc/sys/kernel/random/uuid)" '
++            f"> {_HOME}/home-layout.json && chmod 600 {_HOME}/home-layout.json && "
++            f"mkdir -m 700 {_HOME}/profiles {_HOME}/profiles/{_PROFILE} && "
++            f"cp {_REMOTE}/profile.yaml {_HOME}/profiles/{_PROFILE}/profile.yaml && "
++            # The harness: home overlay, helper scripts, c1.
++            f"if [ -f {_REMOTE}/harness.tgz.b64 ]; then mkdir -p {_REMOTE}/h && "
++            f"base64 -d {_REMOTE}/harness.tgz.b64 | tar -xzf - -C {_REMOTE}/h && "
++            f"{{ [ ! -d {_REMOTE}/h/home ] || cp -R {_REMOTE}/h/home/. {_HOME}/; }} && "
++            f'{{ [ ! -d {_REMOTE}/h/scripts ] || {{ mkdir -p "$HOME/harness_scripts" && '
++            f'cp -R {_REMOTE}/h/scripts/. "$HOME/harness_scripts/"; }}; }}; '
++            # c1 first in the user AGENTS.md (see the module note).
++            f"if [ -s {_REMOTE}/h/systemprompt.md ]; then {{ printf '## System instructions\\n\\n'; "
++            f"cat {_REMOTE}/h/systemprompt.md; printf '\\n\\n'; "
++            f"[ ! -f {_HOME}/AGENTS.md ] || cat {_HOME}/AGENTS.md; }} > {_REMOTE}/agents.md && "
++            f"cp {_REMOTE}/agents.md {_HOME}/AGENTS.md; fi; fi && "
++            f"find {_HOME} -type f ! -name '*.db*' | sed 's#^{_HOME}/##' | sort > $L/home-before.txt; "
++            "cd /workspace && date -u +%s > $L/agh-start && "
++            f'agh -p "$(cat {_REMOTE}/instruction.md)" --standalone --profile {_PROFILE} '
++            f"--permission full-access --model primary={_ROUTE}/{shlex.quote(self.model_name)} "
++            f"--mode stream-json --timeout {limit} > $L/{_OUTPUT} 2> $L/agh.err; "
++            "echo $? > $L/exit-code; date -u +%s > $L/agh-end; "
++            f"find {_HOME} -type f ! -name '*.db*' | sed 's#^{_HOME}/##' | sort > $L/home-after.txt; "
++            f"for f in {_HOME}/data/sessions.db*; do [ -f \"$f\" ] && cp \"$f\" $L/; done; true"
++        )
++        try:
++            await self.exec_as_agent(
++                environment, command=command, env={"AGNES_SECRET_WB_KEY": key}
++            )
++        finally:
++            await self.exec_as_root(
++                environment,
++                command=(
++                    f"grep -v '{_DENY_MARK}' /etc/hosts > /tmp/hosts.restore && "
++                    "cat /tmp/hosts.restore > /etc/hosts; rm -f /tmp/hosts.restore; true"
++                ),
++            )
++
++    def populate_context_post_run(self, context: AgentContext) -> None:
++        """Token totals from the session's cost/ledger events (the usage proxy and the WB
++        proxy log keep their own counts for cross-checking)."""
++        out = Path(self.logs_dir) / _OUTPUT
++        if not out.is_file():
++            return
++        tin = tout = tcache = 0
++        for ln in out.read_text(encoding="utf-8", errors="replace").splitlines():
++            if '"cost/ledger"' not in ln:
++                continue
++            try:
++                ev = json.loads(ln).get("event") or {}
++            except json.JSONDecodeError:
++                continue
++            tok = (ev.get("data") or {}).get("tokens") or {}
++            tin += int(tok.get("input") or 0)
++            tout += int(tok.get("output") or 0)
++            tcache += int(tok.get("cacheRead") or 0)
++        context.n_input_tokens = tin + tcache
++        context.n_output_tokens = tout
++        context.n_cache_tokens = tcache
+diff --git a/third_party/wb_runner/configs/harnesses/agh-harness/_defaults.yaml b/third_party/wb_runner/configs/harnesses/agh-harness/_defaults.yaml
+new file mode 100644
+index 0000000..07b81dc
+--- /dev/null
++++ b/third_party/wb_runner/configs/harnesses/agh-harness/_defaults.yaml
+@@ -0,0 +1,11 @@
++# agh-harness: AGH (agnes-harness) headless `agh -p` + a staged Harness² agh_home workspace.
++# The adapter bind-mounts dependencies/agh/dist read-only at /opt/agh (the linux SEA build);
++# an EMPTY harness workspace reproduces stock AGH. AGH speaks OpenAI Chat Completions to the
++# job proxy (route openai-completions), so an OpenAI backend routes as same-protocol passthrough.
++harness:
++  name: agh-harness
++  import_path: "workbuddy_bench.agents.agh_harness_agent:AghHarnessAgent"
++  protocol: openai
++  params:
++    AGH_BIN_DIR: "/opt/agh"
++    AGH_TIMEOUT_MULTIPLIER: 2.0
+diff --git a/third_party/wb_runner/configs/harnesses/agh-harness/versions/bb4b55ad6.yaml b/third_party/wb_runner/configs/harnesses/agh-harness/versions/bb4b55ad6.yaml
+new file mode 100644
+index 0000000..aab2dbf
+--- /dev/null
++++ b/third_party/wb_runner/configs/harnesses/agh-harness/versions/bb4b55ad6.yaml
+@@ -0,0 +1,4 @@
++# AGH built from agnes-harness develop bb4b55ad6 (tools/harness2-eval/build-agh.sh).
++harness:
++  params:
++    AGH_VERSION: "bb4b55ad6"
