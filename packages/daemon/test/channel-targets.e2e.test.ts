@@ -18,7 +18,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { CHANNEL_CONFIG_SCHEMA, managedServiceCapabilities } from '@agnes/extension-api'
 import type { Block, ChannelSurfaceBlock } from '@agnes/extension-api/channel-contract'
-import { initializeHome } from '@agnes/host'
+import { dataDir, initializeHome } from '@agnes/host'
 import {
   configurationRevision,
   type DecisionHandle,
@@ -27,6 +27,7 @@ import {
 } from '@agnes/protocol'
 import { createClient, memoryJournal } from '@agnes/sdk'
 import { expect, it } from 'vitest'
+import { prepareManagedChatRoot } from '../src/supervisor/managed-chat-root.js'
 import { startLoopProvider } from './fixtures/loop-provider.js'
 import { SOURCE_WORKER_STARTUP_MS, sourceTranspileCache } from './source-transpile-cache.js'
 
@@ -469,11 +470,19 @@ function filesUnder(path: string): string[] {
 it.skipIf(process.platform === 'win32')(
   'pairs a channel chat with a plugin service after approval, routes owner text, sends back and releases on removal',
   async () => {
-    const root = realpathSync(mkdtempSync(join(tmpdir(), 'agnes-channel-targets-')))
+    const fixtureRoot = realpathSync(mkdtempSync(join(tmpdir(), 'agnes-channel-targets-')))
+    const root = join(fixtureRoot, 'home')
+    const documents = join(fixtureRoot, 'Documents')
     const workspace = join(root, 'workspace')
     initializeHome(root, 'local-dev')
     for (const dir of [workspace, join(root, 'chat'), join(root, 'chat', 'qr'), join(root, 'desk')])
       mkdirSync(dir)
+    mkdirSync(documents, { mode: 0o700 })
+    const managedChats = await prepareManagedChatRoot({
+      dataDir: dataDir(root),
+      privateRoots: [root],
+      documentsDirectory: async () => documents,
+    })
     const files = [...channelDeliverables.map(({ path }) => ({ path })), { path: tooLargePath }]
     const provider = await startLoopProvider({
       toolProbes: { CHANNEL_DELIVERABLE_PROBE: { name: 'present', arguments: { files } } },
@@ -1068,7 +1077,7 @@ it.skipIf(process.platform === 'win32')(
       expect(forkAt, 'completed turn provides a fork boundary').toBeTypeOf('number')
 
       const chats = (await client.workspace.list()).items.find((row) => row.managedRole === 'current')
-      expect(chats).toMatchObject({ kind: 'chats', available: true })
+      expect(chats).toMatchObject({ path: managedChats.root, kind: 'chats', available: true })
       const sessionIds = async () =>
         (await client.session.list({ limit: 100 })).items.map((row) => row.sessionId).sort()
       const beforeScan = await sessionIds()
@@ -1400,7 +1409,7 @@ it.skipIf(process.platform === 'win32')(
         () => stop(running.daemon, running.exited),
         () => {
           if (code) {
-            const leaked = filesUnder(root).filter((file) => {
+            const leaked = filesUnder(fixtureRoot).filter((file) => {
               try {
                 return readFileSync(file).includes(code)
               } catch {
@@ -1411,7 +1420,7 @@ it.skipIf(process.platform === 'win32')(
           }
         },
         () => {
-          rmSync(root, { recursive: true, force: true })
+          rmSync(fixtureRoot, { recursive: true, force: true })
           for (const socket of sockets) rmSync(dirname(socket), { recursive: true, force: true })
         },
       ]) {

@@ -5364,6 +5364,7 @@ it('avoids v1->v2 reconfigure split-brain, marks allowed context-only bindings f
     const config = { instances: [{ ...v1WsB, id: 'sibling' }, deferredInstance] }
     Object.assign(fArchived.init, { config })
     const deferredRuntime = await startChannelBridge(fArchived.provider, fArchived.init, fArchived.options)
+    cleanups.push(fArchived.stop)
     expect(deferredRuntime.status()).toMatchObject({
       instances: [
         { id: 'sibling' },
