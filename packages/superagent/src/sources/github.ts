@@ -10,11 +10,13 @@ import { KV, type Retry } from '../kv.js'
 import { githubLink, sendGithub } from './github-channel.js'
 import { observePull, type Pull, pullsOf, readPull } from './github-pull.js'
 import { ciCounts, ciFact, ciFailures, ciSummary, githubThreadContext, pullChecks } from './github-read.js'
+import { notificationCursor } from './github-since.js'
 import type { GithubComment, PullRef } from './github-trigger.js'
 import {
   branchCiTrigger,
   CommentSchema,
   ciTrigger,
+  closedIssue,
   commentTrigger,
   githubAddress,
   IssueSchema,
@@ -443,7 +445,8 @@ async function pollRepository(ctx: SourceContext, round: Round): Promise<void> {
  * Polls one repository-wide event stream (oldest first) since its cursor and steps the cursor to five seconds before the
  * newest item (`cursorAt`), relying on Trigger ID deduplication so repeated messages are no-ops. While the cursor stays
  * unchanged (including when clamped to the hourly horizon), sending the last page's ETag makes an unchanged list return
- * HTTP 304 and cost no rate limit. Items from before their kind was switched on or beyond the horizon are ignored.
+ * HTTP 304 and cost no rate limit. Items from before their kind was switched on or beyond the horizon, and Issues closed
+ * by the time they are read, are ignored.
  */
 async function readStream(
   ctx: SourceContext,
@@ -484,8 +487,9 @@ async function readStream(
     if (sameName(item.user.login, login)) continue
     if (id === 'issues') {
       const issue = IssueSchema.safeParse(item)
-      const pr = issue.success && !!issue.data.pull_request
-      if (!issue.success || !fresh(issue.data.created_at, pr ? 'pulls' : 'issues')) continue
+      if (!issue.success || closedIssue(issue.data)) continue
+      const pr = !!issue.data.pull_request
+      if (!fresh(issue.data.created_at, pr ? 'pulls' : 'issues')) continue
       await ctx.receive(pr ? pullTrigger(issue.data, login) : issueTrigger(issue.data, login))
       nameThread(ctx, issue.data.number, issue.data.title)
       continue
@@ -597,7 +601,8 @@ async function pollNotifications(
     const address = githubAddress(notification.subject.url ?? '', repository)
     if (!address || address.discussion || items.has(address.number)) continue
     const { number, pr } = address
-    items.set(number, { since: [state.get(KV.github.cursor(number)) ?? since, since].sort().at(-1)!, pr })
+    // Its own read position, not the notification cursor, so a notification that came late misses nothing.
+    items.set(number, { since: state.get(KV.github.cursor(number)) ?? since, pr })
   }
   for (const [number, item] of items) {
     if (stopped(ctx, round)) return { count: notifications.length, interval }
@@ -619,7 +624,7 @@ async function pollNotifications(
     }
   }
   ctx.atomic(() => {
-    state.set(KV.github.since, cursorAt(round.started))
+    state.set(KV.github.since, notificationCursor(since, round.started))
     state.set(KV.github.retries, retries)
   })
   return { count: notifications.length, interval }
@@ -634,10 +639,13 @@ async function readNotified(ctx: SourceContext, round: Round, number: number, it
     if (!isPr) {
       // An Issue opened by someone other than the agent since the cursor brings its body so a mention in it reaches the gate.
       // A mention added by a later edit to the body is not read: only the author can be the actor of the body.
+      // A closed Issue brings neither, apart from its comments to an open ticket that follows it.
       const { login } = ctx.deployment.github
+      const closed = closedIssue(issue)
       const opened = Date.parse(issue.created_at) >= Date.parse(since) && !sameName(issue.user.login, login)
-      if (opened) await ctx.receive(issueTrigger(issue, login))
-      await intakeComments(ctx, { number, isPr: false, url: issue.html_url }, since, round)
+      if (opened && !closed) await ctx.receive(issueTrigger(issue, login))
+      if (!closed || followed(ctx, number))
+        await intakeComments(ctx, { number, isPr: false, url: issue.html_url }, since, round)
       nameThread(ctx, number, issue.title)
     }
   }
@@ -661,6 +669,11 @@ async function readNotified(ctx: SourceContext, round: Round, number: number, it
   }
   ctx.state.set(KV.github.cursor(number), cursorAt(round.started))
   ctx.threads.patch(`github:${number}`, { pollError: undefined })
+}
+/** True when an open ticket subscribes to the Thread of Issue or PR `number`. */
+function followed(ctx: SourceContext, number: number): boolean {
+  const subscribers = ctx.threads.get(`github:${number}`)?.subscriptions ?? []
+  return ctx.tickets.open().some((ticket) => subscribers.includes(ticket.id))
 }
 /** Reads and observes a PR at most once per polling round. */
 function pull(ctx: SourceContext, round: Round, number: number): Promise<Pull> {

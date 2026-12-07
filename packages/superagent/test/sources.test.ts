@@ -201,7 +201,7 @@ const notification = (number: number, kind: 'issues' | 'pulls' = 'issues') => ({
 })
 const refused = (status: number, text: string) =>
   commandError({ stderr: `gh: ${text} (HTTP ${status})`, code: 1 })
-/** Stubs `gh api` calls against `acme/widgets` and returns the requested paths in order. */
+/** Stubs `gh api` calls against `acme/widgets` and returns the requested paths in order; a function route gets the request. */
 function github(h: ReturnType<typeof host>, routes: Record<string, unknown>): string[] {
   const reads: string[] = []
   vi.spyOn(h.commands, 'run').mockImplementation(async (_program, args) => {
@@ -209,7 +209,8 @@ function github(h: ReturnType<typeof host>, routes: Record<string, unknown>): st
     const path = reads.at(-1)!.split('?')[0]!
     const list = /\/(comments|reviews|statuses)$/.test(path) ? [] : refused(404, 'Not Found')
     const route = routes[path] ?? (path.endsWith('/check-runs') ? { check_runs: [] } : list)
-    const value: unknown = typeof route === 'function' ? (route as () => unknown)() : route
+    const value: unknown =
+      typeof route === 'function' ? (route as (request: string) => unknown)(reads.at(-1)!) : route
     if (value instanceof Error) throw value
     if (args.includes('--include'))
       return `HTTP/2.0 200 OK\r\nX-Poll-Interval: 60\r\n\r\n${JSON.stringify(value)}`
@@ -218,6 +219,13 @@ function github(h: ReturnType<typeof host>, routes: Record<string, unknown>): st
   return reads
 }
 const bare = (reads: string[]) => reads.map((path) => path.split('?')[0])
+/** The `since` a request asks from. */
+const sinceOf = (request: string) => decodeURIComponent(/[?&]since=([^&]+)/.exec(request)?.[1] ?? '')
+/** Notifications as GitHub lists them: those updated since the `since` asked for. */
+const listed =
+  (notifications: { updated_at: string }[]) =>
+  (request: string): unknown[] =>
+    notifications.filter((item) => Date.parse(item.updated_at) >= Date.parse(sinceOf(request)))
 describe('github source', () => {
   it('normalizes comments and reviews into triggers with review-thread channels, and marks only GitHub Apps and machine accounts as automated', () => {
     const trigger = commentTrigger(
@@ -1285,6 +1293,17 @@ describe('github source', () => {
     }
     return { routes, reads: github(h, routes) }
   }
+  /** Issue 12's Thread, which ticket `id` follows. */
+  const followed = (h: ReturnType<typeof host>, id: string) =>
+    h.store.threads.save({
+      key: 'github:12',
+      ref: { source: 'github', id: '12' },
+      createdAt: new Date().toISOString(),
+      subscriptions: [id],
+      correlated: [],
+      pending: [],
+      meta: { number: 12, isPr: false, title: 'Login fails' },
+    })
   it('takes in a new Issue from its notification as a Trigger with its body, addressed to the agent when the body mentions it', async () => {
     const h = host()
     // A pull request reported at its Issue address, and an Issue the agent opened itself, add nothing.
@@ -1341,25 +1360,57 @@ describe('github source', () => {
     ])
     h.store.close()
   })
-  it('keeps one body Trigger for an Issue that a later poll reads again', async () => {
-    const h = host()
-    // Opened just before the poll, the Issue is still after the cursor the next poll reads from.
-    notify(
-      h,
-      [issue(12, { created_at: new Date(Date.now() - 1000).toISOString() })],
-      {},
-      new Date(Date.now() - 60_000).toISOString(),
-    )
-    await pollRound(h)
-    await pollRound(h)
-    expect(h.receive).toHaveBeenCalledTimes(2)
-    expect(h.store.read.threadTriggers('github:12', 10).map((trigger) => trigger.id)).toEqual([
-      key('github-issue', '12'),
-    ])
-    expect(h.store.decisions.byThread('github:12').map((decision) => decision.triggerIds)).toEqual([
-      [key('github-issue', '12')],
-    ])
-    h.store.close()
+  it('keeps one Trigger for an Issue body or comment that a later poll reads again, and reads an Issue read before from its own read position', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      const h = host()
+      const start = Date.parse('2026-09-09T00:00:00.000Z')
+      const time = (seconds: number) => new Date(start + seconds * 1000).toISOString()
+      const url = 'https://github.com/acme/widgets/issues/12'
+      const comment: GithubComment = {
+        id: 5,
+        body: 'also on Safari',
+        user: { login: 'alice', type: 'User' },
+        html_url: `${url}#issuecomment-5`,
+        created_at: time(-2),
+        updated_at: time(-2),
+      }
+      // Opened and commented on just before the first poll, the Issue is still after the read position the next poll reads from.
+      const { routes, reads } = notify(
+        h,
+        [issue(12, { created_at: time(-3) })],
+        { 12: [comment] },
+        time(-3600),
+      )
+      routes.notifications = listed(routes.notifications as { updated_at: string }[])
+      for (const seconds of [0, 60, 120]) {
+        vi.setSystemTime(start + seconds * 1000)
+        await pollRound(h)
+      }
+      // The notification is listed for ten minutes after it came; each poll reads the Issue from where the last one began.
+      expect(reads.filter((path) => path.startsWith('notifications')).map(sinceOf)).toEqual([
+        time(-3600),
+        time(-600),
+        time(-540),
+      ])
+      expect(reads.filter((path) => path.startsWith('issues/12/comments')).map(sinceOf)).toEqual([
+        time(-3600),
+        time(-5),
+        time(55),
+      ])
+      // The second poll reads the body and the comment again, the third neither; each stays one Trigger with one decision.
+      expect(h.receive).toHaveBeenCalledTimes(4)
+      const body = key('github-issue', '12')
+      const reply = commentTrigger(comment, { number: 12, isPr: false, url }, 'conversation', 'agent-bot').id
+      expect(h.store.read.threadTriggers('github:12', 10).map((trigger) => trigger.id)).toEqual([body, reply])
+      expect(h.store.decisions.byThread('github:12').map((decision) => decision.triggerIds)).toEqual([
+        [body],
+        [reply],
+      ])
+      h.store.close()
+    } finally {
+      vi.useRealTimers()
+    }
   })
   it("takes in an Issue without a mention as a Trigger that is not addressed, and a bot's Issue as automated", async () => {
     const h = host()
@@ -1410,6 +1461,133 @@ describe('github source', () => {
     notify(h, [edited])
     await pollRound(h)
     expect(h.receive).not.toHaveBeenCalled()
+    h.store.close()
+  })
+  it('takes in a comment on an Issue read before, though the notification cursor moved past it before its notification came', async () => {
+    const h = host()
+    const t0 = Date.parse('2026-09-09T00:00:00.000Z')
+    const time = (seconds: number) => new Date(t0 + seconds * 1000).toISOString()
+    const url = 'https://github.com/acme/widgets/issues/12'
+    const comment: GithubComment = {
+      id: 7,
+      body: '@agent-bot one more case',
+      user: { login: 'alice', type: 'User' },
+      html_url: `${url}#issuecomment-7`,
+      created_at: time(20),
+      updated_at: time(20),
+    }
+    // The Issue was read up to T0, and the notification cursor is at T0 + 60 s already, past a comment made at T0 + 20 s
+    // whose notification comes only now.
+    const { reads } = notify(
+      h,
+      [issue(12, { created_at: '2026-08-01T00:00:00Z' })],
+      { 12: [comment] },
+      time(60),
+    )
+    h.store.set('github-cursor:12', time(0))
+    await pollRound(h)
+    expect(h.receive.mock.calls.map(([trigger]) => trigger)).toEqual([
+      commentTrigger(comment, { number: 12, isPr: false, url }, 'conversation', 'agent-bot'),
+    ])
+    expect(reads.filter((path) => path.startsWith('issues/12/comments')).map(sinceOf)).toEqual([time(0)])
+    h.store.close()
+  })
+  it('takes in the body of a new Issue whose notification comes 23 seconds after it was opened, after the next poll began', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      const h = host()
+      const start = Date.parse('2026-09-09T00:00:00.000Z')
+      const time = (seconds: number) => new Date(start + seconds * 1000).toISOString()
+      // Opened 10 s before a poll, the Issue's notification comes 23 s later, so only the poll after that one lists it.
+      const opened = issue(11, { created_at: time(-10), body: '@agent-bot please fix the login' })
+      const { routes } = notify(h, [opened], {}, time(-60))
+      const late = listed(routes.notifications as { updated_at: string }[])
+      routes.notifications = (request: string) => (Date.now() >= start + 13_000 ? late(request) : [])
+      vi.setSystemTime(start)
+      await pollRound(h)
+      expect(h.receive).not.toHaveBeenCalled()
+      vi.setSystemTime(start + 60_000)
+      await pollRound(h)
+      expect(h.receive.mock.calls.map(([trigger]) => trigger.id)).toEqual([key('github-issue', '11')])
+      h.store.close()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+  it('takes in the Issues opened while the Source was paused for three hours, apart from those closed since', async () => {
+    const h = host()
+    const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString()
+    // The notification cursor stayed where the last poll before the pause left it.
+    notify(
+      h,
+      [
+        issue(20, { created_at: ago(120), body: '@agent-bot the export is empty' }),
+        issue(21, {
+          created_at: ago(150),
+          updated_at: ago(60),
+          state: 'closed',
+          body: '@agent-bot the import hangs',
+        }),
+      ],
+      {},
+      ago(181),
+    )
+    await pollRound(h)
+    expect(h.receive.mock.calls.map(([trigger]) => trigger.id)).toEqual([key('github-issue', '20')])
+    expect(h.store.get('github-cursor:21')).toBeDefined()
+    h.store.close()
+  })
+  it('takes in neither the body nor the comments of an Issue closed when read, nor wakes the ended ticket that followed it, and takes in its comments once it is reopened', async () => {
+    const h = host()
+    const url = 'https://github.com/acme/widgets/issues/12'
+    const mention = (id: number, at: string): GithubComment => ({
+      id,
+      body: '@agent-bot please look again',
+      user: { login: 'alice', type: 'User' },
+      html_url: `${url}#issuecomment-${id}`,
+      created_at: at,
+      updated_at: at,
+    })
+    h.store.tickets.save({
+      ...openTicket('t12'),
+      ended: { by: 'executor', outcome: 'completed', at: '2026-09-08T12:00:00.000Z' },
+    })
+    followed(h, 't12')
+    const closed = issue(12, { state: 'closed', body: '@agent-bot please fix the login' })
+    notify(h, [closed], { 12: [mention(5, '2026-09-09T01:00:00Z')] })
+    await pollRound(h)
+    expect(h.receive).not.toHaveBeenCalled()
+    expect(h.store.tickets.get('t12')!.ended).toBeDefined()
+    // Its read position moves as for any Issue read.
+    expect(Date.parse(h.store.get<string>('github-cursor:12')!)).toBeGreaterThan(
+      Date.parse('2026-09-09T01:00:00Z'),
+    )
+    const later = mention(6, new Date().toISOString())
+    notify(h, [{ ...closed, state: 'open' }], { 12: [mention(5, '2026-09-09T01:00:00Z'), later] })
+    await pollRound(h)
+    expect(h.receive.mock.calls.map(([trigger]) => trigger)).toEqual([
+      commentTrigger(later, { number: 12, isPr: false, url }, 'conversation', 'agent-bot'),
+    ])
+    h.store.close()
+  })
+  it('gives the comments on a closed Issue to the live ticket that follows it, but not its body', async () => {
+    const h = host()
+    const url = 'https://github.com/acme/widgets/issues/12'
+    const comment: GithubComment = {
+      id: 5,
+      body: 'closed by mistake, the login still fails',
+      user: { login: 'alice', type: 'User' },
+      html_url: `${url}#issuecomment-5`,
+      created_at: '2026-09-09T01:00:00Z',
+      updated_at: '2026-09-09T01:00:00Z',
+    }
+    h.store.tickets.save(openTicket('t12'))
+    followed(h, 't12')
+    notify(h, [issue(12, { state: 'closed', body: '@agent-bot please fix the login' })], { 12: [comment] })
+    await pollRound(h)
+    expect(h.receive.mock.calls.map(([trigger]) => trigger)).toEqual([
+      commentTrigger(comment, { number: 12, isPr: false, url }, 'conversation', 'agent-bot'),
+    ])
     h.store.close()
   })
   it('reads a PR that a notification names by its Issue address as the PR', async () => {
@@ -1679,16 +1857,23 @@ describe('observing the GitHub repository', () => {
         issue(3, { created_at: at(-24), updated_at: at(1) }),
         issue(4, { created_at: at(2), updated_at: at(2) }),
         { ...issue(5, { created_at: at(3), updated_at: at(3) }), pull_request: { url: 'x' } },
+        issue(7, { created_at: at(3), updated_at: at(3), state: 'closed' }),
+        {
+          ...issue(8, { created_at: at(3), updated_at: at(3), state: 'closed' }),
+          pull_request: { url: 'x' },
+        },
         issue(6, { created_at: at(4), updated_at: at(4), user: { login: 'agent-bot', type: 'User' } }),
       ],
     })
     await pollRound(h)
-    // #3 was opened before the Source observed Issues, and #6 is the agent's own.
+    // #3 was opened before the Source observed Issues, #7 is closed already, and #6 is the agent's own. A closed PR such as
+    // #8 still counts.
     expect(
       h.receive.mock.calls.map(([trigger]) => [trigger.meta.number, trigger.meta.kind, trigger.id]),
     ).toEqual([
       [4, 'issue', issueTrigger(issue(4), 'agent-bot').id],
       [5, 'pull', issueTrigger(issue(5), 'agent-bot').id],
+      [8, 'pull', issueTrigger(issue(8), 'agent-bot').id],
     ])
     const started = { issues: at(0), pulls: at(0) }
     expect(h.store.get('github-stream:issues')).toEqual({ since: cursorAt(at(4)), started })
