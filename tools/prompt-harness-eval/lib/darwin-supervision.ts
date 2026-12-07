@@ -49,7 +49,7 @@ function inspect(owner: string, probe: boolean): number[] {
     {
       input: probe ? '(version 1)(allow default)' + rules(owner) : undefined,
       encoding: 'utf8',
-      timeout: 5000,
+      timeout: 15_000,
       stdio: ['pipe', 'pipe', 'pipe'],
     },
   )

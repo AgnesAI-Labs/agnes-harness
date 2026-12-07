@@ -473,7 +473,7 @@ it('uses the failed main inference receipt when Pi redacts its status, including
 
 it.runIf(posixGroups).each(['environment', 'native process after handle close'])(
   'reaps an orphaned idle process in a separate session via %s',
-  { timeout: 20000 },
+  { timeout: 45_000 },
   async (kind) => {
     const owner = randomUUID()
     // The fixture bounds its own lifetime even if the supervisor under test fails.

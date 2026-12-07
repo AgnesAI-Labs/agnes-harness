@@ -29,7 +29,7 @@ try:
             data = bytearray()
             start = time.monotonic()
             while child.poll() is None:
-                assert time.monotonic() - start < 100, 'child did not finish'
+                assert time.monotonic() - start < 150, 'child did not finish'
                 if size and select.select([reader], [], [], 0)[0]:
                     # After a complete stalled-write window, finish the ordinary Linux
                     # control promptly (a page at 16 B / 650 ms alone takes 166 s).

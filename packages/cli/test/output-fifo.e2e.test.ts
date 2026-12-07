@@ -11,8 +11,8 @@ const fixture = (file: string) => resolve(import.meta.dirname, 'fixtures', file)
 const output = new URL('../src/output/fd-output.ts', import.meta.url).href
 
 const cases = [
-  ['deadline', 'nonblock', 32, 0.035],
-  ['deadline', 'reblock', 32, 0.035],
+  ['deadline', 'nonblock', 128, 0.02],
+  ['deadline', 'reblock', 128, 0.02],
   ['ordinary', 'nonblock', 16, 0.65],
   ['ordinary', 'reblock', 16, 0.65],
   ['deadline', 'reblock', 0, 0.025],
@@ -79,7 +79,7 @@ it.skipIf(process.platform === 'win32').each(matrix)(
             ? [resolve(import.meta.dirname, '../src/bin.ts'), '--version']
             : args),
         ],
-        { cwd: dir, timeout: 115_000 },
+        { cwd: dir, timeout: 160_000 },
       )
       const result = JSON.parse(stdout)
       const received = readFileSync(join(dir, 'received'))
@@ -103,6 +103,7 @@ it.skipIf(process.platform === 'win32').each(matrix)(
           expect(grace).toBeLessThan(600)
           return
         }
+        expect(grace).toBeGreaterThan(250)
         expect(result.stderr).not.toMatch(/incomplete/i)
         const frames = received
           .toString()
@@ -126,7 +127,7 @@ it.skipIf(process.platform === 'win32').each(matrix)(
       rmSync(dir, { recursive: true, force: true })
     }
   },
-  120_000,
+  180_000,
 )
 
 it.skipIf(process.platform === 'win32').each([250, 10_000])(

@@ -372,7 +372,7 @@ describe.skipIf(process.platform === 'win32')('redirected CLI output over a Unix
   ] as const)(
     'finishes an interrupted frame stream across the signal grace period (%s)',
     async (signal, code) => {
-      const actual = await socket([fixture('timeout-socket.ts'), signal], 2048, 512, 0.1)
+      const actual = await socket([fixture('timeout-socket.ts'), signal], 2048, 128, 0.03)
       expect(actual.code, actual.stderr).toBe(code)
       const afterCancel =
         Number(readFileSync(join(root, 'return-time'))) - Number(readFileSync(join(root, 'cancel-time')))

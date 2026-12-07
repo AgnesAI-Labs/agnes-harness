@@ -114,6 +114,10 @@ export function pluginStreamProxy(input: {
     },
     async handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer) {
       if (req.url !== PLUGIN_STREAM_PATH) return false
+      let onSocketError: () => void = () => {
+        socket.destroy()
+      }
+      socket.on('error', () => onSocketError())
       const refuse = () => {
         if (!socket.destroyed) socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n')
       }
@@ -143,11 +147,13 @@ export function pluginStreamProxy(input: {
         })
         upstream.setTimeout(5000, () => upstream.destroy())
         upstream.once('upgrade', (reply, peer, upstreamHead) => {
+          peer.on('error', () => socket.destroy())
           upstream.setTimeout(0)
           if (closed || socket.destroyed) {
             peer.destroy()
             return
           }
+          onSocketError = () => peer.destroy()
           socket.write(
             `HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${String(reply.headers['sec-websocket-accept'])}\r\n\r\n`,
           )
@@ -164,8 +170,6 @@ export function pluginStreamProxy(input: {
             sockets.delete(peer)
             socket.destroy()
           })
-          socket.on('error', () => peer.destroy())
-          peer.on('error', () => socket.destroy())
         })
         upstream.once('response', () => {
           upstream.destroy()

@@ -32,7 +32,7 @@ export function handleOwners(path: string, roots: readonly string[]) {
   // Use NUL-delimited lsof fields so spaces and newlines in filenames do not split records.
   const scan = spawnSync('/usr/sbin/lsof', ['-nP', '-a', '-u', String(process.getuid!()), '-F0pfn'], {
     encoding: 'utf8',
-    timeout: 5000,
+    timeout: 15_000,
     maxBuffer: 64 * 1024 * 1024,
   })
   if (scan.status !== 0 || scan.error) throw new Error('Cannot inspect turn ownership files')

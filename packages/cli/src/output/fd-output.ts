@@ -183,7 +183,7 @@ class Destination {
         this.advance()
         offset += written
         if (!this.linuxFifo) this.limit = performance.now() - started > 100 ? 256 : Math.min(max, written * 2)
-      } else if (!this.stopped(owner)) await delay(50)
+      } else if (!this.stopped(owner)) await delay(15)
     }
   }
 
