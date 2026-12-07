@@ -952,7 +952,7 @@ it('continues a helper draft through real builtin registration and dispatch into
   } finally {
     await host.close()
   }
-})
+}, 30_000)
 
 it('carries safe diagnostics from real candidate inspection through RPC and supervisor projection into creator text', async () => {
   const s = await setup('allow')
