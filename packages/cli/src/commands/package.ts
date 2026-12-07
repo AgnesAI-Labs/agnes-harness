@@ -44,6 +44,18 @@ async function confirmPreview(
   return p.yes === true || io.confirm(preview, action)
 }
 
+/** A preview with blockers installs nothing. A shipped plugin taken from another path is named by the
+ * command that installs it from the source provided with this AGH. */
+function refuseBlocked(preview: PackagePreview): void {
+  if (preview.blockers.length === 0) return
+  const reserved = preview.blockers.find((b) => b.references[0] === 'bundled-origin-required')?.references[1]
+  throw new UsageError(
+    reserved
+      ? `${preview.id} runs only from the copy provided with this AGH, not from another source; install or upgrade it with agh plugins add ${reserved}`
+      : 'package preview has blockers; resolve the blockers above and inspect again',
+  )
+}
+
 async function confirmInstalled(
   p: ParsedArgs,
   io: PackageCommandIO,
@@ -116,8 +128,7 @@ async function updateInstalled(
         ? `${formatPreview(preview, { activate: true, repair: true })}\n`
         : `${formatPreview(preview, { activate: true, installedVersion: current.version })}\n`,
   )
-  if (preview.blockers.length > 0)
-    throw new UsageError('package preview has blockers; resolve the blockers above and inspect again')
+  refuseBlocked(preview)
   if (
     !(await confirmPreview(
       p,
@@ -227,8 +238,7 @@ export async function runPackageCommand(
         return
       }
       io.write(`${formatPreview(preview, { activate: p.command === 'plugins' })}\n`)
-      if (preview.blockers.length > 0)
-        throw new UsageError('package preview has blockers; resolve the blockers above and inspect again')
+      refuseBlocked(preview)
       if (!(await confirmPreview(p, io, preview))) {
         io.write('Installation cancelled.\n')
         return

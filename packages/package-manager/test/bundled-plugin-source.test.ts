@@ -154,7 +154,10 @@ it('gives the bundled-origin fact only to the shipped bytes under the canonical 
   const copy = join(fixture(), 'superagent')
   cpSync(join(release.root, release.path), copy, { recursive: true })
   const canonical = parseSource(superagent.ref)
+  // Without the fact the plugin gets no bundled-app grant, so another source is refused at review.
+  const required = { code: 'policy', references: ['bundled-origin-required', superagent.ref] }
   expect(inspectCopy(copy, canonical).bundledOrigin).toEqual({ ownerApplication: true })
+  expect(inspectCopy(copy, canonical).blockers).not.toContainEqual(required)
   // The same name and bytes from any other source are an ordinary package.
   const external = parseSource(`file:${copy.split(sep).join('/')}`)
   for (const source of [
@@ -162,15 +165,27 @@ it('gives the bundled-origin fact only to the shipped bytes under the canonical 
     parseSource(`${superagent.ref}/`),
     parseSource('file:bundled-plugins/superagent'),
     parseSource(`npm:${superagent.id}@${superagent.version}`),
-  ])
+  ]) {
     expect(inspectCopy(copy, source).bundledOrigin, source.ref).toBeUndefined()
+    expect(inspectCopy(copy, source).blockers, source.ref).toContainEqual(required)
+  }
   const { profile, manager } = offlineManager()
   const reviewed = await manager.inspect(profile, external)
   expect(reviewed).toMatchObject({ id: superagent.id, provenance: { signatureVerified: false } })
   expect(reviewed.bundledOrigin).toBeUndefined()
-  // One changed byte under the canonical source is no longer the shipped copy.
+  expect(reviewed.blockers).toEqual([required])
+  // A shipped plugin that runs without the bundled-app grant installs from any source.
+  const judgment = OPTIONAL_BUNDLED_PACKAGES.find((item) => item.name === 'judgment')!
+  const judgmentRelease = bundledPluginSource(judgment.ref)!
+  const judgmentCopy = join(fixture(), 'judgment')
+  cpSync(join(judgmentRelease.root, judgmentRelease.path), judgmentCopy, { recursive: true })
+  const ordinary = await manager.inspect(profile, parseSource(`file:${judgmentCopy.split(sep).join('/')}`))
+  expect(ordinary).toMatchObject({ id: judgment.id, blockers: [] })
+  // One changed byte under the canonical source is no longer the shipped copy. An installed older
+  // release reads that way after an upgrade; it stays unblocked so the bundled refresh replaces it.
   writeFileSync(join(copy, 'README.md'), `${readFileSync(join(copy, 'README.md'), 'utf8')} `)
   expect(inspectCopy(copy, canonical).bundledOrigin).toBeUndefined()
+  expect(inspectCopy(copy, canonical).blockers).not.toContainEqual(required)
 })
 
 it('refuses the bundled-origin fact on missing, corrupt or mismatched release evidence', () => {

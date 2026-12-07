@@ -3,11 +3,17 @@ import { existsSync } from 'node:fs'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
-import { jcs, validateAgainst, validatePackageAdminData } from '@agnes/protocol'
+import { jcs, type PackageSource, validateAgainst, validatePackageAdminData } from '@agnes/protocol'
 import { PackageOperation } from '@agnes/protocol/gen/package-admin'
 import * as systemNode from '@agnes/system-node'
 import { afterEach, expect, it, vi } from 'vitest'
-import { FilePackageOperationStore, withOperationState } from '../src/packages/operations.js'
+import { createPackageAdminService } from '../src/packages/handler.js'
+import {
+  FilePackageOperationStore,
+  packageOperationTerminal,
+  withOperationState,
+} from '../src/packages/operations.js'
+import { PACKAGE_ADMIN_ALL_PERMISSIONS } from '../src/packages/permissions.js'
 
 const roots: string[] = []
 afterEach(async () => {
@@ -281,4 +287,99 @@ it('keeps required MCP facts and the status naming them out of the journal', asy
     ...valid('PackageInstalledDescriptor'),
     presentation: { rows: [] },
   })
+})
+
+it('runs an update that only changes the source, and finds it done after a crash once the lock names the target', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'agnes-operation-source-'))
+  roots.push(root)
+  const integrity = `sha256-${'a'.repeat(64)}`
+  const target: PackageSource = { type: 'file', ref: 'file:./bundled-plugins/superagent' }
+  let locked: PackageSource = { type: 'file', ref: 'file:/opt/agh/bundled-plugins/superagent' }
+  const update = vi.fn(async (_directory: string, _id: string, source: PackageSource) => {
+    locked = source
+  })
+  const inventory = async () => ({
+    packages: [
+      {
+        id: '@agnes/superagent',
+        trusted: true,
+        enabled: true,
+        blockers: [],
+        contributions: [],
+        capabilityHash: 'c'.repeat(64),
+        entry: { version: '1.0.0', source: locked, integrity, trust: 'trusted' },
+      },
+    ],
+  })
+  const manager = new Proxy({ inventory, update } as Record<string, unknown>, {
+    get: (fields, key) => fields[key as string] ?? (async () => undefined),
+  })
+  const service = () =>
+    createPackageAdminService({
+      manager: manager as never,
+      profileDirectory: async () => root,
+      operations: new FilePackageOperationStore(join(root, 'operations')),
+      activation: { actual: async () => 'running', reconcile: async () => ({ actual: 'running' }) },
+    })
+  const authority = {
+    audience: 'admin' as const,
+    principalId: 'owner',
+    clientId: 'client',
+    permissions: PACKAGE_ADMIN_ALL_PERMISSIONS,
+  }
+  const settled = async (admin: ReturnType<typeof service>, operationId: string) => {
+    for (let attempt = 0; attempt < 200; attempt++) {
+      const value = (await admin.call(
+        '_agnes/v1/packages.operation.get',
+        { profile: 'local-dev', operationId },
+        authority,
+      )) as { state: string }
+      if (packageOperationTerminal(value.state as never)) return value
+      await new Promise((resolve) => setTimeout(resolve, 5))
+    }
+    throw new Error(`operation did not settle: ${operationId}`)
+  }
+  const params = (commandId: string) => ({
+    profile: 'local-dev',
+    clientId: 'client',
+    commandId,
+    id: '@agnes/superagent',
+    source: target,
+    expectedIntegrity: integrity,
+  })
+  // Same bytes, new source: the lock still names the old source, so the update runs.
+  const admin = service()
+  const { operationId } = (await admin.call(
+    '_agnes/v1/packages.update',
+    params('source-only'),
+    authority,
+  )) as { operationId: string }
+  expect(await settled(admin, operationId)).toMatchObject({ state: 'completed' })
+  expect(update).toHaveBeenCalledOnce()
+  expect(locked).toEqual(target)
+  // A crash after the manager wrote the target source: the restarted daemon replays the received
+  // record, finds the lock already naming the target, and does not run the update again.
+  const { clientId, commandId, ...payload } = params('source-crash')
+  await new FilePackageOperationStore(join(root, 'operations')).admit({
+    operation: {
+      operationId: 'op-source-crash',
+      profile: 'local-dev',
+      operation: 'update',
+      state: 'received',
+      cancellable: true,
+      retryable: false,
+      progress: 0,
+      startedAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    },
+    identity: { principalId: 'owner', clientId, commandId },
+    payloadHash: createHash('sha256')
+      .update(jcs({ method: '_agnes/v1/packages.update', payload }))
+      .digest('hex'),
+    request: { kind: 'update', params: params('source-crash') },
+  })
+  const restarted = service()
+  await restarted.recover()
+  expect(await settled(restarted, 'op-source-crash')).toMatchObject({ state: 'completed' })
+  expect(update).toHaveBeenCalledOnce()
 })
