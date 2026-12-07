@@ -41,7 +41,7 @@ case "${1:-}" in
     log="$OUT/sweep-$(date +%Y%m%d-%H%M%S).log"
     # stdin closed: `opencode run` otherwise waits on an open stdin for more of the message.
     nohup .venv/bin/python -m harness2.cli.run_sweep --bench wb --subset code --substrate ag --k 1 \
-      --split train --split-file "$E26/frozen/split-dev-26.json" "$@" > "$log" 2>&1 < /dev/null &
+      --split train --split-file "$E26/frozen/${DEV_SPLIT:-split-dev-26.json}" "$@" > "$log" 2>&1 < /dev/null &
     echo "$!" > "$OUT/sweep.pid"; echo "sweep pid $! log $log" ;;
   spend)
     cd "$E26/agh-src" && node_modules/.bin/tsx -e "

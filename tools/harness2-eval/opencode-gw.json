@@ -12,7 +12,7 @@
       "models": {
         "deepseek-v4.1-flash-1017": {
           "name": "deepseek-v4.1-flash-1017",
-          "limit": { "context": 128000, "output": 8192 }
+          "limit": { "context": 128000, "output": 32768 }
         }
       }
     }

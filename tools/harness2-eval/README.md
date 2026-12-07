@@ -69,6 +69,23 @@ Harness² 按 run id 复用已有 rollout：重跑同一 arm 前，先把 `$HARN
 
 密钥只从 env 文件 `set -a; . <env>; set +a` 读入环境变量，不打印、不写入任何文件；WB 代理用 `HARNESS2_WB_BACKEND_KEY`，EvalPlus 容器用 `-e AGNES_SECRET_EVAL_KEY`（按名字传）。
 
+## dev 改进与冻结验收（12-07）
+
+```
+dev.sh proxy                       # 代理换到 dev 日志，上限 $25（CAP_USD）
+dev.sh sweep --workers 2           # 5 道 dev 题（split-dev-26.json），2 个 role 并发；日志 runs/dev/sweep-*.log
+dev.sh spend                       # dev-exec（执行器）/ dev-improver（改进器）分开计
+freeze_b.py --library … --order … --out frozen/B      # D6：每 role 最后一次采纳 → 只读 + frozen-manifest.json
+leak_check.py …                    # TC-26-04（需要 py3.12，用 harness2 的 venv）
+accept.sh proxy | lists | b | a | evalplus ROLE | spend
+analyze_accept.ts --b … --a … --a-rerun … --lists … --leak … --out …
+```
+
+- **改进器路由（G5）**：改进器是 OpenCode，`OPENCODE_CONFIG=opencode-gw.json` 定义 `gw` provider（`@ai-sdk/openai-compatible`），`baseURL` 指向代理的 `dev-improver` run id，key 引用环境变量 `RSI_EVAL_API_KEY`（配置文件里不放 key）。`scrub_env` 是按名字删一组密钥变量，不是按前缀保留，所以这个变量能传到改进器。
+- **stdin**：`opencode run` 在 stdin 没关时会一直等输入；ssh 或后台启动 sweep 必须 `< /dev/null`（`dev.sh` 已处理）。
+- **改进器输出上限 32768**：deepseek 的推理 token 计在输出里，8192 的上限下改进会话的最后一轮常被截断（`finish_reason=length`），OpenCode 结束会话、改动丢失，Harness² 记为"保留 base"。冒烟里 INV、DOM 两个会话都是这样结束的（结果挪到 `runs/failed-outputcap-20261207/`）。只放宽改进器；执行器（AGH）保持 8192，和 Stage 0 / A 组一致。
+- **sweep 身份**：命名空间的 `config.json` 记录题目列表、`--max-tasks`、`--only-domains`，换任何一个都会被拒（"belongs to different models or tasks"）。补题不能接在原命名空间后面：某 role 没采纳时，补题用单独的 `HARNESS2_RUNS_DIR`、只跑该 role（它的库本来就是空的，等价于接着跑）。
+
 ## 与设计 v1.3 不同的地方（实测）
 
 - **架构**：设计按 x64 写；M4 上 WB 任务镜像原生构建为 arm64（18 s），镜像里写死的 x64 node 跑不起来（rosetta 报错），选中的 15 题全是 Python 仓库，不受影响。AGH SEA 因此构建 linux-arm64，agent 安装时按 `uname -m` 校验。
