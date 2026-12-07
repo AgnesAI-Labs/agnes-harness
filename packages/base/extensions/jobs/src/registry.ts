@@ -72,6 +72,12 @@ const copy = (job: Job) => {
   if (capture) view.capture = capture
   return view
 }
+const copySummary = (outputLimit: number) => (job: Job) => {
+  const view = job.capture.summary(job.view, outputLimit)
+  const capture = captureBounds(job)
+  if (capture) view.capture = capture
+  return view
+}
 
 /** One owner-scoped registry for every executable kind. Handles live until session/provider shutdown. */
 export class ShellJobs {
@@ -483,13 +489,13 @@ export class ShellJobs {
    * first, then direct children, then read-only descendants, while preserving an explicitly
    * selected job if it falls past the window.
    */
-  listBounded(ctx: JobOwner, selectedJobId?: string, limit = MAX_JOBS): ShellJobView[] {
+  listBounded(ctx: JobOwner, selectedJobId?: string, limit = MAX_JOBS, outputLimit = 65536): ShellJobView[] {
     const key = owner(ctx)
     return collectBoundedJobs(
       [this.sessions.get(key), this.directChildren.get(key), this.descendants.get(key)],
       selectedJobId,
       limit,
-      copy,
+      copySummary(outputLimit),
     )
   }
   findLocalJob(ctx: JobOwner, id: string): ShellJobView | undefined {

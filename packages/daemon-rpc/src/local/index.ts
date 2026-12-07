@@ -515,12 +515,7 @@ export function createLocalEndpoint(
     local: cx.auth.config.transport === 'unix' || cx.auth.config.localWeb === true,
   })
   registerWorkspaces(ep, workspaces, {
-    running: (id) =>
-      Boolean(
-        registry.get(id)?.inflight ||
-          registry.get(id)?.session.isRunning ||
-          commandQueue.busy(sessionChannelQueueKey(id)),
-      ),
+    running: (id) => Boolean(registry.isBusy(id) || commandQueue.busy(sessionChannelQueueKey(id))),
     archive: (id) => {
       preferences.archive(id, true)
       void host.detachSessionChannels?.(id, workspaces.sessionPath(id)).catch(() => undefined)

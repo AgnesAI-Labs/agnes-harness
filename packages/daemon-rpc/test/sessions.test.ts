@@ -1,3 +1,4 @@
+import { bindPermissionScope, reservePermissionTurn } from '@agnes/daemon-foundation/registry'
 import type { Host, WorkspaceBinding } from '@agnes/host'
 import { describe, expect, it, vi } from 'vitest'
 import { workspaceBinding } from '../../daemon-foundation/test/workspace-authority.js'
@@ -249,5 +250,22 @@ describe('SessionRegistry', () => {
     expect(await reg.open({ ...request, permission: 'default' })).toBe(live)
     expect(await reg.open(request)).toBe(live)
     expect(create).toHaveBeenCalledTimes(2)
+  })
+
+  it('reports private occupancy for a reserved permission-scoped turn even while get() hides it', () => {
+    const host = { createSession: vi.fn() } as unknown as Host
+    const reg = new SessionRegistry(host, { clock: () => 0 })
+    const ownerConn = {}
+    bindPermissionScope(ownerConn, reg.permissionScope)
+    const key = 'agnes:scoped:busy'
+    expect(reg.isBusy(key)).toBe(false)
+    const release = reservePermissionTurn(key, ownerConn)
+    try {
+      expect(reg.get(key)).toBeUndefined()
+      expect(reg.isBusy(key)).toBe(true)
+    } finally {
+      release()
+    }
+    expect(reg.isBusy(key)).toBe(false)
   })
 })

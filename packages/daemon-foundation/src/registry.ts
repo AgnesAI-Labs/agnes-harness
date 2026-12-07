@@ -2,6 +2,7 @@ export {
   bindPermissionScope,
   canAccessPermissionTurn,
   checkPermissionTurn,
+  hasPermissionTurn,
   reservePermissionTurn,
 } from './local/permission-turn.js'
 

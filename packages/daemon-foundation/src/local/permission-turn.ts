@@ -30,6 +30,10 @@ export function checkPermissionTurn(key: string, scope?: object) {
   if (!canAccessPermissionTurn(key, scope)) throw rpcError('CAPABILITY_DENIED')
 }
 
+export function hasPermissionTurn(key: string, scope: object): boolean {
+  return leases.get(scope)?.has(key) === true
+}
+
 export function reservePermissionTurn(key: string, connection: object) {
   const scope = scopes.get(connection)
   if (!scope) throw rpcError('CAPABILITY_DENIED')

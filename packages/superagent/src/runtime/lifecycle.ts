@@ -655,6 +655,36 @@ type ControlSession = Pick<
   'sendNow' | 'jobsRead' | 'jobsControl'
 >
 
+const KILL_CONCURRENCY = 8
+
+async function runBounded<T>(
+  items: readonly T[],
+  limit: number,
+  work: (item: T) => Promise<unknown>,
+): Promise<void> {
+  if (items.length === 0) return
+  let next = 0
+  let failed = false
+  let firstError: unknown
+  const worker = async () => {
+    while (!failed) {
+      const index = next++
+      if (index >= items.length) return
+      try {
+        await work(items[index]!)
+      } catch (error) {
+        if (!failed) {
+          failed = true
+          firstError = error
+        }
+        return
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker))
+  if (failed) throw firstError
+}
+
 /** The session operations, done with the owner-level SDK client the bundled-app grant carries. */
 export function sdkSessionControl(
   client: SdkClient,
@@ -704,7 +734,9 @@ export function sdkSessionControl(
       return withSession(sessionId, async (session) => {
         const { jobs } = await session.jobsRead()
         const running = jobs.filter((job) => job.owner === 'agent' && job.status === 'running')
-        await Promise.all(running.map((job) => session.jobsControl({ operation: 'kill', jobId: job.id })))
+        await runBounded(running, KILL_CONCURRENCY, (job) =>
+          session.jobsControl({ operation: 'kill', jobId: job.id }),
+        )
         return running.length
       })
     },

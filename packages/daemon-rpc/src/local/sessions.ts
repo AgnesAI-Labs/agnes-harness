@@ -2,7 +2,11 @@ import { randomUUID } from 'node:crypto'
 import type { SessionLister, SessionMetaRow } from '@agnes/daemon-foundation/local/ports'
 import { type Disposer, tailSession } from '@agnes/daemon-foundation/local/tail'
 import type { PreviewSnapshotEntry, PreviewUpdate, Registry } from '@agnes/daemon-foundation/registry'
-import { canAccessPermissionTurn, checkPermissionTurn } from '@agnes/daemon-foundation/registry'
+import {
+  canAccessPermissionTurn,
+  checkPermissionTurn,
+  hasPermissionTurn,
+} from '@agnes/daemon-foundation/registry'
 import type { JsonRpcId } from '@agnes/daemon-foundation/rpc'
 import {
   assertWorkspaceBindingEnvelope,
@@ -355,6 +359,17 @@ export class SessionRegistry implements Registry<SessionEntry> {
     )
     ac.signal.addEventListener('abort', offFault, { once: true })
     return entry
+  }
+
+  /** Private occupancy check bypassing caller-scoped permission-turn visibility. */
+  isBusy(key: string): boolean {
+    const entry = this.entries.get(key)
+    return Boolean(
+      entry?.inflight ||
+        entry?.session.isRunning ||
+        this.closing.has(key) ||
+        hasPermissionTurn(key, this.host),
+    )
   }
 
   get(key: string): SessionEntry | undefined {

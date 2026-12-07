@@ -63,6 +63,19 @@ class StreamWindow {
   text() {
     return this.bytes().toString()
   }
+
+  exceedsCodeUnits(limit: number): boolean {
+    if (this.prefix !== undefined || this.used > limit * 3) return true
+    if (this.used <= limit) return false
+    let count = 0
+    for (let i = 0; i < this.used; i++) {
+      const byte = this.ring[(this.head + i) % this.ring.length]!
+      if ((byte & 0xc0) === 0x80) continue
+      count += (byte & 0xf8) === 0xf0 ? 2 : 1
+      if (count > limit) return true
+    }
+    return false
+  }
 }
 
 /** Retain the first diagnostic prefix and an independently pageable UTF-8 tail per stream. */
@@ -89,6 +102,16 @@ export class OutputCapture {
 
   tail(view: ShellJobView, stream: Stream) {
     return view[stream] || this.windows[stream].text()
+  }
+
+  summary(view: ShellJobView, outputLimit: number): ShellJobView {
+    const truncated =
+      view.truncated ||
+      view.stdout.length > outputLimit ||
+      view.stderr.length > outputLimit ||
+      this.windows.stdout.exceedsCodeUnits(outputLimit) ||
+      this.windows.stderr.exceedsCodeUnits(outputLimit)
+    return { ...view, stdout: '', stderr: '', truncated }
   }
 
   preview(view: ShellJobView) {

@@ -1,7 +1,11 @@
 import { randomUUID } from 'node:crypto'
 import type { Disposer } from '@agnes/daemon-foundation/local/tail'
 import type { PreviewSnapshotEntry, PreviewUpdate, Registry } from '@agnes/daemon-foundation/registry'
-import { canAccessPermissionTurn, checkPermissionTurn } from '@agnes/daemon-foundation/registry'
+import {
+  canAccessPermissionTurn,
+  checkPermissionTurn,
+  hasPermissionTurn,
+} from '@agnes/daemon-foundation/registry'
 import type { SessionWorkspacePort } from '@agnes/daemon-foundation/storage/lister'
 import type { SessionPrincipalOwnership } from '@agnes/daemon-foundation/storage/session-ownership'
 import {
@@ -835,6 +839,17 @@ export class WorkerRegistry implements Registry<RemoteEntry> {
         cwd: entry.session.cwd,
         busy: !!entry.inflight || !!entry.reopen.resumePermission,
       }
+    )
+  }
+
+  /** Private occupancy check bypassing caller-scoped permission-turn visibility. */
+  isBusy(key: string): boolean {
+    const entry = this.entries.get(key)
+    return Boolean(
+      entry?.inflight ||
+        entry?.session.running ||
+        entry?.reopen.resumePermission ||
+        hasPermissionTurn(key, this),
     )
   }
 

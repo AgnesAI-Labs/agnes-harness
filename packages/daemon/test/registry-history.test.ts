@@ -7,6 +7,7 @@ import {
   type RunProgress,
   startProgress,
 } from '@agnes/base/schedule'
+import { bindPermissionScope, reservePermissionTurn } from '@agnes/daemon-foundation/registry'
 import { APPROVAL_TICKET_EVENT_TYPES, indexApprovalTicket } from '@agnes/daemon-rpc/local/methods/agnes'
 import { createSqliteStorage } from '@agnes/host'
 import { type EventEnvelope, sessionArtifactRoots } from '@agnes/protocol'
@@ -541,5 +542,20 @@ describe('typed history read at open', () => {
     ).rejects.toThrow('consumer failed')
     expect(retire).toHaveBeenCalledOnce()
     expect(registry.get(KEY)).toBeUndefined()
+  })
+
+  it('reports private occupancy for a reserved permission-scoped turn even while get() hides it', () => {
+    const registry = new WorkerRegistry({} as unknown as WorkerPool)
+    const ownerConn = {}
+    bindPermissionScope(ownerConn, registry)
+    expect(registry.isBusy(KEY)).toBe(false)
+    const release = reservePermissionTurn(KEY, ownerConn)
+    try {
+      expect(registry.get(KEY)).toBeUndefined()
+      expect(registry.isBusy(KEY)).toBe(true)
+    } finally {
+      release()
+    }
+    expect(registry.isBusy(KEY)).toBe(false)
   })
 })

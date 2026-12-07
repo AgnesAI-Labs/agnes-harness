@@ -844,4 +844,85 @@ describe('sdkSessionControl', () => {
     expect(opens).toBe(2)
     expect(killed).toEqual(['j-1', 'j-1', 'j-2'])
   })
+
+  it('bounds concurrent job kills under the 32-slot queue cap and awaits admitted kills before retrying', async () => {
+    let inFlight = 0
+    let maxInFlight = 0
+    const remaining = new Set(Array.from({ length: 35 }, (_, i) => `job-${i}`))
+    const client = {
+      session: {
+        open: async () => ({
+          sendNow: async () => 1,
+          jobsRead: async () => ({
+            jobs: [...remaining].map((id) => ({ id, owner: 'agent', status: 'running' })),
+          }),
+          jobsControl: async ({ jobId }: { jobId: string }) => {
+            inFlight++
+            maxInFlight = Math.max(maxInFlight, inFlight)
+            if (inFlight > 32) throw new Error('RESOURCE_EXHAUSTED')
+            await new Promise((resolve) => setTimeout(resolve, 1))
+            remaining.delete(jobId)
+            inFlight--
+            return {}
+          },
+        }),
+      },
+    }
+    const control = sdkSessionControl(client as never)
+    expect(await control.killAgentJobs('superagent:worker:T-35')).toBe(35)
+    expect(remaining.size).toBe(0)
+    expect(maxInFlight).toBeLessThanOrEqual(8)
+
+    // When one admitted kill fails on a cached handle, all other admitted kills settle before retry.
+    let retryOpenedWithInFlight = -1
+    let attempt = 0
+    let reads = 0
+    let admittedInFlight = 0
+    let releaseSlowKill!: () => void
+    const slowKillSettled = new Promise<void>((resolve) => {
+      releaseSlowKill = resolve
+    })
+    const retryClient = {
+      session: {
+        open: async () => {
+          attempt++
+          if (attempt === 2) retryOpenedWithInFlight = admittedInFlight
+          const gen = attempt
+          return {
+            sendNow: async () => 1,
+            jobsRead: async () => {
+              reads++
+              if (reads === 1) return { jobs: [] }
+              return {
+                jobs: [
+                  { id: 'slow', owner: 'agent', status: 'running' },
+                  { id: 'fail', owner: 'agent', status: 'running' },
+                ],
+              }
+            },
+            jobsControl: async ({ jobId }: { jobId: string }) => {
+              admittedInFlight++
+              try {
+                if (gen === 1 && jobId === 'slow') {
+                  await slowKillSettled
+                  return {}
+                }
+                if (gen === 1 && jobId === 'fail') {
+                  queueMicrotask(() => releaseSlowKill())
+                  throw new Error('stale handle mid-kill')
+                }
+                return {}
+              } finally {
+                admittedInFlight--
+              }
+            },
+          }
+        },
+      },
+    }
+    const retryControl = sdkSessionControl(retryClient as never)
+    expect(await retryControl.killAgentJobs('superagent:worker:T-retry')).toBe(0)
+    expect(await retryControl.killAgentJobs('superagent:worker:T-retry')).toBe(2)
+    expect(retryOpenedWithInFlight).toBe(0)
+  })
 })

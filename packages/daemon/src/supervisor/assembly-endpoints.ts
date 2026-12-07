@@ -368,12 +368,7 @@ function registerSessionEndpoints(
     isArchived: (id) => preferences.get(id).archived,
   })
   registerWorkspaces(ep, workspaceCatalog, {
-    running: (id) =>
-      Boolean(
-        registry.get(id)?.inflight ||
-          registry.get(id)?.session.running ||
-          cx.commandQueue.busy(sessionChannelQueueKey(id)),
-      ),
+    running: (id) => Boolean(registry.isBusy(id) || cx.commandQueue.busy(sessionChannelQueueKey(id))),
     archive: (id) => {
       preferences.archive(id, true)
       void detachArchived(id)

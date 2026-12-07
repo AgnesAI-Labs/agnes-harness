@@ -56,19 +56,26 @@ describe.skipIf(process.platform === 'win32')('session shell jobs', () => {
       await handle.close()
     }
   })
-  it('treats EPERM after exit with no live group members as already gone', async () => {
+  it('swallows post-exit EPERM with no live group members only on macOS, and always retains live EPERM', async () => {
     const eperm = Object.assign(new Error('kill EPERM'), { code: 'EPERM' })
     const signal = vi.spyOn(process, 'kill').mockImplementation(() => {
       throw eperm
     })
-    const handle = await legacyProcess(context(), ['sh', '-c', 'exit 0'], tmpdir())
+    const exitedHandle = await legacyProcess(context(), ['sh', '-c', 'exit 0'], tmpdir())
+    const liveHandle = await legacyProcess(context(), ['sh', '-c', 'sleep 30'], tmpdir())
     try {
-      await expect(handle.exited).resolves.toEqual({ code: 0 })
-      await expect(handle.close()).resolves.toBeUndefined()
-      expect(signal).toHaveBeenCalledTimes(1)
+      if (process.platform === 'darwin') {
+        await expect(exitedHandle.exited).resolves.toEqual({ code: 0 })
+        await expect(exitedHandle.close()).resolves.toBeUndefined()
+      } else {
+        await expect(exitedHandle.exited).resolves.toEqual({ code: 0, error: eperm })
+        await expect(exitedHandle.close()).rejects.toBe(eperm)
+      }
+      await expect(liveHandle.close()).rejects.toBe(eperm)
     } finally {
       signal.mockRestore()
-      await handle.close().catch(() => undefined)
+      await exitedHandle.close().catch(() => undefined)
+      await liveHandle.close().catch(() => undefined)
     }
   })
   it('does not signal a process group again after successfully killing it', async () => {
