@@ -12,7 +12,10 @@ import {
   type TreeReservationHandle,
 } from '../child/runtime-budget.js'
 import { ModelExecution } from '../execution/model-execution.js'
+import { freezeContextHistory } from '../request/context-history.js'
+import { bindWire } from '../request/context-send.js'
 import type { SessionImpl } from '../step/session.js'
+import { reservePaidAttempt, SummaryEvidence } from './context-paid-attempt.js'
 import type {
   SideCallEffectAudit,
   SideCallEffectBinding,
@@ -263,6 +266,10 @@ export async function executeSideCall(
   independent?: IndependentSideCallExecution,
 ): Promise<SideCallResult> {
   const { prepared, binding, audit } = plan
+  const history = await freezeContextHistory(s)
+  if (binding.compaction && !history)
+    throw new CoreError('E_ENVELOPE', 'paid compaction requires a bound history snapshot')
+  bindWire(plan.request, history)
   const { invocationId, estimate } = prepared
   const projected = estimate.projectedCredits
   if (independent ? independent.ledgerFailed : s.turn?.ledgerFailed)
@@ -319,6 +326,10 @@ async function dispatch(
   const projected = prepared.estimate.projectedCredits
   const adapter = prepared.adapter
   const seen: Observed = { text: '', done: false }
+  const evidence = binding.compaction ? new SummaryEvidence() : undefined
+  const reasons: string[] = []
+  let toolCall = false,
+    deviation = false
   const audited = {
     ...(audit.caller === undefined ? {} : { caller: audit.caller }),
     route: binding.route,
@@ -347,6 +358,17 @@ async function dispatch(
   }
   const execution = new ModelExecution(s, {
     wire: plan.request,
+    ...(binding.compaction && evidence
+      ? {
+          transport: {
+            beforePhysicalSend: async (attempt) => {
+              const release = await reservePaidAttempt(s, binding.effectId, binding.compaction!, attempt)
+              evidence.dispatched(attempt, release)
+            },
+            observeTerminal: evidence.observed,
+          },
+        }
+      : {}),
     effect,
     intentSeq,
     signal,
@@ -370,7 +392,7 @@ async function dispatch(
     retry: false,
     replaceable: false,
     extraCostFields: audited,
-    write: (events) => effects.write(events),
+    write: (events) => effects.write(events, evidence),
   })
   let deadline = false
   // Core's own timer, not the adapter, ends a call at its deadline.
@@ -435,7 +457,13 @@ async function dispatch(
     let batch: EventInput[]
     let terminal: SideCallEffectTerminal
     try {
-      const end = ending(execution, seen, deadline, stopping, audit.output)
+      let end = ending(execution, seen, deadline, stopping, audit.output)
+      if (
+        end.outcome === 'ok' &&
+        evidence &&
+        !evidence.accepted(seen.text, toolCall, deviation, stopping, false, reasons)
+      )
+        end = { kind: 'known_spend', outcome: 'error', interrupted: false, reason: 'invalid_output' }
       code = end.code
       const [row, ...rest] = execution.rows(end.outcome, end.interrupted) as [EventInput, ...EventInput[]]
       // Usage that names no credits is priced at the frozen estimate, so the spend is never blank.
@@ -476,7 +504,11 @@ async function dispatch(
       for await (const event of execution.stream()) {
         if (event.type === 'text_delta') seen.text += event.delta
         else if (event.type === 'usage') seen.usage = event
-        else if (event.type === 'done') seen.done = true
+        else if (event.type === 'done') {
+          seen.done = true
+          reasons.push(event.reason)
+        } else if (event.type === 'toolcall_end' || event.type === 'toolcall_delta') toolCall = true
+        else if (event.type === 'deviation') deviation = true
         else if (event.type === 'error') seen.error = event
       }
     } finally {
@@ -487,7 +519,11 @@ async function dispatch(
     try {
       result = await settle()
     } finally {
-      independent?.retainTransport?.(execution.transportSettled())
+      if (independent?.retainTransport || evidence) {
+        const drained = execution.transportSettled().finally(() => evidence?.releaseQuota())
+        if (independent?.retainTransport) independent.retainTransport(drained)
+        else await drained
+      }
     }
   }
   return result

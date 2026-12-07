@@ -1,0 +1,106 @@
+import { type AuthDep, type Bytes, isBytes } from '@agnes/core-common/context-pipeline'
+import { sha256Hex } from '@agnes/core-common/request/hash'
+import { CoreError, type EventInput } from '@agnes/core-common/types'
+import type { SessionImpl } from '../../step/session.js'
+
+type Attachment = { sha256: string; size: number; mime: string }
+type Binding = {
+  session: string
+  incarnation: string
+  lane: string
+  effectId: string
+  resultId: string
+  ref: Attachment
+}
+
+/** Host supplies bytes from a live stage bound to this receipt, after verification, hooks and
+ * cancellation. A locator alone cannot mint a selection. current is checked at the drain head. */
+export type ContextArtifactPort = (binding: Binding) => Promise<
+  | {
+      current(): boolean
+      object: Uint8Array
+      codec: 'utf8' | 'content-json-v1'
+      block: number
+      bytes: Bytes
+      spanSha: string
+    }
+  | undefined
+>
+
+function invalid(): never {
+  throw new CoreError('E_ENVELOPE', 'tool artifact approval does not match the final receipt')
+}
+const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
+
+export async function approveReceiptArtifacts(
+  s: SessionImpl,
+  row: EventInput,
+  effectId: string,
+  deps: readonly AuthDep[],
+) {
+  const resolve = s.d.contextArtifactApproval
+  const data = row.data as {
+    artifactRefs?: Attachment[]
+    content: { type: string; uri?: string; mimeType?: string }[]
+  }
+  const checks: (() => boolean)[] = []
+  const check = () => {
+    if (checks.some((current) => !current())) invalid()
+  }
+  const evidence = []
+  if (resolve)
+    for (const ref of data.artifactRefs ?? []) {
+      if (
+        !data.content.some(
+          (b) =>
+            b.type === 'resource_link' && b.uri === 'artifact://' + ref.sha256 && b.mimeType === ref.mime,
+        )
+      )
+        continue
+      const staged = await resolve({
+        session: s.key,
+        incarnation: s.d.log.contextIdentity!.incarnation,
+        lane: s.lane,
+        effectId,
+        resultId: row.id!,
+        ref: { ...ref },
+      })
+      if (!staged) continue
+      const object = Uint8Array.from(staged.object)
+      const { codec, block } = staged
+      if (
+        !staged.current() ||
+        object.length !== ref.size ||
+        sha256Hex(object) !== ref.sha256 ||
+        !isBytes(staged.bytes)
+      )
+        invalid()
+      let plain = object
+      const mime = ref.mime.split(';')[0]?.trim().toLowerCase()
+      if (codec === 'content-json-v1' && mime === 'application/json') {
+        const content: unknown = JSON.parse(decoder.decode(object))
+        if (
+          !Number.isSafeInteger(block) ||
+          block < 0 ||
+          !Array.isArray(content) ||
+          content[block]?.type !== 'text' ||
+          typeof content[block].text !== 'string'
+        )
+          invalid()
+        plain = new TextEncoder().encode(content[block].text)
+        if (decoder.decode(plain) !== content[block].text) invalid()
+      } else if (codec !== 'utf8' || block !== 0 || !mime?.startsWith('text/')) invalid()
+      else decoder.decode(plain)
+      const [lo, hi] = staged.bytes
+      if (hi > plain.length || sha256Hex(decoder.decode(plain.subarray(lo, hi))) !== staged.spanSha) invalid()
+      checks.push(() => staged.current())
+      evidence.push({
+        block,
+        byteBounds: [lo, hi] as const,
+        spanSha: staged.spanSha,
+        deps,
+        artifact: { objectSha: ref.sha256, objectSize: ref.size, codec, mime: ref.mime },
+      })
+    }
+  return { evidence, check }
+}

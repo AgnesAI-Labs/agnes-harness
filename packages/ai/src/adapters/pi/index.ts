@@ -25,12 +25,13 @@ import {
 import { keepCacheBreakpointOnHistory } from './cache-breakpoint.js'
 import { providerPayloadImageError } from './input-limits.js'
 import { networkEvent, networkFailure, watchResponse } from './network.js'
+import { guardedApis, sendRefused } from './physical-send.js'
 import { probeInference } from './probe.js'
 import { probeModelsEndpoint } from './probe-models.js'
 import { buffersToolCalls } from './providers/agnes-ai.js'
 import { defaultOutputCap, wireCompat } from './request-output.js'
 import { toContext } from './to-context.js'
-import { responseMeta, translateEvent, withResponse } from './translate.js'
+import { PiTerminalEvidence, responseMeta, translateEvent, withResponse } from './translate.js'
 import { AMBIENT_CREDENTIAL_APIS, streamOverApi } from './wire.js'
 
 /**
@@ -219,6 +220,7 @@ export function toPiModel(
  * is reported, not retried.
  */
 export class PiAdapter extends WireAdapter {
+  override readonly physicalSendGate = true
   override readonly version = '0.0.0'
   readonly id: string
   private readonly streamImpl: PiStream
@@ -473,38 +475,57 @@ export class PiAdapter extends WireAdapter {
     // These APIs accept fetch and serialize their final request before calling it. Google rejects
     // custom fetch and Bedrock uses Smithy; those remain unreported. Codex uses SSE so
     // its requests honor the same deployment proxy and account deadlines.
-    const observable = new Set([
-      'openai-completions',
-      'openai-responses',
-      'openai-codex-responses',
-      'azure-openai-responses',
-      'anthropic-messages',
-      'mistral-conversations',
-      'pi-messages',
-    ])
+    if (opts.beforePhysicalSend && (!guardedApis.has(decl.api) || this.streamImpl !== streamOverApi)) {
+      yield sendRefused
+      return
+    }
+    let refused = false
+    const physicalIds = new WeakMap<ModelAdapterAttemptObservation, string>()
     // `wire` belongs to one attempt: an abandoned attempt's late response must not overwrite the
     // metadata of the attempt that replaced it.
     const failures = new WeakMap<ResponseMeta, NonNullable<ReturnType<typeof networkFailure>>>()
-    const fetchBody =
-      (wire: ResponseMeta, observed: ModelAdapterAttemptObservation): typeof globalThis.fetch =>
-      async (input, init) => {
+    const fetchBody = (
+      wire: ResponseMeta,
+      observed: ModelAdapterAttemptObservation,
+    ): typeof globalThis.fetch => {
+      let fetches = 0
+      return async (input, init) => {
+        const attemptId = fetches++ === 0 ? observed.attemptId : randomUUID()
         const request = new Request(input, init)
         const bytes = new Uint8Array(await request.clone().arrayBuffer())
         checkPayloadBytes(bytes.byteLength)
-        opts.reportSent?.({ sentHash: sha256Hex(bytes), transforms })
+        const sentHash = sha256Hex(bytes)
+        opts.reportSent?.({ sentHash, transforms })
         if (opts.reportRequest) {
           try {
-            await opts.reportRequest(JSON.parse(new TextDecoder().decode(bytes)), observed.attemptId)
+            await opts.reportRequest(JSON.parse(new TextDecoder().decode(bytes)), attemptId)
           } catch {
             /* JSON capture is passive and never includes transport headers. */
           }
         }
         observed.adapter.endpoint = `${new URL(request.url).origin}${new URL(request.url).pathname}`
+        if (opts.beforePhysicalSend) {
+          try {
+            if (refused) throw new Error()
+            const check = await opts.beforePhysicalSend({ attemptId, route, model: req.model, sentHash })
+            check?.()
+            inner.signal.throwIfAborted()
+          } catch {
+            refused = true
+            throw new Error(sendRefused.message)
+          }
+        }
+        physicalIds.set(observed, attemptId)
         observed.status = 'sent'
-        opts.reportDispatch?.()
         try {
           failures.delete(wire)
-          const response = await network.fetch(request)
+          const sending = network.fetch(request, opts.beforePhysicalSend ? { redirect: 'error' } : undefined)
+          try {
+            opts.reportDispatch?.()
+          } catch {
+            /* Transport already owns the request. */
+          }
+          const response = await sending
           Object.assign(wire, responseMeta(response))
           return watchResponse(response, (error) => {
             const failure = networkFailure(error, 'body')
@@ -516,6 +537,7 @@ export class PiAdapter extends WireAdapter {
           throw error
         }
       }
+    }
     // Two deadlines and a watchdog, all enforced here rather than by the wire library, and all merged
     // with the caller's own signal into one controller so the request below sees a single cancellation.
     //
@@ -622,6 +644,7 @@ export class PiAdapter extends WireAdapter {
         } catch {
           /* Non-HTTP identifier. */
         }
+        const terminal = opts.observeTerminal ? new PiTerminalEvidence(decl.api) : undefined
         const observed: ModelAdapterAttemptObservation = {
           attemptId: randomUUID(),
           index: attempt,
@@ -687,6 +710,7 @@ export class PiAdapter extends WireAdapter {
         const it = network.run(() =>
           this.streamImpl(requestModel, context, {
             ...this.streamOptions(route, req, { ...opts, signal: inner.signal }),
+            ...(terminal ? { onProviderStreamEvent: (chunk: unknown) => terminal.observe(chunk) } : {}),
             onPayload: (payload) => {
               keepCacheBreakpointOnHistory(decl.api, payload, req)
               payloadError = providerPayloadImageError(payload, record.inputLimits)
@@ -709,7 +733,7 @@ export class PiAdapter extends WireAdapter {
             // constructs a client. Model headers alone cannot authenticate Kimi OAuth.
             ...(requestAuth?.headers === undefined ? {} : { headers: requestAuth.headers }),
             ...(decl.api === 'openai-codex-responses' ? { transport: 'sse' as const } : {}),
-            ...(observable.has(decl.api) ? { fetch: fetchBody(wire, observed) } : {}),
+            ...(guardedApis.has(decl.api) ? { fetch: fetchBody(wire, observed) } : {}),
             timeoutMs: networkTimeouts?.requestMs ?? 300_000,
             connectTimeoutMs: networkTimeouts?.connectMs ?? 10_000,
             streamIdleTimeoutMs: idleMs,
@@ -721,6 +745,10 @@ export class PiAdapter extends WireAdapter {
             // and a loop waiting on it could not notice its own deadline passing.
             if (firstSeen) resetIdle()
             const next = await Promise.race([network.run(() => it.next()), stopped])
+            if (refused) {
+              yield sendRefused
+              return
+            }
             if (payloadError) {
               yield {
                 type: 'error',
@@ -732,6 +760,15 @@ export class PiAdapter extends WireAdapter {
               return
             }
             if (next === ABORTED || next.done) break
+            if (next.value.type === 'done' && terminal)
+              opts.observeTerminal?.(
+                terminal.finish(
+                  physicalIds.get(observed) ?? observed.attemptId,
+                  requestModel.provider,
+                  route,
+                  next.value.message.rawStopReason,
+                ),
+              )
             for (const translated of translateEvent(next.value, requestModel, nextOrdinal, wire)) {
               const failure = failures.get(wire)
               let w =
@@ -814,6 +851,10 @@ export class PiAdapter extends WireAdapter {
             if (retryAfter !== undefined) break
           }
         } catch (error) {
+          if (refused) {
+            yield sendRefused
+            return
+          }
           if (payloadError) {
             yield { type: 'error', reason: 'error', code: 'FORMAT', message: payloadError, retryable: false }
             return

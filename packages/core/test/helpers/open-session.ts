@@ -6,6 +6,7 @@ import type { FsOps } from '@agnes/core-effects/effects/tool-context'
 import { SeamRuntime } from '@agnes/core-effects/effects/wrap'
 import { createWorkspaceInvocationPort } from '@agnes/core-effects/workspace/runtime'
 import { MemoryStorage } from '@agnes/core-ledger/log/memory-storage'
+import { SessionLogImpl } from '@agnes/core-ledger/log/session-log'
 import { openTracked } from '@agnes/core-ledger/reduce/tracker'
 import type { ToolContext, ToolResult } from '@agnes/extension-api'
 import { defaultLoopFactory } from '@agnes/loop-default'
@@ -147,6 +148,10 @@ export async function openSession(
     provider: Provider
     seams?: SeamImplementations
     preset?: PresetView
+    tracked?: Pick<
+      Parameters<typeof openTracked>[0],
+      'storage' | 'contextStart' | 'contextPipeline' | 'verification'
+    >
     storage?: MemoryStorage
     key?: string
     writerRunId?: string
@@ -160,7 +165,7 @@ export async function openSession(
   const ids = over.ids ?? defaultIds(clock)
   // openTracked owns the SurfaceCache and feeds it from onAppended. Building a second one here
   // would leave session.surface() empty and the model would never see the user's question.
-  const { log, tracker, surface, ui } = await openTracked({
+  const options = {
     storage,
     key: over.key ?? 'k',
     writerRunId: over.writerRunId ?? 'r1',
@@ -168,8 +173,11 @@ export async function openSession(
     ids,
     clock,
     timers: noTimers,
+    ...over.tracked,
     ...(over.lane ? { lane: over.lane } : {}),
-  })
+  }
+  const existing = over.tracked ? await SessionLogImpl.open(options) : undefined
+  const { log, tracker, surface, ui } = await openTracked({ ...options, ...(existing ? { existing } : {}) })
   // Program-counter cells after every commit, for a test that cuts the ledger short to fake a crash.
   const ops = opHistory(log)
   const preset = over.preset ?? presetDefaults()

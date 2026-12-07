@@ -54,6 +54,8 @@ import { createSideCallPort, sideCallInFlight } from './side-call.js'
 import { freezeView, loopTurnView } from './turn-view.js'
 import { loopWait } from './wait.js'
 
+export type { ContextPorts, Snapshot as ContextAuthSnapshot } from '../request/context-history.js'
+
 const cleanup = new WeakMap<LoopContext, () => void>()
 export function disposeLoopContext(ctx: LoopContext): void {
   cleanup.get(ctx)?.()

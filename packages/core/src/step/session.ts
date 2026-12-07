@@ -1,5 +1,6 @@
+import { DEFAULT_CONTEXT_PIPELINE_PINS } from '@agnes/core-common/context-pipeline'
 import { LEGACY_LOOP } from '@agnes/core-common/loop/registry'
-import { sha256Hex } from '@agnes/core-common/request/hash'
+import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
 import { newOpState, type OpStateObj, opMark, withPhase } from '@agnes/core-common/step/op-state'
 import type { PresetView } from '@agnes/core-common/step/preset'
 import {
@@ -116,6 +117,7 @@ import {
 import { roleAuthority, rolePermissionContext } from '../child/role-authority.js'
 import { type ChildRolePort, type RoleDelegation, roleToolSnapshot } from '../child/roles.js'
 import { unbindChildFactory } from '../child/sessions.js'
+import { numberReceiptRefs } from '../execution/turn/context-receipt.js'
 import { runDeferred } from '../execution/turn/deferred.js'
 import type { SessionMemoryDeps } from '../execution/turn/memory-approval.js'
 import { restoreToolDisclosure } from '../execution/turn/tool-disclosure.js'
@@ -144,6 +146,8 @@ import type { RefinementTriggerSink } from '../refinement/triggers.js'
 import { ResourceRegistry } from '../registry/resources.js'
 import { ToolRegistryView } from '../registry/tool-allow.js'
 import type { RegistrySnapshot, ToolRegistry, ToolSource } from '../registry/tools.js'
+import type { ContextPorts } from '../request/context-history.js'
+import { contextProvider, invalidateContext } from '../request/context-send.js'
 import type { PromptSection } from '../request/contribute.js'
 import { mergeContributions } from '../request/contribute.js'
 import type { ContractRef, DeriveOutput, RequestHeaderData } from '../request/derive.js'
@@ -160,6 +164,7 @@ import type {
 import type { HumanAnswerCommand, HumanAnswerContext } from './approval-callback.js'
 import { restoreSessionGrants } from './approval-grants.js'
 import { runCompaction } from './compaction.js'
+import { SessionCompactionWriter } from './context-writer.js'
 import {
   type AbortResult,
   abortSession,
@@ -178,7 +183,7 @@ import { compactionSettingsFor, contextWindowFor } from './gate.js'
 import { createChildTraceCache, exportVerifiedRlaf } from './history.js'
 import { claimFrom, type EnqueueMsg, inboxEvent, inputTainted, TRIGGER } from './inbox.js'
 import { discloseTools, resolveModel, runInference } from './inference.js'
-import { enqueueInput, removeQueuedInput } from './input-admission.js'
+import { enqueueInput, observeInputAdmission, removeQueuedInput } from './input-admission.js'
 import { LoopScope, stepWithinLoopDeadline } from './loop-deadline.js'
 import { resolvedModelInput, supportsComputerUse, toolNamesForModel, toolsForModel } from './model-tools.js'
 import type { OperationCommon } from './operation-common.js'
@@ -420,7 +425,10 @@ export type TurnEndReason =
   | 'interrupted'
 export type TurnOutcome = { reason: TurnEndReason; lastSeq: Seq; error?: RunError }
 
-export interface SessionDeps extends Pick<SessionOptions, 'outwardCommandRules'>, SessionMemoryDeps {
+export interface SessionDeps
+  extends ContextPorts,
+    Pick<SessionOptions, 'outwardCommandRules'>,
+    SessionMemoryDeps {
   roleDelegation?: RoleDelegation
   childRoles?: ChildRolePort
   commandPathScope?: import('../command-table/floor.js').CommandPathScope
@@ -722,6 +730,12 @@ export class SessionImpl {
    */
   // A Stop received after run admission survives replacement of the old controller.
   private abortRevision = 0
+  private activeAborts = 0
+  get contextAbortRevision() {
+    return this.abortRevision
+  }
+  admittedInputStamp = 0
+  readonly contextWriter = new SessionCompactionWriter(this)
   ac = new AbortController()
   /** `close()` is final, so a closed session must not be handed a fresh signal by the next `run()`. */
   private closing = false
@@ -774,15 +788,27 @@ export class SessionImpl {
   }
 
   constructor(deps: SessionDeps) {
+    if (
+      deps.contextPipeline &&
+      canonicalJson(deps.contextPipeline) !==
+        canonicalJson(deps.log.contextIdentity?.metadata.contextPipeline ?? DEFAULT_CONTEXT_PIPELINE_PINS)
+    )
+      throw new CoreError('E_FORMAT', 'context pipeline differs from the ledger pins')
     const authorization = new SessionPermissionAuthority(deps.actor)
     this.authorization = authorization
     deps = {
       ...deps,
+      ...(deps.log.contextIdentity || deps.resolveAuthSnapshot
+        ? { provider: contextProvider(deps.provider, this.envelopeCache) }
+        : {}),
       get actor() {
         return authorization.actor
       },
     }
     this.d = deps
+    if (deps.log.contextIdentity) this.onClosed(observeInputAdmission(this))
+    const detach = deps.onHistoryAuthorizationChanged?.(() => invalidateContext(this.envelopeCache))
+    if (detach) this.onClosed(detach)
     const session = this
     this.decisions = new DecisionCommands({
       get key() {
@@ -1269,7 +1295,10 @@ export class SessionImpl {
   transition(
     events: EventInput[] | ((nextSeq: Seq) => EventInput[]),
     next: OpStateObj | null | ((cur: OpStateObj | null, nextSeq: Seq) => OpStateObj | null),
-    opts: Pick<AppendOptions, 'refineCaller' | 'beforeCommit' | 'commitCheck'> = {},
+    opts: Pick<
+      AppendOptions,
+      'refineCaller' | 'beforeCommit' | 'commitCheck' | 'contextAuthority' | 'beforeFullVerify'
+    > = {},
   ): Promise<Seq[]> {
     const expected = this.opSeq()
     const step: ChainStep = {
@@ -1294,6 +1323,7 @@ export class SessionImpl {
   transitionChain(
     steps: ChainStep[],
     opts: {
+      contextAuthority?: object
       refineCaller?: boolean
       beforeCommit?: () => void | Promise<void>
       commitCheck?: () => void
@@ -1336,8 +1366,15 @@ export class SessionImpl {
       // The counter is a register cell committed with the batch. A commit with no row of its own
       // still writes one, so the head, the cell's seq and the CAS all move on together.
       if (rows.length === 0) rows.push(opMark(first, state, this.lane, this.d.actor))
-      if (state?.control.status === 'cancel_requested' && first?.control.status !== 'cancel_requested')
+      if (state?.control.status === 'cancel_requested' && first?.control.status !== 'cancel_requested') {
+        if (this.d.log.contextIdentity && !this.activeAborts) {
+          this.abortRevision++
+          this.contextWriter.revoke()
+          this.listeners.cancelled.emit()
+        }
         rows.push(...this.decisions.stoppedEvents())
+      }
+      if ('contextAuthority' in opts) numberReceiptRefs(this, rows)
       const r = await this.d.log.append(rows, {
         beforeFullVerify: 'refuse',
         expectedRegisterSeq: { register: 'op.state', key: this.lane, seq },
@@ -1656,7 +1693,11 @@ export class SessionImpl {
     context: ToolContext,
     started: { effectId: string; startSeq: Seq },
     builtin: () => Promise<ToolResult>,
-    dispatch: { executionDomain: ExecutionDomain; attempt: ExecuteAttempt },
+    dispatch: {
+      executionDomain: ExecutionDomain
+      attempt: ExecuteAttempt
+      authorize?: () => Promise<() => void>
+    },
   ): Promise<HostDispatchObservation> {
     // This method is the sole external tool-dispatch choke point. The caller can only reach it with
     // the sequence returned by the append that durably wrote effect/intent; authority itself stays
@@ -1666,6 +1707,25 @@ export class SessionImpl {
     const runtime = await this.toolRuntime()
     lifecycle.assertActive()
     this.loopScope.assertAlive()
+    const authorize = dispatch.authorize
+    let hostPort = this.d.hostToolDispatch
+    if (authorize) {
+      try {
+        const check = await authorize()
+        check()
+      } catch {
+        return {
+          phase: 'rejected_before_effect',
+          error: { code: 'E_ENVELOPE', message: 'Tool dispatch authorization changed' },
+        }
+      }
+      if (dispatch.executionDomain !== 'workspace') {
+        const send = this.d.dispatchContextTool
+        if (!send)
+          throw new CoreError('E_ENVELOPE', 'Host tool dispatch requires a physical authorization gate')
+        hostPort = { ...hostPort, dispatch: (input) => send(input, authorize) }
+      }
+    }
     const binding = { ...started, owner: this.executePermitOwner, attempt: dispatch.attempt }
     const permit = this.executePermits.issue(binding)
     this.executePermits.consume(permit, binding)
@@ -1677,8 +1737,9 @@ export class SessionImpl {
       attempt: dispatch.attempt,
       runtime,
       concurrencySafe: this.turn?.snapshot.byName.get(name)?.meta.isConcurrencySafe === true,
-      ...(this.d.hostToolDispatch ? { hostPort: this.d.hostToolDispatch } : {}),
-      invoke: () => {
+      ...(hostPort ? { hostPort } : {}),
+      invoke: async () => {
+        if (authorize) (await authorize())()
         lifecycle.assertActive()
         if (!this.d.segments?.ToolExecution) return builtin()
         return runCoreReplacement(
@@ -1694,6 +1755,14 @@ export class SessionImpl {
 
   /** Caller guard: host-computer-use must prove its private port exists before effect/intent. */
   assertToolDispatchAvailable(executionDomain: ExecutionDomain): void {
+    if (
+      executionDomain === 'host-computer-use' &&
+      (this.d.log.contextIdentity || this.d.resolveAuthSnapshot)
+    ) {
+      if (!this.d.dispatchContextTool)
+        throw new CoreError('E_SEAM_MISSING', 'context-authorized Host tool dispatch port')
+      return
+    }
     assertToolDispatchAvailable(executionDomain, this.d.hostToolDispatch)
   }
 
@@ -1872,9 +1941,12 @@ export class SessionImpl {
    * that a cancellation outlives the controller that delivered it.
    */
   abort(by: Actor = this.d.actor): Promise<AbortResult> {
-    this.listeners.cancelled.emit()
+    this.activeAborts++
     this.abortRevision++
+    this.contextWriter.revoke()
+    this.listeners.cancelled.emit()
     return abortSession(this, by).finally(() => {
+      this.activeAborts--
       cancelSessionRuntimes(this, [
         () => this.loopDriver?.cancel(),
         ...this.runtimeInstances.map((instance) => () => instance.runtime.cancel()),
@@ -2532,6 +2604,8 @@ export class SessionImpl {
   close(): Promise<void> {
     if (this.closePromise) return this.closePromise
     this.closing = true
+    invalidateContext(this.envelopeCache)
+    this.contextWriter.revoke()
     revokeChildLifecycle(this, 'closed')
     this.d.log.cancelHistoryVerification()
     const revocation = this.preparePermissionRevocation()

@@ -3,6 +3,7 @@ import type {
   InferenceEvent,
   ModelRecord,
   ProbeReport,
+  Provider,
   RequestBody,
   RouteDecl,
   ToolCall,
@@ -18,7 +19,10 @@ export type WireEvent =
   | Exclude<InferenceEvent, { type: 'sent' } | { type: 'deviation' } | { type: 'toolcall_end' }>
   | { type: 'toolcall_end'; call: ToolCall }
 
-export type AdapterStreamOptions = {
+export type AdapterStreamOptions = Pick<
+  Parameters<Provider['infer']>[1],
+  'beforePhysicalSend' | 'observeTerminal'
+> & {
   /** Called before network I/O with the actual serialized body digest, never credentials. */
   reportSent?: (report: SentReport) => void
   /** Immediately before actual transport dispatch, after local request capture. */
@@ -39,6 +43,7 @@ export type AdapterStreamOptions = {
  * job, so the same recovery rules apply to every adapter rather than being reimplemented per vendor.
  */
 export abstract class WireAdapter {
+  declare readonly physicalSendGate?: true
   declare readonly version?: string
   /**
    * True only for an adapter that reads `RequestBody.payload`. Anything else is treated as not

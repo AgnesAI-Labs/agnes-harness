@@ -54,6 +54,7 @@ export type ContractRef = { contract_id: string | null; parser_version: string }
  */
 export type RequestHeaderData = RequestHeader
 export type DeriveInput = {
+  history?: import('./context-history.js').ContextHistory | undefined
   systemPrompt?: PinnedSystemPrompt
   /** Revision of the Core-owned memory contribution assembled for this exact prefix. */
   memoryRevision?: string
@@ -571,7 +572,13 @@ export function deriveRequest(input: DeriveInput): DeriveOutput {
   const messages = closeToolResultMessages(
     input.surface,
     (node) =>
-      toMessage(node, input.envelopeNonceFor(node.seq) ?? input.nonce, input.envelopeCache, own(node.seq)),
+      toMessage(
+        node,
+        input.envelopeNonceFor(node.seq) ?? input.nonce,
+        input.envelopeCache,
+        own(node.seq),
+        input.history,
+      ),
     input.toolCalls,
   )
   if (input.media !== undefined) validatePreparedMedia(messages, input.surface, input.media)
@@ -766,7 +773,8 @@ export function deriveRequest(input: DeriveInput): DeriveOutput {
   if (quote && !input.surface.includes(quote.node))
     throw new CoreError('E_ENVELOPE', 'summary quote must name a node in its own history')
   const quotedTrigger = quote
-    ? quote.node.event.trust === 'untrusted'
+    ? quote.node.event.trust === 'untrusted' ||
+      (quote.node.kind === 'summary' && input.history?.rows.get(quote.node.seq)?.structured)
       ? wrapUntrusted(quote.node, input.envelopeNonceFor(quote.node.seq) ?? input.nonce, quote.text, -1)
       : sanitize(quote.text)
     : undefined

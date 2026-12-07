@@ -27,6 +27,7 @@ import {
   hasTrustedToolCallProvenance,
   toolPolicyBindingProblem,
 } from '../../registry/tool-policy.js'
+import { freezeContextHistory } from '../../request/context-history.js'
 import { readSessionAttachment } from '../../request/session-files.js'
 import { readSessionImages } from '../../request/session-images.js'
 import { imageInput, imageInputPolicy } from '../../request/tool-images.js'
@@ -50,6 +51,7 @@ import { summarizeCall } from '../../step/summarize-call.js'
 import { toolFilterRule } from '../../step/tool-filter.js'
 import { dispatchable } from '../../step/tool-recovery.js'
 import { stepVerifyInput, toolVerifyInput } from '../../step/verify-input.js'
+import { contextReceipt } from './context-receipt.js'
 import { deferredMarker } from './deferred-marker.js'
 import { searchCatalogAdmission } from './mcp-catalog.js'
 import { toolMemoryPort } from './memory-approval.js'
@@ -177,35 +179,38 @@ async function settleSyntheticDispatch(
   decisionId: string,
   input: SyntheticFailure,
   o: ExecOpts,
+  deps?: readonly import('@agnes/core-common/context-pipeline').AuthDep[],
 ): Promise<ToolResult> {
   const result = {
     ...dispatchErrorResult(input.code, input.message),
     ...(input.structured ? { structured: input.structured } : {}),
   }
   const notes = await callFailureNotes(s, call.name, effect.effectId, o, input.code)
+  const rows = [
+    ...toolResultRecords(
+      s,
+      {
+        toolUseId: call.toolUseId,
+        content: toLedgerContent(result.content),
+        isError: true,
+        code: input.code,
+        dispatchPhase: phase,
+        ...(input.structured ? { structured: input.structured } : {}),
+        ...(input.code === 'CANCELLED'
+          ? { partial: input.partial ?? false, cancelledBy: input.cancelledBy ?? s.d.actor }
+          : {}),
+        enforcement: s.d.runtime.enforcement(),
+        authz: { decisionId },
+      },
+      { sourceEventSeqs: [call.argsSeq] },
+    ),
+    effect.settle(input.outcome),
+    ...(input.reconciliation ?? []),
+    ...notes,
+  ]
+  const options = await contextReceipt(s, rows, effect.effectId, deps)
   await s.transition(
-    [
-      ...toolResultRecords(
-        s,
-        {
-          toolUseId: call.toolUseId,
-          content: toLedgerContent(result.content),
-          isError: true,
-          code: input.code,
-          dispatchPhase: phase,
-          ...(input.structured ? { structured: input.structured } : {}),
-          ...(input.code === 'CANCELLED'
-            ? { partial: input.partial ?? false, cancelledBy: input.cancelledBy ?? s.d.actor }
-            : {}),
-          enforcement: s.d.runtime.enforcement(),
-          authz: { decisionId },
-        },
-        { sourceEventSeqs: [call.argsSeq] },
-      ),
-      effect.settle(input.outcome),
-      ...(input.reconciliation ?? []),
-      ...notes,
-    ],
+    rows,
     (cur) =>
       updateCall(cur, call.toolUseId, {
         status: 'completed',
@@ -213,6 +218,7 @@ async function settleSyntheticDispatch(
         dispatchAttempt: attempt,
         dispatchPhase: phase,
       }),
+    options,
   )
   return result
 }
@@ -264,6 +270,7 @@ export async function approveAndExecute(
   if (!t) return { result: errorResult('no open turn') }
   // A recovered attempt may already have reached the OS and must finish its exactly-once
   // settlement. New/planned calls are still refused before hooks, approval, or effect intent.
+  const history = await freezeContextHistory(s)
   const def = t.snapshot.byName.get(call.name)
   if (!def) return { result: await refuse(s, call.toolUseId, 'TOOL_NOT_FOUND', `unknown tool ${call.name}`) }
   if (!o.resumeDispatch && toolFilterRule(s.toolFilter, call.name))
@@ -961,6 +968,7 @@ export async function approveAndExecute(
           outcome: 'error',
         },
         o,
+        history?.deps,
       )
       return { result }
     }
@@ -1176,7 +1184,11 @@ export async function approveAndExecute(
           { effectId: effect.effectId, startSeq },
           () =>
             dispatchChildEffect(s, call, effect.effectId, policy, () => def.execute(call.args as never, ctx)),
-          { executionDomain: call.executionDomain, attempt },
+          {
+            executionDomain: call.executionDomain,
+            attempt,
+            ...(history ? { authorize: history.recheck } : {}),
+          },
         )
       const workspaceInvocation = s.d.workspaceInvocation
       if (workspaceInvocation) {
@@ -1203,7 +1215,7 @@ export async function approveAndExecute(
     }
     // Every synthesized failure of this call goes through here, so each commits its `[nested result]` note.
     const settleFailed = (at: ExecuteAttempt, phase: 'not_sent' | 'may_have_sent', input: SyntheticFailure) =>
-      settleSyntheticDispatch(s, call, effect, at, phase, decisionId, input, o)
+      settleSyntheticDispatch(s, call, effect, at, phase, decisionId, input, o, history?.deps)
     let attempt: ExecuteAttempt = initialAttempt
     let observation: HostDispatchObservation
     let timedOut = false
@@ -1424,7 +1436,7 @@ export async function approveAndExecute(
       reasons: verdict.reasons,
       toolUseId: call.toolUseId,
     })
-    await commitToolSettlement(s, settlement, attempt, failed, resultRows, verifierSignal)
+    await commitToolSettlement(s, settlement, attempt, failed, resultRows, verifierSignal, history?.deps)
     const succeeded = !failed && !cancelled && !result.isError && !recordedResult.isError
     if (!deferred && succeeded && verdict.verdict === 'pass')
       await fence.markUncertainEffectsVerified(s, call.toolUseId, fenceCall)

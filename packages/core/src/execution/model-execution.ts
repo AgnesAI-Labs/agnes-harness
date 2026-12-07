@@ -43,6 +43,8 @@ type ModelExecutionInput = {
    * the `outcome` getter reads only a session stop as aborted and any other cut as an error.
    */
   outcomeFromCaller?: boolean
+  /** Private payment and raw-terminal observers for a bound physical request. */
+  transport?: Pick<import('../request/context-send.js').SendOptions, 'beforePhysicalSend' | 'observeTerminal'>
   /** Asks the provider not to retry the request itself. */
   retry?: false
   /** Sends to the provider directly, past any installed Inference replacement. */
@@ -221,7 +223,16 @@ export class ModelExecution {
     try {
       s.loopScope.assertAlive()
       this.signal.throwIfAborted()
+      const guarded = !!(s.d.log.contextIdentity || s.d.resolveAuthSnapshot)
       const options = {
+        ...(guarded
+          ? {
+              onPhysicalDispatch: () => {
+                this.dispatched = true
+              },
+            }
+          : {}),
+        ...input.transport,
         signal: this.signal,
         toolNames: input.wire.tools.map((tool) => tool.name),
         ...(input.retry === false ? { retry: false as const } : {}),
@@ -234,7 +245,7 @@ export class ModelExecution {
       }
       const source = await interruptible(
         Promise.resolve(
-          s.d.segments?.Inference && input.replaceable !== false
+          s.d.segments?.Inference && input.replaceable !== false && !guarded
             ? runCoreReplacement(
                 s,
                 'Inference',
@@ -258,7 +269,7 @@ export class ModelExecution {
       this.providerIterator = iterator
       // A provider stream does its work on the first read; a non-streaming one yields nothing until
       // its response arrives, so from here on the request may have left even with no event seen.
-      this.dispatched = !this.signal.aborted
+      this.dispatched = !guarded && !this.signal.aborted
       for (;;) {
         const active = iterator
         const next = await interruptible(

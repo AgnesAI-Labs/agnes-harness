@@ -1,5 +1,7 @@
 import { guardRecapMessage, recapTurnScope } from '../../child/recap-validator.js'
 import { attachmentOmittedThrough, attachmentSurface } from '../../request/attachment-surface.js'
+import { freezeContextHistory } from '../../request/context-history.js'
+import { bindPreparedWire, rememberHistory } from '../../request/context-send.js'
 import { estimateTokens } from '../model-tokens.js'
 import { recordRequestComposition } from '../request-composition.js'
 import { freezeRequestMedia, freezeRequestModel } from './request-freeze.js'
@@ -387,11 +389,12 @@ export function discloseTools(s: SessionImpl): string[] {
  * asked for it. Read from the ledger rather than from folded state, because the fold keeps a call's
  * name but not its arguments, and it is the arguments the model has to see beside its own request.
  */
-export async function surfaceToolCalls(s: SessionImpl): Promise<NonNullable<DeriveInput['toolCalls']>> {
-  const onSurface = s
-    .surface()
-    .filter((n) => n.kind === 'assistant')
-    .map((n) => n.seq)
+export async function surfaceToolCalls(
+  s: SessionImpl,
+  surface = s.surface(),
+  through = s.lastSeq,
+): Promise<NonNullable<DeriveInput['toolCalls']>> {
+  const onSurface = surface.filter((n) => n.kind === 'assistant').map((n) => n.seq)
   const first = onSurface[0]
   if (first === undefined) return []
   const visible = new Set(onSurface)
@@ -402,7 +405,7 @@ export async function surfaceToolCalls(s: SessionImpl): Promise<NonNullable<Deri
   // the derive side drops calls to avoid, so it is settled here rather than left to hold by luck.
   const rows = await scanAll((q) => s.d.log.scan(q), {
     fromSeq: first,
-    toSeq: s.lastSeq,
+    toSeq: through,
     type: ['assistant/message', 'tool/call'],
     lane: s.lane,
   })
@@ -462,6 +465,7 @@ export async function prepareInferenceRequest(
   const op = s.op()
   const t = s.turn
   if (!op || !t) throw new CoreError('E_RELATION', 'Request preparation requires an accepted input')
+  const history = await freezeContextHistory(s)
   const tailNote = loopTailNote(options)
   await restoreToolDisclosure(s)
   await restoreToolArgumentRecovery(s)
@@ -516,6 +520,7 @@ export async function prepareInferenceRequest(
   const experience = stamp ? await experienceForRequest(s, surface, options === PRIMARY, stamp) : []
   if (!Array.isArray(experience)) return experience
   let out = deriveRequest({
+    history,
     ...(memoryRevision === undefined ? {} : { memoryRevision }),
     ...(s.d.systemPrompt ? { systemPrompt: s.d.systemPrompt } : {}),
     kind: 'turn',
@@ -567,9 +572,12 @@ export async function prepareInferenceRequest(
     out = { ...out, request, header: { ...out.header, derived_hash: derivedHash } }
   }
   out = await beforeLoopModelRequest(s, withLoopSampling(out, options), slot, attempt)
-  return prepareToolAvailability(
-    { ...out, stamp },
-    { imageInput: computerUseAllowed, defaultSelection: options.tools === undefined },
+  return rememberHistory(
+    prepareToolAvailability(
+      { ...out, stamp },
+      { imageInput: computerUseAllowed, defaultSelection: options.tools === undefined },
+    ),
+    history,
   )
 }
 
@@ -734,6 +742,7 @@ export async function admitInferenceRequest(
     return { phase: 'terminal', reason: 'aborted' }
   }
   bindToolAvailability(initial, wire)
+  bindPreparedWire(wire, initial)
   return { output: out, wire, calibration: cal }
 }
 

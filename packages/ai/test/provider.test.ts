@@ -72,6 +72,19 @@ function mk(
 const run = () => ({ signal: new AbortController().signal, toolNames: [] })
 
 describe('createProvider', () => {
+  it('refuses a gated call before an adapter without a physical send hook starts', async () => {
+    const { provider } = mk()
+    const events = await collect(
+      provider.infer(body(), {
+        ...run(),
+        beforePhysicalSend: async () => {
+          throw new Error('unsupported route ran')
+        },
+      }),
+    )
+    expect(events).toMatchObject([{ type: 'error', code: 'AUTH', retryable: false }])
+  })
+
   it.each([false, true])(
     'measures capture, dispatch, visible output and cleanup (capture failure: %s)',
     async (failCapture) => {

@@ -7,6 +7,7 @@ import type { ToolResult } from '@agnes/extension-api'
 import type { Actor, ResolvedToolCallPolicy } from '@agnes/protocol'
 import { deferredEffectId } from '../../step/deferred.js'
 import type { SessionImpl } from '../../step/session.js'
+import { contextReceipt } from './context-receipt.js'
 import { toolResultRecords } from './tool-result-records.js'
 import type { PlannedCall } from './tools.js'
 
@@ -197,14 +198,16 @@ export function settlementRows(
       ]
 }
 
-export function commitToolSettlement(
+export async function commitToolSettlement(
   s: SessionImpl,
   { call, effect, recordedResult, settledDispatchPhase, deferred, cancelled }: ToolSettlement,
   attempt: ExecuteAttempt,
   failed: boolean,
   resultRows: EventInput[],
   verifierSignal: EventInput,
+  deps?: readonly import('@agnes/core-common/context-pipeline').AuthDep[],
 ) {
+  const options = await contextReceipt(s, resultRows, effect.effectId, deps)
   if (settledDispatchPhase === 'may_have_sent') {
     // A workspace/Host call that threw after dispatch keeps the transport fact while preserving
     // the long-standing ordinary tool error contract. It cannot enter `responded`, whose schema
@@ -219,6 +222,7 @@ export function commitToolSettlement(
           dispatchPhase: settledDispatchPhase,
           ...(recordedResult.terminate ? { terminate: true } : {}),
         }),
+      options,
     )
   } else if (deferred) {
     // A deferred response has no terminal tool/result row yet. Keep its marker, child intent and
@@ -234,6 +238,7 @@ export function commitToolSettlement(
           dispatchPhase: 'responded',
           ...(recordedResult.terminate ? { terminate: true } : {}),
         }),
+      options,
     )
   } else {
     // The result, its settlement and the completed call are one commit: nothing but building the
@@ -248,12 +253,15 @@ export function commitToolSettlement(
         dispatchPhase: 'responded',
         ...(recordedResult.terminate ? { terminate: true } : {}),
       })
-    return s.transitionChain([
-      { events: resultRows, next: done('responded') },
-      {
-        events: [effect.settle(effectOutcome({ failed, aborted: cancelled })), verifierSignal],
-        next: done('completed'),
-      },
-    ])
+    return s.transitionChain(
+      [
+        { events: resultRows, next: done('responded') },
+        {
+          events: [effect.settle(effectOutcome({ failed, aborted: cancelled })), verifierSignal],
+          next: done('completed'),
+        },
+      ],
+      options,
+    )
   }
 }

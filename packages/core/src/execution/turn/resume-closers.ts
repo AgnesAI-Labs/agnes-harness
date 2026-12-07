@@ -492,6 +492,7 @@ export function interruptedClosers(
   function settle(
     sideCallRows: ReadonlyMap<string, EventInput[]>,
     inferenceCosts: ReadonlyMap<string, EventInput>,
+    paid: ReadonlySet<string>,
   ): void {
     const settleAll = (n: EffectNode): void => {
       for (const c of n.children) settleAll(c)
@@ -543,7 +544,8 @@ export function interruptedClosers(
       }
       const cost = inferenceCosts.get(n.effectId)
       if (cost) events.push(cost)
-      const unknown = n.kind === 'job' || n.kind === 'media'
+      const unknown =
+        n.kind === 'job' || n.kind === 'media' || (n.kind === 'compaction' && paid.has(n.effectId))
       events.push(s.ev('effect/settled', { effectId: n.effectId, outcome: unknown ? 'unknown' : 'error' }))
       actions.push({ effectId: n.effectId, action: unknown ? 'unknown' : 'error' })
     }

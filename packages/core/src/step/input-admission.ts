@@ -13,6 +13,22 @@ import { inboxOverrideEvents, validateTurnOverrides } from './step-cap.js'
 
 const encoder = new TextEncoder()
 
+/** Observe the committed inbox under the ledger drain, including direct admissions.
+ * Claims, reordering, withdrawal and consumption keep the existing item identity. */
+export function observeInputAdmission(s: SessionImpl) {
+  const seen = new Set(((s.latest('inbox') as Inbox | null)?.items ?? []).map((item) => item.itemId))
+  return s.d.log.observeCommitted(['inbox'], (rows) => {
+    for (const row of rows)
+      if (row.lane === s.lane)
+        for (const item of (row.data as Inbox | null)?.items ?? []) {
+          if (seen.has(item.itemId)) continue
+          seen.add(item.itemId)
+          s.admittedInputStamp++
+          s.contextWriter.revoke()
+        }
+  })
+}
+
 export async function enqueueInput(
   s: SessionImpl,
   target: 'next-turn' | 'next-step',

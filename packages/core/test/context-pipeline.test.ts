@@ -1,0 +1,603 @@
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import type { Candidate, FrozenBasis, VerifiedAuthSnapshot } from '@agnes/core-common/context-pipeline'
+import { sha256Hex } from '@agnes/core-common/request/hash'
+import { CoreError } from '@agnes/core-common/types'
+import { createSqliteStorage } from '@agnes/host-infrastructure/adapters/storage-sqlite'
+import type { Provider } from '@agnes/protocol'
+import { afterEach, expect, it, vi } from 'vitest'
+import { reservePaidAttempt, SummaryEvidence } from '../src/orchestrator/context-paid-attempt.js'
+import { ToolRegistry } from '../src/registry/tools.js'
+import { freezeContextHistory } from '../src/request/context-history.js'
+import { toMessage } from '../src/request/render-history.js'
+import { CompactionRunner } from '../src/step/compaction.js'
+import { contextConfigHash } from '../src/step/context-writer.js'
+import type { SessionDeps } from '../src/step/session.js'
+import { fakeProvider, type Script, textTurn, toolTurn } from './helpers/fake-provider.js'
+import { actor, openSession, readTool, writeTool } from './helpers/open-session.js'
+
+const pins = { assembly: 'layered', results: 'typed', summary: 'structured-sync', refs: 'scoped-v1' } as const
+const cleanup: (() => Promise<void>)[] = []
+afterEach(async () => {
+  for (const dispose of cleanup.splice(0).reverse()) await dispose()
+})
+async function fixture(
+  scripts: Script[] = [textTurn('done')],
+  options: {
+    rawReason?: string
+    missingUsage?: boolean
+    tool?: ReturnType<typeof readTool>
+    deps?: Partial<SessionDeps>
+  } = {},
+) {
+  const dir = mkdtempSync(join(tmpdir(), 'agh-context-core-'))
+  const storage = createSqliteStorage({ file: join(dir, 'ledger.db') })
+  cleanup.push(async () => {
+    await storage.close()
+    rmSync(dir, { recursive: true, force: true })
+  })
+  let epoch = 'a'.repeat(64)
+  const fake = fakeProvider(scripts)
+  let calls = 0
+  const provider: Provider = {
+    models: fake.models,
+    physicalSendGate: true,
+    async *infer(wire, transport) {
+      const attemptId = 'attempt-' + ++calls
+      const check = await transport.beforePhysicalSend!({
+        attemptId,
+        route: wire.route,
+        model: wire.model,
+        sentHash: wire.derivedHash,
+      })
+      check?.()
+      transport.onPhysicalDispatch?.()
+      for await (const event of fake.infer(wire, transport)) {
+        if (event.type === 'done')
+          transport.observeTerminal?.({
+            attemptId,
+            provider: 'fixture',
+            account: 'default',
+            finishReasons: [options.rawReason ?? event.reason],
+            inputTotal: options.missingUsage ? null : 10,
+            output: 5,
+          })
+        yield event
+      }
+    },
+  }
+  const start = {
+    type: 'session/start',
+    origin: 'system' as const,
+    trust: 'trusted' as const,
+    actor,
+    data: { key: 'k', contextPipeline: pins, agnesVersion: 'test', resolvedProfileHash: null, preset: null },
+  }
+  const registry = new ToolRegistry()
+  registry.add(options.tool ?? readTool(), { source: 'agnes/base', trust: 'builtin' })
+  const open = () =>
+    openSession({
+      ...options.deps,
+      provider,
+      registry,
+      clock: Date.now,
+      tracked: { storage, contextPipeline: pins, contextStart: [start] },
+      historyAuthorizer: { authorize: () => ({ allow: true, authEpoch: epoch }) },
+      resolveAuthSnapshot: async ({ session, incarnation, lane, purpose }) => {
+        const frozen = epoch
+        return {
+          ctx: {
+            principal: 'p',
+            workspace: 'w',
+            workspaceBindingHash: 'f'.repeat(64),
+            viewSession: session,
+            viewIncarnation: incarnation,
+            lane,
+            purpose,
+          },
+          current: () => frozen === epoch,
+          snapshot: {} as VerifiedAuthSnapshot,
+          deps: [],
+        }
+      },
+    })
+  const opened = await open()
+  cleanup.push(() => opened.session.close())
+  return {
+    ...opened,
+    open,
+    revoke: () => {
+      epoch = 'b'.repeat(64)
+    },
+    fake,
+  }
+}
+
+it('renders a committed structured replacement and keeps a frozen send out after revocation', async () => {
+  const {
+    session: s,
+    log,
+    fake,
+    revoke,
+  } = await fixture([textTurn('old material '.repeat(600)), textTurn('tail'), textTurn('after')])
+  for (const prompt of ['Keep the original constraint.', 'next']) {
+    await s.enqueue('next-turn', { content: [{ type: 'text', text: prompt }], actor })
+    expect((await s.run({ until: 'turn-end', signal: new AbortController().signal })).reason).toBe(
+      'completed',
+    )
+  }
+  const observed: number[] = []
+  s.compaction = new CompactionRunner({
+    engine: {
+      shouldCompact: () => false,
+      async compact(input) {
+        expect(input.contextPipeline).toEqual(pins)
+        const range = [input.conversation[0]!.seq, input.conversation[1]!.seq] as const
+        return { kind: 'replacement', mode: 'summary', range, text: 'short fact [2]' }
+      },
+    },
+    onCompact: async (e) => {
+      observed.push(e.replaceSeq)
+    },
+  })
+  await s.requestCompaction({ actor, admissionId: 'compact' })
+  expect(await s.runCompaction()).toEqual({ phase: 'checkpoint' })
+  const [companion] = await log.scan({ type: 'x/core/context-summary', limit: 2 })
+  expect(companion).toBeDefined()
+  const node = s.surface().find((n) => n.kind === 'summary')!
+  expect(observed).toEqual([node.seq])
+  const history = (await freezeContextHistory(s))!
+  const render = () => toMessage(node, 'a'.repeat(32), s.envelopeCache, false, history)
+  const body = JSON.stringify(render().content)
+  expect(body).toContain('user: Keep the original constraint.')
+  expect(body).toMatch(/<untrusted[^>]+>short fact \[2\]<\/untrusted/)
+  expect(body).not.toContain('history references')
+  history.summaries.clear()
+  expect(render).toThrow(CoreError)
+  revoke()
+  await expect(
+    history.beforeSend({ attemptId: 'blocked', route: 'default', model: 'm', sentHash: 'f'.repeat(64) }),
+  ).rejects.toThrow()
+  expect(s.envelopeCache.size).toBe(0)
+  expect(fake.requests.length).toBe(2)
+})
+
+it('keeps an approved receipt and its ref in one commit while verification is pending', async () => {
+  const { session: s, log } = await fixture([toolTurn('read', {}), textTurn('done')])
+  const batches: string[][] = []
+  const append = log.append.bind(log)
+  vi.spyOn(log, 'append').mockImplementation(async (rows, options) => {
+    if (!rows.some((r) => r.type === 'tool/result')) return append(rows, options)
+    batches.push(rows.map((r) => r.type))
+    const cold = vi.spyOn(log, 'historyVerified', 'get').mockReturnValue(false)
+    try {
+      return await append(rows, options)
+    } finally {
+      cold.mockRestore()
+    }
+  })
+  await s.enqueue('next-turn', { content: [{ type: 'text', text: 'read' }], actor })
+  expect((await s.run({ until: 'turn-end', signal: new AbortController().signal })).reason).toBe('completed')
+  expect(batches).toHaveLength(1)
+  expect(batches[0]).toEqual(
+    expect.arrayContaining([
+      'tool/result',
+      'effect/settled',
+      'x/core/tool-dispatch',
+      'x/core/context-ref-batch',
+    ]),
+  )
+  const ref = log.contextRef('main', 'r1.1.1')
+  expect(ref).toMatchObject({ codec: 'utf8', objectKind: 'ledger-block', block: 0 })
+  expect(ref!.deps.length).toBeGreaterThan(1)
+})
+
+it('issues only in the current input and cancellation generation, with a new writer on reopen', async () => {
+  const { session: s, open } = await fixture()
+  await freezeContextHistory(s)
+  const basis = (): FrozenBasis => ({
+    session: s.key,
+    incarnation: s.d.log.contextIdentity!.incarnation,
+    lane: s.lane,
+    writerEpoch: s.contextWriter.writerEpoch,
+    baseUpto: s.lastSeq,
+    range: { startSeq: 1, endSeq: 1 },
+    baseGeneration: 0,
+    sourceHash: 'a'.repeat(64),
+    authEpoch: 'a'.repeat(64),
+    configHash: contextConfigHash(s),
+    abortRevision: s.contextAbortRevision,
+    admittedInputStamp: s.admittedInputStamp,
+  })
+  const plan = { mode: 'sync' as const, language: 'en', maxSummaryTokens: 10, required: [] }
+  const issue = () => s.contextWriter.issue(plan, basis(), 'logical')
+  const attempt = (p: ReturnType<typeof issue>) =>
+    s.contextWriter.tryCommit({ ticket: p.ticket } as Candidate)
+  const first = issue()
+  const winner = issue()
+  expect(await attempt(first)).toEqual({ kind: 'discarded', reason: 'stale' })
+  const seq = s.lastSeq
+  await s.abort()
+  expect(s.lastSeq).toBe(seq)
+  expect(await attempt(winner)).toEqual({ kind: 'discarded', reason: 'cancelled' })
+  const before = issue()
+  const msg = { content: [{ type: 'text' as const, text: 'new' }], actor, commandId: 'same' }
+  await s.enqueue('next-turn', msg, { dedupeByCommandId: true })
+  expect(await attempt(before)).toEqual({ kind: 'discarded', reason: 'stale' })
+  const after = issue()
+  await s.enqueue('next-turn', msg, { dedupeByCommandId: true })
+  await s.removeQueuedInput(
+    (s.latest('inbox') as { items: { itemId: string }[] }).items[0]!.itemId,
+    actor,
+    'withdraw',
+  )
+  expect(s.admittedInputStamp).toBe(after.ticket.admittedInputStamp)
+  expect(await attempt(after)).toEqual({ kind: 'discarded', reason: 'unsafe' })
+  await s.requestCompaction({ actor, admissionId: 'cancel-empty' })
+  const running = issue()
+  const op = s.op()!
+  await s.transition([], {
+    ...op,
+    control: { status: 'cancel_requested', requestedAt: new Date().toISOString(), by: actor },
+  })
+  expect(await attempt(running)).toEqual({ kind: 'discarded', reason: 'cancelled' })
+  await s.close()
+  const reopened = await open()
+  cleanup.push(() => reopened.session.close())
+  expect(reopened.session.contextWriter.writerEpoch).not.toBe(s.contextWriter.writerEpoch)
+})
+
+it('recovers paid ordinals and stops unresolved and fifth physical sends', async () => {
+  const { session: s, open } = await fixture()
+  const binding = { logicalId: 'logical', segment: 0 }
+  const reserve = async (session: typeof s, id: number, logical = binding) => {
+    const effect = session.effects.start({ kind: 'compaction', replay: 'never', slot: 'compaction' })
+    await session.append([
+      effect.intent,
+      session.ev('x/core/compaction-intent', { ...logical, effectId: effect.effectId }, { ignorable: true }),
+    ])
+    const attempt = { attemptId: 'request-' + id, route: 'fixture', model: 'm', sentHash: 'f'.repeat(64) }
+    await reservePaidAttempt(session, effect.effectId, logical, attempt)
+    const seen = new SummaryEvidence()
+    seen.dispatched(attempt)
+    seen.observed({
+      attemptId: attempt.attemptId,
+      provider: 'fixture',
+      account: 'default',
+      finishReasons: ['stop'],
+      inputTotal: 0,
+      output: 1,
+    })
+    return () => session.append([effect.settle('ok'), ...seen.reconciliation(session, effect.effectId)])
+  }
+  await s.requestCompaction({ actor, admissionId: 'spending' })
+  for (let i = 1; i <= 3; i++) await (await reserve(s, i))()
+  await s.close()
+  const { session: next } = await open()
+  cleanup.push(() => next.close())
+  if (!next.op()) await next.requestCompaction({ actor, admissionId: 'takeover' })
+  const finish = await reserve(next, 4)
+  await expect(reserve(next, 5)).rejects.toMatchObject({ code: 'E_BUDGET' })
+  await finish()
+  await expect(reserve(next, 6)).rejects.toMatchObject({ code: 'E_BUDGET' })
+  await reserve(next, 7, { logicalId: 'other', segment: 0 })
+  await expect(reserve(next, 8, { logicalId: 'other', segment: 1 })).rejects.toMatchObject({
+    code: 'E_BUDGET',
+  })
+})
+
+it.each(['pending', 'busy', 'closed'] as const)(
+  'handles %s at the structured append without repeating generation',
+  async (kind) => {
+    const { session: s, log } = await fixture([textTurn('material '.repeat(900)), textTurn('suffix')])
+    for (const prompt of ['constraint', 'retain']) {
+      await s.enqueue('next-turn', { actor, content: [{ type: 'text', text: prompt }] })
+      await s.run({ until: 'turn-end', signal: new AbortController().signal })
+    }
+    const generated = vi.fn(async () => ({
+      kind: 'replacement' as const,
+      mode: 'summary' as const,
+      range: [s.surface()[0]!.seq, s.surface()[1]!.seq] as const,
+      text: 'material [2]',
+    }))
+    const observer = vi.fn(async () => {})
+    s.compaction = new CompactionRunner({
+      engine: { shouldCompact: () => false, compact: generated },
+      onCompact: observer,
+    })
+    await s.requestCompaction({ actor, admissionId: 'cold-boundary' })
+    const append = log.append.bind(log)
+    let tries = 0
+    const error = new CoreError(
+      kind === 'closed' ? 'E_CLOSED' : 'E_LANE_BUSY',
+      'test',
+      kind === 'pending' ? { cause: 'HISTORY_VERIFICATION_PENDING' } : {},
+    )
+    vi.spyOn(log, 'append').mockImplementation((rows, options) => {
+      if (rows.some((row) => row.type === 'x/core/context-summary') && ++tries === 1) {
+        expect(options?.beforeFullVerify).toBe('refuse')
+        return Promise.reject(error)
+      }
+      return append(rows, options)
+    })
+    const verified = log.fullVerified.bind(log)
+    let released = false
+    vi.spyOn(log, 'fullVerified').mockImplementation(async () => {
+      if (tries === 1) {
+        await s.locked(() => log.append([s.ev('x/core/diagnostic', {}, { ignorable: true })]))
+        released = true
+      }
+      return verified()
+    })
+    let candidate: Candidate | undefined
+    const commit = s.contextWriter.tryCommit.bind(s.contextWriter)
+    vi.spyOn(s.contextWriter, 'tryCommit').mockImplementation((value) => {
+      candidate = value
+      return commit(value)
+    })
+    if (kind === 'pending') {
+      expect(await s.runCompaction()).toEqual({ phase: 'checkpoint' })
+      expect(released).toBe(true)
+      const seq = s.surface().find((n) => n.kind === 'summary')!.seq
+      expect(await commit(candidate!)).toEqual({ kind: 'applied', replaceSeq: seq })
+      expect(observer).toHaveBeenCalledOnce()
+      expect(tries).toBe(2)
+    } else {
+      await expect(s.runCompaction()).rejects.toBe(error)
+      expect(released).toBe(false)
+      expect(observer).not.toHaveBeenCalled()
+      expect(tries).toBe(1)
+    }
+    expect(generated).toHaveBeenCalledOnce()
+  },
+)
+
+it.each([
+  { rawReason: 'stop', missingUsage: false, accepted: true },
+  { rawReason: 'length', missingUsage: false, accepted: false },
+  { rawReason: 'stop', missingUsage: true, accepted: false },
+])(
+  'admits paid summary text only for matched normal terminal and usage ($rawReason, $missingUsage)',
+  async (row) => {
+    const {
+      session: s,
+      log,
+      fake,
+    } = await fixture(
+      [textTurn('facts '.repeat(1400)), textTurn('tail'), textTurn('{"fact":"short [2]"}')],
+      row,
+    )
+    for (const prompt of ['keep constraint', 'tail']) {
+      await s.enqueue('next-turn', { actor, content: [{ type: 'text', text: prompt }] })
+      await s.run({ until: 'turn-end', signal: new AbortController().signal })
+    }
+    s.compaction = new CompactionRunner({
+      engine: {
+        shouldCompact: () => false,
+        async compact(input, { model }) {
+          const range = [input.conversation[0]!.seq, input.conversation[1]!.seq] as const
+          const text = await model.summarize({
+            range,
+            system: 'Summarize.',
+            instruction: 'Summarize the facts.',
+            maxTokens: 256,
+          })
+          return { kind: 'replacement', mode: 'summary', text, range }
+        },
+      },
+      onCompact: async () => {},
+    })
+    await s.requestCompaction({ actor, admissionId: 'paid' })
+    await s.runCompaction()
+    expect(fake.requests).toHaveLength(3)
+    const [paid] = await log.scan({ type: 'x/core/compaction-attempt', limit: 2 })
+    expect(paid?.data).toMatchObject({ ordinal: 1, segment: 0, attemptId: 'attempt-3' })
+    const rows = await log.scan({ type: 'x/core/context-summary', limit: 2 })
+    expect(rows.length).toBe(row.accepted ? 1 : 0)
+    if (row.accepted)
+      expect(rows[0]?.data).toMatchObject({ summary: { modelBlock: { text: '{"fact":"short [2]"}' } } })
+  },
+)
+
+it('renders an approved receipt marker in blind and recall views of the same summary', async () => {
+  const { session: s, log } = await fixture([toolTurn('read', {}), textTurn('comment'), textTurn('tail')], {
+    tool: readTool(async () => ({ content: [{ type: 'text', text: 'observed '.repeat(850) }] })),
+  })
+  for (const prompt of ['observe', 'tail']) {
+    await s.enqueue('next-turn', { actor, content: [{ type: 'text', text: prompt }] })
+    await s.run({ until: 'turn-end', signal: new AbortController().signal })
+  }
+  const end = s.surface().find((n) => n.kind === 'tool_result')!
+  s.compaction = new CompactionRunner({
+    engine: {
+      shouldCompact: () => false,
+      async compact(input) {
+        return {
+          kind: 'replacement',
+          mode: 'summary',
+          range: [input.conversation[0]!.seq, end.seq],
+          text: 'Observations [2]',
+        }
+      },
+    },
+    onCompact: async () => {},
+  })
+  await s.requestCompaction({ actor, admissionId: 'recall' })
+  await s.runCompaction()
+  const node = s.surface().find((n) => n.kind === 'summary')!
+  expect(node).toBeDefined()
+  expect(log.contextRef('main', 'r1.1.1')?.origin.seq).toBe(end.seq)
+  const render = async () =>
+    JSON.stringify(
+      toMessage(node, 'f'.repeat(32), s.envelopeCache, false, await freezeContextHistory(s)).content,
+    )
+  const blind = await render()
+  expect(blind).toContain('Observations [2]')
+  expect(blind).not.toContain('r1.')
+  s.d.contextRecall = true
+  const recall = await render()
+  expect(recall).toContain('Observations [r1.1.1]')
+  expect(recall.match(/Use the history references/g)).toHaveLength(1)
+})
+
+it('rejects the frozen primary at the send gate after authorization changes', async () => {
+  const { session: s, revoke, fake } = await fixture()
+  s.d.beforePhysicalSend = async () => revoke()
+  await s.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'never send' }] })
+  await s.run({ until: 'turn-end', signal: new AbortController().signal })
+  expect(fake.requests).toHaveLength(0)
+})
+
+it('binds an approved artifact selection to final bytes, its effect and its receipt', async () => {
+  const object = new TextEncoder().encode('中文 verified')
+  const ref = { sha256: sha256Hex(object), size: object.length, mime: 'text/plain' }
+  const { session: s, log } = await fixture([toolTurn('read', {}), textTurn('done')], {
+    tool: readTool(async () => ({ content: [{ type: 'ref', ref }] })),
+    deps: {
+      contextArtifactApproval: async (binding) => {
+        expect(binding).toMatchObject({
+          session: 'k',
+          lane: 'main',
+          ref,
+          effectId: expect.any(String),
+          resultId: expect.any(String),
+        })
+        return {
+          current: () => true,
+          object,
+          codec: 'utf8',
+          block: 0,
+          bytes: [0, 6],
+          spanSha: sha256Hex('中文'),
+        }
+      },
+    },
+  })
+  await s.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'read' }] })
+  await s.run({ until: 'turn-end', signal: new AbortController().signal })
+  expect(log.contextRef('main', 'r1.1.1')).toMatchObject({
+    objectKind: 'artifact',
+    objectDigest: ref.sha256,
+    objectSize: ref.size,
+    byteBounds: [0, 6],
+    spanSha: sha256Hex('中文'),
+  })
+})
+
+it('keeps uncertain mutation settlement unknown when publishing its receipt', async () => {
+  const { session: s, log } = await fixture([toolTurn('write_note', {}), textTurn('ack')], {
+    tool: writeTool(async () => {
+      throw new Error('uncertain after dispatch')
+    }),
+  })
+  await s.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'write' }] })
+  await s.run({ until: 'turn-end', signal: new AbortController().signal })
+  const [result] = await log.scan({ type: 'tool/result', limit: 2 })
+  expect(result?.data).toMatchObject({ code: 'TOOL_OUTCOME_UNKNOWN' })
+  const ref = log.contextRef('main', 'r1.1.1')
+  expect(ref?.origin.seq).toBe(result?.seq)
+  const outcomes = await log.scan({ type: 'effect/settled', limit: 20 })
+  expect(outcomes.some((e) => (e.data as { outcome: string }).outcome === 'unknown')).toBe(true)
+})
+
+it('keeps the inherited v1 replacement on its legacy renderer in a structured fork', async () => {
+  const { session: s, log } = await fixture()
+  const storage = log.storage
+  const old = await openSession({
+    key: 'legacy-parent',
+    provider: fakeProvider([textTurn('material '.repeat(900)), textTurn('tail')]),
+    tracked: { storage },
+  })
+  cleanup.push(() => old.session.close())
+  for (const prompt of ['first', 'tail']) {
+    await old.session.enqueue('next-turn', { actor, content: [{ type: 'text', text: prompt }] })
+    await old.session.run({ until: 'turn-end', signal: new AbortController().signal })
+  }
+  old.session.compaction = new CompactionRunner({
+    engine: {
+      shouldCompact: () => false,
+      async compact(input) {
+        return {
+          kind: 'replacement',
+          mode: 'summary',
+          range: [input.conversation[0]!.seq, input.conversation[1]!.seq],
+          text: 'legacy replacement',
+        }
+      },
+    },
+    onCompact: async () => {},
+  })
+  await old.session.requestCompaction({ actor, admissionId: 'old-compact' })
+  await old.session.runCompaction()
+  const branch = await old.log.forkInto(old.session.lastSeq, 'child', {
+    lane: 'main',
+    actor,
+    agnesVersion: 'test',
+    preset: null,
+    resolvedProfileHash: null,
+    writerRunId: 'fork-writer',
+    contextPipeline: pins,
+  })
+  await branch.close()
+  const child = await openSession({
+    key: 'child',
+    provider: fakeProvider([]),
+    tracked: { storage, contextPipeline: pins },
+    resolveAuthSnapshot: s.d.resolveAuthSnapshot!,
+    historyAuthorizer: s.d.historyAuthorizer!,
+  })
+  cleanup.push(() => child.session.close())
+  const node = child.session.surface().find((n) => n.kind === 'summary')!
+  const history = (await freezeContextHistory(child.session))!
+  expect(history.rows.get(node.seq)?.structured).toBe(false)
+  expect(history.deps.map((d) => d.origin.session)).toEqual(
+    expect.arrayContaining(['legacy-parent', 'child']),
+  )
+  expect(toMessage(node, 'f'.repeat(32), child.session.envelopeCache, false, history).content).toEqual([
+    { type: 'text', text: 'legacy replacement' },
+  ])
+})
+
+it('commits the newest ticket once when a duplicate races it and an older candidate arrives last', async () => {
+  const { session: s } = await fixture([textTurn('material '.repeat(750)), textTurn('tail')])
+  for (const text of ['first', 'suffix']) {
+    await s.enqueue('next-turn', { actor, content: [{ type: 'text', text }] })
+    await s.run({ until: 'turn-end', signal: new AbortController().signal })
+  }
+  const observed: number[] = []
+  s.compaction = new CompactionRunner({
+    engine: {
+      shouldCompact: () => false,
+      async compact(input) {
+        return {
+          kind: 'replacement',
+          mode: 'summary',
+          range: [input.conversation[0]!.seq, input.conversation[1]!.seq],
+          text: 'evidence [2]',
+        }
+      },
+    },
+    onCompact: async ({ replaceSeq }) => {
+      observed.push(replaceSeq)
+    },
+  })
+  const writer = s.contextWriter
+  const issue = writer.issue.bind(writer),
+    commit = writer.tryCommit.bind(writer)
+  let old: Candidate['ticket'] | undefined
+  vi.spyOn(writer, 'issue').mockImplementation((p, b, l) => {
+    old = issue(p, b, l).ticket
+    return issue(p, b, l)
+  })
+  vi.spyOn(writer, 'tryCommit').mockImplementation(async (candidate) => {
+    const [a, b] = await Promise.all([commit(candidate), commit(structuredClone(candidate))])
+    expect(a).toEqual(b)
+    expect(a.kind).toBe('applied')
+    expect(await commit({ ...candidate, ticket: old! })).toEqual({ kind: 'discarded', reason: 'stale' })
+    return a
+  })
+  await s.requestCompaction({ actor, admissionId: 'compete' })
+  await s.runCompaction()
+  expect(observed).toEqual([s.surface().find((n) => n.kind === 'summary')!.seq])
+})

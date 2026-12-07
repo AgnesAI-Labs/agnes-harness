@@ -150,3 +150,88 @@ export function withResponse(wire: ResponseMeta, id?: string, model?: string): {
   }
   return Object.keys(response).length > 0 ? { response } : {}
 }
+
+const rawCount = (value: unknown) =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null
+
+/** Read the provider's own counters before the SDK replaces omitted counters with zero. */
+export class PiTerminalEvidence {
+  private readonly finishReasons: string[] = []
+  private inputTotal: number | null = null
+  private output: number | null = null
+  private usages = 0
+  constructor(private readonly api: string) {}
+
+  observe(value: unknown) {
+    if (!value || typeof value !== 'object') return
+    const event = value as {
+      type?: string
+      choices?: { finish_reason?: unknown; usage?: Record<string, unknown> }[]
+      usage?: Record<string, unknown>
+      message?: { usage?: Record<string, unknown> }
+      delta?: { stop_reason?: string }
+      response?: {
+        status?: string
+        incomplete_details?: { reason?: string }
+        usage?: Record<string, unknown>
+      }
+    }
+    if (this.api === 'openai-completions' || this.api === 'mistral-conversations') {
+      if (!Array.isArray(event.choices)) return
+      for (const choice of event.choices)
+        if (typeof choice?.finish_reason === 'string') this.finishReasons.push(choice.finish_reason)
+      const usage = event.usage ?? event.choices[0]?.usage
+      if (usage) {
+        this.usages++
+        this.inputTotal = rawCount(usage.prompt_tokens)
+        this.output = rawCount(usage.completion_tokens)
+      }
+    } else if (
+      this.api.endsWith('responses') &&
+      ['response.completed', 'response.incomplete', 'response.failed'].includes(event.type ?? '')
+    ) {
+      const response = event.response
+      if (typeof response?.status === 'string')
+        this.finishReasons.push(
+          response.incomplete_details?.reason
+            ? response.status + '.' + response.incomplete_details.reason
+            : response.status,
+        )
+      this.usages++
+      this.inputTotal = rawCount(response?.usage?.input_tokens)
+      this.output = rawCount(response?.usage?.output_tokens)
+    } else if (this.api === 'anthropic-messages') {
+      if (event.type === 'message_start') {
+        const u = event.message?.usage
+        const buckets = [u?.input_tokens, u?.cache_read_input_tokens, u?.cache_creation_input_tokens].map(
+          rawCount,
+        )
+        this.inputTotal = buckets.every((n) => n !== null)
+          ? rawCount(buckets.reduce((total, n) => total + n, 0))
+          : null
+      }
+      if (event.type === 'message_delta' && typeof event.delta?.stop_reason === 'string') {
+        this.usages++
+        this.finishReasons.push(event.delta.stop_reason)
+        this.output = rawCount(event.usage?.output_tokens)
+      }
+    }
+  }
+
+  finish(attemptId: string, provider: string, account: string, raw?: string) {
+    return {
+      attemptId,
+      provider,
+      account,
+      finishReasons:
+        this.finishReasons.length ||
+        !raw ||
+        this.api === 'openai-completions' ||
+        this.api === 'mistral-conversations'
+          ? [...this.finishReasons]
+          : [raw],
+      inputTotal: this.usages === 1 ? this.inputTotal : null,
+      output: this.usages === 1 ? this.output : null,
+    }
+  }
+}

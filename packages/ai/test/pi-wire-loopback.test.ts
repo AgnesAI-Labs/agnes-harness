@@ -61,6 +61,26 @@ beforeAll(async () => {
       res.end(JSON.stringify({ access_token: `gcp-${MARKER}`, expires_in: 3600, token_type: 'Bearer' }))
       return
     }
+    if (req.url?.startsWith('/terminal/')) {
+      const [, , reason] = req.url.split('/')
+      res.writeHead(200, { 'content-type': 'text/event-stream' })
+      const chunk = {
+        id: 'response',
+        model: 'm1',
+        choices: [
+          { index: 0, delta: { content: '{}' }, finish_reason: reason === 'missing' ? 'stop' : reason },
+        ],
+      }
+      res.end(
+        'data: ' +
+          JSON.stringify({
+            ...chunk,
+            ...(reason === 'missing' ? {} : { usage: { prompt_tokens: 0, completion_tokens: 1 } }),
+          }) +
+          '\n\ndata: [DONE]\n\n',
+      )
+      return
+    }
     res.writeHead(500, { 'content-type': 'application/json' })
     res.end('{"message":"the test answered this"}')
   })
@@ -162,6 +182,71 @@ const runLibraryDirectly = async (api: string, apiKey?: string): Promise<void> =
     // A failed request is expected. What it carried on the way out is the measurement.
   }
 }
+
+it.each(['stop', 'length', 'missing'])('records raw terminal and usage presence for %s', async (reason) => {
+  const decl = route('openai-completions', { baseUrl: baseUrl() + '/terminal/' + reason })
+  const adapter = new PiAdapter({ manualRoutes: [decl] })
+  adapter.bindCredential(decl.route, 'fixture')
+  const attempts: string[] = []
+  const terminals: unknown[] = []
+  const events = []
+  for await (const event of adapter.stream(decl.route, fakeRequest({ route: decl.route, model: 'm1' }), {
+    signal: new AbortController().signal,
+    sessionKey: 'test',
+    toolNames: [],
+    timeoutMs: { firstToken: 3000, total: 5000 },
+    beforePhysicalSend: async (a) => {
+      attempts.push(a.attemptId)
+    },
+    observeTerminal: (e) => terminals.push(e),
+  }))
+    events.push(event)
+  expect(events.at(-1)).toMatchObject({ type: 'done', reason: reason === 'length' ? 'length' : 'stop' })
+  expect(terminals).toMatchObject([
+    {
+      attemptId: attempts[0],
+      finishReasons: [reason === 'missing' ? 'stop' : reason],
+      inputTotal: reason === 'missing' ? null : 0,
+      output: reason === 'missing' ? null : 1,
+    },
+  ])
+})
+
+it('rechecks authority on a physical retry after passive capture', async () => {
+  const decl = route('openai-completions')
+  const adapter = new PiAdapter({ manualRoutes: [decl], maxRetries: 2, sleep: async () => {} })
+  adapter.bindCredential(decl.route, 'fixture')
+  const attempts: string[] = []
+  const captured: (string | undefined)[] = []
+  const events: WireEvent[] = []
+  for await (const event of adapter.stream(decl.route, fakeRequest({ route: decl.route, model: 'm1' }), {
+    signal: new AbortController().signal,
+    sessionKey: 'test',
+    toolNames: [],
+    timeoutMs: { firstToken: 3000, total: 5000 },
+    reportRequest: async (_body, id) => {
+      captured.push(id)
+      throw new Error('passive observer failed')
+    },
+    beforePhysicalSend: async ({ attemptId }) => {
+      attempts.push(attemptId)
+      if (attempts.length === 1) return
+      let current = true
+      queueMicrotask(() => {
+        current = false
+      })
+      return () => {
+        if (!current) throw new Error('authority changed after asynchronous admission')
+      }
+    },
+  }))
+    events.push(event)
+  expect(attempts).toHaveLength(2)
+  expect(new Set(attempts).size).toBe(2)
+  expect(captured).toEqual(attempts)
+  expect(hits).toHaveLength(1)
+  expect(events.at(-1)).toMatchObject({ type: 'error', code: 'AUTH', retryable: false })
+})
 
 describe('the two apis whose SDK authenticates from the host environment', () => {
   // Why `keyless` cannot be honoured here, shown rather than asserted: given no key, the AWS client

@@ -28,6 +28,13 @@ import {
   lastCacheHint,
 } from './gate.js'
 import { estimateTokens, resolveModel, surfaceToolCalls } from './inference.js'
+import {
+  budgetPlanning,
+  type Issued,
+  issueStructured,
+  type Planning,
+  startPlanning,
+} from './structured-compaction.js'
 
 export { CompactionRunner } from '../../step/compaction-runner.js'
 export type { BeforeCompactPayload, CompactionPlan, CompactPayload } from './compaction-summary.js'
@@ -57,6 +64,8 @@ function engineModel(
   calls: readonly ToolCallForSummary[],
   prefix: Prefix,
   signal: AbortSignal,
+  planning?: Planning,
+  remember?: (issued: Issued) => void,
 ): CompactionModelPort {
   return {
     async summarize(request, requestSignal) {
@@ -76,6 +85,12 @@ function engineModel(
         plan.maxTokens = Math.min(plan.maxTokens, record.maxTokens)
       const selectedCalls = calls.filter((call) => replace.seqs.includes(call.assistantSeq))
       const segment: SummarySegment = { nodes: replace.nodes, instruction: request.instruction, wide: false }
+      if (planning) {
+        const issued = await issueStructured(s, planning, { replace, plan })
+        segment.issued = issued
+        remember?.(issued)
+        segment.paid = { logicalId: issued.plan.ticket.logicalId, segment: 0 }
+      }
       const { wire } = await summaryRequest(s, plan, segment, selectedCalls, target, prefix)
       if (
         summaryInputTokens(wire) + plan.maxTokens >
@@ -127,7 +142,8 @@ export async function runCompaction(s: SessionImpl, signal = s.ac.signal): Promi
     s.compaction.transientTurn = op.meta.turn
     s.compaction.transientFailures = 0
   }
-  const surface = s.surface()
+  const planning = await startPlanning(s)
+  const surface = planning?.surface ?? s.surface()
   const tokensBefore = contextTokens(s)
   const primary = resolveModel(s, 'primary')
   const contextWindow = contextWindowFor(s, primary.route, primary.model)
@@ -162,16 +178,24 @@ export async function runCompaction(s: SessionImpl, signal = s.ac.signal): Promi
     phase.plan && typeof phase.plan === 'object' && !Array.isArray(phase.plan)
       ? (phase.plan as { customInstructions?: unknown }).customInstructions
       : undefined
-  const calls: ToolCallForSummary[] = [...(await surfaceToolCalls(s))].map(
-    ({ assistantSeq, toolUseId, name, args, ordinal }) => ({
-      assistantSeq,
-      toolUseId,
-      name,
-      args,
-      ordinal,
-    }),
-  )
+  const calls: ToolCallForSummary[] = [
+    ...(await surfaceToolCalls(s, surface, planning?.stamps.baseUpto)),
+  ].map(({ assistantSeq, toolUseId, name, args, ordinal }) => ({
+    assistantSeq,
+    toolUseId,
+    name,
+    args,
+    ordinal,
+  }))
   const argsTokens = callArgsTokens(calls)
+  if (planning)
+    budgetPlanning(
+      s,
+      planning,
+      contextWindow - reserveTokens - fixedPrefixTokens(fixedInstructions),
+      argsTokens,
+      calls,
+    )
   const payload: BeforeCompactPayload & { toolCalls: Array<{ name: string; args: unknown }> } = {
     contextTokens: tokensBefore,
     contextWindow,
@@ -194,7 +218,7 @@ export async function runCompaction(s: SessionImpl, signal = s.ac.signal): Promi
     const starts = await scanAll((query) => s.d.log.scan(query), {
       type: 'turn/start',
       lane: s.lane,
-      toSeq: s.lastSeq,
+      toSeq: planning?.stamps.baseUpto ?? s.lastSeq,
     })
     const boundaries = starts.map((event) => ({
       seq: surface.some((node) => node.seq === event.seq - 1 && node.kind === 'user')
@@ -203,6 +227,9 @@ export async function runCompaction(s: SessionImpl, signal = s.ac.signal): Promi
       turn: (event.data as { turn: number }).turn,
     }))
     const input: CompactionInput = {
+      ...(s.d.log.contextIdentity
+        ? { contextPipeline: s.d.log.contextIdentity.metadata.contextPipeline }
+        : {}),
       conversation: surface.map((node) => ({
         seq: node.seq,
         kind: node.kind,
@@ -216,16 +243,33 @@ export async function runCompaction(s: SessionImpl, signal = s.ac.signal): Promi
       budget: { contextTokens: tokensBefore, contextWindow, reserveTokens, keepRecentTokens },
       beforeCompact: payload,
     }
+    let engineTicket: Issued | undefined
     const output: CompactionOutput | null =
       selected.kind === 'handled'
         ? selected.plan && { kind: 'plan', plan: selected.plan }
         : await s.compaction.compact(input, {
             signal,
-            model: engineModel(s, surface, calls, currentPrefix, signal),
+            model: engineModel(s, surface, calls, currentPrefix, signal, planning, (issued) => {
+              engineTicket = issued
+            }),
           })
     signal.throwIfAborted()
-    if (output?.kind === 'replacement')
-      return commitEngineReplacement(s, output, surface, { phase, calls, argsTokens, tokensBefore })
+    if (output?.kind === 'replacement') {
+      if (
+        engineTicket &&
+        (engineTicket.plan.ticket.range.startSeq !== output.range[0] ||
+          engineTicket.plan.ticket.range.endSeq !== output.range[1])
+      )
+        throw new CoreError('E_RELATION', 'engine replacement changed its frozen range')
+      return commitEngineReplacement(s, output, surface, {
+        phase,
+        calls,
+        argsTokens,
+        tokensBefore,
+        planning,
+        issued: engineTicket,
+      })
+    }
     if (output && output.kind !== 'plan')
       throw new CoreError('E_ENVELOPE', 'invalid compaction engine output')
     plan = output?.plan ?? null
@@ -391,13 +435,21 @@ export async function runCompaction(s: SessionImpl, signal = s.ac.signal): Promi
     if (!fitsWindow(selected))
       return elide(
         s,
-        { phase, plan, replace, calls, argsTokens, tokensBefore },
+        { phase, plan, replace, calls, argsTokens, tokensBefore, planning },
         'preflight-overflow',
         'summary request would not fit the compaction window',
       )
     segments.push(selected)
   }
-  const attempt: Attempt = { phase, plan, replace, calls, argsTokens, tokensBefore }
+  const attempt: Attempt = { phase, plan, replace, calls, argsTokens, tokensBefore, planning }
+
+  if (planning) {
+    attempt.issued = await issueStructured(s, planning, attempt)
+    for (const [index, segment] of segments.entries()) {
+      segment.issued = attempt.issued
+      segment.paid = { logicalId: attempt.issued.plan.ticket.logicalId, segment: index }
+    }
+  }
 
   const effect = s.effects.start({ kind: 'compaction', replay: 'never', slot: 'compaction' })
   await s.transition(
@@ -411,7 +463,28 @@ export async function runCompaction(s: SessionImpl, signal = s.ac.signal): Promi
 
   const selected = plan
   const attempts = await Promise.allSettled(
-    segments.map((segment) => summarizeWithRetry(s, selected, segment, calls, target, prefix, signal)),
+    planning
+      ? await serialSummarySegments(segments, (segment) =>
+          summarizeWithRetry(s, selected, segment, calls, target, prefix, signal),
+        )
+      : segments.map((segment) => summarizeWithRetry(s, selected, segment, calls, target, prefix, signal)),
   )
   return finishCompaction(s, attempt, effect, attempts, signal, op.meta.turn, contextWindow, reserveTokens)
+}
+
+async function serialSummarySegments<T>(
+  segments: SummarySegment[],
+  run: (segment: SummarySegment) => Promise<T>,
+) {
+  const completed: Promise<T>[] = []
+  for (const segment of segments) {
+    const call = run(segment)
+    completed.push(call)
+    try {
+      await call
+    } catch {
+      break
+    }
+  }
+  return completed
 }

@@ -59,10 +59,37 @@ export const SLOT_NAMES = [
 // must check and size a voice payload before it sends one without depending on the AI package. An
 // implementation without it serves no voice calls.
 export interface Provider {
+  /** This provider rejects gated calls before dispatch on transports without physical authorization. */
+  readonly physicalSendGate?: true
   /** retry=false disables adapter retries for this call without changing shared defaults. */
   infer(
     req: RequestBody,
-    opts: { signal: AbortSignal; toolNames: string[]; retry?: false },
+    opts: {
+      signal: AbortSignal
+      toolNames: string[]
+      retry?: false
+      onPhysicalDispatch?: () => void
+      /** An optional synchronous check runs on the same stack as dispatch, after all asynchronous admission. */
+      beforePhysicalSend?: (
+        attempt: Readonly<{
+          attemptId: string
+          route: string
+          model: string
+          sentHash: string
+        }>,
+      ) => Promise<void | (() => void)>
+      /** Process-local evidence from the physical response. Kept outside the v1 event schema. */
+      observeTerminal?: (
+        evidence: Readonly<{
+          attemptId: string
+          provider: string
+          account: string
+          finishReasons: readonly string[]
+          inputTotal: number | null
+          output: number | null
+        }>,
+      ) => void
+    },
   ): AsyncIterable<InferenceEvent>
   models(): ModelRecord[]
   count?(req: RequestBody, opts: { signal: AbortSignal }): Promise<CountResult>

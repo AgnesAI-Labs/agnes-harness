@@ -12,6 +12,7 @@ import type {
   AuxiliaryVisionEffectTerminal,
   AuxiliaryVisionFinishedEffect,
 } from './auxiliary-vision-executor.js'
+import type { SummaryEvidence } from './context-paid-attempt.js'
 import {
   amount,
   bounded,
@@ -97,6 +98,7 @@ const relation = (message: string, effectId?: unknown) =>
 
 /** Identity of one side call. Digests only: no request content is ever written to the ledger. */
 export type SideCallEffectBinding = Readonly<{
+  compaction?: import('./context-paid-attempt.js').PaidBinding
   effectId: string
   sessionKey: string
   lane: string
@@ -146,7 +148,14 @@ function snapshotBinding(purpose: 'media', value: unknown): AuxiliaryVisionEffec
 function snapshotBinding(purpose: 'side-call', value: unknown): SideCallEffectBinding
 function snapshotBinding(purpose: LedgerPurpose, value: unknown) {
   const row: PurposeRow = PURPOSES[purpose]
-  const record = exactOwn(value, row.bindingKeys)
+  const record =
+    purpose === 'side-call'
+      ? ownData(value, row.bindingKeys, ['compaction'])
+      : exactOwn(value, row.bindingKeys)
+  const paid =
+    record?.compaction === undefined ? undefined : exactOwn(record.compaction, ['logicalId', 'segment'])
+  if (record?.compaction !== undefined && (!paid || !bounded(paid.logicalId, 128) || !count(paid.segment)))
+    row.terminal.invalid('invalid compaction effect binding')
   if (
     !record ||
     typeof record.effectId !== 'string' ||
@@ -162,7 +171,9 @@ function snapshotBinding(purpose: LedgerPurpose, value: unknown) {
     )
   )
     row.terminal.invalid(`${row.terminal.noun} binding is invalid`)
-  return Object.freeze(Object.fromEntries(row.bindingKeys.map((key) => [key, record[key]])))
+  const fields = Object.fromEntries(row.bindingKeys.map((key) => [key, record[key]]))
+  if (paid) fields.compaction = Object.freeze({ logicalId: paid.logicalId, segment: paid.segment })
+  return Object.freeze(fields)
 }
 
 function snapshotAudit(value: unknown): SideCallEffectAudit {
@@ -638,7 +649,7 @@ export type SideCallEffectPort = Readonly<{
    * receipt and throws `E_CLOSED`, so cost and settlement alone are accepted then, once both rows
    * are checked to be this call's own.
    */
-  write(events: EventInput[]): Promise<readonly Seq[]>
+  write(events: EventInput[], evidence?: SummaryEvidence): Promise<readonly Seq[]>
   /** What the ledger holds for an invocation: absent, in flight, or finished with its result. */
   status(invocationId: string): Promise<SideCallStatus>
 }>
@@ -748,7 +759,7 @@ export function createSideCallEffectPort(session: SessionImpl): SideCallEffectPo
       const terminal = snapshotTerminal('side-call', terminalValue, binding.model, fail)
       return terminalEvent(session, 'side-call', binding, terminal)
     },
-    async write(events: EventInput[]) {
+    async write(events: EventInput[], evidence?: SummaryEvidence) {
       const entries = await index()
       return session.locked(async () => {
         const settlements = events.filter((row) => row.type === SETTLED_EVENT)
@@ -777,7 +788,9 @@ export function createSideCallEffectPort(session: SessionImpl): SideCallEffectPo
             fail('side-call settlement does not belong to its call')
         } else
           checkSideCallSettlement(events, { ...known.binding, caller: known.audit.caller }, known.bindingHash)
-        const committed = await session.append(events)
+        if (evidence && !known.binding.compaction) fail('compaction usage requires a paid effect binding')
+        const usage = receipt ? [] : (evidence?.reconciliation(session, known.binding.effectId) ?? [])
+        const committed = await session.append([...events, ...usage])
         entry.settledSeq = committed.seqs[1]
         entry.terminalSeq = committed.seqs[2]
         own.delete(effectId as string)

@@ -1,0 +1,212 @@
+import type {
+  AuthDep,
+  CallerCtx,
+  ContextPipelinePins,
+  Coord,
+  HistoryReadAuthorizer,
+  VerifiedAuthSnapshot,
+} from '@agnes/core-common/context-pipeline'
+import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
+import { CoreError, type Event, type Seq } from '@agnes/core-common/types'
+import type { HostToolDispatchInput } from '@agnes/core-effects/effects/tool-dispatch'
+import { scanPages } from '@agnes/core-ledger/log/scan-pages'
+import type { Provider } from '@agnes/protocol'
+import type { ContextSummaryData } from '@agnes/protocol/gen/context-pipeline'
+import type { ContextArtifactPort } from '../execution/turn/context-artifact-approval.js'
+import type { SessionImpl } from '../step/session.js'
+import { selectRenderEpoch } from './context-send.js'
+
+type Send = NonNullable<Parameters<Provider['infer']>[1]['beforePhysicalSend']>
+type Purpose = 'model-read' | 'send'
+export type Snapshot = {
+  ctx: CallerCtx
+  snapshot: VerifiedAuthSnapshot
+  /** Synchronous invalidation check on the Host-owned snapshot, including binding changes. */
+  current(): boolean
+  /** Additional origins of material read via Host, including scoped ref reads. */
+  deps: readonly AuthDep[]
+}
+export interface ContextPorts {
+  contextPipeline?: ContextPipelinePins
+  historyAuthorizer?: HistoryReadAuthorizer
+  onHistoryAuthorizationChanged?: (invalidate: () => void) => () => void
+  resolveAuthSnapshot?: (input: {
+    session: string
+    incarnation: string
+    lane: string
+    purpose: Purpose
+    cut: number
+  }) => Promise<Snapshot>
+  beforePhysicalSend?: Send
+  /** A Host transport calls authorize immediately before each physical dispatch, including retries. */
+  dispatchContextTool?: (
+    input: HostToolDispatchInput,
+    authorize: () => Promise<() => void>,
+  ) => Promise<unknown>
+  contextArtifactApproval?: ContextArtifactPort
+  contextRecall?: boolean
+  sideCallQuota?: (
+    attempt: Parameters<Send>[0] & { effectId: string; logicalId: string; segment: number },
+  ) => Promise<void | (() => void)>
+}
+
+export function denied(): never {
+  throw new CoreError('E_ENVELOPE', 'context history authority is unavailable or changed')
+}
+export function unionDeps(...sets: (readonly AuthDep[])[]): AuthDep[] {
+  const max = new Map<string, AuthDep>()
+  for (const set of sets)
+    for (const dep of set) {
+      const key = canonicalJson(dep.origin)
+      if ((max.get(key)?.requiredSeq ?? -1) < dep.requiredSeq)
+        max.set(key, { origin: { ...dep.origin }, requiredSeq: dep.requiredSeq })
+    }
+  return [...max.values()]
+}
+
+export type PhysicalRow = { event: Event; origin: Coord; structured: boolean }
+export type ContextHistory = NonNullable<Awaited<ReturnType<typeof freezeContextHistory>>>
+export async function freezeContextHistory(s: SessionImpl, cut: Seq = s.lastSeq) {
+  const identity = s.d.log.contextIdentity
+  if (!identity && !s.d.resolveAuthSnapshot) return
+  const authorizer = s.d.historyAuthorizer
+  const resolve = s.d.resolveAuthSnapshot
+  if (!authorizer || !resolve) denied()
+  const view = (incarnation: string) => ({ session: s.key, incarnation, lane: s.lane, cut })
+  const snapshot = async (purpose: Purpose, incarnation: string) => {
+    const snap = await resolve({ ...view(incarnation), purpose })
+    const c = snap.ctx
+    if (
+      c.viewSession !== s.key ||
+      c.viewIncarnation !== incarnation ||
+      c.lane !== s.lane ||
+      c.purpose !== purpose ||
+      !snap.current()
+    )
+      denied()
+    return snap
+  }
+  const capture = (incarnation: string) =>
+    Promise.all([snapshot('model-read', incarnation), snapshot('send', incarnation)])
+  const initial = identity && (await capture(identity.incarnation))
+  await s.d.log.fullVerified()
+  const rows = new Map<number, PhysicalRow>()
+  const summaries = new Map<number, ContextSummaryData>()
+  let owner: { session: string; incarnation: string } | undefined
+  let structured = false
+  let dependencies: AuthDep[] = []
+  const origins = new Map<string, AuthDep>()
+  for await (const page of scanPages((q) => s.scan(q), { toSeq: cut }))
+    for (const event of page) {
+      if (event.type === 'session/start') {
+        const data = event.data as { key: string; contextPipeline?: ContextPipelinePins }
+        owner = { session: data.key, incarnation: event.id }
+        structured = !!data.contextPipeline && data.contextPipeline.summary !== 'legacy'
+      }
+      if (!owner) denied()
+      const lane = event.lane ?? 'main'
+      if (lane !== s.lane) continue
+      const origin = { ...owner, lane, seq: event.seq, eventId: event.id }
+      const row = { origin, event, structured }
+      rows.set(event.seq, row)
+      origins.set(canonicalJson([owner.session, owner.incarnation, lane]), {
+        origin: { ...owner, lane },
+        requiredSeq: event.seq,
+      })
+      if (event.type === 'x/core/context-summary') {
+        const data = event.data as ContextSummaryData
+        const seq = s.d.log.contextReplaceSeq(owner.incarnation, lane, data.ticketId)
+        const previous = seq === undefined ? undefined : rows.get(seq)
+        if (
+          !previous ||
+          previous.event.type !== 'assistant/message' ||
+          typeof previous.event.surfaceOp !== 'object' ||
+          previous.event.id !== data.replaceEventId ||
+          summaries.has(previous.event.seq) ||
+          owner.incarnation !== previous.origin.incarnation ||
+          event.origin !== 'system' ||
+          event.trust !== 'trusted'
+        )
+          denied()
+        summaries.set(previous.event.seq, data)
+        dependencies = unionDeps(
+          dependencies,
+          data.summary.modelBlock.deps,
+          ...data.summary.sourceBlocks.map((b) => b.deps),
+        )
+      }
+    }
+  const incarnation = identity?.incarnation ?? owner?.incarnation
+  if (!incarnation) denied()
+  const [read, send] = initial ?? (await capture(incarnation))
+  // The initial permission model authorizes only self and inherited prefixes. An indivisible
+  // answer, reasoning, tool argument, or subsequent receipt can depend on any earlier input.
+  // Carry the whole physical prefix per owner. It is monotone across turns and replay and
+  // therefore preserves those dependencies even after the source disappears from the surface.
+  const deps = [...origins.values()]
+  const covered = (dep: AuthDep) =>
+    deps.some(
+      (bound) =>
+        canonicalJson(bound.origin) === canonicalJson(dep.origin) && bound.requiredSeq >= dep.requiredSeq,
+    )
+  if (!unionDeps(dependencies, read.deps, send.deps).every(covered)) denied()
+  const authorize = (snap: Snapshot) => {
+    const result = authorizer.authorize(snap.ctx, deps, snap.snapshot)
+    if (!result.allow || !snap.current()) denied()
+    return result.authEpoch
+  }
+  const authEpoch = authorize(read)
+  const sendEpoch = authorize(send)
+  const generation = selectRenderEpoch(s.envelopeCache, authEpoch, sendEpoch)
+  s.contextWriter.observeAuthority(authEpoch, () => generation.current() && read.current() && send.current())
+  function check() {
+    try {
+      if (
+        !generation.current() ||
+        !read.current() ||
+        !send.current() ||
+        authorize(read) !== authEpoch ||
+        authorize(send) !== sendEpoch
+      )
+        denied()
+    } catch (error) {
+      generation.invalidate()
+      throw error
+    }
+  }
+  const recheck = async () => {
+    try {
+      const fresh = await snapshot('send', incarnation!)
+      if (!fresh.deps.every(covered) || authorize(fresh) !== sendEpoch) denied()
+      check()
+      return check
+    } catch (err) {
+      generation.invalidate()
+      throw err
+    }
+  }
+  const beforeSend: Send = async (attempt) => {
+    const hostCheck = await s.d.beforePhysicalSend?.(attempt)
+    await recheck()
+    return () => {
+      hostCheck?.()
+      check()
+    }
+  }
+  const recall = !!s.d.contextRecall
+  const rendererPolicyHash = sha256Hex(canonicalJson(['agh.summary/1', recall]))
+  const history = {
+    ...view(incarnation),
+    rows,
+    summaries,
+    deps,
+    recall,
+    rendererPolicyHash,
+    consumer: s.envelopeCache,
+    authEpoch,
+    check,
+    recheck,
+    beforeSend,
+  }
+  return history
+}

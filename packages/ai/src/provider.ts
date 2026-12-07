@@ -113,6 +113,16 @@ export async function* runInference(
     }
     return
   }
+  if (opts.beforePhysicalSend && hit.adapter.physicalSendGate !== true) {
+    yield {
+      type: 'error',
+      reason: 'error',
+      code: 'AUTH',
+      message: 'Physical model send unavailable',
+      retryable: false,
+    }
+    return
+  }
   if (wireReq.sections && req.contractId !== null)
     wireReq.sections = [
       {
@@ -172,8 +182,15 @@ export async function* runInference(
     timing.output()
     if (ttftMs === undefined) ttftMs = Math.max(0, Math.round(deps.clock() - startedAt))
   }
+  let physicallySent = false
   const streamOpts = {
-    reportDispatch: () => timing.dispatched(),
+    ...(opts.beforePhysicalSend ? { beforePhysicalSend: opts.beforePhysicalSend } : {}),
+    ...(opts.observeTerminal ? { observeTerminal: opts.observeTerminal } : {}),
+    reportDispatch: () => {
+      physicallySent = true
+      timing.dispatched()
+      opts.onPhysicalDispatch?.()
+    },
     reportSent: (report: SentReport) => {
       if (!sentEmitted) sentReport = structuredClone(report)
     },
@@ -223,6 +240,18 @@ export async function* runInference(
   let outcome: Extract<InferenceEvent, { type: 'done' | 'error' }> | undefined
   try {
     for await (const ev of hit.adapter.stream(resolved.route, wireReq, streamOpts)) {
+      if (opts.beforePhysicalSend && !physicallySent) {
+        yield ev.type === 'error'
+          ? ev
+          : {
+              type: 'error',
+              reason: 'error',
+              code: 'AUTH',
+              retryable: false,
+              message: 'Missing physical dispatch',
+            }
+        return
+      }
       if (!sentEmitted) yield emitSent()
       if (terminal) break
       recordEvent(ev)
@@ -433,6 +462,7 @@ export function createProvider(opts: {
     unboundRoutes,
     // Guarded on the way out, not inside runInference: the guard is a property of what this facade
     // promises a caller, and tests that build the deps by hand still reach the unguarded stream.
+    physicalSendGate: true,
     infer: (req, o) => guardSequence(runInference(deps, req, o)),
     models: () => registry.models(),
     describeRoute: (route, model) => {

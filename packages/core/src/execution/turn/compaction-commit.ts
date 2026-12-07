@@ -18,6 +18,7 @@ import {
 } from './compaction-summary.js'
 import { contextTokens, nearlyFull } from './gate.js'
 import { estimateTokens } from './inference.js'
+import { type Issued, issueStructured, type Planning, structuredReplace } from './structured-compaction.js'
 
 function failedPhase(phase: Extract<OpStatePhase, { kind: 'compaction' }>, message: string): OpStatePhase {
   return phase.reason === 'overflow'
@@ -42,6 +43,8 @@ type CompactionPhase = Extract<OpStatePhase, { kind: 'compaction' }>
 
 /** One planned compaction, as far as writing its replace needs to know. */
 export type Attempt = {
+  planning?: Planning | undefined
+  issued?: Issued | undefined
   phase: CompactionPhase
   plan: CompactionPlan
   replace: ReturnType<typeof summaryRange>
@@ -142,26 +145,44 @@ async function commitReplace(
   replaceIndex: number,
 ): Promise<StepOutcome> {
   const current = s.op() as OpStateObj
-  const seqs = await s.transition(events, withPhase(current, resumed(a.phase)))
-  const runner = s.compaction as CompactionRunner
-  runner.transientFailures = 0
-  runner.unavailableFailures = 0
-  runner.suspendedThrough = 0
-  const compactPayload: CompactPayload = {
-    replaceSeq: seqs[replaceIndex] as Seq,
-    range: [a.replace.start, a.replace.end],
-    tokensBefore: a.tokensBefore,
-    tokensAfter: contextTokens(s),
+  const next = withPhase(current, resumed(a.phase))
+  const published = async (replaceSeq: Seq) => {
+    const runner = s.compaction as CompactionRunner
+    runner.transientFailures = 0
+    runner.unavailableFailures = 0
+    runner.suspendedThrough = 0
+    const compactPayload: CompactPayload = {
+      replaceSeq: replaceSeq,
+      range: [a.replace.start, a.replace.end],
+      tokensBefore: a.tokensBefore,
+      tokensAfter: contextTokens(s),
+    }
+    try {
+      if (s.hooks.compact) await s.hooks.compact(compactPayload)
+      else await (s.compaction as CompactionRunner).options.onCompact(compactPayload)
+    } catch (error) {
+      s.d.logger.warn('compact observer failed', {
+        message: error instanceof Error ? error.message : String(error),
+      })
+    }
+    onCompactionCommitted(s, { replaceSeq: compactPayload.replaceSeq, mode: replaceMode(events) })
   }
-  try {
-    if (s.hooks.compact) await s.hooks.compact(compactPayload)
-    else await (s.compaction as CompactionRunner).options.onCompact(compactPayload)
-  } catch (error) {
-    s.d.logger.warn('compact observer failed', {
-      message: error instanceof Error ? error.message : String(error),
-    })
+  if (a.planning) {
+    const issued = a.issued ?? (await issueStructured(s, a.planning, a))
+    const result = await structuredReplace(s, issued, events, replaceIndex, spanTokens(a), next, published)
+    if (result.kind === 'discarded') {
+      const settle = events.find((e) => e.type === 'effect/settled')
+      if (settle)
+        await s.append([{ ...settle, data: { ...(settle.data as { effectId: string }), outcome: 'error' } }])
+      const live = s.op()
+      if (!live || live.phase.kind !== 'compaction' || live.control.status === 'cancel_requested')
+        return { phase: 'checkpoint' }
+      return leaveWithoutEffect(s, live, 'structured summary discarded: ' + result.reason)
+    }
+  } else {
+    const seqs = await s.transition(events, next)
+    await published(seqs[replaceIndex]!)
   }
-  onCompactionCommitted(s, { replaceSeq: compactPayload.replaceSeq, mode: replaceMode(events) })
   return { phase: 'checkpoint' }
 }
 
@@ -243,7 +264,7 @@ export function commitEngineReplacement(
   s: SessionImpl,
   output: Extract<CompactionOutput, { kind: 'replacement' }>,
   surface: readonly SurfaceNode[],
-  base: Pick<Attempt, 'phase' | 'calls' | 'argsTokens' | 'tokensBefore'>,
+  base: Pick<Attempt, 'phase' | 'calls' | 'argsTokens' | 'tokensBefore' | 'planning' | 'issued'>,
 ): Promise<StepOutcome> {
   if (typeof output.text !== 'string' || !output.text.trim() || !['summary', 'elision'].includes(output.mode))
     throw new CoreError('E_ENVELOPE', 'engine replacement must contain text and a valid mode')

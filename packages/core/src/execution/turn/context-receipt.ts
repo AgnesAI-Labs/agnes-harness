@@ -1,0 +1,64 @@
+import type { AuthDep } from '@agnes/core-common/context-pipeline'
+import { sha256Hex } from '@agnes/core-common/request/hash'
+import { CoreError, type EventInput } from '@agnes/core-common/types'
+import { createContextAppendAuthority } from '@agnes/core-ledger'
+import { sessionIdentity } from '../../loop/scope.js'
+import type { SessionImpl } from '../../step/session.js'
+import { approveReceiptArtifacts } from './context-artifact-approval.js'
+
+/** Only approve the final text blocks in the settled receipt. Artifact locators
+ * alone convey no approval over the object they name. The ledger computes its
+ * physical identity and repeats selection validation at the drain head. */
+export async function contextReceipt(
+  s: SessionImpl,
+  events: EventInput[],
+  effectId: string,
+  deps?: readonly AuthDep[],
+) {
+  const pins = s.d.log.contextIdentity?.metadata.contextPipeline
+  if (!pins) return {}
+  const index = events.findIndex((e) => e.type === 'tool/result')
+  if (index < 0) return {}
+  if (!deps?.length) throw new CoreError('E_RELATION', 'context receipt lacks input provenance')
+  const row = events[index]!
+  row.id ??= s.d.ids.ulid()
+  const contents = (row.data as { content: { type: string; text?: string }[] }).content
+  const inline = contents.flatMap((b, block) => {
+    if (b.type !== 'text' || !b.text) return []
+    const bytes = new TextEncoder().encode(b.text)
+    if (new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes) !== b.text)
+      throw new CoreError('E_ENVELOPE', 'receipt text cannot be encoded exactly')
+    return [{ block, byteBounds: [0, bytes.length] as const, spanSha: sha256Hex(b.text), deps }]
+  })
+  const staged = await approveReceiptArtifacts(s, row, effectId, deps)
+  const evidence = [...inline, ...staged.evidence]
+  const log = (sessionIdentity(s) as SessionImpl).d.log
+  const authority = createContextAppendAuthority(log, new Map([[row.id, { effectId, evidence }]]))
+  if (pins.refs === 'scoped-v1' && evidence.length) {
+    const entries = evidence.map(({ block, byteBounds, spanSha }, source) => ({
+      source,
+      block,
+      byteBounds,
+      spanSha,
+    }))
+    events.splice(
+      index + 1,
+      0,
+      s.ev('x/core/context-ref-batch', {
+        sourceEventId: row.id,
+        sourceOffset: -1,
+        batch: 1,
+        entries,
+      }),
+    )
+  }
+  return { contextAuthority: authority, commitCheck: staged.check }
+}
+
+/** Called inside the foreground transition queue. Concurrent sibling receipts never reserve
+ * the same batch. Physical source coordinates and digests are still assigned by the ledger. */
+export function numberReceiptRefs(s: SessionImpl, rows: EventInput[]) {
+  if (!rows.some((r) => r.type === 'tool/result')) return
+  const ref = rows.find((r) => r.type === 'x/core/context-ref-batch')
+  if (ref) (ref.data as { batch: number }).batch = s.d.log.contextRefHighWater(s.lane) + 1
+}

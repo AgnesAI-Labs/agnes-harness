@@ -8,14 +8,23 @@ import type { HookPayloadMap, HookReturnMap } from '@agnes/extension-api'
 import type { Billing, InferenceEvent, ThinkingLevel } from '@agnes/protocol'
 import { childReceiptNarrative } from '../../child/receipts.js'
 import { reserveTreeBudgetHandle, settleTreeSpendHandle } from '../../child/runtime-budget.js'
+import {
+  type PaidBinding,
+  reservePaidAttempt,
+  SummaryEvidence,
+} from '../../orchestrator/context-paid-attempt.js'
+import { freezeContextHistory } from '../../request/context-history.js'
+import { bindWire } from '../../request/context-send.js'
 import { deriveRequest, requestMemoryRevision } from '../../request/derive.js'
 import type { RequestBody as MintedRequestBody } from '../../request/mint.js'
 import { toProviderRequest } from '../../request/to-provider.js'
 import { applyBeforeRequestPatches } from '../../request/transforms.js'
 import { resolvedModelRecord } from '../../step/model-tools.js'
 import type { SessionImpl } from '../../step/session.js'
+import { contextWindowFor } from './gate.js'
 import { assembleRequestPrefix, estimateTokens, resolveModel, wireInputUpperBound } from './inference.js'
 import { surfaceProducers } from './message-producers.js'
+import type { Issued } from './structured-compaction.js'
 
 export type CompactionPlan = Exclude<HookReturnMap['before_compact'], null>
 export type BeforeCompactPayload = HookPayloadMap['before_compact']
@@ -27,6 +36,8 @@ export type Prefix = Pick<MintedRequestBody, 'sections' | 'tools' | 'model' | 's
   memoryRevision?: string
 }
 export type SummarySegment = {
+  issued?: Issued
+  paid?: PaidBinding
   narrowNodes?: readonly SurfaceNode[]
   nodes: readonly SurfaceNode[]
   instruction: string
@@ -242,10 +253,27 @@ export async function summaryRequest(
     (prefix.samplingParams?.thinking as ThinkingLevel | undefined)
   const receipts = await childReceiptNarrative(s)
   const system = [plan.prompts.system, receipts].filter(Boolean).join('\n\n')
-  const instruction = segment.wide
+  const taskInstruction = segment.wide
     ? `${SUMMARY_NO_TOOLS_PREAMBLE}\n\n${system}\n\n${segment.instruction}`
     : segment.instruction
+  const issued = segment.issued
+  const sourceLabels = issued?.blocks
+    .filter((b) => segment.nodes.some((n) => n.seq === b.origin.seq))
+    .map((b) => '[' + b.id + '] ' + b.role + ' seq=' + b.origin.seq + ' block=' + b.block)
+  const instruction = sourceLabels?.length
+    ? taskInstruction +
+      '\n' +
+      (issued?.plan.language === 'zh'
+        ? '用 [编号] 标注来源。写明旧决策和取代它的新决定，并列出待证假设与缺口。'
+        : 'Cite sources with [n]. Identify superseded decisions and their replacements. Include unverified assumptions and gaps.') +
+      '\n' +
+      sourceLabels.join('\n')
+    : taskInstruction
+  const history = issued?.p.history ?? (await freezeContextHistory(s))
+  if (issued) s.contextWriter.assertCurrent(issued.plan.ticket)
+
   let derived = deriveRequest({
+    history,
     kind: 'summary',
     inlineImages: {
       model: resolvedModelRecord(s.d.provider, target),
@@ -284,6 +312,7 @@ export async function summaryRequest(
     sessionKey: s.key,
     derivedHash: derived.header.derived_hash,
   })
+  bindWire(wire, history, issued && (() => s.contextWriter.assertCurrent(issued.plan.ticket)))
   return { derived, wire }
 }
 
@@ -307,6 +336,11 @@ async function summarize(
 ): Promise<SummaryResult> {
   const { wire } = await summaryRequest(s, plan, segment, calls, target, prefix, thinkingOverride)
   const inputTokens = summaryInputTokens(wire)
+  if (
+    segment.issued &&
+    inputTokens + plan.maxTokens > contextWindowFor(s, target.route, target.model, 'compaction')
+  )
+    throw new CoreError('E_ENVELOPE', 'frozen summary exceeds compaction window')
   const projected = await s.d.runtime.billingProjected({
     tokensEstimate: inputTokens + plan.maxTokens,
     model: target.model,
@@ -314,7 +348,13 @@ async function summarize(
   const effect = s.effects.start({ kind: 'compaction', replay: 'never', slot: 'compaction' })
   const op = s.op()
   if (!op || op.phase.kind !== 'compaction') throw new CoreError('E_RELATION', 'summary outside compaction')
-  await s.transition([effect.intent], (current) => {
+  const intent = segment.paid
+    ? [
+        effect.intent,
+        s.ev('x/core/compaction-intent', { ...segment.paid, effectId: effect.effectId }, { ignorable: true }),
+      ]
+    : [effect.intent]
+  await s.transition(intent, (current) => {
     if (!current || current.phase.kind !== 'compaction')
       throw new CoreError('E_RELATION', 'summary outside compaction')
     return withPhase(current, {
@@ -351,6 +391,10 @@ async function summarize(
     await s.append([effect.settle('aborted')])
     return { text: '', tokens: zeroTokens(), creditSource: 'estimated', failed: true, failure: 'cancelled' }
   }
+  const evidence = segment.paid ? new SummaryEvidence() : undefined
+  const reasons: string[] = []
+  let toolCall = false,
+    deviation = false
   let text = ''
   let usage: Extract<InferenceEvent, { type: 'usage' }> | undefined
   let failure: SummaryFailure | undefined
@@ -363,8 +407,26 @@ async function summarize(
     for await (const event of s.d.provider.infer(wire, {
       signal,
       retry: false,
+      ...(segment.paid && evidence
+        ? {
+            beforePhysicalSend: async (attempt: Parameters<SummaryEvidence['dispatched']>[0]) => {
+              const check = () => {
+                if (segment.issued) s.contextWriter.assertCurrent(segment.issued.plan.ticket)
+              }
+              check()
+              const release = await reservePaidAttempt(s, effect.effectId, segment.paid!, attempt, check)
+              evidence.dispatched(attempt, release)
+              check()
+              segment.issued?.attemptIds.push(attempt.attemptId)
+            },
+            observeTerminal: evidence.observed,
+          }
+        : {}),
       toolNames: segment.wide ? prefix.tools.map((tool) => tool.name) : [],
     })) {
+      if (event.type === 'done') reasons.push(event.reason)
+      if (event.type === 'toolcall_delta' || event.type === 'toolcall_end') toolCall = true
+      if (event.type === 'deviation') deviation = true
       if (event.type === 'text_delta') text += event.delta
       else if (event.type === 'usage') usage = event
       // A reasoning model can spend the whole budget before (or while) writing: an empty summary
@@ -385,7 +447,14 @@ async function summarize(
     const raw = (error as { code?: unknown } | null)?.code
     const code = typeof raw === 'string' && /^[A-Z0-9_]{1,32}$/.test(raw) ? raw : undefined
     fail(classify(code, true), code ? `summary provider error ${code}` : 'summary transport failed')
+  } finally {
+    evidence?.releaseQuota()
   }
+  if (
+    evidence &&
+    (!usage || !evidence.accepted(text, toolCall, deviation, signal.aborted, !!failure, reasons))
+  )
+    fail('permanent', 'summary terminal rejected')
   if (signal.aborted) failure = 'cancelled'
   else if (text.length === 0) fail('permanent', 'summary was empty')
   const tokens = usage?.tokens ?? {
@@ -415,6 +484,7 @@ async function summarize(
   const receipt = await s.append([
     s.ev('cost/ledger', spend),
     effect.settle(signal.aborted ? 'aborted' : failure ? 'error' : 'ok'),
+    ...(recorded && evidence ? evidence.reconciliation(s, effect.effectId) : []),
   ])
   if (tree.status === 'reserved')
     await settleTreeSpendHandle(
