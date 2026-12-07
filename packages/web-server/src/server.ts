@@ -566,6 +566,7 @@ void poll();\n`,
   let closing: Promise<void> | undefined
   return {
     url: actualOrigin,
+    cloudFrameOrigin: cloudFrames.origin,
     reloadDevelopmentClients: () => {
       developmentRevision++
       for (const response of developmentReloadClients) writeSseEvent(response, 'reload', {})

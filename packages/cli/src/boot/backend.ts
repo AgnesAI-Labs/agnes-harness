@@ -31,6 +31,7 @@ import { withNodeMemoryFlags } from '@agnes/system-node/node-flags'
 import { type LaunchResources, resolveLaunchResources } from '../../launch/resources.js'
 import { BootError } from '../errors.js'
 import { connectionScope, validateConnectionSocket } from './connection-scope.js'
+import { verifyDesktopDaemon } from './desktop-daemon.js'
 import { localPipeFactories } from './pipe-factory.js'
 import {
   readStartupDiagnostic,
@@ -80,6 +81,7 @@ export type EnsureLocalBackendOptions = {
   workspace?: string
   dataDir?: string
   agnesVersion?: string
+  desktopRuntimeKey?: string
   /** Management Web may start read-only recovery without evaluating a damaged package lock. */
   allowPackageRecovery?: boolean
   /** Full preparation is the default for launchers and maintenance callers. */
@@ -248,7 +250,9 @@ function validateWeb(discovery: DaemonDiscovery, requested: LocalWebOptions | un
   if (!requested) return
   if (!discovery.web) throw new BootError('local daemon has no Web capability; stop/restart the local daemon')
   if (discovery.web.origin !== requested.origin)
-    throw new BootError('local daemon Web origin does not match the selected origin')
+    throw new BootError('local daemon Web origin does not match the selected origin', {
+      code: 'E_DAEMON_WEB_ORIGIN_MISMATCH',
+    })
 }
 
 async function readReady(
@@ -719,6 +723,9 @@ export async function ensureLocalBackend(options: EnsureLocalBackendOptions = {}
   let client = started.client
   try {
     let discovery = started.discovery
+    if (options.desktopRuntimeKey) {
+      verifyDesktopDaemon(scope.daemonDir, discovery.owner, options.desktopRuntimeKey, started.child?.pid)
+    }
     if (!started.verified) ({ discovery, client } = await sdkReady(scope, discovery, options, deadlineAt))
     validateWeb(discovery, requested)
     let web: LocalBackendWeb | undefined

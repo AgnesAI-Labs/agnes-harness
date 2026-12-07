@@ -137,6 +137,8 @@ export type WorkspacePicker = {
 
 export type WebServer = {
   url: string
+  /** The independently bound Cloud document origin, for native workbench permission policy. */
+  cloudFrameOrigin?: string
   reloadDevelopmentClients?(): void
   close(): Promise<void>
 }

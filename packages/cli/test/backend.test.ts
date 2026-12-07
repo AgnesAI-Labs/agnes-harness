@@ -418,6 +418,49 @@ describe('ensureLocalBackend', () => {
     expect(daemon.readDaemonWebCredential).not.toHaveBeenCalled()
   })
 
+  it('keeps a desktop daemon pinned to the runtime that started it', async () => {
+    const daemonDir = mkdtempSync(join(tmpdir(), 'agh-desktop-backend-'))
+    try {
+      const ready = descriptor()
+      const options = {
+        resources: TEST_RESOURCES,
+        desktopRuntimeKey: 'first-runtime',
+        createClientImpl: () => fakeClient(),
+      }
+      const mismatch = { cause: { code: 'E_DESKTOP_RUNTIME_MISMATCH' } }
+      vi.mocked(daemon.resolveDaemonScope).mockResolvedValue({ ...scope, daemonDir })
+      vi.mocked(daemon.readDaemonDiscovery).mockResolvedValue(ready)
+      await expect(ensureLocalBackend(options)).rejects.toMatchObject(mismatch)
+
+      vi.mocked(daemon.readDaemonDiscovery).mockResolvedValue(null)
+      const spawnDaemon = vi.fn(() => {
+        vi.mocked(daemon.readDaemonDiscovery).mockResolvedValue(ready)
+        return fakeChild()
+      })
+      await expect(ensureLocalBackend({ ...options, spawnDaemon })).resolves.toMatchObject({
+        discovery: ready,
+      })
+      await expect(ensureLocalBackend({ ...options, spawnDaemon })).resolves.toMatchObject({
+        discovery: ready,
+      })
+      await expect(
+        ensureLocalBackend({ ...options, desktopRuntimeKey: 'moved-runtime', spawnDaemon }),
+      ).rejects.toMatchObject(mismatch)
+
+      vi.mocked(daemon.readDaemonDiscovery).mockResolvedValue(
+        descriptor({ owner: { ...ready.owner, generation: 'replacement-daemon' } }),
+      )
+      await expect(ensureLocalBackend({ ...options, spawnDaemon })).rejects.toMatchObject(mismatch)
+      await expect(
+        ensureLocalBackend({ resources: TEST_RESOURCES, createClientImpl: () => fakeClient() }),
+      ).resolves.toBeDefined()
+      expect(spawnDaemon).toHaveBeenCalledOnce()
+      expect(daemon.stopDaemon).not.toHaveBeenCalled()
+    } finally {
+      rmSync(daemonDir, { recursive: true, force: true })
+    }
+  })
+
   it('starts the daemon with the Node memory flags ahead of its entry', async () => {
     const spawned = vi.fn((_input: SpawnDaemonInput) => {
       vi.mocked(daemon.readDaemonDiscovery).mockResolvedValue(descriptor())

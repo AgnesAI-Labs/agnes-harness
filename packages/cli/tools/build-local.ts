@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { appendFile, chmod, copyFile, mkdir, readdir, readFile, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
@@ -467,6 +468,24 @@ export function resolveBuildTarget(args: BuildArgs, declaredVersion: string, env
   }
 }
 
+export async function writeDesktopRuntimeManifest(directory: string, version: string): Promise<void> {
+  const hash = createHash('sha256')
+  for (const entry of [
+    'agnes.mjs',
+    'daemon.mjs',
+    'worker.mjs',
+    'agnes-main.mjs',
+    'daemon-main.mjs',
+    'worker-main.mjs',
+  ]) {
+    const bytes = await readFile(join(directory, entry))
+    hash.update(createHash('sha256').update(bytes).digest())
+  }
+  const { platform, arch } = process // guards-allow-platform: record native desktop build target.
+  const manifest = { version, nodeVersion: process.version, platform, arch, runtimeId: hash.digest('hex') }
+  await writeFile(join(directory, 'desktop-runtime.json'), `${JSON.stringify(manifest)}\n`)
+}
+
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const parsed = parseBuildArgs(process.argv.slice(2))
   const { version: packageVersion } = JSON.parse(await readFile(join(cliRoot, 'package.json'), 'utf8'))
@@ -480,6 +499,8 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   try {
     await withBuiltSystemRuntime(repoPackages, (native) => buildLocal(transaction.staging, metadata, native))
     if (process.platform === 'linux') checkGlibc(transaction.staging) // guards-allow-platform: Linux distribution ABI gate.
+    if (metadata.distribution === 'desktop')
+      await writeDesktopRuntimeManifest(transaction.staging, metadata.version)
     await transaction.commit()
     process.stdout.write(`built local launch output at ${out}\n`)
   } finally {
