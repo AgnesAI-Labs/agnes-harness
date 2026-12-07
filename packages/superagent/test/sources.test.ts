@@ -1472,7 +1472,8 @@ describe('github source', () => {
         vi.setSystemTime(start + seconds * 1000)
         await pollRound(h)
       }
-      // The notification is listed for ten minutes after it came; each poll reads the Issue from where the last one began.
+      // The notification is listed for ten minutes after it came. The second poll reads the Issue from where the first one
+      // began, which is before the comment; the third does not read it, as its read position is past the comment.
       expect(reads.filter((path) => path.startsWith('notifications')).map(sinceOf)).toEqual([
         time(-3600),
         time(-600),
@@ -1481,9 +1482,8 @@ describe('github source', () => {
       expect(reads.filter((path) => path.startsWith('issues/12/comments')).map(sinceOf)).toEqual([
         time(-3600),
         time(-5),
-        time(55),
       ])
-      // The second poll reads the body and the comment again, the third neither; each stays one Trigger with one decision.
+      // The second poll reads the body and the comment again; each stays one Trigger with one decision.
       expect(h.receive).toHaveBeenCalledTimes(4)
       const body = key('github-issue', '12')
       const reply = commentTrigger(comment, { number: 12, isPr: false, url }, 'conversation', 'agent-bot').id
@@ -1491,6 +1491,46 @@ describe('github source', () => {
       expect(h.store.decisions.byThread('github:12').map((decision) => decision.triggerIds)).toEqual([
         [body],
         [reply],
+      ])
+      h.store.close()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+  it('reads a notified Issue once while its notification is listed again, when its activity is older than its read position', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      const h = host()
+      const start = Date.parse('2026-09-09T00:00:00.000Z')
+      const time = (seconds: number) => new Date(start + seconds * 1000).toISOString()
+      const url = 'https://github.com/acme/widgets/issues/12'
+      const comment: GithubComment = {
+        id: 5,
+        body: '@agent-bot can you take this?',
+        user: { login: 'alice', type: 'User' },
+        html_url: `${url}#issuecomment-5`,
+        created_at: time(-30),
+        updated_at: time(-30),
+      }
+      const { routes, reads } = notify(
+        h,
+        [issue(12, { created_at: '2026-08-01T00:00:00Z' })],
+        { 12: [comment] },
+        time(-3600),
+      )
+      routes.notifications = listed(routes.notifications as { updated_at: string }[])
+      for (const seconds of [0, 60, 120, 180, 240]) {
+        vi.setSystemTime(start + seconds * 1000)
+        await pollRound(h)
+      }
+      // Every poll lists the notification, but only the first reads the Issue: the others start past the comment.
+      expect(reads.filter((path) => path.startsWith('notifications'))).toHaveLength(5)
+      expect(bare(reads).filter((path) => path?.startsWith('issues/12'))).toEqual([
+        'issues/12',
+        'issues/12/comments',
+      ])
+      expect(h.receive.mock.calls.map(([trigger]) => trigger)).toEqual([
+        commentTrigger(comment, { number: 12, isPr: false, url }, 'conversation', 'agent-bot'),
       ])
       h.store.close()
     } finally {

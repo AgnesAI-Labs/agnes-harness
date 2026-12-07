@@ -10,7 +10,7 @@ import { KV, type Retry } from '../kv.js'
 import { githubLink, sendGithub } from './github-channel.js'
 import { observePull, type Pull, pullsOf, readPull } from './github-pull.js'
 import { ciCounts, ciFact, ciFailures, ciSummary, githubThreadContext, pullChecks } from './github-read.js'
-import { notificationCursor } from './github-since.js'
+import { notificationCursor, readPast } from './github-since.js'
 import type { GithubComment, PullRef } from './github-trigger.js'
 import {
   branchCiTrigger,
@@ -34,6 +34,7 @@ export { commentTrigger, type GithubComment } from './github-trigger.js'
 const NotificationSchema = z.looseObject({
   repository: z.looseObject({ full_name: z.string() }),
   subject: z.looseObject({ url: z.string().nullish() }),
+  updated_at: z.string().nullish(),
 })
 
 const GithubConfigSchema = GithubAccountsSchema.extend({
@@ -601,8 +602,10 @@ async function pollNotifications(
     const address = githubAddress(notification.subject.url ?? '', repository)
     if (!address || address.discussion || items.has(address.number)) continue
     const { number, pr } = address
+    const cursor = state.get(KV.github.cursor(number))
+    if (readPast(cursor, notification.updated_at)) continue
     // Its own read position, not the notification cursor, so a notification that came late misses nothing.
-    items.set(number, { since: state.get(KV.github.cursor(number)) ?? since, pr })
+    items.set(number, { since: cursor ?? since, pr })
   }
   for (const [number, item] of items) {
     if (stopped(ctx, round)) return { count: notifications.length, interval }
