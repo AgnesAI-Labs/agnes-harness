@@ -238,8 +238,8 @@ export const githubKind: SourceKind<GithubConfig> = {
       {
         key: 'DSH_SUPERAGENT_GITHUB_REPOSITORY',
         description: {
-          zh: '这个来源监听的仓库，owner/name。智能体在这里开的 PR，分支最后一段是 DSH_SUPERAGENT_NAME 时（例如 agent/$DSH_SUPERAGENT_NAME）会关联到工单',
-          en: 'The repository this Source watches, as owner/name. A PR the agent opens here from a branch whose last path segment is DSH_SUPERAGENT_NAME (for example agent/$DSH_SUPERAGENT_NAME) binds to the ticket',
+          zh: '这个来源监听的仓库，owner/name。智能体在这里从工单分支（SUPERAGENT.md 写明，第一个 PR 之前是 agent/$DSH_SUPERAGENT_NAME）开的 PR 会关联到工单',
+          en: "The repository this Source watches, as owner/name. A PR the agent opens here from the ticket branch (named in SUPERAGENT.md; agent/$DSH_SUPERAGENT_NAME before the ticket's first PR) binds to the ticket",
         },
       },
       {

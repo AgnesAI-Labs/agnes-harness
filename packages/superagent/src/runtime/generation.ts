@@ -6,6 +6,7 @@
 import type { BundledAppGrant } from '@agnes/extension-api'
 import type { Store } from '../app/store.js'
 import { type Deployment, type Machine, type Probe, resolveDeployment, workerProbe } from '../deployment.js'
+import { ticketHead } from '../sources/github-pull.js'
 import { createRuntimeParts, createSuperagentApp, type Log, type SuperagentApp } from './app.js'
 import { verifyDirectory, writeEnvironment } from './environment.js'
 import { claimHookState, type HookStateCell, type HookStateHolder } from './hook-state.js'
@@ -76,7 +77,8 @@ export function composeGeneration(input: GenerationInput): Generation {
     log,
     environment: ticketVariables,
     verify: (dir) => verifyDirectory(dir),
-    instructions: (ticket, dir) => writeTicketInstructions(dir, ticket, ticketVariables(ticket)),
+    instructions: (ticket, dir) =>
+      writeTicketInstructions(dir, ticket, ticketVariables(ticket), ticketHead(ticket, store.threads.get)),
     workerPrompt: (_ticket, dir) => workerSystemPromptAppend(dir),
   })
   const built = createSuperagentApp({

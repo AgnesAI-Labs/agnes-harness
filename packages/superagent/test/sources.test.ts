@@ -32,10 +32,11 @@ import {
 import {
   claimPull,
   observePull,
+  onTicketHead,
   type Pull,
   pullEndNotices,
   pullOf,
-  ticketBranch,
+  ticketHead,
 } from '../src/sources/github-pull.js'
 import { ciCounts, ciFact, ciSummary } from '../src/sources/github-read.js'
 import {
@@ -330,11 +331,61 @@ describe('github source', () => {
       expect(githubAddress(url, 'acme/widgets')).toBeUndefined()
     }
   })
-  it('matches a branch to a ticket by its short name as the last path segment', () => {
-    expect(ticketBranch({ execution: execution('fix-title-1a2b3c') }, 'agent/fix-title-1a2b3c')).toBe(true)
-    expect(ticketBranch({ execution: execution('fix-title-1a2b3c') }, 'fix-title-1a2b3c')).toBe(true)
-    expect(ticketBranch({ execution: execution('fix-title-1a2b3c') }, 'agent/fix-title-1a2b3c-2')).toBe(false)
-    expect(ticketBranch({}, 'agent/x')).toBe(false)
+  it("matches a branch to a ticket: its first own PR's head, else a last path segment equal to its short name", () => {
+    // PR threads as bound: #1 and #3 with their head recorded, #2 bound before heads were recorded.
+    const heads: Record<string, string | undefined> = {
+      'github:1': 'agent/x',
+      'github:2': undefined,
+      'github:3': 'agent/x-2',
+    }
+    const thread = (key: string): Thread | undefined =>
+      key in heads
+        ? {
+            key,
+            ref: { source: 'github', id: key.slice(7) },
+            createdAt: '',
+            subscriptions: [],
+            correlated: [],
+            pending: [],
+            meta: { isPr: true, ...(heads[key] ? { head: heads[key] } : {}) },
+          }
+        : undefined
+    const own = (number: number, closed = false) => ({
+      thread: `github:${number}`,
+      own: true,
+      ...(closed ? { closed: { at: '', outcome: 'merged' as const } } : {}),
+    })
+    const head = (follows: Ticket['follows'] = []) =>
+      ticketHead({ execution: execution('x'), follows }, thread)
+    const rows: [Ticket['follows'], string, boolean][] = [
+      // Before its first own PR: the short-name rule.
+      [[], 'agent/x', true],
+      [[], 'x', true],
+      [[], 'readme/agent/x', true],
+      [[], 'agent/x-2', false],
+      [[], 'agent/x-readme', false],
+      // From its first own PR on: that PR's head only, with or without an owner prefix.
+      [[own(1)], 'agent/x', true],
+      [[own(1)], 'acme:agent/x', true],
+      [[own(1)], 'agent/x-readme', false],
+      [[own(1)], 'readme/agent/x', false],
+      [[own(1)], 'x', false],
+      // The first own PR that recorded its head, also once it merged.
+      [[own(3, true), own(1)], 'agent/x-2', true],
+      [[own(3, true), own(1)], 'agent/x', false],
+      // A PR the ticket follows but did not open, and an own PR bound before heads were recorded, leave the rule as it was.
+      [[{ thread: 'github:3', own: false }], 'agent/x', true],
+      [[own(2)], 'readme/agent/x', true],
+      [[own(2), own(3)], 'agent/x-2', true],
+      [[own(2), own(3)], 'agent/x', false],
+    ]
+    for (const [follows, ref, matches] of rows)
+      expect(onTicketHead(head(follows), ref), `${JSON.stringify(follows)} ${ref}`).toBe(matches)
+    expect(head([own(1)])).toEqual({ ref: 'agent/x' })
+    expect(head([own(2)])).toEqual({ name: 'x' })
+    // A ticket without a short name has no branch, and no branch is its.
+    expect(ticketHead({}, thread)).toBeUndefined()
+    expect(onTicketHead(undefined, 'agent/x')).toBe(false)
   })
   it('describes CI as one fact: failed checks first, then unfinished ones, otherwise passed', () => {
     const counts = ciCounts({
@@ -557,6 +608,40 @@ describe('github source', () => {
     })
     // A PR's end is kept on the tickets that follow it, so binding and closing write no key-value record.
     expect(h.store.keys('github-')).toEqual([])
+    h.store.close()
+  })
+  it('keeps the PRs of a resumed ticket on the head of its first own PR, which merged', async () => {
+    const h = host()
+    h.store.tickets.save({
+      ...openTicket('t6'),
+      assignments: [{ id: 'a1', state: 'running', createdAt: '' }],
+      execution: execution('x'),
+    })
+    expect(claimPull(h, 't6', agentsPull(51, 'agent/x'))).toBeUndefined()
+    expect(h.store.threads.get('github:51')?.meta).toMatchObject({ isPr: true, head: 'agent/x' })
+    expect(await observePull(h, endedPull(51, '2026-09-02T00:00:00Z'))).toBe(true)
+    expect(h.store.tickets.get('t6')).toMatchObject({ ended: { outcome: 'merged' } })
+    // A person's new request resumes it.
+    h.store.tickets.save({
+      ...h.store.tickets.get('t6')!,
+      ended: undefined,
+      assignments: [{ id: 'a2', state: 'pending', createdAt: '2026-09-03T00:00:00Z' }],
+    } as unknown as Ticket)
+    // A PR from another branch whose last segment is the short name binds neither on its own nor when reported.
+    await observePull(h, agentsPull(52, 'readme/agent/x'))
+    expect(h.store.tickets.get('t6')!.follows).toEqual([
+      { thread: 'github:51', own: true, closed: { at: '2026-09-02T00:00:00.000Z', outcome: 'merged' } },
+    ])
+    expect(claimPull(h, 't6', agentsPull(52, 'readme/agent/x'))).toBe(
+      "This ticket's PRs use branch agent/x; push your commits there and open the PR with gh pr create --head agent/x.",
+    )
+    // A new PR from the ticket's branch binds as its second own PR.
+    expect(claimPull(h, 't6', agentsPull(53, 'agent/x'))).toBeUndefined()
+    expect(h.store.tickets.get('t6')!.follows).toEqual([
+      { thread: 'github:51', own: true, closed: { at: '2026-09-02T00:00:00.000Z', outcome: 'merged' } },
+      { thread: 'github:53', own: true },
+    ])
+    expect(pullOf(h.store.tickets.get('t6')!)).toBe(53)
     h.store.close()
   })
   it('follows a PR it opened again when it reopens, while another PR it opened is open', async () => {
@@ -1677,15 +1762,16 @@ describe('github source', () => {
       user: { login: 'agent-bot' },
       head: { sha: 'abc', ref, repo: { full_name: repo } },
     })
-    expect(claimPull(h, 't1', agents(40, 'agent/fix-1', 'someone/fork'))).toContain(
-      'PR does not belong to this ticket',
-    )
+    // A refusal names the exact branch to open the PR from.
+    const otherBranch =
+      "This ticket's PRs use branch agent/fix-1; push your commits there and open the PR with gh pr create --head agent/fix-1."
+    expect(claimPull(h, 't1', agents(40, 'agent/fix-1', 'someone/fork'))).toBe(otherBranch)
     expect(
       claimPull(h, 't1', {
         ...openPull(31),
         head: { sha: 'abc', ref: 'agent/fix-1', repo: { full_name: 'acme/widgets' } },
       }),
-    ).toContain('PR does not belong to this ticket')
+    ).toBe(otherBranch)
     expect(claimPull(h, 't1', agents(41, 'agent/fix-1'))).toBe('PR already belongs to another active ticket')
     // A PR that is not open is not bound, and that is no refusal.
     expect(claimPull(h, 't1', { ...agents(42, 'agent/fix-1'), state: 'closed' })).toBeUndefined()
@@ -1703,7 +1789,7 @@ describe('github source', () => {
     expect(pullOf(h.store.tickets.get('t1')!)).toBe(43)
     expect(h.store.threads.get('github:43')).toMatchObject({
       subscriptions: ['t1'],
-      meta: { isPr: true, prAuthor: 'agent-bot' },
+      meta: { isPr: true, prAuthor: 'agent-bot', head: 'agent/fix-1' },
     })
     // The PR the ticket started from is not one it opened: when its own PR merges, the ticket ends instead of following it.
     expect(await observePull(h, endedPull(43, '2026-09-02T00:00:00Z'))).toBe(true)

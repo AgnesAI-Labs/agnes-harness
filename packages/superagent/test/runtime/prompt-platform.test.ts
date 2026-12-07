@@ -57,6 +57,7 @@ it('keeps the POSIX prompt sections, skills and ticket instructions as they were
     dir,
     { id: 't1', title: 'Fix login' },
     { DSH_SUPERAGENT_NAME: 'fix-login-0123abcd' },
+    { name: 'fix-login-0123abcd' },
     'linux',
   )
   expect(readFileSync(join(dir, 'SUPERAGENT.md'), 'utf8')).toMatchSnapshot('ticket instructions')
@@ -89,7 +90,13 @@ it('writes the texts for PowerShell on Windows: no POSIX variable or assignment 
   const skill = readFileSync(join(dir, 'skills', 'dsh-superagent-github', 'SKILL.md'), 'utf8')
   expect(skill).toContain('is `$env:DSH_SUPERAGENT_GITHUB_REPOSITORY` from the execution environment section')
   expect(skill).not.toMatch(posix)
-  await writeTicketInstructions(dir, { id: 't1', title: 'Fix login' }, { DSH_SUPERAGENT_NAME: 'x' }, 'win32')
+  await writeTicketInstructions(
+    dir,
+    { id: 't1', title: 'Fix login' },
+    { DSH_SUPERAGENT_NAME: 'x' },
+    { name: 'x' },
+    'win32',
+  )
   expect(readFileSync(join(dir, 'SUPERAGENT.md'), 'utf8')).toContain(
     "in a PowerShell command, set it first, for example `$env:DSH_SUPERAGENT_NAME = '<value>'; ...`.",
   )
