@@ -1,8 +1,11 @@
 // Session faults: a worker session its owner archived fails the assignment for a person to decide and no other session
-// opens; one its owner deleted is opened again under the same key and given the whole assignment again; a delivery
-// whose outcome cannot be confirmed is recorded as such and never sent a second time or under another id.
+// opens; one its owner deleted is opened again under the same key and given the whole assignment again; a worker turn
+// a kill left in inference is wound down by the next start and re-dispatched with a recovery note; a delivery whose
+// outcome cannot be confirmed is recorded as such and never sent a second time or under another id.
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { latestReport, ticketStage } from '../../src/core/index.js'
+import { createHookStateCell } from '../../src/runtime/hook-state.js'
+import { createLifecycle, sdkSessionControl, sessionsOnly } from '../../src/runtime/lifecycle.js'
 import { tempStore } from '../runtime/helpers.js'
 import { message, world } from './world.js'
 
@@ -80,6 +83,58 @@ it('opens a worker session the owner deleted again under the same key and sends 
   expect(ticket.assignments[1]!.state).toBe('running')
   expect(latestReport(ticket)).toBeUndefined()
   await again.stop()
+})
+
+it('winds down a worker turn a kill left in inference when it starts again, and re-dispatches it with a recovery note', async () => {
+  const first = world(temp.store, temp.dir)
+  const ticketId = first.accept()
+  await first.effects.idle('launch')
+  await first.watched(ticketId)
+  const session = first.worker(ticketId)!
+  // The worker is in inference when the host is killed: no stop runs, and the daemon that comes back reports its turn as
+  // running, though nothing advances it any more.
+  session.emit({ type: 'turn/start', data: { turn: 1 } })
+  session.running = true
+  await first.stop()
+  // Superagent starts again, as the Host starts it after a restart: no disable and enable in between.
+  const again = world(temp.store, temp.dir, { fake: first.fake })
+  const lifecycle = createLifecycle({
+    store: temp.store,
+    sessions: again.sessions,
+    control: sdkSessionControl(again.fake.client as never, again.sessions),
+    hooks: createHookStateCell(),
+    hookState: sessionsOnly,
+    environment: async () => ({
+      stateDir: temp.dir,
+      account: { login: 'agent-bot', email: 'a@example.invalid', blocked: [] },
+    }),
+    writeEnvironment: async () => {},
+    verifyEnvironment: async () => {},
+    archive: () => ({ archived: 0 }),
+    createApp: () => ({
+      // The app watches its workers and leaves the interrupted ones to the reconcile, as the composed app does.
+      start: () => again.executor.resume(false),
+      stopSignal: () => {},
+      drain: () => again.stop(),
+      executor: again.executor,
+      engine: again.engine,
+    }),
+  })
+  await lifecycle.start()
+  await lifecycle.settled()
+  expect(lifecycle.status()).toEqual({ state: 'running' })
+  expect(session.calls.filter((call) => call.method === 'cancel')).toHaveLength(1)
+  expect(session.running).toBe(false)
+  await again.effects.idle('launch')
+  const ticket = ticketOf(ticketId)
+  expect(ticket.assignments).toHaveLength(2)
+  expect(ticket.assignments[0]!.endedReason).toBe('hostRestarted')
+  expect(ticket.assignments[1]!.state).toBe('running')
+  // The same session is given the assignment again, with the recovery note.
+  expect(again.worker(ticketId)).toBe(session)
+  const resent = session.pending.at(-1)!.preview
+  expect(resent).toContain('The host restarted during this ticket')
+  await lifecycle.stop('shutdown')
 })
 
 it('records a delivery whose outcome cannot be confirmed and never sends it again or under another id', async () => {

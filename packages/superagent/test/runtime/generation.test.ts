@@ -275,7 +275,7 @@ it('keeps the sessions of earlier runs refused after the app is ready, until the
             read.push(id)
             seen ??= (sessionId) => holder.get().guardTool({ sessionId, toolName: 'read', input: {} })
             await reading
-            return { running: false, pending: [], jobs: 0 }
+            return { running: false, parked: false, pending: [], jobs: 0 }
           },
         },
       },

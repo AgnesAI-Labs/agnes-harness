@@ -42,7 +42,7 @@ it(`stops ${SESSIONS} running sessions within the stop budget`, async () => {
     const client = daemon.client as unknown as SdkClient
     await client.workspace.add(work)
     const registry = new SessionRegistry(store)
-    // The sessions, each with a turn whose command runs far longer than the test.
+    // The sessions, idle when Superagent starts: a turn still running at its start would be one an earlier process left.
     const ids: string[] = []
     for (let n = 0; n < SESSIONS; n++) {
       const session = await client.session.new({
@@ -53,13 +53,6 @@ it(`stops ${SESSIONS} running sessions within the stop budget`, async () => {
       registry.record({ kind: 'worker', ticketId: `T-${n}` }, session.id)
       ids.push(session.id)
     }
-    await Promise.all(
-      ids.map(async (id) =>
-        (await client.session.load(id, { history: 'none' })).followUp(
-          tool(`stop-${id}`, 'shell', { command: 'sleep 50' }),
-        ),
-      ),
-    )
     const sessions = new Sessions({
       client: client as unknown as SessionClient,
       registry,
@@ -68,9 +61,6 @@ it(`stops ${SESSIONS} running sessions within the stop budget`, async () => {
       environment: () => ({}),
       lifetime: new AbortController().signal,
     })
-    await until('every turn running its command', async () =>
-      (await Promise.all(ids.map((id) => sessions.state(id)))).every((state) => state.running),
-    )
     const log: string[] = []
     const lifecycle = createLifecycle({
       store,
@@ -91,6 +81,17 @@ it(`stops ${SESSIONS} running sessions within the stop budget`, async () => {
     await lifecycle.start()
     await lifecycle.settled()
     expect(lifecycle.status()).toEqual({ state: 'running' })
+    // Then every session runs a turn whose command runs far longer than the test.
+    await Promise.all(
+      ids.map(async (id) =>
+        (await client.session.load(id, { history: 'none' })).followUp(
+          tool(`stop-${id}`, 'shell', { command: 'sleep 50' }),
+        ),
+      ),
+    )
+    await until('every turn running its command', async () =>
+      (await Promise.all(ids.map((id) => sessions.state(id)))).every((state) => state.running),
+    )
 
     const began = Date.now()
     await lifecycle.stop('disable')

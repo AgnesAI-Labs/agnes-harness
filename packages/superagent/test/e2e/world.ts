@@ -118,6 +118,7 @@ export function world(
   const worker = (ticketId: string) => fake.sessions.get(`superagent:worker:${ticketId}`)
   return {
     fake,
+    sessions,
     engine,
     executor,
     delivery,

@@ -322,18 +322,26 @@ function upkeepOf(deps: LifecycleDeps, now: () => number, warn: (text: string) =
 }
 
 /**
- * Reconciles one Session from the state read for it before. A running turn is left alone. When the ticket's running
- * assignment would restart, the inputs queued behind the aborted turn are dropped — the restart puts back what no step
- * took and delivers it again — and the Engine re-dispatches it once with a recovery note. Otherwise the oldest queued
- * input is run: nothing resumes it after a daemon restart. A worker with nothing queued gets its waiting inputs flushed.
+ * Reconciles one Session from the state read for it before. Nothing of Superagent's runs before its start, as every stop
+ * cancels its turns first: a turn that still runs or is parked on a decision was left by an earlier process and nothing
+ * would advance it, so it is wound down as a stop does, keeping what waits, and reconciled as aborted; one that does not
+ * stop within the stop budget is left alone. When the ticket's running assignment would restart, the inputs queued
+ * behind the aborted turn are dropped — the restart puts back what no step took and delivers it again — and the Engine
+ * re-dispatches it once with a recovery note. Otherwise the oldest queued input is run: nothing resumes it after a daemon
+ * restart. A worker with nothing queued gets its waiting inputs flushed.
  */
 async function reconcileSession(
-  { store, sessions, control }: LifecycleDeps,
+  { store, sessions, control, stopBudgetMs }: LifecycleDeps,
   running: SuperagentApp,
   sessionId: string,
-  state: SessionState,
+  read: SessionState,
 ): Promise<void> {
-  if (state.running) return
+  let state = read
+  if (state.running || state.parked) {
+    await quiet(sessions, control, sessionId, true, Date.now() + (stopBudgetMs ?? STOP_BUDGET_MS))
+    state = await sessions.state(sessionId)
+    if (state.running) throw new Error('the turn an earlier process left did not stop')
+  }
   const ticket = sessionId.startsWith(WORKER_PREFIX)
     ? store.tickets.get(sessionId.slice(WORKER_PREFIX.length))
     : undefined
