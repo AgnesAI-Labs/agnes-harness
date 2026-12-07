@@ -72,7 +72,7 @@ const copy = (job: Job) => {
   if (capture) view.capture = capture
   return view
 }
-const copySummary = (outputLimit: number) => (job: Job) => {
+const copySummary = (outputLimit?: number) => (job: Job) => {
   const view = job.capture.summary(job.view, outputLimit)
   const capture = captureBounds(job)
   if (capture) view.capture = capture
@@ -482,7 +482,7 @@ export class ShellJobs {
       ...(this.sessions.get(key)?.values() ?? []),
       ...(this.directChildren.get(key)?.values() ?? []),
       ...(this.descendants.get(key)?.values() ?? []),
-    ].map(copy)
+    ].map(copySummary())
   }
   /**
    * Bounded list for the public `jobs.read` RPC (`maxItems: 128`). Real session jobs always come

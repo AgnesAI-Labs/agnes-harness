@@ -924,5 +924,27 @@ describe('sdkSessionControl', () => {
     expect(await retryControl.killAgentJobs('superagent:worker:T-retry')).toBe(0)
     expect(await retryControl.killAgentJobs('superagent:worker:T-retry')).toBe(2)
     expect(retryOpenedWithInFlight).toBe(0)
+
+    // A persistent per-job failure on job 0 must not leave later stoppable jobs unattempted.
+    const persistent = new Set(Array.from({ length: 24 }, (_, i) => `p-${i}`))
+    const eperm = Object.assign(new Error('kill EPERM'), { code: 'EPERM' })
+    const partialClient = {
+      session: {
+        open: async () => ({
+          sendNow: async () => 1,
+          jobsRead: async () => ({
+            jobs: [...persistent].map((id) => ({ id, owner: 'agent', status: 'running' })),
+          }),
+          jobsControl: async ({ jobId }: { jobId: string }) => {
+            if (jobId === 'p-0') throw eperm
+            persistent.delete(jobId)
+            return {}
+          },
+        }),
+      },
+    }
+    const partialControl = sdkSessionControl(partialClient as never)
+    await expect(partialControl.killAgentJobs('superagent:worker:T-partial')).rejects.toBe(eperm)
+    expect([...persistent]).toEqual(['p-0'])
   })
 })

@@ -9,6 +9,7 @@ class StreamWindow {
   private ring = Buffer.alloc(0)
   private head = 0
   private used = 0
+  private codeUnits = 0
   prefix?: string
 
   constructor(readonly budget: number) {}
@@ -32,6 +33,7 @@ class StreamWindow {
       while ((first[end]! & 0xc0) === 0x80) end--
       this.prefix = first.subarray(0, end).toString()
     }
+    if (this.prefix === undefined) this.codeUnits += text.length
     const capacity = this.prefix === undefined ? this.budget : this.budget / 2
     const size = Math.min(total, capacity)
     if (this.ring.length < size || this.ring.length > capacity) {
@@ -65,16 +67,9 @@ class StreamWindow {
   }
 
   exceedsCodeUnits(limit: number): boolean {
-    if (this.prefix !== undefined || this.used > limit * 3) return true
-    if (this.used <= limit) return false
-    let count = 0
-    for (let i = 0; i < this.used; i++) {
-      const byte = this.ring[(this.head + i) % this.ring.length]!
-      if ((byte & 0xc0) === 0x80) continue
-      count += (byte & 0xf8) === 0xf0 ? 2 : 1
-      if (count > limit) return true
-    }
-    return false
+    if (this.prefix === undefined) return this.codeUnits > limit
+    if (this.prefix.length + 18 > limit) return true
+    return this.prefix.length + 18 + this.text().length > limit
   }
 }
 
@@ -104,13 +99,14 @@ export class OutputCapture {
     return view[stream] || this.windows[stream].text()
   }
 
-  summary(view: ShellJobView, outputLimit: number): ShellJobView {
+  summary(view: ShellJobView, outputLimit?: number): ShellJobView {
     const truncated =
       view.truncated ||
-      view.stdout.length > outputLimit ||
-      view.stderr.length > outputLimit ||
-      this.windows.stdout.exceedsCodeUnits(outputLimit) ||
-      this.windows.stderr.exceedsCodeUnits(outputLimit)
+      (outputLimit !== undefined &&
+        (view.stdout.length > outputLimit ||
+          view.stderr.length > outputLimit ||
+          this.windows.stdout.exceedsCodeUnits(outputLimit) ||
+          this.windows.stderr.exceedsCodeUnits(outputLimit)))
     return { ...view, stdout: '', stderr: '', truncated }
   }
 

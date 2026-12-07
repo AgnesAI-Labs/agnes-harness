@@ -667,7 +667,7 @@ async function runBounded<T>(
   let failed = false
   let firstError: unknown
   const worker = async () => {
-    while (!failed) {
+    for (;;) {
       const index = next++
       if (index >= items.length) return
       try {
@@ -677,7 +677,6 @@ async function runBounded<T>(
           failed = true
           firstError = error
         }
-        return
       }
     }
   }
