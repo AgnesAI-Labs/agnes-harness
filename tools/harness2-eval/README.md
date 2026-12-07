@@ -1,6 +1,6 @@
 # #26 Harness² × AGH 评测工具（Stage 0 runbook）
 
-把 AGH 接成 Harness²（google-research/harness2，Apache-2.0）的第三个底座 `ag`，在 WorkBuddy-Bench 代码子集上跑；EvalPlus HumanEval+ 只查退步。设计见 #26 设计 v1.3；Stage 0 结果见 [baseline-report.md](baseline-report.md)，逐题汇总（去掉轨迹和本机路径）在 `reports/`。
+把 AGH 接成 Harness²（google-research/harness2，Apache-2.0）的第三个底座 `ag`，在 WorkBuddy-Bench 代码子集上跑；EvalPlus HumanEval+ 只查退步。设计见 #26 设计 v1.3；Stage 0 结果见 [baseline-report.md](baseline-report.md)；接手后续阶段先读 [HANDOFF.md](HANDOFF.md)，逐题汇总（去掉轨迹和本机路径）在 `reports/`。
 
 ## 版本与来源
 
