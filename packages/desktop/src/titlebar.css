@@ -1,3 +1,5 @@
+@layer tokens, base, vendor, ui, app, skin;
+
 @layer app {
   html[data-agh-desktop-chrome] {
     --agh-desktop-caption-inset: 36px;
