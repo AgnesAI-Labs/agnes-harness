@@ -103,6 +103,7 @@ export type Chain = {
     versions: { version: number; effectiveAt: string; text: string }[]
   }[]
   current: { question: string }
+  historical?: { expect: { cites: { source: string }[] } }
 }
 type Base = { at: number; chain: string; sort: number[] }
 type ClaimInput = { key: string; text: string; evidence: Evidence; subject: string }
@@ -126,6 +127,23 @@ export type ReplayEvent = Base &
   )
 
 const ms = (iso: string) => Date.parse(iso)
+/**
+ * The uri of a chain's principal decoy: its own, because a shared source cannot take the uri of a principal's
+ * own source. Its text is the chain's question, so it would rank first if another principal's rows leaked.
+ */
+export const decoyOf = (chain: Chain) => {
+  const uri = Object.keys(chain.sources)[0]
+  return uri === undefined ? undefined : `private/${uri}`
+}
+
+/** The page a chain's historical question is about: its expected page, else the chain's only page. */
+export function historicalTarget(chain: Chain): string | undefined {
+  const cited = [...new Set((chain.historical?.expect.cites ?? []).map((c) => c.source))]
+  if (cited.length === 1) return cited[0]
+  const pages = Object.keys(chain.sources)
+  return cited.length === 0 && pages.length === 1 ? pages[0] : undefined
+}
+
 export const markerOf = (chain: string) =>
   `KBMARK-${chain}-${createHash('sha256').update(chain).digest('hex').slice(0, 8)}`
 /** Conflict chains share one subject so their claims can conflict; elsewhere one subject per evidence page. */
@@ -135,7 +153,7 @@ const subjectOf = (chain: Chain, evidence: Evidence) =>
 /**
  * Every load event of `chains` on one timeline: noise versions at their effective time, step events at
  * `e.at` or the step's `at`; same instant: noise first, then step events, by chain file, page, version and
- * event order. Each chain also gets a principal decoy just before its first step.
+ * event order. Each chain also gets a principal decoy, under its own uri, just before its first step.
  */
 export function timeline(chains: readonly Chain[]): ReplayEvent[] {
   const out: ReplayEvent[] = []
@@ -166,7 +184,7 @@ export function timeline(chains: readonly Chain[]): ReplayEvent[] {
         chain: chain.id,
         sort: [1, c],
         op: 'decoy',
-        uri,
+        uri: decoyOf(chain) as string,
         title: meta.title,
         text,
         marker,

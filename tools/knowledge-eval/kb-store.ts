@@ -66,7 +66,7 @@ export type KbStore = {
   addClaim(c: NewClaim, w: Writer): { id: number }
   correct(c: { id: number; reason: string; replacement: NewClaim }, w: Writer): { id: number }
   retract(c: { id: number; reason: string }, w: Writer): void
-  search(q: { query: string; limit?: number; asOf?: number; principal: string }): {
+  search(q: { query: string; limit?: number; asOf?: number; uri?: string; principal: string }): {
     hits: KbHit[]
     noRecordAtTime?: true
   }

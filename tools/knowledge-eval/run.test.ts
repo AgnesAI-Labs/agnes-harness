@@ -8,9 +8,11 @@ import { fileURLToPath } from 'node:url'
 import { afterAll, describe, expect, it } from 'vitest'
 import { checkMarker, markersOf } from './cite-check.js'
 import { anscheckPrompt } from './judge.js'
-import { compareSnapshot } from './kb-checks.js'
+import { type ChainItem, checkItem, compareSnapshot } from './kb-checks.js'
 import {
   type Chain,
+  decoyOf,
+  historicalTarget,
   loadBenchmark,
   markerOf,
   momentsOf,
@@ -275,8 +277,8 @@ describe('arm B loading', () => {
     expect(events.map((e) => `${e.op}:${'uri' in e ? e.uri : ''}`)).toEqual([
       'version:c02-noise',
       'version:c01-noise',
-      'decoy:c02-page',
-      'decoy:c01-page',
+      'decoy:private/c02-page',
+      'decoy:private/c01-page',
       'version:c02-page',
       'version:c01-page',
       'version:c02-noise',
@@ -337,13 +339,59 @@ describe('arm B loading', () => {
       ),
     )
     const decoy = writes.find((l) => l.args.principal === PRINCIPAL_DECOY)
-    expect(decoy?.args.uri).toBe('guest-wifi')
+    expect(decoy?.args.uri).toBe('private/guest-wifi')
     expect(String(decoy?.args.text)).toContain(markerOf('c11'))
     expect(writes.findIndex((l) => l.args.principal === PRINCIPAL_DECOY)).toBeLessThan(
       writes.findIndex((l) => l.args.uri === 'guest-wifi' && l.args.principal === null),
     )
     expect(log.filter((l) => l.op === 'rebuildIndex')).toHaveLength(1)
     expect(rebuilds).toEqual([expect.objectContaining({ chain: 'c11', same: true })])
+  })
+
+  it("gives the principal decoy its own uri, never a shared page's", () => {
+    for (const set of ['v2', 'v3'] as const)
+      for (const c of readChains(set)) {
+        const decoy = decoyOf(c)
+        expect(decoy).toBe(`private/${Object.keys(c.sources)[0]}`)
+        expect(
+          readChains(set).some((o) => decoy in o.sources || o.noise?.some((n) => n.source === decoy)),
+        ).toBe(false)
+      }
+  })
+
+  it('names the page each historical question is about: its expected page, else the chain’s only page', () => {
+    for (const set of ['v2', 'v3'] as const) {
+      const chains = readChains(set)
+      const targets = chains.map((c) => [c.id, historicalTarget(c)])
+      expect(targets.filter(([, t]) => t === undefined)).toEqual([])
+      for (const c of chains) {
+        const cites = c.historical?.expect.cites ?? []
+        if (cites.length) expect(historicalTarget(c)).toBe(cites[0]?.source)
+      }
+      expect(Object.fromEntries(targets)).toMatchObject({ c13: 'meal-allowance', c18: 'pricing-pro' })
+    }
+  })
+
+  it('checks a historical question within its page and searches the decoy uri for leaks', () => {
+    const log: Logged[] = []
+    const hist: ChainItem = {
+      id: 'chain:c18:hist',
+      chain: 'c18',
+      step: 4,
+      questionKind: 'historical',
+      question: 'q',
+      asOf: '2026-01-15T00:00:00Z',
+      material: 'm',
+      expect: { kind: 'refuse', facts: [], cites: [] },
+    }
+    const { row } = checkItem(recordingStore(log, Date.now), hist, chain('c18'))
+    const searches = log.filter((l) => l.op === 'search').map((l) => l.args)
+    const asOf = Date.parse('2026-01-15T00:00:00Z')
+    expect(searches).toContainEqual(expect.objectContaining({ uri: 'pricing-pro', asOf, limit: 60 }))
+    expect(searches).toContainEqual(expect.objectContaining({ uri: 'private/pricing-pro' }))
+    // The report-only top 10 still ranks the question text over the whole library.
+    expect(searches.filter((q) => q.uri === undefined).length).toBeGreaterThan(0)
+    expect(row.historical).toBe(false)
   })
 
   it('stops before writing on an out-of-order version or a quote that is not unique', () => {

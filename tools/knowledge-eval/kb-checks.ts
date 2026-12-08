@@ -18,7 +18,7 @@ import { join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { pathToFileURL } from 'node:url'
 import { parseArgs } from 'node:util'
-import type { RebuildCheck } from './kb-load.js'
+import { type Chain, decoyOf, historicalTarget, type RebuildCheck, readChains } from './kb-load.js'
 import { type ClaimView, type KbHit, type KbStore, loadKnowledge, READER, topTen } from './kb-store.js'
 
 type Cite = { source: string; version: number }
@@ -56,16 +56,28 @@ const inSteps = (item: ChainItem, chains: string[], steps: number[]) =>
 const claimsOf = (hits: KbHit[]) => hits.flatMap((h) => h.claims.map((c) => ({ ...c, uri: h.uri })))
 const failed = (error: unknown) => (error as { code?: string }).code ?? String(error)
 
-/** Every check that applies to one question, on a store opened at the question's moment. */
-export function checkItem(store: KbStore, item: ChainItem) {
+/**
+ * Every check that applies to one question, on a store opened at the question's moment. A historical
+ * question is searched within the page it is about, as the answering rules tell the model to.
+ */
+export function checkItem(store: KbStore, item: ChainItem, chain?: Chain) {
   const asOf = item.questionKind === 'historical' && item.asOf ? Date.parse(item.asOf) : undefined
   const time = asOf === undefined ? {} : { asOf }
+  const target = asOf === undefined || !chain ? undefined : historicalTarget(chain)
+  const within = target === undefined ? {} : { uri: target }
   // Hard rows read the store's widest result, so they test what it returns, not how the question text ranks.
-  const result = store.search({ query: item.question, limit: WIDEST, principal: READER, ...time })
+  const result = store.search({ query: item.question, limit: WIDEST, principal: READER, ...time, ...within })
   const hits = result.hits
   const top = store.search({ query: item.question, principal: READER, ...time }).hits
-  const row: Record<string, unknown> = { id: item.id, top: topTen(store, item.question, asOf) }
+  const row: Record<string, unknown> = {
+    id: item.id,
+    top: topTen(store, item.question, asOf),
+    ...(target === undefined ? {} : { uri: target }),
+  }
   const outputs: unknown[] = [result]
+  // Another principal's decoy, asked for by its uri, must come back as if it never existed.
+  const decoy = chain && decoyOf(chain)
+  if (decoy) outputs.push(store.search({ query: item.question, principal: READER, uri: decoy, ...time }))
   if (item.expect.cites.length) {
     const texts: string[] = []
     const readable = item.expect.cites.every((cite) => {
@@ -238,10 +250,12 @@ async function main(): Promise<void> {
   if (!k) throw new Error('knowledge plugin not present')
   const kb = resolve(values.kb)
   const index = JSON.parse(readFileSync(join(kb, 'index.json'), 'utf8')) as {
+    set: 'v2' | 'v3'
     markers: string[]
     decoyTexts: string[]
     snapshots: Record<string, { at: string }>
   }
+  const chains = new Map(readChains(index.set).map((c) => [c.id, c]))
   const items = readFileSync(join(resolve(values.material), 'items.jsonl'), 'utf8')
     .split('\n')
     .filter(Boolean)
@@ -261,7 +275,7 @@ async function main(): Promise<void> {
       copyFileSync(join(kb, `${item.material}.db`), file)
       const store = k.open(file, () => Date.parse(moment.at))
       try {
-        const { row, outputs } = checkItem(store, item)
+        const { row, outputs } = checkItem(store, item, chains.get(item.chain))
         const leaked = probes.filter((p) => outputs.includes(JSON.stringify(p).slice(1, -1)))
         leaks += leaked.length
         rows.push({ ...row, ...(leaked.length ? { leaked } : {}) })

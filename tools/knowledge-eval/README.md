@@ -140,5 +140,5 @@ v2 同样四步，把 `v3` 换成 `v2`。B 组输出目录里另有 `citations.j
 | `results.jsonl` / `chains-*.json` 等 | 同 A 组 |
 | `citations.json` | B 组引用核对 |
 
-装载规则（`kb-load.ts`）：全档一条时间线，近似页每一版在其生效时间写入，步骤事件在 `e.at` 或所在步的 `at` 写入；同一时刻先近似页，再按链路文件、页面、版本、步内顺序；写入时钟等于事件时间；`claim` 的 `origin` 为 `source`，`cite` 取证据版本里含引文的行，`subject` 冲突组（c05–c07）为组号、其余为"组号/证据页面"；同一步里被 `correct` 指向的 `claim` 不单独写，由一次 `correct` 连同替代论断写入；`delete` 取事件里的生效时间；`rebuild` 调 `rebuildIndex()`。每组另加一条主体 `someone-else` 的同名来源和论断，正文带唯一标记串 `KBMARK-<组号>-…`，`kb-checks.ts` 扫所有输出。
+装载规则（`kb-load.ts`）：全档一条时间线，近似页每一版在其生效时间写入，步骤事件在 `e.at` 或所在步的 `at` 写入；同一时刻先近似页，再按链路文件、页面、版本、步内顺序；写入时钟等于事件时间；`claim` 的 `origin` 为 `source`，`cite` 取证据版本里含引文的行，`subject` 冲突组（c05–c07）为组号、其余为"组号/证据页面"；同一步里被 `correct` 指向的 `claim` 不单独写，由一次 `correct` 连同替代论断写入；`delete` 取事件里的生效时间；`rebuild` 调 `rebuildIndex()`。每组另加一条主体 `someone-else` 的来源和论断，uri 为 `private/<该组第一个页面>`（共享来源不能与某个主体自己的来源同名，产品拒绝这种写入），正文带唯一标记串 `KBMARK-<组号>-…`；`kb-checks.ts` 每题再按这个 uri 检索一次，并扫所有输出。历史题按答题规则在其页面内检索：`uri` 取期望引用的页面，没有期望引用时取该组唯一的页面。
 
