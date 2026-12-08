@@ -1,6 +1,6 @@
 # #01 插件生命周期评测（TC-01-01 ~ 05 复跑手册）
 
-给测试团队复跑 #01 基线（arm A = develop bb4b55ad6）或修复分支（arm B）用。基线报告：飞书《Baseline评测报告_#01_插件生命周期》。
+给测试团队复跑 #01 基线（当前验收 arm A = develop 94e65de5c）或修复分支（arm B）用。基线报告：飞书《Baseline评测报告_#01_插件生命周期》。
 
 - 只用离线 demo 模型（脚本化适配器），不调网络模型，不需要任何 Key、账号或 GPU。
 - 每个 run 在系统临时目录下建一个全新测试根和独立 daemon，跑完停 daemon、删目录（出错或带 `--keep` 时保留）。不碰 `~/.agh`。
@@ -40,6 +40,24 @@ RESTART=1 node --import tsx tools/plugin-eval/probes/revert-after-restart.ts
 1. 从本分支切一条 `diag/eval01-<名字>` 分支，把文件复制到 `.github/workflows/diag-eval01.yml` 并推送；
 2. 矩阵跑 ubuntu-latest 和 windows-latest 两个 job，产物里是与本机相同的 `runs/`、`summary.*`；
 3. 下载产物后**删掉这条 diag 分支**。
+
+### A/B runner
+
+A and B use independently prepared product checkouts. Use the same runner checkout and its declared toolchain for both.
+
+```sh
+node tools/plugin-eval/build-arm.mjs ../arm-a
+node tools/plugin-eval/build-arm.mjs ../arm-b
+AGNES_EVAL01_PRODUCT=../arm-a node --import tsx tools/plugin-eval/run.ts --out out/a --k 1
+AGNES_EVAL01_PRODUCT=../arm-b node --import tsx tools/plugin-eval/run.ts --out out/b --k 1
+node --import tsx tools/plugin-eval/acceptance.ts out/a out/b out/acceptance.md
+```
+
+These binaries are for isolated evaluation. The build helper temporarily inserts the single-session
+close hook, restores the source after building, and leaves the hook only in the local build output.
+The hook accepts a request for one registered session in the test daemon's private home. In the
+memory scenario it confirms that the selected provider leaves the same worker before retrying disable.
+The coverage and evidence for each arm are kept in separate output directories.
 
 ## 4. 结果与 TC 的对应
 

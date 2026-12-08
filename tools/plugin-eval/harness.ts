@@ -102,6 +102,7 @@ export class Run {
 
   async cli(name: string, args: string[]): Promise<CliResult> {
     const result = name === 'daemon start' ? await this.root.start() : await this.root.cli(args)
+    if (result.code === 124) this.infra.push(`CLI timed out: ${name}`)
     this.steps.push({
       name,
       code: result.code,

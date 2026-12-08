@@ -3,13 +3,14 @@
 // SDK with an explicit in-memory journal (plan G11). The daemon is started and stopped through the CLI.
 import { execFile, execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { createClient, memoryJournal } from '../../packages/sdk/src/index.node.ts'
 
 export const REPO = resolve(import.meta.dirname, '../..')
-export const ENTRY = join(REPO, 'packages/cli/dist/local/agnes.mjs')
+export const PRODUCT_REPO = resolve(process.env.AGNES_EVAL01_PRODUCT ?? REPO)
+export const ENTRY = join(PRODUCT_REPO, 'packages/cli/dist/local/agnes.mjs')
 export const PROFILE = 'local-dev'
 /** The real system temp dir, captured before any child env is built. */
 export const REAL_TMP = tmpdir()
@@ -70,6 +71,7 @@ export class Root {
   readonly env: Record<string, string>
   readonly log: CliResult[] = []
   private client: Client | undefined
+  private readonly closeNonce = randomUUID().replaceAll('-', '')
   daemonPids = new Set<number>()
 
   /** `userHome` is the fake $HOME shared by a run (it holds the browser cache, see report). */
@@ -98,6 +100,7 @@ export class Root {
       AGH_TELEMETRY_DISABLED: '1',
       AGH_HOME: this.home,
       AGNES_PROFILE: PROFILE,
+      AGNES_EVAL01_CLOSE_NONCE: this.closeNonce,
       ...(process.platform === 'win32'
         ? {
             SystemRoot: process.env.SystemRoot ?? '',
@@ -204,6 +207,25 @@ export class Root {
     await client.initialize()
     this.client = client
     return client
+  }
+
+  async closeEvalSession(sessionId: string, waitForProvider = true): Promise<void> {
+    const directory = join(this.home, 'eval01-control')
+    mkdirSync(directory, { recursive: true, mode: 0o700 })
+    const request = join(directory, this.closeNonce + '.request')
+    const response = join(directory, this.closeNonce + '.response')
+    writeFileSync(request + '.tmp', JSON.stringify({ sessionId, waitForProvider }), { mode: 0o600 })
+    renameSync(request + '.tmp', request)
+    const deadline = Date.now() + 85_000
+    while (Date.now() < deadline) {
+      if (existsSync(response)) {
+        const result = JSON.parse(readFileSync(response, 'utf8')) as { sessionId: string; drained: boolean }
+        if (result.sessionId === sessionId && result.drained) return
+        throw new Error('The tested provider stayed active after closing the session')
+      }
+      await new Promise((done) => setTimeout(done, 100))
+    }
+    throw new Error('The isolated daemon did not close the test session')
   }
 
   async disconnect(): Promise<void> {

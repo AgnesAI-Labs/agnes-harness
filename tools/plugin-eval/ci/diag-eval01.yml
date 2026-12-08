@@ -7,6 +7,11 @@ on:
   push:
     branches: ['diag/eval01-*']
   workflow_dispatch:
+    inputs:
+      arm_b:
+        description: Product branch or SHA for arm B
+        default: fix/01-plugin-lifecycle
+        type: string
 permissions:
   contents: read
 # Same as ci-local.yml: the Linux local build checks native helpers against the glibc 2.28 baseline.
@@ -25,6 +30,12 @@ jobs:
       - name: preserve repository line endings
         run: git config --global core.autocrlf false
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: { ref: 94e65de5c0660fc30224434e91af50b7b700f9b7, path: arm-a }
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ inputs.arm_b || 'fix/01-plugin-lifecycle' }}
+          path: arm-b
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with: { node-version-file: .node-version, cache: pnpm }
@@ -44,13 +55,22 @@ jobs:
       # (packages/*/dist/native); build:local only builds the copies inside dist/local.
       - run: pnpm --filter @agnes/host build:native
       - run: pnpm --filter @agnes/system-node build:native
-      - run: pnpm --filter @agnes/cli build:local
-      - name: run the matrix and TC-01-01..05
+      - name: Build and evaluate both product arms
         shell: bash
         run: |
+          set -euo pipefail
           out="$RUNNER_TEMP/plugin-eval-${{ runner.os }}"
-          mkdir -p "$out"
-          node --import tsx tools/plugin-eval/run.ts --k ${{ matrix.k }} --out "$out" ${{ matrix.only && format('--only "{0}"', matrix.only) || '' }} 2>&1 | tee "$out/console.log"
+          for arm in a b; do
+            product="$PWD/arm-$arm"
+            pnpm --dir "$product" install --frozen-lockfile --ignore-scripts
+            node tools/plugin-eval/build-arm.mjs "$product"
+            mkdir -p "$out/$arm"
+            export AGNES_EVAL01_PRODUCT="$product"
+            node --import tsx tools/plugin-eval/run.ts --k ${{ matrix.k }} --out "$out/$arm" 2>&1 | tee "$out/$arm/console.log"
+            RESTART=1 PROBE_OUT="$out/$arm/restart-probe.json" node --import tsx tools/plugin-eval/probes/revert-after-restart.ts
+            PROBE_OUT="$out/$arm/manual-probes.json" node --import tsx tools/plugin-eval/probes/manual.ts
+          done
+          node --import tsx tools/plugin-eval/acceptance.ts "$out/a" "$out/b" "$out/acceptance.md"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:

@@ -13,7 +13,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync
 import { arch, platform, release } from 'node:os'
 import { join, resolve } from 'node:path'
 import { gzipSync } from 'node:zlib'
-import { newRunBase, REAL_TMP, REPO } from './driver.ts'
+import { newRunBase, PRODUCT_REPO, REAL_TMP, REPO } from './driver.ts'
 import { writeSummary } from './report.ts'
 import { type Context, listAll } from './scenarios.ts'
 
@@ -37,26 +37,31 @@ const whitelist = existsSync(whitelistFile)
   : []
 
 mkdirSync(join(out, 'runs'), { recursive: true })
-const git = (args: string[]) => {
+const git = (args: string[], cwd = PRODUCT_REPO) => {
   try {
-    return execFileSync('git', args, { cwd: REPO, encoding: 'utf8' }).trim()
+    return execFileSync('git', args, { cwd, encoding: 'utf8' }).trim()
   } catch {
     return 'unknown'
   }
 }
-const evalFiles = readdirSync(join(REPO, 'tools/plugin-eval')).filter(
-  (f) => f.endsWith('.ts') || f.endsWith('.json'),
-)
+const evalRoot = join(REPO, 'tools/plugin-eval')
+const evalFiles = [
+  ...readdirSync(evalRoot),
+  ...readdirSync(join(evalRoot, 'probes')).map((name) => 'probes/' + name),
+]
+  .filter((f) => f.endsWith('.ts') || f.endsWith('.mjs') || f.endsWith('.json'))
+  .sort()
 const frozen = Object.fromEntries(
   evalFiles.map((f) => [
     f,
     createHash('sha256')
-      .update(readFileSync(join(REPO, 'tools/plugin-eval', f)))
+      .update(readFileSync(join(evalRoot, f)))
       .digest('hex'),
   ]),
 )
 const meta = {
   commit: git(['rev-parse', 'HEAD']),
+  runnerCommit: git(['rev-parse', 'HEAD'], REPO),
   // Dirty when anything outside tools/plugin-eval (the evaluated product) differs from the commit.
   productDirty: git(['status', '--porcelain', '--', '.', ':!tools/plugin-eval']) !== '',
   os: `${platform()} ${release()} ${arch()}`,
@@ -67,7 +72,18 @@ const meta = {
   frozen,
   whitelist: whitelistFile,
 }
-writeFileSync(join(out, 'meta.json'), `${JSON.stringify(meta, null, 2)}\n`)
+const metaPath = join(out, 'meta.json')
+if (existsSync(metaPath)) {
+  const previous = JSON.parse(readFileSync(metaPath, 'utf8')) as typeof meta
+  if (
+    previous.commit !== meta.commit ||
+    previous.runnerCommit !== meta.runnerCommit ||
+    previous.k !== meta.k ||
+    JSON.stringify(previous.frozen) !== JSON.stringify(meta.frozen)
+  )
+    throw new Error('Use a new output directory when product, runner, or k changes')
+}
+writeFileSync(metaPath, `${JSON.stringify(meta, null, 2)}\n`)
 
 const base = newRunBase()
 const ctx: Context = { base, userHome, keep, whitelist }
@@ -82,7 +98,12 @@ for (let rep = 1; rep <= k; rep++) {
     }
     const t = Date.now()
     process.stdout.write(`run ${s.id} k${rep} ... `)
-    const record = await s.run(ctx)
+    let record = await s.run(ctx)
+    if (record.counters.infraFailures > 0) {
+      mkdirSync(join(out, 'attempts'), { recursive: true })
+      writeFileSync(join(out, 'attempts', `${s.id}.k${rep}.json`), JSON.stringify(record) + '\n')
+      record = await s.run(ctx)
+    }
     // Raw CLI exports are large; they go to one archive next to the runs, the run file keeps the
     // normalized view the counters use.
     const { rawExports, ...kept } = record as typeof record & { rawExports?: unknown }
