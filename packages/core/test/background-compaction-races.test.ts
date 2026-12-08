@@ -1,0 +1,231 @@
+import { withPhase } from '@agnes/core-common/step/op-state'
+import { expect, it, vi } from 'vitest'
+import { acceptedThreshold, checkpointRoutine } from '../src/execution/turn/gate.js'
+import { backgroundCompaction } from '../src/loop/background-compaction.js'
+import { recoverSummaryReceipts } from '../src/loop/late-receipt.js'
+import { CompactionRunner } from '../src/step/compaction-runner.js'
+import { admissionHistoryReady } from '../src/step/input-admission.js'
+import { barrier, cleanup, fixture, pressure, prompt, run } from './background-compaction-fixture.js'
+
+it('direct foreground abort synchronously stops a frozen job and wakes every waiter', async () => {
+  const f = await fixture()
+  const entered = barrier(),
+    release = barrier()
+  let jobSignal: AbortSignal | undefined
+  f.producer.freeze = async (_s, _source, _cut, signal) => {
+    jobSignal = signal
+    entered.release()
+    await release.promise
+    return null
+  }
+  f.startJob()
+  await entered.promise
+  const waiters = Promise.all([f.policy.wait(), f.policy.wait()])
+  f.s.ac.abort()
+  await waiters
+  expect({ waiterAwake: true, jobAborted: jobSignal?.aborted }).toEqual({
+    waiterAwake: true,
+    jobAborted: true,
+  })
+  release.release()
+  await f.drain()
+  expect(await f.s.scan({ type: 'x/core/compaction-attempt', limit: 2 })).toEqual([])
+})
+
+it('accounts for the committed replacement when abort occurs after the storage commit check', async () => {
+  const f = await fixture()
+  f.startJob()
+  await f.started.promise
+  f.reply.release()
+  await f.policy.wait()
+  const entered = barrier(),
+    release = barrier()
+  const write = f.storage.commit.bind(f.storage)
+  vi.spyOn(f.storage, 'commit').mockImplementation(async (key, tx) => {
+    if (tx.events.some((r) => r.type === 'x/core/context-summary')) {
+      entered.release()
+      await release.promise
+    }
+    return write(key, tx)
+  })
+  const result = f.policy.apply()
+  await entered.promise
+  f.s.ac.abort()
+  expect(f.policy.observe()).toEqual({ state: 'empty' })
+  release.release()
+  expect(await result).toMatchObject({ kind: 'applied' })
+  await f.drain()
+  expect(await f.s.scan({ type: 'x/core/compaction-disposition', limit: 5 })).toMatchObject([
+    { data: { reason: 'adopted' } },
+  ])
+})
+
+it.each([false, true])(
+  'charges one successful overflow takeover before a second real overflow (reopen %s)',
+  async (reopen) => {
+    const f = await fixture({ repeatOverflow: true, material: 'Keep original constraint.' })
+    const engine = new CompactionRunner({
+      engine: {
+        shouldCompact: () => false,
+        async compact(input, { model }) {
+          const range = [input.conversation[0]!.seq, input.conversation[1]!.seq] as const
+          const text = await model.summarize({
+            range,
+            system: 'Summarize.',
+            instruction: 'Keep the fact.',
+            maxTokens: 128,
+          })
+          return { kind: 'replacement', mode: 'summary', range, text }
+        },
+      },
+      onCompact: async () => {},
+    })
+    const stages = vi.spyOn(f.s.d.logger, 'debug')
+    f.s.compaction = engine
+    while (f.s.op()?.phase.kind !== 'compaction') expect((await f.s.step()).phase).not.toBe('terminal')
+    const result = await f.s.runCompaction()
+    expect(result, JSON.stringify(f.s.op()?.phase)).toMatchObject({ phase: 'checkpoint' })
+    expect(await f.summaries()).toHaveLength(1)
+    const takeover = stages.mock.calls.filter(
+      ([name, fields]) => name === 'compaction stage' && (fields as { stage?: string })?.stage === 'takeover',
+    )
+    expect(takeover.map(([, fields]) => (fields as { edge?: string })?.edge)).toEqual(['start', 'end'])
+    let s = f.s
+    if (reopen) {
+      await s.close()
+      s = (await f.open()).session
+      cleanup.push(() => s.close())
+      s.compaction = engine
+    }
+    expect((await run(s)).reason).toBe('error')
+    expect(await s.scan({ type: 'x/core/compaction-takeover', limit: 5 })).toHaveLength(1)
+    expect(await s.scan({ type: 'x/core/compaction-attempt', limit: 5 })).toHaveLength(1)
+    expect(f.wires.map((w) => w.kind)).toEqual(['inference', 'inference', 'summary', 'inference'])
+  },
+)
+
+it('writes physical terminal usage before a stalled drain and recovers it after close', async () => {
+  const f = await fixture({ holdDrain: true })
+  f.startJob()
+  await f.started.promise
+  const closed = f.s.close()
+  f.reply.release()
+  await closed
+  const { session } = await f.open()
+  cleanup.push(() => session.close())
+  await recoverSummaryReceipts(session, session.lastSeq)
+  expect(await session.scan({ type: 'x/core/compaction-usage', limit: 3 })).toMatchObject([
+    { data: { attemptId: 'physical-2', inputTotal: 10, output: 5, account: 'fixture' } },
+  ])
+  expect(f.policy.pending.size).toBeGreaterThan(0)
+  f.physical.release()
+  await f.drain()
+})
+
+it('restores consumed identities before issuing a new ticket', async () => {
+  const f = await fixture()
+  const [row] = await f.s.scan({ type: 'inbox', fromSeq: 1, limit: 1 })
+  await f.s.close()
+  const { session: s } = await f.open()
+  cleanup.push(() => s.close())
+  // Resume this still-open op, then register a new background ticket.
+  await s.run({ until: 'turn-end', signal: new AbortController().signal })
+  await s.enqueue('next-turn', prompt('next'))
+  await s.acceptInput()
+  await admissionHistoryReady(s)
+  const policy = backgroundCompaction(s)
+  policy.producer = f.producer
+  policy.start(pressure, true)
+  await f.started.promise
+  f.reply.release()
+  await policy.wait()
+  const stamp = s.admittedInputStamp
+  await s.append([s.ev('inbox', row!.data, { register: 'inbox' })])
+  expect(s.admittedInputStamp).toBe(stamp)
+  expect(policy.observe().state).toBe('ready')
+  await s.append([s.ev('inbox', { items: [] }, { register: 'inbox' })])
+  await s.enqueue('next-step', prompt('new'))
+  expect(s.admittedInputStamp).toBe(stamp + 1)
+  expect(policy.observe().state).toBe('empty')
+})
+
+it('carries the threshold decision through the durable transition for the null-plan consumer', async () => {
+  const f = await fixture()
+  f.producer.strictThreshold = false
+  const threshold = vi
+    .fn(() => true)
+    .mockImplementationOnce(() => true)
+    .mockImplementation(() => false)
+  const noRange = vi.fn(async () => null)
+  // Exercise the runner's real null-plan path with the consumption seam owned by W2.
+  f.s.compaction = new CompactionRunner({
+    engine: {
+      shouldCompact: () => acceptedThreshold(f.s, f.s.op()!.phase) || threshold(),
+      compact: noRange,
+    },
+    onCompact: async () => {},
+  })
+  expect(await Promise.all([checkpointRoutine(f.s), checkpointRoutine(f.s)])).toEqual([
+    { phase: 'compaction' },
+    { phase: 'compaction' },
+  ])
+  const phase = f.s.op()!.phase
+  expect(acceptedThreshold(f.s, phase)).toBe(true)
+  expect(await f.s.runCompaction()).toEqual({ phase: 'checkpoint' })
+  expect(noRange).toHaveBeenCalledOnce()
+  expect(threshold).toHaveBeenCalledTimes(1)
+})
+
+it('returns to a claimable checkpoint when steer B arrives after claiming steer A', async () => {
+  const f = await fixture({ material: 'A previously completed finding. '.repeat(200) })
+  await f.s.enqueue('next-step', prompt('steer A'))
+  await checkpointRoutine(f.s)
+  expect(f.s.op()?.phase).toMatchObject({ kind: 'checkpoint', skipInboxOnce: true })
+  f.startJob()
+  await f.started.promise
+  f.s.preset.model.contextWindow = { primary: 1 }
+  const entered = barrier()
+  const wait = f.policy.wait.bind(f.policy)
+  vi.spyOn(f.policy, 'wait').mockImplementation(() => {
+    entered.release()
+    return wait()
+  })
+  const running = checkpointRoutine(f.s)
+  await entered.promise
+  await f.s.enqueue('next-step', prompt('steer B'))
+  expect(await running).toEqual({ phase: 'checkpoint' })
+  f.reply.release()
+  await f.drain()
+  await checkpointRoutine(f.s)
+  expect(JSON.stringify(f.s.surface())).toContain('steer B')
+  f.s.preset.model.contextWindow = { primary: 10000 }
+  f.count.mockImplementationOnce(async (w) => ({
+    source: 'provider',
+    tokens: 10001,
+    boundHash: w.derivedHash,
+  }))
+  let frozenSteer: number | undefined
+  f.s.compaction = new CompactionRunner({
+    engine: {
+      shouldCompact: () => false,
+      async compact(input, { model }) {
+        frozenSteer = input.conversation.findLast((n) => JSON.stringify(n.data).includes('steer B'))?.seq
+        const range = [input.conversation[0]!.seq, input.conversation[1]!.seq] as const
+        const text = await model.summarize({
+          range,
+          system: 'Summarize.',
+          instruction: 'Keep the finding.',
+          maxTokens: 128,
+        })
+        return { kind: 'replacement', mode: 'summary', range, text }
+      },
+    },
+    onCompact: async () => {},
+  })
+  expect(await checkpointRoutine(f.s)).toEqual({ phase: 'compaction' })
+  await f.s.runCompaction()
+  const steering = f.s.surface().findLast((n) => JSON.stringify(n.event.data).includes('steer B'))
+  expect(frozenSteer).toBe(steering!.seq)
+  expect((await run(f.s)).reason).toBe('completed')
+  expect(JSON.stringify(f.wires.at(-1)?.messages)).toContain('steer B')
+})

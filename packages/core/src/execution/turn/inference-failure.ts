@@ -1,6 +1,8 @@
 import { type OpStateObj, withPhase } from '@agnes/core-common/step/op-state'
 import type { EventInput } from '@agnes/core-common/types'
 import type { InferenceEvent } from '@agnes/protocol'
+import { compactionGate, installedCompaction } from '../../loop/background-compaction.js'
+import { claimedCompaction } from '../../loop/late-receipt.js'
 import type { SessionImpl, StepOutcome } from '../../step/session.js'
 import type { ModelExecution } from '../model-execution.js'
 
@@ -58,8 +60,37 @@ export async function settleInferenceFailure(
     s.preset.compaction.enabled &&
     s.compaction.onOverflow() === 'compaction'
   ) {
+    const trigger = cur.meta.triggerSeq
+    const policy = installedCompaction(s)
+    const prior = await claimedCompaction(s, trigger)
+    const decision = compactionGate(
+      {
+        input: 0,
+        window: 0,
+        reserve: 0,
+        providerOverflow: true,
+        cancelled: s.ac.signal.aborted || s.closingOrClosed || s.op()?.control.status === 'cancel_requested',
+        safeRange: !prior,
+      },
+      policy?.observe() ?? { state: 'empty' },
+    )
+    if (decision.choice !== 'takeover' || (policy && !policy.takeover(trigger))) {
+      await execution.commit(
+        [...execution.rows('error', true), stepEnd],
+        withPhase(cur, {
+          kind: 'failure_drain',
+          error: { code: error.code, message: error.message },
+          provenance: { kind: 'inference' },
+        }),
+      )
+      return { phase: 'failure_drain' }
+    }
     await execution.commit(
-      [...execution.rows('error', true), stepEnd],
+      [
+        ...execution.rows('error', true),
+        stepEnd,
+        s.ev('x/core/compaction-takeover', { trigger, reason: 'provider-overflow' }, { ignorable: true }),
+      ],
       withPhase(cur, {
         kind: 'compaction',
         reason: 'overflow',

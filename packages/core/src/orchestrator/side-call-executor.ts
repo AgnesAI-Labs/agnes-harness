@@ -49,6 +49,8 @@ export type SideCallExecutionSource = Readonly<{
   endSeq: number
   lastAssistantSeq: number
   budgetCap: number | null
+  takeoverCredits?: number
+  inheritedPath?: { rootTaskId: string; scopeIds: readonly string[] }
   treeBudgetCap: number | null
   hard: boolean
 }>
@@ -60,6 +62,7 @@ export type IndependentSideCallExecution = {
     current(): void
     attempted(id: string): void
     evidence(value: SummaryEvidence): void
+    terminal(value: SummaryEvidence): void
   }
   retainTransport?: (work: Promise<void>) => void
 }
@@ -278,6 +281,44 @@ export async function executeSideCall(
   if (binding.compaction && !history)
     throw new CoreError('E_ENVELOPE', 'paid compaction requires a bound history snapshot')
   bindWire(plan.request, history, independent?.compaction?.current)
+  let verifiedInput = prepared.estimate.inputTokens
+  if (independent?.compaction) {
+    const wire = plan.request
+    const physical = prepared.estimate.contextWindow
+    const window = Math.min(physical ?? Infinity, s.preset.model.contextWindow?.compaction ?? Infinity)
+    const reserve = wire.sampling?.maxTokens
+    if (
+      !Number.isSafeInteger(physical) ||
+      !Number.isSafeInteger(window) ||
+      window <= 0 ||
+      !Number.isSafeInteger(reserve) ||
+      reserve === undefined ||
+      reserve <= 0
+    )
+      throw new CoreError('E_BUDGET', 'summary input or output window is unknown')
+    const bytes = new TextEncoder().encode(
+      JSON.stringify({
+        system: wire.system,
+        messages: wire.messages,
+        tools: wire.tools,
+      }),
+    ).byteLength
+    verifiedInput = bytes
+    if (bytes + reserve > window) {
+      const count = await s.d.provider.count?.(wire, { signal })
+      independent.compaction.current()
+      if (
+        !count ||
+        count.source === 'unsupported' ||
+        count.boundHash !== wire.derivedHash ||
+        !Number.isSafeInteger(count.tokens) ||
+        count.tokens < 0 ||
+        count.tokens + reserve > window
+      )
+        throw new CoreError('E_BUDGET', 'final summary wire exceeds its input and output window')
+      verifiedInput = count.tokens
+    }
+  }
   const { invocationId, estimate } = prepared
   const projected = estimate.projectedCredits
   if (independent ? independent.ledgerFailed : s.turn?.ledgerFailed)
@@ -287,22 +328,34 @@ export async function executeSideCall(
   // An unpriced estimate cannot be shown to fit a cap, so it is refused when one is set.
   if (cap !== null && (projected === null || projected > cap)) return refused(invocationId, 'budget')
   const reserved =
-    independent?.source.treeBudgetCap === null
+    independent && !independent.compaction && independent.source.treeBudgetCap === null
       ? { status: 'unreserved' as const }
       : await reserveTreeBudgetHandle(
           s,
           projected ?? Number.POSITIVE_INFINITY,
           prepared.target,
           { effectId: binding.effectId, requestHash: binding.auditBindingHash },
-          estimate.inputTokens,
-          independent
+          verifiedInput,
+          independent && !independent.compaction
             ? {
                 rootTaskId: `${s.key}:${s.lane}:${independent.source.startSeq}`,
-                rootCredits: independent.source.treeBudgetCap ?? undefined,
+                ...(independent.source.treeBudgetCap === null
+                  ? {}
+                  : { rootCredits: independent.source.treeBudgetCap }),
               }
-            : {},
+            : independent?.source.inheritedPath
+              ? { inheritedPath: independent.source.inheritedPath }
+              : {},
         )
   if (reserved.status === 'blocked' || reserved.status === 'terminal') return refused(invocationId, 'budget')
+  if (
+    independent?.source.inheritedPath &&
+    (reserved.status !== 'reserved' ||
+      reserved.handle.rootTaskId !== independent.source.inheritedPath.rootTaskId)
+  ) {
+    if (reserved.status === 'reserved') await releaseTreeReservationHandle(s, reserved.handle)
+    return refused(invocationId, 'budget')
+  }
   const hold = reserved.status === 'reserved' ? reserved.handle : undefined
   if (signal.aborted || s.ac.signal.aborted) {
     if (hold) await releaseTreeReservationHandle(s, hold)
@@ -310,6 +363,7 @@ export async function executeSideCall(
   }
   let intentSeq: Seq
   try {
+    independent?.compaction?.current()
     intentSeq = await effects.begin(binding, audit)
   } catch (error) {
     if (hold) await releaseTreeReservationHandle(s, hold)
@@ -322,10 +376,11 @@ function paidTransport(
   s: SessionImpl,
   binding: SideCallEffectBinding,
   quote: number | null,
+  hold: TreeReservationHandle | undefined,
   independent?: IndependentSideCallExecution,
 ) {
-  const evidence = new SummaryEvidence()
   const context = independent?.compaction
+  const evidence = new SummaryEvidence(context?.terminal)
   const drains: Promise<void>[] = []
   let refusal: unknown
   context?.evidence(evidence)
@@ -339,6 +394,7 @@ function paidTransport(
           )
           guard = await speculativeSpend(s, binding.compaction!.logicalId, context.current, {
             credits: quote,
+            takeover: independent.source.takeoverCredits ?? 0,
             cap: caps.length ? Math.min(...caps) : null,
           })
         }
@@ -348,6 +404,12 @@ function paidTransport(
           binding.compaction!,
           attempt,
           guard?.check,
+          hold && {
+            permitId: hold.permitId,
+            writerGeneration: hold.writerGeneration,
+            requestHash: hold.requestHash,
+            rootTaskId: hold.rootTaskId,
+          },
         )
         evidence.dispatched(attempt, release)
         context?.attempted(attempt.attemptId)
@@ -401,7 +463,7 @@ async function dispatch(
   const projected = prepared.estimate.projectedCredits
   const adapter = prepared.adapter
   const seen: Observed = { text: '', done: false }
-  const paid = binding.compaction ? paidTransport(s, binding, projected, independent) : undefined
+  const paid = binding.compaction ? paidTransport(s, binding, projected, hold, independent) : undefined
   const evidence = paid?.evidence
   const reasons: string[] = []
   let toolCall = false,
@@ -452,13 +514,14 @@ async function dispatch(
     purpose: 'side-call',
     unobserved: { inputTokens: audit.inputTokens, ...(projected === null ? {} : { credits: projected }) },
     settleTreeBudget: async (credits, costSeq) => {
+      if (independent?.compaction && evidence?.hasAttempt) return
       if (hold) await settleHold(s, hold, credits, costSeq, spendSource ?? usageSource())
     },
     outcomeFromCaller: true,
     retry: false,
     replaceable: false,
     extraCostFields: audited,
-    write: (events) => effects.write(events, evidence),
+    write: (events) => effects.write(events, independent?.compaction ? undefined : evidence),
   })
   let deadline = false
   // Core's own timer, not the adapter, ends a call at its deadline.

@@ -1,5 +1,5 @@
 import { CoreError, type Seq } from '@agnes/core-common/types'
-import { scanAll } from '@agnes/core-ledger/log/scan-pages'
+import { scanAll, scanPages } from '@agnes/core-ledger/log/scan-pages'
 import type { Inbox, InboxItem } from '@agnes/core-ledger/reduce/shapes'
 import type { Actor, ContentBlock } from '@agnes/protocol'
 import { MAX_FRAME_BYTES, modelImageInputError, validateAgainst } from '@agnes/protocol'
@@ -15,11 +15,35 @@ const encoder = new TextEncoder()
 
 /** Observe the committed inbox under the ledger drain, including direct admissions.
  * Claims, reordering, withdrawal and consumption keep the existing item identity. */
+const admissionHistory = new WeakMap<SessionImpl, Promise<void>>()
+export async function admissionHistoryReady(s: SessionImpl) {
+  await admissionHistory.get(s)
+}
+
 export function observeInputAdmission(s: SessionImpl) {
   const seen = new Set(((s.latest('inbox') as Inbox | null)?.items ?? []).map((item) => item.itemId))
+  const cut = s.lastSeq
+  if (cut > 0) {
+    const restored = (async () => {
+      await s.d.log.fullVerified()
+      for await (const page of scanPages((q) => s.d.log.scan(q), {
+        type: 'inbox',
+        lane: s.lane,
+        fromSeq: (s.d.log.parent?.boundarySeq ?? 0) + 1,
+        toSeq: cut,
+      })) {
+        for (const row of page) {
+          if (row.origin !== 'system' || row.trust !== 'trusted') continue
+          for (const item of (row.data as Inbox | null)?.items ?? []) seen.add(item.itemId)
+        }
+      }
+    })()
+    admissionHistory.set(s, restored)
+    void restored.catch(() => {})
+  }
   return s.d.log.observeCommitted(['inbox'], (rows) => {
     for (const row of rows)
-      if (row.lane === s.lane)
+      if (row.lane === s.lane && row.origin === 'system' && row.trust === 'trusted')
         for (const item of (row.data as Inbox | null)?.items ?? []) {
           if (seen.has(item.itemId)) continue
           seen.add(item.itemId)

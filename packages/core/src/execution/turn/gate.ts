@@ -5,7 +5,18 @@ import type { VerifierVerdict } from '@agnes/core-effects/effects/seams'
 import { scanAll } from '@agnes/core-ledger/log/scan-pages'
 import type { BudgetState, Inbox, PlanItems, RepairDecision } from '@agnes/core-ledger/reduce/shapes'
 import { minimumContextBudget } from '@agnes/protocol'
-import { compactionGate, installedCompaction, type Pressure } from '../../loop/background-compaction.js'
+import { compactionGate, installedCompaction } from '../../loop/background-compaction.js'
+import { bindStrictPrimaryWire } from '../../loop/background-primary-wire.js'
+import {
+  cleared,
+  compactionBudget,
+  reclaimCheckpoint,
+  stopCompactionBudget,
+  thresholdCheckpoint,
+} from '../../loop/background-threshold.js'
+
+export { acceptedThreshold } from '../../loop/background-threshold.js'
+
 import { quoteBudget } from '../../step/calibrate.js'
 import { finishAborted } from '../../step/control.js'
 import { claimFrom } from '../../step/inbox.js'
@@ -515,12 +526,6 @@ export async function stopGate(s: SessionImpl, resume: GateResume = 'continue'):
   return { phase: 'checkpoint' }
 }
 
-/**
- * `resumeAfter` is stored as JSON, and `undefined` is not a JSON value: clearing the one-shot flag
- * means deleting the key, not assigning `undefined` to it, or the envelope refuses the row.
- */
-const cleared = ({ skipInboxOnce: _once, ...rest }: CheckpointPhase): CheckpointPhase => rest
-
 async function claimCheckpointInbox(s: SessionImpl, inbox: Inbox | undefined) {
   if (!s.d.segments?.Inbox) return claimFrom(inbox, 'next-step')
   const builtin = claimFrom(inbox, 'next-step')
@@ -551,136 +556,29 @@ async function claimCheckpointInbox(s: SessionImpl, inbox: Inbox | undefined) {
   }
 }
 
-function compactionBudget(s: SessionImpl) {
-  return !(s.turn?.hardBudgetCap !== undefined && s.turnBudgetCap() === 0)
+export function checkStrictPrimarySend(s: SessionImpl, wire: import('@agnes/protocol').RequestBody) {
+  if (installedCompaction(s)?.producer?.strictThreshold) bindStrictPrimaryWire(s, wire)
 }
 
-async function stopCompactionBudget(s: SessionImpl): Promise<StepOutcome> {
-  installedCompaction(s)?.revoke('budget', 'failed')
-  await s.endTurn('budget', {
-    error: { code: 'BUDGET_EXCEEDED', message: 'The turn budget cannot fund compaction.' },
-  })
-  return { phase: 'terminal', reason: 'budget' }
+const checkpoints = new WeakMap<object, Promise<StepOutcome>>()
+export function checkpointRoutine(s: SessionImpl): Promise<StepOutcome> {
+  const scope = s.loopScope
+  let active = checkpoints.get(scope)
+  if (!active) {
+    active = runCheckpoint(s).finally(() => checkpoints.delete(scope))
+    checkpoints.set(scope, active)
+  }
+  return active
 }
 
-async function thresholdCheckpoint(
-  s: SessionImpl,
-  op: OpStateObj,
-  ph: CheckpointPhase,
-): Promise<StepOutcome | undefined> {
-  const { route, model } = resolveModel(s, 'primary')
-  const contextWindow = contextWindowFor(s, route, model)
-  const { reserveTokens } = compactionSettingsFor(s, contextWindow)
-  const policy = installedCompaction(s)
-  const cache = lastCacheHint(s)
-  const pressure: Pressure = {
-    input: compactionTriggerTokens(s),
-    window: contextWindow,
-    reserve: reserveTokens,
-  }
-  const cancelled = () =>
-    s.closingOrClosed ||
-    s.ac.signal.aborted ||
-    s.op()?.control.status === 'cancel_requested' ||
-    !!policy?.cancelled(op.meta.triggerSeq)
-  if (cancelled()) return s.closingOrClosed ? { phase: 'terminal', reason: 'aborted' } : finishAborted(s)
-  const strict = policy?.producer?.strictThreshold || policy?.takeoverUnresolved(ph.triggerSeq)
-  const held =
-    !strict && s.compaction.suspended?.(op.meta.turn) === true && !nearlyFull(s, contextWindow, reserveTokens)
-  const threshold = strict
-    ? undefined
-    : !held &&
-      s.compaction.shouldCompact({
-        contextTokens: pressure.input,
-        contextWindow,
-        reserveTokens,
-        ...(cache ? { cache } : {}),
-      })
-  const stamp = s.admittedInputStamp
-  const revision = s.contextAbortRevision
-  const moved = new Error('compaction checkpoint changed')
-  const check = () => {
-    if (
-      cancelled() ||
-      s.admittedInputStamp !== stamp ||
-      s.contextAbortRevision !== revision ||
-      s.op()?.meta.triggerSeq !== op.meta.triggerSeq ||
-      s.op()?.phase.kind !== 'checkpoint'
-    )
-      throw moved
-  }
-  for (;;) {
-    const decision = compactionGate(
-      {
-        ...pressure,
-        ...(threshold === undefined ? {} : { threshold }),
-        cancelled: cancelled() || s.contextAbortRevision !== revision,
-        budget: !policy?.producer || compactionBudget(s),
-        safeRange: !policy?.takeoverUnresolved(ph.triggerSeq),
-      },
-      policy?.poll() ?? { state: 'empty' },
-    )
-    if (decision.choice === 'stop' && decision.reason === 'cancelled')
-      return s.closingOrClosed ? { phase: 'terminal', reason: 'aborted' } : finishAborted(s)
-    if (s.admittedInputStamp !== stamp || s.op()?.phase.kind !== 'checkpoint') return { phase: 'checkpoint' }
-    if (decision.choice === 'continue-original') {
-      if (policy?.takeDegradation()) {
-        const reason = 'Background summary unavailable. The original conversation has been retained.'
-        try {
-          await s.d.log.append(
-            [
-              s.ev('x/core/compaction-failed', { reason }, { ignorable: true }),
-              s.ev('user/message', { kind: 'runtime_context', content: [{ type: 'text', text: reason }] }),
-            ],
-            { commitCheck: check },
-          )
-        } catch (error) {
-          if (error !== moved) throw error
-        }
-        // This notice is part of the next wire. Measure the changed surface before continuing.
-        return { phase: 'checkpoint' }
-      }
-      policy?.start(pressure, ph.continuation === 'need_assistant')
-      return
-    }
-    if (decision.choice === 'await-running') {
-      await policy!.wait()
-      continue
-    }
-    if (decision.choice === 'apply-ready') {
-      if ((await policy!.apply()).kind === 'applied') return { phase: 'checkpoint' }
-      continue
-    }
-    if (decision.choice === 'stop' && decision.reason === 'budget') return stopCompactionBudget(s)
-    if (decision.choice === 'stop' || (policy?.producer && !policy.takeover(ph.triggerSeq))) {
-      await s.endTurn('budget', {
-        error: { code: 'CONTEXT_WINDOW', message: 'Compaction could not retain the required context.' },
-      })
-      return { phase: 'terminal', reason: 'budget' }
-    }
-    try {
-      await s.transition(
-        [],
-        withPhase(op, {
-          kind: 'compaction',
-          reason: 'threshold',
-          resumeAfter: { ...cleared(ph), thresholdCheckedSeq: ph.triggerSeq },
-        }),
-        { commitCheck: check },
-      )
-    } catch (error) {
-      if (error !== moved) throw error
-      return { phase: 'checkpoint' }
-    }
-    return { phase: 'compaction' }
-  }
-}
-
-export async function checkpointRoutine(s: SessionImpl): Promise<StepOutcome> {
+async function runCheckpoint(s: SessionImpl): Promise<StepOutcome> {
   const op = s.op() as OpStateObj
   const ph = op.phase as CheckpointPhase
+  const stamp = s.admittedInputStamp
+  const inbox = s.latest('inbox') as Inbox | undefined
   if (!ph.skipInboxOnce) {
-    const claimed = await claimCheckpointInbox(s, s.latest('inbox') as Inbox | undefined)
+    const claimed = await claimCheckpointInbox(s, inbox)
+    if (stamp !== s.admittedInputStamp) return reclaimCheckpoint(s)
     if (claimed) {
       const item = await s.controls.claim(claimed.item.itemId)
       if (item) return { phase: 'checkpoint' }
@@ -701,30 +599,43 @@ export async function checkpointRoutine(s: SessionImpl): Promise<StepOutcome> {
           !!policy?.cancelled(op.meta.triggerSeq) ||
           op.control.status === 'cancel_requested',
       },
-      policy?.poll() ?? { state: 'empty' },
+      policy?.observe() ?? { state: 'empty' },
     )
     if (gate.choice === 'stop' && gate.reason === 'budget') return stopCompactionBudget(s)
     if (gate.choice === 'stop')
       return s.closingOrClosed ? { phase: 'terminal', reason: 'aborted' } : finishAborted(s)
     policy?.revoke('stale', 'takeover')
     const custom = t.compactionRequested
+    const changed = new Error('new manual checkpoint input')
+    try {
+      await s.transition(
+        [],
+        withPhase(op, {
+          kind: 'compaction',
+          reason: 'requested',
+          resumeAfter: cleared(ph),
+          ...(custom ? { plan: { customInstructions: custom } } : {}),
+        }),
+        {
+          commitCheck() {
+            if (stamp !== s.admittedInputStamp) throw changed
+          },
+        },
+      )
+    } catch (error) {
+      if (error !== changed) throw error
+      return reclaimCheckpoint(s)
+    }
     t.compactionRequested = false
-    await s.transition(
-      [],
-      withPhase(op, {
-        kind: 'compaction',
-        reason: 'requested',
-        resumeAfter: cleared(ph),
-        ...(custom ? { plan: { customInstructions: custom } } : {}),
-      }),
-    )
     return { phase: 'compaction' }
   }
   if (
     s.preset.compaction.enabled &&
-    (ph.thresholdCheckedSeq !== ph.triggerSeq || installedCompaction(s)?.takeoverUnresolved(ph.triggerSeq))
+    (ph.thresholdCheckedSeq !== ph.triggerSeq ||
+      installedCompaction(s)?.producer?.strictThreshold ||
+      installedCompaction(s)?.takeoverUnresolved(ph.triggerSeq))
   ) {
-    const outcome = await thresholdCheckpoint(s, op, ph)
+    const outcome = await thresholdCheckpoint(s, op, ph, stamp)
     if (outcome) return outcome
   }
   if (ph.continuation === 'need_assistant') {
@@ -734,7 +645,18 @@ export async function checkpointRoutine(s: SessionImpl): Promise<StepOutcome> {
     // checkpoint that only returned { phase: 'inference' } would be re-entered forever and the
     // inference segment would never run.
     const cur = s.op() as OpStateObj
-    await s.transition([], withPhase(cur, { kind: 'inference', gen: { status: 'ready', attempt: 0 } }))
+    if (s.admittedInputStamp !== stamp) return reclaimCheckpoint(s)
+    const changed = new Error('new inbox admission')
+    try {
+      await s.transition([], withPhase(cur, { kind: 'inference', gen: { status: 'ready', attempt: 0 } }), {
+        commitCheck() {
+          if (s.admittedInputStamp !== stamp) throw changed
+        },
+      })
+    } catch (error) {
+      if (error !== changed) throw error
+      return reclaimCheckpoint(s)
+    }
     return { phase: 'inference' }
   }
   return stopGate(s)

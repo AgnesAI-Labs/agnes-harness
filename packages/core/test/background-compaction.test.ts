@@ -1,354 +1,23 @@
-import { mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import {
-  type Candidate,
-  type FrozenBasis,
-  ticketId,
-  type VerifiedAuthSnapshot,
-} from '@agnes/core-common/context-pipeline'
-import { defaultIds } from '@agnes/core-common/ids'
+import { type Candidate, ticketId } from '@agnes/core-common/context-pipeline'
 import { sha256Hex } from '@agnes/core-common/request/hash'
-import { createContextAppendAuthority } from '@agnes/core-ledger'
-import { createSqliteStorage } from '@agnes/host-infrastructure/adapters/storage-sqlite'
-import type { Provider, RequestBody } from '@agnes/protocol'
-import { afterEach, expect, it, vi } from 'vitest'
+import { expect, it, vi } from 'vitest'
 import { checkpointRoutine } from '../src/execution/turn/gate.js'
-import { type BackgroundProducer, backgroundCompaction } from '../src/loop/background-compaction.js'
 import { recoverSummaryReceipts, speculativeSpend } from '../src/loop/late-receipt.js'
 import { reservePaidAttempt, SummaryEvidence } from '../src/orchestrator/context-paid-attempt.js'
-import { ToolRegistry } from '../src/registry/tools.js'
 import { freezeContextHistory } from '../src/request/context-history.js'
 import { contextConfigHash } from '../src/step/context-writer.js'
 import type { SessionImpl } from '../src/step/session.js'
-import { sentFor, textTurn, toolTurn } from './helpers/fake-provider.js'
-import { actor, openSession, readTool } from './helpers/open-session.js'
-import { record, SIDE, sideRecord } from './helpers/side-call-session.js'
-
-const pins = {
-  assembly: 'layered',
-  results: 'typed',
-  summary: 'structured-async',
-  refs: 'scoped-v1',
-} as const
-const pressure = { input: 930, window: 1000, reserve: 60 }
-const empty = { state: 'empty' } as const
-const cleanup: (() => Promise<void>)[] = []
-afterEach(async () => {
-  for (const dispose of cleanup.splice(0).reverse()) await dispose()
-})
-const barrier = () => {
-  let release!: () => void
-  const promise = new Promise<void>((resolve) => {
-    release = resolve
-  })
-  return { release, promise }
-}
-const prompt = (text: string) => ({ actor, content: [{ type: 'text' as const, text }] })
-const run = (s: SessionImpl) => s.run({ until: 'turn-end', signal: new AbortController().signal })
-
-function bindCandidate(s: SessionImpl, value: Candidate) {
-  const ticket = value.ticket
-  s.contextWriter.bind(ticket, async () => ({
-    async append(check) {
-      const id = s.d.ids.ulid()
-      const seq = ticket.range.startSeq
-      const rows = await s.transition(
-        [
-          s.ev('x/core/compaction-begin', { range: [seq, seq], tokensBefore: 200 }, { ignorable: true }),
-          s.ev(
-            'assistant/message',
-            { content: [{ type: 'text', text: value.proposed.modelBlock.text }], stopReason: 'end_turn' },
-            {
-              id,
-              origin: 'model',
-              surfaceOp: { op: 'replace', start: seq, end: seq },
-              sourceEventSeqs: [seq],
-            },
-          ),
-          s.ev('x/core/context-summary', {
-            ticketId: ticketId(ticket),
-            replaceEventId: id,
-            summary: value.proposed,
-          }),
-          s.ev('x/core/compaction-end', { tokensAfter: 10 }, { ignorable: true }),
-        ],
-        (cur) => cur,
-        { contextAuthority: createContextAppendAuthority(s.d.log), commitCheck: check },
-      )
-      return rows[1]!
-    },
-    async published() {},
-  }))
-}
-
-function fixtureProducer(material: string): BackgroundProducer {
-  return {
-    compatible: () => true,
-    strictThreshold: true,
-    async freeze(s, source, cut) {
-      const history = (await freezeContextHistory(s, cut))!
-      const node = s.surface().find((n) => n.seq <= source.lastAssistantSeq)!
-      const basis: FrozenBasis = {
-        session: s.key,
-        incarnation: history.incarnation,
-        lane: s.lane,
-        baseUpto: cut,
-        range: { startSeq: node.seq, endSeq: node.seq },
-        sourceHash: sha256Hex(material),
-        baseGeneration: s.d.surface.replaceGeneration,
-        writerEpoch: s.contextWriter.writerEpoch,
-        abortRevision: s.contextAbortRevision,
-        admittedInputStamp: s.admittedInputStamp,
-        configHash: contextConfigHash(s),
-        authEpoch: history.authEpoch,
-      }
-      return {
-        basis,
-        plan: { language: 'en', maxSummaryTokens: 128, required: [] },
-        async render(plan) {
-          return {
-            history,
-            segments: [
-              {
-                kind: 'summary',
-                sessionKey: s.key,
-                slot: 'compaction',
-                ...SIDE,
-                contractId: null,
-                derivedHash: sha256Hex(material),
-                tools: [],
-                system: 'Summarize the evidence.',
-                messages: [{ role: 'user', content: [{ type: 'text', text: material }] }],
-              },
-            ],
-            async candidate(texts, attemptIds) {
-              const text = texts.join(' ')
-              const candidate: Candidate = {
-                ticket: plan.ticket,
-                attemptIds,
-                projectedWireHash: sha256Hex(text),
-                measuredTokens: 4,
-                checkedTailStamp: sha256Hex('tail'),
-                proposed: {
-                  schema: 'agh.summary/1',
-                  language: 'en',
-                  rendererVersion: '1',
-                  sourceBlocks: [],
-                  coreQuotes: [],
-                  effects: [],
-                  refTable: [],
-                  modelBlock: { text, markers: [], deps: history.deps },
-                  coverage: { status: 'partial', omittedSources: [], gaps: ['unmarked-model-text'] },
-                },
-              }
-              bindCandidate(s, candidate)
-              return candidate
-            },
-          }
-        },
-      }
-    },
-  }
-}
-
-async function fixture(
-  opts: {
-    overflow?: boolean
-    failure?: boolean
-    noSource?: boolean
-    busy?: boolean
-    tool?: boolean
-    seed?: number
-    holdDrain?: boolean
-  } = {},
-) {
-  const dir = mkdtempSync(join(tmpdir(), 'agh-async-summary-'))
-  const storage = createSqliteStorage({ file: join(dir, 'ledger.db') })
-  cleanup.push(async () => {
-    await storage.close()
-    rmSync(dir, { recursive: true, force: true })
-  })
-  const started = barrier(),
-    reply = barrier(),
-    physical = barrier(),
-    toolStarted = barrier(),
-    toolReply = barrier()
-  cleanup.push(async () => {
-    reply.release()
-    physical.release()
-    toolReply.release()
-  })
-  if (!opts.holdDrain) physical.release()
-  let attempts = 0
-  let primary = 0
-  const wires: RequestBody[] = []
-  const count = vi.fn(async () => ({ source: 'unsupported' as const }))
-  const provider: Provider = {
-    count,
-    physicalSendGate: true,
-    models: () => [record(), sideRecord],
-    async *infer(wire, options) {
-      const side = wire.route === SIDE.route
-      const attemptId = 'physical-' + ++attempts
-      const check = await options.beforePhysicalSend!({
-        route: wire.route,
-        model: wire.model,
-        sentHash: wire.derivedHash,
-        attemptId,
-      })
-      check?.()
-      options.onPhysicalDispatch?.()
-      wires.push(wire)
-      yield sentFor(wire)
-      if (side) {
-        started.release()
-        await reply.promise
-        options.observeTerminal?.({
-          attemptId,
-          provider: 'fixture',
-          account: 'fixture',
-          inputTotal: 10,
-          output: 5,
-          finishReasons: [opts.failure ? 'length' : 'stop'],
-        })
-      }
-      if (!side) primary++
-      if (!side && opts.overflow && primary === 2) {
-        yield { type: 'error', reason: 'error', code: 'OVERFLOW', message: 'too big', retryable: false }
-        return
-      }
-      const script =
-        opts.tool && !side && primary === 2
-          ? toolTurn('read', {})
-          : textTurn(side ? 'kept summary' : 'main answer')
-      for (const event of script.slice(1)) {
-        if (!side && event.type === 'done')
-          options.observeTerminal?.({
-            attemptId,
-            provider: 'fixture',
-            account: 'fixture',
-            inputTotal: 10,
-            output: 5,
-            finishReasons: [event.reason],
-          })
-        yield event
-      }
-    },
-  }
-  const registry = new ToolRegistry()
-  registry.add(
-    readTool(async () => {
-      toolStarted.release()
-      await toolReply.promise
-      return {
-        content: [
-          {
-            type: 'text',
-            text: [
-              'current handoff page',
-              'Read-only inspection finished.',
-              'Latest count confirmed by operator.',
-              'No new tool action is required.',
-            ].join('\n'),
-          },
-        ],
-      }
-    }),
-    { source: 'agnes/base', trust: 'builtin' },
-  )
-  let epoch = 'a'.repeat(64)
-  const start = {
-    type: 'session/start',
-    origin: 'system' as const,
-    trust: 'trusted' as const,
-    actor,
-    data: { key: 'k', contextPipeline: pins, agnesVersion: 'test', resolvedProfileHash: null, preset: null },
-  }
-  const clock = () => Date.UTC(2025, 0, 1)
-  const ids = { ...defaultIds(clock), nonce: () => '1'.repeat(32) }
-  const open = () =>
-    openSession({
-      provider,
-      registry,
-      writerRunId: 'fixed-run',
-      clock,
-      ids,
-      closeDrainMs: 50,
-      tracked: { storage, contextPipeline: pins, contextStart: [start] },
-      sideCallQuota: async () => {
-        if (opts.busy) throw Object.assign(new Error('skipped-busy'), { code: 'skipped-busy' })
-        return Object.assign(() => {}, { drained: physical.promise })
-      },
-      historyAuthorizer: { authorize: () => ({ allow: true, authEpoch: epoch }) },
-      resolveAuthSnapshot: async ({ session, incarnation, lane, purpose }) => {
-        const frozen = epoch
-        return {
-          ctx: {
-            principal: 'p',
-            workspace: 'w',
-            workspaceBindingHash: 'f'.repeat(64),
-            viewSession: session,
-            viewIncarnation: incarnation,
-            lane,
-            purpose,
-          },
-          current: () => epoch === frozen,
-          snapshot: {} as VerifiedAuthSnapshot,
-          deps: [],
-        }
-      },
-    })
-  const { session: s } = await open()
-  cleanup.push(async () => {
-    reply.release()
-    physical.release()
-    toolReply.release()
-    await s.close()
-  })
-  const material = [
-    '只读汇总第七页。',
-    'Booking B-33 has already been confirmed. Do not repeat it.',
-    'No receipt has been received yet.',
-    'A belongs to lot 1. B belongs to lot 2.',
-    '更正：数量 361 → 316。',
-    'Keep both lines:\nfirst\nsecond.',
-  ][opts.seed ?? 0]!
-  if (!opts.noSource) {
-    await s.enqueue('next-turn', prompt(material))
-    expect((await run(s)).reason).toBe('completed')
-  }
-  await s.enqueue('next-turn', { ...prompt('latest instruction'), commandId: 'latest' })
-  expect(await s.acceptInput()).toBe(true)
-  const policy = backgroundCompaction(s)
-  const producer = fixtureProducer(material)
-  policy.producer = producer
-  const startJob = () => policy.start(pressure, true)
-  const drain = async () => {
-    while (policy.pending.size) await Promise.all([...policy.pending])
-  }
-  const summaries = () => s.scan({ type: 'x/core/context-summary', limit: 20 })
-  return {
-    s,
-    open,
-    policy,
-    producer,
-    startJob,
-    drain,
-    summaries,
-    started,
-    reply,
-    physical,
-    toolStarted,
-    toolReply,
-    wires,
-    material,
-    count,
-    revokeAuth: () => {
-      epoch = 'b'.repeat(64)
-    },
-  }
-}
+import {
+  barrier,
+  bindCandidate,
+  cleanup,
+  empty,
+  fixture,
+  prompt,
+  run,
+} from './background-compaction-fixture.js'
+import { actor } from './helpers/open-session.js'
+import { SIDE } from './helpers/side-call-session.js'
 
 it.each([16, 32, 64, 128])('admits zero speculative work in ten fresh first turns at %ik', async (size) => {
   for (let i = 0; i < 10; i++) {
@@ -545,6 +214,14 @@ it('runs a real foreground read while the side request has not returned', async 
   // One fixed window for both safe points. Core's first inference reports 15 tokens.
   s.preset.model.contextWindow = { ...s.preset.model.contextWindow, primary: 10_000 }
   s.preset.compaction.reserveTokens = 9_980
+  const waiting = barrier()
+  const stages: { stage: string; edge: string; monotonicMs: number; spanId: string; trigger: number }[] = []
+  vi.spyOn(s.d.logger, 'debug').mockImplementation((message, fields) => {
+    if (message !== 'compaction stage') return
+    const event = fields as (typeof stages)[number]
+    stages.push(event)
+    if (event.stage === 'wait' && event.edge === 'start') waiting.release()
+  })
   const running = run(s)
   await Promise.race([
     Promise.all([started.promise, toolStarted.promise]),
@@ -553,7 +230,14 @@ it('runs a real foreground read while the side request has not returned', async 
     }),
   ])
   expect(policy.poll().state).toBe('running')
+  const toolCompleting = performance.now()
   toolReply.release()
+  await Promise.race([
+    waiting.promise,
+    running.then(() => {
+      throw Error('missing checkpoint wait')
+    }),
+  ])
   reply.release()
   expect((await running).reason).toBe('completed')
   await drain()
@@ -561,6 +245,22 @@ it('runs a real foreground read while the side request has not returned', async 
   expect(JSON.stringify(wires.at(-1)?.messages)).toContain('kept summary')
   expect(await s.scan({ type: 'tool/result', limit: 10 })).toHaveLength(1)
   expect(policy.jobState).toBe('applied')
+  const intervals = new Map<string, [number, number]>()
+  for (const stage of ['freeze', 'generate', 'wait', 'apply']) {
+    const pair = stages.filter((e) => e.stage === stage)
+    expect(pair.map((e) => e.edge)).toEqual(['start', 'end'])
+    expect(pair[0]!.spanId).toBe(pair[1]!.spanId)
+    expect(pair[0]!.trigger).toBe(stages[0]!.trigger)
+    expect(pair[0]!.monotonicMs).toBeLessThanOrEqual(pair[1]!.monotonicMs)
+    intervals.set(stage, [pair[0]!.monotonicMs, pair[1]!.monotonicMs])
+  }
+  const [generating, generated] = intervals.get('generate')!
+  const [blocked, awake] = intervals.get('wait')!
+  expect(generating).toBeLessThanOrEqual(toolCompleting)
+  expect(toolCompleting).toBeLessThanOrEqual(blocked)
+  expect(blocked).toBeLessThanOrEqual(generated)
+  expect(generated).toBeLessThanOrEqual(awake)
+  expect(awake).toBeLessThanOrEqual(intervals.get('apply')![0])
 })
 
 it('attributes host saturation without losing foreground history or admitting a second attempt', async () => {

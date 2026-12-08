@@ -61,19 +61,16 @@ export function withCompactionDrain(context: ReturnType<typeof workerHistoryCont
         ...ports,
         ...(reserve
           ? {
-              sideCallQuota: async (attempt) => {
+              sideCallQuota: Object.assign(async (attempt: Parameters<typeof reserve>[0]) => {
                 const proof = proofs.get(attempt.attemptId)
                 if (!proof) throw new Error('physical transport drain unavailable')
-                // The effect port gives completed-source paid calls a side: identity. Synchronous
-                // compaction uses a foreground effect and the Host provider's ordinary foreground
-                // acquisition at this same physical send, including the reserved slot.
-                const release = attempt.effectId.startsWith('side:') ? await reserve(attempt) : undefined
+                const release = await reserve(attempt)
                 // Rejection cannot prove drain. Keep the job visible to the bounded shutdown wait.
                 const drained = new Promise<void>((resolve) => {
                   void proof.then(resolve, () => undefined)
                 })
                 return Object.assign(() => release?.(), { drained })
-              },
+              }, reserve),
             }
           : {}),
       }

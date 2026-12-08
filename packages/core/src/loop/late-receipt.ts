@@ -1,24 +1,52 @@
+import { chargeToMicrocredits } from '@agnes/core-child-control/child/credits'
+import { hasDurableReservations } from '@agnes/core-child-control/child/store'
 import type { CompactionTicket, DiscardReason, MissReason } from '@agnes/core-common/context-pipeline'
 import { isDiscardReason, parseTicketId, ticketId } from '@agnes/core-common/context-pipeline'
+import type { EventInput } from '@agnes/core-common/types'
 import { CoreError, type Event } from '@agnes/core-common/types'
-import { scanAll, scanPages } from '@agnes/core-ledger/log/scan-pages'
+import { scanPages } from '@agnes/core-ledger/log/scan-pages'
 import type { ToolResult } from '@agnes/extension-api'
+import type { CostLedger } from '@agnes/extension-api/seams'
+import { excludedAttempts, NOT_SENT } from '../orchestrator/context-paid-attempt.js'
 import type { SessionImpl } from '../step/session.js'
 import { namespacedInvocationId } from './scoped-side-call.js'
 
+export async function claimedCompaction(s: SessionImpl, trigger: number) {
+  for await (const rows of scanPages((q) => s.scan(q), {
+    lane: s.lane,
+    type: 'x/core/compaction-takeover',
+    fromSeq: trigger,
+    toSeq: s.lastSeq,
+  })) {
+    if (
+      rows.some((row) => {
+        const d = row.data as { opTrigger?: number; trigger: number }
+        return row.origin === 'system' && row.trust === 'trusted' && (d.opTrigger ?? d.trigger) === trigger
+      })
+    )
+      return true
+  }
+  return false
+}
+
+export const TICKET_AUDIT = 'x/core/compaction-ticket-end'
 const ATTEMPT = 'x/core/compaction-attempt'
 const USAGE = 'x/core/compaction-usage'
 const DISPOSITION = 'x/core/compaction-disposition'
 
-function paidRows(
+async function paidRows(
   s: SessionImpl,
   type: string[],
   cut: number,
   fromSeq = (s.d.log.parent?.boundarySeq ?? 0) + 1,
+  select?: (row: Event) => boolean,
 ) {
-  return scanAll((query) => s.d.log.scan(query), { lane: s.lane, type, fromSeq, toSeq: cut }).then((rows) =>
-    rows.filter((row) => row.origin === 'system' && row.trust === 'trusted'),
-  )
+  const rows: Event[] = []
+  for await (const page of scanPages((q) => s.d.log.scan(q), { lane: s.lane, type, fromSeq, toSeq: cut })) {
+    for (const row of page)
+      if (row.origin === 'system' && row.trust === 'trusted' && (!select || select(row))) rows.push(row)
+  }
+  return rows
 }
 
 type PaidRow = { effectId: string; attemptId: string; logicalId: string; ordinal: number }
@@ -46,15 +74,20 @@ export async function speculativeSpend(
   s: SessionImpl,
   logicalId: string,
   current: () => void,
-  quote?: { credits: number | null; cap: number | null },
+  quote?: { credits: number | null; takeover?: number; cap: number | null },
 ) {
   let moved = false
   const off = s.d.log.observeCommitted([ATTEMPT], (rows) => {
     if (rows.some((row) => row.lane === s.lane)) moved = true
   })
   try {
-    const rows = await paidRows(s, quote ? [ATTEMPT, USAGE, 'cost/ledger'] : [ATTEMPT, USAGE], s.lastSeq)
-    const attempts = rows.filter((r) => r.type === ATTEMPT)
+    const rows = await paidRows(
+      s,
+      quote ? [ATTEMPT, USAGE, NOT_SENT, 'cost/ledger'] : [ATTEMPT, USAGE, NOT_SENT],
+      s.lastSeq,
+    )
+    const excluded = excludedAttempts(rows)
+    const attempts = rows.filter((r) => r.type === ATTEMPT && !excluded.has(r.seq))
     const reconciled = new Map(
       rows
         .filter((r) => r.type === USAGE)
@@ -69,17 +102,22 @@ export async function speculativeSpend(
       return !usage || usage.seq <= r.seq || !accounted(usage, d)
     })
     const prior = attempts.filter((r) => (r.data as PaidRow).logicalId === logicalId)
-    const costs = new Map(
-      rows
-        .filter((r) => r.type === 'cost/ledger')
-        .map((r) => {
-          const d = r.data as { effectId: string; credits?: number }
-          return [d.effectId, d.credits]
-        }),
-    )
+    const costs = new Map<string, number>()
+    const owners = new Map<number, string>()
+    for (const row of rows) {
+      if (row.type !== 'cost/ledger') continue
+      const d = row.data as CostLedger
+      if (d.adjustment) {
+        const id = owners.get(d.adjustment.of)
+        if (id) costs.set(id, (costs.get(id) ?? Infinity) + d.adjustment.delta)
+      } else if (d.effectId) {
+        owners.set(row.seq, d.effectId)
+        costs.set(d.effectId, d.credits ?? Infinity)
+      }
+    }
     let overBudget = false
     if (quote) {
-      let estimate = 2 * (quote.credits ?? Infinity)
+      let estimate = (quote.credits ?? Infinity) + (quote.takeover ?? 0)
       for (const id of new Set(prior.map((r) => (r.data as PaidRow).effectId)))
         estimate += costs.get(id) ?? Infinity
       overBudget = !Number.isFinite(estimate) || (quote.cap !== null && estimate > quote.cap)
@@ -97,6 +135,32 @@ export async function speculativeSpend(
   }
 }
 
+type ReceiptSpool = {
+  keepReceipt(owner: string, effect: string, attempt: string, data: string): void
+  readReceipts(owner: string, effect: string): string[]
+  ackReceipt(owner: string, effect: string, attempt: string): void
+}
+const spoolOwner = (ticket: ReceiptOwner) => JSON.stringify([ticket.session, ticket.incarnation, ticket.lane])
+function spool(s: SessionImpl) {
+  return s.d.sideCallQuota as SessionImpl['d']['sideCallQuota'] & Partial<ReceiptSpool>
+}
+export function keepRawReceipt(
+  s: SessionImpl,
+  ticket: ReceiptOwner,
+  seg: SegmentReceipt,
+  rows: EventInput[],
+) {
+  for (const row of rows) {
+    const d = row.data as PaidRow
+    if (
+      row.type === USAGE &&
+      d.effectId === seg.effectId &&
+      seg.attemptIds.includes(d.attemptId) &&
+      accounted(row, d)
+    )
+      spool(s)?.keepReceipt?.(spoolOwner(ticket), seg.effectId, d.attemptId, JSON.stringify(d))
+  }
+}
 export const summaryCaller = 'core:compaction'
 export interface SegmentReceipt {
   segment: number
@@ -114,9 +178,11 @@ type ReceiptOwner = Pick<
  * but it can never restore the previous writer's right to adopt a candidate. */
 export async function recoverSummaryReceipts(s: SessionImpl, cut: number) {
   const incarnation = s.d.log.contextIdentity!.incarnation
-  const rows = await paidRows(s, ['x/core/side-call-intent', DISPOSITION, 'turn/end'], cut)
+  const rows = await paidRows(s, ['x/core/side-call-intent', DISPOSITION, TICKET_AUDIT, 'turn/end'], cut)
   const pending = new Map<string, { ticket: ReceiptOwner; segment: SegmentReceipt; intentSeq: number }>()
   const settled = new Map<string, { reason: DiscardReason | 'adopted'; credits: number; completed: number }>()
+  const final = new Map<string, { reason: DiscardReason | 'adopted'; completed: number }>()
+  const disposition = new Map<string, { reason: DiscardReason | 'adopted'; completed: number }>()
   let completed = 0
   let unknown = false
   function settle(id: string, reason: DiscardReason | 'adopted', credits: number | null) {
@@ -157,6 +223,24 @@ export async function recoverSummaryReceipts(s: SessionImpl, cut: number) {
         intentSeq: row.seq - 1,
       })
     }
+    if (row.type === TICKET_AUDIT) {
+      const d = row.data as {
+        ticketId: string
+        reason: DiscardReason | 'adopted'
+        completed: number
+        incarnation: string
+      }
+      if (
+        d.incarnation !== incarnation ||
+        !parseTicketId(d.ticketId) ||
+        (d.reason !== 'adopted' && !isDiscardReason(d.reason)) ||
+        !Number.isSafeInteger(d.completed) ||
+        d.completed < 0 ||
+        d.completed > completed
+      )
+        throw new CoreError('E_RELATION', 'invalid summary ticket audit')
+      final.set(d.ticketId, { reason: d.reason, completed: d.completed })
+    }
     if (row.type !== DISPOSITION) continue
     const d = row.data as {
       ticketId: string
@@ -177,17 +261,104 @@ export async function recoverSummaryReceipts(s: SessionImpl, cut: number) {
       (d.credits !== null && (!Number.isFinite(d.credits) || d.credits < 0))
     )
       throw new CoreError('E_RELATION', 'unbound recovered compaction disposition')
-    settle(d.ticketId, d.reason, d.credits)
-    pending.delete(d.effectId)
+    disposition.set(d.effectId, { reason: d.reason, completed })
   }
   for (const { ticket, segment } of pending.values()) {
-    if (ticket.writerEpoch === s.contextWriter.writerEpoch) continue
+    if (ticket.writerEpoch === s.contextWriter.writerEpoch && !final.has(ticketId(ticket))) continue
     const id = ticketId(ticket)
-    const reason = s.d.log.contextReplaceSeq(incarnation, s.lane, id) === undefined ? 'stale' : 'adopted'
-    const receipt = await reconcileCompactionReceipt(s, ticket, segment, reason)
+    const prior = disposition.get(segment.effectId)
+    const reason =
+      s.d.log.contextReplaceSeq(incarnation, s.lane, id) === undefined
+        ? (final.get(id)?.reason ?? prior?.reason ?? 'stale')
+        : 'adopted'
+    const saved = spool(s)?.readReceipts?.(spoolOwner(ticket), segment.effectId) ?? []
+    const raw = saved.map((data) => s.ev(USAGE, JSON.parse(data), { ignorable: true }))
+    const receipt = await reconcileCompactionReceipt(s, ticket, segment, reason, raw)
     settle(id, reason, receipt.credits)
+    settled.get(id)!.completed = final.get(id)?.completed ?? prior?.completed ?? completed
   }
-  return { settled: [...settled.values()], completed, unknown }
+  for (const [id, audit] of final) {
+    const reason = s.d.log.contextReplaceSeq(incarnation, s.lane, id) === undefined ? audit.reason : 'adopted'
+    const previous = settled.get(id)
+    settled.set(id, { reason, credits: previous?.credits ?? 0, completed: audit.completed })
+  }
+  const ordinal = new Map([...final.keys()].map((id, i) => [id, i]))
+  const ordered = [...settled].sort(
+    ([a, x], [b, y]) => x.completed - y.completed || (ordinal.get(a) ?? -1) - (ordinal.get(b) ?? -1),
+  )
+  return { settled: ordered.map(([, entry]) => entry), completed, unknown }
+}
+
+function supplementalUsage(rows: Event[], attempts: Event[], raw: readonly EventInput[]) {
+  const supplemental: EventInput[] = []
+  for (const attempt of attempts) {
+    const bound = attempt.data as PaidRow
+    const prior = rows.filter((r) => r.seq > attempt.seq && accounted(r, bound))
+    const fresh = raw.filter((r) => accounted(r, bound))
+    const observed = [...prior, ...fresh]
+    const identities = new Set(
+      observed.map((r) => {
+        const { provider, account, attemptId, inputTotal, output } = r.data as {
+          provider: string
+          account: string
+          attemptId: string
+          inputTotal: number
+          output: number
+        }
+        return JSON.stringify([provider, account, attemptId, inputTotal, output])
+      }),
+    )
+    if (identities.size > 1)
+      throw new CoreError('E_RELATION', 'conflicting original physical summary evidence')
+    if (!prior.length && fresh[0]) supplemental.push({ ...fresh[0], sourceEventSeqs: [attempt.seq] })
+  }
+  return supplemental
+}
+
+function receiptCost(rows: Event[], extra: EventInput[], attempts: Event[], effectId: string) {
+  const excluded = excludedAttempts(rows)
+  const possible = attempts.filter((r) => !excluded.has(r.seq))
+  const costs = rows.filter((r) => r.type === 'cost/ledger')
+  const original = costs.find(
+    (r) => (r.data as CostLedger).effectId === effectId && !(r.data as CostLedger).adjustment,
+  )
+  const cost = original?.data as CostLedger | undefined
+  const adjustments = costs.filter((r) => original && (r.data as CostLedger).adjustment?.of === original.seq)
+  const charged =
+    cost?.credits === undefined
+      ? null
+      : adjustments.reduce((v, r) => v + (r.data as CostLedger).adjustment!.delta, cost.credits)
+  let credits: number | null = possible.length ? null : 0
+  const usage = possible.map(
+    (r) =>
+      rows.find((u) => u.seq > r.seq && accounted(u, r.data as PaidRow)) ??
+      extra.find((u) => accounted(u, r.data as PaidRow)),
+  )
+  if (possible.length && cost && usage.every(Boolean)) {
+    if (
+      cost.creditSource === 'gateway' ||
+      adjustments.some((r) => (r.data as CostLedger).creditSource === 'gateway')
+    )
+      credits = charged
+    else {
+      let total = 0
+      for (const [i, row] of possible.entries()) {
+        const rates = (
+          row.data as { rates?: { input: number; output: number; cacheRead: number; cacheWrite: number } }
+        ).rates
+        const u = usage[i]!.data as { inputTotal: number; output: number }
+        // The raw adapter supplies an inclusive input total. Only a flat input tariff
+        // prices that total without guessing a cache split.
+        if (!rates || rates.input !== rates.cacheRead || rates.input !== rates.cacheWrite) {
+          total = NaN
+          break
+        }
+        total += (rates.input * u.inputTotal + rates.output * u.output) / 1e6
+      }
+      if (Number.isFinite(total) && total >= 0) credits = total
+    }
+  }
+  return { original, cost, charged, credits }
 }
 
 /** May run after the source turn ended. The raw terminal can arrive after logical revocation.
@@ -197,8 +368,9 @@ export async function reconcileCompactionReceipt(
   ticket: ReceiptOwner,
   seg: SegmentReceipt,
   reason: DiscardReason | 'adopted',
-  raw: readonly import('@agnes/core-common/types').EventInput[] = [],
+  raw: readonly EventInput[] = [],
   miss: MissReason = reason === 'adopted' ? 'adopted' : 'stale',
+  usageOnly = false,
 ) {
   const invocationId = namespacedInvocationId(summaryCaller, ticketId(ticket) + ':' + seg.segment)
   if (
@@ -208,87 +380,168 @@ export async function reconcileCompactionReceipt(
     s.key !== ticket.session
   )
     throw new CoreError('E_RELATION', 'foreign summary receipt')
-  return s.locked(async () => {
-    const rows = await paidRows(
-      s,
-      ['x/core/side-call-intent', ATTEMPT, USAGE, DISPOSITION, 'cost/ledger'],
-      s.lastSeq,
-      ticket.baseUpto + 1,
-    )
-    const intent = rows.find((r) => {
-      if (r.type !== 'x/core/side-call-intent') return false
-      const d = r.data as {
-        binding: {
-          effectId: string
-          auditBindingHash: string
-          compaction?: { logicalId: string; segment: number }
+  const moved = new Error('summary receipts advanced')
+  const types = ['x/core/side-call-intent', ATTEMPT, USAGE, NOT_SENT, DISPOSITION, 'cost/ledger']
+  for (;;) {
+    let stale = false
+    const off = s.d.log.observeCommitted(types, (events) => {
+      if (
+        events.some(
+          (r) =>
+            r.lane === s.lane &&
+            ((r.data as PaidRow).effectId === seg.effectId ||
+              (r.data as { binding?: PaidRow }).binding?.effectId === seg.effectId ||
+              (r.type === 'cost/ledger' && !!(r.data as CostLedger).adjustment)),
+        )
+      )
+        stale = true
+    })
+    try {
+      const rows = await paidRows(
+        s,
+        types,
+        s.lastSeq,
+        ticket.baseUpto + 1,
+        (r) =>
+          (r.data as PaidRow).effectId === seg.effectId ||
+          (r.data as { binding?: PaidRow }).binding?.effectId === seg.effectId ||
+          (r.type === 'cost/ledger' && !!(r.data as CostLedger).adjustment),
+      )
+      const intent = rows.find((r) => {
+        if (r.type !== 'x/core/side-call-intent') return false
+        const d = r.data as {
+          binding: {
+            effectId: string
+            auditBindingHash: string
+            compaction?: { logicalId: string; segment: number }
+          }
+          audit?: { caller?: string }
         }
-        audit?: { caller?: string }
+        return (
+          d.binding.effectId === seg.effectId &&
+          d.binding.auditBindingHash === seg.requestHash &&
+          d.binding.compaction?.logicalId === ticket.logicalId &&
+          d.binding.compaction.segment === seg.segment &&
+          d.audit?.caller === summaryCaller
+        )
+      })
+      if (!intent) {
+        if (seg.attemptIds.length) throw new CoreError('E_RELATION', 'paid summary lacks its original intent')
+        return { credits: 0 }
       }
-      return (
-        d.binding.effectId === seg.effectId &&
-        d.binding.auditBindingHash === seg.requestHash &&
-        d.binding.compaction?.logicalId === ticket.logicalId &&
-        d.binding.compaction.segment === seg.segment &&
-        d.audit?.caller === summaryCaller
+      const sourceEventSeqs = [intent.seq - 1]
+      const [effect] = await s.d.log.scan({ fromSeq: intent.seq - 1, toSeq: intent.seq - 1, limit: 1 })
+      if (
+        effect?.type !== 'effect/intent' ||
+        effect.lane !== s.lane ||
+        effect.origin !== 'system' ||
+        effect.trust !== 'trusted' ||
+        (effect.data as PaidRow).effectId !== seg.effectId
       )
-    })
-    if (!intent) {
-      if (seg.attemptIds.length) throw new CoreError('E_RELATION', 'paid summary lacks its original intent')
-      return { credits: 0 }
-    }
-    const sourceEventSeqs = [intent.seq - 1]
-    const [effect] = await s.d.log.scan({ fromSeq: intent.seq - 1, toSeq: intent.seq - 1, limit: 1 })
-    if (
-      effect?.type !== 'effect/intent' ||
-      effect.lane !== s.lane ||
-      effect.origin !== 'system' ||
-      effect.trust !== 'trusted' ||
-      (effect.data as PaidRow).effectId !== seg.effectId
-    )
-      throw new CoreError('E_RELATION', 'missing original paid effect')
-    const attempts = rows.filter((r) => r.type === ATTEMPT && (r.data as PaidRow).effectId === seg.effectId)
-    const ids = attempts.map((r) => (r.data as PaidRow).attemptId)
-    if (seg.attemptIds.some((id) => !ids.includes(id)))
-      throw new CoreError('E_RELATION', 'unbound summary attempt')
-    const extra = raw.filter((row) => {
-      const d = row.data as PaidRow
-      return (
-        row.type === USAGE &&
-        d.effectId === seg.effectId &&
-        ids.includes(d.attemptId) &&
-        accounted(row, d) &&
-        !rows.some((r) => accounted(r, d))
+        throw new CoreError('E_RELATION', 'missing original paid effect')
+      const attempts = rows.filter((r) => r.type === ATTEMPT && (r.data as PaidRow).effectId === seg.effectId)
+      const ids = attempts.map((r) => (r.data as PaidRow).attemptId)
+      if (seg.attemptIds.some((id) => !ids.includes(id)))
+        throw new CoreError('E_RELATION', 'unbound summary attempt')
+      const extra = supplementalUsage(rows, attempts, raw)
+      const { original, cost, charged, credits } = receiptCost(rows, extra, attempts, seg.effectId)
+      if (
+        !usageOnly &&
+        original &&
+        cost &&
+        credits !== null &&
+        charged !== null &&
+        Math.abs(credits - charged) > 1e-12
       )
-    })
-    const credit = rows.find((r) => r.type === 'cost/ledger' && (r.data as PaidRow).effectId === seg.effectId)
-      ?.data as { credits?: number; creditSource?: string } | undefined
-    const known = attempts.every((r) =>
-      [...rows, ...extra].some((usage) => accounted(usage, r.data as PaidRow)),
-    )
-    const credits = !ids.length ? 0 : known ? (credit?.credits ?? null) : null
-    const recorded = rows.some((r) => r.type === DISPOSITION && (r.data as PaidRow).effectId === seg.effectId)
-    if (!recorded)
-      extra.push(
-        s.ev(
-          DISPOSITION,
-          {
-            effectId: seg.effectId,
-            ticketId: ticketId(ticket),
-            requestHash: seg.requestHash,
-            logicalId: ticket.logicalId,
-            attemptIds: ids,
-            reason,
-            miss,
+        extra.push(
+          s.ev('cost/ledger', {
+            ...cost,
             credits,
-            creditSource: credits === null ? 'unknown' : (credit?.creditSource ?? 'unknown'),
+            adjustment: {
+              of: original.seq,
+              delta: credits - charged,
+              reason: 'Reconciled physical summary usage',
+            },
+          }),
+        )
+      const recorded = rows.findLast(
+        (r) => r.type === DISPOSITION && (r.data as PaidRow).effectId === seg.effectId,
+      )?.data as { reason?: string; credits?: number | null } | undefined
+      const replace = s.d.log.contextReplaceSeq(ticket.incarnation, ticket.lane, ticketId(ticket))
+      if (replace !== undefined) {
+        reason = 'adopted'
+        miss = 'adopted'
+      }
+      if (!usageOnly && (!recorded || recorded.reason !== reason || recorded.credits !== credits))
+        extra.push(
+          s.ev(
+            DISPOSITION,
+            {
+              effectId: seg.effectId,
+              ticketId: ticketId(ticket),
+              requestHash: seg.requestHash,
+              logicalId: ticket.logicalId,
+              attemptIds: ids,
+              reason,
+              miss,
+              credits,
+              creditSource: credits === null ? 'unknown' : (cost?.creditSource ?? 'unknown'),
+            },
+            { ignorable: true, sourceEventSeqs },
+          ),
+        )
+      if (extra.length)
+        await s.d.log.append(extra, {
+          commitCheck: () => {
+            if (
+              stale ||
+              s.d.log.contextReplaceSeq(ticket.incarnation, ticket.lane, ticketId(ticket)) !== replace
+            )
+              throw moved
           },
-          { ignorable: true, sourceEventSeqs },
-        ),
-      )
-    if (extra.length) await s.d.log.append(extra)
-    return { credits }
-  })
+        })
+      if (!usageOnly && original && credits !== null) {
+        const tree = (
+          attempts[0]?.data as
+            | {
+                tree?: { permitId: string; writerGeneration: number; requestHash: string; rootTaskId: string }
+              }
+            | undefined
+        )?.tree
+        if (tree) {
+          const store = s.d.log.storage
+          if (!hasDurableReservations(store))
+            throw new CoreError('E_BUDGET', 'summary tree owner unavailable')
+          const permit = await store.peekReservation(tree.permitId)
+          if (
+            permit?.rootTaskId !== tree.rootTaskId ||
+            permit.effectId !== seg.effectId ||
+            permit.requestHash !== tree.requestHash
+          )
+            throw new CoreError('E_RELATION', 'unbound summary tree receipt')
+          await store.settleOrigin({
+            permitId: tree.permitId,
+            writerGeneration: tree.writerGeneration,
+            originSessionKey: s.key,
+            originCostSeq: original.seq,
+            actualMicro: chargeToMicrocredits(credits),
+            complete: true,
+            creditSource: cost?.creditSource ?? 'estimated',
+          })
+        }
+      }
+      for (const row of raw) {
+        const d = row.data as PaidRow
+        if (ids.includes(d.attemptId) && [...rows, ...extra].some((r) => accounted(r, d)))
+          spool(s)?.ackReceipt?.(spoolOwner(ticket), seg.effectId, d.attemptId)
+      }
+      return { credits }
+    } catch (error) {
+      if (error !== moved) throw error
+    } finally {
+      off()
+    }
+  }
 }
 
 /** A closed turn stays closed; a late receipt adds evidence to its original effect. */

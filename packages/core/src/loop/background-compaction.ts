@@ -1,10 +1,10 @@
+import { hasChildControl, hasDurableReservations } from '@agnes/core-child-control/child/store'
 import {
   type Candidate,
   type CommitResult,
   type DiscardReason,
   type FrozenBasis,
   type FrozenPlan,
-  type GateChoice,
   isDiscardReason,
   type JobState,
   type MissReason,
@@ -13,54 +13,35 @@ import {
 import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
 import { CoreError } from '@agnes/core-common/types'
 import type { RequestBody } from '@agnes/protocol'
+import { reserveTakeoverBudget } from '../child/runtime-budget.js'
+import { contextWindowFor } from '../execution/turn/gate.js'
+import { resolveModel } from '../execution/turn/inference.js'
 import type { SummaryEvidence } from '../orchestrator/context-paid-attempt.js'
 import type { SideCallExecutionSource } from '../orchestrator/side-call-executor.js'
 import type { ContextHistory } from '../request/context-history.js'
+import { isChildSession } from '../step/child-session.js'
 import { observeAdmittedInput, TURN_BUDGET_EVENT, type TurnBudgetOverride } from '../step/inbox.js'
+import { admissionHistoryReady } from '../step/input-admission.js'
 import type { SessionImpl } from '../step/session.js'
+import { type PollResult, type Pressure, SpeculationHistory } from './background-compaction-policy.js'
 import { runBackgroundSegment } from './background-side-call.js'
 import {
+  claimedCompaction,
+  keepRawReceipt,
   reconcileCompactionReceipt,
   recoverSummaryReceipts,
   type SegmentReceipt,
   speculativeSpend,
+  TICKET_AUDIT,
 } from './late-receipt.js'
 import { sessionIdentity } from './scope.js'
 
-export type PollResult = { state: 'empty' | 'closed' | 'running' } | { state: 'ready'; candidate: Candidate }
-type Decision = (
-  | { choice: 'continue-original' | 'await-running' | 'apply-ready' }
-  | { choice: 'stop'; reason: 'budget' | 'no-safe-range' | 'cancelled' }
-  | { choice: 'takeover'; reason: 'manual' | 'provider-overflow' | 'must-compact' }
-) & { choice: GateChoice }
-export type Pressure = { input: number; window: number; reserve: number }
-type GateInput = Pressure & {
-  cancelled?: boolean
-  providerOverflow?: boolean
-  manual?: boolean
-  budget?: boolean
-  safeRange?: boolean
-  /** Product policy's single threshold observation. O leaves this absent and uses the strict line. */
-  threshold?: boolean
-}
-export function compactionGate(input: GateInput, poll: PollResult): Decision {
-  if (input.cancelled || poll.state === 'closed') return { choice: 'stop', reason: 'cancelled' }
-  if (
-    !(
-      input.providerOverflow ||
-      input.manual ||
-      (input.threshold ?? input.input > input.window - input.reserve)
-    )
-  )
-    return { choice: 'continue-original' }
-  if (input.budget === false) return { choice: 'stop', reason: 'budget' }
-  if (input.safeRange === false) return { choice: 'stop', reason: 'no-safe-range' }
-  if (input.providerOverflow) return { choice: 'takeover', reason: 'provider-overflow' }
-  if (input.manual) return { choice: 'takeover', reason: 'manual' }
-  if (poll.state === 'ready') return { choice: 'apply-ready' }
-  if (poll.state === 'running') return { choice: 'await-running' }
-  return { choice: 'takeover', reason: 'must-compact' }
-}
+export {
+  compactionGate,
+  type PollResult,
+  type Pressure,
+  SpeculationHistory,
+} from './background-compaction-policy.js'
 
 type Boundary = Pick<SideCallExecutionSource, 'turn' | 'startSeq' | 'endSeq' | 'lastAssistantSeq'>
 export type PreparedSummary = {
@@ -79,6 +60,7 @@ export interface BackgroundProducer {
   freeze(s: SessionImpl, source: Boundary, cut: number, signal: AbortSignal): Promise<PreparedSummary | null>
   /** O arms share this switch. Product paths retain the engine's existing warm-cache policy. */
   strictThreshold?: boolean
+  primaryProjection?(s: SessionImpl): Promise<import('./background-primary-wire.js').PrimaryProjection>
   deadlineMs?: number
 }
 
@@ -101,31 +83,37 @@ async function budgetedSource(s: SessionImpl, source: Boundary): Promise<SideCal
   const cap = row?.data as TurnBudgetOverride | undefined
   if (row && (row.origin !== 'system' || row.trust !== 'trusted' || cap?.turn !== source.turn))
     throw new CoreError('E_BUDGET', 'unverified source budget')
+  const storage = s.d.log.storage
+  if (s.preset.treeBudgetCredits !== null && !hasDurableReservations(storage))
+    throw new CoreError('E_BUDGET', 'configured summary tree unavailable')
+  const child = hasChildControl(storage) ? await storage.lookupByKey(s.key) : null
+  const delegation = s.state.session?.delegation
+  if (
+    (isChildSession(s) || child) &&
+    (!child ||
+      child.childKey !== s.key ||
+      !child.rootTaskId ||
+      (delegation &&
+        (delegation.rootTaskId !== child.rootTaskId ||
+          delegation.creationId !== child.creationId ||
+          delegation.generationDepth !== child.generationDepth)) ||
+      child.ancestorScopeIds[0] !== 'root:' + child.rootTaskId ||
+      !child.ancestorScopeIds.length ||
+      !child.ancestorScopeIds.includes(child.budgetScopeId) ||
+      !hasDurableReservations(storage))
+  )
+    throw new CoreError('E_BUDGET', 'delegated summary has no verified tree budget')
   const caps = [s.turnBudgetCap(), cap?.creditsCap ?? s.preset.budget.perRequestCap].filter(
     (n): n is number => n !== null,
   )
   return {
     ...source,
+    ...(child
+      ? { inheritedPath: { rootTaskId: child.rootTaskId, scopeIds: [...child.ancestorScopeIds] } }
+      : {}),
     hard: !!cap?.hard || s.turn?.hardBudgetCap !== undefined,
     budgetCap: caps.length ? Math.min(...caps) : null,
     treeBudgetCap: s.preset.treeBudgetCredits,
-  }
-}
-
-/** Only settled tickets enter the rolling window. A probe either reopens admission or starts a new cooldown. */
-export class SpeculationHistory {
-  private window: { reason: DiscardReason | 'adopted'; credits: number }[] = []
-  private resumeAfter = 0
-  allowed(completed: number) {
-    return completed >= this.resumeAfter
-  }
-  settle(reason: DiscardReason | 'adopted', credits: number, completed: number) {
-    this.window.push({ reason, credits })
-    if (this.window.length > 20) this.window.shift()
-    const spent = this.window.reduce((sum, r) => sum + r.credits, 0)
-    const wasted = this.window.reduce((sum, r) => sum + (r.reason === 'adopted' ? 0 : r.credits), 0)
-    if (wasted > spent * 0.2 || (reason !== 'adopted' && this.window.at(-2)?.reason === reason))
-      this.resumeAfter = completed + 2
   }
 }
 
@@ -142,6 +130,10 @@ function discardReason(error: unknown): DiscardReason {
 
 type Receipt = { segment: SegmentReceipt; evidence(): SummaryEvidence | undefined; drained(): Promise<void> }
 type Job = {
+  foreground: AbortSignal
+  unlink(): void
+  applying?: Promise<CommitResult>
+  revoked?: DiscardReason
   controller: AbortController
   cut: number
   stamp: number
@@ -152,6 +144,8 @@ type Job = {
   receipts: Receipt[]
   disposition?: DiscardReason | 'adopted'
   miss?: MissReason
+  refusal?: 'budget' | 'usage-unrecorded'
+  completedAtEnd?: number
   finished: boolean
   settling?: boolean
   timer?: ReturnType<typeof setTimeout>
@@ -171,60 +165,67 @@ export function installedCompaction(s: SessionImpl) {
 }
 
 /** One owner per live SessionImpl/lane. No wait queue for a physical slot. */
-class BackgroundCompaction {
+export class BackgroundCompaction {
   producer?: BackgroundProducer
   readonly pending = new Set<Promise<unknown>>()
-  readonly history = new SpeculationHistory()
-  private degraded = false
-  takeDegradation() {
-    const degraded = this.degraded
-    this.degraded = false
-    return degraded
+  history = new SpeculationHistory()
+  private degraded: { trigger: number; ticket: string } | undefined
+  takeDegradation(trigger: number) {
+    const notice = this.degraded
+    this.degraded = undefined
+    return notice?.trigger === trigger ? notice : undefined
   }
   private state: JobState = 'idle'
   private job?: Job
   private listeners = new Set<() => void>()
+  private escrow?: { release(): Promise<void> } | undefined
+  private releaseEscrow() {
+    if (this.escrow) this.track(this.escrow.release())
+    this.escrow = undefined
+  }
   private frozenSpend = false
+  private unknownSpend = false
   private completed = 0
   private readonly openedAt: number
+  private refreshedAt = -1
   private recovery?: Promise<void>
   private cancelledTrigger: number | undefined
   private lastStart: { trigger: number; stamp: number } | undefined
   private lastTakeover: { trigger: number; stamp: number; generation: number } | undefined
   constructor(private readonly s: SessionImpl) {
     this.openedAt = s.lastSeq
-    const input = observeAdmittedInput(s, () => this.revoke('stale', 'stale'))
+    const input = observeAdmittedInput(s, () => {
+      this.releaseEscrow()
+      this.revoke('stale', 'stale')
+    })
     const cancel = s.onCancelled(() => {
       this.cancelledTrigger = s.op()?.meta.triggerSeq
+      this.releaseEscrow()
       this.revoke(s.closingOrClosed ? 'closed' : 'cancelled')
     })
-    const end = s.d.log.observeCommitted(['turn/end', 'step/end'], (rows) => {
-      const op = s.op()
+    const end = s.d.log.observeCommitted('*', (rows) => {
       if (
-        op?.phase.kind === 'compaction' &&
-        op.phase.reason === 'overflow' &&
-        rows.some((row) => row.lane === s.lane && row.type === 'step/end')
-      ) {
-        // The provider's physical overflow is committed together with step/end.
-        const decision = compactionGate(
-          {
-            input: 0,
-            window: 0,
-            reserve: 0,
-            providerOverflow: true,
-            cancelled: this.cancelled(op.meta.triggerSeq) || s.closingOrClosed,
-          },
-          this.poll(),
+        this.endTakeover &&
+        s.op()?.phase.kind !== 'compaction' &&
+        rows.some(
+          (r) =>
+            r.lane === s.lane &&
+            (r.type === 'turn/end' || r.type === 'x/core/op-mark' || r.type === 'x/core/compaction-end'),
         )
-        if (decision.choice === 'takeover') this.takeover(op.meta.triggerSeq)
+      ) {
+        this.endTakeover()
+        this.endTakeover = undefined
       }
       for (const row of rows)
         if (row.type === 'turn/end' && row.lane === s.lane) {
+          this.releaseEscrow()
+          this.degraded = undefined
           if (s.state.completedTurns.has(row.seq)) this.completed++
           if (this.job?.trigger !== s.op()?.meta.triggerSeq) this.revoke('stale')
         }
     })
     s.onClosed(() => {
+      this.endTakeover?.()
       input()
       cancel()
       end()
@@ -239,9 +240,17 @@ class BackgroundCompaction {
       for (const { reason, credits, completed } of recovered.settled)
         this.history.settle(reason, credits, completed)
       this.completed += recovered.completed
-      this.frozenSpend ||= recovered.unknown
+      this.unknownSpend ||= recovered.unknown
     })
-    return this.recovery
+    return this.recovery.then(async () => {
+      if (!this.unknownSpend || this.refreshedAt === this.s.lastSeq) return
+      this.refreshedAt = this.s.lastSeq
+      const recovered = await recoverSummaryReceipts(this.s, this.refreshedAt)
+      this.history = new SpeculationHistory()
+      for (const { reason, credits, completed } of recovered.settled)
+        this.history.settle(reason, credits, completed)
+      this.unknownSpend = recovered.unknown
+    })
   }
   outstanding() {
     const job = this.job
@@ -257,6 +266,10 @@ class BackgroundCompaction {
   }
   get jobState(): JobState {
     return this.state
+  }
+  observe(): { state: PollResult['state'] } {
+    if (this.s.closingOrClosed) return { state: 'closed' }
+    return { state: this.state === 'running' || this.state === 'ready' ? this.state : 'empty' }
   }
   poll(): PollResult {
     if (this.s.closingOrClosed) return { state: 'closed' }
@@ -281,12 +294,42 @@ class BackgroundCompaction {
       },
     )
   }
+  private spanSeq = 0
+  private endTakeover: (() => void) | undefined
+  private span(stage: 'freeze' | 'generate' | 'wait' | 'apply' | 'takeover', trigger: number, job?: Job) {
+    const spanId = this.s.contextWriter.writerEpoch + ':' + ++this.spanSeq
+    const turn = this.s.op()?.meta.turn ?? null
+    const emit = (edge: 'start' | 'end') => {
+      try {
+        this.s.d.logger.debug('compaction stage', {
+          stage,
+          edge,
+          spanId,
+          monotonicMs: performance.now(),
+          sessionKey: this.s.key,
+          lane: this.s.lane,
+          turn,
+          trigger,
+          ticketId: job?.plan ? ticketId(job.plan.ticket) : null,
+          miss: job?.miss ?? null,
+        })
+      } catch {
+        /* passive diagnostics */
+      }
+    }
+    emit('start')
+    return () => emit('end')
+  }
   private note(reason: MissReason, detail?: DiscardReason, job?: Job) {
     this.s.d.logger.debug('background compaction', {
       sessionKey: this.s.key,
       lane: this.s.lane,
+      monotonicMs: performance.now(),
+      turn: this.s.op()?.meta.turn ?? null,
+      trigger: job?.trigger ?? this.s.op()?.meta.triggerSeq ?? null,
       reason,
       discard: detail ?? null,
+      refusal: job?.refusal ?? null,
       ticketId: job?.plan ? ticketId(job.plan.ticket) : null,
       attemptIds: job?.receipts.flatMap((r) => r.segment.attemptIds) ?? [],
     })
@@ -302,10 +345,10 @@ class BackgroundCompaction {
         for (const r of job.receipts) {
           const raw = r.evidence()?.reconciliation(this.s, r.segment.effectId) ?? []
           const bill = await reconcileCompactionReceipt(this.s, ticket, r.segment, reason, raw, job.miss)
-          if (bill.credits === null) this.frozenSpend = true
+          if (bill.credits === null) this.unknownSpend = true
           total += bill.credits ?? 0
         }
-        this.history.settle(reason, total, this.completed)
+        this.history.settle(reason, total, job.completedAtEnd ?? this.completed)
       })(),
     )
   }
@@ -322,10 +365,40 @@ class BackgroundCompaction {
       }
     }
     clearTimeout(job.timer)
+    job.completedAtEnd = this.completed
+    if (job.plan) {
+      const ticket = job.plan.ticket
+      this.track(
+        this.s.d.log
+          .append([
+            this.s.ev(
+              TICKET_AUDIT,
+              {
+                incarnation: ticket.incarnation,
+                ticketId: ticketId(ticket),
+                reason,
+                completed: this.completed,
+                ...(job.refusal ? { refusal: job.refusal } : {}),
+              },
+              { ignorable: true },
+            ),
+          ])
+          .then(() => {}),
+      )
+    }
     job.disposition = reason
     job.miss = miss
     this.state = state
-    if (state === 'failed' && miss !== 'skipped-busy') this.degraded = true
+    if (miss !== 'takeover' && (reason === 'adopted' || state === 'revoked')) this.releaseEscrow()
+    job.unlink()
+    if (reason === 'adopted') this.degraded = undefined
+    if (
+      state === 'failed' &&
+      miss !== 'skipped-busy' &&
+      job.plan &&
+      this.s.op()?.meta.triggerSeq === job.trigger
+    )
+      this.degraded = { trigger: job.trigger, ticket: ticketId(job.plan.ticket) }
     this.note(miss, reason === 'adopted' ? undefined : reason, job)
     this.wake()
     job.controller.abort(reason)
@@ -334,6 +407,21 @@ class BackgroundCompaction {
   revoke(reason: DiscardReason, miss?: MissReason) {
     const job = this.job
     if (job && !job.disposition) {
+      if (job.applying) {
+        job.revoked ??= reason
+        if (job.plan) {
+          try {
+            this.s.contextWriter.assertCurrent(job.plan.ticket)
+            this.s.contextWriter.revoke()
+          } catch {
+            /* the newer ticket owns its own slot */
+          }
+        }
+        this.state = 'revoked'
+        job.controller.abort(reason)
+        this.wake()
+        return
+      }
       const t = job.plan?.ticket
       if (
         t &&
@@ -374,6 +462,16 @@ class BackgroundCompaction {
       this.note('no-completed-source')
       return
     }
+    const quota = s.d.sideCallQuota
+    if (
+      quota &&
+      'hasBackgroundSlot' in quota &&
+      typeof quota.hasBackgroundSlot === 'function' &&
+      !quota.hasBackgroundSlot()
+    ) {
+      this.note('skipped-busy')
+      return
+    }
     if (this.job && !this.job.disposition) return
     this.lastStart = { trigger, stamp: s.admittedInputStamp }
     if (this.pending.size || !s.d.sideCallQuota || !this.history.allowed(this.completed)) {
@@ -391,7 +489,15 @@ class BackgroundCompaction {
       this.note('skipped-hook')
       return
     }
+    const foreground = s.ac.signal
+    const abort = () => {
+      this.cancelledTrigger = trigger
+      this.releaseEscrow()
+      this.revoke('cancelled')
+    }
     const job: Job = {
+      foreground,
+      unlink: () => foreground.removeEventListener('abort', abort),
       cut: s.lastSeq,
       stamp: s.admittedInputStamp,
       revision: s.contextAbortRevision,
@@ -401,7 +507,8 @@ class BackgroundCompaction {
       finished: false,
     }
     this.job = job
-    this.state = 'idle'
+    foreground.addEventListener('abort', abort, { once: true })
+    this.state = 'running'
     job.timer = setTimeout(
       () => this.finish(job, 'failed', 'terminal-rejected', 'failed'),
       producer.deadlineMs ?? 10_000,
@@ -413,6 +520,7 @@ class BackgroundCompaction {
     const s = this.s
     const signal = job.controller.signal
     const current = () => {
+      job.foreground.throwIfAborted()
       signal.throwIfAborted()
       if (
         s.closingOrClosed ||
@@ -422,14 +530,16 @@ class BackgroundCompaction {
       )
         throw new CoreError('E_CAS', 'background planning inputs changed')
     }
+    let endStage = this.span('freeze', job.trigger, job)
     try {
-      await this.recover()
+      await Promise.all([this.recover(), admissionHistoryReady(s)])
       current()
       if (!this.history.allowed(this.completed)) {
         this.finish(job, 'revoked', 'budget', 'failed')
         return
       }
-      if (this.frozenSpend) throw new CoreError('E_BUDGET', 'background receipts require reconciliation')
+      if (this.frozenSpend || this.unknownSpend || (await claimedCompaction(s, job.trigger)))
+        throw new CoreError('E_BUDGET', 'background receipts require reconciliation')
       const source = await budgetedSource(s, boundary)
       current()
       if (source.hard) throw new CoreError('E_BUDGET', 'hard-bounded source')
@@ -446,8 +556,27 @@ class BackgroundCompaction {
         !producer.compatible(s)
       )
         throw new CoreError('E_SURFACE_RANGE', 'no eligible completed prefix')
-      const plan = s.contextWriter.issue({ ...draft.plan, mode: 'async' }, draft.basis, logicalId)
+      const target = resolveModel(s, 'compaction')
+      const escrow = await reserveTakeoverBudget(
+        s,
+        logicalId,
+        target,
+        contextWindowFor(s, target.route, target.model, 'compaction'),
+        source.budgetCap,
+        source.inheritedPath,
+      )
+      let plan: FrozenPlan
+      try {
+        current()
+        plan = s.contextWriter.issue({ ...draft.plan, mode: 'async' }, draft.basis, logicalId)
+      } catch (error) {
+        await escrow.release()
+        throw error
+      }
       job.plan = plan
+      this.escrow = escrow
+      endStage()
+      endStage = this.span('generate', job.trigger, job)
       this.state = 'running'
       const rendered = await draft.render(plan)
       current()
@@ -460,12 +589,30 @@ class BackgroundCompaction {
         texts.push(
           await runBackgroundSegment(
             s,
-            source,
+            { ...source, takeoverCredits: escrow.credits },
             plan,
             i,
             wire,
             rendered.history,
             signal,
+            current,
+            (evidence) => {
+              const receipt = job.receipts[i]!.segment
+              const raw = evidence.reconciliation(s, receipt.effectId)
+              keepRawReceipt(s, plan.ticket, receipt, raw)
+              if (raw.length && !s.d.log.isClosed)
+                this.track(
+                  reconcileCompactionReceipt(
+                    s,
+                    plan.ticket,
+                    receipt,
+                    job.disposition ?? 'stale',
+                    raw,
+                    job.miss,
+                    !job.finished || !job.disposition,
+                  ).then(() => {}),
+                )
+            },
             (segment, evidence, drained) => job.receipts.push({ segment, evidence, drained }),
           ),
         )
@@ -489,6 +636,8 @@ class BackgroundCompaction {
     } catch (error) {
       if (!job.disposition) {
         const busy = (error as { code?: string })?.code === 'skipped-busy'
+        const refusal = error instanceof CoreError && error.detail?.refusal
+        if (refusal === 'budget' || refusal === 'usage-unrecorded') job.refusal = refusal
         const reason = busy ? 'budget' : discardReason(error)
         const stale = ['stale', 'cancelled', 'closed', 'auth-changed'].includes(reason)
         this.finish(
@@ -499,39 +648,62 @@ class BackgroundCompaction {
         )
       }
     } finally {
-      await Promise.all(job.receipts.map((receipt) => receipt.drained()))
+      endStage()
       job.finished = true
       this.settle(job)
+      await Promise.all(job.receipts.map((receipt) => receipt.drained()))
     }
   }
 
   /** Register first and recheck in the same stack. No writer lock survives this wait. */
   async wait() {
     const job = this.job
+    const end = job && this.span('wait', job.trigger, job)
     await new Promise<void>((resolve) => {
       const wake = () => {
         this.listeners.delete(wake)
         resolve()
       }
       this.listeners.add(wake)
-      if (!job || this.job !== job || job.disposition || this.s.closingOrClosed || this.state === 'ready')
+      if (
+        !job ||
+        this.job !== job ||
+        job.disposition ||
+        job.controller.signal.aborted ||
+        this.s.closingOrClosed ||
+        this.state === 'ready'
+      )
         wake()
     })
+    end?.()
   }
   async apply(): Promise<CommitResult> {
     const job = this.job
-    if (!job?.candidate || this.poll().state !== 'ready') return { kind: 'discarded', reason: 'stale' }
+    if (job?.applying) return job.applying
+    if (
+      !job?.candidate ||
+      job.foreground.aborted ||
+      job.revision !== this.s.contextAbortRevision ||
+      this.observe().state !== 'ready'
+    )
+      return { kind: 'discarded', reason: 'stale' }
     if (!this.producer?.compatible(this.s)) {
       this.revoke('unsafe', 'skipped-hook')
       return { kind: 'discarded', reason: 'unsafe' }
     }
+    const end = this.span('apply', job.trigger, job)
+    job.applying = this.commit(job, job.candidate).finally(end)
+    this.track(job.applying.then(() => {}))
+    return job.applying
+  }
+  private async commit(job: Job, candidate: Candidate): Promise<CommitResult> {
     try {
-      const result = await this.s.contextWriter.tryCommit(job.candidate)
+      const result = await this.s.contextWriter.tryCommit(candidate)
       if (result.kind === 'applied') this.finish(job, 'applied', 'adopted', 'adopted')
-      else this.finish(job, 'revoked', result.reason, 'stale')
+      else this.finish(job, 'revoked', job.revoked ?? result.reason, 'stale')
       return result
     } catch (error) {
-      const ticket = job.candidate.ticket
+      const ticket = candidate.ticket
       const seq = this.s.d.log.isClosed
         ? undefined
         : this.s.d.log.contextReplaceSeq(ticket.incarnation, ticket.lane, ticketId(ticket))
@@ -559,6 +731,9 @@ class BackgroundCompaction {
   takeover(trigger: number) {
     const stamp = this.s.admittedInputStamp
     if (this.lastTakeover?.trigger === trigger && this.lastTakeover.stamp === stamp) return false
+    this.degraded = undefined
+    this.endTakeover?.()
+    this.endTakeover = this.span('takeover', trigger, this.job)
     this.lastTakeover = { trigger, stamp, generation: this.s.d.surface.replaceGeneration }
     if (!this.job || this.job.disposition) this.note('takeover')
     this.revoke('stale', 'takeover')

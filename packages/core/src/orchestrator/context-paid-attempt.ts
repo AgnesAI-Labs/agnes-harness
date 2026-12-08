@@ -1,13 +1,34 @@
 import { isAcceptableSummaryTerminal, normalizeCallUsage } from '@agnes/core-common/context-pipeline'
+import { canonicalJson } from '@agnes/core-common/request/hash'
 import { CoreError, type Event, type Seq } from '@agnes/core-common/types'
 import { scanAll } from '@agnes/core-ledger/log/scan-pages'
 import type { Provider } from '@agnes/protocol'
+import { sessionIdentity } from '../loop/scope.js'
 import type { SessionImpl } from '../step/session.js'
 
 type Options = Parameters<Provider['infer']>[1]
 type Attempt = Parameters<NonNullable<Options['beforePhysicalSend']>>[0]
 type Terminal = Parameters<NonNullable<Options['observeTerminal']>>[0]
 export type PaidBinding = { logicalId: string; segment: number }
+export const NOT_SENT = 'x/core/compaction-not-sent'
+export function excludedAttempts(rows: readonly Event[]) {
+  const proofs = new Map(
+    rows
+      .filter((r) => r.type === NOT_SENT && r.origin === 'system' && r.trust === 'trusted')
+      .map((r) => [r.sourceEventSeqs?.[0], r]),
+  )
+  return new Set(
+    rows
+      .filter((r) => {
+        if (r.type !== BINDING) return false
+        const proof = proofs.get(r.seq)
+        const d = r.data as { effectId: string; attemptId: string }
+        const p = proof?.data as typeof d | undefined
+        return proof && proof.seq > r.seq && p?.effectId === d.effectId && p?.attemptId === d.attemptId
+      })
+      .map((r) => r.seq),
+  )
+}
 const BINDING = 'x/core/compaction-attempt'
 const RECONCILED = 'x/core/compaction-usage'
 
@@ -16,9 +37,20 @@ const RECONCILED = 'x/core/compaction-usage'
 export async function paidEffectsSince(s: SessionImpl, fromSeq: Seq) {
   const effects = new Set<string>()
   if (s.d.log.contextIdentity) {
-    const rows = await scanAll((q) => s.scan(q), { type: BINDING, lane: s.lane, fromSeq, toSeq: s.lastSeq })
+    const rows = await scanAll((q) => s.scan(q), {
+      type: [BINDING, NOT_SENT],
+      lane: s.lane,
+      fromSeq,
+      toSeq: s.lastSeq,
+    })
+    const excluded = excludedAttempts(rows)
     for (const row of rows)
-      if (row.origin === 'system' && row.trust === 'trusted')
+      if (
+        row.type === BINDING &&
+        !excluded.has(row.seq) &&
+        row.origin === 'system' &&
+        row.trust === 'trusted'
+      )
         effects.add((row.data as { effectId: string }).effectId)
   }
   return effects
@@ -32,10 +64,32 @@ export async function reservePaidAttempt(
   binding: PaidBinding,
   attempt: Attempt,
   check?: () => void,
+  tree?: { permitId: string; writerGeneration: number; requestHash: string; rootTaskId: string },
 ) {
-  const release = await s.d.sideCallQuota?.({ ...attempt, ...binding, effectId })
+  let reservedSeq: number | undefined
+  let proof: Promise<void> | undefined
+  const owner = sessionIdentity(s) as SessionImpl
+  const request = {
+    ...attempt,
+    ...binding,
+    effectId,
+    notSent() {
+      if (reservedSeq === undefined) return
+      const row = owner.ev(
+        NOT_SENT,
+        { effectId, attemptId: attempt.attemptId },
+        {
+          ignorable: true,
+          sourceEventSeqs: [reservedSeq],
+        },
+      )
+      proof ??= owner.d.log.append([row]).then(() => {})
+      return proof
+    },
+  }
+  const release = await s.d.sideCallQuota?.(request)
   try {
-    await recordAttempt(s, effectId, binding, attempt, check)
+    reservedSeq = await recordAttempt(s, effectId, binding, attempt, check, tree)
     return release
   } catch (error) {
     release?.()
@@ -49,6 +103,7 @@ async function recordAttempt(
   binding: PaidBinding,
   attempt: Attempt,
   check?: () => void,
+  tree?: { permitId: string; writerGeneration: number; requestHash: string; rootTaskId: string },
 ) {
   const moved = new Error('paid effect ledger advanced')
   for (;;) {
@@ -57,7 +112,14 @@ async function recordAttempt(
     const rows = await scanAll((q) => s.scan(q), {
       lane: s.lane,
       toSeq: cut,
-      type: [BINDING, RECONCILED, 'x/core/compaction-intent', 'x/core/side-call-intent', 'effect/intent'],
+      type: [
+        BINDING,
+        NOT_SENT,
+        RECONCILED,
+        'x/core/compaction-intent',
+        'x/core/side-call-intent',
+        'effect/intent',
+      ],
     })
     const bound = rows.some((r) => {
       if (r.trust !== 'trusted' || r.origin !== 'system') return false
@@ -76,9 +138,11 @@ async function recordAttempt(
         d.binding.compaction.segment === binding.segment
       )
     })
+    const excluded = excludedAttempts(rows)
     const prior = rows.filter(
       (row) =>
         row.type === BINDING &&
+        !excluded.has(row.seq) &&
         row.origin === 'system' &&
         row.trust === 'trusted' &&
         (row.data as PaidBinding).logicalId === binding.logicalId,
@@ -88,6 +152,7 @@ async function recordAttempt(
       !bound ||
       !s.state.pendingEffects.has(effectId) ||
       prior.length >= 4 ||
+      rows.some((r) => r.type === BINDING && data(r).attemptId === attempt.attemptId) ||
       prior.some((row, i) => {
         const d = data(row)
         return (
@@ -108,8 +173,24 @@ async function recordAttempt(
     )
       throw new CoreError('E_BUDGET', 'compaction attempt limit or unresolved spend')
     try {
-      await s.d.log.append(
-        [s.ev(BINDING, { ...binding, ...attempt, effectId, ordinal: prior.length + 1 }, { ignorable: true })],
+      const cost = s.d.provider
+        .models()
+        .find((m) => m.id === attempt.model && m.route === attempt.route)?.cost
+      const committed = await s.d.log.append(
+        [
+          s.ev(
+            BINDING,
+            {
+              ...binding,
+              ...attempt,
+              ...(cost ? { rates: cost } : {}),
+              ...(tree ? { tree } : {}),
+              effectId,
+              ordinal: prior.length + 1,
+            },
+            { ignorable: true },
+          ),
+        ],
         {
           commitCheck: () => {
             check?.()
@@ -119,7 +200,7 @@ async function recordAttempt(
           },
         },
       )
-      return
+      return committed.firstSeq
     } catch (error) {
       if (error !== moved) throw error
     }
@@ -139,7 +220,11 @@ function completeUsage(value: unknown) {
 }
 
 export class SummaryEvidence {
+  constructor(private readonly onTerminal?: (value: SummaryEvidence) => void) {}
   private attempts: string[] = []
+  get hasAttempt() {
+    return this.attempts.length > 0
+  }
   private terminal: Terminal[] = []
   private releases: (() => void)[] = []
   releaseQuota() {
@@ -150,7 +235,9 @@ export class SummaryEvidence {
     this.attempts.push(attempt.attemptId)
   }
   readonly observed = (evidence: Terminal) => {
+    if (this.terminal.some((raw) => canonicalJson(raw) === canonicalJson(evidence))) return
     this.terminal.push(structuredClone(evidence))
+    this.onTerminal?.(this)
   }
   private associated() {
     const last = this.terminal[0]

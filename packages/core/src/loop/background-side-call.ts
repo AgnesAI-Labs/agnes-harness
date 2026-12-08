@@ -217,6 +217,8 @@ export async function runBackgroundSegment(
   wire: RequestBody,
   history: ContextHistory,
   signal: AbortSignal,
+  checkOwner: () => void,
+  terminal: (value: SummaryEvidence) => void,
   register: (
     receipt: SegmentReceipt,
     evidence: () => SummaryEvidence | undefined,
@@ -225,6 +227,7 @@ export async function runBackgroundSegment(
 ) {
   const ticket = plan.ticket
   const current = () => {
+    checkOwner()
     signal.throwIfAborted()
     session.contextWriter.assertCurrent(ticket)
     history.check()
@@ -253,6 +256,7 @@ export async function runBackgroundSegment(
     {
       history,
       current,
+      terminal,
       logicalId: ticket.logicalId,
       segment,
       attempted: (id) => attemptIds.push(id),
@@ -270,7 +274,7 @@ export async function runBackgroundSegment(
       messages: compactionMessages(wire.messages, session.turn!.nonce),
       sampling: {
         ...wire.sampling,
-        maxTokens: Math.min(plan.maxSummaryTokens, wire.sampling?.maxTokens ?? plan.maxSummaryTokens),
+        maxTokens: wire.sampling?.maxTokens ?? plan.maxSummaryTokens,
       },
     })
     register(
@@ -278,18 +282,15 @@ export async function runBackgroundSegment(
       () => evidence,
       work.drained,
     )
-    if (
-      prepared.estimate.contextWindow !== null &&
-      prepared.estimate.inputTokens + plan.maxSummaryTokens > prepared.estimate.contextWindow
-    )
-      throw new CoreError('E_BUDGET', 'background summary exceeds its route window')
     const result = await work.invoke(prepared, signal)
     current()
     if (result.status !== 'ok')
       throw new CoreError(
         result.status === 'refused' ? 'E_BUDGET' : 'E_ENVELOPE',
         'background summary terminal rejected',
-        { reason: 'terminal-rejected' },
+        result.status === 'refused'
+          ? { reason: 'budget', refusal: result.reason }
+          : { reason: 'terminal-rejected' },
       )
     return result.text
   } finally {

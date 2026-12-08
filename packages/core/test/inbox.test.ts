@@ -171,7 +171,9 @@ describe('Inbox segment', () => {
       expect((await session.projectUI()).pendingInputs).toEqual([])
     },
   )
+})
 
+describe('Pending input projection', () => {
   it('projects pending input at each cut, promotes the same item, and preserves the rest on refusal', async () => {
     const { session, log } = await openSession({ provider: fakeProvider([]) })
     const baseline = session.lastSeq
