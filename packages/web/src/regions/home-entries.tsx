@@ -66,9 +66,12 @@ export function HomeEntriesNav({
   const quiet = useWorkLaunchQuiet()
   useSyncExternalStore(applicationIdentity.subscribe, applicationIdentity.getSnapshot)
   const application = applicationIdentity.getSnapshot()
-  const nav = effectiveApplication()?.presentation?.navigation
-  const activePackage = effectiveApplication() ? application?.selection?.packageId : undefined
+  const adopted = effectiveApplication()
+  const nav = adopted?.presentation?.navigation
+  const activePackage = adopted ? application?.selection?.packageId : undefined
+  const additivePages = adopted ? [] : homeEntries.additivePages()
   let entries = homeEntries.entries().filter((entry) => {
+    if (homeEntries.isAdditive(entry)) return false
     if (nav?.hideBuiltin?.some((id) => id === entry.id)) return false
     const owner = application?.candidates.find(
       (candidate) => resolveHomeEntry(`${candidate.packageId}#${entry.id}`) === entry,
@@ -95,44 +98,48 @@ export function HomeEntriesNav({
     !ui.sidebar &&
     requested?.id === entry.id &&
     (!requested.pageRef || resolveHomeEntry(requested.pageRef) === homeEntries.get(entry.id))
-  const open = (entry: HomeEntry) => {
+  const open = (entry: HomeEntry, ref = references.get(entry.id)) => {
     pluginUiEntries.close('sidebar')
-    const ref = references.get(entry.id)
     if (ref) homeNavigation.openRef(ref)
     else homeNavigation.open(entry.id)
     onSelect?.()
   }
-  if (!entries.length && !children && !sidebarExtensions.length) return null
+  const renderEntry = (entry: HomeEntry, ref?: string) => (
+    <Tooltip key={ref ?? entry.id} title={entryLabel(entry, t)}>
+      <Button
+        appearance="ghost"
+        className="home-entry"
+        data-testid={`home-entry-${entry.id}`}
+        aria-label={entryLabel(entry, t)}
+        aria-current={isCurrent(entry) ? 'page' : undefined}
+        onClick={() => open(entry, ref)}
+      >
+        <Icon name={entryIcon(entry)} />
+        <span className="home-entry-label">
+          {t(entry.titleKey)}
+          {entry.subtitleKey && <span className="home-entry-sub">{t(entry.subtitleKey)}</span>}
+        </span>
+        {entry.badge && (
+          <EntryBadge
+            badge={entry.badge}
+            spelled={entry.id === 'plugins'}
+            label={(count) =>
+              entry.id === 'plugins' ? t('home.entry.plugins.pending', { count }) : String(count)
+            }
+          />
+        )}
+      </Button>
+    </Tooltip>
+  )
+  if (!entries.length && !additivePages.length && !children && !sidebarExtensions.length) return null
   const navigation =
-    entries.length > 0 || children ? (
-      <nav className="home-entries" aria-label={t('home.entries.nav')} data-testid="home-entries">
-        {inline.map((entry) => (
-          <Tooltip key={entry.id} title={entryLabel(entry, t)}>
-            <Button
-              appearance="ghost"
-              className="home-entry"
-              data-testid={`home-entry-${entry.id}`}
-              aria-label={entryLabel(entry, t)}
-              aria-current={isCurrent(entry) ? 'page' : undefined}
-              onClick={() => open(entry)}
-            >
-              <Icon name={entryIcon(entry)} />
-              <span className="home-entry-label">
-                {t(entry.titleKey)}
-                {entry.subtitleKey && <span className="home-entry-sub">{t(entry.subtitleKey)}</span>}
-              </span>
-              {entry.badge && (
-                <EntryBadge
-                  badge={entry.badge}
-                  spelled={entry.id === 'plugins'}
-                  label={(count) =>
-                    entry.id === 'plugins' ? t('home.entry.plugins.pending', { count }) : String(count)
-                  }
-                />
-              )}
-            </Button>
-          </Tooltip>
-        ))}
+    entries.length > 0 || additivePages.length > 0 || children ? (
+      <nav
+        className={additivePages.length ? 'home-entries home-entries--additive' : 'home-entries'}
+        aria-label={t('home.entries.nav')}
+        data-testid="home-entries"
+      >
+        {inline.map((entry) => renderEntry(entry))}
         {more.length > 0 && (
           <Tooltip title={t('home.entry.more')}>
             <Menu
@@ -161,6 +168,7 @@ export function HomeEntriesNav({
           </Tooltip>
         )}
         {children}
+        {additivePages.map(({ entry, ref }) => renderEntry(entry, ref))}
       </nav>
     ) : null
   return (

@@ -49,6 +49,8 @@ export interface ClientRoster {
   application?: import('@agnes/protocol').ApplicationState
   /** Suspend approved UI when either read fails; a readable roster can still confirm withdrawal. */
   presentationUnavailable?: 'roster' | 'application'
+  /** The additive lane is unreadable independently of applications and roles. */
+  additiveUnavailable?: 'unsupported' | 'unavailable'
   revision: string
   modules: ReadyClientModule[]
   statuses: ClientModuleStatus[]
@@ -64,8 +66,8 @@ export interface RosterSource {
   identity?(): string
   /** Publish roster-derived facts only after the reconciler accepts this query. */
   commit?(roster: ClientRoster): void
-  /** An imported presentation exception was withdrawn; only a new document can reset its effects. */
-  reloadRequired?(): void
+  /** Native code already ran; only a new document can reset its effects. */
+  reloadRequired?(reason?: 'mount-failed'): void
   list(): Promise<ClientRoster>
 }
 
@@ -146,6 +148,8 @@ export interface ClientReconciler {
   reconcileNow(): Promise<void>
   /** Expire in-flight authority without reading or changing mounted rows. */
   retirePending(): void
+  /** Disconnect withdraws additive host registrations synchronously without interpreting it as revocation. */
+  suspendAdditive(): void
   /** Roster invalidation hint: packages_changed requires rereading the roster. */
   invalidate(): Promise<void>
   /**

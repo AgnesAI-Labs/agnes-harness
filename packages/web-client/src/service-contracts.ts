@@ -124,6 +124,7 @@ export type CommandAuthorizer = (
  */
 export interface ModuleIdentity {
   clientId?: string
+  additiveUi?: Readonly<{ bindingDigest: string; approvedAt: string }>
   /** Host-verified identity of the actual client and its consented dependency closure. */
   presentationRoleBindings?: Readonly<Partial<Record<import('@agnes/protocol').PresentationRole, string>>>
   presentationRoles?: readonly import('@agnes/protocol').PresentationRole[]
@@ -156,6 +157,7 @@ export type ClientProfileCaller = (
   service: string,
   input: Record<string, unknown> | undefined,
   options?: { operationId?: string; read?: boolean; sessionReads?: readonly string[] },
+  signal?: AbortSignal,
 ) => Promise<unknown>
 
 export interface ClientProfileServices {

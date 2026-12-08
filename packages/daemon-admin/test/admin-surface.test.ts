@@ -4,7 +4,9 @@ import {
   type DiagnosticRecord,
   type DiagnosticsExportResult,
   observeDiagnostics,
+  PACKAGE_ADDITIVE_UI_HEADER,
   type PackageAdminPermission,
+  type PackageInstalledDescriptor,
 } from '@agnes/protocol'
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest'
 import {
@@ -190,6 +192,49 @@ describe('local package admin surface trust boundary', () => {
     const denied = await server(undefined, undefined, { permissions: [], sessionTools: async () => catalog })
     expect((await denied.selectionRequest('tools/student%3Asession')).status).toBe(403)
   })
+  it('only projects additive fields on an opted-in admin request to a capable daemon', async () => {
+    const installed = {
+      id: '@fixture/panel',
+      version: '1.0.0',
+      source: { type: 'file', ref: 'file:./panel.tgz' },
+      integrity: `sha256-${'a'.repeat(64)}`,
+      trusted: true,
+      desired: 'enabled',
+      actual: 'running',
+      contributions: [],
+      blockers: [],
+    } satisfies PackageInstalledDescriptor
+    const inventory = { packages: [installed] }
+    const eligible = { ...installed, additiveUiEligible: true } satisfies PackageInstalledDescriptor
+    const additiveInventory = { packages: [eligible] }
+    let features: string[] = []
+    const invoke = vi.fn(async (action: AdminSurfaceAction, params: unknown): Promise<unknown> => {
+      const additive = !!params && typeof params === 'object' && 'includeAdditiveUi' in params
+      if (action === 'operation/get') {
+        return {
+          profile: 'local-dev', operationId: 'operation', operation: 'enable', state: 'completed',
+          progress: 100, cancellable: false, retryable: false,
+          startedAt: '2026-12-08T00:00:00.000Z', updatedAt: '2026-12-08T00:00:00.000Z',
+          ...(additive ? { additiveUi: { status: 'unapproved', reason: 'ADDITIVE_UI_REVIEW_NOT_APPLIED' } } : {}),
+        }
+      }
+      return additive ? additiveInventory : inventory
+    })
+    const s = await server(invoke, undefined, { backendFeatures: async () => features })
+    const header = { [PACKAGE_ADDITIVE_UI_HEADER]: '1' }
+    expect((await (await s.request('overview', undefined, header)).json()).inventory).toEqual(inventory)
+    features = ['packages.additive-ui.v1']
+    expect((await (await s.request('overview')).json()).inventory).toEqual(inventory)
+    expect((await (await s.request('overview', undefined, header)).json()).inventory).toEqual(additiveInventory)
+    const target = { profile: 'local-dev', operationId: 'operation' }
+    const legacy = await s.request('operation/get', target)
+    expect(legacy.status).toBe(200)
+    expect(await legacy.json()).not.toHaveProperty('additiveUi')
+    expect(await (await s.request('operation/get', target, header)).json())
+      .toMatchObject({ additiveUi: { status: 'unapproved' } })
+    expect((await s.request('list', { profile: 'local-dev', includeAdditiveUi: true })).status).toBe(400)
+  })
+
   it('rejects an admin context that cannot pass the public strict DTO', () => {
     expect(() =>
       createAdminSurface({
@@ -592,6 +637,11 @@ describe('local package admin surface trust boundary', () => {
       'application/preview',
       'application/adopt',
       'application/clear',
+      'additive-ui/preview',
+      'additive-ui/confirm',
+      'additive-ui/approve',
+      'additive-ui/list',
+      'additive-ui/revoke',
       'skins/select',
       'candidates/list',
       'candidates/show',

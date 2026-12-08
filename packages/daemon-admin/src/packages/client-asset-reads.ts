@@ -8,6 +8,7 @@ import {
   type VerifiedClientTree,
 } from '@agnes/package-manager'
 import type { ClientModuleReadParams, ClientModuleReadResult } from '@agnes/protocol'
+import type { AdditiveUiObservation } from './additive-ui.js'
 import { admissionDigest, type ClientAdmission, type PresentationObservation } from './client-admission.js'
 import {
   digest,
@@ -21,21 +22,49 @@ import {
 } from './client-module-snapshots.js'
 import type { ClientModuleRegistry, ClientModuleRegistryOptions } from './client-modules.js'
 import type { PackageActivationObservation } from './handler.js'
+import { sameBackendRows } from './client-runtime-truth.js'
 
 type ReadContext = Parameters<ClientModuleRegistry['list']>[0]
 export type ReadInput = ReadContext & Pick<ClientModuleReadParams, 'path' | 'purpose'>
 export type PendingRead = { input: ReadInput; resolve(result: ClientModuleReadResult): void }
-export type ObservationStatus =
-  | 'current'
-  | 'presentation-changed'
-  | 'presentation-unavailable'
-  | 'runtime-changed'
+export type ReadAuthority = 'approved-presentation' | 'approved-additive'
+type AuthorityStatus = 'current' | 'changed' | 'unavailable'
+export type ObservationStatus = 'runtime-changed' | Readonly<Partial<Record<ReadAuthority, AuthorityStatus>>>
+
+export function assetAuthority(admission: ClientAdmission): ReadAuthority | undefined {
+  if (admission.kind === 'native' && admission.source !== 'release') return admission.source
+}
+
+export function authoritySet(assets: readonly RowAssets[]): Set<ReadAuthority> {
+  const authorities = new Set<ReadAuthority>()
+  for (const { admission } of assets) {
+    const authority = assetAuthority(admission)
+    if (authority) authorities.add(authority)
+  }
+  return authorities
+}
+
+export function observationAllows(freshness: ObservationStatus, authority?: ReadAuthority): boolean {
+  return freshness !== 'runtime-changed' && (!authority || freshness[authority] === 'current')
+}
+
+export async function checkAuthority(observation: { current(): Promise<boolean> } | undefined): Promise<AuthorityStatus> {
+  try {
+    if (observation) return (await observation.current()) ? 'current' : 'changed'
+  } catch {
+    // An unreadable authority is not evidence of a completed revocation.
+  }
+  return 'unavailable'
+}
+
+const noAuthority: ReadonlySet<ReadAuthority> = new Set()
 export type AssetPurpose = ClientModuleReadParams['purpose']
 export type SourceTreeProof = Pick<VerifiedClientTree, 'packageId' | 'directory' | 'treeIntegrity'>
 export type RowAssets = {
   rowId: string
   packageId: string
   revision: string
+  additiveBindingDigest?: string | undefined
   purpose: AssetPurpose
   admission: Exclude<ClientAdmission, { kind: 'denied' }>
   files: readonly VerifiedAsset[]
@@ -49,27 +78,37 @@ export type SelectedAsset = {
 type ReadSelection = {
   root: string
   asset: SelectedAsset
-  kind: 'approved' | 'current' | 'retained'
+  kind: ReadAuthority | 'current' | 'retained'
 }
 
 export const MAX_BATCH_READS = 32
 const MAX_BATCH_BYTES = CLIENT_RESOURCE_MAX_FILE_BYTES
 const strictSourceFiles: ReadonlyMap<string, Uint8Array> = new Map()
 
-export function assetRoute(packageId: string, revision: string, path: string): string {
+export function assetRoute(packageId: string, revision: string, path: string, additiveBindingDigest?: string): string {
   const encodedPath = path
     .split('/')
     .map((segment) => encodeURIComponent(segment))
     .join('/')
-  return `/plugins/${packageId}/${encodedRevision(revision)}/${encodedPath}`
+  const base = additiveBindingDigest
+    ? `/plugins/_additive/${packageId}/${additiveBindingDigest}`
+    : `/plugins/${packageId}/${encodedRevision(revision)}`
+  return `${base}/${encodedPath}`
+}
+
+export function isAdditiveAssetPath(path: string): boolean {
+  return path.startsWith('/plugins/_additive/')
 }
 
 export function sameReadAdapters(left: ReadContext, right: ReadContext): boolean {
   return (
-    (left.assetAdapterScope !== undefined && left.assetAdapterScope === right.assetAdapterScope) ||
-    (left.actual === right.actual &&
-      left.refreshInventory === right.refreshInventory &&
-      left.presentation === right.presentation)
+    Boolean(left.presentation) === Boolean(right.presentation) &&
+    Boolean(left.additive) === Boolean(right.additive) &&
+    ((left.assetAdapterScope !== undefined && left.assetAdapterScope === right.assetAdapterScope) ||
+      (left.actual === right.actual &&
+        left.refreshInventory === right.refreshInventory &&
+        left.presentation === right.presentation &&
+        left.additive === right.additive))
   )
 }
 
@@ -80,7 +119,7 @@ export function runtimeObservation(
     artifacts?.desired?.digest,
     artifacts?.previous?.digest,
     artifacts?.lastGood?.digest,
-    [...(artifacts?.activeBackendRows ?? [])].sort(),
+    artifacts?.activeBackendRows === undefined ? null : [...artifacts.activeBackendRows].sort(),
   ])
 }
 
@@ -95,11 +134,11 @@ export function sameActivation(
   )
 }
 
-async function readBytes(root: string, path: string, { file, packageId, revision }: SelectedAsset) {
+async function readBytes(root: string, { file, packageId, revision }: SelectedAsset) {
   const snapshot = await verifySnapshot(root, packageId, revision)
   const recorded = snapshot?.manifest.files.find((item) => item.path === file.path)
   if (!sameAsset(recorded, file)) return
-  const resolved = resolveClientModuleAsset(root, path)
+  const resolved = resolveClientModuleAsset(root, assetRoute(packageId, revision, file.path))
   if (!resolved) return
   const handle = await open(resolved, constants.O_RDONLY | constants.O_NONBLOCK)
   try {
@@ -124,26 +163,28 @@ async function readBytes(root: string, path: string, { file, packageId, revision
 export async function readAssetBatch(
   reads: readonly PendingRead[],
   select: (input: ReadInput) => ReadSelection | undefined | Promise<ReadSelection | undefined>,
-  checkCurrent: (includePresentation: boolean) => Promise<ObservationStatus>,
+  checkCurrent: (authorities: ReadonlySet<ReadAuthority>) => Promise<ObservationStatus>,
   delivery: {
     closed(): boolean
     settle(read: PendingRead, result?: ClientModuleReadResult): void
     now(): number
   },
 ): Promise<void> {
-  const ready: { read: PendingRead; bytes: Buffer; approved: boolean }[] = []
+  const ready: { read: PendingRead; bytes: Buffer; authority?: ReadAuthority | undefined }[] = []
+  const authorities = new Set<ReadAuthority>()
   let buffered = 0
   const complete = async (): Promise<boolean> => {
     if (delivery.closed()) return false
     if (!ready.length) return true
-    const freshness = await checkCurrent(ready.some(({ approved }) => approved))
+    const freshness = await checkCurrent(authorities)
     if (delivery.closed() || freshness === 'runtime-changed') return false
-    for (const { read, bytes, approved } of ready) {
-      if (!approved || freshness === 'current')
+    for (const { read, bytes, authority } of ready) {
+      if (observationAllows(freshness, authority))
         delivery.settle(read, { found: true, base64: bytes.toString('base64') })
       else delivery.settle(read)
     }
     ready.length = 0
+    authorities.clear()
     buffered = 0
     return true
   }
@@ -159,17 +200,19 @@ export async function readAssetBatch(
     if (!selected || delivery.closed()) continue
     const { root, asset, kind } = selected
     if ((kind === 'retained' || buffered + asset.file.bytes > MAX_BATCH_BYTES) && !(await complete())) return
-    const bytes = await readBytes(root, input.path, asset).catch(() => undefined)
+    const bytes = await readBytes(root, asset).catch(() => undefined)
     if (!bytes || delivery.closed()) continue
     if (kind === 'retained') {
       if (
-        (await checkCurrent(false)) === 'current' &&
+        observationAllows(await checkCurrent(noAuthority)) &&
         !delivery.closed() &&
         (asset.expiresAt === undefined || delivery.now() < asset.expiresAt)
       )
         delivery.settle(read, { found: true, base64: bytes.toString('base64') })
     } else {
-      ready.push({ read, bytes, approved: kind === 'approved' })
+      const authority = kind === 'current' ? undefined : kind
+      if (authority) authorities.add(authority)
+      ready.push({ read, bytes, authority })
       buffered += bytes.length
     }
   }
@@ -193,6 +236,8 @@ function inventoryIdentity(inventory: InstalledInventory): string {
 
 const presentationIdentity = ({ revision, grants }: PresentationObservation) =>
   admissionDigest([revision, grants])
+const additiveIdentity = ({ profile, approvals }: Extract<AdditiveUiObservation, { kind: 'available' }>) =>
+  admissionDigest([profile, approvals])
 
 function compositionIdentity(selection: ReturnType<NonNullable<ClientModuleRegistryOptions['composition']>>) {
   return admissionDigest([
@@ -229,10 +274,12 @@ async function verifyPublishedSources(sources: readonly SourceTreeProof[]): Prom
   return valid
 }
 
-type PublishedSelection = ReadSelection & { approvals: readonly string[] }
+type PublishedSelection = Omit<ReadSelection, 'kind'> & { kind: ReadAuthority; approvals: readonly string[] }
 type PublishedReadFailure =
   | { kind: 'terminal' }
   | { kind: 'reselect'; inventory: InstalledInventory; paths: ReadonlySet<string> }
+
+type AdditiveBackendProof = Readonly<{ digest: string; rows: ReadonlySet<string> }>
 
 type PublishedAssetHint = {
   root: string
@@ -241,7 +288,8 @@ type PublishedAssetHint = {
   composition: string
   runtime: string
   epoch: number | undefined
-  presentation: string
+  authorities: Readonly<Partial<Record<ReadAuthority, string>>>
+  additiveBackend?: AdditiveBackendProof
   actual: ReadonlyMap<string, PackageActivationObservation | undefined>
   stateDigest: string
   expiresAt: number
@@ -271,7 +319,9 @@ export function createPublishedAssetReads(options: ClientModuleRegistryOptions, 
       observed: {
         runtime: string
         epoch: number | undefined
-        presentation: PresentationObservation
+        presentation?: PresentationObservation | undefined
+        additive?: Extract<AdditiveUiObservation, { kind: 'available' }> | undefined
+        additiveBackend?: AdditiveBackendProof
         actual: ReadonlyMap<string, PackageActivationObservation | undefined>
         sources: readonly SourceTreeProof[]
       },
@@ -280,27 +330,30 @@ export function createPublishedAssetReads(options: ClientModuleRegistryOptions, 
       const paths = new Map<string, PublishedSelection>()
       const otherPaths = new Set<string>()
       const snapshots = new Map<string, Map<string, VerifiedAsset>>()
-      for (const { packageId, revision, files, rowId, admission, purpose } of grants) {
+      for (const { packageId, revision, additiveBindingDigest, files, rowId, admission, purpose } of grants) {
         if (state.packages[packageId]?.current !== revision) continue
         let expected = snapshots.get(packageId)
         if (!expected) {
           expected = new Map()
           snapshots.set(packageId, expected)
         }
+        const authority = assetAuthority(admission)
         const approvals =
           admission.kind === 'native' && admission.source === 'approved-presentation'
             ? admission.grants.map(admissionDigest)
-            : undefined
+            : admission.kind === 'native' && admission.source === 'approved-additive'
+              ? [admissionDigest(admission.grant)]
+              : undefined
         for (const file of files) {
           expected.set(file.path, file)
           if (purpose !== 'document' || !visibleRows.has(rowId)) continue
-          const path = assetRoute(packageId, revision, file.path)
-          if (approvals) {
+          const path = assetRoute(packageId, revision, file.path, additiveBindingDigest)
+          if (authority && approvals) {
             const prior = paths.get(path)
             paths.set(path, {
               root,
               asset: { file, packageId, revision },
-              kind: 'approved',
+              kind: authority,
               approvals: prior ? [...prior.approvals, ...approvals] : approvals,
             })
           } else otherPaths.add(path)
@@ -319,7 +372,13 @@ export function createPublishedAssetReads(options: ClientModuleRegistryOptions, 
         composition: compositionIdentity(selection),
         runtime: observed.runtime,
         epoch: observed.epoch,
-        presentation: presentationIdentity(observed.presentation),
+        ...(observed.additiveBackend ? { additiveBackend: observed.additiveBackend } : {}),
+        authorities: {
+          ...(observed.presentation
+            ? { 'approved-presentation': presentationIdentity(observed.presentation) }
+            : {}),
+          ...(observed.additive ? { 'approved-additive': additiveIdentity(observed.additive) } : {}),
+        },
         actual: observed.actual,
         stateDigest: admissionDigest(state),
         expiresAt,
@@ -329,17 +388,21 @@ export function createPublishedAssetReads(options: ClientModuleRegistryOptions, 
       })
     },
     async batch(input: ReadInput, reads: readonly PendingRead[]) {
-      const { profile, presentation } = input
+      const { profile, presentation, additive } = input
       const hint = hints.get(profile)
+      const first = reads[0]
+      const authority = first && hint?.paths.get(first.input.path)?.kind
       if (
         !hint ||
-        !presentation ||
+        !authority ||
+        (authority === 'approved-presentation' ? !presentation : !additive) ||
         input.archive ||
         input.sessionId !== undefined ||
         input.profileDirectory !== hint.profileDirectory ||
-        reads.some(({ input }) => input.purpose !== 'document' || !hint.paths.has(input.path))
+        reads.some(({ input }) => input.purpose !== 'document' || hint.paths.get(input.path)?.kind !== authority)
       )
         return
+      const requested = new Set<string>()
       try {
         if (
           now() >= hint.expiresAt ||
@@ -354,8 +417,10 @@ export function createPublishedAssetReads(options: ClientModuleRegistryOptions, 
         // Verify what this batch serves: the snapshots and published sources of the packages its paths
         // name. Other packages are verified when they are read or reconciled, so a lone read costs the
         // packages it touches rather than every installed one.
-        const requested = new Set<string>()
-        for (const { input: read } of reads) requested.add(hint.paths.get(read.path)!.asset.packageId)
+        for (const { input: read } of reads) {
+          const selected = hint.paths.get(read.path)
+          if (selected) requested.add(selected.asset.packageId)
+        }
         for (const packageId of requested) {
           const tracked = state.packages[packageId]
           if (!tracked?.current) return
@@ -384,19 +449,27 @@ export function createPublishedAssetReads(options: ClientModuleRegistryOptions, 
           try {
             const fresh = await input.refreshInventory('asset-delivery')
             if (inventoryIdentity(fresh) !== hint.inventory) return refuse()
-            const current = await presentation(fresh)
+            const current = await observe(fresh)
+            if (!current) return refuse()
             let sameActual = true
-            for (const [id, prior] of hint.actual)
+            for (const [id, prior] of hint.actual) {
+              if (authority === 'approved-additive' && !requested.has(id)) continue
               if (!sameActivation(await input.actual(id), prior)) sameActual = false
+            }
             const state = await readState(hint.root, profile)
+            if (authority === 'approved-additive' && options.activeProfileBackendRows) {
+              const proof = hint.additiveBackend
+              if (!proof || !sameBackendRows(proof.rows, await options.activeProfileBackendRows(profile, proof.digest)))
+                return refuse()
+            }
             if (!state || !(await current.current()) || !sameRuntime(hint, profile)) return refuse()
             if (
               sameActual &&
-              presentationIdentity(current) === hint.presentation &&
+              current.identity === hint.authorities[authority] &&
               admissionDigest(state) === hint.stateDigest &&
               composition(profile) === hint.composition
             )
-              return 'current'
+              return { [authority]: 'current' }
             const grants = new Set(current.grants.map(admissionDigest))
             const paths = new Set<string>()
             for (const {
@@ -409,6 +482,17 @@ export function createPublishedAssetReads(options: ClientModuleRegistryOptions, 
           }
           return refuse()
         },
+      }
+      async function observe(fresh: InstalledInventory) {
+        if (authority === 'approved-presentation' && presentation) {
+          const current = await presentation(fresh)
+          return { identity: presentationIdentity(current), grants: current.grants, current: () => current.current() }
+        }
+        if (authority === 'approved-additive' && additive) {
+          const current = await additive(fresh)
+          if (current.kind === 'available' && current.profile === profile)
+            return { identity: additiveIdentity(current), grants: current.approvals, current: () => current.current() }
+        }
       }
       function refuse(): ObservationStatus {
         failure ??= { kind: 'terminal' }

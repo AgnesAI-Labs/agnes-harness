@@ -5,11 +5,13 @@ import { describe, expect, it } from 'vitest'
 import { PackageSource } from '../gen/ts/package-admin.js'
 import {
   canAccessPackageAdmin,
+  type ClientModuleListAdditiveResult,
   METHODS,
   PACKAGE_ADMIN_METHODS,
   PACKAGE_ADMIN_PERMISSIONS,
   type PackageAdminMethodName,
   type PackageCatalogPage,
+  projectAdditiveClientModuleRows,
   projectClientModuleRows,
   validateAgainst,
   validateMethod,
@@ -151,7 +153,7 @@ describe('PM4 management contracts', () => {
     // rather than accepting any method name.
     const names = Object.keys(METHODS)
       .filter((name) =>
-        /^_agnes\/v1\/(?:applications|packages|skins|clientModules|plugins|sessions)\./.test(name),
+        /^_agnes\/v1\/(?:additiveUi|applications|packages|skins|clientModules|plugins|sessions)\./.test(name),
       )
       .sort()
     expect(names).toEqual(Object.keys(PACKAGE_ADMIN_METHODS).sort())
@@ -262,6 +264,102 @@ describe('PM4 management contracts', () => {
         results: [{ pinId: 'act-abc123', outcome: 'released' }],
       }).ok,
     ).toBe(true)
+  })
+
+  it('keeps additive authority and asset routes exclusive to the opt-in roster rows', () => {
+    const module = {
+      rowId: 'web:acme/panel',
+      packageId: 'acme/panel',
+      revision: 'sha256-panel',
+      entryUrl: '/plugins/acme/panel/sha256-panel/index.js',
+      styleUrls: ['/plugins/acme/panel/sha256-panel/style.css'],
+      slots: [],
+      extIds: [],
+    }
+    const approvedAt = '2026-12-08T00:00:00.000Z'
+    const result: ClientModuleListAdditiveResult = {
+      revision: 'r1',
+      serverTime: approvedAt,
+      rows: [
+        {
+          ...module,
+          moduleName: 'panel',
+          enabled: true,
+          phase: 'ready',
+          documentAdmission: { kind: 'approved-additive', bindingDigest: 'a'.repeat(64), approvedAt },
+        },
+      ],
+      rowAliases: { 'web:acme/alias': module.rowId },
+      modules: [module],
+      statuses: [],
+    }
+    const old = projectClientModuleRows(result)
+    expect(old).toMatchObject({ rows: [], modules: [], rowAliases: {} })
+    expect(validateMethod('_agnes/v1/clientModules.list', 'result', old).ok).toBe(true)
+    const projected = projectAdditiveClientModuleRows(result)
+    expect(projected.rows).toEqual(result.rows)
+    expect(projected.modules).toEqual([])
+    expect(validateMethod('_agnes/v1/clientModules.list', 'result', projected).ok).toBe(false)
+    expect(validateMethod('_agnes/v1/clientModules.listAdditive', 'result', projected).ok).toBe(true)
+    const { rows: declaredRows, ...incomplete } = projected
+    expect(validateMethod('_agnes/v1/clientModules.listAdditive', 'result', incomplete).ok).toBe(false)
+    expect(
+      projectAdditiveClientModuleRows({ ...projected, rows: declaredRows, additiveAuthority: 'unavailable' }),
+    ).toMatchObject({ rows: [], modules: [], additiveAuthority: 'unavailable' })
+  })
+
+  it('requires explicit additive intent and distinguishes operation refusal from approval', () => {
+    const scope = { profile: 'test', clientId: 'browser', commandId: 'request-1' }
+    const confirm = '_agnes/v1/additiveUi.confirm'
+    expect(validateMethod(confirm, 'params', { ...scope, reviewId: 'review-1' }).ok).toBe(true)
+    expect(
+      validateMethod(confirm, 'params', { ...scope, reviewId: 'review-1', rowId: 'web:acme/panel' }).ok,
+    ).toBe(false)
+    expect(canAccessPackageAdmin(confirm, { audience: 'admin', permissions: ['packages.read'] })).toBe(false)
+    expect(canAccessPackageAdmin(confirm, { audience: 'session', permissions: ['packages.activate'] })).toBe(
+      false,
+    )
+    for (const method of ['_agnes/v1/packages.enable', '_agnes/v1/packages.update'] as const) {
+      const params = valid(method)
+      expect(validateMethod(method, 'params', { ...params, additiveUiReviewId: 'review-1' }).ok).toBe(true)
+      expect(validateMethod(method, 'params', { ...params, additiveUiReviewId: true }).ok).toBe(false)
+    }
+    const operation = { ...valid('PackageOperation'), operation: 'enable' }
+    const method = '_agnes/v1/packages.operation.get'
+    const reason = 'Candidate changed.'
+    expect(
+      validateMethod(method, 'result', { ...operation, additiveUi: { status: 'unapproved', reason } }).ok,
+    ).toBe(true)
+    expect(
+      validateMethod(method, 'result', { ...operation, additiveUi: { status: 'approved', reason } }).ok,
+    ).toBe(false)
+    for (const [readMethod, params] of [
+      ['_agnes/v1/packages.list', { profile: 'test' }],
+      [method, { profile: 'test', operationId: 'op-1' }],
+    ] as const) {
+      expect(validateMethod(readMethod, 'params', params).ok).toBe(true)
+      expect(validateMethod(readMethod, 'params', { ...params, includeAdditiveUi: true }).ok).toBe(true)
+      expect(validateMethod(readMethod, 'params', { ...params, includeAdditiveUi: false }).ok).toBe(false)
+    }
+  })
+
+  it('accepts complete document freshness on the private profile service relay only as a closed pair', () => {
+    const base = { extension: 'acme/panel', service: 'status.read', operationId: 'request-1' }
+    const proof = { rowId: 'web:acme/panel', bindingDigest: 'a'.repeat(64) }
+    for (const [method, params] of [
+      ['_agnes/v1/extension.callScoped', { ...base, input: {} }],
+      ['_agnes/v1/extension.readOperation', base],
+    ] as const) {
+      expect(validateMethod(method, 'params', params).ok).toBe(true)
+      expect(validateMethod(method, 'params', { ...params, clientModule: proof }).ok).toBe(true)
+      expect(
+        validateMethod(method, 'params', { ...params, clientModule: { rowId: proof.rowId } }).ok,
+      ).toBe(false)
+      expect(
+        validateMethod(method, 'params', { ...params, clientModule: { ...proof, bindingDigest: 'stale' } })
+          .ok,
+      ).toBe(false)
+    }
   })
 
   it('preserves reviewed client declarations, content digests and authority availability in the browser projection', () => {

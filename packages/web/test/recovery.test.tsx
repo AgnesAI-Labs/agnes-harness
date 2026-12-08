@@ -8,6 +8,8 @@ const admin = vi.hoisted(() => {
   const context = vi.fn()
   const application = vi.fn()
   const clearApplication = vi.fn()
+  const listAdditiveUiApprovals = vi.fn().mockResolvedValue({ approvals: [] })
+  const revokeAdditiveUiApproval = vi.fn()
   // The page renders once when it is imported; settle that first read before the cases drive their own.
   context.mockResolvedValue({ profile: 'local-dev', clientId: 'web', permissions: [], readOnly: false })
   application.mockResolvedValue({
@@ -18,7 +20,7 @@ const admin = vi.hoisted(() => {
     assets: {},
     candidates: [],
   })
-  return { context, application, clearApplication }
+  return { context, application, clearApplication, listAdditiveUiApprovals, revokeAdditiveUiApproval }
 })
 
 vi.mock('@agnes/web-admin/admin/plugins/api', () => ({
@@ -26,6 +28,8 @@ vi.mock('@agnes/web-admin/admin/plugins/api', () => ({
     static context = admin.context
     application = admin.application
     clearApplication = admin.clearApplication
+    listAdditiveUiApprovals = admin.listAdditiveUiApprovals
+    revokeAdditiveUiApproval = admin.revokeAdditiveUiApproval
   },
 }))
 
@@ -69,19 +73,17 @@ const bodyText = () => document.body.textContent ?? ''
 const button = (label: string) =>
   [...document.body.querySelectorAll('button')].find((item) => item.textContent?.trim() === label)
 
+const context = { profile: 'local-dev', clientId: 'web', permissions: [], readOnly: false }
+
 beforeAll(async () => {
   await vi.waitFor(() => expect(admin.application).toHaveBeenCalled())
 })
 beforeEach(() => {
   document.documentElement.lang = 'en'
   vi.resetAllMocks()
-  admin.context.mockResolvedValue({
-    profile: 'local-dev',
-    clientId: 'web',
-    permissions: [],
-    readOnly: false,
-  })
+  admin.context.mockResolvedValue(context)
   admin.application.mockResolvedValue(hostState)
+  admin.listAdditiveUiApprovals.mockResolvedValue({ approvals: [] })
 })
 afterEach(() => {
   unmountRegion(document.body)
@@ -110,6 +112,8 @@ it('disables the restore action when the official interface is already in use', 
   )
   expect(button('Restore official interface')?.disabled).toBe(true)
   expect(document.querySelector('.agnes-settings-tag')?.textContent).toBe('Official interface')
+  expect(bodyText()).not.toContain('Added plugin interfaces')
+  expect(admin.listAdditiveUiApprovals).not.toHaveBeenCalled()
 })
 
 it('restores the official interface and keeps the result on the page', async () => {
@@ -173,4 +177,34 @@ it('shows the reason a selected interface could not be loaded', async () => {
   )
   expect(document.querySelector('.agnes-settings-tag')?.textContent).toBe('Not loaded')
   expect(button('Restore official interface')?.disabled).toBe(false)
+})
+
+it('revokes only the selected plugin approval after the backend confirms it', async () => {
+  admin.context.mockResolvedValue({ ...context, features: ['packages.additive-ui.v1'] })
+  admin.application.mockResolvedValue(activeState)
+  admin.listAdditiveUiApprovals.mockResolvedValue({
+    approvals: ['first', 'second'].map((name) => ({
+      approvalId: `approval-${name}`,
+      packageId: `@test/${name}`,
+      moduleClientId: 'workbench',
+      rowId: `web:${name}`,
+      approvedAt: '2026-12-08T00:00:00.000Z',
+    })),
+  })
+  admin.revokeAdditiveUiApproval.mockResolvedValueOnce({ revoked: false }).mockResolvedValueOnce({ revoked: true })
+  renderRegion(document.body, <Recovery />)
+  const target = '[aria-label="Revoke @test/first · workbench"]'
+  await vi.waitFor(() => expect(document.querySelector(target)).not.toBeNull())
+  document.querySelector<HTMLButtonElement>(target)?.click()
+  await vi.waitFor(() => expect(bodyText()).toContain('Could not verify the approval'))
+  expect(bodyText()).not.toContain('Plugin interface revoked.')
+  button('Read approvals again')?.click()
+  await vi.waitFor(() => expect(document.querySelector<HTMLButtonElement>(target)?.disabled).toBe(false))
+  document.querySelector<HTMLButtonElement>(target)?.click()
+  await vi.waitFor(() => expect(bodyText()).toContain('Plugin interface revoked.'))
+  expect(admin.revokeAdditiveUiApproval.mock.calls).toEqual([['approval-first'], ['approval-first']])
+  expect(admin.clearApplication).not.toHaveBeenCalled()
+  expect(bodyText()).toContain('@test/second')
+  expect(bodyText()).not.toContain('@test/first')
+  expect(bodyText()).toContain(selection.packageId)
 })

@@ -16,6 +16,12 @@ export function validDocumentAdmission(
   )
     return false
   if (admission.kind === 'release') return !('presentationRevision' in admission)
+  if (admission.kind === 'approved-additive')
+    return (
+      !('presentationRevision' in admission) &&
+      typeof admission.approvedAt === 'string' &&
+      Number.isFinite(Date.parse(admission.approvedAt))
+    )
   return (
     admission.kind === 'approved-presentation' &&
     typeof admission.presentationRevision === 'number' &&
@@ -24,10 +30,10 @@ export function validDocumentAdmission(
   )
 }
 
-function isAssetOf(url: string, packageId: string, revision: string) {
-  const path = url.replace(/^\/plugins\/generations\/[a-f0-9-]{36}\//, '/plugins/')
+function isAssetOf(url: string, prefix: string, archived: boolean) {
+  const path = archived ? url.replace(/^\/plugins\/generations\/[a-f0-9-]{36}\//, '/plugins/') : url
   return (
-    path.startsWith(`/plugins/${packageId}/${encodeURIComponent(revision)}/`) &&
+    path.startsWith(prefix) &&
     !/[\\?#]/.test(path) &&
     new URL(path, 'http://localhost').pathname === path
   )
@@ -45,6 +51,8 @@ export function readyRosterModules(
   }
   return rows.flatMap((row) => {
     const { packageId, revision } = row
+    const admission = row.documentAdmission
+    const additive = admission?.kind === 'approved-additive'
     if (
       !row.enabled ||
       row.phase !== 'ready' ||
@@ -61,16 +69,33 @@ export function readyRosterModules(
       !row.documentAdmission ||
       !row.contentDigest ||
       !validDocumentAdmission(row.documentAdmission, row.contentDigest) ||
-      (row.documentAdmission.kind === 'approved-presentation' &&
+      (admission?.kind !== 'release' &&
         (row.binding.lifetime !== 'profile' || row.binding.availability !== 'active')) ||
+      (additive &&
+        (!row.clientId ||
+          !row.binding.activationId ||
+          !row.homeEntries?.length ||
+          new Set(row.homeEntries.map(({ id }) => id)).size !== row.homeEntries.length ||
+          row.presentationRoles !== undefined ||
+          row.presentationRoleBindings !== undefined ||
+          row.exampleOf !== undefined ||
+          row.pageEntry !== undefined ||
+          row.examplePages !== undefined ||
+          row.slots?.length !== 0)) ||
       row.rendererDataUrl !== undefined ||
       row.intelligentComponents !== undefined ||
       row.entryUrl === undefined ||
       row.styleUrls === undefined ||
       row.slots === undefined ||
-      row.extIds === undefined ||
-      !isAssetOf(row.entryUrl, packageId, revision) ||
-      row.styleUrls.some((url) => !isAssetOf(url, packageId, revision))
+      row.extIds === undefined
+    )
+      return []
+    const assetPrefix = additive
+      ? `/plugins/_additive/${packageId}/${admission.bindingDigest}/`
+      : `/plugins/${packageId}/${encodeURIComponent(revision)}/`
+    if (
+      !isAssetOf(row.entryUrl, assetPrefix, !additive) ||
+      row.styleUrls.some((url) => !isAssetOf(url, assetPrefix, !additive))
     )
       return []
     return [

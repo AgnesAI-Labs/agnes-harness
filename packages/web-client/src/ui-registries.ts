@@ -66,19 +66,26 @@ export type WorkbenchPanel = Readonly<{
 /** Registration returns an identity-bound disposer suitable for a client module's effect scope. */
 export class UiExtensionRegistry<Entry extends { readonly id: string; readonly order: number }> {
   #entries = new Map<string, Entry>()
+  #additive = new WeakMap<Entry, () => void>()
   #listeners = new Set<() => void>()
   #version = 0
   constructor(private readonly validate?: (entry: Entry) => void) {}
   register(entry: Entry): () => void {
     return this.registerPrepared(entry)
   }
-  protected registerPrepared(entry: Entry, prepare?: (stored: Entry) => void): () => void {
+  protected registerPrepared(
+    entry: Entry,
+    prepare?: (stored: Entry) => void,
+    additiveConflict?: () => void,
+  ): () => void {
     if (!/^[a-z][a-z0-9.-]*$/.test(entry.id) || !Number.isFinite(entry.order))
       throw new Error('Invalid UI extension registration')
     this.validate?.(entry)
+    if (!additiveConflict) this.rejectAdditive(entry.id)
     if (this.#entries.has(entry.id)) throw new Error(`UI extension already registered: ${entry.id}`)
     const stored = Object.freeze({ ...entry }) as Entry
     prepare?.(stored)
+    if (additiveConflict) this.#additive.set(stored, additiveConflict)
     this.#entries.set(entry.id, stored)
     this.#changed()
     return () => {
@@ -86,6 +93,13 @@ export class UiExtensionRegistry<Entry extends { readonly id: string; readonly o
       this.#entries.delete(entry.id)
       this.#changed()
     }
+  }
+  isAdditive(entry: Entry): boolean {
+    return this.#additive.has(entry)
+  }
+  rejectAdditive(id: string): void {
+    const existing = this.#entries.get(id)
+    if (existing) this.#additive.get(existing)?.()
   }
   get(id: string): Entry | undefined {
     return this.#entries.get(id)
@@ -109,7 +123,12 @@ export class UiExtensionRegistry<Entry extends { readonly id: string; readonly o
 /** Shared through the host's @agnes/web-client platform singleton, including installed modules. */
 export const settingsSections = new UiExtensionRegistry<SettingsSection>()
 export const conversationCards = new UiExtensionRegistry<ConversationCard>()
-export const workbenchPanels = new UiExtensionRegistry<WorkbenchPanel>((entry) => {
+class WorkbenchPanelRegistry extends UiExtensionRegistry<WorkbenchPanel> {
+  registerAdditive(entry: WorkbenchPanel, onConflict: () => void): () => void {
+    return this.registerPrepared(entry, undefined, onConflict)
+  }
+}
+export const workbenchPanels = new WorkbenchPanelRegistry((entry) => {
   if (entry.edge !== 'right' && entry.edge !== 'bottom') throw new Error('Invalid workbench panel edge')
 })
 
@@ -143,8 +162,10 @@ export type HomeEntry = Readonly<{
   badge?: HomeEntryBadge
   component: ComponentType<{ context: UiExtensionContext }>
 }>
+type AdditivePageOrder = Readonly<{ approvedAt: string; owner: string; index: number }>
 export class HomeEntryRegistry extends UiExtensionRegistry<HomeEntry> {
   readonly #packages = new WeakMap<HomeEntry, string>()
+  readonly #additivePages = new WeakMap<HomeEntry, AdditivePageOrder & { ref: string }>()
   private check(entry: HomeEntry): void {
     if (entry.placement !== undefined && entry.placement !== 'primary' && entry.placement !== 'secondary')
       throw new Error('Invalid home placement')
@@ -163,6 +184,32 @@ export class HomeEntryRegistry extends UiExtensionRegistry<HomeEntry> {
   registerOwned(packageId: string, entry: HomeEntry): () => void {
     this.check(entry)
     return this.registerPrepared(entry, (stored) => this.#packages.set(stored, packageId))
+  }
+  registerAdditive(
+    packageId: string,
+    entry: HomeEntry,
+    order: AdditivePageOrder,
+    onConflict: () => void,
+  ): () => void {
+    this.check(entry)
+    return this.registerPrepared(entry, (stored) => {
+      this.#packages.set(stored, packageId)
+      this.#additivePages.set(stored, { ...order, ref: `${packageId}#${entry.id}` })
+    }, onConflict)
+  }
+  isApprovedPage(entry: HomeEntry, owner: string, approvedAt: string): boolean {
+    const approval = this.#additivePages.get(entry)
+    return approval?.owner === owner && approval.approvedAt === approvedAt
+  }
+  additivePages(): readonly { entry: HomeEntry; ref: string }[] {
+    return this.entries().flatMap((entry) => {
+      const page = this.#additivePages.get(entry)
+      return page ? [{ entry, ...page }] : []
+    }).sort((a, b) =>
+      Date.parse(a.approvedAt) - Date.parse(b.approvedAt) ||
+      a.owner.localeCompare(b.owner, 'en') ||
+      a.index - b.index,
+    )
   }
   resolve(ref: string): HomeEntry | undefined {
     const separator = ref.indexOf('#')

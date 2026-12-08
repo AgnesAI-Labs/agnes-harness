@@ -13,19 +13,24 @@ export function contributionAvailability(
   module: ModuleIdentity,
   effect: (off: () => void) => void,
 ): ContributionAvailability {
-  let binding = module.binding
+  let binding = module.additiveUi && module.binding ? Object.freeze({ ...module.binding }) : module.binding
   const listeners = new Set<() => void>()
   const owner = binding?.owner ?? module.rowId ?? module.packageId
+  let retired = false
   const stores =
     availability.get(owner) ?? new Set<{ revoke(): void; update(binding: ContributionBinding): void }>()
   const store = {
     update(next: ContributionBinding) {
-      binding = next
+      if (retired) return
+      binding = module.additiveUi ? Object.freeze({ ...next }) : next
       notifyListeners(listeners, 'contribution availability')
     },
     revoke() {
+      if (retired) return
+      retired = Boolean(module.additiveUi)
       if (binding)
         binding = { ...binding, availability: binding.lifetime === 'session' ? 'history-only' : 'disabled' }
+      if (module.additiveUi) Object.freeze(binding)
       notifyListeners(listeners, 'contribution availability')
     },
   }
@@ -74,6 +79,7 @@ export function ownContribution(
 const owners = new Map<string, Set<() => void>>()
 /** Called before asynchronous fiber teardown, so revocation immediately hides global entries. */
 export function revokeContributionOwner(owner: string): void {
+  for (const store of availability.get(owner) ?? []) store.revoke()
   for (const off of [...(owners.get(owner) ?? [])]) {
     try {
       off()
@@ -82,7 +88,6 @@ export function revokeContributionOwner(owner: string): void {
     }
   }
   owners.delete(owner)
-  for (const store of availability.get(owner) ?? []) store.revoke()
 }
 export function scopedHomeEntries(module: ModuleIdentity, effect: (off: () => void) => void) {
   let live = true

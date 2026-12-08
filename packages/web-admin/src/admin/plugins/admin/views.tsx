@@ -33,7 +33,7 @@ import { sessionStartUrl } from '../../../settings/runtime-panels.js'
 import { CandidateInbox } from '../candidates.js'
 import { KindFilter, pluginFailureMessage } from '../control-panel.js'
 import { PluginDetailCopy } from '../detail-copy.js'
-import { PluginOperationFeedback } from '../operation-feedback.js'
+import { additiveUiPartialMessage, PluginOperationFeedback } from '../operation-feedback.js'
 import { SOURCE_FORMATS, sourceProblem } from '../source-form.js'
 import { PluginDetailBody } from './detail-body.js'
 import { setDialog } from './dom.js'
@@ -101,6 +101,14 @@ function notice(this: PluginAdminViewContext) {
     reasons.length
       ? this.t('notice.error-reasons', { message, reasons: reasons.join(this.adminT('list.separator')) })
       : message
+  const operation = this.state.lastOperation
+  const additivePartial = additiveUiPartialMessage(
+    operation,
+    operation?.additiveUi?.status === 'unapproved' && this.state.inventoryAuthoritative
+      ? this.state.installed.find((item) => item.id === operation?.packageId)
+      : undefined,
+    this.t,
+  )
   const noticeMessage = error
     ? this.state.lastOperation
       ? this.t('notice.operation-error', {
@@ -110,12 +118,12 @@ function notice(this: PluginAdminViewContext) {
       : errorText(this.errorMessage(error))
     : this.state.loading
       ? ''
-      : this.state.lastOperation
-        ? this.t('notice.operation-refreshed', {
-            operation: operationLabel(this.state.lastOperation, this.adminT),
-          })
-        : this.noticeText() || connectionNotice
-  const noticeKind = error ? 'error' : connection === 'connected' ? this.noticeState.kind : 'state'
+      : additivePartial ??
+        (operation
+          ? this.t('notice.operation-refreshed', { operation: operationLabel(operation, this.adminT) })
+          : this.noticeText() || connectionNotice)
+  const noticeKind =
+    error || additivePartial ? 'error' : connection === 'connected' ? this.noticeState.kind : 'state'
   const treeText =
     tree?.desiredDigest && !tree.actual
       ? tree.failurePhase && !tree.pending
@@ -509,8 +517,8 @@ export function renderConfirmPluginView(this: PluginAdminViewContext): void {
       <ConfirmDialogContent
         title={typeof pending.title === 'function' ? pending.title() : pending.title}
         description={typeof pending.description === 'function' ? pending.description() : pending.description}
-        facts={pending.facts}
         actionLabel={typeof pending.label === 'function' ? pending.label() : pending.label}
+        facts={typeof pending.facts === 'function' ? pending.facts() : pending.facts}
         actionDisabled={this.confirmActionDisabled}
         danger={pending.danger}
         secondaryLabel={pending.secondary?.label()}
@@ -527,7 +535,7 @@ export function renderConfirmPluginView(this: PluginAdminViewContext): void {
             .then(async () => {
               if (this.pendingConfirm !== asked) return
               await confirmed.run()
-              this.closeConfirm()
+              if (this.pendingConfirm === asked) this.closeConfirm()
             })
             .catch((error: unknown) => this.showError(error))
             .finally(() => {

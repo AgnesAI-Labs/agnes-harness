@@ -8,13 +8,13 @@ const V1 = `sha256-${'1'.repeat(64)}`
 const V2 = `sha256-${'2'.repeat(64)}`
 const V3 = `sha256-${'3'.repeat(64)}`
 
-function row(id: string, plugin: string) {
+function row(id: string, plugin: string, entryRevision = V1) {
   return createPluginRow({
     id,
     plugin,
     snapshotDigest: V1,
     exportName: 'x',
-    entryRevision: V1,
+    entryRevision,
     extrasRevision: 'none',
     mountRevision: 'test',
     runtime: 'in-process',
@@ -102,5 +102,29 @@ describe('runningPackageIdentity', () => {
     expect(runningPackageIdentity({ lastGood, packageId: PACKAGE_ID, pkg: installed('1', V1) })).toBe(
       undefined,
     )
+  })
+
+  it('recognizes the verified client contribution in a last-good multi-client Web row', () => {
+    const pkg = {
+      ...installed('1.1.0', V2),
+      contributions: [
+        { kind: 'client' as const, id: 'plugin/primary', rowId: 'ext:acme/primary', path: './agnes.client.json',
+          client: { id: 'primary', entry: './index.js' } },
+        { kind: 'client' as const, id: 'plugin/other', rowId: 'ext:acme/other', path: './other/agnes.client.json',
+          client: { id: 'other', entry: './index.js' } },
+      ],
+    }
+    const target = (rowId: string, revision: string) => encodeRuntimeTargetArtifact(buildRuntimeTarget({
+      rows: [row(rowId, `${PACKAGE_ID}@${V2}/client/plugin/primary`, revision)],
+      resources: { mcp: [], skills: {} },
+      resourceRevision: 'b'.repeat(64),
+      compositeRevision: 'c'.repeat(64),
+    }))
+    expect(runningPackageIdentity({ lastGood: target(`web:${PACKAGE_ID}:primary`, V2), packageId: PACKAGE_ID, pkg }))
+      .toEqual({ integrity: V2, version: '1.1.0' })
+    expect(runningPackageIdentity({ lastGood: target(`web:${PACKAGE_ID}:primary`, V1), packageId: PACKAGE_ID, pkg }))
+      .toBeUndefined()
+    expect(runningPackageIdentity({ lastGood: target(`web:${PACKAGE_ID}:other`, V2), packageId: PACKAGE_ID, pkg }))
+      .toBeUndefined()
   })
 })

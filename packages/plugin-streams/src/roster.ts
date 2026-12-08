@@ -32,6 +32,9 @@ export function createRosterStreamAuthorizer(options: {
     registration: StreamRegistration,
   ): Promise<StreamAdmission> => {
     const selected = await options.resolve(principal, request, registration)
+    const additiveActivation = request.client?.bindingDigest === undefined
+      ? undefined
+      : selected.current()?.binding?.activationId
     const assertCurrent = () => {
       selected.signal.throwIfAborted()
       principal.signal.throwIfAborted()
@@ -45,6 +48,10 @@ export function createRosterStreamAuthorizer(options: {
         row.rowId !== request.client.rowId ||
         row.revision !== request.client.revision ||
         row.contentDigest !== request.client.contentDigest ||
+        (row.documentAdmission?.kind === 'approved-additive'
+          ? request.client.bindingDigest !== row.documentAdmission.bindingDigest ||
+            binding?.activationId !== additiveActivation
+          : request.client.bindingDigest !== undefined) ||
         row.moduleName !== registration.owner ||
         !row.extIds?.includes(registration.owner) ||
         !row.streams?.includes(registration.declaration.name) ||

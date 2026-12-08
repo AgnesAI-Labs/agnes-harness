@@ -222,7 +222,9 @@ export function Dock({ context }: { context: UiExtensionContext }) {
   const applicationPanels = useApplicationPanels(context)
   const panels = useMemo(() => {
     void registryVersion
-    return [...workbenchPanels.entries(), ...applicationPanels].sort((a, b) => a.order - b.order)
+    const registered = workbenchPanels.entries()
+    const legacy = [...registered.filter((panel) => !workbenchPanels.isAdditive(panel)), ...applicationPanels]
+    return [...legacy.sort((a, b) => a.order - b.order), ...registered.filter((panel) => workbenchPanels.isAdditive(panel))]
   }, [registryVersion, applicationPanels])
   const getPanel = useCallback((id: string) => panels.find((panel) => panel.id === id), [panels])
   // A tab count changes without the dock's context changing (a poll, a session client update).

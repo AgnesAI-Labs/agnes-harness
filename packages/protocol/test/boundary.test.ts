@@ -234,6 +234,7 @@ describe('protocol src boundary', () => {
         'validateSurfaceInstance',
         'validateSurfacePackageMetadata',
         'validateSurfaceServiceGrant',
+        'PACKAGE_ADDITIVE_UI_HEADER',
         'PACKAGE_ADMIN_METHODS',
         'PACKAGE_ADMIN_PERMISSIONS',
         'PACKAGE_DOCS_CONTEXT_HEADER',
@@ -381,6 +382,7 @@ describe('protocol src boundary', () => {
         'isWebClientModuleSlotName',
         'listMigrations',
         'normalize',
+        'projectAdditiveClientModuleRows',
         'projectClientModuleRows',
         'registerMigration', // was named register, which collided semantically with extension-api's four register*
         'rpcError',

@@ -199,6 +199,48 @@ it('restores focus on Escape, resizes with keys, retires registrations and detac
   }
 })
 
+it('leaves the existing dock layout and selected panel unchanged when an additive tab arrives', () => {
+  localStorage.clear()
+  localStorage.setItem('agnes.workbench.layout.v1', JSON.stringify({ rightWidth: 420 }))
+  document.body.innerHTML =
+    '<div class="workbench-split"><div id="controls"></div><aside id="workbench-right" hidden><div id="workbench-right-content"></div></aside><aside id="workbench-bottom" hidden><div id="workbench-bottom-content"></div></aside></div>'
+  const host = document.getElementById('controls')!
+  const dock = document.getElementById('workbench-right')!
+  const existing = workbenchPanels.register({
+    id: 'test.original', order: 10, edge: 'right', titleKey: 'Original',
+    component: () => <p>Original body</p>,
+  })
+  let added: (() => void) | undefined
+  try {
+    renderWorkbench(host, { t: (key) => key, data: { session: { id: 'additive-dock-session' } } })
+    flushSync(() => host.querySelector<HTMLButtonElement>('[data-edge="right"]')!.click())
+    flushSync(() => document.getElementById('workbench-tab-test.original')!.click())
+    expect(dock.hidden).toBe(false)
+    expect(dock.querySelector('#workbench-panel-right')?.textContent).toContain('Original body')
+    const layout = localStorage.getItem('agnes.workbench.layout.v1')
+    const selection = localStorage.getItem('agnes.workbench.selection.v1')
+    flushSync(() => {
+      added = workbenchPanels.registerAdditive({
+        id: 'test.added', order: -100, edge: 'right', titleKey: 'Added',
+        component: () => <p>Added body</p>,
+      }, () => {})
+    })
+    expect(Array.from(dock.querySelectorAll('[role="tab"]'), (tab) => tab.textContent)).toEqual(['Original', 'Added'])
+    expect(dock.hidden).toBe(false)
+    expect(dock.querySelector('[aria-selected="true"]')?.id).toBe('workbench-tab-test.original')
+    expect(dock.querySelector('#workbench-panel-right')?.textContent).toContain('Original body')
+    expect(localStorage.getItem('agnes.workbench.layout.v1')).toBe(layout)
+    expect(localStorage.getItem('agnes.workbench.selection.v1')).toBe(selection)
+    expect(document.getElementById('workbench-bottom')?.hidden).toBe(true)
+  } finally {
+    unmountWorkbench(host)
+    added?.()
+    existing()
+    document.body.replaceChildren()
+    localStorage.clear()
+  }
+})
+
 it('restores explicit dock visibility only for the same session, including new-chat remounts', () => {
   localStorage.clear()
   localStorage.setItem('agnes.workbench.layout.v1', JSON.stringify({ rightOpen: true, rightWidth: 540 }))

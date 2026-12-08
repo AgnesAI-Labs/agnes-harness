@@ -28,6 +28,8 @@ export default defineConfig({
     'runtime.spec.ts',
     'plugin-config.spec.ts',
     'plugin-ui-entries.spec.ts',
+    'plugin-ui-artifacts.spec.ts',
+    'plugin-ui-mixed-versions.spec.ts',
     'plugin-purpose.spec.ts',
     'community-market-metadata.spec.ts',
     'ui-gate.spec.ts',

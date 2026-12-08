@@ -97,6 +97,12 @@ const TARGETS: Array<{
       {
         from: 'schema/package-admin.json',
         defs: [
+          'AdditiveUiIntentId',
+          'AdditiveUiApprovedAt',
+          'AdditiveUiPackageId',
+          'AdditiveUiRowId',
+          'AdditiveUiApproval',
+          'AdditiveUiOperationOutcome',
           'PackageAdminPermission',
           'PackageSource',
           'PackageContributionSummary',

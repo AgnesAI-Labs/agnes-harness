@@ -1,5 +1,6 @@
 import { PLUGIN_KINDS, type PluginKind } from '@agnes/web-admin/admin/plugins/control-panel'
 import { homeNavigation } from '@agnes/web-client'
+import { searchParamRoute } from '@agnes/web-ui'
 
 export const PLUGIN_TABS = ['plugins', 'channels', 'skills', 'mcp', 'review', 'market'] as const
 export type PluginTab = (typeof PLUGIN_TABS)[number]
@@ -111,6 +112,12 @@ const FORM_KINDS = ['add-plugin', 'add-mcp', 'operations', 'search-engine'] as c
 export function pluginPageId(page: PluginPage): string {
   if (page.kind === 'capability') return page.id
   return 'id' in page ? `${page.kind}:${page.id}` : page.kind
+}
+
+export function openInstalledPluginDetail(id: string): void {
+  openPlugins('plugins')
+  const href = searchParamRoute(PLUGIN_VIEW_PARAM).href([pluginPageId({ kind: 'plugin', id })])
+  history.replaceState(history.state, '', href)
 }
 
 /** The page a route segment names, or undefined for one this page does not know. */

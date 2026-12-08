@@ -19,6 +19,7 @@ import {
   type JsonValue,
   jcs,
   type ProfileServiceReceipt,
+  rpcError,
   type ServiceEffectPolicy,
   sha256Hex,
 } from '@agnes/protocol'
@@ -88,6 +89,7 @@ function fixture(version = '1.0.0') {
   let now = 1000,
     resolvedActor = actor,
     enabled = true
+  let beforePrincipalAuthorization: (() => Promise<void>) | undefined
   const handler = vi.fn(async (input: JsonValue, ctx: ServiceContext) => {
     ctx.store?.set('last', input)
     return input
@@ -154,7 +156,10 @@ function fixture(version = '1.0.0') {
             id: credential === 'other' ? 'other' : resolvedActor.id,
             role: credential === 'agent' ? 'agent' : resolvedActor.role,
           }),
-          authorize: async () => ({ effect: 'allow', decisionId: 'permit', reason: 'fixture' }),
+          authorize: async () => {
+            await beforePrincipalAuthorization?.()
+            return { effect: 'allow', decisionId: 'permit', reason: 'fixture' }
+          },
         },
       }),
       authority: {
@@ -201,6 +206,7 @@ function fixture(version = '1.0.0') {
     setActor: (value: Actor) => {
       resolvedActor = value
     },
+    pausePrincipalAuthorization(work?: () => Promise<void>) { beforePrincipalAuthorization = work },
     time: (value: number) => {
       now = value
     },
@@ -244,6 +250,38 @@ describe('current profile authority', () => {
       ).rejects.toMatchObject({ data: { code: 'CAPABILITY_DENIED' } })
       await expect(runtime.call(f.call, 'forged')).rejects.toThrow()
       expect(f.handler).not.toHaveBeenCalled()
+    } finally {
+      await runtime.close()
+    }
+  })
+  it.each(['query', 'receipt'] as const)('rechecks additive authority for a scoped %s after ordinary authorization', async (kind) => {
+    const f = fixture()
+    const runtime = f.make()
+    try {
+      const initial = await runtime.call(f.call, 'granted')
+      const { input, ...receipt } = f.call
+      const entered = Promise.withResolvers<void>()
+      const proceed = Promise.withResolvers<void>()
+      let current = true
+      const guard = () => {
+        if (!current) throw rpcError('CAPABILITY_DENIED')
+      }
+      f.pausePrincipalAuthorization(async () => {
+        entered.resolve()
+        await proceed.promise
+      })
+      const params = { extension: owner, service: 'reports.read', input }
+      const result = kind === 'query'
+        ? runtime.call(params, 'granted', undefined, guard)
+        : runtime.readOperation(receipt, 'granted', guard)
+      const denied = expect(result).rejects.toMatchObject({ data: { code: 'CAPABILITY_DENIED' } })
+      await entered.promise
+      current = false
+      proceed.resolve()
+      await denied
+      f.pausePrincipalAuthorization()
+      if (kind === 'query') await expect(runtime.call(params, 'granted')).resolves.toEqual({ output: input })
+      else await expect(runtime.readOperation(receipt, 'granted')).resolves.toEqual(initial)
     } finally {
       await runtime.close()
     }
@@ -298,6 +336,23 @@ describe('current profile authority', () => {
       expect(f.handler.mock.calls[0]?.[1].admission?.approval?.answeredBy.id).toBe(actor.id)
       await runtime.close()
       runtime = f.make()
+      const opening = Promise.withResolvers<void>()
+      const opened = Promise.withResolvers<void>()
+      const open = f.storage.open.bind(f.storage)
+      vi.spyOn(f.storage, 'open').mockImplementationOnce(async (...args) => {
+        opening.resolve()
+        await opened.promise
+        return open(...args)
+      })
+      let current = true
+      const scoped = runtime.call(f.call, 'granted', undefined, () => {
+        if (!current) throw rpcError('CAPABILITY_DENIED')
+      })
+      const denied = expect(scoped).rejects.toMatchObject({ data: { code: 'CAPABILITY_DENIED' } })
+      await opening.promise
+      current = false
+      opened.resolve()
+      await denied
       expect(await runtime.call(f.call, 'granted')).toMatchObject({ state: 'completed' })
       expect(f.handler).toHaveBeenCalledTimes(1)
       const rows = await f.storage.scan('@profile/default', { limit: 100 })
@@ -511,6 +566,52 @@ describe('current profile authority', () => {
       expect(duplicate.every((row) => 'state' in row && row.state === 'completed')).toBe(true)
     } finally {
       release()
+      await runtime.close()
+    }
+  })
+  it.each(['new', 'replayed'] as const)('denies a queued %s profile effect after additive withdrawal', async (kind) => {
+    const f = fixture()
+    const entered = Promise.withResolvers<void>()
+    const finish = Promise.withResolvers<void>()
+    const resolving = Promise.withResolvers<void>()
+    f.add('reports.stop', {
+      effectPolicy: { ...policy, isDestructive: false, requiresApproval: 'never' },
+      controlLeaseMs: 30000,
+      async handler(input) {
+        if (input && typeof input === 'object' && 'value' in input && input.value === 1) {
+          entered.resolve()
+          await finish.promise
+        }
+        return input
+      },
+    })
+    const runtime = f.make()
+    const first = { ...f.call, service: 'reports.stop' }
+    const second = { ...first, operationId: 'two', input: { value: 2 } }
+    let current = true
+    const guard = () => {
+      if (!current) throw rpcError('CAPABILITY_DENIED')
+    }
+    try {
+      const previous = kind === 'replayed' ? await runtime.call(second, 'granted', undefined, guard) : undefined
+      if (kind === 'replayed')
+        expect(previous).toMatchObject({ state: 'completed', controlGrant: { grantId: expect.any(String) } })
+      const running = runtime.call(first, 'granted', undefined, guard)
+      await entered.promise
+      f.pausePrincipalAuthorization(async () => { resolving.resolve() })
+      const denied = expect(runtime.call(second, 'granted', undefined, guard))
+        .rejects.toMatchObject({ data: { code: 'CAPABILITY_DENIED' } })
+      await resolving.promise
+      await nextTurn()
+      current = false
+      finish.resolve()
+      await expect(running).resolves.toMatchObject({ state: 'completed', output: first.input })
+      await denied
+      const legacy = await runtime.call(second, 'granted')
+      if (previous) expect(legacy).toEqual(previous)
+      else expect(legacy).toMatchObject({ state: 'completed', output: second.input })
+    } finally {
+      finish.resolve()
       await runtime.close()
     }
   })

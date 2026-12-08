@@ -14,7 +14,7 @@ import { copyPackageTreeSync } from './copy-tree.js'
 import { packageAdmission, withPackageAdmission } from './effect-admission.js'
 import { isPackageError, PackageError } from './errors.js'
 import { previewWithExampleParent } from './example-parent.js'
-import { inspectStaged } from './inspect.js'
+import { type InspectOptions, inspectStaged, observeAdditiveCandidate } from './inspect.js'
 import { verifyInstalledIdentity } from './installed-identity.js'
 import { canonical, capabilityHash, freezeData, own } from './integrity.js'
 import {
@@ -32,6 +32,7 @@ import {
   installed,
   type PackageLifecycleActivation,
   type PackageReferences,
+  type PackageStatus,
   previousSnapshot,
   type TrustDecision,
   trustPackageEntry,
@@ -102,14 +103,7 @@ import { withoutPackageVerification, withPackageVerification } from './verificat
 import { hashWorkspace, readDeployManifest, supportsHarness } from './workspace.js'
 import { contained, workspacePath } from './workspace-path.js'
 
-export type PackageStatus = {
-  id: string
-  version: string
-  trust: 'builtin' | 'trusted'
-  state: 'installed' | 'trusted' | 'enabled'
-  integrity: string
-  source: LockEntry['source']
-}
+export type { PackageStatus } from './lifecycle.js'
 
 export interface PackageManager {
   provenance(profileDir: string, id: string): Promise<PackageProvenance>
@@ -122,7 +116,7 @@ export interface PackageManager {
   refreshLocalPlugins(profileDir: string): Promise<readonly string[]>
   watchLocalPlugins(profileDir: string, reload?: LocalPluginReload, lazy?: boolean): LocalPluginWatcher
 
-  inspect(profileDir: string, source: PackageSource, opts?: OperationOptions): Promise<PackagePreview>
+  inspect(profileDir: string, source: PackageSource, opts?: InspectOptions): Promise<PackagePreview>
   install(
     profileDir: string,
     source: PackageSource,
@@ -865,7 +859,7 @@ export function createPackageManager(options: ManagerOptions): PackageManager {
         const fetched = await acquire(source, stage, op, profileDir)
         const lock = load(profileDir)
         const previous = own(lock.packages, readPackageJson(stage).name)
-        const { preview } = await inspectStaged({
+        const { preview, treeIntegrity } = await inspectStaged({
           dir: stage,
           source: fetched.source ?? source,
           fetched,
@@ -881,7 +875,10 @@ export function createPackageManager(options: ManagerOptions): PackageManager {
               blockers: [...preview.blockers, ...dependentUpdateBlockers(lock, preview.id, preview.version)],
             }
           : preview
-        return previewWithExampleParent(checked, () => readInventory(lock, storeFor(profileDir)).packages)
+        const result = previewWithExampleParent(checked, () => readInventory(lock, storeFor(profileDir)).packages)
+        const observing = observeAdditiveCandidate(op, stage, result, treeIntegrity)
+        if (observing) await observing
+        return result
       } finally {
         clearStage(stage)
       }

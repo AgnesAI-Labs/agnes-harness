@@ -58,7 +58,7 @@ it('uses the real contribution binding and exact row allowlist, revoking stale p
     input: {},
     client: { rowId: row.rowId, revision: row.revision, contentDigest: row.contentDigest },
   }
-  let current: ClientModuleRosterRow = row
+  let current: ClientModuleRosterRow | undefined = row
   let inScope = true
   const authorize = createRosterStreamAuthorizer({
     async resolve() {
@@ -88,6 +88,35 @@ it('uses the real contribution binding and exact row allowlist, revoking stale p
     expect(() => admission.assertCurrent()).toThrow()
     await expect(authorize(principal, request, registration)).rejects.toThrow()
   }
+  const bindingDigest = 'd'.repeat(64)
+  current = {
+    ...row,
+    documentAdmission: { kind: 'approved-additive', bindingDigest, approvedAt: '2026-12-08T00:00:00.000Z' },
+  }
+  await expect(authorize(principal, request, registration)).rejects.toThrow()
+  if (!request.client) throw new Error('missing test client')
+  const additive = await authorize(principal, { ...request, client: { ...request.client, bindingDigest } }, registration)
+  additive.assertCurrent()
+  current = {
+    ...row,
+    documentAdmission: { kind: 'approved-additive', bindingDigest: 'e'.repeat(64), approvedAt: '2026-12-08T00:00:00.000Z' },
+  }
+  expect(() => additive.assertCurrent()).toThrow()
+  current = undefined
+  expect(() => additive.assertCurrent()).toThrow()
+  const additiveRow = {
+    ...row,
+    documentAdmission: { kind: 'approved-additive' as const, bindingDigest, approvedAt: '2026-12-08T00:00:00.000Z' },
+  }
+  current = additiveRow
+  const exactAdditive = createRosterStreamAuthorizer({
+    async resolve() {
+      return { current: () => current, backendActivationId: () => 'active', signal, assertScope() {} }
+    },
+  })
+  const exactAdmission = await exactAdditive(principal, { ...request, client: { ...request.client, bindingDigest } }, registration)
+  current = { ...additiveRow, binding: { ...row.binding, activationId: 'different-ui-activation' } }
+  expect(() => exactAdmission.assertCurrent()).toThrow()
   current = { ...row, binding: { ...row.binding, activationId: 'ui-epoch' } }
   let backendEpoch = 'active'
   const independent = createRosterStreamAuthorizer({

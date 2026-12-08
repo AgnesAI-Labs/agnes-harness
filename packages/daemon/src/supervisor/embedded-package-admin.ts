@@ -43,10 +43,22 @@ export function packageAdminHandoff(catalog: PackageAdminService) {
   }
   const service: PackageAdminService = {
     get features(): readonly string[] {
-      return !closed && current.features?.includes(PACKAGE_DOCS_FEATURE) ? [PACKAGE_DOCS_FEATURE] : []
+      return closed ? [] : (current.features ?? []).filter(
+        (feature) => feature === PACKAGE_DOCS_FEATURE || feature === 'packages.additive-ui.v1',
+      )
     },
     call: async (...args) => await read().call(...args),
     recover: async () => await read().recover(),
+    async authorizeAdditiveClient(input) {
+      const selected = read()
+      if (!selected.authorizeAdditiveClient) throw new Error('E_PACKAGE_STATE')
+      return selected.authorizeAdditiveClient(input)
+    },
+    async authorizeAdditiveStream(input) {
+      const selected = read()
+      if (!selected.authorizeAdditiveStream) throw new Error('E_PACKAGE_STATE')
+      return selected.authorizeAdditiveStream(input)
+    },
     rebuildClientModules: async (profile) => await read().rebuildClientModules(profile),
     subscribe(listener) {
       read()

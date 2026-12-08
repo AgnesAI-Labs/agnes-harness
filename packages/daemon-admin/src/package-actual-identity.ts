@@ -1,5 +1,28 @@
-import type { InstalledPackage } from '@agnes/package-manager'
-import { decodeRuntimeTargetArtifact, type RuntimeTargetArtifact } from '@agnes/plugin-runtime/host'
+import { clientModuleRowIdForContribution, type InstalledPackage } from '@agnes/package-manager'
+import {
+  decodeRuntimeTargetArtifact, parseSnapshotPluginLocator, type PluginRow, type RuntimeTargetArtifact,
+} from '@agnes/plugin-runtime/host'
+
+export function activeWebSnapshotLocator(row: Pick<PluginRow, 'id' | 'plugin' | 'entryRevision' | 'disabled'>) {
+  if (row.disabled || !row.id.startsWith('web:')) return
+  const locator = parseSnapshotPluginLocator(row.plugin)
+  if (locator?.exportName === 'client' && locator.snapshotId === row.entryRevision) return locator
+}
+
+function webIntegrity(row: PluginRow, pkg: InstalledPackage | undefined): string | undefined {
+  const locator = activeWebSnapshotLocator(row)
+  if (!locator || locator.packageId !== pkg?.id) return
+  const contributions = locator.snapshotId === pkg.entry.integrity
+    ? pkg.contributions
+    : pkg.verifiedRollbackTarget?.integrity === locator.snapshotId
+      ? pkg.verifiedRollbackTarget.contributions
+      : undefined
+  const clients = contributions?.filter((part) => 'client' in part && part.client)
+  if (!clients?.some((part) => 'client' in part &&
+      (clients.length === 1 ? locator.contributionId === undefined : locator.contributionId === part.id) &&
+      row.id === clientModuleRowIdForContribution(pkg.id, part.id, clients.length, part.client?.id ?? part.id))) return
+  return locator.snapshotId
+}
 
 /**
  * The identity of the package the worker is ACTUALLY running, read from the last target the worker
@@ -28,8 +51,8 @@ export function runningPackageIdentity(
     if (!row.plugin.startsWith(prefix)) continue
     const rest = row.plugin.slice(prefix.length)
     const slash = rest.lastIndexOf('/')
-    if (slash <= 0) continue
-    const integrity = rest.slice(0, slash)
+    const integrity = row.id.startsWith('web:') ? webIntegrity(row, input.pkg) : slash > 0 ? rest.slice(0, slash) : undefined
+    if (integrity === undefined) continue
     const known =
       input.pkg?.entry.integrity === integrity
         ? input.pkg.entry.version

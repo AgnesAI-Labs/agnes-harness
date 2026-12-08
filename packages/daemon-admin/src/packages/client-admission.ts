@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { clientReleaseEvidence, type InstalledPackage, type VerifiedClientTree } from '@agnes/package-manager'
+import type { clientReleaseEvidence, InstalledPackage, VerifiedClientTree } from '@agnes/package-manager'
 import {
   type ClientContribution,
   type ClientModuleRosterRow,
@@ -7,6 +7,7 @@ import {
   type PresentationRole,
 } from '@agnes/protocol'
 import { validUiComponentDeclaration } from '@agnes/protocol/intelligent-ui'
+import type { AdditiveUiGrant } from './additive-ui.js'
 
 export type PresentationGrant = Readonly<{
   packageId: string
@@ -36,6 +37,7 @@ export type ClientAdmission =
       grants: readonly PresentationGrant[]
       presentationRevision: number
     }
+  | { kind: 'native'; source: 'approved-additive'; grant: AdditiveUiGrant }
   | { kind: 'isolated-component' }
   | { kind: 'denied' }
 
@@ -64,6 +66,7 @@ export function admitClient(input: {
   clientId: string
   client: ClientContribution
   presentation?: PresentationObservation | undefined
+  additive?: AdditiveUiGrant | undefined
 }): ClientAdmission {
   const { client, tree, presentation } = input
   if (client.intelligentComponents?.length) {
@@ -87,41 +90,54 @@ export function admitClient(input: {
     return { kind: 'isolated-component' }
   }
   if (input.release) return { kind: 'native', evidence: input.release, source: 'release' }
+  if (!input.installed || client.lifetime !== 'profile' || !tree.source) return { kind: 'denied' }
+  if (!presentation && !input.additive) return { kind: 'denied' }
+  const declarationDigest = admissionDigest(client)
+  if (presentation && Number.isSafeInteger(presentation.revision) && presentation.revision >= 0) {
+    const grants = presentation.grants.filter(
+      (grant) =>
+        grant.packageId === tree.packageId &&
+        grant.rowId === input.rowId &&
+        grant.clientId === input.clientId &&
+        grant.declarationDigest === declarationDigest,
+    )
+    if (grants.length)
+      return {
+        kind: 'native',
+        source: 'approved-presentation',
+        grants,
+        presentationRevision: presentation.revision,
+        evidence: admissionDigest([
+          input.profile,
+          presentation.revision,
+          input.rowId,
+          input.clientId,
+          tree.packageId,
+          tree.version,
+          tree.source,
+          tree.integrity,
+          tree.treeIntegrity,
+          tree.capabilityHash,
+          declarationDigest,
+          grants,
+        ]),
+      }
+  }
+  const grant = input.additive
   if (
-    !input.installed ||
-    client.lifetime !== 'profile' ||
-    !presentation ||
-    !Number.isSafeInteger(presentation.revision) ||
-    presentation.revision < 0
+    !grant ||
+    client.supportsAdditiveUi !== true ||
+    client.id !== input.clientId ||
+    grant.packageId !== tree.packageId ||
+    grant.rowId !== input.rowId ||
+    grant.moduleClientId !== input.clientId ||
+    grant.version !== tree.version ||
+    grant.integrity !== tree.integrity ||
+    grant.treeIntegrity !== tree.treeIntegrity ||
+    grant.capabilityHash !== tree.capabilityHash ||
+    grant.declarationDigest !== declarationDigest ||
+    jcs(grant.source) !== jcs(tree.source)
   )
     return { kind: 'denied' }
-  const declarationDigest = admissionDigest(client)
-  const grants = presentation.grants.filter(
-    (grant) =>
-      grant.packageId === tree.packageId &&
-      grant.rowId === input.rowId &&
-      grant.clientId === input.clientId &&
-      grant.declarationDigest === declarationDigest,
-  )
-  if (!grants.length || !tree.source) return { kind: 'denied' }
-  return {
-    kind: 'native',
-    source: 'approved-presentation',
-    grants,
-    presentationRevision: presentation.revision,
-    evidence: admissionDigest([
-      input.profile,
-      presentation.revision,
-      input.rowId,
-      input.clientId,
-      tree.packageId,
-      tree.version,
-      tree.source,
-      tree.integrity,
-      tree.treeIntegrity,
-      tree.capabilityHash,
-      declarationDigest,
-      grants,
-    ]),
-  }
+  return { kind: 'native', source: 'approved-additive', grant }
 }

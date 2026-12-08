@@ -165,6 +165,16 @@ uses online CAS; otherwise an atomic write uses the shared configuration lock an
 
 The [Acme reference application](../../examples/acme/README.md) supplies a tool, a default-Loop agent, raster identity assets, an additional page and executable SDK preview/adoption commands.
 
+## Offer pages without application adoption
+
+To make a release's native pages and session panels available without taking over the workbench, set `supportsAdditiveUi: true` on the published profile client's descriptor. Declare its stable `client.id` and `lifetime: "profile"`. The application's only fields are `id` and `presentation.navigation.entries`. Give those entries the same owner-qualified pages as the client's `homeEntries`. Every entry must resolve to that one client.
+
+Do not declare presentation roles, slots, legacy row IDs, or example pages on that client. Register the reviewed pages with `ctx.homeEntries.register` and optional session panels with `ctx.workbenchPanels.register`. The host admits these contributions after separate review. The declaration alone does not authorize code, and editable sources do not qualify. See [adding and revoking plugin interfaces](../guide/packages.md#add-plugin-interface).
+
+Approval leaves the current application, navigation choices, skin, and defaults in place. Clearing an application or its interface roles does not revoke these approvals.
+
+For a qualifying installed package, its **Agents** card opens the workbench once its interface is available. Before that, the card opens the plugin details for review instead of adopting the application. To adopt the whole application, use **Settings → Application**.
+
 ## Before starting Acme
 
 With the same home and profile, start Web at the selected origin before installing the application, or run `node agnes.mjs daemon stop` after installation and before starting Web. `plugins add` may itself start a daemon. If its origin differs, `serve --port 4198` refuses with `local daemon Web origin does not match the selected origin`. Stop this home’s daemon and retry the same `serve` command. See the complete [Acme deployment steps](../../examples/acme/README.md#deployer-adoption).

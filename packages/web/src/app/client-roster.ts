@@ -1,5 +1,6 @@
-import type { ApplicationState, AppServerParams } from '@agnes/protocol'
-import type { Client } from '@agnes/sdk/browser'
+import type { ApplicationState, AppServerParams, ClientModuleListAdditiveResult } from '@agnes/protocol'
+import { type Client, JsonRpcError } from '@agnes/sdk/browser'
+import { ADMIN_FEATURES } from '@agnes/web-admin/admin/plugins/types'
 import { requirePresentationReload } from '../app-notices.js'
 import { projectApplication } from '../application.js'
 import type { ClaimResolver } from '../client-modules/boot.js'
@@ -9,8 +10,8 @@ import { measurePreparation } from '../preparation-timing.js'
 
 /** The workbench receives execution authority only from its selected backend's current roster. */
 export function createBrowserClientRoster(
-  client: {
-    clientModules: Pick<Client['clientModules'], 'list'>
+  client: Pick<Client, 'initialize'> & {
+    clientModules: Pick<Client['clientModules'], 'list' | 'listAdditive'>
     request(
       method: '_agnes/v1/applications.get',
       params: AppServerParams<'_agnes/v1/applications.get'>,
@@ -22,6 +23,36 @@ export function createBrowserClientRoster(
   const extIds = new Map<string, string[]>()
   let online = false
   let connectionEpoch = 0
+  // Each adapter owns one selected backend and transport. A reconnect must negotiate again.
+  let legacyEpoch: number | undefined
+
+  async function list(profile: string, sessionId: string | undefined) {
+    const epoch = connectionEpoch
+    const { features } = await client.initialize()
+    if (!online || epoch !== connectionEpoch || scope().profile !== profile)
+      throw new Error('Client module roster unavailable')
+    if (legacyEpoch !== epoch && features?.includes(ADMIN_FEATURES.additiveUi) !== false) {
+      try {
+        const roster: ClientModuleListAdditiveResult = await client.clientModules.listAdditive(profile, sessionId)
+        if (!Array.isArray(roster.rows) || !Array.isArray(roster.statuses) || typeof roster.revision !== 'string')
+          throw new Error('Incomplete client module roster')
+        return { roster, additive: true }
+      } catch (error) {
+        if (
+          !(error instanceof JsonRpcError) ||
+          error.code !== -32601 ||
+          error.data.code !== 'METHOD_NOT_FOUND' ||
+          !online ||
+          epoch !== connectionEpoch ||
+          scope().profile !== profile
+        )
+          throw error
+        legacyEpoch = epoch
+      }
+    }
+    const roster: ClientModuleListAdditiveResult = await client.clientModules.list(profile, sessionId)
+    return { roster, additive: false }
+  }
   const source: RosterSource = {
     available: () => online && Boolean(scope().profile),
     identity() {
@@ -32,27 +63,38 @@ export function createBrowserClientRoster(
     commit(roster) {
       projectApplication(roster.application)
       extIds.clear()
-      for (const mod of roster.modules) if (mod.rowId) extIds.set(mod.rowId, mod.extIds)
+      for (const mod of roster.modules)
+        if (mod.rowId && mod.documentAdmission.kind !== 'approved-additive') extIds.set(mod.rowId, mod.extIds)
       for (const listener of listeners) listener()
     },
     async list() {
       const { profile, sessionId } = scope()
-      if (!profile) return { revision: '', modules: [], statuses: [] }
+      if (!profile) return { revision: '', modules: [], statuses: [], additiveUnavailable: 'unavailable' }
       if (!online) throw new Error('Client module roster unavailable')
-      const [roster, application] = await Promise.all([
-        measurePreparation('client_roster', () => client.clientModules.list(profile, sessionId)),
+      const [{ roster, additive }, application] = await Promise.all([
+        measurePreparation('client_roster', () => list(profile, sessionId)),
         measurePreparation('application', () =>
           client.request('_agnes/v1/applications.get', { profile }),
         ).catch(() => undefined),
       ])
-      // Preserve readable roster facts for withdrawal checks. The reconciler suspends all
-      // approved assets until the application read succeeds, even when their rows remain here.
-      const modules = readyRosterModules(roster.rows ?? [], profile).filter(
-        ({ documentAdmission }) =>
+      // Keep the two observations independent. Only presentation depends on the application revision.
+      const rows = roster.rows ?? []
+      const modules = readyRosterModules(rows, profile).filter(({ documentAdmission }) => {
+        if (documentAdmission.kind === 'approved-additive') return additive
+        return (
           documentAdmission.kind === 'release' ||
           application === undefined ||
-          documentAdmission.presentationRevision === application?.revision,
-      )
+          documentAdmission.presentationRevision === application.revision
+        )
+      })
+      const additiveUnavailable =
+        (roster.additiveAuthority !== undefined) ||
+        rows.some(({ documentAdmission }) =>
+          documentAdmission !== undefined &&
+          !['release', 'approved-presentation', 'approved-additive'].includes(documentAdmission.kind),
+        ) ||
+        rows.filter((row) => row.documentAdmission?.kind === 'approved-additive').length !==
+          modules.filter((row) => row.documentAdmission.kind === 'approved-additive').length
       const presentationUnavailable =
         roster.presentationAuthority === 'unavailable'
           ? 'roster'
@@ -61,7 +103,14 @@ export function createBrowserClientRoster(
             : undefined
       return {
         ...(presentationUnavailable ? { presentationUnavailable } : {}),
-        ...(application && modules.length ? { application } : {}),
+        ...(!additive
+          ? { additiveUnavailable: 'unsupported' as const }
+          : additiveUnavailable
+            ? { additiveUnavailable: 'unavailable' as const }
+            : {}),
+        ...(application && modules.some((mod) => mod.documentAdmission.kind !== 'approved-additive')
+          ? { application }
+          : {}),
         revision: roster.revision,
         modules,
         statuses: roster.statuses,

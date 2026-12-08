@@ -343,10 +343,16 @@ export {
 export { pluginRowSource } from '@agnes/host-extensions/ext-host/row-extension-host'
 export {
   isServicePreDispatchFailure,
+  type ServiceDispatchGuard,
   type ServiceAuthority,
   type ServiceEffectAdmission,
   type ServiceInspection,
 } from '@agnes/host-extensions/ext-host/service-invocation'
+export {
+  type AdditiveServiceAdmission,
+  type AdditiveServiceProof,
+  additiveServiceGuard,
+} from './runtime/lifecycle/additive-service-authority.js'
 export * from '@agnes/host-extensions/resources/index'
 export type { McpManageBridge, McpManageInvocation } from '@agnes/host-extensions/resources/mcp-manage-port'
 export type {
@@ -467,6 +473,17 @@ export {
   createConfigurationService,
   type SessionDefaultsConfigurationService,
 } from '@agnes/host-infrastructure/configuration'
+export {
+  additiveUiBindingDigest,
+  type AdditiveUiGrant,
+  type AdditiveUiOperationRecord,
+  createPackageUiApprovalAssertion,
+  createPackageUiStorage,
+  createPackageUiStreamAuthority,
+  type PackageUiApprovalJournal,
+  type PackageUiStreamAuthority,
+  parsePackageUiApprovalJournal,
+} from '@agnes/host-infrastructure/package-ui-approval'
 export { type DoctorOptions, type DoctorProbe, runDoctor } from '@agnes/host-infrastructure/doctor'
 export { resolveDocumentsDirectory } from '@agnes/host-infrastructure/documents-directory'
 export { REVIEW_AFTER_MS, RefinementRegistry } from '@agnes/host-infrastructure/refinement-registry'

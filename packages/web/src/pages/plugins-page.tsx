@@ -2,7 +2,7 @@ import { resolvePluginMetadata } from '@agnes/protocol'
 import type { SkillFeedEntry } from '@agnes/resource-control-web/types'
 import { PluginRowConfiguration } from '@agnes/web-admin/admin/plugins/admin'
 import { sessionStartUrl } from '@agnes/web-admin/settings/runtime-panels'
-import type { UiExtensionContext } from '@agnes/web-client'
+import { homeEntries, homeNavigation, type UiExtensionContext } from '@agnes/web-client'
 import { createComputerUsePaneController } from '@agnes/web-conversation/computer-use-pane'
 import {
   Banner,
@@ -128,6 +128,19 @@ export function PluginsPage({ context }: { context: UiExtensionContext }) {
     ...data.plugins,
     candidateSessionTitle: sources.sessionTitle,
     candidateSessionTurnTime: sources.sessionTurnTime,
+    openAdditiveUiPage(packageId, pageId) {
+      const ref = `${packageId}#${pageId}`
+      const entry = homeEntries.resolve(ref)
+      if (!entry || !homeEntries.isAdditive(entry)) return false
+      homeNavigation.openRef(ref)
+      return true
+    },
+    hasDisplayedAdditiveUi(approval) {
+      return homeEntries.additivePages().some(({ entry, ref }) =>
+        ref.startsWith(`${approval.packageId}#`) &&
+        homeEntries.isApprovedPage(entry, approval.rowId, approval.approvedAt),
+      )
+    },
   })
   const configure = useSyncExternalStore(pluginUiConfiguration.subscribe, pluginUiConfiguration.getSnapshot)
   const admin = configure ? view?.state.context : undefined

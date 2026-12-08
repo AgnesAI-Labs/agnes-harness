@@ -160,6 +160,11 @@ describe('methods (I1 set)', () => {
   it('lists the I1 methods with kind and direction', () => {
     expect(Object.keys(METHODS).sort()).toEqual(
       [
+        '_agnes/v1/additiveUi.approve',
+        '_agnes/v1/additiveUi.confirm',
+        '_agnes/v1/additiveUi.list',
+        '_agnes/v1/additiveUi.preview',
+        '_agnes/v1/additiveUi.revoke',
         '_agnes/v1/admin.feedback',
         '_agnes/v1/admin.triggers',
         '_agnes/v1/admin.managedWorkspaces.list',
@@ -245,6 +250,7 @@ describe('methods (I1 set)', () => {
         '_agnes/v1/clientModules.callService',
         '_agnes/v1/clientModules.frontendPublication',
         '_agnes/v1/clientModules.list',
+        '_agnes/v1/clientModules.listAdditive',
         '_agnes/v1/clientModules.read',
         '_agnes/v1/clientModules.uiEntries',
         '_agnes/v1/computerUse.doctor',

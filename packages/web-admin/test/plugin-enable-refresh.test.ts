@@ -1,8 +1,9 @@
 /** @vitest-environment happy-dom */
-import type { PackageInstalledDescriptor, PackageOperation } from '@agnes/protocol'
+import type { AdditiveUiReview, PackageInstalledDescriptor, PackageOperation, PackagePreview } from '@agnes/protocol'
 import { afterEach, expect, it, vi } from 'vitest'
 import { forgetInventory } from '../src/admin/plugins/admin/inventory-cache.js'
 import { PluginAdminPage } from '../src/admin/plugins/admin/page.js'
+import { pluginNotice } from '../src/admin/plugins/admin/views.js'
 import { PluginAdminApi } from '../src/admin/plugins/api.js'
 
 afterEach(() => {
@@ -108,6 +109,153 @@ it('shows the enabled plugin after trust and enable, even when a read from befor
     await new Promise((resolve) => setTimeout(resolve, 0))
     expect(page.viewContext().state.loading).toBe(false)
     expect(row()).toMatchObject({ trusted: true, desired: 'enabled', actual: 'running' })
+  } finally {
+    page.dispose()
+  }
+})
+
+it.each([
+  { scenario: 'first install', eligible: true, mode: 'install', choice: 'keep', approval: true },
+  { scenario: 'unchecked install', eligible: true, mode: 'install', choice: 'clear', approval: false },
+  { scenario: 'install only', eligible: true, mode: 'install', choice: 'only', approval: false },
+  { scenario: 'ordinary plugin', eligible: false, mode: 'install', choice: 'keep', approval: false },
+  { scenario: 'default update', eligible: true, mode: 'update', choice: 'keep', approval: false },
+  { scenario: 'opted-in update', eligible: true, mode: 'update', choice: 'check', approval: true },
+] as const)('uses one explicit review for $scenario', async ({ eligible, mode, choice, approval }) => {
+  const activeContext = {
+    ...context,
+    permissions: [...context.permissions, 'packages.install'] as const,
+    features: ['packages.additive-ui.v1', 'packages.composite-activation.v1', 'packages.runtime-identity.v1'],
+  }
+  const candidate = {
+    ...untrusted,
+    source: { type: 'npm', ref: 'npm:@agnes-examples/hot-tool-plugin@2.0.0' },
+    version: '2.0.0',
+    integrity: `sha256-${'b'.repeat(64)}`,
+    capabilityHash: 'c'.repeat(64),
+  } satisfies PackageInstalledDescriptor
+  const { id, version, source, integrity, capabilityHash } = candidate
+  const preview = {
+    id,
+    version,
+    source,
+    integrity,
+    license: 'Apache-2.0',
+    capabilityHash,
+    blockers: [],
+    contributions: [],
+    capabilityDiff: {
+      added: [],
+      removed: [],
+      runtimeSupportRemoved: [],
+      dependenciesAdded: [],
+      serviceGrantsAdded: [],
+    },
+    dependencies: {},
+    warnings: [],
+    declaredCapabilities: {},
+    provenance: { source, integrity, signatureVerified: false },
+    ...(eligible ? { additiveUiEligible: true } : {}),
+  } satisfies PackagePreview
+  const review = {
+    id: 'review-2',
+    packageId: id,
+    version,
+    source,
+    integrity,
+    moduleClientId: 'workbench',
+    rowId: 'web:@agnes-examples/hot-tool-plugin/workbench',
+    pages: ['workbench'],
+    hasStyles: true,
+  } satisfies AdditiveUiReview
+  const running: PackageInstalledDescriptor = {
+    ...candidate,
+    trusted: true,
+    desired: 'enabled',
+    actual: 'running',
+    actualIntegrity: integrity,
+  }
+  let backend: PackageInstalledDescriptor | undefined =
+    mode === 'update' ? { ...enabled, actualIntegrity: enabled.integrity } : undefined
+  vi.spyOn(PluginAdminApi, 'overview').mockImplementation(async () => ({
+    context: activeContext,
+    inventory: { packages: backend ? [backend] : [] },
+  }))
+  vi.spyOn(PluginAdminApi.prototype, 'treeList').mockResolvedValue({ nodes: [] } as never)
+  vi.spyOn(PluginAdminApi.prototype, 'surfaceLinks').mockResolvedValue({ surfaces: [] })
+  vi.spyOn(PluginAdminApi.prototype, 'runtime').mockRejectedValue(new Error('optional'))
+  vi.spyOn(PluginAdminApi.prototype, 'composition').mockRejectedValue(new Error('optional'))
+  vi.spyOn(PluginAdminApi.prototype, 'catalog').mockResolvedValue({ items: [], nextCursor: null })
+  vi.spyOn(PluginAdminApi.prototype, 'operation').mockImplementation(async (operationId) => {
+    if (operationId === 'inspect')
+      return { ...settled(operationId, 'trust', candidate), operation: 'inspect', preview }
+    if (operationId === 'install') backend = candidate
+    if (operationId === 'trust') backend = { ...candidate, trusted: true }
+    if (operationId === 'enable' || operationId === 'update') backend = running
+    return {
+      ...settled(operationId, operationId === 'trust' ? 'trust' : 'enable', backend ?? candidate),
+      operation:
+        operationId === 'install' || operationId === 'update' || operationId === 'trust'
+          ? operationId
+          : 'enable',
+      ...(approval && (operationId === 'enable' || operationId === 'update')
+        ? { additiveUi: { status: 'unapproved' as const, reason: 'ADDITIVE_UI_STORE_UNAVAILABLE' } }
+        : {}),
+    }
+  })
+  const sent: { path: string; body: Record<string, unknown> }[] = []
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+    const path = String(input).replace('/admin/plugins/api/', '')
+    const body: Record<string, unknown> = JSON.parse(String(init?.body))
+    sent.push({ path, body })
+    return Response.json(
+      path === 'additive-ui/preview'
+        ? { review }
+        : path === 'additive-ui/confirm'
+          ? { reviewId: review.id }
+          : { operationId: path, profile: context.profile },
+    )
+  })
+  for (const id of ['plugin-detail', 'source-dialog', 'plugin-confirm']) {
+    const dialog = document.createElement('dialog')
+    dialog.id = id
+    document.body.append(dialog)
+  }
+  const host = document.body.appendChild(document.createElement('section'))
+  const page = new PluginAdminPage({ surface: { host, render: () => null } })
+  try {
+    await page.start()
+    await page.inspect(source, mode, host)
+    await vi.waitFor(() => expect(page.reviewState()).toBeDefined())
+    const option = page.reviewState()?.additiveUi
+    expect(option?.checked).toBe(eligible ? mode === 'install' : undefined)
+    if (choice === 'clear' || choice === 'check') option?.onChange(choice === 'check')
+    page.render()
+    expect(sent.map(({ path }) => path)).toEqual(eligible ? ['inspect', 'additive-ui/preview'] : ['inspect'])
+    await page.confirmReview(mode === 'install' && choice !== 'only')
+    await vi.waitFor(() =>
+      expect(page.viewContext().state.lastOperation?.operation).toBe(
+        mode === 'update' ? 'update' : choice === 'only' ? 'install' : 'enable',
+      ),
+    )
+    const effects = sent.filter(({ path }) =>
+      ['additive-ui/confirm', 'install', 'trust', 'enable', 'update'].includes(path),
+    )
+    expect(effects.map(({ path }) => path)).toEqual([
+      ...(approval ? ['additive-ui/confirm'] : []),
+      ...(mode === 'update' ? ['update'] : choice === 'only' ? ['install'] : ['install', 'trust', 'enable']),
+    ])
+    if (approval) {
+      expect(effects[0]?.body).toMatchObject({
+        profile: context.profile,
+        clientId: context.clientId,
+        reviewId: review.id,
+      })
+      expect(effects.at(-1)?.body.additiveUiReviewId).toBe(review.id)
+      await vi.waitFor(() =>
+        expect(pluginNotice(page.viewContext()).message).toContain('Plugin enabled, interface not approved'),
+      )
+    } else expect(effects.every(({ body }) => !('additiveUiReviewId' in body))).toBe(true)
   } finally {
     page.dispose()
   }

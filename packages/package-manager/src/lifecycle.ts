@@ -13,6 +13,15 @@ import type { PackageStore } from './store.js'
 import { runTrustGate } from './trust-gate.js'
 import { verifyWorkspace } from './workspace.js'
 
+export type PackageStatus = {
+  id: string
+  version: string
+  trust: 'builtin' | 'trusted'
+  state: 'installed' | 'trusted' | 'enabled'
+  integrity: string
+  source: LockEntry['source']
+}
+
 export type TrustDecision = Readonly<{ integrity: string; capabilityHash: string }>
 export type PackageLifecycleActivation = Readonly<{
   expectedInstalledIntegrity: string

@@ -235,6 +235,11 @@ Package administration, resource control, configuration, scheduling, diagnostics
 - `_agnes/v1/applications.preview`
 - `_agnes/v1/applications.adopt`
 - `_agnes/v1/applications.clear`
+- `_agnes/v1/additiveUi.preview`
+- `_agnes/v1/additiveUi.confirm`
+- `_agnes/v1/additiveUi.approve`
+- `_agnes/v1/additiveUi.list`
+- `_agnes/v1/additiveUi.revoke`
 - `_agnes/v1/packages.list`
 - `_agnes/v1/packages.inspect`
 - `_agnes/v1/packages.install`
@@ -251,12 +256,15 @@ Package administration, resource control, configuration, scheduling, diagnostics
 - `_agnes/v1/packages.pins.release`
 - `_agnes/v1/packages.trustWorkspace`
 
+Additive UI approval methods require the trusted administration channel. The browser client module connection cannot change approvals.
+
 ### Client modules and skins
 
 - `_agnes/v1/skins.list`
 - `_agnes/v1/skins.read`
 - `_agnes/v1/skins.select`
 - `_agnes/v1/clientModules.list`
+- `_agnes/v1/clientModules.listAdditive`
 - `_agnes/v1/clientModules.read`
 - `_agnes/v1/clientModules.uiEntries`
 - `_agnes/v1/clientModules.frontendPublication`

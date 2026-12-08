@@ -8,6 +8,14 @@ it('rejects raw admin and Extension Service calls from the browser client before
     kind: 'unsupported',
   })
   await expect(client.credentials.list()).rejects.toMatchObject({ kind: 'unsupported' })
+  for (const action of ['preview', 'confirm', 'approve', 'list', 'revoke']) {
+    await expect(client.call(`_agnes/v1/additiveUi.${action}`, {})).rejects.toMatchObject({
+      kind: 'unsupported',
+    })
+    await expect(client.notify(`_agnes/v1/additiveUi.${action}`, {})).rejects.toMatchObject({
+      kind: 'unsupported',
+    })
+  }
   await expect(
     client.request('_agnes/v1/admin.cloud.authorize', {
       origin: 'http://cloud.fixture:8443',
@@ -85,6 +93,22 @@ it('leaves session reads such as deliverables to the browser client', async () =
       '_agnes/v1/session.deliverables',
       { sessionId: 'session-a', afterSeq: 0 },
       undefined,
+    )
+  } finally {
+    call.mockRestore()
+  }
+})
+
+it('lets browser code request the additive roster without exposing its admin routes', async () => {
+  const roster = { revision: 'one', serverTime: '2026-12-08T00:00:00.000Z', modules: [], statuses: [], rows: [] }
+  const call = vi.spyOn(BaseClient.prototype, 'call').mockResolvedValue(roster)
+  try {
+    const client = createClient({ transport: { kind: 'ws', url: 'ws://127.0.0.1/unused' } })
+    await expect(client.clientModules.listAdditive('local-dev', 'session-a')).resolves.toEqual(roster)
+    expect(call).toHaveBeenCalledWith(
+      '_agnes/v1/clientModules.listAdditive',
+      { profile: 'local-dev', sessionId: 'session-a' },
+      {},
     )
   } finally {
     call.mockRestore()

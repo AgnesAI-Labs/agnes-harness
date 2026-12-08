@@ -746,9 +746,11 @@ describe('client module immutable snapshots', () => {
     expect(runtimeArtifactsFromStore(store)).toEqual({ desired, previous, lastGood })
     expect(runtimeArtifactsFromStore(undefined)).toBeUndefined()
     let acknowledged = { digest: lastGood.digest, generation: 7 }
+    let currentDesired = lastGood
     let ok = true
     const qualified = {
       ...store,
+      desired: () => currentDesired,
       acknowledged: () => acknowledged,
       report: () => ({
         hash: 'confirmed',
@@ -761,12 +763,15 @@ describe('client module immutable snapshots', () => {
       }),
     }
     expect(runtimeArtifactsFromStore(qualified, 7)?.activeBackendRows).toEqual(new Set(['ext:host/feature']))
-    expect(runtimeArtifactsFromStore(qualified, 8)?.activeBackendRows).toEqual(new Set())
+    expect(runtimeArtifactsFromStore(qualified, 8)?.activeBackendRows).toBeUndefined()
     acknowledged = { digest: previous.digest, generation: 7 }
-    expect(runtimeArtifactsFromStore(qualified, 7)?.activeBackendRows).toEqual(new Set())
+    expect(runtimeArtifactsFromStore(qualified, 7)?.activeBackendRows).toBeUndefined()
     acknowledged = { digest: lastGood.digest, generation: 7 }
+    currentDesired = desired
+    expect(runtimeArtifactsFromStore(qualified, 7)?.activeBackendRows).toBeUndefined()
+    currentDesired = lastGood
     ok = false
-    expect(runtimeArtifactsFromStore(qualified, 7)?.activeBackendRows).toEqual(new Set())
+    expect(runtimeArtifactsFromStore(qualified, 7)?.activeBackendRows).toBeUndefined()
   })
 
   it('revokes snapshots for an inventory-blocked package instead of serving stale bytes', async () => {

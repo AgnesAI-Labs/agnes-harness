@@ -1,6 +1,7 @@
 @layer app {
   /* Home entries: the pages a person opens from the sidebar, above the workspace list. */
   .home-entries {
+    --home-entry-height: 2rem;
     min-height: 0;
     max-height: 60dvh;
     overflow-y: auto;
@@ -8,12 +9,21 @@
     gap: var(--s2);
     margin: var(--s2) 0 0;
   }
+  .home-entries--additive {
+    --home-visible-rows: 8;
+    max-height: calc(
+      var(--home-visible-rows) * var(--home-entry-height) +
+      (var(--home-visible-rows) - 1) * var(--s2)
+    );
+    grid-auto-rows: var(--home-entry-height);
+    overscroll-behavior-y: contain;
+  }
   /* 32px rows with a 16px icon, the same 10px inset as the new-session button above them. */
   .home-entry {
     width: 100%;
     min-width: 0;
-    height: 2rem;
-    min-height: 2rem;
+    height: var(--home-entry-height, 2rem);
+    min-height: var(--home-entry-height, 2rem);
     justify-content: flex-start;
     gap: 0.625rem;
     padding: 0 0.625rem;

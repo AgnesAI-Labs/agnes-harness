@@ -16,20 +16,33 @@ export type AdminDocsBackend = {
   get(params: PackageDocsGetParams, epoch: string, signal: AbortSignal): Promise<unknown>
 }
 
+export function parseAdminDocsBody(body: unknown): { params: Record<string, unknown>; epoch: string } | undefined {
+  if (!body || typeof body !== 'object' || Array.isArray(body) || !('docsConnectionEpoch' in body)) return
+  const { docsConnectionEpoch: epoch, ...params } = body
+  if (typeof epoch === 'string' && /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}(?![\s\S])/.test(epoch))
+    return { params, epoch }
+}
+
 export async function readPackageAdminContext(
   configured: PackageAdminContext,
   options: {
-    invoke(action: 'list', params: { profile: string }): Promise<unknown>
+    invoke(action: 'list', params: { profile: string; includeAdditiveUi?: true }): Promise<unknown>
     backendFeatures?: () => Promise<readonly string[]>
     docs?: AdminDocsBackend
   },
   docsRequested: boolean,
+  additiveRequested = false,
 ): Promise<{ context: PackageAdminContext; inventory: unknown }> {
   let inventory: unknown
   let backendFeatures: readonly string[] = []
   const readOnly = await configurationReadOnly(async () => {
-    inventory = await options.invoke('list', { profile: configured.profile })
-    backendFeatures = (await options.backendFeatures?.()) ?? []
+    if (additiveRequested) backendFeatures = (await options.backendFeatures?.()) ?? []
+    inventory = await options.invoke('list', {
+      profile: configured.profile,
+      ...(additiveRequested && backendFeatures.includes('packages.additive-ui.v1')
+        ? { includeAdditiveUi: true } : {}),
+    })
+    if (!additiveRequested) backendFeatures = (await options.backendFeatures?.()) ?? []
     return inventory
   })
   const epoch = docsRequested && !readOnly ? await options.docs?.epoch().catch(() => undefined) : undefined
@@ -43,7 +56,8 @@ export async function readPackageAdminContext(
         ...new Set([
           ...(configured.features ?? []).filter(
             (feature) =>
-              feature !== PACKAGE_DOCS_FEATURE && !feature.startsWith('packages.community-discovery.'),
+              feature !== PACKAGE_DOCS_FEATURE && feature !== 'packages.additive-ui.v1' &&
+              !feature.startsWith('packages.community-discovery.'),
           ),
           ...backendFeatures.filter((feature) => feature !== PACKAGE_DOCS_FEATURE),
           ...(docsConnectionEpoch ? [PACKAGE_DOCS_FEATURE] : []),

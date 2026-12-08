@@ -8,6 +8,7 @@ import { expect, it, vi } from 'vitest'
 import { capabilityRequests } from '../src/admin/plugins/capability-review.js'
 import { PluginInstallReview } from '../src/admin/plugins/install-review.js'
 import { pluginAdminLocaleCatalog } from '../src/admin/plugins/locales/admin.js'
+import type { InstallReviewState } from '../src/admin/plugins/types.js'
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
 const manifest = JSON.parse(
@@ -40,13 +41,17 @@ const preview = {
   },
 } satisfies PackagePreview
 
-async function renderReview(locale: 'en' | 'zh-CN', value: PackagePreview) {
+async function renderReview(
+  locale: 'en' | 'zh-CN',
+  value: PackagePreview,
+  additiveUi?: Omit<NonNullable<InstallReviewState['additiveUi']>, 'onChange'>,
+) {
   document.documentElement.lang = locale
   const localeState = createDocumentLocaleSource({ plugins: pluginAdminLocaleCatalog })
   const host = document.body.appendChild(document.createElement('div')),
     root = createRoot(host)
   const confirm = vi.fn()
-  await act(async () =>
+  const render = (checked: boolean | undefined) =>
     root.render(
       createElement(
         UiLocaleProvider,
@@ -61,6 +66,9 @@ async function renderReview(locale: 'en' | 'zh-CN', value: PackagePreview) {
             enableAfter: true,
             busy: false,
             error: undefined,
+            ...(additiveUi && checked !== undefined
+              ? { additiveUi: { ...additiveUi, checked, onChange: render } }
+              : {}),
           },
           name: 'Judgment',
           kind: undefined,
@@ -70,8 +78,8 @@ async function renderReview(locale: 'en' | 'zh-CN', value: PackagePreview) {
           onConfirm: confirm,
         }),
       ),
-    ),
-  )
+    )
+  await act(async () => render(additiveUi?.checked))
   return {
     host,
     confirm,
@@ -120,6 +128,7 @@ it('keeps older previews without metadata usable and renders descriptions as pla
   const f = await renderReview('en', old)
   try {
     expect(f.host.querySelector('[data-testid="install-review-data-use"]')).toBeNull()
+    expect(f.host.querySelector('[data-testid="additive-ui-opt-in"]')).toBeNull()
     expect(f.host.querySelector<HTMLButtonElement>('[data-testid="install-review-confirm"]')?.disabled).toBe(
       false,
     )
@@ -133,6 +142,44 @@ it('keeps older previews without metadata usable and renders descriptions as pla
     expect(g.host.querySelector('[data-testid="install-review-data-use"] img')).toBeNull()
   } finally {
     await g.close()
+  }
+})
+
+it.each(['en', 'zh-CN'] as const)('discloses unsandboxed browser access before explicit consent in %s', async (locale) => {
+  const value: PackagePreview = { ...preview, source: { type: 'npm', ref: 'npm:sample@1.2.0' } }
+  const f = await renderReview(locale, value, {
+    review: {
+      id: 'review',
+      packageId: 'sample',
+      version: '1.2.0',
+      moduleClientId: 'workbench',
+      rowId: 'web:sample',
+      source: value.source,
+      integrity: value.integrity,
+      pages: ['progress-page'],
+      hasStyles: true,
+    },
+    profile: 'isolated-review',
+    checked: true,
+  })
+  try {
+    const checkbox = f.host.querySelector<HTMLInputElement>('[data-testid="additive-ui-opt-in"]')
+    const button = f.host.querySelector<HTMLButtonElement>('[data-testid="install-review-confirm"]')
+    expect(checkbox?.checked).toBe(true)
+    expect(button?.textContent).toBe(
+      locale === 'en'
+        ? 'Install and enable, and allow this plugin UI to run'
+        : '安装并启用，同时允许此版本的插件前端运行',
+    )
+    for (const fact of ['isolated-review', 'web:sample', '1.2.0', 'progress-page', 'JavaScript', '/?admin'])
+      expect(f.host.textContent).toContain(fact)
+    expect(f.host.textContent).toContain(locale === 'en' ? 'It is not sandboxed' : '不受沙箱隔离')
+    await act(async () => checkbox?.click())
+    expect(checkbox?.checked).toBe(false)
+    expect(button?.textContent).toBe(locale === 'en' ? 'Install and enable' : '安装并启用')
+    expect(f.confirm).not.toHaveBeenCalled()
+  } finally {
+    await f.close()
   }
 })
 

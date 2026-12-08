@@ -53,10 +53,10 @@ type ReadOnlyNoticeView = {
   scan?: Readonly<{ fromSeq: number; throughSeq: number }>
 }
 const readOnlyStore = createExternalStore<ReadOnlyNoticeView | undefined>(undefined)
-const presentationReload = createExternalStore(false)
+const presentationReload = createExternalStore<'withdrawn' | 'mount-failed' | undefined>(undefined)
 
-export function requirePresentationReload(): void {
-  presentationReload.set(true)
+export function requirePresentationReload(reason: 'withdrawn' | 'mount-failed' = 'withdrawn'): void {
+  if (presentationReload.getSnapshot() !== 'withdrawn') presentationReload.set(reason)
 }
 type ConnectionState = 'connecting' | 'connected' | 'reconnecting' | 'closed'
 const reconnectStore = createExternalStore<{
@@ -147,9 +147,14 @@ export function AppNotice() {
           data-testid="presentation-reload-required"
           action={{ label: zh ? '重新加载' : 'Reload', onSelect: () => window.location.reload() }}
         >
-          {zh
-            ? '插件界面的授权已失效。重新加载页面，以清除旧界面仍留在本页的代码。'
-            : 'Plugin UI approval is no longer valid. Reload to clear code left in this page by the previous interface.'}
+          {reloadRequired === 'mount-failed'
+            ? zh
+              ? '插件界面未能载入。重新加载可重试，也可以进入恢复页面撤销该界面的批准。'
+              : 'Plugin UI did not load. Reload to retry, or open the recovery page to revoke its approval.'
+            : zh
+              ? '插件界面的授权已失效。重新加载页面，以清除旧界面仍留在本页的代码。'
+              : 'Plugin UI approval is no longer valid. Reload to clear code left in this page by the previous interface.'}
+          {reloadRequired === 'mount-failed' && <>{' '}<a href="/?admin">{zh ? '应用恢复' : 'Recovery'}</a></>}
         </StatusMessage>
       )}
       {diagnostics

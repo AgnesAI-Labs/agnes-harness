@@ -141,6 +141,20 @@ The bootstrap receipt remembers offered defaults, including ones omitted under t
 
 A successful ordinary installation starts disabled. Internally, AGH also records the reviewed version and capability scope before activation. `desired` is the requested state; `actual` is the runtime state. Inspect both to distinguish a request from an available capability.
 
+<a id="add-plugin-interface"></a>
+
+### Add a plugin's interface without adopting an application
+
+For an eligible release, the Web install review offers **Add this plugin’s interface to the current workbench**. The option starts selected for a first install. Review the exact package, version, client, profile, and pages. Native JavaScript and declared styles run in the workbench document, not in a sandbox.
+
+- Leave the option selected and choose **Install and enable, and allow this plugin UI to run** to approve that version's interface after successful activation.
+- Clear the option to install and enable the plugin without approving its interface. **Install only** never approves an interface.
+- For an eligible plugin that is already active, open its details and choose **Review and add interface**. You do not need to reinstall it. An update does not inherit approval. If an update can activate the reviewed release, the review offers the option again with the checkbox cleared.
+
+On the official workbench, scroll the page list to reach more than eight entries. If an adopted application has no place for extra pages, open an approved page from the plugin details instead.
+
+The plugin can run even if AGH does not approve its interface. Check the plugin details for the approval and whether this tab has loaded the interface. To remove only the interface approval, choose **Revoke interface approval** in plugin details or open the separate `/?admin` recovery page. Reload affected workbench tabs after revoking; native code already running cannot be fully removed from an open document. Revoking does not disable the plugin, clear an [adopted application](../extend/applications.md), or change session data.
+
 <a id="安装后端示例"></a>
 
 ## Plugin kinds, states and session defaults
@@ -254,6 +268,8 @@ node agnes.mjs package operation OPERATION_ID
 An ordinary rollback without activation leaves the target untrusted and disabled. After a shell rollback, inspect the target hashes, trust and enable it, then check the service or interface. SDK activation can include current installed/active hashes and an explicit trust decision for the target; these checks cannot be omitted.
 
 Rollback depends on the retained previous version and current authorization. Retention is bounded and is not a repository of arbitrary past versions. Revoked, deleted, or unverifiable snapshots cannot be automatically revived. A failed candidate may trigger fallback, but inspect the operation and actual state rather than inferring success from a submitted request.
+
+Before returning to an AGH version that does not support **Add interface**, use the current AGH to remove packages that declare `supportsAdditiveUi`. Updating or rolling back to an unmarked package release is not enough if the marked release remains in its rollback slot or is pinned by a session. If AGH blocks removal because of a dependency or pin, keep the current AGH version. Do not edit the lock or delete saved archives or pins to force a downgrade.
 
 <a id="禁用撤信任与删除"></a>
 

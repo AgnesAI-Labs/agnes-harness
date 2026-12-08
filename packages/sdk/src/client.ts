@@ -443,6 +443,8 @@ export class Client {
       projectClientModuleRows(
         await this.call('_agnes/v1/clientModules.list', { profile, ...(sessionId ? { sessionId } : {}) }),
       ) as ClientModuleListResult & { rows: ClientModuleRosterRow[] },
+    listAdditive: (profile: string, sessionId?: string) =>
+      this.request('_agnes/v1/clientModules.listAdditive', { profile, ...(sessionId ? { sessionId } : {}) }),
     read: (
       profile: string,
       path: string,
@@ -809,11 +811,10 @@ export class Client {
         abort.signal,
       )
       if (r.protocolVersion !== 1) throw new ProtocolViolation('unsupported negotiated protocol version')
+      const features = r._meta?.agnes?.features
       return {
         agnesVersion: r._meta?.agnes?.agnesVersion ?? 'unknown',
-        ...(Array.isArray(r._meta?.agnes?.features)
-          ? { features: r._meta.agnes.features.filter((value): value is string => typeof value === 'string') }
-          : {}),
+        ...(Array.isArray(features) && features.every((value) => typeof value === 'string') ? { features } : {}),
         ...(typeof r._meta?.agnes?.platform === 'string' ? { platform: r._meta.agnes.platform } : {}),
         capabilities: r.agentCapabilities ?? {},
       }

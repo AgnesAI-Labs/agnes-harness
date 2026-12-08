@@ -675,6 +675,14 @@
             "client": {
               "$ref": "extension-manifest.json#/$defs/ClientContribution"
             },
+            "authoredClientFields": {
+              "description": "Field names from a validated descriptor that opts in to additive UI, before client normalization inserts default fields.",
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 24,
+              "uniqueItems": true,
+              "items": { "type": "string", "pattern": "^[a-z][A-Za-z0-9]{0,63}$" }
+            },
             "skins": {
               "type": "array",
               "minItems": 1,
@@ -1114,6 +1122,10 @@
           },
           "maxItems": 128
         },
+        "additiveUiEligible": {
+          "description": "The server can offer additive UI review for this inspected candidate. Not an approval.",
+          "const": true
+        },
         "capabilityDiff": {
           "$ref": "#/$defs/PackageCapabilityDiff"
         },
@@ -1385,6 +1397,10 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "additiveUiEligible": {
+          "description": "The server can offer additive UI review for this exact installed and active package. Not an approval.",
+          "const": true
+        },
         "primaryStatus": {
           "type": "object",
           "additionalProperties": false,
@@ -1868,6 +1884,7 @@
         "error": {
           "$ref": "#/$defs/PackageAdminError"
         },
+        "additiveUi": { "$ref": "#/$defs/AdditiveUiOperationOutcome" },
         "packageId": {
           "type": "string",
           "minLength": 1,
@@ -2549,6 +2566,10 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "includeAdditiveUi": {
+          "description": "Request additive UI metadata in packages.list. Omit for the legacy projection.",
+          "const": true
+        },
         "profile": {
           "type": "string",
           "minLength": 1,
@@ -2706,10 +2727,135 @@
       },
       "required": ["profile", "clientId", "commandId", "id", "expectedIntegrity", "capabilityHash"]
     },
+    "AdditiveUiIntentId": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$" },
+    "AdditiveUiApprovedAt": { "type": "string", "maxLength": 64, "format": "date-time" },
+    "AdditiveUiPackageId": {
+      "type": "string",
+      "maxLength": 256,
+      "pattern": "^(?:@[a-z0-9][a-z0-9._-]*/[a-z0-9][a-z0-9._-]*|[a-z0-9][a-z0-9._-]*(?:/[a-z0-9][a-z0-9._-]*)?)$"
+    },
+    "AdditiveUiRowId": { "type": "string", "pattern": "^web:[^\\x00]{1,251}$" },
+    "AdditiveUiPreviewParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["profile", "clientId", "commandId", "packageId"],
+      "properties": {
+        "profile": { "type": "string", "pattern": "^[a-z][a-z0-9.-]{0,63}$" },
+        "clientId": { "$ref": "#/$defs/AdditiveUiIntentId" },
+        "commandId": { "$ref": "#/$defs/AdditiveUiIntentId" },
+        "packageId": { "$ref": "#/$defs/AdditiveUiPackageId" },
+        "inspectOperationId": { "$ref": "#/$defs/AdditiveUiIntentId" }
+      }
+    },
+    "AdditiveUiReview": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "packageId", "version", "source", "rowId", "moduleClientId", "integrity", "pages", "hasStyles"],
+      "properties": {
+        "id": { "$ref": "#/$defs/AdditiveUiIntentId" },
+        "packageId": { "$ref": "#/$defs/AdditiveUiPackageId" },
+        "version": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "source": { "$ref": "#/$defs/PackageSource" },
+        "rowId": { "$ref": "#/$defs/AdditiveUiRowId" },
+        "moduleClientId": { "$ref": "#/$defs/AdditiveUiIntentId" },
+        "integrity": { "type": "string", "pattern": "^(?:sha256-[a-f0-9]{64}|sha512-[A-Za-z0-9+/]{86}==)$" },
+        "pages": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 64,
+          "uniqueItems": true,
+          "items": { "type": "string", "pattern": "^[a-z][a-z0-9.-]{0,127}$" }
+        },
+        "hasStyles": { "type": "boolean" }
+      }
+    },
+    "AdditiveUiPreviewResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": { "review": { "$ref": "#/$defs/AdditiveUiReview" } }
+    },
+    "AdditiveUiConfirmParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["profile", "clientId", "commandId", "reviewId"],
+      "properties": {
+        "profile": { "type": "string", "pattern": "^[a-z][a-z0-9.-]{0,63}$" },
+        "clientId": { "$ref": "#/$defs/AdditiveUiIntentId" },
+        "commandId": { "$ref": "#/$defs/AdditiveUiIntentId" },
+        "reviewId": { "$ref": "#/$defs/AdditiveUiIntentId" }
+      }
+    },
+    "AdditiveUiConfirmResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["reviewId"],
+      "properties": { "reviewId": { "$ref": "#/$defs/AdditiveUiIntentId" } }
+    },
+    "AdditiveUiApproveParams": { "$ref": "#/$defs/AdditiveUiConfirmParams" },
+    "AdditiveUiApproval": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["approvalId", "packageId", "moduleClientId", "rowId", "approvedAt"],
+      "properties": {
+        "approvalId": { "$ref": "#/$defs/AdditiveUiIntentId" },
+        "packageId": { "$ref": "#/$defs/AdditiveUiPackageId" },
+        "moduleClientId": { "$ref": "#/$defs/AdditiveUiIntentId" },
+        "rowId": { "$ref": "#/$defs/AdditiveUiRowId" },
+        "approvedAt": { "$ref": "#/$defs/AdditiveUiApprovedAt" }
+      }
+    },
+    "AdditiveUiListResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["approvals"],
+      "properties": {
+        "approvals": { "type": "array", "maxItems": 256, "items": { "$ref": "#/$defs/AdditiveUiApproval" } }
+      }
+    },
+    "AdditiveUiRevokeParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["profile", "clientId", "commandId", "approvalId"],
+      "properties": {
+        "profile": { "type": "string", "pattern": "^[a-z][a-z0-9.-]{0,63}$" },
+        "clientId": { "$ref": "#/$defs/AdditiveUiIntentId" },
+        "commandId": { "$ref": "#/$defs/AdditiveUiIntentId" },
+        "approvalId": { "$ref": "#/$defs/AdditiveUiIntentId" }
+      }
+    },
+    "AdditiveUiRevokeResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["revoked"],
+      "properties": { "revoked": { "type": "boolean" } }
+    },
+    "AdditiveUiOperationOutcome": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["status", "approval"],
+          "properties": {
+            "status": { "const": "approved" },
+            "approval": { "$ref": "#/$defs/AdditiveUiApproval" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["status", "reason"],
+          "properties": {
+            "status": { "const": "unapproved" },
+            "reason": { "type": "string", "minLength": 1, "maxLength": 512 }
+          }
+        }
+      ]
+    },
     "PackageEnableParams": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "additiveUiReviewId": { "$ref": "#/$defs/AdditiveUiIntentId" },
         "profile": {
           "type": "string",
           "minLength": 1,
@@ -2862,6 +3008,7 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "additiveUiReviewId": { "$ref": "#/$defs/AdditiveUiIntentId" },
         "profile": {
           "type": "string",
           "minLength": 1,
@@ -2935,6 +3082,10 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "includeAdditiveUi": {
+          "description": "Request additive UI metadata and outcomes. Omit for the legacy projection.",
+          "const": true
+        },
         "profile": {
           "type": "string",
           "minLength": 1,
@@ -3463,174 +3614,257 @@
           "type": "array",
           "maxItems": 256,
           "items": {
-            "$ref": "#/$defs/ClientModuleRosterRow"
+            "$ref": "#/$defs/ClientModuleRosterRow",
+            "not": {
+              "type": "object",
+              "required": ["documentAdmission"],
+              "properties": {
+                "documentAdmission": {
+                  "type": "object",
+                  "required": ["kind"],
+                  "properties": { "kind": { "const": "approved-additive" } }
+                }
+              }
+            }
           }
         },
-        "rowAliases": {
-          "description": "Persisted legacy browser row migrations. Each old row id maps to exactly one current canonical row id.",
-          "type": "object",
-          "maxProperties": 256,
-          "propertyNames": {
-            "pattern": "^web:[^\\x00]{1,251}$"
-          },
-          "additionalProperties": {
+        "rowAliases": { "$ref": "#/$defs/ClientModuleRowAliases" },
+        "modules": { "$ref": "#/$defs/ClientModuleLegacyModules" },
+        "statuses": { "$ref": "#/$defs/ClientModuleStatuses" }
+      }
+    },
+    "ClientModuleRowAliases": {
+      "description": "Persisted legacy browser row migrations. Each old row id maps to exactly one current canonical row id.",
+      "type": "object",
+      "maxProperties": 256,
+      "propertyNames": {
+        "pattern": "^web:[^\\x00]{1,251}$"
+      },
+      "additionalProperties": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 256,
+        "pattern": "^web:[^\\x00]{1,251}$"
+      }
+    },
+    "ClientModuleLegacyModules": {
+      "type": "array",
+      "maxItems": 256,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "packageId",
+          "revision",
+          "entryUrl",
+          "styleUrls",
+          "slots",
+          "extIds"
+        ],
+        "properties": {
+          "rowId": {
+            "description": "Stable browser lifecycle row id. Omitted only by legacy producers; packageId remains the authorization subject.",
             "type": "string",
             "minLength": 1,
             "maxLength": 256,
             "pattern": "^web:[^\\x00]{1,251}$"
+          },
+          "packageId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "revision": {
+            "description": "Integrity of the installed revision this entry serves.",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "entryUrl": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "pattern": "^/plugins/"
+          },
+          "styleUrls": {
+            "type": "array",
+            "maxItems": 32,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024,
+              "pattern": "^/plugins/"
+            }
+          },
+          "slots": {
+            "type": "array",
+            "maxItems": 32,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            }
+          },
+          "slotCatalogVersion": {
+            "description": "Exact browser component-slot catalog version used by this contribution. Missing only for legacy Agnes slots.",
+            "type": "string",
+            "pattern": "^dsh-client-slots/v[0-9]+$"
+          },
+          "contentDigest": {
+            "description": "Digest of the verified immutable browser snapshot manifest. Missing only for legacy producers.",
+            "type": "string",
+            "pattern": "^sha256-[a-f0-9]{64}$"
+          },
+          "extIds": {
+            "description": "Backend extension ids activated by this package; the page uses them for slot-fill claim matching.",
+            "type": "array",
+            "maxItems": 64,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            }
+          },
+          "publicConfig": {
+            "description": "Explicitly public package-authored browser metadata. It is immutable manifest data, never runtime row config, credentials, secret references or artifact data.",
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "session-v1.json#/$defs/JsonValue"
+            }
+          },
+          "intelligentComponents": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 16,
+            "items": {
+              "$ref": "extension-manifest.json#/$defs/UiComponentDeclaration"
+            }
           }
+        }
+      }
+    },
+    "ClientModuleStatuses": {
+      "type": "array",
+      "maxItems": 256,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "packageId",
+          "installedRevision",
+          "backendRevision",
+          "state"
+        ],
+        "properties": {
+          "packageId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "installedRevision": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "backendRevision": {
+            "description": "Revision the backend extensions actually run at; null for pure-frontend packages or when unknown.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 128
+          },
+          "state": {
+            "enum": [
+              "ready",
+              "pending-activation",
+              "blocked"
+            ]
+          },
+          "reason": {
+            "description": "Fixed-enum reason text; never leaks internal paths.",
+            "enum": [
+              "backend-revision-unavailable",
+              "backend-not-running",
+              "unsupported-slot",
+              "resources-invalid",
+              "snapshot-quota-exceeded",
+              "native-ui-not-admitted",
+              "snapshot-retention-limit"
+            ]
+          },
+          "retained": {
+            "description": "Superseded snapshots held during their grace window. Retention does not grant asset access.",
+            "type": "array",
+            "maxItems": 8,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "revision",
+                "expiresAt"
+              ],
+              "properties": {
+                "revision": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "expiresAt": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "ClientModuleListAdditiveResult": {
+      "description": "Opt-in Web roster. Only `rows` can carry additive admission; `modules` remains a legacy projection.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "revision",
+        "modules",
+        "statuses",
+        "serverTime",
+        "rows"
+      ],
+      "properties": {
+        "revision": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "serverTime": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "presentationAuthority": {
+          "const": "unavailable"
+        },
+        "additiveAuthority": {
+          "description": "The server could not verify current additive UI approval. This is not a revocation or a grant.",
+          "const": "unavailable"
+        },
+        "rows": {
+          "type": "array",
+          "maxItems": 256,
+          "items": {
+            "$ref": "#/$defs/ClientModuleRosterRow"
+          }
+        },
+        "rowAliases": {
+          "$ref": "#/$defs/ClientModuleRowAliases"
         },
         "modules": {
-          "type": "array",
-          "maxItems": 256,
-          "items": {
-            "type": "object",
-            "additionalProperties": false,
-            "required": ["packageId", "revision", "entryUrl", "styleUrls", "slots", "extIds"],
-            "properties": {
-              "rowId": {
-                "description": "Stable browser lifecycle row id. Omitted only by legacy producers; packageId remains the authorization subject.",
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 256,
-                "pattern": "^web:[^\\x00]{1,251}$"
-              },
-              "packageId": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 256
-              },
-              "revision": {
-                "description": "Integrity of the installed revision this entry serves.",
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 128
-              },
-              "entryUrl": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 1024,
-                "pattern": "^/plugins/"
-              },
-              "styleUrls": {
-                "type": "array",
-                "maxItems": 32,
-                "items": {
-                  "type": "string",
-                  "minLength": 1,
-                  "maxLength": 1024,
-                  "pattern": "^/plugins/"
-                }
-              },
-              "slots": {
-                "type": "array",
-                "maxItems": 32,
-                "items": {
-                  "type": "string",
-                  "minLength": 1,
-                  "maxLength": 128
-                }
-              },
-              "slotCatalogVersion": {
-                "description": "Exact browser component-slot catalog version used by this contribution. Missing only for legacy Agnes slots.",
-                "type": "string",
-                "pattern": "^dsh-client-slots/v[0-9]+$"
-              },
-              "contentDigest": {
-                "description": "Digest of the verified immutable browser snapshot manifest. Missing only for legacy producers.",
-                "type": "string",
-                "pattern": "^sha256-[a-f0-9]{64}$"
-              },
-              "extIds": {
-                "description": "Backend extension ids activated by this package; the page uses them for slot-fill claim matching.",
-                "type": "array",
-                "maxItems": 64,
-                "items": {
-                  "type": "string",
-                  "minLength": 1,
-                  "maxLength": 128
-                }
-              },
-              "publicConfig": {
-                "description": "Explicitly public package-authored browser metadata. It is immutable manifest data, never runtime row config, credentials, secret references or artifact data.",
-                "type": "object",
-                "additionalProperties": {
-                  "$ref": "session-v1.json#/$defs/JsonValue"
-                }
-              },
-              "intelligentComponents": {
-                "type": "array",
-                "minItems": 1,
-                "maxItems": 16,
-                "items": {
-                  "$ref": "extension-manifest.json#/$defs/UiComponentDeclaration"
-                }
-              }
-            }
-          }
+          "$ref": "#/$defs/ClientModuleLegacyModules"
         },
         "statuses": {
-          "type": "array",
-          "maxItems": 256,
-          "items": {
-            "type": "object",
-            "additionalProperties": false,
-            "required": ["packageId", "installedRevision", "backendRevision", "state"],
-            "properties": {
-              "packageId": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 256
-              },
-              "installedRevision": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 128
-              },
-              "backendRevision": {
-                "description": "Revision the backend extensions actually run at; null for pure-frontend packages or when unknown.",
-                "type": ["string", "null"],
-                "maxLength": 128
-              },
-              "state": {
-                "enum": ["ready", "pending-activation", "blocked"]
-              },
-              "reason": {
-                "description": "Fixed-enum reason text; never leaks internal paths.",
-                "enum": [
-                  "backend-revision-unavailable",
-                  "backend-not-running",
-                  "unsupported-slot",
-                  "resources-invalid",
-                  "snapshot-quota-exceeded",
-                  "native-ui-not-admitted",
-                  "snapshot-retention-limit"
-                ]
-              },
-              "retained": {
-                "description": "Superseded snapshots held during their grace window. Retention does not grant asset access.",
-                "type": "array",
-                "maxItems": 8,
-                "items": {
-                  "type": "object",
-                  "additionalProperties": false,
-                  "required": ["revision", "expiresAt"],
-                  "properties": {
-                    "revision": {
-                      "type": "string",
-                      "minLength": 1,
-                      "maxLength": 128
-                    },
-                    "expiresAt": {
-                      "type": "string",
-                      "minLength": 1,
-                      "maxLength": 64
-                    }
-                  }
-                }
-              }
-            }
-          }
+          "$ref": "#/$defs/ClientModuleStatuses"
         }
       }
     },
@@ -3697,6 +3931,16 @@
                   "minimum": 0,
                   "maximum": 9007199254740991
                 }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["kind", "bindingDigest", "approvedAt"],
+              "properties": {
+                "kind": { "const": "approved-additive" },
+                "bindingDigest": { "type": "string", "maxLength": 64, "pattern": "^[a-f0-9]{64}$" },
+                "approvedAt": { "$ref": "#/$defs/AdditiveUiApprovedAt" }
               }
             }
           ]
@@ -4050,6 +4294,12 @@
       "additionalProperties": false,
       "required": ["profile", "rowId", "sessionId", "service", "input"],
       "properties": {
+        "bindingDigest": {
+          "description": "Current document binding. Required for an additive approval, never a grant by itself.",
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]{64}$"
+        },
         "profile": {
           "type": "string",
           "minLength": 1,
@@ -4091,6 +4341,12 @@
       "additionalProperties": false,
       "required": ["profile", "rowId", "sessionId", "service", "commandId", "input"],
       "properties": {
+        "bindingDigest": {
+          "description": "Current document binding. Required for an additive approval, never a grant by itself.",
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]{64}$"
+        },
         "profile": {
           "type": "string",
           "minLength": 1,

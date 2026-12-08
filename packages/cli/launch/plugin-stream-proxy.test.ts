@@ -8,23 +8,36 @@ import { pluginStreamProxy } from './plugin-stream-proxy.js'
 vi.mock('node:http', () => ({ request: vi.fn() }))
 afterEach(() => vi.clearAllMocks())
 
-function fixture(cancel?: 'initialize' | 'roster' | 'endpoint') {
+function fixture(cancel?: 'initialize' | 'roster' | 'endpoint', additive?: 'current' | 'stale' | 'missing') {
   const origin = 'http://127.0.0.1:4180'
   const digest = `sha256-${'0'.repeat(64)}`
+  const bindingDigest = 'a'.repeat(64)
   const body = {
     owner: 'sample/plugin',
     name: 'browser.frames',
-    client: { rowId: 'web:sample/plugin', revision: 'one', contentDigest: digest },
+    client: {
+      rowId: 'web:sample/plugin',
+      revision: 'one',
+      contentDigest: digest,
+      ...(additive === 'current'
+        ? { bindingDigest }
+        : additive === 'stale'
+          ? { bindingDigest: 'b'.repeat(64) }
+          : {}),
+    },
     scope: { kind: 'session', profileId: 'local-dev', sessionId: 'synthetic-session', laneId: 'main' },
     input: { pageId: 'synthetic-page' },
   }
   const row = {
-    ...body.client,
+    rowId: body.client.rowId,
+    revision: body.client.revision,
+    contentDigest: body.client.contentDigest,
     moduleName: body.owner,
     enabled: true,
     phase: 'ready',
     streams: ['browser.frames'],
     binding: { availability: 'active', profileId: 'local-dev' },
+    ...(additive ? { documentAdmission: { kind: 'approved-additive', bindingDigest } } : {}),
   }
   const request = {
     url: PLUGIN_STREAM_OPEN_PATH,
@@ -54,8 +67,9 @@ function fixture(cancel?: 'initialize' | 'roster' | 'endpoint') {
         return { rows: [row] }
       }),
     },
-    call: vi.fn(async () => {
+    call: vi.fn(async (_method: string, params: { additive?: { bindingDigest?: string } }) => {
       close('endpoint')
+      if (params.additive && params.additive.bindingDigest !== bindingDigest) throw new Error('stream-refused')
       return { host: '127.0.0.1', port: 60000, proof: 'synthetic-worker-proof' }
     }),
   }
@@ -72,6 +86,7 @@ function fixture(cancel?: 'initialize' | 'roster' | 'endpoint') {
   vi.mocked(httpRequest).mockReturnValue(upstream as unknown as ReturnType<typeof httpRequest>)
   return {
     proxy,
+    call: client.call,
     request,
     response,
     row,
@@ -116,6 +131,36 @@ it('forwards a current admitted row while retaining private proof on the backend
     f.proxy.close()
   }
 })
+
+it.each(['current', 'stale', 'missing'] as const)(
+  'requires the exact current additive approval on the stream bridge: %s',
+  async (proof) => {
+    const f = fixture(undefined, proof)
+    try {
+      expect(await f.handle()).toBe(true)
+      if (proof === 'current') {
+        expect(JSON.parse(String(f.upstream.end.mock.calls[0]?.[0]))).toMatchObject({
+          client: { rowId: 'web:sample/plugin', bindingDigest: 'a'.repeat(64) },
+        })
+        expect(f.call).toHaveBeenCalledWith('_agnes/v1/pluginStreams.endpoint', {
+          origin: 'http://127.0.0.1:4180',
+          additive: {
+            rowId: 'web:sample/plugin', revision: 'one', contentDigest: `sha256-${'0'.repeat(64)}`,
+            bindingDigest: 'a'.repeat(64), owner: 'sample/plugin', name: 'browser.frames',
+          },
+        })
+        expect(httpRequest).toHaveBeenCalledWith(expect.objectContaining({
+          headers: expect.not.objectContaining({ 'x-agnes-stream-row': expect.anything() }),
+        }), expect.any(Function))
+      } else {
+        expect(httpRequest).not.toHaveBeenCalled()
+        expect(f.response.writeHead).toHaveBeenCalledWith(403, expect.any(Object))
+      }
+    } finally {
+      f.proxy.close()
+    }
+  },
+)
 
 it.each(['revision', 'digest', 'disabled', 'activation'] as const)(
   'refuses a stale or unavailable row: %s',

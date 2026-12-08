@@ -1,12 +1,13 @@
 import type { WorkspaceInvocationView } from '@agnes/core'
 import type { ExtensionManifest, ServiceContext, ServiceDef } from '@agnes/extension-api'
 import { serviceFixture } from '@agnes/extension-api/testkit'
-import type { Actor, ExtensionCallParams, JsonValue } from '@agnes/protocol'
+import { type Actor, type ExtensionCallParams, type JsonValue, rpcError } from '@agnes/protocol'
 import { describe, expect, it, vi } from 'vitest'
 import { compileExtensionSchema } from '../../src/ext-host/json-schema.js'
 import { leaseFor } from '../../src/ext-host/lease.js'
 import {
   isServicePreDispatchFailure,
+  type ServiceDispatchGuard,
   type ServiceInvocationDeps,
   serviceInvoker,
 } from '../../src/ext-host/service-invocation.js'
@@ -103,6 +104,7 @@ function setup(over: Partial<SessionServiceDef> = {}, budget = Infinity, version
     extra: Partial<ExtensionCallParams> = {},
     signal?: AbortSignal,
     effectAdmission?: { commandId: string },
+    guard?: ServiceDispatchGuard,
   ) =>
     invoker.call(
       {
@@ -116,6 +118,7 @@ function setup(over: Partial<SessionServiceDef> = {}, budget = Infinity, version
       workspace,
       signal,
       effectAdmission,
+      guard,
     )
   const inspect = (extra: Partial<ExtensionCallParams> = {}, signal?: AbortSignal) =>
     invoker.inspect(
@@ -559,6 +562,44 @@ describe('S3 Service registration and invocation', () => {
       .catch((error: unknown) => error)
     expect(afterError).toMatchObject({ data: { code: 'CAPABILITY_DENIED' } })
     expect(isServicePreDispatchFailure(afterError)).toBe(false)
+  })
+
+  it('fences additive effects until dispatch without revoking a running handler', async () => {
+    const authorized = Promise.withResolvers<void>()
+    const continueAuthorization = Promise.withResolvers<void>()
+    const invoked = Promise.withResolvers<void>()
+    const finish = Promise.withResolvers<void>()
+    let current = true
+    const guard: ServiceDispatchGuard = () => {
+      if (!current) throw rpcError('CAPABILITY_DENIED')
+    }
+    const h = setup({
+      kind: 'effect',
+      async handler(input) {
+        if (input && typeof input === 'object' && 'value' in input && input.value === 1) return input
+        invoked.resolve()
+        await finish.promise
+        return input
+      },
+    })
+    h.deps.authorize = async () => {
+      authorized.resolve()
+      await continueAuthorization.promise
+    }
+    const dispatch = (commandId: string, value: number) =>
+      h.call({ value }, { commandId }, undefined, { commandId }, guard)
+    const denied = expect(dispatch('before', 1)).rejects.toMatchObject({ data: { code: 'CAPABILITY_DENIED' } })
+    await authorized.promise
+    current = false
+    continueAuthorization.resolve()
+    await denied
+
+    current = true
+    const running = dispatch('after', 2)
+    await invoked.promise
+    current = false
+    finish.resolve()
+    await expect(running).resolves.toEqual({ output: { value: 2 } })
   })
 
   it.each(['query', 'effect'] as const)('classifies a superseded resource during a %s', async (kind) => {

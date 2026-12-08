@@ -19,6 +19,34 @@ import {
 const loopback = '127.0.0.1'
 const workbenchWebSocket = /data-ws="([^"]+)"/u
 
+async function daemonOwner(home: string) {
+  const owner: unknown = JSON.parse(await readFile(join(home, 'daemon/owner.json'), 'utf8'))
+  if (
+    !owner ||
+    typeof owner !== 'object' ||
+    !('pid' in owner) ||
+    typeof owner.pid !== 'number' ||
+    !Number.isSafeInteger(owner.pid) ||
+    owner.pid <= 0 ||
+    !('processStartId' in owner) ||
+    typeof owner.processStartId !== 'string' ||
+    !owner.processStartId ||
+    !('generation' in owner) ||
+    typeof owner.generation !== 'string' ||
+    !owner.generation ||
+    !('socketPath' in owner) ||
+    typeof owner.socketPath !== 'string' ||
+    !owner.socketPath
+  )
+    throw new Error('Invalid daemon owner record')
+  return {
+    pid: owner.pid,
+    processStartId: owner.processStartId,
+    generation: owner.generation,
+    socketPath: owner.socketPath,
+  }
+}
+
 async function probePort(port: number): Promise<number> {
   const listener = createServer()
   await new Promise<void>((done, reject) => {
@@ -196,11 +224,8 @@ export async function isolatedRuntime(
       )
       child.stdin?.end()
     })
-  const stop = async () => {
+  const stopWeb = async () => {
     log += `Stopping serve child ${web?.pid ?? 'already exited'}\n`
-    const closedClients = await Promise.allSettled([...clients].map((client) => client.close()))
-    const failures = closedClients.flatMap((result) => (result.status === 'rejected' ? [result.reason] : []))
-    clients.clear()
     const child = web
     if (child?.pid !== undefined && child.exitCode === null && child.signalCode === null) {
       const pid = child.pid
@@ -222,17 +247,23 @@ export async function isolatedRuntime(
       clearTimeout(kill)
     }
     web = undefined
+  }
+  const stop = async () => {
+    const closedClients = await Promise.allSettled([...clients].map((client) => client.close()))
+    const failures = closedClients.flatMap((result) => (result.status === 'rejected' ? [result.reason] : []))
+    clients.clear()
+    await stopWeb()
     await cli(['daemon', 'stop'])
     if (failures.length) throw new AggregateError(failures, 'SDK cleanup failed after stopping the runtime')
   }
-  const start = async () => {
+  const startWeb = async (launcherEntry = requestedEntry) => {
     const started = Date.now()
     // Windows termination cannot forward through a launcher. Open the listener-owning entry directly.
-    const directEntry = Boolean(requestedEntry) || sep === '\\'
+    const directEntry = Boolean(launcherEntry) || sep === '\\'
     const installed = launcher === 'installed' && !directEntry
     const command = installed ? resolve('packages/cli/bin/agh') : process.execPath
     const args = [
-      ...(installed ? [] : [directEntry ? entry : resolve('agnes.mjs')]),
+      ...(installed ? [] : [directEntry ? resolve(launcherEntry ?? entry) : resolve('agnes.mjs')]),
       'serve',
       '--port',
       String(port),
@@ -292,7 +323,7 @@ export async function isolatedRuntime(
     workspace,
     url,
     cli,
-    start,
+    start: () => startWeb(),
     starts: () => starts,
     connect: async (transport: 'local' | 'web' = 'local', registerWorkspace = true) => {
       const deadline = Date.now() + (sep === '\\' ? 120_000 : 25_000)
@@ -308,8 +339,7 @@ export async function isolatedRuntime(
             ws = html.match(workbenchWebSocket)?.[1] ?? ''
             if (!ws) throw new Error('The real workbench did not advertise a daemon WebSocket')
           } else {
-            const owner = JSON.parse(await readFile(join(home, 'daemon/owner.json'), 'utf8'))
-            if (!owner?.socketPath) throw new Error('daemon owner has no socketPath')
+            const owner = await daemonOwner(home)
             socketPath = owner.socketPath
             if (sep === '\\') serverIdentity = { pid: owner.pid, processStartId: owner.processStartId }
           }
@@ -347,6 +377,21 @@ export async function isolatedRuntime(
       }
       return client
     },
+    replaceWebLauncher: async (nextEntry: string) => {
+      if (web?.pid === undefined || web.exitCode !== null || web.signalCode !== null)
+        throw new Error('A live Web launcher is required for a launcher-only replacement')
+      const { pid, processStartId, generation } = await daemonOwner(home)
+      const requireSameOwner = async () => {
+        const current = await daemonOwner(home)
+        if (current.pid !== pid || current.processStartId !== processStartId || current.generation !== generation)
+          throw new Error('Daemon owner changed during Web launcher replacement')
+      }
+      // Leave the original daemon and CLI entry in place. Normal `serve` must reuse that owner.
+      await stopWeb()
+      await requireSameOwner()
+      await startWeb(nextEntry).finally(requireSameOwner)
+      return { pid, processStartId, generation }
+    },
     restart: async (nextEntry?: string) => {
       await stop()
       if (nextEntry) {
@@ -354,7 +399,7 @@ export async function isolatedRuntime(
         entry = resolve(nextEntry)
       }
       const stopped = new Date().toISOString()
-      await start()
+      await startWeb()
       // The page is served before the daemon has booted its Host; a page opened then waits for that
       // boot inside its own deadlines. Return once the restarted daemon's boot Host is ready.
       const client = await runtime.connect('local', false)

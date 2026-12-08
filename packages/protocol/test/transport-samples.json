@@ -75,7 +75,13 @@
           "kind": "profile",
           "profileId": "synthetic"
         },
-        "input": {}
+        "input": {},
+        "client": {
+          "rowId": "web:examples/sample",
+          "revision": "active",
+          "contentDigest": "sha256-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "bindingDigest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        }
       },
       "invalid": [
         {},
@@ -88,6 +94,18 @@
           },
           "input": {},
           "actor": "admin"
+        },
+        {
+          "owner": "examples/sample",
+          "name": "sample.frames",
+          "scope": { "kind": "profile", "profileId": "synthetic" },
+          "input": {},
+          "client": {
+            "rowId": "web:examples/sample",
+            "revision": "active",
+            "contentDigest": "sha256-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "bindingDigest": "stale"
+          }
         }
       ],
       "note": "Transport schema boundary and fail-closed metadata"

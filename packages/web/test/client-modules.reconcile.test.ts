@@ -3,6 +3,7 @@
 
 import { Context } from '@agnes/cordis'
 import type { ApplicationState, ClientModuleListResult, ClientModuleRosterRow } from '@agnes/protocol'
+import { JsonRpcError } from '@agnes/sdk/browser'
 import {
   AgnesClientService,
   type ClientContext,
@@ -26,6 +27,9 @@ import {
   type ReadyClientModule,
 } from '../src/client-modules/reconcile.js'
 import { zhLocaleService } from './helpers/locale.js'
+
+const additiveUiFeature = 'packages.additive-ui.v1'
+const initialize = async (features?: readonly string[]) => ({ agnesVersion: 'test', capabilities: {}, features })
 
 function roster(mods: ReadyClientModule[]): ClientRoster {
   return {
@@ -82,6 +86,28 @@ function wireModule(
   } satisfies ClientModuleRosterRow
 }
 
+it('accepts only current profile additive assets bound to the exact approval path', () => {
+  const bindingDigest = 'f'.repeat(64)
+  const row = {
+    ...wireModule('@test/additive', {
+      kind: 'approved-additive', bindingDigest, approvedAt: '2026-12-08T00:00:00Z',
+    }),
+    clientId: 'additive',
+    entryUrl: `/plugins/_additive/@test/additive/${bindingDigest}/index.js`,
+    styleUrls: [`/plugins/_additive/@test/additive/${bindingDigest}/index.css`],
+    homeEntries: [{ id: 'additive', placement: 'primary' as const }],
+  }
+  expect(readyRosterModules([row], 'test').map(({ entryUrl }) => entryUrl)).toEqual([row.entryUrl])
+  expect(readyRosterModules([row], 'other')).toEqual([])
+  for (const altered of [
+    { ...row, entryUrl: `/plugins/_additive/@test/additive/${'0'.repeat(64)}/index.js` },
+    { ...row, entryUrl: `/plugins/generations/12dcf8e0-119e-4f56-9f1d-111111111111/${row.entryUrl.slice(9)}` },
+    { ...row, styleUrls: ['/plugins/@test/additive/v1/index.css'] },
+    { ...row, slots: ['workbench.panel'] },
+  ])
+    expect(readyRosterModules([altered], 'test')).toEqual([])
+})
+
 function latch() {
   let release!: () => void
   const wait = new Promise<void>((resolve) => {
@@ -121,6 +147,202 @@ function stubPlugin(ctx: Context, log: { loaded: string[]; disposed: string[] })
   ;(ctx as unknown as { plugin: unknown }).plugin = pluginStub
   void original
 }
+
+it('uses the legacy roster without probing when initialize explicitly omits Additive UI, then renegotiates on reconnect', async () => {
+  const legacy = { revision: 'legacy', serverTime: '2026-12-08T00:00:00Z', modules: [], rows: [], statuses: [] }
+  const list = vi.fn(async () => legacy)
+  const listAdditive = vi.fn(async () => ({ ...legacy, revision: 'additive' }))
+  let features: string[] = []
+  const adapter = createBrowserClientRoster({
+    initialize: () => initialize(features),
+    clientModules: { list, listAdditive },
+    request: async () => ({ revision: 1, status: 'host', selection: null, effective: null, assets: {}, candidates: [] }),
+  }, () => ({ profile: 'test', sessionId: 'session-a', generation: 1 }))
+  adapter.setOnline(true)
+  await expect(adapter.source.list()).resolves.toMatchObject({ revision: 'legacy', additiveUnavailable: 'unsupported' })
+  expect(list.mock.calls).toEqual([['test', 'session-a']])
+  expect(listAdditive).not.toHaveBeenCalled()
+
+  adapter.setOnline(false)
+  features = [additiveUiFeature]
+  adapter.setOnline(true)
+  const roster = await adapter.source.list()
+  expect(roster.revision).toBe('additive')
+  expect(roster).not.toHaveProperty('additiveUnavailable')
+  expect(listAdditive.mock.calls).toEqual([['test', 'session-a']])
+  expect(list).toHaveBeenCalledTimes(1)
+})
+
+it.each([
+  { advertisement: 'unknown', features: undefined },
+  { advertisement: 'supported', features: [additiveUiFeature] },
+])('falls back only on exact method absence when support is $advertisement and resets on reconnect', async ({ features }) => {
+  const missing = new JsonRpcError({ code: -32601, message: 'Unknown method', data: { code: 'METHOD_NOT_FOUND' } })
+  const handshake = vi.fn(() => initialize(features))
+  const list = vi.fn(async () => ({
+    revision: 'legacy', serverTime: '2026-12-08T00:00:00Z', modules: [], rows: [], statuses: [],
+  }))
+  const listAdditive = vi.fn()
+    .mockRejectedValueOnce(missing)
+    .mockRejectedValueOnce(new JsonRpcError({ code: -32004, message: 'Denied', data: { code: 'CAPABILITY_DENIED' } }))
+    .mockRejectedValueOnce(new Error('connection reset'))
+    .mockRejectedValueOnce(new JsonRpcError({ code: -32601, message: 'Other error', data: { code: 'UNKNOWN_ERROR' } }))
+    .mockResolvedValueOnce({ revision: 'incomplete', statuses: [] })
+  const adapter = createBrowserClientRoster({
+    initialize: handshake,
+    clientModules: { list, listAdditive },
+    request: async () => ({ revision: 1, status: 'host', selection: null, effective: null, assets: {}, candidates: [] }),
+  }, () => ({ profile: 'test', sessionId: undefined, generation: 1 }))
+  adapter.setOnline(true)
+  await expect(adapter.source.list()).resolves.toMatchObject({ revision: 'legacy', additiveUnavailable: 'unsupported' })
+  await expect(adapter.source.list()).resolves.toMatchObject({ revision: 'legacy' })
+  expect(listAdditive).toHaveBeenCalledTimes(1)
+  adapter.setOnline(false)
+  adapter.setOnline(true)
+  handshake.mockRejectedValueOnce(missing)
+  await expect(adapter.source.list()).rejects.toBe(missing)
+  expect(listAdditive).toHaveBeenCalledTimes(1)
+  await expect(adapter.source.list()).rejects.toMatchObject({ data: { code: 'CAPABILITY_DENIED' } })
+  await expect(adapter.source.list()).rejects.toThrow('connection reset')
+  await expect(adapter.source.list()).rejects.toMatchObject({ data: { code: 'UNKNOWN_ERROR' } })
+  await expect(adapter.source.list()).rejects.toThrow('Incomplete client module roster')
+  expect(list).toHaveBeenCalledTimes(2)
+})
+
+it('preserves legacy presentation retry after additive retries exhaust and can recover additive independently', async () => {
+  vi.useFakeTimers()
+  const browser = new Window({ url: 'http://localhost/' })
+  vi.stubGlobal('window', browser)
+  vi.stubGlobal('document', browser.document)
+  vi.stubGlobal('location', browser.location)
+  const h = await harness()
+  stubPlugin(h.ctx, h)
+  const presentation = wireModule('approved-app', {
+    kind: 'approved-presentation', bindingDigest: 'a'.repeat(64), presentationRevision: 1,
+  })
+  const bindingDigest = 'b'.repeat(64)
+  const additive = {
+    ...wireModule('additive', {
+      kind: 'approved-additive', bindingDigest, approvedAt: '2026-12-08T00:00:00Z',
+    }),
+    clientId: 'additive',
+    entryUrl: `/plugins/_additive/additive/${bindingDigest}/index.js`,
+    styleUrls: [],
+    homeEntries: [{ id: 'additive', placement: 'primary' as const }],
+  }
+  let additiveUnavailable = false
+  let applicationUnavailable = false
+  const listAdditive = vi.fn(async () => ({
+    revision: 'same',
+    serverTime: '2026-12-08T00:00:00Z',
+    modules: [],
+    rows: additiveUnavailable ? [presentation] : [presentation, additive],
+    statuses: [],
+    ...(additiveUnavailable ? { additiveAuthority: 'unavailable' as const } : {}),
+  }))
+  const adapter = createBrowserClientRoster({
+    initialize: () => initialize([additiveUiFeature]),
+    clientModules: {
+      list: async () => { throw new Error('unexpected legacy roster request') },
+      listAdditive,
+    },
+    request: async () => {
+      if (applicationUnavailable) throw new Error('temporary application failure')
+      return { revision: 1, status: 'host', selection: null, effective: null, assets: {}, candidates: [] }
+    },
+  }, () => ({ profile: 'test', sessionId: undefined, generation: 1 }))
+  adapter.setOnline(true)
+  const reloadRequired = vi.fn()
+  const reconciler = createReconciler({
+    ctx: h.ctx,
+    source: { ...adapter.source, reloadRequired },
+    importer: h.importer,
+    prepareStyles: async () => ({ activate() {}, dispose() {} }),
+  })
+  const phase = (rowId: string) => reconciler.snapshot().get(rowId)?.phase
+  try {
+    await reconciler.reconcileNow()
+    expect(phase(presentation.rowId)).toBe('active')
+    expect(phase(additive.rowId)).toBe('active')
+
+    additiveUnavailable = true
+    await reconciler.invalidate()
+    await vi.advanceTimersByTimeAsync(8000)
+    expect(listAdditive).toHaveBeenCalledTimes(5)
+    expect(phase(presentation.rowId)).toBe('active')
+    expect(phase(additive.rowId)).toBe('idle')
+
+    applicationUnavailable = true
+    await reconciler.invalidate()
+    expect(phase(presentation.rowId)).toBe('idle')
+    applicationUnavailable = false
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(phase(presentation.rowId)).toBe('active')
+    expect(phase(additive.rowId)).toBe('idle')
+
+    applicationUnavailable = true
+    additiveUnavailable = false
+    await reconciler.invalidate()
+    expect(phase(presentation.rowId)).toBe('idle')
+    expect(phase(additive.rowId)).toBe('active')
+    expect(reloadRequired).not.toHaveBeenCalled()
+  } finally {
+    await h.ctx.fiber.dispose()
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+    await browser.happyDOM.close()
+  }
+})
+
+it('suspends only additive authority and never applies a revoked import or its reapproval in that document', async () => {
+  const h = await harness()
+  stubPlugin(h.ctx, h)
+  const oldApplication = { ...mod('old-app', 'v1'), documentAdmission: {
+    kind: 'approved-presentation' as const, bindingDigest: 'a'.repeat(64), presentationRevision: 1,
+  } }
+  const approval = { ...mod('additive', 'v1'), documentAdmission: {
+    kind: 'approved-additive' as const, bindingDigest: 'b'.repeat(64), approvedAt: '2026-12-08T00:00:00Z',
+  }, homeEntries: [{ id: 'eager-page', placement: 'primary' as const, navigation: {
+    title: 'Eager page', icon: 'file', order: 5,
+  } }] }
+  const late = latch()
+  let current = roster([oldApplication, approval])
+  const reloadRequired = vi.fn()
+  const reconciler = createReconciler({
+    ctx: h.ctx, source: { list: async () => current, reloadRequired },
+    importer: async (url) => {
+      h.loaded.push(url)
+      if (url === approval.entryUrl) await late.wait
+      return { apply: () => {} }
+    },
+  })
+  try {
+    const initial = reconciler.reconcileNow()
+    await vi.waitFor(() => expect(h.loaded).toContain(approval.entryUrl))
+    current = { ...roster([oldApplication]), additiveUnavailable: 'unavailable' }
+    const suspended = reconciler.invalidate()
+    await vi.waitFor(() => expect(reconciler.snapshot().get('old-app')?.phase).toBe('active'))
+    expect(reloadRequired).not.toHaveBeenCalled()
+    // An authoritative withdrawal arrives while the now-retired import is still resolving.
+    current = roster([oldApplication])
+    const withdrawal = reconciler.invalidate()
+    await vi.waitFor(() => expect(reloadRequired).toHaveBeenCalled())
+    late.release()
+    await Promise.all([initial, suspended, withdrawal])
+    current = roster([oldApplication, {
+      ...approval,
+      documentAdmission: { ...approval.documentAdmission, bindingDigest: 'e'.repeat(64) },
+      entryUrl: '/additive/reapproved.js',
+    }])
+    await reconciler.invalidate()
+    expect(h.loaded).not.toContain('apply:additive')
+    expect(h.loaded).not.toContain('/additive/reapproved.js')
+    expect(h.loaded.filter((step) => step === 'apply:old-app')).toEqual(['apply:old-app'])
+  } finally {
+    late.release()
+    await h.ctx.fiber.dispose()
+  }
+})
 
 describe('client reconciler（WC10 前端状态机）', () => {
   it.each(['en', 'zh-CN'] as const)(
@@ -395,8 +617,10 @@ describe('client reconciler（WC10 前端状态机）', () => {
     }
     const rosterSource = createBrowserClientRoster(
       {
+        initialize,
         clientModules: {
-          async list() {
+          list: async () => { throw new Error('unexpected legacy roster request') },
+          async listAdditive() {
             return {
               revision: 'roster',
               serverTime: '2026-01-01T00:00:00.000Z',
@@ -515,8 +739,10 @@ describe('client reconciler（WC10 前端状态机）', () => {
       let rows = [release, approved]
       const adapter = createBrowserClientRoster(
         {
+          initialize,
           clientModules: {
-            list: async (): Promise<ClientModuleListResult & { rows: ClientModuleRosterRow[] }> => {
+            list: async () => { throw new Error('unexpected legacy roster request') },
+            listAdditive: async (): Promise<ClientModuleListResult & { rows: ClientModuleRosterRow[] }> => {
               if (unavailable && failure === 'roster-request') throw new Error('temporary roster failure')
               const flagged =
                 unavailable && (failure === 'flagged-roster' || failure === 'flagged-roster-and-application')
@@ -632,8 +858,10 @@ describe('client reconciler（WC10 前端状态机）', () => {
       let selection = 1
       const adapter = createBrowserClientRoster(
         {
+          initialize,
           clientModules: {
-            list: async () => ({
+            list: async () => { throw new Error('unexpected legacy roster request') },
+            listAdditive: async () => ({
               revision: 'same',
               serverTime: '2026-01-01T00:00:00.000Z',
               modules: [],
@@ -785,7 +1013,7 @@ describe('client reconciler（WC10 前端状态机）', () => {
       if (unavailable && failure === 'application') throw new Error('temporary application failure')
       return { revision: 1, status: 'host', selection: null, effective: null, assets: {}, candidates: [] }
     })
-    const adapter = createBrowserClientRoster({ clientModules: { list }, request }, () => ({
+    const adapter = createBrowserClientRoster({ initialize, clientModules: { list, listAdditive: list }, request }, () => ({
       profile: 'test',
       sessionId: undefined,
       generation,

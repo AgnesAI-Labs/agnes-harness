@@ -411,7 +411,11 @@ describe('client module request resolution', () => {
 // 能力哈希的两条硬规则：没声明 client 的旧包摘要不多字段、哈希与旧算法逐字节一致；
 // 声明了 client 的包把规范化 client 纳入哈希，只改集合也必须动哈希。
 describe('client capability hash integration', () => {
-  function staged(manifest: Record<string, unknown>, files: Record<string, number>) {
+  function staged(
+    manifest: Record<string, unknown>,
+    files: Record<string, number>,
+    directContribution?: unknown,
+  ) {
     const dir = makePackage()
     const rowId = 'ext:agnes/example/main'
     const client = (manifest.contributes as { client?: Record<string, unknown> } | undefined)?.client
@@ -423,6 +427,7 @@ describe('client capability hash integration', () => {
         agnes: {
           plugins: [{ apiRange: '^5.0.0', id: rowId, export: 'main', runtime: 'in-process' }],
           ...(client ? { clientDescriptors: [{ rowId, path: './dist/agnes.client.json' }] } : {}),
+          ...(directContribution === undefined ? {} : { contributions: [directContribution] }),
         },
       }),
     )
@@ -524,6 +529,61 @@ describe('client capability hash integration', () => {
     const second = (await staged(withServices(['hello.other']), files)).preview.capabilityHash
     expect(second).not.toBe(first)
   })
+  it('keeps unmarked digest bytes and distinguishes authored empty slots from normalized empty slots', async () => {
+    const entry = './dist/client/index.js'
+    const inspect = async (fields: Record<string, unknown>) =>
+      (
+        await staged(
+          { ...baseManifest, contributes: { client: { entry, ...fields } } },
+          { 'dist/client/index.js': 64 },
+        )
+      ).preview
+
+    const omitted = await inspect({})
+    expect(omitted.capabilityHash).toBe('9e2dc536a4ffbc363cc0e7ee49050df8ac35cd081a5aed3c14fd1ff6e9434db7')
+    expect(omitted.contributions[0]).not.toHaveProperty('client.supportsAdditiveUi')
+    expect(omitted.contributions[0]).not.toHaveProperty('authoredClientFields')
+
+    const optedOut = await inspect({ supportsAdditiveUi: false })
+    expect(optedOut.contributions[0]).toHaveProperty('client.supportsAdditiveUi', false)
+    expect(optedOut.contributions[0]).not.toHaveProperty('authoredClientFields')
+
+    const optedIn = await inspect({ supportsAdditiveUi: true })
+    expect(optedIn.contributions[0]).toMatchObject({
+      client: { slots: [], supportsAdditiveUi: true },
+      authoredClientFields: ['entry', 'supportsAdditiveUi'],
+    })
+    expect(optedIn.capabilityHash).not.toBe(omitted.capabilityHash)
+    expect(optedIn.capabilityHash).not.toBe(optedOut.capabilityHash)
+
+    const declaredSlots = await inspect({ supportsAdditiveUi: true, slots: [] })
+    expect(declaredSlots.contributions[0]).toMatchObject({
+      client: { slots: [], supportsAdditiveUi: true },
+      authoredClientFields: ['entry', 'slots', 'supportsAdditiveUi'],
+    })
+    expect(declaredSlots.capabilityHash).not.toBe(optedIn.capabilityHash)
+    await expect(inspect({ supportsAdditiveUi: 'true' })).rejects.toMatchObject({
+      code: 'E_PACKAGE_STATE',
+      detail: { reason: 'client-descriptor-content' },
+    })
+  })
+
+  it('rejects a direct package contribution that claims descriptor-only evidence', async () => {
+    await expect(
+      staged(baseManifest, {}, {
+        kind: 'client',
+        id: 'plugin/0123456789abcdef',
+        path: './index.mjs',
+        rowId: 'ext:agnes/example/main',
+        client: { entry: './index.mjs', supportsAdditiveUi: true },
+        authoredClientFields: ['entry', 'supportsAdditiveUi'],
+      }),
+    ).rejects.toMatchObject({
+      code: 'E_PACKAGE_STATE',
+      detail: { reason: 'additive-client-descriptor-required' },
+    })
+  })
+
   it('rejects a staged package whose declared client files are missing or oversized', async () => {
     // inspect/staging 与运行时读取走同一道校验：文件系统真相在 staging 上就把坏包挡下。
     await expect(

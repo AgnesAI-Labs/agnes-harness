@@ -36,7 +36,7 @@ import {
   parseAgnesPluginEntries,
   parseAgnesPluginProvides,
 } from './plugin-manifest.js'
-import { checkCancelled } from './ports.js'
+import { checkCancelled, type OperationOptions } from './ports.js'
 import { resolveSkins } from './skin-assets.js'
 import { type FetchedSource, hashDirectory, type PackageSource } from './sources.js'
 
@@ -191,6 +191,28 @@ export async function inspectStaged(
   }
   checkCancelled(input.signal)
   return { preview: result.preview, treeIntegrity }
+}
+
+type VerifiedCandidate = {
+  directory: string
+  preview: PackagePreview
+  treeIntegrity: string
+}
+
+export type InspectOptions = OperationOptions & {
+  onVerifiedAdditiveCandidate?: (input: VerifiedCandidate) => Promise<void>
+}
+
+export function observeAdditiveCandidate(
+  options: InspectOptions, directory: string, preview: PackagePreview, treeIntegrity: string,
+): Promise<void> | undefined {
+  if (!options.onVerifiedAdditiveCandidate || preview.blockers.length ||
+      !preview.contributions.some((item) =>
+        item.kind === 'client' && 'client' in item && item.client.supportsAdditiveUi === true)) return
+  return options.onVerifiedAdditiveCandidate({ directory, preview, treeIntegrity }).then(() => {
+    if (hashDirectory(directory, { exclude: [], ...(options.signal ? { signal: options.signal } : {}) }) !==
+        treeIntegrity) throw new PackageError('E_LOCK_MISMATCH', 'additive review staging tree changed')
+  })
 }
 
 /** Internal same-round reuse only: the caller must have just hashed this directory synchronously.
@@ -393,6 +415,7 @@ export function inspectVerifiedTree(
         rowId: item.rowId,
         path: item.path,
         ...(client ? { client: normalizeClientContribution(client) } : {}),
+        ...(client?.supportsAdditiveUi === true ? { authoredClientFields: Object.keys(client).sort() } : {}),
         ...(manifest.contributes?.skins ? { skins: manifest.contributes.skins } : {}),
       }),
     )
@@ -400,6 +423,12 @@ export function inspectVerifiedTree(
   for (const raw of array(metadata.contributions)) {
     const c = contribution(raw)
     if (c.kind === 'extension' || c.kind === 'surface') invalid('contribution-kind')
+    if (
+      c.kind === 'client' &&
+      'client' in c &&
+      (c.client.supportsAdditiveUi !== undefined || c.authoredClientFields !== undefined)
+    )
+      invalid('additive-client-descriptor-required')
     containedEntry(input.dir, c.path, 'file', 'package.json')
     contributions.push(c)
   }

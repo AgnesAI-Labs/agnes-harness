@@ -7876,6 +7876,11 @@ Object.assign(ServiceSamples, {
     invalid: [{}],
     note: 'Reviewed policy',
   },
+  ProfileServiceClientModuleBinding: {
+    valid: { rowId: 'web:acme/panel', bindingDigest: 'a'.repeat(64) },
+    invalid: [{ rowId: 'web:acme/panel' }, { rowId: 'ext:acme/panel', bindingDigest: 'a'.repeat(64) }],
+    note: 'The private relay requires both row and freshness digest',
+  },
   ProfileServiceCallParams: {
     valid: {
       extension: 'acme/dashboard',
@@ -7963,6 +7968,108 @@ const PackageAdminSamples: Record<string, Sample> = Object.fromEntries(
     },
   ]),
 )
+
+const additiveScope = { profile: 'default', clientId: 'browser', commandId: 'request-1' }
+const additiveApproval = {
+  approvalId: 'approval-1',
+  packageId: 'acme/panel',
+  moduleClientId: 'panel',
+  rowId: 'web:acme/panel',
+  approvedAt: '2026-12-08T00:00:00Z',
+}
+const additiveReview = {
+  id: 'review-1',
+  packageId: additiveApproval.packageId,
+  version: '1.0.0',
+  source: { type: 'file', ref: 'file:./candidate.tgz' },
+  rowId: additiveApproval.rowId,
+  moduleClientId: additiveApproval.moduleClientId,
+  integrity: 'sha256-' + 'a'.repeat(64),
+  pages: ['workbench'],
+  hasStyles: false,
+}
+const additiveConfirm = {
+  valid: { ...additiveScope, reviewId: additiveReview.id },
+  invalid: [{ ...additiveScope }, { ...additiveScope, reviewId: additiveReview.id, pages: ['workbench'] }],
+  note: 'Confirmation supplies an opaque review ID, not a declared grant',
+}
+const bareAdditiveRoster = { revision: 'roster-1', serverTime: additiveApproval.approvedAt, modules: [], statuses: [] }
+const additiveRow = {
+  rowId: additiveApproval.rowId,
+  moduleName: 'panel',
+  enabled: true,
+  phase: 'ready',
+  documentAdmission: {
+    kind: 'approved-additive',
+    bindingDigest: 'b'.repeat(64),
+    approvedAt: additiveApproval.approvedAt,
+  },
+}
+Object.assign(PackageAdminSamples, {
+  AdditiveUiIntentId: { valid: 'an-id', invalid: ['', 'a'.repeat(129)], note: 'Bounded opaque ID' },
+  AdditiveUiApprovedAt: { valid: additiveApproval.approvedAt, invalid: ['now'], note: 'Approval time' },
+  AdditiveUiPackageId: { valid: '@acme/panel', invalid: ['../panel'], note: 'Package identity' },
+  AdditiveUiRowId: { valid: additiveApproval.rowId, invalid: ['ext:acme/panel'], note: 'Browser row identity' },
+  AdditiveUiPreviewParams: {
+    valid: { ...additiveScope, packageId: additiveApproval.packageId, inspectOperationId: 'inspect-1' },
+    invalid: [{ ...additiveScope }, { ...additiveScope, packageId: additiveApproval.packageId, assets: [] }],
+    note: 'Preview names one verified package or inspect operation',
+  },
+  AdditiveUiReview: {
+    valid: additiveReview,
+    invalid: [{ ...additiveReview, pages: [] }, { ...additiveReview, pages: ['workbench', 'workbench'] }],
+    note: 'Review binds one native client and a unique page list',
+  },
+  AdditiveUiPreviewResult: {
+    valid: { review: additiveReview },
+    invalid: [{ review: null }, { review: { ...additiveReview, capabilityHash: 'a'.repeat(64) } }],
+    note: 'Optional review with a closed public projection',
+  },
+  AdditiveUiConfirmParams: additiveConfirm,
+  AdditiveUiConfirmResult: {
+    valid: { reviewId: additiveReview.id },
+    invalid: [{}, { reviewId: additiveReview.id, approved: true }],
+    note: 'Confirmed intent does not imply approval',
+  },
+  AdditiveUiApproveParams: additiveConfirm,
+  AdditiveUiApproval: {
+    valid: additiveApproval,
+    invalid: [{ ...additiveApproval, approvedAt: 'now' }, { ...additiveApproval, source: additiveReview.source }],
+    note: 'Approval receipt identifies one instance',
+  },
+  AdditiveUiListResult: {
+    valid: { approvals: [additiveApproval] },
+    invalid: [{}, { approvals: Array(257).fill(additiveApproval) }],
+    note: 'Bounded approval list',
+  },
+  AdditiveUiRevokeParams: {
+    valid: { ...additiveScope, approvalId: additiveApproval.approvalId },
+    invalid: [{ ...additiveScope, packageId: additiveApproval.packageId }],
+    note: 'Revocation addresses an approval instance',
+  },
+  AdditiveUiRevokeResult: { valid: { revoked: true }, invalid: [{}], note: 'Revocation result' },
+  AdditiveUiOperationOutcome: {
+    valid: { status: 'approved', approval: additiveApproval },
+    invalid: [{ status: 'approved' }, { status: 'unapproved', reason: '', approval: additiveApproval }],
+    note: 'Approval and refusal are distinct outcomes',
+  },
+  ClientModuleRowAliases: {
+    valid: { 'web:acme/legacy': additiveApproval.rowId },
+    invalid: [{ 'web:acme/legacy': 'ext:acme/panel' }],
+    note: 'Legacy row aliases target browser rows',
+  },
+  ClientModuleLegacyModules: { valid: [], invalid: [[additiveRow]], note: 'Legacy modules grant no additive authority' },
+  ClientModuleStatuses: { valid: [], invalid: [[{ packageId: 'acme/panel' }]], note: 'Legacy roster status' },
+  ClientModuleListAdditiveResult: {
+    valid: { ...bareAdditiveRoster, rows: [additiveRow] },
+    invalid: [
+      bareAdditiveRoster,
+      { ...bareAdditiveRoster, rows: [], additiveAuthority: 'available' },
+      { ...bareAdditiveRoster, rows: [additiveRow], modules: [additiveRow] },
+    ],
+    note: 'Opt-in roster requires rows and leaves its legacy asset projection unchanged',
+  },
+} satisfies Record<string, Sample>)
 PackageAdminSamples.ContributionBinding = {
   valid: {
     lifetime: 'profile',
@@ -9623,6 +9730,25 @@ const DEFS_BY_FILE: Record<string, Record<string, TSchema>> = {
     PresentationRoleSelection: PackageAdminGen.PresentationRoleSelection,
     PresentationRoleSelections: PackageAdminGen.PresentationRoleSelections,
     PresentationRoleState: PackageAdminGen.PresentationRoleState,
+    AdditiveUiIntentId: PackageAdminGen.AdditiveUiIntentId,
+    AdditiveUiApprovedAt: PackageAdminGen.AdditiveUiApprovedAt,
+    AdditiveUiPackageId: PackageAdminGen.AdditiveUiPackageId,
+    AdditiveUiRowId: PackageAdminGen.AdditiveUiRowId,
+    AdditiveUiPreviewParams: PackageAdminGen.AdditiveUiPreviewParams,
+    AdditiveUiReview: PackageAdminGen.AdditiveUiReview,
+    AdditiveUiPreviewResult: PackageAdminGen.AdditiveUiPreviewResult,
+    AdditiveUiConfirmParams: PackageAdminGen.AdditiveUiConfirmParams,
+    AdditiveUiConfirmResult: PackageAdminGen.AdditiveUiConfirmResult,
+    AdditiveUiApproveParams: PackageAdminGen.AdditiveUiApproveParams,
+    AdditiveUiApproval: PackageAdminGen.AdditiveUiApproval,
+    AdditiveUiListResult: PackageAdminGen.AdditiveUiListResult,
+    AdditiveUiRevokeParams: PackageAdminGen.AdditiveUiRevokeParams,
+    AdditiveUiRevokeResult: PackageAdminGen.AdditiveUiRevokeResult,
+    AdditiveUiOperationOutcome: PackageAdminGen.AdditiveUiOperationOutcome,
+    ClientModuleRowAliases: PackageAdminGen.ClientModuleRowAliases,
+    ClientModuleLegacyModules: PackageAdminGen.ClientModuleLegacyModules,
+    ClientModuleStatuses: PackageAdminGen.ClientModuleStatuses,
+    ClientModuleListAdditiveResult: PackageAdminGen.ClientModuleListAdditiveResult,
 
     PackageMcpId: PackageAdminGen.PackageMcpId,
     PackageMcpRequirement: PackageAdminGen.PackageMcpRequirement,
@@ -9762,6 +9888,7 @@ const DEFS_BY_FILE: Record<string, Record<string, TSchema>> = {
     ExtensionAckParams: ServiceGen.ExtensionAckParams,
     ExtensionCallError: ServiceGen.ExtensionCallError,
     ServiceEffectPolicy: ServiceGen.ServiceEffectPolicy,
+    ProfileServiceClientModuleBinding: ServiceGen.ProfileServiceClientModuleBinding,
     ProfileServiceCallParams: ServiceGen.ProfileServiceCallParams,
     ProfileServiceOperationParams: ServiceGen.ProfileServiceOperationParams,
     ProfileServiceReceipt: ServiceGen.ProfileServiceReceipt,
@@ -9927,6 +10054,31 @@ describe('McpServerDescriptor: authorizationStatus field', () => {
 type MethodDefRef = { fileId: string; params: string; result?: string }
 
 const METHOD_DEF: Record<MethodName, MethodDefRef> = {
+  '_agnes/v1/additiveUi.preview': {
+    fileId: 'https://agnes.ai/schema/package-admin.json',
+    params: 'AdditiveUiPreviewParams',
+    result: 'AdditiveUiPreviewResult',
+  },
+  '_agnes/v1/additiveUi.confirm': {
+    fileId: 'https://agnes.ai/schema/package-admin.json',
+    params: 'AdditiveUiConfirmParams',
+    result: 'AdditiveUiConfirmResult',
+  },
+  '_agnes/v1/additiveUi.approve': {
+    fileId: 'https://agnes.ai/schema/package-admin.json',
+    params: 'AdditiveUiApproveParams',
+    result: 'AdditiveUiApproval',
+  },
+  '_agnes/v1/additiveUi.list': {
+    fileId: 'https://agnes.ai/schema/package-admin.json',
+    params: 'PackageListParams',
+    result: 'AdditiveUiListResult',
+  },
+  '_agnes/v1/additiveUi.revoke': {
+    fileId: 'https://agnes.ai/schema/package-admin.json',
+    params: 'AdditiveUiRevokeParams',
+    result: 'AdditiveUiRevokeResult',
+  },
   '_agnes/v1/runtime.version.get': {
     fileId: 'https://agnes.ai/schema/app-server-v1',
     params: 'RuntimeVersionEmpty',
@@ -10618,6 +10770,11 @@ const METHOD_DEF: Record<MethodName, MethodDefRef> = {
     params: 'ClientModuleListParams',
     result: 'ClientModuleListResult',
   },
+  '_agnes/v1/clientModules.listAdditive': {
+    fileId: 'https://agnes.ai/schema/package-admin.json',
+    params: 'ClientModuleListParams',
+    result: 'ClientModuleListAdditiveResult',
+  },
   '_agnes/v1/clientModules.uiEntries': {
     fileId: 'https://agnes.ai/schema/package-admin.json',
     params: 'PackageListParams',
@@ -11135,6 +11292,11 @@ const METHOD_DEF: Record<MethodName, MethodDefRef> = {
 }
 
 const METHOD_PARAMS_SAMPLE: Record<MethodName, Sample> = {
+  '_agnes/v1/additiveUi.preview': PackageAdminSamples.AdditiveUiPreviewParams!,
+  '_agnes/v1/additiveUi.confirm': PackageAdminSamples.AdditiveUiConfirmParams!,
+  '_agnes/v1/additiveUi.approve': PackageAdminSamples.AdditiveUiApproveParams!,
+  '_agnes/v1/additiveUi.list': PackageAdminSamples.PackageListParams!,
+  '_agnes/v1/additiveUi.revoke': PackageAdminSamples.AdditiveUiRevokeParams!,
   '_agnes/v1/runtime.version.get': {
     valid: {},
     invalid: [{ repository: 'elsewhere' }],
@@ -11927,6 +12089,7 @@ const METHOD_PARAMS_SAMPLE: Record<MethodName, Sample> = {
   '_agnes/v1/skins.read': PackageAdminSamples.SkinReadParams as Sample,
   '_agnes/v1/skins.select': PackageAdminSamples.SkinSelectParams as Sample,
   '_agnes/v1/clientModules.list': PackageAdminSamples.ClientModuleListParams as Sample,
+  '_agnes/v1/clientModules.listAdditive': PackageAdminSamples.ClientModuleListParams!,
   '_agnes/v1/clientModules.uiEntries': PackageAdminSamples.PackageListParams as Sample,
   '_agnes/v1/clientModules.read': PackageAdminSamples.ClientModuleReadParams as Sample,
   '_agnes/v1/clientModules.frontendPublication': PackageAdminSamples.PackageListParams as Sample,
@@ -12249,6 +12412,11 @@ const METHOD_PARAMS_SAMPLE: Record<MethodName, Sample> = {
 }
 
 const METHOD_RESULT_SAMPLE: Partial<Record<MethodName, Sample>> = {
+  '_agnes/v1/additiveUi.preview': PackageAdminSamples.AdditiveUiPreviewResult!,
+  '_agnes/v1/additiveUi.confirm': PackageAdminSamples.AdditiveUiConfirmResult!,
+  '_agnes/v1/additiveUi.approve': PackageAdminSamples.AdditiveUiApproval!,
+  '_agnes/v1/additiveUi.list': PackageAdminSamples.AdditiveUiListResult!,
+  '_agnes/v1/additiveUi.revoke': PackageAdminSamples.AdditiveUiRevokeResult!,
   '_agnes/v1/runtime.version.get': AppSamples.RuntimeVersionSnapshot as Sample,
   '_agnes/v1/runtime.update.check': AppSamples.RuntimeUpdateCheck as Sample,
   '_agnes/v1/admin.cloud.authorize': AppSamples.AdminCloudAuthorization!,
@@ -12818,6 +12986,7 @@ const METHOD_RESULT_SAMPLE: Partial<Record<MethodName, Sample>> = {
   '_agnes/v1/skins.read': PackageAdminSamples.SkinReadResult as Sample,
   '_agnes/v1/skins.select': PackageAdminSamples.SkinConfigSnapshot as Sample,
   '_agnes/v1/clientModules.list': PackageAdminSamples.ClientModuleListResult as Sample,
+  '_agnes/v1/clientModules.listAdditive': PackageAdminSamples.ClientModuleListAdditiveResult!,
   '_agnes/v1/clientModules.uiEntries': PackageAdminSamples.PluginUiEntriesResult as Sample,
   '_agnes/v1/clientModules.read': PackageAdminSamples.ClientModuleReadResult as Sample,
   '_agnes/v1/clientModules.frontendPublication': PackageAdminSamples.FrontendPublicationOwnerResult as Sample,

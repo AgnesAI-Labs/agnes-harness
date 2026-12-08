@@ -185,6 +185,12 @@ describe('home entry names', () => {
       reserveHomeEntry('one', entry('one-home'), 'acme/one'),
       reserveHomeEntry('two', entry('two-home'), 'acme/two'),
       reserveHomeEntry('ordinary', entry('ordinary'), 'acme/tool'),
+      homeEntries.registerAdditive(
+        'acme/additive',
+        entry('additive-home'),
+        { owner: 'web:additive', approvedAt: '2026-12-08T00:00:00Z', index: 0 },
+        () => {},
+      ),
     ]
     const host = document.body.appendChild(document.createElement('div')),
       root = createRoot(host)
@@ -220,6 +226,8 @@ describe('home entry names', () => {
       expect(host.querySelector('[data-testid="home-entry-two-home"]')).toBeTruthy()
       expect(host.querySelector('[data-testid="home-entry-one-home"]')).toBeNull()
       expect(host.querySelector('[data-testid="home-entry-ordinary"]')).toBeTruthy()
+      expect(host.querySelector('[data-testid="home-entry-additive-home"]')).toBeNull()
+      expect(resolveHomeEntry('acme/additive#additive-home')).toBeTruthy()
       expect(resolveHomeEntry('acme/one#one-home')).toBeTruthy()
       homeNavigation.openRef('acme/one#one-home')
       expect(activeHomeEntry()?.id).toBe('one-home')
@@ -231,6 +239,7 @@ describe('home entry names', () => {
       expect(host.querySelector('[data-testid="home-entry-two-home"]')).toBeNull()
       expect(host.querySelector('[data-testid="home-entry-plugins"]')).toBeTruthy()
       expect(host.querySelector('[data-testid="home-entry-agents"]')).toBeTruthy()
+      expect(host.querySelector('[data-testid="home-entry-additive-home"]')).toBeTruthy()
     } finally {
       await act(async () => {
         root.unmount()
@@ -440,4 +449,42 @@ describe('home entry names', () => {
       }
     },
   )
+
+  it('appends package-qualified entries in approval and review order without an overflow menu', async () => {
+    dispose = registerBuiltinHomeEntries()
+    const stopConditional = homeEntries.register({
+      id: 'pending-input', order: 60, titleKey: 'Pending input', icon: 'file',
+      placement: 'primary', component: () => null,
+    })
+    const approvals = [
+      ['third', '@test/later', '2026-12-08T01:00:00Z', 0],
+      ['second', '@test/earlier', '2026-12-08T00:00:00Z', 1],
+      ['first', '@test/earlier', '2026-12-08T00:00:00Z', 0],
+    ] as const
+    const stops = approvals.map(([id, pkg, time, index]) =>
+      homeEntries.registerAdditive(pkg, {
+        id, order: -100, titleKey: id, icon: 'file', component: () => null,
+      }, { owner: `web:${pkg}`, approvedAt: time, index }, () => {}),
+    )
+    const host = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(host)
+    try {
+      await act(async () => root.render(createElement(HomeEntriesNav, { t: enT })))
+      const nav = host.querySelector<HTMLElement>('nav')!
+      expect(Array.from(nav.querySelectorAll<HTMLButtonElement>('button'), (entry) => entry.dataset.testid)).toEqual([
+        'home-entry-plugins', 'home-entry-agents', 'home-entry-automation', 'home-entry-mhs', 'home-entry-rsi',
+        'home-entry-pending-input', 'home-entry-first', 'home-entry-second', 'home-entry-third',
+      ])
+      nav.scrollTop = 36
+      await act(async () => fireEvent.click(nav.querySelector('[data-testid=\"home-entry-third\"]')!))
+      expect(homeNavigation.getSnapshot()?.pageRef).toBe('@test/later#third')
+      expect(nav.scrollTop).toBe(36)
+      expect(nav.querySelector('[aria-current=\"page\"]')?.getAttribute('data-testid')).toBe('home-entry-third')
+    } finally {
+      await act(async () => root.unmount())
+      host.remove()
+      stopConditional()
+      for (const stop of stops) stop()
+    }
+  })
 })

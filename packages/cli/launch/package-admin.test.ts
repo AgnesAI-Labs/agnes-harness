@@ -57,6 +57,7 @@ const mocks = vi.hoisted(() => {
       },
     ],
   }))
+  const clientModuleListAdditive = vi.fn(async (): Promise<unknown> => ({ rows: [] }))
   const clientModuleCallService = vi.fn(async () => ({ output: { ok: true } }))
   const clientModuleCallEffect = vi.fn(async () => ({ output: { changed: true } }))
   const readOperation = vi.fn(async () => {
@@ -99,6 +100,7 @@ const mocks = vi.hoisted(() => {
     migrateSession,
     treeList,
     clientModuleList,
+    clientModuleListAdditive,
     clientModuleCallService,
     clientModuleCallEffect,
     surfaceMounts,
@@ -153,6 +155,7 @@ vi.mock('@agnes/sdk', () => ({
     extensions: { readOperation: mocks.readOperation },
     clientModules: {
       list: mocks.clientModuleList,
+      listAdditive: mocks.clientModuleListAdditive,
       callService: mocks.clientModuleCallService,
       callEffect: mocks.clientModuleCallEffect,
     },
@@ -710,6 +713,37 @@ it('relays only a same-origin typed browser service request and strips page-supp
       service: 'panel.report',
       input: { sessionId: 'owned-session' },
       sessionReads: ['owned-session'],
+    })
+    const bindingDigest = 'a'.repeat(64)
+    const additiveRow = {
+      rowId: profileCall.rowId,
+      moduleName: extension,
+      enabled: true,
+      phase: 'ready',
+      services: [profileCall.service],
+      extIds: [extension],
+      binding: { availability: 'active', profileId: 'local-dev' },
+      documentAdmission: { kind: 'approved-additive', bindingDigest },
+    }
+    const sendProfile = (body: unknown) =>
+      fetch(`${origin}/api/client-modules/profile`, {
+        method: 'POST',
+        headers: { Origin: origin, 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      })
+    mocks.request.mockClear()
+    mocks.clientModuleListAdditive.mockResolvedValueOnce({ rows: [additiveRow] })
+    const stale = await sendProfile({ ...profileCall, bindingDigest: 'b'.repeat(64) })
+    expect(stale.status).toBe(503)
+    expect(mocks.request).not.toHaveBeenCalled()
+    mocks.clientModuleListAdditive.mockResolvedValueOnce({ rows: [additiveRow] })
+    const additive = await sendProfile({ ...profileCall, bindingDigest })
+    expect(additive.status).toBe(200)
+    expect(mocks.request).toHaveBeenCalledWith('_agnes/v1/extension.callScoped', {
+      extension,
+      service: profileCall.service,
+      input: {},
+      clientModule: { rowId: profileCall.rowId, bindingDigest },
     })
     for (const body of [
       { ...profileCall, sessionReads: ['duplicate', 'duplicate'] },

@@ -3,6 +3,7 @@ import { once } from 'node:events'
 import { createServer, request as requestHttp } from 'node:http'
 import { type Duplex, PassThrough } from 'node:stream'
 import {
+  PACKAGE_ADDITIVE_UI_HEADER,
   PLUGIN_STREAM_OPEN_PATH,
   PLUGIN_STREAM_PATH,
   REMOTE_FRONTEND_AUTH,
@@ -115,6 +116,12 @@ it('admits streams across the real cloud/publication/proxy chain without trustin
         expect(request.headers[header]).toBeUndefined()
       if (await proxy?.handleHttp(request, response)) return
       request.resume()
+      if (request.url === '/admin/plugins/api/list') {
+        response.writeHead(200, { 'content-type': 'application/json' }).end(
+          JSON.stringify({ includeAdditiveUi: request.headers[PACKAGE_ADDITIVE_UI_HEADER] === '1' }),
+        )
+        return
+      }
       if (request.url === '/api/partial') {
         response.writeHead(200, { 'content-type': 'text/plain', 'content-length': '100' })
         response.write('partial')
@@ -236,6 +243,14 @@ it('admits streams across the real cloud/publication/proxy chain without trustin
     })
     expect(ownerInfo.status).toBe(200)
     expect(ownerInfo.headers.get('access-control-allow-origin')).toBe(ownerOrigin)
+    for (const [value, expected] of [['1', true], ['0', false], ['1, 1', false]] as const) {
+      const inventory = await fetch(`${local}${prefix}/admin/plugins/api/list`, {
+        method: 'POST',
+        headers: { [PACKAGE_ADDITIVE_UI_HEADER]: value },
+      })
+      expect(inventory.status).toBe(200)
+      expect(await inventory.json()).toEqual({ includeAdditiveUi: expected })
+    }
     expect(
       (
         await fetch(local + prefix + REMOTE_FRONTEND_INFO, {

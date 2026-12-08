@@ -1,4 +1,4 @@
-import type { Host } from '@agnes/host'
+import { additiveServiceGuard, type Host } from '@agnes/host'
 import { type ExtensionCallParams, rpcError } from '@agnes/protocol'
 import type { WorkerCommandFrame } from './frames.js'
 
@@ -55,12 +55,10 @@ export async function sessionServiceCommand(
       const ac = new AbortController()
       aborts.set(callId, ac)
       try {
-        const admission = p.effectCommandId
+        const admission = typeof p.effectCommandId === 'string' ? { commandId: p.effectCommandId } : undefined
+        if (p.additiveUi === undefined) return await host.callService(params, p.credential, ac.signal, admission)
         return await host.callService(
-          params,
-          p.credential,
-          ac.signal,
-          typeof admission === 'string' ? { commandId: admission } : undefined,
+          params, p.credential, ac.signal, admission, additiveServiceGuard(host, p.additiveUi),
         )
       } finally {
         aborts.delete(callId)

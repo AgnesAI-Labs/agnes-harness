@@ -15,6 +15,7 @@ import {
   CommandService,
   clientModule,
   DSH_SLOT_CATALOG_VERSION,
+  homeEntries,
   LocaleService,
   revokeContributionOwner,
   SessionService,
@@ -23,6 +24,7 @@ import {
   SlotsProvider,
   slotLocaleCatalog,
   ThemeService,
+  workbenchPanels,
 } from '../src/index.js'
 
 // Roots here render without a flush, and a slot change commits on a later scheduler task. That takes a
@@ -75,6 +77,56 @@ async function makeRegistry(
   const registry = (ctx as unknown as ClientContext).slots as SlotRegistry
   return { ctx, registry }
 }
+
+it('mounts only reviewed pages and session right panels, with rollback on a legacy conflict', async () => {
+  const { ctx } = await makeRegistry()
+  const owner = 'web:scoped-addon'
+  let scoped: ClientContext | undefined
+  const lost = vi.fn()
+  const panel = {
+    id: 'scoped-addon', order: -100, edge: 'right' as const, titleKey: 'addon.title', component: () => null,
+  }
+  const fiber = ctx.plugin(clientModule({
+    inject: ['unsupported-legacy-service'],
+    apply(cctx) {
+      scoped = cctx
+      cctx.effect(() => cctx.locale.register('addon', { en: { 'addon.title': 'Added panel' } }))
+      cctx.homeEntries.register({
+        id: 'scoped-page', placement: 'primary', icon: 'file', order: -100,
+        titleKey: 'addon.title', component: () => null,
+      })
+      cctx.workbenchPanels.register(panel)
+    },
+  }, lost), {
+    packageId: 'scoped-addon', rowId: owner, revision: 'one',
+    binding: { ...profileBinding(owner), packageId: 'scoped-addon' },
+    additiveUi: { bindingDigest: 'a'.repeat(64), approvedAt: '2026-12-08T00:00:00Z' },
+    homeEntries: [{ id: 'scoped-page', placement: 'primary' }],
+  })
+  let legacy: (() => void) | undefined
+  try {
+    await fiber
+    expect(homeEntries.resolve('scoped-addon#scoped-page')).toBeDefined()
+    expect(homeEntries.resolve('wrong-owner#scoped-page')).toBeUndefined()
+    expect(workbenchPanels.get(panel.id)?.when?.({ t: (key) => key })).toBe(false)
+    expect(scoped?.locale.t('addon.title')).toBe('Added panel')
+    expect(scoped?.slots).toBeUndefined()
+    expect(scoped?.presentationRoles).toBeUndefined()
+    expect(scoped?.workbenchNavigation).toBeUndefined()
+    expect(scoped?.commands).toBeUndefined()
+    expect(() => scoped?.workbenchPanels.register({ ...panel, id: 'blocked-bottom', edge: 'bottom' }))
+      .toThrow('only registers right panels')
+    legacy = workbenchPanels.register({ ...panel, titleKey: 'Legacy panel' })
+    expect(workbenchPanels.get(panel.id)?.titleKey).toBe('Legacy panel')
+    expect(homeEntries.resolve('scoped-addon#scoped-page')).toBeUndefined()
+    expect(scoped?.availability.getSnapshot()?.availability).toBe('disabled')
+    expect(lost).toHaveBeenCalledOnce()
+  } finally {
+    legacy?.()
+    await fiber.dispose()
+    await ctx.fiber.dispose()
+  }
+})
 
 describe('SlotRegistry', () => {
   it('注册返回撤销函数，撤销后条目消失并通知订阅者', async () => {

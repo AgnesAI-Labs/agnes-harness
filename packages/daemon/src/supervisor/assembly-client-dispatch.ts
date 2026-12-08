@@ -1,7 +1,7 @@
 import type { PackageAdminAuthority } from '@agnes/daemon-admin/packages/index'
 import { CommandQueue } from '@agnes/daemon-rpc/local/command-queue'
 import { executeJournaledEffect } from '@agnes/daemon-rpc/local/methods/extensions'
-import { ActivationInProgressError, type ExtensionActivationBarrier } from '@agnes/host'
+import { ActivationInProgressError, type AdditiveServiceAdmission, type ExtensionActivationBarrier } from '@agnes/host'
 import {
   type ClientModuleEffectCallParams,
   type ExtensionCallParams,
@@ -36,7 +36,9 @@ export function createClientDispatch(
   const dispatchClientEffect = async (
     input: ClientModuleEffectCallParams & Readonly<{ packageId: string; extension: string }>,
     authority: PackageAdminAuthority,
+    additive?: AdditiveServiceAdmission,
   ): Promise<ExtensionCallResult> => {
+    if (input.bindingDigest !== additive?.proof.bindingDigest) throw rpcError('CAPABILITY_DENIED')
     const params: ExtensionCallParams & { commandId: string } = {
       sessionId: input.sessionId,
       extension: input.extension,
@@ -65,7 +67,10 @@ export function createClientDispatch(
       return await executeJournaledEffect({
         journal,
         commandQueue,
-        callService: services.callService,
+        callService: additive
+          ? (request, credential, signal, admission) =>
+              services.callAdditiveService(request, credential, signal, admission, additive)
+          : services.callService,
         params,
         credential,
         signal: new AbortController().signal,

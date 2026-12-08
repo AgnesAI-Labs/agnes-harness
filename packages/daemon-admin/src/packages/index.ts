@@ -40,6 +40,7 @@ export {
   packageOperationTerminal,
   type StoredPackageOperation,
 } from './operations.js'
+export type { AdditiveClientServiceProof } from './package-client-modules.js'
 export {
   configurationReadOnly,
   denyPackageAdminAuthority,

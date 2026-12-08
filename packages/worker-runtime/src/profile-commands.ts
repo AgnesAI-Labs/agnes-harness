@@ -1,5 +1,6 @@
 import { join } from 'node:path'
 import {
+  additiveServiceGuard,
   agnesHome,
   enqueueSystemInput,
   type Host,
@@ -166,7 +167,7 @@ export async function profileServiceCommand(
     }
     case 'profileStreams.endpoint':
       if (!host) throw rpcError('CAPABILITY_DENIED')
-      return profileStreamEndpoint(host, String(p.origin))
+      return profileStreamEndpoint(host, String(p.origin), p.additive)
     case 'boundWake.resolve':
       if (!host?.profileServices) throw rpcError('CAPABILITY_DENIED')
       return host.profileServices.resolveWake(String(p.bindingId), p.credential)
@@ -204,6 +205,7 @@ export async function profileServiceCommand(
         return host.profileServices.readOperation(
           p.call as import('@agnes/protocol').ProfileServiceOperationParams,
           p.credential,
+          p.additiveUi === undefined ? undefined : additiveServiceGuard(host, p.additiveUi),
         )
       const callId = String(p.callId)
       if (!callId || aborts.has(callId)) throw rpcError('CAPABILITY_DENIED')
@@ -214,6 +216,7 @@ export async function profileServiceCommand(
           p.call as import('@agnes/protocol').ProfileServiceCallParams,
           p.credential,
           controller.signal,
+          p.additiveUi === undefined ? undefined : additiveServiceGuard(host, p.additiveUi),
         )
       } finally {
         aborts.delete(callId)

@@ -28,6 +28,7 @@ import { GenerationDrainSummary, pluginFailureMessage } from '../control-panel.j
 import { PluginDetailCopy } from '../detail-copy.js'
 import { McpRequirements } from '../mcp-requirements.js'
 import { ADMIN_FEATURES, hasFeature } from '../types.js'
+import { AdditiveUiDetail } from './additive-ui-detail.js'
 import type { PluginAdminViewContext } from './page.js'
 
 type Item = PackageInstalledDescriptor | PackageCatalogDescriptor
@@ -334,6 +335,26 @@ export function PluginDetailBody({
           {t('status.nativeUiNotAdmitted')}
         </SettingsState>
       )}
+      {installed?.additiveUiEligible === true &&
+        api &&
+        context &&
+        view.state.connection === 'connected' &&
+        view.can('packages.activate') &&
+        hasFeature(context, ADMIN_FEATURES.additiveUi) && (
+          <AdditiveUiDetail
+            key={JSON.stringify([
+              context.profile,
+              context.clientId,
+              context.authScope,
+              context.docsConnectionEpoch,
+              installed.integrity,
+            ])}
+            api={api}
+            item={installed}
+            profile={context.profile}
+            view={view}
+          />
+        )}
       <PluginPurposeSections
         item={item}
         value={presentation}

@@ -9,6 +9,11 @@ import type { MethodName } from './methods.js'
 export type MethodTier = 'client' | 'admin'
 
 export const METHOD_TIERS: Record<MethodName, MethodTier> = {
+  '_agnes/v1/additiveUi.preview': 'admin',
+  '_agnes/v1/additiveUi.confirm': 'admin',
+  '_agnes/v1/additiveUi.approve': 'admin',
+  '_agnes/v1/additiveUi.list': 'admin',
+  '_agnes/v1/additiveUi.revoke': 'admin',
   '_agnes/v1/applications.get': 'admin',
   '_agnes/v1/applications.preview': 'admin',
   '_agnes/v1/applications.adopt': 'admin',
@@ -64,6 +69,7 @@ export const METHOD_TIERS: Record<MethodName, MethodTier> = {
   '_agnes/v1/skins.read': 'admin',
   '_agnes/v1/skins.select': 'admin',
   '_agnes/v1/clientModules.list': 'admin',
+  '_agnes/v1/clientModules.listAdditive': 'admin',
   '_agnes/v1/clientModules.read': 'admin',
   '_agnes/v1/clientModules.uiEntries': 'admin',
   '_agnes/v1/clientModules.frontendPublication': 'admin',

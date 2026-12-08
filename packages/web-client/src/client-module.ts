@@ -1,6 +1,7 @@
 /** Client-module adapter: plugin registrations are owned by their Cordis fiber. */
 import type { Context } from '@agnes/cordis'
 import { createExampleClient, type ExampleLaunches, type ExamplePackages } from '@agnes/sdk/browser'
+import { applyAdditiveModule } from './additive-context.js'
 import {
   type ContributionAvailability,
   contributionAvailability,
@@ -72,7 +73,7 @@ export interface ClientContext extends Context {
   presentationRoles: ReturnType<typeof scopedPresentationRoles>
 }
 
-export function clientModule(mod: ClientModule): {
+export function clientModule(mod: ClientModule, onAdditiveConflict?: () => void): {
   inject: string[]
   apply(ctx: Context, config: ModuleIdentity): unknown
 } {
@@ -80,7 +81,10 @@ export function clientModule(mod: ClientModule): {
     // `ctx.agnes` is a host-owned, already-authenticated browser SDK.  Make
     // it an explicit Cordis dependency so client modules never race a partial
     // context and never manufacture a second client.
-    inject: [...new Set([...(mod.inject ?? []), 'slots', 'agnes', 'commands', 'session', 'theme', 'locale'])],
+    inject: [...new Set([
+      'slots', 'agnes', 'commands', 'session', 'theme', 'locale',
+      ...(onAdditiveConflict ? [] : mod.inject ?? []),
+    ])],
     apply(ctx, config) {
       const registry = (ctx as ClientContext).slots
       if (!(registry instanceof SlotRegistry)) {
@@ -123,23 +127,34 @@ export function clientModule(mod: ClientModule): {
           const selected = session.readiness.getSnapshot()
           if (!selected.sessionId || selected.status !== 'ready')
             throw new Error('client effect requires a ready session')
-          return agnes.effectCaller(config, selected.sessionId, name, options.operationId, input)
+          const output = await agnes.effectCaller(config, selected.sessionId, name, options.operationId, input)
+          if (config.additiveUi && (!isActive() || selected !== session.readiness.getSnapshot()))
+            throw new Error('client effect scope expired')
+          return output
         },
         call: async (name: string, input: Record<string, unknown>) => {
           if (!isActive() || !agnes.serviceCaller || !config.services?.includes(name))
             throw new Error(`client service is unavailable: ${name}`)
+          const selected = session.readiness.getSnapshot()
           const sessionId = session.sessionId
-          if (!sessionId) throw new Error('client service requires an active session')
+          if (!sessionId || (config.additiveUi && selected.status !== 'ready'))
+            throw new Error('client service requires an active session')
           const controller = new AbortController()
           const unsubscribe = availability.subscribe(() => {
             if (!isActive()) controller.abort()
           })
+          const stopSession = config.additiveUi
+            ? session.readiness.subscribe(() => {
+                if (selected !== session.readiness.getSnapshot()) controller.abort()
+              })
+            : undefined
           try {
             const output = await agnes.serviceCaller(config, sessionId, name, input, controller.signal)
             controller.signal.throwIfAborted()
             return output
           } finally {
             unsubscribe()
+            stopSession?.()
           }
         },
       })
@@ -155,7 +170,25 @@ export function clientModule(mod: ClientModule): {
           throw new Error('CAPABILITY_DENIED')
         if (!agnes.profileCaller || !config.services?.includes(name))
           throw new Error(`client profile service is unavailable: ${name}`)
-        return agnes.profileCaller(config, name, input, options)
+        if (!config.additiveUi) return agnes.profileCaller(config, name, input, options)
+        const selected = session.readiness.getSnapshot()
+        const controller = new AbortController()
+        const stop = availability.subscribe(() => {
+          if (!isActive()) controller.abort()
+        })
+        const stopSession = options?.sessionReads?.length
+          ? session.readiness.subscribe(() => {
+              if (selected !== session.readiness.getSnapshot()) controller.abort()
+            })
+          : undefined
+        try {
+          const result = await agnes.profileCaller(config, name, input, options, controller.signal)
+          controller.signal.throwIfAborted()
+          return result
+        } finally {
+          stop()
+          stopSession?.()
+        }
       }
       const profile = Object.freeze({
         services: Object.freeze({
@@ -175,12 +208,6 @@ export function clientModule(mod: ClientModule): {
             profileCall(name, undefined, { operationId, read: true }),
         }),
       })
-      const moduleAgnes = Object.freeze(
-        Object.assign(bindClient(agnes.client), {
-          services: serviceApi,
-        }),
-      )
-      Object.defineProperty(ctx, 'agnes', { value: moduleAgnes, configurable: true })
       const theme = getService?.('theme', false)
       if (!(theme instanceof ThemeService)) {
         throw new Error('clientModule requires the host-provided theme service')
@@ -189,6 +216,22 @@ export function clientModule(mod: ClientModule): {
       if (!(locale instanceof LocaleService)) {
         throw new Error('clientModule requires the host-provided locale service')
       }
+      if (onAdditiveConflict) {
+        if (!config.additiveUi) throw new Error('Missing additive UI approval')
+        return applyAdditiveModule({
+          mod, ctx, config, availability, locale, theme, session,
+          services: serviceApi,
+          profileServices: profile.services,
+          onConflict: onAdditiveConflict,
+        })
+      }
+      if (config.additiveUi) throw new Error('Additive UI requires its scoped adapter')
+      const moduleAgnes = Object.freeze(
+        Object.assign(bindClient(agnes.client), {
+          services: serviceApi,
+        }),
+      )
+      Object.defineProperty(ctx, 'agnes', { value: moduleAgnes, configurable: true })
       const boundCommands = {
         register(command: ClientCommand) {
           return commands.register(config.rowId ?? config.packageId, command)

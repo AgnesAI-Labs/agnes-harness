@@ -1,8 +1,12 @@
+import { execFile } from 'node:child_process'
+import { mkdir, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { promisify } from 'node:util'
 import type { Locator, Page } from '@playwright/test'
 import { expect, test } from './fixtures.js'
 import { settled } from './quality.js'
 import { command, complete, install, prompt } from './sdk.js'
-import { closeSettings, homePage, pluginTab, preferences, section, settings } from './ui.js'
+import { closeSettings, homePage, openWorkspace, pluginTab, preferences, section, settings } from './ui.js'
 
 const profile = 'local-dev'
 const galleryId = '@community/deliverables-gallery'
@@ -402,4 +406,285 @@ test('declarative plugin entries coexist with reviewed legacy UI and preserve na
   await settings(page)
   await expect(fieldSettings).toHaveCount(0)
   await expect(dispatchSettings).toHaveCount(0)
+})
+
+const packSidebarFixture = promisify(execFile)
+
+async function additiveSidebarFixture(workspace: string, number: number) {
+  const id = `sidebar-fixture-${number}`
+  const packageId = `@fixture/${id}`
+  const clientId = `${id}-client`
+  const rowId = `ext:fixture/${id}`
+  const label = `Sidebar fixture ${number}`
+  const content = `Local page from ${packageId}`
+  const root = join(workspace, id)
+  const directory = join(root, 'package')
+  const path = join(root, `${id}.tgz`)
+  const homeEntries = [{ id, placement: 'primary' }]
+  const manifest = {
+    name: packageId,
+    version: '1.0.0',
+    type: 'module',
+    license: 'MIT',
+    exports: './index.mjs',
+    agnes: {
+      provides: ['ui'],
+      plugins: [
+        { id: rowId, export: 'main', apiRange: '^5.0.0', runtime: 'in-process', capabilities: { ui: true } },
+      ],
+      clientDescriptors: [{ rowId, path: './agnes.client.json' }],
+      application: { id, presentation: { navigation: { entries: [`${packageId}#${id}`] } } },
+    },
+  }
+  const descriptor = { client: { id: clientId, entry: './client.mjs', lifetime: 'profile', supportsAdditiveUi: true, homeEntries } }
+  const catalog = { en: { title: label }, 'zh-CN': { title: `侧栏测试 ${number}` } }
+  const registration = { ...homeEntries[0], titleKey: 'title', icon: 'file', order: 10 - number }
+  const module = `export function apply(ctx) {
+  ctx.locale.register('sidebar-fixture', ${JSON.stringify(catalog)});
+  ctx.homeEntries.register({ ...${JSON.stringify(registration)}, component: () => ${JSON.stringify(content)} });
+}\n`
+  await mkdir(directory, { recursive: true })
+  await Promise.all([
+    writeFile(join(directory, 'package.json'), JSON.stringify(manifest)),
+    writeFile(join(directory, 'index.mjs'), 'export const main = { apply() {} }\n'),
+    writeFile(join(directory, 'agnes.client.json'), JSON.stringify(descriptor)),
+    writeFile(join(directory, 'client.mjs'), module),
+  ])
+  await packSidebarFixture('tar', ['-czf', path, '-C', root, 'package'])
+  return { packageId, clientId, id, label, content, path }
+}
+
+function sidebarRows(nav: Locator) {
+  return nav.evaluate((element) => {
+    const viewport = element.getBoundingClientRect()
+    const top = viewport.top + element.clientTop
+    const bottom = top + element.clientHeight
+    const rows = [...element.querySelectorAll('button')].flatMap((button) => {
+      const box = button.getBoundingClientRect()
+      if (!box.height || !box.width) return []
+      // Some official entries only mount when there is work to review and do not have a test ID.
+      const id = button.dataset.testid ?? button.getAttribute('aria-controls') ?? button.textContent
+      return [{ id, full: box.top >= top - 0.5 && box.bottom <= bottom + 0.5 }]
+    })
+    return {
+      ids: rows.map(({ id }) => id),
+      visible: rows.filter(({ full }) => full).map(({ id }) => id),
+      offset: element.scrollTop,
+      remaining: element.scrollHeight - element.clientHeight - element.scrollTop,
+    }
+  })
+}
+
+test.describe('official additive sidebar', () => {
+  // This journey needs the candidate on both sides of the restart, even when testing a legacy upgrade.
+  test.use({ hasTouch: true, runtimeSetup: {} })
+
+  test('scrolls ten independently approved pages and withdraws only the selected approval', async ({ page, runtime }) => {
+    test.setTimeout(180_000)
+    await page.setViewportSize(desktop)
+    let client = await runtime.connect()
+    const fixtures = await test.step('Inspect, install, trust and enable ten distinct local archives', async () => {
+      const installed = []
+      for (let number = 1; number <= 10; number++) {
+        const fixture = await additiveSidebarFixture(runtime.workspace, number)
+        const preview = await install(client, fixture.path)
+        expect(preview).toMatchObject({ id: fixture.packageId, provenance: { sourceKind: 'tarball' } })
+        installed.push({ ...fixture, integrity: preview.integrity })
+      }
+      return installed
+    })
+    const [target, ...survivors] = fixtures
+    const survivor = survivors.at(-1)
+    if (!target || !survivor) throw new Error('Expected separate withdrawal and survival fixtures')
+    const fixtureIds = new Set(fixtures.map(({ packageId }) => packageId))
+    const installed = async () =>
+      (await client.packages.list({ profile })).packages
+        .filter(({ id }) => fixtureIds.has(id))
+        .map(({ id, integrity, actual, desired, trusted }) => ({ id, integrity, actual, desired, trusted }))
+        .sort((a, b) => a.id.localeCompare(b.id))
+    const expectedInstalled = fixtures
+      .map(({ packageId, integrity }) => ({ id: packageId, integrity, actual: 'running', desired: 'enabled', trusted: true }))
+      .sort((a, b) => a.id.localeCompare(b.id))
+    const receipts = async () =>
+      (await client.request('_agnes/v1/additiveUi.list', { profile })).approvals
+        .filter(({ packageId }) => fixtureIds.has(packageId))
+        .sort((a, b) => a.packageId.localeCompare(b.packageId))
+    const roster = async () =>
+      (await client.clientModules.listAdditive(profile)).rows.filter(
+        (row) => row.packageId && fixtureIds.has(row.packageId) && row.documentAdmission?.kind === 'approved-additive',
+      )
+    await expect.poll(installed).toEqual(expectedInstalled)
+    expect(await receipts()).toEqual([])
+    expect(await roster()).toEqual([])
+
+    await openWorkspace(page, runtime)
+    await homePage(page, 'plugins')
+    await settled(page)
+    const nav = page.getByTestId('home-entries')
+    const layout = () => sidebarRows(nav)
+    const official = (await layout()).ids
+    const visibleLimit = 8
+    const entryId = (id: string) => `home-entry-${id}`
+    const entry = (id: string) => nav.getByTestId(entryId(id))
+    const noOrderingControls = async () => {
+      await expect(nav.getByRole('button', { name: /^(More$|Sort\b|Reorder\b)/i })).toHaveCount(0)
+      await expect(nav.locator('[draggable="true"]')).toHaveCount(0)
+    }
+    const detail = page.getByTestId('additive-ui-detail')
+    const confirm = page.locator('#plugin-confirm')
+    const openDetail = async (packageId: string) => {
+      await page.locator(`.plugin-row[data-plugin-id="${packageId}"] .plugin-details-button`).click()
+      await expect(detail).toBeVisible()
+    }
+    const closeDetail = async () => {
+      await page.getByTestId('push-back').click()
+      await expect(detail).toBeHidden()
+    }
+    const expectedRows = (pages: typeof fixtures) => [...official, ...pages.map(({ id }) => entryId(id))]
+    await noOrderingControls()
+    await test.step('Approve each exact installed package and cross the eight-row boundary', async () => {
+      const approvedPages: typeof fixtures = []
+      for (const fixture of fixtures) {
+        await expect(entry(fixture.id)).toHaveCount(0)
+        await openDetail(fixture.packageId)
+        await detail.getByRole('button', { name: 'Review and add interface', exact: true }).click()
+        await expect(confirm).toContainText(`${fixture.packageId} · 1.0.0`)
+        await expect(confirm).toContainText(fixture.clientId)
+        await expect(confirm.getByText(fixture.id, { exact: true })).toBeVisible()
+        await confirm.getByRole('button', { name: 'Allow this plugin UI to run', exact: true }).click()
+        await expect(detail.getByTestId('additive-ui-revoke')).toBeVisible()
+        await closeDetail()
+
+        approvedPages.push(fixture)
+        const ids = expectedRows(approvedPages)
+        await expect.poll(layout, { message: `Sidebar after approving ${fixture.packageId}` }).toMatchObject({
+          ids,
+          visible: ids.slice(0, visibleLimit),
+          offset: 0,
+        })
+        await expect(entry(fixture.id)).toHaveAccessibleName(fixture.label)
+        const { remaining } = await layout()
+        expect(remaining > 1).toBe(ids.length > visibleLimit)
+      }
+    })
+    const approved = await receipts()
+    expect(approved).toHaveLength(10)
+    expect(new Set(approved.map(({ approvalId }) => approvalId)).size).toBe(10)
+    expect(new Set(approved.map(({ rowId }) => rowId)).size).toBe(10)
+    const expectRoster = async (pages: typeof fixtures, approvals: typeof approved) => {
+      const rows = await roster()
+      expect(rows).toHaveLength(pages.length)
+      for (const fixture of pages) {
+        const receipt = approvals.find(({ packageId }) => packageId === fixture.packageId)
+        expect(receipt).toMatchObject({ moduleClientId: fixture.clientId })
+        expect(rows.find(({ packageId }) => packageId === fixture.packageId)).toMatchObject({
+          rowId: receipt?.rowId,
+          clientId: fixture.clientId,
+          phase: 'ready',
+          entryUrl: expect.stringMatching(/^\/plugins\//),
+          documentAdmission: { kind: 'approved-additive', approvedAt: receipt?.approvedAt },
+          binding: { profileId: profile, integrity: fixture.integrity, availability: 'active' },
+          homeEntries: [{ id: fixture.id, placement: 'primary' }],
+        })
+      }
+    }
+    await expectRoster(fixtures, approved)
+    await noOrderingControls()
+
+    const expectPage = async (fixture: (typeof fixtures)[number]) => {
+      await expect(page.getByText(fixture.content, { exact: true })).toBeVisible()
+      await expect(entry(fixture.id)).toHaveAttribute('aria-current', 'page')
+      await expect(page).toHaveURL((url) =>
+        url.searchParams.get('page') === fixture.id && url.searchParams.get('pagePackage') === fixture.packageId,
+      )
+    }
+    const wheel = async (delta: number) => {
+      await nav.hover()
+      await page.mouse.wheel(0, delta)
+    }
+    const atTop = async () => {
+      await wheel(-2_000)
+      await expect.poll(async () => (await layout()).offset).toBe(0)
+    }
+    const traverse = async (advance: () => Promise<void>, activate: (button: Locator) => Promise<void>) => {
+      for (const fixture of fixtures) {
+        const id = entryId(fixture.id)
+        if (!(await layout()).visible.includes(id)) await advance()
+        // Do not let Playwright's click or tap auto-scroll a clipped entry into view.
+        await expect.poll(async () => (await layout()).visible).toContain(id)
+        const before = (await layout()).offset
+        await activate(entry(fixture.id))
+        await expectPage(fixture)
+        await expect.poll(async () => Math.abs((await layout()).offset - before)).toBeLessThanOrEqual(1)
+      }
+    }
+    await test.step('Wheel through all entries and retain the scroll offset on navigation', async () => {
+      await traverse(() => wheel(144), (button) => button.click())
+      await expect.poll(layout).toMatchObject({
+        remaining: 0,
+        visible: expectedRows(fixtures).slice(-visibleLimit),
+      })
+    })
+    await test.step('Tab to all ten entries and open each with Enter', async () => {
+      await atTop()
+      await nav.getByRole('button').nth(official.length - 1).focus()
+      for (const fixture of fixtures) {
+        await page.keyboard.press('Tab')
+        await expect(entry(fixture.id)).toBeFocused()
+        await expect.poll(async () => (await layout()).visible).toContain(entryId(fixture.id))
+        await page.keyboard.press('Enter')
+        await expectPage(fixture)
+      }
+    })
+    await test.step('Swipe the same sidebar and tap all ten entries in Chromium', async () => {
+      await atTop()
+      const cdp = await page.context().newCDPSession(page)
+      try {
+        await traverse(async () => {
+          const box = await nav.boundingBox()
+          if (!box) throw new Error('Expected a visible sidebar to swipe')
+          await cdp.send('Input.synthesizeScrollGesture', {
+            x: box.x + box.width / 2,
+            y: box.y + box.height - 16,
+            yDistance: -144,
+            gestureSourceType: 'touch',
+            preventFling: true,
+          })
+        }, (button) => button.tap())
+      } finally {
+        await cdp.detach()
+      }
+    })
+
+    await test.step('Revoke one receipt and prove the other exact receipts and pages survive restart', async () => {
+      const survivorUrl = page.url()
+      await homePage(page, 'plugins')
+      await openDetail(target.packageId)
+      await detail.getByTestId('additive-ui-revoke').click()
+      await expect(confirm).toContainText(`${target.packageId} · ${target.clientId} · ${profile}`)
+      await confirm.getByRole('button', { name: 'Revoke interface approval', exact: true }).click()
+      await expect(detail).toContainText('Interface approval revoked.')
+      await closeDetail()
+
+      const keptReceipts = approved.filter(({ packageId }) => packageId !== target.packageId)
+      await expect.poll(receipts).toEqual(keptReceipts)
+      await expect.poll(async () => (await layout()).ids).toEqual(expectedRows(survivors))
+      await expectRoster(survivors, keptReceipts)
+      expect(await installed()).toEqual(expectedInstalled)
+
+      await page.goto('about:blank')
+      await runtime.restart()
+      client = await runtime.connect('local', false)
+      await page.goto(survivorUrl)
+      await expectPage(survivor)
+      await expect.poll(layout).toMatchObject({
+        ids: expectedRows(survivors),
+        visible: expectedRows(survivors).slice(0, visibleLimit),
+      })
+      await noOrderingControls()
+      await expect.poll(receipts).toEqual(keptReceipts)
+      await expectRoster(survivors, keptReceipts)
+      await expect.poll(installed).toEqual(expectedInstalled)
+    })
+  })
 })

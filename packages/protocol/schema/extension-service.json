@@ -496,11 +496,22 @@
         }
       }
     },
+    "ProfileServiceClientModuleBinding": {
+      "description": "Private launcher proof of the current additive UI document binding. This does not grant service authority.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["rowId", "bindingDigest"],
+      "properties": {
+        "rowId": { "type": "string", "pattern": "^web:[^\\x00]{1,251}$" },
+        "bindingDigest": { "type": "string", "maxLength": 64, "pattern": "^[a-f0-9]{64}$" }
+      }
+    },
     "ProfileServiceCallParams": {
       "type": "object",
       "additionalProperties": false,
       "required": ["extension", "service", "input"],
       "properties": {
+        "clientModule": { "$ref": "#/$defs/ProfileServiceClientModuleBinding" },
         "extension": {
           "type": "string",
           "pattern": "^[a-z0-9-]+/[a-z0-9-]+$"
@@ -538,6 +549,7 @@
       "additionalProperties": false,
       "required": ["extension", "service", "operationId"],
       "properties": {
+        "clientModule": { "$ref": "#/$defs/ProfileServiceClientModuleBinding" },
         "extension": {
           "type": "string",
           "pattern": "^[a-z0-9-]+/[a-z0-9-]+$"

@@ -1,3 +1,4 @@
+export { readPackageUiEpoch } from './additive-ui-epoch.js'
 export * from './application-assets.js'
 export * from './application-contract.js'
 export { type PackageAuditEvent, type PackageAuditSink, readRemovedPackageIds } from './audit.js'

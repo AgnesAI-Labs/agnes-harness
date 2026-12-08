@@ -119,6 +119,7 @@ function decodeUrlPathSegments(segments: readonly string[]): string[] | null {
 export type NormalizedClientContribution = {
   requiresBackendRows?: ClientContribution['requiresBackendRows']
   lifetime?: ClientContribution['lifetime']
+  supportsAdditiveUi?: ClientContribution['supportsAdditiveUi']
   homeEntries?: ClientContribution['homeEntries']
   examplePages?: ClientContribution['examplePages']
   assets?: ClientContribution['assets']
@@ -145,6 +146,7 @@ export function normalizeClientContribution(client: ClientContribution): Normali
       ? {}
       : { requiresBackendRows: set(client.requiresBackendRows) }),
     ...(client.lifetime === undefined ? {} : { lifetime: client.lifetime }),
+    ...(client.supportsAdditiveUi === undefined ? {} : { supportsAdditiveUi: client.supportsAdditiveUi }),
     ...(client.homeEntries === undefined ? {} : { homeEntries: client.homeEntries }),
     ...(client.examplePages === undefined ? {} : { examplePages: set(client.examplePages) }),
     ...(client.assets === undefined ? {} : { assets: set(client.assets.map(normalizeClientPath)) }),

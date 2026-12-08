@@ -16,6 +16,7 @@ import { bestEffort } from './best-effort.js'
 import { reportWorkerBootFailure } from './boot-failure.js'
 import { createMcpInitialCatalogs } from './mcp-initial-catalogs.js'
 import { requestPluginManage } from './plugin-manage.js'
+import { dispatchStreamInvalidation, invalidateProfileStreamAuthority, profileBackendRows } from './profile-stream-server.js'
 import { profileSessionPorts } from './profile-session-producer.js'
 import { generationExtensionRestorer } from './runtime-generation-restore.js'
 import { scanWorkspaceSkillRequest } from './skill-scan.js'
@@ -74,7 +75,6 @@ import type {
   SessionOpenFrame,
   SessionReplyFrame,
   SupervisorToWorker,
-  WorkerCommandFrame,
   WorkerHello,
   WorkerReplyFrame,
 } from './frames.js'
@@ -604,6 +604,7 @@ export async function runWorker(
   async function dispatch(frame: SupervisorToWorker): Promise<void> {
     if ('type' in frame) {
       if (!runtimeTargetSlot) throw new Error('runtime.stale is unavailable in this worker')
+      if (host) invalidateProfileStreamAuthority(host)
       const outcome = await runtimeTargetSlot.offer(frame)
       if (outcome.status === 'applied') {
         if (bootSource && !hostedSessions) {
@@ -657,6 +658,7 @@ export async function runWorker(
       return
     }
     try {
+      if (dispatchStreamInvalidation(host, frame, send)) return
       const result = await admitWorkerCommand(localGate, async () => {
         if (frame.kind === 'session.open') {
           if (!hostedSessions) throw new Error('runtime boot is not ready')
@@ -677,7 +679,8 @@ export async function runWorker(
           return hostedSessions.dispatch(frame as SessionCommandFrame)
         }
         const resources = resourceSlot.generation
-        const command = frame as WorkerCommandFrame
+        const command = frame
+        if (command.method === 'profileAdditive.backendRows') return profileBackendRows(host, workerGeneration, command.params)
         if (command.method === 'resource.stale') {
           resourceSlot.skillControlRevision = (
             (command.params ?? {}) as { skillControlRevision?: string }

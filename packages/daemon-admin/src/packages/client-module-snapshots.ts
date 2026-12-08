@@ -9,7 +9,7 @@ import {
 } from '@agnes/package-manager'
 import { type ClientContribution, jcs } from '@agnes/protocol'
 import { validUiComponentDeclaration } from '@agnes/protocol/intelligent-ui'
-import { cleanRelative, SERVABLE } from './client-asset-references.js'
+import { cleanRelative, clientAssetPaths, clientResourceFiles, SERVABLE } from './client-asset-references.js'
 
 const STATE_FILE = '_client-modules.json'
 const SNAPSHOT_FILE = '_snapshot.json'
@@ -81,6 +81,17 @@ type SnapshotManifest = Readonly<{
 }>
 
 type VerifiedAsset = SnapshotManifest['files'][number]
+
+export const clientAssetRecords = (files: ReadonlyMap<string, Buffer>): VerifiedAsset[] =>
+  [...files].map(([path, bytes]) => ({ path, bytes: bytes.length, sha256: digest(bytes) }))
+
+/** Digest the exact document closure used at publication for this verified descriptor row. */
+export async function additiveUiClientClosure(directory: string, descriptor: string, client: ClientContribution) {
+  const paths = clientAssetPaths(descriptor, client)
+  if (!paths) return
+  const files = await clientResourceFiles(directory, { ...paths, client }, 'document')
+  if (files) return snapshotContentDigest(clientAssetRecords(files))
+}
 
 export type { PackageState, ProfileState, Retained, StoredDeclaration, VerifiedAsset }
 export {
@@ -485,48 +496,58 @@ async function publishSnapshot(input: {
   const existing = await verifySnapshot(root, tree.packageId, tree.integrity)
   const existingFiles = new Map(existing?.manifest.files.map((file) => [file.path, file]))
   if (existing && records.every((file) => sameAsset(existingFiles.get(file.path), file))) return 'present'
+  const total = records.reduce((sum, file) => sum + file.bytes, 0)
+  if (total > CLIENT_RESOURCE_MAX_TOTAL_BYTES) return 'invalid'
   const quotaAvailable = Math.max(0, input.quotaBytes - (await input.quotaUsed()) + (existing?.bytes ?? 0))
-  const finalDirectory = snapshotDirectory(root, tree.packageId, tree.integrity)
-  await rm(finalDirectory, { recursive: true, force: true })
-  const staging = join(root, `_staging-${randomUUID()}`)
+  if (total > quotaAvailable) return 'quota'
   const contentDigest = snapshotContentDigest(records)
+  const manifest: SnapshotManifest = {
+    version: 2,
+    packageId: tree.packageId,
+    revision: tree.integrity,
+    contentDigest,
+    rows: declarations.map((declared) => ({
+      rowId: declared.rowId,
+      moduleName: declared.moduleName,
+      entry: declared.entry,
+      styles: [...declared.styles],
+      slots: [...(declared.client.slots ?? [])],
+      ...(declared.client.slotCatalogVersion === undefined
+        ? {}
+        : { slotCatalogVersion: declared.client.slotCatalogVersion }),
+      parentChildVersion: CLIENT_PARENT_CHILD_DECLARATION_VERSION,
+      contentDigest,
+    })),
+    files: records,
+  }
+  if (!isSnapshotManifest(manifest, tree.packageId, tree.integrity)) return 'invalid'
+  const manifestData = `${JSON.stringify(manifest)}\n`
+  if (Buffer.byteLength(manifestData) > MAX_METADATA_BYTES) return 'invalid'
+  const finalDirectory = snapshotDirectory(root, tree.packageId, tree.integrity)
+  const staging = join(root, `_staging-${randomUUID()}`)
+  const previous = `${staging}-previous`
   try {
-    let total = 0
     for (const [path, bytes] of files) {
-      total += bytes.length
-      if (total > quotaAvailable) return 'quota'
-      if (total > CLIENT_RESOURCE_MAX_TOTAL_BYTES) return 'invalid'
       const target = join(staging, path)
       await mkdir(dirname(target), { recursive: true, mode: 0o700 })
       await writeFile(target, bytes, { mode: 0o600 })
     }
-    const manifest: SnapshotManifest = {
-      version: 2,
-      packageId: tree.packageId,
-      revision: tree.integrity,
-      contentDigest,
-      rows: declarations.map((declared) => ({
-        rowId: declared.rowId,
-        moduleName: declared.moduleName,
-        entry: declared.entry,
-        styles: [...declared.styles],
-        slots: [...(declared.client.slots ?? [])],
-        ...(declared.client.slotCatalogVersion === undefined
-          ? {}
-          : { slotCatalogVersion: declared.client.slotCatalogVersion }),
-        parentChildVersion: CLIENT_PARENT_CHILD_DECLARATION_VERSION,
-        contentDigest,
-      })),
-      files: records,
-    }
-    await writeFile(join(staging, SNAPSHOT_FILE), `${JSON.stringify(manifest)}\n`, { mode: 0o600 })
-    // Re-read every copied byte before publication. The final rename is the publication point.
+    await writeFile(join(staging, SNAPSHOT_FILE), manifestData, { mode: 0o600 })
     for (const file of records) {
       const bytes = await readFile(join(staging, file.path))
       if (bytes.length !== file.bytes || digest(bytes) !== file.sha256) return 'invalid'
     }
     await mkdir(dirname(finalDirectory), { recursive: true, mode: 0o700 })
-    await rename(staging, finalDirectory)
+    // Replace a verified snapshot only after the candidate has passed every staging check.
+    if (existing) await rename(finalDirectory, previous)
+    else await rm(finalDirectory, { recursive: true, force: true })
+    try {
+      await rename(staging, finalDirectory)
+    } catch (error) {
+      if (existing) await rename(previous, finalDirectory)
+      throw error
+    }
+    if (existing) await rm(previous, { recursive: true, force: true }).catch(() => undefined)
     return 'published'
   } catch {
     return 'invalid'

@@ -25,28 +25,39 @@ export function runtimeArtifactsFromStore(
   const lastGood = store.lastGood()
   const acknowledged = store.acknowledged?.()
   const report = store.report?.()
-  const activeBackendRows = new Set<string>()
+  let activeBackendRows: Set<string> | undefined
   if (
     workerGeneration !== undefined &&
+    workerGeneration >= 1 &&
+    lastGood &&
+    lastGood.digest === desired?.digest &&
     acknowledged?.generation === workerGeneration &&
-    acknowledged.digest === (lastGood ?? desired)?.digest &&
+    acknowledged.digest === lastGood.digest &&
     report?.ok
-  )
+  ) {
+    activeBackendRows = new Set()
     for (const row of report.rows)
       if (row.state === 'active' && !row.id.startsWith('web:')) activeBackendRows.add(row.id)
+  }
   return {
     ...(desired ? { desired } : {}),
     ...(previous ? { previous } : {}),
     ...(lastGood ? { lastGood } : {}),
-    ...(workerGeneration === undefined ? {} : { activeBackendRows }),
+    ...(activeBackendRows ? { activeBackendRows } : {}),
   }
+}
+
+export function sameBackendRows(left: ReadonlySet<string>, right: ReadonlySet<string> | undefined): boolean {
+  if (!right || left.size !== right.size) return false
+  for (const id of left) if (!right.has(id)) return false
+  return true
 }
 
 const REVISION = /^(?:sha256-[a-f0-9]{64}|sha512-[A-Za-z0-9+/]{86}==)$/
 
 type RuntimeClientTruth = Readonly<{
   useArtifact: boolean
-  activeBackendRows: ReadonlySet<string>
+  activeBackendRows?: ReadonlySet<string>
   active: ReadonlyMap<string, Readonly<{ packageId: string; revision: string }>>
   backend: ReadonlyMap<string, Readonly<{ packageId: string; revision: string }>>
   referenced: ReadonlyMap<string, ReadonlySet<string>>
@@ -81,7 +92,6 @@ export function runtimeClientTruth(
   if (!artifacts)
     return {
       useArtifact: false,
-      activeBackendRows: new Set(),
       active: new Map(),
       backend: new Map(),
       referenced: new Map(),
@@ -89,16 +99,16 @@ export function runtimeClientTruth(
   const active = new Map<string, Readonly<{ packageId: string; revision: string }>>()
   const backend = new Map<string, Readonly<{ packageId: string; revision: string }>>()
   const referenced = new Map<string, Set<string>>()
-  const readRows = (artifact: RuntimeTargetArtifact | undefined): readonly Readonly<PluginRow>[] => {
-    if (!artifact) return []
+  const readRows = (artifact: RuntimeTargetArtifact | undefined): readonly Readonly<PluginRow>[] | undefined => {
+    if (!artifact) return undefined
     try {
       return decodeRuntimeTargetArtifact(artifact).tree.rows
     } catch {
-      return []
+      return undefined
     }
   }
   for (const artifact of [artifacts.desired, artifacts.previous, artifacts.lastGood]) {
-    for (const row of readRows(artifact)) {
+    for (const row of readRows(artifact) ?? []) {
       const reference = webRowReference(row)
       if (!reference) continue
       const set = referenced.get(reference.packageId) ?? new Set<string>()
@@ -107,7 +117,8 @@ export function runtimeClientTruth(
     }
   }
   const selected = artifacts.lastGood ?? artifacts.desired
-  for (const row of readRows(selected)) {
+  const selectedRows = readRows(selected)
+  for (const row of selectedRows ?? []) {
     const selected = webRowRevision(row)
     if (selected) active.set(row.id, selected)
     if (!row.disabled && !row.id.startsWith('web:')) {
@@ -117,7 +128,7 @@ export function runtimeClientTruth(
   }
   return {
     useArtifact: Boolean(artifacts.lastGood || artifacts.desired || artifacts.previous),
-    activeBackendRows: artifacts.activeBackendRows ?? new Set(),
+    ...(selectedRows && artifacts.activeBackendRows ? { activeBackendRows: artifacts.activeBackendRows } : {}),
     active,
     backend,
     referenced,

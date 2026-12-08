@@ -34,7 +34,7 @@ import {
 } from '@agnes/protocol/gen/extension-service'
 import { bestEffort } from '../best-effort.js'
 import { frozenJson } from '../ext-host/frozen-json.js'
-import type { ServiceAuthority } from '../ext-host/service-invocation.js'
+import type { ServiceAuthority, ServiceDispatchGuard } from '../ext-host/service-invocation.js'
 import type { ServiceRegistry } from '../ext-host/services.js'
 import type { ProfileActivations } from './activation.js'
 import { profileServiceContext } from './context.js'
@@ -193,12 +193,12 @@ export function createProfileServiceRuntime(deps: {
       owner: id.entry.owner,
       operationId,
     })
-  const sourceFor = (id: Identity, operationId: string) => ({
+  const sourceFor = (id: Identity, operationId: string, alive = id.alive) => ({
     owner: id.entry.owner,
     sourcePackage: id.entry.packageId,
     packageVersion: id.entry.version,
     operationId,
-    alive: id.alive,
+    alive,
   })
   const prepare = async (
     id: Identity,
@@ -233,16 +233,24 @@ export function createProfileServiceRuntime(deps: {
   const readOperation = async (
     params: ProfileServiceOperationParams,
     credential: unknown,
+    guard?: ServiceDispatchGuard,
   ): Promise<ProfileServiceReceipt> => {
     if (!validateAgainst(OperationSchema, params).ok) throw rpcError('INVALID_PARAMS')
     const id = await resolve(params, credential)
+    const check = guard ? () => {
+      id.alive()
+      guard(id.entry, id.source)
+    } : id.alive
+    if (guard) check()
     const log = await journal()
+    if (guard) check()
     const operation = log.operations.get(keyFor(id, params.operationId))
     if (!operation || operation.service !== params.service) throw rpcError('CAPABILITY_DENIED')
     if (operation.activationId !== id.activationId)
       return { operationId: params.operationId, state: 'refused', code: 'ACTIVATION_CHANGED' }
-    const withdraw = withdrawStale(log.decisions(id.actor), sourceFor(id, params.operationId))
-    const settled = await settleStaleConfiguration(log, deps.managed, operation, withdraw, id.alive)
+    const withdraw = withdrawStale(log.decisions(id.actor), sourceFor(id, params.operationId, check))
+    const settled = await settleStaleConfiguration(log, deps.managed, operation, withdraw, check)
+    if (guard) check()
     if (settled) return settled
     if (operation.receipt.state === 'approval-required' && !operation.receipt.decision)
       return { operationId: params.operationId, state: 'running' }
@@ -252,6 +260,7 @@ export function createProfileServiceRuntime(deps: {
     raw: ProfileServiceCallParams,
     credential: unknown,
     callerSignal?: AbortSignal,
+    guard?: ServiceDispatchGuard,
   ): Promise<ProfileServiceCallResult> => {
     const checked = inspectJsonData(raw, 1049600)
     if (!checked.ok || !validateAgainst(CallSchema, checked.value).ok) throw rpcError('INVALID_PARAMS')
@@ -268,12 +277,17 @@ export function createProfileServiceRuntime(deps: {
       signal.throwIfAborted()
       id.alive()
     }
+    const check = guard ? () => {
+      alive()
+      guard(id.entry, id.source)
+    } : alive
     alive()
     if (!id.entry.input(params.input)) throw rpcError('INVALID_PARAMS')
     const expected = params.expectedConfigurationRevision
     const stale = configurationPrecondition(deps.managed, id.entry.owner, cap.name, expected)
     if (cap.kind === 'query') {
       if (params.operationId || id.principalPolicy !== 'allow') throw rpcError('CAPABILITY_DENIED')
+      guard?.(id.entry, id.source)
       const output = await withTimeout(
         id.entry.handler(params.input, context(id, signal, false)),
         cap.timeoutMs,
@@ -298,6 +312,7 @@ export function createProfileServiceRuntime(deps: {
     const effectPolicy = cap.effectPolicy
     return queues.run<ProfileServiceReceipt>(id.entry.owner, cap.priority ?? 'normal', signal, async () => {
       const log = await journal()
+      if (guard) check()
       const key = keyFor(id, operationId)
       const requestDigest = decisionSubjectDigest({
         service: cap.name,
@@ -320,7 +335,7 @@ export function createProfileServiceRuntime(deps: {
         'profile-prepare',
         signal,
       )
-      alive()
+      check()
       const digest = decisionSubjectDigest({
         profileId: deps.profileId,
         owner: id.entry.owner,
@@ -355,12 +370,17 @@ export function createProfileServiceRuntime(deps: {
         (!automaticRecovery && policy.effect === 'ask') || id.principalPolicy === 'require_approval'
       if (policy.effect === 'deny') throw rpcError('CAPABILITY_DENIED')
       const decisions = log.decisions(id.actor),
-        source = sourceFor(id, operationId)
+        source = sourceFor(id, operationId, guard ? check : id.alive)
       // A configuration changed since the caller's read is refused before review and never written.
       if (stale()) {
         const row = existing ?? operationRow(id, base, conflictReceipt(operationId))
-        return refuseStale(log, row, withdrawStale(decisions, source), alive)
+        const refusal = refuseStale(log, row, withdrawStale(decisions, source), check)
+        if (!guard) return refusal
+        const receipt = await refusal
+        check()
+        return receipt
       }
+      if (guard) check()
       const decision = needsApproval
         ? await decisions.port(source).request({
             key,
@@ -380,7 +400,7 @@ export function createProfileServiceRuntime(deps: {
           })
         : undefined
       const row = await log.locked(async () => {
-        alive()
+        check()
         const existing = log.operations.get(key)
         if (existing) {
           if (existing.digest !== digest) throw rpcError('SEMANTIC_REJECTED', { code: 'ID_CONFLICT' })
@@ -391,18 +411,22 @@ export function createProfileServiceRuntime(deps: {
           operationId,
           ...(decision ? { decision } : {}),
         })
-        await log.write(operation, [], alive)
+        await log.write(operation, [], check)
         return operation
       })
-      if (row.receipt.state !== 'approval-required') return structuredClone(row.receipt)
-      const snapshot = decision ? await decisions.get(decision, source) : undefined
-      if (snapshot && !snapshot.result) return structuredClone(row.receipt)
+      const snapshot =
+        row.receipt.state === 'approval-required' && decision ? await decisions.get(decision, source) : undefined
+      if (row.receipt.state !== 'approval-required' || (snapshot && !snapshot.result)) {
+        if (guard) check()
+        return structuredClone(row.receipt)
+      }
       const result = await log.locked(async () => {
-        alive()
+        check()
         const current = log.operations.get(key)
         if (!current) throw rpcError('INTERNAL_ERROR')
         if (current.receipt.state !== 'approval-required') return { receipt: current.receipt }
         await id.authorize()
+        if (guard) check()
         const latest = await withTimeout(
           prepare(id, params.input, signal, expected),
           cap.timeoutMs,
@@ -411,7 +435,7 @@ export function createProfileServiceRuntime(deps: {
         )
         if (decisionSubjectDigest(latest) !== decisionSubjectDigest(prepared))
           throw rpcError('SEMANTIC_REJECTED', { code: 'ID_CONFLICT' })
-        alive()
+        check()
         if (
           snapshot &&
           (snapshot.invalidation ||
@@ -420,7 +444,7 @@ export function createProfileServiceRuntime(deps: {
             snapshot.result.response.option !== 'allowed-once')
         ) {
           const receipt: ProfileServiceReceipt = { state: 'refused', operationId, code: 'APPROVAL_REFUSED' }
-          await log.write({ ...current, receipt }, [], alive)
+          await log.write({ ...current, receipt }, [], check)
           return { receipt }
         }
         const events = decision ? decisions.consumptionEvents([decision], source, operationId) : []
@@ -433,18 +457,28 @@ export function createProfileServiceRuntime(deps: {
           ...(control ? { controlGrant: control } : {}),
         }
         const dispatched = { ...current, receipt, control }
-        await log.write(dispatched, events, alive)
+        await log.write(dispatched, events, check)
         return { dispatched }
       })
-      if (result.receipt) return structuredClone(result.receipt)
+      if (result.receipt) {
+        if (guard) check()
+        return structuredClone(result.receipt)
+      }
       if (!result.dispatched) throw rpcError('INTERNAL_ERROR')
       const control = result.dispatched.control
       const executionSignal = control
         ? AbortSignal.any([signal, AbortSignal.timeout(Math.max(0, control.expiresAt - deps.clock()))])
         : signal
       let receipt: ProfileServiceReceipt
+      let additiveRefused = false
       try {
         alive()
+        try {
+          guard?.(id.entry, id.source)
+        } catch (error) {
+          additiveRefused = true
+          throw error
+        }
         const approval =
           snapshot?.result?.reason === 'answered'
             ? {
@@ -472,8 +506,12 @@ export function createProfileServiceRuntime(deps: {
           throw rpcError('INTERNAL_ERROR')
         receipt = { state: 'completed', operationId, output, ...(control ? { controlGrant: control } : {}) }
       } catch (error) {
-        const logged = bestEffort(deps.log, 'profile-effect-execution')
-        receipt = failedEffectReceipt(error, expected !== undefined, operationId, logged)
+        // A withdrawn grant can stop dispatch even after the intent was committed.
+        receipt = additiveRefused
+          ? { state: 'refused', operationId, code: 'CAPABILITY_DENIED' }
+          : failedEffectReceipt(
+              error, expected !== undefined, operationId, bestEffort(deps.log, 'profile-effect-execution'),
+            )
       }
       try {
         await log.locked(() => log.write({ ...(log.operations.get(key) ?? row), receipt }))
@@ -499,8 +537,9 @@ export function createProfileServiceRuntime(deps: {
     params: ProfileServiceCallParams,
     credential: unknown,
     signal?: AbortSignal,
+    guard?: ServiceDispatchGuard,
   ): Promise<ProfileServiceCallResult> => {
-    const invoke = () => callUnchecked(params, credential, signal)
+    const invoke = () => callUnchecked(params, credential, signal, guard)
     const pending = Promise.resolve(deps.barrier ? deps.barrier.admit('service').run(invoke) : invoke())
     calls.add(pending)
     void pending.finally(() => calls.delete(pending)).catch(() => undefined)

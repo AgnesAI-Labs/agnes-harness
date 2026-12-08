@@ -70,6 +70,7 @@ export function createPluginStreamBroker(options: {
   const tickets = new Map<string, Ticket>()
   const registrationReleases = new Set<() => void>()
   const connections = new Set<{
+    bindingDigest?: string
     principal: StreamPrincipal
     socket: StreamSocket
     channel?: Channel
@@ -77,6 +78,7 @@ export function createPluginStreamBroker(options: {
   }>()
   const rates = new Map<string, { start: number; count: number }>()
   const media = new Map<string, { start: number; bytes: number }>()
+  const pendingBindings = new Map<() => void, string>()
   let nextId = 1
   let closed = false
   const registrationKey = (profile: string, owner: string, name: string) =>
@@ -84,16 +86,21 @@ export function createPluginStreamBroker(options: {
   const actorKey = (p: StreamPrincipal) => JSON.stringify([p.profileId, p.subject])
   const same = (a: StreamPrincipal, b: StreamPrincipal) =>
     actorKey(a) === actorKey(b) && a.connectionId === b.connectionId && a.source === b.source
+  const pendingTicket = (t: Ticket) =>
+    t.expiresAt > now() && t.expiresTick > tick() && !t.principal.signal.aborted &&
+    !t.registration.signal.aborted && !t.admission.signal.aborted
+  function reserveBinding(digest: string, signal: AbortSignal): () => void {
+    signal.throwIfAborted()
+    const release = () => {
+      pendingBindings.delete(release)
+      signal.removeEventListener('abort', release)
+    }
+    pendingBindings.set(release, digest)
+    signal.addEventListener('abort', release, { once: true })
+    return release
+  }
   function sweep(): void {
-    for (const [key, t] of tickets)
-      if (
-        t.expiresAt <= now() ||
-        t.expiresTick <= tick() ||
-        t.principal.signal.aborted ||
-        t.registration.signal.aborted ||
-        t.admission.signal.aborted
-      )
-        tickets.delete(key)
+    for (const [key, t] of tickets) if (!pendingTicket(t)) tickets.delete(key)
     for (const [key, rate] of rates) if (now() - rate.start >= 60000) rates.delete(key)
     for (const [key, rate] of media) if (now() - rate.start >= 1000) media.delete(key)
   }
@@ -118,6 +125,19 @@ export function createPluginStreamBroker(options: {
       throw new PluginStreamError('REFUSED')
   }
   return {
+    /** Snapshot for reclaiming unused additive authority without polling. */
+    activeBindings(): ReadonlySet<string> {
+      const active = new Set(pendingBindings.values())
+      for (const ticket of tickets.values()) {
+        const digest = ticket.request.client?.bindingDigest
+        if (digest !== undefined && pendingTicket(ticket) && (!ticket.admission.control ||
+            (ticket.admission.control.expiresAt > now() && (ticket.controlTick ?? 0) > tick())))
+          active.add(digest)
+      }
+      for (const connection of connections)
+        if (connection.bindingDigest !== undefined) active.add(connection.bindingDigest)
+      return active
+    },
     register(input: StreamRegistration): () => void {
       if (
         closed ||
@@ -167,61 +187,71 @@ export function createPluginStreamBroker(options: {
         throw new PluginStreamError('OVERLOADED')
       rate.count++
       rates.set(key, rate)
-      await options.resolveRegistration?.(principal, request)
-      const registration = registrations.get(
-        registrationKey(principal.profileId, request.owner, request.name),
-      )
-      if (
-        !registration ||
-        request.scope.profileId !== principal.profileId ||
-        request.scope.kind !== registration.declaration.scope ||
-        !registration.validateInput(request.input)
-      )
-        throw new PluginStreamError('REFUSED')
-      const admitted = await options.authorize(principal, request, registration)
-      const admission = Object.freeze({
-        ...admitted,
-        ...(admitted.control ? { control: Object.freeze({ ...admitted.control }) } : {}),
-      })
-      operationSignal?.throwIfAborted()
-      if (tickets.size >= 1024) throw new PluginStreamError('OVERLOADED')
-      if (
-        registration.declaration.directions.includes('inbound') &&
-        !registration.declaration.producer &&
-        (!admission.control?.grantId ||
-          !Number.isSafeInteger(admission.control.expiresAt) ||
-          admission.control.expiresAt <= now())
-      )
-        throw new PluginStreamError('REFUSED')
-      if (nextId > 0xffffffff) nextId = 1
-      const t: Ticket = {
-        principal,
-        request,
-        registration,
-        admission,
-        id: nextId++,
-        expiresAt: now() + 10000,
-        expiresTick: tick() + 10000,
-        ...(admission.control
-          ? { controlTick: tick() + Math.min(2147483647, admission.control.expiresAt - now()) }
-          : {}),
-      }
-      assertTicket(t, principal)
-      const ticket = randomBytes(32).toString('base64url')
-      tickets.set(ticket, t)
-      return {
-        ticket,
-        expiresAt: t.expiresAt,
-        path: PLUGIN_STREAM_PATH,
-        streamId: t.id,
-        lane: registration.declaration.lane,
-        ...(registration.declaration.producer
-          ? {
-              producer: true as const,
-              maxFrameBytes: registration.declaration.maxFrameBytes,
-              maxBufferedBytes: registration.declaration.maxBufferedBytes,
-            }
-          : {}),
+      const digest = request.client?.bindingDigest
+      const release = digest === undefined ? undefined : reserveBinding(digest, operationSignal
+        ? AbortSignal.any([principal.signal, operationSignal]) : principal.signal)
+      try {
+        await options.resolveRegistration?.(principal, request)
+        operationSignal?.throwIfAborted()
+        const registration = registrations.get(
+          registrationKey(principal.profileId, request.owner, request.name),
+        )
+        if (
+          closed ||
+          principal.signal.aborted ||
+          !registration ||
+          request.scope.profileId !== principal.profileId ||
+          request.scope.kind !== registration.declaration.scope ||
+          !registration.validateInput(request.input)
+        )
+          throw new PluginStreamError('REFUSED')
+        const admitted = await options.authorize(principal, request, registration)
+        const admission = Object.freeze({
+          ...admitted,
+          ...(admitted.control ? { control: Object.freeze({ ...admitted.control }) } : {}),
+        })
+        operationSignal?.throwIfAborted()
+        if (tickets.size >= 1024) throw new PluginStreamError('OVERLOADED')
+        if (
+          registration.declaration.directions.includes('inbound') &&
+          !registration.declaration.producer &&
+          (!admission.control?.grantId ||
+            !Number.isSafeInteger(admission.control.expiresAt) ||
+            admission.control.expiresAt <= now())
+        )
+          throw new PluginStreamError('REFUSED')
+        if (nextId > 0xffffffff) nextId = 1
+        const t: Ticket = {
+          principal,
+          request,
+          registration,
+          admission,
+          id: nextId++,
+          expiresAt: now() + 10000,
+          expiresTick: tick() + 10000,
+          ...(admission.control
+            ? { controlTick: tick() + Math.min(2147483647, admission.control.expiresAt - now()) }
+            : {}),
+        }
+        assertTicket(t, principal)
+        const ticket = randomBytes(32).toString('base64url')
+        tickets.set(ticket, t)
+        return {
+          ticket,
+          expiresAt: t.expiresAt,
+          path: PLUGIN_STREAM_PATH,
+          streamId: t.id,
+          lane: registration.declaration.lane,
+          ...(registration.declaration.producer
+            ? {
+                producer: true as const,
+                maxFrameBytes: registration.declaration.maxFrameBytes,
+                maxBufferedBytes: registration.declaration.maxBufferedBytes,
+              }
+            : {}),
+        }
+      } finally {
+        release?.()
       }
     },
     connect(principal: StreamPrincipal, socket: StreamSocket) {
@@ -238,6 +268,7 @@ export function createPluginStreamBroker(options: {
       helloTimer.unref?.()
       const connection: {
         principal: StreamPrincipal
+        bindingDigest?: string
         socket: StreamSocket
         channel?: Channel
         stop(): void
@@ -288,6 +319,8 @@ export function createPluginStreamBroker(options: {
             // Consume before any callback or asynchronous operation; a failed attempt cannot replay it.
             tickets.delete(hello.value.ticket)
             if (!t || t.expiresAt <= now() || t.expiresTick <= tick()) throw new Error('expired ticket')
+            const digest = t.request.client?.bindingDigest
+            if (digest !== undefined) connection.bindingDigest = digest
             assertTicket(t, principal)
           } catch {
             stop('revoked', 1008)
@@ -357,6 +390,7 @@ export function createPluginStreamBroker(options: {
     close(): void {
       if (closed) return
       closed = true
+      for (const release of pendingBindings.keys()) release()
       for (const connection of connections) connection.stop()
       tickets.clear()
       for (const dispose of [...registrationReleases]) dispose()

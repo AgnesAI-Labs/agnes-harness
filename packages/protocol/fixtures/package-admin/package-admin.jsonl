@@ -745,3 +745,10 @@
 {"id":"cm-publication-empty","target":"method","name":"_agnes/v1/clientModules.frontendPublication","side":"result","kind":"valid","payload":{}}
 {"id":"cm-publication-owner","target":"config","name":"FrontendPublicationOwnerResult","kind":"valid","payload":{"owner":{"extension":"plugin/publication","identity":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}}
 {"id":"cm-publication-requires-identity","target":"config","name":"FrontendPublicationOwnerResult","kind":"invalid","payload":{"owner":{"extension":"plugin/publication"}}}
+{"id":"additive-ui-preview","target":"method","name":"_agnes/v1/additiveUi.preview","side":"params","kind":"valid","payload":{"profile":"test","clientId":"browser","commandId":"preview-1","packageId":"acme/panel","inspectOperationId":"inspect-1"}}
+{"id":"additive-ui-confirm","target":"method","name":"_agnes/v1/additiveUi.confirm","side":"params","kind":"valid","payload":{"profile":"test","clientId":"browser","commandId":"confirm-1","reviewId":"review-1"}}
+{"id":"additive-ui-approve","target":"method","name":"_agnes/v1/additiveUi.approve","side":"params","kind":"valid","payload":{"profile":"test","clientId":"browser","commandId":"approve-1","reviewId":"review-1"}}
+{"id":"additive-ui-list","target":"method","name":"_agnes/v1/additiveUi.list","side":"params","kind":"valid","payload":{"profile":"test"}}
+{"id":"additive-ui-revoke","target":"method","name":"_agnes/v1/additiveUi.revoke","side":"params","kind":"valid","payload":{"profile":"test","clientId":"browser","commandId":"revoke-1","approvalId":"approval-1"}}
+{"id":"client-modules-list-additive","target":"method","name":"_agnes/v1/clientModules.listAdditive","side":"params","kind":"valid","payload":{"profile":"test"}}
+{"id":"client-modules-list-additive-requires-rows","target":"method","name":"_agnes/v1/clientModules.listAdditive","side":"result","kind":"invalid","payload":{"revision":"roster-1","serverTime":"2026-12-08T00:00:00Z","modules":[],"statuses":[]}}

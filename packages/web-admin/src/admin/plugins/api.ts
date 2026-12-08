@@ -1,4 +1,9 @@
 import type {
+  AdditiveUiApproval,
+  AdditiveUiConfirmResult,
+  AdditiveUiListResult,
+  AdditiveUiPreviewResult,
+  AdditiveUiRevokeResult,
   AdminLoop,
   AdminModelAdapter,
   PackageActivationRequest,
@@ -29,6 +34,7 @@ import {
   isAdminLoop,
   isAdminModelAdapter,
   isSessionDefaultsSnapshot,
+  PACKAGE_ADDITIVE_UI_HEADER,
   PACKAGE_DOCS_CONTEXT_HEADER,
   type PackageAdminMethodName,
   RuntimeAdminSnapshot,
@@ -91,6 +97,11 @@ const METHOD_BY_PATH = {
   'application/preview': '_agnes/v1/applications.preview',
   'application/adopt': '_agnes/v1/applications.adopt',
   'application/clear': '_agnes/v1/applications.clear',
+  'additive-ui/preview': '_agnes/v1/additiveUi.preview',
+  'additive-ui/confirm': '_agnes/v1/additiveUi.confirm',
+  'additive-ui/approve': '_agnes/v1/additiveUi.approve',
+  'additive-ui/list': '_agnes/v1/additiveUi.list',
+  'additive-ui/revoke': '_agnes/v1/additiveUi.revoke',
   'skins/select': '_agnes/v1/skins.select',
   'config/get': '_agnes/v1/plugins.config.get',
   'config/validate': '_agnes/v1/plugins.config.validate',
@@ -215,7 +226,7 @@ export class PluginAdminApi {
         const response = await fetcher(`${ADMIN_API_ROOT}/overview`, {
           method: 'GET',
           credentials: 'same-origin',
-          headers: DOCS_CONTEXT_HEADERS,
+          headers: { ...DOCS_CONTEXT_HEADERS, [PACKAGE_ADDITIVE_UI_HEADER]: '1' },
         })
         const body = await json(response)
         if (!response.ok) throw new AdminApiError(safeError(body))
@@ -265,6 +276,28 @@ export class PluginAdminApi {
   }
   clearApplication(expectedRevision: number): Promise<import('@agnes/protocol').ApplicationState> {
     return this.#effect('application/clear', { expectedRevision })
+  }
+  previewAdditiveUi(packageId: string, inspectOperationId?: string): Promise<AdditiveUiPreviewResult> {
+    return this.#effect('additive-ui/preview', {
+      packageId,
+      ...(inspectOperationId === undefined ? {} : { inspectOperationId }),
+    })
+  }
+
+  confirmAdditiveUi(reviewId: string): Promise<AdditiveUiConfirmResult> {
+    return this.#effect('additive-ui/confirm', { reviewId })
+  }
+
+  approveAdditiveUi(reviewId: string): Promise<AdditiveUiApproval> {
+    return this.#effect('additive-ui/approve', { reviewId })
+  }
+
+  listAdditiveUiApprovals(): Promise<AdditiveUiListResult> {
+    return this.#post('additive-ui/list', { profile: this.#context.profile })
+  }
+
+  revokeAdditiveUiApproval(approvalId: string): Promise<AdditiveUiRevokeResult> {
+    return this.#effect('additive-ui/revoke', { approvalId })
   }
   selectSkin(expectedRevision: number, choice: SkinChoice): Promise<SkinConfigSnapshot> {
     return this.#effect('skins/select', { expectedRevision, choice })
@@ -611,11 +644,13 @@ export class PluginAdminApi {
     id: string,
     expectedInstalledIntegrity: string,
     expectedActiveIntegrity: string | null,
+    additiveUiReviewId?: string,
   ): Promise<PackageOperationReceipt> {
     return this.#effect('enable', {
       id,
       expectedInstalledIntegrity,
       expectedActiveIntegrity,
+      ...(additiveUiReviewId === undefined ? {} : { additiveUiReviewId }),
     })
   }
 
@@ -629,6 +664,7 @@ export class PluginAdminApi {
     expectedIntegrity: string,
     activation?: PackageActivationRequest,
     dependents?: import('@agnes/protocol').PackageUpdateParams['dependents'],
+    additiveUiReviewId?: string,
   ): Promise<PackageOperationReceipt> {
     return this.#effect('update', {
       id,
@@ -636,6 +672,7 @@ export class PluginAdminApi {
       expectedIntegrity,
       ...(activation ? { activation } : {}),
       ...(dependents ? { dependents } : {}),
+      ...(additiveUiReviewId === undefined ? {} : { additiveUiReviewId }),
     })
   }
 
@@ -726,6 +763,7 @@ export class PluginAdminApi {
       headers: {
         Accept: 'application/json',
         'Content-Type': 'application/json',
+        ...(path === 'list' || path === 'operation/get' ? { [PACKAGE_ADDITIVE_UI_HEADER]: '1' } : {}),
       },
       body: JSON.stringify(body),
     })

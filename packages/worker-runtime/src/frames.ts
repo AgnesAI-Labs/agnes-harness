@@ -107,6 +107,8 @@ export type WorkerMethod =
   | 'sessionEnvironment.write'
   | 'sessionEnvironment.release'
   | 'profileStreams.endpoint'
+  | 'profileStreams.invalidate'
+  | 'profileAdditive.backendRows'
   | 'profileService.identity'
   | 'profileService.authorizeControl'
   | 'profileService.call'

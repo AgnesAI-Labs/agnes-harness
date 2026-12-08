@@ -265,6 +265,10 @@
           "maxLength": 128,
           "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
         },
+        "supportsAdditiveUi": {
+          "description": "Opt in to review for additive native Web UI. This declaration alone grants no execution authority.",
+          "type": "boolean"
+        },
         "entry": {
           "type": "string",
           "minLength": 1,

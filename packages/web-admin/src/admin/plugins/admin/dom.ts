@@ -51,6 +51,7 @@ const ERROR_KEYS: Readonly<Record<string, string>> = {
   ADMIN_RESPONSE_INVALID: 'error.response-invalid',
   RUNTIME_NOT_CONFIRMED: 'notice.runtime-pending',
   RUNTIME_IDENTITY_UNKNOWN: 'error.runtime-unconfirmed',
+  ADDITIVE_UI_REVIEW_CHANGED: 'additive.reviewChanged',
   E_PACKAGE_TRUST: 'error.capability-unconfirmed',
   E_PACKAGE_STATE: 'error.state-changed',
   E_PACKAGE_BLOCKED: 'error.blocked',

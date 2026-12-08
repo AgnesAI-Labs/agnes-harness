@@ -1,6 +1,10 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { type AdminSurfaceAction, createAdminSurface } from '@agnes/daemon/packages'
 import type {
+  AdditiveUiApproveParams,
+  AdditiveUiConfirmParams,
+  AdditiveUiPreviewParams,
+  AdditiveUiRevokeParams,
   AdminSessionSelection,
   ChildEnginesSaveParams,
   ClientModuleEffectCallParams,
@@ -225,6 +229,16 @@ export function localPackageAdmin(
           '_agnes/v1/applications.clear',
           params as import('@agnes/protocol').ApplicationClearParams,
         )
+      case 'additive-ui/preview':
+        return client.request('_agnes/v1/additiveUi.preview', params as AdditiveUiPreviewParams)
+      case 'additive-ui/confirm':
+        return client.request('_agnes/v1/additiveUi.confirm', params as AdditiveUiConfirmParams)
+      case 'additive-ui/approve':
+        return client.request('_agnes/v1/additiveUi.approve', params as AdditiveUiApproveParams)
+      case 'additive-ui/list':
+        return client.request('_agnes/v1/additiveUi.list', params as PackageListParams)
+      case 'additive-ui/revoke':
+        return client.request('_agnes/v1/additiveUi.revoke', params as AdditiveUiRevokeParams)
       case 'skins/select':
         return client.request('_agnes/v1/skins.select', params as SkinSelectParams)
       case 'candidates/list':
@@ -672,6 +686,7 @@ export function localPackageAdmin(
             rowId: body.rowId,
             sessionId: body.sessionId,
             service: body.service,
+            ...(body.bindingDigest === undefined ? {} : { bindingDigest: body.bindingDigest }),
             input: cleanValue(body.input ?? {}),
           }
         : undefined
@@ -752,6 +767,7 @@ export function localPackageAdmin(
             sessionId: body.sessionId,
             service: body.service,
             commandId: body.commandId,
+            ...(body.bindingDigest === undefined ? {} : { bindingDigest: body.bindingDigest }),
             input: cleanValue(body.input ?? {}),
           }
         : undefined

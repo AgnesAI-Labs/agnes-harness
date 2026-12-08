@@ -2,12 +2,13 @@ import { randomUUID } from 'node:crypto'
 import type { InstalledInventory, InstalledPackage } from '@agnes/package-manager'
 import {
   type ClientContribution,
+  type ClientModuleListAdditiveResult,
   type ClientModuleListResult,
   type ClientModuleRosterRow,
   jcs,
 } from '@agnes/protocol'
 
-import type { PresentationGrant } from './client-admission.js'
+import { admissionDigest, type PresentationGrant } from './client-admission.js'
 import { clientRoleBindings } from './role-selection.js'
 
 export type ClientRegistryPackage = Pick<
@@ -50,8 +51,13 @@ export async function contributionProjection(
   moduleName = owner,
   grants?: readonly PresentationGrant[],
   choices: readonly PresentationGrant[] = [],
+  additivePages?: readonly string[],
 ): Promise<Partial<ClientModuleRosterRow>> {
-  const roles = grants ? [...new Set(grants.flatMap((grant) => grant.roles))] : client.presentationRoles
+  const roles = additivePages
+    ? undefined
+    : grants
+      ? [...new Set(grants.flatMap((grant) => grant.roles))]
+      : client.presentationRoles
   const pages = grants && new Set(grants.flatMap((grant) => grant.pages))
   const installed = roles?.length
     ? context.inventory?.packages.find((candidate) => candidate.id === row.id)
@@ -82,7 +88,7 @@ export async function contributionProjection(
     }
   }
   return {
-    ...(!pages || (row.entry.metadata?.pageEntry !== undefined && pages.has(row.entry.metadata.pageEntry))
+    ...(!additivePages && (!pages || (row.entry.metadata?.pageEntry !== undefined && pages.has(row.entry.metadata.pageEntry)))
       ? {
           ...(row.entry.metadata?.exampleOf ? { exampleOf: row.entry.metadata.exampleOf } : {}),
           ...(row.entry.metadata?.pageEntry ? { pageEntry: row.entry.metadata.pageEntry } : {}),
@@ -100,17 +106,99 @@ export async function contributionProjection(
       activationId: activationId ?? integrity,
       availability: 'active',
     },
-    ...(client.homeEntries
-      ? { homeEntries: client.homeEntries.filter((page) => !pages || pages.has(page.id)) }
-      : {}),
-    ...(client.examplePages
+    ...(additivePages
+      ? {
+          homeEntries: additivePages.flatMap((id) => {
+            const page = client.homeEntries?.find((page) => page.id === id)
+            return page ? [page] : []
+          }),
+        }
+      : client.homeEntries
+        ? { homeEntries: client.homeEntries.filter((page) => !pages || pages.has(page.id)) }
+        : {}),
+    ...(!additivePages && client.examplePages
       ? { examplePages: client.examplePages.filter((page) => !pages || pages.has(page)) }
       : {}),
   }
 }
 
+type RowDeclarationIdentity = Readonly<{
+  moduleName: string
+  legacyRowIds?: readonly string[]
+}>
+type CanonicalRowDeclaration = RowDeclarationIdentity & Readonly<{ rowId: string }>
+
+type RowAliasMigration = Readonly<{
+  aliases: Readonly<Record<string, string>>
+  ambiguous: readonly string[]
+}>
+
+/**
+ * Derive row migrations from persisted declarations and the next verified declaration set.
+ * Entry/style paths are deliberately absent: changing an asset path keeps the same row. A
+ * module-name match is only accepted when it is unique; explicit legacyRowIds are stricter and
+ * are also usable when the old declaration was written by a daemon that did not persist metadata.
+ */
+export function migrateRowAliases(
+  previous: Readonly<Record<string, RowDeclarationIdentity>> | undefined,
+  next: readonly CanonicalRowDeclaration[],
+  existing: Readonly<Record<string, string>> | undefined,
+): RowAliasMigration {
+  const nextByRow = new Map(next.map((item) => [item.rowId, item]))
+  const candidates = new Map<string, Set<string>>()
+  const addCandidate = (oldRowId: string, canonicalRowId: string): void => {
+    if (oldRowId === canonicalRowId) return
+    const values = candidates.get(oldRowId) ?? new Set<string>()
+    values.add(canonicalRowId)
+    candidates.set(oldRowId, values)
+  }
+  for (const item of next) for (const oldRowId of item.legacyRowIds ?? []) addCandidate(oldRowId, item.rowId)
+  for (const [oldRowId, old] of Object.entries(previous ?? {})) {
+    for (const item of next) {
+      if (old.moduleName === item.moduleName) addCandidate(oldRowId, item.rowId)
+    }
+  }
+
+  const aliases = new Map<string, string>()
+  const ambiguous = new Set<string>()
+  const assignAlias = (oldRowId: string, canonicalRowId: string): void => {
+    if (ambiguous.has(oldRowId)) return
+    const previousTarget = aliases.get(oldRowId)
+    if (previousTarget !== undefined && previousTarget !== canonicalRowId) {
+      aliases.delete(oldRowId)
+      ambiguous.add(oldRowId)
+      return
+    }
+    aliases.set(oldRowId, canonicalRowId)
+  }
+  for (const [oldRowId, values] of candidates) {
+    if (values.size === 1) assignAlias(oldRowId, [...values][0] as string)
+    else ambiguous.add(oldRowId)
+  }
+
+  // Carry forward persisted aliases across one more canonical-id change, but only when the
+  // resulting target is present in this roster. Stale history is intentionally not published.
+  for (const [oldRowId, targetRowId] of Object.entries(existing ?? {})) {
+    let target = targetRowId
+    const seen = new Set<string>()
+    while (!nextByRow.has(target) && aliases.has(target) && !seen.has(target)) {
+      seen.add(target)
+      target = aliases.get(target) as string
+    }
+    if (nextByRow.has(target) && oldRowId !== target) assignAlias(oldRowId, target)
+  }
+
+  return {
+    aliases: Object.fromEntries([...aliases].sort(([left], [right]) => left.localeCompare(right))),
+    ambiguous: [...ambiguous].sort(),
+  }
+}
+
 export function historicalContribution(row: ClientModuleRosterRow): boolean {
-  return row.rendererDataUrl !== undefined || row.binding?.lifetime === 'session'
+  return (
+    row.documentAdmission?.kind !== 'approved-additive' &&
+    (row.rendererDataUrl !== undefined || row.binding?.lifetime === 'session')
+  )
 }
 
 export function modulesForContributionRows(
@@ -120,22 +208,67 @@ export function modulesForContributionRows(
   return modules.filter((module) => {
     const rowId = module.rowId ?? `web:${module.packageId}`
     return rows.some(
-      (row) => row.rowId === rowId && row.packageId === module.packageId && row.revision === module.revision,
+      (row) =>
+        row.documentAdmission?.kind !== 'approved-additive' &&
+        row.rowId === rowId &&
+        row.packageId === module.packageId &&
+        row.revision === module.revision,
     )
   })
 }
 
-export function combineContributionRosters(
-  current: ClientModuleListResult,
-  selected: ClientModuleListResult,
-): ClientModuleListResult {
-  const profileRows = (current.rows ?? []).filter(
-    (row) => row.binding?.lifetime === 'profile' && !row.rendererDataUrl,
+export function rosterRevision({
+  modules,
+  statuses,
+  rows,
+  rowAliases,
+  presentationAuthority,
+  additiveAuthority,
+}: Pick<
+  ClientModuleListAdditiveResult,
+  'modules' | 'statuses' | 'rows' | 'rowAliases' | 'presentationAuthority' | 'additiveAuthority'
+>): string {
+  return `sha256-${admissionDigest({
+    modules,
+    statuses,
+    rows,
+    rowAliases: rowAliases ?? {},
+    ...(presentationAuthority === undefined ? {} : { presentationAuthority }),
+    ...(additiveAuthority === undefined ? {} : { additiveAuthority }),
+  })}`
+}
+
+export function withRosterRows(
+  roster: ClientModuleListAdditiveResult,
+  rows: ClientModuleListAdditiveResult['rows'],
+): ClientModuleListAdditiveResult {
+  const aliasTargets = new Set(
+    rows.filter((row) => row.documentAdmission?.kind !== 'approved-additive').map((row) => row.rowId),
   )
-  const historicalRows = (selected.rows ?? [])
+  const rowAliases = Object.fromEntries(
+    Object.entries(roster.rowAliases ?? {}).filter(
+      ([, target]) => typeof target === 'string' && aliasTargets.has(target),
+    ),
+  )
+  const { rowAliases: _aliases, ...previous } = roster
+  const selected = {
+    ...previous,
+    rows,
+    modules: modulesForContributionRows(roster.modules, rows),
+    ...(Object.keys(rowAliases).length ? { rowAliases } : {}),
+  }
+  return { ...selected, revision: rosterRevision(selected) }
+}
+
+export function combineContributionRosters(
+  current: ClientModuleListAdditiveResult,
+  selected: ClientModuleListAdditiveResult,
+): ClientModuleListAdditiveResult {
+  const profileRows = current.rows.filter((row) => row.binding?.lifetime === 'profile' && !row.rendererDataUrl)
+  const historicalRows = selected.rows
     .filter((row) => historicalContribution(row) && !profileRows.some((active) => active.rowId === row.rowId))
     .map((row) => {
-      const active = current.rows?.find(
+      const active = current.rows.find(
         (candidate) => candidate.rowId === row.rowId && candidate.enabled && candidate.phase === 'ready',
       )
       return {
@@ -158,7 +291,8 @@ export function combineContributionRosters(
   const rowAliases = Object.fromEntries(
     Object.entries({ ...selected.rowAliases, ...current.rowAliases }).filter(
       ([source, target]) =>
-        !rows.some((row) => row.rowId === source) && rows.some((row) => row.rowId === target),
+        !rows.some((row) => row.rowId === source) &&
+        rows.some((row) => row.rowId === target && row.documentAdmission?.kind !== 'approved-additive'),
     ),
   )
   const result = {

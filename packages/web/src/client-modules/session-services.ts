@@ -4,7 +4,7 @@ import type { Translate } from '@agnes/web-conversation/presentation'
 
 export function clientSessionServices(t: Translate) {
   const call = async (
-    request: { rowId: string; sessionId: string; service: string; input: Record<string, unknown> },
+    request: { rowId: string; bindingDigest?: string; sessionId: string; service: string; input: Record<string, unknown> },
     options: { commandId: string } | { signal: AbortSignal },
   ) => {
     const commandId = 'commandId' in options ? options.commandId : undefined
@@ -34,8 +34,16 @@ export function clientSessionServices(t: Translate) {
     return body.output
   }
   const clientServiceCaller: ClientServiceCaller = (module, sessionId, service, input, signal) =>
-    call({ rowId: module.rowId ?? module.packageId, sessionId, service, input }, { signal })
+    call({
+      rowId: module.rowId ?? module.packageId,
+      ...(module.additiveUi ? { bindingDigest: module.additiveUi.bindingDigest } : {}),
+      sessionId, service, input,
+    }, { signal })
   const clientEffectCaller: ClientEffectCaller = (module, sessionId, service, commandId, input) =>
-    call({ rowId: module.rowId ?? module.packageId, sessionId, service, input }, { commandId })
+    call({
+      rowId: module.rowId ?? module.packageId,
+      ...(module.additiveUi ? { bindingDigest: module.additiveUi.bindingDigest } : {}),
+      sessionId, service, input,
+    }, { commandId })
   return { clientServiceCaller, clientEffectCaller }
 }

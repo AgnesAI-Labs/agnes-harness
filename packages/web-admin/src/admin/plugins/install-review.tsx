@@ -15,6 +15,7 @@ import {
 } from '@agnes/web-ui'
 import type { ReactNode } from 'react'
 import { PreviewTechnicalFacts } from './admin/confirms.js'
+import { AdditiveUiDisclosure } from './additive-ui-review.js'
 import { capabilityRequests } from './capability-review.js'
 import { PLUGIN_ADMIN_LOCALE_NAMESPACE, pluginAdminLocaleCatalog } from './locales/admin.js'
 import { McpRequirements } from './mcp-requirements.js'
@@ -192,7 +193,7 @@ export function PluginInstallReview({
   onReviewDependents?(): void
 }) {
   const { t: adminText, locale } = useUiText(ADMIN_LOCALE_NAMESPACE, adminLocaleCatalog)
-  const { preview, mode, current, combined, enables, enableAfter, busy, error } = review
+  const { preview, mode, current, combined, enables, enableAfter, busy, error, additiveUi } = review
   const description = resolvePluginMetadata(preview.metadata, locale)?.description?.trim()
   const describe = mode === 'install' ? mode : combined ? 'update-combined' : 'update-compatible'
   const action = combined
@@ -274,6 +275,13 @@ export function PluginInstallReview({
               )}
             </Banner>
           )}
+          {additiveUi && (
+            <AdditiveUiDisclosure
+              review={additiveUi.review}
+              profile={additiveUi.profile}
+              optIn={{ ...additiveUi, disabled: busy }}
+            />
+          )}
         </>
       }
       technical={<PreviewTechnicalFacts preview={preview} current={current} combined={combined} t={t} />}
@@ -296,7 +304,9 @@ export function PluginInstallReview({
             disabled={busy || blocked}
             onClick={() => onConfirm(enables)}
           >
-            {t(`preview.action.${action}`)}
+            {additiveUi?.checked
+              ? t(mode === 'install' ? 'additive.install' : 'additive.update')
+              : t(`preview.action.${action}`)}
           </Button>
         </>
       }

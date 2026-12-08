@@ -21,6 +21,7 @@ import {
   type PackageCatalogPage,
   type RpcError,
   RuntimeAdminSnapshot,
+  PACKAGE_ADDITIVE_UI_HEADER,
   rpcError,
   validateAgainst,
   validatePackageAdminCall,
@@ -36,7 +37,7 @@ import {
   SystemPromptSnapshot,
 } from '@agnes/protocol/gen/agnes-v1'
 
-import { type AdminDocsBackend, readPackageAdminContext, serveAdminDocs } from './admin-docs.js'
+import { type AdminDocsBackend, parseAdminDocsBody, readPackageAdminContext, serveAdminDocs } from './admin-docs.js'
 import { backendCause, invalidResponse, responseCause } from './admin-failure.js'
 import { validCatalogProjection } from './catalog-query.js'
 import { configurationFailureStatus, configurationReadOnly } from './permissions.js'
@@ -886,6 +887,7 @@ export function createAdminSurface(options: AdminSurfaceOptions) {
         return true
       }
       const action = url.pathname.slice(PREFIX.length)
+      const additiveRequested = request.headers[PACKAGE_ADDITIVE_UI_HEADER] === '1'
       if ((action === 'context' || action === 'overview') && request.method === 'GET') {
         if (action === 'overview' && !configuredPermissions.includes('packages.read')) {
           error(response, 403, 'E_ADMIN_PERMISSION', 'The admin permission does not allow this operation.')
@@ -897,6 +899,7 @@ export function createAdminSurface(options: AdminSurfaceOptions) {
           configuredContext,
           options,
           request.headers[PACKAGE_DOCS_CONTEXT_HEADER.toLowerCase()] === '1',
+          action === 'overview' && additiveRequested,
         )
         readOnly = context.readOnly
         if (!validatePackageAdminData('PackageAdminContext', context).ok) {
@@ -934,17 +937,12 @@ export function createAdminSurface(options: AdminSurfaceOptions) {
         let body = statusGet
           ? { profile: options.profile }
           : await (name === 'docs/get' ? readBody(request).catch(() => undefined) : readBody(request))
-        let docsConnectionEpoch: string | undefined
-        if (name === 'docs/get' && record(body)) {
-          const { docsConnectionEpoch: epoch, ...params } = body
-          if (typeof epoch === 'string' && /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}(?![\s\S])/.test(epoch)) {
-            docsConnectionEpoch = epoch
-            body = params
-          }
-        }
+        const docs = name === 'docs/get' ? parseAdminDocsBody(body) : undefined
+        if (docs) body = docs.params
         if (
           !record(body) ||
-          (name === 'docs/get' && docsConnectionEpoch === undefined) ||
+          'includeAdditiveUi' in body ||
+          (name === 'docs/get' && !docs) ||
           !validatePackageAdminCall(method, 'params', body).ok
         ) {
           error(response, 400, 'E_ADMIN_REQUEST', 'The admin parameters are not valid.')
@@ -967,9 +965,12 @@ export function createAdminSurface(options: AdminSurfaceOptions) {
           return true
         }
         if (name === 'docs/get') {
-          await serveAdminDocs(options.docs, body, docsConnectionEpoch, response, reply)
+          await serveAdminDocs(options.docs, body, docs?.epoch, response, reply)
           return true
         }
+        if (additiveRequested && (name === 'list' || name === 'operation/get') &&
+            (await options.backendFeatures?.())?.includes('packages.additive-ui.v1'))
+          body = { ...body, includeAdditiveUi: true }
         const result = await options.invoke(name, body)
         if (
           !validatePackageAdminCall(method, 'result', result).ok ||

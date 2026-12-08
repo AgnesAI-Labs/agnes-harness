@@ -93,7 +93,10 @@ export function createEndpoints(state: EndpointInput, lifetime: AssemblyLifetime
       ...(o.audit ? { audit: o.audit } : {}),
     })
     registerRuntimeVersion(ep, o.runtimeVersion, transport === 'unix')
-    registerPluginRuntimeIngress(ep, pool, transport)
+    const releasePluginIngress = registerPluginRuntimeIngress(
+      ep, pool, transport, o.profile.name, state.effectivePackageAdmin?.service, state.runtimeStore,
+    )
+    lifetime.own({ dispose: releasePluginIngress })
     registerSuperagentUpgrade(ep, transport, pool, state.registry, state.sessionOwnership, generations)
     ep.register('_agnes/v1/channels.catalog', async (_params, call) => {
       if (call.conn.authKind !== 'local' || call.conn.credentialKind !== 'local')
@@ -648,6 +651,7 @@ function registerAdminEndpoints(
           o.config.localWeb
           ? (effectivePackageAdmin.webAuthority ?? localWebSkinReadAuthority)
           : (effectivePackageAdmin.webAuthority ?? denyPackageAdminAuthority),
+      transport === 'unix',
     )
   registerSessionSelection(
     ep,
@@ -691,7 +695,16 @@ function registerAdminEndpoints(
       ? (resourceControl.unixAuthority ?? localResourceAuthority())
       : (resourceControl.webAuthority ?? denyResourceAuthority),
   )
-  registerProfileServices(ep, profilePorts.services, boundWakes, activationBarrier, requireSessionOwner(cx))
+  registerProfileServices(
+    ep, profilePorts.services, boundWakes, activationBarrier, requireSessionOwner(cx),
+    transport === 'unix'
+      ? (input) => {
+          const admin = effectivePackageAdmin?.service
+          if (!admin?.authorizeAdditiveClient) throw rpcError('CAPABILITY_DENIED')
+          return admin.authorizeAdditiveClient({ ...input, profile: o.profile.name })
+        }
+      : undefined,
+  )
   registerManagedWorkspaceGrants(
     ep,
     transport === 'unix'

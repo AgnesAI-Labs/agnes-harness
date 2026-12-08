@@ -4,16 +4,21 @@ import { join } from 'node:path'
 import { setImmediate } from 'node:timers/promises'
 import type { InstalledInventory, InstalledPackage, PackageManager } from '@agnes/package-manager'
 import * as packageManager from '@agnes/package-manager'
+import { buildRuntimeTarget, createPluginRow, encodeRuntimeTargetArtifact } from '@agnes/plugin-runtime/host'
 import {
   type ClientContribution,
   type PluginUiEntryDeclaration,
+  projectAdditiveClientModuleRows,
   projectClientModuleRows,
   validatePackageAdminCall,
   validatePackageAdminData,
 } from '@agnes/protocol'
 import { UI_COMPONENT_MODULE_BYTES } from '@agnes/protocol/intelligent-ui'
 import { afterEach, expect, it, vi } from 'vitest'
+import type { AdditiveUiGrant, AdditiveUiObservation } from '../src/packages/additive-ui.js'
 import { admissionDigest } from '../src/packages/client-admission.js'
+import { additiveUiClientClosure } from '../src/packages/client-module-snapshots.js'
+import type { PackageActivationObservation } from '../src/packages/handler.js'
 import { type ClientModulesChanged, createClientModuleRegistry } from '../src/packages/client-modules.js'
 import { createPackageAdminService } from '../src/packages/handler.js'
 import { FilePackageOperationStore } from '../src/packages/operations.js'
@@ -83,6 +88,356 @@ async function fixture(
   const inventory = { profile, hash: 'a', packages: [row] }
   return { root, row, inventory }
 }
+
+it('binds additive roster rows and bytes to the exact current client, profile and approval instance', async () => {
+  const client: ClientContribution = {
+    id: 'additive',
+    supportsAdditiveUi: true,
+    lifetime: 'profile',
+    entry: './entry.js',
+    styles: ['./style.css'],
+    homeEntries: [
+      { id: 'second', placement: 'primary' },
+      { id: 'first', placement: 'primary' },
+    ],
+    services: ['panel.read'],
+    streams: ['panel.events'],
+    requiresBackendRows: ['ext:acme/dependency'],
+  }
+  const sibling: ClientContribution = { id: 'existing', lifetime: 'profile', entry: './other.js' }
+  const fixtureData = await fixture([])
+  const { root } = fixtureData
+  const { directory, entry, id, capabilityHash } = fixtureData.row
+  if (!directory || !entry.treeIntegrity) throw new Error('Missing fixture identity')
+  const source = { type: 'file' as const, ref: 'file:./panel.tgz' }
+  const descriptor = './agnes.client.json'
+  const approvedRowId = `web:${id}:additive`
+  const existingRowId = `web:${id}:existing`
+  const row: InstalledPackage = {
+    ...fixtureData.row,
+    entry: { ...entry, source, declaredCapabilities: { ui: true } },
+    contributions: [
+      {
+        kind: 'client',
+        id: 'plugin/0000000000000001',
+        rowId: 'ext:acme/additive',
+        path: descriptor,
+        client,
+        authoredClientFields: Object.keys(client),
+      },
+      {
+        kind: 'client',
+        id: 'plugin/0000000000000002',
+        rowId: 'ext:acme/existing',
+        path: descriptor,
+        client: sibling,
+      },
+    ],
+  }
+  const inventory = { ...fixtureData.inventory, packages: [row] }
+  const closureDigest = await additiveUiClientClosure(directory, descriptor, client)
+  if (!closureDigest) throw new Error('Missing fixture closure')
+  const grant: AdditiveUiGrant = {
+    approvalId: '810f4709-2883-4b78-8180-44e16f507e59',
+    packageId: id,
+    moduleClientId: 'additive',
+    rowId: approvedRowId,
+    version: entry.version,
+    source,
+    integrity: entry.integrity,
+    treeIntegrity: entry.treeIntegrity,
+    capabilityHash,
+    declarationDigest: admissionDigest(client),
+    closureDigest,
+    approvedAt: '2026-12-08T12:00:00.000Z',
+    pages: ['first', 'second'],
+  }
+  let approved: AdditiveUiGrant | undefined = grant
+  let authority: 'available' | 'initial' | 'final' = 'available'
+  let presentationRevision = 1
+  let adoptAdditiveClient = false
+  let actualVersion = entry.version
+  let actual: PackageActivationObservation['actual'] = 'running'
+  const ownerRow = 'ext:acme/additive'
+  const dependencyRow = 'ext:acme/dependency'
+  const target = encodeRuntimeTargetArtifact(buildRuntimeTarget({
+    rows: [
+      [approvedRowId, 'client'],
+      [existingRowId, 'client'],
+      [ownerRow, 'main'],
+      ['ext:acme/existing', 'other'],
+      [dependencyRow, 'dependency'],
+    ].map(([rowId, mount]) => createPluginRow({
+      id: rowId ?? '',
+      plugin: `${id}@${entry.integrity}/${mount}`,
+      snapshotDigest: entry.integrity,
+      entryRevision: entry.integrity,
+      exportName: mount ?? '',
+      extrasRevision: 'none',
+      mountRevision: mount === 'client' ? 'host-web-row:v1' : 'host-ordinary-row:v1',
+      runtime: 'in-process',
+    })),
+    resources: { mcp: [], skills: {} },
+    resourceRevision: 'a'.repeat(64),
+    compositeRevision: 'b'.repeat(64),
+  }))
+  const runningRows = new Set([ownerRow, dependencyRow])
+  let activeBackendRows: ReadonlySet<string> | undefined = runningRows
+  const registryOptions = {
+    runtimeArtifacts: () => ({
+      desired: target, lastGood: target, activeBackendRows: runningRows,
+    }),
+    activeProfileBackendRows: async () => activeBackendRows,
+  }
+  const registry = createClientModuleRegistry({
+    ...registryOptions,
+    snapshotDirectory: (_profile, dir) => join(dir, 'snapshots'),
+  })
+  const legacy = {
+    profile: inventory.profile,
+    profileDirectory: root,
+    inventory,
+    actual: async () => ({ actual, actualIntegrity: entry.integrity, actualVersion }),
+    refreshInventory: async () => inventory,
+    presentation: async () => ({
+      revision: presentationRevision,
+      grants: [
+        {
+          packageId: id,
+          clientId: 'existing',
+          rowId: existingRowId,
+          declarationDigest: admissionDigest(sibling),
+          consent: 'existing',
+          roles: [],
+          pages: [],
+        },
+        ...(adoptAdditiveClient
+          ? [
+              {
+                packageId: id,
+                clientId: grant.moduleClientId,
+                rowId: approvedRowId,
+                declarationDigest: grant.declarationDigest,
+                consent: 'application',
+                roles: [],
+                pages: grant.pages,
+              },
+            ]
+          : []),
+      ],
+      current: async () => true,
+    }),
+  }
+  const input = {
+    ...legacy,
+    additive: async (): Promise<AdditiveUiObservation> => {
+      if (authority === 'initial') return { kind: 'unavailable' }
+      const current = approved
+      return {
+        kind: 'available',
+        profile: inventory.profile,
+        approvals: current ? [current] : [],
+        current: async () => {
+          if (authority === 'final') throw new Error('Approval storage read failed')
+          return approved === current
+        },
+      }
+    },
+  }
+  const read = (path: string, scope = input, purpose: 'document' | 'isolated-component' = 'document') =>
+    registry.read({ ...scope, path, purpose })
+  const bytes = (text: string) => ({ found: true, base64: Buffer.from(text).toString('base64') })
+  const absent = { found: false }
+  const notices: ClientModulesChanged[] = []
+  try {
+    const original = await registry.list(legacy)
+    expect(original.rows.map((row) => row.rowId)).toEqual([existingRowId])
+    const originalProjected = projectClientModuleRows(original)
+    const admitted = projectAdditiveClientModuleRows(await registry.list(input))
+    const scoped = admitted.rows.find((item) => item.rowId === approvedRowId)
+    expect(scoped).toMatchObject({
+      documentAdmission: {
+        kind: 'approved-additive',
+        bindingDigest: expect.stringMatching(/^[a-f0-9]{64}$/),
+        approvedAt: grant.approvedAt,
+      },
+      homeEntries: [{ id: 'first', placement: 'primary' }, { id: 'second', placement: 'primary' }],
+      services: ['panel.read'],
+      streams: ['panel.events'],
+    })
+    expect(admitted.rows.map((row) => row.rowId).sort()).toEqual([approvedRowId, existingRowId])
+    expect(admitted.modules).toEqual(originalProjected.modules)
+    expect(projectClientModuleRows(admitted).rows).toEqual(originalProjected.rows)
+    expect((await registry.list(legacy)).revision).toBe(original.revision)
+    if (!scoped?.entryUrl || !scoped.styleUrls?.[0]) throw new Error('Missing additive URLs')
+    const asset = scoped.entryUrl
+    const css = scoped.styleUrls[0]
+    expect(asset).toMatch(/^\/plugins\/_additive\/@acme\/panel\/[a-f0-9]{64}\/entry\.js$/)
+    expect(await read(asset)).toEqual(bytes('export { shared } from "./shared.js"'))
+    expect(await read(css)).toEqual(bytes('.page { color: red }'))
+    const relative = (leaf: string) => new URL(leaf, `https://example.invalid${asset}`).pathname
+    expect(await read(relative('./shared.js'))).toEqual(bytes('export const shared = true'))
+    expect(await read(relative('./other.js'))).toEqual(absent)
+    expect(await read(`/plugins/${id}/${entry.integrity}/entry.js`)).toEqual(absent)
+    expect(await registry.read({ ...legacy, path: asset, purpose: 'document' })).toEqual(absent)
+    expect(await read(asset, input, 'isolated-component')).toEqual(absent)
+    const otherProfile = 'another-profile'
+    const otherInventory = { ...inventory, profile: otherProfile }
+    const other = {
+      ...input,
+      profile: otherProfile,
+      profileDirectory: join(root, 'other-profile'),
+      inventory: otherInventory,
+      refreshInventory: async () => otherInventory,
+    }
+    expect((await registry.list(other)).rows.map((row) => row.rowId)).toEqual([existingRowId])
+    expect(await read(asset, other)).toEqual(absent)
+
+    presentationRevision++
+    const updated = (await registry.list(input)).rows.find((row) => row.rowId === approvedRowId)
+    expect(updated?.documentAdmission).toEqual(scoped.documentAdmission)
+    expect(updated?.entryUrl).toBe(asset)
+    expect(await read(asset)).toEqual(bytes('export { shared } from "./shared.js"'))
+    adoptAdditiveClient = true
+    presentationRevision++
+    const adopted = (await registry.list(input)).rows.find((row) => row.rowId === approvedRowId)
+    expect(adopted?.documentAdmission?.kind).toBe('approved-presentation')
+    expect(adopted?.entryUrl).toBe(`/plugins/${id}/${entry.integrity}/entry.js`)
+    expect(await read(asset)).toEqual(absent)
+    adoptAdditiveClient = false
+    presentationRevision++
+    expect((await registry.list(input)).rows.find((row) => row.rowId === approvedRowId)?.entryUrl).toBe(asset)
+    for (const state of ['starting', 'unavailable', 'running'] as const) {
+      actual = state
+      if (state === 'running') activeBackendRows = undefined
+      expect(await read(asset)).toEqual(absent)
+      const paused = await registry.list(input)
+      expect(paused.additiveAuthority).toBe('unavailable')
+      expect(paused.rows.map((row) => row.rowId)).toEqual([existingRowId])
+      actual = 'running'
+      activeBackendRows = runningRows
+      expect((await registry.list(input)).rows.find((row) => row.rowId === approvedRowId)?.documentAdmission)
+        .toEqual(scoped.documentAdmission)
+      expect(await read(asset)).toEqual(bytes('export { shared } from "./shared.js"'))
+    }
+    for (const inactive of [ownerRow, dependencyRow]) {
+      activeBackendRows = new Set([...runningRows].filter((row) => row !== inactive))
+      expect(await read(asset)).toEqual(absent)
+      const refused = await registry.list(input)
+      expect(refused).not.toHaveProperty('additiveAuthority')
+      expect(refused.rows.map((row) => row.rowId)).toEqual([existingRowId])
+    }
+    activeBackendRows = runningRows
+    expect((await registry.list(input)).rows.find((row) => row.rowId === approvedRowId)?.entryUrl).toBe(asset)
+    const legacyRevision = (await registry.list(legacy)).revision
+    registry.subscribe((event) => notices.push(event))
+    for (const phase of ['initial', 'final'] as const) {
+      authority = phase
+      const paused = await registry.refresh(input, 'inventory', '@acme/unrelated')
+      expect(paused.additiveAuthority).toBe('unavailable')
+      expect(paused.rows.map((row) => row.rowId)).toEqual([existingRowId])
+      expect(notices.splice(0)).toEqual([
+        { profile: inventory.profile, reason: 'resources', revision: paused.revision },
+      ])
+      expect((await registry.list(input)).additiveAuthority).toBe('unavailable')
+      expect((await registry.list(legacy)).revision).toBe(legacyRevision)
+      expect(notices).toEqual([])
+      expect(await read(asset)).toEqual(absent)
+      authority = 'available'
+      expect((await registry.list(input)).rows.find((row) => row.rowId === approvedRowId)?.entryUrl).toBe(asset)
+      notices.length = 0
+    }
+    for (const mismatch of [
+      { closureDigest: `sha256-${'b'.repeat(64)}` },
+      { rowId: existingRowId },
+      { source: { type: 'file' as const, ref: 'file:./another-archive.tgz' } },
+    ]) {
+      approved = { ...grant, ...mismatch }
+      expect((await registry.list(input)).rows.map((row) => row.rowId)).toEqual([existingRowId])
+      expect(await read(asset)).toEqual(absent)
+    }
+    approved = grant
+    actualVersion = '2.0.0'
+    expect((await registry.list(input)).rows.map((row) => row.rowId)).toEqual([existingRowId])
+    actualVersion = entry.version
+    expect((await registry.list(input)).rows.find((row) => row.rowId === approvedRowId)?.entryUrl).toBe(asset)
+
+    const atFreshInventory = deferred()
+    const finishInventory = deferred()
+    const pending = read(asset, {
+      ...input,
+      refreshInventory: async () => {
+        atFreshInventory.resolve()
+        await finishInventory.promise
+        return inventory
+      },
+    })
+    try {
+      await Promise.race([
+        atFreshInventory.promise,
+        pending.then(() => {
+          throw new Error('Published additive bytes settled without a fresh observation')
+        }),
+      ])
+      approved = undefined
+    } finally {
+      finishInventory.resolve()
+    }
+    expect(await pending).toEqual(absent)
+    notices.length = 0
+    const revoked = await registry.refresh(input, 'resources', id)
+    expect(revoked).not.toHaveProperty('additiveAuthority')
+    expect(revoked.rows.map((row) => row.rowId)).toEqual([existingRowId])
+    expect(notices).toEqual([{
+      profile: inventory.profile,
+      packageId: id,
+      reason: 'resources',
+      revision: revoked.revision,
+    }])
+    expect(await read(css)).toEqual(absent)
+    approved = { ...grant, approvalId: '884abd8f-3f86-49dc-955b-ba295fc8c3bc' }
+    const reapproved = (await registry.list(input)).rows.find((row) => row.rowId === approvedRowId)?.entryUrl
+    expect(reapproved).toBeDefined()
+    if (!reapproved) throw new Error('Missing reapproval URL')
+    expect(reapproved).not.toBe(asset)
+    expect(await read(asset)).toEqual(absent)
+    expect(await read(reapproved)).toEqual(bytes('export { shared } from "./shared.js"'))
+
+    const siblingSource = 'export const sibling = true'
+    const siblingUrl = `/plugins/${id}/${entry.integrity}/other.js`
+    for (const warm of [true, false]) {
+      const quotaRegistry = createClientModuleRegistry({
+        ...registryOptions,
+        snapshotDirectory: () => join(root, warm ? 'warm-quota' : 'cold-quota'),
+        quotaBytes: Buffer.byteLength(siblingSource),
+      })
+      try {
+        const legacyReady = warm ? await quotaRegistry.list(legacy) : undefined
+        if (legacyReady) expect(legacyReady.rows.map((item) => item.rowId)).toEqual([existingRowId])
+        for (let attempt = 0; attempt < 2; attempt++) {
+          const limited = projectAdditiveClientModuleRows(await quotaRegistry.list(input))
+          expect(limited).toMatchObject({
+            additiveAuthority: 'unavailable',
+            rows: [{ rowId: existingRowId, entryUrl: siblingUrl }],
+            modules: [{ rowId: existingRowId, entryUrl: siblingUrl }],
+          })
+          expect(limited.statuses).toContainEqual(
+            expect.objectContaining({ packageId: id, state: 'blocked', reason: 'snapshot-quota-exceeded' }),
+          )
+          if (legacyReady) expect(limited.rows).toEqual(projectClientModuleRows(legacyReady).rows)
+          expect(await quotaRegistry.read({ ...input, path: siblingUrl, purpose: 'document' })).toEqual(
+            bytes(siblingSource),
+          )
+          expect(await quotaRegistry.read({ ...input, path: reapproved, purpose: 'document' })).toEqual(absent)
+        }
+      } finally {
+        quotaRegistry.close()
+      }
+    }
+  } finally {
+    registry.close()
+  }
+})
 
 it('serves only the consented client closure, and accepts renderer source only as its exact data leaf', async () => {
   const approved: ClientContribution = {

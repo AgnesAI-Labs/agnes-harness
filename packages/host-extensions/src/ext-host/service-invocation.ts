@@ -30,6 +30,12 @@ export interface ServiceAuthority {
  * intentionally not part of ExtensionCallParams: a wire caller may name commandId, but cannot mint
  * the matching trusted admission. */
 export type ServiceEffectAdmission = Readonly<{ commandId: string }>
+export type ServiceDispatchGuard = (
+  entry: Pick<ServiceRegistration, 'owner' | 'packageId' | 'integrity'> & {
+    capability: Pick<ServiceRegistration['capability'], 'name'>
+  },
+  source: string,
+) => void
 export type ServiceInspection = Readonly<{ kind: 'query' | 'effect' }>
 export type PreparedServiceInvocation = Readonly<{
   params: ExtensionCallParams
@@ -93,7 +99,7 @@ export function serviceInvoker(deps: ServiceInvocationDeps) {
     mode:
       | Readonly<{ kind: 'inspect' }>
       | Readonly<{ kind: 'control'; operationId: string }>
-      | Readonly<{ kind: 'call'; admission?: ServiceEffectAdmission }> = {
+      | Readonly<{ kind: 'call'; admission?: ServiceEffectAdmission; guard?: ServiceDispatchGuard }> = {
       kind: 'call',
     },
   ): Promise<ExtensionCallResult | ServiceInspection | ReturnType<typeof controls.authorize>> => {
@@ -207,6 +213,11 @@ export function serviceInvoker(deps: ServiceInvocationDeps) {
         workspace,
       )
       alive()
+      try {
+        mode.guard?.(entry, source.source)
+      } catch {
+        throw fail('CAPABILITY_DENIED')
+      }
       entry.consume()
       admitted = true
       const value = await entry.handler(input.value, context)
@@ -282,10 +293,12 @@ export function serviceInvoker(deps: ServiceInvocationDeps) {
       workspace: WorkspaceInvocationView,
       signal?: AbortSignal,
       admission?: ServiceEffectAdmission,
+      guard?: ServiceDispatchGuard,
     ): Promise<ExtensionCallResult> =>
       invoke(prepared, credential, workspace, signal, {
         kind: 'call',
         ...(admission ? { admission } : {}),
+        ...(guard ? { guard } : {}),
       }) as Promise<ExtensionCallResult>,
     inspectPrepared: (
       prepared: PreparedServiceInvocation,
@@ -300,12 +313,14 @@ export function serviceInvoker(deps: ServiceInvocationDeps) {
       workspace: WorkspaceInvocationView,
       signal?: AbortSignal,
       admission?: ServiceEffectAdmission,
+      guard?: ServiceDispatchGuard,
     ): Promise<ExtensionCallResult> =>
       Promise.resolve().then(
         () =>
           invoke(prepare(params), credential, workspace, signal, {
             kind: 'call',
             ...(admission ? { admission } : {}),
+            ...(guard ? { guard } : {}),
           }) as Promise<ExtensionCallResult>,
       ),
     inspect: (

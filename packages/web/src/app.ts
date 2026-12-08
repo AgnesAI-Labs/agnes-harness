@@ -752,13 +752,15 @@ const clientModules = await startClientModules({
     ...clientRoster.presentation,
   },
   claim: clientRoster.claim,
-  clientProfileCaller: async (module, service, input, options) => {
+  clientProfileCaller: async (module, service, input, options, signal) => {
     const response = await fetch('/api/client-modules/profile', {
       method: 'POST',
       credentials: 'same-origin',
+      ...(signal ? { signal } : {}),
       headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
       body: JSON.stringify({
         rowId: module.rowId ?? module.packageId,
+        ...(module.additiveUi ? { bindingDigest: module.additiveUi.bindingDigest } : {}),
         service,
         ...(input === undefined ? {} : { input }),
         ...options,
@@ -1577,7 +1579,10 @@ function setConnection(value: 'connecting' | 'connected' | 'reconnecting' | 'clo
   if (!connected) pluginUiConnection.disconnect()
   skinConnectionChanged?.(connected)
   // Revalidate UI authority on recovery even if model or session catalog refreshes fail.
-  if (clientRoster.setOnline(connected)) scheduleClientRosterRead()
+  if (clientRoster.setOnline(connected)) {
+    if (!connected) clientModules.reconciler.suspendAdditive()
+    scheduleClientRosterRead()
+  }
   const currentSessionId = clientModules.session.sessionId
   if (currentSessionId && clientModules.session.readiness.getSnapshot().status !== 'history-only')
     clientModules.session.setReadiness(

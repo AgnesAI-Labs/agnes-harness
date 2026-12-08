@@ -1,5 +1,6 @@
-import type { ApplicationState } from '@agnes/protocol'
+import type { AdditiveUiApproval, ApplicationState } from '@agnes/protocol'
 import { PluginAdminApi } from '@agnes/web-admin/admin/plugins/api'
+import { ADMIN_FEATURES, hasFeature } from '@agnes/web-admin/admin/plugins/types'
 import {
   Button,
   createRegionRenderer,
@@ -21,12 +22,6 @@ const text = (en: string, cn: string) => (zh ? cn : en)
 
 type Read = { api: PluginAdminApi; state: ApplicationState }
 
-/** One backend read behind the first load, the retry after a read failure and the re-read after a conflict. */
-async function read(): Promise<Read> {
-  const api = new PluginAdminApi(await PluginAdminApi.context())
-  return { api, state: await api.application() }
-}
-
 function statusTag(state: ApplicationState): { tone: SettingsTagTone; label: string } {
   if (state.status === 'active') return { tone: 'ok', label: text('In use', '使用中') }
   if (state.status === 'host') return { tone: 'muted', label: text('Official interface', '宿主界面') }
@@ -47,6 +42,7 @@ function hasNothingToClear(state: ApplicationState): boolean {
  * visible, and the fallback command stays outside the card: it is the exit when the backend is gone.
  */
 export function Recovery() {
+  const [additiveApi, setAdditiveApi] = useState<PluginAdminApi>()
   const [snapshot, setSnapshot] = useState<Read>()
   const [reading, setReading] = useState(true)
   const [readError, setReadError] = useState('')
@@ -64,7 +60,11 @@ export function Recovery() {
     setReading(true)
     setReadError('')
     try {
-      const next = await read()
+      const context = await PluginAdminApi.context()
+      const api = new PluginAdminApi(context)
+      if (!live.current) return
+      setAdditiveApi(hasFeature(context, ADMIN_FEATURES.additiveUi) ? api : undefined)
+      const next = { api, state: await api.application() }
       if (!live.current) return
       setSnapshot(next)
       setClearError('')
@@ -221,6 +221,8 @@ export function Recovery() {
           </div>
         </section>
 
+        {additiveApi && <AdditiveRecovery api={additiveApi} />}
+
         <section className="recovery-fallback">
           <h2>{text('If this page cannot load', '页面打不开时')}</h2>
           <p>{text('Run the same command from a terminal:', '在终端运行同一条命令：')}</p>
@@ -233,6 +235,104 @@ export function Recovery() {
         </section>
       </div>
     </main>
+  )
+}
+
+/** This target-only operation is independent of application and role recovery. */
+function AdditiveRecovery({ api }: { api: PluginAdminApi }) {
+  const [approvals, setApprovals] = useState<AdditiveUiApproval[]>()
+  const [reading, setReading] = useState(true)
+  const [pending, setPending] = useState<string>()
+  const [failed, setFailed] = useState(false)
+  const [revoked, setRevoked] = useState(false)
+  const instance = useRef<AbortController | undefined>(undefined)
+  const load = useCallback(async () => {
+    instance.current?.abort()
+    const current = new AbortController()
+    instance.current = current
+    setReading(true)
+    setFailed(false)
+    setPending(undefined)
+    setRevoked(false)
+    try {
+      const next = await api.listAdditiveUiApprovals()
+      if (!current.signal.aborted) setApprovals(next.approvals)
+    } catch {
+      if (!current.signal.aborted) {
+        setApprovals(undefined)
+        setFailed(true)
+      }
+    } finally {
+      if (!current.signal.aborted) setReading(false)
+    }
+  }, [api])
+  useEffect(() => {
+    void load()
+    return () => instance.current?.abort()
+  }, [load])
+  const revoke = async (approvalId: string) => {
+    const current = instance.current
+    setPending(approvalId)
+    setFailed(false)
+    setRevoked(false)
+    try {
+      const result = await api.revokeAdditiveUiApproval(approvalId)
+      if (current?.signal.aborted) return
+      if (!result.revoked) throw new Error('Approval no longer current')
+      setApprovals((items) => items?.filter((item) => item.approvalId !== approvalId))
+      setRevoked(true)
+    } catch {
+      if (!current?.signal.aborted) setFailed(true)
+    } finally {
+      if (!current?.signal.aborted) setPending(undefined)
+    }
+  }
+  return (
+    <section className="recovery-panel" aria-labelledby="recovery-additive-title">
+      <div className="recovery-panel-head">
+        <h2 id="recovery-additive-title">{text('Added plugin interfaces', '已添加的插件界面')}</h2>
+      </div>
+      <p className="recovery-note">
+        {text(
+          'Revoke only the chosen interface. The plugin, application and other interface choices stay as they are.',
+          '仅撤销选中的界面。插件、应用和其他界面选择保持不变。',
+        )}
+      </p>
+      {reading && <SettingsState tone="loading">{text('Reading approvals…', '正在读取批准记录…')}</SettingsState>}
+      {failed && (
+        <SettingsState tone="error">
+          {text('Could not verify the approval. Read its current status and try again.', '无法确认界面批准状态。请重新读取后重试。')}{' '}
+          <Button size="small" onClick={() => void load()}>{text('Read approvals again', '重新读取批准记录')}</Button>
+        </SettingsState>
+      )}
+      {revoked && (
+        <SettingsState tone="success">
+          {text('Plugin interface revoked.', '已撤销插件界面。')}{' '}
+          <a href="/">{text('Open a fresh workbench', '打开新的工作台页面')}</a>
+        </SettingsState>
+      )}
+      {approvals?.length === 0 && (
+        <p className="recovery-note">{text('No plugin interfaces have been approved.', '没有已批准的插件界面。')}</p>
+      )}
+      {!!approvals?.length && (
+        <SettingsGroup>
+          {approvals.map(({ approvalId, packageId, moduleClientId }) => (
+            <SettingsItem key={approvalId} label={packageId}>
+              <span>{moduleClientId}</span>{' '}
+              <Button
+                size="small"
+                disabled={reading || pending !== undefined || failed}
+                loading={pending === approvalId}
+                aria-label={text(`Revoke ${packageId} · ${moduleClientId}`, `撤销 ${packageId} · ${moduleClientId}`)}
+                onClick={() => void revoke(approvalId)}
+              >
+                {text('Revoke interface', '撤销界面')}
+              </Button>
+            </SettingsItem>
+          ))}
+        </SettingsGroup>
+      )}
+    </section>
   )
 }
 document.title = text('Application recovery · Agnes Harness', '应用恢复 · Agnes Harness')
