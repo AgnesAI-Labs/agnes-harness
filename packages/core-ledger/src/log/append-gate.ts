@@ -122,7 +122,7 @@ export function verifyAppendHistory(
   requireVerifiedHistory(log)
 }
 
-function requireVerifiedHistory(log: SessionLogImpl): void {
+export function requireVerifiedHistory(log: SessionLogImpl): void {
   log.sealCheck()
   if (log.isClosed || log.integrityStatus().state === 'stopped')
     throw new CoreError('E_CLOSED', 'session closed before history verification')
