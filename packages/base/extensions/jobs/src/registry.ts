@@ -62,7 +62,12 @@ const FOREGROUND_SETTLE_MS = 100
 /** How long a shell that said it is exiting is waited for: the Host lets go of held output after 1 s. */
 const EXITING_SETTLE_MS = 1_500
 const owner = (ctx: JobOwner) => `${ctx.session.key}\0${ctx.session.lane}`
-const copy = (job: Job) => ({ ...job.view })
+const copy = ({ view }: Job): ShellJobView => {
+  const open = view.code === null || view.detachedOutput === true
+  const incomplete = (stream: 'stdout' | 'stderr') =>
+    !view[stream].endsWith('\n') && (open || !!view.incompleteStreams?.[stream])
+  return { ...view, incompleteStreams: { stdout: incomplete('stdout'), stderr: incomplete('stderr') } }
+}
 
 /** One owner-scoped registry for every executable kind. Handles live until session/provider shutdown. */
 export class ShellJobs {

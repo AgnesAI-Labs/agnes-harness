@@ -101,6 +101,35 @@ describe('default durable production artifact projection', () => {
     expect(item.sessionOwnership.activateNew('session-a', 'owner-a')).toBe(true)
     expect(item.sessionOwnership.bindNew('session-b', 'owner-b')).toBe(true)
     expect(item.sessionOwnership.activateNew('session-b', 'owner-b')).toBe(true)
+    const signal = new AbortController().signal
+    const stale = { sessionId: 'session-a', laneId: 'main', ownerId: 'owner-a', artifact: item.artifact }
+    expect(
+      item.artifactAuthority.append(
+        { permission: 'append', sessionId: 'session-a', laneId: 'main', principalId: 'owner-a' },
+        stale,
+      ).ok,
+    ).toBe(true)
+    await item.composed.projection.observe(
+      'session-a',
+      {
+        ...header(item.artifact.sha256),
+        type: 'x/core/artifact.registered',
+        ignorable: true,
+        data: { artifact: { ...item.artifact, sha256: 'f'.repeat(64) } },
+      },
+      signal,
+    )
+    await expect(
+      item.composed.rpc.read(
+        { sessionId: 'session-a', laneId: 'main', artifact: item.artifact },
+        {
+          principalId: 'owner-a',
+          authKind: 'local',
+          sessionId: 'session-a',
+          laneId: 'main',
+        },
+      ),
+    ).resolves.toMatchObject({ ok: false, status: 404 })
     await item.composed.projection.observe(
       'session-a',
       header(item.artifact.sha256),
@@ -258,7 +287,21 @@ describe('default durable production artifact projection', () => {
         ],
       },
     }
-    const scan = (key: string) => async () => (key === childKey ? [childEvent as never] : [])
+    const registration = {
+      ...childEvent,
+      seq: 10,
+      id: '01J6ZM2Q3R4S5T6V7W8X9Y0Z10',
+      type: 'x/core/artifact.registered',
+      origin: 'system',
+      ignorable: true,
+      data: { artifact: item.artifact },
+    }
+    const scan = (key: string) => async (q: { fromSeq?: number; order?: string }) =>
+      key !== childKey
+        ? []
+        : q.order === 'desc' || q.fromSeq === 1
+          ? [registration as never]
+          : [childEvent as never]
     await expect(
       readChildSessionArtifactMedia({
         dataDir: item.dataDir,

@@ -372,7 +372,6 @@ describe('typed history read at open', () => {
       'user/message',
       'inbox',
       'request/header',
-      'tool/result',
       'x/core/artifact.registered',
       ...SESSION_REQUEST_EVENT_TYPES,
       ...RUN_PROGRESS_EVENT_TYPES,

@@ -23,26 +23,28 @@ const COMMAND_FAILED =
   'Command failed; inspect the output and current state, correct the command/arguments, then retry.'
 
 /** A job that reached its capture limit kept only the start of its output; the guard says so. */
-export const captured = (job: { truncated: boolean }) =>
-  job.truncated ? { captureLimitBytes: JOB_CAPTURE_LIMIT_BYTES, captureTailComplete: true } : {}
+export const captured = (job: { truncated: boolean; status: string }) => ({
+  ...(job.truncated ? { captureLimitBytes: JOB_CAPTURE_LIMIT_BYTES, captureTailComplete: true } : {}),
+  ...(job.status === 'running' ? { captureOpen: true } : {}),
+})
 
-export function commandOutput(job: {
-  stdout: string
-  stderr: string
-  truncated: boolean
-  incompleteStreams?: Partial<Record<'stdout' | 'stderr', boolean>>
-}) {
+export function commandOutput(
+  job: {
+    stdout: string
+    stderr: string
+    truncated: boolean
+    incompleteStreams?: Partial<Record<'stdout' | 'stderr', boolean>>
+    startsMidLine?: Partial<Record<'stdout' | 'stderr', boolean>>
+  },
+  markOpen = true,
+) {
   const stream = (key: 'stdout' | 'stderr') => {
-    const text = job[key]
-    if (
-      !job.truncated ||
-      !text ||
-      text.endsWith('\n') ||
-      (job.incompleteStreams && !job.incompleteStreams[key])
-    )
-      return text
+    if (!markOpen && !job.truncated) return job[key]
+    const marker = '[Incomplete captured line] '
+    const text = job.startsMidLine?.[key] && job[key] ? marker + job[key] : job[key]
+    if (!text || text.endsWith('\n') || !(job.incompleteStreams?.[key] ?? job.truncated)) return text
     const start = text.lastIndexOf('\n') + 1
-    return text.slice(0, start) + '[Incomplete captured line] ' + text.slice(start)
+    return text.startsWith(marker, start) ? text : text.slice(0, start) + marker + text.slice(start)
   }
   return stream('stdout') + (job.stderr ? '\n[stderr]\n' + stream('stderr') : '')
 }

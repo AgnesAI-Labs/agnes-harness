@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs'
+import { TypeCompiler } from '@sinclair/typebox/compiler'
 import { Value } from '@sinclair/typebox/value'
 import { describe, expect, it } from 'vitest'
 import * as M from '../gen/ts/model.js'
@@ -53,6 +54,25 @@ describe('model.json', () => {
       system: 'You are helpful.',
       messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }],
       tools: [],
+    }
+    for (const schema of Object.values(M)) {
+      if ('$ref' in schema) expect(() => TypeCompiler.Compile(schema)).not.toThrow()
+    }
+    for (const extra of [
+      {},
+      { resultPolicy: { volatility: 'immutable', rereadCost: 'cheap' } },
+      { resultPolicy: { volatility: 'invalid', rereadCost: 'cheap' } },
+    ]) {
+      const call = { toolUseId: 'id', name: 'read', args: {}, ordinal: 0, ...extra }
+      const ok = extra.resultPolicy?.volatility !== 'invalid'
+      expect(validateAgainst(M.ToolCall, call).ok).toBe(ok)
+      expect(validateAgainst(M.InferenceEvent, { type: 'toolcall_end', call, via: 'native' }).ok).toBe(ok)
+      expect(
+        validateAgainst(M.RequestBody, {
+          ...body,
+          messages: [{ role: 'assistant', content: [], toolCalls: [call] }],
+        }).ok,
+      ).toBe(ok)
     }
     expect(Value.Check(M.RequestBody, body)).toBe(true)
     const r = validateAgainst(M.RequestBody, { ...body, seams: {} })

@@ -69,6 +69,7 @@ export type GuardedOutput = {
 export type GuardOptions = {
   mime?: string
   collapse?: boolean
+  captureOpen?: boolean
   captureTailComplete?: boolean
   captureLimitBytes?: number
 }
@@ -236,6 +237,7 @@ type SourceGuard = ((
     original?: ToolResult['content']
     captureOnly?: boolean
     captureLimitBytes?: number
+    captureOpen?: boolean
     captureTailComplete?: boolean
     notice?: string
   },
@@ -251,6 +253,7 @@ async function typedText(guard: SourceGuard, text: string, opts: GuardOptions): 
   const lines = lineCount(text)
   const collapsed = opts.collapse ? collapseRepeatedLines(text, new Set(guard.evidenceFields)) : text
   const result = await guard([{ type: 'text', text: collapsed }], lines > OUTPUT_LIMITS.maxLines, {
+    ...(opts.captureOpen ? { captureOpen: true } : {}),
     ...(opts.captureLimitBytes === undefined
       ? {}
       : {
@@ -546,12 +549,14 @@ export async function guardedCommandResult(
   text: string,
   opts: {
     structured?: Record<string, unknown>
+    captureOpen?: boolean
     captureTailComplete?: boolean
     captureLimitBytes?: number
   } = {},
 ): Promise<ToolResult> {
   const g = await guardOutput(ctx, text, {
     collapse: true,
+    ...(opts.captureOpen ? { captureOpen: true } : {}),
     captureTailComplete: opts.captureTailComplete === true,
     ...(opts.captureLimitBytes === undefined ? {} : { captureLimitBytes: opts.captureLimitBytes }),
   })

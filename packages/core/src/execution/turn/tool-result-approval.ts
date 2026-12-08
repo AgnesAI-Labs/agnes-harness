@@ -2,10 +2,12 @@ import type { AuthDep, Bytes } from '@agnes/core-common/context-pipeline'
 import { sha256Hex } from '@agnes/core-common/request/hash'
 import type { EventInput } from '@agnes/core-common/types'
 import { retentionCost, toLedgerContent } from '@agnes/core-effects/effects/tool-result'
+import { scanPages } from '@agnes/core-ledger/log/scan-pages'
 import type { ToolResult } from '@agnes/extension-api'
 import type { ArtifactRef, ContentBlock } from '@agnes/protocol'
 import type { SessionImpl } from '../../step/session.js'
 import { approveReceiptArtifacts, reviewedArchive } from './context-artifact-approval.js'
+import { localDeliveryKeys, refIdentity } from './tool-artifacts.js'
 import { receiptAttempt } from './tool-result-records.js'
 import type { ToolSettlement } from './tool-settle.js'
 
@@ -13,7 +15,14 @@ type Approval = Awaited<ReturnType<typeof approveReceiptArtifacts>>
 type Selection = { text: string; bounds: Bytes }
 const denied: Selection = { text: '', bounds: [0, 0] }
 
-function permittedRanges(authored: Approval, maintenance?: Set<string>) {
+type Attempt = ReturnType<typeof receiptAttempt>
+function coversBusiness(state: Attempt, source: string, [lo, hi]: Bytes) {
+  if (hi <= lo || state?.maintenance?.has(source)) return false
+  const ranges = state?.businessRanges?.get(source)
+  return !ranges || ranges.some(([start, end]) => Math.max(start, lo) < Math.min(end, hi))
+}
+
+function permittedRanges(authored: Approval, state: Attempt) {
   const visible = new Map<string, Selection>()
   const restricted = new Set<string>()
   for (const selection of authored.selections) {
@@ -36,11 +45,48 @@ function permittedRanges(authored: Approval, maintenance?: Set<string>) {
     const selection = authored.selections[i]!
     const allowed = visible.get(selection.source)!
     if (allowed.text !== selection.source) restricted.add(selection.objectSha)
-    return allowed.text && !maintenance?.has(allowed.text)
+    return coversBusiness(state, selection.source, allowed.bounds)
       ? [{ ...item, byteBounds: allowed.bounds, spanSha: sha256Hex(allowed.text) }]
       : []
   })
   return { visible, restricted, authoredEvidence }
+}
+
+async function unverifiedRefs(
+  s: SessionImpl,
+  call: ToolSettlement['call'],
+  sources: ArtifactRef[],
+  authored: Approval,
+) {
+  const reviewed = new Set(
+    authored.evidence.map(({ artifact }) =>
+      refIdentity({
+        sha256: artifact.objectSha,
+        size: artifact.objectSize,
+        mime: artifact.mime,
+      }),
+    ),
+  )
+  const deliveries = localDeliveryKeys(s, call)
+  const unknown = new Map(
+    sources
+      .filter((r) => !reviewed.has(refIdentity(r)) && !deliveries.has(refIdentity(r)))
+      .map((r) => [refIdentity(r), r]),
+  )
+  if (unknown.size) {
+    for await (const page of scanPages((q) => s.d.log.scan(q), {
+      lane: s.lane,
+      type: 'x/core/artifact.registered',
+      toSeq: s.lastSeq,
+    })) {
+      for (const e of page) {
+        const ref = (e.data as { artifact?: ArtifactRef }).artifact
+        if (e.origin === 'system' && e.trust === 'trusted' && ref) unknown.delete(refIdentity(ref))
+      }
+      if (!unknown.size) break
+    }
+  }
+  return unknown.values()
 }
 
 export async function reviewToolOutput<T>(
@@ -58,7 +104,6 @@ export async function reviewToolOutput<T>(
   const identity = s.d.log.contextIdentity
   const row = rows.find((e) => e.type === 'tool/result')
   if (
-    !resolve ||
     !identity ||
     !row ||
     !deps?.length ||
@@ -73,16 +118,23 @@ export async function reviewToolOutput<T>(
   const originalRow = row.data as {
     content: ContentBlock[]
     artifactRefs?: ArtifactRef[]
+    artifactRefsTruncated?: boolean
     structured?: unknown
   }
-  const authored = await approveReceiptArtifacts(s, row, effect.effectId, deps)
-  const { visible, restricted, authoredEvidence } = permittedRanges(authored, state?.maintenance)
-  const authoredRefs = new Set(originalRow.artifactRefs?.map((r) => r.sha256))
+  const sources = [
+    ...(state?.sourceRefs?.values() ?? []),
+    ...original.content.flatMap((b) => (b.type === 'text' ? [] : [b.ref])),
+  ]
+  const authored = await approveReceiptArtifacts(s, row, effect.effectId, deps, sources)
+  const { visible, restricted, authoredEvidence } = permittedRanges(authored, state)
+  const displayed = new Set(original.content.flatMap((b) => (b.type === 'text' ? [] : [b.ref.sha256])))
+  const authoredRefs = new Set(sources.map((r) => r.sha256))
+  for (const ref of await unverifiedRefs(s, call, sources, authored)) restricted.add(ref.sha256)
   const texts = [...new Set(original.content.flatMap((b) => (b.type === 'text' && b.text ? [b.text] : [])))]
   const candidates = texts.filter((text) => {
     if (visible.has(text)) return false
     const sha = sha256Hex(text)
-    if (authoredRefs.has(sha) || (state?.cut && restricted.size && !state.maintenance?.has(text))) {
+    if (authoredRefs.has(sha) || (restricted.size && !state?.maintenance?.has(text))) {
       // A pruned rendering can combine pieces of a restricted object. It has no independent
       // source map proving that it lies inside the selected range.
       visible.set(text, denied)
@@ -91,7 +143,7 @@ export async function reviewToolOutput<T>(
     }
     return (
       state &&
-      resolve.withSettlement &&
+      resolve?.withSettlement &&
       !state.maintenance?.has(text) &&
       (Buffer.byteLength(text) > 8192 || state.cut)
     )
@@ -111,7 +163,7 @@ export async function reviewToolOutput<T>(
     proofByBlock.set(span.block, group)
   }
   const settle = async () => {
-    const evidence = [...authoredEvidence]
+    const evidence = authoredEvidence.filter((e) => displayed.has(e.artifact.objectSha))
     const checks = [authored.check]
     const links: ArtifactRef[] = []
     for (const [i, source] of candidates.entries()) {
@@ -129,7 +181,7 @@ export async function reviewToolOutput<T>(
         )
         visible.set(source, selection)
         checks.push(selection.check)
-        if (selection.text && !state?.maintenance?.has(selection.text)) evidence.push(...selection.evidence)
+        if (coversBusiness(state, source, selection.bounds)) evidence.push(...selection.evidence)
         if (selection.text === source && row.origin !== 'tool:present') links.push(ref)
       } else {
         if (state) state.archiveFailed = true
@@ -190,12 +242,13 @@ export async function reviewToolOutput<T>(
       delete result.structured
     }
     const refs = content.flatMap((b) => (b.type === 'text' ? [] : [b.ref]))
-    const { structured, artifactRefs: _refs, ...rest } = originalRow
+    const { structured, artifactRefs: _refs, artifactRefsTruncated: _truncated, ...rest } = originalRow
     row.data = s.ev(row.type, {
       ...rest,
       ...(!narrowed && structured !== undefined ? { structured } : {}),
       content: toLedgerContent(content),
       ...(refs.length ? { artifactRefs: refs.slice(0, 64) } : {}),
+      ...(refs.length > 64 ? { artifactRefsTruncated: true } : {}),
       ...(narrowed ? { partial: true } : {}),
     }).data
     const finalRows = rows.map((e) => {
@@ -219,7 +272,7 @@ export async function reviewToolOutput<T>(
       },
     })
   }
-  if (!candidates.length || !resolve.withSettlement) return settle()
+  if (!candidates.length || !resolve?.withSettlement) return settle()
   let entered = false
   try {
     return await resolve.withSettlement(

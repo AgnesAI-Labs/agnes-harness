@@ -169,7 +169,20 @@ export type JobSpec = {
   budget?: number
   protected?: boolean
 }
+export interface ResultImageHold {
+  readonly id: string
+  readonly after: number
+  readonly refs: ArtifactRef[]
+}
+/** Private, session/lane-scoped outbox. Its bytes have no public artifact identity until promotion. */
+export interface ResultImageStaging {
+  hold(batch: ResultImageHold, images: Uint8Array[]): void
+  pending(): ResultImageHold[]
+  read(id: string, index: number): Uint8Array
+  release(batch: ResultImageHold): void
+}
 export interface ArtifactsSeam {
+  resultImages?(session: string, lane: string): ResultImageStaging
   /** Absent providers retain inline input compatibility; supplied references fail closed. */
   readonly attachments?: AttachmentStore
   put(bytes: Uint8Array, meta?: { mime?: string; name?: string }): Promise<ArtifactRef>

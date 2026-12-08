@@ -9,6 +9,7 @@ import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
 import type { Event, EventInput } from '@agnes/core-common/types'
 import {
   declaredEvidence,
+  isImageResource,
   type RetentionAttempt,
   retentionCost,
   retentionDecision,
@@ -19,8 +20,10 @@ import { scanPages } from '@agnes/core-ledger/log/scan-pages'
 import type { BudgetState } from '@agnes/core-ledger/reduce/shapes'
 import type { ToolResult } from '@agnes/extension-api'
 import type { ContentBlock, DispatchPhase } from '@agnes/protocol'
+import { requestMediaRoute } from '../../orchestrator/request-media.js'
 import { sanitize, wrapNoteData } from '../../request/envelope.js'
 import { textOf } from '../../request/render-history.js'
+import { resolvedModelInput } from '../../step/model-tools.js'
 import type { SessionImpl } from '../../step/session.js'
 import { compactionSettingsFor, compactionTriggerTokens, contextWindowFor } from './gate.js'
 import { estimateTokens, resolveModel } from './inference.js'
@@ -60,6 +63,7 @@ type TurnCosts = {
   calls: Map<string, CallRetention>
   delivered: Map<number, { bytes: number; id: string }>
   through: number
+  frames: Map<string, number>
 }
 type DeliveredResult = Parameters<typeof historicalCost>[3] & { deliveredBytes?: number }
 const turnResults = new WeakMap<object, TurnCosts>()
@@ -71,7 +75,9 @@ function deliveredCost(s: SessionImpl, event: Event) {
     (s.d.log.contextToolRetention(s.lane, event.id, event.seq) as { deliveredBytes?: number } | undefined)
       ?.deliveredBytes
   return typeof stored === 'number' && Number.isSafeInteger(stored) && stored >= 0
-    ? stored
+    ? data.content.some((b) => b.type === 'resource_link' && isImageResource(b))
+      ? Math.max(stored, historicalCost(s, event.origin, event.trust === 'untrusted', data))
+      : stored
     : historicalCost(s, event.origin, event.trust === 'untrusted', data)
 }
 
@@ -96,7 +102,12 @@ async function collectTurnCosts(s: SessionImpl, state: TurnCosts) {
 
 function retentionBudget(s: SessionImpl, toolUseId: string) {
   const owner = s.turn ?? s
-  const state: TurnCosts = turnResults.get(owner) ?? { calls: new Map(), delivered: new Map(), through: 0 }
+  const state: TurnCosts = turnResults.get(owner) ?? {
+    calls: new Map(),
+    delivered: new Map(),
+    through: 0,
+    frames: new Map(),
+  }
   turnResults.set(owner, state)
   const limit = s.preset.tools.outputMaxBytes
   let target = s.turn?.lastPrefix?.model ?? resolveModel(s, 'primary')
@@ -170,6 +181,17 @@ function retentionBudget(s: SessionImpl, toolUseId: string) {
       if (effect.kind === 'job' && child && child !== toolUseId && !delivered.has(child))
         pending += receiptWireCost(s, child, 'job', true)([])
     }
+    const phase = s.op()?.phase
+    if (phase?.kind === 'tools')
+      for (const c of phase.batch.calls)
+        if (
+          c.status !== 'completed' &&
+          !state.frames.has(c.toolUseId) &&
+          !state.calls.has(c.toolUseId) &&
+          !delivered.has(c.toolUseId)
+        )
+          pending += receiptWireCost(s, c.toolUseId, c.name, true)([])
+    for (const [id, bytes] of state.frames) if (!delivered.has(id) && !state.calls.has(id)) pending += bytes
     for (const [id, c] of state.calls)
       if (!c.committed && !delivered.has(id)) pending += (c.allocated ?? 0) + (c.reserved ?? 0)
     return Math.min(4 * limit - spent, window - reserve - compactionTriggerTokens(s) - extra) - pending
@@ -181,6 +203,12 @@ function retentionBudget(s: SessionImpl, toolUseId: string) {
 // bounds the width of any safe-integer sequence+block id. Measure JSON escaping as it goes on
 // the provider wire, including the frame and the selected images' base64 representation.
 export function receiptWireCost(s: SessionImpl, toolUseId: string, name: string, untrusted: boolean) {
+  const target = s.turn?.lastPrefix?.model ?? resolveModel(s, 'primary')
+  let native: boolean | undefined
+  const maySendImage = () =>
+    (native ??=
+      !!s.d.requestMedia &&
+      requestMediaRoute(true, resolvedModelInput(s.d.provider, target), false) === 'native-image')
   const nonce = s.turn?.nonce ?? '0'.repeat(64)
   const frame = untrusted ? wrapNoteData(nonce, '', 0) : ''
   const size = (x: unknown) => Buffer.byteLength(JSON.stringify(x))
@@ -194,7 +222,11 @@ export function receiptWireCost(s: SessionImpl, toolUseId: string, name: string,
     const text = sanitize(textOf(toLedgerContent(content)))
     let bytes = empty + size(text) - 2 + (untrusted ? String(Buffer.byteLength(text)).length - 1 : 0)
     for (const b of content)
-      if (b.type === 'image') {
+      if (
+        b.type !== 'text' &&
+        isImageResource({ name: b.type, mimeType: b.mime ?? b.ref.mime }) &&
+        maySendImage()
+      ) {
         // Before media routing, all three optional provenance digests may accompany a native image.
         const digest = 'a'.repeat(64)
         const label =
@@ -214,7 +246,7 @@ export function receiptWireCost(s: SessionImpl, toolUseId: string, name: string,
         bytes +=
           2 +
           size({ type: 'text', text: label }) +
-          size({ type: 'image', mimeType: b.mime, data: '' }) +
+          size({ type: 'image', mimeType: b.mime ?? b.ref.mime, data: '' }) +
           4 * Math.ceil(b.ref.size / 3)
       }
     return bytes
@@ -363,7 +395,8 @@ async function retentionForCall(s: SessionImpl, call: PlannedCall) {
     singleLimit: limit,
     now: () => new Date(s.d.clock()).toISOString(),
     prepareBudget,
-    limit: room,
+    limit: () =>
+      Math.max(room(), -(attempt.allocated ?? 0) - (attempt.reserved ?? 0) + (attempt.minimumFrame ?? 0)),
     charge() {},
     ...(stage
       ? {
@@ -383,15 +416,59 @@ async function retentionForCall(s: SessionImpl, call: PlannedCall) {
   return attempt
 }
 
-// Reserve a frame before a new intent. Siblings see the reservation after route resolution.
+type FrameCall = { toolUseId: string; name: string }
+export function resultBudgetEvent(s: SessionImpl, calls: readonly FrameCall[]) {
+  return s.ev('x/core/tool-result-budget', { toolUseIds: calls.map((c) => c.toolUseId) }, { ignorable: true })
+}
+
+/** Reserve the entire batch before its first call row. No sibling can consume another's reply. */
+export async function admitToolFrames(s: SessionImpl, calls: readonly FrameCall[]) {
+  if (!calls.length || s.d.log.contextIdentity?.metadata.contextPipeline.results !== 'typed') return true
+  const { room, prepareBudget, limit, state } = retentionBudget(s, '')
+  await prepareBudget()
+  const frames = calls.map((c) => [c.toolUseId, receiptWireCost(s, c.toolUseId, c.name, true)([])] as const)
+  if (frames.some(([, bytes]) => bytes > limit) || frames.reduce((n, [, bytes]) => n + bytes, 0) > room())
+    return false
+  for (const [id, bytes] of frames) state.frames.set(id, bytes)
+  return true
+}
+
+/** Diagnostics share the reservation and are measured after choosing their final presentation. */
+export function boundedDiagnostic(s: SessionImpl, id: string, result: ToolResult, untrusted = false) {
+  if (s.d.log.contextIdentity?.metadata.contextPipeline.results !== 'typed') return {}
+  const { room, limit, state } = retentionBudget(s, id)
+  const attempt = state.calls.get(id)
+  const held = attempt ? (attempt.reserved ?? 0) + (attempt.allocated ?? 0) : (state.frames.get(id) ?? 0)
+  const measure = receiptWireCost(s, id, s.state.toolCalls.get(id)?.name ?? 'tool', untrusted)
+  const cap = Math.min(limit, room() + held)
+  let deliveredBytes = Math.max(
+    measure(result.content),
+    Buffer.byteLength(JSON.stringify(toLedgerContent(result.content))),
+  )
+  if (deliveredBytes > cap) {
+    result.content = []
+    delete result.structured
+    delete result.details
+    deliveredBytes = measure([])
+  }
+  if (attempt) {
+    attempt.reserved = 0
+    attempt.allocated = deliveredBytes
+  } else state.frames.set(id, deliveredBytes)
+  return { deliveredBytes }
+}
+
+// Transfer the batch reservation to the execution attempt.
 export async function reserveToolFrame(s: SessionImpl, call: PlannedCall) {
   const a = await retentionForCall(s, call)
-  if (!a) return true
+  if (!a) return
   await a.prepareBudget?.()
   const bytes = receiptWireCost(s, call.toolUseId, call.name, true)([])
-  if (bytes > Math.min(a.limit(), a.singleLimit ?? Infinity)) return false
-  a.reserved = bytes
-  return true
+  // A low balance on reopen cannot abandon a call already promised to the model.
+  // The frame belongs to this call even when a newer usage anchor reduced optional output.
+  const { state } = retentionBudget(s, call.toolUseId)
+  state.frames.delete(call.toolUseId)
+  a.minimumFrame = a.reserved = bytes
 }
 
 export function historicalCost(
@@ -408,9 +485,15 @@ export function historicalCost(
   for (const block of data.content) {
     if (block.type === 'text') content.push(block)
     else if (block.type === 'resource_link') {
-      const ref = data.artifactRefs?.find((r) => block.uri === 'artifact://' + r.sha256)
-      if (ref)
-        content.push(block.name === 'image' ? { type: 'image', mime: ref.mime, ref } : { type: 'ref', ref })
+      const ref = data.artifactRefs?.find((r) => block.uri === 'artifact://' + r.sha256) ?? {
+        sha256: block.uri.slice('artifact://'.length),
+        mime: block.mimeType ?? 'application/octet-stream',
+        size: isImageResource(block)
+          ? (s.d.requestMedia?.mediaLimits.maxBytesPerImage ?? 8 * 1024 * 1024)
+          : 0,
+      }
+      const mime = block.mimeType ?? ref.mime
+      content.push(block.name === 'image' ? { type: 'image', mime, ref } : { type: 'ref', ref, mime })
     }
   }
   return Math.max(

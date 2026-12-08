@@ -30,15 +30,15 @@ export async function contextReceipt(
   const row = events[index]!
   row.id ??= s.d.ids.ulid()
   const contents = (row.data as { content: { type: string; text?: string }[] }).content
+  const attempt = receiptAttempt(s, (row.data as { toolUseId: string }).toolUseId)
   const inline = contents.flatMap((b, block) => {
-    if (b.type !== 'text' || !b.text) return []
+    if (b.type !== 'text' || !b.text || attempt?.maintenance?.has(b.text)) return []
     const bytes = new TextEncoder().encode(b.text)
     if (new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes) !== b.text)
       throw new CoreError('E_ENVELOPE', 'receipt text cannot be encoded exactly')
     return [{ block, byteBounds: [0, bytes.length] as const, spanSha: sha256Hex(b.text), deps }]
   })
   const staged = settlement[1] ?? (await approveReceiptArtifacts(s, row, effectId, deps))
-  const attempt = receiptAttempt(s, (row.data as { toolUseId: string }).toolUseId)
   const object = attempt?.archiveDigest
   const archived = object
     ? staged.evidence.findIndex((e) => e.artifact.objectSha === object)

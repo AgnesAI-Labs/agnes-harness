@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import type { ArtifactRef, ArtifactsSeam } from '@agnes/core'
+import type { ResultImageHold } from '@agnes/extension-api/seams'
 import { AttachmentError } from '@agnes/protocol'
 import type { SeamFactory } from '../../../src/seam-init.js'
 import { createAttachmentStore } from './attachments.js'
@@ -53,6 +54,38 @@ export const artifactsLocal: SeamFactory<ArtifactsSeam> = async (ctx) => {
     `${ctx.profile.dataDir}/${ARTIFACTS}/${sha256.slice(0, 2)}/${sha256}`
   const jobs = createJobRunner(ctx)
   const seam: ArtifactsSeam = {
+    resultImages(session, lane) {
+      const scope = createHash('sha256')
+        .update(JSON.stringify([session, lane]))
+        .digest('hex')
+      const holds = ctx.adapters.storage.namespace('result-image-holds-' + scope)
+      const pending = () => (holds.get('pending') as ResultImageHold[] | undefined) ?? []
+      return {
+        hold(batch, images) {
+          holds.transaction(() => {
+            const existing = pending()
+            if (existing.some((b) => b.id === batch.id)) throw new Error('duplicate result image hold')
+            for (const [i, image] of images.entries())
+              holds.set(batch.id + '/' + i, Buffer.from(image).toString('base64'))
+            holds.set('pending', [...existing, batch])
+          })
+        },
+        pending,
+        read(id, index) {
+          const data = holds.get(id + '/' + index)
+          if (typeof data !== 'string') throw new Error('missing result image bytes')
+          return Buffer.from(data, 'base64')
+        },
+        release(batch) {
+          holds.transaction(() => {
+            for (const i of batch.refs.keys()) holds.delete(batch.id + '/' + i)
+            const remaining = pending().filter((b) => b.id !== batch.id)
+            if (remaining.length) holds.set('pending', remaining)
+            else holds.delete('pending')
+          })
+        },
+      }
+    },
     async put(bytes, meta) {
       const sha256 = createHash('sha256').update(bytes).digest('hex')
       const at = pathOf(sha256)

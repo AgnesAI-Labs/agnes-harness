@@ -8,6 +8,14 @@ const diagnostic = /\b(?:error\w*|fail\w*|fatal|exception|panic|warning|warn)\b/
 const status = /\b(?:exit|status|completed|killed|running)\b/i
 
 export function collapseRepeatedLines(text: string, evidenceFields?: ReadonlySet<string>): string {
+  if (/^\s*[[{]/.test(text)) {
+    try {
+      JSON.parse(text)
+      return text
+    } catch {
+      // A command transcript can start with a bracketed status line.
+    }
+  }
   const lines = text.match(/[^\n]*\n|[^\n]+$/g) ?? []
   const boundary = Math.max(0, lines.length - OUTPUT_SCREEN_LINES)
   const seenErrors = new Set<string>()

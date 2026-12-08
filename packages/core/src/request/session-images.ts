@@ -20,6 +20,7 @@ export async function readSessionImages(
   session: SessionImpl,
   input: { path: string; offset?: number; limit?: number },
   signal: AbortSignal,
+  stage?: (bytes: Uint8Array, mime: string) => import('@agnes/protocol').ArtifactRef,
 ): Promise<ToolResult> {
   const end = session.lastSeq
   const abort = () => {
@@ -130,7 +131,14 @@ export async function readSessionImages(
     })
     if (emitted.has(digest)) continue
     emitted.add(digest)
-    const ref = await session.d.runtime.artifactPut(image.bytes, { mime: image.mime, name: 'session-image' })
+    const ref = stage
+      ? stage(image.bytes, image.mime)
+      : await session.d.runtime.artifactPut(image.bytes, { mime: image.mime, name: 'session-image' })
+    abort()
+    if (!stage)
+      await session.d.log.append([
+        session.ev('x/core/artifact.registered', { artifact: ref }, { ignorable: true }),
+      ])
     abort()
     content.push({ type: 'image', ref, mime: image.mime })
   }

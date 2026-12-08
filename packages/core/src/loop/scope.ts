@@ -32,7 +32,12 @@ export function sessionForLoop(
       // Only Core's settlement of an intent this execution actually committed has this authority.
       if (!sources.length || sources.some((seq) => seq === undefined)) scope.assertAlive()
       // This append cannot commit the foreground approval or consume its short-ref number.
-      const scoped = events.some((row) => row.type === 'x/core/context-ref-batch')
+      const scoped = events.some(
+        (row) =>
+          row.type === 'x/core/context-ref-batch' ||
+          row.type === 'x/core/result-image-delivery' ||
+          row.type === 'x/core/artifact.registered',
+      )
       const content = [
         { type: 'text', text: '[Tool returned after revocation; its reviewed output was not committed.]' },
       ]
@@ -82,6 +87,7 @@ export function sessionForLoop(
         commitCheck: () => {
           scope.assertAlive()
           options.commitCheck?.()
+          scope.assertAlive()
         },
       })
       events.forEach((row, index) => {

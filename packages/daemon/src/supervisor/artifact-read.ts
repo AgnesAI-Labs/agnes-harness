@@ -12,13 +12,14 @@ import type {
   ArtifactReadScopeAuthority,
 } from '@agnes/daemon-rpc/local/methods/artifacts'
 import { ARTIFACT_RECLAIMED_FAILURE, createLocalArtifactReadStore, type ScanRead } from '@agnes/host'
-import type { EventEnvelope } from '@agnes/protocol'
+import { type EventEnvelope, sessionArtifactRoots } from '@agnes/protocol'
 import {
   type ArtifactAuthorityProjectionWriter,
   createArtifactAuthorityProjection,
   type TrustedArtifactHistory,
   type TrustedArtifactOwnership,
 } from './artifact-authority-projection.js'
+import { artifactHistoryReader } from './session-reads.js'
 
 export type ProductionArtifactReadAuthority = Readonly<{
   /** Trusted durable session/lane/owner binding. Request data is never a writer capability. */
@@ -126,7 +127,7 @@ export function composeDefaultProductionProjectedArtifactRead(
         if (signal.aborted) throw new Error('artifact read authority lookup unavailable')
         const binding = Reflect.apply(resolveArtifact, artifactAuthority, [sessionId, laneId, sha256, mime])
         if (signal.aborted) throw new Error('artifact read authority lookup unavailable')
-        if (!binding) return undefined
+        if (!binding || !(await composed.projection.matchesDelivery(binding, signal))) return undefined
         return Object.freeze({
           sessionId: binding.sessionId,
           laneId: binding.laneId,
@@ -139,7 +140,7 @@ export function composeDefaultProductionProjectedArtifactRead(
       append: (authority, binding) => Reflect.apply(append, artifactAuthority, [authority, binding]),
       revoke: (authority, binding) => Reflect.apply(revoke, artifactAuthority, [authority, binding]),
     })
-    return composeProductionProjectedArtifactRead(dataDir, {
+    const composed = composeProductionProjectedArtifactRead(dataDir, {
       authority,
       writer,
       ownership,
@@ -153,6 +154,7 @@ export function composeDefaultProductionProjectedArtifactRead(
         ? {}
         : { readTimeoutMs: descriptors.readTimeoutMs.value as number }),
     })
+    return composed
   } catch {
     throw new TypeError('default production artifact projection configuration is invalid')
   }
@@ -430,12 +432,25 @@ export async function readChildSessionArtifactMedia(input: {
       }
     }
     if (!mime || !input.stillAuthorized()) return undefined
+    // The link locates the image. Only this lane's independent storage delivery can authorize it.
+    const history = await artifactHistoryReader(input.sessionFactRead).read(
+      input.sessionKey,
+      input.lane,
+      input.signal,
+    )
+    const delivery = history
+      .flatMap((value) => {
+        const row = value as EventEnvelope
+        return row.type === 'x/core/artifact.registered' ? (sessionArtifactRoots(row) ?? []) : []
+      })
+      .find((r) => r.sha256 === input.sha256 && r.mime === mime)
+    if (delivery?.size === undefined || !input.stillAuthorized()) return undefined
     const artifacts = createLocalArtifactReadStore({
       dataDir: input.dataDir,
       maxArtifactBytes: input.maxArtifactBytes,
     })
     try {
-      const ref = await artifacts.inspect({ sha256: input.sha256, mime }, input.signal)
+      const ref = { sha256: input.sha256, size: delivery.size, mime }
       const bytes = await artifacts.get(ref, input.signal)
       if (!input.stillAuthorized()) return undefined
       return Object.freeze({

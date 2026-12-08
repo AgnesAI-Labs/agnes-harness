@@ -159,7 +159,7 @@ describe('artifact authority ledger projection', () => {
         authz: { decisionId: 'n/a' },
       },
     }
-    if (origin === 'tool:present') {
+    {
       const registration = {
         ...f.event(),
         type: 'x/core/artifact.registered',
@@ -178,7 +178,15 @@ describe('artifact authority ledger projection', () => {
       ).resolves.toBeUndefined()
       expect(f.index.resolve('session-a', 'main', f.sha256)).toBeUndefined()
       await f.projection.observe('session-a', registration, signal)
-    } else await f.projection.observe('session-a', receipt, signal)
+      const recovered = f.makeProjection({ history: { read: async () => [receipt, registration] } })
+      expect(
+        await recovered.scope.resolve(
+          { principalId: 'owner-a', authKind: 'local', sessionId: 'session-a', laneId: 'main' },
+          signal,
+        ),
+      ).toEqual({ sessionId: 'session-a', laneId: 'main' })
+      expect(f.index.resolve('other-session', 'main', f.sha256)?.artifact.sha256).toBe(f.sha256)
+    }
     expect(f.index.resolve('session-a', 'main', f.sha256)).toMatchObject({
       ownerId: 'owner-a',
       artifact: { sha256: f.sha256, size: f.bytes.byteLength, mime },

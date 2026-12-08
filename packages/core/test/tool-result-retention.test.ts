@@ -1108,7 +1108,7 @@ it('keeps a stable read version, refresh and field offsets when Core adds a repe
     },
     execute: async () => ({
       structured: { sourceObservation: { version: 'stable', captureComplete: true, viewComplete: true } },
-      content: [{ type: 'text' as const, text: once }],
+      content: [{ type: 'text' as const, text: JSON.stringify({ nonce: 'stable' }) }],
     }),
   }
   const { records, receipts } = await run(
@@ -1118,10 +1118,13 @@ it('keeps a stable read version, refresh and field offsets when Core adds a repe
     { builtin: true },
   )
   expect(JSON.stringify(receipts[2]?.data)).toContain('Repeat reminder')
+  const third = (receipts[2]!.data as { content: ContentBlock[] }).content
+  expect(third).toHaveLength(2)
+  expect(JSON.parse((third[0] as { text: string }).text)).toEqual({ nonce: 'stable' })
   for (const r of records) {
     expect(r.stamp.sourceVersion).toBe('stable')
     expect(r.stamp.refresh?.normalizedReadArgs.path).toBe('x')
-    expect(r.stamp.evidence.map((e) => e.spanSha)).toEqual([sha256Hex(once)])
+    expect(r.stamp.evidence.map((e) => e.spanSha)).toEqual([sha256Hex('"nonce":"stable"')])
   }
 })
 
@@ -1175,54 +1178,500 @@ it('charges a committed error image and its frame until the next usage anchor, i
   const { createLoopContext, disposeLoopContext } = await import('../src/loop/ports.js')
   const preset = presetDefaults()
   const runCosts = []
-  for (const reopen of [false, true]) {
-    let calls = 0
-    const tool: ToolDef = readTool(async () =>
-      ++calls === 1
-        ? {
-            isError: true,
-            content: [
-              {
-                type: 'image',
-                mime: 'image/png',
-                ref: { mime: 'image/png', size: 10000, sha256: 'f'.repeat(64) },
-              },
-            ],
-          }
-        : { content: [{ type: 'text', text: 'w'.repeat(22000) }] },
-    )
-    const { receipts, records } = await run(
-      tool,
-      [],
-      {
-        preset: {
-          ...preset,
-          tools: { ...preset.tools, outputMaxBytes: 24000 },
-          model: { ...preset.model, contextWindow: { primary: 32000 } },
-          compaction: { ...preset.compaction, reserveTokens: 4000 },
+  for (const form of ['image', 'ref'] as const)
+    for (const reopen of [false, true]) {
+      let calls = 0
+      const tool: ToolDef = readTool(async () =>
+        ++calls === 1
+          ? {
+              isError: true,
+              content: [
+                {
+                  type: form,
+                  mime: 'image/png',
+                  ref: { mime: 'image/png', size: 10000, sha256: 'f'.repeat(64) },
+                },
+              ],
+            }
+          : { content: [{ type: 'text', text: 'w'.repeat(22000) }] },
+      )
+      const { receipts, records } = await run(
+        tool,
+        [],
+        {
+          requestMedia: {
+            readArtifact: async () => undefined,
+            surfaceLimits: {
+              maxLedgerEvents: 64,
+              maxSurfaceNodes: 64,
+              maxContentBlocks: 256,
+              maxManifestEntries: 8,
+              maxCandidateBytes: 100000,
+              maxCandidatePixels: 100000,
+            },
+            mediaLimits: {
+              maxManifestEntries: 8,
+              maxSelectedImages: 4,
+              maxSelectedBlocks: 8,
+              maxBytesPerImage: 100000,
+              maxPixelsPerImage: 100000,
+              maxSelectedBytes: 100000,
+              maxSelectedPixels: 100000,
+              maxDimensionPerImage: 1024,
+            },
+          },
+          preset: {
+            ...preset,
+            tools: { ...preset.tools, outputMaxBytes: 24000 },
+            model: { ...preset.model, contextWindow: { primary: 32000 } },
+            compaction: { ...preset.compaction, reserveTokens: 4000 },
+          },
         },
-      },
+        {
+          beforeRun: async (s) => {
+            s.d.provider.models = () => [
+              {
+                id: 'default',
+                route: 'default',
+                name: 'Vision fixture',
+                api: 'openai-completions',
+                baseUrl: 'https://test.invalid',
+                input: ['text', 'image'],
+                reasoning: false,
+                contextWindow: 32000,
+                maxTokens: 1000,
+                cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+                toolCallFormats: ['native'],
+                thinkingReplay: 'native',
+                contract_id: null,
+              },
+            ]
+          },
+          drive: async (s) => {
+            const ctx = await createLoopContext(s)
+            const signal = new AbortController().signal
+            try {
+              await ctx.input.accept()
+              await ctx.tools.execute({ name: 'read', args: {}, invocationId: 'media' }, signal)
+              if (reopen) await s.rehydrateTurn(s.op()!)
+              await ctx.tools.execute({ name: 'read', args: {}, invocationId: 'text' }, signal)
+            } finally {
+              disposeLoopContext(ctx)
+            }
+          },
+        },
+      )
+      const costs = receipts.map((e) => (e.data as { deliveredBytes: number }).deliveredBytes)
+      expect(costs[0]).toBeGreaterThan(13333)
+      expect(costs[0]! + costs[1]!).toBeLessThanOrEqual(28000)
+      expect(costs[1]).toBeLessThan(22000)
+      expect(records).toHaveLength(1)
+      runCosts.push(costs)
+    }
+  for (const costs of runCosts) expect(Math.abs(costs[0]! - runCosts[0]![0]!)).toBeLessThan(16)
+  expect(runCosts[1]).toEqual(runCosts[0])
+  expect(runCosts[3]).toEqual(runCosts[2])
+})
+
+it.each([0, 64])(
+  'narrows every repeated author response including a private ref behind %i placeholders',
+  async (padding) => {
+    const { createLoopContext, disposeLoopContext } = await import('../src/loop/ports.js')
+    const source = 'outside-before\n' + once + '\noutside-after'
+    const bytes = Buffer.from(source)
+    const ref = { sha256: sha256Hex(bytes), size: bytes.length, mime: 'text/plain' }
+    const fake = { sha256: 'a'.repeat(64), size: 8, mime: 'application/octet-stream' }
+    const start = bytes.indexOf(Buffer.from(once)),
+      end = start + Buffer.byteLength(once)
+    const { receipts, records, log } = await run(
       {
+        ...onceTool(),
+        name: 'present',
+        execute: async () => ({
+          content: [
+            ...Array.from({ length: padding }, () => ({ type: 'ref' as const, ref: fake })),
+            { type: 'ref', ref },
+            { type: 'text', text: source },
+          ],
+          structured: { preview: source },
+          details: { preview: source },
+        }),
+      },
+      [],
+      {},
+      {
+        review:
+          () =>
+          async ({ ref: r }) =>
+            r.sha256 === ref.sha256
+              ? {
+                  current: () => true,
+                  object: bytes,
+                  codec: 'utf8',
+                  block: 0,
+                  bytes: [start, end],
+                  spanSha: sha256Hex(once),
+                }
+              : undefined,
         drive: async (s) => {
           const ctx = await createLoopContext(s)
-          const signal = new AbortController().signal
           try {
             await ctx.input.accept()
-            await ctx.tools.execute({ name: 'read', args: {}, invocationId: 'media' }, signal)
-            if (reopen) await s.rehydrateTurn(s.op()!)
-            await ctx.tools.execute({ name: 'read', args: {}, invocationId: 'text' }, signal)
+            for (let n = 0; n < 3; n++) {
+              const result = await ctx.tools.execute(
+                { name: 'present', args: {}, invocationId: 'ref' + n },
+                new AbortController().signal,
+              )
+              expect(JSON.stringify(result)).not.toMatch(/outside-|artifact:\/\/|aaaaaaa/)
+              expect(result.content[0]).toEqual({ type: 'text', text: once })
+              if (n === 2) expect(JSON.stringify(result)).toContain('Repeat reminder')
+            }
           } finally {
             disposeLoopContext(ctx)
           }
         },
       },
     )
-    const costs = receipts.map((e) => (e.data as { deliveredBytes: number }).deliveredBytes)
-    expect(costs[0]).toBeGreaterThan(13333)
-    expect(costs[0]! + costs[1]!).toBeLessThanOrEqual(28000)
-    expect(costs[1]).toBeLessThan(22000)
-    expect(records).toHaveLength(1)
-    runCosts.push(costs)
+    expect(JSON.stringify(receipts)).not.toMatch(/outside-|artifact:\/\/|aaaaaaa/)
+    expect(records).toHaveLength(3)
+    for (const [i, r] of records.entries()) {
+      expect(r.stamp.evidence.map((e) => e.spanSha)).toEqual([sha256Hex(once)])
+      for (let n = 1; ; n++) {
+        const issued = log.contextRef('main', ('r1.' + (i + 1) + '.' + n) as 'r1.1.1')
+        if (!issued) break
+        expect(issued.spanSha).toBe(sha256Hex(once))
+      }
+    }
+  },
+)
+
+it.each(['notice', 'business'])(
+  'assigns the archive role only to business bytes in a merged excerpt (%s)',
+  async (mode) => {
+    const { records, log } = await run(
+      {
+        ...onceTool(),
+        meta: { ...onceTool().meta, resultPolicy: { volatility: 'immutable', rereadCost: 'cheap' } },
+        execute: async () => ({ content: [{ type: 'text', text: 'source '.repeat(12000) }] }),
+      },
+      [toolTurn('read', {}), textTurn('done')],
+      {},
+      {
+        review: (port) =>
+          Object.assign(
+            async (binding: Parameters<typeof port>[0]) => {
+              const staged = await port(binding)
+              if (!staged) return
+              const bytes = Buffer.from(staged.object)
+              const i = bytes.indexOf('[Partial tool output.]')
+              expect(i).toBeGreaterThan(2)
+              const start = mode === 'notice' ? i + 1 : i - 2
+              return {
+                ...staged,
+                bytes: [start, start + 1] as const,
+                spanSha: sha256Hex(bytes.subarray(start, start + 1)),
+              }
+            },
+            { stage: port.stage!, withSettlement: port.withSettlement! },
+          ),
+      },
+    )
+    const record = records[0]!
+    if (mode === 'business') {
+      expect(record.decision).toBe('excerpt-with-ref')
+      expect(log.contextRef('main', record.stamp.archive!)?.spanSha).toBeTruthy()
+    } else {
+      expect(record.stamp.archive).toBeNull()
+      expect(record.archiveState).not.toBe('verified')
+      expect(record.decision).toBe('protected')
+    }
+  },
+)
+
+it('preserves an indented JSON declaration through the command output guard', async () => {
+  const { guardedCommandResult } = await import(
+    new URL('../../base/extensions/tools-core/src/guards/output.ts', import.meta.url).href
+  )
+  const obj = Object.fromEntries(
+    Array.from({ length: 110 }, (_, i) => [
+      i === 54 ? 'nonce' : 'v' + i,
+      i === 54 ? 'ok' : { state: 'ready' },
+    ]),
+  )
+  const { receipts, records } = await run(
+    {
+      ...onceTool(),
+      execute: (_args, ctx) =>
+        guardedCommandResult({ ...ctx, collapseRepeatedOutput: true }, JSON.stringify(obj, null, 2)),
+    },
+    [toolTurn('read', {}), textTurn('done')],
+  )
+  const block = (receipts[0]!.data as { content: ContentBlock[] }).content[0] as { text: string }
+  expect(JSON.parse(block.text)).toEqual(obj)
+  expect(records[0]?.stamp.evidence.map((e) => e.spanSha)).toEqual([sha256Hex('"nonce": "ok"')])
+})
+
+it.each(['second write fails', 'revoked', 'cancelled', 'reopen'] as const)(
+  'settles staged media at the final commit when %s',
+  async (mode) => {
+    const { createLoopContext, disposeLoopContext } = await import('../src/loop/ports.js')
+    const one = Buffer.from('first image'),
+      two = Buffer.from('second image')
+    const historical = mode === 'revoked' || mode === 'cancelled' ? one : Buffer.from('earlier delivery')
+    const publicBytes = new Map([[sha256Hex(historical), historical]])
+    const seams = fakeSeams({
+      artifacts: {
+        put: async (bytes, meta) => {
+          const sha256 = sha256Hex(bytes)
+          if (mode === 'second write fails' && sha256 === sha256Hex(two))
+            throw new Error('storage refused image')
+          publicBytes.set(sha256, Buffer.from(bytes))
+          return { sha256, size: bytes.length, mime: meta!.mime! }
+        },
+      },
+    })
+    const { log } = await run(
+      readTool(async (_args, ctx) => {
+        const stage = Reflect.get(ctx, Symbol.for('agnes.context.stageResultImage'))
+        return {
+          content: [one, two].map((bytes) => ({
+            type: 'image',
+            mime: 'image/png',
+            ref: stage(bytes, 'image/png'),
+          })),
+        }
+      }),
+      [],
+      { seams },
+      {
+        drive: async (s) => {
+          const ctx = await createLoopContext(s),
+            stop = new AbortController()
+          await ctx.input.accept()
+          const append = s.d.log.append.bind(s.d.log)
+          const spy = vi.spyOn(s.d.log, 'append').mockImplementation((rows, opts) => {
+            if (
+              mode === 'reopen' &&
+              rows.some(
+                (e) =>
+                  e.type === 'x/core/artifact.registered' &&
+                  (e.data as { artifact: { sha256: string } }).artifact.sha256 === sha256Hex(two),
+              )
+            )
+              return Promise.reject(new Error('writer lost before registration'))
+            if (!rows.some((e) => e.type === 'x/core/result-image-delivery')) return append(rows, opts)
+            return append(rows, {
+              ...opts,
+              commitCheck: () => {
+                expect([...publicBytes.keys()]).toEqual([sha256Hex(historical)])
+                expect(seams.artifacts.resultImages!(s.key, s.lane).pending()).toHaveLength(1)
+                if (mode === 'revoked') s.loopScope.revoke()
+                if (mode === 'cancelled') stop.abort()
+                opts?.commitCheck?.()
+              },
+            })
+          })
+          try {
+            const done = ctx.tools.execute({ name: 'read', args: {}, invocationId: 'images' }, stop.signal)
+            if (mode === 'revoked') await expect(done).rejects.toMatchObject({ code: 'E_CLOSED' })
+            else if (mode === 'reopen') {
+              await expect(done).rejects.toThrow('writer lost before registration')
+              expect(seams.artifacts.resultImages!(s.key, s.lane).pending()).toHaveLength(1)
+              spy.mockRestore()
+              await s.start()
+              await s.start()
+            } else await done
+            expect(seams.artifacts.resultImages!(s.key, s.lane).pending()).toEqual([])
+          } finally {
+            spy.mockRestore()
+            disposeLoopContext(ctx)
+          }
+        },
+      },
+    )
+    const registered = await log.scan({ type: 'x/core/artifact.registered', limit: 10 })
+    expect(registered.map((e) => (e.data as { artifact: { sha256: string } }).artifact.sha256)).toEqual(
+      mode === 'second write fails'
+        ? [sha256Hex(one)]
+        : mode === 'reopen'
+          ? [sha256Hex(one), sha256Hex(two)]
+          : [],
+    )
+    expect([...publicBytes.values()]).toEqual(
+      mode === 'second write fails'
+        ? [historical, one]
+        : mode === 'reopen'
+          ? [historical, one, two]
+          : [historical],
+    )
+    const settlements = await log.scan({
+      type: mode === 'revoked' ? 'x/core/late-effect-receipt' : 'effect/settled',
+      limit: 10,
+    })
+    expect(JSON.stringify(settlements)).toContain('"outcome":"ok"')
+    if (mode === 'cancelled')
+      expect((await log.scan({ type: 'tool/result', limit: 2 }))[0]?.data).toMatchObject({
+        code: 'CANCELLED',
+        content: [{ type: 'text', text: 'aborted: read' }],
+      })
+    if (mode === 'second write fails')
+      expect(await log.scan({ type: 'x/core/result-image-failed', limit: 3 })).toHaveLength(1)
+  },
+)
+
+it.each(['stdout', 'stderr'] as const)(
+  'certifies closed job_output lines while %s has an open tail at the shared capture limit',
+  async (stream) => {
+    const module = (file: string) =>
+      new URL('../../base/extensions/jobs/src/' + file + '.ts', import.meta.url).href
+    const { ShellJobs, JOB_CAPTURE_LIMIT_BYTES } = await import(module('registry'))
+    const { createJobTools } = await import(module('index'))
+    const { fakeToolContext } = await import(
+      new URL('../../base/testkit/tool-context.ts', import.meta.url).href
+    )
+    const jobs = new ShellJobs()
+    const jobCtx = fakeToolContext()
+    let send!: (chunk: import('@agnes/extension-api').ProcessOutput) => void
+    let finish!: (res: import('@agnes/extension-api').ProcessExit) => void
+    jobCtx.sandbox.openProcess = async () => ({
+      enforcement: { level: 'none', scope: [] },
+      exited: new Promise((resolve) => {
+        finish = resolve
+      }),
+      onOutput: (listener: typeof send) => {
+        send = listener
+        return () => {}
+      },
+      write: async () => {},
+      signal: async () => {},
+      resize: async () => {},
+      close: async () => finish({ code: 0 }),
+    })
+    try {
+      const id = (await jobs.start('fixture', jobCtx.cwd, jobCtx)).id
+      send({ stream, text: 'prefix' })
+      const cursor = jobs.output(jobCtx, id).cursor
+      const tail = 'nonce=cursor-fragment\nfirst=kept\nnonce=unfinished'
+      send({ stream, text: tail })
+      const other = stream === 'stdout' ? 'stderr' : 'stdout'
+      const cap = JOB_CAPTURE_LIMIT_BYTES - tail.length - 'prefix'.length
+      const closed = '\ncut=closed\n'
+      send({ stream: other, text: 'z'.repeat(cap - closed.length) + closed + 'extra' })
+      const output = createJobTools(jobs).find((t: ToolDef) => t.name === 'job_output')
+      const { records } = await run(
+        {
+          ...onceTool(),
+          meta: {
+            ...onceTool().meta,
+            resultPolicy: {
+              volatility: 'transient',
+              rereadCost: 'unavailable',
+              evidenceFields: ['first', 'cut', 'nonce'],
+            },
+          },
+          execute: (_args, ctx) =>
+            output.execute({ jobId: id, waitMs: 0, cursor }, { ...ctx, session: jobCtx.session }),
+        },
+        [toolTurn('read', {}), textTurn('done')],
+      )
+      expect(records[0]).toMatchObject({ captureComplete: false, spanComplete: false })
+      expect(records[0]?.stamp.evidence.map((e) => e.spanSha).sort()).toEqual(
+        [sha256Hex('first=kept'), sha256Hex('cut=closed')].sort(),
+      )
+    } finally {
+      await jobs.dispose()
+    }
+  },
+)
+
+it('sends paired calls and results after a batch exhausts its reply budget', async () => {
+  const preset = presetDefaults()
+  const call = toolTurn('read', {})
+  const bulk: Script = [
+    call[0]!,
+    ...Array.from({ length: 16 }, (_, i) => toolTurn('read', {}, i)[1]!),
+    ...call.slice(2),
+  ]
+  const { requests, log } = await run(
+    readTool(async () => ({ content: [{ type: 'text', text: 'kept' }] })),
+    [call, bulk, textTurn('done')],
+    { preset: { ...preset, tools: { ...preset.tools, outputMaxBytes: 512 } } },
+    {
+      drive: async (s) => {
+        const signal = new AbortController().signal
+        expect((await s.run({ until: 'turn-end', signal })).reason).toBe('budget')
+        await s.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'Continue.' }] })
+        expect((await s.run({ until: 'turn-end', signal })).reason).toBe('completed')
+      },
+    },
+  )
+  const calls = await log.scan({ type: 'tool/call', limit: 32 }),
+    rows = await log.scan({ type: 'tool/result', limit: 32 })
+  expect(calls).toHaveLength(1)
+  expect(rows.map((e) => (e.data as { toolUseId: string }).toolUseId)).toEqual(
+    calls.map((e) => (e.data as { toolUseId: string }).toolUseId),
+  )
+  const wire = requests.at(-1)!.messages
+  const ids = wire.flatMap((m) =>
+    m.role === 'assistant' ? (m.toolCalls?.map((c) => c.toolUseId) ?? []) : [],
+  )
+  expect(ids).toHaveLength(1)
+  expect(wire.flatMap((m) => (m.role === 'tool_result' ? [m.toolUseId] : []))).toEqual(ids)
+})
+
+it.each([false, true])(
+  'ends a Loop call with its budget reason before dispatch (announce=%s)',
+  async (announce) => {
+    const { createLoopContext, disposeLoopContext } = await import('../src/loop/ports.js')
+    const preset = presetDefaults()
+    const { log } = await run(
+      onceTool(),
+      [],
+      { preset: { ...preset, tools: { ...preset.tools, outputMaxBytes: 1 } } },
+      {
+        drive: async (s) => {
+          const ctx = await createLoopContext(s)
+          try {
+            await ctx.input.accept()
+            await expect(
+              ctx.tools.execute(
+                { name: 'read', args: {}, invocationId: 'blocked' },
+                new AbortController().signal,
+                announce ? { announce: true } : {},
+              ),
+            ).rejects.toMatchObject({ code: 'E_BUDGET' })
+          } finally {
+            disposeLoopContext(ctx)
+          }
+        },
+      },
+    )
+    expect((await log.scan({ type: 'turn/end', limit: 2 }))[0]?.data).toMatchObject({ reason: 'budget' })
+    expect(await log.scan({ type: 'tool/call', limit: 2 })).toEqual([])
+  },
+)
+
+it('bounds unavailable and dispatched exception receipts using the final message frame', async () => {
+  const preset = presetDefaults()
+  const max = 448
+  const tool = readTool(async () => {
+    throw new Error('failed '.repeat(4000))
+  })
+  const { receipts, log, requests } = await run(
+    tool,
+    [toolTurn('absent', {}), toolTurn('read', {}), textTurn('done')],
+    { preset: { ...preset, tools: { ...preset.tools, outputMaxBytes: max } } },
+  )
+  expect(receipts).toHaveLength(2)
+  for (const e of receipts) {
+    const d = e.data as { toolUseId: string; deliveredBytes: number; isError: boolean }
+    expect(d.isError).toBe(true)
+    expect(d.deliveredBytes).toBeLessThanOrEqual(max)
+    const message = requests
+      .at(-1)!
+      .messages.find((m) => m.role === 'tool_result' && m.toolUseId === d.toolUseId)
+    expect(message).toBeDefined()
+    expect(d.deliveredBytes).toBeGreaterThanOrEqual(Buffer.byteLength(JSON.stringify(message)) - 1)
   }
-  expect(runCosts[1]).toEqual(runCosts[0])
+  expect(JSON.stringify(await log.scan({ type: 'effect/settled', limit: 10 }))).toContain('"outcome":"error"')
 })

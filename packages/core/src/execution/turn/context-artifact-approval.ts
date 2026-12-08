@@ -45,6 +45,7 @@ export async function approveReceiptArtifacts(
   row: EventInput,
   effectId: string,
   deps: readonly AuthDep[],
+  sources?: readonly Attachment[],
 ) {
   const resolve = s.d.contextArtifactApproval
   const data = row.data as {
@@ -57,9 +58,14 @@ export async function approveReceiptArtifacts(
   }
   const selections: { objectSha: string; source: string; text: string; bounds: Bytes; whole: boolean }[] = []
   const evidence = []
+  const seen = new Set<string>()
   if (resolve)
-    for (const ref of data.artifactRefs ?? []) {
+    for (const ref of sources ?? data.artifactRefs ?? []) {
+      const key = JSON.stringify([ref.sha256, ref.size, ref.mime])
+      if (seen.has(key)) continue
+      seen.add(key)
       if (
+        !sources &&
         !data.content.some(
           (b) =>
             b.type === 'resource_link' && b.uri === 'artifact://' + ref.sha256 && b.mimeType === ref.mime,

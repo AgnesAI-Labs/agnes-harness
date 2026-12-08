@@ -3,7 +3,7 @@ import { sha256Hex } from '@agnes/core-common/request/hash'
 import type { ToolResult } from '@agnes/extension-api'
 import { sanitize } from '@agnes/extension-api/host'
 import { declaredEvidence, locateEvidence } from './result-evidence.js'
-import { toLedgerContent } from './tool-result.js'
+import { isImageResource, toLedgerContent } from './tool-result.js'
 
 type Content = ToolResult['content']
 type Located = ReturnType<typeof locateEvidence>[number]
@@ -28,10 +28,13 @@ export type RetentionAttempt = {
   originalIsError?: boolean
   currentRead?: string
   dispatchedView?: string
+  minimumFrame?: number
   singleLimit?: number
   reserved?: number
   allocated?: number
   maintenance?: Set<string>
+  businessRanges?: Map<string, readonly (readonly [number, number])[]>
+  sourceRefs?: Map<string, Exclude<Content[number], { type: 'text' }>['ref']>
   archiveDisplay?: boolean
   proof?: Proof[]
   guarded?: Map<string, Proof[]>
@@ -79,7 +82,12 @@ export function retentionCost(blocks: Content, a: RetentionAttempt) {
       Math.max(
         encoded(b),
         b.type === 'text' ? 0 : encoded(toLedgerContent([b])[0]),
-        b.type === 'text' ? 0 : (a.media?.get(b.ref.sha256) ?? (b.type === 'image' ? b.ref.size : 0)),
+        b.type === 'text'
+          ? 0
+          : (a.media?.get(b.ref.sha256) ??
+              (!a.wireCost && isImageResource({ name: b.type, mimeType: b.mime ?? b.ref.mime })
+                ? b.ref.size
+                : 0)),
       ),
     2,
   )
@@ -105,6 +113,8 @@ function jsonExcerpt(text: string, limit: number): string | undefined {
     return
   }
   const parts: string[] = []
+  const members = new Map<string, string>()
+  let key = ''
   let bytes = 2,
     depth = 0,
     start = -1,
@@ -115,16 +125,27 @@ function jsonExcerpt(text: string, limit: number): string | undefined {
       if (start >= 0) {
         const part = text.slice(start, end)
         const cost = encoded(part) - 2 + Number(parts.length > 0)
-        if (bytes + cost <= limit) {
+        if (open === '{') members.set(key, part)
+        else if (bytes + cost <= limit) {
           parts.push(part)
           bytes += cost
         } else if (open === '[') break
       }
       start = -1
-    } else if (depth && start < 0) start = token.index
+    } else if (depth && start < 0) {
+      start = token.index
+      if (open === '{') key = JSON.parse(raw) as string
+    }
     end = token.index + raw.length
     if (raw === '{' || raw === '[') depth++
     if (raw === '}' || raw === ']') depth--
+  }
+  for (const part of members.values()) {
+    const cost = encoded(part) - 2 + Number(parts.length > 0)
+    if (bytes + cost <= limit) {
+      parts.push(part)
+      bytes += cost
+    }
   }
   return parts.length ? open + parts.join(',') + (open === '[' ? ']' : '}') : ''
 }
@@ -189,6 +210,31 @@ function viewProof(content: Content, a: RetentionAttempt, assigned: readonly Pro
     a.incompleteEvidence = true
 }
 
+function rememberSourceRefs(a: RetentionAttempt, input: Content) {
+  const sourceRefs = new Map(a.sourceRefs)
+  for (const b of input)
+    if (b.type !== 'text')
+      sourceRefs.set(JSON.stringify([b.ref.sha256, b.ref.size, b.ref.mime]), { ...b.ref })
+  a.sourceRefs = sourceRefs
+}
+
+// Translate a slice of a prior rendering into the new block, retaining its original business boundaries.
+function businessSlice(
+  a: RetentionAttempt,
+  source: string,
+  start: number,
+  end: number,
+  offset: number,
+): [number, number][] {
+  if (a.maintenance?.has(source)) return []
+  const ranges = a.businessRanges?.get(source) ?? [[0, Buffer.byteLength(source)]]
+  return ranges.flatMap(([lo, hi]) => {
+    const from = Math.max(lo, start),
+      to = Math.min(hi, end)
+    return from < to ? [[offset + from - start, offset + to - start] as [number, number]] : []
+  })
+}
+
 function select(
   input: Content,
   a: RetentionAttempt,
@@ -199,6 +245,7 @@ function select(
   replacement = false,
 ) {
   if (retentionCost([], a) > limit) throw new Error('tool result frame exceeds remaining budget')
+  rememberSourceRefs(a, input)
   const proof = candidates(input, a, prior, replacement)
   const content = input.map((b) => (b.type === 'text' ? textBlock(clean(b.text)) : b))
   if (a.ambiguous) notices.push(textBlock('[Declared evidence is ambiguous. Do not act on it.]'))
@@ -321,6 +368,25 @@ function select(
   if (prefix) represented.add(headId)
   if (suffix) represented.add(tailId)
   const shift = merged && prefix ? prefix.length + 1 : 0
+  if (merged) {
+    const text = (body[0] as { text: string }).text
+    const ranges: [number, number][] = []
+    if (prefix)
+      ranges.push(
+        ...businessSlice(a, (content[headId] as { text: string }).text, 0, Buffer.byteLength(prefix), 0),
+      )
+    for (const p of mapped) {
+      const start = Buffer.byteLength(text.slice(0, p.start + shift))
+      ranges.push([start, start + Buffer.byteLength(text.slice(p.start + shift, p.end + shift))])
+    }
+    if (suffix) {
+      const previous = (content[tailId] as { text: string }).text,
+        end = Buffer.byteLength(previous)
+      const length = Buffer.byteLength(suffix)
+      ranges.push(...businessSlice(a, previous, end - length, end, Buffer.byteLength(text) - length))
+    }
+    a.businessRanges = new Map(a.businessRanges).set(text, ranges)
+  }
   viewProof(
     body,
     a,
@@ -383,8 +449,9 @@ export function bindResultRetention<T extends { signal: AbortSignal }>(context: 
   context.signal.addEventListener(
     'abort',
     () => {
-      a.charge(-(a.reserved ?? 0))
-      a.reserved = 0
+      const keep = a.allocated ? 0 : (a.minimumFrame ?? 0)
+      a.charge(keep - (a.reserved ?? 0))
+      a.reserved = keep
     },
     { once: true },
   )
@@ -396,12 +463,14 @@ export function bindResultRetention<T extends { signal: AbortSignal }>(context: 
       captureOnly?: boolean
       media?: [string, number][]
       captureLimitBytes?: number
+      captureOpen?: boolean
       captureTailComplete?: boolean
       notice?: string
     },
   ) => {
     if (a.prepareBudget) await a.prepareBudget()
     context.signal.throwIfAborted()
+    if (transport?.original) rememberSourceRefs(a, transport.original)
     if (transport?.captureOnly && transport.original) {
       a.sourceViewComplete = false
       await isolate(a, transport.original)
@@ -415,6 +484,7 @@ export function bindResultRetention<T extends { signal: AbortSignal }>(context: 
       }
     a.observedAt ??= a.now()
     const notices: Content = freshnessNote(a)
+    if (transport?.captureOpen) a.captureComplete = false
     if (transport?.captureLimitBytes !== undefined) {
       a.captureComplete = false
       notices.push(
@@ -428,11 +498,16 @@ export function bindResultRetention<T extends { signal: AbortSignal }>(context: 
     if (transport?.notice) notices.push(textBlock(transport.notice))
     const limit = Math.min(a.singleLimit ?? Infinity, a.limit() + (a.reserved ?? 0))
     const captured = (blocks: Content) => {
-      if (transport?.captureLimitBytes === undefined) return blocks
+      if (transport?.captureLimitBytes === undefined && !transport?.captureOpen) return blocks
       return blocks.map((b) => {
         if (b.type !== 'text') return b
         let text = b.text
-        if (!transport.captureTailComplete && text && !text.endsWith('\n')) {
+        if (
+          transport.captureLimitBytes !== undefined &&
+          !transport.captureTailComplete &&
+          text &&
+          !text.endsWith('\n')
+        ) {
           const start = text.lastIndexOf('\n') + 1
           text = text.slice(0, start) + '[Incomplete captured line] ' + text.slice(start)
         }

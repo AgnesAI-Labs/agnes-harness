@@ -3,6 +3,13 @@ import type { ToolResult } from '@agnes/extension-api'
 import type { ContentBlock } from '@agnes/protocol'
 
 /** How an artifact is named in the conversation: by content hash, so the name is the identity. */
+export function isImageResource(block: { name?: unknown; mimeType?: unknown }): boolean {
+  return (
+    block.name === 'image' ||
+    (typeof block.mimeType === 'string' && block.mimeType.toLowerCase().startsWith('image/'))
+  )
+}
+
 export function artifactUri(ref: ArtifactRef): string {
   return `artifact://${ref.sha256}`
 }

@@ -211,7 +211,7 @@ function latestNodeSet(candidates: readonly RequestMediaCandidate[]): ReadonlySe
   return new Set(nodes.slice(-REQUEST_MEDIA_NODE_WINDOW))
 }
 
-function routeFor(
+export function requestMediaRoute(
   hasEligibleImage: boolean,
   mainModelInput: readonly ('text' | 'image')[],
   auxiliaryVisionAvailable: boolean,
@@ -453,7 +453,7 @@ export function prepareRequestMedia(
       candidate.width >= REQUEST_MEDIA_MIN_DIMENSION &&
       candidate.height >= REQUEST_MEDIA_MIN_DIMENSION,
   )
-  const route = routeFor(hasEligibleImage, input.mainModelInput, input.auxiliaryVisionAvailable)
+  const route = requestMediaRoute(hasEligibleImage, input.mainModelInput, input.auxiliaryVisionAvailable)
   const reasons = candidates.map((candidate) => omissionReason(candidate, latest, route))
   const selectedIndexes = reasons.flatMap((reason, index) => (reason === undefined ? [index] : []))
 

@@ -130,6 +130,26 @@ describe('production artifact read composition', () => {
         },
         new AbortController().signal,
       )
+      if (source !== 'header') {
+        await expect(projected.rpc.read(request, caller)).resolves.toMatchObject({ ok: false, status: 404 })
+        await projected.projection.observe(
+          'session-a',
+          {
+            seq: 5,
+            ts: '2026-09-17T00:00:00.000Z',
+            id: '01J6ZM2Q3R4S5T6V7W8X9Y0Z05',
+            lane: 'main',
+            type: 'x/core/artifact.registered',
+            v: 1,
+            actor: { id: 'local', org: 'local', role: 'owner', deptPath: [], attrs: {} },
+            origin: 'system',
+            trust: 'trusted',
+            ignorable: true,
+            data: { artifact: item.artifact },
+          },
+          new AbortController().signal,
+        )
+      }
       await expect(projected.rpc.read(request, caller)).resolves.toMatchObject({ ok: true, status: 200 })
       await expect(
         projected.rpc.read(request, { ...caller, principalId: 'other-owner' }),

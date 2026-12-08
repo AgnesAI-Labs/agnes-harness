@@ -45,6 +45,7 @@ export function withRepeatReminder<T extends Pick<ToolResult, 'content'>>(
   args: unknown,
   result: T,
   retention?: RetentionAttempt,
+  byteLimit = Infinity,
 ): T {
   let argsJson: string
   let key: string
@@ -63,12 +64,9 @@ export function withRepeatReminder<T extends Pick<ToolResult, 'content'>>(
       ? GENTLE
       : `Repeated tool call detected: ${name} called ${count} times in a row with the same arguments and the same result: ${argsJson.slice(0, ARGS_PREVIEW_CHARS)}. Stop repeating it; change the approach or ask the user.`
   const note = `\n[Repeat reminder] ${text}`
-  const tail = result.content.at(-1)
-  if (tail?.type !== 'text' && result.content.length >= BLOCK_LIMIT) return result
-  const content =
-    tail?.type === 'text'
-      ? [...result.content.slice(0, -1), { ...tail, text: tail.text + '\n' + note }]
-      : [...result.content, { type: 'text' as const, text: note }]
+  if (result.content.length >= BLOCK_LIMIT) return result
+  const content = [...result.content, { type: 'text' as const, text: note }]
+  if (!retention && Buffer.byteLength(JSON.stringify(content)) > byteLimit) return result
   if (retention) {
     if (
       retention.dispatchedView !== sha256Hex(JSON.stringify(result.content)) ||
@@ -76,15 +74,7 @@ export function withRepeatReminder<T extends Pick<ToolResult, 'content'>>(
         Math.min(retention.singleLimit ?? Infinity, (retention.allocated ?? 0) + retention.limit())
     )
       return result
-    const displayed = content.at(-1)
-    if (displayed?.type === 'text') {
-      if (tail?.type === 'text') {
-        const spans = retention.guarded?.get(tail.text)
-        if (spans) retention.guarded?.set(displayed.text, spans)
-      }
-      if (tail?.type !== 'text' || retention.maintenance?.has(tail.text))
-        retention.maintenance?.add(displayed.text)
-    }
+    retention.maintenance = new Set(retention.maintenance).add(note)
     retention.dispatchedView = sha256Hex(JSON.stringify(content))
   }
   return { ...result, content }

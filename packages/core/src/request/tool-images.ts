@@ -33,6 +33,7 @@ export async function imageInput(
   session: SessionImpl,
   input: Parameters<NonNullable<ToolContext['session']['imageInput']>>[0],
   signal: AbortSignal,
+  stage?: (bytes: Uint8Array, mime: string) => import('@agnes/protocol').ArtifactRef,
 ): Promise<ToolResult> {
   const abort = () => signal.throwIfAborted()
   abort()
@@ -56,11 +57,14 @@ export async function imageInput(
     )
       return text('The image exceeds the active model or runtime dimension limits.', true)
     abort()
-    const ref = await session.d.runtime.artifactPut(image.bytes, { mime: image.mime, name: input.name })
+    const ref = stage
+      ? stage(image.bytes, image.mime)
+      : await session.d.runtime.artifactPut(image.bytes, { mime: image.mime, name: input.name })
     abort()
-    await session.d.log.append([
-      session.ev(ARTIFACT_REGISTERED_EVENT, { artifact: ref }, { ignorable: true }),
-    ])
+    if (!stage)
+      await session.d.log.append([
+        session.ev(ARTIFACT_REGISTERED_EVENT, { artifact: ref }, { ignorable: true }),
+      ])
     abort()
     return {
       content: [

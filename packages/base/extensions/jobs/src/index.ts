@@ -1,7 +1,7 @@
 import type { HookContext, HookPayloadMap, HookReturnMap } from '@agnes/extension-api'
 import { type Context, defineAgnesPlugin, defineTool } from '@agnes/plugin-runtime'
 import { Type } from '@sinclair/typebox'
-import { guardedCommandResult, guardedResult } from '../../tools-core/src/guards/output.js'
+import { guardedCommandResult, guardedResult, typedGuard } from '../../tools-core/src/guards/output.js'
 import { DETACHED_OUTPUT_NOTE, deadlineWait } from '../../tools-core/src/shell-guidance.js'
 import { createPtyTools } from './pty-tools.js'
 import { type ShellJobs, standaloneShellJobs } from './registry.js'
@@ -78,7 +78,7 @@ export function createJobTools(jobs: ShellJobs) {
           return {
             ...(await guardedCommandResult(
               ctx,
-              `${job.gap ? '[output gap: job buffer discarded unread output]\n' : ''}${commandOutput(job)}${job.detachedOutput ? `\n${DETACHED_OUTPUT_NOTE}` : ''}\n[${status}; exit ${job.code ?? 'pending'}]${job.truncated ? ' [capture limit reached]' : ''}`,
+              `${job.gap ? '[output gap: job buffer discarded unread output]\n' : ''}${commandOutput(job, !!typedGuard(ctx))}${job.detachedOutput ? `\n${DETACHED_OUTPUT_NOTE}` : ''}\n[${status}; exit ${job.code ?? 'pending'}]${job.truncated ? ' [capture limit reached]' : ''}`,
               {
                 structured: { jobId: job.id, status: job.status, cursor: job.cursor, gap: job.gap },
                 ...captured(job),

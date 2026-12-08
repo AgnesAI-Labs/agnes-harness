@@ -6,6 +6,7 @@ import { type NestedToolLease, NestedToolSchedulingError } from '@agnes/core-eff
 import type { ToolResult } from '@agnes/extension-api'
 import { type JsonValue, minimumContextBudget, type ThinkingLevel } from '@agnes/protocol'
 import { modelCapabilityUnavailable } from '../execution/turn/tool-availability.js'
+import { admitToolFrames, resultBudgetEvent } from '../execution/turn/tool-result-records.js'
 import { type ResolvedToolPolicyEnvelope, resolveValidatedToolCallPolicy } from '../registry/tool-policy.js'
 import { assertThinking } from '../request/derive.js'
 import { modelAllowsTool } from './model-tools.js'
@@ -60,6 +61,10 @@ export async function invokeTool(
   const toolUseId = s.d.ids.toolUseId(ordinal)
   const policy = await validatedCallPolicy(s, def, args)
   const call = { toolUseId, name, args, ordinal, policy }
+  if (!(await admitToolFrames(s, [call]))) {
+    o.onPark?.(resultBudgetEvent(s, [call]), toolUseId)
+    throw new CoreError('E_BUDGET', 'Tool result frame exceeds remaining budget', { reason: 'budget' })
+  }
   const seqs = await s.transition(toolCallRows(s, call, o), (cur, argsSeq) => {
     if (cur?.phase.kind !== 'tools')
       throw new CoreError('E_RELATION', 'nested tool call lost its tools phase')
@@ -218,6 +223,10 @@ export async function runPlannedTool(
     )
   }
   if (park) {
+    if (park.type === 'x/core/tool-result-budget') {
+      o.onPark?.(park, parked)
+      throw new CoreError('E_BUDGET', 'Tool result budget exhausted', { reason: 'budget' })
+    }
     await s.transition([], (cur) => {
       // An uncertain call is already completed; reconciliation must never make it dispatchable. A
       // call whose nested call parked has its own result, and the nested call is the one awaiting.

@@ -276,6 +276,7 @@ const TARGETS: Array<{
     out: 'gen/ts/model.ts',
     module: 'ModelV1',
     imports: [
+      { from: 'schema/context-pipeline.json', defs: ['ResultPolicy'] },
       { from: 'schema/agnes-v1.json', defs: ['SystemPromptSection'] },
       {
         from: 'schema/session-v1.json',
