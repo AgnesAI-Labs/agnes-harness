@@ -99,6 +99,34 @@ describe('principals', () => {
     store.close()
   })
 
+  it("never lets one uri name both a shared source and a principal's own source", () => {
+    const { store, file } = open()
+    store.ingest({ uri: 'plan', text: 'Deploys on Tuesday', origin: text }, alice)
+    store.ingest({ uri: 'gone', text: 'temporary', origin: text }, bob)
+    store.ingest({ uri: 'gone', deleted: true, origin: text }, bob)
+    store.ingest({ uri: 'handbook', text: 'Deploys on Tuesday', origin: text }, shared)
+    const before = snapshot(file)
+    expectCode(
+      () => store.ingest({ uri: 'plan', text: 'Deploys on Monday', origin: text }, shared),
+      'KB_CONFLICT',
+    )
+    expectCode(() => store.ingest({ uri: 'gone', text: 'back', origin: text }, shared), 'KB_CONFLICT')
+    expectCode(
+      () => store.ingest({ uri: 'handbook', text: 'Deploys on Monday', origin: text }, alice),
+      'KB_READ_ONLY',
+    )
+    expect(snapshot(file)).toEqual(before)
+    expect(store.ingest({ uri: 'plan', text: 'Deploys on Friday', origin: text }, alice)).toMatchObject({
+      seq: 2,
+      created: true,
+    })
+    expect(store.ingest({ uri: 'handbook', text: 'Deploys on Friday', origin: text }, shared)).toMatchObject({
+      seq: 2,
+      created: true,
+    })
+    store.close()
+  })
+
   it('refuses an empty principal as a writer and writes nothing', () => {
     const { store, file } = open()
     store.ingest({ uri: 'plan', text: 'Deploys on Tuesday', origin: text }, alice)

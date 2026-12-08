@@ -94,17 +94,25 @@ export function versionDocument(db: DatabaseSync, version: VersionRow, kind: Sou
   return { doc: `v:${version.id}`, title: version.title, fingerprint: version.content_hash, chunks }
 }
 
-/** Finds the source `w` writes to: its own, else a shared one it may not change (`KB_READ_ONLY`). */
+/**
+ * Finds the source `w` writes to: its own, else a shared one it may not change (`KB_READ_ONLY`).
+ * A uri names either one shared source or principals' own sources, never both, so one cite names
+ * one source: a principal cannot shadow a shared uri, and a shared writer cannot take a uri a
+ * principal already owns (`KB_CONFLICT`).
+ */
 function writableSource(
   db: DatabaseSync,
   uri: string,
   principal: string | null,
-): SourceRow | 'read-only' | undefined {
+): SourceRow | 'read-only' | 'owned' | undefined {
   const own = db
     .prepare("SELECT * FROM kb_sources WHERE uri = ? AND COALESCE(principal, '') = ?")
     .get(uri, principal ?? '') as SourceRow | undefined
   if (own) return own
-  if (principal === null) return undefined
+  if (principal === null) {
+    const owned = db.prepare('SELECT 1 FROM kb_sources WHERE uri = ? AND principal IS NOT NULL').get(uri)
+    return owned ? 'owned' : undefined
+  }
   const shared = db.prepare('SELECT 1 FROM kb_sources WHERE uri = ? AND principal IS NULL').get(uri)
   return shared ? 'read-only' : undefined
 }
@@ -148,6 +156,13 @@ export function ingest(db: DatabaseSync, input: IngestInput, w: Writer, now: num
   return transaction(db, () => {
     const found = writableSource(db, input.uri, principal)
     if (found === 'read-only') throw readOnly(input.uri)
+    if (found === 'owned') {
+      if (!content) throw new KnowledgeError('KB_NOT_FOUND', `No such record: [kb:${input.uri}].`)
+      throw new KnowledgeError(
+        'KB_CONFLICT',
+        `${input.uri} is already a principal's own source; a shared source cannot take the same uri.`,
+      )
+    }
     const current = found ? currentVersion(db, found.id) : undefined
     const effectiveAt = input.effectiveAt ?? now
     if (effectiveAt > now || (current && effectiveAt < current.effective_at))

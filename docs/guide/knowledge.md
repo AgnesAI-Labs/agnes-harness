@@ -78,7 +78,7 @@ A search checks at most as many files as its `limit`; a search with `asOf` and a
 
 ## Who can see what
 
-Each workspace has its own knowledge base. Sources and claims that a session writes belong to the session's owner. A session sees its owner's records and records shared with the whole workspace; another owner's records look as if they do not exist (`KB_NOT_FOUND`). Tools never write or change shared records (`KB_READ_ONLY`). A session without a known owner can read shared records only, and its writes are refused with `KB_NO_PRINCIPAL`. In a local installation every session has the same owner, so all sessions in a workspace share one knowledge base.
+Each workspace has its own knowledge base. Sources and claims that a session writes belong to the session's owner. A session sees its owner's records and records shared with the whole workspace; another owner's records look as if they do not exist (`KB_NOT_FOUND`). Tools never write or change shared records (`KB_READ_ONLY`). A source name is either shared or owners' own, never both, so a citation always names one source: a shared import of a name that an owner already uses is refused with `KB_CONFLICT`. A session without a known owner can read shared records only, and its writes are refused with `KB_NO_PRINCIPAL`. In a local installation every session has the same owner, so all sessions in a workspace share one knowledge base.
 
 ## Where data lives
 
