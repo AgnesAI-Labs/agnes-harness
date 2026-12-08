@@ -517,6 +517,9 @@ export class PiAdapter extends WireAdapter {
             inner.signal.throwIfAborted()
           } catch {
             refused = true
+            const observer = opts.observeTerminal
+            if (observer && 'observeNotSent' in observer && typeof observer.observeNotSent === 'function')
+              await observer.observeNotSent(attemptId, sentHash)
             throw new Error(sendRefused.message)
           }
         }
@@ -720,7 +723,17 @@ export class PiAdapter extends WireAdapter {
         const it = network.run(() =>
           this.streamImpl(requestModel, context, {
             ...this.streamOptions(route, req, { ...opts, signal: inner.signal }),
-            ...(terminal ? { onProviderStreamEvent: (chunk: unknown) => terminal.observe(chunk) } : {}),
+            ...(terminal
+              ? {
+                  onProviderStreamEvent: terminal.streamObserver(
+                    opts.observeTerminal!,
+                    inner.signal,
+                    () => physicalIds.get(observed),
+                    requestModel.provider,
+                    route,
+                  ),
+                }
+              : {}),
             onPayload: (payload) => {
               keepCacheBreakpointOnHistory(decl.api, payload, req)
               payloadError = providerPayloadImageError(payload, record.inputLimits)

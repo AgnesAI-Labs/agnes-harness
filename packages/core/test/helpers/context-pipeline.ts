@@ -7,7 +7,6 @@ import { createSqliteStorage } from '@agnes/host-infrastructure/adapters/storage
 import type { InferenceEvent, Provider } from '@agnes/protocol'
 import { afterEach } from 'vitest'
 import { type ActionRoles, ToolRegistry } from '../../src/registry/tools.js'
-import type { SessionDeps } from '../../src/step/session.js'
 import { fakeProvider, type Script, textTurn } from './fake-provider.js'
 import { actor, openSession, readTool } from './open-session.js'
 export const pins = {
@@ -29,7 +28,7 @@ export async function fixture(
     action?: ActionRoles
     readSource?: ToolDef
     afterEvent?(event: InferenceEvent): Promise<void> | void
-    deps?: Partial<SessionDeps>
+    deps?: Partial<Parameters<typeof openSession>[0]>
   } = {},
 ) {
   const dir = mkdtempSync(join(tmpdir(), 'agh-context-core-'))
@@ -86,9 +85,9 @@ export async function fixture(
   const open = () =>
     openSession({
       ...options.deps,
-      provider,
-      registry,
-      clock: Date.now,
+      provider: options.deps?.provider ?? provider,
+      registry: options.deps?.registry ?? registry,
+      clock: options.deps?.clock ?? Date.now,
       tracked: { storage, contextPipeline: pins, contextStart: [start] },
       historyAuthorizer: { authorize: () => ({ allow: true, authEpoch: epoch }) },
       resolveAuthSnapshot: async ({ session, incarnation, lane, purpose }) => {

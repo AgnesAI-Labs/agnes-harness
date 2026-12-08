@@ -1,3 +1,4 @@
+import { canonicalJson } from '@agnes/core-common/request/hash'
 import { type ToolCallState, withPhase } from '@agnes/core-common/step/op-state'
 import type { PresetView } from '@agnes/core-common/step/preset'
 import { CoreError, type EventInput, type Seq } from '@agnes/core-common/types'
@@ -5,8 +6,10 @@ import { isPending, normalizeApproval } from '@agnes/core-effects/effects/approv
 import { type NestedToolLease, NestedToolSchedulingError } from '@agnes/core-effects/effects/scheduler'
 import type { ToolResult } from '@agnes/extension-api'
 import { type JsonValue, minimumContextBudget, type ThinkingLevel } from '@agnes/protocol'
+import { invocationHeader } from '../execution/turn/request-offer.js'
 import { modelCapabilityUnavailable } from '../execution/turn/tool-availability.js'
 import { type ResolvedToolPolicyEnvelope, resolveValidatedToolCallPolicy } from '../registry/tool-policy.js'
+import { usesLayeredAssembly } from '../request/context-layers.js'
 import { assertThinking } from '../request/derive.js'
 import { modelAllowsTool } from './model-tools.js'
 import { operationDecisionPort } from './operation-decisions.js'
@@ -132,6 +135,7 @@ export function toolCallRows(
   o: { depth: number; parentEffectId?: string; invocationId?: string },
 ): EventInput[] {
   const { toolUseId, name, args, ordinal, policy } = call
+  const headerSeq = invocationHeader(s, o)
   const presentation = s.turn?.snapshot.byName.get(name)?.meta.presentation
   return [
     s.ev(
@@ -141,7 +145,7 @@ export function toolCallRows(
         depth: o.depth,
         ...(o.parentEffectId ? { parentEffectId: o.parentEffectId } : {}),
       },
-      { origin: 'model' },
+      { origin: 'model', ...(usesLayeredAssembly(s) && headerSeq ? { sourceEventSeqs: [headerSeq] } : {}) },
     ),
     ...(o.invocationId
       ? [s.ev('x/core/loop-effect', { invocationId: o.invocationId, toolUseId }, { ignorable: true })]
@@ -320,10 +324,17 @@ export async function runCoreReplacement<K extends CoreOpName>(
 
   try {
     if ((await replacement.applicable(ctx)) !== 'applied') return builtin()
+    const toolArgs =
+      segment === 'ToolExecution' && usesLayeredAssembly(s)
+        ? (input as CoreReplacementInputMap['ToolExecution'])
+        : undefined
+    const expected = toolArgs && canonicalJson(toolArgs.args)
     let delegated = false
     let delegatedValue: CoreReplacementOutputMap[K] | undefined
     const next = async (): Promise<CoreReplacementOutputMap[K]> => {
       if (delegated) throw new CoreError('E_RELATION', `replacement ${replacement.name} called next twice`)
+      if (toolArgs && canonicalJson(toolArgs.args) !== expected)
+        throw new CoreError('E_ENVELOPE', 'Replacement changed approved arguments.')
       delegated = true
       delegatedValue = await builtin()
       return delegatedValue

@@ -28,6 +28,29 @@ describe('physical prefix observation', () => {
       observed({ role: 'user', content: [{ text: 'hello', cache_control: { ttl } }] }, 200)
     marked('5m')
     expect(marked('1h').firstDifference).toBe('cache-breakpoint')
+    expect(observed({ role: 'user', content: [{ text: 'hello' }] }, 200).firstDifference).toBe(
+      'cache-breakpoint',
+    )
+    const schema = (value: string) => {
+      const bytes = new TextEncoder().encode(
+        JSON.stringify({
+          tools: [
+            {
+              parameters: {
+                properties: {
+                  role: { const: 'system' },
+                  type: { const: 'image' },
+                  signature: { description: value },
+                },
+              },
+            },
+          ],
+        }),
+      )
+      return observer.observe('schema', 'route', 'model', 's', bytes, sha256Hex(bytes))
+    }
+    schema('one')
+    expect(schema('two').firstDifference).toBe('tools')
   })
   it.each([undefined, 0, 72])('keeps the provider cache-read counter %s distinct from missing', (hit) => {
     const raw = new PiTerminalEvidence('openai-completions')

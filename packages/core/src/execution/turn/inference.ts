@@ -1,4 +1,5 @@
 import { guardRecapMessage, recapTurnScope } from '../../child/recap-validator.js'
+import { resolveAutoDeferral } from '../../registry/tools.js'
 import {
   admittedAssembly,
   assemblyObservation,
@@ -10,12 +11,20 @@ import { attachmentOmittedThrough, attachmentSurface } from '../../request/attac
 import { type ContextHistory, freezeContextHistory } from '../../request/context-history.js'
 import { usesLayeredAssembly } from '../../request/context-layers.js'
 import { bindPreparedWire, rememberHistory } from '../../request/context-send.js'
+import { committedRequestRows, watchPrefix } from '../../request/prefix-commit.js'
 import { PublishedStreams } from '../../step/preview.js'
 import { toolFilterRule } from '../../step/tool-filter.js'
 import { estimateTokens } from '../model-tokens.js'
 import { observePrefixAttempts, recordRequestComposition } from '../request-composition.js'
-import { actionAnswer, actionBinding, bindAction, prepareAction } from './action-evidence.js'
+import {
+  actionAnswer,
+  actionBinding,
+  bindAction,
+  prepareAction,
+  publicationCheck,
+} from './action-evidence.js'
 import { freezeRequestMedia, freezeRequestModel } from './request-freeze.js'
+import { bindCallRows } from './request-offer.js'
 
 export { estimateTokens } from '../model-tokens.js'
 export { mediaLedgerForHeader } from './request-freeze.js'
@@ -315,9 +324,8 @@ export async function assembleRequestPrefix(
   for (const conflict of merged.conflicts) await s.diag('contribute-conflict', conflict)
   if (t.preload === undefined) t.preload = (await preloadRuntimeSection(s, triggerSeq)) ?? null
   const preloaded = t.preload
-  const permitted = new Set(
-    layered ? ctx.disclosed.filter((name) => catalog.some((tool) => tool.name === name)) : ctx.disclosed,
-  )
+  const catalogNames = new Set(catalog.map((tool) => tool.name))
+  const permitted = new Set(layered ? ctx.disclosed.filter((name) => catalogNames.has(name)) : ctx.disclosed)
   merged.tools = merged.tools.filter((name) => permitted.has(name))
   // Cache ordinary context hooks for identical assembly inputs; opted-in contributors refresh. Current-prompt
   // matching and the selected Skill body remain Host-private until their note lands.
@@ -496,6 +504,7 @@ export async function prepareInferenceRequest(
   const op = s.op()
   const t = s.turn
   if (!op || !t) throw new CoreError('E_RELATION', 'Request preparation requires an accepted input')
+  if (usesLayeredAssembly(s)) watchPrefix(s)
   const history = await freezeContextHistory(s)
   const tailNote = loopTailNote(options)
   await restoreToolDisclosure(s, history)
@@ -505,8 +514,28 @@ export async function prepareInferenceRequest(
   const slot = options.slot ?? 'primary'
   const target = resolveModel(s, slot)
   const { inlineImageModel, modelInput, computerUseAllowed, contract } = freezeRequestModel(s, target)
+  let snapshot = toolsForModel(t.snapshot, computerUseAllowed)
+  if (usesLayeredAssembly(s)) {
+    const requested = options.tools && new Set(options.tools)
+    const defs = resolveAutoDeferral(
+      [...snapshot.byName.values()].filter(
+        (tool) =>
+          !toolFilterRule(s.toolFilter, tool.name) &&
+          !disclosureRestriction(s, tool) &&
+          !toolArgumentsDisabled(s, tool.name) &&
+          (!requested || requested.has(tool.name)),
+      ),
+      true,
+    )
+    snapshot = { ...snapshot, defs, byName: new Map(defs.map((def) => [def.name, def])) }
+  }
   const coreTools = toolNamesForModel(
-    (options.tools ? [...options.tools] : discloseTools(s)).filter((name) => !toolArgumentsDisabled(s, name)),
+    (options.tools
+      ? [...options.tools]
+      : usesLayeredAssembly(s)
+        ? snapshot.defs.map((t) => t.name)
+        : discloseTools(s)
+    ).filter((name) => !toolArgumentsDisabled(s, name)),
     t.snapshot,
     computerUseAllowed,
   )
@@ -516,7 +545,7 @@ export async function prepareInferenceRequest(
     session: s,
     preset: s.preset,
     state: op,
-    snapshot: toolsForModel(t.snapshot, computerUseAllowed),
+    snapshot,
     signal: s.ac.signal,
     disclosed: coreTools,
     model: {
@@ -885,7 +914,7 @@ export async function runInference(s: SessionImpl): Promise<StepOutcome> {
     const headerIndex = headerEvent ? pre.indexOf(headerEvent) : -1
     const intentIndex = pre.indexOf(effect.intent)
     const transitionSeqs = await s.transition(
-      pre,
+      () => committedRequestRows(s, out, pre),
       withPhase(
         op,
         {
@@ -913,7 +942,10 @@ export async function runInference(s: SessionImpl): Promise<StepOutcome> {
 
   const sessionSignal = s.ac.signal
   const prefixAttempts = observePrefixAttempts(s, out, step)
+  const action = bindAction(preparedOutput, offered)
   const execution = new ModelExecution(s, {
+    publicationCheck: publicationCheck(preparedOutput),
+    ...(action ? { action } : {}),
     ...(prefixAttempts ? { transport: prefixAttempts.transport } : {}),
     wire,
     header,
@@ -927,7 +959,6 @@ export async function runInference(s: SessionImpl): Promise<StepOutcome> {
     memory: t,
   })
   const recapScope = await recapTurnScope(s, op.meta.triggerSeq)
-  const action = bindAction(preparedOutput, offered)
   const streams = new PublishedStreams(recapScope === 'ordinary', !!action)
   let text = ''
   let thinking = ''
@@ -1088,11 +1119,9 @@ export async function runInference(s: SessionImpl): Promise<StepOutcome> {
         t.lastPrefix = mintedPrefix
         sentWritten = true
       } else if (ev.type === 'text_delta') {
-        if (streams.withholdDraft(ev.delta)) continue
         text += ev.delta
         await emit('text', ev.delta)
       } else if (ev.type === 'thinking_delta') {
-        if (streams.withholdDraft(ev.delta)) continue
         thinking += ev.delta
         await emit('thinking', ev.delta)
       } else if (ev.type === 'toolcall_end') {
@@ -1196,9 +1225,14 @@ export async function runInference(s: SessionImpl): Promise<StepOutcome> {
       loopEventContext(s, sessionSignal),
     )
     events.push(
-      s.ev('assistant/message', { content, stopReason, requestSeq: s.lastSeq }, { origin: 'model' }),
+      s.ev(
+        'assistant/message',
+        { content, stopReason, requestSeq: usesLayeredAssembly(s) ? headerSeq : s.lastSeq },
+        { origin: 'model' },
+      ),
     )
     const planned = planModelToolCalls(s, t, calls, offered, truncated, events)
+    if (usesLayeredAssembly(s)) bindCallRows(events, headerSeq)
     events.push(...deviations, ...execution.rows('ok', false))
     if (empty) {
       events.push(s.ev('x/core/empty-response', { attempt, exhausted }, { ignorable: true }))

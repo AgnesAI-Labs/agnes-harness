@@ -1,17 +1,20 @@
+import type { ContextBreakdownDiag } from '@agnes/core-common/context-diagnostics'
 import type { Candidate, FrozenBasis } from '@agnes/core-common/context-pipeline'
 import { sha256Hex } from '@agnes/core-common/request/hash'
 import { CoreError } from '@agnes/core-common/types'
 import type { ToolDef } from '@agnes/extension-api'
 import { Type } from '@sinclair/typebox'
 import { expect, it, vi } from 'vitest'
+import { createLoopContext } from '../src/loop/ports.js'
 import { reservePaidAttempt, SummaryEvidence } from '../src/orchestrator/context-paid-attempt.js'
-import { ToolRegistry } from '../src/registry/tools.js'
+import { observationFreshness } from '../src/request/context-freshness.js'
 import { freezeContextHistory } from '../src/request/context-history.js'
 import { toMessage } from '../src/request/render-history.js'
 import { CompactionRunner } from '../src/step/compaction.js'
 import { contextConfigHash } from '../src/step/context-writer.js'
 import { cleanup, fixture, pins } from './helpers/context-pipeline.js'
 import { fakeProvider, textTurn, toolTurn } from './helpers/fake-provider.js'
+import { fakeSeams } from './helpers/fake-seams.js'
 import { actor, openSession, readTool, writeTool } from './helpers/open-session.js'
 
 it('renders a committed structured replacement and keeps a frozen send out after revocation', async () => {
@@ -301,8 +304,50 @@ it.each([
 )
 
 it('renders an approved receipt marker in blind and recall views of the same summary', async () => {
+  const tool = readTool(async () => ({
+    content: [{ type: 'text', text: 'observed '.repeat(850) }],
+  })) as ToolDef
+  const policy = { volatility: 'immutable', rereadCost: 'cheap', maxAgeMs: 1000, evidenceFields: [] } as const
+  const read = { ...tool, meta: { ...tool.meta, resultPolicy: policy } }
   const { session: s, log } = await fixture([toolTurn('read', {}), textTurn('comment'), textTurn('tail')], {
-    tool: readTool(async () => ({ content: [{ type: 'text', text: 'observed '.repeat(850) }] })),
+    tool: read,
+  })
+  const fixtureTime = Date.now()
+  // W0b-4 validates this companion against the real receipt authority and materializes its offset.
+  const append = log.append.bind(log)
+  vi.spyOn(log, 'append').mockImplementation(async (rows, options) => {
+    const receipt = rows.find((r) => r.type === 'tool/result')
+    if (!receipt || rows.some((r) => r.type === 'x/core/tool-retention')) return append(rows, options)
+    const history = (await freezeContextHistory(s))!
+    return append(
+      [
+        ...rows,
+        s.ev(
+          'x/core/tool-retention',
+          {
+            sourceEventId: receipt.id,
+            decision: 'inline',
+            archiveState: 'absent',
+            archiveEvidenceIndex: null,
+            captureComplete: true,
+            viewComplete: true,
+            spanComplete: true,
+            stamp: {
+              policy,
+              observedAt: new Date(fixtureTime).toISOString(),
+              sourceKey: 'private source',
+              sourceVersion: 'private version',
+              refresh: null,
+              archive: null,
+              evidence: [],
+              deps: history.deps,
+            },
+          },
+          { ignorable: true },
+        ),
+      ],
+      options,
+    )
   })
   for (const prompt of ['observe', 'tail']) {
     await s.enqueue('next-turn', { actor, content: [{ type: 'text', text: prompt }] })
@@ -333,6 +378,14 @@ it('renders an approved receipt marker in blind and recall views of the same sum
       toMessage(node, 'f'.repeat(32), s.envelopeCache, false, await freezeContextHistory(s)).content,
     )
   const blind = await render()
+  const history = (await freezeContextHistory(s))!
+  const at = (now: number) => observationFreshness(log, history, [node.seq], now).note.text
+  const stamp = log.contextToolRetention('main', end.event.id, end.seq)!.stamp
+  expect(stamp.policy.maxAgeMs).toBe(1000)
+  const observedAt = Date.parse(stamp.observedAt)
+  expect(at(observedAt + 999)).toBe('')
+  expect(at(observedAt + 1000)).toContain('1 historical tool observations')
+  expect(at(observedAt + 1000)).not.toContain('private source')
   expect(blind).toContain('Observations [2]')
   expect(blind).not.toContain('r1.')
   s.d.contextRecall = true
@@ -386,12 +439,17 @@ it('binds an approved artifact selection to final bytes, its effect and its rece
 })
 
 it('keeps uncertain mutation settlement unknown when publishing its receipt', async () => {
-  const { session: s, log } = await fixture([toolTurn('write_note', {}), textTurn('ack')], {
-    tool: writeTool(async () => {
-      throw new Error('uncertain after dispatch')
-    }),
+  const args = { path: 'note', content: 'literal' }
+  const { session: s, log } = await fixture([toolTurn('write_note', args), textTurn('ack')], {
+    tool: {
+      ...(writeTool(async () => {
+        throw new Error('uncertain after dispatch')
+      }) as ToolDef),
+      parameters: Type.Object({ path: Type.String(), content: Type.String() }),
+    },
+    action: { verb: 'write', target: 'path', body: 'content' },
   })
-  await s.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'write' }] })
+  await s.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'write ' + JSON.stringify(args) }] })
   await s.run({ until: 'turn-end', signal: new AbortController().signal })
   const [result] = await log.scan({ type: 'tool/result', limit: 2 })
   expect(result?.data).toMatchObject({ code: 'TOOL_OUTCOME_UNKNOWN' })
@@ -528,7 +586,7 @@ it('replays primary prefix epochs from committed headers across reopen and autho
   expect(fake.requests[1]!.system).toBe(fake.requests[2]!.system)
 })
 
-it.each(['success', 'failed', 'search'] as const)(
+it.each(['success', 'failed', 'search', 'transformed', 'verifier-fail'] as const)(
   'loads deferred schemas only after confirmed describe (%s)',
   async (outcome) => {
     const name = 'mcp__notes__read'
@@ -546,8 +604,29 @@ it.each(['success', 'failed', 'search'] as const)(
     }
     const { session, fake, open, revoke } = await fixture(
       [toolTurn(discovery, { name }), textTurn('next'), textTurn('after reopen')],
-      { tool: describe, readSource: deferred },
+      {
+        tool: describe,
+        readSource: deferred,
+        ...(outcome === 'verifier-fail'
+          ? {
+              deps: {
+                seams: fakeSeams({
+                  verifier: {
+                    verify: async (scope) => ({ verdict: scope === 'tool' ? 'fail' : 'pass', reasons: [] }),
+                  },
+                }),
+              },
+            }
+          : {}),
+      },
     )
+    if (outcome === 'transformed')
+      session.hooks = {
+        ...session.hooks,
+        toolResult: async ({ result }) => ({
+          result: { ...result, content: [{ type: 'text', text: 'replacement schema' }] },
+        }),
+      }
     const run = async (s: typeof session) => {
       await s.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'read status' }] })
       await s.run({ until: 'turn-end', signal: new AbortController().signal })
@@ -583,7 +662,7 @@ it.each(['success', 'failed', 'search'] as const)(
   },
 )
 
-it('uses the committed C3 companion for a visible expired receipt and emits one revision', async () => {
+it('rejects an orphan C3 companion and leaves the freshness view unchanged', async () => {
   const { session, fake } = await fixture([toolTurn('read', {}), textTurn('observed'), textTurn('later')])
   const next = async () => {
     await session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'read status' }] })
@@ -601,9 +680,11 @@ it('uses the committed C3 companion for a visible expired receipt and emits one 
     archive: null,
     evidence: [],
   } satisfies import('@agnes/core-common/context-pipeline').ResultStamp
-  await session.d.log.append([
-    session.ev('x/core/tool-retention', { stamp, sourceEventId: receipt!.id }, { ignorable: true }),
-  ])
+  await expect(
+    session.d.log.append([
+      session.ev('x/core/tool-retention', { stamp, sourceEventId: receipt!.id }, { ignorable: true }),
+    ]),
+  ).rejects.toThrow()
   await next()
   await next()
   for (const wire of fake.requests.slice(-2)) {
@@ -612,8 +693,7 @@ it('uses the committed C3 companion for a visible expired receipt and emits one 
       .flatMap((m) =>
         m.content.filter((b) => b.type === 'text' && b.text.startsWith('[live context result freshness]')),
       )
-    expect(notes).toHaveLength(1)
-    expect(JSON.stringify(notes)).toContain('receipt rows: ' + receipt!.seq)
+    expect(notes).toHaveLength(0)
     expect(JSON.stringify(notes)).not.toContain('private resource')
   }
 })

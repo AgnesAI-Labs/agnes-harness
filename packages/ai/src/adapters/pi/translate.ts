@@ -227,6 +227,28 @@ export class PiTerminalEvidence {
     }
   }
 
+  streamObserver(
+    observer: object,
+    signal: AbortSignal,
+    attemptId: () => string | undefined,
+    provider: string,
+    account: string,
+  ) {
+    return (chunk: unknown) => {
+      this.observe(chunk)
+      const id = attemptId()
+      if (
+        signal.aborted &&
+        id &&
+        'observeLateUsage' in observer &&
+        typeof observer.observeLateUsage === 'function'
+      ) {
+        const evidence = this.finish(id, provider, account)
+        if (evidence.finishReasons.length) observer.observeLateUsage(evidence)
+      }
+    }
+  }
+
   finish(attemptId: string, provider: string, account: string, raw?: string) {
     return {
       attemptId,

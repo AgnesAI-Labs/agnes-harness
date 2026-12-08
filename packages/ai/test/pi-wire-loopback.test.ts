@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { createServer, type Server } from 'node:http'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import type { ManualRoute } from '../src/adapters/pi/index.js'
@@ -35,6 +36,7 @@ type Hit = { url: string; headers: Record<string, string> }
 let server: Server
 let port = 0
 let hits: Hit[] = []
+let receivedHash = ''
 let originalFetch: typeof globalThis.fetch
 const savedEnv: Record<string, string | undefined> = {}
 
@@ -48,7 +50,10 @@ const baseUrl = () => `http://127.0.0.1:${port}`
 
 beforeAll(async () => {
   installLoopbackOnly()
-  server = createServer((req, res) => {
+  server = createServer(async (req, res) => {
+    const digest = createHash('sha256')
+    for await (const chunk of req) digest.update(chunk)
+    receivedHash = digest.digest('hex')
     hits.push({
       url: req.url ?? '',
       headers: Object.fromEntries(Object.entries(req.headers).map(([k, v]) => [k, String(v)])),
@@ -209,9 +214,7 @@ it.each(['stop', 'length', 'missing'])('records raw terminal and usage presence 
   expect(events.at(-1)).toMatchObject({ type: 'done', reason: reason === 'length' ? 'length' : 'stop' })
   expect(drained).toBeInstanceOf(Promise)
   await drained
-  expect(sends).toMatchObject([
-    { attemptId: attempts[0], prefix: { sentHash: expect.stringMatching(/^[a-f0-9]{64}$/) } },
-  ])
+  expect(sends).toMatchObject([{ attemptId: attempts[0], prefix: { sentHash: receivedHash } }])
   expect(terminals).toMatchObject([
     {
       attemptId: attempts[0],
@@ -223,7 +226,7 @@ it.each(['stop', 'length', 'missing'])('records raw terminal and usage presence 
         expect.objectContaining({
           attemptId: attempts[0],
           firstDifference: 'unknown',
-          sentHash: expect.stringMatching(/^[a-f0-9]{64}$/),
+          sentHash: receivedHash,
           commonPrefixBytes: null,
         }),
       ],

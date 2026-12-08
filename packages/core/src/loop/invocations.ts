@@ -3,14 +3,26 @@ import { CoreError } from '@agnes/core-common/types'
 import { scanAll } from '@agnes/core-ledger/log/scan-pages'
 import type { LoopCheckpoint, LoopEffectStatus, ToolResult } from '@agnes/extension-api'
 import type { InferenceEvent } from '@agnes/protocol'
+import { headerEvidence } from '../execution/turn/request-offer.js'
+import { freezeContextHistory } from '../request/context-history.js'
+import { usesLayeredAssembly } from '../request/context-layers.js'
 import type { SessionImpl } from '../step/session.js'
 import { lateToolResponse } from './late-receipt.js'
 
 const EVENT = 'x/core/loop-invocation'
 /** Abort a competing dispatch transaction and give its caller the first invocation's response. */
 export class ReplayedModelInvocation extends Error {
-  constructor(readonly events: readonly InferenceEvent[]) {
+  constructor(
+    private readonly events: readonly InferenceEvent[],
+    private readonly check?: () => void,
+  ) {
     super('Model invocation already responded')
+  }
+  *published() {
+    for (const event of this.events) {
+      this.check?.()
+      yield event
+    }
   }
 }
 type Record = {
@@ -19,6 +31,7 @@ type Record = {
   fingerprint: string
   status: 'may-have-sent' | 'responded'
   checkpoint: LoopCheckpoint | null
+  publication?: { headerSeq: number }
   result?: ToolResult | readonly InferenceEvent[]
 }
 export class LoopInvocations {
@@ -49,9 +62,40 @@ export class LoopInvocations {
       throw new CoreError('E_RELATION', 'Invocation receipt does not match the pinned loop')
     return record
   }
+  private async currentPublication(publication: Record['publication']) {
+    if (!publication?.headerSeq) return false
+    const history = await freezeContextHistory(this.s)
+    if (!history) return false
+    const notes = headerEvidence(history, publication.headerSeq)
+    if (!notes?.some((d) => d.decision === 'auth-epoch' && d.reason === history.authEpoch)) return false
+    for (const { event } of history.rows.values()) {
+      if (
+        event.seq > publication.headerSeq &&
+        event.type === 'user/message' &&
+        event.origin === 'principal' &&
+        event.trust === 'trusted'
+      )
+        return false
+    }
+    const inbox = this.s.latest('inbox') as { items?: unknown[] } | undefined
+    history.check()
+    if (inbox?.items?.length) return false
+    const inputStamp = this.s.admittedInputStamp
+    return () => {
+      history.check()
+      if (this.s.admittedInputStamp !== inputStamp)
+        throw new CoreError('E_ENVELOPE', 'The saved publication expired.')
+    }
+  }
   async status(id: string): Promise<LoopEffectStatus> {
     const row = await this.record(id)
     if (!row) return { status: 'not-sent', invocationId: id }
+    if (
+      usesLayeredAssembly(this.s) &&
+      Array.isArray(row.result) &&
+      !(await this.currentPublication(row.publication))
+    )
+      return { status: 'may-have-sent', invocationId: id, checkpoint: row.checkpoint }
     if (row.status === 'responded' && row.result !== undefined)
       return {
         status: 'responded',
@@ -223,10 +267,16 @@ export class LoopInvocations {
   }
 
   async checkModelReplay(id: string, input: unknown): Promise<void> {
-    const result = await this.replay(id, input)
-    if (result === undefined) return
-    if (!Array.isArray(result)) throw new CoreError('E_RELATION', 'Invocation result is not a model response')
-    throw new ReplayedModelInvocation(result)
+    if (!(await this.claimedFor(id, input))) return
+    const row = await this.record(id)
+    if (row?.status !== 'responded' || !Array.isArray(row.result))
+      throw new CoreError('E_RELATION', 'Invocation may have been sent; reconcile its effect before replay', {
+        invocationId: id,
+      })
+    if (!usesLayeredAssembly(this.s)) throw new ReplayedModelInvocation(row.result)
+    const check = await this.currentPublication(row.publication)
+    if (!check) throw new CoreError('E_RELATION', 'The saved publication expired.')
+    throw new ReplayedModelInvocation(row.result, check)
   }
 
   claimEvent(id: string, input: unknown) {
@@ -250,7 +300,12 @@ export class LoopInvocations {
       return cached
     })
   }
-  async settle(id: string, input: unknown, result: ToolResult | readonly InferenceEvent[]): Promise<void> {
+  async settle(
+    id: string,
+    input: unknown,
+    result: ToolResult | readonly InferenceEvent[],
+    headerSeq?: number,
+  ): Promise<void> {
     await this.s.d.log.append([
       this.s.ev(
         EVENT,
@@ -258,6 +313,9 @@ export class LoopInvocations {
           loop: this.s.loop,
           invocationId: id,
           fingerprint: sha256Hex(canonicalJson(input)),
+          ...(Array.isArray(result) && headerSeq && usesLayeredAssembly(this.s)
+            ? { publication: { headerSeq } }
+            : {}),
           status: 'responded',
           checkpoint: this.checkpoint(),
           result,

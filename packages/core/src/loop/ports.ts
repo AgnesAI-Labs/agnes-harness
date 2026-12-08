@@ -18,7 +18,14 @@ import { type ContentBlock, type InferenceEvent, type RequestBody, validateEvent
 import { guardRecapMessage } from '../child/recap-validator.js'
 import { releaseTreeReservation } from '../child/runtime-budget.js'
 import { ModelExecution } from '../execution/model-execution.js'
-import { recordRequestComposition } from '../execution/request-composition.js'
+import { observePrefixAttempts, recordRequestComposition } from '../execution/request-composition.js'
+import {
+  actionBinding,
+  assistantPublication,
+  currentAction,
+  preparedAction,
+  publicationCheck,
+} from '../execution/turn/action-evidence.js'
 import { turnMcpBaselineEvent } from '../execution/turn/mcp-catalog.js'
 import { approvalContinuation, continueParked } from '../execution/turn/parked.js'
 import { approveAndExecute } from '../execution/turn/tools.js'
@@ -31,6 +38,7 @@ import {
   experienceCommitCheck,
   loopRequestStale,
 } from '../request/experience-dispatch.js'
+import { committedRequestRows } from '../request/prefix-commit.js'
 import { toProviderRequest } from '../request/to-provider.js'
 import { runCompaction } from '../step/compaction.js'
 import { finishAborted } from '../step/control.js'
@@ -201,25 +209,28 @@ export async function createLoopContext(s: SessionImpl, restoreCheckpoint = fals
       await invocations.checkModelReplay(binding.invocationId, request)
       const events: InferenceEvent[] = []
       let settled = false
+      const publication: { headerSeq?: number } = {}
       for await (const event of streamWire(
         admitted.wire,
         admitted.output,
         signal,
         binding.invocationId,
         request,
+        binding.output,
+        publication,
         binding.output.stamp,
       )) {
         events.push(event)
         if (event.type === 'done' || event.type === 'error') {
-          await invocations.settle(binding.invocationId, request, events)
+          await invocations.settle(binding.invocationId, request, events, publication.headerSeq)
           settled = true
         }
         yield event
       }
-      if (!settled) await invocations.settle(binding.invocationId, request, events)
+      if (!settled) await invocations.settle(binding.invocationId, request, events, publication.headerSeq)
     } catch (error) {
       if (!(error instanceof ReplayedModelInvocation)) throw error
-      yield* error.events
+      yield* error.published()
     } finally {
       await releaseTreeReservation(s)
       done()
@@ -232,9 +243,11 @@ export async function createLoopContext(s: SessionImpl, restoreCheckpoint = fals
     signal: AbortSignal,
     invocationId: string,
     preparedRequest: LoopRequest,
+    preparedOutput: DeriveOutput,
+    publication: { headerSeq?: number },
     stamp?: ExperienceStamp,
   ): AsyncIterable<InferenceEvent> {
-    await recordRequestComposition(s, output, request, requireOp().step)
+    await recordRequestComposition(s, output, request, requireOp().step, actionBinding(preparedOutput))
     const effect = s.effects.start({ kind: 'inference', replay: 'never', slot: request.slot })
     const baseline = await turnMcpBaselineEvent(s, requestPendingMcpCatalog(output.request))
     const pre = [
@@ -248,7 +261,7 @@ export async function createLoopContext(s: SessionImpl, restoreCheckpoint = fals
     const memory = s.turn
     const freshness = experienceCommitCheck(s, stamp)
     const seqs = await s.transition(
-      () => [invocations.claimEvent(invocationId, preparedRequest), ...pre],
+      () => [invocations.claimEvent(invocationId, preparedRequest), ...committedRequestRows(s, output, pre)],
       withPhase(op, {
         kind: 'inference',
         gen: { status: 'effect_pending', attempt: 0, effectId: effect.effectId, slot: request.slot },
@@ -270,12 +283,18 @@ export async function createLoopContext(s: SessionImpl, restoreCheckpoint = fals
     if (headerSeq === undefined || intentSeq === undefined)
       throw new CoreError('E_RELATION', 'inference dispatch lacks durable header/effect sources')
     // The note this request sent renders under this nonce on later turns; the epoch map must know it.
+    publication.headerSeq = headerSeq
     s.recordEnvelopeHeader(headerSeq, output.header.envelopeNonce)
     if (memory) {
       memory.lastHeader = output.header
       memory.lastHeaderSeq = headerSeq
     }
+    const action = preparedAction(preparedOutput)
+    const attempts = observePrefixAttempts(s, output, op.step)
     const execution = new ModelExecution(s, {
+      publicationCheck: publicationCheck(preparedOutput),
+      ...(action ? { action } : {}),
+      ...(attempts ? { transport: attempts.transport } : {}),
       wire: request,
       header: output.header,
       effect,
@@ -302,6 +321,7 @@ export async function createLoopContext(s: SessionImpl, restoreCheckpoint = fals
         await dispatchLoopEvent(s, 'after_model_response', { content: execution.content, stopReason }, signal)
     } finally {
       await execution.commit(execution.rows(execution.outcome, execution.outcome !== 'ok'), (cur) => cur)
+      await attempts?.record()
     }
   }
   async function prepareTools(signal: AbortSignal): Promise<void> {
@@ -349,7 +369,8 @@ export async function createLoopContext(s: SessionImpl, restoreCheckpoint = fals
   }
   const announced = announcedTools(s, { invocations, prepareTools, closeParked })
   async function execute(call: LoopToolCall, signal: AbortSignal, options?: LoopToolCallOptions) {
-    if (options?.announce) return announced.execute(call, signal, options.announce)
+    if (options?.announce)
+      return announced.execute(call, signal, (await currentAction(s)) ? true : options.announce)
     const releaseEffect = await s.controls.beginEffect()
     const done = s.beginLoopOperation()
     try {
@@ -555,7 +576,8 @@ export async function createLoopContext(s: SessionImpl, restoreCheckpoint = fals
         }
       },
       async batch(calls, signal, options) {
-        if (options?.announce) return announced.batch(calls, signal, options.announce)
+        if (options?.announce)
+          return announced.batch(calls, signal, (await currentAction(s)) ? true : options.announce)
         const releaseEffect = await s.controls.beginEffect()
         const done = s.beginLoopOperation()
         try {
@@ -615,8 +637,10 @@ export async function createLoopContext(s: SessionImpl, restoreCheckpoint = fals
           const op = requireOp()
           if (s.pendingEffects().length)
             throw new CoreError('E_RELATION', 'Assistant commit requires settled effects')
+          const publication = await assistantPublication(s, message)
+          const safeContent = publication.content
           const data = {
-            content: message.content,
+            content: safeContent,
             stopReason: message.stopReason,
             ...(s.turn?.lastHeaderSeq ? { requestSeq: s.turn.lastHeaderSeq } : {}),
           }
@@ -630,8 +654,8 @@ export async function createLoopContext(s: SessionImpl, restoreCheckpoint = fals
           }).ok
           const { content, event } =
             valid && message.stopReason !== 'tool_use'
-              ? await guardRecapMessage(s, message.content, op.meta.triggerSeq)
-              : { content: message.content, event: undefined }
+              ? await guardRecapMessage(s, safeContent, op.meta.triggerSeq)
+              : { content: safeContent, event: undefined }
           await s.transition(
             [
               { ...row, data: { ...data, content } },
@@ -649,6 +673,7 @@ export async function createLoopContext(s: SessionImpl, restoreCheckpoint = fals
                 latestAssistantSeq: seq,
               }
             },
+            { commitCheck: publication.check },
           )
           checkpoint = next
         } finally {

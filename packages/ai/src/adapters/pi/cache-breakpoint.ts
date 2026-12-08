@@ -128,6 +128,7 @@ type Field =
   | 'output-cap'
   | 'other'
 export type PhysicalPrefix = {
+  previousAttemptId?: string
   attemptId: string
   sentHash: string
   commonPrefixBytes: number | null
@@ -135,12 +136,29 @@ export type PhysicalPrefix = {
   outputCapOnly?: boolean
   fields: Partial<Record<Field, string>>
 }
-function fieldFor(key: string, parent: Field): Field {
-  if (['cache_control', 'cachePoint'].includes(key)) return 'cache-breakpoint'
-  if (['reasoning_content', 'reasoning', 'thinking', 'signature', 'encrypted_content'].includes(key))
+function position(path: readonly (string | number)[]) {
+  const root = path[0]
+  const message = ['messages', 'input', 'contents'].includes(String(root)) && typeof path[1] === 'number'
+  const block =
+    message &&
+    path.length === 4 &&
+    ['content', 'parts'].includes(String(path[2])) &&
+    typeof path[3] === 'number'
+  const system = root === 'system' && path.length === 2 && typeof path[1] === 'number'
+  return { message: message && path.length === 2, block, system }
+}
+function fieldFor(key: string, parent: Field, path: readonly (string | number)[]): Field {
+  const pos = position(path)
+  if (pos.block || pos.system || (path[0] === 'tools' && path.length === 2)) {
+    if (key === 'cache_control' || key === 'cachePoint') return 'cache-breakpoint'
+  }
+  if (
+    (pos.message || pos.block) &&
+    ['reasoning_content', 'reasoning', 'thinking', 'signature', 'encrypted_content'].includes(key)
+  )
     return 'thinking-replay'
-  if (['image_url', 'image', 'inlineData', 'input_image'].includes(key)) return 'media'
-  if (parent !== 'other') return parent
+  if (pos.block && ['image_url', 'image', 'inlineData', 'input_image'].includes(key)) return 'media'
+  if (path.length) return parent
   if (['messages', 'input', 'contents'].includes(key)) return 'messages'
   if (['system', 'instructions', 'systemInstruction'].includes(key)) return 'system'
   if (['tools', 'toolConfig'].includes(key)) return 'tools'
@@ -176,12 +194,17 @@ function payloadFields(bytes: Uint8Array) {
       }
       add(']', field)
     } else if (isObject(value)) {
-      if (value.role === 'system' || value.role === 'developer') field = 'system'
-      if (value.type === 'thinking' || value.type === 'reasoning') field = 'thinking-replay'
-      if (value.type === 'image' || value.type === 'input_image') field = 'media'
+      const pos = position(path)
+      if (pos.message && (value.role === 'system' || value.role === 'developer')) field = 'system'
+      if (
+        (pos.block || (pos.message && path[0] === 'input')) &&
+        ['thinking', 'reasoning', 'redacted_thinking'].includes(String(value.type))
+      )
+        field = 'thinking-replay'
+      if (pos.block && ['image', 'input_image', 'image_url'].includes(String(value.type))) field = 'media'
       add('{', field)
       for (const [i, [k, v]] of Object.entries(value).entries()) {
-        const child = fieldFor(k, field)
+        const child = fieldFor(k, field, path)
         if (i) add(',', child)
         add(JSON.stringify(k) + ':', child)
         if (child === 'cache-breakpoint' || child === 'media' || child === 'thinking-replay') {
@@ -203,7 +226,14 @@ function payloadFields(bytes: Uint8Array) {
 export class PhysicalPrefixObserver {
   private previous = new Map<
     string,
-    { bytes: Uint8Array; route: string; model: string; fields: PhysicalPrefix['fields'] }
+    {
+      bytes: Uint8Array
+      attemptId: string
+      route: string
+      model: string
+      fields: PhysicalPrefix['fields']
+      ranges: { end: number; field: Field }[]
+    }
   >()
   observe(
     key: string,
@@ -227,23 +257,43 @@ export class PhysicalPrefixObserver {
     try {
       const { fields, ranges } = payloadFields(bytes)
       fields.scope = sha256Hex(JSON.stringify([route, model, fields.scope]))
-      this.previous.set(key, { bytes, route, model, fields })
+      this.previous.set(key, { attemptId, bytes, route, model, fields, ranges })
       if (this.previous.size > 8) this.previous.delete(this.previous.keys().next().value!)
       if (!previous) return { ...unknown, fields }
       let i = 0
       const length = Math.min(bytes.length, previous.bytes.length)
       while (i < length && bytes[i] === previous.bytes[i]) i++
+      const before = previous.ranges.find((r) => i < r.end)?.field
+      const after = ranges.find((r) => i < r.end)?.field
+      const difference =
+        [before, after].find(
+          (f) =>
+            f &&
+            fields[f] !== previous.fields[f] &&
+            ['cache-breakpoint', 'thinking-replay', 'media'].includes(f),
+        ) ??
+        after ??
+        before ??
+        'unknown'
       const firstDifference =
         previous.route !== route || previous.model !== model
           ? 'scope'
           : i === bytes.length && i === previous.bytes.length
             ? 'identical'
-            : (ranges.find((r) => i < r.end)?.field ?? 'unknown')
+            : difference
       const others = new Set([...Object.keys(fields), ...Object.keys(previous.fields)] as Field[])
       others.delete('output-cap')
       const outputCapOnly =
         firstDifference === 'output-cap' && [...others].every((k) => fields[k] === previous.fields[k])
-      return { attemptId, sentHash, fields, commonPrefixBytes: i, firstDifference, outputCapOnly }
+      return {
+        previousAttemptId: previous.attemptId,
+        attemptId,
+        sentHash,
+        fields,
+        commonPrefixBytes: i,
+        firstDifference,
+        outputCapOnly,
+      }
     } catch {
       return unknown
     }
@@ -255,8 +305,12 @@ const observers = new WeakMap<object, PhysicalPrefixObserver>()
  * A new observer starts cold. No payload bytes cross observers or persist in the trace. */
 export function physicalPrefixCapture(observer: object | undefined, req: RequestBody, route: string) {
   if (!observer) return
-  const store = observers.get(observer) ?? new PhysicalPrefixObserver()
-  observers.set(observer, store)
+  const scope =
+    'prefixScope' in observer && observer.prefixScope && typeof observer.prefixScope === 'object'
+      ? observer.prefixScope
+      : observer
+  const store = observers.get(scope) ?? new PhysicalPrefixObserver()
+  observers.set(scope, store)
   const key = JSON.stringify([req.sessionKey, req.slot])
   const attempts: PhysicalPrefix[] = []
   return {

@@ -2,6 +2,9 @@ import type { ToolDef } from '@agnes/extension-api'
 import { modelVisibleTool } from '../step/model-tools.js'
 import type { PromptSection } from './contribute.js'
 
+import { sanitize } from './envelope.js'
+import { liveContextNotes } from './live-context.js'
+
 const encoder = new TextEncoder()
 const MAX_BYTES = 8192
 const DESCRIPTION_MAX = 250
@@ -95,9 +98,10 @@ function groupedCatalog(defs: readonly ToolDef[]): PromptSection | undefined {
     .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
     .map(([label, group]) => {
       const tools = group.sort((a, b) => (a.name < b.name ? -1 : 1))
-      const heading = label ? label + '\n' : ''
+      const heading = label ? sanitize(label) + '\n' : ''
       const names = tools.map((t) => t.name).join(', ')
-      const full = heading + tools.map((t) => t.name + ' — ' + sentence(t.description)).join('\n') + '\n'
+      const full =
+        heading + tools.map((t) => t.name + ' — ' + sanitize(sentence(t.description))).join('\n') + '\n'
       return {
         count: tools.length,
         text: full,
@@ -106,7 +110,9 @@ function groupedCatalog(defs: readonly ToolDef[]): PromptSection | undefined {
         omitted: heading + 'omitted ' + tools.length + ' deferred tools; use tool_search\n',
       }
     })
-  let size = bytes(PREFIX + SUFFIX) + lines.reduce((sum, l) => sum + l.size, 0)
+  const section = { id: 'core:deferred-tools', source: 'core', order: 155, delivery: 'live-note' as const }
+  const [framing] = liveContextNotes([{ ...section, text: PREFIX + SUFFIX }], [])
+  let size = bytes(framing!.prefix + framing!.text) + lines.reduce((sum, l) => sum + l.size, 0)
   for (const format of ['names', 'omitted'] as const) {
     for (const row of [...lines].sort((a, b) => b.size - a.size)) {
       if (size <= MAX_BYTES) break

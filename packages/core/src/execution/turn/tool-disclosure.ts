@@ -1,4 +1,5 @@
 import type { ContextBreakdownDiag } from '@agnes/core-common/context-diagnostics'
+import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
 import { CoreError, type Event, type EventInput } from '@agnes/core-common/types'
 import { scanAll } from '@agnes/core-ledger/log/scan-pages'
 import { sessionIdentity } from '../../loop/scope.js'
@@ -6,6 +7,9 @@ import { type ContextHistory, freezeContextHistory } from '../../request/context
 import { usesLayeredAssembly } from '../../request/context-layers.js'
 import { modelVisibleTool } from '../../step/model-tools.js'
 import type { SessionImpl } from '../../step/session.js'
+
+import { receiverForDispatch } from './action-outcome.js'
+import { callHeader, disclosureIdentity } from './request-offer.js'
 
 const EVENT = 'x/core/tool-disclosed'
 const loaded = new WeakMap<object, Set<string>>()
@@ -15,7 +19,7 @@ export function loadedToolNames(s: SessionImpl): ReadonlySet<string> {
 }
 
 type DescribeClaim = { name: string; effectId: string; argsSeq: number; toolUseId: string }
-function describeClaim(s: SessionImpl, history: ContextHistory, name: string): DescribeClaim {
+function describeClaim(s: SessionImpl, history: ContextHistory, name: string): DescribeClaim | undefined {
   const defs = s.turn!.snapshot.byName
   for (const effect of s.state.pendingEffects.values()) {
     if (effect.kind !== 'tool' || effect.tool?.name !== 'tool_describe' || !effect.argsSeq) continue
@@ -38,8 +42,16 @@ function describeClaim(s: SessionImpl, history: ContextHistory, name: string): D
     const candidates = defs.has(argument)
       ? [argument]
       : [...defs.keys()].filter((k) => k.startsWith('mcp__') && k.slice(k.indexOf('__', 5) + 2) === argument)
-    if (candidates.length === 1 && candidates[0] === name)
+    if (candidates.length === 1 && candidates[0] === name) {
+      const target = disclosureIdentity(defs.get(name))
+      if (
+        !callHeader(history, row.event)?.some(
+          (d) => d.decision === 'deferred-definition' && d.reason === target,
+        )
+      )
+        return
       return { name, effectId: effect.effectId, argsSeq: effect.argsSeq, toolUseId: effect.tool.toolUseId }
+    }
   }
   throw new CoreError('E_ENVELOPE', 'Disclosure requires an active describe for this tool.')
 }
@@ -48,15 +60,21 @@ function observeDisclosure(s: SessionImpl, history: ContextHistory) {
   const names = new Set<string>()
   const pending = new Map<string, DescribeClaim>()
   const successes = new Set<string>()
-  const receipts = new Set<string>()
+  const receipts = new Map<string, Event>()
   for (const { event: row, origin } of history.rows.values()) {
     if (origin.incarnation !== history.incarnation) continue
     if (row.type === 'tool/result' && row.origin === 'tool:tool_describe') {
-      const d = row.data as { isError: boolean; toolUseId: string }
+      const d = row.data as { isError: boolean; toolUseId: string; content: unknown; structured?: unknown }
       const claim = pending.get(d.toolUseId)
+      const raw = claim && receipts.get(claim.effectId)
+      const proof = raw?.data as { contentDigest: string; structuredDigest: string | null } | undefined
       if (
         claim &&
-        receipts.has(claim.effectId) &&
+        raw &&
+        receiverForDispatch(raw, history.rows.get(row.seq - 1)?.event) &&
+        proof?.contentDigest === sha256Hex(canonicalJson(d.content)) &&
+        proof.structuredDigest ===
+          (d.structured === undefined ? null : sha256Hex(canonicalJson(d.structured))) &&
         d.isError === false &&
         row.sourceEventSeqs?.includes(claim.argsSeq)
       )
@@ -79,16 +97,28 @@ function observeDisclosure(s: SessionImpl, history: ContextHistory) {
         }
       }
     } else if (row.type === 'x/core/action-receipt') {
-      const d = row.data as { effectId: string; toolUseId: string; ok: boolean }
+      const d = row.data as {
+        effectId: string
+        toolUseId: string
+        ok: boolean
+        receiver?: string
+        contentDigest: string
+        structuredDigest: string | null
+      }
       const claim = pending.get(d.toolUseId)
-      if (claim?.effectId === d.effectId && d.ok === true && row.sourceEventSeqs?.includes(claim.argsSeq))
-        receipts.add(d.effectId)
+      if (
+        claim?.effectId === d.effectId &&
+        d.receiver === 'registered-tool' &&
+        d.ok === true &&
+        row.sourceEventSeqs?.includes(claim.argsSeq)
+      )
+        receipts.set(d.effectId, row)
     } else if (row.type === EVENT) {
       const claim = row.data as DescribeClaim & { authEpoch: string; incarnation: string; definition: string }
       if (
         claim.authEpoch === history.authEpoch &&
         claim.incarnation === history.incarnation &&
-        claim.definition === s.turn?.snapshot.byName.get(claim.name)?.definitionFingerprint &&
+        claim.definition === disclosureIdentity(s.turn?.snapshot.byName.get(claim.name)) &&
         claim.toolUseId &&
         claim.effectId
       )
@@ -97,7 +127,17 @@ function observeDisclosure(s: SessionImpl, history: ContextHistory) {
       const d = row.data as { effectId: string; outcome: string }
       if (d.outcome === 'ok' && successes.delete(d.effectId)) {
         const claim = [...pending.values()].find((c) => c.effectId === d.effectId)
-        if (claim) {
+        const verifier = history.rows.get(row.seq + 1)?.event
+        const signal = verifier?.data as { scope?: string; toolUseId?: string; verdict?: string } | undefined
+        if (
+          claim &&
+          verifier?.origin === 'system' &&
+          verifier.trust === 'trusted' &&
+          verifier.type === 'verifier/signal' &&
+          signal?.scope === 'tool' &&
+          signal.toolUseId === claim.toolUseId &&
+          signal.verdict === 'pass'
+        ) {
           names.add(claim.name)
           pending.delete(claim.toolUseId)
         }
@@ -133,11 +173,12 @@ export async function discloseTool(s: SessionImpl, name: string, signal: AbortSi
   const def = s.turn?.snapshot.byName.get(name)
   if (!def || !modelVisibleTool(def, s.computerUseAllowed()))
     throw new CoreError('E_ENVELOPE', 'Cannot disclose a tool outside the available turn catalog')
-  if (def.meta.deferLoading !== true || loadedToolNames(s).has(name)) return
+  if (loadedToolNames(s).has(name)) return
   if (usesLayeredAssembly(s)) {
     const history = await freezeContextHistory(s)
     if (!history) throw new CoreError('E_ENVELOPE', 'Disclosure requires verified history.')
     const claim = describeClaim(s, history, name)
+    if (!claim) return
     await s.d.log.append(
       [
         s.ev(
@@ -146,7 +187,7 @@ export async function discloseTool(s: SessionImpl, name: string, signal: AbortSi
             ...claim,
             authEpoch: history.authEpoch,
             incarnation: history.incarnation,
-            definition: def.definitionFingerprint,
+            definition: disclosureIdentity(def),
           },
           { ignorable: true },
         ),
@@ -157,7 +198,7 @@ export async function discloseTool(s: SessionImpl, name: string, signal: AbortSi
           signal.throwIfAborted()
           if (
             !s.state.pendingEffects.has(claim.effectId) ||
-            s.currentTools().resolve(name)?.definitionFingerprint !== def.definitionFingerprint
+            disclosureIdentity(s.currentTools().resolve(name)) !== disclosureIdentity(def)
           )
             throw new CoreError('E_ENVELOPE', 'Describe or its target expired before disclosure.')
         },
@@ -165,6 +206,7 @@ export async function discloseTool(s: SessionImpl, name: string, signal: AbortSi
     )
     return
   }
+  if (def.meta.deferLoading !== true) return
   await s.d.log.append([s.ev(EVENT, { name }, { ignorable: true })])
   const names = new Set(loadedToolNames(s))
   names.add(name)

@@ -1,8 +1,11 @@
+import { toolDescribeTool, toolSearchTool } from '@agnes/base'
 import { presetDefaults, ToolRegistry } from '@agnes/core'
 import { actor, fakeProvider, openSession, textTurn, toolTurn } from '@agnes/core/testkit'
 import type { ToolContext } from '@agnes/extension-api'
+import { Type } from '@sinclair/typebox'
 import { expect, it, vi } from 'vitest'
 import { createBridge } from '../src/extensions/code-mode/bridge.js'
+import { layeredSession } from './fixtures/layered-session.js'
 import { tool } from './fixtures/sdk.js'
 
 it('returns a nested tool structured result through the real core re-entry path', async () => {
@@ -155,4 +158,106 @@ it('records each nested call with its outcome and read-only flag', async () => {
     { name: 'shell', status: 'error', readOnly: false },
     { name: 'mystery', status: 'ok', readOnly: false },
   ])
+})
+
+it('binds code-mode reentry to the offered Base discovery result and the live MCP registration', async () => {
+  const name = 'mcp__notes__read'
+  const registry = new ToolRegistry()
+  const owner = { source: 'fixture/catalog', trust: 'builtin' as const }
+  const index = { get: () => undefined, search: () => [], discoverySources: () => [] }
+  registry.add(toolSearchTool(index), owner)
+  registry.add(toolDescribeTool(index), owner)
+  const probe = tool('bridge_probe')
+  const replies: unknown[] = []
+  probe.execute = async (_, ctx) => {
+    replies.push(await createBridge(ctx)(invokeFrame(1, name)))
+    return { content: [] }
+  }
+  registry.add(probe, owner)
+  let runs = 0
+  const target = tool(name, Type.Object({}), true)
+  target.execute = async () => {
+    runs++
+    return { content: [], structured: { observed: true } }
+  }
+  const probeTurn = toolTurn(probe.name, {})
+  const end = textTurn('done')
+  const describe = toolTurn('tool_describe', { name: 'read' })
+  const fake = fakeProvider([
+    end,
+    toolTurn('tool_search', { query: 'notes' }),
+    probeTurn,
+    describe,
+    probeTurn,
+    end,
+    probeTurn,
+    end,
+    describe,
+    probeTurn,
+    end,
+    probeTurn,
+    end,
+  ])
+  const { session, close } = await layeredSession({
+    registry,
+    provider: {
+      models: fake.models,
+      physicalSendGate: true,
+      async *infer(req, opts) {
+        const check = await opts.beforePhysicalSend!({
+          attemptId: crypto.randomUUID(),
+          route: req.route,
+          model: req.model,
+          sentHash: req.derivedHash,
+        })
+        check?.()
+        opts.onPhysicalDispatch?.()
+        yield* fake.infer(req, opts)
+      },
+    },
+  })
+  const run = async () => {
+    await session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'read status' }] })
+    await session.run({ until: 'turn-end', signal: new AbortController().signal })
+  }
+  try {
+    await run()
+    const remove = registry.add(target, owner)
+    await run()
+    expect(replies).toMatchObject([{ error: {} }, { result: { observed: true } }])
+    expect(runs).toBe(1)
+    const original = registry.resolve(name)!.definitionFingerprint
+    remove()
+    const replace = registry.add(target, owner)
+    await run()
+    expect(replies.at(-1)).toMatchObject({ error: {} })
+    await run()
+    expect(runs).toBe(2)
+    replace()
+    registry.add(
+      { ...target, modelParameters: Type.Object({ newSelector: Type.Optional(Type.String()) }) },
+      owner,
+    )
+    expect(registry.resolve(name)!.definitionFingerprint).toBe(original)
+    await run()
+    expect(replies.at(-1)).toMatchObject({ error: {} })
+    expect(runs).toBe(2)
+    expect(fake.requests.map((r) => r.tools.some((t) => t.name === name))).toEqual([
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      false,
+      false,
+      false,
+      true,
+      true,
+      false,
+      false,
+    ])
+  } finally {
+    await close()
+  }
 })

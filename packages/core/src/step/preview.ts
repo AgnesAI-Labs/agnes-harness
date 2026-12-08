@@ -13,19 +13,12 @@ export type PreviewSnapshot = { lane: string; effectId: string; text: string; th
 
 /** One publication decision for the stream, reconnect snapshots, and interrupted output. */
 export class PublishedStreams {
-  private withheldBytes = 0
   constructor(
     private readonly ordinary: boolean,
     private readonly action: boolean,
   ) {}
   visible(stream: PreviewDelta['stream']) {
     return !this.action && (this.ordinary || stream === 'thinking')
-  }
-  withholdDraft(delta: string) {
-    if (!this.action) return false
-    this.withheldBytes += new TextEncoder().encode(delta).length
-    if (this.withheldBytes > 65536) throw new Error('Action response exceeded the verification limit.')
-    return true
   }
 }
 

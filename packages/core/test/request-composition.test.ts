@@ -125,13 +125,42 @@ it('weights cache reads by tokens, counts retries, and preserves unknown billing
     generation: 0,
     elapsedMs: null,
     estimatedTokens: null,
-    reason: JSON.stringify({ provider: 'p', account: 'a', conditional, cachedRead, inputTotal }),
+    reason: JSON.stringify({
+      sentHash: id,
+      provider: 'p',
+      account: 'a',
+      conditional,
+      cachedRead,
+      inputTotal,
+    }),
   })
   const discovery = row('discovery', false, 0, 100)
   const hit = row('hit', true, 90, 100)
   const warm = row('retry', true, 5, 10)
-  const rates = cacheReadTotals([discovery, hit, warm, hit])
+  const fence = (id: string, phase = 'may_have_sent') => ({
+    ...row(id, false, null, 0),
+    decision: 'physical-attempt',
+    reason: JSON.stringify({ phase, sentHash: id }),
+  })
+  const rates = cacheReadTotals([
+    fence('discovery'),
+    fence('hit'),
+    fence('retry'),
+    fence('denied'),
+    fence('denied', 'not_sent'),
+    discovery,
+    hit,
+    warm,
+    hit,
+  ])
   expect(rates.all).toMatchObject({ attempts: 3, rate: 95 / 210 })
   expect(rates.sameEpoch).toMatchObject({ attempts: 2, rate: 95 / 110 })
-  expect(cacheReadTotals([hit, row('missing', false, null, 100)]).all.rate).toBeNull()
+  expect(cacheReadTotals([fence('hit'), hit, fence('missing')]).all).toMatchObject({
+    attempts: 2,
+    missing: 1,
+    rate: null,
+  })
+  expect(
+    cacheReadTotals([fence('hit'), hit, fence('missing'), row('missing', false, null, 100)]).all.rate,
+  ).toBeNull()
 })

@@ -10,7 +10,7 @@ import { layeredAssembly, usesLayeredAssembly } from './context-layers.js'
 import type { Merged, PromptSection } from './contribute.js'
 import type { DeriveOutput, RequestHeaderData } from './derive.js'
 import { sanitize } from './envelope.js'
-import { modelToolSchema } from './tool-schema.js'
+import { modelSchemaBytes } from './tool-schema.js'
 
 /** The last observation in the same committed batch as its primary header.
  * Ignore standalone diagnostics, failed preparations, and the parent's epoch on fork. */
@@ -85,22 +85,13 @@ export function planDisclosure(
   visibleSeqs: readonly number[],
 ) {
   if (!usesLayeredAssembly(s) || !history) return
-  const freshness = observationFreshness(history, visibleSeqs, s.d.clock())
+  const freshness = observationFreshness(s.d.log, history, visibleSeqs, s.d.clock())
   const defs = ctx.snapshot.byName
   const admitted = merged.tools.filter((name) => defs.has(name))
   const loaded = loadedToolNames(s)
   const catalog = sanitize(catalogText)
   const route = s.d.provider.describeRoute?.(ctx.model.route, ctx.model.model)
-  // The adapter owns the wire encoding. A route must attest both the in-history carrier
-  // and addition-only updates before Core counts it in that separate capability class.
-  const encoding =
-    route &&
-    'inHistory' in route &&
-    route.inHistory === true &&
-    'toolUpdate' in route &&
-    route.toolUpdate === 'addition-only'
-      ? 'addition-only'
-      : 'schema-epoch'
+  const encoding = 'schema-epoch'
   const replayMode = record?.thinkingReplay ?? 'default'
   const { previous } = committedPrefix(history)
   const plan = layeredAssembly.plan(
@@ -121,12 +112,7 @@ export function planDisclosure(
           .join('\n\n'),
       ),
       catalogBytes: utf8(catalog),
-      schemas: Object.fromEntries(
-        admitted.map((name) => [
-          name,
-          utf8(canonicalJson(modelToolSchema(defs.get(name)!)).normalize('NFC')),
-        ]),
-      ),
+      schemas: Object.fromEntries(admitted.map((name) => [name, modelSchemaBytes(defs.get(name)!)])),
       admittedNames: Object.freeze(admitted),
       eagerNames: admitted.filter((name) => defs.get(name)!.meta.deferLoading !== true),
       loadedNames: admitted.filter((name) => loaded.has(name)),
@@ -153,10 +139,17 @@ export function planDisclosure(
       }),
     }),
   )
-  return { plan, previous, catalog, encoding, freshness: freshness.note }
+  const deferred = admitted.filter((name) => defs.get(name)!.meta.deferLoading === true)
+  return { plan, previous, catalog, encoding, deferred, freshness: freshness.note }
 }
 
-type Observation = { plan: AssemblyPlan; previous: StaticPrefix | null; catalog: string; encoding: string }
+type Observation = {
+  plan: AssemblyPlan
+  previous: StaticPrefix | null
+  catalog: string
+  encoding: string
+  deferred: readonly string[]
+}
 const observations = new WeakMap<object, Observation>()
 export function attachAssembly<T extends object>(out: T, observation?: Observation) {
   if (observation) observations.set(out, observation)

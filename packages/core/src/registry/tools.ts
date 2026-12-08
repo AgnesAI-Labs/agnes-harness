@@ -9,7 +9,7 @@ import {
   type ToolMeta,
 } from '@agnes/extension-api'
 import { sanitize } from '../request/derive.js'
-import { prepareToolSchema } from '../request/tool-schema.js'
+import { modelToolSchema, prepareToolSchema } from '../request/tool-schema.js'
 
 export type TrustTier = 'builtin' | 'trusted'
 export type ExecutionDomain = 'workspace' | 'host-computer-use'
@@ -25,7 +25,11 @@ export type ActionRoles = Readonly<{
   verb: string
   target: string
   body: string
-  receipt?: Readonly<{ target: string; body: string }>
+  receipt?: Readonly<{
+    target: string
+    body: string
+    state?: Readonly<{ field: string; equals: string | boolean }>
+  }>
   readSource?: Readonly<{ tool: string; argument: string; resource: string; body: string; complete: string }>
 }>
 export type ToolSource = {
@@ -61,6 +65,7 @@ export type RegisteredTool = ToolDef & {
   packageVersion?: string
   executionDomain: ExecutionDomain
   definitionFingerprint: string
+  disclosureIssue?: string | undefined
   executionBinding?: ToolExecutionBinding | undefined
 }
 export type RegistrySnapshot = {
@@ -156,6 +161,7 @@ export class ToolRegistry {
         : { packageVersion: registeredSource.packageVersion }),
       executionDomain,
       definitionFingerprint,
+      disclosureIssue: registeredDefinition.meta.deferLoading ? crypto.randomUUID() : undefined,
       // Explicitly overwrite a same-named property smuggled into a plugin's ToolDef.
       executionBinding: registeredSource.executionBinding
         ? Object.freeze({ ...registeredSource.executionBinding })
@@ -215,8 +221,14 @@ export const AUTO_DEFER_MAX_TOOLS = 15
 export const AUTO_DEFER_MAX_TOKENS = 4000
 
 /** Estimated schema size of one tool as the model would receive it. */
-function schemaTokens(def: ToolDef): number {
-  return estimateTokens(def.name + def.description + JSON.stringify(def.parameters))
+const estimates = new WeakMap<object, number>()
+function schemaTokens(def: ToolDef, modelProjection: boolean): number {
+  const schema = modelProjection ? modelToolSchema(def) : def
+  const cached = estimates.get(schema)
+  if (cached !== undefined) return cached
+  const size = estimateTokens(schema.name + schema.description + JSON.stringify(schema.parameters))
+  if (Object.isFrozen(schema)) estimates.set(schema, size)
+  return size
 }
 
 /**
@@ -227,12 +239,13 @@ function schemaTokens(def: ToolDef): number {
  * One shared decision keeps the cached request prefix stable until the auto set
  * itself changes. A tool loaded by `tool_describe` stays loaded through core's disclosure record.
  */
-export function resolveAutoDeferral<T extends ToolDef>(defs: readonly T[]): T[] {
-  const auto = defs.filter((def) => def.meta.deferLoading === 'auto')
+const autoDecisions = new WeakSet<ToolDef>()
+export function resolveAutoDeferral<T extends ToolDef>(defs: readonly T[], modelProjection = false): T[] {
+  const auto = defs.filter((def) => def.meta.deferLoading === 'auto' || autoDecisions.has(def))
   if (auto.length === 0) return [...defs]
   const counted = auto.filter((def) => def.meta.modelVisible !== false)
   let tokens = 0
-  for (const def of counted) tokens += schemaTokens(def)
+  for (const def of counted) tokens += schemaTokens(def, modelProjection)
   // Auto is a payload optimization, not permission to hide capabilities in a distribution
   // without a reachable discovery path. Explicit author choices remain untouched.
   const discoveryReady = ['tool_search', 'tool_describe'].every((name) =>
@@ -246,11 +259,13 @@ export function resolveAutoDeferral<T extends ToolDef>(defs: readonly T[]): T[] 
     ),
   )
   const defer = discoveryReady && (counted.length > AUTO_DEFER_MAX_TOOLS || tokens > AUTO_DEFER_MAX_TOKENS)
-  return defs.map((def) =>
-    def.meta.deferLoading === 'auto'
-      ? { ...def, meta: Object.freeze({ ...def.meta, deferLoading: defer }) }
-      : def,
-  )
+  const selected = new Set(auto)
+  return defs.map((def) => {
+    if (!selected.has(def) || def.meta.deferLoading === defer) return def
+    const projected = { ...def, meta: Object.freeze({ ...def.meta, deferLoading: defer }) }
+    autoDecisions.add(projected)
+    return projected
+  })
 }
 
 function materializeToolMeta(value: unknown): unknown {
@@ -405,7 +420,6 @@ export function fingerprintToolDefinition(def: ToolDef, meta: ToolSource): strin
       )
     return sha256Hex(
       canonicalJson({
-        ...(meta.action ? { action: meta.action } : {}),
         packageIdentity: meta.packageIdentity,
         packageVersion: meta.packageVersion,
         name: def.name,
@@ -424,7 +438,6 @@ export function fingerprintToolDefinition(def: ToolDef, meta: ToolSource): strin
   // that are converted into their persisted call policy so a change parks an old open call.
   return sha256Hex(
     canonicalJson({
-      ...(meta.action ? { action: meta.action } : {}),
       packageIdentity: meta.packageIdentity ?? meta.source,
       packageVersion: meta.packageVersion ?? 'legacy',
       name: def.name,
@@ -471,7 +484,12 @@ function freezeActionRoles(input: ActionRoles, def: ToolDef): ActionRoles {
         readSource.body,
         readSource.complete,
       ].every(field)) ||
-    (receipt && (!field(receipt.target) || !field(receipt.body) || receipt.target === receipt.body))
+    (receipt &&
+      (!field(receipt.target) ||
+        !field(receipt.body) ||
+        receipt.target === receipt.body ||
+        (receipt.state &&
+          (!field(receipt.state.field) || !['boolean', 'string'].includes(typeof receipt.state.equals)))))
   ) {
     throw new CoreError(
       'E_TOOLDEF_META',
@@ -482,7 +500,14 @@ function freezeActionRoles(input: ActionRoles, def: ToolDef): ActionRoles {
     verb,
     target,
     body,
-    ...(receipt ? { receipt: Object.freeze(receipt) } : {}),
+    ...(receipt
+      ? {
+          receipt: Object.freeze({
+            ...receipt,
+            ...(receipt.state ? { state: Object.freeze(receipt.state) } : {}),
+          }),
+        }
+      : {}),
     ...(readSource ? { readSource: Object.freeze(readSource) } : {}),
   })
 }

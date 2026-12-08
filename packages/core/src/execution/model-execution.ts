@@ -9,6 +9,8 @@ import type { RequestHeaderData } from '../request/derive.js'
 import { runCoreReplacement } from '../step/reentry.js'
 import type { OpContext, SessionImpl } from '../step/session.js'
 import { estimateTokens } from './model-tokens.js'
+import { type ActionRequirement, actionAnswer } from './turn/action-evidence.js'
+import { PrivateDraftSize } from './turn/private-draft.js'
 import { recordToolAvailability } from './turn/tool-availability.js'
 
 type Usage = Extract<InferenceEvent, { type: 'usage' }>
@@ -17,6 +19,8 @@ type AuditFields = Pick<CostLedger, 'route' | 'adapter' | 'endpointHost' | 'call
 
 /** Every optional control left out keeps the behaviour of a conversation request. */
 type ModelExecutionInput = {
+  publicationCheck?: (() => void) | undefined
+  action?: ActionRequirement
   wire: RequestBody
   effect: EffectHandle
   intentSeq: Seq
@@ -217,6 +221,8 @@ export class ModelExecution {
   async *stream(): AsyncIterable<InferenceEvent> {
     const { s, input } = this
     let iterator: AsyncIterator<InferenceEvent> | undefined
+    const draft = input.action && new PrivateDraftSize()
+    let hasCalls = false
     let ended = false
     let sent = false
     let done = false
@@ -280,7 +286,24 @@ export class ModelExecution {
           ended = true
           break
         }
-        const event = next.value
+        input.publicationCheck?.()
+        let event = next.value
+        if (input.action && draft) {
+          input.action.check()
+          if (event.type === 'text_delta' || event.type === 'thinking_delta') {
+            if (!sent) throw new CoreError('E_ENVELOPE', 'missing sent')
+            draft.add(event.type, event.delta)
+            continue
+          }
+          if (event.type === 'toolcall_end') hasCalls = true
+          if (event.type === 'toolcall_delta' || event.type === 'media') continue
+          if (event.type === 'error')
+            event = { ...event, message: 'Action response interrupted before verification.' }
+          if (event.type === 'done') {
+            draft.finish()
+            event = { type: 'done', reason: event.reason, ...(event.timing ? { timing: event.timing } : {}) }
+          }
+        }
         if (event.type === 'sent') {
           if (sent) throw new CoreError('E_ENVELOPE', 'duplicate sent')
           const { stamp } = event
@@ -324,7 +347,7 @@ export class ModelExecution {
           this.error = event
           // Any other event before sent has already failed, so this error is the first event: the
           // request was refused before it was sent.
-          if (!sent) this.dispatched = false
+          if (!sent && !guarded) this.dispatched = false
         }
         if (event.type === 'done' || event.type === 'error') {
           this.timing = event.timing
@@ -335,8 +358,19 @@ export class ModelExecution {
             this.signal,
           )
           if (!tail.done) throw new CoreError('E_ENVELOPE', 'events after terminal')
+          input.publicationCheck?.()
           this.providerClosed = true
           ended = true
+        }
+        if (
+          input.action &&
+          input.publicIterator &&
+          event.type === 'done' &&
+          event.reason === 'stop' &&
+          !hasCalls
+        ) {
+          this.text = actionAnswer(input.action)
+          yield { type: 'text_delta', delta: this.text }
         }
         yield event
         if (event.type === 'done') return
@@ -360,7 +394,11 @@ export class ModelExecution {
           type: 'error',
           reason: this.cancellation.aborted ? 'aborted' : 'error',
           code: this.cancellation.aborted ? 'ABORTED' : 'TRANSPORT',
-          message: error instanceof Error ? error.message : String(error),
+          message: input.action
+            ? 'Action response interrupted before verification.'
+            : error instanceof Error
+              ? error.message
+              : String(error),
           retryable:
             !this.cancellation.aborted &&
             !this.completed &&
