@@ -136,10 +136,19 @@ function recordedArtifactScope(input: {
     expectedOwner: string,
     cold?: boolean,
   ): Promise<void>
-}): ArtifactReadScopeAuthority {
+}) {
   const { ownership, history, lanes, epoch, current, coldAllowed, projectRoots } = input
   const coldLoads = new Map<string, SharedColdLoad>()
-  const scopeResolve: ArtifactReadScopeAuthority['resolve'] = async (target, signal) => {
+  const scopeResolve = async (
+    target: Parameters<ArtifactReadScopeAuthority['resolve']>[0],
+    signal: AbortSignal,
+    binding?: ArtifactAuthorityBinding,
+  ) => {
+    const matches = (state?: LaneState) => {
+      if (!binding) return !!state
+      const local = state?.bindings.get(binding.artifact.sha256 + ':' + binding.artifact.mime)
+      return !!local && local.ownerId === binding.ownerId && local.artifact.size === binding.artifact.size
+    }
     if (signal.aborted) return undefined
     let state = lanes.get(target.sessionId)?.get(target.laneId)
     const observedEpoch = epoch(target.sessionId, target.laneId)
@@ -152,7 +161,7 @@ function recordedArtifactScope(input: {
         !current(target.sessionId, target.laneId, observedEpoch)
       )
         return undefined
-      if (!state && history && coldAllowed(target.sessionId, target.laneId)) {
+      if (!matches(state) && history && coldAllowed(target.sessionId, target.laneId)) {
         const key = JSON.stringify([
           target.sessionId,
           target.laneId,
@@ -257,6 +266,7 @@ function recordedArtifactScope(input: {
       }
       if (
         !state ||
+        !matches(state) ||
         !currentOwner ||
         currentOwner !== state.ownerId ||
         currentOwner !== target.principalId ||
@@ -273,7 +283,24 @@ function recordedArtifactScope(input: {
       return undefined
     }
   }
-  return Object.freeze({ resolve: scopeResolve })
+  return {
+    scope: Object.freeze({
+      resolve: (target: Parameters<ArtifactReadScopeAuthority['resolve']>[0], signal: AbortSignal) =>
+        scopeResolve(target, signal),
+    }),
+    async matchesDelivery(binding: ArtifactAuthorityBinding, signal: AbortSignal) {
+      return !!(await scopeResolve(
+        {
+          sessionId: binding.sessionId,
+          laneId: binding.laneId,
+          principalId: binding.ownerId,
+          authKind: 'local',
+        },
+        signal,
+        binding,
+      ))
+    },
+  }
 }
 
 function projectionConfiguration(input: unknown) {
@@ -461,7 +488,7 @@ function createRootProjector(input: {
   }
 }
 
-/** Projects trusted storage registrations and legacy media roots into durable read authority. */
+/** Hot and cold reads use the same public-root parser. Tool media uses the independent delivery registration from its lane. */
 export function createArtifactAuthorityProjection(
   input: Readonly<{
     writer: ArtifactAuthorityProjectionWriter
@@ -475,6 +502,7 @@ export function createArtifactAuthorityProjection(
   resetSession(sessionId: string): void
   detachSession(sessionId: string): void
   scope: ArtifactReadScopeAuthority
+  matchesDelivery(binding: ArtifactAuthorityBinding, signal: AbortSignal): Promise<boolean>
   captureLane(session: string, lane: string): () => boolean
 }> {
   const { writer, inspector, ownership, history } = projectionConfiguration(input)
@@ -544,7 +572,7 @@ export function createArtifactAuthorityProjection(
     }
     if (failed) throw revocationUnavailable()
   }
-  const scope = recordedArtifactScope({
+  const { scope, matchesDelivery } = recordedArtifactScope({
     ownership,
     history,
     lanes,
@@ -563,6 +591,7 @@ export function createArtifactAuthorityProjection(
       clearSession(sessionId, false)
     },
     scope,
+    matchesDelivery,
     captureLane(session, lane) {
       const captured = epoch(session, lane)
       return () => current(session, lane, captured) && coldAllowed(session, lane)

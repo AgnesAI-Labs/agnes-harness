@@ -1,4 +1,5 @@
 import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
+import { type RetentionAttempt, retentionCost } from '@agnes/core-effects/effects/tool-result'
 import type { ToolResult } from '@agnes/extension-api'
 
 /**
@@ -43,6 +44,8 @@ export function withRepeatReminder<T extends Pick<ToolResult, 'content'>>(
   name: string,
   args: unknown,
   result: T,
+  retention?: RetentionAttempt,
+  byteLimit = Infinity,
 ): T {
   let argsJson: string
   let key: string
@@ -61,12 +64,18 @@ export function withRepeatReminder<T extends Pick<ToolResult, 'content'>>(
       ? GENTLE
       : `Repeated tool call detected: ${name} called ${count} times in a row with the same arguments and the same result: ${argsJson.slice(0, ARGS_PREVIEW_CHARS)}. Stop repeating it; change the approach or ask the user.`
   const note = `\n[Repeat reminder] ${text}`
-  const tail = result.content.at(-1)
-  if (tail?.type === 'text')
-    return {
-      ...result,
-      content: [...result.content.slice(0, -1), { ...tail, text: `${tail.text}\n${note}` }],
-    }
   if (result.content.length >= BLOCK_LIMIT) return result
-  return { ...result, content: [...result.content, { type: 'text', text: note }] }
+  const content = [...result.content, { type: 'text' as const, text: note }]
+  if (!retention && Buffer.byteLength(JSON.stringify(content)) > byteLimit) return result
+  if (retention) {
+    if (
+      retention.dispatchedView !== sha256Hex(JSON.stringify(result.content)) ||
+      retentionCost(content, retention) >
+        Math.min(retention.singleLimit ?? Infinity, (retention.allocated ?? 0) + retention.limit())
+    )
+      return result
+    retention.maintenance = new Set(retention.maintenance).add(note)
+    retention.dispatchedView = sha256Hex(JSON.stringify(content))
+  }
+  return { ...result, content }
 }

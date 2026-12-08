@@ -632,6 +632,7 @@
       "additionalProperties": false,
       "required": ["toolUseId", "name", "args", "ordinal"],
       "properties": {
+        "resultPolicy": { "$ref": "context-pipeline.json#/$defs/ResultPolicy" },
         "presentation": { "$ref": "#/$defs/ToolPresentation" },
         "toolUseId": { "type": "string", "maxLength": 128 },
         "name": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,63}$" },
@@ -657,6 +658,7 @@
       "required": ["toolUseId", "content", "isError", "enforcement", "authz"],
       "properties": {
         "resultPolicy": { "$ref": "context-pipeline.json#/$defs/ResultPolicy" },
+        "deliveredBytes": { "type": "integer", "minimum": 0 },
         "dispatchPhase": { "enum": ["not_sent", "may_have_sent", "responded"] },
         "toolUseId": { "type": "string", "maxLength": 128 },
         "content": { "type": "array", "items": { "$ref": "#/$defs/ContentBlock" } },

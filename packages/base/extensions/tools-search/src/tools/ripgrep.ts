@@ -2,7 +2,13 @@ import { basename, relative, sep } from 'node:path'
 import type { ToolContext, ToolResult } from '@agnes/extension-api'
 import { defineTool } from '@agnes/plugin-runtime'
 import { fsFailure, scrubFeedback, toolFailure } from '../../../tools-core/src/guards/feedback.js'
-import { cutHead, guardedResult, refBlock, spillLocator } from '../../../tools-core/src/guards/output.js'
+import {
+  cutHead,
+  guardedResult,
+  refBlock,
+  spillLocator,
+  typedGuard,
+} from '../../../tools-core/src/guards/output.js'
 import { normalizeWorkspacePath } from '../../../tools-core/src/paths.js'
 import { MAX_ARTIFACT_READ_BYTES } from '../../../tools-core/src/tools/read.js'
 import { FindParams, GREP_MAX_CONTEXT, GrepParams } from '../../../tools-core/src/tools/schemas.js'
@@ -155,16 +161,24 @@ async function result(
       ? guardedResult(ctx, text)
       : referencedResult(ctx, text, page, refs.found, refs.shown, refs.partial)
   const full = [...(lines.length ? lines : ['no matches']), ...notes].join('\n')
-  const bytes = new TextEncoder().encode(full)
-  if (bytes.length > MAX_ARTIFACT_READ_BYTES)
+  const size = Buffer.byteLength(full)
+  if (size > MAX_ARTIFACT_READ_BYTES)
     return toolError(
-      `search output is ${bytes.length} bytes, exceeding the 32 MiB artifact limit; narrow path/pattern`,
+      `search output is ${size} bytes, exceeding the 32 MiB artifact limit; narrow path/pattern`,
       'FS_SEARCH_SIZE_LIMIT',
     )
   if (lines.length <= limit) return guard(full)
+  const privateGuard = typedGuard(ctx)
+  if (privateGuard) {
+    await privateGuard([], false, { original: [{ type: 'text', text: full }], captureOnly: true })
+    const preview = await guard(
+      [...page, '[Search row limit reached; showing a partial result.]', ...notes].join('\n'),
+    )
+    return { ...preview, details: { matches: lines.length } }
+  }
   // Always spill on the caller's row limit, even if the byte guard would allow all rows.
   try {
-    const ref = await ctx.artifacts.put(bytes, { mime: 'text/plain' })
+    const ref = await ctx.artifacts.put(new TextEncoder().encode(full), { mime: 'text/plain' })
     const preview = [
       ...page,
       `[limit ${limit} reached; full output stored at ${spillLocator(ref)}; use read with that path and offset/limit]`,

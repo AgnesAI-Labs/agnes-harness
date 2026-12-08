@@ -2,13 +2,28 @@ import { type OpStateObj, type ToolCallState, withPhase } from '@agnes/core-comm
 import { CoreError, type EventInput } from '@agnes/core-common/types'
 import { type EffectHandle, effectOutcome } from '@agnes/core-effects/effects/effect'
 import type { ExecuteAttempt } from '@agnes/core-effects/effects/execute-permits'
-import { toLedgerContent } from '@agnes/core-effects/effects/tool-result'
-import type { ToolResult } from '@agnes/extension-api'
-import type { Actor, ArtifactRef, ContentBlock, ResolvedToolCallPolicy } from '@agnes/protocol'
+import { withResultHookRetention } from '@agnes/core-effects/effects/tool-dispatch'
+import { finalRetention, toLedgerContent } from '@agnes/core-effects/effects/tool-result'
+import type { LoopEventPayloadMap, ToolResult } from '@agnes/extension-api'
+import type { Actor, ResolvedToolCallPolicy } from '@agnes/protocol'
 import { deferredEffectId } from '../../step/deferred.js'
 import type { SessionImpl } from '../../step/session.js'
+import type { approveReceiptArtifacts } from './context-artifact-approval.js'
 import { contextReceipt } from './context-receipt.js'
-import { toolResultRecords } from './tool-result-records.js'
+import {
+  captureRegistrations,
+  prepareResultImages,
+  recoverResultImages,
+  selectResultImages,
+} from './tool-artifacts.js'
+import { reviewToolOutput } from './tool-result-approval.js'
+import {
+  boundedDiagnostic,
+  historicalCost,
+  receiptAttempt,
+  receiptWireCost,
+  toolResultRecords,
+} from './tool-result-records.js'
 import type { PlannedCall } from './tools.js'
 
 /**
@@ -101,18 +116,41 @@ export function stopRequestedBy(s: SessionImpl): Actor | undefined {
   return control?.status === 'cancel_requested' ? control.by : undefined
 }
 
-type ToolSettlement = {
+export type ToolSettlement = {
   call: PlannedCall
   effect: Pick<EffectHandle, 'effectId' | 'settle'>
   recordedResult: ToolResult
   settledDispatchPhase: 'may_have_sent' | 'responded'
   deferred: string | undefined
   cancelled: boolean
+  stopped?: () => boolean
+}
+
+// The author-facing replacement may clear isError. Retain the original observation for the
+// entire settlement, including sessions using the legacy result budget.
+const executionErrors = new WeakMap<object, Set<string>>()
+function executionFailed(s: SessionImpl, id: string) {
+  return receiptAttempt(s, id)?.originalIsError === true || executionErrors.get(s.turn ?? s)?.has(id) === true
+}
+
+/** The scope follows this call through both extension hook chains and closes before settlement. */
+export function withToolResultHooks<T>(
+  s: SessionImpl,
+  p: LoopEventPayloadMap['after_tool_result'],
+  run: () => Promise<T>,
+) {
+  if (p.result.isError) {
+    const owner = s.turn ?? s
+    const errors = executionErrors.get(owner) ?? new Set<string>()
+    errors.add(p.toolUseId)
+    executionErrors.set(owner, errors)
+  }
+  return withResultHookRetention(receiptAttempt(s, p.toolUseId), run)
 }
 
 export function settlementRows(
   s: SessionImpl,
-  { call, effect, recordedResult, settledDispatchPhase, deferred, cancelled }: ToolSettlement,
+  settlement: ToolSettlement,
   details: {
     policy: ResolvedToolCallPolicy
     identifiedLoopCall: boolean
@@ -122,11 +160,50 @@ export function settlementRows(
   },
 ): EventInput[] {
   const { policy, identifiedLoopCall, attachmentRead, decisionId, hasDeferredMarker } = details
+  const { call, effect, settledDispatchPhase, deferred, cancelled } = settlement
+  const retention = receiptAttempt(s, call.toolUseId)
+  if (retention?.observedAt && !cancelled && !deferred) {
+    const result = settlement.recordedResult
+    retention.wireCost = receiptWireCost(
+      s,
+      call.toolUseId,
+      call.name,
+      policy.isOpenWorld !== false || attachmentRead,
+    )
+    retention.live = result
+    result.content = finalRetention(result.content, retention)
+  }
+  const recordedResult = settlement.recordedResult
+  if (executionFailed(s, call.toolUseId)) recordedResult.isError = true
+  const delivery = cancelled
+    ? {
+        ...recordedResult,
+        content: [
+          {
+            type: 'text' as const,
+            text:
+              policy.isDestructive || !policy.isReadOnly || policy.replay === 'never'
+                ? userStoppedMessage(call.name)
+                : 'aborted: ' + call.name,
+          },
+          ...recordedResult.content,
+        ],
+      }
+    : recordedResult
+  const cost =
+    !deferred && (cancelled || !retention?.observedAt)
+      ? boundedDiagnostic(s, call.toolUseId, delivery, policy.isOpenWorld !== false || attachmentRead)
+      : {}
+  if (retention && cancelled) Object.assign(recordedResult, delivery, { isError: true })
   return deferred
     ? [
         s.ev(
           'x/core/deferred-job',
-          { jobId: deferred, toolUseId: call.toolUseId },
+          {
+            jobId: deferred,
+            toolUseId: call.toolUseId,
+            ...(retention ? { resultPolicy: retention.policy, sourceKey: retention.sourceKey } : {}),
+          },
           { ignorable: true, sourceEventSeqs: [call.argsSeq] },
         ),
         s.ev('effect/intent', {
@@ -143,20 +220,10 @@ export function settlementRows(
           s,
           {
             toolUseId: call.toolUseId,
-            content: toLedgerContent(
-              cancelled
-                ? [
-                    {
-                      type: 'text',
-                      text:
-                        policy.isDestructive || !policy.isReadOnly || policy.replay === 'never'
-                          ? userStoppedMessage(call.name)
-                          : `aborted: ${call.name}`,
-                    },
-                    ...recordedResult.content,
-                  ]
-                : recordedResult.content,
-            ),
+            ...(retention?.declared ? { resultPolicy: retention.policy } : {}),
+            ...(retention?.cut ? { partial: true } : {}),
+            content: toLedgerContent(delivery.content),
+            ...cost,
             ...(() => {
               const refs = recordedResult.content.flatMap((block) =>
                 block.type === 'text' ? [] : [block.ref],
@@ -207,53 +274,125 @@ export async function commitToolSettlement(
   verifierSignal: EventInput,
   deps?: readonly import('@agnes/core-common/context-pipeline').AuthDep[],
 ) {
-  const { effect, cancelled, recordedResult } = settlement
-  const write = (rows = resultRows) =>
-    writeSettlement(s, settlement, attempt, failed, rows, verifierSignal, deps)
-  const publication = s.d.contextArtifactApproval?.withSettlement
-  const identity = s.d.log.contextIdentity
-  const row = resultRows.find((event) => event.type === 'tool/result')
-  if (
-    !publication ||
-    !row ||
-    !identity ||
-    s.state.session?.contextPipeline?.results !== 'typed' ||
-    cancelled ||
-    failed ||
-    recordedResult.isError ||
-    (verifierSignal.data as { verdict?: string }).verdict !== 'pass'
-  )
-    return write()
-  row.id ??= s.d.ids.ulid()
-  return publication(
-    { session: s.key, incarnation: identity.incarnation, lane: s.lane, effectId: effect.effectId },
-    row,
-    () =>
-      write(
-        resultRows.map((event) => {
-          if (event.type !== 'x/core/tool-response') return { ...event }
-          const receipt = row.data as { content: ContentBlock[]; artifactRefs?: ArtifactRef[] }
-          const content = recordedResult.content.map((block, i) => {
-            if (block.type !== 'text') return block
-            const final = receipt.content[i]
-            if (final?.type === 'text') return { type: 'text' as const, text: final.text }
-            const ref =
-              final?.type === 'resource_link' &&
-              receipt.artifactRefs?.find(
-                (r) => final.uri === 'artifact://' + r.sha256 && final.mimeType === r.mime,
-              )
-            if (!ref) throw new CoreError('E_RELATION', 'staged tool response differs from its receipt')
-            return { type: 'ref' as const, ref }
-          })
-          const { data: _original, ...header } = event
-          return s.ev(
-            event.type,
-            { version: 1, toolUseId: settlement.call.toolUseId, result: { ...recordedResult, content } },
-            header,
-          )
-        }),
-      ),
-  )
+  const { call, recordedResult } = settlement
+  const state = receiptAttempt(s, call.toolUseId)
+  const originalFailed = failed || executionFailed(s, call.toolUseId)
+  const cancelledAtCommit = new Error('tool result delivery cancelled before commit')
+  const check = () => {
+    if (!settlement.cancelled && settlement.stopped?.()) throw cancelledAtCommit
+  }
+  const write = async (rows = resultRows, approval?: Awaited<ReturnType<typeof approveReceiptArtifacts>>) => {
+    check()
+    const receipt = rows.find((e) => e.type === 'tool/result')
+    let images: ReturnType<typeof prepareResultImages>
+    if (
+      receipt &&
+      !originalFailed &&
+      !settlement.cancelled &&
+      !recordedResult.isError &&
+      (verifierSignal.data as { verdict: string }).verdict === 'pass'
+    ) {
+      try {
+        images = prepareResultImages(s, call, recordedResult)
+      } catch {
+        selectResultImages(s, call.toolUseId, recordedResult, false)
+        delete recordedResult.details
+        delete recordedResult.structured
+        const data = receipt.data as {
+          structured?: unknown
+          artifactRefs?: unknown
+          artifactRefsTruncated?: true
+        }
+        const refs = recordedResult.content.flatMap((b) => (b.type === 'text' ? [] : [b.ref]))
+        const { structured, artifactRefs, artifactRefsTruncated, ...rest } = data
+        receipt.data = s.ev(receipt.type, {
+          ...rest,
+          content: toLedgerContent(recordedResult.content),
+          ...(refs.length ? { artifactRefs: refs.slice(0, 64) } : {}),
+          ...(refs.length > 64 ? { artifactRefsTruncated: true } : {}),
+        }).data
+        const response = rows.find((r) => r.type === 'x/core/tool-response')
+        if (response)
+          response.data = s.ev(response.type, {
+            version: 1,
+            toolUseId: call.toolUseId,
+            result: recordedResult,
+          }).data
+      }
+      rows = [...rows, ...captureRegistrations(s, call, recordedResult), ...(images ? [images.row] : [])]
+    }
+    if (state && receipt) {
+      const deliveredBytes = historicalCost(
+        s,
+        receipt.origin ?? 'tool:' + call.name,
+        receipt.trust === 'untrusted',
+        {
+          ...(receipt.data as Parameters<typeof historicalCost>[3]),
+          artifactRefs: recordedResult.content.flatMap((b) => (b.type === 'text' ? [] : [b.ref])),
+        },
+      )
+      state.allocated = deliveredBytes
+      receipt.data = { ...(receipt.data as object), deliveredBytes }
+    }
+    try {
+      const committed = await writeSettlement(
+        s,
+        settlement,
+        attempt,
+        originalFailed,
+        rows,
+        verifierSignal,
+        deps,
+        approval,
+        check,
+      )
+      if (state) state.committed = true
+      if (images) await recoverResultImages(s, images)
+      return committed
+    } catch (error) {
+      // Uncertain storage outcomes retain their private hold for replay under the writer lease.
+      if (images && (error === cancelledAtCommit || !s.loopScope.alive)) await recoverResultImages(s, images)
+      throw error
+    }
+  }
+  try {
+    return await reviewToolOutput(s, settlement, originalFailed, resultRows, verifierSignal, deps, write)
+  } catch (error) {
+    if (error !== cancelledAtCommit) throw error
+    // The tool already responded. Preserve that business outcome and settle the cancelled delivery
+    // without publishing bytes or aliases from its abandoned draft.
+    selectResultImages(s, call.toolUseId, recordedResult, false)
+    recordedResult.content = []
+    delete recordedResult.details
+    delete recordedResult.structured
+    recordedResult.isError = true
+    const stopped = { ...settlement, cancelled: true, deferred: undefined }
+    const rows = settlementRows(s, stopped, {
+      policy: call.resolvedPolicy,
+      identifiedLoopCall: resultRows.some((r) => r.type === 'x/core/tool-response'),
+      attachmentRead: resultRows.some((r) => r.type === 'tool/result' && r.trust === 'untrusted'),
+      decisionId:
+        (resultRows.find((r) => r.type === 'tool/result')?.data as { authz?: { decisionId?: string } })?.authz
+          ?.decisionId ?? 'n/a',
+      hasDeferredMarker: false,
+    })
+    const committed = await writeSettlement(
+      s,
+      stopped,
+      attempt,
+      originalFailed,
+      rows,
+      verifierSignal,
+      deps,
+      undefined,
+      undefined,
+      false,
+    )
+    if (state) state.committed = true
+    settlement.cancelled = true
+    settlement.deferred = undefined
+    return committed
+  }
 }
 
 async function writeSettlement(
@@ -264,14 +403,41 @@ async function writeSettlement(
   resultRows: EventInput[],
   verifierSignal: EventInput,
   deps?: readonly import('@agnes/core-common/context-pipeline').AuthDep[],
+  approval?: Awaited<ReturnType<typeof approveReceiptArtifacts>>,
+  check?: () => void,
+  effectAborted = cancelled,
 ) {
-  const options = await contextReceipt(s, resultRows, effect.effectId, deps)
+  const approved =
+    !cancelled &&
+    !failed &&
+    !recordedResult.isError &&
+    (verifierSignal.data as { verdict?: string }).verdict === 'pass'
+  if (deferred) {
+    const marker = resultRows.find((e) => e.type === 'x/core/deferred-job')
+    if (marker)
+      marker.data = { ...(marker.data as object), observed: approved, parentEffectId: effect.effectId }
+  }
+  const context = await contextReceipt(
+    s,
+    resultRows,
+    effect.effectId,
+    deps,
+    approved ? 'observation' : 'synthetic',
+    approval,
+  )
+  const options = {
+    ...context,
+    commitCheck: () => {
+      context.commitCheck?.()
+      check?.()
+    },
+  }
   if (settledDispatchPhase === 'may_have_sent') {
     // A workspace/Host call that threw after dispatch keeps the transport fact while preserving
     // the long-standing ordinary tool error contract. It cannot enter `responded`, whose schema
     // requires an actual response attestation, so result and settlement close atomically here.
     return s.transition(
-      [...resultRows, effect.settle(effectOutcome({ failed, aborted: cancelled })), verifierSignal],
+      [...resultRows, effect.settle(effectOutcome({ failed, aborted: effectAborted })), verifierSignal],
       (cur) =>
         updateCall(cur, call.toolUseId, {
           status: 'completed',
@@ -287,7 +453,7 @@ async function writeSettlement(
     // parent settlement atomic so recovery never sees `responded` without either a result or a
     // durable job to poll.
     return s.transition(
-      [...resultRows, effect.settle(effectOutcome({ failed, aborted: cancelled })), verifierSignal],
+      [...resultRows, effect.settle(effectOutcome({ failed, aborted: effectAborted })), verifierSignal],
       (cur) =>
         updateCall(cur, call.toolUseId, {
           status: 'completed',
@@ -315,7 +481,7 @@ async function writeSettlement(
       [
         { events: resultRows, next: done('responded') },
         {
-          events: [effect.settle(effectOutcome({ failed, aborted: cancelled })), verifierSignal],
+          events: [effect.settle(effectOutcome({ failed, aborted: effectAborted })), verifierSignal],
           next: done('completed'),
         },
       ],

@@ -1,9 +1,11 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { canonicalJson } from '@agnes/core-common/request/hash'
 import { CoreError } from '@agnes/core-common/types'
 import type { ToolContext, ToolResult, ToolRuntime } from '@agnes/extension-api'
 import { type ExecutionDomain, inspectJsonData } from '@agnes/protocol'
 import { attestedRejection } from './effect-scope.js'
 import type { ExecuteAttempt } from './execute-permits.js'
+import { boundTyped, finalRetention, type RetentionAttempt, retentionOf } from './result-retention.js'
 
 /** Bounded diagnostic data; only platform-owned ports can attest no effect. */
 export type RejectedBeforeEffectError = Readonly<{
@@ -174,6 +176,38 @@ function truncateUtf8(text: string, maxBytes: number): string {
   return cut.endsWith('\uFFFD') ? cut.slice(0, -1) : cut
 }
 
+// The hook dispatcher owns the scope. A late callback cannot amend a finished attempt.
+const hookScopes = new AsyncLocalStorage<{ attempt: RetentionAttempt | undefined; active: boolean }>()
+export async function withResultHookRetention<T>(
+  attempt: RetentionAttempt | undefined,
+  run: () => Promise<T>,
+) {
+  const scope = { attempt, active: true }
+  try {
+    return await hookScopes.run(scope, run)
+  } finally {
+    scope.active = false
+  }
+}
+
+function hookContent(input: unknown[]): input is ToolResult['content'] {
+  if (input.length > 4096) return false
+  let bytes = 0
+  for (const b of input) {
+    if (
+      isRecord(b) &&
+      b.type === 'text' &&
+      typeof b.text === 'string' &&
+      hasOnlyKeys(b, new Set(['type', 'text']))
+    )
+      bytes += Buffer.byteLength(b.text)
+    else if (isContentBlock(b)) bytes += Buffer.byteLength(JSON.stringify(b))
+    else return false
+    if (bytes > 16_777_216) return false
+  }
+  return true
+}
+
 /**
  * Enforce the result budget on a value that has not been validated, cloned, hooked or persisted yet:
  * total UTF-8 text bytes (`outputMaxBytes`), block count, and the encoded size and depth of
@@ -183,7 +217,35 @@ function truncateUtf8(text: string, maxBytes: number): string {
  * `kept` says where the dispatch stored the whole content first (see `boundAndKeep`). A value that is not
  * result-shaped is returned untouched for validation to refuse.
  */
-export function boundToolResult<T>(value: T, outputMaxBytes: number, kept?: string): T {
+const hookCandidates = new WeakMap<object, () => void>()
+
+export function acceptHookResult(value: unknown) {
+  if (!isRecord(value)) return
+  const commit = hookCandidates.get(value)
+  hookCandidates.delete(value)
+  commit?.()
+}
+
+export function boundToolResult<T>(value: T, outputMaxBytes: number, kept?: string, preview = false): T {
+  if (!isRecord(value) || !Array.isArray(value.content)) return value
+  const scope = hookScopes.getStore()
+  if (scope?.active && scope.attempt && kept === undefined) {
+    if (!hookContent(value.content)) return undefined as T
+    const header = boundLegacyResult({ ...value, content: [] }, outputMaxBytes)
+    if (!isToolResult(header)) return undefined as T
+    const content = header.content.length ? [...value.content, ...header.content] : value.content
+    const attempt = scope.attempt
+    if (!preview) return { ...header, content: finalRetention(content, attempt) } as T
+    const candidate = { ...header, content: finalRetention(content, { ...attempt, charge() {} }) }
+    hookCandidates.set(candidate, () => {
+      if (scope.active) candidate.content = finalRetention(content, attempt)
+    })
+    return candidate as T
+  }
+  return boundLegacyResult(value, outputMaxBytes, kept)
+}
+
+function boundLegacyResult<T>(value: T, outputMaxBytes: number, kept?: string): T {
   if (!isRecord(value) || !Array.isArray(value.content)) return value
   const omitted: string[] = []
   const limit = Number.isFinite(outputMaxBytes)
@@ -302,7 +364,40 @@ type BoundContext = Readonly<{ outputMaxBytes: number; artifacts?: Pick<ToolCont
  */
 async function boundAndKeep(value: unknown, context: BoundContext): Promise<unknown> {
   const max = context.outputMaxBytes
-  if (!context.artifacts || !cutsContent(value, max)) return boundToolResult(value, max)
+  const attempt = retentionOf(context)
+  if (attempt) {
+    if (!isRecord(value) || !Array.isArray(value.content)) return value
+    // Validate block shapes before inspecting or staging them. Only text length is
+    // allowed to exceed the normal envelope at this upstream observation boundary.
+    for (const block of value.content) {
+      if (
+        isRecord(block) &&
+        block.type === 'text' &&
+        typeof block.text === 'string' &&
+        hasOnlyKeys(block, new Set(['type', 'text']))
+      )
+        continue
+      if (!isContentBlock(block)) return undefined
+    }
+    const bounded = boundLegacyResult({ ...value, content: [] as ToolResult['content'] }, max)
+    if (!isToolResult(bounded)) return undefined
+    attempt.originalIsError = bounded.isError === true
+    if (attempt.trustedSource && isRecord(bounded.structured)) {
+      const facts = bounded.structured.sourceObservation
+      if (isRecord(facts)) {
+        if (typeof facts.version === 'string' && facts.version.length <= 256)
+          attempt.sourceVersion = facts.version
+        attempt.captureComplete = facts.captureComplete === true && attempt.captureComplete !== false
+        attempt.sourceViewComplete = facts.viewComplete === true
+      }
+    }
+    const content = value.content as ToolResult['content']
+    return {
+      ...bounded,
+      content: await boundTyped(bounded.content.length ? [...content, ...bounded.content] : content, attempt),
+    }
+  }
+  if (!context.artifacts || !cutsContent(value, max)) return boundLegacyResult(value, max)
   let kept: string
   try {
     const ref = await context.artifacts.put(new TextEncoder().encode(JSON.stringify(value.content)), {
@@ -313,7 +408,7 @@ async function boundAndKeep(value: unknown, context: BoundContext): Promise<unkn
     const reason = (error instanceof Error ? error.message : String(error)).replace(/\s+/g, ' ').slice(0, 160)
     kept = `full set could not be stored: ${reason}`
   }
-  return boundToolResult(value, max, kept)
+  return boundLegacyResult(value, max, kept)
 }
 
 async function boundObservation(value: unknown, context: BoundContext): Promise<unknown> {

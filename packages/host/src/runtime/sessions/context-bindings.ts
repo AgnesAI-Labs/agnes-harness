@@ -177,7 +177,12 @@ export function workerHistoryContext(
       })
       return {
         ...history,
-        contextArtifactApproval: spills.approval,
+        contextArtifactApproval: Object.assign(spills.approval, {
+          async stage(scope: Parameters<typeof spills.stage>[0], text: string) {
+            const { session, incarnation, lane, effectId } = scope
+            await spills.stage({ session, incarnation, lane, effectId }, text)
+          },
+        }),
         onHistoryAuthorizationChanged(notify) {
           const off = history.onHistoryAuthorizationChanged(notify)
           return () => {

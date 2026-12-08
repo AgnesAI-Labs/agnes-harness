@@ -55,6 +55,7 @@ import { stepVerifyInput, toolVerifyInput } from '../../step/verify-input.js'
 import { actionDispatchGuard, actionSendAuthorization } from './action-evidence.js'
 import { bindSettlementAttempt, executeWithReceipt } from './action-outcome.js'
 import { contextReceipt } from './context-receipt.js'
+import { submittedForCall } from './deferred.js'
 import { deferredMarker } from './deferred-marker.js'
 import { searchCatalogAdmission } from './mcp-catalog.js'
 import { toolMemoryPort } from './memory-approval.js'
@@ -67,7 +68,13 @@ import { preflightDeclaredPaths, touchesAghConfig } from './preflight-paths.js'
 import { withRepeatReminder } from './repeat-reminder.js'
 import { boundOfferGuard, callImageInput, fixedRenderer, inheritOffer } from './request-offer.js'
 import { terminalDecisionRefusal } from './terminal-decision-refusal.js'
-import { toolArtifacts } from './tool-artifacts.js'
+import {
+  clearResultImages,
+  deliveredMediaKey,
+  observeHostCapture,
+  selectResultImages,
+  toolArtifacts,
+} from './tool-artifacts.js'
 import { modelCapabilityUnavailable, toolAvailability } from './tool-availability.js'
 import { toolCallLimits } from './tool-call-limits.js'
 import {
@@ -77,7 +84,12 @@ import {
   toolDecisionSource,
 } from './tool-decision.js'
 import { discloseTool } from './tool-disclosure.js'
-import { toolResultRecords } from './tool-result-records.js'
+import {
+  boundedDiagnostic,
+  receiptAttempt,
+  reserveToolFrame,
+  toolResultRecords,
+} from './tool-result-records.js'
 import {
   commitToolSettlement,
   settlementRows,
@@ -189,6 +201,7 @@ async function settleSyntheticDispatch(
     ...dispatchErrorResult(input.code, input.message),
     ...(input.structured ? { structured: input.structured } : {}),
   }
+  const cost = boundedDiagnostic(s, call.toolUseId, result)
   const notes = await callFailureNotes(s, call.name, effect.effectId, o, input.code)
   const rows = [
     ...toolResultRecords(
@@ -199,7 +212,8 @@ async function settleSyntheticDispatch(
         isError: true,
         code: input.code,
         dispatchPhase: phase,
-        ...(input.structured ? { structured: input.structured } : {}),
+        ...cost,
+        ...(result.structured ? { structured: result.structured } : {}),
         ...(input.code === 'CANCELLED'
           ? { partial: input.partial ?? false, cancelledBy: input.cancelledBy ?? s.d.actor }
           : {}),
@@ -241,6 +255,7 @@ export async function refuse(
   settled?: { handles: readonly DecisionHandle[]; source: DecisionSource },
 ): Promise<ToolResult> {
   const result = dispatchErrorResult(code, message)
+  const cost = boundedDiagnostic(s, toolUseId, result)
   const callSeq = s.state.toolCalls.get(toolUseId)?.seq
   await s.transition(
     [
@@ -249,6 +264,7 @@ export async function refuse(
         {
           toolUseId,
           content: result.content,
+          ...cost,
           isError: true,
           code,
           enforcement: s.d.runtime.enforcement(),
@@ -300,6 +316,7 @@ export async function approveAndExecute(
   if (!t) return { result: errorResult('no open turn') }
   // A recovered attempt may already have reached the OS and must finish its exactly-once
   // settlement. New/planned calls are still refused before hooks, approval, or effect intent.
+  await reserveToolFrame(s, call)
   const history = await freezeContextHistory(s)
   const def = t.snapshot.byName.get(call.name)
   if (!def) return { result: await refuse(s, call.toolUseId, 'TOOL_NOT_FOUND', `unknown tool ${call.name}`) }
@@ -1167,6 +1184,7 @@ export async function approveAndExecute(
     const invokeAttempt = (attempt: ExecuteAttempt): Promise<HostDispatchObservation> => {
       const scoped = toolSideCallPort(s, def.source, `${call.toolUseId}:${attempt}`)
       sideCall = scoped
+      const artifacts = toolArtifacts(s, call)
       const context = (fsOps: FsOps, workspace?: ToolContextDeps['workspace']) =>
         buildToolContext(
           {
@@ -1210,15 +1228,17 @@ export async function approveAndExecute(
             requestCompaction: (i) => {
               t.compactionRequested = i ?? null
             },
-            ...(s.d.requestMedia ? { readImages: (input) => readSessionImages(s, input, ac.signal) } : {}),
+            ...(s.d.requestMedia
+              ? { readImages: (input) => readSessionImages(s, input, ac.signal, artifacts.stageResultImage) }
+              : {}),
             imageInputPolicy: async () => imageInputPolicy(s),
-            imageInput: (input) => imageInput(s, input, ac.signal),
+            imageInput: (input) => imageInput(s, input, ac.signal, artifacts.stageResultImage),
             readAttachment: (input) => {
               markAttachmentRead()
               return readSessionAttachment(s, input, ac.signal)
             },
             progress: () => undefined,
-            ...toolArtifacts(s, call),
+            ...artifacts,
             // What the writer lease actually has left, not a constant: a tool budgeting its own work
             // against a number the kernel invented plans against a deadline that is not the real one.
             lease: { remainingMs: () => s.d.log.leaseRemainingMs() },
@@ -1248,7 +1268,8 @@ export async function approveAndExecute(
             actionGuard,
           )
         }
-        const child = () => dispatchChildEffect(s, call, effect.effectId, policy, execute)
+        const child = () =>
+          dispatchChildEffect(s, call, effect.effectId, policy, () => observeHostCapture(s, call, execute))
         const authorize =
           history &&
           actionSendAuthorization(history, () => actionGuard?.(effect.effectId, delivered), effect.effectId)
@@ -1455,6 +1476,11 @@ export async function approveAndExecute(
     // model, the same `accept`-callback waterfall `context`/`before_request` already use. Verified
     // above against the tool's real, unoverridden result — the hook gets the final say over what is
     // recorded and returned, not over what the verifier judged.
+    const original = deferredMarker(result)
+    const deliveredMedia = new Set(
+      result.content.flatMap((b) => (b.type === 'text' ? [] : [deliveredMediaKey(b)])),
+    )
+    const originallySuccessful = !failed && !cancelled && !result.isError
     const hooked = await dispatchLoopEvent(
       s,
       'after_tool_result',
@@ -1468,15 +1494,44 @@ export async function approveAndExecute(
       ac.signal,
     )
     const finalResult = hooked?.result ?? result
+    if (['read', 'document_read', 'computer_use'].includes(call.name))
+      finalResult.content = finalResult.content.filter(
+        (b) =>
+          b.type === 'text' ||
+          !(b.type === 'image' || (b.mime ?? b.ref.mime).startsWith('image/')) ||
+          deliveredMedia.has(deliveredMediaKey(b)),
+      )
+    selectResultImages(
+      s,
+      call.toolUseId,
+      finalResult,
+      originallySuccessful && !finalResult.isError && verdict.verdict === 'pass',
+    )
     const marker = deferredMarker(finalResult)
-    const knownJob = marker.present && marker.jobId ? s.latest('artifact/job', marker.jobId) : undefined
-    const deferred = marker.present && marker.jobId && knownJob ? marker.jobId : undefined
+    const deferred =
+      marker.present &&
+      marker.jobId &&
+      original.present &&
+      original.jobId === marker.jobId &&
+      originallySuccessful &&
+      !finalResult.isError &&
+      verdict.verdict === 'pass' &&
+      (await submittedForCall(s, call.argsSeq, marker.jobId))
+        ? marker.jobId
+        : undefined
     const settledResult =
       marker.present && !deferred ? errorResult('invalid or unregistered deferred job') : finalResult
     // A deferred call has no result yet: it neither counts toward a repeat nor breaks one.
     const recordedResult = deferred
       ? settledResult
-      : withRepeatReminder(s, call.name, call.args, settledResult)
+      : withRepeatReminder(
+          s,
+          call.name,
+          call.args,
+          settledResult,
+          receiptAttempt(s, call.toolUseId),
+          s.preset.tools.outputMaxBytes,
+        )
     if (marker.present && !deferred) failed = true
     const [loopEffect] = await s.d.log.scan({
       type: 'x/core/loop-effect',
@@ -1489,7 +1544,16 @@ export async function approveAndExecute(
       loopEffect?.origin === 'system' &&
       loopEffect.trust === 'trusted' &&
       (loopEffect.data as { toolUseId?: string }).toolUseId === call.toolUseId
-    const settlement = { call, effect, recordedResult, settledDispatchPhase, deferred, cancelled }
+    const settlement = {
+      call,
+      effect,
+      recordedResult,
+      settledDispatchPhase,
+      deferred,
+      cancelled,
+      stopped: () => parent.aborted || s.ac.signal.aborted || !!stopRequestedBy(s),
+    }
+
     const resultRows = settlementRows(s, settlement, {
       policy,
       identifiedLoopCall,
@@ -1507,20 +1571,45 @@ export async function approveAndExecute(
       toolUseId: call.toolUseId,
     })
     await commitToolSettlement(s, settlement, attempt, failed, resultRows, verifierSignal, history?.deps)
+    cancelled = settlement.cancelled
     const succeeded = !failed && !cancelled && !result.isError && !recordedResult.isError
-    if (!deferred && succeeded && verdict.verdict === 'pass')
+    if (!settlement.deferred && succeeded && verdict.verdict === 'pass')
       await fence.markUncertainEffectsVerified(s, call.toolUseId, fenceCall)
-    if (!deferred) onToolSettled(s, call.name, recordedResult, cancelled ? 'CANCELLED' : undefined)
+    if (!settlement.deferred) onToolSettled(s, call.name, recordedResult, cancelled ? 'CANCELLED' : undefined)
     return {
       result: recordedResult,
       ...(await parkOutcome(s, nestedParks, updateCall)),
-      ...(deferred ? { deferred: { jobId: deferred, toolUseId: call.toolUseId } } : {}),
+      ...(settlement.deferred ? { deferred: { jobId: settlement.deferred, toolUseId: call.toolUseId } } : {}),
     }
   } finally {
+    clearResultImages(s, call.toolUseId)
     parent.removeEventListener('abort', onAbort)
     ac.abort()
     await sideCall?.close()
   }
+}
+
+function parkedJobResult(s: SessionImpl, toolUseId: string, jobId: string, callSeq: number) {
+  const result: ToolResult = {
+    isError: true,
+    content: [
+      { type: 'text', text: `job ${jobId} was still running when the turn parked; its outcome is unknown` },
+    ],
+  }
+  const cost = boundedDiagnostic(s, toolUseId, result)
+  return s.ev(
+    'tool/result',
+    {
+      toolUseId,
+      ...result,
+      ...cost,
+      content: toLedgerContent(result.content),
+      code: 'TOOL_OUTCOME_UNKNOWN',
+      enforcement: s.d.runtime.enforcement(),
+      authz: { decisionId: 'n/a' },
+    },
+    { sourceEventSeqs: [callSeq] },
+  )
 }
 
 export async function runToolsPhase(s: SessionImpl): Promise<StepOutcome> {
@@ -1685,32 +1774,13 @@ export async function runToolsPhase(s: SessionImpl): Promise<StepOutcome> {
   )
   if (parks.length || pendingReconciliation) {
     const cur = s.op() as OpStateObj
-    const deferredClosers = deferredJobs.flatMap((job) => {
-      const callSeq = s.state.toolCalls.get(job.toolUseId)?.seq
-      const effectId = deferredEffectId(job.jobId, job.toolUseId)
+    const deferredClosers = deferredJobs.flatMap(({ toolUseId, jobId }) => {
+      const effectId = deferredEffectId(jobId, toolUseId)
       const rows: EventInput[] = []
       if (s.state.pendingEffects.has(effectId))
         rows.push(s.ev('effect/settled', { effectId, outcome: 'unknown' }))
-      if (callSeq !== undefined)
-        rows.push(
-          s.ev(
-            'tool/result',
-            {
-              toolUseId: job.toolUseId,
-              content: [
-                {
-                  type: 'text',
-                  text: `job ${job.jobId} was still running when the turn parked; its outcome is unknown`,
-                },
-              ],
-              isError: true,
-              code: 'TOOL_OUTCOME_UNKNOWN',
-              enforcement: s.d.runtime.enforcement(),
-              authz: { decisionId: 'n/a' },
-            },
-            { sourceEventSeqs: [callSeq] },
-          ),
-        )
+      const callSeq = s.state.toolCalls.get(toolUseId)?.seq
+      if (callSeq !== undefined) rows.push(parkedJobResult(s, toolUseId, jobId, callSeq))
       return rows
     })
     // Reconciliation preserves uncertain side effects, but cannot supersede a person's Stop.
@@ -1719,8 +1789,13 @@ export async function runToolsPhase(s: SessionImpl): Promise<StepOutcome> {
       if (deferredClosers.length) await s.append(deferredClosers)
       return finishAborted(s)
     }
-    const notStarted = notStartedResults(s, skipped)
-    await s.endTurn('parked', {
+    const reason = parks.some((e) => e.type === 'x/core/tool-result-budget') ? 'budget' : 'parked'
+    const notStarted = notStartedResults(
+      s,
+      skipped,
+      reason === 'budget' ? () => 'Tool result budget exhausted' : undefined,
+    )
+    await s.endTurn(reason, {
       events: [
         ...unrecordedParkEvents(s, parks),
         ...deferredClosers,
@@ -1728,7 +1803,7 @@ export async function runToolsPhase(s: SessionImpl): Promise<StepOutcome> {
         s.ev('step/end', { turn: cur.meta.turn, step: cur.step }),
       ],
     })
-    return { phase: 'terminal', reason: 'parked' }
+    return { phase: 'terminal', reason }
   }
   // The batch was cut short. Handing the phase back to `step()` would only work when the cancel
   // reached the ledger, and the signal can be pulled without it — so the close is taken here,

@@ -304,7 +304,7 @@ export async function createLoopContext(s: SessionImpl, restoreCheckpoint = fals
   }
   async function closeParked(events: import('@agnes/core-common/types').EventInput[]) {
     const step = s.state.openStep.get(s.lane)
-    await s.endTurn('parked', {
+    await s.endTurn(events.some((e) => e.type === 'x/core/tool-result-budget') ? 'budget' : 'parked', {
       events: [
         ...unrecordedParkEvents(s, events),
         ...(step ? [s.ev('step/end', { turn: step.turn, step: step.step })] : []),
@@ -486,7 +486,12 @@ export async function createLoopContext(s: SessionImpl, restoreCheckpoint = fals
         const op = requireOp()
         if (op.phase.kind !== 'failure_drain')
           throw new CoreError('E_RELATION', 'No failed continuation to finish')
-        const reason = s.ac.signal.aborted || op.phase.error.code === 'ABORTED' ? 'aborted' : 'error'
+        const reason =
+          s.ac.signal.aborted || op.phase.error.code === 'ABORTED'
+            ? 'aborted'
+            : op.phase.error.code === 'TOOL_RESULT_BUDGET'
+              ? 'budget'
+              : 'error'
         await s.endTurn(reason, { error: op.phase.error })
         return { outcome: 'turn-ended', phase: 'terminal', reason }
       },

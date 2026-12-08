@@ -1,18 +1,24 @@
+import type { ResultPolicy } from '@agnes/core-common/context-pipeline'
 import { type OpStateObj, withPhase } from '@agnes/core-common/step/op-state'
 import type { EventInput, Seq } from '@agnes/core-common/types'
-import { artifactUri } from '@agnes/core-effects/effects/tool-result'
+import { boundTyped, toLedgerContent, unknownResultPolicy } from '@agnes/core-effects/effects/tool-result'
 import { scanPages } from '@agnes/core-ledger/log/scan-pages'
 import type { ArtifactJob } from '@agnes/core-ledger/reduce/shapes'
-import type { ExecutionDomain, ResolvedToolCallPolicy } from '@agnes/protocol'
+import type { ToolResult } from '@agnes/extension-api'
+import { type ExecutionDomain, type ResolvedToolCallPolicy, validateAgainst } from '@agnes/protocol'
+import { ResultPolicy as ResultPolicySchema } from '@agnes/protocol/gen/context-pipeline'
 import {
   hasAuthenticToolPolicyHash,
   hasCompleteToolPolicyEnvelope,
   hasTrustedToolCallProvenance,
 } from '../../registry/tool-policy.js'
+import { freezeContextHistory } from '../../request/context-history.js'
 import { deferredEffectId } from '../../step/deferred.js'
 import type { SessionImpl, StepOutcome } from '../../step/session.js'
 import { stepVerifyInput } from '../../step/verify-input.js'
+import { contextReceipt } from './context-receipt.js'
 import { deferredNestedNote } from './nested-note.js'
+import { jobRetention } from './tool-result-records.js'
 
 /** Polls external artifact jobs without closing their owning step until every result is known. */
 export async function runDeferred(s: SessionImpl): Promise<StepOutcome> {
@@ -21,59 +27,40 @@ export async function runDeferred(s: SessionImpl): Promise<StepOutcome> {
   const events: EventInput[] = []
   const remaining: typeof op.phase.jobs = []
   for (const pending of op.phase.jobs) {
-    const job = await s.d.runtime.artifactsPoll(pending.jobId)
+    const provenance = await deferredResultProvenance(s, pending)
+    const job = await pollOwnedJob(s, pending.jobId, provenance)
     if (job.status === 'queued' || job.status === 'running') {
       remaining.push(pending)
       continue
     }
-    const jobEffect = s.state.pendingEffects.get(deferredEffectId(pending.jobId, pending.toolUseId))
-    if (jobEffect?.kind === 'job')
-      events.push(
-        s.ev('effect/settled', {
-          effectId: jobEffect.effectId,
-          outcome: job.status === 'done' && job.ref ? 'ok' : 'error',
-        }),
+    const finished = await deferredReceipt(s, pending, job, provenance)
+    const note = await deferredNestedNote(
+      s,
+      pending.toolUseId,
+      { content: finished.result.content, isError: !!finished.result.isError },
+      finished.trust,
+    )
+    if (note) finished.rows.push(note)
+    if (finished.typed) {
+      await s.transition(
+        finished.rows,
+        (cur) => {
+          if (
+            cur?.phase.kind !== 'deferred' ||
+            !cur.phase.jobs.some((j) => j.jobId === pending.jobId && j.toolUseId === pending.toolUseId)
+          )
+            throw new Error('deferred job changed before settlement')
+          return withPhase(cur, {
+            ...cur.phase,
+            jobs: cur.phase.jobs.filter(
+              (j) => j.jobId !== pending.jobId || j.toolUseId !== pending.toolUseId,
+            ),
+          })
+        },
+        finished.options,
       )
-    events.push(s.ev('artifact/job', job, { register: 'artifact/job' }))
-    const provenance = await deferredResultProvenance(s, pending)
-    const source = {
-      trust: provenance.trust,
-      ...(provenance.callSeq === undefined ? {} : { sourceEventSeqs: [provenance.callSeq] }),
-    }
-    const data =
-      job.status === 'done' && job.ref
-        ? {
-            toolUseId: pending.toolUseId,
-            content: [
-              {
-                type: 'resource_link' as const,
-                uri: artifactUri(job.ref),
-                mimeType: job.ref.mime,
-                name: 'artifact',
-              },
-            ],
-            isError: false,
-            enforcement: s.d.runtime.enforcement(),
-            authz: { decisionId: 'n/a' },
-          }
-        : {
-            toolUseId: pending.toolUseId,
-            content: [
-              {
-                type: 'text' as const,
-                text:
-                  (job as ArtifactJob).error ??
-                  (job.status === 'done' ? 'artifact job completed without a result' : job.status),
-              },
-            ],
-            isError: true,
-            code: 'JOB_FAILED',
-            enforcement: s.d.runtime.enforcement(),
-            authz: { decisionId: 'n/a' },
-          }
-    events.push(s.ev('tool/result', data, source))
-    const note = await deferredNestedNote(s, pending.toolUseId, data, provenance.trust)
-    if (note) events.push(note)
+      finished.committed()
+    } else events.push(...finished.rows)
   }
   if (remaining.length > 0) {
     if (events.length > 0) await s.transition(events, withPhase(op, { ...op.phase, jobs: remaining }))
@@ -96,6 +83,125 @@ export async function runDeferred(s: SessionImpl): Promise<StepOutcome> {
   return { phase: 'checkpoint' }
 }
 
+type PendingJob = { jobId: string; toolUseId: string; callSeq?: Seq }
+
+export async function submittedForCall(s: SessionImpl, argsSeq: number, jobId: string, toSeq = s.lastSeq) {
+  for await (const page of scanPages((q) => s.d.log.scan(q), {
+    type: 'artifact/job',
+    lane: s.lane,
+    fromSeq: argsSeq + 1,
+    toSeq,
+  })) {
+    if (
+      page.some(
+        (e) =>
+          e.origin === 'system' &&
+          e.trust === 'trusted' &&
+          e.sourceEventSeqs?.length === 1 &&
+          e.sourceEventSeqs[0] === argsSeq &&
+          (e.data as ArtifactJob).jobId === jobId &&
+          (e.data as ArtifactJob).status === 'queued',
+      )
+    )
+      return true
+  }
+  return false
+}
+
+type JobProvenance = Awaited<ReturnType<typeof deferredResultProvenance>>
+
+export function pollOwnedJob(s: SessionImpl, jobId: string, provenance: JobProvenance): Promise<ArtifactJob> {
+  return provenance.observed
+    ? s.d.runtime.artifactsPoll(jobId)
+    : Promise.resolve({ jobId, status: 'failed', error: 'unverified deferred job submission' })
+}
+
+export async function deferredReceipt(
+  s: SessionImpl,
+  pending: PendingJob,
+  job: ArtifactJob,
+  provenance: JobProvenance,
+) {
+  const effectId = deferredEffectId(pending.jobId, pending.toolUseId)
+  const effect = s.state.pendingEffects.get(effectId)
+  const typed = s.d.log.contextIdentity?.metadata.contextPipeline.results === 'typed'
+  const history = typed ? await freezeContextHistory(s) : undefined
+  const owned =
+    provenance.observed === true &&
+    job.jobId === pending.jobId &&
+    effect?.kind === 'job' &&
+    effect.argsSeq === provenance.callSeq &&
+    effect.parentEffectId === provenance.parentEffectId &&
+    effect.tool?.toolUseId === pending.toolUseId
+  const ok = owned && job.status === 'done' && !!job.ref
+  const result: ToolResult = {
+    content: ok
+      ? [{ type: 'ref', ref: job.ref! }]
+      : [
+          {
+            type: 'text',
+            text: !owned
+              ? 'unverified deferred job submission'
+              : (job.error ??
+                (job.status === 'done' ? 'artifact job completed without a result' : job.status)),
+          },
+        ],
+    isError: !ok,
+  }
+  const a = typed
+    ? jobRetention(
+        s,
+        pending.toolUseId,
+        provenance.policy ?? unknownResultPolicy,
+        provenance.sourceKey ?? effectId,
+        provenance.trust === 'untrusted',
+      )
+    : undefined
+  if (a) result.content = await boundTyped(result.content, a)
+  const rows = [
+    ...(owned ? [s.ev('artifact/job', job, { register: 'artifact/job' })] : []),
+    s.ev(
+      'tool/result',
+      {
+        toolUseId: pending.toolUseId,
+        content: toLedgerContent(result.content),
+        isError: !ok,
+        ...(a?.allocated === undefined ? {} : { deliveredBytes: a.allocated }),
+        ...(!ok ? { code: 'JOB_FAILED' } : {}),
+        ...(a?.cut ? { partial: true } : {}),
+        enforcement: s.d.runtime.enforcement(),
+        authz: { decisionId: 'n/a' },
+      },
+      { trust: provenance.trust, ...(provenance.callSeq ? { sourceEventSeqs: [provenance.callSeq] } : {}) },
+    ),
+  ]
+  if (effect?.kind === 'job') rows.push(s.ev('effect/settled', { effectId, outcome: ok ? 'ok' : 'error' }))
+  const options = await contextReceipt(
+    s,
+    rows,
+    effectId,
+    history?.deps,
+    typed && ok ? 'observation' : 'synthetic',
+  )
+  const check = options.commitCheck
+  return {
+    rows,
+    result,
+    trust: provenance.trust,
+    typed,
+    options: {
+      ...options,
+      commitCheck: () => {
+        history?.check()
+        check?.()
+      },
+    },
+    committed: () => {
+      if (a) a.committed = true
+    },
+  }
+}
+
 /**
  * Deferred completion happens after the original ToolDef may have changed or disappeared. Trust
  * therefore comes only from the exact durable tool/call row. Old or repaired ledgers remain
@@ -108,11 +214,25 @@ export async function deferredResultProvenance(
     toolUseId: string
     callSeq?: Seq
   },
-): Promise<{ trust: 'trusted' | 'untrusted'; callSeq?: Seq }> {
+): Promise<{
+  trust: 'trusted' | 'untrusted'
+  callSeq?: Seq
+  policy?: ResultPolicy
+  sourceKey?: string
+  observed?: boolean
+  parentEffectId?: string
+}> {
   // Independent loops may join after the original step; the durable marker still owns provenance.
   const fromSeq = Math.min(s.state.openStep.get(s.lane)?.startSeq ?? 1, pending.callSeq ?? Infinity)
   const toSeq = s.lastSeq
   let markerCallSeq: Seq | undefined
+  let markerSeq: Seq | undefined
+  let binding: {
+    resultPolicy?: ResultPolicy
+    sourceKey?: string
+    observed?: boolean
+    parentEffectId?: string
+  } = {}
   const pages = scanPages((q) => s.d.log.scan(q), {
     fromSeq,
     toSeq,
@@ -134,7 +254,9 @@ export async function deferredResultProvenance(
         sourceSeq > toSeq
       )
         return { trust: 'untrusted' }
+      markerSeq = marker.seq
       markerCallSeq = sourceSeq
+      binding = data as typeof binding
     }
   }
   if (markerCallSeq === undefined || (pending.callSeq !== undefined && pending.callSeq !== markerCallSeq))
@@ -155,8 +277,53 @@ export async function deferredResultProvenance(
     !hasAuthenticToolPolicyHash(policy)
   )
     return { trust: 'untrusted', callSeq }
+  const declared = binding.resultPolicy && validateAgainst(ResultPolicySchema, binding.resultPolicy).ok
+  let observed = false
+  let parentEffectId = binding.parentEffectId
+  if (binding.observed !== false && markerSeq) {
+    const [child, parent, verifier] = await s.d.log.scan({
+      fromSeq: markerSeq + 1,
+      toSeq: markerSeq + 3,
+      lane: s.lane,
+      limit: 3,
+    })
+    const intent = child?.data as
+      | { effectId?: string; parentEffectId?: string; kind?: string; argsSeq?: number }
+      | undefined
+    const outcome = parent?.data as { effectId?: string; outcome?: string } | undefined
+    const signal = verifier?.data as { scope?: string; toolUseId?: string; verdict?: string } | undefined
+    // Early markers lack the copied parent ID. Recover it only through the original child,
+    // the exact call-owned submission and the adjacent successful parent settlement.
+    parentEffectId ??= intent?.parentEffectId
+    const submitted = await submittedForCall(s, callSeq, pending.jobId, markerSeq - 1)
+    observed =
+      submitted &&
+      child?.type === 'effect/intent' &&
+      child.origin === 'system' &&
+      child.trust === 'trusted' &&
+      intent?.effectId === deferredEffectId(pending.jobId, pending.toolUseId) &&
+      typeof parentEffectId === 'string' &&
+      intent.parentEffectId === parentEffectId &&
+      intent.kind === 'job' &&
+      intent.argsSeq === callSeq &&
+      parent?.type === 'effect/settled' &&
+      parent.origin === 'system' &&
+      parent.trust === 'trusted' &&
+      outcome?.effectId === parentEffectId &&
+      outcome.outcome === 'ok' &&
+      verifier?.type === 'verifier/signal' &&
+      verifier.origin === 'system' &&
+      verifier.trust === 'trusted' &&
+      signal?.scope === 'tool' &&
+      signal.toolUseId === pending.toolUseId &&
+      signal.verdict === 'pass'
+  }
   return {
     trust: policy.resolvedPolicy.isOpenWorld ? 'untrusted' : 'trusted',
+    ...(declared && binding.resultPolicy ? { policy: binding.resultPolicy } : {}),
+    ...(typeof binding.sourceKey === 'string' ? { sourceKey: binding.sourceKey } : {}),
+    ...(parentEffectId ? { parentEffectId } : {}),
+    observed,
     callSeq,
   }
 }

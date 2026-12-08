@@ -62,7 +62,12 @@ const FOREGROUND_SETTLE_MS = 100
 /** How long a shell that said it is exiting is waited for: the Host lets go of held output after 1 s. */
 const EXITING_SETTLE_MS = 1_500
 const owner = (ctx: JobOwner) => `${ctx.session.key}\0${ctx.session.lane}`
-const copy = (job: Job) => ({ ...job.view })
+const copy = ({ view }: Job): ShellJobView => {
+  const open = view.code === null || view.detachedOutput === true
+  const incomplete = (stream: 'stdout' | 'stderr') =>
+    !view[stream].endsWith('\n') && (open || !!view.incompleteStreams?.[stream])
+  return { ...view, incompleteStreams: { stdout: incomplete('stdout'), stderr: incomplete('stderr') } }
+}
 
 /** One owner-scoped registry for every executable kind. Handles live until session/provider shutdown. */
 export class ShellJobs {
@@ -173,7 +178,7 @@ export class ShellJobs {
   }
   private append(job: Job, chunk: ProcessOutput) {
     job.activeAt = Date.now()
-    const available = Math.max(0, JOB_CAPTURE_LIMIT_BYTES - job.capturedBytes)
+    const available = job.view.truncated ? 0 : Math.max(0, JOB_CAPTURE_LIMIT_BYTES - job.capturedBytes)
     const bytes = Buffer.from(chunk.text)
     let end = Math.min(available, bytes.length)
     // Do not expose half of a UTF-8 character at the byte limit.
@@ -182,6 +187,8 @@ export class ShellJobs {
     job.view[chunk.stream] += bytes.subarray(0, end).toString('utf8')
     if (end < bytes.length) {
       job.view.truncated = true
+      job.view.incompleteStreams ??= {}
+      job.view.incompleteStreams[chunk.stream] = !job.view[chunk.stream].endsWith('\n')
       job.position.lost += bytes.length - end
     }
   }

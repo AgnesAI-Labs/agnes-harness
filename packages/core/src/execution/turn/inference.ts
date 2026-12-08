@@ -1262,9 +1262,24 @@ export async function runInference(s: SessionImpl): Promise<StepOutcome> {
         { origin: 'model' },
       ),
     )
-    const planned = planModelToolCalls(s, t, calls, offered, truncated, events)
+    const planned = await planModelToolCalls(s, t, calls, offered, truncated, events)
     if (usesLayeredAssembly(s)) bindCallRows(events, headerSeq)
     events.push(...deviations, ...execution.rows('ok', false))
+    if (!planned) {
+      const close = events.filter((e) => e.type !== 'assistant/message' || content.length > 0)
+      const message = close.find((e) => e.type === 'assistant/message')
+      if (message) message.data = { ...(message.data as object), stopReason: 'end_turn' }
+      // Recovery consumes the same durable drain if the writer stops before turn/end.
+      const error = {
+        code: 'TOOL_RESULT_BUDGET',
+        message: 'Insufficient budget for the requested tool replies.',
+      }
+      await execution.commit(
+        [...close, stepEnd()],
+        withPhase(cur, { kind: 'failure_drain', error, provenance: { kind: 'inference' } }),
+      )
+      return { phase: 'failure_drain' }
+    }
     if (empty) {
       events.push(s.ev('x/core/empty-response', { attempt, exhausted }, { ignorable: true }))
       if (!exhausted)

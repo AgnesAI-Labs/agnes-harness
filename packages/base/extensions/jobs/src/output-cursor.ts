@@ -51,13 +51,18 @@ export class OutputCursors {
       const bytes = Buffer.from(text)
       let at = Math.max(0, offset - start)
       while (at < bytes.length && (bytes[at]! & 0xc0) === 0x80) at++
-      return bytes.subarray(at).toString('utf8')
+      const result = bytes.subarray(at).toString('utf8')
+      const startsMidLine = at === 0 ? start > 0 : bytes[at - 1] !== 10
+      return { text: result, startsMidLine }
     }
     const payload = Buffer.from(JSON.stringify([...scope, ...ends, position.lost])).toString('base64url')
     const next = `${payload}.${createHmac('sha256', this.key).update(payload).digest('base64url')}`
+    const out = slice(stdout, offsets[0]!, position.stdoutStart)
+    const err = slice(stderr, offsets[1]!, position.stderrStart)
     return {
-      stdout: slice(stdout, offsets[0]!, position.stdoutStart),
-      stderr: slice(stderr, offsets[1]!, position.stderrStart),
+      stdout: out.text,
+      stderr: err.text,
+      startsMidLine: { stdout: out.startsMidLine, stderr: err.startsMidLine },
       cursor: next,
       gap,
     }

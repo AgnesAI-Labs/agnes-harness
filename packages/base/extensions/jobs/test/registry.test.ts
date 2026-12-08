@@ -680,7 +680,10 @@ it('preserves child status semantics in syncChildren without per-child collect f
 it.each([
   ['fits', 'hello\n'],
   ['cut', `${'line of output\n'.repeat(8000)}`],
-  ['capture limit', 'x'.repeat(4 * 1024 * 1024 + 100)],
+  [
+    'capture limit',
+    'x'.repeat(4 * 1024 * 1024 - '\nfirst=kept\nnonce=part'.length) + '\nfirst=kept\nnonce=partial-value',
+  ],
 ])('reports a shell result cut by the output guard as structured truncation: %s', async (name, output) => {
   const jobs = new ShellJobs(),
     tool = fakeToolContext({ cwd: resolve('/work/proj'), sessionKey: `truncation-${name}` })
@@ -734,6 +737,8 @@ it.each([
     // The stored copy is the whole result text the guard was handed.
     expect(ref.ref.size).toBe(Number(note[1]))
     if (name === 'capture limit') {
+      expect(tail).toContain('\nfirst=kept\n[Incomplete captured line] nonce=part')
+      expect(tail).not.toContain('partial-value')
       expect(note[0]).toContain('holding only the first 4194304 bytes the command printed')
       expect(note[0]).not.toContain('full output stored')
     } else expect(note[0]).toContain('full output stored at artifact://')

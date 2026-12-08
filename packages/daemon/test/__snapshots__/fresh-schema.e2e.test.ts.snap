@@ -288,6 +288,18 @@ exports[`fresh data directory schema > creates every database at its final schem
         "type": "index",
       },
       {
+        "name": "sqlite_autoindex_ledger_context_rows_v2_1",
+        "sql": null,
+        "tbl_name": "ledger_context_rows_v2",
+        "type": "index",
+      },
+      {
+        "name": "sqlite_autoindex_ledger_context_sessions_v2_1",
+        "sql": null,
+        "tbl_name": "ledger_context_sessions_v2",
+        "type": "index",
+      },
+      {
         "name": "sqlite_autoindex_ledger_integrity_failure_v1_1",
         "sql": null,
         "tbl_name": "ledger_integrity_failure_v1",
@@ -388,6 +400,21 @@ exports[`fresh data directory schema > creates every database at its final schem
      integrity_mode TEXT, integrity_prev TEXT, integrity_digest TEXT,
      PRIMARY KEY (session_key, seq))",
         "tbl_name": "events",
+        "type": "table",
+      },
+      {
+        "name": "ledger_context_rows_v2",
+        "sql": "CREATE TABLE ledger_context_rows_v2 (
+    session_key TEXT NOT NULL REFERENCES sessions(session_key) ON DELETE CASCADE, seq INTEGER NOT NULL,
+    fields TEXT NOT NULL, PRIMARY KEY(session_key, seq))",
+        "tbl_name": "ledger_context_rows_v2",
+        "type": "table",
+      },
+      {
+        "name": "ledger_context_sessions_v2",
+        "sql": "CREATE TABLE ledger_context_sessions_v2 (
+    session_key TEXT PRIMARY KEY REFERENCES sessions(session_key) ON DELETE CASCADE, metadata TEXT NOT NULL)",
+        "tbl_name": "ledger_context_sessions_v2",
         "type": "table",
       },
       {
@@ -1165,6 +1192,24 @@ exports[`fresh data directory schema > creates every database at its final schem
       (SELECT workspace_id FROM workspace_registry WHERE path = cwd AND listed = 1), 'unassigned') WHERE cwd IN (OLD.path, NEW.path); END",
         "tbl_name": "workspace_registry",
         "type": "trigger",
+      },
+      {
+        "name": "context_active_owners",
+        "sql": "CREATE VIEW context_active_owners AS
+        SELECT session_id, principal_id, parent_session_id, boundary_seq FROM session_principal_ownership
+        WHERE reservation_state = 'active' AND
+          ((reservation_kind = 'new' AND parent_session_id IS NULL AND boundary_seq IS NULL) OR
+           (reservation_kind = 'fork' AND parent_session_id IS NOT NULL AND boundary_seq >= 1))",
+        "tbl_name": "context_active_owners",
+        "type": "view",
+      },
+      {
+        "name": "context_workspace_bindings",
+        "sql": "CREATE VIEW context_workspace_bindings AS
+      SELECT b.session_key, b.workspace_id, b.revision, b.canonical_root, e.roots
+      FROM workspace_bindings b LEFT JOIN workspace_binding_extra_roots e USING(session_key)",
+        "tbl_name": "context_workspace_bindings",
+        "type": "view",
       },
     ],
     "version": 0,

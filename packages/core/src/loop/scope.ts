@@ -33,6 +33,36 @@ export function sessionForLoop(
       )
       // Only Core's settlement of an intent this execution actually committed has this authority.
       if (!sources.length || sources.some((seq) => seq === undefined)) scope.assertAlive()
+      // This append cannot commit the foreground approval or consume its short-ref number.
+      const scoped = events.some(
+        (row) =>
+          row.type === 'x/core/context-ref-batch' ||
+          row.type === 'x/core/result-image-delivery' ||
+          row.type === 'x/core/artifact.registered',
+      )
+      const content = [
+        { type: 'text', text: '[Tool returned after revocation; its reviewed output was not committed.]' },
+      ]
+      const recorded = events
+        .filter((row) => receipts.has(row.type))
+        .map(({ type, data }) => {
+          if (scoped && type === 'x/core/tool-response') {
+            const d = data as { version: number; toolUseId: string; result: { isError?: boolean } }
+            return {
+              type,
+              data: {
+                version: d.version,
+                toolUseId: d.toolUseId,
+                result: { content, isError: !!d.result.isError },
+              },
+            }
+          }
+          if (scoped && type === 'tool/result') {
+            const { toolUseId, isError } = data as { toolUseId: string; isError: boolean }
+            return { type, data: { toolUseId, content, isError } }
+          }
+          return { type, data }
+        })
       const rows = events.filter((row) => row.type === 'cost/ledger')
       rows.push(
         session.ev(
@@ -40,9 +70,7 @@ export function sessionForLoop(
           {
             version: 1,
             effects: settlements.map((row) => row.data),
-            receipts: events
-              .filter((row) => receipts.has(row.type))
-              .map((row) => ({ type: row.type, data: row.data })),
+            receipts: recorded,
           },
           { ignorable: true, sourceEventSeqs: sources as number[] },
         ),
@@ -61,6 +89,7 @@ export function sessionForLoop(
         commitCheck: () => {
           scope.assertAlive()
           options.commitCheck?.()
+          scope.assertAlive()
         },
       })
       events.forEach((row, index) => {

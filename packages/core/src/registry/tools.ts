@@ -296,6 +296,8 @@ function materializeToolMeta(value: unknown): unknown {
     !Array.isArray(materialized.presentation)
   )
     materialized.presentation = { ...materialized.presentation }
+  if (materialized.resultPolicy !== undefined)
+    materialized.resultPolicy = cloneFrozenSchema(materialized.resultPolicy)
   if (Array.isArray(materialized.paths))
     materialized.paths = materialized.paths.map((path) =>
       path && typeof path === 'object'
@@ -313,6 +315,7 @@ function materializeToolMeta(value: unknown): unknown {
 function snapshotToolMeta(meta: ToolMeta): ToolMeta {
   const costHint = meta.costHint === undefined ? undefined : Object.freeze({ ...meta.costHint })
   return Object.freeze({
+    ...(meta.resultPolicy ? { resultPolicy: meta.resultPolicy } : {}),
     ...(meta.attestsHistory === true ? { attestsHistory: true } : {}),
     isReadOnly: meta.isReadOnly,
     isDestructive: meta.isDestructive,

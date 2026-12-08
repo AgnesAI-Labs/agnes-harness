@@ -1253,7 +1253,7 @@ describe('production supervisor storage', () => {
       expect(artifactIndex.resolve(sessionId, 'main', artifact.sha256, mime)).toBeUndefined()
       return { artifact, bytes }
     })
-    // A restored legacy present result has durable roots and CAS bytes but no projected grants.
+    // Restored deliveries have independent registrations and CAS bytes but no projected grants.
     await seeded.open(sessionId, { writerRunId: 'artifact-fixture', ttlMs: 10_000 })
     const common: Pick<import('@agnes/protocol').EventEnvelope, 'ts' | 'v' | 'lane' | 'trust' | 'actor'> = {
       ts: '2026-01-01T00:00:01Z',
@@ -1265,6 +1265,14 @@ describe('production supervisor storage', () => {
     await seeded.commit(sessionId, {
       expectedWriterRunId: 'artifact-fixture',
       events: [
+        ...artifacts.map(({ artifact }, i) => ({
+          ...common,
+          type: 'x/core/artifact.registered',
+          origin: 'system',
+          ignorable: true as const,
+          id: '01ARZ3NDEKTSV4RRFFQ69G' + String(i).padStart(4, '0'),
+          data: { artifact },
+        })),
         {
           ...common,
           id: '01ARZ3NDEKTSV4RRFFQ69G5FAW',
@@ -1398,7 +1406,7 @@ describe('production supervisor storage', () => {
       const view = (await rpc.call(2, '_agnes/v1/session.view', { sessionId, maxNodes: 20 })) as {
         timeline: { nodes: Array<{ kind: string }> }
       }
-      expect(view).toMatchObject({ sessionId, readOnly: true, lastSeq: 3 })
+      expect(view).toMatchObject({ sessionId, readOnly: true, lastSeq: 3 + artifacts.length })
       expect(view.timeline.nodes.map((node) => node.kind)).toEqual(['user', 'tool'])
       await expect(
         rpc.call(3, '_agnes/v1/session.view', { sessionId: 'unknown-session' }),

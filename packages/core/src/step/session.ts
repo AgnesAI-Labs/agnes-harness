@@ -120,6 +120,7 @@ import { unbindChildFactory } from '../child/sessions.js'
 import { numberReceiptRefs } from '../execution/turn/context-receipt.js'
 import { runDeferred } from '../execution/turn/deferred.js'
 import type { SessionMemoryDeps } from '../execution/turn/memory-approval.js'
+import { recoverResultImages } from '../execution/turn/tool-artifacts.js'
 import { restoreToolDisclosure } from '../execution/turn/tool-disclosure.js'
 import { turnWaitEvent } from '../execution/turn-wait.js'
 // A type-only import, erased at compile time, so it is not a runtime cycle back to the kernel.
@@ -1158,6 +1159,7 @@ export class SessionImpl {
       if (!this.initialModelSettingsRestored)
         this.restoreInitialModelSettings(this.state.session.modelSettings)
       scheduleReceiptReplay(this)
+      await recoverResultImages(this)
       await this.restoreYolo()
       await this.restoreGrants()
       if (this.d.log.contextIdentity?.metadata.contextPipeline.summary === 'structured-async')

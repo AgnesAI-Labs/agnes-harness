@@ -4,6 +4,7 @@ import { scanAll } from '@agnes/core-ledger/log/scan-pages'
 import type { LoopToolCall, LoopToolCallOptions, ToolResult } from '@agnes/extension-api'
 import type { JsonValue } from '@agnes/protocol'
 import { setCallsCompleted } from '../execution/turn/resume.js'
+import { admitToolFrames, resultBudgetEvent } from '../execution/turn/tool-result-records.js'
 import type { PlannedCall } from '../execution/turn/tools.js'
 import { notStartedResults } from '../execution/turn/unknown-outcome.js'
 import {
@@ -295,6 +296,10 @@ async function announceNew(
     const { name, args, invocationId } = call
     return { toolUseId: s.d.ids.toolUseId(ordinal), name, args, ordinal, policy, invocationId }
   })
+  if (!(await admitToolFrames(s, plans))) {
+    await deps.closeParked([resultBudgetEvent(s, plans)])
+    throw new CoreError('E_BUDGET', 'Tool result budget exhausted', { reason: 'budget' })
+  }
   const headerSeq = sources[0]
     ? sources.every((item) => item?.headerSeq === sources[0]?.headerSeq)
       ? sources[0].headerSeq

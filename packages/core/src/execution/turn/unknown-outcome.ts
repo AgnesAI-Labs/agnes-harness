@@ -7,6 +7,7 @@ import {
   requestDomainDecision,
 } from '../../step/domain-decision.js'
 import type { SessionImpl } from '../../step/session.js'
+import { boundedDiagnostic } from './tool-result-records.js'
 
 /**
  * What a reconciliation produced. `rows` commit with the unknown result and its settlement. `park`
@@ -161,18 +162,21 @@ export function notStartedResults(
   text = (name: string) =>
     `${name} was not run: the turn paused for a decision on an earlier call in the same batch`,
 ): EventInput[] {
-  return calls.map((call) =>
-    s.ev(
+  return calls.map((call) => {
+    const result = { content: [{ type: 'text' as const, text: text(call.name) }] }
+    const cost = boundedDiagnostic(s, call.toolUseId, result)
+    return s.ev(
       'tool/result',
       {
         toolUseId: call.toolUseId,
-        content: [{ type: 'text', text: text(call.name) }],
+        content: result.content,
+        ...cost,
         isError: true,
         code: 'TOOL_NOT_STARTED',
         enforcement: s.d.runtime.enforcement(),
         authz: { decisionId: 'n/a' },
       },
       { sourceEventSeqs: [call.argsSeq] },
-    ),
-  )
+    )
+  })
 }

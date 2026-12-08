@@ -1,6 +1,7 @@
 import { types as utilTypes } from 'node:util'
 import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
 import type { Event } from '@agnes/core-common/types'
+import { isImageResource } from '@agnes/core-effects/effects/tool-result'
 import type { SurfaceNode } from '@agnes/core-ledger/project/surface'
 import { type RequestMediaHeader, validateRequestMedia } from '@agnes/protocol'
 import { decodeSafeImageBytes, SafeImageError } from '@agnes/protocol-validation'
@@ -73,6 +74,7 @@ type ImageReference = Readonly<{
   blockIndex: number
   artifactUri: `artifact://${string}`
   sha256: string
+  size?: number
   sourceTool: string
   sourceEventDigest: string
 }>
@@ -162,11 +164,10 @@ function surfaceLimits(input: RequestMediaSurfaceLimits): RequestMediaSurfaceLim
     maxCandidatePixels: positive(input.maxCandidatePixels, 'maxCandidatePixels'),
   })
 }
-function isImageResource(block: Record<string, unknown>): boolean {
-  return (
-    block.name === 'image' ||
-    (typeof block.mimeType === 'string' && block.mimeType.toLowerCase().startsWith('image/'))
-  )
+function imageSize(event: Event, sha: string) {
+  const refs = (event.data as { artifactRefs?: { sha256: string; size: number }[] }).artifactRefs
+  const ref = refs?.find((r) => r.sha256 === sha)
+  return ref ? { size: ref.size } : {}
 }
 type LedgerIndex = Readonly<{ bySeq: ReadonlyMap<number, Event> }>
 
@@ -254,6 +255,7 @@ function snapshotReferences(
           blockIndex,
           artifactUri: block.uri as `artifact://${string}`,
           sha256: match[1] as string,
+          ...imageSize(node.event, match[1]!),
           sourceTool,
           sourceEventDigest: sha256Hex(canonicalJson(ledgerEvent)),
         }),
@@ -273,7 +275,7 @@ function sniffMime(bytes: Uint8Array): 'image/png' | 'image/jpeg' {
   fail('IMAGE_INVALID', 'artifact is not a PNG or JPEG')
 }
 async function readDecoded(
-  ref: Readonly<{ nodeSeq: number; sha256: string }>,
+  ref: Readonly<{ nodeSeq: number; sha256: string; size?: number }>,
   readArtifact: RequestMediaArtifactReader,
   authority: Readonly<{ sessionKey: string; lane: string; signal: AbortSignal }>,
   media: RequestMediaLimits,
@@ -317,7 +319,7 @@ async function readDecoded(
         maxAggregatePixels: pixelsLeft,
       },
     )
-    if (sha256Hex(image.bytes) !== ref.sha256)
+    if ((ref.size !== undefined && ref.size !== image.bytes.length) || sha256Hex(image.bytes) !== ref.sha256)
       fail('ARTIFACT_DIGEST_MISMATCH', `artifact ${ref.sha256} bytes differ from its URI`)
     recordVerifiedRequestMediaImage(image, ref.sha256)
     used.bytes += image.bytes.length
@@ -411,6 +413,7 @@ function scanNewestSegment(
           blockIndex,
           artifactUri: block.uri as `artifact://${string}`,
           sha256: match[1] as string,
+          ...imageSize(node.event, match[1]!),
         }),
       )
     }

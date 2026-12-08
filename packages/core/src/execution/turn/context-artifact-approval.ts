@@ -26,10 +26,12 @@ export type ContextArtifactPort = ((binding: Binding) => Promise<
     }
   | undefined
 >) & {
+  stage?(scope: Pick<Binding, 'session' | 'incarnation' | 'lane' | 'effectId'>, text: string): Promise<void>
   withSettlement?<T>(
     scope: Pick<Binding, 'session' | 'incarnation' | 'lane' | 'effectId'>,
     receipt: EventInput,
     commit: () => Promise<T>,
+    candidates?: readonly number[],
   ): Promise<T>
 }
 
@@ -43,6 +45,7 @@ export async function approveReceiptArtifacts(
   row: EventInput,
   effectId: string,
   deps: readonly AuthDep[],
+  sources?: readonly Attachment[],
 ) {
   const resolve = s.d.contextArtifactApproval
   const data = row.data as {
@@ -53,10 +56,16 @@ export async function approveReceiptArtifacts(
   const check = () => {
     if (checks.some((current) => !current())) invalid()
   }
+  const selections: { objectSha: string; source: string; text: string; bounds: Bytes; whole: boolean }[] = []
   const evidence = []
+  const seen = new Set<string>()
   if (resolve)
-    for (const ref of data.artifactRefs ?? []) {
+    for (const ref of sources ?? data.artifactRefs ?? []) {
+      const key = JSON.stringify([ref.sha256, ref.size, ref.mime])
+      if (seen.has(key)) continue
+      seen.add(key)
       if (
+        !sources &&
         !data.content.some(
           (b) =>
             b.type === 'resource_link' && b.uri === 'artifact://' + ref.sha256 && b.mimeType === ref.mime,
@@ -98,7 +107,22 @@ export async function approveReceiptArtifacts(
       } else if (codec !== 'utf8' || block !== 0 || !mime?.startsWith('text/')) invalid()
       else decoder.decode(plain)
       const [lo, hi] = staged.bytes
-      if (hi > plain.length || sha256Hex(decoder.decode(plain.subarray(lo, hi))) !== staged.spanSha) invalid()
+      // Even an empty span must start and end on a UTF-8 code point boundary.
+      const boundary = (offset: number) => offset === plain.length || ((plain[offset] ?? 0) & 0xc0) !== 0x80
+      if (
+        hi > plain.length ||
+        !boundary(lo) ||
+        !boundary(hi) ||
+        sha256Hex(plain.subarray(lo, hi)) !== staged.spanSha
+      )
+        invalid()
+      selections.push({
+        objectSha: ref.sha256,
+        source: decoder.decode(plain),
+        text: decoder.decode(plain.subarray(lo, hi)),
+        bounds: [lo, hi],
+        whole: codec === 'utf8' && lo === 0 && hi === plain.length,
+      })
       checks.push(() => staged.current())
       evidence.push({
         block,
@@ -108,5 +132,30 @@ export async function approveReceiptArtifacts(
         artifact: { objectSha: ref.sha256, objectSize: ref.size, codec, mime: ref.mime },
       })
     }
-  return { evidence, check }
+  return { evidence, check, selections }
+}
+
+/** Bind the inline bytes, the original digest and the drain-head check to one Host decision. */
+export async function reviewedArchive(
+  s: SessionImpl,
+  effectId: string,
+  row: EventInput,
+  text: string,
+  deps: readonly AuthDep[],
+) {
+  const data = row.data as { artifactRefs?: Attachment[] }
+  const ref = data.artifactRefs?.[0]
+  if (
+    !ref ||
+    data.artifactRefs?.length !== 1 ||
+    ref.mime !== 'text/plain' ||
+    ref.size !== Buffer.byteLength(text) ||
+    ref.sha256 !== sha256Hex(text)
+  )
+    invalid()
+  const staged = await approveReceiptArtifacts(s, row, effectId, deps)
+  const item = staged.evidence[0]
+  if (!item || staged.evidence.length !== 1 || item.artifact.codec !== 'utf8') invalid()
+  const selected = decoder.decode(Buffer.from(text).subarray(...item.byteBounds))
+  return { ...staged, text: selected, bounds: item.byteBounds, ref }
 }

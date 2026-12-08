@@ -12,6 +12,7 @@ import type {
   ToolResult,
 } from '@agnes/extension-api'
 import { inspectJsonData } from '@agnes/protocol'
+import { withToolResultHooks } from '../execution/turn/tool-settle.js'
 import { authorHookReturn } from '../hooks/returns.js'
 import type { DeriveOutput } from '../request/derive.js'
 import { applyBeforeRequestPatches } from '../request/transforms.js'
@@ -201,20 +202,22 @@ export async function dispatchLoopEvent<E extends LoopEventName>(
   }
   if (event === 'after_tool_result') {
     const p = payload as HookPayloadMap['tool_result']
-    const hooked = await s.hooks.toolResult?.(p)
-    const result = await s.loopEvents.dispatch(
-      'after_tool_result',
-      hooked?.result ? { ...p, result: hooked.result } : p,
-      loopEventContext(s, signal),
-      s.preset.tools.outputMaxBytes,
-    )
-    const final = result.result ? result : (hooked ?? {})
-    // A hook may replace the result; the replacement meets the same budget as the tool's own.
-    return (
-      final.result
-        ? { ...final, result: boundToolResult(final.result, s.preset.tools.outputMaxBytes) }
-        : final
-    ) as LoopEventReturnMap[E]
+    return withToolResultHooks(s, p, async () => {
+      const hooked = await s.hooks.toolResult?.(p)
+      const result = await s.loopEvents.dispatch(
+        'after_tool_result',
+        hooked?.result ? { ...p, result: hooked.result } : p,
+        loopEventContext(s, signal),
+        s.preset.tools.outputMaxBytes,
+      )
+      const final = result.result ? result : (hooked ?? {})
+      // A hook may replace the result; the replacement meets the same budget as the tool's own.
+      return (
+        final.result
+          ? { ...final, result: boundToolResult(final.result, s.preset.tools.outputMaxBytes) }
+          : final
+      ) as LoopEventReturnMap[E]
+    })
   }
   if (event === 'before_model_request') {
     const p = payload as HookPayloadMap['before_request']

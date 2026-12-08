@@ -25,6 +25,10 @@ export function fakeSeams(
     rewind: async () => undefined,
     list: async () => [],
   }
+  const holds = new Map<
+    string,
+    { batch: import('@agnes/extension-api/seams').ResultImageHold; images: Uint8Array[] }
+  >()
   const base: SeamImplementations = {
     approval,
     checkpoint,
@@ -36,6 +40,19 @@ export function fakeSeams(
     verifier: { verify: async () => ({ verdict: 'pass', reasons: [] }) },
     repair: { decide: async () => 'repair' },
     artifacts: {
+      resultImages: (session, lane) => {
+        const prefix = JSON.stringify([session, lane]) + '/'
+        return {
+          hold: (batch, images) => {
+            holds.set(prefix + batch.id, structuredClone({ batch, images }))
+          },
+          read: (id, index) => holds.get(prefix + id)!.images[index]!,
+          pending: () => [...holds].filter(([key]) => key.startsWith(prefix)).map(([, item]) => item.batch),
+          release: (batch) => {
+            holds.delete(prefix + batch.id)
+          },
+        }
+      },
       put: async (b) => ({ sha256: 'x'.repeat(64), size: b.length, mime: 'application/octet-stream' }),
       get: async () => new Uint8Array(),
       submitJob: async () => 'job-1',
