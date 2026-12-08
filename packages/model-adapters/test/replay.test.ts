@@ -205,6 +205,10 @@ it('runs authenticated delegated tasks with request notes and ignores identical 
         isError: false,
         content: [{ type: 'text', text: 'Verified file contents' }],
       },
+      {
+        role: 'user',
+        content: [{ type: 'text', text: '[progress check]\nCheck the result before finishing.' }],
+      },
       ...notes,
     ],
   })

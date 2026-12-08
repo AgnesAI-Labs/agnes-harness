@@ -3954,6 +3954,9 @@
           "type": "string",
           "maxLength": 2048
         },
+        "metricsSessionResource": {
+          "type": "boolean"
+        },
         "logsEndpoint": {
           "type": "string",
           "maxLength": 2048
@@ -4013,6 +4016,10 @@
           "minimum": 0
         },
         "dropped": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "seriesDropped": {
           "type": "integer",
           "minimum": 0
         },
