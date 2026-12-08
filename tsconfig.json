@@ -344,6 +344,9 @@
       "path": "packages/judgment-ui"
     },
     {
+      "path": "packages/knowledge"
+    },
+    {
       "path": "packages/superagent"
     },
     {

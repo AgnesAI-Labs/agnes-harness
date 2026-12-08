@@ -272,6 +272,15 @@
     "excludes": ["\"default\": false"]
   },
   {
+    "path": "packages/package-manager/src/bundled-plugin-source.ts",
+    "includes": ["id: '@agnes/knowledge'", "ref: 'file:./bundled-plugins/knowledge'"]
+  },
+  {
+    "path": "packages/package-manager/bundled-plugins/knowledge/package.json",
+    "includes": ["\"name\": \"@agnes/knowledge\"", "\"id\": \"ext:agnes.knowledge/main\""],
+    "excludes": ["\"default\": false"]
+  },
+  {
     "path": "packages/loop-jev/src/factory.ts",
     "includes": ["from '@agnes/extension-api'", "checkpointMode: 'driver'"],
     "excludes": ["from '@agnes/core'"]

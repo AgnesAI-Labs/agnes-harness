@@ -1,0 +1,69 @@
+{
+  "name": "@agnes/knowledge",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "agnes": {
+    "plugins": [
+      {
+        "export": "knowledgePlugin",
+        "id": "ext:agnes.knowledge/main",
+        "runtime": "in-process",
+        "apiRange": "^5.29.0",
+        "inject": [
+          "tools",
+          "hooks",
+          "self"
+        ],
+        "default": false,
+        "capabilities": {
+          "tools": {
+            "prefix": "knowledge_",
+            "names": [
+              "knowledge_claim",
+              "knowledge_ingest",
+              "knowledge_read",
+              "knowledge_search"
+            ]
+          },
+          "hooks": [
+            "context"
+          ],
+          "filesystem": {
+            "read": [
+              "**"
+            ]
+          },
+          "network.publicRead": true
+        },
+        "metadata": {
+          "displayName": "Knowledge base",
+          "summary": "Keeps versioned files, web pages and notes for a workspace so the agent can search and cite them.",
+          "description": "Adds four tools. knowledge_ingest imports text, chat turns, workspace files or public web pages as versioned sources; knowledge_search and knowledge_read find and cite passages; knowledge_claim adds, corrects or retracts claims backed by a quoted passage. Each workspace has its own local database in the plugin's private folder, kept after uninstall. Web pages and chat text are marked untrusted.",
+          "locales": {
+            "zh-CN": {
+              "displayName": "知识库",
+              "summary": "为工作区保存带版本的文件、网页和笔记，供 Agent 检索并引用。",
+              "description": "提供四个工具：knowledge_ingest 把文本、对话、工作区文件或公开网页导入为带版本的来源；knowledge_search 和 knowledge_read 检索并引用段落；knowledge_claim 新增、更正或撤回附带引文的论断。每个工作区一个本地数据库，存放在插件的私有目录中，卸载后保留。网页和对话文本标为不可信。"
+            }
+          }
+        }
+      }
+    ]
+  },
+  "dependencies": {
+    "@agnes/extension-api": "workspace:*",
+    "@agnes/lexical-search": "workspace:*",
+    "@agnes/plugin-runtime": "workspace:*",
+    "@agnes/protocol": "workspace:*",
+    "@joplin/turndown-plugin-gfm": "1.0.67",
+    "turndown": "7.2.4"
+  },
+  "devDependencies": {
+    "@types/turndown": "5.0.6"
+  },
+  "license": "Apache-2.0"
+}

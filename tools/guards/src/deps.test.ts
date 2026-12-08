@@ -124,6 +124,7 @@ const LAYER: Record<string, number> = {
   '@agnes/core': 2,
   '@agnes/loop-default': 2, // First-party loop plugin consumes the author API.
   '@agnes/judgment': 2,
+  '@agnes/knowledge': 2, // Optional knowledge base plugin; its payload bundles the store and the search kernel.
   '@agnes/judgment-ui': 5,
   '@agnes/superagent': 4, // Bundled app plugin: consumes the public author contracts and the SDK client.
   '@agnes/superagent-ui': 5, // Browser panel of the plugin: types of the plugin and the web client.

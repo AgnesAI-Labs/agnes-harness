@@ -92,6 +92,16 @@ export const OPTIONAL_BUNDLED_PACKAGES: readonly BundledPackage[] = Object.freez
     sourcePath: 'package-manager/bundled-plugins/judgment',
     build: 'pnpm --filter @agnes/package-manager build:judgment-payload',
   },
+  {
+    name: 'knowledge',
+    id: '@agnes/knowledge',
+    version: '0.1.0',
+    license: 'Apache-2.0',
+    ref: 'file:./bundled-plugins/knowledge',
+    // index.mjs is generated from packages/knowledge and is not committed.
+    sourcePath: 'package-manager/bundled-plugins/knowledge',
+    build: 'pnpm --filter @agnes/package-manager build:knowledge-payload',
+  },
 ])
 
 /** Release-owned defaults; freshOnly additions never backfill an existing profile. */

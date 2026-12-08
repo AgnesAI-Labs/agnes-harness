@@ -11,6 +11,7 @@ import {
 import { buildPresentations, verifyPresentation } from '../../../tools/presentation-build.mjs'
 import { buildJevPayload } from '../../package-manager/tools/build-jev-payload.mjs'
 import { buildJudgmentPayload } from '../../package-manager/tools/build-judgment-payload.mjs'
+import { buildKnowledgePayload } from '../../package-manager/tools/build-knowledge-payload.mjs'
 import {
   buildSuperagentPayload,
   SUPERAGENT_RESOURCE_FOLDERS,
@@ -33,6 +34,8 @@ export async function copyBundledPlugins(outputDirectory: string, version = '0.0
     // The Jev payload entry is generated from packages/loop-jev and is not committed.
     if (helper === 'jev-loop') await buildJevPayload(source)
     if (helper === 'judgment') await buildJudgmentPayload(source)
+    // The knowledge entry is generated from packages/knowledge and is not committed.
+    if (helper === 'knowledge') await buildKnowledgePayload(source)
     // The Superagent entry reads its generated prompts, skills and locale folders next to it.
     if (helper === 'superagent') await buildSuperagentPayload(source)
     for (const name of [

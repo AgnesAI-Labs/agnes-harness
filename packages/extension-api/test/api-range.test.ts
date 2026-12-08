@@ -194,6 +194,8 @@ describe('5.x major API', () => {
     expect(ranges.filter(([, range]) => range !== '^5.0.0')).toEqual([
       ['package-manager/bundled-plugins/judgment/ ext:agnes.judgment/main', '^5.28.0'],
       ['package-manager/bundled-plugins/judgment/ hostProvidedExternals', '^5.28.0'],
+      ['package-manager/bundled-plugins/knowledge/ ext:agnes.knowledge/main', '^5.29.0'],
+      ['package-manager/bundled-plugins/knowledge/ hostProvidedExternals', '^5.29.0'],
       ['package-manager/bundled-plugins/superagent/ ext:agnes.superagent/main', '^5.22.0'],
       ['package-manager/bundled-plugins/superagent/ hostProvidedExternals', '^5.22.0'],
     ])
