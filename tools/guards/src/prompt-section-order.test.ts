@@ -65,6 +65,7 @@ const CANONICAL_PROMPT_SECTIONS: ReadonlyArray<{
   { id: 'jobs:completed', order: 117, owner: 'base' },
   // The MCP search extension's live note naming configured servers still connecting or failed.
   { id: 'mcp:readiness', order: 118, owner: 'base' },
+  { id: 'mcp:tool-review', order: 119, owner: 'base' },
   { id: 'memory:index', order: 131, owner: 'core' },
   { id: 'agents-md', order: 120, owner: 'base' },
   { id: 'coding-doctrine', order: 130, owner: 'code' },

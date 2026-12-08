@@ -79,8 +79,10 @@ read-only. Save the selected decisions together.
 
 AGH publishes reviewed tools for search and normal calls. The session's existing policies
 still govern each operation. A changed definition returns to pending review, and a rejected
-definition is blocked before it is sent to the server. AGH reuses a review for the same source
-and exact definition. The review covers the advertised definition and capabilities.
+definition is blocked before it is sent to the server. AGH tells the model when a connected
+server has tools withheld by review. Check the connection's tool catalog for each decision.
+AGH reuses a review for the same source and exact definition. The review covers the advertised
+definition and capabilities.
 
 ## Add a service in a session
 

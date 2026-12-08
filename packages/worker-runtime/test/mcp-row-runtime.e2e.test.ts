@@ -1256,6 +1256,9 @@ describe('a session MCP row whose catalog holds tools the model cannot be shown'
     const host = await testHost([
       (request) => {
         expect(request.tools.map((definition) => definition.name)).not.toContain(`${ALPHA_PREFIX}notice`)
+        const context = JSON.stringify(request)
+        expect(context).toContain('is connected. Its catalog has rejected tool definitions.')
+        expect(context).not.toContain('Read a general service notice')
         return requestTool('tool_search', { query: 'coordinates weather notice', limit: 20 })
       },
       (request) => {

@@ -86,7 +86,25 @@ export function mcpServerExtension(cfg: McpServerConfig, deps: McpServerExtensio
         deps.connect ??
         ((config: McpServerConfig, signal: AbortSignal) => connectMcp(config, undefined, { signal }))
       const onStatus = (event: ConnectionStatusEvent) => {
-        if (cfg.toolReview && event.state !== 'ready') deps.catalogHub.remove(cfg.id, claimant)
+        if (cfg.toolReview) {
+          if (event.state !== 'ready') deps.catalogHub.remove(cfg.id, claimant)
+          const pending =
+            event.state === 'ready' && event.tools.some(({ review }) => review?.state === 'pending')
+          const rejected =
+            event.state === 'ready' && event.tools.some(({ review }) => review?.state === 'rejected')
+          deps.catalogHub.adjusted(
+            cfg.id,
+            claimant,
+            pending || rejected
+              ? {
+                  name: deps.displayName ?? cfg.id,
+                  skipped: [],
+                  renamed: [],
+                  withheld: { pending, rejected },
+                }
+              : undefined,
+          )
+        }
         discoveryState =
           event.state === 'ready' ? 'ready' : event.state === 'unavailable' ? 'failed' : 'connecting'
         deps.catalogHub.readiness(cfg.id, claimant, {
