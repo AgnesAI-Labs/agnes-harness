@@ -163,11 +163,11 @@ describe('sandbox providers', () => {
   })
 
   it.each([
-    ['darwin', 'deny', true, '1:false'],
+    ['darwin', 'deny', true, ':'],
     ['darwin', 'allow', true, ':'],
     ['darwin', 'deny', false, ':'],
     ['linux', 'deny', true, ':'],
-  ] as const)('sets .NET defaults for %s network=%s confined=%s', async (os, mode, confined, expected) => {
+  ] as const)('preserves .NET env for %s network=%s confined=%s', async (os, mode, confined, expected) => {
     const instance = await createLocalSandboxProvider(createExec(), os).create({ workspaceRoot: cwd })
     const actual: SandboxEnforcement = confined
       ? { level: 'full', scope: ['file', 'network', 'process'] }

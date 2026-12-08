@@ -66,7 +66,9 @@ Linux bubblewrap 已通过 `--dev /dev` 提供隔离的最小设备树，不暴�
 
 ## macOS 下的 .NET 构建
 
-macOS 本机命令在完整隔离且网络模式为 `deny` 或 `loopback-serve` 时，默认设置 `DOTNET_PROCESSOR_COUNT=1` 和 `UseSharedCompilation=false`。这样，默认构建时 MSBuild 和编译器就无需启动依赖 Unix 套接字绑定的工作进程。Seatbelt 仍禁止此类绑定。命令启动的其他 .NET 程序也会看到一个逻辑处理器。显式传入的命令环境变量优先。构建仍需要可写的输出目录和临时目录，关闭网络时还需在本地准备好依赖。
+macOS 本机 Seatbelt 沙箱的网络模式为 `deny` 或 `loopback-serve` 时，直接启动的 `dotnet build`、`dotnet msbuild` 和 `dotnet restore`，以及在单次 POSIX Shell 命令中通过 `dotnet` 直接调用的这些子命令，默认使用单个 MSBuild 节点（`-m:1`）并设置 `UseSharedCompilation=false`。这样可以避免工作进程和共享编译器绑定套接字，其他 .NET 程序看到的处理器数量保持不变。显式指定的 MSBuild 节点参数和共享编译设置优先。
+
+如果 `TMPDIR` 未设置或不可写，构建会在当前目录内创建专用临时目录，正常退出时清理。Seatbelt 的写入限制保持不变。请使用可写的工作目录，并提前准备离线依赖。如果通过独立脚本或持久 Shell 构建，请显式提供可写的 `TMPDIR` 并为构建命令加上 `-m:1 -p:UseSharedCompilation=false`。
 
 ## 开放网络下的证书校验
 

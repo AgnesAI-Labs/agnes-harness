@@ -76,7 +76,9 @@ Linux bubblewrap already supplies an isolated minimal device tree through `--dev
 
 ## .NET builds on macOS
 
-For local macOS commands with full network enforcement in `deny` or `loopback-serve` mode, the provider defaults to `DOTNET_PROCESSOR_COUNT=1` and `UseSharedCompilation=false`. This keeps default MSBuild builds and the compiler from starting workers that need to bind Unix sockets. Seatbelt still denies those binds. Other .NET programs launched by the command also see one logical processor. Explicit command environment values take precedence. Builds still need writable output and temporary directories, and offline dependencies when networking is closed.
+In local macOS Seatbelt sessions with networking set to `deny` or `loopback-serve`, direct `dotnet build`, `dotnet msbuild` and `dotnet restore` commands and their bare `dotnet` equivalents in one-shot POSIX shell commands default to a single MSBuild node (`-m:1`) and `UseSharedCompilation=false`. This avoids worker and shared compiler socket binds without changing the processor count seen by other .NET programs. Explicit MSBuild node switches and shared compilation settings take precedence.
+
+If `TMPDIR` is missing or unwritable, the build creates a private temporary directory in its current directory and removes it on normal exit. Seatbelt still enforces all write restrictions. Use a writable working directory and prepare offline dependencies. For builds inside separate scripts or persistent shells, supply a writable `TMPDIR` and pass `-m:1 -p:UseSharedCompilation=false` to the build explicitly.
 
 ## Certificate verification with an open network
 
