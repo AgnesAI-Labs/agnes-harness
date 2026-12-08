@@ -1,0 +1,78 @@
+{
+  "name": "agh-socialforge",
+  "version": "1.33.0",
+  "description": "Monthly social media production workbench: calendars in, brand-faithful creative, per-platform copy, review gallery and a signed delivery package out.",
+  "type": "module",
+  "exports": {
+    ".": "./index.mjs",
+    "./tools/*": "./tools/*.mjs"
+  },
+  "files": [
+    "index.mjs",
+    "tools/",
+    "skills/",
+    "assets/",
+    "README.md",
+    "README.zh-CN.md"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "keywords": [
+    "social-media",
+    "content-calendar",
+    "agent-skills",
+    "c2pa",
+    "agh-plugin"
+  ],
+  "license": "MIT",
+  "openclaw": {
+    "type": "bundle",
+    "skills": [
+      "./skills"
+    ],
+    "compat": {
+      "pluginApi": ">=2026.3.24-beta.2"
+    }
+  },
+  "agnes": {
+    "metadata": {
+      "displayName": "SocialForge",
+      "summary": "Monthly social media production workbench: calendars, brand-faithful creative, per-platform copy, review gallery and a signed delivery package.",
+      "description": "Turns a monthly content calendar into platform-ready posts while keeping brand photos pixel-faithful: asset matching, image and video generation around the untouched asset, per-platform copy adaptation with a compliance check, a review gallery, and a delivery package with a manifest and C2PA provenance.",
+      "locales": {
+        "zh-CN": {
+          "displayName": "SocialForge 社交媒体生产引擎",
+          "summary": "按月生产社交媒体内容：日历解析、品牌图保真创作、逐平台文案、审阅图库与已签名交付包。",
+          "description": "把月度内容日历变成可直接发布的帖子，同时让品牌照片保持像素级保真：素材匹配、围绕原始素材生成图像与视频、逐平台文案适配与合规检查、审阅图库，以及带清单与 C2PA 来源信息的交付包。"
+        }
+      },
+      "agnesDocs": {
+        "en": "README.md",
+        "zh-CN": "README.zh-CN.md"
+      }
+    },
+    "plugins": [
+      {
+        "name": "socialforge",
+        "entry": "./index.mjs",
+        "metadata": {
+          "displayName": "SocialForge",
+          "summary": "Monthly social media production workbench.",
+          "description": "Calendar parsing, asset matching, creative composition, per-platform copy, review gallery and delivery package.",
+          "locales": {
+            "zh-CN": {
+              "displayName": "SocialForge 社交媒体生产引擎",
+              "summary": "按月生产社交媒体内容的工作台。",
+              "description": "日历解析、素材匹配、创意合成、逐平台文案、审阅图库与交付包。"
+            }
+          },
+          "agnesDocs": {
+            "en": "README.md",
+            "zh-CN": "README.zh-CN.md"
+          }
+        }
+      }
+    ]
+  }
+}
