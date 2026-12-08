@@ -9,6 +9,10 @@ import type { IntegrityRow, StorageAdapter } from './storage.js'
 type PhysicalEvent = { origin: Coord; digest: string }
 type DependencyChange = { at: number; dep: AuthDep }
 
+function dependencyDomain({ session, incarnation, lane }: AuthDep['origin']) {
+  return JSON.stringify([session, incarnation, lane])
+}
+
 /** Last known requirement at or before this event, even after later requirements have advanced. */
 function dependencyAt(changes: DependencyChange[], seq: number) {
   let lo = 0,
@@ -52,7 +56,7 @@ export class ContextPhysicalHistory {
         this.laneDeps.set(lane, deps)
       }
       const include = (dep: AuthDep) => {
-        const k = jcs(dep.origin)
+        const k = dependencyDomain(dep.origin)
         let changes = deps.get(k)
         if (!changes) {
           changes = []
@@ -85,14 +89,21 @@ export class ContextPhysicalHistory {
     return structuredClone(this.events.get(seq))
   }
   eventDependencies(origin: Coord) {
+    return this.dependenciesAt(origin, [])
+  }
+  dependenciesAt(origin: Coord, evidence: readonly AuthDep[]) {
     const row = this.events.get(origin.seq)
     if (!row || jcs(row.origin) !== jcs(origin)) return
-    const deps: AuthDep[] = []
-    for (const changes of this.laneDeps.get(origin.lane)!.values()) {
+    const deps = new Map<string, AuthDep>()
+    for (const [domain, changes] of this.laneDeps.get(origin.lane)!) {
       const dep = dependencyAt(changes, origin.seq)
-      if (dep) deps.push(dep)
+      if (dep) deps.set(domain, dep)
     }
-    return structuredClone(deps)
+    for (const dep of evidence) {
+      const domain = dependencyDomain(dep.origin)
+      if ((deps.get(domain)?.requiredSeq ?? -1) < dep.requiredSeq) deps.set(domain, dep)
+    }
+    return structuredClone([...deps.keys()].sort().map((domain) => deps.get(domain)!))
   }
   eventApproval(origin: Coord) {
     const row = this.events.get(origin.seq)

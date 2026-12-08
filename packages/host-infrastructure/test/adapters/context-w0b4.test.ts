@@ -8,7 +8,7 @@ import { createContextAppendAuthority, readContextPrefix } from '@agnes/core-led
 import { prepareIntegrity } from '@agnes/core-ledger/log/integrity'
 import { sha256Hex } from '@agnes/protocol'
 import type { ContextSummaryData, SourceBlock } from '@agnes/protocol/gen/context-pipeline'
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, assert, expect, it } from 'vitest'
 import { ev } from '../../../host/test/adapters/events.js'
 import { createSqliteStorage } from '../../src/adapters/storage-sqlite.js'
 
@@ -97,16 +97,17 @@ it('publishes only same-commit approved retention during cold verification and r
   const deps = [dep('source', 3)]
   const extra = dep('restricted-retention', 7)
   const { result, span, data, retention } = retainedReceipt('ok', deps, [extra])
-  const ref = ev(
-    'x/core/context-ref-batch',
-    {
-      batch: 1,
-      sourceEventId: result.id,
-      sourceOffset: -2,
-      entries: [{ source: 0, block: 0, byteBounds: [0, 2], spanSha: span.spanSha }],
-    },
-    { origin: 'system' },
-  )
+  const receiptRef = (sourceEventId: string, batch: number, sourceOffset: number) =>
+    ev(
+      'x/core/context-ref-batch',
+      {
+        batch,
+        sourceEventId,
+        sourceOffset,
+        entries: [{ source: 0, block: 0, byteBounds: [0, 2], spanSha: span.spanSha }],
+      },
+      { origin: 'system' },
+    )
   const opts = {
     beforeFullVerify: 'refuse' as const,
     contextAuthority: createContextAppendAuthority(
@@ -136,7 +137,7 @@ it('publishes only same-commit approved retention during cold verification and r
   ]) {
     await expect(log.append(rows, opts)).rejects.toMatchObject({ code: 'E_RELATION' })
   }
-  await log.append([result, retention, ref], opts)
+  await log.append([result, retention, receiptRef(result.id, 1, -2)], opts)
   await expect(
     log.append([retention], { contextAuthority: createContextAppendAuthority(log) }),
   ).rejects.toMatchObject({ code: 'E_RELATION' })
@@ -153,21 +154,37 @@ it('publishes only same-commit approved retention during cold verification and r
   expect(log.contextToolRetention('main', result.id)).toBeUndefined()
   expect(log.contextToolRetention('main', result.id, 2)).toEqual(record)
   expect(log.contextToolRetention('main', result.id, 5)).toBeUndefined()
-  const next = { ...result, id: defaultIds().ulid() }
-  const { sourceOffset: _offset, ...draft } = data
-  const nextRetention = ev(
-    'x/core/tool-retention',
-    { ...draft, sourceEventId: next.id },
-    { origin: 'system', ignorable: true },
-  )
-  await log.append([next, nextRetention], {
+  const later = dep('successor', 8)
+  const next = retainedReceipt('ok', [dep('source', 2)], [later])
+  const { sourceOffset: _offset, ...draft } = next.data
+  const nextRetention = { ...next.retention, data: draft }
+  await log.append([next.result, receiptRef(next.result.id, 2, -1), nextRetention], {
     contextAuthority: createContextAppendAuthority(
       log,
-      new Map([[next.id, { effectId: 'next', evidence: [span] }]]),
+      new Map([[next.result.id, { effectId: 'next', evidence: [next.span] }]]),
     ),
   })
-  expect(log.contextToolRetention('main', next.id)?.sourceOffset).toBe(-1)
-  expect((await f.storage.contextV2.boundary(log.key, 7)).origin?.eventId).toBe(nextRetention.id)
+  const nextRecord = log.contextToolRetention('main', next.result.id)
+  assert.isDefined(nextRecord)
+  expect(nextRecord.sourceOffset).toBe(-2)
+  const replay = await readContextPrefix(f.storage, log.key, log.lastSeq)
+  const physical = replay.eventDependencies(nextRecord.origin)
+  const { session, incarnation, lane, seq } = nextRecord.origin
+  expect(physical).toEqual([
+    extra,
+    ...deps,
+    later,
+    { origin: { session, incarnation, lane }, requiredSeq: seq },
+  ])
+  for (const entry of [log.contextRef('main', 'r1.2.1'), replay.ref('main', 'r1.2.1')]) {
+    expect.soft(entry?.deps).toEqual(physical)
+  }
+  const start = replay.physicalEvent(1)
+  assert.isDefined(start)
+  expect(replay.eventDependencies(start.origin)).not.toContainEqual(extra)
+  expect(replay.eventDependencies(record.origin)).not.toContainEqual(later)
+  expect(log.contextRef('main', 'r1.1.1')?.deps).toEqual(replay.eventDependencies(record.origin))
+  expect((await f.storage.contextV2.boundary(log.key, 8)).origin?.eventId).toBe(nextRetention.id)
   await log.close()
   const db = new DatabaseSync(f.storage.file)
   try {
@@ -175,7 +192,7 @@ it('publishes only same-commit approved retention during cold verification and r
   } finally {
     db.close()
   }
-  await expect(f.storage.contextV2.boundary(log.key, 7)).rejects.toMatchObject({ code: 'E_LEDGER_INTEGRITY' })
+  await expect(f.storage.contextV2.boundary(log.key, 8)).rejects.toMatchObject({ code: 'E_LEDGER_INTEGRITY' })
   await expect(readContextPrefix(f.storage, log.key, 5)).rejects.toMatchObject({ code: 'E_LEDGER_INTEGRITY' })
 })
 
@@ -498,6 +515,8 @@ it('matches verified archives to same-batch artifact slots alongside repeated in
   expect(prefix.contextToolRetention('main', result.id)).toMatchObject(record('r1.1.2', -2).data)
   const archive = prefix.ref('main', 'r1.1.2')!
   expect(prefix.eventDependencies(archive.origin)).toEqual(expect.arrayContaining([duplicateDep, retained]))
+  expect(archive.deps).toEqual(prefix.eventDependencies(archive.origin))
+  expect(log.contextRef('main', archive.ref)).toEqual(archive)
   expect(archive).toMatchObject({
     objectKind: 'artifact',
     objectDigest: artifact.objectSha,

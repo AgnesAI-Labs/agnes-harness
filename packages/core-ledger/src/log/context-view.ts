@@ -71,15 +71,6 @@ function selection(
   }
 }
 
-function summaryDependencies(deps: readonly AuthDep[]) {
-  const byOrigin = new Map<string, AuthDep>()
-  for (const dep of deps) {
-    const domain = key(dep.origin.session, dep.origin.incarnation, dep.origin.lane)
-    if ((byOrigin.get(domain)?.requiredSeq ?? -1) < dep.requiredSeq) byOrigin.set(domain, dep)
-  }
-  return [...byOrigin.keys()].sort().map((domain) => byOrigin.get(domain)!)
-}
-
 /** Append-only projection. Only committed creation and issuance rows advance it, regardless of surface replacement. */
 export class ContextLedgerView {
   readonly physical: ContextPhysicalHistory
@@ -180,7 +171,7 @@ export class ContextLedgerView {
       )
         relation('ref differs from its physical source block')
       origin = evidence.origin
-      deps = [...this.physical.eventDependencies(origin)!, ...evidence.deps]
+      deps = evidence.deps
       physical = original
       if (original.event.type === 'tool/result') {
         const approved = privateFields(original.event)?.approval?.evidence.findIndex(
@@ -323,13 +314,6 @@ export class ContextLedgerView {
         newVersions.add(versionKey)
         const ref = formatShortRef(high, slot + 1)
         issuedSources.set(ref, item.source)
-        const deps = [
-          ...object.deps,
-          {
-            origin: { session: origin.session, incarnation: origin.incarnation, lane },
-            requiredSeq: origin.seq,
-          },
-        ]
         entries.push({
           ...fields,
           viewIncarnation: owner.incarnation,
@@ -337,7 +321,6 @@ export class ContextLedgerView {
           ref,
           issuance: coord(event),
           version,
-          deps: summary ? summaryDependencies(deps) : deps,
           expiresAt: null,
         })
       }
@@ -381,7 +364,12 @@ export class ContextLedgerView {
       this.record(rows, retention)
       if (retention) this.retentions.set(key(lane, String(retention.origin.seq)), retention)
       if (ticket && replaceSeq !== undefined) this.tickets.set(ticket, replaceSeq)
-      for (const e of entries) this.refs.set(key(lane, e.ref), structuredClone(e))
+      for (const entry of entries) {
+        // The recorded origin now includes its coordinate and the validated batch's retention.
+        const deps = this.physical.dependenciesAt(entry.origin, entry.deps)
+        if (!deps) contextFailure('missing physical origin for context reference')
+        this.refs.set(key(lane, entry.ref), { ...structuredClone(entry), deps })
+      }
       this.high.set(lane, high)
     }
   }
