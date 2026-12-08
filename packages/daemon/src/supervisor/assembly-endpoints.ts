@@ -329,7 +329,10 @@ function registerSessionEndpoints(
       : denyPackageAdminAuthority,
     effectivePackageAdmin?.service,
   )
-  sessionPrefs.registerSessionPreferences(ep, lister, preferences)
+  sessionPrefs.registerSessionPreferences(ep, lister, preferences, async (key) => {
+    const [start] = await context.factRead(key)({ type: 'session/start', order: 'desc', limit: 1 })
+    return (start?.data as { key?: string } | undefined)?.key === key ? start?.id : undefined
+  })
   registerSessionMethods(ep, pool, cx, o.sessionViewRead)
   registerWorkspaces(ep, workspaceCatalog, {
     running: (id) => Boolean(registry.get(id)?.inflight || registry.get(id)?.session.running),

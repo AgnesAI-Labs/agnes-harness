@@ -40,7 +40,10 @@ describe('session preferences', () => {
           else table.exec(sql)
         },
       })
-      store.rename('s', '持久名称')
+      store.rename('s', '持久名称', 'creation-id')
+      expect(
+        table.get('SELECT incarnation,title FROM session_title_instances WHERE session_key=?', ['s']),
+      ).toEqual({ incarnation: 'creation-id', title: '持久名称' })
       expect(store.archive('s', true)).toEqual({ title: '持久名称', archived: true })
       expect(store.setBookmarks('s', ['01JTURN']).bookmarks).toEqual(['01JTURN'])
       expect(store.setBookmarks('s', [])).toEqual({ title: '持久名称', archived: true })

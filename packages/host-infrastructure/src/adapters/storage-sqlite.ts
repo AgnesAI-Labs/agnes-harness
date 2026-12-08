@@ -11,6 +11,7 @@ import {
 } from './sqlite-event-codec.js'
 
 export { ownerFile } from './sqlite-event-codec.js'
+export { sqliteHistoryNode, sqliteHistoryRows } from './sqlite-history-rows.js'
 
 import { mkdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -43,6 +44,7 @@ import { preparedStatement } from './prepared-statements.js'
 import { assertOwnedSql, confineToOwnFile } from './sql-guard.js'
 import { sqliteContext } from './sqlite-context.js'
 import { syncCheckpointsToMedium } from './sqlite-durability.js'
+import { bindSqliteHistoryReader } from './sqlite-history-rows.js'
 import {
   assertDataDirVersion,
   checkDataDirBeforeOpen,
@@ -354,10 +356,10 @@ function openSqliteStorage(db: DatabaseSync, opts: Parameters<typeof createSqlit
 
   return {
     file: opts.file,
-    contextV2: {
+    contextV2: bindSqliteHistoryReader(db, {
       inspect: async (key) => tx(() => context.inspect(key), 'read'),
       boundary: async (key, seq) => tx(() => context.boundary(key, seq), 'read'),
-    },
+    }),
     ...childControl,
     ...verifiedHeadStore(db, parentOf),
     async clearWriterLease(key) {

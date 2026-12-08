@@ -3,7 +3,8 @@ import { join } from 'node:path'
 import { loadContextRules, readContextConfig, writeContextConfig } from '@agnes/base'
 import { AutoReviewSettingsStore } from '@agnes/base/approval-policy'
 import { createSearchAdmin } from '@agnes/base/search'
-import { HistoryIndexError, searchHistoryDirectory } from '@agnes/history-index'
+import type { CallContext } from '@agnes/daemon-foundation/local/endpoint'
+import { HistoryIndexError, type HistoryView, searchHistoryDirectory } from '@agnes/history-index'
 import {
   CredentialStoreError,
   createCompositionAdmin,
@@ -50,8 +51,7 @@ export function createAutoReviewSettings(dataDir: string, profile: string, enabl
   }
 }
 
-/** One daemon-owned closure for local settings; HTTP adapters never access credentials/files. */
-export function createAppServerAdmin(options: {
+type AdminOptions = {
   home: string
   dataDir: string
   profileDir: string
@@ -66,12 +66,16 @@ export function createAppServerAdmin(options: {
   credentialConfigurations?(): Promise<CredentialConfiguration[]>
   onCredentialDeleted?(id: string): void
   plan?(input: AdminPlanParams): Promise<{ active: boolean; text: string }>
+  historyAuditView?(caller: CallContext): Promise<HistoryView>
   workspaces(): Promise<{ items: { path: string; available: boolean }[] }>
   /** One MCP server definition of a profile, or undefined when there is none. */
   mcpServer?(profile: string, serverId: string): Promise<McpServerDescriptor['definition'] | undefined>
   /** Test seam for the sign-in code exchange; production uses global fetch. */
   fetchImpl?: typeof fetch
-}) {
+}
+
+/** One daemon-owned closure for local settings; HTTP adapters never access credentials/files. */
+export function createAppServerAdmin(options: AdminOptions) {
   const composition = createCompositionAdmin({
     profileDir: options.profileDir,
     resolveProfile: options.resolveProfile,
@@ -132,35 +136,7 @@ export function createAppServerAdmin(options: {
       remove: (ref) => credentials.remove(ref),
     },
   })
-  const webhookSecrets = async () => {
-    const profile = await options.resolveProfile()
-    const config = profile.adapters.secrets
-    if (config.kind === 'env') return { resolver: createSecretsEnv(), dir: undefined }
-    if (config.kind !== 'file') throw new Error('Webhook secrets unavailable')
-    const dir = resolveFileSecretsDirectory({
-      home: options.home,
-      dataDir: options.dataDir,
-      ...(config.path ? { path: config.path } : {}),
-    })
-    return { resolver: createSecretsFile({ dir }), dir }
-  }
-  const triggers = createWebhookService({
-    dataDir: options.dataDir,
-    workspaces: options.workspaces,
-    ...(options.triggerSession ? { createSession: options.triggerSession } : {}),
-    resolveSecret: async (ref) => (await webhookSecrets()).resolver.resolve(ref),
-    secretRefs: async () => {
-      const { dir } = await webhookSecrets().catch(() => ({ dir: undefined }))
-      if (!dir) return []
-      const refs: string[] = []
-      for (const ns of await readdir(dir, { withFileTypes: true }).catch(() => [])) {
-        if (!ns.isDirectory() || !/^[a-z0-9-]+$/.test(ns.name)) continue
-        for (const item of await readdir(join(dir, ns.name), { withFileTypes: true }))
-          if (item.isFile() && /^[a-z0-9._-]+$/.test(item.name)) refs.push(`secret://${ns.name}/${item.name}`)
-      }
-      return refs.sort().slice(0, 4096)
-    },
-  })
+  const triggers = webhookService(options)
   const genericCredentials = createCredentialAdmin({
     home: options.home,
     dataDir: options.dataDir,
@@ -196,6 +172,7 @@ export function createAppServerAdmin(options: {
       }),
   })
   return {
+    ...historyMethods(options),
     observeTriggerSession: triggers.observeSession,
     triggers: triggers.handle,
     credentials: genericCredentials.call,
@@ -272,18 +249,6 @@ export function createAppServerAdmin(options: {
         return signOutMcpOAuth({ serverId: input.serverId, store: oauthStore, replaceUnreadable: true })
       }
     },
-    async history(input: AdminHistoryParams) {
-      try {
-        const page = searchHistoryDirectory(options.dataDir, input)
-        return { items: page.items, truncated: page.truncated, ...(page.next ? { next: page.next } : {}) }
-      } catch (error) {
-        if (error instanceof HistoryIndexError)
-          throw rpcError(error.code === 'MULTIPLE_OWNERS' ? 'CAPABILITY_DENIED' : 'INVALID_PARAMS', {
-            reason: error.code,
-          })
-        throw error
-      }
-    },
     async plan(input: AdminPlanParams) {
       const { items } = await options.workspaces()
       if (!items.some((item) => item.available && item.path === input.cwd))
@@ -320,10 +285,82 @@ export function createAppServerAdmin(options: {
     },
   }
 }
+async function webhookSecrets(options: AdminOptions) {
+  const profile = await options.resolveProfile()
+  const config = profile.adapters.secrets
+  if (config.kind === 'env') return { resolver: createSecretsEnv(), dir: undefined }
+  if (config.kind !== 'file') throw new Error('Webhook secrets unavailable')
+  const dir = resolveFileSecretsDirectory({
+    home: options.home,
+    dataDir: options.dataDir,
+    ...(config.path ? { path: config.path } : {}),
+  })
+  return { resolver: createSecretsFile({ dir }), dir }
+}
+
+function historyMethods(options: AdminOptions) {
+  const auditCalls = new WeakMap<object, { view: HistoryView; live(): boolean }>()
+  return {
+    async bindHistoryAudit(caller: CallContext) {
+      if (!options.historyAuditView) return undefined
+      const principal = caller.conn.principalId
+      const view = await options.historyAuditView(caller).catch(() => undefined)
+      const live = () => !caller.signal.aborted && principal === caller.conn.principalId
+      if (!live() || !view || view.purpose !== 'audit' || view.principal !== principal || !view.current())
+        throw rpcError('CAPABILITY_DENIED')
+      const handle = Object.freeze({})
+      auditCalls.set(handle, { view, live })
+      return handle
+    },
+    async history(input: AdminHistoryParams, handle?: object) {
+      try {
+        const grant = handle && auditCalls.get(handle)
+        if (handle) auditCalls.delete(handle)
+        const { items } = await options.workspaces()
+        if (options.historyAuditView && (!grant || !grant.live() || !grant.view.current()))
+          throw new HistoryIndexError('DENIED')
+        const view = grant?.view
+        const page = await searchHistoryDirectory(options.dataDir, input, {
+          workspaces: items.filter((item) => item.available).map((item) => item.path),
+          ...(view ? { view } : {}),
+        })
+        if (grant && (!grant.view.current() || !grant.live())) throw new HistoryIndexError('DENIED')
+        return { items: page.items, truncated: page.truncated, ...(page.next ? { next: page.next } : {}) }
+      } catch (error) {
+        if (error instanceof HistoryIndexError)
+          throw error.code === 'DENIED' || error.code === 'MULTIPLE_OWNERS'
+            ? rpcError('CAPABILITY_DENIED')
+            : rpcError('INVALID_PARAMS', { reason: error.code })
+        throw error
+      }
+    },
+  }
+}
+
 export type AppServerAdmin = ReturnType<typeof createAppServerAdmin>
 
 /** A known sign-in failure becomes a refusal with a readable reason; anything else is unchanged. */
 function readableOAuthError(error: unknown): unknown {
   const reason = mcpOAuthFailureReason(error)
   return reason ? rpcError('SEMANTIC_REJECTED', { ...reason }) : error
+}
+
+function webhookService(options: AdminOptions) {
+  return createWebhookService({
+    dataDir: options.dataDir,
+    workspaces: options.workspaces,
+    ...(options.triggerSession ? { createSession: options.triggerSession } : {}),
+    resolveSecret: async (ref) => (await webhookSecrets(options)).resolver.resolve(ref),
+    secretRefs: async () => {
+      const { dir } = await webhookSecrets(options).catch(() => ({ dir: undefined }))
+      if (!dir) return []
+      const refs: string[] = []
+      for (const ns of await readdir(dir, { withFileTypes: true }).catch(() => [])) {
+        if (!ns.isDirectory() || !/^[a-z0-9-]+$/.test(ns.name)) continue
+        for (const item of await readdir(join(dir, ns.name), { withFileTypes: true }))
+          if (item.isFile() && /^[a-z0-9._-]+$/.test(item.name)) refs.push(`secret://${ns.name}/${item.name}`)
+      }
+      return refs.sort().slice(0, 4096)
+    },
+  })
 }

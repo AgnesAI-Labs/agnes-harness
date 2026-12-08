@@ -540,7 +540,6 @@ export function createTrustedSessionArtifactReadHandler(
 /** Use the same caller, size, digest and Range validation for a ledger-approved spill. The bytes
  * stay on this one authenticated request and are never installed in the public digest store. */
 export function contextArtifactReader(input: {
-  contains(sha: string, session: string): Promise<boolean> | boolean
   lookup(
     session: string,
     lane: string,
@@ -572,7 +571,6 @@ export function contextArtifactReader(input: {
         .catch(() => failure(500, 'artifact_unavailable'))
       if (published && typeof published === 'object' && 'ok' in published && published.ok === true)
         return published
-      if (!(await input.contains(request.artifact.sha256, request.sessionId))) return published
       const found = await input.lookup(
         request.sessionId,
         request.laneId,
@@ -581,9 +579,7 @@ export function contextArtifactReader(input: {
         signal,
       )
       if ('code' in found)
-        return found.code === 'UNAVAILABLE'
-          ? failure(500, 'artifact_unavailable')
-          : failure(403, 'artifact_forbidden')
+        return found.code === 'UNAVAILABLE' ? failure(500, 'artifact_unavailable') : published
       return await readApprovedSpill(
         found,
         request,

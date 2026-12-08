@@ -4,12 +4,14 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import type { ToolContext, ToolResult } from '@agnes/extension-api'
 import type { ExtensionAPI } from '@agnes/extension-api/host'
+import { HistoryIndex } from '@agnes/history-index'
 import { extensionFactoryOf } from '@agnes/plugin-runtime/bundled'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
   createSessionQueryExtension,
   sessionEventReadTool,
   sessionEventSearchTool,
+  sessionRefReadTool,
   sessionSearchTool,
   sessionTraceTool,
 } from '../src/index.js'
@@ -46,11 +48,15 @@ function seed(dir: string): void {
   session.run('other-owner', null)
   session.run('away', null)
   session.run('readerless', null)
+  session.run('parent-secret', null)
+  ledger.exec(
+    `INSERT INTO events SELECT session_key,1,'t',session_key || ':start','session/start','system','trusted',NULL,json_object('key',session_key) FROM sessions`,
+  )
   event.run('self', 2, 'self:2', null, JSON.stringify({ text: 'alpha bridge repair' }))
-  event.run('peer', 1, 'peer:1', null, JSON.stringify({ text: 'alpha bridge repair extra' }))
-  event.run('other-owner', 1, 'other:1', null, JSON.stringify({ text: 'alpha bridge repair secret' }))
-  event.run('away', 1, 'away:1', null, JSON.stringify({ text: 'alpha bridge repair elsewhere' }))
-  event.run('readerless', 1, 'open:1', null, JSON.stringify({ text: 'alpha bridge repair public' }))
+  event.run('peer', 2, 'peer:1', null, JSON.stringify({ text: 'alpha bridge repair extra' }))
+  event.run('other-owner', 2, 'other:1', null, JSON.stringify({ text: 'alpha bridge repair secret' }))
+  event.run('away', 2, 'away:1', null, JSON.stringify({ text: 'alpha bridge repair elsewhere' }))
+  event.run('readerless', 2, 'open:1', null, JSON.stringify({ text: 'alpha bridge repair public' }))
   ledger.close()
   mkdirSync(join(dir, 'tables'))
   const side = new DatabaseSync(join(dir, 'tables', 'daemon.db'))
@@ -129,6 +135,8 @@ describe('session query tools', () => {
     expect(text(hidden)).toBe(text(missing))
     expect(hidden.isError).toBe(true)
     expect(text(hidden)).not.toContain('secret')
+    const legacy = await sessionEventReadTool.execute({ sessionId: 'self', seq: 2 }, caller('/work/a'))
+    expect(text(legacy)).toMatch(/freshness: unknown\nversion: legacy:/)
     const own = await sessionEventReadTool.execute({ sessionId: 'self', seq: 99 }, caller('/work/a'))
     expect(text(own)).toBe('Event not found.')
     const trace = await sessionTraceTool.execute({ sessionId: 'self' }, caller('/work/a'))
@@ -166,4 +174,131 @@ describe('session query tools', () => {
     expect(typeof dispose).toBe('function')
     if (typeof dispose === 'function') dispose()
   })
+})
+
+it('uses the invocation capability for first and next and preserves exact failures without searching', async () => {
+  const base = caller('/work/a')
+  const ctx = {
+    ...base,
+    refReader: {
+      async first() {
+        return { ok: false, code: 'UNVERIFIED', privateDetail: 'hidden' } as const
+      },
+      async next() {
+        return { ok: false, code: 'EXPIRED' } as const
+      },
+    },
+  }
+  for (const [args, code] of [
+    [{ ref: 'r1.1.1', mode: 'current' }, 'UNVERIFIED'],
+    [{ cursor: 'opaque' }, 'EXPIRED'],
+    [{ ref: 'self#2', mode: 'snapshot' }, 'INVALID_REF'],
+    [{ ref: 'r1.1.1', mode: 'snapshot', cursor: 'mixed' }, 'INVALID_REF'],
+    [{ ref: 'r1.1.257', mode: 'snapshot' }, 'INVALID_REF'],
+  ] as const) {
+    expect(JSON.parse(text(await sessionRefReadTool.execute(args, ctx)))).toEqual({ ok: false, code })
+  }
+  expect(
+    JSON.parse(text(await sessionRefReadTool.execute({ ref: 'r1.1.1', mode: 'snapshot' }, base))),
+  ).toEqual({ ok: false, code: 'DENIED' })
+  const publicPage = {
+    ok: true,
+    requested: 'r1.1.1',
+    resolvedRef: 'r1.1.1',
+    version: 'v',
+    freshness: 'historical',
+    expiresAt: null,
+    spanSha: 'hash',
+    spanBytes: 1,
+    pageBounds: [0, 1],
+    text: 'x',
+    lastPage: true,
+    cursor: null,
+  } as const
+  for (const [raw, expected] of [
+    [
+      { ok: false, code: 'PRIVATE_DRIVER_REASON', detail: 'hidden' },
+      { ok: false, code: 'UNAVAILABLE' },
+    ],
+    [{ ...publicPage, privateDetail: { path: 'hidden' } }, publicPage],
+  ] as const) {
+    const injected = {
+      ...ctx,
+      refReader: { ...ctx.refReader, first: async () => raw },
+    } as unknown as ToolContext
+    expect(
+      JSON.parse(text(await sessionRefReadTool.execute({ ref: 'r1.1.1', mode: 'snapshot' }, injected))),
+    ).toEqual(expected)
+  }
+  const dir = tempDir()
+  seed(dir)
+  mountSessionQuery(dir)
+  expect(text(await sessionEventReadTool.execute({ sessionId: 'peer', seq: 1 }, ctx))).toBe(
+    'Not authorized to read that session.',
+  )
+})
+
+it('requires a positive physical caller identity and refuses stale or missing index self rows', async () => {
+  const dir = tempDir()
+  seed(dir)
+  mountSessionQuery(dir)
+  const ctx = caller('/work/a')
+  const read = () => sessionEventReadTool.execute({ sessionId: 'readerless', seq: 2 }, ctx)
+  expect((await read()).isError).toBeUndefined()
+  {
+    using index = new DatabaseSync(HistoryIndex.v2Path(dir))
+    index.exec("UPDATE sessions SET basis=json_remove(basis,'$.format') WHERE session_id='readerless'")
+  }
+  expect(text(await read())).toBe('Not authorized to read that session.')
+  using ledger = new DatabaseSync(join(dir, 'sessions.db'))
+  ledger.exec('ALTER TABLE sessions ADD COLUMN format_version INTEGER DEFAULT 1')
+  ledger.exec("UPDATE sessions SET format_version=2 WHERE session_key='parent-secret'")
+  expect(text(await read())).toBe('Not authorized to read that session.')
+  ledger.exec("UPDATE sessions SET format_version=1 WHERE session_key='parent-secret'")
+  expect((await read()).isError).toBeUndefined()
+  ledger.exec("UPDATE sessions SET format_version=2 WHERE session_key='readerless'")
+  using side = new DatabaseSync(join(dir, 'tables', 'daemon.db'))
+  side.exec(
+    `ALTER TABLE session_workspaces ADD COLUMN title TEXT;
+    UPDATE session_workspaces SET title='prior workspace title' WHERE session_key='readerless';
+    CREATE TABLE session_preferences(session_key,title);
+    INSERT INTO session_preferences VALUES('readerless','withdrawn title');
+    CREATE TABLE session_title_instances(session_key,incarnation,title);
+    INSERT INTO session_title_instances VALUES('readerless','readerless:start','withdrawn title')`,
+  )
+  expect(text(await read())).toBe('Not authorized to read that session.')
+  ledger.exec(
+    "DELETE FROM sessions WHERE session_key='readerless'; DELETE FROM events WHERE session_key='readerless'",
+  )
+  expect(text(await sessionSearchTool.execute({ query: 'withdrawn title' }, ctx))).toBe(
+    'No matching history.',
+  )
+  ledger.exec(`INSERT INTO sessions VALUES('readerless',NULL,'t',1);
+    INSERT INTO events VALUES('readerless',1,'t','new-instance','session/start','system','trusted',NULL,'{"key":"readerless"}');
+    INSERT INTO events VALUES('readerless',2,'t','new-prompt','user/message','user','untrusted',NULL,'{"text":"replacement prompt"}')`)
+  for (const fresh of [false, true]) {
+    if (fresh) {
+      closeSessionQuery()
+      rmSync(HistoryIndex.v2Path(dir))
+      mountSessionQuery(dir)
+    }
+    expect(text(await sessionSearchTool.execute({ query: 'withdrawn title' }, ctx))).toBe(
+      'No matching history.',
+    )
+    expect(text(await sessionSearchTool.execute({ query: 'prior workspace title' }, ctx))).toBe(
+      'No matching history.',
+    )
+    expect(text(await sessionSearchTool.execute({ query: 'replacement prompt' }, ctx))).toContain(
+      'title: replacement prompt',
+    )
+  }
+  const own = () => sessionEventReadTool.execute({ sessionId: 'self', seq: 2 }, ctx)
+  expect((await own()).isError).toBeUndefined()
+  using index = new DatabaseSync(HistoryIndex.v2Path(dir))
+  index.exec("DELETE FROM sessions WHERE session_id='self'")
+  expect(text(await own())).toBe('Not authorized to read that session.')
+  ledger.exec("UPDATE sessions SET format_version=2 WHERE session_key='self'")
+  expect(text(await own())).toBe('Not authorized to read that session.')
+  ledger.exec("DELETE FROM sessions WHERE session_key='self'")
+  expect(text(await own())).toBe('Not authorized to read that session.')
 })

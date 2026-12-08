@@ -2,11 +2,24 @@ import { existsSync, readdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { HistoryIndexError } from './errors.js'
-import { eventBody, extractText } from './text.js'
+import { eventBody, extractText, projectionHash } from './text.js'
 
 const TITLE_EVENT = 'x/host/session-title'
 
+export type SessionBasis = {
+  format: number
+  incarnation: string | null
+  boundary: number | null
+  edge: {
+    delegationKind: string
+    parentKey: string
+    parentIncarnation: string
+    boundarySeq: number
+    boundaryEventId: string
+  } | null
+}
 export type LedgerSession = {
+  basis: string
   parentId: string | null
   createdAt: string
   /** The ledger's append watermark: the seq of the session's last event, when the ledger records one. */
@@ -14,6 +27,9 @@ export type LedgerSession = {
 }
 
 export type LedgerEvent = {
+  derived?: boolean
+  digest?: string | null
+  lane?: Uint8Array
   sessionId: string
   seq: number
   /** The ledger's event id: the index checks it to tell an appended session from a rewritten one. */
@@ -31,7 +47,7 @@ export type LedgerEvent = {
 export type SideTables = {
   workspaces: Map<string, WorkspaceRow>
   principals: Map<string, string>
-  titles: Map<string, string>
+  titles: Map<string, { incarnation: string; title: string }>
 }
 
 /** One read transaction over the ledger, so every answer comes from the same commit. */
@@ -49,12 +65,14 @@ export type LedgerReader = {
    * Whether the newest commit, read outside this snapshot, still holds the session up to `seq` with event
    * `id` there. Asked before the index drops what another process indexed from a later snapshot.
    */
-  holds(sessionId: string, seq: number, id: string | null): boolean
+  holds(sessionId: string, seq: number, id: string | null, basis?: SessionBasis): boolean
   close(): void
 }
 
-type WorkspaceRow = { cwd: string; title?: string }
+type WorkspaceRow = { cwd: string }
 type EventRow = {
+  integrity_digest?: string
+  lane?: Uint8Array | string
   seq: number
   id: string | null
   ts: string | number
@@ -86,7 +104,7 @@ export function sourceStamp(dataDir: string): string {
       if (name.endsWith('.db') || name.endsWith('.db-wal')) parts.push(stampFile(join(tables, name)))
     }
   }
-  return parts.join('|')
+  return 'lineage/3|' + parts.join('|')
 }
 
 function tableNames(db: DatabaseSync): Set<string> {
@@ -127,7 +145,7 @@ function sourcesOf(raw: string | null): number[] {
 export function readSideTables(dataDir: string): SideTables {
   const workspaces = new Map<string, WorkspaceRow>()
   const principals = new Map<string, string>()
-  const titles = new Map<string, string>()
+  const titles: SideTables['titles'] = new Map()
   const dir = join(dataDir, 'tables')
   if (!existsSync(dir)) return { workspaces, principals, titles }
   try {
@@ -139,7 +157,7 @@ export function readSideTables(dataDir: string): SideTables {
         const tables = tableNames(db)
         if (tables.has('session_workspaces')) readWorkspaces(db, workspaces)
         if (tables.has('session_principal_ownership')) readPrincipals(db, principals)
-        if (tables.has('session_preferences')) readTitles(db, titles)
+        if (tables.has('session_preferences') && tables.has('session_title_instances')) readTitles(db, titles)
       } finally {
         db.close()
       }
@@ -154,18 +172,16 @@ export function readSideTables(dataDir: string): SideTables {
 function readWorkspaces(db: DatabaseSync, into: Map<string, WorkspaceRow>): void {
   const columns = columnNames(db, 'session_workspaces')
   if (!columns.has('session_key') || !columns.has('cwd')) throw new HistoryIndexError('LEDGER')
-  const sql = columns.has('title')
-    ? `SELECT session_key, cwd, title FROM session_workspaces`
-    : `SELECT session_key, cwd, NULL AS title FROM session_workspaces`
-  const rows = db.prepare(sql).all() as Array<{ session_key: string; cwd: string; title: string | null }>
+  const rows = db.prepare('SELECT session_key, cwd FROM session_workspaces').all() as Array<{
+    session_key: string
+    cwd: string
+  }>
   for (const row of rows) {
     if (!row.session_key || row.session_key.includes('\u0000') || !row.cwd || row.cwd.includes('\u0000'))
       continue
     const next: WorkspaceRow = { cwd: row.cwd }
-    if (typeof row.title === 'string' && row.title.trim()) next.title = row.title.trim().slice(0, 256)
     const current = into.get(row.session_key)
-    if (current && (current.cwd !== next.cwd || current.title !== next.title))
-      throw new HistoryIndexError('LEDGER')
+    if (current && current.cwd !== next.cwd) throw new HistoryIndexError('LEDGER')
     into.set(row.session_key, next)
   }
 }
@@ -184,16 +200,67 @@ function readPrincipals(db: DatabaseSync, into: Map<string, string>): void {
   }
 }
 
-function readTitles(db: DatabaseSync, into: Map<string, string>): void {
+function readTitles(db: DatabaseSync, into: SideTables['titles']): void {
   const rows = db
-    .prepare('SELECT session_key, title FROM session_preferences WHERE title IS NOT NULL')
-    .all() as Array<{ session_key: string; title: string }>
+    .prepare(
+      'SELECT session_key, title, incarnation FROM session_preferences JOIN session_title_instances USING(session_key,title)',
+    )
+    .all() as Array<{ session_key: string; title: string; incarnation: string }>
   for (const row of rows) {
-    if (typeof row.title !== 'string' || !row.title.trim()) continue
+    if (
+      typeof row.title !== 'string' ||
+      !row.title.trim() ||
+      typeof row.incarnation !== 'string' ||
+      !row.incarnation
+    )
+      continue
     const previous = into.get(row.session_key)
-    if (previous && previous !== row.title) throw new HistoryIndexError('LEDGER')
-    into.set(row.session_key, row.title)
+    if (previous && (previous.title !== row.title || previous.incarnation !== row.incarnation))
+      throw new HistoryIndexError('LEDGER')
+    into.set(row.session_key, { incarnation: row.incarnation, title: row.title })
   }
+}
+
+export type ProjectionInput = {
+  type: string
+  ts: string | number
+  origin: string
+  trust: string
+  data: unknown
+  sourceEventSeqs?: readonly number[]
+}
+
+function project(e: ProjectionInput, sources: number[], raw: string) {
+  const derived =
+    e.type === 'x/core/context-summary' ||
+    (e.type === 'assistant/message' && sources.length > 0) ||
+    (e.type === 'tool/result' &&
+      /^tool:session_(?:search|recall|trace|event_search|event_read|event_trace|ref_read)$/.test(e.origin))
+  const packed = eventBody(raw)
+  const title = e.type === TITLE_EVENT ? generatedTitle(e.data, e.origin, e.trust) : undefined
+  return {
+    text: e.data === undefined ? '' : extractText(e.data),
+    body: packed.body,
+    truncated: packed.truncated,
+    sources,
+    derived,
+    ...(title ? { title } : {}),
+  }
+}
+
+/** Bind all displayed/indexed columns to the physical event independently replayed by the verifier. */
+export function physicalProjectionHash(e: ProjectionInput) {
+  const p = project(e, [...(e.sourceEventSeqs ?? [])], JSON.stringify(e.data))
+  return projectionHash([
+    e.type,
+    String(e.ts),
+    p.text,
+    p.body,
+    Number(p.truncated),
+    JSON.stringify(p.sources),
+    p.title ?? null,
+    Number(p.derived),
+  ])
 }
 
 function toEvent(sessionId: string, row: EventRow): LedgerEvent {
@@ -203,19 +270,49 @@ function toEvent(sessionId: string, row: EventRow): LedgerEvent {
   } catch {
     data = undefined
   }
-  const packed = eventBody(typeof row.data === 'string' ? row.data : '')
-  const title = row.type === TITLE_EVENT ? generatedTitle(data, row.origin, row.trust) : undefined
+  const sources = sourcesOf(row.source_event_seqs)
   return {
     sessionId,
     seq: row.seq,
+    lane: typeof row.lane === 'string' ? Buffer.from(row.lane) : (row.lane ?? Buffer.from('main')),
+    digest: row.integrity_digest ?? null,
     id: row.id ?? null,
     ts: String(row.ts),
     type: row.type,
-    text: data === undefined ? '' : extractText(data),
-    body: packed.body,
-    truncated: packed.truncated,
-    sources: sourcesOf(row.source_event_seqs),
-    ...(title ? { title } : {}),
+    ...project(
+      { ...row, data },
+      sources,
+      row.integrity_digest && data !== undefined ? JSON.stringify(data) : row.data,
+    ),
+  }
+}
+
+/** Pre-versioned ledgers predate v2 metadata. Every physical parent must also be legacy. */
+function legacyHeader(tables: Set<string>, columns: Set<string>) {
+  const hasMetadata = tables.has('ledger_context_sessions_v2')
+  const format = columns.has('format_version') ? 'format_version' : hasMetadata ? 'NULL' : '1'
+  const metadata = hasMetadata
+    ? 'EXISTS(SELECT 1 FROM ledger_context_sessions_v2 m WHERE m.session_key=s.session_key)'
+    : '0'
+  return { format, metadata }
+}
+
+function legacyLineage(db: DatabaseSync, tables: Set<string>, columns: Set<string>) {
+  const { format, metadata } = legacyHeader(tables, columns)
+  const header = db.prepare(
+    `SELECT parent_key, ${format} AS format, ${metadata} AS has_metadata FROM sessions s WHERE s.session_key=?`,
+  )
+  return (key: string) => {
+    const seen = new Set<string>()
+    for (;;) {
+      if (seen.has(key) || seen.size >= 64) return false
+      seen.add(key)
+      const row = header.get(key)
+      if (!row || row.format !== 1 || row.has_metadata) return false
+      if (row.parent_key === null) return true
+      if (typeof row.parent_key !== 'string' || !row.parent_key) return false
+      key = row.parent_key
+    }
   }
 }
 
@@ -223,14 +320,30 @@ function readSessions(db: DatabaseSync, tables: Set<string>): Map<string, Ledger
   const sessions = new Map<string, LedgerSession>()
   if (!tables.has('sessions')) return sessions
   const columns = columnNames(db, 'sessions')
+  const legacy = legacyLineage(db, tables, columns)
   const head =
     columns.has('head_version') && columns.has('head_seq')
       ? 'head_version, head_seq'
       : 'NULL AS head_version, NULL AS head_seq'
+  const format = columns.has('format_version') ? 'format_version' : '1'
+  const boundary = columns.has('boundary_seq') ? 'boundary_seq' : 'NULL'
+  const meta = tables.has('ledger_context_sessions_v2')
+    ? '(SELECT metadata FROM ledger_context_sessions_v2 m WHERE m.session_key=s.session_key)'
+    : 'NULL'
+  const creation = columnNames(db, 'events').has('id')
+    ? db.prepare(
+        "SELECT id FROM events WHERE session_key=? AND seq=? AND type='session/start' AND json_valid(data) AND json_extract(data,'$.key')=?",
+      )
+    : undefined
   const rows = db
-    .prepare(`SELECT session_key, parent_key, created_at, ${head} FROM sessions`)
-    .all() as Array<{
+    .prepare(
+      `SELECT session_key, parent_key, created_at, ${head}, ${format} AS format, ${boundary} AS boundary, ${meta} AS metadata FROM sessions s`,
+    )
+    .iterate() as Iterable<{
     session_key: string
+    format: number
+    boundary: number | null
+    metadata: string | null
     parent_key: string | null
     created_at: string
     head_version: number | null
@@ -240,17 +353,106 @@ function readSessions(db: DatabaseSync, tables: Set<string>): Map<string, Ledger
     const parent = row.parent_key && row.parent_key !== row.session_key ? row.parent_key : null
     const watermark =
       row.head_version === 1 && Number.isSafeInteger(row.head_seq) ? { head: row.head_seq as number } : {}
-    sessions.set(row.session_key, { parentId: parent, createdAt: String(row.created_at ?? ''), ...watermark })
+    const start = creation?.get(row.session_key, (row.boundary ?? 0) + 1, row.session_key)?.id
+    const basis: SessionBasis = {
+      format: row.format === 1 && !legacy(row.session_key) ? 0 : row.format,
+      incarnation: typeof start === 'string' ? start : null,
+      boundary: row.boundary,
+      edge: row.format === 2 && row.metadata ? (JSON.parse(row.metadata)?.parentAnchor ?? null) : null,
+    }
+    sessions.set(row.session_key, {
+      basis: JSON.stringify(basis),
+      parentId: parent,
+      createdAt: String(row.created_at ?? ''),
+      ...watermark,
+    })
   }
   return sessions
+}
+
+/** Intersect the pinned cache with physical v1 instances, then check for intervening commits. */
+export function withLegacyIdentities<T>(dir: string, read: (allowed: Map<string, string>) => T): T {
+  const path = join(dir, 'sessions.db')
+  const allowed = new Map<string, string>()
+  if (!existsSync(path)) return read(allowed)
+  const file = statSync(path, { bigint: true })
+  using db = new DatabaseSync(path, { readOnly: true })
+  db.exec('BEGIN')
+  const version = db.prepare('PRAGMA data_version')
+  const generation = version.get()?.data_version
+  const tables = tableNames(db)
+  if (tables.has('sessions') && tables.has('events') && columnNames(db, 'events').has('id')) {
+    const columns = columnNames(db, 'sessions')
+    const start = columns.has('boundary_seq') ? 'coalesce(s.boundary_seq,0)+1' : '1'
+    const { format, metadata } = legacyHeader(tables, columns)
+    const parents = new Map<string, string | null>()
+    const rows = db
+      .prepare(`SELECT s.session_key,s.parent_key,e.id FROM sessions s JOIN events e
+      ON e.session_key=s.session_key AND e.seq=${start} AND e.type='session/start'
+      WHERE ${format}=1 AND NOT (${metadata}) AND typeof(e.id)='text' AND length(e.id)>0
+      AND json_valid(e.data) AND json_extract(e.data,'$.key')=s.session_key`)
+      .iterate()
+    for (const row of rows) {
+      const key = row.session_key
+      if (typeof key !== 'string' || (row.parent_key !== null && typeof row.parent_key !== 'string')) continue
+      if (parents.has(key)) {
+        // An ambiguous creation row cannot establish an incarnation.
+        parents.set(key, key)
+        continue
+      }
+      parents.set(key, row.parent_key)
+      allowed.set(key, String(row.id))
+    }
+    for (const key of allowed.keys()) {
+      let ancestor: string | null | undefined = key
+      for (let depth = 0; depth < 64 && typeof ancestor === 'string'; depth++)
+        ancestor = parents.get(ancestor)
+      if (ancestor !== null) allowed.delete(key)
+    }
+  }
+  const result = read(allowed)
+  db.exec('ROLLBACK')
+  const current = statSync(path, { bigint: true })
+  if (version.get()?.data_version !== generation || file.dev !== current.dev || file.ino !== current.ino)
+    throw new HistoryIndexError('DENIED')
+  return result
+}
+
+/** Read the physical creation row for this invocation, independently of index freshness. */
+export function historyIdentity(dataDir: string, session: string) {
+  try {
+    using db = new DatabaseSync(join(dataDir, 'sessions.db'), { readOnly: true })
+    db.exec('BEGIN')
+    const cols = columnNames(db, 'sessions')
+    if (!cols.has('session_key')) return
+    const format = cols.has('format_version') ? 's.format_version' : '1'
+    const start = cols.has('boundary_seq') ? 'coalesce(s.boundary_seq,0)+1' : '1'
+    const row = db
+      .prepare(`SELECT ${format} AS format, e.id FROM sessions s JOIN events e
+      ON e.session_key=s.session_key AND e.seq=${start} AND e.type='session/start'
+      WHERE s.session_key=? AND json_extract(e.data,'$.key')=s.session_key`)
+      .get(session)
+    if (!row || typeof row.id !== 'string' || !row.id || (row.format !== 1 && row.format !== 2)) return
+    if (row.format === 1 && !legacyLineage(db, tableNames(db), cols)(session)) return
+    return { format: row.format, incarnation: row.id }
+  } catch {
+    return undefined
+  }
 }
 
 /** Autocommit reads on a second connection, so each sees the newest commit. */
 function newestReader(path: string, id: string) {
   let db: DatabaseSync | undefined
   return {
-    holds(sessionId: string, seq: number, expected: string | null): boolean {
+    holds(sessionId: string, seq: number, expected: string | null, basis?: SessionBasis): boolean {
       db ??= new DatabaseSync(path, { readOnly: true })
+      if (
+        basis?.incarnation &&
+        db
+          .prepare(`SELECT ${id} FROM events WHERE session_key=? AND seq=?`)
+          .get(sessionId, (basis.boundary ?? 0) + 1)?.id !== basis.incarnation
+      )
+        return false
       if (seq <= 0)
         return db.prepare('SELECT 1 FROM events WHERE session_key = ? LIMIT 1').get(sessionId) !== undefined
       const row = db
@@ -299,11 +501,13 @@ export function openLedger(dataDir: string): LedgerReader | undefined {
       db.exec('BEGIN')
       const tables = tableNames(db)
       if (!tables.has('events')) throw new HistoryIndexError('LEDGER')
-      const id = columnNames(db, 'events').has('id') ? 'id' : 'NULL AS id'
+      const columns = columnNames(db, 'events')
+      const lane = columns.has('lane') ? 'lane' : "'main' AS lane"
+      const id = columns.has('id') ? 'id' : 'NULL AS id'
       const tail = db.prepare('SELECT MAX(seq) AS tail FROM events WHERE session_key = ?')
       const at = db.prepare(`SELECT ${id} FROM events WHERE session_key = ? AND seq = ?`)
       const rows = db.prepare(
-        `SELECT seq, ${id}, ts, type, origin, trust, source_event_seqs, data FROM events
+        `SELECT seq, ${id}, ${lane}, ${columns.has('integrity_digest') ? 'integrity_digest' : 'NULL AS integrity_digest'}, ts, type, origin, trust, source_event_seqs, data FROM events
          WHERE session_key = ? AND seq > ? ORDER BY seq LIMIT ?`,
       )
       const newest = newestReader(path, id)
@@ -322,11 +526,12 @@ export function openLedger(dataDir: string): LedgerReader | undefined {
           }),
         events: (sessionId, after, limit) =>
           guard(() =>
-            (rows.all(sessionId, after, limit) as EventRow[])
+            (rows.all(sessionId, after, Math.max(0, Math.min(500, limit))) as EventRow[])
               .filter((row) => Number.isSafeInteger(row.seq))
               .map((row) => toEvent(sessionId, row)),
           ),
-        holds: (sessionId, seq, expected) => guard(() => newest.holds(sessionId, seq, expected)),
+        holds: (sessionId, seq, expected, basis) =>
+          guard(() => newest.holds(sessionId, seq, expected, basis)),
         close: () => {
           newest.close()
           db.close()

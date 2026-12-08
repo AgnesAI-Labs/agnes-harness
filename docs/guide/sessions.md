@@ -54,6 +54,10 @@ A model-account change does not replace a saved session’s plugin code or permi
 
 ## Search history
 
+Legacy history searches and directory listings check each candidate against the physical creation record and v1 parent chain. A saved title is searchable only for the session instance where it was set. For older preferences without an instance identifier, search uses the current ledger’s generated title or first prompt.
+
+For a v2 snapshot reference, each page checks the caller, the original issuance and every ancestor header and fork boundary used to open the cursor. After an ordinary append, a private spill cursor can continue once the projection catches up. A changed ledger requires a verified prefix before delivery. An outdated projection returns `UNAVAILABLE`. The two pages and their retries share a 16 MiB physical read budget, including 16 KiB reserved for revocation and revision checks after payload funds run out. Exhausting this reserve expires the cursor. Reading a whole private artifact also requires the receipt’s approval and retention permissions. A separately authorized public copy remains readable.
+
 Search sessions matches literal substrings in session titles (including Chinese) and phrases in message text, filters by literal workspace path fragments (ignoring ASCII case), and pages the results. Windows backslashes, `%` and `_` are literal characters. CLI workspace filters remain exact. The index is a separate SQLite file rebuilt from the ledger. It does not modify the ledger. The read-only tools `session_search`, `session_event_search`, `session_trace`, `session_event_trace`, and `session_event_read` stay inside the caller's workspace and recorded owner.
 
 <a id="导出与导入"></a>

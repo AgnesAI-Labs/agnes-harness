@@ -2,10 +2,12 @@ import { mkdir, mkdtemp, rm, unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { defaultIds, SessionLogImpl } from '@agnes/core'
+import { createContextAppendAuthority } from '@agnes/core-ledger'
 import { SessionPrincipalOwnershipIndex } from '@agnes/daemon-foundation/storage/session-ownership'
 import { WorkspaceBindingIndex } from '@agnes/daemon-foundation/storage/workspaces'
 import { PersistentArtifactReadAuthorityIndex } from '@agnes/daemon-rpc/local/artifact-read-authority'
 import { createContextSpillStore, createSqliteStorage } from '@agnes/host'
+import { sha256Hex } from '@agnes/protocol'
 import { expect, it } from 'vitest'
 import { composeDefaultProductionProjectedArtifactRead } from '../src/supervisor/artifact-read.js'
 import { connectContextProjection } from '../src/supervisor/context-spill-projection.js'
@@ -65,10 +67,84 @@ it('reads an independently registered public copy while identical private bytes 
     const text = 'same independent bytes'
     const bytes = Buffer.from(text)
     const staged = await createContextSpillStore(root).stage(
-      { session: key, incarnation: log.contextIdentity!.incarnation, lane: 'private', effectId: 'held' },
+      { session: key, incarnation: log.contextIdentity!.incarnation, lane: 'main', effectId: 'held' },
       text,
     )
     const artifact = { sha256: staged.objectSha, size: bytes.length, mime: 'text/plain' }
+    const receipt = {
+      ...envelope,
+      id: defaultIds().ulid(),
+      type: 'tool/result',
+      data: {
+        toolUseId: 'evidence',
+        isError: false,
+        content: [{ type: 'text', text }],
+        authz: { decisionId: 'ok' },
+        enforcement: { level: 'full', scope: [] },
+      },
+    }
+    const selection = {
+      block: 0,
+      spanSha: staged.objectSha,
+      byteBounds: [0, staged.size] as const,
+      deps: [],
+      artifact: {
+        objectSha: staged.objectSha,
+        objectSize: staged.size,
+        codec: 'utf8' as const,
+        mime: 'text/plain',
+      },
+    }
+    await log.append(
+      [
+        receipt,
+        {
+          ...envelope,
+          type: 'x/core/context-ref-batch',
+          data: {
+            batch: 1,
+            sourceEventId: receipt.id,
+            sourceOffset: -1,
+            entries: [
+              { source: 0, block: 0, spanSha: selection.spanSha, byteBounds: [...selection.byteBounds] },
+            ],
+          },
+        },
+        {
+          ...envelope,
+          type: 'x/core/tool-retention',
+          ignorable: true,
+          data: {
+            sourceEventId: receipt.id,
+            sourceOffset: -2,
+            decision: 'inline',
+            archiveState: 'absent',
+            archiveEvidenceIndex: null,
+            captureComplete: true,
+            spanComplete: true,
+            viewComplete: true,
+            stamp: {
+              policy: { volatility: 'immutable', rereadCost: 'cheap' },
+              observedAt: new Date(0).toISOString(),
+              sourceVersion: null,
+              sourceKey: null,
+              refresh: null,
+              deps: [
+                { origin: { session: 'restricted', incarnation: 'other', lane: 'main' }, requiredSeq: 1 },
+              ],
+              archive: null,
+              evidence: [],
+            },
+          },
+        },
+      ],
+      {
+        contextAuthority: createContextAppendAuthority(
+          log,
+          new Map([[receipt.id, { effectId: 'held', evidence: [selection] }]]),
+        ),
+      },
+    )
     const path = join(root, 'artifacts', 'sha256', artifact.sha256.slice(0, 2))
     await mkdir(path, { recursive: true })
     const file = join(path, artifact.sha256)
@@ -100,6 +176,31 @@ it('reads an independently registered public copy while identical private bytes 
     await expect.poll(() => read('private')).toMatchObject({ ok: false, code: 'artifact_forbidden' })
     expect(await worker('private')).toBeUndefined()
     expect(await read('main')).toMatchObject({ ok: true, status: 200 })
+    const otherBytes = Buffer.from('only in another session')
+    const otherSha = sha256Hex(otherBytes.toString())
+    const other = { sha256: otherSha, size: otherBytes.length, mime: 'text/plain' }
+    const miss = () =>
+      state.artifactRead.read(
+        { sessionId: key, laneId: 'main', artifact: other },
+        { sessionId: key, laneId: 'main', principalId, authKind: 'local' },
+      )
+    const workerMiss = () =>
+      state.projectedArtifactRead.workerRead({
+        sessionId: key,
+        laneId: 'main',
+        ownerId: principalId,
+        sha256: otherSha,
+      })
+    const before = await miss()
+    expect(before).toMatchObject({ ok: false, status: 404 })
+    expect(await workerMiss()).toBeUndefined()
+    await createContextSpillStore(root).stage(
+      { session: 'other', incarnation: 'other-start', lane: 'main', effectId: 'other-effect' },
+      otherBytes.toString(),
+    )
+    expect(await miss()).toEqual(before)
+    expect(await workerMiss()).toBeUndefined()
+
     // A new public registration restores its own read authority after a lane reset.
     state.projectedArtifactRead.projection.revokeLane(key, 'main')
     await state.projectedArtifactRead.projection.observe(key, published, new AbortController().signal)

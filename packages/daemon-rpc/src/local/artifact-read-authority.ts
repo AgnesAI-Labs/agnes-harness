@@ -584,5 +584,5 @@ export function createArtifactReadAuthorityPort(
 /** Internal projection result. A lookup that cannot prove its committed cut is distinct from a
  * complete lookup with no applicable grant. The v1 wire adapter keeps its existing error spelling. */
 export type ContextArtifactLookup =
-  | { code: 'DENIED' | 'UNAVAILABLE' }
+  | { code: 'NOT_FOUND' | 'DENIED' | 'UNAVAILABLE' }
   | { artifact: ArtifactRef; bytes: Uint8Array; current(): boolean; caughtUp(): Promise<boolean> }

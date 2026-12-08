@@ -21,12 +21,13 @@ type Session = { format_version: number; parent_key: string | null; boundary_seq
 export function sqliteContext(
   db: DatabaseSync,
   read: (key: string, seq: number) => IntegrityRow | undefined,
+  beforeHeader?: (key: string) => void,
 ) {
   const session = db.prepare(
     'SELECT format_version, parent_key, boundary_seq FROM sessions WHERE session_key = ?',
   )
   const context = db.prepare('SELECT metadata FROM ledger_context_sessions_v2 WHERE session_key = ?')
-  const sealed = db.prepare('SELECT seq FROM ledger_integrity_failure_v1 WHERE session_key = ?')
+  const sealed = db.prepare('SELECT 1 FROM ledger_integrity_failure_v1 WHERE session_key = ?')
   const insert = db.prepare('INSERT INTO ledger_context_sessions_v2(session_key,metadata) VALUES (?,?)')
 
   function metadata(key: string) {
@@ -50,6 +51,7 @@ export function sqliteContext(
   function inspect(key: string, seen = new Set<string>(), allowShell = false): ContextIdentity | undefined {
     if (seen.has(key) || seen.size >= 64) contextFailure('invalid context ancestry')
     seen.add(key)
+    beforeHeader?.(key)
     const s = session.get(key) as Session | undefined
     assertContextFormat(s?.format_version, key)
     if (s?.format_version !== 2) {
@@ -84,6 +86,7 @@ export function sqliteContext(
     if (sealed.get(key)) contextFailure('context lineage contains a sealed parent')
     const v2 = inspect(key, seen)
     if (v2) return v2.incarnation
+    beforeHeader?.(key)
     const s = session.get(key) as Session
     const seq = (s.boundary_seq ?? 0) + 1
     const row = read(key, seq)
@@ -149,7 +152,7 @@ export function sqliteContext(
     }
     return { identity, digest: row.integrity!.digest, origin }
   }
-  return { inspect, child, match, save, metadata, boundary }
+  return { inspect, child, match, save, metadata, boundary, cut }
 }
 
 export type SqliteContext = ReturnType<typeof sqliteContext>

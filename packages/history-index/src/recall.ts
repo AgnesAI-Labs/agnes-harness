@@ -2,8 +2,9 @@ import type { DatabaseSync } from 'node:sqlite'
 import { buildQuery, fuse, tokenize } from '@agnes/lexical-search'
 import { cjkPartial } from './cjk-backfill.js'
 import { HistoryIndexError, searchError } from './errors.js'
+import type { ProjectionInput, SessionBasis } from './ledger.js'
 import type { HistoryItem, HistoryPage, HistoryQuery } from './store.js'
-import { HISTORY_FETCH_CAP } from './text.js'
+import { HISTORY_FETCH_CAP, projectionHash } from './text.js'
 
 function excerpt(text: string, words: string[]) {
   const lower = text.toLowerCase()
@@ -74,14 +75,15 @@ export function recallEvents(
   const query = buildQuery(request.query)
   const { words, bigrams, english } = tokenize(request.query)
   const terms = [...words, ...bigrams, ...english]
-  type Row = HistoryItem & { id: number; seq: number }
+  type Row = HistoryItem & { id: number; seq: number; derived: number }
   const channel = (table: 'docs_fts' | 'docs_cjk', match: string): Row[] => {
     if (!match) return []
     const snippet = table === 'docs_fts' ? "snippet(docs_fts,0,'[',']','…',12)" : 'e.text'
-    const sql = `SELECT e.rowid AS id,e.session_id AS sessionId,e.seq,e.ts,e.type,s.title,s.workspace,${snippet} AS snippet
+    const sql = `SELECT e.rowid AS id,e.derived,e.session_id AS sessionId,e.seq,e.ts,e.type,s.title,s.workspace,${snippet} AS snippet
       FROM ${table} JOIN docs e ON e.rowid=${table}.rowid JOIN sessions s ON s.session_id=e.session_id
       WHERE ${table} MATCH ? AND e.seq>=1 AND ${where}
-      ORDER BY rank,e.session_id,e.seq LIMIT ?`
+      ORDER BY e.derived,(length(highlight(${table},0,'[',']'))-length(${table === 'docs_fts' ? 'e.text' : 'docs_cjk.tokens'})) DESC,
+      length(e.text),e.session_id,e.seq LIMIT ?`
     const rows = db.prepare(sql).all(match, ...params, HISTORY_FETCH_CAP + 1) as Row[]
     if (table === 'docs_cjk') {
       for (const row of rows) row.snippet = excerpt(row.snippet, terms)
@@ -90,23 +92,179 @@ export function recallEvents(
   }
   const en = expandEnglishInflections(query.en)
   // Reading the generation first pins a WAL snapshot for both channels and the backfill status.
-  db.exec('BEGIN')
+  const ownsSnapshot = !db.isTransaction
+  if (ownsSnapshot) db.exec('BEGIN')
   try {
     const generation = readGeneration()
     const ranked = fuse(
       [channel('docs_fts', en), channel('docs_cjk', [query.cjk, en].filter(Boolean).join(' OR '))],
       (row) => row.id,
     )
+    ranked.sort((a, b) => a.item.derived - b.item.derived)
     const page = {
-      items: ranked.slice(0, limit).map(({ item: { id: _, ...item } }) => item),
+      items: ranked.slice(0, limit).map(({ item: { id: _, derived: _derived, ...item } }) => item),
       truncated: ranked.length > limit,
       generation,
-      ...(cjkPartial(db) ? { partial: true } : {}),
+      ...(cjkPartial(db) &&
+      db
+        .prepare(`SELECT 1 FROM docs e JOIN sessions s ON e.session_id=s.session_id
+        WHERE e.seq>=1 AND e.rowid>(SELECT CAST(value AS INTEGER) FROM meta WHERE key='cjk_backfill_rowid')
+        AND e.rowid<=(SELECT CAST(value AS INTEGER) FROM meta WHERE key='cjk_backfill_end') AND ${where} LIMIT 1`)
+        .get(...params)
+        ? { partial: true }
+        : {}),
     }
-    db.exec('COMMIT')
+    if (ownsSnapshot) db.exec('COMMIT')
     return page
   } catch (error) {
-    if (db.isTransaction) db.exec('ROLLBACK')
+    if (ownsSnapshot && db.isTransaction) db.exec('ROLLBACK')
     throw searchError(error)
+  }
+}
+
+/** Host-supplied proof for this call. An index entry only proposes coordinates to it. */
+export interface HistoryView {
+  session: string
+  incarnation: string
+  lane: string
+  cut: number
+  workspace: string
+  principal: string
+  authEpoch: string
+  digest: string
+  projectAuthorized(project: (event: ProjectionInput) => string): Promise<ReadonlyMap<number, string>>
+  authorizeEvent(
+    origin: { session: string; incarnation: string; lane: string },
+    seq: number,
+    eventId: string,
+    digest: string,
+    type: string,
+  ): boolean
+  verifyDelivery(): Promise<boolean>
+  purpose: 'search' | 'audit'
+  authorize(origin: { session: string; incarnation: string; lane: string }, requiredSeq: number): boolean
+  current(): boolean
+}
+
+type Range = { key: string; first: number; last: number; inc: string; parent: string | null }
+function rangesOf(db: DatabaseSync, view: HistoryView) {
+  const session = db.prepare('SELECT basis, parent_id, indexed_seq FROM main.sessions WHERE session_id=?')
+  const event = db.prepare('SELECT event_id FROM main.docs WHERE session_id=? AND seq=? AND lane=?')
+  if (Buffer.from(view.lane).toString() !== view.lane) throw new HistoryIndexError('DENIED')
+  const lane = Buffer.from(view.lane)
+  const ranges: Range[] = []
+  const cuts: { key: string; seq: number; id: string }[] = []
+  const seen = new Set<string>()
+  let key = view.session,
+    inc = view.incarnation,
+    last = view.cut
+  for (;;) {
+    if (seen.size >= 64 || seen.has(key)) throw new HistoryIndexError('DENIED')
+    seen.add(key)
+    const row = session.get(key)
+    if (!row || typeof row.basis !== 'string') throw new HistoryIndexError('INDEX')
+    const b = JSON.parse(row.basis) as SessionBasis
+    if (!inc || b.incarnation !== inc || ![1, 2].includes(b.format)) throw new HistoryIndexError('DENIED')
+    const first = (b.boundary ?? 0) + 1
+    if (!Number.isSafeInteger(first) || first < 1 || !Number.isSafeInteger(last))
+      throw new HistoryIndexError('INDEX')
+    if (last >= first) {
+      if (Number(row.indexed_seq) < last) throw new HistoryIndexError('INDEX')
+      const origin = { session: key, incarnation: inc, lane: view.lane }
+      if (!view.authorize(origin, first) || !view.authorize(origin, last))
+        throw new HistoryIndexError('DENIED')
+    }
+    const edge = b.edge
+    const parent = edge?.delegationKind === 'fork' && b.format === 2 ? edge.parentKey : null
+    ranges.push({ key, inc, first, last, parent })
+    if (!parent || !edge) break
+    if (edge.boundarySeq !== b.boundary || parent !== row.parent_id) throw new HistoryIndexError('DENIED')
+    cuts.push({ key: parent, seq: edge.boundarySeq, id: edge.boundaryEventId })
+    key = parent
+    inc = edge.parentIncarnation
+    last = Math.min(last, edge.boundarySeq)
+  }
+  for (const cut of cuts) {
+    // A fork can itself cut inside an inherited prefix. Find its physical owner in the checked chain.
+    const path = ranges.slice(ranges.findIndex((r) => r.key === cut.key))
+    const owner = path.find((r) => r.first <= cut.seq)
+    if (!owner || event.get(owner.key, cut.seq, lane)?.event_id !== cut.id)
+      throw new HistoryIndexError('DENIED')
+  }
+  return ranges
+}
+
+/** All query plans, including FTS rank, citations and neighbors, see only the approved rows.
+ * Temporary views and range rows live on this connection inside the synchronous read transaction. */
+export function inHistoryView<T>(
+  db: DatabaseSync,
+  view: HistoryView,
+  target: string,
+  read: () => T,
+  hashes: ReadonlyMap<number, string>,
+  seq?: number,
+): T {
+  if (!view.current() || db.isTransaction) throw new HistoryIndexError('DENIED')
+  db.exec('SAVEPOINT history_view')
+  try {
+    const ranges = rangesOf(db, view)
+    const at = target ? ranges.findIndex((r) => r.key === target) : 0
+    if (at < 0 || (seq !== undefined && seq > ranges[at]!.last)) throw new HistoryIndexError('DENIED')
+    const origins = new Map(
+      ranges.slice(at).map((r) => [r.key, { session: r.key, incarnation: r.inc, lane: view.lane }]),
+    )
+    if (seq !== undefined) {
+      const src = ranges.slice(at).find((r) => r.first <= seq && seq <= r.last)
+      if (src && !view.authorize(origins.get(src.key)!, seq)) throw new HistoryIndexError('DENIED')
+    }
+    // Check each physical candidate, including every neighbor and citation, before it reaches FTS or the DTO.
+    db.function('history_event_allowed', { varargs: true }, (session, seq, id, digest, type, ...columns) => {
+      const origin = typeof session === 'string' && origins.get(session)
+      return origin &&
+        typeof seq === 'number' &&
+        typeof id === 'string' &&
+        typeof digest === 'string' &&
+        view.authorize(origin, seq) &&
+        typeof type === 'string' &&
+        view.authorizeEvent(origin, seq, id, digest, type) &&
+        hashes.get(seq) === projectionHash([type, ...columns])
+        ? 1
+        : 0
+    })
+    const allowed =
+      'history_event_allowed(h.origin,e.seq,e.event_id,e.digest,e.type,e.ts,e.text,e.body,e.truncated,e.sources,e.trusted_title,e.derived)'
+    db.exec(
+      'CREATE TEMP TABLE history_scope(origin TEXT PRIMARY KEY, shown TEXT, parent TEXT, lo INTEGER, hi INTEGER, lane BLOB, workspace TEXT)',
+    )
+    const put = db.prepare('INSERT INTO history_scope VALUES(?,?,?,?,?,?,?)')
+    for (const r of ranges.slice(at).filter((r) => r.last >= r.first))
+      put.run(r.key, target || r.key, r.parent, r.first, r.last, Buffer.from(view.lane), view.workspace)
+    db.exec(`CREATE TEMP VIEW docs AS
+      SELECT e.rowid AS rowid, h.shown AS session_id, e.seq, e.ts, e.type, e.text, e.body, e.sources, e.truncated, e.trusted_title, e.derived
+      FROM main.docs e JOIN history_scope h ON h.origin=e.session_id AND h.lane=e.lane AND e.seq BETWEEN h.lo AND h.hi
+      WHERE ${allowed}=1`)
+    if (
+      seq !== undefined &&
+      db
+        .prepare(
+          `SELECT 1 FROM main.docs e JOIN history_scope h ON h.origin=e.session_id AND e.seq BETWEEN h.lo AND h.hi WHERE e.seq=? AND (e.lane<>h.lane OR ${allowed}=0)`,
+        )
+        .get(seq)
+    )
+      throw new HistoryIndexError('DENIED')
+    // The current session title may have been set after the cut or on a different lane.
+    db.exec(`CREATE TEMP TABLE sessions AS SELECT h.shown AS session_id, coalesce(
+      (SELECT trusted_title FROM docs d WHERE d.session_id=h.shown AND trusted_title IS NOT NULL ORDER BY seq DESC LIMIT 1),
+      (SELECT substr(text,1,56) FROM docs d WHERE d.session_id=h.shown AND type='user/message' AND text<>'' ORDER BY seq LIMIT 1),
+      h.shown) AS title, h.workspace,
+      '' AS created_at, max(CASE WHEN h.shown=h.origin AND h.parent IN (SELECT shown FROM history_scope) THEN h.parent END) AS parent_id,
+      NULL AS principal, '{}' AS basis FROM history_scope h GROUP BY h.shown`)
+    const result = read()
+    if (!view.current()) throw new HistoryIndexError('DENIED')
+    return result
+  } finally {
+    db.exec('ROLLBACK TO history_view')
+    db.exec('RELEASE history_view')
+    db.function('history_event_allowed', { varargs: true }, () => 0)
   }
 }

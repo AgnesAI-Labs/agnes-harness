@@ -1,4 +1,4 @@
-import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -254,6 +254,29 @@ async function checkRpc({ root, storage, owners }: Fixture) {
         caller,
       ),
     ).toMatchObject({ ok: false, code: 'artifact_forbidden' })
+    const path = join(root, 'artifacts', 'context-spill.db')
+    renameSync(path, path + '.held')
+    const worker = () =>
+      state.projectedArtifactRead.workerRead({
+        sessionId: key,
+        laneId: 'main',
+        ownerId: principal,
+        sha256: sha,
+      })
+    try {
+      for (const damaged of [false, true]) {
+        if (damaged) writeFileSync(path, 'damaged private database', { mode: 0o600 })
+        expect(await state.artifactRead.read(query, caller)).toMatchObject({
+          ok: false,
+          status: 500,
+          code: 'artifact_unavailable',
+        })
+        await expect(worker()).rejects.toMatchObject({ code: 'UNAVAILABLE' })
+      }
+    } finally {
+      rmSync(path, { force: true })
+      renameSync(path + '.held', path)
+    }
     state.projectedArtifactRead.projection.revokeLane(key, 'main')
     expect(await state.artifactRead.read(query, caller)).toMatchObject({
       ok: false,
@@ -526,6 +549,7 @@ it('publishes a sanitized receipt, reads its committed spill after projection an
       await s.run({ until: 'turn-end', signal: new AbortController().signal })
       cut = s.lastSeq
     } finally {
+      slice.close()
       auth.close()
     }
     await f.restart()
@@ -533,6 +557,7 @@ it('publishes a sanitized receipt, reads its committed spill after projection an
     try {
       await verifyBranches(f, cut, result, cold)
     } finally {
+      cold.slice.close()
       cold.auth.close()
     }
   } finally {

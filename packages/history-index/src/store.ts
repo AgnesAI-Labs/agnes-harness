@@ -3,27 +3,27 @@ import { basename, dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { backfillCjk, ensureCjk } from './cjk-backfill.js'
 import { HistoryIndexError, searchError } from './errors.js'
-import { sourceStamp } from './ledger.js'
-import { recallEvents } from './recall.js'
+import { physicalProjectionHash, sourceStamp, withLegacyIdentities } from './ledger.js'
+import { type HistoryView, inHistoryView, recallEvents } from './recall.js'
 import { syncLedger, TITLE_SEQ } from './sync.js'
 import {
+  cursorFilters,
+  cursorMatches,
   decodeCursor,
   encodeCursor,
   ftsPhrase,
-  HISTORY_FETCH_CAP,
   HISTORY_PAGE_MAX,
-  type HistoryCursor,
   likeContains,
 } from './text.js'
 
-const APPLICATION_ID = 0x41474858
-// v4 keeps each session's indexed tail, so a search adds only what the ledger appended. Older versions
-// are dropped and indexed again on first use.
-const SCHEMA_VERSION = 4
+const LEGACY_APPLICATION_ID = 0x41474858
+const EXPLICIT_V5_ID = 0x41474845
+// v5 adds physical event identity, lane and the session creation/parent basis.
+const SCHEMA_VERSION = 5
 
 export type HistoryAccess =
   | { kind: 'caller'; self: string; workspace: string; principal: string }
-  | { kind: 'local'; principal: string }
+  | { kind: 'local'; principal: string; workspaces?: readonly string[] }
 
 export type HistoryItem = {
   sessionId: string
@@ -132,7 +132,7 @@ function pageLimit(value: number | undefined): number {
 }
 
 export function openHistoryIndex(indexPath: string): HistoryIndex {
-  return openGeneration(indexPath, APPLICATION_ID)
+  return openGeneration(indexPath, EXPLICIT_V5_ID)
 }
 
 function openGeneration(indexPath: string, expectedId: number): HistoryIndex {
@@ -144,7 +144,7 @@ function openGeneration(indexPath: string, expectedId: number): HistoryIndex {
   } catch {
     // Windows rejects POSIX modes.
   }
-  const ledger = join(dir, 'sessions.db')
+  const ledger = join(expectedId === V2_APPLICATION_ID ? dirname(dir) : dir, 'sessions.db')
   if (existsSync(ledger) && existsSync(indexPath) && realpathSync(ledger) === realpathSync(indexPath))
     throw new HistoryIndexError('INDEX')
   const db = new DatabaseSync(indexPath)
@@ -154,14 +154,17 @@ function openGeneration(indexPath: string, expectedId: number): HistoryIndex {
     db.exec('PRAGMA synchronous = NORMAL')
     db.exec('PRAGMA busy_timeout = 2000')
     db.exec('PRAGMA journal_size_limit = 4194304')
+    db.exec('BEGIN IMMEDIATE')
     const applicationId = pragmaNumber(db, 'application_id')
     const version = pragmaNumber(db, 'user_version')
     const tables = db.prepare(`SELECT count(*) AS n FROM sqlite_master WHERE type = 'table'`).get() as {
       n: number
     }
-    if (applicationId !== expectedId && (applicationId !== 0 || tables.n > 0))
+    const migrateExplicit = expectedId === EXPLICIT_V5_ID && applicationId === LEGACY_APPLICATION_ID
+    if (!migrateExplicit && applicationId !== expectedId && (applicationId !== 0 || tables.n > 0))
       throw new HistoryIndexError('INDEX')
-    if (applicationId === expectedId && version !== SCHEMA_VERSION) {
+    if (version > SCHEMA_VERSION) throw new HistoryIndexError('INDEX')
+    if (migrateExplicit || (applicationId === expectedId && version !== SCHEMA_VERSION)) {
       db.exec('DROP TABLE IF EXISTS docs_cjk')
       db.exec('DROP TABLE IF EXISTS docs_fts')
       db.exec('DROP TABLE IF EXISTS docs')
@@ -172,6 +175,7 @@ function openGeneration(indexPath: string, expectedId: number): HistoryIndex {
     db.exec(`PRAGMA application_id = ${expectedId}`)
     db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`)
     db.exec(`CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`)
+    db.exec("INSERT OR IGNORE INTO meta VALUES('instance',lower(hex(randomblob(16))))")
     db.exec(`CREATE TABLE IF NOT EXISTS sessions (
       session_id TEXT PRIMARY KEY,
       workspace TEXT NOT NULL,
@@ -179,6 +183,7 @@ function openGeneration(indexPath: string, expectedId: number): HistoryIndex {
       created_at TEXT NOT NULL,
       parent_id TEXT,
       principal TEXT,
+      basis TEXT NOT NULL,
       indexed_seq INTEGER NOT NULL DEFAULT 0,
       indexed_id TEXT,
       first_ts TEXT,
@@ -191,6 +196,11 @@ function openGeneration(indexPath: string, expectedId: number): HistoryIndex {
       rowid INTEGER PRIMARY KEY,
       session_id TEXT NOT NULL,
       seq INTEGER NOT NULL,
+      event_id TEXT,
+      digest TEXT,
+      trusted_title TEXT,
+      derived INTEGER NOT NULL DEFAULT 0,
+      lane BLOB NOT NULL,
       ts TEXT NOT NULL,
       type TEXT NOT NULL,
       text TEXT NOT NULL,
@@ -205,8 +215,9 @@ function openGeneration(indexPath: string, expectedId: number): HistoryIndex {
       content_rowid = 'rowid',
       tokenize = 'unicode61'
     )`)
+    db.exec('COMMIT')
     ensureCjk(db)
-    return new HistoryIndex(db, indexPath)
+    return new HistoryIndex(db, indexPath, dirname(ledger))
   } catch (error) {
     db.close()
     if (error instanceof HistoryIndexError) throw error
@@ -214,8 +225,8 @@ function openGeneration(indexPath: string, expectedId: number): HistoryIndex {
   }
 }
 
-const V2_APPLICATION_ID = 0x41474832
-const V2_DIRECTORY = 'history-index-v2'
+const V2_APPLICATION_ID = 0x41474835
+const V2_DIRECTORY = 'history-index-v5'
 const V2_FILENAME = 'index.db'
 export class HistoryIndex {
   static v2Path(dataDir: string): string {
@@ -226,12 +237,46 @@ export class HistoryIndex {
     return openGeneration(HistoryIndex.v2Path(dataDir), V2_APPLICATION_ID)
   }
 
+  /** Read the pinned index snapshot, then recheck the Host prefix before delivering the result. */
+  async withView<T>(view: HistoryView, target: string, read: () => T, seq?: number): Promise<T> {
+    if (!view.current() || !view.projectAuthorized) throw new HistoryIndexError('DENIED')
+    const hashes = await view.projectAuthorized(physicalProjectionHash)
+    const result = inHistoryView(
+      this.db,
+      view,
+      target,
+      () => {
+        this.viewEpoch = JSON.stringify([
+          view.authEpoch,
+          view.session,
+          view.incarnation,
+          view.lane,
+          view.cut,
+          view.digest,
+        ])
+        try {
+          return read()
+        } finally {
+          this.viewEpoch = undefined
+        }
+      },
+      hashes,
+      seq,
+    )
+    if (!(await view.verifyDelivery()) || !view.current()) throw new HistoryIndexError('DENIED')
+    return result
+  }
+
+  private viewEpoch: string | undefined
   private closed = false
 
   constructor(
     private readonly db: DatabaseSync,
     private readonly path: string,
-  ) {}
+    private dataDir = dirname(path),
+  ) {
+    db.exec('CREATE TEMP TABLE legacy_instances(session_key TEXT PRIMARY KEY, incarnation TEXT NOT NULL)')
+  }
 
   close(): void {
     if (this.closed) return
@@ -257,6 +302,17 @@ export class HistoryIndex {
     return rows.map((row) => row.principal)
   }
 
+  legacyCaller(session: string, incarnation: string): string {
+    if (!this.db.isTransaction) return this.readSnapshot(() => this.legacyCaller(session, incarnation))
+    const row = this.db
+      .prepare(`SELECT principal FROM sessions JOIN temp.legacy_instances ON session_key=session_id
+      AND incarnation=json_extract(basis,'$.incarnation') WHERE session_id=?
+      AND json_extract(basis,'$.format')=1 AND json_extract(basis,'$.incarnation')=?`)
+      .get(session, incarnation)
+    if (!row) throw new HistoryIndexError('DENIED')
+    return String(row.principal ?? '')
+  }
+
   principalOf(sessionId: string): string {
     this.live()
     const row = this.db.prepare(`SELECT principal FROM sessions WHERE session_id = ?`).get(sessionId) as
@@ -271,6 +327,7 @@ export class HistoryIndex {
    */
   sync(dataDir: string): { generation: number; synced: boolean } {
     this.live()
+    this.dataDir = dataDir
     backfillCjk(this.db)
     const stamp = sourceStamp(dataDir)
     if (this.stamp() === stamp && this.generation() > 0)
@@ -282,19 +339,38 @@ export class HistoryIndex {
 
   canRead(sessionId: string, access: HistoryAccess): boolean {
     this.live()
-    const visible = visibility(access)
+    if (!this.db.isTransaction) return this.readSnapshot(() => this.canRead(sessionId, access))
+    const visible = visibility(access, this.viewEpoch !== undefined)
     const row = this.db
       .prepare(`SELECT 1 AS ok FROM sessions s WHERE s.session_id = ? AND ${visible.sql} LIMIT 1`)
       .get(sessionId, ...visible.params) as { ok: number } | undefined
     return row?.ok === 1
   }
 
+  readSnapshot<T>(read: () => T): T {
+    if (this.db.isTransaction) return read()
+    this.db.exec('BEGIN')
+    try {
+      return withLegacyIdentities(this.dataDir, (instances) => {
+        const insert = this.db.prepare('INSERT INTO temp.legacy_instances VALUES(?,?)')
+        for (const [key, incarnation] of instances) insert.run(key, incarnation)
+        return read()
+      })
+    } finally {
+      this.db.exec('ROLLBACK')
+    }
+  }
+
   query(request: HistoryQuery): HistoryPage {
     this.live()
+    return this.readSnapshot(() => this.queryPage(request))
+  }
+
+  private queryPage(request: HistoryQuery): HistoryPage {
     const limit = pageLimit(request.limit)
     if (request.kind === 'recall') {
       try {
-        const visible = visibility(request.access)
+        const visible = visibility(request.access, this.viewEpoch !== undefined)
         const params: Array<string | number> = [...visible.params]
         const where = visible.sql + this.eventFilters(request, params)
         return recallEvents(this.db, request, where, params, limit, () => this.generation())
@@ -303,7 +379,7 @@ export class HistoryIndex {
         throw searchError(error)
       }
     }
-    const filters = cursorFilters(request)
+    const filters = cursorFilters(request, JSON.stringify([this.meta('instance'), this.viewEpoch]))
     let offset = 0
     if (request.cursor) {
       const cursor = decodeCursor(request.cursor)
@@ -322,6 +398,7 @@ export class HistoryIndex {
     sessionId: string,
   ): { title: string; text: string; truncated: boolean } {
     this.live()
+    if (!this.db.isTransaction) return this.readSnapshot(() => this.referenceExcerpt(access, sessionId))
     this.requireSession(access, sessionId)
     const session = this.session(sessionId)
     if (!session) throw new HistoryIndexError('NOT_FOUND')
@@ -346,6 +423,8 @@ export class HistoryIndex {
     after: number,
   ): { event: StoredEvent; before: StoredEvent[]; after: StoredEvent[] } {
     this.live()
+    if (!this.db.isTransaction)
+      return this.readSnapshot(() => this.readEvent(access, sessionId, seq, before, after))
     this.requireSession(access, sessionId)
     const event = this.event(sessionId, seq)
     if (!event) throw new HistoryIndexError('NOT_FOUND')
@@ -358,9 +437,9 @@ export class HistoryIndex {
 
   traceSession(access: HistoryAccess, sessionId: string): SessionTrace {
     this.live()
-    if (access.kind === 'caller' && sessionId === access.self) {
-      // The caller may inspect its own row even when the index has not recorded it yet.
-    } else this.requireSession(access, sessionId)
+    if (!this.db.isTransaction) return this.readSnapshot(() => this.traceSession(access, sessionId))
+    if (this.session(sessionId) || access.kind !== 'caller' || sessionId !== access.self)
+      this.requireSession(access, sessionId)
     const session = this.session(sessionId)
     const ancestors: LineageNode[] = []
     let parentId = session ? this.parentId(session.sessionId) : null
@@ -411,6 +490,7 @@ export class HistoryIndex {
 
   traceEvent(access: HistoryAccess, sessionId: string, seq: number): EventTrace {
     this.live()
+    if (!this.db.isTransaction) return this.readSnapshot(() => this.traceEvent(access, sessionId, seq))
     this.requireSession(access, sessionId)
     const event = this.event(sessionId, seq)
     if (!event) throw new HistoryIndexError('NOT_FOUND')
@@ -418,60 +498,48 @@ export class HistoryIndex {
       const source = this.event(sessionId, sourceSeq)
       return source ? { kind: 'event' as const, event: source } : { kind: 'unavailable' as const }
     })
-    const citedBy = this.events(sessionId)
-      .filter((item) => item.sources.includes(seq))
-      .slice(0, 20)
+    const citedBy = this.citations(sessionId, seq)
     return { event, sources, citedBy }
   }
 
   private search(request: HistoryQuery, limit: number, offset: number): HistoryPage {
     const phrase = ftsPhrase(request.query)
     if (!phrase || request.query.trim().length > 256) throw new HistoryIndexError('INVALID_QUERY')
-    const visible = visibility(request.access)
-    const minSeq = request.sessionId ? 1 : TITLE_SEQ
-    const params: Array<string | number> = [phrase, minSeq, ...visible.params]
-    let sql = `SELECT e.session_id AS sessionId, e.seq AS seq, e.ts AS ts, e.type AS type, e.text AS text,
-      snippet(docs_fts, 0, '[', ']', '…', 12) AS snippet,
-      s.title AS title, s.workspace AS workspace
-      FROM docs_fts
-      JOIN docs e ON e.rowid = docs_fts.rowid
-      JOIN sessions s ON s.session_id = e.session_id
-      WHERE docs_fts MATCH ? AND e.seq >= ? AND ${visible.sql}`
-    sql += this.eventFilters(request, params)
-    sql += ' ORDER BY bm25(docs_fts), length(e.text), e.ts, e.session_id, e.seq LIMIT ?'
-    params.push(HISTORY_FETCH_CAP + 1)
-    let rows: HitRow[]
+    const visible = visibility(request.access, this.viewEpoch !== undefined)
+    const params: Array<string | number> = [phrase, request.sessionId ? 1 : TITLE_SEQ, ...visible.params]
+    const filters = this.eventFilters(request, params)
+    // Materialize FTS auxiliaries in their MATCH context. Pick the first hit per session before
+    // applying the page boundary so a session with many matches cannot crowd out later sessions.
+    let candidates = `SELECT e.session_id AS sessionId, e.seq, e.ts, e.type, substr(e.text,1,160) AS text,
+      snippet(docs_fts, 0, '[', ']', '…', 12) AS snippet, s.title, s.workspace,
+      1+e.derived AS priority, (length(e.text)-length(highlight(docs_fts,0,'[',']'))) AS score, length(e.text) AS width FROM docs_fts
+      JOIN docs e ON e.rowid=docs_fts.rowid JOIN sessions s ON s.session_id=e.session_id
+      WHERE docs_fts MATCH ? AND e.seq>=? AND ${visible.sql}${filters}`
+    if (!request.sessionId) {
+      params.push(likeContains(request.query.trim()), ...visible.params)
+      candidates += ` UNION ALL SELECT s.session_id, ${TITLE_SEQ}, s.created_at, 'x/history/title',
+        s.title, s.title, s.title, s.workspace, 0, 0, length(s.title) FROM sessions s
+        WHERE s.title LIKE ? ESCAPE '\\' AND ${visible.sql}${this.filters(request, params)}`
+    }
+    const order = 'priority, score, width, ts, sessionId, seq'
+    const grouped = request.sessionId
+      ? 'SELECT * FROM hits'
+      : `SELECT * FROM (SELECT *, row_number() OVER (PARTITION BY sessionId ORDER BY ${order}) AS n FROM hits) WHERE n=1`
     try {
-      rows = this.db.prepare(sql).all(...params) as HitRow[]
+      const rows = this.db
+        .prepare(`WITH hits AS MATERIALIZED (${candidates})
+        SELECT * FROM (${grouped}) ORDER BY ${order} LIMIT ? OFFSET ?`)
+        .all(...params, limit + 1, offset) as HitRow[]
+      return this.page(request, rows.slice(0, limit).map(toItem), limit, offset, rows.length > limit)
     } catch (error) {
       throw searchError(error)
     }
-    let truncated = rows.length > HISTORY_FETCH_CAP
-    // unicode61 treats a CJK title as one token. Also match literal title substrings, through
-    // the same visibility and request filters; event text keeps its existing phrase semantics.
-    if (!request.sessionId) {
-      const titleParams: Array<string | number> = [likeContains(request.query.trim()), ...visible.params]
-      let titleSql = `SELECT s.session_id AS sessionId, ${TITLE_SEQ} AS seq, s.created_at AS ts,
-        'x/history/title' AS type, s.title AS text, s.title AS snippet,
-        s.title AS title, s.workspace AS workspace FROM sessions s
-        WHERE s.title LIKE ? ESCAPE '\\' AND ${visible.sql}`
-      titleSql += this.filters(request, titleParams)
-      titleSql += ' ORDER BY s.created_at, s.session_id LIMIT ?'
-      titleParams.push(HISTORY_FETCH_CAP + 1)
-      const titles = this.db.prepare(titleSql).all(...titleParams) as HitRow[]
-      truncated ||= titles.length > HISTORY_FETCH_CAP
-      rows = groupSessions([...titles, ...rows])
-    }
-    truncated ||= rows.length > HISTORY_FETCH_CAP
-    const capped = truncated ? rows.slice(0, HISTORY_FETCH_CAP) : rows
-    const grouped = request.sessionId ? capped : groupSessions(capped)
-    return this.page(request, grouped.map(toItem), limit, offset, truncated)
   }
 
   private list(request: HistoryQuery, limit: number, offset: number): HistoryPage {
     if (request.title.length > 256 || request.workspace.length > 4096 || request.query.length > 256)
       throw new HistoryIndexError('INVALID_REQUEST')
-    const visible = visibility(request.access)
+    const visible = visibility(request.access, this.viewEpoch !== undefined)
     const params: Array<string | number> = [...visible.params]
     let sql = `SELECT session_id AS sessionId, title, workspace, created_at AS ts
       FROM sessions s WHERE ${visible.sql}`
@@ -494,7 +562,12 @@ export class HistoryIndex {
     }))
     const generation = this.generation()
     const next = more
-      ? encodeCursor({ ...cursorFilters(request), g: generation, o: offset + items.length, n: limit })
+      ? encodeCursor({
+          ...cursorFilters(request, JSON.stringify([this.meta('instance'), this.viewEpoch])),
+          g: generation,
+          o: offset + items.length,
+          n: limit,
+        })
       : undefined
     return { items, ...(next ? { next } : {}), truncated: false, generation }
   }
@@ -538,15 +611,18 @@ export class HistoryIndex {
     items: HistoryItem[],
     limit: number,
     offset: number,
-    truncated: boolean,
+    more: boolean,
   ): HistoryPage {
-    const slice = items.slice(offset, offset + limit)
-    const more = offset + limit < items.length
     const generation = this.generation()
     const next = more
-      ? encodeCursor({ ...cursorFilters(request), g: generation, o: offset + slice.length, n: limit })
+      ? encodeCursor({
+          ...cursorFilters(request, JSON.stringify([this.meta('instance'), this.viewEpoch])),
+          g: generation,
+          o: offset + items.length,
+          n: limit,
+        })
       : undefined
-    return { items: slice, ...(next ? { next } : {}), truncated, generation }
+    return { items, ...(next ? { next } : {}), truncated: false, generation }
   }
 
   private requireSession(access: HistoryAccess, sessionId: string): void {
@@ -601,13 +677,13 @@ export class HistoryIndex {
     return { ...row, truncated: row.truncated === 1, sources: parseSources(row.sources) }
   }
 
-  private events(sessionId: string): StoredEvent[] {
+  private citations(sessionId: string, seq: number): StoredEvent[] {
     const rows = this.db
       .prepare(
         `SELECT session_id AS sessionId, seq, ts, type, text, body, truncated, sources
-         FROM docs WHERE session_id = ? AND seq >= 1 ORDER BY seq`,
+         FROM docs WHERE session_id = ? AND seq >= 1 AND ? IN (SELECT value FROM json_each(sources)) ORDER BY seq LIMIT 20`,
       )
-      .all(sessionId) as Array<{
+      .all(sessionId, seq) as Array<{
       sessionId: string
       seq: number
       ts: string
@@ -658,58 +734,32 @@ export class HistoryIndex {
   }
 }
 
-function visibility(access: HistoryAccess): { sql: string; params: string[] } {
+function visibility(access: HistoryAccess, scoped: boolean): { sql: string; params: string[] } {
+  if (scoped) {
+    return access.kind === 'local' && access.workspaces
+      ? {
+          sql: 's.workspace IN (SELECT value FROM json_each(?))',
+          params: [JSON.stringify(access.workspaces)],
+        }
+      : { sql: '1', params: [] }
+  }
+  const legacy = (alias: string) =>
+    `json_extract(${alias}.basis,'$.format')=1 AND json_type(${alias}.basis,'$.incarnation')='text' AND length(json_extract(${alias}.basis,'$.incarnation'))>0
+    AND EXISTS (SELECT 1 FROM temp.legacy_instances i WHERE i.session_key=${alias}.session_id AND i.incarnation=json_extract(${alias}.basis,'$.incarnation'))
+    AND EXISTS (SELECT 1 FROM main.docs start WHERE start.session_id=${alias}.session_id AND start.seq=coalesce(json_extract(${alias}.basis,'$.boundary'),0)+1
+      AND start.type='session/start' AND start.event_id=json_extract(${alias}.basis,'$.incarnation'))`
   if (access.kind === 'local') {
     return {
-      sql: '(s.principal IS NULL OR s.principal = ?)',
-      params: [access.principal],
+      sql:
+        `(s.principal IS NULL OR s.principal = ?) AND ${legacy('s')}` +
+        (access.workspaces ? ' AND s.workspace IN (SELECT value FROM json_each(?))' : ''),
+      params: [access.principal, ...(access.workspaces ? [JSON.stringify(access.workspaces)] : [])],
     }
   }
   return {
-    sql: `(s.session_id = ? OR (? <> '' AND s.workspace = ? AND (s.principal IS NULL OR s.principal = ?)))`,
-    params: [access.self, access.workspace, access.workspace, access.principal],
+    sql: `${legacy('s')} AND EXISTS (SELECT 1 FROM sessions v WHERE v.session_id=? AND ${legacy('v')}) AND (s.session_id = ? OR (? <> '' AND s.workspace = ? AND (s.principal IS NULL OR s.principal = ?)))`,
+    params: [access.self, access.self, access.workspace, access.workspace, access.principal],
   }
-}
-
-function cursorFilters(request: HistoryQuery): Omit<HistoryCursor, 'g' | 'o' | 'n'> {
-  if (request.kind === 'recall') throw new HistoryIndexError('INVALID_CURSOR')
-  return {
-    kind: request.kind,
-    q: request.query,
-    title: request.title,
-    workspace: request.workspace,
-    ...(request.workspaceMatch === 'contains' ? { workspaceMatch: 'contains' as const } : {}),
-    sessionId: request.sessionId,
-  }
-}
-
-function cursorMatches(
-  cursor: HistoryCursor,
-  generation: number,
-  filters: Omit<HistoryCursor, 'g' | 'o' | 'n'>,
-  limit: number,
-): boolean {
-  return (
-    cursor.g === generation &&
-    cursor.n === limit &&
-    cursor.kind === filters.kind &&
-    cursor.q === filters.q &&
-    cursor.title === filters.title &&
-    cursor.workspace === filters.workspace &&
-    (cursor.workspaceMatch ?? 'exact') === (filters.workspaceMatch ?? 'exact') &&
-    cursor.sessionId === filters.sessionId
-  )
-}
-
-function groupSessions(rows: HitRow[]): HitRow[] {
-  const seen = new Set<string>()
-  const out: HitRow[] = []
-  for (const row of rows) {
-    if (seen.has(row.sessionId)) continue
-    seen.add(row.sessionId)
-    out.push(row)
-  }
-  return out
 }
 
 function toItem(row: HitRow): HistoryItem {

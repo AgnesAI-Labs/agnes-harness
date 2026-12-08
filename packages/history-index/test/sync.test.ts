@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { historyIndexPath, openHistoryIndex as openPublicIndex } from '../src/index.js'
 import * as ledgerSource from '../src/ledger.js'
 import { HistoryIndex, openHistoryIndex } from '../src/store.js'
 
@@ -42,6 +43,17 @@ function ledger(dir: string) {
         key,
         parent,
         `2026-02-01T00:00:00Z#${key}`,
+      )
+      insert.run(
+        key,
+        1,
+        't',
+        key + ':start',
+        'session/start',
+        'system',
+        'trusted',
+        null,
+        JSON.stringify({ key }),
       )
     },
     say(key: string, text: string, sources?: number[], id?: string) {
@@ -228,12 +240,12 @@ describe('incremental history sync', () => {
     first.sync(dir)
     expect(second.sync(dir).synced).toBe(false)
     const counted = dump(path)
-    expect(counted.docs.filter((doc) => doc.session_id === 'long' && Number(doc.seq) >= 1)).toHaveLength(4511)
+    expect(counted.docs.filter((doc) => doc.session_id === 'long' && Number(doc.seq) >= 1)).toHaveLength(4512)
     expectFresh(dir, path)
     book.close()
   })
 
-  it('backfills legacy v4 rows in bounded batches and resets only CJK on tokenizer changes', () => {
+  it('backfills legacy rows in bounded batches and resets only CJK on tokenizer changes', () => {
     const dir = tempDir()
     const path = join(dir, 'history-index.db')
     const book = ledger(dir)
@@ -261,14 +273,20 @@ describe('incremental history sync', () => {
     expect(index.query({ ...request, query: 'kestrel' }).items.length).toBeGreaterThan(0)
     book.say('a', '今日通车计划')
     index.sync(dir)
-    expect(index.query(request)).toMatchObject({ items: [{ sessionId: 'a', seq: 1 }], partial: true })
+    expect(index.query(request)).toMatchObject({ items: [{ sessionId: 'a', seq: 2 }], partial: true })
     expect(index.query({ ...request, query: '通车' })).toMatchObject({
-      items: [{ seq: 2013 }],
+      items: [{ seq: 2014 }],
       partial: true,
     })
     expect(index.query({ ...request, query: '高原' }).items).toEqual([])
     expect(
-      Number(db.prepare("SELECT value FROM meta WHERE key='cjk_backfill_rowid'").get()?.value),
+      Number(
+        db
+          .prepare(
+            "SELECT count(*) AS n FROM docs WHERE seq>=1 AND rowid <= (SELECT CAST(value AS INTEGER) FROM meta WHERE key='cjk_backfill_rowid')",
+          )
+          .get()?.n,
+      ),
     ).toBeLessThanOrEqual(2000)
     for (let i = 0; i < 20 && index.query(request).partial; i++) index.sync(dir)
     expect(index.query(request).partial).toBeUndefined()
@@ -276,7 +294,7 @@ describe('incremental history sync', () => {
     expect(
       db.prepare('SELECT rowid FROM docs_cjk WHERE rowid IN (SELECT rowid FROM docs WHERE seq<1)').all(),
     ).toEqual([])
-    expect(index.query({ ...request, query: '高原' }).items).toMatchObject([{ seq: 2012 }])
+    expect(index.query({ ...request, query: '高原' }).items).toMatchObject([{ seq: 2013 }])
     expect(index.query({ ...request, kind: 'search', sessionId: 'a', query: '高原' }).items).toEqual([])
     expect(dump(path).docs.slice(0, -1)).toEqual(before.docs)
     const current = dump(path)
@@ -285,11 +303,11 @@ describe('incremental history sync', () => {
     expect(index.query(request).partial).toBe(true)
     expect(index.query({ ...request, query: '高原' }).items).toEqual([])
     expect(dump(path)).toEqual(current)
-    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 4 })
+    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 5 })
     book.close()
   })
 
-  it('keeps an indexed session without ledger rows while a side table still names it, like a fresh build', () => {
+  it('drops the title document after ledger deletion while a side table still names the session, like a fresh build', () => {
     const dir = tempDir()
     const book = ledger(dir)
     const tables = side(dir)
@@ -305,7 +323,7 @@ describe('incremental history sync', () => {
       dump(path)
         .docs.filter((doc) => doc.session_id === 'kept')
         .map((doc) => doc.seq),
-    ).toEqual([-1])
+    ).toEqual([])
     expectFresh(dir, path)
     book.close()
     tables.close()
@@ -380,6 +398,8 @@ describe('incremental history sync', () => {
 it('rejects the other index generation before rebuilding any tables', () => {
   const dir = tempDir()
   const path = HistoryIndex.v2Path(dir)
+  expect(historyIndexPath(dir)).toBe(path)
+  openPublicIndex(historyIndexPath(dir)).close()
   HistoryIndex.openV2(dir).close()
   const db = new DatabaseSync(path)
   db.exec("INSERT INTO meta(key,value) VALUES ('sentinel','preserved')")
@@ -387,6 +407,61 @@ it('rejects the other index generation before rebuilding any tables', () => {
   expect(() => openHistoryIndex(path)).toThrow(expect.objectContaining({ code: 'INDEX' }))
   expect(db.prepare("SELECT value FROM meta WHERE key='sentinel'").get()?.value).toBe('preserved')
   expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(1)
+  db.exec('PRAGMA user_version=6')
+  expect(() => HistoryIndex.openV2(dir)).toThrow(expect.objectContaining({ code: 'INDEX' }))
+  expect(db.prepare("SELECT value FROM meta WHERE key='sentinel'").get()?.value).toBe('preserved')
+  expect(db.prepare('PRAGMA application_id').get()?.application_id).not.toBe(0x41474832)
+  expect(path).not.toBe(join(dir, 'history-index-v2', 'index.db'))
   db.close()
   openHistoryIndex(join(dir, 'history-index.db')).close()
+})
+
+it('invalidates a directory cursor captured between 500-row writer commits', () => {
+  const dir = tempDir()
+  const book = ledger(dir)
+  const tables = side(dir)
+  for (const key of ['left', 'right']) {
+    book.session(key)
+    book.say(key, 'first')
+    tables.workspace(key, '/w')
+    tables.owner(key, 'owner')
+  }
+  const path = join(dir, 'history-index.db')
+  const writer = open(path)
+  writer.sync(dir)
+  const reader = open(path)
+  const query = {
+    kind: 'list',
+    access: { kind: 'local', principal: 'owner' },
+    query: '',
+    title: '',
+    workspace: '/w',
+    sessionId: '',
+    omitSelf: false,
+    limit: 1,
+  } as const
+  const openReal = ledgerSource.openLedger
+  let middle: ReturnType<typeof writer.query> | undefined
+  const observe = vi.spyOn(ledgerSource, 'openLedger').mockImplementation((root) => {
+    const book = openReal(root)
+    if (!book) return book
+    return {
+      ...book,
+      events(key, after, limit) {
+        if (after >= 500 && !middle) middle = reader.query(query)
+        return book.events(key, after, limit)
+      },
+    }
+  })
+  try {
+    book.many('left', 1200)
+    writer.sync(dir)
+    if (!middle?.next) throw new Error('missing page between commits')
+    expect(reader.query(query).generation).toBeGreaterThan(middle.generation)
+    expect(() => reader.query({ ...query, cursor: middle!.next! })).toThrow(/out of date/)
+  } finally {
+    observe.mockRestore()
+    book.close()
+    tables.close()
+  }
 })
