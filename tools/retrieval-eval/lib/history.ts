@@ -105,26 +105,36 @@ export function historyRecaller(dataDir: string) {
     index.sync(dataDir)
     return index
   }
+  const find = (
+    kind: 'recall' | 'search',
+    caller: { session: string; workspace: string },
+    query: string,
+    limit: number,
+  ): HistoryPage => {
+    const live = ready()
+    return live.query({
+      access: {
+        kind: 'caller',
+        self: caller.session,
+        workspace: caller.workspace,
+        principal: live.principalOf(caller.session),
+      },
+      kind,
+      query,
+      title: '',
+      workspace: '',
+      sessionId: '',
+      omitSelf: true,
+      limit,
+    })
+  }
   return {
     indexPath: join(dataDir, 'history-index.db'),
-    recall(caller: { session: string; workspace: string }, query: string, limit = 8): HistoryPage {
-      const live = ready()
-      return live.query({
-        access: {
-          kind: 'caller',
-          self: caller.session,
-          workspace: caller.workspace,
-          principal: live.principalOf(caller.session),
-        },
-        kind: 'recall',
-        query,
-        title: '',
-        workspace: '',
-        sessionId: '',
-        omitSelf: true,
-        limit,
-      })
-    },
+    recall: (caller: { session: string; workspace: string }, query: string, limit = 8) =>
+      find('recall', caller, query, limit),
+    /** `session_search` as runtime.ts:141-143 runs it: the literal search, limit 20. */
+    search: (caller: { session: string; workspace: string }, query: string) =>
+      find('search', caller, query, 20),
     /** Query without syncing first, to see what the index alone holds. */
     queryOnly(caller: { session: string; workspace: string }, query: string, limit = 8): HistoryPage {
       index ??= openHistoryIndex(join(dataDir, 'history-index.db'))

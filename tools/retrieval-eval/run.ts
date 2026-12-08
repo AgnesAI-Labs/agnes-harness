@@ -1,12 +1,18 @@
 /**
- * #23 retrieval evaluation. No model calls. Every run builds its indexes in fresh temp directories.
+ * Retrieval evaluation. No model calls. Every run builds its indexes in fresh temp directories.
  *
- *   node --import tsx tools/retrieval-eval/run.ts --arm A --out <dir> [--data <scifact-dir>] [--only scifact,zh,lifecycle]
+ *   node --import tsx tools/retrieval-eval/run.ts --arm A|B --out <dir> [--peer <other arm's out>]
+ *        [--data <scifact-dir>] [--only scifact,zh,lifecycle,full,sources,cross]
  *
- * --arm A  develop as it is: SciFact arms R, A, A-noalias, A-mem, A-hist; Chinese set; TC-23-02..05.
- *          SciFact arms KB, KB-chunks, KB-revised run when the checkout has the knowledge plugin
- *          (lib/kb.ts); otherwise they are reported unavailable and not scored.
- * --arm B  the same, plus SciFact arm B (the fix branch's source index) paired with A.
+ * --arm    only labels the run: both arms run the same cases with the code of the checkout the tool sits in.
+ *          SciFact arms R, A, A-noalias, A-noporter, A-mem (50 and all 300 test queries), A-hist; the
+ *          knowledge arms KB, KB-chunks, KB-revised when the checkout has the knowledge plugin (lib/kb.ts),
+ *          else unavailable and not scored. Timings: one warm-up pass, then every query 20 times.
+ * full     complete outputs compared byte for byte by compare.ts (`<out>/full/`): kernel SciFact hits,
+ *          the isolated-Han queries, `session_search` pages.
+ * sources  file and web sources through the knowledge plugin (lib/sources.ts); untested without it.
+ * cross    leaves this code's memory and history indexes in `<out>/artifacts/`; with --peer, opens the
+ *          peer's indexes with this code (memory upgrade, history upgrade or refusal).
  * --data   SciFact files (corpus.jsonl, queries.jsonl, qrels/test.tsv); default ~/.cache/agh-retrieval-eval/scifact.
  *          Missing files are downloaded from the pinned revision and checked against manifests/scifact.json.
  * --python Python with ranx==0.3.21; default <data>/../venv/bin/python, or AGH_RETRIEVAL_EVAL_PYTHON.
@@ -16,7 +22,9 @@ import { existsSync, mkdirSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
-import { environment, TOOL_ROOT, writeJson } from './lib/common.js'
+import { type Check, environment, TOOL_ROOT, writeJson } from './lib/common.js'
+import { peerCases, writeArtifacts } from './lib/cross.js'
+import { historySearchPages, kernelIsolatedHan, writeFull } from './lib/full.js'
 import { knowledgeArms } from './lib/kb.js'
 import { runLifecycle } from './lib/lifecycle.js'
 import {
@@ -24,21 +32,22 @@ import {
   armA,
   armAHist,
   armAMem,
-  armB,
   armR,
   fetchSciFact,
   loadSciFact,
   manifest,
 } from './lib/scifact.js'
+import { loadSources, runSources } from './lib/sources.js'
 import { runChinese } from './lib/zh.js'
 
 const { values } = parseArgs({
   options: {
     arm: { type: 'string', default: 'A' },
     out: { type: 'string' },
+    peer: { type: 'string' },
     data: { type: 'string', default: join(homedir(), '.cache', 'agh-retrieval-eval', 'scifact') },
     python: { type: 'string' },
-    only: { type: 'string', default: 'scifact,zh,lifecycle' },
+    only: { type: 'string', default: 'scifact,zh,lifecycle,full,sources,cross' },
     'no-fetch': { type: 'boolean', default: false },
   },
 })
@@ -46,6 +55,8 @@ const arm = values.arm?.toUpperCase()
 if (arm !== 'A' && arm !== 'B') throw new Error('--arm must be A or B')
 if (!values.out) throw new Error('--out <dir> is required')
 const out = resolve(values.out)
+const peer = values.peer ? resolve(values.peer) : undefined
+if (peer && !existsSync(join(peer, 'environment.json'))) throw new Error(`--peer ${peer} is not a run output`)
 const data = resolve(values.data ?? '')
 const python =
   values.python ?? process.env.AGH_RETRIEVAL_EVAL_PYTHON ?? join(data, '..', 'venv', 'bin', 'python')
@@ -54,29 +65,32 @@ mkdirSync(out, { recursive: true })
 const env = environment(arm)
 writeJson(join(out, 'environment.json'), env)
 console.log(`arm ${arm} at ${env.commit} (${env.branch}); node ${env.node}, ICU ${env.icu}; out ${out}`)
+const report = (checks: readonly Check[]) => {
+  for (const c of checks)
+    console.log(
+      `${c.untested ? 'UNTESTED' : c.pass === null ? 'INFO' : c.pass ? 'PASS' : 'FAIL'} ${c.id} ${c.observed}`,
+    )
+}
 
 if (parts.has('scifact')) {
   if (!values['no-fetch']) await fetchSciFact(data)
   const loaded = loadSciFact(data)
   if (loaded.status !== 'ok') throw new Error(`SciFact input: ${loaded.reason}`)
-  const { corpus, queries } = loaded
+  const { corpus, queries, testQueries } = loaded
   const arms: Record<string, ArmRun> = {}
   const step = (name: string, run: () => ArmRun) => {
     console.log(`scifact arm ${name} …`)
     arms[name] = run()
   }
   step('R', () => armR(corpus, queries))
-  step('A', () => armA(corpus, queries))
+  step('A', () => armA(corpus, queries, 'default', (rows) => writeFull(out, 'kernel-scifact', rows)))
   step('A-noalias', () => armA(corpus, queries, 'noalias'))
   step('A-noporter', () => armA(corpus, queries, 'noporter'))
   step('A-mem', () => armAMem(corpus, queries))
+  step('A-mem-300', () => armAMem(corpus, testQueries))
   step('A-hist', () => armAHist(corpus, queries))
   console.log('scifact knowledge arms …')
   Object.assign(arms, await knowledgeArms(corpus, queries))
-  if (arm === 'B') {
-    console.log('scifact arm B …')
-    arms.B = await armB(corpus, queries)
-  }
   // Fault injection: a missing corpus directory must be an env_failure, never a zero score.
   const missing = loadSciFact(join(tmpdir(), 'agh-retrieval-eval-no-such-corpus'))
   const pairs = [
@@ -89,7 +103,6 @@ if (parts.has('scifact')) {
     ['KB', 'KB-chunks'],
     ['KB', 'A'],
     ['KB-revised', 'KB'],
-    ...(arm === 'B' ? [['B', 'A']] : []),
   ]
   const rankingsPath = join(out, 'scifact-rankings.json')
   writeJson(rankingsPath, {
@@ -98,6 +111,7 @@ if (parts.has('scifact')) {
       hashes: loaded.hashes,
       corpusDocs: corpus.length,
       queries: queries.length,
+      testQueries: testQueries.length,
     },
     // Only the failure code is kept: the probed path is machine-specific.
     envFailureInjection:
@@ -138,9 +152,31 @@ if (parts.has('zh')) {
 }
 
 if (parts.has('lifecycle')) {
-  console.log('lifecycle TC-23-03/04/05 …')
+  console.log('lifecycle: incremental, deletion and access, rebuilds, freshness …')
   const checks = await runLifecycle()
   writeJson(join(out, 'lifecycle.json'), checks)
-  for (const c of checks)
-    console.log(`${c.pass === null ? 'INFO' : c.pass ? 'PASS' : 'FAIL'} ${c.id} ${c.observed}`)
+  report(checks)
+}
+
+if (parts.has('full')) {
+  console.log('full outputs: isolated-Han kernel queries, session_search pages …')
+  const checks = kernelIsolatedHan(out)
+  historySearchPages(out)
+  writeJson(join(out, 'kernel.json'), checks)
+  report(checks)
+}
+
+if (parts.has('sources')) {
+  console.log('knowledge sources: files and web pages …')
+  const { checks, rows } = await runSources()
+  writeJson(join(out, 'sources.json'), { fixtures: loadSources().sha256, checks, rows })
+  report(checks)
+}
+
+if (parts.has('cross')) {
+  console.log('cross-arm: indexes for the peer run …')
+  await writeArtifacts(out)
+  const checks = peer ? await peerCases(peer) : []
+  writeJson(join(out, 'cross.json'), { peer: peer ?? null, checks })
+  report(checks)
 }

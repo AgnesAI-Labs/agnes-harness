@@ -64,6 +64,8 @@ export type Check = {
   expected: string
   observed: string
   evidence?: unknown
+  /** Set when the case could not run on this checkout; it is not scored (never counted as 0). */
+  untested?: string
 }
 
 export function check(
@@ -79,3 +81,13 @@ export function check(
 }
 
 export const codeOf = (error: unknown) => String((error as { code?: string }).code ?? error)
+
+export const untested = (tc: string, id: string, title: string, expected: string, reason: string): Check => ({
+  id,
+  tc,
+  title,
+  pass: null,
+  expected,
+  observed: `untested: ${reason}`,
+  untested: reason,
+})

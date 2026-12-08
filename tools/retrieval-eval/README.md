@@ -1,6 +1,6 @@
 # #23 检索内核评测（TC-23-01 ~ 05 复跑手册）
 
-给测试团队复跑 #23 基线（arm A = develop bb4b55ad6）或修复分支（arm B）用。基线报告：飞书《Baseline评测报告_#23_检索内核与知识来源接入》。
+给测试团队复跑检索内核的 A/B 复测用：arm A = develop `94e65de5c`，arm B = 修复分支（含知识库插件的产品分支）。两臂用同一版评测工具（本目录），在同一台机器上跑。
 
 - 检索是确定性的，不调模型，不需要 Key；每项跑一遍即可。
 - 每次运行的库都建在新的临时目录里，用完删除，不碰 `~/.agh`。
@@ -16,40 +16,61 @@ uv pip install --python ~/.cache/agh-retrieval-eval/venv/bin/python ranx==0.3.21
 
 数据：SciFact 用 Hugging Face `mteb/scifact`（revision cf10ab6856b15b0e670ef8ae5dae4e266c12d035）。缺文件时脚本自动下载到 `~/.cache/agh-retrieval-eval/scifact` 并核对 sha256（`manifests/scifact.json`）。50 题 id 固定在 `manifests/scifact-50-query-ids.json`。中文集自建 30 题（记忆 15、历史会话 15）：`manifests/zh-corpus.json`、`manifests/zh-queries.jsonl`。
 
-## 2. 命令
+## 2. 复测步骤
+
+评测工具只在评测分支上。两个检出各放一份同版本的工具，再各自按第 1 节装依赖、编译原生模块：
 
 ```sh
-# 全部（SciFact + 中文集 + 生命周期用例）
-mise exec -- node --import tsx tools/retrieval-eval/run.ts --arm A --out <输出目录>
-# 修复分支：多跑 SciFact 臂 B（新统一检索内核），与 A 成对比较
-mise exec -- node --import tsx tools/retrieval-eval/run.ts --arm B --out <输出目录>
-# 可选：--only scifact,zh,lifecycle   --data <SciFact 目录>   --python <带 ranx 的 Python>
+rsync -a --delete <评测分支检出>/tools/retrieval-eval/ <A 或 B 检出>/tools/retrieval-eval/
 ```
 
-develop 上没有臂 B 的导出，`--arm B` 在 develop 上会把臂 B 记为 unavailable、不计分。
+`--arm` 只是标签：两臂跑同一组用例，用的是工具所在检出的产品代码。B 臂的知识库用例（SciFact 臂 KB、来源用例）从该检出加载知识库插件；A 臂没有插件，这些项记为 unavailable / untested，不计 0 分。
+
+```sh
+# 1) A 臂（develop 94e65de5c 检出里）：全部用例，并留下给 B 用的索引（<A>/artifacts/）
+mise exec -- node --import tsx tools/retrieval-eval/run.ts --arm A --out <A>
+# 2) B 臂（修复分支检出里）：全部用例；--peer 让 B 的代码打开 A 建的记忆索引和 v4 历史索引
+mise exec -- node --import tsx tools/retrieval-eval/run.ts --arm B --out <B> --peer <A>
+# 3) A 臂代码打开 B 建的 v5 历史索引（一次性，只跑 cross）
+mise exec -- node --import tsx tools/retrieval-eval/run.ts --arm A --out <A> --peer <B> --only cross
+# 4) 比较（任一检出）：逐行打印验收表的 PASS / FAIL / INFO / UNTESTED，并写 <B>/compare.json
+mise exec -- node --import tsx tools/retrieval-eval/compare.ts --a <A> --b <B>
+# 可选：--only scifact,zh,lifecycle,full,sources,cross   --data <SciFact 目录>   --python <带 ranx 的 Python>
+#       compare.ts --baseline <校准基线目录>（默认 reports/raw-A）  --out <文件>
+```
+
+校准：`compare.ts` 先比 A 臂的 SciFact 逐题前 20 和中文逐题名次与 `reports/raw-A` 是否一致（"Calibration" 行），不一致时后面的比较不可信。
+
+在本机整套约 1.5 分钟（A 臂），不调模型、不需要 Key。
 
 ## 3. 产出
 
 `<输出目录>/`：
 
-- `scifact-rankings.json`：每臂每题前 20 名、耗时、别名触发；
-- `scifact-scored.json`：每臂每题 nDCG@10、Recall@10、Recall@100、MRR 及配对区间（`score.py`，ranx 官方实现）；
-- `zh-results.json`：中文集每题名次与前 5 条；
-- `lifecycle.json`：TC-23-03/04/05 每条用例的判定；
-- `environment.json`：产品提交、`packages/` 是否干净、Node / SQLite 版本。
+- `scifact-rankings.json`：每臂每题前 20 名、耗时（先预热一遍，再整组重复 20 遍，p50/p95 取全部样本）、别名触发；A-hist 的 `extra.singleChar` 是单字耗时探针（10 条罕见字、10 条各 8 个常见字，在 A-hist 库上经真实可见性条件跑）；
+- `scifact-scored.json`：每臂每题 nDCG@10、Recall@10、Recall@20、MRR 及同一次运行内的配对区间（`score.py`，ranx 官方实现）；臂 `A-mem-300` 是记忆路径跑 test 集全部 300 题；
+- `zh-results.json`：中文集每题名次与前 5 条（记忆题经记忆 provider，历史题经 `session_recall`）；
+- `lifecycle.json`：增量、删除与权限、重建（含 G10 `last_rebuild` 原因）、G12 新鲜度（含 WAL 重用、侧表原地改主体，各 20 次）、内核 `where` 挤占；
+- `kernel.json`：4,096 字符、2,048 个孤立单字查询不报错；
+- `full/`：两臂逐字节比较的完整输出——`kernel-scifact.jsonl`（SciFact A 50 题 `search()` 的全部命中：id、doc、ord、行号、text、fingerprint、score）、`kernel-isolated-han.jsonl`（超过 8 个孤立单字的 3 条查询）、`history-search.jsonl`（15 道历史题和 10 个历史探针的 `session_search` 完整页）；
+- `sources.json`：知识来源用例（`lib/sources.ts`，夹具 `manifests/sources.json`：20 篇中文文件、15 个离线 HTML、文件 5 题、网页 5 题），经插件自己的 `importSource` 导入（网页导入的 `fetchPublic` 换成返回离线 HTML 的实现）；插件不在时每项 `untested: knowledge plugin not present`；
+- `cross.json` 与 `artifacts/`：本次代码建的记忆索引和历史索引；带 `--peer` 时用本次代码打开对方的索引（记忆旧索引升级后与新建索引的块相同、之后 60 次召回 0 次提交；B 打开 A 的 v4 历史库升级后前 10 与新建库一致；A 打开 B 的 v5 历史库报 `INDEX`、不删表）；
+- `compare.json`（`compare.ts` 写在 B 的目录里）：验收表每行判定、各臂 B − A 的配对 bootstrap（10,000 次，固定种子，95% 区间）、逐条用例和逐题对照、`full/` 逐文件是否相同；
+- `environment.json`：产品提交、`packages/` 是否干净、Node / ICU / SQLite 版本。
 
-## 4. 结果与 TC 的对应
+## 4. 结果与用例的对应
 
-| TC | 运行部分 | 代码 | 看什么 |
-| --- | --- | --- | --- |
-| TC-23-01 召回基线 | `scifact`：50 题，臂 R / A / A-noalias / A-noporter / A-mem / A-hist（`--arm B` 加臂 B） | `lib/scifact.ts`、`score.py` | nDCG@10、Recall@10、MRR，P50/P95 延迟，bootstrap 配对区间；B 与 A 同 top-k 成对比较 |
-| TC-23-02 中文检索 | `zh`：30 题（记忆 15、历史 15），经产品的记忆召回与 `session_recall` 路径 | `lib/zh.ts`、`lib/memory.ts`、`lib/history.ts` | 名次与 Hit@5 / Hit@10；中文单独达标 |
-| TC-23-03 增量更新 | `lifecycle` | `lib/lifecycle.ts` | 新增后立刻可查 |
-| TC-23-04 删除与权限 | `lifecycle` | `lib/lifecycle.ts` | 删除后残留召回数、未授权命中数（硬失败） |
-| TC-23-05 索引版本变化 → 重建（arm A 口径） | `lifecycle` | `lib/rebuild.ts` | 重建前后结果一致率；向量模型切换等 arm B 有实现后再测 |
+| 部分 | 代码 | 看什么 |
+| --- | --- | --- |
+| `scifact` | `lib/scifact.ts`、`lib/kb.ts`、`score.py` | 臂 R / A / A-noalias / A-noporter / A-mem / A-mem-300 / A-hist，知识库臂 KB / KB-chunks / KB-revised；nDCG@10、Recall@10、MRR，重复采样的 P50/P95 |
+| `zh` | `lib/zh.ts`、`lib/memory.ts`、`lib/history.ts` | 中文 30 题与探针的名次、Hit@5 |
+| `lifecycle` | `lib/lifecycle.ts`、`lib/rebuild.ts`、`lib/freshness.ts`、`lib/full.ts` | 增量、删除、权限（泄漏一票否决），重建记录，新鲜度，`where` 挤占 |
+| `full` | `lib/full.ts` | 两臂逐字节相同 |
+| `sources` | `lib/sources.ts`、`lib/kb.ts` | 文件 / 网页 Hit@5、导入后首查、删除、其他主体、挤占、派生索引重建 |
+| `cross` | `lib/cross.ts` | 跨臂打开索引 |
 
-文件、网页快照来源只在 arm B 验收；arm A 不因没有这些来源记 0 分。
+G11（`memory_recall` 查询长度）的判定看 host 测试，本工具只记录直接调 provider 的现状；历史升级并发、交错同步、侧表读取失败看单元测试。
 
 ## 5. 已有基线数据
 
-`reports/raw-A/`：2026-12-05 arm A 原始结果；`reports/baseline-23.md` 为当时的分项报告。
+`reports/raw-A/`：2026-12-05 arm A 原始结果（校准基线）；`reports/baseline-23.md` 为当时的分项报告。

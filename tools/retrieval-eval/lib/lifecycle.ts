@@ -1,6 +1,8 @@
 import { mkdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { type Check, check, freshDir, round } from './common.js'
+import { freshnessCases } from './freshness.js'
+import { kernelWhereCrowding } from './full.js'
 import { historyRecaller, openLedger } from './history.js'
 import { memoryHits, openMemoryFixture } from './memory.js'
 import { queryEdges, tc05History, tc05KernelInterrupt, tc05Memory } from './rebuild.js'
@@ -431,6 +433,8 @@ export async function runLifecycle(): Promise<Check[]> {
   await step('TC-23-04', () => tc04Memory(out))
   await step('TC-23-04', () => tc04History(out))
   await step('TC-23-04', () => tc04RapidDelete(out))
+  await step('freshness', () => freshnessCases(out))
+  await step('kernel', () => out.push(...kernelWhereCrowding()))
   await step('TC-23-05', () => tc05Memory(out))
   await step('TC-23-05', () => tc05KernelInterrupt(out))
   await step('TC-23-05', () => tc05History(out))

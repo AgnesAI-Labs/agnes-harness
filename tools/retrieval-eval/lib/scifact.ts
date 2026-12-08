@@ -32,6 +32,9 @@ export type ArmRun = {
   diskBytes?: number
   p50LatencyMs?: number
   p95LatencyMs?: number
+  /** Timed calls behind p50/p95: one warm-up pass, then every query `REPEATS` times. */
+  samples?: number
+  unstable?: string[]
   rankings: Record<string, string[]>
   perQuery?: Record<string, unknown>
   extra?: Record<string, unknown>
@@ -64,7 +67,15 @@ const jsonl = <T>(bytes: Buffer): T[] =>
 
 export type Loaded =
   | { status: 'env_failure'; reason: string }
-  | { status: 'ok'; corpus: Doc[]; queries: Query[]; qrels: Buffer; hashes: Record<string, string> }
+  | {
+      status: 'ok'
+      corpus: Doc[]
+      queries: Query[]
+      /** Every query of the test split (qrels/test.tsv), in id order: the memory path runs all of them. */
+      testQueries: Query[]
+      qrels: Buffer
+      hashes: Record<string, string>
+    }
 
 /** Verify every pinned hash and the frozen 50-id list; a missing or changed input is an env_failure. */
 export function loadSciFact(dir: string): Loaded {
@@ -99,29 +110,65 @@ export function loadSciFact(dir: string): Loaded {
   )
   const missing = ids.filter((id) => !text.has(id))
   if (missing.length) return { status: 'env_failure', reason: `ENV_QUERY_MISSING: ${missing.join(',')}` }
+  const qrels = bytes['qrels/test.tsv'] ?? Buffer.alloc(0)
+  const testIds = [
+    ...new Set(
+      qrels
+        .toString('utf8')
+        .split('\n')
+        .slice(1)
+        .map((line) => line.split('\t')[0]?.trim() ?? '')
+        .filter(Boolean),
+    ),
+  ].sort((a, b) => Number(a) - Number(b))
+  const absent = testIds.filter((id) => !text.has(id))
+  if (absent.length) return { status: 'env_failure', reason: `ENV_QUERY_MISSING: ${absent.join(',')}` }
   return {
     status: 'ok',
     corpus,
     queries: ids.map((id) => ({ id, text: text.get(id) ?? '' })),
-    qrels: bytes['qrels/test.tsv'] ?? Buffer.alloc(0),
+    testQueries: testIds.map((id) => ({ id, text: text.get(id) ?? '' })),
+    qrels,
     hashes,
   }
 }
 
-/** Build once, run every query once untimed (warm-up), then once timed. */
+export const REPEATS = 20
+
+/** One untimed pass over the queries (warm-up), then the whole set `REPEATS` times; p50/p95 over all samples. */
+export function samples<T>(queries: readonly T[], run: (q: T) => unknown): number[] {
+  for (const q of queries) run(q)
+  const latencies: number[] = []
+  for (let r = 0; r < REPEATS; r++)
+    for (const q of queries) {
+      const t0 = performance.now()
+      run(q)
+      latencies.push(performance.now() - t0)
+    }
+  return latencies
+}
+
+/**
+ * Rankings from the warm-up pass, then timings as `samples`. A ranking that changes between passes is
+ * reported in `unstable` (retrieval is deterministic, so this stays empty).
+ */
 export function timed(
   queries: readonly Query[],
   run: (q: Query) => string[],
-): Pick<ArmRun, 'rankings' | 'p50LatencyMs' | 'p95LatencyMs'> {
-  for (const q of queries) run(q)
-  const latencies: number[] = []
+): Pick<ArmRun, 'rankings' | 'p50LatencyMs' | 'p95LatencyMs' | 'samples' | 'unstable'> {
   const rankings: Record<string, string[]> = {}
-  for (const q of queries) {
-    const t0 = performance.now()
-    rankings[q.id] = run(q)
-    latencies.push(performance.now() - t0)
+  for (const q of queries) rankings[q.id] = run(q)
+  const unstable = new Set<string>()
+  const latencies = samples(queries, (q) => {
+    if (JSON.stringify(run(q)) !== JSON.stringify(rankings[q.id])) unstable.add(q.id)
+  })
+  return {
+    rankings,
+    p50LatencyMs: percentile(latencies, 0.5),
+    p95LatencyMs: percentile(latencies, 0.95),
+    samples: latencies.length,
+    ...(unstable.size ? { unstable: [...unstable] } : {}),
   }
-  return { rankings, p50LatencyMs: percentile(latencies, 0.5), p95LatencyMs: percentile(latencies, 0.95) }
 }
 
 const TOP = 20
@@ -197,6 +244,8 @@ export function armA(
   corpus: readonly Doc[],
   queries: readonly Query[],
   variant: 'default' | 'noalias' | 'noporter' = 'default',
+  /** Receives every `search()` hit of every query (all fields, not only the top 20 docs). */
+  full?: (rows: { query: string; hits: unknown[] }[]) => void,
 ): ArmRun {
   const noAliases = variant === 'noalias'
   const tmp = freshDir(`a-${variant}`)
@@ -239,6 +288,9 @@ export function armA(
         .search(db, q.text, { aliases, aggregate: true })
         .slice(0, TOP)
         .map((hit) => hit.doc),
+    )
+    full?.(
+      queries.map((q) => ({ query: q.id, hits: lexical.search(db, q.text, { aliases, aggregate: true }) })),
     )
     const perQuery = Object.fromEntries(
       queries.map((q) => [q.id, { aliases: noAliases ? [] : aliasTriggers(q.text) }]),
@@ -314,6 +366,35 @@ export function armAMem(corpus: readonly Doc[], queries: readonly Query[]): ArmR
   }
 }
 
+/** Ten rare Han characters, each a query of its own. */
+export const RARE_CHARS = ['曌', '龘', '爨', '彧', '翀', '犇', '淼', '焱', '垚', '鑫']
+const COMMON =
+  '的一是在不了有和人这中大为上个国我以要他时来用们生到作地于出就分对成会可主发年动同工也能下过子说产种面而方后多定行学法所民得经十三之进着等部度家电力里如水化高自'
+/** Ten queries of eight distinct common Han characters, spaced apart so they form no bigram. */
+export const COMMON_EIGHT = Array.from({ length: 10 }, (_, i) =>
+  [...COMMON.slice(i * 8, i * 8 + 8)].join(' '),
+)
+
+/**
+ * Single-character timing on an index with no Han text, so every row is scanned: the two query groups,
+ * each with one warm-up pass and `REPEATS` timed passes; hits are counted on the warm-up pass.
+ */
+function singleCharProbe(run: (query: string) => { items: unknown[] }) {
+  const group = (queries: readonly string[]) => {
+    let hits = 0
+    for (const q of queries) hits += run(q).items.length
+    const latencies = samples(queries, run)
+    return {
+      queries: queries.length,
+      hits,
+      samples: latencies.length,
+      p50LatencyMs: percentile(latencies, 0.5),
+      p95LatencyMs: percentile(latencies, 0.95),
+    }
+  }
+  return { rare: group(RARE_CHARS), commonEight: group(COMMON_EIGHT) }
+}
+
 /**
  * Arm A-hist: the history-index recall path (`session_recall`): each doc is one user message in its own
  * session of one workspace; the caller is another session there. unicode61 without porter plus the
@@ -343,6 +424,7 @@ export function armAHist(corpus: readonly Doc[], queries: readonly Query[]): Arm
         recaller.sync()
       const buildMs = round(performance.now() - t0, 1)
       const errors: Record<string, string> = {}
+      const singleChar = singleCharProbe((q) => recaller.recall({ session: 'asker', workspace }, q, TOP))
       const result = timed(queries, (q) => {
         try {
           const page = recaller.recall({ session: 'asker', workspace }, q.text, TOP)
@@ -359,73 +441,12 @@ export function armAHist(corpus: readonly Doc[], queries: readonly Query[]): Arm
         buildMs,
         diskBytes: statSync(recaller.indexPath).size,
         ...result,
-        extra: { queryErrors: errors },
+        extra: { queryErrors: errors, singleChar },
       }
     } finally {
       recaller.close()
     }
   } finally {
-    tmp.dispose()
-  }
-}
-
-type SourceIndexLike = {
-  upsertAll(inputs: Iterable<Record<string, unknown>>): number
-  search(query: string, access: { principal: string }, limit?: number): Array<{ origin: string }>
-  close(): void
-}
-
-/**
- * Arm B: the fix branch's source index (plan 2.2: `openSourceIndex` exported from @agnes/lexical-search).
- * On a commit without it the arm is reported unavailable, not scored. Docs are imported as `web`
- * snapshots so no original file is checked on hit; principal null, so every caller sees them.
- */
-export async function armB(corpus: readonly Doc[], queries: readonly Query[]): Promise<ArmRun> {
-  const open = (lexical as unknown as { openSourceIndex?: (path: string) => SourceIndexLike }).openSourceIndex
-  if (typeof open !== 'function')
-    return {
-      status: 'unavailable',
-      note: 'openSourceIndex is not exported by @agnes/lexical-search on this commit',
-      rankings: {},
-    }
-  const tmp = freshDir('b')
-  const path = join(tmp.dir, 'sources.sqlite')
-  const index = open(path)
-  try {
-    const origin = (id: string) => `https://scifact.invalid/doc/${id}`
-    const t0 = performance.now()
-    index.upsertAll(
-      corpus.map((d) => ({
-        kind: 'web',
-        origin: origin(d.id),
-        title: d.title,
-        text: d.text,
-        principal: null,
-        capturedAt: '2026-12-05T00:00:00.000Z',
-      })),
-    )
-    const buildMs = round(performance.now() - t0, 1)
-    const result = timed(queries, (q) => {
-      const seen = new Set<string>()
-      const out: string[] = []
-      for (const hit of index.search(q.text, { principal: 'eval' }, 200)) {
-        const id = hit.origin.slice(origin('').length)
-        if (seen.has(id)) continue
-        seen.add(id)
-        out.push(id)
-        if (out.length === TOP) break
-      }
-      return out
-    })
-    return {
-      status: 'ok',
-      note: 'source index (fix branch): chunked import + principal filter, docs folded from hits, top 20',
-      buildMs,
-      diskBytes: statSync(path).size,
-      ...result,
-    }
-  } finally {
-    index.close()
     tmp.dispose()
   }
 }

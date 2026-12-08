@@ -1,0 +1,224 @@
+{
+  "version": "sources-1",
+  "files": [
+    {
+      "path": "docs/release-process.md",
+      "text": "# 发布流程\n\n每次发布前先在预发布环境完成回归测试，测试负责人在发布单上签字。\n\n正式发布只在周二和周四的晚上九点进行，节假日前一天暂停发布。\n\n发布后半小时内由值班工程师观察错误率，超过千分之五立即回滚。\n"
+    },
+    {
+      "path": "docs/oncall-handbook.md",
+      "text": "# 值班手册\n\n值班周期为一周，周一上午十点交接。\n\n收到一级告警后五分钟内必须在群里确认，十五分钟内给出初步判断。\n\n夜间无法处理时，按升级名单依次电话联系二线负责人。\n"
+    },
+    {
+      "path": "docs/expense-policy.md",
+      "text": "# 差旅报销制度\n\n出差住宿标准：一线城市每晚不超过六百元，其他城市不超过四百元。\n\n报销单须在出差结束后十个工作日内提交，逾期需部门负责人特批。\n\n打车费用只报销晚上十点以后或携带大件设备的行程。\n"
+    },
+    {
+      "path": "docs/db-backup.md",
+      "text": "# 数据库备份\n\n主库每天凌晨两点做全量备份，每小时做一次增量备份。\n\n备份文件保留三十天，异地机房另存一份。\n\n每季度做一次恢复演练，演练结果记录在运维周报里。\n"
+    },
+    {
+      "path": "docs/code-review.md",
+      "text": "# 代码评审规范\n\n每个合并请求至少需要一位非作者的评审人批准。\n\n单个合并请求的改动不宜超过四百行，超过时拆成多个。\n\n评审意见在二十四小时内回复，阻塞性问题用“必须修改”标注。\n"
+    },
+    {
+      "path": "docs/onboarding.md",
+      "text": "# 新人入职\n\n入职第一天领取笔记本电脑和门禁卡，由导师带领熟悉代码仓库。\n\n第一周完成开发环境搭建，并提交一个修改文档错别字的合并请求。\n\n试用期为三个月，第二个月末进行中期面谈。\n"
+    },
+    {
+      "path": "docs/meeting-rooms.txt",
+      "text": "会议室预订说明\n\n大会议室“长江厅”可容纳三十人，需提前一天在日历系统预订。\n小会议室无需审批，单次预订不超过两小时。\n取消预订请至少提前半小时，连续三次爽约将暂停预订权限一周。\n"
+    },
+    {
+      "path": "docs/security-incident.md",
+      "text": "# 安全事件响应\n\n发现疑似数据泄露时，先隔离受影响的服务器，再通知安全负责人。\n\n不要自行删除日志，所有证据由安全团队统一取证。\n\n事件结束后七天内提交复盘报告，说明根因和改进项。\n"
+    },
+    {
+      "path": "docs/log-retention.md",
+      "text": "# 日志保留策略\n\n应用日志在线保留十四天，之后转存到冷存储保留一年。\n\n审计日志不可删除，保留期限为五年。\n\n日志中禁止打印身份证号和银行卡号等敏感字段。\n"
+    },
+    {
+      "path": "docs/rate-limit.md",
+      "text": "# 接口限流\n\n对外开放接口默认每个应用每秒一百次请求。\n\n超出限额返回四二九状态码，并在响应头里给出重试等待秒数。\n\n大客户可申请提高配额，由平台组评估后在配置中心修改。\n"
+    },
+    {
+      "path": "docs/cache-strategy.md",
+      "text": "# 缓存策略\n\n商品详情页缓存五分钟，价格变动时主动失效。\n\n用户会话信息放在分布式缓存里，过期时间为两小时。\n\n缓存击穿时使用互斥锁，只允许一个请求回源。\n"
+    },
+    {
+      "path": "docs/frontend-build.md",
+      "text": "# 前端构建\n\n前端项目使用统一的打包脚本，构建产物上传到静态资源服务器。\n\n构建时间超过十分钟要检查是否误引入了整个图标库。\n\n每次构建会生成体积报告，主包超过五百千字节时流水线告警。\n"
+    },
+    {
+      "path": "docs/test-coverage.md",
+      "text": "# 测试覆盖率\n\n核心模块的单元测试行覆盖率要求不低于百分之八十。\n\n覆盖率下降超过两个百分点的合并请求不能合入。\n\n端到端测试每晚跑一次，失败结果自动发到测试频道。\n"
+    },
+    {
+      "path": "docs/dependency-upgrade.md",
+      "text": "# 依赖升级\n\n第三方依赖每月集中升级一次，由轮值同学负责。\n\n安全漏洞相关的升级不等月度窗口，发现后三天内完成。\n\n大版本升级需要先在分支上跑完整测试，再申请合入。\n"
+    },
+    {
+      "path": "docs/alert-levels.md",
+      "text": "# 告警分级\n\n一级告警：核心交易不可用，影响全部用户，电话通知。\n\n二级告警：部分功能异常或延迟升高，消息通知。\n\n三级告警：资源使用率偏高等潜在风险，工作时间处理即可。\n"
+    },
+    {
+      "path": "docs/secret-rotation.md",
+      "text": "# 密钥轮换\n\n生产环境的数据库口令每九十天轮换一次。\n\n轮换时先发布新口令，确认所有服务切换后再吊销旧口令。\n\n密钥只能存放在密钥管理服务里，不允许写进代码仓库。\n"
+    },
+    {
+      "path": "docs/datacenter-migration.md",
+      "text": "# 机房迁移计划\n\n华东机房计划在第三季度迁移到新园区，分三批进行。\n\n每批迁移前冻结变更四十八小时，迁移窗口选在周六凌晨。\n\n迁移期间保留双写，核对数据一致后再下线旧机房。\n"
+    },
+    {
+      "path": "docs/canary-release.md",
+      "text": "# 灰度发布\n\n新功能先对百分之一的用户开放，观察一天无异常再扩大到百分之十。\n\n灰度期间的开关统一在功能开关平台管理。\n\n全量发布后两周内删除旧代码路径和对应开关。\n"
+    },
+    {
+      "path": "docs/support-tickets.txt",
+      "text": "客服工单处理规范\n\n普通工单在一个工作日内首次回复，紧急工单两小时内回复。\n涉及退款的工单需要财务同事复核。\n客户三次催促仍未解决的工单自动升级到客服主管。\n"
+    },
+    {
+      "path": "docs/procurement.md",
+      "text": "# 采购审批\n\n单笔采购金额五千元以下由部门负责人审批。\n\n五千元到五万元需要财务总监加签。\n\n超过五万元的采购必须走招标流程，至少比较三家供应商。\n"
+    }
+  ],
+  "pages": [
+    {
+      "url": "https://help.example.com/signup",
+      "title": "注册账号",
+      "html": "<!doctype html><html><head><meta charset=\"utf-8\"><title>注册账号</title></head><body><nav>首页 | 帮助中心</nav><main><h1>注册账号</h1><p>使用手机号或邮箱都可以注册账号。</p><p>注册后需要在二十四小时内点击验证邮件里的链接完成激活。</p><p>同一个手机号最多绑定三个账号。</p></main><footer>版权所有</footer></body></html>"
+    },
+    {
+      "url": "https://help.example.com/password-reset",
+      "title": "找回密码",
+      "html": "<!doctype html><html><head><meta charset=\"utf-8\"><title>找回密码</title></head><body><nav>首页 | 帮助中心</nav><main><h1>找回密码</h1><p>在登录页点击“忘记密码”，输入绑定的邮箱。</p><p>重置链接有效期为三十分钟，过期后需要重新申请。</p><p>连续五次输错密码，账号会被锁定十五分钟。</p></main><footer>版权所有</footer></body></html>"
+    },
+    {
+      "url": "https://help.example.com/plans",
+      "title": "订阅套餐",
+      "html": "<!doctype html><html><head><meta charset=\"utf-8\"><title>订阅套餐</title></head><body><nav>首页 | 帮助中心</nav><main><h1>订阅套餐</h1><p>基础版免费，最多支持三名成员。</p><p>专业版每人每月四十九元，提供优先客服。</p><p>企业版按年签约，可以私有化部署。</p></main><footer>版权所有</footer></body></html>"
+    },
+    {
+      "url": "https://help.example.com/invoice",
+      "title": "开具发票",
+      "html": "<!doctype html><html><head><meta charset=\"utf-8\"><title>开具发票</title></head><body><nav>首页 | 帮助中心</nav><main><h1>开具发票</h1><p>付款成功后可以在账单页面申请电子发票。</p><p>发票抬头一经开具不能修改，请仔细核对税号。</p><p>纸质发票需要额外五个工作日寄送。</p></main><footer>版权所有</footer></body></html>"
+    },
+    {
+      "url": "https://help.example.com/refund",
+      "title": "退款政策",
+      "html": "<!doctype html><html><head><meta charset=\"utf-8\"><title>退款政策</title></head><body><nav>首页 | 帮助中心</nav><main><h1>退款政策</h1><p>年付订阅在购买后十四天内可以申请全额退款。</p><p>月付订阅不支持退款，可以随时取消下个月的续费。</p><p>退款原路退回，一般三到七个工作日到账。</p></main><footer>版权所有</footer></body></html>"
+    },
+    {
+      "url": "https://help.example.com/export",
+      "title": "导出数据",
+      "html": "<!doctype html><html><head><meta charset=\"utf-8\"><title>导出数据</title></head><body><nav>首页 | 帮助中心</nav><main><h1>导出数据</h1><p>管理员可以在设置页面导出全部项目数据。</p><p>导出文件为压缩包格式，生成后通过邮件发送下载链接。</p><p>下载链接七天后失效。</p></main><footer>版权所有</footer></body></html>"
+    },
+    {
+      "url": "https://help.example.com/invite",
+      "title": "邀请团队成员",
+      "html": "<!doctype html><html><head><meta charset=\"utf-8\"><title>邀请团队成员</title></head><body><nav>首页 | 帮助中心</nav><main><h1>邀请团队成员</h1><p>在成员管理页面输入同事的邮箱发送邀请。</p><p>邀请在七十二小时内有效。</p><p>被邀请人接受后默认获得只读权限，管理员可以再调整。</p></main><footer>版权所有</footer></body></html>"
+    },
+    {
+      "url": "https://help.example.com/two-factor",
+      "title": "开启双重验证",
+      "html": "<!doctype html><html><head><meta charset=\"utf-8\"><title>开启双重验证</title></head><body><nav>首页 | 帮助中心</nav><main><h1>开启双重验证</h1><p>在安全设置里开启双重验证，可以使用身份验证器应用扫描二维码。</p><p>请妥善保存十个一次性恢复码。</p><p>企业管理员可以要求所有成员必须开启双重验证。</p></main><footer>版权所有</footer></body></html>"
+    },
+    {
+      "url": "https://help.example.com/api-keys",
+      "title": "管理接口密钥",
+      "html": "<!doctype html><html><head><meta charset=\"utf-8\"><title>管理接口密钥</title></head><body><nav>首页 | 帮助中心</nav><main><h1>管理接口密钥</h1><p>每个账号最多创建二十个接口密钥。</p><p>密钥只在创建时完整显示一次，之后只能看到末尾四位。</p><p>怀疑密钥泄露时请立即在控制台吊销并重新生成。</p></main><footer>版权所有</footer></body></html>"
+    },
+    {
+      "url": "https://help.example.com/webhooks",
+      "title": "配置回调地址",
+      "html": "<!doctype html><html><head><meta charset=\"utf-8\"><title>配置回调地址</title></head><body><nav>首页 | 帮助中心</nav><main><h1>配置回调地址</h1><p>回调地址必须使用加密连接。</p><p>我们会在事件发生后五秒内推送通知，失败时按指数退避重试八次。</p><p>每个请求都带签名头，请在服务端校验签名。</p></main><footer>版权所有</footer></body></html>"
+    },
+    {
+      "url": "https://help.example.com/storage",
+      "title": "存储配额",
+      "html": "<!doctype html><html><head><meta charset=\"utf-8\"><title>存储配额</title></head><body><nav>首页 | 帮助中心</nav><main><h1>存储配额</h1><p>基础版每个团队有十吉字节存储空间。</p><p>超过配额后不能再上传附件，但已有文件仍可下载。</p><p>回收站中的文件也计入配额，三十天后自动清除。</p></main><footer>版权所有</footer></body></html>"
+    },
+    {
+      "url": "https://help.example.com/mobile-sync",
+      "title": "移动端同步",
+      "html": "<!doctype html><html><head><meta charset=\"utf-8\"><title>移动端同步</title></head><body><nav>首页 | 帮助中心</nav><main><h1>移动端同步</h1><p>手机应用在连接无线网络时自动同步。</p><p>使用移动数据时默认只同步文字内容，图片需要手动下载。</p><p>同步冲突时以最后修改的版本为准，旧版本保留在历史记录里。</p></main><footer>版权所有</footer></body></html>"
+    },
+    {
+      "url": "https://help.example.com/offline",
+      "title": "离线模式",
+      "html": "<!doctype html><html><head><meta charset=\"utf-8\"><title>离线模式</title></head><body><nav>首页 | 帮助中心</nav><main><h1>离线模式</h1><p>桌面客户端支持离线编辑。</p><p>恢复联网后离线期间的修改会自动上传。</p><p>离线状态下无法邀请成员或修改权限。</p></main><footer>版权所有</footer></body></html>"
+    },
+    {
+      "url": "https://help.example.com/privacy",
+      "title": "隐私设置",
+      "html": "<!doctype html><html><head><meta charset=\"utf-8\"><title>隐私设置</title></head><body><nav>首页 | 帮助中心</nav><main><h1>隐私设置</h1><p>你可以选择是否在个人主页公开邮箱。</p><p>账号注销后，我们会在三十天内删除你的个人数据。</p><p>可以在隐私设置里下载我们保存的关于你的全部信息。</p></main><footer>版权所有</footer></body></html>"
+    },
+    {
+      "url": "https://help.example.com/status",
+      "title": "服务状态",
+      "html": "<!doctype html><html><head><meta charset=\"utf-8\"><title>服务状态</title></head><body><nav>首页 | 帮助中心</nav><main><h1>服务状态</h1><p>服务状态页实时显示各项服务是否正常。</p><p>计划内的维护会提前三天在状态页公告。</p><p>订阅状态页通知后，故障和恢复都会发邮件提醒。</p></main><footer>版权所有</footer></body></html>"
+    }
+  ],
+  "questions": [
+    {
+      "id": "src-file-01",
+      "source": "file",
+      "query": "出差住宿每晚的报销上限是多少",
+      "expect": "file:docs/expense-policy.md"
+    },
+    {
+      "id": "src-file-02",
+      "source": "file",
+      "query": "数据库备份文件保留多久",
+      "expect": "file:docs/db-backup.md"
+    },
+    {
+      "id": "src-file-03",
+      "source": "file",
+      "query": "合并请求最多改多少行",
+      "expect": "file:docs/code-review.md"
+    },
+    {
+      "id": "src-file-04",
+      "source": "file",
+      "query": "超出接口限额返回什么状态码",
+      "expect": "file:docs/rate-limit.md"
+    },
+    {
+      "id": "src-file-05",
+      "source": "file",
+      "query": "灰度发布先开放给多少用户",
+      "expect": "file:docs/canary-release.md"
+    },
+    {
+      "id": "src-web-01",
+      "source": "web",
+      "query": "重置密码的链接多久过期",
+      "expect": "https://help.example.com/password-reset"
+    },
+    {
+      "id": "src-web-02",
+      "source": "web",
+      "query": "月付订阅可以退款吗",
+      "expect": "https://help.example.com/refund"
+    },
+    {
+      "id": "src-web-03",
+      "source": "web",
+      "query": "邀请同事的链接有效期",
+      "expect": "https://help.example.com/invite"
+    },
+    {
+      "id": "src-web-04",
+      "source": "web",
+      "query": "回调失败会重试几次",
+      "expect": "https://help.example.com/webhooks"
+    },
+    {
+      "id": "src-web-05",
+      "source": "web",
+      "query": "回收站的文件算不算存储配额",
+      "expect": "https://help.example.com/storage"
+    }
+  ]
+}

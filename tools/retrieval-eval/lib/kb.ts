@@ -62,7 +62,7 @@ type Ports = {
   workspaceRoot: string
   platform: 'posix' | 'win32'
 }
-type ImportArgs = { path?: string; url?: string; deleted?: true; uri?: string }
+type ImportArgs = { path?: string; url?: string; deleted?: true; uri?: string; title?: string }
 type Modules = {
   openKnowledgeStore(file: string, clock?: () => number): KbStore
   splitDocument(text: string): { text: string; lineStart: number; lineEnd: number }[]
@@ -72,7 +72,7 @@ type Modules = {
     writer: Writer,
     args: ImportArgs,
     ports: Ports,
-  ): Promise<{ uri: string; seq: number }>
+  ): Promise<{ seq: number; created: boolean }>
   knowledgeDbPath(stateDir: string, workspaceRoot: string): string
   pluginStateDirectory(stateRoot: string, profile: string, packageId: string): string
   /** The kernel of the same checkout. */
@@ -153,13 +153,23 @@ function ports(kb: EvalKnowledge, fetchPublic?: FakeFetch): Ports {
 export const importFileCase = (kb: EvalKnowledge, path: string, writer: Writer = { principal: 'eval' }) =>
   kb.modules.importSource(kb.store, writer, { path }, ports(kb))
 
-/** Imports a page through the plugin's `url` import, with `ctx.net.fetchPublic` replaced by `fakeFetch`. */
+/**
+ * Imports a page through the plugin's `url` import, with `ctx.net.fetchPublic` replaced by `fakeFetch`;
+ * `title` is the optional title argument of `knowledge_ingest { url, title }`.
+ */
 export const importWebCase = (
   kb: EvalKnowledge,
   url: string,
   fakeFetch: FakeFetch,
   writer: Writer = { principal: 'eval' },
-) => kb.modules.importSource(kb.store, writer, { url }, ports(kb, fakeFetch))
+  title?: string,
+) =>
+  kb.modules.importSource(
+    kb.store,
+    writer,
+    title === undefined ? { url } : { url, title },
+    ports(kb, fakeFetch),
+  )
 
 /** Deletes a source the way `knowledge_ingest { uri, deleted: true }` does. */
 export const deleteCase = (kb: EvalKnowledge, uri: string, writer: Writer = { principal: 'eval' }) =>
@@ -187,15 +197,18 @@ const TOP = 20
 const REVISED = ' This abstract was revised.'
 const uriOf = (id: string) => `scifact:${id}`
 
-/** Sources ranked by their best passage (`KbHit.rank`), not by the model-facing time order. */
-export function rankSources(hits: readonly KbHit[]): string[] {
+/** Source uris ordered by their best hit (`KbHit.rank`), not by the model-facing time order. */
+export function sourcesByRank(hits: readonly KbHit[]): string[] {
   const best = new Map<string, number>()
   for (const hit of hits) best.set(hit.uri, Math.min(best.get(hit.uri) ?? Number.POSITIVE_INFINITY, hit.rank))
-  return [...best.entries()]
-    .sort((a, b) => a[1] - b[1])
-    .slice(0, TOP)
-    .map(([uri]) => uri.slice('scifact:'.length))
+  return [...best.entries()].sort((a, b) => a[1] - b[1]).map(([uri]) => uri)
 }
+
+/** SciFact doc ids of the top 20 sources. */
+export const rankSources = (hits: readonly KbHit[]): string[] =>
+  sourcesByRank(hits)
+    .slice(0, TOP)
+    .map((uri) => uri.slice('scifact:'.length))
 
 /** Every 10th document by number gets a second version: the 10% perturbation. */
 export const revisedIds = (corpus: readonly Doc[]) =>

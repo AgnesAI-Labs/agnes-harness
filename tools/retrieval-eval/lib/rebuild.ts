@@ -7,6 +7,53 @@ import { historyRecaller, openLedger } from './history.js'
 import { memoryHits, metaOf, openMemoryFixture, setMeta } from './memory.js'
 import { loadZh, seedHistory, WORKSPACE } from './zh.js'
 
+/** The `last_rebuild` meta record of an index file, parsed; undefined when absent (arm A). */
+export function rebuildNote(path: string): Record<string, unknown> | undefined {
+  const value = metaOf(path).last_rebuild
+  if (value === undefined) return undefined
+  try {
+    return JSON.parse(value) as Record<string, unknown>
+  } catch {
+    return { unreadable: value }
+  }
+}
+
+/**
+ * G10: each expected rebuild left a record with its reason and time; schema and tokenizer rebuilds name
+ * the version they replaced; kernel records also carry document and chunk counts and the duration.
+ */
+export function rebuildRecordCheck(
+  id: string,
+  title: string,
+  seen: Record<string, Record<string, unknown> | undefined>,
+  expected: Record<string, string | undefined>,
+  kernel: boolean,
+): Check {
+  const problems: string[] = []
+  for (const [label, from] of Object.entries(expected)) {
+    const note = seen[label]
+    if (!note) {
+      problems.push(`${label}: no record`)
+      continue
+    }
+    if (note.reason !== label) problems.push(`${label}: reason ${String(note.reason)}`)
+    if (typeof note.at !== 'string' || Number.isNaN(Date.parse(note.at))) problems.push(`${label}: no time`)
+    if (from !== undefined && note.from !== from)
+      problems.push(`${label}: from ${String(note.from)}, expected ${from}`)
+    if (kernel && !['docs', 'chunks', 'ms'].every((key) => typeof note[key] === 'number'))
+      problems.push(`${label}: no docs/chunks/ms`)
+  }
+  return check(
+    'rebuild',
+    id,
+    title,
+    `${Object.keys(expected).join(', ')}: reason and time${kernel ? ', docs, chunks, ms' : ''}; schema and tokenizer name "from"`,
+    problems.length === 0,
+    problems.length ? problems.join('; ') : 'all records present',
+    seen,
+  )
+}
+
 // ---------------------------------------------------------------- TC-23-05 rebuilds
 export async function tc05Memory(out: Check[]) {
   const { corpus, items } = loadZh()
@@ -26,6 +73,7 @@ export async function tc05Memory(out: Check[]) {
     }
     const baseline = await top10()
     const metaBefore = metaOf(m.indexPath)
+    const notes: Record<string, Record<string, unknown> | undefined> = { new: rebuildNote(m.indexPath) }
 
     // G6: with the index current, recall must not write. Count commits seen by another connection.
     const probe = new DatabaseSync(m.indexPath)
@@ -61,6 +109,7 @@ export async function tc05Memory(out: Check[]) {
       }
       const ms = round(performance.now() - t0, 1)
       const meta = metaOf(m.indexPath)
+      notes[key === 'schema' ? 'schema' : 'tokenizer'] = rebuildNote(m.indexPath)
       const restored = meta[key] === metaBefore[key]
       out.push(
         check(
@@ -73,17 +122,6 @@ export async function tc05Memory(out: Check[]) {
         ),
       )
     }
-    out.push(
-      check(
-        'TC-23-05',
-        '05-mem-g10-reason',
-        'G10：重建后能否看到原因、耗时、文档数',
-        '—（记录现状）',
-        null,
-        `记忆索引 meta 只有 ${Object.keys(metaOf(m.indexPath)).join('、')} 三个键；没有重建原因、时间、耗时或文档数（ensureIndex 只返回布尔值，fts.ts:90-97；search-index.ts:156 丢弃了它）`,
-      ),
-    )
-
     // Another writer holds the index while a rebuild is needed.
     setMeta(m.indexPath, 'tokenizer_version', 'previous-icu')
     const holder = new DatabaseSync(m.indexPath)
@@ -130,6 +168,16 @@ export async function tc05Memory(out: Check[]) {
     } catch (e) {
       rebuilt = `error ${codeOf(e)}`
     }
+    notes.explicit = rebuildNote(next.indexPath)
+    out.push(
+      rebuildRecordCheck(
+        'g10-memory-rebuild-record',
+        'G10: memory index rebuild records (new, tokenizer, schema, explicit)',
+        notes,
+        { new: undefined, tokenizer: 'previous-icu', schema: '0', explicit: undefined },
+        true,
+      ),
+    )
     let afterCorrupt = ''
     try {
       const result: string[][] = []
@@ -220,6 +268,8 @@ export function tc05History(out: Check[]) {
         queries.map((q) => recaller.recall(asker, q, 10).items.map((h) => `${h.sessionId}#${h.seq}`)),
       )
     const baseline = top10()
+    const indexPath = join(data, 'history-index.db')
+    const notes: Record<string, Record<string, unknown> | undefined> = { new: rebuildNote(indexPath) }
 
     // (2) CJK tokenizer version changed: the CJK table is emptied and refilled across calls.
     recaller.close()
@@ -237,6 +287,7 @@ export function tc05History(out: Check[]) {
     }
     const ms = round(performance.now() - t0, 1)
     const afterCjk = top10()
+    notes.tokenizer = rebuildNote(indexPath)
     out.push(
       check(
         'TC-23-05',
@@ -248,10 +299,12 @@ export function tc05History(out: Check[]) {
       ),
     )
 
-    // (3) schema version changed: tables dropped and rebuilt from the ledger on open.
+    // (3) An index of an older layout (application id of the v4 index, user_version 3): tables dropped and
+    // rebuilt from the ledger on open. Arm A's own id is that id, so on A only the version changes.
     recaller.close()
     {
-      using db = new DatabaseSync(join(data, 'history-index.db'))
+      using db = new DatabaseSync(indexPath)
+      db.exec(`PRAGMA application_id = ${LEGACY_HISTORY_ID}`)
       db.exec('PRAGMA user_version = 3')
     }
     recaller = historyRecaller(data)
@@ -265,6 +318,7 @@ export function tc05History(out: Check[]) {
       error = codeOf(e)
     }
     const ms2 = round(performance.now() - t1, 1)
+    notes.schema = rebuildNote(indexPath)
     out.push(
       check(
         'TC-23-05',
@@ -275,12 +329,24 @@ export function tc05History(out: Check[]) {
         `${error ? `错误 ${error}；` : ''}重建、同步并查询 ${ms2} ms；前 10 ${afterSchema === baseline ? '一致' : '不一致'}`,
       ),
     )
+    out.push(
+      rebuildRecordCheck(
+        'g10-history-rebuild-record',
+        'G10: history index rebuild records (new, tokenizer, schema)',
+        notes,
+        { new: undefined, tokenizer: 'previous-ICU', schema: '3' },
+        false,
+      ),
+    )
     recaller.close()
     book.close()
   } finally {
     tmp.dispose()
   }
 }
+
+/** The application id of history index v4 and earlier (develop's `APPLICATION_ID`). */
+export const LEGACY_HISTORY_ID = 0x41474858
 
 // ---------------------------------------------------------------- query edges (G11 and section 4)
 export async function queryEdges(out: Check[]) {
