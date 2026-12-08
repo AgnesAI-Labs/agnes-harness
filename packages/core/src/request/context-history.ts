@@ -9,7 +9,9 @@ import type {
 import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
 import { CoreError, type Event, type Seq } from '@agnes/core-common/types'
 import type { HostToolDispatchInput } from '@agnes/core-effects/effects/tool-dispatch'
+import { readContextPrefix } from '@agnes/core-ledger'
 import { scanPages } from '@agnes/core-ledger/log/scan-pages'
+import { computeSurface } from '@agnes/core-ledger/project/surface'
 import type { Provider } from '@agnes/protocol'
 import type { ContextSummaryData } from '@agnes/protocol/gen/context-pipeline'
 import type { ContextArtifactPort } from '../execution/turn/context-artifact-approval.js'
@@ -55,7 +57,7 @@ export interface ContextPorts {
 export function denied(): never {
   throw new CoreError('E_ENVELOPE', 'context history authority is unavailable or changed')
 }
-export function unionDeps(...sets: (readonly AuthDep[])[]): AuthDep[] {
+export function unionDeps(...sets: Iterable<AuthDep>[]): AuthDep[] {
   const max = new Map<string, AuthDep>()
   for (const set of sets)
     for (const dep of set) {
@@ -67,6 +69,22 @@ export function unionDeps(...sets: (readonly AuthDep[])[]): AuthDep[] {
 }
 
 export type PhysicalRow = { event: Event; origin: Coord; structured: boolean }
+function* surfaceDependencies(
+  prefix: Awaited<ReturnType<typeof readContextPrefix>>,
+  rows: ReadonlyMap<number, PhysicalRow>,
+  lane: string,
+) {
+  const surface = computeSurface(
+    Array.from(rows.values(), (row) => row.event),
+    { lane },
+  )
+  for (const node of surface) {
+    const required = prefix.eventDependencies(rows.get(node.seq)!.origin)
+    if (!required) denied()
+    yield* required
+  }
+}
+
 export type ContextHistory = NonNullable<Awaited<ReturnType<typeof freezeContextHistory>>>
 export async function freezeContextHistory(s: SessionImpl, cut: Seq = s.lastSeq) {
   const identity = s.d.log.contextIdentity
@@ -92,6 +110,8 @@ export async function freezeContextHistory(s: SessionImpl, cut: Seq = s.lastSeq)
     Promise.all([snapshot('model-read', incarnation), snapshot('send', incarnation)])
   const initial = identity && (await capture(identity.incarnation))
   await s.d.log.fullVerified()
+  const prefix = identity && (await readContextPrefix(s.d.log.storage, s.key, cut, s.ac.signal))
+  if (prefix && prefix.identity.incarnation !== identity.incarnation) denied()
   const rows = new Map<number, PhysicalRow>()
   const summaries = new Map<number, ContextSummaryData>()
   let owner: { session: string; incarnation: string } | undefined
@@ -145,13 +165,14 @@ export async function freezeContextHistory(s: SessionImpl, cut: Seq = s.lastSeq)
   // answer, reasoning, tool argument, or subsequent receipt can depend on any earlier input.
   // Carry the whole physical prefix per owner. It is monotone across turns and replay and
   // therefore preserves those dependencies even after the source disappears from the surface.
-  const deps = [...origins.values()]
+  const bounds = [...origins.values()]
   const covered = (dep: AuthDep) =>
-    deps.some(
+    bounds.some(
       (bound) =>
         canonicalJson(bound.origin) === canonicalJson(dep.origin) && bound.requiredSeq >= dep.requiredSeq,
     )
   if (!unionDeps(dependencies, read.deps, send.deps).every(covered)) denied()
+  const deps = prefix ? unionDeps(bounds, surfaceDependencies(prefix, rows, s.lane)) : bounds
   const authorize = (snap: Snapshot) => {
     const result = authorizer.authorize(snap.ctx, deps, snap.snapshot)
     if (!result.allow || !snap.current()) denied()

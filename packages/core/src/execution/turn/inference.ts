@@ -601,6 +601,7 @@ export async function admitInferenceRequest(
       .findLast((node) => node.masked && out.request.messages.some((message) => message.seq === node.seq))
       ?.masked?.end,
   })
+  bindPreparedWire(wire, initial)
   const contextError = contextBudgetError(s, slot, { system: wire.system, tools: wire.tools })
   if (contextError) {
     await s.endTurn('budget', { error: contextError })
@@ -683,6 +684,7 @@ export async function admitInferenceRequest(
             )?.masked?.end,
         }),
       )
+      await releaseTreeReservationOnError(s, () => bindPreparedWire(wire, initial))
       if (imageCount > 0 && previousDerivedHash !== derivedHash) {
         earlyCount = { kind: 'unavailable', reason: 'failed' }
         imageInputTokens = await releaseTreeReservationOnError(
