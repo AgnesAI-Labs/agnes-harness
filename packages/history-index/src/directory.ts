@@ -36,8 +36,18 @@ export type DirectoryQuery = {
 export function searchHistoryDirectory(
   dataDir: string,
   request: DirectoryQuery,
-  authority?: { workspaces?: readonly string[]; view?: HistoryView },
-): HistoryPage {
+  authority?: { workspaces?: readonly string[]; view?: undefined },
+): HistoryPage
+export function searchHistoryDirectory(
+  dataDir: string,
+  request: DirectoryQuery,
+  authority: { workspaces?: readonly string[]; view?: HistoryView | undefined },
+): HistoryPage | Promise<HistoryPage>
+export function searchHistoryDirectory(
+  dataDir: string,
+  request: DirectoryQuery,
+  authority?: { workspaces?: readonly string[]; view?: HistoryView | undefined },
+): HistoryPage | Promise<HistoryPage> {
   if (!isAbsolute(dataDir) || dataDir.includes('\u0000')) throw new HistoryIndexError('INVALID_REQUEST')
   if (request.query.length > 256 || request.title.length > 256) throw new HistoryIndexError('INVALID_REQUEST')
   if (
@@ -52,15 +62,15 @@ export function searchHistoryDirectory(
     index.sync(dataDir)
     const view = authority?.view
     if (view && view.purpose !== 'audit') throw new HistoryIndexError('DENIED')
-    const principals = view ? [] : index.principals()
-    if (principals.length > 1) throw new HistoryIndexError('MULTIPLE_OWNERS')
-    const access: HistoryAccess = {
-      kind: 'local',
-      principal: principals[0] ?? '',
-      ...(authority?.workspaces ? { workspaces: authority.workspaces } : {}),
-    }
-    const read = () =>
-      index.query({
+    const read = () => {
+      const principals = view ? [] : index.principals()
+      if (principals.length > 1) throw new HistoryIndexError('DENIED')
+      const access: HistoryAccess = {
+        kind: 'local',
+        principal: principals[0] ?? '',
+        ...(authority?.workspaces ? { workspaces: authority.workspaces } : {}),
+      }
+      return index.query({
         access,
         kind: request.query.trim() ? 'search' : 'list',
         query: request.query,
@@ -72,8 +82,13 @@ export function searchHistoryDirectory(
         ...(request.cursor === undefined ? {} : { cursor: request.cursor }),
         ...(request.limit === undefined ? {} : { limit: request.limit }),
       })
-    return view ? index.withView(view, '', read) : read()
-  } finally {
+    }
+    if (view) return index.withView(view, '', read).finally(() => index.close())
+    const result = index.readSnapshot(read)
     index.close()
+    return result
+  } catch (error) {
+    index.close()
+    throw error
   }
 }

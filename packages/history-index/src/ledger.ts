@@ -2,7 +2,7 @@ import { existsSync, readdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { HistoryIndexError } from './errors.js'
-import { eventBody, extractText } from './text.js'
+import { eventBody, extractText, projectionHash } from './text.js'
 
 const TITLE_EVENT = 'x/host/session-title'
 
@@ -28,7 +28,8 @@ export type LedgerSession = {
 
 export type LedgerEvent = {
   derived?: boolean
-  lane?: string
+  digest?: string | null
+  lane?: Uint8Array
   sessionId: string
   seq: number
   /** The ledger's event id: the index checks it to tell an appended session from a rewritten one. */
@@ -70,6 +71,7 @@ export type LedgerReader = {
 
 type WorkspaceRow = { cwd: string; title?: string }
 type EventRow = {
+  integrity_digest?: string
   lane?: Uint8Array | string
   seq: number
   id: string | null
@@ -212,6 +214,48 @@ function readTitles(db: DatabaseSync, into: Map<string, string>): void {
   }
 }
 
+export type ProjectionInput = {
+  type: string
+  ts: string | number
+  origin: string
+  trust: string
+  data: unknown
+  sourceEventSeqs?: readonly number[]
+}
+
+function project(e: ProjectionInput, sources: number[], raw: string) {
+  const derived =
+    e.type === 'x/core/context-summary' ||
+    (e.type === 'assistant/message' && sources.length > 0) ||
+    (e.type === 'tool/result' &&
+      /^tool:session_(?:search|recall|trace|event_search|event_read|event_trace|ref_read)$/.test(e.origin))
+  const packed = eventBody(raw)
+  const title = e.type === TITLE_EVENT ? generatedTitle(e.data, e.origin, e.trust) : undefined
+  return {
+    text: e.data === undefined ? '' : extractText(e.data),
+    body: packed.body,
+    truncated: packed.truncated,
+    sources,
+    derived,
+    ...(title ? { title } : {}),
+  }
+}
+
+/** Bind all displayed/indexed columns to the physical event independently replayed by the verifier. */
+export function physicalProjectionHash(e: ProjectionInput) {
+  const p = project(e, [...(e.sourceEventSeqs ?? [])], JSON.stringify(e.data))
+  return projectionHash([
+    e.type,
+    String(e.ts),
+    p.text,
+    p.body,
+    Number(p.truncated),
+    JSON.stringify(p.sources),
+    p.title ?? null,
+    Number(p.derived),
+  ])
+}
+
 function toEvent(sessionId: string, row: EventRow): LedgerEvent {
   let data: unknown
   try {
@@ -220,26 +264,19 @@ function toEvent(sessionId: string, row: EventRow): LedgerEvent {
     data = undefined
   }
   const sources = sourcesOf(row.source_event_seqs)
-  const derived =
-    row.type === 'x/core/context-summary' ||
-    (row.type === 'assistant/message' && sources.length > 0) ||
-    (row.type === 'tool/result' &&
-      /^tool:session_(?:search|recall|trace|event_search|event_read|event_trace|ref_read)$/.test(row.origin))
-  const packed = eventBody(typeof row.data === 'string' ? row.data : '')
-  const title = row.type === TITLE_EVENT ? generatedTitle(data, row.origin, row.trust) : undefined
   return {
     sessionId,
     seq: row.seq,
-    lane: typeof row.lane === 'string' ? row.lane : Buffer.from(row.lane ?? []).toString('utf8'),
+    lane: typeof row.lane === 'string' ? Buffer.from(row.lane) : (row.lane ?? Buffer.from('main')),
+    digest: row.integrity_digest ?? null,
     id: row.id ?? null,
     ts: String(row.ts),
     type: row.type,
-    text: data === undefined ? '' : extractText(data),
-    body: packed.body,
-    truncated: packed.truncated,
-    sources,
-    derived,
-    ...(title ? { title } : {}),
+    ...project(
+      { ...row, data },
+      sources,
+      row.integrity_digest && data !== undefined ? JSON.stringify(data) : row.data,
+    ),
   }
 }
 
@@ -294,6 +331,33 @@ function readSessions(db: DatabaseSync, tables: Set<string>): Map<string, Ledger
     })
   }
   return sessions
+}
+
+/** Read the physical creation row for this invocation, independently of index freshness. */
+export function historyIdentity(dataDir: string, session: string) {
+  try {
+    using db = new DatabaseSync(join(dataDir, 'sessions.db'), { readOnly: true })
+    db.exec('BEGIN')
+    const cols = columnNames(db, 'sessions')
+    if (!cols.has('session_key')) return
+    const format = cols.has('format_version') ? 's.format_version' : '1'
+    const start = cols.has('boundary_seq') ? 'coalesce(s.boundary_seq,0)+1' : '1'
+    const row = db
+      .prepare(`SELECT ${format} AS format, e.id FROM sessions s JOIN events e
+      ON e.session_key=s.session_key AND e.seq=${start} AND e.type='session/start'
+      WHERE s.session_key=? AND json_extract(e.data,'$.key')=s.session_key`)
+      .get(session)
+    if (!row || typeof row.id !== 'string' || !row.id || ![1, 2].includes(Number(row.format))) return
+    if (
+      row.format === 1 &&
+      tableNames(db).has('ledger_context_sessions_v2') &&
+      db.prepare('SELECT 1 FROM ledger_context_sessions_v2 WHERE session_key=?').get(session)
+    )
+      return
+    return { format: row.format, incarnation: row.id }
+  } catch {
+    return undefined
+  }
 }
 
 /** Autocommit reads on a second connection, so each sees the newest commit. */
@@ -363,7 +427,7 @@ export function openLedger(dataDir: string): LedgerReader | undefined {
       const tail = db.prepare('SELECT MAX(seq) AS tail FROM events WHERE session_key = ?')
       const at = db.prepare(`SELECT ${id} FROM events WHERE session_key = ? AND seq = ?`)
       const rows = db.prepare(
-        `SELECT seq, ${id}, ${lane}, ts, type, origin, trust, source_event_seqs, data FROM events
+        `SELECT seq, ${id}, ${lane}, ${columns.has('integrity_digest') ? 'integrity_digest' : 'NULL AS integrity_digest'}, ts, type, origin, trust, source_event_seqs, data FROM events
          WHERE session_key = ? AND seq > ? ORDER BY seq LIMIT ?`,
       )
       const newest = newestReader(path, id)

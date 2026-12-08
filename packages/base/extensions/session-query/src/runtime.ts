@@ -14,6 +14,7 @@ import {
   type HistoryItem,
   type HistoryPage,
   type HistoryView,
+  historyIdentity,
   type LineageNode,
   type StoredEvent,
 } from '@agnes/history-index'
@@ -78,7 +79,6 @@ async function queryHistory(
   run: (index: HistoryIndex, access: Access) => ToolResult,
 ): Promise<ToolResult> {
   try {
-    const index = ready(mount)
     const resolveView = mount?.authorize
     const access: Access = {
       kind: 'caller',
@@ -86,22 +86,39 @@ async function queryHistory(
       workspace: ctx.session.workspaceRoot,
       principal: '',
     }
-    if (!resolveView) {
-      if (ctx.refReader || index.requiresView(access.self)) throw new HistoryIndexError('DENIED')
-      return run(index, { ...access, principal: index.principalOf(access.self) })
+    const dir = mount?.dataDir
+    if (!dir) throw new HistoryIndexError('UNMOUNTED')
+    const identity = historyIdentity(dir, access.self)
+    if (!identity) throw new HistoryIndexError('DENIED')
+    if (identity.format === 1) {
+      if (ctx.refReader) throw new HistoryIndexError('DENIED')
+      const index = ready(mount)
+      return index.readSnapshot(() => {
+        const principal = index.legacyCaller(access.self, identity.incarnation)
+        const result = run(index, { ...access, principal })
+        const current = historyIdentity(dir, access.self)
+        if (current?.format !== 1 || current.incarnation !== identity.incarnation)
+          throw new HistoryIndexError('DENIED')
+        return result
+      })
     }
+    if (!resolveView) throw new HistoryIndexError('DENIED')
     const view = await resolveView(ctx).catch(() => {
       throw new HistoryIndexError('DENIED')
     })
+    const index = ready(mount)
     if (
       index !== mount?.index ||
       view.session !== access.self ||
+      view.incarnation !== identity.incarnation ||
       view.lane !== ctx.session.lane ||
       view.workspace !== access.workspace ||
       view.purpose !== 'search'
     )
       throw new HistoryIndexError('DENIED')
-    return index.withView(view, target, () => run(index, access), seq)
+    const result = await index.withView(view, target, () => run(index, access), seq)
+    if (index !== mount.index || !view.current()) throw new HistoryIndexError('DENIED')
+    return result
   } catch (error) {
     return fail(error)
   }

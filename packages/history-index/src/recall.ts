@@ -2,9 +2,9 @@ import type { DatabaseSync } from 'node:sqlite'
 import { buildQuery, fuse, tokenize } from '@agnes/lexical-search'
 import { cjkPartial } from './cjk-backfill.js'
 import { HistoryIndexError, searchError } from './errors.js'
-import type { SessionBasis } from './ledger.js'
+import type { ProjectionInput, SessionBasis } from './ledger.js'
 import type { HistoryItem, HistoryPage, HistoryQuery } from './store.js'
-import { HISTORY_FETCH_CAP } from './text.js'
+import { HISTORY_FETCH_CAP, projectionHash } from './text.js'
 
 function excerpt(text: string, words: string[]) {
   const lower = text.toLowerCase()
@@ -82,7 +82,8 @@ export function recallEvents(
     const sql = `SELECT e.rowid AS id,e.derived,e.session_id AS sessionId,e.seq,e.ts,e.type,s.title,s.workspace,${snippet} AS snippet
       FROM ${table} JOIN docs e ON e.rowid=${table}.rowid JOIN sessions s ON s.session_id=e.session_id
       WHERE ${table} MATCH ? AND e.seq>=1 AND ${where}
-      ORDER BY e.derived,rank,e.session_id,e.seq LIMIT ?`
+      ORDER BY e.derived,(length(highlight(${table},0,'[',']'))-length(${table === 'docs_fts' ? 'e.text' : 'docs_cjk.tokens'})) DESC,
+      length(e.text),e.session_id,e.seq LIMIT ?`
     const rows = db.prepare(sql).all(match, ...params, HISTORY_FETCH_CAP + 1) as Row[]
     if (table === 'docs_cjk') {
       for (const row of rows) row.snippet = excerpt(row.snippet, terms)
@@ -128,7 +129,18 @@ export interface HistoryView {
   lane: string
   cut: number
   workspace: string
+  principal: string
   authEpoch: string
+  digest: string
+  projectAuthorized(project: (event: ProjectionInput) => string): Promise<ReadonlyMap<number, string>>
+  authorizeEvent(
+    origin: { session: string; incarnation: string; lane: string },
+    seq: number,
+    eventId: string,
+    digest: string,
+    type: string,
+  ): boolean
+  verifyDelivery(): Promise<boolean>
   purpose: 'search' | 'audit'
   authorize(origin: { session: string; incarnation: string; lane: string }, requiredSeq: number): boolean
   current(): boolean
@@ -138,6 +150,7 @@ type Range = { key: string; first: number; last: number; inc: string; parent: st
 function rangesOf(db: DatabaseSync, view: HistoryView) {
   const session = db.prepare('SELECT basis, parent_id, indexed_seq FROM main.sessions WHERE session_id=?')
   const event = db.prepare('SELECT event_id FROM main.docs WHERE session_id=? AND seq=? AND lane=?')
+  if (Buffer.from(view.lane).toString() !== view.lane) throw new HistoryIndexError('DENIED')
   const lane = Buffer.from(view.lane)
   const ranges: Range[] = []
   const cuts: { key: string; seq: number; id: string }[] = []
@@ -188,6 +201,7 @@ export function inHistoryView<T>(
   view: HistoryView,
   target: string,
   read: () => T,
+  hashes: ReadonlyMap<number, string>,
   seq?: number,
 ): T {
   if (!view.current() || db.isTransaction) throw new HistoryIndexError('DENIED')
@@ -204,10 +218,21 @@ export function inHistoryView<T>(
       if (src && !view.authorize(origins.get(src.key)!, seq)) throw new HistoryIndexError('DENIED')
     }
     // Check each physical candidate, including every neighbor and citation, before it reaches FTS or the DTO.
-    db.function('history_event_allowed', (session, seq) => {
+    db.function('history_event_allowed', { varargs: true }, (session, seq, id, digest, type, ...columns) => {
       const origin = typeof session === 'string' && origins.get(session)
-      return origin && typeof seq === 'number' && view.authorize(origin, seq) ? 1 : 0
+      return origin &&
+        typeof seq === 'number' &&
+        typeof id === 'string' &&
+        typeof digest === 'string' &&
+        view.authorize(origin, seq) &&
+        typeof type === 'string' &&
+        view.authorizeEvent(origin, seq, id, digest, type) &&
+        hashes.get(seq) === projectionHash([type, ...columns])
+        ? 1
+        : 0
     })
+    const allowed =
+      'history_event_allowed(h.origin,e.seq,e.event_id,e.digest,e.type,e.ts,e.text,e.body,e.truncated,e.sources,e.trusted_title,e.derived)'
     db.exec(
       'CREATE TEMP TABLE history_scope(origin TEXT PRIMARY KEY, shown TEXT, parent TEXT, lo INTEGER, hi INTEGER, lane BLOB, workspace TEXT)',
     )
@@ -217,7 +242,16 @@ export function inHistoryView<T>(
     db.exec(`CREATE TEMP VIEW docs AS
       SELECT e.rowid AS rowid, h.shown AS session_id, e.seq, e.ts, e.type, e.text, e.body, e.sources, e.truncated, e.trusted_title, e.derived
       FROM main.docs e JOIN history_scope h ON h.origin=e.session_id AND h.lane=e.lane AND e.seq BETWEEN h.lo AND h.hi
-      WHERE history_event_allowed(h.origin, e.seq)=1`)
+      WHERE ${allowed}=1`)
+    if (
+      seq !== undefined &&
+      db
+        .prepare(
+          `SELECT 1 FROM main.docs e JOIN history_scope h ON h.origin=e.session_id AND e.seq BETWEEN h.lo AND h.hi WHERE e.seq=? AND (e.lane<>h.lane OR ${allowed}=0)`,
+        )
+        .get(seq)
+    )
+      throw new HistoryIndexError('DENIED')
     // The current session title may have been set after the cut or on a different lane.
     db.exec(`CREATE TEMP TABLE sessions AS SELECT h.shown AS session_id, coalesce(
       (SELECT trusted_title FROM docs d WHERE d.session_id=h.shown AND trusted_title IS NOT NULL ORDER BY seq DESC LIMIT 1),
@@ -231,6 +265,6 @@ export function inHistoryView<T>(
   } finally {
     db.exec('ROLLBACK TO history_view')
     db.exec('RELEASE history_view')
-    db.function('history_event_allowed', (_session, _seq) => 0)
+    db.function('history_event_allowed', { varargs: true }, () => 0)
   }
 }

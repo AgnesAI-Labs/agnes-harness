@@ -24,6 +24,9 @@ it('uses an authorized recalled event as the center of an evidence window', asyn
     ledger.exec(
       'CREATE TABLE events(session_key TEXT,seq INTEGER,ts TEXT,id TEXT,type TEXT,origin TEXT,trust TEXT,source_event_seqs TEXT,data TEXT)',
     )
+    ledger.exec(
+      'CREATE TABLE sessions(session_key TEXT PRIMARY KEY,parent_key TEXT,created_at TEXT,format_version INTEGER)',
+    )
     const event = ledger.prepare(
       "INSERT INTO events VALUES(?,?,'t',?,'user/message','user','untrusted',NULL,?)",
     )
@@ -33,6 +36,15 @@ it('uses an authorized recalled event as the center of an evidence window', asyn
       'CREATE TABLE session_workspaces(session_key TEXT,cwd TEXT); CREATE TABLE session_principal_ownership(session_id TEXT,principal_id TEXT)',
     )
     for (const key of ['caller', 'peer', 'private', 'away']) {
+      ledger.prepare("INSERT INTO sessions VALUES(?,NULL,'t',1)").run(key)
+      if (key === 'caller')
+        ledger
+          .prepare("INSERT INTO events VALUES(?,1,'t',?,'session/start','system','trusted',NULL,?)")
+          .run(
+            key,
+            'caller-start',
+            JSON.stringify({ key, preset: null, resolvedProfileHash: null, agnesVersion: 'test' }),
+          )
       side.prepare('INSERT INTO session_workspaces VALUES(?,?)').run(key, key === 'away' ? '/away' : '/same')
       side
         .prepare('INSERT INTO session_principal_ownership VALUES(?,?)')
@@ -42,7 +54,7 @@ it('uses an authorized recalled event as the center of an evidence window', asyn
         'Mountain vegetation survey 山地植被调查',
         'Follow-up visit',
       ].entries())
-        event.run(key, i + 1, key + i, JSON.stringify({ text: body }))
+        event.run(key, i + (key === 'caller' ? 2 : 1), key + i, JSON.stringify({ text: body }))
     }
     const registerHook = vi.fn((_event: string, _handler: () => unknown) => () => {})
     extensionFactoryOf(createSessionQueryExtension({ dataDir: dir }))({

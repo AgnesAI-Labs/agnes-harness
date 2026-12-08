@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import type { ToolContext, ToolResult } from '@agnes/extension-api'
 import type { ExtensionAPI } from '@agnes/extension-api/host'
+import { HistoryIndex } from '@agnes/history-index'
 import { extensionFactoryOf } from '@agnes/plugin-runtime/bundled'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
@@ -47,6 +48,9 @@ function seed(dir: string): void {
   session.run('other-owner', null)
   session.run('away', null)
   session.run('readerless', null)
+  ledger
+    .prepare("INSERT INTO events VALUES('self',1,'t','self:1','session/start','system','trusted',NULL,?)")
+    .run(JSON.stringify({ key: 'self' }))
   event.run('self', 2, 'self:2', null, JSON.stringify({ text: 'alpha bridge repair' }))
   event.run('peer', 1, 'peer:1', null, JSON.stringify({ text: 'alpha bridge repair extra' }))
   event.run('other-owner', 1, 'other:1', null, JSON.stringify({ text: 'alpha bridge repair secret' }))
@@ -177,7 +181,7 @@ it('uses the invocation capability for first and next and preserves exact failur
     ...base,
     refReader: {
       async first() {
-        return { ok: false, code: 'UNVERIFIED' } as const
+        return { ok: false, code: 'UNVERIFIED', privateDetail: 'hidden' } as const
       },
       async next() {
         return { ok: false, code: 'EXPIRED' } as const
@@ -196,10 +200,57 @@ it('uses the invocation capability for first and next and preserves exact failur
   expect(
     JSON.parse(text(await sessionRefReadTool.execute({ ref: 'r1.1.1', mode: 'snapshot' }, base))),
   ).toEqual({ ok: false, code: 'DENIED' })
+  const publicPage = {
+    ok: true,
+    requested: 'r1.1.1',
+    resolvedRef: 'r1.1.1',
+    version: 'v',
+    freshness: 'historical',
+    expiresAt: null,
+    spanSha: 'hash',
+    spanBytes: 1,
+    pageBounds: [0, 1],
+    text: 'x',
+    lastPage: true,
+    cursor: null,
+  } as const
+  for (const [raw, expected] of [
+    [
+      { ok: false, code: 'PRIVATE_DRIVER_REASON', detail: 'hidden' },
+      { ok: false, code: 'UNAVAILABLE' },
+    ],
+    [{ ...publicPage, privateDetail: { path: 'hidden' } }, publicPage],
+  ] as const) {
+    const injected = {
+      ...ctx,
+      refReader: { ...ctx.refReader, first: async () => raw },
+    } as unknown as ToolContext
+    expect(
+      JSON.parse(text(await sessionRefReadTool.execute({ ref: 'r1.1.1', mode: 'snapshot' }, injected))),
+    ).toEqual(expected)
+  }
   const dir = tempDir()
   seed(dir)
   mountSessionQuery(dir)
   expect(text(await sessionEventReadTool.execute({ sessionId: 'peer', seq: 1 }, ctx))).toBe(
     'Not authorized to read that session.',
   )
+})
+
+it('requires a positive physical caller identity and refuses stale or missing index self rows', async () => {
+  const dir = tempDir()
+  seed(dir)
+  mountSessionQuery(dir)
+  const ctx = caller('/work/a')
+  const read = () => sessionEventReadTool.execute({ sessionId: 'readerless', seq: 1 }, ctx)
+  expect((await read()).isError).toBeUndefined()
+  using index = new DatabaseSync(HistoryIndex.v2Path(dir))
+  index.exec("DELETE FROM sessions WHERE session_id='self'")
+  expect(text(await read())).toBe('Not authorized to read that session.')
+  using ledger = new DatabaseSync(join(dir, 'sessions.db'))
+  ledger.exec('ALTER TABLE sessions ADD COLUMN format_version INTEGER DEFAULT 1')
+  ledger.exec("UPDATE sessions SET format_version=2 WHERE session_key='self'")
+  expect(text(await read())).toBe('Not authorized to read that session.')
+  ledger.exec("DELETE FROM sessions WHERE session_key='self'")
+  expect(text(await read())).toBe('Not authorized to read that session.')
 })

@@ -396,6 +396,61 @@ it('rejects the other index generation before rebuilding any tables', () => {
   expect(() => openHistoryIndex(path)).toThrow(expect.objectContaining({ code: 'INDEX' }))
   expect(db.prepare("SELECT value FROM meta WHERE key='sentinel'").get()?.value).toBe('preserved')
   expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(1)
+  db.exec('PRAGMA user_version=6')
+  expect(() => HistoryIndex.openV2(dir)).toThrow(expect.objectContaining({ code: 'INDEX' }))
+  expect(db.prepare("SELECT value FROM meta WHERE key='sentinel'").get()?.value).toBe('preserved')
+  expect(db.prepare('PRAGMA application_id').get()?.application_id).not.toBe(0x41474832)
+  expect(path).not.toBe(join(dir, 'history-index-v2', 'index.db'))
   db.close()
   openHistoryIndex(join(dir, 'history-index.db')).close()
+})
+
+it('invalidates a directory cursor captured between 500-row writer commits', () => {
+  const dir = tempDir()
+  const book = ledger(dir)
+  const tables = side(dir)
+  for (const key of ['left', 'right']) {
+    book.session(key)
+    book.say(key, 'first')
+    tables.workspace(key, '/w')
+    tables.owner(key, 'owner')
+  }
+  const path = join(dir, 'history-index.db')
+  const writer = open(path)
+  writer.sync(dir)
+  const reader = open(path)
+  const query = {
+    kind: 'list',
+    access: { kind: 'local', principal: 'owner' },
+    query: '',
+    title: '',
+    workspace: '/w',
+    sessionId: '',
+    omitSelf: false,
+    limit: 1,
+  } as const
+  const openReal = ledgerSource.openLedger
+  let middle: ReturnType<typeof writer.query> | undefined
+  const observe = vi.spyOn(ledgerSource, 'openLedger').mockImplementation((root) => {
+    const book = openReal(root)
+    if (!book) return book
+    return {
+      ...book,
+      events(key, after, limit) {
+        if (after >= 500 && !middle) middle = reader.query(query)
+        return book.events(key, after, limit)
+      },
+    }
+  })
+  try {
+    book.many('left', 1200)
+    writer.sync(dir)
+    if (!middle?.next) throw new Error('missing page between commits')
+    expect(reader.query(query).generation).toBeGreaterThan(middle.generation)
+    expect(() => reader.query({ ...query, cursor: middle!.next! })).toThrow(/out of date/)
+  } finally {
+    observe.mockRestore()
+    book.close()
+    tables.close()
+  }
 })

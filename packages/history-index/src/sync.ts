@@ -69,7 +69,7 @@ function statements(db: DatabaseSync) {
        generated_title = excluded.generated_title, prompt = excluded.prompt, basis = excluded.basis`,
     ),
     insert: db.prepare(
-      `INSERT INTO docs (session_id, seq, ts, type, text, body, sources, truncated, event_id, lane, trusted_title, derived) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO docs (session_id, seq, ts, type, text, body, sources, truncated, event_id, digest, lane, trusted_title, derived) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ),
     // The FTS table holds no text of its own: it is told each row, and a delete must repeat the row's
     // text. Kept here rather than in triggers, which made each insert several times slower.
@@ -93,7 +93,7 @@ function statements(db: DatabaseSync) {
 type Statements = ReturnType<typeof statements>
 
 /**
- * Index writes in IMMEDIATE transactions of at most BATCH documents. The first write of a sync also moves
+ * Index writes in IMMEDIATE transactions of at most BATCH documents. The first write of each batch also moves
  * the generation in the same transaction, so a page issued before any committed change goes stale even
  * if the sync stops halfway.
  */
@@ -130,6 +130,7 @@ class Batch {
     this.db.exec('COMMIT')
     this.open = false
     this.pending = 0
+    this.moved = false
   }
 
   rollback(): void {
@@ -326,7 +327,8 @@ function insertDoc(sql: Statements, event: LedgerEvent): void {
     JSON.stringify(event.sources),
     event.truncated ? 1 : 0,
     event.id,
-    Buffer.from(event.lane ?? 'main'),
+    event.digest ?? null,
+    event.lane ?? Buffer.from('main'),
     event.title ?? null,
     event.derived ? 1 : 0,
   )

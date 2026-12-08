@@ -9,6 +9,7 @@ export {
   HISTORY_UNMOUNTED,
   HistoryIndexError,
 } from './errors.js'
+export { historyIdentity } from './ledger.js'
 export type { HistoryView } from './recall.js'
 export {
   type EventTrace,

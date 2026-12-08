@@ -1,3 +1,4 @@
+import type { RefReply } from '@agnes/extension-api'
 import { type Context, defineAgnesPlugin, defineTool } from '@agnes/plugin-runtime'
 import { Type } from '@sinclair/typebox'
 import {
@@ -121,6 +122,60 @@ export const {
   sessionEventReadTool,
 } = historyTools()
 
+function publicReply(reply: RefReply): RefReply {
+  if (!reply.ok) {
+    const allowed = [
+      'INVALID_REF',
+      'DENIED',
+      'NOT_FOUND',
+      'VERSION_MISMATCH',
+      'EXPIRED',
+      'UNVERIFIED',
+      'UNAVAILABLE',
+    ]
+    return { ok: false, code: allowed.includes(reply.code) ? reply.code : 'UNAVAILABLE' }
+  }
+  const {
+    requested,
+    resolvedRef,
+    version,
+    freshness,
+    expiresAt,
+    spanSha,
+    spanBytes,
+    pageBounds,
+    text,
+    lastPage,
+    cursor,
+  } = reply
+  if (
+    ![requested, resolvedRef, version, spanSha, text].every((v) => typeof v === 'string') ||
+    !['historical', 'unknown', 'current'].includes(freshness) ||
+    typeof lastPage !== 'boolean' ||
+    (expiresAt !== null && typeof expiresAt !== 'string') ||
+    (cursor !== null && typeof cursor !== 'string') ||
+    !Number.isSafeInteger(spanBytes) ||
+    !Array.isArray(pageBounds) ||
+    !pageBounds.every(Number.isSafeInteger) ||
+    pageBounds.length !== 2
+  )
+    return { ok: false, code: 'UNAVAILABLE' }
+  return {
+    ok: true,
+    requested,
+    resolvedRef,
+    version,
+    freshness,
+    expiresAt,
+    spanSha,
+    spanBytes,
+    pageBounds: [pageBounds[0], pageBounds[1]],
+    text,
+    lastPage,
+    cursor,
+  }
+}
+
 export const sessionRefReadTool = defineTool({
   name: 'session_ref_read',
   description:
@@ -145,13 +200,15 @@ export const sessionRefReadTool = defineTool({
     const next = ref === undefined && mode === undefined && typeof cursor === 'string' && !!cursor
     const validSize =
       pageBytes === undefined || (Number.isSafeInteger(pageBytes) && pageBytes >= 1 && pageBytes <= 8192)
-    let reply: import('@agnes/extension-api').RefReply = { ok: false, code: 'INVALID_REF' }
+    let reply: RefReply = { ok: false, code: 'INVALID_REF' }
     if (validSize && (first || next)) {
       const reader = ctx.refReader
       if (!reader) reply = { ok: false, code: 'DENIED' }
       else
         try {
-          reply = first ? await reader.first(ref!, mode!, pageBytes) : await reader.next(cursor!, pageBytes)
+          reply = publicReply(
+            first ? await reader.first(ref!, mode!, pageBytes) : await reader.next(cursor!, pageBytes),
+          )
         } catch {
           reply = { ok: false, code: 'UNAVAILABLE' }
         }

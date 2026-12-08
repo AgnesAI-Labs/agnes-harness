@@ -1,55 +1,52 @@
 import { createHash } from 'node:crypto'
-import { type SessionDeps, scanPages } from '@agnes/core'
+import { type SessionDeps, verifyIntegrityRows } from '@agnes/core'
 import type { ReferenceContext, ReferenceLimits } from '@agnes/extension-api'
+import { resolveContextHistoryView } from './context-ref-reader.js'
 import { boundReferenceText } from './reference-text.js'
 
-export function referencePrefix(deps: SessionDeps, limits: ReferenceLimits): ReferenceContext['sessions'] {
+export function referencePrefix(
+  deps: Pick<SessionDeps, 'log' | 'lane' | 'resolveAuthSnapshot' | 'historyAuthorizer'>,
+  limits: ReferenceLimits,
+): ReferenceContext['sessions'] {
   async function visit(accept: (id: string, text: string) => void) {
-    const { log, lane, historyAuthorizer, resolveAuthSnapshot } = deps
-    const identity = log.contextIdentity
-    if (!identity || !historyAuthorizer || !resolveAuthSnapshot)
-      throw new Error('Reference history permission unavailable.')
-    const session = log.key,
-      cut = log.lastSeq
-    const snap = await resolveAuthSnapshot({
-      session,
-      cut,
-      incarnation: identity.incarnation,
-      lane,
-      purpose: 'search',
-    })
-    await log.fullVerified()
-    const used = new Map<
-      string,
-      { origin: { session: string; incarnation: string; lane: string }; requiredSeq: number }
-    >()
-    let origin: { session: string; incarnation: string; lane: string } | undefined
-    for await (const page of scanPages((q) => log.scan(q), { toSeq: cut })) {
-      for (const event of page) {
-        if (event.type === 'session/start')
-          origin = { session: (event.data as { key: string }).key, incarnation: event.id, lane }
-        if (
-          !origin ||
-          origin.session === session ||
-          (event.lane ?? 'main') !== lane ||
-          !['user/message', 'assistant/message'].includes(event.type)
-        )
-          continue
-        const dep = { origin, requiredSeq: event.seq }
-        if (!historyAuthorizer.authorize(snap.ctx, [dep], snap.snapshot).allow || !snap.current()) continue
-        const text = (event.data as { content?: { type: string; text?: string }[] }).content
-          ?.flatMap((b) => (b.type === 'text' && typeof b.text === 'string' ? [b.text] : []))
-          .join('\n')
-        if (!text) continue
-        accept(origin.session, text)
-        used.set(origin.session, dep)
-      }
+    const { log, lane } = deps
+    const view = await resolveContextHistoryView(deps, '')
+    for (let seq = 1; seq <= view.cut; seq++) {
+      const physical = view.physicalEvent(seq)
+      if (
+        !physical ||
+        physical.origin.session === log.key ||
+        physical.origin.lane !== lane ||
+        !view.authorizeMessage(physical.origin)
+      )
+        continue
+      const [row] = await log.storage.scanIntegrity(physical.origin.session, {
+        fromSeq: seq,
+        toSeq: seq,
+        limit: 1,
+      })
+      if (
+        !row?.integrity ||
+        row.sessionKey !== physical.origin.session ||
+        row.event.seq !== seq ||
+        row.event.id !== physical.origin.eventId ||
+        (row.event.lane ?? 'main') !== lane ||
+        row.integrity.digest !== physical.digest
+      )
+        throw new Error('Reference history permission unavailable.')
+      if (!['user/message', 'assistant/message'].includes(row.event.type)) continue
+      verifyIntegrityRows([row], {
+        lastSeq: seq - 1,
+        headDigest: row.integrity.previousDigest,
+        legacyThroughSeq: row.integrity.mode === 'anchor' ? seq - 1 : 0,
+      })
+      const text = (row.event.data as { content?: { type: string; text?: string }[] }).content
+        ?.flatMap((b) => (b.type === 'text' && typeof b.text === 'string' ? [b.text] : []))
+        .join('\n')
+      if (!text) continue
+      accept(row.sessionKey, text)
     }
-    if (
-      snap.refresh?.() === false ||
-      !snap.current() ||
-      !historyAuthorizer.authorize(snap.ctx, [...used.values()], snap.snapshot).allow
-    )
+    if (!(await view.verifyDelivery()) || !view.current())
       throw new Error('Reference history permission unavailable.')
   }
   return {

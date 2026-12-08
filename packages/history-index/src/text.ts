@@ -1,3 +1,6 @@
+import { createHash } from 'node:crypto'
+import { HistoryIndexError } from './errors.js'
+import type { HistoryQuery } from './store.js'
 export const HISTORY_PAGE_SIZE = 20
 export const HISTORY_PAGE_MAX = 50
 export const HISTORY_FETCH_CAP = 400
@@ -102,4 +105,51 @@ export function decodeCursor(value: string): HistoryCursor | undefined {
     ...(row.workspaceMatch ? { workspaceMatch: row.workspaceMatch as 'exact' | 'contains' } : {}),
     sessionId: row.sessionId,
   }
+}
+
+export function cursorFilters(request: HistoryQuery, epoch?: string): Omit<HistoryCursor, 'g' | 'o' | 'n'> {
+  if (request.kind === 'recall') throw new HistoryIndexError('INVALID_CURSOR')
+  return {
+    scope: createHash('sha256')
+      .update(
+        JSON.stringify([
+          epoch,
+          request.access.kind === 'local' && request.access.workspaces
+            ? { ...request.access, workspaces: [...new Set(request.access.workspaces)].sort() }
+            : request.access,
+          request.omitSelf,
+          request.beforeSeq,
+        ]),
+      )
+      .digest('hex'),
+    kind: request.kind,
+    q: request.query,
+    title: request.title,
+    workspace: request.workspace,
+    ...(request.workspaceMatch === 'contains' ? { workspaceMatch: 'contains' as const } : {}),
+    sessionId: request.sessionId,
+  }
+}
+
+export function cursorMatches(
+  cursor: HistoryCursor,
+  generation: number,
+  filters: Omit<HistoryCursor, 'g' | 'o' | 'n'>,
+  limit: number,
+): boolean {
+  return (
+    cursor.g === generation &&
+    cursor.n === limit &&
+    cursor.scope === filters.scope &&
+    cursor.kind === filters.kind &&
+    cursor.q === filters.q &&
+    cursor.title === filters.title &&
+    cursor.workspace === filters.workspace &&
+    (cursor.workspaceMatch ?? 'exact') === (filters.workspaceMatch ?? 'exact') &&
+    cursor.sessionId === filters.sessionId
+  )
+}
+
+export function projectionHash(columns: readonly unknown[]) {
+  return createHash('sha256').update(JSON.stringify(columns)).digest('hex')
 }

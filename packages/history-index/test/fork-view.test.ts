@@ -5,14 +5,14 @@ import { DatabaseSync } from 'node:sqlite'
 import { expect, it } from 'vitest'
 import { type HistoryAccess, HistoryIndex, type HistoryView } from '../src/index.js'
 
-it('uses a single physical document for nested forks, bounds all event reads and refuses the 65th node', () => {
+it('uses a single physical document for nested forks, bounds all event reads and refuses the 65th node', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'agh-fork-index-'))
   try {
     using db = new DatabaseSync(join(dir, 'sessions.db'))
     db.exec(`CREATE TABLE sessions(session_key PRIMARY KEY,parent_key,boundary_seq,format_version,created_at);
       CREATE TABLE ledger_context_sessions_v2(session_key PRIMARY KEY,metadata);
-      CREATE TABLE events(session_key,seq INTEGER,id,lane,ts,type,origin,trust,source_event_seqs,data,PRIMARY KEY(session_key,seq))`)
-    const put = db.prepare("INSERT INTO events VALUES(?,?,?,?,'t',?,'system','trusted',NULL,?)")
+      CREATE TABLE events(session_key,seq INTEGER,id,lane,integrity_digest,ts,type,origin,trust,source_event_seqs,data,PRIMARY KEY(session_key,seq))`)
+    const put = db.prepare("INSERT INTO events VALUES(?,?,?,?,'digest','t',?,'system','trusted',NULL,?)")
     const id = (k: string, seq: number) => k + '-' + seq
     function event(key: string, seq: number, type: string, data: unknown, lane = 'main') {
       put.run(key, seq, id(key, seq), Buffer.from(lane), type, JSON.stringify(data))
@@ -48,6 +48,15 @@ it('uses a single physical document for nested forks, bounds all event reads and
     event('root', 3, 'user/message', { text: 'forkneedle wrong lane' }, 'other')
     event('root', 4, 'user/message', { text: 'forkneedle cut boundary' })
     event('root', 5, 'user/message', { text: 'forkneedle outside cut' })
+    put.run(
+      'root',
+      6,
+      id('root', 6),
+      Buffer.from([0xed, 0xa0, 0x80]),
+      'user/message',
+      JSON.stringify({ text: 'surrogate' }),
+    )
+    event('root', 7, 'user/message', { text: 'replacement' }, '�')
     start('spawn', 'root', 4, 'spawn')
     start('fresh', 'root', 4, 'fresh')
     let parent = 'root',
@@ -69,7 +78,38 @@ it('uses a single physical document for nested forks, bounds all event reads and
           workspace: dir,
           purpose: 'search',
           authEpoch: 'epoch',
+          principal: 'owner',
+          digest: 'digest',
           current: () => true,
+          verifyDelivery: async () => true,
+          async projectAuthorized(project) {
+            const hashes = new Map<number, string>()
+            let owner: string | null = key,
+              last = start
+            while (owner) {
+              const rows = db
+                .prepare('SELECT seq,type,data FROM events WHERE session_key=? AND seq<=?')
+                .all(owner, last)
+              for (const row of rows)
+                hashes.set(
+                  Number(row.seq),
+                  project({
+                    type: String(row.type),
+                    data: JSON.parse(String(row.data)),
+                    ts: 't',
+                    origin: 'system',
+                    trust: 'trusted',
+                  }),
+                )
+              const parent: Record<string, import('node:sqlite').SQLOutputValue> = db
+                .prepare('SELECT parent_key,boundary_seq FROM sessions WHERE session_key=?')
+                .get(owner)!
+              owner = typeof parent.parent_key === 'string' ? parent.parent_key : null
+              last = Number(parent.boundary_seq)
+            }
+            return hashes
+          },
+          authorizeEvent: () => true,
           authorize: () => true,
         }
       }
@@ -86,40 +126,72 @@ it('uses a single physical document for nested forks, bounds all event reads and
             title: '',
             omitSelf: false,
           })
-        expect(
-          idx
-            .withView(view, access.self, query)
-            .items.map((x) => x.seq)
-            .sort(),
-        ).toEqual([2, 4])
+        expect((await idx.withView(view, access.self, query)).items.map((x) => x.seq).sort()).toEqual([2, 4])
       }
       expect(
-        idx.withView(view, 'root', () => idx.readEvent(access, 'root', 2, 0, 20)).after.map((e) => e.seq),
+        (await idx.withView(view, 'root', () => idx.readEvent(access, 'root', 2, 0, 20))).after.map(
+          (e) => e.seq,
+        ),
       ).toEqual([4])
-      expect(() => idx.withView(view, 'root', () => true, 5)).toThrow(
+      await expect(idx.withView(view, 'root', () => true, 5)).rejects.toThrow(
         expect.objectContaining({ code: 'DENIED' }),
       )
       for (const [key, seq] of [
         ['spawn', 5],
         ['fresh', 1],
       ] as const)
-        expect(() => idx.withView(scope(key, seq), 'root', () => true)).toThrow(
+        await expect(idx.withView(scope(key, seq), 'root', () => true)).rejects.toThrow(
           expect.objectContaining({ code: 'DENIED' }),
         )
-      expect(() => idx.withView(scope('fork-65', 68), '', () => true)).toThrow(
+      await expect(idx.withView(scope('fork-65', 68), '', () => true)).rejects.toThrow(
         expect.objectContaining({ code: 'DENIED' }),
       )
-      expect(() => idx.withView({ ...view, authorize: (o) => o.session !== 'root' }, '', () => true)).toThrow(
-        expect.objectContaining({ code: 'DENIED' }),
-      )
+      await expect(
+        idx.withView({ ...view, authorize: (o) => o.session !== 'root' }, '', () => true),
+      ).rejects.toThrow(expect.objectContaining({ code: 'DENIED' }))
       const redacted = { ...view, authorize: (_: unknown, seq: number) => seq !== 2 }
       expect(
-        idx.withView(redacted, 'root', () => idx.readEvent(access, 'root', 4, 4, 0)).before.map((e) => e.seq),
+        (await idx.withView(redacted, 'root', () => idx.readEvent(access, 'root', 4, 4, 0))).before.map(
+          (e) => e.seq,
+        ),
       ).toEqual([1])
-      expect(() => idx.withView(redacted, 'root', () => true, 2)).toThrow(
+      await expect(idx.withView(redacted, 'root', () => true, 2)).rejects.toThrow(
         expect.objectContaining({ code: 'DENIED' }),
       )
+      const pageQuery = () =>
+        idx.query({
+          access,
+          kind: 'list',
+          query: '',
+          title: '',
+          workspace: '',
+          sessionId: '',
+          omitSelf: false,
+          limit: 1,
+        })
+      const firstPage = await idx.withView(view, '', pageQuery)
+      const otherCut = { ...view, cut: view.cut - 1 }
+      await expect(
+        idx.withView(otherCut, '', () =>
+          idx.query({
+            access,
+            kind: 'list',
+            query: '',
+            title: '',
+            workspace: '',
+            sessionId: '',
+            omitSelf: false,
+            limit: 1,
+            cursor: firstPage.next!,
+          }),
+        ),
+      ).rejects.toMatchObject({ code: 'STALE_CURSOR' })
       using projection = new DatabaseSync(HistoryIndex.v2Path(dir), { readOnly: true })
+      expect(
+        projection
+          .prepare("SELECT hex(lane) AS lane FROM docs WHERE session_id='root' AND seq IN (6,7) ORDER BY seq")
+          .all(),
+      ).toEqual([{ lane: 'EDA080' }, { lane: 'EFBFBD' }])
       expect(
         projection
           .prepare("SELECT count(*) AS n FROM docs WHERE text='forkneedle shared evidence' AND seq>0")

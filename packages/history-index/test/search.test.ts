@@ -326,7 +326,9 @@ describe('history index', () => {
         .items.map((item) => [item.sessionId, item.seq]),
     ).toEqual([['peer', 2]])
   })
+})
 
+describe('history index schema and queries', () => {
   it('creates the v5 schema: indexed tails, parent index and external-content FTS', () => {
     const { dir, index } = openSeed()
     index.close()
@@ -411,6 +413,7 @@ describe('history index', () => {
     const db = new DatabaseSync(path, { readOnly: true })
     try {
       expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 5 })
+      expect(db.prepare('PRAGMA application_id').get()?.application_id).not.toBe(0x41474858)
       expect(db.prepare(`SELECT name FROM sqlite_master WHERE name = 'readers'`).get()).toBeUndefined()
     } finally {
       db.close()
@@ -504,7 +507,9 @@ describe('history index', () => {
     expect(index.query({ ...query, sessionId: 'peer' }).items).toEqual([])
     expect(sha(join(dir, 'sessions.db'))).toBe(before)
   })
+})
 
+describe('history index pagination and ownership', () => {
   it('lists titles in the caller workspace, keeps a cursor while nothing indexed changes and rejects it after an append', () => {
     const { dir, index, access } = openSeed()
     const titled = index.query({
@@ -631,10 +636,12 @@ describe('history index', () => {
       .run('extra', 'owner-c')
     second.close()
     expect(() => searchHistoryDirectory(dir, { query: '', title: '', workspace: '' })).toThrow(
-      /multiple owners/i,
+      /Not authorized/i,
     )
   })
+})
 
+describe('history index synchronization', () => {
   it('indexes a commit that landed only in the ledger wal', () => {
     const dir = tempDir()
     const path = join(dir, 'sessions.db')
@@ -752,3 +759,35 @@ describe('history index', () => {
 function HISTORY_DENIED(): RegExp {
   return /Not authorized to read that session/
 }
+
+it('keeps visible ranking, snippets and truncation stable when only hidden term frequencies change', () => {
+  const { dir, index, access } = openSeed()
+  using db = new DatabaseSync(join(dir, 'sessions.db'))
+  const say = db.prepare("INSERT INTO events VALUES(?,?,'t',?,'user/message','user','untrusted',NULL,?)")
+  say.run('peer', 2, 'p2', JSON.stringify({ text: 'lemon lemon lemon' }))
+  say.run('readerless', 2, 'r2', JSON.stringify({ text: 'plum plum plum' }))
+  const add = (start: number, term: string) => {
+    for (let i = start; i < start + 60; i++) say.run('away', i, 'h' + i, JSON.stringify({ text: term }))
+  }
+  const ranked = () => {
+    index.sync(dir)
+    const { items, truncated } = index.query({
+      access,
+      kind: 'recall',
+      query: 'lemon plum',
+      title: '',
+      workspace: '',
+      sessionId: '',
+      omitSelf: true,
+      limit: 1,
+    })
+    return { items, truncated }
+  }
+  add(2, 'lemon')
+  const before = ranked()
+  expect(before.items).toHaveLength(1)
+  expect(before.truncated).toBe(true)
+  db.exec("DELETE FROM events WHERE session_key='away' AND seq>=2")
+  add(2, 'plum')
+  expect(ranked()).toEqual(before)
+})

@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { HistoryIndex, searchHistoryDirectory } from '@agnes/history-index'
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 import { createAppServerAdmin } from '../src/app-server.js'
 
 it('pages the directory inside the available workspace domain, including sessions below the old hit cap', async () => {
@@ -60,9 +60,40 @@ it('pages the directory inside the available workspace domain, including session
       expect([...first.items, ...next.items].map((x) => x.sessionId).sort()).toEqual(['last', 'many'])
       expect(JSON.stringify([first, next])).not.toContain(hidden)
       expect(searchHistoryDirectory(dataDir, q, { workspaces: [] }).items).toEqual([])
+      const both = searchHistoryDirectory(dataDir, q, { workspaces: [hidden, workspace] })
+      expect(
+        searchHistoryDirectory(
+          dataDir,
+          { ...q, cursor: both.next! },
+          { workspaces: [workspace, hidden, workspace] },
+        ).items,
+      ).toHaveLength(1)
       expect(() =>
         searchHistoryDirectory(dataDir, { ...q, cursor: first.next! }, { workspaces: [hidden] }),
       ).toThrow()
+    }
+    const q = { query: '', title: '', workspace: '', limit: 1 }
+    const before = searchHistoryDirectory(dataDir, q)
+    rmSync(HistoryIndex.v2Path(dataDir))
+    expect(() => searchHistoryDirectory(dataDir, { ...q, cursor: before.next! })).toThrow(
+      expect.objectContaining({ code: 'STALE_CURSOR' }),
+    )
+    using writer = new DatabaseSync(HistoryIndex.v2Path(dataDir))
+    writer.exec("UPDATE sessions SET principal='owner-a'")
+    const principals = HistoryIndex.prototype.principals
+    const inject = vi.spyOn(HistoryIndex.prototype, 'principals').mockImplementationOnce(function (
+      this: HistoryIndex,
+    ) {
+      const result = principals.call(this)
+      writer.exec("UPDATE sessions SET principal='owner-b' WHERE session_id='last'")
+      return result
+    })
+    try {
+      expect(searchHistoryDirectory(dataDir, { ...q, limit: 50 }).items).toHaveLength(3)
+      await expect(admin.history(q)).rejects.toMatchObject({ data: { code: 'CAPABILITY_DENIED' } })
+      await expect(admin.history(q)).rejects.not.toMatchObject({ data: { reason: 'MULTIPLE_OWNERS' } })
+    } finally {
+      inject.mockRestore()
     }
     expect(existsSync(HistoryIndex.v2Path(dataDir))).toBe(true)
     expect(existsSync(join(dataDir, 'history-index.db'))).toBe(false)

@@ -1,37 +1,123 @@
-import { existsSync } from 'node:fs'
-import { join } from 'node:path'
+import { lstatSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { Kernel, type StorageAdapter, sha256Hex } from '@agnes/core'
+import { createPlatform } from '@agnes/host-infrastructure/adapters/platform'
 import { type ArtifactRef, sessionArtifactRoots } from '@agnes/protocol'
 import type { AuthDep, RefError } from '@agnes/protocol/gen/context-pipeline'
+import { hasPrivateDaclSync } from '@agnes/system-node'
 import { CONTEXT_SPILL_DATABASE } from './context-spill.js'
-import { openPrivateArtifactDatabase } from './private-artifact-store.js'
+
+function openReadOnlySpill(path: string) {
+  const safe = (p: string, directory: boolean) => {
+    const stat = lstatSync(p)
+    const privateMode =
+      createPlatform().os === 'win32'
+        ? hasPrivateDaclSync(p)
+        : stat.uid === process.getuid?.() && (stat.mode & 0o077) === 0
+    if (!privateMode || (directory ? !stat.isDirectory() : !stat.isFile() || stat.nlink !== 1))
+      throw new Error('UNAVAILABLE')
+    return stat
+  }
+  safe(dirname(path), true)
+  const before = safe(path, false)
+  const db = new DatabaseSync(path, { readOnly: true })
+  try {
+    const after = safe(path, false)
+    if (before.ino !== after.ino || before.dev !== after.dev) throw new Error('UNAVAILABLE')
+    return db
+  } catch (error) {
+    db.close()
+    throw error
+  }
+}
 
 type Approved = { artifact: ArtifactRef; deps: AuthDep[] }
 export type ProjectionHead = { cut: number; digest: string; incarnation: string }
+type Prefix = Awaited<ReturnType<typeof Kernel.contextHistory.readContextPrefix>>
+type Page = { code: RefError } | { text: string; end: number }
+function decodePage(
+  db: DatabaseSync,
+  entry: NonNullable<ReturnType<Prefix['ref']>>,
+  bytes: Uint8Array,
+  offset: number,
+  pageBytes: number,
+): Page {
+  const decode = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
+  const mime = entry.mime.split(';')[0]?.trim().toLowerCase()
+  const raw = decode.decode(bytes)
+  if (entry.codec === 'content-json-v1' && mime === 'application/json') {
+    const content: unknown = JSON.parse(raw)
+    // JSON.parse keeps the last duplicate property. The selected block must have one
+    // unambiguous type and text in the original object, even when the keys were escaped.
+    if (
+      db
+        .prepare("SELECT count(*) AS n FROM json_each(?, ?) WHERE key IN ('type','text')")
+        .get(raw, `$[${entry.block}]`)?.n !== 2
+    )
+      return { code: 'UNAVAILABLE' }
+    const block = Array.isArray(content) && content[entry.block]
+    if (block?.type !== 'text' || typeof block.text !== 'string') return { code: 'UNAVAILABLE' }
+    bytes = new TextEncoder().encode(block.text)
+    if (decode.decode(bytes) !== block.text) return { code: 'UNAVAILABLE' }
+  } else if (entry.codec !== 'utf8' || entry.block !== 0 || !mime?.startsWith('text/'))
+    return { code: 'UNAVAILABLE' }
+  const [lo, hi] = entry.byteBounds
+  if (
+    (lo < bytes.length && (bytes[lo]! & 0xc0) === 0x80) ||
+    (hi < bytes.length && (bytes[hi]! & 0xc0) === 0x80)
+  )
+    return { code: 'VERSION_MISMATCH' }
+  const span = bytes.subarray(lo, hi)
+  if (hi > bytes.length || sha256Hex(span) !== entry.spanSha) return { code: 'VERSION_MISMATCH' }
+  decode.decode(span)
+  if (offset > span.length || (offset < span.length && (span[offset]! & 0xc0) === 0x80))
+    return { code: 'INVALID_REF' }
+  let end = Math.min(span.length, offset + pageBytes)
+  while (end > offset && end < span.length && (span[end]! & 0xc0) === 0x80) end--
+  if (end === offset && offset !== span.length) return { code: 'INVALID_REF' }
+  return { text: decode.decode(span.subarray(offset, end)), end }
+}
+
 export function createSpillProjection(dataDir: string, storage: StorageAdapter) {
-  type Prefix = Awaited<ReturnType<typeof Kernel.contextHistory.readContextPrefix>>
   const views = new Map<
     string,
     {
       head: ProjectionHead
       entries: Map<string, Approved[]>
       ref: Prefix['ref']
-      receipts: Map<string, string>
+      physicalEvent: Prefix['physicalEvent']
+      eventApproval: Prefix['eventApproval']
     }
   >()
   const path = join(dataDir, 'artifacts', CONTEXT_SPILL_DATABASE)
-  async function head(session: string) {
-    const row = (await storage.scan(session, { order: 'desc', limit: 1 }))[0]
-    if (!row || !storage.contextV2) throw new Error('UNAVAILABLE')
-    const { identity, digest } = await storage.contextV2.boundary(session, row.seq)
-    return { cut: row.seq, digest, incarnation: identity.incarnation }
+  const ledgerPath =
+    'file' in storage && typeof storage.file === 'string' ? storage.file : join(dataDir, 'sessions.db')
+  function head(session: string): ProjectionHead {
+    using db = new DatabaseSync(ledgerPath, { readOnly: true })
+    const row = db
+      .prepare(`SELECT s.head_seq AS cut, s.head_digest AS digest, start.id AS incarnation
+      FROM sessions s JOIN events start ON start.session_key=s.session_key AND start.seq=coalesce(s.boundary_seq,0)+1
+      JOIN events tail ON tail.session_key=s.session_key AND tail.seq=s.head_seq AND tail.integrity_digest=s.head_digest
+      WHERE s.session_key=? AND s.format_version=2 AND s.head_version=1 AND start.type='session/start'
+      AND octet_length(start.id)<=256 AND octet_length(s.head_digest)=64
+      AND s.head_seq=(SELECT max(seq) FROM events WHERE session_key=s.session_key)
+      AND NOT EXISTS(SELECT 1 FROM ledger_integrity_failure_v1 f WHERE f.session_key=s.session_key)`)
+      .get(session)
+    if (
+      !row ||
+      typeof row.cut !== 'number' ||
+      typeof row.digest !== 'string' ||
+      typeof row.incarnation !== 'string'
+    )
+      throw new Error('UNAVAILABLE')
+    return { cut: row.cut, digest: row.digest, incarnation: row.incarnation }
   }
   const same = (a: ProjectionHead, b: ProjectionHead) =>
     a.cut === b.cut && a.digest === b.digest && a.incarnation === b.incarnation
   async function catchUp(session: string, signal?: AbortSignal) {
-    const cut = await head(session)
+    const cut = head(session)
     const entries = new Map<string, Approved[]>()
-    const receipts = new Map<string, string>()
     const owners = new Map<string, string>()
     // Observe the very pages replayed by the private batch verifier. A second independent scan
     // could observe a replacement instance or private rows not covered by the verified digest.
@@ -39,10 +125,9 @@ export function createSpillProjection(dataDir: string, storage: StorageAdapter) 
       scanIntegrity: {
         value: async (key: string, query: Parameters<StorageAdapter['scanIntegrity']>[1]) => {
           const rows = await storage.scanIntegrity(key, query)
-          for (const { event, sessionKey, integrity } of rows) {
+          for (const { event, sessionKey } of rows) {
             if (event.type === 'session/start') owners.set(sessionKey, event.id)
             if (event.type !== 'tool/result') continue
-            if (integrity) receipts.set(JSON.stringify([sessionKey, event.seq]), integrity.digest)
             const incarnation = owners.get(sessionKey)
             if (!incarnation) throw new Error('UNAVAILABLE')
             const lane = event.lane ?? 'main'
@@ -63,22 +148,33 @@ export function createSpillProjection(dataDir: string, storage: StorageAdapter) 
         },
       },
     }) as StorageAdapter
-    const { ref } = await Kernel.contextHistory.readContextPrefix(reader, session, cut.cut, signal)
-    if (!same(cut, await head(session))) throw new Error('UNAVAILABLE')
-    views.set(session, { head: cut, entries, ref, receipts })
+    const prefix = await Kernel.contextHistory.readContextPrefix(reader, session, cut.cut, signal)
+    if (
+      prefix.identity.incarnation !== cut.incarnation ||
+      prefix.digest !== cut.digest ||
+      !same(cut, head(session))
+    )
+      throw new Error('UNAVAILABLE')
+    views.set(session, {
+      head: cut,
+      entries,
+      ref: prefix.ref,
+      physicalEvent: prefix.physicalEvent,
+      eventApproval: prefix.eventApproval,
+    })
   }
   function contains(sha: string) {
-    if (!existsSync(path)) return false
-    const db = openPrivateArtifactDatabase(dataDir, CONTEXT_SPILL_DATABASE, 'Context spill storage')
     try {
+      using db = openReadOnlySpill(path)
       return !!db.prepare('SELECT 1 FROM objects WHERE sha=?').get(sha)
-    } finally {
-      db.close()
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false
+      throw error
     }
   }
   async function resolve(session: string, lane: string, sha: string) {
     const view = views.get(session)
-    const observed = await head(session)
+    const observed = head(session)
     if (!view || !same(view.head, observed)) return { code: 'UNAVAILABLE' } as const
     return { head: observed, roots: view.entries.get(JSON.stringify([lane, sha])) ?? [] } as const
   }
@@ -96,19 +192,19 @@ export function createSpillProjection(dataDir: string, storage: StorageAdapter) 
       if (root.artifact.size > maxBytes) throw new RangeError('context spill exceeds byte limit')
       const current = await authorize(result.head, root.deps)
       if (!current()) continue
-      const db = openPrivateArtifactDatabase(dataDir, CONTEXT_SPILL_DATABASE, 'Context spill storage')
+      const db = openReadOnlySpill(path)
       try {
         const bytes = db
           .prepare('SELECT bytes FROM objects WHERE sha=? AND length(bytes)=?')
           .get(sha, root.artifact.size)?.bytes
         if (!(bytes instanceof Uint8Array) || sha256Hex(bytes) !== sha) throw new Error('UNAVAILABLE')
-        if (!same(result.head, await head(session))) return { code: 'UNAVAILABLE' } as const
+        if (!same(result.head, head(session))) return { code: 'UNAVAILABLE' } as const
         if (current())
           return {
             artifact: root.artifact,
             bytes,
             current,
-            caughtUp: async () => same(result.head, await head(session)),
+            caughtUp: async () => same(result.head, head(session)),
           } as const
       } finally {
         db.close()
@@ -126,6 +222,7 @@ export function createSpillProjection(dataDir: string, storage: StorageAdapter) 
     pageBytes: number,
     authorize: (deps: readonly AuthDep[]) => boolean,
     reserve: (bytes: number) => boolean,
+    expected: ProjectionHead,
   ): Promise<{ code: RefError } | { text: string; end: number }> {
     if (
       !Number.isSafeInteger(offset) ||
@@ -137,78 +234,50 @@ export function createSpillProjection(dataDir: string, storage: StorageAdapter) 
       return { code: 'INVALID_REF' }
     if (!authorize([])) return { code: 'DENIED' }
     const view = views.get(session)
-    if (!view || !same(view.head, await head(session))) return { code: 'UNAVAILABLE' }
+    try {
+      if (!view || !same(expected, view.head) || !same(view.head, head(session)))
+        return { code: 'UNAVAILABLE' }
+    } catch {
+      return { code: 'UNAVAILABLE' }
+    }
     const entry = view.ref(lane, ref)
     if (!entry) return { code: 'NOT_FOUND' }
     if (!authorize([...entry.deps, { origin: entry.issuance, requiredSeq: entry.issuance.seq }]))
       return { code: 'DENIED' }
-    const origin = entry.origin
-    const [source] = await storage.scanIntegrity(origin.session, {
-      fromSeq: origin.seq,
-      toSeq: origin.seq,
-      limit: 1,
-    })
-    if (!source) return { code: 'NOT_FOUND' }
-    if (!source.integrity) return { code: 'UNVERIFIED' }
-    if (
-      source.sessionKey !== origin.session ||
-      source.event.id !== origin.eventId ||
-      (source.event.lane ?? 'main') !== lane ||
-      source.integrity.digest !== view.receipts.get(JSON.stringify([origin.session, origin.seq])) ||
-      entry.objectKind !== 'artifact' ||
-      entry.version !== version
-    )
-      return { code: 'VERSION_MISMATCH' }
-    if (!reserve(entry.objectSize)) return { code: 'UNAVAILABLE' }
-    if (!existsSync(path)) return { code: 'NOT_FOUND' }
-    const db = openPrivateArtifactDatabase(dataDir, CONTEXT_SPILL_DATABASE, 'Context spill storage')
+    const { origin } = entry
+    const source = view.physicalEvent(origin.seq)
+    if (!source || !view.eventApproval(origin)) return { code: 'UNVERIFIED' }
     try {
-      // The size predicate prevents loading a replaced, larger object against the original reservation.
-      const row = db
-        .prepare(
-          'SELECT length(bytes) AS size, CASE WHEN length(bytes)=? THEN bytes END AS object FROM objects WHERE sha=?',
-        )
-        .get(entry.objectSize, entry.objectDigest)
-      if (!row) return { code: 'NOT_FOUND' }
-      if (!(row.object instanceof Uint8Array) || sha256Hex(row.object) !== entry.objectDigest)
+      using ledger = new DatabaseSync(ledgerPath, { readOnly: true })
+      const physical = ledger
+        .prepare(`SELECT e.id=evidence.id AND e.integrity_digest=evidence.digest AS matches
+        FROM events e JOIN (SELECT ? AS id, ? AS digest) evidence
+        WHERE e.session_key=? AND e.seq=?`)
+        .get(origin.eventId, source.digest, origin.session, origin.seq)
+      if (!physical) return { code: 'NOT_FOUND' }
+      if (
+        !physical.matches ||
+        origin.lane !== lane ||
+        entry.objectKind !== 'artifact' ||
+        entry.version !== version
+      )
         return { code: 'VERSION_MISMATCH' }
-      const decode = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
-      let bytes = row.object
-      const mime = entry.mime.split(';')[0]?.trim().toLowerCase()
-      const raw = decode.decode(bytes)
-      if (entry.codec === 'content-json-v1' && mime === 'application/json') {
-        const content: unknown = JSON.parse(raw)
-        // JSON.parse keeps the last duplicate property. The selected block must have one
-        // unambiguous type and text in the original object, even when the keys were escaped.
-        if (
-          db
-            .prepare("SELECT count(*) AS n FROM json_each(?, ?) WHERE key IN ('type','text')")
-            .get(raw, `$[${entry.block}]`)?.n !== 2
-        )
-          return { code: 'UNAVAILABLE' }
-        const block = Array.isArray(content) && content[entry.block]
-        if (block?.type !== 'text' || typeof block.text !== 'string') return { code: 'UNAVAILABLE' }
-        bytes = new TextEncoder().encode(block.text)
-        if (decode.decode(bytes) !== block.text) return { code: 'UNAVAILABLE' }
-      } else if (entry.codec !== 'utf8' || entry.block !== 0 || !mime?.startsWith('text/'))
-        return { code: 'UNAVAILABLE' }
-      const [lo, hi] = entry.byteBounds
-      const span = bytes.subarray(lo, hi)
-      if (hi > bytes.length || sha256Hex(span) !== entry.spanSha) return { code: 'VERSION_MISMATCH' }
-      decode.decode(span)
-      if (offset > span.length || (offset < span.length && (span[offset]! & 0xc0) === 0x80))
-        return { code: 'INVALID_REF' }
-      let end = Math.min(span.length, offset + pageBytes)
-      while (end > offset && end < span.length && (span[end]! & 0xc0) === 0x80) end--
-      if (end === offset && offset !== span.length) return { code: 'INVALID_REF' }
-      if (!same(view.head, await head(session))) return { code: 'UNAVAILABLE' }
+      using db = openReadOnlySpill(path)
+      db.exec('BEGIN')
+      const size = db.prepare('SELECT length(bytes) AS size FROM objects WHERE sha=?').get(entry.objectDigest)
+      if (!size) return { code: 'NOT_FOUND' }
+      if (size.size !== entry.objectSize) return { code: 'VERSION_MISMATCH' }
+      if (!reserve(entry.objectSize)) return { code: 'UNAVAILABLE' }
+      const row = db.prepare('SELECT bytes AS object FROM objects WHERE sha=?').get(entry.objectDigest)
+      if (!(row?.object instanceof Uint8Array) || sha256Hex(row.object) !== entry.objectDigest)
+        return { code: 'VERSION_MISMATCH' }
+      const result = decodePage(db, entry, row.object, offset, pageBytes)
+      if (views.get(session) !== view || !same(view.head, head(session))) return { code: 'UNAVAILABLE' }
       if (!authorize([...entry.deps, { origin: entry.issuance, requiredSeq: entry.issuance.seq }]))
         return { code: 'DENIED' }
-      return { text: decode.decode(span.subarray(offset, end)), end }
+      return result
     } catch {
       return { code: 'UNAVAILABLE' }
-    } finally {
-      db.close()
     }
   }
   return {
