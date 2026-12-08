@@ -38,7 +38,7 @@ import {
   type SavedProviderSummary,
   unverifiedAccountIds,
 } from './account-smart-defaults.js'
-import { accountWelcome, type RelayPreset } from './account-tiles.js'
+import { accountWelcome, COMPATIBLE_PROVIDER, type RelayPreset } from './account-tiles.js'
 import { configurationReason, errorText, renderAccountKeyHint, type SettingsElements } from './dialog.js'
 import { reportAccountSaved } from './feedback.js'
 import { installedKeyRejected } from './model-input-changes.js'
@@ -350,7 +350,9 @@ export async function runAccountModelSwitch(params: {
       label: account.label,
       ...(account.baseUrl ? { baseUrl: account.baseUrl } : {}),
       model: params.model,
-      ...(account.models.length ? { models: [...account.models] } : {}),
+      ...(account.providerId === COMPATIBLE_PROVIDER && account.models.length
+        ? { models: [...account.models] }
+        : {}),
       ...(account.networkTimeouts ? { networkTimeouts: account.networkTimeouts } : {}),
       ...(targetModel?.defaultSettings ? { defaultSettings: targetModel.defaultSettings } : {}),
       expectedRevision: params.expectedRevision,

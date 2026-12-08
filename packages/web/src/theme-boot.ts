@@ -32,9 +32,10 @@ import {
  */
 
 const storage = safeThemeStorage(window)
-// The workbench no longer offers a palette switch. Retire the preview preference before first paint.
+// Retire preferences whose switches were removed before the workbench reads them.
 try {
   storage.removeItem(PALETTE_STORAGE_KEY)
+  storage.removeItem('agnes.settings.advanced')
 } catch {
   // Storage may be read-only. Do not block the rest of the appearance setup.
 }

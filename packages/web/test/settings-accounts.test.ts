@@ -130,6 +130,30 @@ const settle = async () => {
   await new Promise((resolve) => setTimeout(resolve, 10))
 }
 
+it.each(['openai', 'openai-compatible'])('switches the primary model for %s', async (providerId) => {
+  const row = { ...account('work'), providerId }
+  const next = { id: 'next', name: 'Next', reasoning: true, contextWindow: 128000 }
+  row.models = [...row.models, next]
+  const h = await setup([row], [{ ...OPENAI, id: providerId }])
+  const select = h.doc.querySelector('select#accounts-primary-model-select')
+  if (!(select instanceof (window as Window).HTMLSelectElement))
+    throw new Error('Missing primary model picker')
+  select.value = next.id
+  select.dispatchEvent(new (window as Window).Event('change', { bubbles: true }))
+  await vi.waitFor(() =>
+    expect(h.config.save).toHaveBeenCalledWith({
+      providerId,
+      accountId: row.accountId,
+      label: row.label,
+      baseUrl: row.baseUrl,
+      model: next.id,
+      expectedRevision: 4,
+      ...(providerId === 'openai-compatible' ? { models: row.models } : {}),
+    }),
+  )
+  h.controller.close()
+})
+
 it('keeps voice and judgment accounts out of the chat account list and editor', async () => {
   const voice = {
     ...account('voice'),
