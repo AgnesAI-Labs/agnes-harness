@@ -27,7 +27,14 @@ export type ApprovedSelection = {
 export type ContextStorage = {
   /** Checks physical creation and every parent edge in one storage snapshot. */
   inspect(key: string): Promise<ContextIdentity | undefined>
-  boundary(key: string, seq: number): Promise<{ identity: ContextIdentity; digest: string }>
+  boundary(
+    key: string,
+    seq: number,
+  ): Promise<{
+    identity: ContextIdentity
+    digest: string
+    origin?: import('@agnes/core-common/context-pipeline').Coord
+  }>
 }
 export type ContextClaim = {
   writerRunId: string
