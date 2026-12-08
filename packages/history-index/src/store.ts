@@ -3,7 +3,7 @@ import { basename, dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { backfillCjk, ensureCjk } from './cjk-backfill.js'
 import { HistoryIndexError, searchError } from './errors.js'
-import { sourceStamp } from './ledger.js'
+import { SourceWatch, sourceStamp } from './ledger.js'
 import { recallEvents } from './recall.js'
 import { syncLedger, TITLE_SEQ } from './sync.js'
 import {
@@ -212,6 +212,9 @@ export function openHistoryIndex(indexPath: string): HistoryIndex {
 
 export class HistoryIndex {
   private closed = false
+  private readonly watch = new SourceWatch()
+  /** What the sources looked like when this handle last synced successfully. */
+  private synced: { stamp: string; versions: string } | undefined
 
   constructor(
     private readonly db: DatabaseSync,
@@ -221,17 +224,13 @@ export class HistoryIndex {
   close(): void {
     if (this.closed) return
     this.closed = true
+    this.watch.close()
     this.db.close()
   }
 
   generation(): number {
     this.live()
     return Number(this.meta('generation') ?? '0')
-  }
-
-  stamp(): string {
-    this.live()
-    return this.meta('source_stamp') ?? ''
   }
 
   principals(): string[] {
@@ -252,16 +251,23 @@ export class HistoryIndex {
 
   /**
    * Bring the index up to the ledger and side tables in `dataDir`, reading only what was appended
-   * since the last sync. Nothing is read while no source file has changed.
+   * since the last sync. The ledger is skipped only when this handle synced before and no source
+   * changed since: same files, sizes and mtimes, and no commit seen on its watch connections. The
+   * first sync of a handle, and any sync after a source could not be read, reads the ledger. Both
+   * are read before the ledger: a commit in between is either read now or changes the next check.
    */
   sync(dataDir: string): { generation: number; synced: boolean } {
     this.live()
     backfillCjk(this.db)
     const stamp = sourceStamp(dataDir)
-    if (this.stamp() === stamp && this.generation() > 0)
+    const versions = this.watch.versions(dataDir)
+    const last = this.synced
+    if (last && last.stamp === stamp && last.versions === versions)
       return { generation: this.generation(), synced: false }
+    this.synced = undefined
     syncLedger(this.db, dataDir, stamp)
     tighten(this.path)
+    if (stamp !== undefined && versions !== undefined) this.synced = { stamp, versions }
     return { generation: this.generation(), synced: true }
   }
 

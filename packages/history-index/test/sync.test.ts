@@ -1,10 +1,24 @@
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  unlinkSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import * as ledgerSource from '../src/ledger.js'
+import { sourceStamp } from '../src/ledger.js'
 import { type HistoryIndex, openHistoryIndex } from '../src/store.js'
+import { syncLedger } from '../src/sync.js'
 
 const dirs: string[] = []
 const indexes: HistoryIndex[] = []
@@ -21,9 +35,9 @@ function tempDir(): string {
 }
 
 /** A ledger shaped like the daemon's: keyed events and a sessions row per session. */
-function ledger(dir: string) {
+function ledger(dir: string, journal: 'WAL' | 'DELETE' = 'WAL') {
   const db = new DatabaseSync(join(dir, 'sessions.db'))
-  db.exec('PRAGMA journal_mode = WAL')
+  db.exec(`PRAGMA journal_mode = ${journal}`)
   db.exec(`CREATE TABLE IF NOT EXISTS events (
     session_key TEXT NOT NULL, seq INTEGER NOT NULL, ts TEXT NOT NULL, id TEXT NOT NULL, type TEXT NOT NULL,
     origin TEXT NOT NULL, trust TEXT NOT NULL, source_event_seqs TEXT, data TEXT NOT NULL,
@@ -95,6 +109,7 @@ function ledger(dir: string) {
       for (let n = 0; n < count; n++) this.say(key, `bulk line ${n} kestrel`)
       db.exec('COMMIT')
     },
+    exec: (sql: string) => db.exec(sql),
     close: () => db.close(),
   }
 }
@@ -114,6 +129,10 @@ function side(dir: string) {
       db.prepare('INSERT OR REPLACE INTO session_workspaces VALUES (?, ?, ?)').run(key, cwd, title),
     owner: (key: string, principal: string) =>
       db.prepare('INSERT OR REPLACE INTO session_principal_ownership VALUES (?, ?)').run(key, principal),
+    reassign: (key: string, principal: string) =>
+      db
+        .prepare('UPDATE session_principal_ownership SET principal_id = ? WHERE session_id = ?')
+        .run(principal, key),
     rename: (key: string, title: string) =>
       db.prepare('INSERT OR REPLACE INTO session_preferences VALUES (?, ?)').run(key, title),
     forget: (key: string) => {
@@ -159,6 +178,36 @@ function dump(path: string) {
   } finally {
     db.close()
   }
+}
+
+/** A fixed mtime, as a file system with a coarse clock reports for commits inside one tick. */
+const PINNED = 1_700_000_000
+
+function pin(...paths: string[]): void {
+  for (const path of paths) utimesSync(path, PINNED, PINNED)
+}
+
+function recalled(index: HistoryIndex, query: string, principal = ''): string[] {
+  return index
+    .query({
+      kind: 'recall',
+      access: { kind: 'local', principal },
+      title: '',
+      workspace: '',
+      sessionId: '',
+      omitSelf: false,
+      query,
+    })
+    .items.map((item) => item.sessionId)
+}
+
+function failure(run: () => unknown): unknown {
+  try {
+    run()
+  } catch (error) {
+    return error
+  }
+  return undefined
 }
 
 /** The incremental index must equal one built from nothing over the same ledger. */
@@ -213,7 +262,7 @@ describe('incremental history sync', () => {
     tables.close()
   })
 
-  it('reads a session longer than one batch across transactions, and a second handle adds no duplicates', () => {
+  it('reads a session longer than one batch across ledger pages, and a second handle adds no duplicates', () => {
     const dir = tempDir()
     const book = ledger(dir)
     book.session('long')
@@ -225,8 +274,9 @@ describe('incremental history sync', () => {
     const second = open(path)
     second.sync(dir)
     book.say('long', 'one more kestrel')
-    first.sync(dir)
-    expect(second.sync(dir).synced).toBe(false)
+    const { generation } = first.sync(dir)
+    // The second handle saw the commit on its own connections: it reads the ledger but writes nothing.
+    expect(second.sync(dir)).toEqual({ synced: true, generation })
     const counted = dump(path)
     expect(counted.docs.filter((doc) => doc.session_id === 'long' && Number(doc.seq) >= 1)).toHaveLength(4511)
     expectFresh(dir, path)
@@ -340,6 +390,235 @@ describe('incremental history sync', () => {
       stale.mockRestore()
     }
     expect(dump(path)).toEqual(before)
+    book.close()
+  })
+
+  it('reads the ledger after a commit that reuses the WAL with the mtime pinned', () => {
+    const dir = tempDir()
+    const book = ledger(dir)
+    book.exec('PRAGMA wal_autocheckpoint = 0')
+    book.session('base')
+    book.many('base', 2000)
+    book.exec('PRAGMA wal_checkpoint(RESTART)')
+    book.session('x')
+    book.say('x', 'osprey sighting')
+    const db = join(dir, 'sessions.db')
+    const wal = `${db}-wal`
+    const files = () => ({
+      size: statSync(db).size,
+      walSize: statSync(wal).size,
+      head: readFileSync(db).subarray(0, 32),
+      walHead: readFileSync(wal).subarray(0, 32),
+    })
+    pin(db, wal)
+    const index = open(join(dir, 'history-index.db'))
+    index.sync(dir)
+    expect(recalled(index, 'osprey')).toEqual(['x'])
+    const before = files()
+    book.discard('x')
+    // The discard is written inside the reused WAL: only the mtime tells it apart.
+    expect(files()).toEqual(before)
+    pin(db, wal)
+    expect(index.sync(dir).synced).toBe(true)
+    expect(recalled(index, 'osprey')).toEqual([])
+    book.close()
+  })
+
+  it('reads the ledger after a rollback-journal delete with the mtime pinned', () => {
+    const dir = tempDir()
+    const book = ledger(dir, 'DELETE')
+    book.session('keep')
+    book.say('keep', 'kestrel stays')
+    book.session('x')
+    book.say('x', 'osprey sighting')
+    const db = join(dir, 'sessions.db')
+    pin(db)
+    const index = open(join(dir, 'history-index.db'))
+    index.sync(dir)
+    expect(recalled(index, 'osprey')).toEqual(['x'])
+    const size = statSync(db).size
+    book.discard('x')
+    expect(statSync(db).size).toBe(size)
+    pin(db)
+    expect(index.sync(dir).synced).toBe(true)
+    expect(recalled(index, 'osprey')).toEqual([])
+    book.close()
+  })
+
+  it('hides a session reassigned in place in a side table with the mtime pinned', () => {
+    const dir = tempDir()
+    const book = ledger(dir)
+    const tables = side(dir)
+    book.session('a')
+    book.say('a', 'kestrel survey')
+    tables.workspace('a', '/work/a')
+    tables.owner('a', 'owner-a')
+    const table = join(dir, 'tables', 'daemon.db')
+    pin(table)
+    const index = open(join(dir, 'history-index.db'))
+    index.sync(dir)
+    const listed = () =>
+      index
+        .query({
+          kind: 'list',
+          access: { kind: 'local', principal: 'owner-a' },
+          query: '',
+          title: '',
+          workspace: '',
+          sessionId: '',
+          omitSelf: false,
+        })
+        .items.map((item) => item.sessionId)
+    expect(listed()).toEqual(['a'])
+    const size = statSync(table).size
+    tables.reassign('a', 'owner-b')
+    expect(statSync(table).size).toBe(size)
+    pin(table)
+    expect(index.sync(dir).synced).toBe(true)
+    expect(listed()).toEqual([])
+    book.close()
+    tables.close()
+  })
+
+  it('takes the ledger snapshot inside the index write lock', () => {
+    const dir = tempDir()
+    const book = ledger(dir)
+    book.session('keep')
+    book.say('keep', 'kestrel stays')
+    book.session('x')
+    book.say('x', 'osprey sighting')
+    const path = join(dir, 'history-index.db')
+    // The worker's handle, and the admin side's raw connection to the same index.
+    const worker = open(path)
+    worker.sync(dir)
+    using admin = new DatabaseSync(path)
+    admin.exec('PRAGMA busy_timeout = 2000')
+    syncLedger(admin, dir, sourceStamp(dir))
+    expect(recalled(worker, 'osprey')).toEqual(['x'])
+    using probe = new DatabaseSync(path)
+    probe.exec('PRAGMA busy_timeout = 0')
+    let locked: boolean | undefined
+    const realOpen = ledgerSource.openLedger
+    const snapshot = vi.spyOn(ledgerSource, 'openLedger').mockImplementation((dataDir: string) => {
+      const reader = realOpen(dataDir)
+      try {
+        probe.exec('BEGIN IMMEDIATE')
+        probe.exec('ROLLBACK')
+        locked = false
+      } catch {
+        locked = true
+      }
+      // Discarded after the snapshot: this sync still sees x.
+      book.discard('x')
+      return reader
+    })
+    try {
+      syncLedger(admin, dir, sourceStamp(dir))
+    } finally {
+      snapshot.mockRestore()
+    }
+    expect(locked).toBe(true)
+    expect(worker.sync(dir).synced).toBe(true)
+    expect(recalled(worker, 'osprey')).toEqual([])
+    expect(admin.prepare(`SELECT count(*) AS n FROM docs WHERE session_id = 'x'`).get()).toEqual({ n: 0 })
+    expect(admin.prepare(`SELECT count(*) AS n FROM sessions WHERE session_id = 'x'`).get()).toEqual({ n: 0 })
+    expectFresh(dir, path)
+    book.close()
+  })
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'refuses side tables it cannot stat instead of reading them as empty',
+    () => {
+      const dir = tempDir()
+      const book = ledger(dir)
+      const tables = side(dir)
+      book.session('a')
+      book.say('a', 'kestrel survey')
+      tables.owner('a', 'owner-a')
+      tables.close()
+      const path = join(dir, 'history-index.db')
+      const index = open(path)
+      index.sync(dir)
+      const shared = () => {
+        using db = new DatabaseSync(path)
+        return db.prepare('SELECT count(*) AS n FROM sessions WHERE principal IS NULL').get()
+      }
+      expect(shared()).toEqual({ n: 0 })
+      const link = join(dir, 'tables')
+      const away = join(dir, 'tables-away')
+      renameSync(link, away)
+      const outside = tempDir()
+      const locked = join(outside, 'locked')
+      mkdirSync(join(locked, 'inner'), { recursive: true })
+      writeFileSync(join(outside, 'plain-file'), '')
+      chmodSync(locked, 0o000)
+      try {
+        // EACCES through a directory without permissions, ENOTDIR through a plain file.
+        for (const target of [join(locked, 'inner'), join(outside, 'plain-file', 'inner')]) {
+          symlinkSync(target, link)
+          expect(failure(() => index.sync(dir))).toMatchObject({ code: 'LEDGER' })
+          expect(shared()).toEqual({ n: 0 })
+          expect(index.principals()).toEqual(['owner-a'])
+          unlinkSync(link)
+        }
+      } finally {
+        chmodSync(locked, 0o700)
+      }
+      renameSync(away, link)
+      expect(index.sync(dir).synced).toBe(true)
+      expect(index.principals()).toEqual(['owner-a'])
+      book.close()
+    },
+  )
+
+  it('compares data_version only within one connection', () => {
+    const dir = tempDir()
+    const book = ledger(dir, 'DELETE')
+    book.session('keep')
+    book.say('keep', 'kestrel stays')
+    book.session('x')
+    book.say('x', 'osprey sighting')
+    const db = join(dir, 'sessions.db')
+    pin(db)
+    const index = open(join(dir, 'history-index.db'))
+    index.sync(dir)
+    expect(recalled(index, 'osprey')).toEqual(['x'])
+    // Another connection deletes x under an exclusive lock: nothing can read the ledger meanwhile.
+    using holder = new DatabaseSync(db)
+    holder.exec('BEGIN EXCLUSIVE')
+    holder.exec(`DELETE FROM events WHERE session_key = 'x'`)
+    holder.exec(`DELETE FROM sessions WHERE session_key = 'x'`)
+    pin(db)
+    expect(failure(() => index.sync(dir))).toMatchObject({ code: 'LEDGER' })
+    holder.exec('COMMIT')
+    pin(db)
+    // The watch reopened its connection: its count is not compared with the one it had before.
+    expect(index.sync(dir).synced).toBe(true)
+    expect(recalled(index, 'osprey')).toEqual([])
+    expect(index.sync(dir).synced).toBe(false)
+    // A side table that appears after a sync is read on the next one.
+    mkdirSync(join(dir, 'tables'))
+    const extra = new DatabaseSync(join(dir, 'tables', 'extra.db'))
+    extra.exec(
+      'CREATE TABLE session_principal_ownership (session_id TEXT PRIMARY KEY, principal_id TEXT NOT NULL)',
+    )
+    extra.prepare('INSERT INTO session_principal_ownership VALUES (?, ?)').run('keep', 'owner-a')
+    extra.close()
+    expect(index.sync(dir).synced).toBe(true)
+    expect(index.principals()).toEqual(['owner-a'])
+    book.close()
+  })
+
+  it('treats a missing ledger as empty and picks it up once created', () => {
+    const dir = tempDir()
+    const index = open(join(dir, 'history-index.db'))
+    expect(index.sync(dir)).toEqual({ generation: 1, synced: true })
+    expect(index.sync(dir)).toEqual({ generation: 1, synced: false })
+    const book = ledger(dir)
+    book.session('late')
+    book.say('late', 'osprey arrives')
+    expect(index.sync(dir).synced).toBe(true)
+    expect(recalled(index, 'osprey')).toEqual(['late'])
     book.close()
   })
 

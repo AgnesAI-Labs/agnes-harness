@@ -639,7 +639,7 @@ describe('history index', () => {
     }
   })
 
-  it('opens no ledger while the source stamp is unchanged, then reads only the appended event', () => {
+  it('opens no ledger while the sources are unchanged, then reads only the appended event', () => {
     const dir = tempDir()
     const path = join(dir, 'sessions.db')
     const db = new DatabaseSync(path)
@@ -652,11 +652,23 @@ describe('history index', () => {
        VALUES ('one', 1, 't', 'one:1', 'user/message', 'user', 'untrusted', NULL, ?)`,
     ).run(JSON.stringify({ text: 'alpha bridge once' }))
     db.close()
-    searchHistoryDirectory(dir, { query: '', title: '', workspace: '' })
+    const index = openHistoryIndex(join(dir, 'history-index.db'))
+    indexes.push(index)
     const open = vi.spyOn(ledger, 'openLedger')
-    searchHistoryDirectory(dir, { query: '', title: '', workspace: '' })
-    expect(open).not.toHaveBeenCalled()
-    open.mockRestore()
+    try {
+      index.sync(dir)
+      expect(open).toHaveBeenCalledTimes(1)
+      open.mockClear()
+      expect(index.sync(dir).synced).toBe(false)
+      expect(open).not.toHaveBeenCalled()
+      // A new handle has nothing to compare with: its first sync reads the ledger.
+      const other = openHistoryIndex(join(dir, 'history-index.db'))
+      indexes.push(other)
+      expect(other.sync(dir)).toEqual({ generation: 1, synced: true })
+      expect(open).toHaveBeenCalledTimes(1)
+    } finally {
+      open.mockRestore()
+    }
 
     const again = new DatabaseSync(path)
     again
@@ -681,7 +693,16 @@ describe('history index', () => {
       }
     })
     try {
-      const page = searchHistoryDirectory(dir, { query: '', title: '', workspace: '' })
+      expect(index.sync(dir).synced).toBe(true)
+      const page = index.query({
+        access: { kind: 'local', principal: '' },
+        kind: 'list',
+        query: '',
+        title: '',
+        workspace: '',
+        sessionId: '',
+        omitSelf: false,
+      })
       expect(page.items.map((item) => item.sessionId).sort()).toEqual(['one', 'two'])
       expect(read).toEqual(['two:1'])
     } finally {

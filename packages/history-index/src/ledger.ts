@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, statSync } from 'node:fs'
+import { readdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { HistoryIndexError } from './errors.js'
@@ -65,28 +65,134 @@ type EventRow = {
   data: string
 }
 
-function stampFile(path: string): string {
+/**
+ * Only ENOENT means a source is not there. Any other failure (EACCES, ENOTDIR on a path through a file)
+ * means it cannot be read, which must not pass for an empty ledger or empty side tables.
+ */
+function isMissing(error: unknown): boolean {
+  return (error as NodeJS.ErrnoException | null)?.code === 'ENOENT'
+}
+
+/** The sorted entries of `tables/`, none when the directory does not exist. Throws on any other error. */
+function tableEntries(dataDir: string): string[] {
+  const dir = join(dataDir, 'tables')
+  try {
+    statSync(dir)
+  } catch (error) {
+    if (isMissing(error)) return []
+    throw error
+  }
+  return readdirSync(dir).sort()
+}
+
+function stampFile(path: string): string | undefined {
   try {
     const stat = statSync(path)
     return `${path}:${stat.mtimeMs}:${stat.size}`
-  } catch {
-    return `${path}:missing`
+  } catch (error) {
+    return isMissing(error) ? `${path}:missing` : undefined
   }
 }
 
 /**
- * Every commit changes a database file or its WAL. The -shm file is left out: a reader writes its read
- * mark there, so the sync's own read would make the next call look changed.
+ * Size and mtime of the ledger, the side tables and their WALs; undefined when any of them cannot be
+ * read. The -shm file is left out: a reader writes its read mark there. A commit that rewrites pages in
+ * place can leave all of these as they were on a coarse clock, so `SourceWatch` is checked as well.
  */
-export function sourceStamp(dataDir: string): string {
-  const parts = ['sessions.db', 'sessions.db-wal'].map((name) => stampFile(join(dataDir, name)))
-  const tables = join(dataDir, 'tables')
-  if (existsSync(tables)) {
-    for (const name of readdirSync(tables).sort()) {
-      if (name.endsWith('.db') || name.endsWith('.db-wal')) parts.push(stampFile(join(tables, name)))
+export function sourceStamp(dataDir: string): string | undefined {
+  const parts: string[] = []
+  try {
+    const names = tableEntries(dataDir).filter((name) => name.endsWith('.db') || name.endsWith('.db-wal'))
+    const paths = [
+      ...['sessions.db', 'sessions.db-wal'].map((name) => join(dataDir, name)),
+      ...names.map((name) => join(dataDir, 'tables', name)),
+    ]
+    for (const path of paths) {
+      const part = stampFile(path)
+      if (part === undefined) return undefined
+      parts.push(part)
     }
+  } catch {
+    return undefined
   }
   return parts.join('|')
+}
+
+type Watched = { db: DatabaseSync; serial: number }
+
+/**
+ * One read-only connection per ledger and side-table database, kept between syncs. `PRAGMA
+ * data_version` on a connection changes whenever another connection commits, in WAL and rollback
+ * journal mode alike, which size and mtime miss when a commit rewrites pages in place. The value is
+ * only comparable on the connection that read it, so each part names its connection: a reopened
+ * connection never matches what an earlier one read. Replacing a source file while it is watched is
+ * not supported; close the index first.
+ */
+export class SourceWatch {
+  private readonly watched = new Map<string, Watched>()
+  private opened = 0
+
+  /**
+   * `${path}:${connection}:${data_version}` per database, `${path}:missing` for an absent ledger, in
+   * sourceStamp's order. Undefined when any source cannot be read; the failing connection is closed.
+   */
+  versions(dataDir: string): string | undefined {
+    let paths: string[]
+    try {
+      const names = tableEntries(dataDir).filter((name) => name.endsWith('.db'))
+      paths = [join(dataDir, 'sessions.db'), ...names.map((name) => join(dataDir, 'tables', name))]
+    } catch {
+      return undefined
+    }
+    const parts: string[] = []
+    for (const path of paths) {
+      const part = this.version(path)
+      if (part === undefined) return undefined
+      parts.push(part)
+    }
+    for (const [path, watched] of this.watched) {
+      if (paths.includes(path)) continue
+      watched.db.close()
+      this.watched.delete(path)
+    }
+    return parts.join('|')
+  }
+
+  close(): void {
+    for (const watched of this.watched.values()) watched.db.close()
+    this.watched.clear()
+  }
+
+  private version(path: string): string | undefined {
+    try {
+      statSync(path)
+    } catch (error) {
+      this.drop(path)
+      return isMissing(error) ? `${path}:missing` : undefined
+    }
+    try {
+      let watched = this.watched.get(path)
+      if (!watched) {
+        const db = new DatabaseSync(path, { readOnly: true })
+        watched = { db, serial: ++this.opened }
+        this.watched.set(path, watched)
+        db.exec('PRAGMA query_only = ON')
+      }
+      const row = watched.db.prepare('PRAGMA data_version').get() as { data_version: number } | undefined
+      if (typeof row?.data_version !== 'number') throw new Error('no data_version')
+      return `${path}:${watched.serial}:${row.data_version}`
+    } catch {
+      this.drop(path)
+      return undefined
+    }
+  }
+
+  private drop(path: string): void {
+    const watched = this.watched.get(path)
+    if (!watched) return
+    this.watched.delete(path)
+    watched.db.close()
+  }
 }
 
 function tableNames(db: DatabaseSync): Set<string> {
@@ -129,9 +235,8 @@ export function readSideTables(dataDir: string): SideTables {
   const principals = new Map<string, string>()
   const titles = new Map<string, string>()
   const dir = join(dataDir, 'tables')
-  if (!existsSync(dir)) return { workspaces, principals, titles }
   try {
-    for (const name of readdirSync(dir).sort()) {
+    for (const name of tableEntries(dataDir)) {
       if (!name.endsWith('.db')) continue
       const db = new DatabaseSync(join(dir, name), { readOnly: true })
       try {
@@ -283,7 +388,12 @@ function appendedSince(db: DatabaseSync, rowid: number): { keys: string[]; rowid
 /** Open the ledger read-only, never migrated. Undefined when the data directory has no ledger yet. */
 export function openLedger(dataDir: string): LedgerReader | undefined {
   const path = join(dataDir, 'sessions.db')
-  if (!existsSync(path)) return undefined
+  try {
+    statSync(path)
+  } catch (error) {
+    if (isMissing(error)) return undefined
+    throw new HistoryIndexError('LEDGER')
+  }
   const guard = <T>(read: () => T): T => {
     try {
       return read()
