@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import type { MemoryFile, MemorySettings } from '@agnes/extension-api'
+import { SECRET_LIKE_PATTERN } from '@agnes/protocol'
 
 export const defaults: MemorySettings = Object.freeze({
   mode: 'off',
@@ -58,9 +59,7 @@ export function settings(input: Partial<MemorySettings>): MemorySettings {
   return Object.freeze(result)
 }
 
-const secretPattern =
-  /-----BEGIN (?:[A-Z ]+ )?PRIVATE KEY-----|\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|AKIA[A-Z0-9]{16})\b|(?:api[_ -]?key|access[_ -]?token|password|secret)\s*[:=]\s*["']?[^\s"']{8,}/i
-const allSecrets = new RegExp(secretPattern.source, `${secretPattern.flags}g`)
+const allSecrets = new RegExp(SECRET_LIKE_PATTERN.source, `${SECRET_LIKE_PATTERN.flags}g`)
 
 /** Offsets in the original and resulting strings use UTF-16 code units, as do RegExp match indices. */
 export type PreservedSlice = { dstStart: number; srcStart: number; length: number }
@@ -106,7 +105,7 @@ export function validateRemovalContent(
 
 /** Conservative rejection of common credentials; not a universal secret detector. */
 export function validateContent(value: MemoryFile, limits: MemorySettings, index: boolean): void {
-  if (secretPattern.test(value.content)) throw fault('MEMORY_SECRET_LIKE_CONTENT')
+  if (SECRET_LIKE_PATTERN.test(value.content)) throw fault('MEMORY_SECRET_LIKE_CONTENT')
   if (
     value.bytes > (index ? limits.indexMaxBytes : limits.topicMaxBytes) ||
     (index && value.lines > limits.indexMaxLines)
