@@ -1,7 +1,17 @@
 export * from './invariants/core-checks.js'
 export * from './invariants/registry.js'
-export { createContextAppendAuthority, historyPending, splitContextRefBatch } from './log/context-batch.js'
+export {
+  bindSummaryRefSelections,
+  createContextAppendAuthority,
+  historyPending,
+  splitContextRefBatch,
+} from './log/context-batch.js'
 export { readContextPrefix } from './log/context-prefix.js'
+export {
+  type ContextToolRetention,
+  checkRetentionCut,
+  type ToolRetentionData,
+} from './log/context-retention.js'
 export * from './log/context-storage.js'
 export * from './log/fork-seed.js'
 export * from './log/integrity.js'

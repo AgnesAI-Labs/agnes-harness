@@ -1,11 +1,12 @@
 import { formatShortRef, isBytes, parseTicketId } from '@agnes/core-common/context-pipeline'
-import { CoreError, type PreparedEvent } from '@agnes/core-common/types'
+import { CoreError, type EventInput, type PreparedEvent } from '@agnes/core-common/types'
 import { validateAgainst } from '@agnes/protocol'
 import {
   type ContextPipelinePins,
   ContextRefBatchData,
   ContextSummaryData,
 } from '@agnes/protocol/gen/context-pipeline'
+import { checkRetention, RETENTION } from './context-retention.js'
 import { type ContextApproval, privateFields } from './context-storage.js'
 import type { SessionLogImpl } from './session-log.js'
 
@@ -48,6 +49,25 @@ export function splitContextRefBatch(data: ContextRefBatchData): ContextRefBatch
   return chunks
 }
 
+/** Materialize a writer's source-id draft from the summary's physical SourceBlocks before append. */
+export function bindSummaryRefSelections(rows: EventInput[]) {
+  const companion = rows.find((e) => e.type === SUMMARY)?.data as ContextSummaryData | undefined
+  if (!companion) return
+  const sources = new Map(companion.summary.sourceBlocks.map((s) => [s.id, s]))
+  for (const row of rows) {
+    if (row.type !== REFS) continue
+    const data = row.data as ContextRefBatchData
+    row.data = {
+      ...data,
+      entries: data.entries.map(({ source }) => {
+        const block = sources.get(source)
+        if (!block) relation('unknown physical source for summary reference')
+        return { source, block: block.block, byteBounds: [...block.bytes], spanSha: block.spanSha }
+      }),
+    }
+  }
+}
+
 function legacyAttestation(e: PreparedEvent) {
   if (e.type === 'verifier/signal') return (e.data as { scope?: unknown })?.scope === 'turn'
   if (e.type === 'x/core/permission-auto-allowed' || e.type === 'x/approval/review') return true
@@ -69,7 +89,8 @@ export function classifyContextBatch(
     replace = -1,
     begin = -1,
     end = -1,
-    tool = -1
+    tool = -1,
+    retention = -1
   const refs: number[] = []
   const ids = new Set<string>()
   let duplicateId = false
@@ -80,6 +101,10 @@ export function classifyContextBatch(
     if (e.type === 'x/core/fact-revision' || e.type === 'x/core/context-fact-revision')
       relation('fact revision is reserved')
     if (e.type === REFS) refs.push(i)
+    if (e.type === RETENTION) {
+      if (retention >= 0) relation('duplicate tool retention')
+      retention = i
+    }
     if (e.type === SUMMARY) {
       if (summary >= 0) relation('duplicate context summary')
       summary = i
@@ -94,13 +119,28 @@ export function classifyContextBatch(
   }
   if (pins?.summary && pins.summary !== 'legacy' && replace >= 0 && summary < 0)
     relation('structured replacement requires its summary')
-  const protocol = summary >= 0 || refs.length > 0 || tool >= 0
+  const protocol = summary >= 0 || refs.length > 0 || tool >= 0 || retention >= 0
   if (!protocol) return { history, protocol }
   if (!privileged || !pins || duplicateId)
     relation('context protocol requires a private v2 batch with unique event IDs')
   const source = events[summary >= 0 ? summary : tool]
   if (!source || events.some((e) => (e.lane ?? 'main') !== (source.lane ?? 'main')))
     relation('missing or cross-lane context source')
+  if (retention >= 0) {
+    const row = events[retention]!
+    if (
+      summary >= 0 ||
+      tool < 0 ||
+      pins.results !== 'typed' ||
+      row.origin !== 'system' ||
+      row.trust !== 'trusted' ||
+      row.register !== undefined ||
+      begin !== -1 ||
+      end !== -1
+    )
+      relation('retention requires a private approved receipt')
+    checkRetention(row, source, tool - retention)
+  }
   if (summary >= 0) {
     const d = source.data as ContextSummaryData
     if (

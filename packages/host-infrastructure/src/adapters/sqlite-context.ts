@@ -7,6 +7,7 @@ import {
   type ContextParent,
   checkCreation,
   checkPhysicalRow,
+  checkRetentionCut,
   contextFailure,
   type IntegrityRow,
   optedIn,
@@ -42,6 +43,7 @@ export function sqliteContext(
     if (!row || row.event.seq !== seq) contextFailure('parent boundary row is missing')
     checkPhysicalRow(row)
     assertLegalContextCut(row.event)
+    checkRetentionCut(row, read)
     return row
   }
 
@@ -138,7 +140,14 @@ export function sqliteContext(
     const identity = inspect(key)
     if (!identity) throw new CoreError('E_FORMAT', 'context prefix requires a v2 view')
     const row = cut(key, seq)
-    return { identity, digest: row.integrity!.digest }
+    const origin = {
+      session: row.sessionKey,
+      incarnation: row.sessionKey === key ? identity.incarnation : incarnation(row.sessionKey),
+      lane: row.event.lane ?? 'main',
+      seq,
+      eventId: row.event.id,
+    }
+    return { identity, digest: row.integrity!.digest, origin }
   }
   return { inspect, child, match, save, metadata, boundary }
 }
