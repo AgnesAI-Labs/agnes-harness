@@ -117,7 +117,6 @@ export function CloudConnectionSettings({
       <SettingsToolbar>
         <Button
           appearance="primary"
-          className="cloud-connect-confirm"
           loading={state.status === 'connecting'}
           disabled={!state.credentialOptions?.length || state.status === 'connecting'}
           disabledReason={t('credentialsEmpty')}
