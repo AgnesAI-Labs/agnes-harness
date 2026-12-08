@@ -4,7 +4,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { Kernel, type StorageAdapter, sha256Hex } from '@agnes/core'
 import { createPlatform } from '@agnes/host-infrastructure/adapters/platform'
 import { type ArtifactRef, sessionArtifactRoots } from '@agnes/protocol'
-import type { AuthDep, RefError } from '@agnes/protocol/gen/context-pipeline'
+import type { AuthDep, Coord, RefError } from '@agnes/protocol/gen/context-pipeline'
 import { hasPrivateDaclSync } from '@agnes/system-node'
 import { CONTEXT_SPILL_DATABASE } from './context-spill.js'
 
@@ -32,10 +32,20 @@ function openReadOnlySpill(path: string) {
   }
 }
 
-type Approved = { artifact: ArtifactRef; deps: AuthDep[] }
+type Approved = { artifact: ArtifactRef; deps: AuthDep[]; origin: Coord }
 export type ProjectionHead = { cut: number; digest: string; incarnation: string }
 type Prefix = Awaited<ReturnType<typeof Kernel.contextHistory.readContextPrefix>>
 type Page = { code: RefError } | { text: string; end: number }
+function sameCoordinate(a: Coord, b: Coord) {
+  return (
+    a.session === b.session &&
+    a.incarnation === b.incarnation &&
+    a.lane === b.lane &&
+    a.seq === b.seq &&
+    a.eventId === b.eventId
+  )
+}
+
 function decodePage(
   db: DatabaseSync,
   entry: NonNullable<ReturnType<Prefix['ref']>>,
@@ -136,10 +146,8 @@ export function createSpillProjection(dataDir: string, storage: StorageAdapter) 
               const records = entries.get(k) ?? []
               records.push({
                 artifact: root.artifact,
-                deps: [
-                  ...root.deps,
-                  { origin: { session: sessionKey, incarnation, lane }, requiredSeq: event.seq },
-                ],
+                origin: { session: sessionKey, incarnation, lane, seq: event.seq, eventId: event.id },
+                deps: root.deps,
               })
               entries.set(k, records)
             }
@@ -155,6 +163,14 @@ export function createSpillProjection(dataDir: string, storage: StorageAdapter) 
       !same(cut, head(session))
     )
       throw new Error('UNAVAILABLE')
+    for (const roots of entries.values()) {
+      for (const root of roots) {
+        const deps = prefix.eventDependencies(root.origin)
+        if (!deps) throw new Error('UNAVAILABLE')
+        const { session, incarnation, lane, seq } = root.origin
+        root.deps = [...root.deps, { origin: { session, incarnation, lane }, requiredSeq: seq }, ...deps]
+      }
+    }
     views.set(session, {
       head: cut,
       entries,
@@ -162,15 +178,6 @@ export function createSpillProjection(dataDir: string, storage: StorageAdapter) 
       physicalEvent: prefix.physicalEvent,
       eventApproval: prefix.eventApproval,
     })
-  }
-  function contains(sha: string) {
-    try {
-      using db = openReadOnlySpill(path)
-      return !!db.prepare('SELECT 1 FROM objects WHERE sha=?').get(sha)
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false
-      throw error
-    }
   }
   async function resolve(session: string, lane: string, sha: string) {
     const view = views.get(session)
@@ -189,15 +196,16 @@ export function createSpillProjection(dataDir: string, storage: StorageAdapter) 
     const result = await resolve(session, lane, sha)
     if (result.code) return { code: result.code }
     for (const root of result.roots) {
-      if (root.artifact.size > maxBytes) throw new RangeError('context spill exceeds byte limit')
       const current = await authorize(result.head, root.deps)
       if (!current()) continue
-      const db = openReadOnlySpill(path)
+      if (root.artifact.size > maxBytes) return { code: 'UNAVAILABLE' } as const
       try {
+        using db = openReadOnlySpill(path)
         const bytes = db
           .prepare('SELECT bytes FROM objects WHERE sha=? AND length(bytes)=?')
           .get(sha, root.artifact.size)?.bytes
-        if (!(bytes instanceof Uint8Array) || sha256Hex(bytes) !== sha) throw new Error('UNAVAILABLE')
+        if (!(bytes instanceof Uint8Array) || sha256Hex(bytes) !== sha)
+          return { code: 'UNAVAILABLE' } as const
         if (!same(result.head, head(session))) return { code: 'UNAVAILABLE' } as const
         if (current())
           return {
@@ -206,11 +214,11 @@ export function createSpillProjection(dataDir: string, storage: StorageAdapter) 
             current,
             caughtUp: async () => same(result.head, head(session)),
           } as const
-      } finally {
-        db.close()
+      } catch {
+        return { code: 'UNAVAILABLE' } as const
       }
     }
-    return { code: 'DENIED' } as const
+    return { code: result.roots.length ? 'DENIED' : 'NOT_FOUND' } as const
   }
   /** Resolve the alias in the verified publication prefix. This port can release only one approved page. */
   async function readPage(
@@ -222,7 +230,7 @@ export function createSpillProjection(dataDir: string, storage: StorageAdapter) 
     pageBytes: number,
     authorize: (deps: readonly AuthDep[]) => boolean,
     reserve: (bytes: number) => boolean,
-    expected: ProjectionHead,
+    expected: ProjectionHead & { issuance: Coord },
   ): Promise<{ code: RefError } | { text: string; end: number }> {
     if (
       !Number.isSafeInteger(offset) ||
@@ -235,15 +243,25 @@ export function createSpillProjection(dataDir: string, storage: StorageAdapter) 
     if (!authorize([])) return { code: 'DENIED' }
     const view = views.get(session)
     try {
-      if (!view || !same(expected, view.head) || !same(view.head, head(session)))
-        return { code: 'UNAVAILABLE' }
+      if (!view || !same(view.head, head(session))) return { code: 'UNAVAILABLE' }
     } catch {
       return { code: 'UNAVAILABLE' }
     }
+    if (
+      view.head.incarnation !== expected.incarnation ||
+      view.physicalEvent(expected.cut)?.digest !== expected.digest
+    )
+      return { code: 'VERSION_MISMATCH' }
     const entry = view.ref(lane, ref)
-    if (!entry) return { code: 'NOT_FOUND' }
-    if (!authorize([...entry.deps, { origin: entry.issuance, requiredSeq: entry.issuance.seq }]))
+    if (entry && !authorize([...entry.deps, { origin: entry.issuance, requiredSeq: entry.issuance.seq }]))
       return { code: 'DENIED' }
+    if (
+      !entry ||
+      entry.issuance.seq > expected.cut ||
+      !sameCoordinate(entry.issuance, expected.issuance) ||
+      entry.version !== version
+    )
+      return { code: 'VERSION_MISMATCH' }
     const { origin } = entry
     const source = view.physicalEvent(origin.seq)
     if (!source || !view.eventApproval(origin)) return { code: 'UNVERIFIED' }
@@ -255,12 +273,7 @@ export function createSpillProjection(dataDir: string, storage: StorageAdapter) 
         WHERE e.session_key=? AND e.seq=?`)
         .get(origin.eventId, source.digest, origin.session, origin.seq)
       if (!physical) return { code: 'NOT_FOUND' }
-      if (
-        !physical.matches ||
-        origin.lane !== lane ||
-        entry.objectKind !== 'artifact' ||
-        entry.version !== version
-      )
+      if (!physical.matches || origin.lane !== lane || entry.objectKind !== 'artifact')
         return { code: 'VERSION_MISMATCH' }
       using db = openReadOnlySpill(path)
       db.exec('BEGIN')
@@ -282,7 +295,6 @@ export function createSpillProjection(dataDir: string, storage: StorageAdapter) 
   }
   return {
     readPage,
-    contains,
     catchUp,
     read,
     clear(session: string) {

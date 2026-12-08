@@ -1,211 +1,17 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { DatabaseSync } from 'node:sqlite'
-import { defaultIds, Kernel, SessionLogImpl, sha256Hex } from '@agnes/core'
+import { DatabaseSync, StatementSync } from 'node:sqlite'
+import { defaultIds, SessionLogImpl, sha256Hex } from '@agnes/core'
 import { createContextAppendAuthority } from '@agnes/core-ledger'
 import { HistoryIndex } from '@agnes/history-index'
-import { createContextSpillStore, createSpillProjection } from '@agnes/host-artifacts'
-import { createSqliteStorage } from '@agnes/host-infrastructure/adapters/storage-sqlite'
-import type { AuthDep } from '@agnes/protocol/gen/context-pipeline'
 import { expect, it, vi } from 'vitest'
 import { ev } from '../../host/test/adapters/events.js'
-import {
-  createContextRefReaders,
-  resolveContextHistoryView,
-  sqliteContextPageStorage,
-} from '../src/assemble/context-ref-reader.js'
-import { createHistoryAuthority, historyBinding } from '../src/assemble/history-authorizer.js'
+import { createContextRefReaders, resolveContextHistoryView } from '../src/assemble/context-ref-reader.js'
 import { referencePrefix } from '../src/assemble/reference-prefix.js'
+import { artifact, evidence, fixture, key, ref, text } from './context-ref-fixture.js'
 import { issuePhysicalSummary } from './context-ref-summary.js'
-
-const pins = { refs: 'scoped-v1', results: 'typed', assembly: 'layered', summary: 'structured-sync' } as const
-const key = 'main-session',
-  ref = 'r1.1.1',
-  artifact = 'r1.1.2'
-const text = '😀e\u0301"\r\n'
-const evidence = {
-  block: 0,
-  spanSha: sha256Hex(text),
-  byteBounds: [0, Buffer.byteLength(text)] as const,
-  deps: [],
-}
-
-async function fixture(dir: string, deps: AuthDep[] = [], objectPadding = '') {
-  const storage = createSqliteStorage({ file: join(dir, 'sessions.db') })
-  const ids = defaultIds()
-  const log = await SessionLogImpl.open({
-    storage,
-    key,
-    ids,
-    writerRunId: ids.ulid(),
-    clock: Date.now,
-    ttlMs: 60000,
-    contextPipeline: pins,
-    contextStart: [
-      ev(
-        'session/start',
-        {
-          key,
-          contextPipeline: pins,
-          resolvedProfileHash: null,
-          preset: null,
-          agnesVersion: 'test',
-        },
-        { origin: 'system' },
-      ),
-    ],
-  })
-  const logs = [log]
-  const db = new DatabaseSync(join(dir, 'sessions.db'), { readOnly: true })
-  const bindings = new DatabaseSync(':memory:')
-  bindings.exec(
-    'CREATE TABLE context_active_owners(session_id,principal_id,parent_session_id); CREATE TABLE context_workspace_bindings(session_key,workspace_id,canonical_root,roots)',
-  )
-  const bound = new Map<string, { parent: string | null; forkAt: number | null }>()
-  let principal = 'owner'
-  let revision = 1,
-    allowed = true,
-    now = 1
-  bound.set(key, { parent: null, forkAt: null })
-  const history = createHistoryAuthority({
-    storage,
-    epoch: Kernel.contextHistory.authEpoch,
-    binding(id) {
-      const edge = bound.get(id)
-      return (
-        edge &&
-        historyBinding({
-          key: id,
-          principal,
-          workspace: 'w',
-          root: dir,
-          revision,
-          extraRoots: [],
-          ...edge,
-        })
-      )
-    },
-    admitView: () => allowed,
-    audit: () => allowed,
-  })
-  const receipt = ev('tool/result', {
-    toolUseId: 't',
-    isError: false,
-    content: [{ type: 'text', text }],
-    authz: { decisionId: 'ok' },
-    enforcement: { level: 'full', scope: [] },
-  })
-  const object = JSON.stringify([
-    { type: 'text', text: 'unauthorized' + objectPadding },
-    { type: 'text', text: 'X' + text + 'Y' },
-  ])
-  const hold = await createContextSpillStore(dir).stage(
-    {
-      session: key,
-      incarnation: log.contextIdentity!.incarnation,
-      lane: 'main',
-      effectId: 'e',
-      resultId: receipt.id,
-    },
-    object,
-  )
-  const json = {
-    ...evidence,
-    block: 1,
-    byteBounds: [1, 1 + Buffer.byteLength(text)] as const,
-    artifact: {
-      objectSha: hold.objectSha,
-      objectSize: hold.size,
-      codec: 'content-json-v1' as const,
-      mime: 'application/json',
-    },
-  }
-  const entries = [evidence, json].map((e, source) => ({
-    source,
-    block: e.block,
-    spanSha: e.spanSha,
-    byteBounds: e.byteBounds,
-  }))
-  const authority = createContextAppendAuthority(
-    log,
-    new Map([
-      [
-        receipt.id,
-        {
-          effectId: 'e',
-          evidence: [
-            { ...evidence, deps },
-            { ...json, deps },
-          ],
-        },
-      ],
-    ]),
-  )
-  await log.append(
-    [
-      receipt,
-      ev(
-        'x/core/context-ref-batch',
-        { batch: 1, sourceEventId: receipt.id, sourceOffset: -1, entries },
-        { origin: 'system' },
-      ),
-    ],
-    { contextAuthority: authority },
-  )
-  await log.fullVerified()
-  const projection = createSpillProjection(dir, storage)
-  const pages = sqliteContextPageStorage(db, bindings, projection.readPage)
-  const pool = createContextRefReaders(pages, () => now)
-  const binding = (log: SessionLogImpl) => ({ log, lane: 'main', ...history })
-  async function fork(id: string, cut: number, parent = log) {
-    if (!bound.has(parent.key)) bound.set(parent.key, { parent: null, forkAt: null })
-    const child = await parent.forkInto(cut, id, {
-      contextPipeline: pins,
-      actor: receipt.actor,
-      agnesVersion: 'test',
-      preset: null,
-      resolvedProfileHash: null,
-      writerRunId: ids.ulid(),
-      lane: 'main',
-    })
-    logs.push(child)
-    bound.set(id, { parent: parent.key, forkAt: cut })
-    await child.fullVerified()
-    return binding(child)
-  }
-  return {
-    log,
-    pages,
-    storage,
-    projection,
-    pool,
-    bound: binding(log),
-    fork,
-    reader: pool.bind(binding(log)),
-    changePrincipal: () => {
-      principal = 'another'
-    },
-    revoke: () => {
-      allowed = false
-    },
-    renew: () => {
-      revision++
-    },
-    resume: () => {
-      allowed = true
-    },
-    expire: () => {
-      now += 61000
-    },
-    async close() {
-      db.close()
-      bindings.close()
-      for (const l of logs.reverse()) await l.close()
-      await storage.close()
-    },
-  }
-}
 
 const error = (code: string) => ({ ok: false, code })
 it('reads only the issued span across the real SQLite fork, ledger and restricted spill projection', async () => {
@@ -266,7 +72,34 @@ it('reads only the issued span across the real SQLite fork, ledger and restricte
         async () => () => true,
         16384,
       ),
-    ).toEqual({ code: 'DENIED' })
+    ).toEqual({ code: 'NOT_FOUND' })
+    const { sessionRefReadTool } = await import(
+      createRequire(new URL('../../base/extensions/session-query/package.json', import.meta.url)).resolve(
+        '@agnes/session-query',
+      )
+    )
+    const tool = async (args: Record<string, unknown>) => {
+      const result = await sessionRefReadTool.execute(args, { refReader: f.pool.bind(child) })
+      return JSON.parse(result.content[0].text)
+    }
+    const opened = await tool({ ref: artifact, mode: 'snapshot', pageBytes: 6 })
+    expect(opened).toMatchObject({ ok: true, text: '😀e' })
+    await child.log.append([
+      ev('tool/result', {
+        toolUseId: 'page-one',
+        isError: false,
+        content: [{ type: 'text', text: JSON.stringify(opened) }],
+        authz: { decisionId: 'ok' },
+        enforcement: { level: 'full', scope: [] },
+      }),
+    ])
+    expect(await tool({ cursor: opened.cursor })).toEqual(error('UNAVAILABLE'))
+    await f.projection.catchUp(child.log.key)
+    expect(await tool({ cursor: opened.cursor })).toMatchObject({
+      ok: true,
+      pageBounds: [5, 10],
+      lastPage: true,
+    })
     const view = await resolveContextHistoryView(child, dir)
     const idx = HistoryIndex.openV2(dir)
     try {
@@ -482,12 +315,13 @@ it('binds the rewritten summary marker to the original physical message and both
     fake.mockRestore()
     using changed = new DatabaseSync(join(dir, 'sessions.db'))
     const before = f.pages.readBlock(entry, (bytes) => {
-      expect(bytes).toBeGreaterThan(entry.objectSize)
-      changed
-        .prepare(
-          "UPDATE events SET data=json_set(data,'$.stopReason','length') WHERE session_key=? AND seq=?",
-        )
-        .run(key, entry.origin.seq)
+      // Interleave the writer after SQLite measured the row and before its variable-size read.
+      if (bytes >= entry.objectSize + 128)
+        changed
+          .prepare(
+            "UPDATE events SET data=json_set(data,'$.stopReason','length') WHERE session_key=? AND seq=?",
+          )
+          .run(key, entry.origin.seq)
       return true
     })
     expect(before).toEqual({ text: '«原句😀»' })
@@ -499,64 +333,114 @@ it('binds the rewritten summary marker to the original physical message and both
   }
 })
 
-it('masks an unapproved dependency across exact reads, coordinates, snippets, summaries, titles and reference history', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'agh-derived-domain-'))
-  const f = await fixture(dir, [
-    { origin: { session: 'restricted', incarnation: 'other', lane: 'main' }, requiredSeq: 2 },
-  ])
-  try {
-    await issuePhysicalSummary(f.log, 'restrictedkeyword')
-    await f.log.append([
-      ev('x/host/session-title', { status: 'generated', title: 'restrictedkeyword' }, { origin: 'system' }),
-      ev(
-        'user/message',
-        { content: [{ type: 'text', text: 'restrictedkeyword' }] },
-        { sourceEventSeqs: [1] },
-      ),
-    ])
-    const child = await f.fork('child', f.log.lastSeq)
-    const view = await resolveContextHistoryView(child, dir)
-    const idx = HistoryIndex.openV2(dir)
-    const access = { kind: 'caller', self: 'child', workspace: dir, principal: 'owner' } as const
+it.each(['approval', 'retention'])(
+  'masks a restricted %s dependency across exact reads, coordinates, spill roots, snippets, summaries, titles and reference history',
+  async (kind) => {
+    const dir = mkdtempSync(join(tmpdir(), 'agh-derived-domain-'))
+    const restriction = [
+      { origin: { session: 'restricted', incarnation: 'other', lane: 'main' }, requiredSeq: 2 },
+    ]
+    const f = await fixture(
+      dir,
+      kind === 'approval' ? restriction : [],
+      '',
+      kind === 'retention' ? restriction : undefined,
+    )
     try {
-      idx.sync(dir)
-      expect(await f.pool.bind(child).first(ref, 'snapshot')).toEqual(error('DENIED'))
-      for (const seq of [2, 4, 5, 7, 8]) {
-        await expect(
-          idx.withView(view, 'child', () => idx.readEvent(access, 'child', seq, 1, 1), seq),
-        ).rejects.toMatchObject({ code: 'DENIED' })
-      }
-      expect(
-        (await idx.withView(view, 'child', () => idx.readEvent(access, 'child', 1, 0, 20))).after,
-      ).toEqual([])
-      expect((await idx.withView(view, 'child', () => idx.traceEvent(access, 'child', 1))).citedBy).toEqual(
-        [],
-      )
-      for (const kind of ['search', 'recall', 'list'] as const) {
-        const q = {
-          access,
-          kind,
-          query: kind === 'list' ? '' : 'restrictedkeyword',
-          title: '',
-          workspace: '',
-          sessionId: '',
-          omitSelf: false,
+      const { entry } = await issuePhysicalSummary(f.log, 'restrictedkeyword')
+      await f.log.append([
+        ev('x/host/session-title', { status: 'generated', title: 'restrictedkeyword' }, { origin: 'system' }),
+        ev(
+          'user/message',
+          { content: [{ type: 'text', text: 'restrictedkeyword' }] },
+          { sourceEventSeqs: [1] },
+        ),
+      ])
+      const child = await f.fork('child', f.log.lastSeq)
+      const view = await resolveContextHistoryView(child, dir)
+      const idx = HistoryIndex.openV2(dir)
+      const access = { kind: 'caller', self: 'child', workspace: dir, principal: 'owner' } as const
+      try {
+        idx.sync(dir)
+        const hot = f.bound
+        for (const state of ['issued', 'replayed']) {
+          const caller = state === 'issued' ? hot : await f.reopen(hot.log)
+          const scope = await resolveContextHistoryView(caller, dir)
+          const reader = f.pool.bind(caller)
+          expect(await reader.first(entry.ref, 'snapshot')).toEqual(error('DENIED'))
+          expect(await reader.first(ref, 'snapshot')).toEqual(error('DENIED'))
+          expect(await reader.first('r1.1.3', 'snapshot')).toEqual(error('DENIED'))
+          await expect(
+            idx.withView(
+              scope,
+              key,
+              () => idx.readEvent({ ...access, self: key }, key, entry.origin.seq, 0, 0),
+              entry.origin.seq,
+            ),
+          ).rejects.toMatchObject({ code: 'DENIED' })
+          await f.projection.catchUp(key)
+          expect(
+            await f.projection.read(
+              key,
+              'main',
+              sha256Hex(text),
+              async (_head, dependencies) => {
+                const snap = await caller.resolveAuthSnapshot({
+                  session: key,
+                  lane: 'main',
+                  incarnation: entry.origin.incarnation,
+                  cut: caller.log.lastSeq,
+                  purpose: 'model-read',
+                })
+                return () => caller.historyAuthorizer.authorize(snap.ctx, dependencies, snap.snapshot).allow
+              },
+              1024,
+            ),
+          ).toEqual({ code: 'DENIED' })
         }
-        expect(JSON.stringify(await idx.withView(view, '', () => idx.query(q)))).not.toContain(
-          'restrictedkeyword',
+        for (const seq of [
+          2,
+          entry.origin.seq - 1,
+          entry.origin.seq,
+          entry.origin.seq + 2,
+          entry.origin.seq + 3,
+        ]) {
+          await expect(
+            idx.withView(view, 'child', () => idx.readEvent(access, 'child', seq, 1, 1), seq),
+          ).rejects.toMatchObject({ code: 'DENIED' })
+        }
+        expect(
+          (await idx.withView(view, 'child', () => idx.readEvent(access, 'child', 1, 0, 20))).after,
+        ).toEqual([])
+        expect((await idx.withView(view, 'child', () => idx.traceEvent(access, 'child', 1))).citedBy).toEqual(
+          [],
         )
+        for (const kind of ['search', 'recall', 'list'] as const) {
+          const q = {
+            access,
+            kind,
+            query: kind === 'list' ? '' : 'restrictedkeyword',
+            title: '',
+            workspace: '',
+            sessionId: '',
+            omitSelf: false,
+          }
+          expect(JSON.stringify(await idx.withView(view, '', () => idx.query(q)))).not.toContain(
+            'restrictedkeyword',
+          )
+        }
+        const refs = referencePrefix(child, { maxBytes: 1024, maxSourceBytes: 2048, headFraction: 0.5 })
+        expect((await refs.search('restrictedkeyword')).items).toEqual([])
+        await expect(refs.read(key)).rejects.toThrow()
+      } finally {
+        idx.close()
       }
-      const refs = referencePrefix(child, { maxBytes: 1024, maxSourceBytes: 2048, headFraction: 0.5 })
-      expect((await refs.search('restrictedkeyword')).items).toEqual([])
-      await expect(refs.read(key)).rejects.toThrow()
     } finally {
-      idx.close()
+      await f.close()
+      rmSync(dir, { recursive: true, force: true })
     }
-  } finally {
-    await f.close()
-    rmSync(dir, { recursive: true, force: true })
-  }
-})
+  },
+)
 
 it.each(['cold', 'warm'])(
   'withholds search and audit while verifying a %s log and refuses a corrupt middle row or closed issuer',
@@ -630,13 +514,27 @@ it.each(['cold', 'warm'])(
 
 it('meters concurrent cursor retries against one physical budget and reauthorizes a depleted cursor before decoding', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'agh-ref-budget-'))
-  const f = await fixture(dir, [], 'x'.repeat(6 * 1024 ** 2))
+  const f = await fixture(dir, [], 'x'.repeat(6 * 1024 ** 2), [], 'retention'.repeat(32768))
+  mkdirSync(join(dir, 'tables'), { recursive: true })
+  using ownerDb = new DatabaseSync(join(dir, 'tables', 'meter.db'))
+  ownerDb.exec(`CREATE TABLE context_active_owners(session_id,principal_id,parent_session_id,boundary_seq);
+    CREATE TABLE context_workspace_bindings(session_key,workspace_id,revision,canonical_root,roots)`)
+  ownerDb.prepare('INSERT INTO context_active_owners VALUES(?,?,NULL,NULL)').run(key, 'owner')
+  ownerDb
+    .prepare('INSERT INTO context_workspace_bindings VALUES(?,?,1,?,?)')
+    .run(key, 'w', dir, JSON.stringify(['large root'.repeat(32768)]))
+  const { openHistoryBindings } = await import(
+    createRequire(new URL('../../host/package.json', import.meta.url)).resolve('@agnes/host')
+  )
+  const measured = openHistoryBindings(dir, 'meter', f.storage, () => true)
   try {
     const transferred: number[] = []
+    let reserveIntent!: (bytes: number) => boolean
     const physical = f.pages.readPage!
     const reader = createContextRefReaders({
       ...f.pages,
       readPage(session, lane, ref, version, offset, pageBytes, authorize, reserve, head) {
+        reserveIntent = reserve
         return physical(
           session,
           lane,
@@ -653,7 +551,7 @@ it('meters concurrent cursor retries against one physical budget and reauthorize
           head,
         )
       },
-    }).bind(f.bound)
+    }).bind({ ...f.bound, ...measured })
     await f.projection.catchUp(key)
     const first = await reader.first(artifact, 'snapshot', 6)
     if (!first.ok || !first.cursor) throw new Error('missing first page')
@@ -664,25 +562,69 @@ it('meters concurrent cursor retries against one physical budget and reauthorize
     expect(transferred).toEqual([object.objectSize, object.objectSize])
     expect(first.pageBounds).toEqual([0, 5])
     expect(retries.find((p) => p.ok)).toMatchObject({ pageBounds: [5, 10], lastPage: true })
+    // Reserve the remaining funds for a competing read on the same intent.
+    for (let n = 16 * 1024 ** 2; n >= 1; n /= 2) reserveIntent(n)
+    expect(reserveIntent(1)).toBe(false)
+    // Count the values SQLite actually returns across every query on repeated zero-balance reads.
+    let bytes = 0
+    function count(row: ReturnType<StatementSync['get']>) {
+      for (const value of Object.values(row ?? {}))
+        bytes +=
+          typeof value === 'string'
+            ? Buffer.byteLength(value)
+            : value instanceof Uint8Array
+              ? value.byteLength
+              : 8
+    }
+    const { get, all } = StatementSync.prototype
+    const single = vi.spyOn(StatementSync.prototype, 'get').mockImplementation(function (
+      this: StatementSync,
+      ...args
+    ) {
+      const row = Reflect.apply(get, this, args)
+      count(row)
+      return row
+    })
+    const multiple = vi.spyOn(StatementSync.prototype, 'all').mockImplementation(function (
+      this: StatementSync,
+      ...args
+    ) {
+      const rows = Reflect.apply(all, this, args)
+      for (const row of rows) count(row)
+      return rows
+    })
+    try {
+      for (let n = 0; n < 8; n++) {
+        const before = bytes
+        expect(await reader.next(first.cursor)).toEqual(error('UNAVAILABLE'))
+        expect(bytes - before).toBeLessThan(2048)
+      }
+      expect(bytes).toBeGreaterThan(0)
+    } finally {
+      single.mockRestore()
+      multiple.mockRestore()
+    }
     f.projection.clear(key)
-    f.renew()
+    ownerDb.exec('UPDATE context_workspace_bindings SET revision=2')
     expect(await reader.next(first.cursor)).toEqual(error('VERSION_MISMATCH'))
-    f.revoke()
+    ownerDb.exec("UPDATE context_active_owners SET principal_id='another'")
     expect(await reader.next(first.cursor)).toEqual(error('DENIED'))
-    f.resume()
     const confirm = f.pages.confirm
+    let changeOnRenew = false
     const concurrent = createContextRefReaders({
       ...f.pages,
-      confirm(witness) {
-        const result = confirm(witness)
-        f.changePrincipal()
+      confirm(witness, reserve) {
+        const result = confirm(witness, reserve)
+        if (changeOnRenew) f.changePrincipal()
         return result
       },
     }).bind(f.bound)
     const page = await concurrent.first(ref, 'snapshot', 6)
     if (!page.ok || !page.cursor) throw new Error('missing ledger cursor')
+    changeOnRenew = true
     expect(await concurrent.next(page.cursor)).toEqual(error('DENIED'))
   } finally {
+    measured.close()
     await f.close()
     rmSync(dir, { recursive: true, force: true })
   }
@@ -706,10 +648,63 @@ it('admits a verified physical v1 parent inside its fork cut and fails closed on
       ev(
         'session/start',
         { key: 'legacy', agnesVersion: 'test', preset: null, resolvedProfileHash: null },
-        { origin: 'system' },
+        { origin: 'system', lane: 'archive' },
       ),
       ev('user/message', { content: [{ type: 'text', text: 'physical legacy message' }] }),
     ])
+    const nested = await f.fork('legacy-fork', 1, legacy, true)
+    const message = ev(
+      'assistant/message',
+      { content: [{ type: 'text', text: 'nested legacy original' }], stopReason: 'end_turn' },
+      { origin: 'model' },
+    )
+    const { firstSeq: originalSeq } = await nested.log.append([
+      message,
+      ev('user/message', { content: [{ type: 'text', text: 'fork boundary' }] }),
+    ])
+    const cut = nested.log.lastSeq
+    const upgraded = await f.fork('nested-upgrade', cut, nested.log)
+    const [start] = await nested.log.scan({ type: 'session/start', order: 'desc', limit: 1 })
+    const { entry } = await issuePhysicalSummary(upgraded.log, 'new quote', [], {
+      id: 2,
+      origin: {
+        session: nested.log.key,
+        incarnation: start!.id,
+        lane: 'main',
+        seq: originalSeq,
+        eventId: message.id,
+      },
+      role: 'assistant',
+      trust: 'trusted',
+      purpose: 'owner-task',
+      objectDigest: (await f.storage.integrityDigestAt(nested.log.key, originalSeq))!,
+      block: 0,
+      bytes: [0, 22],
+      spanSha: sha256Hex('nested legacy original'),
+      deps: [],
+    })
+    const reader = f.pool.bind(upgraded)
+    const first = await reader.first(entry.ref, 'snapshot', 6)
+    if (!first.ok || !first.cursor) throw new Error(JSON.stringify(first))
+    expect(await reader.next(first.cursor)).toMatchObject({ ok: true, text: ' legac' })
+    using alter = new DatabaseSync(join(dir, 'sessions.db'))
+    const boundary = alter
+      .prepare('SELECT data FROM events WHERE session_key=? AND seq=?')
+      .get(nested.log.key, cut)!
+    alter
+      .prepare(
+        "UPDATE events SET data=json_set(data,'$.content[0].text','changed boundary') WHERE session_key=? AND seq=?",
+      )
+      .run(nested.log.key, cut)
+    expect(await reader.next(first.cursor)).toEqual(error('DENIED'))
+    alter
+      .prepare('UPDATE events SET data=? WHERE session_key=? AND seq=?')
+      .run(boundary.data!, nested.log.key, cut)
+    expect(await reader.next(first.cursor)).toMatchObject({ ok: true, text: ' legac' })
+    alter
+      .prepare('UPDATE events SET id=? WHERE session_key=? AND seq=?')
+      .run('invalidated-cut', nested.log.key, cut)
+    expect(await reader.next(first.cursor)).toEqual(error('DENIED'))
     const child = await f.fork('upgrade', 2, legacy)
     await legacy.append([
       ev('user/message', { content: [{ type: 'text', text: 'beyond the inherited cut' }] }),

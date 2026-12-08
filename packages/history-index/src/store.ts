@@ -732,16 +732,20 @@ function visibility(access: HistoryAccess, scoped: boolean): { sql: string; para
         }
       : { sql: '1', params: [] }
   }
+  const legacy = (alias: string) =>
+    `json_extract(${alias}.basis,'$.format')=1 AND json_type(${alias}.basis,'$.incarnation')='text' AND length(json_extract(${alias}.basis,'$.incarnation'))>0
+    AND EXISTS (SELECT 1 FROM main.docs start WHERE start.session_id=${alias}.session_id AND start.seq=coalesce(json_extract(${alias}.basis,'$.boundary'),0)+1
+      AND start.type='session/start' AND start.event_id=json_extract(${alias}.basis,'$.incarnation'))`
   if (access.kind === 'local') {
     return {
       sql:
-        "(s.principal IS NULL OR s.principal = ?) AND coalesce(json_extract(s.basis,'$.format'),1)=1" +
+        `(s.principal IS NULL OR s.principal = ?) AND ${legacy('s')}` +
         (access.workspaces ? ' AND s.workspace IN (SELECT value FROM json_each(?))' : ''),
       params: [access.principal, ...(access.workspaces ? [JSON.stringify(access.workspaces)] : [])],
     }
   }
   return {
-    sql: `coalesce(json_extract(s.basis,'$.format'),1)=1 AND EXISTS (SELECT 1 FROM sessions v WHERE v.session_id=? AND json_extract(v.basis,'$.format')=1) AND (s.session_id = ? OR (? <> '' AND s.workspace = ? AND (s.principal IS NULL OR s.principal = ?)))`,
+    sql: `${legacy('s')} AND EXISTS (SELECT 1 FROM sessions v WHERE v.session_id=? AND ${legacy('v')}) AND (s.session_id = ? OR (? <> '' AND s.workspace = ? AND (s.principal IS NULL OR s.principal = ?)))`,
     params: [access.self, access.self, access.workspace, access.workspace, access.principal],
   }
 }

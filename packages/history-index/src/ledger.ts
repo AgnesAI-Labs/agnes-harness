@@ -104,7 +104,7 @@ export function sourceStamp(dataDir: string): string {
       if (name.endsWith('.db') || name.endsWith('.db-wal')) parts.push(stampFile(join(tables, name)))
     }
   }
-  return parts.join('|')
+  return 'lineage/2|' + parts.join('|')
 }
 
 function tableNames(db: DatabaseSync): Set<string> {
@@ -280,10 +280,35 @@ function toEvent(sessionId: string, row: EventRow): LedgerEvent {
   }
 }
 
+/** Pre-versioned ledgers predate v2 metadata. Every physical parent must also be legacy. */
+function legacyLineage(db: DatabaseSync, tables: Set<string>, columns: Set<string>) {
+  const hasMetadata = tables.has('ledger_context_sessions_v2')
+  const format = columns.has('format_version') ? 'format_version' : hasMetadata ? 'NULL' : '1'
+  const metadata = hasMetadata
+    ? 'EXISTS(SELECT 1 FROM ledger_context_sessions_v2 m WHERE m.session_key=s.session_key)'
+    : '0'
+  const header = db.prepare(
+    `SELECT parent_key, ${format} AS format, ${metadata} AS has_metadata FROM sessions s WHERE s.session_key=?`,
+  )
+  return (key: string) => {
+    const seen = new Set<string>()
+    for (;;) {
+      if (seen.has(key) || seen.size >= 64) return false
+      seen.add(key)
+      const row = header.get(key)
+      if (!row || row.format !== 1 || row.has_metadata) return false
+      if (row.parent_key === null) return true
+      if (typeof row.parent_key !== 'string' || !row.parent_key) return false
+      key = row.parent_key
+    }
+  }
+}
+
 function readSessions(db: DatabaseSync, tables: Set<string>): Map<string, LedgerSession> {
   const sessions = new Map<string, LedgerSession>()
   if (!tables.has('sessions')) return sessions
   const columns = columnNames(db, 'sessions')
+  const legacy = legacyLineage(db, tables, columns)
   const head =
     columns.has('head_version') && columns.has('head_seq')
       ? 'head_version, head_seq'
@@ -318,7 +343,7 @@ function readSessions(db: DatabaseSync, tables: Set<string>): Map<string, Ledger
       row.head_version === 1 && Number.isSafeInteger(row.head_seq) ? { head: row.head_seq as number } : {}
     const start = creation?.get(row.session_key, (row.boundary ?? 0) + 1, row.session_key)?.id
     const basis: SessionBasis = {
-      format: row.format,
+      format: row.format === 1 && !legacy(row.session_key) ? 0 : row.format,
       incarnation: typeof start === 'string' ? start : null,
       boundary: row.boundary,
       edge: row.format === 2 && row.metadata ? (JSON.parse(row.metadata)?.parentAnchor ?? null) : null,
@@ -347,13 +372,8 @@ export function historyIdentity(dataDir: string, session: string) {
       ON e.session_key=s.session_key AND e.seq=${start} AND e.type='session/start'
       WHERE s.session_key=? AND json_extract(e.data,'$.key')=s.session_key`)
       .get(session)
-    if (!row || typeof row.id !== 'string' || !row.id || ![1, 2].includes(Number(row.format))) return
-    if (
-      row.format === 1 &&
-      tableNames(db).has('ledger_context_sessions_v2') &&
-      db.prepare('SELECT 1 FROM ledger_context_sessions_v2 WHERE session_key=?').get(session)
-    )
-      return
+    if (!row || typeof row.id !== 'string' || !row.id || (row.format !== 1 && row.format !== 2)) return
+    if (row.format === 1 && !legacyLineage(db, tableNames(db), cols)(session)) return
     return { format: row.format, incarnation: row.id }
   } catch {
     return undefined

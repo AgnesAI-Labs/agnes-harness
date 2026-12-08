@@ -1,4 +1,5 @@
 import type { Kernel, SessionDeps, StorageAdapter } from '@agnes/core'
+import { sqliteHistoryNode, type sqliteHistoryRows } from '@agnes/host-infrastructure/adapters/storage-sqlite'
 import { jcs, sha256Hex } from '@agnes/protocol'
 
 type Epoch = typeof Kernel.contextHistory.authEpoch
@@ -9,6 +10,7 @@ type Handle = Parameters<Authorizer['authorize']>[2]
 export type HistoryBinding = {
   principal: string
   workspace: string
+  revision: number
   ownerBindingHash: string
   workspaceBindingHash: string
   parent: string | null
@@ -21,12 +23,19 @@ export type HistoryScope = {
   cut: number
   purpose: Ctx['purpose']
 }
+type Reserve = (bytes: number) => boolean
+// Cover fixed-size SQLite results for the page checks and the binding/ledger checks per domain.
+// Variable-size witnesses, binding values and payloads reserve their measured bytes separately.
+const pageMetadataBytes = 2048
+const domainMetadataBytes = 512
+type HistoryNodeReader = ReturnType<typeof sqliteHistoryRows>['node']
 export type HistoryWitness = {
   session: string
   incarnation: string
   first: number
   parent: string | null
   metadata: string | null
+  verifiedRows: NonNullable<HistoryWitness['cut']>[] | undefined
   cut?: { session: string; seq: number; eventId: string; digest: string }
 }
 type Domain = {
@@ -39,9 +48,19 @@ type Domain = {
 type Snapshot = Awaited<ReturnType<NonNullable<SessionDeps['resolveAuthSnapshot']>>>
 type Proof = { storage: StorageAdapter; scope: HistoryScope; domains: Map<string, Domain> }
 const proofs = new WeakMap<Handle, Proof>()
-const admissions = new WeakMap<Authorizer, (scope: HistoryScope) => HistoryBinding | undefined>()
-export function admitHistoryCaller(authorizer: Authorizer, scope: HistoryScope) {
-  return admissions.get(authorizer)?.(scope)
+const metered = new WeakMap<
+  Authorizer,
+  (scope: HistoryScope, confirm: (rows: HistoryWitness[]) => boolean, reserve: Reserve) => Promise<Snapshot>
+>()
+export function pageHistorySnapshot(
+  authorizer: Authorizer,
+  scope: HistoryScope,
+  confirm: (rows: HistoryWitness[]) => boolean,
+  reserve: Reserve,
+): Promise<Snapshot> {
+  const resolve = metered.get(authorizer)
+  if (!resolve) denied()
+  return resolve(scope, confirm, reserve)
 }
 export function snapshotHead(snapshot: Snapshot) {
   const proof = proofs.get(snapshot.snapshot)
@@ -51,7 +70,12 @@ export function snapshotHead(snapshot: Snapshot) {
 }
 const renewals = new WeakMap<
   Authorizer,
-  (proof: Proof, previous: Snapshot, confirm: (rows: HistoryWitness[]) => boolean) => Snapshot
+  (
+    proof: Proof,
+    previous: Snapshot,
+    confirm: (rows: HistoryWitness[]) => boolean,
+    reserve: Reserve,
+  ) => Snapshot
 >()
 
 /** Only the original authority can attest a cut. Renew uses that proof and current call bindings. */
@@ -59,25 +83,35 @@ export function renewHistorySnapshot(
   authorizer: Authorizer,
   previous: Snapshot,
   confirm: (rows: HistoryWitness[]) => boolean,
+  reserve: Reserve,
 ): Snapshot {
   const proof = proofs.get(previous.snapshot)
   const renew = renewals.get(authorizer)
   if (!proof || !renew) denied()
-  return renew(proof, previous, confirm)
+  return renew(proof, previous, confirm, reserve)
 }
 
 function denied(): never {
   throw new Error('history authority unavailable')
 }
 
+export type HistoryAuthority = {
+  resolveAuthSnapshot(scope: HistoryScope): Promise<Snapshot & { refresh(): boolean }>
+  historyAuthorizer: Authorizer
+  invalidate(): void
+  refreshBindings(): void
+  onHistoryAuthorizationChanged(listener: () => void): () => void
+}
+
 /** The only issuer of these handles. The source is a backend capability, never request JSON. */
 export function createHistoryAuthority(input: {
   storage: StorageAdapter
   epoch: Epoch
-  binding(key: string): HistoryBinding | undefined
+  binding(key: string, reserve?: Reserve): HistoryBinding | undefined
+  bindingState?(key: string, prior: HistoryBinding, reserve?: Reserve): 'same' | 'denied' | 'changed'
   admitView(binding: HistoryBinding): boolean
   audit?: () => boolean
-}) {
+}): HistoryAuthority {
   const witnesses = new WeakMap<
     Handle,
     {
@@ -92,12 +126,17 @@ export function createHistoryAuthority(input: {
     generation++
     for (const fn of listeners) fn()
   }
-  const observed = new Map<string, string>()
-  function bindingFor(key: string) {
-    const binding = input.binding(key)
-    const signature = binding ? JSON.stringify([binding.ownerBindingHash, binding.workspaceBindingHash]) : ''
-    if (observed.has(key) && observed.get(key) !== signature) invalidate()
-    observed.set(key, signature)
+  const observed = new Map<string, HistoryBinding | undefined>()
+  function bindingFor(key: string, reserve?: Reserve) {
+    const binding = input.binding(key, reserve)
+    const prior = observed.get(key)
+    if (
+      observed.has(key) &&
+      (prior?.ownerBindingHash !== binding?.ownerBindingHash ||
+        prior?.workspaceBindingHash !== binding?.workspaceBindingHash)
+    )
+      invalidate()
+    observed.set(key, binding)
     return binding
   }
   const historyAuthorizer: Authorizer = {
@@ -126,11 +165,11 @@ export function createHistoryAuthority(input: {
       }
     },
   }
-  admissions.set(historyAuthorizer, (scope) => {
-    const view = bindingFor(scope.session)
-    return view && input.admitView(view) && (scope.purpose !== 'audit' || input.audit?.()) ? view : undefined
-  })
-  async function resolveAuthSnapshot(request: HistoryScope) {
+  async function resolveAuthSnapshot(
+    request: HistoryScope,
+    reserve?: Reserve,
+    confirm?: (rows: HistoryWitness[]) => boolean,
+  ): Promise<Snapshot & { refresh(): boolean }> {
     const q = { ...request }
     const storage = input.storage
     const port = storage.contextV2
@@ -140,12 +179,29 @@ export function createHistoryAuthority(input: {
       (q.purpose === 'audit' && !input.audit?.())
     )
       denied()
-    const view = bindingFor(q.session)
+    const node = reserve && sqliteHistoryNode(port)
+    if (reserve && !node) throw new Error('storage has no metered history reader')
+    const view = bindingFor(q.session, reserve)
     if (!view || !input.admitView(view)) denied()
-    const domains = await readDomains(storage, port, q, view, bindingFor)
-    return issue(q, view, domains)
+    if (reserve && !reserve(pageMetadataBytes)) throw new Error('history read budget exhausted')
+    const domains = await readDomains(
+      storage,
+      port,
+      q,
+      view,
+      (key) => (key === q.session ? view : bindingFor(key, reserve)),
+      node && reserve
+        ? (key, cut) => {
+            if (!reserve(domainMetadataBytes)) throw new Error('history read budget exhausted')
+            return node(key, cut, reserve)
+          }
+        : undefined,
+    )
+    if (confirm && !confirm(Array.from(domains.values(), (d) => d.witness))) denied()
+    return issue(q, view, domains, reserve)
   }
-  function issue(q: HistoryScope, view: HistoryBinding, domains: Map<string, Domain>) {
+  metered.set(historyAuthorizer, (scope, confirm, reserve) => resolveAuthSnapshot(scope, reserve, confirm))
+  function issue(q: HistoryScope, view: HistoryBinding, domains: Map<string, Domain>, reserve?: Reserve) {
     const ctx: Ctx = Object.freeze({
       principal: view.principal,
       workspace: view.workspace,
@@ -162,7 +218,9 @@ export function createHistoryAuthority(input: {
       try {
         if (
           [...domains].every(([key, domain]) => {
-            const binding = bindingFor(key)
+            if (reserve && input.bindingState)
+              return input.bindingState(key, domain.binding, reserve) === 'same'
+            const binding = bindingFor(key, reserve)
             return (
               binding &&
               binding.ownerBindingHash === domain.binding.ownerBindingHash &&
@@ -173,7 +231,8 @@ export function createHistoryAuthority(input: {
           (q.purpose !== 'audit' || input.audit?.())
         )
           return true
-      } catch {
+      } catch (error) {
+        if (error instanceof Error && error.message === 'history read budget exhausted') throw error
         /* A missing proof invalidates every consumer of this generation. */
       }
       if (current()) invalidate()
@@ -190,29 +249,55 @@ export function createHistoryAuthority(input: {
     proofs.set(snapshot, { storage: input.storage, scope: q, domains })
     return { ctx, snapshot, current, refresh, deps: [] }
   }
-  renewals.set(historyAuthorizer, (proof, previous, confirm) => {
+  renewals.set(historyAuthorizer, (proof, previous, confirm, reserve) => {
     const q = proof.scope
-    const view = bindingFor(q.session)
+    // Only fixed-size identity decisions run when the intent cannot fund another attempt.
+    const funded = reserve(pageMetadataBytes + domainMetadataBytes * proof.domains.size)
+    const domains = proof.domains
+    const view = domains.get(q.session)!.binding
     if (
       proof.storage !== input.storage ||
-      !view ||
       !input.admitView(view) ||
-      view.principal !== previous.ctx.principal ||
-      view.workspace !== previous.ctx.workspace ||
       (q.purpose === 'audit' && !input.audit?.())
     )
       denied()
-    const domains = currentDomains(proof, view, bindingFor)
+    let changed = false
+    for (const [key, domain] of domains) {
+      const prior = domain.binding
+      if (input.bindingState) {
+        const state = input.bindingState(key, prior, reserve)
+        if (state === 'denied') denied()
+        changed ||= state === 'changed'
+      } else {
+        const binding = bindingFor(key, reserve)
+        if (
+          !binding ||
+          binding.parent !== prior.parent ||
+          binding.forkAt !== prior.forkAt ||
+          binding.workspace !== previous.ctx.workspace ||
+          binding.principal !== previous.ctx.principal ||
+          (key === q.session && !input.admitView(binding))
+        )
+          denied()
+        changed ||=
+          binding.ownerBindingHash !== prior.ownerBindingHash ||
+          binding.workspaceBindingHash !== prior.workspaceBindingHash
+      }
+    }
+    if (changed) throw new Error('history binding version changed')
     if (!confirm([...domains.values()].map((d) => d.witness))) denied()
-    return issue(q, view, domains)
+    if (!funded) throw new Error('history read budget exhausted')
+    return issue(q, view, domains, reserve)
   })
   return {
-    resolveAuthSnapshot,
+    resolveAuthSnapshot: (scope: HistoryScope) => resolveAuthSnapshot(scope),
     historyAuthorizer,
     invalidate,
     refreshBindings() {
       try {
-        for (const key of observed.keys()) bindingFor(key)
+        for (const [key, prior] of observed) {
+          if (!prior || input.bindingState?.(key, prior) !== 'same') bindingFor(key)
+        }
       } catch {
         invalidate()
       }
@@ -238,6 +323,7 @@ export function historyBinding(input: {
 }): HistoryBinding {
   return {
     principal: input.principal,
+    revision: input.revision,
     workspace: input.workspace,
     parent: input.parent,
     forkAt: input.forkAt,
@@ -248,51 +334,13 @@ export function historyBinding(input: {
   }
 }
 
-function currentDomains(
-  proof: Proof,
-  view: HistoryBinding,
-  bindingFor: (key: string) => HistoryBinding | undefined,
-) {
-  const domains = new Map<string, Domain>()
-  for (const [key, old] of proof.domains) {
-    const binding = bindingFor(key)
-    if (
-      !binding ||
-      binding.parent !== old.binding.parent ||
-      binding.forkAt !== old.binding.forkAt ||
-      binding.workspace !== view.workspace ||
-      binding.principal !== view.principal
-    )
-      denied()
-    const parentAnchors = old.source.parentAnchors.map((anchor) => {
-      const child = domains.get(anchor.child.session)?.binding
-      if (!child) denied()
-      return {
-        ...anchor,
-        ownerBindingHash: child.ownerBindingHash,
-        workspaceBindingHash: child.workspaceBindingHash,
-      }
-    })
-    domains.set(key, {
-      ...old,
-      binding,
-      source: {
-        ...old.source,
-        parentAnchors,
-        workspaceBindingHash: binding.workspaceBindingHash,
-        ownerBindingHash: binding.ownerBindingHash,
-      },
-    })
-  }
-  return domains
-}
-
 async function readDomains(
   storage: StorageAdapter,
   port: NonNullable<StorageAdapter['contextV2']>,
   q: HistoryScope,
   view: HistoryBinding,
   bindingFor: (key: string) => HistoryBinding | undefined,
+  readNode?: (key: string, cut: number) => ReturnType<HistoryNodeReader>,
 ) {
   const domains = new Map<string, Domain>()
   let key = q.session,
@@ -301,10 +349,15 @@ async function readDomains(
   let anchors: Source['parentAnchors'] = []
   for (;;) {
     if (domains.has(key) || domains.size >= 64) denied()
-    const id = await port.inspect(key)
+    const node = readNode?.(key, cut)
+    const id = node ? node.identity : await port.inspect(key)
     let legacyStart = 0
     let physical: HistoryWitness['cut']
-    if (id) {
+    if (node) {
+      if (node.incarnation !== incarnation || (!id && !anchors.length)) denied()
+      physical = node.cut
+      legacyStart = node.first
+    } else if (id) {
       const { identity, origin, digest } = await port.boundary(key, cut)
       if (origin) physical = { session: origin.session, seq: origin.seq, eventId: origin.eventId, digest }
       if (id.incarnation !== incarnation || identity.incarnation !== incarnation) denied()
@@ -338,19 +391,19 @@ async function readDomains(
         incarnation,
         first,
         metadata: id ? jcs(id.metadata) : null,
-        parent: edge && edge.delegationKind !== 'fresh' ? edge.parentKey : null,
+        parent: node
+          ? node.parent
+          : edge && edge.delegationKind !== 'fresh'
+            ? edge.parentKey
+            : binding.parent,
+        verifiedRows: node?.verifiedRows,
         ...(physical ? { cut: physical } : {}),
       },
     })
     if (edge?.delegationKind !== 'fork') break
     if (binding.parent !== edge.parentKey || binding.forkAt !== edge.boundarySeq) denied()
-    const [boundary] = await storage.scanIntegrity(edge.parentKey, {
-      fromSeq: edge.boundarySeq,
-      toSeq: edge.boundarySeq,
-      limit: 1,
-    })
-    if (!boundary || boundary.event.id !== edge.boundaryEventId || (boundary.event.lane ?? 'main') !== q.lane)
-      denied()
+    const parentCut = node?.parentCut ?? (await readForkCut(storage, edge.parentKey, edge.boundarySeq))
+    if (!parentCut || parentCut.eventId !== edge.boundaryEventId || parentCut.lane !== q.lane) denied()
     anchors = [
       ...anchors,
       {
@@ -372,4 +425,9 @@ async function readDomains(
     cut = Math.min(cut, edge.boundarySeq)
   }
   return domains
+}
+
+async function readForkCut(storage: StorageAdapter, session: string, seq: number) {
+  const [row] = await storage.scanIntegrity(session, { fromSeq: seq, toSeq: seq, limit: 1 })
+  return row?.integrity && { eventId: row.event.id, lane: row.event.lane ?? 'main' }
 }

@@ -4,7 +4,12 @@ import type { AuthDep, ContextSummaryData, SourceBlock } from '@agnes/protocol/g
 import { ev } from '../../host/test/adapters/events.js'
 
 /** A real multi-source compaction batch. The marker's words differ from both physical selections. */
-export async function issuePhysicalSummary(log: SessionLogImpl, text: string, extra: AuthDep[] = []) {
+export async function issuePhysicalSummary(
+  log: SessionLogImpl,
+  text: string,
+  extra: AuthDep[] = [],
+  inherited?: SourceBlock,
+) {
   const start = log.lastSeq + 1
   const support = 'calendar note'
   const user = ev('user/message', { content: [{ type: 'text', text: support }] })
@@ -39,7 +44,7 @@ export async function issuePhysicalSummary(log: SessionLogImpl, text: string, ex
   }
   const sources = [
     await block(1, support, 0, 'user', user.id),
-    await block(2, text, 2, 'assistant', original.id),
+    inherited ?? (await block(2, text, 2, 'assistant', original.id)),
   ]
   const batch = log.contextRefHighWater('main') + 1
   const prefix = 'r1.' + batch.toString(36) + '.'

@@ -54,6 +54,10 @@ A model-account change does not replace a saved session’s plugin code or permi
 
 ## Search history
 
+Legacy history search requires a physical session creation record and a v1 parent chain. Deleting the ledger session removes its title from search even if workspace preferences still retain the title.
+
+For a v2 snapshot reference, each page checks the caller, the original issuance and the fork boundaries. After an ordinary append, a private spill cursor can continue once the projection catches up. While the projection is behind it returns `UNAVAILABLE`. The two pages and their retries share a 16 MiB physical read budget. Reading a whole private artifact also requires the receipt’s approval and retention permissions. A separately authorized public copy remains readable.
+
 Search sessions matches literal substrings in session titles (including Chinese) and phrases in message text, filters by literal workspace path fragments (ignoring ASCII case), and pages the results. Windows backslashes, `%` and `_` are literal characters. CLI workspace filters remain exact. The index is a separate SQLite file rebuilt from the ledger. It does not modify the ledger. The read-only tools `session_search`, `session_event_search`, `session_trace`, `session_event_trace`, and `session_event_read` stay inside the caller's workspace and recorded owner.
 
 <a id="导出与导入"></a>

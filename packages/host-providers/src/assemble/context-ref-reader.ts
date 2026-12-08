@@ -4,9 +4,9 @@ import type { BoundRefReader, ReadMode, RefReply } from '@agnes/extension-api'
 import { jcs, validateAgainst } from '@agnes/protocol'
 import { type AuthDep, type RefError, ShortRef } from '@agnes/protocol/gen/context-pipeline'
 import {
-  admitHistoryCaller,
   type HistoryScope,
   type HistoryWitness,
+  pageHistorySnapshot,
   renewHistorySnapshot,
   snapshotHead,
 } from './history-authorizer.js'
@@ -17,10 +17,8 @@ type Page = { code: RefError } | { text: string; end: number }
 type Reserve = (bytes: number) => boolean
 
 export interface ContextPageStorage {
-  /** Conservative physical bytes for the authority/metadata queries, including both spill head checks.
-   * Supplied by the trusted storage adapter. Unknown or over budget refuses the read before I/O. */
-  confirm(rows: HistoryWitness[]): boolean
-  authorityBytes(scope: HistoryScope, bindingsOnly?: boolean): number
+  /** Check all physical witnesses in one snapshot and reserve variable-size rows before loading them. */
+  confirm(rows: HistoryWitness[], reserve: Reserve): boolean
   creationSeq(session: string, incarnation: string): number
   /** Size, reserve and select the issued physical block in one storage snapshot. */
   readBlock(entry: Entry, reserve: Reserve): { code: RefError } | { text: string }
@@ -34,7 +32,7 @@ export interface ContextPageStorage {
     pageBytes: number,
     authorize: (deps: readonly AuthDep[]) => boolean,
     reserve: Reserve,
-    expected: { cut: number; digest: string; incarnation: string },
+    expected: { cut: number; digest: string; incarnation: string; issuance: Entry['issuance'] },
   ): Promise<Page>
 }
 type Replay = Pick<Entry, 'viewIncarnation' | 'issuance' | 'version' | 'ref' | 'viewLane'>
@@ -68,6 +66,12 @@ const sameIssued = (a: Replay, b: Entry) =>
   a.issuance.lane === b.issuance.lane &&
   a.issuance.seq === b.issuance.seq &&
   a.issuance.eventId === b.issuance.eventId
+
+function authorityError(error: unknown): RefError {
+  if (error instanceof Error && error.message === 'history binding version changed') return 'VERSION_MISMATCH'
+  if (error instanceof Error && error.message === 'history authority unavailable') return 'DENIED'
+  return 'UNAVAILABLE'
+}
 
 function physicalBudget(intent: Intent): Reserve {
   return (bytes) => {
@@ -173,26 +177,18 @@ export function createContextRefReaders(storage: ContextPageStorage, clock = Dat
       const reserve = physicalBudget(intent)
       if (previous && (previous.caller.viewSession !== log.key || previous.caller.lane !== lane))
         return failed('DENIED')
-      const caller = admitHistoryCaller(historyAuthorizer, scope)
-      if (
-        !caller ||
-        (previous &&
-          (previous.caller.principal !== caller.principal || previous.caller.workspace !== caller.workspace))
-      )
-        return failed('DENIED')
-      if (previous && previous.entry.viewIncarnation !== incarnation) return failed('VERSION_MISMATCH')
       let snap: Snapshot
+      const confirm = (rows: HistoryWitness[]) => {
+        if (previous && previous.entry.viewIncarnation !== incarnation)
+          throw new Error('history binding version changed')
+        return storage.confirm(rows, reserve)
+      }
       try {
-        if (previous) {
-          snap = renewHistorySnapshot(historyAuthorizer, previous.snapshot, storage.confirm)
-        } else {
-          if (!reserve(storage.authorityBytes(scope))) return failed('UNAVAILABLE')
-          snap = await resolveAuthSnapshot(scope)
-        }
+        snap = previous
+          ? renewHistorySnapshot(historyAuthorizer, previous.snapshot, confirm, reserve)
+          : await pageHistorySnapshot(historyAuthorizer, scope, confirm, reserve)
       } catch (err) {
-        return failed(
-          err instanceof Error && err.message === 'history authority unavailable' ? 'DENIED' : 'UNAVAILABLE',
-        )
+        return failed(authorityError(err))
       }
       const { ctx } = snap
       if (
@@ -217,7 +213,6 @@ export function createContextRefReaders(storage: ContextPageStorage, clock = Dat
         const old = check(allDeps(previous.entry))
         if (!old.allow) return failed('DENIED')
         if (old.authEpoch !== previous.epoch) return failed('VERSION_MISMATCH')
-        if (!reserve(storage.authorityBytes(scope, true))) return failed('UNAVAILABLE')
       }
       const resolved = log.contextRef(lane, requested)
       const entry = resolved && withObservation(log, resolved)
@@ -245,7 +240,7 @@ export function createContextRefReaders(storage: ContextPageStorage, clock = Dat
             pageBytes,
             (more) => check([...deps, ...more]).allow,
             reserve,
-            head,
+            { ...head, issuance: (previous?.entry ?? entry).issuance },
           )
         } else {
           result = ledgerPage(storage, entry, offset, pageBytes, reserve)
@@ -258,13 +253,9 @@ export function createContextRefReaders(storage: ContextPageStorage, clock = Dat
         // A binding changed during the physical read. Decide against fresh evidence before
         // distinguishing a revoked grant from a still-authorized reader on a different epoch.
         try {
-          snap = renewHistorySnapshot(historyAuthorizer, snap, storage.confirm)
+          snap = renewHistorySnapshot(historyAuthorizer, snap, confirm, reserve)
         } catch (err) {
-          return failed(
-            err instanceof Error && err.message === 'history authority unavailable'
-              ? 'DENIED'
-              : 'UNAVAILABLE',
-          )
+          return failed(authorityError(err))
         }
         if (
           snap.ctx.principal !== ctx.principal ||

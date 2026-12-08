@@ -37,14 +37,13 @@ it('uses an authorized recalled event as the center of an evidence window', asyn
     )
     for (const key of ['caller', 'peer', 'private', 'away']) {
       ledger.prepare("INSERT INTO sessions VALUES(?,NULL,'t',1)").run(key)
-      if (key === 'caller')
-        ledger
-          .prepare("INSERT INTO events VALUES(?,1,'t',?,'session/start','system','trusted',NULL,?)")
-          .run(
-            key,
-            'caller-start',
-            JSON.stringify({ key, preset: null, resolvedProfileHash: null, agnesVersion: 'test' }),
-          )
+      ledger
+        .prepare("INSERT INTO events VALUES(?,1,'t',?,'session/start','system','trusted',NULL,?)")
+        .run(
+          key,
+          key + ':start',
+          JSON.stringify({ key, preset: null, resolvedProfileHash: null, agnesVersion: 'test' }),
+        )
       side.prepare('INSERT INTO session_workspaces VALUES(?,?)').run(key, key === 'away' ? '/away' : '/same')
       side
         .prepare('INSERT INTO session_principal_ownership VALUES(?,?)')
@@ -54,7 +53,7 @@ it('uses an authorized recalled event as the center of an evidence window', asyn
         'Mountain vegetation survey 山地植被调查',
         'Follow-up visit',
       ].entries())
-        event.run(key, i + (key === 'caller' ? 2 : 1), key + i, JSON.stringify({ text: body }))
+        event.run(key, i + 2, key + i, JSON.stringify({ text: body }))
     }
     const registerHook = vi.fn((_event: string, _handler: () => unknown) => () => {})
     extensionFactoryOf(createSessionQueryExtension({ dataDir: dir }))({
@@ -76,20 +75,20 @@ it('uses an authorized recalled event as the center of an evidence window', asyn
     const english = text(
       await sessionRecallTool.execute({ query: 'What did we learn about vegetation?', limit: 4 }, ctx),
     )
-    expect(english).toMatch(/session peer #2/)
+    expect(english).toMatch(/session peer #3/)
     expect(english).not.toMatch(/session (?:caller|private|away)/)
     const found = text(await sessionRecallTool.execute({ query: '植被', limit: 4 }, ctx))
     expect(found).not.toMatch(/session (?:caller|private|away)/)
     const hit = /session (\S+) #(\d+)/.exec(found)
     if (!hit?.[1]) throw new Error('Missing session and event sequence')
-    expect(hit.slice(1)).toEqual(['peer', '2'])
+    expect(hit.slice(1)).toEqual(['peer', '3'])
     const evidence = text(
       await sessionEventReadTool.execute(
         { sessionId: hit[1], seq: Number(hit[2]), before: 1, after: 1 },
         ctx,
       ),
     )
-    for (const phrase of ['植被', '#1 user/message Site visit', '#3 user/message Follow-up visit'])
+    for (const phrase of ['植被', '#2 user/message Site visit', '#4 user/message Follow-up visit'])
       expect(evidence).toContain(phrase)
 
     const registry = new ToolRegistry()

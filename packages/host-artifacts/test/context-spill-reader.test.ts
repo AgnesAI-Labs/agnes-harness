@@ -112,7 +112,7 @@ it('distinguishes object absence from database faults, validates empty endpoints
         5,
         () => true,
         reserve,
-        expected,
+        { ...expected, issuance: log.contextRef('main', ref)!.issuance },
       )
     }
     expect(await read(1)).toEqual({ text: '', end: 0 })

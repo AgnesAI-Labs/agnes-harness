@@ -15,6 +15,7 @@ it('pages the directory inside the available workspace domain, including session
   try {
     using db = new DatabaseSync(join(dataDir, 'sessions.db'))
     db.exec('CREATE TABLE events(session_key,seq,ts,id,type,origin,trust,source_event_seqs,data)')
+    db.exec('CREATE TABLE sessions(session_key PRIMARY KEY,parent_key,created_at)')
     using side = new DatabaseSync(join(dataDir, 'tables/daemon.db'))
     side.exec('CREATE TABLE session_workspaces(session_key,cwd,title)')
     const put = db.prepare("INSERT INTO events VALUES(?,?,'t',?,'user/message','user','untrusted',NULL,?)")
@@ -24,7 +25,14 @@ it('pages the directory inside the available workspace domain, including session
       ['last', workspace, 1],
     ] as const) {
       side.prepare('INSERT INTO session_workspaces VALUES(?,?,?)').run(id, path, id)
-      for (let seq = 1; seq <= n; seq++) put.run(id, seq, id + seq, JSON.stringify({ text: 'needle ' + id }))
+      db.prepare("INSERT INTO sessions VALUES(?,NULL,'t')").run(id)
+      db.prepare("INSERT INTO events VALUES(?,1,'t',?,'session/start','system','trusted',NULL,?)").run(
+        id,
+        id + ':start',
+        JSON.stringify({ key: id }),
+      )
+      for (let seq = 2; seq <= n + 1; seq++)
+        put.run(id, seq, id + seq, JSON.stringify({ text: 'needle ' + id }))
     }
     const options = {
       home,

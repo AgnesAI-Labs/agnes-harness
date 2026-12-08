@@ -277,7 +277,9 @@ function shown(key: string, derived: Derived, session: LedgerSession | undefined
   return {
     basis: session?.basis ?? '{}',
     workspace: workspace?.cwd ?? '',
-    title: side.titles.get(key) ?? derived.generated ?? workspace?.title ?? derived.prompt ?? '',
+    title: session
+      ? (side.titles.get(key) ?? derived.generated ?? workspace?.title ?? derived.prompt ?? '')
+      : '',
     createdAt: session?.createdAt || derived.firstTs || '',
     parentId: session?.parentId ?? null,
     principal: side.principals.get(key) ?? null,

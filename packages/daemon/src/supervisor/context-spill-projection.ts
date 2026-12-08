@@ -21,8 +21,6 @@ export function connectContextProjection(
   const projection = createSpillProjection(dataDir, storage)
   const scope = legacy.rpc.scope
   const captureLane = legacy.projection.captureLane
-  const contains = async (sha: string, session: string) =>
-    projection.contains(sha) && !!(await storage.contextV2.inspect(session))
   const rebuilding = new Map<string, Promise<void>>()
   function rebuild(session: string) {
     if (!rebuilding.has(session)) {
@@ -46,20 +44,27 @@ export function connectContextProjection(
       signal?.aborted
     )
       return { code: 'DENIED' }
-    auth ??= openHistoryBindings(dataDir, '@agnes/daemon', storage, () => true)
-    const authority = auth
+    if (!(await storage.contextV2.inspect(session))) return { code: 'NOT_FOUND' }
     const result = await projection.read(
       session,
       lane,
       sha,
       async (head, deps) => {
-        const capture = await authority.resolveAuthSnapshot({
-          session,
-          lane,
-          incarnation: head.incarnation,
-          cut: head.cut,
-          purpose: 'model-read',
-        })
+        auth ??= openHistoryBindings(dataDir, '@agnes/daemon', storage, () => true)
+        const authority = auth
+        const capture = await authority
+          .resolveAuthSnapshot({
+            session,
+            lane,
+            incarnation: head.incarnation,
+            cut: head.cut,
+            purpose: 'model-read',
+          })
+          .catch((error) => {
+            if (error instanceof Error && error.message === 'history authority unavailable') return undefined
+            throw error
+          })
+        if (!capture) return () => false
         return () =>
           permitted() &&
           !signal?.aborted &&
@@ -76,7 +81,6 @@ export function connectContextProjection(
     return result
   }
   const read = contextArtifactReader({
-    contains,
     lookup,
     async fallback(request, caller, signal = new AbortController().signal) {
       const denied = {
@@ -124,11 +128,10 @@ export function connectContextProjection(
     const published = await legacy.workerRead(r, signal).catch(() => undefined)
     if (!permitted()) return
     if (published && 'ok' in published && published.ok) return published
-    if (!(await contains(r.sha256, r.sessionId))) return published
     const found = await lookup(r.sessionId, r.laneId, r.sha256, r.ownerId, signal)
     if ('code' in found) {
       if (found.code === 'UNAVAILABLE') throw Object.assign(new Error('UNAVAILABLE'), { code: 'UNAVAILABLE' })
-      return
+      return published
     }
     const out = await readApprovedSpill(
       found,

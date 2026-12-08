@@ -24,6 +24,15 @@ function tempDir(): string {
   return dir
 }
 
+function startLegacy(db: DatabaseSync, key: string) {
+  db.prepare("INSERT INTO sessions (session_key,parent_key,created_at) VALUES(?,NULL,'t')").run(key)
+  db.prepare("INSERT INTO events VALUES(?,1,'t',?,'session/start','system','trusted',NULL,?)").run(
+    key,
+    key + ':start',
+    JSON.stringify({ key }),
+  )
+}
+
 function sha(path: string): string {
   return createHash('sha256').update(readFileSync(path)).digest('hex')
 }
@@ -64,26 +73,18 @@ function seed(dir: string): void {
   session.run('parent-secret', null, '2026-01-01T00:00:05Z')
   session.run('child-ok', 'self', '2026-01-01T00:00:06Z')
   session.run('child-secret', 'self', '2026-01-01T00:00:07Z')
-  event.run(
-    'self',
-    1,
-    '2026-01-01T00:00:01Z',
-    'self:title',
-    'x/host/session-title',
-    'system',
-    'trusted',
-    null,
-    JSON.stringify({ status: 'generated', title: 'Bridge notes' }),
+  ledger.exec(
+    `INSERT INTO events SELECT session_key,1,'t',session_key || ':start','session/start','system','trusted',NULL,json_object('key',session_key) FROM sessions`,
   )
   say('self', 2, 'alpha bridge repair')
   say('self', 3, 'follow the bridge', [2])
-  say('peer', 1, 'alpha bridge repair extra')
-  say('other-owner', 1, 'alpha bridge repair secret')
-  say('away', 1, 'alpha bridge repair elsewhere')
-  say('readerless', 1, 'alpha bridge repair public')
-  say('parent-secret', 1, 'hidden parent text')
-  say('child-ok', 1, 'visible child')
-  say('child-secret', 1, 'hidden child')
+  say('peer', 2, 'alpha bridge repair extra')
+  say('other-owner', 2, 'alpha bridge repair secret')
+  say('away', 2, 'alpha bridge repair elsewhere')
+  say('readerless', 2, 'alpha bridge repair public')
+  say('parent-secret', 2, 'hidden parent text')
+  say('child-ok', 2, 'visible child')
+  say('child-secret', 2, 'hidden child')
   say('secret-only', 1, 'secret')
   ledger.close()
 
@@ -111,7 +112,7 @@ function seed(dir: string): void {
     ['child-secret', '/work/b'],
     ['secret-only', '/work/a'],
   ] as const) {
-    workspace.run(key, cwd, null)
+    workspace.run(key, cwd, key === 'self' ? 'Bridge notes' : null)
   }
   for (const [key, principal] of [
     ['self', 'owner-a'],
@@ -185,8 +186,8 @@ describe('history index', () => {
     expect(index.query({ ...request, kind: 'search' }).items).toEqual([])
     const hits = index.query({ ...request, kind: 'recall' }).items
     expect(hits.map((item) => [item.sessionId, item.seq]).sort()).toEqual([
-      ['peer', 1],
-      ['readerless', 1],
+      ['peer', 2],
+      ['readerless', 2],
     ])
     expect(index.query({ ...request, kind: 'recall', workspace: '/work' }).items).toEqual([])
     expect(
@@ -244,8 +245,8 @@ describe('history index', () => {
       writer.exec('COMMIT')
       return visible
     })
-    expect(index.readEvent(access, 'peer', 1, 0, 0).event.text).toBe('alpha bridge repair extra')
-    expect(() => index.readEvent(access, 'peer', 1, 0, 0)).toThrowError(new HistoryIndexError('DENIED'))
+    expect(index.readEvent(access, 'peer', 2, 0, 0).event.text).toBe('alpha bridge repair extra')
+    expect(() => index.readEvent(access, 'peer', 2, 0, 0)).toThrowError(new HistoryIndexError('DENIED'))
   })
 
   it('pins recall hits and backfill status to the generation read before a concurrent sync', () => {
@@ -266,11 +267,11 @@ describe('history index', () => {
     }
     const before = index.query(request)
     expect(before.partial).toBe(true)
-    expect(before.items.map((row) => row.seq)).toEqual([1])
+    expect(before.items.map((row) => row.seq)).toEqual([2])
 
     using source = new DatabaseSync(join(dir, 'sessions.db'))
     source
-      .prepare("INSERT INTO events VALUES ('peer',2,'t2','peer:2','user/message','user','untrusted',NULL,?)")
+      .prepare("INSERT INTO events VALUES ('peer',3,'t2','peer:3','user/message','user','untrusted',NULL,?)")
       .run(JSON.stringify({ content: [{ type: 'text', text: '橘子 alpha' }] }))
     const generation = index.generation.bind(index)
     vi.spyOn(index, 'generation').mockImplementationOnce(() => {
@@ -282,7 +283,7 @@ describe('history index', () => {
     const after = index.query(request)
     expect(after.generation).toBe(before.generation + 1)
     expect(after.partial).toBeUndefined()
-    expect(after.items.map((row) => row.seq).sort()).toEqual([1, 2])
+    expect(after.items.map((row) => row.seq).sort()).toEqual([2, 3])
   })
 
   it('matches regular English inflections and ignores stopwords in recall while search stays literal', () => {
@@ -300,8 +301,8 @@ describe('history index', () => {
           `${sid}:${seq}`,
           JSON.stringify({ content: [{ type: 'text', text }] }),
         )
-      put('readerless', 2, 'follow-up appointment confirmed')
-      put('peer', 2, `schedule solar upgrade ${'细节。'.repeat(70)}我们使用Kubernetes部署应用`)
+      put('readerless', 3, 'follow-up appointment confirmed')
+      put('peer', 3, `schedule solar upgrade ${'细节。'.repeat(70)}我们使用Kubernetes部署应用`)
       ledger.close()
     })
     const base = { access, title: '', workspace: '', sessionId: '', omitSelf: true }
@@ -310,21 +311,21 @@ describe('history index', () => {
       index
         .query({ ...base, kind: 'recall', query: 'appointments' })
         .items.map((item) => [item.sessionId, item.seq]),
-    ).toEqual([['readerless', 2]])
+    ).toEqual([['readerless', 3]])
     expect(
       index
         .query({ ...base, kind: 'recall', query: "What didn't I confirm about my appointments?" })
         .items.map((item) => [item.sessionId, item.seq]),
-    ).toEqual([['readerless', 2]])
+    ).toEqual([['readerless', 3]])
     expect(index.query({ ...base, kind: 'search', query: 'upgrading' }).items).toEqual([])
     expect(index.query({ ...base, kind: 'recall', query: 'Kubernetes' }).items).toMatchObject([
-      { sessionId: 'peer', seq: 2, snippet: expect.stringContaining('Kubernetes') },
+      { sessionId: 'peer', seq: 3, snippet: expect.stringContaining('Kubernetes') },
     ])
     expect(
       index
         .query({ ...base, kind: 'recall', query: 'upgrading' })
         .items.map((item) => [item.sessionId, item.seq]),
-    ).toEqual([['peer', 2]])
+    ).toEqual([['peer', 3]])
   })
 })
 
@@ -478,7 +479,7 @@ describe('history index schema and queries', () => {
       const ledger = new DatabaseSync(join(seeded, 'sessions.db'))
       ledger
         .prepare(
-          "UPDATE events SET data = ? WHERE type = 'user/message' AND seq = 1 AND session_key IN ('peer', 'away', 'other-owner')",
+          "UPDATE events SET data = ? WHERE type = 'user/message' AND seq = 2 AND session_key IN ('peer', 'away', 'other-owner')",
         )
         .run(JSON.stringify({ content: [{ type: 'text', text: '读取示例销售 CSV，计算收入。' }] }))
       ledger.close()
@@ -556,7 +557,7 @@ describe('history index pagination and ownership', () => {
     ledger
       .prepare(
         `INSERT INTO events (session_key, seq, ts, id, type, origin, trust, source_event_seqs, data)
-         VALUES ('peer', 2, '2026-01-01T00:00:09Z', 'peer:2', 'user/message', 'user', 'untrusted', NULL, ?)`,
+         VALUES ('peer', 3, '2026-01-01T00:00:09Z', 'peer:3', 'user/message', 'user', 'untrusted', NULL, ?)`,
       )
       .run(JSON.stringify({ text: 'appended later' }))
     ledger.close()
@@ -595,8 +596,9 @@ describe('history index pagination and ownership', () => {
     ledger.exec(`CREATE TABLE sessions (session_key TEXT PRIMARY KEY, parent_key TEXT, created_at TEXT)`)
     const event = ledger.prepare(
       `INSERT INTO events (session_key, seq, ts, id, type, origin, trust, source_event_seqs, data)
-       VALUES (?, 1, 't', ?, 'user/message', 'user', 'untrusted', NULL, ?)`,
+       VALUES (?, 2, 't', ?, 'user/message', 'user', 'untrusted', NULL, ?)`,
     )
+    for (const key of ['mine', 'open', 'far']) startLegacy(ledger, key)
     event.run('mine', 'mine:1', JSON.stringify({ text: 'alpha bridge repair' }))
     event.run('open', 'open:1', JSON.stringify({ text: 'alpha bridge repair public' }))
     event.run('far', 'far:1', JSON.stringify({ text: 'alpha bridge repair elsewhere' }))
@@ -653,9 +655,10 @@ describe('history index synchronization', () => {
       source_event_seqs TEXT, data TEXT
     )`)
     db.exec(`CREATE TABLE sessions (session_key TEXT PRIMARY KEY, parent_key TEXT, created_at TEXT)`)
+    startLegacy(db, 'before')
     db.prepare(
       `INSERT INTO events (session_key, seq, ts, id, type, origin, trust, source_event_seqs, data)
-       VALUES ('before', 1, 't', 'before:1', 'user/message', 'user', 'untrusted', NULL, ?)`,
+       VALUES ('before', 2, 't', 'before:1', 'user/message', 'user', 'untrusted', NULL, ?)`,
     ).run(JSON.stringify({ text: 'alpha bridge before' }))
     db.exec('PRAGMA wal_checkpoint(TRUNCATE)')
     db.close()
@@ -666,10 +669,11 @@ describe('history index synchronization', () => {
     try {
       next.exec('PRAGMA journal_mode = WAL')
       next.exec('PRAGMA wal_autocheckpoint = 0')
+      startLegacy(next, 'after')
       next
         .prepare(
           `INSERT INTO events (session_key, seq, ts, id, type, origin, trust, source_event_seqs, data)
-           VALUES ('after', 1, 't2', 'after:1', 'user/message', 'user', 'untrusted', NULL, ?)`,
+           VALUES ('after', 2, 't2', 'after:1', 'user/message', 'user', 'untrusted', NULL, ?)`,
         )
         .run(JSON.stringify({ text: 'wal only marker' }))
       const after = statSync(path)
@@ -697,9 +701,11 @@ describe('history index synchronization', () => {
       session_key TEXT, seq INTEGER, ts TEXT, id TEXT, type TEXT, origin TEXT, trust TEXT,
       source_event_seqs TEXT, data TEXT
     )`)
+    db.exec('CREATE TABLE sessions(session_key PRIMARY KEY,parent_key,created_at)')
+    startLegacy(db, 'one')
     db.prepare(
       `INSERT INTO events (session_key, seq, ts, id, type, origin, trust, source_event_seqs, data)
-       VALUES ('one', 1, 't', 'one:1', 'user/message', 'user', 'untrusted', NULL, ?)`,
+       VALUES ('one', 2, 't', 'one:1', 'user/message', 'user', 'untrusted', NULL, ?)`,
     ).run(JSON.stringify({ text: 'alpha bridge once' }))
     db.close()
     searchHistoryDirectory(dir, { query: '', title: '', workspace: '' })
@@ -709,10 +715,11 @@ describe('history index synchronization', () => {
     open.mockRestore()
 
     const again = new DatabaseSync(path)
+    startLegacy(again, 'two')
     again
       .prepare(
         `INSERT INTO events (session_key, seq, ts, id, type, origin, trust, source_event_seqs, data)
-         VALUES ('two', 1, 't2', 'two:1', 'user/message', 'user', 'untrusted', NULL, ?)`,
+         VALUES ('two', 2, 't2', 'two:1', 'user/message', 'user', 'untrusted', NULL, ?)`,
       )
       .run(JSON.stringify({ text: 'alpha bridge twice' }))
     again.close()
@@ -733,7 +740,7 @@ describe('history index synchronization', () => {
     try {
       const page = searchHistoryDirectory(dir, { query: '', title: '', workspace: '' })
       expect(page.items.map((item) => item.sessionId).sort()).toEqual(['one', 'two'])
-      expect(read).toEqual(['two:1'])
+      expect(read).toEqual(['two:1', 'two:2'])
     } finally {
       counted.mockRestore()
     }
@@ -764,8 +771,8 @@ it('keeps visible ranking, snippets and truncation stable when only hidden term 
   const { dir, index, access } = openSeed()
   using db = new DatabaseSync(join(dir, 'sessions.db'))
   const say = db.prepare("INSERT INTO events VALUES(?,?,'t',?,'user/message','user','untrusted',NULL,?)")
-  say.run('peer', 2, 'p2', JSON.stringify({ text: 'lemon lemon lemon' }))
-  say.run('readerless', 2, 'r2', JSON.stringify({ text: 'plum plum plum' }))
+  say.run('peer', 3, 'p2', JSON.stringify({ text: 'lemon lemon lemon' }))
+  say.run('readerless', 3, 'r2', JSON.stringify({ text: 'plum plum plum' }))
   const add = (start: number, term: string) => {
     for (let i = start; i < start + 60; i++) say.run('away', i, 'h' + i, JSON.stringify({ text: term }))
   }
@@ -783,11 +790,11 @@ it('keeps visible ranking, snippets and truncation stable when only hidden term 
     })
     return { items, truncated }
   }
-  add(2, 'lemon')
+  add(3, 'lemon')
   const before = ranked()
   expect(before.items).toHaveLength(1)
   expect(before.truncated).toBe(true)
-  db.exec("DELETE FROM events WHERE session_key='away' AND seq>=2")
-  add(2, 'plum')
+  db.exec("DELETE FROM events WHERE session_key='away' AND seq>=3")
+  add(3, 'plum')
   expect(ranked()).toEqual(before)
 })
