@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import type { MemoryFilePort, MemoryRecallQuery, MemoryValidityView } from '@agnes/extension-api'
-import { rebuildAll } from '@agnes/lexical-search'
+import { lastRebuild, rebuildAll } from '@agnes/lexical-search'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { chunkView } from '../src/chunker.js'
 import { file, hash } from '../src/content.js'
@@ -714,12 +714,41 @@ describe('file memory recall', () => {
     db.prepare("INSERT OR REPLACE INTO meta(key,value) VALUES('files',?)").run(
       JSON.stringify({ 'deploy.md': old }),
     )
+    // An index from before heading paths records no chunking version.
+    db.exec("DELETE FROM meta WHERE key='chunking'")
     expect(f.internal.inspectIndexedChunks()).toHaveLength(3)
     expect((await f.recall(2, '回滚')).hits).toMatchObject([{ text: '正文 rollback steps' }])
     expect(f.internal.inspectIndexedChunks()).toEqual(fresh.internal.inspectIndexedChunks())
+    const note = lastRebuild(db)
+    expect(note).toMatchObject({ reason: 'schema', docs: 1, chunks: 1 })
+    expect(note).not.toHaveProperty('from')
     const version = () => db.prepare('PRAGMA data_version').get()?.data_version
     const before = version()
     for (let turn = 0; turn < 60; turn++) await f.recall(3, turn % 2 ? '回滚' : 'rollback')
     expect(version()).toBe(before)
+  })
+
+  it('records the cause of each rebuild and catches up an outside edit without one', async () => {
+    const f = fixture()
+    await f.session.configure({ mode: 'auto' })
+    const path = join(f.root, 'topic.md')
+    await f.port(0).write(path, 'green mountain')
+    const db = new DatabaseSync(f.meta.pathOf('index.sqlite'))
+    clean.push(() => db.close())
+    const created = lastRebuild(db)
+    expect(created).toMatchObject({ reason: 'new' })
+    writeFileSync(path, 'blue lake')
+    expect((await f.recall(1, 'lake')).hits).toMatchObject([{ text: 'blue lake' }])
+    expect(lastRebuild(db)).toEqual(created)
+    // Another chunking changes every fingerprint as well.
+    db.exec(`UPDATE meta SET value='older' WHERE key='chunking';
+      UPDATE meta SET value='{"topic.md":"older"}' WHERE key='files'`)
+    expect((await f.recall(2, 'lake')).hits).toMatchObject([{ text: 'blue lake' }])
+    expect(lastRebuild(db)).toMatchObject({ reason: 'schema', from: 'older', docs: 1, chunks: 1 })
+    db.exec("DELETE FROM meta WHERE key='files'")
+    expect((await f.recall(3, 'lake')).hits).toMatchObject([{ text: 'blue lake' }])
+    expect(lastRebuild(db)).toMatchObject({ reason: 'new', docs: 1, chunks: 1 })
+    expect(await rebuildMemoryIndex(f.session)).toEqual({ indexedEntries: 1 })
+    expect(lastRebuild(db)).toMatchObject({ reason: 'explicit', docs: 1, chunks: 1 })
   })
 })

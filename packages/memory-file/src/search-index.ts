@@ -91,6 +91,26 @@ function upToDate(db: DatabaseSync, docs: readonly ReadDocument[]): boolean {
   }
 }
 
+/** The file manifest an index was last brought up to; undefined when it has none or it cannot be read. */
+function parseManifest(value: unknown): Record<string, string> | undefined {
+  if (typeof value !== 'string') return undefined
+  try {
+    const parsed = JSON.parse(value) as unknown
+    return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
+      ? (parsed as Record<string, string>)
+      : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** The manifest and the chunking it was indexed with, written in the transaction that indexed it. */
+function recordFiles(db: DatabaseSync, stamp: string): void {
+  const put = db.prepare('INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)')
+  put.run('files', stamp)
+  put.run('chunking', CHUNKING)
+}
+
 function available<T>(run: () => T): T {
   try {
     return run()
@@ -156,25 +176,40 @@ export class SearchIndex {
     this.disconnect()
   }
 
-  private reconcile(db: DatabaseSync, docs: readonly ReadDocument[], incremental: boolean): void {
+  /**
+   * Bring the index up to `docs`. The kernel rebuilds a new index or one of another schema or tokenizer;
+   * one chunked another way is rebuilt here as a schema change, and one without a file manifest as new.
+   * Otherwise only the files whose fingerprint changed are indexed again, which is no rebuild.
+   */
+  private reconcile(db: DatabaseSync, docs: readonly ReadDocument[]): void {
     const manifest = manifestOf(docs)
     const stamp = JSON.stringify(manifest)
     const documents = () => docs.map(materialize)
     const rebuilt = ensureIndex(db, documents)
-    const previous = db.prepare("SELECT value FROM meta WHERE key='files'").get()?.value
+    const read = (key: string) => db.prepare('SELECT value FROM meta WHERE key=?').get(key)?.value
+    const previous = read('files')
     if (!rebuilt && previous === stamp) return
-    if (!rebuilt && incremental && typeof previous === 'string') {
-      const old = JSON.parse(previous) as Record<string, string>
-      for (const path of Object.keys(old)) if (!Object.hasOwn(manifest, path)) removeDoc(db, path)
-      for (const doc of docs) if (old[doc.file.path] !== doc.fingerprint) upsertDoc(db, materialize(doc))
-    } else if (!rebuilt) rebuildAll(db, documents())
-    db.prepare("INSERT OR REPLACE INTO meta(key,value) VALUES('files',?)").run(stamp)
+    if (!rebuilt) {
+      const old = parseManifest(previous)
+      const chunking = read('chunking')
+      if (!old) rebuildAll(db, documents(), { reason: 'new' })
+      else if (chunking !== CHUNKING)
+        rebuildAll(db, documents(), {
+          reason: 'schema',
+          ...(typeof chunking === 'string' ? { from: chunking } : {}),
+        })
+      else {
+        for (const path of Object.keys(old)) if (!Object.hasOwn(manifest, path)) removeDoc(db, path)
+        for (const doc of docs) if (old[doc.file.path] !== doc.fingerprint) upsertDoc(db, materialize(doc))
+      }
+    }
+    recordFiles(db, stamp)
   }
 
   committed(docs: readonly ReadDocument[]): void {
     available(() => {
       const db = this.open()
-      transaction(db, () => this.reconcile(db, docs, true))
+      transaction(db, () => this.reconcile(db, docs))
     })
   }
 
@@ -184,9 +219,7 @@ export class SearchIndex {
         const db = this.open()
         transaction(db, () => {
           rebuildAll(db, docs.map(materialize))
-          db.prepare("INSERT OR REPLACE INTO meta(key,value) VALUES('files',?)").run(
-            JSON.stringify(manifestOf(docs)),
-          )
+          recordFiles(db, JSON.stringify(manifestOf(docs)))
         })
       }
       try {
@@ -259,7 +292,7 @@ export class SearchIndex {
       const hits = transaction(db, () => {
         if (!upToDate(db, docs)) {
           if (isStale()) return undefined
-          this.reconcile(db, docs, false)
+          this.reconcile(db, docs)
         }
         return this.search(db, query)
       })
