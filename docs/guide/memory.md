@@ -117,6 +117,6 @@ Use the Memory page to change or withdraw a paragraph you wrote or edited. Choos
 
 For preferences such as `- test_runner: jest`, `tab_width = 4`, or `Preference: style = concise`, an automated write that introduces a different value for the same key returns `MEMORY_PREFERENCE_CONFLICT`. A human-authored preference in `MEMORY.md` or any workspace topic file applies across all workspace memory files. The check also covers handwritten preferences in enabled user memory. Managed user-memory sections can have different values. To change your preference, edit the original on the Memory page.
 
-Use `memory_recall` to search learned preferences by text. Each match names the memory layer, file, and original line range. The session ledger and model request identify recalled text as untrusted. If the provider cannot search, use `read` on `MEMORY.md`.
+Use `memory_recall` to search learned preferences by text. Queries longer than 4,096 characters are refused before the search runs. Each match names the memory layer, file, and original line range. The session ledger and model request identify recalled text as untrusted. If the provider cannot search, use `read` on `MEMORY.md`.
 
 With user memory enabled, set `includeUser` to search the user index and supported topic files in the same directory. Files with unsupported names or content above the topic size limit are excluded from the results.

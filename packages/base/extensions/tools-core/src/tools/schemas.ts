@@ -9,7 +9,7 @@ export const MemoryDeleteParams = Type.Object({ path: Path }, { additionalProper
 
 export const MemoryRecallParams = Type.Object(
   {
-    query: Type.String({ minLength: 1 }),
+    query: Type.String({ minLength: 1, maxLength: 4096 }),
     limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 32 })),
     includeUser: Type.Optional(Type.Boolean()),
   },
