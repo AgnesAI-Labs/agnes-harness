@@ -162,6 +162,8 @@ describe('protocol src boundary', () => {
         'ModelSlotsSnapshot',
         'RuntimePublicationReport',
         'RuntimeSecurityStatus',
+        'SECRET_LIKE_PATTERN',
+        'expiryTime',
         'parseSessionBundles',
         'parseSystemPromptAppend',
         'SYSTEM_PROMPT_APPEND_MAX',
