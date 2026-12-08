@@ -1,5 +1,6 @@
 import {
   type AuthDep,
+  type Coord,
   formatShortRef,
   isBytes,
   type RefEntry,
@@ -14,8 +15,10 @@ import {
   AuthDep as DepSchema,
 } from '@agnes/protocol/gen/context-pipeline'
 import { classifyContextBatch, REFS, relation, SUMMARY } from './context-batch.js'
+import { ContextPhysicalHistory } from './context-physical.js'
+import { type ContextToolRetention, RETENTION, type ToolRetentionData } from './context-retention.js'
 import { type ContextIdentity, checkPhysicalRow, contextFailure, privateFields } from './context-storage.js'
-import type { IntegrityRow } from './storage.js'
+import type { IntegrityRow, StorageAdapter } from './storage.js'
 
 const encoder = new TextEncoder()
 const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
@@ -23,13 +26,12 @@ const key = (...parts: string[]) => JSON.stringify(parts)
 
 function selection(
   row: IntegrityRow,
-  selection: ContextRefBatchData['entries'][number],
+  item: ContextRefBatchData['entries'][number],
   blocks: Map<string, Uint8Array>,
+  deps: readonly AuthDep[] = [],
 ) {
-  const { block, byteBounds, spanSha, source } = selection
+  const { block, byteBounds, spanSha, source } = item
   if (!isBytes(byteBounds)) relation('invalid context byte bounds')
-  let text: string | undefined
-  let deps: readonly AuthDep[] = []
   const approval = privateFields(row.event)?.approval
   if (approval) {
     const approved = approval.evidence[source]
@@ -40,25 +42,14 @@ function selection(
       jcs(approved.byteBounds) !== jcs(byteBounds)
     )
       relation('selection is outside approved receipt evidence')
-    deps = approved.deps
+    deps = [...approved.deps, ...deps]
     if (approved.artifact) {
       const { objectSha, objectSize, codec, mime } = approved.artifact
       return { objectDigest: objectSha, objectSize, codec, mime, deps, objectKind: 'artifact' as const }
     }
-    const item = (row.event.data as { content?: { type: string; text?: string }[] }).content?.[block]
-    if (item?.type === 'text') text = item.text
-  } else {
-    const summary = (row.event.data as ContextSummaryData).summary
-    const evidence = summary.sourceBlocks.find((b) => b.id === source)
-    if (!evidence || block !== 0) relation('unknown summary selection')
-    text = summary.modelBlock.text
-    const { seq, session, incarnation, lane } = evidence.origin
-    deps = [
-      ...summary.modelBlock.deps,
-      ...evidence.deps,
-      { origin: { session, incarnation, lane }, requiredSeq: seq },
-    ]
   }
+  const value = (row.event.data as { content?: { type: string; text?: string }[] }).content?.[block]
+  const text = value?.type === 'text' && value.text
   if (typeof text !== 'string' || !row.integrity) relation('missing physical text block')
   let bytes = blocks.get(text)
   if (!bytes) {
@@ -86,7 +77,30 @@ function selection(
 
 /** Append-only projection. Only committed creation and issuance rows advance it, regardless of surface replacement. */
 export class ContextLedgerView {
+  readonly physical: ContextPhysicalHistory
+  private readonly retentions = new Map<string, ContextToolRetention>()
+  private readonly receiptIds = new Map<string, number | null>()
+  constructor(storage: StorageAdapter, key: string) {
+    this.physical = new ContextPhysicalHistory(storage, key)
+  }
+  retention(lane: string, sourceEventId: string, seq = this.receiptIds.get(key(lane, sourceEventId))) {
+    if (seq == null) return
+    const record = this.retentions.get(key(lane, String(seq)))
+    return record?.sourceEventId === sourceEventId ? structuredClone(record) : undefined
+  }
+  toolRetentions(lane: string) {
+    return structuredClone([...this.retentions.values()].filter((r) => r.origin.lane === lane))
+  }
+  record(rows: readonly IntegrityRow[]) {
+    this.physical.record(rows)
+    for (const { event } of rows) {
+      if (event.type !== 'tool/result') continue
+      const id = key(event.lane ?? 'main', event.id)
+      this.receiptIds.set(id, this.receiptIds.has(id) ? null : event.seq)
+    }
+  }
   private readonly owners = new Map<string, ContextIdentity>()
+  private readonly versions = new Set<string>()
   private readonly refs = new Map<string, RefEntry>()
   private readonly high = new Map<string, number>()
   private readonly tickets = new Map<string, number>()
@@ -111,7 +125,73 @@ export class ContextLedgerView {
     this.owners.set(key, { incarnation, metadata })
   }
 
-  stage(rows: readonly IntegrityRow[]) {
+  async loadOriginals(events: readonly { type: string; data: unknown }[], session: string) {
+    const originals = new Map<number, IntegrityRow>()
+    const companion = events.find((e) => e.type === SUMMARY)?.data as ContextSummaryData | undefined
+    if (!companion) return originals
+    const sources = new Map(companion.summary.sourceBlocks.map((source) => [source.id, source]))
+    for (const e of events) {
+      if (e.type !== REFS) continue
+      for (const entry of (e.data as ContextRefBatchData).entries) {
+        if (originals.has(entry.source)) continue
+        const source = sources.get(entry.source)
+        if (!source) relation('unknown summary reference source')
+        let current = session
+        const visited = new Set<string>()
+        while (current !== source.origin.session) {
+          if (visited.has(current)) relation('cyclic physical source ancestry')
+          visited.add(current)
+          const anchor = this.owners.get(current)?.metadata.parentAnchor
+          if (anchor?.delegationKind !== 'fork' || source.origin.seq > anchor.boundarySeq)
+            relation('source is outside inherited fork history')
+          current = anchor.parentKey
+        }
+        originals.set(source.id, await this.physical.original(source))
+      }
+    }
+    return originals
+  }
+  private resolveSelection(
+    source: IntegrityRow,
+    origin: Coord,
+    item: ContextRefBatchData['entries'][number],
+    blocks: Map<string, Uint8Array>,
+    summary: ContextSummaryData['summary'] | undefined,
+    originals: Map<number, IntegrityRow>,
+  ) {
+    let physical = source,
+      selected = item
+    let deps: readonly AuthDep[] = []
+    if (summary) {
+      const evidence = summary.sourceBlocks.find((b) => b.id === item.source)
+      const original = originals.get(item.source)
+      if (
+        !evidence ||
+        !original ||
+        evidence.origin.lane !== origin.lane ||
+        evidence.block !== item.block ||
+        evidence.spanSha !== item.spanSha ||
+        jcs(evidence.bytes) !== jcs(item.byteBounds)
+      )
+        relation('ref differs from its physical source block')
+      origin = evidence.origin
+      deps = [...this.physical.eventDependencies(origin)!, ...evidence.deps]
+      physical = original
+      if (original.event.type === 'tool/result') {
+        const approved = privateFields(original.event)?.approval?.evidence.findIndex(
+          (e) =>
+            !e.artifact &&
+            e.block === item.block &&
+            e.spanSha === item.spanSha &&
+            jcs(e.byteBounds) === jcs(item.byteBounds),
+        )
+        if (approved === undefined || approved < 0) relation('summary ref lacks approved tool evidence')
+        selected = { ...item, source: approved }
+      }
+    }
+    return { origin, object: selection(physical, selected, blocks) }
+  }
+  stage(rows: readonly IntegrityRow[], originals = new Map<number, IntegrityRow>()) {
     const first = rows[0]!
     const owner = this.owners.get(first.sessionKey)
     if (!owner) relation('unknown context issuance incarnation')
@@ -123,9 +203,11 @@ export class ContextLedgerView {
     let ticket: string | undefined, replaceSeq: number | undefined
     let summary: ContextSummaryData['summary'] | undefined
     const issuedSources = new Map<string, number>()
+    let retention: ContextToolRetention | undefined
     const entries: RefEntry[] = []
     const batchId = jcs([first.sessionKey, owner.incarnation, first.event.seq])
     const blocks = new Map<string, Uint8Array>()
+    const newVersions = new Set<string>()
     const mapped = new Set<string>()
     for (const [i, row] of rows.entries()) {
       const { event } = row
@@ -173,6 +255,20 @@ export class ContextLedgerView {
           selection(row, { ...e, source, byteBounds: [...e.byteBounds] }, blocks)
         }
       }
+      if (event.type === RETENTION) {
+        const data = event.data as unknown as ToolRetentionData
+        const receipt = rows[i + data.sourceOffset]!.event
+        retention = structuredClone({
+          ...data,
+          origin: {
+            session: row.sessionKey,
+            incarnation: owner.incarnation,
+            lane,
+            seq: receipt.seq,
+            eventId: receipt.id,
+          },
+        })
+      }
       if (event.type === SUMMARY) {
         const d = event.data as ContextSummaryData
         summary = d.summary
@@ -199,8 +295,14 @@ export class ContextLedgerView {
         const mapping = jcs(item)
         if (mapped.has(mapping)) relation('duplicate reference selection in protocol batch')
         mapped.add(mapping)
-        const object = selection(source, item, blocks),
-          origin = coord(source.event)
+        const { origin, object } = this.resolveSelection(
+          source,
+          coord(source.event),
+          item,
+          blocks,
+          summary,
+          originals,
+        )
         if (!isBytes(item.byteBounds)) relation('invalid reference bounds')
         const fields = {
           ...object,
@@ -209,6 +311,11 @@ export class ContextLedgerView {
           spanSha: item.spanSha,
           block: item.block,
         }
+        const version = refEntryVersion(fields)
+        const versionKey = key(lane, version)
+        if (summary && (this.versions.has(versionKey) || newVersions.has(versionKey)))
+          relation('summary must reuse the previously issued selection')
+        newVersions.add(versionKey)
         const ref = formatShortRef(high, slot + 1)
         issuedSources.set(ref, item.source)
         entries.push({
@@ -217,7 +324,7 @@ export class ContextLedgerView {
           viewLane: lane,
           ref,
           issuance: coord(event),
-          version: refEntryVersion(fields),
+          version,
           deps: [
             ...object.deps,
             {
@@ -229,6 +336,14 @@ export class ContextLedgerView {
         })
       }
     }
+    if (retention?.stamp.archive != null) {
+      const archive = entries.find((e) => e.ref === retention!.stamp.archive)
+      if (
+        archive?.objectKind !== 'artifact' ||
+        issuedSources.get(archive.ref) !== retention.archiveEvidenceIndex
+      )
+        relation('retention archive differs from same-batch artifact issuance')
+    }
     if (summary) {
       const blocks = new Map(summary.sourceBlocks.map((block) => [block.id, block]))
       const provisional = new Set<number>()
@@ -238,7 +353,10 @@ export class ContextLedgerView {
         if (!source || !mapping.ref || provisional.has(mapping.provisionalId))
           relation('unresolved summary reference')
         provisional.add(mapping.provisionalId)
-        if (issuedSources.get(mapping.ref) === mapping.source) continue
+        if (issuedSources.get(mapping.ref) === mapping.source) {
+          issuedSources.delete(mapping.ref)
+          continue
+        }
         const prior = this.refs.get(key(lane, mapping.ref))
         if (
           !prior ||
@@ -250,16 +368,20 @@ export class ContextLedgerView {
         )
           relation('summary reference disagrees with the original issuance')
       }
+      if (issuedSources.size) relation('unmapped summary reference issuance')
     }
     return () => {
+      for (const version of newVersions) this.versions.add(version)
+      this.record(rows)
+      if (retention) this.retentions.set(key(lane, String(retention.origin.seq)), retention)
       if (ticket && replaceSeq !== undefined) this.tickets.set(ticket, replaceSeq)
-      for (const e of entries) this.refs.set(key(lane, e.ref), e)
+      for (const e of entries) this.refs.set(key(lane, e.ref), structuredClone(e))
       this.high.set(lane, high)
     }
   }
 
   private pending: IntegrityRow[] = []
-  replay(rows: readonly IntegrityRow[]) {
+  async replay(rows: readonly IntegrityRow[]) {
     for (const row of rows) {
       const fields = privateFields(row.event)
       if (fields?.creation) {
@@ -275,11 +397,16 @@ export class ContextLedgerView {
           contextFailure('invalid context batch interval')
         this.pending.push(row)
         if (m.index === m.count - 1) {
-          this.stage(this.pending)()
+          const originals = await this.loadOriginals(
+            this.pending.map((r) => r.event),
+            row.sessionKey,
+          )
+          this.stage(this.pending, originals)()
           this.pending = []
         }
       } else {
         if (this.pending.length || fields?.approval) contextFailure('missing context batch member')
+        this.record([row])
         classifyContextBatch([row.event], this.owners.get(row.sessionKey)?.metadata.contextPipeline, false)
       }
     }
