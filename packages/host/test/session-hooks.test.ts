@@ -5,6 +5,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { attend, HookEngine, type SessionImpl, type WorkspaceInvocationPort } from '@agnes/core'
 import type { HookContext, HookInvocationSnapshot, SessionRef } from '@agnes/extension-api'
 import { ExtensionSessions } from '@agnes/host-extensions/ext-host/session-bindings'
+import { sessionOwners } from '@agnes/host-providers/assemble/reference-history'
 import { describe, expect, it, vi } from 'vitest'
 import {
   applyTelemetryConsent,
@@ -237,18 +238,34 @@ function ownershipTables(dataDir: string) {
 }
 
 describe('session owner for plugin tools and hooks', () => {
-  it('reads the owner from the side tables, retries a miss and keeps the first hit', () => {
+  it('reads the owner from the side tables, rereads a miss only after a short wait and keeps the first hit', () => {
     const root = mkdtempSync(join(tmpdir(), 'agnes-session-principal-'))
     try {
-      const principalOf = createSessionPrincipal(root)
+      let clock = 0
+      let reads = 0
+      const principalOf = createSessionPrincipal(
+        root,
+        (dataDir) => {
+          reads += 1
+          return sessionOwners(dataDir)
+        },
+        () => clock,
+      )
       expect(principalOf('s1')).toBeUndefined()
       const tables = ownershipTables(root)
       try {
-        expect(principalOf('s1')).toBeUndefined()
         tables.own('s1', 'alice')
+        clock = 4_999
+        expect(principalOf('s1')).toBeUndefined()
+        expect(principalOf('s1')).toBeUndefined()
+        expect(reads).toBe(1)
+        clock = 5_000
         expect(principalOf('s1')).toBe('alice')
+        expect(reads).toBe(2)
         tables.drop('s1')
+        clock = 60_000
         expect(principalOf('s1')).toBe('alice')
+        expect(reads).toBe(2)
         tables.own('s2', '')
         expect(principalOf('s2')).toBeUndefined()
       } finally {
@@ -275,11 +292,23 @@ describe('session owner for plugin tools and hooks', () => {
     expect(principalOf('/01CHILD')).toBeUndefined()
   })
 
-  it('answers unknown when the side tables cannot be read', () => {
-    const principalOf = createSessionPrincipal('/unused', () => {
-      throw new Error('locked')
-    })
+  it('answers unknown when the side tables cannot be read and waits before trying again', () => {
+    let clock = 0
+    let reads = 0
+    const principalOf = createSessionPrincipal(
+      '/unused',
+      () => {
+        reads += 1
+        throw new Error('locked')
+      },
+      () => clock,
+    )
     expect(principalOf('s1')).toBeUndefined()
+    expect(principalOf('s1')).toBeUndefined()
+    expect(reads).toBe(1)
+    clock = 5_000
+    expect(principalOf('s1')).toBeUndefined()
+    expect(reads).toBe(2)
   })
 
   it.each([
