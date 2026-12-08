@@ -95,6 +95,29 @@ describe('read', () => {
     store.close()
   })
 
+  it('starts a read with a quote and no line range a few lines before its first occurrence', () => {
+    const { store } = open()
+    const lines = Array.from({ length: 5000 }, (_, i) => `${i}. Fact number ${i}.`)
+    store.ingest({ uri: 'facts', text: [...lines, lines[2000]].join('\n'), origin: text }, me)
+    const read = store.read({ uri: 'facts', quote: 'Fact number 2000.', ...me })
+    expect(read).toMatchObject({ quoteFound: true, truncated: true })
+    expect(read.lines[0]?.from).toBe(1998)
+    expect(read.lines[0]?.text.split('\n').slice(0, 4)).toEqual(lines.slice(1997, 2001))
+    expect(read.cite).toMatch(/^\[kb:facts@v1#L1998-\d+\]$/)
+    expect(store.read({ cite: '[kb:facts@v1]', quote: '1. Fact number 1.', ...me }).lines[0]?.from).toBe(1)
+    expect(
+      store.read({ uri: 'facts', quote: 'Fact number 2000.', lineStart: 1, lineEnd: 2, ...me }),
+    ).toMatchObject({ quoteFound: false, cite: '[kb:facts@v1#L1-2]', lines: [{ from: 1, to: 2 }] })
+    expect(store.read({ uri: 'facts', quote: 'Fact number 9999.', ...me })).toMatchObject({
+      cite: '[kb:facts@v1]',
+      quoteFound: false,
+      lines: [],
+      claims: [],
+      truncated: false,
+    })
+    store.close()
+  })
+
   it('answers KB_NOT_FOUND for an unknown uri, version or line', () => {
     const { store } = open()
     store.ingest({ uri: 'doc', text: 'one\ntwo', origin: text }, me)

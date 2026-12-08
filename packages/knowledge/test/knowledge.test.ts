@@ -745,6 +745,19 @@ describe('read tools', () => {
     )
   })
 
+  it('returns up to limit passages from one source searched by uri', async () => {
+    const { call } = plugin()
+    const facts = Array.from({ length: 8 }, (_, i) => `Fact ${i}: the ferry leaves late.`).join('\n\n')
+    await call('knowledge_ingest', { uri: 'facts', text: facts })
+    const hits = async (args: Record<string, unknown>) =>
+      (
+        (await call('knowledge_search', { query: 'ferry', limit: 30, ...args }))
+          .structured as unknown as unknown[]
+      ).length
+    expect(await hits({})).toBe(3)
+    expect(await hits({ uri: 'facts' })).toBe(8)
+  })
+
   it('labels origins, superseded versions in an asOf search and deletion notices', async () => {
     const kb = loader()
     kb.ingest(
@@ -837,13 +850,27 @@ describe('read tools', () => {
     const old = await call('knowledge_read', { uri: 'n', version: 1, quote: 'gamma' })
     expect(text(old)).toBe(
       [
-        '[kb:n@v1#L1-2] Note · 2026-01-02 00:00 · v1 · superseded at 2026-02-03 · untrusted (chat text)',
-        'L1-2 · source',
-        'alpha line\nsecond line',
-        'The quoted text is not in this version.',
+        '[kb:n@v1] Note · 2026-01-02 00:00 · v1 · superseded at 2026-02-03 · untrusted (chat text)',
+        'Quote not found: the quoted text is not in this version, so no lines are shown.',
       ].join('\n'),
     )
     expect(old.structured).toMatchObject({ seq: 1, sourceStatus: 'superseded', quoteFound: false })
+    expect(text(await call('knowledge_read', { uri: 'n', version: 1, quote: 'second' }))).toBe(
+      [
+        '[kb:n@v1#L1-2] Note · 2026-01-02 00:00 · v1 · superseded at 2026-02-03 · untrusted (chat text)',
+        'L1-2 · source',
+        'alpha line\nsecond line',
+        'The quoted text is in this version.',
+      ].join('\n'),
+    )
+    expect(text(await call('knowledge_read', { uri: 'n', version: 1, lineEnd: 1, quote: 'second' }))).toBe(
+      [
+        '[kb:n@v1#L1-1] Note · 2026-01-02 00:00 · v1 · superseded at 2026-02-03 · untrusted (chat text)',
+        'L1-1 · source',
+        'alpha line',
+        'The quoted text is not in the lines read.',
+      ].join('\n'),
+    )
     expect(text(await call('knowledge_read', { cite: '[kb:n@v2#L1-1]', quote: 'beta' }))).toBe(
       [
         '[kb:n@v2#L1-1] Note · 2026-02-03 00:00 · v2 · current · untrusted (chat text)',

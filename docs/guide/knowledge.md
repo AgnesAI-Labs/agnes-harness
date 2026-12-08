@@ -92,6 +92,6 @@ A database written by a newer, incompatible version of the plugin is not changed
 
 - A source can be at most 2 MiB of UTF-8 text (`KB_TOO_LARGE`). A web page can be at most 100,000 characters after decoding, the limit of the public web reader.
 - A `uri` has 1–512 characters and no whitespace, `]` or `#` (`KB_BAD_URI`).
-- `knowledge_search`: queries up to 256 characters, `limit` 1–30 (default 10), at most three passages per source. `knowledge_read` returns at most 16 KiB of lines.
+- `knowledge_search`: queries up to 256 characters, `limit` 1–30 (default 10), at most three passages per source unless `uri` names one. `knowledge_read` returns at most 16 KiB of lines; with a quote and no line range it starts a few lines before the quote, or says the quote is not in the version.
 - No vector search, no automatic import or crawling, no scheduled re-fetching of web pages, no export of the stored sources, and no sharing between workspaces.
 - The web page converter is a copy of the one `web_fetch` uses; the two can differ in a later version.

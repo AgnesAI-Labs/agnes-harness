@@ -83,9 +83,10 @@ export interface KbRead {
   /** When this version stopped being current. */
   validTo?: string
   contentHash: string
-  /** Empty for a deletion record. */
+  /** Empty for a deletion record, and for a quote without a line range that is not in the version. */
   lines: { from: number; to: number; role: Role; text: string }[]
   deleted?: { at: string; lastSeq: number }
+  /** Whether the quote is in the requested lines, or in the version when no line range was given. */
   quoteFound?: boolean
   claims: ClaimView[]
   truncated: boolean
@@ -127,9 +128,12 @@ export interface KnowledgeStore {
   addClaim(c: NewClaim, w: Writer): { id: number }
   correct(c: { id: number; reason: string; replacement: NewClaim }, w: Writer): { id: number }
   retract(c: { id: number; reason: string }, w: Writer): void
-  /** `limit` 1–60, default 10. */
+  /** `limit` 1–60, default 10; at most 3 passages per source unless `uri` names one. */
   search(q: SearchQuery): SearchResult
-  /** Takes no `asOf`: an explicit version is returned with its status now. */
+  /**
+   * Takes no `asOf`: an explicit version is returned with its status now. A `quote` without a line range
+   * starts the lines a few before its first occurrence.
+   */
   read(q: ReadQuery): KbRead
   catalog(r: Reader): Catalog
   rebuildIndex(): { docs: number; chunks: number }

@@ -104,9 +104,12 @@ export function renderRead(read: KbRead): string {
     out.push(`L${group.from}-${group.to} · ${roleLabel(group.role)}`, group.text)
   if (read.truncated)
     out.push(`The result stops at 16 KiB; read again from line ${(read.lines.at(-1)?.to ?? 0) + 1} for more.`)
-  if (read.quoteFound !== undefined)
+  if (read.quoteFound === true) out.push('The quoted text is in this version.')
+  else if (read.quoteFound === false)
     out.push(
-      read.quoteFound ? 'The quoted text is in this version.' : 'The quoted text is not in this version.',
+      read.lines.length === 0
+        ? 'Quote not found: the quoted text is not in this version, so no lines are shown.'
+        : 'The quoted text is not in the lines read.',
     )
   out.push(...read.claims.map(claimLine))
   return out.join('\n')

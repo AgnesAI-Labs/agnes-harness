@@ -16,7 +16,7 @@ import {
   visibleWhere,
 } from './visible.js'
 
-/** Passages per source in one result. */
+/** Passages per source in one result of a search over all sources; a search by `uri` is capped by `limit` only. */
 const PER_SOURCE = 3
 type Version = VersionRow & Pick<SourceRow, 'uri' | 'kind'>
 type Draft =
@@ -39,7 +39,7 @@ function versions(db: DatabaseSync) {
   }
 }
 
-/** Steps 3–4: walk the ranking, keep `limit` hits (≤ 3 passages per source, one deletion notice per source) and whole conflict groups. */
+/** Steps 3–4: walk the ranking, keep `limit` hits (≤ 3 passages per source unless `sourceId` picks one, one deletion notice per source) and whole conflict groups. */
 function pick(db: DatabaseSync, q: SearchQuery, limit: number, t: number, sourceId?: number): Draft[] {
   const ranked = kernelSearch(db, q.query, { where: visibleWhere(q.principal, t, sourceId) })
   const version = versions(db)
@@ -68,7 +68,7 @@ function pick(db: DatabaseSync, q: SearchQuery, limit: number, t: number, source
     const v = version(id)
     if (validAt(v.effective_at, v.valid_to, t)) {
       const used = passages.get(v.source_id) ?? 0
-      if (used >= PER_SOURCE) continue
+      if (sourceId === undefined && used >= PER_SOURCE) continue
       passages.set(v.source_id, used + 1)
       drafts.push({
         kind: 'passage',

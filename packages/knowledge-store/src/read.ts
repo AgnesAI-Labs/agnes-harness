@@ -7,6 +7,8 @@ import { claimViews } from './visible.js'
 
 /** Largest `knowledge_read` result, in UTF-8 bytes of line text. */
 export const READ_BYTES = 16 * 1024
+/** Lines shown before a quote located by a read without a line range. */
+const QUOTE_LEAD = 3
 export const iso = (ms: number) => new Date(ms).toISOString()
 
 /**
@@ -119,7 +121,7 @@ export function read(db: DatabaseSync, q: ReadQuery, now: number): KbRead {
       (parsed.seq === undefined ? currentVersion(db, source.id) : versionBySeq(db, source.id, parsed.seq))
     if (!source || !version) throw notFound(shown)
     const total = version.text.split('\n').length
-    const from = parsed.lineStart ?? 1
+    let from = parsed.lineStart ?? 1
     const to = parsed.lineEnd ?? total
     const ranged = parsed.lineStart !== undefined || parsed.lineEnd !== undefined
     if (from < 1 || to > total || from > to || (version.state === 'deleted' && ranged)) throw notFound(shown)
@@ -145,6 +147,20 @@ export function read(db: DatabaseSync, q: ReadQuery, now: number): KbRead {
         claims: [],
         truncated: false,
       }
+    if (q.quote !== undefined && !ranged) {
+      // Without a line range, the read starts just before the first occurrence of the quote.
+      const at = version.text.indexOf(q.quote)
+      if (at < 0)
+        return {
+          ...base,
+          cite: formatCite({ uri: source.uri, seq: version.seq }),
+          lines: [],
+          quoteFound: false,
+          claims: [],
+          truncated: false,
+        }
+      from = Math.max(1, version.text.slice(0, at).split('\n').length - QUOTE_LEAD)
+    }
     const requested = roleLines(db, version, source.kind === 'conversation', from, to)
     const { lines, truncated } = fit(requested)
     const first = lines[0]?.from ?? from

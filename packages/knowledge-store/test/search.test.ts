@@ -61,13 +61,15 @@ describe('time order and the newest source', () => {
     store.close()
   })
 
-  it('marks nothing for a single source and keeps at most three passages per source', () => {
+  it('marks nothing for a single source and keeps at most three passages per source unless uri names it', () => {
     const { store } = open()
     const paragraphs = Array.from({ length: 5 }, (_, i) => `Fact ${i}: the budget rose again.`).join('\n\n')
     store.ingest({ uri: 'facts', text: paragraphs, origin: text }, me)
     const hits = store.search({ query: 'budget', ...me }).hits
     expect(hits).toHaveLength(3)
     expect(hits.every((h) => !h.newest && h.newerSources === 0)).toBe(true)
+    expect(store.search({ query: 'budget', uri: 'facts', ...me }).hits).toHaveLength(5)
+    expect(store.search({ query: 'budget', uri: 'facts', limit: 4, ...me }).hits).toHaveLength(4)
     store.close()
   })
 

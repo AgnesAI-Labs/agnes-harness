@@ -220,7 +220,7 @@ function readTool(runtime: KnowledgeRuntime): ToolDef {
   return {
     name: 'knowledge_read',
     description:
-      'Read lines of one source version by its [kb:...] marker, or by uri with an optional version and line range (the current version by default). Shows the status of that version now and its claims; with quote, says whether the quoted text is there.',
+      'Read lines of one source version by its [kb:...] marker, or by uri with an optional version and line range (the current version by default). Shows the status of that version now and its claims; with quote, says whether the quoted text is there, and without a line range starts just before it.',
     parameters: readParameters as ToolDef['parameters'],
     meta: readMeta('Read knowledge base', 'Read lines of a knowledge base source version.'),
     async execute(raw, ctx) {

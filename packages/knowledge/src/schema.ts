@@ -86,7 +86,7 @@ export const searchParameters = tagged(
   object(
     {
       query: { type: 'string', minLength: 1, maxLength: 256, description: 'Words to search for.' },
-      limit: integer('Most results to return (default 10).', 30),
+      limit: integer('Most results to return (default 10); without uri, at most 3 per source.', 30),
       asOf: string('Search the sources as they were at this time (ISO 8601; a date alone is UTC midnight).'),
       uri: string('Search only this source; with asOf, says when it had no version yet at that time.'),
     },
@@ -101,7 +101,9 @@ export const readParameters = tagged(
     version: integer('The version of uri to read.'),
     lineStart: integer('First line of uri to read.'),
     lineEnd: integer('Last line of uri to read.'),
-    quote: string('Text to look for in the lines read; the result says whether it is there.'),
+    quote: string(
+      'Text to look for; the result says whether it is there. Without a line range, the read starts just before it.',
+    ),
   }),
 )
 
