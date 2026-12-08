@@ -307,32 +307,27 @@
     align-items: center;
     justify-content: space-between;
     gap: var(--s12);
-    min-height: var(--control-height);
+    min-height: var(--control-height-form);
     box-sizing: border-box;
     padding: var(--s2) var(--s8);
     border-radius: var(--radius-menu-item);
-    line-height: 1.6;
+    line-height: var(--line-sm);
     overflow-wrap: anywhere;
     cursor: pointer;
   }
   .select-picker-option[aria-selected="true"] {
-    font-weight: 500;
+    font-weight: var(--font-weight-medium);
   }
-  /* The pointed or keyboard-current row takes the accent fill with its own content colour. */
   .select-picker-option:hover,
   .select-picker-option:active,
   .select-picker-panel[data-keyboard="true"] .select-picker-option[data-active="true"] {
-    color: var(--agnes-menu-active-text);
-    background: var(--agnes-menu-active-bg);
+    color: var(--agnes-text-primary);
+    background: var(--agnes-bg-hover);
   }
   .select-picker-check {
     flex: 0 0 1rem;
-    color: var(--agnes-brand-primary);
+    color: var(--agnes-brand-mark);
     text-align: center;
-  }
-  .select-picker-option:is(:hover, :active) .select-picker-check,
-  .select-picker-panel[data-keyboard="true"] .select-picker-option[data-active="true"] .select-picker-check {
-    color: inherit;
   }
   @media (max-width: 767px) {
     .select-picker-option {
@@ -796,10 +791,10 @@
     padding: 0;
     border: 0;
     background: none;
-    accent-color: var(--agnes-brand-primary);
+    accent-color: var(--agnes-brand-mark);
   }
   /* A permission card draws its own edge and fill (components.css), so its choice is bare: icon tile
-   and radio on the first line, name and meaning under them, no row fill on hover or pick. */
+   and radio on the first line, name below them, no row fill on hover or pick. */
   .agnes-settings-modes .appearance-option {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;
@@ -823,7 +818,7 @@
   }
   .agnes-settings-modes .appearance-option-copy {
     grid-column: 1 / -1;
-    gap: var(--s4);
+    gap: 0;
   }
   .agnes-settings-modes .appearance-option-name {
     display: flex;
@@ -959,14 +954,6 @@
     justify-content: flex-end;
     gap: var(--s10);
   }
-  .appearance-palette-thumbs {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(min(3.125rem, 100%), 1fr));
-    gap: var(--s8);
-  }
-  .appearance-palette-thumbs .agh-palette-thumbnail {
-    max-width: 100%;
-  }
   .appearance-thumbs .appearance-option {
     flex-direction: column;
     align-items: center;
@@ -1005,18 +992,14 @@
     border-radius: var(--radius-control);
     box-shadow: 0 0 0 1px var(--agnes-line-primary);
   }
-  .appearance-thumbs
-    .appearance-option:has(input:checked)
-    :is(.agh-scheme-thumbnail, .agh-palette-thumbnail) {
+  .appearance-thumbs .appearance-option:has(input:checked) .agh-scheme-thumbnail {
     box-shadow: 0 0 0 2px var(--agnes-brand-primary);
   }
   .appearance-thumbs .appearance-option:has(input:focus-visible) {
     outline: 0;
     box-shadow: none;
   }
-  .appearance-thumbs
-    .appearance-option:has(input:focus-visible)
-    :is(.agh-scheme-thumbnail, .agh-palette-thumbnail) {
+  .appearance-thumbs .appearance-option:has(input:focus-visible) .agh-scheme-thumbnail {
     box-shadow:
       0 0 0 2px var(--agnes-brand-primary),
       var(--focus-line);
@@ -1373,44 +1356,39 @@
     overflow: hidden;
     contain: layout style;
   }
-  .config-accounts-empty-row {
+  .config-accounts-empty-row,
+  .config-accounts-actions {
     display: flex;
-    align-items: center;
-    justify-content: space-between;
     flex-wrap: wrap;
+    align-items: center;
+    gap: var(--s8);
+  }
+  .config-accounts-empty-row {
+    justify-content: space-between;
     gap: var(--s12) var(--s16);
-    padding: var(--s16) var(--s20);
+    padding: var(--s12) var(--s16);
   }
   .config-accounts-empty-copy {
-    flex: 1 1 14rem;
     min-width: 0;
-    display: grid;
-    gap: var(--s2);
-  }
-  .config-accounts-empty-copy strong {
-    color: var(--agnes-text-primary);
-    font-size: var(--font-size-body);
-    font-weight: var(--font-weight-semibold);
-    line-height: 1.4;
-  }
-  .config-accounts-empty-copy p {
-    margin: 0;
     color: var(--agnes-text-secondary);
-    font-size: var(--font-size-xs);
-    line-height: 1.5;
+    font-size: var(--font-size-sm);
+    font-weight: var(--font-weight-regular);
+    line-height: var(--line-sm);
   }
   .config-accounts-demo {
-    margin: 0;
-    padding: var(--s8) var(--s20);
-    border-top: 1px solid var(--agnes-line-subtle);
-    text-align: start;
-    color: var(--agnes-text-tertiary);
-    font-size: var(--font-size-xs);
+    display: inline-flex;
   }
-  .config-accounts-demo .agnes-ui-button {
-    height: auto;
-    padding: 0 var(--s4);
-    font-size: inherit;
+  .config-accounts-actions .agnes-ui-button {
+    min-height: var(--control-height-form);
+    padding-inline: var(--s10);
+    gap: var(--s8);
+    font-size: var(--font-size-sm);
+    font-weight: var(--font-weight-medium);
+    line-height: var(--line-sm);
+  }
+  .config-accounts-actions .icon {
+    width: 1rem;
+    height: 1rem;
   }
   .config-auxiliary-disabled {
     opacity: 0.55;
@@ -1511,12 +1489,6 @@
   .account-provider-choices > button:hover:not(:disabled) {
     background: var(--agnes-bg-hover);
   }
-  .account-provider-row-copy {
-    flex: 1 1 auto;
-    min-width: 0;
-    display: grid;
-    gap: 1px;
-  }
   .account-provider-badge {
     flex: 0 0 auto;
     min-width: 1.75rem;
@@ -1545,24 +1517,14 @@
   :is(#account-dialog, .account-page-host) .account-provider-step {
     display: none;
   }
-  /* A provider row: its name, and under it how it connects. */
-  .account-provider-choices > button strong {
+  .account-provider-row-copy {
+    flex: 1 1 auto;
+    min-width: 0;
     color: var(--agnes-text-primary);
     font-size: var(--font-size-sm);
     font-weight: var(--font-weight-medium);
-    line-height: 1.35;
-  }
-  .account-provider-choices > button small {
-    display: block;
-    min-width: 0;
-    width: 100%;
-    color: var(--agnes-text-secondary);
-    font-size: var(--font-size-xs);
-    font-weight: var(--font-weight-regular);
-    line-height: 1.4;
-  }
-  .account-provider-tagline {
-    text-wrap: pretty;
+    line-height: var(--line-sm);
+    overflow-wrap: anywhere;
   }
   /* Two steps, named once above the form; the step on screen is the emphasised one. */
   .account-steps {

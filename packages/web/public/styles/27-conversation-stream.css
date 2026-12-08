@@ -530,6 +530,45 @@
     line-height: var(--line-title);
     white-space: nowrap;
   }
+  /* One continuous colour band across the built-in mark and name. A supplied logo keeps its own colours. */
+  @media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+    @supports (background-clip: text) {
+      .empty-state-lockup:has(.agnes-mark.empty-brand-mark) :is(.empty-brand-mark, .empty-state-heading) {
+        /* One soft reflection per tile. Moving exactly one tile keeps the loop seamless. */
+        background-image: linear-gradient(
+          112deg,
+          var(--agnes-brand-mark) 31%,
+          var(--agnes-brand-flow-blue) 38%,
+          var(--agnes-brand-flow-azure) 43%,
+          var(--agnes-brand-flow-sky) 47%,
+          var(--agnes-brand-flow-glint) 50%,
+          var(--agnes-brand-flow-sky) 53%,
+          var(--agnes-brand-flow-azure) 57%,
+          var(--agnes-brand-flow-blue) 62%,
+          var(--agnes-brand-mark) 69%
+        );
+        background-size: 22rem 100%;
+        animation: home-brand-flow 3.8s linear infinite;
+      }
+      .empty-state-lockup:has(.agnes-mark.empty-brand-mark) .empty-state-heading {
+        background-clip: text;
+        color: transparent;
+        /* Align the lettering with the mark across the gap. */
+        --brand-flow-offset: calc(1.875rem + var(--s12));
+      }
+      #empty-state[data-settings-paused] .empty-state-lockup :is(.empty-brand-mark, .empty-state-heading) {
+        animation-play-state: paused;
+      }
+    }
+  }
+  @keyframes home-brand-flow {
+    from {
+      background-position: calc(-12rem - var(--brand-flow-offset)) 50%;
+    }
+    to {
+      background-position: calc(10rem - var(--brand-flow-offset)) 50%;
+    }
+  }
   /* Approval: a bordered card, no shadow. The risk line carries the level in colour and words. */
   [data-agnes-region="approval"] {
     border-radius: var(--radius-md);

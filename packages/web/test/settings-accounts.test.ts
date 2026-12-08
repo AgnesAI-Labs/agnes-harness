@@ -753,7 +753,10 @@ it('updates the empty state after saving the first account and removing the last
   h.config.save.mockResolvedValue({ ...(await h.config.get()), revision: 5, accounts: [account('work')] })
   expect(h.doc.querySelector('.agnes-settings-page-header #config-add-account')).toBeNull()
   expect(h.doc.querySelector('.config-accounts-welcome #config-add-account')).not.toBeNull()
-  // Auxiliary models load independently; the account's empty state owns the calm single-CTA guidance.
+  expect(h.doc.querySelectorAll('.config-accounts-actions button')).toHaveLength(2)
+  expect(h.doc.querySelector('.config-accounts-welcome')?.textContent).not.toContain(
+    zhT('accounts.emptyHelp'),
+  )
   expect(h.doc.querySelector('.config-accounts-welcome')?.textContent).toContain(zhT('accounts.empty'))
   const newSession = h.doc.createElement('button')
   newSession.id = 'new'

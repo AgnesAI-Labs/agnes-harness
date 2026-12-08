@@ -68,13 +68,14 @@ it('offers Agnes AI first, then the popular providers, the relays, and folds a l
     'preset:volcengine-ark',
     'preset:dashscope',
   ])
+  expect(host.querySelector('.account-provider-row small')).toBeNull()
   const gateways = host.querySelector('[data-testid="account-gateways"]')
   const direct = host.querySelector('[data-testid="account-direct-providers"]')
-  expect(gateways?.querySelector('[data-provider="agnes-ai"] small')?.textContent).toBe(
+  expect(gateways?.querySelector('[data-provider="agnes-ai"]')?.getAttribute('title')).toBe(
     'accounts.agnesCnHint',
   )
   expect(gateways?.querySelector('[data-provider="agnes-ai"] .account-provider-badge')).not.toBeNull()
-  expect(direct?.querySelector('[data-provider="openai"] small')?.textContent).toBe(
+  expect(direct?.querySelector('[data-provider="openai"]')?.getAttribute('title')).toBe(
     'accounts.directKeyOrLoginHint',
   )
   const more = host.querySelector<HTMLElement>('[data-testid="account-more-providers"]')
@@ -85,7 +86,7 @@ it('offers Agnes AI first, then the popular providers, the relays, and folds a l
   host.querySelector<HTMLButtonElement>('[data-provider="preset:siliconflow"]')?.click()
   gateways?.querySelector<HTMLButtonElement>('[data-provider="agnes-ai:international"]')?.click()
   gateways?.querySelector<HTMLButtonElement>('[data-provider="preset:llm-sg"]')?.click()
-  expect(gateways?.querySelector('[data-provider="preset:llm-sg"] small')?.textContent).toBe(
+  expect(gateways?.querySelector('[data-provider="preset:llm-sg"]')?.getAttribute('title')).toBe(
     'accounts.llmSgHint',
   )
   expect(select.mock.calls).toEqual([

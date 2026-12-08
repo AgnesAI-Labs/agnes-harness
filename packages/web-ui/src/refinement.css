@@ -393,10 +393,10 @@
     gap: var(--s12);
     width: 100%;
     min-width: 0;
-    min-height: var(--control-height);
+    min-height: var(--control-height-form);
     /* A popup button with the shared neutral down-chevron. */
-    padding: 0 var(--s4) 0 var(--s10);
-    border: 0;
+    padding: 0 var(--s8) 0 var(--s12);
+    border: 1px solid var(--agnes-input-border);
     border-radius: var(--radius-control);
     color: var(--agnes-input-content-strong);
     background: var(--agnes-bg-control);
@@ -406,7 +406,6 @@
     line-height: var(--line-sm);
     font-weight: 400;
     text-align: start;
-    box-shadow: var(--shadow-control);
   }
   .select-picker-value {
     overflow: hidden;
@@ -439,9 +438,9 @@
     rotate: 45deg;
   }
   select.agnes-settings-input:not([multiple]) {
-    min-height: var(--control-height);
+    min-height: var(--control-height-form);
     padding-block: 0;
-    padding-inline: var(--s10) 1.75rem;
+    padding-inline: var(--s12) 2rem;
     appearance: none;
     background-image:
       linear-gradient(
@@ -459,8 +458,8 @@
         transparent calc(50% + 0.75px)
       );
     background-position:
-      right 13px center,
-      right 9px center;
+      right 17px center,
+      right 13px center;
     background-size: 4px 4px;
     background-repeat: no-repeat;
   }
@@ -879,7 +878,7 @@
   }
 }
 
-/* Input states are shared without changing the controls' dimensions or typography.
+/* Use one field surface for text inputs and pickers.
    Plain code/terminal editors and the library's internal search input keep their surfaces. */
 @layer ui {
   :is(
@@ -897,11 +896,14 @@
     color: var(--agnes-input-content-strong);
     box-shadow: var(--shadow-input);
   }
-  .select-picker-trigger {
-    border: 1px solid var(--agnes-control-border);
-    background-color: var(--agnes-bg-control);
-    box-shadow: var(--shadow-control);
-    background-image: none;
+  :is(
+    input.agnes-settings-input:not([type="checkbox"], [type="radio"]),
+    select.agnes-settings-input,
+    .select-picker-trigger
+  ) {
+    font-family: var(--font-sans);
+    font-size: var(--font-size-sm);
+    line-height: var(--line-sm);
   }
   :is(.agnes-settings-input, .agnes-ui-select.ant-select, .select-picker-trigger):hover:where(
     :not(:disabled):not(.ant-select-disabled):not([readonly]):not([aria-readonly="true"]):not(
@@ -911,12 +913,6 @@
     border-color: var(--agnes-input-border-emphasis);
     background-color: var(--agnes-input-surface);
     background-image: none;
-  }
-  .select-picker-trigger:hover:where(
-    :not(:disabled):not([aria-readonly="true"]):not([data-readonly="true"])
-  ) {
-    border-color: var(--agnes-control-border-hover);
-    background-color: var(--agnes-bg-control-hover);
   }
   select.agnes-settings-input:not([multiple]):hover:not(:disabled) {
     background-image:

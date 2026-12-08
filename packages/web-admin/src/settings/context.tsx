@@ -208,11 +208,7 @@ function ContextSettings({ canSave }: { canSave: boolean }) {
     >
       {value && (
         <>
-          <SettingsItem
-            label={t('contextRules')}
-            description={t('contextRulesHint')}
-            info={t('contextScopeHelp')}
-          >
+          <SettingsItem label={t('contextRules')} info={`${t('contextRulesHint')} ${t('contextScopeHelp')}`}>
             <StateSwitch
               id="context-rules-enabled"
               testId="context-rules-enabled"

@@ -416,7 +416,7 @@ export const settingsLocaleCatalog: LocaleCatalog = {
     'accounts.compatible.error.invalid': '模型列表格式无法识别。',
     'settings.saved.refreshFailed': '账号已保存，但列表未刷新。请刷新列表。',
     'accounts.saved': '账号已保存。',
-    'accounts.empty': '还没有已连接的模型账号',
+    'accounts.empty': '尚未连接模型账号',
     'accounts.loading': '正在读取配置…',
     'settings-shell.page.installed': '已安装插件',
     'settings-shell.page.diagnostics': '高级与诊断',

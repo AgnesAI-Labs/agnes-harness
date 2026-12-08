@@ -2,7 +2,7 @@ import { type ReactNode, useLayoutEffect, useRef, useSyncExternalStore } from 'r
 import { fallbackT, type Translate } from './locales/index.js'
 import { SettingsPage } from './settings-layout.js'
 import { SettingsBlock } from './ui/settings-controls.js'
-import { SettingsDrill, SettingsInfo } from './ui/settings-subpages.js'
+import { SettingsDrill } from './ui/settings-subpages.js'
 
 /** What shows the account form inside a settings page: the account controller registers it. */
 export type SettingsAccountPage = {
@@ -108,12 +108,7 @@ export function SettingsModelPane({
         bare
         className="config-accounts-section"
         aria-label={t('settings-shell.accountsAria')}
-        label={
-          <>
-            {t('settings-shell.accountsTitle')}
-            <SettingsInfo text={t('settings-shell.accountsNote')} />
-          </>
-        }
+        label={t('settings-shell.accountsTitle')}
       >
         <div
           id="config-accounts"

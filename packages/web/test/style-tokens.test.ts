@@ -503,6 +503,9 @@ describe('style.css token 门禁', () => {
     for (const palette of PALETTES) {
       for (const theme of ['light', 'dark'] as const) {
         expect(resolveColor('--agnes-palette-agnes-accent', theme, palette)).toEqual(agnesBlue)
+        expect(resolveColor('--agnes-brand-mark', theme, palette)).toEqual(
+          theme === 'light' ? agnesBlue : { rgb: [170, 183, 255], alpha: 1 },
+        )
       }
     }
     expect(resolveColor('--agnes-brand-primary', 'light', 'agnes')).toEqual(agnesBlue)

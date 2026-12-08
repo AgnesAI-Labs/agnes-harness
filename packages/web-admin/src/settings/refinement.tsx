@@ -428,7 +428,7 @@ function RefinementFields(props: {
             }}
           />
         </SettingsItem>
-        <SettingsItem label={t('refinement.mode')} description={t('refinement.mode.hint')}>
+        <SettingsItem label={t('refinement.mode')} info={t('refinement.mode.hint')}>
           <SettingsSelect
             id="refinement-mode"
             data-testid="refinement-mode"

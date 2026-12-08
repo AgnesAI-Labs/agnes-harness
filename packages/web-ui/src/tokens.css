@@ -4,7 +4,7 @@
 @layer tokens {
   /* ═══════════════════════════════════════════════════════════════════════
      Built-in Theme Palettes (Light + Dark).
-       - Graphite (default — neutral stone ink, calm charcoal emphasis)
+       - Graphite (default — neutral ink, calm charcoal emphasis)
        - Linen    (warm paper surfaces, muted sage-olive emphasis)
        - Fjord    (cool mist surfaces, desaturated slate-blue emphasis)
        - Agnes    (Graphite neutrals, Agnes blue emphasis)
@@ -22,62 +22,67 @@
     --ease-fluid-out: cubic-bezier(0.2, 0.8, 0.2, 1);
     --transition-fast: var(--motion-fast) var(--ease-fluid-out);
 
-    /* Graphite Light (Default) — neutral stone surfaces, restrained charcoal emphasis (all >= 4.5:1 AA) */
+    /* Graphite Light (Default) — neutral surfaces, restrained charcoal emphasis (all >= 4.5:1 AA) */
+    /* Keep the Agnes identity blue independently of the selected control palette. */
+    --agnes-brand-mark: var(--agnes-palette-agnes-accent);
+    --agnes-brand-flow-blue: #2e5ed0;
+    --agnes-brand-flow-azure: #2279e5;
+    --agnes-brand-flow-sky: #42acff;
+    --agnes-brand-flow-glint: #c1ecff;
     --agnes-brand-primary: #373e43;
-    --agnes-brand-mark: #2c3236;
     --agnes-brand-focus-ring: #373e43;
-    --agnes-brand-emphasis-soft: #e9ecea;
+    --agnes-brand-emphasis-soft: #edeeee;
     --agnes-focus-ring-soft: color-mix(in srgb, var(--agnes-brand-focus-ring) 20%, transparent);
 
     /* Typography */
-    --agnes-text-primary: #20211f;
-    --agnes-text-secondary: #535650;
-    --agnes-text-tertiary: #5d605a;
+    --agnes-text-primary: #191c1f;
+    --agnes-text-secondary: #47484b;
+    --agnes-text-tertiary: #62656a;
     --agnes-text-disabled: var(--agnes-text-tertiary);
     --agnes-text-inverse: #ffffff;
-    --agnes-text-emphasis: #2c3236;
+    --agnes-text-emphasis: #191c1f;
     --agnes-icon-secondary: var(--agnes-text-secondary);
 
-    /* Surface hierarchy: quiet rail -> calm paper canvas -> luminous white cards */
-    --agnes-bg-page: #f5f5f3;
-    --agnes-bg-canvas: #fffffe;
+    /* Surface hierarchy: light rail and white canvas */
+    --agnes-bg-page: #fafafa;
+    --agnes-bg-canvas: #ffffff;
     --agnes-bg-app-content: var(--agnes-bg-page);
-    --agnes-bg-app-sidebar: #ebebe8;
-    --agnes-bg-surface: #fffffe;
-    --agnes-bg-surface-elevated: #fffffe;
-    --agnes-bg-surface-tinted: #eff1ef;
-    --agnes-bg-group: #fffffe;
-    --agnes-bg-popover: #fffffe;
-    --agnes-bg-control: #fffffe;
-    --agnes-bg-control-hover: #f5f5f3;
-    --agnes-bg-subtle: #eeeeea;
-    --agnes-bg-card: #eeeeea;
-    --agnes-bg-code: #f0f0ec;
-    --agnes-bg-fill: #ecece8;
-    --agnes-bg-user-bubble: #eaeae6;
-    --agnes-bg-hover: rgb(32 33 31 / 4.5%);
-    --agnes-bg-selected: #dcddd9;
-    --agnes-bg-fill-hover: rgb(32 33 31 / 7.5%);
+    --agnes-bg-app-sidebar: #fafafa;
+    --agnes-bg-surface: #ffffff;
+    --agnes-bg-surface-elevated: #ffffff;
+    --agnes-bg-surface-tinted: #f1f3f5;
+    --agnes-bg-group: #ffffff;
+    --agnes-bg-popover: #ffffff;
+    --agnes-bg-control: #ffffff;
+    --agnes-bg-control-hover: #fafafa;
+    --agnes-bg-subtle: #f5f5f5;
+    --agnes-bg-card: #f5f5f5;
+    --agnes-bg-code: #f5f5f5;
+    --agnes-bg-fill: #f1f1f2;
+    --agnes-bg-user-bubble: #f1f1f2;
+    --agnes-bg-hover: rgb(25 28 31 / 4.5%);
+    --agnes-bg-selected: #edeeee;
+    --agnes-bg-fill-hover: rgb(25 28 31 / 7.5%);
     --agnes-bg-scrim: rgb(25 26 25 / 34%);
-    --agnes-segment-track: rgb(32 33 31 / 5.5%);
+    --agnes-segment-track: rgb(25 28 31 / 5.5%);
 
     /* Hairlines, inputs & switches */
-    --agnes-line-subtle: rgb(32 33 31 / 7%);
-    --agnes-line-primary: #d3d4d0;
-    --agnes-line-emphasis: rgb(32 33 31 / 18%);
-    --agnes-line-hairline: rgb(32 33 31 / 9%);
-    --agnes-input-surface: #f8f8f6;
-    --agnes-input-surface-focus: #fffffe;
-    --agnes-input-content-strong: #20211f;
+    --agnes-line-subtle: rgb(25 28 31 / 7%);
+    --agnes-line-primary: #dedfe1;
+    --agnes-line-emphasis: rgb(25 28 31 / 18%);
+    --agnes-line-hairline: rgb(25 28 31 / 9%);
+    --agnes-input-surface: #f8f8f8;
+    --agnes-input-surface-focus: #ffffff;
+    --agnes-input-content-strong: #191c1f;
     --agnes-input-placeholder: var(--agnes-text-tertiary);
-    --agnes-input-border: rgb(32 33 31 / 14%);
-    --agnes-input-border-emphasis: rgb(32 33 31 / 22%);
+    --agnes-input-border: rgb(25 28 31 / 14%);
+    --agnes-input-border-emphasis: rgb(25 28 31 / 22%);
     --agnes-input-border-focus: #373e43;
-    --agnes-control-border: rgb(32 33 31 / 11%);
-    --agnes-control-border-hover: rgb(32 33 31 / 18%);
+    --agnes-control-border: rgb(25 28 31 / 11%);
+    --agnes-control-border-hover: rgb(25 28 31 / 18%);
     --agnes-danger-border: rgb(136 61 54 / 22%);
     --agnes-danger-border-hover: rgb(136 61 54 / 34%);
-    --agnes-switch-track: #888b86;
+    --agnes-switch-track: #85888c;
     --agnes-switch-knob: #ffffff;
     --agnes-switch-checked-bg: #454c50;
     --agnes-switch-checked-knob: #ffffff;
@@ -86,7 +91,7 @@
     --agnes-button-primary-bg: #33383c;
     --agnes-button-primary-bg-hover: #25292c;
     --agnes-button-primary-content: #ffffff;
-    --agnes-button-outline-content: #20211f;
+    --agnes-button-outline-content: #191c1f;
     --agnes-menu-active-bg: #33383c;
     --agnes-menu-active-text: #ffffff;
 
@@ -106,7 +111,7 @@
     --agnes-trace-badge-tool-text: #76511f;
 
     /* Built-in palette thumbnail swatches (paired Light + Dark) */
-    --agnes-palette-graphite-surface: #f5f5f3;
+    --agnes-palette-graphite-surface: #fafafa;
     --agnes-palette-graphite-accent: #33383c;
     --agnes-palette-linen-surface: #f8f6f1;
     --agnes-palette-linen-accent: #414c3f;
@@ -116,7 +121,7 @@
 
     /* Restrained elevation & neutral focus halos */
     --agnes-card-highlight: inset 0 0.5px 0 rgb(255 255 255 / 95%);
-    --agnes-empty-glow: radial-gradient(ellipse 68% 52% at 50% 0%, rgb(55 62 67 / 3%), transparent 70%);
+    --agnes-empty-glow: none;
     --shadow-sheet: 0 1px 2px rgb(0 0 0 / 3%), 0 6px 20px rgb(0 0 0 / 3.5%);
     --shadow-card: 0 0.5px 1px rgb(0 0 0 / 3%), 0 1px 3px rgb(0 0 0 / 2.5%);
     --shadow-card-hover: 0 1px 3px rgb(0 0 0 / 5%), 0 6px 16px rgb(0 0 0 / 4.5%);
@@ -124,7 +129,7 @@
     --shadow-hairline: 0 0.5px 1px rgb(0 0 0 / 8%), 0 1px 2px rgb(0 0 0 / 4%);
     --shadow-control:
       0 0.5px 1px rgb(0 0 0 / 8%), 0 1px 2px rgb(0 0 0 / 4%), inset 0 0.5px 0 rgb(255 255 255 / 95%);
-    --shadow-control-primary: inset 0 0.5px 0 rgb(255 255 255 / 18%), 0 1px 2px rgb(32 33 31 / 18%);
+    --shadow-control-primary: inset 0 0.5px 0 rgb(255 255 255 / 18%), 0 1px 2px rgb(25 28 31 / 18%);
     --shadow-input: inset 0 1px 1.5px rgb(0 0 0 / 2.5%);
     --shadow-composer: 0 0 0 1px rgb(0 0 0 / 8%), 0 2px 6px rgb(0 0 0 / 3%), 0 12px 32px rgb(0 0 0 / 4%);
     --shadow-composer-focus:
@@ -150,8 +155,12 @@
 
   .dark {
     /* Graphite Dark (Default) — obsidian stone surfaces, quiet cool-silver emphasis */
+    --agnes-brand-mark: #aab7ff;
+    --agnes-brand-flow-blue: #82aaff;
+    --agnes-brand-flow-azure: #71baff;
+    --agnes-brand-flow-sky: #9addff;
+    --agnes-brand-flow-glint: #e4f8ff;
     --agnes-brand-primary: #c4cdd1;
-    --agnes-brand-mark: #d2d8d9;
     --agnes-brand-focus-ring: #c4cdd1;
     --agnes-brand-emphasis-soft: #2c3133;
     --agnes-focus-ring-soft: color-mix(in srgb, var(--agnes-brand-focus-ring) 26%, transparent);
@@ -270,7 +279,6 @@
   /* ── Palette 2: Linen (亚麻) — Warm paper surfaces + muted sage-olive emphasis ── */
   :root[data-agnes-palette="linen"] {
     --agnes-brand-primary: #495344;
-    --agnes-brand-mark: #3a4436;
     --agnes-brand-focus-ring: #495344;
     --agnes-brand-emphasis-soft: #ecefe8;
 
@@ -331,7 +339,6 @@
 
   .dark[data-agnes-palette="linen"] {
     --agnes-brand-primary: #cad2b9;
-    --agnes-brand-mark: #d1d7c2;
     --agnes-brand-focus-ring: #cad2b9;
     --agnes-brand-emphasis-soft: #2e3128;
 
@@ -393,7 +400,6 @@
   /* ── Palette 3: Fjord (雾蓝) — Mist gray surfaces + desaturated slate-blue emphasis ── */
   :root[data-agnes-palette="fjord"] {
     --agnes-brand-primary: #375461;
-    --agnes-brand-mark: #2c4550;
     --agnes-brand-focus-ring: #375461;
     --agnes-brand-emphasis-soft: #e8eff1;
 
@@ -454,7 +460,6 @@
 
   .dark[data-agnes-palette="fjord"] {
     --agnes-brand-primary: #b4cbd4;
-    --agnes-brand-mark: #c2d4d9;
     --agnes-brand-focus-ring: #b4cbd4;
     --agnes-brand-emphasis-soft: #243035;
 
@@ -516,7 +521,6 @@
   /* ── Palette 4: Agnes accent on Graphite neutrals ── */
   :root[data-agnes-palette="agnes"] {
     --agnes-brand-primary: var(--agnes-palette-agnes-accent);
-    --agnes-brand-mark: var(--agnes-brand-primary);
     --agnes-brand-focus-ring: var(--agnes-brand-primary);
     --agnes-brand-emphasis-soft: #edf0fc;
     --agnes-text-emphasis: #2b3e9a;
@@ -531,7 +535,6 @@
 
   .dark[data-agnes-palette="agnes"] {
     --agnes-brand-primary: #9eaefb;
-    --agnes-brand-mark: #aab7ff;
     --agnes-brand-focus-ring: var(--agnes-brand-primary);
     --agnes-brand-emphasis-soft: #272d43;
     --agnes-text-emphasis: #c0cbff;

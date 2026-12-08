@@ -500,6 +500,7 @@
     --s24: 24px;
     --s32: 32px;
     --s48: 48px;
+    --brand-flow-offset: 0rem;
     --chat-content-width: 57.5rem;
     --composer-card-max-width: calc(var(--chat-content-width) + 2rem);
     --admin-content-width: 70rem;

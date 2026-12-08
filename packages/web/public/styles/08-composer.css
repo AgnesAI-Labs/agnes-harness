@@ -1243,10 +1243,10 @@
     }
   }
 
-  /* Quiet row under the card: centred unified workspace pill when dock slot is empty. */
+  /* Quiet row under the card: what applies to the whole session rather than to this message. */
   .composer-meta {
     width: min(calc(100% - 2rem), var(--composer-card-max-width));
-    margin: var(--s10) auto var(--s12);
+    margin: var(--s4) auto var(--s12);
     display: flex;
     align-items: center;
     gap: var(--s8);
@@ -1260,7 +1260,7 @@
   .composer-meta-end {
     display: flex;
     align-items: center;
-    gap: 0.375rem;
+    gap: var(--s4);
     min-width: 0;
   }
   .composer-meta-start {
@@ -1269,21 +1269,6 @@
   .composer-meta-end {
     flex: none;
     margin-inline-start: auto;
-  }
-  .composer-meta:not(:has(.composer-meta-end [data-slot]:not([data-slot-state="empty"]))) {
-    justify-content: center;
-  }
-  .composer-meta:not(:has(.composer-meta-end [data-slot]:not([data-slot-state="empty"])))
-    > .composer-meta-end {
-    display: none;
-  }
-  .composer-meta > .composer-meta-start > #composer-workspace {
-    padding: 0 var(--s10);
-    border: 1px solid var(--agnes-line-subtle);
-    background: var(--agnes-bg-hover);
-  }
-  .composer-meta > .composer-meta-start > #composer-workspace:hover:not(:disabled) {
-    background: var(--agnes-bg-selected);
   }
   :is(.composer-meta, .composer-controls)
     :is(.composer-workspace, .composer-permission, .composer-agent.agnes-ui-button) {
@@ -1466,25 +1451,6 @@
   }
   .composer-extras[data-overflow="false"] .agh-disclosure-summary {
     display: none;
-  }
-  .composer-meta .composer-extras > .agh-disclosure > .agh-disclosure-summary {
-    height: 1.75rem;
-    min-height: 1.75rem;
-    padding: 0 var(--s10);
-    border: 1px solid var(--agnes-line-subtle);
-    border-radius: var(--radius-pill);
-    color: var(--agnes-text-secondary);
-    background: var(--agnes-bg-hover);
-    font-size: var(--font-size-xs);
-    font-weight: var(--font-weight-medium);
-    transition:
-      background-color var(--transition-fast),
-      color var(--transition-fast),
-      border-color var(--transition-fast);
-  }
-  .composer-meta .composer-extras > .agh-disclosure > .agh-disclosure-summary:hover {
-    color: var(--agnes-text-primary);
-    background: var(--agnes-bg-selected);
   }
   .composer-extras[data-overflow="true"] .agh-disclosure {
     position: relative;

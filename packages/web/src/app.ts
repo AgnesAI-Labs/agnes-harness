@@ -1752,6 +1752,7 @@ async function beginNewDraft(
   draftPermission = undefined
   draftBundles = []
   pendingSessionKey = crypto.randomUUID()
+  broadcast('agnes:draft-started')
   knownSessionModel = defaultDraftModel()
   syncDraftPermission()
   permissionRefreshPending = false

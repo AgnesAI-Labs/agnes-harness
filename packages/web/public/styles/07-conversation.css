@@ -28,7 +28,7 @@
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    padding: 0 var(--s32) var(--s24);
+    padding: 0 var(--s32) var(--s32);
     text-align: center;
     /* hidden → 显示（新建草稿进入空态）时淡入，压平布局切换的生硬感。 */
     transition: opacity var(--transition);
@@ -52,6 +52,60 @@
     font-weight: 500;
     line-height: 2.5rem;
     text-wrap: balance;
+  }
+  .empty-state-copy {
+    display: inline-block;
+    max-width: 30rem;
+    margin: 0;
+    padding-inline-start: 0.18em;
+    color: var(--agnes-text-primary);
+    font-size: var(--font-size-lg);
+    font-weight: var(--font-weight-semibold);
+    letter-spacing: 0.18em;
+    line-height: 1.6;
+    text-wrap: balance;
+  }
+  .empty-state-copy[data-phase="intro"] > span {
+    display: inline-block;
+    white-space: pre;
+    animation: home-tagline-rise 600ms cubic-bezier(0.2, 0.9, 0.3, 1) both;
+  }
+  @keyframes home-tagline-rise {
+    from {
+      opacity: 0;
+      transform: translateY(8px);
+      filter: blur(4px);
+    }
+    to {
+      opacity: 1;
+      transform: none;
+      filter: none;
+    }
+  }
+  @supports (background-clip: text) {
+    .empty-state-copy[data-phase="sheen"] {
+      background: linear-gradient(
+        100deg,
+        var(--agnes-text-primary) 0%,
+        var(--agnes-text-primary) 42%,
+        color-mix(in srgb, var(--agnes-brand-mark) 80%, var(--agnes-text-primary)) 50%,
+        var(--agnes-text-primary) 58%,
+        var(--agnes-text-primary) 100%
+      );
+      background-size: 260% 100%;
+      background-clip: text;
+      color: transparent;
+      animation: home-tagline-sheen 6s ease-in-out 2.2s infinite;
+    }
+  }
+  @keyframes home-tagline-sheen {
+    from {
+      background-position: 100% 0;
+    }
+    35%,
+    to {
+      background-position: -60% 0;
+    }
   }
   /* Light empty states keep the white content canvas; preserve the existing dark-mode glow. */
   .dark .empty-state-welcome::before {
@@ -81,8 +135,8 @@
       transform: translate(-48%, -58%) scale(1.06);
     }
   }
-  /* Settings owns the foreground. Keep the hero calm without animating behind the scrim. */
-  #empty-state[data-settings-paused] .empty-state-welcome::before {
+  #empty-state[data-settings-paused] .empty-state-welcome::before,
+  #empty-state[data-settings-paused] .empty-state-copy {
     animation: none;
   }
   .empty-state-lockup .empty-brand-mark {
@@ -92,8 +146,17 @@
     transform: rotate(-8deg) translateY(-1px);
   }
   @media (prefers-reduced-motion: reduce) {
-    .empty-state-welcome::before {
+    .empty-state-welcome::before,
+    .empty-state-copy,
+    .empty-state-copy > span {
       animation: none !important;
+    }
+    .empty-state-copy,
+    .empty-state-copy > span {
+      color: var(--agnes-text-primary) !important;
+      opacity: 1;
+      transform: none;
+      filter: none;
     }
     .empty-state-lockup .empty-brand-mark,
     .empty-state-lockup:hover .empty-brand-mark {

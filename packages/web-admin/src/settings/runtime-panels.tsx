@@ -11,6 +11,7 @@ import {
   SettingsDetails,
   SettingsFooter,
   SettingsGroup,
+  SettingsInfo,
   SettingsInput,
   SettingsItem,
   SettingsList,
@@ -60,8 +61,12 @@ export function ProvidersPanel({
           key={kind}
           aria-label={t(`provider.${kind}`)}
           data-testid={`providers-${kind}`}
-          title={t(`provider.${kind}`)}
-          description={t(`providerHelp.${kind}`)}
+          title={
+            <>
+              {t(`provider.${kind}`)}
+              <SettingsInfo text={t(`providerHelp.${kind}`)} />
+            </>
+          }
         >
           {kind === 'persistence' && (
             <SettingsTechnicalDetails data-testid="persistence-provider-help">

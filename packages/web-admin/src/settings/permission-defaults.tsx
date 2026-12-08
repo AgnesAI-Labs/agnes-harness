@@ -8,6 +8,7 @@ import {
   reportSuccess,
   SettingsBlock,
   SettingsChoice,
+  SettingsInfo,
   SettingsItem,
   SettingsPickerSelect,
   SettingsState,
@@ -218,11 +219,11 @@ export function PermissionDefaults({
   const retry = () => pending && void save(pending)
   return (
     <SettingsBlock
-      label={t('defaultPermissions')}
-      actions={
-        <span id={scopeId} className="agnes-settings-note" data-testid="security-default-scope">
-          {t('defaultHelp')}
-        </span>
+      label={
+        <>
+          {t('defaultPermissions')}
+          <SettingsInfo text={t('defaultHelp')} />
+        </>
       }
       bare
       data-testid="security-default-permissions"
@@ -235,6 +236,9 @@ export function PermissionDefaults({
         <Banner data-testid="security-default-other">{t('otherPreset', { name: name(saved.preset) })}</Banner>
       )}
       {/* While a save or reread is in flight the cards wait without greying out (data-busy). */}
+      <span className="agh-visually-hidden" id={scopeId} data-testid="security-default-scope">
+        {t('defaultHelp')}
+      </span>
       <fieldset
         className="agnes-settings-modes"
         aria-label={t('defaultPermissions')}
@@ -245,7 +249,12 @@ export function PermissionDefaults({
           const permitted = allowed.includes(level)
           const [tone, status] = isolation(level)
           return (
-            <div key={level} data-testid={`security-${level}`} data-on={chosen === level || undefined}>
+            <div
+              key={level}
+              title={t(`${level}Help`)}
+              data-testid={`security-${level}`}
+              data-on={chosen === level || undefined}
+            >
               <SettingsChoice
                 type="radio"
                 name="security-default-permission"
@@ -262,7 +271,7 @@ export function PermissionDefaults({
                     {!permitted && <SettingsTag tone="muted">{t('notAllowed')}</SettingsTag>}
                   </>
                 }
-                hint={t(`${level}Help`)}
+                hint={<span className="agh-visually-hidden">{t(`${level}Help`)}</span>}
                 onChange={() => {
                   if (level === 'full-access') setConfirm(true)
                   else void save({ field: 'permission', value: level })
@@ -298,8 +307,12 @@ export function PermissionDefaults({
         <SettingsBlock className="agnes-settings-default-recipe">
           <SettingsItem
             label={t('defaultRecipe')}
-            info={t('defaultRecipeHelp')}
-            description={recipeHelp(more.includes(chosenPreset) ? chosenPreset : defaultRecipe) || undefined}
+            info={[
+              t('defaultRecipeHelp'),
+              recipeHelp(more.includes(chosenPreset) ? chosenPreset : defaultRecipe),
+            ]
+              .filter(Boolean)
+              .join(' ')}
           >
             <SettingsPickerSelect
               data-testid="security-more-presets"

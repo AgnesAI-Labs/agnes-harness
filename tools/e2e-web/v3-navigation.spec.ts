@@ -47,20 +47,17 @@ test('permissions never flash a fallback selection when returning from applicati
       await requested
       const cards = page.getByTestId('security-default-permissions')
       const scope = cards.getByTestId('security-default-scope')
-      await expect(scope).toBeVisible()
+      await expect(scope).toBeAttached()
       const scopeId = await scope.getAttribute('id')
       expect(scopeId).toBeTruthy()
       await expect(cards.locator('fieldset.agnes-settings-modes')).toHaveAttribute(
         'aria-describedby',
         scopeId ?? '',
       )
-      const [scopeBox, modesBox] = await Promise.all([
-        scope.boundingBox(),
-        cards.locator('fieldset.agnes-settings-modes').boundingBox(),
-      ])
-      expect(scopeBox).not.toBeNull()
-      expect(modesBox).not.toBeNull()
-      expect((modesBox?.y ?? 0) - ((scopeBox?.y ?? 0) + (scopeBox?.height ?? 0))).toBeGreaterThanOrEqual(4)
+      await expect(scope).toHaveClass(/agh-visually-hidden/)
+      await expect(
+        cards.locator(':scope > .agnes-settings-block-label').getByRole('note'),
+      ).toHaveAccessibleName(await scope.innerText())
       await expect(cards.locator('input[type="radio"]')).toHaveCount(3)
       await expect(cards.locator('input[type="radio"]:checked')).toHaveCount(0)
       await expect(cards.locator('input[type="radio"]:enabled')).toHaveCount(0)
@@ -650,14 +647,31 @@ it('v3 settings exposes five daily entries, consolidated diagnostics and legacy 
   const advancedGroup = local.getByTestId('settings-advanced')
   const glowAnimation = () =>
     local.locator('.empty-state-welcome').evaluate((el) => getComputedStyle(el, '::before').animationName)
+  const brand = local.locator('.empty-state-lockup .agnes-mark, .empty-state-lockup .empty-state-heading')
+  const brandAnimation = () =>
+    brand.evaluateAll((nodes) => nodes.map((node) => getComputedStyle(node).animationPlayState))
   await page.goto(`${runtime.url}/?settings=diagnostics`)
   await expect(local.locator('#config[open]')).toBeVisible()
-  await expect(local.locator('#empty-state .empty-state-copy')).toHaveCount(0)
+  await expect(local.locator('#empty-state .empty-state-copy')).toHaveCount(1)
+  await expect.poll(brandAnimation).toEqual(['paused', 'paused'])
   await expect(local.locator('#empty-state')).toHaveAttribute('data-settings-paused', '')
   await expect.poll(glowAnimation).toBe('none')
   await local.locator('#config-close').click()
   await expect(local.locator('#empty-state')).not.toHaveAttribute('data-settings-paused', '')
   await expect.poll(glowAnimation).toBe('home-glow-drift')
+  await expect.poll(brandAnimation).toEqual(['running', 'running'])
+  await expect(brand.first()).toHaveCSS('animation-name', 'home-brand-flow')
+  await expect(brand.first()).toHaveCSS('animation-timing-function', 'linear')
+  // Both backgrounds must share a screen-space origin throughout the sweep.
+  const [markOrigin, nameOrigin] = await brand.evaluateAll((nodes) =>
+    nodes.map(
+      (node) => node.getBoundingClientRect().left + parseFloat(getComputedStyle(node).backgroundPositionX),
+    ),
+  )
+  expect(markOrigin).toBeCloseTo(nameOrigin, 1)
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await expect(brand.last()).toHaveCSS('animation-name', 'none')
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
   await page.goto(`${runtime.url}/?session=${session.id}&settings=model`)
   await expect(local.locator('#config[open]')).toBeVisible()
   await expect(local.getByTestId('settings-navigation').locator('[data-settings-section]')).toHaveCount(6)

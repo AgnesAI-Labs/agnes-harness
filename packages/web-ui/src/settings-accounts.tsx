@@ -274,29 +274,29 @@ export function SettingsAccounts({
       {phase === 'empty' && (
         <SettingsGroup className="config-accounts-welcome" data-state="empty">
           <div className="config-accounts-empty-row">
-            <div className="config-accounts-empty-copy">
-              <strong>{t('accounts.empty')}</strong>
-              <p>{t('accounts.emptyHelp')}</p>
+            <strong className="config-accounts-empty-copy">{t('accounts.empty')}</strong>
+            <div className="config-accounts-actions">
+              {onDemo && (
+                <span className="config-accounts-demo">
+                  <Button appearance="ghost" title={t('accounts.demoHelp')} onClick={onDemo}>
+                    <Icon name="play" />
+                    {t('accounts.demo')}
+                  </Button>
+                </span>
+              )}
+              <Button
+                id="config-add-account"
+                appearance="primary"
+                data-testid="accounts-add-primary"
+                disabled={disabled}
+                onClick={onAdd}
+              >
+                <Icon name="plus" />
+                {t('settings-shell.addAccount')}
+              </Button>
             </div>
-            <Button
-              id="config-add-account"
-              appearance="primary"
-              data-testid="accounts-add-primary"
-              disabled={disabled}
-              onClick={onAdd}
-            >
-              {t('settings-shell.addAccount')}
-            </Button>
           </div>
           {providerChoices}
-          {onDemo && (
-            <p className="config-accounts-demo">
-              {t('accounts.or')}{' '}
-              <Button type="text" size="small" title={t('accounts.demoHelp')} onClick={onDemo}>
-                {t('accounts.demo')}
-              </Button>
-            </p>
-          )}
         </SettingsGroup>
       )}
       {phase === 'error' && (

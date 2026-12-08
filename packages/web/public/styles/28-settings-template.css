@@ -545,12 +545,12 @@
     width: 3px;
     height: 0.875rem;
     border-radius: var(--radius-pill);
-    background: var(--agnes-brand-primary);
+    background: var(--agnes-brand-mark);
     transform: translateY(-50%);
     pointer-events: none;
   }
   .settings-shell .settings-nav-item[aria-current="page"] .icon {
-    color: var(--agnes-brand-primary);
+    color: var(--agnes-brand-mark);
   }
   /* Keyboard focus draws the System Sapphire focus ring cleanly around the row pill. */
   .settings-shell .settings-nav-item:focus-visible,

@@ -1,5 +1,4 @@
 import {
-  PaletteThumbnail,
   SchemeThumbnail,
   SettingsBlock,
   SettingsChoice,
@@ -14,7 +13,7 @@ import type { ReactNode } from 'react'
 import type { SettingsPane } from './settings.js'
 import { SettingsDshHost } from './settings-shell.js'
 
-/** The General pane; its controller owns the palette, skin, font size and language values. */
+/** The General pane; its controller owns the color scheme, skin, font size and language values. */
 export function SettingsStaticPane({
   pane,
   translate,
@@ -90,41 +89,6 @@ export function SettingsStaticPane({
                     value="dark"
                     preview={<SchemeThumbnail scheme="dark" />}
                     label={<span>{text('settings-shell.paletteDark', '深色')}</span>}
-                  />
-                </fieldset>
-              </SettingsItem>
-              <SettingsItem label={text('settings-shell.themeColor', '主题色')}>
-                <fieldset
-                  className="appearance-thumbs appearance-palette-thumbs agnes-settings-fieldset"
-                  aria-label={text('settings-shell.themeColor', '主题色')}
-                >
-                  <SettingsChoice
-                    type="radio"
-                    name="agnes-palette"
-                    value="graphite"
-                    preview={<PaletteThumbnail palette="graphite" />}
-                    label={<span>{text('settings-shell.themeGraphite', '石墨')}</span>}
-                  />
-                  <SettingsChoice
-                    type="radio"
-                    name="agnes-palette"
-                    value="linen"
-                    preview={<PaletteThumbnail palette="linen" />}
-                    label={<span>{text('settings-shell.themeLinen', '亚麻')}</span>}
-                  />
-                  <SettingsChoice
-                    type="radio"
-                    name="agnes-palette"
-                    value="fjord"
-                    preview={<PaletteThumbnail palette="fjord" />}
-                    label={<span>{text('settings-shell.themeFjord', '雾蓝')}</span>}
-                  />
-                  <SettingsChoice
-                    type="radio"
-                    name="agnes-palette"
-                    value="agnes"
-                    preview={<PaletteThumbnail palette="agnes" />}
-                    label={<span>Agnes</span>}
                   />
                 </fieldset>
               </SettingsItem>

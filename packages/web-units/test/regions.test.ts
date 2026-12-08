@@ -372,7 +372,12 @@ describe('independent core web-unit implementations', () => {
     const root = createRoot(host)
     roots.push(root)
     flushSync(() => root.render(createElement(SettingsPaneBuiltin, { pane: 'appearance', translate: enT })))
-    expect(host.querySelector('input[name="agnes-theme"][value="system"]')).toBeInstanceOf(HTMLInputElement)
+    for (const scheme of ['system', 'light', 'dark']) {
+      expect(host.querySelector(`input[name="agnes-theme"][value="${scheme}"]`)).toBeInstanceOf(
+        HTMLInputElement,
+      )
+    }
+    expect(host.querySelector('input[name="agnes-palette"]')).toBeNull()
     // The appearance controller mounts the font-size Segmented into this labelled host.
     const fontScaleRow = host.querySelector('#font-scale-choices')?.closest('.agnes-settings-item')
     expect(fontScaleRow?.querySelector('.agnes-settings-item-label')?.textContent).toBe('Font size')

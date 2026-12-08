@@ -152,7 +152,7 @@ function RuntimeDetails({ c, t }: { c: RuntimeSettingsContext; t: UiExtensionCon
         )}
         <SettingsExpand
           label={t('generation')}
-          hint={t('generationHelp')}
+          info={t('generationHelp')}
           value={generations.length ? t('generationCount', { count: generations.length }) : undefined}
           data-testid="runtime-generations"
         >
@@ -170,7 +170,7 @@ function RuntimeDetails({ c, t }: { c: RuntimeSettingsContext; t: UiExtensionCon
           </SettingsExpand>
         )}
         {snapshot && c.api && (
-          <SettingsExpand label={t('local')} hint={t('localShort')} data-testid="runtime-local">
+          <SettingsExpand label={t('local')} info={t('localShort')} data-testid="runtime-local">
             <LocalPluginsPanel
               api={c.api}
               snapshot={snapshot}

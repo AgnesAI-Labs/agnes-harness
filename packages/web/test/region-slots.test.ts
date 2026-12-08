@@ -6,6 +6,7 @@ import { ClientResourceService, SessionService, SlotRegistry } from '@agnes/web-
 import { getByRole } from '@testing-library/dom'
 import { createElement } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { broadcast } from '../src/app/global-events.js'
 import * as frameContext from '../src/backends/frame-context.js'
 import { localSidebarProjection, registerWorkbenchController } from '../src/backends/local-workbench-bus.js'
 import {
@@ -105,7 +106,7 @@ describe('migrated empty-state region', () => {
     }, committed)
   })
 
-  it('names the product cleanly without tagline, starter cards or suggestion copy', async () => {
+  it('names the product over its promise without starter cards or suggestion copy', async () => {
     const slots = await registry()
     const section = document.createElement('section')
     section.id = 'empty-state'
@@ -113,7 +114,7 @@ describe('migrated empty-state region', () => {
     mounts.push(mountEmptyStateRegion(slots, section, { locale: zhLocaleService() }))
     await vi.waitFor(() => {
       expect(section.querySelector('#empty-state-title')?.textContent).toBe('Agnes Harness')
-      expect(section.querySelector('.empty-state-copy')).toBeNull()
+      expect(section.querySelector('.empty-state-copy')?.textContent).toBe('以可信为根基，为真实世界而生。')
       expect(
         section.querySelectorAll(
           '[data-testid="agent-suggestion"], [data-testid="task-suggestions"], .empty-state-agents-note',
@@ -121,6 +122,20 @@ describe('migrated empty-state region', () => {
       ).toHaveLength(0)
       expect(section.textContent).not.toContain('业务 Agent 是装好就能用')
     }, committed)
+  })
+
+  it('replays the tagline on a new draft without remounting the brand or other hero slots', async () => {
+    const slots = await registry()
+    const section = document.body.appendChild(document.createElement('section'))
+    mounts.push(mountEmptyStateRegion(slots, section, { locale: zhLocaleService() }))
+    const tagline = () => section.querySelector('.empty-state-copy')
+    await vi.waitFor(() => expect(tagline()?.getAttribute('data-phase')).toBe('sheen'), committed)
+    const heading = section.querySelector('#empty-state-title')
+    broadcast('agnes:draft-started')
+    await vi.waitFor(() => expect(tagline()?.getAttribute('data-phase')).toBe('intro'), committed)
+    expect(tagline()?.children).toHaveLength(Array.from('以可信为根基，为真实世界而生。').length)
+    expect(section.querySelector('#empty-state-title')).toBe(heading)
+    await vi.waitFor(() => expect(tagline()?.getAttribute('data-phase')).toBe('sheen'), committed)
   })
 
   it('allows a lower-priority replaceable unit without changing the outer section', async () => {

@@ -175,7 +175,7 @@ function ObservabilitySettingsPanel({ canSave }: { canSave: boolean }) {
             onBlur={settings.flush}
           />
         </SettingsItem>
-        <SettingsItem label={t('headers')} description={t('headerHint')} data-testid="otlp-headers" stacked>
+        <SettingsItem label={t('headers')} info={t('headerHint')} data-testid="otlp-headers" stacked>
           <div className="otlp-header-form">
             <Field
               label={t('headerName')}

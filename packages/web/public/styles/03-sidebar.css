@@ -118,7 +118,7 @@
     color: var(--agnes-text-primary);
     background: transparent;
     box-shadow: none;
-    font-size: 0.84375rem;
+    font-size: var(--font-size-body);
     font-weight: var(--font-weight-medium);
     transition:
       background-color var(--transition-fast),
@@ -170,7 +170,7 @@
     color: var(--agnes-text-secondary);
     background: transparent;
     box-shadow: none;
-    font-size: 0.84375rem;
+    font-size: var(--font-size-body);
     font-weight: 400;
     transition:
       background-color var(--transition-fast),
@@ -344,7 +344,7 @@
     border-radius: var(--radius-sm);
     color: var(--agnes-text-secondary);
     background: transparent;
-    font-size: 0.84375rem;
+    font-size: var(--font-size-body);
     font-weight: var(--font-weight-medium);
     line-height: 1.25rem;
     transition: none;

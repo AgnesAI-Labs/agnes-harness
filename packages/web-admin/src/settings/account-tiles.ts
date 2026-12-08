@@ -230,16 +230,12 @@ function renderProviderRow(entry: ProviderItem): ReactElement {
       htmlType: 'button',
       appearance: 'ghost',
       className: 'account-provider-row',
+      title: entry.key === 'more' ? undefined : entry.hint,
       onClick: entry.onClick,
       'data-provider': entry.key,
     },
     createElement('span', { className: 'account-provider-badge', 'aria-hidden': 'true' }, entry.badgeText),
-    createElement(
-      'span',
-      { className: 'account-provider-row-copy' },
-      createElement('strong', {}, entry.name),
-      createElement('small', { className: 'account-provider-tagline' }, entry.hint),
-    ),
+    createElement('strong', { className: 'account-provider-row-copy' }, entry.name),
     createElement(Icon, { name: 'chevron-right', className: 'account-provider-chevron' }),
   )
 }
