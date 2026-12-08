@@ -69,7 +69,7 @@ it.each(['repeat', 'reopen', 'network', 'pending'] as const)(
     const f = await fixture({
       repeatOverflow: true,
       resendNetworkError: mode === 'network',
-      material: 'Keep original constraint.',
+      material: 'What is the original constraint in English?',
     })
     const engine = new CompactionRunner({
       engine: {
@@ -231,10 +231,17 @@ it('carries the threshold decision through the durable transition for the null-p
     .mockImplementationOnce(() => true)
     .mockImplementation(() => false)
   const noRange = vi.fn(async () => null)
+  f.s.preset.model.contextWindow = { primary: 4096 }
+  f.count.mockImplementation(async (wire) => ({
+    source: 'provider',
+    tokens: 5000,
+    boundHash: wire.derivedHash,
+    modelSnapshot: 'fixture',
+  }))
   // Exercise the runner's real null-plan path with the consumption seam owned by W2.
   f.s.compaction = new CompactionRunner({
     engine: {
-      shouldCompact: () => acceptedThreshold(f.s, f.s.op()!.phase) || threshold(),
+      shouldCompact: threshold,
       compact: noRange,
     },
     onCompact: async () => {},
@@ -245,7 +252,7 @@ it('carries the threshold decision through the durable transition for the null-p
   ])
   const phase = f.s.op()!.phase
   expect(acceptedThreshold(f.s, phase)).toBe(true)
-  expect(await f.s.runCompaction()).toEqual({ phase: 'checkpoint' })
+  expect(await f.s.runCompaction()).toEqual({ phase: 'failure_drain' })
   expect(noRange).toHaveBeenCalledOnce()
   expect(threshold).toHaveBeenCalledTimes(1)
 })
@@ -325,7 +332,10 @@ it.each([true, false])(
 )
 
 it('returns to a claimable checkpoint when steer B arrives after claiming steer A', async () => {
-  const f = await fixture({ material: 'A previously completed finding. '.repeat(200) })
+  const f = await fixture({
+    material: 'Please summarize the previously completed finding in English.',
+    historyAnswer: 'old findings '.repeat(700),
+  })
   await f.s.enqueue('next-step', prompt('steer A'))
   await checkpointRoutine(f.s)
   expect(f.s.op()?.phase).toMatchObject({ kind: 'checkpoint', skipInboxOnce: true })

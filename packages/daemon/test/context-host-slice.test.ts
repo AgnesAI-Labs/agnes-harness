@@ -1,13 +1,22 @@
+import { randomBytes } from 'node:crypto'
 import { mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { fileURLToPath } from 'node:url'
 import { PARSER_VERSION } from '@agnes/ai'
 import { CompactionRunner, sanitize } from '@agnes/core'
 import { fakeProvider, readTool, textTurn, toolTurn } from '@agnes/core/testkit'
+import { createAppServerAdmin } from '@agnes/daemon-admin/app-server'
+import { localPackageAdminAuthority } from '@agnes/daemon-admin/packages/index'
+import { bundledAppProof } from '@agnes/daemon-foundation/local/bundled-app'
+import { LocalEndpoint } from '@agnes/daemon-foundation/local/endpoint'
 import { SessionPrincipalOwnershipIndex } from '@agnes/daemon-foundation/storage/session-ownership'
 import { WorkspaceBindingIndex } from '@agnes/daemon-foundation/storage/workspaces'
 import { PersistentArtifactReadAuthorityIndex } from '@agnes/daemon-rpc/local/artifact-read-authority'
+import { authGate } from '@agnes/daemon-rpc/local/auth'
+import { registerAppServerAdmin } from '@agnes/daemon-rpc/local/methods/admin'
+import type { ToolDef } from '@agnes/extension-api'
 import {
   configureContextQuota,
   createSpillProjection,
@@ -22,6 +31,7 @@ import { type Provider, sessionArtifactRoots, sha256Hex } from '@agnes/protocol'
 import { HostedSessions, SharedSessionChannel } from '@agnes/worker-runtime'
 import { expect, it } from 'vitest'
 import { composeDefaultProductionProjectedArtifactRead } from '../src/supervisor/artifact-read.js'
+import { createHistoryAuditResolver } from '../src/supervisor/assembly-client-services.js'
 import { connectContextProjection } from '../src/supervisor/context-spill-projection.js'
 import { adaptHostTables } from '../src/supervisor/storage-adapters.js'
 
@@ -39,7 +49,7 @@ const partialText = 'partial object '.repeat(700),
 const text = sanitize(raw),
   sha = sha256Hex(text)
 
-function fixture() {
+function fixture(historyTools = false) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'agh-w3-slice-')))
   function openStores() {
     const storage = createSqliteStorage({ file: join(root, 'sessions.db') })
@@ -52,13 +62,48 @@ function fixture() {
   configureContextQuota(root, 2)
   const workspaceId = sha256Hex(root)
   const fake = fakeProvider(
-    [toolTurn('read', {}), textTurn('Complete. ' + 'Long earlier text. '.repeat(450)), textTurn('Tail.')],
+    [
+      toolTurn(historyTools ? 'read_evidence' : 'read', {}),
+      textTurn('Complete. ' + 'Long earlier text. '.repeat(450)),
+      textTurn('The source description. '.repeat(420)),
+      textTurn('Tail.'),
+    ],
     PARSER_VERSION,
   )
+  let selected: ReturnType<typeof fakeProvider> | undefined
   let sends = 0
   let beforeDispatch: (() => void) | undefined
   const provider: Provider = {
-    models: fake.models,
+    models: () => [
+      {
+        id: 'm',
+        name: 'm',
+        api: 'openai-completions',
+        route: 'default',
+        baseUrl: 'https://fixture.invalid',
+        reasoning: false,
+        input: ['text'],
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+        contextWindow: 128000,
+        maxTokens: 4096,
+        toolCallFormats: ['native'],
+        thinkingReplay: 'native',
+        contract_id: null,
+      },
+    ],
+    async count(wire) {
+      const tokens = Math.ceil(JSON.stringify(wire).length / 4)
+      const content = Math.ceil(
+        (wire.messages[0]?.content.reduce((n, b) => n + (b.type === 'text' ? b.text.length : 0), 0) ?? 0) / 4,
+      )
+      return {
+        source: 'local-tokenizer',
+        modelSnapshot: 'fixture',
+        boundHash: wire.derivedHash,
+        tokens,
+        contentTokens: { input: content, output: content },
+      }
+    },
     physicalSendGate: true,
     async *infer(wire, opts) {
       let done!: () => void
@@ -80,7 +125,7 @@ function fixture() {
         recheck?.()
         sends++
         opts.onPhysicalDispatch?.()
-        yield* fake.infer(wire, opts)
+        yield* (selected ?? fake).infer(wire, opts)
       } finally {
         done()
       }
@@ -90,6 +135,14 @@ function fixture() {
     createTestHost({
       dataDir: root,
       profileInputs: { user: { name: 'local-dev', dataDir: root } },
+      ...(historyTools
+        ? {
+            packageDirs: {
+              '@agnes/base': fileURLToPath(new URL('../../base', import.meta.url)),
+              '@agnes/code': fileURLToPath(new URL('../../code', import.meta.url)),
+            },
+          }
+        : {}),
       provider,
       disableSessionTitle: true,
     })
@@ -134,12 +187,20 @@ function fixture() {
       return stores.owners
     },
     workspaceId,
+    historyTools,
+    sessionPath: (key: string) => stores.workspaces.get(key)?.canonicalRoot,
     boot,
     bind,
     open,
     get host() {
       if (!host) throw new Error('Host is closed')
       return host
+    },
+    selectTool(name: string, args: Record<string, unknown>) {
+      selected = fakeProvider(
+        [toolTurn('tool_describe', { name }), toolTurn(name, args), textTurn('The read is complete.')],
+        PARSER_VERSION,
+      )
     },
     sendCount: () => sends,
     atNextDispatch(check: () => void) {
@@ -163,7 +224,7 @@ function fixture() {
 
 type Fixture = ReturnType<typeof fixture>
 
-async function retrieve({ owners, open }: Fixture) {
+async function retrieve({ owners, open, historyTools }: Fixture) {
   expect(owners.bindNew(key, principal) && owners.activateNew(key, principal)).toBe(true)
   const s = await open(key)
   const approve = s.d.contextArtifactApproval!
@@ -184,22 +245,25 @@ async function retrieve({ owners, open }: Fixture) {
   )
   let retrieved = 0
   s.currentTools().add(
-    readTool(async () => {
-      retrieved++
-      return {
-        content: [
-          { type: 'text', text: raw },
-          { type: 'text', text: partialText },
-        ],
-      }
-    }),
+    {
+      ...(readTool(async () => {
+        retrieved++
+        return {
+          content: [
+            { type: 'text', text: raw },
+            { type: 'text', text: partialText },
+          ],
+        }
+      }) as ToolDef),
+      name: historyTools ? 'read_evidence' : 'read',
+    },
     { source: 'test/read', trust: 'builtin' },
   )
   const run = async (prompt: string) => {
     await s.enqueue('next-turn', { content: [{ type: 'text', text: prompt }], actor: s.d.actor })
     return s.run({ until: 'turn-end', signal: new AbortController().signal })
   }
-  const outcome = await run('Retrieve evidence.')
+  const outcome = await run('Retrieve evidence from the source.')
   expect(outcome.reason).toBe('completed')
   expect(retrieved).toBe(1)
   const ref = s.d.log.contextRef('main', 'r1.1.1')
@@ -331,6 +395,7 @@ async function verifyBranches(
     owners.inherit(key, 'child', principal, cut) && owners.activateFork(key, 'child', principal, cut),
   ).toBe(true)
   const child = await open('child', { key, boundarySeq: cut })
+  child.preset.model.maxTokens = 512
   await slice.catchUp('child')
   expect('bytes' in (await get('child'))).toBe(true)
   const references = (child as HostSession).referenceSessions!
@@ -475,10 +540,12 @@ async function verifyBranches(
   })
   const prior = f.sendCount()
   await child.enqueue('next-turn', {
-    content: [{ type: 'text', text: 'after change' }],
+    content: [{ type: 'text', text: 'Please explain the earlier evidence.' }],
     actor: child.d.actor,
   })
-  await child.run({ until: 'turn-end', signal: new AbortController().signal }).catch(() => undefined)
+  await child.run({ until: 'turn-end', signal: new AbortController().signal }).catch((error) => {
+    if (!revokedAtDispatch) throw error
+  })
   expect(f.sendCount()).toBe(prior)
   expect(revokedAtDispatch).toBe(true)
   expect('current' in inheritedBytes && inheritedBytes.current()).toBe(false)
@@ -528,7 +595,15 @@ it('publishes a sanitized receipt, reads its committed spill after projection an
       })
       const read = await get(key)
       expect('bytes' in read && new TextDecoder().decode(read.bytes)).toBe(text)
-      expect((await run('Continue.')).reason).toBe('completed')
+      expect((await run('Explain the historical evidence.')).reason).toBe('completed')
+      expect((await run('Please read the tail.')).reason).toBe('completed')
+      const start = s
+        .surface()
+        .find(
+          (n) =>
+            n.kind === 'user' && JSON.stringify(n.event.data).includes('Explain the historical evidence.'),
+        )!
+      s.preset.model.maxTokens = 512
       s.compaction = new CompactionRunner({
         onCompact: async () => undefined,
         engine: {
@@ -537,8 +612,11 @@ it('publishes a sanitized receipt, reads its committed spill after projection an
             return {
               kind: 'replacement',
               mode: 'summary',
-              range: [input.conversation[0]!.seq, input.conversation.at(-2)!.seq],
-              text: 'Condensed evidence.',
+              range: [
+                start.seq,
+                input.conversation.find((n) => n.seq > start.seq && n.kind === 'assistant')!.seq,
+              ],
+              text: 'This is the earlier evidence [1].',
             }
           },
         },
@@ -561,6 +639,136 @@ it('publishes a sanitized receipt, reads its committed spill after projection an
       cold.auth.close()
     }
   } finally {
+    await f.close()
+  }
+})
+
+it('pages the bundled history tool across calls and Host reopen and audits its authenticated scope', async () => {
+  const f = fixture(true)
+  const endpoint = new LocalEndpoint({ clock: Date.now, principalId: principal })
+  try {
+    await f.boot()
+    const { s } = await retrieve(f)
+    async function query(session: typeof s, name: string, args: Record<string, unknown>) {
+      const before = session.lastSeq
+      f.selectTool(name, args)
+      await session.enqueue('next-turn', {
+        actor: session.d.actor,
+        content: [{ type: 'text', text: 'Read the historical evidence.' }],
+      })
+      const outcome = await session.run({ until: 'turn-end', signal: new AbortController().signal })
+      expect(outcome.reason, JSON.stringify(outcome)).toBe('completed')
+      const [receipt] = await session.scan({
+        type: 'tool/result',
+        fromSeq: before + 1,
+        order: 'desc',
+        limit: 1,
+      })
+      const body = receipt?.data as { content: { text: string }[]; isError: boolean }
+      expect(body, JSON.stringify(body)).toMatchObject({ isError: false })
+      return body.content[0]!.text
+    }
+    async function page(session: typeof s, args: Record<string, unknown>) {
+      return JSON.parse(await query(session, 'session_ref_read', args)) as {
+        ok: boolean
+        text: string
+        cursor: string
+        pageBounds: number[]
+      }
+    }
+    const firstArgs = { ref: 'r1.1.1', mode: 'snapshot', pageBytes: 64 }
+    const first = await page(s, firstArgs)
+    expect(first).toMatchObject({ ok: true, pageBounds: [0, 64], text: text.slice(0, 64) })
+    const second = await page(s, { cursor: first.cursor })
+    expect(second).toMatchObject({ ok: true, pageBounds: [64, 128], text: text.slice(64, 128) })
+    await f.restart()
+    const reopened = await f.open(key)
+    const fresh = await page(reopened, firstArgs)
+    expect(await page(reopened, { cursor: fresh.cursor })).toMatchObject({ ok: true, text: second.text })
+    const [firstUser] = await reopened.scan({ type: 'user/message', limit: 1 })
+    expect(await query(reopened, 'session_event_read', { sessionId: key, seq: firstUser!.seq })).toContain(
+      'Retrieve evidence',
+    )
+    let revokeDuringQuery = false
+    const admin = createAppServerAdmin({
+      home: f.root,
+      dataDir: f.root,
+      profileDir: f.root,
+      resolveProfile: async () => {
+        throw Error('unused')
+      },
+      workspaces: async () => {
+        if (revokeDuringQuery) {
+          revokeDuringQuery = false
+          f.tables
+            .table('session_principal_ownership')
+            .exec('UPDATE session_principal_ownership SET principal_id=? WHERE session_id=?', [
+              'another',
+              key,
+            ])
+        }
+        return { items: [{ path: f.root, available: true }] }
+      },
+      historyAuditView: createHistoryAuditResolver(f.root, f.storage, f.owners, {
+        sessionPath: f.sessionPath,
+      }),
+    })
+    const appKey = randomBytes(32).toString('hex')
+    const clientId = 'bundled-app:history-integration'
+    endpoint.register(
+      'initialize',
+      authGate(
+        endpoint,
+        {
+          config: { transport: 'unix', bundledAppKey: appKey },
+          clock: Date.now,
+          nonces: { consume: () => false },
+        },
+        async (_params, caller) => {
+          caller.conn.initialized = true
+          return { protocolVersion: 1 }
+        },
+      ),
+    )
+    expect(
+      await endpoint.handle({
+        jsonrpc: '2.0',
+        id: 0,
+        method: 'initialize',
+        params: {
+          protocolVersion: 1,
+          clientCapabilities: { fs: { readTextFile: false, writeTextFile: false } },
+          _meta: {
+            'ai.agnes.harness': {
+              clientId,
+              auth: { kind: 'local', bundledApp: bundledAppProof(appKey, clientId) },
+            },
+          },
+        },
+      }),
+    ).toMatchObject({ result: { protocolVersion: 1 } })
+    endpoint.conn.attached.set(key, {
+      cursor: { fromSeq: 1, generation: 1 },
+      filter: { lanes: ['main'], preview: false, acpUpdates: false },
+    })
+    registerAppServerAdmin(endpoint, admin, localPackageAdminAuthority(['packages.read']))
+    const search = (id: number) =>
+      endpoint.handle({
+        jsonrpc: '2.0',
+        id,
+        method: '_agnes/v1/admin.history.search',
+        params: { query: 'Retrieve evidence', title: '', workspace: '' },
+      })
+    expect(await search(1)).toMatchObject({
+      result: { items: [expect.objectContaining({ sessionId: key })] },
+    })
+    // The directory asks for workspaces after the RPC has acquired its live audit view.
+    revokeDuringQuery = true
+    expect(await search(2)).toHaveProperty('error.data.code', 'CAPABILITY_DENIED')
+    expect(revokeDuringQuery).toBe(false)
+    expect(await search(3)).toHaveProperty('error.data.code', 'CAPABILITY_DENIED')
+  } finally {
+    await endpoint.close()
     await f.close()
   }
 })

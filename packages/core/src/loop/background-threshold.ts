@@ -1,18 +1,27 @@
 import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
 import { type CheckpointPhase, type OpStateObj, withPhase } from '@agnes/core-common/step/op-state'
 import { CoreError } from '@agnes/core-common/types'
+import { checkpointPrimaryWire } from '../execution/turn/compaction-producer.js'
 import {
   compactionSettingsFor,
   compactionTriggerTokens,
+  contextTokens,
   contextWindowFor,
+  currentCountAnchor,
   lastCacheHint,
-  nearlyFull,
 } from '../execution/turn/gate.js'
 import { resolveModel } from '../execution/turn/inference.js'
+import { bindWire } from '../request/context-send.js'
+import { attemptProviderCount, matchesCalibration } from '../step/calibrate.js'
 import { contextConfigHash } from '../step/context-writer.js'
 import { finishAborted } from '../step/control.js'
 import type { SessionImpl, StepOutcome } from '../step/session.js'
-import { compactionGate, installedCompaction, type Pressure } from './background-compaction.js'
+import {
+  backgroundCompaction,
+  compactionGate,
+  installedCompaction,
+  type Pressure,
+} from './background-compaction.js'
 import { measurePrimaryWire } from './background-primary-wire.js'
 import { claimedCompaction } from './late-receipt.js'
 import { recoveryUnit } from './overflow-recovery.js'
@@ -46,7 +55,10 @@ export async function thresholdCheckpoint(
   stamp: number,
 ): Promise<StepOutcome | undefined> {
   const { route, model } = resolveModel(s, 'primary')
-  const policy = installedCompaction(s)
+  const policy =
+    s.d.log.contextIdentity?.metadata.contextPipeline.summary === 'structured-async'
+      ? backgroundCompaction(s)
+      : installedCompaction(s)
   const configured = contextWindowFor(s, route, model)
   const physical = policy?.producer?.strictThreshold
     ? s.d.provider.models().find((r) => r.route === route && r.id === model)?.contextWindow
@@ -91,8 +103,32 @@ export async function thresholdCheckpoint(
       end()
     }
   }
+  const anchor = currentCountAnchor(s)
+  if (
+    !strict &&
+    anchor &&
+    s.d.log.contextIdentity &&
+    s.d.log.contextIdentity.metadata.contextPipeline.summary !== 'legacy'
+  ) {
+    try {
+      const projection = await checkpointPrimaryWire(s)
+      pressure.input = compactionTriggerTokens(s, projection.wire)
+      if (!matchesCalibration(s, projection.wire, anchor)) {
+        bindWire(projection.wire, projection.history, projection.check)
+        const count = await attemptProviderCount(s, projection.wire, pressure.input, s.ac.signal, false)
+        projection.check()
+        if (count.kind === 'counted') pressure.input = count.count.tokens
+      }
+    } catch (error) {
+      if (!(error instanceof CoreError && error.code === 'E_BUDGET')) throw error
+      pressure.input = contextTokens(s)
+    }
+    if (stamp !== s.admittedInputStamp) return reclaimCheckpoint(s)
+  }
   const held =
-    !strict && s.compaction.suspended?.(op.meta.turn) === true && !nearlyFull(s, contextWindow, reserveTokens)
+    !strict &&
+    s.compaction.suspended?.(op.meta.turn) === true &&
+    contextWindow - pressure.input >= reserveTokens / 2
   const threshold = strict
     ? undefined
     : !held &&

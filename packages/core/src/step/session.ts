@@ -379,6 +379,7 @@ export type HookPort = {
   ): Promise<HookReturnMap['approval_request'] & { rewrittenBy?: readonly string[] }>
   requestError?(p: HookPayloadMap['request_error']): Promise<void>
   formatDeviation?(p: HookPayloadMap['format_deviation']): Promise<void>
+  hasCompactionInterceptor?(): boolean
   beforeCompact?(p: HookPayloadMap['before_compact']): Promise<BeforeCompactHookSelection>
   compact?(p: HookPayloadMap['compact']): Promise<void>
   subagentStart?(p: HookPayloadMap['subagent_start']): Promise<void>

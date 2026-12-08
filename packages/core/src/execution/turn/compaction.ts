@@ -23,6 +23,7 @@ import { engineInput, plannerPayload } from './compaction-input.js'
 import { renderStructured } from './compaction-producer.js'
 import { primaryProjection } from './compaction-projection.js'
 import {
+  acceptedThreshold,
   compactionSettingsFor,
   compactionTriggerTokens,
   contextBudgetError,
@@ -142,8 +143,15 @@ export async function runCompaction(s: SessionImpl, signal = s.ac.signal): Promi
   signal = AbortSignal.any([signal, s.ac.signal])
   const op = s.op()
   if (op?.phase.kind !== 'compaction') return { phase: 'checkpoint' }
-  if (!s.compaction.runnable || !(s.compaction instanceof CompactionRunner))
+  if (!s.compaction.runnable || !(s.compaction instanceof CompactionRunner)) {
+    if (acceptedThreshold(s, op.phase)) {
+      await s.endTurn('budget', {
+        error: { code: 'CONTEXT_WINDOW', message: 'Compaction could not retain the required context.' },
+      })
+      return { phase: 'terminal', reason: 'budget' }
+    }
     return leaveWithoutEffect(s, op, 'compaction runner unavailable')
+  }
 
   const phase = op.phase
   if (s.compaction.transientTurn !== op.meta.turn) {
@@ -262,6 +270,7 @@ export async function runCompaction(s: SessionImpl, signal = s.ac.signal): Promi
     if (choice && 'phase' in choice) return choice
     plan = choice
   } catch (error) {
+    if (error instanceof CoreError && (error.code === 'E_LANE_BUSY' || error.code === 'E_CLOSED')) throw error
     if (!s.op() && error instanceof CoreError && error.code === 'E_BUDGET')
       return {
         phase: 'terminal',
@@ -352,12 +361,13 @@ async function finishWithoutPlan(
   contextWindow: number,
   reserveTokens: number,
 ): Promise<StepOutcome> {
-  if (planning && phase.reason !== 'requested')
-    return leaveWithoutEffect(s, op, 'no safe structured replacement fits the primary window')
+  const structuredWindowExceeded = planning !== undefined && phase.reason !== 'requested'
   const cache = lastCacheHint(s)
   const triggerTokens = compactionTriggerTokens(s)
   const stillOver =
+    acceptedThreshold(s, phase) ||
     phase.reason === 'overflow' ||
+    structuredWindowExceeded ||
     s.compaction.shouldCompact({
       contextTokens: triggerTokens,
       contextWindow,
@@ -365,6 +375,8 @@ async function finishWithoutPlan(
       ...(cache ? { cache } : {}),
     })
   if (stillOver) {
+    if (structuredWindowExceeded)
+      return leaveWithoutEffect(s, op, 'no safe structured replacement fits the primary window')
     const quoted = await quoteBudget(
       s,
       `${

@@ -49,13 +49,18 @@ async function run(
     beforeRun?: (session: import('../src/step/session.js').SessionImpl) => Promise<void>
     spillClock?: () => number
     results?: 'typed' | 'legacy'
+    assembly?: 'legacy' | 'layered'
     review?: (
       port: NonNullable<SessionDeps['contextArtifactApproval']>,
       dir: string,
     ) => NonNullable<SessionDeps['contextArtifactApproval']>
   } = {},
 ) {
-  const pins = { ...typedPins, results: options.results ?? typedPins.results }
+  const pins = {
+    ...typedPins,
+    assembly: options.assembly ?? typedPins.assembly,
+    results: options.results ?? typedPins.results,
+  }
   const dir = mkdtempSync(join(tmpdir(), 'agh-retained-'))
   const storage = createSqliteStorage({ file: join(dir, 'ledger.db') })
   close.push(async () => {
@@ -278,7 +283,7 @@ it('binds freshness to the admitted read arguments and leaves the first observat
       textTurn('done'),
     ],
     { fsOps },
-    { builtin: true },
+    { builtin: true, assembly: 'legacy' },
   )
   expect(records.map((r) => r.stamp.sourceVersion)).toEqual(['v1', 'v2', 'v3'])
   expect(records.map((r) => r.decision)).toEqual(['require-source', 'require-source', 'inline'])
@@ -302,13 +307,21 @@ it('resolves the stamped alias to the verified final bytes in the receipt batch'
     objectKind: 'artifact',
     origin: { eventId: receipts[0]!.id },
     deps: expect.arrayContaining([
-      ...record.stamp.deps,
       {
         origin: { session: 'k', incarnation: entry!.origin.incarnation, lane: 'main' },
         requiredSeq: receipts[0]!.seq,
       },
     ]),
   })
+  for (const dependency of record.stamp.deps)
+    expect(
+      entry!.deps.find(
+        (d) =>
+          d.origin.session === dependency.origin.session &&
+          d.origin.incarnation === dependency.origin.incarnation &&
+          d.origin.lane === dependency.origin.lane,
+      )?.requiredSeq,
+    ).toBeGreaterThanOrEqual(dependency.requiredSeq)
   const blocks = (receipts[0]!.data as { content: ContentBlock[] }).content
   const view = blocks.find((b) => b.type === 'text' && b.text.includes(once))
   if (view?.type !== 'text') throw new Error('no protected inline observation')
@@ -386,7 +399,7 @@ it('writes synthetic and failed outcomes without issuing observations even if a 
         {
           loopEvents,
         },
-        { results },
+        { results, assembly: 'legacy' },
       )
       expect(receipts[0]?.data).toMatchObject({
         isError: true,
@@ -950,7 +963,7 @@ it('restores the admitted policy when the same tool package changes its fields a
     tool,
     [toolTurn('read', {}), textTurn('done')],
     {},
-    { resumePolicy: replacement },
+    { assembly: 'legacy', resumePolicy: replacement },
   )
   expect((await log.scan({ type: 'tool/call', limit: 1 }))[0]?.data).toMatchObject({
     resultPolicy: tool.meta.resultPolicy,
@@ -1010,6 +1023,7 @@ it('replays a revoked scoped invocation without the short ref subsequently issue
     [],
     {},
     {
+      assembly: 'legacy',
       drive: async (s) => {
         const ctx = await createLoopContext(s)
         const signal = new AbortController().signal
@@ -1247,6 +1261,7 @@ it('charges a committed error image and its frame until the next usage anchor, i
               },
             ]
           },
+          assembly: 'legacy',
           drive: async (s) => {
             const ctx = await createLoopContext(s)
             const signal = new AbortController().signal
@@ -1313,6 +1328,7 @@ it.each([0, 64])(
                   spanSha: sha256Hex(once),
                 }
               : undefined,
+        assembly: 'legacy',
         drive: async (s) => {
           const ctx = await createLoopContext(s)
           try {
@@ -1444,6 +1460,7 @@ it.each(['second write fails', 'revoked', 'cancelled', 'reopen'] as const)(
       [],
       { seams },
       {
+        assembly: 'legacy',
         drive: async (s) => {
           const ctx = await createLoopContext(s),
             stop = new AbortController()
@@ -1597,6 +1614,7 @@ it('sends paired calls and results after a batch exhausts its reply budget', asy
     [call, bulk, textTurn('done')],
     { preset: { ...preset, tools: { ...preset.tools, outputMaxBytes: 512 } } },
     {
+      assembly: 'legacy',
       drive: async (s) => {
         const signal = new AbortController().signal
         expect((await s.run({ until: 'turn-end', signal })).reason).toBe('budget')
@@ -1629,6 +1647,7 @@ it.each([false, true])(
       [],
       { preset: { ...preset, tools: { ...preset.tools, outputMaxBytes: 1 } } },
       {
+        assembly: 'legacy',
         drive: async (s) => {
           const ctx = await createLoopContext(s)
           try {

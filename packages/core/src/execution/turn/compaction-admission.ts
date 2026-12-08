@@ -158,7 +158,17 @@ export async function admitPhysical(s: SessionImpl, issued: Issued, wire: Reques
     ]),
     inputTokens,
   })
-  admitted.set(proof, { ticket: issued.plan.ticket, derivedHash: wire.derivedHash, check })
+  return issuePhysicalAdmission(issued.plan.ticket, wire, proof, check)
+}
+
+/** Internal issuer shared by summary producers after measuring their final request. */
+export function issuePhysicalAdmission(
+  ticket: FrozenPlan['ticket'],
+  wire: RequestBody,
+  proof: PhysicalAdmission,
+  check: () => void,
+) {
+  admitted.set(proof, { ticket, derivedHash: wire.derivedHash, check })
   return proof
 }
 

@@ -2,10 +2,16 @@ import { withPhase } from '@agnes/core-common/step/op-state'
 import { presetDefaults } from '@agnes/core-common/step/preset'
 import type { Provider } from '@agnes/protocol'
 import { describe, expect, it, onTestFinished } from 'vitest'
+import { checkpointPrimaryWire } from '../src/execution/turn/compaction-producer.js'
+import { checkpointRoutine } from '../src/execution/turn/gate.js'
+import { bindWire } from '../src/request/context-send.js'
 import { attemptProviderCount, countCalibration, matchesCalibration } from '../src/step/calibrate.js'
+import { CompactionRunner } from '../src/step/compaction-runner.js'
+import { cleanup, fixture } from './helpers/context-pipeline.js'
 import { fakeProvider, textTurn } from './helpers/fake-provider.js'
 import { fakeSeams } from './helpers/fake-seams.js'
 import { actor, openSession } from './helpers/open-session.js'
+import { record } from './helpers/side-call-session.js'
 
 type Counting = ReturnType<typeof fakeProvider> & { count: NonNullable<Provider['count']> }
 
@@ -417,3 +423,91 @@ it('recounts a changed wire when a caller supplies the previous bound hash', asy
   reopened.d.contract = { ...reopened.d.contract, parser_version: '2' }
   expect(matchesCalibration(reopened, changed, persisted.lastPreflight)).toBe(false)
 })
+
+it.each(['contract', 'model'] as const)(
+  'reprojects the reopened checkpoint after a %s change',
+  async (changed) => {
+    const f = await fixture()
+    const s = f.session
+    s.preset.budget.preflight = 'count'
+    await s.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'Explain the record.' }] })
+    await s.run({ until: 'turn-end', signal: new AbortController().signal })
+    expect(s.latest('budget.state')).toMatchObject({ lastPreflight: { source: 'count' } })
+    await s.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'Read the earlier record.' }] })
+    await s.acceptInput()
+    const projection = await checkpointPrimaryWire(s)
+    bindWire(projection.wire, projection.history, projection.check)
+    const { event } = await countCalibration(s, projection.wire, 0)
+    await s.append([event!])
+    await s.close()
+    const { session: reopened } = await f.open()
+    cleanup.push(() => reopened.close())
+    await reopened.rehydrateTurn(reopened.op()!)
+    reopened.preset.compaction.enabled = true
+    reopened.preset.model.maxTokens = 256
+    if (changed === 'contract') reopened.d.contract = { ...reopened.d.contract, parser_version: 'changed' }
+    else {
+      reopened.preset.model.id.primary = 'changed'
+      reopened.d.provider.models = () => [record(), record({ id: 'changed' })]
+    }
+    const readings: number[] = []
+    reopened.d.provider.count = async (wire) => ({
+      source: 'provider',
+      tokens: 6000,
+      boundHash: wire.derivedHash,
+      modelSnapshot: 'snapshot',
+    })
+    reopened.compaction = new CompactionRunner({
+      engine: {
+        shouldCompact(input) {
+          readings.push(input.contextTokens)
+          return input.contextTokens === 6000
+        },
+        compact: async () => null,
+      },
+      onCompact: async () => {},
+    })
+    expect(await checkpointRoutine(reopened)).toMatchObject({ phase: 'compaction' })
+    expect(readings).toEqual([6000])
+  },
+)
+
+it.each(['legacy', 'structured-sync'] as const)(
+  'honors a checkpoint threshold at a %s null plan',
+  async (summary) => {
+    const f = await fixture([], { summary })
+    const s = f.session
+    s.preset.compaction.enabled = true
+    s.preset.compaction.reserveTokens = 512
+    s.preset.model.contextWindow = { primary: 4096 }
+    s.preset.model.maxTokens = 256
+    const decisions: number[] = []
+    let planned = false
+    s.compaction = new CompactionRunner({
+      engine: {
+        shouldCompact(input) {
+          decisions.push(input.contextTokens)
+          return decisions.length === 1
+        },
+        compact: async () => {
+          planned = true
+          return null
+        },
+      },
+      onCompact: async () => {},
+    })
+    s.d.provider.count = async (wire) => ({
+      source: 'provider',
+      tokens: 6000,
+      modelSnapshot: 'snapshot',
+      boundHash: wire.derivedHash,
+    })
+    await s.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'Explain the earlier record.' }] })
+    await s.acceptInput()
+    expect(await checkpointRoutine(s)).toEqual({ phase: 'compaction' })
+    const outcome = await s.runCompaction()
+    expect(planned).toBe(true)
+    expect(decisions).toHaveLength(1)
+    expect(outcome.phase).not.toBe('inference')
+  },
+)

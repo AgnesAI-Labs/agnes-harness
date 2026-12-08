@@ -1,4 +1,5 @@
 import {
+  bundledHistoryTool,
   checkManifest,
   checkToolDef,
   type ExtensionContext,
@@ -163,31 +164,41 @@ export function buildExtensionAPI(input: Options): ExtensionAPI {
       if (!lease.allows('toolPrefix', def.name)) refuse('tool outside lease scope')
       const name = def.name
       const execute = def.execute.bind(def)
+      const historyTool = bundledHistoryTool(m.id, input.trust, input.packageIdentity, name)
       const wrapped: ToolDef = {
         ...def,
         execute: async (args, tctx) => {
           alive()
           if (!lease.allows('toolPrefix', name)) refuse('tool outside lease scope')
           lease.consume()
-          if (!input.pluginManage) return execute(args, capabilityToolContext(m, { ...tctx, projections }))
+          if (!input.pluginManage && !historyTool)
+            return execute(args, capabilityToolContext(m, { ...tctx, projections }))
           let finished = false
           const lifetime = new AbortController()
           const callSignal = AbortSignal.any([tctx.signal, signal, lifetime.signal])
           try {
             return await execute(
               args,
-              capabilityToolContext(m, {
-                ...tctx,
-                signal: callSignal,
-                projections,
-                pluginManage: pluginManageForCall(
-                  input.pluginManage,
-                  tctx,
-                  lease,
-                  callSignal,
-                  () => finished,
-                ),
-              }),
+              capabilityToolContext(
+                m,
+                {
+                  ...tctx,
+                  signal: callSignal,
+                  projections,
+                  ...(input.pluginManage
+                    ? {
+                        pluginManage: pluginManageForCall(
+                          input.pluginManage,
+                          tctx,
+                          lease,
+                          callSignal,
+                          () => finished,
+                        ),
+                      }
+                    : {}),
+                },
+                historyTool,
+              ),
             )
           } finally {
             finished = true

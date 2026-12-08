@@ -3,7 +3,12 @@ import { CoreError } from '@agnes/core-common/types'
 import type { SurfaceNode } from '@agnes/core-ledger/project/surface'
 import type { RequestBody } from '@agnes/protocol'
 import { compactionSettingsFor, contextWindowFor } from '../execution/turn/gate.js'
-import { attemptProviderCount, calibrationRouteFingerprint } from '../step/calibrate.js'
+import {
+  attemptProviderCount,
+  calibrationFingerprint,
+  calibrationRouteFingerprint,
+  type ProviderCountAttempt,
+} from '../step/calibrate.js'
 import { resolvedModelRecord } from '../step/model-tools.js'
 import type { SessionImpl, TurnMemory } from '../step/session.js'
 import type { ContextHistory } from './context-history.js'
@@ -58,7 +63,12 @@ function pendingReplacement(history?: ContextHistory) {
 
 /** Run after every remint. Check the exact final wire again, including after reopen, and
  * keep the resulting route/window binding on the wire until its physical send gate. */
-export async function verifyProjectedPrimary(s: SessionImpl, wire: RequestBody, prepared: DeriveOutput) {
+export async function verifyProjectedPrimary(
+  s: SessionImpl,
+  wire: RequestBody,
+  prepared: DeriveOutput,
+  prior?: ProviderCountAttempt,
+) {
   if (wire.slot !== 'primary') return
   const op = s.op()
   const basis = s.turn && expected.get(s.turn)
@@ -108,7 +118,12 @@ export async function verifyProjectedPrimary(s: SessionImpl, wire: RequestBody, 
     const window = Math.min(contextWindowFor(s, wire.route, wire.model), record?.contextWindow ?? Infinity)
     return window - Math.max(output, proof?.reserve ?? 0, compactionSettingsFor(s, window).reserveTokens)
   }
-  const count = await attemptProviderCount(s, wire, 0, s.ac.signal, false)
+  const count =
+    prior?.kind === 'counted' &&
+    prior.count.boundHash === wire.derivedHash &&
+    prior.wireStamp === calibrationFingerprint(s, wire)
+      ? prior
+      : await attemptProviderCount(s, wire, 0, s.ac.signal, false)
   if (
     count.kind !== 'counted' ||
     !count.count.modelSnapshot ||

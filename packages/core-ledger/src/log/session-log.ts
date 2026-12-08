@@ -249,6 +249,9 @@ export class SessionLogImpl {
       })
     return contextState(this)
   }
+  contextReceiptEnd(lane: string, id: string, seq: number) {
+    return this.verifiedContext()?.view.receiptEnd(lane, id, seq)
+  }
   contextToolRetention(lane: string, sourceEventId: string, seq?: number) {
     return this.verifiedContext()?.view.retention(lane, sourceEventId, seq)
   }

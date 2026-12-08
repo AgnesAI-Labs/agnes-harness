@@ -260,7 +260,10 @@ export function sideCallRequests(
         ...(sampling ? { sampling } : {}),
         timeoutMs: { firstToken: deadlineMs, total: deadlineMs },
       })
-      const { inputTokens, source } = await inputTokensOf(s, request)
+      const { inputTokens, source } =
+        boundary && caller === 'core:compaction'
+          ? { inputTokens: estimateTokens(canonicalJson(request)), source: 'estimate' as const }
+          : await inputTokensOf(s, request)
       const projectedCredits = await projectedCreditsOf(s, inputTokens, target.model)
       const adapter = adapterOf(resolved.description)
       const call = Object.freeze({

@@ -241,6 +241,14 @@ function protectedQuotes(issued: Issued, gaps: Set<string>) {
   return quotes
 }
 
+const syntheticUnknown = (d: unknown): boolean =>
+  !!d &&
+  typeof d === 'object' &&
+  'code' in d &&
+  d.code === 'TOOL_OUTCOME_UNKNOWN' &&
+  'isError' in d &&
+  d.isError === true
+
 export function receiptApprovals(p: Planning, blocks: readonly SourceBlock[], selected: ReadonlySet<number>) {
   const approvals = new Map<number, NonNullable<ReturnType<Planning['physical']['eventApproval']>>>()
   const byBlock = new Map<string, SourceBlock[]>()
@@ -258,7 +266,8 @@ export function receiptApprovals(p: Planning, blocks: readonly SourceBlock[], se
     if (row?.event.type !== 'tool/result') continue
     if (!receiptSeqs.has(seq)) invalid('receipt has no bindable physical text')
     const approval = p.physical.eventApproval(row.origin)
-    if (row.structured && !approval) invalid('receipt has no physical approval')
+    if (row.structured && !approval && !syntheticUnknown(row.event.data))
+      invalid('receipt has no physical approval')
     if (approval) approvals.set(seq, approval)
     const record = p.retained.get(seq)
     if (!record) continue
@@ -322,7 +331,7 @@ function ledgerEffects({ p, blocks, expanded, approvals }: Issued) {
       sources.set(key, prior ?? b)
     } else {
       const row = p.history.rows.get(b.origin.seq)!
-      if (row.structured) continue
+      if (row.structured && !syntheticUnknown(row.event.data)) continue
       const refs = row.event.sourceEventSeqs
       const callSeq = refs?.length === 1 ? refs[0] : undefined
       const call = callSeq === undefined ? undefined : p.history.rows.get(callSeq)
@@ -455,6 +464,8 @@ function ledgerEffects({ p, blocks, expanded, approvals }: Issued) {
     const settlement = settlements.get(key)
     if (settlement && settlement.seq <= event.seq) invalid('settlement precedes its physical intent')
     const outcome = settlement?.outcome
+    if (legacy && p.history.rows.get(legacy.origin.seq)?.structured && outcome !== 'unknown')
+      invalid('synthetic receipt lacks an unknown settlement')
     effects.push({
       effectId: data.effectId,
       intentSeq: event.seq,

@@ -79,7 +79,7 @@ export function selectResultImages(s: SessionImpl, id: string, result: ToolResul
 }
 // The hold is recoverable before the decision can commit. Only that exact ledger event may
 // consume it. Each successful promotion has its own registration, including in a partial batch.
-export function prepareResultImages(s: SessionImpl, call: PlannedCall, result: ToolResult) {
+export async function prepareResultImages(s: SessionImpl, call: PlannedCall, result: ToolResult) {
   const images = staged.get(s.turn ?? s)?.get(call.toolUseId)
   if (!images?.size) return
   const selected = new Map(
@@ -90,7 +90,7 @@ export function prepareResultImages(s: SessionImpl, call: PlannedCall, result: T
     ),
   )
   if (!selected.size) return
-  const store = s.d.runtime.resultImageStaging(s.key, s.lane)
+  const store = await s.d.runtime.resultImageStaging(s.key, s.lane)
   if (!store) throw new Error('private result image storage unavailable')
   const refs = [...selected.values()].map((i) => i.ref)
   const batch = { id: s.d.ids.ulid(), after: call.argsSeq, refs }
@@ -110,9 +110,12 @@ export function prepareResultImages(s: SessionImpl, call: PlannedCall, result: T
   return { row, batch, store }
 }
 
-export async function recoverResultImages(s: SessionImpl, prepared?: ReturnType<typeof prepareResultImages>) {
+export async function recoverResultImages(
+  s: SessionImpl,
+  prepared?: Awaited<ReturnType<typeof prepareResultImages>>,
+) {
   s = sessionIdentity(s) as SessionImpl
-  const store = prepared?.store ?? s.d.runtime.resultImageStaging(s.key, s.lane)
+  const store = prepared?.store ?? (await s.d.runtime.resultImageStaging(s.key, s.lane))
   if (!store) return
   for (const batch of prepared ? [prepared.batch] : store.pending()) {
     const rows = await scanAll((q) => s.d.log.scan(q), {

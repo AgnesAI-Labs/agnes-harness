@@ -23,6 +23,7 @@ export type {
 } from './compaction-engine.js'
 export { createCompactionThreshold } from './compaction-engine.js'
 export type {
+  BoundHistoryView,
   BoundRefReader,
   ContextPipelinePins,
   ReadMode,
@@ -30,6 +31,7 @@ export type {
   ResultPolicy,
   ShortRef,
 } from './context-pipeline.js'
+export { bundledHistoryTool } from './context-pipeline.js'
 export * from './decisions.js'
 export * from './errors.js'
 export * from './extension.js'

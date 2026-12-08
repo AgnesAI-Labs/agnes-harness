@@ -76,8 +76,7 @@ it.each(['applied', 'new-input', 'cancelled', 'failed', 'window-exhausted'] as c
         if (scenario === 'window-exhausted') {
           s.preset.model.contextWindow = { ...s.preset.model.contextWindow, primary: 1 }
           expect(await checkpointRoutine(s)).toEqual({ phase: 'compaction' })
-          await s.runCompaction()
-          expect(await checkpointRoutine(s)).toEqual({ phase: 'terminal', reason: 'budget' })
+          expect(await s.runCompaction()).toEqual({ phase: 'terminal', reason: 'budget' })
         } else if (scenario !== 'cancelled') {
           expect((await run(s)).reason).toBe('completed')
           const wire = wires
@@ -222,7 +221,7 @@ it('runs a real foreground read while the side request has not returned', async 
   const { s, policy, started, toolStarted, reply, toolReply, wires, drain } = await fixture({ tool: true })
   // One fixed window for both safe points. Core's first inference reports 15 tokens.
   s.preset.model.contextWindow = { ...s.preset.model.contextWindow, primary: 10_000 }
-  s.preset.compaction.reserveTokens = 9_980
+  s.preset.compaction.reserveTokens = 8_500
   const waiting = barrier()
   const stages: { stage: string; edge: string; monotonicMs: number; spanId: string; trigger: number }[] = []
   vi.spyOn(s.d.logger, 'debug').mockImplementation((message, fields) => {
@@ -434,8 +433,7 @@ it('takes over once at the deadline while the cancelled transport remains blocke
     expect(await waited).toEqual({ phase: 'compaction' })
     expect(policy.jobState).toBe('failed')
     expect(policy.pending.size).toBeGreaterThan(0)
-    await s.runCompaction()
-    expect(await checkpointRoutine(s)).toEqual({ phase: 'terminal', reason: 'budget' })
+    expect(await s.runCompaction()).toEqual({ phase: 'terminal', reason: 'budget' })
   } finally {
     reply.release()
     vi.useRealTimers()

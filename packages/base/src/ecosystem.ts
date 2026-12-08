@@ -31,7 +31,10 @@ import pluginCreatorExtension from '../extensions/plugin-creator/src/index.js'
 import { createPrivacyExtension, sessionEgressAuthority } from '../extensions/privacy/src/index.js'
 import { createRefineExtension } from '../extensions/refine/src/index.js'
 import { createScheduleExtension } from '../extensions/schedule/src/index.js'
-import { createSessionQueryExtension } from '../extensions/session-query/src/index.js'
+import {
+  authorizedSessionHistory,
+  createSessionQueryExtension,
+} from '../extensions/session-query/src/index.js'
 import { skillsExtension } from '../extensions/skills/src/runtime.js'
 import { createSubagentExtension, type SubagentLimits } from '../extensions/subagent/src/index.js'
 import { gitWorktrees, type WorktreeEntry } from '../extensions/subagent/src/worktree.js'
@@ -227,7 +230,10 @@ const bundled = {
     return createComputerUseExtension(init.computerUseBackendProvider, init.computerUseOptions)
   },
   'agnes/session-query': (init: SeamInitContext): BundledPlugin =>
-    createSessionQueryExtension({ dataDir: init.profile.dataDir }),
+    createSessionQueryExtension({
+      dataDir: init.profile.dataDir,
+      authorizeHistory: authorizedSessionHistory,
+    }),
 } as const
 
 /**

@@ -8,11 +8,13 @@ import {
   type VerifiedAuthSnapshot,
 } from '@agnes/core-common/context-pipeline'
 import { defaultIds } from '@agnes/core-common/ids'
-import { sha256Hex } from '@agnes/core-common/request/hash'
+import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
 import { createContextAppendAuthority } from '@agnes/core-ledger'
 import { createSqliteStorage } from '@agnes/host-infrastructure/adapters/storage-sqlite'
-import type { ModelRecord, Provider, RequestBody, TokenCounts } from '@agnes/protocol'
+import type { CountResult, ModelRecord, Provider, RequestBody, TokenCounts } from '@agnes/protocol'
 import { afterEach, expect, vi } from 'vitest'
+import { issuePhysicalAdmission } from '../src/execution/turn/compaction-admission.js'
+import { checkpointPrimaryWire } from '../src/execution/turn/compaction-producer.js'
 import { type BackgroundProducer, backgroundCompaction } from '../src/loop/background-compaction.js'
 import { ToolRegistry } from '../src/registry/tools.js'
 import { freezeContextHistory } from '../src/request/context-history.js'
@@ -83,31 +85,7 @@ function fixtureProducer(material: string): BackgroundProducer {
   return {
     compatible: () => true,
     strictThreshold: true,
-    async primaryProjection(s) {
-      const history = (await freezeContextHistory(s))!
-      const messages: RequestBody['messages'] = [
-        {
-          role: 'user',
-          content: [{ type: 'text', text: JSON.stringify(s.surface().map((n) => n.event.data)) }],
-        },
-      ]
-      return {
-        history,
-        wire: {
-          kind: 'inference',
-          sessionKey: s.key,
-          slot: 'primary',
-          route: 'default',
-          model: 'm',
-          contractId: null,
-          derivedHash: sha256Hex(JSON.stringify(messages)),
-          system: 'test',
-          sampling: { maxTokens: 10 },
-          tools: [],
-          messages,
-        },
-      }
-    },
+    primaryProjection: checkpointPrimaryWire,
     async freeze(s, source, cut) {
       const history = (await freezeContextHistory(s, cut))!
       const node = s.surface().find((n) => n.seq <= source.lastAssistantSeq)!
@@ -136,7 +114,19 @@ function fixtureProducer(material: string): BackgroundProducer {
               if (count.source === 'unsupported' || count.boundHash !== wire.derivedHash)
                 throw Error('fixture physical count unavailable')
               admitted.add(wire.derivedHash)
-              return count.tokens
+              return issuePhysicalAdmission(
+                plan.ticket,
+                wire,
+                Object.freeze({
+                  ticketId: ticketId(plan.ticket),
+                  segment: 0,
+                  finalWireHash: sha256Hex(canonicalJson(wire)),
+                  tailCut: cut,
+                  projectionProof: wire.derivedHash,
+                  inputTokens: count.tokens,
+                }),
+                history.check,
+              )
             },
             history,
             segments: [
@@ -200,6 +190,7 @@ type FixtureOptions = {
   omitSideWindow?: boolean
   sideModel?: Partial<ModelRecord>
   material?: string
+  historyAnswer?: string
   failure?: boolean
   tokens?: TokenCounts
   omitRawBuckets?: boolean
@@ -230,23 +221,39 @@ function fixtureTransport(opts: FixtureOptions) {
   let attempts = 0
   let primary = 0
   const wires: RequestBody[] = []
-  const count = vi.fn(async (wire: RequestBody) =>
-    wire.route === 'default'
+  const count = vi.fn(async (wire: RequestBody): Promise<CountResult> => {
+    const message = wire.messages[0]
+    const bytes =
+      message?.content.reduce(
+        (sum, block) => sum + (block.type === 'text' ? Buffer.byteLength(block.text) : 0),
+        0,
+      ) ?? 0
+    const contentTokens = { input: Math.ceil(bytes / 4), output: Math.ceil(bytes / 4) }
+    return wire.route === 'default'
       ? {
           source: 'provider' as const,
+          modelSnapshot: 'fixture',
+          contentTokens,
           tokens:
-            JSON.stringify(wire.messages).includes('current handoff page') &&
-            !JSON.stringify(wire.messages).includes('kept summary')
-              ? 300
-              : 15,
+            wire.kind === 'inference' &&
+            wire.slot === 'primary' &&
+            (opts.repeatOverflow || opts.historyAnswer) &&
+            wire.messages.some((m) => m.role === 'assistant' && JSON.stringify(m.content).length > 5000)
+              ? 10001
+              : JSON.stringify(wire.messages).includes('current handoff page') &&
+                  !JSON.stringify(wire.messages).includes('kept summary')
+                ? 4000
+                : 15,
           boundHash: wire.derivedHash,
         }
       : {
           source: 'provider' as const,
           boundHash: wire.derivedHash,
           tokens: Buffer.byteLength(JSON.stringify(wire.messages)),
-        },
-  )
+          modelSnapshot: 'fixture',
+          contentTokens,
+        }
+  })
   const side = { ...sideRecord, ...opts.sideModel }
   if (opts.omitSideWindow) Reflect.deleteProperty(side, 'contextWindow')
   const provider: Provider = {
@@ -331,11 +338,15 @@ function fixtureTransport(opts: FixtureOptions) {
         opts.tool && !side && primary === 2
           ? toolTurn('read', {})
           : textTurn(
-              side || wire.kind === 'summary'
+              side
                 ? 'kept summary'
-                : opts.repeatOverflow && primary === 1
-                  ? 'old findings '.repeat(700)
-                  : 'main answer',
+                : wire.kind === 'summary'
+                  ? 'The kept summary records the earlier finding [1].'
+                  : opts.repeatOverflow && primary === 1
+                    ? 'old findings '.repeat(700)
+                    : primary === 1
+                      ? (opts.historyAnswer ?? 'main answer')
+                      : 'main answer',
             )
       for (const event of script.slice(1)) {
         if (!side && event.type === 'done')

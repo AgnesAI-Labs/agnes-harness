@@ -26,12 +26,73 @@ function hostAllowed(url: string, declarations: readonly string[]): boolean {
   })
 }
 
+/** A plugin may retain a context between calls or unload while a read is in flight. */
+function historyCapabilities(
+  context: ToolContext,
+  refReader: ToolContext['refReader'],
+  authorizeHistory: ToolContext['authorizeHistory'],
+): Pick<ToolContext, 'refReader' | 'authorizeHistory'> {
+  const signal = context.signal
+  async function live<T>(operation: () => Promise<T>): Promise<T> {
+    signal.throwIfAborted()
+    const result = await operation()
+    signal.throwIfAborted()
+    return result
+  }
+  return {
+    ...(refReader
+      ? {
+          refReader: {
+            first: (...args) => live(() => refReader.first(...args)),
+            next: (...args) => live(() => refReader.next(...args)),
+          },
+        }
+      : {}),
+    ...(authorizeHistory
+      ? {
+          async authorizeHistory() {
+            const v = await live(authorizeHistory)
+            const { session, incarnation, lane, cut, workspace, principal, authEpoch, digest, purpose } = v
+            return {
+              session,
+              incarnation,
+              lane,
+              cut,
+              workspace,
+              principal,
+              authEpoch,
+              digest,
+              purpose,
+              current: () => !signal.aborted && v.current(),
+              authorize: (...args) => !signal.aborted && v.authorize(...args),
+              authorizeEvent: (...args) => !signal.aborted && v.authorizeEvent(...args),
+              verifyDelivery: async () => !signal.aborted && (await v.verifyDelivery()) && !signal.aborted,
+              projectAuthorized: (project) =>
+                live(() =>
+                  v.projectAuthorized((event) => {
+                    signal.throwIfAborted()
+                    return project(event)
+                  }),
+                ),
+            }
+          },
+        }
+      : {}),
+  }
+}
+
 /** Projects the ambient core ToolContext down to the package manifest's runtime capabilities. */
-export function capabilityToolContext(manifest: ExtensionManifest, context: ToolContext): ToolContext {
+export function capabilityToolContext(
+  manifest: ExtensionManifest,
+  context: ToolContext,
+  historyTool = false,
+): ToolContext {
   const { capabilities: caps, id } = manifest
   const hosts = [...(caps.network ?? [])]
+  const { refReader, authorizeHistory, ...ordinary } = context
   const projected: ToolContext = {
-    ...context,
+    ...ordinary,
+    ...(historyTool ? historyCapabilities(context, refReader, authorizeHistory) : {}),
     net: Object.freeze({
       fetchPublic(url: string, options?: { responseType: 'zip' }) {
         if (caps['network.publicRead'] !== true) refuse(id, 'network.publicRead')

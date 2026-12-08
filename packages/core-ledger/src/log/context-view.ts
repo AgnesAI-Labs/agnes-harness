@@ -74,6 +74,11 @@ function selection(
 /** Append-only projection. Only committed creation and issuance rows advance it, regardless of surface replacement. */
 export class ContextLedgerView {
   readonly physical: ContextPhysicalHistory
+  private readonly receiptEnds = new Map<number, { lane: string; id: string; end: number }>()
+  receiptEnd(lane: string, id: string, seq: number) {
+    const receipt = this.receiptEnds.get(seq)
+    return receipt?.lane === lane && receipt.id === id ? receipt.end : undefined
+  }
   private readonly retentions = new Map<string, ContextToolRetention>()
   private readonly receiptIds = new Map<string, number | null>()
   constructor(storage: StorageAdapter, key: string) {
@@ -91,7 +96,13 @@ export class ContextLedgerView {
     this.physical.record(rows, retention)
     for (const { event } of rows) {
       if (event.type !== 'tool/result') continue
-      const id = key(event.lane ?? 'main', event.id)
+      const lane = event.lane ?? 'main'
+      const member = privateFields(event)?.member
+      // Framed rows reach record only after validation of the complete physical batch.
+      // An unframed writer can only attest its adjacent author response.
+      const end = member ? event.seq + member.count - member.index - 1 : event.seq + 1
+      this.receiptEnds.set(event.seq, { lane, id: event.id, end })
+      const id = key(lane, event.id)
       this.receiptIds.set(id, this.receiptIds.has(id) ? null : event.seq)
     }
   }

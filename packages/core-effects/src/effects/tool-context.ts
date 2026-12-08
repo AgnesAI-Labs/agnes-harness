@@ -260,6 +260,7 @@ export type ToolContextDeps = {
     opts: { signal?: AbortSignal; depth: number; parentEffectId?: string },
   ): Promise<ToolResult>
   listTools(): ToolDef[]
+  historyTool?: Pick<ToolContext, 'refReader' | 'authorizeHistory'>
   toolAvailability?: ToolContext['tools']['availability']
   discloseTool?(name: string, signal: AbortSignal): Promise<void>
   admitMcpCatalog?(serverId: string, signal: AbortSignal): Promise<void>
@@ -374,6 +375,7 @@ export function buildToolContext(
     : workspaceFiles
   const sessionFiles = d.runtime.sessionFiles()
   const context: ToolContext = {
+    ...d.historyTool,
     ...(sessionFiles ? { sessionFiles } : {}),
     decisions: d.decisions ?? unavailableDecisions,
     ...(d.approval ? { approval: structuredClone(d.approval) } : {}),

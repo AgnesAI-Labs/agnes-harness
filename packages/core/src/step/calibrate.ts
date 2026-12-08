@@ -14,6 +14,7 @@ import type { SessionImpl, TurnEndReason } from './session.js'
 const COUNT_TIMEOUT_MS = 5000
 
 export type CalibrationOutcome = {
+  attempt?: ProviderCountAttempt
   event?: EventInput
   deny?: { code: 'BUDGET_EXCEEDED'; message: string }
 }
@@ -146,12 +147,13 @@ export async function countCalibration(
   if (cap !== null && projected && projected.credits > cap)
     return {
       event,
+      attempt,
       deny: {
         code: 'BUDGET_EXCEEDED',
         message: `${resolved.source === 'count' ? 'counted' : 'image-bounded'} request projected ${projected.credits} credits > cap ${cap} (${resolved.tokens} tokens; estimate ${estimate})`,
       },
     }
-  return { event }
+  return { event, attempt }
 }
 
 /**

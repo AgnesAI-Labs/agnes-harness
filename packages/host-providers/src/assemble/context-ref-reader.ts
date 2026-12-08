@@ -376,16 +376,32 @@ export async function resolveContextHistoryView(
   workspaceRoot: string,
   purpose: 'search' | 'audit' = 'search',
 ) {
-  const { log, lane, resolveAuthSnapshot, historyAuthorizer } = binding
+  const { log, lane } = binding
   const incarnation = log.contextIdentity?.incarnation
-  if (!incarnation || !resolveAuthSnapshot || !historyAuthorizer)
-    throw new Error('history authority unavailable')
+  if (!incarnation) throw new Error('history authority unavailable')
   const scope = { session: log.key, incarnation, lane, cut: log.lastSeq, purpose }
   await log.fullVerified()
-  const port = log.storage.contextV2
+  return readPhysicalHistoryView(
+    log.storage,
+    scope,
+    binding,
+    workspaceRoot,
+    () => log.historyVerified && log.contextIdentity?.incarnation === incarnation,
+  )
+}
+
+export async function readPhysicalHistoryView(
+  storage: Bound['log']['storage'],
+  scope: Pick<HistoryScope, 'cut' | 'incarnation' | 'session' | 'lane'> & { purpose: 'search' | 'audit' },
+  { historyAuthorizer, resolveAuthSnapshot }: Pick<Bound, 'historyAuthorizer' | 'resolveAuthSnapshot'>,
+  workspaceRoot: string,
+  active: () => boolean,
+) {
+  const { incarnation, lane, purpose } = scope
+  if (!resolveAuthSnapshot || !historyAuthorizer) throw new Error('history authority unavailable')
+  const port = storage.contextV2
   if (!port) throw new Error('history authority unavailable')
   const types = new Map<number, string>()
-  const storage = log.storage
   const reader = Object.create(storage, {
     scanIntegrity: {
       value: async (key: string, query: Parameters<typeof storage.scanIntegrity>[1]) => {
@@ -414,11 +430,7 @@ export async function resolveContextHistoryView(
     throw new Error('history authority unavailable')
   const decision = historyAuthorizer.authorize(ctx, snap.deps, snap.snapshot)
   if (!decision.allow) throw new Error('history authority unavailable')
-  const current = () =>
-    log.historyVerified &&
-    log.contextIdentity?.incarnation === incarnation &&
-    snap.current() &&
-    snap.refresh?.() !== false
+  const current = () => active() && snap.current() && snap.refresh?.() !== false
   const verifyDelivery = async () => {
     try {
       const boundary = await port.boundary(scope.session, scope.cut)
@@ -468,7 +480,11 @@ export async function resolveContextHistoryView(
       const hashes = new Map<number, string>()
       for (let from = 1; from <= scope.cut; ) {
         if (!current()) throw new Error('history authority unavailable')
-        const rows = await storage.scanIntegrity(log.key, { fromSeq: from, toSeq: scope.cut, limit: 500 })
+        const rows = await storage.scanIntegrity(scope.session, {
+          fromSeq: from,
+          toSeq: scope.cut,
+          limit: 500,
+        })
         if (!rows.length || !current()) throw new Error('history authority unavailable')
         for (const row of rows) {
           const { seq, id } = row.event

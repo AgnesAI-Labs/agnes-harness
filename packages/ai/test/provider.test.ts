@@ -826,6 +826,11 @@ describe('the stamp carries the contract in force', () => {
       routes: [gwRoute],
       models: { gw: [fakeModel({ id: 'flash', route: 'gw', contract_id: 'minimal-rl@1' })] },
     })
+    let measured: RequestBody | undefined
+    adapter.count = async (_route, req) => {
+      measured = req
+      return { source: 'provider', boundHash: req.derivedHash, tokens: 42 }
+    }
     const provider = createProvider({
       adapters: [adapter],
       routes: table,
@@ -840,7 +845,14 @@ describe('the stamp carries the contract in force', () => {
     expect(provider.localBounds!(body({ contractId: 'minimal-rl@1', system: 'x' }))?.inputTokens).toBe(
       2050 + 24,
     )
-    const under = await collect(provider.infer(body({ contractId: 'minimal-rl@1' }), run()))
+    const request = body({
+      contractId: 'minimal-rl@1',
+      sections: [{ id: 'task', order: 1, source: 'test', text: 'sys' }],
+    })
+    await provider.count!(request, run())
+    const under = await collect(provider.infer(request, run()))
+    expect(measured?.sections?.map((s) => s.id)).toEqual(['model:contract', 'task'])
+    expect(adapter.calls[0]?.req).toEqual(measured)
     const stamp = (under[0] as Extract<InferenceEvent, { type: 'sent' }>).stamp
     expect(stamp.contract_id).toBe('minimal-rl@1')
     expect(stamp.prompt_prefix_hash).toBe('c'.repeat(64))

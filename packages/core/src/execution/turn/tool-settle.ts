@@ -279,12 +279,14 @@ export async function commitToolSettlement(
   const originalFailed = failed || executionFailed(s, call.toolUseId)
   const cancelledAtCommit = new Error('tool result delivery cancelled before commit')
   const check = () => {
-    if (!settlement.cancelled && settlement.stopped?.()) throw cancelledAtCommit
+    // A revoked driver writes its late receipt through the scoped log. That writer
+    // strips provisional artifacts and aliases without touching the live turn.
+    if (s.loopScope.alive && !settlement.cancelled && settlement.stopped?.()) throw cancelledAtCommit
   }
   const write = async (rows = resultRows, approval?: Awaited<ReturnType<typeof approveReceiptArtifacts>>) => {
     check()
     const receipt = rows.find((e) => e.type === 'tool/result')
-    let images: ReturnType<typeof prepareResultImages>
+    let images: Awaited<ReturnType<typeof prepareResultImages>>
     if (
       receipt &&
       !originalFailed &&
@@ -293,7 +295,7 @@ export async function commitToolSettlement(
       (verifierSignal.data as { verdict: string }).verdict === 'pass'
     ) {
       try {
-        images = prepareResultImages(s, call, recordedResult)
+        images = await prepareResultImages(s, call, recordedResult)
       } catch {
         selectResultImages(s, call.toolUseId, recordedResult, false)
         delete recordedResult.details

@@ -1,5 +1,8 @@
 import { guardRecapMessage, recapTurnScope } from '../../child/recap-validator.js'
-import { resolveAutoDeferral } from '../../registry/tools.js'
+import { selectRequestTools } from './request-tools.js'
+
+export { discloseTools } from './request-tools.js'
+
 import {
   admittedAssembly,
   assemblyObservation,
@@ -46,6 +49,7 @@ import {
   treePermitOf,
 } from '../../child/runtime-budget.js'
 import type { RuntimePromptPreload } from '../../kernel.js'
+import { measuredPrimaryCount } from '../../loop/background-primary-wire.js'
 import { beforeLoopModelRequest, loopEventContext } from '../../loop/events.js'
 import { loopRequestHistory, loopTailNote, withLoopSampling } from '../../loop/request-options.js'
 import type { Contribution, Merged } from '../../request/contribute.js'
@@ -83,13 +87,13 @@ import {
   quoteBudget,
 } from '../../step/calibrate.js'
 import { isChildSession } from '../../step/child-session.js'
-import { modelVisibleTool, toolNamesForModel, toolsForModel } from '../../step/model-tools.js'
+import { modelVisibleTool, toolsForModel } from '../../step/model-tools.js'
 import { runSlot } from '../../step/reentry.js'
 import type { OpContext, SessionImpl, StepOutcome, TurnMemory } from '../../step/session.js'
 import { restoreToolArgumentRecovery, toolArgumentsDisabled } from '../../step/tool-argument-recovery.js'
 import { isUnattended } from '../../step/turn-restore.js'
 import { ModelExecution } from '../model-execution.js'
-import { beforeStepGate, builtinBudgetPreflight, contextBudgetError } from './gate.js'
+import { beforeStepGate, builtinBudgetPreflight, checkStrictPrimarySend, contextBudgetError } from './gate.js'
 import { appendHookData } from './hook-data-note.js'
 import { settleInferenceFailure } from './inference-failure.js'
 import { planModelToolCalls } from './inference-tools.js'
@@ -429,19 +433,6 @@ export function resolveModel(s: SessionImpl, slot: string): { route: string; mod
   return { route, model: id ?? route }
 }
 
-/** What the core contribution discloses, which is the preset's disclosure policy read as names. */
-export function discloseTools(s: SessionImpl): string[] {
-  const snap = s.turn?.snapshot
-  if (!snap) return []
-  const eager = (): string[] =>
-    snap.defs
-      .filter(
-        (d) => modelVisibleTool(d, true) && (d.meta.deferLoading !== true || loadedToolNames(s).has(d.name)),
-      )
-      .map((d) => d.name)
-  return eager().filter((name) => !toolArgumentsDisabled(s, name) && !disclosureRestriction(s, { name }))
-}
-
 /**
  * The tool uses the conversation already contains, each attributed to the assistant message that
  * asked for it. Read from the ledger rather than from folded state, because the fold keeps a call's
@@ -533,33 +524,7 @@ export async function prepareInferenceRequest(
   const slot = options.slot ?? 'primary'
   const target = resolveModel(s, slot)
   const { inlineImageModel, modelInput, computerUseAllowed, contract } = freezeRequestModel(s, target)
-  let snapshot = toolsForModel(t.snapshot, computerUseAllowed)
-  if (usesLayeredAssembly(s)) {
-    const requested = options.tools && new Set(options.tools)
-    const defs = resolveAutoDeferral(
-      [...snapshot.byName.values()].filter(
-        (tool) =>
-          !toolFilterRule(s.toolFilter, tool.name) &&
-          !disclosureRestriction(s, tool, true) &&
-          !toolArgumentsDisabled(s, tool.name) &&
-          (!requested || requested.has(tool.name)),
-      ),
-      true,
-    )
-    snapshot = { ...snapshot, defs, byName: new Map(defs.map((def) => [def.name, def])) }
-  }
-  const coreTools = toolNamesForModel(
-    (options.tools
-      ? [...options.tools]
-      : usesLayeredAssembly(s)
-        ? snapshot.defs.map((t) => t.name)
-        : discloseTools(s)
-    ).filter((name) => !toolArgumentsDisabled(s, name)),
-    t.snapshot,
-    computerUseAllowed,
-  )
-  if (coreTools.some((name) => !t.snapshot.byName.has(name)))
-    throw new CoreError('E_ENVELOPE', 'Request names a tool outside the frozen turn catalog')
+  const { snapshot, disclosed: coreTools } = selectRequestTools(s, computerUseAllowed, options.tools)
   const ctx: OpContext = {
     session: s,
     preset: s.preset,
@@ -723,11 +688,11 @@ export async function admitInferenceRequest(
       if (quote !== 'ok') return { phase: 'terminal', reason: quote.reason }
     }
   }
-  let earlyCount: ProviderCountAttempt | undefined
+  let earlyCount: ProviderCountAttempt | undefined = measuredPrimaryCount(s, wire)
   const imageCount = wireImageCount(wire)
   let imageInputTokens: number | undefined
   if (imageCount > 0) {
-    earlyCount = await attemptProviderCount(s, wire, estimate)
+    earlyCount ??= await attemptProviderCount(s, wire, estimate)
     if (s.ac.signal.aborted) {
       await s.endTurn('aborted')
       return { phase: 'terminal', reason: 'aborted' }
@@ -841,7 +806,8 @@ export async function admitInferenceRequest(
   }
   let check: (() => void) | undefined
   try {
-    check = await verifyProjectedPrimary(s, wire, initial)
+    checkStrictPrimarySend(s, wire, initial.notes)
+    check = await verifyProjectedPrimary(s, wire, initial, cal.attempt ?? earlyCount)
   } catch (error) {
     await releaseTreeReservation(s)
     if (!(error instanceof CoreError && error.code === 'E_BUDGET')) throw error

@@ -409,6 +409,10 @@ export class SessionHookPort implements HookPort {
     }
   }
 
+  hasCompactionInterceptor(): boolean {
+    return this.snapshot().entries('before_compact').length > 0
+  }
+
   hasRequestTransform(): boolean {
     return (
       this.snapshot().entries('before_request').length > 0 || this.snapshot().entries('context').length > 0

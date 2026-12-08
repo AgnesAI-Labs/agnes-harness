@@ -220,6 +220,11 @@ export const sessionRefReadTool = defineTool({
   },
 })
 
+export const authorizedSessionHistory: ResolveHistoryView = async (ctx) => {
+  if (!ctx.authorizeHistory) throw new Error('history authority unavailable')
+  return ctx.authorizeHistory()
+}
+
 export function createSessionQueryExtension(
   options: { dataDir?: string; authorizeHistory?: ResolveHistoryView } = {},
 ) {

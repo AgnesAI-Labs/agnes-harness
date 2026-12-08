@@ -14,6 +14,12 @@ import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
 import { CoreError } from '@agnes/core-common/types'
 import type { RequestBody } from '@agnes/protocol'
 import { reserveTakeoverBudget } from '../child/runtime-budget.js'
+import type { PhysicalAdmission } from '../execution/turn/compaction-admission.js'
+import {
+  checkpointPrimaryWire,
+  compatibleBackgroundSummary,
+  freezeBackgroundSummary,
+} from '../execution/turn/compaction-producer.js'
 import { contextWindowFor } from '../execution/turn/gate.js'
 import { resolveModel } from '../execution/turn/inference.js'
 import type { SummaryEvidence } from '../orchestrator/context-paid-attempt.js'
@@ -56,8 +62,12 @@ export type PreparedSummary = {
   render(plan: FrozenPlan): Promise<{
     history: ContextHistory
     segments: readonly RequestBody[]
-    admitPhysical(wire: RequestBody): Promise<number>
-    candidate(text: readonly string[], attempts: readonly string[]): Promise<Candidate>
+    admitPhysical(wire: RequestBody): Promise<PhysicalAdmission>
+    candidate(
+      text: readonly string[],
+      attempts: readonly string[],
+      admission: PhysicalAdmission,
+    ): Promise<Candidate>
   }>
 }
 export interface BackgroundProducer {
@@ -199,6 +209,12 @@ export class BackgroundCompaction {
   private lastStart: { trigger: number; stamp: number } | undefined
   private lastTakeover: { trigger: number; unit: number; stamp: number; generation: number } | undefined
   constructor(private readonly s: SessionImpl) {
+    if (s.d.log.contextIdentity?.metadata.contextPipeline.summary === 'structured-async')
+      this.producer = {
+        compatible: compatibleBackgroundSummary,
+        freeze: freezeBackgroundSummary,
+        primaryProjection: checkpointPrimaryWire,
+      }
     this.openedAt = s.lastSeq
     const input = observeAdmittedInput(s, () => {
       this.releaseEscrow()
@@ -600,6 +616,7 @@ export class BackgroundCompaction {
       if (!rendered.segments.length || rendered.segments.length > 3)
         throw new CoreError('E_BUDGET', 'invalid speculative segment count')
       const texts: string[] = []
+      let admission: PhysicalAdmission | undefined
       for (const [i, wire] of rendered.segments.entries()) {
         if (i) await job.receipts.at(-1)?.drained()
         current()
@@ -611,7 +628,7 @@ export class BackgroundCompaction {
             i,
             wire,
             rendered.history,
-            (wire) => rendered.admitPhysical(wire),
+            async (wire) => (admission = await rendered.admitPhysical(wire)),
             escrow.check,
             signal,
             current,
@@ -640,7 +657,8 @@ export class BackgroundCompaction {
       }
       current()
       const ids = job.receipts.flatMap((r) => r.segment.attemptIds)
-      const candidate = await rendered.candidate(texts, ids)
+      if (!admission) throw new CoreError('E_BUDGET', 'missing physical summary admission')
+      const candidate = await rendered.candidate(texts, ids, admission)
       current()
       s.contextWriter.assertCurrent(plan.ticket)
       if (

@@ -40,3 +40,58 @@ export interface BoundRefReader {
   first(ref: ShortRef, mode: ReadMode, pageBytes?: number): Promise<RefReply>
   next(cursor: string, pageBytes?: number): Promise<RefReply>
 }
+
+/** Read authority handed only to the bundled session-query consumer during one invocation. */
+export interface BoundHistoryView {
+  session: string
+  incarnation: string
+  lane: string
+  cut: number
+  workspace: string
+  principal: string
+  authEpoch: string
+  digest: string
+  purpose: 'search' | 'audit'
+  projectAuthorized(
+    project: (event: {
+      type: string
+      ts: string | number
+      origin: string
+      trust: string
+      data: unknown
+      sourceEventSeqs?: readonly number[]
+    }) => string,
+  ): Promise<ReadonlyMap<number, string>>
+  authorizeEvent(
+    origin: { session: string; incarnation: string; lane: string },
+    seq: number,
+    eventId: string,
+    digest: string,
+    type: string,
+  ): boolean
+  authorize(origin: { session: string; incarnation: string; lane: string }, requiredSeq: number): boolean
+  verifyDelivery(): Promise<boolean>
+  current(): boolean
+}
+
+export function bundledHistoryTool(
+  source: string,
+  trust: string,
+  identity: string | undefined,
+  name: string,
+) {
+  return (
+    trust === 'builtin' &&
+    source === 'agnes/session-query' &&
+    identity === '@agnes/base' &&
+    [
+      'session_ref_read',
+      'session_search',
+      'session_recall',
+      'session_event_search',
+      'session_event_read',
+      'session_trace',
+      'session_event_trace',
+    ].includes(name)
+  )
+}

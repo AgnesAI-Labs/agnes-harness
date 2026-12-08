@@ -13,6 +13,7 @@ import { toLedgerContent } from '@agnes/core-effects/effects/tool-result'
 import { settlesWithin, withTimeout } from '@agnes/core-effects/effects/wrap'
 import { scanAll } from '@agnes/core-ledger/log/scan-pages'
 import type { DecisionHandle, ToolResult } from '@agnes/extension-api'
+import { bundledHistoryTool } from '@agnes/extension-api'
 import type { Actor, ExecutionDomain, JsonValue, ResolvedToolCallPolicy } from '@agnes/protocol'
 import { automaticPermissionDecision } from '@agnes/protocol'
 import { dispatchChildEffect } from '../../child/non-interruptible-receipt.js'
@@ -1218,6 +1219,10 @@ export async function approveAndExecute(
             invoke: invokeNested,
             discloseTool: (name, signal) => discloseTool(s, name, signal, call.argsSeq),
             ...searchCatalogAdmission(s, call.name, def),
+            ...(bundledHistoryTool(def.source.source, def.source.trust, def.packageIdentity, call.name) &&
+            s.d.bindHistoryTool
+              ? { historyTool: s.d.bindHistoryTool(s.d.log, s.lane, call.name, ac.signal) }
+              : {}),
             toolAvailability: (name) => toolAvailability(s, name, history, call.argsSeq),
             listTools: () =>
               t.snapshot.defs.filter((definition) => modelVisibleTool(definition, computerUseAllowed)),

@@ -112,6 +112,7 @@ export type HistoryAuthority = {
 export function createHistoryAuthority(input: {
   storage: StorageAdapter
   epoch: Epoch
+  readHistoryNode?: HistoryNodeReader
   binding(key: string, reserve?: Reserve): HistoryBinding | undefined
   bindingStatus?(domains: readonly (readonly [string, HistoryBinding])[]): 'same' | 'denied' | 'changed'
   bindingState?(key: string, prior: HistoryBinding, reserve?: Reserve): 'same' | 'denied' | 'changed'
@@ -185,7 +186,7 @@ export function createHistoryAuthority(input: {
       (q.purpose === 'audit' && !input.audit?.())
     )
       denied()
-    const node = reserve && sqliteHistoryNode(port)
+    const node = reserve && (input.readHistoryNode ?? sqliteHistoryNode(port))
     if (reserve && !node) throw new Error('storage has no metered history reader')
     const view = bindingFor(q.session, reserve)
     if (!view || !input.admitView(view)) denied()

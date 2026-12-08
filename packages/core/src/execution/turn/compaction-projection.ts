@@ -5,6 +5,7 @@ import { CoreError } from '@agnes/core-common/types'
 import type { SurfaceNode } from '@agnes/core-ledger/project/surface'
 import type { RequestBody } from '@agnes/protocol'
 import type { ContextSummaryData } from '@agnes/protocol/gen/context-pipeline'
+import { planDisclosure } from '../../request/assembly-snapshot.js'
 import { attachmentSurface } from '../../request/attachment-surface.js'
 import { bindWire } from '../../request/context-send.js'
 import {
@@ -27,11 +28,12 @@ import {
 } from '../../step/calibrate.js'
 import { resolvedModelRecord } from '../../step/model-tools.js'
 import { identityContext, identityRequest, type SessionImpl } from '../../step/session.js'
-import { restoreToolArgumentRecovery, toolArgumentsDisabled } from '../../step/tool-argument-recovery.js'
+import { restoreToolArgumentRecovery } from '../../step/tool-argument-recovery.js'
 import { assembleRequestPrefix, resolveModel } from './inference.js'
 import { surfaceProducers } from './message-producers.js'
 import { progressCheckNote } from './progress-check.js'
 import { freezeRequestMedia, freezeRequestModel } from './request-freeze.js'
+import { selectRequestTools } from './request-tools.js'
 import type { Issued, Planning } from './structured-compaction.js'
 import { restoreToolDisclosure } from './tool-disclosure.js'
 import { turnTimeNote } from './turn-limits.js'
@@ -89,6 +91,7 @@ export async function countStructuredWire(
 /** Freeze the same contribution, disclosure, media, runtime and note inputs used in primary assembly.
  * deriveRequest runs note deduplication and tool pairing anew for each candidate surface. */
 export type PrimarySnapshot = {
+  freshness(visible: readonly SurfaceNode[], history: Planning['history']): ReturnType<typeof planDisclosure>
   input: DeriveInput
   checkContext(): void
   routeStamp: string
@@ -185,16 +188,24 @@ export async function freezePrimary(
   const thinking = s.preset.model.thinking.primary
   const model = { ...ctx.model, ...(thinking === undefined ? {} : { thinking }) }
   const routeStamp = calibrationRouteFingerprint(s, model)
-  const { inlineImageModel, contract, modelInput } = freezeRequestModel(s, model)
-  const prefix = await assembleRequestPrefix(
-    view,
-    {
-      ...ctx,
-      model,
-      disclosed: ctx.disclosed.filter((name) => !toolArgumentsDisabled(s, name)),
-    },
-    op.meta.triggerSeq,
-  )
+  const { inlineImageModel, contract, modelInput, computerUseAllowed } = freezeRequestModel(s, model)
+  const primaryContext = { ...ctx, model, ...selectRequestTools(s, computerUseAllowed) }
+  const prefix = await assembleRequestPrefix(view, primaryContext, op.meta.triggerSeq, p.history)
+  const disclosure = (visible: readonly SurfaceNode[], history = p.history) =>
+    planDisclosure(
+      view,
+      primaryContext,
+      history,
+      prefix.merged,
+      inlineImageModel,
+      prefix.catalogText,
+      prefix.memoryRevision,
+      visible.map((n) => n.seq),
+    )
+  const assembly = disclosure(candidate)
+  const offered = assembly
+    ? assembly.plan.offered.map((name) => primaryContext.snapshot.byName.get(name)!)
+    : prefix.disclosed
   if (prefix.untrustedContext) return budgetError('new untrusted hook data needs a committed surface')
   const { surface, imageIndices } = await attachmentSurface(s, p.surface)
   const runtime = s.d.requestMedia
@@ -232,7 +243,7 @@ export async function freezePrimary(
     history: p.history,
     surface,
     merged: structuredClone(prefix.merged),
-    disclosed: [...prefix.disclosed],
+    disclosed: [...offered],
     model,
     contract,
     nonce: t.nonce,
@@ -241,7 +252,7 @@ export async function freezePrimary(
     inlineImages: {
       model: inlineImageModel,
       selectedImageIndices: imageIndices,
-      canRead: !!runtime && prefix.disclosed.some((d) => d.name === 'read'),
+      canRead: !!runtime && offered.some((d) => d.name === 'read'),
     },
     toolCalls: p.budget!.calls,
     producers: await surfaceProducers(s, surface),
@@ -265,6 +276,7 @@ export async function freezePrimary(
   }
   return {
     input,
+    freshness: disclosure,
     checkContext,
     routeStamp,
     experience,
@@ -274,12 +286,11 @@ export async function freezePrimary(
   }
 }
 
-export async function primaryProjection(
+export async function renderPrimaryProjection(
   s: SessionImpl,
   p: Planning,
   surface: readonly SurfaceNode[],
   replacement?: StructuredSummaryV1,
-  purpose: 'send' | 'baseline' = 'send',
 ) {
   p.primary ??= await freezePrimary(s, p, p.surface)
   const frozen =
@@ -320,11 +331,12 @@ export async function primaryProjection(
   }
   const experience = await experienceNotes(s, nodes, frozen.experience)
   if (stampChanged(frozen.experience, s)) return budgetError('primary experience changed during projection')
+  const assembly = frozen.freshness(nodes, history)
   let derived = deriveRequest({
     ...frozen.input,
     history,
     surface: nodes,
-    notes: [...(frozen.input.notes ?? []), ...experience],
+    notes: [...(assembly ? [assembly.freshness] : []), ...(frozen.input.notes ?? []), ...experience],
     envelopeCache: replacement ? new Map(frozen.input.envelopeCache) : frozen.input.envelopeCache,
     envelopeNonceFor: (seq) =>
       seq === Number.MAX_SAFE_INTEGER ? frozen.input.nonce : frozen.input.envelopeNonceFor(seq),
@@ -349,11 +361,9 @@ export async function primaryProjection(
     p.history.check()
   }
   check()
-  const { tokens, modelSnapshot } = await countStructuredWire(s, p, wire, check, purpose)
-  check()
+
   return {
-    tokens,
-    modelSnapshot,
+    wire,
     stamp: projectionStamp(wire),
     surfaceStamp: projectionSurfaceStamp(nodes, Number.MAX_SAFE_INTEGER),
     output,
@@ -362,6 +372,25 @@ export async function primaryProjection(
     hash: calibrationFingerprint(s, wire),
     room: p.room - Math.max(0, output - p.budget!.reserve),
   }
+}
+
+export async function primaryProjection(
+  s: SessionImpl,
+  p: Planning,
+  surface: readonly SurfaceNode[],
+  replacement?: StructuredSummaryV1,
+  purpose: 'send' | 'baseline' = 'send',
+) {
+  const projection = await renderPrimaryProjection(s, p, surface, replacement)
+  const { tokens, modelSnapshot } = await countStructuredWire(
+    s,
+    p,
+    projection.wire,
+    projection.check,
+    purpose,
+  )
+  projection.check()
+  return { ...projection, tokens, modelSnapshot }
 }
 
 // Only provider.count sees this authorized text-only probe. Framing for the whole request

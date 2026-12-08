@@ -38,7 +38,7 @@ it('renders a committed structured replacement and keeps a frozen send out after
       async compact(input) {
         expect(input.contextPipeline).toEqual(pins)
         const range = [input.conversation[0]!.seq, input.conversation[1]!.seq] as const
-        return { kind: 'replacement', mode: 'summary', range, text: 'short fact [2]' }
+        return { kind: 'replacement', mode: 'summary', range, text: 'This is the short fact [2]' }
       },
     },
     onCompact: async (e) => {
@@ -55,7 +55,7 @@ it('renders a committed structured replacement and keeps a frozen send out after
   const render = () => toMessage(node, 'a'.repeat(32), s.envelopeCache, false, history)
   const body = JSON.stringify(render().content)
   expect(body).toContain('user: What is the original constraint?')
-  expect(body).toMatch(/<untrusted[^>]+>short fact \[2\]<\/untrusted/)
+  expect(body).toMatch(/<untrusted[^>]+>This is the short fact \[2\]<\/untrusted/)
   expect(body).not.toContain('history references')
   history.summaries.clear()
   expect(render).toThrow(CoreError)
@@ -94,7 +94,11 @@ it('keeps an approved receipt and its ref in one commit while verification is pe
   )
   const ref = log.contextRef('main', 'r1.1.1')
   expect(ref).toMatchObject({ codec: 'utf8', objectKind: 'ledger-block', block: 0 })
-  expect(ref!.deps.length).toBeGreaterThan(1)
+  const [receipt] = await log.scan({ type: 'tool/result', limit: 1 })
+  expect(ref!.deps).toContainEqual({
+    origin: { session: s.key, incarnation: log.contextIdentity!.incarnation, lane: s.lane },
+    requiredSeq: receipt!.seq,
+  })
 })
 
 it('issues only in the current input and cancellation generation, with a new writer on reopen', async () => {
@@ -203,7 +207,7 @@ it.each(['pending', 'busy', 'closed'] as const)(
       kind: 'replacement' as const,
       mode: 'summary' as const,
       range: [s.surface()[0]!.seq, s.surface()[1]!.seq] as const,
-      text: 'material [2]',
+      text: 'This is the material [2]',
     }))
     const observer = vi.fn(async () => {})
     s.compaction = new CompactionRunner({
@@ -269,7 +273,7 @@ it.each([
       log,
       fake,
     } = await fixture(
-      [textTurn('facts '.repeat(1400)), textTurn('tail'), textTurn('{"fact":"short [2]"}')],
+      [textTurn('facts '.repeat(1400)), textTurn('tail'), textTurn('{"fact":"This is the short fact [2]"}')],
       row,
     )
     for (const prompt of ['What is the constraint?', 'Summarize the tail.']) {
@@ -298,9 +302,14 @@ it.each([
     const [paid] = await log.scan({ type: 'x/core/compaction-attempt', limit: 2 })
     expect(paid?.data).toMatchObject({ ordinal: 1, segment: 0, attemptId: 'attempt-3' })
     const rows = await log.scan({ type: 'x/core/context-summary', limit: 2 })
-    expect(rows.length).toBe(row.accepted ? 1 : 0)
+    expect(
+      rows.length,
+      JSON.stringify(await s.scan({ type: ['x/core/diagnostic', 'x/core/compaction-failed'], limit: 40 })),
+    ).toBe(row.accepted ? 1 : 0)
     if (row.accepted)
-      expect(rows[0]?.data).toMatchObject({ summary: { modelBlock: { text: '{"fact":"short [2]"}' } } })
+      expect(rows[0]?.data).toMatchObject({
+        summary: { modelBlock: { text: '{"fact":"This is the short fact [2]"}' } },
+      })
   },
 )
 
@@ -308,7 +317,7 @@ it.each(['legacy', 'structured-sync'] as const)(
   'carries source freshness and recall in a committed %s summary',
   async (summary) => {
     const tool = readTool(async () => ({
-      content: [{ type: 'text', text: 'observed '.repeat(850) }],
+      content: [{ type: 'text', text: 'observed '.repeat(12) }],
     })) as ToolDef
     const policy = {
       volatility: 'immutable',
@@ -317,10 +326,14 @@ it.each(['legacy', 'structured-sync'] as const)(
       evidenceFields: [],
     } as const
     const read = { ...tool, meta: { ...tool.meta, resultPolicy: policy } }
-    const { session: s, log } = await fixture([toolTurn('read', {}), textTurn('comment'), textTurn('tail')], {
-      tool: read,
-      summary,
-    })
+    const { session: s, log } = await fixture(
+      [toolTurn('read', {}), textTurn('The earlier commentary. '.repeat(450)), textTurn('tail')],
+      {
+        tool: read,
+        assembly: 'legacy',
+        summary,
+      },
+    )
     const fixtureTime = Date.now()
     // W0b-4 validates this companion against the real receipt authority and materializes its offset.
     const append = log.append.bind(log)
@@ -358,7 +371,7 @@ it.each(['legacy', 'structured-sync'] as const)(
         options,
       )
     })
-    for (const prompt of ['observe', 'tail']) {
+    for (const prompt of ['Please observe the source.', 'Please explain the tail.']) {
       await s.enqueue('next-turn', { actor, content: [{ type: 'text', text: prompt }] })
       await s.run({ until: 'turn-end', signal: new AbortController().signal })
     }
@@ -370,8 +383,8 @@ it.each(['legacy', 'structured-sync'] as const)(
           return {
             kind: 'replacement',
             mode: 'summary',
-            range: [input.conversation[0]!.seq, end.seq],
-            text: 'Observations [2]',
+            range: [input.conversation[0]!.seq, input.conversation.at(-2)!.seq],
+            text: 'These are the observations [2]',
           }
         },
       },
@@ -406,11 +419,11 @@ it.each(['legacy', 'structured-sync'] as const)(
       return
     }
     expect(log.contextRef('main', 'r1.1.1')?.origin.seq).toBe(end.seq)
-    expect(blind).toContain('Observations [2]')
+    expect(blind).toContain('These are the observations [2]')
     expect(blind).not.toContain('r1.')
     s.d.contextRecall = true
     const recall = await render()
-    expect(recall).toContain('Observations [r1.1.1]')
+    expect(recall).toContain('These are the observations [r1.1.1]')
     expect(recall.match(/Use the history references/g)).toHaveLength(1)
   },
 )
@@ -474,10 +487,18 @@ it('keeps uncertain mutation settlement unknown when publishing its receipt', as
   await s.run({ until: 'turn-end', signal: new AbortController().signal })
   const [result] = await log.scan({ type: 'tool/result', limit: 2 })
   expect(result?.data).toMatchObject({ code: 'TOOL_OUTCOME_UNKNOWN' })
-  const ref = log.contextRef('main', 'r1.1.1')
-  expect(ref?.origin.seq).toBe(result?.seq)
-  const outcomes = await log.scan({ type: 'effect/settled', limit: 20 })
-  expect(outcomes.some((e) => (e.data as { outcome: string }).outcome === 'unknown')).toBe(true)
+  const outcomes = await log.scan({ type: 'effect/settled', fromSeq: result!.seq, limit: 20 })
+  const settlement = outcomes.find((e) => (e.data as { outcome: string }).outcome === 'unknown')
+  expect(settlement).toBeDefined()
+  const end = settlement!.seq
+  expect(
+    await log.scan({
+      type: ['x/core/context-ref-batch', 'x/core/tool-retention'],
+      fromSeq: result!.seq,
+      toSeq: end,
+    }),
+  ).toEqual([])
+  expect(log.contextToolRetention('main', result!.id, result!.seq)).toBeUndefined()
 })
 
 it('keeps the inherited v1 replacement on its legacy renderer in a structured fork', async () => {
@@ -553,7 +574,7 @@ it('commits the newest ticket once when a duplicate races it and an older candid
           kind: 'replacement',
           mode: 'summary',
           range: [input.conversation[0]!.seq, input.conversation[1]!.seq],
-          text: 'evidence [2]',
+          text: 'This is the evidence [2]',
         }
       },
     },

@@ -62,7 +62,6 @@ export type IndependentSideCallExecution = {
   ledgerFailed: boolean
   compaction?: {
     history: ContextHistory
-    admitPhysical(wire: RequestBody): Promise<number>
     checkEscrow(): Promise<void>
     current(): void
     attempted(id: string): void
@@ -287,10 +286,9 @@ export async function executeSideCall(
   const history = independent?.compaction?.history ?? (await freezeContextHistory(s))
   if (binding.compaction && !history)
     throw new CoreError('E_ENVELOPE', 'paid compaction requires a bound history snapshot')
-  const permit =
-    binding.compaction && (plan.compactionAdmission || !independent?.compaction)
-      ? physicalPermit(plan.compactionAdmission, plan.request, binding)
-      : undefined
+  const permit = binding.compaction
+    ? physicalPermit(plan.compactionAdmission, plan.request, binding)
+    : undefined
   bindWire(plan.request, history, independent?.compaction?.current)
   let projected = prepared.estimate.projectedCredits
   let verifiedInput = prepared.estimate.inputTokens
@@ -308,12 +306,7 @@ export async function executeSideCall(
       reserve <= 0
     )
       throw new CoreError('E_BUDGET', 'summary input or output window is unknown')
-    verifiedInput = await withTimeout(
-      independent.compaction.admitPhysical(wire),
-      5000,
-      'final summary admission',
-      signal,
-    )
+    verifiedInput = plan.compactionAdmission!.inputTokens
     independent.compaction.current()
     const record = s.d.provider.models().find((m) => m.route === wire.route && m.id === wire.model)
     const byteCap = record?.inputLimits?.maxRequestBytes
@@ -527,7 +520,9 @@ async function dispatch(
   const projected = audit.projectedCredits
   const adapter = prepared.adapter
   const seen: Observed = { text: '', done: false }
-  const paid = binding.compaction ? paidTransport(s, binding, projected, hold, permit, independent) : undefined
+  const paid = binding.compaction
+    ? paidTransport(s, binding, projected, hold, permit, independent)
+    : undefined
   const evidence = paid?.evidence
   const reasons: string[] = []
   let toolCall = false,

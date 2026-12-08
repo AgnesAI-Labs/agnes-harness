@@ -8,6 +8,7 @@ import type { SessionImpl } from '../../step/session.js'
 import { admitPhysical, type PhysicalAdmission } from './compaction-admission.js'
 import type { Attempt } from './compaction-commit.js'
 import { engineInput, plannerPayload } from './compaction-input.js'
+import { checkProjectionHooks, renderPrimaryProjection } from './compaction-projection.js'
 import {
   type CompactionPlan,
   callArgsTokens,
@@ -162,6 +163,37 @@ export async function freezeStructuredPlan(
         },
       }
     },
+  }
+}
+
+export async function checkpointPrimaryWire(s: SessionImpl) {
+  const p = await startPlanning(s)
+  if (!p) throw new CoreError('E_BUDGET', 'checkpoint requires structured history')
+  await s.ensureEnvelopeEpochs()
+  const calls = [...(await surfaceToolCalls(s, p.surface, p.history.cut))]
+  // The wire renderer uses the calls; summary planning and the budget gates run separately.
+  const prefix = await primaryPrefix(s, true)
+  budgetPlanning(p, Infinity, prefix, 0, 0, calls)
+  const { wire, check } = await renderPrimaryProjection(s, p, p.surface)
+  check()
+  return { wire, history: p.history, check }
+}
+
+export function compatibleBackgroundSummary(s: SessionImpl) {
+  if (
+    !(s.compaction instanceof CompactionRunner) ||
+    !s.compaction.options.engine ||
+    !s.d.provider.physicalSendGate ||
+    !s.d.provider.count ||
+    s.hooks.hasCompactionInterceptor?.() ||
+    (s.hooks.beforeCompact && !s.hooks.hasCompactionInterceptor)
+  )
+    return false
+  try {
+    checkProjectionHooks(s)
+    return resolveModel(s, 'compaction').route !== resolveModel(s, 'primary').route
+  } catch {
+    return false
   }
 }
 

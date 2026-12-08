@@ -18,7 +18,7 @@ function verifyRow(row: IntegrityRow) {
  * The Host owns the two read-only connections and the private projection's restricted page port. */
 export function sqliteContextPageStorage(
   ledger: DatabaseSync,
-  _bindings: DatabaseSync,
+  _bindings: DatabaseSync | undefined,
   readPage?: ContextPageStorage['readPage'],
 ): ContextPageStorage {
   const physical = sqliteHistoryRows(ledger)

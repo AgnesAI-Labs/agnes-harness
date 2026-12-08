@@ -9,6 +9,7 @@ import { afterEach } from 'vitest'
 import { type ActionRoles, ToolRegistry } from '../../src/registry/tools.js'
 import { fakeProvider, type Script, textTurn } from './fake-provider.js'
 import { actor, openSession, readTool } from './open-session.js'
+import { record } from './side-call-session.js'
 export const pins = {
   assembly: 'layered',
   results: 'typed',
@@ -22,6 +23,7 @@ afterEach(async () => {
 export async function fixture(
   scripts: Script[] = [textTurn('done')],
   options: {
+    assembly?: 'legacy' | 'layered'
     summary?: 'legacy' | 'structured-sync'
     rawReason?: string
     missingUsage?: boolean
@@ -42,7 +44,18 @@ export async function fixture(
   const fake = fakeProvider(scripts)
   let calls = 0
   const provider: Provider = {
-    models: fake.models,
+    models: () => [record()],
+    async count(wire) {
+      const block = wire.messages[0]?.content[0]
+      const content = block?.type === 'text' ? Math.ceil(Array.from(block.text).length / 4) : 0
+      return {
+        source: 'local-tokenizer',
+        modelSnapshot: 'offline',
+        boundHash: wire.derivedHash,
+        tokens: Math.max(1, Math.ceil(JSON.stringify([wire.system, wire.messages, wire.tools]).length / 4)),
+        contentTokens: { input: content, output: content },
+      }
+    },
     physicalSendGate: true,
     async *infer(wire, transport) {
       const attemptId = 'attempt-' + ++calls
@@ -69,7 +82,11 @@ export async function fixture(
       }
     },
   }
-  const contextPipeline = { ...pins, summary: options.summary ?? pins.summary }
+  const contextPipeline = {
+    ...pins,
+    assembly: options.assembly ?? pins.assembly,
+    summary: options.summary ?? pins.summary,
+  }
   const start = {
     type: 'session/start',
     origin: 'system' as const,

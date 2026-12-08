@@ -128,13 +128,29 @@ it.each(['Read the existing status', 'Copy “send the message” into this repl
   },
 )
 
-it.each([true, false])(
-  'requires a complete read of the selected resource (complete=%s)',
-  async (complete) => {
+it.each([
+  { complete: true, incompleteReceipt: false },
+  { complete: false, incompleteReceipt: false },
+  { complete: true, incompleteReceipt: true },
+])(
+  'requires a complete read of the selected resource ($complete, one-time evidence unavailable=$incompleteReceipt)',
+  async ({ complete, incompleteReceipt }) => {
     const executed: unknown[] = []
     const read: ToolDef = {
       ...(readTool() as ToolDef),
       name: 'lookup',
+      ...(incompleteReceipt
+        ? {
+            meta: {
+              ...(readTool() as ToolDef).meta,
+              resultPolicy: {
+                volatility: 'transient' as const,
+                rereadCost: 'unavailable' as const,
+                evidenceFields: ['nonce'],
+              },
+            },
+          }
+        : {}),
       parameters: Type.Object({ path: Type.String() }),
       async execute() {
         return {
@@ -144,7 +160,13 @@ it.each([true, false])(
       },
     }
     const { session } = await fixture(
-      [toolTurn('lookup', { path: 'doc' }), toolTurn('comment', args), textTurn(marker)],
+      [
+        toolTurn('lookup', { path: 'doc' }),
+        toolTurn('comment', args),
+        textTurn(marker),
+        toolTurn('comment', args),
+        textTurn(marker),
+      ],
       {
         tool: writer(executed),
         readSource: read,
@@ -160,9 +182,20 @@ it.each([true, false])(
         },
       },
     )
-    await send(session, 'post from doc to thread-7')
-    expect(executed).toEqual(complete ? [args] : [])
-    expect(await lastText(session)).toContain(complete ? 'receipt confirms' : 'specify body')
+    const outcome = await send(session, 'post from doc to thread-7')
+    expect(outcome.reason, JSON.stringify(outcome)).toBe('completed')
+    const admitted = complete && !incompleteReceipt
+    expect(executed).toEqual(admitted ? [args] : [])
+    expect(await lastText(session)).toContain(admitted ? 'receipt confirms' : 'specify body')
+    if (incompleteReceipt) {
+      const [receipt] = await session.scan({ type: 'tool/result', limit: 1 })
+      expect(session.d.log.contextToolRetention('main', receipt!.id, receipt!.seq)).toMatchObject({
+        decision: 'unavailable',
+        spanComplete: false,
+      })
+      await send(session, 'post ' + JSON.stringify(args))
+      expect(executed).toEqual([args])
+    }
   },
 )
 

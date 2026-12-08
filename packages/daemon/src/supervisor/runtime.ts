@@ -155,7 +155,11 @@ export async function startSupervisor(
     await o.bootVerification?.end()
     const { ready: sessions } = await lifetime.assemble((owner) => openSessionServices(ready, owner))
     const { ready: clients } = await lifetime.assemble((owner) =>
-      openClientServices({ ...ready, ...sessions }, owner),
+      openClientServices(
+        { ...ready, ...sessions },
+        owner,
+        !o.profile.persistence ? ownership?.storage : undefined,
+      ),
     )
     const { ready: endpoints } = await lifetime.assemble((owner) =>
       createEndpoints({ ...ready, ...sessions, ...clients }, owner),

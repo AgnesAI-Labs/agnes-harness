@@ -1,4 +1,4 @@
-import type { ExtensionManifest, ToolContext } from '@agnes/extension-api'
+import { bundledHistoryTool, type ExtensionManifest, type ToolContext } from '@agnes/extension-api'
 import { assertCapabilityCeiling, manifestCapabilities } from '@agnes/package-manager'
 import { describe, expect, it, vi } from 'vitest'
 import { capabilityToolContext } from '../../src/ext-host/tool-context-capabilities.js'
@@ -15,8 +15,8 @@ const raw = () =>
 
 describe('independent public retrieval grant', () => {
   it('does not infer public access from a normal network grant', () => {
-    const ctx = raw(),
-      projected = capabilityToolContext(manifest(), ctx)
+    const ctx = raw()
+    const projected = capabilityToolContext(manifest(), ctx)
     expect(() => projected.net.fetchPublic?.('https://example.com')).toThrow('E_CAPABILITY_UNDECLARED')
     expect(ctx.net.fetchPublic).not.toHaveBeenCalled()
     expect(manifestCapabilities(manifest(true))).toContain('network.publicRead')
@@ -66,4 +66,42 @@ describe('independent public retrieval grant', () => {
     expect(await allowed.subagent.sendMessage?.('child', 'next')).toEqual({ messageId: 'child:next' })
     expect(await allowed.subagent.interrupt?.('child')).toEqual({ accepted: true })
   })
+})
+
+it('withholds history authority from ordinary tools and closes a trusted reader on invocation abort', async () => {
+  const scope = new AbortController()
+  const context = {
+    ...raw(),
+    signal: scope.signal,
+    refReader: {
+      first: vi.fn(async () => {
+        scope.abort()
+        return { ok: false as const, code: 'UNAVAILABLE' as const }
+      }),
+      next: vi.fn(),
+    },
+    authorizeHistory: vi.fn(),
+  }
+  for (const [source, trust, owner, name] of [
+    ['external/plugin', 'builtin', '@agnes/base', 'session_ref_read'],
+    ['agnes/session-query', 'user', '@agnes/base', 'session_ref_read'],
+    ['agnes/session-query', 'builtin', 'external/package', 'session_ref_read'],
+    ['agnes/session-query', 'builtin', '@agnes/base', 'unrelated_tool'],
+  ] as const) {
+    const projection = capabilityToolContext(
+      manifest(),
+      context,
+      bundledHistoryTool(source, trust, owner, name),
+    )
+    expect(projection).not.toHaveProperty('refReader')
+    expect(projection).not.toHaveProperty('authorizeHistory')
+  }
+  const trusted = capabilityToolContext(
+    manifest(),
+    context,
+    bundledHistoryTool('agnes/session-query', 'builtin', '@agnes/base', 'session_ref_read'),
+  )
+  await expect(trusted.refReader!.first('r1.1.1', 'snapshot')).rejects.toThrow()
+  await expect(trusted.refReader!.next('cursor')).rejects.toThrow()
+  expect(context.refReader.next).not.toHaveBeenCalled()
 })

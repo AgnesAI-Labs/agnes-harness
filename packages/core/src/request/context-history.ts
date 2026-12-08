@@ -31,6 +31,12 @@ export type Snapshot = {
   deps: readonly AuthDep[]
 }
 export interface ContextPorts {
+  bindHistoryTool?(
+    log: SessionImpl['d']['log'],
+    lane: string,
+    name: string,
+    signal: AbortSignal,
+  ): Pick<import('@agnes/extension-api').ToolContext, 'refReader' | 'authorizeHistory'>
   contextPipeline?: ContextPipelinePins
   historyAuthorizer?: HistoryReadAuthorizer
   onHistoryAuthorizationChanged?: (invalidate: () => void) => () => void

@@ -14,6 +14,7 @@ import {
   stopCompactionBudget,
   thresholdCheckpoint,
 } from '../../loop/background-threshold.js'
+import { matchesCalibration } from '../../step/calibrate.js'
 
 export { acceptedThreshold } from '../../loop/background-threshold.js'
 
@@ -66,6 +67,14 @@ export function contextTokens(s: SessionImpl): number {
   return tokensSince(s, s.state.lastLedgerTokens)
 }
 
+export function currentCountAnchor(s: SessionImpl) {
+  const anchor = (s.latest('budget.state') as BudgetState | undefined)?.lastPreflight
+  const ledger = s.state.lastLedgerTokens
+  return anchor?.source === 'count' && anchor.seq !== undefined && (!ledger || anchor.seq >= ledger.seq)
+    ? anchor
+    : undefined
+}
+
 /**
  * What the compaction trigger reads, distinct from `contextTokens`'s own anchor: prefers a real
  * `provider.count()` calibration over the reported-usage anchor when the calibration is the more
@@ -77,15 +86,17 @@ export function contextTokens(s: SessionImpl): number {
  * usage anchor would not be "consulting a calibration," it would be re-estimating under a
  * different name.
  */
-export function compactionTriggerTokens(s: SessionImpl): number {
-  const budget = s.latest('budget.state') as BudgetState | undefined
-  const calibrated = budget?.lastPreflight
-  const ledger = s.state.lastLedgerTokens
-  const useCalibrated =
-    calibrated?.source === 'count' &&
-    calibrated.seq !== undefined &&
-    (!ledger || calibrated.seq >= ledger.seq)
-  return tokensSince(s, useCalibrated ? { seq: calibrated.seq as Seq, total: calibrated.tokens } : ledger)
+export function compactionTriggerTokens(
+  s: SessionImpl,
+  wire?: import('@agnes/protocol').RequestBody,
+): number {
+  const anchor = currentCountAnchor(s)
+  return tokensSince(
+    s,
+    anchor && (!wire || matchesCalibration(s, wire, anchor))
+      ? { seq: anchor.seq as Seq, total: anchor.tokens }
+      : s.state.lastLedgerTokens,
+  )
 }
 
 /** The most recent inference's cache-read/input token counts, when a ledger anchor exists. */
@@ -556,8 +567,13 @@ async function claimCheckpointInbox(s: SessionImpl, inbox: Inbox | undefined) {
   }
 }
 
-export function checkStrictPrimarySend(s: SessionImpl, wire: import('@agnes/protocol').RequestBody) {
-  if (installedCompaction(s)?.producer?.strictThreshold) bindStrictPrimaryWire(s, wire)
+export function checkStrictPrimarySend(
+  s: SessionImpl,
+  wire: import('@agnes/protocol').RequestBody,
+  notes?: import('../../request/derive.js').DeriveOutput['notes'],
+) {
+  if (wire.slot === 'primary' && installedCompaction(s)?.producer?.strictThreshold)
+    bindStrictPrimaryWire(s, wire, notes)
 }
 
 const checkpoints = new WeakMap<object, Promise<StepOutcome>>()

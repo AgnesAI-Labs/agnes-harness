@@ -299,6 +299,7 @@ export interface ActionDispatch {
 export interface ToolContext {
   readonly actionDispatch?: ActionDispatch
   readonly refReader?: BoundRefReader
+  readonly authorizeHistory?: () => Promise<import('./context-pipeline.js').BoundHistoryView>
   /** Invocation-scoped side calls, present only with Host authorization. */
   readonly sideCall?: import('./side-call.js').SideCallPort
   /** Read-only session resource access. Each operation acquires a fresh workspace invocation;

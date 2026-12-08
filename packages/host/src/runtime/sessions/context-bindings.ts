@@ -2,9 +2,15 @@ import { watch } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { Kernel, type SessionOptions, type StorageAdapter } from '@agnes/core'
-import { createContextSpillStore } from '@agnes/host-artifacts'
+import { createContextSpillStore, createSpillProjection } from '@agnes/host-artifacts'
 import type { WorkspaceBinding } from '@agnes/host-common/workspace-authority'
-import { ownerFile } from '@agnes/host-infrastructure/adapters/storage-sqlite'
+import { ownerFile, sqliteHistoryRows } from '@agnes/host-infrastructure/adapters/storage-sqlite'
+import {
+  createContextRefReaders,
+  readPhysicalHistoryView,
+  resolveContextHistoryView,
+  sqliteContextPageStorage,
+} from '@agnes/host-providers/assemble/context-ref-reader'
 import { createHistoryAuthority, historyBinding } from '@agnes/host-providers/assemble/reference-history'
 import { contextTransportQuota } from './context-quota.js'
 
@@ -16,8 +22,9 @@ export function openHistoryBindings(
   tablesOwner: string,
   storage: StorageAdapter,
   admitView: AdmitView,
+  audit?: () => boolean,
 ): ReturnType<typeof createHistoryAuthority> & { close(): void } {
-  return historyBindings(dataDir, tablesOwner, storage, undefined, admitView)
+  return historyBindings(dataDir, tablesOwner, storage, undefined, admitView, audit)
 }
 
 function historyBindings(
@@ -26,6 +33,8 @@ function historyBindings(
   storage: StorageAdapter,
   bound: WorkspaceBinding | undefined,
   admitView: AdmitView,
+  audit?: () => boolean,
+  readHistoryNode?: Parameters<typeof createHistoryAuthority>[0]['readHistoryNode'],
 ): ReturnType<typeof createHistoryAuthority> & { close(): void } {
   const directory = join(dataDir, 'tables')
   const filename = ownerFile(tablesOwner) + '.db'
@@ -92,6 +101,7 @@ function historyBindings(
     const history = createHistoryAuthority({
       storage,
       epoch: Kernel.contextHistory.authEpoch,
+      ...(readHistoryNode ? { readHistoryNode } : {}),
       binding,
       bindingStatus(domains) {
         db.exec('BEGIN')
@@ -125,6 +135,7 @@ function historyBindings(
         return status
       },
       admitView,
+      ...(audit ? { audit } : {}),
     })
     // SQLite may use a journal or WAL. File notifications trigger eager invalidation while direct
     // read and dispatch barriers re-read the authority even if a notification is delayed.
@@ -146,6 +157,50 @@ function historyBindings(
   }
 }
 
+export async function openHistoryAuditView(
+  dataDir: string,
+  tablesOwner: string,
+  storage: StorageAdapter,
+  scope: {
+    session: string
+    lane: string
+    workspace: string
+    principal: string
+    current(): boolean
+  },
+) {
+  if (!scope.current()) throw new Error('history authority unavailable')
+  const identity = await storage.contextV2?.inspect(scope.session)
+  const [head] = await storage.scan(scope.session, { order: 'desc', limit: 1 })
+  if (!identity || !head) throw new Error('history authority unavailable')
+  const auth = openHistoryBindings(
+    dataDir,
+    tablesOwner,
+    storage,
+    (b) => scope.current() && b.principal === scope.principal,
+    scope.current,
+  )
+  try {
+    const view = await readPhysicalHistoryView(
+      storage,
+      {
+        session: scope.session,
+        incarnation: identity.incarnation,
+        lane: scope.lane,
+        cut: head.seq,
+        purpose: 'audit',
+      },
+      auth,
+      scope.workspace,
+      scope.current,
+    )
+    return { ...view, close: auth.close }
+  } catch (error) {
+    auth.close()
+    throw error
+  }
+}
+
 export function workerHistoryContext(
   dataDir: string,
   tablesOwner: string,
@@ -159,24 +214,81 @@ export function workerHistoryContext(
     ports() {
       let principal: string | undefined
       let expectedWorkspace: string | undefined
-      const history = historyBindings(dataDir, tablesOwner, storage, bound, (view) => {
-        expectedWorkspace ??= historyBinding({
-          key: bound.sessionKey,
-          principal: view.principal,
-          workspace: bound.workspaceId,
-          root: bound.canonicalRoot,
-          revision: bound.authorityRevision,
-          extraRoots: bound.extraRoots,
-          parent: view.parent,
-          forkAt: view.forkAt,
-        }).workspaceBindingHash
-        if (view.workspaceBindingHash !== expectedWorkspace || (principal && view.principal !== principal))
-          return false
-        principal = view.principal
-        return true
-      })
+      let ledger: DatabaseSync | undefined
+      let physical: ReturnType<typeof sqliteHistoryRows> | undefined
+      const ledgerReader = () =>
+        (ledger ??= new DatabaseSync(
+          'file' in storage && typeof storage.file === 'string' ? storage.file : join(dataDir, 'sessions.db'),
+          { readOnly: true },
+        ))
+      const history = historyBindings(
+        dataDir,
+        tablesOwner,
+        storage,
+        bound,
+        (view) => {
+          expectedWorkspace ??= historyBinding({
+            key: bound.sessionKey,
+            principal: view.principal,
+            workspace: bound.workspaceId,
+            root: bound.canonicalRoot,
+            revision: bound.authorityRevision,
+            extraRoots: bound.extraRoots,
+            parent: view.parent,
+            forkAt: view.forkAt,
+          }).workspaceBindingHash
+          if (view.workspaceBindingHash !== expectedWorkspace || (principal && view.principal !== principal))
+            return false
+          principal = view.principal
+          return true
+        },
+        undefined,
+        (...args) => {
+          physical ??= sqliteHistoryRows(ledgerReader())
+          return physical.node(...args)
+        },
+      )
+      let pages: ReturnType<typeof createContextRefReaders> | undefined
+      let projection: ReturnType<typeof createSpillProjection> | undefined
       return {
         ...history,
+        bindHistoryTool(log, lane, name, signal) {
+          if (log.key !== bound.sessionKey || signal.aborted) return {}
+          const binding = { ...history, log, lane }
+          if (name !== 'session_ref_read')
+            return {
+              async authorizeHistory() {
+                signal.throwIfAborted()
+                const view = await resolveContextHistoryView(binding, bound.canonicalRoot)
+                signal.throwIfAborted()
+                return {
+                  ...view,
+                  current: () => !signal.aborted && view.current(),
+                  verifyDelivery: async () =>
+                    !signal.aborted && (await view.verifyDelivery()) && !signal.aborted,
+                }
+              },
+            }
+          if (!pages) {
+            projection ??= createSpillProjection(dataDir, storage, { refreshPages: true })
+            pages = createContextRefReaders(
+              sqliteContextPageStorage(ledgerReader(), undefined, projection.readPage),
+            )
+          }
+          const reader = pages.bind(binding)
+          const read = async (get: () => ReturnType<typeof reader.first>) => {
+            signal.throwIfAborted()
+            const reply = await get()
+            signal.throwIfAborted()
+            return reply
+          }
+          return {
+            refReader: {
+              first: (...args) => read(() => reader.first(...args)),
+              next: (...args) => read(() => reader.next(...args)),
+            },
+          }
+        },
         contextArtifactApproval: Object.assign(spills.approval, {
           async stage(scope: Parameters<typeof spills.stage>[0], text: string) {
             const { session, incarnation, lane, effectId } = scope
@@ -188,6 +300,8 @@ export function workerHistoryContext(
           return () => {
             off()
             history.close()
+            projection?.close()
+            ledger?.close()
           }
         },
         sideCallQuota: quota.sideCallQuota,

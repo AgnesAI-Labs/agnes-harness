@@ -1,8 +1,10 @@
 import { type FrozenPlan, ticketId } from '@agnes/core-common/context-pipeline'
 import { CoreError } from '@agnes/core-common/types'
+import { withTimeout } from '@agnes/core-effects/effects/wrap'
 import { createBackgroundAppendAuthority } from '@agnes/core-ledger/log/session-log'
 import type { SideCallPort } from '@agnes/extension-api'
 import type { RequestBody } from '@agnes/protocol'
+import type { PhysicalAdmission } from '../execution/turn/compaction-admission.js'
 import type { SummaryEvidence } from '../orchestrator/context-paid-attempt.js'
 import { createSideCallEffectPort } from '../orchestrator/side-call-effect-port.js'
 import {
@@ -11,6 +13,7 @@ import {
   type SideCallExecutionSource,
 } from '../orchestrator/side-call-executor.js'
 import type { ContextHistory } from '../request/context-history.js'
+import { bindWire } from '../request/context-send.js'
 import { wrapNoteData } from '../request/envelope.js'
 import { LoopScope } from '../step/loop-deadline.js'
 import type { SessionImpl } from '../step/session.js'
@@ -33,6 +36,7 @@ export function createSessionWorkSideCall(
 
 type WorkInput = { caller: string; source: SideCallExecutionSource; signal?: AbortSignal }
 type PaidSegment = NonNullable<IndependentSideCallExecution['compaction']> & {
+  admitPhysical(wire: RequestBody): Promise<PhysicalAdmission>
   logicalId: string
   segment: number
 }
@@ -128,13 +132,21 @@ function sessionWorkPort(session: SessionImpl, input: WorkInput, paid?: PaidSegm
             throw new CoreError('E_RELATION', 'Side call identity reused', { reason: 'invocation-reused' })
           return prior.result
         }
+        const callSignal = AbortSignal.any([signal, controller.signal])
+        if (paid) bindWire(call.request, paid.history, paid.current)
         const plan = paid
           ? {
               ...call,
+              compactionAdmission: await withTimeout(
+                paid.admitPhysical(call.request),
+                5000,
+                'final summary admission',
+                callSignal,
+              ),
               binding: { ...call.binding, compaction: { logicalId: paid.logicalId, segment: paid.segment } },
             }
           : call
-        return executeSideCall(s, effects, plan, AbortSignal.any([signal, controller.signal]), {
+        return executeSideCall(s, effects, plan, callSignal, {
           ...(paid
             ? {
                 compaction: {

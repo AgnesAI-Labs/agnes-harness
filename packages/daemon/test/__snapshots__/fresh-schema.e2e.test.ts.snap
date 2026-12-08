@@ -86,6 +86,11 @@ exports[`fresh data directory schema > creates every database at its final schem
       rowid INTEGER PRIMARY KEY,
       session_id TEXT NOT NULL,
       seq INTEGER NOT NULL,
+      event_id TEXT,
+      digest TEXT,
+      trusted_title TEXT,
+      derived INTEGER NOT NULL DEFAULT 0,
+      lane BLOB NOT NULL,
       ts TEXT NOT NULL,
       type TEXT NOT NULL,
       text TEXT NOT NULL,
@@ -183,6 +188,7 @@ exports[`fresh data directory schema > creates every database at its final schem
       created_at TEXT NOT NULL,
       parent_id TEXT,
       principal TEXT,
+      basis TEXT NOT NULL,
       indexed_seq INTEGER NOT NULL DEFAULT 0,
       indexed_id TEXT,
       first_ts TEXT,
@@ -193,7 +199,7 @@ exports[`fresh data directory schema > creates every database at its final schem
         "type": "table",
       },
     ],
-    "version": 4,
+    "version": 5,
   },
   "sessions.db": {
     "objects": [
@@ -717,6 +723,12 @@ exports[`fresh data directory schema > creates every database at its final schem
         "type": "index",
       },
       {
+        "name": "sqlite_autoindex_session_title_instances_1",
+        "sql": null,
+        "tbl_name": "session_title_instances",
+        "type": "index",
+      },
+      {
         "name": "sqlite_autoindex_session_workspaces_1",
         "sql": null,
         "tbl_name": "session_workspaces",
@@ -1025,6 +1037,13 @@ exports[`fresh data directory schema > creates every database at its final schem
           boundary_seq INTEGER
         )",
         "tbl_name": "session_principal_ownership",
+        "type": "table",
+      },
+      {
+        "name": "session_title_instances",
+        "sql": "CREATE TABLE session_title_instances (
+      session_key TEXT PRIMARY KEY, incarnation TEXT NOT NULL, title TEXT NOT NULL)",
+        "tbl_name": "session_title_instances",
         "type": "table",
       },
       {

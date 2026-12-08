@@ -23,7 +23,7 @@ export const BUNDLED_HELPERS = Object.freeze([
   {
     name: 'plugin-helper',
     id: '@agnes/plugin-helper',
-    version: '0.2.49',
+    version: '0.2.50',
     license: 'Apache-2.0',
     ref: 'file:./bundled-plugins/plugin-helper',
   },
@@ -46,7 +46,7 @@ export const BUNDLED_HELPERS = Object.freeze([
   {
     name: 'document-reader',
     id: '@agnes/document-reader',
-    version: '0.1.4',
+    version: '0.1.5',
     license: 'Apache-2.0',
     ref: 'file:./bundled-plugins/document-reader',
   },

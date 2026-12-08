@@ -100,7 +100,11 @@ function objectBytes(db: DatabaseSync, sha: string) {
   return db.prepare("SELECT bytes FROM objects WHERE sha=? AND typeof(bytes)='blob'").get(sha)?.bytes
 }
 
-export function createSpillProjection(dataDir: string, storage: StorageAdapter) {
+export function createSpillProjection(
+  dataDir: string,
+  storage: StorageAdapter,
+  options: { refreshPages?: boolean } = {},
+) {
   const views = new Map<
     string,
     {
@@ -222,13 +226,17 @@ export function createSpillProjection(dataDir: string, storage: StorageAdapter) 
       eventApproval: prefix.eventApproval,
     })
   }
-  async function verifiedView(session: string, reserve: (bytes: number) => boolean) {
+  async function verifiedView(session: string, reserve: (bytes: number) => boolean, refresh = false) {
     const version = revision()
     const prior = views.get(session)
-    if (!prior || !monitor || !same(prior.head, head(monitor, session))) return
-    if (prior.revision !== version) await rebuild(session, undefined, reserve)
+    if (!monitor) return
+    const current = head(monitor, session)
+    if (!prior || !same(prior.head, current)) {
+      if (!refresh) return
+      await rebuild(session, undefined, reserve)
+    } else if (prior.revision !== version) await rebuild(session, undefined, reserve)
     const view = views.get(session)
-    return view && view.revision === revision() && same(view.head, prior.head) ? view : undefined
+    return view && view.revision === revision() && same(view.head, current) ? view : undefined
   }
   /** Bytes are reachable only through a fresh approval and a caller-bound authorization closure. */
   async function read(
@@ -299,7 +307,7 @@ export function createSpillProjection(dataDir: string, storage: StorageAdapter) 
     )
       return { code: 'INVALID_REF' }
     if (!authorize([])) return { code: 'DENIED' }
-    const view = await verifiedView(session, reserve).catch(() => undefined)
+    const view = await verifiedView(session, reserve, options.refreshPages).catch(() => undefined)
     if (!view) return { code: 'UNAVAILABLE' }
     if (
       view.head.incarnation !== expected.incarnation ||

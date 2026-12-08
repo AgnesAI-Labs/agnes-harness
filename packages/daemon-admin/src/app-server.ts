@@ -66,7 +66,7 @@ type AdminOptions = {
   credentialConfigurations?(): Promise<CredentialConfiguration[]>
   onCredentialDeleted?(id: string): void
   plan?(input: AdminPlanParams): Promise<{ active: boolean; text: string }>
-  historyAuditView?(caller: CallContext): Promise<HistoryView>
+  historyAuditView?(caller: CallContext): Promise<(HistoryView & { close?(): void }) | undefined>
   workspaces(): Promise<{ items: { path: string; available: boolean }[] }>
   /** One MCP server definition of a profile, or undefined when there is none. */
   mcpServer?(profile: string, serverId: string): Promise<McpServerDescriptor['definition'] | undefined>
@@ -299,32 +299,39 @@ async function webhookSecrets(options: AdminOptions) {
 }
 
 function historyMethods(options: AdminOptions) {
-  const auditCalls = new WeakMap<object, { view: HistoryView; live(): boolean }>()
+  const auditCalls = new WeakMap<object, { view?: HistoryView & { close?(): void }; live(): boolean }>()
   return {
     async bindHistoryAudit(caller: CallContext) {
       if (!options.historyAuditView) return undefined
       const principal = caller.conn.principalId
-      const view = await options.historyAuditView(caller).catch(() => undefined)
-      const live = () => !caller.signal.aborted && principal === caller.conn.principalId
-      if (!live() || !view || view.purpose !== 'audit' || view.principal !== principal || !view.current())
+      const view = await options.historyAuditView(caller).catch(() => {
         throw rpcError('CAPABILITY_DENIED')
+      })
+      const live = () => !caller.signal.aborted && principal === caller.conn.principalId
+      if (
+        !live() ||
+        (view && (view.purpose !== 'audit' || view.principal !== principal || !view.current()))
+      ) {
+        view?.close?.()
+        throw rpcError('CAPABILITY_DENIED')
+      }
       const handle = Object.freeze({})
-      auditCalls.set(handle, { view, live })
+      auditCalls.set(handle, { ...(view ? { view } : {}), live })
       return handle
     },
     async history(input: AdminHistoryParams, handle?: object) {
+      const grant = handle && auditCalls.get(handle)
       try {
-        const grant = handle && auditCalls.get(handle)
         if (handle) auditCalls.delete(handle)
         const { items } = await options.workspaces()
-        if (options.historyAuditView && (!grant || !grant.live() || !grant.view.current()))
+        if (options.historyAuditView && (!grant || !grant.live() || grant.view?.current() === false))
           throw new HistoryIndexError('DENIED')
         const view = grant?.view
         const page = await searchHistoryDirectory(options.dataDir, input, {
           workspaces: items.filter((item) => item.available).map((item) => item.path),
           ...(view ? { view } : {}),
         })
-        if (grant && (!grant.view.current() || !grant.live())) throw new HistoryIndexError('DENIED')
+        if (grant && (grant.view?.current() === false || !grant.live())) throw new HistoryIndexError('DENIED')
         return { items: page.items, truncated: page.truncated, ...(page.next ? { next: page.next } : {}) }
       } catch (error) {
         if (error instanceof HistoryIndexError)
@@ -332,6 +339,8 @@ function historyMethods(options: AdminOptions) {
             ? rpcError('CAPABILITY_DENIED')
             : rpcError('INVALID_PARAMS', { reason: error.code })
         throw error
+      } finally {
+        grant?.view?.close?.()
       }
     },
   }

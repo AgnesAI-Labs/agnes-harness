@@ -619,7 +619,11 @@ export {
   type UserSkillRevocation,
   uninstallSkillForUser,
 } from './runtime/refinement/skill-review.js'
-export { openHistoryBindings, workerHistoryContext } from './runtime/sessions/context-bindings.js'
+export {
+  openHistoryAuditView,
+  openHistoryBindings,
+  workerHistoryContext,
+} from './runtime/sessions/context-bindings.js'
 export { acquireContextTransport, configureContextQuota } from './runtime/sessions/context-quota.js'
 export { readFactChainBinding } from './runtime/sessions/fact-chain-binding.js'
 export {

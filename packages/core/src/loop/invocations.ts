@@ -10,7 +10,7 @@ import { usesLayeredAssembly } from '../request/context-layers.js'
 import type { SessionImpl } from '../step/session.js'
 import { readCheckpoint, type SavedCheckpoint } from './checkpoint-read.js'
 import { bindDelivery } from './delivery.js'
-import { lateToolResponse } from './late-receipt.js'
+import { authorResponse, lateToolResponse } from './tool-response.js'
 
 const EVENT = 'x/core/loop-invocation'
 /** Abort a competing dispatch transaction and give its caller the first invocation's response. */
@@ -275,30 +275,13 @@ export class LoopInvocations {
         .reverse()
         .find((event) => (event.data as { toolUseId?: string }).toolUseId === toolUseId)
       if (result) {
-        // Core appends this versioned author response beside tool/result in the same transaction.
-        const responses = await this.s.d.log.scan({
-          type: 'x/core/tool-response',
-          lane: this.s.lane,
-          fromSeq: result.seq + 1,
-          toSeq: result.seq + 1,
-          limit: 1,
-        })
-        const response = responses[0]
-        const saved = response?.data as
-          | { version?: number; toolUseId?: string; result?: ToolResult }
-          | undefined
-        if (
-          response?.origin === 'system' &&
-          response.trust === 'trusted' &&
-          saved?.version === 1 &&
-          saved.toolUseId === toolUseId &&
-          saved.result
-        )
+        const saved = await authorResponse(this.s, result, toolUseId)
+        if (saved)
           return {
             status: 'responded',
             invocationId: id,
             checkpoint: row.checkpoint,
-            result: structuredClone(saved.result),
+            result: structuredClone(saved),
           }
         const data = result.data as {
           content: ToolResult['content']

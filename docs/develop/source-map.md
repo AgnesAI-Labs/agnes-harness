@@ -48,6 +48,8 @@ Production, tests and shared testkits use separate TypeScript projects in the ru
 
 Local RPC authenticates and dispatches settings operations through `@agnes/daemon-admin/app-server`; daemon-admin owns composition, context, plan-mode and history implementations. Runtime doctor composition lives in `@agnes/daemon-admin/runtime-doctor`; local RPC retains authentication and dispatch. The RPC factory export remains compatible. The only Base import allowed in local RPC is the named `ScheduleRejected` public refusal marker. MCP names use the portable `sha256Hex` export from protocol: UTF-8 encoding (including replacement of unpaired surrogates) and existing suffixes remain unchanged.
 
+Scoped history reads bind the current session, lane and invocation in Host. The bundled session-query tools receive the authorized history view or paged Ref reader through the extension host. An authenticated bundled local client with one attached session can obtain a live owner-scoped audit view. Other administrative history reads use the single-owner directory gate.
+
 Learned preferences: `packages/memory-file` owns the official file provider; `packages/lexical-search` owns the shared bilingual lexical search core; `packages/extension-api/src/memory.ts` owns its public SPI, `packages/web-admin/src/settings/memory.tsx` its editor, and `packages/base/src/memory` the remembering Skill.
 
 MCP transport health: [implementation](../../packages/base/src/mcp/transport-health.ts) · [tests](../../packages/base/test/mcp/transport-health.test.ts)

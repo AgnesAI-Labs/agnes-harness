@@ -242,6 +242,15 @@ export function resolveReadSource(s: SessionImpl, rows: readonly Event[], mandat
       d.structured[source.complete] === true &&
       literal(d.structured[source.body])
     ) {
+      const retention = s.d.log.contextToolRetention(s.lane, row.id, row.seq)
+      if (
+        retention &&
+        (retention.decision === 'unavailable' ||
+          (!retention.spanComplete &&
+            (retention.stamp.policy.volatility === 'transient' ||
+              retention.stamp.policy.rereadCost === 'unavailable')))
+      )
+        continue
       const original = originals.get(d.toolUseId)
       const id = original && (original.data as { effectId: string }).effectId
       if (

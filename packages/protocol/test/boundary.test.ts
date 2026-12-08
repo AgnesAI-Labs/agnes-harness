@@ -239,6 +239,7 @@ describe('protocol src boundary', () => {
         'RESOURCE_CONTROL_METHODS',
         'RESOURCE_CONTROL_PERMISSIONS',
         'canAccessPackageAdmin',
+        'catalogCredits',
         'canAccessResourceControl',
         'validatePackageAdminData',
         'validatePackageCatalogSnapshotVersion',

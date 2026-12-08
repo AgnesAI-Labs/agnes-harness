@@ -397,12 +397,14 @@ it.each(['admitted', 'producer-revoked', 'target-changed'])(
 it('measures system, schemas and effective tail on the exact primary wire and rejects a changed send', async () => {
   const f = await fixture()
   const project = await f.producer.primaryProjection!(f.s)
+  project.wire = { ...project.wire, sampling: { ...project.wire.sampling, maxTokens: 50 } }
   f.count.mockImplementation(async (w) => ({
     source: 'provider',
     boundHash: w.derivedHash,
     tokens: w.system.length + JSON.stringify(w.tools).length,
   }))
-  const measure = () => measurePrimaryWire(f.s, project, 100, 10)
+  const threshold = project.wire.system.length + JSON.stringify(project.wire.tools).length + 100
+  const measure = () => measurePrimaryWire(f.s, project, threshold, 10)
   expect(compactionGate(await measure(), { state: 'empty' }).choice).toBe('continue-original')
   bindStrictPrimaryWire(f.s, project.wire)
   const changed = { ...project.wire, system: 'only system changed'.repeat(8) }
