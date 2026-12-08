@@ -135,7 +135,17 @@ function sessionWorkPort(session: SessionImpl, input: WorkInput, paid?: PaidSegm
             }
           : call
         return executeSideCall(s, effects, plan, AbortSignal.any([signal, controller.signal]), {
-          ...(paid ? { compaction: paid } : {}),
+          ...(paid
+            ? {
+                compaction: {
+                  ...paid,
+                  current() {
+                    paid.current()
+                    requests.resolve(prepared)
+                  },
+                },
+              }
+            : {}),
           source: execution.source,
           get ledgerFailed() {
             return execution.ledgerFailed

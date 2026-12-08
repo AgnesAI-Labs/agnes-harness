@@ -126,10 +126,13 @@ import { turnWaitEvent } from '../execution/turn-wait.js'
 // A type-only import, erased at compile time, so it is not a runtime cycle back to the kernel.
 import type { CoreDiagName, SessionOptions } from '../kernel.js'
 import { Listeners } from '../listeners.js'
+import { releaseAbandonedTakeover } from '../loop/background-takeover-hold.js'
 import { LoopChildren } from '../loop/children.js'
 import { SessionControls } from '../loop/controls.js'
 import { LoopEventRegistry } from '../loop/events.js'
+import { scheduleReceiptReplay } from '../loop/late-receipt.js'
 import { drivenOutcome, isAdmissionEnding, publicOutcome, shouldStopLoop } from '../loop/outcome.js'
+import { bindPrimaryResend } from '../loop/overflow-recovery.js'
 import { createLoopContext, disposeLoopContext } from '../loop/ports.js'
 import { settleSideCalls } from '../loop/side-call-receipts.js'
 import { drainMaintenance } from '../maintenance/recovery.js'
@@ -744,6 +747,11 @@ export class SessionImpl {
     this.revokeRunAuthority()
     this.ac.abort(reason)
   }
+  readonly admissionListeners = new Set<() => void>()
+  latestAdmissionSeq = 0
+  receiptReplay?: Promise<unknown>
+  admissionHistoryReady?: Promise<void>
+  restoringAdmissions = false
   admittedInputStamp = 0
   readonly contextWriter = new SessionCompactionWriter(this)
   ac = new AbortController()
@@ -809,7 +817,9 @@ export class SessionImpl {
     deps = {
       ...deps,
       ...(deps.log.contextIdentity || deps.resolveAuthSnapshot
-        ? { provider: contextProvider(deps.provider, this.envelopeCache) }
+        ? {
+            provider: contextProvider(deps.provider, this.envelopeCache, () => bindPrimaryResend(this)),
+          }
         : {}),
       get actor() {
         return authorization.actor
@@ -1134,8 +1144,11 @@ export class SessionImpl {
         throw new Error('Session loop does not match its persisted identity')
       if (!this.initialModelSettingsRestored)
         this.restoreInitialModelSettings(this.state.session.modelSettings)
+      scheduleReceiptReplay(this)
       await this.restoreYolo()
       await this.restoreGrants()
+      if (!this.op() && this.d.log.contextIdentity?.metadata.contextPipeline.summary === 'structured-async')
+        await releaseAbandonedTakeover(this)
       await this.initializeLoop(this.d.loopResume ?? true)
       return
     }
@@ -1449,6 +1462,7 @@ export class SessionImpl {
       this.turn = null
       return result.seqs
     })
+    await releaseAbandonedTakeover(this)
     await notifyCommittedTurnHook(this, { turn: turnNumber, reason, endSeq: seqs[seqs.length - 1] as number })
     this.turnEndError = extra.error
     // Between turns: a proposed refinement is applied now, before any queued input opens a turn.

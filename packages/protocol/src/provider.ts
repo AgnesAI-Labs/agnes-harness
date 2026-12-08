@@ -5,6 +5,7 @@ import type {
   ModelRecord,
   RequestBody,
   SlotName,
+  TokenCounts,
 } from '../gen/ts/model.js'
 
 // The two closed sets model.json spells as enums, restated once as runtime tuples so callers can
@@ -45,6 +46,25 @@ export const SLOT_NAMES = [
 // gone through the single derivation point belongs to the package that mints it and does not travel
 // across this boundary, or no other package could construct a request at all — including in tests.
 //
+export type RenderedBounds = Readonly<{ inputTokens: number; requestBytes: number }>
+export type CatalogPricing = Readonly<{
+  unit: 'USD/1M tokens'
+  rounding: 'nearest-microcredit'
+  rates: ModelRecord['cost']
+  creditsPerUsd: number
+}>
+
+/** Deployment credits rounded once per physical request, including cache reads and writes. */
+export function catalogCredits(rates: ModelRecord['cost'], t: TokenCounts, creditsPerUsd: number) {
+  const usd =
+    (t.input * rates.input +
+      t.output * rates.output +
+      t.cacheRead * rates.cacheRead +
+      t.cacheWrite * rates.cacheWrite) /
+    1e6
+  return Math.max(0, Math.round(usd * creditsPerUsd * 1e6) / 1e6)
+}
+
 // `count` is optional. An implementation without it, or one answering `{ source: 'unsupported' }` for
 // the route in hand, means the caller falls back to its own estimate rather than failing the turn.
 //
@@ -59,6 +79,8 @@ export const SLOT_NAMES = [
 // must check and size a voice payload before it sends one without depending on the AI package. An
 // implementation without it serves no voice calls.
 export interface Provider {
+  /** Synchronous, offline upper bounds including contract, transport serialization and model framing. */
+  localBounds?(req: RequestBody): RenderedBounds | undefined
   /** This provider rejects gated calls before dispatch on transports without physical authorization. */
   readonly physicalSendGate?: true
   /** retry=false disables adapter retries for this call without changing shared defaults. */
@@ -76,9 +98,10 @@ export interface Provider {
           route: string
           model: string
           sentHash: string
+          pricing?: CatalogPricing
         }>,
         /** Resolves after the physical dispatcher drains, including after cancellation. */
-        transport?: Readonly<{ drained?: Promise<void> }>,
+        transport?: Readonly<{ drained?: Promise<void>; signal?: AbortSignal }>,
       ) => Promise<void | (() => void)>
       /** Process-local evidence from the physical response. Kept outside the v1 event schema. */
       observeTerminal?: (

@@ -509,7 +509,7 @@ export class PiAdapter extends WireAdapter {
             if (refused) throw new Error()
             const check = await opts.beforePhysicalSend(
               { attemptId, route, model: req.model, sentHash },
-              { drained },
+              { drained, signal: inner.signal },
             )
             check?.()
             inner.signal.throwIfAborted()

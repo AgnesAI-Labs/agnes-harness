@@ -3,6 +3,7 @@ import type { EventInput } from '@agnes/core-common/types'
 import type { InferenceEvent } from '@agnes/protocol'
 import { compactionGate, installedCompaction } from '../../loop/background-compaction.js'
 import { claimedCompaction } from '../../loop/late-receipt.js'
+import { oneShotOverflow, recoveryUnit, spentOverflowResend } from '../../loop/overflow-recovery.js'
 import type { SessionImpl, StepOutcome } from '../../step/session.js'
 import type { ModelExecution } from '../model-execution.js'
 
@@ -61,8 +62,10 @@ export async function settleInferenceFailure(
     s.compaction.onOverflow() === 'compaction'
   ) {
     const trigger = cur.meta.triggerSeq
-    const policy = installedCompaction(s)
-    const prior = await claimedCompaction(s, trigger)
+    const limited = oneShotOverflow(s)
+    const unit = limited ? await recoveryUnit(s, trigger) : trigger
+    const policy = limited ? installedCompaction(s) : undefined
+    const prior = limited && (await claimedCompaction(s, trigger, unit))
     const decision = compactionGate(
       {
         input: 0,
@@ -74,7 +77,7 @@ export async function settleInferenceFailure(
       },
       policy?.observe() ?? { state: 'empty' },
     )
-    if (decision.choice !== 'takeover' || (policy && !policy.takeover(trigger))) {
+    if (decision.choice !== 'takeover' || (policy && !policy.takeover(trigger, unit))) {
       await execution.commit(
         [...execution.rows('error', true), stepEnd],
         withPhase(cur, {
@@ -89,7 +92,15 @@ export async function settleInferenceFailure(
       [
         ...execution.rows('error', true),
         stepEnd,
-        s.ev('x/core/compaction-takeover', { trigger, reason: 'provider-overflow' }, { ignorable: true }),
+        ...(limited
+          ? [
+              s.ev(
+                'x/core/compaction-takeover',
+                { trigger, unit, reason: 'provider-overflow' },
+                { ignorable: true },
+              ),
+            ]
+          : []),
       ],
       withPhase(cur, {
         kind: 'compaction',
@@ -103,7 +114,15 @@ export async function settleInferenceFailure(
     )
     return { phase: 'compaction' }
   }
-  if (error.retryable && attempt + 1 < s.preset.model.retry.maxAttempts) {
+  const pending =
+    cur.phase.kind === 'inference' && cur.phase.gen.status === 'effect_pending'
+      ? s.state.pendingEffects.get(cur.phase.gen.effectId)
+      : undefined
+  if (
+    error.retryable &&
+    attempt + 1 < s.preset.model.retry.maxAttempts &&
+    !(await spentOverflowResend(s, cur.meta.triggerSeq, pending?.intentSeq ?? s.lastSeq))
+  ) {
     const notBefore = new Date(s.d.clock() + s.preset.model.retry.baseDelayMs * 2 ** attempt).toISOString()
     await execution.commit(
       [

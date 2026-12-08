@@ -40,6 +40,7 @@ export function modelRuntime(initial: ModelSnapshot, onDisposeError: (error: unk
   const provider: Provider = {
     physicalSendGate: true,
     models: () => current().provider.models(),
+    localBounds: (req) => current().provider.localBounds?.(req),
     describeRoute: (route, model) => current().provider.describeRoute?.(route, model),
     get audio() {
       return current().provider.audio

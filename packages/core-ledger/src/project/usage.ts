@@ -13,6 +13,20 @@ import type { CostLedger } from '../reduce/shapes.js'
 import { applyCacheHealthEvent, cacheHealthView, initialCacheHealthState } from './cache-health.js'
 import { computeSurface } from './surface.js'
 
+/** Historical adjustment rows sometimes reused their original effect ID. Identify those rows
+ * by their immutable ledger position while retaining effect-based deduplication for new writers. */
+export function recordCostRow(
+  row: Pick<CostLedger, 'effectId' | 'adjustment'>,
+  seq: number,
+  seen: Map<string, number>,
+) {
+  const id =
+    row.adjustment && seen.get(row.effectId) === row.adjustment.of ? '@adjustment:' + seq : row.effectId
+  if (seen.has(id)) return
+  seen.set(id, seq)
+  return id
+}
+
 export type UsageProjectionInput = {
   events: Iterable<Event>
   upto: Seq
@@ -111,7 +125,7 @@ export function projectUsage(input: UsageProjectionInput): UsageView {
   const counted = new Set([input.lane, ...(input.lanes ?? [])])
   const byLane = new Map<string, UsageTotals>()
   const totals = emptyTotals()
-  const seen = new Set<string>()
+  const seen = new Map<string, number>()
   let usdMicros = 0
   let credits = 0
   let hasCredits = false
@@ -149,8 +163,7 @@ export function projectUsage(input: UsageProjectionInput): UsageView {
     if (!counted.has(lane)) continue
     if (event.type !== 'cost/ledger') continue
     const row = event.data as CostLedger
-    if (seen.has(row.effectId)) continue
-    seen.add(row.effectId)
+    if (recordCostRow(row, event.seq, seen) === undefined) continue
     if (!row.adjustment || forkBoundary === undefined || row.adjustment.of > forkBoundary)
       addLaneShare(byLane, lane, row)
     if (row.adjustment) {

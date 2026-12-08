@@ -1,5 +1,12 @@
 import type { ModelRequestTrace, ModelRequestTraceHandle } from '@agnes/extension-api'
-import type { CountResult, InferenceEvent, Provider, RequestBody, RouteTable } from '@agnes/protocol'
+import type {
+  CatalogPricing,
+  CountResult,
+  InferenceEvent,
+  Provider,
+  RequestBody,
+  RouteTable,
+} from '@agnes/protocol'
 import type { WireAdapter } from './adapter.js'
 import type { ContractStore } from './contract-store.js'
 import { resolveCredentials } from './credentials.js'
@@ -13,7 +20,7 @@ import { canonicalJson, sha256Hex } from './hash.js'
 import { InferenceTiming } from './inference-timing.js'
 import { buildRegistry, type Registry } from './registry.js'
 import { resolveSelection, SlotUnresolved } from './route.js'
-import { buildStamp, renderPrefixedPrompt, type SentReport } from './stamp.js'
+import { buildStamp, localRequestBounds, renderAdapterRequest, type SentReport } from './stamp.js'
 import { estimateBilling, estimateCredits } from './usage.js'
 
 // A caller that says nothing still gets a bounded wait: an unbounded first-token wait is how a
@@ -81,15 +88,7 @@ export async function* runInference(
   }
   let wireReq: RequestBody
   try {
-    if (req.contractId !== resolved.model.contract_id) throw new Error('contract mismatch')
-    if (req.contractId !== null && deps.contract.prefixHash(req.contractId) === null)
-      throw new Error('contract unavailable')
-    wireReq = {
-      ...req,
-      system: new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(
-        renderPrefixedPrompt(req, deps.contract),
-      ),
-    }
+    wireReq = renderAdapterRequest(req, deps.contract, resolved.model.contract_id)
   } catch {
     yield {
       type: 'error',
@@ -123,16 +122,6 @@ export async function* runInference(
     }
     return
   }
-  if (wireReq.sections && req.contractId !== null)
-    wireReq.sections = [
-      {
-        id: 'model:contract',
-        order: -1000,
-        source: `model-contract:${req.contractId}`,
-        text: wireReq.system.slice(0, wireReq.system.length - req.system.length - 1),
-      },
-      ...wireReq.sections,
-    ]
   timing.prepared()
   let trace: ModelRequestTraceHandle | undefined
   try {
@@ -183,8 +172,28 @@ export async function* runInference(
     if (ttftMs === undefined) ttftMs = Math.max(0, Math.round(deps.clock() - startedAt))
   }
   let physicallySent = false
+  let sentPricing: CatalogPricing | undefined
+  const pricingBasis = (): CatalogPricing =>
+    Object.freeze({
+      unit: 'USD/1M tokens',
+      rounding: 'nearest-microcredit',
+      rates: Object.freeze({ ...resolved.model.cost }),
+      creditsPerUsd: deps.creditsPerUsd,
+    })
+  const beforeSend = opts.beforePhysicalSend
   const streamOpts = {
-    ...(opts.beforePhysicalSend ? { beforePhysicalSend: opts.beforePhysicalSend } : {}),
+    ...(beforeSend
+      ? {
+          beforePhysicalSend: (async (attempt, transport) => {
+            const pricing = pricingBasis()
+            const check = await beforeSend({ ...attempt, pricing }, transport)
+            return () => {
+              check?.()
+              sentPricing = pricing
+            }
+          }) satisfies NonNullable<typeof beforeSend>,
+        }
+      : {}),
     ...(opts.observeTerminal ? { observeTerminal: opts.observeTerminal } : {}),
     reportDispatch: () => {
       physicallySent = true
@@ -311,12 +320,15 @@ export async function* runInference(
         // request (a subscription has no per-request price to derive them from), and from the
         // catalogue otherwise. The source follows the figure: it says `gateway` only when a gateway
         // supplied the number, whatever label the adapter attached.
+        const pricing = sentPricing ?? pricingBasis()
         const gatewayCredits =
           ev.credits === undefined && safeBilling?.source === 'gateway' && !safeBilling.subscription
-            ? Math.max(0, Math.round((safeBilling.usdMicros / 1e6) * deps.creditsPerUsd * 1e6) / 1e6)
+            ? Math.max(0, Math.round((safeBilling.usdMicros / 1e6) * pricing.creditsPerUsd * 1e6) / 1e6)
             : undefined
         const credits =
-          ev.credits ?? gatewayCredits ?? estimateCredits(resolved.model, ev.tokens, deps.creditsPerUsd)
+          ev.credits ??
+          gatewayCredits ??
+          estimateCredits({ ...resolved.model, cost: pricing.rates }, ev.tokens, pricing.creditsPerUsd)
         yield {
           ...usage,
           ...checkedResponse(response),
@@ -465,6 +477,11 @@ export function createProvider(opts: {
     physicalSendGate: true,
     infer: (req, o) => guardSequence(runInference(deps, req, o)),
     models: () => registry.models(),
+    localBounds(req) {
+      const selected = resolveSelection(registry, req.slot, req.route, req.model)
+      const adapter = registry.lookup(selected.route)?.adapter
+      return localRequestBounds(req, opts.contract, selected.model.contract_id, selected.route, adapter)
+    },
     describeRoute: (route, model) => {
       const hit = registry.lookup(route)
       if (!hit) return undefined
@@ -499,10 +516,11 @@ export function createProvider(opts: {
       )
         throw new AiSetupError('CONTRACT_MISMATCH')
       if (!target?.adapter.count) return { source: 'unsupported' }
-      const system = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(
-        renderPrefixedPrompt(req, opts.contract),
+      return target.adapter.count(
+        req.route,
+        renderAdapterRequest(req, opts.contract, selected.model.contract_id),
+        o,
       )
-      return target.adapter.count(req.route, { ...req, system }, o)
     }
   }
   return provider

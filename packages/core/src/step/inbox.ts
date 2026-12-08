@@ -4,15 +4,12 @@ import type { Actor, ContentBlock, InputDeliverer, SystemInput } from '@agnes/pr
 
 import type { SessionImpl } from './session.js'
 
-/** W0's ledger observer owns the stamp. Its already-folded value lets waiters distinguish
- * a genuinely new identity from a claim, a duplicate delivery or an empty register. */
+/** Subscribers are notified only after a genuinely new identity has been verified. */
 export function observeAdmittedInput(s: SessionImpl, wake: () => void) {
-  let stamp = s.admittedInputStamp
-  return s.d.log.observeCommitted(['inbox'], () => {
-    if (stamp === s.admittedInputStamp) return
-    stamp = s.admittedInputStamp
-    wake()
-  })
+  s.admissionListeners.add(wake)
+  return () => {
+    s.admissionListeners.delete(wake)
+  }
 }
 
 export type EnqueueMsg = {

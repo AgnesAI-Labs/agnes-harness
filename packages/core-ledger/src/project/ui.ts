@@ -62,7 +62,7 @@ import { fillLiveSlots } from './ui-live-slots.js'
 import { noticeNode } from './ui-notices.js'
 import { placeNode, RefinementProjection } from './ui-refinement.js'
 import { applyToolResultEvent } from './ui-tool-results.js'
-import { addLaneShare, laneShares, type UsageTotals } from './usage.js'
+import { addLaneShare, laneShares, recordCostRow, type UsageTotals } from './usage.js'
 
 /** Generation belongs to the daemon's writer ownership, not to a core ledger projection. */
 export type CoreUITimeline = Omit<UITimeline, 'generation'>
@@ -259,7 +259,7 @@ export class UIProjectionCell {
 
   private readonly usageTotals = emptyTotals()
   private readonly laneUsage = new Map<string, UsageTotals>()
-  private readonly seenCostEffects = new Set<string>()
+  private readonly seenCostEffects = new Map<string, number>()
   private usageCredits = 0
   private hasCredits = false
   private creditsComplete = true
@@ -626,8 +626,7 @@ export class UIProjectionCell {
     }
     if (event.type === 'cost/ledger') {
       const row = event.data as CostLedger
-      if (this.seenCostEffects.has(row.effectId)) return
-      this.seenCostEffects.add(row.effectId)
+      if (recordCostRow(row, event.seq, this.seenCostEffects) === undefined) return
       const boundary = this.state.session?.parent?.boundarySeq
       if (!row.adjustment || boundary === undefined || row.adjustment.of > boundary)
         addLaneShare(this.laneUsage, lane, row)

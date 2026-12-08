@@ -1,6 +1,6 @@
 import { CoreError, type EventInput, type Seq } from '@agnes/core-common/types'
 import type { EffectHandle } from '@agnes/core-effects/effects/effect'
-import { armTimeout } from '@agnes/core-effects/effects/wrap'
+import { armTimeout, withTimeout } from '@agnes/core-effects/effects/wrap'
 import type { PreparedSideCall, SideCallResult } from '@agnes/extension-api'
 import type { CostLedger } from '@agnes/extension-api/seams'
 import { type AiErrorCode, type InferenceEvent, type RequestBody, validateEvent } from '@agnes/protocol'
@@ -296,28 +296,29 @@ export async function executeSideCall(
       reserve <= 0
     )
       throw new CoreError('E_BUDGET', 'summary input or output window is unknown')
-    const bytes = new TextEncoder().encode(
-      JSON.stringify({
-        system: wire.system,
-        messages: wire.messages,
-        tools: wire.tools,
-      }),
-    ).byteLength
-    verifiedInput = bytes
-    if (bytes + reserve > window) {
-      const count = await s.d.provider.count?.(wire, { signal })
-      independent.compaction.current()
-      if (
-        !count ||
-        count.source === 'unsupported' ||
-        count.boundHash !== wire.derivedHash ||
-        !Number.isSafeInteger(count.tokens) ||
-        count.tokens < 0 ||
-        count.tokens + reserve > window
-      )
-        throw new CoreError('E_BUDGET', 'final summary wire exceeds its input and output window')
-      verifiedInput = count.tokens
+    const counted =
+      s.d.provider.count &&
+      (await withTimeout(s.d.provider.count(wire, { signal }), 5000, 'final summary count', signal))
+    independent.compaction.current()
+    const record = s.d.provider.models().find((m) => m.route === wire.route && m.id === wire.model)
+    const byteCap = record?.inputLimits?.maxRequestBytes
+    if (byteCap !== undefined) {
+      const bytes = s.d.provider.localBounds?.(wire)?.requestBytes
+      if (bytes === undefined || !Number.isSafeInteger(bytes) || bytes <= 0 || bytes > byteCap)
+        throw new CoreError('E_BUDGET', 'final summary transport byte bound unavailable or too large')
     }
+    if (
+      !record ||
+      !counted ||
+      (counted.source !== 'provider' && counted.source !== 'local-tokenizer') ||
+      counted.boundHash !== wire.derivedHash ||
+      !Number.isSafeInteger(counted.tokens) ||
+      counted.tokens <= 0 ||
+      reserve > record.maxTokens ||
+      counted.tokens > window - reserve
+    )
+      throw new CoreError('E_BUDGET', 'final summary wire exceeds its input and output window')
+    verifiedInput = counted.tokens
   }
   const { invocationId, estimate } = prepared
   const projected = estimate.projectedCredits
@@ -521,7 +522,8 @@ async function dispatch(
     retry: false,
     replaceable: false,
     extraCostFields: audited,
-    write: (events) => effects.write(events, independent?.compaction ? undefined : evidence),
+    write: (events) =>
+      effects.write(events, independent?.compaction && !evidence?.hasBuckets ? undefined : evidence),
   })
   let deadline = false
   // Core's own timer, not the adapter, ends a call at its deadline.
@@ -632,8 +634,10 @@ async function dispatch(
     try {
       for await (const event of execution.stream()) {
         if (event.type === 'text_delta') seen.text += event.delta
-        else if (event.type === 'usage') seen.usage = event
-        else if (event.type === 'done') {
+        else if (event.type === 'usage') {
+          seen.usage = event
+          evidence?.observeBuckets(event.tokens)
+        } else if (event.type === 'done') {
           seen.done = true
           reasons.push(event.reason)
         } else if (event.type === 'toolcall_end' || event.type === 'toolcall_delta') toolCall = true

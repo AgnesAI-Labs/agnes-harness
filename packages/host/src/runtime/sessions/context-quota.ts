@@ -181,7 +181,7 @@ export function contextTransportQuota(dir: string) {
                   )
                   try {
                     const check = await options.beforePhysicalSend!(attempt, transport)
-                    if (closed || ended || options.signal.aborted)
+                    if (closed || ended || options.signal.aborted || transport?.signal?.aborted)
                       throw new Error('physical transport cancelled')
                     const release =
                       reservations.get(attempt.attemptId) ?? acquireContextTransport(dir, 'foreground')
@@ -199,9 +199,10 @@ export function contextTransportQuota(dir: string) {
                     let authorized = false
                     return () => {
                       try {
-                        if (closed || ended || options.signal.aborted)
+                        if (closed || ended || options.signal.aborted || transport?.signal?.aborted)
                           throw new Error('physical transport cancelled')
                         check?.()
+                        transport?.signal?.throwIfAborted()
                         authorized = true
                       } catch (error) {
                         if (!authorized && notSent) proofWrites.push(Promise.resolve(notSent()))

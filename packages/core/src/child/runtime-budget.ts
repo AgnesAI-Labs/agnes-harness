@@ -7,6 +7,7 @@ import { hasChildControl, hasDurableReservations } from '@agnes/core-child-contr
 import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
 import { CoreError, type Seq } from '@agnes/core-common/types'
 import {
+  prepareTakeoverHold,
   recoverTakeoverHold,
   releaseAbandonedTakeover,
   saveTakeoverHold,
@@ -34,6 +35,7 @@ export type TreeRootOptions = {
   rootCredits?: number
   maxOutputTokens?: number
   inheritedPath?: { rootTaskId: string; scopeIds: readonly string[] }
+  takeover?: Pick<TakeoverHold, 'trigger' | 'target' | 'upper'>
 }
 
 declare const explicitTreeReservation: unique symbol
@@ -121,17 +123,22 @@ export async function reserveTakeoverBudget(
     throw new CoreError('E_BUDGET', 'takeover exceeds available budget')
   const identity = {
     effectId:
-      'takeover-' + sha256Hex(canonicalJson([logicalId, s.contextWriter.writerEpoch, s.admittedInputStamp])),
+      'takeover-' +
+      sha256Hex(
+        canonicalJson([
+          s.d.log.contextIdentity?.incarnation,
+          s.lane,
+          op.meta.triggerSeq,
+          logicalId,
+          s.latestAdmissionSeq,
+        ]),
+      ),
     requestHash: sha256Hex(canonicalJson([target, upper, tokens])),
   }
-  const reservation = await reserveTreeBudgetHandle(
-    s,
-    upper,
-    target,
-    identity,
-    tokens,
-    inheritedPath ? { inheritedPath } : {},
-  )
+  const reservation = await reserveTreeBudgetHandle(s, upper, target, identity, tokens, {
+    ...(inheritedPath ? { inheritedPath } : {}),
+    takeover: { trigger: op.meta.triggerSeq, target, upper },
+  })
   if (reservation.status !== 'reserved') throw new CoreError('E_BUDGET', 'takeover budget unavailable')
   const hold: TakeoverHold = {
     trigger: op.meta.triggerSeq,
@@ -140,19 +147,13 @@ export async function reserveTakeoverBudget(
     handle: reservation.handle,
     transferred: false,
   }
-  try {
-    await saveTakeoverHold(s, hold)
-  } catch (error) {
-    await releaseTreeReservationHandle(s, hold.handle)
-    throw error
-  }
   takeoverHolds.set(owner, hold)
   return {
     credits: upper,
     async release() {
       if (hold.claiming || hold.transferred || takeoverHolds.get(owner) !== hold) return
       takeoverHolds.delete(owner)
-      await releaseTreeReservationHandle(s, hold.handle)
+      await releaseAbandonedTakeover(s, hold.handle)
     },
   }
 }
@@ -190,6 +191,7 @@ async function reserveTreeBudgetPermit(
       durableStatus: 'held' | 'settled' | 'released' | 'unknown'
     }
 > {
+  await s.receiptReplay
   const storage = s.d.log.storage
   // A root of the caller's own stands apart from the turn: no turn cap, no inherited child scope.
   const own = opts.rootTaskId
@@ -275,14 +277,21 @@ async function reserveTreeBudgetPermit(
   const effectId = identity?.effectId ?? `preflight:${s.key}:${s.lastSeq}:${hold}`
   const boundRequestHash = identity?.requestHash ?? requestHash
   const writerGeneration = (await storage.writerGeneration?.(rootTaskId)) ?? 1
-  const reserved = await storage.reserve({
+  const request = {
     rootTaskId,
     scopeIds,
     qMicro: chargeToMicrocredits(hold),
     effectId,
     requestHash: boundRequestHash,
     writerGeneration,
-  })
+  }
+  const escrow = opts.takeover
+  const reserved = escrow
+    ? await s.locked(async () => {
+        await prepareTakeoverHold(s, escrow, request, recModel?.maxTokens)
+        return storage.reserve(request)
+      })
+    : await storage.reserve(request)
   if (!reserved.ok) {
     if (endTurnOnBlocked) await s.endTurn('budget')
     return { reason: 'budget' }
@@ -409,7 +418,10 @@ export async function reserveTreeBudgetHandle(
     if (op?.phase.kind === 'compaction' && op.phase.effectIds?.includes(identity.effectId)) {
       let hold = takeoverHolds.get(owner)
       if (!hold) {
-        const prior = await recoverTakeoverHold(s, op.meta.triggerSeq, identity.effectId, quoteHash)
+        await s.admissionHistoryReady
+        const prior = await s.locked(() =>
+          recoverTakeoverHold(s, op.meta.triggerSeq, identity.effectId, quoteHash),
+        )
         if (prior?.status === 'terminal') return prior
         if (prior?.status === 'held') {
           hold = prior.hold

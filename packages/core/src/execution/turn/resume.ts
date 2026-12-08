@@ -3,6 +3,7 @@ import type { EventInput, Seq } from '@agnes/core-common/types'
 import { isNestedCall } from '@agnes/core-ledger'
 import { scanAll } from '@agnes/core-ledger/log/scan-pages'
 import type { EffectNode } from '@agnes/core-ledger/reduce/state'
+import { spentOverflowResend } from '../../loop/overflow-recovery.js'
 import { anySideCallInFlight, settleSideCalls } from '../../loop/side-call-receipts.js'
 import { paidEffectsSince } from '../../orchestrator/context-paid-attempt.js'
 import { closeTurn } from '../../step/control.js'
@@ -88,7 +89,11 @@ export async function resumeSession(s: SessionImpl, o: { mode?: ResumeMode } = {
           effectId: root.effectId,
           phase: cur.phase.kind,
         })
-      if (attempt !== undefined && attempt + 1 < s.preset.model.retry.maxAttempts) {
+      if (
+        attempt !== undefined &&
+        attempt + 1 < s.preset.model.retry.maxAttempts &&
+        !(await spentOverflowResend(s, cur.meta.triggerSeq, root.intentSeq))
+      ) {
         await s.transition(
           [
             cost,

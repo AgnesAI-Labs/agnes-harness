@@ -1,5 +1,6 @@
 import type { Candidate, DiscardReason, GateChoice } from '@agnes/core-common/context-pipeline'
 
+export type TicketDisposition = DiscardReason | 'busy' | 'adopted'
 export type PollResult = { state: 'empty' | 'closed' | 'running' } | { state: 'ready'; candidate: Candidate }
 type Decision = (
   | { choice: 'continue-original' | 'await-running' | 'apply-ready' }
@@ -40,12 +41,12 @@ export function compactionGate(
 
 /** Only settled tickets enter the rolling window. A probe either reopens admission or starts a new cooldown. */
 export class SpeculationHistory {
-  private window: { reason: DiscardReason | 'adopted'; credits: number }[] = []
+  private window: { reason: TicketDisposition; credits: number }[] = []
   private resumeAfter = 0
   allowed(completed: number) {
     return completed >= this.resumeAfter
   }
-  settle(reason: DiscardReason | 'adopted', credits: number, completed: number) {
+  settle(reason: TicketDisposition, credits: number, completed: number) {
     this.window.push({ reason, credits })
     if (this.window.length > 20) this.window.shift()
     const spent = this.window.reduce((sum, r) => sum + r.credits, 0)

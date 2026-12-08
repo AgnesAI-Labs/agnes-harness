@@ -16,6 +16,7 @@ function routeStamp(provider: Provider | undefined, wire: RequestBody) {
   return canonicalJson([wire.route, wire.model, provider?.describeRoute?.(wire.route, wire.model) ?? null])
 }
 const epochs = new WeakMap<Cache, Generation>()
+const primaryWires = new WeakSet<RequestBody>()
 const preparedConsumers = new WeakMap<object, Cache>()
 
 export function rememberHistory<T extends object>(output: T, history?: ContextHistory): T {
@@ -43,6 +44,7 @@ export function bindPreparedWire(wire: RequestBody, preparedRequest: object) {
   const history = epochs.get(consumer)?.prepared.get(preparedRequest)
   if (!history) denied()
   bindWire(wire, history)
+  primaryWires.add(wire)
 }
 
 export function invalidateContext(cache: Map<string, readonly string[]>) {
@@ -77,7 +79,11 @@ export function selectRenderEpoch(
 
 /** Protect all consumers of the session provider, including extension paths that
  * do not yet know how to freeze history. Such a call has no bound wire. */
-export function contextProvider(provider: Provider, consumer: ContextHistory['consumer']): Provider {
+export function contextProvider(
+  provider: Provider,
+  consumer: ContextHistory['consumer'],
+  bindPrimary?: () => ((attemptId: string) => Promise<void | (() => void)>) | undefined,
+): Provider {
   providers.set(consumer, provider)
   function bound(wire: RequestBody) {
     const binding = epochs.get(consumer)?.wires.get(wire)
@@ -119,11 +125,23 @@ export function contextProvider(provider: Provider, consumer: ContextHistory['co
       return (wire: RequestBody, options: SendOptions) => {
         const binding = bound(wire)
         if (!target.physicalSendGate) denied()
-        const beforePhysicalSend: NonNullable<SendOptions['beforePhysicalSend']> = async (attempt) => {
+        const authorizePrimary = primaryWires.has(wire) ? bindPrimary?.() : undefined
+        const beforePhysicalSend: NonNullable<SendOptions['beforePhysicalSend']> = async (
+          attempt,
+          transport,
+        ) => {
+          if (attempt.route !== wire.route || attempt.model !== wire.model) denied()
           const auth = await binding.history.beforeSend(attempt)
           binding.check?.()
-          const caller = await options.beforePhysicalSend?.(attempt)
+          const primary = await authorizePrimary?.(attempt.attemptId)
+          const caller = await options.beforePhysicalSend?.(attempt, transport)
           const check = () => {
+            if (
+              binding.route !== routeStamp(target, wire) ||
+              epochs.get(consumer)?.wires.get(wire) !== binding
+            )
+              denied()
+            if (primary) primary()
             caller?.()
             auth?.()
             binding.check?.()

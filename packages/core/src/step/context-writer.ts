@@ -69,6 +69,7 @@ export class SessionCompactionWriter implements CompactionWriter {
   }
 
   issue(plan: Omit<FrozenPlan, 'ticket'>, basis: FrozenBasis, logicalId: string): FrozenPlan {
+    if (this.session.restoringAdmissions) throw new CoreError('E_CAS', 'inbox history is being restored')
     const reason = this.stale(basis, this.seq)
     if (reason || !logicalId) throw new CoreError('E_CAS', 'context plan is no longer current', { reason })
     const ticket = Object.freeze({

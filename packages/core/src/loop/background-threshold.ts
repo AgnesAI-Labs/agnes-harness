@@ -15,12 +15,17 @@ import type { SessionImpl, StepOutcome } from '../step/session.js'
 import { compactionGate, installedCompaction, type Pressure } from './background-compaction.js'
 import { measurePrimaryWire } from './background-primary-wire.js'
 import { claimedCompaction } from './late-receipt.js'
+import { recoveryUnit } from './overflow-recovery.js'
 
 /**
  * `resumeAfter` is stored as JSON, and `undefined` is not a JSON value: clearing the one-shot flag
  * means deleting the key, not assigning `undefined` to it, or the envelope refuses the row.
  */
-export const cleared = ({ skipInboxOnce: _once, ...rest }: CheckpointPhase): CheckpointPhase => rest
+export const cleared = ({
+  skipInboxOnce: _once,
+  skipAdmissionSeq: _stamp,
+  ...rest
+}: CheckpointPhase): CheckpointPhase => rest
 
 export function compactionBudget(s: SessionImpl) {
   return !(s.turn?.hardBudgetCap !== undefined && s.turnBudgetCap() === 0)
@@ -66,18 +71,21 @@ export async function thresholdCheckpoint(
   if (cancelled()) return s.closingOrClosed ? { phase: 'terminal', reason: 'aborted' } : finishAborted(s)
   const strict = policy?.producer?.strictThreshold || policy?.takeoverUnresolved(ph.triggerSeq)
   if (policy?.producer?.strictThreshold) {
-    const tail = s.surface()
-    const config = contextConfigHash(s)
-    const projection = await policy.producer.primaryProjection?.(s)
-    if (!projection) throw new CoreError('E_BUDGET', 'strict compaction requires the complete primary wire')
-    if (stamp !== s.admittedInputStamp || s.surface() !== tail || config !== contextConfigHash(s))
-      return reclaimCheckpoint(s)
+    const end = policy.measureThreshold(ph.triggerSeq)
     try {
+      const tail = s.surface()
+      const config = contextConfigHash(s)
+      const projection = await policy.producer.primaryProjection?.(s)
+      if (!projection) throw new CoreError('E_BUDGET', 'strict compaction requires the complete primary wire')
+      if (stamp !== s.admittedInputStamp || s.surface() !== tail || config !== contextConfigHash(s))
+        return reclaimCheckpoint(s)
       pressure = await measurePrimaryWire(s, projection, contextWindow, reserveTokens)
     } catch (error) {
       if (stamp !== s.admittedInputStamp) return reclaimCheckpoint(s)
       if (cancelled()) return s.closingOrClosed ? { phase: 'terminal', reason: 'aborted' } : finishAborted(s)
       throw error
+    } finally {
+      end()
     }
   }
   const held =
@@ -151,10 +159,17 @@ export async function thresholdCheckpoint(
       continue
     }
     if (decision.choice === 'stop' && decision.reason === 'budget') return stopCompactionBudget(s)
+    const unit = policy?.producer ? await recoveryUnit(s, op.meta.triggerSeq) : op.meta.triggerSeq
     const claimed =
-      decision.choice === 'takeover' && policy?.producer && (await claimedCompaction(s, op.meta.triggerSeq))
+      decision.choice === 'takeover' &&
+      policy?.producer &&
+      (await claimedCompaction(s, op.meta.triggerSeq, unit))
     if (s.admittedInputStamp !== stamp) return reclaimCheckpoint(s)
-    if (decision.choice === 'stop' || claimed || (policy?.producer && !policy.takeover(ph.triggerSeq))) {
+    if (
+      decision.choice === 'stop' ||
+      claimed ||
+      (policy?.producer && !policy.takeover(ph.triggerSeq, unit))
+    ) {
       await s.endTurn('budget', {
         error: { code: 'CONTEXT_WINDOW', message: 'Compaction could not retain the required context.' },
       })

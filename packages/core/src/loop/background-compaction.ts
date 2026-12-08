@@ -21,9 +21,13 @@ import type { SideCallExecutionSource } from '../orchestrator/side-call-executor
 import type { ContextHistory } from '../request/context-history.js'
 import { isChildSession } from '../step/child-session.js'
 import { observeAdmittedInput, TURN_BUDGET_EVENT, type TurnBudgetOverride } from '../step/inbox.js'
-import { admissionHistoryReady } from '../step/input-admission.js'
 import type { SessionImpl } from '../step/session.js'
-import { type PollResult, type Pressure, SpeculationHistory } from './background-compaction-policy.js'
+import {
+  type PollResult,
+  type Pressure,
+  SpeculationHistory,
+  type TicketDisposition,
+} from './background-compaction-policy.js'
 import { runBackgroundSegment } from './background-side-call.js'
 import {
   claimedCompaction,
@@ -34,6 +38,7 @@ import {
   speculativeSpend,
   TICKET_AUDIT,
 } from './late-receipt.js'
+import { recoveryUnit } from './overflow-recovery.js'
 import { sessionIdentity } from './scope.js'
 
 export {
@@ -142,7 +147,7 @@ type Job = {
   plan?: FrozenPlan
   candidate?: Candidate
   receipts: Receipt[]
-  disposition?: DiscardReason | 'adopted'
+  disposition?: TicketDisposition
   miss?: MissReason
   refusal?: 'budget' | 'usage-unrecorded'
   completedAtEnd?: number
@@ -191,7 +196,7 @@ export class BackgroundCompaction {
   private recovery?: Promise<void>
   private cancelledTrigger: number | undefined
   private lastStart: { trigger: number; stamp: number } | undefined
-  private lastTakeover: { trigger: number; stamp: number; generation: number } | undefined
+  private lastTakeover: { trigger: number; unit: number; stamp: number; generation: number } | undefined
   constructor(private readonly s: SessionImpl) {
     this.openedAt = s.lastSeq
     const input = observeAdmittedInput(s, () => {
@@ -296,7 +301,14 @@ export class BackgroundCompaction {
   }
   private spanSeq = 0
   private endTakeover: (() => void) | undefined
-  private span(stage: 'freeze' | 'generate' | 'wait' | 'apply' | 'takeover', trigger: number, job?: Job) {
+  measureThreshold(trigger: number) {
+    return this.span('measure', trigger)
+  }
+  private span(
+    stage: 'measure' | 'freeze' | 'generate' | 'wait' | 'apply' | 'takeover',
+    trigger: number,
+    job?: Job,
+  ) {
     const spanId = this.s.contextWriter.writerEpoch + ':' + ++this.spanSeq
     const turn = this.s.op()?.meta.turn ?? null
     const emit = (edge: 'start' | 'end') => {
@@ -320,7 +332,7 @@ export class BackgroundCompaction {
     emit('start')
     return () => emit('end')
   }
-  private note(reason: MissReason, detail?: DiscardReason, job?: Job) {
+  private note(reason: MissReason, detail?: DiscardReason | 'busy', job?: Job) {
     this.s.d.logger.debug('background compaction', {
       sessionKey: this.s.key,
       lane: this.s.lane,
@@ -353,7 +365,7 @@ export class BackgroundCompaction {
     )
   }
 
-  private finish(job: Job, state: JobState, reason: DiscardReason | 'adopted', miss: MissReason) {
+  private finish(job: Job, state: JobState, reason: TicketDisposition, miss: MissReason) {
     if (job.disposition) return
     if (job.plan && reason !== 'adopted') {
       // A foreground takeover may already own a newer ticket.
@@ -532,13 +544,17 @@ export class BackgroundCompaction {
     }
     let endStage = this.span('freeze', job.trigger, job)
     try {
-      await Promise.all([this.recover(), admissionHistoryReady(s)])
+      await Promise.all([this.recover(), s.admissionHistoryReady])
       current()
       if (!this.history.allowed(this.completed)) {
         this.finish(job, 'revoked', 'budget', 'failed')
         return
       }
-      if (this.frozenSpend || this.unknownSpend || (await claimedCompaction(s, job.trigger)))
+      if (
+        this.frozenSpend ||
+        this.unknownSpend ||
+        (await claimedCompaction(s, job.trigger, await recoveryUnit(s, job.trigger)))
+      )
         throw new CoreError('E_BUDGET', 'background receipts require reconciliation')
       const source = await budgetedSource(s, boundary)
       current()
@@ -600,7 +616,9 @@ export class BackgroundCompaction {
               const receipt = job.receipts[i]!.segment
               const raw = evidence.reconciliation(s, receipt.effectId)
               keepRawReceipt(s, plan.ticket, receipt, raw)
-              if (raw.length && !s.d.log.isClosed)
+              // Normally the settled cost transaction carries the enriched evidence. Retain it
+              // immediately for a dead writer and replay directly if settlement has already closed.
+              if (raw.length && !s.d.log.isClosed && (!evidence.hasBuckets || job.disposition))
                 this.track(
                   reconcileCompactionReceipt(
                     s,
@@ -638,7 +656,7 @@ export class BackgroundCompaction {
         const busy = (error as { code?: string })?.code === 'skipped-busy'
         const refusal = error instanceof CoreError && error.detail?.refusal
         if (refusal === 'budget' || refusal === 'usage-unrecorded') job.refusal = refusal
-        const reason = busy ? 'budget' : discardReason(error)
+        const reason = busy ? 'busy' : discardReason(error)
         const stale = ['stale', 'cancelled', 'closed', 'auth-changed'].includes(reason)
         this.finish(
           job,
@@ -728,13 +746,13 @@ export class BackgroundCompaction {
       this.lastTakeover.generation === this.s.d.surface.replaceGeneration
     )
   }
-  takeover(trigger: number) {
+  takeover(trigger: number, unit = trigger) {
     const stamp = this.s.admittedInputStamp
-    if (this.lastTakeover?.trigger === trigger && this.lastTakeover.stamp === stamp) return false
+    if (this.lastTakeover?.unit === unit && this.lastTakeover.stamp === stamp) return false
     this.degraded = undefined
     this.endTakeover?.()
     this.endTakeover = this.span('takeover', trigger, this.job)
-    this.lastTakeover = { trigger, stamp, generation: this.s.d.surface.replaceGeneration }
+    this.lastTakeover = { trigger, unit, stamp, generation: this.s.d.surface.replaceGeneration }
     if (!this.job || this.job.disposition) this.note('takeover')
     this.revoke('stale', 'takeover')
     return true

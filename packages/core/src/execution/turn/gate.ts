@@ -574,9 +574,10 @@ export function checkpointRoutine(s: SessionImpl): Promise<StepOutcome> {
 async function runCheckpoint(s: SessionImpl): Promise<StepOutcome> {
   const op = s.op() as OpStateObj
   const ph = op.phase as CheckpointPhase
+  if (ph.skipInboxOnce) await s.admissionHistoryReady
   const stamp = s.admittedInputStamp
   const inbox = s.latest('inbox') as Inbox | undefined
-  if (!ph.skipInboxOnce) {
+  if (!ph.skipInboxOnce || s.latestAdmissionSeq > (ph.skipAdmissionSeq ?? s.opSeq() ?? 0)) {
     const claimed = await claimCheckpointInbox(s, inbox)
     if (stamp !== s.admittedInputStamp) return reclaimCheckpoint(s)
     if (claimed) {

@@ -46,9 +46,69 @@ it.each([true, false])(
       .map((r) => (r.data as CostLedger).adjustment?.delta)
       .filter((x) => x !== undefined)
     expect(changes).toEqual(flat ? [0.5, 2.5] : [0.5])
+    if (flat) {
+      const latestCost = (await s.scan({ type: 'cost/ledger', order: 'desc', limit: 1 }))[0]!
+        .data as CostLedger
+      expect(latestCost.effectId).not.toBe(data.effectId)
+      expect(latestCost.adjustment?.of).toBe(original.seq)
+      await s.append([s.ev('cost/ledger', latestCost)])
+      const ui = await s.projectUI()
+      const adjusted = ui.turns?.find((t) => t.usage.calls.some((call) => call.id === data.effectId))
+      expect(adjusted?.usage.credits?.amount).toBe(4)
+      expect(ui.usage?.credits?.amount).toBe(5)
+      expect((await s.projectUI(s.lastSeq - 1)).usage?.credits?.amount).toBe(5)
+    }
     const head = s.lastSeq
     expect(await recoverSummaryReceipts(s, head)).toEqual(bill)
     expect(s.lastSeq).toBe(head)
+  },
+)
+
+it.each([
+  { factor: 100, flat: true },
+  { factor: 100, flat: false },
+  { factor: null, flat: false },
+])(
+  'uses frozen deployment credits and observed cache buckets after reopen ($factor, flat $flat)',
+  async ({ factor, flat }) => {
+    const f = await fixture({
+      delegate: true,
+      ancestorCap: 402_000_000n,
+      creditsPerUsd: factor,
+      originalCredits: 400,
+      tokens: flat
+        ? { input: 200000, cacheRead: 0, cacheWrite: 0, output: 400000 }
+        : { input: 100000, cacheRead: 50000, cacheWrite: 50000, output: 400000 },
+      sideModel: { cost: { input: 10, cacheRead: flat ? 10 : 5, cacheWrite: flat ? 10 : 15, output: 5 } },
+    })
+    vi.spyOn(f.s.d.runtime, 'billingProjected').mockImplementation(async ({ model }) => ({
+      credits: model === 'side-model' ? 400 : 1,
+      creditSource: 'estimated',
+    }))
+    const baseline = (await f.storage.scopeForChild('middle'))!.settledMicro
+    f.startJob()
+    await f.started.promise
+    if (flat) f.s.ac.abort()
+    f.reply.release()
+    await f.policy.wait()
+    await f.policy.apply()
+    await f.drain()
+    await f.s.close()
+    const { session: s } = await f.open()
+    cleanup.push(() => s.close())
+    for (let replay = 0; replay < 2; replay++) {
+      expect((await recoverSummaryReceipts(s, s.lastSeq)).unknown).toBe(factor === null)
+      const paid = (await s.scan({ type: 'x/core/compaction-attempt', limit: 1 }))[0]!.data as {
+        tree: { permitId: string }
+      }
+      expect((await f.storage.peekReservation!(paid.tree.permitId))?.status).toBe(factor ? 'settled' : 'held')
+      const costs = (await s.scan({ type: 'cost/ledger', limit: 10 })).map((r) => r.data as CostLedger)
+      expect(costs.find((r) => r.purpose === 'side-call')?.credits).toBe(400)
+      expect(costs.filter((r) => r.adjustment)).toEqual([])
+      const middle = (await f.storage.scopeForChild('middle'))!
+      expect(middle.settledMicro - baseline).toBe(factor ? 400_000_000n : 0n)
+      expect(middle.capMicro - middle.settledMicro - middle.heldMicro).toBeLessThanOrEqual(2_000_000n)
+    }
   },
 )
 
@@ -155,9 +215,12 @@ it('hands the original raw terminal to the recoverable quota owner when the ledg
   const f = await fixture({ holdDrain: true })
   const saved = new Map<string, string>()
   const kept = barrier()
+  const replayed = barrier()
   const spool = {
     keepReceipt(owner: string, effect: string, attempt: string, body: string) {
-      saved.set(JSON.stringify([owner, effect, attempt]), body)
+      const key = JSON.stringify([owner, effect, attempt])
+      if (saved.has(key) && saved.get(key) !== body) throw new Error('conflicting physical receipt')
+      saved.set(key, body)
       kept.release()
     },
     readReceipts(owner: string, effect: string) {
@@ -170,6 +233,7 @@ it('hands the original raw terminal to the recoverable quota owner when the ledg
     },
     ackReceipt(owner: string, effect: string, attempt: string) {
       saved.delete(JSON.stringify([owner, effect, attempt]))
+      replayed.release()
     },
   }
   Object.assign(f.s.d.sideCallQuota!, spool)
@@ -181,8 +245,7 @@ it('hands the original raw terminal to the recoverable quota owner when the ledg
   await kept.promise
   const { session: s } = await f.open()
   cleanup.push(() => s.close())
-  Object.assign(s.d.sideCallQuota!, spool)
-  await recoverSummaryReceipts(s, s.lastSeq)
+  await replayed.promise
   expect(await s.scan({ type: 'x/core/compaction-usage', limit: 2 })).toMatchObject([
     { data: { provider: 'fixture', account: 'fixture', inputTotal: 10, output: 5 } },
   ])

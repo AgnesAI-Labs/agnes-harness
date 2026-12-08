@@ -94,8 +94,17 @@ it.each(['applied', 'new-input', 'cancelled', 'failed', 'window-exhausted'] as c
         }
         const dispositions = await s.scan({ type: 'x/core/compaction-disposition', limit: 10 })
         expect(dispositions).toHaveLength(1)
-        expect(await s.scan({ type: 'x/core/compaction-usage', limit: 5 })).toMatchObject([
-          { data: { inputTotal: 10, output: 5 } },
+        const observedUsage = await s.scan({ type: 'x/core/compaction-usage', order: 'desc', limit: 1 })
+        expect(observedUsage).toMatchObject([
+          {
+            data: {
+              inputTotal: 10,
+              output: 5,
+              ...(scenario === 'applied'
+                ? { buckets: { input: 10, output: 5, cacheRead: 0, cacheWrite: 0 } }
+                : {}),
+            },
+          },
         ])
         expect(dispositions[0]!.data).toMatchObject({
           attemptIds: [expect.stringMatching(/^physical-/)],
@@ -274,6 +283,10 @@ it('attributes host saturation without losing foreground history or admitting a 
     'background compaction',
     expect.objectContaining({ reason: 'skipped-busy' }),
   )
+  expect(await s.scan({ type: 'x/core/compaction-ticket-end', limit: 1 })).toMatchObject([
+    { data: { reason: 'busy' } },
+  ])
+  expect((await recoverSummaryReceipts(s, s.lastSeq)).settled).toMatchObject([{ reason: 'busy' }])
   expect(wires.filter((w) => w.route === SIDE.route)).toEqual([])
   expect(await s.scan({ type: 'x/core/compaction-attempt', limit: 2 })).toEqual([])
 })

@@ -1,4 +1,4 @@
-import { hasDurableReservations } from '@agnes/core-child-control/child/store'
+import { type ChildControlStore, hasDurableReservations } from '@agnes/core-child-control/child/store'
 import { CoreError } from '@agnes/core-common/types'
 import type {
   TreeBudgetTarget,
@@ -16,95 +16,127 @@ export type TakeoverHold = {
   claiming?: string
   transferred: boolean
 }
-
-type Saved = Omit<TakeoverHold, 'transferred' | 'claiming'> & {
+type Reserve = Parameters<ChildControlStore['reserve']>[0]
+type Owner = Pick<TakeoverHold, 'trigger' | 'target' | 'upper'>
+type Claim = { effectId: string; quoteHash: string }
+type Saved = Owner & {
   incarnation: string
-  writerEpoch: string
-  claim?: { effectId: string; quoteHash: string }
+  admissionSeq?: number
+  maxTokens?: number
+  handle?: TreeReservationHandle
+  reservation?: Omit<Reserve, 'qMicro'> & { qMicro: string }
+  claim?: Claim
+  released?: true
 }
 
-export async function saveTakeoverHold(s: SessionImpl, hold: TakeoverHold, claim?: Saved['claim']) {
-  const incarnation = s.d.log.contextIdentity?.incarnation
-  if (!incarnation) throw new CoreError('E_BUDGET', 'takeover escrow requires its original session')
-  const { trigger, target, upper, handle } = hold
-  let moved = false
-  const off = s.d.log.observeCommitted([ESCROW], (rows) => {
-    if (rows.some((r) => r.lane === s.lane)) moved = true
-  })
-  try {
-    if (claim) {
-      const prior = await savedHold(s, trigger)
-      if (
-        prior?.saved.handle.permitId !== handle.permitId ||
-        prior.saved.claim ||
-        prior.record.status !== 'held'
-      )
-        throw new CoreError('E_CAS', 'takeover escrow already claimed')
-    }
-    await s.d.log.append(
-      [
-        s.ev(
-          ESCROW,
-          {
-            incarnation,
-            writerEpoch: s.contextWriter.writerEpoch,
-            trigger,
-            target,
-            upper,
-            handle,
-            ...(claim ? { claim } : {}),
-          },
-          { ignorable: true },
-        ),
-      ],
-      {
-        commitCheck() {
-          const op = s.op()
-          if (
-            moved ||
-            s.closingOrClosed ||
-            s.ac.signal.aborted ||
-            op?.meta.triggerSeq !== trigger ||
-            (claim && (op.phase.kind !== 'compaction' || !op.phase.effectIds?.includes(claim.effectId)))
-          )
-            throw new CoreError('E_CAS', 'takeover escrow owner changed')
-        },
-      },
-    )
-  } finally {
-    off()
-  }
-}
-
-async function savedHold(s: SessionImpl, fromSeq?: number) {
-  if (!s.d.log.contextIdentity) return
+async function latestEscrow(s: SessionImpl) {
   const [row] = await s.scan({
     type: ESCROW,
     lane: s.lane,
-    fromSeq: fromSeq ?? (s.d.log.parent?.boundarySeq ?? 0) + 1,
+    fromSeq: (s.d.log.parent?.boundarySeq ?? 0) + 1,
     toSeq: s.lastSeq,
     order: 'desc',
     limit: 1,
   })
   const saved = row?.data as Saved | undefined
-  if (!saved || saved.incarnation !== s.d.log.contextIdentity?.incarnation) return
-  if (row?.origin !== 'system' || row.trust !== 'trusted' || !saved.handle?.effectId.startsWith('takeover-'))
+  if (!row || !saved || saved.incarnation !== s.d.log.contextIdentity?.incarnation) return
+  const key = saved.reservation ?? saved.handle
+  if (row.origin !== 'system' || row.trust !== 'trusted' || !key?.effectId.startsWith('takeover-'))
     throw new CoreError('E_RELATION', 'unbound takeover escrow')
-  const store = s.d.log.storage
-  if (!hasDurableReservations(store)) throw new CoreError('E_BUDGET', 'takeover escrow owner unavailable')
-  const record = await store.peekReservation(saved.handle.permitId)
-  if (
-    !record ||
-    record.effectId !== saved.handle.effectId ||
-    record.rootTaskId !== saved.handle.rootTaskId ||
-    record.requestHash !== saved.handle.requestHash ||
-    record.writerGeneration !== saved.handle.writerGeneration
-  )
-    throw new CoreError('E_RELATION', 'takeover escrow no longer binds its tree reservation')
-  return { store, saved, record }
+  return { saved, key }
 }
 
-/** Reopen can recover the money on the original permit, never its candidate or send authority. */
+async function writeEscrow(s: SessionImpl, saved: Saved, check: () => void) {
+  await s.d.log.append([s.ev(ESCROW, saved, { ignorable: true })], { commitCheck: check })
+}
+
+/** Persist the complete idempotent store operation before it can debit an ancestor. */
+export async function prepareTakeoverHold(
+  s: SessionImpl,
+  owner: Owner,
+  request: Reserve,
+  maxTokens?: number,
+) {
+  const incarnation = s.d.log.contextIdentity?.incarnation
+  if (!incarnation) throw new CoreError('E_BUDGET', 'takeover escrow requires its original session')
+  const prior = await latestEscrow(s)
+  if (prior && !prior.saved.released && prior.saved.trigger === owner.trigger) {
+    if (
+      prior.key.effectId === request.effectId &&
+      prior.key.requestHash === request.requestHash &&
+      !prior.saved.claim
+    )
+      return
+    throw new CoreError('E_CAS', 'takeover escrow already belongs to this operation')
+  }
+  await writeEscrow(
+    s,
+    {
+      ...owner,
+      incarnation,
+      admissionSeq: s.latestAdmissionSeq,
+      ...(maxTokens === undefined ? {} : { maxTokens }),
+      reservation: { ...request, qMicro: String(request.qMicro) },
+    },
+    () => {
+      if (s.closingOrClosed || s.ac.signal.aborted || s.op()?.meta.triggerSeq !== owner.trigger)
+        throw new CoreError('E_CAS', 'takeover escrow owner changed')
+    },
+  )
+}
+
+async function boundReservation(
+  s: SessionImpl,
+  prior: NonNullable<Awaited<ReturnType<typeof latestEscrow>>>,
+  complete: boolean,
+) {
+  const store = s.d.log.storage
+  if (!hasDurableReservations(store)) throw new CoreError('E_BUDGET', 'takeover escrow store unavailable')
+  const { saved, key } = prior
+  const lookup = () => store.lookupReservationByIdentity(key.rootTaskId, key.effectId, key.requestHash)
+  let record = await lookup()
+  if (!record && complete && saved.reservation && !saved.released) {
+    const result = await store.reserve({ ...saved.reservation, qMicro: BigInt(saved.reservation.qMicro) })
+    if (!result.ok) throw new CoreError('E_BUDGET', 'takeover reservation unavailable')
+    record = await lookup()
+  }
+  if (!record && !complete && !saved.handle) return
+  if (
+    !record ||
+    record.writerGeneration !== key.writerGeneration ||
+    (saved.handle && saved.handle.permitId !== record.permitId)
+  )
+    throw new CoreError('E_RELATION', 'unbound takeover reservation')
+  return { store, record }
+}
+
+export async function saveTakeoverHold(s: SessionImpl, hold: TakeoverHold, claim: Claim) {
+  await s.locked(async () => {
+    const prior = await latestEscrow(s)
+    if (
+      !prior ||
+      prior.saved.released ||
+      prior.saved.claim ||
+      prior.key.effectId !== hold.handle.effectId ||
+      prior.key.requestHash !== hold.handle.requestHash ||
+      prior.saved.trigger !== hold.trigger ||
+      (await boundReservation(s, prior, true))?.record.status !== 'held'
+    )
+      throw new CoreError('E_CAS', 'takeover escrow already transferred or released')
+    await writeEscrow(s, { ...prior.saved, handle: hold.handle, claim }, () => {
+      const op = s.op()
+      if (
+        s.closingOrClosed ||
+        s.ac.signal.aborted ||
+        op?.meta.triggerSeq !== hold.trigger ||
+        op.phase.kind !== 'compaction' ||
+        !op.phase.effectIds?.includes(claim.effectId)
+      )
+        throw new CoreError('E_CAS', 'takeover claimant changed')
+    })
+  })
+}
+
 export async function recoverTakeoverHold(
   s: SessionImpl,
   trigger: number,
@@ -113,38 +145,59 @@ export async function recoverTakeoverHold(
 ): Promise<
   { status: 'held'; hold: TakeoverHold } | Extract<TreeReservationResult, { status: 'terminal' }> | undefined
 > {
-  const prior = await savedHold(s, trigger)
-  if (!prior || prior.saved.trigger !== trigger) return
-  const { saved, record } = prior
+  const prior = await latestEscrow(s)
+  if (!prior || prior.saved.trigger !== trigger || prior.saved.released) return
+  const { saved } = prior
+  if (!saved.claim && saved.admissionSeq !== undefined && s.latestAdmissionSeq > saved.admissionSeq) return
   if (saved.claim && saved.claim.effectId !== effectId) return
   if (saved.claim && saved.claim.quoteHash !== quoteHash)
-    throw new CoreError('E_BUDGET', 'takeover claim quote changed')
+    throw new CoreError('E_BUDGET', 'takeover quote changed')
+  const bound = await boundReservation(s, prior, true)
+  if (!bound) throw new CoreError('E_BUDGET', 'takeover escrow unavailable')
+  const { record } = bound
   if (record.status !== 'held') {
     if (!saved.claim && record.status === 'released') return
     return {
-      status: 'terminal' as const,
+      status: 'terminal',
       durableStatus: record.status,
       permitId: record.permitId,
       effectId,
       requestHash: record.requestHash,
     }
   }
-  return {
-    status: 'held' as const,
-    hold: { ...saved, handle: Object.freeze({ ...saved.handle }), transferred: !!saved.claim },
-  }
+  const handle = Object.freeze({
+    ...(saved.maxTokens === undefined ? {} : { maxTokens: saved.maxTokens }),
+    ...saved.handle,
+    effectId: record.effectId,
+    rootTaskId: record.rootTaskId,
+    writerGeneration: record.writerGeneration,
+    requestHash: record.requestHash,
+    permitId: record.permitId,
+  }) as TreeReservationHandle
+  return { status: 'held', hold: { ...saved, handle, transferred: !!saved.claim } }
 }
 
-/** An unused hold left by a dead writer belongs to its original tree until released. */
-export async function releaseAbandonedTakeover(s: SessionImpl) {
-  const prior = await savedHold(s)
-  if (!prior || prior.saved.claim || prior.record.status !== 'held') return
-  const { record, store } = prior
-  if (
-    prior.saved.trigger === s.op()?.meta.triggerSeq &&
-    prior.saved.writerEpoch === s.contextWriter.writerEpoch &&
-    !s.closingOrClosed
-  )
-    return
-  await store.releaseReservation({ permitId: record.permitId, writerGeneration: record.writerGeneration })
+/** Retire ownership before releasing funds. A terminal release interrupted here is replayable. */
+export async function releaseAbandonedTakeover(s: SessionImpl, expected?: TreeReservationHandle) {
+  if (s.d.log.contextIdentity?.metadata.contextPipeline.summary !== 'structured-async') return
+  await s.locked(async () => {
+    const prior = await latestEscrow(s)
+    if (!prior || prior.saved.claim || (expected && expected.effectId !== prior.key.effectId)) return
+    const op = s.op()
+    const resumable =
+      op?.meta.triggerSeq === prior.saved.trigger &&
+      op.control.status !== 'cancel_requested' &&
+      (prior.saved.admissionSeq === undefined || s.latestAdmissionSeq <= prior.saved.admissionSeq)
+    if (!prior.saved.released && resumable && (!expected || s.closingOrClosed)) return
+    if (!prior.saved.released)
+      await writeEscrow(s, { ...prior.saved, released: true }, () => {
+        if (s.closingOrClosed && resumable) throw new CoreError('E_CAS', 'takeover remains resumable')
+      })
+    const bound = await boundReservation(s, prior, false)
+    if (bound?.record.status === 'held')
+      await bound.store.releaseReservation({
+        permitId: bound.record.permitId,
+        writerGeneration: bound.record.writerGeneration,
+      })
+  })
 }

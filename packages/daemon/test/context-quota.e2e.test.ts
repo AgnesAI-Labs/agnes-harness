@@ -112,13 +112,14 @@ it('allows synchronous takeover in the reserved worker slot while a cancelled su
     const binding={logicalId:'quota-recovery',segment:0}
     const effect=s.effects.start({kind:'compaction',replay:'never',slot:'compaction'})
     await s.append([effect.intent,s.ev('x/core/compaction-intent',{effectId:effect.effectId,...binding},{ignorable:true})])
-    const drains=new Map()
+    const drains=new Map(), sent=new Set(), inner=new AbortController()
     const proof=context.provider({physicalSendGate:true,async *infer(wire,opts){
       let end
       const drained=new Promise(resolve=>{end=resolve})
       drains.set(wire.model,end)
-      const check=await opts.beforePhysicalSend({attemptId:wire.model,route:'local',model:'fixture',sentHash:'a'.repeat(64)},{drained})
+      const check=await opts.beforePhysicalSend({attemptId:wire.model,route:'local',model:'fixture',sentHash:'a'.repeat(64)},{drained,signal:wire.model==='inner-only'?inner.signal:undefined})
       check()
+      sent.add(wire.model)
     }})
     async function dispatch(id,effectId){
       let permit
@@ -133,6 +134,7 @@ it('allows synchronous takeover in the reserved worker slot while a cancelled su
         for await (const _ of proof.infer({model:id},{signal:new AbortController().signal,
           beforePhysicalSend:async attempt=>{
             release=await reservePaidAttempt(s,effect.effectId,binding,attempt)
+            if(id==='inner-only')inner.abort()
             return ()=>{if(refuse)throw Error('refused at dispatch')}
           }})) {}
       } finally { release?.() }
@@ -150,8 +152,15 @@ it('allows synchronous takeover in the reserved worker slot while a cancelled su
     assert.equal(proofRow.data.attemptId,'unsent')
     assert.deepEqual(proofRow.sourceEventSeqs,[attempt.seq])
     ;(await speculativeSpend(s,binding.logicalId,()=>{})).off()
+    await assert.rejects(paid('inner-only'),/physical transport cancelled/)
+    assert.equal(sent.has('inner-only'),false)
+    const [innerAttempt]=await s.scan({type:'x/core/compaction-attempt',order:'desc',limit:1})
+    const [innerProof]=await s.scan({type:'x/core/compaction-not-sent',order:'desc',limit:1})
+    assert.equal(innerProof.data.attemptId,'inner-only')
+    assert.deepEqual(innerProof.sourceEventSeqs,[innerAttempt.seq])
+    drains.get('inner-only')()
     await paid('new')
-    assert.deepEqual((await s.scan({type:'x/core/compaction-attempt',limit:10})).map(r=>r.data.ordinal),[1,1])
+    assert.deepEqual((await s.scan({type:'x/core/compaction-attempt',limit:10})).map(r=>r.data.ordinal),[1,1,1])
     await assert.rejects(speculativeSpend(s,'unrelated',()=>{}),{code:'E_BUDGET'})
     let proven=false
     cancelled.drained.then(()=>{proven=true})

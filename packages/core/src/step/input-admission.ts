@@ -13,17 +13,26 @@ import { inboxOverrideEvents, validateTurnOverrides } from './step-cap.js'
 
 const encoder = new TextEncoder()
 
-/** Observe the committed inbox under the ledger drain, including direct admissions.
- * Claims, reordering, withdrawal and consumption keep the existing item identity. */
-const admissionHistory = new WeakMap<SessionImpl, Promise<void>>()
 export async function admissionHistoryReady(s: SessionImpl) {
-  await admissionHistory.get(s)
+  await s.admissionHistoryReady
 }
 
+/** Observe the committed inbox under the ledger drain, including direct admissions.
+ * Claims, reordering, withdrawal and consumption keep the existing item identity. */
 export function observeInputAdmission(s: SessionImpl) {
-  const seen = new Set(((s.latest('inbox') as Inbox | null)?.items ?? []).map((item) => item.itemId))
+  const seen = new Set<string>()
+  const pending = new Map<string, number>()
   const cut = s.lastSeq
+  const publish = (id: string, seq: number) => {
+    if (seen.has(id)) return
+    seen.add(id)
+    s.latestAdmissionSeq = Math.max(s.latestAdmissionSeq, seq)
+    s.admittedInputStamp++
+    s.contextWriter.revoke()
+    for (const wake of s.admissionListeners) wake()
+  }
   if (cut > 0) {
+    s.restoringAdmissions = true
     const restored = (async () => {
       await s.d.log.fullVerified()
       for await (const page of scanPages((q) => s.d.log.scan(q), {
@@ -34,21 +43,25 @@ export function observeInputAdmission(s: SessionImpl) {
       })) {
         for (const row of page) {
           if (row.origin !== 'system' || row.trust !== 'trusted') continue
-          for (const item of (row.data as Inbox | null)?.items ?? []) seen.add(item.itemId)
+          for (const item of (row.data as Inbox | null)?.items ?? []) {
+            if (!seen.has(item.itemId)) s.latestAdmissionSeq = Math.max(s.latestAdmissionSeq, row.seq)
+            seen.add(item.itemId)
+          }
         }
       }
+      for (const [id, seq] of pending) publish(id, seq)
+      pending.clear()
+      s.restoringAdmissions = false
     })()
-    admissionHistory.set(s, restored)
+    s.admissionHistoryReady = restored
     void restored.catch(() => {})
   }
   return s.d.log.observeCommitted(['inbox'], (rows) => {
     for (const row of rows)
       if (row.lane === s.lane && row.origin === 'system' && row.trust === 'trusted')
         for (const item of (row.data as Inbox | null)?.items ?? []) {
-          if (seen.has(item.itemId)) continue
-          seen.add(item.itemId)
-          s.admittedInputStamp++
-          s.contextWriter.revoke()
+          if (!s.restoringAdmissions) publish(item.itemId, row.seq)
+          else if (!pending.has(item.itemId)) pending.set(item.itemId, row.seq)
         }
   })
 }

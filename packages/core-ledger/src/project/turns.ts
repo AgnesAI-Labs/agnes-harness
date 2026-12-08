@@ -3,6 +3,7 @@ import { callTiming } from './call-timing.js'
 import { clipUtf16 } from './clip.js'
 import { SideCallDisplay } from './side-call-display.js'
 import { createTraceState, hydrateTraceState, type TraceFoldState, traceFold } from './trace.js'
+import { recordCostRow } from './usage.js'
 
 type TurnEndReason = NonNullable<UITurn['reason']>
 
@@ -107,8 +108,8 @@ class UsageSum {
   }
 }
 
-const callFrom = (event: EventEnvelope, row: CostLedger): UITurnCall => ({
-  id: row.effectId,
+const callFrom = (event: EventEnvelope, row: CostLedger, id: string): UITurnCall => ({
+  id,
   seq: event.seq,
   purpose: row.purpose,
   model: row.model,
@@ -137,7 +138,7 @@ export class TurnProjection {
   private readonly traceFailed = new Set<string>()
   // Per turn: the running usage sum and the effect ids already counted, built from the turn's calls
   // the first time they are needed (a turn restored from a checkpoint arrives with calls already).
-  private readonly usageSums = new Map<string, { sum: UsageSum; counted: Set<string> }>()
+  private readonly usageSums = new Map<string, { sum: UsageSum; counted: Map<string, number> }>()
 
   get turns(): readonly UITurn[] {
     return this.values
@@ -250,11 +251,11 @@ export class TurnProjection {
         const turn = target ? this.byId.get(target) : undefined
         if (!turn) break
         const usage = this.usageOf(turn)
-        if (usage.counted.has(row.effectId)) break
-        const call = callFrom(event, row)
+        const id = recordCostRow(row, event.seq, usage.counted)
+        if (id === undefined) break
+        const call = callFrom(event, row, id)
         this.sideCallDisplay.attach(row, call, turn.id, event.lane ?? 'main')
         turn.usage.calls.push(call)
-        usage.counted.add(call.id)
         usage.sum.add(call)
         turn.usage = usage.sum.view(turn.usage.calls)
         if (!row.adjustment && row.purpose === 'inference' && turn.finalModel !== row.model)
@@ -323,13 +324,13 @@ export class TurnProjection {
     return { changed, ...(owner ? { owner } : {}) }
   }
 
-  private usageOf(turn: UITurn): { sum: UsageSum; counted: Set<string> } {
+  private usageOf(turn: UITurn): { sum: UsageSum; counted: Map<string, number> } {
     let usage = this.usageSums.get(turn.id)
     if (!usage) {
-      usage = { sum: new UsageSum(), counted: new Set() }
+      usage = { sum: new UsageSum(), counted: new Map() }
       for (const call of turn.usage.calls) {
         usage.sum.add(call)
-        usage.counted.add(call.id)
+        usage.counted.set(call.id, call.seq)
       }
       this.usageSums.set(turn.id, usage)
     }

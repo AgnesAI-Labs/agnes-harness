@@ -66,6 +66,7 @@ export async function reservePaidAttempt(
   check?: () => void,
   tree?: { permitId: string; writerGeneration: number; requestHash: string; rootTaskId: string },
 ) {
+  await s.receiptReplay
   let reservedSeq: number | undefined
   let proof: Promise<void> | undefined
   const owner = sessionIdentity(s) as SessionImpl
@@ -173,9 +174,6 @@ async function recordAttempt(
     )
       throw new CoreError('E_BUDGET', 'compaction attempt limit or unresolved spend')
     try {
-      const cost = s.d.provider
-        .models()
-        .find((m) => m.id === attempt.model && m.route === attempt.route)?.cost
       const committed = await s.d.log.append(
         [
           s.ev(
@@ -183,7 +181,6 @@ async function recordAttempt(
             {
               ...binding,
               ...attempt,
-              ...(cost ? { rates: cost } : {}),
               ...(tree ? { tree } : {}),
               effectId,
               ordinal: prior.length + 1,
@@ -276,8 +273,24 @@ export class SummaryEvidence {
       }),
     })
   }
+  private buckets?: import('@agnes/protocol').TokenCounts
+  get hasBuckets() {
+    return this.buckets !== undefined
+  }
+  observeBuckets(tokens: import('@agnes/protocol').TokenCounts) {
+    this.buckets = structuredClone(tokens)
+    if (this.associated()) this.onTerminal?.(this)
+  }
   reconciliation(s: SessionImpl, effectId: string) {
     const raw = this.associated()
-    return raw ? [s.ev(RECONCILED, { effectId, ...raw }, { ignorable: true })] : []
+    return raw
+      ? [
+          s.ev(
+            RECONCILED,
+            { effectId, ...raw, ...(this.buckets ? { buckets: this.buckets } : {}) },
+            { ignorable: true },
+          ),
+        ]
+      : []
   }
 }

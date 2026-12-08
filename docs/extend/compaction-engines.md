@@ -31,6 +31,10 @@ Core refuses ranges that cross pins, split tool calls/results, remove the entire
 
 For your own summary policy, call `model.summarize({ range, system, instruction, maxTokens }, optionalSignal)`. Core derives the safe summary request, uses the session's compaction model slot, checks its window, reserves tree budget, retries a reasoning cutoff once and records actual usage even when the engine later refuses a replacement. Errors and cancellation propagate to the compaction failure path. Returning a plan additionally uses the default executor's classified failure/backoff and elision policy.
 
+In sessions pinned to structured compaction, a provider overflow permits one resend for the current input. A pending resend survives a restart as a spent attempt. A subsequent tool result starts a new recovery unit. When a background producer uses strict admission, the final summary request needs an authorized token count after tool-result wrapping, including the model contract and the output reserve. A route with a request-byte limit also needs an offline upper bound for its transport format.
+
+Catalog-priced background receipts use the rates and deployment credits per dollar frozen for the physical attempt. A nonuniform cache tariff requires observed input, cache-read, cache-write and output buckets. Missing pricing evidence keeps the tree reservation open for reconciliation.
+
 ## Select an engine
 
 Install and enable the engine package through [plugin management](../guide/packages.md), then select its registered id in the runtime profile:

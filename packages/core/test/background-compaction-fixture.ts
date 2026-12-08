@@ -11,7 +11,7 @@ import { defaultIds } from '@agnes/core-common/ids'
 import { sha256Hex } from '@agnes/core-common/request/hash'
 import { createContextAppendAuthority } from '@agnes/core-ledger'
 import { createSqliteStorage } from '@agnes/host-infrastructure/adapters/storage-sqlite'
-import type { ModelRecord, Provider, RequestBody } from '@agnes/protocol'
+import type { ModelRecord, Provider, RequestBody, TokenCounts } from '@agnes/protocol'
 import { afterEach, expect, vi } from 'vitest'
 import { type BackgroundProducer, backgroundCompaction } from '../src/loop/background-compaction.js'
 import { ToolRegistry } from '../src/registry/tools.js'
@@ -182,11 +182,16 @@ type FixtureOptions = {
   sideModel?: Partial<ModelRecord>
   material?: string
   failure?: boolean
+  tokens?: TokenCounts
+  originalCredits?: number
+  resendNetworkError?: boolean
+  creditsPerUsd?: number | null
   noSource?: boolean
   busy?: boolean
   tool?: boolean
   seed?: number
   holdDrain?: boolean
+  beforeSideFetch?: (model: ModelRecord) => void
 }
 
 function fixtureTransport(opts: FixtureOptions) {
@@ -215,24 +220,58 @@ function fixtureTransport(opts: FixtureOptions) {
               : 15,
           boundHash: wire.derivedHash,
         }
-      : { source: 'unsupported' as const },
+      : {
+          source: 'provider' as const,
+          boundHash: wire.derivedHash,
+          tokens: Buffer.byteLength(JSON.stringify(wire.messages)),
+        },
   )
   const side = { ...sideRecord, ...opts.sideModel }
   if (opts.omitSideWindow) Reflect.deleteProperty(side, 'contextWindow')
   const provider: Provider = {
     count,
+    localBounds(wire) {
+      const bytes = Buffer.byteLength(JSON.stringify(wire)) + 8
+      return { requestBytes: bytes, inputTokens: bytes }
+    },
     physicalSendGate: true,
     models: () => [record(opts.repeatOverflow ? { contextWindow: 128000 } : {}), side],
     async *infer(wire, options) {
+      const model = provider.models().find((m) => m.route === wire.route && m.id === wire.model)!
       const side = wire.route === SIDE.route
       const attemptId = 'physical-' + ++attempts
       const check = await options.beforePhysicalSend!({
         route: wire.route,
         model: wire.model,
         sentHash: wire.derivedHash,
+        ...(opts.creditsPerUsd === null
+          ? {}
+          : {
+              pricing: {
+                rates: model.cost,
+                unit: 'USD/1M tokens' as const,
+                rounding: 'nearest-microcredit' as const,
+                creditsPerUsd: opts.creditsPerUsd ?? 1,
+              },
+            }),
         attemptId,
       })
+      if (side) opts.beforeSideFetch?.(model)
       check?.()
+      if (opts.resendNetworkError && primary === 2 && wire.kind === 'inference') {
+        try {
+          const retry = await options.beforePhysicalSend!({
+            attemptId: 'driver-internal-retry',
+            route: wire.route,
+            model: wire.model,
+            sentHash: wire.derivedHash,
+          })
+          retry?.()
+          wires.push(wire)
+        } catch {
+          /* a refused physical attempt sends nothing */
+        }
+      }
       options.onPhysicalDispatch?.()
       wires.push(wire)
       yield sentFor(wire)
@@ -243,8 +282,8 @@ function fixtureTransport(opts: FixtureOptions) {
           attemptId,
           provider: 'fixture',
           account: 'fixture',
-          inputTotal: 10,
-          output: 5,
+          inputTotal: opts.tokens ? opts.tokens.input + opts.tokens.cacheRead + opts.tokens.cacheWrite : 10,
+          output: opts.tokens?.output ?? 5,
           finishReasons: [opts.failure ? 'length' : 'stop'],
         })
       }
@@ -252,9 +291,14 @@ function fixtureTransport(opts: FixtureOptions) {
       if (
         !side &&
         wire.kind !== 'summary' &&
-        ((opts.overflow && primary === 2) || (opts.repeatOverflow && primary >= 2))
+        ((opts.overflow && primary === 2) ||
+          (opts.repeatOverflow && primary >= 2 && !(opts.resendNetworkError && primary > 2)))
       ) {
         yield { type: 'error', reason: 'error', code: 'OVERFLOW', message: 'too big', retryable: false }
+        return
+      }
+      if (!side && opts.resendNetworkError && wire.kind === 'inference' && primary === 3) {
+        yield { type: 'error', reason: 'error', code: 'TRANSPORT', message: 'lost response', retryable: true }
         return
       }
       const script =
@@ -277,7 +321,9 @@ function fixtureTransport(opts: FixtureOptions) {
             output: 5,
             finishReasons: [event.reason],
           })
-        yield event
+        if (side && event.type === 'usage')
+          yield { ...event, tokens: opts.tokens ?? event.tokens, credits: opts.originalCredits ?? 1 }
+        else yield event
       }
     },
   }
@@ -407,6 +453,10 @@ export async function fixture(opts: FixtureOptions = {}) {
   const start = await fixtureSessionStart(opts, storage, provider)
   const clock = () => Date.UTC(2025, 0, 1)
   const ids = { ...defaultIds(clock), nonce: () => '1'.repeat(32) }
+  const quota = Object.assign(async () => {
+    if (opts.busy) throw Object.assign(new Error('skipped-busy'), { code: 'skipped-busy' })
+    return Object.assign(() => {}, { drained: physical.promise })
+  }, {})
   const open = () =>
     openSession({
       provider,
@@ -416,10 +466,7 @@ export async function fixture(opts: FixtureOptions = {}) {
       ids,
       closeDrainMs: 50,
       tracked: { storage, contextPipeline: pins, contextStart: [start] },
-      sideCallQuota: async () => {
-        if (opts.busy) throw Object.assign(new Error('skipped-busy'), { code: 'skipped-busy' })
-        return Object.assign(() => {}, { drained: physical.promise })
-      },
+      sideCallQuota: quota,
       historyAuthorizer: { authorize: () => ({ allow: true, authEpoch: epoch }) },
       resolveAuthSnapshot: async ({ session, incarnation, lane, purpose }) => {
         const frozen = epoch

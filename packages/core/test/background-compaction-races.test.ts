@@ -3,9 +3,12 @@ import { expect, it, vi } from 'vitest'
 import { acceptedThreshold, checkpointRoutine } from '../src/execution/turn/gate.js'
 import { backgroundCompaction } from '../src/loop/background-compaction.js'
 import { recoverSummaryReceipts } from '../src/loop/late-receipt.js'
+import { ToolRegistry } from '../src/registry/tools.js'
 import { CompactionRunner } from '../src/step/compaction-runner.js'
 import { admissionHistoryReady } from '../src/step/input-admission.js'
 import { barrier, cleanup, fixture, pressure, prompt, run } from './background-compaction-fixture.js'
+import { fakeProvider, type Script, sent, toolTurn } from './helpers/fake-provider.js'
+import { openSession, readTool } from './helpers/open-session.js'
 
 it('direct foreground abort synchronously stops a frozen job and wakes every waiter', async () => {
   const f = await fixture()
@@ -60,10 +63,14 @@ it('accounts for the committed replacement when abort occurs after the storage c
   ])
 })
 
-it.each([false, true])(
+it.each(['repeat', 'reopen', 'network', 'pending'] as const)(
   'charges one successful overflow takeover before a second real overflow (reopen %s)',
-  async (reopen) => {
-    const f = await fixture({ repeatOverflow: true, material: 'Keep original constraint.' })
+  async (mode) => {
+    const f = await fixture({
+      repeatOverflow: true,
+      resendNetworkError: mode === 'network',
+      material: 'Keep original constraint.',
+    })
     const engine = new CompactionRunner({
       engine: {
         shouldCompact: () => false,
@@ -91,18 +98,64 @@ it.each([false, true])(
     )
     expect(takeover.map(([, fields]) => (fields as { edge?: string })?.edge)).toEqual(['start', 'end'])
     let s = f.s
-    if (reopen) {
+    s.preset.model.retry.maxAttempts = 2
+    if (mode === 'pending') {
+      await checkpointRoutine(s)
+      const op = s.op()!
+      const effect = s.effects.start({ kind: 'inference', replay: 'safe', slot: 'primary' })
+      await s.transition(
+        [effect.intent],
+        withPhase(op, {
+          kind: 'inference',
+          gen: { status: 'effect_pending', attempt: 0, effectId: effect.effectId, slot: 'primary' },
+        }),
+      )
+    }
+    if (mode === 'reopen' || mode === 'pending') {
       await s.close()
       s = (await f.open()).session
       cleanup.push(() => s.close())
       s.compaction = engine
     }
+    if (mode === 'pending') {
+      s.preset.model.retry.maxAttempts = 2
+      const resumed = await s.resume()
+      expect(resumed.actions).toMatchObject([{ action: 'error' }])
+      expect(s.op()?.phase.kind).toBe('failure_drain')
+      return
+    }
     expect((await run(s)).reason).toBe('error')
     expect(await s.scan({ type: 'x/core/compaction-takeover', limit: 5 })).toHaveLength(1)
     expect(await s.scan({ type: 'x/core/compaction-attempt', limit: 5 })).toHaveLength(1)
+    expect(await s.scan({ type: 'x/core/overflow-resend', limit: 3 })).toHaveLength(1)
     expect(f.wires.map((w) => w.kind)).toEqual(['inference', 'inference', 'summary', 'inference'])
   },
 )
+
+it('lets a later tool step in a legacy turn compact its newly expanded context', async () => {
+  const overflow: Script = [
+    sent(),
+    { type: 'error', code: 'OVERFLOW', reason: 'error', message: 'full', retryable: false },
+  ]
+  const provider = fakeProvider([overflow, toolTurn('read', {}), overflow])
+  const registry = new ToolRegistry()
+  registry.add(readTool(), { source: 'agnes/tools-core', trust: 'builtin' })
+  const { session: s } = await openSession({ provider, registry })
+  cleanup.push(() => s.close())
+  s.compaction = { shouldCompact: () => false, onOverflow: () => 'compaction' }
+  await s.enqueue('next-turn', prompt('read the evidence'))
+  await s.acceptInput()
+  expect((await s.runInference()).phase).toBe('compaction')
+  const op = s.op()!
+  await s.transition(
+    [],
+    withPhase(op, { kind: 'checkpoint', continuation: 'need_assistant', triggerSeq: op.meta.triggerSeq }),
+  )
+  expect((await s.runInference()).phase).toBe('tools')
+  expect((await s.runToolsPhase()).phase).toBe('checkpoint')
+  expect((await s.runInference()).phase).toBe('compaction')
+  expect(await s.scan({ type: 'x/core/compaction-takeover', limit: 2 })).toEqual([])
+})
 
 it('writes physical terminal usage before a stalled drain and recovers it after close', async () => {
   const f = await fixture({ holdDrain: true })
@@ -126,8 +179,29 @@ it('restores consumed identities before issuing a new ticket', async () => {
   const f = await fixture()
   const [row] = await f.s.scan({ type: 'inbox', fromSeq: 1, limit: 1 })
   await f.s.close()
+  const paging = barrier(),
+    finish = barrier()
+  const scan = f.storage.scan.bind(f.storage)
+  vi.spyOn(f.storage, 'scan').mockImplementation(async (key, q) => {
+    if (q.type === 'inbox' && q.toSeq !== undefined) {
+      paging.release()
+      await finish.promise
+    }
+    return scan(key, q)
+  })
   const { session: s } = await f.open()
   cleanup.push(() => s.close())
+  await paging.promise
+  try {
+    await s.append([s.ev('inbox', row!.data, { register: 'inbox' })])
+    await s.enqueue('next-step', prompt('genuinely new at cut'))
+    expect(s.admittedInputStamp).toBe(0)
+    expect(() => s.contextWriter.issue({} as never, {} as never, 'early')).toThrow('inbox history')
+  } finally {
+    finish.release()
+  }
+  await admissionHistoryReady(s)
+  expect(s.admittedInputStamp).toBe(1)
   // Resume this still-open op, then register a new background ticket.
   await s.run({ until: 'turn-end', signal: new AbortController().signal })
   await s.enqueue('next-turn', prompt('next'))
@@ -175,6 +249,80 @@ it('carries the threshold decision through the durable transition for the null-p
   expect(noRange).toHaveBeenCalledOnce()
   expect(threshold).toHaveBeenCalledTimes(1)
 })
+
+it.each(['enqueue', 'abort', 'timeout', 'complete'] as const)(
+  'ends a strict foreground count on %s without background work',
+  async (mode) => {
+    const f = await fixture()
+    const entered = barrier(),
+      response = barrier()
+    const logs = vi.spyOn(f.s.d.logger, 'debug')
+    let now = 10
+    const monotonic =
+      mode === 'complete' ? vi.spyOn(performance, 'now').mockImplementation(() => now) : undefined
+    f.count.mockImplementation(async (wire) => {
+      entered.release()
+      await response.promise
+      return { source: 'provider', boundHash: wire.derivedHash, tokens: 3 }
+    })
+    if (mode === 'timeout') vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const checkpoint = checkpointRoutine(f.s)
+      const settled = checkpoint.then(
+        (x) => x.phase,
+        () => 'refused',
+      )
+      await entered.promise
+      const blockedAt = performance.now()
+      if (mode === 'enqueue') await f.s.enqueue('next-step', prompt('during slow count'))
+      if (mode === 'abort') f.s.ac.abort()
+      if (mode === 'timeout') await vi.advanceTimersByTimeAsync(5001)
+      if (mode === 'complete') {
+        now += 125
+        response.release()
+      }
+      expect(await settled).toBe(
+        { enqueue: 'checkpoint', abort: 'terminal', timeout: 'refused', complete: 'inference' }[mode],
+      )
+      const spans = logs.mock.calls
+        .filter(([name]) => name === 'compaction stage')
+        .map(([, d]) => d as { stage: string; edge: string; spanId: string; monotonicMs: number })
+        .filter((d) => d.stage === 'measure')
+      expect(spans.map((d) => d.edge)).toEqual(['start', 'end'])
+      expect(spans[0]).toMatchObject({
+        spanId: spans[1]!.spanId,
+        sessionKey: f.s.key,
+        lane: f.s.lane,
+        turn: 2,
+      })
+      expect(spans[0]!.monotonicMs).toBeLessThanOrEqual(blockedAt)
+      expect(spans[1]!.monotonicMs).toBeGreaterThanOrEqual(blockedAt)
+      if (mode === 'complete') expect(spans[1]!.monotonicMs - spans[0]!.monotonicMs).toBe(125)
+      expect(f.policy.jobState).toBe('idle')
+    } finally {
+      response.release()
+      monotonic?.mockRestore()
+      vi.useRealTimers()
+    }
+  },
+)
+
+it.each([true, false])(
+  'claims steer B immediately only when admitted after the checkpoint claim (%s)',
+  async (fresh) => {
+    const f = await fixture()
+    await f.s.enqueue('next-step', prompt('steer A'))
+    if (!fresh) await f.s.enqueue('next-step', prompt('steer B'))
+    await checkpointRoutine(f.s)
+    if (fresh) {
+      await f.s.enqueue('next-step', prompt('steer B'))
+      expect(await checkpointRoutine(f.s)).toEqual({ phase: 'checkpoint' })
+      expect(JSON.stringify(f.s.surface())).toContain('steer B')
+    }
+    expect(await checkpointRoutine(f.s)).toEqual({ phase: 'inference' })
+    expect(JSON.stringify(f.s.latest('inbox')).includes('steer B')).toBe(!fresh)
+  },
+)
 
 it('returns to a claimable checkpoint when steer B arrives after claiming steer A', async () => {
   const f = await fixture({ material: 'A previously completed finding. '.repeat(200) })

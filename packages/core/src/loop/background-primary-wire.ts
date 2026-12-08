@@ -1,10 +1,12 @@
 import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
 import { CoreError } from '@agnes/core-common/types'
+import { withTimeout } from '@agnes/core-effects/effects/wrap'
 import type { RequestBody } from '@agnes/protocol'
 import { resolveModel } from '../execution/turn/inference.js'
 import type { ContextHistory } from '../request/context-history.js'
 import { bindWire } from '../request/context-send.js'
 import { contextConfigHash } from '../step/context-writer.js'
+import { observeAdmittedInput } from '../step/inbox.js'
 import type { SessionImpl } from '../step/session.js'
 import { sessionIdentity } from './scope.js'
 
@@ -18,6 +20,7 @@ export async function measurePrimaryWire(
   window: number,
   reserve: number,
 ) {
+  measured.delete(sessionIdentity(s))
   const hash = sha256Hex(canonicalJson(wire))
   const config = contextConfigHash(s)
   const tail = s.surface()
@@ -59,24 +62,46 @@ export async function measurePrimaryWire(
   check(wire)
   bindWire(wire, history, () => check(wire))
   const completed = [...s.state.completedTurns.values()].some((t) => t.lane === s.lane)
-  const count = completed ? await s.d.provider.count?.(wire, { signal }) : undefined
-  check(wire)
+  const controller = new AbortController()
+  const stop = () => controller.abort()
+  const off = observeAdmittedInput(s, stop)
+  const cancel = s.onCancelled(stop)
+  const counting = AbortSignal.any([signal, controller.signal])
   let input: number
-  if (count && count.source !== 'unsupported') {
-    if (count.boundHash !== wire.derivedHash || !Number.isSafeInteger(count.tokens) || count.tokens < 0)
-      throw new CoreError('E_ENVELOPE', 'invalid strict primary count')
-    input = count.tokens
-  } else {
-    if (
-      wire.payload !== undefined ||
-      wire.messages.some((m) => m.content.some((b) => b.type !== 'text' && b.type !== 'thinking'))
-    )
-      throw new CoreError('E_BUDGET', 'primary media has no verified input bound')
-    input = new TextEncoder().encode(
-      JSON.stringify({ system: wire.system, tools: wire.tools, messages: wire.messages }),
-    ).byteLength
+  try {
+    const count =
+      completed && s.d.provider.count
+        ? await withTimeout(
+            s.d.provider.count(wire, { signal: counting }),
+            5000,
+            'strict primary count',
+            counting,
+          )
+        : undefined
+    check(wire)
+    if (count && count.source !== 'unsupported') {
+      if (
+        (count.source !== 'provider' && count.source !== 'local-tokenizer') ||
+        count.boundHash !== wire.derivedHash ||
+        !Number.isSafeInteger(count.tokens) ||
+        count.tokens <= 0
+      )
+        throw new CoreError('E_ENVELOPE', 'invalid strict primary count')
+      input = count.tokens
+    } else {
+      const bound = s.d.provider.localBounds?.(wire)?.inputTokens
+      input = bound !== undefined && Number.isSafeInteger(bound) && bound > 0 ? bound : Infinity
+    }
+  } finally {
+    off()
+    cancel()
+    controller.abort()
   }
-  measured.set(sessionIdentity(s), { check, history, fits: input <= window - reserve })
+  measured.set(sessionIdentity(s), {
+    check,
+    history,
+    fits: Number.isFinite(input) && Number.isSafeInteger(window) && reserve >= 0 && input <= window - reserve,
+  })
   return { input, window, reserve }
 }
 
@@ -84,7 +109,11 @@ export async function measurePrimaryWire(
 export function bindStrictPrimaryWire(s: SessionImpl, actual: RequestBody) {
   const measurement = measured.get(sessionIdentity(s))
   if (!measurement || !measurement.fits) throw new CoreError('E_BUDGET', 'strict primary admission required')
-  const check = () => measurement.check(actual)
+  const check = () => {
+    if (measured.get(sessionIdentity(s)) !== measurement)
+      throw new CoreError('E_CAS', 'primary measurement superseded')
+    measurement.check(actual)
+  }
   check()
   bindWire(actual, measurement.history, check)
 }

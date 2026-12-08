@@ -1,21 +1,25 @@
 import { chargeToMicrocredits } from '@agnes/core-child-control/child/credits'
 import { hasDurableReservations } from '@agnes/core-child-control/child/store'
-import type { CompactionTicket, DiscardReason, MissReason } from '@agnes/core-common/context-pipeline'
+import type { CompactionTicket, MissReason } from '@agnes/core-common/context-pipeline'
 import { isDiscardReason, parseTicketId, ticketId } from '@agnes/core-common/context-pipeline'
+import { sha256Hex } from '@agnes/core-common/request/hash'
 import type { EventInput } from '@agnes/core-common/types'
 import { CoreError, type Event } from '@agnes/core-common/types'
 import { scanPages } from '@agnes/core-ledger/log/scan-pages'
+import { recordCostRow } from '@agnes/core-ledger/project/usage'
 import type { ToolResult } from '@agnes/extension-api'
 import type { CostLedger } from '@agnes/extension-api/seams'
+import { type CatalogPricing, catalogCredits, type TokenCounts } from '@agnes/protocol'
 import { excludedAttempts, NOT_SENT } from '../orchestrator/context-paid-attempt.js'
 import type { SessionImpl } from '../step/session.js'
+import type { TicketDisposition } from './background-compaction-policy.js'
 import { namespacedInvocationId } from './scoped-side-call.js'
 
-export async function claimedCompaction(s: SessionImpl, trigger: number) {
+export async function claimedCompaction(s: SessionImpl, trigger: number, fromSeq = trigger) {
   for await (const rows of scanPages((q) => s.scan(q), {
     lane: s.lane,
     type: 'x/core/compaction-takeover',
-    fromSeq: trigger,
+    fromSeq,
     toSeq: s.lastSeq,
   })) {
     if (
@@ -47,6 +51,14 @@ async function paidRows(
       if (row.origin === 'system' && row.trust === 'trusted' && (!select || select(row))) rows.push(row)
   }
   return rows
+}
+
+function costRows(rows: Event[]) {
+  const seen = new Map<string, number>()
+  return rows.filter((row) => {
+    if (row.type !== 'cost/ledger') return false
+    return recordCostRow(row.data as CostLedger, row.seq, seen) !== undefined
+  })
 }
 
 type PaidRow = { effectId: string; attemptId: string; logicalId: string; ordinal: number }
@@ -104,8 +116,7 @@ export async function speculativeSpend(
     const prior = attempts.filter((r) => (r.data as PaidRow).logicalId === logicalId)
     const costs = new Map<string, number>()
     const owners = new Map<number, string>()
-    for (const row of rows) {
-      if (row.type !== 'cost/ledger') continue
+    for (const row of costRows(rows)) {
       const d = row.data as CostLedger
       if (d.adjustment) {
         const id = owners.get(d.adjustment.of)
@@ -144,6 +155,9 @@ const spoolOwner = (ticket: ReceiptOwner) => JSON.stringify([ticket.session, tic
 function spool(s: SessionImpl) {
   return s.d.sideCallQuota as SessionImpl['d']['sideCallQuota'] & Partial<ReceiptSpool>
 }
+function spoolKey(row: PaidRow & { buckets?: TokenCounts }) {
+  return row.buckets ? JSON.stringify(['observed-buckets', row.attemptId]) : row.attemptId
+}
 export function keepRawReceipt(
   s: SessionImpl,
   ticket: ReceiptOwner,
@@ -158,8 +172,15 @@ export function keepRawReceipt(
       seg.attemptIds.includes(d.attemptId) &&
       accounted(row, d)
     )
-      spool(s)?.keepReceipt?.(spoolOwner(ticket), seg.effectId, d.attemptId, JSON.stringify(d))
+      spool(s)?.keepReceipt?.(spoolOwner(ticket), seg.effectId, spoolKey(d), JSON.stringify(d))
   }
+}
+export function scheduleReceiptReplay(s: SessionImpl) {
+  if (!s.d.log.contextIdentity || !spool(s)?.readReceipts || !s.lastSeq) return
+  const cut = s.lastSeq
+  const work = s.d.log.fullVerified().then(() => recoverSummaryReceipts(s, cut))
+  s.receiptReplay = work
+  void work.catch((error) => s.d.logger.warn('summary receipt replay failed', { error: String(error) }))
 }
 export const summaryCaller = 'core:compaction'
 export interface SegmentReceipt {
@@ -180,12 +201,12 @@ export async function recoverSummaryReceipts(s: SessionImpl, cut: number) {
   const incarnation = s.d.log.contextIdentity!.incarnation
   const rows = await paidRows(s, ['x/core/side-call-intent', DISPOSITION, TICKET_AUDIT, 'turn/end'], cut)
   const pending = new Map<string, { ticket: ReceiptOwner; segment: SegmentReceipt; intentSeq: number }>()
-  const settled = new Map<string, { reason: DiscardReason | 'adopted'; credits: number; completed: number }>()
-  const final = new Map<string, { reason: DiscardReason | 'adopted'; completed: number }>()
-  const disposition = new Map<string, { reason: DiscardReason | 'adopted'; completed: number }>()
+  const settled = new Map<string, { reason: TicketDisposition; credits: number; completed: number }>()
+  const final = new Map<string, { reason: TicketDisposition; completed: number }>()
+  const disposition = new Map<string, { reason: TicketDisposition; completed: number }>()
   let completed = 0
   let unknown = false
-  function settle(id: string, reason: DiscardReason | 'adopted', credits: number | null) {
+  function settle(id: string, reason: TicketDisposition, credits: number | null) {
     unknown ||= credits === null
     settled.set(id, { reason, credits: (settled.get(id)?.credits ?? 0) + (credits ?? 0), completed })
   }
@@ -226,14 +247,14 @@ export async function recoverSummaryReceipts(s: SessionImpl, cut: number) {
     if (row.type === TICKET_AUDIT) {
       const d = row.data as {
         ticketId: string
-        reason: DiscardReason | 'adopted'
+        reason: TicketDisposition
         completed: number
         incarnation: string
       }
       if (
         d.incarnation !== incarnation ||
         !parseTicketId(d.ticketId) ||
-        (d.reason !== 'adopted' && !isDiscardReason(d.reason)) ||
+        (d.reason !== 'busy' && d.reason !== 'adopted' && !isDiscardReason(d.reason)) ||
         !Number.isSafeInteger(d.completed) ||
         d.completed < 0 ||
         d.completed > completed
@@ -247,7 +268,7 @@ export async function recoverSummaryReceipts(s: SessionImpl, cut: number) {
       effectId: string
       logicalId: string
       requestHash: string
-      reason: DiscardReason | 'adopted'
+      reason: TicketDisposition
       credits: number | null
     }
     const receipt = pending.get(d.effectId)
@@ -257,7 +278,7 @@ export async function recoverSummaryReceipts(s: SessionImpl, cut: number) {
       receipt.ticket.logicalId !== d.logicalId ||
       receipt.segment.requestHash !== d.requestHash ||
       !row.sourceEventSeqs?.includes(receipt.intentSeq) ||
-      (d.reason !== 'adopted' && !isDiscardReason(d.reason)) ||
+      (d.reason !== 'busy' && d.reason !== 'adopted' && !isDiscardReason(d.reason)) ||
       (d.credits !== null && (!Number.isFinite(d.credits) || d.credits < 0))
     )
       throw new CoreError('E_RELATION', 'unbound recovered compaction disposition')
@@ -310,15 +331,57 @@ function supplementalUsage(rows: Event[], attempts: Event[], raw: readonly Event
     )
     if (identities.size > 1)
       throw new CoreError('E_RELATION', 'conflicting original physical summary evidence')
-    if (!prior.length && fresh[0]) supplemental.push({ ...fresh[0], sourceEventSeqs: [attempt.seq] })
+    const split = observed.filter((u) => (u.data as RawUsage).buckets !== undefined)
+    if (
+      new Set(
+        split.map((u) =>
+          JSON.stringify((u.data as RawUsage).buckets, ['input', 'output', 'cacheRead', 'cacheWrite']),
+        ),
+      ).size > 1
+    )
+      throw new CoreError('E_RELATION', 'conflicting physical usage buckets')
+    const richer = fresh.find((u) => (u.data as RawUsage).buckets)
+    const add = !prior.length
+      ? (richer ?? fresh[0])
+      : !prior.some((u) => (u.data as RawUsage).buckets) && richer
+    if (add) supplemental.push({ ...add, sourceEventSeqs: [attempt.seq] })
   }
   return supplemental
+}
+
+type RawUsage = { inputTotal: number; output: number; buckets?: TokenCounts }
+
+function priceObserved(pricing: CatalogPricing | undefined, u: RawUsage) {
+  if (
+    pricing?.unit !== 'USD/1M tokens' ||
+    pricing.rounding !== 'nearest-microcredit' ||
+    !Number.isFinite(pricing.creditsPerUsd) ||
+    pricing.creditsPerUsd <= 0
+  )
+    return NaN
+  const rates = pricing.rates
+  if (
+    !rates ||
+    [rates.input, rates.output, rates.cacheRead, rates.cacheWrite].some((r) => !Number.isFinite(r) || r < 0)
+  )
+    return NaN
+  const buckets = u.buckets ?? { input: u.inputTotal, output: u.output, cacheRead: 0, cacheWrite: 0 }
+  if (!u.buckets && (rates.input !== rates.cacheRead || rates.input !== rates.cacheWrite)) return NaN
+  if (
+    [buckets.input, buckets.output, buckets.cacheRead, buckets.cacheWrite].some(
+      (n) => !Number.isSafeInteger(n) || n < 0,
+    ) ||
+    buckets.input + buckets.cacheRead + buckets.cacheWrite !== u.inputTotal ||
+    buckets.output !== u.output
+  )
+    return NaN
+  return catalogCredits(rates, buckets, pricing.creditsPerUsd)
 }
 
 function receiptCost(rows: Event[], extra: EventInput[], attempts: Event[], effectId: string) {
   const excluded = excludedAttempts(rows)
   const possible = attempts.filter((r) => !excluded.has(r.seq))
-  const costs = rows.filter((r) => r.type === 'cost/ledger')
+  const costs = costRows(rows)
   const original = costs.find(
     (r) => (r.data as CostLedger).effectId === effectId && !(r.data as CostLedger).adjustment,
   )
@@ -331,8 +394,8 @@ function receiptCost(rows: Event[], extra: EventInput[], attempts: Event[], effe
   let credits: number | null = possible.length ? null : 0
   const usage = possible.map(
     (r) =>
-      rows.find((u) => u.seq > r.seq && accounted(u, r.data as PaidRow)) ??
-      extra.find((u) => accounted(u, r.data as PaidRow)),
+      extra.findLast((u) => accounted(u, r.data as PaidRow)) ??
+      rows.findLast((u) => u.seq > r.seq && accounted(u, r.data as PaidRow)),
   )
   if (possible.length && cost && usage.every(Boolean)) {
     if (
@@ -343,17 +406,7 @@ function receiptCost(rows: Event[], extra: EventInput[], attempts: Event[], effe
     else {
       let total = 0
       for (const [i, row] of possible.entries()) {
-        const rates = (
-          row.data as { rates?: { input: number; output: number; cacheRead: number; cacheWrite: number } }
-        ).rates
-        const u = usage[i]!.data as { inputTotal: number; output: number }
-        // The raw adapter supplies an inclusive input total. Only a flat input tariff
-        // prices that total without guessing a cache split.
-        if (!rates || rates.input !== rates.cacheRead || rates.input !== rates.cacheWrite) {
-          total = NaN
-          break
-        }
-        total += (rates.input * u.inputTotal + rates.output * u.output) / 1e6
+        total += priceObserved((row.data as { pricing?: CatalogPricing }).pricing, usage[i]!.data as RawUsage)
       }
       if (Number.isFinite(total) && total >= 0) credits = total
     }
@@ -367,7 +420,7 @@ export async function reconcileCompactionReceipt(
   s: SessionImpl,
   ticket: ReceiptOwner,
   seg: SegmentReceipt,
-  reason: DiscardReason | 'adopted',
+  reason: TicketDisposition,
   raw: readonly EventInput[] = [],
   miss: MissReason = reason === 'adopted' ? 'adopted' : 'stale',
   usageOnly = false,
@@ -456,6 +509,19 @@ export async function reconcileCompactionReceipt(
         extra.push(
           s.ev('cost/ledger', {
             ...cost,
+            effectId:
+              'summary-adjust-' +
+              sha256Hex(
+                JSON.stringify([
+                  seg.effectId,
+                  original.seq,
+                  charged,
+                  credits,
+                  rows.findLast(
+                    (r) => r.type === 'cost/ledger' && (r.data as CostLedger).adjustment?.of === original.seq,
+                  )?.seq ?? 0,
+                ]),
+              ),
             credits,
             adjustment: {
               of: original.seq,
@@ -533,7 +599,7 @@ export async function reconcileCompactionReceipt(
       for (const row of raw) {
         const d = row.data as PaidRow
         if (ids.includes(d.attemptId) && [...rows, ...extra].some((r) => accounted(r, d)))
-          spool(s)?.ackReceipt?.(spoolOwner(ticket), seg.effectId, d.attemptId)
+          spool(s)?.ackReceipt?.(spoolOwner(ticket), seg.effectId, spoolKey(d))
       }
       return { credits }
     } catch (error) {
