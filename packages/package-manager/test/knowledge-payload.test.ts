@@ -120,26 +120,29 @@ it('builds in one step and rebuilds only a missing, stale or out-of-date entry',
   }
 })
 
-it.each(['knowledge', 'lexical-search'])('rebuilds after a file in packages/%s/src changes', async (name) => {
-  const directory = knowledgePayloadSources.find((path) => path.endsWith(join(name, 'src')))!
-  expect(directory).toBeDefined()
-  const file = join(directory, readdirSync(directory).find((entry) => entry.endsWith('.ts'))!)
-  const temporary = mkdtempSync(join(tmpdir(), 'agnes-knowledge-payload-'))
-  const { atime, mtime } = statSync(file)
-  try {
-    cpSync(fileURLToPath(new URL('package.json', payloadUrl)), join(temporary, 'package.json'))
-    await ensureKnowledgePayload(temporary)
-    const entry = join(temporary, 'index.mjs')
-    // An entry newer than every input is kept; the same entry older than the changed file is rebuilt.
-    const later = new Date(Math.ceil(Date.now() / 1000) * 1000 + 60_000)
-    utimesSync(entry, later, later)
-    await ensureKnowledgePayload(temporary)
-    expect(statSync(entry).mtimeMs).toBe(later.getTime())
-    utimesSync(file, atime, new Date(later.getTime() + 60_000))
-    await ensureKnowledgePayload(temporary)
-    expect(statSync(entry).mtimeMs).not.toBe(later.getTime())
-  } finally {
-    utimesSync(file, atime, mtime)
-    rmSync(temporary, { recursive: true, force: true })
-  }
-})
+it.each(['knowledge', 'knowledge-store', 'lexical-search'])(
+  'rebuilds after a file in packages/%s/src changes',
+  async (name) => {
+    const directory = knowledgePayloadSources.find((path) => path.endsWith(join(name, 'src')))!
+    expect(directory).toBeDefined()
+    const file = join(directory, readdirSync(directory).find((entry) => entry.endsWith('.ts'))!)
+    const temporary = mkdtempSync(join(tmpdir(), 'agnes-knowledge-payload-'))
+    const { atime, mtime } = statSync(file)
+    try {
+      cpSync(fileURLToPath(new URL('package.json', payloadUrl)), join(temporary, 'package.json'))
+      await ensureKnowledgePayload(temporary)
+      const entry = join(temporary, 'index.mjs')
+      // An entry newer than every input is kept; the same entry older than the changed file is rebuilt.
+      const later = new Date(Math.ceil(Date.now() / 1000) * 1000 + 60_000)
+      utimesSync(entry, later, later)
+      await ensureKnowledgePayload(temporary)
+      expect(statSync(entry).mtimeMs).toBe(later.getTime())
+      utimesSync(file, atime, new Date(later.getTime() + 60_000))
+      await ensureKnowledgePayload(temporary)
+      expect(statSync(entry).mtimeMs).not.toBe(later.getTime())
+    } finally {
+      utimesSync(file, atime, mtime)
+      rmSync(temporary, { recursive: true, force: true })
+    }
+  },
+)

@@ -350,6 +350,9 @@
       "path": "packages/knowledge"
     },
     {
+      "path": "packages/knowledge/tsconfig.test.json"
+    },
+    {
       "path": "packages/superagent"
     },
     {

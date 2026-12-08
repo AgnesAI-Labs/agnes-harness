@@ -1,5 +1,5 @@
 export { type CiteParts, formatCite, parseCite } from './cite.js'
-export { renderTurns, splitDocument } from './split.js'
+export { normalizeText, renderTurns, sha256, splitDocument } from './split.js'
 export { APPLICATION_ID, openKnowledgeStore, USER_VERSION } from './store.js'
 export {
   type Catalog,

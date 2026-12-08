@@ -1304,6 +1304,9 @@ importers:
       '@agnes/extension-api':
         specifier: workspace:*
         version: link:../extension-api
+      '@agnes/knowledge-store':
+        specifier: workspace:*
+        version: link:../knowledge-store
       '@agnes/lexical-search':
         specifier: workspace:*
         version: link:../lexical-search

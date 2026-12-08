@@ -398,6 +398,7 @@
   "@agnes/judgment-ui": ["@agnes/web-client", "@agnes/web-ui"],
   "@agnes/knowledge": [
     "@agnes/extension-api",
+    "@agnes/knowledge-store",
     "@agnes/lexical-search",
     "@agnes/plugin-runtime",
     "@agnes/protocol"
