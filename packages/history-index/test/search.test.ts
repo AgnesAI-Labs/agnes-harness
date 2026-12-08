@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } fr
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { lastRebuild } from '@agnes/lexical-search'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { searchHistoryDirectory } from '../src/directory.js'
 import { HistoryIndexError } from '../src/errors.js'
@@ -285,12 +286,13 @@ describe('history index', () => {
     ).toEqual([['peer', 2]])
   })
 
-  it('creates the v4 schema: indexed tails, parent index and external-content FTS', () => {
+  it('creates the v5 schema: indexed tails, parent index, external-content FTS and a porter English table', () => {
     const { dir, index } = openSeed()
     index.close()
     const db = new DatabaseSync(join(dir, 'history-index.db'), { readOnly: true })
     try {
-      expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 4 })
+      expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 5 })
+      expect(db.prepare('PRAGMA application_id').get()).toEqual({ application_id: 1095190617 })
       expect(
         db
           .prepare(`SELECT type, name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name`)
@@ -305,6 +307,11 @@ describe('history index', () => {
         { type: 'table', name: 'docs_cjk_data' },
         { type: 'table', name: 'docs_cjk_docsize' },
         { type: 'table', name: 'docs_cjk_idx' },
+        { type: 'table', name: 'docs_en' },
+        { type: 'table', name: 'docs_en_config' },
+        { type: 'table', name: 'docs_en_data' },
+        { type: 'table', name: 'docs_en_docsize' },
+        { type: 'table', name: 'docs_en_idx' },
         { type: 'table', name: 'docs_fts' },
         { type: 'table', name: 'docs_fts_config' },
         { type: 'table', name: 'docs_fts_data' },
@@ -337,6 +344,11 @@ describe('history index', () => {
       const fts = db.prepare(`SELECT sql FROM sqlite_master WHERE name = 'docs_fts'`).get() as { sql: string }
       expect(fts.sql).toMatch(/content\s*=\s*'docs'/)
       expect(fts.sql).toMatch(/content_rowid\s*=\s*'rowid'/)
+      const en = db.prepare(`SELECT sql FROM sqlite_master WHERE name = 'docs_en'`).get() as { sql: string }
+      expect(en.sql).toMatch(/porter/)
+      expect(en.sql).toMatch(/content\s*=\s*'docs'/)
+      expect(en.sql).toMatch(/content_rowid\s*=\s*'rowid'/)
+      expect(lastRebuild(db)).toEqual({ reason: 'new', at: expect.any(String) })
       expect(
         db
           .prepare(
@@ -352,25 +364,92 @@ describe('history index', () => {
     }
   })
 
-  it('drops a v2 index with a readers table and recreates it at v4', () => {
+  it.each([2, 3, 4])(
+    'drops a legacy v%i index and recreates it at v5 with a schema rebuild record',
+    (version) => {
+      const dir = tempDir()
+      const path = join(dir, 'history-index.db')
+      const old = new DatabaseSync(path)
+      old.exec('PRAGMA application_id = 1095190616') // 0x41474858
+      old.exec(`PRAGMA user_version = ${version}`)
+      old.exec(
+        'CREATE TABLE readers (session_id TEXT NOT NULL, principal TEXT NOT NULL, PRIMARY KEY (session_id, principal))',
+      )
+      old.close()
+      const index = openHistoryIndex(path)
+      indexes.push(index)
+      index.close()
+      const db = new DatabaseSync(path, { readOnly: true })
+      try {
+        expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 5 })
+        expect(db.prepare(`SELECT name FROM sqlite_master WHERE name = 'readers'`).get()).toBeUndefined()
+        expect(lastRebuild(db)).toEqual({ reason: 'schema', from: String(version), at: expect.any(String) })
+      } finally {
+        db.close()
+      }
+    },
+  )
+
+  it('rolls back an interrupted upgrade and keeps the legacy index', () => {
     const dir = tempDir()
     const path = join(dir, 'history-index.db')
     const old = new DatabaseSync(path)
     old.exec('PRAGMA application_id = 1095190616') // 0x41474858
-    old.exec('PRAGMA user_version = 2')
-    old.exec(
-      'CREATE TABLE readers (session_id TEXT NOT NULL, principal TEXT NOT NULL, PRIMARY KEY (session_id, principal))',
-    )
+    old.exec('PRAGMA user_version = 4')
+    old.exec('CREATE TABLE sessions (session_id TEXT PRIMARY KEY, title TEXT NOT NULL)')
+    old.exec('CREATE TABLE docs (rowid INTEGER PRIMARY KEY, session_id TEXT NOT NULL, text TEXT NOT NULL)')
+    old.exec(`INSERT INTO sessions VALUES ('kept', 'Kept title')`)
+    old.exec(`INSERT INTO docs (session_id, text) VALUES ('kept', 'kept text')`)
+    // The last table the upgrade drops is a view here, so DROP TABLE fails after the others are gone.
+    old.exec('CREATE VIEW meta AS SELECT session_id AS key, title AS value FROM sessions')
     old.close()
-    const index = openHistoryIndex(path)
-    indexes.push(index)
-    index.close()
+    expect(() => openHistoryIndex(path)).toThrowError(expect.objectContaining({ code: 'INDEX' }))
     const db = new DatabaseSync(path, { readOnly: true })
     try {
+      expect(db.prepare('PRAGMA application_id').get()).toEqual({ application_id: 1095190616 })
       expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 4 })
-      expect(db.prepare(`SELECT name FROM sqlite_master WHERE name = 'readers'`).get()).toBeUndefined()
+      expect(
+        db
+          .prepare(`SELECT type, name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name`)
+          .all(),
+      ).toEqual([
+        { type: 'table', name: 'docs' },
+        { type: 'table', name: 'sessions' },
+        { type: 'view', name: 'meta' },
+      ])
+      expect(db.prepare('SELECT session_id, title FROM sessions').all()).toEqual([
+        { session_id: 'kept', title: 'Kept title' },
+      ])
+      expect(db.prepare('SELECT session_id, text FROM docs').all()).toEqual([
+        { session_id: 'kept', text: 'kept text' },
+      ])
     } finally {
       db.close()
+    }
+  })
+
+  it('refuses an index with the current application id but another version, and a foreign file with tables', () => {
+    for (const [applicationId, version] of [
+      [0x41474859, 6],
+      [0, 0],
+    ] as const) {
+      const dir = tempDir()
+      const path = join(dir, 'history-index.db')
+      const file = new DatabaseSync(path)
+      file.exec(`PRAGMA application_id = ${applicationId}`)
+      file.exec(`PRAGMA user_version = ${version}`)
+      file.exec(`CREATE TABLE notes (body TEXT)`)
+      file.exec(`INSERT INTO notes VALUES ('keep me')`)
+      file.close()
+      expect(() => openHistoryIndex(path)).toThrowError(expect.objectContaining({ code: 'INDEX' }))
+      const db = new DatabaseSync(path, { readOnly: true })
+      try {
+        expect(db.prepare('PRAGMA application_id').get()).toEqual({ application_id: applicationId })
+        expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: version })
+        expect(db.prepare('SELECT body FROM notes').all()).toEqual([{ body: 'keep me' }])
+      } finally {
+        db.close()
+      }
     }
   })
 

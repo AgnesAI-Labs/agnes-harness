@@ -14,9 +14,11 @@ import {
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { lastRebuild } from '@agnes/lexical-search'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import * as ledgerSource from '../src/ledger.js'
 import { sourceStamp } from '../src/ledger.js'
+import { upgradeSchema } from '../src/schema.js'
 import { type HistoryIndex, openHistoryIndex } from '../src/store.js'
 import { syncLedger } from '../src/sync.js'
 
@@ -149,11 +151,12 @@ function open(path: string): HistoryIndex {
   return index
 }
 
-/** Everything a search can see, plus a check that the FTS index matches its content table. */
+/** Everything a search can see, plus a check that both FTS indexes match their content table. */
 function dump(path: string) {
   const db = new DatabaseSync(path)
   try {
     db.exec(`INSERT INTO docs_fts(docs_fts, rank) VALUES ('integrity-check', 1)`)
+    db.exec(`INSERT INTO docs_en(docs_en, rank) VALUES ('integrity-check', 1)`)
     return {
       sessions: db
         .prepare(
@@ -298,6 +301,8 @@ describe('incremental history sync', () => {
     using db = new DatabaseSync(path)
     db.exec("DROP TABLE docs_cjk; DELETE FROM meta WHERE key LIKE 'cjk_%'")
     const index = open(path)
+    // Without a recorded tokenizer version there is no old tokenizer to name: the record stays as built.
+    expect(lastRebuild(db)).toEqual({ reason: 'new', at: expect.any(String) })
     const request = {
       kind: 'recall' as const,
       access: { kind: 'local' as const, principal: '' },
@@ -335,7 +340,35 @@ describe('incremental history sync', () => {
     expect(index.query(request).partial).toBe(true)
     expect(index.query({ ...request, query: '高原' }).items).toEqual([])
     expect(dump(path)).toEqual(current)
-    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 4 })
+    expect(lastRebuild(db)).toEqual({ reason: 'tokenizer', from: 'previous-ICU', at: expect.any(String) })
+    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 5 })
+    book.close()
+  })
+
+  it('lets a second connection that read the legacy version skip the upgrade another one finished', () => {
+    const dir = tempDir()
+    const book = ledger(dir)
+    book.session('a')
+    book.say('a', 'alpha bridge repair')
+    book.session('b')
+    book.say('b', 'kestrel nest survey')
+    const path = join(dir, 'history-index.db')
+    const legacy = new DatabaseSync(path)
+    legacy.exec('PRAGMA application_id = 1095190616') // 0x41474858
+    legacy.exec('PRAGMA user_version = 4')
+    legacy.exec('CREATE TABLE readers (session_id TEXT NOT NULL, principal TEXT NOT NULL)')
+    legacy.close()
+    const index = open(path)
+    expect(index.sync(dir).synced).toBe(true)
+    // As if this connection had read version 4 before the first one upgraded: it re-reads inside its
+    // own write transaction and finds version 5.
+    using late = new DatabaseSync(path)
+    late.exec('PRAGMA busy_timeout = 2000')
+    upgradeSchema(late)
+    expect(late.prepare('PRAGMA user_version').get()).toEqual({ user_version: 5 })
+    expect(dump(path).docs.length).toBeGreaterThan(0)
+    expectFresh(dir, path)
+    expect(lastRebuild(late)).toEqual({ reason: 'schema', from: '4', at: expect.any(String) })
     book.close()
   })
 

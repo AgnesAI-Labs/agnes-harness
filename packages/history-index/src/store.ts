@@ -1,10 +1,11 @@
 import { chmodSync, existsSync, mkdirSync, realpathSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { backfillCjk, ensureCjk } from './cjk-backfill.js'
+import { backfillCjk } from './cjk-backfill.js'
 import { HistoryIndexError, searchError } from './errors.js'
 import { SourceWatch, sourceStamp } from './ledger.js'
 import { recallEvents } from './recall.js'
+import { prepareSchema } from './schema.js'
 import { syncLedger, TITLE_SEQ } from './sync.js'
 import {
   decodeCursor,
@@ -15,11 +16,6 @@ import {
   type HistoryCursor,
   likeContains,
 } from './text.js'
-
-const APPLICATION_ID = 0x41474858
-// v4 keeps each session's indexed tail, so a search adds only what the ledger appended. Older versions
-// are dropped and indexed again on first use.
-const SCHEMA_VERSION = 4
 
 export type HistoryAccess =
   | { kind: 'caller'; self: string; workspace: string; principal: string }
@@ -118,12 +114,6 @@ function tighten(path: string): void {
   }
 }
 
-function pragmaNumber(db: DatabaseSync, name: 'application_id' | 'user_version'): number {
-  const row = db.prepare(`PRAGMA ${name}`).get() as Record<string, number> | undefined
-  const value = row?.[name]
-  return typeof value === 'number' ? value : Number(value ?? 0)
-}
-
 function pageLimit(value: number | undefined): number {
   if (value === undefined) return 20
   if (!Number.isSafeInteger(value) || value < 1 || value > HISTORY_PAGE_MAX)
@@ -146,62 +136,7 @@ export function openHistoryIndex(indexPath: string): HistoryIndex {
   const db = new DatabaseSync(indexPath)
   try {
     tighten(indexPath)
-    db.exec('PRAGMA journal_mode = WAL')
-    db.exec('PRAGMA synchronous = NORMAL')
-    db.exec('PRAGMA busy_timeout = 2000')
-    db.exec('PRAGMA journal_size_limit = 4194304')
-    const applicationId = pragmaNumber(db, 'application_id')
-    const version = pragmaNumber(db, 'user_version')
-    const tables = db.prepare(`SELECT count(*) AS n FROM sqlite_master WHERE type = 'table'`).get() as {
-      n: number
-    }
-    if (applicationId !== APPLICATION_ID && (applicationId !== 0 || tables.n > 0))
-      throw new HistoryIndexError('INDEX')
-    if (applicationId === APPLICATION_ID && version !== SCHEMA_VERSION) {
-      db.exec('DROP TABLE IF EXISTS docs_cjk')
-      db.exec('DROP TABLE IF EXISTS docs_fts')
-      db.exec('DROP TABLE IF EXISTS docs')
-      db.exec('DROP TABLE IF EXISTS readers')
-      db.exec('DROP TABLE IF EXISTS sessions')
-      db.exec('DROP TABLE IF EXISTS meta')
-    }
-    db.exec(`PRAGMA application_id = ${APPLICATION_ID}`)
-    db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`)
-    db.exec(`CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`)
-    db.exec(`CREATE TABLE IF NOT EXISTS sessions (
-      session_id TEXT PRIMARY KEY,
-      workspace TEXT NOT NULL,
-      title TEXT NOT NULL,
-      created_at TEXT NOT NULL,
-      parent_id TEXT,
-      principal TEXT,
-      indexed_seq INTEGER NOT NULL DEFAULT 0,
-      indexed_id TEXT,
-      first_ts TEXT,
-      generated_title TEXT,
-      prompt TEXT
-    )`)
-    db.exec('CREATE INDEX IF NOT EXISTS sessions_workspace ON sessions(workspace)')
-    db.exec('CREATE INDEX IF NOT EXISTS sessions_parent ON sessions(parent_id, session_id)')
-    db.exec(`CREATE TABLE IF NOT EXISTS docs (
-      rowid INTEGER PRIMARY KEY,
-      session_id TEXT NOT NULL,
-      seq INTEGER NOT NULL,
-      ts TEXT NOT NULL,
-      type TEXT NOT NULL,
-      text TEXT NOT NULL,
-      body TEXT NOT NULL,
-      sources TEXT NOT NULL,
-      truncated INTEGER NOT NULL DEFAULT 0,
-      UNIQUE(session_id, seq)
-    )`)
-    db.exec(`CREATE VIRTUAL TABLE IF NOT EXISTS docs_fts USING fts5(
-      text,
-      content = 'docs',
-      content_rowid = 'rowid',
-      tokenize = 'unicode61'
-    )`)
-    ensureCjk(db)
+    prepareSchema(db)
     return new HistoryIndex(db, indexPath)
   } catch (error) {
     db.close()
