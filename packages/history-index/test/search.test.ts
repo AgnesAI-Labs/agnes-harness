@@ -261,9 +261,19 @@ describe('history index', () => {
         )
       put('readerless', 2, 'follow-up appointment confirmed')
       put('peer', 2, `schedule solar upgrade ${'细节。'.repeat(70)}我们使用Kubernetes部署应用`)
+      put('peer', 3, 'We deployed the new caching layer; cache entries expire hourly')
+      put('readerless', 3, '我们准备deploy应用')
       ledger.close()
     })
     const base = { access, title: '', workspace: '', sessionId: '', omitSelf: true }
+    const recalled = (query: string) =>
+      index.query({ ...base, kind: 'recall', query }).items.map((item) => [item.sessionId, item.seq])
+    // Word forms through the porter table.
+    for (const query of ['deploys', 'deploying', 'caches', 'entry'])
+      expect(recalled(query)).toContainEqual(['peer', 3])
+    // English glued to Han is one unicode61 token; the CJK channel's inflections still reach it.
+    for (const query of ['deploying', 'deploys', 'deployed'])
+      expect(recalled(query)).toContainEqual(['readerless', 3])
     expect(index.query({ ...base, kind: 'search', query: 'appointments' }).items).toEqual([])
     expect(
       index
@@ -284,6 +294,53 @@ describe('history index', () => {
         .query({ ...base, kind: 'recall', query: 'upgrading' })
         .items.map((item) => [item.sessionId, item.seq]),
     ).toEqual([['peer', 2]])
+  })
+
+  it('recalls a single Han character only from events the caller may see', () => {
+    const say = (dir: string, events: Array<[string, number, string]>) => {
+      const ledger = new DatabaseSync(join(dir, 'sessions.db'))
+      const ins = ledger.prepare(
+        `INSERT INTO events (session_key, seq, ts, id, type, origin, trust, source_event_seqs, data)
+         VALUES (?, ?, '2026-01-02T00:00:00Z', ?, 'user/message', 'user', 'untrusted', NULL, ?)`,
+      )
+      for (const [sid, seq, text] of events)
+        ins.run(sid, seq, `${sid}:${seq}`, JSON.stringify({ content: [{ type: 'text', text }] }))
+      ledger.close()
+    }
+    const { dir, index, access } = openSeed((dir) =>
+      say(dir, [
+        ['peer', 2, '把他踢出群聊'],
+        ['peer', 3, '踢 一下'],
+        ['readerless', 2, '审批后再踢'],
+        ['away', 2, '踢 批 另一个工作区'],
+        ['self', 4, '踢 批 自己'],
+      ]),
+    )
+    // Indexed later, so these come first in the channel's newest-first order: they would fill its limit
+    // if it were applied before the visibility filter.
+    say(
+      dir,
+      Array.from(
+        { length: 500 },
+        (_, n) => ['other-owner', n + 2, `踢 批 别人 ${n}`] as [string, number, string],
+      ),
+    )
+    index.sync(dir)
+    const base = { access, kind: 'recall' as const, title: '', workspace: '', sessionId: '', omitSelf: true }
+    expect(index.query({ ...base, query: '踢' }).items).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ sessionId: 'peer', seq: 2, snippet: expect.stringContaining('踢出') }),
+      ]),
+    )
+    const both = index.query({ ...base, query: '踢 批', limit: 50 }).items
+    expect(both.map((item) => [item.sessionId, item.seq]).sort()).toEqual([
+      ['peer', 2],
+      ['peer', 3],
+      ['readerless', 2],
+    ])
+    expect(
+      index.query({ ...base, access: { kind: 'local', principal: 'owner-b' }, query: '踢' }).items,
+    ).toHaveLength(20)
   })
 
   it('creates the v5 schema: indexed tails, parent index, external-content FTS and a porter English table', () => {

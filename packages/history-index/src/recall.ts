@@ -75,10 +75,11 @@ export function recallEvents(
   const { words, bigrams, english } = tokenize(request.query)
   const terms = [...words, ...bigrams, ...english]
   type Row = HistoryItem & { id: number; seq: number }
-  const channel = (table: 'docs_fts' | 'docs_cjk', match: string): Row[] => {
+  const columns = 'e.rowid AS id,e.session_id AS sessionId,e.seq,e.ts,e.type,s.title,s.workspace'
+  const channel = (table: 'docs_en' | 'docs_cjk', match: string): Row[] => {
     if (!match) return []
-    const snippet = table === 'docs_fts' ? "snippet(docs_fts,0,'[',']','…',12)" : 'e.text'
-    const sql = `SELECT e.rowid AS id,e.session_id AS sessionId,e.seq,e.ts,e.type,s.title,s.workspace,${snippet} AS snippet
+    const snippet = table === 'docs_en' ? "snippet(docs_en,0,'[',']','…',12)" : 'e.text'
+    const sql = `SELECT ${columns},${snippet} AS snippet
       FROM ${table} JOIN docs e ON e.rowid=${table}.rowid JOIN sessions s ON s.session_id=e.session_id
       WHERE ${table} MATCH ? AND e.seq>=1 AND ${where}
       ORDER BY rank,e.session_id,e.seq LIMIT ?`
@@ -88,13 +89,31 @@ export function recallEvents(
     }
     return rows
   }
-  const en = expandEnglishInflections(query.en)
-  // Reading the generation first pins a WAL snapshot for both channels and the backfill status.
+  // Han characters that form no bigram match the raw text. The LIKE group is parenthesised so its ORs
+  // cannot bypass the visibility filter, which applies before the limit; newest-indexed rows come first.
+  const singles = (chars: string[]): Row[] => {
+    if (!chars.length) return []
+    const sql = `SELECT ${columns},e.text AS snippet
+      FROM docs e JOIN sessions s ON s.session_id=e.session_id
+      WHERE (${chars.map(() => 'e.text LIKE ?').join(' OR ')}) AND e.seq>=1 AND ${where}
+      ORDER BY e.rowid DESC LIMIT ?`
+    const rows = db
+      .prepare(sql)
+      .all(...chars.map((char) => `%${char}%`), ...params, HISTORY_FETCH_CAP + 1) as Row[]
+    for (const row of rows) row.snippet = excerpt(row.snippet, terms)
+    return rows
+  }
+  // Reading the generation first pins a WAL snapshot for every channel and the backfill status.
   db.exec('BEGIN')
   try {
     const generation = readGeneration()
     const ranked = fuse(
-      [channel('docs_fts', en), channel('docs_cjk', [query.cjk, en].filter(Boolean).join(' OR '))],
+      [
+        channel('docs_en', query.en),
+        // The CJK table holds English glued to Han as its own token, without stemming: inflections reach it.
+        channel('docs_cjk', [query.cjk, expandEnglishInflections(query.en)].filter(Boolean).join(' OR ')),
+        singles(query.chars),
+      ],
       (row) => row.id,
     )
     const page = {
