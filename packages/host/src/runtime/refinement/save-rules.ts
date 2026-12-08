@@ -1,5 +1,6 @@
 import { redactEvidence, type WorkspaceSaveRequest } from '@agnes/core'
 import type { SaveRefusal } from '@agnes/host-infrastructure/refinement-registry'
+import { SECRET_LIKE_PATTERN } from '@agnes/protocol'
 
 /** Longest title and content a saved entry may have: what a refinement edit may carry. */
 const MAX_TITLE = 256
@@ -9,11 +10,10 @@ const MAX_EVIDENCE = 64
 const MAX_ID = 128
 
 /**
- * Credentials the file memory provider refuses to store (its `validateContent` check), restated here so
+ * Credentials the file memory provider refuses to store (its `validateContent` check), shared through the protocol so
  * the source rules refuse them before any memory provider is asked, whichever provider is selected.
  */
-export const SECRET_LIKE =
-  /-----BEGIN (?:[A-Z ]+ )?PRIVATE KEY-----|\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|AKIA[A-Z0-9]{16})\b|(?:api[_ -]?key|access[_ -]?token|password|secret)\s*[:=]\s*["']?[^\s"']{8,}/i
+export const SECRET_LIKE = SECRET_LIKE_PATTERN
 
 /** The text a saved memory or prompt entry becomes in workspace memory: its title, a line break, its content. */
 export const paragraphText = (entry: Pick<WorkspaceSaveRequest['entry'], 'title' | 'content'>): string =>
