@@ -296,6 +296,45 @@ describe('history index', () => {
     ).toEqual([['peer', 2]])
   })
 
+  it('gives every recall hit the snippet of its own event', () => {
+    const { index, access } = openSeed((dir) => {
+      const ledger = new DatabaseSync(join(dir, 'sessions.db'))
+      const ins = ledger.prepare(
+        `INSERT INTO events (session_key, seq, ts, id, type, origin, trust, source_event_seqs, data)
+         VALUES (?, ?, ?, ?, 'user/message', 'user', 'untrusted', NULL, ?)`,
+      )
+      const put = (sid: string, seq: number, text: string) =>
+        ins.run(
+          sid,
+          seq,
+          `2026-01-01T00:00:1${seq}Z`,
+          `${sid}:${seq}`,
+          JSON.stringify({ content: [{ type: 'text', text }] }),
+        )
+      put('peer', 2, 'The cache layer expired overnight')
+      put('readerless', 2, 'Caching rules for the gateway')
+      put('peer', 3, '缓存策略需要调整')
+      ledger.close()
+    })
+    const page = index.query({
+      access,
+      kind: 'recall',
+      query: 'caches 缓存',
+      title: '',
+      workspace: '',
+      sessionId: '',
+      omitSelf: true,
+    })
+    const snippets = Object.fromEntries(
+      page.items.map((item) => [`${item.sessionId}:${item.seq}`, item.snippet]),
+    )
+    expect(snippets).toEqual({
+      'peer:2': 'The [cache] layer expired overnight',
+      'readerless:2': '[Caching] rules for the gateway',
+      'peer:3': '缓存策略需要调整',
+    })
+  })
+
   it('recalls a single Han character only from events the caller may see', () => {
     const say = (dir: string, events: Array<[string, number, string]>) => {
       const ledger = new DatabaseSync(join(dir, 'sessions.db'))
