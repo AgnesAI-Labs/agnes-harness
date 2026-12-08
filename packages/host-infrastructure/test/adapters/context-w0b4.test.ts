@@ -3,7 +3,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { defaultIds, SessionLogImpl } from '@agnes/core'
+import type { AuthDep } from '@agnes/core-common/context-pipeline'
 import { createContextAppendAuthority, readContextPrefix } from '@agnes/core-ledger'
+import { prepareIntegrity } from '@agnes/core-ledger/log/integrity'
 import { sha256Hex } from '@agnes/protocol'
 import type { ContextSummaryData, SourceBlock } from '@agnes/protocol/gen/context-pipeline'
 import { afterEach, expect, it } from 'vitest'
@@ -52,19 +54,19 @@ async function fixture() {
   }
   return { log: await open(), open, storage }
 }
-it('publishes only same-commit approved retention during cold verification and resolves it by physical receipt', async () => {
-  const f = await fixture()
-  await f.log.close()
-  const log = await f.open()
+const dep = (session: string, requiredSeq: number): AuthDep => ({
+  origin: { session, incarnation: 'first', lane: 'main' },
+  requiredSeq,
+})
+function retainedReceipt(text: string, deps: AuthDep[], extra: AuthDep[] = []) {
   const result = ev('tool/result', {
     toolUseId: 'use',
-    content: [{ type: 'text', text: 'ok' }],
+    content: [{ type: 'text', text }],
     isError: false,
     authz: { decisionId: 'ok' },
     enforcement: { level: 'full', scope: [] },
   })
-  const deps = [{ origin: { session: 'source', incarnation: 'first', lane: 'main' }, requiredSeq: 3 }]
-  const span = { block: 0, byteBounds: [0, 2] as const, spanSha: sha256Hex('ok'), deps }
+  const span = { block: 0, byteBounds: [0, Buffer.byteLength(text)] as const, spanSha: sha256Hex(text), deps }
   const data = {
     sourceEventId: result.id,
     sourceOffset: -1,
@@ -81,11 +83,20 @@ it('publishes only same-commit approved retention during cold verification and r
       sourceKey: null,
       refresh: null,
       archive: null,
-      deps,
-      evidence: [{ block: 0, bytes: [0, 2], spanSha: span.spanSha }],
+      deps: [...deps, ...extra],
+      evidence: [{ block: 0, bytes: [...span.byteBounds], spanSha: span.spanSha }],
     },
   }
   const retention = ev('x/core/tool-retention', data, { origin: 'system', ignorable: true })
+  return { result, span, data, retention }
+}
+it('publishes only same-commit approved retention during cold verification and resolves it by physical receipt', async () => {
+  const f = await fixture()
+  await f.log.close()
+  const log = await f.open()
+  const deps = [dep('source', 3)]
+  const extra = dep('restricted-retention', 7)
+  const { result, span, data, retention } = retainedReceipt('ok', deps, [extra])
   const ref = ev(
     'x/core/context-ref-batch',
     {
@@ -136,7 +147,7 @@ it('publishes only same-commit approved retention during cold verification and r
   const prefix = await readContextPrefix(f.storage, log.key, 4)
   expect(prefix.contextToolRetention('main', result.id)).toEqual(record)
   expect(prefix.eventApproval(record.origin)).toEqual({ effectId: 'effect', evidence: [span] })
-  expect(prefix.eventDependencies(record.origin)).toEqual(expect.arrayContaining(deps))
+  expect(prefix.eventDependencies(record.origin)).toEqual(expect.arrayContaining([...deps, extra]))
   expect(prefix.eventDependencies({ ...record.origin, incarnation: 'other' })).toBeUndefined()
   await log.append([result])
   expect(log.contextToolRetention('main', result.id)).toBeUndefined()
@@ -168,11 +179,15 @@ it('publishes only same-commit approved retention during cold verification and r
   await expect(readContextPrefix(f.storage, log.key, 5)).rejects.toMatchObject({ code: 'E_LEDGER_INTEGRITY' })
 })
 
-function summaryBatch(source: SourceBlock, ticket: string, issue: boolean) {
+function summaryBatch(source: SourceBlock, ticket: string, issue: boolean, seqs = [2], batch = 1) {
   const replace = ev(
     'assistant/message',
     { content: [{ type: 'text', text: 'rewrite' }], stopReason: 'end_turn' },
-    { origin: 'model', surfaceOp: { op: 'replace', start: 2, end: 2 }, sourceEventSeqs: [2] },
+    {
+      origin: 'model',
+      surfaceOp: { op: 'replace', start: seqs[0]!, end: seqs.at(-1)! },
+      sourceEventSeqs: seqs,
+    },
   )
   const summary: ContextSummaryData['summary'] = {
     schema: 'agh.summary/1',
@@ -182,7 +197,7 @@ function summaryBatch(source: SourceBlock, ticket: string, issue: boolean) {
     coreQuotes: [],
     effects: [],
     modelBlock: { text: 'rewrite [1]', markers: [1], deps: [] },
-    refTable: [{ source: 1, provisionalId: 1, ref: 'r1.1.1' }],
+    refTable: [{ source: 1, provisionalId: 1, ref: `r1.${batch.toString(36)}.1` }],
     coverage: { status: 'complete-for-range', omittedSources: [], gaps: [] },
   }
   const row = ev(
@@ -201,7 +216,7 @@ function summaryBatch(source: SourceBlock, ticket: string, issue: boolean) {
             {
               sourceOffset: -1,
               sourceEventId: row.id,
-              batch: 1,
+              batch,
               entries: [
                 { source: 1, block: source.block, byteBounds: source.bytes, spanSha: source.spanSha },
               ],
@@ -235,7 +250,7 @@ it('binds new and inherited summary references to the original UTF-8 selection a
     block: 0,
     bytes: [1, 7],
     spanSha: sha256Hex('原件'),
-    deps: [],
+    deps: [dep('quoted-source', 3)],
   }
   const opts = { contextAuthority: createContextAppendAuthority(log) }
   for (const wrong of [
@@ -268,7 +283,24 @@ it('binds new and inherited summary references to the original UTF-8 selection a
   await child.append(summaryBatch(src, 'ticket:1', true), {
     contextAuthority: createContextAppendAuthority(child),
   })
-  expect(child.contextRef('main', 'r1.1.1')).toMatchObject({ origin, issuance: { session: 'fork' } })
+  const inherited = child.contextRef('main', 'r1.1.1')!
+  expect(inherited).toMatchObject({ origin, issuance: { session: 'fork' } })
+  expect(inherited.deps).toEqual(expect.arrayContaining(src.deps))
+  const grandchild = await child.forkInto(child.lastSeq, 'grandchild', {
+    actor: user.actor,
+    agnesVersion: 'test',
+    preset: null,
+    resolvedProfileHash: null,
+    writerRunId: 'grandchild',
+    lane: 'main',
+  })
+  cleanup.push(() => grandchild.close())
+  await grandchild.fullVerified()
+  for (const view of [child, grandchild]) {
+    const entry = { ...inherited, viewIncarnation: view.contextIdentity!.incarnation }
+    expect(view.contextRef('main', entry.ref)).toEqual(entry)
+    expect((await readContextPrefix(storage, view.key, view.lastSeq)).ref('main', entry.ref)).toEqual(entry)
+  }
   await log.append(summaryBatch(src, 'ticket:1', true), opts)
   const first = log.contextRef('main', 'r1.1.1')!
   expect(first).toMatchObject({
@@ -280,6 +312,218 @@ it('binds new and inherited summary references to the original UTF-8 selection a
   })
   await log.append(summaryBatch(src, 'ticket:2', false), opts)
   expect((await readContextPrefix(storage, log.key, log.lastSeq)).ref('main', first.ref)).toEqual(first)
+})
+
+it('carries approved and retained receipt restrictions into physical summaries and their original references', async () => {
+  const { storage, log } = await fixture()
+  const approved = dep('approved', 4),
+    retained = dep('retained', 3),
+    quoted = dep('quoted', 5)
+  const { result, span, retention, data } = retainedReceipt('source', [approved], [retained])
+  const intro = ev(
+    'assistant/message',
+    { content: [{ type: 'text', text: 'intro' }], stopReason: 'end_turn' },
+    { origin: 'model' },
+  )
+  await log.append([intro])
+  const opts = {
+    contextAuthority: createContextAppendAuthority(
+      log,
+      new Map([[result.id, { effectId: 'test', evidence: [span] }]]),
+    ),
+  }
+  const invalid = {
+    ...retention,
+    data: { ...data, stamp: { ...data.stamp, deps: [dep('uncommitted', 100)] } },
+  }
+  await expect(
+    log.append([invalid], { contextAuthority: createContextAppendAuthority(log) }),
+  ).rejects.toMatchObject({ code: 'E_RELATION' })
+  await expect(log.append([result, invalid], opts)).rejects.toMatchObject({ code: 'E_RELATION' })
+  await log.append([result, retention], opts)
+  const receiptSeq = log.contextToolRetention('main', result.id)!.origin.seq
+  const answer = ev(
+    'assistant/message',
+    { content: [{ type: 'text', text: 'answer' }], stopReason: 'end_turn' },
+    { origin: 'model' },
+  )
+  await log.append([answer])
+  const answerSeq = log.lastSeq
+  const prefix = await readContextPrefix(storage, log.key, answerSeq)
+  expect(prefix.eventDependencies(prefix.physicalEvent(2)!.origin)).not.toContainEqual(retained)
+  for (const [seq, role, text, range, batch] of [
+    [receiptSeq, 'tool', 'source', [2, receiptSeq], 1],
+    [answerSeq, 'assistant', 'answer', [answerSeq], 2],
+  ] as const) {
+    const { origin, digest } = prefix.physicalEvent(seq)!
+    const source: SourceBlock = {
+      id: 1,
+      origin,
+      objectDigest: digest,
+      role,
+      trust: 'trusted',
+      purpose: role === 'tool' ? 'kernel-receipt' : 'derived',
+      block: 0,
+      bytes: [0, text.length],
+      spanSha: sha256Hex(text),
+      deps: [quoted, dep('quoted', 1)],
+    }
+    const physical = {
+      origin: { session: log.key, incarnation: origin.incarnation, lane: 'main' },
+      requiredSeq: seq,
+    }
+    expect(prefix.eventDependencies(origin)).toEqual(expect.arrayContaining([approved, retained]))
+    expect(prefix.eventDependencies(origin)).not.toContainEqual(dep('uncommitted', 100))
+    const rows = summaryBatch(source, `ticket:${batch}`, true, [...range], batch)
+    await log.append(rows, { contextAuthority: createContextAppendAuthority(log) })
+    const entry = log.contextRef('main', `r1.${batch}.1`)!
+    expect(entry.deps).toEqual([approved, quoted, retained, physical])
+    const replay = await readContextPrefix(storage, log.key, log.lastSeq)
+    expect(replay.ref('main', entry.ref)).toEqual(entry)
+    for (const offset of [2, 3]) {
+      const summaryOrigin = replay.physicalEvent(log.lastSeq - offset)!.origin
+      expect(replay.eventDependencies(summaryOrigin)).toEqual(
+        expect.arrayContaining([approved, retained, quoted]),
+      )
+    }
+  }
+})
+
+it('requires empty UTF-8 selections to start and end on original character boundaries', async () => {
+  const { storage, log } = await fixture()
+  const row = ev('user/message', { content: [{ type: 'text', text: '原a' }] })
+  await log.append([row])
+  const original = (await readContextPrefix(storage, log.key, 2)).physicalEvent(2)!
+  const source: SourceBlock = {
+    id: 1,
+    role: 'user',
+    trust: 'trusted',
+    purpose: 'owner-task',
+    origin: original.origin,
+    objectDigest: original.digest,
+    block: 0,
+    bytes: [1, 1],
+    spanSha: sha256Hex(''),
+    deps: [],
+  }
+  const opts = { contextAuthority: createContextAppendAuthority(log) }
+  await expect(log.append(summaryBatch(source, 'ticket:1', true), opts)).rejects.toMatchObject({
+    code: 'E_RELATION',
+  })
+  let replaceSeq = 2
+  for (const [index, at] of [0, 3, 4].entries()) {
+    const batch = index + 1
+    const ticket = `ticket:${batch}`
+    await log.append(summaryBatch({ ...source, bytes: [at, at] }, ticket, true, [replaceSeq], batch), opts)
+    replaceSeq = log.contextReplaceSeq(original.origin.incarnation, 'main', ticket)!
+    const prefix = await readContextPrefix(storage, log.key, log.lastSeq)
+    expect(prefix.ref('main', `r1.${batch}.1`)?.byteBounds).toEqual([at, at])
+  }
+})
+
+it('matches verified archives to same-batch artifact slots alongside repeated inline evidence', async () => {
+  const { log, storage } = await fixture()
+  const text = 'x'.repeat(320)
+  const { result, retention, data } = retainedReceipt(text, [])
+  const spans = Array.from(text, (_, at) => ({
+    block: 0,
+    byteBounds: [at, at + 1] as const,
+    spanSha: sha256Hex('x'),
+    deps: [],
+  }))
+  const artifactIndex = spans.length
+  const artifact = { objectSha: sha256Hex('x'), objectSize: 1, codec: 'utf8' as const, mime: 'text/plain' }
+  const duplicateDep = dep('duplicate', 4)
+  const retained = dep('retention-only', 6)
+  const evidence = [
+    ...spans,
+    { ...spans[0]!, artifact },
+    { ...spans[0]!, artifact },
+    { ...spans[0]!, deps: [duplicateDep] },
+  ]
+  const opts = {
+    contextAuthority: createContextAppendAuthority(
+      log,
+      new Map([[result.id, { effectId: 'archive', evidence }]]),
+    ),
+  }
+  const refs = ev(
+    'x/core/context-ref-batch',
+    {
+      batch: 1,
+      sourceOffset: -1,
+      sourceEventId: result.id,
+      entries: [0, artifactIndex, artifactIndex + 1].map((source) => ({
+        source,
+        block: 0,
+        byteBounds: [0, 1],
+        spanSha: artifact.objectSha,
+      })),
+    },
+    { origin: 'system' },
+  )
+  const record = (archive: string | null, sourceOffset: number) => ({
+    ...retention,
+    data: {
+      ...data,
+      sourceOffset,
+      archiveState: 'verified',
+      archiveEvidenceIndex: artifactIndex,
+      stamp: {
+        ...data.stamp,
+        archive,
+        deps: [duplicateDep, retained],
+        evidence: spans.map((s) => ({ block: s.block, bytes: [...s.byteBounds], spanSha: s.spanSha })),
+      },
+    },
+  })
+  for (const archive of [null, 'r1.1.1', 'r1.1.3', 'r1.9.1']) {
+    await expect(log.append([result, refs, record(archive, -2)], opts)).rejects.toMatchObject({
+      code: 'E_RELATION',
+    })
+  }
+  await expect(log.append([result, record('r1.1.2', -1)], opts)).rejects.toMatchObject({ code: 'E_RELATION' })
+  const valid = record('r1.1.2', -2)
+  for (const override of [
+    { deps: [] },
+    {
+      evidence: [...valid.data.stamp.evidence, { block: 0, bytes: [319, 321], spanSha: artifact.objectSha }],
+    },
+  ]) {
+    const invalid = { ...valid, data: { ...valid.data, stamp: { ...valid.data.stamp, ...override } } }
+    await expect(log.append([result, refs, invalid], opts)).rejects.toMatchObject({ code: 'E_RELATION' })
+  }
+  await log.append([result, refs, valid], opts)
+  const prefix = await readContextPrefix(storage, log.key, log.lastSeq)
+  expect(prefix.contextToolRetention('main', result.id)).toMatchObject(record('r1.1.2', -2).data)
+  const archive = prefix.ref('main', 'r1.1.2')!
+  expect(prefix.eventDependencies(archive.origin)).toEqual(expect.arrayContaining([duplicateDep, retained]))
+  expect(archive).toMatchObject({
+    objectKind: 'artifact',
+    objectDigest: artifact.objectSha,
+  })
+  // Simulate an older writer that persisted a correctly hashed but unresolved verified archive.
+  const seq = log.lastSeq
+  const [row] = await storage.scanIntegrity(log.key, { fromSeq: seq, toSeq: seq, limit: 1 })
+  const event = { ...row!.event, data: record(null, -2).data }
+  const { state } = prepareIntegrity(log.key, [event], {
+    lastSeq: seq - 1,
+    headDigest: row!.integrity!.previousDigest,
+    legacyThroughSeq: 0,
+  })
+  const db = new DatabaseSync(storage.file)
+  try {
+    db.prepare('UPDATE events SET data=?, integrity_digest=? WHERE session_key=? AND seq=?').run(
+      JSON.stringify(event.data),
+      state.headDigest,
+      log.key,
+      seq,
+    )
+  } finally {
+    db.close()
+  }
+  expect((await storage.contextV2.boundary(log.key, seq)).digest).toBe(state.headDigest)
+  await expect(readContextPrefix(storage, log.key, seq)).rejects.toMatchObject({ code: 'E_LEDGER_INTEGRITY' })
 })
 
 it('refuses to issue a verified prefix when an intervening message differs from its committed digest', async () => {

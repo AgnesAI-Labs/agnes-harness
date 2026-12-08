@@ -57,13 +57,9 @@ function selection(
     if (decoder.decode(bytes) !== text) relation('source block contains invalid Unicode')
     blocks.set(text, bytes)
   }
-  let selected: string
-  try {
-    selected = decoder.decode(bytes.subarray(...byteBounds))
-  } catch {
-    return relation('selection splits a UTF-8 code point')
-  }
-  if (byteBounds[1] > bytes.length || sha256Hex(selected) !== spanSha)
+  if (byteBounds.some((at) => at < bytes.length && (bytes[at]! & 0xc0) === 0x80))
+    relation('selection splits a UTF-8 code point')
+  if (byteBounds[1] > bytes.length || sha256Hex(decoder.decode(bytes.subarray(...byteBounds))) !== spanSha)
     relation('selected UTF-8 span differs from its evidence')
   return {
     objectKind: 'ledger-block' as const,
@@ -73,6 +69,15 @@ function selection(
     mime: 'text/plain',
     deps,
   }
+}
+
+function summaryDependencies(deps: readonly AuthDep[]) {
+  const byOrigin = new Map<string, AuthDep>()
+  for (const dep of deps) {
+    const domain = key(dep.origin.session, dep.origin.incarnation, dep.origin.lane)
+    if ((byOrigin.get(domain)?.requiredSeq ?? -1) < dep.requiredSeq) byOrigin.set(domain, dep)
+  }
+  return [...byOrigin.keys()].sort().map((domain) => byOrigin.get(domain)!)
 }
 
 /** Append-only projection. Only committed creation and issuance rows advance it, regardless of surface replacement. */
@@ -91,8 +96,8 @@ export class ContextLedgerView {
   toolRetentions(lane: string) {
     return structuredClone([...this.retentions.values()].filter((r) => r.origin.lane === lane))
   }
-  record(rows: readonly IntegrityRow[]) {
-    this.physical.record(rows)
+  record(rows: readonly IntegrityRow[], retention?: ContextToolRetention) {
+    this.physical.record(rows, retention)
     for (const { event } of rows) {
       if (event.type !== 'tool/result') continue
       const id = key(event.lane ?? 'main', event.id)
@@ -189,7 +194,7 @@ export class ContextLedgerView {
         selected = { ...item, source: approved }
       }
     }
-    return { origin, object: selection(physical, selected, blocks) }
+    return { origin, object: selection(physical, selected, blocks, deps) }
   }
   stage(rows: readonly IntegrityRow[], originals = new Map<number, IntegrityRow>()) {
     const first = rows[0]!
@@ -318,6 +323,13 @@ export class ContextLedgerView {
         newVersions.add(versionKey)
         const ref = formatShortRef(high, slot + 1)
         issuedSources.set(ref, item.source)
+        const deps = [
+          ...object.deps,
+          {
+            origin: { session: origin.session, incarnation: origin.incarnation, lane },
+            requiredSeq: origin.seq,
+          },
+        ]
         entries.push({
           ...fields,
           viewIncarnation: owner.incarnation,
@@ -325,18 +337,12 @@ export class ContextLedgerView {
           ref,
           issuance: coord(event),
           version,
-          deps: [
-            ...object.deps,
-            {
-              origin: { session: origin.session, incarnation: origin.incarnation, lane },
-              requiredSeq: origin.seq,
-            },
-          ],
+          deps: summary ? summaryDependencies(deps) : deps,
           expiresAt: null,
         })
       }
     }
-    if (retention?.stamp.archive != null) {
+    if (retention?.archiveState === 'verified') {
       const archive = entries.find((e) => e.ref === retention!.stamp.archive)
       if (
         archive?.objectKind !== 'artifact' ||
@@ -372,7 +378,7 @@ export class ContextLedgerView {
     }
     return () => {
       for (const version of newVersions) this.versions.add(version)
-      this.record(rows)
+      this.record(rows, retention)
       if (retention) this.retentions.set(key(lane, String(retention.origin.seq)), retention)
       if (ticket && replaceSeq !== undefined) this.tickets.set(ticket, replaceSeq)
       for (const e of entries) this.refs.set(key(lane, e.ref), structuredClone(e))
@@ -406,8 +412,8 @@ export class ContextLedgerView {
         }
       } else {
         if (this.pending.length || fields?.approval) contextFailure('missing context batch member')
-        this.record([row])
         classifyContextBatch([row.event], this.owners.get(row.sessionKey)?.metadata.contextPipeline, false)
+        this.record([row])
       }
     }
   }
