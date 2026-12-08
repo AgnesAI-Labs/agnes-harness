@@ -27,6 +27,15 @@ import { estimateBilling, estimateCredits } from './usage.js'
 // hung route turns into a hung turn.
 const DEFAULT_TIMEOUT = { firstToken: 120_000, total: 600_000 }
 
+function catalogPricing(model: { cost: CatalogPricing['rates'] }, creditsPerUsd: number): CatalogPricing {
+  return Object.freeze({
+    unit: 'USD/1M tokens',
+    rounding: 'nearest-microcredit',
+    rates: Object.freeze({ ...model.cost }),
+    creditsPerUsd,
+  })
+}
+
 export type InferenceDeps = {
   trace?: ModelRequestTrace
   registry: Registry
@@ -173,13 +182,7 @@ export async function* runInference(
   }
   let physicallySent = false
   let sentPricing: CatalogPricing | undefined
-  const pricingBasis = (): CatalogPricing =>
-    Object.freeze({
-      unit: 'USD/1M tokens',
-      rounding: 'nearest-microcredit',
-      rates: Object.freeze({ ...resolved.model.cost }),
-      creditsPerUsd: deps.creditsPerUsd,
-    })
+  const pricingBasis = () => catalogPricing(resolved.model, deps.creditsPerUsd)
   const beforeSend = opts.beforePhysicalSend
   const streamOpts = {
     ...(beforeSend
@@ -477,6 +480,10 @@ export function createProvider(opts: {
     physicalSendGate: true,
     infer: (req, o) => guardSequence(runInference(deps, req, o)),
     models: () => registry.models(),
+    catalogPricing(route, model) {
+      const record = registry.models().find((r) => r.route === route && r.id === model)
+      return record && catalogPricing(record, deps.creditsPerUsd)
+    },
     localBounds(req) {
       const selected = resolveSelection(registry, req.slot, req.route, req.model)
       const adapter = registry.lookup(selected.route)?.adapter

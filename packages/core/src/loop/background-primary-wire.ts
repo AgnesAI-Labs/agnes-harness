@@ -19,6 +19,7 @@ export async function measurePrimaryWire(
   { wire, history }: PrimaryProjection,
   window: number,
   reserve: number,
+  physicalWindow = window,
 ) {
   measured.delete(sessionIdentity(s))
   const hash = sha256Hex(canonicalJson(wire))
@@ -97,12 +98,23 @@ export async function measurePrimaryWire(
     cancel()
     controller.abort()
   }
-  measured.set(sessionIdentity(s), {
-    check,
-    history,
-    fits: Number.isFinite(input) && Number.isSafeInteger(window) && reserve >= 0 && input <= window - reserve,
-  })
-  return { input, window, reserve }
+  const model = s.d.provider.models().find((m) => m.id === wire.model && m.route === wire.route)
+  const output = wire.sampling?.maxTokens ?? model?.maxTokens
+  const fits =
+    model !== undefined &&
+    Number.isSafeInteger(model.contextWindow) &&
+    Number.isSafeInteger(model.maxTokens) &&
+    output !== undefined &&
+    Number.isSafeInteger(output) &&
+    output > 0 &&
+    output <= model.maxTokens &&
+    input <= Math.min(model.contextWindow, physicalWindow) - output &&
+    Number.isSafeInteger(window) &&
+    Number.isSafeInteger(reserve) &&
+    reserve >= 0 &&
+    input <= window - reserve
+  measured.set(sessionIdentity(s), { check, history, fits })
+  return { input, window, reserve, fits }
 }
 
 /** Install the very same check at the final physical send, after the actual request is minted. */

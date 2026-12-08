@@ -639,7 +639,7 @@ export type SideCallEffectPort = Readonly<{
    * returns the intent sequence. Throws `E_ENVELOPE` for an invalid binding or audit and
    * `E_RELATION` when the effect id already has a record; nothing is written then.
    */
-  begin(binding: SideCallEffectBinding, audit: SideCallEffectAudit): Promise<Seq>
+  begin(binding: SideCallEffectBinding, audit: SideCallEffectAudit, check?: () => void): Promise<Seq>
   /** The terminal row for a validated terminal; it goes last in the settlement batch. */
   terminalRow(binding: SideCallEffectBinding, terminal: SideCallEffectTerminal): EventInput
   /**
@@ -737,7 +737,7 @@ export function createSideCallEffectPort(session: SessionImpl): SideCallEffectPo
   }
 
   return Object.freeze({
-    async begin(value: SideCallEffectBinding, auditValue: SideCallEffectAudit) {
+    async begin(value: SideCallEffectBinding, auditValue: SideCallEffectAudit, check?: () => void) {
       const binding = snapshotBinding('side-call', value)
       const audit = snapshotAudit(auditValue)
       if (!belongs(session, binding)) fail('side-call effect does not belong to this session lane')
@@ -745,7 +745,10 @@ export function createSideCallEffectPort(session: SessionImpl): SideCallEffectPo
       return session.locked(async () => {
         if (entries.has(binding.effectId))
           throw relation('side-call effect already has a durable record', binding.effectId)
-        const committed = await session.append(intentEvents(session, 'side-call', binding, audit))
+        const events = intentEvents(session, 'side-call', binding, audit)
+        const committed = check
+          ? await session.d.log.append(events, { commitCheck: check })
+          : await session.append(events)
         const intentSeq = committed.seqs[0]
         if (intentSeq === undefined) throw relation('side-call intent sequence is missing', binding.effectId)
         const durable = Object.freeze({ binding, audit, bindingHash: bindingHashOf(binding) })

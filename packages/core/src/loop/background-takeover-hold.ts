@@ -1,10 +1,12 @@
 import { type ChildControlStore, hasDurableReservations } from '@agnes/core-child-control/child/store'
 import { CoreError } from '@agnes/core-common/types'
+import { scanPages } from '@agnes/core-ledger/log/scan-pages'
 import type {
   TreeBudgetTarget,
   TreeReservationHandle,
   TreeReservationResult,
 } from '../child/runtime-budget.js'
+import { paidEffectsSince } from '../orchestrator/context-paid-attempt.js'
 import type { SessionImpl } from '../step/session.js'
 
 const ESCROW = 'x/core/compaction-escrow'
@@ -25,7 +27,7 @@ type Saved = Owner & {
   maxTokens?: number
   handle?: TreeReservationHandle
   reservation?: Omit<Reserve, 'qMicro'> & { qMicro: string }
-  claim?: Claim
+  claim?: Claim & { intentSeq?: number }
   released?: true
 }
 
@@ -43,7 +45,7 @@ async function latestEscrow(s: SessionImpl) {
   const key = saved.reservation ?? saved.handle
   if (row.origin !== 'system' || row.trust !== 'trusted' || !key?.effectId.startsWith('takeover-'))
     throw new CoreError('E_RELATION', 'unbound takeover escrow')
-  return { saved, key }
+  return { saved, key, seq: row.seq }
 }
 
 async function writeEscrow(s: SessionImpl, saved: Saved, check: () => void) {
@@ -123,17 +125,25 @@ export async function saveTakeoverHold(s: SessionImpl, hold: TakeoverHold, claim
       (await boundReservation(s, prior, true))?.record.status !== 'held'
     )
       throw new CoreError('E_CAS', 'takeover escrow already transferred or released')
-    await writeEscrow(s, { ...prior.saved, handle: hold.handle, claim }, () => {
-      const op = s.op()
-      if (
-        s.closingOrClosed ||
-        s.ac.signal.aborted ||
-        op?.meta.triggerSeq !== hold.trigger ||
-        op.phase.kind !== 'compaction' ||
-        !op.phase.effectIds?.includes(claim.effectId)
-      )
-        throw new CoreError('E_CAS', 'takeover claimant changed')
-    })
+    const intent = s.state.pendingEffects.get(claim.effectId)
+    if (intent?.kind !== 'compaction' || intent.lane !== s.lane)
+      throw new CoreError('E_RELATION', 'takeover claim lacks its original compaction intent')
+    await writeEscrow(
+      s,
+      { ...prior.saved, handle: hold.handle, claim: { ...claim, intentSeq: intent.intentSeq } },
+      () => {
+        const op = s.op()
+        if (
+          s.closingOrClosed ||
+          s.ac.signal.aborted ||
+          op?.meta.triggerSeq !== hold.trigger ||
+          op.phase.kind !== 'compaction' ||
+          !op.phase.effectIds?.includes(claim.effectId) ||
+          s.state.pendingEffects.get(claim.effectId)?.intentSeq !== intent.intentSeq
+        )
+          throw new CoreError('E_CAS', 'takeover claimant changed')
+      },
+    )
   })
 }
 
@@ -177,14 +187,48 @@ export async function recoverTakeoverHold(
   return { status: 'held', hold: { ...saved, handle, transferred: !!saved.claim } }
 }
 
+/** A recovery settlement is durable even if this process dies before releasing its store permit. */
+async function claimedButUnsent(s: SessionImpl, effectId: string, claimSeq: number, intentSeq: number) {
+  if (s.state.pendingEffects.has(effectId)) return false
+  for await (const page of scanPages((q) => s.scan(q), {
+    lane: s.lane,
+    type: 'effect/settled',
+    fromSeq: claimSeq,
+    toSeq: s.lastSeq,
+  })) {
+    if (
+      page.some((r) => {
+        const d = r.data as { effectId: string; outcome: string }
+        return (
+          r.origin === 'system' && r.trust === 'trusted' && d.effectId === effectId && d.outcome === 'error'
+        )
+      })
+    )
+      return !(await paidEffectsSince(s, intentSeq)).has(effectId)
+  }
+  return false
+}
+
 /** Retire ownership before releasing funds. A terminal release interrupted here is replayable. */
 export async function releaseAbandonedTakeover(s: SessionImpl, expected?: TreeReservationHandle) {
   if (s.d.log.contextIdentity?.metadata.contextPipeline.summary !== 'structured-async') return
   await s.locked(async () => {
     const prior = await latestEscrow(s)
-    if (!prior || prior.saved.claim || (expected && expected.effectId !== prior.key.effectId)) return
+    if (!prior || (expected && expected.effectId !== prior.key.effectId)) return
+    if (
+      prior.saved.claim &&
+      !prior.saved.released &&
+      !(await claimedButUnsent(
+        s,
+        prior.saved.claim.effectId,
+        prior.seq,
+        prior.saved.claim.intentSeq ?? prior.saved.trigger,
+      ))
+    )
+      return
     const op = s.op()
     const resumable =
+      !prior.saved.claim &&
       op?.meta.triggerSeq === prior.saved.trigger &&
       op.control.status !== 'cancel_requested' &&
       (prior.saved.admissionSeq === undefined || s.latestAdmissionSeq <= prior.saved.admissionSeq)

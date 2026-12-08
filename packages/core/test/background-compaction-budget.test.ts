@@ -1,5 +1,6 @@
 import { sha256Hex } from '@agnes/core-common/request/hash'
 import { withPhase } from '@agnes/core-common/step/op-state'
+import { CoreError } from '@agnes/core-common/types'
 import { expect, it, vi } from 'vitest'
 import {
   releaseTreeReservationHandle,
@@ -8,6 +9,9 @@ import {
 } from '../src/child/runtime-budget.js'
 import { compactionGate } from '../src/loop/background-compaction.js'
 import { bindStrictPrimaryWire, measurePrimaryWire } from '../src/loop/background-primary-wire.js'
+import { releaseAbandonedTakeover } from '../src/loop/background-takeover-hold.js'
+import { reservePaidAttempt } from '../src/orchestrator/context-paid-attempt.js'
+import { bindWire } from '../src/request/context-send.js'
 import { cleanup, fixture } from './background-compaction-fixture.js'
 
 it.each([null, 100])('enforces the delegated ancestor cap even with preset cap %s', async (treeCap) => {
@@ -33,6 +37,110 @@ it.each([null, 100])('enforces the delegated ancestor cap even with preset cap %
   expect(f.wires.filter((w) => w.route === 'side-route')).toHaveLength(0)
 })
 
+it.each([
+  { remaining: 0.01, cacheRead: 1, cap: null, allowed: false },
+  { remaining: 0.15, cacheRead: 4, cap: null, allowed: false },
+  { remaining: 1, cacheRead: 1, cap: 0.01, allowed: false },
+  { remaining: 1, cacheRead: 1, cap: 0.2, allowed: true },
+])(
+  'quotes exact final input and output in ancestor credits ($remaining, cache $cacheRead, cap $cap)',
+  async ({ remaining, cacheRead, cap, allowed }) => {
+    const cost = { input: 1, output: 1, cacheWrite: 1, cacheRead }
+    const f = await fixture({
+      delegate: true,
+      creditsPerUsd: 100,
+      sideModel: { contextWindow: 1200, maxTokens: 100, cost },
+      originalCredits: 0.11,
+      tokens: { input: 1000, output: 100, cacheRead: 0, cacheWrite: 0 },
+    })
+    vi.spyOn(f.s.d.runtime, 'billingProjected').mockResolvedValue({ credits: 0, creditSource: 'estimated' })
+    f.count.mockImplementation(async (w) => ({ source: 'provider', boundHash: w.derivedHash, tokens: 1000 }))
+    const child = (await f.storage.lookupByKey(f.s.key))!
+    const before = (await f.storage.scopeForChild('middle'))!
+    const competitor = await f.storage.reserve({
+      rootTaskId: child.rootTaskId,
+      scopeIds: child.ancestorScopeIds,
+      qMicro: before.capMicro - before.settledMicro - before.heldMicro - BigInt(Math.round(remaining * 1e6)),
+      effectId: 'competitor',
+      requestHash: sha256Hex('competitor'),
+      writerGeneration: 1,
+    })
+    expect(competitor.ok).toBe(true)
+    const target = { route: 'side-route', model: 'side-model' }
+    if (cap === null) {
+      await expect(reserveTakeoverBudget(f.s, 'trial', target, 1200, null)).rejects.toMatchObject({
+        code: 'E_BUDGET',
+      })
+      await f.s.enqueue('next-step', {
+        actor: f.s.d.actor,
+        content: [{ type: 'text', text: 'new operation basis' }],
+      })
+      await releaseAbandonedTakeover(f.s)
+    }
+    const freeze = f.producer.freeze.bind(f.producer)
+    f.producer.freeze = async (...args) => {
+      const draft = (await freeze(...args))!
+      return { ...draft, plan: { ...draft.plan, maxSummaryTokens: 100 } }
+    }
+    f.s.preset.budget.perRequestCap = cap
+    f.reply.release()
+    f.startJob()
+    await f.drain()
+    expect(f.count.mock.calls.some(([w]) => w.route === target.route)).toBe(true)
+    if (allowed) {
+      expect(await f.policy.apply()).toMatchObject({ kind: 'applied' })
+      await f.drain()
+    }
+    expect(await f.s.scan({ type: 'x/core/side-call-intent', limit: 1 })).toHaveLength(allowed ? 1 : 0)
+    expect(f.wires.filter((w) => w.route === target.route)).toHaveLength(allowed ? 1 : 0)
+    expect((await f.storage.scopeForChild('middle'))!.settledMicro - before.settledMicro).toBe(
+      allowed ? 110000n : 0n,
+    )
+  },
+)
+
+it.each([false, true])('recovers claimed escrow across a crash with a physical marker %s', async (sent) => {
+  const f = await fixture({ delegate: true })
+  const target = { route: 'default', model: 'm' }
+  const logicalId = sha256Hex('recovery')
+  const before = (await f.storage.scopeForChild('middle'))!
+  const escrow = await reserveTakeoverBudget(f.s, logicalId, target, 1000, null)
+  const op = f.s.op()!
+  const effectId = 'sync-recovery'
+  const binding = { effectId, logicalId, segment: 0 }
+  await f.s.transition(
+    [
+      f.s.ev('effect/intent', { effectId, kind: 'compaction', replay: 'never' }),
+      f.s.ev('x/core/compaction-intent', binding, { ignorable: true }),
+    ],
+    withPhase(op, { kind: 'compaction', reason: 'threshold', effectIds: [effectId], resumeAfter: op.phase }),
+  )
+  const claimed = await reserveTreeBudgetHandle(
+    f.s,
+    escrow.credits,
+    target,
+    { effectId, requestHash: sha256Hex('sync') },
+    100,
+  )
+  if (claimed.status !== 'reserved') throw Error('missing escrow')
+  if (sent)
+    await reservePaidAttempt(f.s, effectId, binding, {
+      ...target,
+      attemptId: 'physical-sync',
+      sentHash: sha256Hex('sync'),
+    })
+  await f.s.close()
+  const { session } = await f.open()
+  cleanup.push(() => session.close())
+  const recovered = await session.resume()
+  expect(recovered.actions).toContainEqual({ effectId, action: sent ? 'unknown' : 'error' })
+  await releaseAbandonedTakeover(session)
+  expect((await f.storage.peekReservation!(claimed.handle.permitId))?.status).toBe(sent ? 'held' : 'released')
+  const after = (await f.storage.scopeForChild('middle'))!
+  expect(after.heldMicro - before.heldMicro).toBe(sent ? BigInt(Math.ceil(escrow.credits * 1e6)) : 0n)
+  expect(after.settledMicro).toBe(before.settledMicro)
+})
+
 it.each([false, true])(
   'moves the held foreground permit to the paid takeover while a competitor cannot acquire it (reopen %s)',
   async (reopen) => {
@@ -55,7 +163,7 @@ it.each([false, true])(
     expect(paid.ok).toBe(true)
     const op = f.s.op()!
     await f.s.transition(
-      [],
+      [f.s.ev('effect/intent', { effectId: 'sync', kind: 'compaction', replay: 'never' })],
       withPhase(op, { kind: 'compaction', reason: 'threshold', effectIds: ['sync'], resumeAfter: op.phase }),
     )
     expect((await f.storage.reserve({ ...competitor, effectId: 'steal', qMicro: 1n })).ok).toBe(false)
@@ -116,7 +224,7 @@ it.each(['before-reserve', 'after-reserve', 'owner-close'] as const)(
       )
     const op = f.s.op()!
     await f.s.transition(
-      [],
+      [f.s.ev('effect/intent', { effectId: 'takeover-sync', kind: 'compaction', replay: 'never' })],
       withPhase(op, {
         kind: 'compaction',
         reason: 'overflow',
@@ -147,6 +255,8 @@ it.each(['before-reserve', 'after-reserve', 'owner-close'] as const)(
 )
 
 it.each([
+  'producer-refusal',
+  'missing-pricing',
   'escaping',
   'contract-escape',
   'byte-cap',
@@ -162,6 +272,7 @@ it.each([
         ? { sideModel: { contract_id: 'contract-v1' } }
         : {}),
   })
+  if (mode === 'missing-pricing') vi.spyOn(f.s.d.provider, 'catalogPricing').mockReturnValue(undefined)
   if (mode !== 'physical-unknown')
     f.s.preset.model.contextWindow = {
       compaction: mode === 'soft-window' ? 100 : mode === 'contract-escape' ? 1309 : 600,
@@ -173,6 +284,11 @@ it.each([
     const render = draft.render
     draft.render = async (plan) => {
       const projected = await render(plan)
+      if (mode === 'producer-refusal')
+        projected.admitPhysical = async (wire) => {
+          expect(wire.derivedHash).not.toBe(projected.segments[0]!.derivedHash)
+          throw new CoreError('E_BUDGET', 'primary minimum cannot fit')
+        }
       if (mode === 'thinking-reserve') projected.segments[0]!.sampling = { thinking: 'high', maxTokens: 800 }
       if (mode === 'contract-escape') {
         const original = projected.segments[0]!
@@ -221,17 +337,62 @@ it.each([
   ).toEqual([])
 })
 
-it('rejects a changed frozen target in the physical callback immediately before fetch', async () => {
-  const mutation = vi.fn((model: { maxTokens: number }) => {
-    model.maxTokens++
-  })
-  const f = await fixture({ beforeSideFetch: mutation })
-  f.startJob()
-  await f.drain()
-  expect(mutation).toHaveBeenCalledOnce()
-  expect(await f.s.scan({ type: 'x/core/side-call-intent', limit: 1 })).toHaveLength(1)
-  expect(f.wires.filter((w) => w.route === 'side-route')).toEqual([])
-})
+it.each(['admitted', 'producer-revoked', 'target-changed'])(
+  'checks both bindings on the reminted tool pair before physical dispatch (%s)',
+  async (mode) => {
+    let revoked = false
+    const f = await fixture({
+      beforeSideFetch(model) {
+        if (mode === 'target-changed') model.maxTokens++
+        if (mode === 'producer-revoked') revoked = true
+      },
+    })
+    const freeze = f.producer.freeze.bind(f.producer)
+    let admittedHash: string | undefined
+    f.producer.freeze = async (...args) => {
+      const draft = (await freeze(...args))!
+      const render = draft.render
+      draft.render = async (plan) => {
+        const prepared = await render(plan)
+        const original = prepared.segments[0]!
+        original.messages = [
+          {
+            role: 'assistant',
+            content: [],
+            toolCalls: [{ toolUseId: 'handoff', name: 'read', args: {}, ordinal: 0 }],
+          },
+          {
+            role: 'tool_result',
+            toolUseId: 'handoff',
+            isError: false,
+            content: [{ type: 'text', text: 'quoted evidence' }],
+          },
+        ]
+        const admit = prepared.admitPhysical
+        prepared.admitPhysical = async (wire) => {
+          bindWire(wire, prepared.history, () => {
+            if (revoked) throw Error('producer permission changed')
+          })
+          expect(wire.derivedHash).not.toBe(original.derivedHash)
+          expect(wire.messages.map((m) => m.role)).toEqual(['user', 'user'])
+          admittedHash = wire.derivedHash
+          return admit(wire)
+        }
+        return prepared
+      }
+      return draft
+    }
+    f.reply.release()
+    f.startJob()
+    await f.drain()
+    expect(admittedHash).toBeDefined()
+    expect(await f.s.scan({ type: 'x/core/side-call-intent', limit: 1 })).toHaveLength(1)
+    expect(f.wires.filter((w) => w.route === 'side-route').map((w) => w.derivedHash)).toEqual(
+      mode === 'admitted' ? [admittedHash] : [],
+    )
+    if (mode === 'admitted') expect(await f.policy.apply()).toMatchObject({ kind: 'applied' })
+  },
+)
 
 it('measures system, schemas and effective tail on the exact primary wire and rejects a changed send', async () => {
   const f = await fixture()
@@ -246,9 +407,12 @@ it('measures system, schemas and effective tail on the exact primary wire and re
   bindStrictPrimaryWire(f.s, project.wire)
   const changed = { ...project.wire, system: 'only system changed'.repeat(8) }
   expect(() => bindStrictPrimaryWire(f.s, changed)).toThrow()
-  project.wire.tools = [
-    { name: 'inspect', description: 'schema disclosure'.repeat(30), parameters: { type: 'object' } },
-  ] as typeof project.wire.tools
+  project.wire = {
+    ...project.wire,
+    tools: [
+      { name: 'inspect', description: 'schema disclosure'.repeat(30), parameters: { type: 'object' } },
+    ] as typeof project.wire.tools,
+  }
   expect(compactionGate(await measure(), { state: 'empty' }).choice).toBe('takeover')
   expect(() => bindStrictPrimaryWire(f.s, project.wire)).toThrow()
   f.count.mockImplementation(async (w) => ({ source: 'provider', boundHash: w.derivedHash, tokens: 0 }))
@@ -265,6 +429,21 @@ it('uses a local wire bound without a completed source, and refuses N=1 before f
     .mockReturnValue({ inputTokens: 2050, requestBytes: 2050 })
   await measurePrimaryWire(first.s, projection, 512, 128)
   expect(() => bindStrictPrimaryWire(first.s, projection.wire)).toThrow()
+  bound.mockReturnValue({ inputTokens: 1000, requestBytes: 1000 })
+  for (const [maxTokens, permitted] of [
+    [400, false],
+    [200, true],
+    [1001, false],
+  ] as const) {
+    const wire = { ...projection.wire, sampling: { maxTokens } }
+    expect(
+      compactionGate(await measurePrimaryWire(first.s, { ...projection, wire }, 1200, 100), {
+        state: 'empty',
+      }).choice,
+    ).toBe('continue-original')
+    if (permitted) bindStrictPrimaryWire(first.s, wire)
+    else expect(() => bindStrictPrimaryWire(first.s, wire)).toThrow('strict primary admission')
+  }
   bound.mockReturnValue(undefined)
   await measurePrimaryWire(first.s, projection, 512, 128)
   expect(() => bindStrictPrimaryWire(first.s, projection.wire)).toThrow()

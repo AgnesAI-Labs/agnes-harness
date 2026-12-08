@@ -54,15 +54,22 @@ export type CatalogPricing = Readonly<{
   creditsPerUsd: number
 }>
 
-/** Deployment credits rounded once per physical request, including cache reads and writes. */
-export function catalogCredits(rates: ModelRecord['cost'], t: TokenCounts, creditsPerUsd: number) {
-  const usd =
-    (t.input * rates.input +
-      t.output * rates.output +
-      t.cacheRead * rates.cacheRead +
-      t.cacheWrite * rates.cacheWrite) /
-    1e6
-  return Math.max(0, Math.round(usd * creditsPerUsd * 1e6) / 1e6)
+type QuoteInputs = [rates: ModelRecord['cost'], tokens: TokenCounts, creditsPerUsd: number]
+type CatalogBill = { credits: number; microCredits: number }
+
+/** Round once per physical request. Tree settlement consumes the integer on the itemized bill. */
+export function catalogCredits(...input: [...QuoteInputs, 'itemized']): CatalogBill
+export function catalogCredits(...input: QuoteInputs): number
+export function catalogCredits(...[rates, t, creditsPerUsd, format]: [...QuoteInputs, 'itemized'?]) {
+  const usdMicros =
+    t.input * rates.input +
+    t.output * rates.output +
+    t.cacheRead * rates.cacheRead +
+    t.cacheWrite * rates.cacheWrite
+  const rounded = Math.max(0, Math.round(usdMicros * creditsPerUsd))
+  const microCredits = Number.isSafeInteger(rounded) ? rounded : NaN
+  const credits = microCredits / 1e6
+  return format === 'itemized' ? { credits, microCredits } : credits
 }
 
 // `count` is optional. An implementation without it, or one answering `{ source: 'unsupported' }` for
@@ -79,6 +86,8 @@ export function catalogCredits(rates: ModelRecord['cost'], t: TokenCounts, credi
 // must check and size a voice payload before it sends one without depending on the AI package. An
 // implementation without it serves no voice calls.
 export interface Provider {
+  /** The same deployment pricing that this route binds to its physical attempt. */
+  catalogPricing?(route: string, model: string): CatalogPricing | undefined
   /** Synchronous, offline upper bounds including contract, transport serialization and model framing. */
   localBounds?(req: RequestBody): RenderedBounds | undefined
   /** This provider rejects gated calls before dispatch on transports without physical authorization. */
@@ -112,6 +121,8 @@ export interface Provider {
           finishReasons: readonly string[]
           inputTotal: number | null
           output: number | null
+          /** Disjoint counters established by the raw transport for this attempt. */
+          buckets?: TokenCounts
         }>,
       ) => void
     },

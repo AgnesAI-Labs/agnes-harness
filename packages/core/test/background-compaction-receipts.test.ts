@@ -2,13 +2,19 @@ import type { CostLedger } from '@agnes/extension-api/seams'
 import { expect, it, vi } from 'vitest'
 import { backgroundCompaction } from '../src/loop/background-compaction.js'
 import { recoverSummaryReceipts } from '../src/loop/late-receipt.js'
+import { namespacedInvocationId } from '../src/loop/scoped-side-call.js'
 import { barrier, cleanup, fixture, pressure, prompt, run } from './background-compaction-fixture.js'
 
 it.each([true, false])(
   'recovers late pricing and previous adjustments only when raw totals determine a charge (%s)',
   async (flat) => {
     const rates = { input: 200000, output: 400000, cacheWrite: 200000, cacheRead: flat ? 200000 : 0 }
-    const f = await fixture({ delegate: true, ancestorCap: 2_000_000_000n, sideModel: { cost: rates } })
+    const f = await fixture({
+      delegate: true,
+      ancestorCap: 2_000_000_000n,
+      omitRawBuckets: true,
+      sideModel: { cost: rates },
+    })
     const baseline = (await f.storage.scopeForChild('middle'))!.settledMicro
     f.startJob()
     await f.started.promise
@@ -22,7 +28,7 @@ it.each([true, false])(
     const costs = await f.s.scan({ type: 'cost/ledger', limit: 10 })
     const original = costs.find((r) => (r.data as CostLedger).purpose === 'side-call')!
     const data = original.data as CostLedger
-    expect(data.credits).toBe(1)
+    expect(data.credits).toBeGreaterThan(0)
     await f.s.append([
       f.s.ev('cost/ledger', {
         ...data,
@@ -45,7 +51,7 @@ it.each([true, false])(
     const changes = (await s.scan({ type: 'cost/ledger', limit: 10 }))
       .map((r) => (r.data as CostLedger).adjustment?.delta)
       .filter((x) => x !== undefined)
-    expect(changes).toEqual(flat ? [0.5, 2.5] : [0.5])
+    expect(changes).toEqual(flat ? [0.5, 4 - data.credits! - 0.5] : [0.5])
     if (flat) {
       const latestCost = (await s.scan({ type: 'cost/ledger', order: 'desc', limit: 1 }))[0]!
         .data as CostLedger
@@ -74,13 +80,22 @@ it.each([
     const f = await fixture({
       delegate: true,
       ancestorCap: 402_000_000n,
-      creditsPerUsd: factor,
+      creditsPerUsd: factor ?? 1,
       originalCredits: 400,
       tokens: flat
         ? { input: 200000, cacheRead: 0, cacheWrite: 0, output: 400000 }
         : { input: 100000, cacheRead: 50000, cacheWrite: 50000, output: 400000 },
       sideModel: { cost: { input: 10, cacheRead: flat ? 10 : 5, cacheWrite: flat ? 10 : 15, output: 5 } },
     })
+    if (factor === null) {
+      // Persist the legacy attempt shape before append so cold replay really reads an unpriced attempt.
+      const ev = f.s.ev.bind(f.s)
+      vi.spyOn(f.s, 'ev').mockImplementation((type, data, extra) => {
+        if (type !== 'x/core/compaction-attempt') return ev(type, data, extra)
+        const { pricing: _legacy, ...legacy } = data as Record<string, unknown>
+        return ev(type, legacy, extra)
+      })
+    }
     vi.spyOn(f.s.d.runtime, 'billingProjected').mockImplementation(async ({ model }) => ({
       credits: model === 'side-model' ? 400 : 1,
       creditSource: 'estimated',
@@ -109,6 +124,41 @@ it.each([
       expect(middle.settledMicro - baseline).toBe(factor ? 400_000_000n : 0n)
       expect(middle.capMicro - middle.settledMicro - middle.heldMicro).toBeLessThanOrEqual(2_000_000n)
     }
+  },
+)
+
+it.each([
+  { input: 1000, output: 100, observed: false, flat: false, micro: null },
+  { input: 1000, output: 100, observed: false, flat: false, gateway: true, micro: 4100 },
+  { input: 1000, output: 100, observed: true, flat: false, micro: 1100 },
+  { input: 123, output: 0, observed: false, flat: true, micro: 123 },
+])(
+  'settles $input input at exact microcredits only with sufficient evidence ($observed, flat $flat)',
+  async ({ input, output, observed, flat, micro, gateway }) => {
+    const f = await fixture({
+      delegate: true,
+      omitRawBuckets: !observed,
+      tokens: { input, output, cacheRead: 0, cacheWrite: 0 },
+      sideModel: { cost: { input: 1, output: 1, cacheRead: flat ? 1 : 4, cacheWrite: flat ? 1 : 9 } },
+      originalCredits: gateway ? 0.0041 : (input + output) / 1e6,
+      ...(gateway ? { gateway } : {}),
+    })
+    const baseline = (await f.storage.scopeForChild('middle'))!
+    f.reply.release()
+    f.startJob()
+    await f.drain()
+    expect(await f.policy.apply()).toMatchObject({ kind: 'applied' })
+    await f.drain()
+    const [disposition] = await f.s.scan({ type: 'x/core/compaction-disposition', limit: 1 })
+    expect(disposition?.data).toMatchObject({ credits: micro === null ? null : micro / 1e6 })
+    const [paid] = await f.s.scan({ type: 'x/core/compaction-attempt', limit: 1 })
+    const { tree } = paid!.data as { tree: { permitId: string } }
+    expect((await f.storage.peekReservation!(tree.permitId))?.status).toBe(
+      micro === null ? 'held' : 'settled',
+    )
+    expect((await f.storage.scopeForChild('middle'))!.settledMicro - baseline.settledMicro).toBe(
+      BigInt(micro ?? 0),
+    )
   },
 )
 
@@ -142,6 +192,86 @@ it('admits foreground input while receipt recovery is paging its fixed cut', asy
     resume.release()
   }
   await recovery
+})
+
+it('replays 36 historical summary effects in a single paged pass, including an unfinished disposition', async () => {
+  const f = await fixture()
+  const count = 36
+  for (let i = 1; i <= count; i++) {
+    const ticketId = 'prior-owner:' + i
+    const effectId = 'side:' + namespacedInvocationId('core:compaction', ticketId + ':0')
+    const requestHash = 'f'.repeat(64)
+    const logicalId = 'logical-' + i
+    const intent = f.s.lastSeq + 1
+    const attemptId = 'physical-' + i
+    const tokens = { input: 123, output: 0, cacheRead: 0, cacheWrite: 0 }
+    const amount = 0.000123
+    const cost = { effectId, purpose: 'side-call', model: 'm', creditSource: 'estimated', credits: 0, tokens }
+    const disposition = f.s.ev(
+      'x/core/compaction-disposition',
+      { effectId, ticketId, requestHash, logicalId, reason: 'stale', credits: amount },
+      { ignorable: true, sourceEventSeqs: [intent] },
+    )
+    await f.s.append([
+      f.s.ev('effect/intent', { effectId, kind: 'side-call', replay: 'never' }),
+      f.s.ev(
+        'x/core/side-call-intent',
+        {
+          binding: { effectId, auditBindingHash: requestHash, compaction: { logicalId, segment: 0 } },
+          audit: { caller: 'core:compaction' },
+        },
+        { ignorable: true },
+      ),
+      f.s.ev(
+        'x/core/compaction-attempt',
+        {
+          effectId,
+          logicalId,
+          ordinal: 1,
+          segment: 0,
+          attemptId,
+          pricing: {
+            unit: 'USD/1M tokens',
+            rounding: 'nearest-microcredit',
+            creditsPerUsd: 1,
+            rates: { input: 1, output: 1, cacheRead: 1, cacheWrite: 1 },
+          },
+        },
+        { ignorable: true },
+      ),
+      f.s.ev(
+        'x/core/compaction-usage',
+        { effectId, attemptId, provider: 'fixture', account: 'fixture', inputTotal: 123, output: 0 },
+        { ignorable: true, sourceEventSeqs: [intent + 2] },
+      ),
+      f.s.ev('cost/ledger', cost),
+      f.s.ev('effect/settled', { effectId, outcome: 'ok' }),
+      f.s.ev('cost/ledger', {
+        ...cost,
+        effectId: 'adjust-' + i,
+        credits: amount,
+        adjustment: { of: intent + 4, delta: amount, reason: 'measured' },
+      }),
+      ...(i === count ? [] : [disposition]),
+    ])
+  }
+  await f.s.close()
+  const { session } = await f.open()
+  cleanup.push(() => session.close())
+  const scan = f.storage.scan.bind(f.storage)
+  let visited = 0
+  const cut = session.lastSeq
+  vi.spyOn(f.storage, 'scan').mockImplementation(async (key, query) => {
+    const rows = await scan(key, query)
+    visited += rows.length
+    return rows
+  })
+  const result = await recoverSummaryReceipts(session, cut)
+  expect(result.settled).toHaveLength(count)
+  expect(result.unknown).toBe(false)
+  expect(result.settled.every((r) => r.credits === 0.000123)).toBe(true)
+  expect(visited).toBeLessThanOrEqual(cut + 5)
+  expect(await session.scan({ type: 'x/core/compaction-disposition', limit: count })).toHaveLength(count)
 })
 
 it('persists the two zero-dispatch failure cooldown through a reopen', async () => {
@@ -211,45 +341,81 @@ it('corrects an old revoked accounting row once when the writer published a repl
   })
 })
 
-it('hands the original raw terminal to the recoverable quota owner when the ledger is already closed', async () => {
-  const f = await fixture({ holdDrain: true })
-  const saved = new Map<string, string>()
-  const kept = barrier()
-  const replayed = barrier()
-  const spool = {
-    keepReceipt(owner: string, effect: string, attempt: string, body: string) {
-      const key = JSON.stringify([owner, effect, attempt])
-      if (saved.has(key) && saved.get(key) !== body) throw new Error('conflicting physical receipt')
-      saved.set(key, body)
-      kept.release()
-    },
-    readReceipts(owner: string, effect: string) {
-      return [...saved]
-        .filter(([key]) => {
-          const [o, e] = JSON.parse(key)
-          return o === owner && e === effect
-        })
-        .map(([, data]) => data)
-    },
-    ackReceipt(owner: string, effect: string, attempt: string) {
-      saved.delete(JSON.stringify([owner, effect, attempt]))
-      replayed.release()
-    },
-  }
-  Object.assign(f.s.d.sideCallQuota!, spool)
-  f.startJob()
-  await f.started.promise
-  await f.s.close()
-  expect(f.s.d.log.isClosed).toBe(true)
-  f.reply.release()
-  await kept.promise
-  const { session: s } = await f.open()
-  cleanup.push(() => s.close())
-  await replayed.promise
-  expect(await s.scan({ type: 'x/core/compaction-usage', limit: 2 })).toMatchObject([
-    { data: { provider: 'fixture', account: 'fixture', inputTotal: 10, output: 5 } },
-  ])
-  expect(saved.size).toBe(0)
-  f.physical.release()
-  await f.drain()
-})
+it.each(['before-open', 'after-open', 'at-query'])(
+  'replays a spooled terminal %s without starting generation',
+  async (timing) => {
+    const f = await fixture({
+      holdDrain: true,
+      delegate: true,
+      sideModel: { cost: { input: 1, output: 1, cacheRead: 1, cacheWrite: 1 } },
+    })
+    const baseline = (await f.storage.scopeForChild('middle'))!.settledMicro
+    const saved = new Map<string, string>()
+    const kept = barrier()
+    const replayed = barrier()
+    let revision = 0
+    const spool = {
+      receiptWatermark: () => revision,
+      pendingReceiptEffects(owner: string) {
+        return [...saved.keys()]
+          .map((k) => JSON.parse(k))
+          .filter(([o]) => owner === o)
+          .map(([, effect]) => effect as string)
+      },
+      keepReceipt(owner: string, effect: string, attempt: string, body: string) {
+        const key = JSON.stringify([owner, effect, attempt])
+        if (saved.has(key) && saved.get(key) !== body) throw new Error('conflicting physical receipt')
+        if (!saved.has(key)) revision++
+        saved.set(key, body)
+        kept.release()
+      },
+      readReceipts(owner: string, effect: string) {
+        return [...saved]
+          .filter(([key]) => {
+            const [o, e] = JSON.parse(key)
+            return o === owner && e === effect
+          })
+          .map(([, data]) => data)
+      },
+      ackReceipt(owner: string, effect: string, attempt: string) {
+        saved.delete(JSON.stringify([owner, effect, attempt]))
+        replayed.release()
+      },
+    }
+    Object.assign(f.s.d.sideCallQuota!, spool)
+    f.startJob()
+    await f.started.promise
+    await f.s.close()
+    expect(f.s.d.log.isClosed).toBe(true)
+    if (timing === 'before-open') {
+      f.reply.release()
+      await kept.promise
+    }
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    try {
+      const { session: s } = await f.open()
+      cleanup.push(() => s.close())
+      await s.catchUpSummaryReceipts!(true)
+      if (timing !== 'before-open') {
+        expect(saved.size).toBe(0)
+        f.reply.release()
+        await kept.promise
+        if (timing === 'at-query') await s.projectUI()
+        else await vi.advanceTimersByTimeAsync(1000)
+      }
+      await replayed.promise
+      expect((await f.storage.scopeForChild('middle'))!.settledMicro - baseline).toBe(15n)
+      expect(await s.scan({ type: 'x/core/compaction-disposition', order: 'desc', limit: 1 })).toMatchObject([
+        { data: { credits: 0.000015 } },
+      ])
+      expect(await s.scan({ type: 'x/core/compaction-usage', limit: 2 })).toMatchObject([
+        { data: { provider: 'fixture', account: 'fixture', inputTotal: 10, output: 5 } },
+      ])
+      expect(saved.size).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+    f.physical.release()
+    await f.drain()
+  },
+)

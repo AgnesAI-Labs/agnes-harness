@@ -143,7 +143,10 @@ export class SessionControls {
         (item) => item.target === 'next-step' && (!itemId || item.itemId === itemId),
       )
       if (!item) return null
-      const skip = { skipInboxOnce: true as const, skipAdmissionSeq: this.s.latestAdmissionSeq }
+      const skip = {
+        skipInboxOnce: true as const,
+        ...(this.s.d.log.contextIdentity ? { skipAdmissionSeq: this.s.latestAdmissionSeq } : {}),
+      }
       const next =
         op.phase.kind === 'failure_drain'
           ? withPhase(op, {

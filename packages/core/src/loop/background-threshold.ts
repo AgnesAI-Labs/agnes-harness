@@ -58,6 +58,7 @@ export async function thresholdCheckpoint(
       ? s.preset.compaction.reserveTokens
       : settings.reserveTokens
   const cache = lastCacheHint(s)
+  let primaryFits = true
   let pressure: Pressure = {
     input: compactionTriggerTokens(s),
     window: contextWindow,
@@ -79,7 +80,9 @@ export async function thresholdCheckpoint(
       if (!projection) throw new CoreError('E_BUDGET', 'strict compaction requires the complete primary wire')
       if (stamp !== s.admittedInputStamp || s.surface() !== tail || config !== contextConfigHash(s))
         return reclaimCheckpoint(s)
-      pressure = await measurePrimaryWire(s, projection, contextWindow, reserveTokens)
+      const measured = await measurePrimaryWire(s, projection, contextWindow, reserveTokens, physical)
+      pressure = measured
+      primaryFits = measured.fits
     } catch (error) {
       if (stamp !== s.admittedInputStamp) return reclaimCheckpoint(s)
       if (cancelled()) return s.closingOrClosed ? { phase: 'terminal', reason: 'aborted' } : finishAborted(s)
@@ -126,6 +129,15 @@ export async function thresholdCheckpoint(
       return s.closingOrClosed ? { phase: 'terminal', reason: 'aborted' } : finishAborted(s)
     if (s.admittedInputStamp !== stamp || s.op()?.phase.kind !== 'checkpoint') return reclaimCheckpoint(s)
     if (decision.choice === 'continue-original') {
+      if (!primaryFits) {
+        await s.endTurn('budget', {
+          error: {
+            code: 'CONTEXT_WINDOW',
+            message: 'The primary input and output limit exceed the physical model window.',
+          },
+        })
+        return { phase: 'terminal', reason: 'budget' }
+      }
       const notice = policy?.takeDegradation(op.meta.triggerSeq)
       if (notice) {
         const reason = 'Background summary unavailable. The original conversation has been retained.'

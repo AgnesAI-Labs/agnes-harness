@@ -66,7 +66,7 @@ export async function reservePaidAttempt(
   check?: () => void,
   tree?: { permitId: string; writerGeneration: number; requestHash: string; rootTaskId: string },
 ) {
-  await s.receiptReplay
+  await s.catchUpSummaryReceipts?.()
   let reservedSeq: number | undefined
   let proof: Promise<void> | undefined
   const owner = sessionIdentity(s) as SessionImpl
@@ -273,13 +273,8 @@ export class SummaryEvidence {
       }),
     })
   }
-  private buckets?: import('@agnes/protocol').TokenCounts
   get hasBuckets() {
-    return this.buckets !== undefined
-  }
-  observeBuckets(tokens: import('@agnes/protocol').TokenCounts) {
-    this.buckets = structuredClone(tokens)
-    if (this.associated()) this.onTerminal?.(this)
+    return this.associated()?.buckets !== undefined
   }
   reconciliation(s: SessionImpl, effectId: string) {
     const raw = this.associated()
@@ -287,7 +282,7 @@ export class SummaryEvidence {
       ? [
           s.ev(
             RECONCILED,
-            { effectId, ...raw, ...(this.buckets ? { buckets: this.buckets } : {}) },
+            { effectId, ...raw, ...(raw.buckets ? { bucketSource: 'transport' } : {}) },
             { ignorable: true },
           ),
         ]

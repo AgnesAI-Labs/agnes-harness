@@ -159,8 +159,16 @@ export class PiTerminalEvidence {
   private readonly finishReasons: string[] = []
   private inputTotal: number | null = null
   private output: number | null = null
+  private split?: { input: number; cacheRead: number; cacheWrite: number }
   private usages = 0
   constructor(private readonly api: string) {}
+
+  private observeInclusiveSplit(total: number | null, read: unknown, write: unknown) {
+    const cacheRead = rawCount(read)
+    const cacheWrite = rawCount(write)
+    if (total !== null && cacheRead !== null && cacheWrite !== null && cacheRead + cacheWrite <= total)
+      this.split = { input: total - cacheRead - cacheWrite, cacheRead, cacheWrite }
+  }
 
   observe(value: unknown) {
     if (!value || typeof value !== 'object') return
@@ -185,6 +193,12 @@ export class PiTerminalEvidence {
         this.usages++
         this.inputTotal = rawCount(usage.prompt_tokens)
         this.output = rawCount(usage.completion_tokens)
+        const detail = usage.prompt_tokens_details as Record<string, unknown> | undefined
+        this.observeInclusiveSplit(
+          this.inputTotal,
+          detail?.cached_tokens ?? usage.prompt_cache_hit_tokens ?? usage.cached_tokens,
+          detail?.cache_write_tokens,
+        )
       }
     } else if (
       this.api.endsWith('responses') &&
@@ -200,12 +214,17 @@ export class PiTerminalEvidence {
       this.usages++
       this.inputTotal = rawCount(response?.usage?.input_tokens)
       this.output = rawCount(response?.usage?.output_tokens)
+      const detail = response?.usage?.input_tokens_details as Record<string, unknown> | undefined
+      this.observeInclusiveSplit(this.inputTotal, detail?.cached_tokens, detail?.cache_write_tokens)
     } else if (this.api === 'anthropic-messages') {
       if (event.type === 'message_start') {
         const u = event.message?.usage
         const buckets = [u?.input_tokens, u?.cache_read_input_tokens, u?.cache_creation_input_tokens].map(
           rawCount,
         )
+        const [input, cacheRead, cacheWrite] = buckets
+        if (input != null && cacheRead != null && cacheWrite != null)
+          this.split = { input, cacheRead, cacheWrite }
         this.inputTotal = buckets.every((n) => n !== null)
           ? rawCount(buckets.reduce((total, n) => total + n, 0))
           : null
@@ -232,6 +251,9 @@ export class PiTerminalEvidence {
           : [raw],
       inputTotal: this.usages === 1 ? this.inputTotal : null,
       output: this.usages === 1 ? this.output : null,
+      ...(this.usages === 1 && this.split && this.output !== null
+        ? { buckets: { ...this.split, output: this.output } }
+        : {}),
     }
   }
 }

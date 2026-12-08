@@ -65,7 +65,12 @@ function receiptStore(dir: string) {
   const open = () => {
     const db = openPrivateArtifactDatabase(dir, 'context-compaction-receipts.db', 'Compaction receipt spool')
     db.exec(
-      'CREATE TABLE IF NOT EXISTS receipts(owner TEXT, effect TEXT, attempt TEXT, receipt TEXT NOT NULL, PRIMARY KEY(owner,effect,attempt))',
+      `CREATE TABLE IF NOT EXISTS receipts(owner TEXT, effect TEXT, attempt TEXT, receipt TEXT NOT NULL, PRIMARY KEY(owner,effect,attempt));
+       CREATE TABLE IF NOT EXISTS receipt_watermarks(owner TEXT PRIMARY KEY, revision INTEGER NOT NULL);
+       CREATE TRIGGER IF NOT EXISTS receipt_insert AFTER INSERT ON receipts BEGIN
+         INSERT INTO receipt_watermarks VALUES (NEW.owner, 1)
+         ON CONFLICT(owner) DO UPDATE SET revision=revision+1;
+       END;`,
     )
     return db
   }
@@ -73,13 +78,33 @@ function receiptStore(dir: string) {
     keepReceipt(owner: string, effect: string, attempt: string, receipt: string) {
       const db = open()
       try {
-        db.prepare('INSERT OR IGNORE INTO receipts VALUES (?,?,?,?)').run(owner, effect, attempt, receipt)
-        if (
-          db
-            .prepare('SELECT receipt FROM receipts WHERE owner=? AND effect=? AND attempt=?')
-            .get(owner, effect, attempt)?.receipt !== receipt
+        const result = db
+          .prepare(`INSERT INTO receipts VALUES (?,?,?,?)
+          ON CONFLICT(owner,effect,attempt) DO UPDATE SET receipt=excluded.receipt
+          WHERE receipts.receipt=excluded.receipt`)
+          .run(owner, effect, attempt, receipt)
+        if (!result.changes) throw new Error('conflicting physical receipt')
+      } finally {
+        db.close()
+      }
+    },
+    receiptWatermark(owner: string) {
+      const db = open()
+      try {
+        return Number(
+          db.prepare('SELECT revision FROM receipt_watermarks WHERE owner=?').get(owner)?.revision ?? 0,
         )
-          throw new Error('conflicting physical receipt')
+      } finally {
+        db.close()
+      }
+    },
+    pendingReceiptEffects(owner: string) {
+      const db = open()
+      try {
+        return db
+          .prepare('SELECT DISTINCT effect FROM receipts WHERE owner=?')
+          .all(owner)
+          .map((r) => String(r.effect))
       } finally {
         db.close()
       }
@@ -95,14 +120,12 @@ function receiptStore(dir: string) {
         db.close()
       }
     },
-    ackReceipt(owner: string, effect: string, attempt: string) {
+    ackReceipt(owner: string, effect: string, attempt: string, receipt?: string) {
       const db = open()
       try {
-        db.prepare('DELETE FROM receipts WHERE owner=? AND effect=? AND attempt=?').run(
-          owner,
-          effect,
-          attempt,
-        )
+        db.prepare(
+          'DELETE FROM receipts WHERE owner=? AND effect=? AND attempt=? AND (? IS NULL OR receipt=?)',
+        ).run(owner, effect, attempt, receipt ?? null, receipt ?? null)
       } finally {
         db.close()
       }

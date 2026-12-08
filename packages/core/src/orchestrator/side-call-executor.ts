@@ -1,3 +1,4 @@
+import { canonicalJson } from '@agnes/core-common/request/hash'
 import { CoreError, type EventInput, type Seq } from '@agnes/core-common/types'
 import type { EffectHandle } from '@agnes/core-effects/effects/effect'
 import { armTimeout, withTimeout } from '@agnes/core-effects/effects/wrap'
@@ -9,6 +10,7 @@ import {
   releaseTreeReservationHandle,
   reserveTreeBudgetHandle,
   settleTreeSpendHandle,
+  summaryQuote,
   type TreeReservationHandle,
 } from '../child/runtime-budget.js'
 import { ModelExecution } from '../execution/model-execution.js'
@@ -59,6 +61,8 @@ export type IndependentSideCallExecution = {
   ledgerFailed: boolean
   compaction?: {
     history: ContextHistory
+    admitPhysical(wire: RequestBody): Promise<number>
+    checkEscrow(): Promise<void>
     current(): void
     attempted(id: string): void
     evidence(value: SummaryEvidence): void
@@ -276,11 +280,13 @@ export async function executeSideCall(
   signal: AbortSignal,
   independent?: IndependentSideCallExecution,
 ): Promise<SideCallResult> {
+  await s.catchUpSummaryReceipts?.()
   const { prepared, binding, audit } = plan
   const history = independent?.compaction?.history ?? (await freezeContextHistory(s))
   if (binding.compaction && !history)
     throw new CoreError('E_ENVELOPE', 'paid compaction requires a bound history snapshot')
   bindWire(plan.request, history, independent?.compaction?.current)
+  let projected = prepared.estimate.projectedCredits
   let verifiedInput = prepared.estimate.inputTokens
   if (independent?.compaction) {
     const wire = plan.request
@@ -296,9 +302,12 @@ export async function executeSideCall(
       reserve <= 0
     )
       throw new CoreError('E_BUDGET', 'summary input or output window is unknown')
-    const counted =
-      s.d.provider.count &&
-      (await withTimeout(s.d.provider.count(wire, { signal }), 5000, 'final summary count', signal))
+    verifiedInput = await withTimeout(
+      independent.compaction.admitPhysical(wire),
+      5000,
+      'final summary admission',
+      signal,
+    )
     independent.compaction.current()
     const record = s.d.provider.models().find((m) => m.route === wire.route && m.id === wire.model)
     const byteCap = record?.inputLimits?.maxRequestBytes
@@ -309,19 +318,21 @@ export async function executeSideCall(
     }
     if (
       !record ||
-      !counted ||
-      (counted.source !== 'provider' && counted.source !== 'local-tokenizer') ||
-      counted.boundHash !== wire.derivedHash ||
-      !Number.isSafeInteger(counted.tokens) ||
-      counted.tokens <= 0 ||
+      !Number.isSafeInteger(verifiedInput) ||
+      verifiedInput <= 0 ||
+      !Number.isSafeInteger(record.maxTokens) ||
       reserve > record.maxTokens ||
-      counted.tokens > window - reserve
+      verifiedInput > window - reserve
     )
       throw new CoreError('E_BUDGET', 'final summary wire exceeds its input and output window')
-    verifiedInput = counted.tokens
+    const projectedAtCount = await s.d.runtime.billingProjected({
+      tokensEstimate: verifiedInput,
+      model: wire.model,
+    })
+    projected = Math.max(projectedAtCount.credits, summaryQuote(s, prepared.target, verifiedInput, reserve))
+    if (!Number.isFinite(projected)) throw new CoreError('E_BUDGET', 'invalid summary credit quote')
   }
-  const { invocationId, estimate } = prepared
-  const projected = estimate.projectedCredits
+  const { invocationId } = prepared
   if (independent ? independent.ledgerFailed : s.turn?.ledgerFailed)
     return refused(invocationId, 'usage-unrecorded')
   if (independent?.source.hard) return refused(invocationId, 'budget')
@@ -344,9 +355,12 @@ export async function executeSideCall(
                   ? {}
                   : { rootCredits: independent.source.treeBudgetCap }),
               }
-            : independent?.source.inheritedPath
-              ? { inheritedPath: independent.source.inheritedPath }
-              : {},
+            : {
+                ...(independent?.source.inheritedPath
+                  ? { inheritedPath: independent.source.inheritedPath }
+                  : {}),
+                ...(independent?.compaction ? { maxOutputTokens: plan.request.sampling!.maxTokens! } : {}),
+              },
         )
   if (reserved.status === 'blocked' || reserved.status === 'terminal') return refused(invocationId, 'budget')
   if (
@@ -363,14 +377,46 @@ export async function executeSideCall(
     return cancelled(invocationId, 'not-sent', 0)
   }
   let intentSeq: Seq
+  let guard: Awaited<ReturnType<typeof guardSummarySpend>> | undefined
   try {
+    await independent?.compaction?.checkEscrow()
     independent?.compaction?.current()
-    intentSeq = await effects.begin(binding, audit)
+    if (independent?.compaction) {
+      guard = await guardSummarySpend(s, binding, independent, projected)
+      plan = {
+        ...plan,
+        audit: {
+          ...audit,
+          projectedCredits: projected,
+          inputTokens: verifiedInput,
+          estimateSource: 'provider',
+        },
+      }
+    }
+    intentSeq = await effects.begin(binding, plan.audit, guard?.check)
   } catch (error) {
     if (hold) await releaseTreeReservationHandle(s, hold)
     throw error
+  } finally {
+    guard?.off()
   }
   return dispatch(s, effects, plan, signal, intentSeq, hold, independent)
+}
+
+async function guardSummarySpend(
+  s: SessionImpl,
+  binding: SideCallEffectBinding,
+  independent: IndependentSideCallExecution,
+  quote: number | null,
+) {
+  const caps = [independent.source.budgetCap, independent.source.treeBudgetCap].filter(
+    (n): n is number => n !== null,
+  )
+  return speculativeSpend(s, binding.compaction!.logicalId, independent.compaction!.current, {
+    credits: quote,
+    takeover: independent.source.takeoverCredits ?? 0,
+    cap: caps.length ? Math.min(...caps) : null,
+  })
 }
 
 function paidTransport(
@@ -390,14 +436,10 @@ function paidTransport(
       let guard: Awaited<ReturnType<typeof speculativeSpend>> | undefined
       try {
         if (context && independent) {
-          const caps = [independent.source.budgetCap, independent.source.treeBudgetCap].filter(
-            (n): n is number => n !== null,
-          )
-          guard = await speculativeSpend(s, binding.compaction!.logicalId, context.current, {
-            credits: quote,
-            takeover: independent.source.takeoverCredits ?? 0,
-            cap: caps.length ? Math.min(...caps) : null,
-          })
+          const prices = s.d.provider.catalogPricing?.(attempt.route, attempt.model)
+          if (!prices || canonicalJson(attempt.pricing) !== canonicalJson(prices))
+            throw new CoreError('E_BUDGET', 'physical attempt price changed')
+          guard = await guardSummarySpend(s, binding, independent, quote)
         }
         const release = await reservePaidAttempt(
           s,
@@ -461,7 +503,7 @@ async function dispatch(
   // Latency is Core's own measure from dispatch, whenever the adapter's first event arrives.
   const started = performance.now()
   const elapsed = () => Math.max(0, Math.round(performance.now() - started))
-  const projected = prepared.estimate.projectedCredits
+  const projected = audit.projectedCredits
   const adapter = prepared.adapter
   const seen: Observed = { text: '', done: false }
   const paid = binding.compaction ? paidTransport(s, binding, projected, hold, independent) : undefined
@@ -636,7 +678,6 @@ async function dispatch(
         if (event.type === 'text_delta') seen.text += event.delta
         else if (event.type === 'usage') {
           seen.usage = event
-          evidence?.observeBuckets(event.tokens)
         } else if (event.type === 'done') {
           seen.done = true
           reasons.push(event.reason)

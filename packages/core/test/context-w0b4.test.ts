@@ -252,7 +252,16 @@ it.each(['approval', 'retention'])(
       derivedHash: prepared.header.derived_hash,
     })
     expect(wire.messages.some((m) => m.role === 'tool_result')).toBe(true)
-    bindPreparedWire(wire, prepared)
+    let refused = 0
+    for (const i of [1, 2])
+      bindPreparedWire(wire, prepared, () => {
+        if (refused === i) throw new Error('refused by binding ' + i)
+      })
+    for (refused of [1, 2]) {
+      const stream = s.d.provider.infer(wire, { signal: new AbortController().signal, toolNames: [] })
+      await expect(stream[Symbol.asyncIterator]().next()).rejects.toThrow('refused by binding ' + refused)
+    }
+    refused = 0
     const attempt = { attemptId: 'one', route: wire.route, model: wire.model, sentHash: wire.derivedHash }
     const dispatch = await history.beforeSend(attempt)
     revoked = true
@@ -300,7 +309,7 @@ it('counts the branded wire on its selected route only while the send authorizat
     },
   })
   sessions.push(s)
-  const body: RequestBody = {
+  let body: RequestBody = {
     kind: 'inference',
     sessionKey: s.key,
     slot: 'primary',
@@ -329,6 +338,7 @@ it('counts the branded wire on its selected route only while the send authorizat
   })
   describe = 'changed'
   await expect(count(body, options)).rejects.toMatchObject({ code: 'E_ENVELOPE' })
+  body = { ...body }
   await bind()
   body.route = 'substituted'
   await expect(count(body, options)).rejects.toMatchObject({ code: 'E_ENVELOPE' })
@@ -336,12 +346,14 @@ it('counts the branded wire on its selected route only while the send authorizat
   allowed = false
   await expect(count(body, options)).rejects.toMatchObject({ code: 'E_ENVELOPE' })
   allowed = true
+  body = { ...body }
   await bind()
   onSnapshot = () => {
     epoch = 'next'
   }
   await expect(count(body, options)).rejects.toMatchObject({ code: 'E_ENVELOPE' })
   onSnapshot = undefined
+  body = { ...body }
   await bind()
   invalidateContext(s.envelopeCache)
   await expect(count(body, options)).rejects.toMatchObject({ code: 'E_ENVELOPE' })
@@ -359,6 +371,7 @@ it('counts the branded wire on its selected route only while the send authorizat
     await release
     return { source: 'provider', tokens: 1, boundHash: body.derivedHash }
   }
+  body = { ...body }
   const inFlight = count(await bind(), options)
   const counting = await started
   invalidateContext(s.envelopeCache)
@@ -366,6 +379,7 @@ it('counts the branded wire on its selected route only while the send authorizat
   finish()
   await expect(inFlight).rejects.toMatchObject({ code: 'E_ENVELOPE' })
   delete transport.count
+  body = { ...body }
   await expect(count(await bind(), options)).resolves.toEqual({ source: 'unsupported' })
 })
 

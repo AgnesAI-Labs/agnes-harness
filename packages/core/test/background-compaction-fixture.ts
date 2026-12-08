@@ -102,6 +102,7 @@ function fixtureProducer(material: string): BackgroundProducer {
           contractId: null,
           derivedHash: sha256Hex(JSON.stringify(messages)),
           system: 'test',
+          sampling: { maxTokens: 10 },
           tools: [],
           messages,
         },
@@ -128,7 +129,15 @@ function fixtureProducer(material: string): BackgroundProducer {
         basis,
         plan: { language: 'en', maxSummaryTokens: 128, required: [] },
         async render(plan) {
+          const admitted = new Set<string>()
           return {
+            async admitPhysical(wire) {
+              const count = await s.d.provider.count!(wire, { signal: s.ac.signal })
+              if (count.source === 'unsupported' || count.boundHash !== wire.derivedHash)
+                throw Error('fixture physical count unavailable')
+              admitted.add(wire.derivedHash)
+              return count.tokens
+            },
             history,
             segments: [
               {
@@ -144,6 +153,16 @@ function fixtureProducer(material: string): BackgroundProducer {
               },
             ],
             async candidate(texts, attemptIds) {
+              const recorded = await s.scan({
+                type: 'x/core/compaction-attempt',
+                order: 'desc',
+                limit: attemptIds.length,
+              })
+              for (const row of recorded) {
+                const d = row.data as { attemptId: string; sentHash: string }
+                if (!attemptIds.includes(d.attemptId) || !admitted.has(d.sentHash))
+                  throw Error('candidate lacks producer admission for this physical hash')
+              }
               const text = texts.join(' ')
               const candidate: Candidate = {
                 ticket: plan.ticket,
@@ -183,9 +202,11 @@ type FixtureOptions = {
   material?: string
   failure?: boolean
   tokens?: TokenCounts
+  omitRawBuckets?: boolean
+  gateway?: boolean
   originalCredits?: number
   resendNetworkError?: boolean
-  creditsPerUsd?: number | null
+  creditsPerUsd?: number
   noSource?: boolean
   busy?: boolean
   tool?: boolean
@@ -234,6 +255,17 @@ function fixtureTransport(opts: FixtureOptions) {
       const bytes = Buffer.byteLength(JSON.stringify(wire)) + 8
       return { requestBytes: bytes, inputTokens: bytes }
     },
+    catalogPricing(route, model) {
+      const record = provider.models().find((m) => m.route === route && m.id === model)
+      return (
+        record && {
+          unit: 'USD/1M tokens',
+          rounding: 'nearest-microcredit',
+          rates: record.cost,
+          creditsPerUsd: opts.creditsPerUsd ?? 1,
+        }
+      )
+    },
     physicalSendGate: true,
     models: () => [record(opts.repeatOverflow ? { contextWindow: 128000 } : {}), side],
     async *infer(wire, options) {
@@ -244,16 +276,7 @@ function fixtureTransport(opts: FixtureOptions) {
         route: wire.route,
         model: wire.model,
         sentHash: wire.derivedHash,
-        ...(opts.creditsPerUsd === null
-          ? {}
-          : {
-              pricing: {
-                rates: model.cost,
-                unit: 'USD/1M tokens' as const,
-                rounding: 'nearest-microcredit' as const,
-                creditsPerUsd: opts.creditsPerUsd ?? 1,
-              },
-            }),
+        pricing: provider.catalogPricing!(wire.route, wire.model)!,
         attemptId,
       })
       if (side) opts.beforeSideFetch?.(model)
@@ -284,6 +307,9 @@ function fixtureTransport(opts: FixtureOptions) {
           account: 'fixture',
           inputTotal: opts.tokens ? opts.tokens.input + opts.tokens.cacheRead + opts.tokens.cacheWrite : 10,
           output: opts.tokens?.output ?? 5,
+          ...(!opts.omitRawBuckets
+            ? { buckets: opts.tokens ?? { input: 10, output: 5, cacheRead: 0, cacheWrite: 0 } }
+            : {}),
           finishReasons: [opts.failure ? 'length' : 'stop'],
         })
       }
@@ -322,7 +348,12 @@ function fixtureTransport(opts: FixtureOptions) {
             finishReasons: [event.reason],
           })
         if (side && event.type === 'usage')
-          yield { ...event, tokens: opts.tokens ?? event.tokens, credits: opts.originalCredits ?? 1 }
+          yield {
+            ...event,
+            tokens: opts.tokens ?? event.tokens,
+            credits: opts.originalCredits ?? 1,
+            ...(opts.gateway ? { creditSource: 'gateway' as const } : {}),
+          }
         else yield event
       }
     },

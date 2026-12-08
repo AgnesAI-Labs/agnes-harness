@@ -1,6 +1,8 @@
 import { CoreError } from '@agnes/core-common/types'
 import { MemoryStorage } from '@agnes/core-ledger/log/memory-storage'
 import type { CommitTx } from '@agnes/core-ledger/log/storage'
+import { validateAgainst } from '@agnes/protocol'
+import { Type } from '@sinclair/typebox'
 import { describe, expect, it, vi } from 'vitest'
 import { INBOX_BUDGET_EVENT, observeAdmittedInput } from '../src/step/inbox.js'
 import { fakeProvider } from './helpers/fake-provider.js'
@@ -266,6 +268,25 @@ describe('Input admission and delivery', () => {
     expect(rows[3]?.data).toMatchObject({ commandId: 'channel:accepted-input' })
     expect((session.latest('inbox') as { items: unknown[] }).items).toHaveLength(0)
     expect(session.turn).not.toBeNull()
+    await session.enqueue('next-step', { content: [{ type: 'text', text: 'steer' }], actor })
+    await session.controls.claim()
+    const oldCheckpoint = Type.Object(
+      {
+        kind: Type.Literal('checkpoint'),
+        continuation: Type.Union([Type.Literal('need_assistant'), Type.Literal('may_finish')]),
+        triggerSeq: Type.Integer(),
+        thresholdCheckedSeq: Type.Optional(Type.Integer()),
+        skipInboxOnce: Type.Optional(Type.Literal(true)),
+      },
+      { additionalProperties: false },
+    )
+    expect(validateAgainst(oldCheckpoint, session.op()?.phase).ok).toBe(true)
+    expect(session.op()?.phase).toStrictEqual({
+      kind: 'checkpoint',
+      continuation: 'need_assistant',
+      triggerSeq: 4,
+      skipInboxOnce: true,
+    })
     // A queued second prompt must not open a second turn on the same lane: with one already open
     // the accept path refuses, rather than leaving the refusal to the ledger's lane check.
     await session.enqueue('next-turn', { content: [{ type: 'text', text: 'and this' }], actor })

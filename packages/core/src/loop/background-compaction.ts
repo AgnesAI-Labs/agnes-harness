@@ -56,6 +56,7 @@ export type PreparedSummary = {
   render(plan: FrozenPlan): Promise<{
     history: ContextHistory
     segments: readonly RequestBody[]
+    admitPhysical(wire: RequestBody): Promise<number>
     candidate(text: readonly string[], attempts: readonly string[]): Promise<Candidate>
   }>
 }
@@ -610,6 +611,8 @@ export class BackgroundCompaction {
             i,
             wire,
             rendered.history,
+            (wire) => rendered.admitPhysical(wire),
+            escrow.check,
             signal,
             current,
             (evidence) => {

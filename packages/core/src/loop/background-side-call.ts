@@ -226,6 +226,8 @@ export async function runBackgroundSegment(
   segment: number,
   wire: RequestBody,
   history: ContextHistory,
+  admitPhysical: PaidSegment['admitPhysical'],
+  checkEscrow: PaidSegment['checkEscrow'],
   signal: AbortSignal,
   checkOwner: () => void,
   terminal: (value: SummaryEvidence) => void,
@@ -265,6 +267,8 @@ export async function runBackgroundSegment(
     { caller: summaryCaller, source, signal },
     {
       history,
+      admitPhysical,
+      checkEscrow,
       current,
       terminal,
       logicalId: ticket.logicalId,

@@ -3,6 +3,7 @@ import type { EventInput, Seq } from '@agnes/core-common/types'
 import { isNestedCall } from '@agnes/core-ledger'
 import { scanAll } from '@agnes/core-ledger/log/scan-pages'
 import type { EffectNode } from '@agnes/core-ledger/reduce/state'
+import { releaseAbandonedTakeover } from '../../loop/background-takeover-hold.js'
 import { spentOverflowResend } from '../../loop/overflow-recovery.js'
 import { anySideCallInFlight, settleSideCalls } from '../../loop/side-call-receipts.js'
 import { paidEffectsSince } from '../../orchestrator/context-paid-attempt.js'
@@ -144,6 +145,7 @@ export async function resumeSession(s: SessionImpl, o: { mode?: ResumeMode } = {
         [s.ev('effect/settled', { effectId: root.effectId, outcome })],
         cur.phase.kind === 'compaction' ? withPhase(cur, cur.phase.resumeAfter as OpStateObj['phase']) : cur,
       )
+      if (outcome === 'error') await releaseAbandonedTakeover(s)
       await s.diag('compaction-failed', { effectId: root.effectId, reason: 'interrupted' })
       actions.push({ effectId: root.effectId, action: outcome })
       continue

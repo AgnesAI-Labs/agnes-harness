@@ -749,7 +749,7 @@ export class SessionImpl {
   }
   readonly admissionListeners = new Set<() => void>()
   latestAdmissionSeq = 0
-  receiptReplay?: Promise<unknown>
+  catchUpSummaryReceipts?: (requireRecovery?: boolean) => Promise<void>
   admissionHistoryReady?: Promise<void>
   restoringAdmissions = false
   admittedInputStamp = 0
@@ -818,7 +818,12 @@ export class SessionImpl {
       ...deps,
       ...(deps.log.contextIdentity || deps.resolveAuthSnapshot
         ? {
-            provider: contextProvider(deps.provider, this.envelopeCache, () => bindPrimaryResend(this)),
+            provider: contextProvider(
+              deps.provider,
+              this.envelopeCache,
+              () => bindPrimaryResend(this),
+              () => this.catchUpSummaryReceipts?.(),
+            ),
           }
         : {}),
       get actor() {
@@ -1147,7 +1152,7 @@ export class SessionImpl {
       scheduleReceiptReplay(this)
       await this.restoreYolo()
       await this.restoreGrants()
-      if (!this.op() && this.d.log.contextIdentity?.metadata.contextPipeline.summary === 'structured-async')
+      if (this.d.log.contextIdentity?.metadata.contextPipeline.summary === 'structured-async')
         await releaseAbandonedTakeover(this)
       await this.initializeLoop(this.d.loopResume ?? true)
       return
@@ -2265,7 +2270,7 @@ export class SessionImpl {
     upto: Seq | undefined,
     opts: Omit<UIOptions, 'sessionKey' | 'upto' | 'lane'>,
   ): Promise<CoreUITimeline> {
-    this.guardProjection()
+    await this.guardProjection()
     const head = this.lastSeq
     if (this.d.ui.complete && this.d.ui.upto === head && (upto === undefined || upto >= head)) {
       const usage = this.headProjectionUsage()
@@ -2287,7 +2292,7 @@ export class SessionImpl {
     )
       return Promise.reject(new CoreError('E_ENVELOPE', 'invalid UI projection patch bounds'))
     return this.exclusively<CoreUIProjectionUpdate>(async () => {
-      this.guardProjection()
+      await this.guardProjection()
       const filledPatch = async (
         patch: import('@agnes/core-ledger/project/ui').CoreUITimelinePatch,
       ): Promise<CoreUIProjectionUpdate> => {
@@ -2367,7 +2372,7 @@ export class SessionImpl {
     if (!Number.isSafeInteger(maxNodes) || maxNodes < 1 || !Number.isSafeInteger(maxBytes) || maxBytes < 1)
       return Promise.reject(new CoreError('E_ENVELOPE', 'invalid UI opening bounds'))
     return this.exclusively(async () => {
-      this.guardProjection()
+      await this.guardProjection()
       const web = opts.surface === 'web'
       if (this.d.ui.complete && this.d.ui.upto === this.lastSeq) {
         const usage = this.headProjectionUsage()
@@ -2433,7 +2438,7 @@ export class SessionImpl {
     )
       return Promise.reject(new CoreError('E_ENVELOPE', 'invalid UI history bounds'))
     return this.exclusively(async () => {
-      this.guardProjection()
+      await this.guardProjection()
       const web = opts.surface === 'web'
       const live = () => this.d.ui.complete && cut === this.lastSeq && this.d.ui.upto === cut
       if (live()) {
@@ -2497,7 +2502,8 @@ export class SessionImpl {
     return new Map(keys.map((key, index) => [key, found[index]]))
   }
 
-  private guardProjection(): void {
+  private async guardProjection(): Promise<void> {
+    await this.catchUpSummaryReceipts?.()
     // A history that failed verification is refused as such, so a client can say why.
     this.d.log.sealCheck()
     if (this.closingOrClosed || this.d.log.isClosed) throw new CoreError('E_CLOSED', 'session closed')
