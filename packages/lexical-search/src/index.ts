@@ -1,13 +1,17 @@
-export const LEXICAL_SEARCH_VERSION = '1' as const
 export { type AliasMap, loadAliases, technicalAliases } from './aliases.js'
 export {
   type Chunk,
   ensureIndex,
   type IndexedChunk,
+  lastRebuild,
   listChunks,
+  type RebuildNote,
+  type RebuildReason,
   rebuildAll,
   removeDoc,
+  SCHEMA as LEXICAL_SEARCH_VERSION,
   type SearchDocument,
+  type SearchFilter,
   search,
   transaction,
   upsertDoc,
