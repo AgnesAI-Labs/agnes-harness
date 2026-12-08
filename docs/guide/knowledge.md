@@ -59,7 +59,7 @@ Search and read results are delivered as untrusted tool output, like the results
 - A web page is fetched the way `web_fetch` fetches it, anonymously, and HTML is converted to Markdown. A page that answers with an error, times out or is otherwise refused gives `KB_FETCH_FAILED` with the original error code. A page that would be cut short is not stored: `KB_SOURCE_TRUNCATED`.
 - `effectiveAt` sets when the version took effect (an ISO 8601 date or time; a date alone means midnight UTC). It cannot be earlier than the current version or later than now (`KB_TIME_ORDER`). Without it, the version takes effect when it is imported.
 - Importing the same content again from the same origin writes nothing. A snapshot does not follow the original: to update it, import it again.
-- Text, turns, titles, `uri`s and claim fields that look like a credential (a private key, an API key or token, a `password=` value) are refused with `KB_SECRET_LIKE` and nothing is written. Tool arguments are still recorded in the session history, as with memory tools.
+- Content that looks like a credential (a private key, an API key or token, an assigned password) is refused with `KB_SECRET_LIKE` and nothing is written. This covers text, turns, titles, `uri`s, claim fields and the text of imported files and pages. Tool arguments are still recorded in the session history, as with memory tools.
 
 ## Trust
 

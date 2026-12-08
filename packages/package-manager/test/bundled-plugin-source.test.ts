@@ -94,7 +94,7 @@ function offlineManager() {
       // Every category an optional bundled package declares, so each one previews without a blocker.
       capabilityCeiling: [
         ...['tools', 'ui', 'hooks', 'managedServices', 'services', 'store', 'streams'],
-        ...['autoTitle', 'events', 'filesystem.read', 'projections', 'sessionWork'],
+        ...['autoTitle', 'events', 'filesystem.read', 'network.publicRead', 'projections', 'sessionWork'],
       ],
       workspacePackages: 'require-project-trust',
     },
