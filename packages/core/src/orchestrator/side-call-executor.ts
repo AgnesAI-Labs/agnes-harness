@@ -1,6 +1,7 @@
+import { canonicalJson } from '@agnes/core-common/request/hash'
 import { CoreError, type EventInput, type Seq } from '@agnes/core-common/types'
 import type { EffectHandle } from '@agnes/core-effects/effects/effect'
-import { armTimeout } from '@agnes/core-effects/effects/wrap'
+import { armTimeout, withTimeout } from '@agnes/core-effects/effects/wrap'
 import type { PreparedSideCall, SideCallResult } from '@agnes/extension-api'
 import type { CostLedger } from '@agnes/extension-api/seams'
 import { type AiErrorCode, type InferenceEvent, type RequestBody, validateEvent } from '@agnes/protocol'
@@ -9,10 +10,13 @@ import {
   releaseTreeReservationHandle,
   reserveTreeBudgetHandle,
   settleTreeSpendHandle,
+  summaryQuote,
   type TreeReservationHandle,
 } from '../child/runtime-budget.js'
 import { ModelExecution } from '../execution/model-execution.js'
 import { type PhysicalAdmission, physicalPermit } from '../execution/turn/compaction-admission.js'
+import { speculativeSpend } from '../loop/late-receipt.js'
+import type { ContextHistory } from '../request/context-history.js'
 import { freezeContextHistory } from '../request/context-history.js'
 import { bindWire } from '../request/context-send.js'
 import type { SessionImpl } from '../step/session.js'
@@ -48,12 +52,23 @@ export type SideCallExecutionSource = Readonly<{
   endSeq: number
   lastAssistantSeq: number
   budgetCap: number | null
+  takeoverCredits?: number
+  inheritedPath?: { rootTaskId: string; scopeIds: readonly string[] }
   treeBudgetCap: number | null
   hard: boolean
 }>
 export type IndependentSideCallExecution = {
   source: SideCallExecutionSource
   ledgerFailed: boolean
+  compaction?: {
+    history: ContextHistory
+    admitPhysical(wire: RequestBody): Promise<number>
+    checkEscrow(): Promise<void>
+    current(): void
+    attempted(id: string): void
+    evidence(value: SummaryEvidence): void
+    terminal(value: SummaryEvidence): void
+  }
   retainTransport?: (work: Promise<void>) => void
 }
 
@@ -267,14 +282,63 @@ export async function executeSideCall(
   signal: AbortSignal,
   independent?: IndependentSideCallExecution,
 ): Promise<SideCallResult> {
+  await s.catchUpSummaryReceipts?.()
   const { prepared, binding, audit } = plan
-  const history = await freezeContextHistory(s)
+  const history = independent?.compaction?.history ?? (await freezeContextHistory(s))
   if (binding.compaction && !history)
     throw new CoreError('E_ENVELOPE', 'paid compaction requires a bound history snapshot')
-  const permit = binding.compaction && physicalPermit(plan.compactionAdmission, plan.request, binding)
-  bindWire(plan.request, history)
-  const { invocationId, estimate } = prepared
-  const projected = estimate.projectedCredits
+  const permit =
+    binding.compaction && (plan.compactionAdmission || !independent?.compaction)
+      ? physicalPermit(plan.compactionAdmission, plan.request, binding)
+      : undefined
+  bindWire(plan.request, history, independent?.compaction?.current)
+  let projected = prepared.estimate.projectedCredits
+  let verifiedInput = prepared.estimate.inputTokens
+  if (independent?.compaction) {
+    const wire = plan.request
+    const physical = prepared.estimate.contextWindow
+    const window = Math.min(physical ?? Infinity, s.preset.model.contextWindow?.compaction ?? Infinity)
+    const reserve = wire.sampling?.maxTokens
+    if (
+      !Number.isSafeInteger(physical) ||
+      !Number.isSafeInteger(window) ||
+      window <= 0 ||
+      !Number.isSafeInteger(reserve) ||
+      reserve === undefined ||
+      reserve <= 0
+    )
+      throw new CoreError('E_BUDGET', 'summary input or output window is unknown')
+    verifiedInput = await withTimeout(
+      independent.compaction.admitPhysical(wire),
+      5000,
+      'final summary admission',
+      signal,
+    )
+    independent.compaction.current()
+    const record = s.d.provider.models().find((m) => m.route === wire.route && m.id === wire.model)
+    const byteCap = record?.inputLimits?.maxRequestBytes
+    if (byteCap !== undefined) {
+      const bytes = s.d.provider.localBounds?.(wire)?.requestBytes
+      if (bytes === undefined || !Number.isSafeInteger(bytes) || bytes <= 0 || bytes > byteCap)
+        throw new CoreError('E_BUDGET', 'final summary transport byte bound unavailable or too large')
+    }
+    if (
+      !record ||
+      !Number.isSafeInteger(verifiedInput) ||
+      verifiedInput <= 0 ||
+      !Number.isSafeInteger(record.maxTokens) ||
+      reserve > record.maxTokens ||
+      verifiedInput > window - reserve
+    )
+      throw new CoreError('E_BUDGET', 'final summary wire exceeds its input and output window')
+    const projectedAtCount = await s.d.runtime.billingProjected({
+      tokensEstimate: verifiedInput,
+      model: wire.model,
+    })
+    projected = Math.max(projectedAtCount.credits, summaryQuote(s, prepared.target, verifiedInput, reserve))
+    if (!Number.isFinite(projected)) throw new CoreError('E_BUDGET', 'invalid summary credit quote')
+  }
+  const { invocationId } = prepared
   if (independent ? independent.ledgerFailed : s.turn?.ledgerFailed)
     return refused(invocationId, 'usage-unrecorded')
   if (independent?.source.hard) return refused(invocationId, 'budget')
@@ -282,35 +346,168 @@ export async function executeSideCall(
   // An unpriced estimate cannot be shown to fit a cap, so it is refused when one is set.
   if (cap !== null && (projected === null || projected > cap)) return refused(invocationId, 'budget')
   const reserved =
-    independent?.source.treeBudgetCap === null
+    independent && !independent.compaction && independent.source.treeBudgetCap === null
       ? { status: 'unreserved' as const }
       : await reserveTreeBudgetHandle(
           s,
           projected ?? Number.POSITIVE_INFINITY,
           prepared.target,
           { effectId: binding.effectId, requestHash: binding.auditBindingHash },
-          estimate.inputTokens,
-          independent
+          verifiedInput,
+          independent && !independent.compaction
             ? {
                 rootTaskId: `${s.key}:${s.lane}:${independent.source.startSeq}`,
-                rootCredits: independent.source.treeBudgetCap ?? undefined,
+                ...(independent.source.treeBudgetCap === null
+                  ? {}
+                  : { rootCredits: independent.source.treeBudgetCap }),
               }
-            : {},
+            : {
+                ...(independent?.source.inheritedPath
+                  ? { inheritedPath: independent.source.inheritedPath }
+                  : {}),
+                ...(independent?.compaction ? { maxOutputTokens: plan.request.sampling!.maxTokens! } : {}),
+              },
         )
   if (reserved.status === 'blocked' || reserved.status === 'terminal') return refused(invocationId, 'budget')
+  if (
+    independent?.source.inheritedPath &&
+    (reserved.status !== 'reserved' ||
+      reserved.handle.rootTaskId !== independent.source.inheritedPath.rootTaskId)
+  ) {
+    if (reserved.status === 'reserved') await releaseTreeReservationHandle(s, reserved.handle)
+    return refused(invocationId, 'budget')
+  }
   const hold = reserved.status === 'reserved' ? reserved.handle : undefined
   if (signal.aborted || s.ac.signal.aborted) {
     if (hold) await releaseTreeReservationHandle(s, hold)
     return cancelled(invocationId, 'not-sent', 0)
   }
   let intentSeq: Seq
+  let guard: Awaited<ReturnType<typeof guardSummarySpend>> | undefined
   try {
-    intentSeq = await effects.begin(binding, audit)
+    await independent?.compaction?.checkEscrow()
+    independent?.compaction?.current()
+    if (independent?.compaction) {
+      guard = await guardSummarySpend(s, binding, independent, projected)
+      plan = {
+        ...plan,
+        audit: {
+          ...audit,
+          projectedCredits: projected,
+          inputTokens: verifiedInput,
+          estimateSource: 'provider',
+        },
+      }
+    }
+    intentSeq = await effects.begin(binding, plan.audit, guard?.check)
   } catch (error) {
     if (hold) await releaseTreeReservationHandle(s, hold)
     throw error
+  } finally {
+    guard?.off()
   }
   return dispatch(s, effects, plan, signal, intentSeq, hold, permit, independent)
+}
+
+async function guardSummarySpend(
+  s: SessionImpl,
+  binding: SideCallEffectBinding,
+  independent: IndependentSideCallExecution,
+  quote: number | null,
+) {
+  const caps = [independent.source.budgetCap, independent.source.treeBudgetCap].filter(
+    (n): n is number => n !== null,
+  )
+  return speculativeSpend(s, binding.compaction!.logicalId, independent.compaction!.current, {
+    credits: quote,
+    takeover: independent.source.takeoverCredits ?? 0,
+    cap: caps.length ? Math.min(...caps) : null,
+  })
+}
+
+function paidTransport(
+  s: SessionImpl,
+  binding: SideCallEffectBinding,
+  quote: number | null,
+  hold: TreeReservationHandle | undefined,
+  permit: ReturnType<typeof physicalPermit> | undefined,
+  independent?: IndependentSideCallExecution,
+) {
+  const context = independent?.compaction
+  const evidence = new SummaryEvidence(context?.terminal)
+  const drains: Promise<void>[] = []
+  let refusal: unknown
+  context?.evidence(evidence)
+  const transport: NonNullable<ConstructorParameters<typeof ModelExecution>[1]['transport']> = {
+    beforePhysicalSend: async (attempt, proof) => {
+      let guard: Awaited<ReturnType<typeof speculativeSpend>> | undefined
+      try {
+        const permitCheck = permit?.(attempt.attemptId)
+        if (context && independent) {
+          const prices = s.d.provider.catalogPricing?.(attempt.route, attempt.model)
+          if (!prices || canonicalJson(attempt.pricing) !== canonicalJson(prices))
+            throw new CoreError('E_BUDGET', 'physical attempt price changed')
+          guard = await guardSummarySpend(s, binding, independent, quote)
+        }
+        const combined =
+          permitCheck || guard?.check
+            ? () => {
+                permitCheck?.()
+                guard?.check()
+              }
+            : undefined
+        const release = await reservePaidAttempt(
+          s,
+          binding.effectId,
+          binding.compaction!,
+          attempt,
+          combined,
+          hold && {
+            permitId: hold.permitId,
+            writerGeneration: hold.writerGeneration,
+            requestHash: hold.requestHash,
+            rootTaskId: hold.rootTaskId,
+          },
+        )
+        evidence.dispatched(attempt, release)
+        context?.attempted(attempt.attemptId)
+        if (context) {
+          const drained = proof?.drained ?? (release && 'drained' in release ? release.drained : undefined)
+          if (!(drained instanceof Promise))
+            throw new CoreError('E_ENVELOPE', 'physical drain proof unavailable')
+          drains.push(
+            new Promise<void>((resolve) => {
+              void drained.then(resolve, () => undefined)
+            }),
+          )
+        }
+        return permitCheck || context?.current
+          ? () => {
+              permitCheck?.()
+              context?.current()
+            }
+          : undefined
+      } catch (error) {
+        refusal = error
+        throw error
+      } finally {
+        guard?.off()
+      }
+    },
+    observeTerminal: evidence.observed,
+  }
+  return {
+    transport,
+    evidence,
+    async drain(execution: ModelExecution) {
+      await execution.transportSettled()
+      await Promise.all(drains)
+      evidence.releaseQuota()
+    },
+    check() {
+      if (refusal) throw refusal
+    },
+  }
 }
 
 async function dispatch(
@@ -327,10 +524,11 @@ async function dispatch(
   // Latency is Core's own measure from dispatch, whenever the adapter's first event arrives.
   const started = performance.now()
   const elapsed = () => Math.max(0, Math.round(performance.now() - started))
-  const projected = prepared.estimate.projectedCredits
+  const projected = audit.projectedCredits
   const adapter = prepared.adapter
   const seen: Observed = { text: '', done: false }
-  const evidence = binding.compaction ? new SummaryEvidence() : undefined
+  const paid = binding.compaction ? paidTransport(s, binding, projected, hold, permit, independent) : undefined
+  const evidence = paid?.evidence
   const reasons: string[] = []
   let toolCall = false,
     deviation = false
@@ -362,25 +560,7 @@ async function dispatch(
   }
   const execution = new ModelExecution(s, {
     wire: plan.request,
-    ...(permit && evidence
-      ? {
-          transport: {
-            beforePhysicalSend: async (attempt) => {
-              const check = permit(attempt.attemptId)
-              const release = await reservePaidAttempt(
-                s,
-                binding.effectId,
-                binding.compaction!,
-                attempt,
-                check,
-              )
-              evidence.dispatched(attempt, release)
-              return check
-            },
-            observeTerminal: evidence.observed,
-          },
-        }
-      : {}),
+    ...(paid ? { transport: paid.transport } : {}),
     effect,
     intentSeq,
     signal,
@@ -398,13 +578,15 @@ async function dispatch(
     purpose: 'side-call',
     unobserved: { inputTokens: audit.inputTokens, ...(projected === null ? {} : { credits: projected }) },
     settleTreeBudget: async (credits, costSeq) => {
+      if (independent?.compaction && evidence?.hasAttempt) return
       if (hold) await settleHold(s, hold, credits, costSeq, spendSource ?? usageSource())
     },
     outcomeFromCaller: true,
     retry: false,
     replaceable: false,
     extraCostFields: audited,
-    write: (events) => effects.write(events, evidence),
+    write: (events) =>
+      effects.write(events, independent?.compaction && !evidence?.hasBuckets ? undefined : evidence),
   })
   let deadline = false
   // Core's own timer, not the adapter, ends a call at its deadline.
@@ -515,8 +697,9 @@ async function dispatch(
     try {
       for await (const event of execution.stream()) {
         if (event.type === 'text_delta') seen.text += event.delta
-        else if (event.type === 'usage') seen.usage = event
-        else if (event.type === 'done') {
+        else if (event.type === 'usage') {
+          seen.usage = event
+        } else if (event.type === 'done') {
           seen.done = true
           reasons.push(event.reason)
         } else if (event.type === 'toolcall_end' || event.type === 'toolcall_delta') toolCall = true
@@ -532,11 +715,12 @@ async function dispatch(
       result = await settle()
     } finally {
       if (independent?.retainTransport || evidence) {
-        const drained = execution.transportSettled().finally(() => evidence?.releaseQuota())
+        const drained = paid ? paid.drain(execution) : execution.transportSettled()
         if (independent?.retainTransport) independent.retainTransport(drained)
         else await drained
       }
     }
   }
+  paid?.check()
   return result
 }

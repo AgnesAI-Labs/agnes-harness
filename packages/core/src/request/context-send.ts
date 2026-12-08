@@ -4,7 +4,12 @@ import { type ContextHistory, denied } from './context-history.js'
 
 export type SendOptions = Parameters<Provider['infer']>[1]
 type Cache = Map<string, readonly string[]>
-type WireBinding = { route: string; history: ContextHistory; hash: string; check?: (() => void) | undefined }
+type WireBinding = {
+  route: string
+  hash: string
+  histories: ContextHistory[]
+  checks: (() => void)[]
+}
 type Generation = {
   key: string
   counts: AbortController
@@ -16,6 +21,8 @@ function routeStamp(provider: Provider | undefined, wire: RequestBody) {
   return canonicalJson([wire.route, wire.model, provider?.describeRoute?.(wire.route, wire.model) ?? null])
 }
 const epochs = new WeakMap<Cache, Generation>()
+const wireEpochs = new WeakMap<RequestBody, Generation>()
+const primaryWires = new WeakSet<RequestBody>()
 const preparedConsumers = new WeakMap<object, Cache>()
 
 export function rememberHistory<T extends object>(output: T, history?: ContextHistory): T {
@@ -29,11 +36,20 @@ export function rememberHistory<T extends object>(output: T, history?: ContextHi
 export function bindWire(wire: RequestBody, history?: ContextHistory, check?: () => void) {
   if (history) {
     history.check()
-    epochs.get(history.consumer)!.wires.set(wire, {
-      history,
-      check,
-      route: routeStamp(providers.get(history.consumer), wire),
-      hash: sha256Hex(canonicalJson(wire)),
+    const generation = epochs.get(history.consumer)!
+    const issued = wireEpochs.get(wire)
+    if (issued && issued !== generation) denied()
+    wireEpochs.set(wire, generation)
+    const { wires } = generation
+    const prior = wires.get(wire)
+    const route = routeStamp(providers.get(history.consumer), wire)
+    const hash = sha256Hex(canonicalJson(wire))
+    if (prior && (prior.hash !== hash || prior.route !== route)) denied()
+    wires.set(wire, {
+      route,
+      hash,
+      histories: [...new Set([...(prior?.histories ?? []), history])],
+      checks: [...new Set([...(prior?.checks ?? []), ...(check ? [check] : [])])],
     })
   }
 }
@@ -45,7 +61,10 @@ export function preparedHistory(preparedRequest: object) {
   return history
 }
 export function bindPreparedWire(wire: RequestBody, preparedRequest: object, check?: () => void) {
-  bindWire(wire, preparedHistory(preparedRequest), check)
+  const history = preparedHistory(preparedRequest)
+  if (!history) return
+  bindWire(wire, history, check)
+  primaryWires.add(wire)
 }
 
 export function invalidateContext(cache: Map<string, readonly string[]>) {
@@ -80,13 +99,17 @@ export function selectRenderEpoch(
 
 /** Protect all consumers of the session provider, including extension paths that
  * do not yet know how to freeze history. Such a call has no bound wire. */
-export function contextProvider(provider: Provider, consumer: ContextHistory['consumer']): Provider {
+export function contextProvider(
+  provider: Provider,
+  consumer: ContextHistory['consumer'],
+  bindPrimary?: () => ((attemptId: string) => Promise<void | (() => void)>) | undefined,
+  catchUpReceipts?: () => Promise<void> | undefined,
+): Provider {
   providers.set(consumer, provider)
   function bound(wire: RequestBody) {
     const binding = epochs.get(consumer)?.wires.get(wire)
-    if (!binding || binding.history.consumer !== consumer || binding.hash !== sha256Hex(canonicalJson(wire)))
-      denied()
-    binding.history.check()
+    if (!binding || binding.hash !== sha256Hex(canonicalJson(wire))) denied()
+    for (const history of binding.histories) history.check()
     return binding
   }
   return new Proxy(provider, {
@@ -97,7 +120,7 @@ export function contextProvider(provider: Provider, consumer: ContextHistory['co
           options.signal.throwIfAborted()
           const signal = AbortSignal.any([options.signal, epochs.get(consumer)!.counts.signal])
           const snapshot = structuredClone(wire)
-          const refresh = await binding.history.recheck()
+          const refresh = await Promise.all(binding.histories.map((history) => history.recheck()))
           const check = () => {
             options.signal.throwIfAborted()
             if (
@@ -106,8 +129,8 @@ export function contextProvider(provider: Provider, consumer: ContextHistory['co
               binding.route !== routeStamp(target, snapshot)
             )
               denied()
-            binding.check?.()
-            refresh()
+            for (const verify of binding.checks) verify()
+            for (const verify of refresh) verify()
           }
           check()
           if (!target.count) return { source: 'unsupported' }
@@ -122,14 +145,28 @@ export function contextProvider(provider: Provider, consumer: ContextHistory['co
       return (wire: RequestBody, options: SendOptions) => {
         const binding = bound(wire)
         if (!target.physicalSendGate) denied()
-        const beforePhysicalSend: NonNullable<SendOptions['beforePhysicalSend']> = async (attempt) => {
-          const auth = await binding.history.beforeSend(attempt)
-          binding.check?.()
-          const caller = await options.beforePhysicalSend?.(attempt)
+        const authorizePrimary = primaryWires.has(wire) ? bindPrimary?.() : undefined
+        const beforePhysicalSend: NonNullable<SendOptions['beforePhysicalSend']> = async (
+          attempt,
+          transport,
+        ) => {
+          if (attempt.route !== wire.route || attempt.model !== wire.model) denied()
+          await catchUpReceipts?.()
+          const auth = await Promise.all(binding.histories.map((history) => history.beforeSend(attempt)))
+          for (const verify of binding.checks) verify()
+          const primary = await authorizePrimary?.(attempt.attemptId)
+          const caller = await options.beforePhysicalSend?.(attempt, transport)
           const check = () => {
+            if (
+              binding.hash !== sha256Hex(canonicalJson(wire)) ||
+              binding.route !== routeStamp(target, wire) ||
+              epochs.get(consumer)?.wires.get(wire) !== binding
+            )
+              denied()
+            if (primary) primary()
             caller?.()
-            auth?.()
-            binding.check?.()
+            for (const verify of auth) verify?.()
+            for (const verify of binding.checks) verify()
             options.signal.throwIfAborted()
           }
           check()

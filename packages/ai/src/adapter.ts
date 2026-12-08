@@ -55,6 +55,11 @@ export abstract class WireAdapter {
   abstract routes(): RouteDecl[]
   abstract models(route: string): ModelRecord[]
   abstract stream(route: string, req: RequestBody, opts: AdapterStreamOptions): AsyncIterable<WireEvent>
+  /** Attests upper bounds on the final serialized request and tokenized input, entirely offline. */
+  localBounds?(
+    route: string,
+    prefixedRequest: RequestBody,
+  ): import('@agnes/protocol').RenderedBounds | undefined
   count?(route: string, req: RequestBody, opts: { signal: AbortSignal }): Promise<CountResult>
   refresh?(route: string, signal: AbortSignal): Promise<void>
   probe?(route: string, signal: AbortSignal): Promise<ProbeReport>

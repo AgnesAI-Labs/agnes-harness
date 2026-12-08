@@ -6,6 +6,13 @@ import {
 import { hasChildControl, hasDurableReservations } from '@agnes/core-child-control/child/store'
 import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
 import { CoreError, type Seq } from '@agnes/core-common/types'
+import {
+  prepareTakeoverHold,
+  recoverTakeoverHold,
+  releaseAbandonedTakeover,
+  saveTakeoverHold,
+  type TakeoverHold,
+} from '../loop/background-takeover-hold.js'
 import { sessionIdentity } from '../loop/scope.js'
 import type { SessionImpl, TurnEndReason } from '../step/session.js'
 
@@ -23,7 +30,13 @@ export type TreeReservationIdentity = { effectId: string; requestHash: string }
  * the root, created with a cap of `rootCredits` the first time; the hold is quoted at
  * `maxOutputTokens` output tokens instead of the catalogue's maximum.
  */
-export type TreeRootOptions = { rootTaskId?: string; rootCredits?: number; maxOutputTokens?: number }
+export type TreeRootOptions = {
+  rootTaskId?: string
+  rootCredits?: number
+  maxOutputTokens?: number
+  inheritedPath?: { rootTaskId: string; scopeIds: readonly string[] }
+  takeover?: Pick<TakeoverHold, 'trigger' | 'target' | 'upper'>
+}
 
 declare const explicitTreeReservation: unique symbol
 export type TreeReservationHandle = TreePermit & {
@@ -71,6 +84,122 @@ const lastTreePermit = new WeakMap<object, TreePermit>()
 const explicitTreeReservations = new WeakMap<TreeReservationHandle, ExplicitReservationState>()
 const explicitReservationIdentities = new WeakMap<object, Map<string, ExplicitReservationIdentity>>()
 
+/** Quote the same deployment credits the provider binds to the original physical attempt. */
+export function summaryQuote(s: SessionImpl, target: TreeBudgetTarget, input: number, output: number) {
+  const pricing = s.d.provider.catalogPricing?.(target.route, target.model)
+  if (
+    !pricing ||
+    pricing.unit !== 'USD/1M tokens' ||
+    pricing.rounding !== 'nearest-microcredit' ||
+    !Number.isFinite(pricing.creditsPerUsd) ||
+    pricing.creditsPerUsd <= 0 ||
+    [pricing.rates.input, pricing.rates.output, pricing.rates.cacheRead, pricing.rates.cacheWrite].some(
+      (n) => !Number.isFinite(n) || n < 0,
+    ) ||
+    !Number.isSafeInteger(input) ||
+    input < 0 ||
+    !Number.isSafeInteger(output) ||
+    output <= 0
+  )
+    throw new CoreError('E_BUDGET', 'summary has no authoritative price bound')
+  return conservativeModelCredits(input, output, pricing.rates, pricing.creditsPerUsd)
+}
+
+const takeoverHolds = new WeakMap<object, TakeoverHold>()
+
+/** Escrow for the next foreground compaction of this operation. The original tree permit
+ * stays held throughout handoff; the sync effect's cost row settles that same permit. */
+export async function reserveTakeoverBudget(
+  s: SessionImpl,
+  logicalId: string,
+  target: TreeBudgetTarget,
+  window: number,
+  cap: number | null,
+  inheritedPath?: TreeRootOptions['inheritedPath'],
+) {
+  if (!(await treeBudgetApplies(s))) {
+    if (cap !== null || s.preset.treeBudgetCredits !== null)
+      throw new CoreError('E_BUDGET', 'bounded takeover has no reservable budget owner')
+    return { credits: 0, check: async () => {}, release: async () => {} }
+  }
+  await releaseAbandonedTakeover(s)
+  const op = s.op()
+  const owner = sessionIdentity(s)
+  const model = s.d.provider.models().find((r) => r.route === target.route && r.id === target.model)
+  if (
+    !op ||
+    !model ||
+    !Number.isSafeInteger(window) ||
+    window < 1 ||
+    !Number.isSafeInteger(model.maxTokens) ||
+    model.maxTokens < 1 ||
+    Object.values(model.cost).some((n) => !Number.isFinite(n) || n < 0) ||
+    takeoverHolds.has(owner)
+  )
+    throw new CoreError('E_BUDGET', 'takeover has no bounded quote')
+  const tokens = Math.min(window, model.contextWindow)
+  const quote = await s.d.runtime.billingProjected({ tokensEstimate: tokens, model: target.model })
+  const upper = Math.max(quote.credits, summaryQuote(s, target, tokens, model.maxTokens))
+  if (!Number.isFinite(upper) || upper < 0 || (cap !== null && upper > cap))
+    throw new CoreError('E_BUDGET', 'takeover exceeds available budget')
+  const identity = {
+    effectId:
+      'takeover-' +
+      sha256Hex(
+        canonicalJson([
+          s.d.log.contextIdentity?.incarnation,
+          s.lane,
+          op.meta.triggerSeq,
+          logicalId,
+          s.latestAdmissionSeq,
+        ]),
+      ),
+    requestHash: sha256Hex(canonicalJson([target, upper, tokens])),
+  }
+  const reservation = await reserveTreeBudgetHandle(s, upper, target, identity, tokens, {
+    ...(inheritedPath ? { inheritedPath } : {}),
+    takeover: { trigger: op.meta.triggerSeq, target, upper },
+  })
+  if (reservation.status !== 'reserved') throw new CoreError('E_BUDGET', 'takeover budget unavailable')
+  const hold: TakeoverHold = {
+    trigger: op.meta.triggerSeq,
+    target,
+    upper,
+    handle: reservation.handle,
+    transferred: false,
+  }
+  takeoverHolds.set(owner, hold)
+  return {
+    credits: upper,
+    async check() {
+      const store = s.d.log.storage
+      if (!hasDurableReservations(store)) throw new CoreError('E_BUDGET', 'takeover store unavailable')
+      const permit = await store.peekReservation(hold.handle.permitId)
+      const current = s.d.provider.models().find((r) => r.route === target.route && r.id === target.model)
+      if (
+        takeoverHolds.get(owner) !== hold ||
+        hold.transferred ||
+        hold.claiming ||
+        !current ||
+        summaryQuote(s, target, Math.min(window, current.contextWindow), current.maxTokens) > hold.upper ||
+        permit?.status !== 'held' ||
+        permit.effectId !== hold.handle.effectId ||
+        permit.requestHash !== hold.handle.requestHash ||
+        permit.rootTaskId !== hold.handle.rootTaskId ||
+        permit.qMicro < chargeToMicrocredits(hold.upper) ||
+        permit.writerGeneration !== hold.handle.writerGeneration ||
+        (await store.writerGeneration(permit.rootTaskId)) !== permit.writerGeneration
+      )
+        throw new CoreError('E_BUDGET', 'takeover escrow no longer covers recovery')
+    },
+    async release() {
+      if (hold.claiming || hold.transferred || takeoverHolds.get(owner) !== hold) return
+      takeoverHolds.delete(owner)
+      await releaseAbandonedTakeover(s, hold.handle)
+    },
+  }
+}
+
 export function setTreePermit(s: SessionImpl, permit: TreePermit): void {
   lastTreePermit.set(s.loopScope, permit)
 }
@@ -107,12 +236,22 @@ async function reserveTreeBudgetPermit(
   const storage = s.d.log.storage
   // A root of the caller's own stands apart from the turn: no turn cap, no inherited child scope.
   const own = opts.rootTaskId
-  if (own === undefined && !(await treeBudgetApplies(s))) return 'unreserved'
+  const applies = own !== undefined || (await treeBudgetApplies(s))
+  await s.catchUpSummaryReceipts?.(applies)
+  if (!applies) return 'unreserved'
   if (!hasChildControl(storage)) {
     if (endTurnOnBlocked) await s.endTurn('budget')
     return { reason: 'budget' }
   }
   const rec = own === undefined ? await storage.lookupByKey(s.key) : null
+  const path = opts.inheritedPath
+  if (
+    path &&
+    (!rec ||
+      path.rootTaskId !== rec.rootTaskId ||
+      canonicalJson(path.scopeIds) !== canonicalJson(rec.ancestorScopeIds))
+  )
+    return { reason: 'budget' }
   const hardCap = own === undefined ? s.turn?.hardBudgetCap : undefined
   const treeCredits =
     own !== undefined
@@ -171,7 +310,9 @@ async function reserveTreeBudgetPermit(
   }
   const upper =
     complete && recModel
-      ? conservativeModelCredits(inputTokens, opts.maxOutputTokens ?? recModel.maxTokens, recModel.cost)
+      ? s.d.provider.catalogPricing
+        ? summaryQuote(s, target, inputTokens, opts.maxOutputTokens ?? recModel.maxTokens)
+        : conservativeModelCredits(inputTokens, opts.maxOutputTokens ?? recModel.maxTokens, recModel.cost)
       : 0
   const hold = Math.max(projectedCredits, upper)
   const requestHash =
@@ -181,14 +322,21 @@ async function reserveTreeBudgetPermit(
   const effectId = identity?.effectId ?? `preflight:${s.key}:${s.lastSeq}:${hold}`
   const boundRequestHash = identity?.requestHash ?? requestHash
   const writerGeneration = (await storage.writerGeneration?.(rootTaskId)) ?? 1
-  const reserved = await storage.reserve({
+  const request = {
     rootTaskId,
     scopeIds,
     qMicro: chargeToMicrocredits(hold),
     effectId,
     requestHash: boundRequestHash,
     writerGeneration,
-  })
+  }
+  const escrow = opts.takeover
+  const reserved = escrow
+    ? await s.locked(async () => {
+        await prepareTakeoverHold(s, escrow, request, recModel?.maxTokens)
+        return storage.reserve(request)
+      })
+    : await storage.reserve(request)
   if (!reserved.ok) {
     if (endTurnOnBlocked) await s.endTurn('budget')
     return { reason: 'budget' }
@@ -266,13 +414,14 @@ export async function reserveTreeBudgetHandle(
   } catch {
     recModel = undefined
   }
+  const owner = sessionIdentity(s)
   const quoteHash = sha256Hex(
     canonicalJson({
       auditBindingHash: identity.requestHash,
       target,
       projectedCredits,
       inputTokens,
-      ...(opts.rootTaskId === undefined ? {} : { root: opts }),
+      ...(opts.rootTaskId === undefined && !opts.inheritedPath ? {} : { root: opts }),
       model: recModel
         ? {
             route: recModel.route,
@@ -298,10 +447,10 @@ export async function reserveTreeBudgetHandle(
       const state = explicitTreeReservations.get(cached.handle)
       // A failed terminal write has an ambiguous outcome. Never return the cached dispatchable
       // handle until the caller explicitly reconciles it against the durable record.
-      if (state?.status === 'unknown')
+      if (state && (state.status === 'unknown' || state.status === 'released' || state.status === 'settled'))
         return {
           status: 'terminal',
-          durableStatus: 'unknown',
+          durableStatus: state.status,
           permitId: cached.handle.permitId,
           effectId: cached.handle.effectId,
           requestHash: cached.handle.requestHash,
@@ -309,7 +458,52 @@ export async function reserveTreeBudgetHandle(
     }
     return cached
   }
+  const op = s.op()
   const result = (async (): Promise<TreeReservationResult> => {
+    if (op?.phase.kind === 'compaction' && op.phase.effectIds?.includes(identity.effectId)) {
+      let hold = takeoverHolds.get(owner)
+      if (!hold) {
+        await s.admissionHistoryReady
+        const prior = await s.locked(() =>
+          recoverTakeoverHold(s, op.meta.triggerSeq, identity.effectId, quoteHash),
+        )
+        if (prior?.status === 'terminal') return prior
+        if (prior?.status === 'held') {
+          hold = prior.hold
+          explicitTreeReservations.set(hold.handle, { session: s, status: 'held' })
+        }
+      }
+      if (hold && hold.trigger === op.meta.triggerSeq) {
+        const needed =
+          recModel &&
+          Math.max(
+            projectedCredits,
+            summaryQuote(s, target, inputTokens, opts.maxOutputTokens ?? recModel.maxTokens),
+          )
+        if (
+          target.route !== hold.target.route ||
+          target.model !== hold.target.model ||
+          needed === undefined ||
+          !Number.isFinite(needed) ||
+          needed > hold.upper ||
+          opts.rootTaskId !== undefined
+        )
+          return { status: 'blocked', reason: 'budget' }
+        if (hold.claiming && hold.claiming !== identity.effectId)
+          return { status: 'blocked', reason: 'budget' }
+        if (!hold.transferred) {
+          hold.claiming = identity.effectId
+          try {
+            await saveTakeoverHold(s, hold, { effectId: identity.effectId, quoteHash })
+            hold.transferred = true
+          } finally {
+            delete hold.claiming
+          }
+        }
+        takeoverHolds.delete(owner)
+        return { status: 'reserved', handle: hold.handle, existing: true, durableStatus: 'held' }
+      }
+    }
     const boundIdentity = { ...identity, requestHash: quoteHash }
     const reserved = await reserveTreeBudgetPermit(
       s,

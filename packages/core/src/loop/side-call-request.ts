@@ -74,7 +74,15 @@ function resolveTarget(s: SessionImpl, route: unknown, model: unknown) {
     // A provider that cannot describe the route leaves the call without an adapter identity.
     description = undefined
   }
-  return { record, description, digest: digest({ record, description: description ?? null }) }
+  return {
+    record,
+    description,
+    digest: digest({
+      record,
+      description: description ?? null,
+      pricing: s.d.provider.catalogPricing?.(route, model) ?? null,
+    }),
+  }
 }
 
 /** The audit identity of the adapter behind a route; null when the provider gives none it can record. */

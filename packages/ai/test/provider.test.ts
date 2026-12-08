@@ -817,7 +817,7 @@ describe('the stamp carries the contract in force', () => {
   it('echoes the contract id and the prefix hash the store reports for it', async () => {
     const store: ContractStore = {
       prefixHash: (id) => (id === 'minimal-rl@1' ? 'c'.repeat(64) : null),
-      prefixBytes: () => new Uint8Array(),
+      prefixBytes: () => new TextEncoder().encode('c'.repeat(2048)),
       tools: () => [],
       syntax: () => ({ toolCallFormats: ['native'] }),
     }
@@ -833,6 +833,13 @@ describe('the stamp carries the contract in force', () => {
       secrets: () => 'sk',
       clock: () => 1000,
     })
+    adapter.localBounds = (_route, prefixed) => ({
+      inputTokens: Buffer.byteLength(prefixed.system) + 24,
+      requestBytes: Buffer.byteLength(JSON.stringify(prefixed)),
+    })
+    expect(provider.localBounds!(body({ contractId: 'minimal-rl@1', system: 'x' }))?.inputTokens).toBe(
+      2050 + 24,
+    )
     const under = await collect(provider.infer(body({ contractId: 'minimal-rl@1' }), run()))
     const stamp = (under[0] as Extract<InferenceEvent, { type: 'sent' }>).stamp
     expect(stamp.contract_id).toBe('minimal-rl@1')

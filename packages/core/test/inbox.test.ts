@@ -1,12 +1,61 @@
 import { CoreError } from '@agnes/core-common/types'
 import { MemoryStorage } from '@agnes/core-ledger/log/memory-storage'
 import type { CommitTx } from '@agnes/core-ledger/log/storage'
+import { validateAgainst } from '@agnes/protocol'
+import { Type } from '@sinclair/typebox'
 import { describe, expect, it, vi } from 'vitest'
-import { INBOX_BUDGET_EVENT } from '../src/step/inbox.js'
+import { INBOX_BUDGET_EVENT, observeAdmittedInput } from '../src/step/inbox.js'
 import { fakeProvider } from './helpers/fake-provider.js'
 import { actor, openSession } from './helpers/open-session.js'
 
 describe('Inbox segment', () => {
+  it('wakes a planner only for a newly committed item, including direct inbox appends', async () => {
+    const { session } = await openSession({ provider: fakeProvider([]) })
+    // Legacy sessions need no admission stamp; attach the same W0 observer used by v2 sessions.
+    const { observeInputAdmission } = await import('../src/step/input-admission.js')
+    const off = observeInputAdmission(session)
+    const stamps: number[] = []
+    const detach = observeAdmittedInput(session, () => stamps.push(session.admittedInputStamp))
+    try {
+      const message = { content: [{ type: 'text' as const, text: 'once' }], actor, commandId: 'one' }
+      await session.enqueue('next-turn', message, { dedupeByCommandId: true })
+      await session.enqueue('next-turn', message, { dedupeByCommandId: true })
+      expect(await session.acceptInput()).toBe(true)
+      await session.enqueue('next-step', { ...message, commandId: 'two' })
+      const inbox = session.latest('inbox') as import('@agnes/core-ledger/reduce/shapes').Inbox
+      const item = inbox.items[0]!
+      await session.removeQueuedInput(item.itemId, actor, 'clear')
+      await session.append([
+        {
+          type: 'inbox',
+          register: 'inbox',
+          lane: session.lane,
+          trust: 'trusted',
+          origin: 'system',
+          actor,
+          data: inbox,
+        },
+      ])
+      expect(stamps).toEqual([1, 2])
+      await session.append([
+        {
+          type: 'inbox',
+          register: 'inbox',
+          lane: session.lane,
+          trust: 'trusted',
+          origin: 'system',
+          actor,
+          data: { items: [{ ...item, itemId: 'direct' }] },
+        },
+      ])
+      expect(stamps).toEqual([1, 2, 3])
+    } finally {
+      detach()
+      off()
+      await session.close()
+    }
+  })
+
   it('atomically refuses automatic continuation behind pending input', async () => {
     const { session } = await openSession({ provider: fakeProvider([]) })
     const content = [{ type: 'text' as const, text: 'continuation' }]
@@ -124,7 +173,9 @@ describe('Inbox segment', () => {
       expect((await session.projectUI()).pendingInputs).toEqual([])
     },
   )
+})
 
+describe('Pending input projection', () => {
   it('projects pending input at each cut, promotes the same item, and preserves the rest on refusal', async () => {
     const { session, log } = await openSession({ provider: fakeProvider([]) })
     const baseline = session.lastSeq
@@ -171,6 +222,9 @@ describe('Inbox segment', () => {
         .pendingInputs,
     ).toEqual((await session.projectUI()).pendingInputs)
   })
+})
+
+describe('Input admission and delivery', () => {
   it('start() writes session/start once; enqueue replaces the inbox register whole', async () => {
     const { session, log } = await openSession({ provider: fakeProvider([]) })
     expect((await log.scan({ fromSeq: 1, limit: 5 })).map((e) => e.type)).toEqual(['session/start'])
@@ -214,6 +268,25 @@ describe('Inbox segment', () => {
     expect(rows[3]?.data).toMatchObject({ commandId: 'channel:accepted-input' })
     expect((session.latest('inbox') as { items: unknown[] }).items).toHaveLength(0)
     expect(session.turn).not.toBeNull()
+    await session.enqueue('next-step', { content: [{ type: 'text', text: 'steer' }], actor })
+    await session.controls.claim()
+    const oldCheckpoint = Type.Object(
+      {
+        kind: Type.Literal('checkpoint'),
+        continuation: Type.Union([Type.Literal('need_assistant'), Type.Literal('may_finish')]),
+        triggerSeq: Type.Integer(),
+        thresholdCheckedSeq: Type.Optional(Type.Integer()),
+        skipInboxOnce: Type.Optional(Type.Literal(true)),
+      },
+      { additionalProperties: false },
+    )
+    expect(validateAgainst(oldCheckpoint, session.op()?.phase).ok).toBe(true)
+    expect(session.op()?.phase).toStrictEqual({
+      kind: 'checkpoint',
+      continuation: 'need_assistant',
+      triggerSeq: 4,
+      skipInboxOnce: true,
+    })
     // A queued second prompt must not open a second turn on the same lane: with one already open
     // the accept path refuses, rather than leaving the refusal to the ledger's lane check.
     await session.enqueue('next-turn', { content: [{ type: 'text', text: 'and this' }], actor })
@@ -333,7 +406,9 @@ describe('Inbox segment', () => {
       expect(session.op()?.meta.turn).toBe(reason === 'completed' ? 3 : 2)
     },
   )
+})
 
+describe('Inbox transition guards', () => {
   it('transition guards the op.state cell it read: a stale CAS is refused', async () => {
     const { session } = await openSession({ provider: fakeProvider([]) })
     await session.enqueue('next-turn', { content: [{ type: 'text', text: 'a' }], actor })

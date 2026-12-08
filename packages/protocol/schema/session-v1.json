@@ -884,7 +884,8 @@
                     "continuation": { "enum": ["need_assistant", "may_finish"] },
                     "triggerSeq": { "type": "integer" },
                     "thresholdCheckedSeq": { "type": "integer" },
-                    "skipInboxOnce": { "const": true }
+                    "skipInboxOnce": { "const": true },
+                    "skipAdmissionSeq": { "type": "integer", "minimum": 0 }
                   }
                 },
                 {

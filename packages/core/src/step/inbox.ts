@@ -2,6 +2,16 @@ import type { EventInput } from '@agnes/core-common/types'
 import type { Inbox, InboxItem } from '@agnes/core-ledger/reduce/shapes'
 import type { Actor, ContentBlock, InputDeliverer, SystemInput } from '@agnes/protocol'
 
+import type { SessionImpl } from './session.js'
+
+/** Subscribers are notified only after a genuinely new identity has been verified. */
+export function observeAdmittedInput(s: SessionImpl, wake: () => void) {
+  s.admissionListeners.add(wake)
+  return () => {
+    s.admissionListeners.delete(wake)
+  }
+}
+
 export type EnqueueMsg = {
   /** Backend cancellation for attachment admission; never persisted. */
   signal?: AbortSignal

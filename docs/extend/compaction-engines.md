@@ -39,6 +39,12 @@ The foreground loads matching skills once per turn. Projection and inference reu
 
 Later compactions expand verified replacement edges back to their physical sources. A tool receipt without a bindable evidence span keeps its range on the surface.
 
+In sessions pinned to structured compaction, a provider overflow permits one resend for the current input. A pending resend survives a restart as a spent attempt. A subsequent tool result starts a new recovery unit. When a background producer uses strict admission, the final summary request needs an authorized token count after tool-result wrapping, including the model contract and the output reserve. A route with a request-byte limit also needs an offline upper bound for its transport format.
+
+Catalog-priced background receipts use the rates and deployment credits per dollar frozen for the physical attempt. A nonuniform cache tariff requires observed input, cache-read, cache-write and output buckets. Missing pricing evidence keeps the tree reservation open for reconciliation. Core quotes the final authorized input at the most expensive input tariff, reserves the effective output limit, and accounts for the foreground takeover before opening the background effect. Strict primary admission also checks the wire's output limit against the physical model window independently of the compaction trigger reserve.
+
+The active session watches the Host receipt spool across writer changes. It applies raw usage to the original effect and acknowledges the receipt after durable settlement. Recovery releases a claimed takeover reservation when the original effect ended with proof that it never crossed the transport boundary.
+
 ## Select an engine
 
 Install and enable the engine package through [plugin management](../guide/packages.md), then select its registered id in the runtime profile:

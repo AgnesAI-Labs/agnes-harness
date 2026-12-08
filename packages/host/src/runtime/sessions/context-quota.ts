@@ -60,23 +60,116 @@ export function acquireContextTransport(dir: string, priority: 'background' | 'f
 // its promise. An unproven drain can only be recovered by the owning process exiting.
 const inFlight = new Set<() => void>()
 
+/** Raw counters survive a writer close even when the dispatcher delivers its terminal later. */
+function receiptStore(dir: string) {
+  const open = () => {
+    const db = openPrivateArtifactDatabase(dir, 'context-compaction-receipts.db', 'Compaction receipt spool')
+    db.exec(
+      `CREATE TABLE IF NOT EXISTS receipts(owner TEXT, effect TEXT, attempt TEXT, receipt TEXT NOT NULL, PRIMARY KEY(owner,effect,attempt));
+       CREATE TABLE IF NOT EXISTS receipt_watermarks(owner TEXT PRIMARY KEY, revision INTEGER NOT NULL);
+       CREATE TRIGGER IF NOT EXISTS receipt_insert AFTER INSERT ON receipts BEGIN
+         INSERT INTO receipt_watermarks VALUES (NEW.owner, 1)
+         ON CONFLICT(owner) DO UPDATE SET revision=revision+1;
+       END;`,
+    )
+    return db
+  }
+  return {
+    keepReceipt(owner: string, effect: string, attempt: string, receipt: string) {
+      const db = open()
+      try {
+        const result = db
+          .prepare(`INSERT INTO receipts VALUES (?,?,?,?)
+          ON CONFLICT(owner,effect,attempt) DO UPDATE SET receipt=excluded.receipt
+          WHERE receipts.receipt=excluded.receipt`)
+          .run(owner, effect, attempt, receipt)
+        if (!result.changes) throw new Error('conflicting physical receipt')
+      } finally {
+        db.close()
+      }
+    },
+    receiptWatermark(owner: string) {
+      const db = open()
+      try {
+        return Number(
+          db.prepare('SELECT revision FROM receipt_watermarks WHERE owner=?').get(owner)?.revision ?? 0,
+        )
+      } finally {
+        db.close()
+      }
+    },
+    pendingReceiptEffects(owner: string) {
+      const db = open()
+      try {
+        return db
+          .prepare('SELECT DISTINCT effect FROM receipts WHERE owner=?')
+          .all(owner)
+          .map((r) => String(r.effect))
+      } finally {
+        db.close()
+      }
+    },
+    readReceipts(owner: string, effect: string) {
+      const db = open()
+      try {
+        return db
+          .prepare('SELECT receipt FROM receipts WHERE owner=? AND effect=?')
+          .all(owner, effect)
+          .map((r) => String(r.receipt))
+      } finally {
+        db.close()
+      }
+    },
+    ackReceipt(owner: string, effect: string, attempt: string, receipt?: string) {
+      const db = open()
+      try {
+        db.prepare(
+          'DELETE FROM receipts WHERE owner=? AND effect=? AND attempt=? AND (? IS NULL OR receipt=?)',
+        ).run(owner, effect, attempt, receipt ?? null, receipt ?? null)
+      } finally {
+        db.close()
+      }
+    },
+  }
+}
+
 /** The paid-effect gate reserves before its ledger write. Once the provider takes ownership, only
  * its dispatcher drain releases that permit, even if the effect cancels first. */
 export function contextTransportQuota(dir: string) {
   type Provider = import('@agnes/core').Provider
   const reservations = new Map<string, () => void>()
-  return {
-    async sideCallQuota(attempt: { attemptId: string }) {
+  const refusals = new Map<string, () => Promise<void> | void>()
+  const sideCallQuota = Object.assign(
+    async (attempt: { attemptId: string; effectId?: string; notSent?: () => Promise<void> | void }) => {
       if (reservations.has(attempt.attemptId)) throw new Error('duplicate physical attempt')
-      const release = acquireContextTransport(dir, 'background')
+      const release = acquireContextTransport(
+        dir,
+        attempt.effectId && !attempt.effectId.startsWith('side:') ? 'foreground' : 'background',
+      )
       reservations.set(attempt.attemptId, release)
+      if (attempt.notSent) refusals.set(attempt.attemptId, attempt.notSent)
       return () => {
         if (reservations.get(attempt.attemptId) === release) {
           reservations.delete(attempt.attemptId)
+          refusals.delete(attempt.attemptId)
           release()
         }
       }
     },
+    {
+      ...receiptStore(dir),
+      hasBackgroundSlot() {
+        const db = configuration(dir)
+        try {
+          return Number(db.prepare('SELECT total FROM quota WHERE id=1').get()?.total) > 1
+        } finally {
+          db.close()
+        }
+      },
+    },
+  )
+  return {
+    sideCallQuota,
     provider(source: Provider): Provider {
       return new Proxy(source, {
         get(target, key) {
@@ -92,6 +185,7 @@ export function contextTransportQuota(dir: string) {
               throw new Error('physical admission unavailable')
             let closed = false
             let busy: unknown
+            const proofWrites: Promise<void>[] = []
             try {
               const stream = target.infer(wire, {
                 ...options,
@@ -110,10 +204,12 @@ export function contextTransportQuota(dir: string) {
                   )
                   try {
                     const check = await options.beforePhysicalSend!(attempt, transport)
-                    if (closed || ended || options.signal.aborted)
+                    if (closed || ended || options.signal.aborted || transport?.signal?.aborted)
                       throw new Error('physical transport cancelled')
                     const release =
                       reservations.get(attempt.attemptId) ?? acquireContextTransport(dir, 'foreground')
+                    const notSent = refusals.get(attempt.attemptId)
+                    refusals.delete(attempt.attemptId)
                     reservations.delete(attempt.attemptId)
                     inFlight.add(release)
                     void drained.then(
@@ -123,12 +219,21 @@ export function contextTransportQuota(dir: string) {
                       },
                       () => undefined,
                     )
+                    let authorized = false
                     return () => {
-                      if (closed || ended || options.signal.aborted)
-                        throw new Error('physical transport cancelled')
-                      check?.()
+                      try {
+                        if (closed || ended || options.signal.aborted || transport?.signal?.aborted)
+                          throw new Error('physical transport cancelled')
+                        check?.()
+                        transport?.signal?.throwIfAborted()
+                        authorized = true
+                      } catch (error) {
+                        if (!authorized && notSent) proofWrites.push(Promise.resolve(notSent()))
+                        throw error
+                      }
                     }
                   } catch (error) {
+                    await refusals.get(attempt.attemptId)?.()
                     if ((error as { code?: string })?.code === 'skipped-busy') busy = error
                     throw error
                   }
@@ -141,6 +246,7 @@ export function contextTransportQuota(dir: string) {
               if (busy) throw busy
             } finally {
               closed = true
+              await Promise.all(proofWrites)
             }
           }
         },

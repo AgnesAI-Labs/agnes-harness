@@ -5,6 +5,7 @@ import type {
   ModelRecord,
   RequestBody,
   SlotName,
+  TokenCounts,
 } from '../gen/ts/model.js'
 
 // The two closed sets model.json spells as enums, restated once as runtime tuples so callers can
@@ -45,6 +46,32 @@ export const SLOT_NAMES = [
 // gone through the single derivation point belongs to the package that mints it and does not travel
 // across this boundary, or no other package could construct a request at all — including in tests.
 //
+export type RenderedBounds = Readonly<{ inputTokens: number; requestBytes: number }>
+export type CatalogPricing = Readonly<{
+  unit: 'USD/1M tokens'
+  rounding: 'nearest-microcredit'
+  rates: ModelRecord['cost']
+  creditsPerUsd: number
+}>
+
+type QuoteInputs = [rates: ModelRecord['cost'], tokens: TokenCounts, creditsPerUsd: number]
+type CatalogBill = { credits: number; microCredits: number }
+
+/** Round once per physical request. Tree settlement consumes the integer on the itemized bill. */
+export function catalogCredits(...input: [...QuoteInputs, 'itemized']): CatalogBill
+export function catalogCredits(...input: QuoteInputs): number
+export function catalogCredits(...[rates, t, creditsPerUsd, format]: [...QuoteInputs, 'itemized'?]) {
+  const usdMicros =
+    t.input * rates.input +
+    t.output * rates.output +
+    t.cacheRead * rates.cacheRead +
+    t.cacheWrite * rates.cacheWrite
+  const rounded = Math.max(0, Math.round(usdMicros * creditsPerUsd))
+  const microCredits = Number.isSafeInteger(rounded) ? rounded : NaN
+  const credits = microCredits / 1e6
+  return format === 'itemized' ? { credits, microCredits } : credits
+}
+
 // `count` is optional. An implementation without it, or one answering `{ source: 'unsupported' }` for
 // the route in hand, means the caller falls back to its own estimate rather than failing the turn.
 //
@@ -59,6 +86,10 @@ export const SLOT_NAMES = [
 // must check and size a voice payload before it sends one without depending on the AI package. An
 // implementation without it serves no voice calls.
 export interface Provider {
+  /** The same deployment pricing that this route binds to its physical attempt. */
+  catalogPricing?(route: string, model: string): CatalogPricing | undefined
+  /** Synchronous, offline upper bounds including contract, transport serialization and model framing. */
+  localBounds?(req: RequestBody): RenderedBounds | undefined
   /** This provider rejects gated calls before dispatch on transports without physical authorization. */
   readonly physicalSendGate?: true
   /** retry=false disables adapter retries for this call without changing shared defaults. */
@@ -78,9 +109,10 @@ export interface Provider {
           route: string
           model: string
           sentHash: string
+          pricing?: CatalogPricing
         }>,
         /** Resolves after the physical dispatcher drains, including after cancellation. */
-        transport?: Readonly<{ drained?: Promise<void> }>,
+        transport?: Readonly<{ drained?: Promise<void>; signal?: AbortSignal }>,
       ) => Promise<void | (() => void)>
       /** Process-local evidence from the physical response. Kept outside the v1 event schema. */
       observeTerminal?: (
@@ -91,6 +123,8 @@ export interface Provider {
           finishReasons: readonly string[]
           inputTotal: number | null
           output: number | null
+          /** Disjoint counters established by the raw transport for this attempt. */
+          buckets?: TokenCounts
         }>,
       ) => void
     },

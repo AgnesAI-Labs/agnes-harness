@@ -27,9 +27,12 @@ export function capToMicrocredits(credits: number): bigint {
   return micro
 }
 
-/** Charges and holds round up so the reservation is conservative. */
-export function chargeToMicrocredits(credits: number): bigint {
-  return scaledInteger(credits, 'ceil')
+/** Floating credit quotes reserve upward. An itemized bill is already in exact tree units. */
+export function chargeToMicrocredits(charge: number | { microCredits: number }): bigint {
+  if (typeof charge === 'number') return scaledInteger(charge, 'ceil')
+  if (!Number.isSafeInteger(charge.microCredits) || charge.microCredits < 0)
+    throw new CoreError('E_BUDGET', 'invalid integer microcredit charge')
+  return BigInt(charge.microCredits)
 }
 
 /** Coarse upper bound: one token per JSON code unit, covering tools and other wire fields. */
@@ -45,15 +48,17 @@ export function conservativeSerializedTokens(value: unknown): number {
   return json.length
 }
 
-/** Catalogue prices are credits per million tokens. */
+/** The input count bounds all disjoint input buckets. Catalogue rates are USD per million. */
 export function conservativeModelCredits(
   inputTokens: number,
   maxTokens: number,
   cost: { input: number; output: number; cacheRead: number; cacheWrite: number },
+  creditsPerUsd = 1,
 ): number {
   const input = Math.max(0, inputTokens)
   const output = Math.max(0, maxTokens)
-  const raw = (input * cost.input + output * cost.output + input * Math.max(0, cost.cacheWrite)) / 1_000_000
+  const rate = Math.max(cost.input, cost.cacheRead, cost.cacheWrite)
+  const raw = ((input * rate + output * cost.output) * creditsPerUsd) / 1_000_000
   if (!Number.isFinite(raw) || raw < 0) throw new CoreError('E_BUDGET', 'conservative fee is not finite')
   return raw
 }

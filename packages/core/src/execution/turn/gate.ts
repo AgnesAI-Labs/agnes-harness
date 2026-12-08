@@ -5,6 +5,18 @@ import type { VerifierVerdict } from '@agnes/core-effects/effects/seams'
 import { scanAll } from '@agnes/core-ledger/log/scan-pages'
 import type { BudgetState, Inbox, PlanItems, RepairDecision } from '@agnes/core-ledger/reduce/shapes'
 import { minimumContextBudget } from '@agnes/protocol'
+import { compactionGate, installedCompaction } from '../../loop/background-compaction.js'
+import { bindStrictPrimaryWire } from '../../loop/background-primary-wire.js'
+import {
+  cleared,
+  compactionBudget,
+  reclaimCheckpoint,
+  stopCompactionBudget,
+  thresholdCheckpoint,
+} from '../../loop/background-threshold.js'
+
+export { acceptedThreshold } from '../../loop/background-threshold.js'
+
 import { quoteBudget } from '../../step/calibrate.js'
 import { finishAborted } from '../../step/control.js'
 import { claimFrom } from '../../step/inbox.js'
@@ -514,12 +526,6 @@ export async function stopGate(s: SessionImpl, resume: GateResume = 'continue'):
   return { phase: 'checkpoint' }
 }
 
-/**
- * `resumeAfter` is stored as JSON, and `undefined` is not a JSON value: clearing the one-shot flag
- * means deleting the key, not assigning `undefined` to it, or the envelope refuses the row.
- */
-const cleared = ({ skipInboxOnce: _once, ...rest }: CheckpointPhase): CheckpointPhase => rest
-
 async function claimCheckpointInbox(s: SessionImpl, inbox: Inbox | undefined) {
   if (!s.d.segments?.Inbox) return claimFrom(inbox, 'next-step')
   const builtin = claimFrom(inbox, 'next-step')
@@ -550,11 +556,30 @@ async function claimCheckpointInbox(s: SessionImpl, inbox: Inbox | undefined) {
   }
 }
 
-export async function checkpointRoutine(s: SessionImpl): Promise<StepOutcome> {
+export function checkStrictPrimarySend(s: SessionImpl, wire: import('@agnes/protocol').RequestBody) {
+  if (installedCompaction(s)?.producer?.strictThreshold) bindStrictPrimaryWire(s, wire)
+}
+
+const checkpoints = new WeakMap<object, Promise<StepOutcome>>()
+export function checkpointRoutine(s: SessionImpl): Promise<StepOutcome> {
+  const scope = s.loopScope
+  let active = checkpoints.get(scope)
+  if (!active) {
+    active = runCheckpoint(s).finally(() => checkpoints.delete(scope))
+    checkpoints.set(scope, active)
+  }
+  return active
+}
+
+async function runCheckpoint(s: SessionImpl): Promise<StepOutcome> {
   const op = s.op() as OpStateObj
   const ph = op.phase as CheckpointPhase
-  if (!ph.skipInboxOnce) {
-    const claimed = await claimCheckpointInbox(s, s.latest('inbox') as Inbox | undefined)
+  if (ph.skipInboxOnce) await s.admissionHistoryReady
+  const stamp = s.admittedInputStamp
+  const inbox = s.latest('inbox') as Inbox | undefined
+  if (!ph.skipInboxOnce || s.latestAdmissionSeq > (ph.skipAdmissionSeq ?? s.opSeq() ?? 0)) {
+    const claimed = await claimCheckpointInbox(s, inbox)
+    if (stamp !== s.admittedInputStamp) return reclaimCheckpoint(s)
     if (claimed) {
       const item = await s.controls.claim(claimed.item.itemId)
       if (item) return { phase: 'checkpoint' }
@@ -562,46 +587,57 @@ export async function checkpointRoutine(s: SessionImpl): Promise<StepOutcome> {
   }
   const t = s.turn
   if (t && t.compactionRequested !== false && s.preset.compaction.enabled) {
-    const custom = t.compactionRequested
-    t.compactionRequested = false
-    await s.transition(
-      [],
-      withPhase(op, {
-        kind: 'compaction',
-        reason: 'requested',
-        resumeAfter: cleared(ph),
-        ...(custom ? { plan: { customInstructions: custom } } : {}),
-      }),
+    const policy = installedCompaction(s)
+    const gate = compactionGate(
+      {
+        input: 0,
+        window: 0,
+        reserve: 0,
+        manual: true,
+        budget: !policy?.producer || compactionBudget(s),
+        cancelled:
+          s.ac.signal.aborted ||
+          !!policy?.cancelled(op.meta.triggerSeq) ||
+          op.control.status === 'cancel_requested',
+      },
+      policy?.observe() ?? { state: 'empty' },
     )
-    return { phase: 'compaction' }
-  }
-  if (s.preset.compaction.enabled && ph.thresholdCheckedSeq !== ph.triggerSeq) {
-    const { route, model } = resolveModel(s, 'primary')
-    const contextWindow = contextWindowFor(s, route, model)
-    const { reserveTokens } = compactionSettingsFor(s, contextWindow)
-    const cache = lastCacheHint(s)
-    // A route that failed outright is spared attempts, but never once the window is nearly full.
-    const held =
-      s.compaction.suspended?.(op.meta.turn) === true && !nearlyFull(s, contextWindow, reserveTokens)
-    if (
-      !held &&
-      s.compaction.shouldCompact({
-        contextTokens: compactionTriggerTokens(s),
-        contextWindow,
-        reserveTokens,
-        ...(cache ? { cache } : {}),
-      })
-    ) {
+    if (gate.choice === 'stop' && gate.reason === 'budget') return stopCompactionBudget(s)
+    if (gate.choice === 'stop')
+      return s.closingOrClosed ? { phase: 'terminal', reason: 'aborted' } : finishAborted(s)
+    policy?.revoke('stale', 'takeover')
+    const custom = t.compactionRequested
+    const changed = new Error('new manual checkpoint input')
+    try {
       await s.transition(
         [],
         withPhase(op, {
           kind: 'compaction',
-          reason: 'threshold',
-          resumeAfter: { ...cleared(ph), thresholdCheckedSeq: ph.triggerSeq },
+          reason: 'requested',
+          resumeAfter: cleared(ph),
+          ...(custom ? { plan: { customInstructions: custom } } : {}),
         }),
+        {
+          commitCheck() {
+            if (stamp !== s.admittedInputStamp) throw changed
+          },
+        },
       )
-      return { phase: 'compaction' }
+    } catch (error) {
+      if (error !== changed) throw error
+      return reclaimCheckpoint(s)
     }
+    t.compactionRequested = false
+    return { phase: 'compaction' }
+  }
+  if (
+    s.preset.compaction.enabled &&
+    (ph.thresholdCheckedSeq !== ph.triggerSeq ||
+      installedCompaction(s)?.producer?.strictThreshold ||
+      installedCompaction(s)?.takeoverUnresolved(ph.triggerSeq))
+  ) {
+    const outcome = await thresholdCheckpoint(s, op, ph, stamp)
+    if (outcome) return outcome
   }
   if (ph.continuation === 'need_assistant') {
     const pre = await budgetPreflight(s)
@@ -610,7 +646,18 @@ export async function checkpointRoutine(s: SessionImpl): Promise<StepOutcome> {
     // checkpoint that only returned { phase: 'inference' } would be re-entered forever and the
     // inference segment would never run.
     const cur = s.op() as OpStateObj
-    await s.transition([], withPhase(cur, { kind: 'inference', gen: { status: 'ready', attempt: 0 } }))
+    if (s.admittedInputStamp !== stamp) return reclaimCheckpoint(s)
+    const changed = new Error('new inbox admission')
+    try {
+      await s.transition([], withPhase(cur, { kind: 'inference', gen: { status: 'ready', attempt: 0 } }), {
+        commitCheck() {
+          if (s.admittedInputStamp !== stamp) throw changed
+        },
+      })
+    } catch (error) {
+      if (error !== changed) throw error
+      return reclaimCheckpoint(s)
+    }
     return { phase: 'inference' }
   }
   return stopGate(s)

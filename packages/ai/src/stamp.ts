@@ -1,4 +1,5 @@
 import type { ContractStamp, RequestBody } from '@agnes/protocol'
+import type { WireAdapter } from './adapter.js'
 import type { ContractStore } from './contract-store.js'
 import { canonicalJson, sha256Hex } from './hash.js'
 
@@ -26,6 +27,40 @@ export function renderPrefixedPrompt(req: RequestBody, contract: ContractStore):
   bytes[prefix.length] = 10
   bytes.set(system, prefix.length + 1)
   return bytes
+}
+
+/** The single contract-prefixed representation handed to the adapter for measurement and sending. */
+export function renderAdapterRequest(req: RequestBody, contract: ContractStore, contractId: string | null) {
+  if (req.contractId !== contractId || (contractId !== null && contract.prefixHash(contractId) === null))
+    throw new Error('model contract unavailable')
+  const system = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(
+    renderPrefixedPrompt(req, contract),
+  )
+  const wire = { ...req, system }
+  if (req.sections && contractId !== null)
+    wire.sections = [
+      {
+        id: 'model:contract',
+        order: -1000,
+        source: 'model-contract:' + contractId,
+        text: system.slice(0, system.length - req.system.length - 1),
+      },
+      ...req.sections,
+    ]
+  return wire
+}
+
+/** Only the selected adapter can bound the framing and tokenizer it will actually use. */
+export function localRequestBounds(
+  req: RequestBody,
+  contract: ContractStore,
+  contractId: string | null,
+  route: string,
+  adapter?: WireAdapter,
+) {
+  const bounds = adapter?.localBounds?.(route, renderAdapterRequest(req, contract, contractId))
+  if (bounds && [bounds.inputTokens, bounds.requestBytes].every((n) => Number.isSafeInteger(n) && n > 0))
+    return bounds
 }
 
 /**

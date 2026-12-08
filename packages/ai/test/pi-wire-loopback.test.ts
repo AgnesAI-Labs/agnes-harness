@@ -81,14 +81,24 @@ beforeAll(async () => {
         id: 'response',
         model: 'm1',
         choices: [
-          { index: 0, delta: { content: '{}' }, finish_reason: reason === 'missing' ? 'stop' : reason },
+          { index: 0, delta: { content: '{}' }, finish_reason: reason === 'length' ? 'length' : 'stop' },
         ],
       }
       res.end(
         'data: ' +
           JSON.stringify({
             ...chunk,
-            ...(reason === 'missing' ? {} : { usage: { prompt_tokens: 0, completion_tokens: 1 } }),
+            ...(reason === 'missing'
+              ? {}
+              : {
+                  usage: {
+                    prompt_tokens: 1000,
+                    completion_tokens: 100,
+                    ...(reason === 'split'
+                      ? { prompt_tokens_details: { cached_tokens: 300, cache_write_tokens: 200 } }
+                      : {}),
+                  },
+                }),
           }) +
           '\n\ndata: [DONE]\n\n',
       )
@@ -196,51 +206,63 @@ const runLibraryDirectly = async (api: string, apiKey?: string): Promise<void> =
   }
 }
 
-it.each(['stop', 'length', 'missing'])('records raw terminal and usage presence for %s', async (reason) => {
-  const decl = route('openai-completions', { baseUrl: baseUrl() + '/terminal/' + reason })
-  const adapter = new PiAdapter({ manualRoutes: [decl] })
-  adapter.bindCredential(decl.route, 'fixture')
-  const attempts: string[] = []
-  let drained: Promise<void> | undefined
-  const terminals: unknown[] = []
-  const sends: unknown[] = []
-  const events = []
-  for await (const event of adapter.stream(decl.route, fakeRequest({ route: decl.route, model: 'm1' }), {
-    signal: new AbortController().signal,
-    sessionKey: 'test',
-    toolNames: [],
-    timeoutMs: { firstToken: 3000, total: 5000 },
-    beforePhysicalSend: async (a, transport) => {
-      drained = transport?.drained
-      attempts.push(a.attemptId)
-    },
-    observeTerminal: Object.assign((e: unknown) => terminals.push(e), {
-      observePhysicalPrefix: (attemptId: string, prefix: unknown) => sends.push({ attemptId, prefix }),
-    }),
-  }))
-    events.push(event)
-  expect(events.at(-1)).toMatchObject({ type: 'done', reason: reason === 'length' ? 'length' : 'stop' })
-  expect(drained).toBeInstanceOf(Promise)
-  await drained
-  expect(sends).toMatchObject([{ attemptId: attempts[0], prefix: { sentHash: receivedHash } }])
-  expect(terminals).toMatchObject([
-    {
-      attemptId: attempts[0],
-      finishReasons: [reason === 'missing' ? 'stop' : reason],
-      inputTotal: reason === 'missing' ? null : 0,
-      output: reason === 'missing' ? null : 1,
-      cachedRead: null,
-      physical: [
-        expect.objectContaining({
-          attemptId: attempts[0],
-          firstDifference: 'unknown',
-          sentHash: receivedHash,
-          commonPrefixBytes: null,
-        }),
-      ],
-    },
-  ])
-})
+it.each(['stop', 'length', 'missing', 'split'])(
+  'records raw terminal and usage presence for %s',
+  async (reason) => {
+    const decl = route('openai-completions', { baseUrl: baseUrl() + '/terminal/' + reason })
+    const adapter = new PiAdapter({ manualRoutes: [decl] })
+    adapter.bindCredential(decl.route, 'fixture')
+    const attempts: string[] = []
+    let drained: Promise<void> | undefined
+    const terminals: unknown[] = []
+    const sends: unknown[] = []
+    const events = []
+    for await (const event of adapter.stream(decl.route, fakeRequest({ route: decl.route, model: 'm1' }), {
+      signal: new AbortController().signal,
+      sessionKey: 'test',
+      toolNames: [],
+      timeoutMs: { firstToken: 3000, total: 5000 },
+      beforePhysicalSend: async (a, transport) => {
+        drained = transport?.drained
+        attempts.push(a.attemptId)
+      },
+      observeTerminal: Object.assign((e: unknown) => terminals.push(e), {
+        observePhysicalPrefix: (attemptId: string, prefix: unknown) => sends.push({ attemptId, prefix }),
+      }),
+    }))
+      events.push(event)
+    expect(events.at(-1)).toMatchObject({ type: 'done', reason: reason === 'length' ? 'length' : 'stop' })
+    expect(drained).toBeInstanceOf(Promise)
+    await drained
+    expect(sends).toMatchObject([{ attemptId: attempts[0], prefix: { sentHash: receivedHash } }])
+    expect(terminals).toMatchObject([
+      {
+        attemptId: attempts[0],
+        finishReasons: [reason === 'length' ? 'length' : 'stop'],
+        inputTotal: reason === 'missing' ? null : 1000,
+        output: reason === 'missing' ? null : 100,
+        cachedRead: reason === 'split' ? 300 : null,
+        physical: [
+          expect.objectContaining({
+            attemptId: attempts[0],
+            firstDifference: 'unknown',
+            sentHash: receivedHash,
+            commonPrefixBytes: null,
+          }),
+        ],
+      },
+    ])
+    if (reason === 'split')
+      expect(terminals[0]).toMatchObject({
+        buckets: { input: 500, output: 100, cacheRead: 300, cacheWrite: 200 },
+      })
+    else expect(terminals[0]).not.toHaveProperty('buckets')
+    if (reason === 'stop')
+      expect(events.find((e) => e.type === 'usage')).toMatchObject({
+        tokens: { cacheRead: 0, cacheWrite: 0 },
+      })
+  },
+)
 
 it('rechecks authority on a physical retry after passive capture', async () => {
   const decl = route('openai-completions')
