@@ -141,3 +141,102 @@ describe('claim writes', () => {
     store.close()
   })
 })
+
+describe('claims in search', () => {
+  const search = (store: ReturnType<typeof open>['store'], query: string, asOf?: number) =>
+    store.search({ query, ...me, ...(asOf === undefined ? {} : { asOf }) }).hits
+
+  it('lists a retracted claim under its passage with the reason, never alone (before and after the retraction)', () => {
+    const { store } = open()
+    const { id } = store.addClaim(claim({ text: 'Refunds are accepted within thirty days' }), me)
+    const before = search(store, 'accepted thirty days')
+    expect(before.map((h) => h.kind)).toContain('claim')
+    store.retract({ id, reason: 'policy changed' }, me)
+    const after = search(store, 'accepted thirty days')
+    expect(after.some((h) => h.kind === 'claim')).toBe(false)
+    const listed = search(store, 'refunds receipt').flatMap((h) => h.claims)
+    expect(listed).toEqual([
+      expect.objectContaining({
+        id,
+        status: 'retracted',
+        citable: false,
+        reason: 'retracted',
+        note: 'policy changed',
+      }),
+    ])
+    const retractedAt = Date.parse(listed[0]?.changedAt ?? '')
+    const earlier = search(store, 'accepted thirty days', retractedAt - 1)
+    expect(earlier.find((h) => h.kind === 'claim')?.claims[0]).toMatchObject({
+      id,
+      status: 'current',
+      citable: true,
+    })
+    store.close()
+  })
+
+  it('makes claims on a superseded version uncitable', () => {
+    const { store } = open()
+    const { id } = store.addClaim(claim(), me)
+    store.ingest({ uri: 'policy', text: 'Refunds within 14 days.', origin: text }, me)
+    expect(store.read({ uri: 'policy', seq: 1, ...me }).claims).toEqual([
+      expect.objectContaining({ id, status: 'current', citable: false, reason: 'source_superseded' }),
+    ])
+    expect(search(store, 'accepted within days').some((h) => h.kind === 'claim')).toBe(false)
+    store.ingest({ uri: 'policy', deleted: true, origin: text }, me)
+    expect(store.read({ uri: 'policy', seq: 1, ...me }).claims[0]).toMatchObject({ reason: 'source_deleted' })
+    store.close()
+  })
+
+  it('returns the replacement with correctedFrom and never the corrected claim', () => {
+    const { store } = open()
+    const old = store.addClaim(claim({ text: 'refund window thirty days' }), me)
+    const next = store.correct(
+      {
+        id: old.id,
+        reason: 'calendar days',
+        replacement: claim({ text: 'refund window thirty calendar days' }),
+      },
+      me,
+    )
+    const hits = search(store, 'refund window')
+    const claims = hits.filter((h) => h.kind === 'claim')
+    expect(claims.map((h) => h.claims[0]?.id)).toEqual([next.id])
+    expect(claims[0]?.claims[0]).toMatchObject({ correctedFrom: old.id, citable: true })
+    expect(hits.flatMap((h) => (h.kind === 'passage' ? h.claims : [])).map((c) => [c.id, c.status])).toEqual([
+      [old.id, 'corrected'],
+      [next.id, 'current'],
+    ])
+    store.close()
+  })
+
+  it('reports conflicts only across sources and only among the caller’s visible claims', () => {
+    const { store } = open()
+    store.addClaim(claim({ text: 'refund window is 30 days' }), me)
+    store.addClaim(
+      claim({ text: 'refund window needs a receipt', cite: '[kb:policy@v1#L3-3]', quote: 'receipt' }),
+      me,
+    )
+    store.ingest(
+      { uri: 'handbook', text: 'Refunds within 60 days.', origin: text, trust: 'trusted' },
+      { principal: null },
+    )
+    store.addClaim(
+      { ...claim({ text: 'refund window is 60 days', cite: '[kb:handbook@v1#L1-1]', quote: '60 days' }) },
+      { principal: 'bob' },
+    )
+    const mine = search(store, 'refund window').filter((h) => h.kind === 'claim')
+    expect(mine).toHaveLength(2)
+    expect(mine.every((h) => h.claims[0]?.conflict === undefined)).toBe(true)
+    store.addClaim(
+      { ...claim({ text: 'refund window is 60 days', cite: '[kb:handbook@v1#L1-1]', quote: '60 days' }) },
+      me,
+    )
+    const conflicted = search(store, 'refund window').filter((h) => h.kind === 'claim')
+    expect(conflicted.map((h) => [h.uri, h.claims[0]?.conflict])).toEqual([
+      ['policy', 'refund window'],
+      ['policy', 'refund window'],
+      ['handbook', 'refund window'],
+    ])
+    store.close()
+  })
+})

@@ -2,7 +2,8 @@ import { DatabaseSync } from 'node:sqlite'
 import { ensureIndex, lastRebuild, rebuildAll, type SearchDocument } from '@agnes/lexical-search'
 import { addClaim, correct, retract } from './claims.js'
 import { ingest, type SourceRow, type VersionRow, versionColumns, versionDocument } from './ingest.js'
-import { read, readSnapshot, search } from './search.js'
+import { read, readSnapshot } from './read.js'
+import { search } from './search.js'
 import { type Catalog, KnowledgeError, type KnowledgeStore, type Reader } from './types.js'
 
 /** `AGHK`: marks a knowledge base file. */
@@ -156,7 +157,7 @@ export function openKnowledgeStore(file: string, clock: () => number = Date.now)
     read: (q) => read(db, q, clock()),
     catalog: (r) => catalog(db, r),
     rebuildIndex: () => {
-      rebuildAll(db, documentsFromTables(db))
+      rebuildAll(db, documentsFromTables(db), { reason: 'explicit' })
       const note = lastRebuild(db)
       return { docs: note?.docs ?? 0, chunks: note?.chunks ?? 0 }
     },

@@ -167,3 +167,74 @@ describe('read', () => {
     store.close()
   })
 })
+
+describe('search at a point in time', () => {
+  function history() {
+    const { store, clock } = open(day('2026-03-01'))
+    store.ingest(
+      { uri: 'guest-wifi', title: 'Guest Wi-Fi', text: 'Guest password is spring-tulip.', origin: text },
+      me,
+    )
+    clock.now = day('2026-06-01')
+    store.ingest(
+      { uri: 'guest-wifi', title: 'Guest Wi-Fi', text: 'Guest password is summer-iris.', origin: text },
+      me,
+    )
+    clock.now = day('2026-09-01')
+    store.ingest({ uri: 'guest-wifi', deleted: true, origin: text }, me)
+    clock.now = day('2026-10-01')
+    return { store, clock }
+  }
+  const texts = (hits: { text: string }[]) => hits.map((h) => h.text)
+
+  it('takes the version in effect at asOf, to the millisecond', () => {
+    const { store } = history()
+    const v2 = store.search({ query: 'guest password', asOf: day('2026-06-01'), ...me })
+    expect(v2.hits.map((h) => [h.kind, h.seq, h.sourceStatus, h.text])).toEqual([
+      ['passage', 2, 'current', 'Guest password is summer-iris.'],
+    ])
+    expect(v2.hits[0]?.laterChange).toEqual({ status: 'deleted', at: '2026-09-01T00:00:00.000Z' })
+    const v1 = store.search({ query: 'guest password', asOf: day('2026-06-01') - 1, ...me })
+    expect(v1.hits.map((h) => [h.seq, h.validTo])).toEqual([[1, '2026-06-01T00:00:00.000Z']])
+    expect(v1.hits[0]?.laterChange).toEqual({ status: 'superseded', at: '2026-06-01T00:00:00.000Z' })
+    store.close()
+  })
+
+  it('says there was no record before the first version, but not for a word never recorded', () => {
+    const { store } = history()
+    expect(store.search({ query: 'guest password', asOf: day('2026-01-01'), ...me })).toEqual({
+      hits: [],
+      sources: 0,
+      noRecordAtTime: true,
+    })
+    expect(store.search({ query: 'printer toner', asOf: day('2026-07-01'), ...me })).toEqual({
+      hits: [],
+      sources: 1,
+    })
+    expect(store.search({ query: 'printer toner', ...me })).toEqual({ hits: [], sources: 1 })
+    store.close()
+  })
+
+  it('shows a deleted source only as a notice, with no superseded or deleted text, and asOf still finds the old content', () => {
+    const { store } = history()
+    const now = store.search({ query: 'guest password', ...me })
+    expect(now.hits).toEqual([
+      expect.objectContaining({
+        kind: 'deleted',
+        cite: '[kb:guest-wifi@v3]',
+        seq: 3,
+        title: 'Guest Wi-Fi',
+        text: '',
+        sourceStatus: 'deleted',
+        deleted: { at: '2026-09-01T00:00:00.000Z', lastSeq: 2, lastEffectiveAt: '2026-06-01T00:00:00.000Z' },
+      }),
+    ])
+    expect(JSON.stringify(now)).not.toMatch(/spring-tulip|summer-iris/)
+    // Only the last version before the deletion turns into a notice; older ones stay history for asOf.
+    expect(texts(store.search({ query: 'summer iris', ...me }).hits)).toEqual([''])
+    expect(store.search({ query: 'spring tulip', ...me }).hits).toEqual([])
+    const may = store.search({ query: 'guest password', asOf: day('2026-05-15'), ...me })
+    expect(texts(may.hits)).toEqual(['Guest password is spring-tulip.'])
+    store.close()
+  })
+})

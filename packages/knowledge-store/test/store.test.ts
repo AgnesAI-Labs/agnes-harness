@@ -124,3 +124,37 @@ describe('knowledge store file', () => {
     expect(lastRebuild(db)).toMatchObject({ reason: 'tokenizer', from: 'old' })
   })
 })
+
+describe('index rebuilds', () => {
+  const top = (store: ReturnType<typeof openKnowledgeStore>) =>
+    ['release train', 'friday', 'thursday', 'rollback approval'].map((query) =>
+      store
+        .search({ query, ...me })
+        .hits.slice(0, 10)
+        .map((h) => [h.uri, h.seq, h.lineStart, h.lineEnd, h.role]),
+    )
+
+  it('records an explicit rebuild and returns the same top results after it', () => {
+    const path = file()
+    const store = seed(path)
+    const before = top(store)
+    expect(before.flat().length).toBeGreaterThan(0)
+    expect(store.rebuildIndex()).toEqual({ docs: 4, chunks: 6 })
+    expect(JSON.stringify(top(store))).toBe(JSON.stringify(before))
+    store.close()
+    using db = new DatabaseSync(path)
+    expect(lastRebuild(db)?.reason).toBe('explicit')
+  })
+
+  it('rebuilds on open when the kernel schema changed', () => {
+    const path = file()
+    seed(path).close()
+    {
+      using db = new DatabaseSync(path)
+      db.exec("UPDATE meta SET value = '0' WHERE key = 'schema'")
+    }
+    openKnowledgeStore(path).close()
+    using db = new DatabaseSync(path)
+    expect(lastRebuild(db)).toMatchObject({ reason: 'schema', from: '0' })
+  })
+})

@@ -144,3 +144,27 @@ describe('principals', () => {
     store.close()
   })
 })
+
+describe('principals in search', () => {
+  it("never returns another principal's passages, claims, conflict sides or deletion notices", () => {
+    const { store } = open()
+    store.ingest({ uri: 'plan', text: 'Deploys on Tuesday', origin: text }, alice)
+    store.addClaim(claim('plan'), alice)
+    store.ingest({ uri: 'gone', text: 'Deploys froze in May', origin: text }, alice)
+    store.ingest({ uri: 'gone', deleted: true, origin: text }, alice)
+    store.ingest({ uri: 'notes', text: 'Deploys on Thursday', origin: text }, bob)
+    store.addClaim({ ...claim('notes'), text: 'Deploys happen on Thursday', quote: 'Thursday' }, bob)
+    const seen = store.search({ query: 'deploys', ...bob })
+    expect(seen.sources).toBe(1)
+    expect(seen.hits.map((h) => `${h.kind} ${h.uri}`).sort()).toEqual(['claim notes', 'passage notes'])
+    expect(seen.hits.flatMap((h) => h.claims).every((c) => c.conflict === undefined)).toBe(true)
+    expect(store.search({ query: 'deploys', principal: '' })).toEqual({ hits: [], sources: 0 })
+    expect(
+      store
+        .search({ query: 'deploys', ...alice })
+        .hits.map((h) => h.kind)
+        .sort(),
+    ).toEqual(['claim', 'deleted', 'passage'])
+    store.close()
+  })
+})

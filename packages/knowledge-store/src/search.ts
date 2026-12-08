@@ -1,174 +1,226 @@
 import type { DatabaseSync } from 'node:sqlite'
-import { formatCite, parseCite } from './cite.js'
-import { claimViews, notFound, versionBySeq, visibleSource } from './claims.js'
-import { currentVersion, turnsOf, type VersionRow } from './ingest.js'
-import type { KbRead, ReadQuery, Role, SearchQuery, SearchResult, SourceStatus } from './types.js'
+import { search as kernelSearch } from '@agnes/lexical-search'
+import { formatCite } from './cite.js'
+import { checkTime, type SourceRow, turnsOf, type VersionRow, versionColumns } from './ingest.js'
+import { iso, readSnapshot } from './read.js'
+import type { KbHit, Role, SearchQuery, SearchResult } from './types.js'
+import {
+  type AnchoredClaim,
+  anchoredClaim,
+  claimView,
+  claimViews,
+  conflictSides,
+  laterOnlyWhere,
+  validAt,
+  visibleWhere,
+} from './visible.js'
 
-/** Largest `knowledge_read` result, in UTF-8 bytes of line text. */
-export const READ_BYTES = 16 * 1024
-export const iso = (ms: number) => new Date(ms).toISOString()
+/** Passages per source in one result. */
+const PER_SOURCE = 3
+type Version = VersionRow & Pick<SourceRow, 'uri' | 'kind'>
+type Draft =
+  | { kind: 'passage'; version: Version; lineStart: number; lineEnd: number; text: string }
+  | { kind: 'claim'; version: Version; claim: AnchoredClaim }
+  | { kind: 'deleted'; version: Version; deletion: VersionRow }
 
-/**
- * Runs `run` inside one read transaction whose first statement pins the WAL snapshot, so every statement
- * of `run` sees the same commit. `run` must be synchronous.
- */
-export function readSnapshot<T>(db: DatabaseSync, run: () => T): T {
-  if (db.isTransaction) return run()
-  db.exec('BEGIN')
-  try {
-    db.prepare('SELECT max(id) FROM kb_versions').get()
-    const result = run()
-    db.exec('COMMIT')
-    return result
-  } catch (error) {
-    if (db.isTransaction) db.exec('ROLLBACK')
-    throw error
-  }
-}
-
-export function search(_db: DatabaseSync, _q: SearchQuery, _now: number): SearchResult {
-  throw new Error('search is not available yet')
-}
-
-type Line = { from: number; to: number; role: Role; text: string }
-
-/** Lines `from`–`to` grouped by role: documents are `source`; conversations follow `kb_turns`. */
-function roleLines(
-  db: DatabaseSync,
-  version: VersionRow,
-  conversation: boolean,
-  from: number,
-  to: number,
-): Line[] {
-  const all = version.text.split('\n')
-  const ranges = conversation
-    ? turnsOf(db, version.id).map((t) => ({
-        from: Math.max(from, t.line_start),
-        to: Math.min(to, t.line_end),
-        role: t.role as Role,
-      }))
-    : [{ from, to, role: 'source' as Role }]
-  return ranges
-    .filter((range) => range.from <= range.to)
-    .map((range) => ({ ...range, text: all.slice(range.from - 1, range.to).join('\n') }))
-}
-
-/** Keeps whole lines up to `READ_BYTES`; a single line longer than that is cut on a code point. */
-function fit(lines: Line[]): { lines: Line[]; truncated: boolean } {
-  let remaining = READ_BYTES
-  const kept: Line[] = []
-  for (const group of lines) {
-    const texts = group.text.split('\n')
-    const out: string[] = []
-    for (const text of texts) {
-      const size = Buffer.byteLength(text) + (out.length > 0 || kept.length > 0 ? 1 : 0)
-      if (size <= remaining) {
-        out.push(text)
-        remaining -= size
-        continue
-      }
-      if (out.length === 0 && kept.length === 0) {
-        let cut = ''
-        for (const char of text) {
-          if (Buffer.byteLength(cut + char) > remaining) break
-          cut += char
-        }
-        out.push(cut)
-      }
-      if (out.length > 0) kept.push({ ...group, to: group.from + out.length - 1, text: out.join('\n') })
-      return { lines: kept, truncated: true }
+function versions(db: DatabaseSync) {
+  const cache = new Map<number, Version>()
+  const select = db.prepare(
+    `SELECT ${versionColumns}, s.uri, s.kind FROM kb_versions v JOIN kb_sources s ON s.id = v.source_id WHERE v.id = ?`,
+  )
+  return (id: number) => {
+    let version = cache.get(id)
+    if (!version) {
+      version = select.get(id) as Version
+      cache.set(id, version)
     }
-    kept.push(group)
+    return version
   }
-  return { lines: kept, truncated: false }
 }
 
-function statusNow(
-  db: DatabaseSync,
-  version: VersionRow,
-): { status: SourceStatus; deleted?: { at: string; lastSeq: number } } {
-  const current = currentVersion(db, version.source_id)
-  if (current?.state === 'deleted') {
-    const last = db
-      .prepare("SELECT max(seq) AS seq FROM kb_versions WHERE source_id = ? AND state = 'live'")
-      .get(version.source_id) as { seq: number | null }
-    return { status: 'deleted', deleted: { at: iso(current.effective_at), lastSeq: last.seq ?? 0 } }
+/** Steps 3–4: walk the ranking, keep `limit` hits (≤ 3 passages per source, one deletion notice per source) and whole conflict groups. */
+function pick(db: DatabaseSync, q: SearchQuery, limit: number, t: number): Draft[] {
+  const ranked = kernelSearch(db, q.query, { where: visibleWhere(q.principal, t) })
+  const version = versions(db)
+  const deletion = db.prepare(
+    `SELECT ${versionColumns} FROM kb_versions v WHERE v.source_id = ? AND v.seq = ? AND v.state = 'deleted'`,
+  )
+  const drafts: Draft[] = []
+  const passages = new Map<number, number>()
+  const noticed = new Set<number>()
+  const claims = new Set<number>()
+  const addClaim = (claim: AnchoredClaim) => {
+    claims.add(claim.id)
+    drafts.push({ kind: 'claim', version: version(claim.version_id), claim })
   }
-  return { status: version.valid_to === null ? 'current' : 'superseded' }
+  for (const chunk of ranked) {
+    if (drafts.length >= limit) break
+    const id = Number(chunk.doc.slice(2))
+    if (chunk.doc.startsWith('c:')) {
+      const claim = claims.has(id) ? undefined : anchoredClaim(db, id, q.principal, t)
+      if (!claim) continue
+      addClaim(claim)
+      for (const side of conflictSides(db, claim, q.principal, t)) if (!claims.has(side.id)) addClaim(side)
+      continue
+    }
+    const v = version(id)
+    if (validAt(v.effective_at, v.valid_to, t)) {
+      const used = passages.get(v.source_id) ?? 0
+      if (used >= PER_SOURCE) continue
+      passages.set(v.source_id, used + 1)
+      drafts.push({
+        kind: 'passage',
+        version: v,
+        lineStart: chunk.lineStart,
+        lineEnd: chunk.lineEnd,
+        text: chunk.text,
+      })
+      continue
+    }
+    if (noticed.has(v.source_id)) continue
+    const removed = deletion.get(v.source_id, v.seq + 1) as VersionRow | undefined
+    if (!removed) continue
+    noticed.add(v.source_id)
+    drafts.push({ kind: 'deleted', version: v, deletion: removed })
+  }
+  return drafts
 }
 
-/** How a request names its record in `No such record: <cite>.` */
-function shownCite(q: ReadQuery): string {
-  if ('cite' in q) return q.cite
-  if (q.seq === undefined) return `[kb:${q.uri}]`
-  const start = q.lineStart ?? q.lineEnd
-  const end = q.lineEnd ?? q.lineStart
-  return formatCite(
-    start === undefined || end === undefined
-      ? { uri: q.uri, seq: q.seq }
-      : { uri: q.uri, seq: q.seq, lineStart: start, lineEnd: end },
+function roleAt(db: DatabaseSync, version: Version, line: number): Role {
+  if (version.kind === 'document') return 'source'
+  return (
+    turnsOf(db, version.id).find((turn) => turn.line_start <= line && line <= turn.line_end)?.role ?? 'user'
   )
 }
 
-export function read(db: DatabaseSync, q: ReadQuery, now: number): KbRead {
+type Built = { hit: KbHit; effective: number; sourceId: number }
+
+/** Step 5: version metadata, role, trust, anchored claims and the cite. */
+function build(db: DatabaseSync, draft: Draft, rank: number, q: SearchQuery, t: number): Built {
+  const v = draft.version
+  const origin = { kind: v.origin_kind, ...(v.origin === null ? {} : { ref: v.origin }) }
+  const common = {
+    uri: v.uri,
+    sourceKind: v.kind,
+    origin,
+    trust: v.trust,
+    rank,
+    newest: false,
+    newerSources: 0,
+  }
+  if (draft.kind === 'deleted') {
+    const d = draft.deletion
+    const hit: KbHit = {
+      ...common,
+      kind: 'deleted',
+      cite: formatCite({ uri: v.uri, seq: d.seq }),
+      seq: d.seq,
+      title: d.title,
+      role: 'source',
+      contentHash: d.content_hash,
+      effectiveAt: iso(d.effective_at),
+      capturedAt: iso(d.captured_at),
+      sourceStatus: 'deleted',
+      lineStart: 0,
+      lineEnd: 0,
+      text: '',
+      claims: [],
+      deleted: { at: iso(d.effective_at), lastSeq: v.seq, lastEffectiveAt: iso(v.effective_at) },
+    }
+    return { hit, effective: d.effective_at, sourceId: v.source_id }
+  }
+  const lines =
+    draft.kind === 'passage'
+      ? { lineStart: draft.lineStart, lineEnd: draft.lineEnd, text: draft.text }
+      : { lineStart: draft.claim.line_start, lineEnd: draft.claim.line_end, text: draft.claim.text }
+  const later =
+    q.asOf === undefined || v.valid_to === null
+      ? {}
+      : {
+          laterChange: {
+            status: (db
+              .prepare('SELECT state FROM kb_versions WHERE source_id = ? AND seq = ?')
+              .get(v.source_id, v.seq + 1)?.state === 'deleted'
+              ? 'deleted'
+              : 'superseded') as 'deleted' | 'superseded',
+            at: iso(v.valid_to),
+          },
+        }
+  const hit: KbHit = {
+    ...common,
+    kind: draft.kind,
+    cite: formatCite({ uri: v.uri, seq: v.seq, lineStart: lines.lineStart, lineEnd: lines.lineEnd }),
+    seq: v.seq,
+    title: v.title,
+    role: roleAt(db, v, lines.lineStart),
+    contentHash: v.content_hash,
+    effectiveAt: iso(v.effective_at),
+    ...(v.valid_to === null ? {} : { validTo: iso(v.valid_to) }),
+    capturedAt: iso(v.captured_at),
+    sourceStatus: 'current',
+    ...lines,
+    claims:
+      draft.kind === 'claim'
+        ? [claimView(db, draft.claim, q.principal, t)]
+        : claimViews(db, {
+            versionId: v.id,
+            from: lines.lineStart,
+            to: lines.lineEnd,
+            principal: q.principal,
+            t,
+          }),
+    ...later,
+  }
+  return { hit, effective: v.effective_at, sourceId: v.source_id }
+}
+
+/** Step 7: with two or more sources, mark the latest source holding a `source` or `user` passage, trusted first. */
+function markNewest(built: Built[]): void {
+  if (new Set(built.map((b) => b.sourceId)).size < 2) return
+  const latest = new Map<number, { effective: number; trusted: boolean; rank: number }>()
+  for (const b of built) {
+    if (b.hit.kind === 'deleted' || b.hit.role === 'assistant') continue
+    const seen = latest.get(b.sourceId)
+    if (!seen || b.effective > seen.effective)
+      latest.set(b.sourceId, { effective: b.effective, trusted: b.hit.trust === 'trusted', rank: b.hit.rank })
+  }
+  const candidates = [...latest.entries()]
+  const pool = candidates.some(([, c]) => c.trusted) ? candidates.filter(([, c]) => c.trusted) : candidates
+  const newest = pool.sort(([, a], [, b]) => b.effective - a.effective || a.rank - b.rank)[0]?.[0]
+  for (const b of built) {
+    if (b.sourceId === newest) b.hit.newest = true
+    else if (b.hit.kind !== 'deleted')
+      b.hit.newerSources = candidates.filter(
+        ([id, c]) => id !== b.sourceId && c.effective > b.effective,
+      ).length
+  }
+}
+
+/**
+ * One read snapshot: the kernel ranks only rows visible to the reader at the query time, then claims are
+ * expanded into conflict groups, deleted sources become notices, and the hits are put in time order.
+ */
+export function search(db: DatabaseSync, q: SearchQuery, now: number): SearchResult {
+  checkTime(q.asOf, 'asOf')
+  const t = q.asOf ?? now
+  const limit = Math.min(60, Math.max(1, Math.floor(q.limit ?? 10) || 10))
   return readSnapshot(db, () => {
-    const parsed =
-      'cite' in q ? parseCite(q.cite) : { uri: q.uri, seq: q.seq, lineStart: q.lineStart, lineEnd: q.lineEnd }
-    const shown = shownCite(q)
-    if (!parsed) throw notFound(shown)
-    const source = visibleSource(db, parsed.uri, q.principal)
-    const version =
-      source &&
-      (parsed.seq === undefined ? currentVersion(db, source.id) : versionBySeq(db, source.id, parsed.seq))
-    if (!source || !version) throw notFound(shown)
-    const total = version.text.split('\n').length
-    const from = parsed.lineStart ?? 1
-    const to = parsed.lineEnd ?? total
-    const ranged = parsed.lineStart !== undefined || parsed.lineEnd !== undefined
-    if (from < 1 || to > total || from > to || (version.state === 'deleted' && ranged)) throw notFound(shown)
-    const now_ = statusNow(db, version)
-    const base = {
-      uri: source.uri,
-      seq: version.seq,
-      title: version.title,
-      origin: { kind: version.origin_kind, ...(version.origin === null ? {} : { ref: version.origin }) },
-      trust: version.trust,
-      capturedAt: iso(version.captured_at),
-      sourceStatus: now_.status,
-      effectiveAt: iso(version.effective_at),
-      ...(version.valid_to === null ? {} : { validTo: iso(version.valid_to) }),
-      contentHash: version.content_hash,
-      ...(now_.deleted ? { deleted: now_.deleted } : {}),
-    }
-    if (version.state === 'deleted')
-      return {
-        ...base,
-        cite: formatCite({ uri: source.uri, seq: version.seq }),
-        lines: [],
-        claims: [],
-        truncated: false,
-      }
-    const requested = roleLines(db, version, source.kind === 'conversation', from, to)
-    const { lines, truncated } = fit(requested)
-    const first = lines[0]?.from ?? from
-    const last = lines.at(-1)?.to ?? from
-    const quote =
-      q.quote === undefined
-        ? {}
-        : {
-            quoteFound: version.text
-              .split('\n')
-              .slice(from - 1, to)
-              .join('\n')
-              .includes(q.quote),
-          }
-    return {
-      ...base,
-      cite: formatCite({ uri: source.uri, seq: version.seq, lineStart: first, lineEnd: last }),
-      lines,
-      ...quote,
-      claims: claimViews(db, { versionId: version.id, from, to, principal: q.principal, t: now }),
-      truncated,
-    }
+    const built = pick(db, q, limit, t).map((draft, i) => build(db, draft, i + 1, q, t))
+    built.sort((a, b) => a.effective - b.effective || a.hit.rank - b.hit.rank)
+    markNewest(built)
+    const sources = db
+      .prepare(
+        `SELECT count(DISTINCT s.id) AS n FROM kb_sources s JOIN kb_versions v ON v.source_id = s.id
+          WHERE (s.principal IS NULL OR s.principal = ?) AND v.effective_at <= ?`,
+      )
+      .get(q.principal, t) as { n: number }
+    const result: SearchResult = { hits: built.map((b) => b.hit), sources: sources.n }
+    if (
+      built.length === 0 &&
+      q.asOf !== undefined &&
+      kernelSearch(db, q.query, { where: laterOnlyWhere(q.principal, t) }).length > 0
+    )
+      result.noRecordAtTime = true
+    return result
   })
 }
