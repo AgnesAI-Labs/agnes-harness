@@ -4,6 +4,7 @@ import {
   checkAppendCommit,
   type OpenLogOptions,
   prepareAppend,
+  requireVerifiedHistory,
   type Timers,
   verifyAppendHistory,
 } from './append-gate.js'
@@ -43,6 +44,7 @@ import {
 import { checkOpenedLog, failLogOpen, retainedOptions } from './open-log.js'
 import {
   type CommitReceipt,
+  type IntegrityRow,
   RegisterMap,
   type RegisterRow,
   registerKey,
@@ -239,13 +241,22 @@ export class SessionLogImpl {
     this.guard()
     return contextState(this)?.view.replaceSeq(incarnation, lane, ticketId)
   }
-  contextRef(lane: string, ref: string) {
+  private verifiedContext() {
     this.guard()
     if (!this.historyVerified)
       throw new CoreError('E_LANE_BUSY', 'context history is pending', {
         cause: 'HISTORY_VERIFICATION_PENDING',
       })
-    const state = contextState(this)
+    return contextState(this)
+  }
+  contextToolRetention(lane: string, sourceEventId: string, seq?: number) {
+    return this.verifiedContext()?.view.retention(lane, sourceEventId, seq)
+  }
+  contextToolRetentions(lane: string) {
+    return this.verifiedContext()?.view.toolRetentions(lane) ?? []
+  }
+  contextRef(lane: string, ref: string) {
+    const state = this.verifiedContext()
     return state?.identity && state.view.resolve(state.identity.incarnation, lane, ref)
   }
 
@@ -613,6 +624,11 @@ export class SessionLogImpl {
         this.o.relationCheck?.(events, this, op, opts.backgroundAuthority)
         await opts.beforeCommit()
       }
+      let originals: Map<number, IntegrityRow> | undefined
+      if (events.some((e) => e.type === 'x/core/context-summary')) {
+        requireVerifiedHistory(this)
+        originals = await contextState(this)?.view.loadOriginals(events, this.key)
+      }
       const protocol = checkAppendCommit(this, this.o, events, op, opts)
       if (protocol) stampMembers(this, events)
       let committed: CommitReceipt
@@ -624,6 +640,7 @@ export class SessionLogImpl {
           this,
           physical.map((event, i) => ({ event, sessionKey: this.key, integrity: nextIntegrity.entries[i]! })),
           protocol,
+          originals,
         )
       const stamped = contextState(this) ? physical.map(publicEvent) : physical
       const claim = { ttlMs: this.o.ttlMs, expectedLastSeq: this.lastSeqValue }

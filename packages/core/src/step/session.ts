@@ -31,6 +31,7 @@ import {
 } from '@agnes/core-effects/effects/tool-dispatch'
 import { ToolPolicyRegistry, ToolRuntimeRegistry } from '@agnes/core-effects/effects/tool-providers'
 import type { SeamRuntime } from '@agnes/core-effects/effects/wrap'
+import { bindSummaryRefSelections } from '@agnes/core-ledger'
 import type { InvariantRegistry } from '@agnes/core-ledger/invariants/registry'
 import { scanPages } from '@agnes/core-ledger/log/scan-pages'
 import type { AppendOptions, SessionLogImpl, Timers } from '@agnes/core-ledger/log/session-log'
@@ -734,6 +735,15 @@ export class SessionImpl {
   get contextAbortRevision() {
     return this.abortRevision
   }
+  private revokeRunAuthority() {
+    this.abortRevision++
+    this.contextWriter.revoke()
+    this.listeners.cancelled.emit()
+  }
+  abortRun(reason?: unknown) {
+    this.revokeRunAuthority()
+    this.ac.abort(reason)
+  }
   admittedInputStamp = 0
   readonly contextWriter = new SessionCompactionWriter(this)
   ac = new AbortController()
@@ -1367,14 +1377,13 @@ export class SessionImpl {
       // still writes one, so the head, the cell's seq and the CAS all move on together.
       if (rows.length === 0) rows.push(opMark(first, state, this.lane, this.d.actor))
       if (state?.control.status === 'cancel_requested' && first?.control.status !== 'cancel_requested') {
-        if (this.d.log.contextIdentity && !this.activeAborts) {
-          this.abortRevision++
-          this.contextWriter.revoke()
-          this.listeners.cancelled.emit()
-        }
+        if (this.d.log.contextIdentity && !this.activeAborts) this.revokeRunAuthority()
         rows.push(...this.decisions.stoppedEvents())
       }
-      if ('contextAuthority' in opts) numberReceiptRefs(this, rows)
+      if ('contextAuthority' in opts) {
+        numberReceiptRefs(this, rows)
+        bindSummaryRefSelections(rows)
+      }
       const r = await this.d.log.append(rows, {
         beforeFullVerify: 'refuse',
         expectedRegisterSeq: { register: 'op.state', key: this.lane, seq },
@@ -1525,11 +1534,11 @@ export class SessionImpl {
           : {},
       )
       this.controls.interrupting = true
-      this.ac.abort()
+      this.abortRun()
       return written.firstSeq
     })
     try {
-      await this.abort(by)
+      await this.settleAbort(by)
       if (draining) await draining
       if (!this.op() && (await continueParked(this)) === 'opened') await this.abort(by)
       // A parked/recovered turn has no run promise; close its cancelled state before the new run.
@@ -1941,10 +1950,12 @@ export class SessionImpl {
    * that a cancellation outlives the controller that delivered it.
    */
   abort(by: Actor = this.d.actor): Promise<AbortResult> {
+    this.revokeRunAuthority()
+    return this.settleAbort(by)
+  }
+
+  private settleAbort(by: Actor): Promise<AbortResult> {
     this.activeAborts++
-    this.abortRevision++
-    this.contextWriter.revoke()
-    this.listeners.cancelled.emit()
     return abortSession(this, by).finally(() => {
       this.activeAborts--
       cancelSessionRuntimes(this, [
@@ -2605,7 +2616,7 @@ export class SessionImpl {
     if (this.closePromise) return this.closePromise
     this.closing = true
     invalidateContext(this.envelopeCache)
-    this.contextWriter.revoke()
+    this.revokeRunAuthority()
     revokeChildLifecycle(this, 'closed')
     this.d.log.cancelHistoryVerification()
     const revocation = this.preparePermissionRevocation()
@@ -2614,7 +2625,6 @@ export class SessionImpl {
     this.decisions.detach()
     const draining = this.activeWork.size > 0
     unbindChildFactory(this.key)
-    this.listeners.cancelled.emit()
     this.executePermits.close()
     this.ac.abort()
     this.loopChildren?.cancel()

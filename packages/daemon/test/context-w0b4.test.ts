@@ -1,0 +1,118 @@
+import { mkdir, mkdtemp, rm, unlink, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { defaultIds, SessionLogImpl } from '@agnes/core'
+import { SessionPrincipalOwnershipIndex } from '@agnes/daemon-foundation/storage/session-ownership'
+import { WorkspaceBindingIndex } from '@agnes/daemon-foundation/storage/workspaces'
+import { PersistentArtifactReadAuthorityIndex } from '@agnes/daemon-rpc/local/artifact-read-authority'
+import { createContextSpillStore, createSqliteStorage } from '@agnes/host'
+import { expect, it } from 'vitest'
+import { composeDefaultProductionProjectedArtifactRead } from '../src/supervisor/artifact-read.js'
+import { connectContextProjection } from '../src/supervisor/context-spill-projection.js'
+import { adaptHostTables } from '../src/supervisor/storage-adapters.js'
+
+it('reads an independently registered public copy while identical private bytes are unapproved or lagging', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'agh-spill-collision-'))
+  const storage = createSqliteStorage({ file: join(root, 'sessions.db') })
+  const tables = adaptHostTables(storage.tables('@agnes/daemon'))
+  const owners = new SessionPrincipalOwnershipIndex(tables.table('session_principal_ownership'))
+  const key = 'session',
+    principalId = 'owner'
+  const actor = { id: principalId, role: 'owner', org: 'test', deptPath: [], attrs: {} }
+  const envelope = { actor, origin: 'system' as const, trust: 'trusted' as const }
+  new WorkspaceBindingIndex(tables.table('workspace_bindings')).putIfAbsent({
+    sessionKey: key,
+    workspaceId: 'test',
+    revision: 1,
+    canonicalRoot: root,
+  })
+  const pins = {
+    results: 'typed',
+    assembly: 'layered',
+    refs: 'scoped-v1',
+    summary: 'structured-sync',
+  } as const
+  const log = await SessionLogImpl.open({
+    storage,
+    key,
+    writerRunId: 'writer',
+    ttlMs: 60000,
+    clock: Date.now,
+    ids: defaultIds(),
+    contextPipeline: pins,
+    contextStart: [
+      {
+        ...envelope,
+        type: 'session/start',
+        data: { key, contextPipeline: pins, agnesVersion: 'test', resolvedProfileHash: null, preset: null },
+      },
+    ],
+  })
+  const limits = { maxArtifactBytes: 1000, maxResponseBytes: 1000 }
+  const publicPort = composeDefaultProductionProjectedArtifactRead(root, {
+    artifactAuthority: new PersistentArtifactReadAuthorityIndex(
+      adaptHostTables(storage.tables('test.authority')).table('authority'),
+    ),
+    sessionOwnership: owners,
+    limits,
+    operationTimeoutMs: 2000,
+    scopeTimeoutMs: 2000,
+  })
+  const state = { projectedArtifactRead: publicPort, artifactRead: publicPort.rpc, sessionOwnership: owners }
+  const dispose = connectContextProjection(root, storage, state, 1000, 1000)
+  try {
+    expect(owners.bindNew(key, principalId) && owners.activateNew(key, principalId)).toBe(true)
+    const text = 'same independent bytes'
+    const bytes = Buffer.from(text)
+    const staged = await createContextSpillStore(root).stage(
+      { session: key, incarnation: log.contextIdentity!.incarnation, lane: 'private', effectId: 'held' },
+      text,
+    )
+    const artifact = { sha256: staged.objectSha, size: bytes.length, mime: 'text/plain' }
+    const path = join(root, 'artifacts', 'sha256', artifact.sha256.slice(0, 2))
+    await mkdir(path, { recursive: true })
+    const file = join(path, artifact.sha256)
+    await writeFile(file, bytes)
+    const { firstSeq } = await log.append([
+      { ...envelope, type: 'x/core/artifact.registered', data: { artifact }, ignorable: true },
+    ])
+    const [published] = await log.scan({ fromSeq: firstSeq, limit: 1 })
+    await state.projectedArtifactRead.projection.observe(key, published, new AbortController().signal)
+    const read = (laneId: string, range?: string) =>
+      state.artifactRead.read(
+        { sessionId: key, laneId, artifact, ...(range ? { range } : {}) },
+        { sessionId: key, laneId, principalId, authKind: 'local' },
+      )
+    const worker = (laneId: string) =>
+      state.projectedArtifactRead.workerRead({
+        sessionId: key,
+        laneId,
+        ownerId: principalId,
+        sha256: artifact.sha256,
+      })
+    expect(await read('main', 'bytes=0-3')).toMatchObject({
+      ok: true,
+      status: 206,
+      body: new Uint8Array(bytes.subarray(0, 4)),
+    })
+    expect(await worker('main')).toMatchObject({ ok: true, body: new Uint8Array(bytes) })
+    expect(await read('private')).toMatchObject({ ok: false, code: 'artifact_unavailable' })
+    await expect.poll(() => read('private')).toMatchObject({ ok: false, code: 'artifact_forbidden' })
+    expect(await worker('private')).toBeUndefined()
+    expect(await read('main')).toMatchObject({ ok: true, status: 200 })
+    // A new public registration restores its own read authority after a lane reset.
+    state.projectedArtifactRead.projection.revokeLane(key, 'main')
+    await state.projectedArtifactRead.projection.observe(key, published, new AbortController().signal)
+    expect(await read('main')).toMatchObject({ ok: true })
+    expect(await worker('main')).toMatchObject({ ok: true })
+    // Retain the approved public binding but remove only its bytes.
+    await unlink(file)
+    expect(await read('main')).toMatchObject({ ok: false })
+    expect(await worker('main')).toBeUndefined()
+  } finally {
+    dispose?.()
+    await log.close()
+    await storage.close()
+    await rm(root, { recursive: true, force: true })
+  }
+})
