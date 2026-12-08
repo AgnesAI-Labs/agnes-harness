@@ -89,6 +89,7 @@
 
     /* Buttons & menus */
     --agnes-button-primary-bg: #33383c;
+    --agnes-button-accent-soft: #b8eafa;
     --agnes-button-primary-bg-hover: #25292c;
     --agnes-button-primary-content: #ffffff;
     --agnes-button-outline-content: #191c1f;
@@ -220,6 +221,7 @@
 
     /* Buttons & menus */
     --agnes-button-primary-bg: #d2d8d9;
+    --agnes-button-accent-soft: #294957;
     --agnes-button-primary-bg-hover: #e3e8e9;
     --agnes-button-primary-content: #202524;
     --agnes-button-outline-content: #f2f3ee;
