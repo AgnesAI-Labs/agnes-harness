@@ -241,6 +241,8 @@ class Chain:
         self.dx("set-aside", self.run_id, self.id, label, check=False)
         dest = os.path.join(os.path.dirname(self.out), "_aborted", f"{self.id}-{label}")
         os.makedirs(os.path.dirname(dest), exist_ok=True)
+        if os.path.exists(dest):  # an earlier attempt with the same label was set aside already
+            dest += time.strftime("-%H%M%S", time.gmtime())
         os.rename(self.out, dest)
         say(self.id, "set aside", label, "->", dest)
 

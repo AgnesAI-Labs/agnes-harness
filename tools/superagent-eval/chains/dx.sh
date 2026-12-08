@@ -72,7 +72,8 @@ case "$op" in
   set-aside)
     # Moves a chain attempt's evidence out of the way (after down) so the chain can run again: runs/<run>/_aborted/.
     run=$1 chain=$2 label=$3 e=$(evid "$1" "$2")
-    mkdir -p "$(dirname "$e")/_aborted"; mv "$e" "$(dirname "$e")/_aborted/$chain-$label"
+    d="$(dirname "$e")/_aborted/$chain-$label"; [ -e "$d" ] && d="$d-$(date -u +%H%M%S)"
+    mkdir -p "$(dirname "$e")/_aborted"; mv "$e" "$d"
     echo "set aside $chain-$label"
     ;;
   recheck)
@@ -88,7 +89,9 @@ case "$op" in
   down)
     c=$(name "$1" "$2") e=$(evid "$1" "$2")
     docker exec -u sa "$c" sh -c '. /eval-tools/chains/container/env.sh; touch $TC29_DIR/stop-watcher; mkdir -p /eval/stores;
-      for f in "$SA_DB" "$SESSIONS_DB"; do [ -n "$f" ] && [ -f "$f" ] && sqlite3 "$f" ".backup /eval/stores/$(basename "$f")"; done; true' || true
+      for f in "$SA_DB" "$SESSIONS_DB"; do [ -n "$f" ] && [ -f "$f" ] && sqlite3 "$f" ".backup /eval/stores/$(basename "$f")"; done;
+      cd "$AGH_HOME" 2>/dev/null && find . -type f \( -name "*.log" -o -name "*.log.*" -o -name "*.jsonl" \) -size -50M \
+        -exec sh -c "mkdir -p /eval/agh-logs/\$(dirname \"\$1\") && cp \"\$1\" /eval/agh-logs/\$1" _ {} \; ; true' || true
     docker logs "$c" > "$e/container.log" 2>&1 || true
     docker rm -f "$c" >/dev/null
     echo "down $c"
