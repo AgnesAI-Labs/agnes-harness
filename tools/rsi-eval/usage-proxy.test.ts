@@ -245,6 +245,26 @@ describe('usage proxy', () => {
     ])
   })
 
+  it('records usage at data: [DONE] and ends the exchange when the upstream keeps the response open', async () => {
+    const p = await start((_req, res) => {
+      res.writeHead(200, { 'content-type': 'text/event-stream' })
+      res.write(
+        sse([
+          { data: { model: 'gpt-test', choices: [{ delta: { content: 'a' } }], usage: null } },
+          { data: { model: 'gpt-test', choices: [], usage: { prompt_tokens: 50, completion_tokens: 5 } } },
+        ]),
+      )
+      res.write('data: [DONE]\n\n')
+      // never ended: the proxy must not wait for the close
+    })
+    const answer = await rawGet(p.port, '/run/run-open/v1/chat/completions', {})
+    expect(answer.body.toString('utf8')).toContain('data: [DONE]')
+    await p.close()
+    expect(rows()).toEqual([
+      expect.objectContaining({ runId: 'run-open', status: 200, input: 50, output: 5, usage: 'reported' }),
+    ])
+  })
+
   it('records usage from an OpenAI JSON response without cache details', async () => {
     const p = await start((_req, res) => {
       res.writeHead(200, { 'content-type': 'application/json' })

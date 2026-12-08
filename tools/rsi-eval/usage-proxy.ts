@@ -130,8 +130,11 @@ const applyPayload = (acc: Counts, payload: unknown): void => {
   if (isRecord(holder.usage)) applyUsage(acc, holder.usage)
 }
 
-/** Incremental SSE reader: feeds each event's JSON `data` payload to `applyPayload`. */
-const createSseReader = (acc: Counts) => {
+/**
+ * Incremental SSE reader: feeds each event's JSON `data` payload to `applyPayload`; `onDone` is called at the
+ * OpenAI `data: [DONE]` event, after which the stream carries no more usage.
+ */
+const createSseReader = (acc: Counts, onDone?: () => void) => {
   const decoder = new TextDecoder()
   let pending = ''
   let dataLines: string[] = []
@@ -139,7 +142,10 @@ const createSseReader = (acc: Counts) => {
     if (dataLines.length === 0) return
     const data = dataLines.join('\n')
     dataLines = []
-    if (data === '[DONE]') return
+    if (data === '[DONE]') {
+      onDone?.()
+      return
+    }
     try {
       applyPayload(acc, JSON.parse(data))
     } catch {
@@ -185,11 +191,14 @@ const decoderFor = (encoding: string | undefined) => {
   }
 }
 
-/** Parses a tee of one response body. `finish()` resolves once all bytes were decoded and read. */
-const createUsageTap = (contentType: string, contentEncoding: string | undefined) => {
+/**
+ * Parses a tee of one response body. `finish()` resolves once all bytes were decoded and read; `onDone` is
+ * called when an SSE body reaches `data: [DONE]`, and `now()` then gives the complete counts.
+ */
+const createUsageTap = (contentType: string, contentEncoding: string | undefined, onDone?: () => void) => {
   const acc = emptyCounts()
   const isSse = contentType.toLowerCase().includes('text/event-stream')
-  const sse = createSseReader(acc)
+  const sse = createSseReader(acc, onDone)
   const jsonChunks: Buffer[] = []
   let jsonBytes = 0
   let broken = false
@@ -235,6 +244,7 @@ const createUsageTap = (contentType: string, contentEncoding: string | undefined
 
   let done: Promise<ReturnType<typeof result>> | undefined
   return {
+    now: result,
     write(chunk: Buffer) {
       if (broken && decoder.kind === 'unsupported') return
       if (decoder.kind === 'stream') decoder.stream.write(chunk)
@@ -258,6 +268,8 @@ const createUsageTap = (contentType: string, contentEncoding: string | undefined
     },
   }
 }
+
+type TapResult = ReturnType<ReturnType<typeof createUsageTap>['now']>
 
 const unknownRow = (runId: string, status: number): UsageRow => ({
   ts: new Date().toISOString(),
@@ -394,9 +406,32 @@ export async function startUsageProxy(opts: {
       (upstreamRes) => {
         answered = true
         const status = upstreamRes.statusCode ?? 502
+        const rowOf = (parsed: TapResult): UsageRow => ({
+          ts: new Date().toISOString(),
+          runId,
+          status,
+          model: parsed.model,
+          input: parsed.reported ? parsed.input : null,
+          output: parsed.reported ? parsed.output : null,
+          cacheRead: parsed.reported ? (parsed.cacheRead ?? 0) : null,
+          cacheWrite: parsed.reported ? (parsed.cacheWrite ?? 0) : null,
+          usage: parsed.reported ? 'reported' : 'unknown',
+        })
+        // At `data: [DONE]` the answer and its usage are complete. Some gateways keep the response open
+        // after it; waiting for the close would hold the row until the socket times out (and then log it
+        // as a 502), so the row is written here and both sides of the exchange are ended.
         const tap = createUsageTap(
           String(upstreamRes.headers['content-type'] ?? ''),
           upstreamRes.headers['content-encoding'],
+          () => {
+            if (status !== 200 || logged) return
+            logOnce(rowOf(tap.now()))
+            setImmediate(() => {
+              upstreamRes.unpipe(res)
+              res.end()
+              upstreamReq.destroy()
+            })
+          },
         )
         const outHeaders: http.OutgoingHttpHeaders = {}
         for (const [name, value] of Object.entries(upstreamRes.headers)) {
@@ -411,17 +446,7 @@ export async function startUsageProxy(opts: {
         upstreamRes.on('close', () => {
           void tap.finish().then((parsed) => {
             if (status !== 200 && !logged) logError(runId, status, parsed.head)
-            logOnce({
-              ts: new Date().toISOString(),
-              runId,
-              status,
-              model: parsed.model,
-              input: parsed.reported ? parsed.input : null,
-              output: parsed.reported ? parsed.output : null,
-              cacheRead: parsed.reported ? (parsed.cacheRead ?? 0) : null,
-              cacheWrite: parsed.reported ? (parsed.cacheWrite ?? 0) : null,
-              usage: parsed.reported ? 'reported' : 'unknown',
-            })
+            logOnce(rowOf(parsed))
           })
         })
       },
