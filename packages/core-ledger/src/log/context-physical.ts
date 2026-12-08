@@ -2,6 +2,7 @@ import type { AuthDep, Coord } from '@agnes/core-common/context-pipeline'
 import { jcs } from '@agnes/protocol'
 import type { ContextSummaryData, SourceBlock } from '@agnes/protocol/gen/context-pipeline'
 import { relation, SUMMARY } from './context-batch.js'
+import type { ContextToolRetention } from './context-retention.js'
 import { type ContextApproval, checkPhysicalRow, privateFields } from './context-storage.js'
 import type { IntegrityRow, StorageAdapter } from './storage.js'
 
@@ -32,7 +33,7 @@ export class ContextPhysicalHistory {
     private readonly key: string,
   ) {}
 
-  record(rows: readonly IntegrityRow[]) {
+  record(rows: readonly IntegrityRow[], retention?: ContextToolRetention) {
     const companion = rows.find((row) => row.event.type === SUMMARY)?.event.data as
       | ContextSummaryData
       | undefined
@@ -66,6 +67,8 @@ export class ContextPhysicalHistory {
         this.approvals.set(event.seq, structuredClone(approval))
         for (const e of approval.evidence) for (const dep of e.deps) include(dep)
       }
+      // stage resolved sourceOffset across the entire validated batch before publishing any member.
+      if (retention?.origin.seq === event.seq) for (const dep of retention.stamp.deps) include(dep)
       if (companion && (event.type === SUMMARY || event.id === companion.replaceEventId)) {
         for (const dep of companion.summary.modelBlock.deps) include(dep)
         for (const block of companion.summary.sourceBlocks) {

@@ -63,21 +63,22 @@ export function checkRetention(row: PreparedEvent, receipt: PreparedEvent, offse
     !['verified', 'failed', 'absent'].includes(d.archiveState) ||
     !Array.isArray(stamp.deps) ||
     stamp.deps.some((dep) => !validateAgainst(AuthDep, dep).ok) ||
-    !Array.isArray(stamp.evidence) ||
-    stamp.evidence.some(
-      (span) =>
-        !span ||
-        !isBytes(span.bytes) ||
-        !evidence.some(
-          (e) =>
-            !e.artifact &&
-            e.block === span.block &&
-            e.spanSha === span.spanSha &&
-            jcs(e.byteBounds) === jcs(span.bytes),
-        ),
-    )
+    !Array.isArray(stamp.evidence)
   )
     relation('invalid tool retention evidence')
+  // A stamp claims membership. Identical approved spans can share a key, but every
+  // approval (including duplicates and artifacts) still contributes its dependencies below.
+  const approved = new Set<string>()
+  for (const e of evidence)
+    if (!e?.artifact && isBytes(e?.byteBounds))
+      approved.add(JSON.stringify([e.block, e.byteBounds, e.spanSha]))
+  for (const span of stamp.evidence)
+    if (
+      !span ||
+      !isBytes(span.bytes) ||
+      !approved.has(JSON.stringify([span.block, span.bytes, span.spanSha]))
+    )
+      relation('invalid tool retention evidence')
   if (
     d.archiveState === 'verified'
       ? !Number.isSafeInteger(d.archiveEvidenceIndex) || !evidence[d.archiveEvidenceIndex!]?.artifact
