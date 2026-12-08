@@ -109,7 +109,7 @@ export function loadSciFact(dir: string): Loaded {
 }
 
 /** Build once, run every query once untimed (warm-up), then once timed. */
-function timed(
+export function timed(
   queries: readonly Query[],
   run: (q: Query) => string[],
 ): Pick<ArmRun, 'rankings' | 'p50LatencyMs' | 'p95LatencyMs'> {

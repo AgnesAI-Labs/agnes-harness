@@ -1,0 +1,6 @@
+{
+  "longmemevalMaterialArmB": "My past chat sessions with you are stored in the knowledge base, one dated source per session.",
+  "memoryagentbenchMaterialArmB": "My knowledge pool, a numbered list of facts, is stored in the knowledge base as the source `facts.md`.",
+  "chainsZhMaterialArmB": "我们团队的知识资料已导入本工作区的知识库：每个页面是一个来源（uri 就是页面名），每次修订是一个版本。",
+  "chainsEnMaterialArmB": "Our team's knowledge material is in this workspace's knowledge base: each page is one source (its uri is the page name), each revision is one version."
+}

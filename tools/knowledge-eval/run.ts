@@ -11,15 +11,19 @@
 // Arms. An arm decides only how the source material reaches the agent and the one sentence of the prompt
 // that says where it is (`ARMS` below); the question text, the rest of the instruction, the model and the
 // scoring are the same. Arm A (`a`, no knowledge base) copies `<material>/<item>/workspace/` into the
-// workspace as plain files. Arm B plugs in here: give it a `prepare` that imports the same files into the
-// knowledge base (and leaves the workspace empty) and its own material sentence.
+// workspace as plain files. Arm B (`b`) leaves the workspace empty: before boot it writes the item's material
+// into the knowledge plugin's library file of that workspace (kb-load.ts; chain items copy the replayed
+// snapshot given by --kb), after boot it installs and enables the plugin through the CLI's own
+// `agh plugins add file:./bundled-plugins/knowledge --yes` path, before the session is created, and after the
+// run it checks that the plugin's private directory holds only the preloaded files. Its material sentence
+// comes from prompts-arm-b.json.
 //
 // Usage, from the repository root (after install and the native builds, see AGENTS.md):
 //
 //   export RSI_EVAL_API_KEY=...       # the variable the run config names as keyEnv
 //   node tools/toolchain/run.mjs exec tsx tools/knowledge-eval/run.ts --config <run-config.json> \
 //     --material <material folder> --out <output folder> [--arm a] [--rep 1] [--items id,id] \
-//     [--limit n] [--shard i/n] [--budget-usd 10] [--timeout-ms 900000] [--max-requests 100]
+//     [--limit n] [--shard i/n] [--budget-usd 10] [--timeout-ms 900000] [--max-requests 100] [--kb <dir>]
 //
 // Results: <out>/<runId>/result.json (answer, end reason, tool calls, cost) and transcript.json (every
 // assistant text and tool call with a short preview of its result). A finished run is skipped when the
@@ -30,25 +34,38 @@
 
 import {
   appendFileSync,
+  copyFileSync,
   cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { parseArgs } from 'node:util'
+import type { LedgerRow } from '../rsi-eval/agh/run-agh.js'
 import { blockedReasons } from '../rsi-eval/blocked.js'
 import { infraFromLedger, infraFromStatuses } from '../rsi-eval/infra.js'
-import type { LedgerRow } from '../rsi-eval/agh/run-agh.js'
 import type { UsageRow } from '../rsi-eval/types.js'
+import { loadBenchmark } from './kb-load.js'
+import {
+  type Knowledge,
+  loadKnowledge,
+  otherWorkspace,
+  PACKAGE_ID,
+  PRODUCT,
+  preparedLibrary,
+} from './kb-store.js'
 
-const PACKAGES = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'packages')
+const HERE = dirname(fileURLToPath(import.meta.url))
+const PACKAGES = join(HERE, '..', '..', 'packages')
 const CLI = join(PACKAGES, 'cli')
+const KNOWLEDGE_REF = 'file:./bundled-plugins/knowledge'
 const PROFILE = 'local-dev'
 const SECRET_REF = 'secret://knowledge-eval/key'
 const SECRET_ENV = 'AGNES_SECRET_KNOWLEDGE_EVAL_KEY'
@@ -83,13 +100,97 @@ export type Item = {
 
 export type Prompts = Record<string, string>
 
+export type ArmInput = {
+  item: Item
+  materialDir: string
+  workspace: string
+  home: string
+  /** The home's data directory, where plugin state lives. */
+  dataDir: string
+  /** kb-load.ts output for chain items (arm b). */
+  kb?: string
+}
+
+export type PackagesClient = {
+  packages: {
+    list(input: { profile: string }): Promise<{ packages: { id: string; desired: string; actual: string }[] }>
+  }
+}
+
 export type Arm = {
   name: string
   /** The sentence that says where the material is, per benchmark (`{material}` in the prompt template). */
   materialSentence: (item: Item, prompts: Prompts) => string
   /** Puts the item's material where the agent can reach it, before the host boots. */
-  prepare: (input: { item: Item; materialDir: string; workspace: string; home: string }) => Promise<void>
+  prepare: (input: ArmInput) => Promise<void>
+  /** Runs once the host is up, before the session is created. */
+  afterBoot?: (input: { client: unknown }) => Promise<void>
+  /** Checks the home after the run, before the workspace is removed; returns a problem or undefined. */
+  afterRun?: (input: ArmInput) => Promise<string | undefined>
 }
+
+let knowledge: Promise<Knowledge | undefined> | undefined
+async function knowledgeModules(): Promise<Knowledge> {
+  knowledge ??= loadKnowledge()
+  const k = await knowledge
+  if (!k) throw new Error(`knowledge plugin not present in ${PRODUCT}`)
+  return k
+}
+
+type KbIndex = { snapshots: Record<string, { decoys: string[] }> }
+const kbIndex = (kb: string) => JSON.parse(readFileSync(join(kb, 'index.json'), 'utf8')) as KbIndex
+
+/** The library files arm b writes for one item: its workspace's, then other workspaces' (chain decoys). */
+export function armBFiles(k: Pick<Knowledge, 'library'>, input: ArmInput, workspaceRoot: string) {
+  const own = {
+    from: input.kb ? join(input.kb, `${input.item.material}.db`) : undefined,
+    to: k.library(input.dataDir, workspaceRoot),
+  }
+  if (input.item.benchmark !== 'chains') return [own]
+  if (!input.kb) throw new Error('arm b chain items need --kb <kb-load.ts output>')
+  const decoys = kbIndex(input.kb).snapshots[input.item.material]?.decoys
+  if (!decoys) throw new Error(`no snapshot for ${input.item.material} in ${input.kb}`)
+  const kb = input.kb
+  return [
+    own,
+    ...decoys.map((ws) => ({
+      from: join(kb, 'decoys', `${ws}.db`),
+      to: k.library(input.dataDir, otherWorkspace(ws)),
+    })),
+  ]
+}
+
+/** `agh plugins add file:./bundled-plugins/knowledge --yes` in process, then the package must be enabled and running. */
+async function installKnowledgePlugin(client: unknown): Promise<void> {
+  const { runPackageCommand } = (await import(
+    pathToFileURL(join(CLI, 'src', 'commands', 'package.ts')).href
+  )) as {
+    runPackageCommand(
+      p: unknown,
+      client: unknown,
+      io: { write(text: string): void; confirm(): Promise<boolean> },
+    ): Promise<void>
+  }
+  const { parseArgs: cliArgs } = (await import(pathToFileURL(join(CLI, 'src', 'args.ts')).href)) as {
+    parseArgs(argv: string[]): object
+  }
+  const said: string[] = []
+  const args = { ...cliArgs(['plugins', 'add', KNOWLEDGE_REF, '--yes']), profile: PROFILE }
+  await runPackageCommand(args, client, { write: (text) => said.push(text), confirm: async () => false })
+  const { packages } = await (client as PackagesClient).packages.list({ profile: PROFILE })
+  const entry = packages.find((p) => p.id === PACKAGE_ID)
+  if (entry?.desired !== 'enabled' || entry.actual !== 'running')
+    throw new Error(`${PACKAGE_ID} is not enabled and running after install: ${said.join('').slice(-400)}`)
+}
+
+/** What the plugin's private directory may hold after a run: the preloaded files and their WAL companions. */
+export function unexpectedState(names: readonly string[], preloaded: readonly string[]): string[] {
+  const allowed = new Set(preloaded.flatMap((name) => [name, `${name}-wal`, `${name}-shm`]))
+  return [...names.filter((name) => !allowed.has(name)), ...preloaded.filter((name) => !names.includes(name))]
+}
+
+const promptsArmB = () =>
+  JSON.parse(readFileSync(join(HERE, 'prompts-arm-b.json'), 'utf8')) as Record<string, string>
 
 export const ARMS: Record<string, Arm> = {
   a: {
@@ -103,13 +204,49 @@ export const ARMS: Record<string, Arm> = {
       cpSync(join(materialDir, item.material, 'workspace'), workspace, { recursive: true })
     },
   },
+  b: {
+    name: 'b',
+    materialSentence: (item) => {
+      const sentence = promptsArmB()[`${item.promptTemplate}MaterialArmB`]
+      if (!sentence) throw new Error(`no arm B material sentence for ${item.promptTemplate}`)
+      return sentence
+    },
+    prepare: async (input) => {
+      const k = await knowledgeModules()
+      const files = armBFiles(k, input, realpathSync(input.workspace))
+      preparedLibrary(k, input.dataDir, input.workspace)
+      if (input.item.benchmark === 'chains') {
+        for (const { from, to } of files) if (from) copyFileSync(from, to)
+        return
+      }
+      const store = k.open(files[0]?.to as string)
+      try {
+        loadBenchmark(store, join(input.materialDir, input.item.material, 'workspace'))
+      } finally {
+        store.close()
+      }
+    },
+    afterBoot: async ({ client }) => installKnowledgePlugin(client),
+    afterRun: async (input) => {
+      const k = await knowledgeModules()
+      const preloaded = armBFiles(k, input, realpathSync(input.workspace)).map((f) => basename(f.to))
+      const stateDir = k.stateDir(input.dataDir)
+      const odd = unexpectedState(existsSync(stateDir) ? readdirSync(stateDir) : [], preloaded)
+      return odd.length
+        ? `knowledge library: unexpected or missing files in the plugin directory: ${odd.join(', ')}`
+        : undefined
+    },
+  },
 }
 
 /** The prompt of one item: the benchmark's template with the arm's material sentence and the item's fields. */
 export function buildPrompt(item: Item, prompts: Prompts, arm: Arm): string {
   const template = prompts[item.promptTemplate]
   if (!template) throw new Error(`no prompt template ${item.promptTemplate}`)
-  const fields: Record<string, string> = { ...item.promptFields, material: arm.materialSentence(item, prompts) }
+  const fields: Record<string, string> = {
+    ...item.promptFields,
+    material: arm.materialSentence(item, prompts),
+  }
   return template.replace(/\{(\w+)\}/g, (whole, name: string) => {
     const value = fields[name]
     if (value === undefined) throw new Error(`prompt field ${name} missing for ${item.id}`)
@@ -120,7 +257,8 @@ export function buildPrompt(item: Item, prompts: Prompts, arm: Arm): string {
 export const runIdOf = (arm: string, item: string, rep: number): string =>
   `${arm}-r${rep}-${item.replace(/[^A-Za-z0-9_-]/g, '_')}`
 
-export const proxyIdOf = (runId: string, attempt: number): string => (attempt === 0 ? runId : `${runId}~a${attempt}`)
+export const proxyIdOf = (runId: string, attempt: number): string =>
+  attempt === 0 ? runId : `${runId}~a${attempt}`
 
 /** Which items a shard `i/n` (1-based) takes: every n-th item from position i-1. */
 export function shardOf<T>(items: T[], shard: string | undefined): T[] {
@@ -133,7 +271,8 @@ export function shardOf<T>(items: T[], shard: string | undefined): T[] {
   return items.filter((_, index) => index % n === i - 1)
 }
 
-const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
+const isObj = (v: unknown): v is Record<string, unknown> =>
+  typeof v === 'object' && v !== null && !Array.isArray(v)
 
 export function textFromBlocks(content: unknown): string {
   if (typeof content === 'string') return content
@@ -144,7 +283,13 @@ export function textFromBlocks(content: unknown): string {
     .join('')
 }
 
-export type ToolCallSummary = { name: string; args: unknown; isError?: boolean; preview?: string; resultChars?: number }
+export type ToolCallSummary = {
+  name: string
+  args: unknown
+  isError?: boolean
+  preview?: string
+  resultChars?: number
+}
 
 /** What a session's main lane says: the texts, the tool calls, how the turn ended, compactions. */
 export function summarizeLedger(rows: LedgerRow[]) {
@@ -190,7 +335,10 @@ export function usageCost(rows: UsageRow[], ids: Set<string>, prices: RunConfig[
     t.cacheWrite += row.cacheWrite ?? 0
   }
   t.costUsd =
-    (t.input * prices.input + t.output * prices.output + t.cacheRead * prices.cacheRead + t.cacheWrite * prices.cacheWrite) /
+    (t.input * prices.input +
+      t.output * prices.output +
+      t.cacheRead * prices.cacheRead +
+      t.cacheWrite * prices.cacheWrite) /
     1_000_000
   return t
 }
@@ -284,9 +432,17 @@ type SdkSession = {
 type Booted = {
   client: {
     workspace: { add(path: string): Promise<unknown> }
-    createSession(options: { cwd: string; sessionKey: string; preset: string; permission: string }): Promise<SdkSession>
+    createSession(options: {
+      cwd: string
+      sessionKey: string
+      preset: string
+      permission: string
+    }): Promise<SdkSession>
   }
-  host?: { profile: { dataDir: string }; kernel: { get(key: string): { close(): Promise<void> } | undefined } }
+  host?: {
+    profile: { dataDir: string }
+    kernel: { get(key: string): { close(): Promise<void> } | undefined }
+  }
   close(): Promise<void>
 }
 
@@ -304,6 +460,7 @@ async function runOne(input: {
   usageLog: string
   timeoutMs: number
   maxRequests: number
+  kb?: string
 }): Promise<RunResult> {
   const { item, arm, cfg, proxy } = input
   const runId = runIdOf(arm.name, item.id, input.rep)
@@ -324,10 +481,25 @@ async function runOne(input: {
   const { prepareHome, readLedger } = await import('../rsi-eval/agh/launch.js')
   const baseUrl = `http://127.0.0.1:${cfg.proxyPort}/run/${proxyId}/`
   const prepared = await prepareHome(
-    { home, profile: PROFILE, profileDocument: profileDocument(cfg, baseUrl), refinement: undefined, env: process.env },
+    {
+      home,
+      profile: PROFILE,
+      profileDocument: profileDocument(cfg, baseUrl),
+      refinement: undefined,
+      env: process.env,
+    },
     hostModule,
   )
-  await arm.prepare({ item, materialDir: input.materialDir, workspace, home })
+  const armInput: ArmInput = {
+    item,
+    materialDir: input.materialDir,
+    workspace,
+    home,
+    dataDir: prepared.data,
+    ...(input.kb ? { kb: input.kb } : {}),
+  }
+  let armProblem: string | undefined
+  await arm.prepare(armInput)
 
   const { bootLocal } = (await import(pathToFileURL(join(CLI, 'src', 'boot', 'local.ts')).href)) as {
     bootLocal(args: unknown, deps: object): Promise<Booted>
@@ -335,18 +507,31 @@ async function runOne(input: {
   const { parseArgs: cliArgs } = (await import(pathToFileURL(join(CLI, 'src', 'args.ts')).href)) as {
     parseArgs(argv: string[]): unknown
   }
-  const agnesVersion = (JSON.parse(readFileSync(join(CLI, 'package.json'), 'utf8')) as { version: string }).version
+  const agnesVersion = (JSON.parse(readFileSync(join(CLI, 'package.json'), 'utf8')) as { version: string })
+    .version
   const savedHome = process.env.AGH_HOME
   process.env.AGH_HOME = home
   let sessionId: string | undefined
   try {
     const booted = await bootLocal(
-      cliArgs(['--profile', PROFILE, '--cwd', workspace, '--standalone', '--preset', 'standard', '--permission', 'full-access']),
+      cliArgs([
+        '--profile',
+        PROFILE,
+        '--cwd',
+        workspace,
+        '--standalone',
+        '--preset',
+        'standard',
+        '--permission',
+        'full-access',
+      ]),
       { env: process.env, home, cwd: workspace, agnesVersion, log: () => {} },
     )
     try {
-      if (booted.host?.profile.dataDir !== prepared.data) throw new Error(`the host does not use ${prepared.data}`)
+      if (booted.host?.profile.dataDir !== prepared.data)
+        throw new Error(`the host does not use ${prepared.data}`)
       await booted.client.workspace.add(workspace)
+      await arm.afterBoot?.({ client: booted.client })
       const session = await booted.client.createSession({
         cwd: workspace,
         sessionKey: proxyId,
@@ -375,7 +560,10 @@ async function runOne(input: {
         clearTimeout(timer)
         proxy.unlimit(proxyId)
         offPermission()
-        await booted.host?.kernel.get(session.id)?.close().catch(() => undefined)
+        await booted.host?.kernel
+          .get(session.id)
+          ?.close()
+          .catch(() => undefined)
         await session.detach().catch(() => undefined)
       }
     } finally {
@@ -386,6 +574,9 @@ async function runOne(input: {
   } finally {
     if (savedHome === undefined) delete process.env.AGH_HOME
     else process.env.AGH_HOME = savedHome
+    armProblem = await arm
+      .afterRun?.(armInput)
+      .catch((e) => `arm check: ${e instanceof Error ? e.message : String(e)}`)
     await prepared.close()
     rmSync(hostModule.cacheDir(home), { recursive: true, force: true })
     rmSync(workspace, { recursive: true, force: true })
@@ -398,7 +589,10 @@ async function runOne(input: {
     }
   }
   const summary = summarizeLedger(rows)
-  const infra = infraFromLedger(rows) ?? (summary.endReason === 'completed' ? undefined : infraFromStatuses(proxy.statuses(proxyId)))
+  const infra =
+    (armProblem ? { session: 0, reason: armProblem } : undefined) ??
+    infraFromLedger(rows) ??
+    (summary.endReason === 'completed' ? undefined : infraFromStatuses(proxy.statuses(proxyId)))
   const blocked = infra ? undefined : blockedReasons(rows)
   const toolNames: Record<string, number> = {}
   for (const call of summary.calls) toolNames[call.name] = (toolNames[call.name] ?? 0) + 1
@@ -415,7 +609,9 @@ async function runOne(input: {
     endReason: summary.endReason !== 'none' ? summary.endReason : endReason,
     timedOut,
     capped,
-    ...(infra ? { infraFailed: { reason: infra.reason, ...(infra.status ? { status: infra.status } : {}) } } : {}),
+    ...(infra
+      ? { infraFailed: { reason: infra.reason, ...(infra.status ? { status: infra.status } : {}) } }
+      : {}),
     ...(blocked ? { blocked } : {}),
     ...(error ? { error } : {}),
     toolCalls: summary.calls.length,
@@ -465,9 +661,11 @@ async function main(): Promise<void> {
       'timeout-ms': { type: 'string', default: '900000' },
       'max-requests': { type: 'string', default: '100' },
       'work-base': { type: 'string' },
+      kb: { type: 'string' },
     },
   })
-  if (!values.config || !values.material || !values.out) throw new Error('--config, --material and --out are required')
+  if (!values.config || !values.material || !values.out)
+    throw new Error('--config, --material and --out are required')
   const cfg = JSON.parse(readFileSync(values.config, 'utf8')) as RunConfig
   const key = process.env[cfg.keyEnv]?.trim()
   if (!key) throw new Error(`environment variable ${cfg.keyEnv} (run config keyEnv) is not set`)
@@ -494,7 +692,12 @@ async function main(): Promise<void> {
   const usageLog = join(out, `usage-${shardTag}.jsonl`)
 
   const { startUsageProxy } = await import('../rsi-eval/usage-proxy.js')
-  const proxy = await startUsageProxy({ upstream: cfg.upstream, port: cfg.proxyPort, logFile: usageLog, redact: [key] })
+  const proxy = await startUsageProxy({
+    upstream: cfg.upstream,
+    port: cfg.proxyPort,
+    logFile: usageLog,
+    redact: [key],
+  })
   process.env[SECRET_ENV] = key
   try {
     for (const item of items) {
@@ -507,8 +710,12 @@ async function main(): Promise<void> {
       }
       const runId = runIdOf(arm.name, item.id, rep)
       const resultFile = join(out, runId, 'result.json')
-      const previous = existsSync(resultFile) ? (JSON.parse(readFileSync(resultFile, 'utf8')) as RunResult) : undefined
-      const redone = readJsonl<{ runId: string }>(join(out, 'redo.jsonl')).filter((r) => r.runId === runId).length
+      const previous = existsSync(resultFile)
+        ? (JSON.parse(readFileSync(resultFile, 'utf8')) as RunResult)
+        : undefined
+      const redone = readJsonl<{ runId: string }>(join(out, 'redo.jsonl')).filter(
+        (r) => r.runId === runId,
+      ).length
       if (previous && !(needsRedo(previous) && redone === 0)) {
         console.error(`skipped ${runId} (done)`)
         continue
@@ -528,6 +735,7 @@ async function main(): Promise<void> {
         usageLog,
         timeoutMs: Number(values['timeout-ms']),
         maxRequests: Number(values['max-requests']),
+        ...(values.kb ? { kb: resolve(values.kb) } : {}),
       })
       const flag = result.infraFailed
         ? ` INFRA(${result.infraFailed.reason})`

@@ -4,6 +4,8 @@
  *   node --import tsx tools/retrieval-eval/run.ts --arm A --out <dir> [--data <scifact-dir>] [--only scifact,zh,lifecycle]
  *
  * --arm A  develop as it is: SciFact arms R, A, A-noalias, A-mem, A-hist; Chinese set; TC-23-02..05.
+ *          SciFact arms KB, KB-chunks, KB-revised run when the checkout has the knowledge plugin
+ *          (lib/kb.ts); otherwise they are reported unavailable and not scored.
  * --arm B  the same, plus SciFact arm B (the fix branch's source index) paired with A.
  * --data   SciFact files (corpus.jsonl, queries.jsonl, qrels/test.tsv); default ~/.cache/agh-retrieval-eval/scifact.
  *          Missing files are downloaded from the pinned revision and checked against manifests/scifact.json.
@@ -15,6 +17,7 @@ import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { environment, TOOL_ROOT, writeJson } from './lib/common.js'
+import { knowledgeArms } from './lib/kb.js'
 import { runLifecycle } from './lib/lifecycle.js'
 import {
   type ArmRun,
@@ -68,6 +71,8 @@ if (parts.has('scifact')) {
   step('A-noporter', () => armA(corpus, queries, 'noporter'))
   step('A-mem', () => armAMem(corpus, queries))
   step('A-hist', () => armAHist(corpus, queries))
+  console.log('scifact knowledge arms …')
+  Object.assign(arms, await knowledgeArms(corpus, queries))
   if (arm === 'B') {
     console.log('scifact arm B …')
     arms.B = await armB(corpus, queries)
@@ -81,6 +86,9 @@ if (parts.has('scifact')) {
     ['A-noalias', 'A'],
     ['A-noporter', 'A'],
     ['A-hist', 'A-mem'],
+    ['KB', 'KB-chunks'],
+    ['KB', 'A'],
+    ['KB-revised', 'KB'],
     ...(arm === 'B' ? [['B', 'A']] : []),
   ]
   const rankingsPath = join(out, 'scifact-rankings.json')

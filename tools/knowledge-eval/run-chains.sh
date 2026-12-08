@@ -7,10 +7,12 @@
 #
 # The env file must set the variable the run configs name as keyEnv; it is sourced into this process only and
 # never printed. KB_PORT overrides the run config's proxy port (shard i uses KB_PORT + i - 1).
+# Arm b also needs KB_SNAPSHOTS, the kb-load.ts output for the same material; its answers then get cite-check.ts.
 set -eu
 : ${KB_ENV:?} ${KB_MATERIAL:?} ${KB_OUT:?}
 KB_SHARDS=${KB_SHARDS:-1}
 KB_ARM=${KB_ARM:-a}
+if [[ "$KB_ARM" == b ]]; then : ${KB_SNAPSHOTS:?arm b needs KB_SNAPSHOTS (kb-load.ts output)}; fi
 KB_BUDGET=${KB_BUDGET:-3}
 KB_CONFIG="${KB_CONFIG:-tools/knowledge-eval/run-config.deepseek.json}"
 export PATH=$HOME/.local/bin:/opt/homebrew/bin:$PATH
@@ -23,11 +25,15 @@ for i in $(seq 1 "$KB_SHARDS"); do
   /usr/bin/python3 -I -c 'import json,sys; c=json.load(open(sys.argv[1])); c["proxyPort"]=int(sys.argv[2]); json.dump(c,open(sys.argv[3],"w"),indent=2)' \
     "$KB_CONFIG" $((base_port + i - 1)) "$cfg"
   mise exec -- node tools/toolchain/run.mjs exec tsx tools/knowledge-eval/run.ts --config "$cfg" \
-    --material "$KB_MATERIAL" --out "$KB_OUT" --arm "$KB_ARM" --shard "$i/$KB_SHARDS" --budget-usd "$KB_BUDGET" "$@" \
-    > "$KB_OUT/shard$i.log" 2>&1 &
+    --material "$KB_MATERIAL" --out "$KB_OUT" --arm "$KB_ARM" --shard "$i/$KB_SHARDS" --budget-usd "$KB_BUDGET" \
+    ${KB_SNAPSHOTS:+--kb "$KB_SNAPSHOTS"} "$@" > "$KB_OUT/shard$i.log" 2>&1 &
   pids+=($!)
 done
 for pid in $pids; do wait $pid || true; done
 /usr/bin/python3 -I tools/knowledge-eval/check.py --material "$KB_MATERIAL" --out "$KB_OUT" \
   --judge-config tools/knowledge-eval/judge-config.json --prices "$KB_CONFIG" > "$KB_OUT/check.log" 2>&1
+if [[ "$KB_ARM" == b ]]; then
+  mise exec -- node tools/toolchain/run.mjs exec tsx tools/knowledge-eval/cite-check.ts --material "$KB_MATERIAL" \
+    --kb "$KB_SNAPSHOTS" --out "$KB_OUT" > "$KB_OUT/cite-check.log" 2>&1
+fi
 echo "done: $KB_OUT/chains-summary.json"
