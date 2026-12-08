@@ -45,12 +45,13 @@ describe('ExtensionAPI backend surface', () => {
     // Factory time is load time: facts only, no capability probe (spec P2).
     expectTypeOf<ExtensionContext['platform']>().toEqualTypeOf<PlatformFacts>()
   })
-  it('info adds preset and cwd as strings alongside the existing version fields', () => {
+  it('info adds preset, cwd and stateDir as strings alongside the existing version fields', () => {
     expectTypeOf<keyof ExtensionContext['info']>().toEqualTypeOf<
-      'agnesVersion' | 'apiVersion' | 'profileName' | 'preset' | 'cwd'
+      'agnesVersion' | 'apiVersion' | 'profileName' | 'preset' | 'cwd' | 'stateDir'
     >()
     expectTypeOf<ExtensionContext['info']['preset']>().toEqualTypeOf<string | undefined>()
     expectTypeOf<ExtensionContext['info']['cwd']>().toEqualTypeOf<string | undefined>()
+    expectTypeOf<ExtensionContext['info']['stateDir']>().toEqualTypeOf<string | undefined>()
     // Optional today (see src/extension.ts comment): three host/test construction sites don't
     // populate them yet, and this task doesn't touch host. Both forms type-check.
     const withBoth: ExtensionContext['info'] = {

@@ -30,6 +30,12 @@ export interface ExtensionContext {
      * Session defaults currently equal workspaceRoot; explicit process/child overrides do not change workspace identity.
      */
     readonly cwd?: string
+    /**
+     * Private directory of this plugin package in this profile, the same across package versions.
+     * The Host creates it (owner-only) on first read and keeps it when the package is uninstalled.
+     * Absent for built-in extensions, which keep using their profile data directory.
+     */
+    readonly stateDir?: string
   }
   /** Assembly-time snapshot; `terminal.width` is not live. */
   readonly platform: PlatformFacts
