@@ -131,7 +131,7 @@ it('saves each choice as it is made and refreshes the security card', async () =
   )
   expect(host.querySelector('[data-testid="auto-review-slot-status"]')?.textContent).toContain('not set')
   expect(host.querySelector('[data-testid="auto-review-model-link"]')?.getAttribute('href')).toBe(
-    '?settings=model#auxiliary-models',
+    '?settings=model/auxiliary-models',
   )
   // No save or reload buttons: choosing is saving, at the revision the page read.
   expect(host.querySelector('[data-testid="model-slots-save"]')).toBeNull()

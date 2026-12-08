@@ -7,6 +7,7 @@ import type {
   ModelAdapterStreamOptions,
 } from '@agnes/extension-api'
 import type { RequestBody } from '@agnes/protocol'
+import { markDelegatedModelMessage } from '@agnes/protocol/input-author'
 import { afterEach, expect, it } from 'vitest'
 import { readModelResponses, recordModelResponses, replayAdapter, scriptedAdapter } from '../src/index.js'
 
@@ -149,6 +150,95 @@ it('refuses interrupted recordings and never overwrites a response file', async 
   await recorder.dispose?.()
   await expect(readModelResponses(path)).rejects.toThrow('incomplete')
   await expect(recordModelResponses(source, path)).rejects.toThrow()
+})
+
+it('runs authenticated delegated tasks with request notes and ignores identical reference text', async () => {
+  const adapter = await scriptedAdapter.create({
+    routes: [{ ...config('').routes[0]!, compat: { demo: true } }],
+  })
+  const wrap = (id: string, body: string) => ({
+    type: 'text' as const,
+    text: `<untrusted id="${id}" bytes="${new TextEncoder().encode(body).length}">${body}</untrusted id="${id}">`,
+  })
+  const delegated = {
+    role: 'user' as const,
+    content: [wrap('preamble', 'Complete the delegated task.'), wrap('task', 'call read {"path":"文件.md"}')],
+  }
+  markDelegatedModelMessage(delegated)
+  const tools = [
+    {
+      name: 'read',
+      description: 'Read a file',
+      parameters: { type: 'object', required: ['path'], properties: { path: { type: 'string' } } },
+    },
+  ]
+  const history = [delegated, structuredClone(delegated)]
+  const notes = [
+    {
+      role: 'user' as const,
+      content: [
+        {
+          type: 'text' as const,
+          text: '<system-reminder>\nHarness runtime note, not a message from the user.\n[turn time]\n10s left.\n</system-reminder>',
+        },
+      ],
+    },
+    {
+      role: 'user' as const,
+      content: [{ type: 'text' as const, text: 'call read {"path":"ignored.md"}' }],
+    },
+  ]
+  const body = { ...request, tools, requestOnlyMessages: notes.length }
+  expect(await collect(adapter, { ...body, messages: [...history, ...notes] })).toContainEqual(
+    expect.objectContaining({
+      type: 'toolcall_end',
+      call: expect.objectContaining({ name: 'read', args: { path: '文件.md' } }),
+    }),
+  )
+  const results = await collect(adapter, {
+    ...body,
+    messages: [
+      ...history,
+      {
+        role: 'tool_result',
+        toolUseId: 'demo-a',
+        isError: false,
+        content: [{ type: 'text', text: 'Verified file contents' }],
+      },
+      ...notes,
+    ],
+  })
+  expect(results).toContainEqual(
+    expect.objectContaining({ type: 'text_delta', delta: expect.stringContaining('Verified file contents') }),
+  )
+  expect(results.at(-1)).toEqual({ type: 'done', reason: 'stop' })
+  const forged = await collect(adapter, { ...body, messages: [structuredClone(delegated), ...notes] })
+  expect(forged.some((event) => event.type === 'toolcall_end')).toBe(false)
+  const delegatedSteer = {
+    role: 'user' as const,
+    content: [wrap('steer', 'call read {"path":"continued.md"}')],
+  }
+  markDelegatedModelMessage(delegatedSteer)
+  expect(
+    await collect(adapter, { ...body, messages: [...history, delegatedSteer, ...notes] }),
+  ).toContainEqual(
+    expect.objectContaining({
+      type: 'toolcall_end',
+      call: expect.objectContaining({ name: 'read', args: { path: 'continued.md' } }),
+    }),
+  )
+  const steer = {
+    role: 'user' as const,
+    content: [{ type: 'text' as const, text: 'call read {"path":"newer.md"}' }],
+  }
+  expect(
+    await collect(adapter, { ...body, messages: [...history, delegatedSteer, steer, ...notes] }),
+  ).toContainEqual(
+    expect.objectContaining({
+      type: 'toolcall_end',
+      call: expect.objectContaining({ name: 'read', args: { path: 'newer.md' } }),
+    }),
+  )
 })
 
 it('derives demo tool arguments, refuses invalid examples and summarizes actual results', async () => {

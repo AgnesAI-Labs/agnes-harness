@@ -1,5 +1,6 @@
 import type { ModelAdapterEvent } from '@agnes/extension-api'
 import { type JsonValue, type RequestBody, type ToolSchema, validateAgainst } from '@agnes/protocol'
+import { isDelegatedModelMessage } from '@agnes/protocol/input-author'
 import { type TSchema, Type } from '@sinclair/typebox'
 import { object } from './trace.js'
 
@@ -163,47 +164,58 @@ function data(message: RequestBody['messages'][number]): unknown {
   }
 }
 
-/** Fresh scheduled turns have no principal message. Preserve Core's taint and authorization;
- * only recognize an explicit command in one complete, byte-checked envelope. Contextual
- * references never replace a principal input, including the references after its tool results. */
-function envelopedCommand(message: RequestBody['messages'][number]): string | undefined {
-  if (message.role !== 'user' || message.content.length !== 1) return undefined
-  const part = message.content[0]
+function envelopedText(part: RequestBody['messages'][number]['content'][number] | undefined) {
   if (part?.type !== 'text') return undefined
   const match = /^<untrusted id="([^"<>\s]+)" bytes="(\d+)">([\s\S]*)<\/untrusted id="\1">$/.exec(part.text)
   const body = match?.[3]
-  if (
-    !body ||
-    new TextEncoder().encode(body).length !== Number(match?.[2]) ||
-    !/^call\s+[A-Za-z0-9_]+(?:\s|$)/.test(body)
-  )
-    return undefined
+  return body !== undefined && new TextEncoder().encode(body).length === Number(match?.[2]) ? body : undefined
+}
+
+/** Scheduled inputs and parent steers carry one block. An authenticated delegation carries
+ * Core's preamble first and the task second. */
+function envelopedCommand(message: RequestBody['messages'][number]): string | undefined {
+  if (message.role !== 'user') return undefined
+  const [first, second] = message.content
+  let part = first
+  if (message.content.length === 2 && isDelegatedModelMessage(message) && envelopedText(first) !== undefined)
+    part = second
+  else if (message.content.length !== 1) return undefined
+  const body = envelopedText(part)
+  if (!body || !/^call\s+[A-Za-z0-9_]+(?:\s|$)/.test(body)) return undefined
   return body
 }
 
 /** Decisions are derived entirely from the request, so concurrent sessions and replay stay independent. */
 export function demoReply(request: RequestBody): ModelAdapterEvent[] {
-  // Core appends runtime/time/Skill notes and untrusted reference envelopes after the actual input.
-  // Teaching commands must follow the input, not interpret those contextual notes as a new turn.
+  // Core puts request-only notes after the history. The history can also contain contextual notes
+  // and reference envelopes, so choose the latest actual input within the history.
+  const historyLength = request.messages.length - (request.requestOnlyMessages ?? 0)
   let userIndex = request.messages.findLastIndex(
-    (message) =>
+    (message, index) =>
+      index < historyLength &&
       message.role === 'user' &&
-      !message.content.some(
-        (part) =>
-          part.type === 'text' &&
-          /^(?:\[(?:runtime context|hook context|skill loaded)\]\n|\[live context [a-f0-9]{64}\]\n|<untrusted id=")/.test(
-            part.text,
-          ),
-      ),
+      (isDelegatedModelMessage(message) ||
+        !message.content.some(
+          (part) =>
+            part.type === 'text' &&
+            /^(?:\[(?:runtime context|hook context|skill loaded)\]\n|\[live context [a-f0-9]{64}\]\n|<untrusted id=")/.test(
+              part.text,
+            ),
+        )),
   )
   const scheduled =
-    userIndex < 0 ? request.messages.findLastIndex((message) => envelopedCommand(message) !== undefined) : -1
+    userIndex < 0
+      ? request.messages.findLastIndex(
+          (message, index) => index < historyLength && envelopedCommand(message) !== undefined,
+        )
+      : -1
   if (scheduled >= 0) userIndex = scheduled
   const user = request.messages[userIndex]
-  const prompt =
-    (scheduled >= 0 && user ? envelopedCommand(user) : undefined) ??
-    user?.content.flatMap((part) => (part.type === 'text' ? [part.text] : [])).join(' ') ??
-    ''
+  const prompt = user
+    ? scheduled >= 0 || isDelegatedModelMessage(user)
+      ? (envelopedCommand(user) ?? '')
+      : user.content.flatMap((part) => (part.type === 'text' ? [part.text] : [])).join(' ')
+    : ''
   const results = request.messages.slice(userIndex + 1).filter((message) => message.role === 'tool_result')
   if (/^(show remembered preferences|显示记住的偏好)$/i.test(prompt.trim()) && !results.length) {
     // Memory arrives as a live context note (`[live context <hash>]\nmemory:index\n<text>`). The
