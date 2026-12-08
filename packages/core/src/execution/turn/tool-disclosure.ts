@@ -9,7 +9,7 @@ import { modelVisibleTool } from '../../step/model-tools.js'
 import type { SessionImpl } from '../../step/session.js'
 
 import { receiverForDispatch } from './action-outcome.js'
-import { callHeader, disclosureIdentity } from './request-offer.js'
+import { callHeader, callImageInput, disclosureIdentity } from './request-offer.js'
 
 const EVENT = 'x/core/tool-disclosed'
 const loaded = new WeakMap<object, Set<string>>()
@@ -43,7 +43,7 @@ function describeClaim(s: SessionImpl, history: ContextHistory, name: string): D
       ? [argument]
       : [...defs.keys()].filter((k) => k.startsWith('mcp__') && k.slice(k.indexOf('__', 5) + 2) === argument)
     if (candidates.length === 1 && candidates[0] === name) {
-      const target = disclosureIdentity(defs.get(name), history)
+      const target = disclosureIdentity(defs.get(name))
       if (
         !callHeader(history, row.event)?.some(
           (d) => d.decision === 'deferred-definition' && d.reason === target,
@@ -118,7 +118,7 @@ function observeDisclosure(s: SessionImpl, history: ContextHistory) {
       if (
         claim.authEpoch === history.authEpoch &&
         claim.incarnation === history.incarnation &&
-        claim.definition === disclosureIdentity(s.turn?.snapshot.byName.get(claim.name), history) &&
+        claim.definition === disclosureIdentity(s.turn?.snapshot.byName.get(claim.name)) &&
         claim.toolUseId &&
         claim.effectId
       )
@@ -168,14 +168,19 @@ export async function restoreToolDisclosure(s: SessionImpl, snapshot?: ContextHi
 
 /** Stage a layered disclosure. Only its matching successful describe result and settlement
  * make the schema eligible on the next request. Legacy sessions preserve eager loading. */
-export async function discloseTool(s: SessionImpl, name: string, signal: AbortSignal): Promise<void> {
+export async function discloseTool(
+  s: SessionImpl,
+  name: string,
+  signal: AbortSignal,
+  argsSeq?: number,
+): Promise<void> {
   signal.throwIfAborted()
   const def = s.turn?.snapshot.byName.get(name)
-  if (!def || !modelVisibleTool(def, s.computerUseAllowed()))
+  const history = usesLayeredAssembly(s) ? await freezeContextHistory(s) : undefined
+  if (!def || !modelVisibleTool(def, callImageInput(s, history, argsSeq ?? 0)))
     throw new CoreError('E_ENVELOPE', 'Cannot disclose a tool outside the available turn catalog')
   if (loadedToolNames(s).has(name)) return
   if (usesLayeredAssembly(s)) {
-    const history = await freezeContextHistory(s)
     if (!history) throw new CoreError('E_ENVELOPE', 'Disclosure requires verified history.')
     const claim = describeClaim(s, history, name)
     if (!claim) return
@@ -187,7 +192,7 @@ export async function discloseTool(s: SessionImpl, name: string, signal: AbortSi
             ...claim,
             authEpoch: history.authEpoch,
             incarnation: history.incarnation,
-            definition: disclosureIdentity(def, history),
+            definition: disclosureIdentity(def),
           },
           { ignorable: true },
         ),
@@ -198,7 +203,7 @@ export async function discloseTool(s: SessionImpl, name: string, signal: AbortSi
           signal.throwIfAborted()
           if (
             !s.state.pendingEffects.has(claim.effectId) ||
-            disclosureIdentity(s.currentTools().resolve(name), history) !== disclosureIdentity(def, history)
+            disclosureIdentity(s.currentTools().resolve(name)) !== disclosureIdentity(def)
           )
             throw new CoreError('E_ENVELOPE', 'Describe or its target expired before disclosure.')
         },

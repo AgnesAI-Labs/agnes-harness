@@ -102,7 +102,7 @@ export function callableTool(s: SessionImpl, t: Turn, name: string) {
   // The turn's snapshot predates a filter set mid-turn; the live filter is what binds the next call.
   if (toolFilterRule(s.toolFilter, name))
     throw Object.assign(new Error(`tool ${name} is turned off for this session`), { code: 'TOOL_NOT_FOUND' })
-  if (!modelAllowsTool(def, s.computerUseAllowed()))
+  if (!usesLayeredAssembly(s) && !modelAllowsTool(def, s.computerUseAllowed()))
     throw Object.assign(new Error(modelCapabilityUnavailable.message), {
       code: 'TOOL_NOT_DISCLOSED',
     })

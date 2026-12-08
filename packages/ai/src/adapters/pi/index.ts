@@ -23,9 +23,10 @@ import {
   retryAttemptFresh,
 } from '../../retry.js'
 import { keepCacheBreakpointOnHistory, physicalPrefixCapture } from './cache-breakpoint.js'
-import { providerPayloadImageError } from './input-limits.js'
+import { providerPayloadImageError, serializedPayloadBytes } from './input-limits.js'
 import { networkEvent, networkFailure, watchResponse } from './network.js'
 import { guardedApis, sendRefused } from './physical-send.js'
+import { privateOutputError, producerEvents } from './private-output.js'
 import { probeInference } from './probe.js'
 import { probeModelsEndpoint } from './probe-models.js'
 import { buffersToolCalls } from './providers/agnes-ai.js'
@@ -720,34 +721,27 @@ export class PiAdapter extends WireAdapter {
         )
         if (this.providerId) requestModel.provider = this.providerId
         const defaultOutput = buffered ? record.maxTokens : defaultOutputCap(decl.api, decl.baseUrl, record)
+        const producer = producerEvents(
+          decl.api,
+          opts,
+          inner,
+          terminal?.streamObserver(
+            opts.observeTerminal!,
+            inner.signal,
+            () => physicalIds.get(observed),
+            requestModel.provider,
+            route,
+          ),
+        )
         const it = network.run(() =>
           this.streamImpl(requestModel, context, {
             ...this.streamOptions(route, req, { ...opts, signal: inner.signal }),
-            ...(terminal
-              ? {
-                  onProviderStreamEvent: terminal.streamObserver(
-                    opts.observeTerminal!,
-                    inner.signal,
-                    () => physicalIds.get(observed),
-                    requestModel.provider,
-                    route,
-                  ),
-                }
-              : {}),
+            ...producer.options,
             onPayload: (payload) => {
               keepCacheBreakpointOnHistory(decl.api, payload, req)
               payloadError = providerPayloadImageError(payload, record.inputLimits)
               if (payloadError) throw new Error(payloadError)
-              // SDK-backed transports expose their provider payload here. Binary fields (Bedrock)
-              // serialize as Base64, not JSON objects with numeric keys.
-              checkPayloadBytes(
-                Buffer.byteLength(
-                  JSON.stringify(payload, (_key, value) =>
-                    value instanceof Uint8Array ? Buffer.from(value).toString('base64') : value,
-                  ),
-                  'utf8',
-                ),
-              )
+              checkPayloadBytes(serializedPayloadBytes(payload))
             },
             // Raw pi streaming omits output caps; defaultOutputCap says which streams carry one.
             ...(defaultOutput !== undefined ? { maxTokens: req.sampling?.maxTokens ?? defaultOutput } : {}),
@@ -768,6 +762,10 @@ export class PiAdapter extends WireAdapter {
             // and a loop waiting on it could not notice its own deadline passing.
             if (firstSeen) resetIdle()
             const next = await Promise.race([network.run(() => it.next()), stopped])
+            if (producer.exceeded()) {
+              yield privateOutputError
+              return
+            }
             if (refused) {
               yield sendRefused
               return

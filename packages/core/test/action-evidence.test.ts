@@ -665,29 +665,54 @@ it('refuses an independently frozen competitor after a real dispatch commits and
   expect(() => two()).toThrow()
 })
 
-it.each([
-  ['Copy the file to the archive', false, 'not been submitted'],
-  ['What is the current status?', true, marker],
-  ['Please summarize the last two results.', true, marker],
-] as const)('publishes the grounded Loop answer for %s', async (prompt, writerAvailable, expected) => {
-  const { session } = await fixture(
-    [textTurn(marker)],
-    writerAvailable ? { tool: writer([]), action: roles } : {},
-  )
-  await session.enqueue('next-turn', { actor, content: [{ type: 'text', text: prompt }] })
-  await session.acceptInput()
-  const ctx = await createLoopContext(session)
-  const request = await ctx.prepareRequest({ tools: [], invocationId: 'publication' })
-  const seen = []
-  for await (const event of ctx.model.stream(request, new AbortController().signal)) {
-    seen.push(structuredClone(event))
-    if (event.type === 'sent') event.stamp.model.id = 'consumer-edit'
-    if (event.type === 'text_delta') event.delta = 'consumer-edit'
-  }
-  expect(seen.flatMap((e) => (e.type === 'text_delta' ? [e.delta] : [])).join('')).toContain(expected)
-  if (!writerAvailable) expect(JSON.stringify(seen)).not.toContain(marker)
-  expect(await ctx.effects.status('publication')).toMatchObject({ status: 'responded', result: seen })
-})
+it.each(['writer offered', 'empty offer', 'no writer'] as const)(
+  'publishes read answers and withholds unresolved delegations with %s',
+  async (mode) => {
+    const { session } = await fixture(
+      [textTurn(marker)],
+      mode === 'no writer' ? {} : { tool: writer([]), action: roles },
+    )
+    const signal = new AbortController().signal
+    for (const [blocks, readOnly] of [
+      [['Is the build green?'], true],
+      [['What is the archive status?'], true],
+      [['What is the archive and deploy status?'], true],
+      [['Archive status?'], true],
+      [['Please explain “Duplicate the file”.'], true],
+      [['Have the file duplicated'], false],
+      [['Update status'], false],
+      [['Please summarize the last two results.'], true],
+      [['How do I archive and deploy the release?'], true],
+      [['Summarize the last two results into the backup file.'], false],
+      [['Is the build green?', 'What is the deploy status?'], true],
+      [['Copy “send the message” into this reply'], true],
+      [['Duplicate the file into the backup folder'], false],
+      [['Copy the file to the archive'], false],
+      [['Is the build green?', 'Duplicate the file into the backup folder'], false],
+    ] as const) {
+      await session.enqueue('next-turn', { actor, content: blocks.map((text) => ({ type: 'text', text })) })
+      await session.acceptInput()
+      const ctx = await createLoopContext(session)
+      const invocationId = 'publication-' + session.lastSeq
+      const request = await ctx.prepareRequest({
+        ...(mode === 'empty offer' ? { tools: [] } : {}),
+        invocationId,
+      })
+      expect(request.tools.some((t) => t.name === 'comment')).toBe(mode === 'writer offered')
+      const seen = []
+      for await (const event of ctx.model.stream(request, signal)) {
+        seen.push(structuredClone(event))
+        if (event.type === 'sent') event.stamp.model.id = 'consumer-edit'
+        if (event.type === 'text_delta') event.delta = 'consumer-edit'
+      }
+      const text = seen.flatMap((e) => (e.type === 'text_delta' ? [e.delta] : [])).join('')
+      expect(text).toContain(readOnly ? marker : 'not been submitted')
+      expect(JSON.stringify(seen).includes(marker)).toBe(readOnly)
+      expect(await ctx.effects.status(invocationId)).toMatchObject({ status: 'responded', result: seen })
+      await ctx.events.finish('completed')
+    }
+  },
+)
 
 it('requires a fresh owner on an independent extension follow-up', async () => {
   const executed: unknown[] = []
@@ -729,8 +754,25 @@ it('rechecks the original authority between visible events of a saved Loop strea
   expect(fake.calls).toBe(1)
 })
 
+it('answers a standalone extension query and denies its attempted write', async () => {
+  const executed: unknown[] = []
+  const { session } = await fixture([toolTurn('comment', args), textTurn(marker)], {
+    tool: writer(executed),
+    action: roles,
+  })
+  await session.enqueue('next-turn', {
+    actor: { ...actor, role: 'extension' },
+    trust: 'untrusted',
+    kind: 'follow_up',
+    content: [{ type: 'text', text: 'What is the archive status?' }],
+  })
+  await session.run({ until: 'turn-end', signal: new AbortController().signal })
+  expect(executed).toEqual([])
+  expect(await lastText(session)).toContain(marker)
+})
+
 it('settles a default-loop draft overflow without a network retry', async () => {
-  const { session, fake } = await fixture([textTurn('X'.repeat(65537)), textTurn(marker)], {
+  const { session, fake } = await fixture([textTurn('X'.repeat(100000)), textTurn(marker)], {
     tool: writer([]),
     action: roles,
   })
@@ -738,4 +780,6 @@ it('settles a default-loop draft overflow without a network retry', async () => 
   expect(fake.calls).toBe(1)
   const rows = await session.scan({ type: ['assistant/message', 'assistant/output'], toSeq: session.lastSeq })
   expect(JSON.stringify(rows)).not.toContain('X'.repeat(16))
+  const [cost] = await session.scan({ type: 'cost/ledger', limit: 1 })
+  expect(cost?.data).toMatchObject({ tokens: { output: 25000 } })
 })

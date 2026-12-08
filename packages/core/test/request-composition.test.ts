@@ -145,6 +145,11 @@ it('weights cache reads by tokens, counts retries, and preserves unknown billing
   const mixed = cacheReadTotals([row('legacy', false, 0, 100), fence('new'), row('new', true, 100, 100)])
   expect(mixed.all).toEqual({ attempts: 2, missing: 0, inputTotal: 200, cachedRead: 100, rate: null })
   expect(mixed.legacyObserved).toMatchObject({ attempts: 1, rate: 0 })
+  const oldAssembly = { ...discovery, attemptId: null, step: 0, decision: 'auth-epoch' }
+  expect(cacheReadTotals([oldAssembly, fence('new'), row('new', true, 100, 100)])).toMatchObject({
+    all: { attempts: 1, missing: 0, inputTotal: 100, cachedRead: 100, rate: null },
+    coverage: 'observed-only',
+  })
   const rates = cacheReadTotals([
     fence('discovery'),
     fence('hit'),

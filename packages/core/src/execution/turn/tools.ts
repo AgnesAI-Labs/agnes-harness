@@ -65,7 +65,7 @@ import { decideToolPolicy } from './policy-review.js'
 import { honouredPrefixes, prefixActivation, prefixCommand } from './prefix-approval.js'
 import { preflightDeclaredPaths, touchesAghConfig } from './preflight-paths.js'
 import { withRepeatReminder } from './repeat-reminder.js'
-import { boundOfferGuard, fixedRenderer, inheritOffer } from './request-offer.js'
+import { boundOfferGuard, callImageInput, fixedRenderer, inheritOffer } from './request-offer.js'
 import { terminalDecisionRefusal } from './terminal-decision-refusal.js'
 import { toolArtifacts } from './tool-artifacts.js'
 import { modelCapabilityUnavailable, toolAvailability } from './tool-availability.js'
@@ -328,7 +328,7 @@ export async function approveAndExecute(
         `tool ${call.name} is turned off for this session`,
       ),
     }
-  if (!o.resumeDispatch && !modelAllowsTool(def, s.computerUseAllowed()))
+  if (!o.resumeDispatch && !modelAllowsTool(def, callImageInput(s, history, call.argsSeq)))
     return {
       result: await refuse(s, call.toolUseId, 'TOOL_NOT_DISCLOSED', modelCapabilityUnavailable.message),
     }
@@ -1163,7 +1163,7 @@ export async function approveAndExecute(
         ),
       )
     }
-    const computerUseAllowed = s.computerUseAllowed()
+    const computerUseAllowed = callImageInput(s, history, call.argsSeq)
     const invokeAttempt = (attempt: ExecuteAttempt): Promise<HostDispatchObservation> => {
       const scoped = toolSideCallPort(s, def.source, `${call.toolUseId}:${attempt}`)
       sideCall = scoped
@@ -1198,7 +1198,7 @@ export async function approveAndExecute(
             ...(s.d.publicFetch ? { publicFetch: s.d.publicFetch } : {}),
             log: s.d.logger,
             invoke: invokeNested,
-            discloseTool: (name, signal) => discloseTool(s, name, signal),
+            discloseTool: (name, signal) => discloseTool(s, name, signal, call.argsSeq),
             ...searchCatalogAdmission(s, call.name, def),
             toolAvailability: (name) => toolAvailability(s, name, history, call.argsSeq),
             listTools: () =>

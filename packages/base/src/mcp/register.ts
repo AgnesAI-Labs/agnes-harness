@@ -1,5 +1,6 @@
 import { sanitize } from '@agnes/core'
 import {
+  type ActionDispatch,
   checkToolDef,
   type Disposer,
   TOOL_DESCRIPTION_MAX_LENGTH,
@@ -89,7 +90,7 @@ export type McpConnection = {
   callTool(
     name: string,
     args: unknown,
-    opts: { signal: AbortSignal; timeoutMs?: number },
+    opts: { signal: AbortSignal; timeoutMs?: number; actionDispatch?: ActionDispatch },
   ): Promise<{ content: RemoteContent[]; isError?: boolean }>
   close(): Promise<void>
   /** True only when the server's initialize result advertised the `resources` capability. */

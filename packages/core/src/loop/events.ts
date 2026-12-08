@@ -17,6 +17,8 @@ import type { DeriveOutput } from '../request/derive.js'
 import { applyBeforeRequestPatches } from '../request/transforms.js'
 import type { SessionImpl } from '../step/session.js'
 
+import { checkDelivery } from './delivery.js'
+
 const LOOP_RESULT_MAX_BYTES = 16_777_216
 
 const EVENTS: Record<LoopEventName, true> = {
@@ -63,7 +65,10 @@ export class LoopEventRegistry implements LoopEventRegistryPort {
       let next: LoopEventReturnMap[E]
       try {
         next = await withTimeout(
-          Promise.resolve().then(() => (handler as LoopEventHandler<E>)(structuredClone(current), context)),
+          Promise.resolve().then(() => {
+            checkDelivery(payload)
+            return (handler as LoopEventHandler<E>)(structuredClone(current), context)
+          }),
           2000,
           'loop event',
           context.signal,

@@ -1,10 +1,8 @@
 import { withPhase } from '@agnes/core-common/step/op-state'
-import { CoreError, type Seq } from '@agnes/core-common/types'
-import { scanPages } from '@agnes/core-ledger/log/scan-pages'
-import type { Inbox, InboxItem } from '@agnes/core-ledger/reduce/shapes'
+import { CoreError } from '@agnes/core-common/types'
+import type { Inbox } from '@agnes/core-ledger/reduce/shapes'
 import type {
   BindableKind,
-  LoopCheckpoint,
   LoopContext,
   LoopInput,
   LoopRequest,
@@ -51,7 +49,9 @@ import {
 } from '../step/inference.js'
 import type { SessionImpl } from '../step/session.js'
 import { announcedTools } from './announce.js'
+import { CHECKPOINT_EVENT, openLoopCheckpoints } from './checkpoint-read.js'
 import { loopChildStarts } from './child-starts.js'
+import { bindBatchDelivery, bindDelivery } from './delivery.js'
 import { estimateLoopRequest } from './estimates.js'
 import { dispatchLoopEvent } from './events.js'
 import { LoopInvocations, ReplayedModelInvocation } from './invocations.js'
@@ -69,53 +69,12 @@ export function disposeLoopContext(ctx: LoopContext): void {
   cleanup.get(ctx)?.()
   cleanup.delete(ctx)
 }
-const CHECKPOINT_EVENT = 'x/core/loop-checkpoint'
 
 /** Fit public operations without handing an independent driver the default scheduler. */
 export async function createLoopContext(s: SessionImpl, restoreCheckpoint = false): Promise<LoopContext> {
   s = sessionForLoop(s)
   const decisionSource = s.loopDecisionSource()
-  let checkpoint: LoopCheckpoint | null = null
-  // Next-step inputs claimed after the restored checkpoint: the driver never recorded them, so they
-  // are handed back in order before the inbox is read again.
-  const unconfirmed: InboxItem[] = []
-  // Fresh children and the default loop use the op register, never the parent ledger.
-  // Independent drivers restore only the latest checkpoint of the current session.
-  if (restoreCheckpoint) {
-    const [start] = await s.d.log.scan({ type: 'session/start', order: 'desc', limit: 1 })
-    const [event] = await s.d.log.scan({
-      type: CHECKPOINT_EVENT,
-      lane: s.lane,
-      fromSeq: start?.seq ?? 1,
-      toSeq: s.lastSeq,
-      order: 'desc',
-      limit: 1,
-    })
-    if (event) {
-      if (event.origin !== 'system' || event.trust !== 'trusted')
-        throw new CoreError('E_RELATION', 'Loop checkpoint source is invalid')
-      const data = event.data as unknown as {
-        loop: { id: string; version: string }
-        checkpoint: LoopCheckpoint
-      }
-      if (data.loop.id !== s.loop.id || data.loop.version !== s.loop.version)
-        throw new Error('Loop checkpoint identity does not match the pinned session loop')
-      checkpoint = data.checkpoint
-    }
-    const delivered = scanPages((query) => s.d.log.scan(query), {
-      type: 'x/core/control',
-      lane: s.lane,
-      fromSeq: ((event?.seq ?? start?.seq ?? 0) + 1) as Seq,
-      toSeq: s.lastSeq,
-    })
-    for await (const rows of delivered) {
-      for (const row of rows) {
-        const data = row.data as { action?: string; outcome?: string; item?: InboxItem }
-        if (data.action === 'steer' && data.outcome === 'delivered' && data.item)
-          unconfirmed.push(structuredClone(data.item))
-      }
-    }
-  }
+  const { checkpoints, unconfirmed } = await openLoopCheckpoints(s, restoreCheckpoint)
   const waiting = await loopWait(s, restoreCheckpoint)
 
   function requireOp() {
@@ -158,7 +117,7 @@ export async function createLoopContext(s: SessionImpl, restoreCheckpoint = fals
     LoopRequest,
     { output: PreparedInferenceRequest; turnId: number; invocationId: string }
   >()
-  const invocations = new LoopInvocations(s, () => checkpoint)
+  const invocations = new LoopInvocations(s, () => checkpoints.receipt())
   const resumingTools = new Set<string>()
   async function prepareRequest(options: LoopRequestOptions = {}): Promise<LoopRequest> {
     const releaseEffect = await s.controls.beginEffect()
@@ -220,13 +179,17 @@ export async function createLoopContext(s: SessionImpl, restoreCheckpoint = fals
         publication,
         binding.output.stamp,
       )) {
-        if (event.type === 'toolcall_end') await invocations.sealSelection(event.call, publication.headerSeq)
+        if (event.type === 'sent' && publication.headerSeq) invocations.sent(request, publication.headerSeq)
+        if (event.type === 'toolcall_end')
+          await invocations.sealSelection(event.call, binding.invocationId, publication.headerSeq)
         events.push(event)
         if (event.type === 'done' || event.type === 'error') {
           await invocations.settle(binding.invocationId, request, events, publication.headerSeq)
           settled = true
         }
-        yield structuredClone(event)
+        const check = publicationCheck(binding.output)
+        check?.()
+        yield bindDelivery(structuredClone(event), check)
       }
       if (!settled) await invocations.settle(binding.invocationId, request, events, publication.headerSeq)
     } catch (error) {
@@ -319,7 +282,12 @@ export async function createLoopContext(s: SessionImpl, restoreCheckpoint = fals
         yield event
       }
       if (execution.outcome === 'ok')
-        await dispatchLoopEvent(s, 'after_model_response', { content: execution.content, stopReason }, signal)
+        await dispatchLoopEvent(
+          s,
+          'after_model_response',
+          bindDelivery({ content: execution.content, stopReason }, publicationCheck(preparedOutput)),
+          signal,
+        )
     } finally {
       await execution.commit(execution.rows(execution.outcome, execution.outcome !== 'ok'), (cur) => cur)
       await attempts?.record()
@@ -376,7 +344,12 @@ export async function createLoopContext(s: SessionImpl, restoreCheckpoint = fals
   const announced = announcedTools(s, { invocations, prepareTools, closeParked })
   async function execute(call: LoopToolCall, signal: AbortSignal, options?: LoopToolCallOptions) {
     if (options?.announce)
-      return announced.execute(call, signal, (await currentAction(s)) ? true : options.announce)
+      return announced.execute(
+        call,
+        signal,
+        (await currentAction(s)) ? true : options.announce,
+        options.chooseFrom,
+      )
     const releaseEffect = await s.controls.beginEffect()
     const done = s.beginLoopOperation()
     try {
@@ -391,10 +364,11 @@ export async function createLoopContext(s: SessionImpl, restoreCheckpoint = fals
       }
       // Admission precedes the durable uncertainty fence.
       await prepareTools(AbortSignal.any([signal, s.ac.signal]))
-      const source = await invocations.source(call)
-      return await invocations.run(id, input, () =>
+      const source = await invocations.source(call, options?.chooseFrom)
+      const result = await invocations.run(id, input, () =>
         executeOwned({ ...call, invocationId: id }, signal, source),
       )
+      return await invocations.deliverTool(id, result)
     } finally {
       done()
       releaseEffect()
@@ -523,7 +497,7 @@ export async function createLoopContext(s: SessionImpl, restoreCheckpoint = fals
       async complete(request, signal) {
         const events: InferenceEvent[] = []
         for await (const event of stream(request, signal)) events.push(event)
-        return events
+        return bindBatchDelivery(events)
       },
     },
     tools: {
@@ -578,7 +552,7 @@ export async function createLoopContext(s: SessionImpl, restoreCheckpoint = fals
             throw Object.assign(new Error('PARKED'), { code: 'PARKED' })
           }
           await invocations.settleTool(id, outcome.result)
-          return outcome.result
+          return await invocations.deliverTool(id, outcome.result)
         } finally {
           resumingTools.delete(id)
           done()
@@ -587,7 +561,12 @@ export async function createLoopContext(s: SessionImpl, restoreCheckpoint = fals
       },
       async batch(calls, signal, options) {
         if (options?.announce)
-          return announced.batch(calls, signal, (await currentAction(s)) ? true : options.announce)
+          return announced.batch(
+            calls,
+            signal,
+            (await currentAction(s)) ? true : options.announce,
+            options.chooseFrom,
+          )
         const releaseEffect = await s.controls.beginEffect()
         const done = s.beginLoopOperation()
         try {
@@ -599,6 +578,7 @@ export async function createLoopContext(s: SessionImpl, restoreCheckpoint = fals
           const runtime = await s.toolRuntime()
           let failed = false
           let failure: unknown
+          const checked: import('@agnes/extension-api').ToolResult[] = []
           const results = await runtime.batch(
             structuredClone(calls).map((call, ordinal) => ({
               ...call,
@@ -611,11 +591,14 @@ export async function createLoopContext(s: SessionImpl, restoreCheckpoint = fals
                   const id = calls[Number(input.id)]?.invocationId ?? s.d.ids.effectId()
                   const source =
                     (await invocations.status(id)).status === 'not-sent'
-                      ? await invocations.source(input)
+                      ? await invocations.source(input, options?.chooseFrom)
                       : undefined
-                  return await invocations.run(id, { name: input.name, args: input.args }, () =>
+                  const result = await invocations.run(id, { name: input.name, args: input.args }, () =>
                     invoke({ ...input, invocationId: id }, callSignal, parked, source),
                   )
+                  const readable = await invocations.deliverTool(id, result)
+                  checked.push(readable)
+                  return readable
                 } catch (error) {
                   if (!failed) failure = error
                   failed = true
@@ -628,7 +611,7 @@ export async function createLoopContext(s: SessionImpl, restoreCheckpoint = fals
           // Drain every sibling before closing the turn or surfacing a failure.
           if (parked.length) await closeParked(parked)
           if (failed) throw failure
-          return results
+          return bindBatchDelivery(results, checked)
         } finally {
           done()
           releaseEffect()
@@ -647,7 +630,9 @@ export async function createLoopContext(s: SessionImpl, restoreCheckpoint = fals
       async assistant(message, saved) {
         const done = s.beginLoopOperation()
         try {
-          const next = s.d.loopFactory.codec.encode(s.d.loopFactory.codec.decode(saved))
+          const next = await checkpoints.prepare(
+            s.d.loopFactory.codec.encode(s.d.loopFactory.codec.decode(saved)),
+          )
           const op = requireOp()
           if (s.pendingEffects().length)
             throw new CoreError('E_RELATION', 'Assistant commit requires settled effects')
@@ -673,7 +658,7 @@ export async function createLoopContext(s: SessionImpl, restoreCheckpoint = fals
           await s.transition(
             [
               { ...row, data: { ...data, content } },
-              s.ev(CHECKPOINT_EVENT, { loop: s.loop, checkpoint: next }, { ignorable: true }),
+              s.ev(CHECKPOINT_EVENT, { loop: s.loop, ...next.saved }, { ignorable: true }),
               ...(event ? [event] : []),
             ],
             (cur, seq) => {
@@ -687,9 +672,14 @@ export async function createLoopContext(s: SessionImpl, restoreCheckpoint = fals
                 latestAssistantSeq: seq,
               }
             },
-            { commitCheck: publication.check },
+            {
+              commitCheck: () => {
+                publication.check()
+                next.check()
+              },
+            },
           )
-          checkpoint = next
+          next.commit()
         } finally {
           done()
         }
@@ -735,12 +725,12 @@ export async function createLoopContext(s: SessionImpl, restoreCheckpoint = fals
       },
     },
     checkpoints: {
-      read: () => checkpoint && structuredClone(checkpoint),
+      read: () => checkpoints.read(),
       async write(value, association) {
         s.d.loopFactory?.codec?.decode(value)
         if (association?.invocationIds)
           for (const id of association.invocationIds) await invocations.status(id)
-        const next = structuredClone(value)
+        const next = await checkpoints.prepare(value)
         if (association?.decisionRefs?.length) await s.requireVerifiedHistory()
         await s.locked(() =>
           s.d.log.append(
@@ -750,7 +740,7 @@ export async function createLoopContext(s: SessionImpl, restoreCheckpoint = fals
                 CHECKPOINT_EVENT,
                 {
                   loop: s.loop,
-                  checkpoint: next,
+                  ...next.saved,
                   ...(association?.invocationIds ? { invocationIds: [...association.invocationIds] } : {}),
                   ...(association?.decisionRefs ? { decisionRefs: [...association.decisionRefs] } : {}),
                 },
@@ -759,12 +749,13 @@ export async function createLoopContext(s: SessionImpl, restoreCheckpoint = fals
             ],
             {
               commitCheck: () => {
+                next.check()
                 s.decisions.consumptionEvents(association?.decisionRefs ?? [], decisionSource, null)
               },
             },
           ),
         )
-        checkpoint = next
+        next.commit()
       },
     },
     wait: {

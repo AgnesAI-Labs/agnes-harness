@@ -83,7 +83,8 @@ export type RegistrySnapshot = {
  * request records the snapshot it was built from rather than reading the table twice.
  */
 export class ToolRegistry {
-  readonly #issued = new Set<string>()
+  readonly #issuer = crypto.randomUUID()
+  #issue = 0
   readonly #table = new OwnedRegistryTable<RegisteredTool>(true)
 
   get size(): number {
@@ -164,7 +165,7 @@ export class ToolRegistry {
         : { packageVersion: registeredSource.packageVersion }),
       executionDomain,
       definitionFingerprint,
-      disclosureIssue: this.#issued.has(registeredDefinition.name) ? crypto.randomUUID() : undefined,
+      disclosureIssue: this.#issuer + '/' + ++this.#issue,
       // Explicitly overwrite a same-named property smuggled into a plugin's ToolDef.
       executionBinding: registeredSource.executionBinding
         ? Object.freeze({ ...registeredSource.executionBinding })
@@ -172,8 +173,14 @@ export class ToolRegistry {
     })
     prepareToolSchema(entry)
     const dispose = this.#table.add(registeredSource.source, registeredDefinition.name, entry)
-    this.#issued.add(entry.name)
     return dispose
+  }
+
+  /** Publish the owner's immutable registration, including its issuance and execution lease. */
+  copyRegistration(source: ToolRegistry, name: string) {
+    const entry = source.resolve(name)
+    if (!entry) throw new CoreError('E_RELATION', 'Tool registration was withdrawn')
+    return this.#table.add(entry.source.source, name, entry)
   }
 
   prepareOwnerReplacement(owner: string, candidate: ToolRegistry) {

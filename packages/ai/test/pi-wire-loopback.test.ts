@@ -66,6 +66,14 @@ beforeAll(async () => {
       res.end(JSON.stringify({ access_token: `gcp-${MARKER}`, expires_in: 3600, token_type: 'Bearer' }))
       return
     }
+    if (req.url?.startsWith('/bounded/')) {
+      res.writeHead(200, { 'content-type': 'text/event-stream' })
+      for (const content of ['x'.repeat(65535), 'y', 'z', 'never admitted']) {
+        res.write('data: ' + JSON.stringify({ choices: [{ index: 0, delta: { content } }] }) + '\n\n')
+      }
+      // No terminal event: only cancellation can finish this request promptly.
+      return
+    }
     if (req.url?.startsWith('/terminal/')) {
       const [, , reason] = req.url.split('/')
       res.writeHead(200, { 'content-type': 'text/event-stream' })
@@ -372,4 +380,30 @@ describe('a bound credential still reaches the wire on both apis', () => {
     await runAdapter(route('bedrock-converse-stream', { credentialRef: 'secret://agnes/bed' }), 'bed-BOUND')
     expect(hits.length).toBe(3)
   })
+})
+
+it('aborts the real Pi producer before it can queue the first over-budget delta', async () => {
+  const decl = route('openai-completions', { baseUrl: baseUrl() + '/bounded/' })
+  const adapter = new PiAdapter({ manualRoutes: [decl], maxRetries: 0 })
+  adapter.bindCredential(decl.route, 'fixture')
+  const observed: number[] = []
+  const seen: WireEvent[] = []
+  let admitted = 0
+  for await (const e of adapter.stream(decl.route, fakeRequest({ route: decl.route, model: 'm1' }), {
+    signal: new AbortController().signal,
+    toolNames: [],
+    sessionKey: 'bounded',
+    timeoutMs: { firstToken: 5000, total: 5000 },
+    checkPrivateDelta(_kind, delta) {
+      const bytes = Buffer.byteLength(delta)
+      observed.push(bytes)
+      if (admitted + bytes > 65536) throw new Error('full')
+      admitted += bytes
+    },
+  }))
+    seen.push(e)
+  expect(observed).toEqual([65535, 1, 1])
+  expect(admitted).toBe(65536)
+  expect(seen.at(-1)).toMatchObject({ type: 'error', code: 'CONTRACT_MISMATCH', retryable: false })
+  expect(seen.flatMap((e) => (e.type === 'text_delta' ? [e.delta] : []))).not.toContain('z')
 })

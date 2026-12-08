@@ -10,6 +10,7 @@ import { loadedToolNames } from './tool-disclosure.js'
 type SelectionFacts = Readonly<{
   imageInput: boolean
   defaultSelection: boolean
+  helpers?: ReadonlySet<string>
   deferred?: ReadonlySet<string>
 }>
 const selections = new WeakMap<object, SelectionFacts>()
@@ -98,12 +99,19 @@ export function recordToolAvailability(
     else if (def.meta.modelVisible === false)
       state = unavailable('policy', 'this tool is not model-visible; use offered tools.')
     else {
-      const restriction = facts.defaultSelection ? disclosureRestriction(s, def) : undefined
-      if (restriction) state = restriction
+      const helper = offered.has('run_code') && facts.helpers?.has(def.name)
+      const describe =
+        offered.has('tool_describe') || (offered.has('run_code') && facts.helpers?.has('tool_describe'))
+      const restriction = facts.defaultSelection
+        ? disclosureRestriction(s, def, !!helper || !!(describe && facts.deferred?.has(def.name)))
+        : undefined
+      if (helper)
+        state = Object.freeze({ status: 'offered', message: 'Available inside run_code in this request.' })
+      else if (restriction) state = restriction
       else if (
         (facts.deferred?.has(def.name) ?? def.meta.deferLoading === true) &&
         !loaded.has(def.name) &&
-        offered.has('tool_describe')
+        describe
       )
         state = Object.freeze({
           status: 'deferred',
@@ -137,12 +145,17 @@ export function toolAvailability(
   const view = s.turn && (seq ? requestViews.get(s.turn)?.get(seq) : requests.get(s.turn))
   if (!view && call && history) {
     const offer = callHeader(history, call)
-    const identity = (tool: string) => disclosureIdentity(s.turn?.snapshot.byName.get(tool), history)
+    const identity = (tool: string) => disclosureIdentity(s.turn?.snapshot.byName.get(tool))
     const includes = (decision: string, tool: string) =>
       offer?.some((d) => d.decision === decision && d.reason === identity(tool))
     if (includes('offered-definition', name))
       return { status: 'offered', message: 'Offered in this request.' }
-    if (includes('deferred-definition', name) && includes('offered-definition', 'tool_describe'))
+    if (includes('helper-definition', name))
+      return { status: 'offered', message: 'Available inside run_code in this request.' }
+    if (
+      includes('deferred-definition', name) &&
+      (includes('offered-definition', 'tool_describe') || includes('helper-definition', 'tool_describe'))
+    )
       return {
         status: 'deferred',
         message: 'Deferred in this request; call tool_describe to load it for a subsequent request.',

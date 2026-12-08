@@ -34,7 +34,6 @@ export class PrivateDraftSize {
         this.bytes += 4
         i++
       } else this.bytes += code < 128 ? 1 : code < 2048 ? 2 : 3
-      this.check()
     }
     this.check()
   }

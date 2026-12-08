@@ -715,7 +715,7 @@ export async function connectMcp(
         throw new McpCallError('not_sent', error instanceof Error ? error.message : 'invalid arguments')
       }
       if (opts.signal.aborted) throw new McpCallError('not_sent', 'cancelled before the request was sent')
-      const { actionDispatch } = opts as typeof opts & { actionDispatch?: ActionDispatch }
+      const { actionDispatch } = opts
       let result: Awaited<ReturnType<SdkClient['callTool']>>
       try {
         const send = () =>

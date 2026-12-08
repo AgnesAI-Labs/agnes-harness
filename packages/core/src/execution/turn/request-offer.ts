@@ -8,7 +8,7 @@ import { modelVisibleTool } from '../../step/model-tools.js'
 import type { SessionImpl } from '../../step/session.js'
 import { toolFilterRule } from '../../step/tool-filter.js'
 
-export { disclosureIdentity, membershipRecord } from '../../registry/tool-membership.js'
+export { disclosureIdentity } from '../../registry/tool-membership.js'
 
 export function headerEvidence(history: ContextHistory, seq: number | undefined) {
   if (!seq) return
@@ -27,6 +27,17 @@ export function headerEvidence(history: ContextHistory, seq: number | undefined)
     return
   const hash = (header.event.data as { derived_hash: string }).derived_hash
   return (note.event.data as ContextBreakdownDiag).diagnostics?.filter((d) => d.requestHash === hash)
+}
+
+export function headerImageInput(s: SessionImpl, history: ContextHistory | undefined, seq?: number) {
+  if (!usesLayeredAssembly(s)) return s.computerUseAllowed()
+  const notes = history && headerEvidence(history, seq)
+  const route = notes?.find((d) => d.decision === 'route')?.reason
+  const model = seq && (history?.rows.get(seq)?.event.data as { model?: string } | undefined)?.model
+  return !!route && !!model && s.computerUseAllowed({ route, model })
+}
+export function callImageInput(s: SessionImpl, history: ContextHistory | undefined, argsSeq: number) {
+  return headerImageInput(s, history, history?.rows.get(argsSeq)?.event.sourceEventSeqs?.[0])
 }
 
 export function bindCallRows(rows: EventInput[], headerSeq: number) {
@@ -131,7 +142,7 @@ export function boundOfferGuard(
   if (!usesLayeredAssembly(s)) return
   const row = history?.rows.get(argsSeq)
   const offer = history && callHeader(history, row?.event)
-  const id = disclosureIdentity(s.turn?.snapshot.byName.get(name), history)
+  const id = disclosureIdentity(s.turn?.snapshot.byName.get(name))
   const offered = offer?.some((d) => d.decision === 'offered-definition' && d.reason === id)
   const turn = row && history && selectingTurn(s, history, row.event)
   const bound =
@@ -160,8 +171,9 @@ export function boundOfferGuard(
         !delegatedHelper(s, history, row!.event, id!) &&
         !fixedRenderer(s, history, row!.event, name)) ||
       !current ||
-      (!modelVisibleTool(current, s.computerUseAllowed()) && offered) ||
-      disclosureIdentity(current, history) !== id
+      (!modelVisibleTool(current, callImageInput(s, history, argsSeq)) &&
+        (offered || current.meta.requiresImageInput)) ||
+      disclosureIdentity(current) !== id
     )
       throw new CoreError('E_ENVELOPE', 'Tool disclosure changed. Prepare a new request before dispatch.')
     history.check()

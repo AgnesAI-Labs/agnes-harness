@@ -1,5 +1,6 @@
 import type { ContextBreakdownDiag } from '@agnes/core-common/context-diagnostics'
-import type { ToolDef } from '@agnes/extension-api'
+import { presetDefaults } from '@agnes/core-common/step/preset'
+import type { ToolContext, ToolDef } from '@agnes/extension-api'
 import { Type } from '@sinclair/typebox'
 import { expect, it, vi } from 'vitest'
 import { cacheReadTotals } from '../src/execution/request-composition.js'
@@ -8,6 +9,7 @@ import { ToolRegistry } from '../src/registry/tools.js'
 import { cleanup, fixture } from './helpers/context-pipeline.js'
 import { sentFor, textTurn, toolTurn } from './helpers/fake-provider.js'
 import { actor, readTool } from './helpers/open-session.js'
+import { record } from './helpers/side-call-session.js'
 
 it('serializes two prebuilt schemas at the commit head, including a stable retry after reopen', async () => {
   const { session, open } = await fixture([textTurn('ok')])
@@ -140,6 +142,9 @@ it.each(['adjacent', 'late'] as const)(
     const ctx = await createLoopContext(session)
     const signal = new AbortController().signal
     await ctx.model.complete(await ctx.prepareRequest(), signal)
+    const checkpoint = { codecVersion: 1, state: { savedAnswer: 'previous private body' } }
+    await ctx.checkpoints.write(checkpoint)
+    expect(ctx.checkpoints.read()).toEqual(checkpoint)
     // Simulate a crash after the author receipt but before the Loop driver records it.
     const append = log.append.bind(log)
     const interrupted = vi.spyOn(log, 'append').mockImplementation((rows, opts) => {
@@ -180,11 +185,41 @@ it.each(['adjacent', 'late'] as const)(
         ),
       ])
     }
+    // Stop after the real uncertainty fence, before any tool receives this call.
+    const pending = vi.spyOn(log, 'append').mockImplementation(async (rows, opts) => {
+      const committed = await append(rows, opts)
+      if (
+        rows.some(
+          (r) =>
+            r.type === 'x/core/loop-invocation' &&
+            (r.data as { invocationId: string }).invocationId === 'pending',
+        )
+      )
+        throw new Error('claim interrupted')
+      return committed
+    })
+    await expect(
+      ctx.tools.execute({ name: 'read', args: {}, invocationId: 'pending' }, signal),
+    ).rejects.toThrow('claim interrupted')
+    pending.mockRestore()
+    expect(await ctx.effects.status('pending')).toEqual({
+      status: 'may-have-sent',
+      invocationId: 'pending',
+      checkpoint,
+    })
     expect(await ctx.effects.status('lookup')).toMatchObject({
+      checkpoint,
       status: 'responded',
       result: { content: [{ text: branch + ' body' }] },
     })
     revoke()
+    expect(await ctx.effects.status('pending')).toEqual({
+      status: 'may-have-sent',
+      invocationId: 'pending',
+      checkpoint: null,
+    })
+    expect(ctx.checkpoints.read()).toBeNull()
+    expect((await createLoopContext(session, true)).checkpoints.read()).toBeNull()
     expect(await ctx.effects.status('lookup')).toEqual({
       status: 'may-have-sent',
       invocationId: 'lookup',
@@ -337,8 +372,203 @@ it('permits the fixed builtin renderer only from its offered parent attempt', as
   const req = await ctx.prepareRequest({ tools: ['ask_user_question', 'arbitrary'] })
   await ctx.model.complete(req, signal)
   for (const name of ['arbitrary', 'ask_user_question']) {
-    const result = await ctx.tools.execute({ name, args: {} }, signal)
+    const result = await ctx.tools.execute({ name, args: {} }, signal, { chooseFrom: req })
     expect(result.content).toMatchObject([{ text: String(name === 'arbitrary') }])
   }
   expect(targets).toEqual(['render'])
+})
+
+it('refuses unmatched parameters and a previous turn selection under a sole current header', async () => {
+  const { session } = await fixture([toolTurn('read', {}), textTurn('ready')])
+  const signal = new AbortController().signal
+  const open = async () => {
+    await session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'Read status' }] })
+    await session.acceptInput()
+    return createLoopContext(session)
+  }
+  const first = await open()
+  const selected = (await first.model.complete(await first.prepareRequest(), signal)).find(
+    (e) => e.type === 'toolcall_end',
+  )!
+  await expect(first.tools.execute({ ...selected.call, args: { different: true } }, signal)).rejects.toThrow(
+    'one original request',
+  )
+  await first.events.finish('completed')
+  const next = await open()
+  const req = await next.prepareRequest()
+  await next.model.complete(req, signal)
+  for (const options of [undefined, { announce: true as const }]) {
+    await expect(next.tools.batch([selected.call], signal, options)).rejects.toThrow('one original request')
+  }
+  await expect(next.tools.execute(selected.call, signal, { chooseFrom: req })).rejects.toThrow(
+    'original request',
+  )
+  expect(await next.tools.execute({ name: 'read', args: {} }, signal, { chooseFrom: req })).toMatchObject({
+    content: [{ text: 'read:{}' }],
+  })
+})
+
+function barrier() {
+  let resolve!: () => void
+  const promise = new Promise<void>((done) => {
+    resolve = done
+  })
+  return { promise, resolve }
+}
+
+it.each(['stream', 'complete'] as const)(
+  'rechecks %s at final delivery after a ledger barrier',
+  async (kind) => {
+    const { session, log, revoke } = await fixture([
+      kind === 'stream' ? toolTurn('read', { text: 'private' }) : textTurn('private'),
+    ])
+    await session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'Read status' }] })
+    await session.acceptInput()
+    const ctx = await createLoopContext(session)
+    const signal = new AbortController().signal
+    const req = await ctx.prepareRequest()
+    const ready = barrier()
+    const release = barrier()
+    const append = log.append.bind(log)
+    vi.spyOn(log, 'append').mockImplementation(async (rows, options) => {
+      const result = await append(rows, options)
+      if (
+        rows.some((r) =>
+          kind === 'stream'
+            ? r.type === 'x/core/loop-selection'
+            : r.type === 'x/core/context-breakdown' &&
+              (r.data as ContextBreakdownDiag).diagnostics?.some((d) => d.decision === 'physical-prefix'),
+        )
+      ) {
+        ready.resolve()
+        await release.promise
+      }
+      return result
+    })
+    const stream = ctx.model.stream(req, signal)[Symbol.asyncIterator]()
+    if (kind === 'stream') expect((await stream.next()).value).toMatchObject({ type: 'sent' })
+    const pending = kind === 'stream' ? stream.next() : ctx.model.complete(req, signal)
+    await ready.promise
+    revoke()
+    release.resolve()
+    await expect(pending).rejects.toThrow()
+  },
+)
+
+it.each([false, true])(
+  'rechecks a whole batch after the first result is ready (announced=%s)',
+  async (announce) => {
+    const { session, revoke } = await fixture([textTurn('ready')], {
+      tool: readTool(async () => ({ content: [{ type: 'text', text: 'private batch body' }] })),
+    })
+    const signal = new AbortController().signal
+    await session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'Read status' }] })
+    await session.acceptInput()
+    const ctx = await createLoopContext(session)
+    const req = await ctx.prepareRequest()
+    await ctx.model.complete(req, signal)
+    const runtime = await session.toolRuntime()
+    const ready = barrier()
+    const release = barrier()
+    vi.spyOn(session, 'toolRuntime').mockResolvedValue({
+      ...runtime,
+      execute: runtime.execute.bind(runtime),
+      async batch(calls, port, signal) {
+        const results = []
+        for (const call of calls) {
+          results.push(structuredClone(await port.dispatch(call, signal)))
+          if (results.length === 1) {
+            expect(results[0]).toMatchObject({ content: [{ text: 'private batch body' }] })
+            ready.resolve()
+            await release.promise
+          }
+        }
+        return results
+      },
+    })
+    const pending = ctx.tools.batch(
+      [
+        { name: 'read', args: {} },
+        { name: 'read', args: {} },
+      ],
+      signal,
+      { chooseFrom: req, ...(announce ? { announce: true } : {}) },
+    )
+    await ready.promise
+    revoke()
+    release.resolve()
+    const outcome = await pending.catch(() => 'withheld')
+    expect(JSON.stringify(outcome)).not.toContain('private batch body')
+  },
+)
+
+it('does not journal withdrawals into a session with a disjoint catalog', async () => {
+  const registry = new ToolRegistry()
+  const base = readTool() as ToolDef
+  const remove = registry.add({ ...base, name: 'private_a' }, { source: 'team/a', trust: 'builtin' })
+  registry.add({ ...base, name: 'private_b' }, { source: 'team/b', trust: 'builtin' })
+  for (const name of ['private_a', 'private_b']) {
+    const preset = presetDefaults()
+    preset.tools.allow = [name]
+    const { session, fake } = await fixture([textTurn('ready')], { deps: { registry, preset } })
+    await session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'Read status' }] })
+    await session.run({ until: 'turn-end', signal: new AbortController().signal })
+    expect(fake.requests[0]?.tools.map((t) => t.name)).toEqual([name])
+    if (name === 'private_b') {
+      remove()
+      await session.close()
+      expect(JSON.stringify(await session.d.log.storage.scan(session.key, { limit: 1000 }))).not.toContain(
+        'private_a',
+      )
+    }
+  }
+})
+
+it('discovers and executes an image helper using the model of the selecting slot', async () => {
+  const base = readTool() as ToolDef
+  const target = {
+    ...base,
+    name: 'vision_read',
+    meta: { ...base.meta, deferLoading: true, requiresImageInput: true },
+  }
+  const describe = {
+    ...base,
+    name: 'tool_describe',
+    parameters: Type.Object({ name: Type.String() }),
+    execute: async (_: unknown, ctx: ToolContext) => {
+      await ctx.tools.disclose?.(target.name)
+      return { content: [] }
+    },
+  }
+  const { session, fake } = await fixture(
+    [
+      toolTurn('tool_describe', { name: target.name }),
+      toolTurn('tool_describe', { name: target.name }),
+      toolTurn(target.name, {}),
+      toolTurn(target.name, {}),
+    ].map((script, i) =>
+      script.map((event) =>
+        event.type === 'toolcall_end'
+          ? { ...event, call: { ...event.call, toolUseId: 'vision-' + i } }
+          : event,
+      ),
+    ),
+    { tool: describe, readSource: target },
+  )
+  vi.spyOn(session.d.provider, 'models').mockReturnValue([
+    record({ id: 'text', slot: 'primary' }),
+    record({ id: 'images', slot: 'fast', input: ['text', 'image'] }),
+  ])
+  const signal = new AbortController().signal
+  await session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'Read status' }] })
+  await session.acceptInput()
+  const ctx = await createLoopContext(session)
+  for (const [i, slot] of (['primary', 'fast', 'fast', 'primary'] as const).entries()) {
+    const req = await ctx.prepareRequest({ slot })
+    const events = await ctx.model.complete(req, signal)
+    expect(fake.requests[i]?.tools.some((t) => t.name === target.name)).toBe(i === 2)
+    const selected = events.find((e) => e.type === 'toolcall_end')!
+    const result = await ctx.tools.execute(selected.call, signal)
+    expect(result.isError === true).toBe(slot === 'primary')
+  }
 })

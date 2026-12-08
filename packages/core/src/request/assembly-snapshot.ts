@@ -142,7 +142,7 @@ export function planDisclosure(
       }),
     }),
   )
-  const deferred = admitted.filter((name) => defs.get(name)!.meta.deferLoading === true)
+  const deferred = candidates.filter((name) => defs.get(name)!.meta.deferLoading === true)
   const helpers = codeOnly
     ? candidates.filter(
         (name) => name !== 'run_code' && (defs.get(name)!.meta.deferLoading !== true || loaded.has(name)),

@@ -68,28 +68,65 @@ export function instruction(row: Event, text: string, tools: readonly Registered
   return mandate
 }
 
-// A reference to an action inside a literal reply does not delegate the action.
-export function externalWrite(text: string) {
-  return /\b(?:send|publish|post|submit|forward|upload|delete|overwrite|copy|move|rename|archive|distribute|create|update|write|save|install|remove|transfer|email|share|commit|push)\b|(?:发布|发送|删除|提交|复制|移动|保存|修改|创建|上传)/iu.test(
-    text,
+function outsideReply(clause: string) {
+  const destination = /\b(?:into|onto)\s+(.+)|\bto\s+((?:the|a|an|our|my|their)\s+.+|[./#@]\S*)/iu.exec(
+    clause,
+  )
+  const target = destination?.[1] ?? destination?.[2]
+  return !!target && !/^(?:(?:this|your|the current)\s+)?(?:reply|response)$/iu.test(target)
+}
+
+// Only positively identified conversational clauses release free-form model output. Unknown
+// instructions remain unresolved even when the registry is empty. Quoted text is data.
+export function explicitReadOnly(text: string): boolean {
+  const clean = text.trim().replace(/"[^"\n]*"|“[^”\n]*”|`[^`\n]*`/gu, '"literal"')
+  const clauses = clean
+    .split(/(?:[.!?,;]+(?:\s+|$)|[。！？，；]+|\n+|\b(?:and then|then|and please)\b)/iu)
+    .filter((c) => c.trim())
+  return (
+    clauses.length > 0 &&
+    clauses.every((clause) => {
+      const subject = clause.trim().replace(/^(?:(?:could|can|would) you\s+)?(?:please\s+|请\s*)?/iu, '')
+      // In a how-to question the speaker is the actor, including its coordinated steps.
+      if (/^how (?:do|can|should|could) (?:I|we)\b/iu.test(subject)) return true
+      // A coordinated noun in a status question is part of its subject.
+      if (
+        /^(?:what (?:is|are) (?:the )?)?[\w-]+(?: and [\w-]+)+ (?:status|state|progress|results?)$/iu.test(
+          subject,
+        )
+      )
+        return true
+      if (/\band\b/iu.test(subject)) {
+        // An independently directed second clause must also be conversational.
+        return subject.split(/\band\b/iu).every((part) => explicitReadOnly(part))
+      }
+      return (
+        /^(?:what|where|when|who|which|how|why|is|are|was|were|did|does)\b/iu.test(subject) ||
+        /^(?:has|have) (?:you|we|they|I|he|she|it)\b/iu.test(subject) ||
+        /^(?:has|have) (?:the |a |an )?[\w-]+ (?:been|already|ever|finished|completed|failed|succeeded)\b/iu.test(
+          subject,
+        ) ||
+        /^do (?:you|we|they|I)\b/iu.test(subject) ||
+        (clean.endsWith('?') && /^(?:the )?[\w-]+ (?:status|state|progress)$/iu.test(subject)) ||
+        /^tell me (?:about|what|where|when|how|why|whether)\b/iu.test(subject) ||
+        (/^(?:read|list|show|explain|summari[sz]e|inspect|describe|quote|repeat)\b/iu.test(subject) &&
+          !outsideReply(subject)) ||
+        /^(?:查看|列出|解释|总结|请问|什么|为什么|如何|是否)/u.test(subject) ||
+        /^(?:copy) (?:"literal"|this (?:text|sentence|paragraph)) (?:in|into|to) (?:this|your|the current) (?:reply|response)$/iu.test(
+          subject,
+        )
+      )
+    })
   )
 }
-export function explicitReadOnly(text: string) {
-  const clean = text.trim().replace(/^(?:please |请)/iu, '')
-  if (
-    !externalWrite(clean) &&
-    /^(?:what|where|when|who|which|how|why|read|list|show|explain|summarize|inspect)\b/iu.test(clean)
+
+export function readOnlyInput(row: Event) {
+  const blocks = object(row.data) && row.data.content
+  if (!Array.isArray(blocks) || !blocks.length) return false
+  const texts = blocks.map((b) =>
+    object(b) && b.type === 'text' && typeof b.text === 'string' ? b.text : undefined,
   )
-    return true
-  return (
-    /^(?:read|list|show|explain|summarize|inspect)(?: (?:the |my )?(?:existing |current )?(?:status|results?|history|tools|files|catalog|summary|[\w./-]+))?[.?]?$/iu.test(
-      clean,
-    ) ||
-    /^(?:查看|列出|解释)(?:当前|已有)?(?:状态|结果|目录|历史)[。？]?$/u.test(clean) ||
-    /^(?:copy|quote|repeat) (?:"[^"\r\n]*"|“[^”\r\n]*”|this (?:text|sentence|paragraph)) (?:in|into|to) (?:this|your|the current) (?:reply|response)[.!]?$/iu.test(
-      clean,
-    )
-  )
+  return texts.every((t): t is string => t !== undefined) && texts.every(explicitReadOnly)
 }
 
 export function clarification(mandate: Mandate, text: string) {

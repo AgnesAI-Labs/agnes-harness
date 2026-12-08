@@ -11,6 +11,7 @@ import { AiSetupError } from './errors.js'
 import { checkedResponse, guardSequence } from './guard.js'
 import { canonicalJson, sha256Hex } from './hash.js'
 import { InferenceTiming } from './inference-timing.js'
+import { privateOutputChecks } from './private-output-checks.js'
 import { buildRegistry, type Registry } from './registry.js'
 import { resolveSelection, SlotUnresolved } from './route.js'
 import { buildStamp, renderPrefixedPrompt, type SentReport } from './stamp.js'
@@ -183,7 +184,9 @@ export async function* runInference(
     if (ttftMs === undefined) ttftMs = Math.max(0, Math.round(deps.clock() - startedAt))
   }
   let physicallySent = false
+  const privateOutput = opts.checkPrivateDelta && privateOutputChecks(opts.checkPrivateDelta)
   const streamOpts = {
+    ...(privateOutput ? { checkPrivateDelta: privateOutput.atProducer } : {}),
     ...(opts.beforePhysicalSend ? { beforePhysicalSend: opts.beforePhysicalSend } : {}),
     ...(opts.observeTerminal ? { observeTerminal: opts.observeTerminal } : {}),
     reportDispatch: () => {
@@ -253,9 +256,9 @@ export async function* runInference(
         return
       }
       if (terminal) break
-      if (opts.checkPrivateDelta && (ev.type === 'text_delta' || ev.type === 'thinking_delta')) {
+      if (privateOutput && (ev.type === 'text_delta' || ev.type === 'thinking_delta')) {
         try {
-          opts.checkPrivateDelta(ev.type, ev.delta)
+          privateOutput.beforeDecode(ev.type, ev.delta)
         } catch {
           if (!sentEmitted) yield emitSent()
           yield {

@@ -295,6 +295,14 @@ it.each(['inline', 'resumed'] as const)(
             await bindings(invokeFrame(1, 'allowed_read')),
             await bindings(invokeFrame(2, 'deferred_read')),
           )
+          if (approval === 'inline' && replies.length === 2) {
+            const frame = invokeFrame(3, 'tool_describe')
+            const result = await bindings({
+              ...frame,
+              params: { name: 'tool_describe', args: { name: 'deferred_read' } },
+            })
+            expect(result).toHaveProperty('result')
+          }
           return { status: 'ok', stdout: '', stderr: '', durationMs: 1, subcalls: 2 }
         },
       }),
@@ -302,6 +310,7 @@ it.each(['inline', 'resumed'] as const)(
       limits: () => ({ language: 'typescript', wallMs: 1000, maxOutputChars: 4096, maxParallelSubCalls: 2 }),
     })
     registry.add(runCode, owner)
+    registry.add(toolDescribeTool({ get: () => undefined, search: () => [] }), owner)
     for (const name of ['allowed_read', 'deferred_read'])
       registry.add(
         {
@@ -310,7 +319,14 @@ it.each(['inline', 'resumed'] as const)(
         },
         owner,
       )
-    const fake = fakeProvider([toolTurn('run_code', { code: 'inspect()' }), textTurn('ok')])
+    const cell = toolTurn('run_code', { code: 'inspect()' })
+    const fake = fakeProvider([
+      cell,
+      ...(approval === 'inline' ? [cell] : []),
+      textTurn('ok'),
+      cell,
+      textTurn('ok'),
+    ])
     const preset = presetDefaults()
     preset.disclosure = 'code'
     const approved: string[] = []
@@ -363,7 +379,14 @@ it.each(['inline', 'resumed'] as const)(
       }
       expect(approved).toContain('run_code')
       expect(fake.requests[0]?.tools.map((t) => t.name)).toEqual(['run_code'])
-      expect(replies).toMatchObject([{ result: { read: true } }, { error: {} }])
+      expect(replies.slice(0, 2)).toMatchObject([{ result: { read: true } }, { error: {} }])
+      if (approval === 'inline') {
+        expect(replies.slice(2)).toMatchObject([{ result: { read: true } }, { result: { read: true } }])
+        await session.setToolFilter({ deny: ['deferred_read'] })
+        await session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'Read status' }] })
+        await run()
+        expect(replies.slice(4)).toMatchObject([{ result: { read: true } }, { error: {} }])
+      }
     } finally {
       await close()
     }

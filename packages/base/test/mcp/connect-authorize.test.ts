@@ -157,11 +157,17 @@ describe('connectMcp with a per-request authorizer', () => {
         },
       },
     }
-    await conn.callTool('echo', {}, opts)
+    const call: typeof conn.callTool = (name, args, { signal, timeoutMs, actionDispatch }) =>
+      conn.callTool(name, args, {
+        signal,
+        ...(timeoutMs === undefined ? {} : { timeoutMs }),
+        ...(actionDispatch ? { actionDispatch } : {}),
+      })
+    await call('echo', {}, opts)
     expect(received).toHaveBeenCalledWith({ acknowledged: true })
     allowed = false
     const sent = server.seen.length
-    await expect(conn.callTool('echo', {}, opts)).rejects.toThrow()
+    await expect(call('echo', {}, opts)).rejects.toThrow()
     expect(server.seen).toHaveLength(sent)
     await conn.close()
     expect(server.seen.length).toBeGreaterThanOrEqual(3)

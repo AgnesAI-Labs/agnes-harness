@@ -652,7 +652,7 @@ export async function prepareInferenceRequest(
     prepareToolAvailability(prepared, {
       imageInput: computerUseAllowed,
       defaultSelection: options.tools === undefined,
-      ...(assembly ? { deferred: new Set(assembly.deferred) } : {}),
+      ...(assembly ? { deferred: new Set(assembly.deferred), helpers: new Set(assembly.helpers) } : {}),
     }),
     history,
   )

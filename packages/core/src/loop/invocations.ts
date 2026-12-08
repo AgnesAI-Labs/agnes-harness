@@ -2,12 +2,14 @@ import type { AuthDep } from '@agnes/core-common/context-pipeline'
 import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
 import { CoreError } from '@agnes/core-common/types'
 import { scanAll } from '@agnes/core-ledger/log/scan-pages'
-import type { LoopCheckpoint, LoopEffectStatus, LoopToolCall, ToolResult } from '@agnes/extension-api'
+import type { LoopEffectStatus, LoopRequest, LoopToolCall, ToolResult } from '@agnes/extension-api'
 import type { InferenceEvent } from '@agnes/protocol'
 import { headerEvidence } from '../execution/turn/request-offer.js'
 import { freezeContextHistory } from '../request/context-history.js'
 import { usesLayeredAssembly } from '../request/context-layers.js'
 import type { SessionImpl } from '../step/session.js'
+import { readCheckpoint, type SavedCheckpoint } from './checkpoint-read.js'
+import { bindDelivery } from './delivery.js'
 import { lateToolResponse } from './late-receipt.js'
 
 const EVENT = 'x/core/loop-invocation'
@@ -22,23 +24,22 @@ export class ReplayedModelInvocation extends Error {
   *published() {
     for (const event of this.events) {
       this.check?.()
-      yield structuredClone(event)
+      yield bindDelivery(structuredClone(event), this.check)
     }
   }
 }
-type Record = {
+type Record = SavedCheckpoint & {
   loop: { id: string; version: string }
   invocationId: string
   fingerprint: string
   status: 'may-have-sent' | 'responded'
-  checkpoint: LoopCheckpoint | null
   publication?: { headerSeq: number }
   result?: ToolResult | readonly InferenceEvent[]
 }
 export class LoopInvocations {
   constructor(
     private readonly s: SessionImpl,
-    private readonly checkpoint: () => LoopCheckpoint | null,
+    private readonly checkpoint: () => SavedCheckpoint,
   ) {}
   private async record(id: string): Promise<Record | undefined> {
     if (!id || id.length > 256)
@@ -83,17 +84,27 @@ export class LoopInvocations {
     if (inbox?.items?.length) return false
     const inputStamp = this.s.admittedInputStamp
     return () => {
-      history.check()
+      history.checkReplayRead(history.deps)
       if (this.s.admittedInputStamp !== inputStamp)
         throw new CoreError('E_ENVELOPE', 'The saved publication expired.')
     }
   }
-  async sealSelection(call: LoopToolCall, headerSeq?: number) {
+  private readonly sentRequests = new WeakMap<LoopRequest, number>()
+  sent(request: LoopRequest, headerSeq: number) {
+    this.sentRequests.set(request, headerSeq)
+  }
+  async sealSelection(
+    call: LoopToolCall & { toolUseId: string },
+    modelInvocationId: string,
+    headerSeq?: number,
+  ) {
     if (!usesLayeredAssembly(this.s) || !headerSeq) return
     await this.s.d.log.append([
       this.s.ev(
         'x/core/loop-selection',
         {
+          modelInvocationId,
+          toolUseId: call.toolUseId,
           digest: sha256Hex(canonicalJson([call.name, call.args])),
         },
         { ignorable: true, sourceEventSeqs: [headerSeq] },
@@ -101,13 +112,17 @@ export class LoopInvocations {
     ])
   }
 
-  async source(call: LoopToolCall) {
+  async source(call: LoopToolCall & { toolUseId?: string }, chooseFrom?: LoopRequest) {
     if (!usesLayeredAssembly(this.s)) return
+    if (chooseFrom && Object.hasOwn(call, 'toolUseId'))
+      throw new CoreError('E_ENVELOPE', 'Model selections require their own original request.')
     const history = await freezeContextHistory(this.s)
     if (!history) throw new CoreError('E_ENVELOPE', 'Missing tool selection history')
     const digest = sha256Hex(canonicalJson([call.name, call.args]))
     const headers = new Set<number>()
-    const matched = new Set<number>()
+    const effects = new Map<string, string>()
+    const responses = new Map<number, string>()
+    const matched: number[] = []
     const turn = this.s.op()?.meta.turn
     for (const { event, origin } of history.rows.values()) {
       if (
@@ -116,21 +131,37 @@ export class LoopInvocations {
         event.trust !== 'trusted'
       )
         continue
+      if (event.type === 'x/core/loop-effect') {
+        const link = event.data as { effectId?: string; invocationId?: string }
+        if (link.effectId && link.invocationId) effects.set(link.effectId, link.invocationId)
+      }
       const seq = event.sourceEventSeqs?.[0]
       if (!seq) continue
+      if (event.type === 'request/sent' && event.sourceEventSeqs?.[1] === seq + 1) {
+        const intent = history.rows.get(seq + 1)?.event
+        const response =
+          intent?.type === 'effect/intent' && effects.get((intent.data as { effectId: string }).effectId)
+        if (response) responses.set(seq, response)
+      }
       if (event.type === 'request/sent' && headerEvidence(history, seq)?.some((d) => d.turn === turn))
         headers.add(seq)
       if (
         event.type === 'x/core/loop-selection' &&
-        headers.has(seq) &&
+        responses.has(seq) &&
+        responses.get(seq) === (event.data as { modelInvocationId?: string }).modelInvocationId &&
+        (!call.toolUseId || (event.data as { toolUseId?: string }).toolUseId === call.toolUseId) &&
         (event.data as { digest: string }).digest === digest
       )
-        matched.add(seq)
+        matched.push(seq)
     }
-    const candidates = matched.size ? matched : headers
-    if (candidates.size !== 1)
+    const headerSeq = chooseFrom
+      ? this.sentRequests.get(chooseFrom)
+      : matched.length === 1
+        ? matched[0]
+        : undefined
+    if (!headerSeq || !headers.has(headerSeq))
       throw new CoreError('E_ENVELOPE', 'Tool selection requires one original request')
-    return { headerSeq: [...candidates][0]!, deps: history.deps }
+    return { headerSeq, deps: history.deps }
   }
 
   private async readableTool(id: string) {
@@ -169,19 +200,41 @@ export class LoopInvocations {
   async status(id: string): Promise<LoopEffectStatus> {
     const row = await this.record(id)
     if (!row) return { status: 'not-sent', invocationId: id }
-    const withheld = { status: 'may-have-sent' as const, invocationId: id, checkpoint: row.checkpoint }
-    const result = await this.recover(id, row)
-    if (result.status !== 'responded' || !usesLayeredAssembly(this.s)) return result
+    if (!usesLayeredAssembly(this.s)) return this.recover(id, row)
+    const withheld = { status: 'may-have-sent' as const, invocationId: id, checkpoint: null }
     try {
-      const check = Array.isArray(result.result)
-        ? await this.currentPublication(row.publication)
-        : await this.readableTool(id)
-      if (!check) return withheld
-      check()
-      return result
+      const result = await this.recover(id, row)
+      if (result.status === 'not-sent') return result
+      const history = row.checkpoint ? await freezeContextHistory(this.s) : undefined
+      const check =
+        result.status === 'responded'
+          ? Array.isArray(result.result)
+            ? await this.currentPublication(row.publication)
+            : await this.readableTool(id)
+          : undefined
+      if (result.status === 'responded') {
+        if (!check) return withheld
+        check()
+        bindDelivery(result.result, check)
+      }
+      return { ...result, checkpoint: readCheckpoint(this.s, history, row) }
     } catch {
       return withheld
     }
+  }
+
+  async deliverTool(id: string, result: ToolResult): Promise<ToolResult> {
+    if (!usesLayeredAssembly(this.s)) return result
+    try {
+      const check = await this.readableTool(id)
+      if (check) {
+        check()
+        return bindDelivery(result, check)
+      }
+    } catch {
+      // The call can have settled while its body became unreadable.
+    }
+    return { isError: true, content: [{ type: 'text', text: 'Tool response is no longer readable.' }] }
   }
 
   private async recover(id: string, row: Record): Promise<LoopEffectStatus> {
@@ -323,7 +376,7 @@ export class LoopInvocations {
         {
           ...previous,
           status: 'responded',
-          checkpoint: this.checkpoint(),
+          ...this.checkpoint(),
           result,
         },
         { ignorable: true },
@@ -376,7 +429,7 @@ export class LoopInvocations {
         invocationId: id,
         fingerprint: sha256Hex(canonicalJson(input)),
         status: 'may-have-sent',
-        checkpoint: this.checkpoint(),
+        ...this.checkpoint(),
       },
       { ignorable: true },
     )
@@ -406,7 +459,7 @@ export class LoopInvocations {
             ? { publication: { headerSeq } }
             : {}),
           status: 'responded',
-          checkpoint: this.checkpoint(),
+          ...this.checkpoint(),
           result,
         },
         { ignorable: true },

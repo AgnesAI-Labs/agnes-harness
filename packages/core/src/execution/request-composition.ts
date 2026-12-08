@@ -11,7 +11,7 @@ import type { RequestMessage } from '../request/mint.js'
 import type { SessionImpl } from '../step/session.js'
 import { estimateTokens } from './model-tokens.js'
 import type { actionBinding } from './turn/action-evidence.js'
-import { disclosureIdentity, membershipRecord } from './turn/request-offer.js'
+import { disclosureIdentity } from './turn/request-offer.js'
 
 /** Partition the serialized provider input; never return any of its text or arguments. */
 export function requestComposition(
@@ -148,26 +148,25 @@ export async function recordRequestComposition(
     return
   }
   const { plan, previous, catalog } = assembly
-  const membership = assembly.history && membershipRecord(s, assembly.history)
-  if (membership) out.notes.push(membership)
   const prefix = plan.prefix
   const delivered = catalogInRequest(s, out, wire, catalog)
   const pairs = [
     ['request-slot', wire.slot],
+    ['attempt-coverage', wire.slot],
     ['auth-epoch', prefix.authEpoch],
     ...wire.tools.map((t) => [
       'offered-definition',
-      disclosureIdentity(s.turn?.snapshot.byName.get(t.name), assembly.history)!,
+      disclosureIdentity(s.turn?.snapshot.byName.get(t.name))!,
     ]),
     ...(wire.tools.some((t) => t.name === 'run_code')
       ? (assembly.helpers ?? []).map((name) => [
           'helper-definition',
-          disclosureIdentity(s.turn?.snapshot.byName.get(name), assembly.history)!,
+          disclosureIdentity(s.turn?.snapshot.byName.get(name))!,
         ])
       : []),
     ...assembly.deferred.map((name) => [
       'deferred-definition',
-      disclosureIdentity(s.turn?.snapshot.byName.get(name), assembly.history)!,
+      disclosureIdentity(s.turn?.snapshot.byName.get(name))!,
     ]),
     ...(action
       ? [
@@ -434,7 +433,20 @@ export function cacheReadTotals(
   const observations = new Map<string, (typeof diagnostics)[number]>()
   const key = (row: (typeof diagnostics)[number]) =>
     canonicalJson([row.session, row.lane, row.turn, row.step, row.requestHash, row.attemptId])
+  const requestKey = (row: (typeof diagnostics)[number]) =>
+    canonicalJson([row.session, row.lane, row.turn, row.step, row.requestHash])
+  const scopes = new Map(
+    diagnostics.filter((row) => row.decision === 'request-slot').map((row) => [requestKey(row), row.reason]),
+  )
+  const assembled = new Set<string>()
+  const versions = new Map<string, number>()
+  const assemblies = new Map<string, number>()
   for (const row of diagnostics) {
+    const request = requestKey(row)
+    if (!row.attemptId && (scopes.get(request) ?? 'primary') === slot) assembled.add(request)
+    if (row.decision === 'attempt-coverage' && row.reason === slot)
+      versions.set(request, (versions.get(request) ?? 0) + 1)
+    if (row.decision === 'auth-epoch') assemblies.set(request, (assemblies.get(request) ?? 0) + 1)
     if (!row.attemptId || !['physical-attempt', 'physical-prefix'].includes(row.decision)) continue
     let recordedSlot = 'primary'
     try {
@@ -496,10 +508,13 @@ export function cacheReadTotals(
     ...b,
     rate: !b.missing && b.inputTotal > 0 ? b.cachedRead / b.inputTotal : null,
   })
+  const incomplete =
+    legacyObserved.attempts > 0 ||
+    [...assembled].some((request) => (versions.get(request) ?? 0) < (assemblies.get(request) ?? 1))
   return {
-    all: { ...result(all), ...(legacyObserved.attempts ? { rate: null } : {}) },
+    all: { ...result(all), ...(incomplete ? { rate: null } : {}) },
     sameEpoch: result(sameEpoch),
     legacyObserved: result(legacyObserved),
-    coverage: legacyObserved.attempts ? 'observed-only' : 'fenced',
+    coverage: incomplete ? 'observed-only' : 'fenced',
   }
 }

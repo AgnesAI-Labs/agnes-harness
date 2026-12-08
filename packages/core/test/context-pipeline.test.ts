@@ -25,7 +25,7 @@ it('renders a committed structured replacement and keeps a frozen send out after
     fake,
     revoke,
   } = await fixture([textTurn('old material '.repeat(600)), textTurn('tail'), textTurn('after')])
-  for (const prompt of ['Keep the original constraint.', 'next']) {
+  for (const prompt of ['What is the original constraint?', 'next']) {
     await s.enqueue('next-turn', { content: [{ type: 'text', text: prompt }], actor })
     expect((await s.run({ until: 'turn-end', signal: new AbortController().signal })).reason).toBe(
       'completed',
@@ -54,7 +54,7 @@ it('renders a committed structured replacement and keeps a frozen send out after
   const history = (await freezeContextHistory(s))!
   const render = () => toMessage(node, 'a'.repeat(32), s.envelopeCache, false, history)
   const body = JSON.stringify(render().content)
-  expect(body).toContain('user: Keep the original constraint.')
+  expect(body).toContain('user: What is the original constraint?')
   expect(body).toMatch(/<untrusted[^>]+>short fact \[2\]<\/untrusted/)
   expect(body).not.toContain('history references')
   history.summaries.clear()
@@ -195,7 +195,7 @@ it.each(['pending', 'busy', 'closed'] as const)(
   'handles %s at the structured append without repeating generation',
   async (kind) => {
     const { session: s, log } = await fixture([textTurn('material '.repeat(900)), textTurn('suffix')])
-    for (const prompt of ['constraint', 'retain']) {
+    for (const prompt of ['Describe the constraint.', 'Summarize it.']) {
       await s.enqueue('next-turn', { actor, content: [{ type: 'text', text: prompt }] })
       await s.run({ until: 'turn-end', signal: new AbortController().signal })
     }
@@ -272,7 +272,7 @@ it.each([
       [textTurn('facts '.repeat(1400)), textTurn('tail'), textTurn('{"fact":"short [2]"}')],
       row,
     )
-    for (const prompt of ['keep constraint', 'tail']) {
+    for (const prompt of ['What is the constraint?', 'Summarize the tail.']) {
       await s.enqueue('next-turn', { actor, content: [{ type: 'text', text: prompt }] })
       await s.run({ until: 'turn-end', signal: new AbortController().signal })
     }
@@ -540,7 +540,7 @@ it('keeps the inherited v1 replacement on its legacy renderer in a structured fo
 
 it('commits the newest ticket once when a duplicate races it and an older candidate arrives last', async () => {
   const { session: s } = await fixture([textTurn('material '.repeat(750)), textTurn('tail')])
-  for (const text of ['first', 'suffix']) {
+  for (const text of ['Explain the first result.', 'Explain the suffix.']) {
     await s.enqueue('next-turn', { actor, content: [{ type: 'text', text }] })
     await s.run({ until: 'turn-end', signal: new AbortController().signal })
   }
@@ -672,13 +672,13 @@ it.each(['success', 'failed', 'search', 'transformed', 'verifier-fail', 'withdra
       )
       .filter((d) => d.decision === 'catalog')
     expect(delivery.map((d) => d.reason)).toEqual(['in-request', 'in-request'])
+    await session.close()
     if (outcome === 'withdrawn') {
       const remove = session.d.registry.prepareOwnerReplacement('fixture/reader', new ToolRegistry())
       remove.commit()
       remove.finalize()
       session.d.registry.add(deferred, { source: 'fixture/reader', trust: 'builtin' })
     }
-    await session.close()
     const { session: reopened } = await open()
     cleanup.push(() => reopened.close())
     await run(reopened)

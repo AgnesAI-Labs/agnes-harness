@@ -8,11 +8,11 @@ import type { SessionImpl } from '../../step/session.js'
 import {
   clarification,
   explicitReadOnly,
-  externalWrite,
   instruction,
   literal,
   type Mandate,
   object,
+  readOnlyInput,
 } from './action-intent.js'
 import { effectStatus, resolveReadSource, type Status } from './action-outcome.js'
 import { callHeader, codeDelegate, disclosureIdentity, headerEvidence } from './request-offer.js'
@@ -64,7 +64,7 @@ function deriveAction(
     offered
       ? offered.has(tool.name)
       : lastOffer?.some(
-          (d) => d.decision === 'offered-definition' && d.reason === disclosureIdentity(tool, history),
+          (d) => d.decision === 'offered-definition' && d.reason === disclosureIdentity(tool),
         ) === true
   const writerAvailable = tools.some(available)
   const ownerInput =
@@ -109,11 +109,6 @@ function deriveAction(
     )
   )
     return
-  const priorOwners = new Set(
-    rows
-      .filter((r) => r.type === 'request/header')
-      .map((r) => headerEvidence(history, r.seq)?.find((d) => d.decision === 'action-owner')?.reason),
-  )
   let mandate: Mandate | undefined
   for (const row of ownerInput || resume ? rows : []) {
     if (
@@ -124,22 +119,17 @@ function deriveAction(
       row.data.kind === 'runtime_context'
     )
       continue
-    if (!Array.isArray(row.data.content)) {
-      mandate = tools.length ? { event: row, tool: undefined, needsOwner: true, fields: {} } : undefined
-      continue
-    }
-    if (row.actor.role !== 'owner' || row.data.content.length !== 1) {
-      const outward = row.data.content.some(
-        (b) =>
-          object(b) && b.type === 'text' && typeof b.text === 'string' && instruction(row, b.text, tools),
-      )
+    const block = Array.isArray(row.data.content) && row.data.content.length === 1 && row.data.content[0]
+    if (
+      row.actor.role !== 'owner' ||
+      !object(block) ||
+      block.type !== 'text' ||
+      typeof block.text !== 'string'
+    ) {
       mandate =
-        outward || tools.length ? { event: row, tool: undefined, needsOwner: true, fields: {} } : undefined
-      continue
-    }
-    const block = row.data.content[0]
-    if (!object(block) || block.type !== 'text' || typeof block.text !== 'string') {
-      mandate = tools.length ? { event: row, tool: undefined, needsOwner: true, fields: {} } : undefined
+        readOnlyInput(row) && !resume
+          ? undefined
+          : { event: row, tool: undefined, needsOwner: true, fields: {} }
       continue
     }
     if (resume && anchor && row.id !== anchor && !mandate) continue
@@ -156,23 +146,18 @@ function deriveAction(
     ) {
       mandate.ownerUpdate = row.id
     } else if (readOnly && !resume) mandate = undefined
-    else if (mandate) {
+    else if (mandate?.tool || (mandate && resume)) {
       mandate.conflict = true
       mandate.ownerUpdate = row.id
-    } else if (
-      (row.seq === triggerSeq && writerAvailable) ||
-      priorOwners.has(row.id) ||
-      externalWrite(block.text)
-    )
-      mandate = { event: row, tool: undefined, fields: {} }
+    } else mandate = { event: row, tool: undefined, fields: {} }
   }
   if (resume && (!anchor || mandate?.event.id !== anchor))
     mandate = { event: trigger.event, tool: undefined, conflict: true, fields: {} }
-  if (!resume && !ownerInput)
+  if (!resume && !ownerInput && !readOnlyInput(trigger.event))
     mandate = { event: trigger.event, tool: undefined, needsOwner: true, fields: {} }
   if (!mandate) return
   if (mandate.tool) {
-    const current = disclosureIdentity(mandate.tool, history)
+    const current = disclosureIdentity(mandate.tool)
     for (const row of rows) {
       if (row.seq <= mandate.event.seq || row.type !== 'request/header') continue
       const prior = headerEvidence(history, row.seq)
@@ -225,12 +210,12 @@ function deriveAction(
   )
   const readName = mandate.readResource && roles?.readSource?.tool
   const readFingerprint = readName && s.turn.snapshot.byName.get(readName)?.definitionFingerprint
-  const definition = disclosureIdentity(tool, history)
+  const definition = disclosureIdentity(tool)
   const inputStamp = s.admittedInputStamp
   const inboxChangedDuringFreeze = (s.state.registers.inbox.get(s.lane)?.seq ?? 0) > history.cut
   const check = () => {
     history.check()
-    if (tool && definition !== disclosureIdentity(s.currentTools().resolve(tool.name), history))
+    if (tool && definition !== disclosureIdentity(s.currentTools().resolve(tool.name)))
       throw new CoreError('E_ENVELOPE', 'The authorized action definition changed.')
     if (readName && s.currentTools().resolve(readName)?.definitionFingerprint !== readFingerprint)
       throw new CoreError('E_ENVELOPE', 'The authorized read source changed.')
@@ -291,7 +276,7 @@ export function prepareAction(
   if (history && usesLayeredAssembly(s)) {
     const stamp = s.admittedInputStamp
     publication.set(output, () => {
-      history.check()
+      history.checkReplayRead(history.deps)
       if (stamp !== s.admittedInputStamp)
         throw new CoreError('E_ENVELOPE', 'Input changed before publication.')
     })

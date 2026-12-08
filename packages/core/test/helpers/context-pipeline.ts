@@ -87,7 +87,13 @@ export async function fixture(
     if (options.readSource) registry.add(options.readSource, { source: 'fixture/reader', trust: 'builtin' })
     return registry
   }
-  const open = (registry = rebuildRegistry()) =>
+  const owner = rebuildRegistry()
+  function publishedRegistry() {
+    const registry = new ToolRegistry()
+    for (const tool of owner.list()) registry.copyRegistration(owner, tool.name)
+    return registry
+  }
+  const open = (registry = publishedRegistry()) =>
     openSession({
       ...options.deps,
       provider: options.deps?.provider ?? provider,
@@ -113,7 +119,7 @@ export async function fixture(
         }
       },
     })
-  const opened = await open()
+  const opened = await open(owner)
   cleanup.push(() => opened.session.close())
   return {
     ...opened,
