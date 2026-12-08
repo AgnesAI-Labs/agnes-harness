@@ -36,6 +36,7 @@ export type HistoryWitness = {
   parent: string | null
   metadata: string | null
   verifiedRows: NonNullable<HistoryWitness['cut']>[] | undefined
+  headers: ReturnType<HistoryNodeReader>['headers'] | undefined
   cut?: { session: string; seq: number; eventId: string; digest: string }
 }
 type Domain = {
@@ -75,6 +76,8 @@ const renewals = new WeakMap<
     previous: Snapshot,
     confirm: (rows: HistoryWitness[]) => boolean,
     reserve: Reserve,
+    reserveStatus: Reserve,
+    incarnation: string,
   ) => Snapshot
 >()
 
@@ -84,11 +87,13 @@ export function renewHistorySnapshot(
   previous: Snapshot,
   confirm: (rows: HistoryWitness[]) => boolean,
   reserve: Reserve,
+  reserveStatus: Reserve,
+  incarnation: string,
 ): Snapshot {
   const proof = proofs.get(previous.snapshot)
   const renew = renewals.get(authorizer)
   if (!proof || !renew) denied()
-  return renew(proof, previous, confirm, reserve)
+  return renew(proof, previous, confirm, reserve, reserveStatus, incarnation)
 }
 
 function denied(): never {
@@ -108,6 +113,7 @@ export function createHistoryAuthority(input: {
   storage: StorageAdapter
   epoch: Epoch
   binding(key: string, reserve?: Reserve): HistoryBinding | undefined
+  bindingStatus?(domains: readonly (readonly [string, HistoryBinding])[]): 'same' | 'denied' | 'changed'
   bindingState?(key: string, prior: HistoryBinding, reserve?: Reserve): 'same' | 'denied' | 'changed'
   admitView(binding: HistoryBinding): boolean
   audit?: () => boolean
@@ -249,7 +255,7 @@ export function createHistoryAuthority(input: {
     proofs.set(snapshot, { storage: input.storage, scope: q, domains })
     return { ctx, snapshot, current, refresh, deps: [] }
   }
-  renewals.set(historyAuthorizer, (proof, previous, confirm, reserve) => {
+  renewals.set(historyAuthorizer, (proof, previous, confirm, reserve, reserveStatus, incarnation) => {
     const q = proof.scope
     // Only fixed-size identity decisions run when the intent cannot fund another attempt.
     const funded = reserve(pageMetadataBytes + domainMetadataBytes * proof.domains.size)
@@ -261,6 +267,14 @@ export function createHistoryAuthority(input: {
       (q.purpose === 'audit' && !input.audit?.())
     )
       denied()
+    if (!funded && !reserveStatus(16 * domains.size)) throw new Error('history cursor exhausted')
+    if (input.bindingStatus) {
+      const status = input.bindingStatus(Array.from(domains, ([key, d]) => [key, d.binding] as const))
+      if (status === 'denied') denied()
+      if (status === 'changed' || q.incarnation !== incarnation)
+        throw new Error('history binding version changed')
+      if (!funded) throw new Error('history read budget exhausted')
+    }
     let changed = false
     for (const [key, domain] of domains) {
       const prior = domain.binding
@@ -284,9 +298,9 @@ export function createHistoryAuthority(input: {
           binding.workspaceBindingHash !== prior.workspaceBindingHash
       }
     }
-    if (changed) throw new Error('history binding version changed')
-    if (!confirm([...domains.values()].map((d) => d.witness))) denied()
+    if (changed || q.incarnation !== incarnation) throw new Error('history binding version changed')
     if (!funded) throw new Error('history read budget exhausted')
+    if (!confirm([...domains.values()].map((d) => d.witness))) denied()
     return issue(q, view, domains, reserve)
   })
   return {
@@ -397,6 +411,7 @@ async function readDomains(
             ? edge.parentKey
             : binding.parent,
         verifiedRows: node?.verifiedRows,
+        headers: node?.headers,
         ...(physical ? { cut: physical } : {}),
       },
     })

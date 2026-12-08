@@ -10,7 +10,7 @@ import { expect, it, vi } from 'vitest'
 import { ev } from '../../host/test/adapters/events.js'
 import { createContextRefReaders, resolveContextHistoryView } from '../src/assemble/context-ref-reader.js'
 import { referencePrefix } from '../src/assemble/reference-prefix.js'
-import { artifact, evidence, fixture, key, ref, text } from './context-ref-fixture.js'
+import { artifact, evidence, fixture, issueSuccessor, key, ref, text } from './context-ref-fixture.js'
 import { issuePhysicalSummary } from './context-ref-summary.js'
 
 const error = (code: string) => ({ ok: false, code })
@@ -347,6 +347,7 @@ it.each(['approval', 'retention'])(
       kind === 'retention' ? restriction : undefined,
     )
     try {
+      const direct = await issueSuccessor(f.log)
       const { entry } = await issuePhysicalSummary(f.log, 'restrictedkeyword')
       await f.log.append([
         ev('x/host/session-title', { status: 'generated', title: 'restrictedkeyword' }, { origin: 'system' }),
@@ -370,6 +371,15 @@ it.each(['approval', 'retention'])(
           expect(await reader.first(entry.ref, 'snapshot')).toEqual(error('DENIED'))
           expect(await reader.first(ref, 'snapshot')).toEqual(error('DENIED'))
           expect(await reader.first('r1.1.3', 'snapshot')).toEqual(error('DENIED'))
+          expect(await reader.first(direct.ref, 'snapshot')).toEqual(error('DENIED'))
+          await expect(
+            idx.withView(
+              scope,
+              key,
+              () => idx.readEvent({ ...access, self: key }, key, direct.origin.seq, 0, 0),
+              direct.origin.seq,
+            ),
+          ).rejects.toMatchObject({ code: 'DENIED' })
           await expect(
             idx.withView(
               scope,
@@ -528,6 +538,13 @@ it('meters concurrent cursor retries against one physical budget and reauthorize
   )
   const measured = openHistoryBindings(dir, 'meter', f.storage, () => true)
   try {
+    const child = await f.fork('meter-child', f.log.lastSeq)
+    ownerDb
+      .prepare('INSERT INTO context_active_owners VALUES(?,?,?,?)')
+      .run(child.log.key, 'owner', key, f.log.lastSeq)
+    ownerDb
+      .prepare('INSERT INTO context_workspace_bindings VALUES(?,?,1,?,?)')
+      .run(child.log.key, 'w', dir, '[]')
     const transferred: number[] = []
     let reserveIntent!: (bytes: number) => boolean
     const physical = f.pages.readPage!
@@ -551,8 +568,8 @@ it('meters concurrent cursor retries against one physical budget and reauthorize
           head,
         )
       },
-    }).bind({ ...f.bound, ...measured })
-    await f.projection.catchUp(key)
+    }).bind({ ...child, ...measured })
+    await f.projection.catchUp(child.log.key)
     const first = await reader.first(artifact, 'snapshot', 6)
     if (!first.ok || !first.cursor) throw new Error('missing first page')
     const retries = await Promise.all([reader.next(first.cursor), reader.next(first.cursor)])
@@ -594,21 +611,26 @@ it('meters concurrent cursor retries against one physical budget and reauthorize
       return rows
     })
     try {
-      for (let n = 0; n < 8; n++) {
-        const before = bytes
-        expect(await reader.next(first.cursor)).toEqual(error('UNAVAILABLE'))
-        expect(bytes - before).toBeLessThan(2048)
+      for (let n = 0; n < 8; n++) expect(await reader.next(first.cursor)).toEqual(error('UNAVAILABLE'))
+      ownerDb.prepare('UPDATE context_workspace_bindings SET revision=2 WHERE session_key=?').run(key)
+      expect(await reader.next(first.cursor)).toEqual(error('VERSION_MISMATCH'))
+      ownerDb
+        .prepare('UPDATE context_active_owners SET principal_id=? WHERE session_id=?')
+        .run('another', key)
+      expect(await reader.next(first.cursor)).toEqual(error('DENIED'))
+      for (let n = 0; n < 1024; n++) {
+        const result = await reader.next(first.cursor)
+        if (!result.ok && result.code === 'INVALID_REF') break
+        expect(result).toEqual(error('DENIED'))
       }
-      expect(bytes).toBeGreaterThan(0)
+      expect(bytes).toBeLessThanOrEqual(16 * 1024)
+      const exhausted = bytes
+      expect(await reader.next(first.cursor)).toEqual(error('INVALID_REF'))
+      expect(bytes).toBe(exhausted)
     } finally {
       single.mockRestore()
       multiple.mockRestore()
     }
-    f.projection.clear(key)
-    ownerDb.exec('UPDATE context_workspace_bindings SET revision=2')
-    expect(await reader.next(first.cursor)).toEqual(error('VERSION_MISMATCH'))
-    ownerDb.exec("UPDATE context_active_owners SET principal_id='another'")
-    expect(await reader.next(first.cursor)).toEqual(error('DENIED'))
     const confirm = f.pages.confirm
     let changeOnRenew = false
     const concurrent = createContextRefReaders({
@@ -688,6 +710,12 @@ it('admits a verified physical v1 parent inside its fork cut and fails closed on
     if (!first.ok || !first.cursor) throw new Error(JSON.stringify(first))
     expect(await reader.next(first.cursor)).toMatchObject({ ok: true, text: ' legac' })
     using alter = new DatabaseSync(join(dir, 'sessions.db'))
+    alter
+      .prepare('INSERT INTO ledger_context_sessions_v2(session_key,metadata) VALUES(?,?)')
+      .run(legacy.key, '{}')
+    expect(await reader.next(first.cursor)).toEqual(error('DENIED'))
+    alter.prepare('DELETE FROM ledger_context_sessions_v2 WHERE session_key=?').run(legacy.key)
+    expect(await reader.next(first.cursor)).toMatchObject({ ok: true, text: ' legac' })
     const boundary = alter
       .prepare('SELECT data FROM events WHERE session_key=? AND seq=?')
       .get(nested.log.key, cut)!

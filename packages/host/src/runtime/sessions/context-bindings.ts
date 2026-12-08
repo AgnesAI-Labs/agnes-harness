@@ -44,6 +44,12 @@ function historyBindings(
       JOIN context_workspace_bindings w ON w.session_key=o.session_id
       WHERE o.session_id=? AND o.principal_id=? AND w.workspace_id=? AND o.parent_session_id IS ? AND o.boundary_seq IS ?
       AND typeof(w.revision)='integer'`)
+    function fixedState(key: string, prior: ReturnType<typeof historyBinding>) {
+      const row = state.get(key, prior.principal, prior.workspace, prior.parent, prior.forkAt)
+      if (!row) return 'denied'
+      if (row.revision === prior.revision) return 'same'
+      return bound?.sessionKey === key && row.revision !== bound.authorityRevision ? 'denied' : 'changed'
+    }
     const binding = (key: string, reserve?: (bytes: number) => boolean) => {
       db.exec('BEGIN')
       try {
@@ -87,10 +93,22 @@ function historyBindings(
       storage,
       epoch: Kernel.contextHistory.authEpoch,
       binding,
+      bindingStatus(domains) {
+        db.exec('BEGIN')
+        try {
+          let decision: 'same' | 'changed' | 'denied' = 'same'
+          for (const [key, prior] of domains) {
+            const status = fixedState(key, prior)
+            if (status === 'denied' || decision === 'same') decision = status
+          }
+          return decision
+        } finally {
+          db.exec('ROLLBACK')
+        }
+      },
       bindingState(key, prior, reserve) {
-        const row = state.get(key, prior.principal, prior.workspace, prior.parent, prior.forkAt)
-        if (!row) return 'denied'
-        if (row.revision === prior.revision) {
+        const status = fixedState(key, prior)
+        if (status === 'same') {
           if (versions.get(prior) === dataVersion.get()?.data_version) return 'same'
           const current = binding(key, reserve)
           if (
@@ -104,8 +122,7 @@ function historyBindings(
           versions.set(prior, versions.get(current)!)
           return 'same'
         }
-        if (bound?.sessionKey === key && row.revision !== bound.authorityRevision) return 'denied'
-        return 'changed'
+        return status
       },
       admitView,
     })

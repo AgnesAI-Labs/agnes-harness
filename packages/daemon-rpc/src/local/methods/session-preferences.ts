@@ -55,6 +55,7 @@ export function registerSessionPreferences(
   endpoint: LocalEndpoint,
   lister: SessionLister,
   store: SessionPreferencesStore,
+  creation?: (key: string) => Promise<string | undefined>,
 ): void {
   const requireSession = async (sessionId: string, context: CallContext) => {
     // A remote authenticated identity is not automatically the local workspace owner.
@@ -72,7 +73,9 @@ export function registerSessionPreferences(
   endpoint.register('_agnes/v1/session.rename', async (params, context) => {
     const request = params as SessionRenameParams
     await requireSession(request.sessionId, context)
-    return store.rename(request.sessionId, request.title)
+    // A missing creation proof leaves the preference local to the sidebar.
+    const incarnation = await creation?.(request.sessionId).catch(() => undefined)
+    return store.rename(request.sessionId, request.title, incarnation)
   })
   endpoint.register('_agnes/v1/session.archive', async (params, context) => {
     const request = params as SessionArchiveParams

@@ -95,11 +95,7 @@ async function queryHistory(
       const index = ready(mount)
       return index.readSnapshot(() => {
         const principal = index.legacyCaller(access.self, identity.incarnation)
-        const result = run(index, { ...access, principal })
-        const current = historyIdentity(dir, access.self)
-        if (current?.format !== 1 || current.incarnation !== identity.incarnation)
-          throw new HistoryIndexError('DENIED')
-        return result
+        return run(index, { ...access, principal })
       })
     }
     if (!resolveView) throw new HistoryIndexError('DENIED')

@@ -245,8 +245,10 @@ it('requires a positive physical caller identity and refuses stale or missing in
   const ctx = caller('/work/a')
   const read = () => sessionEventReadTool.execute({ sessionId: 'readerless', seq: 2 }, ctx)
   expect((await read()).isError).toBeUndefined()
-  using index = new DatabaseSync(HistoryIndex.v2Path(dir))
-  index.exec("UPDATE sessions SET basis=json_remove(basis,'$.format') WHERE session_id='readerless'")
+  {
+    using index = new DatabaseSync(HistoryIndex.v2Path(dir))
+    index.exec("UPDATE sessions SET basis=json_remove(basis,'$.format') WHERE session_id='readerless'")
+  }
   expect(text(await read())).toBe('Not authorized to read that session.')
   using ledger = new DatabaseSync(join(dir, 'sessions.db'))
   ledger.exec('ALTER TABLE sessions ADD COLUMN format_version INTEGER DEFAULT 1')
@@ -257,7 +259,12 @@ it('requires a positive physical caller identity and refuses stale or missing in
   ledger.exec("UPDATE sessions SET format_version=2 WHERE session_key='readerless'")
   using side = new DatabaseSync(join(dir, 'tables', 'daemon.db'))
   side.exec(
-    "CREATE TABLE session_preferences(session_key,title); INSERT INTO session_preferences VALUES('readerless','withdrawn title')",
+    `ALTER TABLE session_workspaces ADD COLUMN title TEXT;
+    UPDATE session_workspaces SET title='prior workspace title' WHERE session_key='readerless';
+    CREATE TABLE session_preferences(session_key,title);
+    INSERT INTO session_preferences VALUES('readerless','withdrawn title');
+    CREATE TABLE session_title_instances(session_key,incarnation,title);
+    INSERT INTO session_title_instances VALUES('readerless','readerless:start','withdrawn title')`,
   )
   expect(text(await read())).toBe('Not authorized to read that session.')
   ledger.exec(
@@ -266,8 +273,28 @@ it('requires a positive physical caller identity and refuses stale or missing in
   expect(text(await sessionSearchTool.execute({ query: 'withdrawn title' }, ctx))).toBe(
     'No matching history.',
   )
+  ledger.exec(`INSERT INTO sessions VALUES('readerless',NULL,'t',1);
+    INSERT INTO events VALUES('readerless',1,'t','new-instance','session/start','system','trusted',NULL,'{"key":"readerless"}');
+    INSERT INTO events VALUES('readerless',2,'t','new-prompt','user/message','user','untrusted',NULL,'{"text":"replacement prompt"}')`)
+  for (const fresh of [false, true]) {
+    if (fresh) {
+      closeSessionQuery()
+      rmSync(HistoryIndex.v2Path(dir))
+      mountSessionQuery(dir)
+    }
+    expect(text(await sessionSearchTool.execute({ query: 'withdrawn title' }, ctx))).toBe(
+      'No matching history.',
+    )
+    expect(text(await sessionSearchTool.execute({ query: 'prior workspace title' }, ctx))).toBe(
+      'No matching history.',
+    )
+    expect(text(await sessionSearchTool.execute({ query: 'replacement prompt' }, ctx))).toContain(
+      'title: replacement prompt',
+    )
+  }
   const own = () => sessionEventReadTool.execute({ sessionId: 'self', seq: 2 }, ctx)
   expect((await own()).isError).toBeUndefined()
+  using index = new DatabaseSync(HistoryIndex.v2Path(dir))
   index.exec("DELETE FROM sessions WHERE session_id='self'")
   expect(text(await own())).toBe('Not authorized to read that session.')
   ledger.exec("UPDATE sessions SET format_version=2 WHERE session_key='self'")

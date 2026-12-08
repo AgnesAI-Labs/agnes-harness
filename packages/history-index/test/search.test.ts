@@ -8,7 +8,7 @@ import { searchHistoryDirectory } from '../src/directory.js'
 import { HistoryIndexError } from '../src/errors.js'
 import * as ledger from '../src/ledger.js'
 import { sourceStamp } from '../src/ledger.js'
-import { type HistoryAccess, type HistoryIndex, openHistoryIndex } from '../src/store.js'
+import { type HistoryAccess, HistoryIndex, openHistoryIndex } from '../src/store.js'
 
 const dirs: string[] = []
 const indexes: HistoryIndex[] = []
@@ -35,6 +35,13 @@ function startLegacy(db: DatabaseSync, key: string) {
 
 function sha(path: string): string {
   return createHash('sha256').update(readFileSync(path)).digest('hex')
+}
+
+function userTitle(db: DatabaseSync, key: string, title: string) {
+  db.exec('CREATE TABLE IF NOT EXISTS session_preferences(session_key PRIMARY KEY,title)')
+  db.exec('CREATE TABLE IF NOT EXISTS session_title_instances(session_key PRIMARY KEY,incarnation,title)')
+  db.prepare('INSERT OR REPLACE INTO session_preferences VALUES(?,?)').run(key, title)
+  db.prepare('INSERT OR REPLACE INTO session_title_instances VALUES(?,?,?)').run(key, key + ':start', title)
 }
 
 function seed(dir: string): void {
@@ -126,6 +133,7 @@ function seed(dir: string): void {
   ] as const) {
     owner.run(key, principal)
   }
+  userTitle(side, 'self', 'Bridge notes')
   side.close()
 }
 
@@ -145,6 +153,67 @@ function openSeed(before?: (dir: string) => void): {
 }
 
 describe('history index', () => {
+  it('intersects cached legacy candidates with the physical instances before rendering or ranking', () => {
+    const source = ledger.openLedger
+    // Model an old producer that indexed the right creation row with the wrong format.
+    const stale = vi.spyOn(ledger, 'openLedger').mockImplementationOnce((dir) => {
+      const reader = source(dir)!
+      const sessions = new Map(reader.sessions)
+      const row = sessions.get('peer')!
+      sessions.set('peer', { ...row, basis: JSON.stringify({ ...JSON.parse(row.basis), format: 1 }) })
+      return { ...reader, sessions }
+    })
+    try {
+      const dir = tempDir()
+      seed(dir)
+      {
+        using db = new DatabaseSync(join(dir, 'sessions.db'))
+        db.exec(
+          "ALTER TABLE sessions ADD COLUMN format_version INTEGER DEFAULT 1; UPDATE sessions SET format_version=2 WHERE session_key='peer'",
+        )
+        using side = new DatabaseSync(join(dir, 'tables', 'daemon.db'))
+        side.exec("UPDATE session_principal_ownership SET principal_id='owner-a'")
+        userTitle(side, 'peer', 'Peer history title')
+      }
+      const index = HistoryIndex.openV2(dir)
+      indexes.push(index)
+      index.sync(dir)
+      const access = { kind: 'caller', self: 'self', workspace: '/work/a', principal: 'owner-a' } as const
+      expect(index.sync(dir).synced).toBe(false)
+      expect(() => index.readEvent(access, 'peer', 2, 1, 1)).toThrowError(HISTORY_DENIED())
+      expect(() => index.referenceExcerpt(access, 'peer')).toThrowError(HISTORY_DENIED())
+      for (const kind of ['list', 'search', 'recall'] as const) {
+        const rows = index.query({
+          access,
+          kind,
+          query: kind === 'list' ? '' : 'bridge',
+          title: '',
+          workspace: '',
+          sessionId: '',
+          omitSelf: false,
+        }).items
+        expect(rows.length).toBeGreaterThan(0)
+        expect(rows.some((r) => r.sessionId === 'peer')).toBe(false)
+      }
+      expect(
+        searchHistoryDirectory(dir, { query: '', title: 'Peer history title', workspace: '' }).items,
+      ).toEqual([])
+      expect(
+        searchHistoryDirectory(dir, { query: '', title: 'Bridge notes', workspace: '' }).items,
+      ).toMatchObject([{ sessionId: 'self' }])
+      using writer = new DatabaseSync(join(dir, 'sessions.db'))
+      writer.exec('PRAGMA journal_mode=WAL')
+      expect(() =>
+        index.readSnapshot(() => {
+          const page = index.readEvent(access, 'self', 2, 0, 1)
+          writer.exec("UPDATE sessions SET format_version=2 WHERE session_key='parent-secret'")
+          return page
+        }),
+      ).toThrowError(HISTORY_DENIED())
+    } finally {
+      stale.mockRestore()
+    }
+  })
   it('defaults local filters to exact and refuses cursors from a different match mode', () => {
     const { index } = openSeed()
     const base = {
@@ -485,8 +554,7 @@ describe('history index schema and queries', () => {
       ledger.close()
     })
     const side = new DatabaseSync(join(dir, 'tables', 'daemon.db'))
-    side.exec('CREATE TABLE session_preferences (session_key TEXT PRIMARY KEY, title TEXT)')
-    side.prepare('INSERT INTO session_preferences VALUES (?, ?)').run('self', '销售报告（人工标题）')
+    userTitle(side, 'self', '销售报告（人工标题）')
     side.close()
     const before = sha(join(dir, 'sessions.db'))
     index.sync(dir)
@@ -613,6 +681,7 @@ describe('history index pagination and ownership', () => {
       `INSERT INTO session_workspaces (session_key, cwd, title) VALUES (?, ?, ?)`,
     )
     workspace.run('mine', '/work/a', 'Bridge notes')
+    userTitle(side, 'mine', 'Bridge notes')
     workspace.run('open', '/work/a', null)
     workspace.run('far', '/work/b', null)
     side

@@ -1,8 +1,9 @@
-import { lstatSync } from 'node:fs'
+import { lstatSync, statSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { Kernel, type StorageAdapter, sha256Hex } from '@agnes/core'
 import { createPlatform } from '@agnes/host-infrastructure/adapters/platform'
+import { sqliteHistoryRows } from '@agnes/host-infrastructure/adapters/storage-sqlite'
 import { type ArtifactRef, sessionArtifactRoots } from '@agnes/protocol'
 import type { AuthDep, Coord, RefError } from '@agnes/protocol/gen/context-pipeline'
 import { hasPrivateDaclSync } from '@agnes/system-node'
@@ -89,11 +90,22 @@ function decodePage(
   return { text: decode.decode(span.subarray(offset, end)), end }
 }
 
+function objectSize(db: DatabaseSync, sha: string) {
+  return db
+    .prepare("SELECT typeof(bytes)='blob' AS blob, octet_length(bytes) AS size FROM objects WHERE sha=?")
+    .get(sha)
+}
+
+function objectBytes(db: DatabaseSync, sha: string) {
+  return db.prepare("SELECT bytes FROM objects WHERE sha=? AND typeof(bytes)='blob'").get(sha)?.bytes
+}
+
 export function createSpillProjection(dataDir: string, storage: StorageAdapter) {
   const views = new Map<
     string,
     {
       head: ProjectionHead
+      revision: string
       entries: Map<string, Approved[]>
       ref: Prefix['ref']
       physicalEvent: Prefix['physicalEvent']
@@ -103,8 +115,23 @@ export function createSpillProjection(dataDir: string, storage: StorageAdapter) 
   const path = join(dataDir, 'artifacts', CONTEXT_SPILL_DATABASE)
   const ledgerPath =
     'file' in storage && typeof storage.file === 'string' ? storage.file : join(dataDir, 'sessions.db')
-  function head(session: string): ProjectionHead {
-    using db = new DatabaseSync(ledgerPath, { readOnly: true })
+  let monitor: DatabaseSync | undefined
+  let fileId = ''
+  let closed = false
+  const builds = new Map<string, symbol>()
+  function revision() {
+    if (closed) throw new Error('UNAVAILABLE')
+    const file = statSync(ledgerPath, { bigint: true })
+    const id = file.dev + '/' + file.ino
+    if (!monitor || id !== fileId) {
+      monitor?.close()
+      monitor = new DatabaseSync(ledgerPath, { readOnly: true })
+      fileId = id
+      views.clear()
+    }
+    return id + '/' + monitor.prepare('PRAGMA data_version').get()?.data_version
+  }
+  function head(db: DatabaseSync, session: string): ProjectionHead {
     const row = db
       .prepare(`SELECT s.head_seq AS cut, s.head_digest AS digest, start.id AS incarnation
       FROM sessions s JOIN events start ON start.session_key=s.session_key AND start.seq=coalesce(s.boundary_seq,0)+1
@@ -125,42 +152,57 @@ export function createSpillProjection(dataDir: string, storage: StorageAdapter) 
   }
   const same = (a: ProjectionHead, b: ProjectionHead) =>
     a.cut === b.cut && a.digest === b.digest && a.incarnation === b.incarnation
-  async function catchUp(session: string, signal?: AbortSignal) {
-    const cut = head(session)
+  async function rebuild(session: string, signal?: AbortSignal, reserve = (_bytes: number) => true) {
+    const version = revision()
+    const build = Symbol()
+    builds.set(session, build)
+    try {
+      await replay(session, version, build, reserve, signal)
+    } finally {
+      if (builds.get(session) === build) builds.delete(session)
+    }
+  }
+  async function replay(
+    session: string,
+    version: string,
+    build: symbol,
+    reserve: (bytes: number) => boolean,
+    signal?: AbortSignal,
+  ) {
+    using db = new DatabaseSync(ledgerPath, { readOnly: true })
+    db.exec('BEGIN')
+    const cut = head(db, session)
     const entries = new Map<string, Approved[]>()
     const owners = new Map<string, string>()
-    // Observe the very pages replayed by the private batch verifier. A second independent scan
-    // could observe a replacement instance or private rows not covered by the verified digest.
-    const reader = Object.create(storage, {
-      scanIntegrity: {
-        value: async (key: string, query: Parameters<StorageAdapter['scanIntegrity']>[1]) => {
-          const rows = await storage.scanIntegrity(key, query)
-          for (const { event, sessionKey } of rows) {
-            if (event.type === 'session/start') owners.set(sessionKey, event.id)
-            if (event.type !== 'tool/result') continue
-            const incarnation = owners.get(sessionKey)
-            if (!incarnation) throw new Error('UNAVAILABLE')
-            const lane = event.lane ?? 'main'
-            for (const root of sessionArtifactRoots(event, 'committed-spill')) {
-              const k = JSON.stringify([lane, root.artifact.sha256])
-              const records = entries.get(k) ?? []
-              records.push({
-                artifact: root.artifact,
-                origin: { session: sessionKey, incarnation, lane, seq: event.seq, eventId: event.id },
-                deps: root.deps,
-              })
-              entries.set(k, records)
-            }
-          }
-          return rows
-        },
-      },
-    }) as StorageAdapter
+    let through = 0
+    const reader = sqliteHistoryRows(db).prefixStorage(storage, reserve, ({ event, sessionKey }) => {
+      // Source-block validation can revisit a row already folded into the projection.
+      if (event.seq <= through) return
+      through = event.seq
+      if (event.type === 'session/start' && (event.data as { key?: string })?.key === sessionKey)
+        owners.set(sessionKey, event.id)
+      if (event.type !== 'tool/result') return
+      const incarnation = owners.get(sessionKey)
+      if (!incarnation) throw new Error('UNAVAILABLE')
+      const lane = event.lane ?? 'main'
+      for (const root of sessionArtifactRoots(event, 'committed-spill')) {
+        const k = JSON.stringify([lane, root.artifact.sha256])
+        const records = entries.get(k) ?? []
+        records.push({
+          artifact: root.artifact,
+          origin: { session: sessionKey, incarnation, lane, seq: event.seq, eventId: event.id },
+          deps: root.deps,
+        })
+        entries.set(k, records)
+      }
+    })
     const prefix = await Kernel.contextHistory.readContextPrefix(reader, session, cut.cut, signal)
+    db.exec('ROLLBACK')
     if (
       prefix.identity.incarnation !== cut.incarnation ||
       prefix.digest !== cut.digest ||
-      !same(cut, head(session))
+      version !== revision() ||
+      builds.get(session) !== build
     )
       throw new Error('UNAVAILABLE')
     for (const roots of entries.values()) {
@@ -173,17 +215,20 @@ export function createSpillProjection(dataDir: string, storage: StorageAdapter) 
     }
     views.set(session, {
       head: cut,
+      revision: version,
       entries,
       ref: prefix.ref,
       physicalEvent: prefix.physicalEvent,
       eventApproval: prefix.eventApproval,
     })
   }
-  async function resolve(session: string, lane: string, sha: string) {
+  async function verifiedView(session: string, reserve: (bytes: number) => boolean) {
+    const version = revision()
+    const prior = views.get(session)
+    if (!prior || !monitor || !same(prior.head, head(monitor, session))) return
+    if (prior.revision !== version) await rebuild(session, undefined, reserve)
     const view = views.get(session)
-    const observed = head(session)
-    if (!view || !same(view.head, observed)) return { code: 'UNAVAILABLE' } as const
-    return { head: observed, roots: view.entries.get(JSON.stringify([lane, sha])) ?? [] } as const
+    return view && view.revision === revision() && same(view.head, prior.head) ? view : undefined
   }
   /** Bytes are reachable only through a fresh approval and a caller-bound authorization closure. */
   async function read(
@@ -193,32 +238,45 @@ export function createSpillProjection(dataDir: string, storage: StorageAdapter) 
     authorize: (head: ProjectionHead, deps: AuthDep[]) => Promise<() => boolean>,
     maxBytes: number,
   ) {
-    const result = await resolve(session, lane, sha)
-    if (result.code) return { code: result.code }
-    for (const root of result.roots) {
-      const current = await authorize(result.head, root.deps)
+    if (!Number.isSafeInteger(maxBytes) || maxBytes < 0) return { code: 'UNAVAILABLE' } as const
+    let remaining = 16 * 1024 ** 2
+    const view = await verifiedView(session, (bytes) => {
+      if (bytes > remaining) return false
+      remaining -= bytes
+      return true
+    }).catch(() => undefined)
+    if (!view) return { code: 'UNAVAILABLE' } as const
+    const roots = view.entries.get(JSON.stringify([lane, sha])) ?? []
+    const caughtUp = () => views.get(session) === view && view.revision === revision()
+    let payloadBudget = maxBytes
+    for (const root of roots) {
+      const current = await authorize(view.head, root.deps)
       if (!current()) continue
       if (root.artifact.size > maxBytes) return { code: 'UNAVAILABLE' } as const
       try {
         using db = openReadOnlySpill(path)
-        const bytes = db
-          .prepare('SELECT bytes FROM objects WHERE sha=? AND length(bytes)=?')
-          .get(sha, root.artifact.size)?.bytes
+        db.exec('BEGIN')
+        const size = objectSize(db, sha)
+        if (!size?.blob || size.size !== root.artifact.size || size.size > payloadBudget)
+          return { code: 'UNAVAILABLE' } as const
+        payloadBudget -= size.size
+        const bytes = objectBytes(db, sha)
         if (!(bytes instanceof Uint8Array) || sha256Hex(bytes) !== sha)
           return { code: 'UNAVAILABLE' } as const
-        if (!same(result.head, head(session))) return { code: 'UNAVAILABLE' } as const
-        if (current())
+        if (current()) {
+          if (!caughtUp()) return { code: 'UNAVAILABLE' } as const
           return {
             artifact: root.artifact,
             bytes,
             current,
-            caughtUp: async () => same(result.head, head(session)),
+            caughtUp: async () => caughtUp(),
           } as const
+        }
       } catch {
         return { code: 'UNAVAILABLE' } as const
       }
     }
-    return { code: result.roots.length ? 'DENIED' : 'NOT_FOUND' } as const
+    return { code: roots.length ? 'DENIED' : 'NOT_FOUND' } as const
   }
   /** Resolve the alias in the verified publication prefix. This port can release only one approved page. */
   async function readPage(
@@ -231,7 +289,7 @@ export function createSpillProjection(dataDir: string, storage: StorageAdapter) 
     authorize: (deps: readonly AuthDep[]) => boolean,
     reserve: (bytes: number) => boolean,
     expected: ProjectionHead & { issuance: Coord },
-  ): Promise<{ code: RefError } | { text: string; end: number }> {
+  ): Promise<{ code: RefError } | { text: string; end: number; current(): boolean }> {
     if (
       !Number.isSafeInteger(offset) ||
       offset < 0 ||
@@ -241,12 +299,8 @@ export function createSpillProjection(dataDir: string, storage: StorageAdapter) 
     )
       return { code: 'INVALID_REF' }
     if (!authorize([])) return { code: 'DENIED' }
-    const view = views.get(session)
-    try {
-      if (!view || !same(view.head, head(session))) return { code: 'UNAVAILABLE' }
-    } catch {
-      return { code: 'UNAVAILABLE' }
-    }
+    const view = await verifiedView(session, reserve).catch(() => undefined)
+    if (!view) return { code: 'UNAVAILABLE' }
     if (
       view.head.incarnation !== expected.incarnation ||
       view.physicalEvent(expected.cut)?.digest !== expected.digest
@@ -265,40 +319,42 @@ export function createSpillProjection(dataDir: string, storage: StorageAdapter) 
     const { origin } = entry
     const source = view.physicalEvent(origin.seq)
     if (!source || !view.eventApproval(origin)) return { code: 'UNVERIFIED' }
+    if (origin.lane !== lane || entry.objectKind !== 'artifact') return { code: 'VERSION_MISMATCH' }
     try {
-      using ledger = new DatabaseSync(ledgerPath, { readOnly: true })
-      const physical = ledger
-        .prepare(`SELECT e.id=evidence.id AND e.integrity_digest=evidence.digest AS matches
-        FROM events e JOIN (SELECT ? AS id, ? AS digest) evidence
-        WHERE e.session_key=? AND e.seq=?`)
-        .get(origin.eventId, source.digest, origin.session, origin.seq)
-      if (!physical) return { code: 'NOT_FOUND' }
-      if (!physical.matches || origin.lane !== lane || entry.objectKind !== 'artifact')
-        return { code: 'VERSION_MISMATCH' }
       using db = openReadOnlySpill(path)
       db.exec('BEGIN')
-      const size = db.prepare('SELECT length(bytes) AS size FROM objects WHERE sha=?').get(entry.objectDigest)
+      const size = objectSize(db, entry.objectDigest)
       if (!size) return { code: 'NOT_FOUND' }
+      if (!size.blob) return { code: 'UNAVAILABLE' }
       if (size.size !== entry.objectSize) return { code: 'VERSION_MISMATCH' }
       if (!reserve(entry.objectSize)) return { code: 'UNAVAILABLE' }
-      const row = db.prepare('SELECT bytes AS object FROM objects WHERE sha=?').get(entry.objectDigest)
-      if (!(row?.object instanceof Uint8Array) || sha256Hex(row.object) !== entry.objectDigest)
+      const object = objectBytes(db, entry.objectDigest)
+      if (!(object instanceof Uint8Array) || sha256Hex(object) !== entry.objectDigest)
         return { code: 'VERSION_MISMATCH' }
-      const result = decodePage(db, entry, row.object, offset, pageBytes)
-      if (views.get(session) !== view || !same(view.head, head(session))) return { code: 'UNAVAILABLE' }
+      const result = decodePage(db, entry, object, offset, pageBytes)
       if (!authorize([...entry.deps, { origin: entry.issuance, requiredSeq: entry.issuance.seq }]))
         return { code: 'DENIED' }
-      return result
+      const current = () => views.get(session) === view && view.revision === revision()
+      if (!current()) return { code: 'UNAVAILABLE' }
+      return 'code' in result ? result : { ...result, current }
     } catch {
       return { code: 'UNAVAILABLE' }
     }
   }
   return {
     readPage,
-    catchUp,
+    catchUp: (session: string, signal?: AbortSignal) => rebuild(session, signal),
     read,
     clear(session: string) {
+      builds.delete(session)
       views.delete(session)
+    },
+    close() {
+      closed = true
+      builds.clear()
+      views.clear()
+      monitor?.close()
+      monitor = undefined
     },
   }
 }

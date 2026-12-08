@@ -3,7 +3,7 @@ import { basename, dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { backfillCjk, ensureCjk } from './cjk-backfill.js'
 import { HistoryIndexError, searchError } from './errors.js'
-import { physicalProjectionHash, sourceStamp } from './ledger.js'
+import { physicalProjectionHash, sourceStamp, withLegacyIdentities } from './ledger.js'
 import { type HistoryView, inHistoryView, recallEvents } from './recall.js'
 import { syncLedger, TITLE_SEQ } from './sync.js'
 import {
@@ -217,7 +217,7 @@ function openGeneration(indexPath: string, expectedId: number): HistoryIndex {
     )`)
     db.exec('COMMIT')
     ensureCjk(db)
-    return new HistoryIndex(db, indexPath)
+    return new HistoryIndex(db, indexPath, dirname(ledger))
   } catch (error) {
     db.close()
     if (error instanceof HistoryIndexError) throw error
@@ -273,7 +273,10 @@ export class HistoryIndex {
   constructor(
     private readonly db: DatabaseSync,
     private readonly path: string,
-  ) {}
+    private dataDir = dirname(path),
+  ) {
+    db.exec('CREATE TEMP TABLE legacy_instances(session_key TEXT PRIMARY KEY, incarnation TEXT NOT NULL)')
+  }
 
   close(): void {
     if (this.closed) return
@@ -300,8 +303,10 @@ export class HistoryIndex {
   }
 
   legacyCaller(session: string, incarnation: string): string {
+    if (!this.db.isTransaction) return this.readSnapshot(() => this.legacyCaller(session, incarnation))
     const row = this.db
-      .prepare(`SELECT principal FROM sessions WHERE session_id=?
+      .prepare(`SELECT principal FROM sessions JOIN temp.legacy_instances ON session_key=session_id
+      AND incarnation=json_extract(basis,'$.incarnation') WHERE session_id=?
       AND json_extract(basis,'$.format')=1 AND json_extract(basis,'$.incarnation')=?`)
       .get(session, incarnation)
     if (!row) throw new HistoryIndexError('DENIED')
@@ -322,6 +327,7 @@ export class HistoryIndex {
    */
   sync(dataDir: string): { generation: number; synced: boolean } {
     this.live()
+    this.dataDir = dataDir
     backfillCjk(this.db)
     const stamp = sourceStamp(dataDir)
     if (this.stamp() === stamp && this.generation() > 0)
@@ -333,6 +339,7 @@ export class HistoryIndex {
 
   canRead(sessionId: string, access: HistoryAccess): boolean {
     this.live()
+    if (!this.db.isTransaction) return this.readSnapshot(() => this.canRead(sessionId, access))
     const visible = visibility(access, this.viewEpoch !== undefined)
     const row = this.db
       .prepare(`SELECT 1 AS ok FROM sessions s WHERE s.session_id = ? AND ${visible.sql} LIMIT 1`)
@@ -344,7 +351,11 @@ export class HistoryIndex {
     if (this.db.isTransaction) return read()
     this.db.exec('BEGIN')
     try {
-      return read()
+      return withLegacyIdentities(this.dataDir, (instances) => {
+        const insert = this.db.prepare('INSERT INTO temp.legacy_instances VALUES(?,?)')
+        for (const [key, incarnation] of instances) insert.run(key, incarnation)
+        return read()
+      })
     } finally {
       this.db.exec('ROLLBACK')
     }
@@ -734,6 +745,7 @@ function visibility(access: HistoryAccess, scoped: boolean): { sql: string; para
   }
   const legacy = (alias: string) =>
     `json_extract(${alias}.basis,'$.format')=1 AND json_type(${alias}.basis,'$.incarnation')='text' AND length(json_extract(${alias}.basis,'$.incarnation'))>0
+    AND EXISTS (SELECT 1 FROM temp.legacy_instances i WHERE i.session_key=${alias}.session_id AND i.incarnation=json_extract(${alias}.basis,'$.incarnation'))
     AND EXISTS (SELECT 1 FROM main.docs start WHERE start.session_id=${alias}.session_id AND start.seq=coalesce(json_extract(${alias}.basis,'$.boundary'),0)+1
       AND start.type='session/start' AND start.event_id=json_extract(${alias}.basis,'$.incarnation'))`
   if (access.kind === 'local') {

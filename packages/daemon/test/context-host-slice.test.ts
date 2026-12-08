@@ -549,6 +549,7 @@ it('publishes a sanitized receipt, reads its committed spill after projection an
       await s.run({ until: 'turn-end', signal: new AbortController().signal })
       cut = s.lastSeq
     } finally {
+      slice.close()
       auth.close()
     }
     await f.restart()
@@ -556,6 +557,7 @@ it('publishes a sanitized receipt, reads its committed spill after projection an
     try {
       await verifyBranches(f, cut, result, cold)
     } finally {
+      cold.slice.close()
       cold.auth.close()
     }
   } finally {

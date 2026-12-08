@@ -146,6 +146,7 @@ export function connectContextProjection(
   }
   stores.projectedArtifactRead = { ...legacy, rpc, workerRead }
   return () => {
+    projection.close()
     auth?.close()
   }
 }

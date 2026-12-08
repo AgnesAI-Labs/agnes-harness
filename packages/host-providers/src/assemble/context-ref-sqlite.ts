@@ -37,9 +37,10 @@ export function sqliteContextPageStorage(
   const original = ledger.prepare(
     'SELECT surface_op IS NULL AS ordinary FROM events WHERE session_key=? AND seq=? AND lane=?',
   )
-  const metadata = ledger.prepare(
-    'SELECT 1 FROM ledger_context_sessions_v2 WHERE session_key=? AND octet_length(metadata)=? AND metadata=?',
-  )
+  const sameHeader =
+    ledger.prepare(`SELECT 1 FROM sessions s LEFT JOIN ledger_context_sessions_v2 m USING(session_key)
+    WHERE s.session_key=? AND s.format_version=? AND s.parent_key IS ? AND s.boundary_seq IS ?
+    AND m.metadata IS ? AND NOT EXISTS (SELECT 1 FROM ledger_integrity_failure_v1 WHERE session_key=s.session_key)`)
   function confirm(witnesses: HistoryWitness[], reserve: (bytes: number) => boolean) {
     ledger.exec('BEGIN')
     try {
@@ -63,6 +64,13 @@ export function sqliteContextPageStorage(
       if (!identities) return false
       const checked = new Set<string>()
       for (const w of rows) {
+        if (!w.headers?.length) return false
+        for (const h of w.headers) {
+          if (!reserve(16 + Buffer.byteLength(h.metadata ?? '')))
+            throw new Error('history read budget exhausted')
+          if (!sameHeader.get(h.session, h.format_version, h.parent_key, h.boundary_seq, h.metadata))
+            return false
+        }
         for (const cut of w.verifiedRows!) {
           const coord = JSON.stringify([cut.session, cut.seq, cut.eventId, cut.digest])
           if (checked.has(coord)) continue
@@ -75,11 +83,6 @@ export function sqliteContextPageStorage(
             return false
           }
           checked.add(coord)
-        }
-        if (w.metadata !== null) {
-          const bytes = Buffer.byteLength(w.metadata)
-          if (!reserve(bytes)) throw new Error('history read budget exhausted')
-          if (!metadata.get(w.session, bytes, w.metadata)) return false
         }
       }
       for (const w of rows) confirmed.set(w, version)

@@ -26,6 +26,66 @@ export const evidence = {
   deps: [],
 }
 
+function retention(sourceEventId: string, stampDeps: AuthDep[], sourceKey: string | null = null) {
+  return ev(
+    'x/core/tool-retention',
+    {
+      sourceEventId,
+      sourceOffset: -2,
+      decision: 'inline',
+      archiveState: 'absent',
+      archiveEvidenceIndex: null,
+      captureComplete: true,
+      viewComplete: true,
+      spanComplete: true,
+      stamp: {
+        policy: { volatility: 'immutable', rereadCost: 'cheap' },
+        observedAt: new Date(0).toISOString(),
+        sourceVersion: null,
+        sourceKey,
+        refresh: null,
+        deps: stampDeps,
+        archive: null,
+        evidence: [{ block: 0, bytes: evidence.byteBounds, spanSha: evidence.spanSha }],
+      },
+    },
+    { origin: 'system', ignorable: true },
+  )
+}
+
+export async function issueSuccessor(log: SessionLogImpl) {
+  const successor = ev('tool/result', {
+    toolUseId: 'next',
+    isError: false,
+    content: [{ type: 'text', text }],
+    authz: { decisionId: 'approved' },
+    enforcement: { level: 'full', scope: [] },
+  })
+  await log.append(
+    [
+      successor,
+      ev(
+        'x/core/context-ref-batch',
+        {
+          batch: 2,
+          sourceEventId: successor.id,
+          sourceOffset: -1,
+          entries: [{ source: 0, block: 0, byteBounds: evidence.byteBounds, spanSha: evidence.spanSha }],
+        },
+        { origin: 'system' },
+      ),
+      retention(successor.id, []),
+    ],
+    {
+      contextAuthority: createContextAppendAuthority(
+        log,
+        new Map([[successor.id, { effectId: 'next', evidence: [evidence] }]]),
+      ),
+    },
+  )
+  return log.contextRef('main', 'r1.2.1')!
+}
+
 type Bound = { log: SessionLogImpl; lane: string } & ReturnType<typeof createHistoryAuthority>
 type Fixture = {
   log: SessionLogImpl
@@ -193,34 +253,7 @@ export async function fixture(
         { batch: 1, sourceEventId: receipt.id, sourceOffset: -1, entries },
         { origin: 'system' },
       ),
-      ...(stampDeps
-        ? [
-            ev(
-              'x/core/tool-retention',
-              {
-                sourceEventId: receipt.id,
-                sourceOffset: -2,
-                decision: 'inline',
-                archiveState: 'absent',
-                archiveEvidenceIndex: null,
-                captureComplete: true,
-                viewComplete: true,
-                spanComplete: true,
-                stamp: {
-                  policy: { volatility: 'immutable', rereadCost: 'cheap' },
-                  observedAt: new Date(0).toISOString(),
-                  sourceVersion: null,
-                  sourceKey,
-                  refresh: null,
-                  deps: stampDeps,
-                  archive: null,
-                  evidence: [{ block: 0, bytes: evidence.byteBounds, spanSha: evidence.spanSha }],
-                },
-              },
-              { origin: 'system', ignorable: true },
-            ),
-          ]
-        : []),
+      ...(stampDeps ? [retention(receipt.id, stampDeps, sourceKey)] : []),
     ],
     { contextAuthority: authority },
   )
@@ -288,6 +321,7 @@ export async function fixture(
       now += 61000
     },
     async close() {
+      projection.close()
       db.close()
       bindings.close()
       for (const l of logs.reverse()) await l.close()

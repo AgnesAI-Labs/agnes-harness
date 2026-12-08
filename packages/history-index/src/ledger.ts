@@ -47,7 +47,7 @@ export type LedgerEvent = {
 export type SideTables = {
   workspaces: Map<string, WorkspaceRow>
   principals: Map<string, string>
-  titles: Map<string, string>
+  titles: Map<string, { incarnation: string; title: string }>
 }
 
 /** One read transaction over the ledger, so every answer comes from the same commit. */
@@ -69,7 +69,7 @@ export type LedgerReader = {
   close(): void
 }
 
-type WorkspaceRow = { cwd: string; title?: string }
+type WorkspaceRow = { cwd: string }
 type EventRow = {
   integrity_digest?: string
   lane?: Uint8Array | string
@@ -104,7 +104,7 @@ export function sourceStamp(dataDir: string): string {
       if (name.endsWith('.db') || name.endsWith('.db-wal')) parts.push(stampFile(join(tables, name)))
     }
   }
-  return 'lineage/2|' + parts.join('|')
+  return 'lineage/3|' + parts.join('|')
 }
 
 function tableNames(db: DatabaseSync): Set<string> {
@@ -145,7 +145,7 @@ function sourcesOf(raw: string | null): number[] {
 export function readSideTables(dataDir: string): SideTables {
   const workspaces = new Map<string, WorkspaceRow>()
   const principals = new Map<string, string>()
-  const titles = new Map<string, string>()
+  const titles: SideTables['titles'] = new Map()
   const dir = join(dataDir, 'tables')
   if (!existsSync(dir)) return { workspaces, principals, titles }
   try {
@@ -157,7 +157,7 @@ export function readSideTables(dataDir: string): SideTables {
         const tables = tableNames(db)
         if (tables.has('session_workspaces')) readWorkspaces(db, workspaces)
         if (tables.has('session_principal_ownership')) readPrincipals(db, principals)
-        if (tables.has('session_preferences')) readTitles(db, titles)
+        if (tables.has('session_preferences') && tables.has('session_title_instances')) readTitles(db, titles)
       } finally {
         db.close()
       }
@@ -172,18 +172,16 @@ export function readSideTables(dataDir: string): SideTables {
 function readWorkspaces(db: DatabaseSync, into: Map<string, WorkspaceRow>): void {
   const columns = columnNames(db, 'session_workspaces')
   if (!columns.has('session_key') || !columns.has('cwd')) throw new HistoryIndexError('LEDGER')
-  const sql = columns.has('title')
-    ? `SELECT session_key, cwd, title FROM session_workspaces`
-    : `SELECT session_key, cwd, NULL AS title FROM session_workspaces`
-  const rows = db.prepare(sql).all() as Array<{ session_key: string; cwd: string; title: string | null }>
+  const rows = db.prepare('SELECT session_key, cwd FROM session_workspaces').all() as Array<{
+    session_key: string
+    cwd: string
+  }>
   for (const row of rows) {
     if (!row.session_key || row.session_key.includes('\u0000') || !row.cwd || row.cwd.includes('\u0000'))
       continue
     const next: WorkspaceRow = { cwd: row.cwd }
-    if (typeof row.title === 'string' && row.title.trim()) next.title = row.title.trim().slice(0, 256)
     const current = into.get(row.session_key)
-    if (current && (current.cwd !== next.cwd || current.title !== next.title))
-      throw new HistoryIndexError('LEDGER')
+    if (current && current.cwd !== next.cwd) throw new HistoryIndexError('LEDGER')
     into.set(row.session_key, next)
   }
 }
@@ -202,15 +200,24 @@ function readPrincipals(db: DatabaseSync, into: Map<string, string>): void {
   }
 }
 
-function readTitles(db: DatabaseSync, into: Map<string, string>): void {
+function readTitles(db: DatabaseSync, into: SideTables['titles']): void {
   const rows = db
-    .prepare('SELECT session_key, title FROM session_preferences WHERE title IS NOT NULL')
-    .all() as Array<{ session_key: string; title: string }>
+    .prepare(
+      'SELECT session_key, title, incarnation FROM session_preferences JOIN session_title_instances USING(session_key,title)',
+    )
+    .all() as Array<{ session_key: string; title: string; incarnation: string }>
   for (const row of rows) {
-    if (typeof row.title !== 'string' || !row.title.trim()) continue
+    if (
+      typeof row.title !== 'string' ||
+      !row.title.trim() ||
+      typeof row.incarnation !== 'string' ||
+      !row.incarnation
+    )
+      continue
     const previous = into.get(row.session_key)
-    if (previous && previous !== row.title) throw new HistoryIndexError('LEDGER')
-    into.set(row.session_key, row.title)
+    if (previous && (previous.title !== row.title || previous.incarnation !== row.incarnation))
+      throw new HistoryIndexError('LEDGER')
+    into.set(row.session_key, { incarnation: row.incarnation, title: row.title })
   }
 }
 
@@ -281,12 +288,17 @@ function toEvent(sessionId: string, row: EventRow): LedgerEvent {
 }
 
 /** Pre-versioned ledgers predate v2 metadata. Every physical parent must also be legacy. */
-function legacyLineage(db: DatabaseSync, tables: Set<string>, columns: Set<string>) {
+function legacyHeader(tables: Set<string>, columns: Set<string>) {
   const hasMetadata = tables.has('ledger_context_sessions_v2')
   const format = columns.has('format_version') ? 'format_version' : hasMetadata ? 'NULL' : '1'
   const metadata = hasMetadata
     ? 'EXISTS(SELECT 1 FROM ledger_context_sessions_v2 m WHERE m.session_key=s.session_key)'
     : '0'
+  return { format, metadata }
+}
+
+function legacyLineage(db: DatabaseSync, tables: Set<string>, columns: Set<string>) {
+  const { format, metadata } = legacyHeader(tables, columns)
   const header = db.prepare(
     `SELECT parent_key, ${format} AS format, ${metadata} AS has_metadata FROM sessions s WHERE s.session_key=?`,
   )
@@ -356,6 +368,54 @@ function readSessions(db: DatabaseSync, tables: Set<string>): Map<string, Ledger
     })
   }
   return sessions
+}
+
+/** Intersect the pinned cache with physical v1 instances, then check for intervening commits. */
+export function withLegacyIdentities<T>(dir: string, read: (allowed: Map<string, string>) => T): T {
+  const path = join(dir, 'sessions.db')
+  const allowed = new Map<string, string>()
+  if (!existsSync(path)) return read(allowed)
+  const file = statSync(path, { bigint: true })
+  using db = new DatabaseSync(path, { readOnly: true })
+  db.exec('BEGIN')
+  const version = db.prepare('PRAGMA data_version')
+  const generation = version.get()?.data_version
+  const tables = tableNames(db)
+  if (tables.has('sessions') && tables.has('events') && columnNames(db, 'events').has('id')) {
+    const columns = columnNames(db, 'sessions')
+    const start = columns.has('boundary_seq') ? 'coalesce(s.boundary_seq,0)+1' : '1'
+    const { format, metadata } = legacyHeader(tables, columns)
+    const parents = new Map<string, string | null>()
+    const rows = db
+      .prepare(`SELECT s.session_key,s.parent_key,e.id FROM sessions s JOIN events e
+      ON e.session_key=s.session_key AND e.seq=${start} AND e.type='session/start'
+      WHERE ${format}=1 AND NOT (${metadata}) AND typeof(e.id)='text' AND length(e.id)>0
+      AND json_valid(e.data) AND json_extract(e.data,'$.key')=s.session_key`)
+      .iterate()
+    for (const row of rows) {
+      const key = row.session_key
+      if (typeof key !== 'string' || (row.parent_key !== null && typeof row.parent_key !== 'string')) continue
+      if (parents.has(key)) {
+        // An ambiguous creation row cannot establish an incarnation.
+        parents.set(key, key)
+        continue
+      }
+      parents.set(key, row.parent_key)
+      allowed.set(key, String(row.id))
+    }
+    for (const key of allowed.keys()) {
+      let ancestor: string | null | undefined = key
+      for (let depth = 0; depth < 64 && typeof ancestor === 'string'; depth++)
+        ancestor = parents.get(ancestor)
+      if (ancestor !== null) allowed.delete(key)
+    }
+  }
+  const result = read(allowed)
+  db.exec('ROLLBACK')
+  const current = statSync(path, { bigint: true })
+  if (version.get()?.data_version !== generation || file.dev !== current.dev || file.ino !== current.ino)
+    throw new HistoryIndexError('DENIED')
+  return result
 }
 
 /** Read the physical creation row for this invocation, independently of index freshness. */

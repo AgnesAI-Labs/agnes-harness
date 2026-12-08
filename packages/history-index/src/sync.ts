@@ -274,12 +274,13 @@ function advance(derived: Derived, event: LedgerEvent): Derived {
 
 function shown(key: string, derived: Derived, session: LedgerSession | undefined, side: SideTables): Shown {
   const workspace = side.workspaces.get(key)
+  const named = side.titles.get(key)
+  const title =
+    named && session && named.incarnation === JSON.parse(session.basis).incarnation ? named.title : undefined
   return {
     basis: session?.basis ?? '{}',
     workspace: workspace?.cwd ?? '',
-    title: session
-      ? (side.titles.get(key) ?? derived.generated ?? workspace?.title ?? derived.prompt ?? '')
-      : '',
+    title: session ? (title ?? derived.generated ?? derived.prompt ?? '') : '',
     createdAt: session?.createdAt || derived.firstTs || '',
     parentId: session?.parentId ?? null,
     principal: side.principals.get(key) ?? null,

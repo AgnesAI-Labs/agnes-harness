@@ -13,7 +13,7 @@ import {
 
 type Entry = NonNullable<ReturnType<SessionDeps['log']['contextRef']>>
 type Snapshot = Awaited<ReturnType<NonNullable<SessionDeps['resolveAuthSnapshot']>>>
-type Page = { code: RefError } | { text: string; end: number }
+type Page = { code: RefError } | { text: string; end: number; current?(): boolean }
 type Reserve = (bytes: number) => boolean
 
 export interface ContextPageStorage {
@@ -37,7 +37,9 @@ export interface ContextPageStorage {
 }
 type Replay = Pick<Entry, 'viewIncarnation' | 'issuance' | 'version' | 'ref' | 'viewLane'>
 type Bound = Pick<SessionDeps, 'log' | 'lane' | 'historyAuthorizer' | 'resolveAuthSnapshot'>
-type Intent = { physical: number; delivered: number; expires: number }
+// Part of each intent's 16 MiB pays for fixed-size revocation decisions after payload funds run out.
+const statusBudget = 16 * 1024
+type Intent = { physical: number; status: number; delivered: number; expires: number }
 type Cursor = {
   snapshot: Snapshot
   caller: Snapshot['ctx']
@@ -68,6 +70,7 @@ const sameIssued = (a: Replay, b: Entry) =>
   a.issuance.eventId === b.issuance.eventId
 
 function authorityError(error: unknown): RefError {
+  if (error instanceof Error && error.message === 'history cursor exhausted') return 'INVALID_REF'
   if (error instanceof Error && error.message === 'history binding version changed') return 'VERSION_MISMATCH'
   if (error instanceof Error && error.message === 'history authority unavailable') return 'DENIED'
   return 'UNAVAILABLE'
@@ -75,7 +78,8 @@ function authorityError(error: unknown): RefError {
 
 function physicalBudget(intent: Intent): Reserve {
   return (bytes) => {
-    if (!Number.isSafeInteger(bytes) || bytes < 0 || bytes > 16 * 1024 ** 2 - intent.physical) return false
+    if (!Number.isSafeInteger(bytes) || bytes < 0 || bytes > 16 * 1024 ** 2 - statusBudget - intent.physical)
+      return false
     intent.physical += bytes
     return true
   }
@@ -141,12 +145,11 @@ function withObservation(log: Bound['log'], entry: Entry): Entry {
     retained.origin.incarnation !== origin.incarnation
   )
     return entry
-  const { observedAt, policy, deps } = retained.stamp
+  const { observedAt, policy } = retained.stamp
   const deadline =
     policy.maxAgeMs === undefined ? undefined : new Date(Date.parse(observedAt) + policy.maxAgeMs)
   return {
     ...entry,
-    deps: [...entry.deps, ...deps],
     expiresAt: deadline && Number.isFinite(deadline.getTime()) ? deadline.toISOString() : entry.expiresAt,
   }
 }
@@ -173,19 +176,35 @@ export function createContextRefReaders(storage: ContextPageStorage, clock = Dat
         return failed('DENIED')
       const cut = Math.min(previous?.cut ?? issuedCut, issuedCut)
       const scope: HistoryScope = { session: log.key, incarnation, lane, cut, purpose: 'model-read' }
-      const intent = previous?.intent ?? { physical: 0, delivered: 0, expires: clock() + 60_000 }
+      const intent = previous?.intent ?? {
+        physical: 0,
+        status: statusBudget,
+        delivered: 0,
+        expires: clock() + 60_000,
+      }
       const reserve = physicalBudget(intent)
+      const reserveStatus = (bytes: number) => {
+        if (bytes > intent.status) {
+          intent.expires = 0
+          return false
+        }
+        intent.status -= bytes
+        return true
+      }
       if (previous && (previous.caller.viewSession !== log.key || previous.caller.lane !== lane))
         return failed('DENIED')
       let snap: Snapshot
-      const confirm = (rows: HistoryWitness[]) => {
-        if (previous && previous.entry.viewIncarnation !== incarnation)
-          throw new Error('history binding version changed')
-        return storage.confirm(rows, reserve)
-      }
+      const confirm = (rows: HistoryWitness[]) => storage.confirm(rows, reserve)
       try {
         snap = previous
-          ? renewHistorySnapshot(historyAuthorizer, previous.snapshot, confirm, reserve)
+          ? renewHistorySnapshot(
+              historyAuthorizer,
+              previous.snapshot,
+              confirm,
+              reserve,
+              reserveStatus,
+              incarnation,
+            )
           : await pageHistorySnapshot(historyAuthorizer, scope, confirm, reserve)
       } catch (err) {
         return failed(authorityError(err))
@@ -253,7 +272,7 @@ export function createContextRefReaders(storage: ContextPageStorage, clock = Dat
         // A binding changed during the physical read. Decide against fresh evidence before
         // distinguishing a revoked grant from a still-authorized reader on a different epoch.
         try {
-          snap = renewHistorySnapshot(historyAuthorizer, snap, confirm, reserve)
+          snap = renewHistorySnapshot(historyAuthorizer, snap, confirm, reserve, reserveStatus, incarnation)
         } catch (err) {
           return failed(authorityError(err))
         }
@@ -277,6 +296,7 @@ export function createContextRefReaders(storage: ContextPageStorage, clock = Dat
         return failed(result.code)
       if (entry.expiresAt !== null && Date.parse(entry.expiresAt) <= clock()) return failed('EXPIRED')
       if ('code' in result) return failed(result.code)
+      if (result.current?.() === false) return failed('UNAVAILABLE')
       if (mode === 'current' || !entry.version || !entry.spanSha) return failed('UNVERIFIED')
       if (previous && intent.expires <= clock()) return failed('INVALID_REF')
       const end = result.end
