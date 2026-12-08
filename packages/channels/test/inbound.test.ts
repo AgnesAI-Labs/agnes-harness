@@ -782,6 +782,54 @@ describe('Inbound', () => {
     expect(client.calls.some((call) => call.method === 'followUp')).toBe(false)
   })
 
+  it.each([false, true])(
+    'consumes a lane-capacity event once and checks the route at delivery (revoked=%s)',
+    async (revoked) => {
+      const client = createFakeClient()
+      const adapter = new FakeChannel()
+      const cache = new SessionCache(client, { cwd: '/workspace', preset: 'channel' })
+      const claim = client.claim.once.bind(client.claim)
+      client.claim.once = async (kind, key) => {
+        const fresh = await claim(kind, key)
+        client.claimResults.set(`${kind}:${key}`, false)
+        return fresh
+      }
+      const originalAttach = client.session.attach.bind(client.session)
+      let release!: () => void
+      const gate = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      client.session.attach = async (key, options) => {
+        await gate
+        return originalAttach(key, options)
+      }
+      let routeLive = true
+      const inbound = new Inbound({
+        adapter,
+        claim: client.claim,
+        cache,
+        config,
+        maxPendingLanes: 1,
+        sendRetry: async (target, reply, _key, beforeSend) => {
+          routeLive = !revoked
+          return adapter.send(beforeSend?.() ?? target, reply)
+        },
+        log: { info() {}, warn() {}, error() {} },
+      })
+
+      const admitted = inbound.handle(message('first'))
+      const dropped = message('overflow', '@bot retry this', { chat: { id: 'chat-2', type: 'group' } })
+      await inbound.handle(dropped, () => routeLive)
+      release()
+      await admitted
+      await inbound.handle(dropped)
+
+      expect(adapter.sent).toHaveLength(revoked ? 0 : 1)
+      expect(client.calls.filter((call) => call.method === 'followUp')).toHaveLength(1)
+      expect(cache.current('agnes:tenant:agent:fake:group:chat-2')).toBeUndefined()
+    },
+  )
+
   it('fails closed when claim is unavailable without logging its untrusted error', async () => {
     const { client, inbound, warn } = setup()
     client.claim.once = vi.fn(async () => {

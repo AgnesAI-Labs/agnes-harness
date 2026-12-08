@@ -90,6 +90,7 @@ export type BoundedChannelPage<T> = {
  * Collects one bounded window for agentic reads starting at an optional caller cursor. Enforces
  * cursor advancement (detecting repeated or stalled cursors), bounded item and page caps, and
  * re-checks `admit()` before and after every page fetch.
+ * Message windows deduplicate within the call and return cursors only at whole-page boundaries.
  */
 export async function readBoundedChannelPages<T>(
   next: (cursor: string | undefined, remaining: number) => Promise<{ items: unknown; cursor?: string }>,
@@ -98,9 +99,11 @@ export async function readBoundedChannelPages<T>(
     maxItems: number
     maxPages: number
     admit?: () => void
+    messageKey?: (item: T) => string
   },
 ): Promise<BoundedChannelPage<T>> {
   const items: T[] = []
+  const seenMessages = new Set<string>()
   let cursor = options.initialCursor
   const seenCursors = new Set<string>(cursor ? [cursor] : [])
   for (let page = 0; page < options.maxPages; page++) {
@@ -112,11 +115,24 @@ export async function readBoundedChannelPages<T>(
     const nextCursor = result.cursor
     if (nextCursor !== undefined && typeof nextCursor !== 'string') throw channelReadInvalidError()
     if (nextCursor && seenCursors.has(nextCursor)) throw channelCursorStalledError()
-    const pageItems = result.items as T[]
-    const space = Math.max(0, options.maxItems - items.length)
-    const take = Math.min(pageItems.length, space)
-    for (let i = 0; i < take; i++) items.push(pageItems[i]!)
-    const truncated = pageItems.length > space
+    const pageStart = items.length
+    let truncated = false
+    for (const item of result.items as T[]) {
+      const key = options.messageKey?.(item)
+      if (key !== undefined && seenMessages.has(key)) continue
+      if (items.length >= options.maxItems) {
+        truncated = true
+        break
+      }
+      if (key !== undefined) seenMessages.add(key)
+      items.push(item)
+    }
+    if (truncated && options.messageKey) {
+      if (pageStart === 0) return { items, hasMore: true, truncated: true }
+      // Leave the whole page for the next call because the adapter's next cursor skips its tail.
+      items.length = pageStart
+      return { items, ...(cursor ? { nextCursor: cursor } : {}), hasMore: true }
+    }
     if (truncated || items.length >= options.maxItems) {
       return {
         items,

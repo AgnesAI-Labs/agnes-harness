@@ -297,7 +297,7 @@ describe('createRunner', () => {
     await runner.stop()
   })
 
-  it('bounds unique-key inbound work before slow session attach', async () => {
+  it('bounds unique-key inbound work and replies once to an eligible dropped message in its topic', async () => {
     const client = createFakeClient()
     const originalAttach = client.session.attach.bind(client.session)
     let release!: () => void
@@ -308,11 +308,17 @@ describe('createRunner', () => {
       await gate
       return originalAttach(key, options)
     })
+    const claimed = new Set<string>()
+    client.claim.once = async (_kind, key) => {
+      if (claimed.has(key)) return false
+      claimed.add(key)
+      return true
+    }
     const adapter = new FakeChannel()
     const log = logger()
     const runner = createRunner({
       adapter,
-      cfg: config,
+      cfg: { ...config, allowFrom: ['user-1'] },
       secrets: {},
       client,
       log,
@@ -321,7 +327,7 @@ describe('createRunner', () => {
     })
     await runner.start()
 
-    for (let index = 0; index < 20; index++) {
+    for (let index = 0; index < 2; index++) {
       adapter.emit({
         ...inboundMessage,
         eventId: `flood-event-${index}`,
@@ -329,8 +335,31 @@ describe('createRunner', () => {
         chat: { id: `flood-chat-${index}`, type: 'group' },
       })
     }
+    const dropped = {
+      ...inboundMessage,
+      eventId: 'dropped-event',
+      messageId: 'dropped-message',
+      chat: { id: 'overflow-chat', type: 'thread', threadId: 'overflow-topic' },
+    } satisfies MessageEvent
+    adapter.emit(dropped)
+    adapter.emit(dropped)
+    adapter.emit({ ...dropped, eventId: 'unmentioned', mentions: { ...dropped.mentions, bot: false } })
+    adapter.emit({ ...dropped, eventId: 'unauthorized', sender: { userId: 'other-user', raw: {} } })
     await vi.waitFor(() => expect(client.session.attach).toHaveBeenCalledTimes(2))
     expect(log.warn).toHaveBeenCalledWith(expect.stringContaining('capacity'), expect.any(Object))
+    await vi.waitFor(() =>
+      expect(adapter.sent).toMatchObject([
+        {
+          target: { chatId: 'overflow-chat', threadId: 'overflow-topic', accountId: 'account' },
+          msg: {
+            replyTo: { chatId: 'overflow-chat', messageId: 'dropped-message', accountId: 'account' },
+            blocks: [{ kind: 'text', markdown: '当前消息处理繁忙，请稍后重新发送。' }],
+          },
+        },
+      ]),
+    )
+    expect(claimed.has('fake:account:unmentioned')).toBe(false)
+    expect(claimed.has('fake:account:unauthorized')).toBe(false)
 
     const stopping = runner.stop()
     await vi.waitFor(() =>
@@ -344,6 +373,108 @@ describe('createRunner', () => {
     await new Promise((resolve) => setTimeout(resolve, 10))
     expect(client.session.attach).toHaveBeenCalledTimes(2)
     expect(runner.cache.keys()).toEqual([])
+  })
+
+  it('keeps an admitted same-route message ahead of its duplicate at capacity', async () => {
+    const client = createFakeClient()
+    const claimed = new Set<string>()
+    client.claim.once = async (_kind, key) => {
+      if (claimed.has(key)) return false
+      claimed.add(key)
+      return true
+    }
+    const adapter = new FakeChannel()
+    const runner = createRunner({
+      adapter,
+      cfg: config,
+      secrets: {},
+      client,
+      log: logger(),
+      maxTrackedSessions: 2,
+    })
+    await runner.start()
+    try {
+      const second = { ...inboundMessage, eventId: 'event-2', messageId: 'message-2', text: '@bot second' }
+      adapter.emit(inboundMessage)
+      adapter.emit(second)
+      adapter.emit(second)
+      await vi.waitFor(() =>
+        expect(client.calls.filter((call) => call.method === 'followUp').map(({ args }) => args[0])).toEqual([
+          [{ type: 'text', text: 'hello' }],
+          [{ type: 'text', text: 'second' }],
+        ]),
+      )
+      expect(adapter.sent).toEqual([])
+    } finally {
+      await runner.stop()
+    }
+  })
+
+  it('suppresses a capacity reply when the same binding enters a new delivery epoch', async () => {
+    const client = createFakeClient()
+    const adapter = new FakeChannel()
+    let epoch = 'original'
+    const claim = client.claim.once.bind(client.claim)
+    client.claim.once = async (kind, key) => {
+      if (key === 'fake:account:event-2') epoch = 'rebound'
+      return claim(kind, key)
+    }
+    const runner = createRunner({
+      adapter,
+      cfg: config,
+      secrets: {},
+      client,
+      log: logger(),
+      maxTrackedSessions: 1,
+      bindings: {
+        resolve: (key) => ({ sessionId: key, afterSeq: 0, deliveryEpoch: epoch }),
+        observe() {},
+      },
+    })
+    await runner.start()
+    adapter.emit(inboundMessage)
+    adapter.emit({ ...inboundMessage, eventId: 'event-2', messageId: 'message-2' })
+    await vi.waitFor(() => expect(epoch).toBe('rebound'))
+    await runner.stop()
+    expect(adapter.sent).toEqual([])
+  })
+
+  it('drains an in-flight capacity reply before disconnecting', async () => {
+    const client = createFakeClient()
+    const adapter = new FakeChannel()
+    const send = adapter.send.bind(adapter)
+    const disconnect = vi.spyOn(adapter, 'disconnect')
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    adapter.send = vi.fn(async (target, msg) => {
+      await gate
+      return send(target, msg)
+    })
+    const runner = createRunner({
+      adapter,
+      cfg: config,
+      secrets: {},
+      client,
+      log: logger(),
+      maxTrackedSessions: 1,
+    })
+    await runner.start()
+    adapter.emit(inboundMessage)
+    adapter.emit({ ...inboundMessage, eventId: 'event-2', messageId: 'message-2' })
+    await vi.waitFor(() => expect(adapter.send).toHaveBeenCalledOnce())
+    expect(client.calls.filter((call) => call.method === 'followUp')).toHaveLength(1)
+
+    const stopping = runner.stop()
+    await new Promise((resolve) => setImmediate(resolve))
+    try {
+      expect(disconnect).not.toHaveBeenCalled()
+    } finally {
+      release()
+      await stopping
+    }
+    expect(adapter.sent).toHaveLength(1)
   })
 
   it('warns after the inbound grace window and cancels a claimed late session open', async () => {

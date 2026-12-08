@@ -2,28 +2,44 @@ import type { DaemonNotice, UINode, UITimeline } from '@agnes/protocol'
 import { type ChannelAdapter, type ChannelEvent, sessionKeyFor } from '../adapter.js'
 import { ChannelError } from '../errors.js'
 import type { RefStore } from './ref-store.js'
-import type { BoundSession } from './session-cache.js'
+import type { BoundSession, SessionCache } from './session-cache.js'
 
 export function cancelled(): ChannelError {
   return new ChannelError('E_CONNECT_FAILED', 'channel runner startup was cancelled')
 }
 
-/** Track channel work for shutdown with the same capacity limit for all message lanes. */
-export function scheduleInboundTask(
-  pending: Set<Promise<void>>,
-  capacity: number,
-  work: () => Promise<void>,
-  log: { dropped(): void; failed(): void },
-): void {
-  if (pending.size >= capacity) {
-    log.dropped()
-    return
+/** Track admitted work and keep a replay from replacing a queued message with a retry notice. */
+export function createInboundScheduler(capacity: number) {
+  const pending = new Set<Promise<void>>()
+  const ordinaryMessages = new Set<string>()
+  return {
+    get size() {
+      return pending.size
+    },
+    schedule(event: ChannelEvent, work: () => Promise<void>, log: { dropped(): void; failed(): void }) {
+      const key =
+        event.kind === 'message' && !event.groupQuestion
+          ? JSON.stringify([event.accountId, event.eventId])
+          : undefined
+      if (key !== undefined && ordinaryMessages.has(key)) return
+      if (pending.size >= capacity) {
+        log.dropped()
+        return
+      }
+      if (key !== undefined) ordinaryMessages.add(key)
+      const task = Promise.resolve()
+        .then(work)
+        .catch(log.failed)
+        .finally(() => {
+          pending.delete(task)
+          if (key !== undefined) ordinaryMessages.delete(key)
+        })
+      pending.add(task)
+    },
+    settle(notices: Iterable<Promise<void>>, timeoutMs: number) {
+      return settlePromises([...pending, ...notices], timeoutMs)
+    },
   }
-  const task = Promise.resolve()
-    .then(work)
-    .catch(log.failed)
-    .finally(() => pending.delete(task))
-  pending.add(task)
 }
 
 export function createChannelClaim(
@@ -126,10 +142,6 @@ export function abortableDelay(delayMs: number, signal: AbortSignal): Promise<vo
     }
     signal.addEventListener('abort', onAbort, { once: true })
   })
-}
-
-export function settleTasks(tasks: Set<Promise<void>>, timeoutMs: number): Promise<boolean> {
-  return settlePromises([...tasks], timeoutMs)
 }
 
 export function settlePromises(tasks: Promise<unknown>[], timeoutMs: number): Promise<boolean> {
@@ -323,16 +335,21 @@ export function bindingAllowsEvent(
 export function resolveInteractionRoutes(
   keys: readonly string[],
   managed: ReadonlyMap<string, { id: string }>,
-  currentSession: (key: string) => { id: string } | undefined,
+  cache: Pick<SessionCache, 'current'>,
   resolve: ((key: string) => ResolvedBindingLike | undefined) | undefined,
+  isLive: () => boolean,
+  routeAllowed?: (sessionId: string) => boolean,
 ): Array<{ key: string; sessionId: string }> {
-  return keys.flatMap((key) => {
-    const managedSession = managed.get(key)
-    if (managedSession) return [{ key, sessionId: managedSession.id }]
-    const session = currentSession(key)
-    if (!session || !bindingAllowsSession(resolve, key, session.id)) return []
-    return [{ key, sessionId: session.id }]
-  })
+  if (!isLive()) return []
+  return keys
+    .flatMap((key) => {
+      const managedSession = managed.get(key)
+      if (managedSession) return [{ key, sessionId: managedSession.id }]
+      const session = cache.current(key)
+      if (!session || !bindingAllowsSession(resolve, key, session.id)) return []
+      return [{ key, sessionId: session.id }]
+    })
+    .filter(({ sessionId }) => !routeAllowed || routeAllowed(sessionId))
 }
 
 export function createSlotActionValidator(deps: {

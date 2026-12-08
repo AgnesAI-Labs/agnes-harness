@@ -431,7 +431,8 @@ it('admits a native action only against its delivered account, chat, message and
       adapter: native,
       refs,
       admission: { surface: surfaceSubmit, approval: vi.fn() },
-      routes: [{ key: 'route', sessionId: 'session' }],
+      routes: () => [{ key: 'route', sessionId: 'session' }],
+      feedback: { claim: vi.fn(), sendMessage: vi.fn() },
       allowFrom: ['approver'],
       flush,
     })
@@ -471,6 +472,89 @@ it('admits a native action only against its delivered account, chat, message and
     )
     await call(valid)
     expect(surfaceSubmit).toHaveBeenCalledTimes(2)
+  } finally {
+    refs.close()
+  }
+})
+
+it('correlates repeated native decisions and sends feedback only for a verified old card', async () => {
+  const { handleInteraction } = await import('../src/runner/interactions.js')
+  const { RefStore } = await import('../src/runner/ref-store.js')
+  const adapter = new FakeChannel()
+  const refs = new RefStore(':memory:')
+  const ref = { chatId: 'chat', messageId: 'original', cardBizId: 'm1', accountId: 'account' }
+  const decisionKey = 'session/decision/1'
+  const approval = vi.fn().mockResolvedValue({ seq: 1 })
+  const claim = vi.fn().mockResolvedValue(true)
+  const sendMessage = vi.fn().mockResolvedValue(ref)
+  const flush = vi.fn().mockResolvedValue(undefined)
+  const route = { key: 'route', sessionId: 'session' }
+  let routes = [route]
+  const call = (event: CardActionEvent) =>
+    handleInteraction({
+      event,
+      adapter,
+      refs,
+      admission: { surface: vi.fn(), approval },
+      routes: () => routes,
+      feedback: { claim, sendMessage },
+      allowFrom: ['approver'],
+      flush,
+    })
+  const store = (closed: boolean) =>
+    refs.putProgress(
+      'route',
+      'session',
+      'approval',
+      'hash',
+      [
+        {
+          ref,
+          accountId: 'account',
+          contentHash: 'hash',
+          ...(closed ? { closedApproval: decisionKey } : { subject: { kind: 'approval', decisionKey } }),
+        },
+      ],
+      true,
+      closed,
+    )
+  try {
+    const valid = approvalAction('appr:session/decision/1:allow_once')
+    store(false)
+    await call(valid)
+    await call({ ...valid, eventId: 'second-click' })
+    expect(approval.mock.calls.map(([input]) => input.commandId)).toEqual([
+      expect.any(String),
+      approval.mock.calls[0]?.[0].commandId,
+    ])
+    expect(sendMessage).not.toHaveBeenCalled()
+    approval.mockRejectedValueOnce({ code: 'E_RELATION' })
+    await call({ ...valid, eventId: 'just-expired' })
+    expect(sendMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ accountId: 'account', chatId: 'chat' }),
+      { replyTo: ref, blocks: [{ kind: 'text', markdown: '这张审批卡当前无法处理，请在 AGH 查看。' }] },
+      expect.any(String),
+      expect.any(Function),
+    )
+    sendMessage.mockClear()
+    store(true)
+    await call({ ...valid, chat: { type: 'group', id: 'other-chat' } })
+    await call({ ...valid, value: 'appr:session/other/1:allow_once' })
+    await call({ ...valid, sender: { userId: 'stranger', raw: {} } })
+    expect(sendMessage).not.toHaveBeenCalled()
+    await call({ ...valid, eventId: 'closed-click' })
+    expect(sendMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ accountId: 'account', chatId: 'chat' }),
+      { replyTo: ref, blocks: [{ kind: 'text', markdown: '这张审批卡已失效或已处理，请在 AGH 查看。' }] },
+      expect.any(String),
+      expect.any(Function),
+    )
+    claim.mockResolvedValueOnce(false)
+    await call({ ...valid, eventId: 'closed-click' })
+    expect(sendMessage).toHaveBeenCalledTimes(1)
+    routes = []
+    expect(() => sendMessage.mock.calls[0]?.[3]()).toThrow('The channel binding changed')
+    expect(approval).toHaveBeenCalledTimes(3)
   } finally {
     refs.close()
   }

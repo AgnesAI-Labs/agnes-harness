@@ -467,6 +467,7 @@ export class Outbound {
         rendered.msg,
         previous,
         updating,
+        settled.has(node.id),
       )
       if (!this.isCurrent(sessionKey, lane)) return
       if (delivered) known.set(node.id, delivered)
@@ -510,6 +511,7 @@ export class Outbound {
       if (budget?.allowsNode(node) === false) continue
       const message = whatToDraw(node, {
         costLine: this.dependencies.cfg.outbound.costLine,
+        approvalTextChars: this.dependencies.limits.textChars,
         caps: this.dependencies.caps,
         verbosity: lane.verbosity,
         ...(this.dependencies.artifactsUrl === undefined
@@ -581,14 +583,18 @@ export class Outbound {
     message: ChannelMessage,
     previous: DeliveryRefRow | undefined,
     isUpdate: boolean,
+    settledApproval: boolean,
   ): Promise<DeliveryRefRow | undefined> {
     const pieces = splitChannelMessage(message, this.dependencies.limits)
-    if (pieces.length === 0) throw new Error('channel outbound message has no blocks')
+    const firstPiece = pieces[0]
+    if (firstPiece === undefined) throw new Error('channel outbound message has no blocks')
     const canReuse = this.dependencies.caps.edit
     const continuing = previous?.contentHash === hash && !previous.complete
     const parts: RefPart[] = continuing || canReuse ? [...(previous?.parts ?? [])] : []
+    const approvalIndex = settledApproval ? parts.findIndex((part) => part.subject?.kind === 'approval') : -1
+    const updates = approvalIndex === -1 ? pieces.entries() : ([[approvalIndex, firstPiece]] as const)
 
-    for (const [index, piece] of pieces.entries()) {
+    for (const [index, piece] of updates) {
       const pieceHash = contentHash(piece)
       const existing = parts[index]
       if (existing?.contentHash === pieceHash) continue
@@ -640,21 +646,27 @@ export class Outbound {
           : interactive?.kind === 'approval' && interactive.decisionKey
             ? { kind: 'approval' as const, decisionKey: interactive.decisionKey }
             : undefined
-      const accountId = lane.chat.accountId ?? ref.accountId
+      const accountId = approvalIndex === -1 ? (lane.chat.accountId ?? ref.accountId) : existing?.accountId
+      const closing =
+        approvalIndex !== -1 && existing?.subject?.kind === 'approval' ? existing.subject : undefined
       parts[index] = {
         ref,
         contentHash: pieceHash,
         ...(accountId ? { accountId } : {}),
         ...(subject ? { subject } : {}),
+        ...(closing ? { closedApproval: closing.decisionKey } : {}),
       }
-      this.persistProgress(sessionKey, lane, nodeId, hash, parts, false, isUpdate)
-      if (this.isCurrent(sessionKey, lane))
-        this.dependencies.refs.clearIntent(sessionKey, lane.session.id, nodeId)
+      // Closing a card is one edit. Clear its actionable subject only with the complete receipt.
+      if (approvalIndex === -1) {
+        this.persistProgress(sessionKey, lane, nodeId, hash, parts, false, isUpdate)
+        if (this.isCurrent(sessionKey, lane))
+          this.dependencies.refs.clearIntent(sessionKey, lane.session.id, nodeId)
+      }
     }
 
     // There is no delete primitive. With edit support, neutralize obsolete tail chunks once,
     // then forget them. Without edit support a changed revision is sent exactly once as a new set.
-    if (canReuse && parts.length > pieces.length) {
+    if (canReuse && approvalIndex === -1 && parts.length > pieces.length) {
       const tombstoneText = chunkText('↩ 内容已合并到上一条', this.dependencies.limits.textChars)[0]
       if (tombstoneText === undefined) throw new Error('channel outbound tombstone is empty')
       const tombstone: ChannelMessage = {

@@ -29,6 +29,7 @@ import {
   bindingAllowsSession,
   cancelled,
   createChannelClaim,
+  createInboundScheduler,
   createSentEchoTracker,
   createSlotActionValidator,
   isDaemonNotice,
@@ -38,10 +39,8 @@ import {
   resolveInteractionRoutes,
   routeKeyForEvent,
   safeLog,
-  scheduleInboundTask,
   sessionIdOf,
   settlePromises,
-  settleTasks,
   slotSessionKeyFor,
   trimTrackedEntries,
   uniqueNoticeTargetKeys,
@@ -271,6 +270,7 @@ export function createRunner(dependencies: RunnerDeps): Runner {
     config: dependencies.cfg,
     signal: abort.signal,
     assertSendable: () => transport.assertSendable(),
+    sendRetry: outbound.sendMessage.bind(outbound),
     onSent: (ref) => sentEchoes.remember(ref),
     maxPendingLanes: maxTrackedSessions,
     log: dependencies.log,
@@ -338,7 +338,7 @@ export function createRunner(dependencies: RunnerDeps): Runner {
   let shutdownPromise: Promise<void> | undefined
   let healthz: HealthzHandle | undefined
   const unsubscribers: Array<() => void> = []
-  const pendingInbound = new Set<Promise<void>>()
+  const pendingInbound = createInboundScheduler(maxTrackedSessions)
   const gcTimer = setInterval(
     () => {
       try {
@@ -487,9 +487,8 @@ export function createRunner(dependencies: RunnerDeps): Runner {
         adapter: dependencies.adapter,
         refs,
         admission: dependencies.interactions,
-        routes: resolveInteractionRoutes(keys, managed, (key) => cache.current(key), resolveBinding).filter(
-          (route) => !routeAllowed || routeAllowed(route.sessionId),
-        ),
+        routes: () => resolveInteractionRoutes(keys, managed, cache, resolveBinding, isLive, routeAllowed),
+        feedback: runner,
         allowFrom: dependencies.cfg.allowFrom,
         flush: (key) => outbound.flush(key),
       })
@@ -555,8 +554,7 @@ export function createRunner(dependencies: RunnerDeps): Runner {
         ? (key: string) => dependencies.bindings?.resolve(key, event.accountId, true, directChatId)
         : undefined
     let unboundTask: (() => Promise<void>) | undefined
-    let bindingMode: 'sync' | 'notify-approve' | undefined
-    let expectedSessionId: string | undefined
+    let binding: ReturnType<NonNullable<typeof resolveEventBinding>>
     if (groupQuestion) {
       const answer = dependencies.groupQuestion
       if (!answer || event.chat.type !== 'group' || !event.mentions.bot) return
@@ -572,22 +570,23 @@ export function createRunner(dependencies: RunnerDeps): Runner {
         const mode = resolved.mode ?? 'sync'
         if (mode === 'context-only') return
         if (mode === 'notify-approve' && event.kind !== 'cardAction') return
-        bindingMode = mode
-        expectedSessionId = resolved.sessionId
+        binding = resolved
       }
     }
     lastEventAt = new Date().toISOString()
-    scheduleInboundTask(
-      pendingInbound,
-      maxTrackedSessions,
+    const expectedSessionId = binding?.sessionId
+    const eventAllowed = (sessionId = expectedSessionId) =>
+      isLive() && bindingAllowsEvent(resolveEventBinding, routeKey, sessionId, event.kind)
+    const retryAllowed = () =>
+      eventAllowed() && resolveEventBinding?.(routeKey)?.deliveryEpoch === binding?.deliveryEpoch
+    pendingInbound.schedule(
+      event,
       async () => {
         if (!isLive()) return
         if (unboundTask) {
           await unboundTask()
           return
         }
-        const eventAllowed = (sessionId = expectedSessionId) =>
-          isLive() && bindingAllowsEvent(resolveEventBinding, routeKey, sessionId, event.kind)
         const nativeCardAllowed = (sessionId = expectedSessionId) =>
           isLive() &&
           (!resolveCardBinding || sessionId === expectedSessionId) &&
@@ -608,18 +607,17 @@ export function createRunner(dependencies: RunnerDeps): Runner {
           const slotKey = slotSessionKeyFor(dependencies.adapter, dependencies.cfg, event)
           if (await approval.handleSlotAction(slotKey, event)) return
         }
-        if (bindingMode === 'notify-approve' || !isLive()) return
+        if (binding?.mode === 'notify-approve' || !isLive()) return
         if (
           resolveBinding &&
           (expectedSessionId === undefined ||
             !bindingAllowsInbound(resolveEventBinding, routeKey, { id: expectedSessionId }))
         )
           return
-        await inbound.handle(event)
+        await inbound.handle(event, retryAllowed)
       },
       {
-        dropped: () =>
-          safeWarn('channel inbound task capacity reached; dropping event', { eventId: event.eventId }),
+        dropped: () => inbound.replyAtCapacity(event, retryAllowed),
         failed: () => safeError('channel inbound dispatch failed', { eventId: event.eventId }),
       },
     )
@@ -751,8 +749,8 @@ export function createRunner(dependencies: RunnerDeps): Runner {
           safeWarn('channel daemon subscription cleanup failed')
         }
       }
-      const inboundDrained = await settleTasks(
-        pendingInbound,
+      const inboundDrained = await pendingInbound.settle(
+        inbound.pendingRetryNotices(),
         Math.min(dependencies.inboundSettleMs ?? 1_000, remaining(workDeadline)),
       )
       if (!inboundDrained) {

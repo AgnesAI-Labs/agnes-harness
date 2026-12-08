@@ -39,10 +39,12 @@ Extension API 5.6 adds channel configuration and management services. Configurat
 `channel.configure` approval and provider `configSchema` describes non-sensitive options.
 Packages must declare `channelServiceCapabilities()` for Host-owned session query/bind/unbind services.
 Only authenticated, observed chat targets in the session's canonical workspace can be bound.
-Unbound chats do not create sessions. Binding exports only projection nodes after its watermark;
-restart requires a fresh inbound target confirmation. Each instance has at most one target per
-session and one session per target. Unbind pauses and drains forwarding. Incomplete transitions
-remain pending across restart. Native approvals remain in AGH rather than replaying existing
+Unbound chats do not create sessions. Binding exports only projection nodes after its watermark.
+On restart, an active binding resumes when its workspace is allowed and its confirmed chat or thread
+target still matches its stored account and route. Provisional or unconfirmed targets require fresh
+confirmation. Each instance has at most one target per session and one session per target.
+Unbind pauses and drains forwarding. Incomplete transitions remain pending across restart.
+Native approvals remain in AGH rather than replaying existing
 approvals into the external chat. Other platform plugins reuse the same interface and bridge.
 
 Archiving a session waits for admitted channel binding changes before detaching. An archived session
@@ -73,7 +75,11 @@ status. Removing an instance prunes routing metadata while retaining conversatio
 
 Bound sessions mirror new AGH user text, labeled as an AGH user message, alongside assistant replies through the same durable outbound queue. Channel ingress uses a `channel:<sha256>` command correlation, preserved from the native inbox into `user/message.commandId` and the projected user node. All channel inputs are suppressed on outbound to prevent echoes. Correlation is presentation and deduplication metadata, never authorization. Only messages after the binding baseline are eligible; legacy user nodes without correlation are not backfilled. System inputs and reference material are omitted. User attachments produce an open-in-AGH notice rather than exporting their contents. Existing logs need no migration, and adapter interfaces and plugin permissions are unchanged.
 
-Pending approval requests can be shown on the channel. Decisions and expiry update an existing approval card when the adapter supports editing. Approval outcomes remain in the session history and do not create separate channel messages.
+Pending approval requests can be shown on the channel. Decisions and expiry update the original approval card when the adapter supports editing. The plan text already sent stays in place. Approval outcomes remain in the session history. Clicking a closed card with a matching delivery record can receive a generic reply on the original card. The reply does not include the decision outcome.
+
+Ordinary inbound events for one route are processed in received order. At capacity, authorized messages can receive a retry notice in reply to the original message through the rate-limited outbound path. Each event can receive at most one notice and the route must still allow replies at delivery. The Feishu group-question path replies to a verified mention when its topic is busy or the question has expired.
+
+When an adapter supports history or thread reads, merge overlapping pages by message ID. For `channel_read_history`, pass the returned `attachmentId`, `start` and `end` with `nextCursor` to keep the window fixed. If a single upstream page exceeds the result size, an explicit `truncated` result may have no continuation cursor. A narrower history window can be requested in that case.
 
 Bound conversations also deliver files registered by the built-in `present`, `generate_image` and `generate_video` tools. The runner reads successful deliverable records after the binding baseline and hydrates the original bytes through the authenticated session artifact reader. Adapters that advertise attachments can send those bytes as native media or files. Attachment limits and the open-in-AGH fallback also apply to these files. Draft workspace paths, plain-text artifact URIs and user uploads do not register an outbound deliverable.
 
