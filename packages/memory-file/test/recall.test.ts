@@ -626,6 +626,15 @@ describe('file memory recall', () => {
       ],
     },
     {
+      name: 'a # line inside a fenced code block is body text',
+      content: '## Deploy\n```sh\n# install deps\npnpm i\n```\nafter',
+      chunks: [
+        { text: '```sh', lineStart: 2, lineEnd: 2, title: 'Deploy' },
+        { text: '# install deps', lineStart: 3, lineEnd: 3, title: 'Deploy' },
+        { text: 'pnpm i\n```\nafter', lineStart: 4, lineEnd: 6, title: 'Deploy' },
+      ],
+    },
+    {
       name: 'a heading-only file',
       content: '# 仅有标题',
       chunks: [{ text: '# 仅有标题', lineStart: 1, lineEnd: 1 }],

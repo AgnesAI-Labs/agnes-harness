@@ -6,6 +6,7 @@ type Section = { level: number; text: string; body: boolean }
 type Item = Chunk & { path: string; heading?: Section }
 
 const HEADING = /^[ \t]{0,3}(#{1,6})(?:\s|$)/u
+const FENCE = /^[ \t]{0,3}(`{3,}|~{3,})/u
 
 /** A heading line without its opening `#` run, an optional closing `#` run and surrounding whitespace. */
 function section(line: string, marks: string): Section {
@@ -60,13 +61,19 @@ export function chunkView(file: MemoryFile, view: MemoryView): Array<Chunk & { p
         start = next
       }
     }
-    // Consecutive nonblank body lines form one paragraph; a heading line ends it.
+    // Consecutive nonblank body lines form one paragraph; a heading line ends it. Inside a fenced
+    // code block a `#` line still ends the paragraph, but it is body text and leaves the path alone.
+    let fence: string | undefined
     for (const line of content.matchAll(/[^\n]*(?:\n|$)/gu)) {
+      const opener = FENCE.exec(line[0])?.[1]
+      if (opener && (fence === undefined || (opener[0] === fence[0] && opener.length >= fence.length)))
+        fence = fence === undefined ? opener : undefined
       const marks = HEADING.exec(line[0])?.[1]
       if (line[0].trim() && marks === undefined) continue
       emit(line.index)
       start = line.index
-      if (marks !== undefined) {
+      if (marks !== undefined && fence !== undefined) emit(start + line[0].length)
+      else if (marks !== undefined) {
         const heading = section(line[0], marks)
         // Cut the heading's own chunk now: line numbers only move forward. It is kept only if
         // no paragraph turns up in its section.
