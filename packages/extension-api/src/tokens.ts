@@ -5,6 +5,21 @@
 // tokenizer spends closer to one token per one to two such characters.
 const CJK_CHAR = /[　-〿぀-ヿ㐀-䶿一-鿿豈-﫿＀-￯가-힣]/
 
+/** Accumulates the shared token estimate without retaining model output. */
+export class TokenEstimate {
+  private cjk = 0
+  private other = 0
+
+  countCodePoint(ch: string) {
+    if (CJK_CHAR.test(ch)) this.cjk++
+    else this.other++
+  }
+
+  get tokens() {
+    return Math.ceil(this.cjk / 1.7 + this.other / 4)
+  }
+}
+
 /**
  * Four ASCII/Latin characters to a token, roughly 1.7 CJK-range characters to a token: the estimate
  * used where no usage row has been reported yet. Counted per code point rather than assumed from
@@ -16,11 +31,7 @@ const CJK_CHAR = /[　-〿぀-ヿ㐀-䶿一-鿿豈-﫿＀-￯가-힣]/
  * task experience snapshot) uses it, so those budgets agree with each other.
  */
 export function estimateTokens(text: string): number {
-  let cjk = 0
-  let other = 0
-  for (const ch of text) {
-    if (CJK_CHAR.test(ch)) cjk++
-    else other++
-  }
-  return Math.ceil(cjk / 1.7 + other / 4)
+  const estimate = new TokenEstimate()
+  for (const ch of text) estimate.countCodePoint(ch)
+  return estimate.tokens
 }

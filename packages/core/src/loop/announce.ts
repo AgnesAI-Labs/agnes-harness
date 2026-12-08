@@ -20,6 +20,7 @@ import {
   validatedCallPolicy,
 } from '../step/reentry.js'
 import type { SessionImpl } from '../step/session.js'
+import { bindBatchDelivery } from './delivery.js'
 import type { LoopInvocations } from './invocations.js'
 
 type Announce = NonNullable<LoopToolCallOptions['announce']>
@@ -108,6 +109,7 @@ export function announcedTools(s: SessionImpl, deps: AnnounceDeps) {
     signal: AbortSignal,
     announce: Announce,
     single: boolean,
+    chooseFrom?: LoopToolCallOptions['chooseFrom'],
   ) => {
     const releaseEffect = await s.controls.beginEffect()
     const done = s.beginLoopOperation()
@@ -126,7 +128,7 @@ export function announcedTools(s: SessionImpl, deps: AnnounceDeps) {
       const receipts = []
       for (const call of owned) receipts.push(await deps.invocations.status(call.invocationId))
       if (receipts.every((receipt) => receipt.status === 'not-sent'))
-        return await announceNew(s, deps, owned, signal, announce, single, running)
+        return await announceNew(s, deps, owned, signal, announce, single, running, chooseFrom)
       if (receipts.some((receipt) => receipt.status === 'not-sent'))
         throw new CoreError('E_RELATION', 'An announced batch mixes new and recorded invocations')
       // Under the commit lock, so a commit that closes a stranded call either sees this replay and
@@ -147,13 +149,22 @@ export function announcedTools(s: SessionImpl, deps: AnnounceDeps) {
     }
   }
   return {
-    async execute(call: LoopToolCall, signal: AbortSignal, announce: Announce): Promise<ToolResult> {
-      const [result] = await run([call], signal, announce, true)
+    async execute(
+      call: LoopToolCall,
+      signal: AbortSignal,
+      announce: Announce,
+      chooseFrom?: LoopToolCallOptions['chooseFrom'],
+    ): Promise<ToolResult> {
+      const [result] = await run([call], signal, announce, true, chooseFrom)
       if (!result) throw new CoreError('E_RELATION', 'Announced call returned no result')
       return result
     },
-    batch: (calls: readonly LoopToolCall[], signal: AbortSignal, announce: Announce) =>
-      run(calls, signal, announce, false),
+    batch: (
+      calls: readonly LoopToolCall[],
+      signal: AbortSignal,
+      announce: Announce,
+      chooseFrom?: LoopToolCallOptions['chooseFrom'],
+    ) => run(calls, signal, announce, false, chooseFrom),
     /**
      * Commits `rows`, which close the open step, after a `TOOL_NOT_STARTED` result for each stranded
      * call of that step, and marks those calls completed in the same commit. With no planned call
@@ -261,6 +272,7 @@ async function announceNew(
   announce: Announce,
   single: boolean,
   running: Running,
+  chooseFrom?: LoopToolCallOptions['chooseFrom'],
 ): Promise<ToolResult[]> {
   const op = s.op()
   if (!op) throw new Error('Loop operation requires an accepted input')
@@ -268,6 +280,7 @@ async function announceNew(
   // Check before execution rows; refused batches retain only validation diagnostics.
   const content = announcedContent(announce)
   const policies = await checkedPolicies(s, calls)
+  const sources = await Promise.all(calls.map((call) => deps.invocations.source(call, chooseFrom)))
   await deps.prepareTools(signal)
   assertQuiet(s, s.op())
   for (const call of calls)
@@ -282,22 +295,27 @@ async function announceNew(
     const { name, args, invocationId } = call
     return { toolUseId: s.d.ids.toolUseId(ordinal), name, args, ordinal, policy, invocationId }
   })
+  const headerSeq = sources[0]
+    ? sources.every((item) => item?.headerSeq === sources[0]?.headerSeq)
+      ? sources[0].headerSeq
+      : undefined
+    : t.lastHeaderSeq
   const rows: EventInput[] = [
     s.ev(
       'assistant/message',
       {
         content,
         stopReason: 'tool_use',
-        ...(announce !== true && t.lastHeaderSeq ? { requestSeq: t.lastHeaderSeq } : {}),
+        ...(announce !== true && headerSeq ? { requestSeq: headerSeq } : {}),
       },
       { origin: 'model' },
     ),
   ]
   // Where each call row lands, read off the rows as written: after the message, every call is a
   // call row and its link row, so call i is committed at the message's seq + 1 + 2i.
-  const offsets = plans.map((plan) => {
+  const offsets = plans.map((plan, i) => {
     const at = rows.length
-    rows.push(...toolCallRows(s, plan, { depth: 0, invocationId: plan.invocationId }))
+    rows.push(...toolCallRows(s, plan, { depth: 0, invocationId: plan.invocationId, source: sources[i] }))
     return at
   })
   const at = (assistantSeq: Seq, i: number) => (assistantSeq + (offsets[i] ?? 0)) as Seq
@@ -357,6 +375,7 @@ async function replay(
       throw new CoreError('E_RELATION', 'Invocation result is not a tool response')
     results[index] = cached as ToolResult
   }
+  let ran: ToolResult[] = []
   if (pending.length) {
     // The calls finish in the step that planned them (a result may not land in another step), so
     // no step is opened or closed here: the turn is only checked the way a new step would be.
@@ -365,13 +384,13 @@ async function replay(
     if (s.closingOrClosed || !op || op.control.status === 'cancel_requested')
       throw new CoreError('E_CLOSED', 'Loop operation was closed or cancelled')
     if (!s.turn) await s.rehydrateTurn(op)
-    const ran = await runPlanned(s, deps, pending, signal, single)
+    ran = await runPlanned(s, deps, pending, signal, single)
     for (const [k, item] of pending.entries()) {
       const result = ran[k]
       if (result) results[item.index] = result
     }
   }
-  return results
+  return bindBatchDelivery(results, [...results, ran])
 }
 
 /**
@@ -431,6 +450,7 @@ async function runPlanned(
   single: boolean,
 ): Promise<ToolResult[]> {
   const parked: EventInput[] = []
+  const checked: ToolResult[] = []
   const runOne = async (item: Planned, callSignal: AbortSignal) => {
     const result = await runPlannedTool(s, item.call, {
       signal: callSignal,
@@ -440,7 +460,9 @@ async function runPlanned(
       },
     })
     await deps.invocations.settle(item.invocationId, item.input, result)
-    return result
+    const readable = await deps.invocations.deliverTool(item.invocationId, result)
+    checked.push(readable)
+    return readable
   }
   const [only] = planned
   if (single && only) {
@@ -479,7 +501,7 @@ async function runPlanned(
   // Drain every sibling before closing the turn or surfacing a failure.
   if (parked.length) await deps.closeParked(parked)
   if (failed) throw failure
-  return [...results]
+  return bindBatchDelivery([...results], checked)
 }
 
 /** Only text and thinking blocks, as the assistant message row allows. */

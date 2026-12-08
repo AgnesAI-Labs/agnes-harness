@@ -40,3 +40,13 @@ export function providerPayloadImageError(
     return `The serialized provider request exceeds ${perRequest} images. Reduce images or start a new conversation.`
   return undefined
 }
+
+/** SDK payloads serialize binary Bedrock fields as Base64. */
+export function serializedPayloadBytes(payload: unknown) {
+  return Buffer.byteLength(
+    JSON.stringify(payload, (_key, value) =>
+      value instanceof Uint8Array ? Buffer.from(value).toString('base64') : value,
+    ),
+    'utf8',
+  )
+}

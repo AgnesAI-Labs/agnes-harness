@@ -68,6 +68,8 @@ export interface Provider {
       signal: AbortSignal
       toolNames: string[]
       retry?: false
+      /** Synchronous Core limit at the raw adapter boundary, before decoding or trace retention. */
+      checkPrivateDelta?: (stream: 'text_delta' | 'thinking_delta', delta: string) => void
       onPhysicalDispatch?: () => void
       /** An optional synchronous check runs on the same stack as dispatch, after all asynchronous admission. */
       beforePhysicalSend?: (

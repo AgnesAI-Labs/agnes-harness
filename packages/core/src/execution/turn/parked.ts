@@ -10,6 +10,7 @@ import {
   hasCompleteToolPolicyEnvelope,
   hasTrustedToolCallProvenance,
 } from '../../registry/tool-policy.js'
+import { usesLayeredAssembly } from '../../request/context-layers.js'
 import { domainDecisionEvents, domainDecisionSource } from '../../step/domain-decision.js'
 import type { SessionImpl } from '../../step/session.js'
 import { nestedOutcomeNote, nestedParentName } from './nested-note.js'
@@ -243,11 +244,15 @@ export async function continueParked(s: SessionImpl): Promise<'opened' | 'waitin
         }
     const turn = s.lastTurnNumber() + 1
     const events = [
-      s.ev('turn/start', {
-        turn,
-        trigger: 'approval-resume',
-        continues: { turn: call.turn, step: call.step, toolUseId: toolUseId, requestId },
-      }),
+      s.ev(
+        'turn/start',
+        {
+          turn,
+          trigger: 'approval-resume',
+          continues: { turn: call.turn, step: call.step, toolUseId: toolUseId, requestId },
+        },
+        usesLayeredAssembly(s) ? { sourceEventSeqs: [call.seq] } : {},
+      ),
       s.ev('step/start', { turn, step: 1 }),
     ]
     if (!allowed)
@@ -325,11 +330,15 @@ async function reopenAfterReconciliation(s: SessionImpl, snapshot: DecisionSnaps
   const turn = s.lastTurnNumber() + 1
   await s.transition(
     () => [
-      s.ev('turn/start', {
-        turn,
-        trigger: 'approval-resume',
-        continues: { turn: call.turn, step: call.step, toolUseId, requestId: snapshot.handle.id },
-      }),
+      s.ev(
+        'turn/start',
+        {
+          turn,
+          trigger: 'approval-resume',
+          continues: { turn: call.turn, step: call.step, toolUseId, requestId: snapshot.handle.id },
+        },
+        usesLayeredAssembly(s) ? { sourceEventSeqs: [call.seq] } : {},
+      ),
       ...domainDecisionEvents(s, snapshot, domainDecisionSource(s, 'unknown-outcome', toolUseId)),
       s.ev('user/message', {
         content: [

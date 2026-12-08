@@ -21,7 +21,7 @@ export type WireEvent =
 
 export type AdapterStreamOptions = Pick<
   Parameters<Provider['infer']>[1],
-  'beforePhysicalSend' | 'observeTerminal'
+  'beforePhysicalSend' | 'observeTerminal' | 'checkPrivateDelta'
 > & {
   /** Called before network I/O with the actual serialized body digest, never credentials. */
   reportSent?: (report: SentReport) => void

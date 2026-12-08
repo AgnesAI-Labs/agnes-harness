@@ -3,7 +3,7 @@ import type { Event } from '@agnes/core-common/types'
 import type { RequestBody } from '@agnes/protocol'
 import { describe, expect, it } from 'vitest'
 import { estimateTokens } from '../src/execution/model-tokens.js'
-import { requestComposition } from '../src/execution/request-composition.js'
+import { cacheReadTotals, requestComposition } from '../src/execution/request-composition.js'
 import { turnWaitSummary } from '../src/execution/turn-wait.js'
 import type { RequestMessage } from '../src/request/mint.js'
 
@@ -106,4 +106,69 @@ describe('request composition diagnostics', () => {
       ],
     })
   })
+})
+
+it('weights cache reads by tokens, counts retries, and preserves unknown billing', () => {
+  const row = (id: string, conditional: boolean, cachedRead: number | null, inputTotal: number) => ({
+    v: 1 as const,
+    session: 's',
+    lane: 'main',
+    turn: 1,
+    step: 1,
+    stage: 'assemble' as const,
+    ticketId: null,
+    requestHash: null,
+    attemptId: id,
+    sourceSeqs: [],
+    decision: 'physical-prefix',
+    prefixEpoch: 1,
+    generation: 0,
+    elapsedMs: null,
+    estimatedTokens: null,
+    reason: JSON.stringify({
+      sentHash: id,
+      provider: 'p',
+      account: 'a',
+      conditional,
+      cachedRead,
+      inputTotal,
+    }),
+  })
+  const discovery = row('discovery', false, 0, 100)
+  const hit = row('hit', true, 90, 100)
+  const warm = row('retry', true, 5, 10)
+  const fence = (id: string, phase = 'may_have_sent') => ({
+    ...row(id, false, null, 0),
+    decision: 'physical-attempt',
+    reason: JSON.stringify({ phase, sentHash: id }),
+  })
+  const mixed = cacheReadTotals([row('legacy', false, 0, 100), fence('new'), row('new', true, 100, 100)])
+  expect(mixed.all).toEqual({ attempts: 2, missing: 0, inputTotal: 200, cachedRead: 100, rate: null })
+  expect(mixed.legacyObserved).toMatchObject({ attempts: 1, rate: 0 })
+  const oldAssembly = { ...discovery, attemptId: null, step: 0, decision: 'auth-epoch' }
+  expect(cacheReadTotals([oldAssembly, fence('new'), row('new', true, 100, 100)])).toMatchObject({
+    all: { attempts: 1, missing: 0, inputTotal: 100, cachedRead: 100, rate: null },
+    coverage: 'observed-only',
+  })
+  const rates = cacheReadTotals([
+    fence('discovery'),
+    fence('hit'),
+    fence('retry'),
+    fence('denied'),
+    fence('denied', 'not_sent'),
+    discovery,
+    hit,
+    warm,
+    hit,
+  ])
+  expect(rates.all).toMatchObject({ attempts: 3, rate: 95 / 210 })
+  expect(rates.sameEpoch).toMatchObject({ attempts: 2, rate: 95 / 110 })
+  expect(cacheReadTotals([fence('hit'), hit, fence('missing')]).all).toMatchObject({
+    attempts: 2,
+    missing: 1,
+    rate: null,
+  })
+  expect(
+    cacheReadTotals([fence('hit'), hit, fence('missing'), row('missing', false, null, 100)]).all.rate,
+  ).toBeNull()
 })

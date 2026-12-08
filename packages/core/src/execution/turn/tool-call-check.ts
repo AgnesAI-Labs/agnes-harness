@@ -4,6 +4,7 @@ import {
   type ResolvedToolPolicyEnvelope,
   resolveValidatedToolCallPolicy,
 } from '../../registry/tool-policy.js'
+import { usesLayeredAssembly } from '../../request/context-layers.js'
 import type { SessionImpl } from '../../step/session.js'
 import { toolArgumentError } from '../../step/tool-args.js'
 import {
@@ -11,6 +12,7 @@ import {
   recordToolArgumentCheck,
   toolArgumentsDisabled,
 } from '../../step/tool-argument-recovery.js'
+import { checkAction } from './action-evidence.js'
 import { toolAvailability } from './tool-availability.js'
 import { discloseRefusedCall } from './tool-disclosure.js'
 
@@ -48,7 +50,7 @@ export function checkModelToolCall(
     }
   if (!offered.has(call.name)) {
     const availability = toolAvailability(s, call.name)
-    if (availability.status === 'deferred')
+    if (availability.status === 'deferred' && !usesLayeredAssembly(s))
       return {
         refusal: {
           code: 'TOOL_NOT_DISCLOSED',
@@ -64,7 +66,10 @@ export function checkModelToolCall(
   const check = recordToolArgumentCheck(s, def, toolArgumentError(def.parameters, call.args), toolUseId)
   if (check.error) return { refusal: { code: 'TOOL_ARGS_INVALID', text: check.error }, events: check.events }
   try {
-    return { policy: resolveValidatedToolCallPolicy(def, call.args as JsonValue), events: check.events }
+    const policy = resolveValidatedToolCallPolicy(def, call.args as JsonValue)
+    const rejected = checkAction(s, def, call.args, offered, policy.resolvedPolicy.isReadOnly)
+    if (rejected) return { refusal: { code: 'TOOL_POLICY_INVALID', text: rejected }, events: check.events }
+    return { policy, events: check.events }
   } catch (error) {
     return {
       refusal: {

@@ -4,6 +4,8 @@ import type { LoopContext } from '@agnes/extension-api'
 import type { LoopScope } from '../step/loop-deadline.js'
 import type { SessionImpl } from '../step/session.js'
 
+import { checkDelivery } from './delivery.js'
+
 const owners = new WeakMap<object, object>()
 /** Stable identity for session-owned caches; execution-owned state uses the scope token. */
 export const sessionIdentity = (session: object): object => owners.get(session) ?? session
@@ -111,6 +113,7 @@ export function sessionForLoop(
 /** Guard every callable port, including iterator advancement and returned child handles. */
 export function scopeLoopContext(ctx: LoopContext, scope: LoopScope): LoopContext {
   function result(value: unknown): unknown {
+    checkDelivery(value)
     if (value && typeof value === 'object' && Symbol.asyncIterator in value) {
       const source = value as AsyncIterable<unknown>
       return {
@@ -121,6 +124,7 @@ export function scopeLoopContext(ctx: LoopContext, scope: LoopScope): LoopContex
               scope.assertAlive()
               const next = await iterator.next()
               scope.assertAlive()
+              if (!next.done) checkDelivery(next.value)
               return next
             },
             return: (value?: unknown) => iterator.return?.(value) ?? Promise.resolve({ done: true, value }),

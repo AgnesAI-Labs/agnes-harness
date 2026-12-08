@@ -1923,7 +1923,10 @@ export class SessionImpl {
     const ctx = this.loopContext
     if (!ctx) throw new CoreError('E_RELATION', 'Loop context is missing')
     renewChildLifecycle(this)
-    const checkpoint = ctx.checkpoints.read() ?? this.loopDriver.checkpoint()
+    const fallback =
+      this.d.log.contextIdentity?.metadata.contextPipeline.assembly === 'layered'
+        ? null
+        : (ctx.checkpoints.read() ?? this.loopDriver.checkpoint())
     await this.loopDriver.dispose()
     this.ac = new AbortController()
     disposeLoopContext(ctx)
@@ -1932,6 +1935,11 @@ export class SessionImpl {
     this.effectReceipts.reset()
     const fresh = await createLoopContext(this, true)
     this.loopContext = fresh
+    const checkpoint =
+      fresh.checkpoints.read() ??
+      fallback ??
+      (this.d.loopFactory.checkpointMode === 'ledger' ? this.d.loopFactory.codec.encode(null) : null)
+    if (!checkpoint) throw new CoreError('E_ENVELOPE', 'Pinned loop checkpoint is unavailable.')
     this.loopDriver = await this.d.loopFactory.resume(fresh, checkpoint, this.ac.signal)
   }
 

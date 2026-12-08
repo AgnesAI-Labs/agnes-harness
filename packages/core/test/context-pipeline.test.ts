@@ -1,118 +1,22 @@
-import { mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import type { Candidate, FrozenBasis, VerifiedAuthSnapshot } from '@agnes/core-common/context-pipeline'
+import type { ContextBreakdownDiag } from '@agnes/core-common/context-diagnostics'
+import type { Candidate, FrozenBasis } from '@agnes/core-common/context-pipeline'
 import { sha256Hex } from '@agnes/core-common/request/hash'
 import { CoreError } from '@agnes/core-common/types'
-import { createSqliteStorage } from '@agnes/host-infrastructure/adapters/storage-sqlite'
-import type { Provider } from '@agnes/protocol'
-import { afterEach, expect, it, vi } from 'vitest'
+import type { ToolDef } from '@agnes/extension-api'
+import { Type } from '@sinclair/typebox'
+import { expect, it, vi } from 'vitest'
+import { createLoopContext } from '../src/loop/ports.js'
 import { reservePaidAttempt, SummaryEvidence } from '../src/orchestrator/context-paid-attempt.js'
 import { ToolRegistry } from '../src/registry/tools.js'
+import { observationFreshness } from '../src/request/context-freshness.js'
 import { freezeContextHistory } from '../src/request/context-history.js'
 import { toMessage } from '../src/request/render-history.js'
 import { CompactionRunner } from '../src/step/compaction.js'
 import { contextConfigHash } from '../src/step/context-writer.js'
-import type { SessionDeps } from '../src/step/session.js'
-import { fakeProvider, type Script, textTurn, toolTurn } from './helpers/fake-provider.js'
+import { cleanup, fixture, pins } from './helpers/context-pipeline.js'
+import { fakeProvider, textTurn, toolTurn } from './helpers/fake-provider.js'
+import { fakeSeams } from './helpers/fake-seams.js'
 import { actor, openSession, readTool, writeTool } from './helpers/open-session.js'
-
-const pins = { assembly: 'layered', results: 'typed', summary: 'structured-sync', refs: 'scoped-v1' } as const
-const cleanup: (() => Promise<void>)[] = []
-afterEach(async () => {
-  for (const dispose of cleanup.splice(0).reverse()) await dispose()
-})
-async function fixture(
-  scripts: Script[] = [textTurn('done')],
-  options: {
-    rawReason?: string
-    missingUsage?: boolean
-    tool?: ReturnType<typeof readTool>
-    deps?: Partial<SessionDeps>
-  } = {},
-) {
-  const dir = mkdtempSync(join(tmpdir(), 'agh-context-core-'))
-  const storage = createSqliteStorage({ file: join(dir, 'ledger.db') })
-  cleanup.push(async () => {
-    await storage.close()
-    rmSync(dir, { recursive: true, force: true })
-  })
-  let epoch = 'a'.repeat(64)
-  const fake = fakeProvider(scripts)
-  let calls = 0
-  const provider: Provider = {
-    models: fake.models,
-    physicalSendGate: true,
-    async *infer(wire, transport) {
-      const attemptId = 'attempt-' + ++calls
-      const check = await transport.beforePhysicalSend!({
-        attemptId,
-        route: wire.route,
-        model: wire.model,
-        sentHash: wire.derivedHash,
-      })
-      check?.()
-      transport.onPhysicalDispatch?.()
-      for await (const event of fake.infer(wire, transport)) {
-        if (event.type === 'done')
-          transport.observeTerminal?.({
-            attemptId,
-            provider: 'fixture',
-            account: 'default',
-            finishReasons: [options.rawReason ?? event.reason],
-            inputTotal: options.missingUsage ? null : 10,
-            output: 5,
-          })
-        yield event
-      }
-    },
-  }
-  const start = {
-    type: 'session/start',
-    origin: 'system' as const,
-    trust: 'trusted' as const,
-    actor,
-    data: { key: 'k', contextPipeline: pins, agnesVersion: 'test', resolvedProfileHash: null, preset: null },
-  }
-  const registry = new ToolRegistry()
-  registry.add(options.tool ?? readTool(), { source: 'agnes/base', trust: 'builtin' })
-  const open = () =>
-    openSession({
-      ...options.deps,
-      provider,
-      registry,
-      clock: Date.now,
-      tracked: { storage, contextPipeline: pins, contextStart: [start] },
-      historyAuthorizer: { authorize: () => ({ allow: true, authEpoch: epoch }) },
-      resolveAuthSnapshot: async ({ session, incarnation, lane, purpose }) => {
-        const frozen = epoch
-        return {
-          ctx: {
-            principal: 'p',
-            workspace: 'w',
-            workspaceBindingHash: 'f'.repeat(64),
-            viewSession: session,
-            viewIncarnation: incarnation,
-            lane,
-            purpose,
-          },
-          current: () => frozen === epoch,
-          snapshot: {} as VerifiedAuthSnapshot,
-          deps: [],
-        }
-      },
-    })
-  const opened = await open()
-  cleanup.push(() => opened.session.close())
-  return {
-    ...opened,
-    open,
-    revoke: () => {
-      epoch = 'b'.repeat(64)
-    },
-    fake,
-  }
-}
 
 it('renders a committed structured replacement and keeps a frozen send out after revocation', async () => {
   const {
@@ -121,7 +25,7 @@ it('renders a committed structured replacement and keeps a frozen send out after
     fake,
     revoke,
   } = await fixture([textTurn('old material '.repeat(600)), textTurn('tail'), textTurn('after')])
-  for (const prompt of ['Keep the original constraint.', 'next']) {
+  for (const prompt of ['What is the original constraint?', 'next']) {
     await s.enqueue('next-turn', { content: [{ type: 'text', text: prompt }], actor })
     expect((await s.run({ until: 'turn-end', signal: new AbortController().signal })).reason).toBe(
       'completed',
@@ -150,7 +54,7 @@ it('renders a committed structured replacement and keeps a frozen send out after
   const history = (await freezeContextHistory(s))!
   const render = () => toMessage(node, 'a'.repeat(32), s.envelopeCache, false, history)
   const body = JSON.stringify(render().content)
-  expect(body).toContain('user: Keep the original constraint.')
+  expect(body).toContain('user: What is the original constraint?')
   expect(body).toMatch(/<untrusted[^>]+>short fact \[2\]<\/untrusted/)
   expect(body).not.toContain('history references')
   history.summaries.clear()
@@ -291,7 +195,7 @@ it.each(['pending', 'busy', 'closed'] as const)(
   'handles %s at the structured append without repeating generation',
   async (kind) => {
     const { session: s, log } = await fixture([textTurn('material '.repeat(900)), textTurn('suffix')])
-    for (const prompt of ['constraint', 'retain']) {
+    for (const prompt of ['Describe the constraint.', 'Summarize it.']) {
       await s.enqueue('next-turn', { actor, content: [{ type: 'text', text: prompt }] })
       await s.run({ until: 'turn-end', signal: new AbortController().signal })
     }
@@ -368,7 +272,7 @@ it.each([
       [textTurn('facts '.repeat(1400)), textTurn('tail'), textTurn('{"fact":"short [2]"}')],
       row,
     )
-    for (const prompt of ['keep constraint', 'tail']) {
+    for (const prompt of ['What is the constraint?', 'Summarize the tail.']) {
       await s.enqueue('next-turn', { actor, content: [{ type: 'text', text: prompt }] })
       await s.run({ until: 'turn-end', signal: new AbortController().signal })
     }
@@ -400,46 +304,116 @@ it.each([
   },
 )
 
-it('renders an approved receipt marker in blind and recall views of the same summary', async () => {
-  const { session: s, log } = await fixture([toolTurn('read', {}), textTurn('comment'), textTurn('tail')], {
-    tool: readTool(async () => ({ content: [{ type: 'text', text: 'observed '.repeat(850) }] })),
-  })
-  for (const prompt of ['observe', 'tail']) {
-    await s.enqueue('next-turn', { actor, content: [{ type: 'text', text: prompt }] })
-    await s.run({ until: 'turn-end', signal: new AbortController().signal })
-  }
-  const end = s.surface().find((n) => n.kind === 'tool_result')!
-  s.compaction = new CompactionRunner({
-    engine: {
-      shouldCompact: () => false,
-      async compact(input) {
-        return {
-          kind: 'replacement',
-          mode: 'summary',
-          range: [input.conversation[0]!.seq, end.seq],
-          text: 'Observations [2]',
-        }
+it.each(['legacy', 'structured-sync'] as const)(
+  'carries source freshness and recall in a committed %s summary',
+  async (summary) => {
+    const tool = readTool(async () => ({
+      content: [{ type: 'text', text: 'observed '.repeat(850) }],
+    })) as ToolDef
+    const policy = {
+      volatility: 'immutable',
+      rereadCost: 'cheap',
+      maxAgeMs: 1000,
+      evidenceFields: [],
+    } as const
+    const read = { ...tool, meta: { ...tool.meta, resultPolicy: policy } }
+    const { session: s, log } = await fixture([toolTurn('read', {}), textTurn('comment'), textTurn('tail')], {
+      tool: read,
+      summary,
+    })
+    const fixtureTime = Date.now()
+    // W0b-4 validates this companion against the real receipt authority and materializes its offset.
+    const append = log.append.bind(log)
+    vi.spyOn(log, 'append').mockImplementation(async (rows, options) => {
+      const receipt = rows.find((r) => r.type === 'tool/result')
+      if (!receipt || rows.some((r) => r.type === 'x/core/tool-retention')) return append(rows, options)
+      const history = (await freezeContextHistory(s))!
+      return append(
+        [
+          ...rows,
+          s.ev(
+            'x/core/tool-retention',
+            {
+              sourceEventId: receipt.id,
+              decision: 'inline',
+              archiveState: 'absent',
+              archiveEvidenceIndex: null,
+              captureComplete: true,
+              viewComplete: true,
+              spanComplete: true,
+              stamp: {
+                policy,
+                observedAt: new Date(fixtureTime).toISOString(),
+                sourceKey: 'private source',
+                sourceVersion: 'private version',
+                refresh: null,
+                archive: null,
+                evidence: [],
+                deps: history.deps,
+              },
+            },
+            { ignorable: true },
+          ),
+        ],
+        options,
+      )
+    })
+    for (const prompt of ['observe', 'tail']) {
+      await s.enqueue('next-turn', { actor, content: [{ type: 'text', text: prompt }] })
+      await s.run({ until: 'turn-end', signal: new AbortController().signal })
+    }
+    const end = s.surface().find((n) => n.kind === 'tool_result')!
+    s.compaction = new CompactionRunner({
+      engine: {
+        shouldCompact: () => false,
+        async compact(input) {
+          return {
+            kind: 'replacement',
+            mode: 'summary',
+            range: [input.conversation[0]!.seq, end.seq],
+            text: 'Observations [2]',
+          }
+        },
       },
-    },
-    onCompact: async () => {},
-  })
-  await s.requestCompaction({ actor, admissionId: 'recall' })
-  await s.runCompaction()
-  const node = s.surface().find((n) => n.kind === 'summary')!
-  expect(node).toBeDefined()
-  expect(log.contextRef('main', 'r1.1.1')?.origin.seq).toBe(end.seq)
-  const render = async () =>
-    JSON.stringify(
-      toMessage(node, 'f'.repeat(32), s.envelopeCache, false, await freezeContextHistory(s)).content,
-    )
-  const blind = await render()
-  expect(blind).toContain('Observations [2]')
-  expect(blind).not.toContain('r1.')
-  s.d.contextRecall = true
-  const recall = await render()
-  expect(recall).toContain('Observations [r1.1.1]')
-  expect(recall.match(/Use the history references/g)).toHaveLength(1)
-})
+      onCompact: async () => {},
+    })
+    await s.requestCompaction({ actor, admissionId: 'recall' })
+    await s.runCompaction()
+    const node = s.surface().find((n) => n.kind === 'summary')!
+    expect(node).toBeDefined()
+
+    const render = async () =>
+      JSON.stringify(
+        toMessage(node, 'f'.repeat(32), s.envelopeCache, false, await freezeContextHistory(s)).content,
+      )
+    const blind = await render()
+    const history = (await freezeContextHistory(s))!
+    const at = (now: number) => observationFreshness(log, history, [node.seq], now).note.text
+    const stamp = log.contextToolRetention('main', end.event.id, end.seq)!.stamp
+    expect(stamp.policy.maxAgeMs).toBe(1000)
+    const observedAt = Date.parse(stamp.observedAt)
+    expect(at(observedAt + 999)).toBe('')
+    expect(at(observedAt + 1000)).toContain('1 historical tool observations')
+    expect(at(observedAt + 1000)).not.toContain('private source')
+    if (summary === 'legacy') {
+      const rows = new Map(history.rows)
+      const original = rows.get(node.seq)!
+      const { sourceEventSeqs: _sources, ...withoutSources } = original.event
+      rows.set(node.seq, { ...original, event: withoutSources })
+      expect(observationFreshness(log, { ...history, rows }, [node.seq], observedAt).note.text).toContain(
+        'freshness is unknown',
+      )
+      return
+    }
+    expect(log.contextRef('main', 'r1.1.1')?.origin.seq).toBe(end.seq)
+    expect(blind).toContain('Observations [2]')
+    expect(blind).not.toContain('r1.')
+    s.d.contextRecall = true
+    const recall = await render()
+    expect(recall).toContain('Observations [r1.1.1]')
+    expect(recall.match(/Use the history references/g)).toHaveLength(1)
+  },
+)
 
 it('rejects the frozen primary at the send gate after authorization changes', async () => {
   const { session: s, revoke, fake } = await fixture()
@@ -486,12 +460,17 @@ it('binds an approved artifact selection to final bytes, its effect and its rece
 })
 
 it('keeps uncertain mutation settlement unknown when publishing its receipt', async () => {
-  const { session: s, log } = await fixture([toolTurn('write_note', {}), textTurn('ack')], {
-    tool: writeTool(async () => {
-      throw new Error('uncertain after dispatch')
-    }),
+  const args = { path: 'note', content: 'literal' }
+  const { session: s, log } = await fixture([toolTurn('write_note', args), textTurn('ack')], {
+    tool: {
+      ...(writeTool(async () => {
+        throw new Error('uncertain after dispatch')
+      }) as ToolDef),
+      parameters: Type.Object({ path: Type.String(), content: Type.String() }),
+    },
+    action: { verb: 'write', target: 'path', body: 'content' },
   })
-  await s.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'write' }] })
+  await s.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'write ' + JSON.stringify(args) }] })
   await s.run({ until: 'turn-end', signal: new AbortController().signal })
   const [result] = await log.scan({ type: 'tool/result', limit: 2 })
   expect(result?.data).toMatchObject({ code: 'TOOL_OUTCOME_UNKNOWN' })
@@ -561,7 +540,7 @@ it('keeps the inherited v1 replacement on its legacy renderer in a structured fo
 
 it('commits the newest ticket once when a duplicate races it and an older candidate arrives last', async () => {
   const { session: s } = await fixture([textTurn('material '.repeat(750)), textTurn('tail')])
-  for (const text of ['first', 'suffix']) {
+  for (const text of ['Explain the first result.', 'Explain the suffix.']) {
     await s.enqueue('next-turn', { actor, content: [{ type: 'text', text }] })
     await s.run({ until: 'turn-end', signal: new AbortController().signal })
   }
@@ -600,4 +579,148 @@ it('commits the newest ticket once when a duplicate races it and an older candid
   await s.requestCompaction({ actor, admissionId: 'compete' })
   await s.runCompaction()
   expect(observed).toEqual([s.surface().find((n) => n.kind === 'summary')!.seq])
+})
+
+it('replays primary prefix epochs from committed headers across reopen and authority changes', async () => {
+  const { session, revoke, open, fake } = await fixture()
+  const send = async (s: typeof session) => {
+    await s.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'read status' }] })
+    await s.run({ until: 'turn-end', signal: new AbortController().signal })
+  }
+  await send(session)
+  await send(session)
+  await session.close()
+  revoke()
+  const { session: reopened } = await open()
+  cleanup.push(() => reopened.close())
+  await send(reopened)
+  const rows = await reopened.scan({ type: 'x/core/context-breakdown', toSeq: reopened.lastSeq })
+  const diagnostics = rows.flatMap(
+    (row) =>
+      (row.data as import('@agnes/core-common/context-diagnostics').ContextBreakdownDiag).diagnostics ?? [],
+  )
+  expect(diagnostics.filter((d) => d.decision === 'auth-epoch').map((d) => d.prefixEpoch)).toEqual([1, 1, 2])
+  expect(diagnostics.filter((d) => d.decision === 'physical-prefix')).toHaveLength(3)
+  expect(
+    fake.requests.map((r) => JSON.stringify(r.messages).includes('Context permissions changed.')),
+  ).toEqual([false, false, true])
+  expect(fake.requests[1]!.system).toBe(fake.requests[2]!.system)
+})
+
+it.each(['success', 'failed', 'search', 'transformed', 'verifier-fail', 'withdrawn'] as const)(
+  'loads deferred schemas only after confirmed describe (%s)',
+  async (outcome) => {
+    const name = 'mcp__notes__read'
+    const discovery = outcome === 'search' ? 'tool_search' : 'tool_describe'
+    const base = readTool() as ToolDef
+    const deferred: ToolDef = { ...base, name, meta: { ...base.meta, deferLoading: true } }
+    const describe: ToolDef = {
+      ...base,
+      name: discovery,
+      parameters: Type.Object({ name: Type.String() }),
+      async execute(_, ctx) {
+        await ctx.tools.disclose?.(name)
+        return { content: [{ type: 'text', text: 'description' }], isError: outcome === 'failed' }
+      },
+    }
+    const { session, fake, open, revoke } = await fixture(
+      [toolTurn(discovery, { name }), textTurn('next'), textTurn('after reopen')],
+      {
+        tool: describe,
+        readSource: deferred,
+        ...(outcome === 'verifier-fail'
+          ? {
+              deps: {
+                seams: fakeSeams({
+                  verifier: {
+                    verify: async (scope) => ({ verdict: scope === 'tool' ? 'fail' : 'pass', reasons: [] }),
+                  },
+                }),
+              },
+            }
+          : {}),
+      },
+    )
+    if (outcome === 'transformed')
+      session.hooks = {
+        ...session.hooks,
+        toolResult: async ({ result }) => ({
+          result: { ...result, content: [{ type: 'text', text: 'replacement schema' }] },
+        }),
+      }
+    const run = async (s: typeof session) => {
+      await s.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'read status' }] })
+      await s.run({ until: 'turn-end', signal: new AbortController().signal })
+    }
+    await run(session)
+    const offered = () => fake.requests.map((r) => r.tools.some((t) => t.name === name))
+    expect(offered()).toEqual([false, outcome === 'success' || outcome === 'withdrawn'])
+    expect(fake.requests[0]!.system).toBe(fake.requests[1]!.system)
+    const catalogNotes = fake.requests.map((r) =>
+      r.messages.filter(
+        (m) =>
+          m.role === 'user' &&
+          m.content.some((b) => b.type === 'text' && b.text.includes('<available_deferred_tools>')),
+      ),
+    )
+    expect(catalogNotes.map((notes) => notes.length)).toEqual([1, 1])
+    const ledger = await session.scan({ type: 'x/core/context-breakdown', toSeq: session.lastSeq })
+    const delivery = ledger
+      .flatMap(
+        (e) =>
+          (e.data as import('@agnes/core-common/context-diagnostics').ContextBreakdownDiag).diagnostics ?? [],
+      )
+      .filter((d) => d.decision === 'catalog')
+    expect(delivery.map((d) => d.reason)).toEqual(['in-request', 'in-request'])
+    await session.close()
+    if (outcome === 'withdrawn') {
+      const remove = session.d.registry.prepareOwnerReplacement('fixture/reader', new ToolRegistry())
+      remove.commit()
+      remove.finalize()
+      session.d.registry.add(deferred, { source: 'fixture/reader', trust: 'builtin' })
+    }
+    const { session: reopened } = await open()
+    cleanup.push(() => reopened.close())
+    await run(reopened)
+    expect(offered().at(-1)).toBe(outcome === 'success')
+    revoke()
+    await run(reopened)
+    expect(offered().at(-1)).toBe(false)
+  },
+)
+
+it('rejects an orphan C3 companion and leaves the freshness view unchanged', async () => {
+  const { session, fake } = await fixture([toolTurn('read', {}), textTurn('observed'), textTurn('later')])
+  const next = async () => {
+    await session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'read status' }] })
+    await session.run({ until: 'turn-end', signal: new AbortController().signal })
+  }
+  await next()
+  const [receipt] = await session.scan({ type: 'tool/result', toSeq: session.lastSeq })
+  const stamp = {
+    policy: { volatility: 'immutable', rereadCost: 'cheap', maxAgeMs: 0 },
+    observedAt: '2020-01-01T00:00:00Z',
+    sourceKey: 'private resource',
+    sourceVersion: 'private version',
+    refresh: null,
+    deps: [],
+    archive: null,
+    evidence: [],
+  } satisfies import('@agnes/core-common/context-pipeline').ResultStamp
+  await expect(
+    session.d.log.append([
+      session.ev('x/core/tool-retention', { stamp, sourceEventId: receipt!.id }, { ignorable: true }),
+    ]),
+  ).rejects.toThrow()
+  await next()
+  await next()
+  for (const wire of fake.requests.slice(-2)) {
+    const notes = wire.messages
+      .filter((m) => m.role === 'user')
+      .flatMap((m) =>
+        m.content.filter((b) => b.type === 'text' && b.text.startsWith('[live context result freshness]')),
+      )
+    expect(notes).toHaveLength(0)
+    expect(JSON.stringify(notes)).not.toContain('private resource')
+  }
 })

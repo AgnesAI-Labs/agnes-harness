@@ -1,8 +1,12 @@
+import { toolDescribeTool, toolSearchTool } from '@agnes/base'
 import { presetDefaults, ToolRegistry } from '@agnes/core'
-import { actor, fakeProvider, openSession, textTurn, toolTurn } from '@agnes/core/testkit'
+import { actor, fakeProvider, fakeSeams, openSession, textTurn, toolTurn } from '@agnes/core/testkit'
 import type { ToolContext } from '@agnes/extension-api'
+import { Type } from '@sinclair/typebox'
 import { expect, it, vi } from 'vitest'
 import { createBridge } from '../src/extensions/code-mode/bridge.js'
+import { createRunCodeTool } from '../src/index.js'
+import { layeredSession } from './fixtures/layered-session.js'
 import { tool } from './fixtures/sdk.js'
 
 it('returns a nested tool structured result through the real core re-entry path', async () => {
@@ -156,3 +160,235 @@ it('records each nested call with its outcome and read-only flag', async () => {
     { name: 'mystery', status: 'ok', readOnly: false },
   ])
 })
+
+it('binds code-mode reentry to the offered Base discovery result and the live MCP registration', async () => {
+  const name = 'mcp__notes__read'
+  const registry = new ToolRegistry()
+  const owner = { source: 'fixture/catalog', trust: 'builtin' as const }
+  const index = { get: () => undefined, search: () => [], discoverySources: () => [] }
+  registry.add(toolSearchTool(index), owner)
+  registry.add(toolDescribeTool(index), owner)
+  const probe = tool('bridge_probe')
+  const replies: unknown[] = []
+  probe.execute = async (_, ctx) => {
+    replies.push(await createBridge(ctx)(invokeFrame(1, name)))
+    return { content: [] }
+  }
+  registry.add(probe, owner)
+  let runs = 0
+  const target = tool(name, Type.Object({}), true)
+  target.meta.deferLoading = 'auto'
+  target.modelParameters = Type.Object({
+    selector: Type.Optional(Type.String({ description: 'x'.repeat(17000) })),
+  })
+  target.execute = async () => {
+    runs++
+    return { content: [], structured: { observed: true } }
+  }
+  const probeTurn = toolTurn(probe.name, {})
+  const end = textTurn('done')
+  const describe = toolTurn('tool_describe', { name: 'read' })
+  const fake = fakeProvider([
+    end,
+    toolTurn('tool_search', { query: 'notes' }),
+    probeTurn,
+    describe,
+    probeTurn,
+    end,
+    probeTurn,
+    end,
+    describe,
+    probeTurn,
+    end,
+    probeTurn,
+    end,
+  ])
+  const { session, close } = await layeredSession({
+    registry,
+    provider: {
+      models: fake.models,
+      physicalSendGate: true,
+      async *infer(req, opts) {
+        const check = await opts.beforePhysicalSend!({
+          attemptId: crypto.randomUUID(),
+          route: req.route,
+          model: req.model,
+          sentHash: req.derivedHash,
+        })
+        check?.()
+        opts.onPhysicalDispatch?.()
+        yield* fake.infer(req, opts)
+      },
+    },
+  })
+  const run = async () => {
+    await session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'read status' }] })
+    await session.run({ until: 'turn-end', signal: new AbortController().signal })
+  }
+  try {
+    await run()
+    const remove = registry.add(target, owner)
+    await run()
+    expect(replies).toMatchObject([{ error: {} }, { result: { observed: true } }])
+    expect(runs).toBe(1)
+    expect(JSON.stringify(fake.requests[2]!.messages)).toContain('Deferred in this request')
+    const original = registry.resolve(name)!.definitionFingerprint
+    remove()
+    const replace = registry.add(target, owner)
+    await run()
+    expect(replies.at(-1)).toMatchObject({ error: {} })
+    await run()
+    expect(runs).toBe(2)
+    replace()
+    registry.add(
+      {
+        ...target,
+        modelParameters: Type.Object({
+          newSelector: Type.Optional(Type.String({ description: 'y'.repeat(17000) })),
+        }),
+      },
+      owner,
+    )
+    expect(registry.resolve(name)!.definitionFingerprint).toBe(original)
+    await run()
+    expect(replies.at(-1)).toMatchObject({ error: {} })
+    expect(runs).toBe(2)
+    expect(fake.requests.map((r) => r.tools.some((t) => t.name === name))).toEqual([
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      false,
+      false,
+      false,
+      true,
+      true,
+      false,
+      false,
+    ])
+  } finally {
+    await close()
+  }
+})
+
+it.each(['inline', 'resumed'] as const)(
+  'executes a run_code cell with %s approval and its request-scoped helpers',
+  async (approval) => {
+    const registry = new ToolRegistry()
+    const owner = { source: 'agnes/code-mode', trust: 'builtin' as const }
+    const replies: unknown[] = []
+    const runCode = createRunCodeTool({
+      language: 'typescript',
+      acquire: async () => ({
+        language: 'typescript',
+        state: 'stateless',
+        isolation: 'process',
+        start: async () => {},
+        shutdown: async () => {},
+        interrupt: async () => {},
+        kill: async () => {},
+        probe: async () => ({ ok: true, version: 'fixture' }),
+        run: async ({ bindings }) => {
+          replies.push(
+            await bindings(invokeFrame(1, 'allowed_read')),
+            await bindings(invokeFrame(2, 'deferred_read')),
+          )
+          if (approval === 'inline' && replies.length === 2) {
+            const frame = invokeFrame(3, 'tool_describe')
+            const result = await bindings({
+              ...frame,
+              params: { name: 'tool_describe', args: { name: 'deferred_read' } },
+            })
+            expect(result).toHaveProperty('result')
+          }
+          return { status: 'ok', stdout: '', stderr: '', durationMs: 1, subcalls: 2 }
+        },
+      }),
+      bridge: (ctx) => createBridge(ctx, { toolsOnly: true }),
+      limits: () => ({ language: 'typescript', wallMs: 1000, maxOutputChars: 4096, maxParallelSubCalls: 2 }),
+    })
+    registry.add(runCode, owner)
+    registry.add(toolDescribeTool({ get: () => undefined, search: () => [] }), owner)
+    for (const name of ['allowed_read', 'deferred_read'])
+      registry.add(
+        {
+          ...tool(name, Type.Object({}), name === 'deferred_read'),
+          execute: async () => ({ content: [], structured: { read: true } }),
+        },
+        owner,
+      )
+    const cell = toolTurn('run_code', { code: 'inspect()' })
+    const fake = fakeProvider([
+      cell,
+      ...(approval === 'inline' ? [cell] : []),
+      textTurn('ok'),
+      cell,
+      textTurn('ok'),
+    ])
+    const preset = presetDefaults()
+    preset.disclosure = 'code'
+    const approved: string[] = []
+    const { session, close } = await layeredSession({
+      registry,
+      preset,
+      seams: fakeSeams({
+        approval: {
+          ask: async (request) => {
+            if (request.tool) approved.push(request.tool.name)
+            if (approval === 'resumed') return { verdict: 'unavailable', reason: 'no-handler' }
+            return { verdict: 'allowed-once', answeredBy: actor }
+          },
+        },
+      }),
+      provider: {
+        models: fake.models,
+        physicalSendGate: true,
+        async *infer(req, opts) {
+          const check = await opts.beforePhysicalSend!({
+            attemptId: crypto.randomUUID(),
+            model: req.model,
+            route: req.route,
+            sentHash: req.derivedHash,
+          })
+          check?.()
+          opts.onPhysicalDispatch?.()
+          yield* fake.infer(req, opts)
+        },
+      },
+    })
+    try {
+      await session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'Read status' }] })
+      const run = () => session.run({ until: 'turn-end', signal: new AbortController().signal })
+      const first = await run()
+      if (approval === 'resumed') {
+        expect(first.reason).toBe('parked')
+        expect(replies).toEqual([])
+        const [pending] = await session.decisions.list()
+        await session.decisions.answer(
+          {
+            handle: pending!.handle,
+            revision: 1,
+            commandId: 'approve-cell',
+            response: { option: 'allowed-once', value: null },
+          },
+          { actor, category: 'human', authorize: () => {} },
+        )
+        await run()
+      }
+      expect(approved).toContain('run_code')
+      expect(fake.requests[0]?.tools.map((t) => t.name)).toEqual(['run_code'])
+      expect(replies.slice(0, 2)).toMatchObject([{ result: { read: true } }, { error: {} }])
+      if (approval === 'inline') {
+        expect(replies.slice(2)).toMatchObject([{ result: { read: true } }, { result: { read: true } }])
+        await session.setToolFilter({ deny: ['deferred_read'] })
+        await session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'Read status' }] })
+        await run()
+        expect(replies.slice(4)).toMatchObject([{ result: { read: true } }, { error: {} }])
+      }
+    } finally {
+      await close()
+    }
+  },
+)

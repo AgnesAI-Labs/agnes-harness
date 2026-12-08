@@ -9,7 +9,7 @@ import {
   type ToolMeta,
 } from '@agnes/extension-api'
 import { sanitize } from '../request/derive.js'
-import { prepareToolSchema } from '../request/tool-schema.js'
+import { modelToolSchema, prepareToolSchema } from '../request/tool-schema.js'
 
 export type TrustTier = 'builtin' | 'trusted'
 export type ExecutionDomain = 'workspace' | 'host-computer-use'
@@ -20,7 +20,22 @@ export type ToolExecutionBinding = Readonly<{
   snapshotId: string
   configDigest: string
 }>
+/** Host adapter for a literal write. Receipt paths address the tool's structured business result. */
+export type ActionRoles = Readonly<{
+  /** Host attests that this adapter implements the physical ActionDispatch contract. */
+  physicalReceiver?: true
+  verb: string
+  target: string
+  body: string
+  receipt?: Readonly<{
+    target: string
+    body: string
+    state?: Readonly<{ field: string; equals: string | boolean }>
+  }>
+  readSource?: Readonly<{ tool: string; argument: string; resource: string; body: string; complete: string }>
+}>
 export type ToolSource = {
+  action?: ActionRoles
   source: string
   /** Canonical installed row identity supplied only by Host assembly, distinct from internal owner. */
   pluginRowId?: string
@@ -52,6 +67,7 @@ export type RegisteredTool = ToolDef & {
   packageVersion?: string
   executionDomain: ExecutionDomain
   definitionFingerprint: string
+  disclosureIssue?: string | undefined
   executionBinding?: ToolExecutionBinding | undefined
 }
 export type RegistrySnapshot = {
@@ -67,6 +83,8 @@ export type RegistrySnapshot = {
  * request records the snapshot it was built from rather than reading the table twice.
  */
 export class ToolRegistry {
+  readonly #issuer = crypto.randomUUID()
+  #issue = 0
   readonly #table = new OwnedRegistryTable<RegisteredTool>(true)
 
   get size(): number {
@@ -83,7 +101,7 @@ export class ToolRegistry {
     // metadata must not be able to answer validation, fingerprinting and ownership with different
     // values during one registration.
     const input = { ...def } as ToolDef
-    const registeredSource = Object.freeze({ ...meta }) as ToolSource
+    const source = { ...meta }
     const materializedMeta = materializeToolMeta(input.meta)
     const candidateDefinition: ToolDef = {
       ...input,
@@ -93,6 +111,10 @@ export class ToolRegistry {
         : { modelParameters: cloneFrozenSchema(input.modelParameters) }),
       meta: materializedMeta as ToolMeta,
     }
+    const registeredSource = Object.freeze({
+      ...source,
+      ...(source.action ? { action: freezeActionRoles(source.action, candidateDefinition) } : {}),
+    })
     // The author-facing package owns what "well formed" means: the name grammar, required safety
     // keys, the replay and requiresApproval enums, the per-key costHint shape and the four
     // booleans. Re-stating any of it here would let a tool that fails the author-facing check still
@@ -131,6 +153,7 @@ export class ToolRegistry {
       source: Object.freeze({
         source: registeredSource.source,
         trust: registeredSource.trust,
+        ...(registeredSource.action ? { action: registeredSource.action } : {}),
         ...(registeredSource.pluginRowId ? { pluginRowId: registeredSource.pluginRowId } : {}),
         ...(registeredSource.sideCall === true ? { sideCall: true as const } : {}),
       }),
@@ -142,13 +165,22 @@ export class ToolRegistry {
         : { packageVersion: registeredSource.packageVersion }),
       executionDomain,
       definitionFingerprint,
+      disclosureIssue: this.#issuer + '/' + ++this.#issue,
       // Explicitly overwrite a same-named property smuggled into a plugin's ToolDef.
       executionBinding: registeredSource.executionBinding
         ? Object.freeze({ ...registeredSource.executionBinding })
         : undefined,
     })
     prepareToolSchema(entry)
-    return this.#table.add(registeredSource.source, registeredDefinition.name, entry)
+    const dispose = this.#table.add(registeredSource.source, registeredDefinition.name, entry)
+    return dispose
+  }
+
+  /** Publish the owner's immutable registration, including its issuance and execution lease. */
+  copyRegistration(source: ToolRegistry, name: string) {
+    const entry = source.resolve(name)
+    if (!entry) throw new CoreError('E_RELATION', 'Tool registration was withdrawn')
+    return this.#table.add(entry.source.source, name, entry)
   }
 
   prepareOwnerReplacement(owner: string, candidate: ToolRegistry) {
@@ -201,8 +233,14 @@ export const AUTO_DEFER_MAX_TOOLS = 15
 export const AUTO_DEFER_MAX_TOKENS = 4000
 
 /** Estimated schema size of one tool as the model would receive it. */
-function schemaTokens(def: ToolDef): number {
-  return estimateTokens(def.name + def.description + JSON.stringify(def.parameters))
+const estimates = new WeakMap<object, number>()
+function schemaTokens(def: ToolDef, modelProjection: boolean): number {
+  const schema = modelProjection ? modelToolSchema(def) : def
+  const cached = estimates.get(schema)
+  if (cached !== undefined) return cached
+  const size = estimateTokens(schema.name + schema.description + JSON.stringify(schema.parameters))
+  if (Object.isFrozen(schema)) estimates.set(schema, size)
+  return size
 }
 
 /**
@@ -213,12 +251,13 @@ function schemaTokens(def: ToolDef): number {
  * One shared decision keeps the cached request prefix stable until the auto set
  * itself changes. A tool loaded by `tool_describe` stays loaded through core's disclosure record.
  */
-export function resolveAutoDeferral<T extends ToolDef>(defs: readonly T[]): T[] {
-  const auto = defs.filter((def) => def.meta.deferLoading === 'auto')
+const autoDecisions = new WeakSet<ToolDef>()
+export function resolveAutoDeferral<T extends ToolDef>(defs: readonly T[], modelProjection = false): T[] {
+  const auto = defs.filter((def) => def.meta.deferLoading === 'auto' || autoDecisions.has(def))
   if (auto.length === 0) return [...defs]
   const counted = auto.filter((def) => def.meta.modelVisible !== false)
   let tokens = 0
-  for (const def of counted) tokens += schemaTokens(def)
+  for (const def of counted) tokens += schemaTokens(def, modelProjection)
   // Auto is a payload optimization, not permission to hide capabilities in a distribution
   // without a reachable discovery path. Explicit author choices remain untouched.
   const discoveryReady = ['tool_search', 'tool_describe'].every((name) =>
@@ -232,11 +271,13 @@ export function resolveAutoDeferral<T extends ToolDef>(defs: readonly T[]): T[] 
     ),
   )
   const defer = discoveryReady && (counted.length > AUTO_DEFER_MAX_TOOLS || tokens > AUTO_DEFER_MAX_TOKENS)
-  return defs.map((def) =>
-    def.meta.deferLoading === 'auto'
-      ? { ...def, meta: Object.freeze({ ...def.meta, deferLoading: defer }) }
-      : def,
-  )
+  const selected = new Set(auto)
+  return defs.map((def) => {
+    if (!selected.has(def) || def.meta.deferLoading === defer) return def
+    const projected = { ...def, meta: Object.freeze({ ...def.meta, deferLoading: defer }) }
+    autoDecisions.add(projected)
+    return projected
+  })
 }
 
 function materializeToolMeta(value: unknown): unknown {
@@ -431,4 +472,55 @@ export function fingerprintToolDefinition(def: ToolDef, meta: ToolSource): strin
       },
     }),
   )
+}
+
+function freezeActionRoles(input: ActionRoles, def: ToolDef): ActionRoles {
+  const { verb, target, body, receipt, readSource, physicalReceiver } = structuredClone(input)
+  const field = (value: string) => typeof value === 'string' && /^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(value)
+  if (
+    !verb ||
+    !/^[\p{L}][\p{L} _-]{0,63}$/u.test(verb) ||
+    !field(target) ||
+    !field(body) ||
+    target === body ||
+    def.meta.isReadOnly ||
+    ![target, body].every(
+      (k) =>
+        Object.hasOwn(def.parameters.properties ?? {}, k) && def.parameters.properties[k].type === 'string',
+    ) ||
+    (readSource &&
+      ![
+        readSource.tool,
+        readSource.argument,
+        readSource.resource,
+        readSource.body,
+        readSource.complete,
+      ].every(field)) ||
+    (receipt &&
+      (!field(receipt.target) ||
+        !field(receipt.body) ||
+        receipt.target === receipt.body ||
+        (receipt.state &&
+          (!field(receipt.state.field) || !['boolean', 'string'].includes(typeof receipt.state.equals)))))
+  ) {
+    throw new CoreError(
+      'E_TOOLDEF_META',
+      'literal action roles must bind distinct string fields on a writing tool',
+    )
+  }
+  return Object.freeze({
+    ...(physicalReceiver === true ? { physicalReceiver } : {}),
+    verb,
+    target,
+    body,
+    ...(receipt
+      ? {
+          receipt: Object.freeze({
+            ...receipt,
+            ...(receipt.state ? { state: Object.freeze(receipt.state) } : {}),
+          }),
+        }
+      : {}),
+    ...(readSource ? { readSource: Object.freeze(readSource) } : {}),
+  })
 }

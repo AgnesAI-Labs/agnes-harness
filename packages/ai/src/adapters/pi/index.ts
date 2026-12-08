@@ -22,10 +22,11 @@ import {
   type RetryAttemptLedger,
   retryAttemptFresh,
 } from '../../retry.js'
-import { keepCacheBreakpointOnHistory } from './cache-breakpoint.js'
-import { providerPayloadImageError } from './input-limits.js'
+import { keepCacheBreakpointOnHistory, physicalPrefixCapture } from './cache-breakpoint.js'
+import { providerPayloadImageError, serializedPayloadBytes } from './input-limits.js'
 import { networkEvent, networkFailure, watchResponse } from './network.js'
 import { guardedApis, sendRefused } from './physical-send.js'
+import { privateOutputError, producerEvents } from './private-output.js'
 import { probeInference } from './probe.js'
 import { probeModelsEndpoint } from './probe-models.js'
 import { buffersToolCalls } from './providers/agnes-ai.js'
@@ -220,6 +221,7 @@ export function toPiModel(
  * is reported, not retried.
  */
 export class PiAdapter extends WireAdapter {
+  readonly toolUpdate = 'schema-epoch' as const
   override readonly physicalSendGate = true
   override readonly version = '0.0.0'
   readonly id: string
@@ -479,6 +481,7 @@ export class PiAdapter extends WireAdapter {
       yield sendRefused
       return
     }
+    const prefix = physicalPrefixCapture(opts.observeTerminal, req, route)
     let refused = false
     const physicalIds = new WeakMap<ModelAdapterAttemptObservation, string>()
     // `wire` belongs to one attempt: an abandoned attempt's late response must not overwrite the
@@ -515,6 +518,9 @@ export class PiAdapter extends WireAdapter {
             inner.signal.throwIfAborted()
           } catch {
             refused = true
+            const observer = opts.observeTerminal
+            if (observer && 'observeNotSent' in observer && typeof observer.observeNotSent === 'function')
+              await observer.observeNotSent(attemptId, sentHash)
             throw new Error(sendRefused.message)
           }
         }
@@ -525,6 +531,7 @@ export class PiAdapter extends WireAdapter {
           const sending = network.fetch(request, opts.beforePhysicalSend ? { redirect: 'error' } : undefined)
           try {
             opts.reportDispatch?.()
+            prefix?.record(attemptId, bytes, sentHash, observed.adapter.endpoint)
           } catch {
             /* Transport already owns the request. */
           }
@@ -714,24 +721,27 @@ export class PiAdapter extends WireAdapter {
         )
         if (this.providerId) requestModel.provider = this.providerId
         const defaultOutput = buffered ? record.maxTokens : defaultOutputCap(decl.api, decl.baseUrl, record)
+        const producer = producerEvents(
+          decl.api,
+          opts,
+          inner,
+          terminal?.streamObserver(
+            opts.observeTerminal!,
+            inner.signal,
+            () => physicalIds.get(observed),
+            requestModel.provider,
+            route,
+          ),
+        )
         const it = network.run(() =>
           this.streamImpl(requestModel, context, {
             ...this.streamOptions(route, req, { ...opts, signal: inner.signal }),
-            ...(terminal ? { onProviderStreamEvent: (chunk: unknown) => terminal.observe(chunk) } : {}),
+            ...producer.options,
             onPayload: (payload) => {
               keepCacheBreakpointOnHistory(decl.api, payload, req)
               payloadError = providerPayloadImageError(payload, record.inputLimits)
               if (payloadError) throw new Error(payloadError)
-              // SDK-backed transports expose their provider payload here. Binary fields (Bedrock)
-              // serialize as Base64, not JSON objects with numeric keys.
-              checkPayloadBytes(
-                Buffer.byteLength(
-                  JSON.stringify(payload, (_key, value) =>
-                    value instanceof Uint8Array ? Buffer.from(value).toString('base64') : value,
-                  ),
-                  'utf8',
-                ),
-              )
+              checkPayloadBytes(serializedPayloadBytes(payload))
             },
             // Raw pi streaming omits output caps; defaultOutputCap says which streams carry one.
             ...(defaultOutput !== undefined ? { maxTokens: req.sampling?.maxTokens ?? defaultOutput } : {}),
@@ -752,6 +762,10 @@ export class PiAdapter extends WireAdapter {
             // and a loop waiting on it could not notice its own deadline passing.
             if (firstSeen) resetIdle()
             const next = await Promise.race([network.run(() => it.next()), stopped])
+            if (producer.exceeded()) {
+              yield privateOutputError
+              return
+            }
             if (refused) {
               yield sendRefused
               return
@@ -767,15 +781,18 @@ export class PiAdapter extends WireAdapter {
               return
             }
             if (next === ABORTED || next.done) break
-            if (next.value.type === 'done' && terminal)
-              opts.observeTerminal?.(
-                terminal.finish(
+            if (next.value.type === 'done' && terminal) {
+              const evidence = {
+                ...terminal.finish(
                   physicalIds.get(observed) ?? observed.attemptId,
                   requestModel.provider,
                   route,
                   next.value.message.rawStopReason,
                 ),
-              )
+                physical: prefix?.attempts,
+              }
+              opts.observeTerminal?.(evidence)
+            }
             for (const translated of translateEvent(next.value, requestModel, nextOrdinal, wire)) {
               const failure = failures.get(wire)
               let w =
@@ -907,7 +924,7 @@ export class PiAdapter extends WireAdapter {
           // when the thing it is hung on does, which is the case this exists for.
           if (inner.signal.aborted) observed.status = opts.signal.aborted ? 'cancelled' : 'failed'
           else if (observed.status === 'sent') observed.status = 'failed'
-          observed.response = { ...wire }
+          observed.response = { ...wire, ...prefix?.report(physicalIds.get(observed)) }
           if (opts.reportAttempt) await reportAttempt()
           void it.return?.(undefined)?.then(undefined, () => {})
         }

@@ -28,6 +28,7 @@ import {
   toolPolicyBindingProblem,
 } from '../../registry/tool-policy.js'
 import { freezeContextHistory } from '../../request/context-history.js'
+import { usesLayeredAssembly } from '../../request/context-layers.js'
 import { readSessionAttachment } from '../../request/session-files.js'
 import { readSessionImages } from '../../request/session-images.js'
 import { imageInput, imageInputPolicy } from '../../request/tool-images.js'
@@ -51,6 +52,8 @@ import { summarizeCall } from '../../step/summarize-call.js'
 import { toolFilterRule } from '../../step/tool-filter.js'
 import { dispatchable } from '../../step/tool-recovery.js'
 import { stepVerifyInput, toolVerifyInput } from '../../step/verify-input.js'
+import { actionDispatchGuard, actionSendAuthorization } from './action-evidence.js'
+import { bindSettlementAttempt, executeWithReceipt } from './action-outcome.js'
 import { contextReceipt } from './context-receipt.js'
 import { deferredMarker } from './deferred-marker.js'
 import { searchCatalogAdmission } from './mcp-catalog.js'
@@ -62,6 +65,7 @@ import { decideToolPolicy } from './policy-review.js'
 import { honouredPrefixes, prefixActivation, prefixCommand } from './prefix-approval.js'
 import { preflightDeclaredPaths, touchesAghConfig } from './preflight-paths.js'
 import { withRepeatReminder } from './repeat-reminder.js'
+import { boundOfferGuard, callImageInput, fixedRenderer, inheritOffer } from './request-offer.js'
 import { terminalDecisionRefusal } from './terminal-decision-refusal.js'
 import { toolArtifacts } from './tool-artifacts.js'
 import { modelCapabilityUnavailable, toolAvailability } from './tool-availability.js'
@@ -260,6 +264,32 @@ export async function refuse(
   return result
 }
 
+function dispatchGuard(
+  s: SessionImpl,
+  history: Awaited<ReturnType<typeof freezeContextHistory>>,
+  call: PlannedCall,
+  def: Parameters<typeof actionDispatchGuard>[3],
+  approved: string | undefined,
+  ownEffect?: string,
+) {
+  const offer = boundOfferGuard(s, history, call.argsSeq, def.name)
+  if (!offer) return
+  const row = history?.rows.get(call.argsSeq)?.event
+  const action =
+    history && row && fixedRenderer(s, history, row, def.name)
+      ? undefined
+      : actionDispatchGuard(s, history, call, def, ownEffect)
+  const expected = sha256Hex(
+    canonicalJson((history?.rows.get(call.argsSeq)?.event.data as { args?: unknown })?.args),
+  )
+  return (self?: string, args: unknown = call.args) => {
+    offer()
+    if (!approved || sha256Hex(approved) !== expected || sha256Hex(canonicalJson(args)) !== expected)
+      throw new CoreError('E_ENVELOPE', 'Approved tool arguments changed before dispatch.')
+    action?.(self)
+  }
+}
+
 export async function approveAndExecute(
   s: SessionImpl,
   call: PlannedCall,
@@ -273,6 +303,22 @@ export async function approveAndExecute(
   const history = await freezeContextHistory(s)
   const def = t.snapshot.byName.get(call.name)
   if (!def) return { result: await refuse(s, call.toolUseId, 'TOOL_NOT_FOUND', `unknown tool ${call.name}`) }
+  const approved = usesLayeredAssembly(s) ? canonicalJson(call.args) : undefined
+  const actionGuard = dispatchGuard(s, history, call, def, approved, o.resumeDispatch?.effectId)
+  if (!o.resumeDispatch && actionGuard) {
+    try {
+      actionGuard()
+    } catch {
+      return {
+        result: await refuse(
+          s,
+          call.toolUseId,
+          'TOOL_NOT_DISCLOSED',
+          'The request binding expired. Prepare a new request.',
+        ),
+      }
+    }
+  }
   if (!o.resumeDispatch && toolFilterRule(s.toolFilter, call.name))
     return {
       result: await refuse(
@@ -282,7 +328,7 @@ export async function approveAndExecute(
         `tool ${call.name} is turned off for this session`,
       ),
     }
-  if (!o.resumeDispatch && !modelAllowsTool(def, s.computerUseAllowed()))
+  if (!o.resumeDispatch && !modelAllowsTool(def, callImageInput(s, history, call.argsSeq)))
     return {
       result: await refuse(s, call.toolUseId, 'TOOL_NOT_DISCLOSED', modelCapabilityUnavailable.message),
     }
@@ -1067,6 +1113,7 @@ export async function approveAndExecute(
     const [, startedSeqs] = await s.transitionChain(chain, {
       beforeCommit: () => recheckPermission?.(),
       commitCheck: () => {
+        actionGuard?.()
         s.decisions.consumptionEvents(approvalRefs, toolDecisionSource(s, call, true), started.effectId)
       },
     })
@@ -1100,15 +1147,23 @@ export async function approveAndExecute(
       o.onAttachmentRead?.()
     }
     const invokeNested = (name: string, args: unknown, io: { signal?: AbortSignal; depth: number }) => {
-      return s.invokeTool(name, args, {
-        ...io,
-        parentEffectId: effect.effectId,
-        ...(o.nestedLease ? { nestedLease: o.nestedLease } : {}),
-        onPark: (event, toolUseId) => nestedParks.push({ event, toolUseId }),
-        onAttachmentRead: markAttachmentRead,
-      })
+      return s.invokeTool(
+        name,
+        args,
+        inheritOffer(
+          {
+            ...io,
+            parentEffectId: effect.effectId,
+            ...(o.nestedLease ? { nestedLease: o.nestedLease } : {}),
+            onPark: (event, toolUseId) => nestedParks.push({ event, toolUseId }),
+            onAttachmentRead: markAttachmentRead,
+          },
+          history,
+          call.argsSeq,
+        ),
+      )
     }
-    const computerUseAllowed = s.computerUseAllowed()
+    const computerUseAllowed = callImageInput(s, history, call.argsSeq)
     const invokeAttempt = (attempt: ExecuteAttempt): Promise<HostDispatchObservation> => {
       const scoped = toolSideCallPort(s, def.source, `${call.toolUseId}:${attempt}`)
       sideCall = scoped
@@ -1143,9 +1198,9 @@ export async function approveAndExecute(
             ...(s.d.publicFetch ? { publicFetch: s.d.publicFetch } : {}),
             log: s.d.logger,
             invoke: invokeNested,
-            discloseTool: (name, signal) => discloseTool(s, name, signal),
+            discloseTool: (name, signal) => discloseTool(s, name, signal, call.argsSeq),
             ...searchCatalogAdmission(s, call.name, def),
-            toolAvailability: (name) => toolAvailability(s, name),
+            toolAvailability: (name) => toolAvailability(s, name, history, call.argsSeq),
             listTools: () =>
               t.snapshot.defs.filter((definition) => modelVisibleTool(definition, computerUseAllowed)),
             appendPlan: (items) =>
@@ -1176,20 +1231,34 @@ export async function approveAndExecute(
             ...(scoped ? { sideCall: scoped } : {}),
           },
         )
-      const invoke = (ctx: ReturnType<typeof context>) =>
-        s.executeTool(
-          call.name,
-          call.args,
-          ctx,
-          { effectId: effect.effectId, startSeq },
-          () =>
-            dispatchChildEffect(s, call, effect.effectId, policy, () => def.execute(call.args as never, ctx)),
-          {
-            executionDomain: call.executionDomain,
+      const invoke = (ctx: ReturnType<typeof context>) => {
+        const permit = { effectId: effect.effectId, startSeq }
+        const delivered = approved ? JSON.parse(approved) : call.args
+        const execute = async () => {
+          if (!actionGuard) return def.execute(call.args as never, ctx)
+          return executeWithReceipt(
+            s,
+            history!,
+            call,
+            effect.effectId,
             attempt,
-            ...(history ? { authorize: history.recheck } : {}),
-          },
-        )
+            approved!,
+            ctx,
+            authorize!,
+            actionGuard,
+          )
+        }
+        const child = () => dispatchChildEffect(s, call, effect.effectId, policy, execute)
+        const authorize =
+          history &&
+          actionSendAuthorization(history, () => actionGuard?.(effect.effectId, delivered), effect.effectId)
+        const options = {
+          executionDomain: call.executionDomain,
+          attempt,
+          ...(authorize ? { authorize } : {}),
+        }
+        return s.executeTool(call.name, delivered, ctx, permit, child, options)
+      }
       const workspaceInvocation = s.d.workspaceInvocation
       if (workspaceInvocation) {
         const handler = async (
@@ -1428,6 +1497,7 @@ export async function approveAndExecute(
       decisionId,
       hasDeferredMarker: marker.present,
     })
+    if (actionGuard) bindSettlementAttempt(resultRows, effect.effectId, attempt)
     resultRows.push(...(await executedNotes(s, call.name, o, resultRows)))
     const verifierSignal = s.ev('verifier/signal', {
       scope: 'tool',

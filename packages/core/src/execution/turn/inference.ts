@@ -1,10 +1,30 @@
 import { guardRecapMessage, recapTurnScope } from '../../child/recap-validator.js'
+import { resolveAutoDeferral } from '../../registry/tools.js'
+import {
+  admittedAssembly,
+  assemblyObservation,
+  attachAssembly,
+  permissionSection,
+  planDisclosure,
+} from '../../request/assembly-snapshot.js'
 import { attachmentOmittedThrough, attachmentSurface } from '../../request/attachment-surface.js'
-import { freezeContextHistory } from '../../request/context-history.js'
+import { type ContextHistory, freezeContextHistory } from '../../request/context-history.js'
+import { usesLayeredAssembly } from '../../request/context-layers.js'
 import { bindPreparedWire, rememberHistory } from '../../request/context-send.js'
+import { committedRequestRows, watchPrefix } from '../../request/prefix-commit.js'
+import { PublishedStreams } from '../../step/preview.js'
+import { toolFilterRule } from '../../step/tool-filter.js'
 import { estimateTokens } from '../model-tokens.js'
-import { recordRequestComposition } from '../request-composition.js'
+import { observePrefixAttempts, recordRequestComposition } from '../request-composition.js'
+import {
+  actionAnswer,
+  actionBinding,
+  bindAction,
+  prepareAction,
+  publicationCheck,
+} from './action-evidence.js'
 import { freezeRequestMedia, freezeRequestModel } from './request-freeze.js'
+import { bindCallRows } from './request-offer.js'
 
 export { estimateTokens } from '../model-tokens.js'
 export { mediaLedgerForHeader } from './request-freeze.js'
@@ -226,8 +246,10 @@ export async function assembleRequestPrefix(
   s: SessionImpl,
   ctx: OpContext,
   triggerSeq: number,
+  history?: ContextHistory,
 ): Promise<{
   merged: Merged
+  catalogText: string
   disclosed: DeriveInput['disclosed']
   additionalContext: string
   untrustedContext: string
@@ -242,7 +264,19 @@ export async function assembleRequestPrefix(
       .filter((o) => o.contribute)
       .map((o) => ({ op: o.name, ...(o.contribute as NonNullable<typeof o.contribute>)(ctx) })),
   ]
-  const deferred = deferredToolsSection(ctx.snapshot.defs)
+  const layered = usesLayeredAssembly(s)
+  const imageAllowed = layered && s.computerUseAllowed(ctx.model)
+  const catalog = layered
+    ? ctx.snapshot.defs.filter(
+        (tool) =>
+          modelVisibleTool(tool, imageAllowed) &&
+          !toolFilterRule(s.toolFilter, tool.name) &&
+          !disclosureRestriction(s, tool, true),
+      )
+    : ctx.snapshot.defs
+  const permission = layered && history && permissionSection(history)
+  if (permission) contribs.push({ op: 'core:context-permission', promptSections: [permission] })
+  const deferred = deferredToolsSection(catalog, layered)
   if (deferred) contribs.push({ op: 'core:deferred-tools', promptSections: [deferred] })
   const memory = await s.d.memory?.snapshot(ctx.state?.meta.turn ?? 0)
   if (memory) {
@@ -290,7 +324,8 @@ export async function assembleRequestPrefix(
   for (const conflict of merged.conflicts) await s.diag('contribute-conflict', conflict)
   if (t.preload === undefined) t.preload = (await preloadRuntimeSection(s, triggerSeq)) ?? null
   const preloaded = t.preload
-  const permitted = new Set(ctx.disclosed)
+  const catalogNames = new Set(catalog.map((tool) => tool.name))
+  const permitted = new Set(layered ? ctx.disclosed.filter((name) => catalogNames.has(name)) : ctx.disclosed)
   merged.tools = merged.tools.filter((name) => permitted.has(name))
   // Cache ordinary context hooks for identical assembly inputs; opted-in contributors refresh. Current-prompt
   // matching and the selected Skill body remain Host-private until their note lands.
@@ -300,6 +335,9 @@ export async function assembleRequestPrefix(
     s.preset.name,
     s.preset.disclosure,
     t.snapshot.hash,
+    ...(layered && history
+      ? [history.incarnation, history.lane, history.rendererPolicyHash, history.authEpoch, t.nonce]
+      : []),
     sha256Hex(canonicalJson(merged.sections)),
   ])
   const hookContext =
@@ -330,6 +368,7 @@ export async function assembleRequestPrefix(
   })
   return {
     merged,
+    catalogText: deferred?.text ?? '',
     disclosed,
     additionalContext: hookContext.additionalContext,
     untrustedContext: hookContext.untrustedContext,
@@ -465,17 +504,38 @@ export async function prepareInferenceRequest(
   const op = s.op()
   const t = s.turn
   if (!op || !t) throw new CoreError('E_RELATION', 'Request preparation requires an accepted input')
+  if (usesLayeredAssembly(s)) watchPrefix(s)
   const history = await freezeContextHistory(s)
   const tailNote = loopTailNote(options)
-  await restoreToolDisclosure(s)
+  await restoreToolDisclosure(s, history)
   await restoreToolArgumentRecovery(s)
   const attempt = op.phase.kind === 'inference' ? op.phase.gen.attempt : 0
   const step = op.step + 1
   const slot = options.slot ?? 'primary'
   const target = resolveModel(s, slot)
   const { inlineImageModel, modelInput, computerUseAllowed, contract } = freezeRequestModel(s, target)
+  let snapshot = toolsForModel(t.snapshot, computerUseAllowed)
+  if (usesLayeredAssembly(s)) {
+    const requested = options.tools && new Set(options.tools)
+    const defs = resolveAutoDeferral(
+      [...snapshot.byName.values()].filter(
+        (tool) =>
+          !toolFilterRule(s.toolFilter, tool.name) &&
+          !disclosureRestriction(s, tool, true) &&
+          !toolArgumentsDisabled(s, tool.name) &&
+          (!requested || requested.has(tool.name)),
+      ),
+      true,
+    )
+    snapshot = { ...snapshot, defs, byName: new Map(defs.map((def) => [def.name, def])) }
+  }
   const coreTools = toolNamesForModel(
-    (options.tools ? [...options.tools] : discloseTools(s)).filter((name) => !toolArgumentsDisabled(s, name)),
+    (options.tools
+      ? [...options.tools]
+      : usesLayeredAssembly(s)
+        ? snapshot.defs.map((t) => t.name)
+        : discloseTools(s)
+    ).filter((name) => !toolArgumentsDisabled(s, name)),
     t.snapshot,
     computerUseAllowed,
   )
@@ -485,7 +545,7 @@ export async function prepareInferenceRequest(
     session: s,
     preset: s.preset,
     state: op,
-    snapshot: toolsForModel(t.snapshot, computerUseAllowed),
+    snapshot,
     signal: s.ac.signal,
     disclosed: coreTools,
     model: {
@@ -498,11 +558,24 @@ export async function prepareInferenceRequest(
   // list it reads off `ctx` are already resolved, so an Operation here sees exactly what is about to
   // go out rather than having to recompute either one itself.
   await runSlot(s, 'before-inference', ctx)
-  const { merged, disclosed, additionalContext, untrustedContext, preloaded, memoryRevision } =
-    await assembleRequestPrefix(s, ctx, op.meta.triggerSeq)
+  const { merged, catalogText, disclosed, additionalContext, untrustedContext, preloaded, memoryRevision } =
+    await assembleRequestPrefix(s, ctx, op.meta.triggerSeq, history)
   // A loop's own message list is not the ledger surface, so a row written for it would never be read.
   if (!options.messages) await appendHookData(s, untrustedContext)
   const { surface, imageIndices } = await attachmentSurface(s, loopRequestHistory(s, merged, options))
+  const assembly = planDisclosure(
+    s,
+    ctx,
+    history,
+    merged,
+    inlineImageModel,
+    catalogText,
+    memoryRevision,
+    surface.map((node) => node.seq),
+  )
+  const offeredDefs = assembly
+    ? assembly.plan.offered.map((name) => ctx.snapshot.byName.get(name)!)
+    : disclosed
   const mediaRuntime = s.d.requestMedia
   const frozen = mediaRuntime
     ? await freezeRequestMedia(s, mediaRuntime, op, t, step, attempt, surface, modelInput)
@@ -527,11 +600,11 @@ export async function prepareInferenceRequest(
     inlineImages: {
       model: inlineImageModel,
       selectedImageIndices: imageIndices,
-      canRead: Boolean(s.d.requestMedia && disclosed.some((tool) => tool.name === 'read')),
+      canRead: Boolean(s.d.requestMedia && offeredDefs.some((tool) => tool.name === 'read')),
     },
     merged,
     surface,
-    disclosed,
+    disclosed: offeredDefs,
     ...(await historyFacts(s, surface)),
     model: {
       slot,
@@ -543,6 +616,7 @@ export async function prepareInferenceRequest(
     envelopeNonceFor: (nodeSeq) => s.envelopeNonceFor(nodeSeq),
     envelopeCache: s.envelopeCache,
     notes: [
+      ...(assembly ? [assembly.freshness] : []),
       { prefix: HOOK_CONTEXT_PREFIX, text: additionalContext, dedup: { kind: 'latest' } },
       ...(progressCheck ? [progressCheck] : []),
       ...(preloaded
@@ -572,11 +646,14 @@ export async function prepareInferenceRequest(
     out = { ...out, request, header: { ...out.header, derived_hash: derivedHash } }
   }
   out = await beforeLoopModelRequest(s, withLoopSampling(out, options), slot, attempt)
+  const prepared = attachAssembly({ ...out, stamp }, assembly)
+  prepareAction(s, history, prepared, op.meta.triggerSeq)
   return rememberHistory(
-    prepareToolAvailability(
-      { ...out, stamp },
-      { imageInput: computerUseAllowed, defaultSelection: options.tools === undefined },
-    ),
+    prepareToolAvailability(prepared, {
+      imageInput: computerUseAllowed,
+      defaultSelection: options.tools === undefined,
+      ...(assembly ? { deferred: new Set(assembly.deferred), helpers: new Set(assembly.helpers) } : {}),
+    }),
     history,
   )
 }
@@ -743,6 +820,7 @@ export async function admitInferenceRequest(
     await s.endTurn('aborted')
     return { phase: 'terminal', reason: 'aborted' }
   }
+  admittedAssembly(initial, out)
   bindToolAvailability(initial, wire)
   bindPreparedWire(wire, initial)
   return { output: out, wire, calibration: cal }
@@ -815,12 +893,14 @@ export async function runInference(s: SessionImpl): Promise<StepOutcome> {
   out = admitted.output
   const wire = admitted.wire
   const cal = admitted.calibration
-  await releaseTreeReservationOnError(s, () => recordRequestComposition(s, out, wire, step))
+  await releaseTreeReservationOnError(s, () =>
+    recordRequestComposition(s, out, wire, step, actionBinding(preparedOutput)),
+  )
   const offered = new Set(wire.tools.map((tool) => tool.name))
   const { effect, header, effectIntentSeq, headerSeq } = await releaseTreeReservationOnError(s, async () => {
     const effect = s.effects.start({ kind: 'inference', replay: 'never', slot })
     const header: RequestHeaderData = out.header
-    const writesHeader = !t.lastHeader || !headerEquals(t.lastHeader, header)
+    const writesHeader = !!assemblyObservation(out) || !t.lastHeader || !headerEquals(t.lastHeader, header)
     const headerEvent = writesHeader ? s.ev('request/header', header) : undefined
     const pre: EventInput[] = [
       ...(await turnMcpBaselineEvent(s, requestPendingMcpCatalog(out.request)).then((event) =>
@@ -837,7 +917,7 @@ export async function runInference(s: SessionImpl): Promise<StepOutcome> {
     const headerIndex = headerEvent ? pre.indexOf(headerEvent) : -1
     const intentIndex = pre.indexOf(effect.intent)
     const transitionSeqs = await s.transition(
-      pre,
+      () => committedRequestRows(s, out, pre),
       withPhase(
         op,
         {
@@ -864,7 +944,12 @@ export async function runInference(s: SessionImpl): Promise<StepOutcome> {
   })
 
   const sessionSignal = s.ac.signal
+  const prefixAttempts = observePrefixAttempts(s, out, step)
+  const action = bindAction(preparedOutput, offered)
   const execution = new ModelExecution(s, {
+    publicationCheck: publicationCheck(preparedOutput),
+    ...(action ? { action } : {}),
+    ...(prefixAttempts ? { transport: prefixAttempts.transport } : {}),
     wire,
     header,
     effect,
@@ -877,6 +962,7 @@ export async function runInference(s: SessionImpl): Promise<StepOutcome> {
     memory: t,
   })
   const recapScope = await recapTurnScope(s, op.meta.triggerSeq)
+  const streams = new PublishedStreams(recapScope === 'ordinary', !!action)
   let text = ''
   let thinking = ''
   let buffered = ''
@@ -907,8 +993,8 @@ export async function runInference(s: SessionImpl): Promise<StepOutcome> {
         ...(state === 'interrupted'
           ? {
               content: [
-                ...(thinking ? [{ type: 'thinking', text: thinking }] : []),
-                ...(text && recapScope === 'ordinary' ? [{ type: 'text', text }] : []),
+                ...(thinking && streams.visible('thinking') ? [{ type: 'thinking', text: thinking }] : []),
+                ...(text && streams.visible('text') ? [{ type: 'text', text }] : []),
               ],
             }
           : {}),
@@ -982,7 +1068,7 @@ export async function runInference(s: SessionImpl): Promise<StepOutcome> {
         written(outputRow('started'))
         await flushQueue
       }
-      if (recapScope === 'ordinary' || kind !== 'text')
+      if (streams.visible(kind))
         s.preview.publish({ lane: s.lane, effectId: effect.effectId, stream: kind, offset, delta })
       const now = s.d.clock()
       const said = text.length + thinking.length
@@ -1020,12 +1106,16 @@ export async function runInference(s: SessionImpl): Promise<StepOutcome> {
     } else if (buffered.length >= CHUNK_FLUSH) await flush()
     else armFlushTimer()
   }
-  const untrackPreview = s.preview.track(effect.effectId, () => ({
-    lane: s.lane,
-    effectId: effect.effectId,
-    text,
-    thinking,
-  }))
+  const untrackPreview = s.preview.track(
+    effect.effectId,
+    () => ({
+      lane: s.lane,
+      effectId: effect.effectId,
+      text,
+      thinking,
+    }),
+    streams,
+  )
   try {
     for await (const ev of execution.stream()) {
       if (ev.type === 'sent') {
@@ -1048,7 +1138,7 @@ export async function runInference(s: SessionImpl): Promise<StepOutcome> {
         deviations.push(deviation('unparsed', ev.sampleHash))
       } else if (ev.type === 'done') done = ev
       else if (ev.type === 'error') {
-        error = ev
+        error = action ? { ...ev, message: 'Action response interrupted before verification.' } : ev
         break
       }
     }
@@ -1058,7 +1148,11 @@ export async function runInference(s: SessionImpl): Promise<StepOutcome> {
       type: 'error',
       reason: sessionSignal.aborted ? 'aborted' : 'error',
       code: sessionSignal.aborted ? 'ABORTED' : 'TRANSPORT',
-      message: err instanceof Error ? err.message : String(err),
+      message: action
+        ? 'Action response interrupted before verification.'
+        : err instanceof Error
+          ? err.message
+          : String(err),
       retryable: !sessionSignal.aborted,
     }
   }
@@ -1066,6 +1160,7 @@ export async function runInference(s: SessionImpl): Promise<StepOutcome> {
   // has ended but before the settlement is written would otherwise take the whole text with it.
   const settle = async (): Promise<StepOutcome> => {
     cancelFlushTimer()
+    await prefixAttempts?.record()
     try {
       await flush()
     } finally {
@@ -1103,6 +1198,7 @@ export async function runInference(s: SessionImpl): Promise<StepOutcome> {
 
     const events: EventInput[] = []
     const truncated = done?.reason === 'length'
+    if (action) text = calls.length || truncated ? '' : actionAnswer(action)
     const empty = !truncated && !unparsed && !calls.length && !text.trim()
     const exhausted = empty && attempt + 1 >= s.preset.model.retry.maxAttempts
     // An empty text block is not shipped. It is content the model never produced, it goes back to the
@@ -1132,9 +1228,14 @@ export async function runInference(s: SessionImpl): Promise<StepOutcome> {
       loopEventContext(s, sessionSignal),
     )
     events.push(
-      s.ev('assistant/message', { content, stopReason, requestSeq: s.lastSeq }, { origin: 'model' }),
+      s.ev(
+        'assistant/message',
+        { content, stopReason, requestSeq: usesLayeredAssembly(s) ? headerSeq : s.lastSeq },
+        { origin: 'model' },
+      ),
     )
     const planned = planModelToolCalls(s, t, calls, offered, truncated, events)
+    if (usesLayeredAssembly(s)) bindCallRows(events, headerSeq)
     events.push(...deviations, ...execution.rows('ok', false))
     if (empty) {
       events.push(s.ev('x/core/empty-response', { attempt, exhausted }, { ignorable: true }))
@@ -1172,6 +1273,7 @@ export async function runInference(s: SessionImpl): Promise<StepOutcome> {
     // addressed by hangs off it — `batch.assistantSeq`, every `argsSeq`, `latestAssistantSeq` — so a
     // row landing between the guess and the append would misname all of them at once.
     await execution.commit(events, (curOp, nextSeq) => {
+      action?.check()
       settleAdmitted = true
       const base = curOp ?? cur
       const assistantSeq = (nextSeq + assistantAt) as Seq

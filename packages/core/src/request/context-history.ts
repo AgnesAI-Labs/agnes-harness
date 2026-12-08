@@ -230,6 +230,16 @@ export async function freezeContextHistory(s: SessionImpl, cut: Seq = s.lastSeq)
     deps,
     recall,
     rendererPolicyHash,
+    checkReplayRead(original: readonly AuthDep[]) {
+      // A late or compacted response can carry private receipt dependencies that
+      // are absent from today's visible surface. The physical lane prefix is monotone.
+      const last = Array.from(rows.values()).at(-1)
+      const physical = last && prefix?.eventDependencies(last.origin)
+      if (!physical) denied()
+      const result = authorizer.authorize(read.ctx, unionDeps(physical, original), read.snapshot)
+      if (!result.allow || result.authEpoch !== authEpoch || read.refresh?.() === false) denied()
+      check()
+    },
     consumer: s.envelopeCache,
     authEpoch,
     check,

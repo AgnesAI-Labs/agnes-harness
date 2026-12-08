@@ -197,6 +197,7 @@ describe('tool types', () => {
       | 'pluginManage'
       | 'projections'
       | 'session'
+      | 'actionDispatch'
       | 'actor'
       | 'decisions'
       | 'approval'

@@ -91,6 +91,12 @@ An `inputStage: true` stage waits at a safe step boundary and receives the compl
 
 The hook accepts any structured system input, including background child completion notifications; it does not assume UI receipt fields or parse summaries. Host authenticates the source, while the business stage validates type, identity and payload. Notification data remains untrusted for model policy and cannot authorize a tool. Finance uses this hook for an existing UI action receipt. Its `guardToolCall` and `recordToolResult` hooks validate committed evidence before execution/resume and checkpoint processed rows after a result; deferred calls share these hooks.
 
+## Layered requests and receipts
+
+Core binds a tool selection to the model request that produced it, including its slot, offered tools and authorization. A Loop may delay execution or announce the call later. If several requests selected the same name and arguments, execute the call before issuing another matching request. Core requires exactly one sealed selection. For a tool chosen independently by the Loop, pass the original sent request as `{ chooseFrom: request }` to `tools.execute` or `tools.batch`. The request must belong to the current turn. Saved checkpoints carry their original read dependencies. Revocation makes their state unavailable on direct read and recovery. An invocation lookup rechecks current read access before returning a saved response. Treat a body-free `may-have-sent` status as an outcome to reconcile.
+
+A Host adapter that declares `physicalReceiver` receives an invocation-scoped `ToolContext.actionDispatch`. Pass it through any asynchronous proxy to the transport. Await `beforeSend(actualArgs)` and invoke the returned check immediately before the physical write. After the receiver responds, pass its structured business receipt to `received`. Core correlates that receipt with the effect and the owner-approved arguments. A local callback returning matching fields leaves an external write unverified.
+
 ## Recovery and tests
 
 Approval continuation reconnects the original invocation, retaining its identity and receipt. Waiting tickets and a busy approval lane stay parked; blocked continuation stops. A stage interrupted with an uncertain pending outcome is refused on recovery: reconcile the original evidence before starting new work. The helper never promises exactly-once external effects. Stop cancels the driver and drains through the normal backend cancellation contract.
