@@ -1147,6 +1147,27 @@ describe('plugin row reads info.stateDir under plugin-state, keyed by profile an
     }
   })
 
+  it('keeps stateDir out of copies of info, so copying it creates no directory', async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), 'agh-plugin-state-'))
+    const stateRoot = join(dataDir, 'plugin-state')
+    try {
+      const t = await load(stateRoot)
+      const { info } = await t.row('@acme/notes', '1.0.0')
+      const expected = pluginStateDirectory(stateRoot, 'test', '@acme/notes')
+      expect(Object.keys(info)).not.toContain('stateDir')
+      expect({ ...info }).not.toHaveProperty('stateDir')
+      expect(JSON.parse(JSON.stringify(info))).not.toHaveProperty('stateDir')
+      expect(structuredClone(info)).not.toHaveProperty('stateDir')
+      expect(existsSync(expected)).toBe(false)
+      expect('stateDir' in info).toBe(true)
+      expect(info.stateDir).toBe(expected)
+      expect(existsSync(expected)).toBe(true)
+      await t.close()
+    } finally {
+      rmSync(dataDir, { recursive: true, force: true })
+    }
+  })
+
   it.skipIf(process.platform === 'win32')(
     'creates the directory and its root owner-only (0700)',
     async () => {

@@ -461,6 +461,8 @@ function rowInfo(
   stateDir: (() => string) | undefined,
 ): ExtensionContext['info'] {
   const copy = { ...info }
-  if (stateDir) Object.defineProperty(copy, 'stateDir', { get: stateDir, enumerable: true })
+  // Not enumerable: spreading, cloning or serialising `info` must not create the directory (or
+  // throw); only an explicit read of `info.stateDir` does.
+  if (stateDir) Object.defineProperty(copy, 'stateDir', { get: stateDir, enumerable: false })
   return Object.freeze(copy)
 }
