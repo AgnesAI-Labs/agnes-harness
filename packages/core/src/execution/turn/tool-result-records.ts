@@ -1,3 +1,4 @@
+import { posix, win32 } from 'node:path'
 import {
   type AuthDep,
   formatShortRef,
@@ -5,8 +6,7 @@ import {
   type ResultStamp,
 } from '@agnes/core-common/context-pipeline'
 import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
-import type { EventInput } from '@agnes/core-common/types'
-import { normalizeWorkspacePath } from '@agnes/core-common/workspace-path'
+import type { Event, EventInput } from '@agnes/core-common/types'
 import {
   declaredEvidence,
   type RetentionAttempt,
@@ -15,13 +15,15 @@ import {
   toLedgerContent,
   unknownResultPolicy,
 } from '@agnes/core-effects/effects/tool-result'
+import { scanPages } from '@agnes/core-ledger/log/scan-pages'
+import type { BudgetState } from '@agnes/core-ledger/reduce/shapes'
 import type { ToolResult } from '@agnes/extension-api'
 import type { ContentBlock, DispatchPhase } from '@agnes/protocol'
 import { sanitize, wrapNoteData } from '../../request/envelope.js'
 import { textOf } from '../../request/render-history.js'
 import type { SessionImpl } from '../../step/session.js'
 import { compactionSettingsFor, compactionTriggerTokens, contextWindowFor } from './gate.js'
-import { resolveModel } from './inference.js'
+import { estimateTokens, resolveModel } from './inference.js'
 import type { PlannedCall } from './tools.js'
 
 /** Keep dispatch evidence outside the client-visible result and in its same ledger transaction. */
@@ -54,37 +56,47 @@ type CallRetention = RetentionAttempt & {
   committed?: boolean
   live?: ToolResult
 }
-const turnResults = new WeakMap<object, { spent: number; calls: Map<string, CallRetention> }>()
+type TurnCosts = {
+  calls: Map<string, CallRetention>
+  delivered: Map<number, { bytes: number; id: string }>
+  through: number
+}
+type DeliveredResult = Parameters<typeof historicalCost>[3] & { deliveredBytes?: number }
+const turnResults = new WeakMap<object, TurnCosts>()
 
-// A reopened writer resumes the aggregate with the already committed visible receipts.
-function retainedTurnBytes(s: SessionImpl) {
-  const start = s.state.openTurn.get(s.lane)?.startSeq
-  if (start === undefined) return 0
-  let spent = 0
-  const counted = new Set<number>()
-  for (const record of s.d.log.contextToolRetentions(s.lane)) {
-    if (record.origin.seq < start) continue
-    const stored = (record as typeof record & { deliveredBytes?: number }).deliveredBytes
-    if (typeof stored === 'number' && Number.isSafeInteger(stored) && stored >= 0) {
-      counted.add(record.origin.seq)
-      spent += stored
-    }
-  }
-  for (const node of s.surface()) {
-    if (node.seq >= start && !counted.has(node.seq) && node.kind === 'tool_result') {
-      const { content } = node.event.data as { content: ContentBlock[] }
-      spent += Buffer.byteLength(JSON.stringify(content))
-    }
-  }
-  return spent
+function deliveredCost(s: SessionImpl, event: Event) {
+  const data = event.data as DeliveredResult
+  const stored =
+    data.deliveredBytes ??
+    (s.d.log.contextToolRetention(s.lane, event.id, event.seq) as { deliveredBytes?: number } | undefined)
+      ?.deliveredBytes
+  return typeof stored === 'number' && Number.isSafeInteger(stored) && stored >= 0
+    ? stored
+    : historicalCost(s, event.origin, event.trust === 'untrusted', data)
 }
 
-function retentionBudget(s: SessionImpl) {
-  const owner = s.turn ?? s
-  const state = turnResults.get(owner) ?? {
-    spent: retainedTurnBytes(s),
-    calls: new Map<string, CallRetention>(),
+async function collectTurnCosts(s: SessionImpl, state: TurnCosts) {
+  const start = s.state.openTurn.get(s.lane)?.startSeq
+  const through = s.lastSeq
+  if (!start || state.through >= through) return
+  for await (const page of scanPages((q) => s.d.log.scan(q), {
+    type: 'tool/result',
+    lane: s.lane,
+    fromSeq: Math.max(start, state.through + 1),
+    toSeq: through,
+  })) {
+    for (const event of page)
+      state.delivered.set(event.seq, {
+        id: (event.data as DeliveredResult).toolUseId,
+        bytes: deliveredCost(s, event),
+      })
   }
+  state.through = Math.max(state.through, through)
+}
+
+function retentionBudget(s: SessionImpl, toolUseId: string) {
+  const owner = s.turn ?? s
+  const state: TurnCosts = turnResults.get(owner) ?? { calls: new Map(), delivered: new Map(), through: 0 }
   turnResults.set(owner, state)
   const limit = s.preset.tools.outputMaxBytes
   let target = s.turn?.lastPrefix?.model ?? resolveModel(s, 'primary')
@@ -113,7 +125,7 @@ function retentionBudget(s: SessionImpl) {
               target = { route: model.route, model: model.id }
           })
       : Promise.resolve()
-    return prepared
+    return Promise.all([prepared, collectTurnCosts(s, state)]).then(() => undefined)
   }
   const room = () => {
     const window = contextWindowFor(s, target.route, target.model)
@@ -122,14 +134,45 @@ function retentionBudget(s: SessionImpl) {
       typeof output === 'number' ? output : (s.preset.model.maxTokens ?? 0),
       compactionSettingsFor(s, window).reserveTokens,
     )
-    const pending = [...state.calls.values()].reduce(
-      (n, c) => n + (c.committed ? 0 : (c.allocated ?? 0) + (c.reserved ?? 0)),
-      0,
+    const start = s.state.openTurn.get(s.lane)?.startSeq ?? Infinity
+    const calibrated = (s.latest('budget.state') as BudgetState | undefined)?.lastPreflight
+    const anchor = Math.max(
+      s.state.lastLedgerTokens?.seq ?? 0,
+      calibrated?.source === 'count' ? (calibrated.seq ?? 0) : 0,
     )
-    return Math.max(
-      0,
-      Math.min(4 * limit - state.spent, window - reserve - compactionTriggerTokens(s) - pending),
-    )
+    let spent = 0,
+      extra = 0,
+      pending = 0
+    const delivered = new Set<string>()
+    // The turn cap includes delivered nested or compacted receipts. The route window
+    // includes only the visible surface and already counts its text at the gate's estimate.
+    for (const receipt of state.delivered.values()) {
+      spent += receipt.bytes
+      delivered.add(receipt.id)
+    }
+    for (const node of s.surface()) {
+      if (node.kind !== 'tool_result' || (node.seq < start && node.seq <= anchor)) continue
+      const data = node.event.data as DeliveredResult
+      const stored = state.delivered.get(node.seq)
+      const bytes = stored?.bytes ?? deliveredCost(s, node.event)
+      if (!stored && node.seq >= start) {
+        spent += bytes
+        delivered.add(data.toolUseId)
+      }
+      if (node.seq > anchor) {
+        const counted = data.content.reduce((n, b) => n + (b.type === 'text' ? estimateTokens(b.text) : 0), 0)
+        extra += Math.max(0, bytes - counted)
+      }
+    }
+    // A queued child already owns a future result, even if the writer reopened at the marker.
+    for (const effect of s.state.pendingEffects.values()) {
+      const child = effect.tool?.toolUseId
+      if (effect.kind === 'job' && child && child !== toolUseId && !delivered.has(child))
+        pending += receiptWireCost(s, child, 'job', true)([])
+    }
+    for (const [id, c] of state.calls)
+      if (!c.committed && !delivered.has(id)) pending += (c.allocated ?? 0) + (c.reserved ?? 0)
+    return Math.min(4 * limit - spent, window - reserve - compactionTriggerTokens(s) - extra) - pending
   }
   return { limit, room, state, prepareBudget }
 }
@@ -185,7 +228,7 @@ export function jobRetention(
   sourceKey: string,
   untrusted: boolean,
 ) {
-  const { limit, room, state, prepareBudget } = retentionBudget(s)
+  const { limit, room, state, prepareBudget } = retentionBudget(s, toolUseId)
   const attempt: CallRetention = {
     policy,
     sourceKey,
@@ -201,14 +244,26 @@ export function jobRetention(
     now: () => new Date(s.d.clock()).toISOString(),
     prepareBudget,
     limit: room,
-    charge: (bytes) => {
-      state.spent += bytes
-    },
+    charge() {},
   }
   state.calls.set(toolUseId, attempt)
   return attempt
 }
 
+// The Host opens a relative read against the bound workspace root. Preserve its admitted
+// spelling for replay and use the adapter's native path grammar for the resource identity.
+export function admittedFileResource(path: string, root: string, separator: string) {
+  const native = separator === '\\' ? win32 : separator === '/' ? posix : undefined
+  if (!native || !path || path.includes('\0')) return
+  if (/^[a-z][a-z0-9+.-]*:/i.test(path) && !(native === win32 && /^[a-z]:[\\/]/i.test(path))) return
+  if (native === win32) {
+    const fullyQualified = (value: string) =>
+      /^(?:[a-z]:[\\/]|[\\/]{2}(?![?.][\\/])[^\\/]+[\\/][^\\/]+)/i.test(value)
+    if (!fullyQualified(native.isAbsolute(path) ? path : root)) return
+  }
+  if (!native.isAbsolute(path) && !native.isAbsolute(root)) return
+  return native.isAbsolute(path) ? path : native.resolve(root, path)
+}
 function readRole(s: SessionImpl, call: PlannedCall, trusted: boolean) {
   if (
     !trusted ||
@@ -223,13 +278,13 @@ function readRole(s: SessionImpl, call: PlannedCall, trusted: boolean) {
     if (
       typeof args.path !== 'string' ||
       !args.path ||
-      /^[a-z][a-z0-9+.-]*:/i.test(args.path) ||
       Object.keys(args).some((k) => !['path', 'offset', 'limit', 'max_edge'].includes(k))
     )
       return
     const { path, ...selector } = args
-    const resource = normalizeWorkspacePath(path, s.d.cwd).abs
-    return { resource, selector, args: { ...structuredClone(args), path: resource } }
+    const resource = admittedFileResource(path, s.workspaceRoot, s.d.runtime.platformView().fs.pathSep)
+    if (!resource) return
+    return { resource, selector, args: structuredClone(args) }
   }
   if (
     call.name === 'memory_recall' &&
@@ -243,13 +298,25 @@ function readRole(s: SessionImpl, call: PlannedCall, trusted: boolean) {
     }
 }
 
-export function retentionForCall(s: SessionImpl, call: PlannedCall): CallRetention | undefined {
+async function retentionForCall(s: SessionImpl, call: PlannedCall) {
   const identity = s.d.log.contextIdentity
   const turn = s.turn
   if (identity?.metadata.contextPipeline.results !== 'typed' || !turn) return
   const def = turn.snapshot.byName.get(call.name)
-  const policy = structuredClone(def?.meta.resultPolicy ?? unknownResultPolicy)
-  const { limit, room, state, prepareBudget } = retentionBudget(s)
+  const [admitted] = await s.d.log.scan({
+    lane: s.lane,
+    fromSeq: call.argsSeq,
+    toSeq: call.argsSeq,
+    type: 'tool/call',
+    limit: 1,
+  })
+  const data = admitted?.data as { toolUseId?: string; resultPolicy?: ResultStamp['policy'] } | undefined
+  const snapshot =
+    data?.toolUseId === call.toolUseId && admitted?.origin === 'model' && admitted.trust === 'trusted'
+      ? data.resultPolicy
+      : undefined
+  const policy = structuredClone(snapshot ?? unknownResultPolicy)
+  const { limit, room, state, prepareBudget } = retentionBudget(s, call.toolUseId)
   const trustedSource =
     def?.source.trust === 'builtin' &&
     (def.packageIdentity === '@agnes/tools-core' ||
@@ -278,12 +345,7 @@ export function retentionForCall(s: SessionImpl, call: PlannedCall): CallRetenti
           normalizedReadArgs: role.args,
         }
       : null
-  const phase = s.op()?.phase
-  const effectId =
-    phase?.kind === 'tools' &&
-    phase.batch.calls.find((c) => c.toolUseId === call.toolUseId && c.argsSeq === call.argsSeq)?.effectId
   const stage = s.d.contextArtifactApproval?.stage
-  const scope = effectId && { session: s.key, incarnation: identity.incarnation, lane: s.lane, effectId }
   const attempt: CallRetention = {
     policy,
     trustedSource,
@@ -292,7 +354,7 @@ export function retentionForCall(s: SessionImpl, call: PlannedCall): CallRetenti
     sourceKey,
     refresh,
     ...(refresh ? { currentRead: call.name } : {}),
-    declared: !!def?.meta.resultPolicy,
+    declared: !!snapshot,
     cut: false,
     isolationFailed: false,
     incompleteEvidence: false,
@@ -302,13 +364,64 @@ export function retentionForCall(s: SessionImpl, call: PlannedCall): CallRetenti
     now: () => new Date(s.d.clock()).toISOString(),
     prepareBudget,
     limit: room,
-    charge: (bytes) => {
-      state.spent += bytes
-    },
-    ...(stage && scope ? { isolate: (text: string) => stage(scope, text) } : {}),
+    charge() {},
+    ...(stage
+      ? {
+          isolate: async (text: string) => {
+            const phase = s.op()?.phase
+            const effectId =
+              phase?.kind === 'tools' &&
+              phase.batch.calls.find((c) => c.toolUseId === call.toolUseId && c.argsSeq === call.argsSeq)
+                ?.effectId
+            if (!effectId) throw new Error('tool capture lacks its pending effect')
+            await stage({ session: s.key, incarnation: identity.incarnation, lane: s.lane, effectId }, text)
+          },
+        }
+      : {}),
   }
   state.calls.set(call.toolUseId, attempt)
   return attempt
+}
+
+// Reserve a frame before a new intent. Siblings see the reservation after route resolution.
+export async function reserveToolFrame(s: SessionImpl, call: PlannedCall) {
+  const a = await retentionForCall(s, call)
+  if (!a) return true
+  await a.prepareBudget?.()
+  const bytes = receiptWireCost(s, call.toolUseId, call.name, true)([])
+  if (bytes > Math.min(a.limit(), a.singleLimit ?? Infinity)) return false
+  a.reserved = bytes
+  return true
+}
+
+export function historicalCost(
+  s: SessionImpl,
+  origin: string,
+  untrusted: boolean,
+  data: {
+    toolUseId: string
+    content: ContentBlock[]
+    artifactRefs?: { sha256: string; size: number; mime: string }[]
+  },
+) {
+  const content: ToolResult['content'] = []
+  for (const block of data.content) {
+    if (block.type === 'text') content.push(block)
+    else if (block.type === 'resource_link') {
+      const ref = data.artifactRefs?.find((r) => block.uri === 'artifact://' + r.sha256)
+      if (ref)
+        content.push(block.name === 'image' ? { type: 'image', mime: ref.mime, ref } : { type: 'ref', ref })
+    }
+  }
+  return Math.max(
+    Buffer.byteLength(JSON.stringify(data.content)),
+    receiptWireCost(
+      s,
+      data.toolUseId,
+      origin.startsWith('tool:') ? origin.slice(5) : 'tool',
+      untrusted,
+    )(content),
+  )
 }
 
 export function receiptAttempt(s: SessionImpl, toolUseId: string) {
@@ -422,7 +535,7 @@ export function bindRetentionArchive(events: EventInput[], batch: number) {
   attempt.charge(bytes - prior)
   attempt.allocated = record.deliveredBytes = bytes
   live.content = content
-  row.data = { ...(row.data as object), content: toLedgerContent(content) }
+  row.data = { ...(row.data as object), deliveredBytes: bytes, content: toLedgerContent(content) }
   const response = events.find((e) => e.type === 'x/core/tool-response')
   if (response)
     response.data = {

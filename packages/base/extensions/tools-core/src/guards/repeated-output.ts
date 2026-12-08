@@ -7,7 +7,7 @@ const fingerprint = (line: string) => JSON.stringify(line.split(/\d+/))
 const diagnostic = /\b(?:error\w*|fail\w*|fatal|exception|panic|warning|warn)\b/i
 const status = /\b(?:exit|status|completed|killed|running)\b/i
 
-export function collapseRepeatedLines(text: string): string {
+export function collapseRepeatedLines(text: string, evidenceFields?: ReadonlySet<string>): string {
   const lines = text.match(/[^\n]*\n|[^\n]+$/g) ?? []
   const boundary = Math.max(0, lines.length - OUTPUT_SCREEN_LINES)
   const seenErrors = new Set<string>()
@@ -26,7 +26,12 @@ export function collapseRepeatedLines(text: string): string {
     for (let j = i; j < end; j++) {
       const line = lines[j]!
       const error = diagnostic.test(line)
-      const keep = j === i || status.test(line) || (error && !seenErrors.has(line))
+      const equal = evidenceFields?.size ? line.indexOf('=') : -1
+      const keep =
+        (equal > 0 && evidenceFields?.has(line.slice(0, equal))) ||
+        j === i ||
+        status.test(line) ||
+        (error && !seenErrors.has(line))
       if (error) seenErrors.add(line)
       if (keep) {
         flush()

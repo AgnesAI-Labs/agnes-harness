@@ -1,4 +1,5 @@
 import { CoreError } from '@agnes/core-common/types'
+import { acceptHookResult } from '@agnes/core-effects/effects/tool-dispatch'
 import type { HookPayloadMap, HookReturnMap } from '@agnes/extension-api'
 import { inspectJsonData, type JsonValue } from '@agnes/protocol'
 import type { HookSnapshot } from '../registry/hooks.js'
@@ -264,7 +265,10 @@ export class SessionHookPort implements HookPort {
       {
         snapshot: this.snapshot(),
         accept: (value) => {
-          if (value.result) result = value.result
+          if (value.result) {
+            acceptHookResult(value.result)
+            result = value.result
+          }
         },
       },
     )

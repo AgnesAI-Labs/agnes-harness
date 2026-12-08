@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { createServer, type Server as HttpServer } from 'node:http'
 import { createRequire } from 'node:module'
 import { PassThrough } from 'node:stream'
@@ -27,8 +27,18 @@ import { fakeToolContext } from '../../testkit/tool-context.js'
 // from it, so they ask for that limit explicitly instead of taking the deployment default.
 const SMALL = 8192
 const CALL_OUTPUT_LIMIT_BYTES = SMALL
-const ctxOf = (o: Parameters<typeof fakeToolContext>[0] = {}) =>
-  fakeToolContext({ outputMaxBytes: SMALL, ...o })
+const imageStage = Symbol.for('agnes.context.stageResultImage')
+const ctxOf = (o: Parameters<typeof fakeToolContext>[0] = {}) => {
+  const staged: { bytes: Uint8Array; mime: string }[] = []
+  return Object.assign(fakeToolContext({ outputMaxBytes: SMALL, ...o }), {
+    staged,
+    [imageStage]: (bytes: Uint8Array, mime: string) => {
+      if (o.artifactsFail) throw new Error(o.artifactsFail)
+      staged.push({ bytes: Uint8Array.from(bytes), mime })
+      return { sha256: createHash('sha256').update(bytes).digest('hex'), size: bytes.length, mime }
+    },
+  })
+}
 
 // Loaded via createRequire (untyped) rather than a static import: the SDK's server-side
 // StreamableHTTPServerTransport/SSEServerTransport options are not exactOptionalPropertyTypes-clean,
@@ -412,9 +422,8 @@ describe('registerRemoteToolsStrict', () => {
         },
       ],
     })
-    expect(ctx.calls.artifacts).toEqual([
-      { bytes: new Uint8Array(SMALL_PNG), mime: 'image/png', name: undefined },
-    ])
+    expect(ctx.calls.artifacts).toEqual([])
+    expect(ctx.staged).toEqual([{ bytes: new Uint8Array(SMALL_PNG), mime: 'image/png' }])
   })
 
   it('guards oversized remote text and rejects MIME values that cannot enter the ledger', async () => {
@@ -678,10 +687,9 @@ describe('registerRemoteToolsStrict', () => {
       ref: { sha256: expect.any(String), size: screenshot.length, mime: 'image/png' },
       mime: 'image/png',
     })
-    expect(ctx.calls.artifacts).toContainEqual({
+    expect(ctx.staged).toContainEqual({
       bytes: new Uint8Array(screenshot),
       mime: 'image/png',
-      name: undefined,
     })
   })
 
@@ -1111,33 +1119,23 @@ describe('registerRemoteToolsStrict', () => {
     expect(oversizedCtx.calls.artifacts).toHaveLength(0)
   })
 
-  it('keeps every successful artifact write reachable when a later image write fails', async () => {
+  it('withholds the complete media set when a later private stage fails', async () => {
     const conn = connection()
     conn.callTool = async () => ({ content: [imageBlock(SMALL_PNG), imageBlock(SMALL_PNG)] })
     const state = fakeApi()
     await registerRemoteToolsStrict(state.api, conn, stdio, { mediaLimits: TEST_MEDIA_LIMITS })
     const ctx = ctxOf()
-    const put = ctx.artifacts.put.bind(ctx.artifacts)
-    let writes = 0
-    ctx.artifacts.put = async (bytes, meta) => {
-      writes++
-      if (writes === 2) throw new Error('second write failed')
-      return put(bytes, meta)
+    const stage = ctx[imageStage]
+    ctx[imageStage] = (bytes, mime) => {
+      if (ctx.staged.length) throw new Error('second stage failed')
+      return stage(bytes, mime)
     }
-
     const result = await (state.tools[0] as ToolDef).execute({}, ctx)
     expect(result).toMatchObject({
       isError: true,
-      content: [
-        { type: 'text', text: expect.stringContaining('second write failed') },
-        {
-          type: 'ref',
-          ref: { sha256: expect.any(String), size: SMALL_PNG.length, mime: 'image/png' },
-          mime: 'image/png',
-        },
-      ],
+      content: [{ type: 'text', text: expect.stringContaining('second stage failed') }],
     })
-    expect(ctx.calls.artifacts).toHaveLength(1)
+    expect(ctx.calls.artifacts).toEqual([])
   })
 
   it('disposes all registrations in reverse order and closes the connection once', async () => {

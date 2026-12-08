@@ -27,12 +27,13 @@ export async function runDeferred(s: SessionImpl): Promise<StepOutcome> {
   const events: EventInput[] = []
   const remaining: typeof op.phase.jobs = []
   for (const pending of op.phase.jobs) {
-    const job = await s.d.runtime.artifactsPoll(pending.jobId)
+    const provenance = await deferredResultProvenance(s, pending)
+    const job = await pollOwnedJob(s, pending.jobId, provenance)
     if (job.status === 'queued' || job.status === 'running') {
       remaining.push(pending)
       continue
     }
-    const finished = await deferredReceipt(s, pending, job)
+    const finished = await deferredReceipt(s, pending, job, provenance)
     const note = await deferredNestedNote(
       s,
       pending.toolUseId,
@@ -84,21 +85,65 @@ export async function runDeferred(s: SessionImpl): Promise<StepOutcome> {
 
 type PendingJob = { jobId: string; toolUseId: string; callSeq?: Seq }
 
-export async function deferredReceipt(s: SessionImpl, pending: PendingJob, job: ArtifactJob) {
+export async function submittedForCall(s: SessionImpl, argsSeq: number, jobId: string, toSeq = s.lastSeq) {
+  for await (const page of scanPages((q) => s.d.log.scan(q), {
+    type: 'artifact/job',
+    lane: s.lane,
+    fromSeq: argsSeq + 1,
+    toSeq,
+  })) {
+    if (
+      page.some(
+        (e) =>
+          e.origin === 'system' &&
+          e.trust === 'trusted' &&
+          e.sourceEventSeqs?.length === 1 &&
+          e.sourceEventSeqs[0] === argsSeq &&
+          (e.data as ArtifactJob).jobId === jobId &&
+          (e.data as ArtifactJob).status === 'queued',
+      )
+    )
+      return true
+  }
+  return false
+}
+
+type JobProvenance = Awaited<ReturnType<typeof deferredResultProvenance>>
+
+export function pollOwnedJob(s: SessionImpl, jobId: string, provenance: JobProvenance): Promise<ArtifactJob> {
+  return provenance.observed
+    ? s.d.runtime.artifactsPoll(jobId)
+    : Promise.resolve({ jobId, status: 'failed', error: 'unverified deferred job submission' })
+}
+
+export async function deferredReceipt(
+  s: SessionImpl,
+  pending: PendingJob,
+  job: ArtifactJob,
+  provenance: JobProvenance,
+) {
   const effectId = deferredEffectId(pending.jobId, pending.toolUseId)
   const effect = s.state.pendingEffects.get(effectId)
-  const provenance = await deferredResultProvenance(s, pending)
   const typed = s.d.log.contextIdentity?.metadata.contextPipeline.results === 'typed'
   const history = typed ? await freezeContextHistory(s) : undefined
-  const ok = job.status === 'done' && !!job.ref
+  const owned =
+    provenance.observed === true &&
+    job.jobId === pending.jobId &&
+    effect?.kind === 'job' &&
+    effect.argsSeq === provenance.callSeq &&
+    effect.parentEffectId === provenance.parentEffectId &&
+    effect.tool?.toolUseId === pending.toolUseId
+  const ok = owned && job.status === 'done' && !!job.ref
   const result: ToolResult = {
     content: ok
       ? [{ type: 'ref', ref: job.ref! }]
       : [
           {
             type: 'text',
-            text:
-              job.error ?? (job.status === 'done' ? 'artifact job completed without a result' : job.status),
+            text: !owned
+              ? 'unverified deferred job submission'
+              : (job.error ??
+                (job.status === 'done' ? 'artifact job completed without a result' : job.status)),
           },
         ],
     isError: !ok,
@@ -114,13 +159,14 @@ export async function deferredReceipt(s: SessionImpl, pending: PendingJob, job: 
     : undefined
   if (a) result.content = await boundTyped(result.content, a)
   const rows = [
-    s.ev('artifact/job', job, { register: 'artifact/job' }),
+    ...(owned ? [s.ev('artifact/job', job, { register: 'artifact/job' })] : []),
     s.ev(
       'tool/result',
       {
         toolUseId: pending.toolUseId,
         content: toLedgerContent(result.content),
         isError: !ok,
+        ...(a?.allocated === undefined ? {} : { deliveredBytes: a.allocated }),
         ...(!ok ? { code: 'JOB_FAILED' } : {}),
         ...(a?.cut ? { partial: true } : {}),
         enforcement: s.d.runtime.enforcement(),
@@ -130,19 +176,12 @@ export async function deferredReceipt(s: SessionImpl, pending: PendingJob, job: 
     ),
   ]
   if (effect?.kind === 'job') rows.push(s.ev('effect/settled', { effectId, outcome: ok ? 'ok' : 'error' }))
-  const approved =
-    ok &&
-    provenance.observed === true &&
-    effect?.kind === 'job' &&
-    effect.argsSeq === provenance.callSeq &&
-    effect.parentEffectId === provenance.parentEffectId &&
-    effect.tool?.toolUseId === pending.toolUseId
   const options = await contextReceipt(
     s,
     rows,
     effectId,
     history?.deps,
-    typed && approved ? 'observation' : 'synthetic',
+    typed && ok ? 'observation' : 'synthetic',
   )
   const check = options.commitCheck
   return {
@@ -240,13 +279,8 @@ export async function deferredResultProvenance(
     return { trust: 'untrusted', callSeq }
   const declared = binding.resultPolicy && validateAgainst(ResultPolicySchema, binding.resultPolicy).ok
   let observed = false
-  if (
-    binding.observed === true &&
-    declared &&
-    typeof binding.sourceKey === 'string' &&
-    markerSeq &&
-    typeof binding.parentEffectId === 'string'
-  ) {
+  let parentEffectId = binding.parentEffectId
+  if (binding.observed !== false && markerSeq) {
     const [child, parent, verifier] = await s.d.log.scan({
       fromSeq: markerSeq + 1,
       toSeq: markerSeq + 3,
@@ -258,33 +292,28 @@ export async function deferredResultProvenance(
       | undefined
     const outcome = parent?.data as { effectId?: string; outcome?: string } | undefined
     const signal = verifier?.data as { scope?: string; toolUseId?: string; verdict?: string } | undefined
-    let submitted = false
-    for await (const page of scanPages((q) => s.d.log.scan(q), {
-      type: 'artifact/job',
-      lane: s.lane,
-      fromSeq: callSeq,
-      toSeq: markerSeq - 1,
-    })) {
-      submitted = page.some(
-        (e) =>
-          e.sourceEventSeqs?.[0] === callSeq &&
-          e.sourceEventSeqs.length === 1 &&
-          (e.data as ArtifactJob).jobId === pending.jobId &&
-          (e.data as ArtifactJob).status === 'queued',
-      )
-      if (submitted) break
-    }
+    // Early markers lack the copied parent ID. Recover it only through the original child,
+    // the exact call-owned submission and the adjacent successful parent settlement.
+    parentEffectId ??= intent?.parentEffectId
+    const submitted = await submittedForCall(s, callSeq, pending.jobId, markerSeq - 1)
     observed =
       submitted &&
       child?.type === 'effect/intent' &&
+      child.origin === 'system' &&
+      child.trust === 'trusted' &&
       intent?.effectId === deferredEffectId(pending.jobId, pending.toolUseId) &&
-      intent.parentEffectId === binding.parentEffectId &&
+      typeof parentEffectId === 'string' &&
+      intent.parentEffectId === parentEffectId &&
       intent.kind === 'job' &&
       intent.argsSeq === callSeq &&
       parent?.type === 'effect/settled' &&
-      outcome?.effectId === binding.parentEffectId &&
+      parent.origin === 'system' &&
+      parent.trust === 'trusted' &&
+      outcome?.effectId === parentEffectId &&
       outcome.outcome === 'ok' &&
       verifier?.type === 'verifier/signal' &&
+      verifier.origin === 'system' &&
+      verifier.trust === 'trusted' &&
       signal?.scope === 'tool' &&
       signal.toolUseId === pending.toolUseId &&
       signal.verdict === 'pass'
@@ -293,7 +322,7 @@ export async function deferredResultProvenance(
     trust: policy.resolvedPolicy.isOpenWorld ? 'untrusted' : 'trusted',
     ...(declared && binding.resultPolicy ? { policy: binding.resultPolicy } : {}),
     ...(typeof binding.sourceKey === 'string' ? { sourceKey: binding.sourceKey } : {}),
-    ...(binding.parentEffectId ? { parentEffectId: binding.parentEffectId } : {}),
+    ...(parentEffectId ? { parentEffectId } : {}),
     observed,
     callSeq,
   }

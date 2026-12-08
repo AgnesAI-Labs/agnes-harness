@@ -8,6 +8,8 @@ This page maintains the author-contract inventory for product v0.1. Extension AP
 
 Tools may declare volatility, reread cost and protected `evidenceFields` in `ToolMeta.resultPolicy`. Compaction engines can read session capabilities from `CompactionInput.contextPipeline`; omission selects legacy behavior. The optional `ToolContext.refReader` binds reads to the Host caller. A policy declaration grants no read authority.
 
+Typed sessions save the admitted result policy on the physical tool call. The `deliveredBytes` field on a result records its charged wire and media cost, including error results. A call without a saved policy uses transient volatility and unavailable reread cost during recovery. A private selection authorizes only its approved bytes. Automatic MCP images become public when the final reviewed result retains them. Explicit file deliveries carry their own storage registration.
+
 ## Stability and compatibility policy
 
 **stable** identifies an established author contract selected for compatibility protection in v0.1. **experimental** identifies an evolving contract that must be used with matching source, examples and testkit revisions. Neither label certifies production readiness, platform support, arbitrary plugin isolation or npm availability. The candidate policy takes effect when maintainers accept the product freeze; existing preview revisions remain subject to the [preview policy](../maintainers/versioning.md).

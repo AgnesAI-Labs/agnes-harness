@@ -239,13 +239,11 @@ export function createContextSpillStore(
       if (!(error instanceof ExpiredSpillHold)) throw error
       row.data = {
         ...data,
-        content: candidates
-          ? data.content
-          : data.content.map((block, i) =>
-              content[i] === block
-                ? block
-                : { type: 'text', text: '[Tool output unavailable after its staging hold expired.]' },
-            ),
+        content: data.content.map((block, i) =>
+          content[i] === block
+            ? block
+            : { type: 'text', text: '[Tool output unavailable after its staging hold expired.]' },
+        ),
       }
       return commit()
     }

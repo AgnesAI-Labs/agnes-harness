@@ -88,11 +88,12 @@ export function sessionArtifactRoots(
   }
   if (event.type !== 'tool/result') return undefined
   const data = event.data as { content?: unknown; isError?: unknown }
-  const deliverableResult = event.origin === 'tool:present' && event.trust === 'trusted'
+  // present publishes each file through its own Core storage registration. A receipt link can
+  // also describe a private selection and cannot independently establish whole-file delivery.
   const imageResult =
     (['tool:computer_use', 'tool:document_read'].includes(event.origin) && event.trust === 'untrusted') ||
     (event.origin === 'tool:read' && event.trust === 'trusted')
-  if ((!imageResult && !deliverableResult) || data.isError !== false) return undefined
+  if (!imageResult || data.isError !== false) return undefined
   if (!Array.isArray(data.content)) return undefined
   const roots = new Map<string, Readonly<{ sha256: string; mime: string }>>()
   for (const value of data.content) {
@@ -103,7 +104,7 @@ export function sessionArtifactRoots(
     if (
       !match ||
       typeof block.mimeType !== 'string' ||
-      (!deliverableResult && block.mimeType !== 'image/png' && block.mimeType !== 'image/jpeg')
+      (block.mimeType !== 'image/png' && block.mimeType !== 'image/jpeg')
     )
       continue
     const sha256 = match[1] as string

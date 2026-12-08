@@ -164,6 +164,13 @@ it('allocates actual space to mandatory lines before reserving an archive or app
       expect(a.proof).toHaveLength(300)
     } else expect(a.proof).toEqual([])
   }
+  const giant = 'x'.repeat(10000)
+  const excerpted = (raw: string) =>
+    boundTyped(text(raw), attempt({ volatility: 'immutable', rereadCost: 'cheap' }, 256))
+  expect(
+    await excerpted('{"large":"' + giant + '","exact":9007199254740993,"exponent":1.20e+04}'),
+  ).toContainEqual({ type: 'text', text: '{"exact":9007199254740993,"exponent":1.20e+04}' })
+  expect(await excerpted('["' + giant + '",42]')).not.toContainEqual({ type: 'text', text: '[42]' })
   for (const raw of [
     JSON.stringify({ huge: 'x'.repeat(10000), small: 'kept' }),
     JSON.stringify([17, 'x'.repeat(10000)]),

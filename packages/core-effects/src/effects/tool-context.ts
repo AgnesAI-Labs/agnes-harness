@@ -217,6 +217,7 @@ export type FsOps = {
 }
 
 export type ToolContextDeps = {
+  stageResultImage?(bytes: Uint8Array, mime: string): ArtifactRef
   retention?: RetentionAttempt
   decisions?: import('@agnes/extension-api').DecisionPort
   sessionKey: string
@@ -796,5 +797,13 @@ export function buildToolContext(
     decisions: effects.guard(context.decisions),
     plan: effects.guard(context.plan),
   })
+  if (d.stageResultImage)
+    Object.defineProperty(bound, Symbol.for('agnes.context.stageResultImage'), {
+      enumerable: true,
+      value: (bytes: Uint8Array, mime: string) => {
+        call.signal.throwIfAborted()
+        return d.stageResultImage!(bytes, mime)
+      },
+    })
   return bindResultRetention(bound, d.retention)
 }

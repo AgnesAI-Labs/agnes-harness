@@ -66,7 +66,12 @@ export type GuardedOutput = {
  * Options for a guarded output. `captureLimitBytes` is set by a producer whose capture stopped at
  * that many bytes (a job's capture limit), so the notice does not call the stored copy the full output.
  */
-export type GuardOptions = { mime?: string; collapse?: boolean; captureLimitBytes?: number }
+export type GuardOptions = {
+  mime?: string
+  collapse?: boolean
+  captureTailComplete?: boolean
+  captureLimitBytes?: number
+}
 
 // The message in a store-failure note comes from outside this package — an artifact backend can
 // hand back a whole HTTP response body or a stack trace — and the note is the one part of a guarded
@@ -223,7 +228,7 @@ const lineCount = (text: string): number => (text === '' ? 0 : text.split('\n').
 // The trusted invocation owns the budget and policy. A source guard can request a bounded
 // view, but receives neither a quarantine handle nor a capability to publish the observation.
 const resultGuard = Symbol.for('agnes.context.resultGuard.v1')
-type SourceGuard = (
+type SourceGuard = ((
   content: ToolResult['content'],
   force?: boolean,
   transport?: {
@@ -231,21 +236,27 @@ type SourceGuard = (
     original?: ToolResult['content']
     captureOnly?: boolean
     captureLimitBytes?: number
+    captureTailComplete?: boolean
     notice?: string
   },
 ) => Promise<{
   content: ToolResult['content']
   cut: boolean
   omitted?: number
-}>
+}>) & { readonly evidenceFields?: readonly string[] }
 export const typedGuard = (ctx: ToolContext) =>
   (ctx as ToolContext & { [resultGuard]?: SourceGuard })[resultGuard]
 
 async function typedText(guard: SourceGuard, text: string, opts: GuardOptions): Promise<GuardedOutput> {
   const lines = lineCount(text)
-  const collapsed = opts.collapse ? collapseRepeatedLines(text) : text
+  const collapsed = opts.collapse ? collapseRepeatedLines(text, new Set(guard.evidenceFields)) : text
   const result = await guard([{ type: 'text', text: collapsed }], lines > OUTPUT_LIMITS.maxLines, {
-    ...(opts.captureLimitBytes === undefined ? {} : { captureLimitBytes: opts.captureLimitBytes }),
+    ...(opts.captureLimitBytes === undefined
+      ? {}
+      : {
+          captureLimitBytes: opts.captureLimitBytes,
+          captureTailComplete: opts.captureTailComplete === true,
+        }),
     ...(collapsed !== text
       ? { original: [{ type: 'text', text }], notice: '[Repeated output collapsed.]' }
       : {}),
@@ -533,10 +544,15 @@ export async function guardedResult(
 export async function guardedCommandResult(
   ctx: ToolContext,
   text: string,
-  opts: { structured?: Record<string, unknown>; captureLimitBytes?: number } = {},
+  opts: {
+    structured?: Record<string, unknown>
+    captureTailComplete?: boolean
+    captureLimitBytes?: number
+  } = {},
 ): Promise<ToolResult> {
   const g = await guardOutput(ctx, text, {
     collapse: true,
+    captureTailComplete: opts.captureTailComplete === true,
     ...(opts.captureLimitBytes === undefined ? {} : { captureLimitBytes: opts.captureLimitBytes }),
   })
   const block = { type: 'text' as const, text: g.text }

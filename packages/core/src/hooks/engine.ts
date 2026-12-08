@@ -172,6 +172,7 @@ export class HookEngine {
             const handler = registration.handler as HookHandler<E>
             const invoke = async () => {
               const value = await handler(payload, handlerContext)
+              signal.throwIfAborted()
               return value === (HOOK_UNHANDLED as unknown)
                 ? (value as never)
                 : authorHookReturn(event, value, this.options.toolResultMaxBytes)

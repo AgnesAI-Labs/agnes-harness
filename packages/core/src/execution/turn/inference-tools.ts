@@ -31,6 +31,9 @@ export function planModelToolCalls(
             { toolUseId, name: c.name, args: c.args, ordinal },
             t.snapshot.byName.get(c.name)?.meta.presentation,
             policy,
+            s.d.log.contextIdentity?.metadata.contextPipeline.results === 'typed'
+              ? t.snapshot.byName.get(c.name)?.meta.resultPolicy
+              : undefined,
           ),
           { origin: 'model' },
         ),

@@ -384,8 +384,12 @@ function remoteDefinition(
         const textBudget = callLimit - (cutText === undefined ? 0 : Buffer.byteLength(cutText, 'utf8'))
         const textBytes = allTexts.reduce((n, text) => n + Buffer.byteLength(text, 'utf8'), 0)
         let omittedNote: Readonly<{ text: string; ref?: ReturnType<typeof refBlock> }> | undefined
+        const stageImage = Reflect.get(ctx, Symbol.for('agnes.context.stageResultImage')) as
+          | ((bytes: Uint8Array, mime: string) => import('@agnes/extension-api').ArtifactRef)
+          | undefined
         const showImage = async (image: SafeImage) => {
-          const ref = await guardedCtx.artifacts.put(image.bytes, { mime: image.mime })
+          if (!stageImage) throw new Error('private result image stage unavailable')
+          const ref = stageImage(image.bytes, image.mime)
           pieces.push({ kind: 'image', block: { type: 'image', ref, mime: image.mime } })
         }
         const guard = typedGuard(ctx)
@@ -414,7 +418,8 @@ function remoteDefinition(
             if (block.type !== 'image') continue
             const image = images.get(block.ref.sha256)
             if (!image) continue
-            const stored = await guardedCtx.artifacts.put(image.bytes, { mime: image.mime })
+            if (!stageImage) throw new Error('private result image stage unavailable')
+            const stored = stageImage(image.bytes, image.mime)
             if (stored.sha256 !== block.ref.sha256 || stored.size !== block.ref.size)
               throw new Error('invalid image artifact identity')
             images.delete(block.ref.sha256)

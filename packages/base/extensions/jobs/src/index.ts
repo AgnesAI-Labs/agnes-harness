@@ -5,7 +5,7 @@ import { guardedCommandResult, guardedResult } from '../../tools-core/src/guards
 import { DETACHED_OUTPUT_NOTE, deadlineWait } from '../../tools-core/src/shell-guidance.js'
 import { createPtyTools } from './pty-tools.js'
 import { type ShellJobs, standaloneShellJobs } from './registry.js'
-import { captured } from './shell.js'
+import { captured, commandOutput } from './shell.js'
 
 /** The longest one job_output call waits for its job; a wait still ends as soon as the job does. */
 export const JOB_OUTPUT_WAIT_MAX_MS = 300_000
@@ -78,7 +78,7 @@ export function createJobTools(jobs: ShellJobs) {
           return {
             ...(await guardedCommandResult(
               ctx,
-              `${job.gap ? '[output gap: job buffer discarded unread output]\n' : ''}${job.stdout}${job.stderr ? `\n[stderr]\n${job.stderr}` : ''}${job.detachedOutput ? `\n${DETACHED_OUTPUT_NOTE}` : ''}\n[${status}; exit ${job.code ?? 'pending'}]${job.truncated ? ' [capture limit reached]' : ''}`,
+              `${job.gap ? '[output gap: job buffer discarded unread output]\n' : ''}${commandOutput(job)}${job.detachedOutput ? `\n${DETACHED_OUTPUT_NOTE}` : ''}\n[${status}; exit ${job.code ?? 'pending'}]${job.truncated ? ' [capture limit reached]' : ''}`,
               {
                 structured: { jobId: job.id, status: job.status, cursor: job.cursor, gap: job.gap },
                 ...captured(job),

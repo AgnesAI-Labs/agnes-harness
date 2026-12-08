@@ -23,8 +23,29 @@ const COMMAND_FAILED =
   'Command failed; inspect the output and current state, correct the command/arguments, then retry.'
 
 /** A job that reached its capture limit kept only the start of its output; the guard says so. */
-export const captured = (job: { truncated: boolean }): { captureLimitBytes?: number } =>
-  job.truncated ? { captureLimitBytes: JOB_CAPTURE_LIMIT_BYTES } : {}
+export const captured = (job: { truncated: boolean }) =>
+  job.truncated ? { captureLimitBytes: JOB_CAPTURE_LIMIT_BYTES, captureTailComplete: true } : {}
+
+export function commandOutput(job: {
+  stdout: string
+  stderr: string
+  truncated: boolean
+  incompleteStreams?: Partial<Record<'stdout' | 'stderr', boolean>>
+}) {
+  const stream = (key: 'stdout' | 'stderr') => {
+    const text = job[key]
+    if (
+      !job.truncated ||
+      !text ||
+      text.endsWith('\n') ||
+      (job.incompleteStreams && !job.incompleteStreams[key])
+    )
+      return text
+    const start = text.lastIndexOf('\n') + 1
+    return text.slice(0, start) + '[Incomplete captured line] ' + text.slice(start)
+  }
+  return stream('stdout') + (job.stderr ? '\n[stderr]\n' + stream('stderr') : '')
+}
 
 export async function runShellJob(
   jobs: ShellJobs,
@@ -72,8 +93,8 @@ export async function runShellJob(
         await jobs.kill(ctx, id)
         jobs.acknowledge(ctx, id)
         const text = capped
-          ? `${job.stdout}${job.stderr ? `\n[stderr]\n${job.stderr}` : ''}\n${notes.join('\n')}\n[${deadlineStop(ctx, waitMs)}; job ${id} and its process group were killed. ${DEADLINE_ADVICE}]`
-          : `${job.stdout}${job.stderr ? `\n[stderr]\n${job.stderr}` : ''}\n${notes.join('\n')}\n${timeoutGuidance(ctx, args.command, args.cwd ?? ctx.cwd, !job.stdout && !job.stderr)}\n[timed out after ${waitMs}ms; job ${id} and its process group were killed]`
+          ? `${commandOutput(job)}\n${notes.join('\n')}\n[${deadlineStop(ctx, waitMs)}; job ${id} and its process group were killed. ${DEADLINE_ADVICE}]`
+          : `${commandOutput(job)}\n${notes.join('\n')}\n${timeoutGuidance(ctx, args.command, args.cwd ?? ctx.cwd, !job.stdout && !job.stderr)}\n[timed out after ${waitMs}ms; job ${id} and its process group were killed]`
         return {
           ...(ctx.collapseRepeatedOutput
             ? await guardedCommandResult(ctx, text, captured(job))
@@ -85,7 +106,7 @@ export async function runShellJob(
       return {
         ...(await guardedCommandResult(
           ctx,
-          `${job.stdout}${job.stderr ? `\n[stderr]\n${job.stderr}` : ''}${job.truncated ? '\n[capture limit reached; some output was omitted]' : ''}${job.stdout || job.stderr || job.truncated ? '\n' : ''}${notes.length ? notes.join('\n') + '\n' : ''}background job ${id} started${args.background ? '' : capped ? ` (foreground wait ${deadlineYield(ctx, waitMs, ownWaitMs)}; the same process continues)` : boundedMs < ownWaitMs ? ` (foreground wait stopped at ${waitMs}ms, the most one call waits (requested ${ownWaitMs}ms); the same process continues)` : ` (foreground wait reached ${waitMs}ms; the same process continues)`}; ${hint}${capped ? `. ${DEADLINE_ADVICE}` : ''}`,
+          `${commandOutput(job)}${job.truncated ? '\n[capture limit reached; some output was omitted]' : ''}${job.stdout || job.stderr || job.truncated ? '\n' : ''}${notes.length ? notes.join('\n') + '\n' : ''}background job ${id} started${args.background ? '' : capped ? ` (foreground wait ${deadlineYield(ctx, waitMs, ownWaitMs)}; the same process continues)` : boundedMs < ownWaitMs ? ` (foreground wait stopped at ${waitMs}ms, the most one call waits (requested ${ownWaitMs}ms); the same process continues)` : ` (foreground wait reached ${waitMs}ms; the same process continues)`}; ${hint}${capped ? `. ${DEADLINE_ADVICE}` : ''}`,
           { structured: { jobId: id, status: 'running' }, ...captured(job) },
         )),
         details: {
@@ -113,7 +134,7 @@ export async function runShellJob(
           .map((note) => `${note}\n`)
           .join(
             '',
-          )}${job.stdout}${job.stderr ? `\n[stderr]\n${job.stderr}` : ''}${outputNotes.map((note) => `\n${note}`).join('')}${ended}${kept}${code === 0 ? '' : `\n${COMMAND_FAILED}`}\n[exit ${code}]${job.truncated ? ' [capture limit reached]' : ''}`,
+          )}${commandOutput(job)}${outputNotes.map((note) => `\n${note}`).join('')}${ended}${kept}${code === 0 ? '' : `\n${COMMAND_FAILED}`}\n[exit ${code}]${job.truncated ? ' [capture limit reached]' : ''}`,
         { structured: { jobId: id, status: job.status }, ...captured(job) },
       )),
       ...(code === 0 ? {} : { isError: true }),

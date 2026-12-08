@@ -73,7 +73,7 @@ function compactArtifactHistoryEnvelopes(
       type: 'tool/result',
       v: 1,
       actor: anchor.actor,
-      origin: 'tool:present',
+      origin: 'tool:read',
       trust: 'trusted',
       data: {
         toolUseId: `artifact-history-${i}`,

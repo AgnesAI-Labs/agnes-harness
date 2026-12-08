@@ -217,7 +217,16 @@ function hookContent(input: unknown[]): input is ToolResult['content'] {
  * `kept` says where the dispatch stored the whole content first (see `boundAndKeep`). A value that is not
  * result-shaped is returned untouched for validation to refuse.
  */
-export function boundToolResult<T>(value: T, outputMaxBytes: number, kept?: string): T {
+const hookCandidates = new WeakMap<object, () => void>()
+
+export function acceptHookResult(value: unknown) {
+  if (!isRecord(value)) return
+  const commit = hookCandidates.get(value)
+  hookCandidates.delete(value)
+  commit?.()
+}
+
+export function boundToolResult<T>(value: T, outputMaxBytes: number, kept?: string, preview = false): T {
   if (!isRecord(value) || !Array.isArray(value.content)) return value
   const scope = hookScopes.getStore()
   if (scope?.active && scope.attempt && kept === undefined) {
@@ -225,7 +234,13 @@ export function boundToolResult<T>(value: T, outputMaxBytes: number, kept?: stri
     const header = boundLegacyResult({ ...value, content: [] }, outputMaxBytes)
     if (!isToolResult(header)) return undefined as T
     const content = header.content.length ? [...value.content, ...header.content] : value.content
-    return { ...header, content: finalRetention(content, scope.attempt) } as T
+    const attempt = scope.attempt
+    if (!preview) return { ...header, content: finalRetention(content, attempt) } as T
+    const candidate = { ...header, content: finalRetention(content, { ...attempt, charge() {} }) }
+    hookCandidates.set(candidate, () => {
+      if (scope.active) candidate.content = finalRetention(content, attempt)
+    })
+    return candidate as T
   }
   return boundLegacyResult(value, outputMaxBytes, kept)
 }

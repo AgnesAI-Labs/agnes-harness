@@ -132,36 +132,53 @@ describe('artifact authority ledger projection', () => {
     ['tool:document_read', 'untrusted', 'image/png'],
   ] as const)('projects a validated %s artifact before clients read it', async (origin, trust, mime) => {
     const f = await fixture()
-    await f.projection.observe(
-      'session-a',
-      {
-        seq: 3,
-        ts: '2026-09-17T00:00:00.000Z',
-        id: '01J6ZM2Q3R4S5T6V7W8X9Y0Z03',
-        lane: 'main',
-        type: 'tool/result',
-        v: 1,
-        actor: { id: 'owner-a', org: 'local', role: 'owner', deptPath: [], attrs: {} },
-        origin,
-        trust,
-        sourceEventSeqs: [2],
-        data: {
-          toolUseId: 'call-1',
-          content: [
-            {
-              type: 'resource_link',
-              name: 'image',
-              uri: `artifact://${f.sha256}`,
-              mimeType: mime,
-            },
-          ],
-          isError: false,
-          enforcement: { level: 'full', scope: [] },
-          authz: { decisionId: 'n/a' },
-        },
+    const signal = new AbortController().signal
+    const receipt = {
+      seq: 3,
+      ts: '2026-09-17T00:00:00.000Z',
+      id: '01J6ZM2Q3R4S5T6V7W8X9Y0Z03',
+      lane: 'main',
+      type: 'tool/result',
+      v: 1,
+      actor: { id: 'owner-a', org: 'local', role: 'owner', deptPath: [], attrs: {} },
+      origin,
+      trust,
+      sourceEventSeqs: [2],
+      data: {
+        toolUseId: 'call-1',
+        content: [
+          {
+            type: 'resource_link',
+            name: 'image',
+            uri: `artifact://${f.sha256}`,
+            mimeType: mime,
+          },
+        ],
+        isError: false,
+        enforcement: { level: 'full', scope: [] },
+        authz: { decisionId: 'n/a' },
       },
-      new AbortController().signal,
-    )
+    }
+    if (origin === 'tool:present') {
+      const registration = {
+        ...f.event(),
+        type: 'x/core/artifact.registered',
+        ignorable: true,
+        data: { artifact: { sha256: f.sha256, size: f.bytes.byteLength, mime } },
+      }
+      await f.projection.observe('other-session', registration, signal)
+      expect(f.index.resolve('other-session', 'main', f.sha256)?.artifact.sha256).toBe(f.sha256)
+      await f.projection.observe('session-a', receipt, signal)
+      const cold = f.makeProjection({ history: { read: async () => [receipt] } })
+      await expect(
+        cold.scope.resolve(
+          { principalId: 'owner-a', authKind: 'local', sessionId: 'session-a', laneId: 'main' },
+          signal,
+        ),
+      ).resolves.toBeUndefined()
+      expect(f.index.resolve('session-a', 'main', f.sha256)).toBeUndefined()
+      await f.projection.observe('session-a', registration, signal)
+    } else await f.projection.observe('session-a', receipt, signal)
     expect(f.index.resolve('session-a', 'main', f.sha256)).toMatchObject({
       ownerId: 'owner-a',
       artifact: { sha256: f.sha256, size: f.bytes.byteLength, mime },

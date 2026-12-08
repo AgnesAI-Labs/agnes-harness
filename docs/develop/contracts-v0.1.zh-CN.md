@@ -8,6 +8,8 @@
 
 工具作者可以在 `ToolMeta.resultPolicy` 中声明结果易变性、回读成本及要保留的 `evidenceFields`。压缩引擎可从 `CompactionInput.contextPipeline` 读取会话能力；缺省时沿用 legacy。可选的 `ToolContext.refReader` 由 Host 绑定读取身份，策略声明本身不授予读取权限。
 
+typed 会话在工具调用记录中保存准入时的结果策略。成功和错误回执的 `deliveredBytes` 字段记录消息封装与媒体计入预算的费用。恢复时若调用缺少策略快照，则使用 transient 和 unavailable。私有选段只授权已核准的字节。自动传输的 MCP 图片在最终审核保留后发布，显式文件交付使用独立存储登记。
+
 ## 稳定性与兼容政策
 
 **stable** 表示已建立、拟在 v0.1 中给予兼容保护的作者合同；**experimental** 表示仍演进的合同，使用时必须对齐源码、示例与 testkit 版本。两种标签都不代表生产就绪、平台支持、任意插件隔离或 npm 可用。候选政策在维护者接受产品冻结时生效；已有预览版本仍遵循[预览版本政策](../maintainers/versioning.zh-CN.md)。

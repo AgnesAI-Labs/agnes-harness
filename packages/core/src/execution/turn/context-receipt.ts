@@ -42,8 +42,8 @@ export async function contextReceipt(
   const object = attempt?.archiveDigest
   const archived = object
     ? staged.evidence.findIndex((e) => e.artifact.objectSha === object)
-    : staged.evidence.length && !attempt?.archiveFailed
-      ? 0
+    : !attempt?.archiveFailed
+      ? staged.selections.findIndex((e) => e.text.length > 0 && !attempt?.maintenance?.has(e.text))
       : -1
   const record =
     pins.results === 'typed'

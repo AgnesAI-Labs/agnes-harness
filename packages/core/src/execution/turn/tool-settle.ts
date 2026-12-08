@@ -3,14 +3,16 @@ import { CoreError, type EventInput } from '@agnes/core-common/types'
 import { type EffectHandle, effectOutcome } from '@agnes/core-effects/effects/effect'
 import type { ExecuteAttempt } from '@agnes/core-effects/effects/execute-permits'
 import { withResultHookRetention } from '@agnes/core-effects/effects/tool-dispatch'
-import { finalRetention, retentionCost, toLedgerContent } from '@agnes/core-effects/effects/tool-result'
+import { finalRetention, toLedgerContent } from '@agnes/core-effects/effects/tool-result'
 import type { LoopEventPayloadMap, ToolResult } from '@agnes/extension-api'
-import type { Actor, ArtifactRef, ContentBlock, ResolvedToolCallPolicy } from '@agnes/protocol'
+import type { Actor, ResolvedToolCallPolicy } from '@agnes/protocol'
 import { deferredEffectId } from '../../step/deferred.js'
 import type { SessionImpl } from '../../step/session.js'
-import { type approveReceiptArtifacts, reviewedArchive } from './context-artifact-approval.js'
+import type { approveReceiptArtifacts } from './context-artifact-approval.js'
 import { contextReceipt } from './context-receipt.js'
-import { receiptAttempt, receiptWireCost, toolResultRecords } from './tool-result-records.js'
+import { publishResultImages } from './tool-artifacts.js'
+import { reviewToolOutput } from './tool-result-approval.js'
+import { historicalCost, receiptAttempt, receiptWireCost, toolResultRecords } from './tool-result-records.js'
 import type { PlannedCall } from './tools.js'
 
 /**
@@ -103,7 +105,7 @@ export function stopRequestedBy(s: SessionImpl): Actor | undefined {
   return control?.status === 'cancel_requested' ? control.by : undefined
 }
 
-type ToolSettlement = {
+export type ToolSettlement = {
   call: PlannedCall
   effect: Pick<EffectHandle, 'effectId' | 'settle'>
   recordedResult: ToolResult
@@ -256,6 +258,27 @@ export async function commitToolSettlement(
   const state = receiptAttempt(s, settlement.call.toolUseId)
   const originalFailed = failed || executionFailed(s, settlement.call.toolUseId)
   const write = async (rows = resultRows, approval?: Awaited<ReturnType<typeof approveReceiptArtifacts>>) => {
+    const receipt = rows.find((e) => e.type === 'tool/result')
+    if (
+      receipt &&
+      !originalFailed &&
+      !cancelled &&
+      !recordedResult.isError &&
+      (verifierSignal.data as { verdict: string }).verdict === 'pass'
+    )
+      rows = [...rows, ...(await publishResultImages(s, settlement.call, recordedResult))]
+    if (state && receipt)
+      receipt.data = {
+        ...(receipt.data as object),
+        deliveredBytes:
+          (!cancelled && state.allocated) ||
+          historicalCost(
+            s,
+            receipt.origin ?? 'tool:' + settlement.call.name,
+            receipt.trust === 'untrusted',
+            receipt.data as Parameters<typeof historicalCost>[3],
+          ),
+      }
     const value = await writeSettlement(
       s,
       settlement,
@@ -269,162 +292,7 @@ export async function commitToolSettlement(
     if (state) state.committed = true
     return value
   }
-  const port = s.d.contextArtifactApproval?.withSettlement
-  const identity = s.d.log.contextIdentity
-  const row = resultRows.find((e) => e.type === 'tool/result')
-  if (
-    !port ||
-    !identity ||
-    !row ||
-    !state ||
-    !deps?.length ||
-    cancelled ||
-    originalFailed ||
-    recordedResult.isError ||
-    (verifierSignal.data as { verdict?: string }).verdict !== 'pass'
-  )
-    return write()
-  row.id ??= s.d.ids.ulid()
-  const scope = { session: s.key, incarnation: identity.incarnation, lane: s.lane, effectId: effect.effectId }
-  const original = row.data as { content: ContentBlock[]; artifactRefs?: ArtifactRef[]; structured?: unknown }
-  const before = structuredClone(recordedResult)
-  const proof = state.proof ?? []
-  const candidates: number[] = []
-  for (const [i, b] of original.content.entries())
-    if (
-      b.type === 'text' &&
-      b.text &&
-      (Buffer.byteLength(b.text) > 8192 ||
-        (state.cut && (proof.some((p) => p.block === i) || !candidates.length)))
-    )
-      candidates.push(i)
-  if (!candidates.length) return write()
-  const stageRow = { ...row, data: { content: candidates.map((i) => original.content[i]!) } }
-  const visible = new Map<number, Pick<Awaited<ReturnType<typeof reviewedArchive>>, 'text' | 'bounds'>>()
-  let started = false
-  try {
-    return await port(
-      scope,
-      stageRow,
-      async () => {
-        started = true
-        const staged = stageRow.data as { content: ContentBlock[]; artifactRefs?: ArtifactRef[] }
-        const final = structuredClone(before)
-        const checks: (() => void)[] = []
-        const evidence: Awaited<ReturnType<typeof approveReceiptArtifacts>>['evidence'] = []
-        const refs = [...(original.artifactRefs ?? [])]
-        const allocation = state.allocated ?? 0
-        const publications: Awaited<ReturnType<typeof reviewedArchive>>[] = []
-        const proven = proof.map((p) => ({ ...p }))
-        let narrowed = false
-        delete state.archiveDigest
-        for (const [j, i] of candidates.entries()) {
-          const b = original.content[i] as { type: 'text'; text: string }
-          const link = staged.content[j]
-          const ref =
-            link?.type === 'resource_link' &&
-            staged.artifactRefs?.find(
-              (r) => link.uri === 'artifact://' + r.sha256 && link.mimeType === r.mime,
-            )
-          let selected = visible.get(i)
-          if (ref && link) {
-            const approved = await reviewedArchive(
-              s,
-              effect.effectId,
-              { ...row, data: { content: [link], artifactRefs: [ref] } },
-              b.text,
-              deps,
-            )
-            checks.push(approved.check)
-            publications.push(approved)
-            visible.set(i, approved)
-            selected = approved
-          } else {
-            state.archiveFailed = true
-            // A hold may expire in the drain-head check after the first callback selected a range.
-            selected ??=
-              link?.type === 'text' && link.text === b.text
-                ? { text: b.text, bounds: [0, Buffer.byteLength(b.text)] }
-                : { text: '', bounds: [0, 0] }
-          }
-          final.content[i] = { type: 'text', text: selected.text }
-          if (selected.text !== b.text) {
-            narrowed = true
-            const [lo, hi] = selected.bounds
-            const start = Buffer.from(b.text).subarray(0, lo).toString('utf8').length
-            for (const p of proven)
-              if (p.block === i) {
-                if (p.bytes[0] < lo || p.bytes[1] > hi) p.block = -1
-                else {
-                  p.start -= start
-                  p.end -= start
-                  p.bytes = [p.bytes[0] - lo, p.bytes[1] - lo]
-                }
-              }
-          }
-        }
-        // Approval awaits may interleave sibling calls. Reserve links only after all reads finish.
-        const room = Math.min(state.singleLimit ?? Infinity, allocation + state.limit())
-        for (const selected of publications) {
-          const ref = selected.ref
-          const withLink = [...final.content, { type: 'ref' as const, ref }]
-          if (refs.length < 64 && withLink.length <= 256 && retentionCost(withLink, state) <= room) {
-            final.content = withLink
-            refs.push(ref)
-            state.archiveDigest ??= ref.sha256
-            evidence.push(...selected.evidence)
-          }
-        }
-        if (narrowed) {
-          state.cut = true
-          state.sourceViewComplete = false
-          delete final.details
-          delete final.structured
-        }
-        state.proof = proven.filter((p) => p.block >= 0)
-        const delivered = retentionCost(final.content, state)
-        state.charge(delivered - allocation)
-        state.allocated = delivered
-        recordedResult.content = final.content
-        if (narrowed) {
-          delete recordedResult.details
-          delete recordedResult.structured
-        }
-        const { structured, ...rest } = original
-        row.data = s.ev(row.type, {
-          ...rest,
-          ...(!narrowed && structured !== undefined ? { structured } : {}),
-          content: toLedgerContent(final.content),
-          ...(refs.length ? { artifactRefs: refs } : {}),
-          ...(narrowed ? { partial: true } : {}),
-        }).data
-        const rows = resultRows.map((e) => {
-          if (e.type === 'x/core/tool-response')
-            return {
-              ...e,
-              data: s.ev(e.type, { version: 1, toolUseId: settlement.call.toolUseId, result: recordedResult })
-                .data,
-            }
-          if (narrowed && e.type === 'user/message') {
-            const d = e.data as { content: ContentBlock[] }
-            return { ...e, data: { ...d, content: d.content.slice(0, 1) } }
-          }
-          return { ...e }
-        })
-        return write(rows, {
-          evidence,
-          check: () => {
-            for (const check of checks) check()
-          },
-        })
-      },
-      candidates.map((_, i) => i),
-    )
-  } catch (error) {
-    if (started) throw error
-    state.archiveFailed = true
-    return write()
-  }
+  return reviewToolOutput(s, settlement, originalFailed, resultRows, verifierSignal, deps, write)
 }
 
 async function writeSettlement(
@@ -444,7 +312,7 @@ async function writeSettlement(
     (verifierSignal.data as { verdict?: string }).verdict === 'pass'
   if (deferred) {
     const marker = resultRows.find((e) => e.type === 'x/core/deferred-job')
-    if (marker && receiptAttempt(s, call.toolUseId))
+    if (marker)
       marker.data = { ...(marker.data as object), observed: approved, parentEffectId: effect.effectId }
   }
   const options = await contextReceipt(

@@ -121,5 +121,5 @@ function boundedHookResult(snapshot: unknown, resultMaxBytes: number): unknown {
   const result = (snapshot as { result?: unknown } | null)?.result
   return result === undefined
     ? snapshot
-    : { ...(snapshot as object), result: boundToolResult(result, resultMaxBytes) }
+    : { ...(snapshot as object), result: boundToolResult(result, resultMaxBytes, undefined, true) }
 }

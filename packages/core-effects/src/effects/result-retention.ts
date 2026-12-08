@@ -31,6 +31,7 @@ export type RetentionAttempt = {
   singleLimit?: number
   reserved?: number
   allocated?: number
+  maintenance?: Set<string>
   archiveDisplay?: boolean
   proof?: Proof[]
   guarded?: Map<string, Proof[]>
@@ -94,26 +95,38 @@ function excerpt(text: string, n: number, tail: boolean) {
   return tail ? text.slice(i) : text.slice(0, i)
 }
 
-// Only whole top-level members are shown. Preserve JSON spelling for protected members separately.
+// Validate once, then copy original token ranges, including exact numeric literals.
 function jsonExcerpt(text: string, limit: number): string | undefined {
-  if (!/^[\s]*[[{]/u.test(text)) return
-  let value: Record<string, unknown>
+  const open = text.trimStart()[0]
+  if (open !== '{' && open !== '[') return
   try {
-    value = JSON.parse(text)
+    JSON.parse(text)
   } catch {
     return
   }
-  const array = Array.isArray(value)
   const parts: string[] = []
-  let bytes = 2
-  for (const key of Object.keys(value)) {
-    const part = (array ? '' : JSON.stringify(key) + ':') + JSON.stringify(value[key])
-    const cost = encoded(part) + 1
-    if (bytes + cost > limit) continue
-    parts.push(part)
-    bytes += cost
+  let bytes = 2,
+    depth = 0,
+    start = -1,
+    end = 0
+  for (const token of text.matchAll(/"(?:\\[\s\S]|[^"\\])*"|[{}[\],:]|[^\s{}[\],:"]+/g)) {
+    const raw = token[0]
+    if (depth === 1 && (raw === ',' || raw === '}' || raw === ']')) {
+      if (start >= 0) {
+        const part = text.slice(start, end)
+        const cost = encoded(part) - 2 + Number(parts.length > 0)
+        if (bytes + cost <= limit) {
+          parts.push(part)
+          bytes += cost
+        } else if (open === '[') break
+      }
+      start = -1
+    } else if (depth && start < 0) start = token.index
+    end = token.index + raw.length
+    if (raw === '{' || raw === '[') depth++
+    if (raw === '}' || raw === ']') depth--
   }
-  return (array ? '[' : '{') + parts.join(',') + (array ? ']' : '}')
+  return parts.length ? open + parts.join(',') + (open === '[' ? ']' : '}') : ''
 }
 
 function candidates(input: Content, a: RetentionAttempt, prior?: Map<string, Proof[]>, replacement = false) {
@@ -125,8 +138,7 @@ function candidates(input: Content, a: RetentionAttempt, prior?: Map<string, Pro
     known.set(text, new Map(proofs.map((p) => [p.start + '/' + p.end, p])))
   return locations.flatMap((p): Proof[] => {
     const text = (input[p.block] as { text: string }).text
-    const reminder = text.lastIndexOf('\n\n[Repeat reminder]')
-    const saved = known.get(text) ?? (reminder >= 0 ? known.get(text.slice(0, reminder)) : undefined)
+    const saved = known.get(text)
     if (saved || (prior && !replacement)) {
       const source = saved?.get(p.start + '/' + p.end)
       return source && source.spanSha === p.spanSha ? [{ ...p, original: source.original }] : []
@@ -141,12 +153,16 @@ function candidates(input: Content, a: RetentionAttempt, prior?: Map<string, Pro
 // A collapsed page can certify an unchanged, unambiguous line or member only when the
 // same complete declaration also existed in the original capture.
 function transformedProof(original: Content, content: Content, a: RetentionAttempt) {
-  const byField = new Map<string, Proof | null>()
-  for (const p of candidates(original, a)) byField.set(p.key, byField.has(p.key) ? null : p)
+  const byField = new Map<string, Proof[]>()
+  for (const p of candidates(original, a).reverse()) {
+    const group = byField.get(p.key) ?? []
+    group.push(p)
+    byField.set(p.key, group)
+  }
   const result = new Map<string, Proof[]>()
   for (const b of content) if (b.type === 'text') result.set(b.text, [])
   for (const p of candidates(content, a)) {
-    const source = byField.get(p.key)
+    const source = byField.get(p.key)?.pop()
     if (source?.spanSha === p.spanSha && source.json === p.json) {
       const b = content[p.block] as { text: string }
       result.get(b.text)!.push({ ...p, original: source.original })
@@ -182,9 +198,16 @@ function select(
   notices: Content = [],
   replacement = false,
 ) {
+  if (retentionCost([], a) > limit) throw new Error('tool result frame exceeds remaining budget')
   const proof = candidates(input, a, prior, replacement)
   const content = input.map((b) => (b.type === 'text' ? textBlock(clean(b.text)) : b))
   if (a.ambiguous) notices.push(textBlock('[Declared evidence is ambiguous. Do not act on it.]'))
+  a.maintenance = new Set([
+    ...(a.maintenance ?? []),
+    '[Partial tool output.]',
+    '[Evidence unavailable. Do not act on this observation.]',
+    ...notices.flatMap((b) => (b.type === 'text' ? [b.text] : [])),
+  ])
   const full = [...content, ...notices]
   if (!force && full.length <= 256 && retentionCost(full, a) <= limit) {
     // Changing a block invalidates its offsets. Rebuild an explicit field block below if necessary.
@@ -257,7 +280,7 @@ function select(
     }
     const json = jsonExcerpt(b.text, Math.max(0, room - retentionCost(mandatory, a) - 32))
     if (json !== undefined) {
-      if (!represented.has(i) && fits([...mandatory, textBlock(json)], room)) {
+      if (json && !represented.has(i) && fits([...mandatory, textBlock(json)], room)) {
         mandatory.push(textBlock(json))
         represented.add(i)
       }
@@ -365,61 +388,82 @@ export function bindResultRetention<T extends { signal: AbortSignal }>(context: 
     },
     { once: true },
   )
+  const guard = async (
+    content: Content,
+    force = false,
+    transport?: {
+      original?: Content
+      captureOnly?: boolean
+      media?: [string, number][]
+      captureLimitBytes?: number
+      captureTailComplete?: boolean
+      notice?: string
+    },
+  ) => {
+    if (a.prepareBudget) await a.prepareBudget()
+    context.signal.throwIfAborted()
+    if (transport?.captureOnly && transport.original) {
+      a.sourceViewComplete = false
+      await isolate(a, transport.original)
+      context.signal.throwIfAborted()
+      return { content: [], cut: false, omitted: 0 }
+    }
+    for (const [sha, bytes] of transport?.media ?? [])
+      if (Number.isSafeInteger(bytes) && bytes >= 0) {
+        a.media ??= new Map()
+        a.media.set(sha, bytes)
+      }
+    a.observedAt ??= a.now()
+    const notices: Content = freshnessNote(a)
+    if (transport?.captureLimitBytes !== undefined) {
+      a.captureComplete = false
+      notices.push(
+        textBlock(
+          '[Source capture stopped at ' +
+            transport.captureLimitBytes +
+            ' bytes. Later output is unavailable.]',
+        ),
+      )
+    }
+    if (transport?.notice) notices.push(textBlock(transport.notice))
+    const limit = Math.min(a.singleLimit ?? Infinity, a.limit() + (a.reserved ?? 0))
+    const captured = (blocks: Content) => {
+      if (transport?.captureLimitBytes === undefined) return blocks
+      return blocks.map((b) => {
+        if (b.type !== 'text') return b
+        let text = b.text
+        if (!transport.captureTailComplete && text && !text.endsWith('\n')) {
+          const start = text.lastIndexOf('\n') + 1
+          text = text.slice(0, start) + '[Incomplete captured line] ' + text.slice(start)
+        }
+        for (const key of a.policy.evidenceFields ?? [])
+          if (
+            text.startsWith('[Incomplete captured line] ' + key + '=') ||
+            text.includes('\n[Incomplete captured line] ' + key + '=')
+          )
+            a.incompleteEvidence = true
+        return textBlock(text)
+      })
+    }
+    const capturedContent = captured(content)
+    const prior =
+      transport?.original && transport.original !== content
+        ? transformedProof(captured(transport.original), capturedContent, a)
+        : undefined
+    const { body, cut, omitted } = select(capturedContent, a, limit, force, prior, notices)
+    a.guardedView = digest(body)
+    if (transport?.original) a.cut = true
+    const charge = retentionCost(body, a)
+    a.charge(charge - (a.reserved ?? 0))
+    a.reserved = charge
+    a.guarded = remember(a, body)
+    if (cut || transport?.original) await isolate(a, transport?.original ?? content)
+    context.signal.throwIfAborted()
+    return { content: body, cut, omitted }
+  }
   Object.defineProperty(context, sourceGuard, {
     enumerable: true,
-    value: async (
-      content: Content,
-      force = false,
-      transport?: {
-        original?: Content
-        captureOnly?: boolean
-        media?: [string, number][]
-        captureLimitBytes?: number
-        notice?: string
-      },
-    ) => {
-      if (a.prepareBudget) await a.prepareBudget()
-      context.signal.throwIfAborted()
-      if (transport?.captureOnly && transport.original) {
-        a.sourceViewComplete = false
-        await isolate(a, transport.original)
-        context.signal.throwIfAborted()
-        return { content: [], cut: false, omitted: 0 }
-      }
-      for (const [sha, bytes] of transport?.media ?? [])
-        if (Number.isSafeInteger(bytes) && bytes >= 0) {
-          a.media ??= new Map()
-          a.media.set(sha, bytes)
-        }
-      a.observedAt ??= a.now()
-      const notices: Content = freshnessNote(a)
-      if (transport?.captureLimitBytes !== undefined) {
-        a.captureComplete = false
-        notices.push(
-          textBlock(
-            '[Source capture stopped at ' +
-              transport.captureLimitBytes +
-              ' bytes. Later output is unavailable.]',
-          ),
-        )
-      }
-      if (transport?.notice) notices.push(textBlock(transport.notice))
-      const limit = Math.min(a.singleLimit ?? Infinity, a.limit() + (a.reserved ?? 0))
-      const prior =
-        transport?.original && transport.original !== content
-          ? transformedProof(transport.original, content, a)
-          : undefined
-      const { body, cut, omitted } = select(content, a, limit, force, prior, notices)
-      a.guardedView = digest(body)
-      if (transport?.original) a.cut = true
-      const charge = retentionCost(body, a)
-      a.charge(charge - (a.reserved ?? 0))
-      a.reserved = charge
-      a.guarded = remember(a, body)
-      if (cut || transport?.original) await isolate(a, transport?.original ?? content)
-      context.signal.throwIfAborted()
-      return { content: body, cut, omitted }
-    },
+    value: Object.assign(guard, { evidenceFields: Object.freeze([...(a.policy.evidenceFields ?? [])]) }),
   })
   return context
 }

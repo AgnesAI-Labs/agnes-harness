@@ -3,6 +3,7 @@ import type { OutputPosition } from './output-cursor.js'
 import type { PersistentShellName } from './persistent-shell.js'
 
 export interface ShellJobView {
+  incompleteStreams?: Partial<Record<'stdout' | 'stderr', boolean>>
   id: string
   owner: 'human' | 'agent'
   ownerSessionId: string

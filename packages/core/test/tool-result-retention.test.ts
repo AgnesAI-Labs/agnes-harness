@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -43,6 +43,10 @@ async function run(
   deps: TestOptions = {},
   options: {
     builtin?: boolean
+    reason?: 'completed' | 'budget'
+    resumePolicy?: ToolDef['meta']['resultPolicy']
+    drive?: (session: import('../src/step/session.js').SessionImpl) => Promise<void>
+    beforeRun?: (session: import('../src/step/session.js').SessionImpl) => Promise<void>
     spillClock?: () => number
     results?: 'typed' | 'legacy'
     review?: (
@@ -75,12 +79,13 @@ async function run(
     },
   }
   const registry = new ToolRegistry()
-  registry.add(tool, {
+  const registration = {
     source: options.builtin ? 'agnes/tools-core' : 'fixture',
-    trust: 'builtin',
+    trust: 'builtin' as const,
     packageIdentity: 'fixture-read',
     packageVersion: '1.0.0',
-  })
+  }
+  const remove = registry.add(tool, registration)
   const spills = createContextSpillStore(dir, options.spillClock)
   const port = Object.assign(spills.approval, {
     stage: async (scope: Parameters<typeof spills.stage>[0], text: string) => {
@@ -130,9 +135,19 @@ async function run(
   })
   close.push(() => session.close())
   await session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'Observe the source.' }] })
-  expect((await session.run({ until: 'turn-end', signal: new AbortController().signal })).reason).toBe(
-    'completed',
-  )
+  await options.beforeRun?.(session)
+  if (options.resumePolicy) {
+    for (let n = 0; n < 8 && session.op()?.phase.kind !== 'tools'; n++) await session.step()
+    expect(session.op()?.phase.kind).toBe('tools')
+    remove()
+    registry.add({ ...tool, meta: { ...tool.meta, resultPolicy: options.resumePolicy } }, registration)
+    await session.rehydrateTurn(session.op()!)
+  }
+  if (options.drive) await options.drive(session)
+  else
+    expect((await session.run({ until: 'turn-end', signal: new AbortController().signal })).reason).toBe(
+      options.reason ?? 'completed',
+    )
   const receipts = await log.scan({ type: 'tool/result', limit: 10 })
   const records = log.contextToolRetentions('main')
   for (const r of records) expect(log.contextToolRetention('main', r.sourceEventId, r.origin.seq)).toEqual(r)
@@ -163,7 +178,7 @@ function onceTool() {
   }
 }
 
-it('settles once and keeps exact ledger evidence if the private archive fails', async () => {
+it('settles once without unreviewed bytes if private staging exceeds quota', async () => {
   const stage = vi.fn(async (_scope: unknown, _text: string) => {})
   const { log, receipts, records, requests } = await run(
     onceTool(),
@@ -172,7 +187,7 @@ it('settles once and keeps exact ledger evidence if the private archive fails', 
       contextArtifactApproval: Object.assign(async () => undefined, {
         stage,
         withSettlement: async () => {
-          throw new Error('offline')
+          throw new Error('context spill quota exceeded')
         },
       }),
     },
@@ -189,23 +204,14 @@ it('settles once and keeps exact ledger evidence if the private archive fails', 
   expect(stage.mock.calls[0]?.[0]).not.toHaveProperty('resultId')
   expect(receipts).toHaveLength(1)
   expect(records[0]).toMatchObject({
-    decision: 'protected',
+    decision: 'unavailable',
     archiveState: 'failed',
     sourceEventId: receipts[0]!.id,
     stamp: { refresh: null, archive: null },
   })
-  const { block, bytes, spanSha } = records[0]!.stamp.evidence[0]!
-  const content = (receipts[0]!.data as { content: ContentBlock[] }).content[block]
-  if (content?.type !== 'text') throw new Error('missing final observation')
-  expect(
-    Buffer.from(content.text)
-      .subarray(...bytes)
-      .toString(),
-  ).toBe(once)
-  expect(spanSha).toBe(sha256Hex(once))
-  expect(
-    requests.at(-1)?.messages.some((m) => m.content.some((b) => 'text' in b && b.text.includes(once))),
-  ).toBe(true)
+  expect(records[0]!.stamp.evidence).toEqual([])
+  expect(log.contextRefHighWater('main')).toBe(0)
+  expect(JSON.stringify(requests.at(-1)?.messages)).not.toContain('反复')
   expect(JSON.stringify(receipts)).not.toContain('artifact://')
   expect(await log.scan({ type: 'x/core/artifact.registered', limit: 10 })).toEqual([])
   expect(
@@ -279,7 +285,7 @@ it('binds freshness to the admitted read arguments and leaves the first observat
   expect(records[0]!.stamp.refresh).toMatchObject({
     toolId: 'read',
     policyVersion: 'dynamic-v1',
-    normalizedReadArgs: { path: '/w/x' },
+    normalizedReadArgs: { path: 'x' },
   })
   expect(records[2]!.stamp.refresh).toBeNull()
   const observations = (n: number) => requests[n]!.messages.filter((m) => m.role === 'tool_result')
@@ -405,10 +411,10 @@ it('uses the exact Host selection for every receipt alias, inline block and subs
   }))
   const start = Buffer.byteLength('outside-start\n'),
     end = start + Buffer.byteLength(once)
-  const tool = { ...onceTool(), execute }
+  const tool = { ...onceTool(), name: 'present', execute }
   const { receipts, records, log, requests } = await run(
     tool,
-    [toolTurn('read', {}), textTurn('done')],
+    [toolTurn(tool.name, {}), textTurn('done')],
     {},
     {
       review: (port) =>
@@ -422,6 +428,7 @@ it('uses the exact Host selection for every receipt alias, inline block and subs
     },
   )
   expect(execute).toHaveBeenCalledTimes(1)
+  expect(JSON.stringify(receipts)).not.toContain('artifact://')
   expect(JSON.stringify(receipts)).not.toContain('outside-')
   expect(JSON.stringify(requests.at(-1)?.messages)).not.toContain('outside-')
   expect(records[0]!.stamp.evidence).toEqual([
@@ -437,6 +444,75 @@ it('uses the exact Host selection for every receipt alias, inline block and subs
   }
   expect(log.contextRef('main', records[0]!.stamp.archive!)?.objectDigest).toBe(sha256Hex(source))
 })
+
+it.each(['first expiry', 'quota', 'resolve only', 'intersect'] as const)(
+  'enforces the first private selection on all source aliases (%s)',
+  async (mode) => {
+    const source = 'hidden-before-' + 'x'.repeat(9000) + 'selected' + 'hidden-after'
+    const start = source.indexOf('selected'),
+      end = start + 8
+    const ref = { sha256: sha256Hex(source), size: Buffer.byteLength(source), mime: 'text/plain' }
+    const wrapped = JSON.stringify([{ type: 'text', text: source }])
+    const wrapper = { sha256: sha256Hex(wrapped), size: Buffer.byteLength(wrapped), mime: 'application/json' }
+    const authored = mode === 'resolve only' || mode === 'intersect'
+    let time = 0
+    const tool: ToolDef = {
+      ...onceTool(),
+      name: 'present',
+      execute: async () => ({
+        content: [
+          { type: 'text', text: source },
+          ...(authored ? [{ type: 'ref' as const, ref }] : []),
+          ...(mode === 'intersect' ? [{ type: 'ref' as const, ref: wrapper }] : []),
+        ],
+        details: { preview: source },
+      }),
+    }
+    const { records, log, receipts, requests } = await run(
+      tool,
+      [toolTurn(tool.name, {}), textTurn('done')],
+      {},
+      {
+        spillClock: () => (time++ ? 120000 : 0),
+        review: (port, dir) =>
+          authored
+            ? async ({ ref }) => {
+                const json = ref.mime === 'application/json'
+                const lo = mode === 'intersect' && !json ? 0 : start
+                const hi = json ? Buffer.byteLength(source) : end
+                return {
+                  object: Buffer.from(json ? wrapped : source),
+                  bytes: [lo, hi],
+                  block: 0,
+                  codec: json ? 'content-json-v1' : 'utf8',
+                  spanSha: sha256Hex(source.slice(lo, hi)),
+                  current: () => true,
+                }
+              }
+            : mode === 'quota'
+              ? createContextSpillStore(dir, Date.now, {
+                  objectBytes: 4,
+                  storedBytes: 4,
+                  effectBytes: 4,
+                  effectHolds: 1,
+                  holds: 1,
+                }).approval
+              : port,
+      },
+    )
+    expect(JSON.stringify([receipts, requests.at(-1)?.messages])).not.toMatch(
+      /hidden-before|hidden-after|artifact:\/\//,
+    )
+    if (authored) {
+      expect(records[0]?.stamp.archive).toBeTruthy()
+      for (let n = 1; n <= (mode === 'intersect' ? 3 : 2); n++)
+        expect(log.contextRef('main', ('r1.1.' + n) as 'r1.1.1')?.spanSha).toBe(sha256Hex('selected'))
+    } else {
+      expect(records[0]?.archiveState).toBe('failed')
+      expect(log.contextRefHighWater('main')).toBe(0)
+    }
+  },
+)
 
 it('keeps undeclared 8192 and 8193 byte observations inline across the Host archive threshold', async () => {
   let size = 8191
@@ -529,6 +605,12 @@ it('quarantines MCP aggregate and ripgrep row spills before the review, without 
   const entry = (path: string) => new URL('../../base/' + path, import.meta.url).href
   const { registerRemoteToolsStrict } = await import(entry('src/mcp/register.ts'))
   const defs: ToolDef[] = []
+  const png = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGNgAAIAAAUAAXpeqz8AAAAASUVORK5CYII=',
+    'base64',
+  )
+  let mediaOnly = false,
+    remoteError = false
   const rawBlocks = Array.from({ length: 3 }, (_, i) => ({
     type: 'text',
     text: 'mcp-private-' + i + 'x'.repeat(15000),
@@ -544,9 +626,26 @@ it('quarantines MCP aggregate and ripgrep row spills before the review, without 
       resources: { register: () => () => {} },
       self: { log: { warn() {} } },
     },
-    { id: 'fixture', callTool: async () => ({ content: rawBlocks }), close: async () => {} },
+    {
+      id: 'fixture',
+      callTool: async () => ({
+        content: mediaOnly
+          ? [{ type: 'image', mimeType: 'image/png', data: png.toString('base64') }]
+          : rawBlocks,
+        isError: remoteError,
+      }),
+      close: async () => {},
+    },
     { id: 'fixture', transport: 'stdio', cmd: ['fixture'], defer: false },
     {
+      mediaLimits: {
+        maxImages: 2,
+        maxBlocks: 4,
+        maxBytesPerImage: 1024,
+        maxPixelsPerImage: 4,
+        maxAggregateBytes: 2048,
+        maxAggregatePixels: 8,
+      },
       catalog: [
         {
           name: 'lookup',
@@ -617,6 +716,54 @@ it('quarantines MCP aggregate and ripgrep row spills before the review, without 
           new AbortController().signal,
         ),
       ).rejects.toThrow()
+    }
+    mediaOnly = true
+    const ref = { sha256: sha256Hex(png), size: png.length, mime: 'image/png' }
+    for (const mode of ['removed', 'error', 'approved']) {
+      remoteError = mode === 'error'
+      const loopEvents = new LoopEventRegistry()
+      if (mode === 'removed')
+        loopEvents.on('after_tool_result', async () => ({
+          result: { content: [{ type: 'text', text: 'Reviewed without media.' }] },
+        }))
+      let directory = ''
+      const { log, receipts, dir } = await run(
+        defs[0]!,
+        [toolTurn(defs[0]!.name, {}), textTurn('done')],
+        {
+          loopEvents,
+          seams: fakeSeams({
+            artifacts: {
+              put: async (bytes, meta) => {
+                const folder = join(directory, 'artifacts', 'sha256', ref.sha256.slice(0, 2))
+                mkdirSync(folder, { recursive: true })
+                writeFileSync(join(folder, ref.sha256), bytes)
+                return { sha256: sha256Hex(bytes), size: bytes.length, mime: meta?.mime ?? '' }
+              },
+            },
+          }),
+        },
+        {
+          review: (port, dir) => {
+            directory = dir
+            return port
+          },
+        },
+      )
+      const registered = await log.scan({ type: 'x/core/artifact.registered', limit: 10 })
+      const read = createLocalArtifactReadStore({ dataDir: dir, maxArtifactBytes: 1024 }).get(
+        ref,
+        new AbortController().signal,
+      )
+      if (mode === 'approved') {
+        expect(registered.map((e) => e.data)).toEqual([{ artifact: ref }])
+        expect(JSON.stringify(receipts)).toContain(ref.sha256)
+        await expect(read).resolves.toBeDefined()
+      } else {
+        expect(registered).toEqual([])
+        expect(JSON.stringify(receipts)).not.toContain(ref.sha256)
+        await expect(read).rejects.toThrow()
+      }
     }
   } finally {
     await dispose()
@@ -750,8 +897,12 @@ it('delivers the source-capture notice and reports an unavailable required field
   )
   const tool = {
     ...onceTool(),
+    meta: {
+      ...onceTool().meta,
+      resultPolicy: { ...onceTool().meta.resultPolicy, evidenceFields: ['first', 'nonce'] },
+    },
     execute: async (_args: unknown, ctx: Parameters<ToolDef['execute']>[1]) =>
-      guardedCommandResult(ctx, 'captured prefix', { captureLimitBytes: 1024 }),
+      guardedCommandResult(ctx, 'first=kept\nnonce=part', { captureLimitBytes: 21 }),
   }
   const { records, requests } = await run(tool, [toolTurn('read', {}), textTurn('done')])
   expect(records[0]).toMatchObject({
@@ -759,10 +910,10 @@ it('delivers the source-capture notice and reports an unavailable required field
     captureComplete: false,
     spanComplete: false,
     viewComplete: false,
-    stamp: { evidence: [] },
+    stamp: { evidence: [{ spanSha: sha256Hex('first=kept') }] },
   })
   expect(requests.at(-1)?.messages.find((m) => m.role === 'tool_result')?.content).toEqual([
-    expect.objectContaining({ text: expect.stringContaining('Source capture stopped at 1024 bytes') }),
+    expect.objectContaining({ text: expect.stringContaining('Source capture stopped at 21 bytes') }),
   ])
 })
 
@@ -790,4 +941,288 @@ it('reuses the current route window after prior receipts enter reported usage', 
       Buffer.byteLength(JSON.stringify(wire)),
     )
   }
+})
+
+it('restores the admitted policy when the same tool package changes its fields and volatility', async () => {
+  const tool = onceTool()
+  const replacement = { volatility: 'immutable', rereadCost: 'cheap', evidenceFields: ['different'] } as const
+  const { records, log } = await run(
+    tool,
+    [toolTurn('read', {}), textTurn('done')],
+    {},
+    { resumePolicy: replacement },
+  )
+  expect((await log.scan({ type: 'tool/call', limit: 1 }))[0]?.data).toMatchObject({
+    resultPolicy: tool.meta.resultPolicy,
+  })
+  expect(records[0]?.stamp.policy).toEqual(tool.meta.resultPolicy)
+  expect(records[0]?.stamp.evidence.map((e) => e.spanSha)).toEqual([sha256Hex(once)])
+})
+
+it('closes before execution when even the minimum result frame exceeds the budget', async () => {
+  const execute = vi.fn<ToolDef['execute']>(async () => ({ content: [] }))
+  const preset = presetDefaults()
+  const { receipts, log } = await run(
+    { ...onceTool(), execute },
+    [toolTurn('read', {})],
+    { preset: { ...preset, tools: { ...preset.tools, outputMaxBytes: 1 } } },
+    { reason: 'budget' },
+  )
+  expect(execute).not.toHaveBeenCalled()
+  expect(receipts).toEqual([])
+  expect(await log.scan({ type: 'x/core/tool-result-budget', limit: 4 })).toHaveLength(1)
+})
+
+it('binds a pruned JSON archive to business bytes and skips a notice-only archive', async () => {
+  const policy = { volatility: 'immutable', rereadCost: 'cheap' } as const
+  for (const value of [{ large: 'x'.repeat(60000), status: 'ready' }, { large: 'x'.repeat(60000) }]) {
+    const { records, log } = await run(
+      {
+        ...onceTool(),
+        meta: { ...onceTool().meta, resultPolicy: policy },
+        execute: async () => ({ content: [{ type: 'text', text: JSON.stringify(value) }] }),
+      },
+      [toolTurn('read', {}), textTurn('done')],
+    )
+    const record = records[0]!
+    if (value.status) {
+      expect(record.decision).toBe('excerpt-with-ref')
+      expect(log.contextRef('main', record.stamp.archive!)?.spanSha).toBe(sha256Hex('{"status":"ready"}'))
+    } else {
+      expect(record.decision).toBe('protected')
+      expect(record.stamp.archive).toBeNull()
+    }
+  }
+})
+
+it('replays a revoked scoped invocation without the short ref subsequently issued to another receipt', async () => {
+  const { createLoopContext, disposeLoopContext } = await import('../src/loop/ports.js')
+  const { LoopScope } = await import('../src/step/loop-deadline.js')
+  let calls = 0
+  const tool = {
+    ...onceTool(),
+    execute: async () => ({
+      content: [{ type: 'text' as const, text: (++calls === 1 ? 'late' : 'fresh') + raw }],
+    }),
+  }
+  await run(
+    tool,
+    [],
+    {},
+    {
+      drive: async (s) => {
+        const ctx = await createLoopContext(s)
+        const signal = new AbortController().signal
+        await ctx.input.accept()
+        const append = s.d.log.append.bind(s.d.log)
+        let draft = ''
+        const gate = vi.spyOn(s.d.log, 'append').mockImplementation((rows, opts) => {
+          if (!rows.some((e) => e.type === 'x/core/context-ref-batch')) return append(rows, opts)
+          draft = JSON.stringify(rows.find((e) => e.type === 'x/core/tool-response')?.data)
+          return append(rows, {
+            ...opts,
+            commitCheck: () => {
+              s.loopScope.revoke()
+              opts?.commitCheck?.()
+            },
+          })
+        })
+        try {
+          await expect(
+            ctx.tools.execute({ name: 'read', args: {}, invocationId: 'late' }, signal),
+          ).rejects.toMatchObject({ code: 'E_CLOSED' })
+          expect(draft).toContain('Approved historical excerpt r1.1.1')
+          expect(s.d.log.contextRefHighWater('main')).toBe(0)
+        } finally {
+          gate.mockRestore()
+          disposeLoopContext(ctx)
+        }
+        s.loopScope = new LoopScope()
+        const fresh = await createLoopContext(s)
+        try {
+          const before = await fresh.effects.status('late')
+          expect(before.status).toBe('responded')
+          expect(JSON.stringify(before)).not.toContain('r1.1.1')
+          await fresh.tools.execute({ name: 'read', args: {}, invocationId: 'next' }, signal)
+          expect(s.d.log.contextRef('main', 'r1.1.1')).toBeDefined()
+          expect(await fresh.effects.status('late')).toEqual(before)
+          expect(calls).toBe(2)
+        } finally {
+          disposeLoopContext(fresh)
+        }
+      },
+    },
+  )
+})
+
+it('keeps the original error when a hook substitutes another call’s finished public job', async () => {
+  let first = true
+  const tool = {
+    ...onceTool(),
+    execute: async (_args: unknown, ctx: Parameters<ToolDef['execute']>[1]) => {
+      if (!first) return { content: [{ type: 'text' as const, text: 'failed source' }], isError: true }
+      first = false
+      const jobId = await ctx.artifacts.submitJob({ idempotencyKey: 'real', payload: { prompt: 'fixture' } })
+      return { content: [], deferred: { jobId } }
+    },
+  }
+  const ref = { sha256: 'b'.repeat(64), size: 3, mime: 'text/plain' }
+  const loopEvents = new LoopEventRegistry()
+  loopEvents.on('after_tool_result', (p) =>
+    p.result.isError ? { result: { content: [], deferred: { jobId: 'job-1' } } } : {},
+  )
+  const { log, receipts } = await run(tool, [toolTurn('read', {}), toolTurn('read', {}), textTurn('done')], {
+    loopEvents,
+    timers: {
+      setTimeout: (fn, ms) => {
+        if (ms === 50) queueMicrotask(fn)
+        return 0
+      },
+      clearTimeout() {},
+    },
+    preset: { ...presetDefaults(), deferred: { pollMs: 50 } },
+    seams: fakeSeams({ artifacts: { poll: async (jobId) => ({ jobId, status: 'done', ref }) } }),
+  })
+  expect(receipts.map((r) => (r.data as { isError: boolean }).isError)).toEqual([false, true])
+  expect(JSON.stringify(receipts[1])).not.toContain(ref.sha256)
+  expect(await log.scan({ type: 'x/core/deferred-job', limit: 20 })).toHaveLength(1)
+  expect(
+    (await log.scan({ type: 'effect/intent', limit: 20 })).filter(
+      (e) => (e.data as { kind: string }).kind === 'job',
+    ),
+  ).toHaveLength(1)
+})
+
+it('keeps a stable read version, refresh and field offsets when Core adds a repeat reminder', async () => {
+  const tool = {
+    ...onceTool(),
+    parameters: Type.Object({ path: Type.String() }),
+    meta: {
+      ...onceTool().meta,
+      paths: [{ arg: 'path', access: 'read' as const }],
+      resultPolicy: {
+        volatility: 'immutable' as const,
+        rereadCost: 'cheap' as const,
+        evidenceFields: ['nonce'],
+      },
+    },
+    execute: async () => ({
+      structured: { sourceObservation: { version: 'stable', captureComplete: true, viewComplete: true } },
+      content: [{ type: 'text' as const, text: once }],
+    }),
+  }
+  const { records, receipts } = await run(
+    tool,
+    [...Array.from({ length: 3 }, () => toolTurn('read', { path: 'x' })), textTurn('done')],
+    {},
+    { builtin: true },
+  )
+  expect(JSON.stringify(receipts[2]?.data)).toContain('Repeat reminder')
+  for (const r of records) {
+    expect(r.stamp.sourceVersion).toBe('stable')
+    expect(r.stamp.refresh?.normalizedReadArgs.path).toBe('x')
+    expect(r.stamp.evidence.map((e) => e.spanSha)).toEqual([sha256Hex(once)])
+  }
+})
+
+it('preserves POSIX backslashes and a Windows drive in an admitted refresh identity', async () => {
+  const { admittedFileResource } = await import('../src/execution/turn/tool-result-records.js')
+  expect(admittedFileResource('a\\b', '/w', '/')).toBe('/w/a\\b')
+  expect(admittedFileResource('a/b', '/w', '/')).toBe('/w/a/b')
+  expect(admittedFileResource('C:relative', 'C:\\root', '\\')).toBeUndefined()
+  const path = 'C:\\root\\a'
+  const tool = {
+    ...onceTool(),
+    parameters: Type.Object({ path: Type.String() }),
+    meta: {
+      ...onceTool().meta,
+      paths: [{ arg: 'path', access: 'read' as const }],
+      resultPolicy: { volatility: 'immutable' as const, rereadCost: 'cheap' as const },
+    },
+  }
+  const { testFsPolicy } = await import('../testkit/fenced-fs.js')
+  const { records } = await run(
+    tool,
+    [toolTurn('read', { path }), textTurn('done')],
+    {
+      cwd: 'C:\\root',
+      fsOps: testFsOps(testFsPolicy('C:\\root')),
+      seams: fakeSeams({ platform: { fs: () => ({ caseSensitive: false, pathSep: '\\' }) } }),
+    },
+    { builtin: true },
+  )
+  expect(records[0]?.stamp.refresh?.normalizedReadArgs.path).toBe(path)
+})
+
+it('keeps repeated closed declarations at distinct offsets when optional command lines collapse', async () => {
+  const { guardedCommandResult } = await import(
+    new URL('../../base/extensions/tools-core/src/guards/output.ts', import.meta.url).href
+  )
+  const source = [...Array(5).fill(once), ...Array(100).fill('worker=1')].join('\n')
+  const tool = {
+    ...onceTool(),
+    execute: (_args: unknown, ctx: Parameters<ToolDef['execute']>[1]) =>
+      guardedCommandResult({ ...ctx, collapseRepeatedOutput: true }, source),
+  }
+  const { records, receipts } = await run(tool, [toolTurn('read', {}), textTurn('done')])
+  expect(JSON.stringify(receipts[0]?.data)).toContain('repeated')
+  expect(records[0]?.spanComplete).toBe(true)
+  expect(records[0]?.stamp.evidence.map((e) => e.spanSha)).toEqual(Array(5).fill(sha256Hex(once)))
+  expect(new Set(records[0]?.stamp.evidence.map((e) => e.bytes[0])).size).toBe(5)
+})
+
+it('charges a committed error image and its frame until the next usage anchor, including after rehydration', async () => {
+  const { createLoopContext, disposeLoopContext } = await import('../src/loop/ports.js')
+  const preset = presetDefaults()
+  const runCosts = []
+  for (const reopen of [false, true]) {
+    let calls = 0
+    const tool: ToolDef = readTool(async () =>
+      ++calls === 1
+        ? {
+            isError: true,
+            content: [
+              {
+                type: 'image',
+                mime: 'image/png',
+                ref: { mime: 'image/png', size: 10000, sha256: 'f'.repeat(64) },
+              },
+            ],
+          }
+        : { content: [{ type: 'text', text: 'w'.repeat(22000) }] },
+    )
+    const { receipts, records } = await run(
+      tool,
+      [],
+      {
+        preset: {
+          ...preset,
+          tools: { ...preset.tools, outputMaxBytes: 24000 },
+          model: { ...preset.model, contextWindow: { primary: 32000 } },
+          compaction: { ...preset.compaction, reserveTokens: 4000 },
+        },
+      },
+      {
+        drive: async (s) => {
+          const ctx = await createLoopContext(s)
+          const signal = new AbortController().signal
+          try {
+            await ctx.input.accept()
+            await ctx.tools.execute({ name: 'read', args: {}, invocationId: 'media' }, signal)
+            if (reopen) await s.rehydrateTurn(s.op()!)
+            await ctx.tools.execute({ name: 'read', args: {}, invocationId: 'text' }, signal)
+          } finally {
+            disposeLoopContext(ctx)
+          }
+        },
+      },
+    )
+    const costs = receipts.map((e) => (e.data as { deliveredBytes: number }).deliveredBytes)
+    expect(costs[0]).toBeGreaterThan(13333)
+    expect(costs[0]! + costs[1]!).toBeLessThanOrEqual(28000)
+    expect(costs[1]).toBeLessThan(22000)
+    expect(records).toHaveLength(1)
+    runCosts.push(costs)
+  }
+  expect(runCosts[1]).toEqual(runCosts[0])
 })

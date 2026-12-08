@@ -137,7 +137,14 @@ export function toolCallRows(
     s.ev(
       'tool/call',
       {
-        ...toolCallPayload({ toolUseId, name, args, ordinal }, presentation, policy),
+        ...toolCallPayload(
+          { toolUseId, name, args, ordinal },
+          presentation,
+          policy,
+          s.d.log.contextIdentity?.metadata.contextPipeline.results === 'typed'
+            ? s.turn?.snapshot.byName.get(name)?.meta.resultPolicy
+            : undefined,
+        ),
         depth: o.depth,
         ...(o.parentEffectId ? { parentEffectId: o.parentEffectId } : {}),
       },

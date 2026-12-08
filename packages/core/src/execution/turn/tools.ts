@@ -52,6 +52,7 @@ import { toolFilterRule } from '../../step/tool-filter.js'
 import { dispatchable } from '../../step/tool-recovery.js'
 import { stepVerifyInput, toolVerifyInput } from '../../step/verify-input.js'
 import { contextReceipt } from './context-receipt.js'
+import { submittedForCall } from './deferred.js'
 import { deferredMarker } from './deferred-marker.js'
 import { searchCatalogAdmission } from './mcp-catalog.js'
 import { toolMemoryPort } from './memory-approval.js'
@@ -63,7 +64,7 @@ import { honouredPrefixes, prefixActivation, prefixCommand } from './prefix-appr
 import { preflightDeclaredPaths, touchesAghConfig } from './preflight-paths.js'
 import { withRepeatReminder } from './repeat-reminder.js'
 import { terminalDecisionRefusal } from './terminal-decision-refusal.js'
-import { toolArtifacts } from './tool-artifacts.js'
+import { clearResultImages, selectResultImages, toolArtifacts } from './tool-artifacts.js'
 import { modelCapabilityUnavailable, toolAvailability } from './tool-availability.js'
 import { toolCallLimits } from './tool-call-limits.js'
 import {
@@ -73,7 +74,7 @@ import {
   toolDecisionSource,
 } from './tool-decision.js'
 import { discloseTool } from './tool-disclosure.js'
-import { toolResultRecords } from './tool-result-records.js'
+import { receiptAttempt, reserveToolFrame, toolResultRecords } from './tool-result-records.js'
 import {
   commitToolSettlement,
   settlementRows,
@@ -983,6 +984,15 @@ export async function approveAndExecute(
       ),
     }
   }
+  if (!(await reserveToolFrame(s, call)))
+    return {
+      result: errorResult('tool result budget exhausted'),
+      park: s.ev(
+        'x/core/tool-result-budget',
+        { toolUseId: call.toolUseId },
+        { ignorable: true, sourceEventSeqs: [call.argsSeq] },
+      ),
+    }
   if (approvalRefs.length || meta.attestsHistory) await s.requireVerifiedHistory()
   const parent = o.signal ?? s.ac.signal
   let effect: Pick<EffectHandle, 'effectId' | 'settle'>
@@ -1386,6 +1396,8 @@ export async function approveAndExecute(
     // model, the same `accept`-callback waterfall `context`/`before_request` already use. Verified
     // above against the tool's real, unoverridden result — the hook gets the final say over what is
     // recorded and returned, not over what the verifier judged.
+    const original = deferredMarker(result)
+    const originallySuccessful = !failed && !cancelled && !result.isError
     const hooked = await dispatchLoopEvent(
       s,
       'after_tool_result',
@@ -1399,15 +1411,30 @@ export async function approveAndExecute(
       ac.signal,
     )
     const finalResult = hooked?.result ?? result
+    selectResultImages(
+      s,
+      call.toolUseId,
+      finalResult,
+      originallySuccessful && !finalResult.isError && verdict.verdict === 'pass',
+    )
     const marker = deferredMarker(finalResult)
-    const knownJob = marker.present && marker.jobId ? s.latest('artifact/job', marker.jobId) : undefined
-    const deferred = marker.present && marker.jobId && knownJob ? marker.jobId : undefined
+    const deferred =
+      marker.present &&
+      marker.jobId &&
+      original.present &&
+      original.jobId === marker.jobId &&
+      originallySuccessful &&
+      !finalResult.isError &&
+      verdict.verdict === 'pass' &&
+      (await submittedForCall(s, call.argsSeq, marker.jobId))
+        ? marker.jobId
+        : undefined
     const settledResult =
       marker.present && !deferred ? errorResult('invalid or unregistered deferred job') : finalResult
     // A deferred call has no result yet: it neither counts toward a repeat nor breaks one.
     const recordedResult = deferred
       ? settledResult
-      : withRepeatReminder(s, call.name, call.args, settledResult)
+      : withRepeatReminder(s, call.name, call.args, settledResult, receiptAttempt(s, call.toolUseId))
     if (marker.present && !deferred) failed = true
     const [loopEffect] = await s.d.log.scan({
       type: 'x/core/loop-effect',
@@ -1447,6 +1474,7 @@ export async function approveAndExecute(
       ...(deferred ? { deferred: { jobId: deferred, toolUseId: call.toolUseId } } : {}),
     }
   } finally {
+    clearResultImages(s, call.toolUseId)
     parent.removeEventListener('abort', onAbort)
     ac.abort()
     await sideCall?.close()
@@ -1649,8 +1677,9 @@ export async function runToolsPhase(s: SessionImpl): Promise<StepOutcome> {
       if (deferredClosers.length) await s.append(deferredClosers)
       return finishAborted(s)
     }
-    const notStarted = notStartedResults(s, skipped)
-    await s.endTurn('parked', {
+    const reason = parks.some((e) => e.type === 'x/core/tool-result-budget') ? 'budget' : 'parked'
+    const notStarted = reason === 'budget' ? [] : notStartedResults(s, skipped)
+    await s.endTurn(reason, {
       events: [
         ...unrecordedParkEvents(s, parks),
         ...deferredClosers,
@@ -1658,7 +1687,7 @@ export async function runToolsPhase(s: SessionImpl): Promise<StepOutcome> {
         s.ev('step/end', { turn: cur.meta.turn, step: cur.step }),
       ],
     })
-    return { phase: 'terminal', reason: 'parked' }
+    return { phase: 'terminal', reason }
   }
   // The batch was cut short. Handing the phase back to `step()` would only work when the cancel
   // reached the ledger, and the signal can be pulled without it — so the close is taken here,

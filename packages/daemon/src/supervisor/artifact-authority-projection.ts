@@ -461,7 +461,7 @@ function createRootProjector(input: {
   }
 }
 
-/** Projects trusted storage registrations and legacy media roots into durable read authority. */
+/** Hot and cold reads use the same public-root parser. A present receipt needs its own lane registration. */
 export function createArtifactAuthorityProjection(
   input: Readonly<{
     writer: ArtifactAuthorityProjectionWriter

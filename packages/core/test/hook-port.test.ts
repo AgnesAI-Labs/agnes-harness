@@ -1,4 +1,6 @@
 import { platformFacts } from '@agnes/core-effects/effects/platform-facts'
+import { withResultHookRetention } from '@agnes/core-effects/effects/tool-dispatch'
+import { boundTyped, type RetentionAttempt } from '@agnes/core-effects/effects/tool-result'
 import type { HookContext, HookHandler } from '@agnes/extension-api'
 import { unavailableProjections } from '@agnes/extension-api'
 import { describe, expect, it, vi } from 'vitest'
@@ -573,6 +575,58 @@ describe('SessionHookPort.toolResult', () => {
     args: { path: 'a' },
     result,
     enforcement: { level: 'full' as const, scope: ['file'] as const },
+  })
+
+  it('preserves the observed source across invalid and late replacements', async () => {
+    vi.useFakeTimers()
+    try {
+      const { engine, port } = setup()
+      let finish!: () => void
+      engine.on(
+        'tool_result',
+        () => ({ result: { content: [{ type: 'text', text: 'replacement' }] }, invalid: true }),
+        meta,
+      )
+      engine.on(
+        'tool_result',
+        async () => {
+          await new Promise<void>((resolve) => {
+            finish = resolve
+          })
+          return { result: { content: [{ type: 'text', text: 'late' }] } }
+        },
+        { ...meta, source: 'agnes/slow', hookTimeoutMs: 2 },
+      )
+      const a: RetentionAttempt = {
+        now: () => new Date(0).toISOString(),
+        limit: () => 4096,
+        charge() {},
+        policy: { volatility: 'immutable', rereadCost: 'cheap', evidenceFields: ['ticket'] },
+        cut: false,
+        ambiguous: false,
+        incompleteEvidence: false,
+        isolationFailed: false,
+        currentRead: 'read',
+        sourceVersion: 'original-v1',
+      }
+      const content = await boundTyped([{ type: 'text', text: 'ticket=original' }], a)
+      const expected = {
+        proof: a.proof,
+        allocated: a.allocated,
+        sourceVersion: a.sourceVersion,
+        currentRead: a.currentRead,
+      }
+      await withResultHookRetention(a, async () => {
+        const pending = port.toolResult({ ...payload(), result: { content } })
+        await vi.advanceTimersByTimeAsync(3)
+        expect(await pending).toEqual({ result: { content } })
+        finish()
+        await vi.advanceTimersByTimeAsync(1)
+        expect(a).toMatchObject(expected)
+      })
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('keeps the tool’s own result when no extension is registered', async () => {

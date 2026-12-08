@@ -55,6 +55,7 @@ export async function approveReceiptArtifacts(
   const check = () => {
     if (checks.some((current) => !current())) invalid()
   }
+  const selections: { objectSha: string; source: string; text: string; bounds: Bytes; whole: boolean }[] = []
   const evidence = []
   if (resolve)
     for (const ref of data.artifactRefs ?? []) {
@@ -109,6 +110,13 @@ export async function approveReceiptArtifacts(
         sha256Hex(plain.subarray(lo, hi)) !== staged.spanSha
       )
         invalid()
+      selections.push({
+        objectSha: ref.sha256,
+        source: decoder.decode(plain),
+        text: decoder.decode(plain.subarray(lo, hi)),
+        bounds: [lo, hi],
+        whole: codec === 'utf8' && lo === 0 && hi === plain.length,
+      })
       checks.push(() => staged.current())
       evidence.push({
         block,
@@ -118,7 +126,7 @@ export async function approveReceiptArtifacts(
         artifact: { objectSha: ref.sha256, objectSize: ref.size, codec, mime: ref.mime },
       })
     }
-  return { evidence, check }
+  return { evidence, check, selections }
 }
 
 /** Bind the inline bytes, the original digest and the drain-head check to one Host decision. */

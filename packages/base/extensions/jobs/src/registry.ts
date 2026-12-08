@@ -173,7 +173,7 @@ export class ShellJobs {
   }
   private append(job: Job, chunk: ProcessOutput) {
     job.activeAt = Date.now()
-    const available = Math.max(0, JOB_CAPTURE_LIMIT_BYTES - job.capturedBytes)
+    const available = job.view.truncated ? 0 : Math.max(0, JOB_CAPTURE_LIMIT_BYTES - job.capturedBytes)
     const bytes = Buffer.from(chunk.text)
     let end = Math.min(available, bytes.length)
     // Do not expose half of a UTF-8 character at the byte limit.
@@ -182,6 +182,8 @@ export class ShellJobs {
     job.view[chunk.stream] += bytes.subarray(0, end).toString('utf8')
     if (end < bytes.length) {
       job.view.truncated = true
+      job.view.incompleteStreams ??= {}
+      job.view.incompleteStreams[chunk.stream] = !job.view[chunk.stream].endsWith('\n')
       job.position.lost += bytes.length - end
     }
   }
