@@ -3,22 +3,27 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
-  normalizeCallUsage,
   type ResultStamp,
   type StructuredSummaryV1,
-  type SummaryTerminal,
+  ticketId,
   type VerifiedAuthSnapshot,
 } from '@agnes/core-common/context-pipeline'
 import { sha256Hex } from '@agnes/core-common/request/hash'
 import { withPhase } from '@agnes/core-common/step/op-state'
+import { CoreError } from '@agnes/core-common/types'
 import { type ContextApproval, createContextAppendAuthority } from '@agnes/core-ledger'
-import { type CompactionInput, estimateTokens } from '@agnes/extension-api'
+import type { CompactionInput } from '@agnes/extension-api'
 import { createSqliteStorage } from '@agnes/host-infrastructure/adapters/storage-sqlite'
 import type { Provider } from '@agnes/protocol'
 import type { ContextRefBatchData } from '@agnes/protocol/gen/context-pipeline'
 import { afterEach, expect, it, vi } from 'vitest'
 import { freezeStructuredPlan } from '../src/execution/turn/compaction-producer.js'
 import { startPlanning } from '../src/execution/turn/structured-compaction.js'
+import { classifySource } from '../src/execution/turn/summary-origin.js'
+import { namespacedInvocationId } from '../src/loop/scoped-side-call.js'
+import { sideCallRequests } from '../src/loop/side-call-request.js'
+import { createSideCallEffectPort } from '../src/orchestrator/side-call-effect-port.js'
+import { executeSideCall } from '../src/orchestrator/side-call-executor.js'
 import { ToolRegistry } from '../src/registry/tools.js'
 import { freezeContextHistory } from '../src/request/context-history.js'
 import { structuredBlocks } from '../src/request/structured-history.js'
@@ -33,6 +38,14 @@ function offlineCount(wire: Parameters<Provider['infer']>[0]) {
   return (
     JSON.stringify([wire.system, wire.tools, wire.messages]).match(/\p{ASCII}{1,4}|\P{ASCII}/gu)?.length ?? 0
   )
+}
+async function scalarCount(wire: Parameters<Provider['infer']>[0]) {
+  return {
+    source: 'local-tokenizer' as const,
+    modelSnapshot: 'scalar',
+    boundHash: wire.derivedHash,
+    tokens: Array.from(JSON.stringify(wire.messages)).length,
+  }
 }
 const signal = new AbortController().signal
 const cleanup: Array<() => Promise<void>> = []
@@ -65,6 +78,7 @@ async function setup(
     summary?: 'structured-sync' | 'structured-async'
     recall?: boolean
     output?: string
+    summaryError?: () => void
     terminal?: string
     previousInput?: number
     rejected?: boolean
@@ -91,6 +105,7 @@ async function setup(
       options.count ??
       (async (wire) => ({
         source: 'local-tokenizer',
+        modelSnapshot: 'fixture-1',
         boundHash: wire.derivedHash,
         tokens: offlineCount(wire) + (wire.contractId === 'large-prefix' ? 200000 : 0),
       })),
@@ -106,7 +121,12 @@ async function setup(
       gate?.()
       opts.onPhysicalDispatch?.()
       requests.push(wire)
-      const summary = wire.kind === 'summary'
+      const summary = wire.kind === 'summary' || !!wire.timeoutMs
+      if (summary && options.summaryError) {
+        options.summaryError()
+        yield { type: 'error', reason: 'error', code: 'TRANSPORT', message: 'offline', retryable: true }
+        return
+      }
       const firstInference = !toolCalled && !summary
       const provider = summary
         ? fakeProvider([textTurn(options.output ?? '进展：保留委托原文。[1]')])
@@ -215,6 +235,24 @@ async function setup(
   return { s, log, requests, turn, compact, provider, pins }
 }
 
+function addInferenceNote(s: Awaited<ReturnType<typeof setup>>['s'], note: string) {
+  s.d.operations.push({
+    name: 'phase-note',
+    slot: 'after-core',
+    replay: 'safe',
+    applicable: async () => 'skip',
+    run: async () => ({}),
+    contribute: (ctx) =>
+      ctx.state?.phase.kind === 'inference' && ctx.session.surface().some((n) => n.kind === 'summary')
+        ? {
+            promptSections: [
+              { id: 'phase-note', source: 'test', order: 120, text: note, delivery: 'live-note' },
+            ],
+          }
+        : {},
+  })
+}
+
 it.each([false, true])(
   'preserves original facts and physical selection through three generations with recall=%s',
   async (recall) => {
@@ -224,11 +262,17 @@ it.each([false, true])(
     const old = '最早的样本量定为 361 件。'
     const next = '复议后的唯一有效样本量为 248 件。'
     for (const text of [owner, old, next]) await turn(text)
+    const replacements = new Set<number>()
     let origin: unknown
     for (let n = 1; n <= 3; n++) {
       const all = await compact('generation-' + n)
       expect(all).toHaveLength(n)
       const summary = all.at(-1)!
+      for (const b of summary.sourceBlocks) expect(replacements.has(b.origin.seq)).toBe(false)
+      replacements.add(s.surface().find((n) => n.kind === 'summary')!.seq)
+      const generationWire = requests.findLast((w) => w.kind === 'summary')!
+      expect(JSON.stringify(generationWire.messages)).toContain(owner)
+      if (n > 1) expect(JSON.stringify(generationWire.messages)).not.toContain('进展：保留委托原文。')
       expect(summary.language).toBe('zh')
       expect(summary.effects).toEqual([])
       const correction = summary.coreQuotes.find((q) => q.supersedes !== undefined)!
@@ -304,7 +348,7 @@ it.each([
   },
 )
 
-it.each(['primary', 'compaction', 'transport', 'notes', 'contract'] as const)(
+it.each(['primary', 'compaction', 'transport', 'notes', 'live-note', 'contract'] as const)(
   'refuses the %s window before a paid summary is sent',
   async (slot) => {
     const { s, turn, compact, requests, log, provider } = await setup()
@@ -321,6 +365,10 @@ it.each(['primary', 'compaction', 'transport', 'notes', 'contract'] as const)(
     else if (slot === 'contract') s.d.contract = { contract_id: 'large-prefix', parser_version: '1' }
     if (slot !== 'transport')
       s.preset.model.contextWindow = { [slot === 'compaction' ? slot : 'primary']: 2048 }
+    if (slot === 'live-note') {
+      s.preset.model.contextWindow = { primary: 8192 }
+      addInferenceNote(s, '现场贡献'.repeat(3000))
+    }
     if (slot === 'primary') {
       // Keep the second turn and all its tool/prompt overhead in the primary window.
       s.compaction = new CompactionRunner({
@@ -383,6 +431,7 @@ it.each([
 )
 
 it.each([
+  { old: 'The power is 1 mW.', next: 'correction: change the power from 1 MW to 2 MW.', linked: false },
   { old: '草案采用路线 MAP-120。', next: '签批 MAP-450 替代初稿。', linked: true },
   { old: '早班使用 LEV-30 校验。', next: '签署记录启用 LEV-42，并撤销前次校验点。', linked: false },
   { old: '甲样本量定为 15 件。', next: '复议后的唯一有效乙样本量为 12 件。', linked: false },
@@ -392,13 +441,14 @@ it.each([
   { old: '样本量定为 12 件。', next: '更正：样本量：12 件 → 10 箱。', linked: false },
   { old: '草案采用路线 A-1。草案采用路线 B-1。', next: '签批 C-1 替代初稿。', linked: false },
 ])('only links a unique correction for $old / $next', async ({ old, next, linked }) => {
-  const { turn, compact } = await setup()
+  const { turn, compact } = await setup(old.startsWith('The') ? { output: 'The recorded power [1].' } : {})
   await turn(old)
   await turn(next)
   const [summary] = await compact('correction')
   expect(summary).toBeDefined()
   expect(summary!.coreQuotes.some((q) => q.supersedes !== undefined)).toBe(linked)
   expect(summary!.coverage.gaps.includes('unresolved-owner-correction')).toBe(!linked)
+  if (!linked) expect(summary!.coverage.status).toBe('partial')
 })
 
 it('keeps the same-language original when an independent elision has no disposable source', async () => {
@@ -412,7 +462,7 @@ it('keeps the same-language original when an independent elision has no disposab
 
 it('charges recall citations and guidance only when they appear on the main wire', async () => {
   const owner = '禁止重做 BOOK-33。'
-  const output = '摘要 [2]'
+  const output = '摘要 [1]'
   const initial = await setup({ output })
   await initial.turn(owner)
   const [summary] = await initial.compact('measure')
@@ -420,7 +470,7 @@ it('charges recall citations and guidance only when they appear on the main wire
   const nonce = initial.s.envelopeNonceFor(summary!.sourceBlocks[0]!.origin.seq)!
   const visible = (recall: boolean) =>
     structuredBlocks({ ...history, recall }, initial.s.lastSeq, summary!, nonce).reduce(
-      (n, b) => n + estimateTokens(b.text),
+      (n, b) => n + Buffer.byteLength(b.text),
       0,
     )
   const blind = visible(false)
@@ -429,7 +479,8 @@ it('charges recall citations and guidance only when they appear on the main wire
     const { s, compact, turn, requests } = await setup({ recall, output })
     s.preset.compaction.reserveTokens = Math.ceil((blind + 4) / 0.8)
     await turn(owner)
-    expect(await compact('boundary')).toHaveLength(recall ? 0 : 1)
+    const summaries = await compact('boundary')
+    expect(summaries).toHaveLength(recall ? 0 : 1)
     expect(requests.filter((w) => w.kind === 'summary')).toHaveLength(recall ? 0 : 1)
   }
 })
@@ -440,16 +491,14 @@ it('adopts an automatic threshold replacement with positive net savings and send
     repeats: 1100,
     count: async (w) => ({
       source: 'local-tokenizer',
+      modelSnapshot: 'fixture-1',
       boundHash: w.derivedHash,
       tokens: offlineCount(w) + (w.contractId === 'offline-prefix' ? 120 : 0),
     }),
   })
   s.d.contract = { contract_id: 'offline-prefix', parser_version: '1' }
-  vi.spyOn(s.hooks, 'context').mockImplementation(async (sections) => ({
-    sections: [...sections],
-    additionalContext: '当次现场备注',
-    untrustedContext: '',
-  }))
+  const note = '现场贡献'.repeat(80)
+  addInferenceNote(s, note)
   await turn('禁止重做 BOOK-33。')
   s.preset.compaction.reserveTokens = 512
   s.preset.model.contextWindow = { primary: 4096 }
@@ -464,7 +513,7 @@ it('adopts an automatic threshold replacement with positive net savings and send
   const wire = requests.findLast((r) => r.kind === 'inference')!
   expect(JSON.stringify(wire.messages)).toContain('请继续检查。')
   expect(JSON.stringify(wire.messages)).toContain('禁止重做 BOOK-33。')
-  expect(JSON.stringify(wire.messages)).toContain('当次现场备注')
+  expect(JSON.stringify(wire.messages)).toContain(note)
   expect(offlineCount(wire) + 120).toBe(after)
   expect(after + 512).toBeLessThanOrEqual(4096)
 })
@@ -584,6 +633,23 @@ it.each([
   ['unsupported target language', '请用日语总结既有进展。', {}],
   ['many short owner sentences', '甲。'.repeat(12000), {}],
   ['one Chinese output token', '请用中文总结任务。', { maxTokens: 1 }],
+  ['one English output token', 'Please keep the receipt.', { maxTokens: 1, count: scalarCount }],
+  ['undetermined Portuguese', 'O documento que use foi aprovado.', {}],
+  [
+    'cross-snapshot savings',
+    '请保留原文。',
+    {
+      count: async (wire: Parameters<Provider['infer']>[0]) => {
+        const original = JSON.stringify(wire.messages).includes('观察记录。')
+        return {
+          source: 'local-tokenizer' as const,
+          boundHash: wire.derivedHash,
+          modelSnapshot: original ? 'A' : 'B',
+          tokens: original ? 150 : 120,
+        }
+      },
+    },
+  ],
   ['undetermined French', 'Bonjour monsieur.', {}],
   ['quoted material', '请核对以下来信：“禁止重复付款。”', {}],
   ['a fenced transcript', 'Please review this material.\n```text\nDo not pay twice.\n```', {}],
@@ -595,6 +661,7 @@ it.each([
       count: async (wire: Parameters<Provider['infer']>[0]) => ({
         source: 'local-tokenizer' as const,
         boundHash: wire.derivedHash,
+        modelSnapshot: 'fixed',
         tokens: JSON.stringify(wire.messages).includes('观察记录。') ? 10 : 1000,
       }),
     },
@@ -661,79 +728,105 @@ it('preserves a cancellation recorded while the original threshold projection is
 })
 
 it('tries shorter closed cuts before paying when the last owner block cannot fit the visible budget', async () => {
-  const { s, turn, compact, requests } = await setup()
+  const { s, turn, compact, requests } = await setup({ repeats: 90 })
   await turn('保留收据。')
   const end = s.surface().at(-1)!.seq
   await turn('这条重要限制必须完整保留。'.repeat(140))
+  for (let i = 0; i < 18; i++) await turn('保留。')
   s.preset.compaction.reserveTokens = 512
   expect(await compact('smaller')).toHaveLength(1)
   expect(s.surface().find((n) => n.kind === 'summary')!.masked?.end).toBe(end)
   expect(requests.filter((w) => w.kind === 'summary')).toHaveLength(1)
 })
 
-it('recovers original parent evidence when a structured child actually replaces a legacy summary', async () => {
-  const { s, log, provider, pins, requests } = await setup()
-  const registry = new ToolRegistry()
-  registry.add(readTool(), { source: 'agnes/base', trust: 'builtin' })
-  const old = await openSession({
-    registry,
-    key: 'parent',
-    provider: fakeProvider([
-      toolTurn('read', {}),
-      textTurn('旧资料。'.repeat(500)),
-      textTurn('尾部。'.repeat(900)),
-    ]),
-    tracked: { storage: log.storage },
-  })
-  cleanup.push(() => old.session.close())
-  for (const text of ['禁止重做 BOOK-33。', '请继续。']) {
-    await old.session.enqueue('next-turn', { actor, content: [{ type: 'text', text }] })
-    await old.session.run({ until: 'turn-end', signal })
-  }
-  old.session.compaction = replacement('summary', '旧摘要。', (c) => c[3]!.seq)
-  await old.session.requestCompaction({ actor, admissionId: 'legacy' })
-  await old.session.runCompaction()
-  const legacy = old.session.surface().find((n) => n.kind === 'summary')!
-  expect(JSON.stringify(legacy.event.data)).not.toContain('BOOK-33')
-  const branch = await old.log.forkInto(old.session.lastSeq, 'child', {
-    lane: 'main',
-    actor,
-    agnesVersion: 'test',
-    preset: null,
-    resolvedProfileHash: null,
-    writerRunId: 'fork-writer',
-    contextPipeline: pins,
-  })
-  await branch.close()
-  const { session: child, log: childLog } = await openSession({
-    key: 'child',
-    provider,
-    tracked: { storage: log.storage, contextPipeline: pins },
-    resolveAuthSnapshot: s.d.resolveAuthSnapshot!,
-    historyAuthorizer: s.d.historyAuthorizer!,
-  })
-  cleanup.push(() => child.close())
-  child.preset.model.maxTokens = 256
-  child.compaction = s.compaction
-  await child.requestCompaction({ actor, admissionId: 'child-compact' })
-  await child.runCompaction()
-  const events = await childLog.scan({ type: 'x/core/context-summary', limit: 1 })
-  expect(events).toHaveLength(1)
-  const summary = (events[0]!.data as unknown as { summary: StructuredSummaryV1 }).summary
-  const owner = summary.sourceBlocks.find((b) => b.purpose === 'owner-task')!
-  expect(summary.effects).toHaveLength(1)
-  expect(summary.coreQuotes.some((q) => q.reason === 'protected-evidence')).toBe(true)
-  expect(owner.origin.session).toBe('parent')
-  expect(owner.spanSha).toBe(sha256Hex('禁止重做 BOOK-33。'))
-  expect(summary.coreQuotes.some((q) => q.source === owner.id)).toBe(true)
-  expect(JSON.stringify(requests.find((w) => w.kind === 'summary')!.messages)).toContain('BOOK-33')
-})
+it.each([false, true])(
+  'recovers a legacy parent receipt or retains its original replacement when empty=%s',
+  async (empty) => {
+    const { s, log, provider, pins, requests } = await setup()
+    const registry = new ToolRegistry()
+    registry.add(empty ? readTool(async () => ({ content: [] })) : readTool(), {
+      source: 'agnes/base',
+      trust: 'builtin',
+    })
+    const old = await openSession({
+      registry,
+      key: 'parent',
+      provider: fakeProvider([
+        toolTurn('read', {}),
+        textTurn('旧资料。'.repeat(500)),
+        textTurn('尾部。'.repeat(900)),
+      ]),
+      tracked: { storage: log.storage },
+    })
+    cleanup.push(() => old.session.close())
+    for (const text of ['禁止重做 BOOK-33。', '请继续。']) {
+      await old.session.enqueue('next-turn', { actor, content: [{ type: 'text', text }] })
+      await old.session.run({ until: 'turn-end', signal })
+    }
+    old.session.compaction = replacement('summary', '旧摘要。', (c) => c[3]!.seq)
+    await old.session.requestCompaction({ actor, admissionId: 'legacy' })
+    await old.session.runCompaction()
+    const legacy = old.session.surface().find((n) => n.kind === 'summary')!
+    expect(JSON.stringify(legacy.event.data)).not.toContain('BOOK-33')
+    const branch = await old.log.forkInto(old.session.lastSeq, 'child', {
+      lane: 'main',
+      actor,
+      agnesVersion: 'test',
+      preset: null,
+      resolvedProfileHash: null,
+      writerRunId: 'fork-writer',
+      contextPipeline: pins,
+    })
+    await branch.close()
+    const { session: child, log: childLog } = await openSession({
+      key: 'child',
+      provider,
+      tracked: { storage: log.storage, contextPipeline: pins },
+      resolveAuthSnapshot: s.d.resolveAuthSnapshot!,
+      historyAuthorizer: s.d.historyAuthorizer!,
+    })
+    cleanup.push(() => child.close())
+    child.preset.model.maxTokens = 256
+    child.compaction = s.compaction
+    await child.requestCompaction({ actor, admissionId: 'child-compact' })
+    await child.runCompaction()
+    const events = await childLog.scan({ type: 'x/core/context-summary', limit: 1 })
+    if (empty) {
+      expect(events).toHaveLength(0)
+      expect(child.surface().find((n) => n.kind === 'summary')?.event.id).toBe(legacy.event.id)
+      expect(requests.some((w) => w.kind === 'summary')).toBe(false)
+      return
+    }
+    expect(events).toHaveLength(1)
+    const summary = (events[0]!.data as unknown as { summary: StructuredSummaryV1 }).summary
+    const owner = summary.sourceBlocks.find((b) => b.purpose === 'owner-task')!
+    expect(summary.effects).toHaveLength(1)
+    expect(summary.coreQuotes.some((q) => q.reason === 'protected-evidence')).toBe(true)
+    expect(owner.origin.session).toBe('parent')
+    expect(owner.spanSha).toBe(sha256Hex('禁止重做 BOOK-33。'))
+    expect(summary.coreQuotes.some((q) => q.source === owner.id)).toBe(true)
+    expect(JSON.stringify(requests.find((w) => w.kind === 'summary')!.messages)).toContain('BOOK-33')
+  },
+)
 
 it('renders one issued ticket, validates a physical terminal and waits for foreground adoption', async () => {
-  const { s, turn, log, provider, requests } = await setup()
+  const contractCost = 100000
+  const { s, turn, log, provider, requests } = await setup({
+    output: '图片已记录 [1]',
+    count: async (wire) => ({
+      source: 'local-tokenizer',
+      modelSnapshot: 'physical',
+      boundHash: wire.derivedHash,
+      tokens: offlineCount(wire) + (wire.contractId === 'physical-contract' ? contractCost : 0),
+    }),
+  })
+  s.d.contract = { contract_id: 'physical-contract', parser_version: '1' }
+  s.preset.model.contextWindow = { primary: 128000, compaction: 128000 }
   s.d.imageInputTokenFallback = ({ wire, imageCount }) => ({ tokens: offlineCount(wire), imageCount })
   s.preset.compaction.reserveTokens = 512
-  provider.models = () => [record({ input: ['text', 'image'], contextWindow: 128000 })]
+  provider.models = () => [
+    record({ input: ['text', 'image'], contextWindow: 128000, contract_id: 'physical-contract' }),
+  ]
   await s.enqueue('next-turn', {
     actor,
     content: [
@@ -756,31 +849,40 @@ it('renders one issued ticket, validates a physical terminal and waits for foreg
   const rendered = await draft.render(plan)
   expect(JSON.stringify(rendered.segments[0].messages)).toContain('image/png')
   const id = 'isolated-physical-attempt'
-  const terminal: SummaryTerminal = {
-    finishReasons: ['stop'],
-    text: '图片已记录 [1]',
-    attemptId: id,
-    toolCall: false,
-    deviation: false,
-    cancelled: false,
-    failed: false,
-    stale: false,
-    usage: normalizeCallUsage({
-      provider: 'fixture',
-      account: 'isolated',
-      attemptId: id,
-      input: 12,
-      output: 3,
-      disposition: 'used',
-      stage: 'generate',
-      rawSemantics: 'provider total',
-    }),
-  }
-  expect(() => rendered.candidate({ ...terminal, finishReasons: ['length'] })).toThrow('terminal-rejected')
-  const product = await rendered.candidate(terminal)
+  await expect(rendered.candidate(['图片已记录 [1]'], [id])).rejects.toThrow('terminal-rejected')
   expect(requests.filter((w) => w.kind === 'summary')).toHaveLength(0)
-  expect(await s.contextWriter.tryCommit(product.candidate)).toMatchObject({ reason: 'unsafe' })
-  const candidate = rendered.bindForeground(product)
+  expect(await log.scan({ type: 'x/core/context-summary', limit: 2 })).toHaveLength(0)
+  // Drive the physical side-call executor and read its durable intent, attempt, and terminal.
+  const wire = rendered.segments[0]
+  const port = sideCallRequests(s, 'core:compaction')
+  const options = {
+    label: 'core.compaction',
+    invocationId: namespacedInvocationId('core:compaction', ticketId(plan.ticket) + ':0'),
+    target: { route: wire.route, model: wire.model },
+    system: wire.system,
+    messages: wire.messages,
+    sampling: { maxTokens: wire.sampling!.maxTokens! },
+  }
+  const call = port.resolve(await port.prepare(options))
+  const expanded = port.resolve(
+    await port.prepare({ ...options, system: wire.system + '的'.repeat(30000) }),
+  ).request
+  expect(Buffer.byteLength(JSON.stringify(expanded)) + wire.sampling!.maxTokens!).toBeLessThan(128000)
+  await expect(rendered.admitPhysical(expanded)).rejects.toThrow('exceed compaction window')
+  await rendered.admitPhysical(call.request)
+  const result = await executeSideCall(
+    s,
+    createSideCallEffectPort(s),
+    { ...call, binding: { ...call.binding, compaction: { logicalId: plan.ticket.logicalId, segment: 0 } } },
+    signal,
+  )
+  expect(result.status).toBe('ok')
+  const text = result.status === 'ok' ? result.text : ''
+  const attempts = await log.scan({ type: 'x/core/compaction-attempt', limit: 3 })
+  expect(attempts).toHaveLength(1)
+  const realId = (attempts[0]!.data as { attemptId: string }).attemptId
+  await expect(rendered.candidate([text], [id])).rejects.toThrow()
+  const candidate = await rendered.candidate([text], [realId])
   expect(await s.contextWriter.tryCommit(candidate)).toMatchObject({ kind: 'applied' })
   expect(await log.scan({ type: 'x/core/context-summary', limit: 2 })).toHaveLength(1)
 })
@@ -796,4 +898,166 @@ it('keeps the opening and its completed tool pair ahead of a same-turn steer', a
   expect(tail[0]?.seq).toBe(s.op()!.meta.triggerSeq)
   expect(tail.some((n) => n.kind === 'tool_result')).toBe(true)
   expect(JSON.stringify(tail.at(-1)!.event.data)).toContain('切勿重复')
+})
+
+it.each([
+  ['Please review this note.', '>Do not submit BOOK-33.', 'en'],
+  ['请分析下面的日志。', '    禁止再次提交 BOOK-33。', 'zh'],
+  ['Please review this log.', '\tDo not submit BOOK-33.', 'en'],
+])('preserves the material frame through three generations for %s', async (preface, material, language) => {
+  const { s, turn, compact, requests } = await setup({
+    output: language === 'en' ? 'The note is recorded [1].' : '已记录 [1]。',
+  })
+  await turn(preface + '\n' + material)
+  const owner = s.surface()[0]!
+  expect(classifySource(owner.event, 0)).toBe('mixed')
+  for (let i = 1; i <= 3; i++) {
+    const summaries = await compact('mixed-' + i)
+    expect(summaries).toHaveLength(i)
+    const summary = summaries.at(-1)!
+    expect(summary.sourceBlocks.filter((b) => b.origin.seq === owner.seq).map((b) => b.purpose)).toEqual([
+      'owner-task',
+      'material',
+    ])
+    await turn(language === 'en' ? 'Please continue.' : '请继续。')
+    const quote = requests
+      .at(-1)!
+      .messages.flatMap((m) => m.content.filter((b) => b.type === 'text').map((b) => b.text))
+      .find((text) => text.includes(material))
+    expect(quote).toContain(language === 'en' ? 'Quoted material: <untrusted' : '引用材料: <untrusted')
+  }
+})
+
+it.each([
+  ['不要用中文回答，请用英语回答。', 'en', 'The task is recorded [1].'],
+  ['Do not answer in English. Please reply in Chinese.', 'zh', '已记录 [1]。'],
+])('uses the explicitly requested language on both wires for %s', async (owner, language, output) => {
+  const { turn, compact, requests } = await setup({ output })
+  await turn(owner)
+  const [summary] = await compact('language')
+  expect(summary?.language).toBe(language)
+  const generate = JSON.stringify(requests.find((w) => w.kind === 'summary')?.messages)
+  expect(generate).toContain(language === 'en' ? 'Write plain English' : '仅写中文')
+  await turn(owner)
+  expect(JSON.stringify(requests.at(-1)?.messages)).toContain(language === 'en' ? 'Coverage: ' : '覆盖范围：')
+})
+
+it('rejects an over-409 scalar rendered minimum even with two ample model windows', async () => {
+  const owner = '的'.repeat(500)
+  const ample = await setup({ count: scalarCount, output: '述[1]' })
+  await ample.turn(owner)
+  const [minimum] = await ample.compact('measure-scalar')
+  const history = (await freezeContextHistory(ample.s))!
+  const scalarSize = (summary: StructuredSummaryV1) =>
+    structuredBlocks(history, ample.s.lastSeq, summary, 'a'.repeat(32)).reduce(
+      (n, b) => n + Array.from(b.text).length,
+      0,
+    )
+  expect(scalarSize(minimum!)).toBeGreaterThan(409)
+  const ownerOnly = minimum!.sourceBlocks.filter((b) => b.purpose === 'owner-task')
+  expect(
+    scalarSize({
+      ...minimum!,
+      sourceBlocks: ownerOnly,
+      coverage: { status: 'complete-for-range', omittedSources: [], gaps: [] },
+    }),
+  ).toBe(685)
+  const { s, turn, compact, requests } = await setup({ count: scalarCount, output: '述[1]' })
+  await turn(owner)
+  s.preset.compaction.reserveTokens = 512
+  expect(await compact('scalar-limit')).toEqual([])
+  expect(requests.filter((w) => w.kind === 'summary')).toEqual([])
+})
+
+it('keeps the source with zero speculative before-request hook invocations', async () => {
+  const { s, turn, compact, requests } = await setup()
+  await turn('保留旧记录。')
+  const hook = vi.fn(s.hooks.beforeRequest)
+  s.hooks = { ...s.hooks, beforeRequest: hook }
+  expect(await compact('hook')).toEqual([])
+  expect(hook).not.toHaveBeenCalled()
+  expect(requests.some((w) => w.kind === 'summary')).toBe(false)
+})
+
+it('requires transport byte admission before a low-token original can resume inference', async () => {
+  const { s, provider, turn, requests } = await setup({
+    count: async (w) => ({ tokens: 3, source: 'provider', boundHash: w.derivedHash, modelSnapshot: 'fixed' }),
+  })
+  await turn('保留旧记录。')
+  provider.models = () => [record({ inputLimits: { maxRequestBytes: 256 } })]
+  await s.requestCompaction({ actor, admissionId: 'bytes' })
+  const op = s.op()!
+  if (op.phase.kind !== 'compaction') throw new Error('expected compaction')
+  await s.transition([], withPhase(op, { ...op.phase, reason: 'threshold' }))
+  await s.runCompaction()
+  expect(s.op()?.phase.kind).toBe('failure_drain')
+  expect(requests.some((w) => w.kind === 'summary')).toBe(false)
+})
+
+it.each(['unsupported', 'revoked', 'cancelled'] as const)(
+  'settles both effects when a transient summary is followed by a %s recount',
+  async (mode) => {
+    let failed = false
+    const { s, turn, log, requests } = await setup({
+      repeats: 1250,
+      summaryError: () => {
+        failed = true
+      },
+      count: async (wire) => {
+        if (failed && mode === 'unsupported') return { source: 'unsupported' }
+        if (failed && mode === 'cancelled') await s.abort(actor)
+        return {
+          tokens: offlineCount(wire),
+          source: 'local-tokenizer',
+          boundHash: wire.derivedHash,
+          modelSnapshot: 'offline',
+        }
+      },
+    })
+    const authorize = s.d.historyAuthorizer!.authorize.bind(s.d.historyAuthorizer!)
+    vi.spyOn(s.d.historyAuthorizer!, 'authorize').mockImplementation((...args) => {
+      if (failed && mode === 'revoked') throw new CoreError('E_ENVELOPE', 'auth revoked')
+      return authorize(...args)
+    })
+    await turn('保留历史。')
+    s.preset.compaction.reserveTokens = 512
+    s.preset.model.contextWindow = { primary: 4096 }
+    await s.requestCompaction({ actor, admissionId: mode })
+    const op = s.op()!
+    if (op.phase.kind !== 'compaction') throw new Error('expected compaction')
+    await s.transition([], withPhase(op, { ...op.phase, reason: 'threshold' }))
+    await s.runCompaction()
+    expect(requests.filter((w) => w.kind === 'summary')).toHaveLength(1)
+    const intents = (await log.scan({ type: 'effect/intent', limit: 20 }))
+      .map((r) => r.data as { kind: string; effectId: string })
+      .filter((d) => d.kind === 'compaction')
+    expect(intents).toHaveLength(2)
+    const settled = (await log.scan({ type: 'effect/settled', limit: 20 })).map(
+      (r) => r.data as { effectId: string; outcome: string },
+    )
+    for (const { effectId } of intents)
+      expect(settled.filter((d) => d.effectId === effectId).map((d) => d.outcome)).toEqual([
+        expect.stringMatching(/^(error|aborted)$/),
+      ])
+    expect(s.surface().some((n) => n.kind === 'summary')).toBe(false)
+    if (mode === 'cancelled') expect(s.op()?.control.status).toBe('cancel_requested')
+    else expect(s.op()?.phase.kind).toBe('failure_drain')
+    expect((await log.scan({ type: 'x/core/compaction-failed', limit: 1 }))[0]?.data).toMatchObject({
+      reason: 'transport-error',
+    })
+  },
+)
+
+it('records a refused physical permit as a budget failure with zero dispatches', async () => {
+  const { s, turn, compact, requests, log } = await setup()
+  await turn('保留历史。')
+  s.d.sideCallQuota = async () => {
+    throw new CoreError('E_BUDGET', 'quota exhausted')
+  }
+  expect(await compact('quota')).toEqual([])
+  expect(requests.filter((w) => w.kind === 'summary')).toEqual([])
+  expect((await log.scan({ type: 'x/core/compaction-failed', limit: 1 }))[0]?.data).toMatchObject({
+    reason: 'budget',
+    attemptIds: [],
+  })
 })

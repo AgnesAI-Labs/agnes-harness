@@ -384,6 +384,12 @@ export class SessionHookPort implements HookPort {
     return Object.keys(patch).length ? { patch } : {}
   }
 
+  hasRequestTransform(): boolean {
+    return (
+      this.snapshot().entries('before_request').length > 0 || this.snapshot().entries('context').length > 0
+    )
+  }
+
   async beforeRequest(base: DeriveOutput, slot: string, attempt: number): Promise<DeriveOutput> {
     let current = base
     const outcome = await this.engine.dispatch(

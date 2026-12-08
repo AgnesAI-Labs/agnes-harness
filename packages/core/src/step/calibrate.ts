@@ -22,7 +22,7 @@ export type ProviderCountAttempt =
   | {
       kind: 'counted'
       wireStamp: string
-      count: { tokens: number; boundHash: string }
+      count: Exclude<CountResult, { source: 'unsupported' }>
     }
   | { kind: 'unavailable'; reason: 'missing' | 'unsupported' | 'failed' }
 
@@ -80,7 +80,7 @@ export async function attemptProviderCount(
     wireStamp !== calibrationFingerprint(s, wire)
   )
     return failed('provider.count returned an invalid count result')
-  return { kind: 'counted', wireStamp, count: { tokens: r.tokens, boundHash: r.boundHash } }
+  return { kind: 'counted', wireStamp, count: r }
 }
 
 /**

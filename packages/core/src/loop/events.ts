@@ -14,6 +14,7 @@ import type {
 import { inspectJsonData } from '@agnes/protocol'
 import { authorHookReturn } from '../hooks/returns.js'
 import type { DeriveOutput } from '../request/derive.js'
+import { verifyProjectedPrimary } from '../request/projected-primary.js'
 import { applyBeforeRequestPatches } from '../request/transforms.js'
 import type { SessionImpl } from '../step/session.js'
 
@@ -41,6 +42,9 @@ export class LoopEventRegistry implements LoopEventRegistryPort {
     return () => {
       entries.delete(handler)
     }
+  }
+  hasHandlers(event: LoopEventName): boolean {
+    return !!this.handlers.get(event)?.size
   }
   async dispatch<E extends LoopEventName>(
     event: E,
@@ -171,9 +175,11 @@ export async function beforeLoopModelRequest(
     payload,
     loopEventContext(s, s.ac.signal),
   )
-  return returned.patch
+  const result = returned.patch
     ? applyBeforeRequestPatches(hooked, [{ ext: 'loop-events', patch: returned.patch }])
     : hooked
+  if (slot === 'primary') verifyProjectedPrimary(s, result)
+  return result
 }
 
 /** Aliases reuse existing hook decisions; a denial is terminal and cannot be reversed. */

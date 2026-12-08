@@ -4,6 +4,7 @@ import { CoreError, type EventInput, type Seq } from '@agnes/core-common/types'
 import type { SurfaceNode } from '@agnes/core-ledger/project/surface'
 import type { CompactionOutput } from '@agnes/extension-api'
 import { onCompactionCommitted, replaceMode } from '../../refinement/triggers.js'
+import { expectProjectedPrimary } from '../../request/projected-primary.js'
 import { elideSpan, structuredExcerpt } from '../../step/compaction-elide.js'
 import type { CompactionRunner } from '../../step/compaction-runner.js'
 import type { SessionImpl, StepOutcome } from '../../step/session.js'
@@ -21,7 +22,6 @@ import {
 import { nearlyFull } from './gate.js'
 import { estimateTokens } from './inference.js'
 import {
-  bindStructuredAdoption,
   type Issued,
   issueStructured,
   type Planning,
@@ -258,7 +258,7 @@ async function settleFailed(
   stop?: { code: string; message: string },
   originalFits = false,
 ): Promise<StepOutcome> {
-  const current = s.op() as OpStateObj
+  const current = s.op()
   const fallback = originalFits ? resumed(phase) : failedPhase(s, phase, message)
   await s.transition(
     [
@@ -269,11 +269,19 @@ async function settleFailed(
         { ignorable: true },
       ),
     ],
-    currentCompaction(
-      s,
-      current,
-      stop ? { kind: 'failure_drain', error: stop, provenance: { kind: 'inference' } } : fallback,
-    ),
+    (live) => {
+      if (
+        !current ||
+        live?.phase.kind !== 'compaction' ||
+        !live.phase.effectIds?.includes(call.effect.effectId)
+      )
+        return live
+      return currentCompaction(
+        s,
+        current,
+        stop ? { kind: 'failure_drain', error: stop, provenance: { kind: 'inference' } } : fallback,
+      )(live)
+    },
   )
   return stop || fallback.kind === 'failure_drain' ? { phase: 'failure_drain' } : { phase: 'checkpoint' }
 }
@@ -389,8 +397,21 @@ export async function finishCompaction(
     if (attempt.planning && failure === 'retryable' && phase.reason === 'threshold') {
       const p = attempt.planning
       if (s.surface() === p.surface) {
-        const reading = await primaryProjection(s, { ...p, primary: undefined }, p.surface)
-        return settleFailed(s, phase, call, 'error', message, undefined, reading.tokens <= reading.room)
+        let fits = false
+        try {
+          const reading = await primaryProjection(s, { ...p, primary: undefined }, p.surface)
+          fits = reading.tokens <= reading.room
+          if (fits) expectProjectedPrimary(s, reading.stamp)
+        } catch (error) {
+          return settleFailed(
+            s,
+            phase,
+            call,
+            signal.aborted ? 'aborted' : 'error',
+            error instanceof Error ? error.message : 'original request could not be verified',
+          )
+        }
+        return settleFailed(s, phase, call, 'error', message, undefined, fits)
       }
     }
     if (elides(s, phase, failure, contextWindow, reserveTokens))
@@ -449,7 +470,7 @@ export async function finishCompaction(
 
 /** Bind the same atomic bracket and observer for the foreground writer of a speculative candidate.
  * No event or program counter is written until the writer's foreground tryCommit. */
-export function bindForegroundSummary(s: SessionImpl, product: ProducedSummary, plan: CompactionPlan) {
+export function foregroundBracket(s: SessionImpl, product: ProducedSummary, plan: CompactionPlan) {
   const { issued, candidate } = product
   const { startSeq: start, endSeq: end } = candidate.ticket.range
   const range: [number, number] = [start, end]
@@ -470,20 +491,13 @@ export function bindForegroundSummary(s: SessionImpl, product: ProducedSummary, 
     ),
     s.ev('x/core/compaction-end', { tokensAfter: product.measured.tokens }, { ignorable: true }),
   ]
-  bindStructuredAdoption(
-    s,
-    product,
-    events,
-    1,
-    (current) => {
-      if (!current || current.control.status !== 'running' || current.meta.triggerSeq !== issued.p.trigger)
-        throw new CoreError('E_CAS', 'foreground operation changed')
-      if (current.phase.kind === 'compaction') return withPhase(current, resumed(current.phase))
-      if (current.phase.kind === 'checkpoint')
-        return withPhase(current, { ...current.phase, thresholdCheckedSeq: current.phase.triggerSeq })
-      throw new CoreError('E_CAS', 'foreground not at adoption boundary')
-    },
-    observer(s, range, events),
-  )
-  return candidate
+  const next = (current: OpStateObj | null) => {
+    if (!current || current.control.status !== 'running' || current.meta.triggerSeq !== issued.p.trigger)
+      throw new CoreError('E_CAS', 'foreground operation changed')
+    if (current.phase.kind === 'compaction') return withPhase(current, resumed(current.phase))
+    if (current.phase.kind === 'checkpoint')
+      return withPhase(current, { ...current.phase, thresholdCheckedSeq: current.phase.triggerSeq })
+    throw new CoreError('E_CAS', 'foreground not at adoption boundary')
+  }
+  return { events, next, published: observer(s, range, events) }
 }

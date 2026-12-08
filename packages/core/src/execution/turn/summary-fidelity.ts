@@ -2,21 +2,19 @@ import type { SourceBlock, StructuredSummaryV1 } from '@agnes/core-common/contex
 import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
 import { CoreError } from '@agnes/core-common/types'
 import type { ContextToolRetention } from '@agnes/core-ledger'
-import type { SurfaceNode } from '@agnes/core-ledger/project/surface'
+import { isNestedCall, type SurfaceNode } from '@agnes/core-ledger/project/surface'
 import type { DecisionSnapshot } from '@agnes/extension-api'
 import type { UserMessage } from '@agnes/protocol'
 import { hasTrustedToolCallProvenance } from '../../registry/tool-policy.js'
 import type { ContextHistory } from '../../request/context-history.js'
 import { promptLanguage } from '../../request/note-language.js'
 import { originalBlockBytes } from '../../request/structured-history.js'
+import { classifySource } from './summary-origin.js'
 
-import { estimateTokens } from './inference.js'
-
-export { sourcePurpose } from './summary-origin.js'
+export { sourceParts } from './summary-origin.js'
 
 import type { Issued, Planning } from './structured-compaction.js'
 
-const encoder = new TextEncoder()
 const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
 const invalid = (reason: string): never => {
   throw new CoreError('E_ENVELOPE', reason)
@@ -33,7 +31,7 @@ function original(history: ContextHistory, b: SourceBlock) {
   return decoder.decode(slice)
 }
 
-function requestedLanguage(text: string): 'en' | 'zh' | undefined {
+function clauseLanguage(text: string): 'en' | 'zh' | 'unsupported' | undefined {
   if (
     /(?:用|以|使用)\s*(?:简体)?中文(?:回答|写|总结|回复|生成|输出)|(?:summari[sz]e|write|respond|answer|reply) in (?:simplified )?Chinese/iu.test(
       text,
@@ -51,7 +49,20 @@ function requestedLanguage(text: string): 'en' | 'zh' | undefined {
       text,
     )
   )
-    return invalid('no localized summary renderer for the requested language')
+    return 'unsupported'
+}
+
+function requestedLanguage(text: string, excluded: Set<string>) {
+  for (const clause of text.split(/[,，;；。！？.!?\n]|\bbut\b|但是|而是/iu).reverse()) {
+    const language = clauseLanguage(clause)
+    if (!language) continue
+    if (/(?:不要|请勿|禁止|不得|别|不用|不(?:能|要)?以|\b(?:never|not|avoid|don't)\b)/iu.test(clause)) {
+      excluded.add(language)
+      continue
+    }
+    if (language === 'unsupported') invalid('no localized summary renderer for the requested language')
+    if (!excluded.has(language)) return language as 'en' | 'zh'
+  }
 }
 
 export function summaryLanguage(
@@ -59,22 +70,24 @@ export function summaryLanguage(
   blocks: SourceBlock[],
   instructions?: string,
 ): 'en' | 'zh' {
-  let explicit = requestedLanguage(instructions ?? '')
+  const excluded = new Set<string>()
+  let explicit = requestedLanguage(instructions ?? '', excluded)
   let inferred: string | undefined
   for (const b of blocks.toReversed()) {
     if (b.purpose !== 'owner-task') continue
     const text = original(history, b)
-    explicit ??= requestedLanguage(text)
+    if (!text.trim()) continue
+    explicit ??= requestedLanguage(text, excluded)
     inferred ??= promptLanguage(text) ?? 'unsupported'
   }
   if (explicit) return explicit
-  if (inferred === 'Chinese') return 'zh'
-  if (inferred === 'English') return 'en'
+  if (inferred === 'Chinese' && !excluded.has('zh')) return 'zh'
+  if (inferred === 'English' && !excluded.has('en')) return 'en'
   const locale = blocks.filter((b) => b.purpose === 'owner-task').at(-1)
   const pin =
     locale && (history.rows.get(locale.origin.seq)?.event.data as UserMessage | undefined)?.titleLocale
-  if (pin === 'zh-CN') return 'zh'
-  if (pin === 'en') return 'en'
+  if (pin === 'zh-CN' && !excluded.has('zh')) return 'zh'
+  if (pin === 'en' && !excluded.has('en')) return 'en'
   return invalid('no localized summary renderer for this language')
 }
 
@@ -84,7 +97,10 @@ type Statement = { text: string; source: number }
 // ledger content block can point to a different source. Separators stay in the quoted span.
 export function* sourceSpans(text: string, bytes: Uint8Array, purpose: SourceBlock['purpose']) {
   let offset = 0
-  const parts = purpose === 'owner-task' ? text.matchAll(/[\s\S]+?(?:[。！？\n]|[.!?](?=\s)|$)/gu) : [[text]]
+  const parts =
+    purpose === 'owner-task'
+      ? text.matchAll(/[\s\S]+?(?:(?:[。！？]|[.!?](?=\s))[ \t]*(?:\r?\n)?|\n|$)/gu)
+      : [[text]]
   for (const [part] of parts) {
     if (!part) continue
     const lo = offset
@@ -96,17 +112,16 @@ export function* sourceSpans(text: string, bytes: Uint8Array, purpose: SourceBlo
 // Only a currently effective declaration with a matching subject, field and comparable value
 // can be superseded. An unresolved correction leaves its original quote and a coverage gap.
 type Declaration = Statement & { field: string; value: string; unit: string }
-const normalized = (s: string) =>
+const lexicalValue = (s: string) =>
   s
     .trim()
     .replace(/[。.]+$/u, '')
     .trim()
-    .replace(/^the /iu, '')
-    .toLowerCase()
+const normalizedField = (s: string) => lexicalValue(s).replace(/^the /iu, '').toLowerCase()
 function comparable(value: string) {
-  const number = /^(-?\d+(?:\.\d+)?)\s*([^\d\s.,。，]+)?$/u.exec(normalized(value))
+  const number = /^(-?\d+(?:\.\d+)?)\s*([^\d\s.,。，]+)?$/u.exec(lexicalValue(value))
   if (number) return { value: number[1]!, unit: number[2] ?? '' }
-  const id = /^([a-z][a-z\d]*)-([a-z\d]+)$/iu.exec(normalized(value))
+  const id = /^([a-z][a-z\d]*)-([a-z\d]+)$/iu.exec(lexicalValue(value))
   if (id) return { value: id[2]!, unit: id[1]! + '-' }
 }
 function correction(statement: Statement, active: Map<string, Declaration | null>) {
@@ -131,7 +146,7 @@ function correction(statement: Statement, active: Map<string, Declaration | null
     return explicit ? null : undefined
   }
   const field =
-    normalized(match[1]!) + (draft || oldDraft ? '/draft' : check || oldCheck ? '/checkpoint' : '')
+    normalizedField(match[1]!) + (draft || oldDraft ? '/draft' : check || oldCheck ? '/checkpoint' : '')
   const next = comparable(change ? change[3]! : match[2]!)
   if (!next) {
     if (explicit) active.set(field, null)
@@ -202,6 +217,14 @@ function protectedQuotes(issued: Issued, gaps: Set<string>) {
       })
       continue
     }
+    if (
+      b.role === 'user' &&
+      b.purpose === 'material' &&
+      classifySource(issued.p.history.rows.get(b.origin.seq)!.event, b.block) === 'mixed'
+    ) {
+      quotes.push({ source: b.id, bytes: b.bytes, reason: 'protected-evidence' })
+      continue
+    }
     if (b.role !== 'tool') continue
     const record = issued.p.retained.get(b.origin.seq)
     const receipt = issued.p.history.rows.get(b.origin.seq)!.event.data as { isError?: boolean }
@@ -235,14 +258,14 @@ export function receiptApprovals(p: Planning, blocks: readonly SourceBlock[], se
     spans.push(b)
     byBlock.set(key, spans)
   }
+  const receiptSeqs = new Set(blocks.filter((b) => b.role === 'tool').map((b) => b.origin.seq))
   const protectedSpans = new Map<number, (readonly [number, number])[]>()
-  for (const seq of new Set([
-    ...selected,
-    ...blocks.filter((b) => b.role === 'tool').map((b) => b.origin.seq),
-  ])) {
+  for (const seq of selected) {
     const row = p.history.rows.get(seq)
     if (row?.event.type !== 'tool/result') continue
+    if (!receiptSeqs.has(seq)) invalid('receipt has no bindable physical text')
     const approval = p.physical.eventApproval(row.origin)
+    if (row.structured && !approval) invalid('receipt has no physical approval')
     if (approval) approvals.set(seq, approval)
     const record = p.retained.get(seq)
     if (!record) continue
@@ -281,7 +304,7 @@ export function receiptApprovals(p: Planning, blocks: readonly SourceBlock[], se
   return { approvals, protectedSpans }
 }
 
-function ledgerEffects({ p, blocks, selected, approvals }: Issued) {
+function ledgerEffects({ p, blocks, expanded, approvals }: Issued) {
   const effects: StructuredSummaryV1['effects'][number][] = []
   const settlements = new Map<string, { seq: number; outcome: string }>()
   const sources = new Map<string, SourceBlock>()
@@ -289,12 +312,21 @@ function ledgerEffects({ p, blocks, selected, approvals }: Issued) {
     canonicalJson([session, incarnation, id])
   const legacyByCall = new Map<number, SourceBlock>()
   const legacyConsumed = new Set<number>()
+  const calls = new Set<number>()
+  let owner: number | undefined
+  for (const { event } of p.history.rows.values()) {
+    if (event.type === 'assistant/message') owner = event.seq
+    if (event.type === 'tool/call' && owner !== undefined && expanded.has(owner) && !isNestedCall(event.data))
+      calls.add(event.seq)
+  }
   for (const b of blocks) {
     if (b.role !== 'tool') continue
     const approval = approvals.get(b.origin.seq)
     if (approval) {
       const key = effectKey(b.origin.session, b.origin.incarnation, approval.effectId)
-      if (!sources.has(key)) sources.set(key, b)
+      const prior = sources.get(key)
+      if (prior && prior.origin.seq !== b.origin.seq) invalid('ambiguous physical tool receipts')
+      sources.set(key, prior ?? b)
     } else {
       const row = p.history.rows.get(b.origin.seq)!
       if (row.structured) continue
@@ -306,6 +338,7 @@ function ledgerEffects({ p, blocks, selected, approvals }: Issued) {
         !call ||
         call.event.type !== 'tool/call' ||
         !hasTrustedToolCallProvenance(call.event) ||
+        call.origin.session !== row.origin.session ||
         call.origin.incarnation !== row.origin.incarnation ||
         (call.event.data as { toolUseId: string }).toolUseId !== toolUseId
       )
@@ -395,13 +428,23 @@ function ledgerEffects({ p, blocks, selected, approvals }: Issued) {
       legacyConsumed.add(data.argsSeq!)
     }
     const source = sources.get(key) ?? legacy
-    const call = p.budget?.calls.find(
-      (c) => c.toolUseId === data.tool?.toolUseId && selected.has(c.assistantSeq),
-    )
+    const call = data.argsSeq !== undefined && calls.delete(data.argsSeq)
     if (!source) {
       if (call) invalid('tool intent lacks a mappable receipt')
       continue
     }
+    const args = data.argsSeq === undefined ? undefined : p.history.rows.get(data.argsSeq)
+    if (
+      !call ||
+      !args ||
+      args.event.seq >= event.seq ||
+      args.origin.session !== origin.session ||
+      args.origin.incarnation !== origin.incarnation ||
+      !hasTrustedToolCallProvenance(args.event) ||
+      (args.event.data as { toolUseId: string }).toolUseId !== data.tool.toolUseId
+    )
+      invalid('receipt intent does not own a unique selected call')
+    sources.delete(key)
     for (const { d, seq, session, incarnation } of decisions.values()) {
       if (
         session === origin.session &&
@@ -417,6 +460,7 @@ function ledgerEffects({ p, blocks, selected, approvals }: Issued) {
         businessProof.set(key, seq)
     }
     const settlement = settlements.get(key)
+    if (settlement && settlement.seq <= event.seq) invalid('settlement precedes its physical intent')
     const outcome = settlement?.outcome
     effects.push({
       effectId: data.effectId,
@@ -431,6 +475,7 @@ function ledgerEffects({ p, blocks, selected, approvals }: Issued) {
           : 'unknown',
     })
   }
+  if (calls.size || sources.size) invalid('selected calls and receipts are incompletely accounted for')
   if (legacyConsumed.size !== legacyByCall.size) invalid('legacy receipt has no unique physical intent')
   return effects
 }
@@ -439,10 +484,7 @@ export function summaryFacts(issued: Issued, text: string) {
   const { p, blocks, plan } = issued
   const matches = [...text.matchAll(/\[([0-9]+)\]/g)]
   const ids = issued.citable
-  if (
-    encoder.encode(text).length > 4096 ||
-    estimateTokens(text) > (issued.modelRoom ?? plan.maxSummaryTokens)
-  )
+  if (Buffer.byteLength(text) > Math.min(4096, issued.modelRoom ?? plan.maxSummaryTokens))
     throw new CoreError('E_BUDGET', 'summary exceeds the visible text budget')
   const markers = [...new Set(matches.map((m) => Number(m[1])))]
   {
@@ -478,7 +520,7 @@ export function summaryFacts(issued: Issued, text: string) {
     .replace(/([.!?。！？])([ \t]*(?:\[\d+\][ \t]*)+)/gu, '$2$1')
     .split(/[\n。！？]+|[.!?](?:\s+|$)/u)
   if (claims.some((line) => line.trim() && !/\[\d+\]/.test(line))) gaps.add('unmarked-model-text')
-  for (const seq of issued.selected) {
+  for (const seq of issued.expanded) {
     if (p.history.summaries.get(seq)?.summary.coverage.status === 'partial') gaps.add('partial-prior-summary')
     const data = p.history.rows.get(seq)?.event.data as {
       content?: { type: string }[]

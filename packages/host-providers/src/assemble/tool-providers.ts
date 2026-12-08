@@ -121,6 +121,9 @@ export class LoopEventsService extends Service implements LoopEventRegistryPort 
   constructor(ctx: Context) {
     super(ctx, 'loopEvents')
   }
+  hasHandlers(event: LoopEventName) {
+    return this.registry.hasHandlers(event)
+  }
   on<E extends LoopEventName>(event: E, handler: LoopEventHandler<E>) {
     return this.ctx.effect(() => this.registry.on(event, handler))
   }

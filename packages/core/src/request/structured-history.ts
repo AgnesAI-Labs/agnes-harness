@@ -1,6 +1,6 @@
 import { isBytes, isShortRef, type StructuredSummaryV1 } from '@agnes/core-common/context-pipeline'
 import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
-import { classifySource } from '../execution/turn/summary-origin.js'
+import { sourceParts } from '../execution/turn/summary-origin.js'
 import { type ContextHistory, denied } from './context-history.js'
 import { sanitize, wrapNoteData } from './envelope.js'
 
@@ -28,7 +28,7 @@ export function structuredBlocks(
   const zh = /^zh(?:-|$)/i.test(summary.language)
   const output: string[] = []
   const byId = new Map(summary.sourceBlocks.map((b) => [b.id, b]))
-  const owners = new Map<string, boolean>()
+  const ownerSpans = new Map<string, readonly (readonly [number, number])[]>()
   for (const quote of summary.coreQuotes) {
     const source = byId.get(quote.source)
     if (!source) denied()
@@ -55,8 +55,23 @@ export function structuredBlocks(
     let material = false
     if (role === 'user') {
       const key = source.origin.seq + '/' + source.block
-      if (!owners.has(key)) owners.set(key, classifySource(row.event, source.block) === 'owner-task')
-      material = source.purpose !== 'owner-task' || !owners.get(key)
+      let spans = ownerSpans.get(key)
+      if (!spans) {
+        let offset = 0
+        try {
+          spans = sourceParts(row.event, source.block, block.text).flatMap((part) => {
+            const start = offset
+            offset += Buffer.byteLength(part.text)
+            return part.purpose === 'owner-task' ? [[start, offset] as const] : []
+          })
+        } catch {
+          spans = []
+        }
+        ownerSpans.set(key, spans)
+      }
+      material =
+        source.purpose !== 'owner-task' ||
+        !spans.some(([lo, hi]) => source.bytes[0] >= lo && source.bytes[1] <= hi)
     }
     if (!material && quote.supersedes !== undefined)
       output.push((zh ? '更正来源 ' : 'Correction to source ') + quote.supersedes)

@@ -52,6 +52,8 @@ export interface LoopEventPort {
   ): Promise<LoopEventReturnMap[E]>
 }
 export interface LoopEventRegistryPort extends LoopEventRegistration {
+  /** A missing query leaves the effect of speculative request assembly unknown. */
+  hasHandlers?(event: LoopEventName): boolean
   dispatch<E extends LoopEventName>(
     event: E,
     payload: LoopEventPayloadMap[E],

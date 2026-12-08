@@ -374,6 +374,7 @@ it('recounts a changed wire when a caller supplies the previous bound hash', asy
       source: 'provider',
       boundHash: wire.derivedHash,
       tokens: wire.messages.length * 100,
+      modelSnapshot: 'offline-snapshot',
     }),
   }
   const { session: s, storage } = await openSession({ provider })
@@ -382,7 +383,10 @@ it('recounts a changed wire when a caller supplies the previous bound hash', asy
   await s.run({ until: 'turn-end', signal: new AbortController().signal })
   const wire = fake.requests[0]!
   const counted = await attemptProviderCount(s, wire, 10)
-  expect(counted.kind).toBe('counted')
+  expect(counted).toMatchObject({
+    kind: 'counted',
+    count: { modelSnapshot: 'offline-snapshot', boundHash: wire.derivedHash },
+  })
   s.preset.budget.preflight = 'count'
   const changed = {
     ...wire,

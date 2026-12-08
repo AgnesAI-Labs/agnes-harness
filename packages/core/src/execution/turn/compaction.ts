@@ -6,6 +6,7 @@ import type { CompactionModelPort, CompactionOutput } from '@agnes/extension-api
 import { childReceiptNarrative } from '../../child/receipts.js'
 import { HookBlockedError } from '../../hooks/block.js'
 import { sanitize, wrapUntrusted } from '../../request/derive.js'
+import { expectProjectedPrimary } from '../../request/projected-primary.js'
 import { quoteBudget } from '../../step/calibrate.js'
 import { CompactionRunner } from '../../step/compaction-runner.js'
 import type { SessionImpl, StepOutcome } from '../../step/session.js'
@@ -160,8 +161,10 @@ export async function runCompaction(s: SessionImpl, signal = s.ac.signal): Promi
   try {
     // Even an empty plan must check the fixed prompt cost before quoting a budget exception.
     // When a primary request already ran, this just returns its saved prefix.
-    currentPrefix = await primaryPrefix(s)
+    currentPrefix = await primaryPrefix(s, !!planning)
   } catch (error) {
+    if (planning && error instanceof CoreError && error.code === 'E_BUDGET')
+      return leaveWithoutEffect(s, op, error.message)
     if (!(error instanceof HookBlockedError)) throw error
     await s.endTurn('blocked', { error: { code: 'HOOK_BLOCKED', message: error.reason } })
     return { phase: 'terminal', reason: 'blocked' }
@@ -201,21 +204,8 @@ export async function runCompaction(s: SessionImpl, signal = s.ac.signal): Promi
       calls,
     )
   if (planning && phase.reason === 'threshold') {
-    try {
-      const reading = await primaryProjection(s, planning, surface)
-      if (reading.tokens <= reading.room) {
-        await s.transition(
-          [],
-          currentCompaction(s, op, phase.resumeAfter as OpStatePhase, planning.stamps.abortRevision),
-        )
-        return { phase: 'checkpoint' }
-      }
-    } catch (error) {
-      if (signal.aborted || s.op()?.control.status === 'cancel_requested') return { phase: 'checkpoint' }
-      if (error instanceof CoreError && error.code === 'E_BUDGET')
-        return leaveWithoutEffect(s, op, error.message)
-      throw error
-    }
+    const result = await checkThreshold(s, op, phase, planning)
+    if (result) return result
   }
   const payload = plannerPayload(
     surface,
@@ -260,39 +250,16 @@ export async function runCompaction(s: SessionImpl, signal = s.ac.signal): Promi
             }),
           })
     signal.throwIfAborted()
-    if (output?.kind === 'replacement') {
-      if (
-        engineTicket &&
-        (engineTicket.plan.ticket.range.startSeq !== output.range[0] ||
-          engineTicket.plan.ticket.range.endSeq !== output.range[1])
-      )
-        throw new CoreError('E_RELATION', 'engine replacement changed its frozen range')
-      try {
-        return await commitEngineReplacement(s, output, surface, {
-          phase,
-          calls,
-          argsTokens,
-          tokensBefore,
-          planning,
-          issued: engineTicket,
-        })
-      } catch (error) {
-        const fallback = (output as { fallbackPlan?: CompactionPlan }).fallbackPlan
-        if (
-          !planning ||
-          engineTicket ||
-          output.mode !== 'elision' ||
-          !fallback ||
-          !(error instanceof CoreError && (error.code === 'E_ENVELOPE' || error.code === 'E_BUDGET'))
-        )
-          throw error
-        plan = fallback
-      }
-    } else {
-      if (output && output.kind !== 'plan')
-        throw new CoreError('E_ENVELOPE', 'invalid compaction engine output')
-      plan = output?.plan ?? null
-    }
+    const choice = await selectOutput(s, output, surface, {
+      phase,
+      calls,
+      argsTokens,
+      tokensBefore,
+      planning,
+      issued: engineTicket,
+    })
+    if (choice && 'phase' in choice) return choice
+    plan = choice
   } catch (error) {
     if (!s.op() && error instanceof CoreError && error.code === 'E_BUDGET')
       return {
@@ -303,37 +270,7 @@ export async function runCompaction(s: SessionImpl, signal = s.ac.signal): Promi
       }
     return leaveWithoutEffect(s, op, error instanceof Error ? error.message : String(error))
   }
-  if (!plan) {
-    if (planning && phase.reason !== 'requested')
-      return leaveWithoutEffect(s, op, 'no safe structured replacement fits the primary window')
-    const cache = lastCacheHint(s)
-    const triggerTokens = compactionTriggerTokens(s)
-    const stillOver =
-      phase.reason === 'overflow' ||
-      s.compaction.shouldCompact({
-        contextTokens: triggerTokens,
-        contextWindow,
-        reserveTokens,
-        ...(cache ? { cache } : {}),
-      })
-    if (stillOver) {
-      const quoted = await quoteBudget(
-        s,
-        `${
-          phase.reason === 'overflow'
-            ? 'Provider rejected the request as too large'
-            : `context ${triggerTokens} tokens reached the ${contextWindow - reserveTokens}-token compaction threshold (${contextWindow}-token session budget, ${reserveTokens} reserved)`
-        }; no earlier messages can be safely compacted. Increase the context budget or reset it to automatic.`,
-      )
-      if (quoted !== 'ok') return { phase: 'terminal', reason: quoted.reason }
-    }
-    if (phase.reason === 'overflow') return leaveWithoutEffect(s, op, 'overflow cannot be compacted')
-    await s.transition(
-      [],
-      currentCompaction(s, op, phase.resumeAfter as OpStatePhase, planning?.stamps.abortRevision),
-    )
-    return { phase: 'checkpoint' }
-  }
+  if (!plan) return finishWithoutPlan(s, op, phase, planning, contextWindow, reserveTokens)
 
   return executePlan(
     s,
@@ -350,6 +287,99 @@ export async function runCompaction(s: SessionImpl, signal = s.ac.signal): Promi
     reserveTokens,
     signal,
   )
+}
+
+async function selectOutput(
+  s: SessionImpl,
+  output: CompactionOutput | null,
+  surface: readonly SurfaceNode[],
+  base: Parameters<typeof commitEngineReplacement>[3],
+): Promise<CompactionPlan | StepOutcome | null> {
+  if (!output) return null
+  if (output.kind === 'plan') return output.plan
+  if (output.kind !== 'replacement') throw new CoreError('E_ENVELOPE', 'invalid compaction engine output')
+  const ticket = base.issued?.plan.ticket
+  if (ticket && (ticket.range.startSeq !== output.range[0] || ticket.range.endSeq !== output.range[1]))
+    throw new CoreError('E_RELATION', 'engine replacement changed its frozen range')
+  try {
+    return await commitEngineReplacement(s, output, surface, base)
+  } catch (error) {
+    const fallback = (output as { fallbackPlan?: CompactionPlan }).fallbackPlan
+    if (
+      base.planning &&
+      !ticket &&
+      output.mode === 'elision' &&
+      fallback &&
+      error instanceof CoreError &&
+      (error.code === 'E_ENVELOPE' || error.code === 'E_BUDGET')
+    )
+      return fallback
+    throw error
+  }
+}
+
+async function checkThreshold(
+  s: SessionImpl,
+  op: OpStateObj,
+  phase: Attempt['phase'],
+  planning: Planning,
+): Promise<StepOutcome | undefined> {
+  try {
+    const reading = await primaryProjection(s, planning, planning.surface)
+    if (reading.tokens <= reading.room) {
+      expectProjectedPrimary(s, reading.stamp)
+      await s.transition(
+        [],
+        currentCompaction(s, op, phase.resumeAfter as OpStatePhase, planning.stamps.abortRevision),
+      )
+      return { phase: 'checkpoint' }
+    }
+  } catch (error) {
+    if (planning.signal.aborted || s.op()?.control.status === 'cancel_requested')
+      return { phase: 'checkpoint' }
+    if (error instanceof CoreError && error.code === 'E_BUDGET')
+      return leaveWithoutEffect(s, op, error.message)
+    throw error
+  }
+}
+
+async function finishWithoutPlan(
+  s: SessionImpl,
+  op: OpStateObj,
+  phase: Attempt['phase'],
+  planning: Planning | undefined,
+  contextWindow: number,
+  reserveTokens: number,
+): Promise<StepOutcome> {
+  if (planning && phase.reason !== 'requested')
+    return leaveWithoutEffect(s, op, 'no safe structured replacement fits the primary window')
+  const cache = lastCacheHint(s)
+  const triggerTokens = compactionTriggerTokens(s)
+  const stillOver =
+    phase.reason === 'overflow' ||
+    s.compaction.shouldCompact({
+      contextTokens: triggerTokens,
+      contextWindow,
+      reserveTokens,
+      ...(cache ? { cache } : {}),
+    })
+  if (stillOver) {
+    const quoted = await quoteBudget(
+      s,
+      `${
+        phase.reason === 'overflow'
+          ? 'Provider rejected the request as too large'
+          : `context ${triggerTokens} tokens reached the ${contextWindow - reserveTokens}-token compaction threshold (${contextWindow}-token session budget, ${reserveTokens} reserved)`
+      }; no earlier messages can be safely compacted. Increase the context budget or reset it to automatic.`,
+    )
+    if (quoted !== 'ok') return { phase: 'terminal', reason: quoted.reason }
+  }
+  if (phase.reason === 'overflow') return leaveWithoutEffect(s, op, 'overflow cannot be compacted')
+  await s.transition(
+    [],
+    currentCompaction(s, op, phase.resumeAfter as OpStatePhase, planning?.stamps.abortRevision),
+  )
+  return { phase: 'checkpoint' }
 }
 
 async function executePlan(
@@ -549,15 +579,30 @@ async function executePlan(
 }
 
 async function selectStructuredPlan(s: SessionImpl, p: Planning, initial: Attempt) {
-  const candidates = [initial]
   const from = p.surface.findIndex((n) => n.seq === initial.replace.start)
   const end = p.surface.findIndex((n) => n.seq === initial.replace.end)
   if (p.active < 0 || end >= p.active)
     throw new CoreError('E_ENVELOPE', 'selected range would mask the active turn')
-  // Consider shorter closed prefixes of the engine's authorized span, longest first.
-  for (let i = end - 1; i >= from && candidates.length < 32; i--) {
+  const prepare = async (attempt: Attempt) => {
+    const issued = await issueStructured(s, p, attempt)
+    const segment = await renderStructured(s, issued, attempt)
+    return { attempt: { ...attempt, issued }, segment }
+  }
+  const expected = (err: unknown): err is CoreError =>
+    err instanceof CoreError && (err.code === 'E_BUDGET' || err.code === 'E_ENVELOPE')
+  let upper = end - 1
+  let failure: CoreError
+  try {
+    return await prepare(initial)
+  } catch (error) {
+    if (!expected(error)) throw error
+    failure = error
+    const keep = (error.detail as { keepFromSeq?: number } | undefined)?.keepFromSeq
+    if (keep !== undefined) upper = p.surface.findIndex((n) => n.seq === keep) - 1
+  }
+  const shorter = (i: number) => {
     const keep = p.surface[i + 1]!
-    if (keep.kind !== 'user' && keep.kind !== 'assistant') continue
+    if (keep.kind !== 'user' && keep.kind !== 'assistant') return
     const { turnPrefixRange: _split, ...original } = initial.plan
     const plan: CompactionPlan = {
       ...original,
@@ -566,23 +611,32 @@ async function selectStructuredPlan(s: SessionImpl, p: Planning, initial: Attemp
       details: { readFiles: [], modifiedFiles: [] },
     }
     try {
-      candidates.push({ ...initial, plan, replace: summaryRange(plan, p.surface) })
+      return { ...initial, plan, replace: summaryRange(plan, p.surface) }
     } catch (error) {
       if (!(error instanceof CoreError && error.code === 'E_SURFACE_RANGE')) throw error
     }
   }
-  let last: unknown
-  for (const attempt of candidates) {
+  // Reserve probes for the shortest legal range and the first whole exchange.
+  // The source builder names the first overflowing physical descriptor or protected quote.
+  const short = new Map<number, Attempt>()
+  for (let i = from; i <= upper; i++) {
+    const candidate = shorter(i)
+    if (!candidate) continue
+    if (!short.size || p.surface[i + 1]?.kind === 'user') short.set(i, candidate)
+    if (p.surface[i + 1]?.kind === 'user') break
+  }
+  const candidates = new Map<number, Attempt>()
+  for (let i = upper; i >= from && candidates.size < 31 - short.size; i--) {
+    if (short.has(i)) continue
+    const candidate = shorter(i)
+    if (candidate) candidates.set(i, candidate)
+  }
+  for (const attempt of [...candidates.values(), ...short.values()]) {
     try {
-      const issued = await issueStructured(s, p, attempt)
-      attempt.issued = issued
-      const { segment } = await renderStructured(s, issued, attempt)
-      return { attempt, segment }
+      return await prepare(attempt)
     } catch (error) {
-      if (!(error instanceof CoreError && (error.code === 'E_BUDGET' || error.code === 'E_ENVELOPE')))
-        throw error
-      last ??= error
+      if (!expected(error)) throw error
     }
   }
-  throw last
+  throw failure
 }

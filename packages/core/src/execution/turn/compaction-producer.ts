@@ -1,23 +1,14 @@
-import {
-  type Candidate,
-  type FrozenBasis,
-  type FrozenPlan,
-  isAcceptableSummaryTerminal,
-  type SummaryTerminal,
-  ticketId,
-} from '@agnes/core-common/context-pipeline'
+import type { Candidate, FrozenBasis, FrozenPlan } from '@agnes/core-common/context-pipeline'
 import { CoreError } from '@agnes/core-common/types'
-import { scanAll } from '@agnes/core-ledger/log/scan-pages'
 import type { RequestBody } from '@agnes/protocol'
-import { namespacedInvocationId } from '../../loop/scoped-side-call.js'
-import { createSideCallEffectPort } from '../../orchestrator/side-call-effect-port.js'
 import type { SideCallExecutionSource } from '../../orchestrator/side-call-executor.js'
 import type { ContextHistory } from '../../request/context-history.js'
 import { CompactionRunner } from '../../step/compaction-runner.js'
 import type { SessionImpl } from '../../step/session.js'
-import { type Attempt, bindForegroundSummary } from './compaction-commit.js'
+import type { Attempt } from './compaction-commit.js'
 import { engineInput, plannerPayload } from './compaction-input.js'
 import {
+  admitSummaryWire,
   type CompactionPlan,
   callArgsTokens,
   primaryPrefix,
@@ -28,42 +19,33 @@ import {
 import { compactionSettingsFor, contextTokens, contextWindowFor, fixedPrefixTokens } from './gate.js'
 import { resolveModel, surfaceToolCalls } from './inference.js'
 import {
+  backgroundCandidate,
   budgetPlanning,
-  buildStructuredCandidate,
   type Issued,
-  type ProducedSummary,
+  measureMinimum,
   planStructured,
   prepareIssued,
   startPlanning,
 } from './structured-compaction.js'
 
-type RenderedWire = { history: ContextHistory; segments: readonly [RequestBody] }
-type RenderedSummary = RenderedWire & {
-  segment: SummarySegment
-  candidate(terminal: SummaryTerminal): Promise<ProducedSummary>
-}
-type Prepared<R> = {
+export type PreparedBackgroundSummary = {
   basis: FrozenBasis
   plan: Omit<FrozenPlan, 'ticket' | 'mode'>
-  render(ticket: FrozenPlan): Promise<R>
-}
-export type PreparedStructuredSummary = Prepared<
-  RenderedSummary & {
-    bindForeground(product: ProducedSummary): Candidate
-  }
->
-export type PreparedBackgroundSummary = Prepared<
-  RenderedWire & {
+  render(ticket: FrozenPlan): Promise<{
+    history: ContextHistory
+    segments: readonly [RequestBody]
+    /** Recheck the physical wire after side-call quoting and reminting, before transport admission. */
+    admitPhysical(wire: RequestBody): Promise<number>
     candidate(texts: readonly string[], ids: readonly string[]): Promise<Candidate>
-  }
->
+  }>
+}
 
 /** Render the already-issued ticket. Rendering does not acquire a second ticket or a foreground phase. */
 export async function renderStructured(
   s: SessionImpl,
   issued: Issued,
   request: Pick<Attempt, 'replace' | 'plan'>,
-): Promise<RenderedSummary> {
+): Promise<SummarySegment> {
   const { p, plan } = issued
   const budget = p.budget!
   const segment: SummarySegment = {
@@ -81,16 +63,7 @@ export async function renderStructured(
     resolveModel(s, 'compaction'),
     budget.prefix,
   )
-  return {
-    segment,
-    history: p.history,
-    segments: [segment.frozen.wire] as const,
-    candidate(terminal: SummaryTerminal) {
-      if (!isAcceptableSummaryTerminal(terminal) || !terminal.attemptId)
-        throw new CoreError('E_ENVELOPE', 'terminal-rejected', { reason: 'terminal-rejected' })
-      return buildStructuredCandidate(s, issued, { text: terminal.text, attemptIds: [terminal.attemptId] })
-    },
-  }
+  return segment
 }
 
 /** Freeze only authorized sources at the specified ledger cut. The caller retains issuance,
@@ -101,7 +74,7 @@ export async function freezeStructuredPlan(
   completedThrough: number,
   requested: CompactionPlan | undefined,
   signal: AbortSignal,
-): Promise<PreparedStructuredSummary> {
+): Promise<PreparedBackgroundSummary> {
   const p = await startPlanning(s, cut, signal)
   if (!p) throw new CoreError('E_ENVELOPE', 'structured summaries disabled')
   const end = p.history.rows.get(completedThrough)?.event
@@ -171,11 +144,24 @@ export async function freezeStructuredPlan(
     plan: draft.spec,
     async render(ticket: FrozenPlan) {
       const issued = await prepareIssued(s, draft, ticket)
+      const segment = await renderStructured(s, issued, { replace, plan })
+      const wire = segment.frozen!.wire
+      const admitted = new Set([wire.derivedHash])
       return {
-        ...(await renderStructured(s, issued, { replace, plan })),
-        bindForeground: (product: ProducedSummary) => {
-          if (product.issued !== issued) throw new CoreError('E_CAS', 'candidate belongs to another ticket')
-          return bindForegroundSummary(s, product, plan)
+        history: p.history,
+        segments: [wire],
+        async admitPhysical(finalWire) {
+          if (finalWire.sampling?.maxTokens !== wire.sampling?.maxTokens)
+            throw new CoreError('E_BUDGET', 'physical output reserve changed')
+          // Recount both primary alternatives and render the visible minimum under this ticket.
+          // The third count is on the exact side-call wire that will be dispatched.
+          await measureMinimum(s, { ...issued, p: { ...p, primary: undefined } }, issued.minimumId!)
+          const tokens = await admitSummaryWire(s, issued, finalWire)
+          admitted.add(finalWire.derivedHash)
+          return tokens
+        },
+        async candidate(texts, ids) {
+          return backgroundCandidate(s, issued, plan, texts, ids, admitted)
         },
       }
     },
@@ -183,42 +169,6 @@ export async function freezeStructuredPlan(
 }
 
 type CompletedBoundary = Pick<SideCallExecutionSource, 'turn' | 'startSeq' | 'endSeq' | 'lastAssistantSeq'>
-
-// #05 reconciles raw usage after disposition. Its executor persists the accepted physical
-// terminal and actual text before returning, so obtain that terminal through the owning reader.
-async function confirmedSideCall(
-  s: SessionImpl,
-  plan: FrozenPlan,
-  texts: readonly string[],
-  ids: readonly string[],
-) {
-  if (texts.length !== 1 || ids.length !== 1) throw new CoreError('E_ENVELOPE', 'terminal-rejected')
-  const invocation = namespacedInvocationId('core:compaction', ticketId(plan.ticket) + ':0')
-  const receipt = await createSideCallEffectPort(s).status(invocation)
-  if (receipt.status !== 'finished' || receipt.result.status !== 'ok' || receipt.result.text !== texts[0])
-    throw new CoreError('E_ENVELOPE', 'terminal-rejected')
-  const rows = await scanAll((q) => s.scan(q), {
-    type: 'x/core/compaction-attempt',
-    lane: s.lane,
-    fromSeq: plan.ticket.baseUpto + 1,
-    toSeq: s.lastSeq,
-  })
-  const bound = rows.filter(
-    (e) =>
-      e.origin === 'system' &&
-      e.trust === 'trusted' &&
-      (e.data as { effectId: string }).effectId === 'side:' + invocation,
-  )
-  const d = bound[0]?.data as { attemptId: string; logicalId: string; segment: number } | undefined
-  if (
-    bound.length !== 1 ||
-    d?.logicalId !== plan.ticket.logicalId ||
-    d.segment !== 0 ||
-    d.attemptId !== ids[0]
-  )
-    throw new CoreError('E_ENVELOPE', 'unbound physical attempt')
-  return receipt.result.text
-}
 
 /** Structurally implements BackgroundProducer.freeze. Job eligibility, quota, issuance and
  * dispatch belong to #05. Only its foreground tryCommit can execute the installed adoption. */
@@ -238,22 +188,5 @@ export async function freezeBackgroundSummary(
     source.endSeq > cut
   )
     return null
-  const draft = await freezeStructuredPlan(s, cut, source.endSeq, undefined, signal)
-  return {
-    basis: draft.basis,
-    plan: draft.plan,
-    async render(ticket: FrozenPlan) {
-      const rendered = await draft.render(ticket)
-      return {
-        history: rendered.history,
-        segments: rendered.segments,
-        async candidate(texts: readonly string[], ids: readonly string[]) {
-          const text = await confirmedSideCall(s, ticket, texts, ids)
-          return rendered.bindForeground(
-            await buildStructuredCandidate(s, rendered.segment.issued!, { text, attemptIds: ids }),
-          )
-        },
-      }
-    },
-  }
+  return freezeStructuredPlan(s, cut, source.endSeq, undefined, signal)
 }

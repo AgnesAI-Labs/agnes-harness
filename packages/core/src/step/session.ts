@@ -359,6 +359,8 @@ export type HookPort = {
   refreshContext?(
     sections: PromptSection[],
   ): Promise<{ sections: PromptSection[]; additionalContext: string; untrustedContext: string }>
+  /** Whether a projection can use the unchanged request without dispatching a hook. */
+  hasRequestTransform?(): boolean
   beforeRequest(out: DeriveOutput, slot: string, attempt: number): Promise<DeriveOutput>
   requestPatch?(payload: HookPayloadMap['before_request']): Promise<HookReturnMap['before_request']>
   beforeStep(p: {
@@ -381,11 +383,17 @@ export type HookPort = {
 export type BeforeCompactHookSelection =
   | Readonly<{ kind: 'unhandled' }>
   | Readonly<{ kind: 'handled'; plan: HookReturnMap['before_compact'] }>
+export const identityRequest: HookPort['beforeRequest'] = async (out) => out
+export const identityContext: HookPort['context'] = async (sections) => ({
+  sections,
+  additionalContext: '',
+  untrustedContext: '',
+})
 export const noopHooks: HookPort = {
   toolCall: async () => ({ allow: true }),
   turnStopping: async () => ({ action: 'stop' }),
-  context: async (s) => ({ sections: s, additionalContext: '', untrustedContext: '' }),
-  beforeRequest: async (o) => o,
+  context: identityContext,
+  beforeRequest: identityRequest,
   beforeStep: async () => ({}),
 }
 

@@ -31,6 +31,12 @@ Core refuses ranges that cross pins, split tool calls/results, remove the entire
 
 For your own summary policy, call `model.summarize({ range, system, instruction, maxTokens }, optionalSignal)`. Core derives the safe summary request, uses the session's compaction model slot, checks its window, reserves tree budget, retries a reasoning cutoff once and records actual usage even when the engine later refuses a replacement. Errors and cancellation propagate to the compaction failure path. Returning a plan additionally uses the default executor's classified failure/backoff and elision policy.
 
+## Structured summaries
+
+For sessions using structured compaction, Core compares the full original and candidate primary requests using counts from the same `modelSnapshot`. A route that supplies token counts must identify that snapshot for Core to establish savings. Core measures the rendered summary, including protected quotes, envelopes and visible citations, using a conservative UTF-8 byte bound. It also checks the summary route’s input count and output reserve before dispatch.
+
+A primary request with an effectful request hook can require foreground assembly. In that case Core keeps the original history. For later compactions, Core expands earlier replacements to verified physical sources. An empty tool receipt that cannot supply an evidence span also keeps its range on the surface.
+
 ## Select an engine
 
 Install and enable the engine package through [plugin management](../guide/packages.md), then select its registered id in the runtime profile:

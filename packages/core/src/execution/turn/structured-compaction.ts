@@ -13,16 +13,19 @@ import { DEFAULT_JSON_DATA_MAX_BYTES } from '@agnes/protocol'
 import type { ContextRefBatchData } from '@agnes/protocol/gen/context-pipeline'
 import { sessionIdentity } from '../../loop/scope.js'
 import { type ContextHistory, freezeContextHistory } from '../../request/context-history.js'
+import { sanitize } from '../../request/envelope.js'
+import { expectProjectedPrimary } from '../../request/projected-primary.js'
 import { originalBlockBytes } from '../../request/structured-history.js'
 import { contextConfigHash } from '../../step/context-writer.js'
 import type { SessionImpl } from '../../step/session.js'
-import type { Attempt } from './compaction-commit.js'
+import { type Attempt, foregroundBracket } from './compaction-commit.js'
 import { measureProjection, type PrimarySnapshot } from './compaction-projection.js'
-import type { Prefix } from './compaction-summary.js'
-import { estimateTokens, surfaceToolCalls } from './inference.js'
+import { type CompactionPlan, hasSyncTerminal, type Prefix } from './compaction-summary.js'
+import { confirmedSideCall } from './compaction-terminal.js'
+import { surfaceToolCalls } from './inference.js'
 import {
   receiptApprovals,
-  sourcePurpose,
+  sourceParts,
   sourceSpans,
   summaryFacts,
   summaryLanguage,
@@ -118,17 +121,21 @@ function sources(p: Planning, seqs: readonly number[]) {
   const seen = new Set<string>()
   const roots: string[] = []
   const expanded = new Set<number>()
-  const legacy = new Map<number, SurfaceNode[]>()
-  const purposes = new Map<string, SourceBlock['purpose']>()
+  const originals = new Map<number, SurfaceNode[]>()
+  const authorized = new Map(p.history.deps.map((dep) => [canonicalJson(dep.origin), dep.requiredSeq]))
+  let root: number
   let size = 0
+  let protectedBytes = 0
+  const overflow = (reason: string): never => {
+    throw new CoreError('E_BUDGET', reason, { keepFromSeq: root })
+  }
   const add = (b: Omit<SourceBlock, 'id'>) => {
     const key = canonicalJson([b.origin, b.block, b.bytes])
     if (seen.has(key)) return
     seen.add(key)
     const block = { ...b, id: blocks.length + 1 }
     size += Buffer.byteLength(canonicalJson(block)) + 1
-    if (size > DEFAULT_JSON_DATA_MAX_BYTES)
-      throw new CoreError('E_BUDGET', 'source evidence exceeds persistence budget')
+    if (size > DEFAULT_JSON_DATA_MAX_BYTES) overflow('source evidence exceeds persistence budget')
     blocks.push(block)
   }
   const visit = (seq: number) => {
@@ -139,88 +146,71 @@ function sources(p: Planning, seqs: readonly number[]) {
     if (!row || !physical || canonicalJson(row.origin) !== canonicalJson(physical.origin))
       throw new CoreError('E_ENVELOPE', 'missing physical context source')
     const { event, origin } = row
+    const deps = p.physical.eventDependencies(origin)
+    if (!deps || deps.some((dep) => (authorized.get(canonicalJson(dep.origin)) ?? -1) < dep.requiredSeq))
+      throw new CoreError('E_ENVELOPE', 'expanded original exceeds the authorized history')
     roots.push(hash([origin, physical.digest, p.callHashes.get(seq) ?? []]))
     if (typeof event.surfaceOp === 'object') {
       const earlier = p.history.summaries.get(seq)?.summary
-      if (!earlier) {
-        const refs = event.sourceEventSeqs
-        const op = event.surfaceOp
-        const previous = computeSurface(
-          [...p.history.rows.values()].map((r) => r.event),
-          { lane: p.history.lane, upto: seq - 1 },
-        )
-        const start = previous.findIndex((n) => n.seq === op.start)
-        const end = previous.findIndex((n) => n.seq === op.end)
-        if (
-          row.structured ||
-          !refs?.length ||
-          start < 0 ||
-          end < start ||
-          canonicalJson(previous.slice(start, end + 1).map((n) => n.seq)) !== canonicalJson(refs)
-        )
-          throw new CoreError('E_ENVELOPE', 'unmappable legacy replacement')
-        const originals = previous.slice(start, end + 1)
-        for (const n of originals) visit(n.seq)
-        legacy.set(
-          seq,
-          originals.flatMap((n) => legacy.get(n.seq) ?? [n]),
-        )
-        return
-      }
-      roots.push(hash(earlier))
-      for (const old of earlier.sourceBlocks) {
-        const original = p.history.rows.get(old.origin.seq)
-        const anchor = p.physical.physicalEvent(old.origin.seq)
-        const block = (original?.event.data as { content?: { type: string; text: string }[] } | undefined)
-          ?.content?.[old.block]
-        const key = old.origin.seq + '/' + old.block
-        const purpose = purposes.get(key) ?? (original && sourcePurpose(original.event, old.block))
-        if (purpose) purposes.set(key, purpose)
-        if (
-          !original ||
-          !anchor ||
-          canonicalJson(anchor.origin) !== canonicalJson(old.origin) ||
-          anchor.digest !== old.objectDigest ||
-          block?.type !== 'text' ||
-          old.trust !== original.event.trust ||
-          old.role !==
-            (original.event.type === 'user/message'
-              ? 'user'
-              : original.event.type === 'tool/result'
-                ? 'tool'
-                : 'assistant') ||
-          old.purpose !== purpose ||
-          old.bytes.length !== 2 ||
-          old.bytes[1]! > originalBlockBytes(block).length ||
-          sha256Hex(originalBlockBytes(block).subarray(old.bytes[0], old.bytes[1])) !== old.spanSha
-        )
-          throw new CoreError('E_ENVELOPE', 'prior summary evidence changed')
-        add({ ...old, bytes: [old.bytes[0]!, old.bytes[1]!], deps: p.history.deps })
-      }
+      if (row.structured && !earlier) throw new CoreError('E_ENVELOPE', 'missing structured companion')
+      if (earlier) roots.push(hash(earlier))
+      const previous = computeSurface(
+        Array.from(p.history.rows.values(), (r) => r.event),
+        { lane: p.history.lane, upto: seq - 1 },
+      )
+      const op = event.surfaceOp
+      const start = previous.findIndex((n) => n.seq === op.start)
+      const end = previous.findIndex((n) => n.seq === op.end)
+      const children = previous.slice(start, end + 1)
+      if (
+        start < 0 ||
+        end < start ||
+        canonicalJson(children.map((n) => n.seq)) !== canonicalJson(event.sourceEventSeqs ?? [])
+      )
+        throw new CoreError('E_ENVELOPE', 'unmappable replacement')
+      for (const n of children) visit(n.seq)
+      originals.set(
+        seq,
+        children.flatMap((n) => originals.get(n.seq) ?? [n]),
+      )
       return
     }
     const content = (event.data as { content?: { type: string; text: string }[] }).content ?? []
     for (const [block, value] of content.entries()) {
       if (value.type !== 'text' || !value.text) continue
-      const purpose = sourcePurpose(event, block)
       const role =
         event.type === 'user/message' ? 'user' : event.type === 'tool/result' ? 'tool' : 'assistant'
-      for (const span of sourceSpans(value.text, originalBlockBytes(value), purpose)) {
-        add({
-          origin,
-          role,
-          trust: event.trust,
-          purpose,
-          objectDigest: physical.digest,
-          block,
-          ...span,
-          deps: p.history.deps,
-        })
+      let offset = 0
+      const bytes = originalBlockBytes(value)
+      for (const { text, purpose } of sourceParts(event, block, value.text)) {
+        // Every owner quote appears on the wire in full, regardless of the model proposal.
+        if (purpose === 'owner-task') {
+          protectedBytes += Buffer.byteLength(sanitize(text))
+          if (protectedBytes > (p.budget?.visible ?? Infinity))
+            overflow('protected quotes exceed the visible budget')
+        }
+        for (const span of sourceSpans(text, bytes.subarray(offset), purpose)) {
+          add({
+            origin,
+            role,
+            trust: event.trust,
+            purpose,
+            objectDigest: physical.digest,
+            block,
+            ...span,
+            bytes: [offset + span.bytes[0], offset + span.bytes[1]],
+            deps: p.history.deps,
+          })
+        }
+        offset += Buffer.byteLength(text)
       }
     }
   }
-  for (const seq of seqs) visit(seq)
-  return { blocks, sourceHash: hash(roots), expanded, legacy }
+  for (const seq of seqs) {
+    root = seq
+    visit(seq)
+  }
+  return { blocks, sourceHash: hash(roots), expanded, originals }
 }
 
 export function rangeLanguage(p: Planning, seqs: readonly number[], instructions?: string) {
@@ -240,7 +230,7 @@ export function planStructured(
     a.replace.seqs.some((seq) => seq > boundary)
   )
     throw new CoreError('E_ENVELOPE', 'selected range would mask the active turn or exceed the completed cut')
-  const { blocks, sourceHash, expanded, legacy } = sources(p, a.replace.seqs)
+  const { blocks, sourceHash, expanded, originals } = sources(p, a.replace.seqs)
   const basis = {
     ...p.stamps,
     session: s.key,
@@ -262,7 +252,19 @@ export function planStructured(
   const { approvals, protectedSpans } = receiptApprovals(p, blocks, expanded)
   const archived = sourceRefs(s, p.history, blocks)
   p.history.check()
-  return { p, legacy, blocks, selected, visible, basis, spec, approvals, protectedSpans, archived }
+  return {
+    p,
+    expanded,
+    originals,
+    blocks,
+    selected,
+    visible,
+    basis,
+    spec,
+    approvals,
+    protectedSpans,
+    archived,
+  }
 }
 
 export async function prepareIssued(
@@ -282,7 +284,8 @@ export async function prepareIssued(
     throw new CoreError('E_CAS', 'ticket does not match frozen sources')
   const issued: Issued = {
     p,
-    legacy: draft.legacy,
+    originals: draft.originals,
+    expanded: draft.expanded,
     blocks,
     plan,
     attemptIds: [],
@@ -299,7 +302,6 @@ export async function prepareIssued(
 }
 
 export async function measureMinimum(s: SessionImpl, issued: Issued, id: number) {
-  if (issued.minimumId === id) return
   const { plan, visible } = issued
   const language = plan.language
   const minText = (language === 'zh' ? '述' : 'A') + '[' + id + ']'
@@ -316,13 +318,15 @@ export async function measureMinimum(s: SessionImpl, issued: Issued, id: number)
   const { visibleTokens } = await measureProjection(s, issued, summary)
   issued.modelRoom = Math.min(
     plan.maxSummaryTokens,
-    visible - visibleTokens + estimateTokens(modelBlock.text),
+    visible - visibleTokens + Buffer.byteLength(modelBlock.text),
   )
 
-  if (issued.modelRoom < estimateTokens(minText))
+  if (issued.modelRoom < Buffer.byteLength(minText))
     throw new CoreError('E_BUDGET', 'insufficient room for a legal cited summary')
   issued.minimumId = id
 }
+
+const directIssues = new WeakSet<Issued>()
 
 export async function issueStructured(
   s: SessionImpl,
@@ -332,14 +336,17 @@ export async function issueStructured(
 ) {
   const draft = planStructured(s, p, a, p.stamps.baseUpto, direct)
   const logicalId = hash([draft.basis.incarnation, s.lane, p.trigger])
-  return prepareIssued(
+  const issued = await prepareIssued(
     s,
     draft,
     s.contextWriter.issue({ ...draft.spec, mode: 'sync' }, draft.basis, logicalId),
   )
+  if (direct) directIssues.add(issued)
+  return issued
 }
 export type Issued = {
-  legacy: ReadonlyMap<number, SurfaceNode[]>
+  expanded: ReadonlySet<number>
+  originals: ReadonlyMap<number, SurfaceNode[]>
   p: Planning
   blocks: SourceBlock[]
   plan: ReturnType<SessionImpl['contextWriter']['issue']>
@@ -352,7 +359,7 @@ export type Issued = {
   minimumId?: number
   modelRoom?: number
   excerpt?: boolean
-  modelText?: string
+  requestHash?: string
   selected: Set<number>
 }
 
@@ -415,7 +422,7 @@ function summaryRefs(s: SessionImpl, issued: Issued, markers: number[]) {
   return { refs, high, entries }
 }
 
-export async function buildStructuredCandidate(
+async function buildStructuredCandidate(
   s: SessionImpl,
   issued: Issued,
   proposal: { text: string; attemptIds: readonly string[] },
@@ -448,7 +455,7 @@ export async function buildStructuredCandidate(
 export type ProducedSummary = Awaited<ReturnType<typeof buildStructuredCandidate>>
 
 /** Installs the adoption closure on the foreground writer. Only tryCommit may run its append. */
-export function bindStructuredAdoption(
+function bindStructuredAdoption(
   s: SessionImpl,
   product: ProducedSummary,
   events: EventInput[],
@@ -494,6 +501,7 @@ export function bindStructuredAdoption(
   let expectedOp = s.opSeq()
   let liveSurface = p.surface
   let liveHistory = p.history
+  let primaryStamp = measured.stamp
   let checkProjection = measured.check
   const check = () => {
     p.history.check()
@@ -541,6 +549,7 @@ export function bindStructuredAdoption(
         (reading.hash !== value.projectedWireHash || reading.tokens !== value.measuredTokens)
       )
         return 'stale'
+      primaryStamp = reading.stamp
       checkProjection = reading.check
       updateMeasures(reading.before, reading.tokens)
       check()
@@ -560,9 +569,27 @@ export function bindStructuredAdoption(
         })
         return seqs[index]!
       },
-      published: onApplied,
+      published: async (seq) => {
+        expectProjectedPrimary(s, primaryStamp)
+        await onApplied(seq)
+      },
     }
   })
+}
+
+export async function backgroundCandidate(
+  s: SessionImpl,
+  issued: Issued,
+  plan: CompactionPlan,
+  texts: readonly string[],
+  ids: readonly string[],
+  admitted: ReadonlySet<string>,
+) {
+  const text = await confirmedSideCall(s, issued.plan, texts, ids, admitted)
+  const product = await buildStructuredCandidate(s, issued, { text, attemptIds: ids })
+  const bracket = foregroundBracket(s, product, plan)
+  bindStructuredAdoption(s, product, bracket.events, 1, bracket.next, bracket.published)
+  return product.candidate
 }
 
 export async function structuredReplace(
@@ -574,7 +601,9 @@ export async function structuredReplace(
   onApplied: (seq: Seq) => Promise<void>,
 ) {
   const text = (events[index]!.data as { content: { text: string }[] }).content[0]!.text
-  if (issued.attemptIds.length && issued.modelText !== text)
+  // Direct engine replacements carry zero physical attempts. Only the executor can attest a paid result.
+  const authorized = directIssues.has(issued) ? issued.attemptIds.length === 0 : hasSyncTerminal(issued, text)
+  if (issued.plan.mode !== 'sync' || !authorized)
     return { kind: 'discarded', reason: 'invalid-output' } as const
   try {
     const product = await buildStructuredCandidate(s, issued, { text, attemptIds: issued.attemptIds })
