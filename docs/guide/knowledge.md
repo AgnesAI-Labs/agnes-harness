@@ -55,7 +55,7 @@ Search and read results are delivered as untrusted tool output, like the results
 | `url` | A public `http`/`https` address | `uri` is the final address without its `#fragment`; a title is optional | Untrusted |
 | `deleted: true` | `uri` | — | — |
 
-- A file is read through the session's file access, so the usual file policy applies, including directories outside the workspace that the policy allows. It must be UTF-8 text; a file that is not, or that contains a NUL character, is refused with `KB_NOT_TEXT`. A file that cannot be read is not imported and the read error is returned.
+- A file is read through the session's file access, so the usual file policy applies, including directories outside the workspace that the policy allows. It must be UTF-8 text; a file that is not, or that contains a NUL character, is refused with `KB_NOT_TEXT`. A file that cannot be read is not imported and the read error is returned. AGH checks the path against the file policy before the import runs.
 - A web page is fetched the way `web_fetch` fetches it, anonymously, and HTML is converted to Markdown. A page that answers with an error, times out or is otherwise refused gives `KB_FETCH_FAILED` with the original error code. A page that would be cut short is not stored: `KB_SOURCE_TRUNCATED`.
 - `effectiveAt` sets when the version took effect (an ISO 8601 date or time; a date alone means midnight UTC). It cannot be earlier than the current version or later than now (`KB_TIME_ORDER`). Without it, the version takes effect when it is imported.
 - Importing the same content again from the same origin writes nothing. A snapshot does not follow the original: to update it, import it again.
@@ -74,7 +74,7 @@ A file source is a snapshot. When a search or read returns the current version o
 - **file changed since import**: the content is different. The passage may be out of date; the agent should import the file again if the question needs the current content.
 - **file missing since import**: the file was removed or moved.
 
-A file that cannot be read now, for example because the file policy denies it or it is no longer UTF-8 text, is not marked. Nothing is imported automatically, files are not watched, and web pages are not fetched again.
+A search checks at most as many files as its `limit`; a search with `asOf` and a read of an earlier version check nothing. A file that cannot be read now, for example because the file policy denies it, it is larger than 2 MiB or it is no longer UTF-8 text, is not marked. Nothing is imported automatically, files are not watched, and web pages are not fetched again.
 
 ## Who can see what
 

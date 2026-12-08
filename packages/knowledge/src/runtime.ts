@@ -1,7 +1,9 @@
 import { createHash } from 'node:crypto'
+import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import type { ExtensionContext, SessionRef } from '@agnes/extension-api'
 import {
+  type Catalog,
   KnowledgeError,
   type KnowledgeStore,
   openKnowledgeStore,
@@ -23,6 +25,8 @@ export type KnowledgeRuntime = {
   store(session: SessionRef): KnowledgeStore
   /** Reads see shared rows plus the session owner's; without an owner, shared rows only. */
   reader(session: SessionRef): Reader
+  /** What the session can see, or undefined while the workspace has no knowledge base file (none is created). */
+  catalog(session: SessionRef): Catalog | undefined
   /** Writes always belong to the session owner; without one every write is `KB_NO_PRINCIPAL`. */
   writer(session: SessionRef): Writer
   /** Closes every connection; also runs when the plugin's signal aborts. */
@@ -48,7 +52,8 @@ export function createKnowledgeRuntime(self: Pick<ExtensionContext, 'info' | 'si
   if (self.signal.aborted) dispose()
   else self.signal.addEventListener('abort', dispose, { once: true })
 
-  return {
+  const reader = (session: SessionRef): Reader => ({ principal: session.principal ?? '' })
+  const runtime: KnowledgeRuntime = {
     store(session) {
       if (disposed)
         throw new Error('The knowledge base plugin is unloaded; enable it again to use its tools.')
@@ -66,7 +71,16 @@ export function createKnowledgeRuntime(self: Pick<ExtensionContext, 'info' | 'si
       stores.set(root, store)
       return store
     },
-    reader: (session) => ({ principal: session.principal ?? '' }),
+    reader,
+    catalog(session) {
+      const root = session.workspaceRoot
+      if (!root || disposed) return undefined
+      if (!stores.has(root)) {
+        const stateDir = self.info.stateDir
+        if (!stateDir || !existsSync(knowledgeDbPath(stateDir, root))) return undefined
+      }
+      return runtime.store(session).catalog(reader(session))
+    },
     writer(session) {
       if (!session.principal)
         throw new KnowledgeError(
@@ -77,4 +91,5 @@ export function createKnowledgeRuntime(self: Pick<ExtensionContext, 'info' | 'si
     },
     dispose,
   }
+  return runtime
 }

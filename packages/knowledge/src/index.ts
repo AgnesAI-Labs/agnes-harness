@@ -1,94 +1,18 @@
-import type { PluginContextFacets, ToolContext, ToolDef, ToolMeta, ToolResult } from '@agnes/extension-api'
-import { KnowledgeError, type NewClaim } from '@agnes/knowledge-store'
+import type { PluginContextFacets, ToolContext, ToolDef, ToolResult } from '@agnes/extension-api'
+import { type KbHit, KnowledgeError, type NewClaim, type ReadQuery } from '@agnes/knowledge-store'
+import { expiryTime } from '@agnes/protocol'
+import { registerContext } from './index-note.js'
+import { renderRead, renderSearch } from './render.js'
 import { createKnowledgeRuntime, type KnowledgeRuntime } from './runtime.js'
-import { assertNoSecret, importSource, type SourcePorts, type ToolIngestArgs } from './sources.js'
-
-type Schema = Record<string, unknown>
-const KIND = Symbol.for('TypeBox.Kind')
-/** A JSON schema the tool registry validates: every node carries the TypeBox kind its keywords describe. */
-function tagged(value: Schema): Schema {
-  const kind =
-    'const' in value
-      ? 'Literal'
-      : Array.isArray(value.anyOf)
-        ? 'Union'
-        : typeof value.type === 'string'
-          ? value.type.charAt(0).toUpperCase() + value.type.slice(1)
-          : 'Unknown'
-  const out: Record<string | symbol, unknown> = { ...value, [KIND]: kind }
-  if (Array.isArray(value.anyOf)) out.anyOf = (value.anyOf as Schema[]).map(tagged)
-  if (value.properties)
-    out.properties = Object.fromEntries(
-      Object.entries(value.properties as Record<string, Schema>).map(([key, child]) => [key, tagged(child)]),
-    )
-  if (value.items) out.items = tagged(value.items as Schema)
-  return out as Schema
-}
-const object = (properties: Record<string, Schema>, required: string[] = []): Schema => ({
-  type: 'object',
-  additionalProperties: false,
-  properties,
-  required,
-})
-const string = (description: string): Schema => ({ type: 'string', description })
-const oneOf = (values: string[], description: string): Schema => ({
-  anyOf: values.map((value) => ({ const: value, type: 'string' })),
-  description,
-})
-
-const ingestParameters = tagged(
-  object({
-    text: string('Document text to store as a source.'),
-    turns: {
-      type: 'array',
-      description: 'A conversation to store as a source, one item per turn.',
-      items: object({ role: oneOf(['user', 'assistant'], 'Who said it.'), text: { type: 'string' } }, [
-        'role',
-        'text',
-      ]),
-    },
-    path: string('A file to import; the uri and title come from the file.'),
-    url: string('A public web page to import; the uri is the final URL without its #fragment.'),
-    deleted: { const: true, type: 'boolean', description: 'Record that the source uri was deleted.' },
-    uri: string('Source id for text, turns or deleted; not accepted with path or url.'),
-    title: string('Title for text, turns or url; defaults to the uri. Not accepted with path.'),
-    effectiveAt: string(
-      'When this version took effect (ISO 8601; a date alone is UTC midnight). Defaults to now.',
-    ),
-  }),
-)
-const claimParameters = tagged(
-  object(
-    {
-      op: oneOf(['add', 'correct', 'retract'], 'Add a claim, correct a current claim, or retract one.'),
-      id: { type: 'integer', minimum: 1, description: 'The claim to correct or retract.' },
-      subject: string('What the claim is about; claims on one subject are compared for conflicts.'),
-      text: string('The claim, in one sentence.'),
-      origin: oneOf(['source', 'user', 'inferred'], 'Stated by the source, said by the user, or inferred.'),
-      evidence: object(
-        {
-          cite: string('A [kb:...] marker from knowledge_search or knowledge_read, on a current version.'),
-          quote: string('Text that appears exactly once in the cited lines.'),
-        },
-        ['cite', 'quote'],
-      ),
-      reason: string('Why the claim is corrected or retracted.'),
-    },
-    ['op'],
-  ),
-)
-
-const writeMeta = (title: string, description: string): ToolMeta => ({
-  isReadOnly: false,
-  isDestructive: false,
-  isConcurrencySafe: false,
-  isOpenWorld: false,
-  replay: 'never',
-  costHint: {},
-  deferLoading: 'auto',
-  requiresApproval: 'never',
-  presentation: { title, description },
-})
+import {
+  claimParameters,
+  ingestParameters,
+  readMeta,
+  readParameters,
+  searchParameters,
+  writeMeta,
+} from './schema.js'
+import { assertNoSecret, fileChange, importSource, type SourcePorts, type ToolIngestArgs } from './sources.js'
 
 const done = (text: string, structured: object): ToolResult => ({
   content: [{ type: 'text', text }],
@@ -127,10 +51,14 @@ function ingestTool(runtime: KnowledgeRuntime): ToolDef {
     description:
       'Store a source in the knowledge base as a new version. Give exactly one of: text or turns (with uri), path (a file; trusted), url (a public web page; untrusted) or deleted: true (with uri). Importing the same content again writes nothing; changed content writes the next version.',
     parameters: ingestParameters as ToolDef['parameters'],
-    meta: writeMeta(
-      'Import into knowledge base',
-      'Store text, a conversation, a file or a web page as a versioned source.',
-    ),
+    meta: {
+      ...writeMeta(
+        'Import into knowledge base',
+        'Store text, a conversation, a file or a web page as a versioned source.',
+      ),
+      // The Host checks a given path against the workspace file boundary before the call.
+      paths: [{ arg: 'path', access: 'read' }],
+    },
     async execute(args, ctx) {
       try {
         const writer = runtime.writer(ctx.session)
@@ -210,12 +138,121 @@ function claimTool(runtime: KnowledgeRuntime): ToolDef {
   }
 }
 
+/**
+ * Re-reads the files behind current `path` versions in `hits`, at most `limit` files, after the read
+ * transaction has ended. Unreadable files get no mark.
+ */
+async function markFiles(hits: KbHit[], limit: number, ports: SourcePorts): Promise<void> {
+  const files = new Map<string, KbHit[]>()
+  for (const hit of hits) {
+    if (hit.kind === 'deleted' || hit.origin.kind !== 'file' || !hit.origin.ref || hit.validTo) continue
+    const key = `${hit.origin.ref}\0${hit.contentHash}`
+    if (!files.has(key) && files.size >= limit) continue
+    files.set(key, [...(files.get(key) ?? []), hit])
+  }
+  await Promise.all(
+    [...files.values()].map(async (group) => {
+      const first = group[0] as KbHit
+      const change = await fileChange(first.origin.ref as string, first.contentHash, ports)
+      if (change) for (const hit of group) hit.fileChange = change
+    }),
+  )
+}
+
+type SearchArgs = { query: string; limit?: number; asOf?: string }
+
+function searchTool(runtime: KnowledgeRuntime): ToolDef {
+  return {
+    name: 'knowledge_search',
+    description:
+      'Search the knowledge base. Returns short passages oldest first, each with a [kb:...] marker, its date, who said it and where it came from; the latest source is marked newest. asOf searches the sources as they were at that time.',
+    parameters: searchParameters as ToolDef['parameters'],
+    meta: readMeta('Search knowledge base', 'Find passages and claims in the knowledge base.'),
+    async execute(raw, ctx) {
+      try {
+        const { query, limit = 10, asOf } = raw as SearchArgs
+        const at = asOf === undefined ? undefined : expiryTime(asOf)
+        const result = runtime
+          .store(ctx.session)
+          .search({ query, limit, ...(at === undefined ? {} : { asOf: at }), ...runtime.reader(ctx.session) })
+        if (at === undefined) await markFiles(result.hits, limit, ports(ctx))
+        return done(renderSearch(query, result, at === undefined ? {} : { asOf: at }), result.hits)
+      } catch (error) {
+        return failed(error, ctx)
+      }
+    },
+  }
+}
+
+type ReadArgs = {
+  cite?: string
+  uri?: string
+  version?: number
+  lineStart?: number
+  lineEnd?: number
+  quote?: string
+}
+
+function readQuery(args: ReadArgs): ReadQuery {
+  const { cite, uri, version, lineStart, lineEnd, quote } = args
+  const located = version !== undefined || lineStart !== undefined || lineEnd !== undefined
+  if ((cite === undefined) === (uri === undefined) || (cite !== undefined && located))
+    throw new TypeError(
+      'knowledge_read takes either cite, or uri with optional version, lineStart and lineEnd.',
+    )
+  const q = quote === undefined ? {} : { quote }
+  if (cite !== undefined) return { cite, principal: '', ...q }
+  return {
+    uri: uri as string,
+    ...(version === undefined ? {} : { seq: version }),
+    ...(lineStart === undefined ? {} : { lineStart }),
+    ...(lineEnd === undefined ? {} : { lineEnd }),
+    principal: '',
+    ...q,
+  }
+}
+
+function readTool(runtime: KnowledgeRuntime): ToolDef {
+  return {
+    name: 'knowledge_read',
+    description:
+      'Read lines of one source version by its [kb:...] marker, or by uri with an optional version and line range (the current version by default). Shows the status of that version now and its claims; with quote, says whether the quoted text is there.',
+    parameters: readParameters as ToolDef['parameters'],
+    meta: readMeta('Read knowledge base', 'Read lines of a knowledge base source version.'),
+    async execute(raw, ctx) {
+      try {
+        const read = runtime
+          .store(ctx.session)
+          .read({ ...readQuery(raw as ReadArgs), ...runtime.reader(ctx.session) })
+        if (
+          read.origin.kind === 'file' &&
+          read.origin.ref &&
+          read.sourceStatus === 'current' &&
+          !read.validTo
+        ) {
+          const change = await fileChange(read.origin.ref, read.contentHash, ports(ctx))
+          if (change) read.fileChange = change
+        }
+        return done(renderRead(read), read)
+      } catch (error) {
+        return failed(error, ctx)
+      }
+    },
+  }
+}
+
 /** Optional bundled knowledge base plugin. Tools and context sections are registered by `apply`. */
 export const knowledgePlugin = {
   inject: ['tools', 'hooks', 'self'] as const,
   apply(plugin: PluginContextFacets) {
     const runtime = createKnowledgeRuntime(plugin.self)
-    const disposers = [plugin.tools.register(ingestTool(runtime)), plugin.tools.register(claimTool(runtime))]
+    const disposers = [
+      plugin.tools.register(ingestTool(runtime)),
+      plugin.tools.register(claimTool(runtime)),
+      plugin.tools.register(searchTool(runtime)),
+      plugin.tools.register(readTool(runtime)),
+      registerContext(plugin, runtime),
+    ]
     return () => {
       for (const dispose of disposers) dispose()
       runtime.dispose()
