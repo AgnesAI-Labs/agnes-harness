@@ -648,18 +648,25 @@ it('v3 settings exposes five daily entries, consolidated diagnostics and legacy 
   const glowAnimation = () =>
     local.locator('.empty-state-welcome').evaluate((el) => getComputedStyle(el, '::before').animationName)
   const brand = local.locator('.empty-state-lockup .agnes-mark, .empty-state-lockup .empty-state-heading')
+  const composerFlow = () =>
+    local.locator('#composer').evaluate((el) => {
+      const style = getComputedStyle(el, '::before')
+      return [style.animationName, style.animationPlayState]
+    })
   const brandAnimation = () =>
     brand.evaluateAll((nodes) => nodes.map((node) => getComputedStyle(node).animationPlayState))
   await page.goto(`${runtime.url}/?settings=diagnostics`)
   await expect(local.locator('#config[open]')).toBeVisible()
   await expect(local.locator('#empty-state .empty-state-copy')).toHaveCount(1)
   await expect.poll(brandAnimation).toEqual(['paused', 'paused'])
+  await expect.poll(composerFlow).toEqual(['home-brand-flow', 'paused'])
   await expect(local.locator('#empty-state')).toHaveAttribute('data-settings-paused', '')
   await expect.poll(glowAnimation).toBe('none')
   await local.locator('#config-close').click()
   await expect(local.locator('#empty-state')).not.toHaveAttribute('data-settings-paused', '')
   await expect.poll(glowAnimation).toBe('home-glow-drift')
   await expect.poll(brandAnimation).toEqual(['running', 'running'])
+  await expect.poll(composerFlow).toEqual(['home-brand-flow', 'running'])
   await expect(brand.first()).toHaveCSS('animation-name', 'home-brand-flow')
   await expect(brand.first()).toHaveCSS('animation-timing-function', 'linear')
   // Both backgrounds must share a screen-space origin throughout the sweep.
@@ -671,6 +678,7 @@ it('v3 settings exposes five daily entries, consolidated diagnostics and legacy 
   expect(markOrigin).toBeCloseTo(nameOrigin, 1)
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await expect(brand.last()).toHaveCSS('animation-name', 'none')
+  await expect.poll(async () => (await composerFlow())[0]).toBe('none')
   await page.emulateMedia({ reducedMotion: 'no-preference' })
   await page.goto(`${runtime.url}/?session=${session.id}&settings=model`)
   await expect(local.locator('#config[open]')).toBeVisible()

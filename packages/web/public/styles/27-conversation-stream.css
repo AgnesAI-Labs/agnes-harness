@@ -548,6 +548,9 @@
           var(--agnes-brand-mark) 69%
         );
         background-size: 22rem 100%;
+      }
+      .empty-state-lockup:has(.agnes-mark.empty-brand-mark) :is(.empty-brand-mark, .empty-state-heading),
+      body:has(:where(#empty-state:not([hidden]) .agnes-mark.empty-brand-mark)) #composer::before {
         animation: home-brand-flow 3.8s linear infinite;
       }
       .empty-state-lockup:has(.agnes-mark.empty-brand-mark) .empty-state-heading {
@@ -556,17 +559,48 @@
         /* Align the lettering with the mark across the gap. */
         --brand-flow-offset: calc(1.875rem + var(--s12));
       }
-      #empty-state[data-settings-paused] .empty-state-lockup :is(.empty-brand-mark, .empty-state-heading) {
+      @supports (mask-composite: exclude) {
+        body:has(:where(#empty-state:not([hidden]) .agnes-mark.empty-brand-mark)) #composer::before {
+          content: "";
+          position: absolute;
+          inset: -1px;
+          padding: 1px;
+          border-radius: calc(1.375rem + 1px);
+          pointer-events: none;
+          mask:
+            linear-gradient(white 0 0) content-box,
+            linear-gradient(white 0 0);
+          mask-composite: exclude;
+          background-image: linear-gradient(
+            112deg,
+            transparent 34%,
+            color-mix(in srgb, var(--agnes-brand-flow-blue) 28%, transparent) 41%,
+            var(--agnes-brand-flow-azure) 47%,
+            var(--agnes-brand-flow-sky) 49%,
+            var(--agnes-brand-flow-glint) 50%,
+            var(--agnes-brand-flow-sky) 51%,
+            var(--agnes-brand-flow-azure) 53%,
+            color-mix(in srgb, var(--agnes-brand-flow-blue) 28%, transparent) 59%,
+            transparent 66%
+          );
+          /* One tile per cycle, crossing the centre with the wordmark at 34.5%. */
+          background-size: 200% 100%;
+          --brand-flow-start: 119%;
+          --brand-flow-end: -81%;
+        }
+      }
+      #empty-state[data-settings-paused] .empty-state-lockup :is(.empty-brand-mark, .empty-state-heading),
+      body:has(#empty-state[data-settings-paused]) #composer::before {
         animation-play-state: paused;
       }
     }
   }
   @keyframes home-brand-flow {
     from {
-      background-position: calc(-12rem - var(--brand-flow-offset)) 50%;
+      background-position: calc(var(--brand-flow-start) - var(--brand-flow-offset)) 50%;
     }
     to {
-      background-position: calc(10rem - var(--brand-flow-offset)) 50%;
+      background-position: calc(var(--brand-flow-end) - var(--brand-flow-offset)) 50%;
     }
   }
   /* Approval: a bordered card, no shadow. The risk line carries the level in colour and words. */
