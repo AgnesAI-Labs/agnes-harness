@@ -1,0 +1,528 @@
+{
+  "summary": {
+    "inv1": {
+      "n": 16,
+      "mean_delta": -0.08493125000000001,
+      "ci95": [
+        -0.22435000000000002,
+        0.03685625000000001
+      ],
+      "up": 4,
+      "same": 7,
+      "down": 5
+    },
+    "dom1": {
+      "n": 17,
+      "mean_delta": -0.013570588235294119,
+      "ci95": [
+        -0.054299999999999994,
+        0.013588235294117639
+      ],
+      "up": 1,
+      "same": 15,
+      "down": 1
+    },
+    "agg1": {
+      "n": 16,
+      "mean_delta": 0.001206249999999999,
+      "ci95": [
+        -0.05288125,
+        0.05049999999999999
+      ],
+      "up": 2,
+      "same": 13,
+      "down": 1
+    },
+    "best_of_3_extra": {
+      "n": 16,
+      "mean_delta": 0.0649125,
+      "ci95": [
+        0.019243749999999993,
+        0.12020625
+      ]
+    }
+  },
+  "void_rollouts": 11,
+  "rows": [
+    {
+      "rep": "rep1",
+      "task": "bug_fix-easy-a_crash_in_local",
+      "base1": {
+        "reward": 0.3333,
+        "calls": 15,
+        "void": false
+      },
+      "inv1": {
+        "reward": 0.3333,
+        "calls": 14,
+        "void": false
+      },
+      "dom1": {
+        "reward": 0.3333,
+        "calls": 10,
+        "void": false
+      },
+      "agg1": {
+        "reward": 0.3333,
+        "calls": 11,
+        "void": false
+      }
+    },
+    {
+      "rep": "rep1",
+      "task": "feature-easy-add_python_dotenv_disabled",
+      "base1": {
+        "reward": 0.125,
+        "calls": 2,
+        "void": true
+      },
+      "inv1": {
+        "reward": 0.125,
+        "calls": 2,
+        "void": true
+      },
+      "dom1": {
+        "reward": 0.125,
+        "calls": 2,
+        "void": true
+      },
+      "agg1": {
+        "reward": 0.5,
+        "calls": 18,
+        "void": false
+      }
+    },
+    {
+      "rep": "rep1",
+      "task": "model_evaluation-hard-multiclass_report",
+      "base1": {
+        "reward": 0.0769,
+        "calls": 2,
+        "void": true
+      },
+      "inv1": {
+        "reward": 0.0769,
+        "calls": 2,
+        "void": true
+      },
+      "dom1": {
+        "reward": 0.0769,
+        "calls": 2,
+        "void": true
+      },
+      "agg1": {
+        "reward": 0.5385,
+        "calls": 20,
+        "void": false
+      }
+    },
+    {
+      "rep": "rep1",
+      "task": "model_evaluation-hard-ranking_metrics",
+      "base1": {
+        "reward": 0.3846,
+        "calls": 14,
+        "void": false
+      },
+      "inv1": {
+        "reward": 0.0769,
+        "calls": 2,
+        "void": true
+      },
+      "dom1": {
+        "reward": 0.3846,
+        "calls": 10,
+        "void": false
+      },
+      "agg1": {
+        "reward": 0.0769,
+        "calls": 2,
+        "void": true
+      }
+    },
+    {
+      "rep": "rep1",
+      "task": "product_policy-medium-refund_policy",
+      "base1": {
+        "reward": 0.7692,
+        "calls": 9,
+        "void": false
+      },
+      "inv1": {
+        "reward": 0.0769,
+        "calls": 2,
+        "void": true
+      },
+      "dom1": {
+        "reward": 0.0769,
+        "calls": 2,
+        "void": true
+      },
+      "agg1": {
+        "reward": 0.0769,
+        "calls": 2,
+        "void": true
+      }
+    },
+    {
+      "rep": "rep2",
+      "task": "bug_fix-easy-a_crash_in_local",
+      "base1": {
+        "reward": 1.0,
+        "calls": 13,
+        "void": false
+      },
+      "inv1": {
+        "reward": 0.3333,
+        "calls": 12,
+        "void": false
+      },
+      "dom1": {
+        "reward": 1.0,
+        "calls": 12,
+        "void": false
+      },
+      "agg1": {
+        "reward": 1.0,
+        "calls": 11,
+        "void": false
+      }
+    },
+    {
+      "rep": "rep2",
+      "task": "feature-easy-add_python_dotenv_disabled",
+      "base1": {
+        "reward": 0.75,
+        "calls": 19,
+        "void": false
+      },
+      "inv1": {
+        "reward": 0.75,
+        "calls": 19,
+        "void": false
+      },
+      "dom1": {
+        "reward": 0.75,
+        "calls": 13,
+        "void": false
+      },
+      "agg1": {
+        "reward": 1.0,
+        "calls": 13,
+        "void": false
+      }
+    },
+    {
+      "rep": "rep2",
+      "task": "model_evaluation-hard-multiclass_report",
+      "base1": {
+        "reward": 0.6923,
+        "calls": 14,
+        "void": false
+      },
+      "inv1": {
+        "reward": 0.5385,
+        "calls": 10,
+        "void": false
+      },
+      "dom1": {
+        "reward": 0.6923,
+        "calls": 11,
+        "void": false
+      },
+      "agg1": {
+        "reward": 0.6923,
+        "calls": 9,
+        "void": false
+      }
+    },
+    {
+      "rep": "rep2",
+      "task": "model_evaluation-hard-ranking_metrics",
+      "base1": {
+        "reward": 0.3846,
+        "calls": 17,
+        "void": false
+      },
+      "inv1": {
+        "reward": 0.6923,
+        "calls": 12,
+        "void": false
+      },
+      "dom1": {
+        "reward": 0.3846,
+        "calls": 11,
+        "void": false
+      },
+      "agg1": {
+        "reward": 0.3846,
+        "calls": 15,
+        "void": false
+      }
+    },
+    {
+      "rep": "rep2",
+      "task": "product_policy-medium-refund_policy",
+      "base1": {
+        "reward": 0.7692,
+        "calls": 8,
+        "void": false
+      },
+      "inv1": {
+        "reward": 0.7692,
+        "calls": 11,
+        "void": false
+      },
+      "dom1": {
+        "reward": 0.7692,
+        "calls": 6,
+        "void": false
+      },
+      "agg1": {
+        "reward": 0.7692,
+        "calls": 7,
+        "void": false
+      }
+    },
+    {
+      "rep": "rep3",
+      "task": "bug_fix-easy-a_crash_in_local",
+      "base1": {
+        "reward": 1.0,
+        "calls": 16,
+        "void": false
+      },
+      "inv1": {
+        "reward": 0.3333,
+        "calls": 13,
+        "void": false
+      },
+      "dom1": {
+        "reward": 1.0,
+        "calls": 16,
+        "void": false
+      },
+      "agg1": {
+        "reward": 1.0,
+        "calls": 13,
+        "void": false
+      }
+    },
+    {
+      "rep": "rep3",
+      "task": "feature-easy-add_python_dotenv_disabled",
+      "base1": {
+        "reward": 0.75,
+        "calls": 18,
+        "void": false
+      },
+      "inv1": {
+        "reward": 1.0,
+        "calls": 21,
+        "void": false
+      },
+      "dom1": {
+        "reward": 0.75,
+        "calls": 13,
+        "void": false
+      },
+      "agg1": {
+        "reward": 0.75,
+        "calls": 20,
+        "void": false
+      }
+    },
+    {
+      "rep": "rep3",
+      "task": "model_evaluation-hard-multiclass_report",
+      "base1": {
+        "reward": 0.8462,
+        "calls": 16,
+        "void": false
+      },
+      "inv1": {
+        "reward": 0.8462,
+        "calls": 9,
+        "void": false
+      },
+      "dom1": {
+        "reward": 0.5385,
+        "calls": 14,
+        "void": false
+      },
+      "agg1": {
+        "reward": 0.5385,
+        "calls": 14,
+        "void": false
+      }
+    },
+    {
+      "rep": "rep3",
+      "task": "model_evaluation-hard-ranking_metrics",
+      "base1": {
+        "reward": 0.3077,
+        "calls": 12,
+        "void": false
+      },
+      "inv1": {
+        "reward": 0.3846,
+        "calls": 13,
+        "void": false
+      },
+      "dom1": {
+        "reward": 0.3077,
+        "calls": 13,
+        "void": false
+      },
+      "agg1": {
+        "reward": 0.3077,
+        "calls": 10,
+        "void": false
+      }
+    },
+    {
+      "rep": "rep3",
+      "task": "product_policy-medium-refund_policy",
+      "base1": {
+        "reward": 0.7692,
+        "calls": 8,
+        "void": false
+      },
+      "inv1": {
+        "reward": 0.7692,
+        "calls": 11,
+        "void": false
+      },
+      "dom1": {
+        "reward": 0.7692,
+        "calls": 8,
+        "void": false
+      },
+      "agg1": {
+        "reward": 0.7692,
+        "calls": 11,
+        "void": false
+      }
+    },
+    {
+      "rep": "rep4",
+      "task": "bug_fix-easy-a_crash_in_local",
+      "base1": {
+        "reward": 0.3333,
+        "calls": 14,
+        "void": false
+      },
+      "inv1": {
+        "reward": 0.0,
+        "calls": 17,
+        "void": false
+      },
+      "dom1": {
+        "reward": 0.3333,
+        "calls": 14,
+        "void": false
+      },
+      "agg1": {
+        "reward": 0.3333,
+        "calls": 15,
+        "void": false
+      }
+    },
+    {
+      "rep": "rep4",
+      "task": "feature-easy-add_python_dotenv_disabled",
+      "base1": {
+        "reward": 0.75,
+        "calls": 22,
+        "void": false
+      },
+      "inv1": {
+        "reward": 0.5,
+        "calls": 16,
+        "void": false
+      },
+      "dom1": {
+        "reward": 0.75,
+        "calls": 14,
+        "void": false
+      },
+      "agg1": {
+        "reward": 0.75,
+        "calls": 13,
+        "void": false
+      }
+    },
+    {
+      "rep": "rep4",
+      "task": "model_evaluation-hard-multiclass_report",
+      "base1": {
+        "reward": 0.6154,
+        "calls": 13,
+        "void": false
+      },
+      "inv1": {
+        "reward": 0.6154,
+        "calls": 10,
+        "void": false
+      },
+      "dom1": {
+        "reward": 0.6154,
+        "calls": 17,
+        "void": false
+      },
+      "agg1": {
+        "reward": 0.6154,
+        "calls": 20,
+        "void": false
+      }
+    },
+    {
+      "rep": "rep4",
+      "task": "model_evaluation-hard-ranking_metrics",
+      "base1": {
+        "reward": 0.7692,
+        "calls": 19,
+        "void": false
+      },
+      "inv1": {
+        "reward": 0.7692,
+        "calls": 23,
+        "void": false
+      },
+      "dom1": {
+        "reward": 0.8462,
+        "calls": 17,
+        "void": false
+      },
+      "agg1": {
+        "reward": 0.8462,
+        "calls": 13,
+        "void": false
+      }
+    },
+    {
+      "rep": "rep4",
+      "task": "product_policy-medium-refund_policy",
+      "base1": {
+        "reward": 0.7692,
+        "calls": 9,
+        "void": false
+      },
+      "inv1": {
+        "reward": 0.8462,
+        "calls": 6,
+        "void": false
+      },
+      "dom1": {
+        "reward": 0.7692,
+        "calls": 8,
+        "void": false
+      },
+      "agg1": {
+        "reward": 0.7692,
+        "calls": 8,
+        "void": false
+      }
+    }
+  ]
+}
