@@ -7,12 +7,14 @@ import { describe, expect, it, vi } from 'vitest'
 import { HookBlockedError } from '../src/hooks/block.js'
 import { HOOK_UNHANDLED, HookEngine } from '../src/hooks/engine.js'
 import { type SessionHookInputs, SessionHookPort } from '../src/hooks/port.js'
+import { createLoopContext } from '../src/loop/ports.js'
 import { deriveRequest } from '../src/request/derive.js'
 import { createEnvelopeCache } from '../src/request/envelope-cache.js'
 import { isLedgerRequest } from '../src/request/mint.js'
+import { fixture } from './helpers/context-pipeline.js'
 import { fakeProvider, textTurn } from './helpers/fake-provider.js'
 import { fakeSeams } from './helpers/fake-seams.js'
-import { actor, openSession } from './helpers/open-session.js'
+import { actor, openSession, readTool } from './helpers/open-session.js'
 
 const platform = platformFacts(fakeSeams().platform)
 const meta = { source: 'agnes/test', trust: 'trusted' as const }
@@ -119,6 +121,87 @@ it('abandons a stopping-only signal and ignores a late continue', async () => {
   expect(aborted).toBe(true)
 })
 
+it.each(['verifier', 'hook', 'loop', 'parent'] as const)(
+  'withholds a historical result revoked at the %s boundary',
+  async (boundary) => {
+    const seen: string[] = []
+    const { session, log, revoke } = await fixture([textTurn('ready')], {
+      assembly: boundary === 'parent' ? 'legacy' : 'layered',
+      summary: 'legacy',
+      tool: readTool(async () => ({ content: [{ type: 'text', text: 'private history' }] })),
+    })
+    const { engine, port } = setup()
+    session.hooks = port
+    let entered!: () => void, release!: () => void
+    const stopped = new Promise<void>((r) => {
+      entered = r
+    })
+    const wait = new Promise<void>((r) => {
+      release = r
+    })
+    const pause = async () => {
+      entered()
+      await wait
+    }
+    if (boundary === 'verifier') {
+      const verify = session.d.runtime.verify.bind(session.d.runtime)
+      vi.spyOn(session.d.runtime, 'verify').mockImplementation(async (...args) => {
+        if (args[0] === 'tool') await pause()
+        return verify(...args)
+      })
+    }
+    for (const receiver of ['one', 'two']) {
+      engine.on(
+        'tool_result',
+        async (p) => {
+          if (JSON.stringify(p.result).includes('private history')) seen.push('hook-' + receiver)
+          if (boundary === 'hook' && receiver === 'one') await pause()
+          return {}
+        },
+        meta,
+      )
+      session.loopEvents.on('after_tool_result', async (p) => {
+        if (JSON.stringify(p.result).includes('private history')) seen.push('loop-' + receiver)
+        if (boundary === 'loop' && receiver === 'one') await pause()
+        return {}
+      })
+    }
+    if (boundary === 'parent') {
+      const parent = readTool(async (_, ctx) => {
+        const value = await ctx.tools.invoke('read', {}, { signal: ctx.signal })
+        if (JSON.stringify(value).includes('private history')) seen.push('parent')
+        return { content: [] }
+      }) as import('@agnes/extension-api').ToolDef
+      session.d.registry.add({ ...parent, name: 'parent' }, { source: 'fixture/parent', trust: 'builtin' })
+      const append = log.append.bind(log)
+      vi.spyOn(log, 'append').mockImplementation(async (rows, opts) => {
+        const ack = await append(rows, opts)
+        if (rows.some((r) => r.type === 'tool/result' && JSON.stringify(r.data).includes('private history')))
+          await pause()
+        return ack
+      })
+    }
+    await session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'Read history.' }] })
+    await session.acceptInput()
+    const ctx = await createLoopContext(session)
+    const chooseFrom = await ctx.prepareRequest()
+    const signal = new AbortController().signal
+    await ctx.model.complete(chooseFrom, signal)
+    const pending = ctx.tools.execute(
+      { name: boundary === 'parent' ? 'parent' : 'read', args: {}, invocationId: 'receipt' },
+      signal,
+      { chooseFrom },
+    )
+    await stopped
+    revoke()
+    release()
+    const response = await pending
+    expect(JSON.stringify(response)).not.toContain('private history')
+    const allowed = ['hook-one', 'hook-two', 'loop-one', 'loop-two']
+    expect(seen).toEqual(allowed.slice(0, { verifier: 0, hook: 1, loop: 3, parent: 4 }[boundary]))
+    expect(await log.scan({ type: 'effect/settled', limit: 4 })).toHaveLength(boundary === 'parent' ? 3 : 2)
+  },
+)
 describe('SessionHookPort', () => {
   it('completes a turn after a context timeout and persists its diagnostic, then recovers on refresh', async () => {
     vi.useFakeTimers()

@@ -330,6 +330,7 @@ export function createHistoryAuditResolver(
       principal,
       workspace,
       current,
+      signal,
     })
   }
 }

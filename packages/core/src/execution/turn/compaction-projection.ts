@@ -16,6 +16,7 @@ import {
   TURN_TIME_PREFIX,
 } from '../../request/derive.js'
 import { experienceNotes, experienceStamp, messageText, stampChanged } from '../../request/experience.js'
+import { checkRequestBytes, primaryOutputLimit } from '../../request/model-limits.js'
 import { promptLanguage } from '../../request/note-language.js'
 import { projectionStamp, projectionSurfaceStamp } from '../../request/projected-primary.js'
 import { structuredBlocks } from '../../request/structured-history.js'
@@ -72,13 +73,7 @@ export async function countStructuredWire(
   check?: () => void,
   purpose: 'send' | 'baseline' = 'send',
 ) {
-  const byteCap = resolvedModelRecord(s.d.provider, wire)?.inputLimits?.maxRequestBytes
-  if (byteCap !== undefined && purpose === 'send') {
-    if (Buffer.byteLength(JSON.stringify(wire)) > byteCap)
-      return budgetError('route request byte limit exceeded')
-    // CountResult authenticates tokens only. The adapter's final transport encoding can be larger.
-    return budgetError('route has no attested transport byte bound')
-  }
+  if (purpose === 'send') checkRequestBytes(s.d.provider, wire, resolvedModelRecord(s.d.provider, wire))
   bindWire(wire, p.history, check)
   const count = await attemptProviderCount(s, wire, 0, p.signal, false)
   p.signal.throwIfAborted()
@@ -281,7 +276,7 @@ export async function freezePrimary(
     routeStamp,
     experience,
     hydrated: new Map(surface.map((n) => [n.seq, n])),
-    output: s.preset.model.maxTokens,
+    output: primaryOutputLimit(s.preset.model.maxTokens, inlineImageModel),
     routeOutput: inlineImageModel?.maxTokens,
   }
 }

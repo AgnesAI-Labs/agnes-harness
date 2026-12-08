@@ -1,4 +1,6 @@
+import { PiTerminalEvidence } from '@agnes/ai/testkit'
 import type { CostLedger } from '@agnes/extension-api/seams'
+import { contextTransportQuota } from '@agnes/host/testkit/context-quota'
 import { expect, it, vi } from 'vitest'
 import { backgroundCompaction } from '../src/loop/background-compaction.js'
 import { recoverSummaryReceipts } from '../src/loop/late-receipt.js'
@@ -347,38 +349,44 @@ it.each(['before-open', 'after-open', 'at-query'])(
     const f = await fixture({
       holdDrain: true,
       delegate: true,
-      sideModel: { cost: { input: 1, output: 1, cacheRead: 1, cacheWrite: 1 } },
+      creditsPerUsd: 100,
+      lateTerminal(options, id) {
+        expect(options.signal.aborted).toBe(true)
+        const observe = new PiTerminalEvidence('openai-completions').streamObserver(
+          options.observeTerminal!,
+          options.signal,
+          () => id,
+          'fixture',
+          'fixture',
+        )
+        observe({ choices: [{ finish_reason: 'stop' }] })
+        observe({
+          choices: [],
+          usage: {
+            prompt_tokens: 1000,
+            completion_tokens: 100,
+            prompt_tokens_details: { cached_tokens: 200, cache_write_tokens: 100 },
+          },
+        })
+      },
+      sideModel: { cost: { input: 1, output: 1, cacheRead: 4, cacheWrite: 9 } },
     })
     const baseline = (await f.storage.scopeForChild('middle'))!.settledMicro
-    const saved = new Map<string, string>()
+    const store = contextTransportQuota(f.dir).sideCallQuota
     const kept = barrier()
     const replayed = barrier()
-    let revision = 0
+    let ownerId = ''
     const spool = {
-      receiptWatermark: () => revision,
-      pendingReceiptEffects(owner: string) {
-        return [...saved.keys()]
-          .map((k) => JSON.parse(k))
-          .filter(([o]) => owner === o)
-          .map(([, effect]) => effect as string)
-      },
+      pendingReceiptEffects: store.pendingReceiptEffects,
+      receiptWatermark: store.receiptWatermark,
+      readReceipts: store.readReceipts,
       keepReceipt(owner: string, effect: string, attempt: string, body: string) {
-        const key = JSON.stringify([owner, effect, attempt])
-        if (saved.has(key) && saved.get(key) !== body) throw new Error('conflicting physical receipt')
-        if (!saved.has(key)) revision++
-        saved.set(key, body)
+        ownerId = owner
+        store.keepReceipt(owner, effect, attempt, body)
         kept.release()
       },
-      readReceipts(owner: string, effect: string) {
-        return [...saved]
-          .filter(([key]) => {
-            const [o, e] = JSON.parse(key)
-            return o === owner && e === effect
-          })
-          .map(([, data]) => data)
-      },
-      ackReceipt(owner: string, effect: string, attempt: string) {
-        saved.delete(JSON.stringify([owner, effect, attempt]))
+      ackReceipt(owner: string, effect: string, attempt: string, body?: string) {
+        store.ackReceipt(owner, effect, attempt, body)
         replayed.release()
       },
     }
@@ -397,21 +405,29 @@ it.each(['before-open', 'after-open', 'at-query'])(
       cleanup.push(() => s.close())
       await s.catchUpSummaryReceipts!(true)
       if (timing !== 'before-open') {
-        expect(saved.size).toBe(0)
+        expect(store.pendingReceiptEffects(ownerId)).toEqual([])
         f.reply.release()
         await kept.promise
         if (timing === 'at-query') await s.projectUI()
         else await vi.advanceTimersByTimeAsync(1000)
       }
       await replayed.promise
-      expect((await f.storage.scopeForChild('middle'))!.settledMicro - baseline).toBe(15n)
+      expect((await f.storage.scopeForChild('middle'))!.settledMicro - baseline).toBe(250000n)
       expect(await s.scan({ type: 'x/core/compaction-disposition', order: 'desc', limit: 1 })).toMatchObject([
-        { data: { credits: 0.000015 } },
+        { data: { credits: 0.25 } },
       ])
       expect(await s.scan({ type: 'x/core/compaction-usage', limit: 2 })).toMatchObject([
-        { data: { provider: 'fixture', account: 'fixture', inputTotal: 10, output: 5 } },
+        {
+          data: {
+            provider: 'fixture',
+            account: 'fixture',
+            inputTotal: 1000,
+            output: 100,
+            buckets: { input: 700, cacheRead: 200, cacheWrite: 100, output: 100 },
+          },
+        },
       ])
-      expect(saved.size).toBe(0)
+      expect(store.pendingReceiptEffects(ownerId)).toEqual([])
     } finally {
       vi.useRealTimers()
     }

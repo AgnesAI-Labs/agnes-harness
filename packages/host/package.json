@@ -9,6 +9,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./testkit": "./testkit/index.ts",
+    "./testkit/context-quota": "./src/runtime/sessions/context-quota.ts",
     "./testkit/plugin-registration": "./testkit/plugin-registration.ts",
     "./author-testkit": "./testkit/author/index.ts"
   },

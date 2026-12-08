@@ -192,13 +192,16 @@ export function physicalPermit(
   )
     throw new CoreError('E_BUDGET', 'missing physical compaction admission')
   state.check()
-  return (attemptId: string) => {
-    state.check()
-    if (state.attemptId || proof.finalWireHash !== digest(wire))
-      throw new CoreError('E_BUDGET', 'physical compaction admission already used or changed')
-    state.attemptId = attemptId
-    return state.check
-  }
+  return Object.assign(
+    (attemptId: string) => {
+      state.check()
+      if (state.attemptId || proof.finalWireHash !== digest(wire))
+        throw new CoreError('E_BUDGET', 'physical compaction admission already used or changed')
+      state.attemptId = attemptId
+      return state.check
+    },
+    { check: state.check },
+  )
 }
 
 export function matchesPhysical(

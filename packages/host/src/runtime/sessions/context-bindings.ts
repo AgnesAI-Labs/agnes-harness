@@ -166,6 +166,7 @@ export async function openHistoryAuditView(
     lane: string
     workspace: string
     principal: string
+    signal?: AbortSignal
     current(): boolean
   },
 ) {
@@ -193,6 +194,7 @@ export async function openHistoryAuditView(
       auth,
       scope.workspace,
       scope.current,
+      scope.signal,
     )
     return { ...view, close: auth.close }
   } catch (error) {
@@ -259,7 +261,7 @@ export function workerHistoryContext(
             return {
               async authorizeHistory() {
                 signal.throwIfAborted()
-                const view = await resolveContextHistoryView(binding, bound.canonicalRoot)
+                const view = await resolveContextHistoryView(binding, bound.canonicalRoot, 'search', signal)
                 signal.throwIfAborted()
                 return {
                   ...view,

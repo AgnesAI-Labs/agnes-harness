@@ -81,7 +81,9 @@ function outsideReply(clause: string) {
 export function explicitReadOnly(text: string): boolean {
   const clean = text.trim().replace(/"[^"\n]*"|“[^”\n]*”|`[^`\n]*`/gu, '"literal"')
   const clauses = clean
-    .split(/(?:[.!?,;]+(?:\s+|$)|[。！？，；]+|\n+|\b(?:and then|then|and please)\b)/iu)
+    .split(
+      /(?:[.!?]+(?:\s+|$)|[,;。！？，；]+|并且|并|然后|接着|同时|再|\n+|\b(?:and then|then|and please)\b)/iu,
+    )
     .filter((c) => c.trim())
   return (
     clauses.length > 0 &&
@@ -111,7 +113,8 @@ export function explicitReadOnly(text: string): boolean {
         /^tell me (?:about|what|where|when|how|why|whether)\b/iu.test(subject) ||
         (/^(?:read|list|show|explain|summari[sz]e|inspect|describe|quote|repeat)\b/iu.test(subject) &&
           !outsideReply(subject)) ||
-        /^(?:查看|列出|解释|总结|请问|什么|为什么|如何|是否)/u.test(subject) ||
+        (/^(?:查看|列出|解释|总结|请问|什么|为什么|如何|是否)/u.test(subject) &&
+          !/(?:给|发往|发送至|发送到|写入|保存到|上传至)/u.test(subject)) ||
         /^(?:copy) (?:"literal"|this (?:text|sentence|paragraph)) (?:in|into|to) (?:this|your|the current) (?:reply|response)$/iu.test(
           subject,
         )

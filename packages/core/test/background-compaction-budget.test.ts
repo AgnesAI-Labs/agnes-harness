@@ -1,3 +1,5 @@
+import { createProvider } from '@agnes/ai'
+import { FakeAdapter, fakeModel } from '@agnes/ai/testkit'
 import { sha256Hex } from '@agnes/core-common/request/hash'
 import { withPhase } from '@agnes/core-common/step/op-state'
 import { CoreError } from '@agnes/core-common/types'
@@ -14,6 +16,70 @@ import { reservePaidAttempt } from '../src/orchestrator/context-paid-attempt.js'
 import { bindWire } from '../src/request/context-send.js'
 import { cleanup, fixture } from './background-compaction-fixture.js'
 
+it.each([10000n, 110000n])(
+  'quotes the full text contract through the Host wrapper with %s microcredits',
+  async (remaining) => {
+    const f = await fixture({
+      noSource: true,
+      delegate: true,
+      creditsPerUsd: 100,
+      primaryModel: { maxTokens: 100, cost: { input: 1, output: 1, cacheRead: 1, cacheWrite: 1 } },
+    })
+    f.s.d.contract = { contract_id: 'model:contract', parser_version: '1' }
+    f.s.preset.model.maxTokens = 100
+    f.s.preset.compaction.enabled = false
+    f.producer.strictThreshold = false
+    const contract = 'policy '.repeat(995)
+    const counts: number[] = []
+    const route = {
+      route: 'default',
+      api: 'openai-completions',
+      baseUrl: 'https://offline.invalid',
+      credentialRef: 'secret://test/offline',
+    }
+    const adapter = new FakeAdapter({
+      id: 'offline',
+      routes: [route],
+      models: { default: [fakeModel({ id: 'm', route: 'default', contract_id: 'model:contract' })] },
+    })
+    adapter.count = async (_, wire) => {
+      const prefix = wire.sections?.find((section) => section.id === 'model:contract')?.text ?? ''
+      expect(prefix).toBe(contract)
+      const tokens = 5 + prefix.length / 7
+      counts.push(tokens)
+      return { tokens, source: 'provider', boundHash: wire.derivedHash, modelSnapshot: 'contract-model' }
+    }
+    const physical = createProvider({
+      adapters: [adapter],
+      routes: { primary: { route: 'default', model: 'm' } },
+      contract: {
+        prefixHash: () => sha256Hex(contract),
+        prefixBytes: () => new TextEncoder().encode(contract),
+        tools: () => [],
+        syntax: () => ({ toolCallFormats: ['native'] }),
+      },
+      clock: Date.now,
+      secrets: () => 'offline',
+    })
+    f.count.mockImplementation((wire) => physical.count!(wire, { signal: f.s.ac.signal }))
+    vi.spyOn(f.s.d.runtime, 'billingProjected').mockResolvedValue({ credits: 0, creditSource: 'estimated' })
+    const child = (await f.storage.lookupByKey(f.s.key))!
+    const scope = (await f.storage.scopeForChild('middle'))!
+    await f.storage.reserve({
+      rootTaskId: child.rootTaskId,
+      scopeIds: child.ancestorScopeIds,
+      qMicro: scope.capMicro - scope.heldMicro - scope.settledMicro - remaining,
+      effectId: 'other',
+      requestHash: sha256Hex('other'),
+      writerGeneration: 1,
+    })
+    const reserve = vi.spyOn(f.storage, 'reserve')
+    await f.s.run({ until: 'turn-end', signal: new AbortController().signal })
+    expect(counts).toContain(1000)
+    expect(reserve.mock.calls.some(([q]) => q.qMicro === 110000n)).toBe(true)
+    expect(f.wires.length).toBe(remaining === 10000n ? 0 : 1)
+  },
+)
 it.each([null, 100])('enforces the delegated ancestor cap even with preset cap %s', async (treeCap) => {
   const f = await fixture({ delegate: true })
   f.s.preset.treeBudgetCredits = treeCap
@@ -192,6 +258,37 @@ it.each([false, true])(
   },
 )
 
+it('releases a side reservation when the writer dies before the intent acknowledgement', async () => {
+  const f = await fixture({
+    delegate: true,
+    sideModel: { cost: { input: 2, output: 2, cacheRead: 2, cacheWrite: 2 } },
+  })
+  vi.spyOn(f.s.d.runtime, 'billingProjected').mockResolvedValue({ credits: 0, creditSource: 'estimated' })
+  const before = (await f.storage.scopeForChild('middle'))!
+  const reserve = f.storage.reserve.bind(f.storage)
+  vi.spyOn(f.storage, 'reserve').mockImplementation(async (q) => {
+    const ack = await reserve(q)
+    if (q.effectId.startsWith('side:') && ack.ok) throw new Error('crash after SQLite commit')
+    return ack
+  })
+  f.startJob()
+  await f.drain()
+  const [row] = await f.s.scan({ type: 'x/core/side-reservation', limit: 1 })
+  const q = row!.data as { rootTaskId: string; effectId: string; requestHash: string }
+  const lookup = () => f.storage.lookupReservationByIdentity!(q.rootTaskId, q.effectId, q.requestHash)
+  expect((await lookup())?.status).toBe('held')
+  expect(
+    await f.s.scan({ type: ['x/core/side-call-intent', 'x/core/compaction-attempt'], limit: 1 }),
+  ).toEqual([])
+  await f.s.close()
+  const { session } = await f.open()
+  cleanup.push(() => session.close())
+  for (let i = 0; i < 2; i++) {
+    await session.catchUpSummaryReceipts!(true)
+    expect((await lookup())?.status).toBe('released')
+    expect((await f.storage.scopeForChild('middle'))!.heldMicro).toBe(before.heldMicro)
+  }
+})
 it.each(['before-reserve', 'after-reserve', 'owner-close'] as const)(
   'recovers the original takeover reservation after %s',
   async (mode) => {

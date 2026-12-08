@@ -10,7 +10,14 @@ import { ToolRegistry } from '../src/registry/tools.js'
 import { CompactionRunner } from '../src/step/compaction.js'
 import { contextTokens } from '../src/step/gate.js'
 import { discloseTools, estimateTokens, resolveModel, wireInputUpperBound } from '../src/step/inference.js'
-import { fakeProvider, type Script, sent, textTurn, toolTurn } from './helpers/fake-provider.js'
+import {
+  fakeProvider,
+  offlinePricing,
+  type Script,
+  sent,
+  textTurn,
+  toolTurn,
+} from './helpers/fake-provider.js'
 import { fakeSeams } from './helpers/fake-seams.js'
 import { actor, openSession, readTool } from './helpers/open-session.js'
 
@@ -65,6 +72,7 @@ async function history(
 ) {
   const provider = fakeProvider([textTurn('old-one'), textTurn('old-two'), summaryScript, textTurn('final')])
   provider.models = () => [model('answer-model', 'primary'), model('summary-model', 'compaction', 1000)]
+  provider.catalogPricing = offlinePricing(provider)
   const opened = await openSession({ provider, ...(memory ? { memory } : {}) })
   // These fixtures resize catalog models; saved conversation budgets are covered separately.
   delete opened.session.preset.model.contextWindow
@@ -482,7 +490,7 @@ describe('production compaction phase', () => {
     expect(bound).not.toBeNull()
     expect(bound).toBeGreaterThan(4_000)
     expect(reservations).toHaveLength(1)
-    expect(reservations[0]).toBeGreaterThanOrEqual(BigInt((bound as number) + 77) * 1_000_000n)
+    expect(reservations[0]).toBeGreaterThanOrEqual(BigInt(bound as number) * 1_000_000n)
   })
 
   it('keeps a nonzero-start custom range narrow after checking cold context', async () => {

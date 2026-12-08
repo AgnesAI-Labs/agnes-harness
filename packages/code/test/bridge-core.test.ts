@@ -1,6 +1,15 @@
 import { toolDescribeTool, toolSearchTool } from '@agnes/base'
 import { presetDefaults, ToolRegistry } from '@agnes/core'
-import { actor, fakeProvider, fakeSeams, openSession, textTurn, toolTurn } from '@agnes/core/testkit'
+import {
+  actor,
+  fakeProvider,
+  fakeSeams,
+  offlineBounds,
+  openSession,
+  testModelRecord,
+  textTurn,
+  toolTurn,
+} from '@agnes/core/testkit'
 import type { ToolContext } from '@agnes/extension-api'
 import { Type } from '@sinclair/typebox'
 import { expect, it, vi } from 'vitest'
@@ -206,7 +215,8 @@ it('binds code-mode reentry to the offered Base discovery result and the live MC
   const { session, close } = await layeredSession({
     registry,
     provider: {
-      models: fake.models,
+      models: () => [testModelRecord({ contextWindow: 128000 })],
+      localBounds: offlineBounds,
       physicalSendGate: true,
       async *infer(req, opts) {
         const check = await opts.beforePhysicalSend!({
@@ -343,7 +353,8 @@ it.each(['inline', 'resumed'] as const)(
         },
       }),
       provider: {
-        models: fake.models,
+        models: () => [testModelRecord({ contextWindow: 128000 })],
+        localBounds: offlineBounds,
         physicalSendGate: true,
         async *infer(req, opts) {
           const check = await opts.beforePhysicalSend!({

@@ -8,11 +8,15 @@ import type { CostLedger, TokenCounts } from '@agnes/core-ledger/reduce/shapes'
 import type { HookPayloadMap, HookReturnMap } from '@agnes/extension-api'
 import type { Billing, InferenceEvent, ThinkingLevel } from '@agnes/protocol'
 import { childReceiptNarrative } from '../../child/receipts.js'
-import { reserveTreeBudgetHandle, settleTreeSpendHandle } from '../../child/runtime-budget.js'
+import {
+  reserveTreeBudgetHandle,
+  summaryQuote,
+  type TreeReservationHandle,
+} from '../../child/runtime-budget.js'
 import {
   type PaidBinding,
   reservePaidAttempt,
-  SummaryEvidence,
+  type SummaryEvidence,
 } from '../../orchestrator/context-paid-attempt.js'
 import { freezeContextHistory } from '../../request/context-history.js'
 import { bindWire } from '../../request/context-send.js'
@@ -24,6 +28,7 @@ import { calibrationRouteFingerprint, quoteBudget } from '../../step/calibrate.j
 import { resolvedModelRecord } from '../../step/model-tools.js'
 import type { SessionImpl, TurnEndReason } from '../../step/session.js'
 import { checkProjectionHooks, countStructuredWire, inferenceAssembly } from './compaction-projection.js'
+import { recordSummaryUsage, summaryEvidence } from './compaction-receipt.js'
 import { contextWindowFor } from './gate.js'
 import {
   assembleRequestPrefix,
@@ -518,17 +523,18 @@ function physicalPermission(
   segment: SummarySegment,
   effectId: string,
   evidence: SummaryEvidence,
-  allowed: () => boolean,
+  allowed: (attempt: Parameters<SummaryEvidence['dispatched']>[0]) => boolean,
+  tree: TreeReservationHandle | undefined,
   refuse: (error: unknown) => void,
 ) {
   return async (attempt: Parameters<SummaryEvidence['dispatched']>[0]) => {
     const check = () => {
-      if (!allowed()) throw new CoreError('E_BUDGET', 'summary spending authority changed')
+      if (!allowed(attempt)) throw new CoreError('E_BUDGET', 'summary spending authority changed')
       if (segment.issued) s.contextWriter.assertCurrent(segment.issued.plan.ticket)
     }
     try {
       check()
-      const release = await reservePaidAttempt(s, effectId, segment.paid!, attempt, check)
+      const release = await reservePaidAttempt(s, effectId, segment.paid!, attempt, check, tree)
       evidence.dispatched(attempt, release)
       segment.issued?.attemptIds.push(attempt.attemptId)
       check()
@@ -563,7 +569,16 @@ async function summarize(
     tokensEstimate: inputTokens + plan.maxTokens,
     model: target.model,
   })
-  const { allowed: spendAllowed, ended } = await summarySpendPermission(s, projected.credits)
+  const pricing = s.d.provider.catalogPricing?.(target.route, target.model)
+  let quote = projected.credits
+  if (segment.paid && (pricing || s.turnBudgetCap() !== null)) {
+    try {
+      quote = Math.max(quote, summaryQuote(s, target, inputTokens, plan.maxTokens))
+    } catch {
+      return refuseSpend(s, segment)
+    }
+  }
+  const { allowed: spendAllowed, ended } = await summarySpendPermission(s, quote)
   if (!spendAllowed()) return refuseSpend(s, segment, ended)
   const effect = s.effects.start({ kind: 'compaction', replay: 'never', slot: 'compaction' })
   const op = s.op()
@@ -571,7 +586,16 @@ async function summarize(
   const intent = segment.paid
     ? [
         effect.intent,
-        s.ev('x/core/compaction-intent', { ...segment.paid, effectId: effect.effectId }, { ignorable: true }),
+        s.ev(
+          'x/core/compaction-intent',
+          {
+            ...segment.paid,
+            effectId: effect.effectId,
+            ticketId: ticketId(segment.issued!.plan.ticket),
+            requestHash: wire.derivedHash,
+          },
+          { ignorable: true },
+        ),
       ]
     : [effect.intent]
   await s.transition(intent, (current) => {
@@ -596,7 +620,8 @@ async function summarize(
       effectId: effect.effectId,
       requestHash: sha256Hex(canonicalJson(wire)),
     },
-    inputTokens + plan.maxTokens,
+    inputTokens,
+    { maxOutputTokens: plan.maxTokens },
   )
   if (tree.status === 'blocked' || tree.status === 'terminal') {
     await s.append([effect.settle('error')])
@@ -610,7 +635,9 @@ async function summarize(
     await s.append([effect.settle('aborted')])
     return { text: '', tokens: zeroTokens(), creditSource: 'estimated', failed: true, failure: 'cancelled' }
   }
-  const evidence = segment.paid ? new SummaryEvidence() : undefined
+  const issued = segment.issued
+  const evidence = summaryEvidence(s, issued, effect.effectId)
+
   const reasons: string[] = []
   let toolCall = false,
     deviation = false
@@ -635,7 +662,14 @@ async function summarize(
               segment,
               effect.effectId,
               evidence,
-              spendAllowed,
+              (attempt) =>
+                spendAllowed() &&
+                ((s.turnBudgetCap() === null && tree.status !== 'reserved') ||
+                  (!!pricing &&
+                    canonicalJson(attempt.pricing ?? null) === canonicalJson(pricing) &&
+                    canonicalJson(s.d.provider.catalogPricing?.(target.route, target.model) ?? null) ===
+                      canonicalJson(pricing))),
+              tree.status === 'reserved' ? tree.handle : undefined,
               (error) => {
                 const budget = error instanceof CoreError && error.code === 'E_BUDGET'
                 fail(
@@ -702,49 +736,21 @@ async function summarize(
   }
   if (signal.aborted) failure = 'cancelled'
   else if (text.length === 0) fail('permanent', 'summary was empty')
-  const tokens = usage?.tokens ?? {
-    input: 0,
-    output: estimateTokens(text),
-    cacheRead: 0,
-    cacheWrite: 0,
-  }
-  const spend: CostLedger = {
-    purpose: 'compaction',
-    effectId: effect.effectId,
-    model: target.model,
-    tokens,
-    creditSource: usage?.creditSource ?? 'estimated',
-    ...(usage?.credits === undefined ? {} : { credits: usage.credits }),
-    ...(usage?.billing ? { billing: usage.billing } : {}),
-    ...(signal.aborted ? { interrupted: true } : {}),
-  }
-  const recorded = await s.d.runtime.billingRecord({
-    ...spend,
-    sessionKey: s.key,
-    lane: s.lane,
-    turn: op.meta.turn,
-    step: op.step,
-  })
-  if (!recorded && s.turn) s.turn.ledgerFailed = true
-  const receipt = await s.append([
-    s.ev('cost/ledger', spend),
-    effect.settle(signal.aborted ? 'aborted' : failure ? 'error' : 'ok'),
-    ...(recorded && evidence ? evidence.reconciliation(s, effect.effectId) : []),
-  ])
-  if (tree.status === 'reserved')
-    await settleTreeSpendHandle(
-      s,
-      tree.handle,
-      usage?.credits,
-      receipt.firstSeq,
-      usage?.credits === undefined ? 'unknown' : (usage.creditSource ?? 'estimated'),
-    )
+  const spend = await recordSummaryUsage(
+    s,
+    effect,
+    tree,
+    evidence,
+    usage,
+    text,
+    target.model,
+    { turn: op.meta.turn, step: op.step },
+    signal,
+    failure,
+  )
   return {
     text,
-    tokens,
-    ...(usage?.credits !== undefined ? { credits: usage.credits } : {}),
-    creditSource: usage?.creditSource ?? 'estimated',
-    ...(usage?.billing ? { billing: usage.billing } : {}),
+    ...spend,
     failed: failure !== undefined,
     ...(failure ? { failure } : {}),
     ...(cause ? { cause } : {}),

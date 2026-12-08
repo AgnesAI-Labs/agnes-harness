@@ -14,6 +14,7 @@ import type { SessionImpl, TurnMemory } from '../step/session.js'
 import type { ContextHistory } from './context-history.js'
 import { preparedHistory } from './context-send.js'
 import type { DeriveOutput } from './derive.js'
+import { checkRequestBytes, inputBound } from './model-limits.js'
 
 const expected = new WeakMap<TurnMemory, { step: number; trigger: number }>()
 
@@ -80,7 +81,7 @@ export async function verifyProjectedPrimary(
   if (history && s.surface().some((n) => n.kind === 'summary' && n.seq > history.cut))
     throw new CoreError('E_BUDGET', 'replacement committed after primary preparation')
   const pending = pendingReplacement(history)
-  if (!original && !pending) return
+  if (!original && !pending && (!pins || pins.summary === 'legacy')) return
   const fail = (): never => {
     throw new CoreError('E_BUDGET', 'final primary request lacks a valid compaction window proof')
   }
@@ -90,11 +91,15 @@ export async function verifyProjectedPrimary(
   const record = resolvedModelRecord(s.d.provider, wire)
   const output = wire.sampling?.maxTokens ?? record?.maxTokens
   if (
+    !record ||
+    !Number.isSafeInteger(record.contextWindow) ||
     !output ||
-    output > (record?.maxTokens ?? Infinity) ||
-    record?.inputLimits?.maxRequestBytes !== undefined
+    !Number.isSafeInteger(output) ||
+    output <= 0 ||
+    output > record.maxTokens
   )
     return fail()
+  checkRequestBytes(s.d.provider, wire, record)
   const stamp = projectionStamp(wire)
   const surface = s.surface()
   const committedNote = (n: (typeof surface)[number], i: number) => {
@@ -106,7 +111,8 @@ export async function verifyProjectedPrimary(
       canonicalJson(note.data) === canonicalJson(n.event.data)
     )
   }
-  if (history && !surface.filter((n) => n.seq > history.cut).every(committedNote)) return fail()
+  if ((pending || original) && history && !surface.filter((n) => n.seq > history.cut).every(committedNote))
+    return fail()
   const sameBasis =
     proof &&
     proof.trigger === op?.meta.triggerSeq &&
@@ -116,7 +122,13 @@ export async function verifyProjectedPrimary(
     proof.surfaceStamp === projectionSurfaceStamp(surface, pending?.seq)
   const room = () => {
     const window = Math.min(contextWindowFor(s, wire.route, wire.model), record?.contextWindow ?? Infinity)
-    return window - Math.max(output, proof?.reserve ?? 0, compactionSettingsFor(s, window).reserveTokens)
+    if (!Number.isSafeInteger(window) || window <= 0) return fail()
+    return (
+      window -
+      (pending || original
+        ? Math.max(output, proof?.reserve ?? 0, compactionSettingsFor(s, window).reserveTokens)
+        : output)
+    )
   }
   const count =
     prior?.kind === 'counted' &&
@@ -124,17 +136,19 @@ export async function verifyProjectedPrimary(
     prior.wireStamp === calibrationFingerprint(s, wire)
       ? prior
       : await attemptProviderCount(s, wire, 0, s.ac.signal, false)
+  const tokens = inputBound(s.d.provider, wire, count.kind === 'counted' ? count.count.tokens : undefined)
   if (
-    count.kind !== 'counted' ||
-    !count.count.modelSnapshot ||
-    count.count.tokens <= 0 ||
-    (proof && proof.modelSnapshot !== count.count.modelSnapshot) ||
-    (sameBasis && (proof.input !== count.count.tokens || proof.output !== output))
+    tokens === undefined ||
+    ((original || pending) &&
+      (count.kind !== 'counted' || count.count.tokens <= 0 || !count.count.modelSnapshot)) ||
+    (proof && (count.kind !== 'counted' || proof.modelSnapshot !== count.count.modelSnapshot)) ||
+    (sameBasis && (proof.input !== tokens || proof.output !== output))
   )
     return fail()
   const check = () => {
     const latest = s.surface()
     if (
+      (pending || original) &&
       latest !== surface &&
       (latest.length < surface.length || !latest.slice(surface.length).every(committedNote))
     )
@@ -143,7 +157,7 @@ export async function verifyProjectedPrimary(
       s.d.surface.replaceGeneration !== generation ||
       calibrationRouteFingerprint(s, wire) !== route ||
       s.op()?.meta.triggerSeq !== op?.meta.triggerSeq ||
-      count.count.tokens > room()
+      tokens > room()
     )
       fail()
   }

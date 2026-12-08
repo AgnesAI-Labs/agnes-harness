@@ -11,6 +11,7 @@ import { defaultIds } from '@agnes/core-common/ids'
 import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
 import { createContextAppendAuthority } from '@agnes/core-ledger'
 import { createSqliteStorage } from '@agnes/host-infrastructure/adapters/storage-sqlite'
+import { modelRuntime } from '@agnes/host-providers/assemble/model-runtime'
 import type { CountResult, ModelRecord, Provider, RequestBody, TokenCounts } from '@agnes/protocol'
 import { afterEach, expect, vi } from 'vitest'
 import { issuePhysicalAdmission } from '../src/execution/turn/compaction-admission.js'
@@ -187,6 +188,7 @@ type FixtureOptions = {
   repeatOverflow?: boolean
   delegate?: boolean
   ancestorCap?: bigint
+  primaryModel?: Partial<ModelRecord>
   omitSideWindow?: boolean
   sideModel?: Partial<ModelRecord>
   material?: string
@@ -203,6 +205,7 @@ type FixtureOptions = {
   tool?: boolean
   seed?: number
   holdDrain?: boolean
+  lateTerminal?: (options: Parameters<Provider['infer']>[1], attemptId: string) => void
   beforeSideFetch?: (model: ModelRecord) => void
 }
 
@@ -255,7 +258,6 @@ function fixtureTransport(opts: FixtureOptions) {
         }
   })
   const side = { ...sideRecord, ...opts.sideModel }
-  if (opts.omitSideWindow) Reflect.deleteProperty(side, 'contextWindow')
   const provider: Provider = {
     count,
     localBounds(wire) {
@@ -274,7 +276,7 @@ function fixtureTransport(opts: FixtureOptions) {
       )
     },
     physicalSendGate: true,
-    models: () => [record(opts.repeatOverflow ? { contextWindow: 128000 } : {}), side],
+    models: () => [record(opts.primaryModel ?? (opts.repeatOverflow ? { contextWindow: 128000 } : {})), side],
     async *infer(wire, options) {
       const model = provider.models().find((m) => m.route === wire.route && m.id === wire.model)!
       const side = wire.route === SIDE.route
@@ -308,17 +310,19 @@ function fixtureTransport(opts: FixtureOptions) {
       if (side) {
         started.release()
         await reply.promise
-        options.observeTerminal?.({
-          attemptId,
-          provider: 'fixture',
-          account: 'fixture',
-          inputTotal: opts.tokens ? opts.tokens.input + opts.tokens.cacheRead + opts.tokens.cacheWrite : 10,
-          output: opts.tokens?.output ?? 5,
-          ...(!opts.omitRawBuckets
-            ? { buckets: opts.tokens ?? { input: 10, output: 5, cacheRead: 0, cacheWrite: 0 } }
-            : {}),
-          finishReasons: [opts.failure ? 'length' : 'stop'],
-        })
+        if (opts.lateTerminal) opts.lateTerminal(options, attemptId)
+        else
+          options.observeTerminal?.({
+            attemptId,
+            provider: 'fixture',
+            account: 'fixture',
+            inputTotal: opts.tokens ? opts.tokens.input + opts.tokens.cacheRead + opts.tokens.cacheWrite : 10,
+            output: opts.tokens?.output ?? 5,
+            ...(!opts.omitRawBuckets
+              ? { buckets: opts.tokens ?? { input: 10, output: 5, cacheRead: 0, cacheWrite: 0 } }
+              : {}),
+            finishReasons: [opts.failure ? 'length' : 'stop'],
+          })
       }
       if (!side && wire.kind !== 'summary') primary++
       if (
@@ -499,9 +503,20 @@ export async function fixture(opts: FixtureOptions = {}) {
     if (opts.busy) throw Object.assign(new Error('skipped-busy'), { code: 'skipped-busy' })
     return Object.assign(() => {}, { drained: physical.promise })
   }, {})
+  const runtime = modelRuntime(
+    {
+      provider,
+      contractForModel: () => ({ contract_id: null, parser_version: '1' }),
+      dispose: async () => {},
+    },
+    (error) => {
+      throw error
+    },
+  )
+  cleanup.push(() => runtime.dispose())
   const open = () =>
     openSession({
-      provider,
+      provider: runtime.provider,
       registry,
       writerRunId: 'fixed-run',
       clock,
@@ -549,6 +564,8 @@ export async function fixture(opts: FixtureOptions = {}) {
     await s.enqueue('next-turn', prompt(material))
     expect((await run(s)).reason).toBe('completed')
   }
+  if (opts.omitSideWindow)
+    Reflect.deleteProperty(provider.models().find((r) => r.route === SIDE.route)!, 'contextWindow')
   await s.enqueue('next-turn', { ...prompt('latest instruction'), commandId: 'latest' })
   expect(await s.acceptInput()).toBe(true)
   const policy = backgroundCompaction(s)
@@ -560,6 +577,7 @@ export async function fixture(opts: FixtureOptions = {}) {
   }
   const summaries = () => s.scan({ type: 'x/core/context-summary', limit: 20 })
   return {
+    dir,
     s,
     open,
     storage,

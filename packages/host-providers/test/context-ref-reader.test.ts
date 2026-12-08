@@ -522,6 +522,32 @@ it.each(['cold', 'warm'])(
   },
 )
 
+it.each(['audit', 'search'] as const)(
+  'stops physical %s verification between pages on cancellation',
+  async (purpose) => {
+    const dir = mkdtempSync(join(tmpdir(), 'agh-prefix-cancel-'))
+    const f = await fixture(dir)
+    try {
+      await f.log.fullVerified()
+      const ac = new AbortController()
+      const scan = f.storage.scanIntegrity.bind(f.storage)
+      let pages = 0
+      vi.spyOn(f.storage, 'scanIntegrity').mockImplementation(async (key, q) => {
+        const rows = await scan(key, { ...q, limit: 1 })
+        if (++pages === 2) ac.abort()
+        return rows
+      })
+      await expect(resolveContextHistoryView(f.bound, dir, purpose, ac.signal)).rejects.toThrow()
+      expect(pages).toBe(2)
+      expect((await resolveContextHistoryView(f.bound, dir, purpose)).current()).toBe(true)
+      expect(pages).toBeGreaterThan(2)
+    } finally {
+      vi.restoreAllMocks()
+      await f.close()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  },
+)
 it('meters concurrent cursor retries against one physical budget and reauthorizes a depleted cursor before decoding', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'agh-ref-budget-'))
   const f = await fixture(dir, [], 'x'.repeat(6 * 1024 ** 2), [], 'retention'.repeat(32768))

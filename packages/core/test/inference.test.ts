@@ -2070,6 +2070,11 @@ describe('the request precedes what it produced (C-24)', () => {
       ])
       const preset = presetDefaults()
       preset.treeBudgetCredits = 10
+      const { offlineBounds, offlinePricing } = await import('./helpers/fake-provider.js')
+      const { record: budgetModel } = await import('./helpers/side-call-session.js')
+      provider.models = () => [budgetModel()]
+      provider.localBounds = offlineBounds
+      provider.catalogPricing = offlinePricing(provider)
       const { session, log, storage } = await openSession({
         provider,
         preset,

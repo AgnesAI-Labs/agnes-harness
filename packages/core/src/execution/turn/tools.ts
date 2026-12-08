@@ -18,6 +18,7 @@ import type { Actor, ExecutionDomain, JsonValue, ResolvedToolCallPolicy } from '
 import { automaticPermissionDecision } from '@agnes/protocol'
 import { dispatchChildEffect } from '../../child/non-interruptible-receipt.js'
 import { hardBlockedCall } from '../../command-table/floor.js'
+import { bindDelivery, inheritDelivery } from '../../loop/delivery.js'
 import { dispatchLoopEvent } from '../../loop/events.js'
 import { type ScopedSideCallPort, toolSideCallPort } from '../../loop/scoped-side-call.js'
 import { onToolSettled } from '../../refinement/triggers.js'
@@ -1476,6 +1477,7 @@ export async function approveAndExecute(
     } else {
       result = observation.result
     }
+    if (history && s.d.log.contextIdentity) bindDelivery(result, () => history.checkReplayRead(history.deps))
     const verdict = await s.d.runtime.verify('tool', await toolVerifyInput(s, call, true), ac.signal)
     // A transform hook: an extension may override the result surfaced to the ledger and to the
     // model, the same `accept`-callback waterfall `context`/`before_request` already use. Verified
@@ -1582,7 +1584,7 @@ export async function approveAndExecute(
       await fence.markUncertainEffectsVerified(s, call.toolUseId, fenceCall)
     if (!settlement.deferred) onToolSettled(s, call.name, recordedResult, cancelled ? 'CANCELLED' : undefined)
     return {
-      result: recordedResult,
+      result: inheritDelivery(recordedResult, result),
       ...(await parkOutcome(s, nestedParks, updateCall)),
       ...(settlement.deferred ? { deferred: { jobId: settlement.deferred, toolUseId: call.toolUseId } } : {}),
     }

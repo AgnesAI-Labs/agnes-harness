@@ -8,7 +8,12 @@ import type { ToolResult } from '@agnes/extension-api'
 import { type JsonValue, minimumContextBudget, type ThinkingLevel } from '@agnes/protocol'
 import { invocationHeader } from '../execution/turn/request-offer.js'
 import { modelCapabilityUnavailable } from '../execution/turn/tool-availability.js'
-import { admitToolFrames, resultBudgetEvent } from '../execution/turn/tool-result-records.js'
+import {
+  admitToolFrames,
+  discardUncommittedFrames,
+  resultBudgetEvent,
+} from '../execution/turn/tool-result-records.js'
+import { checkDelivery } from '../loop/delivery.js'
 import { type ResolvedToolPolicyEnvelope, resolveValidatedToolCallPolicy } from '../registry/tool-policy.js'
 import { usesLayeredAssembly } from '../request/context-layers.js'
 import { assertThinking } from '../request/derive.js'
@@ -68,20 +73,35 @@ export async function invokeTool(
     o.onPark?.(resultBudgetEvent(s, [call]), toolUseId)
     throw new CoreError('E_BUDGET', 'Tool result frame exceeds remaining budget', { reason: 'budget' })
   }
-  const seqs = await s.transition(toolCallRows(s, call, o), (cur, argsSeq) => {
-    if (cur?.phase.kind !== 'tools')
-      throw new CoreError('E_RELATION', 'nested tool call lost its tools phase')
-    return withPhase(cur, {
-      ...cur.phase,
-      batch: { ...cur.phase.batch, calls: [...cur.phase.batch.calls, plannedCallState(call, argsSeq, o)] },
+  const rows = toolCallRows(s, call, o)
+  if (o.claim) rows.push(o.claim.event)
+  const seqs = await s
+    .transition(
+      rows,
+      (cur, argsSeq) => {
+        if (cur?.phase.kind !== 'tools')
+          throw new CoreError('E_RELATION', 'nested tool call lost its tools phase')
+        return withPhase(cur, {
+          ...cur.phase,
+          batch: {
+            ...cur.phase.batch,
+            calls: [...cur.phase.batch.calls, plannedCallState(call, argsSeq, o)],
+          },
+        })
+      },
+      o.claim ? { beforeCommit: o.claim.beforeCommit } : {},
+    )
+    .catch((error) => {
+      discardUncommittedFrames(s, [toolUseId])
+      throw error
     })
-  })
   const argsSeq = seqs[0]
   if (argsSeq === undefined) throw new CoreError('E_RELATION', 'nested tool call commit returned no sequence')
   return runPlannedTool(s, { toolUseId, name, args, ordinal, argsSeq, ...policy }, o)
 }
 
-type InvokeOptions = {
+export type InvokeOptions = {
+  claim?: { event: EventInput; beforeCommit(): Promise<void> }
   source?: import('../execution/turn/request-offer.js').LoopCallSource | undefined
   signal?: AbortSignal
   depth: number
@@ -169,7 +189,11 @@ export function toolCallRows(
       ? [
           s.ev(
             'x/core/loop-effect',
-            { invocationId: o.invocationId, toolUseId, ...(o.source ? { readDeps: o.source.deps } : {}) },
+            {
+              invocationId: o.invocationId,
+              toolUseId,
+              ...(o.source ? { readDeps: o.source.deps, authEpoch: o.source.authEpoch } : {}),
+            },
             { ignorable: true },
           ),
         ]
@@ -261,6 +285,7 @@ export async function runPlannedTool(
     o.onPark?.(park, parked)
     throw Object.assign(new Error('PARKED'), { code: 'PARKED' })
   }
+  if (o.depth > 0) checkDelivery(result)
   return result
 }
 

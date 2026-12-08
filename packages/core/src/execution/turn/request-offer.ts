@@ -60,7 +60,8 @@ export function inheritOffer<T extends object>(
   return options
 }
 export type LoopCallSource = {
-  headerSeq: number
+  headerSeq?: number
+  authEpoch?: string
   deps: readonly import('@agnes/core-common/context-pipeline').AuthDep[]
 }
 export function invocationHeader(

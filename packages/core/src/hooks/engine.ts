@@ -120,6 +120,7 @@ export class HookEngine {
     readPayload: () => HookPayloadMap[E],
     context: DispatchContext,
     options: {
+      checkDelivery?: () => void
       snapshot?: HookSnapshot
       accept?: (value: HookReturnMap[E], source: string) => void
       terminal?: (value: HookReturnMap[E]) => boolean
@@ -171,6 +172,7 @@ export class HookEngine {
             })
             const handler = registration.handler as HookHandler<E>
             const invoke = async () => {
+              options.checkDelivery?.()
               const value = await handler(payload, handlerContext)
               signal.throwIfAborted()
               return value === (HOOK_UNHANDLED as unknown)

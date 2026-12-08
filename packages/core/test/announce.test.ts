@@ -181,7 +181,12 @@ describe('announced tool calls', () => {
     const announced = seen.filter(({ tx }) => types(tx).includes('assistant/message'))
     expect(announced).toHaveLength(1)
     const { tx, receipt } = announced[0]!
-    expect(types(tx)).toEqual(['assistant/message', 'tool/call', 'x/core/loop-effect'])
+    expect(types(tx)).toEqual([
+      'assistant/message',
+      'tool/call',
+      'x/core/loop-effect',
+      'x/core/loop-invocation',
+    ])
     const [assistant, call, link] = tx.events
     expect(assistant).toMatchObject({ origin: 'model', data: { content: [], stopReason: 'tool_use' } })
     expect(dataOf(assistant!)).not.toHaveProperty('requestSeq')
@@ -189,7 +194,7 @@ describe('announced tool calls', () => {
     const toolUseId = dataOf(call!).toolUseId as string
     expect(link?.data).toEqual({ invocationId: 'pass', toolUseId })
     const assistantSeq = receipt.firstSeq
-    expect(receipt.seqs).toEqual([assistantSeq, assistantSeq + 1, assistantSeq + 2])
+    expect(receipt.seqs).toEqual([assistantSeq, assistantSeq + 1, assistantSeq + 2, assistantSeq + 3])
     expect(tx.opState?.data).toMatchObject({
       latestAssistantSeq: assistantSeq,
       phase: {
@@ -322,6 +327,9 @@ describe('announced tool calls', () => {
       'x/core/loop-effect',
       'tool/call',
       'x/core/loop-effect',
+      'x/core/loop-invocation',
+      'x/core/loop-invocation',
+      'x/core/loop-invocation',
     ])
     const assistantSeq = receipt.firstSeq
     const calls = (await session.scan({ type: 'tool/call', limit: 20 })).map((row) => ({
@@ -1534,7 +1542,7 @@ describe('without announce', () => {
     // Ledger includes request composition and the atomic turn wait summary.
     // Keep full byte equivalence across all omitted forms and input-ordered results.
     expect(sha256Hex(canonicalJson(omitted as never))).toBe(
-      '2da85d24f6c1f98b727573515504a65dfaff6100a84f5633639b221055328c85',
+      'fd29549cd29a4cae17a9a97f0bf961f2c49be6a1ea749ff87aa93b80c703b0c1',
     )
     expect(await ledger(undefined)).toEqual(omitted)
     expect(await ledger({})).toEqual(omitted)

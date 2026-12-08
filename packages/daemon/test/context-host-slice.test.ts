@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto'
-import { mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, realpathSync, renameSync, rmSync, watch, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -29,7 +29,7 @@ import { createTestHost } from '@agnes/host/testkit'
 import { collectContextSpills } from '@agnes/host-artifacts'
 import { type Provider, sessionArtifactRoots, sha256Hex } from '@agnes/protocol'
 import { HostedSessions, SharedSessionChannel } from '@agnes/worker-runtime'
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 import { composeDefaultProductionProjectedArtifactRead } from '../src/supervisor/artifact-read.js'
 import { createHistoryAuditResolver } from '../src/supervisor/assembly-client-services.js'
 import { connectContextProjection } from '../src/supervisor/context-spill-projection.js'
@@ -76,10 +76,10 @@ function fixture(historyTools = false) {
   const provider: Provider = {
     models: () => [
       {
-        id: 'm',
-        name: 'm',
+        id: 'm1',
+        name: 'm1',
         api: 'openai-completions',
-        route: 'default',
+        route: 'gw',
         baseUrl: 'https://fixture.invalid',
         reasoning: false,
         input: ['text'],
@@ -762,6 +762,31 @@ it('pages the bundled history tool across calls and Host reopen and audits its a
     expect(await search(1)).toMatchObject({
       result: { items: [expect.objectContaining({ sessionId: key })] },
     })
+    const controller = new AbortController()
+    const sample = watch(f.root, { persistent: false }, () => {})
+    sample.close()
+    const closeWatch = vi.spyOn(Object.getPrototypeOf(sample) as typeof sample, 'close')
+    const closeDb = vi.spyOn(DatabaseSync.prototype, 'close')
+    const read = f.storage.scanIntegrity.bind(f.storage)
+    let pages = 0
+    const shortPages = vi.spyOn(f.storage, 'scanIntegrity').mockImplementation(async (key, q) => {
+      const page = await read(key, { ...q, limit: 1 })
+      if (++pages === 2) controller.abort()
+      return page
+    })
+    try {
+      const resolve = createHistoryAuditResolver(f.root, f.storage, f.owners, { sessionPath: f.sessionPath })
+      await expect(
+        resolve({ conn: endpoint.conn, clock: Date.now, signal: controller.signal }),
+      ).rejects.toThrow()
+      expect(pages).toBe(2)
+      expect(closeWatch).toHaveBeenCalled()
+      expect(closeDb).toHaveBeenCalled()
+    } finally {
+      shortPages.mockRestore()
+      closeWatch.mockRestore()
+      closeDb.mockRestore()
+    }
     // The directory asks for workspaces after the RPC has acquired its live audit view.
     revokeDuringQuery = true
     expect(await search(2)).toHaveProperty('error.data.code', 'CAPABILITY_DENIED')

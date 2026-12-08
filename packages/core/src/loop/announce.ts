@@ -4,7 +4,11 @@ import { scanAll } from '@agnes/core-ledger/log/scan-pages'
 import type { LoopToolCall, LoopToolCallOptions, ToolResult } from '@agnes/extension-api'
 import type { JsonValue } from '@agnes/protocol'
 import { setCallsCompleted } from '../execution/turn/resume.js'
-import { admitToolFrames, resultBudgetEvent } from '../execution/turn/tool-result-records.js'
+import {
+  admitToolFrames,
+  discardUncommittedFrames,
+  resultBudgetEvent,
+} from '../execution/turn/tool-result-records.js'
 import type { PlannedCall } from '../execution/turn/tools.js'
 import { notStartedResults } from '../execution/turn/unknown-outcome.js'
 import {
@@ -284,9 +288,7 @@ async function announceNew(
   const sources = await Promise.all(calls.map((call) => deps.invocations.source(call, chooseFrom)))
   await deps.prepareTools(signal)
   assertQuiet(s, s.op())
-  for (const call of calls)
-    if ((await deps.invocations.claim(call.invocationId, receiptInput(call))) !== undefined)
-      throw new CoreError('E_RELATION', 'Announced invocation was recorded concurrently')
+  const claims = calls.map((call) => deps.invocations.admission(call.invocationId, receiptInput(call)))
   const t = s.turn
   if (!t) throw new CoreError('E_RELATION', 'Announced tool calls lost their turn')
   const plans = calls.map((call, i) => {
@@ -323,19 +325,28 @@ async function announceNew(
     rows.push(...toolCallRows(s, plan, { depth: 0, invocationId: plan.invocationId, source: sources[i] }))
     return at
   })
+  rows.push(...claims.map((claim) => claim.event))
   const at = (assistantSeq: Seq, i: number) => (assistantSeq + (offsets[i] ?? 0)) as Seq
   // Marked as running before they are planned, so no step close answers them as stranded.
   const ids = plans.map((plan) => plan.toolUseId)
   running.mark(ids)
   try {
-    const [assistantSeq] = await s.transition(rows, (cur, seq) => {
-      const calls = plans.map((plan, i) => plannedCallState(plan, at(seq, i), { depth: 0 }))
-      return withPhase(
-        assertQuiet(s, cur),
-        { kind: 'tools', batch: { assistantSeq: seq, calls } },
-        { latestAssistantSeq: seq },
-      )
-    })
+    const [assistantSeq] = await s.transition(
+      rows,
+      (cur, seq) => {
+        const calls = plans.map((plan, i) => plannedCallState(plan, at(seq, i), { depth: 0 }))
+        return withPhase(
+          assertQuiet(s, cur),
+          { kind: 'tools', batch: { assistantSeq: seq, calls } },
+          { latestAssistantSeq: seq },
+        )
+      },
+      {
+        beforeCommit: async () => {
+          for (const claim of claims) await claim.beforeCommit()
+        },
+      },
+    )
     if (assistantSeq === undefined)
       throw new CoreError('E_RELATION', 'Announced call commit returned no sequence')
     const planned = plans.map(({ policy, invocationId, ...plan }, i) => ({
@@ -345,6 +356,7 @@ async function announceNew(
     }))
     return await runPlanned(s, deps, planned, signal, single)
   } finally {
+    discardUncommittedFrames(s, ids)
     running.unmark(ids)
   }
 }

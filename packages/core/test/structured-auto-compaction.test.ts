@@ -14,6 +14,7 @@ import { CoreError } from '@agnes/core-common/types'
 import { platformFacts } from '@agnes/core-effects/effects/platform-facts'
 import { type ContextApproval, createContextAppendAuthority } from '@agnes/core-ledger'
 import type { CompactionInput } from '@agnes/extension-api'
+import { contextTransportQuota } from '@agnes/host/testkit/context-quota'
 import { createSqliteStorage } from '@agnes/host-infrastructure/adapters/storage-sqlite'
 import type { Provider } from '@agnes/protocol'
 import type { ContextRefBatchData } from '@agnes/protocol/gen/context-pipeline'
@@ -24,16 +25,18 @@ import { classifySource } from '../src/execution/turn/summary-origin.js'
 import { HookEngine } from '../src/hooks/engine.js'
 import { SessionHookPort } from '../src/hooks/port.js'
 import { backgroundCompaction } from '../src/loop/background-compaction.js'
+import { recoverSummaryReceipts } from '../src/loop/late-receipt.js'
 import { namespacedInvocationId } from '../src/loop/scoped-side-call.js'
 import { sideCallRequests } from '../src/loop/side-call-request.js'
 import { createSideCallEffectPort } from '../src/orchestrator/side-call-effect-port.js'
 import { executeSideCall } from '../src/orchestrator/side-call-executor.js'
 import { ToolRegistry } from '../src/registry/tools.js'
 import { freezeContextHistory } from '../src/request/context-history.js'
+import { checkRequestBytes } from '../src/request/model-limits.js'
 import { projectionStamp } from '../src/request/projected-primary.js'
 import { structuredBlocks } from '../src/request/structured-history.js'
 import { CompactionRunner } from '../src/step/compaction.js'
-import { fakeProvider, textTurn, toolTurn } from './helpers/fake-provider.js'
+import { fakeProvider, offlineBounds, offlinePricing, textTurn, toolTurn } from './helpers/fake-provider.js'
 import { fakeSeams } from './helpers/fake-seams.js'
 import { actor, openSession, readTool, writeTool } from './helpers/open-session.js'
 import { record, SIDE, sideRecord } from './helpers/side-call-session.js'
@@ -86,6 +89,9 @@ async function setup(
     output?: string
     summaryError?: () => void
     terminal?: string
+    gateway?: boolean
+    captureSummary?: (deliver: (buckets: import('@agnes/protocol').TokenCounts) => void) => void
+    rawSummary?: { inputTotal: number; output: number; buckets?: import('@agnes/protocol').TokenCounts }
     previousInput?: number
     rejected?: boolean
     response?: string
@@ -115,7 +121,7 @@ async function setup(
   const requests: Parameters<Provider['infer']>[0][] = []
   let toolCalled = false
   const provider: Provider = {
-    models: fake.models,
+    models: () => [record({ contextWindow: 128000 })],
     async count(wire, opts) {
       const reading = options.count
         ? await options.count(wire, opts)
@@ -176,6 +182,18 @@ async function setup(
             : fake
       if (!summary) toolCalled = true
       for await (const e of scripted.infer(wire, opts)) {
+        if (e.type === 'done' && summary)
+          options.captureSummary?.((buckets) =>
+            opts.observeTerminal?.({
+              attemptId,
+              provider: 'fixture',
+              account: 'isolated',
+              finishReasons: ['stop'],
+              inputTotal: 1000,
+              output: 100,
+              buckets,
+            }),
+          )
         if (e.type === 'done')
           opts.observeTerminal?.({
             attemptId,
@@ -183,12 +201,20 @@ async function setup(
             account: 'isolated',
             finishReasons: [summary ? (options.terminal ?? e.reason) : e.reason],
             inputTotal: summary && provider.catalogPricing ? 10 : 8,
-            ...(provider.catalogPricing
+            ...(provider.catalogPricing && !(summary && options.rawSummary)
               ? { buckets: { input: 10, output: 5, cacheRead: 0, cacheWrite: 0 } }
               : {}),
             output: 5,
+            ...(summary && options.rawSummary ? options.rawSummary : {}),
           })
-        if (firstInference && options.previousInput && e.type === 'usage')
+        if (summary && options.rawSummary && e.type === 'usage')
+          yield {
+            ...e,
+            tokens: { input: 1000, output: 100, cacheRead: 0, cacheWrite: 0 },
+            credits: options.gateway ? 0.321 : 0.11,
+            creditSource: options.gateway ? ('gateway' as const) : ('estimated' as const),
+          }
+        else if (firstInference && options.previousInput && e.type === 'usage')
           yield { ...e, tokens: { ...e.tokens, input: options.previousInput } }
         else yield e
       }
@@ -283,6 +309,8 @@ async function setup(
     compact,
     provider,
     pins,
+    storage,
+    dir,
     changeAuthority: () => {
       epoch = 'b'.repeat(64)
     },
@@ -742,28 +770,121 @@ it.each([
     },
   ],
 ] as const)('retains original with zero paid attempts for %s', async (_case, owner, opts) => {
-  const { turn, compact, requests, log } = await setup(opts)
+  const { turn, compact, requests, log, provider } = await setup(opts)
+  if (_case === 'unsupported route count') provider.localBounds = offlineBounds
   await turn(owner)
   expect(await compact('deny')).toEqual([])
   expect(requests.filter((r) => r.kind === 'summary')).toHaveLength(0)
   expect(await log.scan({ type: 'x/core/compaction-attempt', limit: 1 })).toHaveLength(0)
 })
 
+it.each(['missing buckets', 'flat', 'measured', 'gateway'] as const)(
+  'settles managed synchronous summary from raw billing evidence (%s)',
+  async (mode) => {
+    const rawSummary = {
+      inputTotal: 1000,
+      output: 100,
+      ...(mode === 'measured'
+        ? { buckets: { input: 700, cacheRead: 200, cacheWrite: 100, output: 100 } }
+        : {}),
+    }
+    let late: ((buckets: import('@agnes/protocol').TokenCounts) => void) | undefined
+    const { s, turn, compact, storage, log, provider, dir, pins } = await isolatedSummary({
+      rawSummary,
+      repeats: 1250,
+      gateway: mode === 'gateway',
+      captureSummary: (deliver) => {
+        late = deliver
+      },
+    })
+    const spool = contextTransportQuota(dir).sideCallQuota
+    const quota = Object.assign(async () => () => {}, {
+      keepReceipt: spool.keepReceipt,
+      readReceipts: spool.readReceipts,
+      pendingReceiptEffects: spool.pendingReceiptEffects,
+      ackReceipt: spool.ackReceipt,
+      receiptWatermark: spool.receiptWatermark,
+    })
+    s.d.sideCallQuota = quota
+    await turn('保留旧记录。')
+    provider.models = () => [
+      record({
+        cost: {
+          input: 1,
+          output: 1,
+          cacheRead: mode === 'flat' ? 1 : 4,
+          cacheWrite: mode === 'flat' ? 1 : 9,
+        },
+      }),
+    ]
+    provider.catalogPricing = offlinePricing(provider, 100)
+    s.preset.treeBudgetCredits = 100
+    s.preset.compaction.reserveTokens = 512
+    expect(await compact('raw')).toHaveLength(1)
+    const [attempt] = await log.scan({ type: 'x/core/compaction-attempt', limit: 1 })
+    const { tree } = attempt!.data as { tree: { permitId: string; rootTaskId: string } }
+    expect((await storage.peekReservation!(tree.permitId))?.status).toBe(
+      mode === 'missing buckets' ? 'held' : 'settled',
+    )
+    const cost = (await log.scan({ type: 'cost/ledger', toSeq: s.lastSeq })).find(
+      (r) => (r.data as { purpose: string }).purpose === 'compaction',
+    )!
+    expect((cost.data as { credits: number }).credits).toBe(
+      mode === 'gateway' ? 0.321 : mode === 'measured' ? 0.25 : 0.11,
+    )
+    if (mode === 'missing buckets') {
+      await s.close()
+      late!({ input: 700, cacheRead: 200, cacheWrite: 100, output: 100 })
+      const { session } = await openSession({
+        provider,
+        sideCallQuota: quota,
+        tracked: { storage, contextPipeline: pins },
+        historyAuthorizer: s.d.historyAuthorizer!,
+        resolveAuthSnapshot: s.d.resolveAuthSnapshot!,
+      })
+      cleanup.push(() => session.close())
+      await session.catchUpSummaryReceipts!(true)
+      await recoverSummaryReceipts(session, session.lastSeq)
+      expect((await storage.peekReservation!(tree.permitId))?.status).toBe('settled')
+      const changes = await log.storage.scan(session.key, { type: 'cost/ledger', limit: 10 })
+      expect(
+        changes.some(
+          (r) =>
+            Math.abs(((r.data as { adjustment?: { delta: number } }).adjustment?.delta ?? 0) - 0.14) < 1e-9,
+        ),
+      ).toBe(true)
+    }
+  },
+)
 it.each(['requested', 'threshold'] as const)(
   'enforces root per-request credit limits at the %s summary boundary',
   async (reason) => {
-    const { s, turn, requests, log } = await isolatedSummary({ repeats: 1250 })
+    const { s, turn, requests, log, provider } = await isolatedSummary({
+      repeats: 1250,
+      maxTokens: 100,
+      count: async (w) => ({
+        tokens: w.kind === 'summary' ? 1000 : offlineCount(w),
+        source: 'provider',
+        boundHash: w.derivedHash,
+        modelSnapshot: 'cold',
+      }),
+    })
     await turn('禁止重做 BOOK-33。')
+    provider.models = () => [record({ cost: { input: 1, output: 1, cacheRead: 4, cacheWrite: 9 } })]
+    provider.catalogPricing = offlinePricing(provider, 100)
     s.preset.compaction.reserveTokens = 512
     s.preset.model.contextWindow = { primary: 4096 }
-    s.preset.budget.perRequestCap = 0
+    s.preset.budget.perRequestCap = 0.01
     s.preset.budget.onExceed = 'deny'
-    vi.spyOn(s.d.runtime, 'billingProjected').mockResolvedValue({ credits: 7, creditSource: 'estimated' })
+    const quote = vi
+      .spyOn(s.d.runtime, 'billingProjected')
+      .mockResolvedValue({ credits: 0, creditSource: 'estimated' })
     await s.requestCompaction({ actor, admissionId: 'cap' })
     const op = s.op()!
     if (op.phase.kind !== 'compaction') throw new Error('expected compaction')
     await s.transition([], withPhase(op, { ...op.phase, reason }))
     await s.runCompaction()
+    expect(quote.mock.calls.map(([request]) => request.tokensEstimate)).toContain(1100)
     expect(requests.filter((w) => w.kind === 'summary')).toHaveLength(0)
     expect(await log.scan({ type: 'x/core/compaction-attempt', limit: 1 })).toHaveLength(0)
     const ends = await log.scan({ type: 'turn/end', limit: 1, order: 'desc' })
@@ -1077,20 +1198,52 @@ it('keeps the source with zero speculative before-request hook invocations', asy
   expect(requests.some((w) => w.kind === 'summary')).toBe(false)
 })
 
-it('requires transport byte admission before a low-token original can resume inference', async () => {
-  const { s, provider, turn, requests } = await setup({
-    count: async (w) => ({ tokens: 3, source: 'provider', boundHash: w.derivedHash, modelSnapshot: 'fixed' }),
-  })
-  await turn('保留旧记录。')
-  provider.models = () => [record({ inputLimits: { maxRequestBytes: 256 } })]
-  await s.requestCompaction({ actor, admissionId: 'bytes' })
-  const op = s.op()!
-  if (op.phase.kind !== 'compaction') throw new Error('expected compaction')
-  await s.transition([], withPhase(op, { ...op.phase, reason: 'threshold' }))
-  await s.runCompaction()
-  expect(s.op()?.phase.kind).toBe('failure_drain')
-  expect(requests.some((w) => w.kind === 'summary')).toBe(false)
-})
+it.each([undefined, 1024, 65537])(
+  'requires transport byte admission before a low-token original can resume inference (%s)',
+  async (bytes) => {
+    const { s, provider, turn, requests } = await setup({
+      count: async (w) => ({
+        tokens: 3,
+        source: 'provider',
+        boundHash: w.derivedHash,
+        modelSnapshot: 'fixed',
+      }),
+    })
+    await turn('保留旧记录。')
+    const model = record({ inputLimits: { maxRequestBytes: 65536 } })
+    provider.models = () => [model]
+    if (bytes !== undefined) provider.localBounds = () => ({ requestBytes: bytes, inputTokens: 3 })
+    const probe: Parameters<Provider['infer']>[0] = {
+      kind: 'inference',
+      sessionKey: 's',
+      slot: 'primary',
+      route: model.route,
+      model: model.id,
+      contractId: null,
+      derivedHash: 'a'.repeat(64),
+      system: 'Answer',
+      tools: [],
+      messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }],
+    }
+    expect(Buffer.byteLength(JSON.stringify(probe))).toBe(281)
+    const admitProbe = () => checkRequestBytes(provider, probe, model)
+    if (bytes === 1024) expect(admitProbe).not.toThrow()
+    else expect(admitProbe).toThrow(CoreError)
+    await s.requestCompaction({ actor, admissionId: 'bytes' })
+    const op = s.op()!
+    if (op.phase.kind !== 'compaction') throw new Error('expected compaction')
+    await s.transition([], withPhase(op, { ...op.phase, reason: 'threshold' }))
+    await s.runCompaction()
+    if (bytes === 1024) {
+      expect(s.op()?.phase.kind).not.toBe('failure_drain')
+      if (s.op()) await s.run({ until: 'turn-end', signal })
+      const previous = requests.length
+      await turn('继续。')
+      expect(requests.length).toBeGreaterThan(previous)
+    } else expect(s.op()?.phase.kind).toBe('failure_drain')
+    expect(requests.some((w) => w.kind === 'summary')).toBe(false)
+  },
+)
 
 it.each(['unsupported', 'revoked', 'cancelled'] as const)(
   'settles both effects when a transient summary is followed by a %s recount',
@@ -1268,7 +1421,36 @@ it.each(['threshold', 'requested'] as const)(
   },
 )
 
-it.each(['growing context', 'tree remint'])(
+it.each(['first', 'original', 'replaced'])(
+  'enforces the production async physical window on the %s primary',
+  async (mode) => {
+    const { s, provider, turn, requests, compact } = await setup({
+      summary: 'structured-async',
+      assembly: 'legacy',
+    })
+    expect(backgroundCompaction(s).producer?.strictThreshold).toBeUndefined()
+    if (mode !== 'first') await turn('保持记录。')
+    if (mode === 'replaced') {
+      s.preset.compaction.reserveTokens = 512
+      expect(await compact('original')).toHaveLength(1)
+    }
+    provider.models = () => [record({ contextWindow: 1200, maxTokens: 400 })]
+    s.preset.model.maxTokens = 400
+    s.preset.compaction.reserveTokens = 100
+    s.preset.model.contextWindow = { primary: 1200 }
+    provider.count = async (w) => ({
+      source: 'provider',
+      modelSnapshot: 'fixture-1',
+      boundHash: w.derivedHash,
+      tokens: 1000,
+    })
+    const previous = requests.length
+    await s.enqueue('next-turn', { actor, content: [{ type: 'text', text: '继续。' }] })
+    expect((await s.run({ until: 'turn-end', signal })).reason).toBe('budget')
+    expect(requests).toHaveLength(previous)
+  },
+)
+it.each(['growing context', 'tree remint', 'unchanged preset'])(
   'checks the first physical primary after reopen with %s',
   async (mode) => {
     const counted: Parameters<Provider['infer']>[0][] = []
@@ -1283,7 +1465,8 @@ it.each(['growing context', 'tree remint'])(
         }
       },
     })
-    provider.models = () => [record({ maxTokens: mode === 'tree remint' ? 128 : 256 })]
+    provider.models = () => [record({ maxTokens: mode === 'growing context' ? 256 : 128 })]
+    provider.catalogPricing = offlinePricing(provider)
     s.preset.model.contextWindow = { primary: 4096 }
     s.preset.compaction.reserveTokens = 512
     await turn('请保留旧记录。')
@@ -1300,7 +1483,11 @@ it.each(['growing context', 'tree remint'])(
     await s.runCompaction()
     const [row] = await log.scan({ type: 'x/core/context-summary', limit: 1 })
     expect(row?.data).toMatchObject({
-      primaryProjection: { output: 256, modelSnapshot: 'durable', reserve: 512 },
+      primaryProjection: {
+        output: mode === 'growing context' ? 256 : 128,
+        modelSnapshot: 'durable',
+        reserve: 512,
+      },
     })
     await s.close()
     const { session: reopened } = await openSession({
@@ -1314,7 +1501,7 @@ it.each(['growing context', 'tree remint'])(
     cleanup.push(() => reopened.close())
     await reopened.rehydrateTurn(reopened.op()!)
     if (mode === 'growing context') addInferenceNote(reopened, '新增'.repeat(3500))
-    else reopened.preset.treeBudgetCredits = 100
+    else if (mode === 'tree remint') reopened.preset.treeBudgetCredits = 100
     counted.length = 0
     const previous = requests.length
     const result = await reopened.runInference()
@@ -1363,9 +1550,10 @@ it.each([10, 6500])(
   },
 )
 
-it.each([false, true])(
-  'schedules the production frozen tool pair and adopts only its admitted wire (refused=%s)',
-  async (refused) => {
+it.each(['allowed', 'count refused', 'stale intent'])(
+  'schedules the production frozen tool pair and adopts only its admitted wire (%s)',
+  async (mode) => {
+    const refused = mode !== 'allowed'
     const { s, log, turn, requests, provider, changeAuthority } = await setup({
       summary: 'structured-async',
       assembly: 'layered',
@@ -1414,11 +1602,33 @@ it.each([false, true])(
     provider.count = async (w, options) => {
       if (w.route === SIDE.route && w.timeoutMs) {
         counted.push(w.derivedHash)
-        if (refused) return { source: 'unsupported', reason: 'fixture refusal' }
+        if (mode === 'count refused') return { source: 'unsupported', reason: 'fixture refusal' }
       }
       return count(w, options)
     }
+    if (mode === 'stale intent') {
+      const append = log.append.bind(log)
+      vi.spyOn(log, 'append').mockImplementation(async (rows, opts) => {
+        if (rows.some((r) => r.type === 'x/core/side-call-intent')) {
+          await append([
+            s.ev('user/message', {
+              kind: 'runtime_context',
+              content: [{ type: 'text', text: 'tail'.repeat(64000) }],
+            }),
+          ])
+        }
+        return append(rows, opts)
+      })
+    }
     const scheduler = backgroundCompaction(s)
+    const preload = vi.fn(() => ({ key: 'skill:history', note: 'Historical read skill.' }))
+    s.d.runtimePromptPreloader = preload
+    expect(scheduler.producer?.compatible(s)).toBe(false)
+    scheduler.start({ input: 930, window: 1000, reserve: 60 }, true)
+    await scheduler.wait()
+    const { ensureRuntimePreload } = await import('../src/execution/turn/inference.js')
+    await ensureRuntimePreload(s, s.op()!.meta.triggerSeq)
+    expect(preload).toHaveBeenCalledTimes(1)
     expect(scheduler.producer?.compatible(s)).toBe(true)
     scheduler.start({ input: 930, window: 1000, reserve: 60 }, true)
     await scheduler.wait()

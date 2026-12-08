@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { createServer } from 'node:http'
-import { actor } from '@agnes/core/testkit'
+import { actor, offlineBounds } from '@agnes/core/testkit'
 import type { Provider } from '@agnes/protocol'
 import { expect, it } from 'vitest'
 import { createProvider, NullContractStore, PiAdapter } from '../../ai/src/index.js'
@@ -76,7 +76,7 @@ it('joins Core attempt fences to real Pi retries and the bytes received on each 
     if (!address || typeof address === 'string') throw new Error('loopback listener failed')
     const adapters = ['default', 'second'].map((route) => {
       const baseUrl = 'http://127.0.0.1:' + address.port + '/' + route
-      return new PiAdapter({
+      const adapter = new PiAdapter({
         manualRoutes: [
           {
             route,
@@ -88,6 +88,9 @@ it('joins Core attempt fences to real Pi retries and the bytes received on each 
         ],
         maxRetries: 1,
         sleep: async () => {},
+      })
+      return Object.assign(adapter, {
+        localBounds: (_route: string, wire: Parameters<Provider['infer']>[0]) => offlineBounds(wire),
       })
     })
     const provider = createProvider({

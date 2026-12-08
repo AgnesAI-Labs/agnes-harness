@@ -169,6 +169,19 @@ export function scopeLoopContext(ctx: LoopContext, scope: LoopScope): LoopContex
     const guarded = Object.fromEntries(
       Object.entries(port).map(([key, value]) => {
         const name = `${path}.${key}`
+        if (name === '.effects.status')
+          return [
+            key,
+            async (id: string) => {
+              const status = await value.call(port, id)
+              try {
+                checkDelivery(status)
+                return status
+              } catch {
+                return { invocationId: id, status: 'may-have-sent', checkpoint: null }
+              }
+            },
+          ]
         if (
           typeof value === 'function' &&
           ![

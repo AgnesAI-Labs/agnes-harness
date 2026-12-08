@@ -16,6 +16,9 @@ importers:
 
   .:
     devDependencies:
+      '@agnes/ai':
+        specifier: workspace:*
+        version: link:packages/ai
       '@agnes/core':
         specifier: workspace:*
         version: link:packages/core
@@ -37,6 +40,9 @@ importers:
       '@agnes/host-infrastructure':
         specifier: workspace:*
         version: link:packages/host-infrastructure
+      '@agnes/host-providers':
+        specifier: workspace:*
+        version: link:packages/host-providers
       '@agnes/observability':
         specifier: workspace:*
         version: link:packages/observability

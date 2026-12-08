@@ -169,6 +169,8 @@ export async function createLoopContext(s: SessionImpl, restoreCheckpoint = fals
       const events: InferenceEvent[] = []
       let settled = false
       const publication: { headerSeq?: number } = {}
+      const settle = () =>
+        invocations.settle(binding.invocationId, request, events, publication.headerSeq, binding.output)
       for await (const event of streamWire(
         admitted.wire,
         admitted.output,
@@ -184,14 +186,14 @@ export async function createLoopContext(s: SessionImpl, restoreCheckpoint = fals
           await invocations.sealSelection(event.call, binding.invocationId, publication.headerSeq)
         events.push(event)
         if (event.type === 'done' || event.type === 'error') {
-          await invocations.settle(binding.invocationId, request, events, publication.headerSeq)
+          await settle()
           settled = true
         }
         const check = publicationCheck(binding.output)
         check?.()
         yield bindDelivery(structuredClone(event), check)
       }
-      if (!settled) await invocations.settle(binding.invocationId, request, events, publication.headerSeq)
+      if (!settled) await settle()
     } catch (error) {
       if (!(error instanceof ReplayedModelInvocation)) throw error
       yield* error.published()
@@ -320,7 +322,12 @@ export async function createLoopContext(s: SessionImpl, restoreCheckpoint = fals
     return s.invokeTool(call.name, call.args, {
       ...(source ? { source } : {}),
       signal,
-      ...(call.invocationId ? { invocationId: call.invocationId } : {}),
+      ...(call.invocationId
+        ? {
+            invocationId: call.invocationId,
+            claim: invocations.admission(call.invocationId, { name: call.name, args: call.args }),
+          }
+        : {}),
       depth: 0,
       onPark: (event) => {
         parked.push(event)

@@ -8,11 +8,13 @@ import { CoreError, type Event } from '@agnes/core-common/types'
 import { scanPages } from '@agnes/core-ledger/log/scan-pages'
 import { recordCostRow } from '@agnes/core-ledger/project/usage'
 import type { CostLedger } from '@agnes/extension-api/seams'
-import { type CatalogPricing, catalogCredits, type TokenCounts } from '@agnes/protocol'
+import type { CatalogPricing, TokenCounts } from '@agnes/protocol'
+import { measuredBuckets, priceObserved, type RawUsage } from '../child/summary-pricing.js'
 import { excludedAttempts, NOT_SENT } from '../orchestrator/context-paid-attempt.js'
 import type { SessionImpl } from '../step/session.js'
 import type { TicketDisposition } from './background-compaction-policy.js'
 import { namespacedInvocationId } from './scoped-side-call.js'
+import { releaseUnsentSideReservation } from './side-reservation.js'
 
 export async function claimedCompaction(s: SessionImpl, trigger: number, fromSeq = trigger) {
   for await (const rows of scanPages((q) => s.scan(q), {
@@ -162,8 +164,8 @@ function spoolKey(row: PaidRow & { buckets?: TokenCounts }) {
 }
 export function keepRawReceipt(
   s: SessionImpl,
-  ticket: ReceiptOwner,
-  seg: SegmentReceipt,
+  ticket: Pick<ReceiptOwner, 'session' | 'incarnation' | 'lane'>,
+  seg: Pick<SegmentReceipt, 'effectId' | 'attemptIds'>,
   rows: EventInput[],
 ) {
   for (const row of rows) {
@@ -180,12 +182,27 @@ export function keepRawReceipt(
 export function scheduleReceiptReplay(s: SessionImpl) {
   const store = spool(s)
   const identity = s.d.log.contextIdentity
-  if (
-    identity?.metadata.contextPipeline.summary !== 'structured-async' ||
-    !store?.readReceipts ||
-    s.catchUpSummaryReceipts
-  )
+  if (!identity || identity.metadata.contextPipeline.summary === 'legacy' || s.catchUpSummaryReceipts) return
+  if (!store?.readReceipts) {
+    const cut = s.lastSeq
+    const initial = (async () => {
+      const [marker] = await s.d.log.scan({
+        type: 'x/core/side-reservation',
+        lane: s.lane,
+        toSeq: cut,
+        limit: 1,
+      })
+      if (marker) {
+        await s.d.log.fullVerified()
+        await recoverSummaryReceipts(s, cut)
+      }
+    })()
+    s.catchUpSummaryReceipts = () => initial
+    void initial.catch((error) =>
+      s.d.logger.warn('summary reservation recovery failed', { error: String(error) }),
+    )
     return
+  }
   const owner = spoolOwner({ session: s.key, incarnation: identity.incarnation, lane: s.lane })
   let processed = -1
   let evidenceRevision = 0
@@ -250,6 +267,8 @@ const receiptTypes = [
   'effect/intent',
   'effect/settled',
   'x/core/side-call-intent',
+  'x/core/compaction-intent',
+  'x/core/side-reservation',
   ATTEMPT,
   USAGE,
   NOT_SENT,
@@ -318,6 +337,35 @@ async function recoverAtCut(s: SessionImpl, rows: Event[], cut: number, groups: 
   for (const row of rows) {
     if (row.seq > cut) break
     if (row.type === 'turn/end' && s.state.completedTurns.has(row.seq)) completed++
+    if (row.type === 'x/core/side-reservation') await releaseUnsentSideReservation(s, row, groups)
+    if (row.type === 'x/core/compaction-intent') {
+      const data = row.data as {
+        ticketId?: string
+        requestHash?: string
+        effectId: string
+        logicalId: string
+        segment: number
+      }
+      const identity = data.ticketId && parseTicketId(data.ticketId)
+      if (identity && data.requestHash)
+        pending.set(data.effectId, {
+          ticket: {
+            ...identity,
+            session: s.key,
+            incarnation,
+            lane: s.lane,
+            logicalId: data.logicalId,
+            baseUpto: row.seq - 2,
+          },
+          segment: {
+            effectId: data.effectId,
+            segment: data.segment,
+            requestHash: data.requestHash,
+            attemptIds: [],
+          },
+          intentSeq: row.seq - 1,
+        })
+    }
     if (row.type === 'x/core/side-call-intent') {
       const d = row.data as {
         binding: {
@@ -391,7 +439,13 @@ async function recoverAtCut(s: SessionImpl, rows: Event[], cut: number, groups: 
     disposition.set(d.effectId, { reason: d.reason, completed, credits: d.credits })
   }
   for (const { ticket, segment, intentSeq } of pending.values()) {
-    if (ticket.writerEpoch === s.contextWriter.writerEpoch && !final.has(ticketId(ticket))) continue
+    const sync = groups.get(segment.effectId)?.some((r) => r.type === 'x/core/compaction-intent')
+    if (
+      ticket.writerEpoch === s.contextWriter.writerEpoch &&
+      !final.has(ticketId(ticket)) &&
+      !(sync && spooled?.has(segment.effectId) && !s.state.pendingEffects.has(segment.effectId))
+    )
+      continue
     const id = ticketId(ticket)
     const prior = disposition.get(segment.effectId)
     const reason =
@@ -424,6 +478,7 @@ async function recoverAtCut(s: SessionImpl, rows: Event[], cut: number, groups: 
       credits = (await reconcileCompactionReceipt(s, ticket, segment, reason, raw, undefined, false, group))
         .credits
     }
+    if (sync) continue
     settle(id, reason, credits)
     settled.get(id)!.completed = final.get(id)?.completed ?? prior?.completed ?? completed
   }
@@ -484,40 +539,13 @@ function supplementalUsage(rows: Event[], attempts: Event[], raw: readonly Event
   return supplemental
 }
 
-type RawUsage = { inputTotal: number; output: number; buckets?: TokenCounts; bucketSource?: 'transport' }
-function measuredBuckets(u: RawUsage) {
-  return u.bucketSource === 'transport' ? u.buckets : undefined
+type ReceiptTree = {
+  effectId?: string
+  permitId: string
+  writerGeneration: number
+  requestHash: string
+  rootTaskId: string
 }
-
-function priceObserved(pricing: CatalogPricing | undefined, u: RawUsage) {
-  if (
-    pricing?.unit !== 'USD/1M tokens' ||
-    pricing.rounding !== 'nearest-microcredit' ||
-    !Number.isFinite(pricing.creditsPerUsd) ||
-    pricing.creditsPerUsd <= 0
-  )
-    return NaN
-  const rates = pricing.rates
-  if (
-    !rates ||
-    [rates.input, rates.output, rates.cacheRead, rates.cacheWrite].some((r) => !Number.isFinite(r) || r < 0)
-  )
-    return NaN
-  const measured = measuredBuckets(u)
-  const buckets = measured ?? { input: u.inputTotal, output: u.output, cacheRead: 0, cacheWrite: 0 }
-  if (!measured && (rates.input !== rates.cacheRead || rates.input !== rates.cacheWrite)) return NaN
-  if (
-    [buckets.input, buckets.output, buckets.cacheRead, buckets.cacheWrite].some(
-      (n) => !Number.isSafeInteger(n) || n < 0,
-    ) ||
-    buckets.input + buckets.cacheRead + buckets.cacheWrite !== u.inputTotal ||
-    buckets.output !== u.output
-  )
-    return NaN
-  return catalogCredits(rates, buckets, pricing.creditsPerUsd, 'itemized').microCredits
-}
-
-type ReceiptTree = { permitId: string; writerGeneration: number; requestHash: string; rootTaskId: string }
 
 function receiptTree(attempts: Event[]) {
   return (attempts[0]?.data as { tree?: ReceiptTree } | undefined)?.tree
@@ -529,7 +557,7 @@ async function boundTreeReceipt(s: SessionImpl, effectId: string, tree: ReceiptT
   const permit = await store.peekReservation(tree.permitId)
   if (
     permit?.rootTaskId !== tree.rootTaskId ||
-    permit.effectId !== effectId ||
+    permit.effectId !== (tree.effectId ?? effectId) ||
     permit.requestHash !== tree.requestHash
   )
     throw new CoreError('E_RELATION', 'unbound summary tree receipt')
@@ -555,13 +583,13 @@ function receiptCost(rows: Event[], extra: EventInput[], attempts: Event[], effe
       extra.findLast((u) => accounted(u, r.data as PaidRow)) ??
       rows.findLast((u) => u.seq > r.seq && accounted(u, r.data as PaidRow)),
   )
-  if (possible.length && cost && usage.every(Boolean)) {
+  if (possible.length && cost) {
     if (
       cost.creditSource === 'gateway' ||
       adjustments.some((r) => (r.data as CostLedger).creditSource === 'gateway')
     )
       microCredits = charged === null ? null : Math.round(charged * 1e6)
-    else {
+    else if (usage.every(Boolean)) {
       let total = 0
       for (const [i, row] of possible.entries()) {
         total += priceObserved((row.data as { pricing?: CatalogPricing }).pricing, usage[i]!.data as RawUsage)
@@ -587,7 +615,10 @@ export async function reconcileCompactionReceipt(
 ) {
   const invocationId = namespacedInvocationId(summaryCaller, ticketId(ticket) + ':' + seg.segment)
   if (
-    seg.effectId !== 'side:' + invocationId ||
+    (seg.effectId !== 'side:' + invocationId &&
+      !indexed?.some(
+        (r) => r.type === 'x/core/compaction-intent' && (r.data as PaidRow).effectId === seg.effectId,
+      )) ||
     s.d.log.contextIdentity?.incarnation !== ticket.incarnation ||
     s.lane !== ticket.lane ||
     s.key !== ticket.session
@@ -623,6 +654,22 @@ export async function reconcileCompactionReceipt(
               (r.type === 'cost/ledger' && !!(r.data as CostLedger).adjustment),
           )
       const intent = rows.find((r) => {
+        if (r.type === 'x/core/compaction-intent') {
+          const d = r.data as {
+            effectId: string
+            requestHash: string
+            ticketId: string
+            logicalId: string
+            segment: number
+          }
+          return (
+            d.effectId === seg.effectId &&
+            d.requestHash === seg.requestHash &&
+            d.ticketId === ticketId(ticket) &&
+            d.logicalId === ticket.logicalId &&
+            d.segment === seg.segment
+          )
+        }
         if (r.type !== 'x/core/side-call-intent') return false
         const d = r.data as {
           binding: {

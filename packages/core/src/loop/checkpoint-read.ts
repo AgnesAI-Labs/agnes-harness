@@ -4,8 +4,9 @@ import { scanPages } from '@agnes/core-ledger/log/scan-pages'
 import type { InboxItem } from '@agnes/core-ledger/reduce/shapes'
 import type { LoopCheckpoint } from '@agnes/extension-api'
 import { type ContextHistory, freezeContextHistory } from '../request/context-history.js'
-import { usesLayeredAssembly } from '../request/context-layers.js'
 import type { SessionImpl } from '../step/session.js'
+
+import { bindDelivery } from './delivery.js'
 
 export type SavedCheckpoint = {
   checkpoint: LoopCheckpoint | null
@@ -22,8 +23,11 @@ function checkSaved(history: ContextHistory | undefined, saved: SavedCheckpoint)
 export function readCheckpoint(s: SessionImpl, history: ContextHistory | undefined, saved: SavedCheckpoint) {
   if (!saved.checkpoint) return null
   try {
-    if (usesLayeredAssembly(s)) checkSaved(history, saved)
-    return structuredClone(saved.checkpoint)
+    if (s.d.log.contextIdentity) checkSaved(history, saved)
+    return bindDelivery(
+      structuredClone(saved.checkpoint),
+      s.d.log.contextIdentity ? () => checkSaved(history, saved) : undefined,
+    )
   } catch {
     return null
   }
@@ -50,13 +54,13 @@ class LoopCheckpoints {
     this.history = this.original
   }
   async prepare(checkpoint: LoopCheckpoint) {
-    const history = usesLayeredAssembly(this.s) ? await freezeContextHistory(this.s) : undefined
+    const history = this.s.d.log.contextIdentity ? await freezeContextHistory(this.s) : undefined
     const saved: SavedCheckpoint = {
       checkpoint: structuredClone(checkpoint),
       ...(history ? { checkpointRead: { authEpoch: history.authEpoch, deps: history.deps } } : {}),
     }
     const check = () => {
-      if (!usesLayeredAssembly(this.s)) return
+      if (!this.s.d.log.contextIdentity) return
       // Driver-owned state may quote anything delivered earlier in this execution.
       this.original?.check()
       if (!this.original || this.original.authEpoch !== history?.authEpoch)
@@ -79,7 +83,7 @@ export const CHECKPOINT_EVENT = 'x/core/loop-checkpoint'
 
 export async function openLoopCheckpoints(s: SessionImpl, restoreCheckpoint: boolean) {
   let original: ContextHistory | undefined
-  if (usesLayeredAssembly(s)) {
+  if (s.d.log.contextIdentity) {
     try {
       original = await freezeContextHistory(s)
     } catch (error) {

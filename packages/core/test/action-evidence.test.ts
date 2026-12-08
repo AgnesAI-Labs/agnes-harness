@@ -707,6 +707,9 @@ it.each(['writer offered', 'empty offer', 'no writer'] as const)(
     )
     const signal = new AbortController().signal
     for (const [blocks, readOnly] of [
+      [['总结会议内容并发送给客户。'], false],
+      [['请查看目录并删除临时文件。'], false],
+      [['请总结会议内容。'], true],
       [['Is the build green?'], true],
       [['What is the archive status?'], true],
       [['What is the archive and deploy status?'], true],

@@ -502,7 +502,6 @@ export class BackgroundCompaction {
       return
     }
     if (this.job && !this.job.disposition) return
-    this.lastStart = { trigger, stamp: s.admittedInputStamp }
     if (this.pending.size || !s.d.sideCallQuota || !this.history.allowed(this.completed)) {
       this.note(
         !s.d.sideCallQuota ? 'skipped-hook' : this.pending.size ? 'skipped-busy' : 'failed',
@@ -518,6 +517,7 @@ export class BackgroundCompaction {
       this.note('skipped-hook')
       return
     }
+    this.lastStart = { trigger, stamp: s.admittedInputStamp }
     const foreground = s.ac.signal
     const abort = () => {
       this.cancelledTrigger = trigger

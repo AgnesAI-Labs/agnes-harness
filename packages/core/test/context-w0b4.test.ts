@@ -16,7 +16,7 @@ import { calibrationFingerprint } from '../src/step/calibrate.js'
 import { contextConfigHash } from '../src/step/context-writer.js'
 import { FailureReceipts } from '../src/step/run-failure.js'
 import type { SessionImpl } from '../src/step/session.js'
-import { fakeProvider, textTurn } from './helpers/fake-provider.js'
+import { fakeProvider, offlinePricing, textTurn } from './helpers/fake-provider.js'
 import { actor, openSession } from './helpers/open-session.js'
 
 const sessions: SessionImpl[] = []
@@ -92,6 +92,7 @@ async function countedSession(
       return { source: 'provider', tokens: 17, boundHash: wire.derivedHash }
     },
   }
+  provider.catalogPricing = offlinePricing(provider)
   const contextPipeline = {
     assembly: 'layered',
     results: 'typed',

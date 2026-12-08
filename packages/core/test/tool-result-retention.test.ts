@@ -18,9 +18,10 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { LoopEventRegistry } from '../src/loop/events.js'
 import { ToolRegistry } from '../src/registry/tools.js'
 import type { SessionDeps } from '../src/step/session.js'
-import { fakeProvider, type Script, textTurn, toolTurn } from './helpers/fake-provider.js'
+import { fakeProvider, offlineBounds, type Script, textTurn, toolTurn } from './helpers/fake-provider.js'
 import { fakeSeams } from './helpers/fake-seams.js'
 import { actor, openSession, readTool, testFsOps, writeTool } from './helpers/open-session.js'
+import { record as modelRecord } from './helpers/side-call-session.js'
 
 const typedPins = {
   assembly: 'layered',
@@ -70,6 +71,11 @@ async function run(
   const source = fakeProvider(scripts)
   const provider: Provider = {
     ...source,
+    models: () => [modelRecord({ contextWindow: 1000000 })],
+    localBounds: (wire) => {
+      const { requestBytes } = offlineBounds(wire)!
+      return { requestBytes, inputTokens: Math.ceil(requestBytes / 4) }
+    },
     physicalSendGate: true,
     async *infer(wire, transport) {
       const check = await transport.beforePhysicalSend!({
@@ -1659,6 +1665,22 @@ it.each([false, true])(
                 announce ? { announce: true } : {},
               ),
             ).rejects.toMatchObject({ code: 'E_BUDGET' })
+            expect(await ctx.effects.status('blocked')).toEqual({
+              invocationId: 'blocked',
+              status: 'not-sent',
+            })
+            s.preset.tools.outputMaxBytes = 8192
+            await s.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'Retry the read.' }] })
+            await ctx.input.accept()
+            const retry = () =>
+              ctx.tools.execute(
+                { name: 'read', args: {}, invocationId: 'blocked' },
+                new AbortController().signal,
+                announce ? { announce: true } : {},
+              )
+            const result = await retry()
+            expect(result.isError).not.toBe(true)
+            expect(await retry()).toEqual(result)
           } finally {
             disposeLoopContext(ctx)
           }
@@ -1666,7 +1688,7 @@ it.each([false, true])(
       },
     )
     expect((await log.scan({ type: 'turn/end', limit: 2 }))[0]?.data).toMatchObject({ reason: 'budget' })
-    expect(await log.scan({ type: 'tool/call', limit: 2 })).toEqual([])
+    expect(await log.scan({ type: 'tool/call', limit: 2 })).toHaveLength(1)
   },
 )
 

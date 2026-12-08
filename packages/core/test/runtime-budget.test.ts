@@ -17,7 +17,7 @@ import {
 } from '../src/child/runtime-budget.js'
 import { Kernel } from '../src/kernel.js'
 import { defaultLoops } from '../testkit/loops.js'
-import { fakeProvider } from './helpers/fake-provider.js'
+import { fakeProvider, offlinePricing } from './helpers/fake-provider.js'
 import { fakeSeams } from './helpers/fake-seams.js'
 import { actor, noTimers, testFsOps } from './helpers/open-session.js'
 
@@ -40,6 +40,7 @@ const model = (): ModelRecord => ({
 function setup(storage = new MemoryStorage(), treeBudgetCredits: number | null = 10) {
   const provider = fakeProvider([])
   Object.assign(provider, { models: () => [model()] })
+  provider.catalogPricing = offlinePricing(provider)
   const kernel = Kernel.create({
     loops: defaultLoops(),
     storage,

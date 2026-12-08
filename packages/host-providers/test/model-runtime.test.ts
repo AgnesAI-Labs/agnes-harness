@@ -14,6 +14,12 @@ it('pins preparation, catalogue, counting and inference together while a new ima
     let disposed = false
     const provider: Provider = {
       models: vi.fn(() => []),
+      catalogPricing: () => ({
+        unit: 'USD/1M tokens',
+        rounding: 'nearest-microcredit',
+        rates: { input: 1, output: 1, cacheRead: 1, cacheWrite: 1 },
+        creditsPerUsd: id === 'old' ? 100 : 200,
+      }),
       count: vi.fn(async () => ({ source: 'unsupported' as const })),
       async *infer() {
         if (disposed) throw new Error('provider disposed during request')
@@ -46,6 +52,7 @@ it('pins preparation, catalogue, counting and inference together while a new ima
     runtime.provider.models()
     expect(runtime.contractForModel({ route: 'r', model: 'm' }).contract_id).toBe('old')
     await barrier
+    expect(runtime.provider.catalogPricing?.('r', 'm')?.creditsPerUsd).toBe(100)
     await runtime.provider.count?.(request, options)
     expect(runtime.contractForModel({ route: 'r', model: 'm' }).contract_id).toBe('old')
     return collect(runtime.provider.infer(request, options))
@@ -54,6 +61,7 @@ it('pins preparation, catalogue, counting and inference together while a new ima
   await runtime.run(async () => {
     runtime.provider.models()
     expect(runtime.contractForModel({ route: 'r', model: 'm' }).contract_id).toBe('fresh')
+    expect(runtime.provider.catalogPricing?.('r', 'm')?.creditsPerUsd).toBe(200)
     expect(await collect(runtime.provider.infer(request, options))).toEqual([
       { type: 'text_delta', delta: 'fresh' },
     ])

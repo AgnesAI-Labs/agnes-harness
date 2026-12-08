@@ -7,7 +7,7 @@ import { cacheReadTotals } from '../src/execution/request-composition.js'
 import { createLoopContext } from '../src/loop/ports.js'
 import { ToolRegistry } from '../src/registry/tools.js'
 import { cleanup, fixture } from './helpers/context-pipeline.js'
-import { sentFor, textTurn, toolTurn } from './helpers/fake-provider.js'
+import { offlineBounds, sentFor, textTurn, toolTurn } from './helpers/fake-provider.js'
 import { actor, readTool } from './helpers/open-session.js'
 import { record } from './helpers/side-call-session.js'
 
@@ -128,10 +128,17 @@ it('refuses a delayed Loop call selected by two distinct physical requests', asy
   }
 })
 
-it.each(['adjacent', 'late'] as const)(
-  'rechecks read permission on a recovered %s tool response',
-  async (branch) => {
-    const { session, log, revoke } = await fixture([toolTurn('read', {})], {
+it.each([
+  ['adjacent', 'layered'],
+  ['late', 'layered'],
+  ['adjacent', 'legacy'],
+  ['late', 'legacy'],
+] as const)(
+  'rechecks read permission on a recovered %s tool response with %s assembly',
+  async (branch, assembly) => {
+    const { session, log, revoke, open } = await fixture([toolTurn('read', {})], {
+      assembly,
+      summary: assembly === 'legacy' ? 'legacy' : 'structured-sync',
       tool: readTool(async () => ({
         content: [{ type: 'text', text: 'adjacent body' }],
         structured: { source: 'adjacent' },
@@ -145,6 +152,8 @@ it.each(['adjacent', 'late'] as const)(
     const checkpoint = { codecVersion: 1, state: { savedAnswer: 'previous private body' } }
     await ctx.checkpoints.write(checkpoint)
     expect(ctx.checkpoints.read()).toEqual(checkpoint)
+    const live = await ctx.tools.execute({ name: 'read', args: {}, invocationId: 'ordinary' }, signal)
+    expect(live.content[0]).toMatchObject({ text: 'adjacent body' })
     // Simulate a crash after the author receipt but before the Loop driver records it.
     const append = log.append.bind(log)
     const interrupted = vi.spyOn(log, 'append').mockImplementation((rows, opts) => {
@@ -162,7 +171,7 @@ it.each(['adjacent', 'late'] as const)(
     interrupted.mockRestore()
     if (branch === 'late') {
       const intents = await log.scan({ type: 'effect/intent', toSeq: session.lastSeq })
-      const intent = intents.find((r) => (r.data as { kind: string }).kind === 'tool')!
+      const intent = intents.filter((r) => (r.data as { kind: string }).kind === 'tool').at(-1)!
       const data = intent.data as { effectId: string; tool: { toolUseId: string } }
       await log.append([
         session.ev(
@@ -220,11 +229,16 @@ it.each(['adjacent', 'late'] as const)(
     })
     expect(ctx.checkpoints.read()).toBeNull()
     expect((await createLoopContext(session, true)).checkpoints.read()).toBeNull()
+    expect(await ctx.effects.status('ordinary')).toMatchObject({ status: 'may-have-sent', checkpoint: null })
     expect(await ctx.effects.status('lookup')).toEqual({
       status: 'may-have-sent',
       invocationId: 'lookup',
       checkpoint: null,
     })
+    await session.close()
+    const reopened = await open()
+    cleanup.push(() => reopened.session.close())
+    expect((await createLoopContext(reopened.session, true)).checkpoints.read()).toBeNull()
   },
 )
 
@@ -253,7 +267,8 @@ it('reconciles a late raw usage receipt after cancelling a public model iterator
   const { session, log } = await fixture([], {
     deps: {
       provider: {
-        models: () => [],
+        models: () => [record()],
+        localBounds: offlineBounds,
         physicalSendGate: true,
         async *infer(req, transport) {
           const check = await transport.beforePhysicalSend!({

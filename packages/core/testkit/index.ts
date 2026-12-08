@@ -10,6 +10,7 @@ export { applyRefine } from '../src/refine/apply.js'
 export {
   type FakeProvider,
   fakeProvider,
+  offlineBounds,
   type Script,
   sent,
   textTurn,
@@ -21,6 +22,7 @@ export { actor, noTimers, openSession, readTool, shellTool } from '../test/helpe
 export {
   gated as gatedSideCall,
   options as sideCallOptions,
+  record as testModelRecord,
   withSession as withSideCallSession,
 } from '../test/helpers/side-call-session.js'
 export { fencedFs, testFsPolicy } from './fenced-fs.js'

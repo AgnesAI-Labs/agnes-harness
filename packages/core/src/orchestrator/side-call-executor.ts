@@ -358,7 +358,9 @@ export async function executeSideCall(
                 ...(independent?.source.inheritedPath
                   ? { inheritedPath: independent.source.inheritedPath }
                   : {}),
-                ...(independent?.compaction ? { maxOutputTokens: plan.request.sampling!.maxTokens! } : {}),
+                ...(independent?.compaction
+                  ? { maxOutputTokens: plan.request.sampling!.maxTokens!, backgroundSummary: true }
+                  : {}),
               },
         )
   if (reserved.status === 'blocked' || reserved.status === 'terminal') return refused(invocationId, 'budget')
@@ -392,7 +394,10 @@ export async function executeSideCall(
         },
       }
     }
-    intentSeq = await effects.begin(binding, plan.audit, guard?.check)
+    intentSeq = await effects.begin(binding, plan.audit, () => {
+      permit?.check()
+      guard?.check()
+    })
   } catch (error) {
     if (hold) await releaseTreeReservationHandle(s, hold)
     throw error

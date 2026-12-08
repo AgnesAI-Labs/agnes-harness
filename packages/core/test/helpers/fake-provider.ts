@@ -6,6 +6,27 @@ export type FakeProvider = Provider & { calls: number; requests: RequestBody[] }
 
 const HASH = 'a'.repeat(64)
 
+export const offlineBounds: NonNullable<Provider['localBounds']> = (wire) => {
+  const bytes = Buffer.byteLength(JSON.stringify(wire))
+  return { inputTokens: bytes, requestBytes: bytes }
+}
+export function offlinePricing(
+  provider: Pick<Provider, 'models'>,
+  factor = 1,
+): NonNullable<Provider['catalogPricing']> {
+  return (route, model) => {
+    const match = provider.models().find((r) => r.route === route && r.id === model)
+    return (
+      match && {
+        unit: 'USD/1M tokens',
+        rounding: 'nearest-microcredit',
+        creditsPerUsd: factor,
+        rates: match.cost,
+      }
+    )
+  }
+}
+
 export const sentFor = (
   req: RequestBody,
   event: Extract<InferenceEvent, { type: 'sent' }> = sent(),

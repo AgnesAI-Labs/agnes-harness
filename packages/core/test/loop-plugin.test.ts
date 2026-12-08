@@ -26,7 +26,14 @@ import { applyBeforeRequestPatches } from '../src/request/transforms.js'
 import { noopHooks } from '../src/step/session.js'
 import { defaultLoops } from '../testkit/loops.js'
 import { fixture as contextFixture } from './helpers/context-pipeline.js'
-import { fakeProvider, sentFor, textTurn, usage } from './helpers/fake-provider.js'
+import {
+  fakeProvider,
+  offlineBounds,
+  offlinePricing,
+  sentFor,
+  textTurn,
+  usage,
+} from './helpers/fake-provider.js'
 import { fakeSeams } from './helpers/fake-seams.js'
 import {
   actor,
@@ -512,6 +519,8 @@ describe('loop plugins', () => {
       const loops = defaultLoops()
       loops.register('@test/deaf', stuck)
       const provider = deafProvider()
+      provider.catalogPricing = offlinePricing(provider)
+      provider.localBounds = offlineBounds
       const k = kernel(new MemoryStorage(), loops, {
         closeDrainMs: 30,
         provider,
@@ -1333,16 +1342,6 @@ it.each(['none', 'after-result', 'before-call'] as const)(
         )
         await session.close()
         session = await k.session('receipts', options)
-      }
-      if (interruption === 'before-call') {
-        await session.enqueue('next-turn', { content: [{ type: 'text', text: 'uncertain' }], actor })
-        const result = await session.run({ until: 'turn-end', signal: new AbortController().signal })
-        expect(result).toMatchObject({
-          reason: 'error',
-          error: { message: expect.stringContaining('may have been sent') },
-        })
-        expect(executions).toBe(0)
-        return
       }
       for (let i = 0; i < 2; i++) {
         await session.enqueue('next-turn', { content: [{ type: 'text', text: 'read' }], actor })

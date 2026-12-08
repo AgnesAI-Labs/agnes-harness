@@ -7,9 +7,10 @@ import type { InferenceEvent } from '@agnes/protocol'
 import { headerEvidence } from '../execution/turn/request-offer.js'
 import { freezeContextHistory } from '../request/context-history.js'
 import { usesLayeredAssembly } from '../request/context-layers.js'
+import { preparedHistory } from '../request/context-send.js'
 import type { SessionImpl } from '../step/session.js'
 import { readCheckpoint, type SavedCheckpoint } from './checkpoint-read.js'
-import { bindDelivery } from './delivery.js'
+import { bindDelivery, checkDelivery } from './delivery.js'
 import { authorResponse, lateToolResponse } from './tool-response.js'
 
 const EVENT = 'x/core/loop-invocation'
@@ -33,7 +34,7 @@ type Record = SavedCheckpoint & {
   invocationId: string
   fingerprint: string
   status: 'may-have-sent' | 'responded'
-  publication?: { headerSeq: number }
+  publication?: { headerSeq: number; authEpoch?: string; deps?: readonly AuthDep[] }
   result?: ToolResult | readonly InferenceEvent[]
 }
 export class LoopInvocations {
@@ -69,7 +70,10 @@ export class LoopInvocations {
     const history = await freezeContextHistory(this.s)
     if (!history) return false
     const notes = headerEvidence(history, publication.headerSeq)
-    if (!notes?.some((d) => d.decision === 'auth-epoch' && d.reason === history.authEpoch)) return false
+    if (publication.deps?.length) {
+      if (publication.authEpoch !== history.authEpoch) return false
+    } else if (!notes?.some((d) => d.decision === 'auth-epoch' && d.reason === history.authEpoch))
+      return false
     for (const { event } of history.rows.values()) {
       if (
         event.seq > publication.headerSeq &&
@@ -84,7 +88,7 @@ export class LoopInvocations {
     if (inbox?.items?.length) return false
     const inputStamp = this.s.admittedInputStamp
     return () => {
-      history.checkReplayRead(history.deps)
+      history.checkReplayRead(publication.deps ?? history.deps)
       if (this.s.admittedInputStamp !== inputStamp)
         throw new CoreError('E_ENVELOPE', 'The saved publication expired.')
     }
@@ -113,7 +117,12 @@ export class LoopInvocations {
   }
 
   async source(call: LoopToolCall & { toolUseId?: string }, chooseFrom?: LoopRequest) {
-    if (!usesLayeredAssembly(this.s)) return
+    if (!this.s.d.log.contextIdentity) return
+    if (!usesLayeredAssembly(this.s)) {
+      const history = await freezeContextHistory(this.s)
+      if (!history) throw new CoreError('E_ENVELOPE', 'Missing tool invocation authority')
+      return { deps: history.deps, authEpoch: history.authEpoch }
+    }
     if (chooseFrom && Object.hasOwn(call, 'toolUseId'))
       throw new CoreError('E_ENVELOPE', 'Model selections require their own original request.')
     const history = await freezeContextHistory(this.s)
@@ -161,7 +170,7 @@ export class LoopInvocations {
         : undefined
     if (!headerSeq || !headers.has(headerSeq))
       throw new CoreError('E_ENVELOPE', 'Tool selection requires one original request')
-    return { headerSeq, deps: history.deps }
+    return { headerSeq, deps: history.deps, authEpoch: history.authEpoch }
   }
 
   private async readableTool(id: string) {
@@ -175,7 +184,12 @@ export class LoopInvocations {
         event.origin !== 'system'
       )
         continue
-      const link = event.data as { invocationId?: string; toolUseId?: string; readDeps?: AuthDep[] }
+      const link = event.data as {
+        invocationId?: string
+        toolUseId?: string
+        readDeps?: AuthDep[]
+        authEpoch?: string
+      }
       if (link.invocationId !== id || !link.toolUseId || !link.readDeps?.length) continue
       const call = history.rows.get(event.seq - 1)?.event
       if (
@@ -186,9 +200,12 @@ export class LoopInvocations {
       )
         return false
       if (
-        !headerEvidence(history, call.sourceEventSeqs?.[0])?.some(
-          (d) => d.decision === 'auth-epoch' && d.reason === history.authEpoch,
-        )
+        (link.authEpoch !== undefined && link.authEpoch !== history.authEpoch) ||
+        (usesLayeredAssembly(this.s)
+          ? !headerEvidence(history, call.sourceEventSeqs?.[0])?.some(
+              (d) => d.decision === 'auth-epoch' && d.reason === history.authEpoch,
+            )
+          : !link.authEpoch)
       )
         return false
       const deps = link.readDeps
@@ -200,7 +217,7 @@ export class LoopInvocations {
   async status(id: string): Promise<LoopEffectStatus> {
     const row = await this.record(id)
     if (!row) return { status: 'not-sent', invocationId: id }
-    if (!usesLayeredAssembly(this.s)) return this.recover(id, row)
+    if (!this.s.d.log.contextIdentity) return this.recover(id, row)
     const withheld = { status: 'may-have-sent' as const, invocationId: id, checkpoint: null }
     try {
       const result = await this.recover(id, row)
@@ -217,14 +234,18 @@ export class LoopInvocations {
         check()
         bindDelivery(result.result, check)
       }
-      return { ...result, checkpoint: readCheckpoint(this.s, history, row) }
+      const checkpoint = readCheckpoint(this.s, history, row)
+      return bindDelivery({ ...result, checkpoint }, () => {
+        if (check) check()
+        checkDelivery(checkpoint)
+      })
     } catch {
       return withheld
     }
   }
 
   async deliverTool(id: string, result: ToolResult): Promise<ToolResult> {
-    if (!usesLayeredAssembly(this.s)) return result
+    if (!this.s.d.log.contextIdentity) return result
     try {
       const check = await this.readableTool(id)
       if (check) {
@@ -398,7 +419,7 @@ export class LoopInvocations {
       throw new CoreError('E_RELATION', 'Invocation may have been sent; reconcile its effect before replay', {
         invocationId: id,
       })
-    if (!usesLayeredAssembly(this.s)) throw new ReplayedModelInvocation(row.result)
+    if (!this.s.d.log.contextIdentity) throw new ReplayedModelInvocation(row.result)
     const check = await this.currentPublication(row.publication)
     if (!check) throw new CoreError('E_RELATION', 'The saved publication expired.')
     throw new ReplayedModelInvocation(row.result, check)
@@ -418,6 +439,15 @@ export class LoopInvocations {
     )
   }
 
+  admission(id: string, input: unknown) {
+    return {
+      event: this.claimEvent(id, input),
+      beforeCommit: async () => {
+        if (await this.claimedFor(id, input))
+          throw new CoreError('E_RELATION', 'Tool invocation was recorded concurrently')
+      },
+    }
+  }
   async claim(id: string, input: unknown): Promise<ToolResult | readonly InferenceEvent[] | undefined> {
     return this.s.locked(async () => {
       const cached = await this.replay(id, input)
@@ -430,7 +460,9 @@ export class LoopInvocations {
     input: unknown,
     result: ToolResult | readonly InferenceEvent[],
     headerSeq?: number,
+    prepared?: object,
   ): Promise<void> {
+    const history = prepared && preparedHistory(prepared)
     await this.s.d.log.append([
       this.s.ev(
         EVENT,
@@ -438,8 +470,8 @@ export class LoopInvocations {
           loop: this.s.loop,
           invocationId: id,
           fingerprint: sha256Hex(canonicalJson(input)),
-          ...(Array.isArray(result) && headerSeq && usesLayeredAssembly(this.s)
-            ? { publication: { headerSeq } }
+          ...(Array.isArray(result) && headerSeq && history
+            ? { publication: { headerSeq, authEpoch: history.authEpoch, deps: history.deps } }
             : {}),
           status: 'responded',
           ...this.checkpoint(),
@@ -454,7 +486,7 @@ export class LoopInvocations {
     input: unknown,
     invoke: () => Promise<T>,
   ): Promise<T> {
-    const cached = await this.claim(id, input)
+    const cached = await this.replay(id, input)
     if (cached !== undefined) return cached as T
     const result = await invoke()
     await this.settle(id, input, result)

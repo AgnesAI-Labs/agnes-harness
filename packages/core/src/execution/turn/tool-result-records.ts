@@ -433,6 +433,11 @@ export async function admitToolFrames(s: SessionImpl, calls: readonly FrameCall[
   return true
 }
 
+export function discardUncommittedFrames(s: SessionImpl, ids: readonly string[]) {
+  const state = turnResults.get(s.turn ?? s)
+  for (const id of ids) if (!s.state.toolCalls.has(id)) state?.frames.delete(id)
+}
+
 /** Diagnostics share the reservation and are measured after choosing their final presentation. */
 export function boundedDiagnostic(s: SessionImpl, id: string, result: ToolResult, untrusted = false) {
   if (s.d.log.contextIdentity?.metadata.contextPipeline.results !== 'typed') return {}

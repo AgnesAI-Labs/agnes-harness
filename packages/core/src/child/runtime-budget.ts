@@ -35,6 +35,7 @@ export type TreeRootOptions = {
   rootCredits?: number
   maxOutputTokens?: number
   inheritedPath?: { rootTaskId: string; scopeIds: readonly string[] }
+  backgroundSummary?: true
   takeover?: Pick<TakeoverHold, 'trigger' | 'target' | 'upper'>
 }
 
@@ -209,8 +210,8 @@ export async function treeBudgetApplies(s: SessionImpl): Promise<boolean> {
   const storage = s.d.log.storage
   return (
     s.turn?.hardBudgetCap !== undefined ||
-    (hasChildControl(storage) &&
-      (!!(await storage.lookupByKey(s.key)) || s.preset.treeBudgetCredits !== null))
+    s.preset.treeBudgetCredits !== null ||
+    (hasChildControl(storage) && !!(await storage.lookupByKey(s.key)))
   )
 }
 
@@ -286,34 +287,16 @@ async function reserveTreeBudgetPermit(
     }
     recModel = catalogue.find((item) => item.route === target.route && item.id === target.model)
   }
-  // A model resolved by a pinned id (resolveModel's `pinned` branch) may legitimately never appear
-  // in the local static catalogue snapshot — remote catalogues publish ids only. Missing or
-  // incomplete catalogue data means "no conservative upper bound available", not "refuse the
-  // turn": the ledger's own history-based projectedCredits is still a real signal, so fall back to
-  // holding against that alone rather than failing the whole turn closed over a listing gap.
-  const complete =
-    !!recModel &&
-    Number.isFinite(recModel.maxTokens) &&
-    recModel.maxTokens > 0 &&
-    Number.isFinite(recModel.cost.input) &&
-    Number.isFinite(recModel.cost.output)
-  if (
-    hardCap !== undefined &&
-    (!recModel ||
-      !complete ||
-      !Number.isFinite(recModel?.cost.cacheWrite) ||
-      !Number.isFinite(recModel?.cost.cacheRead) ||
-      Object.values(recModel.cost).some((price) => price < 0))
-  ) {
+  const complete = !!recModel && Number.isSafeInteger(recModel.maxTokens) && recModel.maxTokens > 0
+  let upper: number
+  try {
+    if (!complete || !recModel) throw new CoreError('E_BUDGET', 'tree reservation requires a bounded model')
+    upper = summaryQuote(s, target, inputTokens, opts.maxOutputTokens ?? recModel.maxTokens)
+  } catch (error) {
+    if (!(error instanceof CoreError) || error.code !== 'E_BUDGET') throw error
     if (endTurnOnBlocked) await s.endTurn('budget')
     return { reason: 'budget' }
   }
-  const upper =
-    complete && recModel
-      ? s.d.provider.catalogPricing
-        ? summaryQuote(s, target, inputTokens, opts.maxOutputTokens ?? recModel.maxTokens)
-        : conservativeModelCredits(inputTokens, opts.maxOutputTokens ?? recModel.maxTokens, recModel.cost)
-      : 0
   const hold = Math.max(projectedCredits, upper)
   const requestHash =
     complete && recModel
@@ -330,6 +313,22 @@ async function reserveTreeBudgetPermit(
     requestHash: boundRequestHash,
     writerGeneration,
   }
+  if (opts.backgroundSummary)
+    await s.d.log.append([
+      s.ev(
+        'x/core/side-reservation',
+        {
+          rootTaskId,
+          effectId,
+          requestHash: boundRequestHash,
+          writerGeneration,
+          qMicro: request.qMicro.toString(),
+          writerEpoch: s.contextWriter.writerEpoch,
+          incarnation: s.d.log.contextIdentity?.incarnation,
+        },
+        { ignorable: true },
+      ),
+    ])
   const escrow = opts.takeover
   const reserved = escrow
     ? await s.locked(async () => {
@@ -422,6 +421,12 @@ export async function reserveTreeBudgetHandle(
       projectedCredits,
       inputTokens,
       ...(opts.rootTaskId === undefined && !opts.inheritedPath ? {} : { root: opts }),
+      ...(opts.backgroundSummary
+        ? {
+            maxOutputTokens: opts.maxOutputTokens,
+            pricing: s.d.provider.catalogPricing?.(target.route, target.model) ?? null,
+          }
+        : {}),
       model: recModel
         ? {
             route: recModel.route,
@@ -607,6 +612,7 @@ export async function settleTreeSpendHandle(
   credits: number | undefined,
   originSeq: Seq,
   creditSource: 'gateway' | 'estimated' | 'unknown' = credits === undefined ? 'unknown' : 'estimated',
+  microCredits?: number,
 ): Promise<void> {
   if (!Number.isSafeInteger(originSeq) || originSeq < 1)
     throw new CoreError('E_BUDGET', 'tree reservation origin sequence is invalid')
@@ -647,7 +653,10 @@ export async function settleTreeSpendHandle(
     writerGeneration: handle.writerGeneration,
     originSessionKey: s.key,
     originCostSeq: originSeq,
-    actualMicro: credits === undefined ? null : chargeToMicrocredits(credits),
+    actualMicro:
+      credits === undefined
+        ? null
+        : chargeToMicrocredits(microCredits === undefined ? credits : { microCredits }),
     complete: credits !== undefined,
     creditSource,
   })

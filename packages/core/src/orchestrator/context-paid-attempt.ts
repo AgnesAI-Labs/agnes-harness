@@ -218,7 +218,7 @@ function completeUsage(value: unknown) {
 
 export class SummaryEvidence {
   constructor(private readonly onTerminal?: (value: SummaryEvidence) => void) {}
-  private attempts: string[] = []
+  private attempts: Attempt[] = []
   get hasAttempt() {
     return this.attempts.length > 0
   }
@@ -229,16 +229,46 @@ export class SummaryEvidence {
   }
   readonly dispatched = (attempt: Attempt, release?: void | (() => void)) => {
     if (release) this.releases.push(release)
-    this.attempts.push(attempt.attemptId)
+    this.attempts.push(structuredClone(attempt))
   }
-  readonly observed = (evidence: Terminal) => {
+  private collect = (evidence: Terminal) => {
+    const prior = this.terminal[0]
     if (this.terminal.some((raw) => canonicalJson(raw) === canonicalJson(evidence))) return
-    this.terminal.push(structuredClone(evidence))
+    // A finish-only frame and its cumulative usage frame describe one physical response.
+    if (
+      prior &&
+      this.terminal.length === 1 &&
+      prior.attemptId === evidence.attemptId &&
+      prior.provider === evidence.provider &&
+      prior.account === evidence.account &&
+      canonicalJson(prior.finishReasons) === canonicalJson(evidence.finishReasons) &&
+      (prior.inputTotal === null ||
+        evidence.inputTotal === null ||
+        prior.inputTotal === evidence.inputTotal) &&
+      (prior.output === null || evidence.output === null || prior.output === evidence.output) &&
+      (!prior.buckets ||
+        !evidence.buckets ||
+        canonicalJson(prior.buckets) === canonicalJson(evidence.buckets))
+    ) {
+      const buckets = evidence.buckets ?? prior.buckets
+      this.terminal[0] = structuredClone({
+        ...evidence,
+        inputTotal: evidence.inputTotal ?? prior.inputTotal,
+        output: evidence.output ?? prior.output,
+        ...(buckets ? { buckets } : {}),
+      })
+    } else this.terminal.push(structuredClone(evidence))
     this.onTerminal?.(this)
   }
-  private associated() {
+  readonly observed = Object.assign(this.collect, { observeLateUsage: this.collect })
+  get attemptPricing() {
+    return this.attempts.length === 1 ? this.attempts[0]?.pricing : undefined
+  }
+  associated() {
     const last = this.terminal[0]
-    return this.terminal.length === 1 && this.attempts.length === 1 && last?.attemptId === this.attempts[0]
+    return this.terminal.length === 1 &&
+      this.attempts.length === 1 &&
+      last?.attemptId === this.attempts[0]?.attemptId
       ? last
       : undefined
   }

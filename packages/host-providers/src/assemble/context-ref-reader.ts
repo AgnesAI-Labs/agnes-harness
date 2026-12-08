@@ -375,6 +375,7 @@ export async function resolveContextHistoryView(
   binding: Bound,
   workspaceRoot: string,
   purpose: 'search' | 'audit' = 'search',
+  signal?: AbortSignal,
 ) {
   const { log, lane } = binding
   const incarnation = log.contextIdentity?.incarnation
@@ -387,6 +388,7 @@ export async function resolveContextHistoryView(
     binding,
     workspaceRoot,
     () => log.historyVerified && log.contextIdentity?.incarnation === incarnation,
+    signal,
   )
 }
 
@@ -396,6 +398,7 @@ export async function readPhysicalHistoryView(
   { historyAuthorizer, resolveAuthSnapshot }: Pick<Bound, 'historyAuthorizer' | 'resolveAuthSnapshot'>,
   workspaceRoot: string,
   active: () => boolean,
+  signal?: AbortSignal,
 ) {
   const { incarnation, lane, purpose } = scope
   if (!resolveAuthSnapshot || !historyAuthorizer) throw new Error('history authority unavailable')
@@ -405,13 +408,16 @@ export async function readPhysicalHistoryView(
   const reader = Object.create(storage, {
     scanIntegrity: {
       value: async (key: string, query: Parameters<typeof storage.scanIntegrity>[1]) => {
+        signal?.throwIfAborted()
+        if (!active()) throw new Error('history authority unavailable')
         const rows = await storage.scanIntegrity(key, query)
+        signal?.throwIfAborted()
         for (const row of rows) types.set(row.event.seq, row.event.type)
         return rows
       },
     },
   }) as typeof storage
-  const prefix = await Kernel.contextHistory.readContextPrefix(reader, scope.session, scope.cut)
+  const prefix = await Kernel.contextHistory.readContextPrefix(reader, scope.session, scope.cut, signal)
   const edge = prefix.physicalEvent(scope.cut)
   if (
     prefix.identity.incarnation !== incarnation ||

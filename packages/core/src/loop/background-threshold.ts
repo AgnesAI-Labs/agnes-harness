@@ -10,7 +10,7 @@ import {
   currentCountAnchor,
   lastCacheHint,
 } from '../execution/turn/gate.js'
-import { resolveModel } from '../execution/turn/inference.js'
+import { ensureRuntimePreload, resolveModel } from '../execution/turn/inference.js'
 import { bindWire } from '../request/context-send.js'
 import { attemptProviderCount, matchesCalibration } from '../step/calibrate.js'
 import { contextConfigHash } from '../step/context-writer.js'
@@ -83,6 +83,10 @@ export async function thresholdCheckpoint(
     !!policy?.cancelled(op.meta.triggerSeq)
   if (cancelled()) return s.closingOrClosed ? { phase: 'terminal', reason: 'aborted' } : finishAborted(s)
   const strict = policy?.producer?.strictThreshold || policy?.takeoverUnresolved(ph.triggerSeq)
+  if (policy?.producer && s.turn?.preload === undefined && s.currentRuntimePromptPreloader()) {
+    await ensureRuntimePreload(s, op.meta.triggerSeq)
+    if (stamp !== s.admittedInputStamp || cancelled()) return reclaimCheckpoint(s)
+  }
   if (policy?.producer?.strictThreshold) {
     const end = policy.measureThreshold(ph.triggerSeq)
     try {

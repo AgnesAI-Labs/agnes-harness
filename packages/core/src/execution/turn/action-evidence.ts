@@ -273,7 +273,7 @@ export function prepareAction(
   output: { request: { tools: readonly { name: string }[] } },
   triggerSeq: number,
 ) {
-  if (history && usesLayeredAssembly(s)) {
+  if (history && s.d.log.contextIdentity) {
     const stamp = s.admittedInputStamp
     publication.set(output, () => {
       history.checkReplayRead(history.deps)

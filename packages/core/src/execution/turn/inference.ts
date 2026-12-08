@@ -77,6 +77,7 @@ import {
 } from '../../request/experience.js'
 import { experienceCommitCheck } from '../../request/experience-dispatch.js'
 import { experienceForRequest } from '../../request/experience-room.js'
+import { inputBound, primaryOutputLimit } from '../../request/model-limits.js'
 import { promptLanguage, withNoteLanguage } from '../../request/note-language.js'
 import { verifyProjectedPrimary } from '../../request/projected-primary.js'
 import { toProviderRequest } from '../../request/to-provider.js'
@@ -87,7 +88,7 @@ import {
   quoteBudget,
 } from '../../step/calibrate.js'
 import { isChildSession } from '../../step/child-session.js'
-import { modelVisibleTool, toolsForModel } from '../../step/model-tools.js'
+import { modelVisibleTool, resolvedModelRecord, toolsForModel } from '../../step/model-tools.js'
 import { runSlot } from '../../step/reentry.js'
 import type { OpContext, SessionImpl, StepOutcome, TurnMemory } from '../../step/session.js'
 import { restoreToolArgumentRecovery, toolArgumentsDisabled } from '../../step/tool-argument-recovery.js'
@@ -621,12 +622,12 @@ export async function prepareInferenceRequest(
   })
   out = withExperienceRows(s, out)
   if (attachmentOmittedThrough(s)) out.header.attachmentImagesOmittedThrough = attachmentOmittedThrough(s)
-  if (slot === 'primary' && s.preset.model.maxTokens !== undefined) {
-    const { request, derivedHash } = remintRequestWithMaxTokens(
-      out.request,
-      out.media,
-      s.preset.model.maxTokens,
-    )
+  const outputLimit =
+    s.d.log.contextIdentity && s.d.log.contextIdentity.metadata.contextPipeline.summary !== 'legacy'
+      ? primaryOutputLimit(s.preset.model.maxTokens, inlineImageModel)
+      : s.preset.model.maxTokens
+  if (slot === 'primary' && outputLimit !== undefined) {
+    const { request, derivedHash } = remintRequestWithMaxTokens(out.request, out.media, outputLimit)
     out = { ...out, request, header: { ...out.header, derived_hash: derivedHash } }
   }
   out = await beforeLoopModelRequest(s, withLoopSampling(out, options), slot, attempt)
@@ -654,15 +655,23 @@ export async function admitInferenceRequest(
   let out: DeriveOutput = initial
   const slot = out.request.model.slot
   const target = { route: out.request.model.route, model: out.request.model.model }
-  let wire = toProviderRequest(out.request, {
-    sessionKey: s.key,
-    derivedHash: out.header.derived_hash,
-    compactionBoundary: s.d.surface
-      .nodes()
-      .findLast((node) => node.masked && out.request.messages.some((message) => message.seq === node.seq))
-      ?.masked?.end,
-  })
-  bindPreparedWire(wire, initial)
+  const compose = () => {
+    const wire = toProviderRequest(out.request, {
+      sessionKey: s.key,
+      derivedHash: out.header.derived_hash,
+      compactionBoundary: s.d.surface
+        .nodes()
+        .findLast((n) => n.masked && out.request.messages.some((m) => m.seq === n.seq))?.masked?.end,
+    })
+    bindPreparedWire(wire, initial)
+    return wire
+  }
+  const remint = (limit: number) => {
+    const { request, derivedHash } = remintRequestWithMaxTokens(out.request, out.media, limit)
+    out = { ...out, request, header: { ...out.header, derived_hash: derivedHash } }
+    return compose()
+  }
+  let wire = compose()
   const contextError = contextBudgetError(s, slot, { system: wire.system, tools: wire.tools })
   if (contextError) {
     await s.endTurn('budget', { error: contextError })
@@ -688,6 +697,15 @@ export async function admitInferenceRequest(
       if (quote !== 'ok') return { phase: 'terminal', reason: quote.reason }
     }
   }
+  const treeApplies = await treeBudgetApplies(s)
+  if (treeApplies) {
+    const output = resolvedModelRecord(s.d.provider, target)?.maxTokens
+    if (!output) {
+      await s.endTurn('budget')
+      return { phase: 'terminal', reason: 'budget' }
+    }
+    wire = remint(output)
+  }
   let earlyCount: ProviderCountAttempt | undefined = measuredPrimaryCount(s, wire)
   const imageCount = wireImageCount(wire)
   let imageInputTokens: number | undefined
@@ -704,7 +722,9 @@ export async function admitInferenceRequest(
       // image request. Do not expose it to the later calibration path as a usable recount.
       if (earlyCount.kind === 'counted') earlyCount = { kind: 'unavailable', reason: 'failed' }
       imageInputTokens =
-        (await fallbackImageInputTokens(s, wire, out.header.media, imageCount, estimate)) ?? undefined
+        inputBound(s.d.provider, wire) ??
+        (await fallbackImageInputTokens(s, wire, out.header.media, imageCount, estimate)) ??
+        undefined
       if (s.ac.signal.aborted) {
         await s.endTurn('aborted')
         return { phase: 'terminal', reason: 'aborted' }
@@ -715,9 +735,14 @@ export async function admitInferenceRequest(
       return { phase: 'terminal', reason: 'budget' }
     }
   }
-  if (await treeBudgetApplies(s)) {
-    const inputTokens = imageInputTokens ?? wireInputUpperBound(wire)
-    if (inputTokens === null) {
+  if (treeApplies) {
+    earlyCount ??= await attemptProviderCount(s, wire, estimate)
+    const inputTokens = inputBound(
+      s.d.provider,
+      wire,
+      earlyCount.kind === 'counted' ? earlyCount.count.tokens : undefined,
+    )
+    if (inputTokens === undefined) {
       await s.endTurn('budget')
       return { phase: 'terminal', reason: 'budget' }
     }
@@ -730,39 +755,21 @@ export async function admitInferenceRequest(
     const bound = treePermitOf(s)
     if (bound?.maxTokens !== undefined) {
       const previousDerivedHash = wire.derivedHash
-      const { request, derivedHash } = await releaseTreeReservationOnError(s, () =>
-        remintRequestWithMaxTokens(out.request, out.media, bound.maxTokens as number),
-      )
-      out = { ...out, request, header: { ...out.header, derived_hash: derivedHash } }
-      wire = await releaseTreeReservationOnError(s, () =>
-        toProviderRequest(out.request, {
-          sessionKey: s.key,
-          derivedHash: out.header.derived_hash,
-          compactionBoundary: s.d.surface
-            .nodes()
-            .findLast(
-              (node) => node.masked && out.request.messages.some((message) => message.seq === node.seq),
-            )?.masked?.end,
-        }),
-      )
-      await releaseTreeReservationOnError(s, () => bindPreparedWire(wire, initial))
-      if (imageCount > 0 && previousDerivedHash !== derivedHash) {
-        earlyCount = { kind: 'unavailable', reason: 'failed' }
-        imageInputTokens = await releaseTreeReservationOnError(
-          s,
-          async () =>
-            (await fallbackImageInputTokens(s, wire, out.header.media, imageCount, estimate)) ?? undefined,
+      wire = await releaseTreeReservationOnError(s, () => remint(bound.maxTokens!))
+      if (previousDerivedHash !== wire.derivedHash) {
+        earlyCount = await releaseTreeReservationOnError(s, () => attemptProviderCount(s, wire, estimate))
+        const finalInput = inputBound(
+          s.d.provider,
+          wire,
+          earlyCount.kind === 'counted' ? earlyCount.count.tokens : undefined,
         )
-        if (s.ac.signal.aborted) {
+        if (finalInput === undefined || finalInput > inputTokens || s.ac.signal.aborted) {
           await releaseTreeReservation(s)
-          await s.endTurn('aborted')
-          return { phase: 'terminal', reason: 'aborted' }
+          const reason = s.ac.signal.aborted ? 'aborted' : 'budget'
+          await s.endTurn(reason)
+          return { phase: 'terminal', reason }
         }
-        if (imageInputTokens === undefined) {
-          await releaseTreeReservation(s)
-          await s.endTurn('budget')
-          return { phase: 'terminal', reason: 'budget' }
-        }
+        if (imageCount) imageInputTokens = finalInput
       }
       if (wire.sampling?.maxTokens !== out.request.maxTokens) {
         await releaseTreeReservation(s)

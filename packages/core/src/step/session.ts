@@ -2197,19 +2197,7 @@ export class SessionImpl {
     return expired
   }
 
-  invokeTool(
-    name: string,
-    args: unknown,
-    o: {
-      signal?: AbortSignal
-      depth: number
-      parentEffectId?: string
-      invocationId?: string
-      nestedLease?: NestedToolLease
-      onPark?: (event: EventInput, toolUseId: string) => void
-      onAttachmentRead?: () => void
-    },
-  ): Promise<ToolResult> {
+  invokeTool(name: string, args: unknown, o: import('./reentry.js').InvokeOptions): Promise<ToolResult> {
     return invokeTool(this, name, args, o)
   }
 

@@ -18,7 +18,7 @@ import type { DeriveOutput } from '../request/derive.js'
 import { applyBeforeRequestPatches } from '../request/transforms.js'
 import type { SessionImpl } from '../step/session.js'
 
-import { checkDelivery } from './delivery.js'
+import { checkDelivery, inheritDelivery, readableDelivery } from './delivery.js'
 
 const LOOP_RESULT_MAX_BYTES = 16_777_216
 
@@ -203,10 +203,15 @@ export async function dispatchLoopEvent<E extends LoopEventName>(
   if (event === 'after_tool_result') {
     const p = payload as HookPayloadMap['tool_result']
     return withToolResultHooks(s, p, async () => {
-      const hooked = await s.hooks.toolResult?.(p)
+      if (!readableDelivery(p.result)) return {} as LoopEventReturnMap[E]
+      const hooked = await s.hooks.toolResult?.(p).catch((error: unknown) => {
+        if (readableDelivery(p.result)) throw error
+        return undefined
+      })
+      if (!readableDelivery(p.result)) return {} as LoopEventReturnMap[E]
       const result = await s.loopEvents.dispatch(
         'after_tool_result',
-        hooked?.result ? { ...p, result: hooked.result } : p,
+        inheritDelivery(hooked?.result ? { ...p, result: hooked.result } : p, p.result),
         loopEventContext(s, signal),
         s.preset.tools.outputMaxBytes,
       )

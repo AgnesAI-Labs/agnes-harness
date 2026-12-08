@@ -1,3 +1,4 @@
+import { checkToolResultDelivery } from '@agnes/core'
 import { ExtensionError, type ExtensionManifest, type ToolContext } from '@agnes/extension-api'
 
 function refuse(extId: string, capability: string): never {
@@ -128,7 +129,10 @@ export function capabilityToolContext(
         : {}),
       invoke(name, args, opts) {
         if (caps['tools.invoke'] !== true) refuse(id, 'tools.invoke')
-        return context.tools.invoke(name, args, opts)
+        return context.tools.invoke(name, args, opts).then((result) => {
+          checkToolResultDelivery(result)
+          return result
+        })
       },
     }),
     artifacts: Object.freeze({

@@ -1,3 +1,4 @@
+export { PiTerminalEvidence } from '../src/adapters/pi/translate.js'
 export { assertLoopbackOnly, installLoopbackOnly, restoreLoopbackOnly } from '../test/loopback-only.js'
 export type { FakeAdapterConfig } from './fake-adapter.js'
 export { FakeAdapter, fakeModel } from './fake-adapter.js'
