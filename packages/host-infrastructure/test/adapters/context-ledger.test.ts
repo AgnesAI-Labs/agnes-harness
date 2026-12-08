@@ -467,13 +467,12 @@ it('resolves summary aliases against their committed batch and retains earlier i
     { origin: 'system' },
   )
   compacted.events.splice(3, 0, refs)
+  await expect(log.append(compacted.events, compacted.opts)).rejects.toMatchObject({ code: 'E_RELATION' })
+  compacted.events.splice(3, 1)
+  payload.summary.refTable.pop()
   await log.append(compacted.events, compacted.opts)
-  expect(log.contextRef('main', 'r1.2.1')).toMatchObject({
-    origin: { seq: 6, eventId: companion.id },
-    issuance: { seq: 7, eventId: refs.id },
-    objectDigest: await storage.integrityDigestAt(log.key, 6),
-  })
-  expect((await readContextPrefix(storage, log.key, 8)).ref('main', prior.ref)).toEqual(prior)
+  expect(log.contextRef('main', 'r1.2.1')).toBeUndefined()
+  expect((await readContextPrefix(storage, log.key, 7)).ref('main', prior.ref)).toEqual(prior)
 })
 
 it('replays members straddling a 500-row page together', async () => {

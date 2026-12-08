@@ -566,8 +566,13 @@ export function contextArtifactReader(input: {
     if (request.artifact.size > input.maxArtifactBytes) return failure(413, 'artifact_too_large')
     if (signal?.aborted) return failure(500, 'artifact_unavailable')
     try {
-      if (!(await input.contains(request.artifact.sha256, request.sessionId)))
-        return input.fallback(request, caller, signal)
+      // Each authority resolves its own root and reads only its own store. A digest may name both.
+      const published = await input
+        .fallback(request, caller, signal)
+        .catch(() => failure(500, 'artifact_unavailable'))
+      if (published && typeof published === 'object' && 'ok' in published && published.ok === true)
+        return published
+      if (!(await input.contains(request.artifact.sha256, request.sessionId))) return published
       const found = await input.lookup(
         request.sessionId,
         request.laneId,
@@ -579,24 +584,41 @@ export function contextArtifactReader(input: {
         return found.code === 'UNAVAILABLE'
           ? failure(500, 'artifact_unavailable')
           : failure(403, 'artifact_forbidden')
-      const handler = createAuthenticatedArtifactReadHandler({
-        authority: {
-          resolve: async () => ({
-            sessionId: request.sessionId,
-            laneId: request.laneId,
-            ownerId: caller.principalId,
-            artifact: found.artifact,
-          }),
-        },
-        artifacts: { get: async () => found.bytes },
-        limits: { maxArtifactBytes: input.maxArtifactBytes, maxResponseBytes: input.maxResponseBytes },
-        operationTimeoutMs: 10_000,
-      })
-      const result = await handler(request, caller, signal)
-      if (!(await found.caughtUp())) return failure(500, 'artifact_unavailable')
-      return found.current() && !signal?.aborted ? result : failure(403, 'artifact_forbidden')
+      return await readApprovedSpill(
+        found,
+        request,
+        caller,
+        { maxArtifactBytes: input.maxArtifactBytes, maxResponseBytes: input.maxResponseBytes },
+        signal,
+      )
     } catch {
       return failure(500, 'artifact_unavailable')
     }
   }
+}
+
+/** The projection already resolved this private object. Recheck it after byte/range verification. */
+export async function readApprovedSpill(
+  found: Exclude<import('./artifact-read-authority.js').ContextArtifactLookup, { code: string }>,
+  request: ArtifactReadRequest,
+  caller: AuthenticatedArtifactCaller,
+  limits: Limits,
+  signal?: AbortSignal,
+) {
+  const handler = createAuthenticatedArtifactReadHandler({
+    authority: {
+      resolve: async () => ({
+        sessionId: request.sessionId,
+        laneId: request.laneId,
+        ownerId: caller.principalId,
+        artifact: found.artifact,
+      }),
+    },
+    artifacts: { get: async () => found.bytes },
+    limits,
+    operationTimeoutMs: 10_000,
+  })
+  const result = await handler(request, caller, signal)
+  if (!(await found.caughtUp())) return failure(500, 'artifact_unavailable')
+  return found.current() && !signal?.aborted ? result : failure(403, 'artifact_forbidden')
 }

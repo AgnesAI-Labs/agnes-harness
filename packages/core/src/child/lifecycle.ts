@@ -48,7 +48,7 @@ function attach(child: SessionImpl, value: Epoch, owner: Epoch): void {
   const stop = () => {
     const reason = owner.controller.signal.reason
     revokeChildLifecycle(child, reason)
-    child.ac.abort(reason)
+    child.abortRun(reason)
     if (reason === 'closed') return
     // Revocation is synchronous; its canonical stopped state follows through the child writer gate.
     void child.decisions.stop().catch((error: unknown) => {

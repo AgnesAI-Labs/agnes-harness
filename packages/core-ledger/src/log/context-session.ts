@@ -12,6 +12,7 @@ import {
   splitContextRefBatch,
 } from './context-batch.js'
 import { contextReplayStorage } from './context-prefix.js'
+import { RETENTION, type ToolRetentionData } from './context-retention.js'
 import { type ContextIdentity, checkCreation, optedIn, privateFields } from './context-storage.js'
 import { ContextLedgerView } from './context-view.js'
 import { verifyCheckpointHistory } from './history-verification.js'
@@ -45,7 +46,7 @@ export async function replayContext(o: OpenLogOptions, opened: OpenResult) {
     const metadata = opened.contextMetadata
     if (o.contextPipeline && jcs(o.contextPipeline) !== jcs(metadata.contextPipeline))
       throw new CoreError('E_FORMAT', 'context pin mismatch')
-    const view = new ContextLedgerView()
+    const view = new ContextLedgerView(store, o.key)
     state = { view, metadata }
     store = contextReplayStorage(store, view)
   } else if (optedIn(o.contextPipeline))
@@ -120,12 +121,35 @@ export function contextInputs(log: SessionLogImpl, tx: EventInput[], opts: Appen
   if (!states.has(log)) return tx
   const snapshot = structuredClone(tx)
   if (!contextClaim(log, opts.contextAuthority)) return snapshot
-  return snapshot.flatMap((e) => {
+  const positions: number[] = []
+  let next = 0
+  return snapshot.flatMap((e, index) => {
+    positions.push(next++)
+    if (e.type === RETENTION) {
+      const d = e.data as Pick<ToolRetentionData, 'sourceEventId' | 'sourceOffset'> | undefined
+      // A Core writer may supply only the receipt ID. Persist the physical offset after expansion.
+      const prior =
+        d?.sourceOffset === undefined
+          ? snapshot.findIndex((row) => row.type === 'tool/result' && row.id === d?.sourceEventId)
+          : index + d.sourceOffset
+      if (
+        !Number.isSafeInteger(prior) ||
+        prior < 0 ||
+        prior >= index ||
+        snapshot[prior]?.type !== 'tool/result' ||
+        snapshot[prior]?.id !== d?.sourceEventId
+      )
+        relation('retention draft does not address a preceding receipt')
+      // Large reference companions expand before physical sequence assignment.
+      e.data = { ...(e.data as object), sourceOffset: positions[prior]! - positions[index]! }
+    }
     if (e.type !== REFS) return [e]
     const data = e.data as import('@agnes/protocol/gen/context-pipeline').ContextRefBatchData
     if (!Array.isArray(data?.entries) || data.entries.length <= 256) return [e]
     const { id, ...rest } = e
-    return splitContextRefBatch(data).map((chunk, index) => ({
+    const chunks = splitContextRefBatch(data)
+    next += chunks.length - 1
+    return chunks.map((chunk, index) => ({
       ...rest,
       ...(index === 0 && id ? { id } : {}),
       data: chunk,
@@ -206,7 +230,12 @@ export function stampMembers(log: SessionLogImpl, events: PreparedEvent[]) {
   }
 }
 
-export function stageContext(log: SessionLogImpl, rows: IntegrityRow[], protocol: boolean) {
+export function stageContext(
+  log: SessionLogImpl,
+  rows: IntegrityRow[],
+  protocol: boolean,
+  originals?: Map<number, IntegrityRow>,
+) {
   const state = states.get(log)
   if (!state || !rows.length) return
   const first = rows[0]!
@@ -217,7 +246,10 @@ export function stageContext(log: SessionLogImpl, rows: IntegrityRow[], protocol
     } catch {
       throw new CoreError('E_ENVELOPE', 'context start conflicts with the creation settings')
     }
-    return () => state.view.addOwner(log.key, identity.incarnation, state.metadata)
+    return () => {
+      state.view.addOwner(log.key, identity.incarnation, state.metadata)
+      state.view.record(rows)
+    }
   }
-  if (protocol) return state.view.stage(rows)
+  return protocol ? state.view.stage(rows, originals) : () => state.view.record(rows)
 }

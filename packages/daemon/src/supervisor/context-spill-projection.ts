@@ -1,5 +1,6 @@
 import {
   contextArtifactReader,
+  readApprovedSpill,
   snapshotWorkerArtifactRequest,
   type TrustedSessionArtifactRead,
 } from '@agnes/daemon-rpc/local/artifact-read'
@@ -78,9 +79,15 @@ export function connectContextProjection(
     contains,
     lookup,
     async fallback(request, caller, signal = new AbortController().signal) {
-      if (!(await scope.resolve(caller, signal)))
-        return { ok: false, status: 403, code: 'artifact_forbidden', message: 'Artifact access is denied.' }
-      return legacy.rpc.read(request, caller, signal)
+      const denied = {
+        ok: false,
+        status: 403,
+        code: 'artifact_forbidden',
+        message: 'Artifact access is denied.',
+      }
+      if (!(await scope.resolve(caller, signal))) return denied
+      const result = await legacy.rpc.read(request, caller, signal)
+      return (await scope.resolve(caller, signal)) ? result : denied
     },
     maxArtifactBytes: maxBytes,
     maxResponseBytes,
@@ -90,6 +97,8 @@ export function connectContextProjection(
     read,
     scope: {
       async resolve(target: Parameters<typeof scope.resolve>[0], signal: AbortSignal) {
+        const published = await scope.resolve(target, signal).catch(() => undefined)
+        if (published) return published
         // A private spill has no public registration to bootstrap legacy lane membership.
         const current = captureLane(target.sessionId, target.laneId)
         if (
@@ -101,7 +110,7 @@ export function connectContextProjection(
           if (rows.length && !signal.aborted && current())
             return { sessionId: target.sessionId, laneId: target.laneId }
         }
-        return scope.resolve(target, signal)
+        return undefined
       },
     },
   }
@@ -109,19 +118,28 @@ export function connectContextProjection(
   const workerRead: TrustedSessionArtifactRead = async (raw, signal) => {
     const r = snapshotWorkerArtifactRequest(raw)
     if (!r || signal?.aborted) return
-    if (!(await contains(r.sha256, r.sessionId))) return legacy.workerRead(raw, signal)
+    const permitted = () =>
+      !signal?.aborted && stores.sessionOwnership.resolve(r.sessionId)?.principalId === r.ownerId
+    if (!permitted()) return
+    const published = await legacy.workerRead(r, signal).catch(() => undefined)
+    if (!permitted()) return
+    if (published && 'ok' in published && published.ok) return published
+    if (!(await contains(r.sha256, r.sessionId))) return published
     const found = await lookup(r.sessionId, r.laneId, r.sha256, r.ownerId, signal)
     if ('code' in found) {
       if (found.code === 'UNAVAILABLE') throw Object.assign(new Error('UNAVAILABLE'), { code: 'UNAVAILABLE' })
       return
     }
-    const out = await read(
+    const out = await readApprovedSpill(
+      found,
       { sessionId: r.sessionId, laneId: r.laneId, artifact: found.artifact },
       { sessionId: r.sessionId, laneId: r.laneId, principalId: r.ownerId, authKind: 'local' },
+      { maxArtifactBytes: maxBytes, maxResponseBytes },
       signal,
     )
-    if (out && typeof out === 'object' && 'ok' in out && out.ok === true)
-      return out as Awaited<ReturnType<TrustedSessionArtifactRead>>
+    if (out.ok) return out
+    if (out.code === 'artifact_unavailable')
+      throw Object.assign(new Error('UNAVAILABLE'), { code: 'UNAVAILABLE' })
   }
   stores.projectedArtifactRead = { ...legacy, rpc, workerRead }
   return () => {

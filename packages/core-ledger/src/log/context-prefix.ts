@@ -11,7 +11,7 @@ export function contextReplayStorage(storage: StorageAdapter, view: ContextLedge
   const scanIntegrity: StorageAdapter['scanIntegrity'] = async (key, query) => {
     const rows = await storage.scanIntegrity(key, query)
     try {
-      view.replay(rows)
+      await view.replay(rows)
     } catch (error) {
       if (error instanceof CoreError && error.code === 'E_LEDGER_INTEGRITY') throw error
       contextFailure('invalid committed context protocol batch')
@@ -37,7 +37,7 @@ export async function readContextPrefix(
   const port = storage.contextV2
   if (!port) throw new CoreError('E_FORMAT', 'storage does not declare context v2')
   const before = await port.boundary(key, cut)
-  const view = new ContextLedgerView()
+  const view = new ContextLedgerView(storage, key)
   const state = await verifyLedger(
     contextReplayStorage(storage, view),
     key,
@@ -57,6 +57,12 @@ export async function readContextPrefix(
   return {
     identity,
     throughSeq: cut,
+    digest: before.digest,
+    physicalEvent: view.physical.physicalEvent.bind(view.physical),
+    eventApproval: view.physical.eventApproval.bind(view.physical),
+    eventDependencies: view.physical.eventDependencies.bind(view.physical),
+    contextToolRetention: view.retention.bind(view),
+    contextToolRetentions: view.toolRetentions.bind(view),
     ref: (lane: string, ref: string) => view.resolve(incarnation, lane, ref),
     highWater: (lane: string) => view.highWater(lane),
     replaceSeq: (lane: string, ticket: string) => view.replaceSeq(incarnation, lane, ticket),
