@@ -1,14 +1,6 @@
 import type { PackageInstalledDescriptor, PluginGenerationStatus } from '@agnes/protocol'
 import type { PluginRuntimeState } from '@agnes/web-foundation/client-modules/runtime-status'
-import {
-  Disclosure,
-  Field,
-  Select,
-  SettingsTechnicalDetails,
-  Tag,
-  type TagTone,
-  Tooltip,
-} from '@agnes/web-ui'
+import { Disclosure, Field, Icon, Select, Tag, type TagTone, Tooltip } from '@agnes/web-ui'
 import type { Plugin, Text } from './control-panel-types.js'
 import { PluginDetailCopy } from './detail-copy.js'
 
@@ -124,75 +116,138 @@ export function GenerationDrainSummary({
   )
   const failed = generations.filter((generation) => generation.state === 'failed')
   return (
-    <div className="plugin-drain-notice">
-      <p data-testid="plugin-drain-summary">
-        {t(
-          sessions
-            ? installed.some((item) => item.desired !== 'enabled')
-              ? 'status.retainedSummary'
-              : 'drain.summary'
-            : historical
-              ? 'state.historical'
-              : 'drain.summaryUnknown',
-          {
-            plugins: plugins.length,
-            sessions,
-            pluginNoun: t(plugins.length === 1 ? 'drain.pluginOne' : 'drain.pluginMany'),
-            sessionNoun: t(sessions === 1 ? 'drain.sessionOne' : 'drain.sessionMany'),
-          },
-        )}
-      </p>
-      {historical > 0 && (
-        <p data-testid="plugin-historical-summary">
-          {t('drain.historicalSummary', { sessions: historical })}
-        </p>
-      )}
-      {failed.length > 0 && (
-        <p role="status" data-testid="plugin-retained-failures">
-          {t('drain.failedSummary', { versions: failed.length })}
-        </p>
-      )}
+    <section
+      className="plugin-drain-notice"
+      data-has-failures={failed.length > 0 ? 'true' : undefined}
+      aria-label={t(historical && !sessions ? 'drain.historicalDetails' : 'drain.details')}
+    >
+      <div className="plugin-drain-header">
+        <span className="plugin-drain-icon" aria-hidden="true">
+          <Icon name={failed.length > 0 ? 'triangle-alert' : 'clock'} size={16} />
+        </span>
+        <div className="plugin-drain-copy">
+          <p className="plugin-drain-lead" data-testid="plugin-drain-summary">
+            {t(
+              sessions
+                ? installed.some((item) => item.desired !== 'enabled')
+                  ? sessions === 1
+                    ? 'status.retainedSummaryOne'
+                    : 'status.retainedSummary'
+                  : sessions === 1
+                    ? 'drain.summaryOne'
+                    : 'drain.summary'
+                : historical
+                  ? 'state.historical'
+                  : 'drain.summaryUnknown',
+              {
+                plugins: plugins.length,
+                sessions,
+                pluginNoun: t(plugins.length === 1 ? 'drain.pluginOne' : 'drain.pluginMany'),
+                sessionNoun: t(sessions === 1 ? 'drain.sessionOne' : 'drain.sessionMany'),
+              },
+            )}
+          </p>
+          {historical > 0 && (
+            <p className="plugin-drain-sub" data-testid="plugin-historical-summary">
+              {t(historical === 1 ? 'drain.historicalSummaryOne' : 'drain.historicalSummary', {
+                sessions: historical,
+              })}
+            </p>
+          )}
+          {failed.length > 0 && (
+            <p className="plugin-drain-error" role="status" data-testid="plugin-retained-failures">
+              {t('drain.failedSummary', { versions: failed.length })}
+            </p>
+          )}
+        </div>
+      </div>
       <Disclosure
         variant="plain"
+        className="plugin-drain-disclosure"
         data-testid="plugin-drain-details"
         summary={t(historical && !sessions ? 'drain.historicalDetails' : 'drain.details')}
       >
-        <ul>
-          {plugins.map((plugin) => (
-            <li key={plugin.id}>
-              <strong>{displayName(plugin.id)}</strong>
-              <ul>
-                {generations.flatMap((generation) =>
-                  generation.packages
-                    .filter((item) => item.id === plugin.id)
-                    .map((item) => (
-                      <li key={generation.id}>
-                        {t(generation.openSessions === 0 ? 'drain.historicalVersion' : 'drain.version', {
-                          version: item.version,
-                          sessions:
-                            generation.openSessions === 0
-                              ? generation.boundSessions
-                              : generation.openSessions,
-                        })}
-                        {generation.state === 'failed' && <Tag tone="bad">{t('drain.failedVersion')}</Tag>}
-                        <SettingsTechnicalDetails>
-                          <code>
-                            {plugin.id} · {generation.id}
-                            {generation.error ? ` · ${generation.error}` : ''}
-                          </code>
-                          <PluginDetailCopy
-                            value={JSON.stringify({ packageId: plugin.id, generationId: generation.id })}
-                          />
-                        </SettingsTechnicalDetails>
-                      </li>
-                    )),
+        {/* biome-ignore lint/a11y/noRedundantRoles: WebKit drops native list role when list-style is none. */}
+        <ul role="list" className="plugin-drain-list">
+          {plugins.map((plugin) => {
+            const entries = generations.flatMap((generation) =>
+              generation.packages
+                .filter((item) => item.id === plugin.id)
+                .map((item) => ({ generation, item })),
+            )
+            return (
+              <li key={plugin.id} className="plugin-drain-plugin">
+                {entries.length !== 1 && (
+                  <strong className="plugin-drain-group-title">{displayName(plugin.id)}</strong>
                 )}
-              </ul>
-            </li>
-          ))}
+                {entries.length > 0 && (
+                  // biome-ignore lint/a11y/noRedundantRoles: WebKit drops native list role when list-style is none.
+                  <ul role="list" className="plugin-drain-gen-list">
+                    {entries.map(({ generation, item }) => {
+                      const openCount = generation.openSessions
+                      const historicalCount = Math.max(0, generation.boundSessions - generation.openSessions)
+                      const countParts: string[] = []
+                      if (openCount > 0) {
+                        countParts.push(
+                          t(openCount === 1 ? 'drain.openCountOne' : 'drain.openCountMany', {
+                            sessions: openCount,
+                          }),
+                        )
+                      }
+                      if (historicalCount > 0) {
+                        countParts.push(
+                          t(
+                            historicalCount === 1 ? 'drain.historicalCountOne' : 'drain.historicalCountMany',
+                            { sessions: historicalCount },
+                          ),
+                        )
+                      }
+                      const versionLabel = t('drain.versionLabel', { version: item.version })
+                      const sessionCounts = countParts.join(' · ')
+                      return (
+                        <li key={generation.id} className="plugin-drain-row">
+                          <div className="plugin-drain-row-head">
+                            {entries.length === 1 ? (
+                              <span className="plugin-drain-row-lead">
+                                <strong className="plugin-drain-name">{displayName(plugin.id)}</strong>
+                                <span className="plugin-drain-version">{versionLabel}</span>
+                              </span>
+                            ) : (
+                              <span className="plugin-drain-version">{versionLabel}</span>
+                            )}
+                            <span className="plugin-drain-row-meta">
+                              {sessionCounts && <span className="plugin-drain-meta">{sessionCounts}</span>}
+                              {generation.state === 'failed' && (
+                                <Tag tone="bad">{t('drain.failedVersion')}</Tag>
+                              )}
+                            </span>
+                          </div>
+                          <Disclosure
+                            variant="plain"
+                            className="plugin-drain-id-disclosure"
+                            summary={t('drain.generationId')}
+                          >
+                            <div className="plugin-drain-id-box">
+                              <code>
+                                {plugin.id} · {generation.id}
+                                {generation.error ? ` · ${generation.error}` : ''}
+                              </code>
+                              <PluginDetailCopy
+                                value={JSON.stringify({ packageId: plugin.id, generationId: generation.id })}
+                              />
+                            </div>
+                          </Disclosure>
+                        </li>
+                      )
+                    })}
+                  </ul>
+                )}
+              </li>
+            )
+          })}
         </ul>
       </Disclosure>
-    </div>
+    </section>
   )
 }
 

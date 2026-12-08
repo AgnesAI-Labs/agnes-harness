@@ -1,5 +1,553 @@
 @import "./layers.css";
 @import "./components.css";
+
+@layer tokens {
+  /* ═══════════════════════════════════════════════════════════════════════
+     Built-in Theme Palettes (Light + Dark).
+       - Graphite (default — neutral ink, calm charcoal emphasis)
+       - Linen    (warm paper surfaces, muted sage-olive emphasis)
+       - Fjord    (cool mist surfaces, desaturated slate-blue emphasis)
+       - Agnes    (Graphite neutrals, Agnes blue emphasis)
+     All color literals live exclusively inside @layer tokens so external
+     @layer skin overrides always take precedence without !important.
+     ═══════════════════════════════════════════════════════════════════════ */
+  :root {
+    /* Optical macOS Sequoia scales & silky micro-transitions */
+    --switch-width: 2.125rem;
+    --switch-height: 1.25rem;
+    --switch-knob: 1rem;
+    --radius-card: 12px;
+    --measure-prose: 70ch;
+    --motion-fast: 140ms;
+    --ease-fluid-out: cubic-bezier(0.2, 0.8, 0.2, 1);
+    --transition-fast: var(--motion-fast) var(--ease-fluid-out);
+
+    /* Graphite Light (Default) — neutral surfaces, restrained charcoal emphasis (all >= 4.5:1 AA) */
+    /* Keep the Agnes identity blue independently of the selected control palette. */
+    --agnes-brand-mark: var(--agnes-palette-agnes-accent);
+    --agnes-brand-flow-blue: #2e5ed0;
+    --agnes-brand-flow-azure: #2279e5;
+    --agnes-brand-flow-sky: #42acff;
+    --agnes-brand-flow-glint: #c1ecff;
+    --agnes-brand-primary: #373e43;
+    --agnes-brand-focus-ring: #373e43;
+    --agnes-brand-emphasis-soft: #edeeee;
+    --agnes-focus-ring-soft: color-mix(in srgb, var(--agnes-brand-focus-ring) 20%, transparent);
+
+    /* Typography */
+    --agnes-text-primary: #191c1f;
+    --agnes-text-secondary: #47484b;
+    --agnes-text-tertiary: #62656a;
+    --agnes-text-disabled: var(--agnes-text-tertiary);
+    --agnes-text-inverse: #ffffff;
+    --agnes-text-emphasis: #191c1f;
+    --agnes-icon-secondary: var(--agnes-text-secondary);
+
+    /* Surface hierarchy: light rail and white canvas */
+    --agnes-bg-page: #fafafa;
+    --agnes-bg-canvas: #ffffff;
+    --agnes-bg-app-content: var(--agnes-bg-page);
+    --agnes-bg-app-sidebar: #fafafa;
+    --agnes-bg-surface: #ffffff;
+    --agnes-bg-surface-elevated: #ffffff;
+    --agnes-bg-surface-tinted: #f1f3f5;
+    --agnes-bg-group: #ffffff;
+    --agnes-bg-popover: #ffffff;
+    --agnes-bg-control: #ffffff;
+    --agnes-bg-control-hover: #fafafa;
+    --agnes-bg-subtle: #f5f5f5;
+    --agnes-bg-card: #f5f5f5;
+    --agnes-bg-code: #f5f5f5;
+    --agnes-bg-fill: #f1f1f2;
+    --agnes-bg-user-bubble: #f1f1f2;
+    --agnes-bg-hover: rgb(25 28 31 / 4.5%);
+    --agnes-bg-selected: #edeeee;
+    --agnes-bg-fill-hover: rgb(25 28 31 / 7.5%);
+    --agnes-bg-scrim: rgb(25 26 25 / 34%);
+    --agnes-segment-track: rgb(25 28 31 / 5.5%);
+
+    /* Hairlines, inputs & switches */
+    --agnes-line-subtle: rgb(25 28 31 / 7%);
+    --agnes-line-primary: #dedfe1;
+    --agnes-line-emphasis: rgb(25 28 31 / 18%);
+    --agnes-line-hairline: rgb(25 28 31 / 9%);
+    --agnes-input-surface: #f8f8f8;
+    --agnes-input-surface-focus: #ffffff;
+    --agnes-input-content-strong: #191c1f;
+    --agnes-input-placeholder: var(--agnes-text-tertiary);
+    --agnes-input-border: rgb(25 28 31 / 14%);
+    --agnes-input-border-emphasis: rgb(25 28 31 / 22%);
+    --agnes-input-border-focus: #373e43;
+    --agnes-control-border: rgb(25 28 31 / 11%);
+    --agnes-control-border-hover: rgb(25 28 31 / 18%);
+    --agnes-danger-border: rgb(136 61 54 / 22%);
+    --agnes-danger-border-hover: rgb(136 61 54 / 34%);
+    --agnes-switch-track: #85888c;
+    --agnes-switch-knob: #ffffff;
+    --agnes-switch-checked-bg: #454c50;
+    --agnes-switch-checked-knob: #ffffff;
+
+    /* Buttons & menus */
+    --agnes-button-primary-bg: #33383c;
+    --agnes-button-primary-bg-hover: #25292c;
+    --agnes-button-primary-content: #ffffff;
+    --agnes-button-outline-content: #191c1f;
+    --agnes-menu-active-bg: #33383c;
+    --agnes-menu-active-text: #ffffff;
+
+    /* Muted status capsules (WCAG AA >= 4.5:1) */
+    --agnes-status-success-text: #365540;
+    --agnes-status-success-bg: #eaf1ec;
+    --agnes-status-success-solid: #446e52;
+    --agnes-status-warning-text: #76511f;
+    --agnes-status-warning-bg: #f6eedf;
+    --agnes-status-warning-solid: #9e6e2b;
+    --agnes-status-danger-text: #883d36;
+    --agnes-status-danger-bg: #f8ebe9;
+    --agnes-status-danger-solid: #a84d44;
+    --agnes-status-info-text: #455360;
+    --agnes-status-info-bg: #ebf0f4;
+    --agnes-status-info-solid: #556777;
+    --agnes-trace-badge-tool-text: #76511f;
+
+    /* Built-in palette thumbnail swatches (paired Light + Dark) */
+    --agnes-palette-graphite-surface: #fafafa;
+    --agnes-palette-graphite-accent: #33383c;
+    --agnes-palette-linen-surface: #f8f6f1;
+    --agnes-palette-linen-accent: #414c3f;
+    --agnes-palette-fjord-surface: #f4f6f6;
+    --agnes-palette-fjord-accent: #364f59;
+    --agnes-palette-agnes-accent: #3248af;
+
+    /* Restrained elevation & neutral focus halos */
+    --agnes-card-highlight: inset 0 0.5px 0 rgb(255 255 255 / 95%);
+    --agnes-empty-glow: none;
+    --shadow-sheet: 0 1px 2px rgb(0 0 0 / 3%), 0 6px 20px rgb(0 0 0 / 3.5%);
+    --shadow-card: 0 0.5px 1px rgb(0 0 0 / 3%), 0 1px 3px rgb(0 0 0 / 2.5%);
+    --shadow-card-hover: 0 1px 3px rgb(0 0 0 / 5%), 0 6px 16px rgb(0 0 0 / 4.5%);
+    --shadow-raised: 0 0 0 0.5px rgb(0 0 0 / 7%), 0 1px 2px rgb(0 0 0 / 6%);
+    --shadow-hairline: 0 0.5px 1px rgb(0 0 0 / 8%), 0 1px 2px rgb(0 0 0 / 4%);
+    --shadow-control:
+      0 0.5px 1px rgb(0 0 0 / 8%), 0 1px 2px rgb(0 0 0 / 4%), inset 0 0.5px 0 rgb(255 255 255 / 95%);
+    --shadow-control-primary: inset 0 0.5px 0 rgb(255 255 255 / 18%), 0 1px 2px rgb(25 28 31 / 18%);
+    --shadow-input: inset 0 1px 1.5px rgb(0 0 0 / 2.5%);
+    --shadow-composer: 0 0 0 1px rgb(0 0 0 / 8%), 0 2px 6px rgb(0 0 0 / 3%), 0 12px 32px rgb(0 0 0 / 4%);
+    --shadow-composer-focus:
+      0 0 0 1px color-mix(in srgb, var(--agnes-brand-focus-ring) 38%, transparent),
+      0 0 0 3.5px color-mix(in srgb, var(--agnes-brand-focus-ring) 10%, transparent),
+      0 4px 16px rgb(0 0 0 / 5%);
+    --shadow-knob: 0 0.5px 1px rgb(0 0 0 / 12%), 0 1px 3px rgb(0 0 0 / 20%);
+    --shadow-elevation-soft: 0 1px 3px rgb(0 0 0 / 5%), 0 10px 26px rgb(0 0 0 / 8%);
+    --shadow-dialog: 0 0 0 0.5px rgb(0 0 0 / 10%), 0 10px 30px rgb(0 0 0 / 12%), 0 28px 68px rgb(0 0 0 / 18%);
+    --shadow-popover:
+      0 0 0 var(--hairline) rgb(0 0 0 / 9%), 0 4px 12px rgb(0 0 0 / 7%), 0 16px 40px rgb(0 0 0 / 13%);
+    /* Scrollable tab-strip edge masks (opacity channel only, theme-invariant). */
+    --agh-scroll-fade-end: linear-gradient(to right, #000 calc(100% - 3.25rem), transparent);
+    --agh-scroll-fade-start: linear-gradient(to left, #000 calc(100% - 3.25rem), transparent);
+    --agh-scroll-fade-both: linear-gradient(
+      to right,
+      transparent,
+      #000 2.5rem,
+      #000 calc(100% - 2.5rem),
+      transparent
+    );
+  }
+
+  .dark {
+    /* Graphite Dark (Default) — obsidian stone surfaces, quiet cool-silver emphasis */
+    --agnes-brand-mark: #aab7ff;
+    --agnes-brand-flow-blue: #82aaff;
+    --agnes-brand-flow-azure: #71baff;
+    --agnes-brand-flow-sky: #9addff;
+    --agnes-brand-flow-glint: #e4f8ff;
+    --agnes-brand-primary: #c4cdd1;
+    --agnes-brand-focus-ring: #c4cdd1;
+    --agnes-brand-emphasis-soft: #2c3133;
+    --agnes-focus-ring-soft: color-mix(in srgb, var(--agnes-brand-focus-ring) 26%, transparent);
+
+    /* Typography */
+    --agnes-text-primary: #f2f3ee;
+    --agnes-text-secondary: #b8bdb5;
+    --agnes-text-tertiary: #9da39a;
+    --agnes-text-disabled: var(--agnes-text-tertiary);
+    --agnes-text-inverse: #202524;
+    --agnes-text-emphasis: #dce3e6;
+    --agnes-icon-secondary: var(--agnes-text-secondary);
+
+    /* Surfaces */
+    --agnes-bg-page: #191a19;
+    --agnes-bg-canvas: #191a19;
+    --agnes-bg-app-content: var(--agnes-bg-page);
+    --agnes-bg-app-sidebar: #171817;
+    --agnes-bg-surface: #232523;
+    --agnes-bg-surface-elevated: #292c29;
+    --agnes-bg-surface-tinted: #282c2c;
+    --agnes-bg-group: #232523;
+    --agnes-bg-popover: #272927;
+    --agnes-bg-control: #2b2e2b;
+    --agnes-bg-control-hover: #333632;
+    --agnes-bg-subtle: #1e201e;
+    --agnes-bg-card: #202220;
+    --agnes-bg-code: #151615;
+    --agnes-bg-fill: #272927;
+    --agnes-bg-user-bubble: #2a2d2a;
+    --agnes-bg-hover: rgb(255 255 255 / 5.5%);
+    --agnes-bg-selected: #333632;
+    --agnes-bg-fill-hover: rgb(255 255 255 / 9%);
+    --agnes-bg-scrim: rgb(8 9 8 / 68%);
+    --agnes-segment-track: rgb(255 255 255 / 6.5%);
+
+    /* Hairlines, inputs & switches */
+    --agnes-line-subtle: rgb(255 255 255 / 7.5%);
+    --agnes-line-primary: #444842;
+    --agnes-line-emphasis: rgb(255 255 255 / 17%);
+    --agnes-line-hairline: rgb(255 255 255 / 9%);
+    --agnes-input-surface: #292c29;
+    --agnes-input-surface-focus: #2e322e;
+    --agnes-input-content-strong: #f2f3ee;
+    --agnes-input-placeholder: var(--agnes-text-tertiary);
+    --agnes-input-border: rgb(255 255 255 / 13%);
+    --agnes-input-border-emphasis: rgb(255 255 255 / 22%);
+    --agnes-input-border-focus: #c4cdd1;
+    --agnes-control-border: rgb(255 255 255 / 11%);
+    --agnes-control-border-hover: rgb(255 255 255 / 19%);
+    --agnes-danger-border: rgb(231 181 173 / 24%);
+    --agnes-danger-border-hover: rgb(231 181 173 / 36%);
+    --agnes-switch-track: #6c706b;
+    --agnes-switch-knob: #f2f3ee;
+    --agnes-switch-checked-bg: #bdc8c9;
+    --agnes-switch-checked-knob: #202524;
+
+    /* Buttons & menus */
+    --agnes-button-primary-bg: #d2d8d9;
+    --agnes-button-primary-bg-hover: #e3e8e9;
+    --agnes-button-primary-content: #202524;
+    --agnes-button-outline-content: #f2f3ee;
+    --agnes-menu-active-bg: #d2d8d9;
+    --agnes-menu-active-text: #202524;
+
+    /* Muted status capsules */
+    --agnes-status-success-text: #b2c9b3;
+    --agnes-status-success-bg: #202d24;
+    --agnes-status-success-solid: #8eb390;
+    --agnes-status-warning-text: #e1c38c;
+    --agnes-status-warning-bg: #322a1d;
+    --agnes-status-warning-solid: #cfa863;
+    --agnes-status-danger-text: #e7b5ad;
+    --agnes-status-danger-bg: #382321;
+    --agnes-status-danger-solid: #d48e84;
+    --agnes-status-info-text: #b9c9d2;
+    --agnes-status-info-bg: #212c33;
+    --agnes-status-info-solid: #93aebc;
+    --agnes-trace-badge-tool-text: #e1c38c;
+
+    /* Built-in palette thumbnail swatches (Dark) */
+    --agnes-palette-graphite-surface: #232523;
+    --agnes-palette-graphite-accent: #c4cdd1;
+    --agnes-palette-linen-surface: #262620;
+    --agnes-palette-linen-accent: #cad2b9;
+    --agnes-palette-fjord-surface: #20272a;
+    --agnes-palette-fjord-accent: #b4cbd4;
+
+    /* Specular top rims & calm obsidian depth */
+    --agnes-card-highlight: inset 0 0.5px 0 rgb(255 255 255 / 7%);
+    --agnes-empty-glow: radial-gradient(ellipse 68% 52% at 50% 0%, rgb(196 205 209 / 5%), transparent 70%);
+    --shadow-sheet: inset 0 0.5px 0 rgb(255 255 255 / 9%), 0 2px 12px rgb(0 0 0 / 36%);
+    --shadow-card: inset 0 0.5px 0 rgb(255 255 255 / 7%), 0 1px 2px rgb(0 0 0 / 28%);
+    --shadow-card-hover: inset 0 0.5px 0 rgb(255 255 255 / 10%), 0 4px 14px rgb(0 0 0 / 38%);
+    --shadow-raised: inset 0 0.5px 0 rgb(255 255 255 / 9%), 0 1px 2px rgb(0 0 0 / 34%);
+    --shadow-hairline: inset 0 0.5px 0 rgb(255 255 255 / 8%), 0 1px 2px rgb(0 0 0 / 32%);
+    --shadow-control: inset 0 0.5px 0 rgb(255 255 255 / 12%), 0 1px 2px rgb(0 0 0 / 35%);
+    --shadow-control-primary: inset 0 0.5px 0 rgb(255 255 255 / 24%), 0 1px 3px rgb(0 0 0 / 42%);
+    --shadow-input: inset 0 1px 2px rgb(0 0 0 / 28%);
+    --shadow-composer:
+      inset 0 0.5px 0 rgb(255 255 255 / 8%), 0 0 0 1px rgb(255 255 255 / 9%), 0 4px 16px rgb(0 0 0 / 32%),
+      0 14px 36px rgb(0 0 0 / 38%);
+    --shadow-composer-focus:
+      inset 0 0.5px 0 rgb(255 255 255 / 10%),
+      0 0 0 1px color-mix(in srgb, var(--agnes-brand-focus-ring) 42%, transparent),
+      0 0 0 3.5px color-mix(in srgb, var(--agnes-brand-focus-ring) 14%, transparent),
+      0 6px 20px rgb(0 0 0 / 40%);
+    --shadow-knob: 0 0.5px 1px rgb(0 0 0 / 24%), 0 1px 3px rgb(0 0 0 / 42%);
+    --shadow-elevation-soft: 0 2px 6px rgb(0 0 0 / 34%), 0 10px 28px rgb(0 0 0 / 40%);
+    --shadow-dialog:
+      inset 0 0.5px 0 rgb(255 255 255 / 10%), 0 0 0 0.5px rgb(255 255 255 / 12%),
+      0 12px 32px rgb(0 0 0 / 50%), 0 32px 72px rgb(0 0 0 / 64%);
+    --shadow-popover: 0 0 0 var(--hairline) rgb(255 255 255 / 14%), 0 14px 44px rgb(0 0 0 / 60%);
+  }
+
+  /* ── Palette 2: Linen (亚麻) — Warm paper surfaces + muted sage-olive emphasis ── */
+  :root[data-agnes-palette="linen"] {
+    --agnes-brand-primary: #495344;
+    --agnes-brand-focus-ring: #495344;
+    --agnes-brand-emphasis-soft: #ecefe8;
+
+    --agnes-text-primary: #292820;
+    --agnes-text-secondary: #57574c;
+    --agnes-text-tertiary: #616155;
+    --agnes-text-inverse: #fffff8;
+    --agnes-text-emphasis: #3b4537;
+
+    --agnes-bg-page: #f8f6f1;
+    --agnes-bg-canvas: #fffdf8;
+    --agnes-bg-app-sidebar: #efece5;
+    --agnes-bg-surface: #fffdf8;
+    --agnes-bg-surface-elevated: #fffdf8;
+    --agnes-bg-surface-tinted: #f2f1e9;
+    --agnes-bg-group: #fffdf8;
+    --agnes-bg-popover: #fffdf8;
+    --agnes-bg-control: #fffdf8;
+    --agnes-bg-control-hover: #f8f6f1;
+    --agnes-bg-subtle: #f1eee7;
+    --agnes-bg-card: #f1eee7;
+    --agnes-bg-code: #f3f0e9;
+    --agnes-bg-fill: #eeeae1;
+    --agnes-bg-user-bubble: #ece8de;
+    --agnes-bg-selected: #e0dbcd;
+
+    --agnes-line-primary: #d8d1c4;
+    --agnes-input-surface: #fafaf4;
+    --agnes-input-surface-focus: #fffdf8;
+    --agnes-input-content-strong: #292820;
+    --agnes-input-border-focus: #495344;
+    --agnes-switch-track: #8b897d;
+    --agnes-switch-knob: #fffff8;
+    --agnes-switch-checked-bg: #515f4d;
+    --agnes-switch-checked-knob: #fffff8;
+
+    --agnes-button-primary-bg: #414c3f;
+    --agnes-button-primary-bg-hover: #343e32;
+    --agnes-button-primary-content: #fffff8;
+    --agnes-button-outline-content: #292820;
+    --agnes-menu-active-bg: #414c3f;
+    --agnes-menu-active-text: #fffff8;
+
+    --agnes-status-success-text: #40583d;
+    --agnes-status-success-bg: #edf2e9;
+    --agnes-status-success-solid: #4f6e4b;
+    --agnes-status-warning-text: #755020;
+    --agnes-status-warning-bg: #f6eedd;
+    --agnes-status-warning-solid: #9c6c2c;
+    --agnes-status-danger-text: #843f34;
+    --agnes-status-danger-bg: #f7eae7;
+    --agnes-status-danger-solid: #a34e40;
+    --agnes-status-info-text: #4a5557;
+    --agnes-status-info-bg: #edf1f0;
+    --agnes-status-info-solid: #5c6a6d;
+    --agnes-trace-badge-tool-text: #755020;
+  }
+
+  .dark[data-agnes-palette="linen"] {
+    --agnes-brand-primary: #cad2b9;
+    --agnes-brand-focus-ring: #cad2b9;
+    --agnes-brand-emphasis-soft: #2e3128;
+
+    --agnes-text-primary: #f1f0e7;
+    --agnes-text-secondary: #bdbfb1;
+    --agnes-text-tertiary: #a3a697;
+    --agnes-text-inverse: #24271f;
+    --agnes-text-emphasis: #dce3cb;
+
+    --agnes-bg-page: #1c1c19;
+    --agnes-bg-canvas: #1c1c19;
+    --agnes-bg-app-sidebar: #181815;
+    --agnes-bg-surface: #262620;
+    --agnes-bg-surface-elevated: #2d2d26;
+    --agnes-bg-surface-tinted: #2a2c24;
+    --agnes-bg-group: #262620;
+    --agnes-bg-popover: #2a2a24;
+    --agnes-bg-control: #2e2e27;
+    --agnes-bg-control-hover: #35372f;
+    --agnes-bg-subtle: #21211d;
+    --agnes-bg-card: #23231e;
+    --agnes-bg-code: #171714;
+    --agnes-bg-fill: #2a2a24;
+    --agnes-bg-user-bubble: #2d2d26;
+    --agnes-bg-selected: #35372f;
+
+    --agnes-line-primary: #47493f;
+    --agnes-input-surface: #2d2d26;
+    --agnes-input-surface-focus: #32332b;
+    --agnes-input-content-strong: #f1f0e7;
+    --agnes-input-border-focus: #cad2b9;
+    --agnes-switch-track: #6f7064;
+    --agnes-switch-knob: #f1f0e7;
+    --agnes-switch-checked-bg: #bfcbad;
+    --agnes-switch-checked-knob: #22261f;
+
+    --agnes-button-primary-bg: #d1d7c2;
+    --agnes-button-primary-bg-hover: #dfe4d3;
+    --agnes-button-primary-content: #24271f;
+    --agnes-button-outline-content: #f1f0e7;
+    --agnes-menu-active-bg: #d1d7c2;
+    --agnes-menu-active-text: #24271f;
+
+    --agnes-status-success-text: #b9cda9;
+    --agnes-status-success-bg: #242f20;
+    --agnes-status-success-solid: #96b380;
+    --agnes-status-warning-text: #e1c490;
+    --agnes-status-warning-bg: #332b1e;
+    --agnes-status-warning-solid: #cda765;
+    --agnes-status-danger-text: #e3b2a5;
+    --agnes-status-danger-bg: #392420;
+    --agnes-status-danger-solid: #cd8b7b;
+    --agnes-status-info-text: #c0c9c6;
+    --agnes-status-info-bg: #232c2b;
+    --agnes-status-info-solid: #9aaea8;
+    --agnes-trace-badge-tool-text: #e1c490;
+  }
+
+  /* ── Palette 3: Fjord (雾蓝) — Mist gray surfaces + desaturated slate-blue emphasis ── */
+  :root[data-agnes-palette="fjord"] {
+    --agnes-brand-primary: #375461;
+    --agnes-brand-focus-ring: #375461;
+    --agnes-brand-emphasis-soft: #e8eff1;
+
+    --agnes-text-primary: #222b2f;
+    --agnes-text-secondary: #4f5d61;
+    --agnes-text-tertiary: #59676b;
+    --agnes-text-inverse: #ffffff;
+    --agnes-text-emphasis: #2c4652;
+
+    --agnes-bg-page: #f4f6f6;
+    --agnes-bg-canvas: #fdfefe;
+    --agnes-bg-app-sidebar: #e9eded;
+    --agnes-bg-surface: #fdfefe;
+    --agnes-bg-surface-elevated: #fdfefe;
+    --agnes-bg-surface-tinted: #eef3f4;
+    --agnes-bg-group: #fdfefe;
+    --agnes-bg-popover: #fdfefe;
+    --agnes-bg-control: #fdfefe;
+    --agnes-bg-control-hover: #f4f6f6;
+    --agnes-bg-subtle: #ecf0f0;
+    --agnes-bg-card: #ecf0f0;
+    --agnes-bg-code: #eef2f2;
+    --agnes-bg-fill: #e9eeee;
+    --agnes-bg-user-bubble: #e7ecec;
+    --agnes-bg-selected: #d6e0e1;
+
+    --agnes-line-primary: #cbd2d3;
+    --agnes-input-surface: #f6f8f8;
+    --agnes-input-surface-focus: #fdfefe;
+    --agnes-input-content-strong: #222b2f;
+    --agnes-input-border-focus: #375461;
+    --agnes-switch-track: #7d8c90;
+    --agnes-switch-knob: #ffffff;
+    --agnes-switch-checked-bg: #405b65;
+    --agnes-switch-checked-knob: #ffffff;
+
+    --agnes-button-primary-bg: #364f59;
+    --agnes-button-primary-bg-hover: #2a3f48;
+    --agnes-button-primary-content: #ffffff;
+    --agnes-button-outline-content: #222b2f;
+    --agnes-menu-active-bg: #364f59;
+    --agnes-menu-active-text: #ffffff;
+
+    --agnes-status-success-text: #3b584b;
+    --agnes-status-success-bg: #e9f2ee;
+    --agnes-status-success-solid: #496e5d;
+    --agnes-status-warning-text: #755327;
+    --agnes-status-warning-bg: #f5eee2;
+    --agnes-status-warning-solid: #9c7036;
+    --agnes-status-danger-text: #854138;
+    --agnes-status-danger-bg: #f8ebe9;
+    --agnes-status-danger-solid: #a35045;
+    --agnes-status-info-text: #395562;
+    --agnes-status-info-bg: #e9f0f3;
+    --agnes-status-info-solid: #486b7b;
+    --agnes-trace-badge-tool-text: #755327;
+  }
+
+  .dark[data-agnes-palette="fjord"] {
+    --agnes-brand-primary: #b4cbd4;
+    --agnes-brand-focus-ring: #b4cbd4;
+    --agnes-brand-emphasis-soft: #243035;
+
+    --agnes-text-primary: #eaf0f0;
+    --agnes-text-secondary: #b5c3c6;
+    --agnes-text-tertiary: #9aa9ac;
+    --agnes-text-inverse: #18262d;
+    --agnes-text-emphasis: #cde0e8;
+
+    --agnes-bg-page: #171c1e;
+    --agnes-bg-canvas: #171c1e;
+    --agnes-bg-app-sidebar: #15191b;
+    --agnes-bg-surface: #20272a;
+    --agnes-bg-surface-elevated: #263034;
+    --agnes-bg-surface-tinted: #232d32;
+    --agnes-bg-group: #20272a;
+    --agnes-bg-popover: #242c30;
+    --agnes-bg-control: #283136;
+    --agnes-bg-control-hover: #303b40;
+    --agnes-bg-subtle: #1c2225;
+    --agnes-bg-card: #1e2528;
+    --agnes-bg-code: #14181a;
+    --agnes-bg-fill: #242c30;
+    --agnes-bg-user-bubble: #273035;
+    --agnes-bg-selected: #303b40;
+
+    --agnes-line-primary: #404d51;
+    --agnes-input-surface: #263034;
+    --agnes-input-surface-focus: #2b363b;
+    --agnes-input-content-strong: #eaf0f0;
+    --agnes-input-border-focus: #b4cbd4;
+    --agnes-switch-track: #637278;
+    --agnes-switch-knob: #eaf0f0;
+    --agnes-switch-checked-bg: #abc5ce;
+    --agnes-switch-checked-knob: #1a262b;
+
+    --agnes-button-primary-bg: #c2d4d9;
+    --agnes-button-primary-bg-hover: #d4e3e7;
+    --agnes-button-primary-content: #18262d;
+    --agnes-button-outline-content: #eaf0f0;
+    --agnes-menu-active-bg: #c2d4d9;
+    --agnes-menu-active-text: #18262d;
+
+    --agnes-status-success-text: #b1cab8;
+    --agnes-status-success-bg: #1e2d25;
+    --agnes-status-success-solid: #8db398;
+    --agnes-status-warning-text: #dec292;
+    --agnes-status-warning-bg: #312a20;
+    --agnes-status-warning-solid: #c9a468;
+    --agnes-status-danger-text: #e4b3aa;
+    --agnes-status-danger-bg: #372322;
+    --agnes-status-danger-solid: #cf8c81;
+    --agnes-status-info-text: #b8ced7;
+    --agnes-status-info-bg: #1f2d34;
+    --agnes-status-info-solid: #92b2bf;
+    --agnes-trace-badge-tool-text: #dec292;
+  }
+
+  /* ── Palette 4: Agnes accent on Graphite neutrals ── */
+  :root[data-agnes-palette="agnes"] {
+    --agnes-brand-primary: var(--agnes-palette-agnes-accent);
+    --agnes-brand-focus-ring: var(--agnes-brand-primary);
+    --agnes-brand-emphasis-soft: #edf0fc;
+    --agnes-text-emphasis: #2b3e9a;
+    --agnes-bg-selected: #e2e7f9;
+
+    --agnes-input-border-focus: var(--agnes-brand-focus-ring);
+    --agnes-switch-checked-bg: var(--agnes-brand-primary);
+    --agnes-button-primary-bg: var(--agnes-brand-primary);
+    --agnes-button-primary-bg-hover: #293c94;
+    --agnes-menu-active-bg: var(--agnes-brand-primary);
+  }
+
+  .dark[data-agnes-palette="agnes"] {
+    --agnes-brand-primary: #9eaefb;
+    --agnes-brand-focus-ring: var(--agnes-brand-primary);
+    --agnes-brand-emphasis-soft: #272d43;
+    --agnes-text-emphasis: #c0cbff;
+    --agnes-bg-selected: #2c344e;
+
+    --agnes-input-border-focus: var(--agnes-brand-focus-ring);
+    --agnes-switch-checked-bg: var(--agnes-brand-primary);
+    --agnes-button-primary-bg: var(--agnes-brand-primary);
+    --agnes-button-primary-bg-hover: #bec9ff;
+    --agnes-menu-active-bg: var(--agnes-brand-primary);
+  }
+}
+
 @layer ui {
   /* ═══════════════════════════════════════════════════════════════════════
      Web UI component layer · theme bridge: --agnes-* → --ant-*
@@ -260,13 +808,13 @@
     --ant-select-active-outline-color: var(--agnes-brand-focus-ring);
     --ant-tabs-card-bg: var(--agnes-bg-group);
     --ant-tabs-ink-bar-color: var(--agnes-brand-primary);
-    --ant-tabs-item-color: var(--agnes-text-primary);
+    --ant-tabs-item-color: var(--agnes-text-secondary);
     --ant-tabs-item-selected-color: var(--agnes-text-primary);
     --ant-tabs-item-hover-color: var(--agnes-text-primary);
     --ant-tabs-item-active-color: var(--agnes-text-primary);
     --ant-input-active-border-color: var(--agnes-input-border-focus);
     --ant-input-hover-border-color: var(--agnes-input-border-emphasis);
-    --ant-input-active-bg: var(--agnes-input-surface);
+    --ant-input-active-bg: var(--agnes-input-surface-focus);
     --ant-input-hover-bg: var(--agnes-input-surface);
     --ant-input-addon-bg: var(--agnes-bg-card);
     --ant-input-active-shadow: 0 0 0 3px var(--agnes-focus-ring-soft);
@@ -463,15 +1011,17 @@
     min-height: var(--control-height-form);
     /* The text line is centred in the control height, less the 1px border on each side. */
     padding: calc((var(--control-height-form) - var(--line-sm)) / 2 - 1px) var(--s12);
-    /* A soft fill with a thin boundary line: the field's edge stays 3:1 against the surface. */
+    /* Recessed pearl fill + whisper top-bevel hairline; lifts cleanly on focus with Apple halo. */
     border: 1px solid var(--agnes-input-border);
     border-radius: var(--radius-control);
     background: var(--agnes-input-surface);
+    box-shadow: var(--shadow-input);
     color: var(--agnes-input-content-strong);
     font: inherit;
     line-height: var(--line-sm);
     transition:
       border-color var(--transition-fast),
+      background-color var(--transition-fast),
       box-shadow var(--transition-fast);
   }
   textarea.agnes-settings-input {
@@ -485,7 +1035,7 @@
   .agnes-settings-input:focus-visible {
     outline: none;
     border-color: var(--agnes-input-border-focus);
-    background-color: var(--agnes-input-surface);
+    background-color: var(--agnes-input-surface-focus);
     box-shadow: 0 0 0 3px var(--agnes-focus-ring-soft);
   }
   .agnes-settings-input:disabled {
@@ -638,7 +1188,7 @@
     outline-offset: 1px;
     box-shadow: var(--focus-line);
   }
-  /* A list is one grouped card; its rows round on hover inside it and share inset hairlines. */
+  /* A list is one grouped card; its rows round on hover inside it and share whisper inset hairlines. */
   .agnes-settings-list {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
@@ -648,9 +1198,10 @@
     margin: 0;
     padding: var(--s4);
     justify-self: stretch;
-    border: 1px solid var(--agnes-line-primary);
+    border: 1px solid var(--agnes-line-subtle);
     border-radius: var(--radius-card);
     background: var(--agnes-bg-group);
+    box-shadow: var(--shadow-card);
     list-style: none;
   }
   .agnes-settings-list:empty {
@@ -663,16 +1214,17 @@
     padding: var(--s10) var(--s12);
     border: 0;
     border-radius: var(--radius-control);
+    transition: background-color var(--transition-fast);
   }
   .agnes-settings-list > * + *::before {
     content: "";
     position: absolute;
     inset: 0 var(--s12) auto;
-    border-top: 1px solid var(--agnes-line-primary);
+    border-top: 1px solid var(--agnes-line-subtle);
     pointer-events: none;
   }
   .agnes-settings-list > :is(.agh-list-row, .agnes-settings-row):hover {
-    background: var(--agnes-bg-card);
+    background: var(--agnes-bg-hover);
   }
   .agnes-settings-list > li {
     display: grid;
@@ -702,41 +1254,87 @@
     }
   }
   .agnes-settings-section-tabs {
+    position: relative;
+    z-index: 2;
     display: flex;
-    gap: var(--s20);
+    align-items: center;
     flex: 0 0 auto;
-    padding: 0 var(--s24);
+    padding: 0 var(--s24) var(--s12);
     border-bottom: 1px solid var(--agnes-line-primary);
+    background: var(--agnes-bg-app-content);
     overflow-x: auto;
   }
   .agnes-settings-section-tabs[hidden] {
     display: none;
   }
+  /* Apple macOS System Settings Segmented Control track + spring-sliding raised thumb. */
+  .agnes-settings-section-tabs-track {
+    --tab-indicator-width: 0px;
+    --tab-indicator-offset: 0px;
+    position: relative;
+    isolation: isolate;
+    display: inline-flex;
+    align-items: center;
+    gap: var(--s2);
+    max-width: 100%;
+    padding: 3px;
+    border-radius: var(--radius-segmented);
+    background: var(--agnes-segment-track);
+    box-shadow: inset 0 0 0 var(--hairline) var(--agnes-line-hairline);
+  }
+  .agnes-settings-section-tabs-track[data-tab-indicator]::after {
+    position: absolute;
+    inset-block: 3px;
+    inset-inline-start: 0;
+    z-index: 0;
+    width: var(--tab-indicator-width);
+    border-radius: calc(var(--radius-segmented) - 3px);
+    background: var(--agnes-bg-control);
+    box-shadow: var(--shadow-control);
+    content: "";
+    transform: translateX(var(--tab-indicator-offset));
+    transition: transform var(--motion-base) var(--ease-fluid-spring);
+    pointer-events: none;
+  }
   .agnes-settings-section-tabs button {
+    position: relative;
+    z-index: 1;
     width: auto;
     flex: 0 0 auto;
-    padding: 0.625rem 0.125rem;
+    min-height: 1.75rem;
+    height: auto;
+    padding: 0.25rem var(--s12);
     border: 0;
-    border-bottom: 2px solid transparent;
-    border-radius: 0;
+    border-radius: calc(var(--radius-segmented) - 3px);
     background: transparent;
     color: var(--agnes-text-secondary);
     font: inherit;
+    font-size: var(--font-size-sm);
+    font-weight: var(--font-weight-medium);
+    line-height: var(--line-sm);
+    white-space: nowrap;
     cursor: pointer;
+    transition:
+      color var(--transition-fast),
+      background-color var(--transition-fast);
   }
-  /* The :not() pair lifts the selected marker above the ghost button's transparent border. */
   .agnes-settings-section-tabs button[aria-selected="true"]:not(:disabled):not([aria-disabled="true"]) {
-    border-bottom-color: var(--agnes-text-emphasis);
     color: var(--agnes-text-primary);
+    font-weight: var(--font-weight-medium);
+    background: transparent;
   }
-  /* A text tab answers the pointer with its label, never with a filled box. */
+  .agnes-settings-section-tabs-track:not([data-tab-indicator])
+    button[aria-selected="true"]:not(:disabled):not([aria-disabled="true"]) {
+    background: var(--agnes-bg-control);
+    box-shadow: var(--shadow-control);
+  }
   .agnes-settings-section-tabs button:hover:not(:disabled):not([aria-disabled="true"]) {
     background: transparent;
     color: var(--agnes-text-primary);
   }
   .agnes-settings-section-tabs button:focus-visible {
     outline: var(--focus-outline);
-    outline-offset: -3px;
+    outline-offset: -2px;
     box-shadow: var(--focus-line-inset);
   }
   .agnes-conversation-card {
@@ -916,7 +1514,7 @@
   }
   .agnes-ui-select.ant-select-focused:not(.ant-select-disabled) {
     --ant-color-border: var(--agnes-input-border-focus);
-    background: var(--agnes-input-surface);
+    background: var(--agnes-input-surface-focus);
   }
 
   /* Inventory rows use compact disclosures instead of full-page section spacing. */
@@ -1154,14 +1752,21 @@
     display: flex;
     align-items: center;
     gap: var(--s12);
-    padding: var(--s12) var(--s16);
+    padding: var(--s10) var(--s12) var(--s10) var(--s16);
     border: 1px solid var(--agnes-line-primary);
-    border-radius: var(--radius-md);
+    border-radius: var(--radius-card);
     background: var(--agnes-bg-popover);
+    box-shadow: var(--elevation-2);
   }
   .agnes-doctor-notice p {
     flex: 1;
     margin: 0;
+  }
+  .agnes-doctor-notice > .agh-btn:last-child {
+    flex: 0 0 auto;
+    min-width: var(--control-height);
+    min-height: var(--control-height);
+    padding: 0;
   }
   @media (max-width: 600px) {
     .agnes-first-run .ant-modal-content {
@@ -1175,15 +1780,22 @@
   .agnes-overlay-root {
     display: contents;
   }
-  /* The startup check notice floats where no header is: under the top bar on wide windows, along the
-   bottom on narrow ones (above the composer while a session shows), so the breadcrumb, the top bar's
-   actions and a page's header stay clickable while it is open. */
+  /* The startup check notice sits quietly in the bottom-right on wide windows (never covering
+   top-right primary page actions), along the bottom on narrow windows, and yields whenever a
+   modal dialog or home push subpage is active so footers and buttons stay reachable. */
   .agnes-doctor-notice {
     position: fixed;
-    top: 3.5rem;
-    right: 1rem;
-    max-width: min(42rem, calc(100vw - 2rem));
+    top: auto;
+    right: 1.25rem;
+    bottom: 1.25rem;
+    max-width: min(28rem, calc(100vw - 2.5rem));
     z-index: var(--agh-z-notification);
+  }
+  body:has(dialog[open]) .agnes-doctor-notice,
+  body:has(.home-page-push > .agh-push-body:not([hidden])) .agnes-doctor-notice {
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
   }
   @media (max-width: 900px) {
     .agnes-doctor-notice {
@@ -1193,7 +1805,15 @@
       left: 1rem;
       max-width: none;
     }
-    body:has(main:not([data-home-page]) #composer) .agnes-doctor-notice {
+    body.sidebar-open .agnes-doctor-notice {
+      opacity: 0;
+      visibility: hidden;
+      pointer-events: none;
+    }
+    body:has(main:not([data-home-page]) :is(#composer, #composer-mount)):not(
+        :has(.client-ui-preparation[aria-busy="false"])
+      ):not(:has(#view-trace[aria-selected="true"]))
+      .agnes-doctor-notice {
       bottom: calc(max(1rem, env(safe-area-inset-bottom)) + 9rem);
     }
   }

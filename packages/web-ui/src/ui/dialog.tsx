@@ -1,11 +1,31 @@
 import { Modal as AntModal, type ModalProps as AntModalProps } from 'antd'
+import { useCallback, useEffect, useRef } from 'react'
 import { useEscapeCompositionLock, useOverlayFocus, useReducedMotion } from './overlay.js'
 import { SheetHandle } from './sheet-handle.js'
 
 export type DialogProps = AntModalProps & { size?: 'sm' | 'md' | 'lg' }
 
 export function Dialog({ className, size = 'md', ...props }: DialogProps) {
-  useOverlayFocus(props.open === true)
+  const restore = useOverlayFocus(props.open === true, false)
+  const returnFocus = useRef<(() => void) | undefined>()
+  if (props.open) returnFocus.current = restore
+  const restoreFocus = useCallback(() => {
+    returnFocus.current?.()
+    returnFocus.current = undefined
+  }, [])
+  useEffect(() => {
+    if (props.open || !returnFocus.current) return
+    // Some hosts suppress the motion completion event, including when styles are absent.
+    const fallback = setTimeout(restoreFocus, 260)
+    return () => clearTimeout(fallback)
+  }, [props.open, restoreFocus])
+  useEffect(
+    () => () => {
+      const pending = returnFocus.current
+      queueMicrotask(() => pending?.())
+    },
+    [],
+  )
   const reduce = useReducedMotion()
   const compositionLocked = useEscapeCompositionLock()
   const classes = ['agnes-ui-dialog', 'agh-dialog', `agh-dialog--${size}`, className]
@@ -19,8 +39,13 @@ export function Dialog({ className, size = 'md', ...props }: DialogProps) {
       keyboard
       focusable={{ trap: true, focusTriggerAfterClose: false }}
       {...props}
+      afterOpenChange={(open) => {
+        if (!open) restoreFocus()
+        props.afterOpenChange?.(open)
+      }}
       wrapProps={{
         ...props.wrapProps,
+        ...(!props.open ? { inert: '', 'aria-hidden': true } : {}),
         onKeyDown: (event: React.KeyboardEvent<HTMLDivElement>) => {
           props.wrapProps?.onKeyDown?.(event)
           if (

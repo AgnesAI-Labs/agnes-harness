@@ -157,7 +157,8 @@ export function ApplicationCard({
           </span>
         </div>
         {entry.application?.workbench?.scenarios && (
-          <ul className="application-scenarios">
+          // biome-ignore lint/a11y/noRedundantRoles: WebKit drops native list role when list-style is none.
+          <ul role="list" className="application-scenarios">
             {entry.application.workbench.scenarios.map((scenario) => (
               <li key={scenario.en}>{scenario[locale] ?? scenario.en}</li>
             ))}
@@ -189,7 +190,8 @@ export function ApplicationCard({
               `${entry.agents?.length ?? 0} 个角色智能体`,
             )}
           >
-            <ul>
+            {/* biome-ignore lint/a11y/noRedundantRoles: WebKit drops native list role when list-style is none. */}
+            <ul role="list">
               {entry.agents?.map((agent) => (
                 <li key={agent.ref}>
                   <strong>{agent.launch.title[locale] ?? agent.launch.title.en}</strong>

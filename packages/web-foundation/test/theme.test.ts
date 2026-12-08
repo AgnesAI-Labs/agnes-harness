@@ -2,10 +2,15 @@ import { describe, expect, it } from 'vitest'
 import {
   applyFontScale,
   applyTheme,
+  applyThemePalette,
+  DEFAULT_PALETTE,
   FONT_SCALE_STORAGE_KEY,
   isFontScale,
+  isThemePalette,
   isThemePreference,
+  PALETTE_STORAGE_KEY,
   readFontScale,
+  readThemePalette,
   readThemePreference,
   resolveTheme,
   safeThemeStorage,
@@ -13,6 +18,7 @@ import {
   THEME_STORAGE_KEY,
   watchSystemTheme,
   writeFontScale,
+  writeThemePalette,
   writeThemePreference,
 } from '../src/theme.js'
 
@@ -252,4 +258,26 @@ describe('字号偏好', () => {
     expect(isFontScale(null)).toBe(false)
     expect(isFontScale(2)).toBe(false)
   })
+})
+
+describe('主题色偏好', () => {
+  it('缺失或非法值时回落 graphite', () => {
+    expect(readThemePalette(fakeStorage())).toBe(DEFAULT_PALETTE)
+    expect(readThemePalette(fakeStorage({ [PALETTE_STORAGE_KEY]: 'sapphire' }))).toBe('graphite')
+    expect(readThemePalette(fakeStorage({ [PALETTE_STORAGE_KEY]: 'LINEN' }))).toBe('graphite')
+    expect(isThemePalette('unknown')).toBe(false)
+  })
+
+  it.each(['graphite', 'linen', 'fjord', 'agnes'] as const)(
+    '读写并应用 %s 主题色到根元素 data-agnes-palette',
+    (palette) => {
+      const storage = fakeStorage()
+      const root: { dataset: { agnesPalette?: string } } = { dataset: {} }
+      expect(isThemePalette(palette)).toBe(true)
+      writeThemePalette(storage, palette)
+      expect(readThemePalette(storage)).toBe(palette)
+      applyThemePalette(root, palette)
+      expect(root.dataset.agnesPalette).toBe(palette)
+    },
+  )
 })

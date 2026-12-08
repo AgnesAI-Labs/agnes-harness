@@ -134,6 +134,9 @@ it('saves each choice as it is made and refreshes the security card', async () =
     '?settings=model#auxiliary-models',
   )
   // No save or reload buttons: choosing is saving, at the revision the page read.
+  expect(host.querySelector('[data-testid="model-slots-scope"]')?.textContent).toBe(
+    en('modelSettings.slots.help'),
+  )
   expect(host.querySelector('[data-testid="model-slots-save"]')).toBeNull()
   expect(host.querySelector('[data-testid="model-slots-reload"]')).toBeNull()
   await choose(host, 'fast', JSON.stringify(['local', 'reviewer']))
@@ -194,14 +197,15 @@ it.each(['en', 'zh-CN'] as const)(
     )
     const checking = locale === 'en' ? 'Checking availability' : '正在检查可用性'
     const unavailable = locale === 'en' ? 'Unavailable' : '不可用'
+    expect(host.querySelector('[data-testid="model-slots-scope"]')?.textContent).toBe(
+      locale === 'en' ? 'Saves immediately · new sessions only' : '选完即保存 · 仅影响新会话',
+    )
     const select = host.querySelector<HTMLSelectElement>('#model-slot-fast')!
     expect(select.value).toBe(JSON.stringify(['local', 'reviewer']))
     expect(select.disabled).toBe(false)
     expect(select.selectedOptions[0]?.textContent).toContain(checking)
     expect(host.querySelector('[data-testid="model-slot-fast-current"]')?.textContent).toContain(checking)
-    expect(
-      host.querySelector('[data-testid="auxiliary-models"] .agh-disclosure-meta')?.textContent,
-    ).toContain(checking)
+    expect(host.querySelector('[data-testid="auxiliary-models"] .agh-disclosure-summary')).toBeNull()
     expect(host.querySelector('[data-testid="auxiliary-models"]')?.textContent).not.toContain(unavailable)
     expect(host.querySelector('[data-testid="model-slots-options-loading"]')).not.toBeNull()
     await act(async () =>
@@ -218,9 +222,6 @@ it.each(['en', 'zh-CN'] as const)(
     expect(select.selectedOptions[0]?.textContent).toContain(unavailable)
     expect(host.querySelector('#auto-review-model option[value="fast"]')?.textContent).toContain(unavailable)
     expect(host.querySelector('[data-testid="model-slot-fast-current"]')?.textContent).toContain(unavailable)
-    expect(
-      host.querySelector('[data-testid="auxiliary-models"] .agh-disclosure-meta')?.textContent,
-    ).toContain(unavailable)
     expect(host.querySelector('[data-testid="auto-review-slot-status"]')?.textContent).toContain(
       locale === 'en' ? 'unavailable' : '不可用',
     )
@@ -246,9 +247,6 @@ it.each(['en', 'zh-CN'] as const)(
     const select = host.querySelector<HTMLSelectElement>('#model-slot-verifier')!
     expect(select.value).toBe(JSON.stringify(['local', 'reviewer']))
     expect(select.selectedOptions[0]?.textContent).toContain(unknown)
-    expect(
-      host.querySelector('[data-testid="auxiliary-models"] .agh-disclosure-meta')?.textContent,
-    ).toContain(unknown)
     expect(host.querySelector('[data-testid="model-slot-verifier-current"]')?.textContent).toContain(unknown)
     await act(async () =>
       host.querySelector<HTMLButtonElement>('[data-testid="auto-review-customize"]')?.click(),
@@ -289,9 +287,10 @@ it('shows the model an unset fast slot follows, and nothing automatic for the ve
     host.querySelector<HTMLSelectElement>(`#model-slot-${slot}`)?.options[0]?.textContent
   expect(first('fast')).toBe('Automatic · reviewer')
   expect(first('verifier')).toBe('Not set')
-  expect(host.querySelector('[data-testid="auxiliary-models"] .agh-disclosure-meta')?.textContent).toBe(
-    'Fast model Automatic · reviewer · Verifier model Not set',
+  expect(host.querySelector('[data-testid="model-slot-fast-current"]')?.textContent).toBe(
+    'Automatic · reviewer',
   )
+  expect(host.querySelector('[data-testid="model-slot-verifier-current"]')?.textContent).toBe('Not set')
   // Without the backend's answer the slot reads as before.
   await act(async () => root?.unmount())
   delete state.auto
@@ -301,8 +300,8 @@ it('shows the model an unset fast slot follows, and nothing automatic for the ve
   // A slot on a route no adapter serves any more reads as unavailable, not as a working choice.
   await act(async () => root?.unmount())
   const gone = await mount(true, { fast: { route: 'account-gone', model: 'reviewer' } })
-  expect(gone.querySelector('[data-testid="auxiliary-models"] .agh-disclosure-meta')?.textContent).toBe(
-    'Fast model reviewer · Unavailable · Verifier model Not set',
+  expect(gone.querySelector('[data-testid="model-slot-fast-current"]')?.textContent).toContain(
+    'account-gone / reviewer · Unavailable',
   )
 })
 it('is absent while advanced settings are off, and read-only without administrator permission', async () => {

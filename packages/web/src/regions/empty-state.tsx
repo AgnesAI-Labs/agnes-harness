@@ -10,10 +10,18 @@ import {
 import type { AntdRoot } from '@agnes/web-ui'
 import { AnimatedTagline, createRegionRenderer } from '@agnes/web-ui'
 import { Welcome, XProvider } from '@agnes/web-ui/x'
-import { type ReactElement, useSyncExternalStore } from 'react'
+import { type ReactElement, useEffect, useReducer, useSyncExternalStore } from 'react'
+import { onBroadcast } from '../app/global-events.js'
 import { EMPTY_STATE_DSH_CHILDREN, EMPTY_STATE_SLOT, type EmptyStateRegionMount } from './contracts.js'
 
 type EmptyStateText = (key: string, vars?: Readonly<Record<string, string | number>>) => string
+
+// The region survives draft changes. Replay just the greeting, leaving hero slots mounted.
+function DraftTagline({ text }: { text: string }) {
+  const [draft, replay] = useReducer((value: number) => value + 1, 0)
+  useEffect(() => onBroadcast('agnes:draft-started', replay), [])
+  return <AnimatedTagline key={draft} className="empty-state-copy" text={text} />
+}
 
 export function EmptyStateBuiltin({ t = (key) => key }: { t?: EmptyStateText }): ReactElement {
   const identity = useSyncExternalStore(applicationIdentity.subscribe, applicationIdentity.getSnapshot)
@@ -58,7 +66,7 @@ export function EmptyStateBuiltin({ t = (key) => key }: { t?: EmptyStateText }):
               </span>
             </span>
           }
-          description={<AnimatedTagline className="empty-state-copy" text={t('app.emptyState.tagline')} />}
+          description={<DraftTagline text={t('app.emptyState.tagline')} />}
         />
       </XProvider>
     </div>

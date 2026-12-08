@@ -747,7 +747,7 @@ it('uses the shared empty-state structure for Skill and MCP pages', async () => 
   // The settings rail hands the tab to the pane coordinator, so the list changes a moment later.
   await vi.waitFor(() =>
     expect(byId('resource-list').querySelector('.admin-empty-state h3')?.textContent).toBe(
-      'No MCP services found',
+      'No external tools yet',
     ),
   )
 

@@ -8,15 +8,20 @@ import {
 import {
   applyFontScale,
   applyTheme,
+  applyThemePalette,
   FONT_SCALE_STORAGE_KEY,
   isFontScale,
+  isThemePalette,
   isThemePreference,
+  PALETTE_STORAGE_KEY,
   readFontScale,
+  readThemePalette,
   readThemePreference,
   resolveTheme,
   safeThemeStorage,
   THEME_STORAGE_KEY,
   writeFontScale,
+  writeThemePalette,
   writeThemePreference,
 } from '@agnes/web-foundation/theme'
 
@@ -26,6 +31,7 @@ export function cloudFrameAppearance() {
   return {
     locale: readLocalePreference(storage),
     theme: readThemePreference(storage),
+    palette: readThemePalette(storage),
     fontScale: readFontScale(storage),
   }
 }
@@ -43,8 +49,12 @@ export function applyCloudFrameAppearance(value: unknown): void {
     document.documentElement,
     resolveTheme(p.theme, matchMedia('(prefers-color-scheme: dark)').matches),
   )
+  if (isThemePalette(p.palette)) {
+    writeThemePalette(storage, p.palette)
+    applyThemePalette(document.documentElement, p.palette)
+  }
   applyFontScale(document.documentElement, p.fontScale)
-  for (const key of [LOCALE_STORAGE_KEY, THEME_STORAGE_KEY, FONT_SCALE_STORAGE_KEY])
+  for (const key of [LOCALE_STORAGE_KEY, THEME_STORAGE_KEY, PALETTE_STORAGE_KEY, FONT_SCALE_STORAGE_KEY])
     window.dispatchEvent(new StorageEvent('storage', { key }))
 }
 
@@ -56,6 +66,7 @@ export function syncWorkbenchAppearance(): void {
       document.documentElement,
       resolveTheme(readThemePreference(storage), matchMedia('(prefers-color-scheme: dark)').matches),
     )
+    applyThemePalette(document.documentElement, readThemePalette(storage))
     applyFontScale(document.documentElement, readFontScale(storage))
   }
   sync()

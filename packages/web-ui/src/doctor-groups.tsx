@@ -5,7 +5,7 @@ import { Button } from './ui/button.js'
 import { Icon } from './ui/icon.js'
 
 type Check = DoctorResult['checks'][number]
-type State = Check['status'] | 'unavailable' | 'pending'
+type State = Check['status'] | 'unavailable' | 'idle' | 'pending'
 type CheckItem = {
   id: string
   name: string
@@ -101,7 +101,7 @@ export function DoctorGroups({
         <div className="agnes-doctor-groups">
           {GROUPS.map((group) => {
             const rows = items.filter((item) => group.checks.some((id) => id === item.id))
-            const applicable = rows.filter((item) => item.status !== 'unavailable')
+            const applicable = rows.filter((item) => item.status !== 'unavailable' && item.status !== 'idle')
             return (
               <section
                 key={group.id}
@@ -130,7 +130,7 @@ export function DoctorGroups({
                     const state = busy ? 'pending' : item.status
                     const status = busy
                       ? t('doctor.loading')
-                      : item.status === 'unavailable'
+                      : item.status === 'unavailable' || item.status === 'idle'
                         ? item.value
                         : t(`doctor.status.${item.status}`)
                     return (

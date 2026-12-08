@@ -1,5 +1,10 @@
 /** @vitest-environment happy-dom */
-import { installFeedbackSink, type OperationFeedback, SettingsSubpageFrame } from '@agnes/web-ui'
+import {
+  clearResources,
+  installFeedbackSink,
+  type OperationFeedback,
+  SettingsSubpageFrame,
+} from '@agnes/web-ui'
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import {
@@ -18,7 +23,9 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
 let root: Root | undefined
 afterEach(async () => {
   await act(async () => root?.unmount())
+  clearResources()
   document.body.replaceChildren()
+  history.replaceState(null, '', '/')
 })
 const t = (key: string, vars?: Record<string, string | number>) =>
   (pluginAdminLocaleCatalog.en[key] ?? key).replace(/\{(\w+)\}/g, (_, name) => String(vars?.[name] ?? name))
@@ -27,6 +34,7 @@ function api(bundles: string[], catalog: Record<string, unknown>[]) {
   const saves: unknown[] = []
   const value = {
     bundles: vi.fn(async () => ({ revision: 3, bundles, effect: 'restart-required', catalog })),
+    runtime: vi.fn(async () => ({ presets: [] })),
     composition: vi.fn(async () => ({})),
     list: vi.fn(async () => ({
       packages: [
@@ -43,22 +51,23 @@ function api(bundles: string[], catalog: Record<string, unknown>[]) {
   }
   return { api: value as unknown as PluginAdminApi, saves }
 }
-async function mount(client: PluginAdminApi) {
+async function mount(client: PluginAdminApi, bookmark = 'diagnostics') {
+  history.replaceState(null, '', `/?settings=${bookmark}`)
   const host = document.body.appendChild(document.createElement('div'))
   root = createRoot(host)
   await act(async () =>
     root?.render(
       createElement(
         SettingsSubpageFrame,
-        { header: null },
+        { header: null, rootTitle: 'Advanced & diagnostics', routeId: 'diagnostics' },
         createElement(BundlesPanel, { api: client, canSave: true, t }),
       ),
     ),
   )
-  await act(async () => {})
-  await act(async () =>
-    host.querySelector<HTMLButtonElement>('[data-testid="settings-drill-bundles"]')?.click(),
-  )
+  if (bookmark === 'diagnostics')
+    await act(async () =>
+      host.querySelector<HTMLButtonElement>('[data-testid="settings-drill-bundles"]')?.click(),
+    )
   return host
 }
 
@@ -77,6 +86,11 @@ it('names business agents from the catalog or their package, falls back to a sma
     ],
   )
   const host = await mount(client)
+  const listHeading = () =>
+    [...host.querySelectorAll('h3')].find((heading) => heading.textContent === 'Attached bundles')
+      ?.parentElement
+  expect(listHeading()?.textContent).toContain('1 of 4 on')
+  expect(listHeading()?.querySelector('button, a, [role="button"]')).toBeNull()
   const row = (id: string) => host.querySelector<HTMLElement>(`[data-bundle="${id}"]`)!
   // The catalog's name, then the installed package's name and version; never the raw ID as a title.
   expect(
@@ -121,6 +135,17 @@ it('names business agents from the catalog or their package, falls back to a sma
   await act(async () =>
     handle?.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true })),
   )
+  expect(listHeading()?.textContent).toContain('2 of 3 on')
+  await act(async () =>
+    host.querySelector<HTMLButtonElement>('[data-testid="settings-subpage-back"]')?.click(),
+  )
+  await vi.waitFor(() => expect(host.querySelector('[data-testid="bundles-panel"]')).toBeNull())
+  expect(location.search).toBe('?settings=diagnostics')
+  await act(async () =>
+    host.querySelector<HTMLButtonElement>('[data-testid="settings-drill-bundles"]')?.click(),
+  )
+  expect(listHeading()?.textContent).toContain('2 of 3 on')
+  expect(saves).toEqual([])
   const apply = host.querySelector<HTMLButtonElement>('[data-testid="bundles-save"]')
   expect(apply?.textContent).toBe('Save (restart required)')
   await act(async () => apply?.click())
@@ -152,8 +177,14 @@ it('keeps a confirmed save distinct from a failed refresh', async () => {
   expect(host.textContent).not.toContain('Combinations were not saved.')
 })
 
-it('sends an empty list to plugin management', async () => {
-  const host = await mount(api([], []).api)
+it('opens a nested composition bookmark and returns to the empty bundle list', async () => {
+  const host = await mount(api([], []).api, 'diagnostics/bundles/bundles-effective')
+  const effective = host.querySelector('[data-testid="settings-subpage-bundles-effective"]:not([hidden])')
+  expect(effective?.querySelector('[data-testid="config-dump"]')).toBeTruthy()
+  await act(async () =>
+    host.querySelector<HTMLButtonElement>('[data-testid="settings-subpage-back"]')?.click(),
+  )
+  expect(location.search).toBe('?settings=diagnostics/bundles')
   const empty = host.querySelector('[data-testid="bundles-empty"]')
   expect(empty?.textContent).toContain('No agents yet')
   expect(empty?.querySelector('a')?.getAttribute('href')).toBe('/?page=plugins')

@@ -52,10 +52,10 @@
   :is(.agh-page-title, .agnes-settings-page > .agnes-settings-page-heading h2, .agnes-settings-page-top h2) {
     margin: 0;
     color: var(--agnes-text-primary);
-    font-size: var(--font-size-title);
-    font-weight: var(--font-weight-bold);
-    line-height: var(--line-title);
-    letter-spacing: var(--tracking-title);
+    font-size: var(--font-size-2xl);
+    font-weight: var(--font-weight-semibold);
+    line-height: 1.9rem;
+    letter-spacing: -0.025em;
     text-wrap: balance;
     overflow-wrap: anywhere;
   }
@@ -71,12 +71,12 @@
     line-height: 1.6;
     text-wrap: pretty;
   }
-  /* The label sits on the upper left of its group; the hierarchy is size and space. */
+  /* The label sits on the upper left of its group; quiet 12px medium Apple HIG hierarchy. */
   :is(.agh-group-label, .agnes-settings-section-heading h3, .agnes-settings-section > h3) {
     margin: 0;
     color: var(--agnes-text-secondary);
-    font-size: var(--font-size-caption);
-    font-weight: var(--font-weight-semibold);
+    font-size: var(--font-size-xs);
+    font-weight: var(--font-weight-medium);
     line-height: var(--line-sm);
   }
   :is(.agh-group-label, .agnes-settings-section > h3) {
@@ -94,12 +94,12 @@
 
   /* ── 2. Shape: hairlines on dense screens, continuous corners where supported ────── */
   :is(.agnes-settings-card, .config-card, .agnes-settings-group) {
-    border-width: var(--hairline);
-    border-color: var(--agnes-line-hairline);
+    border-width: 1px;
+    border-color: var(--agnes-line-subtle);
   }
   .agnes-settings-group > * + *::before {
     border-top-width: var(--hairline);
-    border-top-color: var(--agnes-line-hairline);
+    border-top-color: var(--agnes-line-subtle);
   }
   .agh-menu-separator {
     height: var(--hairline);
@@ -118,8 +118,7 @@
         .agnes-ui-select.ant-select,
         .select-picker-trigger,
         .agh-menu-item,
-        .agh-segmented-option,
-        .agh-tag
+        .agh-segmented-option
       ) {
       corner-shape: var(--corner-shape);
       border-radius: calc(var(--radius-control) * var(--corner-scale));
@@ -132,6 +131,7 @@
         .agnes-settings-card,
         .config-card,
         .agnes-settings-group,
+        .agnes-doctor-card,
         .agh-banner,
         .agh-toast,
         .agh-empty-state-icon,
@@ -152,14 +152,15 @@
   }
 
   /* ── 3. Controls ─────────────────────────────────────────────────────────────────── */
-  /* Buttons: 28px, a raised neutral surface for the secondary action, a lit top edge on the
-   primary one. A press shrinks and darkens; nothing glows or ripples. */
+  /* Buttons: weightless macOS Sequoia satin micro-bevel secondary buttons, specular primary edge. */
   :is(.agh-btn--secondary, .secondary-button):not(:disabled):not([aria-disabled="true"]) {
     background: var(--agnes-bg-control);
+    border-color: var(--agnes-control-border);
     box-shadow: var(--shadow-control);
   }
   :is(.agh-btn--secondary, .secondary-button):hover:not(:disabled):not([aria-disabled="true"]) {
-    background: color-mix(in srgb, var(--agnes-bg-control) 94%, var(--agnes-text-primary));
+    background: var(--agnes-bg-control-hover);
+    border-color: var(--agnes-control-border-hover);
   }
   :is(.agh-btn--primary, .primary-button, .agh-btn--danger-filled):not(:disabled):not(
     [aria-disabled="true"]
@@ -182,14 +183,26 @@
     height: var(--control-height-xs);
     min-height: var(--control-height-xs);
   }
-  /* The press itself is declared with the native button rule; this is only its 160ms ease. */
+  /* Shared colour and press transitions preserve the button geometry. Filled primary/danger buttons
+   change fill and text polarity instantly so disabled→enabled never interpolates through a low-contrast midpoint. */
   :is(.agh-btn, .agnes-ui-button, .primary-button, .secondary-button, .icon-button, .select-picker-trigger) {
     transition:
-      scale var(--motion-short) var(--motion-ease-out),
-      filter var(--motion-short) var(--motion-ease-out);
+      background-color var(--transition-fast),
+      color var(--transition-fast),
+      border-color var(--transition-fast),
+      box-shadow var(--transition-fast),
+      scale var(--transition-fast),
+      filter var(--transition-fast);
+  }
+  :is(.agh-btn--primary, .primary-button, .agh-btn--danger-filled) {
+    transition:
+      border-color var(--transition-fast),
+      box-shadow var(--transition-fast),
+      scale var(--transition-fast),
+      filter var(--transition-fast);
   }
 
-  /* Switch (Ant-backed): 38×22 track, 18px knob that settles on a spring. */
+  /* Switch (Ant-backed): 34×20 macOS Sequoia track, 16px knob that settles on a spring. */
   .agnes-ui-switch.ant-switch {
     --ant-switch-track-height: var(--switch-height);
     --ant-switch-track-min-width: var(--switch-width);
@@ -197,11 +210,17 @@
     --ant-switch-track-padding: calc((var(--switch-height) - var(--switch-knob)) / 2);
     --ant-switch-handle-bg: var(--agnes-switch-knob);
     --ant-switch-handle-shadow: var(--shadow-knob);
-    /* AGH has one switch size: antd's small size reads these instead, so they name the same proportions. */
+    /* AGH has one switch size: default and small share identical track, knob, and inner lane margins. */
     --ant-switch-track-height-sm: var(--switch-height);
     --ant-switch-track-min-width-sm: var(--switch-width);
     --ant-switch-handle-size-sm: var(--switch-knob);
-    /* antd's default inner margins: half the knob, and the knob plus three track paddings. */
+    --ant-switch-inner-min-margin: calc(var(--switch-knob) / 2);
+    --ant-switch-inner-max-margin: calc(
+      var(--switch-knob) +
+      3 *
+      (var(--switch-height) - var(--switch-knob)) /
+      2
+    );
     --ant-switch-inner-min-margin-sm: calc(var(--switch-knob) / 2);
     --ant-switch-inner-max-margin-sm: calc(
       var(--switch-knob) +
@@ -213,18 +232,33 @@
     min-height: var(--switch-height);
     padding: 0;
     background: var(--agnes-switch-track);
-    box-shadow: inset 0 0 0 var(--hairline) var(--agnes-input-border);
+    box-shadow: inset 0 0 0 var(--hairline) var(--agnes-line-subtle);
+  }
+  :is(.agnes-ui-switch.ant-switch, .switch) {
+    transition:
+      background-color var(--motion-base) var(--ease-fluid-out),
+      opacity var(--transition-fast);
+  }
+  :is(.agnes-ui-switch.ant-switch, .switch)[aria-busy="true"] {
+    opacity: 0.62;
+    cursor: progress;
   }
   .agnes-ui-switch.ant-switch.ant-switch-checked {
-    --ant-switch-handle-bg: var(--agnes-button-primary-content);
-    background: var(--agnes-brand-primary);
+    --ant-switch-handle-bg: var(--agnes-switch-checked-knob);
+    background: var(--agnes-switch-checked-bg);
     box-shadow: none;
+  }
+  .agnes-ui-switch.ant-switch.ant-switch-checked:hover:not(.ant-switch-disabled) {
+    background: var(--agnes-switch-checked-bg);
   }
   .agnes-ui-switch.ant-switch:hover:not(.ant-switch-disabled):not(.ant-switch-checked) {
     background: var(--agnes-switch-track);
   }
   .agnes-ui-switch.ant-switch .ant-switch-handle {
-    transition: inset-inline-start var(--motion-medium) var(--motion-spring);
+    transition: inset-inline-start var(--motion-base) var(--ease-fluid-spring);
+  }
+  .switch .switch-knob {
+    transition: transform var(--motion-base) var(--ease-fluid-spring);
   }
 
   /* Segmented control: a rounded-rectangle track with a raised block on the picked option. */
@@ -254,8 +288,8 @@
     background: var(--agnes-bg-control);
     box-shadow: var(--shadow-control);
     transition:
-      left 380ms cubic-bezier(0.3, 1.35, 0.5, 1),
-      width 380ms cubic-bezier(0.3, 1.35, 0.5, 1);
+      left var(--motion-base) var(--ease-fluid-spring),
+      width var(--motion-base) var(--ease-fluid-spring);
     pointer-events: none;
   }
   .agh-segmented > .agh-segmented-option {
@@ -280,6 +314,7 @@
   .agh-segmented > .agh-segmented-option[data-selected="true"] {
     border-color: currentColor;
     color: var(--agnes-text-primary);
+    font-weight: var(--font-weight-semibold);
     background: transparent;
     box-shadow: none;
   }
@@ -358,10 +393,10 @@
     gap: var(--s12);
     width: 100%;
     min-width: 0;
-    min-height: var(--control-height);
+    min-height: var(--control-height-form);
     /* A popup button with the shared neutral down-chevron. */
-    padding: 0 var(--s4) 0 var(--s10);
-    border: 0;
+    padding: 0 var(--s8) 0 var(--s12);
+    border: 1px solid var(--agnes-input-border);
     border-radius: var(--radius-control);
     color: var(--agnes-input-content-strong);
     background: var(--agnes-bg-control);
@@ -371,7 +406,6 @@
     line-height: var(--line-sm);
     font-weight: 400;
     text-align: start;
-    box-shadow: var(--shadow-control);
   }
   .select-picker-value {
     overflow: hidden;
@@ -404,9 +438,9 @@
     rotate: 45deg;
   }
   select.agnes-settings-input:not([multiple]) {
-    min-height: var(--control-height);
+    min-height: var(--control-height-form);
     padding-block: 0;
-    padding-inline: var(--s10) 1.75rem;
+    padding-inline: var(--s12) 2rem;
     appearance: none;
     background-image:
       linear-gradient(
@@ -424,8 +458,8 @@
         transparent calc(50% + 0.75px)
       );
     background-position:
-      right 13px center,
-      right 9px center;
+      right 17px center,
+      right 13px center;
     background-size: 4px 4px;
     background-repeat: no-repeat;
   }
@@ -457,8 +491,7 @@
   }
   .agh-menu-popup:not(.agh-menu-popup--neutral) .agh-menu-item:hover:not([aria-disabled="true"]),
   .agh-menu-popup:not(.agh-menu-popup--neutral) .agh-menu-item:focus-visible:not([aria-disabled="true"]),
-  :root:not([data-agnes-input="pointer"])
-    .agh-menu-popup:not(.agh-menu-popup--neutral)
+  .agh-menu-popup:not(.agh-menu-popup--neutral, .agh-menu-popup--pointer)
     .agh-menu-item.ant-dropdown-menu-item-active:not([aria-disabled="true"]) {
     color: var(--agnes-menu-active-text);
     background: var(--agnes-menu-active-bg);
@@ -468,8 +501,7 @@
   .agh-menu-popup:not(.agh-menu-popup--neutral) .agh-menu-item[data-danger]:hover:not([aria-disabled="true"]),
   .agh-menu-popup:not(.agh-menu-popup--neutral)
     .agh-menu-item[data-danger]:focus-visible:not([aria-disabled="true"]),
-  :root:not([data-agnes-input="pointer"])
-    .agh-menu-popup:not(.agh-menu-popup--neutral)
+  .agh-menu-popup:not(.agh-menu-popup--neutral, .agh-menu-popup--pointer)
     .agh-menu-item[data-danger].ant-dropdown-menu-item-active:not([aria-disabled="true"]) {
     color: var(--agnes-text-inverse);
     background: var(--agnes-status-danger-text);
@@ -481,8 +513,7 @@
   }
   .agh-menu-popup--neutral .agh-menu-item:hover:not([aria-disabled="true"]),
   .agh-menu-popup--neutral .agh-menu-item:focus:not([aria-disabled="true"]),
-  :root:not([data-agnes-input="pointer"])
-    .agh-menu-popup--neutral
+  .agh-menu-popup--neutral:not(.agh-menu-popup--pointer)
     .agh-menu-item.ant-dropdown-menu-item-active:not([aria-disabled="true"]) {
     color: var(--agnes-text-primary);
     background: var(--agnes-bg-hover);
@@ -497,8 +528,7 @@
   }
   .agh-menu-popup--neutral .agh-menu-item[data-danger]:hover:not([aria-disabled="true"]),
   .agh-menu-popup--neutral .agh-menu-item[data-danger]:focus:not([aria-disabled="true"]),
-  :root:not([data-agnes-input="pointer"])
-    .agh-menu-popup--neutral
+  .agh-menu-popup--neutral:not(.agh-menu-popup--pointer)
     .agh-menu-item[data-danger].ant-dropdown-menu-item-active:not([aria-disabled="true"]) {
     color: var(--agnes-status-danger-text);
     background: var(--agnes-bg-hover);
@@ -588,6 +618,42 @@
       transform: scale(0.98);
     }
   }
+  @keyframes agh-dialog-enter {
+    from {
+      opacity: 0;
+      scale: 0.97;
+    }
+    to {
+      opacity: 1;
+      scale: 1;
+    }
+  }
+  @keyframes agh-dialog-exit {
+    from {
+      opacity: 1;
+      scale: 1;
+    }
+    to {
+      opacity: 0;
+      scale: 0.97;
+    }
+  }
+  @keyframes agh-scrim-enter {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
+    }
+  }
+  @keyframes agh-scrim-exit {
+    from {
+      opacity: 1;
+    }
+    to {
+      opacity: 0;
+    }
+  }
   @keyframes agh-slide-in {
     from {
       opacity: 0;
@@ -600,71 +666,219 @@
       translate: 0 4px;
     }
   }
-  @keyframes agh-disclose {
+  @keyframes agh-tab-fade {
     from {
       opacity: 0;
-      translate: 0 -6px;
+    }
+    to {
+      opacity: 1;
+    }
+  }
+  .agh-scroll-tabs {
+    position: relative;
+    min-inline-size: 0;
+    max-inline-size: 100%;
+  }
+  .agh-scroll-tabs-panel {
+    min-inline-size: 0;
+    max-inline-size: 100%;
+  }
+  .agh-scroll-tabs-viewport {
+    position: relative;
+    max-inline-size: 100%;
+    overflow-x: auto;
+    scrollbar-width: thin;
+    padding: var(--s4) 0 0;
+    margin-inline: 0;
+    margin-block-start: calc(-1 * var(--s4));
+  }
+  .agh-scroll-tabs-viewport[data-overflow-end="true"]:not([data-overflow-start="true"]) {
+    mask-image: var(--agh-scroll-fade-end);
+    -webkit-mask-image: var(--agh-scroll-fade-end);
+  }
+  .agh-scroll-tabs-viewport[data-overflow-start="true"]:not([data-overflow-end="true"]) {
+    mask-image: var(--agh-scroll-fade-start);
+    -webkit-mask-image: var(--agh-scroll-fade-start);
+  }
+  .agh-scroll-tabs-viewport[data-overflow-start="true"][data-overflow-end="true"] {
+    mask-image: var(--agh-scroll-fade-both);
+    -webkit-mask-image: var(--agh-scroll-fade-both);
+  }
+  .agh-scroll-tabs[data-overflow-start="true"]::before,
+  .agh-scroll-tabs[data-overflow-end="true"]::after {
+    content: "";
+    position: absolute;
+    inset-block-start: 0;
+    block-size: calc(var(--control-height-touch) + var(--s4));
+    inline-size: var(--s48);
+    pointer-events: none;
+    z-index: 3;
+  }
+  .agh-scroll-tabs[data-overflow-start="true"]::before {
+    inset-inline-start: 0;
+    background: linear-gradient(to left, transparent, var(--agnes-bg-app-content) 82%);
+  }
+  .agh-scroll-tabs[data-overflow-end="true"]::after {
+    inset-inline-end: 0;
+    background: linear-gradient(to right, transparent, var(--agnes-bg-app-content) 82%);
+  }
+  .agh-scroll-tabs-list {
+    display: grid;
+    position: relative;
+    inline-size: max-content;
+    min-inline-size: 100%;
+    grid-auto-flow: column;
+    grid-auto-columns: var(--agh-scroll-tab-width);
+    border-block-end: var(--hairline) solid var(--agnes-line-primary);
+  }
+  .agh-scroll-tabs-list:lang(zh) {
+    --agh-scroll-tab-width: var(--agh-scroll-tab-width-zh);
+  }
+  .agh-scroll-tabs-list > button[role="tab"] {
+    min-block-size: var(--control-height-touch);
+    padding-inline: var(--s8);
+    border: 0;
+    border-radius: var(--radius-control) var(--radius-control) 0 0;
+    background: transparent;
+    color: var(--agnes-text-secondary);
+    font: inherit;
+    font-size: var(--font-size-sm);
+    font-weight: var(--font-weight-medium);
+    white-space: nowrap;
+    transition:
+      color var(--transition-fast),
+      background-color var(--transition-fast);
+  }
+  .agh-scroll-tabs-list > button[role="tab"]:hover:not([aria-selected="true"]) {
+    color: var(--agnes-text-primary);
+    background: var(--agnes-bg-hover);
+  }
+  .agh-scroll-tabs-list > button[role="tab"][aria-selected="true"] {
+    color: var(--agnes-text-primary);
+    font-weight: var(--font-weight-semibold);
+  }
+  .agh-scroll-tabs-list > button[role="tab"]:focus-visible {
+    outline-offset: calc(-1 * var(--s2));
+  }
+  .agh-scroll-tabs-ink {
+    position: absolute;
+    inset-block-end: 0;
+    inset-inline-start: 0;
+    inline-size: var(--agh-scroll-tab-width);
+    block-size: 2px;
+    border-radius: var(--radius-pill);
+    background: var(--agnes-brand-primary);
+    translate: calc(var(--agh-scroll-tab-index) * 100%) 0;
+    pointer-events: none;
+  }
+  .agh-scroll-tabs-ink:dir(rtl) {
+    translate: calc(var(--agh-scroll-tab-index) * -100%) 0;
+  }
+  @media (max-width: 760px) {
+    .agh-scroll-tabs[data-overflow-start="true"]::before,
+    .agh-scroll-tabs[data-overflow-end="true"]::after {
+      display: none;
+    }
+    .agh-scroll-tabs-viewport {
+      overflow-x: visible;
+      overflow-y: visible;
+      mask-image: none;
+      -webkit-mask-image: none;
+    }
+    .agh-scroll-tabs-list {
+      display: flex;
+      flex-wrap: nowrap;
+      align-items: stretch;
+      gap: var(--s4);
+      inline-size: 100%;
+      min-inline-size: 0;
+      max-inline-size: 100%;
+      overflow-x: auto;
+      overflow-y: hidden;
+      scrollbar-width: none;
+      -webkit-overflow-scrolling: touch;
+    }
+    .agh-scroll-tabs-list::-webkit-scrollbar {
+      display: none;
+    }
+    .agh-scroll-tabs-list > button[role="tab"] {
+      flex: 0 0 auto;
+      white-space: nowrap;
+      padding-inline: var(--s12);
+    }
+    .agh-scroll-tabs-list > button[role="tab"][aria-selected="true"] {
+      box-shadow: inset 0 -2px 0 0 var(--agnes-brand-primary);
+    }
+    .agh-scroll-tabs-ink {
+      display: none;
     }
   }
   @media (prefers-reduced-motion: no-preference) {
+    .agh-scroll-tabs-ink {
+      transition: translate var(--motion-medium) var(--ease-fluid-spring);
+    }
+    .agh-scroll-tabs-panel:not([hidden]) {
+      animation: agh-tab-fade var(--motion-layer-exit) var(--ease-fluid-out) both;
+    }
     /* Menus, pickers and popovers grow out of their trigger when the pointer opens them; a
      keyboard-opened surface is simply there. Exits are shorter and do not bounce. */
-    :root[data-agnes-input="pointer"]
-      :is(.agh-menu-popup, .ant-select-dropdown):is([class*="-enter-active"], [class*="-appear-active"]),
-    .agnes-ui-popover--pointer:is([class*="-enter-active"], [class*="-appear-active"]) {
+    :is(
+        .agh-menu-popup--pointer,
+        .ant-select-dropdown.agnes-ui-select--pointer,
+        .agnes-ui-popover--pointer
+      ):is([class*="-enter-active"], [class*="-appear-active"]) {
       animation-name: agh-pop-in;
       animation-duration: var(--motion-long) !important;
       animation-timing-function: var(--motion-spring);
     }
-    :root[data-agnes-input="pointer"] :is(.agh-menu-popup, .ant-select-dropdown)[class*="-leave-active"],
-    .agnes-ui-popover--pointer[class*="-leave-active"] {
+    :is(
+        .agh-menu-popup--pointer,
+        .ant-select-dropdown.agnes-ui-select--pointer,
+        .agnes-ui-popover--pointer
+      )[class*="-leave-active"] {
       animation-name: agh-pop-out;
-      animation-duration: calc(var(--motion-long) * var(--motion-exit)) !important;
+      animation-duration: var(--motion-layer-exit) !important;
       animation-timing-function: var(--motion-ease-out);
     }
-    /* Dialogs are occasional: they settle on the same spring however they were opened. */
     .agh-dialog:is(.ant-zoom-enter-active, .ant-zoom-appear-active) {
-      animation-name: agh-pop-in;
-      animation-duration: var(--motion-long);
-      animation-timing-function: var(--motion-spring);
+      animation: agh-dialog-enter var(--motion-fast) var(--ease-fluid-out) both !important;
     }
     .agh-dialog.ant-zoom-leave-active {
-      animation-name: agh-pop-out;
-      animation-duration: calc(var(--motion-long) * var(--motion-exit));
-      animation-timing-function: var(--motion-ease-out);
+      animation: agh-dialog-exit var(--motion-layer-exit) var(--ease-fluid-in) both !important;
+      pointer-events: none;
+    }
+    .ant-modal-root:has(.agh-dialog) .ant-modal-mask:is(.ant-fade-enter-active, .ant-fade-appear-active) {
+      animation: agh-scrim-enter var(--motion-fast) var(--ease-fluid-out) both !important;
+    }
+    .ant-modal-root:has(.agh-dialog) .ant-modal-mask.ant-fade-leave-active {
+      animation: agh-scrim-exit var(--motion-layer-exit) var(--ease-fluid-in) both !important;
     }
     @media (min-width: 768px) {
-      :where(dialog[open]:not(.agh-drawer):not([data-presentation="page"])) {
-        animation: agh-pop-in var(--motion-long) var(--motion-spring);
+      :where(dialog[open]:not(#config, .agh-drawer, [data-presentation="page"])) {
+        animation: agh-dialog-enter var(--motion-fast) var(--ease-fluid-out);
       }
     }
     /* A side panel slides in from the edge it is attached to. */
     .agh-drawer[open] {
       animation: agh-slide-in var(--motion-long) var(--motion-spring);
     }
-    /* Tabs: the indicator slides, and a pane picked with the pointer rises into place. */
     .agnes-ui-tabs .ant-tabs-ink-bar {
       transition:
-        inset-inline-start var(--motion-medium) var(--motion-ease-out),
-        left var(--motion-medium) var(--motion-ease-out),
-        width var(--motion-medium) var(--motion-ease-out);
+        inset-inline-start var(--motion-base) var(--ease-fluid-spring),
+        left var(--motion-base) var(--ease-fluid-spring),
+        transform var(--motion-base) var(--ease-fluid-spring),
+        width var(--motion-base) var(--ease-fluid-spring);
     }
-    :root[data-agnes-input="pointer"] .agnes-ui-tabs .ant-tabs-tabpane-active {
-      animation: agh-rise-in var(--motion-medium) var(--motion-ease-out);
+    .agnes-ui-tabs .ant-tabs-tabpane-active {
+      animation: agh-rise-in var(--motion-short) var(--ease-fluid-out);
     }
-    /* Disclosure: the chevron turns and the content drops in from just above. */
-    .agh-disclosure-chevron {
-      transition: transform var(--motion-medium) var(--motion-spring);
-    }
-    :root[data-agnes-input="pointer"]
-      .agh-disclosure:not([data-variant="card"])
-      > .agh-disclosure-body:not([hidden]) {
-      animation: agh-disclose var(--motion-medium) var(--motion-spring);
+    [data-settings-tab-panel] {
+      animation: agh-tab-fade var(--motion-short) var(--ease-fluid-out);
     }
   }
 }
 
-/* Input states are shared without changing the controls' dimensions or typography.
+/* Use one field surface for text inputs and pickers.
    Plain code/terminal editors and the library's internal search input keep their surfaces. */
 @layer ui {
   :is(
@@ -680,11 +894,16 @@
     border-color: var(--agnes-input-border);
     background-color: var(--agnes-input-surface);
     color: var(--agnes-input-content-strong);
-    box-shadow: none;
+    box-shadow: var(--shadow-input);
   }
-  .select-picker-trigger {
-    border: 1px solid var(--agnes-input-border);
-    background-image: none;
+  :is(
+    input.agnes-settings-input:not([type="checkbox"], [type="radio"]),
+    select.agnes-settings-input,
+    .select-picker-trigger
+  ) {
+    font-family: var(--font-sans);
+    font-size: var(--font-size-sm);
+    line-height: var(--line-sm);
   }
   :is(.agnes-settings-input, .agnes-ui-select.ant-select, .select-picker-trigger):hover:where(
     :not(:disabled):not(.ant-select-disabled):not([readonly]):not([aria-readonly="true"]):not(
@@ -717,7 +936,7 @@
   .select-picker-trigger[aria-expanded="true"] {
     outline: none;
     border-color: var(--agnes-input-border-focus);
-    background-color: var(--agnes-input-surface);
+    background-color: var(--agnes-input-surface-focus);
     box-shadow: 0 0 0 3px var(--agnes-focus-ring-soft);
   }
   :is(.agnes-settings-input, .agnes-ui-select.ant-select, .select-picker-trigger)[aria-invalid="true"],

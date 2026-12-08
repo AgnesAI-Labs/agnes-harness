@@ -41,6 +41,7 @@ export function AutomationPage({ context }: { context: UiExtensionContext }) {
       archive: (params) => data.call('_agnes/v1/schedules.archive', params),
       control: (params) => data.call('_agnes/v1/schedules.control', params),
       sessionKey: () => data.sessionId(),
+      selectedWorkspace: () => data.selectedWorkspace?.(),
       workspaces: () => data.call('_agnes/v1/workspace.list', {}),
       sessions: () => data.call('_agnes/v1/session.list', { limit: 200 }),
       // The same catalog a new chat chooses from; a reader without admin access sees the defaults only.
@@ -96,8 +97,6 @@ export function AutomationPage({ context }: { context: UiExtensionContext }) {
       title={context.t('home.entry.automation')}
       // New and edit open as pages inside this one: Automation › New scheduled task.
       pushTitle={context.t('home.entry.automation')}
-      // The sentence names only what the page offers: with the triggers tab hidden, no event entry.
-      description={ux(TRIGGERS_TAB ? 'pageDescription' : 'schedulesDescription')}
       actions={<div className="home-page-action-slot" ref={setActionsHost} />}
       // A bar of one tab is noise; it comes back with the second tab.
       {...(tabs.length > 1

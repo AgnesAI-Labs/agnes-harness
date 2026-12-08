@@ -131,11 +131,14 @@ for (const locale of ['zh-CN', 'en'])
         await page.keyboard.press('Escape')
         await page.locator('#settings').click()
         await section(page, 'model')
-        // A fresh home has no accounts: the welcome's provider shortcuts replace the Add account row.
+        // Provider choices mount only after opening Add account.
         const welcome = page.locator('.config-accounts-welcome')
         await expect(welcome).toBeVisible()
         await screen('settings-model')
-        await welcome.locator('[data-provider="more"]').click()
+        await expect(page.locator('#config-provider-choices [data-provider]')).toHaveCount(0)
+        await welcome.locator('#config-add-account').click()
+        await page.locator('#config-provider-choices [data-provider="openai"]').click()
+        await page.locator('#config-provider-change').click()
         await expect(page.locator('.account-dialog-body[data-page="add"]')).toHaveAttribute(
           'data-account-step',
           'provider',
@@ -144,7 +147,7 @@ for (const locale of ['zh-CN', 'en'])
         // Adding an account is a settings subpage; its header returns to Models & accounts.
         const back = page.getByTestId('settings-subpage-back')
         await expect(back).toHaveAccessibleName(
-          locale === 'en' ? 'Back to Models & accounts' : '返回到 模型与账户',
+          locale === 'en' ? 'Back to Models & accounts' : '返回到 模型与账号',
         )
         await back.click()
         await expect(back).toBeHidden()
@@ -232,7 +235,8 @@ for (const locale of ['zh-CN', 'en'])
           page.getByRole('tab').filter({ hasText: locale === 'en' ? 'Triggers' : '触发器' }),
         ).toHaveCount(0)
         await section(page, 'plugins')
-        await page.locator('#install-source').click()
+        await page.getByTestId('plugin-add-more').click()
+        await page.getByTestId('plugin-install-source').click()
         await screen('plugin-install')
         await page.locator('#source-cancel').click()
         await closeSettings(page, locale)
@@ -297,13 +301,18 @@ for (const locale of ['zh-CN', 'en'])
         await screen('trace')
         await page.locator('#view-chat').click()
         await visit('/?settings=bundles')
-        await expect(page.getByTestId('settings-page-models')).toBeVisible()
-        // The deep link opens the combinations subpage, with its way back in view.
-        await expect(page.getByTestId('settings-subpage-bundles')).toBeVisible()
+        const diagnostics = page.getByTestId('settings-page-diagnostics')
+        const bundles = diagnostics.getByTestId('settings-subpage-bundles')
+        await expect(bundles).toBeVisible()
         await expect(page.getByTestId('bundles-panel')).toBeVisible()
         await expect(page.getByTestId('settings-subpage-back')).toBeVisible()
+        await expect(page).toHaveURL(/[?&]settings=diagnostics\/bundles(?:[&#]|$)/)
         await expect(page.locator('#new-session')).toBeHidden()
         await screen('deep-link-bundles')
+        await page.getByTestId('settings-subpage-back').click()
+        await expect(bundles).toBeHidden()
+        await expect(diagnostics.getByTestId('settings-drill-bundles')).toBeFocused()
+        await expect(page).toHaveURL(/[?&]settings=diagnostics(?:[&#]|$)/)
         await section(page, 'schedules')
         await page.getByTestId('schedules-new').click()
         await page.getByTestId('schedules-title').fill('Synthetic reminder')

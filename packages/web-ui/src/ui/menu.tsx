@@ -115,6 +115,11 @@ export function Menu({
   selectedLabel,
 }: MenuProps) {
   const [open, setOpen] = useState(false)
+  const [pointerMotion, setPointerMotion] = useState(false)
+  const changeOpen = (next: boolean) => {
+    if (next) setPointerMotion(document.documentElement.getAttribute('data-agnes-input') === 'pointer')
+    setOpen(next)
+  }
   const hold = useRef<ReturnType<typeof setTimeout>>()
   const held = useRef(false)
   useEffect(() => () => clearTimeout(hold.current), [])
@@ -220,12 +225,18 @@ export function Menu({
   return (
     <AntDropdown
       open={open}
-      onOpenChange={setOpen}
+      onOpenChange={changeOpen}
       trigger={[triggerMode]}
       placement="bottomRight"
       destroyOnHidden
       transitionName={reduce ? '' : 'ant-slide-up'}
-      rootClassName={`agh-menu-popup${tone === 'neutral' ? ' agh-menu-popup--neutral' : ''}`}
+      rootClassName={[
+        'agh-menu-popup',
+        tone === 'neutral' && 'agh-menu-popup--neutral',
+        pointerMotion && 'agh-menu-popup--pointer',
+      ]
+        .filter(Boolean)
+        .join(' ')}
       menu={{
         id,
         'aria-label': label,
@@ -315,7 +326,7 @@ export function Menu({
             if (triggerMode !== 'contextMenu' || event.pointerType === 'mouse') return
             hold.current = setTimeout(() => {
               held.current = true
-              setOpen(true)
+              changeOpen(true)
             }, 500)
           },
           onPointerUp: (event) => {
@@ -363,7 +374,7 @@ export function Menu({
             ) {
               event.preventDefault()
               endOnOpen.current = event.key === 'ArrowUp'
-              setOpen(true)
+              changeOpen(true)
             }
           },
         })}

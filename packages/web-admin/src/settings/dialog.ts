@@ -1,5 +1,6 @@
 import { tr } from '@agnes/web-foundation/locale-bridge'
 import { appServerErrorMessage } from '@agnes/web-ui'
+import { cleanApiKey } from './account-smart-defaults.js'
 import { COMPATIBLE_PROVIDER } from './account-tiles.js'
 
 export const CONFIGURATION_REASON_KEYS: Readonly<Record<string, string>> = {
@@ -38,34 +39,65 @@ export function configurationField(error: unknown): 'baseUrl' | 'apiKey' | 'cred
   return field === 'baseUrl' || field === 'apiKey' || field === 'credentialRef' ? field : undefined
 }
 
+const INLINE_DIAGNOSTIC_SUFFIX = /\s*(?:诊断\s*ID[：:]|Diagnostic\s+ID[：:]?)\s*[0-9a-f-]{8,}\.?\s*$/i
+
 export function configurationReason(error: unknown, t: (key: string) => string = tr): string | undefined {
   const field = configurationField(error)
-  if (field === 'baseUrl') return t('settings.config.invalidBaseUrl')
+  if (field === 'baseUrl') {
+    if (error instanceof Error && error.message && error.message === t('accounts.saveNeedsEndpoint'))
+      return error.message
+    return t('settings.config.invalidBaseUrl')
+  }
   if (field === 'apiKey') return t('settings.key.endpointChanged')
+  const rawData =
+    error !== null &&
+    typeof error === 'object' &&
+    'data' in error &&
+    error.data &&
+    typeof error.data === 'object'
+      ? (error.data as Record<string, unknown>)
+      : undefined
+  const rawReason =
+    typeof rawData?.reason === 'string'
+      ? rawData.reason
+      : typeof rawData?.code === 'string'
+        ? rawData.code
+        : undefined
+  if (rawReason === 'CONFIG_CREDENTIAL_REJECTED') return t('settings.config.credentialRejected')
   const localized = appServerErrorMessage(error, document.documentElement.lang)
-  if (localized) return localized
-  if (error === null || typeof error !== 'object') return undefined
-  const data =
-    'data' in error && error.data !== null && typeof error.data === 'object' ? error.data : undefined
-  const reason = data && 'reason' in data && typeof data.reason === 'string' ? data.reason : undefined
-  const key = reason === undefined ? undefined : CONFIGURATION_REASON_KEYS[reason]
-  if (key === undefined) return undefined
-  const message = t(key)
-  if (!reason?.startsWith('CONFIG_CREDENTIAL_') || !data) return message
-  const metadata = data as { part?: unknown; check?: unknown; mode?: unknown; expectedMode?: unknown }
-  const parts = ['home', 'secrets', 'auth', 'locks', 'store']
-  if (typeof metadata.part !== 'string' || !parts.includes(metadata.part) || metadata.check !== 'mode')
-    return message
-  const mode =
-    typeof metadata.mode === 'string' && /^[0-7]{4}$/.test(metadata.mode) ? metadata.mode : undefined
-  const expected =
-    metadata.expectedMode === '0600' || metadata.expectedMode === '0700' ? metadata.expectedMode : undefined
-  return [
-    message,
-    t(`settings.config.part.${metadata.part}`),
-    ...(mode ? [`${t('settings.config.currentMode')}: ${mode}`] : []),
-    ...(expected ? [`${t('settings.config.expectedMode')}: ${expected}`] : []),
-  ].join(' · ')
+  if (localized) return localized.replace(INLINE_DIAGNOSTIC_SUFFIX, '').trim()
+  if (error !== null && typeof error === 'object') {
+    const data =
+      'data' in error && error.data !== null && typeof error.data === 'object' ? error.data : undefined
+    const reason =
+      data && 'reason' in data && typeof data.reason === 'string'
+        ? data.reason
+        : data && 'code' in data && typeof data.code === 'string'
+          ? data.code
+          : undefined
+    const key = reason === undefined ? undefined : CONFIGURATION_REASON_KEYS[reason]
+    if (key !== undefined) {
+      const message = t(key)
+      if (!reason?.startsWith('CONFIG_CREDENTIAL_') || !data) return message
+      const metadata = data as { part?: unknown; check?: unknown; mode?: unknown; expectedMode?: unknown }
+      const parts = ['home', 'secrets', 'auth', 'locks', 'store']
+      if (typeof metadata.part !== 'string' || !parts.includes(metadata.part) || metadata.check !== 'mode')
+        return message
+      const mode =
+        typeof metadata.mode === 'string' && /^[0-7]{4}$/.test(metadata.mode) ? metadata.mode : undefined
+      const expected =
+        metadata.expectedMode === '0600' || metadata.expectedMode === '0700'
+          ? metadata.expectedMode
+          : undefined
+      return [
+        message,
+        t(`settings.config.part.${metadata.part}`),
+        ...(mode ? [`${t('settings.config.currentMode')}: ${mode}`] : []),
+        ...(expected ? [`${t('settings.config.expectedMode')}: ${expected}`] : []),
+      ].join(' · ')
+    }
+  }
+  return undefined
 }
 
 export type SettingsElements = {
@@ -129,10 +161,13 @@ export function readElements(): SettingsElements {
 export const option = (label: string, value: string) => ({ label, value })
 
 export function errorText(error: unknown, secret: string, t: (key: string) => string): string {
-  const message =
+  const rawMessage =
     configurationReason(error, t) ??
     (error instanceof Error ? error.message : t('settings.config.requestFailed'))
-  return secret ? message.split(secret).join('[redacted]') : message
+  let message = rawMessage.replace(INLINE_DIAGNOSTIC_SUFFIX, '').trim()
+  const candidates = [...new Set([secret, secret.trim(), cleanApiKey(secret)].filter(Boolean))]
+  for (const token of candidates) message = message.split(token).join('[redacted]')
+  return message
 }
 
 export function focusable(value: Element | null): value is HTMLElement {
@@ -151,10 +186,105 @@ export function setDialogOpen(dialog: HTMLDialogElement, open: boolean): void {
   }
 }
 
+const settingsExit = new WeakMap<HTMLDialogElement, () => void>()
+const settingsOpenFrame = new WeakMap<HTMLDialogElement, () => void>()
+const emptyStateWaiter = new WeakMap<Document, MutationObserver>()
+
+function isRealBrowserFrame(): boolean {
+  return (
+    typeof requestAnimationFrame === 'function' &&
+    typeof document !== 'undefined' &&
+    typeof navigator === 'object' &&
+    !/jsdom|HappyDOM/i.test(navigator.userAgent) &&
+    document.visibilityState !== 'hidden' &&
+    /\[native code\]/.test(Function.prototype.toString.call(requestAnimationFrame))
+  )
+}
+
+function setEmptyStatePaused(doc: Document, paused: boolean): void {
+  emptyStateWaiter.get(doc)?.disconnect()
+  emptyStateWaiter.delete(doc)
+  const empty = doc.getElementById('empty-state')
+  if (empty) {
+    if (paused) empty.dataset.settingsPaused = ''
+    else delete empty.dataset.settingsPaused
+    return
+  }
+  if (!paused || typeof MutationObserver !== 'function' || !doc.body) return
+  const observer = new MutationObserver(() => {
+    const mounted = doc.getElementById('empty-state')
+    if (!mounted) return
+    mounted.dataset.settingsPaused = ''
+    observer.disconnect()
+    emptyStateWaiter.delete(doc)
+  })
+  observer.observe(doc.body, { childList: true, subtree: true })
+  emptyStateWaiter.set(doc, observer)
+}
+
+/** Keep the top layer in place while it fades, without leaving its controls interactive. */
+export function closeSettingsDialog(dialog: HTMLDialogElement, restore: () => void): void {
+  settingsOpenFrame.get(dialog)?.()
+  setEmptyStatePaused(dialog.ownerDocument, false)
+  if (settingsExit.has(dialog)) return
+  const view = dialog.ownerDocument.defaultView
+  const duration = view?.getComputedStyle(dialog).getPropertyValue('--motion-layer-exit').trim()
+  const milliseconds = Number.parseFloat(duration ?? '') * (duration?.endsWith('ms') ? 1 : 1000)
+  if (!dialog.open || !milliseconds || view?.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    setDialogOpen(dialog, false)
+    restore()
+    return
+  }
+  const cancel = () => {
+    clearTimeout(timer)
+    dialog.removeEventListener('transitionend', onEnd)
+    dialog.removeAttribute('data-closing')
+    dialog.inert = false
+    settingsExit.delete(dialog)
+  }
+  const finish = () => {
+    setDialogOpen(dialog, false)
+    cancel()
+    restore()
+  }
+  const onEnd = (event: TransitionEvent) => {
+    if (event.target === dialog && event.propertyName === 'opacity' && !event.pseudoElement) finish()
+  }
+  const timer = setTimeout(finish, milliseconds + 34)
+  settingsExit.set(dialog, cancel)
+  dialog.addEventListener('transitionend', onEnd)
+  dialog.dataset.closing = ''
+  dialog.inert = true
+}
+
 /** Show the settings surface once; its host commits the corresponding address. */
 export function showSettingsDialog(dialog: HTMLDialogElement, onOpen?: () => void): void {
+  const resume = settingsExit.get(dialog)
+  if (resume) {
+    resume()
+    dialog.querySelector<HTMLElement>('#config-close')?.focus({ preventScroll: true })
+    setEmptyStatePaused(dialog.ownerDocument, true)
+    onOpen?.()
+    return
+  }
   if (dialog.open) return
-  setDialogOpen(dialog, true)
+  setEmptyStatePaused(dialog.ownerDocument, true)
+  if (isRealBrowserFrame()) {
+    settingsOpenFrame.get(dialog)?.()
+    dialog.dataset.opening = ''
+    setDialogOpen(dialog, true)
+    const frame = requestAnimationFrame(() => {
+      delete dialog.dataset.opening
+      settingsOpenFrame.delete(dialog)
+    })
+    settingsOpenFrame.set(dialog, () => {
+      cancelAnimationFrame(frame)
+      delete dialog.dataset.opening
+      settingsOpenFrame.delete(dialog)
+    })
+  } else {
+    setDialogOpen(dialog, true)
+  }
   onOpen?.()
 }
 
@@ -165,16 +295,16 @@ export function renderAccountKeyHint(
   providerId: string,
   connected: boolean,
   oauth: boolean,
+  suppressHint = false,
 ): void {
   if (!ui.keyHint) return
   const endpointChanged =
     saved &&
     ui.baseUrl.value.trim() &&
     saved.baseUrl.replace(/\/$/, '') !== ui.baseUrl.value.trim().replace(/\/$/, '')
-  // A compatible endpoint's key is optional, and the field's placeholder already says so; a second
-  // line repeating it is noise.
+  // A compatible endpoint's key is optional, and when the relay guide is visible avoid competing helper lines.
   ui.keyHint.textContent =
-    !oauth && providerId === COMPATIBLE_PROVIDER
+    suppressHint || (!oauth && providerId === COMPATIBLE_PROVIDER)
       ? ''
       : tr(
           oauth

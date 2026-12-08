@@ -3,6 +3,7 @@ import { useCredentialOptions } from '@agnes/resource-control-web/credentials'
 import {
   Button,
   Disclosure,
+  Icon,
   type PluginFormIssue,
   type PluginSchema,
   PluginSchemaFields,
@@ -10,7 +11,6 @@ import {
   reportSuccess,
   SettingsSelect,
   SettingsState,
-  SettingsToolbar,
   StatusMessage,
   useUiText,
 } from '@agnes/web-ui'
@@ -20,6 +20,77 @@ import { PLUGIN_CONFIG_ADMIN_NAMESPACE, pluginConfigAdminCatalog } from './confi
 import type { AdminContext } from './types.js'
 
 type ExactRow = Readonly<{ rowId: string; isCurrent(): boolean; onMissing(): void }>
+
+/** Bundled schema keys that omit explicit titles; zh-CN copy comes from the admin locale catalog. */
+const BUNDLED_ZH_SCHEMA_KEYS = new Set([
+  'stateDir',
+  'promptMaxChars',
+  'admissionContextMaxPages',
+  'admissionContextTimeoutMs',
+])
+
+function withBundledZhSchemaFallback(schema: PluginSchema): PluginSchema {
+  if (!schema || typeof schema !== 'object' || Array.isArray(schema)) return schema
+  const props = schema.properties
+  if (!props || typeof props !== 'object' || Array.isArray(props)) return schema
+  const zhCatalog = pluginConfigAdminCatalog['zh-CN']
+  let changed = false
+  const nextProps: Record<string, unknown> = {}
+  for (const [key, raw] of Object.entries(props as Record<string, unknown>)) {
+    if (!BUNDLED_ZH_SCHEMA_KEYS.has(key) || !raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      nextProps[key] = raw
+      continue
+    }
+    const prop = raw as Record<string, unknown>
+    const rawLocales = prop['x-locales']
+    const locales =
+      rawLocales && typeof rawLocales === 'object' && !Array.isArray(rawLocales)
+        ? (rawLocales as Record<string, unknown>)
+        : undefined
+    const rawZh = locales?.['zh-CN']
+    const zh =
+      rawZh && typeof rawZh === 'object' && !Array.isArray(rawZh)
+        ? (rawZh as Record<string, unknown>)
+        : undefined
+    const nextZh: Record<string, unknown> = { ...(zh ?? {}) }
+    const fallbackTitle = zhCatalog[`schema.${key}.title`]
+    const fallbackDescription = zhCatalog[`schema.${key}.description`]
+    if (typeof prop.title !== 'string' && typeof nextZh.title !== 'string' && fallbackTitle)
+      nextZh.title = fallbackTitle
+    if (typeof nextZh.description !== 'string' && fallbackDescription)
+      nextZh.description = fallbackDescription
+    changed = true
+    nextProps[key] = { ...prop, 'x-locales': { ...(locales ?? {}), 'zh-CN': nextZh } }
+  }
+  return changed ? { ...schema, properties: nextProps } : schema
+}
+
+/** True when a plugin schema declares editable options or already stores non-empty values. */
+function hasConfigurableOptions(schema: unknown, value: unknown): boolean {
+  const hasNonEmptyValue =
+    value && typeof value === 'object' && !Array.isArray(value)
+      ? Object.keys(value).length > 0
+      : value !== undefined && value !== null
+  if (typeof schema === 'boolean') return schema && hasNonEmptyValue
+  if (!schema || typeof schema !== 'object' || Array.isArray(schema)) return false
+  const node = schema as Record<string, unknown>
+  const props = node.properties
+  const hasProps = Boolean(
+    props && typeof props === 'object' && !Array.isArray(props) && Object.keys(props).length > 0,
+  )
+  const hasStructure =
+    hasProps ||
+    node.additionalProperties === true ||
+    Boolean(node.additionalProperties && typeof node.additionalProperties === 'object') ||
+    Array.isArray(node.oneOf) ||
+    Array.isArray(node.anyOf) ||
+    Array.isArray(node.enum) ||
+    Object.hasOwn(node, 'const') ||
+    typeof node.$ref === 'string' ||
+    (typeof node.type === 'string' && node.type !== 'object') ||
+    Array.isArray(node.type)
+  return hasStructure || hasNonEmptyValue
+}
 
 /** The workbench's bound Configure action uses the same editor and permissions as plugin details. */
 export function PluginRowConfiguration({
@@ -48,11 +119,13 @@ export function PluginConfigPanel({
   id,
   canSave,
   exactRow,
+  hasSummary = false,
 }: {
   api: PluginConfigApi
   id: string
   canSave: boolean
   exactRow?: ExactRow
+  hasSummary?: boolean
 }) {
   const { t } = useUiText(PLUGIN_CONFIG_ADMIN_NAMESPACE, pluginConfigAdminCatalog)
   const credentials = useCredentialOptions(id)
@@ -113,8 +186,14 @@ export function PluginConfigPanel({
     }
   }, [api, id, loadVersion, exactRow])
   const entry = snapshot?.entries.find((entry) => entry.rowId === rowId)
+  const displaySchema = useMemo(
+    () => (entry ? withBundledZhSchemaFallback(entry.schema as PluginSchema) : undefined),
+    [entry],
+  )
+  const configurable = Boolean(entry && hasConfigurableOptions(entry.schema, draft))
+  const dirty = Boolean(entry && JSON.stringify(draft) !== JSON.stringify(entry.value))
   useEffect(() => {
-    if (!entry || invalidJson.size) {
+    if (!entry || !configurable || invalidJson.size) {
       generation.current++
       setValidating(false)
       return
@@ -144,7 +223,7 @@ export function PluginConfigPanel({
       clearTimeout(timer)
       abort.abort()
     }
-  }, [api, id, entry, draft, invalidJson, exactRow])
+  }, [api, id, entry, configurable, draft, invalidJson, exactRow])
   const change = (value: unknown) => {
     setDraft(value)
     setValidating(true)
@@ -204,106 +283,153 @@ export function PluginConfigPanel({
         </StatusMessage>
       )}
       {!snapshot && !notice && <SettingsState tone="loading">{t('loading')}</SettingsState>}
-      {snapshot && !entry && <p>{t('empty')}</p>}
-      <SettingsToolbar>
-        <Button htmlType="button" disabled={saving} onClick={() => setLoadVersion((value) => value + 1)}>
-          {t('reload')}
-        </Button>
-      </SettingsToolbar>
-      {entry && snapshot && (
+      {snapshot && !entry && <p className="plugin-config-empty">{t('empty')}</p>}
+      {(exactRow || (snapshot && (snapshot.entries.length > 1 || configurable))) && (
+        <div className="plugin-config-header">
+          <div className="plugin-config-header-meta">
+            {entry && snapshot && (
+              <>
+                {exactRow ? (
+                  <span className="plugin-config-row-badge" data-testid="plugin-config-exact-row">
+                    {entry.rowId}
+                  </span>
+                ) : snapshot.entries.length > 1 ? (
+                  <SettingsSelect
+                    aria-label={t('row')}
+                    data-testid="plugin-config-entry"
+                    className="plugin-config-entry-select"
+                    value={rowId}
+                    disabled={saving}
+                    onChange={(event) => {
+                      const next = snapshot.entries.find((item) => item.rowId === event.currentTarget.value)
+                      if (next) {
+                        setValidating(true)
+                        setRowId(next.rowId)
+                        setDraft(next.value)
+                        setIssues([])
+                        setInvalidJson(new Set())
+                        setNotice('')
+                        setRefusalReason('')
+                      }
+                    }}
+                  >
+                    {snapshot.entries.map((item) => (
+                      <option key={item.rowId} value={item.rowId}>
+                        {item.rowId}
+                      </option>
+                    ))}
+                  </SettingsSelect>
+                ) : null}
+                <span
+                  className="plugin-config-reload-pill"
+                  data-reload={entry.reload}
+                  data-testid="plugin-config-reload-mode"
+                >
+                  {t(entry.reload === 'live' ? 'live' : 'next')}
+                </span>
+              </>
+            )}
+          </div>
+          <Button
+            size="small"
+            appearance="ghost"
+            htmlType="button"
+            icon={<Icon name="refresh-cw" />}
+            disabled={saving}
+            onClick={() => setLoadVersion((value) => value + 1)}
+          >
+            {t('reload')}
+          </Button>
+        </div>
+      )}
+      {entry && snapshot && !configurable && !hasSummary && (
+        <p className="plugin-config-empty" data-testid="plugin-config-no-options">
+          {t('noOptions')}
+        </p>
+      )}
+      {entry && snapshot && configurable && (
         <>
-          {exactRow ? (
-            <p data-testid="plugin-config-exact-row">{entry.rowId}</p>
-          ) : (
-            <SettingsSelect
-              aria-label={t('row')}
-              data-testid="plugin-config-entry"
-              value={rowId}
-              disabled={saving}
-              onChange={(event) => {
-                const next = snapshot.entries.find((entry) => entry.rowId === event.currentTarget.value)
-                if (next) {
-                  setValidating(true)
-                  setRowId(next.rowId)
-                  setDraft(next.value)
-                  setIssues([])
-                  setInvalidJson(new Set())
-                  setNotice('')
-                  setRefusalReason('')
-                }
-              }}
-            >
-              {snapshot.entries.map((entry) => (
-                <option key={entry.rowId} value={entry.rowId}>
-                  {entry.rowId}
-                </option>
-              ))}
-            </SettingsSelect>
-          )}
-          <p data-testid="plugin-config-reload-mode">{t(entry.reload === 'live' ? 'live' : 'next')}</p>
-          <p>{t('revision', { revision: snapshot.revision })}</p>
           {issues.length > 0 && (
-            <ul data-testid="plugin-config-errors">
+            // biome-ignore lint/a11y/noRedundantRoles: WebKit drops native list role when list-style is none.
+            <ul role="list" className="plugin-config-errors" data-testid="plugin-config-errors">
               {issues.map((issue) => (
-                <li role="alert" key={`${issue.path}:${issue.code}`}>
-                  {issue.path || '/'}: {t('fieldError', { code: issue.code })}
+                <li key={`${issue.path}:${issue.code}`}>
+                  <span role="alert">
+                    {issue.path || '/'}: {t('fieldError', { code: issue.code })}
+                  </span>
                 </li>
               ))}
             </ul>
           )}
           <form
+            className="plugin-config-form"
             noValidate
             onSubmit={(event) => {
               event.preventDefault()
               void save()
             }}
           >
-            <PluginSchemaFields
-              secretOptions={credentials}
-              key={`${entry.rowId}:${loadVersion}:${editorVersion}`}
-              root={entry.schema as PluginSchema}
-              schema={entry.schema as PluginSchema}
-              value={draft}
-              path=""
-              issues={issues}
-              disabled={!canSave || saving}
-              onChange={change}
-              onInvalid={onInvalid}
-            />
-            {validating && <p role="status">{t('validating')}</p>}
-            <SettingsToolbar>
-              <Button
-                htmlType="button"
+            <div className="plugin-config-fields">
+              <PluginSchemaFields
+                secretOptions={credentials}
+                key={`${entry.rowId}:${loadVersion}:${editorVersion}`}
+                root={displaySchema ?? (entry.schema as PluginSchema)}
+                schema={displaySchema ?? (entry.schema as PluginSchema)}
+                value={draft}
+                path=""
+                issues={issues}
                 disabled={!canSave || saving}
-                onClick={() => {
-                  setEditorVersion((version) => version + 1)
-                  setInvalidJson(new Set())
-                  change(pluginSchemaDefault(entry.schema as PluginSchema, entry.schema as PluginSchema))
-                }}
-              >
-                {t('defaults')}
-              </Button>
-              <Button
-                htmlType="submit"
-                data-testid="plugin-config-save"
-                loading={saving}
-                disabled={!canSave || saving || validating || issues.length > 0 || invalidJson.size > 0}
-              >
-                {t('save')}
-              </Button>
-            </SettingsToolbar>
+                onChange={change}
+                onInvalid={onInvalid}
+              />
+            </div>
+            <div className="plugin-config-footer">
+              <span className="plugin-config-validating" role="status">
+                {validating ? t('validating') : dirty ? t('modified') : ''}
+              </span>
+              <div className="plugin-config-footer-actions">
+                <Button
+                  htmlType="button"
+                  disabled={!canSave || saving}
+                  onClick={() => {
+                    setEditorVersion((version) => version + 1)
+                    setInvalidJson(new Set())
+                    change(pluginSchemaDefault(entry.schema as PluginSchema, entry.schema as PluginSchema))
+                  }}
+                >
+                  {t('defaults')}
+                </Button>
+                <Button
+                  appearance="primary"
+                  htmlType="submit"
+                  data-testid="plugin-config-save"
+                  loading={saving}
+                  disabled={!canSave || saving || validating || issues.length > 0 || invalidJson.size > 0}
+                >
+                  {t('save')}
+                </Button>
+              </div>
+            </div>
           </form>
-          <Disclosure variant="plain" data-testid="plugin-config-history" summary={t('audit')}>
-            {snapshot.audit
-              .filter((fact) => fact.rowId === rowId)
-              .map((fact) => (
-                <article key={fact.revision}>
-                  <p>{t('auditFact', { who: fact.who, when: fact.when })}</p>
-                  <pre>{JSON.stringify({ before: fact.before, after: fact.after }, null, 2)}</pre>
-                </article>
-              ))}
-          </Disclosure>
         </>
+      )}
+      {entry && snapshot && (configurable || snapshot.audit.some((fact) => fact.rowId === rowId)) && (
+        <Disclosure
+          variant="plain"
+          className="plugin-config-history"
+          data-testid="plugin-config-history"
+          summary={t('audit')}
+        >
+          <p className="plugin-config-revision">{t('revision', { revision: snapshot.revision })}</p>
+          {snapshot.audit
+            .filter((fact) => fact.rowId === rowId)
+            .map((fact) => (
+              <article key={fact.revision} className="plugin-config-audit-item">
+                <p>{t('auditFact', { who: fact.who, when: fact.when })}</p>
+                <pre>{JSON.stringify({ before: fact.before, after: fact.after }, null, 2)}</pre>
+              </article>
+            ))}
+        </Disclosure>
       )}
     </section>
   )
