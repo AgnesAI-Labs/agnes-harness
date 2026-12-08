@@ -1,4 +1,4 @@
-import { sanitize } from '@agnes/core'
+import { sanitize, sha256Hex } from '@agnes/core'
 import {
   checkToolDef,
   type Disposer,
@@ -17,6 +17,7 @@ import {
   guardOutput,
   refBlock,
   spillLocator,
+  typedGuard,
 } from '../../extensions/tools-core/src/guards/output.js'
 import { MAX_READ_BYTES } from '../../extensions/tools-core/src/tools/read.js'
 import { normalizeRemoteInputSchema, remoteInputSchema } from '../mcp-json-schema.js'
@@ -386,6 +387,39 @@ function remoteDefinition(
         const showImage = async (image: SafeImage) => {
           const ref = await guardedCtx.artifacts.put(image.bytes, { mime: image.mime })
           pieces.push({ kind: 'image', block: { type: 'image', ref, mime: image.mime } })
+        }
+        const guard = typedGuard(ctx)
+        if (guard) {
+          const blocks: ToolResult['content'] = []
+          const media: [string, number][] = []
+          const images = new Map<string, SafeImage>()
+          for (const item of prepared) {
+            if (item.kind === 'text') blocks.push({ type: 'text', text: item.text })
+            else {
+              const ref = {
+                sha256: sha256Hex(item.image.bytes),
+                size: item.image.bytes.length,
+                mime: item.image.mime,
+              }
+              images.set(ref.sha256, item.image)
+              blocks.push({ type: 'image', ref, mime: item.image.mime })
+              media.push([ref.sha256, item.image.bytes.length])
+            }
+          }
+          const view = await guard(blocks, false, {
+            media,
+            ...(cutText ? { notice: cutText, captureLimitBytes: MAX_KEPT_MCP_TEXT_BYTES } : {}),
+          })
+          for (const block of view.content) {
+            if (block.type !== 'image') continue
+            const image = images.get(block.ref.sha256)
+            if (!image) continue
+            const stored = await guardedCtx.artifacts.put(image.bytes, { mime: image.mime })
+            if (stored.sha256 !== block.ref.sha256 || stored.size !== block.ref.size)
+              throw new Error('invalid image artifact identity')
+            images.delete(block.ref.sha256)
+          }
+          return { content: view.content, ...(result.isError === true ? { isError: true } : {}) }
         }
         if (textBytes <= textBudget || allTexts.length === 1) {
           // Within the call budget a block is cut only by the guard's line limit; a lone block over it

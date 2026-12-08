@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import { type SessionDeps, sanitize, sha256Hex } from '@agnes/core'
 import type { ArtifactRef, ContentBlock } from '@agnes/protocol'
@@ -59,7 +59,17 @@ function heldBytes(db: DatabaseSync, hold: SpillHold, now: number) {
 }
 
 /** Private staged bytes have no public CAS path. Holds and bytes become durable together. */
-export function createContextSpillStore(dir: string, clock = Date.now) {
+export function createContextSpillStore(
+  dir: string,
+  clock = Date.now,
+  quota = {
+    objectBytes: 8 * 1024 * 1024,
+    storedBytes: 128 * 1024 * 1024,
+    holds: 4096,
+    effectBytes: 16 * 1024 * 1024,
+    effectHolds: 65,
+  },
+) {
   const active = new Map<string, { hold: SpillHold; bytes: Uint8Array }>()
   const key = (scope: Scope, digest: string) =>
     JSON.stringify([scope.session, scope.incarnation, scope.lane, scope.effectId, scope.resultId, digest])
@@ -79,21 +89,62 @@ export function createContextSpillStore(dir: string, clock = Date.now) {
       !scope.incarnation
     )
       throw new Error('invalid context spill hold')
-    const bytes = new TextEncoder().encode(sanitize(text))
-    const sha = sha256Hex(bytes)
+    const rawSize = Buffer.byteLength(text)
+    if (rawSize > quota.objectBytes) throw new Error('context spill object quota exceeded')
     return locked(dir, async () => {
       const db = database(dir)
       try {
+        db.exec('BEGIN IMMEDIATE')
+        const normalized = scope.resultId ? sanitize(text) : text
+        const size = Buffer.byteLength(normalized)
+        if (size > quota.objectBytes) throw new Error('context spill object quota exceeded')
+        const sha = createHash('sha256').update(normalized, 'utf8').digest('hex')
+        if (!scope.resultId) {
+          const prior = db
+            .prepare(
+              "SELECT id,sha,expires FROM holds WHERE session=? AND incarnation=? AND lane=? AND effect=? AND event=''",
+            )
+            .get(scope.session, scope.incarnation, scope.lane, scope.effectId)
+          if (prior) {
+            if (prior.sha !== sha || Number(prior.expires) <= clock())
+              throw new Error('context spill effect capture quota exceeded')
+            db.exec('COMMIT')
+            return Object.freeze({
+              ...scope,
+              resultId: '',
+              holdId: String(prior.id),
+              objectSha: sha,
+              size,
+              expiresAt: Number(prior.expires),
+            })
+          }
+        }
+        const usage = db.prepare('SELECT count(*) AS count FROM holds').get()!
+        const effect = db
+          .prepare(
+            'SELECT count(*) AS count, coalesce(sum(length(bytes)),0) AS size FROM holds JOIN objects USING(sha) WHERE session=? AND incarnation=? AND lane=? AND effect=?',
+          )
+          .get(scope.session, scope.incarnation, scope.lane, scope.effectId)!
+        if (
+          Number(usage.count) >= quota.holds ||
+          Number(effect.count) >= quota.effectHolds ||
+          Number(effect.size) + Math.max(rawSize, size) > quota.effectBytes
+        )
+          throw new Error('context spill hold quota exceeded')
+        if (!db.prepare('SELECT 1 FROM objects WHERE sha=?').get(sha)) {
+          const stored = db.prepare('SELECT coalesce(sum(length(bytes)),0) AS size FROM objects').get()!
+          if (Number(stored.size) + size > quota.storedBytes)
+            throw new Error('context spill store quota exceeded')
+          db.prepare('INSERT INTO objects VALUES(?,?)').run(sha, Buffer.from(normalized))
+        }
         const hold = {
           ...scope,
           resultId: scope.resultId ?? '',
           holdId: randomUUID(),
           objectSha: sha,
-          size: bytes.length,
+          size,
           expiresAt: clock() + ttl,
         }
-        db.exec('BEGIN IMMEDIATE')
-        db.prepare('INSERT OR IGNORE INTO objects VALUES(?,?)').run(sha, bytes)
         db.prepare('INSERT INTO holds VALUES(?,?,?,?,?,?,?,?)').run(
           hold.holdId,
           sha,
@@ -152,13 +203,17 @@ export function createContextSpillStore(dir: string, clock = Date.now) {
       spanSha: found.hold.objectSha,
     }
   }
-  approval.withSettlement = async (scope, row, commit) => {
+  approval.withSettlement = async (scope, row, commit, candidates) => {
     const data = row.data as { content: ContentBlock[]; artifactRefs?: ArtifactRef[] }
     const holds: SpillHold[] = []
     const content: ContentBlock[] = []
     const refs = [...(data.artifactRefs ?? [])]
-    for (const block of data.content) {
-      if (block.type !== 'text' || Buffer.byteLength(block.text) <= 8192 || refs.length >= 64) {
+    for (const [i, block] of data.content.entries()) {
+      if (
+        block.type !== 'text' ||
+        (candidates ? !candidates.includes(i) : Buffer.byteLength(block.text) <= 8192) ||
+        refs.length >= 64
+      ) {
         content.push(block)
         continue
       }
@@ -184,11 +239,13 @@ export function createContextSpillStore(dir: string, clock = Date.now) {
       if (!(error instanceof ExpiredSpillHold)) throw error
       row.data = {
         ...data,
-        content: data.content.map((block, i) =>
-          content[i] === block
-            ? block
-            : { type: 'text', text: '[Tool output unavailable after its staging hold expired.]' },
-        ),
+        content: candidates
+          ? data.content
+          : data.content.map((block, i) =>
+              content[i] === block
+                ? block
+                : { type: 'text', text: '[Tool output unavailable after its staging hold expired.]' },
+            ),
       }
       return commit()
     }

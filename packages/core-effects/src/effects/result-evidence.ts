@@ -1,7 +1,7 @@
 import type { ResultStamp } from '@agnes/core-common/context-pipeline'
 import { sha256Hex } from '@agnes/core-common/request/hash'
 
-type Match = { key: string; block: number; start: number; end: number; json: boolean; multiple?: true }
+export type Match = { key: string; block: number; start: number; end: number; json: boolean; multiple?: true }
 type Block = { type: string; text?: string }
 
 // JSON.parse validates the grammar. Walk the original spelling so duplicate keys and
@@ -10,7 +10,7 @@ function jsonMembers(text: string, fields: ReadonlySet<string>, block: number, a
   try {
     JSON.parse(text)
   } catch {
-    return
+    return false
   }
   const tokens = /"(?:\\[\s\S]|[^"\\])*"|[{}[\],:]|[^\s{}[\],:"]+/g
   let depth = 0
@@ -34,6 +34,7 @@ function jsonMembers(text: string, fields: ReadonlySet<string>, block: number, a
       depth++
     } else if (raw === '}' || raw === ']') depth--
   }
+  return true
 }
 
 export function declaredEvidence(blocks: readonly Block[], fields: readonly string[] = []) {
@@ -52,9 +53,14 @@ export function declaredEvidence(blocks: readonly Block[], fields: readonly stri
     for (const [block, value] of blocks.entries()) {
       if (value.type !== 'text' || !value.text) continue
       const text = value.text
-      if (text.trimStart().startsWith('{')) {
-        jsonMembers(text, keys, block, add)
-        continue
+      if (text.trimStart().startsWith('{') && jsonMembers(text, keys, block, add)) continue
+      if (text.trimStart().startsWith('[')) {
+        try {
+          JSON.parse(text)
+          continue
+        } catch {
+          /* A text header can start with a bracket. */
+        }
       }
       let start = 0
       while (start < text.length) {
@@ -78,10 +84,28 @@ export function declaredEvidence(blocks: readonly Block[], fields: readonly stri
 }
 
 export function evidenceSpans(blocks: readonly Block[], fields?: readonly string[]): ResultStamp['evidence'] {
-  return declaredEvidence(blocks, fields).matches.map(({ block, start, end }) => {
+  return locateEvidence(blocks, declaredEvidence(blocks, fields).matches).map(
+    ({ block, bytes, spanSha }) => ({ block, bytes, spanSha }),
+  )
+}
+
+/** Walk disjoint ordered ranges once, carrying the UTF-8 cursor across repeated keys. */
+export function locateEvidence(blocks: readonly Block[], matches: readonly Match[]) {
+  let priorBlock = -1,
+    index = 0,
+    offset = 0
+  return matches.map((match) => {
+    const { block, start, end } = match
+    if (block !== priorBlock) {
+      priorBlock = block
+      index = 0
+      offset = 0
+    }
     const text = blocks[block]!.text!
     const selected = text.slice(start, end)
-    const lo = Buffer.byteLength(text.slice(0, start))
-    return { block, bytes: [lo, lo + Buffer.byteLength(selected)] as const, spanSha: sha256Hex(selected) }
+    const lo = offset + Buffer.byteLength(text.slice(index, start))
+    index = end
+    offset = lo + Buffer.byteLength(selected)
+    return { ...match, bytes: [lo, offset] as const, spanSha: sha256Hex(selected) }
   })
 }

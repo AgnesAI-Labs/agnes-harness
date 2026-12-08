@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -37,6 +37,10 @@ it('keeps private holds recoverable, checks expiry under the publishing lock and
     const publicStore = createLocalArtifactReadStore({ dataDir: dir, maxArtifactBytes: 100 })
     await expect(publicStore.get(ref, new AbortController().signal)).rejects.toThrow()
     expect(await store().approval({ ...scope, ref })).toBeUndefined()
+    const publicPath = join(dir, 'artifacts', 'sha256', ref.sha256.slice(0, 2))
+    mkdirSync(publicPath, { recursive: true })
+    writeFileSync(join(publicPath, ref.sha256), 'same')
+    expect(Buffer.from(await publicStore.get(ref, new AbortController().signal)).toString()).toBe('same')
     now = 20
     await expect(store().publish([first], async () => true)).rejects.toThrow('expired')
     expect(await collectContextSpills(dir, ledger, now)).toBe(0)
@@ -62,6 +66,7 @@ it('keeps private holds recoverable, checks expiry under the publishing lock and
     resume.resolve()
     await expect(writing).rejects.toThrow('rolled back')
     expect(await collecting).toBe(1)
+    expect(Buffer.from(await publicStore.get(ref, new AbortController().signal)).toString()).toBe('same')
     await expect(recovered.publish([other], async () => true)).rejects.toThrow('expired')
     const content = [{ type: 'text' as const, text: 'z'.repeat(9000) }]
     const receipt = {
@@ -86,6 +91,29 @@ it('keeps private holds recoverable, checks expiry under the publishing lock and
   } finally {
     ledger.close()
     await storage.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+it('enforces raw, effect and total object quotas even while expired objects await GC', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agh-spill-quota-'))
+  let now = 0
+  const limits = { objectBytes: 8, storedBytes: 12, effectBytes: 10, effectHolds: 2, holds: 4 }
+  const store = createContextSpillStore(dir, () => now, limits)
+  const scope = { session: 's', incarnation: 'i', lane: 'm', effectId: 'one' }
+  try {
+    await expect(store.stage(scope, '九'.repeat(3))).rejects.toThrow('object quota')
+    const raw = await store.stage(scope, '01234567', 1)
+    expect(await store.stage(scope, '01234567', 1)).toEqual(raw)
+    await expect(store.stage(scope, 'x')).rejects.toThrow('effect capture quota')
+    await expect(store.stage({ ...scope, resultId: 'r' }, '123')).rejects.toThrow('hold quota')
+    await store.stage({ ...scope, effectId: 'two' }, 'abcd', 1)
+    now = 2
+    await expect(store.stage({ ...scope, effectId: 'three' }, 'z')).rejects.toThrow('store quota')
+    const shared = await store.stage({ ...scope, effectId: 'three' }, 'abcd')
+    expect(shared.size).toBe(4)
+    await expect(store.publish([shared], async () => true)).rejects.toThrow('final receipt')
+  } finally {
     rmSync(dir, { recursive: true, force: true })
   }
 })

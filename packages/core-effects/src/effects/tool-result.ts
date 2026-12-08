@@ -34,8 +34,10 @@ export function toLedgerContent(content: ToolResult['content']): ContentBlock[] 
 
 export { declaredEvidence, evidenceSpans } from './result-evidence.js'
 export {
+  boundTyped,
   finalRetention,
   type RetentionAttempt,
+  retentionCost,
   retentionDecision,
   unknownResultPolicy,
 } from './result-retention.js'

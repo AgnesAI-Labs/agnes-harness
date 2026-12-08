@@ -31,6 +31,7 @@ export type ContextArtifactPort = ((binding: Binding) => Promise<
     scope: Pick<Binding, 'session' | 'incarnation' | 'lane' | 'effectId'>,
     receipt: EventInput,
     commit: () => Promise<T>,
+    candidates?: readonly number[],
   ): Promise<T>
 }
 
@@ -120,9 +121,14 @@ export async function approveReceiptArtifacts(
   return { evidence, check }
 }
 
-/** A quarantined object has no authority. Even a Host publication must match the final
- * reviewed text and the live, receipt-bound selection before a locator can enter that row. */
-export async function reviewedArchive(s: SessionImpl, effectId: string, row: EventInput, text: string) {
+/** Bind the inline bytes, the original digest and the drain-head check to one Host decision. */
+export async function reviewedArchive(
+  s: SessionImpl,
+  effectId: string,
+  row: EventInput,
+  text: string,
+  deps: readonly AuthDep[],
+) {
   const data = row.data as { artifactRefs?: Attachment[] }
   const ref = data.artifactRefs?.[0]
   if (
@@ -132,11 +138,10 @@ export async function reviewedArchive(s: SessionImpl, effectId: string, row: Eve
     ref.size !== Buffer.byteLength(text) ||
     ref.sha256 !== sha256Hex(text)
   )
-    return false
-  try {
-    const selection = await approveReceiptArtifacts(s, row, effectId, [])
-    return selection.evidence.length === 1
-  } catch {
-    return false
-  }
+    invalid()
+  const staged = await approveReceiptArtifacts(s, row, effectId, deps)
+  const item = staged.evidence[0]
+  if (!item || staged.evidence.length !== 1 || item.artifact.codec !== 'utf8') invalid()
+  const selected = decoder.decode(Buffer.from(text).subarray(...item.byteBounds))
+  return { ...staged, text: selected, bounds: item.byteBounds, ref }
 }

@@ -1,10 +1,9 @@
 import { CoreError } from '@agnes/core-common/types'
-import { toLedgerContent } from '@agnes/core-effects/effects/tool-result'
 import { withTimeout } from '@agnes/core-effects/effects/wrap'
 import { scanAll } from '@agnes/core-ledger/log/scan-pages'
-import type { LoopContext, LoopJobStatus, ToolResult } from '@agnes/extension-api'
-import { deferredResultProvenance } from '../execution/turn/deferred.js'
-import { deferredEffectId } from '../step/deferred.js'
+import type { LoopContext, LoopJobStatus } from '@agnes/extension-api'
+import { numberReceiptRefs } from '../execution/turn/context-receipt.js'
+import { deferredReceipt } from '../execution/turn/deferred.js'
 import type { SessionImpl } from '../step/session.js'
 import type { LoopInvocations } from './invocations.js'
 
@@ -92,54 +91,24 @@ export function loopJobs(s: SessionImpl, invocations: LoopInvocations): LoopCont
             })
             continue
           }
-          const ok = job.status === 'done' && job.ref !== undefined
-          const result: ToolResult = ok
-            ? { content: [{ type: 'ref', ref: job.ref! }], isError: false }
-            : {
-                content: [
-                  {
-                    type: 'text',
-                    text:
-                      job.error ??
-                      (job.status === 'done' ? 'artifact job completed without a result' : job.status),
-                  },
-                ],
-                isError: true,
-              }
-          const provenance = await deferredResultProvenance(s, pending)
-          await s.locked(async () => {
+          return await s.locked(async () => {
             signal.throwIfAborted()
             const saved = await receipt(id)
-            if (saved) return
-            const effectId = deferredEffectId(pending.jobId, pending.toolUseId)
-            await s.d.log.append([
-              s.ev('artifact/job', job, { register: 'artifact/job' }),
-              s.ev(
-                'tool/result',
-                {
-                  toolUseId: pending.toolUseId,
-                  content: toLedgerContent(result.content),
-                  isError: !ok,
-                  ...(!ok ? { code: 'JOB_FAILED' } : {}),
-                  enforcement: s.d.runtime.enforcement(),
-                  authz: { decisionId: 'n/a' },
-                },
-                {
-                  trust: provenance.trust,
-                  ...(provenance.callSeq === undefined ? {} : { sourceEventSeqs: [provenance.callSeq] }),
-                },
-              ),
-              ...(s.state.pendingEffects.has(effectId)
-                ? [s.ev('effect/settled', { effectId, outcome: ok ? 'ok' : 'error' })]
-                : []),
+            if (saved) return structuredClone((saved.data as unknown as LoopJobStatus).result!)
+            const final = await deferredReceipt(s, pending, job)
+            final.rows.push(
               s.ev(
                 RECEIPT,
-                { invocationId: id, jobId: job.jobId, status: job.status, result },
+                { invocationId: id, jobId: job.jobId, status: job.status, result: final.result },
                 { ignorable: true },
               ),
-            ])
+            )
+            numberReceiptRefs(s, final.rows)
+            signal.throwIfAborted()
+            await s.d.log.append(final.rows, final.options)
+            final.committed()
+            return final.result
           })
-          return result
         }
       } finally {
         active.delete(id)

@@ -1,10 +1,16 @@
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { ResultStamp, VerifiedAuthSnapshot } from '@agnes/core-common/context-pipeline'
+import { DatabaseSync } from 'node:sqlite'
+import type { VerifiedAuthSnapshot } from '@agnes/core-common/context-pipeline'
 import { sha256Hex } from '@agnes/core-common/request/hash'
+import { presetDefaults } from '@agnes/core-common/step/preset'
 import type { ToolDef } from '@agnes/extension-api'
-import { createContextSpillStore } from '@agnes/host-artifacts'
+import {
+  collectContextSpills,
+  createContextSpillStore,
+  createLocalArtifactReadStore,
+} from '@agnes/host-artifacts'
 import { createSqliteStorage } from '@agnes/host-infrastructure/adapters/storage-sqlite'
 import type { ContentBlock, Provider } from '@agnes/protocol'
 import { Type } from '@sinclair/typebox'
@@ -13,15 +19,39 @@ import { LoopEventRegistry } from '../src/loop/events.js'
 import { ToolRegistry } from '../src/registry/tools.js'
 import type { SessionDeps } from '../src/step/session.js'
 import { fakeProvider, type Script, textTurn, toolTurn } from './helpers/fake-provider.js'
-import { actor, openSession, readTool } from './helpers/open-session.js'
+import { fakeSeams } from './helpers/fake-seams.js'
+import { actor, openSession, readTool, testFsOps, writeTool } from './helpers/open-session.js'
 
-const pins = { assembly: 'layered', results: 'typed', summary: 'structured-sync', refs: 'scoped-v1' } as const
+const typedPins = {
+  assembly: 'layered',
+  results: 'typed',
+  summary: 'structured-sync',
+  refs: 'scoped-v1',
+} as const
 const close: (() => Promise<void>)[] = []
 afterEach(async () => {
   for (const c of close.splice(0).reverse()) await c()
 })
 
-async function run(tool: ToolDef, scripts: Script[], deps: Partial<SessionDeps> = {}) {
+type TestOptions = Partial<SessionDeps> & {
+  seams?: ReturnType<typeof fakeSeams>
+  fsOps?: ReturnType<typeof testFsOps>
+}
+async function run(
+  tool: ToolDef,
+  scripts: Script[],
+  deps: TestOptions = {},
+  options: {
+    builtin?: boolean
+    spillClock?: () => number
+    results?: 'typed' | 'legacy'
+    review?: (
+      port: NonNullable<SessionDeps['contextArtifactApproval']>,
+      dir: string,
+    ) => NonNullable<SessionDeps['contextArtifactApproval']>
+  } = {},
+) {
+  const pins = { ...typedPins, results: options.results ?? typedPins.results }
   const dir = mkdtempSync(join(tmpdir(), 'agh-retained-'))
   const storage = createSqliteStorage({ file: join(dir, 'ledger.db') })
   close.push(async () => {
@@ -46,18 +76,19 @@ async function run(tool: ToolDef, scripts: Script[], deps: Partial<SessionDeps> 
   }
   const registry = new ToolRegistry()
   registry.add(tool, {
-    source: 'fixture',
+    source: options.builtin ? 'agnes/tools-core' : 'fixture',
     trust: 'builtin',
     packageIdentity: 'fixture-read',
     packageVersion: '1.0.0',
   })
-  const spills = createContextSpillStore(dir)
+  const spills = createContextSpillStore(dir, options.spillClock)
+  const port = Object.assign(spills.approval, {
+    stage: async (scope: Parameters<typeof spills.stage>[0], text: string) => {
+      await spills.stage(scope, text)
+    },
+  })
   const { session, log } = await openSession({
-    contextArtifactApproval: Object.assign(spills.approval, {
-      stage: async (scope: Parameters<typeof spills.stage>[0], text: string) => {
-        await spills.stage(scope, text)
-      },
-    }),
+    contextArtifactApproval: options.review?.(port, dir) ?? port,
     ...deps,
     provider,
     registry,
@@ -103,20 +134,14 @@ async function run(tool: ToolDef, scripts: Script[], deps: Partial<SessionDeps> 
     'completed',
   )
   const receipts = await log.scan({ type: 'tool/result', limit: 10 })
-  const rows = await log.scan({ type: 'x/core/tool-retention', limit: 10 })
+  const records = log.contextToolRetentions('main')
+  for (const r of records) expect(log.contextToolRetention('main', r.sourceEventId, r.origin.seq)).toEqual(r)
   return {
+    dir,
+    session,
     log,
     receipts,
-    records: rows.map(
-      (r) =>
-        r.data as unknown as {
-          sourceEventId: string
-          stamp: ResultStamp
-          decision: string
-          archiveState: string
-          viewComplete: boolean
-        },
-    ),
+    records,
     requests: source.requests,
   }
 }
@@ -178,7 +203,9 @@ it('settles once and keeps exact ledger evidence if the private archive fails', 
       .toString(),
   ).toBe(once)
   expect(spanSha).toBe(sha256Hex(once))
-  expect(JSON.stringify(requests.at(-1)?.messages)).toContain('反复')
+  expect(
+    requests.at(-1)?.messages.some((m) => m.content.some((b) => 'text' in b && b.text.includes(once))),
+  ).toBe(true)
   expect(JSON.stringify(receipts)).not.toContain('artifact://')
   expect(await log.scan({ type: 'x/core/artifact.registered', limit: 10 })).toEqual([])
   expect(
@@ -212,11 +239,18 @@ it('publishes only the post-hook view and never restores removed evidence from q
 it('binds freshness to the admitted read arguments and leaves the first observation fixed', async () => {
   let rev = 0
   const tool: ToolDef = readTool(async () => ({
-    structured: { version: 'v' + ++rev },
+    structured: {
+      version: 'unrelated-format',
+      sourceObservation: { version: 'v' + ++rev, captureComplete: true, viewComplete: true },
+    },
     content: [{ type: 'text', text: 'value v' + rev }],
   }))
   tool.parameters = Type.Object({ path: Type.String(), save_to: Type.Optional(Type.String()) })
   tool.meta = { ...tool.meta, resultPolicy: { volatility: 'volatile', rereadCost: 'cheap', maxAgeMs: 0 } }
+  tool.meta.paths = [
+    { arg: 'path', access: 'read' },
+    { arg: 'save_to', access: 'write' },
+  ]
   tool.policyVersion = 'dynamic-v1'
   tool.classify = (args) => ({
     isReadOnly: !('save_to' in args),
@@ -225,18 +259,27 @@ it('binds freshness to the admitted read arguments and leaves the first observat
     requiresApproval: 'never',
     approvalScopes: [],
   })
-  const { records, requests } = await run(tool, [
-    toolTurn('read', { path: 'x' }),
-    toolTurn('read', { path: 'x' }),
-    toolTurn('read', { path: 'x', save_to: 'y' }),
-    textTurn('done'),
-  ])
+  const fsOps = testFsOps()
+  fsOps.preflight = async (path) => {
+    await fsOps.stat(path)
+  }
+  const { records, requests } = await run(
+    tool,
+    [
+      toolTurn('read', { path: 'x' }),
+      toolTurn('read', { path: 'x' }),
+      toolTurn('read', { path: 'x', save_to: 'y' }),
+      textTurn('done'),
+    ],
+    { fsOps },
+    { builtin: true },
+  )
   expect(records.map((r) => r.stamp.sourceVersion)).toEqual(['v1', 'v2', 'v3'])
-  expect(records.every((r) => r.decision === 'require-source')).toBe(true)
+  expect(records.map((r) => r.decision)).toEqual(['require-source', 'require-source', 'inline'])
   expect(records[0]!.stamp.refresh).toMatchObject({
     toolId: 'read',
     policyVersion: 'dynamic-v1',
-    normalizedReadArgs: { path: 'x' },
+    normalizedReadArgs: { path: '/w/x' },
   })
   expect(records[2]!.stamp.refresh).toBeNull()
   const observations = (n: number) => requests[n]!.messages.filter((m) => m.role === 'tool_result')
@@ -275,7 +318,7 @@ it('uses the private channel inside the source guard when Host projects the tool
   const pluginEntry = new URL('../../base/extensions/tools-core/src/index.ts', import.meta.url)
   const { TOOLS_CORE }: { TOOLS_CORE: readonly ToolDef[] } = await import(pluginEntry.href)
   const memoryTool = TOOLS_CORE.find((t) => t.name === 'memory_recall')!
-  const tool = onceTool()
+  const tool = { ...onceTool(), name: memoryTool.name, parameters: memoryTool.parameters }
   tool.execute = async (_args, ctx) =>
     memoryTool.execute(
       { query: 'receipt' },
@@ -284,7 +327,7 @@ it('uses the private channel inside the source guard when Host projects the tool
         memory: {
           recall: async () => ({
             revision: 'v1',
-            truncated: false,
+            truncated: true,
             hits: [
               {
                 layer: 'workspace',
@@ -300,11 +343,451 @@ it('uses the private channel inside the source guard when Host projects the tool
       },
     )
   const stage = vi.fn(async (_scope: unknown, _text: string) => {})
-  const { log, records, receipts } = await run(tool, [toolTurn('read', {}), textTurn('done')], {
-    contextArtifactApproval: Object.assign(async () => undefined, { stage }),
+  const { log, records, receipts } = await run(
+    tool,
+    [toolTurn(tool.name, { query: 'receipt' }), textTurn('done')],
+    {
+      contextArtifactApproval: Object.assign(async () => undefined, { stage }),
+    },
+    { builtin: true },
+  )
+  expect(records[0]).toMatchObject({
+    captureComplete: false,
+    viewComplete: false,
+    stamp: { sourceVersion: 'v1' },
   })
   expect(stage.mock.calls.map((call) => call[1])).toEqual([expect.stringContaining(raw)])
   expect(records[0]!.stamp.evidence).toHaveLength(1)
   expect(JSON.stringify(receipts[0]!.data)).toContain('反复')
   expect(await log.scan({ type: 'x/core/artifact.registered', limit: 10 })).toEqual([])
+})
+
+it('writes synthetic and failed outcomes without issuing observations even if a hook clears isError', async () => {
+  const loopEvents = new LoopEventRegistry()
+  loopEvents.on('after_tool_result', async () => ({
+    result: { content: [{ type: 'text', text: 'Displayed success' }], isError: false },
+  }))
+  for (const results of ['typed', 'legacy'] as const)
+    for (const tool of [
+      writeTool(async () => {
+        throw new Error('uncertain after dispatch')
+      }) as ToolDef,
+      readTool(async () => ({ content: [{ type: 'text', text: 'read failed' }], isError: true })) as ToolDef,
+    ]) {
+      const { log, receipts, records } = await run(
+        tool,
+        [toolTurn(tool.name, {}), textTurn('done')],
+        {
+          loopEvents,
+        },
+        { results },
+      )
+      expect(receipts[0]?.data).toMatchObject({
+        isError: true,
+        ...(tool.name === 'write_note' ? { code: 'TOOL_OUTCOME_UNKNOWN' } : {}),
+      })
+      expect(records).toEqual([])
+      expect(log.contextRefHighWater('main')).toBe(0)
+      expect(
+        (await log.scan({ type: 'effect/settled', limit: 20 })).map(
+          (e) => (e.data as { outcome: string }).outcome,
+        ),
+      ).toContain(tool.name === 'read' ? 'error' : 'unknown')
+    }
+})
+
+it('uses the exact Host selection for every receipt alias, inline block and subsequent physical request', async () => {
+  const source = 'outside-start\n' + once + '\n' + 'outside-end '.repeat(1400)
+  const execute = vi.fn(async () => ({
+    content: [{ type: 'text' as const, text: source }],
+    structured: { diagnostic: source },
+    details: { preview: source },
+  }))
+  const start = Buffer.byteLength('outside-start\n'),
+    end = start + Buffer.byteLength(once)
+  const tool = { ...onceTool(), execute }
+  const { receipts, records, log, requests } = await run(
+    tool,
+    [toolTurn('read', {}), textTurn('done')],
+    {},
+    {
+      review: (port) =>
+        Object.assign(
+          async (b: Parameters<typeof port>[0]) => {
+            const staged = await port(b)
+            return staged && { ...staged, bytes: [start, end] as const, spanSha: sha256Hex(once) }
+          },
+          { stage: port.stage!, withSettlement: port.withSettlement! },
+        ),
+    },
+  )
+  expect(execute).toHaveBeenCalledTimes(1)
+  expect(JSON.stringify(receipts)).not.toContain('outside-')
+  expect(JSON.stringify(requests.at(-1)?.messages)).not.toContain('outside-')
+  expect(records[0]!.stamp.evidence).toEqual([
+    { block: 0, bytes: [0, Buffer.byteLength(once)], spanSha: sha256Hex(once) },
+  ])
+  for (let n = 1; ; n++) {
+    const ref = log.contextRef('main', ('r1.1.' + n) as `r1.${number}.${number}`)
+    if (!ref) break
+    expect(ref.spanSha).toBe(sha256Hex(once))
+    expect(ref.byteBounds).toEqual(
+      ref.objectKind === 'artifact' ? [start, end] : [0, Buffer.byteLength(once)],
+    )
+  }
+  expect(log.contextRef('main', records[0]!.stamp.archive!)?.objectDigest).toBe(sha256Hex(source))
+})
+
+it('keeps undeclared 8192 and 8193 byte observations inline across the Host archive threshold', async () => {
+  let size = 8191
+  const { receipts, records, requests } = await run(
+    readTool(async () => ({
+      content: [{ type: 'text', text: 'm'.repeat(++size) }],
+      structured: { version: 'wire-format' },
+    })),
+    [toolTurn('read', {}), toolTurn('read', {}), textTurn('done')],
+  )
+  for (const [i, r] of receipts.entries()) {
+    const value = 'm'.repeat(i + 8192)
+    expect((r.data as { content: ContentBlock[] }).content[0]).toEqual({ type: 'text', text: value })
+    expect(
+      requests[i + 1]!.messages.some((m) =>
+        m.content.some((b) => b.type === 'text' && b.text.includes(value)),
+      ),
+    ).toBe(true)
+    expect(records[i]!.stamp).toMatchObject({
+      policy: { volatility: 'transient', rereadCost: 'unavailable' },
+      refresh: null,
+      sourceVersion: null,
+    })
+  }
+})
+
+it('delivers typed evidence to the second hook and records that same reviewed result', async () => {
+  const loopEvents = new LoopEventRegistry()
+  const views: string[] = []
+  const replacement = JSON.stringify({
+    padding: 'q'.repeat(50000),
+    nonce: 'early hook bound must retain this',
+  })
+  loopEvents.on('after_tool_result', async () => ({
+    result: { content: [{ type: 'text', text: replacement }] },
+  }))
+  loopEvents.on('after_tool_result', ({ result }) => {
+    for (const b of result.content) if (b.type === 'text') views.push(b.text)
+    return { result: structuredClone(result) }
+  })
+  const { records, receipts } = await run(onceTool(), [toolTurn('read', {}), textTurn('done')], {
+    loopEvents,
+  })
+  const expected = '"nonce":"early hook bound must retain this"'
+  expect(views).toContain('{' + expected + '}')
+  expect(views.join('').length).toBeLessThan(32768)
+  expect(records[0]!.stamp.evidence.map((e) => e.spanSha)).toEqual([sha256Hex(expected)])
+  expect(JSON.stringify(receipts)).not.toContain('反复')
+  expect(records[0]!.stamp.sourceVersion).toBeNull()
+})
+
+it('settles a real deferred public delivery once with the original policy and child effect', async () => {
+  const ref = { sha256: 'd'.repeat(64), mime: 'application/json', size: 19 }
+  const tool = onceTool()
+  const execute = vi.fn<ToolDef['execute']>(async (_args, ctx) => ({
+    content: [{ type: 'text', text: 'queued' }],
+    deferred: {
+      jobId: await ctx.artifacts.submitJob({ idempotencyKey: 'retained', payload: { prompt: 'fixture' } }),
+    },
+  }))
+  const { log, records, receipts } = await run(
+    { ...tool, execute },
+    [toolTurn('read', {}), textTurn('done')],
+    {
+      timers: {
+        setTimeout: (f, ms) => {
+          if (ms === 50) queueMicrotask(f)
+          return 0
+        },
+        clearTimeout() {},
+      },
+      preset: { ...presetDefaults(), deferred: { pollMs: 50 } },
+      seams: fakeSeams({ artifacts: { poll: async (jobId) => ({ jobId, status: 'done', ref }) } }),
+    },
+  )
+  expect(execute).toHaveBeenCalledTimes(1)
+  expect(receipts).toHaveLength(1)
+  expect(receipts[0]!.data).toMatchObject({
+    content: [{ type: 'resource_link', uri: 'artifact://' + ref.sha256 }],
+  })
+  expect(records[0]).toMatchObject({
+    sourceEventId: receipts[0]!.id,
+    decision: 'unavailable',
+    stamp: { policy: tool.meta.resultPolicy },
+  })
+  expect(log.contextRefHighWater('main')).toBe(0)
+})
+
+it('quarantines MCP aggregate and ripgrep row spills before the review, without registering readable roots', async () => {
+  const entry = (path: string) => new URL('../../base/' + path, import.meta.url).href
+  const { registerRemoteToolsStrict } = await import(entry('src/mcp/register.ts'))
+  const defs: ToolDef[] = []
+  const rawBlocks = Array.from({ length: 3 }, (_, i) => ({
+    type: 'text',
+    text: 'mcp-private-' + i + 'x'.repeat(15000),
+  }))
+  const dispose = await registerRemoteToolsStrict(
+    {
+      tools: {
+        register: (d: ToolDef) => {
+          defs.push(d)
+          return () => {}
+        },
+      },
+      resources: { register: () => () => {} },
+      self: { log: { warn() {} } },
+    },
+    { id: 'fixture', callTool: async () => ({ content: rawBlocks }), close: async () => {} },
+    { id: 'fixture', transport: 'stdio', cmd: ['fixture'], defer: false },
+    {
+      catalog: [
+        {
+          name: 'lookup',
+          description: 'offline fixture',
+          inputSchema: { type: 'object' },
+          annotations: { readOnlyHint: true },
+        },
+      ],
+    },
+  )
+  const { ripgrepGrepTool } = await import(entry('extensions/tools-search/src/tools/ripgrep.ts'))
+  const search: ToolDef = {
+    ...onceTool(),
+    execute: async (_args, ctx) =>
+      ripgrepGrepTool.execute(
+        { path: 'file', pattern: 'hit', limit: 1 },
+        {
+          ...ctx,
+          exec: async () => ({
+            code: 0,
+            stderr: '',
+            truncated: false,
+            stdout: [1, 2]
+              .map((line) =>
+                JSON.stringify({
+                  type: 'match',
+                  data: {
+                    path: { text: '/w/file' },
+                    lines: { text: 'hit-private-' + line },
+                    line_number: line,
+                  },
+                }),
+              )
+              .join('\n'),
+          }),
+        },
+      ),
+  }
+  try {
+    for (const tool of [defs[0]!, search]) {
+      const loopEvents = new LoopEventRegistry()
+      loopEvents.on('after_tool_result', async () => ({
+        result: { content: [{ type: 'text', text: 'Reviewed.' }] },
+      }))
+      let captured = ''
+      const { log, dir, receipts, requests } = await run(
+        tool,
+        [toolTurn(tool.name, {}), textTurn('done')],
+        { loopEvents },
+        {
+          review: (port) =>
+            Object.assign(port, {
+              stage: ((stage) => async (scope: Parameters<typeof stage>[0], text: string) => {
+                captured = text
+                await stage(scope, text)
+              })(port.stage!),
+            }),
+        },
+      )
+      expect(captured).toContain(tool === search ? 'hit-private-2' : 'mcp-private-2')
+      expect(JSON.stringify(receipts)).not.toContain('private-')
+      expect(JSON.stringify(requests.at(-1))).not.toContain('private-')
+      expect(await log.scan({ type: 'x/core/artifact.registered', limit: 10 })).toEqual([])
+      const store = createLocalArtifactReadStore({ dataDir: dir, maxArtifactBytes: 100000 })
+      await expect(
+        store.get(
+          { sha256: sha256Hex(captured), size: Buffer.byteLength(captured), mime: 'text/plain' },
+          new AbortController().signal,
+        ),
+      ).rejects.toThrow()
+    }
+  } finally {
+    await dispose()
+  }
+})
+
+it('withholds refresh for historical reads, unidentified providers and extra resource roles', async () => {
+  const registered = (
+    await import(new URL('../../base/extensions/tools-core/src/index.ts', import.meta.url).href)
+  ).TOOLS_CORE as ToolDef[]
+  const builtin = registered.find((t) => t.name === 'read')!
+  const tool: ToolDef = {
+    ...builtin,
+    execute: async () => ({
+      structured: { version: 'payload-format' },
+      content: [{ type: 'text', text: 'fixture' }],
+    }),
+  }
+  const paths = ['artifact://snapshot', 'session-file://list', 'session-image://list', 'current']
+  const { records, requests, receipts } = await run(
+    tool,
+    [...paths.map((path) => toolTurn('read', { path })), textTurn('done')],
+    {},
+    { builtin: true },
+  )
+  expect(receipts).toHaveLength(4)
+  expect(receipts[0]?.data).toMatchObject({ isError: true, code: 'POLICY_DENIED' })
+  expect(receipts.map((row) => !!records.find((r) => r.sourceEventId === row.id)?.stamp.refresh)).toEqual([
+    false,
+    false,
+    false,
+    true,
+  ])
+  expect(records.every((r) => r.stamp.sourceVersion === null)).toBe(true)
+  const views = (i: number) => requests[i]!.messages.filter((m) => m.role === 'tool_result')
+  for (let i = 1; i < paths.length; i++) expect(views(i + 1).slice(0, i)).toEqual(views(i))
+  for (const paths of [
+    [],
+    [
+      { arg: 'path', access: 'read' as const },
+      { arg: 'backup', access: 'read' as const },
+    ],
+  ]) {
+    const roles = { ...tool, meta: { ...tool.meta, paths } }
+    const { records } = await run(
+      roles,
+      [toolTurn('read', { path: 'current' }), textTurn('done')],
+      {},
+      { builtin: true },
+    )
+    expect(records[0]?.stamp.refresh).toBeNull()
+  }
+})
+
+it('keeps only approved inline bytes when the final commit crosses TTL with GC waiting', async () => {
+  let now = 0
+  let collection: Promise<number> | undefined
+  const source = 'hidden\n' + once + '\n' + 'outside'.repeat(1600)
+  const execute = vi.fn(async () => ({ content: [{ type: 'text' as const, text: source }] }))
+  const start = Buffer.byteLength('hidden\n'),
+    end = start + Buffer.byteLength(once)
+  const { records, receipts, requests } = await run(
+    { ...onceTool(), execute },
+    [toolTurn('read', {}), textTurn('done')],
+    {},
+    {
+      spillClock: () => now,
+      review: (port, dir) =>
+        Object.assign(
+          async (binding: Parameters<typeof port>[0]) => {
+            const staged = await port(binding)
+            return (
+              staged && {
+                ...staged,
+                bytes: [start, end] as const,
+                spanSha: sha256Hex(once),
+                current: () => {
+                  const current = staged.current()
+                  if (!collection) {
+                    now = 100000
+                    const ledger = new DatabaseSync(join(dir, 'ledger.db'))
+                    collection = collectContextSpills(dir, ledger, now).finally(() => ledger.close())
+                  }
+                  return current
+                },
+              }
+            )
+          },
+          { stage: port.stage!, withSettlement: port.withSettlement! },
+        ),
+    },
+  )
+  expect(await collection).toBeGreaterThan(0)
+  expect(execute).toHaveBeenCalledTimes(1)
+  expect(records[0]).toMatchObject({
+    archiveState: 'failed',
+    spanComplete: true,
+    stamp: { archive: null, evidence: [{ spanSha: sha256Hex(once) }] },
+  })
+  expect((receipts[0]!.data as { content: ContentBlock[] }).content).toEqual([{ type: 'text', text: once }])
+  expect(JSON.stringify(requests.at(-1)?.messages)).not.toMatch(/hidden|outsideoutside|artifact:\/\//)
+})
+
+it('settles a timed-out read without issuing a diagnostic alias', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    const execute = vi.fn<ToolDef['execute']>(async (_args, ctx) => {
+      setImmediate(() => vi.advanceTimersByTime(1000))
+      return new Promise((_resolve, reject) =>
+        ctx.signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true }),
+      )
+    })
+    const preset = presetDefaults()
+    const { receipts, records, log } = await run(
+      { ...onceTool(), execute },
+      [toolTurn('read', {}), textTurn('done')],
+      { preset: { ...preset, tools: { ...preset.tools, timeoutMs: 300, timeouts: {} } } },
+    )
+    expect(receipts[0]?.data).toMatchObject({ isError: true, code: 'CANCELLED' })
+    expect(execute).toHaveBeenCalledTimes(1)
+    expect(records).toEqual([])
+    expect(log.contextRefHighWater('main')).toBe(0)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('delivers the source-capture notice and reports an unavailable required field to verified readers', async () => {
+  const { guardedCommandResult } = await import(
+    new URL('../../base/extensions/tools-core/src/guards/output.ts', import.meta.url).href
+  )
+  const tool = {
+    ...onceTool(),
+    execute: async (_args: unknown, ctx: Parameters<ToolDef['execute']>[1]) =>
+      guardedCommandResult(ctx, 'captured prefix', { captureLimitBytes: 1024 }),
+  }
+  const { records, requests } = await run(tool, [toolTurn('read', {}), textTurn('done')])
+  expect(records[0]).toMatchObject({
+    decision: 'unavailable',
+    captureComplete: false,
+    spanComplete: false,
+    viewComplete: false,
+    stamp: { evidence: [] },
+  })
+  expect(requests.at(-1)?.messages.find((m) => m.role === 'tool_result')?.content).toEqual([
+    expect.objectContaining({ text: expect.stringContaining('Source capture stopped at 1024 bytes') }),
+  ])
+})
+
+it('reuses the current route window after prior receipts enter reported usage', async () => {
+  const preset = presetDefaults()
+  const text = 'w'.repeat(19500)
+  const { receipts, records, requests } = await run(
+    readTool(async () => ({ content: [{ type: 'text', text }] })),
+    [toolTurn('read', {}), toolTurn('read', {}), textTurn('done')],
+    {
+      preset: {
+        ...preset,
+        tools: { ...preset.tools, outputMaxBytes: 22000 },
+        model: { ...preset.model, contextWindow: { primary: 32000 } },
+        compaction: { ...preset.compaction, reserveTokens: 4000 },
+      },
+    },
+  )
+  expect(receipts).toHaveLength(2)
+  for (const [i, row] of receipts.entries()) {
+    expect((row.data as { content: ContentBlock[] }).content[0]).toEqual({ type: 'text', text })
+    const wire = requests[i + 1]?.messages.filter((m) => m.role === 'tool_result').at(-1)
+    expect(wire).toBeDefined()
+    expect((records[i] as { deliveredBytes?: number }).deliveredBytes).toBeGreaterThanOrEqual(
+      Buffer.byteLength(JSON.stringify(wire)),
+    )
+  }
 })

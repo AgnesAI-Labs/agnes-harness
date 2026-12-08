@@ -53,6 +53,7 @@ export type OutputTruncation = {
 
 export type GuardedOutput = {
   text: string
+  blocks?: ToolResult['content']
   ref?: ArtifactRef
   truncated: boolean
   /** When the text was cut: how many UTF-16 code units of it are kept from its start and from its end. */
@@ -225,17 +226,36 @@ const resultGuard = Symbol.for('agnes.context.resultGuard.v1')
 type SourceGuard = (
   content: ToolResult['content'],
   force?: boolean,
-  transport?: { extraBytes: number; original: ToolResult['content'] },
+  transport?: {
+    media?: [string, number][]
+    original?: ToolResult['content']
+    captureOnly?: boolean
+    captureLimitBytes?: number
+    notice?: string
+  },
 ) => Promise<{
   content: ToolResult['content']
   cut: boolean
+  omitted?: number
 }>
-const typedGuard = (ctx: ToolContext) => (ctx as ToolContext & { [resultGuard]?: SourceGuard })[resultGuard]
+export const typedGuard = (ctx: ToolContext) =>
+  (ctx as ToolContext & { [resultGuard]?: SourceGuard })[resultGuard]
 
 async function typedText(guard: SourceGuard, text: string, opts: GuardOptions): Promise<GuardedOutput> {
   const lines = lineCount(text)
-  const result = await guard([{ type: 'text', text }], lines > OUTPUT_LIMITS.maxLines)
-  if (!result.cut && opts.captureLimitBytes === undefined) return { text, truncated: false }
+  const collapsed = opts.collapse ? collapseRepeatedLines(text) : text
+  const result = await guard([{ type: 'text', text: collapsed }], lines > OUTPUT_LIMITS.maxLines, {
+    ...(opts.captureLimitBytes === undefined ? {} : { captureLimitBytes: opts.captureLimitBytes }),
+    ...(collapsed !== text
+      ? { original: [{ type: 'text', text }], notice: '[Repeated output collapsed.]' }
+      : {}),
+  })
+  if (!result.cut && opts.captureLimitBytes === undefined && collapsed === text)
+    return {
+      text: result.content.flatMap((b) => (b.type === 'text' ? [b.text] : [])).join('\n'),
+      blocks: result.content,
+      truncated: false,
+    }
   const parts = result.content.flatMap((b) => (b.type === 'text' ? [b.text] : []))
   const body = parts.join('\n')
   let head = 0,
@@ -243,6 +263,7 @@ async function typedText(guard: SourceGuard, text: string, opts: GuardOptions): 
   while (head < body.length && body[head] === text[head]) head++
   while (tail < body.length - head && body[body.length - 1 - tail] === text[text.length - 1 - tail]) tail++
   return {
+    blocks: result.content,
     text: body,
     truncated: true,
     kept: { head, tail },
@@ -263,7 +284,11 @@ export async function guardOutput(
   opts: GuardOptions = {},
 ): Promise<GuardedOutput> {
   const guard = typedGuard(ctx)
-  if (guard) return typedText(guard, text, opts)
+  if (guard)
+    return typedText(guard, text, {
+      ...opts,
+      collapse: !!opts.collapse && ctx.collapseRepeatedOutput === true,
+    })
   const original = text
   let collapseRef: ArtifactRef | undefined
   if (opts.collapse && ctx.collapseRepeatedOutput) {
@@ -401,8 +426,8 @@ export async function guardOutputSet(
       block.kind === 'text' ? { type: 'text' as const, text: block.text } : block.content,
     )
     let omitted = 0,
-      physical = 0,
-      extraBytes = 0
+      physical = 0
+    const media: [string, number][] = []
     for (const [i, block] of input.entries()) {
       if (block.kind === 'passthrough') {
         if (
@@ -415,13 +440,15 @@ export async function guardOutputSet(
         }
         physical += block.bytes
         // The private guard already charges the block's JSON representation.
-        extraBytes += Math.max(0, block.bytes - byteLength(JSON.stringify(block.content)))
+        if (block.content.type !== 'text') media.push([block.content.ref.sha256, block.bytes])
       }
       blocks.push(original[i]!)
     }
-    if (omitted) blocks.push({ type: 'text', text: `[Partial tool output: omitted ${omitted} blocks.]` })
-    const result = await guard(blocks, omitted > 0, { extraBytes, original })
-    return { blocks: result.content, omitted }
+    const result = await guard(blocks, omitted > 0, {
+      media,
+      ...(omitted ? { original, notice: `[Omitted ${omitted} media blocks.]` } : {}),
+    })
+    return { blocks: result.content, omitted: omitted + (result.omitted ?? 0) }
   }
   const blocks: ToolResult['content'] = []
   const callLimit = callOutputLimitBytes(ctx)
@@ -496,7 +523,10 @@ export async function guardedResult(
 ): Promise<ToolResult> {
   const g = await guardOutput(ctx, text)
   const block = { type: 'text' as const, text: g.text }
-  return { content: g.ref ? [block, refBlock(g.ref)] : [block], ...withTruncation(structured, g) }
+  return {
+    content: g.blocks ?? (g.ref ? [block, refBlock(g.ref)] : [block]),
+    ...withTruncation(structured, g),
+  }
 }
 
 /** Command-only opt-in; file reads and search results remain literal. */
@@ -510,5 +540,8 @@ export async function guardedCommandResult(
     ...(opts.captureLimitBytes === undefined ? {} : { captureLimitBytes: opts.captureLimitBytes }),
   })
   const block = { type: 'text' as const, text: g.text }
-  return { content: g.ref ? [block, refBlock(g.ref)] : [block], ...withTruncation(opts.structured, g) }
+  return {
+    content: g.blocks ?? (g.ref ? [block, refBlock(g.ref)] : [block]),
+    ...withTruncation(opts.structured, g),
+  }
 }

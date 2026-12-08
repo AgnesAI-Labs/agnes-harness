@@ -15,10 +15,15 @@ export async function contextReceipt(
   events: EventInput[],
   effectId: string,
   deps?: readonly AuthDep[],
-  approved = true,
+  ...settlement:
+    | []
+    | [
+        settlementKind: 'observation' | 'synthetic',
+        approval?: Awaited<ReturnType<typeof approveReceiptArtifacts>> | undefined,
+      ]
 ) {
   const pins = s.d.log.contextIdentity?.metadata.contextPipeline
-  if (!pins || (pins.results === 'typed' && !approved)) return {}
+  if (!pins || settlement[0] !== 'observation') return {}
   const index = events.findIndex((e) => e.type === 'tool/result')
   if (index < 0) return {}
   if (!deps?.length) throw new CoreError('E_RELATION', 'context receipt lacks input provenance')
@@ -32,7 +37,7 @@ export async function contextReceipt(
       throw new CoreError('E_ENVELOPE', 'receipt text cannot be encoded exactly')
     return [{ block, byteBounds: [0, bytes.length] as const, spanSha: sha256Hex(b.text), deps }]
   })
-  const staged = await approveReceiptArtifacts(s, row, effectId, deps)
+  const staged = settlement[1] ?? (await approveReceiptArtifacts(s, row, effectId, deps))
   const attempt = receiptAttempt(s, (row.data as { toolUseId: string }).toolUseId)
   const object = attempt?.archiveDigest
   const archived = object
@@ -46,14 +51,14 @@ export async function contextReceipt(
           s,
           row,
           deps,
-          archived >= 0 ? inline.length + archived : -1,
+          archived >= 0 && pins.refs === 'scoped-v1' ? archived : -1,
           pins.refs === 'scoped-v1',
         )
       : undefined
   const selected = record?.evidence ?? []
   const evidence = [
-    ...inline,
     ...staged.evidence,
+    ...inline,
     ...selected
       .filter(
         (span) =>

@@ -14,7 +14,7 @@ import { MAX_ARTIFACT_READ_BYTES, MAX_READ_BYTES, readTool } from '../src/tools/
 const textOf = (r: { content: { type: string }[] }): string =>
   (r.content[0] as { type: 'text'; text: string }).text
 
-describe('read', () => {
+describe('read attachments', () => {
   it.each([
     ['UTF-8', 'text/plain', new TextEncoder().encode('第一行\n第二行\n第三行'), false],
     [
@@ -140,7 +140,9 @@ describe('read', () => {
     expect((await readTool.execute({ path: 'session-file://3/1' }, base)).isError).toBe(true)
     expect(base.calls.read).toEqual([])
   })
+})
 
+describe('read', () => {
   it('has a complete definition', () => {
     expect(checkToolDef(readTool)).toEqual({ ok: true })
     expect(readTool.name).toBe('read')
@@ -258,6 +260,7 @@ describe('read', () => {
     const r = await readTool.execute({ path: 'big.txt' }, ctx)
     // The read itself is capped, so the process never holds the whole file.
     expect(ctx.calls.read[0]?.opts?.limit).toBe(MAX_READ_BYTES + 1)
+    expect(r.structured).toEqual({ sourceObservation: { captureComplete: false, viewComplete: false } })
     expect(textOf(r)).toContain(`only the first ${MAX_READ_BYTES} bytes`)
     expect(byteLength(textOf(r))).toBeLessThanOrEqual(outputLimits(8192).maxBytes)
   })
@@ -279,7 +282,15 @@ describe('read', () => {
   it('pages a long file instead of cutting it, and never stores it', async () => {
     const lines = Array.from({ length: 400 }, (_, i) => `row ${i + 1} ${'a'.repeat(80)}`)
     const ctx = ctxOf({ files: { 'long.txt': lines.join('\n') } })
-    const first = textOf(await readTool.execute({ path: 'long.txt' }, ctx))
+    const observed = await readTool.execute({ path: 'long.txt' }, ctx)
+    expect(observed.structured).toEqual({
+      sourceObservation: {
+        captureComplete: true,
+        viewComplete: false,
+        version: expect.stringMatching(/^sha256:/),
+      },
+    })
+    const first = textOf(observed)
     expect(byteLength(first)).toBeLessThanOrEqual(outputLimits(8192).maxBytes)
     expect(first).not.toContain('[truncated')
     const next = Number(/call read again with offset=(\d+) to continue\]$/.exec(first)?.[1])

@@ -39,7 +39,13 @@ export const memoryRecallTool = defineTool({
       ]
       if (!result.hits.length) lines.push('No matching memory.')
       if (result.truncated) lines.push('Results truncated. Narrow the query for more specific matches.')
-      return guardedResult(ctx, lines.join('\n\n'))
+      return guardedResult(ctx, lines.join('\n\n'), {
+        sourceObservation: {
+          version: result.revision,
+          captureComplete: !result.truncated,
+          viewComplete: !result.truncated,
+        },
+      })
     } catch (error) {
       const code = failureCode(error, '')
       if (code === 'MEMORY_DISABLED' || code === 'MEMORY_RECALL_UNAVAILABLE') return unavailable()

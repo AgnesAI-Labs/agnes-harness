@@ -151,6 +151,7 @@ function pageOfLines(
   offset: number,
   limit: number | undefined,
   what: 'file' | 'artifact',
+  observed?: { complete: boolean },
 ): string {
   const { lines, notes } = spilled
   const start = offset - 1
@@ -175,6 +176,7 @@ function pageOfLines(
     used += cost
     at = index + 1
   }
+  if (observed) observed.complete = start === 0 && !clipped && at === total
   if (start >= total) return `${notes}[no lines at offset ${offset}; the ${what} has ${total} lines]`
   const hint = clipped
     ? `\n[lines ${start + 1}-${at} of ${total}; call read again with offset=${at + 1} to continue]`
@@ -353,7 +355,9 @@ export const readTool = defineTool({
     // What this session has now seen of the file, taken from the whole of what came back and before
     // the cut below, so that `write` can refuse to replace it once it has changed. A page of a file
     // counts as having read the file.
-    observe(ctx.session.key, abs, (await versionOf(ctx, args.path, bytes, MAX_READ_BYTES)) ?? UNKNOWN_VERSION)
+    const capturedVersion = await versionOf(ctx, args.path, bytes, MAX_READ_BYTES)
+    observe(ctx.session.key, abs, capturedVersion ?? UNKNOWN_VERSION)
+    const captureComplete = bytes.byteLength <= MAX_READ_BYTES
     let notes = ''
     if (bytes.byteLength > MAX_READ_BYTES) {
       bytes = bytes.subarray(0, MAX_READ_BYTES)
@@ -367,12 +371,27 @@ export const readTool = defineTool({
     // than wrapped into extra numbers; a shell command reaches the rest of it.
     const revision = await ctx.fs.revision?.(args.path)
     if (revision) notes = `[Memory revision: ${revision}]\n${notes}`
-    const lines = toLines(text).map(clipLine)
+    const logical = toLines(text)
+    const lines = logical.map(clipLine)
+    const observed = { complete: false }
+    const page = pageOfLines(
+      ctx.outputMaxBytes,
+      { lines, notes },
+      args.offset ?? 1,
+      args.limit,
+      'file',
+      observed,
+    )
+    const viewComplete = captureComplete && observed.complete && lines.every((line, i) => line === logical[i])
+    const version = captureComplete ? capturedVersion : undefined
     return {
+      structured: {
+        sourceObservation: { captureComplete, viewComplete, ...(version ? { version } : {}) },
+      },
       content: [
         {
           type: 'text',
-          text: pageOfLines(ctx.outputMaxBytes, { lines, notes }, args.offset ?? 1, args.limit, 'file'),
+          text: page,
         },
       ],
     }
