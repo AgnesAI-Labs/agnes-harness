@@ -819,6 +819,12 @@ describe('assemble', () => {
     }
   })
 
+  it('preserves the startup error code for an unknown memory provider', async () => {
+    const p = await profileFor({ providers: { memory: { provider: 'unknown-test-provider' } } })
+    const d = deps(allModules())
+    await expect(assemble(p, d)).rejects.toMatchObject({ code: 'E_PROVIDER_UNKNOWN' })
+  })
+
   it('B1 records a data-directory creation failure in startup audit', async () => {
     const p = await profileFor()
     const d = deps(allModules())

@@ -126,6 +126,25 @@ it.each(['file', 'git'] as const)(
   },
 )
 
+it.each([
+  ['agnes.provides', { provides: ['unsupported'] }],
+  [
+    'agnes.bundles.entry.launch',
+    { bundles: { entry: { launch: { preset: 'base', label: { en: 'Entry' } } } } },
+  ],
+])('reports a safe field diagnostic for %s', async (field, extra) => {
+  pkg({
+    agnes: {
+      plugins: [{ apiRange: '^5.0.0', export: 'main', id: 'ext:acme/pkg-a/main', runtime: 'in-process' }],
+      ...extra,
+    },
+  })
+  await expect(manager().inspect(profile, source)).rejects.toMatchObject({
+    code: 'E_PACKAGE_SOURCE',
+    detail: { diagnostics: [{ code: 'invalid-field', path: 'package.json', field }] },
+  })
+})
+
 it('refuses an illegal UI annotation during inspection and installation without changing the lock', async () => {
   pkg({
     agnes: {
@@ -336,7 +355,6 @@ it.each([
 })
 it.each([
   { agnes: { unknown: [] } },
-  { agnes: { provides: ['invalid'], plugins: [{ apiRange: '^5.0.0', export: 'main' }] } },
   { agnes: { contributions: [{ kind: 'mystery', id: 'acme/x' }] } },
   {
     agnes: {

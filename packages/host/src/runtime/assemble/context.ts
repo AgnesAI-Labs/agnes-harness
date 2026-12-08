@@ -149,7 +149,9 @@ export async function failAssembly(ctx: AssemblyContext, error: unknown): Promis
   const failed = await ctx.rollback.unwind()
   const msg = error instanceof Error ? error.message : String(error)
   const err =
-    error instanceof HostError
+    error instanceof HostError ||
+    (error instanceof ProviderError &&
+      (error.code === 'E_PROVIDER_UNKNOWN' || error.code === 'E_PROVIDER_INCOMPATIBLE'))
       ? error
       : error instanceof PackageError &&
           error.code === 'E_PACKAGE_INTEGRITY' &&

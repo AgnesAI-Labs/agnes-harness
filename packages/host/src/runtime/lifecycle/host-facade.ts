@@ -102,6 +102,7 @@ export type HostPublicationReport = Readonly<{
   operation: 'runtime-target' | 'skills' | 'models' | 'extension-rows'
   ok: boolean
   recovery: 'retry-same-input'
+  failurePhase?: 'dependency-missing'
   containers: readonly Readonly<{
     compositionHash: string
     status: 'applied' | 'failed'
@@ -109,6 +110,12 @@ export type HostPublicationReport = Readonly<{
   }>[]
 }>
 export type HostConvergenceReport = RuntimeConvergenceReport & { publication?: HostPublicationReport }
+
+export class HostDependencyMissing extends Error {
+  constructor() {
+    super('Container did not converge; inspect ordinaryConvergence for row failures')
+  }
+}
 
 export class HostPublicationError extends Error {
   constructor(readonly report: HostPublicationReport) {

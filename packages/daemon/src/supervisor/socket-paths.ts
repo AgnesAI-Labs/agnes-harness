@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { lstatSync, mkdirSync, realpathSync } from 'node:fs'
+import { lstatSync, mkdirSync, realpathSync, rmdirSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 
 // A portable pathname budget, including room for NUL in macOS's 104-byte sun_path.
@@ -49,12 +49,14 @@ export function validateSocketPath(path: string, endpoint = 'IPC'): void {
 export function daemonSocketPaths(input: { dataDir: string; ipc: 'unix' | 'pipe'; socket?: string }): {
   socketPath: string
   workersSocketPath: string
+  fallbackDirectory?: string
 } {
   if (input.ipc === 'pipe') {
     const name = `\\\\.\\pipe\\agnes-${createHash('sha256').update(input.dataDir).digest('hex').slice(0, 16)}`
     return { socketPath: input.socket ?? name, workersSocketPath: `${name}-workers` }
   }
-  let directory = join(input.dataDir, 'daemon')
+  const defaultDirectory = join(input.dataDir, 'daemon')
+  let directory = defaultDirectory
   if (pathBytes(join(directory, 'workers.sock')) > UNIX_SOCKET_PATH_BYTES) {
     const uid = process.geteuid?.()
     if (uid === undefined) throw new SocketPathError('daemon Unix socket user identity unavailable')
@@ -64,6 +66,7 @@ export function daemonSocketPaths(input: { dataDir: string; ipc: 'unix' | 'pipe'
   const result = {
     socketPath: input.socket ?? join(directory, 'agnesd.sock'),
     workersSocketPath: join(directory, 'workers.sock'),
+    ...(directory === defaultDirectory ? {} : { fallbackDirectory: directory }),
   }
   validateSocketPath(result.socketPath, 'client')
   validateSocketPath(result.workersSocketPath, 'worker')
@@ -102,4 +105,16 @@ export function prepareDaemonSocketPaths(paths: { socketPath: string; workersSoc
   validateSocketPath(paths.socketPath, 'client')
   validateSocketPath(paths.workersSocketPath, 'worker')
   for (const path of [paths.socketPath, paths.workersSocketPath]) if (!pipe(path)) prepareShortDirectory(path)
+}
+
+/** Remove only the empty private Unix fallback allocated for this config. */
+export function removeDaemonSocketFallback(directory: string | undefined): void {
+  if (!directory) return
+  try {
+    const stat = lstatSync(directory)
+    if (stat.isDirectory() && stat.uid === process.geteuid?.() && (stat.mode & 0o7777) === 0o700)
+      rmdirSync(directory)
+  } catch (error) {
+    if (!codeIs(error, 'ENOENT') && !codeIs(error, 'ENOTEMPTY') && !codeIs(error, 'EEXIST')) throw error
+  }
 }
