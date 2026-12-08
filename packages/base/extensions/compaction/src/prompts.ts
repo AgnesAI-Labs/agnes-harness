@@ -41,3 +41,14 @@ export function buildPrompts(options: {
   const history = options.inProgressTail ? `${template}\n${IN_PROGRESS_NOTE}` : template
   return options.hasPrefix ? { system, history, prefix: PREFIX_TEMPLATE } : { system, history }
 }
+
+export function structuredPrompts(language: 'zh' | 'en', instructions?: string): CompactionPlan['prompts'] {
+  const zh = language === 'zh'
+  const system = zh
+    ? '仅输出中文纯文本。每项事实后标注来源 [编号]。保留名称、原值、单位和否定条件。'
+    : 'Write plain English text. Cite each fact with its source [n]. Preserve names, values, units and negations.'
+  const history = zh
+    ? '用进展、决策更正、待证假设与缺口等标题组织摘要。写明被覆盖的旧决策及覆盖它的新决定。没有依据的结果、金额或日期请记为缺口。'
+    : 'Use headings such as Progress, Superseded decisions, and Unverified assumptions and gaps. State the old decision and what replaced it. Mark missing evidence for outcomes, amounts and dates.'
+  return { system: instructions ? system + '\n' + instructions : system, history }
+}

@@ -31,6 +31,14 @@ Core refuses ranges that cross pins, split tool calls/results, remove the entire
 
 For your own summary policy, call `model.summarize({ range, system, instruction, maxTokens }, optionalSignal)`. Core derives the safe summary request, uses the session's compaction model slot, checks its window, reserves tree budget, retries a reasoning cutoff once and records actual usage even when the engine later refuses a replacement. Errors and cancellation propagate to the compaction failure path. Returning a plan additionally uses the default executor's classified failure/backoff and elision policy.
 
+## Structured summaries
+
+Core compares complete primary requests before and after replacement on the same `modelSnapshot`. For an authorized count probe containing one assistant message, the route can return `CountResult.contentTokens`. Its `input` count measures the rendered message blocks with the route’s normalization and block boundaries. Its `output` count measures the text as generated output. Core uses the primary route for protected quotes, envelopes, coverage and visible references. It uses the compaction route for the shortest acceptable cited answer and the proposed answer. A missing scoped count or snapshot keeps the original range.
+
+The foreground loads matching skills once per turn. Projection and inference reuse the skill result and resolved discovery contributions. Effectful request hooks or uncommitted untrusted context require foreground assembly. A background physical permit covers the final side-call request and the current authorized tail, tools and window. The replacement companion records the primary projection, and the first primary transport requires a count of its final request, including any tree-budget output adjustment, even after reopening the session.
+
+Later compactions expand verified replacement edges back to their physical sources. A tool receipt without a bindable evidence span keeps its range on the surface.
+
 ## Select an engine
 
 Install and enable the engine package through [plugin management](../guide/packages.md), then select its registered id in the runtime profile:

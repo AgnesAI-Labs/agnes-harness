@@ -12,6 +12,7 @@ import { prepareInferenceRequest } from '../src/execution/turn/inference.js'
 import { type ContextPorts, freezeContextHistory } from '../src/request/context-history.js'
 import { bindPreparedWire, bindWire, invalidateContext } from '../src/request/context-send.js'
 import { toProviderRequest } from '../src/request/to-provider.js'
+import { calibrationFingerprint } from '../src/step/calibrate.js'
 import { contextConfigHash } from '../src/step/context-writer.js'
 import { FailureReceipts } from '../src/step/run-failure.js'
 import type { SessionImpl } from '../src/step/session.js'
@@ -158,7 +159,9 @@ it.each(['text', 'image', 'tree'])(
     const [wire] = counted
     if (kind === 'image') expect(JSON.stringify(wire!.messages)).toContain('image/png')
     if (kind === 'tree') expect(wire!.sampling?.maxTokens).toBe(128)
-    const anchor = { lastPreflight: { source: 'count', tokens: 17, boundHash: wire!.derivedHash } }
+    const anchor = {
+      lastPreflight: { source: 'count', tokens: 17, boundHash: calibrationFingerprint(s, wire!) },
+    }
     expect(s.latest('budget.state')).toMatchObject(anchor)
     await s.close()
     expect((await open()).latest('budget.state')).toMatchObject(anchor)

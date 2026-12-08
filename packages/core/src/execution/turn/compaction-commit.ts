@@ -1,11 +1,14 @@
+import { ticketId } from '@agnes/core-common/context-pipeline'
 import { type OpStateObj, type OpStatePhase, withPhase } from '@agnes/core-common/step/op-state'
 import { CoreError, type EventInput, type Seq } from '@agnes/core-common/types'
 import type { SurfaceNode } from '@agnes/core-ledger/project/surface'
 import type { CompactionOutput } from '@agnes/extension-api'
 import { onCompactionCommitted, replaceMode } from '../../refinement/triggers.js'
-import { elideSpan } from '../../step/compaction-elide.js'
+import { requirePrimaryRecount } from '../../request/projected-primary.js'
+import { elideSpan, structuredExcerpt } from '../../step/compaction-elide.js'
 import type { CompactionRunner } from '../../step/compaction-runner.js'
 import type { SessionImpl, StepOutcome } from '../../step/session.js'
+import { primaryProjection } from './compaction-projection.js'
 import type { SummaryResult } from './compaction-summary.js'
 import {
   type CompactionPlan,
@@ -16,14 +19,55 @@ import {
   summaryRange,
   type ToolCallForSummary,
 } from './compaction-summary.js'
-import { contextTokens, nearlyFull } from './gate.js'
+import { nearlyFull } from './gate.js'
 import { estimateTokens } from './inference.js'
-import { type Issued, issueStructured, type Planning, structuredReplace } from './structured-compaction.js'
+import {
+  type Issued,
+  issueStructured,
+  type Planning,
+  type ProducedSummary,
+  structuredReplace,
+} from './structured-compaction.js'
 
-function failedPhase(phase: Extract<OpStatePhase, { kind: 'compaction' }>, message: string): OpStatePhase {
+function failedPhase(
+  s: SessionImpl,
+  phase: Extract<OpStatePhase, { kind: 'compaction' }>,
+  message: string,
+): OpStatePhase {
+  const pins = s.d.log.contextIdentity?.metadata.contextPipeline
+  if (phase.reason === 'threshold' && pins && pins.summary !== 'legacy')
+    return {
+      kind: 'failure_drain',
+      error: { code: 'COMPACTION_UNAVAILABLE', message },
+      provenance: { kind: 'inference' },
+    }
   return phase.reason === 'overflow'
     ? { kind: 'failure_drain', error: { code: 'OVERFLOW', message }, provenance: { kind: 'inference' } }
     : (phase.resumeAfter as OpStatePhase)
+}
+
+export function currentCompaction(
+  s: SessionImpl,
+  op: OpStateObj,
+  phase: OpStatePhase,
+  revision = s.contextAbortRevision,
+  requireCurrent = false,
+) {
+  return (current: OpStateObj | null) => {
+    if (
+      !current ||
+      current.meta.triggerSeq !== op.meta.triggerSeq ||
+      current.meta.turn !== op.meta.turn ||
+      current.phase.kind !== 'compaction' ||
+      current.control.status !== 'running' ||
+      s.ac.signal.aborted ||
+      revision !== s.contextAbortRevision
+    ) {
+      if (requireCurrent) throw new CoreError('E_CAS', 'compaction operation changed')
+      return current
+    }
+    return withPhase(current, phase)
+  }
 }
 
 export async function leaveWithoutEffect(
@@ -31,12 +75,13 @@ export async function leaveWithoutEffect(
   op: OpStateObj,
   message: string,
 ): Promise<StepOutcome> {
-  if (op.phase.kind !== 'compaction') return { phase: 'checkpoint' }
+  if (op?.phase.kind !== 'compaction') return { phase: 'checkpoint' }
+  const next = failedPhase(s, op.phase, message)
   await s.transition(
     [s.ev('x/core/compaction-failed', { reason: message }, { ignorable: true })],
-    withPhase(op, failedPhase(op.phase, message)),
+    currentCompaction(s, op, next),
   )
-  return op.phase.reason === 'overflow' ? { phase: 'failure_drain' } : { phase: 'checkpoint' }
+  return next.kind === 'failure_drain' ? { phase: 'failure_drain' } : { phase: 'checkpoint' }
 }
 
 type CompactionPhase = Extract<OpStatePhase, { kind: 'compaction' }>
@@ -137,25 +182,20 @@ function replaceEvent(s: SessionImpl, a: Attempt, text: string, origin: 'model' 
   )
 }
 
-/** Writes one replace with its bracket in a single transaction, then tells the compact observer. */
-async function commitReplace(
-  s: SessionImpl,
-  a: Attempt,
-  events: EventInput[],
-  replaceIndex: number,
-): Promise<StepOutcome> {
-  const current = s.op() as OpStateObj
-  const next = withPhase(current, resumed(a.phase))
-  const published = async (replaceSeq: Seq) => {
+function observer(s: SessionImpl, range: readonly [number, number], events: EventInput[]) {
+  return async (replaceSeq: Seq) => {
     const runner = s.compaction as CompactionRunner
     runner.transientFailures = 0
     runner.unavailableFailures = 0
     runner.suspendedThrough = 0
     const compactPayload: CompactPayload = {
       replaceSeq: replaceSeq,
-      range: [a.replace.start, a.replace.end],
-      tokensBefore: a.tokensBefore,
-      tokensAfter: contextTokens(s),
+      range: [...range],
+      tokensBefore: (
+        events.find((e) => e.type === 'x/core/compaction-begin')!.data as { tokensBefore: number }
+      ).tokensBefore,
+      tokensAfter: (events.find((e) => e.type === 'x/core/compaction-end')!.data as { tokensAfter: number })
+        .tokensAfter,
     }
     try {
       if (s.hooks.compact) await s.hooks.compact(compactPayload)
@@ -167,16 +207,38 @@ async function commitReplace(
     }
     onCompactionCommitted(s, { replaceSeq: compactPayload.replaceSeq, mode: replaceMode(events) })
   }
+}
+
+/** Writes one replace with its bracket in a single transaction, then tells the compact observer. */
+async function commitReplace(
+  s: SessionImpl,
+  a: Attempt,
+  events: EventInput[],
+  replaceIndex: number,
+): Promise<StepOutcome> {
+  const current = s.op() as OpStateObj
+  const next = withPhase(current, resumed(a.phase))
+  const published = observer(s, [a.replace.start, a.replace.end], events)
   if (a.planning) {
     const issued = a.issued ?? (await issueStructured(s, a.planning, a))
-    const result = await structuredReplace(s, issued, events, replaceIndex, spanTokens(a), next, published)
+    const result = await structuredReplace(s, issued, events, replaceIndex, next, published)
     if (result.kind === 'discarded') {
+      if (issued.excerpt && result.reason === 'budget')
+        throw new CoreError('E_BUDGET', 'deterministic excerpt exceeds budget')
+      if (issued.excerpt && result.reason === 'invalid-output')
+        throw new CoreError('E_ENVELOPE', 'deterministic excerpt fails the text contract')
       const settle = events.find((e) => e.type === 'effect/settled')
       if (settle)
         await s.append([{ ...settle, data: { ...(settle.data as { effectId: string }), outcome: 'error' } }])
       const live = s.op()
       if (!live || live.phase.kind !== 'compaction' || live.control.status === 'cancel_requested')
         return { phase: 'checkpoint' }
+      await s.diag('compaction-failed', {
+        reason: result.reason,
+        ticketId: ticketId(issued.plan.ticket),
+        logicalId: issued.plan.ticket.logicalId,
+        attemptIds: [...issued.attemptIds],
+      })
       return leaveWithoutEffect(s, live, 'structured summary discarded: ' + result.reason)
     }
   } else {
@@ -194,8 +256,10 @@ async function settleFailed(
   message: string,
   // When set, the turn stops on this error instead of resuming.
   stop?: { code: string; message: string },
+  originalFits = false,
 ): Promise<StepOutcome> {
-  const current = s.op() as OpStateObj
+  const current = s.op()
+  const fallback = originalFits ? resumed(phase) : failedPhase(s, phase, message)
   await s.transition(
     [
       call.effect.settle(outcome),
@@ -205,14 +269,21 @@ async function settleFailed(
         { ignorable: true },
       ),
     ],
-    withPhase(
-      current,
-      stop
-        ? { kind: 'failure_drain', error: stop, provenance: { kind: 'inference' } }
-        : failedPhase(phase, message),
-    ),
+    (live) => {
+      if (
+        !current ||
+        live?.phase.kind !== 'compaction' ||
+        !live.phase.effectIds?.includes(call.effect.effectId)
+      )
+        return live
+      return currentCompaction(
+        s,
+        current,
+        stop ? { kind: 'failure_drain', error: stop, provenance: { kind: 'inference' } } : fallback,
+      )(live)
+    },
   )
-  return stop || phase.reason === 'overflow' ? { phase: 'failure_drain' } : { phase: 'checkpoint' }
+  return stop || fallback.kind === 'failure_drain' ? { phase: 'failure_drain' } : { phase: 'checkpoint' }
 }
 
 /**
@@ -227,6 +298,12 @@ export async function elide(
   failed: string,
   call?: SummaryCall,
 ): Promise<StepOutcome> {
+  if (a.planning) {
+    const message = failed + '; original protected history retained'
+    return call
+      ? settleFailed(s, a.phase, call, 'error', message)
+      : leaveWithoutEffect(s, s.op() as OpStateObj, message)
+  }
   const shadowed = spanTokens(a)
   const nodes = [...a.replace.nodes, ...(a.replace.prefixNodes ?? [])]
   const text = elideSpan(nodes, a.calls, cause, Math.min(a.plan.maxTokens, Math.floor(shadowed / 2)))
@@ -260,7 +337,7 @@ export function rangePlan(range: readonly [number, number], surface: readonly Su
   }
 }
 
-export function commitEngineReplacement(
+export async function commitEngineReplacement(
   s: SessionImpl,
   output: Extract<CompactionOutput, { kind: 'replacement' }>,
   surface: readonly SurfaceNode[],
@@ -271,12 +348,15 @@ export function commitEngineReplacement(
   const replacementPlan = rangePlan(output.range, surface)
   const replacement = summaryRange(replacementPlan, surface)
   const attempt: Attempt = { ...base, plan: replacementPlan, replace: replacement }
-  if (estimateTokens(output.text) >= spanTokens(attempt))
+  if (base.planning && !attempt.issued)
+    attempt.issued = await issueStructured(s, base.planning, attempt, true)
+  const text = attempt.issued && output.mode === 'elision' ? structuredExcerpt(attempt.issued) : output.text
+  if (!base.planning && estimateTokens(text) >= spanTokens(attempt))
     throw new CoreError('E_ENVELOPE', 'engine replacement is not smaller than the replaced context')
   const events = [
     beginEvent(s, attempt, {}, { mode: output.mode === 'elision' ? 'elided' : 'summary' }),
-    replaceEvent(s, attempt, output.text, output.mode === 'elision' ? 'system' : 'model'),
-    s.ev('x/core/compaction-end', { tokensAfter: tokensAfter(attempt, output.text) }, { ignorable: true }),
+    replaceEvent(s, attempt, text, output.mode === 'elision' ? 'system' : 'model'),
+    s.ev('x/core/compaction-end', { tokensAfter: tokensAfter(attempt, text) }, { ignorable: true }),
   ]
   return commitReplace(s, attempt, events, 1)
 }
@@ -301,8 +381,9 @@ export async function finishCompaction(
   const call = { effect }
   if (!signal.aborted && results.some((result) => result.reservationRefused)) {
     await s.append([effect.settle('error')])
-    await s.endTurn('budget')
-    return { phase: 'terminal', reason: 'budget' }
+    const ended = results.find((r) => r.ended)?.ended
+    if (!ended && s.op()) await s.endTurn('budget')
+    return { phase: 'terminal', reason: ended ?? 'budget' }
   }
 
   const failure = signal.aborted
@@ -313,6 +394,26 @@ export async function finishCompaction(
     const message = signal.aborted
       ? 'compaction cancelled'
       : `summary request failed${cause ? `: ${cause}` : ''}`
+    if (attempt.planning && failure === 'retryable' && phase.reason === 'threshold') {
+      const p = attempt.planning
+      if (s.surface() === p.surface) {
+        let fits = false
+        try {
+          const reading = await primaryProjection(s, { ...p, primary: undefined }, p.surface)
+          fits = reading.tokens <= reading.room
+          if (fits) requirePrimaryRecount(s)
+        } catch (error) {
+          return settleFailed(
+            s,
+            phase,
+            call,
+            signal.aborted ? 'aborted' : 'error',
+            error instanceof Error ? error.message : 'original request could not be verified',
+          )
+        }
+        return settleFailed(s, phase, call, 'error', message, undefined, fits)
+      }
+    }
     if (elides(s, phase, failure, contextWindow, reserveTokens))
       return elide(s, attempt, cause ?? failure, message, call)
     if (failure === 'retryable' && phase.reason === 'threshold')
@@ -345,7 +446,7 @@ export async function finishCompaction(
   // spent real credits even though its output is unusable, so the spend is recorded either way.
   const shadowedTokens = spanTokens(attempt)
   const summaryTokens = estimateTokens(summary)
-  if (summaryTokens >= shadowedTokens)
+  if (!attempt.planning && summaryTokens >= shadowedTokens)
     return elide(
       s,
       attempt,
@@ -365,4 +466,38 @@ export async function finishCompaction(
     ),
   ]
   return commitReplace(s, attempt, events, 1)
+}
+
+/** Bind the same atomic bracket and observer for the foreground writer of a speculative candidate.
+ * No event or program counter is written until the writer's foreground tryCommit. */
+export function foregroundBracket(s: SessionImpl, product: ProducedSummary, plan: CompactionPlan) {
+  const { issued, candidate } = product
+  const { startSeq: start, endSeq: end } = candidate.ticket.range
+  const range: [number, number] = [start, end]
+  const events = [
+    s.ev(
+      'x/core/compaction-begin',
+      { range, tokensBefore: product.measured.before, mode: 'summary', details: plan.details },
+      { ignorable: true },
+    ),
+    s.ev(
+      'assistant/message',
+      { content: [{ type: 'text', text: product.final.modelBlock.text }], stopReason: 'end_turn' },
+      {
+        origin: 'model',
+        surfaceOp: { op: 'replace', start, end },
+        sourceEventSeqs: [...issued.selected],
+      },
+    ),
+    s.ev('x/core/compaction-end', { tokensAfter: product.measured.tokens }, { ignorable: true }),
+  ]
+  const next = (current: OpStateObj | null) => {
+    if (!current || current.control.status !== 'running' || current.meta.triggerSeq !== issued.p.trigger)
+      throw new CoreError('E_CAS', 'foreground operation changed')
+    if (current.phase.kind === 'compaction') return withPhase(current, resumed(current.phase))
+    if (current.phase.kind === 'checkpoint')
+      return withPhase(current, { ...current.phase, thresholdCheckedSeq: current.phase.triggerSeq })
+    throw new CoreError('E_CAS', 'foreground not at adoption boundary')
+  }
+  return { events, next, published: observer(s, range, events) }
 }

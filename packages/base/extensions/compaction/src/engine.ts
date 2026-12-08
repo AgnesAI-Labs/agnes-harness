@@ -28,9 +28,15 @@ export function createDefaultCompactionEngine(
         shouldCompact,
         async compact(input, ports) {
           const prepared = prepareCompaction(input, quality)
-          if (prepared) return prepared
+          if (prepared && (!input.contextPipeline || input.contextPipeline.summary === 'legacy'))
+            return prepared
           ports.signal.throwIfAborted()
-          const result = await plan(input.beforeCompact, { keepRecentTokens: input.budget.keepRecentTokens })
+          const payload =
+            input.contextPipeline && input.contextPipeline.summary !== 'legacy'
+              ? { ...input.beforeCompact, structuredConversation: input.conversation }
+              : input.beforeCompact
+          const result = await plan(payload, { keepRecentTokens: input.budget.keepRecentTokens })
+          if (prepared) return { ...prepared, fallbackPlan: result }
           return result ? { kind: 'plan', plan: result } : null
         },
       }

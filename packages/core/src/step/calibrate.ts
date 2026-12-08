@@ -1,4 +1,4 @@
-import { sha256Hex } from '@agnes/core-common/request/hash'
+import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
 import type { OpStateObj } from '@agnes/core-common/step/op-state'
 import type { EventInput } from '@agnes/core-common/types'
 import { withTimeout } from '@agnes/core-effects/effects/wrap'
@@ -7,6 +7,7 @@ import { type CountResult, type RequestBody, validateAgainst } from '@agnes/prot
 import { CountResult as CountResultSchema } from '@agnes/protocol/gen/model'
 import { hookedAsk } from './approval-ask.js'
 import { domainDecisionEvents, requestDomainDecision } from './domain-decision.js'
+import { resolvedModelRecord } from './model-tools.js'
 import type { SessionImpl, TurnEndReason } from './session.js'
 
 /** How long a recount may take before the estimate is used instead. */
@@ -20,53 +21,66 @@ export type CalibrationOutcome = {
 export type ProviderCountAttempt =
   | {
       kind: 'counted'
-      count: { tokens: number; boundHash: string }
+      wireStamp: string
+      count: Exclude<CountResult, { source: 'unsupported' }>
     }
   | { kind: 'unavailable'; reason: 'missing' | 'unsupported' | 'failed' }
+
+// Provider count.boundHash authenticates the wire's derivation. The durable budget anchor
+// uses its existing hash slot to bind that wire and its route/replay/replace generation.
+export const calibrationRouteFingerprint = (s: SessionImpl, target: { route: string; model: string }) =>
+  sha256Hex(
+    canonicalJson([
+      target.route,
+      target.model,
+      s.d.provider.describeRoute?.(target.route, target.model) ?? null,
+      s.d.contractForModel?.({ route: target.route, model: target.model }) ?? s.d.contract,
+      resolvedModelRecord(s.d.provider, target) ?? null,
+    ]),
+  )
+export const calibrationFingerprint = (s: SessionImpl, wire: RequestBody) =>
+  sha256Hex(canonicalJson([wire, calibrationRouteFingerprint(s, wire), s.d.surface.replaceGeneration]))
+
+export function matchesCalibration(
+  s: SessionImpl,
+  wire: RequestBody,
+  anchor?: { source?: string; boundHash?: string },
+) {
+  return anchor?.source === 'count' && anchor.boundHash === calibrationFingerprint(s, wire)
+}
 
 /** One provider count attempt that admission and calibration may share without recounting. */
 export async function attemptProviderCount(
   s: SessionImpl,
   wire: RequestBody,
   estimate: number,
+  signal = s.ac.signal,
+  reportFailures = true,
 ): Promise<ProviderCountAttempt> {
   if (!s.d.provider.count) return { kind: 'unavailable', reason: 'missing' }
+  const wireStamp = calibrationFingerprint(s, wire)
+  const failed = async (message: string): Promise<ProviderCountAttempt> => {
+    if (reportFailures) await s.diag('budget-recount', { failed: true, estimate, message })
+    return { kind: 'unavailable', reason: 'failed' }
+  }
   let raw: unknown
   try {
-    raw = await withTimeout(
-      s.d.provider.count(wire, { signal: s.ac.signal }),
-      COUNT_TIMEOUT_MS,
-      'provider.count',
-      s.ac.signal,
-    )
+    raw = await withTimeout(s.d.provider.count(wire, { signal }), COUNT_TIMEOUT_MS, 'provider.count', signal)
   } catch (err) {
-    await s.diag('budget-recount', {
-      failed: true,
-      estimate,
-      message: err instanceof Error ? err.message : String(err),
-    })
-    return { kind: 'unavailable', reason: 'failed' }
+    return failed(err instanceof Error ? err.message : String(err))
   }
   const checked = validateAgainst<CountResult>(CountResultSchema, raw)
-  if (!checked.ok) {
-    await s.diag('budget-recount', {
-      failed: true,
-      estimate,
-      message: 'provider.count returned an invalid count result',
-    })
-    return { kind: 'unavailable', reason: 'failed' }
-  }
+  if (!checked.ok) return failed('provider.count returned an invalid count result')
   const r = checked.value
   if (r.source === 'unsupported') return { kind: 'unavailable', reason: 'unsupported' }
-  if (!Number.isSafeInteger(r.tokens) || r.tokens < 0 || r.boundHash !== wire.derivedHash) {
-    await s.diag('budget-recount', {
-      failed: true,
-      estimate,
-      message: 'provider.count returned an invalid count result',
-    })
-    return { kind: 'unavailable', reason: 'failed' }
-  }
-  return { kind: 'counted', count: { tokens: r.tokens, boundHash: r.boundHash } }
+  if (
+    !Number.isSafeInteger(r.tokens) ||
+    r.tokens < 0 ||
+    r.boundHash !== wire.derivedHash ||
+    wireStamp !== calibrationFingerprint(s, wire)
+  )
+    return failed('provider.count returned an invalid count result')
+  return { kind: 'counted', wireStamp, count: r }
 }
 
 /**
@@ -86,10 +100,15 @@ export async function countCalibration(
   imageFallbackTokens?: number,
 ): Promise<CalibrationOutcome> {
   if (s.preset.budget.preflight !== 'count') return {}
-  const attempt = prior ?? (await attemptProviderCount(s, wire, estimate))
+  const attempt =
+    prior &&
+    (prior.kind !== 'counted' ||
+      (prior.count.boundHash === wire.derivedHash && prior.wireStamp === calibrationFingerprint(s, wire)))
+      ? prior
+      : await attemptProviderCount(s, wire, estimate)
   const resolved =
     attempt.kind === 'counted'
-      ? { tokens: attempt.count.tokens, source: 'count' as const, boundHash: attempt.count.boundHash }
+      ? { tokens: attempt.count.tokens, source: 'count' as const, boundHash: attempt.wireStamp }
       : imageFallbackTokens === undefined
         ? undefined
         : { tokens: imageFallbackTokens, source: 'estimate' as const }

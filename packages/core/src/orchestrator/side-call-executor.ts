@@ -12,6 +12,7 @@ import {
   type TreeReservationHandle,
 } from '../child/runtime-budget.js'
 import { ModelExecution } from '../execution/model-execution.js'
+import { type PhysicalAdmission, physicalPermit } from '../execution/turn/compaction-admission.js'
 import { freezeContextHistory } from '../request/context-history.js'
 import { bindWire } from '../request/context-send.js'
 import type { SessionImpl } from '../step/session.js'
@@ -59,6 +60,7 @@ export type IndependentSideCallExecution = {
 /** One prepared side call: what the loop holds, the frozen request, and its ledger identity. */
 export type SideCallPlan = Readonly<{
   prepared: PreparedSideCall
+  compactionAdmission?: PhysicalAdmission
   request: RequestBody
   binding: SideCallEffectBinding
   audit: SideCallEffectAudit
@@ -269,6 +271,7 @@ export async function executeSideCall(
   const history = await freezeContextHistory(s)
   if (binding.compaction && !history)
     throw new CoreError('E_ENVELOPE', 'paid compaction requires a bound history snapshot')
+  const permit = binding.compaction && physicalPermit(plan.compactionAdmission, plan.request, binding)
   bindWire(plan.request, history)
   const { invocationId, estimate } = prepared
   const projected = estimate.projectedCredits
@@ -307,7 +310,7 @@ export async function executeSideCall(
     if (hold) await releaseTreeReservationHandle(s, hold)
     throw error
   }
-  return dispatch(s, effects, plan, signal, intentSeq, hold, independent)
+  return dispatch(s, effects, plan, signal, intentSeq, hold, permit, independent)
 }
 
 async function dispatch(
@@ -317,6 +320,7 @@ async function dispatch(
   signal: AbortSignal,
   intentSeq: Seq,
   hold: TreeReservationHandle | undefined,
+  permit: ReturnType<typeof physicalPermit> | undefined,
   independent?: IndependentSideCallExecution,
 ): Promise<SideCallResult> {
   const { prepared, binding, audit } = plan
@@ -358,12 +362,20 @@ async function dispatch(
   }
   const execution = new ModelExecution(s, {
     wire: plan.request,
-    ...(binding.compaction && evidence
+    ...(permit && evidence
       ? {
           transport: {
             beforePhysicalSend: async (attempt) => {
-              const release = await reservePaidAttempt(s, binding.effectId, binding.compaction!, attempt)
+              const check = permit(attempt.attemptId)
+              const release = await reservePaidAttempt(
+                s,
+                binding.effectId,
+                binding.compaction!,
+                attempt,
+                check,
+              )
               evidence.dispatched(attempt, release)
+              return check
             },
             observeTerminal: evidence.observed,
           },

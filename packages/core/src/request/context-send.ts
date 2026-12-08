@@ -37,12 +37,15 @@ export function bindWire(wire: RequestBody, history?: ContextHistory, check?: ()
     })
   }
 }
-export function bindPreparedWire(wire: RequestBody, preparedRequest: object) {
+export function preparedHistory(preparedRequest: object) {
   const consumer = preparedConsumers.get(preparedRequest)
   if (!consumer) return
   const history = epochs.get(consumer)?.prepared.get(preparedRequest)
   if (!history) denied()
-  bindWire(wire, history)
+  return history
+}
+export function bindPreparedWire(wire: RequestBody, preparedRequest: object, check?: () => void) {
+  bindWire(wire, preparedHistory(preparedRequest), check)
 }
 
 export function invalidateContext(cache: Map<string, readonly string[]>) {

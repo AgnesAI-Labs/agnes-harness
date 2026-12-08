@@ -299,6 +299,7 @@ export async function createKernel(
       catalog: () => toolProviderCatalog('tool-policy'),
     },
     loopEvents: {
+      hasHandlers: (event) => pluginTree.root.loopEvents.hasHandlers?.(event) ?? true,
       on: (event, handler) => pluginTree.root.loopEvents.on(event, handler),
       dispatch: (event, payload, context) => pluginTree.root.loopEvents.dispatch(event, payload, context),
     },

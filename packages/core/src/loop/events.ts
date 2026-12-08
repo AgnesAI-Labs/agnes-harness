@@ -29,6 +29,10 @@ const EVENTS: Record<LoopEventName, true> = {
   turn_end: true,
 }
 
+export type CoreLoopEventRegistry = LoopEventRegistryPort & {
+  hasHandlers?(event: LoopEventName): boolean
+}
+
 export class LoopEventRegistry implements LoopEventRegistryPort {
   private readonly handlers = new Map<LoopEventName, Set<unknown>>()
   on<E extends LoopEventName>(event: E, handler: LoopEventHandler<E>): () => void {
@@ -43,6 +47,9 @@ export class LoopEventRegistry implements LoopEventRegistryPort {
     return () => {
       entries.delete(handler)
     }
+  }
+  hasHandlers(event: LoopEventName): boolean {
+    return !!this.handlers.get(event)?.size
   }
   async dispatch<E extends LoopEventName>(
     event: E,

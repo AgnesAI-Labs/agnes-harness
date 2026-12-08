@@ -42,10 +42,10 @@ function rejected(): never {
 
 /** One adapter per assembled session. Live state comes from that session, never a shared default. */
 export class SessionHookPort implements HookPort {
-  private discovered: ResourceDiscovery = { resources: [], contributions: [] }
+  private discovered?: ResourceDiscovery | undefined
 
   resources(): ResourceDiscovery['resources'] {
-    return structuredClone(this.discovered.resources)
+    return structuredClone(this.discovered?.resources ?? [])
   }
 
   private turnSnapshot: HookSnapshot | undefined
@@ -62,6 +62,7 @@ export class SessionHookPort implements HookPort {
   ) {}
 
   async sessionStart(p: { reason: 'new' | 'resume'; preset: string; cwd: string }): Promise<void> {
+    this.discovered = undefined
     await this.engine.dispatch('session_start', () => p, {
       ...this.inputs.context(),
       replayed: p.reason === 'resume',
@@ -96,7 +97,7 @@ export class SessionHookPort implements HookPort {
       })
     } finally {
       this.turnSnapshot = undefined
-      this.discovered = { resources: [], contributions: [] }
+      this.discovered = undefined
       this.contextResults = []
     }
   }
@@ -188,13 +189,13 @@ export class SessionHookPort implements HookPort {
     base: PromptSection[],
     refreshOnly = false,
   ): Promise<{ sections: PromptSection[]; additionalContext: string; untrustedContext: string }> {
+    const registrations = this.snapshot().entries('context')
     const results: CachedContextResult[] = structuredClone(
-      refreshOnly ? this.contextResults : this.discovered.contributions,
+      refreshOnly && registrations.length ? this.contextResults : (this.discovered?.contributions ?? []),
     )
     const refresh = new Set(
       results.filter((entry) => entry.result.refreshOnRequest).map((entry) => entry.hook),
     )
-    const registrations = this.snapshot().entries('context')
     const initial = applyContextResults(base, results)
     let sections = initial.sections
     let additionalContext = initial.additionalContext
@@ -382,6 +383,32 @@ export class SessionHookPort implements HookPort {
     )
     if (outcome.kind === 'rejected') rejected()
     return Object.keys(patch).length ? { patch } : {}
+  }
+
+  freezeContext() {
+    const discovery = this.discovered
+    const check = () => {
+      if (
+        this.hasRequestTransform() ||
+        this.discovered !== discovery ||
+        (this.inputs.discovery && !discovery)
+      )
+        throw new CoreError('E_BUDGET', 'resource discovery or hook context is not stable')
+    }
+    check()
+    return {
+      check,
+      context: async (base: PromptSection[]) => {
+        check()
+        return applyContextResults(base, discovery?.contributions ?? [])
+      },
+    }
+  }
+
+  hasRequestTransform(): boolean {
+    return (
+      this.snapshot().entries('before_request').length > 0 || this.snapshot().entries('context').length > 0
+    )
   }
 
   async beforeRequest(base: DeriveOutput, slot: string, attempt: number): Promise<DeriveOutput> {

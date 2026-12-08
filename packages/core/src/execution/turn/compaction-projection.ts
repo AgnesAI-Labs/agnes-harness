@@ -1,0 +1,445 @@
+import type { StructuredSummaryV1 } from '@agnes/core-common/context-pipeline'
+import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
+import { type OpStatePhase, withPhase } from '@agnes/core-common/step/op-state'
+import { CoreError } from '@agnes/core-common/types'
+import type { SurfaceNode } from '@agnes/core-ledger/project/surface'
+import type { RequestBody } from '@agnes/protocol'
+import type { ContextSummaryData } from '@agnes/protocol/gen/context-pipeline'
+import { attachmentSurface } from '../../request/attachment-surface.js'
+import { bindWire } from '../../request/context-send.js'
+import {
+  type DeriveInput,
+  deriveRequest,
+  HOOK_CONTEXT_PREFIX,
+  SKILL_LOADED_PREFIX,
+  TURN_TIME_PREFIX,
+} from '../../request/derive.js'
+import { experienceNotes, experienceStamp, messageText, stampChanged } from '../../request/experience.js'
+import { promptLanguage } from '../../request/note-language.js'
+import { projectionStamp, projectionSurfaceStamp } from '../../request/projected-primary.js'
+import { structuredBlocks } from '../../request/structured-history.js'
+import { toProviderRequest } from '../../request/to-provider.js'
+import { applyBeforeRequestPatches } from '../../request/transforms.js'
+import {
+  attemptProviderCount,
+  calibrationFingerprint,
+  calibrationRouteFingerprint,
+} from '../../step/calibrate.js'
+import { resolvedModelRecord } from '../../step/model-tools.js'
+import { identityContext, identityRequest, type SessionImpl } from '../../step/session.js'
+import { restoreToolArgumentRecovery, toolArgumentsDisabled } from '../../step/tool-argument-recovery.js'
+import { assembleRequestPrefix, resolveModel } from './inference.js'
+import { surfaceProducers } from './message-producers.js'
+import { progressCheckNote } from './progress-check.js'
+import { freezeRequestMedia, freezeRequestModel } from './request-freeze.js'
+import type { Issued, Planning } from './structured-compaction.js'
+import { restoreToolDisclosure } from './tool-disclosure.js'
+import { turnTimeNote } from './turn-limits.js'
+
+const budgetError = (why: string): never => {
+  throw new CoreError('E_BUDGET', why)
+}
+
+// Prefix assembly normally memoizes into the live turn and can append memory diagnostics.
+// Speculation may use its read path, but only the foreground may establish new ledger facts.
+export function readOnlyAssembly(s: SessionImpl): SessionImpl {
+  const refuse = () => budgetError('projection requires a foreground ledger write')
+  const log = new Proxy(s.d.log, {
+    get(target, key) {
+      if (key === 'append') return refuse
+      const value = Reflect.get(target, key, target)
+      return typeof value === 'function' ? value.bind(target) : value
+    },
+  })
+  const view = Object.create(s) as SessionImpl
+  Object.defineProperties(view, {
+    d: { value: { ...s.d, log } },
+    turn: { value: s.turn && { ...s.turn } },
+    append: { value: refuse },
+    transition: { value: refuse },
+    endTurn: { value: refuse },
+    diag: { value: refuse },
+  })
+  return view
+}
+
+export async function countStructuredWire(
+  s: SessionImpl,
+  p: Planning,
+  wire: RequestBody,
+  check?: () => void,
+  purpose: 'send' | 'baseline' = 'send',
+) {
+  const byteCap = resolvedModelRecord(s.d.provider, wire)?.inputLimits?.maxRequestBytes
+  if (byteCap !== undefined && purpose === 'send') {
+    if (Buffer.byteLength(JSON.stringify(wire)) > byteCap)
+      return budgetError('route request byte limit exceeded')
+    // CountResult authenticates tokens only. The adapter's final transport encoding can be larger.
+    return budgetError('route has no attested transport byte bound')
+  }
+  bindWire(wire, p.history, check)
+  const count = await attemptProviderCount(s, wire, 0, p.signal, false)
+  p.signal.throwIfAborted()
+  p.history.check()
+  if (count.kind !== 'counted' || count.count.tokens <= 0)
+    return budgetError('route has no authorized exact payload count')
+  return count.count
+}
+
+/** Freeze the same contribution, disclosure, media, runtime and note inputs used in primary assembly.
+ * deriveRequest runs note deduplication and tool pairing anew for each candidate surface. */
+export type PrimarySnapshot = {
+  input: DeriveInput
+  checkContext(): void
+  routeStamp: string
+  hydrated: Map<number, SurfaceNode>
+  output: number | undefined
+  experience: ReturnType<typeof experienceStamp>
+  routeOutput: number | undefined
+}
+function withoutAuxiliary({
+  auxiliaryVision: _auxiliary,
+  ...runtime
+}: NonNullable<SessionImpl['d']['requestMedia']>) {
+  return runtime
+}
+export function checkProjectionHooks(s: SessionImpl) {
+  const hooks = s.hooks
+  const hasHooks =
+    hooks.hasRequestTransform?.() ??
+    (hooks.beforeRequest !== identityRequest || hooks.context !== identityContext || !!hooks.refreshContext)
+  if (
+    s.d.operations.some((o) => o.slot === 'before-inference' || (o.contribute && o.replay !== 'safe')) ||
+    hasHooks ||
+    (s.turn?.preload === undefined && !!s.currentRuntimePromptPreloader()) ||
+    s.loopEvents.hasHandlers?.('before_model_request') !== false
+  )
+    budgetError('cannot preview an effectful primary request')
+}
+export function inferenceAssembly(s: SessionImpl, surface: readonly SurfaceNode[]) {
+  checkProjectionHooks(s)
+  const op = s.op()
+  if (!op) return budgetError('primary projection needs an active operation')
+  const next = op.phase.kind === 'compaction' ? (op.phase.resumeAfter as OpStatePhase) : op.phase
+  const state = structuredClone(
+    withPhase(
+      op,
+      next.kind === 'inference' ? next : { kind: 'inference', gen: { status: 'ready', attempt: 0 } },
+    ),
+  )
+  const view = readOnlyAssembly(s)
+  const hooks = s.hooks
+  const frozen = hooks.freezeContext?.()
+  if (!frozen && hooks.context !== identityContext) return budgetError('cannot freeze primary hook context')
+  const checkContext = () => {
+    if (s.hooks !== hooks) return budgetError('primary hooks changed')
+    frozen?.check()
+  }
+  Object.defineProperties(view, {
+    hooks: { value: { context: frozen?.context ?? identityContext, refreshContext: frozen?.context } },
+    op: { value: () => state },
+    surface: { value: () => surface },
+  })
+  const { decisions: _decisions, ...ctx } = view.operationContext()
+  // Contributions receive a snapshot of the same visible conversation. A contribution
+  // needing another live session capability must wait for foreground inference.
+  const snapshot = new Proxy({} as SessionImpl, {
+    get(_target, key) {
+      if (key === 'op') return () => structuredClone(state)
+      if (key === 'surface')
+        return () =>
+          structuredClone(surface).map((node) =>
+            node.seq !== Number.MAX_SAFE_INTEGER
+              ? node
+              : new Proxy(node, {
+                  get(target, property) {
+                    if (property === 'kind' || property === 'pinned' || property === 'masked')
+                      return target[property]
+                    return budgetError('contribution needs the uncommitted replacement event')
+                  },
+                }),
+          )
+      if (key === 'key' || key === 'lane') return view[key]
+      return budgetError('operation contribution requires live session state')
+    },
+    set: () => budgetError('operation contribution requires a session write'),
+  })
+  return {
+    view,
+    checkContext,
+    ctx: { ...ctx, preset: structuredClone(ctx.preset), state, session: snapshot },
+  }
+}
+
+export async function freezePrimary(
+  s: SessionImpl,
+  p: Planning,
+  candidate: readonly SurfaceNode[],
+): Promise<PrimarySnapshot> {
+  const t = s.turn!
+  const op = s.op()!
+  if (!t || !op) return budgetError('cannot freeze an effectful primary assembly')
+  await restoreToolDisclosure(s)
+  await restoreToolArgumentRecovery(s)
+  const { view, ctx, checkContext } = inferenceAssembly(s, candidate)
+  const thinking = s.preset.model.thinking.primary
+  const model = { ...ctx.model, ...(thinking === undefined ? {} : { thinking }) }
+  const routeStamp = calibrationRouteFingerprint(s, model)
+  const { inlineImageModel, contract, modelInput } = freezeRequestModel(s, model)
+  const prefix = await assembleRequestPrefix(
+    view,
+    {
+      ...ctx,
+      model,
+      disclosed: ctx.disclosed.filter((name) => !toolArgumentsDisabled(s, name)),
+    },
+    op.meta.triggerSeq,
+  )
+  if (prefix.untrustedContext) return budgetError('new untrusted hook data needs a committed surface')
+  const { surface, imageIndices } = await attachmentSurface(s, p.surface)
+  const runtime = s.d.requestMedia
+  if (
+    runtime?.auxiliaryVision &&
+    !modelInput.includes('image') &&
+    surface.some(
+      (n) =>
+        n.kind === 'tool_result' &&
+        (n.event.data as { content?: { type: string }[] }).content?.some((b) => b.type === 'resource_link'),
+    )
+  )
+    return budgetError('auxiliary vision requires separate admission')
+  const media = runtime
+    ? await freezeRequestMedia(
+        view,
+        withoutAuxiliary(runtime),
+        ctx.state,
+        t,
+        op.step + 1,
+        ctx.state.phase.kind === 'inference' ? ctx.state.phase.gen.attempt : 0,
+        surface,
+        modelInput,
+      )
+    : undefined
+  if (media && 'phase' in media) return budgetError('request media unavailable')
+  const trigger = p.history.rows.get(op.meta.triggerSeq)?.event.data as { content?: unknown } | undefined
+  const language = promptLanguage(messageText(trigger?.content))
+  const time = turnTimeNote(s, t, language)
+  const progress = await progressCheckNote(view, t, ctx.state, language)
+  const experience = experienceStamp(s)
+  const { preloaded, memoryRevision } = prefix
+  const input: DeriveInput = {
+    kind: 'turn',
+    history: p.history,
+    surface,
+    merged: structuredClone(prefix.merged),
+    disclosed: [...prefix.disclosed],
+    model,
+    contract,
+    nonce: t.nonce,
+    envelopeCache: s.envelopeCache,
+    envelopeNonceFor: (seq) => s.envelopeNonceFor(seq),
+    inlineImages: {
+      model: inlineImageModel,
+      selectedImageIndices: imageIndices,
+      canRead: !!runtime && prefix.disclosed.some((d) => d.name === 'read'),
+    },
+    toolCalls: p.budget!.calls,
+    producers: await surfaceProducers(s, surface),
+    ...(memoryRevision === undefined ? {} : { memoryRevision }),
+    ...(s.d.systemPrompt ? { systemPrompt: s.d.systemPrompt } : {}),
+    ...(media?.requestMedia ? { media: media.requestMedia, mediaSessionKey: s.key } : {}),
+    ...(time ? { requestNotes: [{ prefix: TURN_TIME_PREFIX, text: time }] } : {}),
+    notes: [
+      { prefix: HOOK_CONTEXT_PREFIX, text: prefix.additionalContext, dedup: { kind: 'latest' } },
+      ...(progress ? [progress] : []),
+      ...(preloaded
+        ? [
+            {
+              prefix: SKILL_LOADED_PREFIX,
+              text: preloaded.key + '\n' + preloaded.note,
+              dedup: { kind: 'present' as const, key: preloaded.key },
+            },
+          ]
+        : []),
+    ],
+  }
+  return {
+    input,
+    checkContext,
+    routeStamp,
+    experience,
+    hydrated: new Map(surface.map((n) => [n.seq, n])),
+    output: s.preset.model.maxTokens,
+    routeOutput: inlineImageModel?.maxTokens,
+  }
+}
+
+export async function primaryProjection(
+  s: SessionImpl,
+  p: Planning,
+  surface: readonly SurfaceNode[],
+  replacement?: StructuredSummaryV1,
+  purpose: 'send' | 'baseline' = 'send',
+) {
+  p.primary ??= await freezePrimary(s, p, p.surface)
+  const frozen =
+    replacement && s.d.operations.some((o) => o.contribute) ? await freezePrimary(s, p, surface) : p.primary
+  const nodes = surface.map((n) => frozen.hydrated.get(n.seq) ?? n)
+  const kept = new Set(nodes.map((n) => n.seq))
+  if (
+    replacement &&
+    p.surface.some(
+      (n) =>
+        !kept.has(n.seq) &&
+        (n.event.data as { content?: { attachment?: unknown; type: string }[] }).content?.some(
+          (b) => b.attachment || b.type === 'resource_link',
+        ),
+    )
+  )
+    return budgetError('cut could change media selection')
+  let history = p.history
+  if (replacement) {
+    const node = nodes.find((n) => n.seq === Number.MAX_SAFE_INTEGER)!
+    const origin = {
+      session: s.key,
+      incarnation: history.incarnation,
+      lane: s.lane,
+      seq: node.seq,
+      eventId: node.event.id,
+    }
+    const companion = {
+      ticketId: 'projection',
+      replaceEventId: node.event.id,
+      summary: replacement as unknown as ContextSummaryData['summary'],
+    }
+    history = {
+      ...history,
+      rows: new Map(history.rows).set(node.seq, { origin, event: node.event, structured: true }),
+      summaries: new Map(history.summaries).set(node.seq, companion),
+    }
+  }
+  const experience = await experienceNotes(s, nodes, frozen.experience)
+  if (stampChanged(frozen.experience, s)) return budgetError('primary experience changed during projection')
+  let derived = deriveRequest({
+    ...frozen.input,
+    history,
+    surface: nodes,
+    notes: [...(frozen.input.notes ?? []), ...experience],
+    envelopeCache: replacement ? new Map(frozen.input.envelopeCache) : frozen.input.envelopeCache,
+    envelopeNonceFor: (seq) =>
+      seq === Number.MAX_SAFE_INTEGER ? frozen.input.nonce : frozen.input.envelopeNonceFor(seq),
+  })
+  if (frozen.output !== undefined)
+    derived = applyBeforeRequestPatches(derived, [
+      { ext: 'core:primary', patch: { maxTokens: frozen.output } },
+    ])
+  const boundary = nodes.findLast((n) => n.masked)?.masked?.end
+  const wire = toProviderRequest(derived.request, {
+    sessionKey: s.key,
+    derivedHash: derived.header.derived_hash,
+    compactionBoundary: boundary,
+  })
+  const output = wire.sampling?.maxTokens ?? frozen.routeOutput
+  if (!output) return budgetError('route has no effective primary output bound')
+  const check = () => {
+    checkProjectionHooks(s)
+    frozen.checkContext()
+    if (calibrationRouteFingerprint(s, wire) !== frozen.routeStamp)
+      return budgetError('primary route changed during projection')
+    p.history.check()
+  }
+  check()
+  const { tokens, modelSnapshot } = await countStructuredWire(s, p, wire, check, purpose)
+  check()
+  return {
+    tokens,
+    modelSnapshot,
+    stamp: projectionStamp(wire),
+    surfaceStamp: projectionSurfaceStamp(nodes, Number.MAX_SAFE_INTEGER),
+    output,
+    routeFingerprint: frozen.routeStamp,
+    check,
+    hash: calibrationFingerprint(s, wire),
+    room: p.room - Math.max(0, output - p.budget!.reserve),
+  }
+}
+
+// Only provider.count sees this authorized text-only probe. Framing for the whole request
+// stays in count.tokens; the separately attested block count uses the selected route's tokenizer.
+export async function countContent(
+  s: SessionImpl,
+  p: Planning,
+  slot: 'primary' | 'compaction',
+  content: { type: 'text'; text: string }[],
+) {
+  const target = resolveModel(s, slot)
+  const body = {
+    kind: slot === 'primary' ? ('inference' as const) : ('summary' as const),
+    slot,
+    ...target,
+    sessionKey: s.key,
+    contractId: (s.d.contractForModel?.(target) ?? s.d.contract).contract_id,
+    system: '',
+    tools: [],
+    messages: [{ role: 'assistant' as const, content }],
+  }
+  const wire = { ...body, derivedHash: sha256Hex(canonicalJson(body)) }
+  const reading = await countStructuredWire(s, p, wire, undefined, 'baseline')
+  const tokens = reading.contentTokens?.[slot === 'primary' ? 'input' : 'output']
+  if (!reading.modelSnapshot || tokens === undefined || !Number.isSafeInteger(tokens) || tokens < 1)
+    return budgetError('route has no attested text content count')
+  return {
+    tokens,
+    modelSnapshot: reading.modelSnapshot,
+    routeFingerprint: calibrationRouteFingerprint(s, wire),
+  }
+}
+
+export async function measureProjection(s: SessionImpl, issued: Issued, summary: StructuredSummaryV1) {
+  const { p, selected } = issued
+  const content = structuredBlocks(p.history, p.stamps.baseUpto, summary, s.turn!.nonce)
+  const visible = await countContent(s, p, 'primary', content)
+  if (visible.tokens > issued.visible)
+    throw new CoreError('E_BUDGET', 'visible summary budget exceeded', { cut: 'shorter' })
+  const before = await primaryProjection(s, p, p.surface, undefined, 'baseline')
+  const start = p.surface.findIndex((n) => selected.has(n.seq))
+  const first = p.surface[start]!
+  const placeholder: SurfaceNode = {
+    kind: 'summary',
+    pinned: false,
+    seq: Number.MAX_SAFE_INTEGER,
+    masked: {
+      start: issued.plan.ticket.range.startSeq,
+      end: issued.plan.ticket.range.endSeq,
+      sourceEventSeqs: [...selected],
+    },
+    event: {
+      ...first.event,
+      seq: Number.MAX_SAFE_INTEGER,
+      type: 'assistant/message',
+      origin: 'system',
+      trust: 'trusted',
+      data: { content: [{ type: 'text', text: summary.modelBlock.text }], stopReason: 'end_turn' },
+    },
+  }
+  const after = await primaryProjection(
+    s,
+    p,
+    [
+      ...p.surface.slice(0, start),
+      placeholder,
+      ...p.surface.slice(start).filter((n) => !selected.has(n.seq)),
+    ],
+    summary,
+  )
+  if (after.tokens > after.room) return budgetError('primary budget exceeded')
+  if (visible.modelSnapshot !== before.modelSnapshot || before.modelSnapshot !== after.modelSnapshot)
+    return budgetError('primary token counts lack a common model snapshot')
+  if (after.tokens >= before.tokens)
+    throw new CoreError('E_BUDGET', 'replacement saves no primary tokens', { cut: 'longer' })
+  return {
+    ...after,
+    before: before.tokens,
+    modelSnapshot: visible.modelSnapshot,
+  }
+}

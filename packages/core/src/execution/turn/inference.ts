@@ -74,6 +74,7 @@ import {
 import { experienceCommitCheck } from '../../request/experience-dispatch.js'
 import { experienceForRequest } from '../../request/experience-room.js'
 import { promptLanguage, withNoteLanguage } from '../../request/note-language.js'
+import { verifyProjectedPrimary } from '../../request/projected-primary.js'
 import { toProviderRequest } from '../../request/to-provider.js'
 import {
   attemptProviderCount,
@@ -228,8 +229,9 @@ async function preloadRuntimeSection(
   triggerSeq: number,
 ): Promise<RuntimePromptPreload | undefined> {
   const preloader = s.currentRuntimePromptPreloader()
+  if (!preloader) return undefined
   const prompt = await currentPromptText(s, triggerSeq)
-  if (!preloader || !prompt) return undefined
+  if (!prompt) return undefined
   try {
     return await preloader({ sessionKey: s.key, prompt })
   } catch (error) {
@@ -238,6 +240,24 @@ async function preloadRuntimeSection(
       message: error instanceof Error ? error.message : String(error),
     })
     return undefined
+  }
+}
+
+const pendingPreloads = new WeakMap<TurnMemory, Promise<RuntimePromptPreload | undefined>>()
+
+export async function ensureRuntimePreload(s: SessionImpl, triggerSeq: number) {
+  const turn = s.turn!
+  if (turn.preload !== undefined) return turn.preload
+  let load = pendingPreloads.get(turn)
+  if (!load) {
+    load = preloadRuntimeSection(s, triggerSeq)
+    pendingPreloads.set(turn, load)
+  }
+  try {
+    turn.preload = structuredClone(await load) ?? null
+    return turn.preload
+  } finally {
+    if (pendingPreloads.get(turn) === load) pendingPreloads.delete(turn)
   }
 }
 
@@ -322,8 +342,7 @@ export async function assembleRequestPrefix(
   if (limits) contribs.push({ op: 'core:turn-limits', promptSections: [limits] })
   const merged = mergeContributions(contribs, t.snapshot)
   for (const conflict of merged.conflicts) await s.diag('contribute-conflict', conflict)
-  if (t.preload === undefined) t.preload = (await preloadRuntimeSection(s, triggerSeq)) ?? null
-  const preloaded = t.preload
+  const preloaded = await ensureRuntimePreload(s, triggerSeq)
   const catalogNames = new Set(catalog.map((tool) => tool.name))
   const permitted = new Set(layered ? ctx.disclosed.filter((name) => catalogNames.has(name)) : ctx.disclosed)
   merged.tools = merged.tools.filter((name) => permitted.has(name))
@@ -820,9 +839,18 @@ export async function admitInferenceRequest(
     await s.endTurn('aborted')
     return { phase: 'terminal', reason: 'aborted' }
   }
+  let check: (() => void) | undefined
+  try {
+    check = await verifyProjectedPrimary(s, wire, initial)
+  } catch (error) {
+    await releaseTreeReservation(s)
+    if (!(error instanceof CoreError && error.code === 'E_BUDGET')) throw error
+    await s.endTurn('budget')
+    return { phase: 'terminal', reason: 'budget' }
+  }
   admittedAssembly(initial, out)
   bindToolAvailability(initial, wire)
-  bindPreparedWire(wire, initial)
+  bindPreparedWire(wire, initial, check)
   return { output: out, wire, calibration: cal }
 }
 

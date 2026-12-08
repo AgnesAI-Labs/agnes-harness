@@ -5,7 +5,7 @@ import {
   type SurfaceNode,
 } from '@agnes/extension-api'
 import { lessonNotePlaceholder } from '@agnes/protocol'
-import { chooseCut } from './cut.js'
+import { activeOpening, chooseCut } from './cut.js'
 
 /** Engine-level prune and image offload. Triggers stay in Core. */
 export type CompactionQualityConfig = {
@@ -119,6 +119,39 @@ export function prepareCompaction(
   input: CompactionInput,
   config: CompactionQualityConfig = DEFAULT_COMPACTION_QUALITY,
 ): CompactionOutput | null {
+  // Legacy head/tail pruning has no source map. Only propose a no-model excerpt for
+  // closed turns with cheap, transient receipts; Core reconstructs its text from the ledger.
+  if (input.contextPipeline && input.contextPipeline.summary !== 'legacy') {
+    const cut = chooseCut(
+      input.beforeCompact.getSurface(),
+      input.budget.keepRecentTokens,
+      true,
+      activeOpening(input.conversation),
+    )
+    if (!cut) return null
+    const start = input.conversation.findIndex((n) => n.seq === cut.summarizeRange[0])
+    const end = input.conversation.findIndex((n) => n.seq === cut.summarizeRange[1])
+    const selected = input.conversation.slice(start, end + 1)
+    if (
+      selected.some(
+        (n) =>
+          n.kind === 'summary' ||
+          (n.kind === 'assistant' && (n.data as { content?: unknown[] })?.content?.length),
+      )
+    )
+      return null
+    const receipts = selected.filter((n) => n.kind === 'tool_result')
+    if (
+      !receipts.length ||
+      !receipts.every((n) => {
+        const policy = (n.data as { resultPolicy?: { volatility?: string; rereadCost?: string } })
+          ?.resultPolicy
+        return n.tokensEstimate > 0 && policy?.volatility === 'transient' && policy.rereadCost === 'cheap'
+      })
+    )
+      return null
+    return { kind: 'replacement', mode: 'elision', range: cut.summarizeRange, text: '[1]' }
+  }
   const surface: SurfaceNode[] = input.conversation.map((node) => ({
     seq: node.seq,
     type:

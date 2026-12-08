@@ -73,7 +73,6 @@ import type {
   Logger,
   LoopContext,
   LoopDriver,
-  LoopEventRegistryPort,
   LoopFactory,
   LoopSelection,
   LoopStepOutcome,
@@ -128,7 +127,7 @@ import type { CoreDiagName, SessionOptions } from '../kernel.js'
 import { Listeners } from '../listeners.js'
 import { LoopChildren } from '../loop/children.js'
 import { SessionControls } from '../loop/controls.js'
-import { LoopEventRegistry } from '../loop/events.js'
+import { type CoreLoopEventRegistry, LoopEventRegistry } from '../loop/events.js'
 import { drivenOutcome, isAdmissionEnding, publicOutcome, shouldStopLoop } from '../loop/outcome.js'
 import { createLoopContext, disposeLoopContext } from '../loop/ports.js'
 import { settleSideCalls } from '../loop/side-call-receipts.js'
@@ -359,6 +358,9 @@ export type HookPort = {
   refreshContext?(
     sections: PromptSection[],
   ): Promise<{ sections: PromptSection[]; additionalContext: string; untrustedContext: string }>
+  freezeContext?(): { context: HookPort['context']; check(): void }
+  /** Whether a projection can use the unchanged request without dispatching a hook. */
+  hasRequestTransform?(): boolean
   beforeRequest(out: DeriveOutput, slot: string, attempt: number): Promise<DeriveOutput>
   requestPatch?(payload: HookPayloadMap['before_request']): Promise<HookReturnMap['before_request']>
   beforeStep(p: {
@@ -381,11 +383,17 @@ export type HookPort = {
 export type BeforeCompactHookSelection =
   | Readonly<{ kind: 'unhandled' }>
   | Readonly<{ kind: 'handled'; plan: HookReturnMap['before_compact'] }>
+export const identityRequest: HookPort['beforeRequest'] = async (out) => out
+export const identityContext: HookPort['context'] = async (sections) => ({
+  sections,
+  additionalContext: '',
+  untrustedContext: '',
+})
 export const noopHooks: HookPort = {
   toolCall: async () => ({ allow: true }),
   turnStopping: async () => ({ action: 'stop' }),
-  context: async (s) => ({ sections: s, additionalContext: '', untrustedContext: '' }),
-  beforeRequest: async (o) => o,
+  context: identityContext,
+  beforeRequest: identityRequest,
   beforeStep: async () => ({}),
 }
 
@@ -441,7 +449,7 @@ export interface SessionDeps
   loopChildren?: import('@agnes/extension-api').ChildAgentSessionService
   toolRuntimes?: ToolRuntimeRegistryPort
   toolPolicies?: ToolPolicyRegistryPort
-  loopEvents?: LoopEventRegistryPort
+  loopEvents?: CoreLoopEventRegistry
   log: SessionLogImpl
   tracker: StateTracker
   surface: SurfaceCache
@@ -1006,7 +1014,7 @@ export class SessionImpl {
   }
 
   readonly inferenceFailureSettlements = new Map<string, InferenceFailureSettlement>()
-  readonly loopEvents: LoopEventRegistryPort
+  readonly loopEvents: CoreLoopEventRegistry
   private readonly toolRuntimes: ToolRuntimeRegistryPort
   private readonly toolPolicies: ToolPolicyRegistryPort
   private readonly runtimeInstances: Array<{

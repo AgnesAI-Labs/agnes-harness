@@ -1,5 +1,5 @@
 import { type Context, Service } from '@agnes/cordis'
-import { defaultToolRuntimeProvider, LoopEventRegistry } from '@agnes/core'
+import { type CoreLoopEventRegistry, defaultToolRuntimeProvider, LoopEventRegistry } from '@agnes/core'
 import type {
   LoopEventContext,
   LoopEventHandler,
@@ -22,7 +22,7 @@ import type { RowOriginLookup } from '@agnes/plugin-runtime/host'
 
 declare module '@agnes/cordis' {
   interface Context {
-    loopEvents: LoopEventRegistryPort
+    loopEvents: CoreLoopEventRegistry
   }
 }
 
@@ -120,6 +120,9 @@ export class LoopEventsService extends Service implements LoopEventRegistryPort 
   private readonly registry = new LoopEventRegistry()
   constructor(ctx: Context) {
     super(ctx, 'loopEvents')
+  }
+  hasHandlers(event: LoopEventName) {
+    return this.registry.hasHandlers(event)
   }
   on<E extends LoopEventName>(event: E, handler: LoopEventHandler<E>) {
     return this.ctx.effect(() => this.registry.on(event, handler))

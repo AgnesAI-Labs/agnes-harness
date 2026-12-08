@@ -31,7 +31,6 @@ import type {
   ChildAgentSessionService,
   HookContext,
   Logger,
-  LoopEventRegistryPort,
   LoopFactory,
   LoopRegistryPort,
   LoopSelection,
@@ -56,7 +55,7 @@ import {
   openContextTracked,
 } from './context-session-open.js'
 import { type DispatchContext, HookEngine } from './hooks/engine.js'
-import { LoopEventRegistry } from './loop/events.js'
+import { type CoreLoopEventRegistry, LoopEventRegistry } from './loop/events.js'
 import { hookSideCallFactory } from './loop/scoped-side-call.js'
 import { bindRefinement, captureRefinement } from './refinement/capture.js'
 import type { RefinementDeps } from './refinement/scheduler.js'
@@ -90,7 +89,7 @@ export type KernelOptions = {
   loopChildren?: (parent: ChildAgentParentScope) => ChildAgentSessionService
   toolRuntimes?: ToolRuntimeRegistryPort
   toolPolicies?: ToolPolicyRegistryPort
-  loopEvents?: LoopEventRegistryPort
+  loopEvents?: CoreLoopEventRegistry
   loops?: LoopRegistryPort
   loop?: LoopSelection
   storage: StorageAdapter
@@ -312,7 +311,7 @@ export class Kernel {
   static readonly contextHistory = Object.freeze({ authEpoch, readContextPrefix })
   readonly toolRuntimes: ToolRuntimeRegistryPort
   readonly toolPolicies: ToolPolicyRegistryPort
-  readonly loopEvents: LoopEventRegistryPort
+  readonly loopEvents: CoreLoopEventRegistry
   readonly loops: LoopRegistryPort
   readonly tools = new ToolRegistry()
   readonly sessions = new Map<SessionKey, SessionImpl>()

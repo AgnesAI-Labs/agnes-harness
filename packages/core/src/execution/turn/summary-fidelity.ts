@@ -1,0 +1,549 @@
+import type { SourceBlock, StructuredSummaryV1 } from '@agnes/core-common/context-pipeline'
+import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
+import { CoreError } from '@agnes/core-common/types'
+import type { ContextToolRetention } from '@agnes/core-ledger'
+import { isNestedCall, type SurfaceNode } from '@agnes/core-ledger/project/surface'
+import type { DecisionSnapshot } from '@agnes/extension-api'
+import { DEFAULT_JSON_DATA_MAX_BYTES, type UserMessage } from '@agnes/protocol'
+import { hasTrustedToolCallProvenance } from '../../registry/tool-policy.js'
+import type { ContextHistory } from '../../request/context-history.js'
+import { promptLanguage } from '../../request/note-language.js'
+import { originalBlockBytes } from '../../request/structured-history.js'
+import { classifySource } from './summary-origin.js'
+
+export { sourceParts } from './summary-origin.js'
+
+import type { Issued, Planning } from './structured-compaction.js'
+
+const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
+const invalid = (reason: string): never => {
+  throw new CoreError('E_ENVELOPE', reason)
+}
+
+function original(history: ContextHistory, b: SourceBlock) {
+  const row = history.rows.get(b.origin.seq)
+  const content = (row?.event.data as { content?: { type: string; text?: string }[] } | undefined)?.content
+  const value = content?.[b.block]
+  if (value?.type !== 'text' || typeof value.text !== 'string') return invalid('missing original text')
+  const bytes = originalBlockBytes(value as { text: string })
+  const slice = bytes.subarray(...b.bytes)
+  if (b.bytes[1] > bytes.length || sha256Hex(slice) !== b.spanSha) return invalid('source span changed')
+  return decoder.decode(slice)
+}
+
+function requestedLanguage(text: string, excluded: Set<string>) {
+  const directives =
+    /(?:使用|用|以)\s*((?:简体)?中文|英语|英文|[\p{Script=Han}]{1,6}(?:语|文))(?:回答|写|总结|回复|生成|输出)|\b(?:summari[sz]e|write|respond|answer|reply) in ((?:simplified )?Chinese|English|French|German|Japanese|Korean|Spanish|Portuguese|Russian|Arabic|Italian|Hindi|Thai)\b/giu
+  for (const match of [...text.matchAll(directives)].reverse()) {
+    const name = match[1] ?? match[2]!
+    const language = /^(?:英语|英文|English)$/iu.test(name)
+      ? 'en'
+      : /^(?:(?:简体)?中文|(?:simplified )?Chinese)$/iu.test(name)
+        ? 'zh'
+        : 'unsupported'
+    // The negation must govern this response verb. "Do not forget to answer" negates
+    // forgetting, while "do not answer" negates the language directive itself.
+    const before = text.slice(0, match.index)
+    if (/(?:不要|请勿|禁止|不得|别|不|不能|\b(?:never|not|avoid|don't))\s*$/iu.test(before)) {
+      excluded.add(language)
+      continue
+    }
+    if (language === 'unsupported') invalid('no localized summary renderer for the requested language')
+    if (!excluded.has(language)) return language as 'en' | 'zh'
+  }
+}
+
+export function summaryLanguage(
+  history: ContextHistory,
+  blocks: SourceBlock[],
+  instructions?: string,
+): 'en' | 'zh' {
+  const excluded = new Set<string>()
+  let explicit = requestedLanguage(instructions ?? '', excluded)
+  let inferred: string | undefined
+  for (const b of blocks.toReversed()) {
+    if (b.purpose !== 'owner-task') continue
+    const text = original(history, b)
+    if (!text.trim()) continue
+    explicit ??= requestedLanguage(text, excluded)
+    inferred ??= promptLanguage(text) ?? 'unsupported'
+  }
+  if (explicit) return explicit
+  if (inferred === 'Chinese' && !excluded.has('zh')) return 'zh'
+  if (inferred === 'English' && !excluded.has('en')) return 'en'
+  const locale = blocks.filter((b) => b.purpose === 'owner-task').at(-1)
+  const pin =
+    locale && (history.rows.get(locale.origin.seq)?.event.data as UserMessage | undefined)?.titleLocale
+  if (pin === 'zh-CN' && !excluded.has('zh')) return 'zh'
+  if (pin === 'en' && !excluded.has('en')) return 'en'
+  return invalid('no localized summary renderer for this language')
+}
+
+type Statement = { text: string; source: number }
+
+// Separate owner sentences at their original byte offsets so a correction within one
+// ledger content block can point to a different source. Separators stay in the quoted span.
+export function* sourceSpans(text: string, bytes: Uint8Array, purpose: SourceBlock['purpose']) {
+  let offset = 0
+  const parts =
+    purpose === 'owner-task'
+      ? text.matchAll(/[\s\S]+?(?:(?:[。！？]|[.!?](?=\s))[ \t]*(?:\r?\n)?|\n|$)/gu)
+      : [[text]]
+  for (const [part] of parts) {
+    if (!part) continue
+    const lo = offset
+    offset += Buffer.byteLength(part)
+    yield { bytes: [lo, offset] as const, spanSha: sha256Hex(bytes.subarray(lo, offset)) }
+  }
+}
+
+// Only a currently effective declaration with a matching subject, field and comparable value
+// can be superseded. An unresolved correction leaves its original quote and a coverage gap.
+type Declaration = Statement & { field: string; value: string; unit: string }
+const lexicalValue = (s: string) =>
+  s
+    .trim()
+    .replace(/[。.]+$/u, '')
+    .trim()
+const normalizedField = (s: string) =>
+  s
+    .trim()
+    .replace(/^(?:the )?(limit|power|budget|deadline|approved sample size)(?=\s|$)/iu, (_, field: string) =>
+      field.toLowerCase(),
+    )
+function comparable(value: string) {
+  const number = /^(-?\d+(?:\.\d+)?)\s*([^\d\s.,。，]+)?$/u.exec(lexicalValue(value))
+  if (number) return { value: number[1]!, unit: number[2] ?? '' }
+  const id = /^([a-z][a-z\d]*)-([a-z\d]+)$/iu.exec(lexicalValue(value))
+  if (id) return { value: id[2]!, unit: id[1]! + '-' }
+}
+function correction(statement: Statement, active: Map<string, Declaration | null>) {
+  const text = statement.text
+  const explicit =
+    /(?:\bcorrection\b|\bchange\b.*\bfrom\b|supersedes\b|更正|复议后|替代|取代|替换|撤销|改为)/iu.test(text)
+  const negative = /(?:勿|莫|不|禁止|未|并非|\b(?:never|not|no|avoid|don't)\b)/iu.test(text)
+  if (negative) return explicit ? null : undefined
+  const change =
+    /^(?:correction|更正)\s*[:：]\s*([^：:=\n]+?)\s*[:：=]\s*(.+?)\s*(?:->|→|改为)\s*(.+)$/iu.exec(text) ??
+    /^(?:correction\s*:\s*)?change\s+(.+?)\s+from\s+(.+?)\s+to\s+(.+)$/iu.exec(text) ??
+    /^(?:更正[：:]\s*)?(.+?)(?:由|从)(.+?)(?:改为|更正为)(.+)$/u.exec(text)
+  const quantity = /^(?:复议后|更正后)(?:的)?(?:唯一有效)?(.+?)(?:定为|为)\s*(\d+.*)$/u.exec(text)
+  const draft = /^(.*?)签批\s*([\w]+-[\w]+)\s*(?:替代|取代)初稿[。.]?$/u.exec(text)
+  const check = /^(.*?)签署记录启用\s*([\w]+-[\w]+)[，,]并撤销前次校验点[。.]?$/u.exec(text)
+  const decl = /^(?:最早的|原定的|此前的)?(.+?)(?:\s*[:：=]\s*|\s+(?:is|was)\s+|定为|为)(.+)$/iu.exec(text)
+  const oldDraft = /^(.*?)(?:提案|草案|初稿)(?:采用|选用|使用)(?:路线)?\s*([\w]+-[\w]+)[。.]?$/u.exec(text)
+  const oldCheck = /^(.*?)(?:使用|采用|选用)\s*([\w]+-[\w]+)\s*(?:校验|检查)[。.]?$/u.exec(text)
+  const match = change ?? quantity ?? draft ?? check ?? (!explicit && (oldDraft ?? oldCheck ?? decl))
+  if (!match) {
+    if (explicit) active.clear()
+    return explicit ? null : undefined
+  }
+  const field =
+    normalizedField(match[1]!) + (draft || oldDraft ? '/draft' : check || oldCheck ? '/checkpoint' : '')
+  const next = comparable(change ? change[3]! : match[2]!)
+  if (!next) {
+    if (explicit) active.set(field, null)
+    return explicit ? null : undefined
+  }
+  const record = { ...statement, field, ...next }
+  if (!explicit) {
+    active.set(field, active.has(field) ? null : record)
+    return
+  }
+  const old = change && comparable(change[2]!)
+  const prior = active.get(field)
+  if (
+    !prior ||
+    prior.unit !== next.unit ||
+    prior.value === next.value ||
+    (change && (!old || old.unit !== prior.unit || old.value !== prior.value))
+  ) {
+    // A later ambiguous declaration makes even the former effective value uncertain.
+    active.set(field, null)
+    return null
+  }
+  active.set(field, record)
+  return prior.source
+}
+
+export function disposableReceipt(r?: ContextToolRetention) {
+  return (
+    !!r &&
+    r.spanComplete &&
+    r.captureComplete &&
+    r.viewComplete &&
+    r.decision !== 'unavailable' &&
+    (r.decision !== 'protected' || (r.stamp.evidence.length > 0 && r.archiveState === 'verified')) &&
+    r.stamp.policy.volatility === 'transient' &&
+    r.stamp.policy.rereadCost === 'cheap'
+  )
+}
+
+export function planningNodeData(node: SurfaceNode, planning?: Planning) {
+  const data = structuredClone(node.event.data)
+  if (!planning || node.kind !== 'tool_result' || !data || typeof data !== 'object' || Array.isArray(data))
+    return data
+  const record = planning.retained.get(node.seq)
+  // A tool-supplied field is never authority for a cheap cut.
+  delete data.resultPolicy
+  if (disposableReceipt(record)) data.resultPolicy = { volatility: 'transient', rereadCost: 'cheap' }
+  return data
+}
+
+function protectedQuotes(issued: Issued, gaps: Set<string>) {
+  const quotes: StructuredSummaryV1['coreQuotes'][number][] = []
+  const earlier = new Map<string, Declaration | null>()
+  for (const b of issued.blocks) {
+    if (b.purpose === 'owner-task') {
+      const text = original(issued.p.history, b)
+      const statement = { text: text.trim(), source: b.id }
+      const supersedes = correction(statement, earlier)
+      if (supersedes === null) gaps.add('unresolved-owner-correction')
+      quotes.push({
+        source: b.id,
+        bytes: b.bytes,
+        reason:
+          supersedes || /(?:不得|禁止|不可|must not|never|do not)/iu.test(text)
+            ? 'owner-constraint'
+            : 'owner-task',
+        ...(supersedes == null ? {} : { supersedes }),
+      })
+      continue
+    }
+    if (
+      b.role === 'user' &&
+      b.purpose === 'material' &&
+      classifySource(issued.p.history.rows.get(b.origin.seq)!.event, b.block) === 'mixed'
+    ) {
+      quotes.push({ source: b.id, bytes: b.bytes, reason: 'protected-evidence' })
+      continue
+    }
+    if (b.role !== 'tool') continue
+    const record = issued.p.retained.get(b.origin.seq)
+    const receipt = issued.p.history.rows.get(b.origin.seq)!.event.data as { isError?: boolean }
+    const preserve =
+      receipt.isError ||
+      !record ||
+      !record.spanComplete ||
+      !record.captureComplete ||
+      !record.viewComplete ||
+      record.decision === 'unavailable' ||
+      record.stamp.policy.rereadCost === 'unavailable' ||
+      (record.decision === 'protected' &&
+        (!record.stamp.evidence.length || record.archiveState !== 'verified'))
+    if (record && (!record.spanComplete || !record.captureComplete || !record.viewComplete))
+      gaps.add('partial-tool-evidence')
+    if (preserve) quotes.push({ source: b.id, bytes: b.bytes, reason: 'protected-evidence' })
+    else
+      for (const bytes of issued.protectedSpans.get(b.id) ?? [])
+        quotes.push({ source: b.id, bytes, reason: 'protected-evidence' })
+  }
+  return quotes
+}
+
+export function receiptApprovals(p: Planning, blocks: readonly SourceBlock[], selected: ReadonlySet<number>) {
+  const approvals = new Map<number, NonNullable<ReturnType<Planning['physical']['eventApproval']>>>()
+  const byBlock = new Map<string, SourceBlock[]>()
+  for (const b of blocks) {
+    if (b.role !== 'tool') continue
+    const key = b.origin.seq + '/' + b.block
+    const spans = byBlock.get(key) ?? []
+    spans.push(b)
+    byBlock.set(key, spans)
+  }
+  const receiptSeqs = new Set(blocks.filter((b) => b.role === 'tool').map((b) => b.origin.seq))
+  const protectedSpans = new Map<number, (readonly [number, number])[]>()
+  for (const seq of selected) {
+    const row = p.history.rows.get(seq)
+    if (row?.event.type !== 'tool/result') continue
+    if (!receiptSeqs.has(seq)) invalid('receipt has no bindable physical text')
+    const approval = p.physical.eventApproval(row.origin)
+    if (row.structured && !approval) invalid('receipt has no physical approval')
+    if (approval) approvals.set(seq, approval)
+    const record = p.retained.get(seq)
+    if (!record) continue
+    const content = (row.event.data as { content: { type: string; text?: string }[] }).content
+    if (content.some((b) => b.type !== 'text') && record.decision === 'protected')
+      invalid('protected non-text tool receipt')
+    const approved = new Map<string, number>()
+    for (const evidence of approval?.evidence ?? []) {
+      if (evidence.artifact) continue
+      const key = canonicalJson([evidence.block, evidence.byteBounds, evidence.spanSha])
+      approved.set(key, (approved.get(key) ?? 0) + 1)
+    }
+    const declarations = new Set<string>()
+    for (const span of record.stamp.evidence) {
+      const key = canonicalJson([span.block, span.bytes, span.spanSha])
+      const block = content[span.block]
+      const [lo, hi] = span.bytes
+      const matches = byBlock.get(seq + '/' + span.block)?.filter((b) => lo >= b.bytes[0] && hi <= b.bytes[1])
+      const b = matches?.length === 1 ? matches[0] : undefined
+      if (
+        !b ||
+        block?.type !== 'text' ||
+        typeof block.text !== 'string' ||
+        hi <= lo ||
+        declarations.has(key) ||
+        approved.get(key) !== 1 ||
+        sha256Hex(originalBlockBytes(block as { text: string }).subarray(lo, hi)) !== span.spanSha
+      )
+        return invalid('unmapped protected tool evidence')
+      declarations.add(key)
+      const spans = protectedSpans.get(b.id) ?? []
+      spans.push(span.bytes)
+      protectedSpans.set(b.id, spans)
+    }
+  }
+  return { approvals, protectedSpans }
+}
+
+function ledgerEffects({ p, blocks, expanded, approvals }: Issued) {
+  const effects: StructuredSummaryV1['effects'][number][] = []
+  const settlements = new Map<string, { seq: number; outcome: string }>()
+  const sources = new Map<string, SourceBlock>()
+  const effectKey = (session: string, incarnation: string, id: string) =>
+    canonicalJson([session, incarnation, id])
+  const legacyByCall = new Map<number, SourceBlock>()
+  const legacyConsumed = new Set<number>()
+  const calls = new Set<number>()
+  let owner: number | undefined
+  for (const { event } of p.history.rows.values()) {
+    if (event.type === 'assistant/message') owner = event.seq
+    if (event.type === 'tool/call' && owner !== undefined && expanded.has(owner) && !isNestedCall(event.data))
+      calls.add(event.seq)
+  }
+  for (const b of blocks) {
+    if (b.role !== 'tool') continue
+    const approval = approvals.get(b.origin.seq)
+    if (approval) {
+      const key = effectKey(b.origin.session, b.origin.incarnation, approval.effectId)
+      const prior = sources.get(key)
+      if (prior && prior.origin.seq !== b.origin.seq) invalid('ambiguous physical tool receipts')
+      sources.set(key, prior ?? b)
+    } else {
+      const row = p.history.rows.get(b.origin.seq)!
+      if (row.structured) continue
+      const refs = row.event.sourceEventSeqs
+      const callSeq = refs?.length === 1 ? refs[0] : undefined
+      const call = callSeq === undefined ? undefined : p.history.rows.get(callSeq)
+      const toolUseId = (row.event.data as { toolUseId: string }).toolUseId
+      if (
+        !call ||
+        call.event.type !== 'tool/call' ||
+        !hasTrustedToolCallProvenance(call.event) ||
+        call.origin.session !== row.origin.session ||
+        call.origin.incarnation !== row.origin.incarnation ||
+        (call.event.data as { toolUseId: string }).toolUseId !== toolUseId
+      )
+        invalid('legacy receipt lacks a unique authorized physical call')
+      const previous = legacyByCall.get(call!.event.seq)
+      if (previous && previous.origin.seq !== row.event.seq) invalid('ambiguous legacy tool receipts')
+      legacyByCall.set(call!.event.seq, previous ?? b)
+    }
+  }
+  // A tool can return normally without proving a business outcome. Only an explicit
+  // affirmative Core reconciliation for this physical effect can populate businessProofSeq.
+  const decisions = new Map<
+    string,
+    { d: DecisionSnapshot; seq: number; session: string; incarnation: string }
+  >()
+  const fenced = new Map<string, string>()
+  const businessProof = new Map<string, number>()
+  const intentByUse = new Map<string, string | null>()
+  for (const { event, origin } of p.history.rows.values()) {
+    if (event.origin !== 'system' || event.trust !== 'trusted') continue
+    if (event.type === 'effect/intent') {
+      const intent = event.data as { effectId: string; tool?: { toolUseId: string } }
+      if (intent.tool) {
+        const use = effectKey(origin.session, origin.incarnation, intent.tool.toolUseId)
+        intentByUse.set(
+          use,
+          intentByUse.has(use) ? null : effectKey(origin.session, origin.incarnation, intent.effectId),
+        )
+      }
+    }
+    if (event.type === 'decision/state') {
+      const d = event.data as DecisionSnapshot
+      if (
+        d.handle.sessionId === origin.session &&
+        d.request.owner === 'core/unknown-outcome' &&
+        d.request.sourcePackage === '@agnes/core'
+      )
+        decisions.set(canonicalJson([origin.incarnation, d.handle]), {
+          d,
+          seq: event.seq,
+          session: origin.session,
+          incarnation: origin.incarnation,
+        })
+    }
+    if (event.type === 'x/core/uncertain-effect-fence') {
+      const change = event.data as {
+        sessionKey?: string
+        kind?: string
+        entry?: { toolUseId: string; effectId: string }
+        toolUseId?: string
+        answer?: string
+      }
+      const physical = origin.session
+      if (change.sessionKey !== physical) continue
+      if (change.kind === 'pending' && change.entry)
+        fenced.set(
+          effectKey(physical, origin.incarnation, change.entry.toolUseId),
+          effectKey(physical, origin.incarnation, change.entry.effectId),
+        )
+      if (change.kind === 'human' && change.answer === 'happened' && change.toolUseId) {
+        const effectId = fenced.get(effectKey(physical, origin.incarnation, change.toolUseId))
+        if (effectId) businessProof.set(effectId, event.seq)
+      }
+    }
+    if (event.type !== 'effect/settled') continue
+    const data = event.data as { effectId: string; outcome: string }
+    settlements.set(effectKey(origin.session, origin.incarnation, data.effectId), {
+      seq: event.seq,
+      outcome: data.outcome,
+    })
+  }
+  for (const { event, origin } of p.history.rows.values()) {
+    if (event.type !== 'effect/intent' || event.origin !== 'system' || event.trust !== 'trusted') continue
+    const data = event.data as { effectId: string; argsSeq?: number; tool?: { toolUseId: string } }
+    if (!data.tool) continue
+    const key = effectKey(origin.session, origin.incarnation, data.effectId)
+    const legacy = data.argsSeq === undefined ? undefined : legacyByCall.get(data.argsSeq)
+    if (legacy) {
+      if (
+        legacyConsumed.has(data.argsSeq!) ||
+        legacy.origin.seq <= event.seq ||
+        legacy.origin.incarnation !== origin.incarnation ||
+        (p.history.rows.get(legacy.origin.seq)!.event.data as { toolUseId: string }).toolUseId !==
+          data.tool.toolUseId
+      )
+        invalid('ambiguous legacy effect')
+      legacyConsumed.add(data.argsSeq!)
+    }
+    const source = sources.get(key) ?? legacy
+    const call = data.argsSeq !== undefined && calls.delete(data.argsSeq)
+    if (!source) {
+      if (call) invalid('tool intent lacks a mappable receipt')
+      continue
+    }
+    const args = data.argsSeq === undefined ? undefined : p.history.rows.get(data.argsSeq)
+    if (
+      !call ||
+      !args ||
+      args.event.seq >= event.seq ||
+      args.origin.session !== origin.session ||
+      args.origin.incarnation !== origin.incarnation ||
+      !hasTrustedToolCallProvenance(args.event) ||
+      (args.event.data as { toolUseId: string }).toolUseId !== data.tool.toolUseId
+    )
+      invalid('receipt intent does not own a unique selected call')
+    sources.delete(key)
+    for (const { d, seq, session, incarnation } of decisions.values()) {
+      if (
+        session === origin.session &&
+        incarnation === origin.incarnation &&
+        seq > event.seq &&
+        d.request.operationId === data.tool.toolUseId &&
+        intentByUse.get(effectKey(session, incarnation, d.request.operationId)) === key &&
+        d.consumption &&
+        !d.invalidation &&
+        d.result?.reason === 'answered' &&
+        d.result.response.option.startsWith('allowed')
+      )
+        businessProof.set(key, seq)
+    }
+    const settlement = settlements.get(key)
+    if (settlement && settlement.seq <= event.seq) invalid('settlement precedes its physical intent')
+    const outcome = settlement?.outcome
+    effects.push({
+      effectId: data.effectId,
+      intentSeq: event.seq,
+      settlementSeq: settlement?.seq ?? null,
+      businessProofSeq: settlement ? (businessProof.get(key) ?? null) : null,
+      source: source.id,
+      executionOutcome: !settlement
+        ? 'pending'
+        : outcome === 'ok' || outcome === 'error' || outcome === 'aborted'
+          ? outcome
+          : 'unknown',
+    })
+  }
+  if (calls.size || sources.size) invalid('selected calls and receipts are incompletely accounted for')
+  if (legacyConsumed.size !== legacyByCall.size) invalid('legacy receipt has no unique physical intent')
+  return effects
+}
+
+export function summaryFacts(issued: Issued, text: string) {
+  const { p, blocks, plan } = issued
+  if (Buffer.byteLength(text) > DEFAULT_JSON_DATA_MAX_BYTES)
+    throw new CoreError('E_BUDGET', 'summary exceeds persistence budget')
+  const matches = [...text.matchAll(/\[([0-9]+)\]/g)]
+  const ids = issued.citable
+  const markers = [...new Set(matches.map((m) => Number(m[1])))]
+  {
+    const lang = promptLanguage(text)
+    const prose = text.replace(/`[^`\n]*`|\b[A-Z][A-Z0-9_-]*\b/gu, ' ')
+    const han = prose.match(/\p{Script=Han}/gu)?.length ?? 0
+    const words = prose.match(/\p{Script=Latin}+/gu)?.length ?? 0
+    if (
+      !text.trim() ||
+      !markers.length ||
+      matches.length > 32 ||
+      [...text.matchAll(/\[\s*[+-]?\d[^\]\n]*\]/gu)].some(([marker]) => !/^\[\d+\]$/.test(marker)) ||
+      matches.some((m) => !ids.has(Number(m[1])) || String(Number(m[1])) !== m[1]) ||
+      /\br1\.[0-9a-z]+\.\d+/i.test(text) ||
+      (plan.language === 'zh'
+        ? !han ||
+          han < words ||
+          (lang !== undefined && lang !== 'Chinese') ||
+          /^(?:#+\s*)?(?:goal|constraints|progress|key decisions|next steps|critical context|superseded decisions|unverified assumptions|gaps)\b/im.test(
+            text,
+          )
+        : han > words ||
+          !/\p{Script=Latin}/u.test(text) ||
+          (lang !== 'English' && !/^A\[\d+\]$/u.test(text)) ||
+          lang === 'Japanese' ||
+          lang === 'Korean')
+    )
+      invalid('summary violates source, language or visible text contract')
+  }
+  const gaps = new Set<string>()
+  if (issued.excerpt) gaps.add('deterministic-excerpt')
+  const claims = text
+    .replace(/([.!?。！？])([ \t]*(?:\[\d+\][ \t]*)+)/gu, '$2$1')
+    .split(/[\n。！？]+|[.!?](?:\s+|$)/u)
+  if (claims.some((line) => line.trim() && !/\[\d+\]/.test(line))) gaps.add('unmarked-model-text')
+  for (const seq of issued.expanded) {
+    if (p.history.summaries.get(seq)?.summary.coverage.status === 'partial') gaps.add('partial-prior-summary')
+    const data = p.history.rows.get(seq)?.event.data as {
+      content?: { type: string }[]
+      toolCalls?: unknown[]
+    }
+    if (data.content?.some((b) => b.type !== 'text') || data.toolCalls?.length) gaps.add('non-text-history')
+  }
+  const coreQuotes = protectedQuotes(issued, gaps)
+  const coverage = new Set([
+    ...markers,
+    ...coreQuotes
+      .filter((q) => {
+        const b = blocks[q.source - 1]!
+        return b.bytes[0] === q.bytes[0] && b.bytes[1] === q.bytes[1]
+      })
+      .map((q) => q.source),
+  ])
+  const omittedSources = blocks.filter((b) => !coverage.has(b.id)).map((b) => b.id)
+  return {
+    schema: 'agh.summary/1' as const,
+    language: plan.language,
+    rendererVersion: '1',
+    sourceBlocks: blocks,
+    coreQuotes,
+    effects: ledgerEffects(issued),
+    modelBlock: { text, markers, deps: p.history.deps },
+    coverage: {
+      status: omittedSources.length || gaps.size ? ('partial' as const) : ('complete-for-range' as const),
+      omittedSources,
+      gaps: [...gaps],
+    },
+  }
+}

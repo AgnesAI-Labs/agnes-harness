@@ -25,7 +25,7 @@ export const withNoteLanguage = (text: string, language?: string): string =>
  * `on`, `was`): a Latin-script prompt that uses them is taken as English.
  */
 const ENGLISH_WORDS = new Set(
-  'and are at be but by can do does for from has have how if into is it its make not of should that the their them then there these this to use were what when where which while why with you your'.split(
+  'and are at be but by can does for from has have how if into is it its make not of please should that the their them then there these this to were what when where which while why with you your'.split(
     ' ',
   ),
 )

@@ -306,6 +306,33 @@
       "properties": {
         "ticketId": { "type": "string", "pattern": "^.+:[1-9][0-9]*$" },
         "replaceEventId": { "type": "string", "minLength": 1 },
+        "primaryProjection": {
+          "description": "First-primary admission expected by the committing operation. Older companions require a fresh final-wire count.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "trigger",
+            "step",
+            "routeFingerprint",
+            "modelSnapshot",
+            "wireStamp",
+            "surfaceStamp",
+            "output",
+            "reserve",
+            "input"
+          ],
+          "properties": {
+            "trigger": { "type": "integer", "minimum": 1 },
+            "step": { "type": "integer", "minimum": 0 },
+            "routeFingerprint": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+            "modelSnapshot": { "type": "string", "minLength": 1, "maxLength": 256 },
+            "wireStamp": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+            "surfaceStamp": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+            "output": { "type": "integer", "minimum": 1 },
+            "reserve": { "type": "integer", "minimum": 0 },
+            "input": { "type": "integer", "minimum": 1 }
+          }
+        },
         "summary": { "$ref": "#/$defs/StructuredSummaryV1" }
       }
     },
