@@ -78,6 +78,8 @@
 | pm | seat_limit_policy（补题） | `2fca2d4b…` | 1058 | 1058 | pm 守则 + 技能 `seat-limit-policy` + 脚本 `verify_decisions.py` |
 | qa | router_matching（补题） | `02b71e79…` | 141 | 141 | c1 一句（指向技能）+ 技能 `regression-test-authoring` + 脚本 `check_test_change.py` |
 
+全部在 AGH 上限内（c1 ≤ 8192，常驻 ≤ 24000）。algo / pm / qa 的 B 来自补题，内容是针对那道题的窄技能，迁移到别的题的空间小；developer / ops 的 B 是通用守则 + 技能。
+
 **验收时这些技能和脚本实际用到了多少**（B 首跑 10 个 + B 重跑 8 个试验，按 AGH 事件流里的 `skill_read` 调用和执行过的脚本统计）：
 
 | role | 试验数 | 读过技能的试验 | 跑过脚本的试验 | 说明 |
@@ -89,8 +91,6 @@
 | qa | 4 | 2 | 2 | 两次都在 format_errors；testing_and_automation 两次都没读 |
 
 18 个试验里只有 6 个读过技能。技能靠模型自己决定是否去读，而这些技能的名字和描述都贴着 dev 题（如 `seat-limit-policy`、`external-key-error-mapping`），在新题上很少被认为相关；即使读了，内容里也有一节只对 dev 题成立的"工作区事实"。这是 B 迁移不到未见题的直接原因之一（见 6 节第 3 条）。
-
-全部在 AGH 上限内（c1 ≤ 8192，常驻 ≤ 24000）。algo / pm / qa 的 B 来自补题，内容是针对那道题的窄技能，迁移到别的题的空间小；developer / ops 的 B 是通用守则 + 技能。
 
 ### 3.3 泄露检查（TC-26-04）
 
