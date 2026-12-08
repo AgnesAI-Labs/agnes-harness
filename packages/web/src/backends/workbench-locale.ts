@@ -44,7 +44,7 @@ export const workbenchCatalog = {
       'The local credential is unavailable. Refresh the list or check A’s credential permissions.',
     saveConnect: 'Save and connect',
     cloudHelp:
-      'Select the AGH Key for a sandbox already enabled in LLMSG. Its address is retrieved automatically; this does not start a sandbox.',
+      'Select the AGH Key for a sandbox already enabled in LLMSG or Platform. Its address is retrieved automatically; this does not start a sandbox.',
   },
   'zh-CN': {
     brand: 'Agnes Harness',
@@ -89,7 +89,7 @@ export const workbenchCatalog = {
     refreshCredentials: '刷新凭证列表',
     credentialsUnavailable: '本地凭证不可用，请刷新列表或检查 A 的凭证权限。',
     saveConnect: '保存并连接',
-    cloudHelp: '选择已在 LLMSG 开通沙箱的 AGH Key，系统自动获取地址并连接，不会自动开机。',
+    cloudHelp: '选择已在 LLMSG 或 Platform 开通沙箱的 AGH Key，系统自动获取地址并连接，不会自动开机。',
   },
 }
 export type WorkbenchText = (key: keyof typeof workbenchCatalog.en) => string
