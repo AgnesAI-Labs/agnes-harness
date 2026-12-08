@@ -239,6 +239,8 @@ export type ToolContextDeps = {
   approval?: ToolContext['approval']
   cwd: string
   workspaceRoot: string
+  /** Host-resolved session owner for this call; omitted when unknown, never empty. */
+  principal?: string
   fullAccess?: boolean
   runtime: SeamRuntime
   preset: PresetView
@@ -362,6 +364,7 @@ export function buildToolContext(
       key: d.sessionKey,
       lane: d.lane,
       workspaceRoot: d.workspaceRoot,
+      ...(d.principal ? { principal: d.principal } : {}),
       fullAccess: d.fullAccess === true,
       turn: d.turn,
       step: d.step,

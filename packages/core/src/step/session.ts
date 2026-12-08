@@ -546,6 +546,8 @@ export interface SessionDeps
   /** Runs refinement plans and applies them between turns; omitted means refinement is unavailable. */
   refinement?: RefinementDeps
   agnesVersion?: string
+  /** Host-resolved session owner, asked per tool call; undefined when unknown (never empty). */
+  sessionPrincipal?: (sessionKey: string) => string | undefined
   /**
    * Shared across every session the owning Kernel assembles; `@agnes/core`'s own checks are always
    * registered against it (see `Kernel`'s constructor). Not read anywhere in this file yet: wiring

@@ -1,15 +1,19 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { attend, HookEngine, type SessionImpl, type WorkspaceInvocationPort } from '@agnes/core'
-import type { HookContext, HookInvocationSnapshot } from '@agnes/extension-api'
+import type { HookContext, HookInvocationSnapshot, SessionRef } from '@agnes/extension-api'
+import { ExtensionSessions } from '@agnes/host-extensions/ext-host/session-bindings'
 import { describe, expect, it, vi } from 'vitest'
 import {
   applyTelemetryConsent,
   createSessionHookPort,
+  hookSessionRef,
   readProfileTelemetryConsent,
   readTelemetryConsent,
 } from '../src/runtime/sessions/session-hooks.js'
+import { createSessionPrincipal } from '../src/runtime/sessions/session-principal.js'
 
 const lease: HookContext['lease'] = {
   expiresAt: '2999-01-01T00:00:00.000Z',
@@ -213,5 +217,115 @@ describe('session hook privacy context', () => {
     finish()
     await pending
     expect(order).toEqual(['lease', 'context', 'handler-settled', 'release'])
+  })
+})
+
+/** Daemon side tables as the ledger keeps them: one ownership row per session. */
+function ownershipTables(dataDir: string) {
+  mkdirSync(join(dataDir, 'tables'), { recursive: true })
+  const db = new DatabaseSync(join(dataDir, 'tables', 'daemon.db'))
+  db.exec(
+    'CREATE TABLE IF NOT EXISTS session_principal_ownership (session_id TEXT PRIMARY KEY, principal_id TEXT NOT NULL)',
+  )
+  return {
+    own: (session: string, principal: string) =>
+      db.prepare('INSERT OR REPLACE INTO session_principal_ownership VALUES (?, ?)').run(session, principal),
+    drop: (session: string) =>
+      db.prepare('DELETE FROM session_principal_ownership WHERE session_id = ?').run(session),
+    close: () => db.close(),
+  }
+}
+
+describe('session owner for plugin tools and hooks', () => {
+  it('reads the owner from the side tables, retries a miss and keeps the first hit', () => {
+    const root = mkdtempSync(join(tmpdir(), 'agnes-session-principal-'))
+    try {
+      const principalOf = createSessionPrincipal(root)
+      expect(principalOf('s1')).toBeUndefined()
+      const tables = ownershipTables(root)
+      try {
+        expect(principalOf('s1')).toBeUndefined()
+        tables.own('s1', 'alice')
+        expect(principalOf('s1')).toBe('alice')
+        tables.drop('s1')
+        expect(principalOf('s1')).toBe('alice')
+        tables.own('s2', '')
+        expect(principalOf('s2')).toBeUndefined()
+      } finally {
+        tables.close()
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  it('answers unknown when the side tables cannot be read', () => {
+    const principalOf = createSessionPrincipal('/unused', () => {
+      throw new Error('locked')
+    })
+    expect(principalOf('s1')).toBeUndefined()
+  })
+
+  it.each([
+    ['with an ownership row', true],
+    ['without one', false],
+  ])('fills the frozen hook session identity %s and keeps it canonical', async (_label, owned) => {
+    const root = mkdtempSync(join(tmpdir(), 'agnes-session-principal-'))
+    const tables = ownershipTables(root)
+    try {
+      if (owned) tables.own('s-owned', 'local')
+      const principalOf = createSessionPrincipal(root)
+      const seen: SessionRef[] = []
+      const engine = new HookEngine({
+        leaseFor: () => lease,
+        onFailure: () => undefined,
+        diag: () => undefined,
+        platform: { shell: 'posix', fs: { caseSensitive: true, pathSep: '/' }, terminal: { color: false } },
+      })
+      engine.on('session_start', (_payload, context) => void seen.push(context.session), {
+        source: 'agnes/sample',
+        trust: 'builtin',
+      })
+      const session = {
+        key: 's-owned',
+        lane: 'main',
+        workspaceRoot: '/work',
+        ac: new AbortController(),
+        d: {
+          actor: { id: 'u', org: 'local', role: 'owner', deptPath: [], attrs: {} },
+          cwd: '/work',
+          runtime: {},
+          logger: { debug() {}, info() {}, warn() {}, error() {} },
+        },
+        preset: { budget: { perRequestCap: null }, verifier: { defaultTier: 0 } },
+        state: { creditsUsed: 0 },
+        surface: () => [],
+        diag: () => undefined,
+      } as unknown as SessionImpl
+      const bindings = new ExtensionSessions<ReturnType<typeof createSessionHookPort>>()
+      const open = bindings.factory(
+        (opened: SessionImpl) =>
+          hookSessionRef(opened, {
+            telemetryConsent: 'DISABLED',
+            telemetryConsentPendingAudit: false,
+            principal: principalOf(opened.key),
+          }),
+        (opened: SessionImpl, ref, hooks: HookEngine) =>
+          createSessionHookPort(opened, hooks, () => [], ref.telemetryConsent, ref),
+      )
+      const port = open(session, engine)
+      await port.sessionStart({ reason: 'new', preset: 'standard', cwd: '/work' })
+      expect(seen).toHaveLength(1)
+      const ref = seen[0] as SessionRef
+      expect(Object.isFrozen(ref)).toBe(true)
+      // The canonical identity the bindings hold is the one hooks were given.
+      expect(ref).toEqual(bindings.ref(session))
+      expect(bindings.resolve(bindings.ref(session) as SessionRef)).toBe(session)
+      if (owned) expect(ref.principal).toBe('local')
+      else expect('principal' in ref).toBe(false)
+    } finally {
+      tables.close()
+      rmSync(root, { recursive: true, force: true })
+    }
   })
 })

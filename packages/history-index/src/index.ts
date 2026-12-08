@@ -9,6 +9,7 @@ export {
   HISTORY_UNMOUNTED,
   HistoryIndexError,
 } from './errors.js'
+export { readSideTables, type SideTables } from './ledger.js'
 export {
   type EventTrace,
   type HistoryAccess,

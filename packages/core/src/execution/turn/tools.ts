@@ -233,6 +233,12 @@ function userStoppedMessage(name: string): string {
   )
 }
 
+/** The session owner a tool sees, asked per call: an owner the Host finds later reaches the next call. */
+function principalOf(s: SessionImpl): { principal?: string } {
+  const principal = s.d.sessionPrincipal?.(s.key)
+  return principal ? { principal } : {}
+}
+
 /**
  * Who asked for the stop, if the ledger says anyone did. Read afresh: the request is recorded after
  * the call began, so an op read earlier cannot hold it.
@@ -1213,6 +1219,7 @@ export async function approveAndExecute(
             ...(approvalProof ? { approval: approvalProof } : {}),
             cwd: s.d.cwd,
             workspaceRoot: s.workspaceRoot,
+            ...principalOf(s),
             fullAccess: s.yolo || automaticPermissionDecision(s.permissionContext) !== undefined,
             runtime: s.d.runtime,
             preset: s.preset,

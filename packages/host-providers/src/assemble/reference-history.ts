@@ -5,8 +5,17 @@ import {
   type HistoryIndex,
   historyIndexPath,
   openHistoryIndex,
+  readSideTables,
 } from '@agnes/history-index'
 import { boundReferenceText } from './reference-text.js'
+
+/**
+ * Session owners by session key from the daemon side tables in `dataDir`, the source session
+ * history's `principalOf` reads. Throws when the side tables cannot be read.
+ */
+export function sessionOwners(dataDir: string): ReadonlyMap<string, string> {
+  return readSideTables(dataDir).principals
+}
 
 export function referenceHistory(
   dataDir: string,

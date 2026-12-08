@@ -386,6 +386,38 @@ describe('Kernel (I1 assembly)', () => {
     await k.close()
   })
 
+  it('asks for the session owner per tool call, so a principal found later reaches the next call', async () => {
+    const asked: string[] = []
+    const seen: Array<{ has: boolean; principal: string | undefined }> = []
+    let known: string | undefined
+    const k = base({
+      provider: fakeProvider([toolTurn('read', {}), toolTurn('read', {}), textTurn('done')]),
+      sessionPrincipal: (key) => {
+        asked.push(key)
+        return known
+      },
+    })
+    k.tools.add(
+      readTool(async (_args, ctx) => {
+        seen.push({ has: 'principal' in ctx.session, principal: ctx.session.principal })
+        known = 'alice'
+        return { content: [{ type: 'text', text: 'ok' }] }
+      }),
+      { source: 'agnes/tools-core', trust: 'builtin' },
+    )
+    const s = await k.session('owned', { ...sessionOpts, workspaceInvocation: testWorkspaceInvocation() })
+    await s.enqueue('next-turn', { content: [{ type: 'text', text: 'read twice' }], actor })
+    expect((await s.run({ until: 'turn-end', signal: new AbortController().signal })).reason).toBe(
+      'completed',
+    )
+    expect(seen).toEqual([
+      { has: false, principal: undefined },
+      { has: true, principal: 'alice' },
+    ])
+    expect(asked).toEqual(['owned', 'owned'])
+    await k.close()
+  })
+
   it('agnes resume: a killed session picks up the turn from the ledger', async () => {
     const storage = new MemoryStorage()
     const registry = new ToolRegistry()
