@@ -214,7 +214,7 @@ describe('tool argument boundary', () => {
   })
   it('runs valid arguments through every existing guard, with omitted optional tags preserved', async () => {
     const out = await check(good)
-    expect(out.reached).toEqual(['hook', 'authorize', 'approval', 'execute'])
+    expect(out.reached).toEqual(['authorize', 'hook', 'approval', 'execute'])
     expect(out.toolEffects).toHaveLength(1)
     expect(out.result).toMatchObject({
       isError: false,
@@ -244,7 +244,7 @@ describe('tool argument boundary', () => {
     const feedback = JSON.stringify(out.provider.requests[1]?.messages)
     expect(feedback).toContain('/content: missing required parameter')
     expect(feedback).toContain('Retry with complete arguments')
-    expect(out.reached).toEqual(['hook', 'authorize', 'approval', 'execute'])
+    expect(out.reached).toEqual(['authorize', 'hook', 'approval', 'execute'])
     expect(out.toolEffects).toHaveLength(1)
   })
   it('disables only the failing tool after two invalid arguments and tells the model to use text', async () => {

@@ -236,7 +236,8 @@ function costOf(
   projected: number | undefined,
 ): CostLedger {
   const usage = seen.usage
-  const credits = usage?.credits ?? (seen.dispatched ? projected : 0)
+  const credits =
+    usage?.creditSource === 'unknown' ? undefined : (usage?.credits ?? (seen.dispatched ? projected : 0))
   return {
     purpose: 'side-call',
     effectId,
@@ -246,7 +247,7 @@ function costOf(
       usage?.tokens ??
       (seen.dispatched ? { ...ZERO, input: inputTokens, output: estimateTokens(seen.text) } : { ...ZERO }),
     ...(credits === undefined ? {} : { credits }),
-    creditSource: usage?.credits !== undefined ? (usage.creditSource ?? 'estimated') : 'estimated',
+    creditSource: usage?.creditSource ?? 'estimated',
     ...(usage?.billing ? { billing: usage.billing } : {}),
     ...(end.outcome === 'ok' ? {} : { interrupted: true }),
   }
@@ -463,14 +464,7 @@ async function dispatch(
     const committed = await s.locked(() => s.append(built.rows))
     const costSeq = committed.seqs[0]
     const { cost, end } = built
-    if (costSeq !== undefined)
-      await settleMaintenance(
-        s,
-        hold,
-        cost.credits,
-        costSeq,
-        cost.creditSource === 'gateway' ? 'gateway' : 'estimated',
-      )
+    if (costSeq !== undefined) await settleMaintenance(s, hold, cost.credits, costSeq, cost.creditSource)
     const billed = await s.d.runtime
       .billingRecord({ ...cost, sessionKey: s.key, lane: MAINTENANCE_LANE, turn: 0, step: 0 })
       .catch(() => false)

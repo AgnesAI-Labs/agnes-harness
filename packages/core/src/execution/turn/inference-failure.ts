@@ -72,8 +72,17 @@ export async function settleInferenceFailure(
     )
     return { phase: 'compaction' }
   }
-  if (error.retryable && attempt + 1 < s.preset.model.retry.maxAttempts) {
-    const notBefore = new Date(s.d.clock() + s.preset.model.retry.baseDelayMs * 2 ** attempt).toISOString()
+  const delay = Math.max(error.retryAfterMs ?? 0, s.preset.model.retry.baseDelayMs * 2 ** attempt)
+  const retryAt = s.d.clock() + delay
+  if (
+    error.retryable &&
+    attempt + 1 < s.preset.model.retry.maxAttempts &&
+    Number.isFinite(delay) &&
+    delay >= 0 &&
+    delay <= 2_147_483_647 &&
+    Math.abs(retryAt) <= 8.64e15
+  ) {
+    const notBefore = new Date(retryAt).toISOString()
     await execution.commit(
       [
         ...execution.rows('error', true),

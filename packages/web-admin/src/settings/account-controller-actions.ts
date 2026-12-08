@@ -41,6 +41,7 @@ import {
 import { accountWelcome, type RelayPreset } from './account-tiles.js'
 import { configurationReason, errorText, renderAccountKeyHint, type SettingsElements } from './dialog.js'
 import { reportAccountSaved } from './feedback.js'
+import { installedKeyRejected } from './model-input-changes.js'
 
 type Translator = (key: string, vars?: Record<string, string | number>) => string
 
@@ -55,6 +56,8 @@ export async function runAccountConnectionTest(params: {
   savedBaseUrl: string | undefined
   credentialConfigured: boolean
   readRequest(): AccountRequestInput
+  installed: boolean
+  refreshCatalogue(): Promise<void>
   ownsTest(): boolean
   getTested(): ConfigTestResult | undefined
   setTested(next: ConfigTestResult | undefined): void
@@ -120,6 +123,10 @@ export async function runAccountConnectionTest(params: {
       ...(params.isOAuth && params.selectedModel ? { model: params.selectedModel } : {}),
     })
     if (!params.ownsTest()) return
+    if (result.catalogueEffect) {
+      await params.refreshCatalogue()
+      if (!params.ownsTest()) return
+    }
     if (params.isOAuth) params.setTested(result)
     if (params.isCompatible) {
       params.setTested(params.onCompatibleListed(result))
@@ -148,6 +155,10 @@ export async function runAccountConnectionTest(params: {
     params.renderModels(result.models)
   } catch (error) {
     if (!params.ownsTest()) return
+    if (installedKeyRejected(error, request.apiKey, params.installed)) {
+      await params.refreshCatalogue()
+      if (!params.ownsTest()) return
+    }
     if (isAuthFailureError(error)) params.setLastAuthFailed(true)
     const previous = params.getTested()
     params.setTested(

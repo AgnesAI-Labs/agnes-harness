@@ -292,6 +292,7 @@ it.each(['dropped', 'advanced'] as const)(
     expect(raced).toBe(true)
     expect(read.unit).toEqual({ state: { notes: 25, lastSeq: read.asOfSeq }, stateVersion: 1 })
     expect(read.asOfSeq).toBe(race === 'dropped' ? a.lastSeq : a.lastSeq - 3)
-    expect(registry.cacheLine(a.key, key)).toMatchObject({ seq: read.asOfSeq })
+    // Shared cache lines advance monotonically: a slower concurrent reader does not regress seq.
+    expect(registry.cacheLine(a.key, key)).toMatchObject({ seq: a.lastSeq })
   },
 )

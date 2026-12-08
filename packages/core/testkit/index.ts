@@ -17,7 +17,14 @@ export {
   usage,
 } from '../test/helpers/fake-provider.js'
 export { fakeSeams } from '../test/helpers/fake-seams.js'
-export { actor, noTimers, openSession, readTool, shellTool } from '../test/helpers/open-session.js'
+export {
+  actor,
+  noTimers,
+  openSession,
+  probeUnattendedApproval,
+  readTool,
+  shellTool,
+} from '../test/helpers/open-session.js'
 export {
   gated as gatedSideCall,
   options as sideCallOptions,

@@ -15,11 +15,13 @@ export type BoundSession = Pick<
   | 'projectUI'
   | 'uiRead'
   | 'detach'
->
+> &
+  Partial<Pick<Session, 'deliverables' | 'readToolDetail'>>
 
 type SessionClient = {
   session: {
     attach(id: string, options?: Parameters<Client['session']['attach']>[1]): Promise<BoundSession>
+    load(id: string, options?: Parameters<Client['session']['load']>[1]): Promise<unknown>
     new: (options: Parameters<Client['session']['new']>[0]) => Promise<BoundSession>
   }
 }
@@ -160,18 +162,21 @@ export class SessionCache {
     try {
       session = await this.client.session.attach(bound ?? key, { filter })
     } catch (error) {
-      if (this.options.resolve) throw error
       if (!(error instanceof JsonRpcError) || error.code !== AGNES_ERRORS.SESSION_NOT_FOUND) {
         throw error
       }
-      await this.client.session.new({
-        cwd: this.config.cwd,
-        preset: this.config.preset,
-        ...(this.config.agent ? { agent: this.config.agent } : {}),
-        sessionKey: key,
-      })
-      session = await this.client.session.attach(key, { filter })
-      created = true
+      if (bound) {
+        await this.client.session.load(bound, { history: 'none' })
+      } else {
+        await this.client.session.new({
+          cwd: this.config.cwd,
+          preset: this.config.preset,
+          ...(this.config.agent ? { agent: this.config.agent } : {}),
+          sessionKey: key,
+        })
+        created = true
+      }
+      session = await this.client.session.attach(bound ?? key, { filter })
     }
     if (this.ownership.get(key) !== token) {
       await session.detach().catch(() => undefined)

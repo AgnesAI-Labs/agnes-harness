@@ -27,6 +27,26 @@ it('builds local web assets with the shared platform vendor modules', async () =
     const imports: Record<string, string> = JSON.parse(
       pageHtml.match(/<script type="importmap">([\s\S]*?)<\/script>/)?.[1] ?? '{}',
     ).imports
+    const channelDraftCopies = [...emitted].filter(([, metadata]) =>
+      Object.keys(metadata.inputs).some((input) => input === 'src/channels/draft-channel-state.ts'),
+    )
+    expect(channelDraftCopies.map(([file]) => file)).toEqual([join(output, 'vendor/channel-draft-state.js')])
+    const channelDraftSpecifier = '@agnes/web/channel-draft-state'
+    expect(imports[channelDraftSpecifier]).toBe('/vendor/channel-draft-state.js')
+    for (const graph of [
+      builds[0],
+      builds.find((build) =>
+        Object.keys(build.metafile?.outputs ?? {}).some((file) =>
+          file.endsWith('/vendor/presentation-renderers.js'),
+        ),
+      ),
+    ]) {
+      expect(
+        Object.values(graph?.metafile?.outputs ?? {}).some((file) =>
+          file.imports.some((edge) => edge.external && edge.path === channelDraftSpecifier),
+        ),
+      ).toBe(true)
+    }
     // bootstrap chooses recovery or the normal workbench with import(). The workbench is
     // mandatory on a normal cold load even though that first edge is dynamic.
     const workbench = [...emitted].find(([, metadata]) => metadata.entryPoint === 'src/app.ts')
@@ -48,13 +68,13 @@ it('builds local web assets with the shared platform vendor modules', async () =
     const coldJsBytes = [...cold].reduce((bytes, file) => bytes + (emitted.get(file)?.bytes ?? 0), 0)
     // Keep the plot engine and offline diagnostics renderer out of home; allow a small
     // margin above the measured delivery graph, rather than the old 9 MiB ceiling. Measured at
-    // 7151382 bytes once media generation (#707) added the image editor, media model settings and
-    // their protocol schema to the eager settings and conversation vendor graph (7060401 before).
-    expect(coldJsBytes).toBeLessThan(6.84 * 1024 * 1024)
+    // Combined budget after dynamic catalog configuration, visual upload controls, and Channel Hub
+    // (session.channels.*/channels.auth.*, conversation-header draft/channel state, local QR SVG).
+    expect(coldJsBytes).toBeLessThan(6.92 * 1024 * 1024)
     for (const file of cold)
       for (const input of Object.keys(emitted.get(file)?.inputs ?? {}))
         expect(input).not.toMatch(
-          /pages\/(agents|plugins|automation)-page|chart-plot|diagnostics-(bundle|viewer)|react-dom-server|node_modules\/recharts\//,
+          /pages\/(agents|plugins|automation)-page|pages\/channel-(dialog|wizard|auth-flow)\.tsx|chart-plot|diagnostics-(bundle|viewer)|react-dom-server|node_modules\/recharts\//,
         )
 
     // Retrying this optional asset must not retain a failed child-module fetch.

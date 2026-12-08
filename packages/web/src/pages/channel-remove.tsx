@@ -64,27 +64,41 @@ export function RemoveConnection({
       } else if (receipt.state === 'approval-required') {
         data.requestProfileApproval?.(receipt)
         setMessage(
-          zh ? '请完成原生审批，再点击“继续删除”。' : 'Complete native approval, then Continue deletion.',
+          zh ? '请完成原生审批，再点击“继续解绑”。' : 'Complete native approval, then Continue unbinding.',
         )
       } else if (receipt.state === 'refused' || receipt.state === 'cancelled') {
         operation.current = undefined
         setPending(undefined)
         onPending(false)
-        setMessage(zh ? '删除未获批准，实例已保留。' : 'Deletion was not approved. The instance was kept.')
+        setMessage(
+          zh
+            ? '解绑未获批准，机器人连接已保留。'
+            : 'Unbinding was not approved. The bot connection was kept.',
+        )
       } else {
         setMessage(
           zh
-            ? '删除结果尚未确认，请继续核对同一次操作。'
-            : 'Deletion is unconfirmed. Continue reconciling the same operation.',
+            ? '解绑结果尚未确认，请继续核对同一次操作。'
+            : 'Unbinding is unconfirmed. Continue reconciling the same operation.',
         )
       }
-    } catch {
-      if (alive.current)
+    } catch (error) {
+      if (!alive.current) return
+      if ((error as { code?: string } | undefined)?.code === 'REVISION_CONFLICT') {
+        operation.current = undefined
+        setPending(undefined)
+        onPending(false)
+        channelsChanged()
         setMessage(
           zh
-            ? '删除未确认，可继续核对同一次操作；配置或绑定发生变化时，请刷新页面后重新审阅。'
-            : 'Deletion is unconfirmed. Retry the same operation; if configuration or bindings changed, refresh and review again.',
+            ? '连接已变更。请核对最新状态后重新确认。'
+            : 'The connection changed. Review its current state and confirm again.',
         )
+      } else {
+        setMessage(
+          zh ? '解绑未确认，可继续核对同一次操作。' : 'Unbinding is unconfirmed. Retry the same operation.',
+        )
+      }
     } finally {
       inFlight.current = false
       if (alive.current) setBusy(false)
@@ -99,23 +113,23 @@ export function RemoveConnection({
         disabled={busy || (disabled && !pending)}
         onClick={() => setOpen(true)}
       >
-        {pending ? (zh ? '继续删除' : 'Continue deletion') : zh ? '删除实例' : 'Delete instance'}
+        {pending ? (zh ? '继续解绑' : 'Continue unbinding') : zh ? '解绑机器人' : 'Unbind bot'}
       </Button>
       <ConfirmDialog
         open={open}
-        title={zh ? '删除渠道实例' : 'Delete channel instance'}
+        title={zh ? '解绑机器人' : 'Unbind bot'}
         destructive
         busy={busy}
         confirmDisabled={disabled && !pending}
-        confirmLabel={pending ? (zh ? '继续删除' : 'Continue deletion') : zh ? '删除实例' : 'Delete instance'}
+        confirmLabel={pending ? (zh ? '继续解绑' : 'Continue unbinding') : zh ? '解绑机器人' : 'Unbind bot'}
         cancelLabel={zh ? '取消' : 'Cancel'}
         onConfirm={() => void remove()}
         onCancel={() => setOpen(false)}
       >
         <p>
           {zh
-            ? '将断开此机器人的连接，并删除该实例的配置、聊天目标和绑定。已有会话与保存的凭据会保留。'
-            : 'Disconnect this bot and remove its instance configuration, chat targets and bindings. Existing sessions and saved credentials are kept.'}
+            ? '解绑会断开整个机器人连接，停止该连接下所有会话及服务的消息转发。已有会话和已保存的凭据会保留。'
+            : 'Unbinding disconnects the bot and stops forwarding for every conversation or service using this connection. Existing conversations and saved credentials are kept.'}
         </p>
         <CopyableValue value={row.id} label={zh ? '实例 ID' : 'Instance ID'} />
         {message && <p role="status">{message}</p>}

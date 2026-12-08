@@ -130,6 +130,14 @@ export function compatibleModelsPanel(host: HTMLElement | undefined, changed: ()
       endpointValid = valid
       render()
     },
+    changeConnection() {
+      known.clear()
+      savedKnown.clear()
+      probeVerified = false
+      listed = []
+      error = undefined
+      render()
+    },
     /** A new draft: the saved account's models are chosen, nothing is listed yet. */
     reset(saved: readonly ConfigModel[]): void {
       known.clear()
@@ -188,6 +196,15 @@ export function compatibleModelsPanel(host: HTMLElement | undefined, changed: ()
     },
     /** What a listing returned: its ids to pick from, or why there were none. */
     listed(result: ConfigTestResult, preferredListedId?: string): void {
+      if (result.verified && result.excludedModelIds?.length) {
+        const excluded = new Set(result.excludedModelIds)
+        chosen = chosen.filter((id) => !excluded.has(id))
+        for (const id of excluded) {
+          known.delete(id)
+          savedKnown.delete(id)
+          manualIds.delete(id)
+        }
+      }
       for (const model of result.models) {
         const savedInput = model.input === undefined ? savedKnown.get(model.id)?.input : undefined
         known.set(model.id, { ...model, ...(savedInput === undefined ? {} : { input: [...savedInput] }) })

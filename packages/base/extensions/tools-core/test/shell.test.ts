@@ -408,6 +408,7 @@ describe('shell', () => {
       env: { PYTHONUNBUFFERED: '1', PYTHONUTF8: '1' },
     })
     expect(r.isError).toBeUndefined()
+    expect(r.structured).toMatchObject({ exitCode: 0, timed_out: false })
     expect(r.content[0]).toEqual({ type: 'text', text: 'ran echo hi\n[exit 0]' })
   })
 
@@ -444,6 +445,12 @@ describe('shell', () => {
     // Not resolved or rewritten here: whatever confines the command must see the directory that was
     // actually asked for.
     expect(ctx.calls.execOpts[0]?.cwd).toBe('../elsewhere')
+    const reviewed = resolve('/work/elsewhere')
+    await shellTool.execute(
+      { command: 'ls', cwd: '../elsewhere' },
+      { ...ctx, fs: { ...ctx.fs, resolveResource: async () => reviewed } },
+    )
+    expect(ctx.calls.execOpts[1]?.cwd).toBe(reviewed)
   })
 
   it('says the output was cut short when the sandbox cut it short', async () => {
@@ -638,6 +645,8 @@ describe('shell timeout', () => {
     })
     const r = await shellTool.execute({ command: 'sleep 9' }, ctx)
     expect(r.isError).toBe(true)
+    expect(r.structured).toMatchObject({ timed_out: true, exit_code: result.code })
+    expect(r.structured).toEqual(r.details)
     expect(textOf(r).startsWith(before)).toBe(true)
     expect(textOf(r).endsWith(marker(1000))).toBe(true)
     expect(textOf(r)).toContain('do not rerun it unchanged')
@@ -740,7 +749,8 @@ describe('shell near the turn deadline', () => {
     const r = await shellTool.execute({ command: 'make all', timeoutMs: 300_000 }, ctx)
     expect(ctx.calls.execOpts[0]?.timeoutMs).toBe(70_000)
     expect(r.isError).toBe(true)
-    expect(r.details).toEqual({ code: 'SHELL_TURN_DEADLINE' })
+    expect(r.details).toMatchObject({ code: 'SHELL_TURN_DEADLINE', timed_out: true })
+    expect(r.structured).toEqual(r.details)
     expect(textOf(r)).toBe(
       "partial\n[stopped after 70000ms because this turn's time limit is nearly up: about 30s of the turn remains (deadline 00:18:20 UTC). The command and the processes in its process group were killed; the output above is what was captured, and the command may have taken partial effect. Use the time left for short steps: leave the work in its best checked state and end with a short summary.]",
     )
@@ -873,7 +883,8 @@ describe('shell near the turn deadline', () => {
     const ctx = fakeToolContext({ timeoutMs: 598_000, turnTimeLimit: limit })
     const r = await tool.execute({ command: 'make all', timeoutToBackground: false }, ctx)
     expect(kill).toHaveBeenCalledOnce()
-    expect(r.details).toEqual({ code: 'SHELL_TURN_DEADLINE' })
+    expect(r.details).toMatchObject({ code: 'SHELL_TURN_DEADLINE', timed_out: true })
+    expect(r.structured).toEqual(r.details)
     expect(textOf(r)).toContain(
       "[stopped after 70000ms because this turn's time limit is nearly up: about 1m40s",
     )
@@ -968,6 +979,26 @@ describe('shell when apt has no package lists', () => {
       { command: 'apt-get install -y foo' },
       fakeToolContext({ exec: () => ({ code, stdout, stderr }) }),
     )
+
+  it.each([
+    ['jobs', viaJob],
+    ['exec', viaExec],
+  ] as const)('retains stderr evidence after a large stdout through %s', async (_name, run) => {
+    const result = await run(
+      'o'.repeat(150_000),
+      'first-diagnostic\n' + 'e'.repeat(60_000) + '\nlast-diagnostic',
+      1,
+    )
+    expect(textOf(result)).toContain('[stderr]')
+    expect(textOf(result)).toContain('first-diagnostic')
+    expect(textOf(result)).toContain('last-diagnostic')
+    expect(result.structured).toMatchObject({
+      exit_code: 1,
+      timed_out: false,
+      truncated: true,
+      stderr: expect.stringContaining('first-diagnostic'),
+    })
+  })
 
   it.each([
     ['a session job', viaJob],

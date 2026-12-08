@@ -1,14 +1,15 @@
 import type { AssistantMessage } from '@earendil-works/pi-ai'
 import { describe, expect, it, vi } from 'vitest'
+import { observeBadRequest } from '../src/adapters/pi/bad-request-response.js'
 import { classifyPiError, quotaNote } from '../src/adapters/pi/errors.js'
-import { PiAdapter } from '../src/adapters/pi/index.js'
+import { PiAdapter, toPiModel } from '../src/adapters/pi/index.js'
 import { networkEvent, networkFailure, watchResponse } from '../src/adapters/pi/network.js'
 import { AGNES_AI_BASE_URL, buffersToolCalls } from '../src/adapters/pi/providers/agnes-ai.js'
 import { translateEvent } from '../src/adapters/pi/translate.js'
 import { AMBIENT_CREDENTIAL_APIS } from '../src/adapters/pi/wire.js'
 import type { WireEvent } from '../src/index.js'
 import { memoryRetryLedger } from '../src/retry.js'
-import { fakeModel, fakeRequest } from '../testkit/index.js'
+import { contextWindowErrors, fakeModel, fakeRequest } from '../testkit/index.js'
 
 type StreamImpl = NonNullable<ConstructorParameters<typeof PiAdapter>[0]['streamImpl']>
 
@@ -37,6 +38,279 @@ const msg = (
 })
 
 describe('classifyPiError', () => {
+  it('retains only the content refusal marker from an explicit 400 rejection', () => {
+    expect(
+      classifyPiError(
+        msg('400 {"error":{"code":"content_policy_violation","message":"private prompt"}}'),
+        undefined,
+        400,
+      ),
+    ).toEqual({
+      code: 'FORMAT',
+      message: 'status=400 content_refusal',
+      retryable: false,
+    })
+    expect(
+      classifyPiError(msg('400 Invalid request: unknown parameter content_filter'), undefined, 400).message,
+    ).toBe('status=400')
+    expect(
+      classifyPiError(msg('400 Request was rejected by the content filter'), undefined, 400).message,
+    ).toBe('status=400 content_refusal')
+    for (const error of [
+      { code: 'content_filter' },
+      { code: 'BadRequest', innererror: { code: 'ResponsibleAIPolicyViolation' } },
+      { type: 'invalid_request_error', code: 'content_filter' },
+    ])
+      for (const status of [undefined, 400, '400'])
+        expect(classifyPiError(msg(JSON.stringify({ error: { ...error, status } })), undefined, 400)).toEqual(
+          {
+            code: 'FORMAT',
+            message: 'status=400 content_refusal',
+            retryable: false,
+          },
+        )
+    const detail = 'Request was rejected due to content filter configuration being invalid'
+    const leaf = { code: 'content_filter' }
+    const wrapped = { status: 400, code: 'BadRequest', innererror: leaf }
+    const deep = Array.from({ length: 12 }).reduce<object>((cause) => ({ cause }), leaf)
+    for (const body of [
+      JSON.stringify({ error: { status: 400, cause: deep } }),
+      ...[undefined, null, []].map((error) =>
+        JSON.stringify({ type: 'error', error, code: 'context_length_exceeded' }),
+      ),
+      JSON.stringify({ type: 'error', code: 'InvalidArgument', error: { code: 'context_length_exceeded' } }),
+      JSON.stringify({ type: 'error', error: { type: 'error', code: 'context_length_exceeded' } }),
+      ...[401, 403, 422, 429, '429', 503, '503'].flatMap((status) =>
+        [leaf, wrapped].map((error) => JSON.stringify({ error: { ...error, status } })),
+      ),
+      JSON.stringify({ error: { ...wrapped, innererror: { ...leaf, status: 503 } } }),
+      JSON.stringify({ error: { ...wrapped, details: [{ code: 'InvalidArgument', status: 503 }] } }),
+      JSON.stringify({ error: { ...wrapped, details: [{ code: 'AuthenticationError', status: 429 }] } }),
+      JSON.stringify({ error: { ...wrapped, details: [{ message: 'incomplete' }, { status: 503 }] } }),
+      JSON.stringify({ error: { ...leaf, message: '503' + 'x'.repeat(32_768) } }),
+      ...['InvalidArgument', 'authentication_error', 'UnknownProviderError'].map((code) =>
+        JSON.stringify({
+          error: {
+            code: 'BadRequest',
+            status: 400,
+            innererror: { code: 'ResponsibleAIPolicyViolation' },
+            details: [{ code }],
+          },
+        }),
+      ),
+      JSON.stringify({
+        error: { code: 'content_filter', metadata: { nested: { code: 'InvalidArgument' } } },
+      }),
+      JSON.stringify({ error: { code: 'content_filter', errors: [{ error: { code: 'InvalidArgument' } }] } }),
+      JSON.stringify({
+        error: {
+          code: 'content_filter',
+          status: 400,
+          details: Array.from({ length: 65 }, () => ({ code: 'content_filter' })),
+        },
+      }),
+      ...['InvalidArgument', 'invalid_parameter', 'authentication_error', 'model_not_found'].map((code) =>
+        JSON.stringify({ error: { status: 400, code, innererror: { code: 'content_filter' } } }),
+      ),
+      JSON.stringify({
+        error: { code: 'BadRequest', param: 'content_filter', innererror: { code: 'content_filter' } },
+      }),
+      JSON.stringify({ error: { code: 'invalid_parameter', message: detail } }),
+      JSON.stringify({ code: 'invalid_parameter', message: 'Request was rejected by the content filter' }),
+    ]) {
+      expect(classifyPiError(msg(`400 ${body}`), undefined, 400)).toEqual({
+        code: 'FORMAT',
+        message: 'status=400',
+        retryable: false,
+      })
+    }
+    // Change the diagnostic alone while keeping the provider's explicit overflow code.
+    for (const diagnostic of [
+      'HTTP 401',
+      'status_code=403',
+      'Status code: 401',
+      'Rejected. 403: insufficient privileges',
+      'Invalid credentials',
+      'Bad access token',
+      'Authentication token was revoked',
+      'Credentials are not configured',
+      'No credentials were supplied',
+      'No API key.',
+      'Authorization required',
+      'Access denied',
+      'Request is forbidden',
+      'You are unauthorized',
+      'Forbidden access',
+      'Unauthorized operation',
+    ]) {
+      const error = { code: 'context_length_exceeded', message: diagnostic }
+      expect(classifyPiError(msg(JSON.stringify({ error })), 8192, 400), diagnostic).toEqual({
+        code: 'FORMAT',
+        message: 'status=400',
+        retryable: false,
+      })
+    }
+    for (const code of ['context_length_exceeded', 'model_context_window_exceeded', 'request_too_large']) {
+      for (const [message, expected] of [
+        ['A different service rejected the operation.', 'FORMAT'],
+        ['Bearer token expired', 'FORMAT'],
+        ['The service could not renew your credentials or session tokens.', 'FORMAT'],
+        ['API context is missing.', 'FORMAT'],
+        ['The response mentioned max_completion_tokens.', 'FORMAT'],
+        ['A max_tokens value was supplied.', 'FORMAT'],
+        ['Request body was truncated before the closing brace.', 'FORMAT'],
+        ['The prompt was truncated (the response body was truncated).', 'FORMAT'],
+        ['The prompt was truncated when the response body was truncated.', 'FORMAT'],
+        ['The prompt’s token budget limit is 8192 and the usage limit was exceeded.', 'FORMAT'],
+        ['Model capacity was reported.', 'FORMAT'],
+        ['The input mentions model capacity.', 'FORMAT'],
+        ['The account exceeds the limit of 100.', 'FORMAT'],
+        ['This exceeds model capacity.', 'FORMAT'],
+        ['Input was accepted. The account exceeded its monthly limit.', 'FORMAT'],
+        ['The request size exceeds the limit of 100.', 'OVERFLOW'],
+        ['The conversation exceeds the available size limit.', 'OVERFLOW'],
+        ['The input is too large.', 'OVERFLOW'],
+        ['The conversation was too long.', 'OVERFLOW'],
+        ['The account is too large.', 'FORMAT'],
+        ['The record is unchanged, 413 bytes remain.', 'FORMAT'],
+        ['The request exceeded the character limit.', 'OVERFLOW'],
+        ['Number of messages exceeds the available capacity.', 'OVERFLOW'],
+        ['The input exceeds its token budget limit.', 'OVERFLOW'],
+        ['You exceeded your monthly token budget limit.', 'FORMAT'],
+        ['The input was accepted. Truncation is disabled.', 'FORMAT'],
+        ['Input was accepted, but truncation is disabled.', 'FORMAT'],
+        ['Prompt is too long. No record of any authentication failure.', 'OVERFLOW'],
+        ['Prompt is too long. It was not due to an invalid token.', 'OVERFLOW'],
+        ['Prompt is too long. Never encountered an authentication error.', 'OVERFLOW'],
+        ['Prompt is too long. 并非任何账单异常。', 'OVERFLOW'],
+        ['The input exceeds the available capacity.', 'OVERFLOW'],
+        ['The prompt was truncated.', 'OVERFLOW'],
+        ['The model truncated the input.', 'OVERFLOW'],
+        ['提示词已被截断。', 'OVERFLOW'],
+        ['Prompt is too long. No invalid JSON parse error occurred.', 'OVERFLOW'],
+        ['输入长度超过上下文窗口。没有欠费。', 'OVERFLOW'],
+        ['输出超过账户上限。', 'FORMAT'],
+        ['响应序列化时发生截断。', 'FORMAT'],
+        ['Input truncation is disabled.', 'OVERFLOW'],
+        ['请缩短输入或启用自动截断。', 'OVERFLOW'],
+        ['Lower your max_output_tokens.', 'OVERFLOW'],
+        ['Decrease our max_completion_tokens to 2048.', 'OVERFLOW'],
+        ['Prompt is too long. This was not a JSON parse error.', 'OVERFLOW'],
+        ['Prompt is too long. The request ended without a billing failure.', 'OVERFLOW'],
+        ['Prompt is too long. No model capacity is temporarily unavailable.', 'OVERFLOW'],
+        ['Reduce max_tokens to fit the model.', 'OVERFLOW'],
+        ['The max_output_tokens parameter must be at most 8192.', 'OVERFLOW'],
+        ['The prompt length is 49500.', 'OVERFLOW'],
+        ['   ', 'OVERFLOW'],
+        ['Requested output: 512 tokens.', 'OVERFLOW'],
+        ['Input length: 2048.', 'OVERFLOW'],
+        ['403-token reduction required.', 'OVERFLOW'],
+        ['Prompt is too long. This was not an invalid token.', 'OVERFLOW'],
+        ['Prompt is too long. Retrying without an invalid token is allowed.', 'OVERFLOW'],
+        ['Prompt is too long. No authentication failure was reported.', 'OVERFLOW'],
+        ['Prompt is too long. This is not an authentication failure.', 'OVERFLOW'],
+        ['Prompt is too long. The max_tokens parameter must be at most 8000.', 'OVERFLOW'],
+      ]) {
+        const error = { code, message }
+        expect(classifyPiError(msg(JSON.stringify({ error })), 8192, 400).code, `${code}: ${message}`).toBe(
+          expected,
+        )
+      }
+    }
+    for (const message of [null, 403, ['ignored'], { diagnostic: 'unreadable' }]) {
+      const error = { code: 'context_length_exceeded', message }
+      expect(classifyPiError(msg(JSON.stringify({ error })), 8192, 400).code).toBe('FORMAT')
+    }
+    for (const fault of [
+      'Forbidden API key',
+      'API key is not available',
+      'Bearer token expired',
+      'The field "top_k" must be a non-negative integer',
+      'response_format must be one of the supported values',
+      'Parameter options cannot be null',
+      'Expected an array for field tools',
+      'The temperature argument is not a number',
+      'max_tokens should be >= 1',
+      'Validation error: Details: Expected a number for parameter temperature',
+      'Request_error: error: max_tokens must be a positive integer',
+      'No billing issue occurred, but the gateway is temporarily unavailable',
+      'Unexpected token while reading JSON',
+      'Unexpected end of JSON',
+      'Unterminated string in JSON at position 17',
+      'Failed to parse JSON',
+      'JSON decoding error',
+      'JSON deserialisation error',
+      'The parallel requests limit was reached',
+      'Your account exceeded its token usage limit',
+      'The number of parallel requests exceeds capacity',
+      'The billing limit has been exceeded',
+      '没有任何欠费，但账户被冻结。',
+      'No evidence of an invalid token was found, but the API key was revoked.',
+      'No billing error occurred, but Unauthorized.',
+      'Quota exceeded for this account',
+      'The request timed out at the gateway',
+      'The service is overloaded',
+      'Rate limit exceeded, retry in one minute',
+      "Model 'gpt-4.1' not found",
+    ]) {
+      const error = { code: 'context_length_exceeded', message: `Prompt is too long. ${fault}.` }
+      expect(classifyPiError(msg(JSON.stringify({ error })), 8192, 400).code, fault).toBe('FORMAT')
+    }
+    const numericLimit = {
+      code: 'context_length_exceeded',
+      message: 'Maximum context length: 403,200 tokens.',
+    }
+    expect(classifyPiError(msg(JSON.stringify({ error: numericLimit })), 8192, 400).code).toBe('OVERFLOW')
+    for (const [label, error, overflow, envelope] of contextWindowErrors)
+      expect(classifyPiError(msg(JSON.stringify({ error, ...envelope })), 8192, 400), label).toEqual({
+        code: overflow ? 'OVERFLOW' : 'FORMAT',
+        message: 'status=400',
+        retryable: false,
+      })
+    expect(classifyPiError(msg(detail), undefined, 400).message).not.toContain('content_refusal')
+    for (const [status, code] of [
+      [429, 'RATE_LIMIT'],
+      [503, 'TRANSPORT'],
+    ] as const)
+      expect(
+        classifyPiError(
+          msg(JSON.stringify({ error: { message: 'temporarily unavailable' } })),
+          undefined,
+          status,
+        ),
+      ).toMatchObject({ code, retryable: true })
+    expect(classifyPiError(msg('400 malformed request'), undefined, 400).message).toBe('status=400')
+  })
+
+  it('accepts only complete 400 diagnostics from the matching SDK route', () => {
+    const refusal = '{"error":{"code":"content_filter"}}'
+    const blocked = '{"error":{"code":"content_filter","status":429}}'
+    for (const [api, provider, prefix] of [
+      ['azure-openai-responses', 'gw', 'Azure OpenAI API error'],
+      ['openai-responses', 'openai', 'OpenAI API error'],
+      ['openai-responses', 'gw', 'gw API error'],
+      ['mistral-conversations', 'mistral', 'Mistral API error'],
+    ] as const) {
+      const classify = (text: string) => classifyPiError({ ...msg(text), api, provider }, undefined, 400)
+      for (const body of [refusal, '400 ' + refusal])
+        expect(classify(prefix + ' (400): ' + body)).toMatchObject({
+          message: 'status=400 content_refusal',
+          retryable: false,
+        })
+      for (const diagnostic of [
+        prefix + ' (400): ' + blocked,
+        prefix + ' (503): ' + refusal,
+        prefix + ' (400): 429 ' + refusal,
+        'unexpected SDK error (400): ' + refusal,
+        prefix + ' (400): {"status":503',
+        prefix + ' (400): ' + refusal + '... [truncated 12 chars]',
+        'invalid 503 document',
+        'Azure OpenAI API error: prompt is too long',
+      ])
+        expect(classify(diagnostic)).toEqual({ code: 'FORMAT', message: 'status=400', retryable: false })
+    }
+  })
+
   it('reads an account out of quota from its words, whatever status the gateway chose', () => {
     // llm.sg and other New API gateways answer an empty account with 403 and a Chinese message.
     const gateway = classifyPiError(
@@ -119,12 +393,17 @@ describe('classifyPiError', () => {
 
   it.each([
     ['401 Unauthorized: invalid api key sk-abc', 'AUTH', false, undefined],
+    ['No API key found for this provider', 'AUTH', false, undefined],
     ['429 Too Many Requests, retry-after: 7', 'RATE_LIMIT', true, 7000],
     ['rate limit exceeded', 'RATE_LIMIT', true, 1000],
     ['402 insufficient credit', 'QUOTA', false, undefined],
     ['request timed out after 30s', 'TIMEOUT', true, undefined],
     ['404 model gpt-x not found', 'NO_MODEL', false, undefined],
-    ['Unexpected token < in JSON', 'FORMAT', false, undefined],
+    ['bad request: malformed JSON', 'FORMAT', false, undefined],
+    ['content_refusal: parse error', 'FORMAT', false, undefined],
+    ['422 unexpected token', 'FORMAT', false, undefined],
+    ['408 status code (no body)', 'TIMEOUT', true, undefined],
+    ['Unexpected token < in JSON', 'TRANSPORT', true, undefined],
     ['503 Service Unavailable', 'TRANSPORT', true, undefined],
     ['ECONNRESET', 'TRANSPORT', true, undefined],
     ['weird failure', 'TRANSPORT', false, undefined],
@@ -136,6 +415,51 @@ describe('classifyPiError', () => {
     // The provider's own words are never forwarded; a key quoted back in an error message would
     // otherwise land in an event that is stored and displayed.
     expect(c.message).not.toContain('sk-abc')
+  })
+
+  it('requires a complete bounded HTTP body and leaves the SDK response readable', async () => {
+    const body = JSON.stringify({ error: { code: 'content_filter' } })
+    const model = toPiModel(route, route.models[0]!, {})
+    const observe = (res: Response, signal = new AbortController().signal) =>
+      observeBadRequest(res, model, signal)
+    const response = (content: BodyInit, headers: Record<string, string> = {}) =>
+      new Response(content, { status: 400, headers: { 'content-type': 'application/json', ...headers } })
+    const bytes = new TextEncoder().encode(body)
+    for (const size of [32_768, 32_769]) {
+      const padded = body.padEnd(size)
+      const res = response(padded)
+      expect(await observe(res)).toBe(size === 32_768 ? 'refusal' : 'conflict')
+      expect(await res.text()).toBe(padded)
+    }
+    const used = response(body)
+    await used.text()
+    for (const res of [
+      used,
+      response('{'),
+      response(new Uint8Array([...bytes, 0xff])),
+      response(body, { 'content-length': String(bytes.length + 1) }),
+      response('content_filter'),
+      response(
+        new ReadableStream({
+          start(c) {
+            c.error(new Error('private'))
+          },
+        }),
+      ),
+    ])
+      expect(await observe(res)).toBe('conflict')
+    const abort = new AbortController()
+    const stalled = response(
+      new ReadableStream({
+        start(c) {
+          c.enqueue(bytes)
+        },
+      }),
+    )
+    const pending = observe(stalled, abort.signal)
+    abort.abort()
+    expect(await pending).toBe('conflict')
+    await stalled.body?.cancel()
   })
 
   it('retains only allowlisted network facts from nested causes and body failures', async () => {
@@ -204,8 +528,23 @@ describe('classifyPiError', () => {
         retryable: false,
       })
     })
-    it('no status and unexpected token stays FORMAT', () => {
-      expect(classifyPiError(msg("Unexpected token '<'"))).toMatchObject({ code: 'FORMAT', retryable: false })
+    it.each([undefined, 200, 400, 401, 402, 403, 404, 422])(
+      'limits packet recovery to successful streams or absent status (%s)',
+      (status) => {
+        for (const message of [
+          'Unexpected end of JSON input',
+          'Malformed packet',
+          'SyntaxError',
+          "Expected property name or '}' in JSON at position 1",
+        ]) {
+          expect(classifyPiError(msg(message), undefined, status).retryable).toBe(
+            status === undefined || status === 200,
+          )
+        }
+      },
+    )
+    it.each(['请求超时', ''])('uses the observed timeout status regardless of body', (body) => {
+      expect(classifyPiError(msg(body), undefined, 408)).toMatchObject({ code: 'TIMEOUT', retryable: true })
     })
     it('401 stays AUTH', () => {
       expect(classifyPiError(msg('401 Unauthorized'), undefined, 401)).toMatchObject({
@@ -219,12 +558,12 @@ describe('classifyPiError', () => {
       const [out] = translateEvent(ev, model, () => 0, { status: 520 })
       expect(out).toMatchObject({ type: 'error', code: 'TRANSPORT', retryable: true })
       const [bare] = translateEvent(ev, model, () => 0, {})
-      expect(bare).toMatchObject({ type: 'error', code: 'FORMAT', retryable: false })
+      expect(bare).toMatchObject({ type: 'error', code: 'TRANSPORT', retryable: true })
     })
     it('200 status mid-stream error falls through to the text rules', () => {
       expect(classifyPiError(msg("Unexpected token '<'"), undefined, 200)).toMatchObject({
-        code: 'FORMAT',
-        retryable: false,
+        code: 'TRANSPORT',
+        retryable: true,
       })
     })
   })
@@ -269,7 +608,7 @@ function adapter(cfg: Partial<ConstructorParameters<typeof PiAdapter>[0]> & { st
 }
 const drain = async (
   a: PiAdapter,
-  over: Partial<{ signal: AbortSignal; retry: false; timeoutMs: { firstToken: number; total: number } }> = {},
+  over: Partial<Parameters<PiAdapter['stream']>[2]> = {},
 ): Promise<WireEvent[]> => {
   const out: WireEvent[] = []
   for await (const e of a.stream('gw', fakeRequest({ route: 'gw', model: 'm' }), {
@@ -282,7 +621,7 @@ const drain = async (
     out.push(e)
   return out
 }
-const slow = { firstToken: 5000, total: 5000 }
+const slow = { firstToken: 5000, total: 30_000 }
 
 it('bounds nested transport retries and stops before a replacement when cancelled', async () => {
   for (const cancelled of [false, true]) {
@@ -315,6 +654,63 @@ describe('timeouts and cancellation', () => {
   // The total deadline is set far out of reach, so only the first-token one can end this. With both
   // in range the two are indistinguishable - the message is chosen from whether anything arrived,
   // not from which timer fired - and a case that cannot tell them apart tests neither.
+  it('flushes bounded provisional reasoning and never replays the flushed prefix', async () => {
+    let attempts = 0
+    const prefix = 'r'.repeat(65536)
+    const streamImpl: StreamImpl = () =>
+      (async function* () {
+        attempts++
+        yield { type: 'thinking_delta', contentIndex: 0, delta: prefix, partial: msg('') } as const
+        throw Object.assign(new Error('connection lost'), { code: 'ECONNRESET' })
+      })()
+    const events = await drain(adapter({ streamImpl, maxRetries: 2 }))
+    expect(attempts).toBe(1)
+    expect(events.filter((event) => event.type === 'thinking_delta')).toEqual([
+      { type: 'thinking_delta', delta: prefix },
+    ])
+  })
+
+  it('interrupts a passive attempt sink that never settles', async () => {
+    vi.useFakeTimers()
+    try {
+      const pending = drain(adapter({ streamImpl: hang }), { reportAttempt: () => new Promise(() => {}) })
+      await vi.advanceTimersByTimeAsync(1001)
+      expect((await pending).at(-1)).toMatchObject({ type: 'error', code: 'TIMEOUT' })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps a delayed usage trailer and closes a terminal stream whose sender stays open', async () => {
+    vi.useFakeTimers()
+    try {
+      const encoder = new TextEncoder()
+      const source = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(encoder.encode('data: {"choices":[{"finish_reason":"stop"}]}\n\n'))
+          setTimeout(
+            () =>
+              controller.enqueue(encoder.encode('data: {"choices":[],"usage":{"completion_tokens":42}}\n\n')),
+            400,
+          )
+        },
+      })
+      const usage = vi.fn()
+      const text = watchResponse(
+        new Response(source, { headers: { 'content-type': 'text/event-stream' } }),
+        () => {},
+        1000,
+        undefined,
+        usage,
+      ).text()
+      await vi.advanceTimersByTimeAsync(1001)
+      expect(await text).toContain('"completion_tokens":42')
+      expect(usage).toHaveBeenCalledOnce()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it.each([undefined, 'start', 'text_start', 'thinking_start', 'toolcall_start', 'text_delta'])(
     'a stream with only %s and no output fails on the first-token deadline',
     async (type) => {
@@ -500,36 +896,54 @@ describe('timeouts and cancellation', () => {
   it('a caller abort ends the stream as ABORTED rather than as a timeout', async () => {
     const ac = new AbortController()
     setTimeout(() => ac.abort(), 10)
-    const out = await drain(adapter({ streamImpl: hang }), { signal: ac.signal, timeoutMs: slow })
+    const observed: Array<{ attemptId: string; status: string }> = []
+    const out = await drain(adapter({ streamImpl: hang }), {
+      signal: ac.signal,
+      timeoutMs: slow,
+      reportAttempt: async ({ attemptId, status }) => {
+        observed.push({ attemptId, status })
+      },
+    })
+    expect(observed.at(-1)).toEqual({ attemptId: observed[0]!.attemptId, status: 'cancelled' })
     expect(out).toEqual([
       { type: 'error', reason: 'aborted', code: 'ABORTED', message: 'aborted', retryable: false },
     ])
   })
 
-  it.each(['error', 'throw'] as const)(
-    'returns a retryable mid-stream transport %s to its caller',
+  it.each(['error', 'throw', 'end', 'packet', 'syntax'] as const)(
+    'returns a mid-stream %s after a pre-content retry without appending another answer',
     async (mode) => {
+      let attempts = 0
       const stream: StreamImpl = () =>
         (async function* () {
-          yield {
-            type: 'thinking_delta',
-            delta: 'partial reasoning',
-            contentIndex: 0,
-            partial: msg(''),
-          } as never
+          if (++attempts === 1) {
+            yield { type: 'error', reason: 'error', error: msg('503') } as const
+            return
+          }
+          yield { type: 'text_delta', delta: 'partial', contentIndex: 0, partial: msg('') } as const
           if (mode === 'throw') throw new Error('private unclassified failure')
-          yield { type: 'error', reason: 'error', error: msg('private unclassified failure') } as never
+          if (mode === 'syntax') throw new SyntaxError('private damaged packet')
+          if (mode !== 'end')
+            yield {
+              type: 'error',
+              reason: 'error',
+              error: msg(mode === 'packet' ? 'Unexpected end of JSON input' : 'private unclassified failure'),
+            } as const
         })()
-      const out = await drain(adapter({ streamImpl: stream }), { timeoutMs: slow })
-      expect(out[0]).toMatchObject({ type: 'thinking_delta', delta: 'partial reasoning' })
-      expect(out.at(-1)).toMatchObject({ type: 'error', code: 'TRANSPORT', retryable: true })
+      const out = await drain(adapter({ streamImpl: stream, maxRetries: 2, sleep: async () => {} }), {
+        timeoutMs: slow,
+      })
+      expect(out).toMatchObject([
+        { type: 'text_delta', delta: 'partial' },
+        { type: 'error', code: 'TRANSPORT', retryable: true },
+      ])
+      expect(attempts).toBe(2)
       expect(JSON.stringify(out.at(-1))).not.toContain('private')
     },
   )
-
   it.each([
     ['401 Unauthorized', 'error', 'AUTH'],
-    ['Unexpected token in JSON', 'error', 'FORMAT'],
+    ['400 Unexpected token in JSON', 'error', 'FORMAT'],
     ['', 'aborted', 'ABORTED'],
   ] as const)('does not retry a classified %s after model output', async (message, reason, code) => {
     const out = await drain(
@@ -544,27 +958,82 @@ describe('timeouts and cancellation', () => {
     expect(out.at(-1)).toMatchObject({ type: 'error', code, retryable: false })
   })
 
+  it.each([0, 1])('books both failed attempts when only attempt %i reports reasoning', async (reported) => {
+    let index = 0
+    const a = adapter({
+      maxRetries: 1,
+      sleep: async () => {},
+      streamImpl: (...args) =>
+        scripted({
+          type: 'error',
+          reason: 'error',
+          error: msg('503 unavailable', 'error', {
+            input: 30,
+            output: 20,
+            ...(index++ === reported ? { reasoning: 2 } : {}),
+          }),
+        })(...args),
+    })
+    const events = await drain(a, { timeoutMs: slow })
+    expect(events).toMatchObject([
+      { type: 'usage', tokens: { input: 60, output: 40 } },
+      { type: 'error', retryable: false },
+    ])
+    expect(events[0]).not.toHaveProperty('tokens.reasoning')
+  })
+  it('discards private partial reasoning across two empty attempts and stops', async () => {
+    let attempts = 0
+    const a = adapter({
+      maxRetries: 5,
+      sleep: async () => {},
+      streamImpl(...args) {
+        attempts++
+        return scripted(
+          { type: 'thinking_delta', delta: 'unfinished', contentIndex: 0, partial: msg('') },
+          { type: 'error', reason: 'error', error: msg('503 dropped', 'error', { input: 3, output: 2 }) },
+        )(...args)
+      },
+    })
+    a.bindCredential('gw', 'k')
+    const recorded: unknown[] = []
+    const events = await drain(a, {
+      timeoutMs: slow,
+      reportAttempt: async (attempt) => {
+        if (attempt.providerActualTokens) recorded.push(attempt.providerActualTokens)
+      },
+    })
+    expect(recorded).toEqual(Array(2).fill({ input: 3, output: 2, cacheRead: 0, cacheWrite: 0 }))
+    expect(events).toMatchObject([
+      { type: 'usage', tokens: { input: 6, output: 4 } },
+      { type: 'error', retryable: false },
+    ])
+    expect(attempts).toBe(2)
+  })
+
   // The default nobody walks. maxRetries defaults to 5 extra attempts, so one retryable failure
   // becomes six requests for anyone who does not pass the option. Every other case in this
   // package passes it explicitly, so the number a real assembly gets was proved by nothing.
-  it('the default retry budget is 5, so a retryable failure is attempted six times', async () => {
-    let attempts = 0
-    const flaky: StreamImpl = () => {
-      attempts++
-      return (async function* () {
-        yield { type: 'error', reason: 'error', error: msg('503 Service Unavailable') } as never
-      })()
-    }
-    const a = new PiAdapter({
-      manualRoutes: [route],
-      streamImpl: flaky,
-      sleep: async () => {},
-      ledger: memoryRetryLedger(),
-    })
-    a.bindCredential('gw', 'k')
-    await drain(a, { timeoutMs: slow })
-    expect(attempts).toBe(6)
-  })
+  it.each(['503 Service Unavailable', 'Unexpected end of JSON input'])(
+    'bounds persistent %s at six requests',
+    async (message) => {
+      let attempts = 0
+      const flaky: StreamImpl = () => {
+        attempts++
+        return (async function* () {
+          yield { type: 'error', reason: 'error', error: msg(message) } as never
+        })()
+      }
+      const a = new PiAdapter({
+        manualRoutes: [route],
+        streamImpl: flaky,
+        sleep: async () => {},
+        ledger: memoryRetryLedger(),
+      })
+      a.bindCredential('gw', 'k')
+      expect((await drain(a, { timeoutMs: slow })).at(-1)).toMatchObject({ retryable: false })
+      expect(attempts).toBe(6)
+    },
+  )
 
   const flakyAdapter = (config: { maxRetries?: number } = {}) => {
     const count = { attempts: 0 }
@@ -690,7 +1159,7 @@ describe('context overflow through stream()', () => {
       }),
     })
     a.bindCredential('gw', 'k')
-    expect((await drain(a, { timeoutMs: slow }))[0]).toMatchObject({
+    expect((await drain(a, { timeoutMs: slow })).at(-1)).toMatchObject({
       code: 'OVERFLOW',
       retryable: false,
     })
@@ -709,9 +1178,69 @@ describe('context overflow through stream()', () => {
       }),
     })
     a.bindCredential('gw', 'k')
-    expect((await drain(a, { timeoutMs: slow }))[0]).toMatchObject({
+    expect((await drain(a, { timeoutMs: slow })).at(-1)).toMatchObject({
       code: 'OVERFLOW',
       retryable: false,
     })
   })
 })
+
+it.each(['Provider finish_reason: content_filter', 'connection closed', 'cancelled'])(
+  'preserves measured provider usage before %s',
+  (message) => {
+    const error = msg(message, message === 'cancelled' ? 'aborted' : 'error', {
+      input: 7,
+      cacheRead: 3,
+      output: 5,
+      reasoning: 2,
+    })
+    const model = { contextWindow: 4096 } as Parameters<typeof translateEvent>[1]
+    expect(translateEvent({ type: 'error', reason: 'error', error }, model, () => 0)).toMatchObject([
+      { type: 'usage', tokens: { input: 7, output: 5, cacheRead: 3, cacheWrite: 0, reasoning: 2 } },
+      { type: 'error' },
+    ])
+  },
+)
+
+it('keeps billed auth rejection eligible for existing credential recovery', async () => {
+  let attempts = 0,
+    refreshed = 0
+  const a = adapter({
+    maxRetries: 1,
+    sleep: async () => {},
+    resolveCredential: async () => ({ apiKey: 'test' }),
+    recoverRejectedAuth: async () => {
+      refreshed++
+      return true
+    },
+    streamImpl: (...args) => {
+      attempts++
+      return scripted({
+        type: 'error',
+        reason: 'error',
+        error: msg('401 Unauthorized', 'error', { input: 7 }),
+      })(...args)
+    },
+  })
+  const out = await drain(a, { timeoutMs: slow })
+  expect(out.filter((e) => e.type === 'usage').at(-1)).toMatchObject({ tokens: { input: 14 } })
+  expect(attempts).toBe(2)
+  expect(refreshed).toBe(1)
+})
+it.each([-1, 0.5, Number.NaN, 6])(
+  'omits invalid optional reasoning count %s on failed streams',
+  (reasoning) => {
+    const model = { contextWindow: 4096 } as Parameters<typeof translateEvent>[1]
+    const out = translateEvent(
+      {
+        type: 'error',
+        reason: 'error',
+        error: msg('connection closed', 'error', { input: 7, output: 5, reasoning }),
+      },
+      model,
+      () => 0,
+    )
+    expect(out[0]).toMatchObject({ type: 'usage', tokens: { input: 7 } })
+    expect(out[0]?.type === 'usage' && out[0].tokens.reasoning).toBeUndefined()
+  },
+)

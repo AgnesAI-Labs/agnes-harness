@@ -1,3 +1,5 @@
+import type { EnqueueMsg } from '@agnes/core'
+import { probeUnattendedApproval } from '@agnes/core/testkit'
 import { createExtensionActivationBarrier } from '@agnes/host-extensions/ext-host/activation-barrier'
 import type { Actor, ContentBlock } from '@agnes/protocol'
 import { describe, expect, it, vi } from 'vitest'
@@ -399,7 +401,13 @@ describe('Scheduler', () => {
     await instance.tick()
     // Nobody answers a `refuse` run, so its turn offers no tool that waits on a person; a `notify`
     // run hands decisions to the owner and stays attended.
-    expect((calls[1]?.value as { actor: Actor } | undefined)?.actor.attrs).toEqual(attrs)
+    const message = calls[1]?.value as EnqueueMsg
+    expect(message.actor.attrs).toEqual(attrs)
+    expect(await probeUnattendedApproval(message)).toMatchObject(
+      policy === 'refuse'
+        ? { reason: 'completed', refused: true, tool: { code: 'UNATTENDED_APPROVAL_REFUSED', isError: true } }
+        : { reason: 'parked', refused: false },
+    )
   })
 
   it('reopens a non-live session only at its persisted workspace and forwards its budget', async () => {

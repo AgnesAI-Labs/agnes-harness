@@ -13,6 +13,7 @@ export function backendClient(options: {
   scope: { home: string; profile: string; dataDir: string; workspace: string }
   stateDirectory: string
   clientId?: string
+  journal?: Parameters<typeof createClient>[0]['journal']
   signal: AbortSignal
   assertCurrent(): void
   unavailable: string
@@ -31,7 +32,7 @@ export function backendClient(options: {
     transport: { kind: 'unix', path: 'host-discovery' },
     auth: { kind: 'local' },
     ...(key ? { authProviders: { local: () => bundledAppAuth(key) } } : {}),
-    journal: fileJournal(join(options.stateDirectory, 'sdk'), options.clientId),
+    journal: options.journal ?? fileJournal(join(options.stateDirectory, 'sdk'), options.clientId),
     transportFactories: {
       unix: () => async (handlers) => {
         fence()

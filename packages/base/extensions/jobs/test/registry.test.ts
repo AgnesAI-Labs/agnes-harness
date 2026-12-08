@@ -1,5 +1,5 @@
 import { resolve } from 'node:path'
-import type { HookContext, ServiceContext } from '@agnes/extension-api'
+import type { HookContext, ServiceContext, ToolResult } from '@agnes/extension-api'
 import { validateMethod } from '@agnes/protocol'
 import { expect, it, vi } from 'vitest'
 import { fakeToolContext } from '../../../testkit/tool-context.js'
@@ -8,6 +8,12 @@ import { createPtyTools } from '../src/pty-tools.js'
 import { SHELL_IDLE_MS, ShellJobs, TERMINAL_IDLE_MS } from '../src/registry.js'
 import { createJobsServices } from '../src/services.js'
 import { runShellJob } from '../src/shell.js'
+
+function storedRef(result: ToolResult) {
+  const block = result.content.find((item) => item.type === 'ref')
+  if (!block) throw new Error('missing stored copy')
+  return block.ref
+}
 
 it('unifies child output/cancellation with owner isolation and completion notifications', async () => {
   const jobs = new ShellJobs(),
@@ -92,10 +98,23 @@ it('unifies child output/cancellation with owner isolation and completion notifi
   })
   expect(cancelled).toBe(true)
   expect(jobs.completions(ctx)).toMatchObject([{ id: 'child:child-1', kind: 'child', status: 'killed' }])
-  latest = '中😀'.repeat(23000)
+  const childTail = '中😀'.repeat(21845) // 65,535 code units after the cut bisects the preceding emoji.
+  latest = 'old child text😀' + childTail
   const gap = await output!.execute({ jobId: 'child:child-1', cursor: firstCursor }, ctx)
-  expect(gap.structured).toMatchObject({ gap: true })
+  const capture = { kind: 'child-transcript', limitCodeUnits: 65536 }
+  expect(gap.structured).toMatchObject({
+    gap: true,
+    truncation: { capture, cursorSlice: { stdoutBytes: Buffer.byteLength(childTail), stderrBytes: 0 } },
+  })
   expect(JSON.stringify(gap.content)).toContain('output gap')
+  expect(JSON.stringify(gap.content)).toContain('child transcript tail limited to 65536 UTF-16 code units')
+  const snapshot = await output!.execute({ jobId: 'child:child-1' }, ctx)
+  expect(snapshot.structured).toMatchObject({ truncation: { capture } })
+  expect(snapshot.structured).not.toHaveProperty('truncation.captureLimitBytes')
+  expect(snapshot.structured).not.toHaveProperty('truncation.cursorSlice')
+  const stored = new TextDecoder().decode(await ctx.artifacts.get(storedRef(snapshot)))
+  expect(stored).toContain(childTail)
+  expect(stored).not.toContain('old child text')
   const ownCursor = (gap.structured as { cursor: string }).cursor
   const another = {
     ...ctx,
@@ -674,27 +693,54 @@ it('preserves child status semantics in syncChildren without per-child collect f
   }
 })
 
+it('keeps a caught-up cursor contiguous when its previously consumed output is evicted', async () => {
+  const { OutputCapture } = await import('../src/output-capture.js')
+  const { OutputCursors, outputPosition } = await import('../src/output-cursor.js')
+  const window = new OutputCapture(),
+    cursors = new OutputCursors(),
+    position = outputPosition()
+  const view = { stdout: '', stderr: '', truncated: false } as Parameters<typeof window.append>[0]
+  const append = (text: string) => window.append(view, position, { stream: 'stdout', text })
+  append('x'.repeat(3 * 1024 * 1024))
+  const caught = cursors.read(
+    'owner',
+    'job',
+    position,
+    window.tail(view, 'stdout'),
+    window.tail(view, 'stderr'),
+  ).cursor
+  for (const part of ['ne', 'x', 't', '🐋']) append(part)
+  expect(
+    cursors.read('owner', 'job', position, window.tail(view, 'stdout'), window.tail(view, 'stderr'), caught),
+  ).toMatchObject({
+    gap: false,
+    stdout: 'next🐋',
+  })
+})
+
 // The truncation notice in figures, for machine readers: the numbers the notice gives, what was
 // shown, and the stored copy. A job that hit its capture limit stored only what it captured, and the
 // notice no longer calls that the full output.
-it.each([
-  ['fits', 'hello\n'],
-  ['cut', `${'line of output\n'.repeat(8000)}`],
-  ['capture limit', 'x'.repeat(4 * 1024 * 1024 + 100)],
-])('reports a shell result cut by the output guard as structured truncation: %s', async (name, output) => {
+it.each(['fits', 'cut', 'stdout', 'stderr', 'both'])('reports shell output truncation: %s', async (name) => {
   const jobs = new ShellJobs(),
     tool = fakeToolContext({ cwd: resolve('/work/proj'), sessionKey: `truncation-${name}` })
+  const limits = { stdout: 3 * 1024 * 1024, stderr: 1024 * 1024 }
+  const clipped = (stream: 'stdout' | 'stderr') => stream === name || name === 'both'
+  const output = (stream: 'stdout' | 'stderr') =>
+    `${stream} HEAD${'a'.repeat(limits[stream] / 2)}${stream} MIDDLE${'z'.repeat(limits[stream] / 2)}${stream} TAIL`
+  const stdout = name === 'cut' ? 'line of output\n'.repeat(8000) : 'hello\n'
   tool.sandbox.openProcess = async () => {
     let exit!: (value: import('@agnes/extension-api').ProcessExit) => void
-    const exited = new Promise<import('@agnes/extension-api').ProcessExit>((done) => {
-      exit = done
+    const exited = new Promise<import('@agnes/extension-api').ProcessExit>((resolve) => {
+      exit = resolve
     })
     return {
       enforcement: { level: 'none', scope: [] },
       exited,
-      onOutput: (listener: (chunk: import('@agnes/extension-api').ProcessOutput) => void) => {
+      onOutput: (listener) => {
         setTimeout(() => {
-          listener({ stream: 'stdout', text: output })
+          listener({ stream: 'stdout', text: clipped('stdout') ? output('stdout') : stdout })
+          if (clipped('stderr')) listener({ stream: 'stderr', text: output('stderr') })
           exit({ code: 0 })
         }, 0)
         return () => {}
@@ -720,23 +766,53 @@ it.each([
     const lines = (value: string) => (value === '' ? 0 : value.split('\n').length)
     const head = text.slice(0, note.index),
       tail = text.slice(note.index + note[0].length)
-    const ref = result.content.find((block) => block.type === 'ref')
-    if (ref?.type !== 'ref') throw new Error('missing stored copy')
+    const ref = storedRef(result)
     expect(structured.truncation).toEqual({
       totalBytes: Number(note[1]),
       totalLines: Number(note[2]),
       shownBytes: bytes(head) + bytes(tail),
       shownLines: lines(head) + lines(tail),
-      storedBytes: ref.ref.size,
-      uri: `artifact://${ref.ref.sha256}?size=${ref.ref.size}`,
-      ...(name === 'capture limit' ? { captureLimitBytes: 4 * 1024 * 1024 } : {}),
+      storedBytes: ref.size,
+      uri: `artifact://${ref.sha256}?size=${ref.size}`,
+      ...(name === 'cut'
+        ? {}
+        : {
+            captureLimitBytes:
+              (clipped('stdout') ? limits.stdout : 0) + (clipped('stderr') ? limits.stderr : 0),
+            capture: {
+              kind: 'prefix-tail',
+              ...(clipped('stdout') ? { stdoutLimitBytes: limits.stdout } : {}),
+              ...(clipped('stderr') ? { stderrLimitBytes: limits.stderr } : {}),
+            },
+          }),
     })
     // The stored copy is the whole result text the guard was handed.
-    expect(ref.ref.size).toBe(Number(note[1]))
-    if (name === 'capture limit') {
-      expect(note[0]).toContain('holding only the first 4194304 bytes the command printed')
-      expect(note[0]).not.toContain('full output stored')
-    } else expect(note[0]).toContain('full output stored at artifact://')
+    expect(ref.size).toBe(Number(note[1]))
+    if (name === 'cut') {
+      expect(note[0]).toContain('full output stored at artifact://')
+      return
+    }
+    const stored = new TextDecoder().decode(await tool.artifacts.get(ref))
+    const page = await createJobTools(jobs)[1]!.execute({ jobId: String(structured.jobId) }, tool)
+    const slice = new TextDecoder().decode(await tool.artifacts.get(storedRef(page)))
+    expect(page.structured).toMatchObject({
+      truncation: {
+        cursorSlice: {
+          stdoutBytes: clipped('stdout') ? limits.stdout / 2 : Buffer.byteLength('hello\n'),
+          stderrBytes: clipped('stderr') ? limits.stderr / 2 : 0,
+        },
+      },
+    })
+    expect(note[0]).toContain('prefix and rolling tail')
+    for (const stream of ['stdout', 'stderr'] as const) {
+      if (!clipped(stream)) continue
+      expect(note[0]).toContain(`${stream} ${limits[stream]} bytes`)
+      expect(stored).toContain(`${stream} HEAD`)
+      expect(stored).not.toContain(`${stream} MIDDLE`)
+      expect(stored).toContain(`${stream} TAIL`)
+      expect(slice).not.toContain(`${stream} HEAD`)
+      expect(slice).toContain(`${stream} TAIL`)
+    }
   } finally {
     await jobs.dispose()
   }

@@ -3,6 +3,10 @@ import type { Kernel, SeamImplementations } from '@agnes/core'
 import { serviceContext } from '@agnes/host-extensions/ext-host/service-context'
 import { serviceInvoker } from '@agnes/host-extensions/ext-host/service-invocation'
 import {
+  CHANNEL_BIND_OWNER,
+  createChannelBindApprovals,
+} from '@agnes/host-extensions/profile/channel-bind-approval'
+import {
   CHANNEL_PAIRING_OWNER,
   createChannelPairingApprovals,
 } from '@agnes/host-extensions/profile/channel-pairing'
@@ -13,12 +17,9 @@ import type { ExtensionHost } from './extension-host.js'
 import type { ProcessServices } from './process-services.js'
 import type { RefinementHost } from './refinement.js'
 import { authorizeServiceProcess } from './service-process-policy.js'
+import { resolveLegacyChannelService } from './session-channels.js'
 
 const LOCAL_OWNER = Object.freeze({ kind: 'local' })
-const channelRegistries = new Map<
-  string,
-  Set<import('@agnes/host-extensions/ext-host/services').ServiceRegistry>
->()
 
 /** The extension service call surface and the session configuration service the Host exposes. */
 export function createHostServices(
@@ -37,14 +38,6 @@ export function createHostServices(
   const { adapters } = proc
   const { services } = host
   const { seams } = input
-  const key = `${ctx.dataDir}/profile:${ctx.profile.name}`
-  const registries = channelRegistries.get(key) ?? new Set()
-  channelRegistries.set(key, registries)
-  registries.add(services)
-  ctx.rollback.push('channel-services', () => {
-    registries.delete(services)
-    if (!registries.size) channelRegistries.delete(key)
-  })
   const servicesInvocation = serviceInvoker({
     authorize: async (entry, params, actor, workspace, signal) => {
       if (
@@ -77,17 +70,16 @@ export function createHostServices(
           return services.resolve(owner, name)
         // Channel connections are profile singletons. Pinned sessions supply the workspace and
         // authenticated caller, but must not resurrect a retired channel service registration.
-        for (const registry of registries) {
-          const entry = registry.resolve(owner, name)
-          if (!entry) continue
+        const local = services.resolve(owner, name)
+        if (local) {
           try {
-            proc.profileActivations.require(owner, entry.integrity, undefined, entry.activationRevision)
-            return entry
+            proc.profileActivations.require(owner, local.integrity, undefined, local.activationRevision)
+            return local
           } catch {
             /* Only the current publication can handle a channel binding. */
           }
         }
-        return undefined
+        return resolveLegacyChannelService(proc, owner, name)
       },
     },
     ...(deps.serviceAuthority ? { authority: deps.serviceAuthority } : {}),
@@ -109,6 +101,10 @@ export function createHostServices(
     decisions: () => profileServices.hostDecisions(LOCAL_OWNER),
     clock: ctx.clock,
   })
+  const bindingApprovals = createChannelBindApprovals({
+    decisions: () => profileServices.hostDecisions(LOCAL_OWNER),
+    clock: ctx.clock,
+  })
   const profileServices = createProfileServiceRuntime({
     streams: proc.profileStreams,
     managed: proc.profileManaged,
@@ -118,7 +114,11 @@ export function createHostServices(
     ...(deps.decisionsChanged ? { decisionsChanged: deps.decisionsChanged } : {}),
     wakes: proc.profileWakes,
     profileId: ctx.profile.name,
-    hostOwners: new Map([...input.refinement.decisionOwners, [CHANNEL_PAIRING_OWNER, channelPairing.owner]]),
+    hostOwners: new Map([
+      ...input.refinement.decisionOwners,
+      [CHANNEL_PAIRING_OWNER, channelPairing.owner],
+      [CHANNEL_BIND_OWNER, bindingApprovals.owner],
+    ]),
     registry: services,
     activations: proc.profileActivations,
     storage: adapters.storage,
@@ -140,5 +140,11 @@ export function createHostServices(
     profile: ctx.profile.name,
     profileDir: deps.profileDir,
   })
-  return { servicesInvocation, sessionConfiguration, profileServices, pairing: channelPairing }
+  return {
+    servicesInvocation,
+    sessionConfiguration,
+    profileServices,
+    pairing: channelPairing,
+    bindingApprovals,
+  }
 }

@@ -26,7 +26,12 @@ export async function uploadAttachment(
   client: AttachmentUploadTransport,
   scope: AttachmentUploadScope,
   source: AttachmentUploadSource,
-  options: { uploadId?: string; signal?: AbortSignal; progress?: (offset: number) => void } = {},
+  options: {
+    purpose?: 'image' | 'file'
+    uploadId?: string
+    signal?: AbortSignal
+    progress?: (offset: number) => void
+  } = {},
 ): Promise<StoredAttachment> {
   const signal = options.signal ?? AbortSignal.timeout(30 * 60_000)
   const uploadId = options.uploadId ?? crypto.randomUUID()
@@ -38,6 +43,7 @@ export async function uploadAttachment(
     const started = await call({
       ...base,
       operation: 'start',
+      ...(options.purpose ? { purpose: options.purpose } : {}),
       name: source.name,
       mimeType: source.type || 'application/octet-stream',
       size: source.size,
@@ -83,6 +89,8 @@ export async function uploadAttachment(
       result.attachment.mimeType !== (source.type || 'application/octet-stream')
     )
       throw new Error('ATTACHMENT_DATA')
+    if (options.purpose === 'image' && !result.attachment.attachment.image)
+      throw new Error('ATTACHMENT_MODEL_UNSUPPORTED')
     return result.attachment
   } catch (error) {
     // Only caller-supplied IDs can be resumed. Release SDK-owned intakes on every failure;

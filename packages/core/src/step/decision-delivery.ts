@@ -4,11 +4,13 @@ import type { ApprovalAnswer, ApprovalRequest, Pending } from '@agnes/core-effec
 import { type DecisionSnapshot, isOutwardCheckpoint } from '@agnes/extension-api'
 import { delegatedApprovalRequest } from '../child/approval.js'
 import { childLifecycle } from '../child/lifecycle.js'
+import { rememberRefusalReminder } from '../execution/turn/repeat-reminder.js'
 import { persistedDefinitionMatches } from '../registry/persisted-definition.js'
 import type { DecisionSource } from './decisions.js'
+import { isUnattendedRefuse } from './inbox.js'
 import { runCoreReplacement } from './reentry.js'
 import type { SessionImpl } from './session.js'
-import { refusesUnanswered } from './turn-restore.js'
+import { inputTrigger, refusesUnanswered } from './turn-restore.js'
 
 export async function askApprovalAnswer(
   s: SessionImpl,
@@ -57,6 +59,13 @@ export async function deliverDecision(
       sourcePackage: snapshot.request.sourcePackage,
       packageVersion: snapshot.request.packageVersion,
       alive() {},
+    }
+    const op = s.op()
+    const trigger = op ? await inputTrigger(s, op) : undefined
+    if (isUnattendedRefuse(trigger)) {
+      const refused = await s.decisions.withdraw(snapshot.handle, source, 'unattended-refused')
+      rememberRefusalReminder(s, refused)
+      return { snapshot: refused }
     }
     const request = await delegatedApprovalRequest(s, snapshot, offered)
     if (!request) return { snapshot: await s.decisions.withdraw(snapshot.handle, source, 'no-approver') }
@@ -133,24 +142,9 @@ export async function deliverDecision(
               isPending(answer) ? 'detached' : (answer.reason ?? 'invalid-answer'),
             ),
           }
-        const op = s.op()
-        const [input] = op
-          ? await s.d.log.scan({
-              type: 'user/message',
-              lane: s.lane,
-              toSeq: op.meta.triggerSeq,
-              order: 'desc',
-              limit: 1,
-            })
-          : []
-        if (
-          (input?.origin === 'system' && input.actor.attrs.unattendedApproval === 'refuse') ||
-          refusesUnanswered(s)
-        ) {
+        if (refusesUnanswered(s)) {
           const refused = await s.decisions.withdraw(current.handle, source, 'unattended-refused')
-          await s.d.log.append([
-            s.ev('x/core/unattended-refused', { handle: current.handle }, { ignorable: true }),
-          ])
+          rememberRefusalReminder(s, refused)
           return { snapshot: refused }
         }
         return {
@@ -170,5 +164,7 @@ export async function deliverDecision(
       }
     }
   }
-  return { snapshot: await s.decisions.get(snapshot.handle) }
+  const current = await s.decisions.get(snapshot.handle)
+  rememberRefusalReminder(s, current)
+  return { snapshot: current }
 }

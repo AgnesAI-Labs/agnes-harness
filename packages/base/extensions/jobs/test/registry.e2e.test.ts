@@ -56,6 +56,28 @@ describe.skipIf(process.platform === 'win32')('session shell jobs', () => {
       await handle.close()
     }
   })
+  it('swallows post-exit EPERM with no live group members only on macOS, and always retains live EPERM', async () => {
+    const eperm = Object.assign(new Error('kill EPERM'), { code: 'EPERM' })
+    const signal = vi.spyOn(process, 'kill').mockImplementation(() => {
+      throw eperm
+    })
+    const exitedHandle = await legacyProcess(context(), ['sh', '-c', 'exit 0'], tmpdir())
+    const liveHandle = await legacyProcess(context(), ['sh', '-c', 'sleep 30'], tmpdir())
+    try {
+      if (process.platform === 'darwin') {
+        await expect(exitedHandle.exited).resolves.toEqual({ code: 0 })
+        await expect(exitedHandle.close()).resolves.toBeUndefined()
+      } else {
+        await expect(exitedHandle.exited).resolves.toEqual({ code: 0, error: eperm })
+        await expect(exitedHandle.close()).rejects.toBe(eperm)
+      }
+      await expect(liveHandle.close()).rejects.toBe(eperm)
+    } finally {
+      signal.mockRestore()
+      await exitedHandle.close().catch(() => undefined)
+      await liveHandle.close().catch(() => undefined)
+    }
+  })
   it('does not signal a process group again after successfully killing it', async () => {
     const ctx = context()
     const handle = await legacyProcess(ctx, ['sh', '-c', 'sleep 30'], tmpdir())
@@ -141,7 +163,13 @@ describe.skipIf(process.platform === 'win32')('session shell jobs', () => {
       const shell = createShellTool(jobs)
       const started = await shell.execute({ command: 'sleep 30', background: true }, ctx)
       expect(started.isError).toBeUndefined()
-      expect(started.structured).toEqual({ jobId: jobs.list(ctx)[0]!.id, status: 'running' })
+      expect(started.structured).toMatchObject({
+        jobId: jobs.list(ctx)[0]!.id,
+        status: 'running',
+        exit_code: null,
+        timed_out: false,
+      })
+      expect(started.details).toEqual(started.structured)
       await shell.execute({ command: 'sleep 30', background: true }, ctx)
       expect(jobs.list(ctx)).toHaveLength(1)
       await jobs.closeSession(ctx.session.key)
@@ -195,7 +223,7 @@ describe.skipIf(process.platform === 'win32')('session shell jobs', () => {
     const ctx = fakeToolContext({ cwd: tmpdir(), sessionKey: 'daemon', timeoutMs: 5_000 })
     ctx.sandbox.confine = async (argv) => ['/bin/sh', ...argv.slice(1)]
     ctx.sandbox.openProcess = async ({ argv, cwd }) => legacyProcess(ctx, [...argv], cwd ?? ctx.cwd)
-    const daemon = `perl -e 'use POSIX; $| = 1; if (my $pid = fork) { print "daemon:$pid\\n"; exit 0 } POSIX::setsid(); sleep 30'`
+    const daemon = `perl -e 'use POSIX; $| = 1; pipe(my $r, my $w); if (my $pid = fork) { close $w; <$r>; print "daemon:$pid\\n"; exit 0 } close $r; POSIX::setsid(); print $w "1\\n"; close $w; sleep 30'`
     const [, , kill] = createJobTools(jobs)
     const text = (result: { content: unknown[] }) => (result.content[0] as { text: string }).text
     const pids: number[] = []

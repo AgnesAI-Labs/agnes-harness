@@ -9,7 +9,12 @@ import type { Thread } from '../../src/core/index.js'
 import { KV } from '../../src/kv.js'
 import { createHookStateCell, type HookState } from '../../src/runtime/hook-state.js'
 import { DATABASE_FILE } from '../../src/runtime/index.js'
-import { createLifecycle, type LifecycleDeps, sessionsOnly } from '../../src/runtime/lifecycle.js'
+import {
+  createLifecycle,
+  type LifecycleDeps,
+  sdkSessionControl,
+  sessionsOnly,
+} from '../../src/runtime/lifecycle.js'
 import { SetupError } from '../../src/setup.js'
 import {
   AT,
@@ -795,5 +800,151 @@ describe('the hooks snapshot', () => {
       state.guardTool({ sessionId: 'superagent:worker:T', toolName: 'shell', input: {} }),
     ).toBeUndefined()
     expect(state.promptSections('superagent:worker:T')).toEqual({ stable: [] })
+  })
+})
+
+describe('sdkSessionControl', () => {
+  it('reuses cached session handles across kill sweeps and reopens once if a cached handle fails', async () => {
+    let opens = 0
+    let failNextRead = false
+    const killed: string[] = []
+    const client = {
+      session: {
+        open: async () => {
+          opens++
+          const generation = opens
+          return {
+            sendNow: async () => 1,
+            jobsRead: async () => {
+              if (failNextRead && generation === 1) {
+                failNextRead = false
+                throw new Error('stale session handle')
+              }
+              return {
+                jobs: [
+                  { id: `j-${generation}`, owner: 'agent', status: 'running' },
+                  { id: 'human-1', owner: 'human', status: 'running' },
+                ],
+              }
+            },
+            jobsControl: async ({ jobId }: { jobId: string }) => {
+              killed.push(jobId)
+              return {}
+            },
+          }
+        },
+      },
+    }
+    const control = sdkSessionControl(client as never)
+    expect(await control.killAgentJobs('superagent:worker:T-1')).toBe(1)
+    expect(await control.killAgentJobs('superagent:worker:T-1')).toBe(1)
+    expect(opens).toBe(1)
+    failNextRead = true
+    expect(await control.killAgentJobs('superagent:worker:T-1')).toBe(1)
+    expect(opens).toBe(2)
+    expect(killed).toEqual(['j-1', 'j-1', 'j-2'])
+  })
+
+  it('bounds concurrent job kills under the 32-slot queue cap and awaits admitted kills before retrying', async () => {
+    let inFlight = 0
+    let maxInFlight = 0
+    const remaining = new Set(Array.from({ length: 35 }, (_, i) => `job-${i}`))
+    const client = {
+      session: {
+        open: async () => ({
+          sendNow: async () => 1,
+          jobsRead: async () => ({
+            jobs: [...remaining].map((id) => ({ id, owner: 'agent', status: 'running' })),
+          }),
+          jobsControl: async ({ jobId }: { jobId: string }) => {
+            inFlight++
+            maxInFlight = Math.max(maxInFlight, inFlight)
+            if (inFlight > 32) throw new Error('RESOURCE_EXHAUSTED')
+            await new Promise((resolve) => setTimeout(resolve, 1))
+            remaining.delete(jobId)
+            inFlight--
+            return {}
+          },
+        }),
+      },
+    }
+    const control = sdkSessionControl(client as never)
+    expect(await control.killAgentJobs('superagent:worker:T-35')).toBe(35)
+    expect(remaining.size).toBe(0)
+    expect(maxInFlight).toBeLessThanOrEqual(8)
+
+    // When one admitted kill fails on a cached handle, all other admitted kills settle before retry.
+    let retryOpenedWithInFlight = -1
+    let attempt = 0
+    let reads = 0
+    let admittedInFlight = 0
+    let releaseSlowKill!: () => void
+    const slowKillSettled = new Promise<void>((resolve) => {
+      releaseSlowKill = resolve
+    })
+    const retryClient = {
+      session: {
+        open: async () => {
+          attempt++
+          if (attempt === 2) retryOpenedWithInFlight = admittedInFlight
+          const gen = attempt
+          return {
+            sendNow: async () => 1,
+            jobsRead: async () => {
+              reads++
+              if (reads === 1) return { jobs: [] }
+              return {
+                jobs: [
+                  { id: 'slow', owner: 'agent', status: 'running' },
+                  { id: 'fail', owner: 'agent', status: 'running' },
+                ],
+              }
+            },
+            jobsControl: async ({ jobId }: { jobId: string }) => {
+              admittedInFlight++
+              try {
+                if (gen === 1 && jobId === 'slow') {
+                  await slowKillSettled
+                  return {}
+                }
+                if (gen === 1 && jobId === 'fail') {
+                  queueMicrotask(() => releaseSlowKill())
+                  throw new Error('stale handle mid-kill')
+                }
+                return {}
+              } finally {
+                admittedInFlight--
+              }
+            },
+          }
+        },
+      },
+    }
+    const retryControl = sdkSessionControl(retryClient as never)
+    expect(await retryControl.killAgentJobs('superagent:worker:T-retry')).toBe(0)
+    expect(await retryControl.killAgentJobs('superagent:worker:T-retry')).toBe(2)
+    expect(retryOpenedWithInFlight).toBe(0)
+
+    // A persistent per-job failure on job 0 must not leave later stoppable jobs unattempted.
+    const persistent = new Set(Array.from({ length: 24 }, (_, i) => `p-${i}`))
+    const eperm = Object.assign(new Error('kill EPERM'), { code: 'EPERM' })
+    const partialClient = {
+      session: {
+        open: async () => ({
+          sendNow: async () => 1,
+          jobsRead: async () => ({
+            jobs: [...persistent].map((id) => ({ id, owner: 'agent', status: 'running' })),
+          }),
+          jobsControl: async ({ jobId }: { jobId: string }) => {
+            if (jobId === 'p-0') throw eperm
+            persistent.delete(jobId)
+            return {}
+          },
+        }),
+      },
+    }
+    const partialControl = sdkSessionControl(partialClient as never)
+    await expect(partialControl.killAgentJobs('superagent:worker:T-partial')).rejects.toBe(eperm)
+    expect([...persistent]).toEqual(['p-0'])
   })
 })

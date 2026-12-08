@@ -15,6 +15,15 @@ import { broadcast } from './global-events.js'
 import { sessionIsolationOf } from './isolation-note.js'
 import type { SessionBindingOwner } from './session-owner.js'
 
+export type OpenSessionOptions = {
+  created?: Session
+  preserveSending?: boolean
+  /** An attachment or create-now action opened this session before sending; keep the typed draft in it. */
+  carryDraft?: boolean
+  workspace?: WorkspaceEntry
+  initialModel?: KnownSessionModel
+}
+
 export function createSessionController(
   context: Pick<
     AppSessionContext,
@@ -76,21 +85,11 @@ export function createSessionController(
   >,
   bindingOwner: SessionBindingOwner,
 ) {
-  async function open(
-    id: string,
-    options: {
-      created?: Session
-      preserveSending?: boolean
-      /** An attachment opened this session before sending; keep the typed draft in it. */
-      carryDraft?: boolean
-      workspace?: WorkspaceEntry
-      initialModel?: KnownSessionModel
-    } = {},
-  ): Promise<void> {
+  async function open(id: string, options: OpenSessionOptions = {}): Promise<void> {
     const preserved = options.preserveSending ? context.submissions.currentComposer : undefined
     context.selectComposerDraft(id, {
       ...(options.preserveSending ? { preserve: true } : {}),
-      ...(options.carryDraft ? { carry: true } : {}),
+      ...(options.carryDraft ? { carry: options.carryDraft } : {}),
     })
     // Clearing the previous session's references can immediately render the workspace controls.
     context.sessionPending = true

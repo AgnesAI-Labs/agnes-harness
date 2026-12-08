@@ -252,6 +252,49 @@ describe('run loop', () => {
     },
   )
 
+  it('enforces the hard per-request credit cap before the extra summary', async () => {
+    let estimate = 1
+    const registry = new ToolRegistry()
+    registry.add(
+      readTool(async () => {
+        estimate = 25
+        return { content: [{ type: 'text', text: 'read complete' }] }
+      }),
+      { source: 'test', trust: 'builtin' },
+    )
+    const provider = Object.assign(fakeProvider([toolTurn('read', {}), textTurn('summary')]), {
+      models: () => [modelRecord('default', 'm')],
+      bindPricing: () => 1,
+      count: async (req: import('@agnes/protocol').RequestBody) => ({
+        source: 'provider' as const,
+        tokens: 200,
+        boundHash: req.derivedHash,
+      }),
+    })
+    const { session, log } = await openSession({
+      provider,
+      registry,
+      seams: fakeSeams({
+        billing: { projected: async () => ({ credits: estimate, creditSource: 'estimated' }) },
+      }),
+    })
+    try {
+      await session.enqueue('next-turn', {
+        actor,
+        content: [{ type: 'text', text: 'go' }],
+        budget: 10,
+        hardBudget: true,
+        maxSteps: 1,
+        wrapUpOnMaxSteps: true,
+      })
+      expect((await session.run({ until: 'turn-end', signal: sig() })).reason).toBe('budget')
+      expect(provider.requests).toHaveLength(1)
+      expect(await log.scan({ type: 'cost/ledger', limit: 2 })).toHaveLength(1)
+    } finally {
+      await session.close()
+    }
+  })
+
   it('budget quote: a rejected quote ends with budget; the deny policy ends without asking', async () => {
     const preset = { ...presetDefaults(), budget: { ...presetDefaults().budget, perRequestCap: 1 } }
     const seams = fakeSeams({
@@ -333,6 +376,12 @@ describe('run loop', () => {
       const reopened = await openSession({
         provider: Object.assign(fakeProvider([textTurn('ok')]), {
           models: () => [modelRecord('default', 'm')],
+          bindPricing: () => 1,
+          count: async (req: import('@agnes/protocol').RequestBody) => ({
+            source: 'provider' as const,
+            tokens: 200,
+            boundHash: req.derivedHash,
+          }),
         }),
         preset,
         seams,
@@ -353,6 +402,37 @@ describe('run loop', () => {
       )
       expect(caps).toEqual([10, hard ? 20 : 5])
       expect(reopened.session.turn?.hardBudgetCap).toBeUndefined()
+    },
+  )
+
+  it.each([false, true])(
+    'distinguishes a known free price from an unpriced model under a hard budget (unknown=%s)',
+    async (unknown) => {
+      const provider = fakeProvider([
+        textTurn('ok').map((event) => (event.type === 'usage' ? { ...event, credits: 0 } : event)),
+      ])
+      provider.models = () => [
+        {
+          ...modelRecord('default', 'default'),
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+          ...(unknown ? { pricingUnknown: true as const } : {}),
+        },
+      ]
+      const { session, log } = await openSession({
+        provider,
+        seams: fakeSeams({ billing: { projected: async () => ({ credits: 0, creditSource: 'estimated' }) } }),
+      })
+      await session.enqueue('next-turn', {
+        actor,
+        content: [{ type: 'text', text: 'hello' }],
+        budget: 0.001,
+        hardBudget: true,
+      })
+      const result = await session.run({ until: 'turn-end', signal: sig() })
+      expect(result.reason, JSON.stringify((await log.scan({ type: 'turn/end', limit: 1 }))[0]?.data)).toBe(
+        unknown ? 'budget' : 'completed',
+      )
+      expect(provider.calls).toBe(unknown ? 0 : 1)
     },
   )
 
@@ -796,4 +876,58 @@ describe('run outcome error', () => {
     expect(ok.reason).toBe('completed')
     expect(ok).not.toHaveProperty('error')
   })
+})
+
+it.each(['available', 'absent', 'stale'] as const)(
+  'binds a paid hard turn to the finalized Unicode request count (%s)',
+  async (mode) => {
+    const provider = fakeProvider([
+        textTurn('ok').map((e) => (e.type === 'usage' ? { ...e, credits: 0.00015 } : e)),
+      ]),
+      record = modelRecord('default', 'default')
+    provider.models = () => [record]
+    provider.bindPricing = () => 10
+    const counted: string[] = []
+    if (mode !== 'absent')
+      provider.count = async (req) => {
+        counted.push(req.derivedHash)
+        return {
+          source: 'provider',
+          tokens: 600,
+          boundHash: mode === 'stale' ? '0'.repeat(64) : req.derivedHash,
+        }
+      }
+    const { session } = await openSession({
+      provider,
+      seams: fakeSeams({ billing: { projected: async () => ({ credits: 0, creditSource: 'estimated' }) } }),
+    })
+    await session.enqueue('next-turn', {
+      actor,
+      content: [{ type: 'text', text: '数えます '.repeat(50) }],
+      budget: 1,
+      hardBudget: true,
+    })
+    const outcome = await session.run({ until: 'turn-end', signal: sig() })
+    expect(outcome.reason).toBe(mode === 'available' ? 'completed' : 'budget')
+    expect(provider.calls).toBe(mode === 'available' ? 1 : 0)
+    if (mode === 'available') {
+      expect(counted).toContain(provider.requests[0]!.derivedHash)
+      expect(provider.requests[0]!.sampling?.maxTokens).toBe(record.maxTokens)
+    }
+  },
+)
+
+it('persists unpriced uncapped usage and retains its observed token counts', async () => {
+  const provider = fakeProvider([
+    textTurn('ok').map((e) =>
+      e.type === 'usage' ? { type: 'usage', tokens: e.tokens, creditSource: 'unknown' } : e,
+    ),
+  ])
+  provider.models = () => [{ ...modelRecord('default', 'default'), pricingUnknown: true }]
+  const { session, log } = await openSession({ provider })
+  await session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'unpriced' }] })
+  expect((await session.run({ until: 'turn-end', signal: sig() })).reason).toBe('completed')
+  const [row] = await log.scan({ type: 'cost/ledger', limit: 1 })
+  expect(row?.data).toMatchObject({ creditSource: 'unknown', tokens: { input: 10, output: 5 } })
+  expect(row?.data).not.toHaveProperty('credits')
 })

@@ -73,6 +73,7 @@ export const rejected = (code: AiErrorCode, word?: string): Classified => ({
 export function classifyHttpStatus(status: number): Classified {
   if (status === 401 || status === 403) return rejected('AUTH')
   if (status === 402) return rejected('QUOTA')
+  if (status === 408) return { code: 'TIMEOUT', retryable: true, zeroUsage: false }
   if (status === 429) return { code: 'RATE_LIMIT', retryable: true, zeroUsage: true }
   if (status === 529) return { code: 'RATE_LIMIT', retryable: true, zeroUsage: false }
   if (status >= 400 && status < 500) return rejected('CONTRACT_MISMATCH')

@@ -1,3 +1,5 @@
+import { createProvider, NullContractStore, PiAdapter } from '@agnes/ai'
+import { fakeModel } from '@agnes/ai/testkit'
 import { chargeToMicrocredits } from '@agnes/core-child-control/child/credits'
 import { presetDefaults } from '@agnes/core-common/step/preset'
 import type { InferenceEvent } from '@agnes/protocol'
@@ -7,6 +9,7 @@ import {
   ANSWER,
   data,
   options,
+  SIDE,
   type SideScript,
   settlements,
   sideCosts,
@@ -163,5 +166,126 @@ describe('adapter output Core cannot record as given', () => {
         result: { ...result, replayed: true },
       })
     })
+  })
+})
+
+it('settles local adapter overflow before sending or charging', async () => {
+  const record = fakeModel({
+    route: SIDE.route,
+    id: SIDE.model,
+    api: 'openai-completions',
+    baseUrl: 'http://127.0.0.1:1',
+    contextWindow: 128,
+  })
+  let dispatch = 0
+  const adapter = new PiAdapter({
+    manualRoutes: [
+      {
+        route: SIDE.route,
+        api: 'openai-completions',
+        baseUrl: record.baseUrl!,
+        keyless: true,
+        models: [record],
+      },
+    ],
+    streamImpl: () => {
+      dispatch++
+      throw Error('unexpected dispatch')
+    },
+  })
+  const provider = createProvider({
+    clock: Date.now,
+    secrets: () => 'fixture',
+    adapters: [adapter],
+    routes: { primary: SIDE },
+    contract: new NullContractStore(),
+    parserVersion: '1',
+  })
+  await withSession({ script: (req, opts) => provider.infer(req, opts) }, async (t) => {
+    t.provider.catalog = [t.provider.catalog[0]!, record]
+    const { payload, ...opt } = options({
+      messages: [{ role: 'user', content: [{ type: 'text', text: 'abcd'.repeat(500) }] }],
+    })
+    const prepared = await t.port.prepare(opt)
+    expect(await t.port.invoke(prepared, signal())).toMatchObject({ code: 'OVERFLOW', dispatch: 'not-sent' })
+    expect(data(sideCosts(await t.rows())[0]!)).toMatchObject({ credits: 0, tokens: { input: 0, output: 0 } })
+    expect(dispatch).toBe(0)
+  })
+})
+
+it('records the measured usage of two failed provider attempts in one durable primary cost', async () => {
+  const record = fakeModel({ route: 'default', id: 'primary', baseUrl: 'http://127.0.0.1:1' })
+  const adapter = new PiAdapter({
+    manualRoutes: [
+      {
+        route: 'default',
+        api: 'openai-completions',
+        baseUrl: record.baseUrl!,
+        keyless: true,
+        models: [record],
+      },
+    ],
+    maxRetries: 1,
+    sleep: async () => {},
+    streamImpl: async function* () {
+      const message = {
+        role: 'assistant' as const,
+        content: [],
+        api: 'openai-completions' as const,
+        provider: 'openai' as const,
+        model: 'primary',
+        stopReason: 'error' as const,
+        timestamp: 0,
+        errorMessage: '503 unavailable',
+        usage: {
+          input: 30,
+          output: 20,
+          cacheRead: 0,
+          cacheWrite: 0,
+          totalTokens: 50,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+        },
+      }
+      yield { type: 'thinking_delta', delta: 'unfinished private content', contentIndex: 0, partial: message }
+      yield { type: 'error', reason: 'error', error: message }
+    },
+  })
+  const provider = createProvider({
+    adapters: [adapter],
+    routes: { primary: { route: 'default', model: 'primary' } },
+    clock: Date.now,
+    contract: new NullContractStore(),
+    secrets: () => 'fixture',
+    parserVersion: '1',
+  })
+  const { openSession, actor } = await import('./helpers/open-session.js')
+  const { session, log } = await openSession({ provider })
+  try {
+    await session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'go' }] })
+    expect(await session.run({ until: 'turn-end', signal: signal() })).toMatchObject({ reason: 'error' })
+    const rows = await log.scan({ limit: 100 })
+    expect(rows.filter((row) => row.type === 'cost/ledger').map(data)).toMatchObject([
+      { tokens: { input: 60, output: 40 } },
+    ])
+    expect(JSON.stringify(rows)).not.toContain('unfinished private content')
+  } finally {
+    await session.close()
+  }
+})
+
+it('retains observed usage at an unknown rate without publishing a zero estimate', async () => {
+  const tokens = { ...ZERO, input: 123, output: 4 }
+  const script: SideScript = async function* (req) {
+    yield sentFor(req)
+    yield { type: 'text_delta', delta: ANSWER }
+    yield { type: 'usage', tokens, creditSource: 'unknown' }
+    yield { type: 'done', reason: 'stop' }
+  }
+  await withSession({ script }, async (t) => {
+    await t.port.invoke(await t.port.prepare(options()), signal())
+    const rows = sideCosts(await t.rows()).map(data)
+    expect(rows).toHaveLength(1)
+    expect(rows[0]).toMatchObject({ tokens, creditSource: 'unknown' })
+    expect(rows[0]).not.toHaveProperty('credits')
   })
 })

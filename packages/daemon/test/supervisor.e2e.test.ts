@@ -1527,3 +1527,78 @@ it('revokes a session grant through the worker and keeps it revoked after a cold
     vi.unstubAllEnvs()
   }
 }, 90_000)
+
+it.each(['complete', 'crash'] as const)(
+  'runs a single downgraded turn across the real worker boundary (%s)',
+  async (mode) => {
+    if (mode === 'crash') {
+      vi.stubEnv('AGNES_FAKE_WORKER_QUEUE', '1')
+      vi.stubEnv('AGNES_FAKE_WORKER_RECOVERY', '1')
+    }
+    vi.stubEnv('AGNES_FAKE_WORKER_PERMISSION_AXIS', '1')
+    const stage = testStages('permission-bound cold restart')
+    const dir = mkdtempSync(join(tmpdir(), 'agh-permission-resume-'))
+    const profile = buildProfile(dir)
+    const profileFile = join(dir, 'profile.json')
+    writeFileSync(profileFile, JSON.stringify(profile))
+    const tables = sqliteTables(join(dir, 'daemon.sqlite'))
+    const start = () =>
+      startSupervisor({
+        config: buildConfigFor(dir),
+        profile,
+        profileDir: join(dir, 'profiles', 'local-dev'),
+        profileFile,
+        workspaceRoot: dir,
+        jobTables: tables,
+        processIdentity,
+        ...workerSpawnOpts,
+      })
+    let sup = await start()
+    const connectSdk = () =>
+      createClient({ journal: memoryJournal(), transport: localSdkTransport(sup.socketPath) })
+    let sdk = connectSdk()
+    try {
+      const { id } = await sdk.session.new({ cwd: dir, permission: 'workspace-write' })
+      await sdk.close()
+      await sup.close()
+      sup = await start()
+      sdk = connectSdk()
+      await expect(sdk.session.load(id, { cwd: dir, permission: 'full-access' })).rejects.toMatchObject({
+        code: -32006,
+      })
+      stage('bind read-only')
+      const scoped = await sdk.session.load(id, { cwd: dir, permission: 'read-only' })
+      stage('submit scoped prompt')
+      if (mode === 'crash') {
+        const pending = scoped.prompt('queue-A').catch(() => undefined)
+        const marker = join(dir, 'claimed-scoped-prompt')
+        await vi.waitFor(() => expect(existsSync(marker)).toBe(true), { timeout: 20000 })
+        const pid = Number(readFileSync(marker, 'utf8'))
+        expect(pid > 1 && pid !== process.pid).toBe(true)
+        process.kill(pid, 'SIGKILL')
+        await pending
+        await vi.waitFor(
+          async () => {
+            const recovered = await sdk.session.load(id, { cwd: dir })
+            expect((await recovered.projectUI()).opState).toBeNull()
+          },
+          { timeout: 55000, interval: 500 },
+        )
+      } else expect((await scoped.prompt('one read-only turn')).reason).toBe('completed')
+      stage('reject reuse')
+      await expect(scoped.prompt('second turn')).rejects.toMatchObject({ code: -32006 })
+      stage('restore initial binding')
+      const ordinary = await sdk.session.load(id, { cwd: dir })
+      expect(ordinary).not.toBe(scoped)
+      await expect(scoped.prompt('stale after ordinary reload')).rejects.toMatchObject({ code: -32006 })
+      expect((await ordinary.prompt('fresh turn after scoped teardown')).reason).toBe('completed')
+    } finally {
+      await sdk.close()
+      await sup.close()
+      await tables.close()
+      vi.unstubAllEnvs()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  },
+  90_000,
+)

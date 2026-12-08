@@ -308,6 +308,7 @@ export const AGNES_PLUGIN_PROVIDES = [
   'ui',
   'bundle',
   'service',
+  'channel',
 ] as const
 export type AgnesPluginProvide = (typeof AGNES_PLUGIN_PROVIDES)[number]
 export function parseAgnesPluginProvides(value: unknown): readonly AgnesPluginProvide[] | undefined {

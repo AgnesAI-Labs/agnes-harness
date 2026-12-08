@@ -142,6 +142,7 @@ export type {
   PageSessionMeta,
   ParticipantListResult,
   ParticipantParams,
+  PermissionAdmission,
   PermissionWithdrawParams,
   PluginRuntimeStatusParams,
   PluginRuntimeStatusResult,
@@ -161,6 +162,7 @@ export type {
   RefinementSkillDraft,
   RefinementSkillsParams,
   RefinementSkillsResult,
+  ResumePermissionParams,
   SeqResult,
   SessionActivity,
   SessionActivityParams,
@@ -263,6 +265,13 @@ export type {
   SessionWorkspaceListResult,
   SessionWorkspaceReadParams,
   SessionWorkspaceReadResult,
+  ShareAuditEntry,
+  ShareAuditResult,
+  ShareCreateParams,
+  ShareCreateResult,
+  ShareOpenParams,
+  ShareRevokeParams,
+  ShareSnapshot,
   SlotFillView,
   SubmitParams,
   SurfacesMountsParams,
@@ -272,6 +281,9 @@ export type {
   SystemPromptSaveParams,
   SystemPromptSection,
   SystemPromptSnapshot,
+  TreeUsageChild,
+  TreeUsageResult,
+  TreeUsageTokens,
   UIHistoryCursor,
   UIHistoryInfo,
   UIHistoryPage,
@@ -304,6 +316,17 @@ export type {
   WorkspaceRevealParams,
   WorkspaceRevealResult,
 } from '../gen/ts/agnes-v1.js'
+export type {
+  ChannelAuthAccountMeta,
+  ChannelAuthCancelParams,
+  ChannelAuthCancelResult,
+  ChannelAuthPollParams,
+  ChannelAuthStartParams,
+  ChannelAuthStepResult,
+  ChannelAuthSubmitCodeParams,
+  ChannelCatalogResult,
+  InstalledChannelSummary,
+} from '../gen/ts/app-server.js'
 export type * from '../gen/ts/app-server-methods.js'
 export { APP_SERVER_SCHEMA } from '../gen/ts/app-server-schema.js'
 export type { Action, Decision, RowScope, Target } from '../gen/ts/authz.js'
@@ -701,6 +724,7 @@ export {
   parseSystemPromptAppend,
   SYSTEM_PROMPT_APPEND_MAX,
 } from './session-composition.js'
+export * from './session-deliverables.js'
 export * from './session-environment.js'
 export * from './session-integrity.js'
 export * from './session-runtime.js'
@@ -716,6 +740,7 @@ export {
   AttachmentError,
   type AttachmentErrorCode,
   decodeAttachmentData,
+  decodeOriginalImage,
   decodeSafeImageBytes,
   decodeSafeImages,
   describeValidationErrors,

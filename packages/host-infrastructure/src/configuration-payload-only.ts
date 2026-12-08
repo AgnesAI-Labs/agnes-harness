@@ -4,6 +4,7 @@ import {
   API_KEY_PROVIDER_REGISTRY,
   callChatModalitiesImage,
   callOpenAiImages,
+  callOpenRouterImages,
   DEFAULT_VIDEO_TIMEOUT_MS,
   generateOpenAiVideo,
   getApiKeyProvider,
@@ -22,6 +23,7 @@ import {
 export {
   callChatModalitiesImage,
   callOpenAiImages,
+  callOpenRouterImages,
   DEFAULT_VIDEO_TIMEOUT_MS,
   generateOpenAiVideo,
   KNOWN_IMAGE_MODELS,
@@ -109,6 +111,7 @@ export function parsePayloadOnlyModels(value: unknown, api: string): ConfigModel
     const model = normalizeConfigModel(row)
     if (
       model === undefined ||
+      model.inputUserOverride !== undefined ||
       model.contextWindow === undefined ||
       model.maxTokens === undefined ||
       model.reasoning !== undefined ||
@@ -216,6 +219,7 @@ export function payloadOnlyModelRecord(
     baseUrl: account.baseUrl,
     reasoning: false,
     input: ['text'],
+    ...(model.cost ? {} : { pricingUnknown: true as const }),
     cost: model.cost ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     contextWindow: model.contextWindow,
     maxTokens: model.maxTokens,

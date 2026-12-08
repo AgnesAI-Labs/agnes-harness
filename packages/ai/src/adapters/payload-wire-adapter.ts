@@ -9,6 +9,7 @@ import { createDeploymentFetch } from '@agnes/system-node/deployment-network'
 import { type AdapterStreamOptions, WireAdapter, type WireEvent } from '../adapter.js'
 import { AiSetupError } from '../errors.js'
 import { sha256Hex } from '../hash.js'
+import { retryHeadersRefused } from '../retry.js'
 import {
   type Classified,
   failureEvent,
@@ -93,7 +94,12 @@ export abstract class PayloadWireAdapter<Payload> extends WireAdapter {
   /** The payload a request carries, or why this is not a request the vendor can answer. */
   protected abstract readPayload(req: RequestBody): Payload | string
   /** The request a payload becomes. `url` is the route's target as `target` returned it. */
-  protected abstract prepare(url: URL, req: RequestBody, payload: Payload): PayloadRequest
+  protected abstract prepare(
+    url: URL,
+    req: RequestBody,
+    payload: Payload,
+    models: readonly ModelRecord[],
+  ): PayloadRequest
   /** What a refused status means. It may read the response body; it must not leave one unread and open. */
   protected abstract classify(response: Response, signal: AbortSignal): Promise<Classified>
   /** The vendor's id for a call, when a header holds something safe to record. */
@@ -105,7 +111,7 @@ export abstract class PayloadWireAdapter<Payload> extends WireAdapter {
   protected abstract read(
     response: Response,
     payload: Payload,
-    ctx: { req: RequestBody; signal: AbortSignal; requestId: string | undefined },
+    ctx: { req: RequestBody; signal: AbortSignal; requestId: string | undefined; requestUrl: string },
   ): Promise<WireEvent[]>
 
   routes(): RouteDecl[] {
@@ -152,7 +158,7 @@ export abstract class PayloadWireAdapter<Payload> extends WireAdapter {
           : failureEvent(this.id, 'TRANSPORT', true)
     if (signal.aborted) return [interrupted()]
 
-    const wire = this.prepare(state.url, req, payload)
+    const wire = this.prepare(state.url, req, payload, state.models)
     opts.reportSent?.({
       sentHash: sha256Hex(wire.body),
       transforms: [{ event: 'payload_body', ext: this.id }],
@@ -183,10 +189,11 @@ export abstract class PayloadWireAdapter<Payload> extends WireAdapter {
     if (status < 200 || status >= 300) {
       const cause = await this.classify(response, signal)
       const retryAfterMs =
-        cause.code === 'RATE_LIMIT'
+        cause.code === 'RATE_LIMIT' || cause.code === 'TIMEOUT'
           ? parseRetryAfter(response.headers.get('retry-after'), this.#clock())
           : undefined
-      const failure = failureEvent(this.id, cause.code, cause.retryable, {
+      const retryable = cause.retryable && !retryHeadersRefused(response.headers)
+      const failure = failureEvent(this.id, cause.code, retryable, {
         status,
         word: cause.word,
         retryAfterMs,
@@ -195,7 +202,7 @@ export abstract class PayloadWireAdapter<Payload> extends WireAdapter {
       return cause.zeroUsage ? [zeroUsageEvent(status, requestId), failure] : [failure]
     }
     try {
-      const events = await this.read(response, payload, { req, signal, requestId })
+      const events = await this.read(response, payload, { req, signal, requestId, requestUrl: wire.url })
       return signal.aborted ? [interrupted()] : events
     } catch (error) {
       return [

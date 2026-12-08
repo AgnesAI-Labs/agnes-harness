@@ -62,7 +62,7 @@ it('a worker session commits and pushes as the agent through its CLI, never with
     const ticketId = seedTicket(join(stateDir, DATABASE_FILE), stateDir, agent.cli)
     await calls.enable()
     const workerId = `superagent:worker:${ticketId}`
-    await until('the worker session', () => calls.exists(workerId))
+    await until('the worker session', () => calls.exists(workerId), RESTART_READY_MS)
     // The test remote is not github.com: its credential context gets the agent helper too.
     trustRemote(stateDir, agent.cli, remote.url)
     const answered = (marker: string) =>

@@ -1,320 +1,332 @@
 /** @vitest-environment happy-dom */
 
-import { CredentialsApi } from '@agnes/resource-control-web/credentials-api'
-import { getByRole } from '@testing-library/dom'
+import { homeNavigation } from '@agnes/web-client'
+import { getByRole, queryByRole } from '@testing-library/dom'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { expect, it, vi } from 'vitest'
 import { callChannel } from '../src/pages/channel-api.js'
 import { ChannelDialogHost } from '../src/pages/channel-dialog.js'
 import { closeChannelDialog } from '../src/pages/channel-dialog-state.js'
+import { CHANNELS_CHANGED } from '../src/pages/channel-model.js'
 import { ChannelsPanel } from '../src/pages/channels.js'
 import type { HomePageData } from '../src/pages/host.js'
 
-it('previews instances, folds groups without losing open details, and expands all connections on demand', async () => {
+const wechat = {
+  extension: 'plugin/wechat',
+  bindingAvailable: true,
+  manifest: { id: 'wechat', displayName: 'WeChat', auth: { modes: ['qr'], sessionBinding: true } },
+}
+const feishu = {
+  extension: 'plugin/feishu',
+  bindingAvailable: true,
+  manifest: { id: 'feishu', displayName: 'Feishu', auth: { modes: ['qr'], sessionBinding: true } },
+}
+const attemptId = 'd'.repeat(32)
+const qr = {
+  state: 'qr',
+  attemptId,
+  qrPayload: 'synthetic-wechat-code',
+  expiresAt: '2100-01-01T00:00:00Z',
+}
+const sessionId = 'channel:temporary-conversation'
+const instanceId = 'wechat-bot'
+
+function deferred<T>(): { promise: Promise<T>; resolve(value: T): void } {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>((done) => {
+    resolve = done
+  })
+  return { promise, resolve }
+}
+
+function connectedBot(channel = 'connected') {
+  return {
+    id: instanceId,
+    label: 'Work bot',
+    version: 1,
+    connection: { channel, daemon: 'connected' },
+    unavailable: false,
+    bindings: [{ sessionId, sessionTitle: 'Temporary conversation', label: 'Owner', state: 'active' }],
+  }
+}
+
+async function mountChannels(
+  call: unknown,
+  options?: { approval?: unknown; language?: 'en' | 'zh-CN'; openConversation?(id: string): void },
+) {
+  const previousLanguage = document.documentElement.lang
+  document.documentElement.lang = options?.language ?? 'en'
   const host = document.body.appendChild(document.createElement('div'))
   const root = createRoot(host)
-  const language = document.documentElement.lang
-  document.documentElement.lang = 'en'
-  const channels = ['DingTalk', 'Feishu', 'WeChat'].map((name, group) => ({
-    provider: {
-      extension: `plugin/${name}`,
-      manifest: { id: name.toLowerCase(), displayName: name },
-      bindingAvailable: true,
+  const data = { call, requestProfileApproval: options?.approval } as HomePageData
+  const authScope = () => 'bot-only-channels'
+  await act(async () => {
+    homeNavigation.open('plugins', { tab: 'channels' })
+    root.render(
+      createElement(
+        'div',
+        null,
+        createElement(ChannelsPanel, { data }),
+        createElement(ChannelDialogHost, { data, authScope, openConversation: options?.openConversation }),
+      ),
+    )
+  })
+  return {
+    host,
+    dispose: async () => {
+      await act(async () => {
+        closeChannelDialog()
+        homeNavigation.close()
+        root.unmount()
+      })
+      sessionStorage.removeItem(`agnes:wechat-session:${JSON.stringify([authScope(), wechat.extension])}`)
+      sessionStorage.removeItem(`agnes:wechat-session:${JSON.stringify([authScope(), feishu.extension])}`)
+      host.remove()
+      document.documentElement.lang = previousLanguage
     },
-    instances: Array.from({ length: 5 }, (_, i) => ({
-      id: `connection-${group}-${i}`,
-      workspace: 'D:/work',
-      agent: 'default',
-      version: 1,
-      connection: { channel: 'connected', daemon: 'connected' },
-      unavailable: false,
-      bindings: [
+  }
+}
+
+it('offers robot binding only for verified QR providers and keeps legacy conversation links readable', async () => {
+  const legacyFeishu = { ...feishu, manifest: { id: 'feishu', displayName: 'Feishu' } }
+  const call = vi.fn(async () => ({
+    channels: [
+      { provider: wechat, instances: [] },
+      { provider: legacyFeishu, instances: [{ ...connectedBot('stopped'), mode: 'dedicated' }] },
+    ],
+  }))
+  const page = await mountChannels(call)
+  try {
+    await vi.waitFor(() => expect(getByRole(page.host, 'button', { name: 'Bind WeChat' })).toBeTruthy())
+    const legacy = getByRole(page.host, 'region', { name: 'Feishu' })
+    expect(queryByRole(legacy, 'button', { name: 'Bind Feishu' })).toBeNull()
+    expect(legacy.textContent).toContain('does not support bot binding')
+    expect(getByRole(legacy, 'link', { name: 'Enter conversation' }).getAttribute('href')).toBe(
+      `?session=${encodeURIComponent(sessionId)}`,
+    )
+    expect(page.host.textContent).not.toMatch(/Shared|Dedicated|Move to session|Attach chat target/)
+  } finally {
+    await page.dispose()
+  }
+})
+
+it('replays an unconfirmed binding, then leaves Channels open with a link to the created chat', async () => {
+  const receipt = {
+    state: 'approval-required',
+    operationId: 'approval-operation',
+    decision: { id: 'wechat-approval', sessionId: null, profileId: 'local-dev' },
+  }
+  const bound = { state: 'bound', attemptId, instanceId, sessionId, created: true }
+  let list = [] as ReturnType<typeof connectedBot>[]
+  let start = () => ({ state: 'approval-required', attemptId, receipt }) as object
+  let poll = () => Promise.resolve<object>(qr)
+  const call = vi.fn(async (method: string, _params: unknown) => {
+    switch (method) {
+      case 'channels.overview':
+        return { channels: [{ provider: wechat, instances: list }] }
+      case 'channels.auth.start':
+        return start()
+      case 'channels.auth.poll':
+        return poll()
+      default:
+        throw new Error(`Unexpected method ${method}`)
+    }
+  })
+  const approval = vi.fn()
+  const openConversation = vi.fn()
+  const page = await mountChannels(call, { approval, openConversation })
+  try {
+    const bind = await vi.waitFor(() => getByRole(page.host, 'button', { name: 'Bind WeChat' }))
+    await act(async () => bind.click())
+    await vi.waitFor(() => expect(approval).toHaveBeenCalledWith(receipt))
+    const startParams = call.mock.calls.find(([method]) => method === 'channels.auth.start')?.[1]
+    expect(startParams).toEqual({
+      mode: 'qr',
+      extension: wechat.extension,
+      bind: { kind: 'new-session', operationId: expect.stringMatching(/^[a-f0-9-]{36}$/u) },
+    })
+    await vi.waitFor(() => expect(document.querySelector('[data-testid="channel-auth-qr"] svg')).toBeTruthy())
+
+    poll = () => Promise.reject(new Error('unconfirmed binding'))
+    await vi.waitFor(() => expect(document.body.textContent).toContain('Binding could not be confirmed'))
+    list = [connectedBot()]
+    start = () => bound
+    const address = location.href
+    await act(async () => getByRole(document.body, 'button', { name: 'Try again' }).click())
+    await vi.waitFor(() => {
+      expect(queryByRole(document.body, 'dialog', { name: 'Bind WeChat' })).toBeNull()
+      expect(homeNavigation.getSnapshot()).toEqual({ id: 'plugins', selection: { tab: 'channels' } })
+      expect(location.href).toBe(address)
+      expect(getByRole(page.host, 'link', { name: 'Enter conversation' }).getAttribute('href')).toBe(
+        `?session=${encodeURIComponent(sessionId)}`,
+      )
+    })
+    expect(call.mock.calls.filter(([method]) => method === 'channels.auth.start')).toEqual([
+      ['channels.auth.start', startParams],
+      ['channels.auth.start', startParams],
+    ])
+    expect(call.mock.calls.some(([method]) => method === 'channels.auth.cancel')).toBe(false)
+    expect(openConversation).not.toHaveBeenCalled()
+  } finally {
+    await page.dispose()
+  }
+})
+
+it.each(['current', 'left page', 'asked to cancel'] as const)(
+  'only enters a new Feishu conversation from a current uncancelled dialog (%s)',
+  async (selection) => {
+    const bound = deferred<object>()
+    const cancel = deferred<object>()
+    const openConversation = vi.fn()
+    let connected = false
+    const call = vi.fn(async (method: string) => {
+      if (method === 'channels.overview') {
+        return { channels: [{ provider: feishu, instances: connected ? [connectedBot()] : [] }] }
+      }
+      if (method === 'channels.auth.start') return qr
+      if (method === 'channels.auth.poll') return bound.promise
+      if (method === 'channels.auth.cancel') return cancel.promise
+      throw new Error(`Unexpected method ${method}`)
+    })
+    const page = await mountChannels(call, { openConversation })
+    try {
+      const bind = await vi.waitFor(() => getByRole(page.host, 'button', { name: 'Bind Feishu' }))
+      await act(async () => bind.click())
+      await vi.waitFor(() => expect(call).toHaveBeenCalledWith('channels.auth.poll', expect.anything()))
+      if (selection === 'left page') await act(async () => homeNavigation.open('agents'))
+      if (selection === 'asked to cancel') {
+        await act(async () => getByRole(document.body, 'button', { name: 'Cancel' }).click())
+        expect(call).toHaveBeenCalledWith('channels.auth.cancel', expect.anything())
+      }
+      connected = true
+      await act(async () =>
+        bound.resolve({ state: 'bound', attemptId, instanceId, sessionId, created: true }),
+      )
+      await act(async () => cancel.resolve({ cancelled: false }))
+      expect(queryByRole(document.body, 'dialog', { name: 'Bind Feishu' })).toBeNull()
+      if (selection === 'current') expect(openConversation).toHaveBeenCalledExactlyOnceWith(sessionId)
+      else expect(openConversation).not.toHaveBeenCalled()
+      if (selection === 'left page') expect(homeNavigation.getSnapshot()?.id).toBe('agents')
+      else {
+        const link = await vi.waitFor(() => getByRole(page.host, 'link', { name: 'Enter conversation' }))
+        expect(link.getAttribute('href')).toBe(`?session=${encodeURIComponent(sessionId)}`)
+      }
+    } finally {
+      await page.dispose()
+    }
+  },
+)
+
+it.each([
+  ['https://applink.feishu.cn/client/bot/open?appId=cli_robot', true],
+  ['https://applink.larksuite.com/client/bot/open?appId=cli_robot-_1', true],
+  ['https://applink.feishu.cn.invalid/client/bot/open?appId=cli_robot', false],
+  ['https://applink.feishu.cn/client/bot/open?appId=cli_robot&redirect=https://invalid.example', false],
+])('keeps the Feishu hint readable and links trusted robot destinations (%s)', async (url, trusted) => {
+  const hint = `打开机器人（${url}），发送一条消息。`
+  const call = vi.fn(async (method: string) => {
+    if (method === 'channels.overview') return { channels: [{ provider: feishu, instances: [] }] }
+    return { state: 'scanned', attemptId, hint }
+  })
+  const page = await mountChannels(call)
+  try {
+    const bind = await vi.waitFor(() => getByRole(page.host, 'button', { name: 'Bind Feishu' }))
+    await act(async () => bind.click())
+    const dialog = getByRole(document.body, 'dialog', { name: 'Bind Feishu' })
+    await vi.waitFor(() => expect(dialog.textContent).toContain(hint))
+    const link = queryByRole(dialog, 'link', { name: url })
+    if (trusted) {
+      expect(link?.getAttribute('href')).toBe(url)
+      expect(link?.getAttribute('target')).toBe('_blank')
+      expect(link?.getAttribute('rel')).toBe('noopener noreferrer')
+    } else expect(link).toBeNull()
+  } finally {
+    await page.dispose()
+  }
+})
+
+it.each([
+  [wechat, '微信'],
+  [feishu, '飞书'],
+])('reauthorizes only the bound robot and leaves its conversation openable (%j)', async (provider, name) => {
+  const call = vi.fn(async (method: string, _params: unknown) => {
+    if (method === 'channels.auth.start') return { state: 'bound', attemptId, instanceId, sessionId }
+    return {
+      channels: [
         {
-          sessionId: `session-${group}-${i}`,
-          sessionTitle: `Session ${group}-${i}`,
-          targetId: `peer-${i}`,
-          label: `Team ${i}`,
-          state: 'active',
+          provider: { ...provider, manifest: { ...provider.manifest, displayNames: { 'zh-CN': name } } },
+          configurationRevision: 'rev',
+          instances: [connectedBot('auth-expired')],
         },
       ],
-    })),
-  }))
-  const data = {
-    call: vi.fn(async () => ({ channels, sessions: [] })),
-    sessionId: () => undefined,
-  } as unknown as HomePageData
-  try {
-    await act(async () => root.render(createElement(ChannelsPanel, { data })))
-    await vi.waitFor(() => expect(host.querySelectorAll('.channel-group-shell')).toHaveLength(3))
-    const first = host.querySelector<HTMLElement>('.channel-group-shell')!
-    const rows = () => first.querySelectorAll('.channel-connection:not([hidden])')
-    expect(rows()).toHaveLength(3)
-    await act(async () => getByRole(first, 'button', { name: 'Show 2 more connections' }).click())
-    expect(rows()).toHaveLength(5)
-    const details = getByRole(first, 'button', { name: 'Connection details: Session 0-4' })
-    await act(async () => details.click())
-    expect(details.getAttribute('aria-expanded')).toBe('true')
-    await act(async () => getByRole(first, 'button', { name: 'Show fewer connections' }).click())
-    expect(rows()).toHaveLength(3)
-    await act(async () => getByRole(first, 'button', { name: 'Show 2 more connections' }).click())
-    expect(details.getAttribute('aria-expanded')).toBe('true')
-    await act(async () => getByRole(host, 'button', { name: 'Collapse all' }).click())
-    expect(
-      [...host.querySelectorAll('.channel-group > button')].every(
-        (button) => button.getAttribute('aria-expanded') === 'false',
-      ),
-    ).toBe(true)
-    await act(async () => getByRole(first, 'button', { name: 'DingTalk connections' }).click())
-    expect(details.getAttribute('aria-expanded')).toBe('true')
-    await act(async () => getByRole(host, 'button', { name: 'Expand all' }).click())
-    expect(host.querySelectorAll('.channel-connection:not([hidden])')).toHaveLength(15)
-  } finally {
-    await act(async () => root.unmount())
-    host.remove()
-    document.documentElement.lang = language
-  }
-})
-
-it('creates a dedicated connection that binds no session and ends when it exists', async () => {
-  const credentials = vi.spyOn(CredentialsApi.prototype, 'list').mockResolvedValue([])
-  vi.spyOn(CredentialsApi.prototype, 'context').mockRejectedValue(new Error('offline'))
-  const host = document.body.appendChild(document.createElement('div'))
-  const root = createRoot(host)
-  const language = document.documentElement.lang
-  document.documentElement.lang = 'en'
-  const provider = {
-    extension: 'plugin/feishu',
-    bindingAvailable: true,
-    configSchema: { type: 'object', properties: {} },
-    manifest: { id: 'feishu', displayName: 'Feishu', credentials: { required: [], optional: [] } },
-  }
-  const existing = {
-    id: 's-123456abcdef-123456',
-    workspace: 'D:/work',
-    agent: 'default',
-    credentialRefs: {},
-    allowFrom: [],
-    requireMention: true,
-    version: 1,
-    connection: { channel: 'connected', daemon: 'connected' },
-    unavailable: false,
-    bindings: [
-      { sessionId: 'current', sessionTitle: 'Planning', targetId: 'peer', label: 'Team', state: 'active' },
-    ],
-  }
-  let outcome: 'approval-required' | 'completed' | 'conflict' | 'refused' | 'exists' | 'lost' =
-    'approval-required'
-  const call = vi.fn(async (method: string, _params?: unknown) => {
-    if (method === 'channels.overview')
-      return {
-        sessions: [{ sessionId: 'current', title: 'Planning', cwd: 'D:/work' }],
-        channels: [{ provider, configurationRevision: 'revision', instances: [existing] }],
-      }
-    if (method === 'channels.dedicatedContext')
-      return {
-        instanceId: 'd-0123456789ab',
-        agent: 'default',
-        agentTitle: { en: 'General assistant', 'zh-CN': '通用助手' },
-        workspaces: [{ workspaceId: 'w-team', name: 'Team', path: '/work/team' }],
-      }
-    if (method === 'channels.configureDedicated' && outcome === 'refused')
-      throw Object.assign(new Error('Channel operation was not confirmed'), { code: 'CHANNEL_REFUSED' })
-    if (method === 'channels.configureDedicated' && outcome === 'exists')
-      throw Object.assign(new Error('Channel operation was not confirmed'), {
-        code: 'CHANNEL_REFUSED',
-        reason: 'exists',
-      })
-    if (method === 'channels.configureDedicated' && outcome === 'lost') throw new Error('lost response')
-    if (method === 'channels.configureDedicated')
-      return {
-        receipt:
-          outcome === 'conflict'
-            ? { state: 'refused', operationId: 'op', code: 'REVISION_CONFLICT' }
-            : { state: outcome, operationId: 'op' },
-        instanceId: 'd-0123456789ab',
-      }
-    throw new Error(`unexpected ${method}`)
-  })
-  const requestProfileApproval = vi.fn()
-  const data = {
-    call,
-    requestProfileApproval,
-    sessionId: () => 'current',
-    openSettings: vi.fn(),
-  } as unknown as HomePageData
-  const button = (name: string) =>
-    [...document.querySelectorAll<HTMLButtonElement>('button')].find(
-      (item) => item.textContent?.trim() === name,
-    )
-  const choose = (name: string) =>
-    [...document.querySelectorAll<HTMLButtonElement>('.channel-dialog .channel-choice')].find((item) =>
-      item.textContent?.includes(name),
-    )
-  try {
-    await act(async () =>
-      root.render(
-        createElement('div', null, [
-          createElement(ChannelsPanel, { key: 'panel', data }),
-          createElement(ChannelDialogHost, { key: 'dialog', data }),
-        ]),
-      ),
-    )
-    await vi.waitFor(() => expect(button('Add dedicated connection')).toBeTruthy())
-    await act(async () => button('Add dedicated connection')!.click())
-    await vi.waitFor(() => expect(document.querySelector('.channel-dialog')).toBeTruthy())
-    const steps = () => [...document.querySelectorAll('.channel-steps li')].map((item) => item.textContent)
-    expect(steps().join(' ')).not.toContain('Session')
-    await act(async () => choose('Feishu')!.click())
-    await vi.waitFor(() => expect(document.body.textContent).toContain('/work/team'))
-    expect(call).toHaveBeenCalledWith('channels.dedicatedContext', { extension: 'plugin/feishu' })
-    await act(async () => button('Create connection')!.click())
-    expect(requestProfileApproval).toHaveBeenCalledWith({ state: 'approval-required', operationId: 'op' })
-    outcome = 'completed'
-    await act(async () => button('Continue creating')!.click())
-    await vi.waitFor(() => expect(document.body.textContent).toContain('Dedicated connection created'))
-    expect(document.body.textContent).toContain('Instance ID: d-0123456789ab')
-    const sent = call.mock.calls.filter(([method]) => method === 'channels.configureDedicated')
-    expect(sent).toHaveLength(2)
-    expect(sent[0]![1]).toEqual(sent[1]![1])
-    expect(sent[0]![1]).toEqual({
-      extension: 'plugin/feishu',
-      workspaceId: 'w-team',
-      instanceId: 'd-0123456789ab',
-      credentialRefs: {},
-      config: {},
-      allowFrom: [],
-      requireMention: true,
-      configurationRevision: 'revision',
-      operationId: expect.any(String),
-    })
-    // The flow ends: no session step, no binding controls, no session or binding call.
-    expect(steps().join(' ')).not.toContain('Session')
-    expect(document.body.textContent).not.toContain('Bind later')
-    expect(
-      call.mock.calls.some(([method]) => ['channels.context', 'channels.configure'].includes(method)),
-    ).toBe(false)
-    await act(async () => button('Done')!.click())
-    await vi.waitFor(() => expect(document.querySelector('.channel-dialog')).toBeNull())
-
-    // A configuration changed elsewhere is reported as nothing saved; a retry starts over.
-    outcome = 'conflict'
-    await act(async () => button('Add dedicated connection')!.click())
-    await act(async () => choose('Feishu')!.click())
-    await vi.waitFor(() => expect(button('Create connection')).toBeTruthy())
-    await act(async () => button('Create connection')!.click())
-    await vi.waitFor(() => expect(document.body.textContent).toContain('Nothing was saved'))
-    expect(button('Create connection')).toBeTruthy()
-    const retried = call.mock.calls.filter(([method]) => method === 'channels.configureDedicated')
-    expect(retried).toHaveLength(3)
-
-    // A launcher refusal is shown and leaves the form usable with a fresh read, not stuck retrying.
-    outcome = 'refused'
-    const reads = () => call.mock.calls.filter(([method]) => method === 'channels.overview').length
-    const before = reads()
-    await act(async () => button('Create connection')!.click())
-    await vi.waitFor(() =>
-      expect(document.body.textContent).toContain('cannot be created with these settings'),
-    )
-    expect(button('Create connection')).toBeTruthy()
-    expect(reads()).toBeGreaterThan(before)
-
-    // An unconfirmed attempt can be continued, or started over as a new operation after a fresh read.
-    outcome = 'lost'
-    await act(async () => button('Create connection')!.click())
-    await vi.waitFor(() => expect(button('Start over')).toBeTruthy())
-    expect(button('Continue creating')).toBeTruthy()
-    await act(async () => button('Start over')!.click())
-    expect(button('Create connection')).toBeTruthy()
-    // The unconfirmed attempt may have created it: a later refusal says so instead of "nothing was saved".
-    for (const next of ['exists', 'conflict'] as const) {
-      outcome = next
-      const seen = reads()
-      await act(async () => button('Create connection')!.click())
-      await vi.waitFor(() =>
-        expect(document.body.textContent).toContain('may already have created this connection'),
-      )
-      expect(document.body.textContent).not.toContain('Nothing was saved')
-      expect(reads()).toBeGreaterThan(seen)
-      expect(button('Create connection')).toBeTruthy()
     }
-    outcome = 'completed'
-    await act(async () => button('Create connection')!.click())
-    await vi.waitFor(() => expect(document.body.textContent).toContain('Dedicated connection created'))
-    const attempts = call.mock.calls
-      .filter(([method]) => method === 'channels.configureDedicated')
-      .map(([, params]) => (params as { operationId: string }).operationId)
-    expect(attempts.at(-1)).not.toBe(attempts.at(-2))
-  } finally {
-    await act(async () => {
-      closeChannelDialog()
-      root.unmount()
+  })
+  const openConversation = vi.fn()
+  const page = await mountChannels(call, { language: 'zh-CN', openConversation })
+  try {
+    const reauthorize = await vi.waitFor(() => getByRole(page.host, 'button', { name: `重新授权${name}` }))
+    expect(page.host.textContent).toContain('认证已过期')
+    await act(async () => reauthorize.click())
+    await vi.waitFor(() => {
+      expect(call).toHaveBeenCalledWith('channels.auth.start', {
+        extension: provider.extension,
+        mode: 'qr',
+        bind: { sessionId, instanceId },
+      })
+      expect(queryByRole(document.body, 'dialog', { name: `重新授权${name}` })).toBeNull()
     })
-    host.remove()
-    document.documentElement.lang = language
-    credentials.mockRestore()
-    vi.restoreAllMocks()
+    expect(getByRole(page.host, 'link', { name: '进入对话' }).getAttribute('href')).toBe(
+      `?session=${encodeURIComponent(sessionId)}`,
+    )
+    expect(openConversation).not.toHaveBeenCalled()
+  } finally {
+    await page.dispose()
   }
 })
 
-it('passes the launcher refusal code and reason to the page', async () => {
-  const fetcher = vi.fn(async () =>
-    Response.json(
-      {
-        error: {
-          code: -32010,
-          message: 'SEMANTIC_REJECTED',
-          data: { code: 'CHANNEL_REFUSED', reason: 'exists' },
+it('coalesces a Channels invalidation while the current overview is in flight', async () => {
+  const resolvers: ((value: unknown) => void)[] = []
+  const call = vi.fn(() => new Promise((resolve) => resolvers.push(resolve)))
+  const page = await mountChannels(call)
+  const overview = (label: string) => ({
+    channels: [{ provider: wechat, instances: [{ ...connectedBot(), label }] }],
+  })
+  try {
+    await vi.waitFor(() => expect(resolvers).toHaveLength(1))
+    await act(async () => window.dispatchEvent(new Event(CHANNELS_CHANGED)))
+    await act(async () => resolvers[0]?.(overview('Stale bot')))
+    await vi.waitFor(() => expect(resolvers).toHaveLength(2))
+    expect(page.host.textContent).not.toContain('Stale bot')
+    await act(async () => resolvers[1]?.(overview('Current bot')))
+    await vi.waitFor(() => expect(page.host.textContent).toContain('Current bot'))
+  } finally {
+    await page.dispose()
+  }
+})
+
+it('passes the native channel refusal code and reason through the browser client', async () => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () =>
+      Response.json(
+        {
+          error: {
+            code: -32010,
+            message: 'SEMANTIC_REJECTED',
+            data: { code: 'CHANNEL_REFUSED', reason: 'exists' },
+          },
         },
-      },
-      { status: 409 },
+        { status: 409 },
+      ),
     ),
   )
-  vi.stubGlobal('fetch', fetcher)
   try {
-    await expect(callChannel('channels.configureDedicated', {})).rejects.toMatchObject({
+    await expect(callChannel('channels.remove', {})).rejects.toMatchObject({
       code: 'CHANNEL_REFUSED',
       reason: 'exists',
     })
   } finally {
     vi.unstubAllGlobals()
-  }
-})
-
-it('offers a Browse channel plugins action in ChannelDialog empty state that closes and opens plugins marketplace', async () => {
-  const { homeNavigation } = await import('@agnes/web-client')
-  const { openChannelDialog } = await import('../src/pages/channel-dialog-state.js')
-  const credentials = vi.spyOn(CredentialsApi.prototype, 'list').mockResolvedValue([])
-  const host = document.body.appendChild(document.createElement('div'))
-  const root = createRoot(host)
-  const language = document.documentElement.lang
-  document.documentElement.lang = 'zh-CN'
-  const data = {
-    call: vi.fn(async () => ({ channels: [], sessions: [] })),
-    sessionId: () => undefined,
-  } as unknown as HomePageData
-  try {
-    homeNavigation.close()
-    await act(async () => root.render(createElement(ChannelDialogHost, { data })))
-    await act(async () => openChannelDialog({ dedicated: true }))
-    await vi.waitFor(() =>
-      expect(document.querySelector('[data-testid="channel-empty-browse-plugins"]')).not.toBeNull(),
-    )
-    const browseBtn = document.querySelector<HTMLButtonElement>(
-      '[data-testid="channel-empty-browse-plugins"]',
-    )
-    expect(browseBtn?.textContent).toBe('浏览消息渠道插件')
-    await act(async () => browseBtn?.click())
-    expect(homeNavigation.getSnapshot()).toEqual({ id: 'plugins', selection: { tab: 'market' } })
-    expect(document.querySelector('[data-testid="channel-empty-browse-plugins"]')).toBeNull()
-  } finally {
-    await act(async () => {
-      closeChannelDialog()
-      root.unmount()
-    })
-    homeNavigation.close()
-    host.remove()
-    document.documentElement.lang = language
-    credentials.mockRestore()
   }
 })

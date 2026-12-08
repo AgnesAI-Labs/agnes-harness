@@ -354,7 +354,7 @@ export async function dispatchTool(input: DispatchInput): Promise<HostDispatchOb
     try {
       const value = await input.hostPort.preflight({
         name: input.name,
-        args: input.args,
+        args: structuredClone(input.args),
         context: input.context,
         attempt: input.attempt,
       })
@@ -432,7 +432,7 @@ export async function dispatchTool(input: DispatchInput): Promise<HostDispatchOb
   try {
     const value = await input.hostPort?.dispatch({
       name: input.name,
-      args: input.args,
+      args: structuredClone(input.args),
       context: input.context,
       attempt: input.attempt,
       invoke,

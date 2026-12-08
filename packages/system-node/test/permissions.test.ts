@@ -19,6 +19,7 @@ import {
   hasPrivateDaclSync,
   syncDirectorySync,
   windowsEnsurePrivateDirectorySync,
+  windowsHasStableAncestorDaclSync,
   windowsProtectPrivateDirectorySync,
   windowsReadPrivateTextSync,
 } from '../src/index.js'
@@ -107,6 +108,14 @@ it.each(['file', 'directory'])(
   },
 )
 
+it.runIf(process.platform === 'win32')('refuses a shared ancestor granting delete-child on Windows', () => {
+  const path = join(root, 'ancestor')
+  createPrivateDirectorySync(path)
+  acl(path, '/grant', '*S-1-1-0:(RX)')
+  expect(windowsHasStableAncestorDaclSync(path)).toBe(true)
+  acl(path, '/grant', '*S-1-1-0:(DC)')
+  expect(windowsHasStableAncestorDaclSync(path)).toBe(false)
+})
 it.runIf(process.platform === 'win32')('rejects an unprotected inherited DACL', () => {
   const path = join(root, 'private')
   createPrivateDirectorySync(path)

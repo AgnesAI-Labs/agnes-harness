@@ -29,6 +29,8 @@ export type EnqueueMsg = {
   /** Enforce the override as a durable total turn ceiling, with no approval escalation. */
   hardBudget?: boolean
   /** Caps the model steps of the one next turn opened by this item; lowers, never raises, the preset's. */
+  wrapUpOnMaxSteps?: boolean
+  hardTimeLimit?: boolean
   maxSteps?: number
   /**
    * Wall-clock milliseconds the one next turn opened by this item may take. Core tells the model
@@ -44,6 +46,16 @@ export type EnqueueMsg = {
  * any origin.
  */
 export const UNATTENDED_ACTOR_ATTR = { key: 'interaction', value: 'unattended' } as const
+
+export function isUnattendedRefuse(input?: {
+  origin?: string | undefined
+  actor?: Pick<Actor, 'attrs'> | undefined
+}): boolean {
+  return (
+    input?.actor?.attrs?.unattendedApproval === 'refuse' &&
+    (input.origin === 'system' || input.actor.attrs.interaction === 'unattended')
+  )
+}
 
 export function unattendedInput(actor: Pick<Actor, 'attrs'> | undefined): boolean {
   return actor?.attrs?.[UNATTENDED_ACTOR_ATTR.key] === UNATTENDED_ACTOR_ATTR.value

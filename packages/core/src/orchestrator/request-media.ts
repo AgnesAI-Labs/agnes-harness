@@ -4,18 +4,20 @@ import {
   type RequestMediaManifestEntry,
   validateRequestMedia,
 } from '@agnes/protocol'
-import { decodeSafeImageBytes, SafeImageError } from '@agnes/protocol-validation'
+import { decodeSafeImageBytes, resolveImageDeliveryLimits, SafeImageError } from '@agnes/protocol-validation'
 
 /** Hermes keeps the newest operation-before/during/after image-bearing tool result nodes. */
 export const REQUEST_MEDIA_NODE_WINDOW = 3
 /** The provider compatibility floor frozen by the reference design. */
-export const REQUEST_MEDIA_MIN_DIMENSION = 8
+const toolDelivery = resolveImageDeliveryLimits(undefined, 'tool')
+export const REQUEST_MEDIA_MIN_DIMENSION = toolDelivery.minDimension
 
 type Sha256 = string
 type ImageMime = RequestMediaManifestEntry['mime']
 type MediaRoute = RequestMediaHeader['route']
 
 export type RequestMediaLimits = Readonly<{
+  minDimensionPerImage?: number
   maxManifestEntries: number
   maxSelectedImages: number
   maxSelectedBlocks: number
@@ -39,6 +41,7 @@ export type RequestMediaCandidate = Readonly<{
   blockIndex: number
   artifactUri: `artifact://${string}`
   sha256: Sha256
+  deliverySha256?: Sha256
   mime: ImageMime
   width: number
   height: number
@@ -142,12 +145,19 @@ function positiveLimit(value: number, name: string): number {
   return value
 }
 
-function checkedLimits(input: RequestMediaLimits): RequestMediaLimits {
+export function requestMediaLimits(input: RequestMediaLimits) {
   return Object.freeze({
+    minDimensionPerImage: Math.max(
+      REQUEST_MEDIA_MIN_DIMENSION,
+      positiveLimit(input.minDimensionPerImage ?? REQUEST_MEDIA_MIN_DIMENSION, 'minDimensionPerImage'),
+    ),
     maxManifestEntries: positiveLimit(input.maxManifestEntries, 'maxManifestEntries'),
     maxSelectedImages: positiveLimit(input.maxSelectedImages, 'maxSelectedImages'),
     maxSelectedBlocks: positiveLimit(input.maxSelectedBlocks, 'maxSelectedBlocks'),
-    maxBytesPerImage: positiveLimit(input.maxBytesPerImage, 'maxBytesPerImage'),
+    maxBytesPerImage: Math.min(
+      toolDelivery.maxBytes,
+      positiveLimit(input.maxBytesPerImage, 'maxBytesPerImage'),
+    ),
     maxDimensionPerImage: positiveLimit(input.maxDimensionPerImage, 'maxDimensionPerImage'),
     maxPixelsPerImage: positiveLimit(input.maxPixelsPerImage, 'maxPixelsPerImage'),
     maxSelectedBytes: positiveLimit(input.maxSelectedBytes, 'maxSelectedBytes'),
@@ -254,11 +264,11 @@ function omissionReason(
   candidate: RequestMediaCandidate,
   latest: ReadonlySet<number>,
   route: MediaRoute,
+  minimum: number,
 ): RequestMediaManifestEntry['reason'] | undefined {
   if (!latest.has(candidate.nodeSeq)) return 'latest-three'
   if (candidate.omission) return candidate.omission
-  if (candidate.width < REQUEST_MEDIA_MIN_DIMENSION || candidate.height < REQUEST_MEDIA_MIN_DIMENSION)
-    return 'too-small'
+  if (candidate.width < minimum || candidate.height < minimum) return 'too-small'
   if (route === 'text-only') return 'unsupported'
   return undefined
 }
@@ -287,6 +297,7 @@ function checkedHeader(header: RequestMediaHeader): RequestMediaHeader {
 type IndexedCandidate = Readonly<{ manifestIndex: number; candidate: RequestMediaCandidate }>
 type VerifiedImage = Readonly<{
   sha256: Sha256
+  deliverySha256?: Sha256
   mime: ImageMime
   width: number
   height: number
@@ -343,7 +354,7 @@ function buildSelected(
     const verified = verifiedImages.get(bytes)
     verifiedImages.delete(bytes)
     const reuse =
-      verified?.sha256 === entry.sha256 &&
+      verified?.sha256 === (entry.deliverySha256 ?? entry.sha256) &&
       verified.byteLength === bytes.length &&
       verified.mime === entry.mime
     let image: Readonly<{ bytes: Uint8Array; mime: ImageMime; width: number; height: number; pixels: number }>
@@ -374,12 +385,14 @@ function buildSelected(
         throw error
       }
     }
+    if (Math.min(image.width, image.height) < (limits.minDimensionPerImage ?? REQUEST_MEDIA_MIN_DIMENSION))
+      fail('IMAGE_INVALID', 'selected image is smaller than the delivery minimum')
     if (
       candidate.sourceTool === 'computer_use' &&
       (image.width > limits.maxDimensionPerImage || image.height > limits.maxDimensionPerImage)
     )
       fail('DIMENSION_LIMIT', 'selected image exceeds dimension limit')
-    if (!reuse && sha256Hex(image.bytes) !== entry.sha256)
+    if (!reuse && sha256Hex(image.bytes) !== (entry.deliverySha256 ?? entry.sha256))
       fail('DIGEST_MISMATCH', 'selected artifact bytes do not match the persisted digest')
     if (image.mime !== entry.mime || image.width !== entry.width || image.height !== entry.height)
       fail('METADATA_MISMATCH', 'selected artifact MIME or dimensions do not match the manifest')
@@ -428,6 +441,26 @@ function finishPrepared(
   return prepared
 }
 
+/** Narrow an already verified native selection without re-reading mutable storage. */
+export function filterPreparedNativeMedia(
+  prepared: PreparedRequestMedia,
+  keep: (image: PreparedRequestMediaImage) => boolean,
+) {
+  if (!isPreparedRequestMedia(prepared) || prepared.header.route !== 'native-image')
+    throw new TypeError('Expected prepared native media')
+  const included = prepared.selected.filter(keep)
+  if (included.length === prepared.selected.length) return prepared
+  const manifest = included.map((image) => prepared.header.manifest[image.manifestIndex]!)
+  const selected = included.map((image, manifestIndex) => Object.freeze({ ...image, manifestIndex }))
+  const header = checkedHeader({
+    version: 1,
+    route: selected.length ? 'native-image' : 'text-only',
+    manifest,
+    selectionOrder: selected.map((i) => i.manifestIndex),
+  })
+  return finishPrepared(header, Object.freeze(selected))
+}
+
 /**
  * Freezes candidate order, capability routing, the latest-three policy and all media budgets before
  * provider dispatch. The caller supplies explicit caps because production measurements, not this module,
@@ -441,20 +474,21 @@ export function prepareRequestMedia(
     limits: RequestMediaLimits
   }>,
 ): PreparedRequestMedia {
-  const limits = checkedLimits(input.limits)
+  const limits = requestMediaLimits(input.limits)
   if (input.candidates.length > limits.maxManifestEntries)
     fail('MANIFEST_LIMIT', 'request media candidates exceed manifest entry limit')
   const candidates = sortedCandidates(input.candidates)
   const latest = latestNodeSet(candidates)
+  const minimum = limits.minDimensionPerImage ?? REQUEST_MEDIA_MIN_DIMENSION
   const hasEligibleImage = candidates.some(
     (candidate) =>
       latest.has(candidate.nodeSeq) &&
       candidate.omission === undefined &&
-      candidate.width >= REQUEST_MEDIA_MIN_DIMENSION &&
-      candidate.height >= REQUEST_MEDIA_MIN_DIMENSION,
+      candidate.width >= minimum &&
+      candidate.height >= minimum,
   )
   const route = routeFor(hasEligibleImage, input.mainModelInput, input.auxiliaryVisionAvailable)
-  const reasons = candidates.map((candidate) => omissionReason(candidate, latest, route))
+  const reasons = candidates.map((candidate) => omissionReason(candidate, latest, route, minimum))
   const selectedIndexes = reasons.flatMap((reason, index) => (reason === undefined ? [index] : []))
 
   const manifest = candidates.map((candidate, index) =>
@@ -462,6 +496,7 @@ export function prepareRequestMedia(
       nodeSeq: candidate.nodeSeq,
       artifactUri: candidate.artifactUri,
       sha256: candidate.sha256,
+      ...(candidate.deliverySha256 ? { deliverySha256: candidate.deliverySha256 } : {}),
       mime: candidate.mime,
       width: candidate.width,
       height: candidate.height,
@@ -494,7 +529,7 @@ export function restoreRequestMedia(
     limits: RequestMediaLimits
   }>,
 ): PreparedRequestMedia {
-  const limits = checkedLimits(input.limits)
+  const limits = requestMediaLimits(input.limits)
   if (!Array.isArray(input.header.manifest) || input.header.manifest.length > limits.maxManifestEntries)
     fail('MANIFEST_LIMIT', 'persisted request media manifest exceeds entry limit')
   const header = checkedHeader(input.header)

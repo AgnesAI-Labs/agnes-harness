@@ -1,4 +1,6 @@
+import { randomUUID } from 'node:crypto'
 import type { HostOptions } from '@agnes/host'
+import type { SessionBtwResult } from '@agnes/protocol'
 import { profileWakeProducer } from './profile-wake-producer.js'
 import type { SharedSessionChannel } from './shared-session-channel.js'
 
@@ -61,6 +63,34 @@ export function profileSessionPorts(channel: SharedSessionChannel) {
           AbortSignal.timeout(30_000),
         ),
       ) as ReturnType<ReturnType<NonNullable<HostOptions['channelInteractions']>>['approval']>,
+    groupQuestion: async (params, credential, signal) => {
+      const deadline = AbortSignal.any([signal, AbortSignal.timeout(75_000)])
+      deadline.throwIfAborted()
+      const requestKey = randomUUID()
+      const cancel = () => {
+        void channel
+          .run('@profile', () =>
+            channel.request(
+              'channel-interaction',
+              { caller, kind: 'cancel-group', requestKey },
+              AbortSignal.timeout(5_000),
+            ),
+          )
+          .catch(() => undefined)
+      }
+      deadline.addEventListener('abort', cancel, { once: true })
+      try {
+        return (await channel.run('@profile', () =>
+          channel.request(
+            'channel-interaction',
+            { caller, kind: 'group', requestKey, params, credential },
+            deadline,
+          ),
+        )) as SessionBtwResult
+      } finally {
+        deadline.removeEventListener('abort', cancel)
+      }
+    },
   })
   return {
     channelInteractions,

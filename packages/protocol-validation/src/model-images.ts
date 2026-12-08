@@ -1,6 +1,8 @@
-import { decodeSafeImages } from './safe-image.js'
+import { decodeSafeImage, USER_MESSAGE_IMAGE_LIMITS } from './safe-image.js'
 
 type ImageModel = {
+  baseUrl?: string
+  route?: string
   input?: readonly string[]
   inputLimits?: {
     images?: {
@@ -16,8 +18,8 @@ type ImageBlock = { type: string; data?: string; mimeType?: string }
 export function userImagePolicy(model: ImageModel | undefined) {
   const limits = model?.inputLimits?.images
   return {
-    supported: model?.input?.includes('image') === true,
-    maxCount: Math.min(limits?.maxPerMessage ?? Infinity, limits?.maxPerRequest ?? Infinity),
+    supported: model?.input?.includes('image') === true && (limits?.resize?.maxBytes ?? Infinity) >= 4,
+    maxCount: Math.min(limits?.maxPerMessage ?? 50, limits?.maxPerRequest ?? 8),
     maxWidth: Math.min(1456, limits?.resize?.maxWidth ?? Infinity),
     maxHeight: Math.min(1456, limits?.resize?.maxHeight ?? Infinity),
     maxBase64Bytes: limits?.resize?.maxBytes,
@@ -25,10 +27,27 @@ export function userImagePolicy(model: ImageModel | undefined) {
   }
 }
 
+/** Decoded delivery bytes and visually oriented dimensions for the selected transport. */
+export function resolveImageDeliveryLimits(model: ImageModel | undefined, source: 'tool' | 'user') {
+  const policy = userImagePolicy(model)
+  const host = model?.baseUrl && URL.canParse(model.baseUrl) ? new URL(model.baseUrl).hostname : ''
+  const ark =
+    /^(?:ark|volcengine-ark)$/i.test(model?.route ?? '') ||
+    /^ark\.[a-z0-9-]+\.(?:volces|volcengineapi)\.com$/i.test(host)
+  return {
+    minDimension: ark ? 14 : source === 'tool' ? 8 : 2,
+    maxWidth: policy.maxWidth,
+    maxHeight: policy.maxHeight,
+    maxBytes: Math.min(4 * 1024 * 1024, Math.floor((policy.maxBase64Bytes ?? Infinity) / 4) * 3),
+    jpegQuality: policy.jpegQuality ?? 85,
+  }
+}
+
 /** Check every provider-visible message, including historical and tool-result images. No mutation. */
 export function modelImageInputError(
   model: ImageModel | undefined,
-  messages: readonly { content: readonly ImageBlock[] }[],
+  messages: readonly { role?: string; content: readonly ImageBlock[] }[],
+  stage: 'original' | 'delivery' = 'delivery',
 ): string | undefined {
   const groups = messages.map((message) => message.content.filter((block) => block.type === 'image'))
   const count = groups.reduce((sum, images) => sum + images.length, 0)
@@ -41,29 +60,32 @@ export function modelImageInputError(
     return `The model accepts at most ${perMessage} images per message.`
   if (limits?.maxPerRequest !== undefined && count > limits.maxPerRequest)
     return `The model accepts at most ${limits.maxPerRequest} images per request, including history and tool results.`
+  if (stage === 'original') return undefined
   const resize = limits?.resize
-  for (const images of groups) {
+  for (const [index, images] of groups.entries()) {
+    if (!images.length) continue
+    const role = messages[index]?.role
+    const delivery = resolveImageDeliveryLimits(
+      model,
+      role === 'tool_result' || role === 'tool' ? 'tool' : 'user',
+    )
     for (const image of images) {
       if (typeof image.data !== 'string' || typeof image.mimeType !== 'string') return 'Invalid image input.'
       if (resize?.maxBytes !== undefined && image.data.length > resize.maxBytes)
         return `An image exceeds the model's ${resize.maxBytes}-byte Base64 limit.`
-      if (resize?.maxWidth !== undefined || resize?.maxHeight !== undefined) {
-        try {
-          const [decoded] = decodeSafeImages([{ data: image.data, mimeType: image.mimeType }], {
-            maxBytesPerImage: image.data.length,
-            maxAggregateBytes: image.data.length,
-            maxPixelsPerImage: Number.MAX_SAFE_INTEGER,
-            maxAggregatePixels: Number.MAX_SAFE_INTEGER,
-          })
-          if (
-            !decoded ||
-            decoded.width > (resize.maxWidth ?? Infinity) ||
-            decoded.height > (resize.maxHeight ?? Infinity)
-          )
-            return 'An image exceeds the model image dimensions. Resize it before sending.'
-        } catch {
-          return 'The image format or dimensions could not be validated for this model.'
-        }
+      try {
+        const decoded = decodeSafeImage(
+          { data: image.data, mimeType: image.mimeType },
+          {
+            ...USER_MESSAGE_IMAGE_LIMITS,
+            maxBytesPerImage: delivery.maxBytes,
+            minDimensionPerImage: delivery.minDimension,
+          },
+        )
+        if (decoded.width > delivery.maxWidth || decoded.height > delivery.maxHeight)
+          return 'An image exceeds the model image dimensions. Resize it before sending.'
+      } catch {
+        return 'The image format, size or dimensions could not be validated for this model.'
       }
     }
   }

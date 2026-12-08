@@ -1,5 +1,5 @@
 import { constants } from 'node:fs'
-import { chmod, lstat, mkdir, open, readFile, unlink } from 'node:fs/promises'
+import { chmod, type FileHandle, lstat, mkdir, open, readFile, unlink } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { SkinStoredSnapshot, validateAgainst } from '@agnes/protocol'
 import { renameWriteThrough, windowsEnsurePrivateDirectorySync } from '@agnes/system-node'
@@ -25,7 +25,11 @@ export async function ensureDirectory(path: string): Promise<void> {
   }
 }
 
-export async function atomicWrite(path: string, contents: string): Promise<void> {
+export async function atomicWrite(
+  path: string,
+  contents: string,
+  beforePublish?: (temporary: string) => Promise<void>,
+): Promise<void> {
   const parent = dirname(path)
   await ensureDirectory(parent)
   const temporary = join(
@@ -44,6 +48,7 @@ export async function atomicWrite(path: string, contents: string): Promise<void>
     await handle.sync()
     await handle.close()
     handle = undefined
+    await beforePublish?.(temporary)
     await renameWriteThrough(temporary, path, { noFollow: true })
   } catch {
     await handle?.close().catch(() => undefined)
@@ -52,10 +57,10 @@ export async function atomicWrite(path: string, contents: string): Promise<void>
   }
 }
 
-export async function readJsonFile(path: string): Promise<unknown | undefined> {
+export async function readJsonFile(path: string, handle?: FileHandle): Promise<unknown | undefined> {
   let raw: string
   try {
-    raw = await readFile(path, 'utf8')
+    raw = handle ? await handle.readFile('utf8') : await readFile(path, 'utf8')
   } catch (error: unknown) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
     throw new ConfigurationError('CONFIG_INVALID_STATE', path)

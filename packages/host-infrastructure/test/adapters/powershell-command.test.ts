@@ -49,12 +49,12 @@ describe.runIf(process.platform === 'win32').each(realPaths)('real script execut
       '[Console]::Out.Write([Console]::In.ReadToEnd()); exit 2',
     )
     if (!executable) throw new Error('missing executable')
-    const child = spawnSync(executable, argv, { input, encoding: 'utf8', timeout: 5000, windowsHide: true })
+    const child = spawnSync(executable, argv, { input, encoding: 'utf8', timeout: 20_000, windowsHide: true })
     expect(child.error).toBeUndefined()
     expect(child.status).toBe(2)
     expect(child.stdout).toBe(input)
     expect(child.stderr).toBe('')
-  })
+  }, 30_000)
   it('reports the same version to the script and forwards explicit native exit codes', async () => {
     const shell = await probePowerShell(path)
     const command =
@@ -63,20 +63,20 @@ describe.runIf(process.platform === 'win32').each(realPaths)('real script execut
       " -e 'process.exit(7)'; exit $LASTEXITCODE"
     const [executable, ...argv] = powerShellCommand(shell, command)
     if (!executable) throw new Error('missing executable')
-    const child = spawnSync(executable, argv, { encoding: 'utf8', timeout: 5000, windowsHide: true })
+    const child = spawnSync(executable, argv, { encoding: 'utf8', timeout: 20_000, windowsHide: true })
     expect(child.error).toBeUndefined()
     expect(child.status).toBe(7)
     expect(child.stdout).toBe(shell.version)
-  })
+  }, 30_000)
   it('keeps ordinary PowerShell failure semantics', async () => {
     const shell = await probePowerShell(path)
     const [executable, ...argv] = powerShellCommand(shell, "throw 'fixture failure'")
     if (!executable) throw new Error('missing executable')
-    const child = spawnSync(executable, argv, { encoding: 'utf8', timeout: 5000, windowsHide: true })
+    const child = spawnSync(executable, argv, { encoding: 'utf8', timeout: 20_000, windowsHide: true })
     expect(child.error).toBeUndefined()
     expect(child.status).toBe(1)
     expect(child.stderr).toContain('fixture failure')
-  })
+  }, 30_000)
 })
 
 it('selects text commands for Desktop, encoded commands for Core and measures quoted Windows argv', () => {

@@ -179,8 +179,41 @@ describe('SessionLogImpl', () => {
     const { log } = await openLog(broken)
     await expect(log.append([user('a')])).rejects.toThrow(/disk full/)
     expect(log.faulted).toBe(true)
+    await storage.open('k', { writerRunId: 'replacement', ttlMs: 30_000 })
     await expect(log.append([user('b')])).rejects.toMatchObject({ code: 'E_STORAGE_FAULT' })
     await expect(log.scan({ limit: 1 })).rejects.toMatchObject({ code: 'E_STORAGE_FAULT' })
+  })
+
+  it('drains an admitted renewal before releasing a faulted writer', async () => {
+    const storage = new MemoryStorage()
+    let finishRenew!: () => void
+    const delayed = new Promise<void>((resolve) => {
+      finishRenew = resolve
+    })
+    const writes: string[] = []
+    const broken = wrap(storage, {
+      renew: async (...args) => {
+        await delayed
+        await storage.renew(...args)
+        writes.push('renew')
+      },
+      release: async (...args) => {
+        await storage.release(...args)
+        writes.push('release')
+      },
+      commit: async () => {
+        throw new Error('failed commit')
+      },
+    })
+    const { log, t } = await openLog(broken)
+    log.holdRenewal()
+    t.flush()
+    await expect(log.append([user('a')])).rejects.toThrow('failed commit')
+    t.flush()
+    finishRenew()
+    await log.close()
+    expect(writes).toEqual(['renew', 'release'])
+    await storage.open('k', { writerRunId: 'replacement', ttlMs: 30_000 })
   })
 
   it('only a refusal is exempt from faulting; any other CoreError seals the session', async () => {
@@ -700,4 +733,36 @@ describe('SessionLogImpl renews its lease during turns and on writes', () => {
     expect(faults).toHaveLength(1)
     expect(log.fault).toEqual({ reason: 'renew', code: 'E_WRITER_LEASE' })
   })
+})
+
+it('drops an optional reminder cancelled in the writer queue while preserving the other rows and positions', async () => {
+  const { log } = await openLog()
+  let release!: () => void
+  let entered!: () => void
+  const waiting = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const acquired = new Promise<void>((resolve) => {
+    entered = resolve
+  })
+  const first = log.append([note()], {
+    beforeCommit: async () => {
+      entered()
+      await waiting
+    },
+  })
+  await acquired
+  const controller = new AbortController()
+  const next = log.append([{ ...note(), type: 'x/core/tool-reminder', data: { toolUseId: 't' } }, note()], {
+    reminderSignal: controller.signal,
+  })
+  controller.abort()
+  release()
+  await Promise.all([first, next])
+  expect((await log.scan({ fromSeq: 1, limit: 3 })).map((r) => [r.seq, r.type])).toEqual([
+    [1, 'x/core/note'],
+    [2, 'x/core/cancelled-reminder'],
+    [3, 'x/core/note'],
+  ])
+  await log.close()
 })

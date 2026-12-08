@@ -1,3 +1,4 @@
+import { setTimeout as delay } from 'node:timers/promises'
 import type { SideCallPort } from '@agnes/extension-api'
 import type { JudgmentAccounting } from './accounting.js'
 import type { AnswerCache } from './cache.js'
@@ -16,6 +17,7 @@ export interface JudgeOptions {
   idPrefix: string
   retry?: 'fallback' | 'once' | 'none'
   allowSplit?: boolean
+  fresh?: boolean
 }
 export type JudgeOutcome =
   | {
@@ -123,7 +125,7 @@ export function createJudge(deps: {
           let retryable = false
           for (let chunk = 0; chunk < parts.length; chunk++) {
             const full = parts[chunk]!
-            const missing = missingQuestions(full, target, deps.cache, answers)
+            const missing = opts.fresh ? full : missingQuestions(full, target, deps.cache, answers)
             if (!Object.keys(missing.questions).length) continue
             const units = [{ full, missing, id: invocationId(opts.idPrefix, chunk, attempt) }]
             for (let unit = 0; unit < units.length; unit++) {
@@ -151,12 +153,23 @@ export function createJudge(deps: {
                   if (outcome.stop) return fail(outcome.reason)
                   failure = outcome.reason
                   retryable = legacy || outcome.retryable
+                  if (
+                    opts.retry === 'once' &&
+                    retryable &&
+                    attempt + 1 < targets.length &&
+                    outcome.retryAfterMs !== undefined
+                  ) {
+                    const wait = outcome.retryAfterMs
+                    if (!Number.isFinite(wait) || wait < 0 || wait >= end - deps.now()) return fail('timeout')
+                    await delay(Math.ceil(wait), undefined, { signal: whole.signal })
+                  }
                   complete = false
                   break
                 }
                 for (const [id, answer] of Object.entries(outcome.answers)) {
                   answers[id] = answer
-                  if (target.native) deps.cache.set(req.state, target, full.questions[id]!, answer)
+                  if (target.native && !opts.fresh)
+                    deps.cache.set(req.state, target, full.questions[id]!, answer)
                 }
                 if (unit === 0) {
                   if (

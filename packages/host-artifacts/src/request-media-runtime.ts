@@ -85,7 +85,13 @@ export function composeProductionRequestMedia(
     const readArtifact = descriptors.readArtifact?.value as unknown
     if (typeof readArtifact !== 'function' || utilTypes.isProxy(readArtifact)) throw invalid()
     const surfaceLimits = limits(descriptors.surfaceLimits?.value, SURFACE_LIMITS)
-    const mediaLimits = limits(descriptors.mediaLimits?.value, MEDIA_LIMITS)
+    const media = descriptors.mediaLimits?.value
+    const mediaLimits = limits(
+      media,
+      media && !utilTypes.isProxy(media) && Object.hasOwn(media, 'minDimensionPerImage')
+        ? [...MEDIA_LIMITS, 'minDimensionPerImage' as const]
+        : MEDIA_LIMITS,
+    )
     return Object.freeze({
       readArtifact: readArtifact as RequestMediaRuntime['readArtifact'],
       surfaceLimits,

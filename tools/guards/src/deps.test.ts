@@ -172,6 +172,7 @@ const LAYER: Record<string, number> = {
   '@agnes/web': 10,
   // CLI's serve command composes the public Node static server; Web still depends only on SDK/protocol.
   '@agnes/cli': 11,
+  '@agnes/desktop': 11, // Native shell runs the packaged CLI through its executable entry.
 }
 
 // Special cases: their layer numbers would allow sdk and extension-api to depend on anything at or

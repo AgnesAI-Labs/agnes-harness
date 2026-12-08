@@ -1,6 +1,6 @@
 import { HARD_BLOCK_RULES, hardBlockedCommand } from '@agnes/core-common/command-table/hard-block'
 import type { ToolMeta, ToolPolicy, ToolPolicyDecision, ToolPolicyInput } from '@agnes/extension-api'
-import { matchPolicy, normalizeArgv, type PolicyRule } from './normalize.js'
+import { matchPolicy, matchResourcePolicy, normalizeArgument, type PolicyRule } from './normalize.js'
 import { commandText, outwardCall, outwardDecision, statefulShell } from './outward.js'
 
 const DENIED: ToolPolicyDecision = { effect: 'deny', reason: 'blocked by the command policy' }
@@ -74,6 +74,34 @@ export type CommandPathScope = (
   signal: AbortSignal,
 ) => Promise<{ root: string } | undefined>
 
+export async function commandRuleAction(
+  input: ToolPolicyInput,
+  signal: AbortSignal,
+  rules: readonly PolicyRule[],
+  commandArg: string | undefined,
+  declared: ReturnType<DeclaredMetaOf>,
+  pathScope: CommandPathScope | undefined,
+): Promise<PolicyRule['action'] | undefined> {
+  try {
+    const scope = await pathScope?.(input, signal)
+    signal.throwIfAborted()
+    const { argv, reference } = normalizeArgument(
+      input.call.name,
+      input.call.args,
+      input.workspaceRoot,
+      commandArg,
+      scope?.root,
+      nonWorkspaceSchemes(declared),
+    )
+    if (reference) return matchResourcePolicy(rules, input.call.name, argv)
+    return matchPolicy(rules, input.call.name, argv) ?? (scope ? 'allow' : undefined)
+  } catch {
+    signal.throwIfAborted()
+    // A call with no canonical identity cannot be admitted by a command rule.
+    return 'deny'
+  }
+}
+
 /**
  * The command table as a safety floor around whichever tool policy a session selected.
  *
@@ -112,25 +140,7 @@ export function withCommandFloor(
         declared?.outward === true,
         commandRules,
       )
-      let argv: string
-      let scope: { root: string } | undefined
-      try {
-        scope = await pathScope?.(input, signal)
-        signal.throwIfAborted()
-        argv = normalizeArgv(
-          input.call.name,
-          input.call.args,
-          input.workspaceRoot,
-          commandArg,
-          scope?.root,
-          nonWorkspaceSchemes(declared),
-        )
-      } catch {
-        signal.throwIfAborted()
-        // No identity to match a rule against, so no rule may vouch for the call.
-        return DENIED
-      }
-      const action = matchPolicy(rules, input.call.name, argv) ?? (scope ? 'allow' : undefined)
+      const action = await commandRuleAction(input, signal, rules, commandArg, declared, pathScope)
       if (action === 'deny') return DENIED
       const decision = await policy.decide(input, signal, ports)
       if (outward) return outwardDecision(decision, outward, input)

@@ -173,7 +173,18 @@ export function registerConfiguration(
   )
   endpoint.register('_agnes/v1/config.providers', (_params, context) => invoke(context, (s) => s.providers()))
   endpoint.register('_agnes/v1/config.test', (params, context) =>
-    invoke(context, (s) => s.test(params as ConfigTestInput)),
+    invoke(context, async (s) => {
+      let catalogueEffect: 'new-sessions' | 'restart-required' | undefined
+      const result = await s.test(params as ConfigTestInput, context.signal, async () => {
+        const state = await apply(await s.get())
+        catalogueEffect = state.effect === 'restart-required' ? 'restart-required' : 'new-sessions'
+        if (catalogueEffect === 'restart-required')
+          throw Object.assign(new Error('Configuration activation pending'), {
+            code: 'CONFIG_APPLY_PENDING',
+          })
+      })
+      return { ...result, ...(catalogueEffect ? { catalogueEffect } : {}) }
+    }),
   )
   const apply = async (snapshot: ConfigSnapshot): Promise<ConfigSnapshot> => {
     let result: ConfigSnapshot
@@ -186,7 +197,12 @@ export function registerConfiguration(
     return result
   }
   endpoint.register('_agnes/v1/config.save', (params, context) =>
-    invoke(context, async (s) => apply(await s.save(params as ConfigSaveInput))),
+    invoke(context, async (s) => {
+      const saved = await s.save(params as ConfigSaveInput)
+      const result = await apply(saved)
+      if (result.effect !== 'restart-required') s.savedCatalogueApplied?.(saved)
+      return result
+    }),
   )
   endpoint.register('_agnes/v1/config.account', (params, context) =>
     invoke(context, async (s) => apply(await s.account(params as ConfigAccountInput))),

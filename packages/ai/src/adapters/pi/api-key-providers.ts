@@ -6,6 +6,7 @@ import {
   type Provider as PiProvider,
 } from '@earendil-works/pi-ai'
 import { type ModelCatalogueFacts, readModelCatalogueFacts } from '../../catalogue-facts.js'
+import { isChatModelId } from '../../chat-model.js'
 import { isUsableCredential } from '../../credentials.js'
 import { nativeToolCallFormats } from '../../decode/prose-calls.js'
 import { AGNES_SYS1_BASE_URL, AGNES_SYS1_WIRE_API } from '../agnes-sys1/index.js'
@@ -387,6 +388,7 @@ async function providerRoutes(spec: ProviderSpec, modelIds?: readonly string[]):
     .getModels()
     .filter(
       (model) =>
+        isChatModelId(model.id) &&
         model.provider === spec.sourceProviderId &&
         model.api === spec.api &&
         model.baseUrl === spec.baseUrl &&

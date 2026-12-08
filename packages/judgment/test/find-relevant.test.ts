@@ -283,3 +283,20 @@ it('accepts ordinary requested ancestors and cancels their checks within the sam
   expect(stopped.reasons).toContain('cancelled')
   expect(f.reads.size).toBe(reads)
 })
+
+it.each([true, false])('prepares a near-limit formatted file with cancellation=%s', async (cancel) => {
+  const text = ('字\u200babcdef ' + 'q'.repeat(20) + '\n').repeat(27000)
+  const f = fixture(1, text),
+    controller = new AbortController()
+  const original = f.ctx.fs.read
+  f.ctx.fs.read = async (...args) => {
+    const value = await original(...args)
+    if (cancel) setImmediate(() => controller.abort())
+    return value
+  }
+  const seen: { purpose: string; size: number; state: unknown }[] = []
+  await findRelevant(scoring(seen), f.ctx, { query: 'abcdef' }, controller.signal, Date.now() + 10000)
+  expect(f.reads.size).toBe(1)
+  if (cancel) expect(seen.map((x) => x.purpose)).toEqual(['judgment.find.names'])
+  else expect(seen.map((x) => x.purpose)).toContain('judgment.find.verify')
+})

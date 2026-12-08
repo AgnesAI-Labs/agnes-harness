@@ -40,3 +40,13 @@ export function takeNewSessionFlags(p: ParsedArgs, argv: string[]): string[] {
   }
   return rest
 }
+
+export function resolveSessionSelector(p: ParsedArgs, session: string): void {
+  p.key = session
+  if (p.command === 'tools' || p.command === 'diagnostics' || p.command === 'schedules') return
+  if (!p.print || p.command)
+    throw new UsageError('--session requires print mode, tools, diagnostics or schedules')
+  if (p.resume !== undefined || p.continue || p.newSession || !p.key)
+    throw new UsageError('--session requires a single existing session selection')
+  p.resume = p.key
+}

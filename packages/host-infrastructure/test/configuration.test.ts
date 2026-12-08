@@ -192,22 +192,31 @@ it('tests a real provider catalogue, saves an atomic non-secret record, and expo
   expect((await service.sessionDefaults()).defaults).toEqual(selection)
 })
 
-it('discovers, saves and reloads the current DeepSeek Flash id', async () => {
-  const server = await fixture('deepseek-flash')
-  const root = await home()
-  const service = createConfigurationService({ home: root, profile: 'local-dev' })
-  const input = { providerId: 'deepseek', baseUrl: server.baseUrl, apiKey: 'sk-test-value' }
-  expect(await service.test(input)).toMatchObject({
-    models: [{ id: 'deepseek-flash', name: 'DeepSeek V4.1 Flash' }],
-    verified: true,
-  })
-  const defaultSettings = { thinking: 'low' as const, contextWindow: 64000 }
-  await service.save({ ...input, model: 'deepseek-flash', defaultSettings, expectedRevision: 0 })
-  const reloaded = createConfigurationService({ home: root, profile: 'local-dev' })
-  expect((await reloaded.profileInput()).provider?.routes?.[0]?.models).toEqual([
-    expect.objectContaining({ id: 'deepseek-flash', input: ['text', 'image'], defaultSettings }),
-  ])
-})
+it.each([false, true])(
+  'discovers and reloads DeepSeek Flash with endpoint-advertised image input=%s',
+  async (vision) => {
+    const server = await fixture([
+      { id: 'deepseek-flash', ...(vision ? { input_modalities: ['text', 'image'] } : {}) },
+    ])
+    const root = await home()
+    const service = createConfigurationService({ home: root, profile: 'local-dev' })
+    const input = { providerId: 'deepseek', baseUrl: server.baseUrl, apiKey: 'sk-test-value' }
+    expect(await service.test(input)).toMatchObject({
+      models: [{ id: 'deepseek-flash', name: 'DeepSeek V4.1 Flash' }],
+      verified: true,
+    })
+    const defaultSettings = { thinking: 'low' as const, contextWindow: 64000 }
+    await service.save({ ...input, model: 'deepseek-flash', defaultSettings, expectedRevision: 0 })
+    const reloaded = createConfigurationService({ home: root, profile: 'local-dev' })
+    expect((await reloaded.profileInput()).provider?.routes?.[0]?.models).toEqual([
+      expect.objectContaining({
+        id: 'deepseek-flash',
+        input: vision ? ['text', 'image'] : ['text'],
+        defaultSettings,
+      }),
+    ])
+  },
+)
 
 it('tests Kimi Coding Plan through its OpenAI-compatible catalogue and fails closed on unknown models', async () => {
   const entry = getApiKeyProvider('kimi-coding')
@@ -353,8 +362,121 @@ it('retains saved Qwen credential destinations and keeps surviving model selecti
 
   for (const id of retired) {
     row.model = id
-    await expect((await reload()).profileInput()).rejects.toMatchObject({ code: 'CONFIG_MODEL_UNAVAILABLE' })
+    const inactive = await reload()
+    expect((await inactive.profileInput()).provider?.routes).toEqual([])
+    expect((await inactive.get()).defaultAccountId).toBeNull()
   }
+})
+
+it('keeps the retired Qwen preview in Settings but out of runtime accounts and credential access', async () => {
+  const retired = 'qwen4-max-preview'
+  const current = 'qwen4-max'
+  const probe = await fixture([current, 'qwen3.8-max'])
+  const root = await home()
+  const service = createConfigurationService({ home: root, profile: 'local-dev' })
+  await service.save({
+    providerId: 'qwen',
+    baseUrl: probe.baseUrl,
+    apiKey: 'qwen-test-value',
+    model: current,
+  })
+  const linkedRoute = 'account-linked-media'
+  const original = await service.save({
+    providerId: 'agnes-media-image',
+    accountId: 'linked-media',
+    baseUrl: probe.baseUrl,
+    credentialRef: 'account://legacy-qwen',
+    model: 'gpt-image-2',
+    models: [{ id: 'gpt-image-2', name: 'GPT Image 2', contextWindow: 128_000, maxTokens: 8192 }],
+  })
+  const configPath = await savedModelPath(root)
+  const stored = JSON.parse(await readFile(configPath, 'utf8')) as {
+    accounts: [{ model: string; models: { id: string; name: string; mediaCapabilities?: string[] }[] }]
+  }
+  stored.accounts[0].models = [
+    { id: current, name: 'Qwen 4 Max' },
+    { id: retired, name: 'Qwen 4 Max Preview', mediaCapabilities: ['image'] },
+    { id: 'qwen3.8-max', name: 'Qwen 3.8 Max', mediaCapabilities: ['image'] },
+    { id: 'operator-image', name: 'Operator Image', mediaCapabilities: ['image'] },
+  ]
+  await writeFile(configPath, JSON.stringify(stored))
+  probe.requests.length = 0
+
+  const reopened = createConfigurationService({ home: root, profile: 'local-dev' })
+  const access = { baseUrl: probe.baseUrl, apiKey: 'qwen-test-value' }
+  const media = await reopened.mediaAccounts()
+  expect(media.find(({ route }) => route === 'qwen')?.models.map(({ id }) => id)).toEqual([
+    current,
+    'qwen3.8-max',
+    'operator-image',
+  ])
+  const settings = await reopened.get()
+  expect(settings.accounts?.find(({ route }) => route === 'qwen')?.models.map(({ id }) => id)).toEqual([
+    current,
+    retired,
+    'qwen3.8-max',
+    'operator-image',
+  ])
+  const profile = await reopened.profileInput()
+  expect(
+    profile.provider?.routes?.find(({ route }) => route === 'qwen')?.models?.map(({ id }) => id),
+  ).toEqual([current, 'qwen3.8-max'])
+  await expect(reopened.resolveRouteCredential?.('qwen')).resolves.toEqual({ ...access, providerId: 'qwen' })
+
+  stored.accounts[0].model = retired
+  stored.accounts[0].models.shift()
+  const stale = JSON.stringify(stored)
+  await writeFile(configPath, stale)
+  expect((await reopened.profileInput()).provider?.routes?.map(({ route }) => route)).toEqual([linkedRoute])
+  expect((await reopened.mediaAccounts()).map(({ route }) => route)).toEqual([linkedRoute])
+  await expect(reopened.resolveRouteCredential?.('qwen')).resolves.toBeUndefined()
+  await expect(reopened.resolveRouteCredential?.(linkedRoute)).resolves.toEqual({
+    ...access,
+    providerId: 'agnes-media-image',
+  })
+  expect(probe.requests).toEqual([])
+  expect(await reopened.get()).toMatchObject({
+    revision: original.revision,
+    configured: false,
+    defaultAccountId: null,
+    provider: null,
+    accounts: [
+      {
+        enabled: true,
+        credentialConfigured: true,
+        model: retired,
+        models: [{ id: retired }, { id: 'qwen3.8-max' }, { id: 'operator-image' }],
+      },
+      { route: linkedRoute, credentialConfigured: true },
+    ],
+  })
+  const tested = await reopened.test({ providerId: 'qwen' })
+  expect(tested.verified).toBe(true)
+  expect(tested.models.map(({ id }) => id)).toContain(current)
+  expect(tested.models.map(({ id }) => id)).not.toContain(retired)
+  expect(requestsHeaders(probe.requests).at(-1)?.authorization).toBe('Bearer qwen-test-value')
+  await expect(reopened.save({ providerId: 'qwen', model: retired })).rejects.toMatchObject({
+    code: 'CONFIG_MODEL_UNAVAILABLE',
+  })
+  expect(await readFile(configPath, 'utf8')).toBe(stale)
+  expect((await reopened.profileInput()).provider?.routes?.map(({ route }) => route)).toEqual([linkedRoute])
+
+  const recovered = await reopened.save({
+    providerId: 'qwen',
+    model: current,
+    expectedRevision: original.revision,
+  })
+  expect(recovered).toMatchObject({
+    defaultAccountId: original.defaultAccountId,
+    provider: { id: 'qwen', model: current, baseUrl: probe.baseUrl, credentialConfigured: true },
+  })
+  const routes = (await reopened.profileInput()).provider?.routes
+  expect(routes?.find(({ route }) => route === 'qwen')?.models?.map(({ id }) => id)).toEqual([
+    current,
+    'qwen3.8-max',
+  ])
+  expect((await reopened.mediaAccounts()).find(({ route }) => route === 'qwen')?.model).toBe(current)
+  await expect(reopened.resolveRouteCredential?.('qwen')).resolves.toEqual({ ...access, providerId: 'qwen' })
 })
 
 it('keeps an OpenRouter account usable when a secondary model leaves the installed catalogue', async () => {
@@ -629,14 +751,75 @@ it('connects an OpenAI-compatible endpoint with its own model ids, with or witho
   state.modelSlots = { fast: { route: 'account-relay', model: 'agnes-video-1.0' } }
   await writeFile(path, JSON.stringify(state))
   expect((await reopened.get()).accounts?.[0]?.models).toEqual([])
-  await expect(reopened.profileInput()).rejects.toMatchObject({ code: 'CONFIG_CHAT_MODEL_REQUIRED' })
-  await expect(reopened.sessionDefaults()).rejects.toMatchObject({ code: 'CONFIG_CHAT_MODEL_REQUIRED' })
-  await expect(reopened.modelSlots()).rejects.toMatchObject({ code: 'CONFIG_CHAT_MODEL_REQUIRED' })
+  const healthy = (await reopened.profileInput()).provider?.routes ?? []
+  expect(healthy.flatMap((r) => r.models?.map((m) => m.id) ?? [])).toEqual(['my-model'])
+  expect((await reopened.sessionDefaults()).defaults).not.toHaveProperty('model')
+  expect((await reopened.modelSlots()).slots.fast).toBeUndefined()
   await writeFile(path, before)
   // A real key never follows the account to a new address unasked.
   await expect(
     reopened.save({ ...moved, accountId: 'keyed', baseUrl: bare, expectedRevision: 3 }),
   ).rejects.toMatchObject({ code: 'CONFIG_CREDENTIAL_REQUIRED', field: 'apiKey' })
+})
+
+it('binds model metadata to the published file across an interrupted save and a byte-identical legacy write', async () => {
+  const root = await home()
+  const options = {
+    home: root,
+    profile: 'test',
+    request: async () => Response.json({ data: [{ id: 'chat' }] }),
+  }
+  const service = createConfigurationService(options)
+  const args = { providerId: 'openai-compatible', baseUrl: 'https://test.invalid/v1', model: 'chat' }
+  const row = { id: 'chat', name: 'Chat', input: ['text' as const], inputUserOverride: true }
+  const prior = { ...row, mediaCapabilities: ['video' as const], mediaWire: 'openai-videos' as const }
+  const newer = { ...row, mediaCapabilities: ['image' as const], mediaWire: 'openai-images' as const }
+  const snapshot = () =>
+    createConfigurationService(options)
+      .get()
+      .then((s) => s.accounts?.[0]?.models[0])
+  await service.save({ ...args, models: [prior] })
+  const profile = join(root, 'profiles', 'test')
+  const primary = join(profile, 'configuration.json')
+  const before = await readFile(primary)
+  const crash = await home()
+  const replace = systemNode.renameWriteThrough
+  let candidate!: Buffer
+  const pending = 'configuration.json.models-0'
+  const fault = vi
+    .spyOn(systemNode, 'renameWriteThrough')
+    .mockImplementation(async (source, target, opts) => {
+      if (target !== primary) return replace(source, target, opts)
+      candidate = await readFile(source)
+      for (const name of await fsPromises.readdir(profile)) {
+        if (name.startsWith(pending)) await fsPromises.link(join(profile, name), join(crash, name))
+      }
+      throw Object.assign(new Error('injected primary rename failure'), { code: 'EIO' })
+    })
+  await expect(service.save({ ...args, models: [newer] })).rejects.toMatchObject({
+    code: 'CONFIG_PERSIST_FAILED',
+  })
+  fault.mockRestore()
+  expect(await readFile(primary)).toEqual(before)
+  expect(await snapshot()).toMatchObject(prior)
+  expect(
+    (await fsPromises.readdir(profile)).filter((f) => f.startsWith(pending) || f.endsWith('.tmp')),
+  ).toEqual([])
+  // Restore the exact pinned files that an abrupt stop before primary publication would leave.
+  for (const name of await fsPromises.readdir(crash))
+    await fsPromises.link(join(crash, name), join(profile, name))
+  expect(await snapshot()).toMatchObject(prior)
+  for (const bytes of [candidate, Buffer.concat([candidate, Buffer.from(' ')])]) {
+    await writeFile(join(profile, 'legacy.tmp'), bytes)
+    await replace(join(profile, 'legacy.tmp'), primary)
+    expect(await readFile(primary)).toEqual(bytes)
+    const legacy = await snapshot()
+    expect(legacy?.id).toBe('chat')
+    for (const key of ['inputUserOverride', 'mediaCapabilities', 'mediaWire'])
+      expect(legacy).not.toHaveProperty(key)
+  }
+  await service.save({ ...args, models: [newer] })
+  expect(await snapshot()).toMatchObject(newer)
 })
 
 it.each([401, 403])('distinguishes an unconfigured relay from a rejected key on HTTP %i', async (status) => {
@@ -745,6 +928,7 @@ it('saves a payload-only account bound to a generic credential and renders its r
         {
           id: 'typesafe/jev-1.12-20260801',
           name: 'Jev 1.12',
+          pricingUnknown: true,
           api: 'typesafe-systemone',
           route: 'account-jev',
           baseUrl: 'https://openrouter.ai/api/v1',
@@ -1216,6 +1400,11 @@ it('keeps the saved configuration when replacement fails and allows a retry', as
     code: 'CONFIG_PERSIST_FAILED',
   })
   expect(await readFile(file, 'utf8')).toBe(before)
+  const old = JSON.parse(before).accounts[0].credentialRef as string
+  const { createCredentialStore } = await import('../src/adapters/credential-store.js')
+  const credentials = createCredentialStore({ root })
+  expect(await credentials.read(old.replace(/1$/, '2'))).toBeNull()
+  expect((await credentials.read(old))?.kind).toBe('api-key')
   expect(fault).toHaveBeenCalledWith(expect.any(String), file, { noFollow: true })
   await expect(createConfigurationService({ home: root, profile: 'local-dev' }).get()).resolves.toMatchObject(
     {
@@ -1712,13 +1901,17 @@ it.each([
     ? [...records].sort((a, b) => price(b.id) - price(a.id))[0]?.id
     : records.find((record) => !record.id.includes('flash'))?.id
   if (!model) throw new Error(`${providerId} catalogue is empty`)
-  const server = await fixture(records.map((record) => record.id))
+
   const root = await home()
-  const service = createConfigurationService({ home: root, profile: 'local-dev' })
+  const service = createConfigurationService({
+    home: root,
+    profile: 'local-dev',
+    request: async () => Response.json({ data: records.map((r) => ({ id: r.id })) }),
+  })
   expect(await service.modelSlots()).toEqual({ revision: 0, slots: {} })
   const saved = await service.save({
     providerId,
-    baseUrl: server.baseUrl,
+    baseUrl: entry.baseUrl,
     apiKey: 'sk-test-value',
     model,
     expectedRevision: 0,
@@ -1871,7 +2064,8 @@ it('discovers image input and keeps explicit choices through retesting, reopenin
     maxRetries: 0,
   })
   adapter.bindCredential(route.route, 'synthetic-test-key')
-  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aD1sAAAAASUVORK5CYII='
+  const png =
+    'iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAAAAAA6mKC9AAAADUlEQVR4nGNgGAXIAAABEAABoJMRpQAAAABJRU5ErkJggg=='
   const events = []
   for await (const event of adapter.stream(
     route.route,
@@ -1897,7 +2091,7 @@ it('discovers image input and keeps explicit choices through retesting, reopenin
   await reopened.save({
     ...account,
     model: 'vision',
-    models: [{ ...found.models[0]!, input: ['text'] }],
+    models: [{ ...found.models[0]!, input: ['text'], inputUserOverride: true }],
   } as never)
   reopened = createConfigurationService({ home: root, profile: 'local-dev' })
   expect((await reopened.test(account)).models[0]?.input).toEqual(['text'])
@@ -1930,7 +2124,7 @@ it('inherits image input from the matching official catalogue, else from the cat
     providerId: 'openai-compatible',
     baseUrl: 'https://gateway.invalid/v1',
   })
-  expect(gateway.models[0]?.input).toEqual(['text', 'image'])
+  expect(gateway.models[0]).not.toHaveProperty('input')
   // Its capacity comes from the same catalogue entry rather than the 128K default.
   expect(gateway.models[0]).toMatchObject({ contextWindow: model.contextWindow, maxTokens: model.maxTokens })
   expect(model.contextWindow).not.toBe(128_000)
@@ -1955,21 +2149,44 @@ it('leaves a saved account on an arbitrary gateway as it was saved, and infers o
   expect((await service.get()).accounts?.[0]?.models[0]).not.toHaveProperty('input')
   expect((await service.profileInput()).provider?.routes?.[0]?.models?.[0]?.input).toEqual(['text'])
   // Fetching the list again offers what the catalogues know, for the person to save.
-  expect((await service.test(gateway)).models[0]?.input).toEqual(['text', 'image'])
+  expect((await service.test(gateway)).models[0]).not.toHaveProperty('input')
 })
 
 it('projects installed input types and permits only named per-model input overrides', async () => {
   const entry = getApiKeyProvider('openai')!
   const record = (await entry.createAdapter()).models(entry.route).find((m) => m.input.includes('image'))!
-  const server = await fixture(record.id)
+
   const root = await home()
-  const service = createConfigurationService({ home: root, profile: 'local-dev' })
-  const account = { providerId: 'openai', baseUrl: server.baseUrl, apiKey: 'test-key', model: record.id }
+  const service = createConfigurationService({
+    home: root,
+    profile: 'local-dev',
+    request: async () => Response.json({ data: [{ id: record.id }] }),
+  })
+  const account = { providerId: 'openai', baseUrl: entry.baseUrl, apiKey: 'test-key', model: record.id }
   expect((await service.test(account)).models.find((m) => m.id === record.id)?.input).toEqual(record.input)
-  await service.save({ ...account, models: [{ id: record.id, name: record.name, input: ['text'] }] } as never)
+  await service.save({
+    ...account,
+    models: [{ id: record.id, name: record.name, input: ['text'] }],
+  } as never)
   expect(
     (await service.profileInput()).provider?.routes?.[0]?.models?.find((m) => m.id === record.id)?.input,
   ).toEqual(['text'])
+
+  // A pre-upgrade catalogue save stored the choice without an explicit provenance flag.
+  const path = await savedModelPath(root)
+  const stored = JSON.parse(await readFile(path, 'utf8'))
+  const legacy = stored.accounts[0].models.find((model: { id: string }) => model.id === record.id)
+  expect(legacy.inputUserOverride).toBeUndefined()
+  delete legacy.maxTokens
+  await writeFile(path, JSON.stringify(stored))
+  const reopened = createConfigurationService({
+    home: root,
+    profile: 'local-dev',
+    request: async () => Response.json({ data: [{ id: record.id }] }),
+  })
+  expect((await reopened.test(account)).models.find((model) => model.id === record.id)?.input).toEqual([
+    'text',
+  ])
 })
 
 it('applies model input edits alongside a rename and rejects malformed rename writes without publishing', async () => {
@@ -2020,7 +2237,11 @@ it('accepts prototype-named model IDs without inferring inherited object propert
 
 it('inherits official image defaults for an existing account without rewriting or relisting its saved models', async () => {
   const root = await home()
-  const service = createConfigurationService({ home: root, profile: 'local-dev' })
+  const service = createConfigurationService({
+    home: root,
+    profile: 'local-dev',
+    request: async () => Response.json({ data: [{ id: 'kimi-k3' }] }),
+  })
   const account = {
     providerId: 'openai-compatible',
     accountId: 'old-kimi',
@@ -2091,8 +2312,8 @@ it('lists image and video models for dedicated media accounts using either raw a
     accountId: 'relay',
     baseUrl: server.baseUrl,
     apiKey: 'relay-test-key',
-    model: 'gpt-image-2',
-    models: [{ id: 'gpt-image-2', name: 'gpt-image-2' }],
+    model: 'relay-chat',
+    models: [{ id: 'relay-chat', name: 'Relay chat' }],
   })
   const reused = await service.test({
     providerId: 'agnes-media-image',
@@ -2153,4 +2374,470 @@ it('lists image and video models for dedicated media accounts using either raw a
       credentialRef: 'account://relay',
     }),
   ).rejects.toMatchObject({ code: 'CONFIG_INVALID_INPUT' })
+})
+
+it.each(['agnes-ai', 'deepseek'])(
+  'scopes %s discoveries to a credential and removes unavailable selections',
+  async (providerId) => {
+    let offered: { id: string; input_modalities?: string[] }[] = [
+      { id: 'dynamic-chat', input_modalities: ['text', 'image', 'audio'] },
+      { id: 'unknown-chat' },
+      { id: 'agnes-sys1-1.0' },
+      { id: 'jev-side' },
+      { id: 'draw', input_modalities: ['image'] },
+    ]
+    let offline = false
+    const root = await home()
+    const open = () =>
+      createConfigurationService({
+        home: root,
+        profile: 'test',
+        request: async () => {
+          if (offline) throw new Error('offline')
+          return Response.json({ data: offered })
+        },
+      })
+    const service = open()
+    const account = { providerId, accountId: 'work', apiKey: 'key-A', model: 'dynamic-chat' }
+    const saved = await service.save({ ...account, defaultSettings: { contextWindow: 4096 } })
+    expect(saved.accounts?.[0]?.models.map((m) => m.id)).toEqual(['dynamic-chat', 'unknown-chat'])
+    const reopened = open()
+    const [coldSnapshot, coldProfile] = await Promise.all([reopened.get(), reopened.profileInput()])
+    expect(coldSnapshot.accounts?.[0]?.models).toEqual(saved.accounts?.[0]?.models)
+    const models = coldProfile.provider!.routes![0]!.models!
+    expect(models[0]).toMatchObject({
+      id: 'dynamic-chat',
+      input: ['text', 'image'],
+      reasoning: false,
+      pricingUnknown: true,
+    })
+    expect(models[0]?.defaultSettings?.contextWindow).toBe(4096)
+    expect(models[1]?.input).toEqual(['text'])
+    expect(models[0]).not.toHaveProperty('thinkingLevelMap')
+    expect(saved.accounts?.[0]?.models[0]).not.toHaveProperty('inputUserOverride')
+    offline = true
+    expect((await service.test(account)).models).toEqual(saved.accounts?.[0]?.models)
+    expect((await service.test({ ...account, apiKey: 'key-B' })).models).toEqual([])
+    offline = false
+    offered = [{ id: 'replacement' }]
+    expect((await service.test({ providerId, accountId: 'work' })).models.map((m) => m.id)).toEqual([
+      'replacement',
+    ])
+    await expect(service.test(account)).rejects.toMatchObject({
+      code: 'CONFIG_MODEL_UNAVAILABLE',
+    })
+    expect((await service.get()).provider).toBeNull()
+    expect((await service.profileInput()).provider?.routes).toEqual([])
+    expect((await service.save({ ...account, model: 'replacement' })).provider?.model).toBe('replacement')
+  },
+)
+
+it('follows compatible input removal after an ordinary save while preserving an explicit override', async () => {
+  let input: string[] | undefined = ['text', 'image']
+  const root = await home()
+  const service = createConfigurationService({
+    home: root,
+    profile: 'test',
+    request: async () =>
+      Response.json({ data: [{ id: 'chat', ...(input ? { input_modalities: input } : {}) }] }),
+  })
+  const args = { providerId: 'openai-compatible', baseUrl: 'https://synthetic.invalid/v1', model: 'chat' }
+  const listed = (await service.test(args)).models
+  await service.save({ ...args, models: listed })
+  expect((await service.get()).accounts?.[0]?.models[0]).not.toHaveProperty('inputUserOverride')
+  input = ['text']
+  const fresh = (await service.test(args)).models
+  expect(fresh[0]?.input).toEqual(['text'])
+  await service.save({ ...args, models: listed }) // A stale open draft still contains the old image echo.
+  expect((await service.profileInput()).provider?.routes?.[0]?.models?.[0]?.input).toEqual(['text'])
+  await service.save({ ...args, models: [{ ...listed[0]!, inputUserOverride: true }] })
+  const both = {
+    ...listed[0]!,
+    inputUserOverride: true,
+    mediaCapabilities: ['image' as const],
+    mediaWire: 'openai-images' as const,
+  }
+  await service.save({ ...args, models: [both] })
+  await service.save({ ...args, accountId: 'second', models: [both] })
+  const reopened = createConfigurationService({
+    home: root,
+    profile: 'test',
+    request: async () => Response.json({ data: [{ id: 'chat' }] }),
+  })
+  const restored = await reopened.get()
+  expect(restored.accounts).toHaveLength(2)
+  for (const account of restored.accounts!) expect(account.models[0]).toMatchObject(both)
+  const disk = JSON.parse(await readFile(join(root, 'profiles', 'test', 'configuration.json'), 'utf8'))
+  // Frozen closed model-row vocabulary of the earlier v2 reader (a0adb9542).
+  const legacyFields = new Set([
+    'id',
+    'name',
+    'thinkingEfforts',
+    'reasoning',
+    'thinkingLevelMap',
+    'contextWindow',
+    'maxTokens',
+    'cost',
+    'defaultSettings',
+    'audioRole',
+    'input',
+  ])
+  for (const account of disk.accounts) {
+    expect(Object.keys(account.models[0]).filter((key) => !legacyFields.has(key))).toEqual([])
+    expect(account.models[0].input).toEqual(both.input)
+  }
+  input = undefined
+  expect((await service.test(args)).models[0]).toMatchObject({
+    input: ['text', 'image'],
+    inputUserOverride: true,
+  })
+  await service.save({ ...args, models: [{ ...listed[0]!, inputUserOverride: false }] })
+  expect((await service.get()).accounts?.find((a) => a.accountId !== 'second')?.models[0]).not.toHaveProperty(
+    'inputUserOverride',
+  )
+  expect(
+    (await service.profileInput()).provider?.routes?.find((r) => r.route !== 'account-second')?.models?.[0]
+      ?.input,
+  ).toEqual(['text'])
+  await service.account({
+    accountId: 'second',
+    action: 'remove',
+    expectedRevision: (await service.get()).revision,
+  })
+  await service.save({
+    ...args,
+    accountId: 'second',
+    models: [{ id: 'chat', name: 'Recreated' }],
+  })
+  const recreated = (await reopened.get()).accounts?.find((account) => account.accountId === 'second')
+    ?.models[0]
+  expect(recreated).toMatchObject({ id: 'chat', name: 'Recreated' })
+  expect(recreated).not.toHaveProperty('mediaCapabilities')
+  expect(recreated).not.toHaveProperty('mediaWire')
+  expect(recreated).not.toHaveProperty('inputUserOverride')
+})
+
+it('discards the in-flight catalogue when a newer save replaces its credential', async () => {
+  let reached!: () => void
+  let release!: () => void
+  const waiting = new Promise<void>((resolve) => {
+    reached = resolve
+  })
+  const held = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  let holdOldKey = false
+  const service = createConfigurationService({
+    home: await home(),
+    profile: 'test',
+    request: async (_url, init) => {
+      const old = new Headers(init?.headers).get('Authorization') === 'Bearer first-key'
+      if (old && holdOldKey) {
+        reached()
+        await held
+      }
+      return Response.json({ data: [{ id: old ? 'first-chat' : 'second-chat' }] })
+    },
+  })
+  const account = { providerId: 'deepseek', accountId: 'work' }
+  await service.save({ ...account, apiKey: 'first-key', model: 'first-chat' })
+  holdOldKey = true
+  const earlier = service.test(account)
+  await waiting
+  try {
+    await service.save({ ...account, apiKey: 'second-key', model: 'second-chat' })
+  } finally {
+    release()
+  }
+  await expect(earlier).rejects.toMatchObject({ code: 'CONFIG_REVISION_CONFLICT' })
+  expect((await service.get()).accounts?.[0]?.models.map((m) => m.id)).toEqual(['second-chat'])
+})
+
+it('scopes reviewed prices and a failed preference save to their billing identity', async () => {
+  const root = await home()
+  const model = 'agnes-3.0-flash'
+  const service = createConfigurationService({
+    home: root,
+    profile: 'test',
+    request: async () => Response.json({ data: [{ id: model, input_modalities: ['text', 'image'] }] }),
+  })
+  const official = { providerId: 'agnes-ai', accountId: 'official', apiKey: 'test-key', model }
+  await service.save({
+    ...official,
+    models: [{ id: model, name: model, input: ['text'], inputUserOverride: true }],
+  })
+  await expect(
+    service.save({
+      ...official,
+      models: [{ id: model, name: model, input: ['text'], inputUserOverride: false }],
+      defaultSettings: { contextWindow: 9_999_999 },
+    }),
+  ).rejects.toThrow()
+  expect((await service.get()).accounts?.[0]?.models[0]?.input).toEqual(['text'])
+  expect((await service.profileInput()).provider?.routes?.[0]?.models?.[0]?.input).toEqual(['text'])
+  await service.save({ ...official, accountId: 'relay', baseUrl: 'https://relay.invalid/v1' })
+  const routes = (await service.profileInput()).provider!.routes!
+  expect(routes.find((r) => r.route === 'account-relay')?.models?.[0]?.pricingUnknown).toBe(true)
+  expect(routes.find((r) => r.route === 'account-official')?.models?.[0]?.pricingUnknown).toBeUndefined()
+})
+
+it('isolates a cold failed dynamic route and retains supplementary Unicode models after reopening', async () => {
+  const root = await home()
+  let failing = false
+  const unicode = '𐐀'.repeat(129)
+  const open = () =>
+    createConfigurationService({
+      home: root,
+      profile: 'test',
+      request: async (_url, init) => {
+        const bad = new Headers(init?.headers).get('authorization') === 'Bearer old-key'
+        return failing && bad
+          ? new Response('', { status: 401 })
+          : Response.json({ data: [{ id: 'chat' }, { id: unicode }] })
+      },
+    })
+  const service = open()
+  const account = { providerId: 'deepseek', model: 'chat' }
+  await service.save({ ...account, accountId: 'old', apiKey: 'old-key', makeDefault: true })
+  await service.save({ ...account, accountId: 'healthy', apiKey: 'new-key' })
+  failing = true
+  const cold = open()
+  expect((await cold.get()).defaultAccountId).toBe('healthy')
+  const routes = (await cold.profileInput()).provider!.routes!
+  expect(routes.map((r) => r.route)).toEqual(['account-healthy'])
+  expect(routes[0]?.models?.map((m) => m.id)).toContain(unicode)
+})
+
+it('reconciles compatible draft echoes offline and confines explicit choices to the key and endpoint', async () => {
+  let available = true,
+    vision = true
+  const service = createConfigurationService({
+    home: await home(),
+    profile: 'test',
+    request: async () => {
+      if (!available) throw new Error('offline')
+      return Response.json({
+        data: [{ id: 'chat', input_modalities: vision ? ['text', 'image'] : ['text'] }],
+      })
+    },
+  })
+  const args = {
+    providerId: 'openai-compatible',
+    baseUrl: 'https://a.invalid/v1',
+    accountId: 'local',
+    apiKey: 'one-key',
+    model: 'chat',
+  }
+  const echo = (await service.test(args)).models
+  vision = false
+  await service.save({ ...args, models: echo })
+  available = false
+  expect((await service.save({ ...args, models: echo })).accounts?.[0]?.models[0]?.input).toEqual(['text'])
+  await service.save({ ...args, models: [{ ...echo[0]!, inputUserOverride: true }] })
+  available = true
+  expect((await service.test(args)).models[0]?.input).toEqual(['text', 'image'])
+  for (const change of [{ apiKey: 'two-key' }, { baseUrl: 'https://b.invalid/v1' }])
+    expect((await service.test({ ...args, ...change })).models[0]?.input).toEqual(['text'])
+})
+
+it('narrows static relay input on the verified connection and discards an excluded compatible echo', async () => {
+  const api = getApiKeyProvider('openai')!,
+    official = (await api.createAdapter()).models(api.route).find((m) => m.input.includes('image'))!
+  let output = ['text'],
+    input = ['text', 'image']
+  const service = createConfigurationService({
+    home: await home(),
+    profile: 'test',
+    request: async () =>
+      Response.json({ data: [{ id: official.id, input_modalities: input, output_modalities: output }] }),
+  })
+  const route = {
+    providerId: 'openai',
+    baseUrl: 'https://relay.invalid/v1',
+    apiKey: 'stub',
+    model: official.id,
+  }
+  expect((await service.test({ ...route, baseUrl: api.baseUrl })).models[0]?.input).toEqual(['text', 'image'])
+  input = ['text']
+  expect((await service.test(route)).models[0]?.input).toEqual(['text'])
+  const relay = { ...route, providerId: 'openai-compatible', accountId: 'compatible' }
+  const echo = { id: official.id, name: official.name, input: ['text' as const] }
+  await service.save({ ...relay, models: [echo] })
+  output = ['image']
+  expect((await service.test(relay)).excludedModelIds).toContain(official.id)
+  await expect(service.save({ ...relay, models: [echo] })).rejects.toMatchObject({
+    code: 'CONFIG_MODEL_UNAVAILABLE',
+  })
+})
+
+it('rejects an oversized discovered configuration before staging the replacement API key', async () => {
+  const root = await home()
+  let ids = ['small']
+  const service = createConfigurationService({
+    home: root,
+    profile: 'local-dev',
+    request: async () => Response.json({ data: ids.map((id) => ({ id })) }),
+  })
+  const account = { providerId: 'deepseek', accountId: 'limit', model: 'small' }
+  await service.save({ ...account, apiKey: 'first' })
+  const path = await savedModelPath(root),
+    old = await readFile(path, 'utf8')
+  const ref = JSON.parse(old).accounts[0].credentialRef as string
+  ids = ['small', ...Array.from({ length: 2050 }, (_, i) => String(i).padStart(246, 'x'))]
+  await expect(service.save({ ...account, apiKey: 'replacement' })).rejects.toMatchObject({
+    code: 'CONFIG_INVALID_INPUT',
+  })
+  expect(await readFile(path, 'utf8')).toBe(old)
+  const secrets = createCredentialStore({ root })
+  expect(await secrets.read(ref)).toMatchObject({ value: 'first' })
+  expect(await secrets.read(ref.replace(/-r1$/, '-r2'))).toBeNull()
+})
+
+it('keeps a disabled dynamic account offline across unrelated changes and cold profile reads', async () => {
+  const root = await home(),
+    calls: string[] = []
+  const open = () =>
+    createConfigurationService({
+      home: root,
+      profile: 'test',
+      request: async (_url, init) => {
+        calls.push(new Headers(init?.headers).get('authorization') ?? '')
+        return Response.json({ data: [{ id: 'chat' }] })
+      },
+    })
+  const service = open(),
+    base = { providerId: 'deepseek', model: 'chat' }
+  await service.save({ ...base, accountId: 'active', apiKey: 'active' })
+  await service.save({ ...base, accountId: 'paused', apiKey: 'paused' })
+  await service.account({
+    action: 'disable',
+    accountId: 'paused',
+    expectedRevision: (await service.get()).revision,
+  })
+  calls.length = 0
+  const cold = open()
+  const status = await cold.get()
+  const reads = calls.length
+  expect(reads).toBeGreaterThan(0)
+  await cold.saveSessionDefaults({ revision: status.revision, defaults: { permission: 'read-only' } })
+  expect((await cold.profileInput()).provider?.routes?.map((r) => r.route)).toEqual(['account-active'])
+  expect(calls).not.toContain('Bearer paused')
+  expect(calls).toHaveLength(reads)
+})
+
+it('renames a cold disabled dynamic account using only its saved facts', async () => {
+  const root = await home(),
+    input = { providerId: 'deepseek', accountId: 'paused', model: 'chat' }
+  const active = createConfigurationService({
+    home: root,
+    profile: 'test',
+    request: async () => Response.json({ data: [{ id: 'chat' }] }),
+  })
+  const saved = await active.save({ ...input, apiKey: 'fake' })
+  await active.account({ action: 'disable', accountId: 'paused', expectedRevision: saved.revision })
+  const network = vi.fn(async () => {
+    throw Error('offline')
+  })
+  const cold = createConfigurationService({ home: root, profile: 'test', request: network })
+  const renamed = await cold.save({ ...input, label: 'Disabled archive' })
+  expect(renamed.accounts?.[0]).toMatchObject({ enabled: false, label: 'Disabled archive' })
+  expect(network).not.toHaveBeenCalled()
+})
+it('quarantines an upgraded static OpenRouter default, keeps its sibling live, and allows repair', async () => {
+  const root = await home()
+  const entry = getApiKeyProvider('openrouter')
+  const id = (await entry?.createAdapter())!.models('openrouter')[0]!.id
+  const open = () =>
+    createConfigurationService({
+      home: root,
+      profile: 'local-dev',
+      request: async () => Response.json({ data: [{ id }, { id: 'healthy' }] }),
+    })
+  const router = { providerId: 'openrouter', accountId: 'old', model: id }
+  const service = open()
+  await service.save({ ...router, apiKey: 'fake' })
+  await service.save({ providerId: 'deepseek', accountId: 'live', model: 'healthy', apiKey: 'fake' })
+  const path = await savedModelPath(root),
+    state = JSON.parse(await readFile(path, 'utf8'))
+  const old = state.accounts.find((a: { accountId: string }) => a.accountId === 'old')
+  old.model = 'typesafe/jev-router'
+  old.models.push({ id: old.model, name: 'Legacy side model' })
+  await writeFile(path, JSON.stringify(state))
+  const cold = open()
+  const status = await cold.get()
+  expect(status.accounts?.find((a) => a.accountId === 'old')?.model).toBe(old.model)
+  expect(status.defaultAccountId).toBe('live')
+  expect((await cold.profileInput()).provider?.routes?.map((r) => r.route)).toEqual(['account-live'])
+  await expect(cold.save({ ...router, model: old.model })).rejects.toThrow()
+  await cold.save(router)
+  expect((await open().profileInput()).provider?.routes?.map((r) => r.route)).toContain('account-old')
+})
+it('revalidates compatible default fields as a remote context grows and shrinks on save and reopen', async () => {
+  const root = await home()
+  let context = 1024
+  const account = {
+    providerId: 'openai-compatible',
+    baseUrl: 'http://localhost/v1',
+    accountId: 'compatible',
+    model: 'opaque',
+  }
+  const open = () =>
+    createConfigurationService({
+      home: root,
+      profile: 'local-dev',
+      request: async () => Response.json({ data: [{ id: 'opaque', context_window: context }] }),
+    })
+  const s = open()
+  await s.save({
+    ...account,
+    models: [{ id: 'opaque', name: 'Opaque', contextWindow: 1024, defaultSettings: { contextWindow: 1024 } }],
+  })
+  // An installed row can already have a separately validated reasoning preference.
+  const path = await savedModelPath(root),
+    state = JSON.parse(await readFile(path, 'utf8'))
+  Object.assign(state.accounts[0].models[0], {
+    reasoning: true,
+    thinkingEfforts: { high: 'high' },
+    defaultSettings: { contextWindow: 1024, thinking: 'high' },
+  })
+  await writeFile(path, JSON.stringify(state))
+  for (const [capacity, oldDefault] of [
+    [8192, 1024],
+    [2048, 4096],
+  ] as const) {
+    context = capacity
+    expect((await s.test(account)).models[0]).toMatchObject({ contextWindow: capacity })
+    await s.save(account)
+    const persisted = (await open().get()).accounts?.[0]?.models[0]
+    expect(persisted?.defaultSettings).toEqual({ thinking: 'high' })
+    if (oldDefault === 1024)
+      await s.save({ ...account, defaultSettings: { contextWindow: 4096, thinking: 'high' } })
+  }
+})
+it('rejects a manually named model later advertised as output-only while keeping an unlisted manual model', async () => {
+  const root = await home()
+  let excluded = false
+  const service = createConfigurationService({
+    home: root,
+    profile: 'test',
+    request: async () =>
+      Response.json({
+        data: [{ id: 'opaque', ...(excluded ? { output_modalities: ['image'] } : {}) }, { id: 'chat' }],
+      }),
+  })
+  const input = {
+    providerId: 'openai-compatible',
+    baseUrl: 'http://localhost/v1',
+    accountId: 'manual',
+    model: 'opaque',
+    models: [
+      { id: 'opaque', name: 'Opaque' },
+      { id: 'unlisted', name: 'Manual' },
+    ],
+  }
+  await service.save(input)
+  excluded = true
+  await expect(service.save(input)).rejects.toMatchObject({ code: 'CONFIG_MODEL_UNAVAILABLE' })
+  const saved = await service.save({ ...input, model: 'unlisted' })
+  expect(saved.accounts?.[0]?.models.map((m) => m.id)).toEqual(['unlisted'])
 })

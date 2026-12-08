@@ -56,13 +56,14 @@ export const chatsPathOf = (workspaces: readonly WorkspaceEntry[]): string | und
 
 export type InventoryGroup = Readonly<{
   id: string
-  kind: 'pinned' | 'chats' | 'workspace' | 'unassigned'
+  kind: 'pinned' | 'chats' | 'channel-chats' | 'workspace' | 'unassigned'
   workspace?: WorkspaceEntry
   rows: readonly Row[]
 }>
 
 /** Groups that render in their own sidebar section instead of under 「工作区」. */
-export const isLeadingKind = (kind: InventoryGroup['kind']): boolean => kind === 'pinned' || kind === 'chats'
+export const isLeadingKind = (kind: InventoryGroup['kind']): boolean =>
+  kind === 'pinned' || kind === 'chats' || kind === 'channel-chats'
 
 /**
  * The grouped shape of a full-list view: pinned sessions first, then one group per registered
@@ -185,6 +186,7 @@ export function sessionGroupViews(options: SidebarNavigationOptions): SessionGro
 /** The name a group goes by, shared by the heading and the move announcement. */
 export function groupName(view: SessionGroupView, t: Translate): string {
   if (view.kind === 'pinned') return t('nav.pinned')
+  if (view.kind === 'channel-chats') return t('nav.channelChats')
   if (view.kind === 'chats')
     return t(view.workspace?.managedRole === 'legacy' ? 'nav.legacyChats' : 'nav.chats')
   if (view.kind === 'unassigned') return t('session.uncategorized')

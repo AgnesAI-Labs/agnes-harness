@@ -75,6 +75,7 @@ it('runs two visible SDK item sessions, denies cross-item reads, and never resen
   })
   const provider: Provider = {
     models: () => first.models(),
+    bindPricing: () => 1,
     async *infer(req, options) {
       calls++
       if (req.sessionKey.endsWith(':1')) {
@@ -194,31 +195,34 @@ it('runs two visible SDK item sessions, denies cross-item reads, and never resen
 it.each(['repair', 'multi-step'] as const)(
   'binds real concurrent SDK %s turns to the remaining item and batch ceilings',
   async (mode) => {
-    const provider = new ScriptedProvider({
-      models: [
-        fakeModel({
-          id: 'm1',
-          route: 'gw',
-          maxTokens: 100,
-          cost: { input: 0, output: 2500, cacheRead: 0, cacheWrite: 0 },
-        }),
-      ],
-      scripts: [
-        [
-          ...(mode === 'repair'
-            ? [{ type: 'text_delta' as const, delta: 'invalid' }]
-            : tool('tool_describe', { name: 'read' }).slice(0, 1)),
-          {
-            type: 'usage',
-            tokens: { input: 1, output: 80, cacheRead: 0, cacheWrite: 0, reasoning: 0 },
-            credits: 0.2,
-            creditSource: 'estimated',
-          },
-          { type: 'done', reason: mode === 'repair' ? 'stop' : 'toolUse' },
+    const provider = Object.assign(
+      new ScriptedProvider({
+        models: [
+          fakeModel({
+            id: 'm1',
+            route: 'gw',
+            maxTokens: 100,
+            cost: { input: 0, output: 2500, cacheRead: 0, cacheWrite: 0 },
+          }),
         ],
-      ],
-      onExhausted: 'error',
-    })
+        scripts: [
+          [
+            ...(mode === 'repair'
+              ? [{ type: 'text_delta' as const, delta: 'invalid' }]
+              : tool('tool_describe', { name: 'read' }).slice(0, 1)),
+            {
+              type: 'usage',
+              tokens: { input: 1, output: 80, cacheRead: 0, cacheWrite: 0, reasoning: 0 },
+              credits: 0.2,
+              creditSource: 'estimated',
+            },
+            { type: 'done', reason: mode === 'repair' ? 'stop' : 'toolUse' },
+          ],
+        ],
+        onExhausted: 'error',
+      }),
+      { bindPricing: () => 1 },
+    )
     const { nativeFixture } = await import('./native-fixture.js')
     const f = await nativeFixture(provider)
     try {

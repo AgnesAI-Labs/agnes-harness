@@ -1,19 +1,36 @@
 #!/usr/bin/env node
 
 import { readFileSync, realpathSync } from 'node:fs'
+import { Socket } from 'node:net'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
-import type { Writable } from 'node:stream'
+import { WriteStream as Terminal } from 'node:tty'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { COMMANDS } from './args.js'
 import type { bootDefault as BootDefault } from './boot/default.js'
+import { type DesktopBridge, openDesktopIpc } from './boot/desktop-ipc.js'
 import type { LocalBootDeps } from './boot/local.js'
 import { installSignalLadder } from './boot/signals.js'
-import { dispatchProfileCli, isProfileCommand, prepareCommandArgs, resolveMode } from './command-entry.js'
+import {
+  dispatchProfileCli,
+  isProfileCommand,
+  prepareCommandArgs,
+  resolveMode,
+  routesProtocolConsole,
+} from './command-entry.js'
 import { commandHelp } from './command-help.js'
-import type { BranchContext } from './commands/bin-branches.js'
+import type { BranchContext, DaemonCommandArgs } from './commands/bin-branches.js'
 import type { ExportIntoRequest } from './commands/export-into.js'
 import { BootError, ExitCode, SIGNAL_EXIT_CODES, type SignalName, UsageError } from './errors.js'
+import type { DiagnosticWriteMethods } from './output/fd-output.js'
+import { reportOutputAdmissionFailure } from './output/output-admission.js'
+import {
+  acquireOutputPipes,
+  flushOutputs,
+  OutputStall,
+  outputFlushDeadline,
+  withCommandOutput,
+} from './output/stdout.js'
 import { mistypedCommand } from './suggest.js'
 import { timingMark } from './timing.js'
 import { refuseTurnCapsOutsidePrint } from './turn-caps.js'
@@ -35,10 +52,20 @@ export type MainIO = {
   stderr: NodeJS.WritableStream & { isTTY?: boolean }
   cwd: string
   agnesVersion: string
+  /** Authorize direct command and diagnostic delivery on matching native streams using trusted startup methods.
+   * @example
+   * ```ts
+   * import { Socket } from 'node:net'
+   * const { write, _write, _writev } = Socket.prototype
+   * const nativeDiagnosticWrites = { write, _write, _writev }
+   * ```
+   */
+  nativeDiagnosticWrites?: DiagnosticWriteMethods
   /** Where the ladder sends the process. Injected so a test can watch it instead of dying. */
   exit?: (code: number) => void
   /** What the ladder listens on. Injected for the same reason: a test signals this, not the process. */
   signals?: NodeJS.EventEmitter
+  desktop?: DesktopBridge
 }
 
 function exitTimingMark(phase: string, io: Pick<MainIO, 'env' | 'stderr'> = process): void {
@@ -115,6 +142,9 @@ function ephemeralHome(
  * package loader. It is not a general escape hatch: nothing else about the run is injectable here.
  */
 export async function main(argv: string[], io: MainIO, boot: Partial<LocalBootDeps> = {}): Promise<number> {
+  return withCommandOutput(io, (streams) => execute(argv, streams, boot))
+}
+async function execute(argv: string[], io: MainIO, boot: Partial<LocalBootDeps>): Promise<number> {
   // Hidden callback for shell completion scripts. It runs before any home, profile or daemon work so
   // that a TAB never pays for (or causes) a startup.
   if (argv[0] === '__complete') {
@@ -167,10 +197,19 @@ export async function main(argv: string[], io: MainIO, boot: Partial<LocalBootDe
     }
   }
 
+  if (io.desktop?.shutdown.aborted) return ExitCode.OK
+  let daemonArgs: DaemonCommandArgs | undefined
+  if (p.command === 'daemon') {
+    try {
+      daemonArgs = (await branches()).parseDaemonCommandArgs(p.rest, io)
+    } catch (error) {
+      return (await import('./command-failure.js')).reportCommandFailure(error, p.command, io, p.json)
+    }
+  }
   const { makeEphemeralHome, resolveHome } = await import('./boot/inputs.js')
   let ladderInstalled = false
   const eph = p.ephemeral ? ephemeralHome(io, () => ladderInstalled, makeEphemeralHome) : undefined
-  const home = eph?.home ?? resolveHome(io.env)
+  const home = eph?.home ?? daemonArgs?.args.home ?? resolveHome(io.env)
   if (eph) io = { ...io, env: { ...io.env, AGH_HOME: home, AGH_TELEMETRY_DISABLED: '1' } }
   const { recoveryCommand } = await import('./commands/app.js')
   const recovery = await recoveryCommand(p, io, home)
@@ -181,7 +220,7 @@ export async function main(argv: string[], io: MainIO, boot: Partial<LocalBootDe
     const { initializeHomeLocked } = await import('@agnes/host')
     const { startupFailure } = await import('./commands/first-run-locales.js')
     try {
-      let profile = p.profile ?? 'local-dev'
+      let profile = daemonArgs?.args.profile ?? p.profile ?? 'local-dev'
       if (p.command === 'serve' || p.command === 'web' || p.command === 'start') {
         const { parseWebCommand } = await import('../launch/web-command.js')
         const web = parseWebCommand(p.rest, io.env)
@@ -189,14 +228,18 @@ export async function main(argv: string[], io: MainIO, boot: Partial<LocalBootDe
         profile = web.profile ?? profile
       }
       // Publish the layout before the diagnostic journal becomes the first home writer.
+      if (io.desktop?.shutdown.aborted) return ExitCode.OK
       await initializeHomeLocked(diagnosticHome, profile)
     } catch (error) {
+      if (io.desktop?.shutdown.aborted) return ExitCode.OK
       const message = startupFailure(error, io.env)
       if (!message) throw error
+      io.desktop?.reportFailure(message)
       io.stderr.write(`${message}\n`)
       return ExitCode.ERROR
     }
   }
+  if (io.desktop?.shutdown.aborted) return ExitCode.OK
   const stopDiagnostics =
     production && p.command !== 'doctor'
       ? (await import('@agnes/observability')).installDiagnosticJournal(diagnosticHome)
@@ -254,22 +297,35 @@ export async function main(argv: string[], io: MainIO, boot: Partial<LocalBootDe
     if (p.command === 'serve' || p.command === 'web' || p.command === 'start') {
       const { runWebCommand } = await import('../launch/web-command.js')
       const { startupFailure } = await import('./commands/first-run-locales.js')
+      const desktop = io.desktop
       try {
         await runWebCommand(p.rest, {
           env: io.env,
           cwd: io.cwd,
           write: (text) => io.stdout.write(text),
           ...(io.signals ? { signals: io.signals } : {}),
+          ...(desktop
+            ? {
+                desktopShutdown: desktop.shutdown,
+                ...(desktop.runtimeKey ? { desktopRuntimeKey: desktop.runtimeKey } : {}),
+                onWebServerReady: (web) =>
+                  desktop.reportReady({
+                    url: `${web.url}/`,
+                    ...(web.cloudFrameOrigin ? { cloudFrameOrigin: web.cloudFrameOrigin } : {}),
+                  }),
+              }
+            : {}),
         })
       } catch (error) {
         const message = startupFailure(error, io.env)
         if (!message) throw error
+        desktop?.reportFailure(message)
         io.stderr.write(message + '\n')
         return ExitCode.ERROR
       }
       return ExitCode.OK
     }
-    if (p.command === 'daemon') return await (await branches()).runDaemonBranch(p, branchContext)
+    if (p.command === 'daemon') return await (await branches()).runDaemonBranch(p, branchContext, daemonArgs)
     if (p.command === 'consent') {
       const { consentCommand } = await import('./commands/consent.js')
       io.stdout.write(`${consentCommand(p, deps)}\n`)
@@ -452,7 +508,7 @@ export async function main(argv: string[], io: MainIO, boot: Partial<LocalBootDe
     // Resolve the selected mode before installing its signal ladder, so loading cannot race cancel.
     const tuiMode = mode === 'tui' ? await import('./modes/tui.js') : undefined
     const acpMode = mode === 'acp' ? await import('./modes/acp.js') : undefined
-    const printMode = mode === 'print' ? await import('./modes/print.js') : undefined
+    const printMode = mode === 'print' ? await import('./run-print.js') : undefined
     const { resolveLocale } = await import('./tui/locale.js')
     if (p.addDir !== undefined)
       (await import('./add-dir.js')).resolveAddDirs(p, mode, io, resolveLocale(io.env))
@@ -634,6 +690,7 @@ export async function main(argv: string[], io: MainIO, boot: Partial<LocalBootDe
                 agnesVersion: io.agnesVersion,
               })
             : printMode!.runPrint(booted, p, {
+                onOutputProgress: off.outputProgress,
                 ...(breadcrumb ? { breadcrumb } : {}),
                 locale: resolveLocale(io.env),
                 stdout: io.stdout,
@@ -666,10 +723,22 @@ export async function main(argv: string[], io: MainIO, boot: Partial<LocalBootDe
         io.stderr.write((await worktreeFlag?.printWorktreeEnd(worktree, resolveLocale(io.env))) ?? '')
     }
   } catch (e) {
-    return (await import('./command-failure.js')).reportCommandFailure(
+    const { reportCommandFailure } = await import('./command-failure.js')
+    const desktop = io.desktop
+    return reportCommandFailure(
       e,
       p.command,
-      io,
+      desktop
+        ? {
+            env: io.env,
+            stderr: {
+              write: (line) => {
+                desktop.reportFailure(String(line).trim())
+                return io.stderr.write(line)
+              },
+            },
+          }
+        : io,
       p.json || p.mode === 'json' || p.mode === 'stream-json',
     )
   } finally {
@@ -718,53 +787,87 @@ export function agnesVersion(): string {
 /** Replaced with the package version by build:sea; absent in the source/test runtime. */
 declare const AGNES_VERSION: string | undefined
 
-function waitForPendingOutput(stream: Writable): Promise<void> | undefined {
-  if (!stream.writableLength || stream.destroyed || stream.closed) return
-  return new Promise((resolve) => {
-    const done = () => {
-      clearInterval(poll)
-      stream.off('close', done)
-      stream.off('error', done)
-      stream.off('drain', check)
-      resolve()
-    }
-    const check = () => {
-      if (!stream.writableLength || stream.destroyed || stream.closed) done()
-    }
-    // Below the high-water mark Node need not emit drain, even for a pending pipe write.
-    const poll = setInterval(check, 10)
-    stream.once('close', done)
-    stream.once('error', done)
-    stream.on('drain', check)
-    check()
-  })
-}
-
-export async function runExecutable(): Promise<void> {
+export async function runExecutable(boot?: Partial<LocalBootDeps>): Promise<void> {
+  const streams = [process.stdout, process.stderr]
+  let release: ReturnType<typeof acquireOutputPipes>
+  try {
+    release = acquireOutputPipes(streams)
+  } catch (error) {
+    // A preloaded or embedded process cannot attest to its original stream methods.
+    const ownsStdio =
+      (isMainModule(import.meta.url) || process.getBuiltinModule('node:sea').isSea()) &&
+      process.execArgv.every((flag) =>
+        /^(?:--max-semi-space-size=\d+|--no-warnings|--enable-source-maps)$/.test(flag),
+      ) &&
+      !process.env.NODE_OPTIONS
+    process.exit(
+      await reportOutputAdmissionFailure(
+        error,
+        process.stderr,
+        ownsStdio ? (process.stderr instanceof Terminal ? Terminal.prototype : Socket.prototype) : undefined,
+      ),
+    )
+  }
   // A reader that exits early (`agh ... | head`) closes the pipe; the next write fails with EPIPE
   // as an unhandled 'error' event. That is a normal end of a one-shot command, not a crash: drop
-  // it and let main finish its cleanup. Any other stream error keeps its original fatal behavior.
+  // it and let main finish cleanup. A stalled fd reports incomplete output at the shared flush.
   const ignoreClosedPipe = (error: NodeJS.ErrnoException): void => {
-    if (error.code !== 'EPIPE') throw error
+    if (error.code !== 'EPIPE' && error.code !== 'EOF' && !(error instanceof OutputStall)) throw error
   }
-  for (const stream of [process.stdout, process.stderr]) stream.on('error', ignoreClosedPipe)
-  const code = await main(process.argv.slice(2), {
-    env: process.env,
-    stdin: process.stdin,
-    stdout: process.stdout,
-    stderr: process.stderr,
-    cwd: process.cwd(),
-    agnesVersion: agnesVersion(),
+  for (const stream of streams) stream.on('error', ignoreClosedPipe)
+  let delivered = false
+  let code: number
+  try {
+    const result = await runAndFlush(boot, streams)
+    delivered = result.delivered
+    code = result.code
+  } finally {
+    await release(!delivered)
+    for (const stream of streams) stream.off('error', ignoreClosedPipe)
+  }
+  process.exit(code)
+}
+
+async function runAndFlush(
+  boot: Partial<LocalBootDeps> | undefined,
+  streams: (typeof process.stdout | typeof process.stderr)[],
+) {
+  const args = process.argv.slice(2)
+  if (routesProtocolConsole(args)) {
+    console.log = console.info = console.debug = console.error.bind(console)
+  }
+  const desktopIpc = openDesktopIpc(args)
+  const code = await main(
+    args,
+    {
+      env: process.env,
+      stdin: process.stdin,
+      stdout: process.stdout,
+      stderr: process.stderr,
+      cwd: process.cwd(),
+      agnesVersion: agnesVersion(),
+      ...(desktopIpc ? { desktop: desktopIpc.desktop } : {}),
+    },
+    boot,
+  ).finally(() => {
+    desktopIpc?.dispose()
   })
+  await desktopIpc?.flush()
   exitTimingMark('main-returned')
   process.exitCode = code
   // main has completed all owned cleanup. Flush redirected output before ending the executable;
   // unrelated library timers must not keep a successful one-shot command alive.
   exitTimingMark('stdio-flush-enter')
-  await Promise.all([waitForPendingOutput(process.stdout), waitForPendingOutput(process.stderr)])
+  const deadline = outputFlushDeadline(streams, code !== ExitCode.OK)
+  const delivered = await flushOutputs(streams, deadline)
+  if (!delivered && code === ExitCode.OK)
+    process.stderr.write('agh: output did not finish draining. Output is incomplete.\n')
   exitTimingMark('stdio-flush-leave')
-  await waitForPendingOutput(process.stderr)
-  process.exit(code)
+  const diagnosticsDelivered = await flushOutputs(streams, deadline ?? outputFlushDeadline(streams, true))
+  return {
+    code: code || (delivered && diagnosticsDelivered ? 0 : ExitCode.ERROR),
+    delivered: diagnosticsDelivered,
+  }
 }
 
 const entry = process.argv[1]

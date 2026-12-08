@@ -184,8 +184,23 @@ describe('methods (I1 set)', () => {
         '_agnes/v1/autoReview.save',
         '_agnes/v1/channels.catalog',
         '_agnes/v1/channels.pairing',
+        '_agnes/v1/channels.auth.start',
+        '_agnes/v1/channels.auth.poll',
+        '_agnes/v1/channels.auth.submitCode',
+        '_agnes/v1/channels.auth.cancel',
+        '_agnes/v1/session.channels.list',
+        '_agnes/v1/session.channels.bind',
+        '_agnes/v1/session.channels.update',
+        '_agnes/v1/session.channels.unbind',
         '_agnes/v1/systemPrompt.get',
         '_agnes/v1/systemPrompt.save',
+        '_agnes/v1/session.share.create',
+        '_agnes/v1/session.share.open',
+        '_agnes/v1/session.share.revoke',
+        '_agnes/v1/session.share.audit',
+        '_agnes/v1/session.resumePermission',
+        '_agnes/v1/session.promptWithPermission',
+        '_agnes/v1/session.treeUsage',
         '_agnes/v1/session.factChain',
         '_agnes/v1/managedInput.list',
         '_agnes/v1/managedInput.get',
@@ -1340,4 +1355,15 @@ describe('methods (I1 set)', () => {
       }).ok,
     ).toBe(true)
   })
+})
+
+it('publishes explicit snapshot sharing and tree usage contracts', () => {
+  for (const name of [
+    'session.share.create',
+    'session.share.open',
+    'session.share.revoke',
+    'session.share.audit',
+    'session.treeUsage',
+  ])
+    expect(Object.hasOwn(METHODS, '_agnes/v1/' + name)).toBe(true)
 })

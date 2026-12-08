@@ -1,6 +1,7 @@
 import type { CostLedger, EventEnvelope, UINode, UITurn, UITurnCall, UITurnUsage } from '@agnes/protocol'
 import { callTiming } from './call-timing.js'
 import { clipUtf16 } from './clip.js'
+import { addCredits } from './credits-math.js'
 import { SideCallDisplay } from './side-call-display.js'
 import { createTraceState, hydrateTraceState, type TraceFoldState, traceFold } from './trace.js'
 
@@ -34,7 +35,7 @@ const statusFor = (reason: TurnEndReason): UITurn['status'] => {
  */
 class UsageSum {
   private readonly totals = emptyTotals()
-  private credits = 0
+  private credits: number | string = 0
   private usdMicros = 0
   private hasCredits = false
   private hasBilling = false
@@ -48,7 +49,7 @@ class UsageSum {
 
   add(call: UITurnCall): void {
     if (call.adjustment) {
-      this.credits += call.adjustment.delta
+      this.credits = addCredits(this.credits, call.adjustment.delta)
       this.usdMicros += call.adjustment.usdMicrosDelta ?? 0
       return
     }
@@ -64,7 +65,7 @@ class UsageSum {
     } else this.reasoningComplete = false
     if (call.credits !== undefined) {
       this.hasCredits = true
-      this.credits += call.credits
+      this.credits = addCredits(this.credits, call.credits)
       this.creditsGateway &&= call.creditSource === 'gateway'
     } else this.creditsComplete = false
     if (call.billing) {
@@ -85,7 +86,7 @@ class UsageSum {
       ...(this.hasCredits
         ? {
             credits: {
-              amount: Math.max(0, this.credits),
+              amount: Math.max(0, Number(this.credits)),
               source: this.creditsGateway && creditsComplete ? ('gateway' as const) : ('estimated' as const),
               complete: creditsComplete,
             },
@@ -134,6 +135,7 @@ export class TurnProjection {
   private pendingNodes: string[] = []
   private current: string | undefined
   private readonly traces = new Map<string, TraceFoldState>()
+  private forkBoundary = 0
   private readonly traceFailed = new Set<string>()
   // Per turn: the running usage sum and the effect ids already counted, built from the turn's calls
   // the first time they are needed (a turn restored from a checkpoint arrives with calls already).
@@ -150,6 +152,7 @@ export class TurnProjection {
     switch (event.type) {
       case 'session/start': {
         if (data?.parent) {
+          this.forkBoundary = Number((data.parent as { boundarySeq?: number }).boundarySeq ?? 0)
           for (const turn of this.values) {
             if (turn.inherited) continue
             turn.inherited = true
@@ -248,7 +251,11 @@ export class TurnProjection {
             ? this.physicalTurns.get(row.sourceTurn ?? -1)
             : (this.effectTurns.get(row.effectId) ?? this.current)
         const turn = target ? this.byId.get(target) : undefined
-        if (!turn) break
+        if (
+          !turn ||
+          (row.adjustment && row.adjustment.of <= this.forkBoundary && event.seq > this.forkBoundary)
+        )
+          break
         const usage = this.usageOf(turn)
         if (usage.counted.has(row.effectId)) break
         const call = callFrom(event, row)

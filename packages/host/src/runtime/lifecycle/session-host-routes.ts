@@ -63,5 +63,43 @@ export function sessionHostRoutes(
     inspectService: (params, ...rest) => owner(params.sessionId).inspectService(params, ...rest),
     authorizeServiceControl: (params, ...rest) =>
       owner(params.sessionId).authorizeServiceControl(params, ...rest),
+    sessionChannels: current().sessionChannels
+      ? (() => {
+          const resolveSession = (
+            sessionId: string,
+            explicit?: import('../assemble/session-channels.js').SessionChannelSession,
+          ) => {
+            try {
+              const open = owner(sessionId, true).kernel.get(sessionId)
+              if (open && !open.closingOrClosed)
+                return {
+                  workspace: open.workspaceRoot,
+                  actor: { id: open.d.actor.id, org: open.d.actor.org },
+                }
+            } catch {
+              /* Cold pinned generation: fall back to daemon-resolved workspace when supplied. */
+            }
+            return explicit
+          }
+          return {
+            list: (params, credential, session) =>
+              current().sessionChannels!.list(params, credential, resolveSession(params.sessionId, session)),
+            bind: (params, credential, session) =>
+              current().sessionChannels!.bind(params, credential, resolveSession(params.sessionId, session)),
+            update: (params, credential, session) =>
+              current().sessionChannels!.update(
+                params,
+                credential,
+                resolveSession(params.sessionId, session),
+              ),
+            unbind: (params, credential, session) =>
+              current().sessionChannels!.unbind(
+                params,
+                credential,
+                resolveSession(params.sessionId, session),
+              ),
+          }
+        })()
+      : undefined,
   }
 }

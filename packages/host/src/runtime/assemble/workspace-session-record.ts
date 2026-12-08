@@ -130,6 +130,7 @@ export function sessionRecordVerifier(input: {
   proc: Pick<ProcessServices, 'adapters' | 'sandboxProviderSlot' | 'windowsAcl'>
   providerId: string
   ownerKey: string
+  permission?: Permission
   workspaceId: string
   implementation: SandboxExecutionRecord['implementation']
   requestedLevel: SandboxStaticConfig['level']
@@ -139,9 +140,9 @@ export function sessionRecordVerifier(input: {
     windowsModeSource: WindowsPermissionIntent['windowsModeSource']
   }>
   state(): Readonly<{ plan?: WorkspacePolicyPlan; posture?: WorkspacePosture }>
-}): (key: string) => Promise<void> {
+}): (key: string, temporary?: boolean) => Promise<void> {
   const { adapters, sandboxProviderSlot } = input.proc
-  return async (key) => {
+  return async (key, temporary) => {
     const { plan, posture } = input.state()
     if (!plan || !posture) throw new HostError('E_SANDBOX_WORKSPACE', 'execution policy is not ready')
     const [history] = await adapters.storage.scan(key, {
@@ -181,6 +182,18 @@ export function sessionRecordVerifier(input: {
       input.windows && posture.execBackend === 'windows-acl'
         ? await input.proc.windowsAcl?.rootIdentity(plan.policy.workspaceRoot)
         : undefined
+    if (temporary && (!isPermission(recorded) || !input.permission || !history || inheritedStart))
+      throw new HostError('E_SANDBOX_WORKSPACE', 'permission resume requires a recorded permission')
+    if (temporary && recorded !== input.permission) {
+      const store = new SessionSandboxStore(input.profileDir, input.log)
+      if (!input.windows) {
+        store.verifyTemporary(key, execution)
+        return
+      }
+      const generationId = store.verifyTemporaryWindows(key, execution, rootIdentity)
+      if (key === input.ownerKey) posture.windowsAcl?.bind(generationId)
+      return
+    }
     const generation = verifySessionRecord({
       store: new SessionSandboxStore(input.profileDir, input.log),
       key,

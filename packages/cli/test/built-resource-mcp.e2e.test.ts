@@ -64,6 +64,7 @@ function command(
   args: readonly string[],
   cwd: string,
   env: NodeJS.ProcessEnv,
+  timeoutMs = 90_000,
 ): Promise<CommandResult> {
   return new Promise((resolveCommand, reject) => {
     const child = spawn(program, [...args], {
@@ -75,7 +76,7 @@ function command(
     const chunks: Buffer[] = []
     child.stdout.on('data', (chunk: Buffer) => chunks.push(chunk))
     child.stderr.on('data', (chunk: Buffer) => chunks.push(chunk))
-    const timeout = setTimeout(() => child.kill('SIGKILL'), 90_000)
+    const timeout = setTimeout(() => child.kill('SIGKILL'), timeoutMs)
     child.once('error', (error) => {
       clearTimeout(timeout)
       reject(error)
@@ -219,10 +220,11 @@ beforeAll(async () => {
     ['--import', 'tsx', 'tools/build-local.ts', '--output-dir', output],
     packageDirectory,
     process.env,
+    180_000,
   )
   const built = await buildPending
   expect(built.code, built.output).toBe(0)
-}, 120_000) // The isolated full build has a 90-second command deadline; allow it to settle first.
+}, 240_000) // Cold Linux glibc228 Docker builds can exceed 90s; allow the 180s build deadline to settle first.
 
 afterAll(async () => {
   // A hook failure must not remove output while the compiler still owns it.

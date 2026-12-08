@@ -1,6 +1,6 @@
 import type { SessionKey } from '@agnes/core-common/types'
 import { CoreError } from '@agnes/core-common/types'
-import type { HookInvocationSnapshot } from '@agnes/extension-api'
+import { type HookInvocationSnapshot, supportsBoundCreate } from '@agnes/extension-api'
 import type { ApprovalRequest, ApprovalSeam, CheckpointSeam, SandboxSeam } from '../effects/seams.js'
 import type { FsOps } from '../effects/tool-context.js'
 
@@ -267,9 +267,16 @@ function immutableJson<T>(value: T, ancestors = new WeakSet<object>()): T {
 function invocationView(source: WorkspaceInvocationSource, scope: InvocationScope): WorkspaceInvocationView {
   const ask = source.approval.ask
   const fs: RevocableFsOps = Object.freeze({
+    ...(source.fs.withReviewedResources
+      ? {
+          withReviewedResources: <T>(resources: ReadonlyMap<string, string>, run: () => Promise<T>) =>
+            scope.track(() => source.fs.withReviewedResources!(resources, run)),
+        }
+      : {}),
     ...(source.fs.authorizeWrite
       ? {
-          authorizeWrite: (path: string) => scope.track(() => source.fs.authorizeWrite!(path)),
+          authorizeWrite: (path: string, createTarget?: string | null) =>
+            scope.track(() => source.fs.authorizeWrite!(path, createTarget)),
         }
       : {}),
     ...(source.fs.authorizeRemove
@@ -280,6 +287,9 @@ function invocationView(source: WorkspaceInvocationSource, scope: InvocationScop
       : {}),
     ...(source.fs.rm
       ? { rm: (path: string, opts?: { recursive?: boolean }) => scope.track(() => source.fs.rm!(path, opts)) }
+      : {}),
+    ...(source.fs.resolveResource
+      ? { resolveResource: (path: string) => scope.track(() => source.fs.resolveResource!(path)) }
       : {}),
     ...(source.fs.preflight
       ? {
@@ -292,6 +302,19 @@ function invocationView(source: WorkspaceInvocationSource, scope: InvocationScop
       : {}),
     read: (path, opts) => scope.track(() => source.fs.read(path, opts)),
     write: (path, data) => scope.track(() => source.fs.write(path, data)),
+    ...(source.fs.readVersioned
+      ? {
+          readVersioned: (path: string, limit?: number) =>
+            scope.track(() => source.fs.readVersioned!(path, limit)),
+        }
+      : {}),
+    ...(source.fs.writeVersioned
+      ? {
+          bindsCreatePath: supportsBoundCreate(source.fs),
+          writeVersioned: (path: string, data: Uint8Array, expected: string | null, lexicalPath?: string) =>
+            scope.track(() => source.fs.writeVersioned!(path, data, expected, lexicalPath)),
+        }
+      : {}),
     ...(source.fs.create
       ? { create: (path: string, data: Uint8Array) => scope.track(() => source.fs.create!(path, data)) }
       : {}),

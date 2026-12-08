@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { once } from 'node:events'
 import { createServer, request as requestHttp } from 'node:http'
-import type { Duplex } from 'node:stream'
+import { type Duplex, PassThrough } from 'node:stream'
 import {
   PLUGIN_STREAM_OPEN_PATH,
   PLUGIN_STREAM_PATH,
@@ -413,6 +413,7 @@ it.each([200, 502, 503])(
       response.end('sandbox-response')
     })
     upstream.on('upgrade', (request, socket) => {
+      socket.on('error', () => {})
       if (request.url === prefix + PLUGIN_STREAM_PATH) {
         socket.end(`HTTP/1.1 ${deniedStatus} Refused\r\nConnection: close\r\n\r\nstream denied`)
         return
@@ -425,7 +426,6 @@ it.each([200, 502, 503])(
         `HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`,
       )
       socket.write(Buffer.concat([Buffer.from([0x81, 5]), Buffer.from('ready')]))
-      socket.on('error', () => {})
       socket.once('end', () => socket.destroy())
       socket.once('data', () => socket.destroy())
     })
@@ -548,6 +548,19 @@ it.each([200, 502, 503])(
       await new Promise<void>((resolve) =>
         refusedSocket.addEventListener('error', () => resolve(), { once: true }),
       )
+      const resetSocket = new PassThrough()
+      await gateway.handleUpgrade(
+        {
+          url: prefix + PLUGIN_STREAM_PATH,
+          headers: { host: new URL(local).host, 'sec-websocket-key': randomBytes(16).toString('base64') },
+        } as never,
+        resetSocket,
+        Buffer.alloc(0),
+      )
+      expect(() =>
+        resetSocket.emit('error', Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' })),
+      ).not.toThrow()
+      expect(resetSocket.destroyed).toBe(true)
       expect((await fetch(local + prefix + '/api/test')).status).toBe(200)
       expect(ws.readyState).toBe(WebSocket.OPEN)
       ws.close()
@@ -644,6 +657,7 @@ it.each([401, 403])(
       response.writeHead(status).end('result')
     })
     upstream.on('upgrade', (request, socket) => {
+      socket.on('error', () => {})
       handshakes.push(String(request.headers['e2b-traffic-access-token']))
       const accept = createHash('sha1')
         .update(`${request.headers['sec-websocket-key']}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`)
@@ -652,7 +666,6 @@ it.each([401, 403])(
         `HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`,
       )
       socket.write(Buffer.concat([Buffer.from([0x81, 5]), Buffer.from('ready')]))
-      socket.on('error', () => {})
       socket.once('end', () => socket.destroy())
       socket.once('data', () => socket.destroy())
     })

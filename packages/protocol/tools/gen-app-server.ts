@@ -14,6 +14,7 @@ import { METHODS } from '../src/methods.js'
 import * as ModelSlots from '../src/model-slots.js'
 import * as Runtime from '../src/runtime-admin.js'
 import * as Schedules from '../src/schedules.js'
+import * as Scoped from '../src/scoped-prompt.js'
 import * as Integrity from '../src/session-integrity.js'
 import * as RuntimeDescriptor from '../src/session-runtime.js'
 import * as Tools from '../src/session-tools.js'
@@ -25,6 +26,7 @@ export function appServerArtifacts() {
   const definitions: Node = {}
   const modules = [
     ['./acp.js', Acp],
+    ['../../src/scoped-prompt.js', Scoped],
     ['./intelligent-ui.js', Ui],
     ['./agnes-v1.js', Agnes],
     ['./package-admin.js', Packages],

@@ -2,7 +2,9 @@ import { rpcError } from '@agnes/protocol'
 import { JsonRpcError } from '@agnes/sdk'
 import { describe, expect, it, vi } from 'vitest'
 import type { ChannelCredential, MessageEvent } from '../src/adapter.js'
+import type { RunnerConfig } from '../src/runner/config.js'
 import { commandIdFor, Inbound, SessionCache } from '../src/runner/inbound.js'
+import { createRunner } from '../src/runner/runner.js'
 import { createFakeClient, FakeChannel } from '../testkit/index.js'
 
 const config = {
@@ -28,7 +30,7 @@ function message(id: string, text = '@bot hello', extra: Partial<MessageEvent> =
   }
 }
 
-function setup() {
+function setup(queueWhileBusy = false) {
   const client = createFakeClient()
   const adapter = new FakeChannel()
   const cache = new SessionCache(client, { cwd: '/workspace', preset: 'channel' })
@@ -41,6 +43,7 @@ function setup() {
     },
     cache,
     config,
+    queueWhileBusy,
     log: { info() {}, warn, error() {} },
   })
   return { adapter, cache, client, inbound, warn }
@@ -119,6 +122,28 @@ describe('SessionCache', () => {
       sessionKey: key,
     })
     expect((await cache.get(key)).created).toBe(false)
+  })
+
+  it('opens the saved conversation before restoring a cold channel binding', async () => {
+    const client = createFakeClient()
+    const cache = new SessionCache(
+      client,
+      { cwd: '/workspace', preset: 'channel' },
+      {
+        resolve: () => 'bound-conversation',
+      },
+    )
+    client.fireNotFound('bound-conversation')
+
+    const { session, created } = await cache.get('bot-route')
+
+    expect(session.id).toBe('bound-conversation')
+    expect(created).toBe(false)
+    expect(client.calls.find((call) => call.method === 'session.load')?.args).toEqual([
+      'bound-conversation',
+      { history: 'none' },
+    ])
+    expect(client.calls.some((call) => call.method === 'session.new')).toBe(false)
   })
 
   it('coalesces concurrent opens and does not convert unrelated errors into session creation', async () => {
@@ -422,6 +447,20 @@ describe('Inbound', () => {
     })
   })
 
+  it('queues a bound assistant message behind the running task with its command ID', async () => {
+    const { cache, client, inbound } = setup(true)
+    const key = 'agnes:tenant:agent:fake:group:chat-1'
+
+    await cache.get(key)
+    cache.markTurn(key, true)
+    await inbound.handle(message('queued'))
+
+    expect(client.calls.some((call) => call.method === 'steer')).toBe(false)
+    expect(client.calls.find((call) => call.method === 'followUp')?.args[1]).toEqual({
+      commandId: `channel:${commandIdFor(key, 'message-queued')}`,
+    })
+  })
+
   it('preserves image bytes as files only after definitive image refusal, never after uncertainty or authorization failure', async () => {
     for (const code of ['ATTACHMENT_DATA', 'ATTACHMENT_PIXELS', 'ATTACHMENT_NOT_AUTHORIZED', 'UNCERTAIN']) {
       const { adapter, cache, client, inbound } = setup()
@@ -492,6 +531,240 @@ describe('Inbound', () => {
     await handling
 
     expect(client.calls.filter((call) => call.method === 'followUp')).toHaveLength(1)
+  })
+
+  it('aborts steer -> followUp fallback when paused, auth-expired, or cache ownership is lost during steer, and gates process() awaits on canSendAdapter()', async () => {
+    const key = 'agnes:tenant:agent:fake:group:chat-1'
+    const busyError = () =>
+      new JsonRpcError({
+        code: -32002,
+        message: 'SESSION_BUSY',
+        data: { code: 'SESSION_BUSY' },
+      })
+
+    // Part A1: paused during steer -> no followUp fallback.
+    {
+      const client = createFakeClient()
+      const adapter = new FakeChannel()
+      const cache = new SessionCache(client, { cwd: '/workspace', preset: 'channel' })
+      const session = (await cache.get(key)).session
+      cache.markTurn(key, true)
+      let rejectSteer!: (error: Error) => void
+      session.steer = vi.fn(
+        () =>
+          new Promise<number>((_resolve, reject) => {
+            rejectSteer = reject
+          }),
+      )
+      const inbound = new Inbound({
+        adapter,
+        claim: client.claim,
+        cache,
+        config,
+        log: { info() {}, warn() {}, error() {} },
+      })
+      const handling = inbound.handle(message('steer-pause'))
+      await vi.waitFor(() => expect(session.steer).toHaveBeenCalledOnce())
+      const pausing = inbound.pause(key)
+      rejectSteer(busyError())
+      await Promise.all([handling, pausing])
+      expect(client.calls.filter((call) => call.method === 'followUp')).toHaveLength(0)
+    }
+
+    // Part A2: auth-expired (!canSendAdapter()) during steer -> no followUp fallback.
+    {
+      const client = createFakeClient()
+      const adapter = new FakeChannel()
+      const cache = new SessionCache(client, { cwd: '/workspace', preset: 'channel' })
+      const session = (await cache.get(key)).session
+      cache.markTurn(key, true)
+      let sendable = true
+      let rejectSteer!: (error: Error) => void
+      session.steer = vi.fn(
+        () =>
+          new Promise<number>((_resolve, reject) => {
+            rejectSteer = reject
+          }),
+      )
+      const inbound = new Inbound({
+        adapter,
+        claim: client.claim,
+        cache,
+        config,
+        assertSendable: () => {
+          if (!sendable) throw new Error('auth expired')
+        },
+        log: { info() {}, warn() {}, error() {} },
+      })
+      const handling = inbound.handle(message('steer-auth'))
+      await vi.waitFor(() => expect(session.steer).toHaveBeenCalledOnce())
+      sendable = false
+      rejectSteer(busyError())
+      await handling
+      expect(client.calls.filter((call) => call.method === 'followUp')).toHaveLength(0)
+    }
+
+    // Part A3: cache ownership lost during steer -> no followUp fallback.
+    {
+      const client = createFakeClient()
+      const adapter = new FakeChannel()
+      const cache = new SessionCache(client, { cwd: '/workspace', preset: 'channel' })
+      const session = (await cache.get(key)).session
+      cache.markTurn(key, true)
+      let rejectSteer!: (error: Error) => void
+      session.steer = vi.fn(
+        () =>
+          new Promise<number>((_resolve, reject) => {
+            rejectSteer = reject
+          }),
+      )
+      const inbound = new Inbound({
+        adapter,
+        claim: client.claim,
+        cache,
+        config,
+        log: { info() {}, warn() {}, error() {} },
+      })
+      const handling = inbound.handle(message('steer-evict'))
+      await vi.waitFor(() => expect(session.steer).toHaveBeenCalledOnce())
+      await cache.evict(key)
+      rejectSteer(busyError())
+      await handling
+      expect(client.calls.filter((call) => call.method === 'followUp')).toHaveLength(0)
+    }
+
+    // Part B: !canSendAdapter() after claim.once(), cache.get(), handleText(), and joinParticipant() stops process() immediately.
+    // B1: after claim.once()
+    {
+      const client = createFakeClient()
+      const adapter = new FakeChannel()
+      const cache = new SessionCache(client, { cwd: '/workspace', preset: 'channel' })
+      let sendable = true
+      let releaseClaim!: (v: boolean) => void
+      let markClaim!: () => void
+      const claimEntered = new Promise<void>((resolve) => {
+        markClaim = resolve
+      })
+      client.claim.once = async () => {
+        markClaim()
+        return await new Promise<boolean>((resolve) => {
+          releaseClaim = resolve
+        })
+      }
+      const inbound = new Inbound({
+        adapter,
+        claim: client.claim,
+        cache,
+        config,
+        assertSendable: () => {
+          if (!sendable) throw new Error('auth expired')
+        },
+        log: { info() {}, warn() {}, error() {} },
+      })
+      const handling = inbound.handle(message('claim-auth'))
+      await claimEntered
+      sendable = false
+      releaseClaim(true)
+      await handling
+      expect(client.calls.some((call) => call.method === 'session.attach')).toBe(false)
+      expect(client.calls.filter((call) => call.method === 'followUp')).toHaveLength(0)
+    }
+
+    // B2: after cache.get() (must not invoke handleText)
+    {
+      const client = createFakeClient()
+      const adapter = new FakeChannel()
+      const cache = new SessionCache(client, { cwd: '/workspace', preset: 'channel' })
+      let sendable = true
+      let releaseAttach!: () => void
+      let markAttach!: () => void
+      const attachEntered = new Promise<void>((resolve) => {
+        markAttach = resolve
+      })
+      const origAttach = client.session.attach.bind(client.session)
+      client.session.attach = async (id, opts) => {
+        markAttach()
+        await new Promise<void>((resolve) => {
+          releaseAttach = resolve
+        })
+        return origAttach(id, opts)
+      }
+      const handleText = vi.fn(async () => true)
+      const inbound = new Inbound({
+        adapter,
+        claim: client.claim,
+        cache,
+        config,
+        handleText,
+        assertSendable: () => {
+          if (!sendable) throw new Error('auth expired')
+        },
+        log: { info() {}, warn() {}, error() {} },
+      })
+      const handling = inbound.handle(
+        message('cache-auth', '同意 abcdef12', {
+          mentions: { bot: false, replyToBot: false, quoteBot: false },
+        }),
+      )
+      await attachEntered
+      sendable = false
+      releaseAttach()
+      await handling
+      expect(handleText).not.toHaveBeenCalled()
+    }
+
+    // B3: after handleText() (must not invoke onSession or joinParticipant)
+    {
+      const client = createFakeClient()
+      const adapter = new FakeChannel()
+      const cache = new SessionCache(client, { cwd: '/workspace', preset: 'channel' })
+      let sendable = true
+      const onSession = vi.fn()
+      const joinParticipant = vi.fn(async () => {})
+      const inbound = new Inbound({
+        adapter,
+        claim: client.claim,
+        cache,
+        config,
+        onSession,
+        joinParticipant,
+        handleText: async () => {
+          sendable = false
+          return false
+        },
+        assertSendable: () => {
+          if (!sendable) throw new Error('auth expired')
+        },
+        log: { info() {}, warn() {}, error() {} },
+      })
+      await inbound.handle(message('handletext-auth', '同意 abcdef12'))
+      expect(onSession).not.toHaveBeenCalled()
+      expect(joinParticipant).not.toHaveBeenCalled()
+    }
+
+    // B4: after joinParticipant() (must not execute /cancel command)
+    {
+      const client = createFakeClient()
+      const adapter = new FakeChannel()
+      const cache = new SessionCache(client, { cwd: '/workspace', preset: 'channel' })
+      let sendable = true
+      const inbound = new Inbound({
+        adapter,
+        claim: client.claim,
+        cache,
+        config,
+        joinParticipant: async () => {
+          sendable = false
+        },
+        assertSendable: () => {
+          if (!sendable) throw new Error('auth expired')
+        },
+        log: { info() {}, warn() {}, error() {} },
+      })
+      await inbound.handle(message('join-auth', '@bot /cancel'))
+      expect(client.calls.filter((call) => call.method === 'cancel')).toHaveLength(0)
+      expect(adapter.sent).toHaveLength(0)
+    }
   })
 
   it('drops observe and duplicate events before opening a session', async () => {
@@ -681,5 +954,253 @@ describe('Inbound', () => {
     expect(refusingAdapter.send).toHaveBeenCalledOnce()
     expect(warn).toHaveBeenCalledWith('channel history refusal notice delivery failed', undefined)
     expect(JSON.stringify(warn.mock.calls)).not.toContain('synthetic-private-send-detail')
+  })
+})
+
+describe('Runner unboundPolicy and attachment modes', () => {
+  function baseRunnerConfig(overrides: Partial<RunnerConfig> = {}): RunnerConfig {
+    return {
+      channel: 'fake',
+      connect: { kind: 'unix', path: '/tmp/agnes.sock' },
+      tenant: 'tenant',
+      agent: 'default',
+      credentialsFile: '/dev/null',
+      allowFrom: ['user-1'],
+      requireMention: true,
+      ackReaction: 'off',
+      workspace: '/workspace',
+      outbound: { costLine: false },
+      directory: { sync: false },
+      healthz: { enabled: false, port: 0 },
+      ...overrides,
+    }
+  }
+
+  it('rate-limits unboundPolicy guide replies per chatId, enforces allowFrom/requireMention, and swallows send failures', async () => {
+    let clock = 1_000_000
+    const client = createFakeClient()
+    const adapter = new FakeChannel()
+    const runner = createRunner({
+      adapter,
+      client,
+      cfg: baseRunnerConfig({ unboundPolicy: 'guide', allowFrom: ['user-1'], requireMention: true }),
+      secrets: {},
+      log: { info() {}, warn() {}, error() {} },
+      now: () => clock,
+      bindings: {
+        resolve: () => undefined,
+        observe: () => {},
+      },
+    })
+    await runner.start()
+    try {
+      // Blocked by allowFrom -> no guidance reply.
+      adapter.emit(message('stranger', '@bot hi', { sender: { userId: 'stranger', raw: {} } }))
+      // Blocked by requireMention -> no guidance reply.
+      adapter.emit(
+        message('unmentioned', 'hello group', {
+          mentions: { bot: false, replyToBot: false, quoteBot: false },
+        }),
+      )
+      await new Promise((resolve) => setTimeout(resolve, 25))
+      expect(adapter.sent).toHaveLength(0)
+
+      // Allowed + mentioned -> sends guidance once, then rate-limits within 10 minutes.
+      adapter.emit(message('g1', '@bot help'))
+      await vi.waitFor(() => expect(adapter.sent).toHaveLength(1))
+      expect(adapter.sent[0]?.target.chatId).toBe('chat-1')
+
+      clock += 5 * 60_000
+      adapter.emit(message('g2', '@bot help again'))
+      await new Promise((resolve) => setTimeout(resolve, 25))
+      expect(adapter.sent).toHaveLength(1)
+
+      // Separate chat is rate-limited independently.
+      adapter.emit(message('g3', '@bot other chat', { chat: { id: 'chat-2', type: 'group' } }))
+      await vi.waitFor(() => expect(adapter.sent).toHaveLength(2))
+      expect(adapter.sent[1]?.target.chatId).toBe('chat-2')
+
+      // After 10 minutes, chat-1 can receive guidance again; send failure is swallowed cleanly.
+      clock += 6 * 60_000
+      const realSend = adapter.send.bind(adapter)
+      adapter.send = vi
+        .fn()
+        .mockRejectedValueOnce(new Error('transient send failure'))
+        .mockImplementation(realSend)
+      adapter.emit(message('g4', '@bot fail once'))
+      await vi.waitFor(() => expect(adapter.send).toHaveBeenCalledTimes(1))
+      expect(client.calls.some((call) => call.method === 'session.new' || call.method === 'followUp')).toBe(
+        false,
+      )
+    } finally {
+      await runner.stop()
+    }
+  })
+
+  it('fails closed on incomplete auto-create config and creates + autoBinds a sync session when valid', async () => {
+    for (const bad of [
+      { allowFrom: [] as string[], workspace: '/workspace', agent: 'default' },
+      { allowFrom: ['user-1'], workspace: '', agent: 'default' },
+      { allowFrom: ['user-1'], workspace: '/workspace', agent: '' },
+    ]) {
+      const client = createFakeClient()
+      const adapter = new FakeChannel()
+      const autoBind = vi.fn()
+      const runner = createRunner({
+        adapter,
+        client,
+        cfg: baseRunnerConfig({ unboundPolicy: 'auto-create', ...bad }),
+        secrets: {},
+        log: { info() {}, warn() {}, error() {} },
+        bindings: {
+          resolve: () => undefined,
+          observe: () => {},
+          autoBind,
+        },
+      })
+      await runner.start()
+      adapter.emit(message('bad-cfg', '@bot create'))
+      await new Promise((resolve) => setTimeout(resolve, 25))
+      expect(client.calls.some((c) => c.method === 'session.new')).toBe(false)
+      expect(autoBind).not.toHaveBeenCalled()
+      await runner.stop()
+    }
+
+    // Valid auto-create creates a single session even under concurrent messages and delivers both.
+    const client = createFakeClient()
+    const adapter = new FakeChannel()
+    const bound = new Map<string, { sessionId: string; afterSeq: number; mode: 'sync' }>()
+    const autoBind = vi.fn(async (_event: unknown, key: string, sessionId: string, _workspace: string) => {
+      bound.set(key, { sessionId, afterSeq: 0, mode: 'sync' })
+      return true
+    })
+    const runner = createRunner({
+      adapter,
+      client,
+      cfg: baseRunnerConfig({
+        unboundPolicy: 'auto-create',
+        allowFrom: ['user-1'],
+        workspace: '/ws/auto',
+        agent: 'default',
+        launchAgent: '@pkg/agent#helper',
+      }),
+      secrets: {},
+      log: { info() {}, warn() {}, error() {} },
+      bindings: {
+        resolve: (key) => bound.get(key),
+        observe: () => {},
+        autoBind,
+      },
+    })
+    await runner.start()
+    try {
+      // Unlisted sender is still ignored.
+      adapter.emit(message('unlisted', '@bot nope', { sender: { userId: 'stranger', raw: {} } }))
+      await new Promise((resolve) => setTimeout(resolve, 25))
+      expect(client.calls.some((c) => c.method === 'session.new')).toBe(false)
+
+      adapter.emit(message('ac-1', '@bot first question'))
+      adapter.emit(message('ac-2', '@bot second question'))
+      await vi.waitFor(() => expect(client.calls.filter((c) => c.method === 'followUp')).toHaveLength(2))
+      const createdCalls = client.calls.filter((c) => c.method === 'session.new')
+      expect(createdCalls).toHaveLength(1)
+      expect(createdCalls[0]?.args[0]).toEqual({ cwd: '/ws/auto', agent: '@pkg/agent#helper' })
+      expect(autoBind).toHaveBeenCalledOnce()
+    } finally {
+      await runner.stop()
+    }
+  })
+
+  it('drops ordinary chat text in notify-approve and context-only modes while keeping verified cardAction in notify-approve', async () => {
+    const client = createFakeClient()
+    const adapter = new FakeChannel()
+    const approvalCalls: unknown[] = []
+    let mode: 'notify-approve' | 'context-only' = 'notify-approve'
+    const route = 'agnes:tenant:default:fake:group:chat-1'
+    const runner = createRunner({
+      adapter,
+      client,
+      cfg: baseRunnerConfig({ allowFrom: ['user-1'] }),
+      secrets: {},
+      log: { info() {}, warn() {}, error() {} },
+      interactions: {
+        surface: async () => ({ seq: 1, revision: 1, commandId: 'c', digest: '0'.repeat(64) }) as never,
+        approval: async (params, cred) => {
+          approvalCalls.push({ params, cred })
+          return { seq: 2, revision: 2, commandId: params.commandId, digest: '0'.repeat(64) }
+        },
+      },
+      bindings: {
+        resolve: (key) =>
+          key === route ? { sessionId: 'sess-1', afterSeq: 0, mode, verbosity: 'concise' } : undefined,
+        observe: () => {},
+      },
+    })
+    client.setTimeline('sess-1', {
+      sessionId: 'sess-1',
+      upto: 1,
+      generation: 1,
+      opState: null,
+      turns: [],
+      nodes: [
+        {
+          kind: 'approval',
+          id: 'ap-1',
+          seq: 1,
+          state: 'pending',
+          summary: 'run deploy',
+          risk: 'destructive',
+          options: ['allow_once', 'reject_once'],
+          decisionRef: { sessionId: 'sess-1', id: 'dec-1', revision: 1 },
+        },
+      ],
+    })
+    await runner.start()
+    try {
+      await runner.activate(route, { chatId: 'chat-1', accountId: 'account', chatType: 'group' })
+      expect(adapter.sent).toHaveLength(1)
+      const cardRef = adapter.sent[0]!.ref
+
+      // Ordinary text is ignored in notify-approve mode.
+      adapter.emit(message('na-text', '@bot do something'))
+      await new Promise((resolve) => setTimeout(resolve, 25))
+      expect(client.calls.some((c) => c.method === 'followUp')).toBe(false)
+
+      // Verified cardAction IS processed in notify-approve mode.
+      adapter.emit({
+        kind: 'cardAction',
+        eventId: 'na-click',
+        accountId: 'account',
+        at: '2026-09-11T00:00:01.000Z',
+        chat: { id: 'chat-1', type: 'group' },
+        sender: { userId: 'user-1', raw: {} },
+        cardBizId: cardRef.messageId,
+        value: 'appr:sess-1/dec-1/1:allow_once',
+      })
+      await vi.waitFor(() => expect(approvalCalls).toHaveLength(1))
+
+      // Switch to context-only: unlink + activate does NOT attach outbound and drops both text and cardAction.
+      await runner.unlink(route)
+      mode = 'context-only'
+      adapter.sent.length = 0
+      await runner.activate(route, { chatId: 'chat-1', accountId: 'account', chatType: 'group' })
+      expect(adapter.sent).toHaveLength(0)
+      adapter.emit(message('co-text', '@bot ignored'))
+      adapter.emit({
+        kind: 'cardAction',
+        eventId: 'co-click',
+        accountId: 'account',
+        at: '2026-09-11T00:00:02.000Z',
+        chat: { id: 'chat-1', type: 'group' },
+        sender: { userId: 'user-1', raw: {} },
+        cardBizId: cardRef.messageId,
+        value: 'appr:sess-1/dec-1/1:allow_once',
+      })
+      await new Promise((resolve) => setTimeout(resolve, 25))
+      expect(client.calls.some((c) => c.method === 'followUp')).toBe(false)
+      expect(approvalCalls).toHaveLength(1)
+    } finally {
+      await runner.stop()
+    }
   })
 })

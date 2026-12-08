@@ -865,7 +865,7 @@ it('shows discovered image input, keeps an edited choice when relisting, and sav
   await h.click('#config-save')
   await vi.waitFor(() => expect(h.config.save).toHaveBeenCalled())
   expect((h.config.save.mock.calls.at(-1) as unknown as [Record<string, unknown>])[0]).toMatchObject({
-    models: [{ id: 'a', input: ['text'] }, { id: 'b' }],
+    models: [{ id: 'a', input: ['text'], inputUserOverride: true }, { id: 'b' }],
   })
   h.controller.close()
 })
@@ -1612,5 +1612,101 @@ it('lazily mounts provider choices only when Add account is clicked and enters t
   await vi.waitFor(() =>
     expect(h.doc.querySelector('#config-provider-choices [data-provider="agnes-ai"]')).not.toBeNull(),
   )
+  h.controller.close()
+})
+
+it('shows pending inheritance when a saved input override is reset', async () => {
+  const models = [{ id: 'a', name: 'A', input: ['text'] as ('text' | 'image')[], inputUserOverride: true }]
+  const h = await setup(
+    [{ ...account('relay'), providerId: 'openai-compatible', model: 'a', models }],
+    [{ ...OPENAI, id: 'openai-compatible' }],
+  )
+  await h.click('button[aria-label="编辑 relay"]')
+  const region = h.doc.getElementById('config-model-inputs')!
+  const reset = () =>
+    [...region.querySelectorAll('button')].find((b) => b.textContent === zhT('accounts.input.inherit'))
+  await vi.waitFor(() => expect(reset()).toBeTruthy())
+  ;(reset() as unknown as HTMLButtonElement).click()
+  await vi.waitFor(() => expect(region.textContent).toContain(zhT('accounts.input.pending')))
+  expect(region.querySelector(`fieldset[aria-label="${zhT('accounts.input.types')}"]`)).toBeNull()
+  expect(region.querySelector('input[value="image"]')).toBeTruthy()
+  await h.click('#config-save')
+  await vi.waitFor(() => expect(h.config.save).toHaveBeenCalled())
+  expect((h.config.save.mock.calls.at(-1) as unknown as [Record<string, unknown>])[0]).toMatchObject({
+    models: [{ id: 'a', inputUserOverride: false }],
+  })
+})
+
+it('lets an account replace its retired selection after a catalogue-only test', async () => {
+  const h = await setup([account('work')])
+  await h.click('button[aria-label="编辑 work"]')
+  h.config.test.mockResolvedValueOnce({
+    verified: true,
+    models: [{ id: 'replacement', name: 'Replacement' }],
+  })
+  await h.click('#config-test')
+  await vi.waitFor(() => expect(h.input('config-model').textContent).toContain('Replacement'))
+  expect(h.input('config-model').disabled).toBe(false)
+  h.input('config-model').value = 'replacement'
+  h.doc
+    .getElementById('config-model')
+    ?.dispatchEvent(new (window as Window).Event('change', { bubbles: true }))
+  await h.click('#config-save')
+  await vi.waitFor(() =>
+    expect(h.config.save).toHaveBeenCalledWith(expect.objectContaining({ model: 'replacement' })),
+  )
+})
+
+it('refreshes the active composer for an applied installed test and keeps draft probes local', async () => {
+  const h = await setup()
+  await h.click('button[aria-label="编辑 work"]')
+  h.config.test.mockResolvedValueOnce({ ...{ catalogueEffect: 'new-sessions' }, verified: true, models: [] })
+  await h.click('#config-test')
+  await vi.waitFor(() => expect(h.onSaved).toHaveBeenCalledTimes(1))
+  h.input('config-api-key').value = 'replacement-key'
+  h.input('config-api-key').dispatchEvent(new window!.Event('input', { bubbles: true }) as unknown as Event)
+  await h.click('#config-test')
+  await vi.waitFor(() => expect(h.config.test).toHaveBeenCalledTimes(2))
+  expect(h.onSaved).toHaveBeenCalledTimes(1)
+})
+
+it.each([
+  ['config-api-key', true],
+  ['config-base-url', false],
+] as const)('drops connection-bound overrides on %s at the editor save boundary', async (field, verified) => {
+  const marked = {
+    id: 'a',
+    name: 'A',
+    input: ['text', 'image'] as ('text' | 'image')[],
+    inputUserOverride: true,
+  }
+  const h = await setup(
+    [{ ...account('relay'), providerId: 'openai-compatible', model: 'a', models: [marked] }],
+    [{ ...OPENAI, id: 'openai-compatible' }],
+  )
+  await h.click('button[aria-label="编辑 relay"]')
+  const image = () =>
+    h.doc.querySelector('#config-model-inputs input[value="image"]') as unknown as HTMLInputElement
+  await vi.waitFor(() => expect(image()?.checked).toBe(true))
+  image().click()
+  const input = h.input(field)
+  input.value = field === 'config-api-key' ? 'replacement' : 'https://replacement.example/v1'
+  input.dispatchEvent(new (window as Window).Event('input', { bubbles: true }) as unknown as Event)
+  h.config.test.mockResolvedValueOnce({
+    verified,
+    models: verified ? [{ id: 'a', name: 'A', input: ['text'] }] : [],
+  })
+  const fetch = [...h.doc.querySelectorAll('#config-compatible-models button')].find(
+    (b) => b.textContent === zhT('accounts.compatible.fetch'),
+  )!
+  ;(fetch as unknown as HTMLButtonElement).click()
+  await vi.waitFor(() => expect(h.config.test).toHaveBeenCalled())
+  await settle()
+  await h.click('#config-save')
+  await vi.waitFor(() => expect(h.config.save).toHaveBeenCalled())
+  const rows = (h.config.save.mock.calls.at(-1) as unknown as [{ models: (typeof marked)[] }])[0].models
+  expect(rows.map((r) => r.id)).toEqual(['a'])
+  expect(rows[0]?.inputUserOverride).toBeUndefined()
+  expect(rows[0]?.input ?? ['text']).toEqual(['text'])
   h.controller.close()
 })

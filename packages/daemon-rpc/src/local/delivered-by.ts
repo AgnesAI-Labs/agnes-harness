@@ -1,9 +1,17 @@
 import { BUNDLED_APP_CLIENT_PREFIX } from '@agnes/daemon-foundation/local/bundled-app'
-import type { ConnectionState } from '@agnes/daemon-foundation/local/endpoint'
+import { type ConnectionState, connActor } from '@agnes/daemon-foundation/local/endpoint'
 import type { SessionPrincipalOwnership } from '@agnes/daemon-foundation/storage/session-ownership'
 import type { SessionEntry } from './sessions.js'
 
 type Message = Parameters<SessionEntry['session']['enqueue']>[1]
+
+// Transport authentication identifies the app. Only a separate human admission can grant human authority.
+export function inputAuthor(
+  conn: Pick<ConnectionState, 'bundledApp'>,
+  actor: Message['actor'],
+): Message['actor'] {
+  return conn.bundledApp ? { ...actor, attrs: { ...actor.attrs, inputAuthor: 'application' } } : actor
+}
 
 /**
  * The input with the display-only fact that the bundled application delivered it, when, and only when, all three hold
@@ -32,4 +40,17 @@ export function withDeliveredBy(
     return message
   }
   return { ...message, deliveredBy: { kind: 'bundled-app', appId } }
+}
+
+/** Resolve the local listener's bootstrap identity; keep specific subjects already minted by the endpoint. */
+export async function authenticatedInputActor(
+  conn: ConnectionState,
+  sessionKey: string,
+  resolve?: (credential: unknown, surface: 'session', key: string) => Promise<Message['actor']>,
+) {
+  const actor =
+    conn.principalId === 'local' && conn.authKind === 'local' && conn.credentialKind === 'local' && resolve
+      ? await resolve(conn.credential, 'session', sessionKey)
+      : connActor(conn)
+  return inputAuthor(conn, actor)
 }

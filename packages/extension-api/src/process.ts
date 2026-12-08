@@ -6,6 +6,7 @@ export type ProcessExit = Readonly<{
   code: number | null
   signal?: string
   error?: Error
+  sandboxDenial?: string
   stoppedProcesses?: number
   /**
    * The process exited, but something outside the process tree it stopped (such as a daemon that

@@ -73,9 +73,12 @@ export function createSubscriptionRouter(port: ChannelSubscriptionsPort, instanc
       return port.attach(instanceId, {
         connected: () => source.runner()?.status().channel === 'connected',
         capabilities: () => running().adapter.capabilities(),
-        send: (target, message) => running().runner.sendMessage(target, message, target.deliveryKey),
+        send: async (target, message) => running().runner.sendMessage(target, message, target.deliveryKey),
         reads() {
-          const adapter = running().adapter
+          const adapter = source.adapter()
+          const runner = source.runner()
+          const channel = runner?.status().channel
+          if (!adapter || !runner || channel === 'auth-expired' || channel === 'stopped') return {}
           const reads: Reads = {}
           for (const name of READS) {
             const read = adapter[name]

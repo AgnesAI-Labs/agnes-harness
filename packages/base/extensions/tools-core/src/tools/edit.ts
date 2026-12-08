@@ -5,6 +5,7 @@ import type { FileChangeRecorder } from '../file-change.js'
 import { failureCode, fsFailure, notObservedText } from '../guards/feedback.js'
 import { withFileLock } from '../guards/mutation-queue.js'
 import { observe, observedVersion, UNKNOWN_VERSION, versionOf } from '../guards/observed.js'
+import { osWriteFailure } from '../guards/os-write-errors.js'
 import { crlf, usesCrlf } from '../line-endings.js'
 import { normalizeWorkspacePath } from '../paths.js'
 import { editFailure, matchLocations, mismatchFeedback } from './edit-feedback.js'
@@ -46,13 +47,16 @@ export function createEditTool(record?: FileChangeRecorder, lsp?: LspSessions, l
     execute: async (args, ctx): Promise<ToolResult> => {
       // Keyed on the resolved path rather than on the argument: `a.ts` and `/work/proj/a.ts` are one
       // file, and two spellings taking two locks is the same as taking no lock at all.
-      const abs = normalizeWorkspacePath(args.path, ctx.cwd).abs
+      const resource = await ctx.fs.resolveResource?.(args.path)
+      const abs = resource ?? normalizeWorkspacePath(args.path, ctx.cwd).abs
+      const target = resource ?? args.path
       const wrote: { text?: string } = {}
       const result = await withFileLock<ToolResult>(abs, async () => {
         let bytes: Uint8Array
         try {
-          bytes = await ctx.fs.read(args.path)
+          bytes = await ctx.fs.read(target)
         } catch (e) {
+          if (e instanceof TypeError) throw e
           const result = await fsFailure(ctx, 'edit', args.path, e)
           const feedback = {
             category: 'invalid_args',
@@ -114,7 +118,7 @@ export function createEditTool(record?: FileChangeRecorder, lsp?: LspSessions, l
           const { count: n, lines } = matchLocations(text, oldText)
           if (n === 0) {
             const seen = observedVersion(ctx.session.key, abs)
-            const now = await versionOf(ctx, args.path, bytes, MAX_READ_BYTES)
+            const now = await versionOf(ctx, target, bytes, MAX_READ_BYTES)
             const stale =
               seen !== UNKNOWN_VERSION && now !== undefined && seen !== now
                 ? ' File changed since the session last read it; read the current range and merge your change.'
@@ -155,15 +159,17 @@ export function createEditTool(record?: FileChangeRecorder, lsp?: LspSessions, l
         // arguments were cut off mid-serialisation.
         let exact: ExactOutcome | undefined
         try {
-          await ctx.fs.write(args.path, text)
+          await ctx.fs.write(target, text)
         } catch (e) {
-          if (ctx.signal.aborted) throw e
+          if (ctx.signal.aborted || e instanceof TypeError) throw e
+          const refused = osWriteFailure(e, args.path)
+          if (refused) return refused
           // A memory file that hides paragraphs refuses the whole-file write that would drop them.
           // Every edit has matched the visible content above, so they go through one by one.
           if (isHiddenParagraphs(e)) {
             if (!ctx.fs.replaceExact)
               return editFailure(ctx, refusalCode(e), 'write_failed', null, false, EDIT_UNSUPPORTED_TEXT)
-            exact = await replaceOneByOne(ctx, args.path, planned, bytes)
+            exact = await replaceOneByOne(ctx, target, planned, bytes)
             if (exact.applied.length === 0) return exactFailure(ctx, exact, planned.length)
             if (exact.failure) {
               text = original
@@ -198,7 +204,7 @@ export function createEditTool(record?: FileChangeRecorder, lsp?: LspSessions, l
         if (record)
           try {
             await record(
-              { operation: 'edit', path: args.path, before: bytes, after: enc.encode(text), existed: true },
+              { operation: 'edit', path: target, before: bytes, after: enc.encode(text), existed: true },
               ctx,
             )
           } catch {
@@ -212,7 +218,7 @@ export function createEditTool(record?: FileChangeRecorder, lsp?: LspSessions, l
         observe(
           ctx.session.key,
           abs,
-          (await versionOf(ctx, args.path, enc.encode(text), MAX_READ_BYTES)) ?? UNKNOWN_VERSION,
+          (await versionOf(ctx, target, enc.encode(text), MAX_READ_BYTES)) ?? UNKNOWN_VERSION,
         )
         if (exact?.failure) return exactFailure(ctx, exact, planned.length)
         const delta = text.split('\n').length - original.split('\n').length

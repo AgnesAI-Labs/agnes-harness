@@ -44,6 +44,7 @@ async function withMarkers(
     return {
       result: await deferredResultProvenance(session, { jobId: 'job-1', toolUseId }),
       callSeq: call?.seq,
+      toolUseId,
     }
   } finally {
     await storage.close()
@@ -53,11 +54,15 @@ async function withMarkers(
 
 describe('deferred result provenance over more than 500 markers', () => {
   it('finds the matching marker past the 500th', async () => {
-    const { result, callSeq } = await withMarkers('scan-b1-late', (match, other) => [
+    const { result, callSeq, toolUseId } = await withMarkers('scan-b1-late', (match, other) => [
       ...Array.from({ length: 600 }, (_, n) => other(n)),
       match(),
     ])
-    expect(result).toEqual({ trust: 'trusted', callSeq })
+    expect(result).toEqual({
+      trust: 'trusted',
+      callSeq,
+      call: { toolUseId, name: 'read', args: {}, argsSeq: callSeq },
+    })
   }, 60_000)
 
   it('sees a duplicate marker past the 500th and refuses to trust either', async () => {

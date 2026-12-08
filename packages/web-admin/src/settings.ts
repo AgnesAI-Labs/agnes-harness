@@ -412,7 +412,7 @@ export function createSettingsController(options: SettingsControllerOptions): Se
     renderKeyHint()
   }
 
-  const resetTest = (clearError = true): void => {
+  const resetTest = (clearError = true, sameConnection = true): void => {
     revision += 1
     testGeneration += 1
     testPending = false
@@ -421,7 +421,7 @@ export function createSettingsController(options: SettingsControllerOptions): Se
     const saved = selectedAccount()
     tested = isCompatible()
       ? compatible.tested()
-      : saved?.models.length
+      : sameConnection && saved?.models.length
         ? { models: saved.models, verified: false }
         : undefined
     ui.models.value = ''
@@ -441,7 +441,8 @@ export function createSettingsController(options: SettingsControllerOptions): Se
   }
   /** A changed key is tested once typing settles, at once after a paste; an emptied field tests nothing. */
   const connectionChanged = (delay: number): void => {
-    resetTest()
+    modelInputs.reset()
+    resetTest(true, false)
     renderKeyHint()
     if (!keyAuth.allowed()) return
     const key = smart.cleanApiKey(ui.apiKey.value)
@@ -550,6 +551,8 @@ export function createSettingsController(options: SettingsControllerOptions): Se
       savedBaseUrl: selectedAccount()?.baseUrl,
       credentialConfigured: Boolean(savedProvider()?.credentialConfigured),
       readRequest: input,
+      refreshCatalogue: async () => options.onSaved(await options.client.config.get()),
+      installed: !!selectedAccount(),
       ownsTest: () => current(token, inputRevision) && generation === testGeneration,
       getTested: () => tested,
       setTested: (next) => {
@@ -941,7 +944,6 @@ export function createSettingsController(options: SettingsControllerOptions): Se
       draftGuard.clearRestoredModel()
       if (isCompatible()) {
         compatible.clearListed()
-        modelInputs.reset()
         const rawUrl = ui.baseUrl.value.trim()
         if (!rawUrl || smart.isValidCompatibleEndpoint(rawUrl))
           suggestLabel(endpointHost(rawUrl) || tr('accounts.compatibleName'))
@@ -952,7 +954,7 @@ export function createSettingsController(options: SettingsControllerOptions): Se
       lastTestAuthFailed = false
       keyAuth.onDirectKeyEdit()
       if (!smart.cleanApiKey(ui.apiKey.value)) draftGuard.clearOnEmptyKey()
-      if (isCompatible()) compatible.clearProbeVerification()
+      if (isCompatible()) compatible.changeConnection()
       connectionChanged(delay)
     },
     onApiKeyCleaned: updateButtons,

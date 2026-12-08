@@ -58,8 +58,27 @@ it.each([false, true])(
         receipts.set(id, JSON.stringify([scope, artifact]))
         return { id, artifact }
       }
+    const provider = fakeProvider([textTurn('saved')])
+    provider.models = () => [
+      {
+        id: 'default',
+        route: 'default',
+        name: 'Image only',
+        api: 'openai-completions',
+        baseUrl: 'https://example.invalid/v1',
+        reasoning: false,
+        input: ['image'],
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+        contextWindow: 8192,
+        maxTokens: 1024,
+        toolCallFormats: ['native'],
+        thinkingReplay: 'drop',
+        contract_id: null,
+      },
+    ]
+    provider.count = async (req) => ({ tokens: 10, source: 'provider', boundHash: req.derivedHash })
     const opened = await openSession({
-      provider: fakeProvider([textTurn('saved')]),
+      provider,
       seams: fakeSeams({
         artifacts: { attachments: store, get: async (ref) => objects.get(ref.sha256)!.slice() },
       }),
@@ -162,6 +181,47 @@ it.each([false, true])(
           sha256: link.attachment.artifact.sha256,
         }),
       ).rejects.toMatchObject({ data: { reason: 'ATTACHMENT_DATA' } })
+      const png = Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAAAAAA6mKC9AAAADUlEQVR4nGNgGAXIAAABEAABoJMRpQAAAABJRU5ErkJggg==',
+        'base64',
+      )
+      const allowed = vi.spyOn(opened.session, 'userImageAllowed')
+      const switchModel = {
+        name: 'image.png',
+        type: 'image/png',
+        size: png.length,
+        read: async () => {
+          allowed.mockReturnValue(false)
+          return png
+        },
+      }
+      await expect(uploadAttachment(client, scope, switchModel)).rejects.toMatchObject({
+        data: { reason: 'ATTACHMENT_MODEL_UNSUPPORTED' },
+      })
+      allowed.mockReturnValue(true)
+      const ordinary = await uploadAttachment(client, scope, switchModel, { purpose: 'file' })
+      expect(ordinary.attachment.image).toBeUndefined()
+      await store.discard({ sessionKey: scope.sessionId, lane: scope.laneId }, ordinary.attachment.receiptId!)
+      allowed.mockRestore()
+      const photo = await uploadAttachment(client, scope, {
+        name: 'image.png',
+        type: 'image/png',
+        size: png.length,
+        read: async (start, end) => png.subarray(start, end),
+      })
+      expect(photo.attachment.image).toEqual({ width: 16, height: 16 })
+      await opened.session.enqueue('next-turn', { actor, content: [photo] })
+      expect(receipts.size).toBe(0)
+      for (
+        let turn = 0;
+        turn < 2 &&
+        !provider.requests.some((req) => req.messages.some((m) => m.content.some((b) => b.type === 'image')));
+        turn++
+      )
+        await opened.session.run({ until: 'turn-end', signal: AbortSignal.timeout(5000) })
+      expect(
+        provider.requests.some((req) => req.messages.some((m) => m.content.some((b) => b.type === 'image'))),
+      ).toBe(true)
       const pendingId = crypto.randomUUID()
       await intake.request({
         ...scope,

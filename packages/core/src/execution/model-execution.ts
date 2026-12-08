@@ -1,5 +1,6 @@
 import { CoreError, type EventInput, type Seq } from '@agnes/core-common/types'
 import type { EffectHandle, EffectOutcome } from '@agnes/core-effects/effects/effect'
+import { estimateRequestTokens } from '@agnes/extension-api/host'
 import type { CostLedger } from '@agnes/extension-api/seams'
 import { type InferenceEvent, type RequestBody, type Timing, validateAgainst } from '@agnes/protocol'
 import { CostLedger as CostLedgerSchema } from '@agnes/protocol/gen/session-v1'
@@ -8,7 +9,14 @@ import { settleTreeSpend, takeTreeSpend } from '../child/runtime-budget.js'
 import type { RequestHeaderData } from '../request/derive.js'
 import { runCoreReplacement } from '../step/reentry.js'
 import type { OpContext, SessionImpl } from '../step/session.js'
-import { estimateTokens } from './model-tokens.js'
+import {
+  armTurnDeadline,
+  executionLimit,
+  isDeadlineExceeded,
+  requestTimeout,
+  turnTimeLimit,
+} from '../step/time-limit.js'
+import { estimateTokens, interruptedInputTokens } from './model-tokens.js'
 import { recordToolAvailability } from './turn/tool-availability.js'
 
 type Usage = Extract<InferenceEvent, { type: 'usage' }>
@@ -17,6 +25,7 @@ type AuditFields = Pick<CostLedger, 'route' | 'adapter' | 'endpointHost' | 'call
 
 /** Every optional control left out keeps the behaviour of a conversation request. */
 type ModelExecutionInput = {
+  softClosing?: boolean
   wire: RequestBody
   effect: EffectHandle
   intentSeq: Seq
@@ -35,9 +44,14 @@ type ModelExecutionInput = {
    * reached the provider records them as an interrupted estimate; a call cancelled before its first
    * read, or refused before any sent stamp, records zero tokens and zero credits.
    */
+  inputTokens?: number
   unobserved?: { inputTokens: number; credits?: number }
   /** Settles the recorded spend against the tree budget, in place of the session's own permit. */
-  settleTreeBudget?: (credits: number | undefined, costSeq: Seq) => Promise<void>
+  settleTreeBudget?: (
+    credits: number | undefined,
+    costSeq: Seq,
+    source: CostLedger['creditSource'],
+  ) => Promise<void>
   /**
    * The caller chooses the settled outcome. A cancellation still marks the spend interrupted, and
    * the `outcome` getter reads only a session stop as aborted and any other cut as an error.
@@ -119,6 +133,7 @@ export class ModelExecution {
   readonly controller = new AbortController()
   readonly cancellation: AbortSignal
   readonly signal: AbortSignal
+  deadlineExpired = false
   private usage: Usage | undefined
   private error: Failure | undefined
   private timing: Timing | undefined
@@ -215,6 +230,17 @@ export class ModelExecution {
   async *stream(): AsyncIterable<InferenceEvent> {
     const { s, input } = this
     let iterator: AsyncIterator<InferenceEvent> | undefined
+    const limit = input.softClosing ? executionLimit(s) : turnTimeLimit(input.memory)
+    const disarm =
+      limit &&
+      armTurnDeadline(
+        limit,
+        () => s.d.clock(),
+        () => {
+          this.deadlineExpired = true
+          this.controller.abort('turn deadline reached')
+        },
+      )
     let ended = false
     let sent = false
     let done = false
@@ -223,12 +249,17 @@ export class ModelExecution {
       this.signal.throwIfAborted()
       const options = {
         signal: this.signal,
+        ...(input.inputTokens === undefined ? {} : { inputTokens: input.inputTokens }),
         toolNames: input.wire.tools.map((tool) => tool.name),
         ...(input.retry === false ? { retry: false as const } : {}),
       }
       recordToolAvailability(s, input.wire)
       const send = () => {
         s.loopScope.assertAlive()
+        if (limit?.hardTimeLimit && isDeadlineExceeded(limit, s.d.clock())) {
+          this.deadlineExpired = true
+          this.controller.abort('turn deadline reached')
+        }
         this.signal.throwIfAborted()
         return s.d.provider.infer(input.wire, options)
       }
@@ -337,9 +368,8 @@ export class ModelExecution {
           reason: 'error',
           code: 'TRANSPORT',
           message: !sent ? 'missing sent' : 'missing done',
-          // An invalid exchange is not a transient send failure. Retrying can consume the next
-          // response after the provider already produced output or tool calls for this one.
-          retryable: false,
+          // A verified send followed by EOF is an interrupted request. Core discards its partial output.
+          retryable: sent && !this.signal.aborted,
         }
         yield this.error
       }
@@ -359,6 +389,7 @@ export class ModelExecution {
       this.closeProvider()
       yield this.error
     } finally {
+      disarm?.()
       if (!ended) {
         this.controller.abort()
         // Provider cleanup must also run when the driver abandons its public iterator.
@@ -406,13 +437,28 @@ export class ModelExecution {
         : this.dispatched
           ? input.unobserved
           : { inputTokens: 0, credits: 0 }
+    // A provider rejection without output (e.g. AUTH or RATE_LIMIT) is not a lost stream.
+    const estimateWire =
+      this.dispatched &&
+      (!error ||
+        error.reason === 'aborted' ||
+        error.code === 'TRANSPORT' ||
+        error.code === 'TIMEOUT' ||
+        this.text.length > 0 ||
+        this.thinking.length > 0)
     const spend: CostLedger = {
       purpose: input.purpose ?? 'inference',
       ...(input.sourceTurn === undefined ? {} : { sourceTurn: input.sourceTurn }),
       effectId: input.effect.effectId,
       model: input.wire.model,
       tokens: usage?.tokens ?? {
-        input: estimate?.inputTokens ?? 0,
+        input: estimate
+          ? this.dispatched
+            ? interruptedInputTokens(input.wire, input.inputTokens, estimate.inputTokens)
+            : 0
+          : estimateWire
+            ? interruptedInputTokens(input.wire, input.inputTokens, estimateRequestTokens(input.wire))
+            : 0,
         output: estimateTokens(this.text + this.thinking),
         cacheRead: 0,
         cacheWrite: 0,
@@ -426,7 +472,7 @@ export class ModelExecution {
       ...(usage?.billing ? { billing: usage.billing } : {}),
       ...(usage?.timing || timing ? { timing: { ...usage?.timing, ...timing } } : {}),
       ...(response ? { response } : {}),
-      ...(interrupted || (estimate && this.dispatched) ? { interrupted: true } : {}),
+      ...(interrupted || (!usage && this.dispatched) ? { interrupted: true } : {}),
       ...auditFields(input.extraCostFields),
     }
     return [this.s.ev('cost/ledger', spend), input.effect.settle(outcome)]
@@ -489,6 +535,8 @@ export class ModelExecution {
   }
 
   private async record(events: EventInput[], next: Parameters<SessionImpl['transition']>[1]): Promise<void> {
+    // Public loop iterators can settle directly, without the primary inference driver.
+    if (this.deadlineExpired && this.s.op()?.meta.turn === this.input.turnId) await requestTimeout(this.s)
     const index = events.findIndex(
       (row) => row.type === 'cost/ledger' && (row.data as CostLedger).effectId === this.input.effect.effectId,
     )
@@ -535,7 +583,7 @@ export class ModelExecution {
       await (
         this.deferredTreeSpend ??
         this.input.settleTreeBudget ??
-        ((credits, seq) => settleTreeSpend(this.s, credits, seq))
-      )(cost.credits, costSeq)
+        ((credits, seq, source) => settleTreeSpend(this.s, credits, seq, source))
+      )(cost.credits, costSeq, cost.creditSource)
   }
 }

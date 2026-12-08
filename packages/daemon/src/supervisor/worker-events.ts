@@ -11,7 +11,7 @@ import type { WorkerRegistry } from './registry.js'
  * history, in order behind that catch-up.
  */
 export function deliverWorkerEvent(
-  registry: Pick<WorkerRegistry, 'get' | 'deliver'>,
+  registry: Pick<WorkerRegistry, 'liveFacts' | 'deliver'>,
   tickets: TicketPort | undefined,
   clock: () => number,
   sessionKey: string,
@@ -20,10 +20,11 @@ export function deliverWorkerEvent(
   onWire?: () => void,
 ): void | Promise<void> {
   const publish = () => {
-    workspaces?.observe(sessionKey, event, registry.get(sessionKey)?.generation)
+    const facts = registry.liveFacts(sessionKey)
+    workspaces?.observe(sessionKey, event, facts?.generation)
     if (tickets) {
       tickets.gc(clock())
-      indexApprovalTicket(tickets, sessionKey, event, registry.get(sessionKey)?.session.cwd)
+      indexApprovalTicket(tickets, sessionKey, event, facts?.cwd)
     }
   }
   const indexBeforePublish = () => {

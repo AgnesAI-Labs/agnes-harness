@@ -213,11 +213,15 @@ function walk(events: readonly Event[], state: LedgerState): Violation[] {
 
     if (e.type === 'cost/ledger') {
       const ledger = e.data as CostLedger
-      if (!ledger.tokens || (ledger.credits === undefined && ledger.creditSource !== 'estimated'))
+      if (
+        !ledger.tokens ||
+        (ledger.credits === undefined && ledger.creditSource === 'gateway') ||
+        (ledger.credits !== undefined && ledger.creditSource === 'unknown')
+      )
         out.push({
           rule: 'ledger-usage-present',
           seq: e.seq,
-          message: 'cost/ledger row missing tokens, or credits omitted without creditSource "estimated"',
+          message: 'cost/ledger requires tokens and a credit amount consistent with its source',
         })
     }
 

@@ -4,12 +4,24 @@ import { PluginRowConfiguration } from '@agnes/web-admin/admin/plugins/admin'
 import { sessionStartUrl } from '@agnes/web-admin/settings/runtime-panels'
 import { homeNavigation, type UiExtensionContext } from '@agnes/web-client'
 import { createComputerUsePaneController } from '@agnes/web-conversation/computer-use-pane'
-import { Banner, Button, Count, Icon, Menu, ScrollTabs, useBadgePresence, useUiText } from '@agnes/web-ui'
+import {
+  Banner,
+  Button,
+  Count,
+  EmptyState,
+  Icon,
+  IconButton,
+  Menu,
+  ScrollTabs,
+  SettingsState,
+  useBadgePresence,
+  useUiText,
+} from '@agnes/web-ui'
 import { type ReactNode, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { skillsWorkspaceId } from '../backends/local-route.js'
 import { matchesUiConfiguration, pluginUiConfiguration } from '../declarative-ui/configuration.js'
 import { pluginUiLabels } from '../declarative-ui/presentation.js'
-import { openChannelDialog } from './channel-dialog-state.js'
+import { channelsChanged, useChannelsAvailable } from './channel-model.js'
 import { ChannelsPanel } from './channels.js'
 import type { HomePageData } from './host.js'
 import { HomePageFrame } from './page-frame.js'
@@ -203,6 +215,24 @@ export function PluginsPage({ context }: { context: UiExtensionContext }) {
   }, [moved, data])
   const pending = usePendingReviews(view?.api)
   const pendingBadge = useBadgePresence(pending)
+  const channelsAvailable = useChannelsAvailable(data, view?.state.installed)
+  const appliedRouteKind = useRef<string | undefined>()
+  useEffect(() => {
+    if (!view || route.tab !== 'market' || !route.kind) {
+      if (route.tab !== 'market') appliedRouteKind.current = undefined
+      return
+    }
+    if (appliedRouteKind.current === route.kind) return
+    appliedRouteKind.current = route.kind
+    if (view.kind !== route.kind) {
+      view.kind = route.kind
+      view.render()
+    }
+  }, [route.kind, route.tab, view])
+  const visibleTabs = useMemo(
+    () => (channelsAvailable.available ? PLUGIN_TABS : PLUGIN_TABS.filter((id) => id !== 'channels')),
+    [channelsAvailable.available],
+  )
   const computerUse = useMemo(() => createComputerUsePaneController({ call: data.call }), [data])
   useEffect(() => () => computerUse.dispose(), [computerUse])
   // Only the two package tabs change which filters and operations the controller exposes.
@@ -222,15 +252,14 @@ export function PluginsPage({ context }: { context: UiExtensionContext }) {
   }, [selectTab, listed, wanted])
   const canInstall = view?.canEffect('packages.install') ?? false
   const creatorPrompt = view?.settingsText('creatorPrompt')
-  const channel = route.tab === 'channels'
-  const actionLabel = actionText(channel ? 'channel' : 'install')
+  const actionLabel = actionText('install')
   const action = (
     <Menu
       label={actionLabel}
       trigger={
         <Button
           appearance="primary"
-          id={channel ? undefined : 'install-source'}
+          id="install-source"
           className="plugins-page-primary"
           icon={<Icon name="plus" />}
           data-testid="plugin-add-more"
@@ -238,37 +267,22 @@ export function PluginsPage({ context }: { context: UiExtensionContext }) {
           {actionLabel}
         </Button>
       }
-      items={
-        channel
-          ? [
-              {
-                id: 'session',
-                label: actionText('sessionChannel'),
-                onSelect: () => openChannelDialog({ sessionId: data.sessionId() }),
-              },
-              {
-                id: 'dedicated',
-                label: actionText('dedicatedChannel'),
-                onSelect: () => openChannelDialog({ dedicated: true }),
-              },
-            ]
-          : [
-              {
-                id: 'source',
-                testId: 'plugin-install-source',
-                label: actionText('fromSource'),
-                disabled: !canInstall,
-                disabledReason: t('add.forbidden'),
-                onSelect: () => view?.openSourceDialog('install'),
-              },
-              {
-                id: 'creator',
-                testId: 'plugin-creator',
-                label: actionText('withAgent'),
-                onSelect: () => location.assign(sessionStartUrl(undefined, creatorPrompt)),
-              },
-            ]
-      }
+      items={[
+        {
+          id: 'source',
+          testId: 'plugin-install-source',
+          label: actionText('fromSource'),
+          disabled: !canInstall,
+          disabledReason: t('add.forbidden'),
+          onSelect: () => view?.openSourceDialog('install'),
+        },
+        {
+          id: 'creator',
+          testId: 'plugin-creator',
+          label: actionText('withAgent'),
+          onSelect: () => location.assign(sessionStartUrl(undefined, creatorPrompt)),
+        },
+      ]}
     />
   )
   const packageNameOf = (id: string) => {
@@ -287,7 +301,12 @@ export function PluginsPage({ context }: { context: UiExtensionContext }) {
     tab === 'skills' && skillsWorkspace === null ? null : tab === 'skills' && skillsWorkspace === false ? (
       <Banner tone="error">{t('resource.failed')}</Banner>
     ) : tab === 'channels' ? (
-      <ChannelsPanel data={data} headerActions />
+      <ChannelsPanel
+        data={data}
+        view={view}
+        installedChannels={channelsAvailable.installedChannels}
+        active={route.tab === 'channels'}
+      />
     ) : tab === 'skills' ? (
       <SkillMarketTab
         segment={segment ?? 'market'}
@@ -412,7 +431,19 @@ export function PluginsPage({ context }: { context: UiExtensionContext }) {
           title={context.t('home.entry.plugins')}
           actions={
             <div ref={setActionsHost} className="plugins-page-action-slot">
-              {route.tab !== 'skills' && route.tab !== 'mcp' ? action : null}
+              {route.tab === 'channels' && (
+                <IconButton
+                  name="refresh-cw"
+                  label={t('refresh')}
+                  data-testid="plugins-refresh"
+                  onClick={() => {
+                    void view?.refresh()
+                    channelsChanged()
+                    channelsAvailable.refresh()
+                  }}
+                />
+              )}
+              {route.tab === 'plugins' || route.tab === 'market' ? action : null}
             </div>
           }
         >
@@ -433,7 +464,7 @@ export function PluginsPage({ context }: { context: UiExtensionContext }) {
             label={t('tabs.aria')}
             activeKey={route.tab}
             onChange={changeTab}
-            items={PLUGIN_TABS.map((id) => ({
+            items={visibleTabs.map((id) => ({
               key: id,
               label:
                 id === 'review' ? (
@@ -466,6 +497,34 @@ export function PluginsPage({ context }: { context: UiExtensionContext }) {
               ),
             }))}
           />
+          {route.tab === 'channels' && !channelsAvailable.available && (
+            <div className="plugins-page-panel" data-testid="channels-install-guidance">
+              {channelsAvailable.loading ? (
+                <SettingsState tone="loading">{t('channels.loading')}</SettingsState>
+              ) : (
+                <EmptyState
+                  icon={<Icon name="puzzle" size={48} />}
+                  title={t('channels.empty.title')}
+                  description={t('channels.empty.description')}
+                  actions={
+                    <Button
+                      appearance="primary"
+                      data-testid="channels-browse-market"
+                      onClick={() => {
+                        if (view) {
+                          view.kind = 'channel'
+                          view.render()
+                        }
+                        openPlugins('market', undefined, { kind: 'channel' })
+                      }}
+                    >
+                      {t('channels.empty.cta')}
+                    </Button>
+                  }
+                />
+              )}
+            </div>
+          )}
         </HomePageFrame>
       }
     </>

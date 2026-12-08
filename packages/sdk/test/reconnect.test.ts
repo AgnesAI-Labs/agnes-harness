@@ -92,6 +92,28 @@ function client(f: ReturnType<typeof flakyEndpoint>, opts: Partial<CreateClientO
 }
 
 describe('reconnect', () => {
+  it('never replays scoped operations and permanently retires a receipt on a transport drop', async () => {
+    const f = flakyEndpoint({
+      initialize: stockInit,
+      '_agnes/v1/session.resumePermission': () => ({ receipt: '00000000-0000-4000-8000-000000000001' }),
+      '_agnes/v1/session.attach': () => ({ generation: 1, lastSeq: 0, resolvedProfileHash: null }),
+      'session/load': () => ({}),
+      'session/prompt': () => ({ stopReason: 'end_turn' }),
+    })
+    const c = client(f)
+    const scoped = await c.session.load('s', { permission: 'read-only' })
+    await expect(scoped.followUp('blocked')).rejects.toMatchObject({ code: -32006 })
+    const restored = new Promise<void>((resolve) => c.on('reconnected', () => resolve()))
+    f.drop()
+    await restored
+    await expect(scoped.prompt('stale')).rejects.toMatchObject({ code: -32006 })
+    expect(() => scoped.onPermissionRequest(async () => ({ verdict: 'rejected' }))).toThrow()
+    expect(scoped.client).toBeUndefined()
+    expect(await c.journal.pending('s')).toEqual([])
+    expect(f.calls.some((call) => call.method === '_agnes/v1/submit')).toBe(false)
+    const ordinary = await c.session.load('s')
+    await expect(ordinary.prompt('fresh')).resolves.toMatchObject({ reason: 'completed' })
+  })
   it('resends pending before re-attaching, from lastApplied verbatim, and emits reconnected', async () => {
     const attaches: unknown[] = []
     let submitCalls = 0
@@ -298,16 +320,36 @@ describe('reconnect', () => {
       }),
     )
     await flush()
-    f.notify(
-      notice({
-        phase: 'terminalQuiescence',
-        promptTurnId: '1',
-        turnEnd: { reason: 'completed' },
-        eventSequence: 9,
-      }),
-    )
-
-    expect(await result).toEqual({ stopReason: 'end_turn', reason: 'completed', lastSeq: 9 })
+    const raw = ev(9)
+    f.notify({
+      ...raw,
+      params: {
+        ...raw.params,
+        event: {
+          ...raw.params.event,
+          type: 'turn/end',
+          origin: 'system',
+          data: {
+            reason: 'aborted',
+            error: { code: 'TIMEOUT', message: 'deadline reached' },
+            lastAssistantSeq: null,
+          },
+        },
+        _meta: {
+          [META_KEY]: {
+            ...raw.params._meta[META_KEY],
+            phase: 'terminalQuiescence',
+            turnEnd: { reason: 'aborted' },
+          },
+        },
+      },
+    })
+    expect(await result).toMatchObject({
+      stopReason: 'cancelled',
+      reason: 'aborted',
+      lastSeq: 9,
+      error: { code: 'TIMEOUT' },
+    })
   })
 
   it('does not reconnect after a shutting_down notice, and reports closed once', async () => {
@@ -408,5 +450,80 @@ describe('reconnect', () => {
     await reconnected
     // Plain doubling would have slept 200ms second; the server's own number wins instead.
     expect(sleeps).toEqual([100, 250])
+  })
+})
+
+it('checks a recovered prompt against the second daemon capabilities', async () => {
+  const { rpcError } = await import('@agnes/protocol')
+  const { promptWithPolicy } = await import('../src/prompt-policy.js')
+  let inits = 0,
+    prompts = 0
+  const f = flakyEndpoint({
+    initialize: () => ({
+      ...stockInitResult,
+      agentCapabilities: { _meta: { [META_KEY]: { turnTimeLimit: true, hardTimeLimit: ++inits === 1 } } },
+    }),
+    'session/new': () => ({ sessionId: 's' }),
+    'session/load': () => ({}),
+    'session/prompt': () => {
+      if (++prompts === 1) throw rpcError('SESSION_NOT_FOUND', { sessionId: 's' })
+      return { stopReason: 'end_turn' }
+    },
+  })
+  const c = client(f),
+    s = await c.session.new({ cwd: '/w' })
+  const orig = c.restoreSession.bind(c)
+  c.restoreSession = async (...args) => {
+    const reconnected = new Promise((r) => c.on('reconnected', r))
+    f.drop()
+    await reconnected
+    return orig(...args)
+  }
+  const result = await promptWithPolicy(s, 'timed mock prompt', {
+    timeLimitMs: 500,
+    hardTimeLimit: true,
+  }).then(
+    (x) => x,
+    (e) => String(e),
+  )
+  expect(String(result)).toContain('hard turn deadlines')
+  expect(prompts).toBe(1)
+})
+it('preserves per-turn policies through a value-preserving prompt decorator', async () => {
+  const { promptWithPolicy } = await import('../src/prompt-policy.js')
+  const f = flakyEndpoint({
+    initialize: () => ({
+      ...stockInitResult,
+      agentCapabilities: {
+        _meta: { [META_KEY]: { turnTimeLimit: true, hardTimeLimit: true, unattendedRefusal: true } },
+      },
+    }),
+    'session/new': () => ({ sessionId: 's' }),
+    'session/prompt': () => ({ stopReason: 'end_turn' }),
+  })
+  const s = await client(f).session.new({ cwd: '/w' })
+  const decorated: Pick<typeof s, 'prompt'> = {
+    prompt: (input, opts) =>
+      s.prompt(input, {
+        ...opts,
+        ...(opts?.references ? { references: [...opts.references] } : { references: [] }),
+      }),
+  }
+  await promptWithPolicy(decorated, 'clocked mock prompt', {
+    hardTimeLimit: true,
+    timeLimitMs: 500,
+    unattendedApproval: 'refuse',
+    wrapUpOnMaxSteps: false,
+  })
+  const wire = f.calls.find((x) => x.method === 'session/prompt')?.params
+  expect(wire).toMatchObject({
+    _meta: {
+      [META_KEY]: {
+        hardTimeLimit: true,
+        unattendedApproval: 'refuse',
+        unattended: true,
+        wrapUpOnMaxSteps: false,
+      },
+    },
   })
 })

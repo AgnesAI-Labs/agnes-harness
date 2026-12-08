@@ -155,8 +155,8 @@ async function fixture(
 }
 
 describe('real provider wire compaction prefix', () => {
-  it.each([undefined, 'low'] as const)(
-    'preserves primary reasoning effort on the OpenAI wire unless compaction overrides it (%s)',
+  it.each([undefined, 'high'] as const)(
+    'uses the lowest supported reasoning effort for compaction on the OpenAI wire unless compaction overrides it (%s)',
     async (override) => {
       await fixture(
         'openai-completions',
@@ -177,7 +177,7 @@ describe('real provider wire compaction prefix', () => {
           await session.run({ until: 'turn-end', signal: new AbortController().signal })
           const summary = requests[2]
           if (!summary) throw new Error('missing summary request')
-          expect(summary.body).toMatchObject({ reasoning_effort: override ?? 'high' })
+          expect(summary.body).toMatchObject({ reasoning_effort: override ?? 'low' })
         },
         true,
       )

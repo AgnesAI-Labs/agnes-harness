@@ -1,3 +1,4 @@
+import type { ChildControlStore } from '@agnes/core-child-control/child/store'
 import { defaultIds } from '@agnes/core-common/ids'
 import { type PresetView, presetDefaults } from '@agnes/core-common/step/preset'
 import type { FsPolicy } from '@agnes/core-effects/effects/fs-guard'
@@ -6,14 +7,17 @@ import type { FsOps } from '@agnes/core-effects/effects/tool-context'
 import { SeamRuntime } from '@agnes/core-effects/effects/wrap'
 import { createWorkspaceInvocationPort } from '@agnes/core-effects/workspace/runtime'
 import { MemoryStorage } from '@agnes/core-ledger/log/memory-storage'
+import type { StorageAdapter } from '@agnes/core-ledger/log/storage'
 import { openTracked } from '@agnes/core-ledger/reduce/tracker'
 import type { ToolContext, ToolResult } from '@agnes/extension-api'
 import { defaultLoopFactory } from '@agnes/loop-default'
 import type { Provider } from '@agnes/protocol'
 import { Type } from '@sinclair/typebox'
 import { ToolRegistry } from '../../src/registry/tools.js'
+import type { EnqueueMsg } from '../../src/step/inbox.js'
 import { type SessionDeps, SessionImpl } from '../../src/step/session.js'
 import { fencedFs, testFsPolicy } from '../../testkit/fenced-fs.js'
+import { fakeProvider, textTurn, toolTurn } from './fake-provider.js'
 import { fakeSeams } from './fake-seams.js'
 import { opHistory } from './op-history.js'
 
@@ -142,12 +146,12 @@ export const immediateTimers = {
   clearTimeout: () => undefined,
 }
 
-export async function openSession(
+export async function openSession<S extends StorageAdapter & ChildControlStore = MemoryStorage>(
   over: Partial<SessionDeps> & {
     provider: Provider
     seams?: SeamImplementations
     preset?: PresetView
-    storage?: MemoryStorage
+    storage?: S
     key?: string
     writerRunId?: string
     clock?: () => number
@@ -214,4 +218,30 @@ export async function openSession(
   })
   await session.start()
   return { session, storage, log, tracker, ui, opCellsBefore: ops.before, opWrites: ops.writes }
+}
+
+/** Drive an entry point's real enqueue payload through the same tool gate a worker uses. */
+export async function probeUnattendedApproval(message: EnqueueMsg) {
+  const registry = new ToolRegistry()
+  registry.add(shellTool(), { source: 'test', trust: 'builtin' })
+  const clock = () => 1_757_203_200_000
+  const { session, log } = await openSession({
+    registry,
+    clock,
+    provider: fakeProvider([toolTurn('shell', {}), textTurn('finished')]),
+    seams: fakeSeams({
+      approval: {
+        ask: async () => ({ ticket: 'approval-1', expiresAt: new Date(clock() + 60_000).toISOString() }),
+      },
+    }),
+  })
+  try {
+    await session.enqueue('next-turn', message)
+    const { reason } = await session.run({ until: 'turn-end', signal: new AbortController().signal })
+    const [refusal] = await log.scan({ type: 'x/core/unattended-refused', limit: 1 })
+    const [tool] = await log.scan({ type: 'tool/result', limit: 1 })
+    return { reason, refused: Boolean(refusal), tool: tool?.data }
+  } finally {
+    await session.close()
+  }
 }

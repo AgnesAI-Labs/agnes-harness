@@ -1,6 +1,7 @@
 // Filesystem operations stay anchored to no-follow directory descriptors. Long operations run on
 // Node's worker pool; neither recursion nor enumeration blocks the daemon's event loop.
 #include <stdlib.h>
+#include <sys/file.h>
 
 typedef struct { char* name; mode_t mode; } canonical_entry;
 typedef struct {
@@ -9,19 +10,34 @@ typedef struct {
   struct stat meta; char* text; canonical_entry* entries; size_t count, capacity;
 } canonical_job;
 
-static napi_value canonical_open_for_write(napi_env env, napi_callback_info info, bool exclusive) {
+static napi_value canonical_admission_failure(napi_env env, int fd, int mode, const char* operation, int error) {
+  close(fd);
+  if (mode == 1) {
+    napi_throw_error(env, "FS_WRITE_OUTCOME_UNKNOWN", "exclusive creation succeeded before writable descriptor verification failed");
+    return NULL;
+  }
+  if (error == EWOULDBLOCK) {
+    napi_throw_error(env, "FS_STALE_VERSION", "file is being written");
+    return NULL;
+  }
+  return fail(env, operation, error);
+}
+
+static napi_value canonical_open_for_write(napi_env env, napi_callback_info info, int mode) {
   napi_value args[1], result; size_t count = 1; char path[4096];
   if (napi_get_cb_info(env, info, &count, args, NULL, NULL) != napi_ok || count != 1 ||
       !string_arg(env, args[0], path, sizeof(path))) return NULL;
-  int fd = canonical_file_flags(path, (exclusive ? O_RDWR : O_WRONLY) | O_CREAT | (exclusive ? O_EXCL : 0));
+  int fd = canonical_file_flags(path, (mode == 1 ? O_RDWR : O_WRONLY) | (mode == 2 ? 0 : O_CREAT) | (mode == 1 ? O_EXCL : 0));
   if (fd < 0) return fail(env, "open canonical writable file", errno);
   struct stat meta;
-  if (fstat(fd, &meta) != 0) { int error = errno; close(fd); return fail(env, "stat canonical writable file", error); }
-  if (!S_ISREG(meta.st_mode)) {
-    int error = S_ISDIR(meta.st_mode) ? EISDIR : EACCES; close(fd);
-    return fail(env, "regular writable file required", error);
-  }
-  if (napi_create_int32(env, fd, &result) != napi_ok) { close(fd); return NULL; }
+  if (fstat(fd, &meta) != 0)
+    return canonical_admission_failure(env, fd, mode, "stat canonical writable file", errno);
+  if (!S_ISREG(meta.st_mode))
+    return canonical_admission_failure(env, fd, mode, "regular writable file required", S_ISDIR(meta.st_mode) ? EISDIR : EACCES);
+  if (flock(fd, LOCK_EX | LOCK_NB) != 0)
+    return canonical_admission_failure(env, fd, mode, "lock canonical writable file", errno);
+  if (napi_create_int32(env, fd, &result) != napi_ok)
+    return canonical_admission_failure(env, fd, mode, "return canonical writable descriptor", EIO);
   return result;
 }
 
@@ -30,6 +46,10 @@ static napi_value open_canonical_writable_file(napi_env env, napi_callback_info 
 }
 static napi_value open_canonical_exclusive_file(napi_env env, napi_callback_info info) {
   return canonical_open_for_write(env, info, true);
+}
+
+static napi_value open_canonical_existing_file(napi_env env, napi_callback_info info) {
+  return canonical_open_for_write(env, info, 2);
 }
 
 static int canonical_mkdir(const char* path, mode_t mode) {

@@ -2,8 +2,9 @@ import { SHELL_SENTINEL, type ToolResult } from '@agnes/extension-api'
 import { defineTool } from '@agnes/plugin-runtime'
 import { type ShellJobs, standaloneShellJobs } from '../../../jobs/src/registry.js'
 import { runShellJob } from '../../../jobs/src/shell.js'
-import { failureCode, toolFailure } from '../guards/feedback.js'
-import { guardedCommandResult } from '../guards/output.js'
+import { failureCode, shellFailure } from '../guards/feedback.js'
+import { noteShellActivity } from '../guards/observed.js'
+import { guardedCommandResult, shellFields } from '../guards/output.js'
 import {
   commandNotes,
   DEADLINE_ADVICE,
@@ -60,14 +61,21 @@ export function createShellTool(jobs?: ShellJobs, observationMs?: number) {
       if (ctx.platform.shell === 'powershell' && (args.shell === undefined || args.shell === 'pwsh')) {
         const path = powerShellAttachmentPath(args.command)
         if (path)
-          return toolFailure(
+          return shellFailure(
             ctx,
             'SHELL_ATTACHMENT_REFERENCE',
             `Use read with path ${JSON.stringify(path)} and page with offset and limit. For PowerShell processing, use read with the same path and save_to set to a new workspace file, then pass the saved path to Get-Content.`,
           )
       }
+      const reviewedCwd =
+        args.persistent || args.sessionId ? undefined : await ctx.fs.resolveResource?.(args.cwd ?? ctx.cwd)
       if (jobs && (ctx.platform.shell === 'posix' || ctx.sandbox.openProcess)) {
-        const result = await runShellJob(jobs, args, ctx, observationMs)
+        const result = await runShellJob(
+          jobs,
+          reviewedCwd ? { ...args, cwd: reviewedCwd } : args,
+          ctx,
+          observationMs,
+        )
         const details = result.details
         const unavailable =
           details &&
@@ -76,18 +84,13 @@ export function createShellTool(jobs?: ShellJobs, observationMs?: number) {
           details.code === 'SHELL_JOB_BACKEND_UNAVAILABLE'
         if (args.background || args.persistent || args.sessionId || !unavailable) return result
       }
-      const cwd = args.cwd ?? ctx.cwd
+      const cwd = reviewedCwd ?? args.cwd ?? ctx.cwd
       if (args.background)
-        return {
-          content: [
-            {
-              type: 'text',
-              text: 'background execution is unavailable here; configure the session jobs extension or run the command in the foreground',
-            },
-          ],
-          isError: true,
-          details: { code: 'SHELL_BACKGROUND_UNAVAILABLE' },
-        }
+        return shellFailure(
+          ctx,
+          'SHELL_BACKGROUND_UNAVAILABLE',
+          'background execution is unavailable here; configure the session jobs extension or run the command in the foreground',
+        )
       // The call runs for the preset default unless the caller asks for time, and a caller may ask for
       // up to the call's limit (`ctx.timeoutMs`, which the deployment sets for this tool); a request
       // beyond it is capped, never refused. There is no background mode to fall back on, so this is
@@ -116,12 +119,13 @@ export function createShellTool(jobs?: ShellJobs, observationMs?: number) {
         const setup = await shellSetupFailure(ctx, e)
         if (setup) return setup
         const code = failureCode(e, 'SHELL_START_FAILED')
-        return toolFailure(
+        return shellFailure(
           ctx,
           code,
           `command could not be started (${code}); check the selected interpreter and cwd with available file tools; choose an allowed command or ask the user to adjust access.`,
         )
       }
+      noteShellActivity(ctx.session.key)
       const parts: string[] = shellGuidance(ctx, args.command, r.stoppedProcesses)
       if (r.stdout) parts.push(r.stdout.replace(/\n$/, ''))
       if (r.stderr) parts.push(`[stderr]\n${r.stderr.replace(/\n$/, '')}`)
@@ -129,6 +133,7 @@ export function createShellTool(jobs?: ShellJobs, observationMs?: number) {
       // An executor that reports nothing (a third-party seam) still has the kernel's cut-off behind it,
       // so only then is a killed-looking result that took the whole limit read as the timeout it was.
       const timedOut = r.timedOut ?? (r.code < 0 && Date.now() - startedAt >= timeoutMs)
+      const fields = shellFields(ctx, r, r.code, timedOut)
       if (timedOut) {
         // Last line on purpose, and no exit line: the code of a killed command says nothing, and the UI
         // reads an `[exit N]` line only when it ends the text.
@@ -138,9 +143,11 @@ export function createShellTool(jobs?: ShellJobs, observationMs?: number) {
             `[${deadlineStop(ctx, timeoutMs)}. The command and the processes in its process group were killed; the output above is what was captured, and the command may have taken partial effect. ${DEADLINE_ADVICE}]`,
           )
           return {
-            ...(await guardedCommandResult(ctx, parts.join('\n'))),
+            ...(await guardedCommandResult(ctx, parts.join('\n'), r.stderr, {
+              ...fields,
+              code: 'SHELL_TURN_DEADLINE',
+            })),
             isError: true,
-            details: { code: 'SHELL_TURN_DEADLINE' },
           }
         }
         parts.push(timeoutGuidance(ctx, args.command, cwd, !r.stdout && !r.stderr))
@@ -148,9 +155,11 @@ export function createShellTool(jobs?: ShellJobs, observationMs?: number) {
           `[timed out after ${timeoutMs}ms${requested !== undefined && requested > timeoutMs ? ` (requested ${requested}ms, capped)` : ''}: the command and the processes in its process group were killed; the output above is what was captured, and the command may have taken partial effect. Check the current state before retrying, and split the work into shorter steps or ask for a longer timeoutMs (capped by the deployment).]`,
         )
         return {
-          ...(await guardedCommandResult(ctx, parts.join('\n'))),
+          ...(await guardedCommandResult(ctx, parts.join('\n'), r.stderr, {
+            ...fields,
+            code: 'SHELL_TIMEOUT',
+          })),
           isError: true,
-          details: { code: 'SHELL_TIMEOUT' },
         }
       }
       if (r.code !== 0)
@@ -158,10 +167,15 @@ export function createShellTool(jobs?: ShellJobs, observationMs?: number) {
           'Command failed; inspect the output and current state, correct the command/arguments, then retry.',
         )
       parts.push(`[exit ${r.code}]${r.truncated ? ' [output truncated by sandbox]' : ''}`)
-      const out = await guardedCommandResult(ctx, parts.join('\n'))
+      const out = await guardedCommandResult(ctx, parts.join('\n'), r.stderr)
       // Strictly zero, not "not positive": a process killed by a signal is reported with a negative
       // code, and `> 0` would call that a success.
-      return r.code === 0 ? out : { ...out, isError: true, details: { code: 'SHELL_EXIT', exitCode: r.code } }
+      const details = {
+        ...(out.structured as object),
+        ...fields,
+        ...(r.code !== 0 ? { code: 'SHELL_EXIT' } : {}),
+      }
+      return { ...out, ...(r.code !== 0 ? { isError: true } : {}), structured: details, details }
     },
   })
 }

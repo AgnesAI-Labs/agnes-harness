@@ -44,3 +44,45 @@ it('travels on the presentation and satisfies the public schema', () => {
   expect(presentation.includes).toEqual({ provides: ['tool', 'bundle'], counts: { bundles: 1 } })
   expect(validatePackageAdminData('PackagePresentation', presentation).ok).toBe(true)
 })
+
+it('infers channel provide from profile-scoped channel managedServices and validates explicit channel provide', () => {
+  const managedChannel = (id: string, scope: 'profile' | 'installation') => ({
+    id,
+    scope,
+    artifact: { kind: 'in-process' as const },
+    listeners: [],
+    requires: [],
+    healthPath: '/health',
+    apiVersion: '1.0.0',
+    startupTimeoutMs: 1000,
+    shutdownTimeoutMs: 1000,
+  })
+  // Legacy channel plugin declaring only service + managedServices(id='channel', scope='profile').
+  expect(
+    summarizePackageIncludes({
+      provides: ['service'],
+      plugins: [plugin({ managedServices: [managedChannel('channel', 'profile')] })],
+    }),
+  ).toEqual({ provides: ['service', 'channel'], counts: {} })
+
+  // Explicit provides: ['channel'] with managedServices is deduplicated.
+  const explicit = presentPluginRows([plugin({ managedServices: [managedChannel('channel', 'profile')] })], {
+    packageId: 'acme/channel',
+    bundles: undefined,
+    provides: ['channel'],
+  })
+  expect(explicit.includes).toEqual({ provides: ['channel'], counts: {} })
+  expect(validatePackageAdminData('PackagePresentation', explicit).ok).toBe(true)
+
+  // Non-channel or non-profile-scoped managed services do not infer channel.
+  expect(
+    summarizePackageIncludes({
+      provides: ['service'],
+      plugins: [
+        plugin({
+          managedServices: [managedChannel('browser', 'profile'), managedChannel('channel', 'installation')],
+        }),
+      ],
+    }),
+  ).toEqual({ provides: ['service'], counts: {} })
+})

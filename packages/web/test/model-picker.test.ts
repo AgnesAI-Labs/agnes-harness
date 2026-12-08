@@ -873,6 +873,21 @@ it('keeps contributed catalogs isolated and preserves capabilities without addin
     { ...currentModel, label: 'Cloud models' },
     { route: 'another-cloud', id: currentModel.id },
   ])
+  const fresh = contributedModelCatalog()
+  fresh.set([
+    { ...currentModel, authority: 'backend' },
+    { route: 'cloud', id: 'standalone', authority: 'cloud' },
+  ])
+  expect(fresh.visible([]).map((m) => m.id)).toEqual(['standalone'])
+  const scoped = contributedModelCatalog(undefined, 'synthetic-profile')
+  scoped.set([{ ...currentModel, input: ['text', 'image'] }])
+  expect(scoped.visible([{ ...currentModel, input: ['text'] }])[0]?.input).toEqual(['text'])
+  const reopened = contributedModelCatalog(undefined, 'synthetic-profile')
+  reopened.set([currentModel, { route: 'independent', id: 'external' }])
+  expect(reopened.visible([])).toEqual([{ route: 'independent', id: 'external' }])
+  const withdrawn = cloud.visible([])
+  expect(withdrawn).toEqual([{ route: 'another-cloud', id: currentModel.id }])
+  expect(cloud.available(withdrawn, currentModel)).toBe(false)
   expect(native[0]).toEqual(currentModel)
   const selected = visible[0]
   if (!selected?.contextWindow) throw new Error('backend capacity was lost')
@@ -887,4 +902,21 @@ it('keeps contributed catalogs isolated and preserves capabilities without addin
   await enter('context')
   choose('session-model-budget', '中等')
   await vi.waitFor(() => expect(onSettingsChange).toHaveBeenCalledWith({ contextWindow: 64000 }))
+})
+
+it('shares backend withdrawals across concurrent tabs and a later reopened picker', () => {
+  const open = () => contributedModelCatalog(undefined, 'round2-tab-test')
+  const a = open(),
+    b = open()
+  const cloud = { id: 'independent', route: 'cloud', authority: 'cloud' as const }
+  for (const tab of [a, b]) {
+    tab.set([currentModel, cloud])
+    tab.visible([])
+  }
+  a.visible([currentModel])
+  expect(a.visible([])).toEqual([cloud])
+  expect(b.visible([])).toEqual([cloud])
+  const c = open()
+  c.set([currentModel, cloud])
+  expect(c.visible([])).toEqual([cloud])
 })

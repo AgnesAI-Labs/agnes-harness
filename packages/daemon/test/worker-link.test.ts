@@ -1,3 +1,4 @@
+import type { ChildProcess } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import type { Socket } from 'node:net'
 import { type PermissionContext, permissionEffectAdmission, rpcError } from '@agnes/protocol'
@@ -5,6 +6,7 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { SharedSessionChannel } from '../../worker-runtime/src/shared-session-channel.js'
 import { encodeFrame } from '../src/supervisor/framing.js'
 import { WorkerLink } from '../src/supervisor/worker-link.js'
+import { closeUnpublishedSession, fenceWorker } from '../src/supervisor/worker-process-exit.js'
 
 class FakeSocket extends EventEmitter {
   readonly writes: Buffer[] = []
@@ -621,4 +623,75 @@ it('fences old epochs before replying to revocation, and cannot revive them on r
   socket.emit('close')
   expect(() => reopened.assertActive()).toThrow('revoked')
   expect(() => sibling.assertActive()).toThrow('revoked')
+})
+
+it('bounds scoped close and waits for confirmed process fencing before resolving all callers', async () => {
+  vi.useFakeTimers()
+  const { link, socket } = setup()
+  let fenced!: () => void
+  const exit = new Promise<void>((resolve) => {
+    fenced = resolve
+  })
+  const fence = vi.fn(() => exit)
+  const channel = link.session(
+    'scoped',
+    { binding: {} as never, resumePermission: 'receipt' },
+    undefined,
+    undefined,
+    undefined,
+    fence,
+  )
+  const open = JSON.parse(socket.writes.at(-1)!.toString())
+  socket.emit(
+    'data',
+    encodeFrame({ kind: 'reply', sessionKey: 'scoped', requestId: open.requestId, result: {} }),
+  )
+  await channel.hello
+  let closed = false
+  const joined = Promise.all([channel.closeSession(), channel.closeSession()]).then(() => {
+    closed = true
+  })
+  await vi.advanceTimersByTimeAsync(5001)
+  expect(fence).toHaveBeenCalledTimes(1)
+  expect(closed).toBe(false)
+  fenced()
+  await joined
+  expect(closed).toBe(true)
+  link.close('test complete')
+  vi.useRealTimers()
+})
+
+it('keeps a failed admission fenced until an unconfirmed process actually exits', async () => {
+  vi.useFakeTimers()
+  try {
+    const processGeneration = Object.assign(new EventEmitter(), {
+      exitCode: null,
+      signalCode: null,
+      kill: vi.fn(() => true),
+    })
+    const child = processGeneration as unknown as ChildProcess
+    const fence = fenceWorker({ close() {} }, child)
+    const refusal = expect(fence()).rejects.toThrow('has not exited')
+    await vi.advanceTimersByTimeAsync(5000)
+    await refusal
+    let released = false
+    const close = closeUnpublishedSession(
+      {
+        closeSession: async () => {
+          throw new Error('unconfirmed')
+        },
+      },
+      child,
+    ).then(() => {
+      released = true
+    })
+    await vi.advanceTimersByTimeAsync(1001)
+    expect(released).toBe(false)
+    expect(processGeneration.kill).toHaveBeenCalledWith('SIGKILL')
+    processGeneration.emit('exit')
+    await close
+    expect(released).toBe(true)
+  } finally {
+    vi.useRealTimers()
+  }
 })
