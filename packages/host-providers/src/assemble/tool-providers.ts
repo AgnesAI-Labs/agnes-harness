@@ -1,5 +1,5 @@
 import { type Context, Service } from '@agnes/cordis'
-import { defaultToolRuntimeProvider, LoopEventRegistry } from '@agnes/core'
+import { type CoreLoopEventRegistry, defaultToolRuntimeProvider, LoopEventRegistry } from '@agnes/core'
 import type {
   LoopEventContext,
   LoopEventHandler,
@@ -22,7 +22,7 @@ import type { RowOriginLookup } from '@agnes/plugin-runtime/host'
 
 declare module '@agnes/cordis' {
   interface Context {
-    loopEvents: LoopEventRegistryPort
+    loopEvents: CoreLoopEventRegistry
   }
 }
 

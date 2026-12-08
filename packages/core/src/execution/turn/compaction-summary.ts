@@ -374,8 +374,8 @@ export async function summaryRequest(
     if (issued.minimumId !== first) await measureMinimum(s, issued, first)
     const languageInstruction =
       issued.plan.language === 'zh'
-        ? `仅写中文纯文本，标题用中文。进展、已被覆盖的旧决策及覆盖它的新决定、待证假设与缺口。事实后标 [编号]。执行状态未知或尚未结算时禁止重做，不得声称已完成。正文限 ${issued.modelRoom} 个 UTF-8 字节。`
-        : `Write plain English text with local source markers [n] after facts. Include progress, superseded decisions and their replacements, unverified assumptions and gaps. Never repeat pending or unknown effects or report them as complete. Visible text budget: ${issued.modelRoom} UTF-8 bytes.`
+        ? `仅写中文纯文本，标题用中文。进展、已被覆盖的旧决策及覆盖它的新决定、待证假设与缺口。事实后标 [编号]。执行状态未知或尚未结算时禁止重做，不得声称已完成。正文限 ${issued.plan.maxSummaryTokens} 个输出 token。`
+        : `Write plain English text with local source markers [n] after facts. Include progress, superseded decisions and their replacements, unverified assumptions and gaps. Never repeat pending or unknown effects or report them as complete. Visible text budget: ${issued.plan.maxSummaryTokens} output tokens.`
     derived = derive([taskInstruction, languageInstruction, ...labels].join('\n'))
   }
   derived = applyBeforeRequestPatches(derived, [
@@ -389,6 +389,7 @@ export async function summaryRequest(
   if (issued) {
     inputTokens = await admitSummaryWire(s, issued, wire)
     issued.requestHash = wire.derivedHash
+    if (issued.plan.mode === 'async') issued.segmentWire = structuredClone(wire)
   } else bindWire(wire, history)
   return { derived, wire, inputTokens }
 }
@@ -409,14 +410,18 @@ export async function admitSummaryWire(
     wire.contractId !== contract.contract_id ||
     wire.sessionKey !== s.key ||
     !cap ||
-    cap < Buffer.byteLength((issued.plan.language === 'zh' ? '述' : 'A') + '[' + issued.minimumId + ']')
+    !issued.minimumOutput ||
+    cap < issued.minimumOutput.tokens
   )
     throw new CoreError('E_BUDGET', 'final summary wire does not match the admitted route or output bound')
   const stamp = calibrationRouteFingerprint(s, wire)
+  if (stamp !== issued.minimumOutput.routeFingerprint)
+    throw new CoreError('E_BUDGET', 'summary route changed before admission')
   const check = () => {
     checkProjectionHooks(s)
     s.contextWriter.assertCurrent(issued.plan.ticket)
     const primary = issued.p.primary
+    primary?.checkContext()
     if (
       stamp !== calibrationRouteFingerprint(s, wire) ||
       (primary && primary.routeStamp !== calibrationRouteFingerprint(s, primary.input.model))
@@ -434,7 +439,9 @@ export async function admitSummaryWire(
     record?.contextWindow ?? Infinity,
     contextWindowFor(s, target.route, target.model, 'compaction'),
   )
-  const { tokens } = await countStructuredWire(s, issued.p, wire, check)
+  const { tokens, modelSnapshot } = await countStructuredWire(s, issued.p, wire, check)
+  if (modelSnapshot !== issued.minimumOutput.modelSnapshot)
+    throw new CoreError('E_BUDGET', 'summary output and physical input count use different model snapshots')
   check()
   if (tokens + cap > window || cap > (record?.maxTokens ?? Infinity))
     throw new CoreError(

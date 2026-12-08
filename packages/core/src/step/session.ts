@@ -73,7 +73,6 @@ import type {
   Logger,
   LoopContext,
   LoopDriver,
-  LoopEventRegistryPort,
   LoopFactory,
   LoopSelection,
   LoopStepOutcome,
@@ -128,7 +127,7 @@ import type { CoreDiagName, SessionOptions } from '../kernel.js'
 import { Listeners } from '../listeners.js'
 import { LoopChildren } from '../loop/children.js'
 import { SessionControls } from '../loop/controls.js'
-import { LoopEventRegistry } from '../loop/events.js'
+import { type CoreLoopEventRegistry, LoopEventRegistry } from '../loop/events.js'
 import { drivenOutcome, isAdmissionEnding, publicOutcome, shouldStopLoop } from '../loop/outcome.js'
 import { createLoopContext, disposeLoopContext } from '../loop/ports.js'
 import { settleSideCalls } from '../loop/side-call-receipts.js'
@@ -359,6 +358,7 @@ export type HookPort = {
   refreshContext?(
     sections: PromptSection[],
   ): Promise<{ sections: PromptSection[]; additionalContext: string; untrustedContext: string }>
+  freezeContext?(): { context: HookPort['context']; check(): void }
   /** Whether a projection can use the unchanged request without dispatching a hook. */
   hasRequestTransform?(): boolean
   beforeRequest(out: DeriveOutput, slot: string, attempt: number): Promise<DeriveOutput>
@@ -449,7 +449,7 @@ export interface SessionDeps
   loopChildren?: import('@agnes/extension-api').ChildAgentSessionService
   toolRuntimes?: ToolRuntimeRegistryPort
   toolPolicies?: ToolPolicyRegistryPort
-  loopEvents?: LoopEventRegistryPort
+  loopEvents?: CoreLoopEventRegistry
   log: SessionLogImpl
   tracker: StateTracker
   surface: SurfaceCache
@@ -1014,7 +1014,7 @@ export class SessionImpl {
   }
 
   readonly inferenceFailureSettlements = new Map<string, InferenceFailureSettlement>()
-  readonly loopEvents: LoopEventRegistryPort
+  readonly loopEvents: CoreLoopEventRegistry
   private readonly toolRuntimes: ToolRuntimeRegistryPort
   private readonly toolPolicies: ToolPolicyRegistryPort
   private readonly runtimeInstances: Array<{

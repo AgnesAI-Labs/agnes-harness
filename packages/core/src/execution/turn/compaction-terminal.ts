@@ -7,6 +7,7 @@ import {
   type SideCallEffectBinding,
 } from '../../orchestrator/side-call-effect-port.js'
 import type { SessionImpl } from '../../step/session.js'
+import { matchesPhysical, type PhysicalAdmission } from './compaction-admission.js'
 
 // #05 reconciles raw usage after disposition. Its executor persists the accepted physical
 // terminal and actual text before returning, so obtain that terminal through the owning reader.
@@ -15,7 +16,7 @@ export async function confirmedSideCall(
   plan: FrozenPlan,
   texts: readonly string[],
   ids: readonly string[],
-  admitted: ReadonlySet<string>,
+  admission: PhysicalAdmission,
 ) {
   if (texts.length !== 1 || ids.length !== 1) throw new CoreError('E_ENVELOPE', 'terminal-rejected')
   const invocation = namespacedInvocationId('core:compaction', ticketId(plan.ticket) + ':0')
@@ -40,7 +41,7 @@ export async function confirmedSideCall(
     intents.length !== 1 ||
     !binding ||
     binding.auditBindingHash !== receipt.requestHash ||
-    !admitted.has(binding.requestDerivedHash) ||
+    !matchesPhysical(admission, plan, binding.requestDerivedHash, ids[0]!) ||
     binding.compaction?.logicalId !== plan.ticket.logicalId ||
     binding.compaction.segment !== 0
   )

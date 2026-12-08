@@ -6,7 +6,7 @@ import type { CompactionModelPort, CompactionOutput } from '@agnes/extension-api
 import { childReceiptNarrative } from '../../child/receipts.js'
 import { HookBlockedError } from '../../hooks/block.js'
 import { sanitize, wrapUntrusted } from '../../request/derive.js'
-import { expectProjectedPrimary } from '../../request/projected-primary.js'
+import { requirePrimaryRecount } from '../../request/projected-primary.js'
 import { quoteBudget } from '../../step/calibrate.js'
 import { CompactionRunner } from '../../step/compaction-runner.js'
 import type { SessionImpl, StepOutcome } from '../../step/session.js'
@@ -31,7 +31,7 @@ import {
   fixedPrefixTokens,
   lastCacheHint,
 } from './gate.js'
-import { estimateTokens, resolveModel, surfaceToolCalls } from './inference.js'
+import { ensureRuntimePreload, estimateTokens, resolveModel, surfaceToolCalls } from './inference.js'
 import {
   budgetPlanning,
   type Issued,
@@ -161,6 +161,7 @@ export async function runCompaction(s: SessionImpl, signal = s.ac.signal): Promi
   try {
     // Even an empty plan must check the fixed prompt cost before quoting a budget exception.
     // When a primary request already ran, this just returns its saved prefix.
+    if (planning) await ensureRuntimePreload(s, op.meta.triggerSeq)
     currentPrefix = await primaryPrefix(s, !!planning)
   } catch (error) {
     if (planning && error instanceof CoreError && error.code === 'E_BUDGET')
@@ -327,7 +328,7 @@ async function checkThreshold(
   try {
     const reading = await primaryProjection(s, planning, planning.surface)
     if (reading.tokens <= reading.room) {
-      expectProjectedPrimary(s, reading.stamp)
+      requirePrimaryRecount(s)
       await s.transition(
         [],
         currentCompaction(s, op, phase.resumeAfter as OpStatePhase, planning.stamps.abortRevision),
@@ -602,7 +603,6 @@ async function selectStructuredPlan(s: SessionImpl, p: Planning, initial: Attemp
   }
   const shorter = (i: number) => {
     const keep = p.surface[i + 1]!
-    if (keep.kind !== 'user' && keep.kind !== 'assistant') return
     const { turnPrefixRange: _split, ...original } = initial.plan
     const plan: CompactionPlan = {
       ...original,
@@ -616,27 +616,28 @@ async function selectStructuredPlan(s: SessionImpl, p: Planning, initial: Attemp
       if (!(error instanceof CoreError && error.code === 'E_SURFACE_RANGE')) throw error
     }
   }
-  // Reserve probes for the shortest legal range and the first whole exchange.
-  // The source builder names the first overflowing physical descriptor or protected quote.
-  const short = new Map<number, Attempt>()
+  const cuts = []
   for (let i = from; i <= upper; i++) {
-    const candidate = shorter(i)
-    if (!candidate) continue
-    if (!short.size || p.surface[i + 1]?.kind === 'user') short.set(i, candidate)
-    if (p.surface[i + 1]?.kind === 'user') break
+    const kept = p.surface[i + 1]?.kind
+    if (kept === 'user' || kept === 'assistant') cuts.push(i)
   }
-  const candidates = new Map<number, Attempt>()
-  for (let i = upper; i >= from && candidates.size < 31 - short.size; i--) {
-    if (short.has(i)) continue
-    const candidate = shorter(i)
-    if (candidate) candidates.set(i, candidate)
-  }
-  for (const attempt of [...candidates.values(), ...short.values()]) {
-    try {
-      return await prepare(attempt)
-    } catch (error) {
-      if (!expected(error)) throw error
+  if (!cuts.length) throw failure
+  const intervals: [number, number][] = [[0, cuts.length - 1]]
+  for (let probes = 1; intervals.length && probes < 32; probes++) {
+    const [lo, hi] = intervals.shift()!
+    const mid = Math.floor((lo + hi) / 2)
+    const attempt = shorter(cuts[mid]!)
+    let direction: string | undefined
+    if (attempt) {
+      try {
+        return await prepare(attempt)
+      } catch (error) {
+        if (!expected(error)) throw error
+        direction = (error.detail as { cut?: string } | undefined)?.cut
+      }
     }
+    if (lo < mid && direction !== 'longer') intervals.push([lo, mid - 1])
+    if (mid < hi && direction !== 'shorter') intervals.push([mid + 1, hi])
   }
   throw failure
 }

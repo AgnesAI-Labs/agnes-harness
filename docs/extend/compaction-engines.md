@@ -33,9 +33,11 @@ For your own summary policy, call `model.summarize({ range, system, instruction,
 
 ## Structured summaries
 
-For sessions using structured compaction, Core compares the full original and candidate primary requests using counts from the same `modelSnapshot`. A route that supplies token counts must identify that snapshot for Core to establish savings. Core measures the rendered summary, including protected quotes, envelopes and visible citations, using a conservative UTF-8 byte bound. It also checks the summary route’s input count and output reserve before dispatch.
+Core compares complete primary requests before and after replacement on the same `modelSnapshot`. For an authorized count probe containing one assistant message, the route can return `CountResult.contentTokens`. Its `input` count measures the rendered message blocks with the route’s normalization and block boundaries. Its `output` count measures the text as generated output. Core uses the primary route for protected quotes, envelopes, coverage and visible references. It uses the compaction route for the shortest acceptable cited answer and the proposed answer. A missing scoped count or snapshot keeps the original range.
 
-A primary request with an effectful request hook can require foreground assembly. In that case Core keeps the original history. For later compactions, Core expands earlier replacements to verified physical sources. An empty tool receipt that cannot supply an evidence span also keeps its range on the surface.
+The foreground loads matching skills once per turn. Projection and inference reuse the skill result and resolved discovery contributions. Effectful request hooks or uncommitted untrusted context require foreground assembly. A background physical permit covers the final side-call request and the current authorized tail, tools and window. The replacement companion records the primary projection, and the first primary transport requires a count of its final request, including any tree-budget output adjustment, even after reopening the session.
+
+Later compactions expand verified replacement edges back to their physical sources. A tool receipt without a bindable evidence span keeps its range on the surface.
 
 ## Select an engine
 

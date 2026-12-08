@@ -1,4 +1,5 @@
 import type { StructuredSummaryV1 } from '@agnes/core-common/context-pipeline'
+import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
 import { type OpStatePhase, withPhase } from '@agnes/core-common/step/op-state'
 import { CoreError } from '@agnes/core-common/types'
 import type { SurfaceNode } from '@agnes/core-ledger/project/surface'
@@ -15,7 +16,7 @@ import {
 } from '../../request/derive.js'
 import { experienceNotes, experienceStamp, messageText, stampChanged } from '../../request/experience.js'
 import { promptLanguage } from '../../request/note-language.js'
-import { projectionStamp } from '../../request/projected-primary.js'
+import { projectionStamp, projectionSurfaceStamp } from '../../request/projected-primary.js'
 import { structuredBlocks } from '../../request/structured-history.js'
 import { toProviderRequest } from '../../request/to-provider.js'
 import { applyBeforeRequestPatches } from '../../request/transforms.js'
@@ -27,7 +28,7 @@ import {
 import { resolvedModelRecord } from '../../step/model-tools.js'
 import { identityContext, identityRequest, type SessionImpl } from '../../step/session.js'
 import { restoreToolArgumentRecovery, toolArgumentsDisabled } from '../../step/tool-argument-recovery.js'
-import { assembleRequestPrefix } from './inference.js'
+import { assembleRequestPrefix, resolveModel } from './inference.js'
 import { surfaceProducers } from './message-producers.js'
 import { progressCheckNote } from './progress-check.js'
 import { freezeRequestMedia, freezeRequestModel } from './request-freeze.js'
@@ -89,6 +90,7 @@ export async function countStructuredWire(
  * deriveRequest runs note deduplication and tool pairing anew for each candidate surface. */
 export type PrimarySnapshot = {
   input: DeriveInput
+  checkContext(): void
   routeStamp: string
   hydrated: Map<number, SurfaceNode>
   output: number | undefined
@@ -126,8 +128,15 @@ export function inferenceAssembly(s: SessionImpl, surface: readonly SurfaceNode[
     ),
   )
   const view = readOnlyAssembly(s)
+  const hooks = s.hooks
+  const frozen = hooks.freezeContext?.()
+  if (!frozen && hooks.context !== identityContext) return budgetError('cannot freeze primary hook context')
+  const checkContext = () => {
+    if (s.hooks !== hooks) return budgetError('primary hooks changed')
+    frozen?.check()
+  }
   Object.defineProperties(view, {
-    hooks: { value: { context: identityContext } },
+    hooks: { value: { context: frozen?.context ?? identityContext, refreshContext: frozen?.context } },
     op: { value: () => state },
     surface: { value: () => surface },
   })
@@ -155,7 +164,11 @@ export function inferenceAssembly(s: SessionImpl, surface: readonly SurfaceNode[
     },
     set: () => budgetError('operation contribution requires a session write'),
   })
-  return { view, ctx: { ...ctx, preset: structuredClone(ctx.preset), state, session: snapshot } }
+  return {
+    view,
+    checkContext,
+    ctx: { ...ctx, preset: structuredClone(ctx.preset), state, session: snapshot },
+  }
 }
 
 export async function freezePrimary(
@@ -168,7 +181,7 @@ export async function freezePrimary(
   if (!t || !op) return budgetError('cannot freeze an effectful primary assembly')
   await restoreToolDisclosure(s)
   await restoreToolArgumentRecovery(s)
-  const { view, ctx } = inferenceAssembly(s, candidate)
+  const { view, ctx, checkContext } = inferenceAssembly(s, candidate)
   const thinking = s.preset.model.thinking.primary
   const model = { ...ctx.model, ...(thinking === undefined ? {} : { thinking }) }
   const routeStamp = calibrationRouteFingerprint(s, model)
@@ -252,6 +265,7 @@ export async function freezePrimary(
   }
   return {
     input,
+    checkContext,
     routeStamp,
     experience,
     hydrated: new Map(surface.map((n) => [n.seq, n])),
@@ -329,6 +343,7 @@ export async function primaryProjection(
   if (!output) return budgetError('route has no effective primary output bound')
   const check = () => {
     checkProjectionHooks(s)
+    frozen.checkContext()
     if (calibrationRouteFingerprint(s, wire) !== frozen.routeStamp)
       return budgetError('primary route changed during projection')
     p.history.check()
@@ -340,17 +355,52 @@ export async function primaryProjection(
     tokens,
     modelSnapshot,
     stamp: projectionStamp(wire),
+    surfaceStamp: projectionSurfaceStamp(nodes, Number.MAX_SAFE_INTEGER),
+    output,
+    routeFingerprint: frozen.routeStamp,
     check,
     hash: calibrationFingerprint(s, wire),
     room: p.room - Math.max(0, output - p.budget!.reserve),
   }
 }
 
+// Only provider.count sees this authorized text-only probe. Framing for the whole request
+// stays in count.tokens; the separately attested block count uses the selected route's tokenizer.
+export async function countContent(
+  s: SessionImpl,
+  p: Planning,
+  slot: 'primary' | 'compaction',
+  content: { type: 'text'; text: string }[],
+) {
+  const target = resolveModel(s, slot)
+  const body = {
+    kind: slot === 'primary' ? ('inference' as const) : ('summary' as const),
+    slot,
+    ...target,
+    sessionKey: s.key,
+    contractId: (s.d.contractForModel?.(target) ?? s.d.contract).contract_id,
+    system: '',
+    tools: [],
+    messages: [{ role: 'assistant' as const, content }],
+  }
+  const wire = { ...body, derivedHash: sha256Hex(canonicalJson(body)) }
+  const reading = await countStructuredWire(s, p, wire, undefined, 'baseline')
+  const tokens = reading.contentTokens?.[slot === 'primary' ? 'input' : 'output']
+  if (!reading.modelSnapshot || tokens === undefined || !Number.isSafeInteger(tokens) || tokens < 1)
+    return budgetError('route has no attested text content count')
+  return {
+    tokens,
+    modelSnapshot: reading.modelSnapshot,
+    routeFingerprint: calibrationRouteFingerprint(s, wire),
+  }
+}
+
 export async function measureProjection(s: SessionImpl, issued: Issued, summary: StructuredSummaryV1) {
   const { p, selected } = issued
   const content = structuredBlocks(p.history, p.stamps.baseUpto, summary, s.turn!.nonce)
-  const visible = content.reduce((n, b) => n + Buffer.byteLength(b.text), 0)
-  if (visible > issued.visible) return budgetError('visible summary budget exceeded')
+  const visible = await countContent(s, p, 'primary', content)
+  if (visible.tokens > issued.visible)
+    throw new CoreError('E_BUDGET', 'visible summary budget exceeded', { cut: 'shorter' })
   const before = await primaryProjection(s, p, p.surface, undefined, 'baseline')
   const start = p.surface.findIndex((n) => selected.has(n.seq))
   const first = p.surface[start]!
@@ -383,8 +433,13 @@ export async function measureProjection(s: SessionImpl, issued: Issued, summary:
     summary,
   )
   if (after.tokens > after.room) return budgetError('primary budget exceeded')
-  if (!before.modelSnapshot || before.modelSnapshot !== after.modelSnapshot)
+  if (visible.modelSnapshot !== before.modelSnapshot || before.modelSnapshot !== after.modelSnapshot)
     return budgetError('primary token counts lack a common model snapshot')
-  if (after.tokens >= before.tokens) return budgetError('replacement saves no primary tokens')
-  return { ...after, before: before.tokens, visibleTokens: visible }
+  if (after.tokens >= before.tokens)
+    throw new CoreError('E_BUDGET', 'replacement saves no primary tokens', { cut: 'longer' })
+  return {
+    ...after,
+    before: before.tokens,
+    modelSnapshot: visible.modelSnapshot,
+  }
 }

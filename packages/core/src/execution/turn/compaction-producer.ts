@@ -5,10 +5,10 @@ import type { SideCallExecutionSource } from '../../orchestrator/side-call-execu
 import type { ContextHistory } from '../../request/context-history.js'
 import { CompactionRunner } from '../../step/compaction-runner.js'
 import type { SessionImpl } from '../../step/session.js'
+import { admitPhysical, type PhysicalAdmission } from './compaction-admission.js'
 import type { Attempt } from './compaction-commit.js'
 import { engineInput, plannerPayload } from './compaction-input.js'
 import {
-  admitSummaryWire,
   type CompactionPlan,
   callArgsTokens,
   primaryPrefix,
@@ -22,7 +22,6 @@ import {
   backgroundCandidate,
   budgetPlanning,
   type Issued,
-  measureMinimum,
   planStructured,
   prepareIssued,
   startPlanning,
@@ -35,8 +34,12 @@ export type PreparedBackgroundSummary = {
     history: ContextHistory
     segments: readonly [RequestBody]
     /** Recheck the physical wire after side-call quoting and reminting, before transport admission. */
-    admitPhysical(wire: RequestBody): Promise<number>
-    candidate(texts: readonly string[], ids: readonly string[]): Promise<Candidate>
+    admitPhysical(wire: RequestBody): Promise<PhysicalAdmission>
+    candidate(
+      texts: readonly string[],
+      ids: readonly string[],
+      admission: PhysicalAdmission,
+    ): Promise<Candidate>
   }>
 }
 
@@ -146,22 +149,16 @@ export async function freezeStructuredPlan(
       const issued = await prepareIssued(s, draft, ticket)
       const segment = await renderStructured(s, issued, { replace, plan })
       const wire = segment.frozen!.wire
-      const admitted = new Set([wire.derivedHash])
       return {
         history: p.history,
         segments: [wire],
         async admitPhysical(finalWire) {
           if (finalWire.sampling?.maxTokens !== wire.sampling?.maxTokens)
             throw new CoreError('E_BUDGET', 'physical output reserve changed')
-          // Recount both primary alternatives and render the visible minimum under this ticket.
-          // The third count is on the exact side-call wire that will be dispatched.
-          await measureMinimum(s, { ...issued, p: { ...p, primary: undefined } }, issued.minimumId!)
-          const tokens = await admitSummaryWire(s, issued, finalWire)
-          admitted.add(finalWire.derivedHash)
-          return tokens
+          return admitPhysical(s, issued, finalWire)
         },
-        async candidate(texts, ids) {
-          return backgroundCandidate(s, issued, plan, texts, ids, admitted)
+        async candidate(texts, ids, admission) {
+          return backgroundCandidate(s, issued, plan, texts, ids, admission)
         },
       }
     },

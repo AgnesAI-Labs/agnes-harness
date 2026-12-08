@@ -4,7 +4,7 @@ import { CoreError, type EventInput, type Seq } from '@agnes/core-common/types'
 import type { SurfaceNode } from '@agnes/core-ledger/project/surface'
 import type { CompactionOutput } from '@agnes/extension-api'
 import { onCompactionCommitted, replaceMode } from '../../refinement/triggers.js'
-import { expectProjectedPrimary } from '../../request/projected-primary.js'
+import { requirePrimaryRecount } from '../../request/projected-primary.js'
 import { elideSpan, structuredExcerpt } from '../../step/compaction-elide.js'
 import type { CompactionRunner } from '../../step/compaction-runner.js'
 import type { SessionImpl, StepOutcome } from '../../step/session.js'
@@ -401,7 +401,7 @@ export async function finishCompaction(
         try {
           const reading = await primaryProjection(s, { ...p, primary: undefined }, p.surface)
           fits = reading.tokens <= reading.room
-          if (fits) expectProjectedPrimary(s, reading.stamp)
+          if (fits) requirePrimaryRecount(s)
         } catch (error) {
           return settleFailed(
             s,

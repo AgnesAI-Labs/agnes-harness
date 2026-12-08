@@ -1,28 +1,137 @@
 import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
 import { CoreError } from '@agnes/core-common/types'
+import type { SurfaceNode } from '@agnes/core-ledger/project/surface'
 import type { RequestBody } from '@agnes/protocol'
+import { compactionSettingsFor, contextWindowFor } from '../execution/turn/gate.js'
+import { attemptProviderCount, calibrationRouteFingerprint } from '../step/calibrate.js'
+import { resolvedModelRecord } from '../step/model-tools.js'
 import type { SessionImpl, TurnMemory } from '../step/session.js'
+import type { ContextHistory } from './context-history.js'
+import { preparedHistory } from './context-send.js'
 import type { DeriveOutput } from './derive.js'
-import { toProviderRequest } from './to-provider.js'
 
-const expected = new WeakMap<TurnMemory, { step: number; trigger: number; stamp: string }>()
+const expected = new WeakMap<TurnMemory, { step: number; trigger: number }>()
 
 // The replacement gets its real ledger seq at append. Compare all model-facing fields.
-export function projectionStamp({ derivedHash: _hash, traceContext: _trace, ...body }: RequestBody) {
+export function projectionStamp({ derivedHash: _hash, ...body }: RequestBody) {
   return sha256Hex(canonicalJson(body))
 }
 
-export function expectProjectedPrimary(s: SessionImpl, stamp: string) {
-  const op = s.op()
-  if (s.turn && op) expected.set(s.turn, { step: op.step, trigger: op.meta.triggerSeq, stamp })
+export function projectionSurfaceStamp(surface: readonly SurfaceNode[], replaceSeq?: number) {
+  return sha256Hex(
+    canonicalJson(surface.map((n) => (n.seq === replaceSeq ? ['replace', n.masked] : [n.seq, n.event.id]))),
+  )
 }
 
-export function verifyProjectedPrimary(s: SessionImpl, out: DeriveOutput) {
-  const basis = s.turn && expected.get(s.turn)
-  if (!basis) return
+export function requirePrimaryRecount(s: SessionImpl) {
   const op = s.op()
-  if (!op || op.step !== basis.step || op.meta.triggerSeq !== basis.trigger) return
-  const wire = toProviderRequest(out.request, { sessionKey: s.key, derivedHash: out.header.derived_hash })
-  if (projectionStamp(wire) !== basis.stamp)
-    throw new CoreError('E_BUDGET', 'primary request changed after compaction projection')
+  if (s.turn && op) expected.set(s.turn, { step: op.step, trigger: op.meta.triggerSeq })
+}
+
+function pendingReplacement(history?: ContextHistory) {
+  if (!history?.summaries.size) return
+  let pending: { seq: number; row: NonNullable<ReturnType<typeof history.summaries.get>> } | undefined
+  for (const [seq, row] of history.summaries) pending = { seq, row }
+  if (!pending) return
+  for (const { event } of history.rows.values()) {
+    if (
+      event.seq <= pending.seq ||
+      event.type !== 'request/sent' ||
+      event.origin !== 'system' ||
+      event.trust !== 'trusted'
+    )
+      continue
+    const intentSeq = event.sourceEventSeqs?.[1]
+    const intent = intentSeq && intentSeq > pending.seq ? history.rows.get(intentSeq)?.event : undefined
+    const data = intent?.data as { kind?: string; slot?: string } | undefined
+    if (
+      intent?.type === 'effect/intent' &&
+      intent.origin === 'system' &&
+      intent.trust === 'trusted' &&
+      data?.kind === 'inference' &&
+      data.slot === 'primary'
+    )
+      return
+  }
+  return pending
+}
+
+/** Run after every remint. Check the exact final wire again, including after reopen, and
+ * keep the resulting route/window binding on the wire until its physical send gate. */
+export async function verifyProjectedPrimary(s: SessionImpl, wire: RequestBody, prepared: DeriveOutput) {
+  if (wire.slot !== 'primary') return
+  const op = s.op()
+  const basis = s.turn && expected.get(s.turn)
+  const original = basis && op?.step === basis.step && op.meta.triggerSeq === basis.trigger
+  const history = preparedHistory(prepared)
+  const pins = s.d.log.contextIdentity?.metadata.contextPipeline
+  if (pins && pins.summary !== 'legacy' && !history)
+    throw new CoreError('E_BUDGET', 'structured primary request lacks an authorized preparation')
+  if (history && s.surface().some((n) => n.kind === 'summary' && n.seq > history.cut))
+    throw new CoreError('E_BUDGET', 'replacement committed after primary preparation')
+  const pending = pendingReplacement(history)
+  if (!original && !pending) return
+  const fail = (): never => {
+    throw new CoreError('E_BUDGET', 'final primary request lacks a valid compaction window proof')
+  }
+  const proof = pending?.row.primaryProjection
+  const route = calibrationRouteFingerprint(s, wire)
+  const generation = s.d.surface.replaceGeneration
+  const record = resolvedModelRecord(s.d.provider, wire)
+  const output = wire.sampling?.maxTokens ?? record?.maxTokens
+  if (
+    !output ||
+    output > (record?.maxTokens ?? Infinity) ||
+    record?.inputLimits?.maxRequestBytes !== undefined
+  )
+    return fail()
+  const stamp = projectionStamp(wire)
+  const surface = s.surface()
+  const committedNote = (n: (typeof surface)[number], i: number) => {
+    const note = prepared.notes[i]
+    return (
+      note?.type === n.event.type &&
+      note.origin === n.event.origin &&
+      note.trust === n.event.trust &&
+      canonicalJson(note.data) === canonicalJson(n.event.data)
+    )
+  }
+  if (history && !surface.filter((n) => n.seq > history.cut).every(committedNote)) return fail()
+  const sameBasis =
+    proof &&
+    proof.trigger === op?.meta.triggerSeq &&
+    proof.step === op?.step &&
+    proof.routeFingerprint === route &&
+    proof.wireStamp === stamp &&
+    proof.surfaceStamp === projectionSurfaceStamp(surface, pending?.seq)
+  const room = () => {
+    const window = Math.min(contextWindowFor(s, wire.route, wire.model), record?.contextWindow ?? Infinity)
+    return window - Math.max(output, proof?.reserve ?? 0, compactionSettingsFor(s, window).reserveTokens)
+  }
+  const count = await attemptProviderCount(s, wire, 0, s.ac.signal, false)
+  if (
+    count.kind !== 'counted' ||
+    !count.count.modelSnapshot ||
+    count.count.tokens <= 0 ||
+    (proof && proof.modelSnapshot !== count.count.modelSnapshot) ||
+    (sameBasis && (proof.input !== count.count.tokens || proof.output !== output))
+  )
+    return fail()
+  const check = () => {
+    const latest = s.surface()
+    if (
+      latest !== surface &&
+      (latest.length < surface.length || !latest.slice(surface.length).every(committedNote))
+    )
+      fail()
+    if (
+      s.d.surface.replaceGeneration !== generation ||
+      calibrationRouteFingerprint(s, wire) !== route ||
+      s.op()?.meta.triggerSeq !== op?.meta.triggerSeq ||
+      count.count.tokens > room()
+    )
+      fail()
+  }
+  check()
+  return check
 }

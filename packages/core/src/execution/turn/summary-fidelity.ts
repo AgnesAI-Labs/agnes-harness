@@ -4,7 +4,7 @@ import { CoreError } from '@agnes/core-common/types'
 import type { ContextToolRetention } from '@agnes/core-ledger'
 import { isNestedCall, type SurfaceNode } from '@agnes/core-ledger/project/surface'
 import type { DecisionSnapshot } from '@agnes/extension-api'
-import type { UserMessage } from '@agnes/protocol'
+import { DEFAULT_JSON_DATA_MAX_BYTES, type UserMessage } from '@agnes/protocol'
 import { hasTrustedToolCallProvenance } from '../../registry/tool-policy.js'
 import type { ContextHistory } from '../../request/context-history.js'
 import { promptLanguage } from '../../request/note-language.js'
@@ -31,32 +31,20 @@ function original(history: ContextHistory, b: SourceBlock) {
   return decoder.decode(slice)
 }
 
-function clauseLanguage(text: string): 'en' | 'zh' | 'unsupported' | undefined {
-  if (
-    /(?:用|以|使用)\s*(?:简体)?中文(?:回答|写|总结|回复|生成|输出)|(?:summari[sz]e|write|respond|answer|reply) in (?:simplified )?Chinese/iu.test(
-      text,
-    )
-  )
-    return 'zh'
-  if (
-    /(?:用|以|使用)\s*英(?:语|文)(?:回答|写|总结|回复|生成|输出)|(?:summari[sz]e|write|respond|answer|reply) in English/iu.test(
-      text,
-    )
-  )
-    return 'en'
-  if (
-    /(?:用|以)(?:[\p{Script=Han}]{1,6})(?:语|文)(?:回答|写|总结|回复|生成|输出)|(?:summari[sz]e|write|respond|answer|reply) in (?:French|German|Japanese|Korean|Spanish|Portuguese|Russian|Arabic|Italian|Hindi|Thai)\b/iu.test(
-      text,
-    )
-  )
-    return 'unsupported'
-}
-
 function requestedLanguage(text: string, excluded: Set<string>) {
-  for (const clause of text.split(/[,，;；。！？.!?\n]|\bbut\b|但是|而是/iu).reverse()) {
-    const language = clauseLanguage(clause)
-    if (!language) continue
-    if (/(?:不要|请勿|禁止|不得|别|不用|不(?:能|要)?以|\b(?:never|not|avoid|don't)\b)/iu.test(clause)) {
+  const directives =
+    /(?:使用|用|以)\s*((?:简体)?中文|英语|英文|[\p{Script=Han}]{1,6}(?:语|文))(?:回答|写|总结|回复|生成|输出)|\b(?:summari[sz]e|write|respond|answer|reply) in ((?:simplified )?Chinese|English|French|German|Japanese|Korean|Spanish|Portuguese|Russian|Arabic|Italian|Hindi|Thai)\b/giu
+  for (const match of [...text.matchAll(directives)].reverse()) {
+    const name = match[1] ?? match[2]!
+    const language = /^(?:英语|英文|English)$/iu.test(name)
+      ? 'en'
+      : /^(?:(?:简体)?中文|(?:simplified )?Chinese)$/iu.test(name)
+        ? 'zh'
+        : 'unsupported'
+    // The negation must govern this response verb. "Do not forget to answer" negates
+    // forgetting, while "do not answer" negates the language directive itself.
+    const before = text.slice(0, match.index)
+    if (/(?:不要|请勿|禁止|不得|别|不|不能|\b(?:never|not|avoid|don't))\s*$/iu.test(before)) {
       excluded.add(language)
       continue
     }
@@ -117,7 +105,12 @@ const lexicalValue = (s: string) =>
     .trim()
     .replace(/[。.]+$/u, '')
     .trim()
-const normalizedField = (s: string) => lexicalValue(s).replace(/^the /iu, '').toLowerCase()
+const normalizedField = (s: string) =>
+  s
+    .trim()
+    .replace(/^(?:the )?(limit|power|budget|deadline|approved sample size)(?=\s|$)/iu, (_, field: string) =>
+      field.toLowerCase(),
+    )
 function comparable(value: string) {
   const number = /^(-?\d+(?:\.\d+)?)\s*([^\d\s.,。，]+)?$/u.exec(lexicalValue(value))
   if (number) return { value: number[1]!, unit: number[2] ?? '' }
@@ -482,10 +475,10 @@ function ledgerEffects({ p, blocks, expanded, approvals }: Issued) {
 
 export function summaryFacts(issued: Issued, text: string) {
   const { p, blocks, plan } = issued
+  if (Buffer.byteLength(text) > DEFAULT_JSON_DATA_MAX_BYTES)
+    throw new CoreError('E_BUDGET', 'summary exceeds persistence budget')
   const matches = [...text.matchAll(/\[([0-9]+)\]/g)]
   const ids = issued.citable
-  if (Buffer.byteLength(text) > Math.min(4096, issued.modelRoom ?? plan.maxSummaryTokens))
-    throw new CoreError('E_BUDGET', 'summary exceeds the visible text budget')
   const markers = [...new Set(matches.map((m) => Number(m[1])))]
   {
     const lang = promptLanguage(text)
