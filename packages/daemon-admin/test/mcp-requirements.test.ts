@@ -67,7 +67,7 @@ describe('plugins whose bundles need MCP connections', () => {
     expect(primaryStatus.reason.en).toContain('Plugins → Connections (MCP)')
     expect(primaryStatus.reason.en).not.toContain('jobs')
     expect(primaryStatus.reason['zh-CN']).toBe(
-      '需要配置：请在「插件 → 连接（MCP）」中配置、信任并启用 MCP 连接 career-map。',
+      '需要配置：请在「插件 → 连接（MCP）」中检查 MCP 连接 career-map。',
     )
   })
 

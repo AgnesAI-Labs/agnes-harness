@@ -159,7 +159,7 @@ An installed plugin that still needs trust is labeled **Awaiting trust** with a 
 
 The plugin list and overview show one primary status: Ready, Needs setup, Blocked, After restart, History only, Disabled or Awaiting trust. The reason and next action come from the backend. Trust revocation takes priority over disabling. “History only” means only existing session versions are available, including open sessions; new sessions do not yet have a ready version. Expand **Status dimensions** for trust, requested enablement, observed runtime, browser modules and generation/session counts. “Running” means the plugin runtime is available, not that a tool is executing. Catalog `active` still means selected in configuration. A restart action opens instructions; it does not claim to restart the service.
 
-A plugin whose agents need MCP connections (`profile.mcp`) lists them on the install review (in the CLI too) with whether each is configured, enabled and trusted now; this never blocks installing. Once installed, trusted and enabled, whether running or idle until a session needs it, it shows **Needs setup** while any of them is missing, naming the ids, and its detail lists each required connection as set up or not. Its agents stay listed; an agent whose bundle needs a missing connection says so, and launching it is refused until the connection is set up (see [MCP](mcp.md)). **Set up MCP connections** opens **Plugins → Connections (MCP)**; adding, trusting, enabling or disabling a connection there updates the status. A change made elsewhere (the CLI, a conversation or another tab) shows the next time the plugin list is read.
+A plugin whose agents need MCP connections (`profile.mcp`) lists them on the install review (in the CLI too) with whether each needs setup or repair; this never blocks installing. Once installed, trusted and enabled, whether running or idle until a session needs it, it shows **Needs setup** while any of them needs attention, naming the IDs in the package details. Its agents stay listed. Launch is refused for an agent whose bundle requires an affected connection (see [MCP](mcp.md)). **Set up MCP connections** opens **Plugins → Connections (MCP)**; adding, trusting, enabling or disabling a connection there updates the status. A change made elsewhere (the CLI, a conversation or another tab) shows the next time the plugin list is read.
 
 The retained-generation summary counts backend-reported installed plugin bindings and distinct sessions. Its details preserve names, versions and generation identifiers; removed package bindings remain inspectable in runtime diagnostics. Pending cleanup alone does not imply old-version use. Frontend failures remain visible separately from backend state, with a retry action where supported.
 
@@ -244,6 +244,8 @@ Version matching accepts a valid prerelease for `*` and its exact version, inclu
 
 `agh plugins add <source>` updates an installed package from any source, including archives (see Sharing). It refuses a plugin that requires a restart, and if the new version fails to start it exits with the reason and leaves the new version installed; check `agh plugins status` and use `agh package rollback <id>`. The shell `package` command has no `update` subcommand. Otherwise use the installed package's update-from-source action in Web, or inspect the source and submit TUI `/package update <id> <source> <integrity>`. The TUI command does not provide the installation confirmation wizard. Programmatic callers use Node SDK `client.packages.update`.
 
+An update from a different reviewed source records the new source even when the package content is identical. The marketplace's channel suite checks the selected version and source at review, then updates connectors that are already installed.
+
 Practice with `hot-service/v1` and `v2`, or `client-panel/v1` and `v2`. Install and enable v1, then select the v2 source with the same package ID. Check new hashes and capability changes, and follow the interface's review and activation prompts. Inspect actual state and interface/service values, rather than relying only on 100% operation progress.
 
 ```sh
@@ -253,7 +255,9 @@ node agnes.mjs package operation OPERATION_ID
 
 An ordinary rollback without activation leaves the target untrusted and disabled. After a shell rollback, inspect the target hashes, trust and enable it, then check the service or interface. SDK activation can include current installed/active hashes and an explicit trust decision for the target; these checks cannot be omitted.
 
-Rollback depends on the retained previous version and current authorization. Retention is bounded and is not a repository of arbitrary past versions. Revoked, deleted, or unverifiable snapshots cannot be automatically revived. A failed candidate may trigger fallback, but inspect the operation and actual state rather than inferring success from a submitted request.
+An activated rollback validates the current plugin configuration against the retained version before switching. If the retained version rejects it, save a compatible configuration before retrying.
+
+Rollback depends on the retained previous version and current authorization. AGH rebuilds the target package's runtime rows from the restored installation and preserves the current rows of unrelated packages. Retention is bounded and is not a repository of arbitrary past versions. Revoked, deleted, or unverifiable snapshots cannot be automatically revived. A failed candidate may trigger fallback, but inspect the operation and actual state rather than inferring success from a submitted request.
 
 <a id="禁用撤信任与删除"></a>
 

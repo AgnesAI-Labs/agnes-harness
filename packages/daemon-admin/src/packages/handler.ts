@@ -40,6 +40,7 @@ import {
   type PackageOperation,
   type PackageOperationReceipt,
   type PackagePreview,
+  type PackageRollbackParams,
   type PluginGenerationStatus,
   pluginFailureHelp,
   projectClientModuleRows,
@@ -68,11 +69,7 @@ import {
   projectCatalogCollections,
   projectCommunitySnapshot,
 } from './community-catalog.js'
-import {
-  assertDependentBaselines,
-  dependentUpdatesApplied,
-  reviewedUpdateOptions,
-} from './dependent-updates.js'
+import { assertDependentBaselines, reviewedUpdate, reviewedUpdatesApplied } from './dependent-updates.js'
 import { frontendPublicationOwner } from './frontend-publication-owner.js'
 import {
   type AdminMcpReader,
@@ -592,11 +589,11 @@ class Service implements PackageAdminService {
   private async recoverPending(): Promise<void> {
     // The journal lives in the daemon home and is shared by every profile there. Recover only this
     // daemon's scope: another profile's record stays pending for the daemon that owns it.
-    for (const { operation } of await this.options.operations.pending())
-      await Promise.resolve(operation.profile)
+    for (const record of await this.options.operations.pending())
+      await Promise.resolve(record.operation.profile)
         .then((profile) => this.options.profileDirectory(profile))
         .then(
-          () => this.schedule(operation.operationId, operation.profile),
+          () => this.schedule(record),
           () => undefined,
         )
   }
@@ -1358,7 +1355,7 @@ class Service implements PackageAdminService {
     })
     if (admitted.state === 'conflict')
       throw rpcError('SEMANTIC_REJECTED', { reason: 'PACKAGE_COMMAND_ID_CONFLICT' })
-    this.schedule(admitted.record.operation.operationId, admitted.record.operation.profile)
+    this.schedule(admitted.record)
     return receipt(admitted.record.operation)
   }
 
@@ -1414,15 +1411,17 @@ class Service implements PackageAdminService {
       })
   }
 
-  private schedule(operationId: string, profile: string): void {
+  private schedule({ operation: { operationId, profile }, request }: StoredPackageOperation): void {
     if (this.active.has(operationId)) return
     const controller = new AbortController()
     this.active.set(operationId, controller)
     const previous = this.tails.get(profile) ?? Promise.resolve()
-    const current = previous.then(
-      () => this.run(operationId, controller),
-      () => this.run(operationId, controller),
-    )
+    const run = () => this.run(operationId, controller)
+    const launch = () =>
+      request.kind === 'rollback' && request.params.activation !== undefined
+        ? this.configuration.serialize(run)
+        : run()
+    const current = previous.then(launch, launch)
     const settled = current.catch(() => undefined)
     this.tails.set(profile, settled)
     void current.then(
@@ -1450,7 +1449,8 @@ class Service implements PackageAdminService {
       record = await this.find(operationId)
       if (!record || packageOperationTerminal(record.operation.state)) return
       const pending = record
-      if (pending.cancelRequested || controller.signal.aborted) return await this.cancelled(operationId)
+      const cancelPending = pending.cancelRequested || controller.signal.aborted
+      if (cancelPending && !pending.recovery?.updateTargets) return await this.cancelled(operationId)
       // Explicit local reload re-reads source even when enable is already applied. Recovery still
       // uses the same durable command; a completed command never reaches this scan again.
       if (
@@ -1473,7 +1473,12 @@ class Service implements PackageAdminService {
         // finalized the still-`received` record does.
         const state = pending.request.kind === 'remove' ? 'draining' : 'switching'
         if (!(await this.advance(operationId, state, { committed: true }))) return
-        const reconciliation = await this.reconcile(pending, controller.signal)
+        if (pending.recovery?.updateTargets) {
+          execution = pending
+          managerCommitted = true
+        }
+        const signal = cancelPending ? AbortSignal.any([]) : controller.signal
+        const reconciliation = await this.reconcile(pending, signal)
         if (reconciliation?.error) return await this.activationFailed(pending, directory, reconciliation)
         return await this.completeFromInventory(pending, directory, reconciliation)
       }
@@ -1486,6 +1491,7 @@ class Service implements PackageAdminService {
           safeMessage: safeMessage.E_PACKAGE_INTEGRITY,
           blockers: [],
         })
+      if (cancelPending) return await this.cancelled(operationId)
       let executing: StoredPackageOperation = pending
       execution = executing
       if (executing.request.kind === 'rollback' && !executing.recovery?.rollbackTargetIntegrity) {
@@ -1563,11 +1569,12 @@ class Service implements PackageAdminService {
         // Manager implementations may notice cancellation just after an atomic commit. Re-read the
         // durable desired state before presenting a terminal cancellation; only a proven pre-commit
         // abort becomes `cancelled`.
+        const latest = execution && ((await this.find(operationId).catch(() => undefined)) ?? execution)
         const committed =
           managerCommitted ||
-          (!!execution &&
+          (!!latest &&
             !!directory &&
-            (await this.applied(execution, directory).catch(() => 'unknown')) === 'yes')
+            (await this.applied(latest, directory).catch(() => 'unknown')) === 'yes')
         if (committed && execution && directory) return this.completeFromInventory(execution, directory)
         return this.cancelled(operationId)
       }
@@ -1689,37 +1696,31 @@ class Service implements PackageAdminService {
         case 'disable':
           await this.options.manager.setEnabled(directory, params.id as string, false)
           break
-        case 'update':
-          await this.options.manager.update(directory, params.id as string, params.source as PackageSource, {
-            expectedIntegrity: params.expectedIntegrity as string,
-            ...reviewedUpdateOptions(params),
-            signal,
-            onProgress,
+        case 'update': {
+          const { id, source, options } = reviewedUpdate(record, async (updateTargets) => {
+            await progress
+            return this.update(record.operation.operationId, (current) => ({
+              ...current,
+              recovery: { ...current.recovery, updateTargets },
+            }))
+          })
+          await this.options.manager.update(directory, id, source, { ...options, signal, onProgress })
+          break
+        }
+        case 'rollback': {
+          const { id, activation, expectedTargetIntegrity } = params as PackageRollbackParams
+          await this.options.manager.rollback(directory, id, {
+            ...(expectedTargetIntegrity === undefined ? {} : { expectedTargetIntegrity }),
+            ...(activation && {
+              activation: {
+                expectedInstalledIntegrity: activation.expectedInstalledIntegrity,
+                trust: activation.trust,
+              },
+              validateActivation: (retained) => this.configuration.assertRollbackCompatible(id, retained),
+            }),
           })
           break
-        case 'rollback':
-          await this.options.manager.rollback(directory, params.id as string, {
-            ...(params.expectedTargetIntegrity === undefined
-              ? {}
-              : { expectedTargetIntegrity: params.expectedTargetIntegrity as string }),
-            ...(params.activation === undefined
-              ? {}
-              : {
-                  activation: {
-                    expectedInstalledIntegrity: (params.activation as Record<string, unknown>)
-                      .expectedInstalledIntegrity as string,
-                    trust: {
-                      integrity: (
-                        (params.activation as Record<string, unknown>).trust as Record<string, unknown>
-                      ).integrity as string,
-                      capabilityHash: (
-                        (params.activation as Record<string, unknown>).trust as Record<string, unknown>
-                      ).capabilityHash as string,
-                    },
-                  },
-                }),
-          })
-          break
+        }
         case 'remove':
           await this.assertRemovalReady(record.operation.profile, params.id as string)
           await this.options.activation?.prepareRemoval?.(record.operation.profile, params.id as string)
@@ -1818,8 +1819,11 @@ class Service implements PackageAdminService {
           ? 'yes'
           : 'no'
       case 'update':
-        if (!dependentUpdatesApplied(record.request.params, inventory)) return 'no'
-        if (!row || row.entry.integrity !== record.request.params.expectedIntegrity) return 'no'
+        if (
+          !row ||
+          !reviewedUpdatesApplied(record.request.params, inventory, row, record.recovery?.updateTargets)
+        )
+          return 'no'
         if (record.request.params.activation !== undefined) {
           const activation = record.request.params.activation as Record<string, unknown>
           const trust = activation.trust as Record<string, unknown>

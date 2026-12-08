@@ -82,6 +82,72 @@ describe('MetadataToolIndex', () => {
     expect(index.search('render detail card', 2).map((hit) => hit.name)).toEqual(['render_card', 'ui_render'])
   })
 
+  it.each([
+    ['MCP__tracker__create_issue extra details', ['mcp__tracker__create_issue']],
+    ['MCP__TRACKER__CLOSEISSUE', ['mcp__tracker__closeIssue']],
+    ['CLOSEISSUE', ['mcp__tracker__closeIssue']],
+    ['create-issue', ['mcp__tracker__create_issue']],
+    ['createIssue', ['mcp__tracker__create_issue']],
+    ['create issues', ['mcp__tracker__create_issue']],
+    ['crea issu', ['mcp__tracker__create_issue']],
+    ['close_issues', ['mcp__tracker__closeIssue']],
+    ['请帮我看一下商品还有多少库存', ['mcp__shop__list_products']],
+    ['linked repository', ['mcp__tracker__create_issue']],
+    ['容差范围', ['mcp__tracker__create_issue']],
+    ['string object properties type required sampleFixture', []],
+  ])('ranks tool intent and meaningful parameters for %s', (query, expected) => {
+    const index = new MetadataToolIndex(new MemNamespace())
+    index.upsert([
+      {
+        name: 'mcp__archive__browse',
+        description: 'Read documentation about how to create issues and close issues.',
+        schema: JSON.stringify({
+          type: 'object',
+          properties: { path: { type: 'string', examples: ['sampleFixture'] } },
+          required: ['path'],
+        }),
+      },
+      {
+        name: 'mcp__tracker__create_issue',
+        description: 'Open a work item',
+        schema: JSON.stringify({
+          type: 'object',
+          properties: {
+            linkedRepository: { type: 'string' },
+            batch: {
+              type: 'array',
+              items: { type: 'object', properties: { tolerance: { description: '容差范围' } } },
+            },
+          },
+        }),
+      },
+      { name: 'mcp__tracker__closeIssue', description: '关闭工单', schema: '{}' },
+      { name: 'mcp__shop__list_products', description: '搜索商品库存', schema: '{}' },
+      { name: 'mcp__shop__get_prices', description: '查看商品价格', schema: '{}' },
+    ])
+    expect(index.search(query, 1).map(({ name }) => name)).toEqual(expected)
+  })
+
+  it.each(['$defs', 'definitions'])('finds declared parameters under %s', (definitions) => {
+    const index = new MetadataToolIndex(new MemNamespace())
+    const name = 'mcp__tracker__create_issue'
+    index.upsert([
+      {
+        name,
+        description: 'Open a work item',
+        schema: JSON.stringify({
+          type: 'object',
+          properties: { payload: { $ref: `#/${definitions}/internalFixture` } },
+          [definitions]: {
+            internalFixture: { type: 'object', properties: { recordOwner: { type: 'string' } } },
+          },
+        }),
+      },
+    ])
+    expect(index.search('record owner', 1).map((hit) => hit.name)).toEqual([name])
+    expect(index.search('internal fixture', 1)).toEqual([])
+  })
+
   it('delete removes exactly the named rows and leaves the rest untouched', () => {
     const index = new MetadataToolIndex(new MemNamespace())
     index.upsert(rows)
@@ -957,9 +1023,21 @@ describe('tool_search / tool_describe', () => {
       expect(text).toMatch(query === 'search tool' ? /^search_panel —/ : /^web_search —/)
       expect(text.match(/web_search —/g)).toHaveLength(1)
       expect(text).toContain('Availability unknown')
-      expect(await toolSearchTool(new MemFts()).execute({ query, limit: 2 }, ctx)).toEqual(result)
+      const visibleOnly = await toolSearchTool(new MemFts()).execute(
+        { query, limit: query === 'queries' ? 1 : 2 },
+        ctx,
+      )
+      if (query === 'queries') {
+        const visibleText = (visibleOnly.content[0] as { text: string }).text
+        expect(text).toBe(`${visibleText}\nmcp_db_query — 查询销售数据${unknownAvailability}`)
+      } else {
+        expect(result).toEqual(visibleOnly)
+      }
       if (query === 'search tool') expect(text).toContain('search_panel —')
     }
+    expect(await toolSearchTool(index).execute({ query: 'query', limit: 1 }, ctx)).toMatchObject({
+      content: [{ text: 'mcp_db_query — 查询销售数据' + unknownAvailability }],
+    })
     // Matching metadata in a stale indexed duplicate must not revive a hidden description.
     index.upsert([{ name: web.name, description: 'retired-provider-marker', schema: '{}' }])
     expect(await toolSearchTool(index).execute({ query: 'retired-provider-marker' }, ctx)).toMatchObject({

@@ -262,21 +262,24 @@ describe('reconcile waiting for its own target', () => {
     expect(result.actual).toBe('starting')
   })
 
-  it('reverts a target that had failed before composing the next one on top of it', async () => {
-    const seen: Array<string[] | undefined> = []
-    const { store, activation } = setup({
-      settle: { timeoutMs: 30, intervalMs: 5 },
-      desiredFor: (s) => {
-        seen.push(rowIds(s.desired()))
-        return good()
-      },
-    })
-    const stuck = bad()
-    store.publishDesired(stuck)
-    failFrame(store, stuck)
-    await activation.reconcile(input('pkg-c'))
-    expect(seen).toEqual([['ext:pkg-a/main']])
-  })
+  it.each(['enable', 'rollback'] as const)(
+    'reverts a target that had failed before composing the next one (%s)',
+    async (operation) => {
+      const seen: Array<string[] | undefined> = []
+      const { store, activation } = setup({
+        settle: { timeoutMs: 30, intervalMs: 5 },
+        desiredFor: (s) => {
+          seen.push(rowIds(s.desired()))
+          return good()
+        },
+      })
+      const stuck = bad()
+      store.publishDesired(stuck)
+      failFrame(store, stuck)
+      await activation.reconcile({ ...input('pkg-c'), operation })
+      expect(seen).toEqual([['ext:pkg-a/main']])
+    },
+  )
 
   it('clears the old failure of the package only once its new target was published', async () => {
     const ctx = setup({

@@ -769,7 +769,7 @@ describe('createMcpRowRuntime first connection attempts (design §3.8, D120)', (
     expect(Date.now() - expired).toBeLessThan(100)
     await expect(runtime.waitForStatus('alpha', 1)).resolves.toMatchObject({
       connectionState: 'unavailable',
-      lastSafeError: { code: 'MCP_CONNECT_TIMEOUT' },
+      lastSafeError: { code: 'MCP_OBSERVATION_TIMEOUT' },
     })
     const ac = new AbortController()
     const waiting = runtime.waitForStatus('alpha', 5_000, ac.signal)

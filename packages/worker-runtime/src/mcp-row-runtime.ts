@@ -375,8 +375,8 @@ export function createMcpRowRuntime(
               connectionState: 'unavailable',
               observedAt: observedAt(),
               lastSafeError: {
-                code: 'MCP_CONNECT_TIMEOUT',
-                message: 'MCP connection did not become ready before the deadline',
+                code: 'MCP_OBSERVATION_TIMEOUT',
+                message: 'MCP connection did not report its status before the deadline',
               },
             }),
           Math.max(0, timeoutMs),

@@ -292,6 +292,7 @@ export class PluginAdminPage {
       cancelOperation: page.cancelOperation.bind(page),
       cancelReview: page.cancelReview.bind(page),
       confirmReview: page.confirmReview.bind(page),
+      reviewedUpdateActivation: page.reviewedUpdateActivation.bind(page),
       reviewDependents: page.reviewDependents.bind(page),
       inspectCatalog: page.inspectCatalog.bind(page),
       inspectFailure: (packageId: string) => page.#flow.failure(packageId),
@@ -840,8 +841,6 @@ export class PluginAdminPage {
     const api = this.effectApi('packages.install')
     if (!api) return undefined
     const installed = this.#state.installed.find((item) => item.id === preview.id)
-    const activeIntegrity = installed ? this.activeIntegrity(installed) : undefined
-    const combined = mode === 'update' && !!installed && canCombineUpdate(this, installed, preview)
     const receipt = await this.submitPackage(preview.id, () =>
       mode === 'install'
         ? api.install(preview.source, preview.integrity)
@@ -849,16 +848,7 @@ export class PluginAdminPage {
             preview.id,
             preview.source,
             preview.integrity,
-            combined && installed && preview.capabilityHash && activeIntegrity !== undefined
-              ? {
-                  expectedInstalledIntegrity: installed.integrity,
-                  expectedActiveIntegrity: activeIntegrity,
-                  trust: {
-                    integrity: preview.integrity,
-                    capabilityHash: preview.capabilityHash,
-                  },
-                }
-              : undefined,
+            installed && this.reviewedUpdateActivation(installed, preview),
           ),
     )
     const continueExample = mode === 'install' && this.#exampleInstallId === preview.id
@@ -1217,6 +1207,20 @@ export class PluginAdminPage {
     )
       return null
     return undefined
+  }
+
+  reviewedUpdateActivation(
+    installed: PackageInstalledDescriptor,
+    preview: PackagePreview,
+  ): import('@agnes/protocol').PackageActivationRequest | undefined {
+    const active = this.activeIntegrity(installed)
+    if (active === undefined || !preview.capabilityHash || !canCombineUpdate(this, installed, preview))
+      return undefined
+    return {
+      expectedInstalledIntegrity: installed.integrity,
+      expectedActiveIntegrity: active,
+      trust: { integrity: preview.integrity, capabilityHash: preview.capabilityHash },
+    }
   }
 
   packageBusy(packageId: string): boolean {

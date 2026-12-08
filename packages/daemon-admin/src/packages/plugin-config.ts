@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { ownsRow } from '@agnes/daemon-foundation/composite-desired'
+import { assertRollbackConfiguration, ownsRow } from '@agnes/daemon-foundation/composite-desired'
 import type { CompositeTargetStore } from '@agnes/daemon-foundation/storage/composite-target-store'
 import { compilePluginConfig, DEFAULT_PLUGIN_CONFIG_RELOAD, redactPluginConfig } from '@agnes/extension-api'
 import { type PackageManager, parseAgnesPluginEntries } from '@agnes/package-manager'
@@ -106,10 +106,27 @@ export class PluginConfiguration {
     return { issues: compilePluginConfig(entry.schema as boolean | Record<string, unknown>)(input.value) }
   }
 
+  assertRollbackCompatible(packageId: string, directory: string): void {
+    const store = this.options.store()
+    if (store)
+      assertRollbackConfiguration({
+        packageId,
+        directory,
+        desired: store.desired(),
+        configuration: (rowId) => store.configAudit.value(packageId, rowId),
+      })
+  }
+
+  // Keep config saves and activated rollback serialized through publication.
+  serialize<T>(work: () => Promise<T>): Promise<T> {
+    const task = this.tail.then(work)
+    this.tail = task.catch(() => undefined)
+    return task
+  }
+
   save(input: PluginConfigSaveParams, authority: PackageAdminAuthority): Promise<PluginConfigSaveResult> {
     const owned = structuredClone(input)
-    const task = this.tail.then(() => this.saveNow(owned, authority))
-    this.tail = task.catch(() => undefined)
+    const task = this.serialize(() => this.saveNow(owned, authority))
     // A timed-out response does not cancel or release the serialized publication. Its late receipt
     // must still decide whether the staged audit and value can commit before another save starts.
     let timer: ReturnType<typeof setTimeout> | undefined

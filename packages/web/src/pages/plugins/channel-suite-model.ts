@@ -1,4 +1,5 @@
 import {
+  type PackageActivationRequest,
   type PackageBlocker,
   type PackageCatalogDescriptor,
   type PackageCollectionSummary,
@@ -22,6 +23,7 @@ export type ChannelSuiteMember = Readonly<{
   summary: string
   version: string
   source: PackageSource
+  integrity?: string
   origin: string
   installed: boolean
 }>
@@ -40,6 +42,8 @@ export type SuiteMemberReview = Readonly<{
   member: ChannelSuiteMember
   status: SuiteReviewStatus
   preview?: PackagePreview | undefined
+  installedBaseline?: PackageInstalledDescriptor | undefined
+  activation?: PackageActivationRequest | undefined
   blockers: readonly PackageBlocker[]
   policyBlocked: boolean
   error?: string | undefined
@@ -47,12 +51,46 @@ export type SuiteMemberReview = Readonly<{
 
 type Text = (key: string, vars?: Readonly<Record<string, string | number>>) => string
 
-function isInstalledAtVersion(
-  installed: readonly PackageInstalledDescriptor[],
-  id: string,
-  version: string,
+function sameSource(left: PackageSource, right: PackageSource): boolean {
+  return left.type === right.type && left.ref === right.ref
+}
+
+export function suiteBaselineMatches(
+  baseline: PackageInstalledDescriptor | undefined,
+  latest: PackageInstalledDescriptor | undefined,
 ): boolean {
-  return installed.some((row) => row.id === id && row.version === version)
+  if (!baseline || !latest) return baseline === latest
+  return (
+    baseline.integrity === latest.integrity &&
+    sameSource(baseline.source, latest.source) &&
+    baseline.trusted === latest.trusted &&
+    baseline.desired === latest.desired
+  )
+}
+
+function matchesInspectedSource(selected: PackageSource, inspected: PackageSource): boolean {
+  if (selected.type !== 'git' || inspected.type !== 'git') return sameSource(selected, inspected)
+  const [repository, ref] = selected.ref.split('#')
+  const [inspectedRepository, commit] = inspected.ref.split('#')
+  // An unpinned catalog entry can resolve to a commit in the same repository.
+  return (
+    repository === inspectedRepository &&
+    /^[a-f0-9]{40}$/.test(commit ?? '') &&
+    (!/^[a-f0-9]{40}$/.test(ref ?? '') || ref === commit)
+  )
+}
+
+function isInstalledCandidate(
+  installed: readonly PackageInstalledDescriptor[],
+  candidate: Pick<ChannelSuiteMember, 'id' | 'version' | 'source' | 'integrity'>,
+): boolean {
+  return installed.some(
+    (row) =>
+      row.id === candidate.id &&
+      row.version === candidate.version &&
+      sameSource(row.source, candidate.source) &&
+      (candidate.integrity === undefined || row.integrity === candidate.integrity),
+  )
 }
 
 function collectChannelMembers(
@@ -74,8 +112,9 @@ function collectChannelMembers(
       summary: purpose?.summary ?? '',
       version: item.version,
       source: item.source,
+      integrity: item.integrity,
       origin,
-      installed: isInstalledAtVersion(installed, item.id, item.version),
+      installed: isInstalledCandidate(installed, item),
     })
   }
   for (const row of community) {
@@ -90,7 +129,7 @@ function collectChannelMembers(
       version: latest.version,
       source: latest.source,
       origin: 'third-party',
-      installed: isInstalledAtVersion(installed, id, latest.version),
+      installed: isInstalledCandidate(installed, { id, ...latest }),
     })
   }
   return members
@@ -224,7 +263,12 @@ export async function inspectSuiteMember(
       }
     }
     const { preview } = operation
-    if (preview.id !== member.id) {
+    if (
+      preview.id !== member.id ||
+      preview.version !== member.version ||
+      !matchesInspectedSource(member.source, preview.source) ||
+      (member.integrity !== undefined && preview.integrity !== member.integrity)
+    ) {
       return {
         member,
         status: 'failed',
@@ -266,7 +310,7 @@ export async function inspectSuiteMember(
 /** Install (and trust/enable when permitted) a single unblocked, inspected package independently. */
 export async function installSuiteMember(
   api: PluginAdminApi,
-  preview: PackagePreview,
+  review: SuiteMemberReview & { preview: PackagePreview },
   permissions: Readonly<{ canTrust: boolean; canActivate: boolean }>,
   signal: AbortSignal,
   t: Text,
@@ -277,14 +321,17 @@ export async function installSuiteMember(
   let installed = false
   try {
     signal.throwIfAborted()
-    const installedReceipt = await api.install(preview.source, preview.integrity)
+    const { preview, installedBaseline, activation } = review
+    const installedReceipt = installedBaseline
+      ? await api.update(preview.id, preview.source, preview.integrity, activation)
+      : await api.install(preview.source, preview.integrity)
     const installedOp = await pollPackageOperation(api, installedReceipt.operationId, signal, timeout)
     if (installedOp.state !== 'completed')
       return { ok: false, installed: false, error: installedOp.error?.safeMessage ?? fallback }
     installed = true
     onInstalled?.()
 
-    if (preview.capabilityHash && permissions.canTrust) {
+    if (!activation && preview.capabilityHash && permissions.canTrust) {
       const trustReceipt = await api.trust(preview.id, preview.integrity, preview.capabilityHash)
       const trustOp = await pollPackageOperation(api, trustReceipt.operationId, signal, timeout)
       if (trustOp.state !== 'completed')

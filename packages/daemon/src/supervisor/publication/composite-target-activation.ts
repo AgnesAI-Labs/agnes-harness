@@ -38,7 +38,7 @@ export type CompositeTargetActivationOptions = Readonly<{
   workerGeneration?: () => number | undefined
   /** Read-only observation of an admitted shared-worker startup, never starts a worker. */
   workerStarting?: () => boolean
-  /** Produce the complete desired artifact after lockfile enable/disable/update. */
+  /** Produce the complete desired artifact after the package's lockfile change. */
   desiredFor?(input: {
     packageIds?: readonly string[]
     profile: string
@@ -51,7 +51,7 @@ export type CompositeTargetActivationOptions = Readonly<{
   clientRosterMatch?(packageId: string): boolean
   extensionRowsActive?(packageId: string): boolean
   packageIdentity?(packageId: string): Readonly<{ version?: string; integrity: string }> | undefined
-  /** Re-check eligibility before a historical target can be replayed by rollback. */
+  /** Check whether a static package is eligible to run without executable rows. */
   lifecycleEligible?(packageId: string): boolean
   /**
    * The package declares only Bundle configuration (presets, launch entries): no contributions and
@@ -340,19 +340,14 @@ export function createCompositeTargetActivation(
       // A stale target or inventory needs a new derivation and probe under the current authorization.
       for (let attempt = 1; ; attempt++) {
         const derivedFrom = { digest: options.store.desired()?.digest }
-        if (input.operation === 'rollback') {
-          if (options.lifecycleEligible && !options.lifecycleEligible(input.packageId))
-            return { actual: 'failed', error: unavailable }
-          next = options.store.previous()
-        } else {
-          next =
-            (await options.desiredFor?.({
-              profile: input.profile,
-              packageId: input.packageId,
-              ...(input.packageIds ? { packageIds: input.packageIds } : {}),
-              operation: input.operation,
-            })) ?? options.store.desired()
-        }
+        next = await options.desiredFor?.({
+          profile: input.profile,
+          packageId: input.packageId,
+          ...(input.packageIds ? { packageIds: input.packageIds } : {}),
+          operation: input.operation,
+        })
+        // Rollback needs a target derived from the restored package and current desired tree.
+        if (!next && input.operation !== 'rollback') next = options.store.desired()
         if (!next) return { actual: 'failed', error: unavailable }
         try {
           if (options.publish) await options.publish(next, probe, derivedFrom, input.admission)

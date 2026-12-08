@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, open, readFile, unlink } from 'node:fs/promises'
 import { join } from 'node:path'
-import { assertCurrentPackageFormat, PackageError } from '@agnes/package-manager'
+import { assertCurrentPackageFormat, PackageError, type PackageSource } from '@agnes/package-manager'
 import {
   jcs,
   type PackageAdminDataName,
@@ -31,6 +31,8 @@ export type PackageOperationRecovery = Readonly<{
   rollbackTargetIntegrity?: string
   /** The installed fact recorded before a destructive remove can begin. */
   removeTargetIntegrity?: string
+  /** Canonical sources verified together before an update transaction commits. */
+  updateTargets?: readonly Readonly<{ id: string; source: PackageSource; identity: string }>[]
 }>
 export type StoredPackageOperation = Readonly<{
   operation: PackageOperation
@@ -199,6 +201,22 @@ function persisted(journal: Journal): Journal {
   }
 }
 
+function validUpdateTargets(value: unknown, params: Record<string, unknown>): boolean {
+  const ids = [params.id, ...((params.dependents as { id: string }[] | undefined) ?? []).map(({ id }) => id)]
+  return (
+    Array.isArray(value) &&
+    value.length === ids.length &&
+    value.every(
+      (target, index) =>
+        target &&
+        Object.keys(target).length === 3 &&
+        target.id === ids[index] &&
+        validatePackageAdminData('PackageSource', target.source).ok &&
+        payloadHash(target.identity),
+    )
+  )
+}
+
 function validStoredOperation(value: unknown): value is StoredPackageOperation {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false
   const row = value as Record<string, unknown>
@@ -224,12 +242,15 @@ function validStoredOperation(value: unknown): value is StoredPackageOperation {
         typeof row.recovery === 'object' &&
         !Array.isArray(row.recovery) &&
         Object.keys(row.recovery as Record<string, unknown>).every((key) =>
-          ['rollbackTargetIntegrity', 'removeTargetIntegrity'].includes(key),
+          ['rollbackTargetIntegrity', 'removeTargetIntegrity', 'updateTargets'].includes(key),
         ) &&
         ((row.recovery as Record<string, unknown>).rollbackTargetIntegrity === undefined ||
           integrity((row.recovery as Record<string, unknown>).rollbackTargetIntegrity)) &&
         ((row.recovery as Record<string, unknown>).removeTargetIntegrity === undefined ||
-          integrity((row.recovery as Record<string, unknown>).removeTargetIntegrity)))) &&
+          integrity((row.recovery as Record<string, unknown>).removeTargetIntegrity)) &&
+        ((row.recovery as Record<string, unknown>).updateTargets === undefined ||
+          (stored.kind === 'update' &&
+            validUpdateTargets((row.recovery as Record<string, unknown>).updateTargets, params))))) &&
     (row.cancelRequested === undefined || typeof row.cancelRequested === 'boolean')
   )
 }
@@ -504,6 +525,12 @@ export function withOperationState(
     cancelRequested?: boolean
   },
 ): StoredPackageOperation {
+  const { recovery: priorRecovery, ...record } = current
+  let recovery = next.recovery ?? priorRecovery
+  if (recovery?.updateTargets && packageOperationTerminal(next.state)) {
+    const { updateTargets: _prepared, ...remaining } = recovery
+    recovery = Object.keys(remaining).length ? remaining : undefined
+  }
   const operation: PackageOperation = {
     ...current.operation,
     ...(current.operation.packageId
@@ -525,9 +552,9 @@ export function withOperationState(
     ...(next.error ? { error: next.error } : {}),
   }
   return {
-    ...current,
+    ...record,
     operation,
-    ...(next.recovery ? { recovery: next.recovery } : {}),
+    ...(recovery ? { recovery } : {}),
     ...(next.cancelRequested === undefined ? {} : { cancelRequested: next.cancelRequested }),
   }
 }
