@@ -22,13 +22,24 @@ const PREDICATE = `CASE substr(c.doc, 1, 2)
       AND v.state = 'live' AND v.effective_at <= ? AND (v.valid_to IS NULL OR v.valid_to > ?))
   ELSE 0 END`
 
+/** The source a passage or claim belongs to. */
+const SOURCE_OF_DOC = `CASE substr(c.doc, 1, 2)
+  WHEN 'v:' THEN (SELECT v.source_id FROM kb_versions v WHERE v.id = CAST(substr(c.doc, 3) AS INTEGER))
+  WHEN 'c:' THEN (SELECT v.source_id FROM kb_claims k JOIN kb_versions v ON v.id = k.version_id
+                  WHERE k.id = CAST(substr(c.doc, 3) AS INTEGER))
+  END`
+
 /**
  * Keeps, inside each kernel channel before its limit, only what `principal` may see at time `t`: live
  * versions in effect at `t`, the last version before a deletion record in effect at `t` (it becomes a
- * deletion notice), and claims citable at `t`. An empty principal sees shared rows only.
+ * deletion notice), and claims citable at `t`. An empty principal sees shared rows only. With `sourceId`, only
+ * rows of that source.
  */
-export function visibleWhere(principal: string, t: number): SearchFilter {
-  return { sql: PREDICATE, params: [principal, t, t, t, t, principal, principal, t, t, t, t] }
+export function visibleWhere(principal: string, t: number, sourceId?: number): SearchFilter {
+  const params = [principal, t, t, t, t, principal, principal, t, t, t, t]
+  return sourceId === undefined
+    ? { sql: PREDICATE, params }
+    : { sql: `(${PREDICATE}) AND (${SOURCE_OF_DOC}) = ?`, params: [...params, sourceId] }
 }
 
 /** Live versions of visible sources that had no version yet at `t`. */

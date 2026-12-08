@@ -159,22 +159,26 @@ async function markFiles(hits: KbHit[], limit: number, ports: SourcePorts): Prom
   )
 }
 
-type SearchArgs = { query: string; limit?: number; asOf?: string }
+type SearchArgs = { query: string; limit?: number; asOf?: string; uri?: string }
 
 function searchTool(runtime: KnowledgeRuntime): ToolDef {
   return {
     name: 'knowledge_search',
     description:
-      'Search the knowledge base. Returns short passages oldest first, each with a [kb:...] marker, its date, who said it and where it came from; the latest source is marked newest. asOf searches the sources as they were at that time.',
+      'Search the knowledge base. Returns short passages oldest first, each with a [kb:...] marker, its date, who said it and where it came from; the latest source is marked newest. asOf searches the sources as they were at that time; uri searches one source, for example what a listed source said at that time.',
     parameters: searchParameters as ToolDef['parameters'],
     meta: readMeta('Search knowledge base', 'Find passages and claims in the knowledge base.'),
     async execute(raw, ctx) {
       try {
-        const { query, limit = 10, asOf } = raw as SearchArgs
+        const { query, limit = 10, asOf, uri } = raw as SearchArgs
         const at = asOf === undefined ? undefined : expiryTime(asOf)
-        const result = runtime
-          .store(ctx.session)
-          .search({ query, limit, ...(at === undefined ? {} : { asOf: at }), ...runtime.reader(ctx.session) })
+        const result = runtime.store(ctx.session).search({
+          query,
+          limit,
+          ...(at === undefined ? {} : { asOf: at }),
+          ...(uri === undefined ? {} : { uri }),
+          ...runtime.reader(ctx.session),
+        })
         if (at === undefined) await markFiles(result.hits, limit, ports(ctx))
         return done(renderSearch(query, result, at === undefined ? {} : { asOf: at }), result.hits)
       } catch (error) {

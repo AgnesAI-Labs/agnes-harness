@@ -13,11 +13,13 @@ The plugin adds four tools:
 | Tool | What it does |
 | --- | --- |
 | `knowledge_ingest` | Imports one source: `text`, chat `turns`, a file (`path`) or a public web page (`url`), or records that a source was deleted (`deleted: true`). Importing the same `uri` again writes a new version; the earlier versions stay. |
-| `knowledge_search` | Searches the current versions and returns short passages with a citation marker (`[kb:…]`), their date, version and origin. `asOf` searches the sources as they were at a past time. |
+| `knowledge_search` | Searches the current versions and returns short passages with a citation marker (`[kb:…]`), their date, version and origin. `asOf` searches the sources as they were at a past time; `uri` searches one source. |
 | `knowledge_read` | Reads lines of a version by citation marker, or by `uri` and version, and checks whether a quoted text is there. |
 | `knowledge_claim` | Adds, corrects or retracts a claim. A claim states one fact and must quote a passage of a source as its evidence. |
 
 Results are sorted by when each source took effect, and the latest source is marked. Superseded and deleted sources, corrected and retracted claims, and current sources that disagree are marked as such, so the agent can answer with the current state and say what changed.
+
+For a question about what one source said at a past time, the agent passes that source's `uri` with `asOf`. If the source had no version yet at that time, the result is `No record matching "<query>" existed at <time> (0 sources searched).` A `uri` the session cannot see gives the same result as one that never existed. Without `uri`, an `asOf` search gives that result only when nothing matched at that time but matching sources took effect later.
 
 The knowledge base is separate from [memory](memory.md) and from session search: `knowledge_search` does not search memory or earlier sessions, and memory recall does not search the knowledge base. Memory keeps short preferences; the knowledge base keeps the source material and its history.
 

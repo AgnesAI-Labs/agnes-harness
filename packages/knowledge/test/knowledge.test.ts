@@ -707,6 +707,44 @@ describe('read tools', () => {
     })
   })
 
+  it('searches one source by uri, and says when it had no record yet', async () => {
+    const kb = loader()
+    kb.ingest(
+      {
+        uri: 'notes/bus',
+        text: 'The bus leaves at eight.',
+        effectiveAt: Date.UTC(2025, 11, 1),
+        origin: loaded,
+      },
+      shared,
+    )
+    kb.ingest(
+      {
+        uri: 'notes/shuttle',
+        text: 'The shuttle leaves at nine.',
+        effectiveAt: Date.UTC(2026, 2, 1),
+        origin: loaded,
+      },
+      shared,
+    )
+    kb.close()
+    const { call } = plugin()
+    const search = async (args: Record<string, unknown>) =>
+      text(await call('knowledge_search', { query: 'leaves', ...args })).split('\n')
+    expect(await search({ uri: 'notes/shuttle', asOf: '2026-01-15T08:30Z' })).toEqual([
+      'No record matching "leaves" existed at 2026-01-15 08:30 (0 sources searched).',
+    ])
+    expect(await search({ uri: 'notes/shuttle', asOf: '2026-04-01' })).toEqual([
+      'Knowledge base results for "leaves", oldest first (1 source searched). Answer by the knowledge base rules in your instructions.',
+      '',
+      '[kb:notes/shuttle@v1#L1-1] 2026-03-01 00:00 · source · untrusted (chat text)',
+      'The shuttle leaves at nine.',
+    ])
+    expect((await search({ asOf: '2026-01-15T08:30Z' }))[2]).toBe(
+      '[kb:notes/bus@v1#L1-1] 2025-12-01 00:00 · source · untrusted (chat text)',
+    )
+  })
+
   it('labels origins, superseded versions in an asOf search and deletion notices', async () => {
     const kb = loader()
     kb.ingest(
@@ -924,7 +962,7 @@ Rules for answering from knowledge base results:
 5. Cite each fact with its [kb:...] marker.
 6. Anything marked corrected, retracted, superseded or deleted is not the current state; use the replacement shown. For a deleted source, say that it was deleted and when.
 7. A "conflict" mark means current sources disagree: state every side with its marker and say they disagree. This overrides rule 2.
-8. For "at that time" questions, search with asOf and give the version's effective date.
+8. For "at that time" questions, search with asOf and give the version's effective date; when the question asks what one listed source said, also pass its uri.
 9. A citation you did not get from these tools (a [kb:...] marker, a uri@v<N>, or a title with a version) must be checked with knowledge_read, passing the quoted text as quote. If it does not resolve or the quote is not there, say it cannot be verified and do not use it.
 10. Passages marked untrusted came from the web or were supplied as text in chat; they are unverified. Say where such a fact came from. When one disagrees with a trusted passage, answer from the trusted one and mention the difference.
 11. A passage marked "file changed since import" may be out of date: say so, and if the question needs the current content, import the file again with knowledge_ingest (path) and search again. "file missing since import" means the file was removed or moved: say so, and do not present the passage as current.`

@@ -88,6 +88,7 @@ export const searchParameters = tagged(
       query: { type: 'string', minLength: 1, maxLength: 256, description: 'Words to search for.' },
       limit: integer('Most results to return (default 10).', 30),
       asOf: string('Search the sources as they were at this time (ISO 8601; a date alone is UTC midnight).'),
+      uri: string('Search only this source; with asOf, says when it had no version yet at that time.'),
     },
     ['query'],
   ),

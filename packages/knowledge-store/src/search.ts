@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { search as kernelSearch } from '@agnes/lexical-search'
 import { formatCite } from './cite.js'
+import { visibleSource } from './claims.js'
 import { checkTime, type SourceRow, turnsOf, type VersionRow, versionColumns } from './ingest.js'
 import { iso, readSnapshot } from './read.js'
 import type { KbHit, Role, SearchQuery, SearchResult } from './types.js'
@@ -39,8 +40,8 @@ function versions(db: DatabaseSync) {
 }
 
 /** Steps 3–4: walk the ranking, keep `limit` hits (≤ 3 passages per source, one deletion notice per source) and whole conflict groups. */
-function pick(db: DatabaseSync, q: SearchQuery, limit: number, t: number): Draft[] {
-  const ranked = kernelSearch(db, q.query, { where: visibleWhere(q.principal, t) })
+function pick(db: DatabaseSync, q: SearchQuery, limit: number, t: number, sourceId?: number): Draft[] {
+  const ranked = kernelSearch(db, q.query, { where: visibleWhere(q.principal, t, sourceId) })
   const version = versions(db)
   const deletion = db.prepare(
     `SELECT ${versionColumns} FROM kb_versions v WHERE v.source_id = ? AND v.seq = ? AND v.state = 'deleted'`,
@@ -60,7 +61,8 @@ function pick(db: DatabaseSync, q: SearchQuery, limit: number, t: number): Draft
       const claim = claims.has(id) ? undefined : anchoredClaim(db, id, q.principal, t)
       if (!claim) continue
       addClaim(claim)
-      for (const side of conflictSides(db, claim, q.principal, t)) if (!claims.has(side.id)) addClaim(side)
+      if (sourceId === undefined)
+        for (const side of conflictSides(db, claim, q.principal, t)) if (!claims.has(side.id)) addClaim(side)
       continue
     }
     const v = version(id)
@@ -199,23 +201,30 @@ function markNewest(built: Built[]): void {
 /**
  * One read snapshot: the kernel ranks only rows visible to the reader at the query time, then claims are
  * expanded into conflict groups, deleted sources become notices, and the hits are put in time order.
+ * With `uri`, only that source is searched; a uri the reader cannot see is searched like one that never
+ * existed. With `uri` and `asOf`, a source with no version yet at that time gives `noRecordAtTime`.
  */
 export function search(db: DatabaseSync, q: SearchQuery, now: number): SearchResult {
   checkTime(q.asOf, 'asOf')
   const t = q.asOf ?? now
   const limit = Math.min(60, Math.max(1, Math.floor(q.limit ?? 10) || 10))
   return readSnapshot(db, () => {
-    const built = pick(db, q, limit, t).map((draft, i) => build(db, draft, i + 1, q, t))
-    built.sort((a, b) => a.effective - b.effective || a.hit.rank - b.hit.rank)
-    markNewest(built)
+    // -1 matches no source, so a uri the reader cannot see searches like one that never existed.
+    const sourceId = q.uri === undefined ? undefined : (visibleSource(db, q.uri, q.principal)?.id ?? -1)
     const sources = db
       .prepare(
         `SELECT count(DISTINCT s.id) AS n FROM kb_sources s JOIN kb_versions v ON v.source_id = s.id
-          WHERE (s.principal IS NULL OR s.principal = ?) AND v.effective_at <= ?`,
+          WHERE (s.principal IS NULL OR s.principal = ?) AND v.effective_at <= ?${sourceId === undefined ? '' : ' AND s.id = ?'}`,
       )
-      .get(q.principal, t) as { n: number }
+      .get(q.principal, t, ...(sourceId === undefined ? [] : [sourceId])) as { n: number }
+    if (sourceId !== undefined && q.asOf !== undefined && sources.n === 0)
+      return { hits: [], sources: 0, noRecordAtTime: true }
+    const built = pick(db, q, limit, t, sourceId).map((draft, i) => build(db, draft, i + 1, q, t))
+    built.sort((a, b) => a.effective - b.effective || a.hit.rank - b.hit.rank)
+    markNewest(built)
     const result: SearchResult = { hits: built.map((b) => b.hit), sources: sources.n }
     if (
+      sourceId === undefined &&
       built.length === 0 &&
       q.asOf !== undefined &&
       kernelSearch(db, q.query, { where: laterOnlyWhere(q.principal, t) }).length > 0

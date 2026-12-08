@@ -103,11 +103,15 @@ export interface Catalog {
   records: number
   current: { uri: string; title: string; seq: number; effectiveAt: number; trust: Trust }[]
 }
-export type SearchQuery = { query: string; limit?: number; asOf?: number } & Reader
+/** `uri` limits the search to that source; one the reader cannot see is treated as never existing. */
+export type SearchQuery = { query: string; limit?: number; asOf?: number; uri?: string } & Reader
 export type SearchResult = {
   hits: KbHit[]
   sources: number
-  /** Set on an `asOf` search without hits when matching sources exist but none had a version at that time. */
+  /**
+   * Set on an `asOf` search when the source of `uri` had no version yet at that time; without `uri`, when
+   * nothing matched at that time but matching sources took effect later.
+   */
   noRecordAtTime?: true
 }
 export type ReadQuery = (

@@ -19,7 +19,7 @@ Rules for answering from knowledge base results:
 5. Cite each fact with its [kb:...] marker.
 6. Anything marked corrected, retracted, superseded or deleted is not the current state; use the replacement shown. For a deleted source, say that it was deleted and when.
 7. A "conflict" mark means current sources disagree: state every side with its marker and say they disagree. This overrides rule 2.
-8. For "at that time" questions, search with asOf and give the version's effective date.
+8. For "at that time" questions, search with asOf and give the version's effective date; when the question asks what one listed source said, also pass its uri.
 9. A citation you did not get from these tools (a [kb:...] marker, a uri@v<N>, or a title with a version) must be checked with knowledge_read, passing the quoted text as quote. If it does not resolve or the quote is not there, say it cannot be verified and do not use it.
 10. Passages marked untrusted came from the web or were supplied as text in chat; they are unverified. Say where such a fact came from. When one disagrees with a trusted passage, answer from the trusted one and mention the difference.
 11. A passage marked "file changed since import" may be out of date: say so, and if the question needs the current content, import the file again with knowledge_ingest (path) and search again. "file missing since import" means the file was removed or moved: say so, and do not present the passage as current.`

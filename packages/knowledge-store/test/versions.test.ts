@@ -10,6 +10,8 @@ afterEach(() => {
 })
 
 const me = { principal: 'alice' }
+const bob = { principal: 'bob' }
+const shared = { principal: null }
 const text = { kind: 'text' } as const
 const day = (d: string) => Date.parse(`${d}T00:00:00Z`)
 
@@ -212,6 +214,94 @@ describe('search at a point in time', () => {
       sources: 1,
     })
     expect(store.search({ query: 'printer toner', ...me })).toEqual({ hits: [], sources: 1 })
+    store.close()
+  })
+
+  /** An older page that shares words with the question, and the page the question is about, added later. */
+  function library() {
+    const { store } = open(day('2026-03-01'))
+    const at = (d: string) => ({ origin: text, effectiveAt: day(d) })
+    store.ingest(
+      {
+        uri: 'team-pricing',
+        title: 'Team plan pricing',
+        text: 'Team plan: 49 per month.',
+        ...at('2025-06-01'),
+      },
+      shared,
+    )
+    store.ingest(
+      { uri: 'pro-pricing', title: 'Pro plan pricing', text: 'Pro plan: 99 per month.', ...at('2026-02-01') },
+      shared,
+    )
+    return { store, at }
+  }
+  const question = 'plan per month'
+  const uris = (hits: { uri: string }[]) => [...new Set(hits.map((h) => h.uri))].sort()
+
+  it('without a uri, flags no record only when nothing matched at that time', () => {
+    const { store } = library()
+    const then = store.search({ query: question, asOf: day('2026-01-15'), ...me })
+    expect(then.noRecordAtTime).toBeUndefined()
+    expect(uris(then.hits)).toEqual(['team-pricing'])
+    store.close()
+  })
+
+  it('with a uri, says there was no record before that source took effect', () => {
+    const { store } = library()
+    expect(store.search({ query: question, asOf: day('2026-01-15'), uri: 'pro-pricing', ...me })).toEqual({
+      hits: [],
+      sources: 0,
+      noRecordAtTime: true,
+    })
+    store.close()
+  })
+
+  it('with a uri, returns only that source once it existed, at that time and now', () => {
+    const { store } = library()
+    const then = store.search({ query: question, asOf: day('2026-02-15'), uri: 'pro-pricing', ...me })
+    expect(then.noRecordAtTime).toBeUndefined()
+    expect(then.sources).toBe(1)
+    expect(then.hits.map((h) => [h.uri, h.seq, h.effectiveAt])).toEqual([
+      ['pro-pricing', 1, '2026-02-01T00:00:00.000Z'],
+    ])
+    expect(uris(store.search({ query: question, uri: 'team-pricing', ...me }).hits)).toEqual(['team-pricing'])
+    expect(uris(store.search({ query: question, ...me }).hits)).toEqual(['pro-pricing', 'team-pricing'])
+    store.close()
+  })
+
+  it('with a uri, leaves out conflict sides from other sources', () => {
+    const { store } = library()
+    const claim = (uri: string, price: string) => ({
+      subject: 'monthly price',
+      text: `Monthly price is ${price}`,
+      origin: 'source' as const,
+      cite: `[kb:${uri}@v1#L1-1]`,
+      quote: price,
+    })
+    store.addClaim(claim('team-pricing', '49'), shared)
+    store.addClaim(claim('pro-pricing', '99'), shared)
+    expect(uris(store.search({ query: 'monthly price', ...me }).hits)).toEqual([
+      'pro-pricing',
+      'team-pricing',
+    ])
+    expect(uris(store.search({ query: 'monthly price', uri: 'pro-pricing', ...me }).hits)).toEqual([
+      'pro-pricing',
+    ])
+    store.close()
+  })
+
+  it("treats another principal's uri exactly like a uri that never existed", () => {
+    const { store, at } = library()
+    store.ingest({ uri: 'bob-pricing', text: 'Bob plan: 79 per month.', ...at('2025-07-01') }, bob)
+    for (const asOf of [{ asOf: day('2026-02-15') }, {}]) {
+      const hidden = store.search({ query: question, uri: 'bob-pricing', ...asOf, ...me })
+      expect(hidden).toEqual(store.search({ query: question, uri: 'no-such-page', ...asOf, ...me }))
+      expect(hidden.hits).toEqual([])
+    }
+    expect(
+      store.search({ query: question, uri: 'bob-pricing', asOf: day('2026-02-15'), ...bob }).hits,
+    ).not.toEqual([])
     store.close()
   })
 
