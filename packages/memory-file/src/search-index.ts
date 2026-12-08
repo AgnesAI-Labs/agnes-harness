@@ -22,6 +22,9 @@ import type { MetaStore } from './meta.js'
 import { safe } from './paths.js'
 import type { HideRange, MemoryView } from './view.js'
 
+/** Changing how files are chunked changes every fingerprint, so an index built the old way is rebuilt. */
+const CHUNKING = 'heading-title-1'
+
 export type ReadDocument = { file: MemoryFile; view: MemoryView; fingerprint: string }
 export function readDocuments(
   files: readonly MemoryFile[],
@@ -41,7 +44,11 @@ export function readDocuments(
     }
     const hidden = ranges?.get(file.path)
     const view = hidden ? buildIndexView(file, hidden, read) : read
-    docs.push({ file, view, fingerprint: hash(JSON.stringify([file.hash, view.content, view.segments])) })
+    docs.push({
+      file,
+      view,
+      fingerprint: hash(JSON.stringify([CHUNKING, file.hash, view.content, view.segments])),
+    })
   }
   return docs
 }
