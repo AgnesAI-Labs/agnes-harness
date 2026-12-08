@@ -2,6 +2,8 @@
 
 > **结论：本轮没有证实 Harness² 在 AGH 上带来未见题提升。** 冻结 B 对阶段 0 A 平均 **+0.083**（95% CI [−0.042, 0.225]，10 题），按门禁是"方向为正"，未达通过；但同一题 A 自己重跑也漂移了 **+0.199**，和同时段重跑的 A 比，B 是 **−0.022**。旧能力没有回退（EvalPlus 5 个 B 臂 28–30/30，确认回退 0）；冻结、账本、隔离检查全部通过。验收花费 $2.65，全程（阶段 0 + dev + 验收）约 $10.9，上限 $40。
 >
+> **口径说明：1–6 节测的是"冻结迁移"**——在 dev 题上改好、冻结，再去做没见过的验收题；**Harness² 论文的主结果测的是"按题即时改进"**——每道题现场改、用改好的版本做同一道题、按这次计分，论文没有给出冻结迁移的结论。两者不是同一个问题，本轮的 +0.083 不能直接和论文的 +11.5 比。为了对齐，第 7 节补测了论文口径。
+>
 > **补充（7 节）：按论文口径在 5 道难题上逐题现场改进 4 轮，交付分 agg1 对改进前平均 +0.001（CI [−0.053, +0.050]），不如同样多跑三次取最高（+0.065）；每题成本约为单次试跑的 29 倍。** 全程含补充约 $24.5。
 >
 > 只在主测模型 `deepseek-v4.1-flash-1017` 上验证。Stage 0 见 [baseline-report.md](baseline-report.md)；逐题数据在 [reports/](reports/)。
@@ -75,6 +77,18 @@
 | ops | matching_absolute_paths | `3fdb9cb4…` | 1049 | 1049 | 通用修 bug 守则 + 技能 `repo-bugfix` |
 | pm | seat_limit_policy（补题） | `2fca2d4b…` | 1058 | 1058 | pm 守则 + 技能 `seat-limit-policy` + 脚本 `verify_decisions.py` |
 | qa | router_matching（补题） | `02b71e79…` | 141 | 141 | c1 一句（指向技能）+ 技能 `regression-test-authoring` + 脚本 `check_test_change.py` |
+
+**验收时这些技能和脚本实际用到了多少**（B 首跑 10 个 + B 重跑 8 个试验，按 AGH 事件流里的 `skill_read` 调用和执行过的脚本统计）：
+
+| role | 试验数 | 读过技能的试验 | 跑过脚本的试验 | 说明 |
+|---|---|---|---|---|
+| algo | 4 | 0 | — | 技能一次没读；c1 只有一句"指向技能"，等于 B 对 algo 没起作用 |
+| developer | 4 | 0 | — | 技能没读；生效的只有常驻的 c1 守则和 guardrails |
+| ops | 4 | 3 | — | `repo-bugfix`：dotenv 两次、dictofitems 重跑一次 |
+| pm | 2 | 1 | 1 | refund_policy 读了 `seat-limit-policy` 并跑了 `verify_decisions.py`；这个技能是为补题的席位上限规则写的，和退款题不是一回事 |
+| qa | 4 | 2 | 2 | 两次都在 format_errors；testing_and_automation 两次都没读 |
+
+18 个试验里只有 6 个读过技能。技能靠模型自己决定是否去读，而这些技能的名字和描述都贴着 dev 题（如 `seat-limit-policy`、`external-key-error-mapping`），在新题上很少被认为相关；即使读了，内容里也有一节只对 dev 题成立的"工作区事实"。这是 B 迁移不到未见题的直接原因之一（见 6 节第 3 条）。
 
 全部在 AGH 上限内（c1 ≤ 8192，常驻 ≤ 24000）。algo / pm / qa 的 B 来自补题，内容是针对那道题的窄技能，迁移到别的题的空间小；developer / ops 的 B 是通用守则 + 技能。
 
