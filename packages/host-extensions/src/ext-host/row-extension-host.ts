@@ -16,6 +16,7 @@ import type { RowOrigin, RowOriginLookup } from '@agnes/plugin-runtime/host'
 import { type JsonValue, jcs, type ServiceCapability } from '@agnes/protocol'
 import { BUILTIN_HOOK_RANKS } from '../assemble/ext-rows.js'
 import { bestEffort } from '../best-effort.js'
+import { lazyPluginStateDirectory } from '../profile/plugin-state.js'
 import { diagnostic, loadError } from './diagnostics.js'
 import { DisposerBag } from './disposers.js'
 import { ExtensionOwners } from './extension-owners.js'
@@ -58,6 +59,8 @@ export type RowExtensionHostOptions = Readonly<{
   }) => Promise<import('@agnes/extension-api').WakeTarget>
   skillInstall?: import('../resources/skill-install-port.js').SkillInstallBridge
   info: ExtensionContext['info']
+  /** Parent of each plugin package's private `info.stateDir`; plugin rows get none when absent. */
+  pluginStateRoot?: string
   log: Logger
   audit?: (kind: string, detail: Record<string, unknown>) => unknown
   order: ExtensionOrder
@@ -458,6 +461,15 @@ export function createRowExtensionHost(options: RowExtensionHostOptions) {
         ? { hookRank: BUILTIN_HOOK_RANKS.get(rowId) as number }
         : {}),
       info: options.info,
+      ...(options.pluginStateRoot === undefined
+        ? {}
+        : {
+            stateDir: lazyPluginStateDirectory(
+              options.pluginStateRoot,
+              options.info.profileName,
+              origin.packageId,
+            ),
+          }),
       platform: () => activation?.platform ?? FALLBACK_PLATFORM,
       log: options.log,
       attach(kind, name, make) {

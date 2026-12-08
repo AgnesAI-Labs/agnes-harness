@@ -100,6 +100,8 @@ export type RowExtensionApiInput = {
   /** True when a tool name belongs to a builtin extension this row does not replace. */
   reservedTool(name: string): boolean
   info: ExtensionContext['info']
+  /** Plugin package's private directory, created on first read of `info.stateDir`. */
+  stateDir?: () => string
   /** Read on every access: the facts only exist once the Host has assembled its platform. */
   platform(): ExtensionContext['platform']
   log: ExtensionContext['log']
@@ -169,7 +171,7 @@ export function buildRowExtensionAPI(input: RowExtensionApiInput): RowExtensionA
     get lease() {
       return lease.view()
     },
-    info: Object.freeze({ ...input.info }),
+    info: rowInfo(input.info, input.stateDir),
     get platform() {
       return input.platform()
     },
@@ -452,4 +454,13 @@ export function buildRowExtensionAPI(input: RowExtensionApiInput): RowExtensionA
     },
   }
   return Object.freeze(api) as RowExtensionApi
+}
+
+function rowInfo(
+  info: ExtensionContext['info'],
+  stateDir: (() => string) | undefined,
+): ExtensionContext['info'] {
+  const copy = { ...info }
+  if (stateDir) Object.defineProperty(copy, 'stateDir', { get: stateDir, enumerable: true })
+  return Object.freeze(copy)
 }
