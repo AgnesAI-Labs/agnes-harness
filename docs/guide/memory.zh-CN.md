@@ -90,7 +90,7 @@ Linux 上 Host 在编译沙箱前安全准备工作区自有 `.agh` 目录，新
 
 ## 与知识源一起使用
 
-`AGENTS.md` 保存 Git 中的团队规则，记忆保存 Git 外的学习偏好。会话搜索回答“之前讨论了什么”；知识库通过 MCP、工具或 [FDE bundle](demo.zh-CN.md) 提供资料。这些可与一个记忆 provider 共存。AGENTS.md 和权威知识源优先；通过相同审批流程纠正冲突记忆，不将原始资料复制进记忆。
+`AGENTS.md` 保存 Git 中的团队规则，记忆保存 Git 外的学习偏好。会话搜索回答“之前讨论了什么”；知识库通过 MCP、工具或 [FDE bundle](demo.zh-CN.md) 提供资料，可选的[知识库插件](knowledge.zh-CN.md)按版本保存来源，Agent 用它自己的工具检索。这些可与一个记忆 provider 共存。AGENTS.md 和权威知识源优先；通过相同审批流程纠正冲突记忆，不将原始资料复制进记忆。
 
 Demo 模型不推理。`显示记住的偏好` 或 `show remembered preferences` 展示该请求实际收到的记忆贡献。`call write {"path":"<记忆目录>/MEMORY.md","content":"Prefer concise summaries."}` 走与推理模型相同的普通工具和审批路径。覆盖现有文件前先 read。
 

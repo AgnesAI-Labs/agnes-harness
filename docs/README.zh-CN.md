@@ -69,6 +69,7 @@ node "$AGH_SOURCE/agnes.mjs" --new -p 'call plugin_hello_tool {"message":"hello"
 | [配置 Agnes Sys1 判断模型](guide/judgment.zh-CN.md#配置判断模型再打开检测) | 配置 AGH 默认的判断决策模型，按需开启判断功能 |
 | [使用 TypeSafe Jev 做决策模型调用](guide/typesafe-jev.zh-CN.md) | 配置内置的只接受 payload 的适配器，供循环插件在对话之外调用 |
 | [使用 Jev Agent Loop](guide/jev-loop.zh-CN.md) | 安装并配置由 TypeSafe Jev 选择每一步的可选循环 |
+| [使用知识库](guide/knowledge.zh-CN.md) | 安装可选插件，按版本保存来源和论断，供 Agent 检索并引用 |
 | [判断插件](guide/judgment.zh-CN.md) | 手动开启意外收工检测，了解发送内容及限制 |
 | [和智能体说话](guide/voice.zh-CN.md) | 通过语音设置里的语音账户，用话筒听写、进行语音对话并让回复被朗读出来 |
 | [安全与信任](guide/security.zh-CN.md) | 选择工作目录，理解授权和执行边界 |
