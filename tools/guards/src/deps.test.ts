@@ -113,6 +113,7 @@ const LAYER: Record<string, number> = {
   '@agnes/worker-runtime': 8,
   '@agnes/resource-control-cli': 10,
   '@agnes/history-index': 0,
+  '@agnes/knowledge-store': 0.5, // Versioned knowledge base over the lexical kernel; no author API.
   '@agnes/extension-api': 1,
   '@agnes/git-worktree-contract': 1.5, // Pure Git worktree token so Host does not import Base.
   '@agnes/observability': 2, // Official telemetry consumes only public author contracts and OS primitives.

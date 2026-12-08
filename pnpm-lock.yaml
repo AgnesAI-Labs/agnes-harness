@@ -1324,6 +1324,12 @@ importers:
         specifier: 5.0.6
         version: 5.0.6
 
+  packages/knowledge-store:
+    dependencies:
+      '@agnes/lexical-search':
+        specifier: workspace:*
+        version: link:../lexical-search
+
   packages/lexical-search: {}
 
   packages/loop-default:

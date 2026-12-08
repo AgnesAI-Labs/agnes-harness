@@ -137,6 +137,9 @@
       "path": "packages/history-index"
     },
     {
+      "path": "packages/knowledge-store"
+    },
+    {
       "path": "packages/core/tsconfig.test.json"
     },
     {

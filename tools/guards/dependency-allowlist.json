@@ -23,6 +23,7 @@
   "@agnes/protocol-validation": [],
   "@agnes/error-sanitization": [],
   "@agnes/lexical-search": [],
+  "@agnes/knowledge-store": ["@agnes/lexical-search", "@agnes/protocol"],
   "@agnes/package-isolation": ["@agnes/system-node"],
   "@agnes/web-server": ["@agnes/protocol", "@agnes/history-index"],
   "@agnes/resource-control-runtime": ["@agnes/cordis", "@agnes/protocol", "@agnes/system-node"],
