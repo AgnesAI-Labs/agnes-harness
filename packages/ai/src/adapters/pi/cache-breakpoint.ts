@@ -205,7 +205,11 @@ function payloadFields(bytes: Uint8Array) {
       add('{', field)
       for (const [i, [k, v]] of Object.entries(value).entries()) {
         const child = fieldFor(k, field, path)
-        if (i) add(',', child)
+        if (i) {
+          // The comma belongs to the byte range, but is not part of the field value.
+          add(',', child)
+          parts[child]!.pop()
+        }
         add(JSON.stringify(k) + ':', child)
         if (child === 'cache-breakpoint' || child === 'media' || child === 'thinking-replay') {
           const pieces = parts[child] ?? []
@@ -265,16 +269,10 @@ export class PhysicalPrefixObserver {
       while (i < length && bytes[i] === previous.bytes[i]) i++
       const before = previous.ranges.find((r) => i < r.end)?.field
       const after = ranges.find((r) => i < r.end)?.field
-      const difference =
-        [before, after].find(
-          (f) =>
-            f &&
-            fields[f] !== previous.fields[f] &&
-            ['cache-breakpoint', 'thinking-replay', 'media'].includes(f),
-        ) ??
-        after ??
-        before ??
-        'unknown'
+      const changed = [...new Set([before, after])].filter(
+        (field): field is Field => field !== undefined && fields[field] !== previous.fields[field],
+      )
+      const difference = changed.length === 1 ? changed[0]! : 'unknown'
       const firstDifference =
         previous.route !== route || previous.model !== model
           ? 'scope'

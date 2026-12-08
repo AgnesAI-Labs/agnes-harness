@@ -1,33 +1,14 @@
 import type { ContextBreakdownDiag } from '@agnes/core-common/context-diagnostics'
-import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
 import { CoreError, type Event, type EventInput } from '@agnes/core-common/types'
+import { disclosureIdentity } from '../../registry/tool-membership.js'
 import type { RegisteredTool } from '../../registry/tools.js'
 import type { ContextHistory } from '../../request/context-history.js'
 import { usesLayeredAssembly } from '../../request/context-layers.js'
-import { modelSchemaBytes } from '../../request/tool-schema.js'
 import { modelVisibleTool } from '../../step/model-tools.js'
 import type { SessionImpl } from '../../step/session.js'
 import { toolFilterRule } from '../../step/tool-filter.js'
 
-const identities = new WeakMap<RegisteredTool, string>()
-export function disclosureIdentity(tool?: RegisteredTool) {
-  if (!tool) return
-  const cached = identities.get(tool)
-  if (cached) return cached
-  const id = sha256Hex(
-    canonicalJson([
-      tool.name,
-      tool.definitionFingerprint,
-      tool.disclosureIssue,
-      sha256Hex(modelSchemaBytes(tool)),
-      tool.meta.outward ?? false,
-      tool.source.trust,
-      tool.source.action ?? null,
-    ]),
-  )
-  identities.set(tool, id)
-  return id
-}
+export { disclosureIdentity, membershipRecord } from '../../registry/tool-membership.js'
 
 export function headerEvidence(history: ContextHistory, seq: number | undefined) {
   if (!seq) return
@@ -67,8 +48,41 @@ export function inheritOffer<T extends object>(
   if (seq) nestedHeaders.set(options, seq)
   return options
 }
-export function invocationHeader(s: SessionImpl, options: { parentEffectId?: string }) {
-  return options.parentEffectId ? nestedHeaders.get(options) : s.turn?.lastHeaderSeq
+export type LoopCallSource = {
+  headerSeq: number
+  deps: readonly import('@agnes/core-common/context-pipeline').AuthDep[]
+}
+export function invocationHeader(
+  s: SessionImpl,
+  options: { parentEffectId?: string; source?: LoopCallSource | undefined },
+) {
+  return options.parentEffectId
+    ? nestedHeaders.get(options)
+    : (options.source?.headerSeq ?? (usesLayeredAssembly(s) ? undefined : s.turn?.lastHeaderSeq))
+}
+export function codeDelegate(tool: RegisteredTool | undefined) {
+  return (
+    tool?.name === 'run_code' &&
+    tool.source.trust === 'builtin' &&
+    tool.source.source === 'agnes/code-mode' &&
+    tool.delegation === 'code-helpers' &&
+    tool.meta.requiresApproval === 'always' &&
+    !tool.meta.outward &&
+    !tool.source.action
+  )
+}
+function delegatedHelper(s: SessionImpl, history: ContextHistory, call: Event, id: string) {
+  const { parentEffectId } = call.data as { parentEffectId?: string }
+  const parent = parentEffectId && s.state.pendingEffects.get(parentEffectId)
+  return (
+    !!parent &&
+    parent.kind === 'tool' &&
+    !!parent.argsSeq &&
+    !!parent.tool &&
+    codeDelegate(s.turn?.snapshot.byName.get(parent.tool.name)) &&
+    history.rows.get(parent.argsSeq)?.event.sourceEventSeqs?.[0] === call.sourceEventSeqs?.[0] &&
+    callHeader(history, call)?.some((d) => d.decision === 'helper-definition' && d.reason === id)
+  )
 }
 export function fixedRenderer(s: SessionImpl, history: ContextHistory, call: Event, name: string) {
   const { parentEffectId } = call.data as { parentEffectId?: string }
@@ -87,6 +101,27 @@ export function fixedRenderer(s: SessionImpl, history: ContextHistory, call: Eve
   )
 }
 
+// Approval may resume in a new turn. A nested call still belongs to the
+// selecting request of its live parent chain, including the original turn.
+function selectingTurn(s: SessionImpl, history: ContextHistory, call: Event) {
+  const header = call.sourceEventSeqs?.[0]
+  let row = call
+  while (
+    row.type === 'tool/call' &&
+    row.origin === 'model' &&
+    row.trust === 'trusted' &&
+    row.sourceEventSeqs?.[0] === header
+  ) {
+    const data = row.data as { toolUseId: string; parentEffectId?: string }
+    if (!data.parentEffectId) return s.state.toolCalls.get(data.toolUseId)?.turn
+    const parent = s.state.pendingEffects.get(data.parentEffectId)
+    if (parent?.kind !== 'tool' || !parent.argsSeq || parent.argsSeq >= row.seq) return
+    const previous = history.rows.get(parent.argsSeq)
+    if (previous?.origin.incarnation !== history.incarnation) return
+    row = previous.event
+  }
+}
+
 export function boundOfferGuard(
   s: SessionImpl,
   history: ContextHistory | undefined,
@@ -96,20 +131,17 @@ export function boundOfferGuard(
   if (!usesLayeredAssembly(s)) return
   const row = history?.rows.get(argsSeq)
   const offer = history && callHeader(history, row?.event)
-  const id = disclosureIdentity(s.turn?.snapshot.byName.get(name))
+  const id = disclosureIdentity(s.turn?.snapshot.byName.get(name), history)
   const offered = offer?.some((d) => d.decision === 'offered-definition' && d.reason === id)
+  const turn = row && history && selectingTurn(s, history, row.event)
   const bound =
     id &&
+    turn &&
     row?.origin.incarnation === history?.incarnation &&
     row?.event.type === 'tool/call' &&
     row.event.origin === 'model' &&
     row.event.trust === 'trusted' &&
-    offer?.some(
-      (d) =>
-        d.decision === 'auth-epoch' &&
-        d.reason === history?.authEpoch &&
-        d.turn === s.state.toolCalls.get((row.event.data as { toolUseId: string }).toolUseId)?.turn,
-    ) &&
+    offer?.some((d) => d.decision === 'auth-epoch' && d.reason === history?.authEpoch && d.turn === turn) &&
     [...history!.rows.values()].some(
       ({ event }) =>
         event.type === 'request/sent' &&
@@ -124,10 +156,12 @@ export function boundOfferGuard(
       !bound ||
       !history ||
       toolFilterRule(s.toolFilter, name) ||
-      (!offered && !fixedRenderer(s, history, row!.event, name)) ||
+      (!offered &&
+        !delegatedHelper(s, history, row!.event, id!) &&
+        !fixedRenderer(s, history, row!.event, name)) ||
       !current ||
       (!modelVisibleTool(current, s.computerUseAllowed()) && offered) ||
-      disclosureIdentity(current) !== id
+      disclosureIdentity(current, history) !== id
     )
       throw new CoreError('E_ENVELOPE', 'Tool disclosure changed. Prepare a new request before dispatch.')
     history.check()

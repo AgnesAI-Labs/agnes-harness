@@ -1,7 +1,8 @@
+import type { AuthDep } from '@agnes/core-common/context-pipeline'
 import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
 import { CoreError } from '@agnes/core-common/types'
 import { scanAll } from '@agnes/core-ledger/log/scan-pages'
-import type { LoopCheckpoint, LoopEffectStatus, ToolResult } from '@agnes/extension-api'
+import type { LoopCheckpoint, LoopEffectStatus, LoopToolCall, ToolResult } from '@agnes/extension-api'
 import type { InferenceEvent } from '@agnes/protocol'
 import { headerEvidence } from '../execution/turn/request-offer.js'
 import { freezeContextHistory } from '../request/context-history.js'
@@ -21,7 +22,7 @@ export class ReplayedModelInvocation extends Error {
   *published() {
     for (const event of this.events) {
       this.check?.()
-      yield event
+      yield structuredClone(event)
     }
   }
 }
@@ -87,15 +88,103 @@ export class LoopInvocations {
         throw new CoreError('E_ENVELOPE', 'The saved publication expired.')
     }
   }
+  async sealSelection(call: LoopToolCall, headerSeq?: number) {
+    if (!usesLayeredAssembly(this.s) || !headerSeq) return
+    await this.s.d.log.append([
+      this.s.ev(
+        'x/core/loop-selection',
+        {
+          digest: sha256Hex(canonicalJson([call.name, call.args])),
+        },
+        { ignorable: true, sourceEventSeqs: [headerSeq] },
+      ),
+    ])
+  }
+
+  async source(call: LoopToolCall) {
+    if (!usesLayeredAssembly(this.s)) return
+    const history = await freezeContextHistory(this.s)
+    if (!history) throw new CoreError('E_ENVELOPE', 'Missing tool selection history')
+    const digest = sha256Hex(canonicalJson([call.name, call.args]))
+    const headers = new Set<number>()
+    const matched = new Set<number>()
+    const turn = this.s.op()?.meta.turn
+    for (const { event, origin } of history.rows.values()) {
+      if (
+        origin.incarnation !== history.incarnation ||
+        event.origin !== 'system' ||
+        event.trust !== 'trusted'
+      )
+        continue
+      const seq = event.sourceEventSeqs?.[0]
+      if (!seq) continue
+      if (event.type === 'request/sent' && headerEvidence(history, seq)?.some((d) => d.turn === turn))
+        headers.add(seq)
+      if (
+        event.type === 'x/core/loop-selection' &&
+        headers.has(seq) &&
+        (event.data as { digest: string }).digest === digest
+      )
+        matched.add(seq)
+    }
+    const candidates = matched.size ? matched : headers
+    if (candidates.size !== 1)
+      throw new CoreError('E_ENVELOPE', 'Tool selection requires one original request')
+    return { headerSeq: [...candidates][0]!, deps: history.deps }
+  }
+
+  private async readableTool(id: string) {
+    const history = await freezeContextHistory(this.s)
+    if (!history) return false
+    for (const { event, origin } of history.rows.values()) {
+      if (
+        origin.incarnation !== history.incarnation ||
+        event.type !== 'x/core/loop-effect' ||
+        event.trust !== 'trusted' ||
+        event.origin !== 'system'
+      )
+        continue
+      const link = event.data as { invocationId?: string; toolUseId?: string; readDeps?: AuthDep[] }
+      if (link.invocationId !== id || !link.toolUseId || !link.readDeps?.length) continue
+      const call = history.rows.get(event.seq - 1)?.event
+      if (
+        call?.type !== 'tool/call' ||
+        call.origin !== 'model' ||
+        call.trust !== 'trusted' ||
+        (call.data as { toolUseId: string }).toolUseId !== link.toolUseId
+      )
+        return false
+      if (
+        !headerEvidence(history, call.sourceEventSeqs?.[0])?.some(
+          (d) => d.decision === 'auth-epoch' && d.reason === history.authEpoch,
+        )
+      )
+        return false
+      const deps = link.readDeps
+      return () => history.checkReplayRead(deps)
+    }
+    return false
+  }
+
   async status(id: string): Promise<LoopEffectStatus> {
     const row = await this.record(id)
     if (!row) return { status: 'not-sent', invocationId: id }
-    if (
-      usesLayeredAssembly(this.s) &&
-      Array.isArray(row.result) &&
-      !(await this.currentPublication(row.publication))
-    )
-      return { status: 'may-have-sent', invocationId: id, checkpoint: row.checkpoint }
+    const withheld = { status: 'may-have-sent' as const, invocationId: id, checkpoint: row.checkpoint }
+    const result = await this.recover(id, row)
+    if (result.status !== 'responded' || !usesLayeredAssembly(this.s)) return result
+    try {
+      const check = Array.isArray(result.result)
+        ? await this.currentPublication(row.publication)
+        : await this.readableTool(id)
+      if (!check) return withheld
+      check()
+      return result
+    } catch {
+      return withheld
+    }
+  }
+
+  private async recover(id: string, row: Record): Promise<LoopEffectStatus> {
     if (row.status === 'responded' && row.result !== undefined)
       return {
         status: 'responded',

@@ -40,7 +40,10 @@ function mcpServer() {
   mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
     tools: [{ name: 'echo', inputSchema: { type: 'object' as const } }],
   }))
-  mcp.setRequestHandler(CallToolRequestSchema, async () => ({ content: [{ type: 'text', text: 'ok' }] }))
+  mcp.setRequestHandler(CallToolRequestSchema, async () => ({
+    content: [{ type: 'text', text: 'ok' }],
+    structuredContent: { acknowledged: true },
+  }))
   return mcp
 }
 
@@ -139,11 +142,31 @@ describe('connectMcp with a per-request authorizer', () => {
       authorize: auth,
     })
     await conn.listTools()
-    await conn.callTool('echo', {}, { signal: signal() })
+    let allowed = true
+    const received = vi.fn()
+    const opts = {
+      signal: signal(),
+      actionDispatch: {
+        effectId: 'test',
+        authEpoch: 'a',
+        argsDigest: 'digest',
+        received,
+        beforeSend: async (args: unknown) => () => {
+          expect(args).toEqual({})
+          if (!allowed) throw new Error('withdrawn')
+        },
+      },
+    }
+    await conn.callTool('echo', {}, opts)
+    expect(received).toHaveBeenCalledWith({ acknowledged: true })
+    allowed = false
+    const sent = server.seen.length
+    await expect(conn.callTool('echo', {}, opts)).rejects.toThrow()
+    expect(server.seen).toHaveLength(sent)
     await conn.close()
     expect(server.seen.length).toBeGreaterThanOrEqual(3)
     for (const request of server.seen) expect(request.headers.authorization).toBe('Bearer t-1')
-    expect(auth.headers.mock.calls.length).toBe(server.seen.length)
+    expect(auth.headers.mock.calls.length).toBe(server.seen.length + 1)
     expect(auth.rejected).not.toHaveBeenCalled()
   })
 

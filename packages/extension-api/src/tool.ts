@@ -287,7 +287,17 @@ export type ToolRequestAvailability = Readonly<{
   message: string
 }>
 
+/** Host-attested physical adapter boundary. Keep the synchronous check next to the
+ * actual write and pass only the receiver's structured business response to received. */
+export interface ActionDispatch {
+  readonly authEpoch: string
+  readonly argsDigest: string
+  readonly effectId: string
+  beforeSend(args: unknown): Promise<() => void>
+  received(structured: unknown): void
+}
 export interface ToolContext {
+  readonly actionDispatch?: ActionDispatch
   readonly refReader?: BoundRefReader
   /** Invocation-scoped side calls, present only with Host authorization. */
   readonly sideCall?: import('./side-call.js').SideCallPort
@@ -543,6 +553,8 @@ export interface ToolDef<P extends TSchema = TSchema> {
    * presentation only: parameters remains the execution, classification and authorization schema.
    */
   modelParameters?: TSchema
+  /** Built-in code-mode cell with mandatory approval and individually admitted nested tools. */
+  delegation?: 'code-helpers'
   meta: ToolMeta
   /**
    * Stable author-supplied classifier version used in the tool-definition fingerprint. Required

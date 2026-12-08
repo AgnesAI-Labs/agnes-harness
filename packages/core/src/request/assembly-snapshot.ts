@@ -14,12 +14,11 @@ import { modelSchemaBytes } from './tool-schema.js'
 
 /** The last observation in the same committed batch as its primary header.
  * Ignore standalone diagnostics, failed preparations, and the parent's epoch on fork. */
-const prefixHistory = new WeakMap<
-  ContextHistory,
-  { previous: StaticPrefix | null; changedAuthority: boolean }
->()
-function committedPrefix(history: ContextHistory) {
-  const cached = prefixHistory.get(history)
+type PrefixState = { previous: StaticPrefix | null; changedAuthority: boolean }
+const prefixHistory = new WeakMap<ContextHistory, Map<string, PrefixState>>()
+function committedPrefix(history: ContextHistory, slot = 'primary') {
+  const slots = prefixHistory.get(history) ?? new Map<string, PrefixState>()
+  const cached = slots.get(slot)
   if (cached) return cached
   const state: { previous: StaticPrefix | null; changedAuthority: boolean } = {
     previous: null,
@@ -42,6 +41,7 @@ function committedPrefix(history: ContextHistory) {
     if (!auth || !/^[a-f0-9]{64}$/.test(auth.reason)) continue
     const value = (key: string) => diag?.find((d) => d.decision === key)?.reason ?? ''
     if (auth.reason !== history.authEpoch) state.changedAuthority = true
+    if ((value('request-slot') || 'primary') !== slot) continue
     const { previous } = state
     const same: boolean =
       previous?.authEpoch === auth.reason && previous?.offeredSchemaHash === header.tool_schema_hash
@@ -56,7 +56,8 @@ function committedPrefix(history: ContextHistory) {
       model: header.model,
     }
   }
-  prefixHistory.set(history, state)
+  slots.set(slot, state)
+  prefixHistory.set(history, slots)
   return state
 }
 
@@ -87,13 +88,15 @@ export function planDisclosure(
   if (!usesLayeredAssembly(s) || !history) return
   const freshness = observationFreshness(s.d.log, history, visibleSeqs, s.d.clock())
   const defs = ctx.snapshot.byName
-  const admitted = merged.tools.filter((name) => defs.has(name))
+  const candidates = merged.tools.filter((name) => defs.has(name))
+  const codeOnly = s.preset.disclosure === 'code'
+  const admitted = codeOnly ? candidates.filter((name) => name === 'run_code') : candidates
   const loaded = loadedToolNames(s)
   const catalog = sanitize(catalogText)
   const route = s.d.provider.describeRoute?.(ctx.model.route, ctx.model.model)
   const encoding = 'schema-epoch'
   const replayMode = record?.thinkingReplay ?? 'default'
-  const { previous } = committedPrefix(history)
+  const { previous } = committedPrefix(history, ctx.model.slot)
   const plan = layeredAssembly.plan(
     Object.freeze({
       snapshotHash: ctx.snapshot.hash,
@@ -140,14 +143,21 @@ export function planDisclosure(
     }),
   )
   const deferred = admitted.filter((name) => defs.get(name)!.meta.deferLoading === true)
-  return { plan, previous, catalog, encoding, deferred, freshness: freshness.note }
+  const helpers = codeOnly
+    ? candidates.filter(
+        (name) => name !== 'run_code' && (defs.get(name)!.meta.deferLoading !== true || loaded.has(name)),
+      )
+    : []
+  return { history, plan, previous, catalog, encoding, deferred, helpers, freshness: freshness.note }
 }
 
 type Observation = {
+  history?: ContextHistory
   plan: AssemblyPlan
   previous: StaticPrefix | null
   catalog: string
   encoding: string
+  helpers?: readonly string[]
   deferred: readonly string[]
 }
 const observations = new WeakMap<object, Observation>()

@@ -11,7 +11,7 @@ import type { RequestMessage } from '../request/mint.js'
 import type { SessionImpl } from '../step/session.js'
 import { estimateTokens } from './model-tokens.js'
 import type { actionBinding } from './turn/action-evidence.js'
-import { disclosureIdentity } from './turn/request-offer.js'
+import { disclosureIdentity, membershipRecord } from './turn/request-offer.js'
 
 /** Partition the serialized provider input; never return any of its text or arguments. */
 export function requestComposition(
@@ -111,7 +111,7 @@ export async function recordRequestComposition(
   step: number,
   action?: ReturnType<typeof actionBinding>,
 ): Promise<void> {
-  if (wire.slot !== 'primary') return
+  if (wire.slot !== 'primary' && !assemblyObservation(out)) return
   const [previousRow] = await s.scan({
     type: ['x/core/context-breakdown', 'turn/start'],
     lane: s.lane,
@@ -148,17 +148,26 @@ export async function recordRequestComposition(
     return
   }
   const { plan, previous, catalog } = assembly
+  const membership = assembly.history && membershipRecord(s, assembly.history)
+  if (membership) out.notes.push(membership)
   const prefix = plan.prefix
   const delivered = catalogInRequest(s, out, wire, catalog)
   const pairs = [
+    ['request-slot', wire.slot],
     ['auth-epoch', prefix.authEpoch],
     ...wire.tools.map((t) => [
       'offered-definition',
-      disclosureIdentity(s.turn?.snapshot.byName.get(t.name))!,
+      disclosureIdentity(s.turn?.snapshot.byName.get(t.name), assembly.history)!,
     ]),
+    ...(wire.tools.some((t) => t.name === 'run_code')
+      ? (assembly.helpers ?? []).map((name) => [
+          'helper-definition',
+          disclosureIdentity(s.turn?.snapshot.byName.get(name), assembly.history)!,
+        ])
+      : []),
     ...assembly.deferred.map((name) => [
       'deferred-definition',
-      disclosureIdentity(s.turn?.snapshot.byName.get(name))!,
+      disclosureIdentity(s.turn?.snapshot.byName.get(name), assembly.history)!,
     ]),
     ...(action
       ? [
@@ -216,12 +225,14 @@ export async function recordRequestComposition(
 }
 
 type PrefixView = { epoch: string; physicalEpochs: Map<string, string> }
-const captures = new WeakMap<object, PrefixView>()
-function captureFor(s: SessionImpl, epoch: string): PrefixView {
-  const previous = captures.get(s.envelopeCache)
+const captures = new WeakMap<object, Map<string, PrefixView>>()
+function captureFor(s: SessionImpl, slot: string, epoch: string): PrefixView {
+  const scopes = captures.get(s.envelopeCache) ?? new Map<string, PrefixView>()
+  const previous = scopes.get(slot)
   if (previous?.epoch === epoch) return previous
   const capture = { epoch, physicalEpochs: new Map<string, string>() }
-  captures.set(s.envelopeCache, capture)
+  scopes.set(slot, capture)
+  captures.set(s.envelopeCache, scopes)
   return capture
 }
 
@@ -254,9 +265,11 @@ export function observePrefixAttempts(s: SessionImpl, out: DeriveOutput, step: n
     }
   >()
   const usage = new Map<string, ReturnType<typeof normalizeCallUsage>>()
+  const slot = out.request.model.slot
   const capture = captureFor(
     s,
-    canonicalJson([s.d.log.contextIdentity?.incarnation, s.lane, assembly.plan.prefix.authEpoch]),
+    slot,
+    canonicalJson([s.d.log.contextIdentity?.incarnation, s.lane, slot, assembly.plan.prefix.authEpoch]),
   )
   const turn = s.op()?.meta.turn ?? 0
   const adjacent = new Set<string>()
@@ -292,7 +305,7 @@ export function observePrefixAttempts(s: SessionImpl, out: DeriveOutput, step: n
       s.ev('x/core/context-breakdown', { turn, step, sections: [], diagnostics }, { ignorable: true }),
     ])
   const writePhase = async (id: string, phase: string, hash: string) => {
-    await append([diagnostic(id, 'physical-attempt', canonicalJson({ phase, sentHash: hash }))])
+    await append([diagnostic(id, 'physical-attempt', canonicalJson({ slot, phase, sentHash: hash }))])
   }
   const transport = {
     beforePhysicalSend: async (attempt: Parameters<NonNullable<SendOptions['beforePhysicalSend']>>[0]) => {
@@ -378,6 +391,7 @@ export function observePrefixAttempts(s: SessionImpl, out: DeriveOutput, step: n
         attemptId,
         'physical-prefix',
         canonicalJson({
+          slot,
           phase: stats || counts ? 'sent' : 'may_have_sent',
           provider: counts?.provider ?? null,
           account: counts?.account ?? null,
@@ -408,23 +422,35 @@ export function observePrefixAttempts(s: SessionImpl, out: DeriveOutput, step: n
 
 /** Cache gate b. The denominator includes retries and discovery. Any missing usage makes
  * the corresponding headline rate unknown while leaving the observed subtotals available. */
-export function cacheReadTotals(diagnostics: NonNullable<ContextBreakdownDiag['diagnostics']>) {
+export function cacheReadTotals(
+  diagnostics: NonNullable<ContextBreakdownDiag['diagnostics']>,
+  slot = 'primary',
+) {
   const bucket = () => ({ attempts: 0, missing: 0, cachedRead: 0, inputTotal: 0 })
   const all = bucket()
   const sameEpoch = bucket()
+  const legacyObserved = bucket()
   const ledger = new Map<string, (typeof diagnostics)[number]>()
   const observations = new Map<string, (typeof diagnostics)[number]>()
   const key = (row: (typeof diagnostics)[number]) =>
     canonicalJson([row.session, row.lane, row.turn, row.step, row.requestHash, row.attemptId])
   for (const row of diagnostics) {
-    if (!row.attemptId) continue
+    if (!row.attemptId || !['physical-attempt', 'physical-prefix'].includes(row.decision)) continue
+    let recordedSlot = 'primary'
+    try {
+      recordedSlot = JSON.parse(row.reason).slot ?? 'primary'
+    } catch {
+      /* old malformed record */
+    }
+    if (recordedSlot !== slot) continue
     if (row.decision === 'physical-attempt') ledger.set(key(row), row)
     if (row.decision === 'physical-prefix') observations.set(key(row), row)
   }
-  for (const [id, entry] of ledger) {
+  for (const id of new Set([...ledger.keys(), ...observations.keys()])) {
+    const entry = ledger.get(id)
     let phase: { phase?: string; sentHash?: string } = {}
     try {
-      phase = JSON.parse(entry.reason)
+      if (entry) phase = JSON.parse(entry.reason)
     } catch {
       /* malformed fences still count as uncertain */
     }
@@ -440,11 +466,12 @@ export function cacheReadTotals(diagnostics: NonNullable<ContextBreakdownDiag['d
     } | null
     try {
       value = row ? JSON.parse(row.reason) : null
-      if (!phase.sentHash || value?.sentHash !== phase.sentHash) value = null
+      if (!value?.sentHash || (entry && value.sentHash !== phase.sentHash)) value = null
     } catch {
       value = null
     }
-    for (const group of value?.conditional === true ? [all, sameEpoch] : [all]) {
+    const groups = entry ? (value?.conditional === true ? [all, sameEpoch] : [all]) : [all, legacyObserved]
+    for (const group of groups) {
       group.attempts++
       if (
         typeof value?.provider !== 'string' ||
@@ -469,5 +496,10 @@ export function cacheReadTotals(diagnostics: NonNullable<ContextBreakdownDiag['d
     ...b,
     rate: !b.missing && b.inputTotal > 0 ? b.cachedRead / b.inputTotal : null,
   })
-  return { all: result(all), sameEpoch: result(sameEpoch) }
+  return {
+    all: { ...result(all), ...(legacyObserved.attempts ? { rate: null } : {}) },
+    sameEpoch: result(sameEpoch),
+    legacyObserved: result(legacyObserved),
+    coverage: legacyObserved.attempts ? 'observed-only' : 'fenced',
+  }
 }

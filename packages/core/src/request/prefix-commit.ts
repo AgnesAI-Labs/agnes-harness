@@ -26,11 +26,15 @@ export function watchPrefix(s: SessionImpl) {
       )
         continue
       const data = header.data as RequestHeaderData
-      const auth = (note.data as ContextBreakdownDiag).diagnostics?.find(
+      const diagnostics = (note.data as ContextBreakdownDiag).diagnostics
+      const slot =
+        diagnostics?.find((d) => d.decision === 'request-slot' && d.requestHash === data.derived_hash)
+          ?.reason ?? 'primary'
+      const auth = diagnostics?.find(
         (d) => d.decision === 'auth-epoch' && d.requestHash === data.derived_hash,
       )
       if (auth && auth.prefixEpoch !== null)
-        lanes.set(header.lane ?? 'main', {
+        lanes.set(JSON.stringify([header.lane ?? 'main', slot]), {
           epoch: auth.prefixEpoch,
           auth: auth.reason,
           schema: data.tool_schema_hash,
@@ -41,7 +45,7 @@ export function watchPrefix(s: SessionImpl) {
 
 export function committedRequestRows(s: SessionImpl, out: DeriveOutput, rows: EventInput[]) {
   const assembly = assemblyObservation(out)
-  const previous = observed.get(s.envelopeCache)?.get(s.lane)
+  const previous = observed.get(s.envelopeCache)?.get(JSON.stringify([s.lane, out.request.model.slot]))
   if (!assembly || !previous) return rows
   const { prefix } = assembly.plan
   const schemaChanged = prefix.offeredSchemaHash !== previous.schema

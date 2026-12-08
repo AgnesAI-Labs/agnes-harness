@@ -8,19 +8,22 @@ import type { SessionImpl } from '../../step/session.js'
 import {
   clarification,
   explicitReadOnly,
+  externalWrite,
   instruction,
   literal,
   type Mandate,
   object,
 } from './action-intent.js'
 import { effectStatus, resolveReadSource, type Status } from './action-outcome.js'
-import { callHeader, disclosureIdentity, headerEvidence } from './request-offer.js'
+import { callHeader, codeDelegate, disclosureIdentity, headerEvidence } from './request-offer.js'
 import type { PlannedCall } from './tools.js'
 
 export { observeActionResult } from './action-outcome.js'
 export type ActionRequirement = {
   mandate: Mandate
   intentKey: string
+  writerAvailable: boolean
+  definition: string | undefined
   sourceDigest: string | null
   status: Status
   missing: string[]
@@ -40,6 +43,7 @@ function deriveAction(
   history: ContextHistory | undefined,
   triggerSeq: number,
   ownEffect?: string,
+  requestTools?: readonly { name: string }[],
 ): ActionRequirement | undefined {
   if (!usesLayeredAssembly(s) || !history || !s.turn) return
   const trigger = history.rows.get(triggerSeq)
@@ -54,16 +58,20 @@ function deriveAction(
   const tools = [...s.turn.snapshot.byName.values()].filter(
     (t) => t.source.action || t.meta.outward || !t.meta.isReadOnly,
   )
-  if (
-    !resume &&
-    !(
-      trigger.event.type === 'user/message' &&
-      trigger.event.origin === 'principal' &&
-      trigger.event.trust === 'trusted'
-    ) &&
-    !tools.length
-  )
-    return
+  const offered = requestTools && new Set(requestTools.map((t) => t.name))
+  const lastOffer = offered ? undefined : headerEvidence(history, s.turn.lastHeaderSeq ?? undefined)
+  const available = (tool: RegisteredTool) =>
+    offered
+      ? offered.has(tool.name)
+      : lastOffer?.some(
+          (d) => d.decision === 'offered-definition' && d.reason === disclosureIdentity(tool, history),
+        ) === true
+  const writerAvailable = tools.some(available)
+  const ownerInput =
+    trigger.event.type === 'user/message' &&
+    trigger.event.origin === 'principal' &&
+    trigger.event.trust === 'trusted' &&
+    trigger.event.actor.role === 'owner'
   const continuation = resume && object(trigger.event.data) ? trigger.event.data.continues : undefined
   const call =
     object(continuation) && typeof continuation.toolUseId === 'string'
@@ -82,13 +90,32 @@ function deriveAction(
   const rows = [...history.rows.values()]
     .filter((r) => r.origin.incarnation === history.incarnation)
     .map((r) => r.event)
+  // A read-only code cell can park without an action-owner binding. Its approval
+  // resumes only the attested parent call, under its original request and authority.
+  if (
+    resume &&
+    !anchor &&
+    call &&
+    codeDelegate(s.turn.snapshot.byName.get(call.name)) &&
+    evidence?.some((d) => d.decision === 'auth-epoch' && d.reason === history.authEpoch) &&
+    !rows.some(
+      (row) =>
+        row.seq > call.seq &&
+        (row.type === 'user/message' ||
+          (row.type === 'inbox' &&
+            object(row.data) &&
+            Array.isArray(row.data.items) &&
+            row.data.items.length)),
+    )
+  )
+    return
   const priorOwners = new Set(
     rows
       .filter((r) => r.type === 'request/header')
       .map((r) => headerEvidence(history, r.seq)?.find((d) => d.decision === 'action-owner')?.reason),
   )
   let mandate: Mandate | undefined
-  for (const row of rows) {
+  for (const row of ownerInput || resume ? rows : []) {
     if (
       row.type !== 'user/message' ||
       row.origin !== 'principal' ||
@@ -133,21 +160,19 @@ function deriveAction(
       mandate.conflict = true
       mandate.ownerUpdate = row.id
     } else if (
-      tools.length ||
+      (row.seq === triggerSeq && writerAvailable) ||
       priorOwners.has(row.id) ||
-      /\b(?:send|publish|post|submit|forward|upload|delete|overwrite)\b|(?:发布|发送|删除|提交)/iu.test(
-        block.text,
-      )
+      externalWrite(block.text)
     )
       mandate = { event: row, tool: undefined, fields: {} }
   }
   if (resume && (!anchor || mandate?.event.id !== anchor))
     mandate = { event: trigger.event, tool: undefined, conflict: true, fields: {} }
-  if (!mandate && tools.length && trigger.event.type !== 'user/message')
-    mandate = { event: trigger.event, tool: undefined, fields: {} }
+  if (!resume && !ownerInput)
+    mandate = { event: trigger.event, tool: undefined, needsOwner: true, fields: {} }
   if (!mandate) return
   if (mandate.tool) {
-    const current = disclosureIdentity(mandate.tool)
+    const current = disclosureIdentity(mandate.tool, history)
     for (const row of rows) {
       if (row.seq <= mandate.event.seq || row.type !== 'request/header') continue
       const prior = headerEvidence(history, row.seq)
@@ -200,12 +225,12 @@ function deriveAction(
   )
   const readName = mandate.readResource && roles?.readSource?.tool
   const readFingerprint = readName && s.turn.snapshot.byName.get(readName)?.definitionFingerprint
-  const definition = disclosureIdentity(tool)
+  const definition = disclosureIdentity(tool, history)
   const inputStamp = s.admittedInputStamp
   const inboxChangedDuringFreeze = (s.state.registers.inbox.get(s.lane)?.seq ?? 0) > history.cut
   const check = () => {
     history.check()
-    if (tool && definition !== disclosureIdentity(s.currentTools().resolve(tool.name)))
+    if (tool && definition !== disclosureIdentity(s.currentTools().resolve(tool.name), history))
       throw new CoreError('E_ENVELOPE', 'The authorized action definition changed.')
     if (readName && s.currentTools().resolve(readName)?.definitionFingerprint !== readFingerprint)
       throw new CoreError('E_ENVELOPE', 'The authorized read source changed.')
@@ -214,6 +239,8 @@ function deriveAction(
   }
   return {
     mandate,
+    writerAvailable: tool ? available(tool) : writerAvailable,
+    definition,
     intentKey,
     sourceDigest,
     missing,
@@ -258,7 +285,7 @@ export function preparedAction(output: object) {
 export function prepareAction(
   s: SessionImpl,
   history: ContextHistory | undefined,
-  output: object,
+  output: { request: { tools: readonly { name: string }[] } },
   triggerSeq: number,
 ) {
   if (history && usesLayeredAssembly(s)) {
@@ -269,7 +296,7 @@ export function prepareAction(
         throw new CoreError('E_ENVELOPE', 'Input changed before publication.')
     })
   }
-  const req = deriveAction(s, history, triggerSeq)
+  const req = deriveAction(s, history, triggerSeq, undefined, output.request.tools)
   if (req) {
     prepared.set(output, req)
     if (req.mandate.tool) watchClaims(s, req.mandate.tool.name)
@@ -281,7 +308,7 @@ function bindingDigest(req: ActionRequirement) {
     canonicalJson([
       req.intentKey,
       req.sourceDigest,
-      disclosureIdentity(req.mandate.tool) ?? null,
+      req.definition ?? null,
       req.mandate.ownerUpdate ?? req.mandate.event.id,
       req.mandate.conflict ?? false,
       req.mandate.fields,
@@ -295,7 +322,7 @@ export function actionBinding(output: object) {
     ? {
         binding: bindingDigest(req),
         owner: req.mandate.event.id,
-        definition: disclosureIdentity(req.mandate.tool),
+        definition: req.definition,
         intentKey: req.intentKey,
         sourceDigest: req.sourceDigest,
         status: req.status,
@@ -343,6 +370,14 @@ export function actionDispatchGuard(
     return
   const op = s.op()
   const req = history && op ? deriveAction(s, history, op.meta.triggerSeq, ownEffect) : undefined
+  if (
+    codeDelegate(tool) &&
+    !s.preset.codeRuntime?.rawIo &&
+    call.resolvedPolicy.requiresApproval === 'always' &&
+    !req?.mandate.needsOwner &&
+    !req?.mandate.conflict
+  )
+    return
   const origin = history?.rows.get(call.argsSeq)
   const data = origin?.event.data
   const latestClaim = watchClaims(s, tool.name)
@@ -431,6 +466,13 @@ export function checkAction(
 ) {
   if (!usesLayeredAssembly(s)) return
   const req = bindings.get(offered)
+  if (
+    codeDelegate(tool) &&
+    !s.preset.codeRuntime?.rawIo &&
+    !req?.mandate.needsOwner &&
+    !req?.mandate.conflict
+  )
+    return
   if (!tool.source.action && !tool.meta.outward && readOnly) return
   if (!req || req.mandate.tool?.definitionFingerprint !== tool.definitionFingerprint || !tool.source.action)
     return 'Ask the owner to specify the action and destination. No matching delegation is bound.'
@@ -456,6 +498,9 @@ export function actionAnswer(req: ActionRequirement) {
     return 'Submitted. The final destination and content have not been verified.'
   if (req.status === 'unknown')
     return 'The outcome is unknown. Reconcile the existing action before sending it again.'
-  if (req.missing.length) return 'Please specify ' + req.missing.join(', ') + ' for this action.'
+  if (!req.writerAvailable && !req.mandate.needsOwner)
+    return 'The action has not been submitted. No matching write tool was available in this request.'
+  if (req.missing.length)
+    return 'The action has not been submitted. Please specify ' + req.missing.join(', ') + ' for this action.'
   return 'The action has not been submitted.'
 }

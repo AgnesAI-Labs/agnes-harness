@@ -268,6 +268,7 @@ async function announceNew(
   // Check before execution rows; refused batches retain only validation diagnostics.
   const content = announcedContent(announce)
   const policies = await checkedPolicies(s, calls)
+  const sources = await Promise.all(calls.map((call) => deps.invocations.source(call)))
   await deps.prepareTools(signal)
   assertQuiet(s, s.op())
   for (const call of calls)
@@ -282,22 +283,27 @@ async function announceNew(
     const { name, args, invocationId } = call
     return { toolUseId: s.d.ids.toolUseId(ordinal), name, args, ordinal, policy, invocationId }
   })
+  const headerSeq = sources[0]
+    ? sources.every((item) => item?.headerSeq === sources[0]?.headerSeq)
+      ? sources[0].headerSeq
+      : undefined
+    : t.lastHeaderSeq
   const rows: EventInput[] = [
     s.ev(
       'assistant/message',
       {
         content,
         stopReason: 'tool_use',
-        ...(announce !== true && t.lastHeaderSeq ? { requestSeq: t.lastHeaderSeq } : {}),
+        ...(announce !== true && headerSeq ? { requestSeq: headerSeq } : {}),
       },
       { origin: 'model' },
     ),
   ]
   // Where each call row lands, read off the rows as written: after the message, every call is a
   // call row and its link row, so call i is committed at the message's seq + 1 + 2i.
-  const offsets = plans.map((plan) => {
+  const offsets = plans.map((plan, i) => {
     const at = rows.length
-    rows.push(...toolCallRows(s, plan, { depth: 0, invocationId: plan.invocationId }))
+    rows.push(...toolCallRows(s, plan, { depth: 0, invocationId: plan.invocationId, source: sources[i] }))
     return at
   })
   const at = (assistantSeq: Seq, i: number) => (assistantSeq + (offsets[i] ?? 0)) as Seq

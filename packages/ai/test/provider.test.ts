@@ -942,6 +942,25 @@ describe('runInference', () => {
 // The decode chain runs here, not in each adapter, so an answer that spelled its reasoning or its
 // call into the text stream is read the same way whichever wire protocol carried it.
 describe('the decode chain sits between the adapter and the caller', () => {
+  it('checks the protected raw byte budget before retaining an unclosed capture', async () => {
+    const { provider } = mk(() => [
+      { type: 'text_delta', delta: '<think>' },
+      ...Array.from({ length: 100 }, () => ({ type: 'text_delta' as const, delta: '界'.repeat(256) })),
+      { type: 'done', reason: 'stop' },
+    ])
+    let bytes = 0
+    const events = await collect(
+      provider.infer(body(), {
+        ...run(),
+        checkPrivateDelta(_stream, delta) {
+          bytes += Buffer.byteLength(delta)
+          if (bytes > 65536) throw new Error('limit')
+        },
+      }),
+    )
+    expect(events).toMatchObject([{ type: 'sent' }, { type: 'error', retryable: false }])
+    expect(bytes).toBeLessThanOrEqual(65536 + 768)
+  })
   it('routes adapter text through the chain and shares the ordinal sequence with native calls', async () => {
     const { provider } = mk(() => [
       { type: 'text_delta', delta: 'A<think>t</think>B' },

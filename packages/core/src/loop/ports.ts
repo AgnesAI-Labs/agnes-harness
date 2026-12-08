@@ -220,12 +220,13 @@ export async function createLoopContext(s: SessionImpl, restoreCheckpoint = fals
         publication,
         binding.output.stamp,
       )) {
+        if (event.type === 'toolcall_end') await invocations.sealSelection(event.call, publication.headerSeq)
         events.push(event)
         if (event.type === 'done' || event.type === 'error') {
           await invocations.settle(binding.invocationId, request, events, publication.headerSeq)
           settled = true
         }
-        yield event
+        yield structuredClone(event)
       }
       if (!settled) await invocations.settle(binding.invocationId, request, events, publication.headerSeq)
     } catch (error) {
@@ -342,12 +343,14 @@ export async function createLoopContext(s: SessionImpl, restoreCheckpoint = fals
       ],
     })
   }
-  function invoke(
+  async function invoke(
     call: LoopToolCall,
     signal: AbortSignal,
     parked: import('@agnes/core-common/types').EventInput[],
+    source: Awaited<ReturnType<typeof invocations.source>>,
   ) {
     return s.invokeTool(call.name, call.args, {
+      ...(source ? { source } : {}),
       signal,
       ...(call.invocationId ? { invocationId: call.invocationId } : {}),
       depth: 0,
@@ -356,12 +359,15 @@ export async function createLoopContext(s: SessionImpl, restoreCheckpoint = fals
       },
     })
   }
-  async function executeOwned(call: LoopToolCall, signal: AbortSignal) {
+  async function executeOwned(
+    call: LoopToolCall,
+    signal: AbortSignal,
+    source: Awaited<ReturnType<typeof invocations.source>>,
+  ) {
     signal = AbortSignal.any([signal, s.ac.signal])
-    await prepareTools(signal)
     const parked: import('@agnes/core-common/types').EventInput[] = []
     try {
-      return await invoke(call, signal, parked)
+      return await invoke(call, signal, parked, source)
     } catch (error) {
       if (parked.length) await closeParked(parked)
       throw error
@@ -374,6 +380,7 @@ export async function createLoopContext(s: SessionImpl, restoreCheckpoint = fals
     const releaseEffect = await s.controls.beginEffect()
     const done = s.beginLoopOperation()
     try {
+      call = structuredClone(call)
       const id = call.invocationId ?? s.d.ids.effectId()
       const input = { name: call.name, args: call.args }
       if ((await invocations.status(id)).status !== 'not-sent') {
@@ -384,7 +391,10 @@ export async function createLoopContext(s: SessionImpl, restoreCheckpoint = fals
       }
       // Admission precedes the durable uncertainty fence.
       await prepareTools(AbortSignal.any([signal, s.ac.signal]))
-      return await invocations.run(id, input, () => executeOwned({ ...call, invocationId: id }, signal))
+      const source = await invocations.source(call)
+      return await invocations.run(id, input, () =>
+        executeOwned({ ...call, invocationId: id }, signal, source),
+      )
     } finally {
       done()
       releaseEffect()
@@ -599,8 +609,12 @@ export async function createLoopContext(s: SessionImpl, restoreCheckpoint = fals
               dispatch: async (input, callSignal) => {
                 try {
                   const id = calls[Number(input.id)]?.invocationId ?? s.d.ids.effectId()
+                  const source =
+                    (await invocations.status(id)).status === 'not-sent'
+                      ? await invocations.source(input)
+                      : undefined
                   return await invocations.run(id, { name: input.name, args: input.args }, () =>
-                    invoke({ ...input, invocationId: id }, callSignal, parked),
+                    invoke({ ...input, invocationId: id }, callSignal, parked, source),
                   )
                 } catch (error) {
                   if (!failed) failure = error

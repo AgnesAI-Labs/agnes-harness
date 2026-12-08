@@ -22,6 +22,8 @@ export type ToolExecutionBinding = Readonly<{
 }>
 /** Host adapter for a literal write. Receipt paths address the tool's structured business result. */
 export type ActionRoles = Readonly<{
+  /** Host attests that this adapter implements the physical ActionDispatch contract. */
+  physicalReceiver?: true
   verb: string
   target: string
   body: string
@@ -81,6 +83,7 @@ export type RegistrySnapshot = {
  * request records the snapshot it was built from rather than reading the table twice.
  */
 export class ToolRegistry {
+  readonly #issued = new Set<string>()
   readonly #table = new OwnedRegistryTable<RegisteredTool>(true)
 
   get size(): number {
@@ -161,14 +164,16 @@ export class ToolRegistry {
         : { packageVersion: registeredSource.packageVersion }),
       executionDomain,
       definitionFingerprint,
-      disclosureIssue: registeredDefinition.meta.deferLoading ? crypto.randomUUID() : undefined,
+      disclosureIssue: this.#issued.has(registeredDefinition.name) ? crypto.randomUUID() : undefined,
       // Explicitly overwrite a same-named property smuggled into a plugin's ToolDef.
       executionBinding: registeredSource.executionBinding
         ? Object.freeze({ ...registeredSource.executionBinding })
         : undefined,
     })
     prepareToolSchema(entry)
-    return this.#table.add(registeredSource.source, registeredDefinition.name, entry)
+    const dispose = this.#table.add(registeredSource.source, registeredDefinition.name, entry)
+    this.#issued.add(entry.name)
+    return dispose
   }
 
   prepareOwnerReplacement(owner: string, candidate: ToolRegistry) {
@@ -463,7 +468,7 @@ export function fingerprintToolDefinition(def: ToolDef, meta: ToolSource): strin
 }
 
 function freezeActionRoles(input: ActionRoles, def: ToolDef): ActionRoles {
-  const { verb, target, body, receipt, readSource } = structuredClone(input)
+  const { verb, target, body, receipt, readSource, physicalReceiver } = structuredClone(input)
   const field = (value: string) => typeof value === 'string' && /^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(value)
   if (
     !verb ||
@@ -497,6 +502,7 @@ function freezeActionRoles(input: ActionRoles, def: ToolDef): ActionRoles {
     )
   }
   return Object.freeze({
+    ...(physicalReceiver === true ? { physicalReceiver } : {}),
     verb,
     target,
     body,

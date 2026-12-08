@@ -343,7 +343,11 @@ function remoteDefinition(
       try {
         // Core's deadline, not the SDK's 60 s default, so a slow call is not cut off as a failure
         // while Core still counts it as running.
-        result = await conn.callTool(remote.name, args, { signal: ctx.signal, timeoutMs: ctx.timeoutMs })
+        result = await conn.callTool(remote.name, args, {
+          signal: ctx.signal,
+          timeoutMs: ctx.timeoutMs,
+          ...(ctx.actionDispatch ? { actionDispatch: ctx.actionDispatch } : {}),
+        })
       } catch (error) {
         // The server needs the user to sign in: the request was either never sent or refused by
         // the server, so even a tool that changes things did not run. Its message tells the model

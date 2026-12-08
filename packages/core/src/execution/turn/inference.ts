@@ -271,7 +271,7 @@ export async function assembleRequestPrefix(
         (tool) =>
           modelVisibleTool(tool, imageAllowed) &&
           !toolFilterRule(s.toolFilter, tool.name) &&
-          !disclosureRestriction(s, tool),
+          !disclosureRestriction(s, tool, true),
       )
     : ctx.snapshot.defs
   const permission = layered && history && permissionSection(history)
@@ -521,7 +521,7 @@ export async function prepareInferenceRequest(
       [...snapshot.byName.values()].filter(
         (tool) =>
           !toolFilterRule(s.toolFilter, tool.name) &&
-          !disclosureRestriction(s, tool) &&
+          !disclosureRestriction(s, tool, true) &&
           !toolArgumentsDisabled(s, tool.name) &&
           (!requested || requested.has(tool.name)),
       ),
@@ -652,6 +652,7 @@ export async function prepareInferenceRequest(
     prepareToolAvailability(prepared, {
       imageInput: computerUseAllowed,
       defaultSelection: options.tools === undefined,
+      ...(assembly ? { deferred: new Set(assembly.deferred) } : {}),
     }),
     history,
   )

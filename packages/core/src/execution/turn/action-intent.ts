@@ -68,10 +68,19 @@ export function instruction(row: Event, text: string, tools: readonly Registered
   return mandate
 }
 
-// Public streaming is opt-in for an unambiguous read when the turn has a writing capability.
+// A reference to an action inside a literal reply does not delegate the action.
+export function externalWrite(text: string) {
+  return /\b(?:send|publish|post|submit|forward|upload|delete|overwrite|copy|move|rename|archive|distribute|create|update|write|save|install|remove|transfer|email|share|commit|push)\b|(?:发布|发送|删除|提交|复制|移动|保存|修改|创建|上传)/iu.test(
+    text,
+  )
+}
 export function explicitReadOnly(text: string) {
   const clean = text.trim().replace(/^(?:please |请)/iu, '')
-  // Only a complete, single read or a literal quotation into this conversation opens the stream.
+  if (
+    !externalWrite(clean) &&
+    /^(?:what|where|when|who|which|how|why|read|list|show|explain|summarize|inspect)\b/iu.test(clean)
+  )
+    return true
   return (
     /^(?:read|list|show|explain|summarize|inspect)(?: (?:the |my )?(?:existing |current )?(?:status|results?|history|tools|files|catalog|summary|[\w./-]+))?[.?]?$/iu.test(
       clean,

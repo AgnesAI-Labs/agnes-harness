@@ -252,9 +252,23 @@ export async function* runInference(
             }
         return
       }
-      if (!sentEmitted) yield emitSent()
       if (terminal) break
-      recordEvent(ev)
+      if (opts.checkPrivateDelta && (ev.type === 'text_delta' || ev.type === 'thinking_delta')) {
+        try {
+          opts.checkPrivateDelta(ev.type, ev.delta)
+        } catch {
+          if (!sentEmitted) yield emitSent()
+          yield {
+            type: 'error',
+            reason: 'error',
+            code: 'CONTRACT_MISMATCH',
+            message: 'Private output limit exceeded.',
+            retryable: false,
+          }
+          return
+        }
+      } else recordEvent(ev)
+      if (!sentEmitted) yield emitSent()
       if (ev.type === 'text_delta' || ev.type === 'thinking_delta') {
         const r = step(
           dstate,

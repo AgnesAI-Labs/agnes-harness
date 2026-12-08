@@ -14,9 +14,46 @@ export function observationFreshness(
 ) {
   const selected = new Set(visible)
   const dependencies = new Map<string, number>()
-  for (const seq of visible) {
+  const unknown = new Set<number>()
+  history.check()
+  // A legacy summary can itself be a source of a later replacement. Visit only its
+  // committed, earlier source rows within the replaced interval and authorized view.
+  for (const seq of selected) {
     const summary = history.summaries.get(seq)?.summary
-    if (!summary) continue
+    if (!summary) {
+      const row = history.rows.get(seq)
+      const op = row?.event.surfaceOp
+      if (!row || row.event.type !== 'assistant/message' || typeof op !== 'object' || op.op !== 'replace')
+        continue
+      const sources = row.event.sourceEventSeqs
+      if (
+        !sources?.length ||
+        row.event.trust !== 'trusted' ||
+        !['system', 'model'].includes(row.event.origin)
+      ) {
+        unknown.add(seq)
+        continue
+      }
+      for (const source of sources) {
+        const dep = history.rows.get(source)?.origin
+        if (
+          !dep ||
+          source >= seq ||
+          source < op.start ||
+          source > op.end ||
+          !history.deps.some(
+            (d) =>
+              d.origin.incarnation === dep.incarnation &&
+              d.origin.session === dep.session &&
+              d.origin.lane === dep.lane &&
+              d.requiredSeq >= source,
+          )
+        )
+          unknown.add(seq)
+        else selected.add(source)
+      }
+      continue
+    }
     for (const block of summary.sourceBlocks) {
       if (canonicalJson(history.rows.get(block.origin.seq)?.origin) === canonicalJson(block.origin))
         selected.add(block.origin.seq)
@@ -57,11 +94,18 @@ export function observationFreshness(
     )
     sourceSeq = Math.max(sourceSeq, event.seq)
   }
-  const revision = sha256Hex(canonicalJson([...stale]))
+  const revision = sha256Hex(canonicalJson([[...stale], [...unknown]]))
   const sample = [...stale.keys()].slice(-16).join(', ')
-  const text = stale.size
+  const observations = stale.size
     ? `${stale.size} historical tool observations require a current source check. Recent receipt rows: ${sample}. Revision ${revision}.`
     : ''
+  const text = [
+    observations,
+    unknown.size ? 'Summary freshness is unknown because exact sources could not be established.' : '',
+  ]
+    .filter(Boolean)
+    .join(' ')
+  for (const seq of unknown) sourceSeq = Math.max(sourceSeq, seq)
   return {
     note: { prefix, text, dedup: { kind: 'latest' as const } },
     surface: { id: 'core:result-freshness', sourceSeq, revision },

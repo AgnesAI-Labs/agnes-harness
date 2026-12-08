@@ -146,6 +146,7 @@ import { type RefinementDeps, recoverRefinement, refinementAfterTurn } from '../
 import type { RefinementTriggerSink } from '../refinement/triggers.js'
 import { ResourceRegistry } from '../registry/resources.js'
 import { ToolRegistryView } from '../registry/tool-allow.js'
+import { closeToolMembership, watchToolMembership } from '../registry/tool-membership.js'
 import type { RegistrySnapshot, ToolRegistry, ToolSource } from '../registry/tools.js'
 import type { ContextPorts } from '../request/context-history.js'
 import { contextProvider, invalidateContext } from '../request/context-send.js'
@@ -879,6 +880,7 @@ export class SessionImpl {
     this.fallbackResources = deps.resources ?? new ResourceRegistry()
     this.compaction = deps.compaction ?? noCompaction
     this.preset = structuredClone(deps.preset)
+    watchToolMembership(this)
     this.effects = new EffectRuntime({
       ev: (type, data) => this.ev(type, data),
       clock: deps.clock,
@@ -2651,6 +2653,7 @@ export class SessionImpl {
         })
       await attempt(() => this.hooks.shutdown?.())
       await attempt(() => this.d.memory?.close?.())
+      await attempt(() => closeToolMembership(this))
       await attempt(() => this.d.log.close())
       await this.d.workspaceLease?.close().catch((error: unknown) => failures.push(error))
       if (failures.length === 1) throw failures[0]

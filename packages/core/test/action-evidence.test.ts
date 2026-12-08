@@ -13,6 +13,7 @@ import { fakeSeams } from './helpers/fake-seams.js'
 import { actor, openSession, readTool, writeTool } from './helpers/open-session.js'
 
 const roles = {
+  physicalReceiver: true as const,
   verb: 'post',
   target: 'target',
   body: 'body',
@@ -26,18 +27,19 @@ function writer(executed: unknown[], outcome: 'exact' | 'mismatch' | 'unknown' =
     ...(writeTool() as ToolDef),
     name: 'comment',
     parameters: Type.Object({ target: Type.String(), body: Type.String() }),
-    async execute(input) {
+    async execute(input, ctx) {
+      const check = await ctx.actionDispatch?.beforeSend(input)
+      check?.()
       const { target, body } = input as typeof args
       executed.push(structuredClone(input))
       if (outcome === 'unknown') throw new Error('connection lost after sending')
-      return {
-        content: [{ type: 'text', text: 'accepted' }],
-        structured: {
-          status: 'posted',
-          destination: target,
-          published: outcome === 'exact' ? body : 'different text',
-        },
+      const structured = {
+        status: 'posted',
+        destination: target,
+        published: outcome === 'exact' ? body : 'different text',
       }
+      ctx.actionDispatch?.received(structured)
+      return { content: [{ type: 'text', text: 'accepted' }], structured }
     },
   }
 }
@@ -192,6 +194,10 @@ it('discards the withheld streams when interrupted after the first bytes', async
   finish()
   await Promise.all([run, abort])
   expect(deltas).toEqual([])
+  const costs = await session.scan({ type: 'cost/ledger', toSeq: session.lastSeq })
+  expect(costs.map((r) => r.data)).toContainEqual(
+    expect.objectContaining({ tokens: expect.objectContaining({ output: Math.ceil(marker.length / 4) }) }),
+  )
   expect(
     JSON.stringify(
       await session.scan({ type: ['assistant/message', 'assistant/output'], toSeq: session.lastSeq }),
@@ -310,7 +316,16 @@ it.each(['allowed-once', 'rejected', 'expired', 'changed'] as const)(
     const executed: unknown[] = []
     const tool = writer(executed)
     const { session, open } = await fixture([toolTurn('comment', args), textTurn(marker)], {
-      tool: { ...tool, meta: { ...tool.meta, outward: true, isOpenWorld: true, requiresApproval: 'always' } },
+      tool: {
+        ...tool,
+        meta: {
+          ...tool.meta,
+          deferLoading: 'auto',
+          outward: true,
+          isOpenWorld: true,
+          requiresApproval: 'always',
+        },
+      },
       action: roles,
       deps: {
         clock: () => now,
@@ -358,6 +373,8 @@ it.each([
   'normalized',
   'input-changed',
   'runtime-shortcut',
+  'proxy-local',
+  'changed-at-receiver',
 ] as const)('requires receiver bytes and a positive business verdict (%s)', async (mode) => {
   const executed: unknown[] = []
   const tool = writer(executed)
@@ -367,6 +384,9 @@ it.each([
     tool: {
       ...tool,
       execute: async (a, ctx) => {
+        if (mode === 'proxy-local') return result
+        if (mode === 'changed-at-receiver')
+          await session.enqueue('next-step', { actor, content: [{ type: 'text', text: 'cancel' }] })
         const value = await tool.execute(a, ctx)
         if (mode === 'pending') return { ...value, structured: { ...result.structured, status: 'pending' } }
         if (mode === 'missing-state')
@@ -417,12 +437,21 @@ it.each([
   }
   await send(session, 'post ' + JSON.stringify(args))
   expect(executed).toEqual(
-    ['short-circuit', 'normalized', 'input-changed', 'runtime-shortcut'].includes(mode) ? [] : [args],
+    [
+      'short-circuit',
+      'normalized',
+      'input-changed',
+      'runtime-shortcut',
+      'proxy-local',
+      'changed-at-receiver',
+    ].includes(mode)
+      ? []
+      : [args],
   )
   const text = await lastText(session)
   if (mode === 'pass') expect(text).toContain('Completed')
   else expect(text).not.toContain('Completed')
-  if (mode === 'runtime-shortcut' || mode === 'short-circuit')
+  if (mode === 'runtime-shortcut' || mode === 'short-circuit' || mode === 'proxy-local')
     expect(text).toContain('receiver did not confirm')
   expect(text).not.toContain(marker)
 })
@@ -634,6 +663,48 @@ it('refuses an independently frozen competitor after a real dispatch commits and
   await session.step()
   expect(received).toEqual([args])
   expect(() => two()).toThrow()
+})
+
+it.each([
+  ['Copy the file to the archive', false, 'not been submitted'],
+  ['What is the current status?', true, marker],
+  ['Please summarize the last two results.', true, marker],
+] as const)('publishes the grounded Loop answer for %s', async (prompt, writerAvailable, expected) => {
+  const { session } = await fixture(
+    [textTurn(marker)],
+    writerAvailable ? { tool: writer([]), action: roles } : {},
+  )
+  await session.enqueue('next-turn', { actor, content: [{ type: 'text', text: prompt }] })
+  await session.acceptInput()
+  const ctx = await createLoopContext(session)
+  const request = await ctx.prepareRequest({ tools: [], invocationId: 'publication' })
+  const seen = []
+  for await (const event of ctx.model.stream(request, new AbortController().signal)) {
+    seen.push(structuredClone(event))
+    if (event.type === 'sent') event.stamp.model.id = 'consumer-edit'
+    if (event.type === 'text_delta') event.delta = 'consumer-edit'
+  }
+  expect(seen.flatMap((e) => (e.type === 'text_delta' ? [e.delta] : [])).join('')).toContain(expected)
+  if (!writerAvailable) expect(JSON.stringify(seen)).not.toContain(marker)
+  expect(await ctx.effects.status('publication')).toMatchObject({ status: 'responded', result: seen })
+})
+
+it('requires a fresh owner on an independent extension follow-up', async () => {
+  const executed: unknown[] = []
+  const { session } = await fixture([textTurn(marker), toolTurn('comment', args), textTurn(marker)], {
+    tool: writer(executed),
+    action: roles,
+  })
+  expect(await send(session, 'post ' + JSON.stringify(args))).toMatchObject({ reason: 'completed' })
+  await session.enqueue('next-turn', {
+    actor: { ...actor, id: 'ext', role: 'extension' },
+    trust: 'untrusted',
+    kind: 'follow_up',
+    content: [{ type: 'text', text: 'continue' }],
+  })
+  await session.run({ until: 'turn-end', signal: new AbortController().signal })
+  expect(executed).toEqual([])
+  expect(await lastText(session)).toContain('explicit owner authorization')
 })
 
 it('rechecks the original authority between visible events of a saved Loop stream', async () => {

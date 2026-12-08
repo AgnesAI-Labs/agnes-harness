@@ -77,6 +77,7 @@ export async function invokeTool(
 }
 
 type InvokeOptions = {
+  source?: import('../execution/turn/request-offer.js').LoopCallSource | undefined
   signal?: AbortSignal
   depth: number
   parentEffectId?: string
@@ -132,7 +133,12 @@ export async function validatedCallPolicy(
 export function toolCallRows(
   s: SessionImpl,
   call: CallPlan,
-  o: { depth: number; parentEffectId?: string; invocationId?: string },
+  o: {
+    depth: number
+    parentEffectId?: string
+    invocationId?: string
+    source?: import('../execution/turn/request-offer.js').LoopCallSource | undefined
+  },
 ): EventInput[] {
   const { toolUseId, name, args, ordinal, policy } = call
   const headerSeq = invocationHeader(s, o)
@@ -148,7 +154,13 @@ export function toolCallRows(
       { origin: 'model', ...(usesLayeredAssembly(s) && headerSeq ? { sourceEventSeqs: [headerSeq] } : {}) },
     ),
     ...(o.invocationId
-      ? [s.ev('x/core/loop-effect', { invocationId: o.invocationId, toolUseId }, { ignorable: true })]
+      ? [
+          s.ev(
+            'x/core/loop-effect',
+            { invocationId: o.invocationId, toolUseId, ...(o.source ? { readDeps: o.source.deps } : {}) },
+            { ignorable: true },
+          ),
+        ]
       : []),
   ]
 }

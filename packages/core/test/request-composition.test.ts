@@ -142,6 +142,9 @@ it('weights cache reads by tokens, counts retries, and preserves unknown billing
     decision: 'physical-attempt',
     reason: JSON.stringify({ phase, sentHash: id }),
   })
+  const mixed = cacheReadTotals([row('legacy', false, 0, 100), fence('new'), row('new', true, 100, 100)])
+  expect(mixed.all).toEqual({ attempts: 2, missing: 0, inputTotal: 200, cachedRead: 100, rate: null })
+  expect(mixed.legacyObserved).toMatchObject({ attempts: 1, rate: 0 })
   const rates = cacheReadTotals([
     fence('discovery'),
     fence('hit'),

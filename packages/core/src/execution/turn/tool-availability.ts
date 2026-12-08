@@ -1,11 +1,17 @@
 import type { ToolDef, ToolRequestAvailability } from '@agnes/extension-api'
 import type { RequestBody } from '@agnes/protocol'
+import type { ContextHistory } from '../../request/context-history.js'
 import { modelAllowsTool } from '../../step/model-tools.js'
 import type { SessionImpl, TurnMemory } from '../../step/session.js'
 import { argumentFallback, toolArgumentsDisabled } from '../../step/tool-argument-recovery.js'
+import { callHeader, disclosureIdentity } from './request-offer.js'
 import { loadedToolNames } from './tool-disclosure.js'
 
-type SelectionFacts = Readonly<{ imageInput: boolean; defaultSelection: boolean }>
+type SelectionFacts = Readonly<{
+  imageInput: boolean
+  defaultSelection: boolean
+  deferred?: ReadonlySet<string>
+}>
 const selections = new WeakMap<object, SelectionFacts>()
 
 /** Facts captured where the request's model and schema selection are resolved, before hooks. */
@@ -20,7 +26,9 @@ export function bindToolAvailability(prepared: object, wire: RequestBody): void 
   if (facts) selections.set(wire, facts)
 }
 
-const requests = new WeakMap<TurnMemory, ReadonlyMap<string, ToolRequestAvailability>>()
+type Availability = ReadonlyMap<string, ToolRequestAvailability>
+const requests = new WeakMap<TurnMemory, Availability>()
+const requestViews = new WeakMap<TurnMemory, Map<number, Availability>>()
 const unavailable = (
   reason: NonNullable<ToolRequestAvailability['reason']>,
   next: string,
@@ -40,10 +48,11 @@ export const modelCapabilityUnavailable = unavailable(
 export function disclosureRestriction(
   s: SessionImpl,
   tool: Pick<ToolDef, 'name'>,
+  includeCodeHelpers = false,
 ): ToolRequestAvailability | undefined {
   if (toolArgumentsDisabled(s, tool.name)) return unavailable('policy', argumentFallback)
   if (
-    (s.preset.disclosure === 'code' && tool.name !== 'run_code') ||
+    (!includeCodeHelpers && s.preset.disclosure === 'code' && tool.name !== 'run_code') ||
     (s.preset.disclosure !== 'code' && s.preset.disclosure !== 'hybrid' && tool.name === 'run_code')
   )
     return unavailable(
@@ -62,11 +71,15 @@ export function disclosureRestriction(
 }
 
 /** Snapshot only after admission, from the exact schemas sent to the provider. No tool selection here. */
-export function recordToolAvailability(s: SessionImpl, wire: RequestBody): void {
-  if (!s.turn || wire.kind !== 'inference' || wire.slot !== 'primary') return
+export function recordToolAvailability(
+  s: SessionImpl,
+  wire: RequestBody,
+  headerSeq: number | undefined,
+): void {
+  if (!s.turn || wire.kind !== 'inference') return
   const facts = selections.get(wire)
   if (!facts) {
-    requests.delete(s.turn)
+    if (wire.slot === 'primary') requests.delete(s.turn)
     return
   }
   const offered = new Set(wire.tools.map((tool) => tool.name))
@@ -87,7 +100,11 @@ export function recordToolAvailability(s: SessionImpl, wire: RequestBody): void 
     else {
       const restriction = facts.defaultSelection ? disclosureRestriction(s, def) : undefined
       if (restriction) state = restriction
-      else if (def.meta.deferLoading === true && !loaded.has(def.name) && offered.has('tool_describe'))
+      else if (
+        (facts.deferred?.has(def.name) ?? def.meta.deferLoading === true) &&
+        !loaded.has(def.name) &&
+        offered.has('tool_describe')
+      )
         state = Object.freeze({
           status: 'deferred',
           message:
@@ -101,12 +118,36 @@ export function recordToolAvailability(s: SessionImpl, wire: RequestBody): void 
     }
     view.set(def.name, state)
   }
-  requests.set(s.turn, view)
+  if (wire.slot === 'primary') requests.set(s.turn, view)
+  if (headerSeq === undefined) return
+  const headers = requestViews.get(s.turn) ?? new Map<number, Availability>()
+  headers.set(headerSeq, view)
+  requestViews.set(s.turn, headers)
 }
 
 /** Missing snapshots (including recovery) are unknown, never a guess based on catalog metadata. */
-export function toolAvailability(s: SessionImpl, name: string): ToolRequestAvailability {
-  const view = s.turn && requests.get(s.turn)
+export function toolAvailability(
+  s: SessionImpl,
+  name: string,
+  history?: ContextHistory,
+  argsSeq?: number,
+): ToolRequestAvailability {
+  const call = argsSeq && history?.rows.get(argsSeq)?.event
+  const seq = call && call.sourceEventSeqs?.[0]
+  const view = s.turn && (seq ? requestViews.get(s.turn)?.get(seq) : requests.get(s.turn))
+  if (!view && call && history) {
+    const offer = callHeader(history, call)
+    const identity = (tool: string) => disclosureIdentity(s.turn?.snapshot.byName.get(tool), history)
+    const includes = (decision: string, tool: string) =>
+      offer?.some((d) => d.decision === decision && d.reason === identity(tool))
+    if (includes('offered-definition', name))
+      return { status: 'offered', message: 'Offered in this request.' }
+    if (includes('deferred-definition', name) && includes('offered-definition', 'tool_describe'))
+      return {
+        status: 'deferred',
+        message: 'Deferred in this request; call tool_describe to load it for a subsequent request.',
+      }
+  }
   return (
     view?.get(name) ??
     (view

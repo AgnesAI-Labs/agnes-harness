@@ -1,12 +1,72 @@
 import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
 import type { Event, EventInput } from '@agnes/core-common/types'
-import type { ToolResult } from '@agnes/extension-api'
+import type { ActionDispatch, ToolContext, ToolResult } from '@agnes/extension-api'
 import type { ContextHistory } from '../../request/context-history.js'
 import { usesLayeredAssembly } from '../../request/context-layers.js'
 import type { SessionImpl } from '../../step/session.js'
 import { literal, type Mandate, object } from './action-intent.js'
 import type { PlannedCall } from './tools.js'
 export type Status = 'refused' | 'ready' | 'unverified' | 'unattested' | 'unknown' | 'verified'
+/** Only the Host-selected physical adapter receives the one-attempt capability. */
+export async function executeWithReceipt(
+  s: SessionImpl,
+  history: ContextHistory,
+  call: PlannedCall,
+  effectId: string,
+  attempt: number,
+  approved: string,
+  ctx: ToolContext,
+  authorize: () => Promise<() => void>,
+  guard: (effectId: string, args: unknown) => void,
+) {
+  const def = s.turn!.snapshot.byName.get(call.name)!
+  const args = JSON.parse(approved)
+  const check = await authorize()
+  check()
+  guard(effectId, args)
+  ctx.signal.throwIfAborted()
+  const roles = def.source.action
+  let dispatched = false
+  let active = true
+  let proof: { digest: string; matched: boolean } | undefined
+  const capability: ActionDispatch = Object.freeze({
+    effectId,
+    authEpoch: history.authEpoch,
+    argsDigest: sha256Hex(approved),
+    async beforeSend(physical: unknown) {
+      const live = await authorize()
+      return () => {
+        live()
+        ctx.signal.throwIfAborted()
+        if (!active || dispatched) throw new Error('Physical action permit expired')
+        guard(effectId, physical)
+        dispatched = true
+      }
+    },
+    received(value: unknown) {
+      if (!active || !dispatched || proof || !object(value)) return
+      const mapping = roles?.receipt
+      proof = {
+        digest: sha256Hex(canonicalJson(value)),
+        matched:
+          !!mapping?.state &&
+          value[mapping.state.field] === mapping.state.equals &&
+          value[mapping.target] === args[roles!.target] &&
+          value[mapping.body] === args[roles!.body],
+      }
+    },
+  })
+  try {
+    const raw = await def.execute(
+      JSON.parse(approved),
+      roles?.physicalReceiver ? { ...ctx, actionDispatch: capability } : ctx,
+    )
+    return observeActionResult(s, history, call, effectId, attempt, raw, proof)
+  } finally {
+    active = false
+  }
+}
+
 /** Capture the receiver's structured result before any result presentation hook can replace it.
  * A crash between this observation and settlement still leaves the action unverified. */
 export async function observeActionResult(
@@ -16,6 +76,7 @@ export async function observeActionResult(
   effectId: string,
   attempt: number,
   raw: ToolResult,
+  physical?: { digest: string; matched: boolean },
 ) {
   if (!usesLayeredAssembly(s) || !history) return raw
   const defs = s.turn?.snapshot.byName
@@ -30,7 +91,8 @@ export async function observeActionResult(
       s.ev(
         'x/core/action-receipt',
         {
-          receiver: 'registered-tool',
+          receiver: physical ? 'physical-adapter' : 'registered-tool',
+          ...(physical ? { physical } : {}),
           attempt,
           effectId,
           toolUseId: call.toolUseId,
@@ -349,19 +411,20 @@ export function effectStatus(
       object(r.data) &&
       r.data.effectId === effectId &&
       r.data.toolUseId === call.toolUseId &&
-      r.data.receiver === 'registered-tool' &&
+      r.data.receiver === 'physical-adapter' &&
       receiverForDispatch(r, dispatch),
   )
   if (!fromReceiver) return 'unattested'
-  const proof = receipt?.structured
+  const data = fromReceiver.data
   if (
+    !object(data) ||
+    !object(data.physical) ||
+    data.ok !== true ||
+    data.definitionFingerprint !== tool.definitionFingerprint ||
     !passedVerifier(rows, effectId, call.toolUseId) ||
-    !roles.receipt?.state ||
-    !object(proof) ||
-    !originalReceipt(fromReceiver, effectId, call.toolUseId, d.argsSeq, tool.definitionFingerprint, proof) ||
-    proof[roles.receipt.state.field] !== roles.receipt.state.equals ||
-    proof[roles.receipt.target] !== call.args[roles.target] ||
-    proof[roles.receipt.body] !== call.args[roles.body]
+    data.physical.matched !== true ||
+    (receipt?.structured !== undefined &&
+      sha256Hex(canonicalJson(receipt.structured)) !== data.physical.digest)
   )
     return 'unverified'
   return 'verified'

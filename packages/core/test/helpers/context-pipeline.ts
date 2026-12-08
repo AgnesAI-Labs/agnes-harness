@@ -22,6 +22,7 @@ afterEach(async () => {
 export async function fixture(
   scripts: Script[] = [textTurn('done')],
   options: {
+    summary?: 'legacy' | 'structured-sync'
     rawReason?: string
     missingUsage?: boolean
     tool?: ToolDef
@@ -68,27 +69,31 @@ export async function fixture(
       }
     },
   }
+  const contextPipeline = { ...pins, summary: options.summary ?? pins.summary }
   const start = {
     type: 'session/start',
     origin: 'system' as const,
     trust: 'trusted' as const,
     actor,
-    data: { key: 'k', contextPipeline: pins, agnesVersion: 'test', resolvedProfileHash: null, preset: null },
+    data: { key: 'k', contextPipeline, agnesVersion: 'test', resolvedProfileHash: null, preset: null },
   }
-  const registry = new ToolRegistry()
-  registry.add(options.tool ?? readTool(), {
-    source: 'agnes/base',
-    trust: 'builtin',
-    ...(options.action ? { action: options.action } : {}),
-  })
-  if (options.readSource) registry.add(options.readSource, { source: 'fixture', trust: 'builtin' })
-  const open = () =>
+  function rebuildRegistry() {
+    const registry = new ToolRegistry()
+    registry.add(options.tool ?? readTool(), {
+      source: 'agnes/base',
+      trust: 'builtin',
+      ...(options.action ? { action: options.action } : {}),
+    })
+    if (options.readSource) registry.add(options.readSource, { source: 'fixture/reader', trust: 'builtin' })
+    return registry
+  }
+  const open = (registry = rebuildRegistry()) =>
     openSession({
       ...options.deps,
       provider: options.deps?.provider ?? provider,
       registry: options.deps?.registry ?? registry,
       clock: options.deps?.clock ?? Date.now,
-      tracked: { storage, contextPipeline: pins, contextStart: [start] },
+      tracked: { storage, contextPipeline, contextStart: [start] },
       historyAuthorizer: { authorize: () => ({ allow: true, authEpoch: epoch }) },
       resolveAuthSnapshot: async ({ session, incarnation, lane, purpose }) => {
         const frozen = epoch

@@ -43,7 +43,7 @@ function describeClaim(s: SessionImpl, history: ContextHistory, name: string): D
       ? [argument]
       : [...defs.keys()].filter((k) => k.startsWith('mcp__') && k.slice(k.indexOf('__', 5) + 2) === argument)
     if (candidates.length === 1 && candidates[0] === name) {
-      const target = disclosureIdentity(defs.get(name))
+      const target = disclosureIdentity(defs.get(name), history)
       if (
         !callHeader(history, row.event)?.some(
           (d) => d.decision === 'deferred-definition' && d.reason === target,
@@ -118,7 +118,7 @@ function observeDisclosure(s: SessionImpl, history: ContextHistory) {
       if (
         claim.authEpoch === history.authEpoch &&
         claim.incarnation === history.incarnation &&
-        claim.definition === disclosureIdentity(s.turn?.snapshot.byName.get(claim.name)) &&
+        claim.definition === disclosureIdentity(s.turn?.snapshot.byName.get(claim.name), history) &&
         claim.toolUseId &&
         claim.effectId
       )
@@ -187,7 +187,7 @@ export async function discloseTool(s: SessionImpl, name: string, signal: AbortSi
             ...claim,
             authEpoch: history.authEpoch,
             incarnation: history.incarnation,
-            definition: disclosureIdentity(def),
+            definition: disclosureIdentity(def, history),
           },
           { ignorable: true },
         ),
@@ -198,7 +198,7 @@ export async function discloseTool(s: SessionImpl, name: string, signal: AbortSi
           signal.throwIfAborted()
           if (
             !s.state.pendingEffects.has(claim.effectId) ||
-            disclosureIdentity(s.currentTools().resolve(name)) !== disclosureIdentity(def)
+            disclosureIdentity(s.currentTools().resolve(name), history) !== disclosureIdentity(def, history)
           )
             throw new CoreError('E_ENVELOPE', 'Describe or its target expired before disclosure.')
         },

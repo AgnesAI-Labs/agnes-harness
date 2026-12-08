@@ -7,6 +7,7 @@ import { Type } from '@sinclair/typebox'
 import { expect, it, vi } from 'vitest'
 import { createLoopContext } from '../src/loop/ports.js'
 import { reservePaidAttempt, SummaryEvidence } from '../src/orchestrator/context-paid-attempt.js'
+import { ToolRegistry } from '../src/registry/tools.js'
 import { observationFreshness } from '../src/request/context-freshness.js'
 import { freezeContextHistory } from '../src/request/context-history.js'
 import { toMessage } from '../src/request/render-history.js'
@@ -303,96 +304,116 @@ it.each([
   },
 )
 
-it('renders an approved receipt marker in blind and recall views of the same summary', async () => {
-  const tool = readTool(async () => ({
-    content: [{ type: 'text', text: 'observed '.repeat(850) }],
-  })) as ToolDef
-  const policy = { volatility: 'immutable', rereadCost: 'cheap', maxAgeMs: 1000, evidenceFields: [] } as const
-  const read = { ...tool, meta: { ...tool.meta, resultPolicy: policy } }
-  const { session: s, log } = await fixture([toolTurn('read', {}), textTurn('comment'), textTurn('tail')], {
-    tool: read,
-  })
-  const fixtureTime = Date.now()
-  // W0b-4 validates this companion against the real receipt authority and materializes its offset.
-  const append = log.append.bind(log)
-  vi.spyOn(log, 'append').mockImplementation(async (rows, options) => {
-    const receipt = rows.find((r) => r.type === 'tool/result')
-    if (!receipt || rows.some((r) => r.type === 'x/core/tool-retention')) return append(rows, options)
-    const history = (await freezeContextHistory(s))!
-    return append(
-      [
-        ...rows,
-        s.ev(
-          'x/core/tool-retention',
-          {
-            sourceEventId: receipt.id,
-            decision: 'inline',
-            archiveState: 'absent',
-            archiveEvidenceIndex: null,
-            captureComplete: true,
-            viewComplete: true,
-            spanComplete: true,
-            stamp: {
-              policy,
-              observedAt: new Date(fixtureTime).toISOString(),
-              sourceKey: 'private source',
-              sourceVersion: 'private version',
-              refresh: null,
-              archive: null,
-              evidence: [],
-              deps: history.deps,
+it.each(['legacy', 'structured-sync'] as const)(
+  'carries source freshness and recall in a committed %s summary',
+  async (summary) => {
+    const tool = readTool(async () => ({
+      content: [{ type: 'text', text: 'observed '.repeat(850) }],
+    })) as ToolDef
+    const policy = {
+      volatility: 'immutable',
+      rereadCost: 'cheap',
+      maxAgeMs: 1000,
+      evidenceFields: [],
+    } as const
+    const read = { ...tool, meta: { ...tool.meta, resultPolicy: policy } }
+    const { session: s, log } = await fixture([toolTurn('read', {}), textTurn('comment'), textTurn('tail')], {
+      tool: read,
+      summary,
+    })
+    const fixtureTime = Date.now()
+    // W0b-4 validates this companion against the real receipt authority and materializes its offset.
+    const append = log.append.bind(log)
+    vi.spyOn(log, 'append').mockImplementation(async (rows, options) => {
+      const receipt = rows.find((r) => r.type === 'tool/result')
+      if (!receipt || rows.some((r) => r.type === 'x/core/tool-retention')) return append(rows, options)
+      const history = (await freezeContextHistory(s))!
+      return append(
+        [
+          ...rows,
+          s.ev(
+            'x/core/tool-retention',
+            {
+              sourceEventId: receipt.id,
+              decision: 'inline',
+              archiveState: 'absent',
+              archiveEvidenceIndex: null,
+              captureComplete: true,
+              viewComplete: true,
+              spanComplete: true,
+              stamp: {
+                policy,
+                observedAt: new Date(fixtureTime).toISOString(),
+                sourceKey: 'private source',
+                sourceVersion: 'private version',
+                refresh: null,
+                archive: null,
+                evidence: [],
+                deps: history.deps,
+              },
             },
-          },
-          { ignorable: true },
-        ),
-      ],
-      options,
-    )
-  })
-  for (const prompt of ['observe', 'tail']) {
-    await s.enqueue('next-turn', { actor, content: [{ type: 'text', text: prompt }] })
-    await s.run({ until: 'turn-end', signal: new AbortController().signal })
-  }
-  const end = s.surface().find((n) => n.kind === 'tool_result')!
-  s.compaction = new CompactionRunner({
-    engine: {
-      shouldCompact: () => false,
-      async compact(input) {
-        return {
-          kind: 'replacement',
-          mode: 'summary',
-          range: [input.conversation[0]!.seq, end.seq],
-          text: 'Observations [2]',
-        }
+            { ignorable: true },
+          ),
+        ],
+        options,
+      )
+    })
+    for (const prompt of ['observe', 'tail']) {
+      await s.enqueue('next-turn', { actor, content: [{ type: 'text', text: prompt }] })
+      await s.run({ until: 'turn-end', signal: new AbortController().signal })
+    }
+    const end = s.surface().find((n) => n.kind === 'tool_result')!
+    s.compaction = new CompactionRunner({
+      engine: {
+        shouldCompact: () => false,
+        async compact(input) {
+          return {
+            kind: 'replacement',
+            mode: 'summary',
+            range: [input.conversation[0]!.seq, end.seq],
+            text: 'Observations [2]',
+          }
+        },
       },
-    },
-    onCompact: async () => {},
-  })
-  await s.requestCompaction({ actor, admissionId: 'recall' })
-  await s.runCompaction()
-  const node = s.surface().find((n) => n.kind === 'summary')!
-  expect(node).toBeDefined()
-  expect(log.contextRef('main', 'r1.1.1')?.origin.seq).toBe(end.seq)
-  const render = async () =>
-    JSON.stringify(
-      toMessage(node, 'f'.repeat(32), s.envelopeCache, false, await freezeContextHistory(s)).content,
-    )
-  const blind = await render()
-  const history = (await freezeContextHistory(s))!
-  const at = (now: number) => observationFreshness(log, history, [node.seq], now).note.text
-  const stamp = log.contextToolRetention('main', end.event.id, end.seq)!.stamp
-  expect(stamp.policy.maxAgeMs).toBe(1000)
-  const observedAt = Date.parse(stamp.observedAt)
-  expect(at(observedAt + 999)).toBe('')
-  expect(at(observedAt + 1000)).toContain('1 historical tool observations')
-  expect(at(observedAt + 1000)).not.toContain('private source')
-  expect(blind).toContain('Observations [2]')
-  expect(blind).not.toContain('r1.')
-  s.d.contextRecall = true
-  const recall = await render()
-  expect(recall).toContain('Observations [r1.1.1]')
-  expect(recall.match(/Use the history references/g)).toHaveLength(1)
-})
+      onCompact: async () => {},
+    })
+    await s.requestCompaction({ actor, admissionId: 'recall' })
+    await s.runCompaction()
+    const node = s.surface().find((n) => n.kind === 'summary')!
+    expect(node).toBeDefined()
+
+    const render = async () =>
+      JSON.stringify(
+        toMessage(node, 'f'.repeat(32), s.envelopeCache, false, await freezeContextHistory(s)).content,
+      )
+    const blind = await render()
+    const history = (await freezeContextHistory(s))!
+    const at = (now: number) => observationFreshness(log, history, [node.seq], now).note.text
+    const stamp = log.contextToolRetention('main', end.event.id, end.seq)!.stamp
+    expect(stamp.policy.maxAgeMs).toBe(1000)
+    const observedAt = Date.parse(stamp.observedAt)
+    expect(at(observedAt + 999)).toBe('')
+    expect(at(observedAt + 1000)).toContain('1 historical tool observations')
+    expect(at(observedAt + 1000)).not.toContain('private source')
+    if (summary === 'legacy') {
+      const rows = new Map(history.rows)
+      const original = rows.get(node.seq)!
+      const { sourceEventSeqs: _sources, ...withoutSources } = original.event
+      rows.set(node.seq, { ...original, event: withoutSources })
+      expect(observationFreshness(log, { ...history, rows }, [node.seq], observedAt).note.text).toContain(
+        'freshness is unknown',
+      )
+      return
+    }
+    expect(log.contextRef('main', 'r1.1.1')?.origin.seq).toBe(end.seq)
+    expect(blind).toContain('Observations [2]')
+    expect(blind).not.toContain('r1.')
+    s.d.contextRecall = true
+    const recall = await render()
+    expect(recall).toContain('Observations [r1.1.1]')
+    expect(recall.match(/Use the history references/g)).toHaveLength(1)
+  },
+)
 
 it('rejects the frozen primary at the send gate after authorization changes', async () => {
   const { session: s, revoke, fake } = await fixture()
@@ -586,7 +607,7 @@ it('replays primary prefix epochs from committed headers across reopen and autho
   expect(fake.requests[1]!.system).toBe(fake.requests[2]!.system)
 })
 
-it.each(['success', 'failed', 'search', 'transformed', 'verifier-fail'] as const)(
+it.each(['success', 'failed', 'search', 'transformed', 'verifier-fail', 'withdrawn'] as const)(
   'loads deferred schemas only after confirmed describe (%s)',
   async (outcome) => {
     const name = 'mcp__notes__read'
@@ -633,7 +654,7 @@ it.each(['success', 'failed', 'search', 'transformed', 'verifier-fail'] as const
     }
     await run(session)
     const offered = () => fake.requests.map((r) => r.tools.some((t) => t.name === name))
-    expect(offered()).toEqual([false, outcome === 'success'])
+    expect(offered()).toEqual([false, outcome === 'success' || outcome === 'withdrawn'])
     expect(fake.requests[0]!.system).toBe(fake.requests[1]!.system)
     const catalogNotes = fake.requests.map((r) =>
       r.messages.filter(
@@ -651,6 +672,12 @@ it.each(['success', 'failed', 'search', 'transformed', 'verifier-fail'] as const
       )
       .filter((d) => d.decision === 'catalog')
     expect(delivery.map((d) => d.reason)).toEqual(['in-request', 'in-request'])
+    if (outcome === 'withdrawn') {
+      const remove = session.d.registry.prepareOwnerReplacement('fixture/reader', new ToolRegistry())
+      remove.commit()
+      remove.finalize()
+      session.d.registry.add(deferred, { source: 'fixture/reader', trust: 'builtin' })
+    }
     await session.close()
     const { session: reopened } = await open()
     cleanup.push(() => reopened.close())

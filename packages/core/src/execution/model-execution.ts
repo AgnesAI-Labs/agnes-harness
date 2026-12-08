@@ -128,6 +128,8 @@ export class ModelExecution {
   private usage: Usage | undefined
   private error: Failure | undefined
   private timing: Timing | undefined
+  private rawDraft?: PrivateDraftSize
+  private decodedDraft?: PrivateDraftSize
   private text = ''
   private thinking = ''
   private providerIterator: AsyncIterator<InferenceEvent> | undefined
@@ -221,7 +223,8 @@ export class ModelExecution {
   async *stream(): AsyncIterable<InferenceEvent> {
     const { s, input } = this
     let iterator: AsyncIterator<InferenceEvent> | undefined
-    const draft = input.action && new PrivateDraftSize()
+    if (input.action) this.decodedDraft = new PrivateDraftSize()
+    const draft = this.decodedDraft
     let hasCalls = false
     let ended = false
     let sent = false
@@ -239,11 +242,19 @@ export class ModelExecution {
             }
           : {}),
         ...input.transport,
+        ...(draft
+          ? {
+              checkPrivateDelta: (stream: string, delta: string) => {
+                this.rawDraft ??= new PrivateDraftSize()
+                this.rawDraft.add(stream, delta)
+              },
+            }
+          : {}),
         signal: this.signal,
         toolNames: input.wire.tools.map((tool) => tool.name),
         ...(input.retry === false ? { retry: false as const } : {}),
       }
-      recordToolAvailability(s, input.wire)
+      recordToolAvailability(s, input.wire, input.headerSeq)
       const send = () => {
         s.loopScope.assertAlive()
         this.signal.throwIfAborted()
@@ -462,7 +473,8 @@ export class ModelExecution {
       model: input.wire.model,
       tokens: usage?.tokens ?? {
         input: estimate?.inputTokens ?? 0,
-        output: estimateTokens(this.text + this.thinking),
+        output:
+          (this.rawDraft ?? this.decodedDraft)?.estimatedTokens ?? estimateTokens(this.text + this.thinking),
         cacheRead: 0,
         cacheWrite: 0,
       },

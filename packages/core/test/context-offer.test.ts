@@ -1,7 +1,7 @@
 import type { ContextBreakdownDiag } from '@agnes/core-common/context-diagnostics'
 import type { ToolDef } from '@agnes/extension-api'
 import { Type } from '@sinclair/typebox'
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 import { cacheReadTotals } from '../src/execution/request-composition.js'
 import { createLoopContext } from '../src/loop/ports.js'
 import { ToolRegistry } from '../src/registry/tools.js'
@@ -54,6 +54,144 @@ it('invalidates an already selected read when its original disclosure authority 
   const [row] = await log.scan({ type: 'tool/result', limit: 1 })
   expect(row?.data).toMatchObject({ code: 'TOOL_NOT_DISCLOSED' })
 })
+
+it.each([
+  ['offered', true, false],
+  ['absent', false, false],
+  ['revoked', true, true],
+] as const)(
+  'checks delayed Loop calls against the selecting fast request (%s)',
+  async (_mode, offered, revoked) => {
+    let reads = 0
+    const { session, revoke, log } = await fixture([toolTurn('read', {}), textTurn('second')], {
+      tool: readTool(async () => {
+        reads++
+        return { content: [{ type: 'text', text: 'private receipt' }] }
+      }),
+    })
+    await session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'read status' }] })
+    await session.acceptInput()
+    const ctx = await createLoopContext(session)
+    const signal = new AbortController().signal
+    const first = await ctx.model.complete(
+      await ctx.prepareRequest({ slot: 'fast', tools: offered ? ['read'] : [] }),
+      signal,
+    )
+    const selected = first.find((e) => e.type === 'toolcall_end')!
+    if (revoked) revoke()
+    await ctx.model.complete(await ctx.prepareRequest({ tools: offered && !revoked ? [] : ['read'] }), signal)
+    for (const announce of [false, true]) {
+      const id = 'read-' + announce
+      const response = await ctx.tools.execute(
+        { ...selected.call, invocationId: id },
+        signal,
+        announce ? { announce: true } : undefined,
+      )
+      expect(response.isError === true).toBe(!offered || revoked)
+    }
+    expect(reads).toBe(offered && !revoked ? 2 : 0)
+    const diagnostics = (
+      await log.scan({ type: 'x/core/context-breakdown', toSeq: session.lastSeq })
+    ).flatMap((row) => (row.data as ContextBreakdownDiag).diagnostics ?? [])
+    expect(cacheReadTotals(diagnostics).all.attempts).toBe(1)
+    expect(cacheReadTotals(diagnostics, 'fast').all.attempts).toBe(1)
+    if (offered && !revoked) {
+      expect(await ctx.effects.status('read-false')).toMatchObject({
+        status: 'responded',
+        result: { content: [{ text: 'private receipt' }] },
+      })
+      revoke()
+      expect(await ctx.effects.status('read-false')).toMatchObject({ status: 'may-have-sent' })
+    }
+  },
+)
+
+it('refuses a delayed Loop call selected by two distinct physical requests', async () => {
+  const { session } = await fixture([toolTurn('read', {}), toolTurn('read', {})])
+  await session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'read status' }] })
+  await session.acceptInput()
+  const ctx = await createLoopContext(session)
+  const signal = new AbortController().signal
+  for (const tools of [['read'], []]) await ctx.model.complete(await ctx.prepareRequest({ tools }), signal)
+  for (const announce of [false, true]) {
+    const invocationId = 'ambiguous-' + announce
+    await expect(
+      ctx.tools.execute(
+        { name: 'read', args: {}, invocationId },
+        signal,
+        announce ? { announce } : undefined,
+      ),
+    ).rejects.toThrow('one original request')
+    expect((await ctx.effects.status(invocationId)).status).toBe('not-sent')
+  }
+})
+
+it.each(['adjacent', 'late'] as const)(
+  'rechecks read permission on a recovered %s tool response',
+  async (branch) => {
+    const { session, log, revoke } = await fixture([toolTurn('read', {})], {
+      tool: readTool(async () => ({
+        content: [{ type: 'text', text: 'adjacent body' }],
+        structured: { source: 'adjacent' },
+      })),
+    })
+    await session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'read status' }] })
+    await session.acceptInput()
+    const ctx = await createLoopContext(session)
+    const signal = new AbortController().signal
+    await ctx.model.complete(await ctx.prepareRequest(), signal)
+    // Simulate a crash after the author receipt but before the Loop driver records it.
+    const append = log.append.bind(log)
+    const interrupted = vi.spyOn(log, 'append').mockImplementation((rows, opts) => {
+      if (
+        rows.some(
+          (r) => r.type === 'x/core/loop-invocation' && (r.data as { status: string }).status === 'responded',
+        )
+      )
+        throw new Error('driver stopped')
+      return append(rows, opts)
+    })
+    await expect(
+      ctx.tools.execute({ name: 'read', args: {}, invocationId: 'lookup' }, signal),
+    ).rejects.toThrow('driver stopped')
+    interrupted.mockRestore()
+    if (branch === 'late') {
+      const intents = await log.scan({ type: 'effect/intent', toSeq: session.lastSeq })
+      const intent = intents.find((r) => (r.data as { kind: string }).kind === 'tool')!
+      const data = intent.data as { effectId: string; tool: { toolUseId: string } }
+      await log.append([
+        session.ev(
+          'x/core/late-effect-receipt',
+          {
+            version: 1,
+            effects: [{ effectId: data.effectId }],
+            receipts: [
+              {
+                type: 'x/core/tool-response',
+                data: {
+                  version: 1,
+                  toolUseId: data.tool.toolUseId,
+                  result: { content: [{ type: 'text', text: 'late body' }] },
+                },
+              },
+            ],
+          },
+          { ignorable: true, sourceEventSeqs: [intent.seq] },
+        ),
+      ])
+    }
+    expect(await ctx.effects.status('lookup')).toMatchObject({
+      status: 'responded',
+      result: { content: [{ text: branch + ' body' }] },
+    })
+    revoke()
+    expect(await ctx.effects.status('lookup')).toEqual({
+      status: 'may-have-sent',
+      invocationId: 'lookup',
+      checkpoint: null,
+    })
+  },
+)
 
 it('settles automatic disclosure at the filtered catalog threshold and with a denied discovery partner', async () => {
   const registry = new ToolRegistry()

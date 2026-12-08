@@ -52,8 +52,8 @@ import { summarizeCall } from '../../step/summarize-call.js'
 import { toolFilterRule } from '../../step/tool-filter.js'
 import { dispatchable } from '../../step/tool-recovery.js'
 import { stepVerifyInput, toolVerifyInput } from '../../step/verify-input.js'
-import { actionDispatchGuard, actionSendAuthorization, observeActionResult } from './action-evidence.js'
-import { bindSettlementAttempt } from './action-outcome.js'
+import { actionDispatchGuard, actionSendAuthorization } from './action-evidence.js'
+import { bindSettlementAttempt, executeWithReceipt } from './action-outcome.js'
 import { contextReceipt } from './context-receipt.js'
 import { deferredMarker } from './deferred-marker.js'
 import { searchCatalogAdmission } from './mcp-catalog.js'
@@ -1200,7 +1200,7 @@ export async function approveAndExecute(
             invoke: invokeNested,
             discloseTool: (name, signal) => discloseTool(s, name, signal),
             ...searchCatalogAdmission(s, call.name, def),
-            toolAvailability: (name) => toolAvailability(s, name),
+            toolAvailability: (name) => toolAvailability(s, name, history, call.argsSeq),
             listTools: () =>
               t.snapshot.defs.filter((definition) => modelVisibleTool(definition, computerUseAllowed)),
             appendPlan: (items) =>
@@ -1236,13 +1236,17 @@ export async function approveAndExecute(
         const delivered = approved ? JSON.parse(approved) : call.args
         const execute = async () => {
           if (!actionGuard) return def.execute(call.args as never, ctx)
-          const args = JSON.parse(approved!)
-          const check = await authorize?.()
-          check?.()
-          actionGuard?.(effect.effectId, args)
-          ac.signal.throwIfAborted()
-          const raw = await def.execute(args as never, ctx)
-          return observeActionResult(s, history, call, effect.effectId, attempt, raw)
+          return executeWithReceipt(
+            s,
+            history!,
+            call,
+            effect.effectId,
+            attempt,
+            approved!,
+            ctx,
+            authorize!,
+            actionGuard,
+          )
         }
         const child = () => dispatchChildEffect(s, call, effect.effectId, policy, execute)
         const authorize =

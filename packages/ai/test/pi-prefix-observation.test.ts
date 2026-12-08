@@ -49,6 +49,13 @@ describe('physical prefix observation', () => {
       )
       return observer.observe('schema', 'route', 'model', 's', bytes, sha256Hex(bytes))
     }
+    const top = (data: object) => {
+      const bytes = new TextEncoder().encode(JSON.stringify(data))
+      return observer.observe('deletion', 'route', 'model', 'd', bytes, sha256Hex(bytes)).firstDifference
+    }
+    top({ tools: [1], messages: ['same'] })
+    expect(top({ messages: ['same'] })).toBe('tools')
+    expect(top({ tools: [1], messages: ['different'] })).toBe('unknown')
     schema('one')
     expect(schema('two').firstDifference).toBe('tools')
   })
