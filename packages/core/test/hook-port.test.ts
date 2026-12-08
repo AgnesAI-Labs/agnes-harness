@@ -229,6 +229,13 @@ describe('SessionHookPort', () => {
     dynamicSkip.engine.on('before_compact', () => HOOK_UNHANDLED as never, meta)
     await expect(dynamicSkip.port.beforeCompact(payload)).resolves.toEqual({ kind: 'unhandled' })
 
+    // A package the source-mode loader evaluates gets its own copy of this module, so the skip it
+    // returns is not the same module-local value: it must still read as "no participant", not as an
+    // invalid return that rejects every compaction.
+    const copiedSkip = setup()
+    copiedSkip.engine.on('before_compact', () => Symbol.for('agnes.hook-unhandled') as never, meta)
+    await expect(copiedSkip.port.beforeCompact(payload)).resolves.toEqual({ kind: 'unhandled' })
+
     const optedOut = setup()
     optedOut.engine.on('before_compact', () => null, meta)
     optedOut.engine.on('before_compact', () => null, { ...meta, source: 'agnes/other' })
