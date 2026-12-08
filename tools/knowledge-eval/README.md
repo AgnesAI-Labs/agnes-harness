@@ -84,12 +84,14 @@ B 组（`KB_ARM=b`）：同一份材料写进知识库插件的库文件，工�
 rsync -a --delete <评测分支检出>/tools/knowledge-eval/ <A 或 B 检出>/tools/knowledge-eval/
 # 仅 B 检出：生成插件的 index.mjs（安装插件要用）
 mise exec -- node tools/toolchain/run.mjs --filter @agnes/package-manager build:knowledge-payload
+# 仅 B 检出：CLI 本地构建（装插件走 CLI 自己的 agnes.mjs）
+mise exec -- node tools/toolchain/run.mjs --filter @agnes/cli build:local
 ```
 
 B 组每题怎么准备（`run.ts` 的 `ARMS.b`）：
 
 1. 启动前：按插件的规则算出库文件 `<home dataDir>/plugin-state/<包目录>/<sha256(工作区真实路径)>.db`（`kb-store.ts`，直接调用产品的 `pluginStateDirectory` 与 `knowledgeDbPath`），把材料写成共享行、`trust: 'trusted'`：LongMemEval 每个会话文件一个对话来源（`uri` 为 `sessions/<文件名>`，生效时间取 `Date:` 行，按 `**user:**` / `**assistant:**` 切轮次），MemoryAgentBench 的 `facts.md` 整份一个文档来源；知识链题直接复制 `kb-load.ts` 预先重放好的该题快照，另一工作区的诱饵库复制到对应工作区的库文件。
-2. 内嵌 Host 起来之后、建会话之前：在同一进程里走 CLI 自己的 `agh plugins add file:./bundled-plugins/knowledge --yes`，然后核对插件已启用并运行，否则本题报错。
+2. 启动前（写库之前）：用 CLI 本身对该题 home 执行 `agh plugins add file:./bundled-plugins/knowledge --yes`。插件管理只由 daemon 提供（内嵌 `bootLocal` 不注册 `_agnes/v1/packages.*`，进程内调用会 `METHOD_NOT_FOUND`），所以这一步会起该 home 的 daemon，装好、信任并启用后再 `agh daemon stop`；内嵌 Host 启动时按已安装、已启用的包把插件带上。Host 起来之后、建会话之前核对插件已启用且在当前代里 `active`，否则本题报错。
 3. 跑完：插件私有目录里只能有预先写入的库文件（及其 `-wal`/`-shm`）。多出或缺少文件（例如 Host 用另一种路径写法打开了新库）记为基础设施失败，按第 1 节规则重跑一次。
 
 知识模块不在评测分支上，运行时从产品检出里加载：默认是工具所在的检出；只想在评测分支上跑 `kb-load.ts`、`kb-checks.ts`、`cite-check.ts` 或单元测试时，可用 `AGH_EVAL_PRODUCT=<B 检出>` 指过去。

@@ -18,6 +18,9 @@ KB_CONFIG="${KB_CONFIG:-tools/knowledge-eval/run-config.deepseek.json}"
 export PATH=$HOME/.local/bin:/opt/homebrew/bin:$PATH
 set -a; . "$KB_ENV"; set +a
 mkdir -p "$KB_OUT"
+# zsh does not split an unquoted ${VAR:+--kb "$VAR"} into two words, so the flag goes through an array.
+kb_args=()
+if [[ -n "${KB_SNAPSHOTS:-}" ]]; then kb_args=(--kb "$KB_SNAPSHOTS"); fi
 base_port=${KB_PORT:-$(/usr/bin/python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["proxyPort"])' "$KB_CONFIG")}
 pids=()
 for i in $(seq 1 "$KB_SHARDS"); do
@@ -26,7 +29,7 @@ for i in $(seq 1 "$KB_SHARDS"); do
     "$KB_CONFIG" $((base_port + i - 1)) "$cfg"
   mise exec -- node tools/toolchain/run.mjs exec tsx tools/knowledge-eval/run.ts --config "$cfg" \
     --material "$KB_MATERIAL" --out "$KB_OUT" --arm "$KB_ARM" --shard "$i/$KB_SHARDS" --budget-usd "$KB_BUDGET" \
-    ${KB_SNAPSHOTS:+--kb "$KB_SNAPSHOTS"} "$@" > "$KB_OUT/shard$i.log" 2>&1 &
+    "${kb_args[@]}" "$@" > "$KB_OUT/shard$i.log" 2>&1 &
   pids+=($!)
 done
 for pid in $pids; do wait $pid || true; done

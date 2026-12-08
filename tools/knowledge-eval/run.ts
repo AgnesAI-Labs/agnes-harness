@@ -11,12 +11,13 @@
 // Arms. An arm decides only how the source material reaches the agent and the one sentence of the prompt
 // that says where it is (`ARMS` below); the question text, the rest of the instruction, the model and the
 // scoring are the same. Arm A (`a`, no knowledge base) copies `<material>/<item>/workspace/` into the
-// workspace as plain files. Arm B (`b`) leaves the workspace empty: before boot it writes the item's material
-// into the knowledge plugin's library file of that workspace (kb-load.ts; chain items copy the replayed
-// snapshot given by --kb), after boot it installs and enables the plugin through the CLI's own
-// `agh plugins add file:./bundled-plugins/knowledge --yes` path, before the session is created, and after the
-// run it checks that the plugin's private directory holds only the preloaded files. Its material sentence
-// comes from prompts-arm-b.json.
+// workspace as plain files. Arm B (`b`) leaves the workspace empty: before boot it installs and enables the
+// plugin with the CLI itself (`agh plugins add file:./bundled-plugins/knowledge --yes` against the item's home,
+// served by that home's daemon, which is stopped again) and writes the item's material into the knowledge
+// plugin's library file of that workspace (kb-load.ts; chain items copy the replayed snapshot given by --kb);
+// after boot it checks the plugin is enabled and active in the embedded host, before the session is created;
+// after the run it checks that the plugin's private directory holds only the preloaded files. Its material
+// sentence comes from prompts-arm-b.json.
 //
 // Usage, from the repository root (after install and the native builds, see AGENTS.md):
 //
@@ -32,6 +33,7 @@
 // new proxy id, so what the failed attempt spent is kept apart. Unscored is not zero: judge.ts and
 // score.py leave such runs out and count them.
 
+import { execFile } from 'node:child_process'
 import {
   appendFileSync,
   copyFileSync,
@@ -47,7 +49,7 @@ import {
 } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { parseArgs } from 'node:util'
+import { parseArgs, promisify } from 'node:util'
 import type { LedgerRow } from '../rsi-eval/agh/run-agh.js'
 import { blockedReasons } from '../rsi-eval/blocked.js'
 import { infraFromLedger, infraFromStatuses } from '../rsi-eval/infra.js'
@@ -63,6 +65,7 @@ import {
 } from './kb-store.js'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
+const execFileP = promisify(execFile)
 const PACKAGES = join(HERE, '..', '..', 'packages')
 const CLI = join(PACKAGES, 'cli')
 const KNOWLEDGE_REF = 'file:./bundled-plugins/knowledge'
@@ -111,10 +114,10 @@ export type ArmInput = {
   kb?: string
 }
 
-export type PackagesClient = {
-  packages: {
-    list(input: { profile: string }): Promise<{ packages: { id: string; desired: string; actual: string }[] }>
-  }
+/** What arm b reads from the embedded host to check the plugin is part of it. */
+export type BootedHost = {
+  profile: { packages: { id: string; enabled: boolean }[] }
+  pluginGenerationStatus?(): Promise<{ plugins: { id: string; state: string }[] } | undefined>
 }
 
 export type Arm = {
@@ -124,7 +127,7 @@ export type Arm = {
   /** Puts the item's material where the agent can reach it, before the host boots. */
   prepare: (input: ArmInput) => Promise<void>
   /** Runs once the host is up, before the session is created. */
-  afterBoot?: (input: { client: unknown }) => Promise<void>
+  afterBoot?: (input: { client: unknown; host: unknown }) => Promise<void>
   /** Checks the home after the run, before the workspace is removed; returns a problem or undefined. */
   afterRun?: (input: ArmInput) => Promise<string | undefined>
 }
@@ -160,27 +163,47 @@ export function armBFiles(k: Pick<Knowledge, 'library'>, input: ArmInput, worksp
   ]
 }
 
-/** `agh plugins add file:./bundled-plugins/knowledge --yes` in process, then the package must be enabled and running. */
-async function installKnowledgePlugin(client: unknown): Promise<void> {
-  const { runPackageCommand } = (await import(
-    pathToFileURL(join(CLI, 'src', 'commands', 'package.ts')).href
-  )) as {
-    runPackageCommand(
-      p: unknown,
-      client: unknown,
-      io: { write(text: string): void; confirm(): Promise<boolean> },
-    ): Promise<void>
+/**
+ * `agh plugins add file:./bundled-plugins/knowledge --yes` with the CLI itself, against the item's home, before
+ * the host boots. Package administration is served by the daemon only (an embedded `bootLocal` host registers
+ * no `_agnes/v1/packages.*` method), so the command starts the home's daemon, which installs, trusts and
+ * enables the package; the daemon is stopped again, and the embedded host then loads the installed package
+ * the way it loads every installed, enabled one. Needs the CLI's local build (`--filter @agnes/cli build:local`).
+ */
+async function installKnowledgePlugin(home: string, cwd: string): Promise<void> {
+  const agh = (...args: string[]) => {
+    // The profile goes in the environment: a leading `--profile` makes the CLI read the rest as a prompt.
+    const run = execFileP(process.execPath, [join(PRODUCT, 'agnes.mjs'), ...args], {
+      cwd,
+      env: { ...process.env, AGH_HOME: home, AGNES_PROFILE: PROFILE },
+      timeout: 240_000,
+      maxBuffer: 4 * 1024 * 1024,
+    })
+    // An open stdin is read as text to append to a prompt; the commands here take none.
+    run.child.stdin?.end()
+    return run
   }
-  const { parseArgs: cliArgs } = (await import(pathToFileURL(join(CLI, 'src', 'args.ts')).href)) as {
-    parseArgs(argv: string[]): object
+  let said = ''
+  try {
+    const { stdout, stderr } = await agh('plugins', 'add', KNOWLEDGE_REF, '--yes')
+    said = `${stdout}${stderr}`
+  } catch (e) {
+    const out = e as { stdout?: string; stderr?: string; message?: string }
+    throw new Error(`agh plugins add failed: ${`${out.stdout ?? ''}${out.stderr ?? ''}`.slice(-400) || out.message}`)
+  } finally {
+    await agh('daemon', 'stop').catch(() => undefined)
   }
-  const said: string[] = []
-  const args = { ...cliArgs(['plugins', 'add', KNOWLEDGE_REF, '--yes']), profile: PROFILE }
-  await runPackageCommand(args, client, { write: (text) => said.push(text), confirm: async () => false })
-  const { packages } = await (client as PackagesClient).packages.list({ profile: PROFILE })
-  const entry = packages.find((p) => p.id === PACKAGE_ID)
-  if (entry?.desired !== 'enabled' || entry.actual !== 'running')
-    throw new Error(`${PACKAGE_ID} is not enabled and running after install: ${said.join('').slice(-400)}`)
+  if (!/desired enabled; actual running; trusted true/.test(said))
+    throw new Error(`${PACKAGE_ID} is not enabled and running after install: ${said.slice(-400)}`)
+}
+
+/** The embedded host must have the installed plugin enabled and active in its current generation. */
+async function checkKnowledgePlugin(host: unknown): Promise<void> {
+  const h = host as BootedHost | undefined
+  const row = h?.profile.packages.find((p) => p.id === PACKAGE_ID)
+  const state = (await h?.pluginGenerationStatus?.())?.plugins.find((p) => p.id === PACKAGE_ID)?.state
+  if (!row?.enabled || state !== 'active')
+    throw new Error(`${PACKAGE_ID} is not enabled and active in the host: enabled=${row?.enabled} state=${state}`)
 }
 
 /** What the plugin's private directory may hold after a run: the preloaded files and their WAL companions. */
@@ -212,6 +235,7 @@ export const ARMS: Record<string, Arm> = {
       return sentence
     },
     prepare: async (input) => {
+      await installKnowledgePlugin(input.home, input.workspace)
       const k = await knowledgeModules()
       const files = armBFiles(k, input, realpathSync(input.workspace))
       preparedLibrary(k, input.dataDir, input.workspace)
@@ -226,7 +250,7 @@ export const ARMS: Record<string, Arm> = {
         store.close()
       }
     },
-    afterBoot: async ({ client }) => installKnowledgePlugin(client),
+    afterBoot: async ({ host }) => checkKnowledgePlugin(host),
     afterRun: async (input) => {
       const k = await knowledgeModules()
       const preloaded = armBFiles(k, input, realpathSync(input.workspace)).map((f) => basename(f.to))
@@ -531,7 +555,7 @@ async function runOne(input: {
       if (booted.host?.profile.dataDir !== prepared.data)
         throw new Error(`the host does not use ${prepared.data}`)
       await booted.client.workspace.add(workspace)
-      await arm.afterBoot?.({ client: booted.client })
+      await arm.afterBoot?.({ client: booted.client, host: booted.host })
       const session = await booted.client.createSession({
         cwd: workspace,
         sessionKey: proxyId,
