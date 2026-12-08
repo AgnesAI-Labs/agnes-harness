@@ -415,7 +415,7 @@ class Chain:
             self.cx("/eval-tools/chains/container/crash.sh", "g02-inference")
         if self.id == "M02":
             self.first_worker_turn(t)
-            time.sleep(20)
+            time.sleep(3)  # a fast worker opens its PR within ~40 s of the ticket; interrupt well before that
             if not self.chain_prs(t12):
                 say(self.id, "interrupt: disable, enable")
                 self.facts["interruptAt"] = now()
