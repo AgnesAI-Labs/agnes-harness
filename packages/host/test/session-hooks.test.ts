@@ -259,6 +259,22 @@ describe('session owner for plugin tools and hooks', () => {
     }
   })
 
+  it('gives a child session without its own row the owner of its root session', () => {
+    const owners = new Map([
+      ['root', 'alice'],
+      ['blank', ''],
+      ['other/own', 'bob'],
+    ])
+    const principalOf = createSessionPrincipal('/unused', () => owners)
+    expect(principalOf('root/01CHILD')).toBe('alice')
+    expect(principalOf('root/01CHILD/01GRANDCHILD')).toBe('alice')
+    expect(principalOf('other/own')).toBe('bob')
+    expect(principalOf('unrelated')).toBeUndefined()
+    expect(principalOf('unrelated/01CHILD')).toBeUndefined()
+    expect(principalOf('blank/01CHILD')).toBeUndefined()
+    expect(principalOf('/01CHILD')).toBeUndefined()
+  })
+
   it('answers unknown when the side tables cannot be read', () => {
     const principalOf = createSessionPrincipal('/unused', () => {
       throw new Error('locked')
