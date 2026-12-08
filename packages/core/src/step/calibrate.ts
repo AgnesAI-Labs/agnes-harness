@@ -26,63 +26,60 @@ export type ProviderCountAttempt =
     }
   | { kind: 'unavailable'; reason: 'missing' | 'unsupported' | 'failed' }
 
-const wireStampFor = (s: SessionImpl, wire: RequestBody) =>
+// Provider count.boundHash authenticates the wire's derivation. The durable budget anchor
+// uses its existing hash slot to bind that wire and its route/replay/replace generation.
+export const calibrationRouteFingerprint = (s: SessionImpl, target: { route: string; model: string }) =>
   sha256Hex(
     canonicalJson([
-      wire,
-      s.d.surface.replaceGeneration,
-      resolvedModelRecord(s.d.provider, { route: wire.route, model: wire.model }) ?? null,
+      target.route,
+      target.model,
+      s.d.provider.describeRoute?.(target.route, target.model) ?? null,
+      s.d.contractForModel?.({ route: target.route, model: target.model }) ?? s.d.contract,
+      resolvedModelRecord(s.d.provider, target) ?? null,
     ]),
   )
+export const calibrationFingerprint = (s: SessionImpl, wire: RequestBody) =>
+  sha256Hex(canonicalJson([wire, calibrationRouteFingerprint(s, wire), s.d.surface.replaceGeneration]))
+
+export function matchesCalibration(
+  s: SessionImpl,
+  wire: RequestBody,
+  anchor?: { source?: string; boundHash?: string },
+) {
+  return anchor?.source === 'count' && anchor.boundHash === calibrationFingerprint(s, wire)
+}
 
 /** One provider count attempt that admission and calibration may share without recounting. */
 export async function attemptProviderCount(
   s: SessionImpl,
   wire: RequestBody,
   estimate: number,
+  signal = s.ac.signal,
+  reportFailures = true,
 ): Promise<ProviderCountAttempt> {
   if (!s.d.provider.count) return { kind: 'unavailable', reason: 'missing' }
-  const wireStamp = wireStampFor(s, wire)
+  const wireStamp = calibrationFingerprint(s, wire)
+  const failed = async (message: string): Promise<ProviderCountAttempt> => {
+    if (reportFailures) await s.diag('budget-recount', { failed: true, estimate, message })
+    return { kind: 'unavailable', reason: 'failed' }
+  }
   let raw: unknown
   try {
-    raw = await withTimeout(
-      s.d.provider.count(wire, { signal: s.ac.signal }),
-      COUNT_TIMEOUT_MS,
-      'provider.count',
-      s.ac.signal,
-    )
+    raw = await withTimeout(s.d.provider.count(wire, { signal }), COUNT_TIMEOUT_MS, 'provider.count', signal)
   } catch (err) {
-    await s.diag('budget-recount', {
-      failed: true,
-      estimate,
-      message: err instanceof Error ? err.message : String(err),
-    })
-    return { kind: 'unavailable', reason: 'failed' }
+    return failed(err instanceof Error ? err.message : String(err))
   }
   const checked = validateAgainst<CountResult>(CountResultSchema, raw)
-  if (!checked.ok) {
-    await s.diag('budget-recount', {
-      failed: true,
-      estimate,
-      message: 'provider.count returned an invalid count result',
-    })
-    return { kind: 'unavailable', reason: 'failed' }
-  }
+  if (!checked.ok) return failed('provider.count returned an invalid count result')
   const r = checked.value
   if (r.source === 'unsupported') return { kind: 'unavailable', reason: 'unsupported' }
   if (
     !Number.isSafeInteger(r.tokens) ||
     r.tokens < 0 ||
     r.boundHash !== wire.derivedHash ||
-    wireStamp !== wireStampFor(s, wire)
-  ) {
-    await s.diag('budget-recount', {
-      failed: true,
-      estimate,
-      message: 'provider.count returned an invalid count result',
-    })
-    return { kind: 'unavailable', reason: 'failed' }
-  }
+    wireStamp !== calibrationFingerprint(s, wire)
+  )
+    return failed('provider.count returned an invalid count result')
   return { kind: 'counted', wireStamp, count: { tokens: r.tokens, boundHash: r.boundHash } }
 }
 
@@ -106,12 +103,12 @@ export async function countCalibration(
   const attempt =
     prior &&
     (prior.kind !== 'counted' ||
-      (prior.count.boundHash === wire.derivedHash && prior.wireStamp === wireStampFor(s, wire)))
+      (prior.count.boundHash === wire.derivedHash && prior.wireStamp === calibrationFingerprint(s, wire)))
       ? prior
       : await attemptProviderCount(s, wire, estimate)
   const resolved =
     attempt.kind === 'counted'
-      ? { tokens: attempt.count.tokens, source: 'count' as const, boundHash: attempt.count.boundHash }
+      ? { tokens: attempt.count.tokens, source: 'count' as const, boundHash: attempt.wireStamp }
       : imageFallbackTokens === undefined
         ? undefined
         : { tokens: imageFallbackTokens, source: 'estimate' as const }

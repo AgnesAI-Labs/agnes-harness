@@ -184,11 +184,14 @@ it('keeps the active turn and proposes a structured excerpt only for a cheap tra
     node(2, 'assistant', 1, { content: [] }),
     middle,
     node(4, 'user', 20, { content: [{ type: 'text', text: 'The later question uses English.' }] }),
-    node(5, 'assistant', 10, { content: [] }),
+    { ...node(5, 'assistant', 10, { content: [] }), turn: 4 },
+    { ...node(6, 'tool_result', 500, { content: longText }), turn: 4 },
+    { ...node(7, 'user', 10, { kind: 'steer', content: [] }), turn: 4 },
   ]
   const scope = {
     ...input(conversation, 1),
     beforeCompact: {
+      summaryLanguageFor: () => 'zh',
       contextTokens: 8000,
       contextWindow: 8000,
       reserveTokens: 512,

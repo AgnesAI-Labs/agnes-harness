@@ -1,7 +1,8 @@
 import { withPhase } from '@agnes/core-common/step/op-state'
 import { presetDefaults } from '@agnes/core-common/step/preset'
 import type { Provider } from '@agnes/protocol'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, onTestFinished } from 'vitest'
+import { attemptProviderCount, countCalibration, matchesCalibration } from '../src/step/calibrate.js'
 import { fakeProvider, textTurn } from './helpers/fake-provider.js'
 import { fakeSeams } from './helpers/fake-seams.js'
 import { actor, openSession } from './helpers/open-session.js'
@@ -363,4 +364,52 @@ describe('count calibration', () => {
       (await log.scan({ type: 'x/core/invariant', limit: 10 })).map((e) => (e.data as { kind: string }).kind),
     ).toEqual(['budget-register-missing'])
   })
+})
+
+it('recounts a changed wire when a caller supplies the previous bound hash', async () => {
+  const fake = fakeProvider([textTurn('ok')])
+  const provider: Provider = {
+    ...fake,
+    count: async (wire) => ({
+      source: 'provider',
+      boundHash: wire.derivedHash,
+      tokens: wire.messages.length * 100,
+    }),
+  }
+  const { session: s, storage } = await openSession({ provider })
+  onTestFinished(() => s.close())
+  await s.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'test' }] })
+  await s.run({ until: 'turn-end', signal: new AbortController().signal })
+  const wire = fake.requests[0]!
+  const counted = await attemptProviderCount(s, wire, 10)
+  expect(counted.kind).toBe('counted')
+  s.preset.budget.preflight = 'count'
+  const changed = {
+    ...wire,
+    messages: [
+      ...wire.messages,
+      { role: 'user' as const, content: [{ type: 'text' as const, text: 'new replay content' }] },
+    ],
+  }
+  const { event } = await countCalibration(s, changed, 10, counted)
+  expect(event?.data).toMatchObject({
+    lastPreflight: { tokens: changed.messages.length * 100, source: 'count' },
+  })
+  const anchor = (event!.data as { lastPreflight: { source: string; boundHash: string } }).lastPreflight
+  expect(matchesCalibration(s, changed, anchor)).toBe(true)
+  for (const different of [wire, { ...changed, model: 'different' }, { ...changed, system: 'new prefix' }])
+    expect(matchesCalibration(s, different, anchor)).toBe(false)
+  await s.append([event!])
+  await s.close()
+  const { session: reopened } = await openSession({ provider, storage })
+  onTestFinished(() => reopened.close())
+  const persisted = reopened.latest('budget.state') as { lastPreflight: typeof anchor }
+  expect(matchesCalibration(reopened, changed, persisted.lastPreflight)).toBe(true)
+  const media: Parameters<Provider['infer']>[0] = {
+    ...changed,
+    messages: [{ role: 'user', content: [{ type: 'image', data: 'aGVsbG8=', mimeType: 'image/png' }] }],
+  }
+  expect(matchesCalibration(reopened, media, persisted.lastPreflight)).toBe(false)
+  reopened.d.contract = { ...reopened.d.contract, parser_version: '2' }
+  expect(matchesCalibration(reopened, changed, persisted.lastPreflight)).toBe(false)
 })

@@ -131,7 +131,7 @@ export function structuredExcerpt(
   return (
     (issued.plan.language === 'zh'
       ? '仅保留受保护原句，临时工具记录已节选。'
-      : 'Partial excerpt retaining protected evidence. Transient tool output omitted.') +
+      : 'This excerpt preserves protected evidence and omits transient tool output.') +
     ' [' +
     receipt.id +
     ']'

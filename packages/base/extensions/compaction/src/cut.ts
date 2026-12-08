@@ -57,6 +57,7 @@ export function chooseCut(
   nodes: readonly SurfaceNode[],
   keepRecentTokens: number,
   keepActiveTurn = false,
+  openingSeq?: number,
 ): Cut | null {
   if (nodes.length < 2) return null
 
@@ -76,9 +77,13 @@ export function chooseCut(
   let cut = nodes.findIndex((node, index) => index >= thresholdIndex && isCutPoint(node))
   if (cut < 0) cut = previousCutPoint(nodes, thresholdIndex - 1)
   if (keepActiveTurn) {
-    const active = nodes.findLastIndex(
-      (node) => node.type === 'user/message' && node.messageKind !== 'runtime_context',
-    )
+    const active =
+      openingSeq === undefined
+        ? nodes.findLastIndex(
+            (node) => node.type === 'user/message' && node.messageKind !== 'runtime_context',
+          )
+        : nodes.findIndex((n) => n.seq === openingSeq)
+    if (active < 0) return null
     if (active >= 0) cut = Math.min(cut, active)
     if (nodes[cut]?.type === 'assistant/message') {
       const opening = turnStart(nodes, cut)
@@ -109,4 +114,9 @@ export function chooseCut(
   )
     return { ...whole, summarizeRange: [at(0), at(start - 1)], turnPrefixRange: [at(start), at(cut - 1)] }
   return { ...whole, inProgressTail: true }
+}
+
+export function activeOpening(conversation: readonly { seq: number; turn: number; kind: string }[]) {
+  const active = conversation.at(-1)?.turn
+  return conversation.find((n) => n.turn === active && n.kind !== 'summary')?.seq
 }

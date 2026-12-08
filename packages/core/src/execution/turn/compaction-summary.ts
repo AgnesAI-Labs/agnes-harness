@@ -1,3 +1,4 @@
+import { ticketId } from '@agnes/core-common/context-pipeline'
 import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
 import { withPhase } from '@agnes/core-common/step/op-state'
 import { CoreError, type Seq } from '@agnes/core-common/types'
@@ -19,13 +20,20 @@ import { deriveRequest, requestMemoryRevision } from '../../request/derive.js'
 import type { RequestBody as MintedRequestBody } from '../../request/mint.js'
 import { toProviderRequest } from '../../request/to-provider.js'
 import { applyBeforeRequestPatches } from '../../request/transforms.js'
+import { calibrationRouteFingerprint, quoteBudget } from '../../step/calibrate.js'
 import { resolvedModelRecord } from '../../step/model-tools.js'
-import type { SessionImpl } from '../../step/session.js'
+import type { SessionImpl, TurnEndReason } from '../../step/session.js'
+import { countStructuredWire, readOnlyAssembly } from './compaction-projection.js'
 import { contextWindowFor } from './gate.js'
-import { assembleRequestPrefix, estimateTokens, resolveModel, wireInputUpperBound } from './inference.js'
+import {
+  assembleRequestPrefix,
+  estimateTokens,
+  resolveModel,
+  surfaceToolCalls,
+  wireInputUpperBound,
+} from './inference.js'
 import { surfaceProducers } from './message-producers.js'
-import type { Issued } from './structured-compaction.js'
-import { structuredInputBound } from './summary-fidelity.js'
+import { type Issued, measureMinimum } from './structured-compaction.js'
 
 export type CompactionPlan = Exclude<HookReturnMap['before_compact'], null>
 export type BeforeCompactPayload = HookPayloadMap['before_compact']
@@ -38,6 +46,7 @@ export type Prefix = Pick<MintedRequestBody, 'sections' | 'tools' | 'model' | 's
 }
 export type SummarySegment = {
   issued?: Issued
+  frozen?: { wire: import('@agnes/protocol').RequestBody; inputTokens: number | undefined }
   paid?: PaidBinding
   narrowNodes?: readonly SurfaceNode[]
   nodes: readonly SurfaceNode[]
@@ -91,6 +100,7 @@ export type SummaryResult = {
   creditSource: CostLedger['creditSource']
   billing?: Billing
   failed: boolean
+  ended?: TurnEndReason
   reservationRefused?: boolean
   failure?: SummaryFailure
   /** Why `failed`, when known; lands in `x/core/compaction-failed.reason`. */
@@ -201,7 +211,7 @@ export function summaryRange(
     : { start, end, seqs, nodes, prefixNodes: span.slice(nodes.length) }
 }
 
-export async function primaryPrefix(s: SessionImpl): Promise<Prefix> {
+export async function primaryPrefix(s: SessionImpl, readOnly = false): Promise<Prefix> {
   const t = s.turn
   const op = s.op()
   if (!t || !op) throw new CoreError('E_RELATION', 'compaction outside an active turn')
@@ -209,11 +219,17 @@ export async function primaryPrefix(s: SessionImpl): Promise<Prefix> {
   // A recovery may compact before this process sends a primary request. Build its sections and
   // disclosure without invoking a per-request patch hook for a request that is never sent.
   const ctx = s.operationContext()
-  const { merged, disclosed, memoryRevision } = await assembleRequestPrefix(s, ctx, op.meta.triggerSeq)
+  const view = readOnly ? readOnlyAssembly(s) : s
+  const { merged, disclosed, memoryRevision } = await assembleRequestPrefix(
+    view,
+    { ...ctx, session: view },
+    op.meta.triggerSeq,
+  )
   const target = resolveModel(s, 'primary')
   const out = deriveRequest({
     ...(memoryRevision === undefined ? {} : { memoryRevision }),
     kind: 'turn',
+    ...(s.d.systemPrompt ? { systemPrompt: s.d.systemPrompt } : {}),
     merged,
     surface: [],
     disclosed,
@@ -242,29 +258,35 @@ export async function primaryPrefix(s: SessionImpl): Promise<Prefix> {
 function sourceLabels(issued: Issued, messages: MintedRequestBody['messages']) {
   const labels: string[] = []
   const citable = new Set<number>()
+  const sourceKey = (b: { origin: unknown; block: number; bytes: readonly number[]; spanSha: string }) =>
+    canonicalJson([b.origin, b.block, b.bytes, b.spanSha])
+  const flattened = new Map(issued.blocks.map((b) => [sourceKey(b), b]))
+  const direct = new Map<number, typeof issued.blocks>()
+  for (const b of issued.blocks) {
+    const list = direct.get(b.origin.seq) ?? []
+    list.push(b)
+    direct.set(b.origin.seq, list)
+  }
   for (const [at, message] of messages.entries()) {
     const prior = issued.p.history.summaries.get(message.seq)?.summary
-    for (const b of issued.blocks) {
-      const old = prior?.sourceBlocks.find(
-        (old) =>
-          old.origin.eventId === b.origin.eventId &&
-          old.block === b.block &&
-          old.spanSha === b.spanSha &&
-          old.bytes[0] === b.bytes[0] &&
-          old.bytes[1] === b.bytes[1],
-      )
-      if (
-        b.origin.seq !== message.seq &&
-        (!old ||
-          !(prior!.coreQuotes.some((q) => q.source === old.id) || prior!.modelBlock.markers.includes(old.id)))
-      )
-        continue
-      const previous =
-        old && (issued.p.history.recall ? prior!.refTable.find((m) => m.source === old.id)?.ref : old.id)
+    const add = (b: (typeof issued.blocks)[number], previous?: string | number | null) => {
+      const role =
+        issued.plan.language === 'zh'
+          ? { user: '用户', tool: '工具', assistant: '助手', system: '系统' }[b.role]
+          : b.role
       labels.push(
-        `[${b.id}] ${issued.plan.language === 'zh' ? '消息' : 'message'} ${at + 1}, ${b.role}, ${b.block}, UTF-8 [${b.bytes[0]},${b.bytes[1]})${previous ? ' ← [' + previous + ']' : ''}`,
+        `[${b.id}] ${issued.plan.language === 'zh' ? '消息' : 'message'} ${at + 1}, ${role}, ${b.block}, UTF-8 [${b.bytes[0]},${b.bytes[1]})${previous ? ' ← [' + previous + ']' : ''}`,
       )
       citable.add(b.id)
+    }
+    for (const b of direct.get(message.seq) ?? []) add(b)
+    if (prior) {
+      const visible = new Set([...prior.coreQuotes.map((q) => q.source), ...prior.modelBlock.markers])
+      const refs = new Map(prior.refTable.map((m) => [m.source, m.ref]))
+      for (const old of prior.sourceBlocks) {
+        const b = flattened.get(sourceKey(old))
+        if (b && visible.has(old.id)) add(b, issued.p.history.recall ? refs.get(old.id) : old.id)
+      }
     }
   }
   issued.citable = citable
@@ -286,20 +308,30 @@ export async function summaryRequest(
     thinkingOverride ??
     s.preset.model.thinking.compaction ??
     (prefix.samplingParams?.thinking as ThinkingLevel | undefined)
-  const receipts = await childReceiptNarrative(s)
-  const system = [plan.prompts.system, receipts].filter(Boolean).join('\n\n')
+  const issued = segment.issued
+  const localized = (
+    plan as CompactionPlan & { localized?: Partial<Record<'en' | 'zh', CompactionPlan['prompts']>> }
+  ).localized
+  const prompts = (issued && localized?.[issued.plan.language as 'zh' | 'en']) || plan.prompts
+  const instruction = segment.instruction === plan.prompts.history ? prompts.history : segment.instruction
+  const receipts = await childReceiptNarrative(
+    s,
+    issued && (issued.plan.language === 'zh' ? 'Chinese' : 'English'),
+  )
+  const system = [prompts.system, receipts].filter(Boolean).join('\n\n')
   const taskInstruction = segment.wide
     ? `${SUMMARY_NO_TOOLS_PREAMBLE}\n\n${system}\n\n${segment.instruction}`
-    : segment.instruction
-  const issued = segment.issued
-  const languageInstruction =
-    issued?.plan.language === 'zh'
-      ? `仅写中文纯文本，标题用中文。进展、已被覆盖的旧决策及覆盖它的新决定、待证假设与缺口。事实后标 [编号]。执行状态未知或尚未结算时禁止重做，不得声称已完成。正文限 ${issued.modelRoom} 个计量单位。`
-      : `Write plain English text with local source markers [n] after facts. Include progress, superseded decisions and their replacements, unverified assumptions and gaps. Never repeat pending or unknown effects or report them as complete. Visible text budget: ${issued?.modelRoom} tokens.`
+    : instruction
   const history = issued?.p.history ?? (await freezeContextHistory(s))
   if (issued) s.contextWriter.assertCurrent(issued.plan.ticket)
 
-  const producers = await surfaceProducers(s, segment.nodes)
+  const nodes = issued?.legacy.size
+    ? segment.nodes.flatMap((n) => issued.legacy.get(n.seq) ?? [n])
+    : segment.nodes
+  const visibleCalls = issued?.legacy.size
+    ? await surfaceToolCalls(s, nodes, issued.p.stamps.baseUpto)
+    : calls
+  const producers = await surfaceProducers(s, nodes)
   const derive = (instruction: string) =>
     deriveRequest({
       history,
@@ -309,9 +341,9 @@ export async function summaryRequest(
         canRead: false,
       },
       merged: { tools: [], sections: [], runtimeContext: {}, conflicts: [] },
-      surface: segment.nodes,
+      surface: nodes,
       disclosed: [],
-      toolCalls: calls,
+      toolCalls: visibleCalls,
       producers,
       model: {
         slot: 'compaction',
@@ -337,6 +369,12 @@ export async function summaryRequest(
   let derived = derive(taskInstruction)
   if (issued) {
     const labels = sourceLabels(issued, derived.request.messages)
+    if (!issued.citable.size) throw new CoreError('E_ENVELOPE', 'no visible citable source')
+    await measureMinimum(s, issued, Math.min(...issued.citable))
+    const languageInstruction =
+      issued.plan.language === 'zh'
+        ? `仅写中文纯文本，标题用中文。进展、已被覆盖的旧决策及覆盖它的新决定、待证假设与缺口。事实后标 [编号]。执行状态未知或尚未结算时禁止重做，不得声称已完成。正文限 ${issued.modelRoom} 个计量单位。`
+        : `Write plain English text with local source markers [n] after facts. Include progress, superseded decisions and their replacements, unverified assumptions and gaps. Never repeat pending or unknown effects or report them as complete. Visible text budget: ${issued.modelRoom} tokens.`
     derived = derive([taskInstruction, languageInstruction, ...labels].join('\n'))
   }
   derived = applyBeforeRequestPatches(derived, [
@@ -346,21 +384,38 @@ export async function summaryRequest(
     sessionKey: s.key,
     derivedHash: derived.header.derived_hash,
   })
+  let inputTokens: number | undefined
+  const routeStamp = issued && calibrationRouteFingerprint(s, wire)
+  const check =
+    issued &&
+    (() => {
+      s.contextWriter.assertCurrent(issued.plan.ticket)
+      if (
+        issued.plan.mode === 'sync' &&
+        (s.surface() !== issued.p.surface || s.op()?.meta.triggerSeq !== issued.p.trigger)
+      )
+        throw new CoreError('E_CAS', 'compaction surface changed')
+      if (routeStamp !== calibrationRouteFingerprint(s, wire))
+        throw new CoreError('E_BUDGET', 'summary route changed')
+      const primary = issued.p.primary
+      if (primary && primary.routeStamp !== calibrationRouteFingerprint(s, primary.input.model))
+        throw new CoreError('E_BUDGET', 'primary route changed')
+    })
   if (issued) {
     const record = resolvedModelRecord(s.d.provider, target)
     const window = Math.min(
       record?.contextWindow ?? Infinity,
       contextWindowFor(s, target.route, target.model, 'compaction'),
     )
-    const bound = structuredInputBound(wire)
-    if (bound === null || bound + plan.maxTokens > window)
+    inputTokens = await countStructuredWire(s, issued.p, wire, check)
+    if (inputTokens + plan.maxTokens > window)
       throw new CoreError(
         'E_BUDGET',
         'authorized summary input and thinking/output reserve exceed compaction window',
       )
   }
-  bindWire(wire, history, issued && (() => s.contextWriter.assertCurrent(issued.plan.ticket)))
-  return { derived, wire }
+  bindWire(wire, history, check)
+  return { derived, wire, inputTokens }
 }
 
 export function summaryInputTokens(wire: Awaited<ReturnType<typeof summaryRequest>>['wire']): number {
@@ -368,6 +423,61 @@ export function summaryInputTokens(wire: Awaited<ReturnType<typeof summaryReques
     wireInputUpperBound(wire) ??
     estimateTokens(canonicalJson({ system: wire.system, tools: wire.tools, messages: wire.messages }))
   )
+}
+
+async function summarySpendPermission(s: SessionImpl, credits: number) {
+  const cap = s.turnBudgetCap()
+  const owner = s.op()?.meta
+  let ended: TurnEndReason | undefined
+  let approved = false
+  if (
+    !s.turn?.ledgerFailed &&
+    cap !== null &&
+    credits > cap &&
+    s.preset.budget.onExceed !== 'deny' &&
+    s.turn?.hardBudgetCap === undefined
+  ) {
+    const decision = await quoteBudget(s, `summary projected ${credits} credits > cap ${cap}`)
+    if (decision === 'ok') approved = true
+    else ended = decision.reason
+  }
+  return {
+    ended,
+    allowed: () => {
+      const live = s.turnBudgetCap()
+      return (
+        s.op()?.meta.triggerSeq === owner?.triggerSeq &&
+        s.op()?.control.status === 'running' &&
+        !!s.turn &&
+        !s.turn.ledgerFailed &&
+        Number.isFinite(credits) &&
+        credits >= 0 &&
+        (live === null || credits <= live || (approved && live === cap))
+      )
+    },
+  }
+}
+
+async function refuseSpend(
+  s: SessionImpl,
+  segment: SummarySegment,
+  ended?: TurnEndReason,
+): Promise<SummaryResult> {
+  if (segment.issued)
+    await s.diag('compaction-failed', {
+      reason: 'budget',
+      ticketId: ticketId(segment.issued.plan.ticket),
+      attemptIds: [],
+    })
+  return {
+    text: '',
+    tokens: zeroTokens(),
+    creditSource: 'estimated',
+    failed: true,
+    failure: 'budget',
+    ...(ended ? { ended } : {}),
+    reservationRefused: true,
+  }
 }
 
 async function summarize(
@@ -381,8 +491,9 @@ async function summarize(
   thinkingOverride?: ThinkingLevel,
   signal = s.ac.signal,
 ): Promise<SummaryResult> {
-  const { wire } = await summaryRequest(s, plan, segment, calls, target, prefix, thinkingOverride)
-  const inputTokens = segment.issued ? structuredInputBound(wire)! : summaryInputTokens(wire)
+  const { wire, inputTokens: counted } =
+    segment.frozen ?? (await summaryRequest(s, plan, segment, calls, target, prefix, thinkingOverride))
+  const inputTokens = counted ?? summaryInputTokens(wire)
   if (
     segment.issued &&
     inputTokens + plan.maxTokens > contextWindowFor(s, target.route, target.model, 'compaction')
@@ -392,6 +503,8 @@ async function summarize(
     tokensEstimate: inputTokens + plan.maxTokens,
     model: target.model,
   })
+  const { allowed: spendAllowed, ended } = await summarySpendPermission(s, projected.credits)
+  if (!spendAllowed()) return refuseSpend(s, segment, ended)
   const effect = s.effects.start({ kind: 'compaction', replay: 'never', slot: 'compaction' })
   const op = s.op()
   if (!op || op.phase.kind !== 'compaction') throw new CoreError('E_RELATION', 'summary outside compaction')
@@ -402,8 +515,14 @@ async function summarize(
       ]
     : [effect.intent]
   await s.transition(intent, (current) => {
-    if (!current || current.phase.kind !== 'compaction')
-      throw new CoreError('E_RELATION', 'summary outside compaction')
+    if (
+      !current ||
+      current.phase.kind !== 'compaction' ||
+      current.control.status !== 'running' ||
+      current.meta.triggerSeq !== op.meta.triggerSeq ||
+      signal.aborted
+    )
+      throw new CoreError('E_CAS', 'summary operation changed')
     return withPhase(current, {
       ...current.phase,
       effectIds: [...(current.phase.effectIds ?? []), effect.effectId],
@@ -458,6 +577,7 @@ async function summarize(
         ? {
             beforePhysicalSend: async (attempt: Parameters<SummaryEvidence['dispatched']>[0]) => {
               const check = () => {
+                if (!spendAllowed()) throw new CoreError('E_BUDGET', 'summary spending authority changed')
                 if (segment.issued) s.contextWriter.assertCurrent(segment.issued.plan.ticket)
               }
               check()
@@ -465,6 +585,7 @@ async function summarize(
               evidence.dispatched(attempt, release)
               check()
               segment.issued?.attemptIds.push(attempt.attemptId)
+              return check
             },
             observeTerminal: evidence.observed,
           }
@@ -500,8 +621,15 @@ async function summarize(
   if (
     evidence &&
     (!usage || !evidence.accepted(text, toolCall, deviation, signal.aborted, !!failure, reasons))
-  )
+  ) {
     fail('permanent', 'summary terminal rejected')
+    if (segment.issued)
+      await s.diag('compaction-failed', {
+        reason: 'terminal-rejected',
+        ticketId: ticketId(segment.issued.plan.ticket),
+        attemptIds: [...segment.issued.attemptIds],
+      })
+  }
   if (signal.aborted) failure = 'cancelled'
   else if (text.length === 0) fail('permanent', 'summary was empty')
   const tokens = usage?.tokens ?? {

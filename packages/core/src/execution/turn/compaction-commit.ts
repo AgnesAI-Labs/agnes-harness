@@ -1,3 +1,4 @@
+import { ticketId } from '@agnes/core-common/context-pipeline'
 import { type OpStateObj, type OpStatePhase, withPhase } from '@agnes/core-common/step/op-state'
 import { CoreError, type EventInput, type Seq } from '@agnes/core-common/types'
 import type { SurfaceNode } from '@agnes/core-ledger/project/surface'
@@ -6,6 +7,7 @@ import { onCompactionCommitted, replaceMode } from '../../refinement/triggers.js
 import { elideSpan, structuredExcerpt } from '../../step/compaction-elide.js'
 import type { CompactionRunner } from '../../step/compaction-runner.js'
 import type { SessionImpl, StepOutcome } from '../../step/session.js'
+import { primaryProjection } from './compaction-projection.js'
 import type { SummaryResult } from './compaction-summary.js'
 import {
   type CompactionPlan,
@@ -16,9 +18,16 @@ import {
   summaryRange,
   type ToolCallForSummary,
 } from './compaction-summary.js'
-import { contextTokens, nearlyFull } from './gate.js'
+import { nearlyFull } from './gate.js'
 import { estimateTokens } from './inference.js'
-import { type Issued, issueStructured, type Planning, structuredReplace } from './structured-compaction.js'
+import {
+  bindStructuredAdoption,
+  type Issued,
+  issueStructured,
+  type Planning,
+  type ProducedSummary,
+  structuredReplace,
+} from './structured-compaction.js'
 
 function failedPhase(
   s: SessionImpl,
@@ -37,16 +46,40 @@ function failedPhase(
     : (phase.resumeAfter as OpStatePhase)
 }
 
+export function currentCompaction(
+  s: SessionImpl,
+  op: OpStateObj,
+  phase: OpStatePhase,
+  revision = s.contextAbortRevision,
+  requireCurrent = false,
+) {
+  return (current: OpStateObj | null) => {
+    if (
+      !current ||
+      current.meta.triggerSeq !== op.meta.triggerSeq ||
+      current.meta.turn !== op.meta.turn ||
+      current.phase.kind !== 'compaction' ||
+      current.control.status !== 'running' ||
+      s.ac.signal.aborted ||
+      revision !== s.contextAbortRevision
+    ) {
+      if (requireCurrent) throw new CoreError('E_CAS', 'compaction operation changed')
+      return current
+    }
+    return withPhase(current, phase)
+  }
+}
+
 export async function leaveWithoutEffect(
   s: SessionImpl,
   op: OpStateObj,
   message: string,
 ): Promise<StepOutcome> {
-  if (op.phase.kind !== 'compaction') return { phase: 'checkpoint' }
+  if (op?.phase.kind !== 'compaction') return { phase: 'checkpoint' }
   const next = failedPhase(s, op.phase, message)
   await s.transition(
     [s.ev('x/core/compaction-failed', { reason: message }, { ignorable: true })],
-    withPhase(op, next),
+    currentCompaction(s, op, next),
   )
   return next.kind === 'failure_drain' ? { phase: 'failure_drain' } : { phase: 'checkpoint' }
 }
@@ -149,25 +182,20 @@ function replaceEvent(s: SessionImpl, a: Attempt, text: string, origin: 'model' 
   )
 }
 
-/** Writes one replace with its bracket in a single transaction, then tells the compact observer. */
-async function commitReplace(
-  s: SessionImpl,
-  a: Attempt,
-  events: EventInput[],
-  replaceIndex: number,
-): Promise<StepOutcome> {
-  const current = s.op() as OpStateObj
-  const next = withPhase(current, resumed(a.phase))
-  const published = async (replaceSeq: Seq) => {
+function observer(s: SessionImpl, range: readonly [number, number], events: EventInput[]) {
+  return async (replaceSeq: Seq) => {
     const runner = s.compaction as CompactionRunner
     runner.transientFailures = 0
     runner.unavailableFailures = 0
     runner.suspendedThrough = 0
     const compactPayload: CompactPayload = {
       replaceSeq: replaceSeq,
-      range: [a.replace.start, a.replace.end],
-      tokensBefore: a.tokensBefore,
-      tokensAfter: contextTokens(s),
+      range: [...range],
+      tokensBefore: (
+        events.find((e) => e.type === 'x/core/compaction-begin')!.data as { tokensBefore: number }
+      ).tokensBefore,
+      tokensAfter: (events.find((e) => e.type === 'x/core/compaction-end')!.data as { tokensAfter: number })
+        .tokensAfter,
     }
     try {
       if (s.hooks.compact) await s.hooks.compact(compactPayload)
@@ -179,16 +207,38 @@ async function commitReplace(
     }
     onCompactionCommitted(s, { replaceSeq: compactPayload.replaceSeq, mode: replaceMode(events) })
   }
+}
+
+/** Writes one replace with its bracket in a single transaction, then tells the compact observer. */
+async function commitReplace(
+  s: SessionImpl,
+  a: Attempt,
+  events: EventInput[],
+  replaceIndex: number,
+): Promise<StepOutcome> {
+  const current = s.op() as OpStateObj
+  const next = withPhase(current, resumed(a.phase))
+  const published = observer(s, [a.replace.start, a.replace.end], events)
   if (a.planning) {
     const issued = a.issued ?? (await issueStructured(s, a.planning, a))
     const result = await structuredReplace(s, issued, events, replaceIndex, next, published)
     if (result.kind === 'discarded') {
+      if (issued.excerpt && result.reason === 'budget')
+        throw new CoreError('E_BUDGET', 'deterministic excerpt exceeds budget')
+      if (issued.excerpt && result.reason === 'invalid-output')
+        throw new CoreError('E_ENVELOPE', 'deterministic excerpt fails the text contract')
       const settle = events.find((e) => e.type === 'effect/settled')
       if (settle)
         await s.append([{ ...settle, data: { ...(settle.data as { effectId: string }), outcome: 'error' } }])
       const live = s.op()
       if (!live || live.phase.kind !== 'compaction' || live.control.status === 'cancel_requested')
         return { phase: 'checkpoint' }
+      await s.diag('compaction-failed', {
+        reason: result.reason,
+        ticketId: ticketId(issued.plan.ticket),
+        logicalId: issued.plan.ticket.logicalId,
+        attemptIds: [...issued.attemptIds],
+      })
       return leaveWithoutEffect(s, live, 'structured summary discarded: ' + result.reason)
     }
   } else {
@@ -206,9 +256,10 @@ async function settleFailed(
   message: string,
   // When set, the turn stops on this error instead of resuming.
   stop?: { code: string; message: string },
+  originalFits = false,
 ): Promise<StepOutcome> {
   const current = s.op() as OpStateObj
-  const fallback = failedPhase(s, phase, message)
+  const fallback = originalFits ? resumed(phase) : failedPhase(s, phase, message)
   await s.transition(
     [
       call.effect.settle(outcome),
@@ -218,7 +269,8 @@ async function settleFailed(
         { ignorable: true },
       ),
     ],
-    withPhase(
+    currentCompaction(
+      s,
       current,
       stop ? { kind: 'failure_drain', error: stop, provenance: { kind: 'inference' } } : fallback,
     ),
@@ -288,7 +340,8 @@ export async function commitEngineReplacement(
   const replacementPlan = rangePlan(output.range, surface)
   const replacement = summaryRange(replacementPlan, surface)
   const attempt: Attempt = { ...base, plan: replacementPlan, replace: replacement }
-  if (base.planning && !attempt.issued) attempt.issued = await issueStructured(s, base.planning, attempt)
+  if (base.planning && !attempt.issued)
+    attempt.issued = await issueStructured(s, base.planning, attempt, true)
   const text = attempt.issued && output.mode === 'elision' ? structuredExcerpt(attempt.issued) : output.text
   if (!base.planning && estimateTokens(text) >= spanTokens(attempt))
     throw new CoreError('E_ENVELOPE', 'engine replacement is not smaller than the replaced context')
@@ -320,8 +373,9 @@ export async function finishCompaction(
   const call = { effect }
   if (!signal.aborted && results.some((result) => result.reservationRefused)) {
     await s.append([effect.settle('error')])
-    await s.endTurn('budget')
-    return { phase: 'terminal', reason: 'budget' }
+    const ended = results.find((r) => r.ended)?.ended
+    if (!ended && s.op()) await s.endTurn('budget')
+    return { phase: 'terminal', reason: ended ?? 'budget' }
   }
 
   const failure = signal.aborted
@@ -332,6 +386,13 @@ export async function finishCompaction(
     const message = signal.aborted
       ? 'compaction cancelled'
       : `summary request failed${cause ? `: ${cause}` : ''}`
+    if (attempt.planning && failure === 'retryable' && phase.reason === 'threshold') {
+      const p = attempt.planning
+      if (s.surface() === p.surface) {
+        const reading = await primaryProjection(s, { ...p, primary: undefined }, p.surface)
+        return settleFailed(s, phase, call, 'error', message, undefined, reading.tokens <= reading.room)
+      }
+    }
     if (elides(s, phase, failure, contextWindow, reserveTokens))
       return elide(s, attempt, cause ?? failure, message, call)
     if (failure === 'retryable' && phase.reason === 'threshold')
@@ -384,4 +445,45 @@ export async function finishCompaction(
     ),
   ]
   return commitReplace(s, attempt, events, 1)
+}
+
+/** Bind the same atomic bracket and observer for the foreground writer of a speculative candidate.
+ * No event or program counter is written until the writer's foreground tryCommit. */
+export function bindForegroundSummary(s: SessionImpl, product: ProducedSummary, plan: CompactionPlan) {
+  const { issued, candidate } = product
+  const { startSeq: start, endSeq: end } = candidate.ticket.range
+  const range: [number, number] = [start, end]
+  const events = [
+    s.ev(
+      'x/core/compaction-begin',
+      { range, tokensBefore: product.measured.before, mode: 'summary', details: plan.details },
+      { ignorable: true },
+    ),
+    s.ev(
+      'assistant/message',
+      { content: [{ type: 'text', text: product.final.modelBlock.text }], stopReason: 'end_turn' },
+      {
+        origin: 'model',
+        surfaceOp: { op: 'replace', start, end },
+        sourceEventSeqs: [...issued.selected],
+      },
+    ),
+    s.ev('x/core/compaction-end', { tokensAfter: product.measured.tokens }, { ignorable: true }),
+  ]
+  bindStructuredAdoption(
+    s,
+    product,
+    events,
+    1,
+    (current) => {
+      if (!current || current.control.status !== 'running' || current.meta.triggerSeq !== issued.p.trigger)
+        throw new CoreError('E_CAS', 'foreground operation changed')
+      if (current.phase.kind === 'compaction') return withPhase(current, resumed(current.phase))
+      if (current.phase.kind === 'checkpoint')
+        return withPhase(current, { ...current.phase, thresholdCheckedSeq: current.phase.triggerSeq })
+      throw new CoreError('E_CAS', 'foreground not at adoption boundary')
+    },
+    observer(s, range, events),
+  )
+  return candidate
 }
