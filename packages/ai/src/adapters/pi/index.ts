@@ -32,6 +32,11 @@ import { probeModelsEndpoint } from './probe-models.js'
 import { buffersToolCalls } from './providers/agnes-ai.js'
 import { defaultOutputCap, wireCompat } from './request-output.js'
 import { toContext } from './to-context.js'
+
+export { toPiModel } from './pi-model.js'
+
+import { piLocalBounds } from './local-bounds.js'
+import { toPiModel } from './pi-model.js'
 import { PiTerminalEvidence, responseMeta, translateEvent, withResponse } from './translate.js'
 import { AMBIENT_CREDENTIAL_APIS, streamOverApi } from './wire.js'
 
@@ -166,46 +171,6 @@ export type PiStream = (
 
 const DEFAULT_MAX_RETRIES = 5
 
-/** The declared record, in the shape the wire library reads it. */
-export function toPiModel(
-  decl: RouteDecl,
-  record: ModelRecord,
-  headers: Record<string, string> = {},
-): Model<Api> {
-  const declaredThinkingMap = record.thinkingLevelMap as Record<string, string> | undefined
-  // Once a catalogue publishes an explicit map, absence is unsupported rather than "let the wire
-  // library guess". pi uses null for that distinction while the protocol's public map exposes only
-  // usable string values, so restore the closed negative entries at this private boundary.
-  const thinkingLevelMap = declaredThinkingMap
-    ? Object.fromEntries(
-        ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'].map((level) => [
-          level,
-          Object.hasOwn(declaredThinkingMap, level) ? declaredThinkingMap[level] : null,
-        ]),
-      )
-    : undefined
-  const compat = wireCompat(decl.api, record)
-  return {
-    id: record.id,
-    name: record.name,
-    api: decl.api as Api,
-    provider: decl.route,
-    baseUrl: decl.baseUrl,
-    reasoning: record.reasoning,
-    ...(thinkingLevelMap ? { thinkingLevelMap } : {}),
-    input: record.input,
-    ...(record.inputLimits ? { inputLimits: structuredClone(record.inputLimits) } : {}),
-    cost: { ...record.cost },
-    contextWindow: record.contextWindow,
-    maxTokens: record.maxTokens,
-    ...(record.samplingParams ? { samplingParams: record.samplingParams as Record<string, unknown> } : {}),
-    // Per-request headers win over the ones the catalogue declared: the caller knows about this
-    // request, the catalogue only about the route.
-    headers: { ...(record.headers ?? {}), ...headers },
-    ...(compat ? { compat: compat as never } : {}),
-  }
-}
-
 /**
  * Speaks to anything the wire library speaks to, over routes this package was told about rather
  * than ones it discovered. Two rules shape what it does beyond translating events:
@@ -223,6 +188,11 @@ export function toPiModel(
 export class PiAdapter extends WireAdapter {
   readonly toolUpdate = 'schema-epoch' as const
   override readonly physicalSendGate = true
+  override localBounds(route: string, req: RequestBody) {
+    return this.streamImpl === streamOverApi
+      ? piLocalBounds(this.manual.get(route), req, this.providerId)
+      : undefined
+  }
   override readonly version = '0.0.0'
   readonly id: string
   private readonly streamImpl: PiStream
@@ -487,6 +457,7 @@ export class PiAdapter extends WireAdapter {
     // `wire` belongs to one attempt: an abandoned attempt's late response must not overwrite the
     // metadata of the attempt that replaced it.
     const failures = new WeakMap<ResponseMeta, NonNullable<ReturnType<typeof networkFailure>>>()
+    const localLimit = opts.beforePhysicalSend ? this.localBounds(route, req)?.requestBytes : undefined
     const fetchBody = (
       wire: ResponseMeta,
       observed: ModelAdapterAttemptObservation,
@@ -497,6 +468,10 @@ export class PiAdapter extends WireAdapter {
         const request = new Request(input, init)
         const bytes = new Uint8Array(await request.clone().arrayBuffer())
         checkPayloadBytes(bytes.byteLength)
+        if (opts.beforePhysicalSend && localLimit !== undefined && bytes.length > localLimit) {
+          payloadError = 'Request exceeded its local transport bound'
+          throw new Error(payloadError)
+        }
         const sentHash = sha256Hex(bytes)
         opts.reportSent?.({ sentHash, transforms })
         if (opts.reportRequest) {
@@ -721,18 +696,15 @@ export class PiAdapter extends WireAdapter {
         )
         if (this.providerId) requestModel.provider = this.providerId
         const defaultOutput = buffered ? record.maxTokens : defaultOutputCap(decl.api, decl.baseUrl, record)
-        const producer = producerEvents(
-          decl.api,
-          opts,
-          inner,
-          terminal?.streamObserver(
-            opts.observeTerminal!,
-            inner.signal,
-            () => physicalIds.get(observed),
-            requestModel.provider,
-            route,
-          ),
+        const observer = terminal?.streamObserver(
+          opts.observeTerminal!,
+          inner.signal,
+          () => physicalIds.get(observed),
+          requestModel.provider,
+          route,
         )
+        const producer = producerEvents(decl.api, opts, inner, observer)
+        let delivered = false
         const it = network.run(() =>
           this.streamImpl(requestModel, context, {
             ...this.streamOptions(route, req, { ...opts, signal: inner.signal }),
@@ -792,6 +764,7 @@ export class PiAdapter extends WireAdapter {
                 physical: prefix?.attempts,
               }
               opts.observeTerminal?.(evidence)
+              delivered = true
             }
             for (const translated of translateEvent(next.value, requestModel, nextOrdinal, wire)) {
               const failure = failures.get(wire)
@@ -925,8 +898,12 @@ export class PiAdapter extends WireAdapter {
           if (inner.signal.aborted) observed.status = opts.signal.aborted ? 'cancelled' : 'failed'
           else if (observed.status === 'sent') observed.status = 'failed'
           observed.response = { ...wire, ...prefix?.report(physicalIds.get(observed)) }
-          if (opts.reportAttempt) await reportAttempt()
-          void it.return?.(undefined)?.then(undefined, () => {})
+          try {
+            if (!delivered) observer?.flush()
+            if (opts.reportAttempt) await reportAttempt()
+          } finally {
+            void it.return?.(undefined)?.then(undefined, () => {})
+          }
         }
         if (inner.signal.aborted) {
           // Whose cancellation it was decides what the caller is told, and the two are not the same

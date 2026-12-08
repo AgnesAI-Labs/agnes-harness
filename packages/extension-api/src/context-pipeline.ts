@@ -37,8 +37,8 @@ export type RefReply =
 
 /** Host binds the caller and issuance view before handing out this port. */
 export interface BoundRefReader {
-  first(ref: ShortRef, mode: ReadMode, pageBytes?: number): Promise<RefReply>
-  next(cursor: string, pageBytes?: number): Promise<RefReply>
+  first(ref: ShortRef, mode: ReadMode, pageBytes?: number, signal?: AbortSignal): Promise<RefReply>
+  next(cursor: string, pageBytes?: number, signal?: AbortSignal): Promise<RefReply>
 }
 
 /** Read authority handed only to the bundled session-query consumer during one invocation. */

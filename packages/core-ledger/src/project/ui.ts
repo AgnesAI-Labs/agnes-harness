@@ -60,9 +60,13 @@ import { TurnProjection, turnsForNodes } from './turns.js'
 import { fillInlineNodes, fillInlinePage } from './ui-inline-slots.js'
 import { fillLiveSlots } from './ui-live-slots.js'
 import { noticeNode } from './ui-notices.js'
+import { boundedTimelinePage, turnCharge } from './ui-page.js'
+
+export { boundedTimelinePage, turnCharge } from './ui-page.js'
+
 import { placeNode, RefinementProjection } from './ui-refinement.js'
 import { applyToolResultEvent } from './ui-tool-results.js'
-import { addLaneShare, laneShares, recordCostRow, type UsageTotals } from './usage.js'
+import { addLaneShare, adjustUsageTokens, laneShares, recordCostRow, type UsageTotals } from './usage.js'
 
 /** Generation belongs to the daemon's writer ownership, not to a core ledger projection. */
 export type CoreUITimeline = Omit<UITimeline, 'generation'>
@@ -135,73 +139,6 @@ type JournalEntry = {
 const DEFAULT_JOURNAL_EVENTS = 2048
 const DEFAULT_JOURNAL_BYTES = 4 * 1024 * 1024
 const encoder = new TextEncoder()
-type BoundedNodePage = {
-  nodes: UINode[]
-  hasEarlier: boolean
-  startIndex: number
-  totalNodes: number
-}
-
-/**
- * Selects a backwards page without cloning the full timeline. Nodes are indivisible protocol
- * values: an individually oversized node is returned alone so the transport can explicitly reject
- * it instead of silently skipping history or returning an empty, non-advancing page.
- */
-export const boundedTimelinePage = (
-  source: readonly UINode[],
-  beforeIndex: number,
-  maxNodes: number,
-  maxBytes: number,
-  extraBytes?: (node: UINode) => number,
-): BoundedNodePage => {
-  const totalNodes = source.length
-  const end = Math.min(beforeIndex, totalNodes)
-  let start = end
-  let bytes = 2 // JSON array brackets
-  while (start > 0 && end - start < maxNodes) {
-    const next = source[start - 1]
-    if (!next) break
-    const nextBytes =
-      encoder.encode(JSON.stringify(next)).byteLength + (start < end ? 1 : 0) + (extraBytes?.(next) ?? 0)
-    if (start < end && bytes + nextBytes > maxBytes) break
-    bytes += nextBytes
-    start -= 1
-  }
-  return {
-    nodes: source.slice(start, end).map((node) => structuredClone(node)),
-    hasEarlier: start > 0,
-    startIndex: start,
-    totalNodes,
-  }
-}
-
-/**
- * Page bytes for the turns a node brings into a page the first time, as a paging `extraBytes`.
- * Call it on nodes in paging order; each turn is charged once, by the given byte count.
- */
-export const turnCharge = (
-  turns: readonly UITurn[],
-  turnBytes: (turn: UITurn) => number,
-): ((node: UINode) => number) => {
-  const byNode = new Map<string, UITurn[]>()
-  for (const turn of turns)
-    for (const id of turn.nodeIds) {
-      const owners = byNode.get(id)
-      if (owners) owners.push(turn)
-      else byNode.set(id, [turn])
-    }
-  const charged = new Set<string>()
-  return (node) => {
-    let extra = 0
-    for (const turn of byNode.get(node.id) ?? []) {
-      if (charged.has(turn.id)) continue
-      // The first turn brings the array brackets, each later one a comma.
-      extra += (charged.size === 0 ? 2 : 1) + turnBytes(turn)
-      charged.add(turn.id)
-    }
-    return extra
-  }
-}
 const emptyTotals = (): UsageView['totals'] => ({
   input: 0,
   output: 0,
@@ -262,11 +199,11 @@ export class UIProjectionCell {
   private readonly seenCostEffects = new Map<string, number>()
   private usageCredits = 0
   private hasCredits = false
-  private creditsComplete = true
+  private missingCredits = 0
   private creditsGateway = true
   private usageUsdMicros = 0
   private hasBilling = false
-  private incompleteBilling = false
+  private missingBilling = 0
   private reasoningComplete = true
   private allGateway = true
   private allSubscription = true
@@ -337,7 +274,7 @@ export class UIProjectionCell {
     const cost: UsageView['cost'] = this.hasBilling
       ? {
           usdMicros: Math.max(0, this.usageUsdMicros),
-          source: this.allGateway && !this.incompleteBilling ? 'gateway' : 'estimated',
+          source: this.allGateway && this.missingBilling === 0 ? 'gateway' : 'estimated',
           subscription: this.allSubscription,
         }
       : undefined
@@ -348,13 +285,15 @@ export class UIProjectionCell {
             credits: {
               amount: Math.max(0, this.usageCredits),
               source:
-                this.creditsGateway && this.creditsComplete ? ('gateway' as const) : ('estimated' as const),
-              complete: this.creditsComplete,
+                this.creditsGateway && this.missingCredits === 0
+                  ? ('gateway' as const)
+                  : ('estimated' as const),
+              complete: this.missingCredits === 0,
             },
           }
         : {}),
       reasoningComplete: this.seenCostEffects.size > 0 && this.reasoningComplete,
-      billingComplete: this.hasBilling && !this.incompleteBilling,
+      billingComplete: this.hasBilling && this.missingBilling === 0,
       ...(cost ? { cost } : {}),
       context: {
         source: 'estimated',
@@ -606,11 +545,11 @@ export class UIProjectionCell {
       this.seenCostEffects.clear()
       this.usageCredits = 0
       this.hasCredits = false
-      this.creditsComplete = true
+      this.missingCredits = 0
       this.creditsGateway = true
       this.usageUsdMicros = 0
       this.hasBilling = false
-      this.incompleteBilling = false
+      this.missingBilling = 0
       this.reasoningComplete = true
       this.allGateway = true
       this.allSubscription = true
@@ -632,6 +571,18 @@ export class UIProjectionCell {
         addLaneShare(this.laneUsage, lane, row)
       if (row.adjustment) {
         if (boundary !== undefined && row.adjustment.of <= boundary) return
+        adjustUsageTokens(this.usageTotals, row.adjustment)
+        if (row.adjustment.fillsCredits) {
+          this.hasCredits = true
+          this.missingCredits--
+          this.creditsGateway &&= row.creditSource === 'gateway'
+        }
+        if (row.adjustment.fillsBilling) {
+          this.hasBilling = true
+          this.missingBilling--
+          this.allGateway &&= row.billing?.source === 'gateway'
+          this.allSubscription &&= row.billing?.subscription === true
+        }
         if (this.hasCredits) this.usageCredits += row.adjustment.delta
         if (this.hasBilling && row.adjustment.usdMicrosDelta !== undefined)
           this.usageUsdMicros += row.adjustment.usdMicrosDelta
@@ -641,7 +592,7 @@ export class UIProjectionCell {
         this.hasCredits = true
         this.usageCredits += row.credits
         this.creditsGateway &&= row.creditSource === 'gateway'
-      } else this.creditsComplete = false
+      } else this.missingCredits++
       this.usageTotals.input += row.tokens.input
       this.usageTotals.output += row.tokens.output
       this.usageTotals.cacheRead += row.tokens.cacheRead
@@ -653,7 +604,7 @@ export class UIProjectionCell {
         this.usageUsdMicros += row.billing.usdMicros
         this.allGateway &&= row.billing.source === 'gateway'
         this.allSubscription &&= row.billing.subscription
-      } else this.incompleteBilling = true
+      } else this.missingBilling++
       return
     }
     if (!['user/message', 'assistant/message', 'tool/result'].includes(event.type)) return

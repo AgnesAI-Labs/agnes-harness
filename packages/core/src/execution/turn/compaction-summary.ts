@@ -621,7 +621,7 @@ async function summarize(
       requestHash: sha256Hex(canonicalJson(wire)),
     },
     inputTokens,
-    { maxOutputTokens: plan.maxTokens },
+    { maxOutputTokens: plan.maxTokens, ...(segment.paid ? { syncSummary: true } : {}) },
   )
   if (tree.status === 'blocked' || tree.status === 'terminal') {
     await s.append([effect.settle('error')])

@@ -28,6 +28,7 @@ import { defaultLoops } from '../testkit/loops.js'
 import { fixture as contextFixture } from './helpers/context-pipeline.js'
 import {
   fakeProvider,
+  gatedFake,
   offlineBounds,
   offlinePricing,
   sentFor,
@@ -226,7 +227,7 @@ describe('loop plugins', () => {
       yield sentFor(request)
       await never()
     }
-    return provider
+    return gatedFake(provider)
   }
   const quickPreset = () => {
     const preset = presetDefaults()

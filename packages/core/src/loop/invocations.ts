@@ -11,8 +11,11 @@ import { preparedHistory } from '../request/context-send.js'
 import type { SessionImpl } from '../step/session.js'
 import { readCheckpoint, type SavedCheckpoint } from './checkpoint-read.js'
 import { bindDelivery, checkDelivery } from './delivery.js'
+import { sessionIdentity } from './scope.js'
 import { authorResponse, lateToolResponse } from './tool-response.js'
 
+// All Loop contexts of one live session compete for the same invocation IDs.
+const admissions = new WeakMap<object, Map<string, Promise<void>>>()
 const EVENT = 'x/core/loop-invocation'
 /** Abort a competing dispatch transaction and give its caller the first invocation's response. */
 export class ReplayedModelInvocation extends Error {
@@ -42,6 +45,25 @@ export class LoopInvocations {
     private readonly s: SessionImpl,
     private readonly checkpoint: () => SavedCheckpoint,
   ) {}
+  async acquire(ids: readonly string[]) {
+    const owner = sessionIdentity(this.s)
+    let queue = admissions.get(owner)
+    if (!queue) {
+      queue = new Map()
+      admissions.set(owner, queue)
+    }
+    const previous = ids.map((id) => queue.get(id))
+    let resolve!: () => void
+    const promise = new Promise<void>((done) => {
+      resolve = done
+    })
+    for (const id of ids) queue.set(id, promise)
+    await Promise.all(previous)
+    return () => {
+      for (const id of ids) if (queue.get(id) === promise) queue.delete(id)
+      resolve()
+    }
+  }
   private async record(id: string): Promise<Record | undefined> {
     if (!id || id.length > 256)
       throw new CoreError('E_ENVELOPE', 'invocationId must contain 1 to 256 characters')
@@ -121,7 +143,11 @@ export class LoopInvocations {
     if (!usesLayeredAssembly(this.s)) {
       const history = await freezeContextHistory(this.s)
       if (!history) throw new CoreError('E_ENVELOPE', 'Missing tool invocation authority')
-      return { deps: history.deps, authEpoch: history.authEpoch }
+      return {
+        deps: history.deps,
+        authEpoch: history.authEpoch,
+        ...(this.s.turn?.lastHeaderSeq ? { headerSeq: this.s.turn.lastHeaderSeq } : {}),
+      }
     }
     if (chooseFrom && Object.hasOwn(call, 'toolUseId'))
       throw new CoreError('E_ENVELOPE', 'Model selections require their own original request.')
@@ -484,12 +510,17 @@ export class LoopInvocations {
   async run<T extends ToolResult | readonly InferenceEvent[]>(
     id: string,
     input: unknown,
-    invoke: () => Promise<T>,
+    invoke: (admitted: () => void) => Promise<T>,
   ): Promise<T> {
-    const cached = await this.replay(id, input)
-    if (cached !== undefined) return cached as T
-    const result = await invoke()
-    await this.settle(id, input, result)
-    return result
+    const release = await this.acquire([id])
+    try {
+      const cached = await this.replay(id, input)
+      if (cached !== undefined) return cached as T
+      const result = await invoke(release)
+      await this.settle(id, input, result)
+      return result
+    } finally {
+      release()
+    }
   }
 }

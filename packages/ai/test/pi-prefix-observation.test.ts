@@ -61,10 +61,22 @@ describe('physical prefix observation', () => {
   })
   it.each([undefined, 0, 72])('keeps the provider cache-read counter %s distinct from missing', (hit) => {
     const raw = new PiTerminalEvidence('openai-completions')
-    raw.observe({
-      choices: [{ finish_reason: 'stop' }],
+    const late: ReturnType<PiTerminalEvidence['finish']>[] = []
+    const stream = raw.streamObserver(
+      { observeLateUsage: (e: ReturnType<PiTerminalEvidence['finish']>) => late.push(e) },
+      new AbortController().signal,
+      () => 'attempt',
+      'pi',
+      'route',
+    )
+    stream({ choices: [{ finish_reason: 'stop' }] })
+    // An SDK failure can stop delivery before its signal aborts or the usage frame arrives.
+    stream.flush()
+    stream({
+      choices: [],
       usage: { prompt_tokens: 100, prompt_cache_hit_tokens: hit, completion_tokens: 4 },
     })
-    expect(raw.finish('attempt', 'pi', 'route')).toMatchObject({ inputTotal: 100, cachedRead: hit ?? null })
+    expect(late.at(-1)).toEqual(raw.finish('attempt', 'pi', 'route'))
+    expect(late.at(-1)).toMatchObject({ finishReasons: ['stop'], inputTotal: 100, cachedRead: hit ?? null })
   })
 })

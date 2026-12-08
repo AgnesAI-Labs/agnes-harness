@@ -27,6 +27,26 @@ export function offlinePricing(
   }
 }
 
+/** Fit a scripted transport with the same last-check/dispatch ordering as the adapter. */
+export function gatedFake(provider: FakeProvider) {
+  const infer = provider.infer.bind(provider)
+  Object.assign(provider, { physicalSendGate: true })
+  provider.infer = async function* (wire, options) {
+    const pricing = provider.catalogPricing?.(wire.route, wire.model)
+    const check = await options.beforePhysicalSend?.({
+      attemptId: 'offline-' + provider.calls,
+      route: wire.route,
+      model: wire.model,
+      sentHash: wire.derivedHash,
+      ...(pricing ? { pricing } : {}),
+    })
+    check?.()
+    options.onPhysicalDispatch?.()
+    yield* infer(wire, options)
+  }
+  return provider
+}
+
 export const sentFor = (
   req: RequestBody,
   event: Extract<InferenceEvent, { type: 'sent' }> = sent(),

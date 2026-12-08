@@ -70,17 +70,24 @@ describe('independent public retrieval grant', () => {
 
 it('withholds history authority from ordinary tools and closes a trusted reader on invocation abort', async () => {
   const scope = new AbortController()
+  const lifecycle = new AbortController()
   const context = {
     ...raw(),
-    signal: scope.signal,
+    signal: AbortSignal.any([scope.signal, lifecycle.signal]),
     refReader: {
-      first: vi.fn(async () => {
-        scope.abort()
+      first: vi.fn(async (_ref: string, _mode: string, _bytes?: number, signal?: AbortSignal) => {
+        lifecycle.abort()
+        expect(signal?.aborted).toBe(true)
+        expect(scope.signal.aborted).toBe(false)
         return { ok: false as const, code: 'UNAVAILABLE' as const }
       }),
       next: vi.fn(),
     },
-    authorizeHistory: vi.fn(),
+    authorizeHistory: vi.fn(async (signal?: AbortSignal) => {
+      await new Promise<void>((r) => signal?.addEventListener('abort', () => r(), { once: true }))
+      signal?.throwIfAborted()
+      throw Error('missing cancellation')
+    }),
   }
   for (const [source, trust, owner, name] of [
     ['external/plugin', 'builtin', '@agnes/base', 'session_ref_read'],
@@ -101,7 +108,9 @@ it('withholds history authority from ordinary tools and closes a trusted reader 
     context,
     bundledHistoryTool('agnes/session-query', 'builtin', '@agnes/base', 'session_ref_read'),
   )
+  const authority = expect(trusted.authorizeHistory!()).rejects.toThrow()
   await expect(trusted.refReader!.first('r1.1.1', 'snapshot')).rejects.toThrow()
+  await authority
   await expect(trusted.refReader!.next('cursor')).rejects.toThrow()
   expect(context.refReader.next).not.toHaveBeenCalled()
 })

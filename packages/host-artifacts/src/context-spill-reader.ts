@@ -226,15 +226,21 @@ export function createSpillProjection(
       eventApproval: prefix.eventApproval,
     })
   }
-  async function verifiedView(session: string, reserve: (bytes: number) => boolean, refresh = false) {
+  async function verifiedView(
+    session: string,
+    reserve: (bytes: number) => boolean,
+    refresh = false,
+    signal?: AbortSignal,
+  ) {
+    signal?.throwIfAborted()
     const version = revision()
     const prior = views.get(session)
     if (!monitor) return
     const current = head(monitor, session)
     if (!prior || !same(prior.head, current)) {
       if (!refresh) return
-      await rebuild(session, undefined, reserve)
-    } else if (prior.revision !== version) await rebuild(session, undefined, reserve)
+      await rebuild(session, signal, reserve)
+    } else if (prior.revision !== version) await rebuild(session, signal, reserve)
     const view = views.get(session)
     return view && view.revision === revision() && same(view.head, current) ? view : undefined
   }
@@ -297,6 +303,7 @@ export function createSpillProjection(
     authorize: (deps: readonly AuthDep[]) => boolean,
     reserve: (bytes: number) => boolean,
     expected: ProjectionHead & { issuance: Coord },
+    signal?: AbortSignal,
   ): Promise<{ code: RefError } | { text: string; end: number; current(): boolean }> {
     if (
       !Number.isSafeInteger(offset) ||
@@ -307,7 +314,7 @@ export function createSpillProjection(
     )
       return { code: 'INVALID_REF' }
     if (!authorize([])) return { code: 'DENIED' }
-    const view = await verifiedView(session, reserve, options.refreshPages).catch(() => undefined)
+    const view = await verifiedView(session, reserve, options.refreshPages, signal).catch(() => undefined)
     if (!view) return { code: 'UNAVAILABLE' }
     if (
       view.head.incarnation !== expected.incarnation ||

@@ -72,6 +72,17 @@ export function catalogCredits(...[rates, t, creditsPerUsd, format]: [...QuoteIn
   return format === 'itemized' ? { credits, microCredits } : credits
 }
 
+type PhysicalTerminal = Readonly<{
+  attemptId: string
+  provider: string
+  account: string
+  finishReasons: readonly string[]
+  inputTotal: number | null
+  output: number | null
+  /** Disjoint counters established by the raw transport for this attempt. */
+  buckets?: TokenCounts
+}>
+
 // `count` is optional. An implementation without it, or one answering `{ source: 'unsupported' }` for
 // the route in hand, means the caller falls back to its own estimate rather than failing the turn.
 //
@@ -115,18 +126,11 @@ export interface Provider {
         transport?: Readonly<{ drained?: Promise<void>; signal?: AbortSignal }>,
       ) => Promise<void | (() => void)>
       /** Process-local evidence from the physical response. Kept outside the v1 event schema. */
-      observeTerminal?: (
-        evidence: Readonly<{
-          attemptId: string
-          provider: string
-          account: string
-          finishReasons: readonly string[]
-          inputTotal: number | null
-          output: number | null
-          /** Disjoint counters established by the raw transport for this attempt. */
-          buckets?: TokenCounts
-        }>,
-      ) => void
+      observeTerminal?: {
+        (evidence: PhysicalTerminal): void
+        /** Accounting only. A stopped transport can still deliver evidence for its dispatched attempt. */
+        observeLateUsage?(evidence: PhysicalTerminal): void
+      }
     },
   ): AsyncIterable<InferenceEvent>
   models(): ModelRecord[]

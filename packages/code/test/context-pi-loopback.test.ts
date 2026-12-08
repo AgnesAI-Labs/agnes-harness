@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { createServer } from 'node:http'
-import { actor, offlineBounds } from '@agnes/core/testkit'
+import { actor } from '@agnes/core/testkit'
 import type { Provider } from '@agnes/protocol'
 import { expect, it } from 'vitest'
 import { createProvider, NullContractStore, PiAdapter } from '../../ai/src/index.js'
@@ -89,9 +89,7 @@ it('joins Core attempt fences to real Pi retries and the bytes received on each 
         maxRetries: 1,
         sleep: async () => {},
       })
-      return Object.assign(adapter, {
-        localBounds: (_route: string, wire: Parameters<Provider['infer']>[0]) => offlineBounds(wire),
-      })
+      return adapter
     })
     const provider = createProvider({
       adapters,

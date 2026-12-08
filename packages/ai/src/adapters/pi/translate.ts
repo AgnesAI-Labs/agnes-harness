@@ -253,19 +253,23 @@ export class PiTerminalEvidence {
     provider: string,
     account: string,
   ) {
-    return (chunk: unknown) => {
-      this.observe(chunk)
+    let stopped = false
+    const flush = () => {
+      stopped = true
       const id = attemptId()
-      if (
-        signal.aborted &&
-        id &&
-        'observeLateUsage' in observer &&
-        typeof observer.observeLateUsage === 'function'
-      ) {
+      if (id && 'observeLateUsage' in observer && typeof observer.observeLateUsage === 'function') {
         const evidence = this.finish(id, provider, account)
-        if (evidence.finishReasons.length) observer.observeLateUsage(evidence)
+        if (evidence.finishReasons.length || evidence.inputTotal !== null || evidence.output !== null)
+          observer.observeLateUsage(evidence)
       }
     }
+    return Object.assign(
+      (chunk: unknown) => {
+        this.observe(chunk)
+        if (stopped || signal.aborted) flush()
+      },
+      { flush },
+    )
   }
 
   finish(attemptId: string, provider: string, account: string, raw?: string) {

@@ -1672,13 +1672,25 @@ it.each([false, true])(
             s.preset.tools.outputMaxBytes = 8192
             await s.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'Retry the read.' }] })
             await ctx.input.accept()
+            const { compactionTriggerTokens } = await import('../src/execution/turn/gate.js')
+            const { receiptWireCost } = await import('../src/execution/turn/tool-result-records.js')
+            const frame = receiptWireCost(s, s.d.ids.toolUseId(0), 'read', true)([])
+            s.preset.compaction.reserveTokens = 0
+            delete s.preset.model.maxTokens
+            s.preset.model.contextWindow = {
+              primary: compactionTriggerTokens(s) + frame + Math.floor(frame / 2),
+            }
             const retry = () =>
               ctx.tools.execute(
                 { name: 'read', args: {}, invocationId: 'blocked' },
                 new AbortController().signal,
                 announce ? { announce: true } : {},
               )
-            const result = await retry()
+            const [first, competitor] = await Promise.allSettled([retry(), retry()])
+            if (first.status !== 'fulfilled') throw first.reason
+            if (competitor.status === 'rejected')
+              expect(competitor.reason).toMatchObject({ code: 'E_RELATION' })
+            const result = first.value
             expect(result.isError).not.toBe(true)
             expect(await retry()).toEqual(result)
           } finally {
@@ -1687,7 +1699,11 @@ it.each([false, true])(
         },
       },
     )
-    expect((await log.scan({ type: 'turn/end', limit: 2 }))[0]?.data).toMatchObject({ reason: 'budget' })
+    expect(
+      (await log.scan({ type: 'turn/end', limit: 4 })).filter(
+        (r) => (r.data as { reason: string }).reason === 'budget',
+      ),
+    ).toHaveLength(1)
     expect(await log.scan({ type: 'tool/call', limit: 2 })).toHaveLength(1)
   },
 )

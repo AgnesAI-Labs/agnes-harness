@@ -95,12 +95,14 @@ export async function invokeTool(
       discardUncommittedFrames(s, [toolUseId])
       throw error
     })
+  o.admitted?.()
   const argsSeq = seqs[0]
   if (argsSeq === undefined) throw new CoreError('E_RELATION', 'nested tool call commit returned no sequence')
   return runPlannedTool(s, { toolUseId, name, args, ordinal, argsSeq, ...policy }, o)
 }
 
 export type InvokeOptions = {
+  admitted?: () => void
   claim?: { event: EventInput; beforeCommit(): Promise<void> }
   source?: import('../execution/turn/request-offer.js').LoopCallSource | undefined
   signal?: AbortSignal

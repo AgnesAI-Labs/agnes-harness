@@ -1,4 +1,12 @@
-import { ProjectionRegistry, type RuntimeSlotFill } from '@agnes/core'
+import {
+  HookEngine,
+  ProjectionRegistry,
+  platformFacts,
+  type RuntimeSlotFill,
+  SessionHookPort,
+} from '@agnes/core'
+import { actor, fakeSeams, readTool, textTurn, toolTurn } from '@agnes/core/testkit'
+import { fixture } from '@agnes/core/testkit/context-pipeline'
 import type {
   HookContext,
   HookHandler,
@@ -39,7 +47,7 @@ function fakeSession(name: string) {
   }
 }
 
-function setup() {
+function setup(engine?: HookEngine) {
   let registeredTool: ToolDef | undefined
   let registeredHook: HookHandler<'before_step'> | undefined
   let registeredSlot: RuntimeSlotFill<'status.line'> | undefined
@@ -71,7 +79,7 @@ function setup() {
           return () => {}
         },
       },
-      hooks: {
+      hooks: engine ?? {
         on(event, handler) {
           if (event === 'before_step') registeredHook = handler as unknown as HookHandler<'before_step'>
           return () => {}
@@ -204,6 +212,71 @@ describe('extension publication dispatch', () => {
       await call
     },
   )
+
+  it('withholds an already settled historical tool result revoked in the publication queue', async () => {
+    const { session, log, revoke } = await fixture([toolTurn('read', {}), textTurn('done')], {
+      assembly: 'legacy',
+      summary: 'legacy',
+      tool: readTool(async () => ({ content: [{ type: 'text', text: 'private history' }] })),
+    })
+    const engine = new HookEngine({
+      platform: platformFacts(fakeSeams().platform),
+      diag: () => {},
+      onFailure: () => {},
+    })
+    const { gate, ports } = setup(engine)
+    const first = vi.fn(() => ({})),
+      consumer = vi.fn(() => ({}))
+    engine.on('tool_result', first, meta)
+    ports.hooks.on('tool_result', consumer, meta)
+    const signal = new AbortController().signal
+    session.hooks = new SessionHookPort(engine, {
+      context: () => ({
+        session: sessionRef,
+        replayed: false,
+        signal,
+        lease: { expiresAt: '2099-01-01', scope: {}, budget: { remaining: 1 } },
+        log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+      }),
+      budget: () => ({ remaining: 1, cap: null }),
+      surface: () => [],
+      surfaceDigest: () => ({ nodes: 0, tokensEstimate: 0 }),
+      verifierTier: () => 0,
+      contextOverflow: () => {},
+      compactPlanIgnored: () => {},
+    })
+    const release = deferred(),
+      queued = deferred()
+    const writer = gate.withClosed(() => release.promise)
+    const enter = gate.enterDispatch.bind(gate)
+    vi.spyOn(gate, 'enterDispatch').mockImplementation(() => {
+      queued.resolve()
+      return enter()
+    })
+    await session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'Read history.' }] })
+    const running = session.run({ until: 'turn-end', signal })
+    try {
+      await queued.promise
+      expect(first).toHaveBeenCalledOnce()
+      revoke()
+    } finally {
+      release.resolve()
+      await writer
+      await running
+    }
+    expect(consumer).not.toHaveBeenCalled()
+    const intent = (await log.scan({ type: 'effect/intent', limit: 10 })).find(
+      (row) => (row.data as { kind: string }).kind === 'tool',
+    )
+    expect(intent).toBeDefined()
+    expect(await log.scan({ type: 'effect/settled', limit: 10 })).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          data: expect.objectContaining({ effectId: (intent!.data as { effectId: string }).effectId }),
+        }),
+      ]),
+    )
+  })
 
   it('queues projection reads while closed, then uses the invocation-captured session and releases before scan settles', async () => {
     const harness = setup()

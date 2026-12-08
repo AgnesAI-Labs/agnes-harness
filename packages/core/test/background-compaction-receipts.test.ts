@@ -343,15 +343,40 @@ it('corrects an old revoked accounting row once when the writer published a repl
   })
 })
 
-it.each(['before-open', 'after-open', 'at-query'])(
+it.each(['before-open', 'after-open', 'at-query', 'before-abort'])(
   'replays a spooled terminal %s without starting generation',
   async (timing) => {
+    let flush: (() => void) | undefined
     const f = await fixture({
+      beforeReply(options, id) {
+        if (timing !== 'before-abort') return
+        expect(options.signal.aborted).toBe(false)
+        const observe = new PiTerminalEvidence('openai-completions').streamObserver(
+          options.observeTerminal!,
+          options.signal,
+          () => id,
+          'fixture',
+          'fixture',
+        )
+        observe({
+          choices: [{ finish_reason: 'stop' }],
+          usage: {
+            prompt_tokens: 1000,
+            completion_tokens: 100,
+            prompt_tokens_details: { cached_tokens: 200, cache_write_tokens: 100 },
+          },
+        })
+        flush = observe.flush
+      },
       holdDrain: true,
       delegate: true,
       creditsPerUsd: 100,
       lateTerminal(options, id) {
         expect(options.signal.aborted).toBe(true)
+        if (flush) {
+          flush()
+          return
+        }
         const observe = new PiTerminalEvidence('openai-completions').streamObserver(
           options.observeTerminal!,
           options.signal,

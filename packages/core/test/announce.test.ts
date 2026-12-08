@@ -13,8 +13,10 @@ import {
 import type { RequestBody } from '@agnes/protocol'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Kernel } from '../src/kernel.js'
+import { createLoopContext } from '../src/loop/ports.js'
 import type { SessionImpl } from '../src/step/session.js'
 import { defaultLoops } from '../testkit/loops.js'
+import { fixture as contextFixture } from './helpers/context-pipeline.js'
 import { answerToolDecision } from './helpers/decision.js'
 import { fakeProvider, type Script, textTurn, toolTurn } from './helpers/fake-provider.js'
 import { fakeSeams } from './helpers/fake-seams.js'
@@ -374,6 +376,29 @@ describe('announced tool calls', () => {
     expect(messages.slice(-3).map((m) => (m.role === 'tool_result' ? m.toolUseId : m.role))).toEqual(
       calls.map((call) => call.toolUseId),
     )
+  })
+
+  it('links authored tool text to its legacy-layout v2 model header and keeps the read dependencies', async () => {
+    const { session, log } = await contextFixture([textTurn('ready')], {
+      assembly: 'legacy',
+      summary: 'legacy',
+    })
+    await enqueue(session, 'Read the directory.')
+    await session.acceptInput()
+    const ctx = await createLoopContext(session)
+    await ctx.model.complete(await ctx.prepareRequest(), signal())
+    await ctx.tools.execute({ name: 'read', args: {}, invocationId: 'mixed' }, signal(), {
+      announce: { content: [{ type: 'text', text: 'reading' }] },
+    })
+    const [header] = await log.scan({ type: 'request/header', limit: 1 })
+    expect((await log.scan({ type: 'assistant/message', limit: 1 }))[0]?.data).toMatchObject({
+      requestSeq: header!.seq,
+    })
+    expect((await log.scan({ type: 'x/core/loop-effect', order: 'desc', limit: 1 }))[0]?.data).toMatchObject({
+      invocationId: 'mixed',
+      readDeps: expect.any(Array),
+      authEpoch: expect.any(String),
+    })
   })
 
   it('keeps the model text of a call it dispatches and links the request that produced it', async () => {

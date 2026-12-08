@@ -43,6 +43,7 @@ import type { BudgetState } from '@agnes/core-ledger/reduce/shapes'
 import type { InferenceEvent, ModelRecord, RequestBody as WireBody } from '@agnes/protocol'
 import { childReceiptNarrative } from '../../child/receipts.js'
 import {
+  bindPrimaryPermit,
   releaseTreeReservation,
   reserveTreeBudget,
   treeBudgetApplies,
@@ -77,7 +78,7 @@ import {
 } from '../../request/experience.js'
 import { experienceCommitCheck } from '../../request/experience-dispatch.js'
 import { experienceForRequest } from '../../request/experience-room.js'
-import { inputBound, primaryOutputLimit } from '../../request/model-limits.js'
+import { fitsPrimaryBounds, inputBound, primaryOutputLimit } from '../../request/model-limits.js'
 import { promptLanguage, withNoteLanguage } from '../../request/note-language.js'
 import { verifyProjectedPrimary } from '../../request/projected-primary.js'
 import { toProviderRequest } from '../../request/to-provider.js'
@@ -94,7 +95,13 @@ import type { OpContext, SessionImpl, StepOutcome, TurnMemory } from '../../step
 import { restoreToolArgumentRecovery, toolArgumentsDisabled } from '../../step/tool-argument-recovery.js'
 import { isUnattended } from '../../step/turn-restore.js'
 import { ModelExecution } from '../model-execution.js'
-import { beforeStepGate, builtinBudgetPreflight, checkStrictPrimarySend, contextBudgetError } from './gate.js'
+import {
+  beforeStepGate,
+  builtinBudgetPreflight,
+  checkStrictPrimarySend,
+  contextBudgetError,
+  contextWindowFor,
+} from './gate.js'
 import { appendHookData } from './hook-data-note.js'
 import { settleInferenceFailure } from './inference-failure.js'
 import { planModelToolCalls } from './inference-tools.js'
@@ -178,11 +185,15 @@ async function fallbackImageInputTokens(
   }
 }
 
-async function releaseTreeReservationOnError<T>(s: SessionImpl, operation: () => T | Promise<T>): Promise<T> {
+async function releaseTreeReservationOnError<T>(
+  s: SessionImpl,
+  owner: object,
+  operation: () => T | Promise<T>,
+): Promise<T> {
   try {
     return await operation()
   } catch (error) {
-    await releaseTreeReservation(s)
+    await releaseTreeReservation(s, owner)
     throw error
   }
 }
@@ -671,7 +682,8 @@ export async function admitInferenceRequest(
     out = { ...out, request, header: { ...out.header, derived_hash: derivedHash } }
     return compose()
   }
-  let wire = compose()
+  const owner = compose()
+  let wire = owner
   const contextError = contextBudgetError(s, slot, { system: wire.system, tools: wire.tools })
   if (contextError) {
     await s.endTurn('budget', { error: contextError })
@@ -742,7 +754,16 @@ export async function admitInferenceRequest(
       wire,
       earlyCount.kind === 'counted' ? earlyCount.count.tokens : undefined,
     )
-    if (inputTokens === undefined) {
+    if (
+      inputTokens === undefined ||
+      !fitsPrimaryBounds(
+        s.d.provider,
+        wire,
+        resolvedModelRecord(s.d.provider, target),
+        inputTokens,
+        contextWindowFor(s, wire.route, wire.model, slot),
+      )
+    ) {
       await s.endTurn('budget')
       return { phase: 'terminal', reason: 'budget' }
     }
@@ -750,21 +771,23 @@ export async function admitInferenceRequest(
       tokensEstimate: inputTokens,
       model: target.model,
     })
-    const tree = await reserveTreeBudget(s, projected.credits, target, inputTokens)
+    const tree = await reserveTreeBudget(s, projected.credits, target, inputTokens, owner)
     if (tree !== 'ok') return { phase: 'terminal', reason: tree.reason }
-    const bound = treePermitOf(s)
+    const bound = treePermitOf(s, owner)
     if (bound?.maxTokens !== undefined) {
       const previousDerivedHash = wire.derivedHash
-      wire = await releaseTreeReservationOnError(s, () => remint(bound.maxTokens!))
+      wire = await releaseTreeReservationOnError(s, owner, () => remint(bound.maxTokens!))
       if (previousDerivedHash !== wire.derivedHash) {
-        earlyCount = await releaseTreeReservationOnError(s, () => attemptProviderCount(s, wire, estimate))
+        earlyCount = await releaseTreeReservationOnError(s, owner, () =>
+          attemptProviderCount(s, wire, estimate),
+        )
         const finalInput = inputBound(
           s.d.provider,
           wire,
           earlyCount.kind === 'counted' ? earlyCount.count.tokens : undefined,
         )
         if (finalInput === undefined || finalInput > inputTokens || s.ac.signal.aborted) {
-          await releaseTreeReservation(s)
+          await releaseTreeReservation(s, owner)
           const reason = s.ac.signal.aborted ? 'aborted' : 'budget'
           await s.endTurn(reason)
           return { phase: 'terminal', reason }
@@ -772,7 +795,7 @@ export async function admitInferenceRequest(
         if (imageCount) imageInputTokens = finalInput
       }
       if (wire.sampling?.maxTokens !== out.request.maxTokens) {
-        await releaseTreeReservation(s)
+        await releaseTreeReservation(s, owner)
         await s.endTurn('budget')
         return { phase: 'terminal', reason: 'budget' }
       }
@@ -781,7 +804,7 @@ export async function admitInferenceRequest(
   // The recount, before anything is announced and before anything is sent. A request the preset
   // wants counted is held to the cap here, where the request finally exists — refusing it after the
   // intent row would leave an effect nobody can settle, for a call that never happened.
-  const cal = await releaseTreeReservationOnError(s, () =>
+  const cal = await releaseTreeReservationOnError(s, owner, () =>
     countCalibration(
       s,
       wire,
@@ -794,20 +817,20 @@ export async function admitInferenceRequest(
     const deny = cal.deny
     const counted = cal.event ? [cal.event] : []
     if (s.turn?.hardBudgetCap !== undefined || s.preset.budget.onExceed === 'deny') {
-      await releaseTreeReservation(s)
+      await releaseTreeReservation(s, owner)
       await s.endTurn('budget', { error: deny, events: counted })
       return { phase: 'terminal', reason: 'budget' }
     }
-    const quoted = await releaseTreeReservationOnError(s, () =>
+    const quoted = await releaseTreeReservationOnError(s, owner, () =>
       quoteBudget(s, deny.message, { events: counted }),
     )
     if (quoted !== 'ok') {
-      await releaseTreeReservation(s)
+      await releaseTreeReservation(s, owner)
       return { phase: 'terminal', reason: quoted.reason }
     }
   }
   if (s.ac.signal.aborted) {
-    await releaseTreeReservation(s)
+    await releaseTreeReservation(s, owner)
     await s.endTurn('aborted')
     return { phase: 'terminal', reason: 'aborted' }
   }
@@ -816,7 +839,7 @@ export async function admitInferenceRequest(
     checkStrictPrimarySend(s, wire, initial.notes)
     check = await verifyProjectedPrimary(s, wire, initial, cal.attempt ?? earlyCount)
   } catch (error) {
-    await releaseTreeReservation(s)
+    await releaseTreeReservation(s, owner)
     if (!(error instanceof CoreError && error.code === 'E_BUDGET')) throw error
     await s.endTurn('budget')
     return { phase: 'terminal', reason: 'budget' }
@@ -824,6 +847,7 @@ export async function admitInferenceRequest(
   admittedAssembly(initial, out)
   bindToolAvailability(initial, wire)
   bindPreparedWire(wire, initial, check)
+  bindPrimaryPermit(owner, wire)
   return { output: out, wire, calibration: cal }
 }
 
@@ -894,55 +918,59 @@ export async function runInference(s: SessionImpl): Promise<StepOutcome> {
   out = admitted.output
   const wire = admitted.wire
   const cal = admitted.calibration
-  await releaseTreeReservationOnError(s, () =>
+  await releaseTreeReservationOnError(s, wire, () =>
     recordRequestComposition(s, out, wire, step, actionBinding(preparedOutput)),
   )
   const offered = new Set(wire.tools.map((tool) => tool.name))
-  const { effect, header, effectIntentSeq, headerSeq } = await releaseTreeReservationOnError(s, async () => {
-    const effect = s.effects.start({ kind: 'inference', replay: 'never', slot })
-    const header: RequestHeaderData = out.header
-    const writesHeader = !!assemblyObservation(out) || !t.lastHeader || !headerEquals(t.lastHeader, header)
-    const headerEvent = writesHeader ? s.ev('request/header', header) : undefined
-    const pre: EventInput[] = [
-      ...(await turnMcpBaselineEvent(s, requestPendingMcpCatalog(out.request)).then((event) =>
-        event ? [event] : [],
-      )),
-      s.ev('step/start', { turn: op.meta.turn, step }),
-      // Only when the deny path did not already write it: that path carries the count in its own
-      // transaction, and a second copy here would record one recount as two.
-      ...(cal.event && !cal.deny ? [cal.event] : []),
-      ...out.notes,
-      ...(headerEvent ? [headerEvent] : []),
-      effect.intent,
-    ]
-    const headerIndex = headerEvent ? pre.indexOf(headerEvent) : -1
-    const intentIndex = pre.indexOf(effect.intent)
-    const transitionSeqs = await s.transition(
-      () => committedRequestRows(s, out, pre),
-      withPhase(
-        op,
-        {
-          kind: 'inference',
-          gen: { status: 'effect_pending', attempt, effectId: effect.effectId, slot },
-        },
-        { step },
-      ),
-      experienceCommitCheck(s, preparedOutput.stamp),
-    )
-    markExperienceCommitted(s, preparedOutput.stamp)
-    // Update the in-memory dedup key only after the atomic transition committed the header. A retry
-    // that derives the same request reuses that durable header; each actual dispatch still gets its
-    // own provider receipt below.
-    if (writesHeader) {
-      t.lastHeader = header
-      t.lastHeaderSeq = transitionSeqs[headerIndex] ?? null
-      if (t.lastHeaderSeq !== null) s.recordEnvelopeHeader(t.lastHeaderSeq, header.envelopeNonce)
-    }
-    const effectIntentSeq = transitionSeqs[intentIndex]
-    if (t.lastHeaderSeq === null || effectIntentSeq === undefined)
-      throw new CoreError('E_RELATION', 'inference dispatch lacks durable header/effect sources')
-    return { effect, header, effectIntentSeq, headerSeq: t.lastHeaderSeq }
-  })
+  const { effect, header, effectIntentSeq, headerSeq } = await releaseTreeReservationOnError(
+    s,
+    wire,
+    async () => {
+      const effect = s.effects.start({ kind: 'inference', replay: 'never', slot })
+      const header: RequestHeaderData = out.header
+      const writesHeader = !!assemblyObservation(out) || !t.lastHeader || !headerEquals(t.lastHeader, header)
+      const headerEvent = writesHeader ? s.ev('request/header', header) : undefined
+      const pre: EventInput[] = [
+        ...(await turnMcpBaselineEvent(s, requestPendingMcpCatalog(out.request)).then((event) =>
+          event ? [event] : [],
+        )),
+        s.ev('step/start', { turn: op.meta.turn, step }),
+        // Only when the deny path did not already write it: that path carries the count in its own
+        // transaction, and a second copy here would record one recount as two.
+        ...(cal.event && !cal.deny ? [cal.event] : []),
+        ...out.notes,
+        ...(headerEvent ? [headerEvent] : []),
+        effect.intent,
+      ]
+      const headerIndex = headerEvent ? pre.indexOf(headerEvent) : -1
+      const intentIndex = pre.indexOf(effect.intent)
+      const transitionSeqs = await s.transition(
+        () => committedRequestRows(s, out, pre),
+        withPhase(
+          op,
+          {
+            kind: 'inference',
+            gen: { status: 'effect_pending', attempt, effectId: effect.effectId, slot },
+          },
+          { step },
+        ),
+        experienceCommitCheck(s, preparedOutput.stamp),
+      )
+      markExperienceCommitted(s, preparedOutput.stamp)
+      // Update the in-memory dedup key only after the atomic transition committed the header. A retry
+      // that derives the same request reuses that durable header; each actual dispatch still gets its
+      // own provider receipt below.
+      if (writesHeader) {
+        t.lastHeader = header
+        t.lastHeaderSeq = transitionSeqs[headerIndex] ?? null
+        if (t.lastHeaderSeq !== null) s.recordEnvelopeHeader(t.lastHeaderSeq, header.envelopeNonce)
+      }
+      const effectIntentSeq = transitionSeqs[intentIndex]
+      if (t.lastHeaderSeq === null || effectIntentSeq === undefined)
+        throw new CoreError('E_RELATION', 'inference dispatch lacks durable header/effect sources')
+      return { effect, header, effectIntentSeq, headerSeq: t.lastHeaderSeq }
+    },
+  )
 
   const sessionSignal = s.ac.signal
   const prefixAttempts = observePrefixAttempts(s, out, step)

@@ -65,10 +65,21 @@ describe('explicit tree budget reservation handles', () => {
     for (const terminal of ['release', 'settle'] as const) {
       const { kernel, storage } = setup()
       const session = await kernel.session(`primary-${terminal}`, sessionOpts)
-      await expect(reserveTreeBudget(session, 1, target)).resolves.toBe('ok')
+      const concurrentWire = {}
+      await expect(
+        Promise.all([
+          reserveTreeBudget(session, 1, target),
+          reserveTreeBudget(session, 1, target, 0, concurrentWire),
+        ]),
+      ).resolves.toEqual(['ok', 'ok'])
       const permit = treePermitOf(session)
       if (!permit?.rootTaskId || permit.writerGeneration === undefined)
         throw new Error('expected fenced primary permit')
+      const concurrent = treePermitOf(session, concurrentWire)!
+      expect(concurrent.permitId).not.toBe(permit.permitId)
+      await releaseTreeReservation(session, concurrentWire)
+      expect(await storage.peekReservation?.(concurrent.permitId)).toMatchObject({ status: 'released' })
+      expect(await storage.peekReservation?.(permit.permitId)).toMatchObject({ status: 'held' })
       await storage.takeoverReservation?.(permit.permitId, permit.writerGeneration)
 
       if (terminal === 'release')

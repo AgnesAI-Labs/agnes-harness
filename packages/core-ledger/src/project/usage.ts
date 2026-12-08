@@ -72,7 +72,16 @@ const emptyTotals = (): UsageView['totals'] => ({
 /** One lane's share of the session's spend: its tokens, and its credits and dollars when any row named them. */
 export type UsageTotals = UsageView['totals'] & { credits?: number; usdMicros?: number }
 
-/** Adds one first-seen cost row to its lane's share; an adjustment moves only the credits. */
+export function adjustUsageTokens(
+  totals: UsageView['totals'],
+  adjustment: NonNullable<CostLedger['adjustment']>,
+) {
+  if (adjustment.tokensDelta)
+    for (const key of ['input', 'output', 'cacheRead', 'cacheWrite'] as const)
+      totals[key] += adjustment.tokensDelta[key]
+}
+
+/** Adds one first-seen cost row to its lane's share; an adjustment contributes the recorded differences. */
 export function addLaneShare(
   byLane: Map<string, UsageTotals>,
   lane: string,
@@ -81,6 +90,9 @@ export function addLaneShare(
   const share: UsageTotals = byLane.get(lane) ?? emptyTotals()
   byLane.set(lane, share)
   if (row.adjustment) {
+    adjustUsageTokens(share, row.adjustment)
+    if (row.adjustment.fillsCredits) share.credits ??= 0
+    if (row.adjustment.fillsBilling) share.usdMicros ??= 0
     if (share.credits !== undefined) share.credits += row.adjustment.delta
     if (share.usdMicros !== undefined && row.adjustment.usdMicrosDelta !== undefined)
       share.usdMicros += row.adjustment.usdMicrosDelta
@@ -129,11 +141,11 @@ export function projectUsage(input: UsageProjectionInput): UsageView {
   let usdMicros = 0
   let credits = 0
   let hasCredits = false
-  let creditsComplete = true
+  let missingCredits = 0
   let creditsGateway = true
   let hasBilling = false
   let reasoningComplete = true
-  let incompleteBilling = false
+  let missingBilling = 0
   let allGateway = true
   let allSubscription = true
   let forkBoundary: Seq | undefined
@@ -150,11 +162,11 @@ export function projectUsage(input: UsageProjectionInput): UsageView {
       usdMicros = 0
       credits = 0
       hasCredits = false
-      creditsComplete = true
+      missingCredits = 0
       creditsGateway = true
       hasBilling = false
       reasoningComplete = true
-      incompleteBilling = false
+      missingBilling = 0
       allGateway = true
       allSubscription = true
       continue
@@ -168,6 +180,18 @@ export function projectUsage(input: UsageProjectionInput): UsageView {
       addLaneShare(byLane, lane, row)
     if (row.adjustment) {
       if (forkBoundary !== undefined && row.adjustment.of <= forkBoundary) continue
+      adjustUsageTokens(totals, row.adjustment)
+      if (row.adjustment.fillsCredits) {
+        hasCredits = true
+        missingCredits--
+        creditsGateway &&= row.creditSource === 'gateway'
+      }
+      if (row.adjustment.fillsBilling) {
+        hasBilling = true
+        missingBilling--
+        allGateway &&= row.billing?.source === 'gateway'
+        allSubscription &&= row.billing?.subscription === true
+      }
       if (hasCredits) credits += row.adjustment.delta
       if (hasBilling && row.adjustment.usdMicrosDelta !== undefined)
         usdMicros += row.adjustment.usdMicrosDelta
@@ -177,7 +201,7 @@ export function projectUsage(input: UsageProjectionInput): UsageView {
       hasCredits = true
       credits += row.credits
       creditsGateway &&= row.creditSource === 'gateway'
-    } else creditsComplete = false
+    } else missingCredits++
     totals.input += row.tokens.input
     totals.output += row.tokens.output
     totals.cacheRead += row.tokens.cacheRead
@@ -189,13 +213,13 @@ export function projectUsage(input: UsageProjectionInput): UsageView {
       usdMicros += row.billing.usdMicros
       allGateway &&= row.billing.source === 'gateway'
       allSubscription &&= row.billing.subscription
-    } else incompleteBilling = true
+    } else missingBilling++
   }
 
   const cost: Billing | undefined = hasBilling
     ? {
         usdMicros: Math.max(0, usdMicros),
-        source: allGateway && !incompleteBilling ? 'gateway' : 'estimated',
+        source: allGateway && missingBilling === 0 ? 'gateway' : 'estimated',
         subscription: allSubscription,
       }
     : undefined
@@ -205,13 +229,13 @@ export function projectUsage(input: UsageProjectionInput): UsageView {
       ? {
           credits: {
             amount: Math.max(0, credits),
-            source: creditsGateway && creditsComplete ? ('gateway' as const) : ('estimated' as const),
-            complete: creditsComplete,
+            source: creditsGateway && missingCredits === 0 ? ('gateway' as const) : ('estimated' as const),
+            complete: missingCredits === 0,
           },
         }
       : {}),
     reasoningComplete: seen.size > 0 && reasoningComplete,
-    billingComplete: hasBilling && !incompleteBilling,
+    billingComplete: hasBilling && missingBilling === 0,
     ...(cost ? { cost } : {}),
     context: {
       source: 'estimated',

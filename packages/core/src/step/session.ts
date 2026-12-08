@@ -1223,6 +1223,7 @@ export class SessionImpl {
         },
       },
     ])
+    scheduleReceiptReplay(this)
     this.restoreInitialModelSettings(modelSettings)
     await this.initializeLoop()
   }

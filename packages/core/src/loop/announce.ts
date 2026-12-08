@@ -118,6 +118,7 @@ export function announcedTools(s: SessionImpl, deps: AnnounceDeps) {
   ) => {
     const releaseEffect = await s.controls.beginEffect()
     const done = s.beginLoopOperation()
+    let releaseAdmission: (() => void) | undefined
     try {
       if (!calls.length) return []
       signal = AbortSignal.any([signal, s.ac.signal])
@@ -130,10 +131,21 @@ export function announcedTools(s: SessionImpl, deps: AnnounceDeps) {
       // and the second one's fence would leave the id refused for good.
       if (new Set(ids).size !== ids.length)
         throw new CoreError('E_RELATION', 'An announced batch names the same invocationId more than once')
+      releaseAdmission = await deps.invocations.acquire(ids)
       const receipts = []
       for (const call of owned) receipts.push(await deps.invocations.status(call.invocationId))
       if (receipts.every((receipt) => receipt.status === 'not-sent'))
-        return await announceNew(s, deps, owned, signal, announce, single, running, chooseFrom)
+        return await announceNew(
+          s,
+          deps,
+          owned,
+          signal,
+          announce,
+          single,
+          running,
+          releaseAdmission,
+          chooseFrom,
+        )
       if (receipts.some((receipt) => receipt.status === 'not-sent'))
         throw new CoreError('E_RELATION', 'An announced batch mixes new and recorded invocations')
       // Under the commit lock, so a commit that closes a stranded call either sees this replay and
@@ -149,6 +161,7 @@ export function announcedTools(s: SessionImpl, deps: AnnounceDeps) {
         for (const id of ids) resuming.delete(id)
       }
     } finally {
+      releaseAdmission?.()
       done()
       releaseEffect()
     }
@@ -277,6 +290,7 @@ async function announceNew(
   announce: Announce,
   single: boolean,
   running: Running,
+  admitted: () => void,
   chooseFrom?: LoopToolCallOptions['chooseFrom'],
 ): Promise<ToolResult[]> {
   const op = s.op()
@@ -347,6 +361,7 @@ async function announceNew(
         },
       },
     )
+    admitted()
     if (assistantSeq === undefined)
       throw new CoreError('E_RELATION', 'Announced call commit returned no sequence')
     const planned = plans.map(({ policy, invocationId, ...plan }, i) => ({

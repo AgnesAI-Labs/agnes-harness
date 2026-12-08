@@ -37,6 +37,7 @@ export const calibrationRouteFingerprint = (s: SessionImpl, target: { route: str
       s.d.provider.describeRoute?.(target.route, target.model) ?? null,
       s.d.contractForModel?.({ route: target.route, model: target.model }) ?? s.d.contract,
       resolvedModelRecord(s.d.provider, target) ?? null,
+      s.d.provider.catalogPricing?.(target.route, target.model) ?? null,
     ]),
   )
 export const calibrationFingerprint = (s: SessionImpl, wire: RequestBody) =>

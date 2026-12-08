@@ -4770,6 +4770,19 @@
             "usdMicrosDelta": {
               "type": "integer"
             },
+            "tokensDelta": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["input", "output", "cacheRead", "cacheWrite"],
+              "properties": {
+                "input": { "type": "integer" },
+                "output": { "type": "integer" },
+                "cacheRead": { "type": "integer" },
+                "cacheWrite": { "type": "integer" }
+              }
+            },
+            "fillsCredits": { "const": true },
+            "fillsBilling": { "const": true },
             "reason": {
               "type": "string",
               "maxLength": 512

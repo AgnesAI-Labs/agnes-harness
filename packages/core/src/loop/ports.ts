@@ -146,6 +146,7 @@ export async function createLoopContext(s: SessionImpl, restoreCheckpoint = fals
   async function* stream(request: LoopRequest, signal: AbortSignal): AsyncIterable<InferenceEvent> {
     const releaseEffect = await s.controls.beginEffect()
     const done = s.beginLoopOperation()
+    let admittedWire: RequestBody | undefined
     try {
       if (s.turn?.ledgerFailed)
         throw new CoreError('E_BUDGET', 'usage ledger unavailable; refusing inference')
@@ -161,6 +162,7 @@ export async function createLoopContext(s: SessionImpl, restoreCheckpoint = fals
       const admitted = await admitInferenceRequest(s, binding.output, true)
       if ('phase' in admitted)
         throw new CoreError('E_BUDGET', 'Request admission stopped the turn', { reason: admitted.reason })
+      admittedWire = admitted.wire
       if (admitted.calibration.event && !admitted.calibration.deny)
         await s.d.log.append([admitted.calibration.event])
       await ensureStep(true)
@@ -198,7 +200,7 @@ export async function createLoopContext(s: SessionImpl, restoreCheckpoint = fals
       if (!(error instanceof ReplayedModelInvocation)) throw error
       yield* error.published()
     } finally {
-      await releaseTreeReservation(s)
+      if (admittedWire) await releaseTreeReservation(s, admittedWire)
       done()
       releaseEffect()
     }
@@ -317,10 +319,12 @@ export async function createLoopContext(s: SessionImpl, restoreCheckpoint = fals
     call: LoopToolCall,
     signal: AbortSignal,
     parked: import('@agnes/core-common/types').EventInput[],
+    admitted: () => void,
     source: Awaited<ReturnType<typeof invocations.source>>,
   ) {
     return s.invokeTool(call.name, call.args, {
       ...(source ? { source } : {}),
+      admitted,
       signal,
       ...(call.invocationId
         ? {
@@ -335,6 +339,7 @@ export async function createLoopContext(s: SessionImpl, restoreCheckpoint = fals
     })
   }
   async function executeOwned(
+    admitted: () => void,
     call: LoopToolCall,
     signal: AbortSignal,
     source: Awaited<ReturnType<typeof invocations.source>>,
@@ -342,7 +347,7 @@ export async function createLoopContext(s: SessionImpl, restoreCheckpoint = fals
     signal = AbortSignal.any([signal, s.ac.signal])
     const parked: import('@agnes/core-common/types').EventInput[] = []
     try {
-      return await invoke(call, signal, parked, source)
+      return await invoke(call, signal, parked, admitted, source)
     } catch (error) {
       if (parked.length) await closeParked(parked)
       throw error
@@ -363,18 +368,11 @@ export async function createLoopContext(s: SessionImpl, restoreCheckpoint = fals
       call = structuredClone(call)
       const id = call.invocationId ?? s.d.ids.effectId()
       const input = { name: call.name, args: call.args }
-      if ((await invocations.status(id)).status !== 'not-sent') {
-        const result = await invocations.claim(id, input)
-        if (!result || Array.isArray(result))
-          throw new CoreError('E_RELATION', 'Invocation result is not a tool response')
-        return result as import('@agnes/extension-api').ToolResult
-      }
-      // Admission precedes the durable uncertainty fence.
-      await prepareTools(AbortSignal.any([signal, s.ac.signal]))
-      const source = await invocations.source(call, options?.chooseFrom)
-      const result = await invocations.run(id, input, () =>
-        executeOwned({ ...call, invocationId: id }, signal, source),
-      )
+      const result = await invocations.run(id, input, async (admitted) => {
+        await prepareTools(AbortSignal.any([signal, s.ac.signal]))
+        const source = await invocations.source(call, options?.chooseFrom)
+        return executeOwned(admitted, { ...call, invocationId: id }, signal, source)
+      })
       return await invocations.deliverTool(id, result)
     } finally {
       done()
@@ -601,12 +599,13 @@ export async function createLoopContext(s: SessionImpl, restoreCheckpoint = fals
               dispatch: async (input, callSignal) => {
                 try {
                   const id = calls[Number(input.id)]?.invocationId ?? s.d.ids.effectId()
-                  const source =
-                    (await invocations.status(id)).status === 'not-sent'
-                      ? await invocations.source(input, options?.chooseFrom)
-                      : undefined
-                  const result = await invocations.run(id, { name: input.name, args: input.args }, () =>
-                    invoke({ ...input, invocationId: id }, callSignal, parked, source),
+                  const result = await invocations.run(
+                    id,
+                    { name: input.name, args: input.args },
+                    async (admitted) => {
+                      const source = await invocations.source(input, options?.chooseFrom)
+                      return invoke({ ...input, invocationId: id }, callSignal, parked, admitted, source)
+                    },
                   )
                   const readable = await invocations.deliverTool(id, result)
                   checked.push(readable)

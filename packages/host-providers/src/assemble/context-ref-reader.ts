@@ -33,6 +33,7 @@ export interface ContextPageStorage {
     authorize: (deps: readonly AuthDep[]) => boolean,
     reserve: Reserve,
     expected: { cut: number; digest: string; incarnation: string; issuance: Entry['issuance'] },
+    signal?: AbortSignal,
   ): Promise<Page>
 }
 type Replay = Pick<Entry, 'viewIncarnation' | 'issuance' | 'version' | 'ref' | 'viewLane'>
@@ -165,7 +166,9 @@ export function createContextRefReaders(storage: ContextPageStorage, clock = Dat
       mode: ReadMode,
       pageBytes: number,
       previous?: Cursor,
+      signal?: AbortSignal,
     ): Promise<RefReply> {
+      signal?.throwIfAborted()
       const { log, lane, historyAuthorizer, resolveAuthSnapshot } = binding
       const incarnation = log.contextIdentity?.incarnation
       if (!incarnation || !historyAuthorizer || !resolveAuthSnapshot) return failed('DENIED')
@@ -260,6 +263,7 @@ export function createContextRefReaders(storage: ContextPageStorage, clock = Dat
             (more) => check([...deps, ...more]).allow,
             reserve,
             { ...head, issuance: (previous?.entry ?? entry).issuance },
+            signal,
           )
         } else {
           result = ledgerPage(storage, entry, offset, pageBytes, reserve)
@@ -267,6 +271,7 @@ export function createContextRefReaders(storage: ContextPageStorage, clock = Dat
       } catch {
         result = { code: 'UNAVAILABLE' }
       }
+      signal?.throwIfAborted()
       let final = check(deps)
       if (!final.allow && !snap.current()) {
         // A binding changed during the physical read. Decide against fresh evidence before
@@ -349,7 +354,7 @@ export function createContextRefReaders(storage: ContextPageStorage, clock = Dat
       for (const [id, c] of cursors) if (c.intent.expires <= now) cursors.delete(id)
     }
     return Object.freeze({
-      async first(ref: string, mode: ReadMode, size = 1024) {
+      async first(ref: string, mode: ReadMode, size = 1024, signal?: AbortSignal) {
         if (
           !validateAgainst(ShortRef, ref).ok ||
           (mode !== 'snapshot' && mode !== 'current') ||
@@ -357,13 +362,13 @@ export function createContextRefReaders(storage: ContextPageStorage, clock = Dat
         )
           return failed('INVALID_REF')
         purge()
-        return page(ref, mode, size).catch(() => failed('UNAVAILABLE'))
+        return page(ref, mode, size, undefined, signal).catch(() => failed('UNAVAILABLE'))
       },
-      async next(cursor: string, size?: number) {
+      async next(cursor: string, size?: number, signal?: AbortSignal) {
         purge()
         const c = cursors.get(cursor)
         if (!c || (size !== undefined && size !== c.pageBytes)) return failed('INVALID_REF')
-        return page(c.requested, c.mode, c.pageBytes, c).catch(() => failed('UNAVAILABLE'))
+        return page(c.requested, c.mode, c.pageBytes, c, signal).catch(() => failed('UNAVAILABLE'))
       },
     })
   }

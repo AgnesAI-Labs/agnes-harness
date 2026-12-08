@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
+import { checkToolResultDelivery } from '@agnes/core'
 import { ExtensionError } from '@agnes/extension-api'
 import { HostError } from '@agnes/host-common/errors'
 import { inspectJsonData } from '@agnes/protocol'
@@ -434,6 +435,7 @@ export async function connectExtensionRunner(
           cancelled: false,
         })
         try {
+          checkToolResultDelivery(payload)
           send({
             kind: 'invoke',
             requestId,

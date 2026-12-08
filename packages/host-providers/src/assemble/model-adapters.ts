@@ -37,6 +37,7 @@ type Registration = {
 /** Community adapters receive the existing facade's credential and wire path. */
 class CommunityWireAdapter extends WireAdapter {
   readonly id: string
+  declare readonly physicalSendGate?: true
   complete?: NonNullable<ModelAdapterInstance['complete']>
   constructor(
     private readonly instance: ModelAdapterInstance,
@@ -49,6 +50,13 @@ class CommunityWireAdapter extends WireAdapter {
   ) {
     super()
     this.id = instance.id
+    if (instance.physicalSendGate === true) this.physicalSendGate = true
+    const bounds = instance.localBounds?.bind(instance)
+    if (bounds)
+      this.localBounds = (route, request) => {
+        this.assertActive()
+        return bounds(route, request)
+      }
     const complete = instance.complete?.bind(instance)
     if (complete)
       this.complete = (route, request, options) => {
@@ -185,6 +193,8 @@ export class ModelAdapterRegistry extends Service {
             models: (route) => wire.models(route),
             stream: (route, request, options) => wire.stream(route, request, options),
             bindCredential: (route, value) => wire.bindCredential(route, value),
+            ...(wire.physicalSendGate ? { physicalSendGate: true as const } : {}),
+            ...(wire.localBounds ? { localBounds: wire.localBounds.bind(wire) } : {}),
             ...(wire.complete ? { complete: wire.complete.bind(wire) } : {}),
             ...(wire.count ? { count: wire.count.bind(wire) } : {}),
             ...(wire.refresh ? { refresh: wire.refresh.bind(wire) } : {}),

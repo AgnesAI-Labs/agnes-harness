@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto'
 import { createServer, type Server } from 'node:http'
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { ManualRoute } from '../src/adapters/pi/index.js'
 import { toContext } from '../src/adapters/pi/to-context.js'
+import { PiTerminalEvidence } from '../src/adapters/pi/translate.js'
 import { streamOverApi } from '../src/adapters/pi/wire.js'
 import type { WireEvent } from '../src/index.js'
 import { PiAdapter, toPiModel } from '../src/index.js'
@@ -83,6 +84,21 @@ beforeAll(async () => {
         choices: [
           { index: 0, delta: { content: '{}' }, finish_reason: reason === 'length' ? 'length' : 'stop' },
         ],
+      }
+      if (reason === 'cancel') {
+        res.write(
+          'data: ' +
+            JSON.stringify({
+              ...chunk,
+              usage: {
+                prompt_tokens: 1000,
+                completion_tokens: 100,
+                prompt_tokens_details: { cached_tokens: 200, cache_write_tokens: 100 },
+              },
+            }) +
+            '\n\n',
+        )
+        return
       }
       res.end(
         'data: ' +
@@ -263,6 +279,50 @@ it.each(['stop', 'length', 'missing', 'split'])(
       })
   },
 )
+
+it('flushes raw billing when cancelled after the terminal frame and before SDK completion', async () => {
+  const controller = new AbortController()
+  const observe = PiTerminalEvidence.prototype.observe
+  const captured = vi.spyOn(PiTerminalEvidence.prototype, 'observe').mockImplementation(function (
+    this: PiTerminalEvidence,
+    chunk,
+  ) {
+    observe.call(this, chunk)
+    if ((chunk as { usage?: unknown }).usage) queueMicrotask(() => controller.abort())
+  })
+  const decl = route('openai-completions', { baseUrl: baseUrl() + '/terminal/cancel' })
+  const adapter = new PiAdapter({ manualRoutes: [decl], maxRetries: 0 })
+  adapter.bindCredential(decl.route, 'fixture')
+  const completed = vi.fn(),
+    billed = vi.fn()
+  let attempt = ''
+  try {
+    for await (const _event of adapter.stream(decl.route, fakeRequest({ route: decl.route, model: 'm1' }), {
+      signal: controller.signal,
+      sessionKey: 'test',
+      toolNames: [],
+      timeoutMs: { firstToken: 3000, total: 5000 },
+      beforePhysicalSend: async (a) => {
+        attempt = a.attemptId
+      },
+      observeTerminal: Object.assign(completed, { observeLateUsage: billed }),
+    })) {
+    }
+    expect(controller.signal.aborted).toBe(true)
+    expect(completed).not.toHaveBeenCalled()
+    expect(billed.mock.calls).toMatchObject([
+      [
+        {
+          attemptId: attempt,
+          finishReasons: ['stop'],
+          buckets: { input: 700, cacheRead: 200, cacheWrite: 100, output: 100 },
+        },
+      ],
+    ])
+  } finally {
+    captured.mockRestore()
+  }
+})
 
 it('rechecks authority on a physical retry after passive capture', async () => {
   const decl = route('openai-completions')

@@ -4,8 +4,9 @@ import type { CostLedger } from '@agnes/extension-api/seams'
 import { type InferenceEvent, type RequestBody, type Timing, validateAgainst } from '@agnes/protocol'
 import { CostLedger as CostLedgerSchema } from '@agnes/protocol/gen/session-v1'
 import { bestEffort } from '../best-effort.js'
-import { settleTreeSpend, takeTreeSpend } from '../child/runtime-budget.js'
+import { settleTreeSpend, takeTreeSpend, treePermitOf } from '../child/runtime-budget.js'
 import type { RequestHeaderData } from '../request/derive.js'
+import { primaryPriceGate } from '../request/primary-price-gate.js'
 import { runCoreReplacement } from '../step/reentry.js'
 import type { OpContext, SessionImpl } from '../step/session.js'
 import { estimateTokens } from './model-tokens.js'
@@ -194,6 +195,7 @@ export class ModelExecution {
   get mayHaveSent(): boolean {
     return this.dispatched
   }
+  private readonly primaryQuote
   private readonly turn
   private readonly op
 
@@ -201,6 +203,8 @@ export class ModelExecution {
     private readonly s: SessionImpl,
     private readonly input: ModelExecutionInput,
   ) {
+    this.primaryQuote = input.settleTreeBudget ? undefined : treePermitOf(s, input.wire)?.quote
+    if (this.primaryQuote) this.deferredTreeSpend = takeTreeSpend(s, () => this.dispatched, input.wire)
     this.turn = input.memory
     this.op = { turn: input.turnId, step: input.step }
     this.cancellation = AbortSignal.any([input.signal, s.ac.signal])
@@ -232,7 +236,19 @@ export class ModelExecution {
     try {
       s.loopScope.assertAlive()
       this.signal.throwIfAborted()
-      const guarded = !!(s.d.log.contextIdentity || s.d.resolveAuthSnapshot)
+      const guarded = !!(s.d.log.contextIdentity || s.d.resolveAuthSnapshot || this.primaryQuote)
+      const quote = this.primaryQuote
+      if (quote && !s.d.provider.physicalSendGate) {
+        this.error = {
+          type: 'error',
+          reason: 'error',
+          code: 'AUTH',
+          retryable: false,
+          message: 'Physical model send unavailable',
+        }
+        yield this.error
+        return
+      }
       const options = {
         ...(guarded
           ? {
@@ -242,6 +258,11 @@ export class ModelExecution {
             }
           : {}),
         ...input.transport,
+        ...(quote
+          ? {
+              beforePhysicalSend: primaryPriceGate(s, input.wire, quote, input.transport?.beforePhysicalSend),
+            }
+          : {}),
         ...(draft
           ? {
               checkPrivateDelta: (stream: string, delta: string) => {

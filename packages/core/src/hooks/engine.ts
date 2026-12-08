@@ -10,6 +10,7 @@ import type {
   PlatformFacts,
 } from '@agnes/extension-api'
 import { unavailableProjections } from '@agnes/extension-api'
+import { bindDelivery } from '../loop/delivery.js'
 import { HookRegistry, type HookSnapshot } from '../registry/hooks.js'
 import type { ToolSource } from '../registry/tools.js'
 import { type DispatchOutcome, HookDispatch } from './dispatch.js'
@@ -152,7 +153,7 @@ export class HookEngine {
               ? this.options.leaseFor(registration.meta.source)
               : legacyLease
             if (!lease) throw new CoreError('E_ENVELOPE', 'hook source lease unavailable')
-            const payload = payloadSnapshot(readPayload())
+            const payload = bindDelivery(payloadSnapshot(readPayload()), options.checkDelivery)
             if (registration.meta.sideCall && registration.meta.pluginRowId)
               sideCall = this.options.sideCallFor?.(registration.meta.pluginRowId)
             const handlerContext: HookContext = Object.freeze({

@@ -13,7 +13,9 @@ import { withPhase } from '@agnes/core-common/step/op-state'
 import { CoreError } from '@agnes/core-common/types'
 import { platformFacts } from '@agnes/core-effects/effects/platform-facts'
 import { type ContextApproval, createContextAppendAuthority } from '@agnes/core-ledger'
+import { projectUsage } from '@agnes/core-ledger/project/usage'
 import type { CompactionInput } from '@agnes/extension-api'
+import type { CostLedger } from '@agnes/extension-api/seams'
 import { contextTransportQuota } from '@agnes/host/testkit/context-quota'
 import { createSqliteStorage } from '@agnes/host-infrastructure/adapters/storage-sqlite'
 import type { Provider } from '@agnes/protocol'
@@ -81,6 +83,17 @@ function replacement(
   })
 }
 
+function receiptQuota(dir: string) {
+  const { sideCallQuota } = contextTransportQuota(dir)
+  return Object.assign(async () => () => {}, {
+    keepReceipt: sideCallQuota.keepReceipt,
+    readReceipts: sideCallQuota.readReceipts,
+    pendingReceiptEffects: sideCallQuota.pendingReceiptEffects,
+    ackReceipt: sideCallQuota.ackReceipt,
+    receiptWatermark: sideCallQuota.receiptWatermark,
+  })
+}
+
 async function setup(
   options: {
     assembly?: 'legacy' | 'layered'
@@ -89,6 +102,7 @@ async function setup(
     output?: string
     summaryError?: () => void
     terminal?: string
+    receiptSpool?: boolean
     gateway?: boolean
     captureSummary?: (deliver: (buckets: import('@agnes/protocol').TokenCounts) => void) => void
     rawSummary?: { inputTotal: number; output: number; buckets?: import('@agnes/protocol').TokenCounts }
@@ -184,7 +198,7 @@ async function setup(
       for await (const e of scripted.infer(wire, opts)) {
         if (e.type === 'done' && summary)
           options.captureSummary?.((buckets) =>
-            opts.observeTerminal?.({
+            opts.observeTerminal?.observeLateUsage?.({
               attemptId,
               provider: 'fixture',
               account: 'isolated',
@@ -211,6 +225,11 @@ async function setup(
           yield {
             ...e,
             tokens: { input: 1000, output: 100, cacheRead: 0, cacheWrite: 0 },
+            billing: {
+              usdMicros: 1100,
+              source: options.gateway ? ('gateway' as const) : ('estimated' as const),
+              subscription: false,
+            },
             credits: options.gateway ? 0.321 : 0.11,
             creditSource: options.gateway ? ('gateway' as const) : ('estimated' as const),
           }
@@ -248,6 +267,7 @@ async function setup(
   const { session: s, log } = await openSession({
     registry,
     provider,
+    ...(options.receiptSpool ? { sideCallQuota: receiptQuota(dir) } : {}),
     clock: Date.now,
     seams: fakeSeams({
       approval: {
@@ -778,84 +798,160 @@ it.each([
   expect(await log.scan({ type: 'x/core/compaction-attempt', limit: 1 })).toHaveLength(0)
 })
 
-it.each(['missing buckets', 'flat', 'measured', 'gateway'] as const)(
-  'settles managed synchronous summary from raw billing evidence (%s)',
-  async (mode) => {
-    const rawSummary = {
-      inputTotal: 1000,
-      output: 100,
-      ...(mode === 'measured'
-        ? { buckets: { input: 700, cacheRead: 200, cacheWrite: 100, output: 100 } }
-        : {}),
-    }
-    let late: ((buckets: import('@agnes/protocol').TokenCounts) => void) | undefined
-    const { s, turn, compact, storage, log, provider, dir, pins } = await isolatedSummary({
-      rawSummary,
-      repeats: 1250,
-      gateway: mode === 'gateway',
-      captureSummary: (deliver) => {
-        late = deliver
+it.each([
+  'missing buckets',
+  'absent cost',
+  'absent credits',
+  'same writer',
+  'after reserve',
+  'flat',
+  'measured',
+  'gateway',
+] as const)('settles managed synchronous summary from raw billing evidence (%s)', async (mode) => {
+  const rawSummary = {
+    inputTotal: 1000,
+    output: 100,
+    ...(mode === 'measured' ? { buckets: { input: 700, cacheRead: 200, cacheWrite: 100, output: 100 } } : {}),
+  }
+  let late: ((buckets: import('@agnes/protocol').TokenCounts) => void) | undefined
+  const { s, turn, compact, storage, log, provider, dir, pins } = await isolatedSummary({
+    rawSummary,
+    receiptSpool: true,
+    repeats: 1250,
+    gateway: mode === 'gateway',
+    captureSummary: (deliver) => {
+      late = deliver
+    },
+  })
+  const quota = receiptQuota(dir)
+  const owner = JSON.stringify([s.key, log.contextIdentity!.incarnation, s.lane])
+  const reopen = async () => {
+    await s.close()
+    const { session } = await openSession({
+      provider,
+      sideCallQuota: quota,
+      tracked: { storage, contextPipeline: pins },
+      historyAuthorizer: s.d.historyAuthorizer!,
+      resolveAuthSnapshot: s.d.resolveAuthSnapshot!,
+    })
+    cleanup.push(() => session.close())
+    return session
+  }
+  await turn('保留旧记录。')
+  provider.models = () => [
+    record({
+      cost: {
+        input: 1,
+        output: 1,
+        cacheRead: mode === 'flat' ? 1 : 4,
+        cacheWrite: mode === 'flat' ? 1 : 9,
       },
+    }),
+  ]
+  provider.catalogPricing = offlinePricing(provider, 100)
+  s.preset.treeBudgetCredits = 100
+  s.preset.compaction.reserveTokens = 512
+  if (mode === 'after reserve') {
+    const reserve = storage.reserve.bind(storage)
+    vi.spyOn(storage, 'reserve').mockImplementation(async (q) => {
+      const outcome = await reserve(q)
+      if (outcome.ok) throw Error('writer lost after reserve')
+      return outcome
     })
-    const spool = contextTransportQuota(dir).sideCallQuota
-    const quota = Object.assign(async () => () => {}, {
-      keepReceipt: spool.keepReceipt,
-      readReceipts: spool.readReceipts,
-      pendingReceiptEffects: spool.pendingReceiptEffects,
-      ackReceipt: spool.ackReceipt,
-      receiptWatermark: spool.receiptWatermark,
-    })
-    s.d.sideCallQuota = quota
-    await turn('保留旧记录。')
-    provider.models = () => [
-      record({
-        cost: {
-          input: 1,
-          output: 1,
-          cacheRead: mode === 'flat' ? 1 : 4,
-          cacheWrite: mode === 'flat' ? 1 : 9,
-        },
-      }),
-    ]
-    provider.catalogPricing = offlinePricing(provider, 100)
-    s.preset.treeBudgetCredits = 100
-    s.preset.compaction.reserveTokens = 512
-    expect(await compact('raw')).toHaveLength(1)
-    const [attempt] = await log.scan({ type: 'x/core/compaction-attempt', limit: 1 })
-    const { tree } = attempt!.data as { tree: { permitId: string; rootTaskId: string } }
-    expect((await storage.peekReservation!(tree.permitId))?.status).toBe(
-      mode === 'missing buckets' ? 'held' : 'settled',
-    )
-    const cost = (await log.scan({ type: 'cost/ledger', toSeq: s.lastSeq })).find(
-      (r) => (r.data as { purpose: string }).purpose === 'compaction',
-    )!
-    expect((cost.data as { credits: number }).credits).toBe(
-      mode === 'gateway' ? 0.321 : mode === 'measured' ? 0.25 : 0.11,
-    )
-    if (mode === 'missing buckets') {
-      await s.close()
-      late!({ input: 700, cacheRead: 200, cacheWrite: 100, output: 100 })
-      const { session } = await openSession({
-        provider,
-        sideCallQuota: quota,
-        tracked: { storage, contextPipeline: pins },
-        historyAuthorizer: s.d.historyAuthorizer!,
-        resolveAuthSnapshot: s.d.resolveAuthSnapshot!,
-      })
-      cleanup.push(() => session.close())
+    await s.requestCompaction({ actor, admissionId: 'crash' })
+    await s.runCompaction().catch(() => {})
+    const [marker] = await s.scan({ type: 'x/core/side-reservation', limit: 1 })
+    const q = marker!.data as { rootTaskId: string; effectId: string; requestHash: string; qMicro: string }
+    const get = () => storage.lookupReservationByIdentity!(q.rootTaskId, q.effectId, q.requestHash)
+    expect(await get()).toMatchObject({ status: 'held', qMicro: BigInt(q.qMicro) })
+    expect(await s.scan({ type: 'x/core/compaction-attempt', limit: 1 })).toHaveLength(0)
+    const session = await reopen()
+    for (let i = 0; i < 2; i++) {
       await session.catchUpSummaryReceipts!(true)
-      await recoverSummaryReceipts(session, session.lastSeq)
-      expect((await storage.peekReservation!(tree.permitId))?.status).toBe('settled')
-      const changes = await log.storage.scan(session.key, { type: 'cost/ledger', limit: 10 })
-      expect(
-        changes.some(
-          (r) =>
-            Math.abs(((r.data as { adjustment?: { delta: number } }).adjustment?.delta ?? 0) - 0.14) < 1e-9,
-        ),
-      ).toBe(true)
+      expect((await get())?.status).toBe('released')
+      expect(await storage.ensureRootScope(q.rootTaskId, 100000000n)).toMatchObject({
+        heldMicro: 0n,
+        settledMicro: 0n,
+      })
     }
-  },
-)
+    return
+  }
+  if (mode === 'absent cost' || mode === 'absent credits') {
+    const append = s.append.bind(s)
+    vi.spyOn(s, 'append').mockImplementation((rows, ...args) =>
+      append(
+        rows.flatMap((r) => {
+          if (r.type !== 'cost/ledger' || (r.data as CostLedger).purpose !== 'compaction') return [r]
+          if (mode === 'absent cost') return []
+          const { credits: _missing, ...data } = r.data as CostLedger
+          return [{ ...r, data }]
+        }),
+        ...args,
+      ),
+    )
+  }
+  expect(await compact('raw')).toHaveLength(1)
+  const [attempt] = await log.scan({ type: 'x/core/compaction-attempt', limit: 1 })
+  const { tree } = attempt!.data as { tree: { permitId: string; rootTaskId: string } }
+  expect((await storage.peekReservation!(tree.permitId))?.status).toBe(
+    ['flat', 'measured', 'gateway'].includes(mode) ? 'settled' : 'held',
+  )
+  const cost = (await log.scan({ type: 'cost/ledger', toSeq: s.lastSeq })).find(
+    (r) => (r.data as { purpose: string }).purpose === 'compaction',
+  )!
+  expect((cost?.data as CostLedger | undefined)?.credits).toBe(
+    mode === 'absent cost' || mode === 'absent credits'
+      ? undefined
+      : mode === 'gateway'
+        ? 0.321
+        : mode === 'measured'
+          ? 0.25
+          : 0.11,
+  )
+  if (mode === 'measured' || mode === 'gateway')
+    expect((cost.data as CostLedger).billing?.usdMicros).toBe(mode === 'measured' ? 2500 : 1100)
+  if (['flat', 'measured', 'gateway'].includes(mode)) return
+  const session = mode === 'same writer' ? s : await reopen()
+  await session.catchUpSummaryReceipts!(true)
+  expect((await storage.peekReservation!(tree.permitId))?.status).toBe('held')
+  const buckets = { input: 700, cacheRead: 200, cacheWrite: 100, output: 100 }
+  late!(buckets)
+  expect(quota.pendingReceiptEffects(owner)).toContain((attempt!.data as { effectId: string }).effectId)
+  await vi.waitFor(() => expect(quota.pendingReceiptEffects(owner)).toEqual([]), { timeout: 5000 })
+  expect((await storage.peekReservation!(tree.permitId))?.status).toBe('settled')
+  expect(await storage.ensureRootScope(tree.rootTaskId, 100000000n)).toMatchObject({
+    settledMicro: 250000n,
+    heldMicro: 0n,
+  })
+  const rows = (await session.scan({ type: 'cost/ledger', limit: 10 })).filter(
+    (r) => (r.data as CostLedger).purpose === 'compaction',
+  )
+  expect(rows).toHaveLength(mode === 'absent cost' ? 1 : 2)
+  expect(
+    projectUsage({
+      events: rows,
+      lane: 'main',
+      upto: session.lastSeq,
+      route: 'default',
+      model: record(),
+      thinking: 'off',
+      contextTokens: 0,
+      autoCompact: true,
+    }),
+  ).toMatchObject({ credits: { amount: 0.25 }, cost: { usdMicros: 2500 }, totals: buckets })
+  const ui = await session.projectUI()
+  const turnView = ui.turns?.find((t) =>
+    t.usage.calls.some((c) => c.id === (attempt!.data as { effectId: string }).effectId),
+  )
+  expect(turnView?.usage).toMatchObject({
+    credits: { amount: 0.25, complete: true },
+    cost: { usdMicros: 2500 },
+    totals: buckets,
+  })
+  const head = session.lastSeq
+  await recoverSummaryReceipts(session, head)
+  expect(session.lastSeq).toBe(head)
+})
 it.each(['requested', 'threshold'] as const)(
   'enforces root per-request credit limits at the %s summary boundary',
   async (reason) => {
@@ -1242,6 +1338,52 @@ it.each([undefined, 1024, 65537])(
       expect(requests.length).toBeGreaterThan(previous)
     } else expect(s.op()?.phase.kind).toBe('failure_drain')
     expect(requests.some((w) => w.kind === 'summary')).toBe(false)
+  },
+)
+
+it.each([1024, 1032])(
+  'projects the final bounded primary including its default max_tokens (%d bytes)',
+  async (limit) => {
+    const { s, turn, requests, provider } = await setup({
+      count: async (wire) => ({
+        tokens: 3,
+        source: 'provider',
+        boundHash: wire.derivedHash,
+        modelSnapshot: 'fixed',
+      }),
+    })
+    await turn('保留旧记录。')
+    delete s.preset.model.maxTokens
+    s.preset.treeBudgetCredits = 100
+    provider.models = () => [record({ maxTokens: 128, inputLimits: { maxRequestBytes: limit } })]
+    provider.catalogPricing = offlinePricing(provider)
+    const projected: string[] = []
+    provider.localBounds = (wire) => {
+      if (wire.kind === 'inference' && wire.slot === 'primary') projected.push(wire.derivedHash)
+      return { inputTokens: 3, requestBytes: wire.sampling?.maxTokens === 128 ? 1032 : 1015 }
+    }
+    await s.requestCompaction({ actor, admissionId: 'bounds' })
+    const op = s.op()!
+    if (op.phase.kind !== 'compaction') throw Error('expected compaction')
+    await s.transition(
+      [],
+      withPhase(op, {
+        ...op.phase,
+        reason: 'threshold',
+        resumeAfter: { kind: 'inference', gen: { status: 'ready', attempt: 0 } },
+      }),
+    )
+    await s.runCompaction()
+    const captured = [...projected]
+    expect(captured.length).toBeGreaterThan(0)
+    const outcome = await s.run({ until: 'turn-end', signal })
+    if (limit === 1024) expect(JSON.stringify(outcome)).toContain('E_BUDGET')
+    else expect(outcome.reason).toBe('completed')
+    expect(requests.some((w) => w.kind === 'summary')).toBe(false)
+    if (limit === 1032) {
+      expect(requests.at(-1)!.sampling?.maxTokens).toBe(128)
+      expect(captured).toContain(requests.at(-1)!.derivedHash)
+    } else expect(requests).toHaveLength(1)
   },
 )
 

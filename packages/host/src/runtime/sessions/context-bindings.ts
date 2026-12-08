@@ -254,12 +254,13 @@ export function workerHistoryContext(
       let projection: ReturnType<typeof createSpillProjection> | undefined
       return {
         ...history,
-        bindHistoryTool(log, lane, name, signal) {
-          if (log.key !== bound.sessionKey || signal.aborted) return {}
+        bindHistoryTool(log, lane, name, invocation) {
+          if (log.key !== bound.sessionKey || invocation.aborted) return {}
           const binding = { ...history, log, lane }
           if (name !== 'session_ref_read')
             return {
-              async authorizeHistory() {
+              async authorizeHistory(call) {
+                const signal = call ? AbortSignal.any([invocation, call]) : invocation
                 signal.throwIfAborted()
                 const view = await resolveContextHistoryView(binding, bound.canonicalRoot, 'search', signal)
                 signal.throwIfAborted()
@@ -278,16 +279,21 @@ export function workerHistoryContext(
             )
           }
           const reader = pages.bind(binding)
-          const read = async (get: () => ReturnType<typeof reader.first>) => {
+          const read = async (
+            call: AbortSignal | undefined,
+            get: (signal: AbortSignal) => ReturnType<typeof reader.first>,
+          ) => {
+            const signal = call ? AbortSignal.any([invocation, call]) : invocation
             signal.throwIfAborted()
-            const reply = await get()
+            const reply = await get(signal)
             signal.throwIfAborted()
             return reply
           }
           return {
             refReader: {
-              first: (...args) => read(() => reader.first(...args)),
-              next: (...args) => read(() => reader.next(...args)),
+              first: (ref, mode, bytes, call) =>
+                read(call, (signal) => reader.first(ref, mode, bytes, signal)),
+              next: (cursor, bytes, call) => read(call, (signal) => reader.next(cursor, bytes, signal)),
             },
           }
         },

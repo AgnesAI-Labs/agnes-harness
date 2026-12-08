@@ -33,10 +33,10 @@ function historyCapabilities(
   refReader: ToolContext['refReader'],
   authorizeHistory: ToolContext['authorizeHistory'],
 ): Pick<ToolContext, 'refReader' | 'authorizeHistory'> {
-  const signal = context.signal
-  async function live<T>(operation: () => Promise<T>): Promise<T> {
+  const combined = (call?: AbortSignal) => (call ? AbortSignal.any([context.signal, call]) : context.signal)
+  async function live<T>(signal: AbortSignal, operation: (signal: AbortSignal) => Promise<T>): Promise<T> {
     signal.throwIfAborted()
-    const result = await operation()
+    const result = await operation(signal)
     signal.throwIfAborted()
     return result
   }
@@ -44,15 +44,18 @@ function historyCapabilities(
     ...(refReader
       ? {
           refReader: {
-            first: (...args) => live(() => refReader.first(...args)),
-            next: (...args) => live(() => refReader.next(...args)),
+            first: (ref, mode, bytes, call) =>
+              live(combined(call), (signal) => refReader.first(ref, mode, bytes, signal)),
+            next: (cursor, bytes, call) =>
+              live(combined(call), (signal) => refReader.next(cursor, bytes, signal)),
           },
         }
       : {}),
     ...(authorizeHistory
       ? {
-          async authorizeHistory() {
-            const v = await live(authorizeHistory)
+          async authorizeHistory(call) {
+            const signal = combined(call)
+            const v = await live(signal, authorizeHistory)
             const { session, incarnation, lane, cut, workspace, principal, authEpoch, digest, purpose } = v
             return {
               session,
@@ -69,7 +72,7 @@ function historyCapabilities(
               authorizeEvent: (...args) => !signal.aborted && v.authorizeEvent(...args),
               verifyDelivery: async () => !signal.aborted && (await v.verifyDelivery()) && !signal.aborted,
               projectAuthorized: (project) =>
-                live(() =>
+                live(signal, () =>
                   v.projectAuthorized((event) => {
                     signal.throwIfAborted()
                     return project(event)

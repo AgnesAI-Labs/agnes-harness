@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { DatabaseSync, StatementSync } from 'node:sqlite'
 import { defaultIds, SessionLogImpl, sha256Hex } from '@agnes/core'
 import { createContextAppendAuthority } from '@agnes/core-ledger'
+import * as physicalHistory from '@agnes/host-infrastructure/adapters/storage-sqlite'
 import { createSqliteStorage } from '@agnes/host-infrastructure/adapters/storage-sqlite'
 import { expect, it, vi } from 'vitest'
 import { ev } from '../../host/test/adapters/events.js'
@@ -120,6 +121,52 @@ it('distinguishes object absence from database faults, validates empty endpoints
         reserve,
         { ...expected, issuance: log.contextRef('main', ref)!.issuance },
       )
+    }
+    const cold = createSpillProjection(dir, storage, { refreshPages: true })
+    const cancel = new AbortController()
+    let pages = 0
+    let transaction: DatabaseSync | undefined
+    const originalReader = physicalHistory.sqliteHistoryRows
+    const reader = vi.spyOn(physicalHistory, 'sqliteHistoryRows').mockImplementation((db) => {
+      transaction = db
+      const actual = originalReader(db)
+      return {
+        ...actual,
+        prefixStorage(...args) {
+          const prefix = actual.prefixStorage(...args)
+          return Object.create(prefix, {
+            scanIntegrity: {
+              value: async (key: string, q: Parameters<typeof prefix.scanIntegrity>[1]) => {
+                const rows = await prefix.scanIntegrity(key, { ...q, limit: 1 })
+                if (++pages === 2) cancel.abort()
+                return rows
+              },
+            },
+          })
+        },
+      }
+    })
+    try {
+      const entry = log.contextRef('main', 'r1.1.1')!
+      expect(
+        await cold.readPage(
+          key,
+          'main',
+          entry.ref,
+          entry.version,
+          0,
+          5,
+          () => true,
+          () => true,
+          { ...expected, issuance: entry.issuance },
+          cancel.signal,
+        ),
+      ).toEqual({ code: 'UNAVAILABLE' })
+      expect(pages).toBe(2)
+      expect(transaction?.isOpen).toBe(false)
+    } finally {
+      reader.mockRestore()
+      cold.close()
     }
     expect(await read(1)).toMatchObject({ text: '', end: 0 })
     expect(await read(2)).toEqual({ code: 'VERSION_MISMATCH' })

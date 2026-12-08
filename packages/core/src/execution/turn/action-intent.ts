@@ -76,14 +76,29 @@ function outsideReply(clause: string) {
   return !!target && !/^(?:(?:this|your|the current)\s+)?(?:reply|response)$/iu.test(target)
 }
 
+const chineseWords = new Intl.Segmenter('zh', { granularity: 'word' })
+const chineseConnectors = new Set(['并', '并且', '然后', '之后', '后'])
+
+function separateChineseClauses(text: string) {
+  if (!/[并后]/u.test(text)) return text
+  return Array.from(chineseWords.segment(text), ({ segment, index }) => {
+    // ICU also reads 并发 as one word in 查看目录并发邮件. After an object, keep
+    // the possible second instruction; after a read verb it can name the subject.
+    if (
+      (segment === '并发' || segment === '并行') &&
+      !/(?:查看|列出|解释|总结|的|高|和|与|及|或)\s*$/u.test(text.slice(0, index))
+    )
+      return '\n' + segment.slice(1)
+    return chineseConnectors.has(segment) ? '\n' : segment
+  }).join('')
+}
+
 // Only positively identified conversational clauses release free-form model output. Unknown
 // instructions remain unresolved even when the registry is empty. Quoted text is data.
 export function explicitReadOnly(text: string): boolean {
   const clean = text.trim().replace(/"[^"\n]*"|“[^”\n]*”|`[^`\n]*`/gu, '"literal"')
-  const clauses = clean
-    .split(
-      /(?:[.!?]+(?:\s+|$)|[,;。！？，；]+|并且|并|然后|接着|同时|再|\n+|\b(?:and then|then|and please)\b)/iu,
-    )
+  const clauses = separateChineseClauses(clean)
+    .split(/(?:[.!?]+(?:\s+|$)|[,;。！？，；、]+|接着|同时|再|\n+|\b(?:and then|then|and please)\b)/iu)
     .filter((c) => c.trim())
   return (
     clauses.length > 0 &&
@@ -114,7 +129,9 @@ export function explicitReadOnly(text: string): boolean {
         (/^(?:read|list|show|explain|summari[sz]e|inspect|describe|quote|repeat)\b/iu.test(subject) &&
           !outsideReply(subject)) ||
         (/^(?:查看|列出|解释|总结|请问|什么|为什么|如何|是否)/u.test(subject) &&
-          !/(?:给|发往|发送至|发送到|写入|保存到|上传至)/u.test(subject)) ||
+          !/(?:(?:发(?:送)?|转(?:发|交)?|递(?:交)?|寄(?:送)?|交|写|分享|提交)给|发往|发送至|发送到|写入|保存到|上传至)/u.test(
+            subject,
+          )) ||
         /^(?:copy) (?:"literal"|this (?:text|sentence|paragraph)) (?:in|into|to) (?:this|your|the current) (?:reply|response)$/iu.test(
           subject,
         )

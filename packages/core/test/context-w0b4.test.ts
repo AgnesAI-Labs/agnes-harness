@@ -79,6 +79,7 @@ async function countedSession(
     async *infer(wire, options) {
       const check = await options.beforePhysicalSend!({
         attemptId: 'offline',
+        pricing: provider.catalogPricing!(wire.route, wire.model)!,
         route: wire.route,
         model: wire.model,
         sentHash: wire.derivedHash,

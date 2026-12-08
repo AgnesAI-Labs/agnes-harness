@@ -445,7 +445,7 @@ export function createProvider(opts: {
   secrets: (ref: string) => string
   clock: () => number
   parserVersion?: string
-  pricing?: { creditsPerUsd: number }
+  pricing?: { creditsPerUsd: number | undefined }
   log?: { warn: (message: string) => void }
   /**
    * Explicit API-key routes which may be configured after startup.  Every other unresolved
@@ -499,7 +499,10 @@ export function createProvider(opts: {
     models: () => registry.models(),
     catalogPricing(route, model) {
       const record = registry.models().find((r) => r.route === route && r.id === model)
-      return record && catalogPricing(record, deps.creditsPerUsd)
+      const factor = opts.pricing?.creditsPerUsd
+      return record && typeof factor === 'number' && Number.isFinite(factor) && factor > 0
+        ? catalogPricing(record, factor)
+        : undefined
     },
     localBounds(req) {
       const selected = resolveSelection(registry, req.slot, req.route, req.model)

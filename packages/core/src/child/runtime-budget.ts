@@ -6,6 +6,7 @@ import {
 import { hasChildControl, hasDurableReservations } from '@agnes/core-child-control/child/store'
 import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
 import { CoreError, type Seq } from '@agnes/core-common/types'
+import type { CatalogPricing } from '@agnes/protocol'
 import {
   prepareTakeoverHold,
   recoverTakeoverHold,
@@ -19,6 +20,7 @@ import type { SessionImpl, TurnEndReason } from '../step/session.js'
 export type TreePermit = {
   permitId: string
   requestHash: string
+  quote?: { pricing: CatalogPricing; microCredits: bigint; inputTokens: number }
   maxTokens?: number
   rootTaskId?: string
   writerGeneration?: number
@@ -35,6 +37,7 @@ export type TreeRootOptions = {
   rootCredits?: number
   maxOutputTokens?: number
   inheritedPath?: { rootTaskId: string; scopeIds: readonly string[] }
+  syncSummary?: true
   backgroundSummary?: true
   takeover?: Pick<TakeoverHold, 'trigger' | 'target' | 'upper'>
 }
@@ -86,8 +89,13 @@ const explicitTreeReservations = new WeakMap<TreeReservationHandle, ExplicitRese
 const explicitReservationIdentities = new WeakMap<object, Map<string, ExplicitReservationIdentity>>()
 
 /** Quote the same deployment credits the provider binds to the original physical attempt. */
-export function summaryQuote(s: SessionImpl, target: TreeBudgetTarget, input: number, output: number) {
-  const pricing = s.d.provider.catalogPricing?.(target.route, target.model)
+export function summaryQuote(
+  s: SessionImpl,
+  target: TreeBudgetTarget,
+  input: number,
+  output: number,
+  pricing = s.d.provider.catalogPricing?.(target.route, target.model),
+) {
   if (
     !pricing ||
     pricing.unit !== 'USD/1M tokens' ||
@@ -288,10 +296,13 @@ async function reserveTreeBudgetPermit(
     recModel = catalogue.find((item) => item.route === target.route && item.id === target.model)
   }
   const complete = !!recModel && Number.isSafeInteger(recModel.maxTokens) && recModel.maxTokens > 0
+  const price = s.d.provider.catalogPricing?.(target.route, target.model)
+  const pricing = price && structuredClone(price)
   let upper: number
   try {
-    if (!complete || !recModel) throw new CoreError('E_BUDGET', 'tree reservation requires a bounded model')
-    upper = summaryQuote(s, target, inputTokens, opts.maxOutputTokens ?? recModel.maxTokens)
+    if (!complete || !recModel || !pricing)
+      throw new CoreError('E_BUDGET', 'tree reservation requires a bounded model')
+    upper = summaryQuote(s, target, inputTokens, opts.maxOutputTokens ?? recModel.maxTokens, pricing)
   } catch (error) {
     if (!(error instanceof CoreError) || error.code !== 'E_BUDGET') throw error
     if (endTurnOnBlocked) await s.endTurn('budget')
@@ -302,7 +313,7 @@ async function reserveTreeBudgetPermit(
     complete && recModel
       ? `${recModel.route}/${recModel.id}/${recModel.maxTokens}/${recModel.cost.input}/${recModel.cost.output}`
       : `${target.route}/${target.model}/unlisted`
-  const effectId = identity?.effectId ?? `preflight:${s.key}:${s.lastSeq}:${hold}`
+  const effectId = identity?.effectId ?? `preflight:${s.d.ids.effectId()}`
   const boundRequestHash = identity?.requestHash ?? requestHash
   const writerGeneration = (await storage.writerGeneration?.(rootTaskId)) ?? 1
   const request = {
@@ -313,7 +324,7 @@ async function reserveTreeBudgetPermit(
     requestHash: boundRequestHash,
     writerGeneration,
   }
-  if (opts.backgroundSummary)
+  if (opts.backgroundSummary || opts.syncSummary)
     await s.d.log.append([
       s.ev(
         'x/core/side-reservation',
@@ -362,6 +373,7 @@ async function reserveTreeBudgetPermit(
       requestHash: boundRequestHash,
       rootTaskId,
       writerGeneration,
+      ...(!identity ? { quote: { pricing, microCredits: request.qMicro, inputTokens } } : {}),
       ...(complete && recModel ? { maxTokens: recModel.maxTokens } : {}),
     },
   }
@@ -372,11 +384,12 @@ export async function reserveTreeBudget(
   projectedCredits: number,
   target: TreeBudgetTarget,
   inputTokens = 0,
+  owner: object = s.loopScope,
 ): Promise<'ok' | { reason: TurnEndReason }> {
   const reserved = await reserveTreeBudgetPermit(s, projectedCredits, target, undefined, true, inputTokens)
   if (reserved === 'unreserved') return 'ok'
   if ('reason' in reserved) return reserved
-  setTreePermit(s, reserved.permit)
+  lastTreePermit.set(owner, reserved.permit)
   return 'ok'
 }
 
@@ -769,8 +782,17 @@ export async function takeoverTreeReservationWriter(
   return next
 }
 
-export function treePermitOf(s: SessionImpl): TreePermit | undefined {
-  return lastTreePermit.get(s.loopScope)
+export function treePermitOf(s: SessionImpl, owner: object = s.loopScope): TreePermit | undefined {
+  return lastTreePermit.get(owner)
+}
+
+/** Once admission finishes, the physical request owns its permit across intervening awaits. */
+export function bindPrimaryPermit(owner: object, wire: object) {
+  const permit = lastTreePermit.get(owner)
+  if (permit && wire !== owner) {
+    lastTreePermit.delete(owner)
+    lastTreePermit.set(wire, permit)
+  }
 }
 
 export function clearTreePermit(s: SessionImpl): void {
@@ -778,8 +800,8 @@ export function clearTreePermit(s: SessionImpl): void {
 }
 
 /** Release a reservation when the request is refused before any provider effect can start. */
-export async function releaseTreeReservation(s: SessionImpl): Promise<void> {
-  const permit = lastTreePermit.get(s.loopScope)
+export async function releaseTreeReservation(s: SessionImpl, owner: object = s.loopScope): Promise<void> {
+  const permit = lastTreePermit.get(owner)
   if (!permit) return
   try {
     const storage = s.d.log.storage
@@ -790,20 +812,29 @@ export async function releaseTreeReservation(s: SessionImpl): Promise<void> {
           : { permitId: permit.permitId, writerGeneration: permit.writerGeneration },
       )
   } finally {
-    lastTreePermit.delete(s.loopScope)
+    lastTreePermit.delete(owner)
   }
 }
 
 /** Transfer a primary hold to a deferred receipt before a public iterator releases its scope. */
 export function takeTreeSpend(
   s: SessionImpl,
+  dispatched?: () => boolean,
+  owner: object = s.loopScope,
 ): ((credits: number | undefined, seq: Seq) => Promise<void>) | undefined {
   const storage = s.d.log.storage
   if (!hasChildControl(storage)) return undefined
-  const permit = lastTreePermit.get(s.loopScope)
+  const permit = lastTreePermit.get(owner)
   if (!permit) return undefined
-  lastTreePermit.delete(s.loopScope)
+  lastTreePermit.delete(owner)
   return async (credits, originSeq) => {
+    if (dispatched && !dispatched()) {
+      await storage.releaseReservation({
+        permitId: permit.permitId,
+        writerGeneration: permit.writerGeneration!,
+      })
+      return
+    }
     await storage.settleOrigin({
       permitId: permit.permitId,
       ...(permit.writerGeneration === undefined ? {} : { writerGeneration: permit.writerGeneration }),

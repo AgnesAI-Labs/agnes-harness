@@ -3,7 +3,7 @@ import { callTiming } from './call-timing.js'
 import { clipUtf16 } from './clip.js'
 import { SideCallDisplay } from './side-call-display.js'
 import { createTraceState, hydrateTraceState, type TraceFoldState, traceFold } from './trace.js'
-import { recordCostRow } from './usage.js'
+import { adjustUsageTokens, recordCostRow } from './usage.js'
 
 type TurnEndReason = NonNullable<UITurn['reason']>
 
@@ -40,8 +40,8 @@ class UsageSum {
   private hasCredits = false
   private hasBilling = false
   private originals = 0
-  private creditsComplete = true
-  private billingComplete = true
+  private missingCredits = 0
+  private missingBilling = 0
   private creditsGateway = true
   private billingGateway = true
   private subscription = true
@@ -49,6 +49,18 @@ class UsageSum {
 
   add(call: UITurnCall): void {
     if (call.adjustment) {
+      adjustUsageTokens(this.totals, call.adjustment)
+      if (call.adjustment.fillsCredits) {
+        this.hasCredits = true
+        this.missingCredits--
+        this.creditsGateway &&= call.creditSource === 'gateway'
+      }
+      if (call.adjustment.fillsBilling) {
+        this.hasBilling = true
+        this.missingBilling--
+        this.billingGateway &&= call.billing?.source === 'gateway'
+        this.subscription &&= call.billing?.subscription === true
+      }
       this.credits += call.adjustment.delta
       this.usdMicros += call.adjustment.usdMicrosDelta ?? 0
       return
@@ -67,20 +79,20 @@ class UsageSum {
       this.hasCredits = true
       this.credits += call.credits
       this.creditsGateway &&= call.creditSource === 'gateway'
-    } else this.creditsComplete = false
+    } else this.missingCredits++
     if (call.billing) {
       this.hasBilling = true
       this.usdMicros += call.billing.usdMicros
       this.billingGateway &&= call.billing.source === 'gateway'
       this.subscription &&= call.billing.subscription
-    } else this.billingComplete = false
+    } else this.missingBilling++
   }
 
   view(calls: UITurnCall[]): UITurnUsage {
     // Every completeness flag needs at least one call that is not an adjustment to stand on.
     const any = this.originals > 0
-    const creditsComplete = any && this.creditsComplete
-    const billingComplete = any && this.billingComplete
+    const creditsComplete = any && this.missingCredits === 0
+    const billingComplete = any && this.missingBilling === 0
     return {
       totals: { ...this.totals },
       ...(this.hasCredits

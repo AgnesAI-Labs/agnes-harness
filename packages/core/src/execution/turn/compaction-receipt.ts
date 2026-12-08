@@ -39,23 +39,35 @@ export async function recordSummaryUsage(
   signal: AbortSignal,
   failure?: SummaryFailure,
 ) {
-  const tokens = usage?.tokens ?? {
-    input: 0,
-    output: estimateTokens(text),
-    cacheRead: 0,
-    cacheWrite: 0,
-  }
   const raw = evidence?.associated()
+  const observed =
+    raw && raw.inputTotal !== null && raw.output !== null
+      ? {
+          ...raw,
+          inputTotal: raw.inputTotal,
+          output: raw.output,
+          bucketSource: 'transport' as const,
+        }
+      : undefined
+  const pricing = evidence?.attemptPricing
+  const usd = pricing && observed ? priceObserved({ ...pricing, creditsPerUsd: 1 }, observed) : NaN
+  const billing =
+    usage?.billing?.source !== 'gateway' && Number.isSafeInteger(usd) && usd >= 0
+      ? { usdMicros: usd, source: 'estimated' as const, subscription: false }
+      : usage?.billing
+  const tokens = observed?.buckets
+    ? { ...usage?.tokens, ...observed.buckets }
+    : (usage?.tokens ?? {
+        input: 0,
+        output: estimateTokens(text),
+        cacheRead: 0,
+        cacheWrite: 0,
+      })
   const measured =
     usage?.creditSource === 'gateway' && usage.credits !== undefined
       ? Math.round(usage.credits * 1e6)
-      : raw && raw.inputTotal !== null && raw.output !== null
-        ? priceObserved(evidence?.attemptPricing, {
-            ...raw,
-            inputTotal: raw.inputTotal,
-            output: raw.output,
-            bucketSource: 'transport',
-          })
+      : observed
+        ? priceObserved(pricing, observed)
         : NaN
   const micro = Number.isSafeInteger(measured) && measured >= 0 ? measured : undefined
   const credits = micro !== undefined ? micro / 1e6 : usage?.credits
@@ -66,7 +78,7 @@ export async function recordSummaryUsage(
     tokens,
     creditSource: usage?.creditSource ?? 'estimated',
     ...(credits === undefined ? {} : { credits }),
-    ...(usage?.billing ? { billing: usage.billing } : {}),
+    ...(billing ? { billing } : {}),
     ...(signal.aborted ? { interrupted: true } : {}),
   }
   const recorded = await s.d.runtime.billingRecord({
@@ -98,6 +110,6 @@ export async function recordSummaryUsage(
     tokens,
     ...(credits !== undefined ? { credits } : {}),
     creditSource: usage?.creditSource ?? 'estimated',
-    ...(usage?.billing ? { billing: usage.billing } : {}),
+    ...(billing ? { billing } : {}),
   }
 }

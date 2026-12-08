@@ -104,7 +104,15 @@ export type CostLedger = {
   model: string
   timing?: Record<string, number | string>
   interrupted?: boolean
-  adjustment?: { of: Seq; delta: number; usdMicrosDelta?: number; reason: string }
+  adjustment?: {
+    of: Seq
+    delta: number
+    usdMicrosDelta?: number
+    tokensDelta?: Pick<TokenCounts, 'input' | 'output' | 'cacheRead' | 'cacheWrite'>
+    fillsCredits?: true
+    fillsBilling?: true
+    reason: string
+  }
   billing?: Billing
   /** Route the call went to, when the row is for a side call. */
   route?: string

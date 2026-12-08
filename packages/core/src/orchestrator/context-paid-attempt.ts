@@ -231,6 +231,7 @@ export class SummaryEvidence {
     if (release) this.releases.push(release)
     this.attempts.push(structuredClone(attempt))
   }
+  private delivered?: Terminal
   private collect = (evidence: Terminal) => {
     const prior = this.terminal[0]
     if (this.terminal.some((raw) => canonicalJson(raw) === canonicalJson(evidence))) return
@@ -241,7 +242,9 @@ export class SummaryEvidence {
       prior.attemptId === evidence.attemptId &&
       prior.provider === evidence.provider &&
       prior.account === evidence.account &&
-      canonicalJson(prior.finishReasons) === canonicalJson(evidence.finishReasons) &&
+      (!prior.finishReasons.length ||
+        !evidence.finishReasons.length ||
+        canonicalJson(prior.finishReasons) === canonicalJson(evidence.finishReasons)) &&
       (prior.inputTotal === null ||
         evidence.inputTotal === null ||
         prior.inputTotal === evidence.inputTotal) &&
@@ -253,6 +256,7 @@ export class SummaryEvidence {
       const buckets = evidence.buckets ?? prior.buckets
       this.terminal[0] = structuredClone({
         ...evidence,
+        finishReasons: evidence.finishReasons.length ? evidence.finishReasons : prior.finishReasons,
         inputTotal: evidence.inputTotal ?? prior.inputTotal,
         output: evidence.output ?? prior.output,
         ...(buckets ? { buckets } : {}),
@@ -260,7 +264,13 @@ export class SummaryEvidence {
     } else this.terminal.push(structuredClone(evidence))
     this.onTerminal?.(this)
   }
-  readonly observed = Object.assign(this.collect, { observeLateUsage: this.collect })
+  readonly observed = Object.assign(
+    (evidence: Terminal) => {
+      this.delivered = structuredClone(evidence)
+      this.collect(evidence)
+    },
+    { observeLateUsage: this.collect },
+  )
   get attemptPricing() {
     return this.attempts.length === 1 ? this.attempts[0]?.pricing : undefined
   }
@@ -280,8 +290,9 @@ export class SummaryEvidence {
     failed: boolean,
     done: readonly string[],
   ) {
-    const raw = this.associated()
-    if (!raw || !completeUsage(raw) || done.length !== 1 || done[0] !== 'stop') return false
+    const raw = this.delivered
+    if (!this.associated() || !raw || !completeUsage(raw) || done.length !== 1 || done[0] !== 'stop')
+      return false
     return isAcceptableSummaryTerminal({
       finishReasons: raw.finishReasons,
       text,

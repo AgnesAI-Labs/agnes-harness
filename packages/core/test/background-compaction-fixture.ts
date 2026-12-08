@@ -205,6 +205,7 @@ type FixtureOptions = {
   tool?: boolean
   seed?: number
   holdDrain?: boolean
+  beforeReply?: (options: Parameters<Provider['infer']>[1], attemptId: string) => void
   lateTerminal?: (options: Parameters<Provider['infer']>[1], attemptId: string) => void
   beforeSideFetch?: (model: ModelRecord) => void
 }
@@ -308,6 +309,7 @@ function fixtureTransport(opts: FixtureOptions) {
       wires.push(wire)
       yield sentFor(wire)
       if (side) {
+        opts.beforeReply?.(options, attemptId)
         started.release()
         await reply.promise
         if (opts.lateTerminal) opts.lateTerminal(options, attemptId)

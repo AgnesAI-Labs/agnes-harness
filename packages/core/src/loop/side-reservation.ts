@@ -16,13 +16,13 @@ export async function releaseUnsentSideReservation(s: SessionImpl, row: Event, g
   if (
     d.incarnation !== s.d.log.contextIdentity?.incarnation ||
     d.writerEpoch === s.contextWriter.writerEpoch ||
-    !d.effectId.startsWith('side:') ||
+    (!d.effectId.startsWith('side:') &&
+      !groups.get(d.effectId)?.some((r) => r.type === 'x/core/compaction-intent' && r.seq < row.seq)) ||
     groups.get(d.effectId)?.some((r) => r.type === 'x/core/compaction-attempt')
   )
     return
   const store = s.d.log.storage
-  if (!hasDurableReservations(store))
-    throw new CoreError('E_BUDGET', 'background reservation store unavailable')
+  if (!hasDurableReservations(store)) throw new CoreError('E_BUDGET', 'summary reservation store unavailable')
   const record = await store.lookupReservationByIdentity(d.rootTaskId, d.effectId, d.requestHash)
   if (
     record?.status === 'held' &&

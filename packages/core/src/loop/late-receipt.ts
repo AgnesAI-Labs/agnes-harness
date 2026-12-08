@@ -2,19 +2,18 @@ import { chargeToMicrocredits } from '@agnes/core-child-control/child/credits'
 import { hasDurableReservations } from '@agnes/core-child-control/child/store'
 import type { CompactionTicket, MissReason } from '@agnes/core-common/context-pipeline'
 import { isDiscardReason, parseTicketId, ticketId } from '@agnes/core-common/context-pipeline'
-import { sha256Hex } from '@agnes/core-common/request/hash'
 import type { EventInput } from '@agnes/core-common/types'
 import { CoreError, type Event } from '@agnes/core-common/types'
 import { scanPages } from '@agnes/core-ledger/log/scan-pages'
-import { recordCostRow } from '@agnes/core-ledger/project/usage'
 import type { CostLedger } from '@agnes/extension-api/seams'
-import type { CatalogPricing, TokenCounts } from '@agnes/protocol'
-import { measuredBuckets, priceObserved, type RawUsage } from '../child/summary-pricing.js'
+import type { TokenCounts } from '@agnes/protocol'
+import { measuredBuckets, type RawUsage } from '../child/summary-pricing.js'
 import { excludedAttempts, NOT_SENT } from '../orchestrator/context-paid-attempt.js'
 import type { SessionImpl } from '../step/session.js'
 import type { TicketDisposition } from './background-compaction-policy.js'
 import { namespacedInvocationId } from './scoped-side-call.js'
 import { releaseUnsentSideReservation } from './side-reservation.js'
+import { accounted, costRows, type PaidRow, receiptCost } from './summary-receipt-reconcile.js'
 
 export async function claimedCompaction(s: SessionImpl, trigger: number, fromSeq = trigger) {
   for await (const rows of scanPages((q) => s.scan(q), {
@@ -52,33 +51,6 @@ async function paidRows(
       if (row.origin === 'system' && row.trust === 'trusted' && (!select || select(row))) rows.push(row)
   }
   return rows
-}
-
-function costRows(rows: Event[]) {
-  const seen = new Map<string, number>()
-  return rows.filter((row) => {
-    if (row.type !== 'cost/ledger') return false
-    return recordCostRow(row.data as CostLedger, row.seq, seen) !== undefined
-  })
-}
-
-type PaidRow = { effectId: string; attemptId: string; logicalId: string; ordinal: number }
-
-function accounted(row: Pick<Event, 'type' | 'data'>, attempt: PaidRow) {
-  const d = row.data as Partial<PaidRow> & {
-    provider?: string
-    account?: string
-    inputTotal?: number
-    output?: number
-  }
-  return (
-    row.type === USAGE &&
-    d.effectId === attempt.effectId &&
-    d.attemptId === attempt.attemptId &&
-    !!d.provider &&
-    !!d.account &&
-    [d.inputTotal, d.output].every((n) => Number.isSafeInteger(n) && n! >= 0)
-  )
 }
 
 /** The fourth possibly-sent attempt belongs to foreground recovery. A concurrent reservation
@@ -468,6 +440,7 @@ async function recoverAtCut(s: SessionImpl, rows: Event[], cut: number, groups: 
       prior?.reason === reason &&
       credits !== null &&
       prior.credits === credits &&
+      !bill.correction &&
       bill.charged !== null &&
       Math.abs(bill.charged - credits) <= 1e-12
     const tree = receiptTree(attempts)
@@ -562,43 +535,6 @@ async function boundTreeReceipt(s: SessionImpl, effectId: string, tree: ReceiptT
   )
     throw new CoreError('E_RELATION', 'unbound summary tree receipt')
   return { store, permit }
-}
-
-function receiptCost(rows: Event[], extra: EventInput[], attempts: Event[], effectId: string) {
-  const excluded = excludedAttempts(rows)
-  const possible = attempts.filter((r) => !excluded.has(r.seq))
-  const costs = costRows(rows)
-  const original = costs.find(
-    (r) => (r.data as CostLedger).effectId === effectId && !(r.data as CostLedger).adjustment,
-  )
-  const cost = original?.data as CostLedger | undefined
-  const adjustments = costs.filter((r) => original && (r.data as CostLedger).adjustment?.of === original.seq)
-  const charged =
-    cost?.credits === undefined
-      ? null
-      : adjustments.reduce((v, r) => v + (r.data as CostLedger).adjustment!.delta, cost.credits)
-  let microCredits: number | null = possible.length ? null : 0
-  const usage = possible.map(
-    (r) =>
-      extra.findLast((u) => accounted(u, r.data as PaidRow)) ??
-      rows.findLast((u) => u.seq > r.seq && accounted(u, r.data as PaidRow)),
-  )
-  if (possible.length && cost) {
-    if (
-      cost.creditSource === 'gateway' ||
-      adjustments.some((r) => (r.data as CostLedger).creditSource === 'gateway')
-    )
-      microCredits = charged === null ? null : Math.round(charged * 1e6)
-    else if (usage.every(Boolean)) {
-      let total = 0
-      for (const [i, row] of possible.entries()) {
-        total += priceObserved((row.data as { pricing?: CatalogPricing }).pricing, usage[i]!.data as RawUsage)
-      }
-      if (Number.isSafeInteger(total) && total >= 0) microCredits = total
-    }
-  }
-  if (microCredits !== null && (!Number.isSafeInteger(microCredits) || microCredits < 0)) microCredits = null
-  return { original, cost, charged, microCredits, credits: microCredits === null ? null : microCredits / 1e6 }
 }
 
 /** May run after the source turn ended. The raw terminal can arrive after logical revocation.
@@ -706,44 +642,14 @@ export async function reconcileCompactionReceipt(
       if (seg.attemptIds.some((id) => !ids.includes(id)))
         throw new CoreError('E_RELATION', 'unbound summary attempt')
       const extra = supplementalUsage(rows, attempts, raw)
-      const { original, cost, charged, credits, microCredits } = receiptCost(
+      const { original, cost, correction, credits, microCredits } = receiptCost(
         rows,
         extra,
         attempts,
         seg.effectId,
       )
-      if (
-        !usageOnly &&
-        original &&
-        cost &&
-        credits !== null &&
-        charged !== null &&
-        Math.abs(credits - charged) > 1e-12
-      )
-        extra.push(
-          s.ev('cost/ledger', {
-            ...cost,
-            effectId:
-              'summary-adjust-' +
-              sha256Hex(
-                JSON.stringify([
-                  seg.effectId,
-                  original.seq,
-                  charged,
-                  credits,
-                  rows.findLast(
-                    (r) => r.type === 'cost/ledger' && (r.data as CostLedger).adjustment?.of === original.seq,
-                  )?.seq ?? 0,
-                ]),
-              ),
-            credits,
-            adjustment: {
-              of: original.seq,
-              delta: credits - charged,
-              reason: 'Reconciled physical summary usage',
-            },
-          }),
-        )
+      let originSeq = original?.seq
+      const correctionIndex = !usageOnly && correction ? extra.push(s.ev('cost/ledger', correction)) - 1 : -1
       const recorded = rows.findLast(
         (r) => r.type === DISPOSITION && (r.data as PaidRow).effectId === seg.effectId,
       )?.data as { reason?: string; credits?: number | null } | undefined
@@ -765,13 +671,14 @@ export async function reconcileCompactionReceipt(
               reason,
               miss,
               credits,
-              creditSource: credits === null ? 'unknown' : (cost?.creditSource ?? 'unknown'),
+              creditSource:
+                credits === null ? 'unknown' : (cost?.creditSource ?? correction?.creditSource ?? 'unknown'),
             },
             { ignorable: true, sourceEventSeqs },
           ),
         )
-      if (extra.length)
-        await s.d.log.append(extra, {
+      if (extra.length) {
+        const committed = await s.d.log.append(extra, {
           commitCheck: () => {
             if (
               stale ||
@@ -780,7 +687,9 @@ export async function reconcileCompactionReceipt(
               throw moved
           },
         })
-      if (!usageOnly && original && microCredits !== null) {
+        if (!originSeq && correctionIndex >= 0) originSeq = committed.seqs[correctionIndex]
+      }
+      if (!usageOnly && originSeq && microCredits !== null) {
         const tree = receiptTree(attempts)
         if (tree) {
           const { store } = await boundTreeReceipt(s, seg.effectId, tree)
@@ -788,18 +697,20 @@ export async function reconcileCompactionReceipt(
             permitId: tree.permitId,
             writerGeneration: tree.writerGeneration,
             originSessionKey: s.key,
-            originCostSeq: original.seq,
+            originCostSeq: originSeq,
             actualMicro: chargeToMicrocredits({ microCredits }),
             complete: true,
             creditSource: cost?.creditSource ?? 'estimated',
           })
+          if ((await store.peekReservation(tree.permitId))?.status !== 'settled')
+            throw new CoreError('E_BUDGET', 'summary reservation has not durably settled')
         }
       }
       for (const row of raw) {
         const d = row.data as PaidRow
         if (
           !usageOnly &&
-          original &&
+          originSeq &&
           credits !== null &&
           ids.includes(d.attemptId) &&
           [...rows, ...extra].some((r) => accounted(r, d))

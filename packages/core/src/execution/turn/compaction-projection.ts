@@ -5,6 +5,7 @@ import { CoreError } from '@agnes/core-common/types'
 import type { SurfaceNode } from '@agnes/core-ledger/project/surface'
 import type { RequestBody } from '@agnes/protocol'
 import type { ContextSummaryData } from '@agnes/protocol/gen/context-pipeline'
+import { treeBudgetApplies } from '../../child/runtime-budget.js'
 import { planDisclosure } from '../../request/assembly-snapshot.js'
 import { attachmentSurface } from '../../request/attachment-surface.js'
 import { bindWire } from '../../request/context-send.js'
@@ -12,6 +13,7 @@ import {
   type DeriveInput,
   deriveRequest,
   HOOK_CONTEXT_PREFIX,
+  remintRequestWithMaxTokens,
   SKILL_LOADED_PREFIX,
   TURN_TIME_PREFIX,
 } from '../../request/derive.js'
@@ -21,7 +23,6 @@ import { promptLanguage } from '../../request/note-language.js'
 import { projectionStamp, projectionSurfaceStamp } from '../../request/projected-primary.js'
 import { structuredBlocks } from '../../request/structured-history.js'
 import { toProviderRequest } from '../../request/to-provider.js'
-import { applyBeforeRequestPatches } from '../../request/transforms.js'
 import {
   attemptProviderCount,
   calibrationFingerprint,
@@ -276,7 +277,10 @@ export async function freezePrimary(
     routeStamp,
     experience,
     hydrated: new Map(surface.map((n) => [n.seq, n])),
-    output: primaryOutputLimit(s.preset.model.maxTokens, inlineImageModel),
+    output: primaryOutputLimit(
+      s.preset.model.maxTokens ?? ((await treeBudgetApplies(s)) ? inlineImageModel?.maxTokens : undefined),
+      inlineImageModel,
+    ),
     routeOutput: inlineImageModel?.maxTokens,
   }
 }
@@ -336,10 +340,10 @@ export async function renderPrimaryProjection(
     envelopeNonceFor: (seq) =>
       seq === Number.MAX_SAFE_INTEGER ? frozen.input.nonce : frozen.input.envelopeNonceFor(seq),
   })
-  if (frozen.output !== undefined)
-    derived = applyBeforeRequestPatches(derived, [
-      { ext: 'core:primary', patch: { maxTokens: frozen.output } },
-    ])
+  if (frozen.output !== undefined) {
+    const { request, derivedHash } = remintRequestWithMaxTokens(derived.request, derived.media, frozen.output)
+    derived = { ...derived, request, header: { ...derived.header, derived_hash: derivedHash } }
+  }
   const boundary = nodes.findLast((n) => n.masked)?.masked?.end
   const wire = toProviderRequest(derived.request, {
     sessionKey: s.key,
