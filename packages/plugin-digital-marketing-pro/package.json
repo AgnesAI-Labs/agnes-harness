@@ -1,0 +1,66 @@
+{
+  "name": "digital-marketing-pro",
+  "version": "3.47.0",
+  "description": "AI marketing plugin — 164 skills, 24 agents, the 12-Part Strategy Flow, EU AI Act ready.",
+  "license": "MIT",
+  "type": "module",
+  "main": "./index.mjs",
+  "exports": {
+    ".": "./index.mjs",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.mjs",
+    "skills.mjs",
+    "skill-helper.mjs",
+    "skills",
+    "agents",
+    "commands",
+    "assets",
+    "README.md",
+    "README.zh-CN.md"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "agnes": {
+    "metadata": {
+      "displayName": "Digital Marketing Pro",
+      "summary": "AI marketing strategy workbench with 164 skills and 24 specialist agents across SEO/AEO/GEO, paid media, email and analytics.",
+      "description": "Open-source AI marketing plugin for agencies and in-house teams: the 12-Part Strategy Flow, SEO/AEO/GEO audits, campaign planning, a content engine and EU AI Act disclosures.",
+      "locales": {
+        "zh-CN": {
+          "displayName": "数字营销专家",
+          "summary": "面向代理商与内部团队的 AI 营销策略工作台，覆盖 SEO/AEO/GEO、付费媒体、邮件与分析等 164 项技能与 24 个专家智能体。",
+          "description": "开源 AI 营销插件：提供 12 部分策略流程、SEO/AEO/GEO 审计、活动规划、内容引擎，并支持 EU AI Act 披露。"
+        }
+      },
+      "agnesDocs": {
+        "en": "README.md",
+        "zh-CN": "README.zh-CN.md"
+      }
+    },
+    "plugins": [
+      {
+        "id": "digital-marketing-pro",
+        "entry": "./index.mjs",
+        "metadata": {
+          "displayName": "Digital Marketing Pro",
+          "summary": "AI marketing strategy workbench with 164 skills and 24 specialist agents.",
+          "description": "The 12-Part Strategy Flow, SEO/AEO/GEO audits, campaign planning and EU AI Act disclosures for marketing teams.",
+          "locales": {
+            "zh-CN": {
+              "displayName": "数字营销专家",
+              "summary": "面向营销团队的 AI 策略工作台，含 164 项技能与 24 个专家智能体。",
+              "description": "12 部分策略流程、SEO/AEO/GEO 审计、活动规划与 EU AI Act 披露。"
+            }
+          },
+          "agnesDocs": {
+            "en": "README.md",
+            "zh-CN": "README.zh-CN.md"
+          }
+        }
+      }
+    ]
+  }
+}
