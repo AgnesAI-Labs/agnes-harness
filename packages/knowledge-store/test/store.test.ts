@@ -158,3 +158,21 @@ describe('index rebuilds', () => {
     expect(lastRebuild(db)).toMatchObject({ reason: 'schema', from: '0' })
   })
 })
+
+describe('catalog', () => {
+  it("follows every version written by another connection and keeps each reader's view apart", () => {
+    const path = file()
+    const a = openKnowledgeStore(path)
+    const b = openKnowledgeStore(path)
+    a.ingest({ uri: 'x', text: 'one', origin: text }, me)
+    expect(a.catalog(me)).toMatchObject({ records: 1, current: [{ uri: 'x', seq: 1 }] })
+    expect(a.catalog({ principal: '' })).toEqual({ records: 0, current: [] })
+    b.ingest({ uri: 'x', text: 'two', origin: text }, me)
+    expect(a.catalog(me)).toMatchObject({ records: 2, current: [{ uri: 'x', seq: 2 }] })
+    b.ingest({ uri: 'x', deleted: true, origin: text }, me)
+    expect(a.catalog(me)).toEqual({ records: 3, current: [] })
+    expect(a.catalog({ principal: '' })).toEqual({ records: 0, current: [] })
+    a.close()
+    b.close()
+  })
+})

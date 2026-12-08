@@ -125,8 +125,17 @@ function open(file: string): DatabaseSync {
   }
 }
 
-export function catalog(db: DatabaseSync, r: Reader): Catalog {
+type CatalogCache = Map<string, { revision: number; catalog: Catalog }>
+
+/** Cached per reader until any connection writes a version: `max(kb_versions.id)` names the state. */
+export function catalog(db: DatabaseSync, r: Reader, cache: CatalogCache = new Map()): Catalog {
   return readSnapshot(db, () => {
+    const { revision } = db.prepare('SELECT coalesce(max(id), 0) AS revision FROM kb_versions').get() as {
+      revision: number
+    }
+    const cached = cache.get(r.principal)
+    if (cached?.revision === revision)
+      return { records: cached.catalog.records, current: [...cached.catalog.current] }
     const records = db
       .prepare(
         `SELECT count(*) AS n FROM kb_versions v JOIN kb_sources s ON s.id = v.source_id
@@ -141,13 +150,16 @@ export function catalog(db: DatabaseSync, r: Reader): Catalog {
           ORDER BY v.effective_at DESC, s.uri, s.id`,
       )
       .all(r.principal) as Catalog['current']
-    return { records: records.n, current: current.map((row) => ({ ...row })) }
+    const result = { records: records.n, current: current.map((row) => ({ ...row })) }
+    cache.set(r.principal, { revision, catalog: result })
+    return result
   })
 }
 
 /** Opens (creating when absent) the knowledge base at `file`. `clock` is for loading scripts and tests. */
 export function openKnowledgeStore(file: string, clock: () => number = Date.now): KnowledgeStore {
   const db = open(file)
+  const catalogs: CatalogCache = new Map()
   return {
     ingest: (i, w) => ingest(db, i, w, clock()),
     addClaim: (c, w) => addClaim(db, c, w, clock()),
@@ -155,7 +167,7 @@ export function openKnowledgeStore(file: string, clock: () => number = Date.now)
     retract: (c, w) => retract(db, c, w, clock()),
     search: (q) => search(db, q, clock()),
     read: (q) => read(db, q, clock()),
-    catalog: (r) => catalog(db, r),
+    catalog: (r) => catalog(db, r, catalogs),
     rebuildIndex: () => {
       rebuildAll(db, documentsFromTables(db), { reason: 'explicit' })
       const note = lastRebuild(db)
