@@ -69,6 +69,7 @@ const execFileP = promisify(execFile)
 const PACKAGES = join(HERE, '..', '..', 'packages')
 const CLI = join(PACKAGES, 'cli')
 const KNOWLEDGE_REF = 'file:./bundled-plugins/knowledge'
+const INSTALL_ATTEMPTS = 3
 const PROFILE = 'local-dev'
 const SECRET_REF = 'secret://knowledge-eval/key'
 const SECRET_ENV = 'AGNES_SECRET_KNOWLEDGE_EVAL_KEY'
@@ -183,18 +184,24 @@ async function installKnowledgePlugin(home: string, cwd: string): Promise<void> 
     run.child.stdin?.end()
     return run
   }
+  // On a loaded machine the daemon can miss its readiness deadline or fail a step; the same command is
+  // tried again (a second run finds the package installed and finishes trusting and enabling it).
   let said = ''
-  try {
-    const { stdout, stderr } = await agh('plugins', 'add', KNOWLEDGE_REF, '--yes')
-    said = `${stdout}${stderr}`
-  } catch (e) {
-    const out = e as { stdout?: string; stderr?: string; message?: string }
-    throw new Error(`agh plugins add failed: ${`${out.stdout ?? ''}${out.stderr ?? ''}`.slice(-400) || out.message}`)
-  } finally {
-    await agh('daemon', 'stop').catch(() => undefined)
+  for (let attempt = 1; attempt <= INSTALL_ATTEMPTS; attempt++) {
+    try {
+      const { stdout, stderr } = await agh('plugins', 'add', KNOWLEDGE_REF, '--yes')
+      said = `${stdout}${stderr}`
+    } catch (e) {
+      const out = e as { stdout?: string; stderr?: string; message?: string }
+      said = `agh plugins add failed: ${`${out.stdout ?? ''}${out.stderr ?? ''}`.slice(-400) || out.message}`
+    } finally {
+      await agh('daemon', 'stop').catch(() => undefined)
+    }
+    if (/desired enabled; actual running; trusted true|already installed, trusted and running/.test(said))
+      return
+    console.error(`knowledge plugin install attempt ${attempt}/${INSTALL_ATTEMPTS}: ${said.slice(-300)}`)
   }
-  if (!/desired enabled; actual running; trusted true/.test(said))
-    throw new Error(`${PACKAGE_ID} is not enabled and running after install: ${said.slice(-400)}`)
+  throw new Error(`${PACKAGE_ID} is not enabled and running after install: ${said.slice(-400)}`)
 }
 
 /** The embedded host must have the installed plugin enabled and active in its current generation. */
@@ -203,7 +210,9 @@ async function checkKnowledgePlugin(host: unknown): Promise<void> {
   const row = h?.profile.packages.find((p) => p.id === PACKAGE_ID)
   const state = (await h?.pluginGenerationStatus?.())?.plugins.find((p) => p.id === PACKAGE_ID)?.state
   if (!row?.enabled || state !== 'active')
-    throw new Error(`${PACKAGE_ID} is not enabled and active in the host: enabled=${row?.enabled} state=${state}`)
+    throw new Error(
+      `${PACKAGE_ID} is not enabled and active in the host: enabled=${row?.enabled} state=${state}`,
+    )
 }
 
 /** What the plugin's private directory may hold after a run: the preloaded files and their WAL companions. */
