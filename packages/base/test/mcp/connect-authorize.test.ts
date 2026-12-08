@@ -1,6 +1,7 @@
 import { createServer, type Server as HttpServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { createRequire } from 'node:module'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { McpCallError } from '../../src/mcp/call-error.js'
 import { connectMcp, type McpHttpAuthorizer } from '../../src/mcp/connect.js'
 
 // Untyped like the other fixtures in this folder: the SDK's server transport options are not
@@ -132,6 +133,38 @@ async function failure(promise: Promise<unknown>): Promise<unknown> {
 const signal = () => new AbortController().signal
 
 describe('connectMcp with a per-request authorizer', () => {
+  it.each(['http', 'sse'] as const)('checks tool review again after resolving headers (%s)', async (kind) => {
+    const server = await start[kind]()
+    let revokeOnHeaders = false
+    let active = true
+    const auth = authorizer(() => {
+      if (revokeOnHeaders) active = false
+      return { authorization: 'Bearer fixture' }
+    })
+    const conn = await connectMcp({ id: 'a', transport: kind, url: server.url, defer: false }, undefined, {
+      authorize: auth,
+    })
+    try {
+      await conn.listTools()
+      const before = server.seen.filter((entry) => entry.method === 'POST').length
+      revokeOnHeaders = true
+      const blocked = conn.callTool(
+        'echo',
+        {},
+        {
+          signal: signal(),
+          assertCurrent: () => {
+            if (!active) throw new McpCallError('not_sent', 'tool review changed')
+          },
+        },
+      )
+      await expect(blocked).rejects.toMatchObject({ stage: 'not_sent', message: 'tool review changed' })
+      expect(server.seen.filter((entry) => entry.method === 'POST')).toHaveLength(before)
+    } finally {
+      await conn.close()
+    }
+  })
+
   it.each(['http', 'sse'] as const)('adds authorizer headers to every request (%s)', async (kind) => {
     const server = await start[kind]()
     const auth = authorizer(() => ({ authorization: 'Bearer t-1' }))

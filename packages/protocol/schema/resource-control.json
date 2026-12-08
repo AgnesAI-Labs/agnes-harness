@@ -465,6 +465,44 @@
       "description": "How this server's tools reach the model. auto (the default when omitted) keeps them visible while the session's auto tools are few and lets the runtime move them behind tool_search once there are many; always keeps them visible; on-demand always moves them behind tool_search.",
       "enum": ["auto", "always", "on-demand"]
     },
+    "McpToolReviewDigest": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "McpToolReviewRecord": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["digest", "decision", "reason"],
+      "properties": {
+        "digest": { "$ref": "#/$defs/McpToolReviewDigest" },
+        "decision": { "enum": ["approved", "rejected"] },
+        "reason": { "type": "string", "minLength": 1, "maxLength": 512, "pattern": "\\S" },
+        "readOnly": { "type": "boolean" }
+      }
+    },
+    "McpToolReviews": {
+      "description": "Catalog review records bound to the source and exact tool definition. When present, a tool must have an approved record to be published.",
+      "type": "array",
+      "maxItems": 1000,
+      "items": { "$ref": "#/$defs/McpToolReviewRecord" }
+    },
+    "McpToolReview": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["digest", "state"],
+      "properties": {
+        "digest": { "$ref": "#/$defs/McpToolReviewDigest" },
+        "state": { "enum": ["pending", "approved", "rejected"] },
+        "publicName": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "reason": { "type": "string", "minLength": 1, "maxLength": 512 },
+        "annotations": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "readOnlyHint": { "type": "boolean" },
+            "destructiveHint": { "type": "boolean" },
+            "idempotentHint": { "type": "boolean" }
+          }
+        }
+      }
+    },
     "McpServerDefinitionInput": {
       "oneOf": [
         {
@@ -478,6 +516,7 @@
             "secretBinding": { "$ref": "#/$defs/McpStdioSecretBinding" },
             "toolPolicy": { "$ref": "#/$defs/McpToolPolicy" },
             "toolDisclosure": { "$ref": "#/$defs/McpToolDisclosure" },
+            "toolReviews": { "$ref": "#/$defs/McpToolReviews" },
             "sandboxProfile": {
               "enum": ["strict", "workspace-write", "network", "off-with-warning"]
             },
@@ -499,7 +538,8 @@
             "transport": { "$ref": "#/$defs/McpHttpTransport" },
             "secretBinding": { "$ref": "#/$defs/McpHttpSecretBinding" },
             "toolPolicy": { "$ref": "#/$defs/McpToolPolicy" },
-            "toolDisclosure": { "$ref": "#/$defs/McpToolDisclosure" }
+            "toolDisclosure": { "$ref": "#/$defs/McpToolDisclosure" },
+            "toolReviews": { "$ref": "#/$defs/McpToolReviews" }
           }
         },
         {
@@ -512,7 +552,8 @@
             "transport": { "$ref": "#/$defs/McpSseTransport" },
             "secretBinding": { "$ref": "#/$defs/McpHttpSecretBinding" },
             "toolPolicy": { "$ref": "#/$defs/McpToolPolicy" },
-            "toolDisclosure": { "$ref": "#/$defs/McpToolDisclosure" }
+            "toolDisclosure": { "$ref": "#/$defs/McpToolDisclosure" },
+            "toolReviews": { "$ref": "#/$defs/McpToolReviews" }
           }
         }
       ]
@@ -623,7 +664,8 @@
       "properties": {
         "name": { "type": "string", "minLength": 1, "maxLength": 128 },
         "description": { "type": "string", "maxLength": 4096 },
-        "inputSchema": { "$ref": "#/$defs/McpInputSchema" }
+        "inputSchema": { "$ref": "#/$defs/McpInputSchema" },
+        "review": { "$ref": "#/$defs/McpToolReview" }
       }
     },
     "McpToolCatalogPage": {

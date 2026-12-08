@@ -39,6 +39,7 @@ import { resourceAdminError as errorOf, ResourceAdminApi, ResourceAdminApiError 
 import { RESOURCE_ADMIN_LOCALE_NAMESPACE, resourceAdminLocaleCatalog } from './locales/admin.js'
 import { authorizeFromDetail } from './mcp-authorize.js'
 import { writeMcpDefinition } from './mcp-definition-fields.js'
+import { mcpDetailStatus, mcpReviewHandler } from './mcp-detail.js'
 import {
   createMcpForm,
   keepToolDisclosure,
@@ -580,51 +581,24 @@ class ResourceAdminPage {
         <UiLocaleProvider source={this.#locale}>
           <McpDetailContent
             server={selected}
-            disabled={!this.writable()}
+            disabled={!this.writable() || this.#activeOperation !== undefined}
             actions={this.#detailActions(selected)}
             progress={progress}
             failure={failure}
             onAction={(action) => void this.#runAction(action)}
-            onStatus={async () => {
-              const value = await this.api().mcpStatus(selected.serverId)
-              const panel: (readonly [string, string])[] = [
-                [this.#t('fact.connection'), value.connectionState],
-                ...(selected.transportKind === 'stdio'
-                  ? [
-                      [
-                        this.#t('sandbox.title'),
-                        this.#t(`sandbox.${sandboxProfileOf(selected.definition)}`),
-                      ] as const,
-                    ]
-                  : []),
-                [this.#t('fact.tools'), String(value.toolCount)],
-                [this.#t('fact.observed-revision'), value.observedRevision ?? this.#t('fact.none')],
-                [this.#t('fact.catalog-revision'), value.catalogRevision ?? this.#t('fact.none')],
-                [
-                  this.#t('fact.updated-at'),
-                  new Date(value.observedAt).toLocaleString(this.#locale.getSnapshot()),
-                ],
-              ]
-              if (value.lastSafeError)
-                panel.push([
-                  this.#t('fact.safe-error'),
-                  this.#detailT('safe-error', {
-                    code: value.lastSafeError.code,
-                    message: resourceFailureLabel(value.lastSafeError.code, this.#t),
-                  }),
-                ])
-              return panel
-            }}
+            onStatus={() => mcpDetailStatus(this.api(), selected, this.#t, this.#detailT, this.locale())}
             onTools={async (cursor) => {
               const result = await this.api().mcpTools(selected.serverId, cursor)
               return {
                 items: result.items,
                 nextCursor: result.nextCursor,
+                revision: result.catalogRevision,
               }
             }}
             onEdit={() => openMcpDialog(selected)}
             onClose={() => this.closeDetail()}
             onToolDisclosure={(mode) => void saveToolDisclosure(this, selected, mode)}
+            {...mcpReviewHandler(this, selected, this.#context)}
             onAuthorize={() => void authorizeFromDetail(selected.serverId, this.#detailT, confirmEffect)}
           />
         </UiLocaleProvider>,

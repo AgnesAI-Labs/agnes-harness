@@ -1,4 +1,5 @@
-import type { McpConnection, McpSkippedTool } from '../../../src/mcp/register.js'
+import type { McpCatalogInfo } from '../../../src/mcp/catalog-info.js'
+import type { McpConnection } from '../../../src/mcp/register.js'
 
 /**
  * Connection supervisor: owns one MCP server's live connection generation, keeps its registered
@@ -36,18 +37,7 @@ export const RECONNECT_DEFAULTS: ReconnectPolicy = Object.freeze({
  */
 export type ConnectionStatusEvent =
   | Readonly<{ state: 'connecting' }>
-  | Readonly<{
-      state: 'ready'
-      toolCount: number
-      catalogRevision: string
-      /** The full accepted catalog this revision was computed from - what a paginated read of it
-       *  serves back. Same shape as `@agnes/base`'s `McpCatalogTool`, spelled out here rather than
-       *  imported so this file stays independent of the catalog-info helper. */
-      tools: readonly Readonly<{ name: string; description: string; inputSchema: Record<string, unknown> }>[]
-      /** Remote tools the catalog left out, and a bounded sample of them with their reason codes. */
-      skippedToolCount?: number
-      skippedTools?: readonly McpSkippedTool[]
-    }>
+  | Readonly<{ state: 'ready' } & CatalogReport>
   | Readonly<{
       state: 'unavailable'
       error: unknown
@@ -64,6 +54,9 @@ export type ConnectionStatusEvent =
  * the same server. */
 const CLOSE_TIMEOUT_MS = 5_000
 
+type CatalogReport = Pick<McpCatalogInfo, 'toolCount' | 'catalogRevision' | 'tools'> &
+  Partial<Pick<McpCatalogInfo, 'skippedToolCount' | 'skippedTools'>>
+
 export type ConnectionSupervisorDeps = Readonly<{
   /** One connection attempt. Resolving means the connection is live; rejecting counts as a failed
    * attempt and feeds the backoff schedule. */
@@ -74,20 +67,11 @@ export type ConnectionSupervisorDeps = Readonly<{
    * existing callers that only take one parameter still satisfy this type and simply never report. */
   sync(
     connection: McpConnection,
-    reportCatalog?: (
-      info: Readonly<{
-        toolCount: number
-        catalogRevision: string
-        tools: readonly Readonly<{
-          name: string
-          description: string
-          inputSchema: Record<string, unknown>
-        }>[]
-        skippedToolCount?: number
-        skippedTools?: readonly McpSkippedTool[]
-      }>,
-    ) => void,
+    reportCatalog: (info: CatalogReport) => void,
+    isCurrent: () => boolean,
   ): Promise<() => void | Promise<void>>
+  onRefreshing?(): void
+  onRefreshFailure?(error: unknown): void
   /** Resolves after `ms`, or rejects once `signal` aborts (whichever comes first). */
   sleep(ms: number, signal: AbortSignal): Promise<void>
   /** Live status as it changes; see {@link ConnectionStatusEvent}. Never awaited or allowed to throw
@@ -164,18 +148,23 @@ export function superviseConnection(
    * `tools/list_changed`, leaving the old tools bound to a dead or stale connection. The cost is a
    * short window in which this server has no tools -- the same as while it is down. */
   let syncChain: Promise<void> = Promise.resolve()
+  let catalogEpoch = 0
   function enqueueSync(generation: McpConnection): Promise<void> {
+    const epoch = ++catalogEpoch
+    const valid = () => isCurrent(generation) && epoch === catalogEpoch
     const run = syncChain.then(async () => {
-      if (!isCurrent(generation)) return
+      if (!valid()) return
       const previous = disposeSync
       disposeSync = undefined
       if (previous) await previous()
-      const next = await deps.sync(generation, (info) => {
-        // A late report from a sync this generation has since lost ownership of (superseded or
-        // disposed) would contradict whatever status followed it; only the current generation reports.
-        if (isCurrent(generation)) deps.onStatus?.({ state: 'ready', ...info })
-      })
-      if (!isCurrent(generation)) {
+      const next = await deps.sync(
+        generation,
+        (info) => {
+          if (valid()) deps.onStatus?.({ state: 'ready', ...info })
+        },
+        valid,
+      )
+      if (!valid()) {
         // Lost ownership while syncing (disposed, or superseded by a newer generation): the fresh
         // registrations belong to nobody now, so retire them instead of leaking or double-owning.
         await next()
@@ -277,8 +266,12 @@ export function superviseConnection(
     const resync = (kind: 'tool' | 'resource') => {
       if (!isCurrent(generation)) return
       log.info(`${kind} list changed, re-syncing`)
-      enqueueSync(generation).catch((error) => {
+      const syncing = enqueueSync(generation)
+      const epoch = catalogEpoch
+      deps.onRefreshing?.()
+      syncing.catch((error) => {
         if (!disposed) log.error(`${kind} re-sync failed: ${String(error)}`)
+        if (isCurrent(generation) && epoch === catalogEpoch) deps.onRefreshFailure?.(error)
       })
     }
     generation.onToolsChanged?.(() => resync('tool'))

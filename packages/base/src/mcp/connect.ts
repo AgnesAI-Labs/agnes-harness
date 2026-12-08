@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import type { Stream } from 'node:stream'
 import { deploymentFetch } from '@agnes/system-node/deployment-network'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
@@ -118,6 +119,7 @@ const CROSS_ORIGIN_STRIPPED_HEADERS = new Set([
   'cookie',
   'mcp-session-id',
 ])
+const toolSendCheck = new AsyncLocalStorage<() => void>()
 
 function aborted(): DOMException {
   return new DOMException('MCP operation aborted', 'AbortError')
@@ -162,6 +164,14 @@ function policedHttpFetch(
     let url = input instanceof URL ? input : new URL(String(input))
     let requestInit = init
     let redirectsFollowed = 0
+    const sendCheck = toolSendCheck.getStore()
+    const checkToolSend =
+      sendCheck &&
+      init?.method === 'POST' &&
+      typeof init.body === 'string' &&
+      (JSON.parse(init.body) as { method?: string }).method === 'tools/call'
+        ? sendCheck
+        : undefined
     for (;;) {
       // Deliberately per-hop, not sticky: `crossOrigin` compares this hop's target against the
       // *original* origin every time, recomputed from the untouched `requestInit`/`init`, rather
@@ -175,6 +185,15 @@ function policedHttpFetch(
       const hopInit: RequestInit = crossOrigin
         ? { ...requestInit, headers: withoutHeaders(requestInit?.headers, strippedOnCrossOrigin) }
         : { ...requestInit }
+      // OAuth and SDK header preparation can yield after the adapter's first check.
+      // Retrying a redirect after sending once must retain an unknown-outcome error.
+      if (checkToolSend && redirectsFollowed) {
+        try {
+          checkToolSend()
+        } catch {
+          throw new Error('MCP tool review changed during redirection')
+        }
+      } else checkToolSend?.()
       const response = await deploymentFetch(url, { ...hopInit, redirect: 'manual' })
       const location = response.headers.get('location')
       const isRedirect = REDIRECT_STATUSES.has(response.status) && location !== null
@@ -687,10 +706,13 @@ export async function connectMcp(
       if (opts.signal.aborted) throw new McpCallError('not_sent', 'cancelled before the request was sent')
       let result: Awaited<ReturnType<SdkClient['callTool']>>
       try {
-        result = await client.callTool(params, undefined, {
-          signal: opts.signal,
-          ...(opts.timeoutMs === undefined ? {} : { timeout: opts.timeoutMs }),
-        })
+        const send = () =>
+          client.callTool(params, undefined, {
+            signal: opts.signal,
+            ...(opts.timeoutMs === undefined ? {} : { timeout: opts.timeoutMs }),
+          })
+        opts.assertCurrent?.()
+        result = await (opts.assertCurrent ? toolSendCheck.run(opts.assertCurrent, send) : send())
       } catch (error) {
         // The SDK refuses with this before it writes the request: the transport is already gone.
         if (error instanceof Error && error.message === 'Not connected')

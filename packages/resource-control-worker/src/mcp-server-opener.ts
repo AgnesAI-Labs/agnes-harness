@@ -176,7 +176,15 @@ export function createMcpServerOpener(deps: McpServerOpenerDeps): McpServerOpene
             : deps.connectTimeoutMs !== undefined
               ? { connectTimeoutMs: deps.connectTimeoutMs }
               : {}),
-          validateRedirectUrl: (url) => validateManagedHttpUrl(url, deps.httpPolicy),
+          validateRedirectUrl: (url) => {
+            validateManagedHttpUrl(url, deps.httpPolicy)
+            if (
+              (definition.toolReviews !== undefined || process.env.AGNES_MCP_REQUIRE_TOOL_REVIEW === '1') &&
+              definition.transport.kind !== 'stdio' &&
+              url.origin !== new URL(definition.transport.url).origin
+            )
+              throw new Error('Reviewed MCP connections require same-origin redirects')
+          },
           ...(authorize ? { authorize } : {}),
         })
       },

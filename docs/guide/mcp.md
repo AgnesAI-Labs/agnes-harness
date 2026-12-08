@@ -64,6 +64,24 @@ Each remote tool has one local name, `mcp__<server>__<tool>`. Names changed by s
 
 For SDK group enable/disable operations, inspect activation.outcomes and phase: installed can mean partial success. Outcomes identify succeeded, failed and skipped resources; recheck before retrying.
 
+## Review individual tool definitions
+
+To try per-tool review for managed connections, start the daemon with
+`AGNES_MCP_REQUIRE_TOOL_REVIEW=1`. A managed definition with a `toolReviews` array also
+enables this review for that connection. A connected server may have zero callable tools
+while its definitions await review.
+
+Open **Plugins → Connections (MCP)**, select the connection and choose **View tool catalog**.
+An administrator with MCP management and trust permissions can inspect the tool description,
+parameter schema and server hints, then record a decision and the evidence used to reach it.
+Use the read-only checkbox only when an independent reference confirms the operation is
+read-only. Save the selected decisions together.
+
+AGH publishes reviewed tools for search and normal calls. The session's existing policies
+still govern each operation. A changed definition returns to pending review, and a rejected
+definition is blocked before it is sent to the server. AGH reuses a review for the same source
+and exact definition. The review covers the advertised definition and capabilities.
+
 ## Add a service in a session
 
 Under full access, helper requests to register, trust, enable and start MCP servers are allowed automatically without approval prompts. Evidence retains the exact configuration and reason `full-access`. Human management-page edits still require administration authority; hard deployment refusals and connection failures remain effective.

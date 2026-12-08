@@ -14,7 +14,12 @@ import {
   validateResourceControlData,
 } from '@agnes/protocol'
 import type { McpLifecycleAdapter } from './adapters.js'
-import { definedRow, disclosureOnlyUpdate } from './mcp-definition-row.js'
+import {
+  definedRow,
+  onlyDisclosureChanged,
+  onlyToolReviewsChanged,
+  withToolReviews,
+} from './mcp-definition-row.js'
 import { McpJournalStore } from './mcp-journal.js'
 import type { ResourceAuthority, ResourceEffectAdmission } from './permissions.js'
 import type { ResourceProfileScope } from './profile-scope.js'
@@ -496,10 +501,11 @@ export class McpResourceStore {
         if (params.expectedRevision && prior?.revision !== params.expectedRevision)
           throw rpcError('SEMANTIC_REJECTED', { code: 'REVISION_CONFLICT' })
         const existingRevision = prior?.revision ?? cancellation?.operation.revision
-        const revision =
+        const definition =
           method === '_agnes/v1/mcp.servers.create' || method === '_agnes/v1/mcp.servers.update'
-            ? digest(params.definition)
-            : existingRevision
+            ? withToolReviews(prior?.definition, params.definition as McpServerDefinitionInput, authority)
+            : undefined
+        const revision = definition ? digest(definition) : existingRevision
         if (!revision) throw rpcError('SEMANTIC_REJECTED', { code: 'MCP_NOT_FOUND' })
         const time = new Date().toISOString()
         const operation: ResourceOperation = {
@@ -524,10 +530,8 @@ export class McpResourceStore {
           params: copy(method === '_agnes/v1/mcp.servers.update' ? { ...params, previous: prior } : params),
         }
         const servers = { ...journal.servers }
-        if (method === '_agnes/v1/mcp.servers.create' || method === '_agnes/v1/mcp.servers.update') {
-          const definition = copy(params.definition as McpServerDefinitionInput)
-          servers[serverId] = definedRow(prior, definition, revision, status(serverId, 'unavailable'))
-        }
+        if (definition)
+          servers[serverId] = definedRow(prior, copy(definition), revision, status(serverId, 'unavailable'))
         if (method === '_agnes/v1/mcp.servers.trust.set') {
           if (!prior) throw rpcError('SEMANTIC_REJECTED', { code: 'MCP_NOT_FOUND' })
           const { localStartApproval, ...unapproved } = prior
@@ -729,8 +733,17 @@ export class McpResourceStore {
       signal,
     })
     await this.observe(profile, serverId, result.status)
-    if (result.error && !disclosureOnlyUpdate(op.operation.kind, op.params.previous, row.definition))
-      throw new McpLifecycleFailure(result.error)
+    if (result.error) {
+      const before =
+        op.operation.kind === '_agnes/v1/mcp.servers.update'
+          ? (op.params.previous as McpRow | undefined)?.definition
+          : undefined
+      if (
+        !before ||
+        (!onlyDisclosureChanged(before, row.definition) && !onlyToolReviewsChanged(before, row.definition))
+      )
+        throw new McpLifecycleFailure(result.error)
+    }
   }
   /** `signedOut` keeps the sign-in pending: the needs-sign-in status a sign-out leaves behind must
    *  not read as a sign-in that stopped working. */
@@ -743,6 +756,13 @@ export class McpResourceStore {
     if (!validateResourceControlData('McpStatus', observed).ok) throw new Error('invalid MCP observation')
     await this.journal.txn(profile, (j) => {
       const row = j.servers[serverId]
+      // A ready catalog from a superseded review revision must not replace the pending observation.
+      if (
+        row?.definition.toolReviews !== undefined &&
+        observed.connectionState === 'ready' &&
+        observed.observedRevision !== row.revision
+      )
+        return { next: j, result: undefined }
       return {
         next: row
           ? {
@@ -779,10 +799,20 @@ export class McpResourceStore {
       !validateResourceControlData('McpStatus', previous.status).ok
     )
       return
-    await this.journal.txn(profile, (j) => ({
-      next: { ...j, servers: { ...j.servers, [op.operation.target.slice(4)]: copy(previous as McpRow) } },
-      result: undefined,
-    }))
+    await this.journal.txn(profile, (j) => {
+      const serverId = op.operation.target.slice(4)
+      const current = j.servers[serverId]
+      if (
+        current?.revision !== op.operation.revision ||
+        // Connection or publication failure must not undo a recorded security decision.
+        onlyToolReviewsChanged((previous as McpRow).definition, current.definition)
+      )
+        return { next: j, result: undefined }
+      return {
+        next: { ...j, servers: { ...j.servers, [serverId]: copy(previous as McpRow) } },
+        result: undefined,
+      }
+    })
   }
   private async finish(
     profile: string,

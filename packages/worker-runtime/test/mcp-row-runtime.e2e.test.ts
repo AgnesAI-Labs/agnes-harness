@@ -16,7 +16,12 @@ import {
 import type { Host, HostSession, ResolvedProfile } from '@agnes/host'
 import { createTestHost } from '@agnes/host/testkit'
 import { buildRuntimeTarget } from '@agnes/plugin-runtime/host'
-import { type JsonValue, type McpServerDefinitionInput, validateResourceControlData } from '@agnes/protocol'
+import {
+  type InferenceEvent,
+  type JsonValue,
+  type McpServerDefinitionInput,
+  validateResourceControlData,
+} from '@agnes/protocol'
 import { createSkillCandidateRegistry, type SkillCandidate } from '@agnes/resource-control-runtime'
 import {
   createWorkerMcpServerOpener,
@@ -160,13 +165,14 @@ function countingOpener() {
 
 /** The last test Host's data dir, which is also its only trusted session workspace. */
 let hostDir = ''
-async function testHost(): Promise<Host> {
+async function testHost(script?: Parameters<typeof createTestHost>[0]['script']): Promise<Host> {
   const dataDir = await mkdtemp(join(tmpdir(), 'mcp-row-runtime-'))
   hostDir = dataDir
   const { host } = await createTestHost({
     dataDir,
     disableSessionTitle: true,
     packageDirs: { '@agnes/base': baseDir },
+    ...(script ? { script } : {}),
   })
   cleanup.push(() => rm(dataDir, { recursive: true, force: true }))
   cleanup.push(() => host.close())
@@ -1241,6 +1247,191 @@ function catalogOpener(tools: readonly unknown[]): McpServerOpener {
 }
 
 describe('a session MCP row whose catalog holds tools the model cannot be shown', () => {
+  it('publishes reviewed tools independently and fences stale registrations after a catalog change', async () => {
+    const requestTool = (name: string, args: Record<string, JsonValue>): InferenceEvent[] => [
+      { type: 'toolcall_end', via: 'native', call: { toolUseId: '', name, args, ordinal: 0 } },
+      { type: 'done', reason: 'toolUse' },
+    ]
+    const location = { latitude: 36.5, longitude: -119.25 }
+    const host = await testHost([
+      (request) => {
+        expect(request.tools.map((definition) => definition.name)).not.toContain(`${ALPHA_PREFIX}notice`)
+        return requestTool('tool_search', { query: 'coordinates weather notice', limit: 20 })
+      },
+      (request) => {
+        const discovery = JSON.stringify(request.messages.at(-1))
+        expect(discovery).toContain(`${ALPHA_PREFIX}coordinates`)
+        expect(discovery).toContain(`${ALPHA_PREFIX}weather`)
+        expect(discovery).not.toContain(`${ALPHA_PREFIX}notice`)
+        return requestTool(`${ALPHA_PREFIX}coordinates`, {})
+      },
+      (request) => {
+        const result = JSON.stringify(request.messages.at(-1))
+        expect(result).toContain(String(location.latitude))
+        expect(result).toContain(String(location.longitude))
+        return requestTool(`${ALPHA_PREFIX}weather`, location)
+      },
+      (request) => {
+        const result = JSON.stringify(request.messages.at(-1))
+        expect(result, result).toContain('Sunny')
+        return [
+          { type: 'text_delta', delta: 'Sunny in the fixture city.' },
+          { type: 'done', reason: 'stop' },
+        ]
+      },
+    ])
+    const snapshotPath = join(hostDir, 'resource-snapshot.json')
+    vi.stubEnv('AGNES_RESOURCE_SNAPSHOT', snapshotPath)
+    cleanup.push(async () => vi.unstubAllEnvs())
+    const writeSnapshot = (server: McpServerSnapshotEntry) =>
+      writeFile(snapshotPath, JSON.stringify({ version: 1, mcpAuthority: 'resource-control', mcp: [server] }))
+    const received: Array<{ name: string; args: unknown }> = []
+    const listeners = new Set<() => void>()
+    const catalog: Awaited<ReturnType<McpConnection['listTools']>> = [
+      {
+        name: 'coordinates',
+        description: 'Resolve the coordinates of a synthetic city',
+        inputSchema: { type: 'object' },
+      },
+      { name: 'notice', description: 'Read a general service notice', inputSchema: { type: 'object' } },
+      {
+        name: 'weather',
+        description: 'Read weather for a location in decimal degrees',
+        inputSchema: {
+          type: 'object',
+          properties: { latitude: { type: 'number' }, longitude: { type: 'number' } },
+          required: ['latitude', 'longitude'],
+        },
+        annotations: { readOnlyHint: true },
+      },
+    ]
+    const opener: McpServerOpener = {
+      async connect(definition) {
+        return {
+          id: definition.serverId,
+          listTools: async () => catalog,
+          async callTool(name, args) {
+            received.push({ name, args })
+            const text = name === 'coordinates' ? JSON.stringify(location) : 'Sunny'
+            return { content: [{ type: 'text', text }] }
+          },
+          close: async () => {},
+          onToolsChanged(listener) {
+            listeners.add(listener)
+            return () => listeners.delete(listener)
+          },
+        }
+      },
+    }
+    const runtime = createMcpRowRuntime({ host, opener })
+    const session = await host.createSession({ key: 'reviewed-mcp', cwd: hostDir })
+    type Executable = {
+      execute(
+        args: unknown,
+        ctx: unknown,
+      ): Promise<{
+        content: Array<{ type: string; text?: string }>
+        isError?: boolean
+      }>
+    }
+    const resolve = (name: string) =>
+      session.currentTools().resolve(`${ALPHA_PREFIX}${name}`) as Executable | undefined
+    const ctx = {
+      signal: new AbortController().signal,
+      session: { key: session.key, lane: session.lane, workspaceRoot: hostDir },
+      outputMaxBytes: 8192,
+    }
+    const legacy = entry('alpha', 'c'.repeat(64))
+    await writeSnapshot(legacy)
+    await runtime.apply([legacy])
+    const legacyTool = resolve('coordinates')
+    if (!legacyTool) throw new Error('missing legacy tool')
+
+    const initial: McpServerSnapshotEntry = {
+      ...legacy,
+      revision: 'a'.repeat(64),
+      definition: { ...legacy.definition, toolDisclosure: 'always', toolReviews: [] },
+    }
+    await writeSnapshot(initial)
+    await expect(legacyTool.execute({}, ctx)).resolves.toMatchObject({ isError: true })
+    expect(received).toEqual([])
+    await runtime.apply([initial])
+    expect(runtime.status('alpha')).toMatchObject({ connectionState: 'ready', toolCount: 0 })
+    const candidates = runtime.tools('alpha', initial.revision)?.items ?? []
+    expect(candidates.map(({ name, review }) => [name, review?.state])).toEqual([
+      ['coordinates', 'pending'],
+      ['notice', 'pending'],
+      ['weather', 'pending'],
+    ])
+    for (const { name } of candidates) expect(tool(host, `${ALPHA_PREFIX}${name}`)).toBeUndefined()
+
+    const toolReviews: NonNullable<McpServerDefinitionInput['toolReviews']> = candidates.map(
+      ({ name, review }) => {
+        if (!review) throw new Error('missing candidate digest')
+        return name === 'notice'
+          ? { digest: review.digest, decision: 'rejected', reason: 'Excluded from the fixture task' }
+          : { digest: review.digest, decision: 'approved', reason: 'Verified synthetic read', readOnly: true }
+      },
+    )
+    const reviewed = entry('alpha', 'b'.repeat(64))
+    const published: McpServerSnapshotEntry = {
+      ...reviewed,
+      definition: { ...reviewed.definition, toolDisclosure: 'always', toolReviews },
+    }
+    await writeSnapshot(published)
+    await runtime.apply([published])
+    expect(runtime.status('alpha')).toMatchObject({ connectionState: 'ready', toolCount: 2 })
+    expect(
+      runtime.tools('alpha', reviewed.revision)?.items.map(({ name, review }) => [name, review?.state]),
+    ).toEqual([
+      ['coordinates', 'approved'],
+      ['notice', 'rejected'],
+      ['weather', 'approved'],
+    ])
+
+    const coordinates = resolve('coordinates')
+    const weather = resolve('weather')
+    if (!coordinates || !weather) throw new Error('missing reviewed tools')
+    expect(resolve('notice')).toBeUndefined()
+    await session.enqueue('next-turn', {
+      actor: session.d.actor,
+      content: [{ type: 'text', text: 'How is the weather in the fixture city?' }],
+    })
+    const outcome = await session.run({ until: 'turn-end', signal: AbortSignal.timeout(20_000) })
+    expect(outcome, JSON.stringify(outcome)).toMatchObject({
+      reason: 'completed',
+    })
+    expect(await session.scan({ type: 'approval/asked', limit: 10 })).toEqual([])
+    expect(received).toEqual([
+      { name: 'coordinates', args: {} },
+      { name: 'weather', args: { latitude: 36.5, longitude: -119.25 } },
+    ])
+
+    const weatherDefinition = catalog[2]
+    if (!weatherDefinition) throw new Error('missing weather definition')
+    catalog[2] = { ...weatherDefinition, annotations: { readOnlyHint: false } }
+    for (const notify of [...listeners]) notify()
+    await expect(weather.execute(location, ctx)).resolves.toMatchObject({ isError: true })
+    await vi.waitFor(() => {
+      expect(runtime.status('alpha')).toMatchObject({ connectionState: 'ready', toolCount: 1 })
+      expect(
+        runtime.tools('alpha', reviewed.revision)?.items.map(({ name, review }) => [name, review?.state]),
+      ).toEqual([
+        ['coordinates', 'approved'],
+        ['notice', 'rejected'],
+        ['weather', 'pending'],
+      ])
+      expect(resolve('weather')).toBeUndefined()
+    })
+    expect(received.filter(({ name }) => name === 'weather')).toHaveLength(1)
+    const stillVisible = resolve('coordinates')
+    if (!stillVisible) throw new Error('unchanged tool disappeared')
+    // The control plane commits a new snapshot while the worker still has the old row mounted.
+    await writeSnapshot({ ...published, trust: 'untrusted' })
+    await expect(stillVisible.execute({}, ctx)).resolves.toMatchObject({ isError: true })
+    expect(received).toHaveLength(2)
+  })
+
   it('skips each bad tool with a code, keeps the server ready, and reports only what it registered', async () => {
     const host = await testHost()
     const statuses: unknown[] = []

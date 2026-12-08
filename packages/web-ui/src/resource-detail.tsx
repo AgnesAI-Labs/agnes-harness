@@ -2,7 +2,7 @@ import type { McpServerDefinitionInput, McpServerDescriptor, SkillDescriptor } f
 import type { JSX } from 'react'
 import { useState } from 'react'
 import { RESOURCE_DETAIL_LOCALE_NAMESPACE, resourceDetailLocaleCatalog } from './locales/resource-detail.js'
-import { McpToolCatalog, type ToolCatalog } from './mcp-tool-catalog.js'
+import { McpToolCatalog, type ToolCatalog, type ToolReview } from './mcp-tool-catalog.js'
 import { SettingsAdvanced, SettingsInput, SettingsSaveBar, SettingsState } from './settings-layout.js'
 import { Button } from './ui/button.js'
 import { Disclosure } from './ui/disclosure.js'
@@ -254,6 +254,7 @@ export function McpDetailContent({
   onEdit,
   onClose,
   onToolDisclosure,
+  onToolReview,
   onAuthorize,
 }: {
   server: McpServerDescriptor
@@ -269,6 +270,7 @@ export function McpDetailContent({
   onClose(): void
   /** Saves how this server's tools reach the model. Absent hides the control. */
   onToolDisclosure?(mode: McpToolDisclosure): void
+  onToolReview?(reviews: readonly ToolReview[]): Promise<boolean>
   /** Starts the browser sign-in of an OAuth server. Absent hides the button. */
   onAuthorize?(): void
 }): JSX.Element {
@@ -276,6 +278,23 @@ export function McpDetailContent({
   const disclosure = server.definition.toolDisclosure ?? 'auto'
   const [status, setStatus] = useState<StatusPanel | undefined>()
   const [catalog, setCatalog] = useState<ToolCatalog | undefined>()
+  const [catalogLoading, setCatalogLoading] = useState(false)
+  const [catalogError, setCatalogError] = useState(false)
+
+  async function loadCatalog(cursor?: string): Promise<void> {
+    setCatalogLoading(true)
+    setCatalogError(false)
+    try {
+      const next = await onTools(cursor)
+      if (cursor && catalog && next.revision === catalog.revision)
+        setCatalog({ ...next, items: [...catalog.items, ...next.items] })
+      else setCatalog(cursor ? await onTools() : next)
+    } catch {
+      setCatalogError(true)
+    } finally {
+      setCatalogLoading(false)
+    }
+  }
   return (
     <>
       <DetailHead
@@ -326,12 +345,7 @@ export function McpDetailContent({
         )}
         {status && <FactList className="resource-facts" items={status} />}
         {!catalog && (
-          <Button
-            htmlType="button"
-            size="small"
-            disabled={disabled}
-            onClick={() => void onTools().then(setCatalog)}
-          >
+          <Button htmlType="button" size="small" disabled={catalogLoading} onClick={() => void loadCatalog()}>
             {t('mcp.tools.show')}
           </Button>
         )}
@@ -343,27 +357,44 @@ export function McpDetailContent({
             summary={t('mcp.tools.title', { count: catalog.items.length })}
           >
             <div>
-              <McpToolCatalog items={catalog.items} />
+              <McpToolCatalog
+                items={catalog.items}
+                disabled={disabled || catalogLoading}
+                {...(onToolReview
+                  ? {
+                      onReview: async (reviews: readonly ToolReview[]) => {
+                        if (!(await onToolReview(reviews))) return false
+                        await loadCatalog()
+                        return true
+                      },
+                    }
+                  : {})}
+              />
               {catalog.nextCursor && (
                 <Button
                   htmlType="button"
                   size="small"
-                  disabled={disabled}
-                  onClick={() =>
-                    void onTools(catalog.nextCursor).then((next) =>
-                      setCatalog({
-                        items: [...catalog.items, ...next.items],
-                        nextCursor: next.nextCursor,
-                      }),
-                    )
-                  }
+                  disabled={catalogLoading}
+                  onClick={() => void loadCatalog(catalog.nextCursor)}
                 >
                   {t('mcp.tools.more')}
+                </Button>
+              )}
+              {catalog.items.some((item) => item.review) && (
+                <Button
+                  htmlType="button"
+                  size="small"
+                  appearance="secondary"
+                  disabled={catalogLoading}
+                  onClick={() => void loadCatalog()}
+                >
+                  {t('mcp.tools.refresh')}
                 </Button>
               )}
             </div>
           </Disclosure>
         )}
+        {catalogError && <SettingsState tone="error">{t('mcp.tools.load-error')}</SettingsState>}
         {onToolDisclosure && (
           <SettingsAdvanced
             title={t('mcp.disclosure.title')}

@@ -85,11 +85,22 @@ export function mcpServerExtension(cfg: McpServerConfig, deps: McpServerExtensio
       const connect =
         deps.connect ??
         ((config: McpServerConfig, signal: AbortSignal) => connectMcp(config, undefined, { signal }))
+      const onStatus = (event: ConnectionStatusEvent) => {
+        if (cfg.toolReview && event.state !== 'ready') deps.catalogHub.remove(cfg.id, claimant)
+        discoveryState =
+          event.state === 'ready' ? 'ready' : event.state === 'unavailable' ? 'failed' : 'connecting'
+        deps.catalogHub.readiness(cfg.id, claimant, {
+          name: deps.displayName ?? cfg.id,
+          state: event.state === 'unavailable' ? 'failed' : event.state,
+        })
+        deps.onStatus?.(event)
+      }
       const handle = superviseConnection(
         {
           connect: (signal) => connect(cfg, signal),
-          sync: (connection, reportCatalog) =>
+          sync: (connection, reportCatalog, isCurrent) =>
             registerRemoteToolsStrict(plugin, connection, cfg, {
+              isCurrent,
               onCatalog: (rows) => deps.catalogHub.upsert(cfg.id, rows, claimant),
               onAdjusted: (skipped, renamed) =>
                 deps.catalogHub.adjusted(cfg.id, claimant, {
@@ -97,21 +108,19 @@ export function mcpServerExtension(cfg: McpServerConfig, deps: McpServerExtensio
                   skipped,
                   renamed,
                 }),
-              ...(reportCatalog
-                ? { onRemoteCatalog: (remote, skipped) => reportCatalog(catalogInfoOf(remote, skipped)) }
-                : {}),
+              onRemoteCatalog: (remote, skipped, published) =>
+                reportCatalog(catalogInfoOf(remote, skipped, published)),
               ownsConnection: false,
             }),
           sleep: abortableSleep,
-          onStatus: (event) => {
-            discoveryState =
-              event.state === 'ready' ? 'ready' : event.state === 'unavailable' ? 'failed' : 'connecting'
-            deps.catalogHub.readiness(cfg.id, claimant, {
-              name: deps.displayName ?? cfg.id,
-              state: event.state === 'unavailable' ? 'failed' : event.state,
-            })
-            deps.onStatus?.(event)
-          },
+          onStatus,
+          ...(cfg.toolReview
+            ? {
+                onRefreshing: () => onStatus({ state: 'connecting' }),
+                onRefreshFailure: (error: unknown) =>
+                  onStatus({ state: 'unavailable', reason: 'failed', error }),
+              }
+            : {}),
           log: plugin.self.log,
         },
         deps.policy ?? RECONNECT_DEFAULTS,

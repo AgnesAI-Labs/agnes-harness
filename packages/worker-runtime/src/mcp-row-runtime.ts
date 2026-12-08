@@ -30,7 +30,7 @@ export type McpRowHost = Readonly<{
 type Catalog = Readonly<{
   revision: string
   catalogRevision: string
-  tools: readonly Readonly<{ name: string; description: string; inputSchema: Record<string, unknown> }>[]
+  tools: Extract<ConnectionStatusEvent, { state: 'ready' }>['tools']
 }>
 
 const observedAt = (): string => new Date().toISOString()
@@ -304,6 +304,7 @@ export function createMcpRowRuntime(
             statuses.set(serverId, status)
             if (event.state === 'ready')
               catalogs.set(serverId, { revision, catalogRevision: event.catalogRevision, tools: event.tools })
+            else catalogs.delete(serverId)
             deps.onStatus?.(serverId, status)
             for (const notify of statusChanged) notify()
           },
