@@ -87,6 +87,7 @@ function statements(db: DatabaseSync) {
        SELECT 'delete', rowid, text FROM docs WHERE session_id = ? AND seq BETWEEN ? AND ?`,
     ),
     remove: db.prepare('DELETE FROM docs WHERE session_id = ? AND seq BETWEEN ? AND ?'),
+    holdsDocs: db.prepare('SELECT 1 AS ok FROM docs WHERE session_id = ? AND seq BETWEEN ? AND ? LIMIT 1'),
     dropSession: db.prepare('DELETE FROM sessions WHERE session_id = ?'),
     meta: db.prepare('SELECT value FROM meta WHERE key = ?'),
     putMeta: db.prepare(
@@ -315,7 +316,13 @@ function insertDoc(sql: Statements, event: LedgerEvent): void {
   if (event.seq >= 1) sql.indexCjk(lastInsertRowid, event.text)
 }
 
+/**
+ * Nothing to remove is the common case (a new session's title). The FTS 'delete' statements are skipped
+ * then: each one, even selecting no rows, made the FTS tables flush their pending inserts, which more
+ * than doubled the time of a full build.
+ */
 function removeDocs(sql: Statements, key: string, from: number, to: number): void {
+  if (!sql.holdsDocs.get(key, from, to)) return
   sql.removeCjk.run(key, from, to)
   sql.unindex.run(key, from, to)
   sql.unindexEn.run(key, from, to)
