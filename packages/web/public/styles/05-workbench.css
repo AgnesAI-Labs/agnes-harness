@@ -13,8 +13,9 @@
   /* Desktop floating macOS Sequoia window-in-window content sheet. */
   @media (min-width: 901px) {
     body[data-agnes-region="app"]:not([data-agh-backend-frame="cloud"]) main {
-      height: calc(100dvh - 16px);
-      margin: 8px 8px 8px 0;
+      --agh-workbench-block-margin: calc(2 * var(--s8));
+      height: calc(100dvh - var(--agh-workbench-block-margin));
+      margin: var(--s8) var(--s8) var(--s8) 0;
       border: 1px solid var(--agnes-line-subtle);
       border-radius: 14px;
       box-shadow: var(--shadow-sheet);

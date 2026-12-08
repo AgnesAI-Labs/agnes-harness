@@ -76,13 +76,13 @@ test('forking a recovered conversation preserves earlier file deliveries', async
 test('v3 account dialog automatically tests a scripted provider before saving', async ({ page, runtime }) => {
   await open(page, runtime)
   const client = await runtime.connect()
-  const model = (await client.config.test({ providerId: 'deepseek' })).models[0]?.id
-  if (!model) throw new Error('Fixture requires the offline catalog model')
-  const provider = await startProviderFixture('REG5_AUTO_TEST_ACCOUNT', undefined, model)
+  // Dynamic catalogues are empty without credentials. Let the loopback endpoint advertise its model.
+  const provider = await startProviderFixture('REG5_AUTO_TEST_ACCOUNT', undefined, 'deepseek-flash')
   try {
     await settings(page)
     await page.getByTestId('settings-nav-model').click()
-    await page.locator('.config-accounts-welcome [data-provider="deepseek"]').click()
+    await page.locator('#config-add-account').click()
+    await page.locator('#config-provider-choices [data-provider="deepseek"]').click()
     const dialog = page.locator('.account-dialog-body[data-page="add"]')
     await expand(dialog.locator('#config-account-advanced'))
     await dialog.locator('#config-account-name').fill('REG5 offline provider')
@@ -122,15 +122,15 @@ test('model setup, sending and session approval accept mouse clicks', async ({ p
   await chooseWorkspace(page, runtime, 'zh-CN')
   await settings(page, 'zh-CN')
   await page.getByTestId('settings-nav-model').click()
-  await click(page.locator('.config-accounts-welcome [data-provider="more"]'))
+  await click(page.locator('#config-add-account'))
   const account = page.getByTestId('account-page-add')
   await expect(account).toBeVisible()
 
   const more = account.getByTestId('account-more-providers').getByRole('button', { name: '更多服务商' })
   await click(more)
   await expect(more).toHaveAttribute('aria-expanded', 'true')
-  await click(account.getByRole('button', { name: /兼容 OpenAI 的接口/ }))
-  await expect(account.locator('#config-base-url')).toBeVisible()
+  await click(account.locator('[data-provider="openai-compatible"]'))
+  await account.locator('#config-base-url').fill('http://127.0.0.1:9/v1')
   await account.locator('#config-account-cancel').click()
   await page.locator('#config-account-discard-confirm').click()
   await expect(account).toBeHidden()

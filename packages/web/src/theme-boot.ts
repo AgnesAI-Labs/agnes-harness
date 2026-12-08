@@ -9,9 +9,9 @@ import {
   applyFontScale,
   applyTheme,
   applyThemePalette,
+  DEFAULT_PALETTE,
   PALETTE_STORAGE_KEY,
   readFontScale,
-  readThemePalette,
   readThemePreference,
   resolveTheme,
   safeThemeStorage,
@@ -32,6 +32,12 @@ import {
  */
 
 const storage = safeThemeStorage(window)
+// The workbench no longer offers a palette switch. Retire the preview preference before first paint.
+try {
+  storage.removeItem(PALETTE_STORAGE_KEY)
+} catch {
+  // Storage may be read-only. Do not block the rest of the appearance setup.
+}
 let currentLocale = readLocalePreference(storage)
 const recovery = new URLSearchParams(window.location.search).has('admin')
 
@@ -43,7 +49,7 @@ const paintLocale = (): void => {
 const paint = (): void => {
   const mode = resolveTheme(recovery ? 'system' : readThemePreference(storage), systemPrefersDark(window))
   applyTheme(document.documentElement, mode)
-  applyThemePalette(document.documentElement, readThemePalette(storage))
+  applyThemePalette(document.documentElement, DEFAULT_PALETTE)
   // Set font size before the first frame too, avoiding a layout at 100% followed by a jump.
   applyFontScale(document.documentElement, readFontScale(storage))
   paintLocale()

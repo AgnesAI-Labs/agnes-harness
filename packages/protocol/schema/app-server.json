@@ -4012,6 +4012,10 @@
           "type": "integer",
           "minimum": 0
         },
+        "seriesDropped": {
+          "type": "integer",
+          "minimum": 0
+        },
         "dropped": {
           "type": "integer",
           "minimum": 0

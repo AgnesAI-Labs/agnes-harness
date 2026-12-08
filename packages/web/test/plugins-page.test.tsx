@@ -2110,6 +2110,13 @@ describe('dynamic channels tab visibility and recovery', () => {
         expect(mounted.host.querySelector('[data-testid="channels-install-guidance"]')).not.toBeNull(),
       )
       expect(mounted.host.querySelector('[data-testid="plugins-tab-channels"]')).toBeNull()
+      const tabs = mounted.host.querySelectorAll<HTMLButtonElement>('.plugins-page-tabs [role="tab"]')
+      const stops = () => [...tabs].filter((tab) => tab.tabIndex === 0)
+      expect(stops()).toEqual([tabs[0]])
+      tabs[1]?.focus()
+      expect(stops()).toEqual([tabs[1]])
+      tabs[1]?.blur()
+      expect(stops()).toEqual([tabs[0]])
       const cta = mounted.host.querySelector<HTMLButtonElement>('[data-testid="channels-browse-market"]')
       expect(cta).not.toBeNull()
       await act(async () => cta!.click())
@@ -2117,6 +2124,15 @@ describe('dynamic channels tab visibility and recovery', () => {
         id: 'plugins',
         selection: { tab: 'market', kind: 'channel' },
       })
+      const filter = (tab: string) =>
+        mounted.host.querySelector(`[data-plugin-tab="${tab}"] [data-testid="plugin-filter"]`)
+      await mounted.render({ tab: 'market', kind: 'channel' })
+      await vi.waitFor(() =>
+        expect(filter('market')?.querySelector('[role="status"]')?.textContent).toBe('1'),
+      )
+      await mounted.render({ tab: 'plugins' })
+      await vi.waitFor(() => expect(filter('plugins')).toBeTruthy())
+      await vi.waitFor(() => expect(filter('plugins')?.querySelector('[role="status"]')).toBeNull())
     } finally {
       await mounted.cleanup()
     }
@@ -2209,6 +2225,33 @@ describe('dynamic channels tab visibility and recovery', () => {
       )
     } finally {
       await mounted.cleanup()
+    }
+  })
+
+  it('suspends the retained Channels panel when switching tabs and resumes on return', async () => {
+    vi.useFakeTimers()
+    const overview = vi.fn(() => ({ channels: [], sessions: [] }))
+    const mounted = await mountPluginsPage({
+      selection: { tab: 'channels' },
+      availability: () => ({ providers: [], installedChannels: [{ packageId: 'chat', state: 'active' }] }),
+      overview,
+    })
+    try {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5100)
+      })
+      expect(overview.mock.calls.length).toBeGreaterThan(1)
+      await mounted.render({ tab: 'review' })
+      overview.mockClear()
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(15000)
+      })
+      expect(overview).not.toHaveBeenCalled()
+      await mounted.render({ tab: 'channels' })
+      expect(overview).toHaveBeenCalled()
+    } finally {
+      await mounted.cleanup()
+      vi.useRealTimers()
     }
   })
 

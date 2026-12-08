@@ -2,7 +2,7 @@
 
 English | [简体中文](ui-theme.zh-CN.md)
 
-Agnes Web has one built-in theme, used by the workbench, settings and the standalone admin pages. It is calm and tool-like: pure white working content, a single gray navigation step, one graphite gray family, one indigo accent, borders instead of shadows. Light and dark are both complete.
+The workbench, settings and standalone admin pages use Graphite by default. Light and dark modes share semantic colour roles. The logo and new conversation shimmer use Agnes blue.
 
 [Documentation](../README.md) · [Skins](skins.md) · [UI author guide](ui-author-guide.md) · [Frontend](frontend.md)
 
@@ -10,8 +10,8 @@ Agnes Web has one built-in theme, used by the workbench, settings and the standa
 
 | Layer | File | Contents |
 | --- | --- | --- |
-| `tokens` | [`packages/web/public/styles/01-tokens.css`](../../packages/web/public/styles/01-tokens.css) | The palette (`--agnes-color-*`, private), semantic tokens for light (`:root`) and dark (`.dark`), and the scales. |
-| `ui` | [`packages/web-ui/src/tokens.css`](../../packages/web-ui/src/tokens.css) | The bridge from semantic tokens to Ant Design and Ant Design X variables (`--ant-*`). |
+| `tokens` | [`packages/web/public/styles/01-tokens.css`](../../packages/web/public/styles/01-tokens.css) | Base colours, semantic fallbacks and sizing scales. |
+| `ui` | [`packages/web-ui/src/tokens.css`](../../packages/web-ui/src/tokens.css) | Final light and dark values and the Ant Design and Ant Design X variable mappings. |
 | `ui` | [`packages/web-ui/src/components.css`](../../packages/web-ui/src/components.css) | Shared component contracts (`.agh-*`). |
 
 Components and plugins read semantic tokens only. The palette is the single place where colour values are written; stylesheet tests reject raw colours and palette references anywhere else.
@@ -20,27 +20,29 @@ Components and plugins read semantic tokens only. The palette is the single plac
 
 | Role | Token | Light | Dark |
 | --- | --- | --- | --- |
-| Content (conversation and the whole workbench panel) | `--agnes-bg-page`, `--agnes-bg-app-content` | `#FFFFFF` | `#1B1C21` |
-| Navigation (sidebar and settings rail) | `--agnes-bg-app-sidebar` | `#F3F3F1` | `#15161A` |
-| Subtle fill | `--agnes-bg-subtle` | `#F3F3F1` | `#1B1C21` |
-| Surface (cards, inputs, menus, dialogs) | `--agnes-bg-surface`, `--agnes-bg-popover`, `--agnes-input-surface` | `#FFFFFF` | `#1F2026` |
-| User message bubble | `--agnes-bg-user-bubble` | `#F3F3F1` | `#26272D` |
-| Text | `--agnes-text-primary` | `#1B1D22` | `#E6E7EA` |
-| Secondary text | `--agnes-text-secondary` | `#4B4F58` | `#C3C6CC` |
-| Muted text | `--agnes-text-tertiary` | `#666B76` | `#9A9EA8` |
-| Line | `--agnes-line-primary` | `#E4E4E0` | `#2C2E35` |
-| Accent | `--agnes-brand-primary` | `#4F5BD5` | `#8A93FF` |
-| Brand mark and wordmark | `--agnes-brand-mark` | `#3248AF` | `#6983FC` |
-| Accent, soft | `--agnes-brand-emphasis-soft` | `#EEF0FC` | `#252845` |
-| Success, warning, danger marks | `--agnes-status-*-solid` | `#2F8F5B` `#B7791F` `#C2413B` | `#5CC28A` `#E0A84A` `#EF7B74` |
+| Page | `--agnes-bg-page` | `#FAFAFA` | `#191A19` |
+| Conversation canvas | `--agnes-bg-canvas` | `#FFFFFF` | `#191A19` |
+| Sidebar | `--agnes-bg-app-sidebar` | `#FAFAFA` | `#171817` |
+| Subtle fill | `--agnes-bg-subtle` | `#F5F5F5` | `#1E201E` |
+| Cards and dialogs | `--agnes-bg-surface` | `#FFFFFF` | `#232523` |
+| Popovers | `--agnes-bg-popover` | `#FFFFFF` | `#272927` |
+| Inputs | `--agnes-input-surface` | `#F8F8F8` | `#292C29` |
+| User message bubble | `--agnes-bg-user-bubble` | `#F1F1F2` | `#2A2D2A` |
+| Text | `--agnes-text-primary` | `#191C1F` | `#F2F3EE` |
+| Secondary text | `--agnes-text-secondary` | `#47484B` | `#B8BDB5` |
+| Muted text | `--agnes-text-tertiary` | `#62656A` | `#9DA39A` |
+| Line | `--agnes-line-primary` | `#DEDFE1` | `#444842` |
+| Accent | `--agnes-brand-primary` | `#373E43` | `#C4CDD1` |
+| Brand mark and wordmark | `--agnes-brand-mark` | `#3248AF` | `#AAB7FF` |
+| Soft accent | `--agnes-brand-emphasis-soft` | `#EDEEEE` | `#2C3133` |
+| Success | `--agnes-status-success-solid` | `#446E52` | `#8EB390` |
+| Warning | `--agnes-status-warning-solid` | `#9E6E2B` | `#CFA863` |
+| Danger | `--agnes-status-danger-solid` | `#A84D44` | `#D48E84` |
 
 Rules that keep the theme coherent:
 
-- Light mode has exactly two neutral base surfaces: pure white `#ffffff` for working content and gray `#f3f3f1` for navigation and auxiliary fills. There is no intermediate off-white base; light empty states do not add a brand glow. The sidebar and settings rail are gray; conversation, documents, trace, galleries, automations, settings bodies and admin pages are white.
-- The top bar and the entire right workbench (application tabs, filters, body and footer) are white: they operate on and inspect the current task, so they continue the conversation surface. Secondary navigation inside a panel, code blocks, icon tiles, neutral fields and the user bubble use the one gray fill.
-- Cards, grouped settings, tool/evidence cards, the composer, dialogs, drawers and popovers use white surface tokens. Cards have a subtle primary border; the composer and floating layers also have soft shadows. The same structure applies to showcase applications: aerospace/pharma retain brand and status colours while using the shared neutral surfaces. Dark mode keeps its existing surface values.
-- Hover and selection are temporary graphite overlays (`--agnes-bg-hover`, `--agnes-bg-selected`), not extra base surfaces. A selected navigation/session row uses white with a quiet border or raised edge. Primary actions, focus, menu selection and status keep their explicit accent/status tokens.
-- Auxiliary fills use `--agnes-bg-subtle`, `--agnes-bg-fill`, `--agnes-bg-card` and `--agnes-bg-code`; actual card containers use `--agnes-bg-surface` or `--agnes-bg-group`. Filled neutral inputs use gray and return to white on focus; plain inputs read the white input surface. Flat workbench filters stay white. `--agnes-line-primary` frames containers; `--agnes-line-hairline` divides rows without adding another filled layer. Menus retain their 94% white material over a blurred backdrop, so sampled overlay pixels may differ from the two opaque base colours.
+- Startup clears the legacy `agnes-palette` preview preference. Light or dark mode, font size and skin remain independent.
+- The light conversation canvas and cards are white. Sidebar, bubble and input fills use the separate neutrals above. The new conversation border and wordmark shimmer together unless reduced motion or forced colours are active.
 - Status has two strengths: `-text` for words (4.5:1 on the ground and on its own `-bg`) and `-solid` for dots and icons (3:1). In light mode the text shade is darker than the mark.
 - Muted text keeps 4.5:1 on every surface it appears on, including hover and card overlays; control boundaries (`--agnes-input-border`) and the focus ring keep 3:1. A text field is a soft neutral fill (`--agnes-bg-fill`) inside that thin boundary line; the keyboard focus ring is a 1px solid line at the element's edge (`--focus-line`, the part that carries 3:1) inside a soft 3px halo (`--focus-outline`), both following the element's radius. The contrast tables in [`token-contrast.test.ts`](../../packages/web-ui/test/token-contrast.test.ts) and [`style-tokens.test.ts`](../../packages/web/test/style-tokens.test.ts) enforce this for both modes.
 

@@ -36,6 +36,10 @@ export function ScrollTabs<Key extends string>({
   const focused = useRef<Key>()
   const pointerPress = useRef(false)
   const selected = items.findIndex((item) => item.key === activeKey)
+  // A direct link can show guidance for an unavailable tab. Keep one visible keyboard entry
+  // without marking a different panel as selected.
+  const entryKey = items[selected]?.key ?? items[0]?.key
+  const tabStop = () => items.find((item) => item.key === focused.current)?.key ?? entryKey
   const activeScroller = useCallback((): HTMLDivElement | null => {
     const list = listRef.current
     if (list && list.scrollWidth - list.clientWidth > 1) return list
@@ -80,9 +84,11 @@ export function ScrollTabs<Key extends string>({
     [activeScroller, syncOverflow],
   )
   const setTabStop = (key: Key | undefined) => {
-    const previous = tabs.current.get(focused.current ?? activeKey)
-    const next = tabs.current.get(key ?? activeKey)
+    const previousKey = tabStop()
     focused.current = key
+    const nextKey = tabStop()
+    const previous = previousKey === undefined ? undefined : tabs.current.get(previousKey)
+    const next = nextKey === undefined ? undefined : tabs.current.get(nextKey)
     if (previous === next) return
     if (previous) previous.tabIndex = -1
     if (next) next.tabIndex = 0
@@ -111,9 +117,10 @@ export function ScrollTabs<Key extends string>({
     }
   }, [syncOverflow])
   useEffect(() => {
-    const frame = requestAnimationFrame(() => revealTab(activeKey))
+    if (entryKey === undefined) return
+    const frame = requestAnimationFrame(() => revealTab(entryKey))
     return () => cancelAnimationFrame(frame)
-  }, [activeKey, revealTab])
+  }, [entryKey, revealTab])
   const move = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
     const first = items[0]
     const last = items.at(-1)
@@ -158,7 +165,7 @@ export function ScrollTabs<Key extends string>({
               role="tab"
               aria-controls={`${id}-panel-${index}`}
               aria-selected={index === selected}
-              tabIndex={key === (focused.current ?? activeKey) ? 0 : -1}
+              tabIndex={key === tabStop() ? 0 : -1}
               ref={(node) => {
                 if (node) tabs.current.set(key, node)
                 else tabs.current.delete(key)

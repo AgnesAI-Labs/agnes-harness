@@ -22,7 +22,7 @@ function alphaOf(color: string): number {
   return 0
 }
 
-test('V3.2 Apple polish: real-session single highlight, direct add-account URL, 720 drawer scrim, 6-viewport 0px overflow, opaque scrolled headers, and unified forms', async ({
+test('V3.2 Apple polish: real-session single highlight, direct add-account URL, 720 drawer scrim, 6-viewport 0px overflow, sticky scrolled headers, and unified forms', async ({
   page,
   runtime,
 }) => {
@@ -121,6 +121,35 @@ test('V3.2 Apple polish: real-session single highlight, direct add-account URL, 
   expect(drawerBackdrop!.width).toBeGreaterThanOrEqual(700)
   await page.locator('#sidebar-close').click()
   await expect(page.locator('#sidebar-close')).toBeHidden()
+
+  // With no packages the channel tab is hidden. Install a synthetic provider for the six-tab matrix.
+  await expect(page.getByTestId('plugins-tab-channels')).toHaveCount(0)
+  const provider = {
+    extension: 'plugin/wechat',
+    bindingAvailable: true,
+    manifest: { id: 'wechat', displayName: 'WeChat', auth: { modes: ['qr'], sessionBinding: true } },
+  }
+  const stubChannels = async (route: Parameters<Parameters<typeof page.route>[1]>[0]) => {
+    const { method } = route.request().postDataJSON()
+    if (method === 'channels.availability')
+      return route.fulfill({ json: { providers: [provider], installedChannels: [] } })
+    if (method === 'channels.overview')
+      return route.fulfill({ json: { channels: [{ provider, instances: [] }], sessions: [] } })
+    if (method === 'channels.auth.start' || method === 'channels.auth.poll')
+      return route.fulfill({
+        json: {
+          state: 'qr',
+          attemptId: 'd'.repeat(32),
+          qrPayload: 'synthetic-wechat-code',
+          expiresAt: '2100-01-01T00:00:00Z',
+        },
+      })
+    if (method === 'channels.auth.cancel') return route.fulfill({ json: { state: 'cancelled' } })
+    return route.continue()
+  }
+  await page.route('**/api/channels', stubChannels)
+  await page.evaluate(() => window.dispatchEvent(new Event('agnes-channels-changed')))
+  await expect(page.getByTestId('plugins-tab-channels')).toBeAttached()
 
   // Assertion 2: Zero horizontal overflow (document, #home-page, AND .plugins-page-panel) across all 6 viewports & all 6 plugin tabs.
   for (const vp of RESPONSIVE_VIEWPORTS) {
@@ -384,92 +413,24 @@ test('V3.2 Apple polish: real-session single highlight, direct add-account URL, 
     await expect(page.locator('#mcp-url')).toBeHidden()
   }
 
-  // Assertion 4b-extra: Channels empty copy is clean and ChannelDialog / InstanceForm grouped card + required credential + Advanced disclosure render via read-only /api/channels stub.
+  // Exercise the bot conversation flow with a synthetic QR response, without contacting a provider.
   await page.setViewportSize({ width: 1440, height: 900 })
-  const stubChannels = async (route: Parameters<Parameters<typeof page.route>[1]>[0]) => {
-    const req = route.request()
-    if (req.method() !== 'POST') return route.continue()
-    const payload = req.postDataJSON() as { method?: string } | null
-    if (payload?.method === 'channels.overview') {
-      return route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({
-          channels: [
-            {
-              provider: {
-                extension: 'audit:synthetic-chat',
-                packageId: '@agnes/audit-synthetic-chat',
-                rowId: 'ext:audit/synthetic-chat',
-                revision: 'rev-audit-1',
-                manifest: {
-                  id: 'audit-chat',
-                  displayName: 'Synthetic Chat',
-                  displayNames: { en: 'Synthetic Chat', 'zh-CN': '合成测试渠道' },
-                  credentials: { required: ['audit_bot_token'], optional: ['audit_optional'] },
-                },
-                configSchema: {
-                  type: 'object',
-                  properties: {
-                    webhookMode: {
-                      type: 'string',
-                      title: 'Webhook 模式',
-                      enum: ['poll', 'push'],
-                      default: 'poll',
-                    },
-                  },
-                },
-                bindingAvailable: true,
-              },
-              configurationRevision: 'rev-audit-1',
-              instances: [],
-            },
-          ],
-          sessions: [],
-        }),
-      })
-    }
-    if (payload?.method === 'channels.dedicatedContext') {
-      return route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({
-          instanceId: 'audit-inst-1',
-          agent: 'default',
-          agentTitle: { en: 'Default', 'zh-CN': '默认' },
-          workspaces: [{ workspaceId: 'ws-audit', name: 'Audit Workspace', path: runtime.workspace }],
-        }),
-      })
-    }
-    return route.continue()
-  }
-  await page.route('**/api/channels', stubChannels)
   await page
     .getByRole('tab')
     .filter({ has: page.getByTestId('plugins-tab-channels') })
     .click()
-  await expect(page.getByTestId('channels-panel')).toBeVisible()
-  expect((await page.getByTestId('channels-panel').textContent()) ?? '').not.toContain('会话绑定窗口')
-  await page.getByTestId('plugin-add-more').click()
-  await page.getByRole('menuitem', { name: /专用|dedicated/i }).click()
+  const group = page.getByTestId('channel-provider-wechat')
+  await expect(group).toBeVisible()
+  await group.getByRole('button', { name: /绑定/ }).click()
   const channelDialog = page.locator('.channel-dialog')
-  await expect(channelDialog).toBeVisible()
-  const channelChoice = channelDialog.locator('.channel-choice:not([disabled])').first()
-  await expect(channelChoice).toBeVisible()
-  await channelChoice.click()
-  await expect(channelDialog.locator('.channel-credential-form')).toBeVisible()
-  expect(await channelDialog.locator('.channel-form-section').count()).toBeGreaterThanOrEqual(1)
-  await expect(channelDialog.locator('[aria-label="audit_bot_token"]')).toBeVisible()
-  await expect(channelDialog.locator('.agh-disclosure')).toBeVisible()
-  await channelDialog
-    .getByRole('button', { name: /关闭|取消|close|cancel/i })
-    .first()
-    .click()
+  await expect(channelDialog.getByTestId('channel-auth-qr').locator('svg')).toBeVisible()
+  await page.keyboard.press('Escape')
   await expect(channelDialog).toBeHidden()
   await page.unroute('**/api/channels', stubChannels)
 
-  // Assertion 3 & 4c: Flattened Models & Accounts + 100% opaque sticky header (scrolledTop > 0, alpha === 1) + jargon-free Decision Models & Permissions.
-  await page.setViewportSize({ width: 1280, height: 760 })
+  // Assertion 3 & 4c: Flattened Models & Accounts + sticky header over a scrolling pane + jargon-free Decision Models & Permissions.
+  // The compact account list fits at 760px. Use a short desktop so the real pane scrolls.
+  await page.setViewportSize({ width: 1280, height: 540 })
   await settings(page, 'zh-CN')
   await section(page, 'model')
   await page.evaluate(() => (window as unknown as { __aghResetCls?: () => void }).__aghResetCls?.())
@@ -601,7 +562,7 @@ test('V3.2 Apple polish: real-session single highlight, direct add-account URL, 
   await page.keyboard.press('Escape')
   await expect(specializedGroup).toBeVisible()
 
-  // Real scroll verification: scrolledTop > 0 AND sticky title/tabs are 100% opaque (alpha === 1, no backdrop-filter).
+  // Verify actual scrolling beneath the sticky header, including the translucent title background.
   const scrollMetrics = await page.evaluate(() => {
     const workspace = document.querySelector<HTMLElement>('#model-settings-pane .config-workspace')
     const title = document.getElementById('settings-group-title')

@@ -131,12 +131,13 @@ for (const locale of ['zh-CN', 'en'])
         await page.keyboard.press('Escape')
         await page.locator('#settings').click()
         await section(page, 'model')
-        // A fresh home has no accounts: the welcome's provider shortcuts replace the Add account row.
+        // Provider choices mount only after opening Add account.
         const welcome = page.locator('.config-accounts-welcome')
         await expect(welcome).toBeVisible()
         await screen('settings-model')
-        await expect(welcome.locator('[data-provider="more"]')).toHaveCount(0)
-        await welcome.locator('[data-provider="openai"]').click()
+        await expect(page.locator('#config-provider-choices [data-provider]')).toHaveCount(0)
+        await welcome.locator('#config-add-account').click()
+        await page.locator('#config-provider-choices [data-provider="openai"]').click()
         await page.locator('#config-provider-change').click()
         await expect(page.locator('.account-dialog-body[data-page="add"]')).toHaveAttribute(
           'data-account-step',
@@ -146,7 +147,7 @@ for (const locale of ['zh-CN', 'en'])
         // Adding an account is a settings subpage; its header returns to Models & accounts.
         const back = page.getByTestId('settings-subpage-back')
         await expect(back).toHaveAccessibleName(
-          locale === 'en' ? 'Back to Models & accounts' : '返回到 模型与账户',
+          locale === 'en' ? 'Back to Models & accounts' : '返回到 模型与账号',
         )
         await back.click()
         await expect(back).toBeHidden()

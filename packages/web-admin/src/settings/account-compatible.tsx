@@ -206,8 +206,14 @@ export function compatibleModelsPanel(host: HTMLElement | undefined, changed: ()
         }
       }
       for (const model of result.models) {
-        const savedInput = model.input === undefined ? savedKnown.get(model.id)?.input : undefined
-        known.set(model.id, { ...model, ...(savedInput === undefined ? {} : { input: [...savedInput] }) })
+        const saved = savedKnown.get(model.id)
+        // An omitted capability is no longer advertised. Only user declarations survive a refresh.
+        known.set(
+          model.id,
+          saved?.inputUserOverride && saved.input
+            ? { ...model, input: [...saved.input], inputUserOverride: true }
+            : model,
+        )
       }
       listed = result.models.map((model) => model.id)
       error = result.catalogueError

@@ -17,10 +17,13 @@ afterEach(() => {
 
 it('keeps the selected locale through theme repaint after a failed storage write', async () => {
   localStorage.setItem(LOCALE_STORAGE_KEY, 'en')
+  localStorage.setItem('agnes-palette', 'linen')
   document.documentElement.dataset.agnesShell = 'workbench'
   document.body.innerHTML = '<div id="app-root"></div>'
   vi.resetModules()
   await import('../src/theme-boot.js')
+  expect(localStorage.getItem('agnes-palette')).toBeNull()
+  expect(document.documentElement.dataset.agnesPalette).toBe('graphite')
   const { mountAppShell } = await import('../src/app-shell.js')
   disposeShell = mountAppShell().dispose
 

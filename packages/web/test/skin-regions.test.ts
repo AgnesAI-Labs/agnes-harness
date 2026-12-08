@@ -49,9 +49,9 @@ const EXPECTED: Record<string, Record<string, readonly [string, number]>> = {
     // The 项目 heading shows even with no project yet (it carries the list tools), adding its chevron,
     // and the MCP dialog's advanced card disclosure renders one chevron glyph.
     // The Model page's Specialized models group replaced the advanced-models disclosure (its icon and
-    // chevron): the group's ⓘ plus the icon and chevron of the auxiliary, decision and voice rows. The
+    // chevron): the icon and chevron of the auxiliary, decision and voice rows. The
     // image and video rows need the loaded configuration, so the unloaded shell has none.
-    icon: ['svg', 49],
+    icon: ['svg', 48],
     // 插件详情、资源详情和账户详情/新增都使用独立模态框。
     dialog: ['dialog', 9],
     'settings-pane': ['section', 3],

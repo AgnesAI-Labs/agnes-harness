@@ -34,14 +34,18 @@ function stripComments(source: string): string {
   return source.replace(/\/\*[\s\S]*?\*\//g, (comment) => comment.replace(/[^\n]/g, ' '))
 }
 
-function lineAt(source: string, index: number): number {
-  let line = 1
-  for (let i = 0; i < index && i < source.length; i += 1) if (source[i] === '\n') line += 1
-  return line
-}
-
 function parseRules(source: string): Rule[] {
   const found: Rule[] = []
+  // Rules are emitted in source order, including nested layers. Count each newline only once.
+  let line = 1
+  let cursor = 0
+  const lineAt = (index: number) => {
+    while (cursor < index) {
+      if (source[cursor] === '\n') line++
+      cursor++
+    }
+    return line
+  }
   const walk = (start: number, end: number, atContext: string | null): void => {
     let i = start
     while (i < end) {
@@ -60,7 +64,7 @@ function parseRules(source: string): Rule[] {
       }
       if (selector.startsWith('@'))
         walk(open + 1, close, selector.startsWith('@layer ') ? atContext : selector)
-      else found.push({ selector, body: source.slice(open + 1, close), atContext, line: lineAt(source, i) })
+      else found.push({ selector, body: source.slice(open + 1, close), atContext, line: lineAt(i) })
       i = close + 1
     }
   }

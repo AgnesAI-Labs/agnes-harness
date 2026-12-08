@@ -2,7 +2,7 @@
 
 [English](ui-theme.md) | 简体中文
 
-Agnes Web 只有一套内置主题，工作台、设置和独立管理页共用。它安静、偏工具感：纯白工作内容、一阶灰色导航、一个石墨灰族、一个靛蓝强调色，用边框而不是阴影区分层次。浅色与深色同样完整。
+工作台、设置和独立管理页默认使用石墨配色。浅色和深色模式共用语义色，爱思蓝用于商标和新会话流光。
 
 [文档](../README.zh-CN.md) · [皮肤](skins.zh-CN.md) · [UI 作者指南](ui-author-guide.zh-CN.md) · [前端](frontend.zh-CN.md)
 
@@ -10,8 +10,8 @@ Agnes Web 只有一套内置主题，工作台、设置和独立管理页共用�
 
 | 层 | 文件 | 内容 |
 | --- | --- | --- |
-| `tokens` | [`packages/web/public/styles/01-tokens.css`](../../packages/web/public/styles/01-tokens.css) | 基础色（`--agnes-color-*`，内部使用）、浅色（`:root`）与深色（`.dark`）的语义 token，以及各类尺度。 |
-| `ui` | [`packages/web-ui/src/tokens.css`](../../packages/web-ui/src/tokens.css) | 语义 token 到 Ant Design 与 Ant Design X 变量（`--ant-*`）的主题桥。 |
+| `tokens` | [`packages/web/public/styles/01-tokens.css`](../../packages/web/public/styles/01-tokens.css) | 基础色、语义色回退值和尺寸。 |
+| `ui` | [`packages/web-ui/src/tokens.css`](../../packages/web-ui/src/tokens.css) | 最终的浅色和深色值，以及 Ant Design 和 Ant Design X 变量映射。 |
 | `ui` | [`packages/web-ui/src/components.css`](../../packages/web-ui/src/components.css) | 共享组件契约（`.agh-*`）。 |
 
 组件和插件只读取语义 token。具体色值只写在基础色一处；样式测试会拒绝其他位置出现的裸色值和对基础色的直接引用。
@@ -20,27 +20,29 @@ Agnes Web 只有一套内置主题，工作台、设置和独立管理页共用�
 
 | 角色 | Token | 浅色 | 深色 |
 | --- | --- | --- | --- |
-| 内容（对话及整个工作台面板） | `--agnes-bg-page`、`--agnes-bg-app-content` | `#FFFFFF` | `#1B1C21` |
-| 导航（侧栏及设置导航栏） | `--agnes-bg-app-sidebar` | `#F3F3F1` | `#15161A` |
-| 柔和填充 | `--agnes-bg-subtle` | `#F3F3F1` | `#1B1C21` |
-| 表面（卡片、输入框、菜单、弹窗） | `--agnes-bg-surface`、`--agnes-bg-popover`、`--agnes-input-surface` | `#FFFFFF` | `#1F2026` |
-| 用户消息气泡 | `--agnes-bg-user-bubble` | `#F3F3F1` | `#26272D` |
-| 正文 | `--agnes-text-primary` | `#1B1D22` | `#E6E7EA` |
-| 次要文字 | `--agnes-text-secondary` | `#4B4F58` | `#C3C6CC` |
-| 弱化文字 | `--agnes-text-tertiary` | `#666B76` | `#9A9EA8` |
-| 分隔线 | `--agnes-line-primary` | `#E4E4E0` | `#2C2E35` |
-| 强调色 | `--agnes-brand-primary` | `#4F5BD5` | `#8A93FF` |
-| 品牌图形标与字标 | `--agnes-brand-mark` | `#3248AF` | `#6983FC` |
-| 强调色软底 | `--agnes-brand-emphasis-soft` | `#EEF0FC` | `#252845` |
-| 成功、警告、危险标记 | `--agnes-status-*-solid` | `#2F8F5B` `#B7791F` `#C2413B` | `#5CC28A` `#E0A84A` `#EF7B74` |
+| 页面 | `--agnes-bg-page` | `#FAFAFA` | `#191A19` |
+| 对话画布 | `--agnes-bg-canvas` | `#FFFFFF` | `#191A19` |
+| 侧栏 | `--agnes-bg-app-sidebar` | `#FAFAFA` | `#171817` |
+| 柔和填充 | `--agnes-bg-subtle` | `#F5F5F5` | `#1E201E` |
+| 卡片和弹窗 | `--agnes-bg-surface` | `#FFFFFF` | `#232523` |
+| 浮层 | `--agnes-bg-popover` | `#FFFFFF` | `#272927` |
+| 输入框 | `--agnes-input-surface` | `#F8F8F8` | `#292C29` |
+| 用户消息气泡 | `--agnes-bg-user-bubble` | `#F1F1F2` | `#2A2D2A` |
+| 正文 | `--agnes-text-primary` | `#191C1F` | `#F2F3EE` |
+| 次要文字 | `--agnes-text-secondary` | `#47484B` | `#B8BDB5` |
+| 弱化文字 | `--agnes-text-tertiary` | `#62656A` | `#9DA39A` |
+| 分隔线 | `--agnes-line-primary` | `#DEDFE1` | `#444842` |
+| 强调色 | `--agnes-brand-primary` | `#373E43` | `#C4CDD1` |
+| 商标 | `--agnes-brand-mark` | `#3248AF` | `#AAB7FF` |
+| 强调色软底 | `--agnes-brand-emphasis-soft` | `#EDEEEE` | `#2C3133` |
+| 成功 | `--agnes-status-success-solid` | `#446E52` | `#8EB390` |
+| 警告 | `--agnes-status-warning-solid` | `#9E6E2B` | `#CFA863` |
+| 危险 | `--agnes-status-danger-solid` | `#A84D44` | `#D48E84` |
 
 保持主题一致的几条规则：
 
-- 浅色只有两个中性基础表面：工作内容纯白 `#ffffff`，导航和辅助填充灰色 `#f3f3f1`，不增加中间近白底；浅色空态不再叠加品牌光晕。侧栏与设置导航为灰；对话、文档、轨迹、画廊、自动化、设置正文与管理页为白。
-- 顶栏及整个右侧工作台（应用页签、筛选、正文、页脚）为白：它们操作和检查当前任务，因此延续对话内容表面。面板内部的次级导航、代码块、图标底、普通输入填充和用户气泡用同一阶灰。
-- 卡片、设置分组、工具/证据卡、composer、弹窗、抽屉和浮层使用白色表面 token。卡片用轻量 primary 边框分组，composer 和悬浮层另加柔和阴影。航天/制药应用采用同一中性表面，保留品牌与状态色。深色保持既有表面取值。
-- hover 和 selected 是临时石墨叠层（`--agnes-bg-hover`、`--agnes-bg-selected`），不作为额外基础表面；选中导航/会话项用白底和轻边界或微抬升。主操作、焦点、菜单选中和状态继续使用明确的强调/状态 token。
-- 辅助填充统一由 `--agnes-bg-subtle`、`--agnes-bg-fill`、`--agnes-bg-card` 和 `--agnes-bg-code` 提供；实际卡片容器使用 `--agnes-bg-surface` 或 `--agnes-bg-group`。填充型输入框为灰色，聚焦回到白色；普通输入框读取白色输入表面，工作台的平面筛选框保持白底。`--agnes-line-primary` 界定容器，`--agnes-line-hairline` 分隔行，不增加填充层。菜单保留 94% 白色 material 与背景模糊，因此浮层实际像素可以偏离两个不透明基础色。
+- 工作台启动时清理旧的 `agnes-palette` 试用偏好。明暗模式、字号和皮肤设置独立保留。
+- 浅色对话画布和卡片使用白色。侧栏、气泡和输入框分别使用表中的中性灰。新会话输入框边缘与商标同步流光，减少动态效果或强制颜色模式下停用。
 - 状态色有两档：`-text` 用于文字（在底色和自身 `-bg` 上达到 4.5:1），`-solid` 用于圆点和图标（3:1）。浅色下文字档比标记档更深。
 - 弱化文字在它出现的每一种表面上（包括悬停与卡片叠层）都保持 4.5:1；控件边界（`--agnes-input-border`）和焦点环保持 3:1。输入框是这条细边界线内的柔和中性填充（`--agnes-bg-fill`）；键盘焦点环由紧贴元素边缘的 1px 实色线（`--focus-line`，由它保证 3:1）和外侧 3px 柔和光晕（`--focus-outline`）组成，都跟随元素圆角。[`token-contrast.test.ts`](../../packages/web-ui/test/token-contrast.test.ts) 与 [`style-tokens.test.ts`](../../packages/web/test/style-tokens.test.ts) 中的对比度表对两种模式分别校验。
 

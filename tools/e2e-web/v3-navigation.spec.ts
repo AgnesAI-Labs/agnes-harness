@@ -2,18 +2,16 @@ import { randomUUID } from 'node:crypto'
 import { mkdir, realpath } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { expect, root as it, test } from './fixtures.js'
-import { accessible, translated } from './quality.js'
 import {
+  checkHomeLayouts,
   chooseView,
   chooseWorkspace,
   closeSettings,
   expand,
   fresh,
-  homePage,
   preferences,
   section,
   settings,
-  sidebar,
   turn,
 } from './ui.js'
 
@@ -675,6 +673,7 @@ it('v3 settings exposes five daily entries, consolidated diagnostics and legacy 
       (node) => node.getBoundingClientRect().left + parseFloat(getComputedStyle(node).backgroundPositionX),
     ),
   )
+  if (markOrigin === undefined || nameOrigin === undefined) throw new Error('Missing brand mark or name')
   expect(markOrigin).toBeCloseTo(nameOrigin, 1)
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await expect(brand.last()).toHaveCSS('animation-name', 'none')
@@ -748,58 +747,7 @@ for (const locale of ['en', 'zh-CN'])
       await preferences(page, locale, theme)
       await page.goto(runtime.url)
       await chooseWorkspace(page, runtime, locale)
-      for (const width of [1280, 390]) {
-        await page.setViewportSize({ width, height: 900 })
-        for (const id of ['agents', 'plugins', 'automation']) {
-          await homePage(page, id)
-          await translated(page)
-          expect(
-            await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1),
-            `${id}/${width}`,
-          ).toBe(true)
-          await accessible(page, info, `${id}-${width}`)
-        }
-        for (const tab of ['skills', 'mcp', 'review', 'market']) {
-          await homePage(page, 'plugins', tab)
-          await translated(page)
-          expect(
-            await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1),
-            `${tab}/${width}`,
-          ).toBe(true)
-          await accessible(page, info, `${tab}-${width}`)
-        }
-        for (const capability of ['search', 'computer-use', 'subagents']) {
-          await homePage(page, 'plugins')
-          const label = {
-            search: /^(Web browsing|Web search|网页浏览)/,
-            'computer-use': /^(Computer use|电脑操控)/,
-            subagents: /^(Subagents|子智能体)/,
-          }[capability]!
-          await page
-            .locator(`[data-testid="plugin-capability-row"][data-capability="${capability}"]`)
-            .getByRole('button', { name: label })
-            .click()
-          await expect(page.getByTestId(`home-page-plugins-${capability}`)).toBeVisible()
-          await translated(page)
-          expect(
-            await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1),
-            `${capability}/${width}`,
-          ).toBe(true)
-          await accessible(page, info, `${capability}-${width}`)
-        }
-        await sidebar(page)
-        await settings(page, locale)
-        for (const id of ['general', 'model', 'security', 'application']) {
-          await section(page, id)
-          await translated(page)
-          expect(
-            await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1),
-            `${id}/${width}`,
-          ).toBe(true)
-          await accessible(page, info, `${id}-${width}`)
-        }
-        await closeSettings(page, locale)
-      }
+      await checkHomeLayouts(page, info, locale)
     })
   }
 

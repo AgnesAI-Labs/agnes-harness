@@ -1615,6 +1615,37 @@ it('lazily mounts provider choices only when Add account is clicked and enters t
   h.controller.close()
 })
 
+it.each([true, false])(
+  'relisting missing input keeps only explicit saved overrides (override=%s)',
+  async (override) => {
+    const models = [
+      { id: 'a', name: 'A', input: ['text', 'image'] as ('text' | 'image')[], inputUserOverride: override },
+    ]
+    const h = await setup(
+      [{ ...account('relay'), providerId: 'openai-compatible', model: 'a', models }],
+      [{ ...OPENAI, id: 'openai-compatible' }],
+    )
+    try {
+      await h.click('button[aria-label="编辑 relay"]')
+      const image = () =>
+        h.doc.querySelector('#config-model-inputs input[value="image"]') as unknown as HTMLInputElement
+      await vi.waitFor(() => expect(image()?.checked).toBe(true))
+      h.config.test.mockResolvedValueOnce({ verified: true, models: [{ id: 'a', name: 'A' }] })
+      await h.click('#config-test')
+      await vi.waitFor(() => expect(h.config.test).toHaveBeenCalled())
+      await settle()
+      expect(image().checked).toBe(override)
+      await h.click('#config-save')
+      await vi.waitFor(() => expect(h.config.save).toHaveBeenCalled())
+      const saved = (h.config.save.mock.calls.at(-1) as unknown as [{ models: typeof models }])[0].models[0]
+      expect(saved?.input?.includes('image') ?? false).toBe(override)
+      expect(saved?.inputUserOverride ?? false).toBe(override)
+    } finally {
+      h.controller.close()
+    }
+  },
+)
+
 it('shows pending inheritance when a saved input override is reset', async () => {
   const models = [{ id: 'a', name: 'A', input: ['text'] as ('text' | 'image')[], inputUserOverride: true }]
   const h = await setup(

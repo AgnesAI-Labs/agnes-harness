@@ -219,10 +219,12 @@ export function PluginsPage({ context }: { context: UiExtensionContext }) {
   const appliedRouteKind = useRef<string | undefined>()
   useEffect(() => {
     if (!view || route.tab !== 'market' || !route.kind) {
-      if (route.tab !== 'market') appliedRouteKind.current = undefined
+      appliedRouteKind.current = undefined
       return
     }
-    if (appliedRouteKind.current === route.kind) return
+    // selectTab saves the outgoing filters and restores the incoming ones. Apply the link only
+    // after that transition so we never overwrite the installed list's remembered kind.
+    if (view.tab !== 'discover' || appliedRouteKind.current === route.kind) return
     appliedRouteKind.current = route.kind
     if (view.kind !== route.kind) {
       view.kind = route.kind
@@ -350,7 +352,8 @@ export function PluginsPage({ context }: { context: UiExtensionContext }) {
     )
   const retainedBody = (tab: PluginTab) => {
     // Resource tabs mount lazily on first visit and stay mounted afterward so scroll and filter state survive.
-    if (tab === 'skills' || tab === 'mcp') return mountedResourceTabs.current.has(tab) ? body(tab) : null
+    if (tab === 'skills' || tab === 'mcp' || tab === 'channels')
+      return mountedResourceTabs.current.has(tab) ? body(tab) : null
     const ready = tab === 'market' ? listed === 'discover' : tab === 'plugins' ? listed === 'installed' : true
     if (tab === route.tab && ready) panels.current.set(tab, body(tab))
     return panels.current.get(tab)
@@ -510,13 +513,7 @@ export function PluginsPage({ context }: { context: UiExtensionContext }) {
                     <Button
                       appearance="primary"
                       data-testid="channels-browse-market"
-                      onClick={() => {
-                        if (view) {
-                          view.kind = 'channel'
-                          view.render()
-                        }
-                        openPlugins('market', undefined, { kind: 'channel' })
-                      }}
+                      onClick={() => openPlugins('market', undefined, { kind: 'channel' })}
                     >
                       {t('channels.empty.cta')}
                     </Button>

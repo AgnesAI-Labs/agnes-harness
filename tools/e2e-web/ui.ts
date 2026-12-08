@@ -1,7 +1,7 @@
 import { realpath } from 'node:fs/promises'
-import type { Locator, Page } from '@playwright/test'
+import type { Locator, Page, TestInfo } from '@playwright/test'
 import { expect } from './fixtures.js'
-import { settled } from './quality.js'
+import { accessible, settled, translated } from './quality.js'
 import type { Runtime } from './runtime.js'
 import { prompt } from './sdk.js'
 
@@ -623,4 +623,59 @@ export async function openWorkspace(page: Page, runtime: Runtime) {
   }
   await chooseWorkspace(page, runtime)
   await fresh(page)
+}
+
+export async function checkHomeLayouts(page: Page, info: TestInfo, locale: string) {
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({ width, height: 900 })
+    for (const id of ['agents', 'plugins', 'automation']) {
+      await homePage(page, id)
+      await translated(page)
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1),
+        `${id}/${width}`,
+      ).toBe(true)
+      await accessible(page, info, `${id}-${width}`)
+    }
+    for (const tab of ['skills', 'mcp', 'review', 'market']) {
+      await homePage(page, 'plugins', tab)
+      await translated(page)
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1),
+        `${tab}/${width}`,
+      ).toBe(true)
+      await accessible(page, info, `${tab}-${width}`)
+    }
+    for (const capability of ['search', 'computer-use', 'subagents']) {
+      await homePage(page, 'plugins')
+      const label = {
+        search: /^(Web browsing|Web search|网页浏览)/,
+        'computer-use': /^(Computer use|电脑操控)/,
+        subagents: /^(Subagents|子智能体)/,
+      }[capability]!
+      await page
+        .locator(`[data-testid="plugin-capability-row"][data-capability="${capability}"]`)
+        .getByRole('button', { name: label })
+        .click()
+      await expect(page.getByTestId(`home-page-plugins-${capability}`)).toBeVisible()
+      await translated(page)
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1),
+        `${capability}/${width}`,
+      ).toBe(true)
+      await accessible(page, info, `${capability}-${width}`)
+    }
+    await sidebar(page)
+    await settings(page, locale)
+    for (const id of ['general', 'model', 'security', 'application']) {
+      await section(page, id)
+      await translated(page)
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1),
+        `${id}/${width}`,
+      ).toBe(true)
+      await accessible(page, info, `${id}-${width}`)
+    }
+    await closeSettings(page, locale)
+  }
 }
