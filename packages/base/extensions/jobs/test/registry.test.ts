@@ -203,7 +203,7 @@ it('refuses a query-side launch or a service without Host session identity', asy
 
 it('bounds an unacknowledged PTY write and preserves its input boundary through cancellation', async () => {
   const jobs = new ShellJobs(),
-    ctx = fakeToolContext()
+    ctx = fakeToolContext({ cwd: resolve('/work/proj') })
   let acknowledge!: () => void
   let finish!: (status: { code: number }) => void
   const ack = new Promise<void>((resolve) => {
@@ -258,7 +258,7 @@ it('bounds an unacknowledged PTY write and preserves its input boundary through 
 it('reclaims a quiet PTY when the initial observation is cancelled', async () => {
   const jobs = new ShellJobs()
   const cancel = new AbortController()
-  const ctx = { ...fakeToolContext(), signal: cancel.signal }
+  const ctx = { ...fakeToolContext({ cwd: resolve('/work/proj') }), signal: cancel.signal }
   let finish!: (exit: { code: number }) => void
   const exited = new Promise<{ code: number }>((resolve) => {
     finish = resolve
@@ -948,7 +948,7 @@ it.each(['fits', 'cut', 'stdout', 'stderr', 'both'])('reports shell output trunc
 
 it.each([126, 127, 128])('admits both persistent shell slots atomically with %i occupied', async (count) => {
   const jobs = new ShellJobs()
-  const ctx = fakeToolContext({ sessionKey: 'admission' })
+  const ctx = fakeToolContext({ cwd: resolve('/work/proj'), sessionKey: 'admission' })
   let launches = 0
   ctx.sandbox.openProcess = async () => {
     launches++

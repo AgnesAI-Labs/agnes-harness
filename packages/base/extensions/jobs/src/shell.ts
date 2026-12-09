@@ -36,14 +36,19 @@ export async function runShellJob(
     sessionId?: string
   },
   ctx: ToolContext,
-  observationMs = FOREGROUND_WAIT_MAX_MS,
+  observationMs?: number,
 ): Promise<ToolResult> {
   let id: string | undefined
   try {
+    // An opt-in preset shell_observation_ms yields long foreground commands into background jobs
+    // unless the caller explicitly asks for termination (timeoutToBackground: false). Without it,
+    // foreground timeouts terminate the process group unless timeoutToBackground: true is requested.
+    const continues =
+      args.timeoutToBackground === true || (observationMs !== undefined && args.timeoutToBackground !== false)
     const implicit =
       ctx.platform.shell === 'posix' &&
       !args.background &&
-      !args.timeoutToBackground &&
+      !continues &&
       args.persistent !== false &&
       (args.shell === undefined || args.shell === 'bash')
     const start = () => jobs.start(args.command, args.cwd ?? ctx.cwd, ctx, args.shell)
@@ -77,8 +82,7 @@ export async function runShellJob(
     )
     // A wait whose process continues also ends at a fixed bound, whatever the turn has left; one that
     // kills its process at the timeout keeps the time it asked for.
-    const continues = args.timeoutToBackground === true
-    const boundedMs = continues ? Math.min(ownWaitMs, observationMs) : ownWaitMs
+    const boundedMs = continues ? Math.min(ownWaitMs, observationMs ?? FOREGROUND_WAIT_MAX_MS) : ownWaitMs
     const { waitMs, capped } = args.background
       ? { waitMs: ownWaitMs, capped: false }
       : deadlineWait(ctx, boundedMs, { continues })

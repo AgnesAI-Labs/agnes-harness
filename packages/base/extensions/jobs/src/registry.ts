@@ -198,7 +198,7 @@ export class ShellJobs {
     ctx.signal.throwIfAborted()
     cwd = resolvePath(ctx.cwd, cwd)
     this.table(ctx)
-    if (cwd !== ctx.cwd && (await ctx.fs.stat(cwd)).kind !== 'dir')
+    if (cwd !== resolvePath(ctx.cwd) && (await ctx.fs.stat(cwd)).kind !== 'dir')
       throw new Error('job cwd must be readable')
     const opening = ctx.sandbox.openProcess
       ? ctx.sandbox.openProcess({

@@ -68,7 +68,14 @@ describe('shell observation window with a live job registry', () => {
       try {
         let returned = false
         const pending = h.tool
-          .execute({ command: 'serve', timeoutToBackground: true, timeoutMs: 600_000 }, h.ctx)
+          .execute(
+            {
+              command: 'serve',
+              ...(windowMs === undefined ? { timeoutToBackground: true } : {}),
+              timeoutMs: 600_000,
+            },
+            h.ctx,
+          )
           .then((result) => {
             returned = true
             return result
@@ -110,7 +117,7 @@ describe('shell observation window with a live job registry', () => {
     const h = setup(10_000)
     h.ctx.collapseRepeatedOutput = true
     try {
-      const pending = h.tool.execute({ command: 'logs', timeoutToBackground: true }, h.ctx)
+      const pending = h.tool.execute({ command: 'logs' }, h.ctx)
       await vi.advanceTimersByTimeAsync(0)
       h.emit({ stream: 'stdout', text: 'compiling source file\n'.repeat(100) })
       await vi.advanceTimersByTimeAsync(10_000)
@@ -206,7 +213,7 @@ describe('shell observation window with a live job registry', () => {
   it('bounds the running snapshot with explicit truncation and a retained tail', async () => {
     const h = setup(10_000)
     try {
-      const pending = h.tool.execute({ command: 'logs', timeoutToBackground: true }, h.ctx)
+      const pending = h.tool.execute({ command: 'logs' }, h.ctx)
       await vi.advanceTimersByTimeAsync(0)
       h.emit({ stream: 'stdout', text: 'HEAD\n' + 'x'.repeat(100_000) + '\nTAIL' })
       await vi.advanceTimersByTimeAsync(10_000)
@@ -236,7 +243,10 @@ describe('shell observation window with a live job registry', () => {
     try {
       let returned = false
       const pending = terminating.tool
-        .execute({ command: 'bounded', timeoutMs: 40_000, persistent: false }, terminating.ctx)
+        .execute(
+          { command: 'bounded', timeoutMs: 40_000, timeoutToBackground: false, persistent: false },
+          terminating.ctx,
+        )
         .then((result) => {
           returned = true
           return result
@@ -244,10 +254,24 @@ describe('shell observation window with a live job registry', () => {
       await vi.advanceTimersByTimeAsync(10_000)
       expect(returned).toBe(false)
       await vi.advanceTimersByTimeAsync(30_000)
-      expect((await pending).details).toMatchObject({ code: 'SHELL_TIMEOUT' })
+      expect((await pending).details).toMatchObject({ code: 'SHELL_TIMEOUT', exitCode: 124 })
       expect(terminating.jobs.list(terminating.ctx)[0]?.status).toBe('killed')
     } finally {
       await terminating.jobs.dispose()
+    }
+    const defaultKill = setup()
+    try {
+      const pending = defaultKill.tool.execute(
+        { command: 'bounded', timeoutMs: 40_000, persistent: false },
+        defaultKill.ctx,
+      )
+      await vi.advanceTimersByTimeAsync(40_000)
+      const result = await pending
+      expect(result.isError).toBe(true)
+      expect(result.details).toMatchObject({ code: 'SHELL_TIMEOUT', exitCode: 124, timed_out: true })
+      expect(defaultKill.jobs.list(defaultKill.ctx)[0]?.status).toBe('killed')
+    } finally {
+      await defaultKill.jobs.dispose()
     }
   })
 })
