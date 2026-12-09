@@ -6,6 +6,7 @@ Every rollout under `<ttr>/rep*/wb/code/rollouts/<ns>__<task>__<arm>/*/*/` gives
 and the number of model calls (`cost/ledger` events). A rollout whose agent ended on a model timeout with at
 most two calls is void (gateway outage), not a score. Paired deltas (arm - base1) are taken over the
 (rep, task) cells where both are valid; the CI is a percentile bootstrap over those cells.
+Executors other than AGH write no agh.jsonl: their calls read 0 and only a missing score voids them.
 """
 
 from __future__ import annotations

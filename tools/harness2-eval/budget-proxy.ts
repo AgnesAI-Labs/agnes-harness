@@ -10,7 +10,10 @@
 // next to the log; nothing is forwarded until the cap is raised. A request already in flight when the cap is
 // reached finishes, so the final spend can pass the cap by at most the requests in flight.
 //
-// The key is never read here: clients send their own Authorization header, which is forwarded unchanged.
+// Clients send their own Authorization header, which is forwarded unchanged. With `--key-env <NAME>` the proxy
+// also reads that environment variable once at start, and a request whose Authorization is exactly
+// `Bearer budget-proxy-injects-key` is forwarded with the real key instead: for clients whose launcher would
+// otherwise write the key into a job file (the Codex executor's job YAML). The key is never logged.
 import { appendFileSync, existsSync, readFileSync } from 'node:fs'
 import http from 'node:http'
 import { dirname, join } from 'node:path'
@@ -19,6 +22,8 @@ import { type Prices, startUsageProxy, summarizeUsage } from '../rsi-eval/usage-
 import type { UsageRow } from '../rsi-eval/types.js'
 
 type RunConfig = { upstream: string; prices: Prices }
+
+const INJECT_PLACEHOLDER = 'budget-proxy-injects-key'
 
 export function spentUsd(logFile: string, prices: Prices): number {
   if (!existsSync(logFile)) return 0
@@ -39,6 +44,7 @@ async function main(): Promise<void> {
       port: { type: 'string', default: '4626' },
       'cap-usd': { type: 'string' },
       host: { type: 'string', default: '127.0.0.1' },
+      'key-env': { type: 'string' },
     },
   })
   if (!values.config || !values.log || !values['cap-usd'])
@@ -47,6 +53,9 @@ async function main(): Promise<void> {
   const cap = Number(values['cap-usd'])
   const logFile = values.log
   const errors = join(dirname(logFile), 'errors.jsonl')
+  const keyEnv = values['key-env']
+  const injected = keyEnv ? process.env[keyEnv] : undefined
+  if (keyEnv && !injected) throw new Error(`--key-env ${keyEnv}: the variable is not set`)
   const inner = await startUsageProxy({ upstream: config.upstream, port: 0, logFile, host: '127.0.0.1' })
 
   let spent = spentUsd(logFile, config.prices)
@@ -65,8 +74,10 @@ async function main(): Promise<void> {
       res.end(JSON.stringify({ error: { type: 'invalid_request_error', code: 'budget_exhausted', message } }))
       return
     }
+    const headers = { ...req.headers }
+    if (injected && headers.authorization === `Bearer ${INJECT_PLACEHOLDER}`) headers.authorization = `Bearer ${injected}`
     const forward = http.request(
-      { host: '127.0.0.1', port: inner.port, method: req.method, path: req.url, headers: req.headers },
+      { host: '127.0.0.1', port: inner.port, method: req.method, path: req.url, headers },
       (answer) => {
         res.writeHead(answer.statusCode ?? 502, answer.statusMessage, answer.headers)
         answer.pipe(res)
