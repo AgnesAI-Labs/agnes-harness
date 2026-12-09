@@ -153,7 +153,7 @@ it('review: a genuinely forked child narrowed from a full-access parent has no a
   }
 })
 
-it('review: full access retains private-home and must-read-first hard refusals', async () => {
+it('review: full access protects private paths and blind overwrites while admitting anchored edits', async () => {
   const dataDir = realpathSync(mkdtempSync(join(tmpdir(), 'agh-full-access-hard-refusals-')))
   writeFileSync(join(dataDir, 'existing.txt'), 'original content')
   const h = await createTestHost({
@@ -183,7 +183,7 @@ it('review: full access retains private-home and must-read-first hard refusals',
           call: {
             toolUseId: '',
             name: 'edit',
-            args: { path: 'existing.txt', edits: [{ oldText: 'original', newText: 'replacement' }] },
+            args: { path: 'existing.txt', old_string: 'original', new_string: 'replacement' },
             ordinal: 1,
           },
           via: 'native',
@@ -209,19 +209,26 @@ it('review: full access retains private-home and must-read-first hard refusals',
     await session.run({ until: 'turn-end', signal: new AbortController().signal })
     const results = await session.scan({ type: 'tool/result', limit: 10 })
     expect(results).toHaveLength(2)
-    for (const result of results) {
-      expect(result.data).toMatchObject({ isError: true })
-    }
-    for (const text of [
-      'write refused: read "existing.txt" with the read tool in this session before overwriting it',
-      'edit refused: read "existing.txt" with the read tool in this session before editing it',
-    ])
-      expect(results.map((result) => result.data)).toContainEqual(
+    expect(results.map((result) => result.data)).toEqual(
+      expect.arrayContaining([
         expect.objectContaining({
-          content: expect.arrayContaining([expect.objectContaining({ type: 'text', text })]),
+          isError: true,
+          content: expect.arrayContaining([
+            {
+              type: 'text',
+              text: 'write refused: read "existing.txt" with the read tool in this session before overwriting it',
+            },
+          ]),
         }),
-      )
-    expect(readFileSync(join(dataDir, 'existing.txt'), 'utf8')).toBe('original content')
+        expect.objectContaining({
+          isError: false,
+          content: expect.arrayContaining([
+            { type: 'text', text: 'applied 1 edit(s) to existing.txt (+0 lines)' },
+          ]),
+        }),
+      ]),
+    )
+    expect(readFileSync(join(dataDir, 'existing.txt'), 'utf8')).toBe('replacement content')
     const port = session.d.workspaceInvocation
     if (!port) throw new Error('No workspace invocation')
     await port.run(async (view) => {

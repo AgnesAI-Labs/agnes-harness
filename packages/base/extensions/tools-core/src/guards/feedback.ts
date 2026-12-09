@@ -1,7 +1,8 @@
+import { isUtf8 } from 'node:buffer'
 import { looksLikeSecret, redactText } from '@agnes/error-sanitization'
 import type { ToolContext, ToolDef, ToolResult } from '@agnes/extension-api'
 import { normalizeWorkspacePath } from '../paths.js'
-import { hasRecentShell } from './observed.js'
+import { hasRecentShell, observe } from './observed.js'
 import { guardedResult } from './output.js'
 
 /** Never reflect backend exception messages: they can contain secrets and resolved private paths. */
@@ -72,6 +73,30 @@ export async function fsFailure(
 
 const DIGEST_SEGMENT = /(?<=["/])[A-Fa-f0-9]{32,128}(?=["/])/g
 
+/** A complete visible version lets the next call merge a shell change. A recent command
+ * alone cannot attribute the change, and a clipped or redacted preview cannot attest to it. */
+export function shellWritePreview(
+  ctx: ToolContext,
+  abs: string,
+  bytes: Uint8Array,
+  text: string,
+  version: string | undefined,
+): string | undefined {
+  if (
+    !version ||
+    !hasRecentShell(ctx.session.key) ||
+    bytes.length > Math.min(32 * 1024, ctx.outputMaxBytes) ||
+    bytes.includes(0) ||
+    !isUtf8(bytes) ||
+    scrubFeedback(text) !== text
+  )
+    return
+  const preview = JSON.stringify(text)
+  if (Buffer.byteLength(preview) + 1024 > ctx.outputMaxBytes) return
+  observe(ctx.session.key, abs, version)
+  return preview
+}
+
 /** A recent shell is a possible cause. The stale version and the original refusal remain authoritative. */
 export function withStaleWriteHint(tool: ToolDef): ToolDef {
   return {
@@ -80,7 +105,12 @@ export function withStaleWriteHint(tool: ToolDef): ToolDef {
       const result = await tool.execute(args, ctx)
       const first = result.content[0]
       const details = result.details as { code?: string; path?: string } | undefined
-      if (first?.type !== 'text' || details?.code !== 'FS_STALE_VERSION' || !hasRecentShell(ctx.session.key))
+      if (
+        first?.type !== 'text' ||
+        result.content.length > 1 ||
+        details?.code !== 'FS_STALE_VERSION' ||
+        !hasRecentShell(ctx.session.key)
+      )
         return result
       const current = details.path ? await ctx.fs.stat(details.path).catch(() => undefined) : undefined
       const size = current?.kind === 'file' ? ` The current file is ${current.size} bytes.` : ''

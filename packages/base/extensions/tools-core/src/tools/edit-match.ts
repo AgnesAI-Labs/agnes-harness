@@ -1,0 +1,84 @@
+import { matchLocations } from './edit-feedback.js'
+
+const indent = (line: string) => /^[ \t]*/.exec(line)![0]
+
+function commonIndent(lines: string[]) {
+  const prefixes = lines.filter((line) => line.trim()).map(indent)
+  let base = prefixes[0] ?? ''
+  for (const prefix of prefixes) {
+    let i = 0
+    while (i < base.length && base[i] === prefix[i]) i++
+    base = base.slice(0, i)
+  }
+  return base
+}
+
+function indentationUnit(lines: string[], base: string) {
+  const levels = lines
+    .filter((line) => line.trim())
+    .map((line) => indent(line).slice(base.length))
+    .filter(Boolean)
+  return levels.sort((a, b) => a.length - b.length)[0]
+}
+
+function reindent(line: string, source: string, target: string, from?: string, to?: string) {
+  if (!line) return line
+  let rest = line.startsWith(source) ? line.slice(source.length) : line.trimStart()
+  let prefix = target
+  if (from && to && from !== to) {
+    while (rest.startsWith(from)) {
+      prefix += to
+      rest = rest.slice(from.length)
+    }
+  }
+  return prefix + rest
+}
+
+// Only compare complete lines. Internal whitespace, quotes and relative block structure
+// carry meaning in source code. An empty search cannot establish an anchor.
+export function matchEdit(text: string, oldText: string, newText: string) {
+  const exact = matchLocations(text, oldText)
+  const result = { ...exact, at: text.indexOf(oldText), oldText, newText }
+  if (exact.count || !oldText.trim() || text.length > 256 * 1024 || oldText.length > 8192) return result
+  const endsLine = oldText.endsWith('\n')
+  const wanted = oldText.replace(/\r\n/g, '\n').replace(/\n$/, '').split('\n')
+  const rows = text.split('\n')
+  if (wanted.length > 80 || rows.length > 20000) return result
+  const body = rows.map((line) => line.replace(/[ \t\r]+$/, ''))
+  const requested = wanted.map((line) => line.replace(/[ \t]+$/, ''))
+  const base = commonIndent(requested)
+  const inputUnit = indentationUnit(requested, base)
+  const replacement = newText.replace(/\r\n/g, '\n').split('\n')
+  for (const align of [false, true]) {
+    let offset = 0
+    for (const [i, row] of rows.entries()) {
+      const start = offset
+      offset += row.length + 1
+      const last = i + wanted.length - 1
+      if (last >= rows.length) break
+      if (endsLine && last === rows.length - 1) continue
+      if (body[i]!.trimStart() !== requested[0]!.trimStart()) continue
+      const block = body.slice(i, last + 1)
+      const target = align ? commonIndent(block) : ''
+      const source = align ? base : ''
+      const targetUnit = align ? indentationUnit(block, target) : undefined
+      if (!requested.every((line, j) => reindent(line, source, target, inputUnit, targetUnit) === block[j]))
+        continue
+      result.count++
+      if (result.lines.length < 20) result.lines.push(i + 1)
+      if (result.count !== 1) continue
+      const region = rows.slice(i, last + 1).join('\n')
+      result.oldText = endsLine ? `${region}\n` : region.replace(/\r$/, '')
+      result.at = start
+      const eol = region.includes('\r\n') || rows[i]!.endsWith('\r') ? '\r\n' : '\n'
+      const replacementBase = replacement.every((line) => !line.trim() || line.startsWith(source))
+        ? source
+        : commonIndent(replacement)
+      result.newText = replacement
+        .map((line) => reindent(line, replacementBase, target, inputUnit, targetUnit))
+        .join(eol)
+    }
+    if (result.count) break
+  }
+  return result
+}
