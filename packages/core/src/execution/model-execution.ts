@@ -6,7 +6,7 @@ import { CostLedger as CostLedgerSchema } from '@agnes/protocol/gen/session-v1'
 import { bestEffort } from '../best-effort.js'
 import { settleTreeSpend, type TreePermit, takeTreeSpend, treePermitOf } from '../child/runtime-budget.js'
 import type { RequestHeaderData } from '../request/derive.js'
-import { primaryPriceGate } from '../request/primary-price-gate.js'
+import { pricedOutputGate, primaryPriceGate } from '../request/primary-price-gate.js'
 import { runCoreReplacement } from '../step/reentry.js'
 import type { OpContext, SessionImpl } from '../step/session.js'
 import { estimateTokens } from './model-tokens.js'
@@ -246,14 +246,15 @@ export class ModelExecution {
       s.loopScope.assertAlive()
       this.signal.throwIfAborted()
       const permit = input.sidePermit ?? this.primaryPermit
+      const priced = !!s.d.provider.catalogPricing?.(input.wire.route, input.wire.model)
       const guarded = !!(
+        priced ||
         s.d.log.contextIdentity ||
         s.d.resolveAuthSnapshot ||
         (permit && (permit.quote || s.d.provider.physicalSendGate))
       )
       if (
-        permit &&
-        (permit.quote || typeof s.d.provider.catalogPricing === 'function') &&
+        (priced || (permit && (permit.quote || typeof s.d.provider.catalogPricing === 'function'))) &&
         !s.d.provider.physicalSendGate
       ) {
         this.reservationRefused = true
@@ -276,6 +277,9 @@ export class ModelExecution {
             }
           : {}),
         ...input.transport,
+        ...(priced && !permit
+          ? { beforePhysicalSend: pricedOutputGate(s, input.wire, input.transport?.beforePhysicalSend) }
+          : {}),
         ...(permit && (s.d.provider.physicalSendGate || input.transport?.beforePhysicalSend)
           ? {
               beforePhysicalSend: primaryPriceGate(

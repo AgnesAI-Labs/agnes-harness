@@ -56,6 +56,11 @@ export async function fixture(
         contentTokens: { input: content, output: content },
       }
     },
+    localBounds: (wire) => ({
+      inputTokens: Infinity,
+      requestBytes: Infinity,
+      outputTokens: wire.sampling?.maxTokens ?? null,
+    }),
     physicalSendGate: true,
     async *infer(wire, transport) {
       const attemptId = 'attempt-' + ++calls
@@ -66,6 +71,7 @@ export async function fixture(
         route: wire.route,
         model: wire.model,
         sentHash: wire.derivedHash,
+        outputTokens: wire.sampling?.maxTokens ?? null,
       })
       check?.()
       transport.onPhysicalDispatch?.()

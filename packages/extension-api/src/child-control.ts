@@ -394,6 +394,8 @@ export interface ChildControlStore {
   ensureRootScope(rootTaskId: string, capMicro: bigint): Promise<BudgetScopeRecord>
   scopeForChild(childKey: SessionKey): Promise<BudgetScopeRecord | null>
   reserve(req: ReserveRequest): Promise<ReserveResult>
+  /** Bind a proven unused historical escrow once. A bound or stale permit cannot be reset. */
+  bindUnusedTakeover?(permitId: string, writerGeneration: number, owner: ReservationOwner): boolean
   /** Atomically claim the one physical send for a held permit, at the synchronous transport boundary. */
   claimReservationSend?(permitId: string, writerGeneration: number): boolean
   settleOrigin(req: SettleRequest): Promise<void>

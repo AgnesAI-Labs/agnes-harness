@@ -42,17 +42,19 @@ export async function fallbackImageInputTokens(
   const fallback = s.d.imageInputTokenFallback
   if (!fallback) return null
   const priced = typeof s.d.provider.catalogPricing === 'function'
-  const record = priced && s.d.provider.models().find((r) => r.route === wire.route && r.id === wire.model)
+  const record = s.d.provider.models().find((r) => r.route === wire.route && r.id === wire.model)
   if (
-    priced &&
-    (wire.contractId !== null ||
-      !record ||
-      record.contract_id !== null ||
-      Object.entries(record.samplingParams ?? {}).some(
-        ([key, value]) =>
-          !Number.isFinite(value) ||
-          !['temperature', 'top_p', 'max_tokens', 'max_output_tokens', 'max_completion_tokens'].includes(key),
-      ))
+    (priced && !record) ||
+    wire.contractId !== null ||
+    record?.contract_id != null ||
+    Object.keys(record?.compat ?? {}).length > 0 ||
+    Object.keys(record?.thinkingLevelMap ?? {}).length > 0 ||
+    (wire.sampling?.thinking !== undefined && wire.sampling.thinking !== 'off') ||
+    Object.entries(record?.samplingParams ?? {}).some(
+      ([key, value]) =>
+        !Number.isFinite(value) ||
+        !['temperature', 'top_p', 'max_tokens', 'max_output_tokens', 'max_completion_tokens'].includes(key),
+    )
   )
     return null
   try {

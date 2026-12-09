@@ -12,6 +12,7 @@ import { contextTokens } from '../src/step/gate.js'
 import { discloseTools, estimateTokens, resolveModel, wireInputUpperBound } from '../src/step/inference.js'
 import {
   fakeProvider,
+  gatedFake,
   offlinePricing,
   type Script,
   sent,
@@ -70,7 +71,14 @@ async function history(
   summaryScript: Script = textTurn('SUMMARY'),
   memory?: import('@agnes/extension-api').MemorySession,
 ) {
-  const provider = fakeProvider([textTurn('old-one'), textTurn('old-two'), summaryScript, textTurn('final')])
+  const provider = gatedFake(
+    fakeProvider([textTurn('old-one'), textTurn('old-two'), summaryScript, textTurn('final')]),
+  )
+  provider.localBounds = (wire) => ({
+    inputTokens: 10,
+    requestBytes: Buffer.byteLength(JSON.stringify(wire)),
+    outputTokens: wire.sampling?.maxTokens ?? null,
+  })
   provider.models = () => [model('answer-model', 'primary'), model('summary-model', 'compaction', 1000)]
   provider.catalogPricing = offlinePricing(provider)
   const opened = await openSession({ provider, ...(memory ? { memory } : {}) })

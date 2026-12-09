@@ -30,7 +30,7 @@ import { privateOutputError, producerEvents } from './private-output.js'
 import { probeInference } from './probe.js'
 import { probeModelsEndpoint } from './probe-models.js'
 import { buffersToolCalls } from './providers/agnes-ai.js'
-import { defaultOutputCap, physicalOutput, wireCompat } from './request-output.js'
+import { decodedOutputBody, defaultOutputCap, physicalOutput, wireCompat } from './request-output.js'
 import { toContext } from './to-context.js'
 
 export { toPiModel } from './pi-model.js'
@@ -444,10 +444,13 @@ export class PiAdapter extends WireAdapter {
       transforms.push({ event: 'thinking_replay', ext: 'pi' })
     const compat = wireCompat(decl.api, record)
     if (compat && Object.keys(compat).length > 0) transforms.push({ event: 'compat', ext: 'pi' })
-    // These APIs accept fetch and serialize their final request before calling it. Google rejects
-    // custom fetch and Bedrock uses Smithy; those remain unreported. Codex uses SSE so
+    // These APIs accept fetch and serialize their final request before calling it. Bedrock uses
+    // Smithy and cannot authorize its serialized requests here. Codex uses SSE so
     // its requests honor the same deployment proxy and account deadlines.
-    if (opts.beforePhysicalSend && (!guardedApis.has(decl.api) || this.streamImpl !== streamOverApi)) {
+    if (
+      ((opts.beforePhysicalSend || req.sampling?.maxTokens !== undefined) && !guardedApis.has(decl.api)) ||
+      (opts.beforePhysicalSend && this.streamImpl !== streamOverApi)
+    ) {
       yield sendRefused
       return
     }
@@ -457,7 +460,10 @@ export class PiAdapter extends WireAdapter {
     // `wire` belongs to one attempt: an abandoned attempt's late response must not overwrite the
     // metadata of the attempt that replaced it.
     const failures = new WeakMap<ResponseMeta, NonNullable<ReturnType<typeof networkFailure>>>()
-    const localLimit = opts.beforePhysicalSend ? this.localBounds(route, req)?.requestBytes : undefined
+    const localLimit =
+      opts.beforePhysicalSend || decl.api === 'openai-codex-responses'
+        ? this.localBounds(route, req)?.requestBytes
+        : undefined
     const fetchBody = (
       wire: ResponseMeta,
       observed: ModelAdapterAttemptObservation,
@@ -472,11 +478,12 @@ export class PiAdapter extends WireAdapter {
           payloadError = 'Request exceeded its local transport bound'
           throw new Error(payloadError)
         }
+        const body = decodedOutputBody(bytes, request.headers.get('content-encoding'), localLimit)
         const sentHash = sha256Hex(bytes)
         opts.reportSent?.({ sentHash, transforms })
         if (opts.reportRequest) {
           try {
-            await opts.reportRequest(JSON.parse(new TextDecoder().decode(bytes)), attemptId)
+            await opts.reportRequest(JSON.parse(new TextDecoder().decode(body)), attemptId)
           } catch {
             /* JSON capture is passive and never includes transport headers. */
           }
@@ -484,7 +491,7 @@ export class PiAdapter extends WireAdapter {
         observed.adapter.endpoint = `${new URL(request.url).origin}${new URL(request.url).pathname}`
         const { uncovered, ...output } = physicalOutput(
           decl.api,
-          bytes,
+          body,
           req.sampling?.maxTokens,
           !!opts.beforePhysicalSend,
         )

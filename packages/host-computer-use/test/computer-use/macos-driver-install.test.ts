@@ -11,6 +11,7 @@ import {
   probeMacOSComputerUseDriverHealth,
   readMacOSComputerUseDriverState,
 } from '../../src/computer-use/macos-driver-install.js'
+import { coldVerification } from './cold-verification-fixture.js'
 
 const roots: string[] = []
 afterEach(() => {
@@ -182,6 +183,25 @@ it('repairs a same-version unhealthy active into a fresh immutable directory', a
   expect(repaired.installed).toBe(true)
   expect(repaired.state.active?.directory).not.toBe(broken)
   expect(repaired.state.generation).toBe(2)
+})
+
+it('leaves the installed driver in place when cold verification loses its invocation', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'agnes-mac-install-'))
+  roots.push(root)
+  const deps = dependencies()
+  const input = { root, lock: fixed as ComputerUseDriverLock, dependencies: deps }
+  const first = await installOrUpdateLockedMacOSComputerUseDriver(input)
+  deps.download.mockClear()
+  const outcome = await coldVerification((revoke) => {
+    deps.verify.mockImplementation(async () => {
+      revoke()
+      throw new Error('verification interrupted')
+    })
+    return installOrUpdateLockedMacOSComputerUseDriver(input)
+  })
+  expect(outcome).toMatchObject({ phase: 'not_sent' })
+  expect(deps.download).not.toHaveBeenCalled()
+  expect(readMacOSComputerUseDriverState(root)).toEqual(first.state)
 })
 
 it('keeps the healthy previous version when a candidate fails post-activation health', async () => {

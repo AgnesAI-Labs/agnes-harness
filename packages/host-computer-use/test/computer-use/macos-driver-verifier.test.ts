@@ -2,6 +2,7 @@ import { expect, it, vi } from 'vitest'
 import fixedLock from '../../src/computer-use/computer-use-driver-lock.json' with { type: 'json' }
 import type { ComputerUseDriverLock } from '../../src/computer-use/driver-lock.js'
 import { verifyMacOSComputerUseDriver } from '../../src/computer-use/macos-driver-verifier.js'
+import { coldVerification } from './cold-verification-fixture.js'
 
 const entries = [
   'CuaDriver.app',
@@ -113,4 +114,24 @@ it('rejects extra archive contents before executing platform verifiers', async (
     }),
   ).rejects.toThrow('tree')
   expect(dependencies.run).not.toHaveBeenCalled()
+})
+
+it('refuses cold preparation after the architecture check without launching the version command', async () => {
+  const deps = fixture()
+  const outcome = await coldVerification((revoke) =>
+    verifyMacOSComputerUseDriver('/private/driver', fixedLock as ComputerUseDriverLock, {
+      ...deps,
+      run: async (command, args) => {
+        const result = await deps.run(command, args)
+        if (
+          command.endsWith('/lipo') &&
+          args.at(-1)?.endsWith('CuaDriver.app/Contents/MacOS/cua-cursor-theme')
+        )
+          revoke()
+        return result
+      },
+    }),
+  )
+  expect(outcome).toMatchObject({ phase: 'not_sent' })
+  expect(deps.run.mock.calls.some(([, args]) => args.includes('--version'))).toBe(false)
 })

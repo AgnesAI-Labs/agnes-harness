@@ -74,7 +74,10 @@ async function releaseOldHold(s: SessionImpl, row: Event) {
         !d.scopeIds &&
         d.rootTaskId.startsWith(s.key + ':' + s.lane + ':') &&
         /^\d+$/.test(d.rootTaskId.slice((s.key + ':' + s.lane + ':').length)) &&
-        !(await store.lookupByKey(s.key))) &&
+        record.scopeIds.length === 1 &&
+        record.scopeIds[0] === `root:${d.rootTaskId}` &&
+        !(await store.lookupByKey(s.key)) &&
+        (await store.listByRoot(d.rootTaskId)).length === 0) &&
     record.writerGeneration === d.writerGeneration &&
     record.qMicro.toString() === d.qMicro
   )

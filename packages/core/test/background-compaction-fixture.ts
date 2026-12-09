@@ -263,7 +263,7 @@ function fixtureTransport(opts: FixtureOptions) {
     count,
     localBounds(wire) {
       const bytes = Buffer.byteLength(JSON.stringify(wire)) + 8
-      return { requestBytes: bytes, inputTokens: bytes }
+      return { requestBytes: bytes, inputTokens: bytes, outputTokens: wire.sampling?.maxTokens ?? null }
     },
     catalogPricing(route, model) {
       const record = provider.models().find((m) => m.route === route && m.id === model)
@@ -286,6 +286,7 @@ function fixtureTransport(opts: FixtureOptions) {
         route: wire.route,
         model: wire.model,
         sentHash: wire.derivedHash,
+        outputTokens: wire.sampling?.maxTokens ?? null,
         pricing: provider.catalogPricing!(wire.route, wire.model)!,
         attemptId,
       })
@@ -298,6 +299,7 @@ function fixtureTransport(opts: FixtureOptions) {
             route: wire.route,
             model: wire.model,
             sentHash: wire.derivedHash,
+            outputTokens: wire.sampling?.maxTokens ?? null,
           })
           retry?.()
           wires.push(wire)

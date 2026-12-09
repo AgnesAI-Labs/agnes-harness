@@ -1,3 +1,4 @@
+import { zstdDecompressSync } from 'node:zlib'
 import type { ModelRecord } from '@agnes/protocol'
 import { knownModel } from '../../known-models.js'
 import { guardedApis } from './physical-send.js'
@@ -47,8 +48,23 @@ function limits(values: unknown[]) {
     : null
 }
 
+const singleton = (count: unknown) => count === undefined || count === 1
+
+/** Codex SSE compresses the serialized JSON before fetch. Limit decoded bytes to the offline envelope. */
+export function decodedOutputBody(bytes: Uint8Array, encoding: string | null, localLimit?: number) {
+  if (!encoding || encoding === 'identity') return bytes
+  if (encoding !== 'zstd' || !localLimit || !Number.isSafeInteger(localLimit))
+    throw new Error('Cannot verify encoded model request')
+  return zstdDecompressSync(bytes, { maxOutputLength: localLimit })
+}
+
 function serializedOutputLimit(api: string, bytes: Uint8Array) {
   const payload = JSON.parse(new TextDecoder().decode(bytes))
+  if (api === 'google-generative-ai' || api === 'google-vertex') {
+    const config = payload.generationConfig
+    return singleton(config?.candidateCount) ? limits([config?.maxOutputTokens]) : null
+  }
+  if (!singleton(payload.n) || !singleton(payload.best_of)) return null
   if (api === 'pi-messages') return limits([payload.options?.maxTokens])
   if (api.endsWith('responses')) return limits([payload.max_output_tokens])
   if (api === 'openai-completions')
@@ -59,7 +75,8 @@ function serializedOutputLimit(api: string, bytes: Uint8Array) {
 const minimumOutput = (api: string) => (api.endsWith('responses') ? 16 : 1)
 
 export function physicalOutput(api: string, bytes: Uint8Array, cap: number | undefined, gated: boolean) {
-  if ((!gated && cap === undefined) || !guardedApis.has(api)) return { uncovered: false }
+  if (!gated && cap === undefined) return { uncovered: false }
+  if (!guardedApis.has(api)) return { outputTokens: null, uncovered: true }
   const outputTokens = serializedOutputLimit(api, bytes)
   const uncovered =
     cap !== undefined && (outputTokens === null || outputTokens > Math.max(cap, minimumOutput(api)))
@@ -76,6 +93,13 @@ export function piOutputBounds(api: string, record: ModelRecord, requested: numb
   )
     return { outputTokens: null, minimumOutputTokens }
   const defaults = record.samplingParams as Record<string, unknown> | undefined
+  if (
+    !singleton(defaults?.n) ||
+    !singleton(defaults?.best_of) ||
+    !singleton(defaults?.candidateCount) ||
+    !singleton((defaults?.generationConfig as { candidateCount?: unknown } | undefined)?.candidateCount)
+  )
+    return { outputTokens: null, minimumOutputTokens }
   // These are the serializers that apply model sampling parameters to the top-level JSON.
   // Other guarded APIs take the stream option directly. Anthropic also supplies its model limit.
   const fields =

@@ -12,6 +12,9 @@ import { createSqliteStorage } from '@agnes/host-infrastructure/adapters/storage
 import type { Provider } from '@agnes/protocol'
 import { expect, it, vi } from 'vitest'
 import { createSideCallPort } from '../src/loop/side-call.js'
+import { sideCallRequests } from '../src/loop/side-call-request.js'
+import { createSideCallEffectPort } from '../src/orchestrator/side-call-effect-port.js'
+import { executeSideCall } from '../src/orchestrator/side-call-executor.js'
 import { actor, openSession } from './helpers/open-session.js'
 
 const png = {
@@ -38,6 +41,22 @@ const cases = [
   'side image',
   'side image instructions',
   'side legacy replay',
+  'side effective replay',
+  'side multiple choices',
+  'side final multiple choices',
+  'side image template',
+  'priced image template',
+  'side image byte limit',
+  'priced image byte limit',
+  'side image bytes exceeded',
+  'priced image bytes exceeded',
+  'primary uncapped listed implicit',
+  'primary uncapped listed explicit',
+  'primary uncapped clipped explicit',
+  'primary uncapped google',
+  'primary uncapped unguarded',
+  'side ownerless capped siblings',
+  'side ownerless shared siblings',
   'side shared siblings',
   'side scoped siblings',
   'priced image instructions',
@@ -73,6 +92,13 @@ it.each(cases)('funds the physical request across %s', async (mode) => {
       created: 0,
       model: 'm',
       choices: [{ index: 0, delta: { content: 'ok' }, finish_reason: null }],
+    }
+    if (mode === 'primary uncapped google') {
+      res.writeHead(200, { 'content-type': 'text/event-stream' })
+      res.end(
+        'data: {"candidates":[{"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":1,"candidatesTokenCount":1}}\n\n',
+      )
+      return
     }
     res.writeHead(200, { 'content-type': 'text/event-stream' })
     if (responses) {
@@ -125,8 +151,17 @@ it.each(cases)('funds the physical request across %s', async (mode) => {
       baseUrl,
       input: ['text', 'image'],
       cost: rates,
-      contextWindow: 128000,
-      maxTokens: 100,
+      contextWindow: (mode.includes('listed ') && !unlisted) || mode.includes('clipped') ? 8192 : 128000,
+      maxTokens: mode.includes('listed ') && !unlisted ? 8192 : 100,
+      ...(mode.includes('multiple choices') ? { samplingParams: { n: 2 } } : {}),
+      ...(mode.includes('template')
+        ? { compat: { chatTemplateKwargs: { instruction: 'long prompt' } } }
+        : {}),
+      ...(mode.includes('byte limit') || mode.includes('bytes exceeded')
+        ? {
+            inputLimits: { maxRequestBytes: mode.includes('bytes exceeded') ? 128 : 1_048_576 },
+          }
+        : {}),
       contract_id: contractId,
       ...(mode.includes('instructions') ? { samplingParams: { instructions: 'p'.repeat(63000) } } : {}),
       ...(mode.endsWith('serializer override') ? { samplingParams: { max_completion_tokens: 2000 } } : {}),
@@ -136,7 +171,13 @@ it.each(cases)('funds the physical request across %s', async (mode) => {
       manualRoutes: [
         {
           route: 'default',
-          api: responses ? 'openai-responses' : 'openai-completions',
+          api: mode.endsWith('google')
+            ? 'google-generative-ai'
+            : mode.endsWith('unguarded')
+              ? 'bedrock-converse-stream'
+              : responses
+                ? 'openai-responses'
+                : 'openai-completions',
           credentialRef: 'secret://fixture/model',
           baseUrl,
           models: [model],
@@ -184,7 +225,7 @@ it.each(cases)('funds the physical request across %s', async (mode) => {
         boundHash: wire.derivedHash,
         tokens: unlisted ? 3000 : 1000,
       })
-    if (mode === 'side final serializer override') {
+    if (mode.startsWith('side final ')) {
       const measure = provider.localBounds!.bind(provider)
       provider.localBounds = (wire) => {
         const bounds = measure(wire)
@@ -196,6 +237,7 @@ it.each(cases)('funds the physical request across %s', async (mode) => {
     if (mode.startsWith('side image') || siblings || mode.startsWith('primary uncapped'))
       preset.treeBudgetCredits = null
     if (mode.startsWith('primary uncapped')) delete preset.model.maxTokens
+    if (mode.endsWith(' explicit')) preset.model.maxTokens = 8192
     preset.model.id.primary = 'm'
     if (unlisted) {
       preset.model.contextWindow = { primary: mode === 'unlisted remint headroom' ? 8192 : 4096 }
@@ -235,17 +277,50 @@ it.each(cases)('funds the physical request across %s', async (mode) => {
       }
       return result
     })
-    const invoke = async (id: string, owner = session, message = 'hello') => {
+    const firstWriter = session
+    const invoke = async (id: string, owner = session, message = 'hello', deadlineMs = 10000) => {
       if (!mode.startsWith('side')) return session.runInference()
       const port = createSideCallPort(owner)
-      const call = await port.prepare({
+      const options = {
         invocationId: id,
         label: 'lookup',
+        deadlineMs,
         target: { route: 'default', model: 'm' },
-        messages: [{ role: 'user', content: image ? [png] : [{ type: 'text', text: message }] }],
-        ...(mode === 'side legacy replay' ? {} : { sampling: { maxTokens: responses ? 1 : 2000 } }),
-      })
-      if (mode === 'side legacy replay') {
+        messages: [
+          { role: 'user' as const, content: image ? [png] : [{ type: 'text' as const, text: message }] },
+        ],
+        ...(mode.endsWith('replay') ? {} : { sampling: { maxTokens: responses ? 1 : 2000 } }),
+      }
+      if (mode.endsWith('replay') && owner === firstWriter) {
+        const requests = sideCallRequests(owner)
+        const plan = requests.resolve(await requests.prepare(options))
+        const { requestHashVersion: _version, ...audit } = plan.audit
+        const hash = sha256Hex(
+          canonicalJson({
+            label: options.label,
+            target: options.target,
+            system: '',
+            messages: options.messages,
+            payload: undefined,
+            sampling: mode === 'side effective replay' ? { maxTokens: 100 } : undefined,
+            output: 'text',
+            deadlineMs,
+          }),
+        )
+        return executeSideCall(
+          owner,
+          createSideCallEffectPort(owner),
+          {
+            ...plan,
+            prepared: { ...plan.prepared, requestHash: hash },
+            audit,
+            binding: { ...plan.binding, auditBindingHash: hash },
+          },
+          owner.ac.signal,
+        )
+      }
+      const call = await port.prepare(options)
+      if (mode.endsWith('replay')) {
         // A pre-clamp ledger hashed the caller's omitted sampling. Pin that historical contract.
         expect(call.requestHash).toBe(
           sha256Hex(
@@ -257,7 +332,7 @@ it.each(cases)('funds the physical request across %s', async (mode) => {
               payload: undefined,
               sampling: undefined,
               output: 'text',
-              deadlineMs: 10000,
+              deadlineMs,
             }),
           ),
         )
@@ -268,16 +343,18 @@ it.each(cases)('funds the physical request across %s', async (mode) => {
       storage.lookupReservationByIdentity!(q.rootTaskId, q.effectId, q.requestHash)
     if (siblings) {
       const rootCap = mode === 'side shared siblings' ? 1200n : 10000n
-      await storage.ensureRootScope('shared', rootCap)
+      const ownerless = mode.includes('ownerless')
+      const rootTaskId = ownerless ? 'root:main:5' : 'shared'
+      await storage.ensureRootScope(rootTaskId, rootCap)
       const child = async (key: string) => {
         const admitted = await storage.createDelegatedChild({
           fresh: true,
           parentKey: 'root',
           childKey: key,
-          rootTaskId: 'shared',
+          rootTaskId,
           runtimeOwnerSessionKey: 'root',
           treeCapMicro: rootCap,
-          childCapMicro: mode === 'side scoped siblings' ? 5000n : null,
+          childCapMicro: mode.includes('capped') || mode === 'side scoped siblings' ? 5000n : null,
           kind: 'spawn',
           boundarySeq: 1,
           creationId: key,
@@ -297,6 +374,41 @@ it.each(cases)('funds the physical request across %s', async (mode) => {
         await childSession.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'lookup' }] })
         await childSession.acceptInput()
         return childSession
+      }
+      if (ownerless) {
+        const a = await child('sibling-a')
+        const record = (await storage.lookupByKey(a.key))!
+        const q = {
+          rootTaskId,
+          scopeIds: record.ancestorScopeIds,
+          effectId: 'side:old',
+          requestHash: sha256Hex('old'),
+          writerGeneration: 1,
+          qMicro: 100n,
+        }
+        expect((await reserve(q)).ok).toBe(true)
+        await session.append([
+          session.ev(
+            'x/core/model-reservation',
+            {
+              rootTaskId,
+              effectId: q.effectId,
+              requestHash: q.requestHash,
+              writerGeneration: 1,
+              qMicro: '100',
+              ...(session.d.log.contextIdentity
+                ? { incarnation: session.d.log.contextIdentity.incarnation }
+                : {}),
+              writerEpoch: session.contextWriter.writerEpoch,
+            },
+            { ignorable: true },
+          ),
+        ])
+        await a.close()
+        await session.close()
+        session = await open('reopen-parent')
+        expect(await permit(q)).toMatchObject({ status: 'held', scopeIds: q.scopeIds })
+        return
       }
       const a = await child('sibling-a'),
         b = await child('sibling-b')
@@ -340,17 +452,28 @@ it.each(cases)('funds the physical request across %s', async (mode) => {
       expect(bodies).toHaveLength(1)
       return
     }
+    if (mode === 'priced image bytes exceeded') {
+      await expect(invoke('first')).rejects.toMatchObject({ code: 'E_ENVELOPE' })
+      expect(bodies).toHaveLength(0)
+      return
+    }
     const outcome = await invoke('first')
-    if (mode === 'side legacy replay') {
+    if (mode.endsWith('replay')) {
       await session.close()
       session = await open('upgraded')
       expect(await invoke('first')).toMatchObject({ status: 'ok', replayed: true })
       await expect(invoke('first', session, 'different')).rejects.toMatchObject({ code: 'E_RELATION' })
+      await expect(invoke('first', session, 'hello', 9000)).rejects.toMatchObject({ code: 'E_RELATION' })
       expect(bodies).toHaveLength(1)
-    } else if (mode === 'side price change' || mode === 'side final serializer override') {
+    } else if (mode === 'side price change' || mode.startsWith('side final ')) {
       expect(bodies).toHaveLength(0)
       expect(await permit(held[0]!)).toMatchObject({ status: 'released', qMicro: 1100n })
     } else if (
+      mode.includes('template') ||
+      mode.includes('bytes exceeded') ||
+      mode === 'side multiple choices' ||
+      mode.endsWith('unguarded') ||
+      mode.endsWith(' explicit') ||
       mode.includes('instructions') ||
       mode === 'side serializer override' ||
       mode.endsWith('responses unbounded') ||
@@ -368,7 +491,13 @@ it.each(cases)('funds the physical request across %s', async (mode) => {
         expect(bodies[0]?.max_output_tokens).toBe(16)
         expect(await permit(held[0]!)).toMatchObject({ qMicro: 1016n })
       }
-      if (mode === 'side image') {
+      if (mode.endsWith('listed implicit')) {
+        expect(bodies[0]?.max_completion_tokens ?? bodies[0]?.max_tokens).toBe(7192)
+        expect(outcome).toMatchObject({ phase: 'checkpoint' })
+      }
+      if (mode.endsWith('google'))
+        expect(bodies[0]).toMatchObject({ generationConfig: { maxOutputTokens: 100 } })
+      if (mode === 'side image' || mode === 'side image byte limit') {
         expect(outcome).toMatchObject({ status: 'ok' })
         expect(JSON.stringify(bodies[0])).toContain(png.data)
       }
@@ -387,7 +516,7 @@ it.each(cases)('funds the physical request across %s', async (mode) => {
       if (mode === 'unlisted window implicit output')
         expect(bodies[0]?.max_tokens ?? bodies[0]?.max_completion_tokens).toBe(1096)
       if (mode === 'primary dropped response') expect(held).toHaveLength(1)
-      if (mode === 'priced image') expect(JSON.stringify(bodies[0])).toContain(png.data)
+      if (mode.startsWith('priced image')) expect(JSON.stringify(bodies[0])).toContain(png.data)
     }
   } finally {
     await current?.close()

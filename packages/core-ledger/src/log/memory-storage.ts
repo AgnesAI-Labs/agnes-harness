@@ -675,6 +675,21 @@ export class MemoryStorage extends MemoryBooks implements StorageAdapter, ChildC
     return { ok: true, permitId, status: 'held', existing: false }
   }
 
+  bindUnusedTakeover(permitId: string, generation: number, owner: NonNullable<ReserveRequest['owner']>) {
+    const row = this.reservations.get(permitId)
+    if (
+      row?.status !== 'held' ||
+      row.owner ||
+      !row.effectId.startsWith('takeover-') ||
+      row.writerGeneration !== generation ||
+      (this.writerGens.get(row.rootTaskId) ?? 1) !== generation ||
+      this.dispatchedPermits.has(permitId)
+    )
+      return false
+    row.owner = { ...owner }
+    return true
+  }
+
   claimReservationSend(permitId: string, generation: number): boolean {
     const permit = this.reservations.get(permitId)
     if (

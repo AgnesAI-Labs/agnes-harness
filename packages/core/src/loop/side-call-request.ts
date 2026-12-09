@@ -33,6 +33,7 @@ type RouteDescription = ReturnType<NonNullable<Provider['describeRoute']>>
 /** A prepared call as Core keeps it, beside the frozen object the loop holds. */
 export type SideCallRequest = SideCallPlan &
   Readonly<{
+    effectiveRequestHash: string
     turnId: number
     /** Digest of the catalog record and the provider's full route description; never written. */
     targetDigest: string
@@ -301,6 +302,7 @@ export function sideCallRequests(
         call,
         Object.freeze({
           prepared: call,
+          effectiveRequestHash: digest({ label, target, ...subject, output, deadlineMs }),
           request,
           binding: Object.freeze({
             effectId: sideCallEffectId(invocationId),
@@ -320,6 +322,7 @@ export function sideCallRequests(
             model: target.model,
           }),
           audit: Object.freeze({
+            requestHashVersion: 2,
             ...(boundary ? { source: boundary } : {}),
             ...(caller === undefined ? {} : { caller }),
             label,

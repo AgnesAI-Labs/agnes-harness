@@ -32,7 +32,12 @@ import { bindCallRows } from './request-offer.js'
 export { estimateTokens } from '../model-tokens.js'
 export { mediaLedgerForHeader } from './request-freeze.js'
 
-import { fitImplicitOutput, wireInputUpperBound } from './implicit-output.js'
+import {
+  fitImplicitOutput,
+  rememberOutputLimit,
+  requestedOutputLimit,
+  wireInputUpperBound,
+} from './implicit-output.js'
 
 export { wireInputUpperBound } from './implicit-output.js'
 
@@ -581,7 +586,14 @@ export async function prepareInferenceRequest(
     const { request, derivedHash } = remintRequestWithMaxTokens(out.request, out.media, outputLimit)
     out = { ...out, request, header: { ...out.header, derived_hash: derivedHash } }
   }
-  out = await beforeLoopModelRequest(s, withLoopSampling(out, options), slot, attempt)
+  const sampled = withLoopSampling(out, options)
+  out = await beforeLoopModelRequest(s, sampled, slot, attempt)
+  rememberOutputLimit(
+    out.request,
+    out.request.maxTokens === sampled.request.maxTokens
+      ? (options.sampling?.maxTokens ?? s.preset.model.maxTokens)
+      : out.request.maxTokens,
+  )
   const prepared = attachAssembly({ ...out, stamp }, assembly)
   prepareAction(s, history, prepared, op.meta.triggerSeq)
   return rememberHistory(
@@ -654,17 +666,15 @@ export async function admitInferenceRequest(
   const strictBounds =
     typeof s.d.provider.catalogPricing === 'function' ||
     (!!s.d.log.contextIdentity && s.d.log.contextIdentity.metadata.contextPipeline.summary !== 'legacy')
-  const pricedWire =
-    !treeApplies &&
-    s.d.provider.catalogPricing?.(target.route, target.model) &&
-    s.d.provider.localBounds?.(wire)?.outputTokens !== undefined
+  const pricedWire = !!s.d.provider.catalogPricing?.(target.route, target.model)
+  const record = resolvedModelRecord(s.d.provider, target)
+  const requested = requestedOutputLimit(initial.request, wire)
   if (treeApplies || pricedWire) {
-    const output = resolvedModelRecord(s.d.provider, target)?.maxTokens
-    if (!output && strictBounds) {
+    if (!record && strictBounds) {
       await s.endTurn('budget')
       return { phase: 'terminal', reason: 'budget' }
     }
-    if (output) wire = remint(output)
+    if (record) wire = remint(record.maxTokens)
   }
   let earlyCount: ProviderCountAttempt | undefined = measuredPrimaryCount(s, wire)
   const imageCount = wireImageCount(wire)
@@ -682,7 +692,6 @@ export async function admitInferenceRequest(
       return { phase: 'terminal', reason: 'budget' }
     }
   }
-  const record = resolvedModelRecord(s.d.provider, target)
   const unlistedWindow = !record && s.preset.model.contextWindow?.[slot]
   if (treeApplies || pricedWire || unlistedWindow) {
     if (strictBounds || unlistedWindow) earlyCount ??= await attemptProviderCount(s, wire, estimate)
@@ -691,14 +700,24 @@ export async function admitInferenceRequest(
     let inputTokens = strictBounds
       ? (quotedInput() ?? imageInputTokens)
       : (imageInputTokens ?? quotedInput() ?? wireInputUpperBound(wire))
-    if (unlistedWindow && !wire.sampling?.maxTokens && inputTokens != null && inputTokens < unlistedWindow) {
+    const window = Math.min(
+      contextWindowFor(s, wire.route, wire.model, slot),
+      record?.contextWindow ?? Infinity,
+    )
+    if (
+      requested === undefined &&
+      inputTokens != null &&
+      inputTokens < window &&
+      (wire.sampling?.maxTokens ?? Infinity) > window - inputTokens
+    ) {
       const fitted = await fitImplicitOutput(
         s,
         remint,
-        unlistedWindow,
+        window,
         inputTokens,
         estimate,
         out.header.media,
+        strictBounds,
       )
       wire = fitted.wire
       earlyCount = fitted.count
@@ -707,14 +726,9 @@ export async function admitInferenceRequest(
     }
     if (
       inputTokens == null ||
+      (requested !== undefined && inputTokens + requested > window) ||
       ((strictBounds || record || unlistedWindow) &&
-        !fitsPrimaryBounds(
-          s.d.provider,
-          wire,
-          record,
-          inputTokens,
-          contextWindowFor(s, wire.route, wire.model, slot),
-        ))
+        !fitsPrimaryBounds(s.d.provider, wire, record, inputTokens, window))
     ) {
       await s.endTurn('budget')
       return { phase: 'terminal', reason: 'budget' }

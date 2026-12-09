@@ -4,6 +4,7 @@ import { win32 } from 'node:path'
 import { promisify } from 'node:util'
 import { createPlatform } from '@agnes/host-infrastructure/adapters/platform'
 import { type WindowsExecutableFileIdentity, windowsExecutableFileIdentitySync } from '@agnes/system-node'
+import { authorizedDriverCommand } from './dispatch-authorization.js'
 import type { ComputerUseDriverLock } from './driver-lock.js'
 
 const execute = promisify(execFile)
@@ -102,7 +103,9 @@ export async function verifyWindowsComputerUseDriver(
   if (!primary || !primaryPath || win32.basename(primary.executablePath).toLowerCase() !== 'cua-driver.exe')
     throw new Error('Computer Use primary driver identity is missing')
   const expectedVersion = lock.source.tag.slice('cua-driver-rs-v'.length)
-  const observed = await (dependencies.readVersion ?? driverVersion)(primary.executablePath)
+  const observed = await authorizedDriverCommand(() =>
+    (dependencies.readVersion ?? driverVersion)(primary.executablePath),
+  )
   if (observed !== `cua-driver ${expectedVersion}`)
     throw new Error('Computer Use driver version does not match the lock')
   return Object.freeze({

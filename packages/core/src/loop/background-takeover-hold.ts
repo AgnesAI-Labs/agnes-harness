@@ -178,6 +178,54 @@ export async function recoverTakeoverHold(
       requestHash: record.requestHash,
     }
   }
+  if (
+    record.owner &&
+    (record.owner.sessionKey !== s.key ||
+      record.owner.lane !== s.lane ||
+      record.owner.incarnation !== saved.incarnation)
+  )
+    throw new CoreError('E_RELATION', 'takeover escrow belongs to a different owner')
+  if (!record.owner) {
+    const reservation = saved.reservation
+    const pending = s.state.pendingEffects.get(effectId)
+    if (
+      !reservation ||
+      reservation.owner ||
+      pending?.kind !== 'compaction' ||
+      pending.lane !== s.lane ||
+      (saved.claim?.intentSeq !== undefined && saved.claim.intentSeq !== pending.intentSeq) ||
+      String(record.qMicro) !== reservation.qMicro ||
+      JSON.stringify(record.scopeIds) !== JSON.stringify(reservation.scopeIds)
+    )
+      throw new CoreError('E_RELATION', 'historical takeover escrow lacks its original reservation or intent')
+    for await (const page of scanPages((q) => s.scan(q), {
+      type: 'x/core/compaction-attempt',
+      lane: s.lane,
+      fromSeq: trigger,
+      toSeq: s.lastSeq,
+    })) {
+      if (
+        page.some((row) => {
+          const d = row.data as { effectId: string; tree?: { permitId: string } }
+          return (
+            row.trust === 'trusted' &&
+            row.origin === 'system' &&
+            (d.effectId === effectId || d.tree?.permitId === record.permitId)
+          )
+        })
+      )
+        throw new CoreError('E_BUDGET', 'historical takeover escrow has a physical attempt')
+    }
+    if (
+      !bound.store.bindUnusedTakeover?.(record.permitId, record.writerGeneration, {
+        sessionKey: s.key,
+        lane: s.lane,
+        incarnation: saved.incarnation,
+        writerEpoch: s.contextWriter.writerEpoch,
+      })
+    )
+      throw new CoreError('E_BUDGET', 'historical takeover escrow unavailable')
+  }
   const handle = Object.freeze({
     ...(saved.quote ? { quote: saved.quote } : {}),
     ...(saved.maxTokens === undefined ? {} : { maxTokens: saved.maxTokens }),

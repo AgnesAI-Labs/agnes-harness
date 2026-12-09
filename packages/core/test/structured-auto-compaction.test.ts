@@ -169,6 +169,11 @@ async function setup(
       const tokens = message.content.reduce((n, b) => n + tokenize(b.text), 0)
       return { ...reading, contentTokens: wire.slot === 'primary' ? { input: tokens } : { output: tokens } }
     },
+    localBounds: (wire) => ({
+      inputTokens: Infinity,
+      requestBytes: Infinity,
+      outputTokens: wire.sampling?.maxTokens ?? null,
+    }),
     physicalSendGate: true,
     async *infer(wire, opts) {
       const attemptId = 'attempt-' + (requests.length + 1)
@@ -178,6 +183,7 @@ async function setup(
           route: wire.route,
           model: wire.model,
           sentHash: wire.derivedHash,
+          outputTokens: wire.sampling?.maxTokens ?? null,
           ...(provider.catalogPricing ? { pricing: provider.catalogPricing(wire.route, wire.model)! } : {}),
         },
         { drained: Promise.resolve() },
@@ -879,6 +885,7 @@ it.each([
         route: wire.route,
         model: wire.model,
         sentHash: wire.derivedHash,
+        outputTokens: wire.sampling?.maxTokens ?? null,
         pricing: provider.catalogPricing!(wire.route, wire.model)!,
       }
       await opts.beforePhysicalSend!(attempt)
@@ -1423,7 +1430,12 @@ it.each([undefined, 1024, 65537])(
     await turn('保留旧记录。')
     const model = record({ inputLimits: { maxRequestBytes: 65536 } })
     provider.models = () => [model]
-    if (bytes !== undefined) provider.localBounds = () => ({ requestBytes: bytes, inputTokens: 3 })
+    if (bytes !== undefined)
+      provider.localBounds = (wire) => ({
+        requestBytes: bytes,
+        inputTokens: 3,
+        outputTokens: wire.sampling?.maxTokens ?? null,
+      })
     const probe: Parameters<Provider['infer']>[0] = {
       kind: 'inference',
       sessionKey: 's',
@@ -1475,7 +1487,11 @@ it.each([1024, 1032])(
     const projected: string[] = []
     provider.localBounds = (wire) => {
       if (wire.kind === 'inference' && wire.slot === 'primary') projected.push(wire.derivedHash)
-      return { inputTokens: 3, requestBytes: wire.sampling?.maxTokens === 128 ? 1032 : 1015 }
+      return {
+        inputTokens: 3,
+        outputTokens: wire.sampling?.maxTokens ?? null,
+        requestBytes: wire.sampling?.maxTokens === 128 ? 1032 : 1015,
+      }
     }
     await s.requestCompaction({ actor, admissionId: 'bounds' })
     const op = s.op()!

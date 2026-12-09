@@ -75,6 +75,11 @@ async function countedSession(
         contract_id: null,
       },
     ],
+    localBounds: (wire) => ({
+      inputTokens: Infinity,
+      requestBytes: Infinity,
+      outputTokens: wire.sampling?.maxTokens ?? null,
+    }),
     physicalSendGate: true,
     async *infer(wire, options) {
       const check = await options.beforePhysicalSend!({
@@ -83,6 +88,7 @@ async function countedSession(
         route: wire.route,
         model: wire.model,
         sentHash: wire.derivedHash,
+        outputTokens: wire.sampling?.maxTokens ?? null,
       })
       check?.()
       options.onPhysicalDispatch?.()

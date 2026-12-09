@@ -419,6 +419,7 @@ function wireProvider(
   const primary = declared[0]?.models?.[0]
   if (!primary) throw new Error('wire fixture requires a declared primary model')
   const adapter = new FakeAdapter({
+    gated: true,
     id: 'wire',
     routes: declared,
     models: Object.fromEntries(declared.map((r) => [r.route, r.models ?? []])),
@@ -464,6 +465,7 @@ function midTurnSwitchProvider(
   let beforeTurn = 0
   let afterTurn = 0
   const beforeAdapter = new FakeAdapter({
+    gated: true,
     id: 'wire-before-switch',
     routes: [{ ...WIRE_ROUTE, models: [WIRE_MODEL] }],
     models: { [WIRE_ROUTE.route]: [WIRE_MODEL] },
@@ -480,6 +482,7 @@ function midTurnSwitchProvider(
     baseUrl: WIRE_ROUTE.baseUrl,
   })
   const afterAdapter = new FakeAdapter({
+    gated: true,
     id: 'wire-after-switch',
     routes: [{ route: cfg.route, api: WIRE_ROUTE.api, baseUrl: WIRE_ROUTE.baseUrl, models: [afterModel] }],
     models: { [cfg.route]: [afterModel] },

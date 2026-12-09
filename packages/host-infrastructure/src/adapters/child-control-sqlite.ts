@@ -610,6 +610,22 @@ export function sqliteChildControl(
         return { ok: true, permitId, status: 'held', existing: false }
       })
     },
+    bindUnusedTakeover(permitId, generation, owner) {
+      return tx(() => {
+        const row = reservationOf(q.res.get(permitId) as Record<string, unknown> | undefined)
+        if (
+          row?.status !== 'held' ||
+          row.owner ||
+          !row.effectId.startsWith('takeover-') ||
+          row.writerGeneration !== generation ||
+          ((q.writerGen.get(row.rootTaskId) as { generation: number } | undefined)?.generation ?? 1) !==
+            generation
+        )
+          return false
+        dispatch.bind(permitId, owner)
+        return true
+      })
+    },
     claimReservationSend(permitId, generation) {
       return dispatch.claim(permitId, generation)
     },

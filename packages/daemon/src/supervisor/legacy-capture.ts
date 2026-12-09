@@ -12,51 +12,58 @@ export const replayTypes = [
 
 // Compaction keeps the settlement envelope. Its private, in-process association can only request
 // verification. It never turns the historical result into an artifact registration.
-export const historicalCaptures = new WeakMap<EventEnvelope, ArtifactRef>()
+export const historicalCaptures = new WeakMap<EventEnvelope, ArtifactRef[]>()
 
 type Capture = {
   ok?: boolean
   action?: string
   image?: { artifact?: ArtifactRef; mime?: string; digest?: string }
 }
-function deliveredImage(result: ToolResult, action: string) {
+// Baseline capture and capture_after actions. Inventory and unknown actions cannot produce Host pixels.
+const captures = new Set([
+  'capture',
+  'wait',
+  'click',
+  'double_click',
+  'right_click',
+  'middle_click',
+  'drag',
+  'scroll',
+  'type',
+  'key',
+  'set_value',
+  'focus_app',
+  'launch_app',
+])
+
+function deliveredImages(result: ToolResult, action: string): ArtifactRef[] {
+  if (result.isError || !captures.has(action)) return []
   const body = result.structured as (Capture & { capture_after?: Capture }) | undefined
-  if (result.isError) return
-  if (body === undefined) {
-    const link = result.content.find((b) => b.type === 'resource_link' && b.name === 'image')
-    if (link?.type !== 'resource_link') return
-    return result.artifactRefs?.find(
-      (ref) =>
-        ['image/png', 'image/jpeg'].includes(ref.mime) &&
-        link.uri === 'artifact://' + ref.sha256 &&
-        link.mimeType === ref.mime,
-    )
-  }
-  if (!body || body.action !== action) return
-  const capture = action === 'capture' ? body : body.capture_after
+  const capture = action === 'capture' ? body : body?.capture_after
   const image = capture?.image
   const ref = image?.artifact
+  const links = new Set(
+    result.content.flatMap((b) => (b.type === 'resource_link' ? [JSON.stringify([b.uri, b.mimeType])] : [])),
+  )
+  const delivered = (result.artifactRefs ?? []).filter(
+    (r) =>
+      ['image/png', 'image/jpeg'].includes(r.mime) &&
+      links.has(JSON.stringify(['artifact://' + r.sha256, r.mime])),
+  )
   if (
-    result.isError ||
+    !ref ||
+    !/^[a-f0-9]{64}$/.test(ref.sha256) ||
+    !['image/png', 'image/jpeg'].includes(ref.mime) ||
+    !Number.isSafeInteger(ref.size) ||
+    ref.size < 0 ||
+    body?.action !== action ||
     capture?.ok !== true ||
     capture.action !== 'capture' ||
-    !ref ||
-    !['image/png', 'image/jpeg'].includes(ref.mime) ||
-    image?.mime !== ref.mime ||
+    image.mime !== ref.mime ||
     image.digest !== ref.sha256
   )
-    return
-  if (
-    result.artifactRefs?.some((r) => r.sha256 === ref.sha256 && r.mime === ref.mime && r.size === ref.size) &&
-    result.content.some(
-      (b) =>
-        b.type === 'resource_link' &&
-        b.name === 'image' &&
-        b.uri === 'artifact://' + ref.sha256 &&
-        b.mimeType === ref.mime,
-    )
-  )
-    return { sha256: ref.sha256, mime: ref.mime, size: ref.size }
+    return delivered
+  return delivered.filter((r) => r.sha256 === ref.sha256 && r.mime === ref.mime && r.size === ref.size)
 }
 
 export function captureReplay() {
@@ -67,7 +74,7 @@ export function captureReplay() {
     action: string
     registered?: string
     responded?: boolean
-    ref?: ArtifactRef
+    refs?: ArtifactRef[]
   }
   const calls = new Map<number, Call>()
   const effects = new Map<string, Call>()
@@ -119,9 +126,9 @@ export function captureReplay() {
       const seq = row.sourceEventSeqs?.[0]
       const call = seq && calls.get(seq)
       if (call && call.lane === lane && call.id === d.toolUseId) {
-        const ref = deliveredImage(d, call.action)
-        if (!ref) calls.delete(seq)
-        if (call.responded && row.origin === 'tool:computer_use' && ref) call.ref = ref
+        const refs = deliveredImages(d, call.action)
+        if (!refs.length) calls.delete(seq)
+        if (call.responded && row.origin === 'tool:computer_use') call.refs = refs
       }
     } else if (row.type === 'effect/settled' && row.origin === 'system' && row.trust === 'trusted') {
       const d = row.data as EffectSettled
@@ -130,8 +137,8 @@ export function captureReplay() {
       if (call) {
         calls.delete(call.seq)
         effects.delete(key)
-        if (d.outcome === 'ok' && call.ref && call.registered !== call.ref.sha256)
-          historicalCaptures.set(row, call.ref)
+        const refs = call.refs?.filter((ref) => ref.sha256 !== call.registered)
+        if (d.outcome === 'ok' && refs?.length) historicalCaptures.set(row, refs)
       }
     }
   }

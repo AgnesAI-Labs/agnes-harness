@@ -10,6 +10,24 @@ import { fundedOutputLimit } from './model-limits.js'
 
 type Gate = NonNullable<SendOptions['beforePhysicalSend']>
 
+/** An uncapped priced call still needs the serializer to attest the funded limit on every send. */
+export function pricedOutputGate(s: SessionImpl, wire: RequestBody, inner?: Gate): Gate {
+  const funded = fundedOutputLimit(s.d.provider, wire)
+  return async (attempt, transport) => {
+    if (
+      attempt.route !== wire.route ||
+      attempt.model !== wire.model ||
+      !Number.isSafeInteger(funded) ||
+      attempt.outputTokens == null ||
+      !Number.isSafeInteger(attempt.outputTokens) ||
+      attempt.outputTokens < 1 ||
+      attempt.outputTokens > funded
+    )
+      throw new CoreError('E_BUDGET', 'Physical output exceeds the verified model bound')
+    return inner?.(attempt, transport)
+  }
+}
+
 /** The attempt and live catalogue must still match the price used for the held upper bound. */
 export function primaryPriceGate(
   s: SessionImpl,
@@ -33,11 +51,10 @@ export function primaryPriceGate(
         !attempt.pricing ||
         !funded ||
         !Number.isSafeInteger(funded) ||
-        attempt.outputTokens === null ||
-        (attempt.outputTokens !== undefined &&
-          (!Number.isSafeInteger(attempt.outputTokens) ||
-            attempt.outputTokens < 1 ||
-            attempt.outputTokens > funded)) ||
+        attempt.outputTokens == null ||
+        !Number.isSafeInteger(attempt.outputTokens) ||
+        attempt.outputTokens < 1 ||
+        attempt.outputTokens > funded ||
         chargeToMicrocredits(
           conservativeModelCredits(
             quote.inputTokens,

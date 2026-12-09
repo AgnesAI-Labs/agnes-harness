@@ -25,6 +25,7 @@ export function fundedOutputLimit(provider: Provider, wire: RequestBody, fallbac
   const effective = bounds?.outputTokens
   if (
     effective === null ||
+    (effective === undefined && provider.catalogPricing?.(wire.route, wire.model) != null) ||
     (effective !== undefined && (!Number.isSafeInteger(effective) || effective < 1 || effective > funded))
   )
     return Infinity

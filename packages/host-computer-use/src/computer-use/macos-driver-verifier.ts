@@ -5,6 +5,7 @@ import { lstat, readdir } from 'node:fs/promises'
 import { join, relative, sep } from 'node:path'
 import { promisify } from 'node:util'
 import { createPlatform } from '@agnes/host-infrastructure/adapters/platform'
+import { authorizedDriverCommand } from './dispatch-authorization.js'
 import type { ComputerUseDriverLock } from './driver-lock.js'
 import type { VerifiedMacOSComputerUseDriver } from './macos-driver-backend.js'
 
@@ -140,7 +141,8 @@ export async function verifyMacOSComputerUseDriver(
   const entries = [...(await (dependencies.listEntries ?? listEntries)(directory))].sort()
   if (JSON.stringify(entries) !== JSON.stringify([...EXPECTED].sort()))
     throw new Error('Computer Use macOS driver tree does not match the locked release')
-  const invoke = dependencies.run ?? run
+  const invoke = (command: string, args: readonly string[]) =>
+    authorizedDriverCommand(() => (dependencies.run ?? run)(command, args))
   const app = join(directory, 'CuaDriver.app')
   await invoke('/usr/bin/codesign', ['--verify', '--deep', '--strict', '--verbose=2', app])
   const details = await invoke('/usr/bin/codesign', ['-dv', '--verbose=4', app])

@@ -17,6 +17,7 @@ import { isAbsolute, join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { createPlatform } from '@agnes/host-infrastructure/adapters/platform'
 import { createPrivateDirectorySync, createPrivateFileSync, renameWriteThroughSync } from '@agnes/system-node'
+import { checkDriverPreparation } from './dispatch-authorization.js'
 import { type ComputerUseDriverLock, inspectComputerUseDriverLock } from './driver-lock.js'
 import {
   assertComputerUseCoreHealth,
@@ -555,14 +556,14 @@ export async function installOrUpdateLockedLinuxComputerUseDriver(input: {
   return queue(root, async () => {
     const unlock = acquireProcessLock(root, dependencies)
     try {
-      signal.throwIfAborted()
+      checkDriverPreparation(signal)
       const before = readState(root)
       if (before.active && matchesLock(before.active, input.lock)) {
         try {
           const verified = await verifyRecord(root, before.active, input.lock, dependencies, signal)
           return Object.freeze({ state: before, installed: false, usedLastKnownGood: false, verified })
         } catch {
-          signal.throwIfAborted()
+          checkDriverPreparation(signal)
         }
       }
 
@@ -582,7 +583,7 @@ export async function installOrUpdateLockedLinuxComputerUseDriver(input: {
           healthyFallback = { record: candidate, verified }
           break
         } catch {
-          signal.throwIfAborted()
+          checkDriverPreparation(signal)
         }
       }
 
@@ -623,7 +624,7 @@ export async function installOrUpdateLockedLinuxComputerUseDriver(input: {
             throw new AggregateError([error], 'Computer Use failed candidate has unsafe identity')
           rmSync(activatedCandidate, { recursive: true, force: false })
         }
-        signal.throwIfAborted()
+        checkDriverPreparation(signal)
         if (!healthyFallback) throw error
         const after = Object.freeze({
           schemaVersion: 1 as const,

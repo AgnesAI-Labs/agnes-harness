@@ -261,7 +261,12 @@ describe.skipIf(process.platform === 'win32')('reopening a session whose screens
     [true, false],
     [false, true],
     [true, true],
-  ])(
+    [false, 'partial'],
+    [false, 'partial-image'],
+    [false, 'ref'],
+    [true, 'ref'],
+    [false, 'inventory'],
+  ] as const)(
     'verifies a settled baseline capture on worker and compacted replay (tombstone %s, stripped %s)',
     async (tombstone, stripped) => {
       const store = await reclaimedStore({ tombstone })
@@ -270,12 +275,12 @@ describe.skipIf(process.platform === 'win32')('reopening a session whose screens
       const compacted = await artifactHistoryReader(
         () => async (q) => (q.order === 'desc' ? [rows[4]!] : rows.filter((r) => q.type?.includes(r.type))),
       ).read('old', 'main', new AbortController().signal)
-      expect(compacted).toHaveLength(1)
+      expect(compacted).toHaveLength(stripped === 'inventory' ? 0 : 1)
       try {
         for (const [index, events] of [structuredClone(rows), compacted].entries()) {
           const key = 'baseline-' + index
           const { opened, retire } = await openOnWorker(store, key, async () => events, 5)
-          if (!tombstone) {
+          if (!tombstone && stripped !== 'inventory') {
             await expect(opened).rejects.toThrow()
             expect(retire).toHaveBeenCalledWith([key], 'artifact-authority-replay-failed')
           } else {

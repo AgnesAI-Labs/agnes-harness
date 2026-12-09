@@ -8,7 +8,7 @@ const HASH = 'a'.repeat(64)
 
 export const offlineBounds: NonNullable<Provider['localBounds']> = (wire) => {
   const bytes = Buffer.byteLength(JSON.stringify(wire))
-  return { inputTokens: bytes, requestBytes: bytes }
+  return { inputTokens: bytes, requestBytes: bytes, outputTokens: wire.sampling?.maxTokens ?? null }
 }
 export function offlinePricing(
   provider: Pick<Provider, 'models'>,
@@ -38,6 +38,7 @@ export function gatedFake(provider: FakeProvider) {
       route: wire.route,
       model: wire.model,
       sentHash: wire.derivedHash,
+      outputTokens: wire.sampling?.maxTokens ?? null,
       ...(pricing ? { pricing } : {}),
     })
     check?.()

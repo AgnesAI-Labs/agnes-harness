@@ -5,6 +5,18 @@ import { attemptProviderCount } from '../../step/calibrate.js'
 import type { SessionImpl } from '../../step/session.js'
 import { fallbackImageInputTokens, wireImageCount } from './image-input-bound.js'
 
+// Preparation may clamp the catalogue cap before admission measures the input. Keep the
+// original caller limit so the window check can distinguish it from a fitted default.
+const requestedLimits = new WeakMap<object, number | undefined>()
+
+export function rememberOutputLimit(request: object, requested: number | undefined) {
+  requestedLimits.set(request, requested)
+}
+
+export function requestedOutputLimit(request: object, wire: WireBody) {
+  return requestedLimits.has(request) ? requestedLimits.get(request) : wire.sampling?.maxTokens
+}
+
 /**
  * Conservative upper bound on the input tokens of the wire body that will be sent: one per serialized
  * UTF-16 unit, so a reservation made from it is never short. Not an estimate (that is
@@ -35,6 +47,7 @@ export async function fitImplicitOutput(
   initialInput: number,
   estimate: number,
   media: RequestHeader['media'],
+  strict: boolean,
 ) {
   let cap = window - initialInput
   for (let pass = 1; ; pass++) {
@@ -43,7 +56,11 @@ export async function fitImplicitOutput(
     const images = wireImageCount(wire)
     const input =
       inputBound(s.d.provider, wire, count.kind === 'counted' ? count.count.tokens : undefined) ??
-      (images ? await fallbackImageInputTokens(s, wire, media, images, estimate) : wireInputUpperBound(wire))
+      (images
+        ? await fallbackImageInputTokens(s, wire, media, images, estimate)
+        : strict
+          ? null
+          : wireInputUpperBound(wire))
     if (input === null || input + cap <= window || input >= window || pass === 4)
       return { wire, count, input }
     cap = window - input

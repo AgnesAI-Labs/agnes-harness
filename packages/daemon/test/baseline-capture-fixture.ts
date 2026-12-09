@@ -24,7 +24,10 @@ export function screenshotRow(sha256: string): EventEnvelope {
   } as unknown as EventEnvelope
 }
 
-export async function baselineCapture(ref: ArtifactRef, stripped: boolean) {
+export async function baselineCapture(
+  ref: ArtifactRef,
+  stripped: boolean | 'ref' | 'partial' | 'partial-image' | 'inventory',
+) {
   const result = screenshotRow(ref.sha256)
   const unused = async () => {
     throw Error('unexpected artifact access')
@@ -69,7 +72,7 @@ export async function baselineCapture(ref: ArtifactRef, stripped: boolean) {
       'tool/call',
       {
         ...tool,
-        args: { action: 'capture' },
+        args: { action: stripped === 'inventory' ? 'list_apps' : 'capture' },
         ordinal: 0,
         executionDomain: 'host-computer-use',
         resolvedPolicy: policy,
@@ -90,9 +93,17 @@ export async function baselineCapture(ref: ArtifactRef, stripped: boolean) {
       'tool/result',
       {
         ...(result.data as object),
-        content: toLedgerContent(capture.content),
+        content: toLedgerContent(
+          stripped === 'ref' || stripped === 'inventory' ? [{ type: 'ref', ref }] : capture.content,
+        ),
         artifactRefs: capture.content.flatMap((block) => (block.type === 'text' ? [] : [block.ref])),
-        ...(stripped ? {} : { structured: capture.structured }),
+        ...(stripped === 'partial'
+          ? { structured: { ok: true, action: 'capture' } }
+          : stripped === 'partial-image'
+            ? { structured: { ok: true, action: 'capture', image: { artifact: {} } } }
+            : stripped
+              ? {}
+              : { structured: capture.structured }),
       },
       { origin: 'tool:computer_use', trust: 'untrusted', sourceEventSeqs: [1] },
     ),

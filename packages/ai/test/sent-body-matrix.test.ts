@@ -1,6 +1,8 @@
 import { createServer } from 'node:http'
+import { zstdDecompressSync } from 'node:zlib'
 import type { InferenceEvent } from '@agnes/protocol'
 import { expect, it } from 'vitest'
+import { physicalOutput, piOutputBounds } from '../src/adapters/pi/request-output.js'
 import { sha256Hex } from '../src/hash.js'
 import { createProvider, NullContractStore, PiAdapter } from '../src/index.js'
 import { fakeModel, fakeRequest } from '../testkit/index.js'
@@ -12,6 +14,9 @@ const apis = [
   'openai-completions',
   'openai-responses',
   'azure-openai-responses',
+  'openai-codex-responses',
+  'google-generative-ai',
+  'google-vertex',
   'anthropic-messages',
   'mistral-conversations',
   'pi-messages',
@@ -32,7 +37,14 @@ const usage = {
 }
 function reply(api: string): string {
   let events: Array<Record<string, unknown>>
-  if (api.endsWith('responses')) {
+  if (api.startsWith('google-')) {
+    events = [
+      {
+        candidates: [{ content: { parts: [{ text: 'matrix-ok' }] }, finishReason: 'STOP' }],
+        usageMetadata: { promptTokenCount: 1, candidatesTokenCount: 1 },
+      },
+    ]
+  } else if (api.endsWith('responses')) {
     events = [
       { type: 'response.created', response: { id: 'resp-loopback' } },
       {
@@ -138,13 +150,14 @@ it.each(apis)('%s reports final real HTTP bodies on defaults, errors and recover
           baseUrl,
           credentialRef: 'fixture-marker',
           models: [
-            fakeModel({ id: 'm', route: 'matrix', api, baseUrl, reasoning: true }),
+            fakeModel({ id: 'm', route: 'matrix', api, baseUrl, reasoning: true, input: ['text', 'image'] }),
             fakeModel({
               id: 'compat',
               route: 'matrix',
               api,
               baseUrl,
               reasoning: true,
+              input: ['text', 'image'],
               compat: { supportsDeveloperRole: false },
             }),
             ...(api === 'openai-completions'
@@ -154,14 +167,23 @@ it.each(apis)('%s reports final real HTTP bodies on defaults, errors and recover
                     route: 'matrix',
                     api,
                     baseUrl,
+                    input: ['text', 'image'],
                     maxTokens: 256000,
                   }),
-                  fakeModel({ id: 'deepseek-v4-pro', route: 'matrix', api, baseUrl, maxTokens: 65536 }),
+                  fakeModel({
+                    id: 'deepseek-v4-pro',
+                    route: 'matrix',
+                    api,
+                    baseUrl,
+                    maxTokens: 65536,
+                    input: ['text', 'image'],
+                  }),
                   fakeModel({
                     id: 'deepseek-v4-flash',
                     route: 'matrix',
                     api,
                     baseUrl,
+                    input: ['text', 'image'],
                     maxTokens: 256000,
                     compat: { maxTokensField: 'max_completion_tokens' },
                   }),
@@ -176,22 +198,41 @@ it.each(apis)('%s reports final real HTTP bodies on defaults, errors and recover
       adapters: [adapter],
       routes: { primary: { route: 'matrix', model: 'm' } },
       contract: new NullContractStore(),
-      secrets: () => 'fixture-secret-never-in-stamp',
+      secrets: () =>
+        api === 'openai-codex-responses'
+          ? 'fixture.' +
+            Buffer.from(
+              JSON.stringify({ 'https://api.openai.com/auth': { chatgpt_account_id: 'loopback' } }),
+            ).toString('base64url') +
+            '.fixture'
+          : 'fixture-secret-never-in-stamp',
       clock: () => 0,
     })
     const execute = async (model = 'm', system = 'matrix system é', maxTokens?: number) => {
+      const image = {
+        type: 'image' as const,
+        mimeType: 'image/png',
+        data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+      }
       const request = fakeRequest({
         route: 'matrix',
         model,
         system,
         ...(maxTokens === undefined ? {} : { sampling: { maxTokens } }),
-        messages: [{ role: 'user', content: [{ type: 'text', text: 'hello é' }] }],
+        messages: [{ role: 'user', content: [{ type: 'text', text: 'hello é' }, image] }],
       })
       const start = bodies.length
       const events: InferenceEvent[] = []
       for await (const event of provider.infer(request, {
         signal: new AbortController().signal,
         toolNames: [],
+        ...(maxTokens === undefined
+          ? {}
+          : {
+              beforePhysicalSend: async (attempt) => {
+                expect(attempt.outputTokens).toBe(maxTokens)
+              },
+            }),
       }))
         events.push(event)
       expect(bodies).toHaveLength(start + 1)
@@ -212,13 +253,22 @@ it.each(apis)('%s reports final real HTTP bodies on defaults, errors and recover
       expect(response).toHaveLength(1)
       expect(response[0]?.headers).toEqual({ 'x-request-id': 'req-loopback' })
       expect(response[0]?.headerNames).toEqual(expect.arrayContaining(['set-cookie', 'x-litellm-call-id']))
-      expect(body.toString()).toContain(system)
-      expect(body.toString()).toContain('hello é')
-      const payload = JSON.parse(body.toString())
+      const json = api === 'openai-codex-responses' ? zstdDecompressSync(body).toString() : body.toString()
+      expect(json).toContain(system)
+      expect(json).toContain('hello é')
+      const payload = JSON.parse(json)
+      const bounds = provider.localBounds?.(request)
+      expect(json).toContain(image.data)
+      expect(bounds?.requestBytes).toBeGreaterThanOrEqual(body.byteLength)
+      expect(bounds?.requestBytes).toBeLessThan(1_048_576)
+      expect(bounds?.inputTokens).toBe(Infinity)
       const limit =
         api === 'pi-messages'
           ? payload.options.maxTokens
-          : (payload.max_output_tokens ?? payload.max_tokens ?? payload.max_completion_tokens)
+          : (payload.generationConfig?.maxOutputTokens ??
+            payload.max_output_tokens ??
+            payload.max_tokens ??
+            payload.max_completion_tokens)
       expect(provider.localBounds?.(request)?.outputTokens).toBe(limit ?? null)
       return { events, body: payload as Record<string, unknown> }
     }
@@ -236,7 +286,9 @@ it.each(apis)('%s reports final real HTTP bodies on defaults, errors and recover
     fail = false
     const recovered = await execute('m', 'recovered system')
     expect(recovered.events.at(-1)).toMatchObject({ type: 'done', reason: 'stop' })
-    if (api.endsWith('responses')) {
+    const bounded = await execute('m', 'bounded system', 100)
+    expect(bounded.events.at(-1)).toMatchObject({ type: 'done', reason: 'stop' })
+    if (api.endsWith('responses') && api !== 'openai-codex-responses') {
       const compatible = await execute('compat')
       expect(compatible.events.at(-1)).toMatchObject({ type: 'done', reason: 'stop' })
       expect(first.body.input).toEqual(
@@ -274,9 +326,11 @@ it.each(apis)('%s reports final real HTTP bodies on defaults, errors and recover
         path.includes(
           api.endsWith('responses')
             ? 'responses'
-            : api === 'mistral-conversations' || api === 'openai-completions'
-              ? 'chat/completions'
-              : 'messages',
+            : api.startsWith('google-')
+              ? 'streamGenerateContent'
+              : api === 'mistral-conversations' || api === 'openai-completions'
+                ? 'chat/completions'
+                : 'messages',
         ),
       ),
     ).toBe(true)
@@ -285,5 +339,26 @@ it.each(apis)('%s reports final real HTTP bodies on defaults, errors and recover
     server.closeAllConnections()
     await new Promise<void>((resolve) => server.close(() => resolve()))
     restoreLoopbackOnly()
+  }
+})
+
+it.each([2, 0, -1, 1.5, '1', null])('refuses a bounded multi-result request with count %s', (count) => {
+  for (const [api, key] of [
+    ['openai-completions', 'n'],
+    ['openai-completions', 'best_of'],
+    ['google-generative-ai', 'candidateCount'],
+    ['google-vertex', 'candidateCount'],
+  ] as const) {
+    const defaults = { [key]: count }
+    const record = fakeModel({ route: 'matrix', id: 'm', samplingParams: defaults })
+    expect(piOutputBounds(api, record, 100).outputTokens).toBeNull()
+    const body =
+      api === 'openai-completions'
+        ? { max_tokens: 100, ...defaults }
+        : { generationConfig: { maxOutputTokens: 100, ...defaults } }
+    expect(physicalOutput(api, Buffer.from(JSON.stringify(body)), 100, true)).toEqual({
+      outputTokens: null,
+      uncovered: true,
+    })
   }
 })

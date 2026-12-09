@@ -1,5 +1,5 @@
 import { createProvider } from '@agnes/ai'
-import { FakeAdapter, fakeModel } from '@agnes/ai/testkit'
+import { FakeAdapter, fakeModel, fakeRequest } from '@agnes/ai/testkit'
 import { sha256Hex } from '@agnes/core-common/request/hash'
 import { withPhase } from '@agnes/core-common/step/op-state'
 import { CoreError } from '@agnes/core-common/types'
@@ -14,6 +14,7 @@ import { bindStrictPrimaryWire, measurePrimaryWire } from '../src/loop/backgroun
 import { releaseAbandonedTakeover } from '../src/loop/background-takeover-hold.js'
 import { reservePaidAttempt } from '../src/orchestrator/context-paid-attempt.js'
 import { bindWire } from '../src/request/context-send.js'
+import { primaryPriceGate } from '../src/request/primary-price-gate.js'
 import { cleanup, fixture } from './background-compaction-fixture.js'
 
 it.each([10000n, 110000n])(
@@ -207,12 +208,31 @@ it.each([false, true])('recovers claimed escrow across a crash with a physical m
   expect(after.settledMicro).toBe(before.settledMicro)
 })
 
-it.each([false, true])(
+it.each([false, true, 'historical', 'historical spent'] as const)(
   'moves the held foreground permit to the paid takeover while a competitor cannot acquire it (reopen %s)',
   async (reopen) => {
     const f = await fixture({ delegate: true })
     const child = (await f.storage.lookupByKey(f.s.key))!
     const target = { route: 'default', model: 'm' }
+    const historical = typeof reopen === 'string'
+    if (historical) {
+      // Emit the pre-owner escrow and reserve operation before the ledger computes its integrity hash.
+      const append = f.s.d.log.append.bind(f.s.d.log)
+      vi.spyOn(f.s.d.log, 'append').mockImplementation((rows, opts) =>
+        append(
+          rows.map((row) => {
+            if (row.type !== 'x/core/compaction-escrow') return row
+            const legacy = structuredClone(row)
+            const data = legacy.data as { reservation: { owner?: unknown } }
+            delete data.reservation.owner
+            return legacy
+          }),
+          opts,
+        ),
+      )
+      const reserve = f.storage.reserve.bind(f.storage)
+      vi.spyOn(f.storage, 'reserve').mockImplementation(({ owner: _owner, ...request }) => reserve(request))
+    }
     const escrow = await reserveTakeoverBudget(f.s, sha256Hex('logical'), target, 1000, null)
     const scope = (await f.storage.scopeForChild('middle'))!
     const competitor = {
@@ -229,12 +249,31 @@ it.each([false, true])(
     expect(paid.ok).toBe(true)
     const op = f.s.op()!
     await f.s.transition(
-      [f.s.ev('effect/intent', { effectId: 'sync', kind: 'compaction', replay: 'never' })],
+      [
+        f.s.ev('effect/intent', { effectId: 'sync', kind: 'compaction', replay: 'never' }),
+        f.s.ev(
+          'x/core/compaction-intent',
+          { effectId: 'sync', logicalId: sha256Hex('logical'), segment: 0 },
+          { ignorable: true },
+        ),
+      ],
       withPhase(op, { kind: 'compaction', reason: 'threshold', effectIds: ['sync'], resumeAfter: op.phase }),
     )
     expect((await f.storage.reserve({ ...competitor, effectId: 'steal', qMicro: 1n })).ok).toBe(false)
     let owner = f.s
     if (reopen) {
+      if (reopen === 'historical spent') {
+        await reservePaidAttempt(
+          f.s,
+          'sync',
+          { logicalId: sha256Hex('logical'), segment: 0 },
+          {
+            ...target,
+            attemptId: 'previous-sync',
+            sentHash: sha256Hex('sent'),
+          },
+        )
+      }
       await f.s.close()
       owner = (await f.open()).session
       cleanup.push(() => owner.close())
@@ -247,9 +286,26 @@ it.each([false, true])(
         { effectId: 'sync', requestHash: sha256Hex('sync') },
         100,
       )
+    if (reopen === 'historical spent') {
+      await expect(claim()).rejects.toMatchObject({ code: 'E_BUDGET' })
+      return
+    }
     const [claimed, retry] = await Promise.all([claim(), claim()])
     expect(retry).toEqual(claimed)
     if (claimed.status !== 'reserved') throw Error('takeover lost its escrow')
+    const wire = fakeRequest({ ...target, sampling: { maxTokens: claimed.handle.maxTokens! } })
+    const authorize = primaryPriceGate(owner, wire, claimed.handle)
+    const attempt = {
+      ...target,
+      attemptId: 'first',
+      sentHash: sha256Hex('sent'),
+      outputTokens: wire.sampling!.maxTokens!,
+      pricing: claimed.handle.quote!.pricing,
+    }
+    const first = await authorize(attempt)
+    expect(() => first?.()).not.toThrow()
+    const second = await authorize({ ...attempt, attemptId: 'second' })
+    expect(() => second?.()).toThrow('already dispatched')
     if (!reopen) await escrow.release()
     expect((await f.storage.peekReservation!(claimed.handle.permitId))?.status).toBe('held')
     expect((await f.storage.reserve({ ...competitor, effectId: 'steal', qMicro: 1n })).ok).toBe(false)
@@ -528,7 +584,11 @@ it('uses a local wire bound without a completed source, and refuses N=1 before f
     .mockReturnValue({ inputTokens: 2050, requestBytes: 2050 })
   await measurePrimaryWire(first.s, projection, 512, 128)
   expect(() => bindStrictPrimaryWire(first.s, projection.wire)).toThrow()
-  bound.mockReturnValue({ inputTokens: 1000, requestBytes: 1000 })
+  bound.mockImplementation((wire) => ({
+    inputTokens: 1000,
+    requestBytes: 1000,
+    outputTokens: wire.sampling?.maxTokens ?? null,
+  }))
   for (const [maxTokens, permitted] of [
     [400, false],
     [200, true],

@@ -25,6 +25,7 @@ const scenarios = [
   ['structured', 'window'],
   ['v1', 'balance'],
   ['v1', 'ungated'],
+  ['v1', 'missing output evidence'],
   ['v1', 'unproven route'],
   ['v1', 'window'],
   ['v1', 'bytes'],
@@ -79,10 +80,17 @@ it.each(scenarios)(
         version: '1.0.0',
         wireApi: api,
         capabilities: { tools: true, streaming: true, imageInput: false },
-        create: (config) =>
-          mode === 'ungated'
-            ? new FakeAdapter({ id: api, routes: [decl], models: { [route]: [record] } })
-            : new PiAdapter({ manualRoutes: [...config.routes], maxRetries: 0 }),
+        create: (config) => {
+          if (mode !== 'ungated' && mode !== 'missing output evidence')
+            return new PiAdapter({ manualRoutes: [...config.routes], maxRetries: 0 })
+          const fake = new FakeAdapter({ id: api, routes: [decl], models: { [route]: [record] } })
+          fake.localBounds = (_route, wire) => ({
+            inputTokens: 1000,
+            requestBytes: Buffer.byteLength(JSON.stringify(wire)),
+            ...(mode === 'ungated' ? { outputTokens: wire.sampling?.maxTokens ?? null } : {}),
+          })
+          return fake
+        },
       })
       const instance = await registry.create(api, { routes: [decl] })
       let factor = mode === 'hundred' ? 100 : mode === 'invalid price' ? Number.NaN : 1
@@ -238,7 +246,7 @@ it.each(scenarios)(
         expect(runtime.provider.catalogPricing?.(route, 'm')).toBeUndefined()
         expect(debits).toEqual([])
       }
-      if (mode === 'unproven route') {
+      if (mode === 'unproven route' || mode === 'missing output evidence') {
         expect(result.reason).toBe('budget')
         expect(debits).toEqual([])
       }

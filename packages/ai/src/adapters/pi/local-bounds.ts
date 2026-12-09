@@ -15,13 +15,14 @@ export function piLocalBounds(decl: ManualRoute | undefined, req: RequestBody, p
     req.sampling?.maxTokens ??
     defaultOutputCap(decl.api, decl.baseUrl, record, buffersToolCalls(decl.baseUrl, provider))
   const output = piOutputBounds(decl.api, record, cap)
-  if (req.messages.some((m) => m.content.some((block) => block.type === 'image' || block.type === 'file')))
+  if (req.messages.some((m) => m.content.some((block) => block.type === 'file')))
     return { ...output, inputTokens: Infinity, requestBytes: Infinity }
   const { context } = toContext(req, {
     dropThinking: record.thinkingReplay === 'drop',
     provider: provider ?? decl.route,
     replaySignature: decl.api === 'openai-completions',
   })
+  const imageBlocks = req.messages.reduce((n, m) => n + m.content.filter((b) => b.type === 'image').length, 0)
   const fields = [
     context,
     req.model,
@@ -34,8 +35,10 @@ export function piLocalBounds(decl: ManualRoute | undefined, req: RequestBody, p
   ]
   const encoded = JSON.stringify(fields)
   const requestBytes =
-    Buffer.byteLength(JSON.stringify(encoded)) + 1024 + 128 * (req.messages.length + req.tools.length)
+    Buffer.byteLength(JSON.stringify(encoded)) +
+    1024 +
+    128 * (req.messages.length + req.tools.length + imageBlocks)
   // A UTF-8 byte per token covers byte-fallback text tokenization. Count the entire framed
   // envelope, including schema syntax and message boundaries, against the model window.
-  return { ...output, inputTokens: requestBytes, requestBytes }
+  return { ...output, inputTokens: imageBlocks ? Infinity : requestBytes, requestBytes }
 }

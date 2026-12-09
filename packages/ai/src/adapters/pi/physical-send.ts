@@ -6,6 +6,8 @@ export const guardedApis = new Set([
   'anthropic-messages',
   'mistral-conversations',
   'pi-messages',
+  'google-generative-ai',
+  'google-vertex',
 ])
 
 export const sendRefused = {
