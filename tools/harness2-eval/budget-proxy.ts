@@ -14,16 +14,34 @@
 // also reads that environment variable once at start, and a request whose Authorization is exactly
 // `Bearer budget-proxy-injects-key` is forwarded with the real key instead: for clients whose launcher would
 // otherwise write the key into a job file (the Codex executor's job YAML). The key is never logged.
+//
+// A 400 whose body names the encrypted reasoning content (a multi-region gateway routed the request to a region
+// that cannot decrypt an earlier answer's reasoning items) is retried with the same body, up to 3 more times.
 import { appendFileSync, existsSync, readFileSync } from 'node:fs'
 import http from 'node:http'
 import { dirname, join } from 'node:path'
 import { parseArgs } from 'node:util'
+import zlib from 'node:zlib'
 import { type Prices, startUsageProxy, summarizeUsage } from '../rsi-eval/usage-proxy.js'
 import type { UsageRow } from '../rsi-eval/types.js'
 
 type RunConfig = { upstream: string; prices: Prices }
 
 const INJECT_PLACEHOLDER = 'budget-proxy-injects-key'
+const RETRIES = 3
+const ENCRYPTED_MISMATCH = /encrypted content|encrypted_content/i
+
+/** A response body as text, whatever its content-encoding; '' when it cannot be decoded. */
+function decoded(body: Buffer, encoding: string | undefined): string {
+  try {
+    if (encoding === 'gzip') return zlib.gunzipSync(body).toString('utf8')
+    if (encoding === 'br') return zlib.brotliDecompressSync(body).toString('utf8')
+    if (encoding === 'deflate') return zlib.inflateSync(body).toString('utf8')
+    return body.toString('utf8')
+  } catch {
+    return ''
+  }
+}
 
 export function spentUsd(logFile: string, prices: Prices): number {
   if (!existsSync(logFile)) return 0
@@ -76,21 +94,46 @@ async function main(): Promise<void> {
     }
     const headers = { ...req.headers }
     if (injected && headers.authorization === `Bearer ${INJECT_PLACEHOLDER}`) headers.authorization = `Bearer ${injected}`
-    const forward = http.request(
-      { host: '127.0.0.1', port: inner.port, method: req.method, path: req.url, headers },
-      (answer) => {
-        res.writeHead(answer.statusCode ?? 502, answer.statusMessage, answer.headers)
-        answer.pipe(res)
-      },
-    )
-    forward.on('error', () => {
-      if (!res.headersSent) res.writeHead(502, { 'content-type': 'text/plain' })
-      res.end('budget proxy: inner proxy unreachable')
+    // The body is kept so a request can be sent again: a multi-region gateway may route a follow-up request to a
+    // region that cannot decrypt the reasoning items an earlier answer carried (a 400 that names the encrypted
+    // content). Such a request is sent again as it is, up to RETRIES more times; every other answer streams back.
+    const chunks: Buffer[] = []
+    req.on('data', (chunk: Buffer) => chunks.push(chunk))
+    req.on('end', () => {
+      const body = Buffer.concat(chunks)
+      const send = (left: number) => {
+        const forward = http.request(
+          { host: '127.0.0.1', port: inner.port, method: req.method, path: req.url, headers },
+          (answer) => {
+            if (answer.statusCode === 400 && left > 0) {
+              const parts: Buffer[] = []
+              answer.on('data', (c: Buffer) => parts.push(c))
+              answer.on('end', () => {
+                const text = Buffer.concat(parts)
+                if (ENCRYPTED_MISMATCH.test(decoded(text, answer.headers['content-encoding']))) {
+                  send(left - 1)
+                  return
+                }
+                res.writeHead(400, answer.statusMessage, answer.headers)
+                res.end(text)
+              })
+              return
+            }
+            res.writeHead(answer.statusCode ?? 502, answer.statusMessage, answer.headers)
+            answer.pipe(res)
+          },
+        )
+        forward.on('error', () => {
+          if (!res.headersSent) res.writeHead(502, { 'content-type': 'text/plain' })
+          res.end('budget proxy: inner proxy unreachable')
+        })
+        res.on('close', () => {
+          if (!res.writableFinished) forward.destroy()
+        })
+        forward.end(body)
+      }
+      send(RETRIES)
     })
-    res.on('close', () => {
-      if (!res.writableFinished) forward.destroy()
-    })
-    req.pipe(forward)
   })
   await new Promise<void>((resolve) => server.listen(Number(values.port), values.host, resolve))
   process.stdout.write(

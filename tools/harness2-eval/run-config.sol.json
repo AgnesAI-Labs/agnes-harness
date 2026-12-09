@@ -1,0 +1,15 @@
+{
+  "provider": "harness2-eval",
+  "api": "openai-responses",
+  "upstream": "https://agrouter-test.agnes-ai.com/v1",
+  "model": "gpt-5.6-sol",
+  "keyEnv": "RSI_EVAL_API_KEY",
+  "prices": {
+    "input": 10,
+    "output": 40,
+    "cacheRead": 1,
+    "cacheWrite": 0
+  },
+  "pricesAssumed": "the gateway reports no cost for this model; deliberately high assumed prices, USD per 1M tokens, so the cap stops early rather than late",
+  "proxyPort": 4627
+}

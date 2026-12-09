@@ -6,7 +6,10 @@
 #                                (DEV_SPLIT: split file under frozen/; DEV_RUNS_DIR: a separate runs dir for a reserve round;
 #                                 DEV_SUBSTRATE: executor, ag by default, oc for the Harness² default executor control;
 #                                 DEV_EXEC_RUN: the executor's proxy run id, dev-exec by default)
-#   dev.sh spend                 tokens and dollars per run id of the dev log
+#                                 DEV_IMPROVER: cx runs the improver on the Codex channel with run-config.sol.json's model,
+#                                 through the second proxy (dev.sh proxy-sol); the default is OpenCode with deepseek)
+#   dev.sh proxy-sol             restart the second budget proxy, for the Codex improver's model (SOL_CAP_USD, default 50)
+#   dev.sh spend                 tokens and dollars per run id of the dev log and of the second proxy's log
 set -euo pipefail
 E26="${E26:-$HOME/eval-26-harness2}"
 T=$E26/agh-src/tools/harness2-eval
@@ -32,6 +35,16 @@ case "${1:-}" in
       --log "$OUT/usage.jsonl" --port "$PORT" --cap-usd "$CAP_USD" --host 127.0.0.1 --key-env RSI_EVAL_API_KEY \
       > "$OUT/proxy.log" 2>&1 < /dev/null &
     echo $! > "$OUT/proxy.pid"; sleep 4; sed 's#https://[^ ]*#<upstream>#' "$OUT/proxy.log" ;;
+  proxy-sol)
+    # The Codex improver's model has its own prices, so it gets its own proxy, log and cap.
+    if [ -f "$OUT/proxy-sol.pid" ] && kill "$(cat "$OUT/proxy-sol.pid")" 2>/dev/null; then sleep 2; fi
+    cd "$E26/agh-src"
+    set -a; . "$HOME/.config/rsi-eval/env"; set +a
+    sol_port=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["proxyPort"])' "$T/run-config.sol.json")
+    nohup node_modules/.bin/tsx tools/harness2-eval/budget-proxy.ts --config "$T/run-config.sol.json" \
+      --log "$OUT/usage-sol.jsonl" --port "$sol_port" --cap-usd "${SOL_CAP_USD:-50}" --host 127.0.0.1 --key-env RSI_EVAL_API_KEY \
+      > "$OUT/proxy-sol.log" 2>&1 < /dev/null &
+    echo $! > "$OUT/proxy-sol.pid"; sleep 4; sed 's#https://[^ ]*#<upstream>#' "$OUT/proxy-sol.log" ;;
   sweep)
     shift
     gateway_up
@@ -53,19 +66,33 @@ case "${1:-}" in
     export HARNESS2_CODEX_CONTAINER_URL="http://host.docker.internal:$PORT/run/$run_cx"
     export HARNESS2_CODEX_API_KEY=budget-proxy-injects-key
     export HARNESS2_CODEX_MODEL=deepseek-v4.1-flash-1017
+    # The Codex improver (DEV_IMPROVER=cx): a host Codex CLI whose config.toml names the second proxy; the key is the
+    # proxy's placeholder here too.
+    if [ "${DEV_IMPROVER:-oc}" = cx ]; then
+      export HARNESS2_IMPROVER_CHANNEL=codex
+      export HARNESS2_IMPROVER_MODEL=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["model"])' "$T/run-config.sol.json")
+      export HARNESS2_IMPROVER_CODEX_BIN="$E26/codex-host/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex"
+      export HARNESS2_IMPROVER_CODEX_HOME="$E26/codex-improver-home"
+      export HARNESS2_IMPROVER_CODEX_KEY=budget-proxy-injects-key
+    fi
     log="$OUT/sweep-$(date +%Y%m%d-%H%M%S).log"
     # stdin closed: `opencode run` otherwise waits on an open stdin for more of the message.
     nohup .venv/bin/python -m harness2.cli.run_sweep --bench wb --subset code --substrate "${DEV_SUBSTRATE:-ag}" --k 1 \
       --split train --split-file "$E26/frozen/${DEV_SPLIT:-split-dev-26.json}" "$@" > "$log" 2>&1 < /dev/null &
     echo "$!" > "$OUT/sweep.pid"; echo "sweep pid $! log $log" ;;
   spend)
-    cd "$E26/agh-src" && node_modules/.bin/tsx -e "
+    cd "$E26/agh-src"
+    for pair in "run-config.deepseek.json:usage.jsonl" "run-config.sol.json:usage-sol.jsonl"; do
+      [ -f "$OUT/${pair#*:}" ] || continue
+      echo "== ${pair#*:}"
+      node_modules/.bin/tsx -e "
       import { readFileSync } from 'node:fs'
       import { summarizeUsage } from './tools/rsi-eval/usage-proxy.ts'
-      const cfg = JSON.parse(readFileSync('$T/run-config.deepseek.json', 'utf8'))
-      const rows = readFileSync('$OUT/usage.jsonl', 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))
+      const cfg = JSON.parse(readFileSync('$T/${pair%%:*}', 'utf8'))
+      const rows = readFileSync('$OUT/${pair#*:}', 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))
       let total = 0
       for (const [id, u] of summarizeUsage(rows, cfg.prices)) { total += u.costUsd; console.log(id, JSON.stringify(u)) }
-      console.log('total', total.toFixed(4))" ;;
-  *) echo "usage: dev.sh proxy|sweep [args]|spend" >&2; exit 2 ;;
+      console.log('total', total.toFixed(4))"
+    done ;;
+  *) echo "usage: dev.sh proxy|proxy-sol|sweep [args]|spend" >&2; exit 2 ;;
 esac

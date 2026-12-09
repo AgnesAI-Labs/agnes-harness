@@ -1,0 +1,184 @@
+diff --git a/harness2/config.py b/harness2/config.py
+index 607b55a..eabe22e 100644
+--- a/harness2/config.py
++++ b/harness2/config.py
+@@ -100,6 +100,12 @@ os.environ.setdefault("GOOGLE_CLOUD_LOCATION", VERTEX_REGION)
+ SOLVER_MODEL_OC = env("HARNESS2_SOLVER_MODEL", "")
+ SOLVER_MODEL_CX = env("HARNESS2_CODEX_MODEL", SOLVER_MODEL_OC.split("/", 1)[-1])
+ IMPROVER_MODEL = env("HARNESS2_IMPROVER_MODEL", SOLVER_MODEL_OC)
++# The improver channel: "opencode" (default), "claude_cli", or "codex". The codex channel runs
++# `codex exec` with HARNESS2_IMPROVER_CODEX_BIN and HARNESS2_IMPROVER_CODEX_HOME (its config.toml
++# names the provider) and takes a bare model id.
++IMPROVER_CHANNEL = env("HARNESS2_IMPROVER_CHANNEL", "opencode")
++IMPROVER_CODEX_BIN = env("HARNESS2_IMPROVER_CODEX_BIN", "codex")
++IMPROVER_CODEX_HOME = env("HARNESS2_IMPROVER_CODEX_HOME", "")
+ JUDGE_MODEL = env("HARNESS2_JUDGE_MODEL", "")
+ 
+ DEPENDENCY_PINS = {
+@@ -187,8 +193,8 @@ WB_BACKEND_KEY_ENV = "HARNESS2_WB_BACKEND_KEY"
+ WB_GATEWAY = bool(env(WB_BACKEND_URL_ENV))
+ WB_MODEL_CONNECTION = "local_proxy"
+ 
+-DEFAULT_PROPOSER_CHANNEL = "opencode"
+-PROPOSER_MODEL_BY_CHANNEL = {"opencode": IMPROVER_MODEL, "claude_cli": IMPROVER_MODEL}
++DEFAULT_PROPOSER_CHANNEL = IMPROVER_CHANNEL
++PROPOSER_MODEL_BY_CHANNEL = {"opencode": IMPROVER_MODEL, "claude_cli": IMPROVER_MODEL, "codex": IMPROVER_MODEL}
+ PHASE_WIDTH = 2
+ TRANSPORT_ATTEMPTS = 2
+ PROPOSER_CONCURRENCY = 2
+@@ -196,7 +202,7 @@ PROPOSER_CONCURRENCY = 2
+ 
+ def validate_models(*, judge: bool = False) -> None:
+     require("HARNESS2_SOLVER_MODEL", needed_by="executor rollouts")
+-    if "/" not in SOLVER_MODEL_OC or "/" not in IMPROVER_MODEL:
++    if "/" not in SOLVER_MODEL_OC or ("/" not in IMPROVER_MODEL and IMPROVER_CHANNEL == "opencode"):
+         raise ConfigError("Executor and improver models must use OpenCode's provider/model syntax")
+     if any(m.startswith("google-vertex") for m in (SOLVER_MODEL_OC, IMPROVER_MODEL)):
+         if not VERTEX_PROJECT:
+diff --git a/harness2/core/proposer.py b/harness2/core/proposer.py
+index 0652863..b7dc89b 100644
+--- a/harness2/core/proposer.py
++++ b/harness2/core/proposer.py
+@@ -14,7 +14,7 @@
+ 
+ """Improver sessions with file access in an isolated context workspace.
+ 
+-OpenCode reads output/answer.md or the final message; the Claude CLI reads the
++OpenCode and Codex read output/answer.md or the final message; the Claude CLI reads the
+ final message. Prompts use stdin, and empty replies raise an error.
+ """
+ 
+@@ -93,9 +93,12 @@ class Proposer:
+             raise ValueError("Set HARNESS2_IMPROVER_MODEL before starting model sessions")
+ 
+     def env(self) -> dict[str, str]:
+-        keep = () if self.spec.kind == "claude_cli" else config.provider_keys(self.spec.model)
++        keep = () if self.spec.kind != "opencode" else config.provider_keys(self.spec.model)
+         e = config.scrub_env(keep=keep)
+-        if self.spec.kind == "claude_cli":
++        if self.spec.kind == "codex":
++            if config.IMPROVER_CODEX_HOME:
++                e["CODEX_HOME"] = config.IMPROVER_CODEX_HOME
++        elif self.spec.kind == "claude_cli":
+             e.update(
+                 {
+                     "CLAUDE_CODE_USE_VERTEX": "1",
+@@ -150,9 +153,10 @@ class Proposer:
+                 if context_dir and Path(context_dir).is_dir():
+                     shutil.copytree(context_dir, tmp / "context", dirs_exist_ok=True)
+                 with _SEM if _SEM is not None else contextlib.nullcontext():
+-                    text, cost, err = (
+-                        self._claude_cli if self.spec.kind == "claude_cli" else self._opencode
+-                    )(tmp, mission, system, wall)
++                    run = {"claude_cli": self._claude_cli, "codex": self._codex}.get(
++                        self.spec.kind, self._opencode
++                    )
++                    text, cost, err = run(tmp, mission, system, wall)
+                 spent_usd += cost
+                 if not text.strip():
+                     last = err or "empty reply"
+@@ -303,6 +307,55 @@ class Proposer:
+         tail = _strip_oc_banner(p.stderr or "").strip()[-300:]
+         return "", cost, f"rc={p.returncode}: {err or tail or 'empty reply'}"
+ 
++    def _codex(self, cwd: Path, mission: str, system: str, wall: int) -> tuple[str, float, str]:
++        """One `codex exec` session in `cwd`, writable only there. Cost is left to the gateway."""
++        (cwd / "MISSION.md").write_text(
++            (f"{system}\n\n---\n\n" if system else "") + mission, encoding="utf-8"
++        )
++        out = cwd / "output"
++        out.mkdir(exist_ok=True)
++        last = cwd / ".codex-last-message.md"
++        prompt = (
++            "Read MISSION.md first. Do what it asks. Reply with the requested output as "
++            "your final message AND save it verbatim to output/answer.md."
++        )
++        cmd = [
++            config.IMPROVER_CODEX_BIN,
++            "exec",
++            "--skip-git-repo-check",
++            "--ephemeral",
++            "--sandbox",
++            "workspace-write",
++            "--cd",
++            str(cwd),
++            "--model",
++            self.spec.model,
++            "--json",
++            "--output-last-message",
++            str(last),
++        ]
++        if self.spec.effort:
++            cmd += ["-c", f'model_reasoning_effort="{self.spec.effort}"']
++        cmd.append("-")
++        p = subprocess.run(
++            cmd,
++            input=prompt,
++            cwd=cwd,
++            env=self.env(),
++            text=True,
++            stdout=subprocess.PIPE,
++            stderr=subprocess.PIPE,
++            timeout=wall,
++        )
++        err = _codex_error(p.stdout)
++        ans = out / "answer.md"
++        if ans.is_file() and ans.read_text(errors="replace").strip():
++            return ans.read_text(errors="replace"), 0.0, ""
++        if last.is_file() and last.read_text(errors="replace").strip():
++            return last.read_text(errors="replace"), 0.0, ""
++        tail = (p.stderr or "").strip()[-300:]
++        return "", 0.0, err or f"rc={p.returncode}: {tail or 'empty reply'}"
++
+     def _harvest(self, tmp: Path, sub: str, label: str, cache_key: str = "") -> Path | None:
+         """Copy `tmp/<sub>` somewhere durable before the session directory is removed."""
+         src = tmp / sub
+@@ -476,6 +529,26 @@ def _opencode_stdout(stdout: str) -> tuple[str, str]:
+     return "\n\n".join(texts), "; ".join(errors)[-300:]
+ 
+ 
++def _codex_error(stdout: str) -> str:
++    """The error text of a `codex exec --json` stream: `error` and `turn.failed` events."""
++    errors: list[str] = []
++    for line in (stdout or "").splitlines():
++        line = line.strip()
++        if not line.startswith("{"):
++            continue
++        try:
++            ev = json.loads(line)
++        except json.JSONDecodeError:
++            continue
++        if not isinstance(ev, dict):
++            continue
++        if ev.get("type") == "error":
++            errors.append(str(ev.get("message") or ""))
++        elif ev.get("type") == "turn.failed":
++            errors.append(str(_obj(ev, "error").get("message") or "turn failed"))
++    return "; ".join(e for e in errors if e)[-300:]
++
++
+ def _opencode_cost(stdout: str) -> float:
+     """Sum `part.cost` over the step_finish events of an `opencode run --format json` stream."""
+     total = 0.0
+diff --git a/harness2/core/spec.py b/harness2/core/spec.py
+index f30def5..bb4b762 100644
+--- a/harness2/core/spec.py
++++ b/harness2/core/spec.py
+@@ -30,7 +30,7 @@ from .tree import SurfaceSpec
+ 
+ ModelId = str
+ 
+-CHANNELS = ("claude_cli", "opencode")
++CHANNELS = ("claude_cli", "opencode", "codex")
+ 
+ 
+ @dataclass(frozen=True)
+@@ -78,6 +78,8 @@ def resolve_channel_model(
+             f"opencode channel needs a provider-prefixed model id "
+             f"in HARNESS2_IMPROVER_MODEL or HARNESS2_SOLVER_MODEL, got {model!r}"
+         )
++    if kind == "codex" and "/" in model:
++        raise ValueError(f"codex channel takes a bare model id, got {model!r}")
+     if kind == "claude_cli" and "/" in model:
+         raise ValueError(
+             f"claude_cli channel takes a bare Anthropic id "
