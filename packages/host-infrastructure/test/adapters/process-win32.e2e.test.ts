@@ -324,7 +324,7 @@ describe.skipIf(process.platform !== 'win32')('Windows configured job shells', (
           broker?.off('exit', onExit)
           broker?.off('close', onClose)
         }
-        const running = await run('Start-Sleep -Seconds 60', { timeoutMs: 20 })
+        const running = await run('Start-Sleep -Seconds 60', { timeoutMs: 20, timeoutToBackground: true })
         expect(running.isError).toBeUndefined()
         await jobs.kill(ctx, (running.details as { jobId: string }).jobId)
         const foreground = new AbortController()

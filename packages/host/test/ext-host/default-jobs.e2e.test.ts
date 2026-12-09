@@ -48,6 +48,7 @@ it.runIf(process.platform === 'win32')(
             "[IO.File]::WriteAllText([IO.Path]::Combine($directory, 'timeout.txt'), 'survived')",
           ].join('\n'),
           timeoutMs: 20,
+          timeoutToBackground: true,
         }),
         say('timeout'),
       ],
