@@ -328,6 +328,8 @@ export type ToolCallSummary = {
 export function summarizeLedger(rows: LedgerRow[]) {
   const main = rows.filter((r) => r.lane === null || r.lane === '' || r.lane === 'main')
   const texts: string[] = []
+  const textAt = new Map<number, string>()
+  let lastAssistantSeq: number | undefined
   const calls: ToolCallSummary[] = []
   const byId = new Map<string, ToolCallSummary>()
   let endReason = 'none'
@@ -336,7 +338,10 @@ export function summarizeLedger(rows: LedgerRow[]) {
     const d = isObj(row.data) ? row.data : {}
     if (row.type === 'assistant/message') {
       const text = textFromBlocks(d.content)
-      if (text.trim()) texts.push(text)
+      if (text.trim()) {
+        texts.push(text)
+        textAt.set(row.seq, text)
+      }
     } else if (row.type === 'tool/call') {
       const call: ToolCallSummary = { name: String(d.name ?? ''), args: d.args ?? {} }
       calls.push(call)
@@ -350,9 +355,14 @@ export function summarizeLedger(rows: LedgerRow[]) {
         call.resultChars = text.length
       }
     } else if (row.type === 'x/core/compaction-end') compactions += 1
-    else if (row.type === 'turn/end') endReason = String(d.reason ?? 'unknown')
+    else if (row.type === 'turn/end') {
+      endReason = String(d.reason ?? 'unknown')
+      if (typeof d.lastAssistantSeq === 'number') lastAssistantSeq = d.lastAssistantSeq
+    }
   }
-  return { answer: texts.at(-1) ?? '', texts, calls, endReason, compactions }
+  // The turn end names the reply; a compaction can write its summary as an assistant message after it.
+  const named = lastAssistantSeq === undefined ? undefined : textAt.get(lastAssistantSeq)
+  return { answer: named ?? texts.at(-1) ?? '', texts, calls, endReason, compactions }
 }
 
 /** Cost of the usage rows of a set of proxy ids, priced by the run config. */

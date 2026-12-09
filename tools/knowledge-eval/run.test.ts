@@ -129,6 +129,33 @@ describe('knowledge eval runner', () => {
     ])
   })
 
+  it('answers with the reply the turn end names, not a compaction summary written after it', () => {
+    const msg = (seq: number, text: string): LedgerRow => ({
+      seq,
+      ts: '',
+      type: 'assistant/message',
+      lane: 'main',
+      origin: null,
+      data: { content: [{ type: 'text', text }] },
+    })
+    const rows: LedgerRow[] = [
+      msg(5, 'Answer: Paris'),
+      { seq: 6, ts: '', type: 'x/core/compaction-end', lane: 'main', origin: null, data: {} },
+      msg(7, '## Goal\nsummary'),
+      {
+        seq: 8,
+        ts: '',
+        type: 'turn/end',
+        lane: 'main',
+        origin: null,
+        data: { reason: 'completed', lastAssistantSeq: 5 },
+      },
+    ]
+    const s = summarizeLedger(rows)
+    expect(s.answer).toBe('Answer: Paris')
+    expect(s.compactions).toBe(1)
+  })
+
   it('leaves infrastructure ends, timeouts and blocked turns unscored, and scores the rest', () => {
     const base = { endReason: 'completed', timedOut: false } as RunResult
     expect(unscoredReason(base)).toBeUndefined()
