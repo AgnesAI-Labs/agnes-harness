@@ -321,8 +321,7 @@ it('routes a GitHub request to a ticket whose worker pushes and opens a PR, repl
       POLL_MS,
     ).catch(diagnose)
     const workerId = `superagent:worker:${ticket.id}`
-    await until('the worker session', () => run!.calls.exists(workerId)).catch(diagnose)
-    // The worker commits in repo/, pushes its branch and opens a PR, then reports it ready with the PR.
+    // Observe the persisted report. Opening the live session would trigger history verification during the turn.
     const branch = `agent/${ticket.execution!.name}`
     await until(
       'the ready report',

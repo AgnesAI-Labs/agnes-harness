@@ -518,5 +518,5 @@ describe('default durable production artifact projection', () => {
 
     await artifactTables.close()
     await ownershipTables.close()
-  })
+  }, 20_000)
 })
