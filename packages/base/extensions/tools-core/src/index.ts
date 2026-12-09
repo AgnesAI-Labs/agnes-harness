@@ -10,7 +10,7 @@ import { memoryDeleteTool } from './tools/memory-delete.js'
 import { memoryRecallTool } from './tools/memory-recall.js'
 import { readTool } from './tools/read.js'
 import { createShellTool, shellTool } from './tools/shell.js'
-import { todoTool } from './tools/todo.js'
+import { todoTool, updatePlanTool } from './tools/todo.js'
 import { createWriteTool, writeTool } from './tools/write.js'
 
 // Keep this list in manifest registration order for the public schema snapshots.
@@ -20,6 +20,7 @@ export const TOOLS_CORE: readonly ToolDef[] = [
   editTool,
   shellTool,
   todoTool,
+  updatePlanTool,
   memoryRecallTool,
   memoryDeleteTool,
 ]
@@ -48,6 +49,7 @@ export function createToolsCoreExtension(
         createEditTool(record, lsp, logicalChanges),
         createShellTool(jobs, observationMs),
         todoTool,
+        updatePlanTool,
         memoryRecallTool,
         memoryDeleteTool,
       ]

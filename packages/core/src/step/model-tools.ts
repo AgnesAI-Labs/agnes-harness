@@ -75,9 +75,23 @@ export function toolsForModel(snapshot: RegistrySnapshot, computerUseAllowed: bo
  * entirely, so the model is neither offered them nor able to call them, and discovery cannot find
  * them. An attended turn keeps the snapshot as it is.
  */
-export function toolsForAttendance(snapshot: RegistrySnapshot, unattended: boolean): RegistrySnapshot {
+export function toolsForAttendance(
+  snapshot: RegistrySnapshot,
+  unattended: boolean,
+  clarification = false,
+): RegistrySnapshot {
   return unattended
-    ? narrowSnapshot(snapshot, (definition) => definition.meta.requiresUser !== true)
+    ? narrowSnapshot(snapshot, (definition) => {
+        if (definition.meta.requiresUser !== true) return true
+        const registered = snapshot.byName.get(definition.name)
+        return (
+          clarification &&
+          definition.name === 'ask_user_question' &&
+          registered?.source.trust === 'builtin' &&
+          registered.source.source === 'agnes/interaction' &&
+          registered.packageIdentity === '@agnes/base'
+        )
+      })
     : snapshot
 }
 

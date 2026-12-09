@@ -2,6 +2,31 @@
   "additionalProperties": false,
   "type": "object",
   "properties": {
+    "action": {
+      "anyOf": [
+        {
+          "const": "get",
+          "type": "string"
+        },
+        {
+          "const": "replace",
+          "type": "string"
+        },
+        {
+          "const": "revoke",
+          "type": "string"
+        }
+      ]
+    },
+    "goal": {
+      "minLength": 1,
+      "maxLength": 2048,
+      "type": "string"
+    },
+    "reason": {
+      "maxLength": 1024,
+      "type": "string"
+    },
     "items": {
       "minItems": 1,
       "type": "array",
@@ -36,8 +61,5 @@
         ]
       }
     }
-  },
-  "required": [
-    "items"
-  ]
+  }
 }

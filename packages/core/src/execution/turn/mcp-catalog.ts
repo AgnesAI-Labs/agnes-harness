@@ -25,6 +25,15 @@ function isMcpTool(tool: RegisteredTool): boolean {
   )
 }
 
+function isManagedBrowser(tool: RegisteredTool): boolean {
+  return (
+    tool.name === 'browser' &&
+    tool.packageIdentity === '@agnes/browser' &&
+    tool.source.pluginRowId === 'ext:browser/main' &&
+    tool.source.trust === 'trusted'
+  )
+}
+
 const sentNames = new WeakMap<object, Set<string>>()
 
 /** Remember only attested names that were actually offered to this session. */
@@ -47,9 +56,16 @@ export function missingToolMessage(s: SessionImpl, name: string): string {
     : `unknown tool ${name}`
 }
 
-// A frozen turn may only continue to use the same admitted MCP definition. Its connection
-// can change between model requests or while an authorization prompt is outstanding.
+// A frozen turn may only continue to use the same admitted MCP or managed browser definition.
+// Its connection or runtime registration can change between model requests or while an
+// authorization prompt is outstanding.
 export function currentCatalogTool(s: SessionImpl, definition: RegisteredTool): RegisteredTool | undefined {
+  if (isManagedBrowser(definition)) {
+    const current = s.currentTools().resolve(definition.name)
+    // Host creates a fresh, immutable source object on each registration; auto-deferral
+    // may copy the definition into a turn but preserves this registration identity.
+    return current?.source === definition.source ? current : undefined
+  }
   if (!isMcpTool(definition)) return definition
   const live = s.currentTools().resolve(definition.name)
   return live &&
@@ -75,7 +91,7 @@ export function visibleCatalog(
 }
 
 export function catalogDispatch(s: SessionImpl, def: RegisteredTool | undefined): RegisteredTool | undefined {
-  if (!def || !isMcpTool(def)) return def
+  if (!def || (!isMcpTool(def) && !isManagedBrowser(def))) return def
   return {
     ...def,
     execute: async (args, ctx) => {
@@ -84,7 +100,12 @@ export function catalogDispatch(s: SessionImpl, def: RegisteredTool | undefined)
       return {
         isError: true,
         content: [
-          { type: 'text', text: `MCP tool ${def.name} was retired or replaced; search the current catalog.` },
+          {
+            type: 'text',
+            text: isManagedBrowser(def)
+              ? 'The browser runtime is no longer available for this call.'
+              : `MCP tool ${def.name} was retired or replaced; search the current catalog.`,
+          },
         ],
       }
     },

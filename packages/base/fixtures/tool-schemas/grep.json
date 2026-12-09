@@ -20,6 +20,10 @@
     "literal": {
       "type": "boolean"
     },
+    "fixedStrings": {
+      "description": "Search for literal text (alias of literal).",
+      "type": "boolean"
+    },
     "context": {
       "minimum": 0,
       "description": "Lines shown before and after each match. Values above 10 are treated as 10.",

@@ -689,6 +689,9 @@ export function registerAcp(
     // then offers no tool that waits on a person. Per prompt, because the same session may be
     // resumed in the TUI or Web later and is attended again there.
     const unattended = pocket(params).unattended
+    const clarificationCallback = pocket(params).clarificationCallback
+    if (clarificationCallback !== undefined && (unattended !== true || clarificationCallback !== true))
+      throw rpcError('INVALID_PARAMS', { reason: 'invalid headless clarification capability' })
     if (unattended !== undefined && typeof unattended !== 'boolean')
       throw rpcError('INVALID_PARAMS', { reason: 'invalid unattended flag' })
     const { unattendedApproval, wrapUpOnMaxSteps, hardTimeLimit } = pocket(params)
@@ -745,6 +748,7 @@ export function registerAcp(
                   attrs: {
                     ...actor.attrs,
                     interaction: 'unattended',
+                    ...(clarificationCallback ? { clarificationCallback: 'available' } : {}),
                     ...(unattendedApproval === 'notify' || unattendedApproval === 'refuse'
                       ? { unattendedApproval }
                       : {}),

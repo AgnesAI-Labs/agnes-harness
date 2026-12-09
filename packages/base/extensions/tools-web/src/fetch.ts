@@ -53,9 +53,13 @@ export const webFetchTool = defineTool({
         truncation: { ...response.truncation, output: guarded.truncated },
       }
       return {
-        ...(nonSuccess ? { isError: true } : {}),
         content: [{ type: 'text', text: guarded.text }, ...(guarded.ref ? [refBlock(guarded.ref)] : [])],
-        ...withTruncation(undefined, guarded),
+        ...withTruncation(
+          nonSuccess
+            ? { statusCode: response.statusCode, url: response.url, kind: 'http_response' }
+            : undefined,
+          guarded,
+        ),
         details,
       }
     } catch (error) {
@@ -63,7 +67,11 @@ export const webFetchTool = defineTool({
       const code = error instanceof Error && 'code' in error ? String(error.code) : 'WEB_CONVERSION_FAILED'
       if (code === 'E_CAPABILITY_UNDECLARED') throw error
       const message =
-        error instanceof Error && code.startsWith('WEB_') ? error.message : 'Web retrieval failed'
+        code === 'WEB_BLOCKED_URL'
+          ? 'Public network policy refused this destination.'
+          : error instanceof Error && code.startsWith('WEB_')
+            ? error.message
+            : 'Web retrieval failed'
       return {
         isError: true,
         structured: { code },

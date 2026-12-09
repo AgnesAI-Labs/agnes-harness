@@ -1,10 +1,12 @@
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { fileURLToPath } from 'node:url'
 import { ScriptedProvider } from '@agnes/ai/testkit'
 import { noticeParams } from '@agnes/daemon-foundation/local/attached'
 import { LocalEndpoint } from '@agnes/daemon-foundation/local/endpoint'
 import type { JsonRpcMessage } from '@agnes/daemon-foundation/rpc'
 import { notify } from '@agnes/daemon-foundation/rpc'
+import { createClient, memoryJournal, runHeadless } from '@agnes/sdk'
 import { describe, expect, it, vi } from 'vitest'
 import { createLocalEndpoint } from '../src/local/index.js'
 import { Feed } from '../src/local/methods/acp.js'
@@ -388,6 +390,66 @@ describe('local endpoint: ACP round trip', () => {
     },
   )
 
+  it('delivers a headless clarification from tool call through the durable answer and model result', async () => {
+    const args = {
+      questions: [{ id: 'pick', question: 'Which release?', options: ['A', 'B'] }],
+      context: 'Choose a release',
+      timeoutMs: 3000,
+    }
+    const h = await openTestHost({
+      packageDirs: { '@agnes/base': fileURLToPath(new URL('../../base', import.meta.url)) },
+      presets: { standard: { name: 'standard', extends: 'base', tools: { core: ['ask_user_question'] } } },
+      script: [
+        [
+          {
+            type: 'toolcall_end',
+            call: { name: 'ask_user_question', toolUseId: 'q', ordinal: 0, args },
+            via: 'native',
+          },
+          { type: 'done', reason: 'toolUse' },
+        ],
+        say('Done'),
+      ],
+    })
+    const client = createClient({
+      transport: { kind: 'inproc', endpoint: h.endpoint() },
+      journal: memoryJournal(),
+    })
+    const events: { type: string; data: unknown }[] = []
+    try {
+      const outcome = await runHeadless(client, {
+        cwd: h.dataDir,
+        input: 'Ask before choosing',
+        onClarification(input) {
+          expect(input).toEqual({ questions: args.questions, context: args.context })
+          return { pick: 'B' }
+        },
+        write(record) {
+          if (record.type === 'event') events.push(record.event)
+        },
+      })
+      expect(outcome.reason).toBe('completed')
+      const trail = events.filter(
+        (row) => row.type === 'tool/call' || row.type === 'decision/state' || row.type === 'tool/result',
+      )
+      expect(trail).toMatchObject([
+        { type: 'tool/call', data: { name: 'ask_user_question' } },
+        { type: 'decision/state', data: { result: null } },
+        {
+          type: 'decision/state',
+          data: { result: { response: { option: 'answer', value: { pick: 'B' } } } },
+        },
+        {
+          type: 'tool/result',
+          data: { isError: false, content: [{ type: 'text', text: JSON.stringify({ pick: 'B' }) }] },
+        },
+      ])
+    } finally {
+      await client.close()
+      await h.close()
+    }
+  })
+
   it('records an unattended prompt on its message actor, leaves an ordinary prompt attended, and rejects a malformed flag', async () => {
     const h = await openTestHost({ script: [say('one'), say('two')] })
     const ep = h.endpoint({ clock: () => Date.now(), pollMs: 5 })
@@ -411,6 +473,9 @@ describe('local endpoint: ACP round trip', () => {
           ...(meta ? { _meta: { 'ai.agnes.harness': meta } } : {}),
         },
       })
+    expect(await prompt({ clarificationCallback: true }, 7)).toMatchObject({
+      error: { data: { reason: 'invalid headless clarification capability' } },
+    })
     expect(await prompt({ unattended: 'yes' }, 3)).toMatchObject({
       error: { data: { reason: 'invalid unattended flag' } },
     })
@@ -445,6 +510,17 @@ describe('local endpoint: ACP round trip', () => {
     expect(active?.body).toContain('safe read-only inspection')
     expect(cleared!.seq).toBeGreaterThan(prompts[1]!.seq)
     expect(cleared).toMatchObject({ marker: active?.marker, body: 'This context item no longer applies.' })
+    expect(
+      await prompt({ unattended: true, clarificationCallback: true, unattendedApproval: 'refuse' }, 8),
+    ).toMatchObject({ result: { stopReason: 'end_turn' } })
+    const callbacks = await h.host.kernel
+      .get(sessionId)!
+      .scan({ type: 'user/message', order: 'desc', limit: 8 })
+    expect(callbacks.find((row) => row.origin === 'principal')?.actor.attrs).toMatchObject({
+      interaction: 'unattended',
+      clarificationCallback: 'available',
+      unattendedApproval: 'refuse',
+    })
     await ep.close()
     await h.close()
   })

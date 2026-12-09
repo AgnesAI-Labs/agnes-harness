@@ -7,7 +7,12 @@ import { approvalRefusal } from '@agnes/core-effects/effects/approval-answer'
 import { type EffectHandle, type EffectOutcome, effectOutcome } from '@agnes/core-effects/effects/effect'
 import type { ExecuteAttempt } from '@agnes/core-effects/effects/execute-permits'
 import type { NestedToolLease } from '@agnes/core-effects/effects/scheduler'
-import { buildToolContext, type FsOps, type ToolContextDeps } from '@agnes/core-effects/effects/tool-context'
+import {
+  buildToolContext,
+  type FsOps,
+  fetchPorts,
+  type ToolContextDeps,
+} from '@agnes/core-effects/effects/tool-context'
 import type { HostDispatchObservation } from '@agnes/core-effects/effects/tool-dispatch'
 import { toLedgerContent } from '@agnes/core-effects/effects/tool-result'
 import { settlesWithin, withTimeout } from '@agnes/core-effects/effects/wrap'
@@ -50,6 +55,7 @@ import type { ChainStep, SessionImpl, StepOutcome } from '../../step/session.js'
 import { summarizeCall } from '../../step/summarize-call.js'
 import { toolFilterRule } from '../../step/tool-filter.js'
 import { dispatchable } from '../../step/tool-recovery.js'
+import { hasClarificationCallback } from '../../step/turn-restore.js'
 import { stepVerifyInput, toolVerifyInput } from '../../step/verify-input.js'
 import { deferredMarker } from './deferred-marker.js'
 import { catalogDispatch, searchCatalogAdmission, visibleCatalog } from './mcp-catalog.js'
@@ -57,6 +63,7 @@ import { toolMemoryPort } from './memory-approval.js'
 import { callFailureNotes, executedNotes, refusalNotes } from './nested-note.js'
 import { type NestedPark, parkOutcome } from './nested-parks.js'
 import { approvalContinuation } from './parked.js'
+import { planPorts } from './plan.js'
 import { channelResult, policyDenial, toolChannel } from './policy-denial.js'
 import { decideToolPolicy } from './policy-review.js'
 import { honouredPrefixes, prefixActivation, prefixCommand } from './prefix-approval.js'
@@ -1169,17 +1176,15 @@ export async function approveAndExecute(
             ...(memory && workspace ? { memory } : {}),
             ...(workspace ? { workspace } : {}),
             netFetch: s.d.netFetch,
-            ...(s.d.publicFetch ? { publicFetch: s.d.publicFetch } : {}),
+            ...fetchPorts(s.d.publicFetch, def),
+            ...(hasClarificationCallback(t) ? { clarificationCallback: true as const } : {}),
             log: s.d.logger,
             invoke: invokeNested,
             discloseTool: (name, signal) => discloseTool(s, name, signal),
             ...searchCatalogAdmission(s, call.name, def),
             toolAvailability: (name) => toolAvailability(s, name),
             listTools: () => visibleCatalog(s, t.snapshot, computerUseAllowed).defs.slice(),
-            appendPlan: (items) =>
-              s.d.log
-                .append([s.ev('plan.items', { items }, { register: 'plan.items' })])
-                .then((r) => r.firstSeq),
+            ...planPorts(s),
             requestCompaction: (i) => {
               t.compactionRequested = i ?? null
             },

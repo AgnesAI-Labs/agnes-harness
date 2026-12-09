@@ -51,6 +51,7 @@ const SUPPLIED: Record<string, string[]> = {
     'tool:edit',
     'tool:shell',
     'tool:todo',
+    'tool:update_plan',
     'tool:memory_recall',
     'tool:memory_delete',
     'hook:shutdown',

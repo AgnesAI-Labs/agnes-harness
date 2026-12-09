@@ -236,6 +236,7 @@ export type FsOps = {
 }
 
 export type ToolContextDeps = {
+  clarificationCallback?: true
   boundResources?: ReadonlyMap<string, string>
   lexicalPaths?: ReadonlyMap<string, string>
   decisions?: import('@agnes/extension-api').DecisionPort
@@ -284,7 +285,8 @@ export type ToolContextDeps = {
   admitMcpCatalog?(serverId: string, signal: AbortSignal): Promise<void>
   authorizeMcpCatalog?(serverId: string, name?: string): boolean
   watchMcpCatalog?(serverId: string, onWithdrawn: () => void): () => void
-  appendPlan(items: PlanItem[]): Promise<Seq>
+  appendPlan(items: PlanItem[], change?: import('@agnes/extension-api').PlanChange): Promise<Seq>
+  planHistory?: NonNullable<ToolContext['plan']['history']>
   requestCompaction(instructions?: string): void
   readImages?: ToolContext['session']['readImages']
   imageInputPolicy?: ToolContext['session']['imageInputPolicy']
@@ -294,6 +296,20 @@ export type ToolContextDeps = {
   registerArtifact?(ref: ArtifactRef): Promise<void>
   artifactJobEvent(job: ArtifactJob): Promise<void>
   lease: { remainingMs(): number }
+}
+
+/** Only Host-attested bundled web_fetch may move an anonymous retrieval to another HTTPS origin. */
+export function fetchPorts(
+  fetch: PublicFetch | undefined,
+  tool: { name: string; source: { source: string; trust: string }; packageIdentity?: string },
+): Pick<ToolContextDeps, 'publicFetch'> {
+  if (!fetch) return {}
+  const publicHttpsRedirects =
+    tool.name === 'web_fetch' &&
+    tool.source.source === 'agnes/tools-web' &&
+    tool.source.trust === 'builtin' &&
+    tool.packageIdentity === '@agnes/base'
+  return { publicFetch: (url, options) => fetch(url, { ...options, publicHttpsRedirects }) }
 }
 
 /**
@@ -371,6 +387,7 @@ export function buildToolContext(
     ...(d.approval ? { approval: structuredClone(d.approval) } : {}),
     session: {
       key: d.sessionKey,
+      ...(d.clarificationCallback ? { clarificationCallback: true as const } : {}),
       lane: d.lane,
       workspaceRoot: d.workspaceRoot,
       fullAccess: d.fullAccess === true,
@@ -444,7 +461,7 @@ export function buildToolContext(
               publicFetch(url, {
                 signal: call.signal,
                 timeoutMs: Math.min(call.timeoutMs, d.lease.remainingMs()),
-                ...options,
+                ...(options?.responseType === 'zip' ? { responseType: 'zip' } : {}),
               }),
           }
         : {}),
@@ -733,7 +750,10 @@ export function buildToolContext(
           }
         : {}),
     },
-    plan: { set: (items) => d.appendPlan(items as unknown as PlanItem[]) },
+    plan: {
+      set: (items, change) => d.appendPlan(items as unknown as PlanItem[], change),
+      ...(d.planHistory ? { history: d.planHistory } : {}),
+    },
     requestCompaction: (instructions) => d.requestCompaction(instructions),
     progress: (note) => d.progress(note),
     signal: call.signal,

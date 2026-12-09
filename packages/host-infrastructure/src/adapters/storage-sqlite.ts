@@ -403,6 +403,32 @@ function openSqliteStorage(
     if (own > 0) return own
     return parentOf(key)?.boundarySeq ?? 0
   }
+  function effectiveRegisterSeq(key: SessionKey, register: string, rk: string): number | null {
+    const own = q.registerSeq.get(key, register, keyBytes(rk)) as { seq: number } | undefined
+    if (own || register === 'op.state' || !parentOf(key)) return own?.seq ?? null
+    // A missing local cell can also mean a local deletion. Walk register events newest
+    // first through each fork point; never consult the parent's current materialized row.
+    const rows = preparedStatement(
+      db,
+      'SELECT * FROM events WHERE session_key = ? AND register = ? AND seq <= ? ORDER BY seq DESC',
+    )
+    const seen = new Set<string>()
+    let upper = Number.MAX_SAFE_INTEGER
+    for (;;) {
+      if (seen.has(key) || seen.size >= 64)
+        throw new CoreError('E_LEDGER_INTEGRITY', 'invalid session ancestry')
+      seen.add(key)
+      for (const raw of rows.iterate(key, register, upper)) {
+        const event = rowToEvent(raw as unknown as Row)
+        if (registerKey(event) === rk) return isTombstone(register, event.data) ? null : event.seq
+      }
+      const parent = parentOf(key)
+      if (!parent) return null
+      key = parent.key
+      upper = Math.min(upper, parent.boundarySeq)
+    }
+  }
+
   /** Up to `take` matching rows, the parent prefix included; the caller decides what `take` means. */
   function scanRows(
     key: SessionKey,
@@ -535,12 +561,7 @@ function openSqliteStorage(
       return tx(() => {
         leases.hold(key, c.expectedWriterRunId, c.claim, lastSeq)
         if (c.expectedRegisterSeq) {
-          const cur =
-            (
-              q.registerSeq.get(key, c.expectedRegisterSeq.register, keyBytes(c.expectedRegisterSeq.key)) as
-                | { seq: number }
-                | undefined
-            )?.seq ?? null
+          const cur = effectiveRegisterSeq(key, c.expectedRegisterSeq.register, c.expectedRegisterSeq.key)
           if (cur !== c.expectedRegisterSeq.seq)
             throw new CoreError('E_CAS', 'register seq mismatch', {
               register: c.expectedRegisterSeq.register,

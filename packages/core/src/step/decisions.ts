@@ -77,6 +77,29 @@ export interface DecisionAnswerContext {
   readonly category: 'human'
   authorize(snapshot: DecisionSnapshot): void | Promise<void>
 }
+function clarificationWindow(
+  spec: DecisionSpec,
+  source: Pick<DecisionSource, 'owner' | 'sourcePackage'>,
+): number | undefined {
+  if (
+    source.owner !== 'agnes/interaction' ||
+    source.sourcePackage !== '@agnes/base' ||
+    spec.purpose !== 'interaction.clarify'
+  )
+    return undefined
+  const subject = spec.subject
+  const ms = subject && typeof subject === 'object' && !Array.isArray(subject) ? subject.timeoutMs : undefined
+  return typeof ms === 'number' && Number.isInteger(ms) && ms > 0 && ms <= 60000 ? ms : 60000
+}
+
+function decisionDeadline(value: DecisionSnapshot): number {
+  const request = value.request
+  const ttl = request.expiresAt === null ? Infinity : Date.parse(request.expiresAt)
+  const window = clarificationWindow(request.spec, request)
+  // Old clarification rows stored the generic approval TTL. Preserve their original question deadline.
+  return window === undefined ? ttl : Math.min(ttl, Date.parse(request.createdAt) + window)
+}
+
 function fail(message: string): never {
   throw new CoreError('E_RELATION', `DECISION_${message}`, {
     reason: message.toLowerCase().replaceAll('_', '-'),
@@ -306,7 +329,7 @@ export class DecisionCommands {
     })
   }
   private due(value: DecisionSnapshot): boolean {
-    return value.request.expiresAt !== null && this.s.clock() >= Date.parse(value.request.expiresAt)
+    return this.s.clock() >= decisionDeadline(value)
   }
   private async expire(value: DecisionSnapshot, source?: DecisionSource): Promise<DecisionSnapshot> {
     if (
@@ -331,7 +354,9 @@ export class DecisionCommands {
       !this.due(value) ||
       value.consumption ||
       value.invalidation ||
-      (value.result && value.result.reason !== 'answered')
+      (value.result &&
+        (value.result.reason !== 'answered' ||
+          clarificationWindow(value.request.spec, value.request) !== undefined))
     )
       return value
     const at = new Date(this.s.clock()).toISOString()
@@ -409,7 +434,9 @@ export class DecisionCommands {
           requestedBy: detached(this.s.actor),
           lane: this.s.lane,
           createdAt: new Date(now).toISOString(),
-          expiresAt: new Date(now + this.s.ttlMs).toISOString(),
+          expiresAt: new Date(
+            now + Math.min(this.s.ttlMs, clarificationWindow(spec, source) ?? Infinity),
+          ).toISOString(),
         },
         result: null,
         answerCommand: null,
@@ -783,11 +810,9 @@ export class DecisionCommands {
           throw new CoreError('E_UNSUPPORTED', ROLE_APPROVAL_REFUSAL)
         if (value.result || value.invalidation) return { status: 'resolved', snapshot: value }
         if (ended) return { status: 'pending', handle: detached(handle), waitEndedBy: 'detached' }
-        if (value.request.expiresAt !== null)
-          timer = this.timers.setTimeout(
-            notify,
-            Math.min(2147483647, Math.max(0, Date.parse(value.request.expiresAt) - this.s.clock())),
-          )
+        const deadline = decisionDeadline(value)
+        if (Number.isFinite(deadline))
+          timer = this.timers.setTimeout(notify, Math.min(2147483647, Math.max(0, deadline - this.s.clock())))
         await changed
         if (timer !== undefined) {
           this.timers.clearTimeout(timer)

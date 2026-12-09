@@ -62,6 +62,7 @@ describe('tools-core manifest', () => {
       'edit',
       'shell',
       'todo',
+      'update_plan',
       'memory_recall',
       'memory_delete',
     ])

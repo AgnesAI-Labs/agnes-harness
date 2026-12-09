@@ -2834,3 +2834,66 @@ it.each(['primary', 'custom'])(
     expect(context[0]).toBeLessThan(16384)
   },
 )
+
+it('restores only the bundled question tool for an unattended clarification callback', async () => {
+  const registry = new ToolRegistry()
+  const read = readTool() as ToolDef
+  registry.add(
+    { ...read, name: 'ask_user_question', meta: { ...read.meta, requiresUser: true } },
+    { source: 'agnes/interaction', trust: 'builtin', packageIdentity: '@agnes/base' },
+  )
+  registry.add(
+    { ...read, name: 'ui_render', meta: { ...read.meta, requiresUser: true } },
+    { source: 'other', trust: 'builtin' },
+  )
+  const provider = fakeProvider([textTurn('done')])
+  const { session } = await openSession({ provider, registry })
+  await session.enqueue('next-turn', {
+    content: [{ type: 'text', text: 'Choose' }],
+    actor: { ...actor, attrs: { interaction: 'unattended', clarificationCallback: 'available' } },
+  })
+  await session.acceptInput()
+  await session.rehydrateTurn(session.op() as never)
+  expect(session.turn?.snapshot.byName.has('ask_user_question')).toBe(true)
+  expect(session.turn?.snapshot.byName.has('ui_render')).toBe(false)
+})
+
+it('withdraws the admitted browser before a queued call and the next request', async () => {
+  const registry = new ToolRegistry()
+  const browser = { ...(readTool() as ToolDef), name: 'browser' }
+  const owner = {
+    source: 'plugin/browser-test',
+    trust: 'trusted' as const,
+    pluginRowId: 'ext:browser/main',
+    packageIdentity: '@agnes/browser',
+  }
+  let launches = 0
+  const remove = registry.add(
+    {
+      ...browser,
+      execute: async () => {
+        launches++
+        remove()
+        registry.add(
+          {
+            ...browser,
+            execute: async () => {
+              launches++
+              return { content: [] }
+            },
+          },
+          owner,
+        )
+        return { isError: true, content: [{ type: 'text', text: 'Launch failed' }] }
+      },
+    },
+    owner,
+  )
+  const first = toolTurn('browser', { path: 'one' })
+  first.splice(2, 0, ...toolTurn('browser', { path: 'two' }, 1).filter((e) => e.type === 'toolcall_end'))
+  const { session, provider } = await primed([first, textTurn('done')], registry)
+  await session.run({ until: 'turn-end', signal: new AbortController().signal })
+  expect(launches).toBe(1)
+  expect(provider.requests[0]?.tools.some((t) => t.name === 'browser')).toBe(true)
+  expect(provider.requests[1]?.tools.some((t) => t.name === 'browser')).toBe(false)
+})

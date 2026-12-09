@@ -193,7 +193,7 @@ export interface PublicFetchResult {
 }
 export type PublicFetch = (
   url: string,
-  options: { signal: AbortSignal; timeoutMs: number; responseType?: 'zip' },
+  options: { signal: AbortSignal; timeoutMs: number; responseType?: 'zip'; publicHttpsRedirects?: boolean },
 ) => Promise<PublicFetchResult>
 // Four states, matching the plan register the kernel keeps. A tool whose own surface exposes
 // fewer states maps onto these in its implementation.
@@ -203,6 +203,14 @@ export type PlanItem = {
   status: 'todo' | 'doing' | 'done' | 'blocked'
   check?: string
 }
+export type PlanRevision = {
+  items?: PlanItem[]
+  version: Seq
+  goal: string
+  status: 'active' | 'replaced' | 'revoked'
+  reason?: string
+}
+export type PlanChange = { goal?: string; reason?: string; revoked?: boolean }
 /** The parent ledger address and model call that dispatched this child. */
 export type ChildStatus = {
   childKey: string
@@ -315,6 +323,7 @@ export interface ToolContext {
   readonly skillInstall?: import('./skill-install.js').SkillInstallPort
   readonly projections: ProjectionReader
   readonly session: SessionRef & {
+    readonly clarificationCallback?: true
     readonly toolUseId: string
     readonly depth: number
     readonly generationDepth: number
@@ -541,7 +550,10 @@ export interface ToolContext {
     sendMessage?(childKey: string, text: string, signal?: AbortSignal): Promise<{ messageId: string }>
     interrupt?(childKey: string): Promise<{ accepted: boolean }>
   }
-  readonly plan: { set(items: PlanItem[]): Promise<Seq> }
+  readonly plan: {
+    set(items: PlanItem[], change?: PlanChange): Promise<Seq>
+    history?(includeActiveItems?: boolean): Promise<PlanRevision[]>
+  }
   requestCompaction(instructions?: string): void
   progress(note: string): void
   readonly signal: AbortSignal

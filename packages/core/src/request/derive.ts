@@ -94,9 +94,9 @@ export type DeriveInput = {
    * Trusted Core notes for this request only, such as a timed turn's measured time: sent after every
    * message that is written with the request and never written themselves, so a figure that changes
    * at each request never accumulates in history. The request counts them in `requestOnlyMessages`.
-   * Each is framed as harness context (`REQUEST_NOTE_OPEN`), not as something the user said.
+   * Each label is framed as harness context. Optional data travels in its own untrusted envelope.
    */
-  requestNotes?: ReadonlyArray<{ prefix: string; text: string }>
+  requestNotes?: ReadonlyArray<{ prefix: string; text: string; data?: string }>
   /**
    * A loop's note for this request: the last message, after Core's notes, scrubbed and never
    * enveloped. When `commit` is set it is also returned among `notes`, to be written with the request,
@@ -895,6 +895,9 @@ export function deriveRequest(input: DeriveInput): DeriveOutput {
             type: 'text',
             text: sanitize(`${REQUEST_NOTE_OPEN}${note.prefix}${note.text}${REQUEST_NOTE_CLOSE}`),
           },
+          ...(note.data === undefined
+            ? []
+            : [{ type: 'text' as const, text: wrapNoteData(input.nonce, note.data, 1) }]),
         ],
       })
   if (tail) requestOnly.push(tail)

@@ -8,6 +8,7 @@ import { MAX_ARTIFACT_READ_BYTES } from '../../../tools-core/src/tools/read.js'
 import { FindParams, GREP_MAX_CONTEXT, GrepParams } from '../../../tools-core/src/tools/schemas.js'
 import { findTool as fallbackFind } from './find.js'
 import { grepTool as artifactGrep } from './grep.js'
+import { withGrepMode } from './grep-mode.js'
 import { type FoundPath, type Row, referencedResult } from './references.js'
 import { ripgrepPath } from './rg-path.js'
 import {
@@ -240,7 +241,7 @@ export const ripgrepGrepTool = defineTool({
     'Search file contents with bundled ripgrep regular expressions (literal for exact text). Returns path:line:text and optional context. Does not follow symlinks or search denied/build/dependency paths. Results beyond limit spill to an artifact readable with read; artifact paths may also be searched.',
   parameters: GrepParams,
   meta: GREP_META,
-  async execute(args, ctx) {
+  execute: withGrepMode(async (args, ctx) => {
     if (declaredReference(args.path, ['artifact'])) return artifactGrep.execute(args, ctx)
     const root = await searchRoot(ctx, args.path)
     const denied = searchPathError(ctx, 'grep', root)
@@ -279,6 +280,17 @@ export const ripgrepGrepTool = defineTool({
           timeoutMs: left,
         })
         if (r.timedOut) stoppedAt = i
+        else if (
+          r.code === 2 &&
+          !r.truncated &&
+          !r.stdout &&
+          /^(?:rg: )?regex parse error:\r?\n/u.test(r.stderr)
+        )
+          return toolFailure(
+            ctx,
+            'FS_INVALID_PATTERN',
+            `grep pattern ${cutHead(scrubFeedback(JSON.stringify(args.pattern)), 160)} is not a valid regular expression; correct it or use literal=true.`,
+          )
         else if ((r.code > 1 || r.code < 0) && !r.stdout)
           throw new Error(r.stderr || 'bundled ripgrep failed')
         if (!r.timedOut && (r.code > 1 || r.code < 0)) failedSearch = true
@@ -348,13 +360,7 @@ export const ripgrepGrepTool = defineTool({
       return failed ? { ...response, isError: true, details: { code: 'FS_SEARCH_UNREADABLE' } } : response
     } catch (e) {
       if (unavailable(e)) return artifactGrep.execute(args, ctx)
-      if (e instanceof Error && e.message.includes('regex parse error'))
-        return toolFailure(
-          ctx,
-          'FS_INVALID_PATTERN',
-          `grep pattern ${cutHead(scrubFeedback(JSON.stringify(args.pattern)), 160)} is not a valid regular expression; correct it or use literal=true.`,
-        )
       return fsFailure(ctx, 'grep (check pattern or use literal=true)', args.path ?? ctx.cwd, e)
     }
-  },
+  }),
 })

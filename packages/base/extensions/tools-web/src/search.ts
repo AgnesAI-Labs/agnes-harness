@@ -80,6 +80,10 @@ const SEARCH_FAILURES = new Map<string, string>([
   ['SEARCH_AUTH_FAILED', 'WEB_SEARCH_AUTH_FAILED: the search service rejected its saved API key.'],
   ['SEARCH_ACCESS_DENIED', 'WEB_SEARCH_ACCESS_DENIED: the search service denied access.'],
   ['SEARCH_PAYMENT_REQUIRED', 'WEB_SEARCH_PAYMENT_REQUIRED: the search service requires payment or credits.'],
+  [
+    'SEARCH_OFFLINE',
+    'WEB_SEARCH_OFFLINE: no external network interface is available for the configured search service.',
+  ],
   ['SEARCH_NETWORK_FAILED', 'WEB_SEARCH_NETWORK_FAILED: the host could not connect to the search service.'],
 ])
 

@@ -104,6 +104,54 @@ describe('surface questions', () => {
   })
 })
 
+it('records a callback question before waiting and returns only its schema-checked answer', async () => {
+  let tool!: ToolDef
+  extensionFactoryOf(interaction)({
+    registerProjection: () => () => {},
+    registerTool: (definition: ToolDef) => {
+      tool = definition
+      return () => {}
+    },
+    events: { append: async () => 1 },
+  } as unknown as ExtensionAPI)
+  const ctx = fakeToolContext()
+  const order: string[] = []
+  const questionId = { id: 'd', sessionId: 's' }
+  const result = await tool.execute(
+    { questions, context: 'release scope' },
+    {
+      ...ctx,
+      session: { ...ctx.session, clarificationCallback: true },
+      decisions: {
+        ...ctx.decisions,
+        request: async (spec) => {
+          expect(spec.subject).toEqual({ questions, context: 'release scope', timeoutMs: 60000 })
+          expect(new Ajv2020({ strict: false }).compile(spec.responseSchema!)({ single: 'invalid' })).toBe(
+            false,
+          )
+          order.push('request')
+          return questionId
+        },
+        wait: async (handle) => {
+          expect(handle).toEqual(questionId)
+          order.push('answer')
+          return {
+            status: 'resolved',
+            snapshot: {
+              result: {
+                reason: 'answered',
+                response: { option: 'answer', value: { single: 'A', multi: ['B'], text: 'Release A' } },
+              },
+            },
+          } as never
+        },
+      },
+    },
+  )
+  expect(order).toEqual(['request', 'answer'])
+  expect(result.details).toMatchObject({ questionId: 'd', answers: { single: 'A', text: 'Release A' } })
+})
+
 it.each(['absent', 'refuses', 'official', 'crash-retry'] as const)(
   'persists a question before optional %s rendering and degrades without error',
   async (provider) => {

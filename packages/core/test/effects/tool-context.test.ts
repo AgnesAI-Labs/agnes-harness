@@ -4,12 +4,16 @@ import {
   buildToolContext,
   type ChildHandle,
   type ChildrenFactory,
+  fetchPorts,
 } from '@agnes/core-effects/effects/tool-context'
 import { dispatchTool } from '@agnes/core-effects/effects/tool-dispatch'
 import { SeamRuntime } from '@agnes/core-effects/effects/wrap'
 import type { PublicFetch } from '@agnes/extension-api'
 import { describe, expect, it, vi } from 'vitest'
+import { planPorts } from '../../src/execution/turn/plan.js'
+import { fakeProvider } from '../helpers/fake-provider.js'
 import { fakeSeams } from '../helpers/fake-seams.js'
+import { actor, openSession } from '../helpers/open-session.js'
 
 function setup(
   seams = fakeSeams(),
@@ -129,6 +133,25 @@ describe('ToolContext subagent options', () => {
     const { context } = setup(fakeSeams(), fetch)
     await context.net.fetchPublic?.('https://example.com')
     expect(fetch).toHaveBeenCalledWith('https://example.com', { signal: context.signal, timeoutMs: 1000 })
+    const tool = {
+      name: 'web_fetch',
+      source: { source: 'agnes/tools-web', trust: 'builtin' },
+      packageIdentity: '@agnes/base',
+    }
+    for (const [definition, granted] of [
+      [tool, true],
+      [{ ...tool, packageIdentity: 'external' }, false],
+      [{ ...tool, name: 'other' }, false],
+    ] as const) {
+      const port = fetchPorts(fetch, definition).publicFetch
+      const bound = setup(fakeSeams(), port).context
+      await bound.net.fetchPublic?.('https://example.com', { publicHttpsRedirects: true } as never)
+      expect(fetch).toHaveBeenLastCalledWith('https://example.com', {
+        signal: bound.signal,
+        timeoutMs: 1000,
+        publicHttpsRedirects: granted,
+      })
+    }
     expect(setup().context.net.fetchPublic).toBeUndefined()
   })
   it.each(['parent', 'caller', 'default'] as const)(
@@ -660,4 +683,23 @@ it('returns an artifact only after its session registration commits and refuses 
   )
   await expect(delayed.context.artifacts.put(new Uint8Array([1, 2, 3]))).rejects.toThrow()
   expect(rows).toEqual([ref])
+})
+
+it('reads legacy plans and orders replacements and revocations using durable revisions', async () => {
+  const { session } = await openSession({ provider: fakeProvider([]) })
+  await session.enqueue('next-turn', { content: [{ type: 'text', text: 'plan' }], actor })
+  await session.acceptInput()
+  const p = planPorts(session)
+  const initial = [{ id: 'x', text: 'Draft report', status: 'doing' as const }]
+  const first = await p.appendPlan(initial)
+  const change = { goal: 'Released modules', reason: 'Scope narrowed' }
+  const next = await p.appendPlan(initial, change)
+  expect(await p.appendPlan(initial, change)).toBe(next)
+  expect((await p.planHistory!(true)).at(-1)).toMatchObject({ items: initial, goal: 'Released modules' })
+  const last = await p.appendPlan([], { revoked: true, reason: 'Report withdrawn' })
+  expect(await planPorts(session).planHistory!()).toEqual([
+    { version: first, goal: 'Draft report', status: 'replaced' },
+    { version: next, goal: 'Released modules', reason: 'Scope narrowed', status: 'replaced' },
+    { version: last, goal: 'Released modules', reason: 'Report withdrawn', status: 'revoked' },
+  ])
 })
