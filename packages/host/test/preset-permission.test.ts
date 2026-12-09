@@ -73,6 +73,8 @@ describe('permission overlays preserve real recipe documents', () => {
       expect(environment).toBeGreaterThanOrEqual(0)
       model.prompt_sections.splice(environment + 1, 0, 'tools-available')
       const core = (want.tools as { core: string[] }).core
+      const todo = core.indexOf('todo')
+      if (todo >= 0) core.splice(todo + 1, 0, 'update_plan')
       const ask = core.indexOf('ask_user_question')
       if (ask >= 0) core.splice(ask + 1, 0, 'ui_guide')
       // Recipes that offer `present` now offer the media generation tools right after it.
