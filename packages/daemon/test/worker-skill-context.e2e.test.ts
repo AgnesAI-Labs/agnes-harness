@@ -33,9 +33,8 @@ const roots: string[] = []
 // shell says each call runs in a fresh shell (#728); present names ask_user_question and ui_render
 // only for when they are offered (#729).
 // present now exposes the optional ZIP bundle argument and accepts up to 64 file entries.
-// Includes Wave 1+2 schema updates: edit aliases/anchored guidance (#824), persistent shell default
-// (#815), grep fixedStrings (#827), and update_plan (#827).
-const EXPECTED_SKILL_TOOL_SCHEMA_HASH = '1e44150e0436ff4fe2365e14e386defc749983bf853ab75ff0b576bd8a8fe19a'
+// Includes #827 schema updates: grep fixedStrings and update_plan.
+const EXPECTED_SKILL_TOOL_SCHEMA_HASH = 'f2b06b9e4690273785547ce63519a3e4095e898746679a549f9ef40f9446ce68'
 const expectedToolNames = [
   'ask_user_question',
   'compact',
