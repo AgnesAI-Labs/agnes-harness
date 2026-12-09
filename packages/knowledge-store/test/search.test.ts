@@ -229,6 +229,12 @@ describe('cite markers', () => {
       expect(parseCite(cite.slice(1, -1))).toEqual(parts)
     }
     expect(formatCite({ uri: 'guest-wifi', seq: 2 })).toBe('[kb:guest-wifi@v2]')
+    expect(parseCite('[kb:guest-wifi@v2#L11]')).toEqual({
+      uri: 'guest-wifi',
+      seq: 2,
+      lineStart: 11,
+      lineEnd: 11,
+    })
     for (const bad of ['[kb:x]', 'x@v0', '[kb:x@v1#L3-2]', '[x@v1]', '[kb:x@v1', 'x@vone'])
       expect(parseCite(bad), bad).toBeUndefined()
   })
