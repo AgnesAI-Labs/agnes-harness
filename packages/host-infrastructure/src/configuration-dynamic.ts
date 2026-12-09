@@ -44,11 +44,13 @@ function discoveredModels(
         ? record.input.filter((type) => (offered ? offered.includes(type) : exactEndpoint || type === 'text'))
         : (offered ?? defaults?.input ?? ['text' as const])
     const contextWindow = Math.min(
+      pref?.limitsUserOverride ? (pref.contextWindow ?? Infinity) : Infinity,
       record?.contextWindow ?? Infinity,
       own(listing.contextWindows, id) ?? record?.contextWindow ?? defaults?.contextWindow ?? 128_000,
     )
     const maxTokens = Math.min(
       contextWindow,
+      pref?.limitsUserOverride ? (pref.maxTokens ?? Infinity) : Infinity,
       record?.maxTokens ?? Infinity,
       own(listing.maxTokens, id) ?? record?.maxTokens ?? defaults?.maxTokens ?? 8192,
     )
@@ -57,6 +59,10 @@ function discoveredModels(
       ...(pref?.mediaCapabilities ? { mediaCapabilities: [...pref.mediaCapabilities] } : {}),
       ...(pref?.mediaWire ? { mediaWire: pref.mediaWire } : {}),
       ...(override ? { inputUserOverride: true } : {}),
+      ...(pref?.limitsUserOverride ||
+      (contextWindow === 128_000 && maxTokens === 8192 && own(listing.maxTokens, id) !== undefined)
+        ? { limitsUserOverride: true }
+        : {}),
       input: [...(input ?? ['text'])],
       contextWindow,
       maxTokens,

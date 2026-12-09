@@ -77,6 +77,14 @@ const declared = (id: string, knownModel: KnownModels): ConfigModel => {
   }
 }
 
+/** Older declared accounts materialized both fallback limits even when neither was set. */
+export function upgradeLegacyLimits(model: ConfigModel, knownModel: KnownModels): ConfigModel {
+  if (model.limitsUserOverride || model.contextWindow !== CONTEXT_WINDOW || model.maxTokens !== MAX_TOKENS)
+    return model
+  const known = knownModel(model.id)
+  return known ? { ...model, contextWindow: known.contextWindow, maxTokens: known.maxTokens } : model
+}
+
 /** The registry's stand-in address is not an address: an account has to give one. */
 function requireAddress(entry: CompatibleEntry, baseUrl: string): void {
   if (baseUrl.replace(/\/$/, '') === entry.baseUrl.replace(/\/$/, ''))
@@ -120,7 +128,14 @@ function compatibleModels(
       throw new ConfigurationError('CONFIG_INVALID_INPUT')
     if (!chatModelAllowed(model.id)) throw new ConfigurationError('CONFIG_CHAT_MODEL_REQUIRED')
     const legacy = model.input && Object.keys(model).every((k) => ['id', 'name', 'input'].includes(k))
-    return { ...declared(model.id, knownModel), ...model, ...(legacy ? { inputUserOverride: true } : {}) }
+    const declaredModel = { ...declared(model.id, knownModel), ...model }
+    if (
+      model.maxTokens !== undefined &&
+      declaredModel.contextWindow === CONTEXT_WINDOW &&
+      declaredModel.maxTokens === MAX_TOKENS
+    )
+      declaredModel.limitsUserOverride = true
+    return { ...declaredModel, ...(legacy ? { inputUserOverride: true } : {}) }
   })
   if (new Set(models.map((model) => model.id)).size !== models.length)
     throw new ConfigurationError('CONFIG_INVALID_INPUT')
@@ -174,11 +189,20 @@ async function testCompatibleAccount(
         ? savedModel.input
         : (inputs.get(id) ?? catalog.get(id)?.input ?? deps.knownModel(id)?.input)
       const { input: _oldInput, ...base } = savedModel ?? declared(id, deps.knownModel)
+      const ceiling = base.limitsUserOverride ? base : undefined
       return revalidateDefaults(
         {
           ...structuredClone(base),
-          ...(contextWindow === undefined ? {} : { contextWindow }),
-          ...(maxTokens === undefined ? {} : { maxTokens }),
+          ...(contextWindow === undefined
+            ? {}
+            : {
+                contextWindow: Math.min(contextWindow, ceiling?.contextWindow ?? Infinity),
+              }),
+          ...(maxTokens === undefined
+            ? {}
+            : {
+                maxTokens: Math.min(maxTokens, ceiling?.maxTokens ?? Infinity),
+              }),
           ...(input === undefined ? {} : { input: [...input] }),
         },
         base.defaultSettings,

@@ -547,6 +547,10 @@ function decodeState(value: unknown, profile: string): StoredConfiguration | und
           ? 'oauth'
           : 'api-key'
     const entry = providerFor(decoded.provider.id, authType)
+    if (compatible.isCompatibleEntry(entry) || dynamicChat(entry, authType))
+      decoded.provider.models = decoded.provider.models.map((model) =>
+        compatible.upgradeLegacyLimits(model, knownModel),
+      )
     const route = row.route
     if (typeof route !== 'string') return undefined
     if (

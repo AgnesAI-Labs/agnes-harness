@@ -541,6 +541,59 @@ it('uses endpoint context limits over saved fallbacks and preserves them in runt
   expect((await reopened.profileInput()).provider?.routes?.[0]?.models?.[0]?.contextWindow).toBe(1048576)
 })
 
+it.each(['legacy', 'fresh', 'explicit'] as const)(
+  'sends the reopened %s model budget on the wire',
+  async (kind) => {
+    const id = 'glm-5.3'
+    const root = await home()
+    const server = await fixture(id)
+    const service = createConfigurationService({ home: root, profile: 'local-dev' })
+    await service.save({
+      providerId: 'openai-compatible',
+      baseUrl: server.baseUrl,
+      accountId: 'relay',
+      model: id,
+      models: [{ id, name: id, ...(kind === 'explicit' ? { contextWindow: 128000, maxTokens: 8192 } : {}) }],
+    })
+    if (kind === 'legacy') {
+      const file = join(root, 'profiles', 'local-dev', 'configuration.json')
+      const old = JSON.parse(await readFile(file, 'utf8'))
+      old.accounts[0].models = [{ id, name: id, contextWindow: 128000, maxTokens: 8192 }]
+      await writeFile(file, JSON.stringify(old))
+    }
+    const reopened = createConfigurationService({ home: root, profile: 'local-dev' })
+    const route = (await reopened.profileInput()).provider!.routes![0]!
+    const expected = kind === 'explicit' ? 8192 : 131072
+    expect(route.models![0]!.maxTokens).toBe(expected)
+    let sent: number | undefined
+    const endpoint = createServer(async (req, res) => {
+      const chunks: Buffer[] = []
+      for await (const chunk of req) chunks.push(Buffer.from(chunk))
+      sent = JSON.parse(Buffer.concat(chunks).toString()).max_tokens
+      res.writeHead(200, { 'content-type': 'text/event-stream' })
+      res.end(
+        'data: {"choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+      )
+    })
+    servers.push(endpoint)
+    await new Promise<void>((resolve) => endpoint.listen(0, '127.0.0.1', resolve))
+    const port = (endpoint.address() as { port: number }).port
+    const adapter = new PiAdapter({
+      manualRoutes: [{ ...route, models: route.models!, baseUrl: `http://127.0.0.1:${port}/v1` }],
+      maxRetries: 0,
+    })
+    adapter.bindCredential(route.route, 'synthetic-test-key')
+    for await (const event of adapter.stream(route.route, fakeRequest({ route: route.route, model: id }), {
+      signal: new AbortController().signal,
+      toolNames: [],
+      sessionKey: 'budget',
+      timeoutMs: { firstToken: 5000, total: 10000 },
+    }))
+      expect(event.type).not.toBe('error')
+    expect(sent).toBe(expected)
+  },
+)
+
 it('probed output limit overrides the saved value, like the context window', async () => {
   const server = await fixture([
     { id: 'probed', max_input_tokens: 1000000, max_output_tokens: 256000 },
