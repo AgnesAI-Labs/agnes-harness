@@ -54,3 +54,48 @@ it.each(['ledger', 'owned table'] as const)(
     }
   },
 )
+
+it.skipIf(process.platform === 'win32')(
+  'admits a successor before TTL only after the writer is killed',
+  async () => {
+    const root = await mkdtemp(join(tmpdir(), 'agnes-writer-crash-'))
+    const file = join(root, 'sessions.db')
+    const storage = createSqliteStorage({ file })
+    const child = spawn(
+      process.execPath,
+      [
+        '--import',
+        'tsx',
+        '--input-type=module',
+        '-e',
+        `const { createSqliteStorage } = await import(process.argv[1])
+     const storage = createSqliteStorage({ file: process.argv[2] })
+     await storage.open('session', { writerRunId: 'original', ttlMs: 300_000 })
+     process.stdout.write('ready')
+     setInterval(() => {}, 60_000)`,
+        new URL('../../src/adapters/storage-sqlite.ts', import.meta.url).href,
+        file,
+      ],
+      { stdio: ['ignore', 'pipe', 'inherit'] },
+    )
+    const exited = once(child, 'exit')
+    const claim = { writerRunId: 'successor', ttlMs: 300_000 }
+    try {
+      const ready = await Promise.race([once(child.stdout, 'data'), exited])
+      expect(String(ready[0])).toBe('ready')
+      await expect(storage.open('session', claim)).rejects.toMatchObject({ code: 'E_WRITER_LEASE' })
+      await expect(storage.open('session', { ...claim, writerRunId: 'original' })).rejects.toMatchObject({
+        code: 'E_WRITER_LEASE',
+      })
+      child.kill('SIGKILL')
+      expect(await exited).toEqual([null, 'SIGKILL'])
+      await storage.open('session', claim)
+      await storage.renew('session', claim.writerRunId)
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
+      await exited
+      await storage.close()
+      await rm(root, { recursive: true, force: true })
+    }
+  },
+)

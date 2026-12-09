@@ -1,6 +1,7 @@
-import { mkdirSync } from 'node:fs'
+import { mkdirSync, readlinkSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
+import { setTimeout as delay } from 'node:timers/promises'
 import {
   type ChildControlStore,
   type CommitTx,
@@ -27,6 +28,7 @@ import { assertSessionTreeTableName } from '@agnes/host-common/session-tree-sche
 import { sqliteChildControl } from './child-control-sqlite.js'
 import { DDL } from './ddl.js'
 import { preparedStatement } from './prepared-statements.js'
+import { defaultProcessIdentity } from './process-identity-default.js'
 import { assertOwnedSql, confineToOwnFile } from './sql-guard.js'
 import { syncCheckpointsToMedium } from './sqlite-durability.js'
 import { guardedTransaction, ownerConnections, recoverableLedger } from './sqlite-guard.js'
@@ -294,6 +296,42 @@ function rowToIntegrity(r: Row): IntegrityRow {
   }
 }
 
+// A PID probe is meaningful only in the issuing kernel boot and PID namespace. An
+// unavailable identity (including platforms without a boot identifier) falls back to TTL.
+async function identifyWriterScope(): Promise<string | null> {
+  const self = await defaultProcessIdentity(process.pid)
+  if (self.state !== 'alive') return null
+  const [os, boot] = self.startId.split(':')
+  if (os === 'darwin') return `darwin:${boot}`
+  if (os === 'linux') {
+    try {
+      return `linux:${boot}:${readlinkSync('/proc/self/ns/pid')}`
+    } catch {
+      return null
+    }
+  }
+  return null
+}
+let writerScope: Promise<string | null> | undefined
+
+function writerIsDead(owner: { pid: number; scope: string } | undefined, scope: string | null): boolean {
+  if (
+    !owner ||
+    owner.scope !== scope ||
+    !Number.isSafeInteger(owner.pid) ||
+    owner.pid <= 0 ||
+    owner.pid > 2147483647 ||
+    owner.pid === process.pid
+  )
+    return false
+  try {
+    process.kill(owner.pid, 0)
+    return false
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ESRCH'
+  }
+}
+
 export function createSqliteStorage(opts: {
   file: string
   clock?: () => number
@@ -304,7 +342,24 @@ export function createSqliteStorage(opts: {
     tablesDir: opts.tablesDir ?? join(dirname(opts.file), 'tables'),
   })
   const owned = ownerConnections()
-  return recoverableLedger(opts.file, (db, retire) => openSqliteStorage(db, opts, owned, retire), owned.close)
+  const storage = recoverableLedger(
+    opts.file,
+    (db, retire) => openSqliteStorage(db, opts, owned, retire),
+    owned.close,
+  )
+  const openOnce = storage.open
+  storage.open = async (key, claim) => {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await openOnce(key, claim)
+      } catch (error) {
+        if (!(error instanceof CoreError) || error.code !== 'E_WRITER_LEASE' || attempt >= 3) throw error
+        // Release both the transaction and the adapter's admission queue so a pending release can run.
+        await delay(10 * 2 ** attempt * (1 + Math.random()))
+      }
+    }
+  }
+  return storage
 }
 
 function openSqliteStorage(
@@ -327,7 +382,12 @@ function openSqliteStorage(
   syncCheckpointsToMedium(db)
   db.exec('PRAGMA foreign_keys = ON')
   prepareDataDir(db, { file: opts.file, tablesDir }, DDL, retire)
+  let scope: string | null = null
   const q = {
+    owner: db.prepare('SELECT scope, pid FROM writer_claim_owners WHERE session_key = ? AND run_id = ?'),
+    recordOwner: db.prepare(
+      'INSERT INTO writer_claim_owners (session_key, run_id, scope, pid) VALUES (?, ?, ?, ?)',
+    ),
     lease: db.prepare('SELECT run_id, until, ttl_ms FROM writer_claims WHERE session_key = ?'),
     upsertLease: db.prepare(
       'INSERT INTO writer_claims (session_key, run_id, until, ttl_ms, generation) VALUES (?, ?, ?, ?, 1) ON CONFLICT(session_key) DO UPDATE SET run_id = excluded.run_id, until = excluded.until, ttl_ms = excluded.ttl_ms, generation = generation + CASE WHEN writer_claims.run_id = excluded.run_id THEN 0 ELSE 1 END',
@@ -375,6 +435,11 @@ function openSqliteStorage(
   }
   const tx = <T>(fn: () => T): T => guardedTransaction(db, fn, retire)
 
+  function takeLease(key: SessionKey, runId: string, ttl: number, ownerScope = scope): void {
+    q.upsertLease.run(key, runId, clock() + ttl, ttl)
+    if (ownerScope !== null) q.recordOwner.run(key, runId, ownerScope, process.pid)
+  }
+
   function assertLease(key: SessionKey, runId: string): void {
     const l = q.lease.get(key) as { run_id: string; until: number } | undefined
     if (!l || l.run_id !== runId || l.until < clock())
@@ -392,7 +457,7 @@ function openSqliteStorage(
       return
     }
     if (!claim || (l && l.run_id !== runId) || lastSeq(key) !== claim.expectedLastSeq) assertLease(key, runId)
-    q.upsertLease.run(key, runId, clock() + (claim as LeaseClaim).ttlMs, (claim as LeaseClaim).ttlMs)
+    takeLease(key, runId, (claim as LeaseClaim).ttlMs)
   }
   function parentOf(key: SessionKey): { key: SessionKey; boundarySeq: number } | undefined {
     checkSessionKey?.(key)
@@ -506,17 +571,27 @@ function openSqliteStorage(
       })
     },
     async open(key, claim): Promise<OpenResult> {
+      writerScope ??= identifyWriterScope().catch(() => null)
+      scope = await writerScope
       return tx(() => {
         checkSessionKey?.(key)
         const l = q.lease.get(key) as { run_id: string; until: number } | undefined
-        if (l && l.run_id !== claim.writerRunId && l.until >= clock())
-          throw new CoreError('E_WRITER_LEASE', 'session held by another writer', { holder: l.run_id })
+        let ownerScope = scope
+        if (l && l.until >= clock()) {
+          const owner = q.owner.get(key, l.run_id) as { pid: number; scope: string } | undefined
+          const sameRun = l.run_id === claim.writerRunId
+          const sameWriter = sameRun && (!owner || (owner.scope === scope && owner.pid === process.pid))
+          if (!sameWriter && !writerIsDead(owner, scope))
+            throw new CoreError('E_WRITER_LEASE', 'session held by another writer', { holder: l.run_id })
+          // A same-run reopen of a legacy claim proves no PID. Keep it TTL-only until a fresh claim.
+          if (sameRun && !owner) ownerScope = null
+        }
         const created =
           Number(q.insertSession.run(key, null, null, new Date(clock()).toISOString()).changes) === 1
         const version = (q.session.get(key) as { format_version: number }).format_version
         if (version !== LEDGER_FORMAT_VERSION) throw ledgerFormatError(key, version, opts.file)
         if (created) recordStoredHead(db, key, 0, null)
-        q.upsertLease.run(key, claim.writerRunId, clock() + claim.ttlMs, claim.ttlMs)
+        takeLease(key, claim.writerRunId, claim.ttlMs, ownerScope)
         // New-product histories are never salvaged into an executable prefix after damage.
         assertStoredHead(db, key)
         const parent = parentOf(key)
