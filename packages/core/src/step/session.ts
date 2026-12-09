@@ -220,6 +220,7 @@ import { sessionToolCatalog } from './tool-catalog.js'
 import { filteredTools, NO_TOOL_FILTER, type SessionToolFilter, setToolFilter } from './tool-filter.js'
 import { effectiveToolPolicy, sessionFloor } from './tool-policy.js'
 import { runToolsPhase } from './tools.js'
+import { executionSource, linkedTurnStart } from './trace-sources.js'
 import { inboxBudget, rehydratedBudget } from './turn-budget.js'
 import { notifyCommittedTurnHook, notifyLoopTurnEnd } from './turn-observers.js'
 import {
@@ -941,7 +942,10 @@ export class SessionImpl {
 
   /** A system row on this session's lane, which is the shape of nearly everything core writes. */
   ev(type: string, data: unknown, extra: Partial<EventInput> = {}): EventInput {
-    return sysEvent({ actor: this.d.actor, lane: this.lane }, type, data, extra)
+    return sysEvent({ actor: this.d.actor, lane: this.lane }, type, data, {
+      ...executionSource(this, type),
+      ...extra,
+    })
   }
 
   get key(): string {
@@ -1656,14 +1660,11 @@ export class SessionImpl {
         [
           inboxEvent(this.lane, this.d.actor, rest),
           ...(await claimedInputEvents(this, item, this.lane)),
-          {
-            type: 'turn/start',
-            origin: 'system',
-            trust: 'trusted',
-            actor: this.d.actor,
-            lane: this.lane,
-            data: { turn, trigger: TRIGGER[item.kind ?? 'prompt'], inputTainted: inputTainted(item) },
-          },
+          await linkedTurnStart(this, {
+            turn,
+            trigger: TRIGGER[item.kind ?? 'prompt'],
+            inputTainted: inputTainted(item),
+          }),
           ...(item.kind === 'steer'
             ? [this.controls.fact('steer', 'delivered', item.actor, { itemId: item.itemId })]
             : []),
@@ -1706,10 +1707,7 @@ export class SessionImpl {
           { content: [{ type: 'text', text: command }], kind: 'steer' },
           { origin: 'principal', trust: 'trusted', actor: input.actor },
         ),
-        this.ev('turn/start', {
-          turn,
-          trigger: 'steer',
-        }),
+        await linkedTurnStart(this, { turn, trigger: 'steer' }),
         this.ev(
           'x/core/manual-compaction',
           {
