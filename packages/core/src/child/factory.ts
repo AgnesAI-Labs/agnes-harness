@@ -24,7 +24,7 @@ import { appendChildCost, childNoticeCredits } from './child-cost-summary.js'
 import { bindChildPrompt } from './child-prompt-budget.js'
 import { recordChildResultCollected } from './collected-result.js'
 import { type ChildCompletionOptions, isBackgroundChild } from './completion-notice.js'
-import { generationDepthOf, rootTaskIdOf } from './creation.js'
+import { generationDepthOf, recordChildDispatch, rootTaskIdOf } from './creation.js'
 import { type ChildEnd, childEnd, lastChildText, thrownChildEnd } from './failure.js'
 import { attachChildHeartbeat, childEventStreamFor } from './heartbeat.js'
 import {
@@ -137,7 +137,7 @@ export class KernelChildren implements ChildrenFactory {
     this.controls().pauseChild(key, opts?.reason ?? 'parent_pause')
   close = (key: string) => this.controls().closeChild(key)
   recap = (opts?: { childKey?: string }) => buildChildRecap(this.parent(), opts)
-  observedState = (key: string, state: 'waiting_approval', rev: number) =>
+  observedState = (key: string, state: 'waiting_approval' | 'paused' | 'disconnected', rev: number) =>
     recordChildStateObserved(this.parent(), key, state, rev)
 
   async create(opts: Parameters<ChildrenFactory['create']>[0]): Promise<ChildHandle> {
@@ -696,6 +696,7 @@ export class KernelChildren implements ChildrenFactory {
     this.childSessions.set(child.key, child)
     await bindChildLifecycle(child, parent)
     await attachChildHeartbeat(parent, child)
+    await recordChildDispatch(child, record, opts.dispatchSeq, parent.lane, opts.parentEffectId)
     const lifecycle = childLifecycle(parent)
     const notify = async (outcome: Parameters<typeof deliverNotice>[2], options: ChildCompletionOptions) => {
       const uncertainEffects = await listUncertainEffects(child)

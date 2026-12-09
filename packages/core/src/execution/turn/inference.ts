@@ -13,6 +13,7 @@ import {
   wireInputUpperBound,
 } from '../model-tokens.js'
 import { recordRequestComposition } from '../request-composition.js'
+import { currentPlanNote } from './plan.js'
 import { requestEvidenceRevision } from './tool-gate-contract.js'
 
 export { estimateTokens, wireInputUpperBound } from '../model-tokens.js'
@@ -98,13 +99,13 @@ import {
 import { runSlot } from '../../step/reentry.js'
 import type { OpContext, SessionImpl, StepOutcome, TurnMemory } from '../../step/session.js'
 import { restoreToolArgumentRecovery, toolArgumentsDisabled } from '../../step/tool-argument-recovery.js'
-import { isUnattended } from '../../step/turn-restore.js'
+import { hasClarificationCallback, isUnattended } from '../../step/turn-restore.js'
 import { ModelExecution } from '../model-execution.js'
 import { beforeStepGate, builtinBudgetPreflight, contextBudgetError } from './gate.js'
 import { appendHookData } from './hook-data-note.js'
 import { settleInferenceFailure } from './inference-failure.js'
 import { planModelToolCalls } from './inference-tools.js'
-import { turnMcpBaselineEvent } from './mcp-catalog.js'
+import { currentCatalogSnapshot, turnMcpBaselineEvent } from './mcp-catalog.js'
 import { surfaceProducers } from './message-producers.js'
 import { appendContinuation, continuationThinking } from './output-limit.js'
 import { progressCheckNote } from './progress-check.js'
@@ -316,7 +317,7 @@ export async function assembleRequestPrefix(
           id: 'core:unattended-run',
           order: 116,
           source: 'core',
-          text: unattendedNote(language),
+          text: unattendedNote(language, hasClarificationCallback(t)),
           delivery: 'live-note',
         },
       ],
@@ -504,20 +505,21 @@ function inferenceContext(
   computerUseAllowed: boolean,
   model: OpContext['model'],
 ): OpContext {
+  const active = currentCatalogSnapshot(s, snapshot)
   const coreTools = toolNamesForModel(
     (requestedTools ? [...requestedTools] : discloseTools(s)).filter(
-      (name) => !toolArgumentsDisabled(s, name),
+      (name) => !toolArgumentsDisabled(s, name) && (!snapshot.byName.has(name) || active.byName.has(name)),
     ),
-    snapshot,
+    active,
     computerUseAllowed,
   )
-  if (coreTools.some((name) => !snapshot.byName.has(name)))
+  if (coreTools.some((name) => !active.byName.has(name)))
     throw new CoreError('E_ENVELOPE', 'Request names a tool outside the frozen turn catalog')
   return {
     session: s,
     preset: s.preset,
     state: op,
-    snapshot: toolsForModel(snapshot, computerUseAllowed),
+    snapshot: toolsForModel(active, computerUseAllowed),
     signal: s.ac.signal,
     disclosed: coreTools,
     model: { ...model },
@@ -682,6 +684,7 @@ export async function prepareInferenceRequest(
   const stamp = options.messages || isChildSession(s) ? undefined : experienceStamp(s)
   const experience = stamp ? await experienceForRequest(s, surface, options === PRIMARY, stamp) : []
   if (!Array.isArray(experience)) return experience
+  const planNote = currentPlanNote(s)
   let out = deriveRequest({
     ...(memoryRevision === undefined ? {} : { memoryRevision }),
     ...(s.d.systemPrompt ? { systemPrompt: s.d.systemPrompt } : {}),
@@ -719,7 +722,10 @@ export async function prepareInferenceRequest(
     ],
     ...(requestMedia ? { media: requestMedia, mediaSessionKey: s.key } : {}),
     ...(auxiliaryVision ? { auxiliaryVision } : {}),
-    ...(turnTime ? { requestNotes: [{ prefix: TURN_TIME_PREFIX, text: turnTime }] } : {}),
+    requestNotes: [
+      ...(turnTime ? [{ prefix: TURN_TIME_PREFIX, text: turnTime }] : []),
+      ...(planNote ? [planNote] : []),
+    ],
     ...(tailNote ? { tailNote } : {}),
   })
   out = withExperienceRows(s, out)

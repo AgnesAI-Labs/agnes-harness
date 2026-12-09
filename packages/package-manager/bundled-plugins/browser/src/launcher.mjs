@@ -36,6 +36,10 @@ export function browserHostKey(os = platform(), cpu = arch(), kernel = release()
     throw failure('UNSUPPORTED_MACOS', 'Built-in browser requires macOS 13 Ventura or later.')
   return `${os}-${cpu}`
 }
+export function requireBrowserSandboxUser(os = platform(), uid = process.getuid?.()) {
+  if (os === 'linux' && uid === 0)
+    throw failure('LAUNCH_FAILED', 'Sandboxed Chromium requires an unprivileged Linux user.')
+}
 async function artifact(cacheRoot) {
   const key = browserHostKey()
   const values = JSON.parse(await readFile(new URL('./browser-artifacts.json', import.meta.url), 'utf8'))
@@ -66,9 +70,10 @@ async function artifact(cacheRoot) {
 export function createLauncher({ cacheRoot, fetchArchive = fetch } = {}) {
   let installing, controller, retryFor
   const launcher = {
-    async check(runtime) {
+    async check(runtime, { forLaunch = false } = {}) {
       if (!runtime.enabled) return
       try {
+        if (forLaunch) requireBrowserSandboxUser()
         runtime.state = (await installed(await artifact(cacheRoot))) ? 'ready' : 'stopped'
         runtime.error = undefined
         runtime.errorCode = undefined
@@ -199,6 +204,7 @@ export function createLauncher({ cacheRoot, fetchArchive = fetch } = {}) {
         })
     },
     async launch() {
+      requireBrowserSandboxUser()
       const info = await artifact(cacheRoot)
       if (!(await installed(info)))
         throw failure(

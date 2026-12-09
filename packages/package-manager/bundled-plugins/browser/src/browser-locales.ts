@@ -19,8 +19,8 @@ const messages: Record<string, [string, string]> = {
     '内置浏览器启动失败。请在「插件」页关闭后重新启用内置浏览器，再试一次。',
   ],
   launchFailed: [
-    'The built-in browser could not start. Try opening the address again.',
-    '内置浏览器启动失败。请重新打开此地址。',
+    'The built-in browser could not start. Check the Chromium runtime and sandbox configuration.',
+    '内置浏览器启动失败。请检查 Chromium 运行环境和沙箱配置。',
   ],
   cacheInvalid: [
     'Close AGH instances using this cache, move the revision folder aside, then re-enable the plugin.',

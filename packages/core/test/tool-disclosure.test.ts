@@ -311,6 +311,10 @@ it.each(['allowed-once', 'rejected'] as const)(
         'tool_describe',
         'tool_search',
       ])
+      const receipts = await session.scan({ type: 'request/sent', toSeq: session.lastSeq })
+      expect(receipts.map((row) => (row.data as { tools?: unknown }).tools)).toEqual(
+        provider.requests.map((request) => request.tools),
+      )
       const results = await session.scan({ type: 'tool/result', toSeq: session.lastSeq })
       expect(results[0]?.data).toMatchObject({ code: 'TOOL_NOT_DISCLOSED', isError: true })
       // The refused call loads the tool itself, with the parameters the model was missing.

@@ -781,7 +781,8 @@ describe('fixed rules', () => {
 
   it('reserves a builtin tool name for the row that replaces the builtin', async () => {
     const t = setup({
-      reservedTool: (name, rowId) => name === 'grep' && rowId !== 'ext:agnes/tools-search',
+      reservedTool: (name, rowId) =>
+        name === 'grep' && rowId !== 'ext:agnes/tools-search' ? 'ext:agnes/tools-search' : false,
     })
     t.host.activate(t.activation)
     let outsider: unknown
@@ -793,6 +794,9 @@ describe('fixed rules', () => {
       }
     })
     expect((outsider as { code: string }).code).toBe('E_CAPABILITY_UNDECLARED')
+    expect((outsider as Error).message).toContain(
+      `Tool grep from ${pluginRowSource('ext:acme/a')} rejected; the name is reserved for ext:agnes/tools-search.`,
+    )
     expect(t.kernel.tools.has('grep')).toBe(false)
     await t.mount('row-b', 'ext:agnes/tools-search', (ctx, agnes) => {
       ctx.tools.register(tool('grep') as never)

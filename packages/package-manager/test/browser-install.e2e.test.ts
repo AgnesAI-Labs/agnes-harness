@@ -379,7 +379,13 @@ it('waits for cancelled preparation to release its install lock before handing o
         },
       })
     }
-    await activate()
+    const initial = await activate()
+    if (process.platform === 'linux' && process.getuid?.() === 0) {
+      expect(initial).toMatchObject({ state: 'failed', errorCode: 'LAUNCH_FAILED' })
+      expect(shutdowns).toHaveLength(1)
+      expect(await shutdowns[0]!()).toMatchObject({ state: 'settled' })
+      return
+    }
     await downloading
     let settled = false
     const shutdown = shutdowns[0]
