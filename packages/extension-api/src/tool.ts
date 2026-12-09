@@ -199,6 +199,14 @@ export type PlanItem = {
   status: 'todo' | 'doing' | 'done' | 'blocked'
   check?: string
 }
+export type PlanRevision = {
+  items?: PlanItem[]
+  version: Seq
+  goal: string
+  status: 'active' | 'replaced' | 'revoked'
+  reason?: string
+}
+export type PlanChange = { goal?: string; reason?: string; revoked?: boolean }
 export type ChildStatus = {
   childKey: string
   status:
@@ -524,7 +532,10 @@ export interface ToolContext {
     sendMessage?(childKey: string, text: string, signal?: AbortSignal): Promise<{ messageId: string }>
     interrupt?(childKey: string): Promise<{ accepted: boolean }>
   }
-  readonly plan: { set(items: PlanItem[]): Promise<Seq> }
+  readonly plan: {
+    set(items: PlanItem[], change?: PlanChange): Promise<Seq>
+    history?(includeActiveItems?: boolean): Promise<PlanRevision[]>
+  }
   requestCompaction(instructions?: string): void
   progress(note: string): void
   readonly signal: AbortSignal

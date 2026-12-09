@@ -63,6 +63,7 @@ import { toolMemoryPort } from './memory-approval.js'
 import { callFailureNotes, executedNotes, refusalNotes } from './nested-note.js'
 import { type NestedPark, parkOutcome } from './nested-parks.js'
 import { approvalContinuation } from './parked.js'
+import { planPorts } from './plan.js'
 import { decideToolPolicy } from './policy-review.js'
 import { honouredPrefixes, prefixActivation, prefixCommand } from './prefix-approval.js'
 import { touchesAghConfig } from './preflight-paths.js'
@@ -1237,10 +1238,7 @@ export async function approveAndExecute(
             toolAvailability: (name) => toolAvailability(s, name),
             listTools: () =>
               t.snapshot.defs.filter((definition) => modelVisibleTool(definition, computerUseAllowed)),
-            appendPlan: (items) =>
-              s.d.log
-                .append([s.ev('plan.items', { items }, { register: 'plan.items' })])
-                .then((r) => r.firstSeq),
+            ...planPorts(s),
             requestCompaction: (i) => {
               t.compactionRequested = i ?? null
             },

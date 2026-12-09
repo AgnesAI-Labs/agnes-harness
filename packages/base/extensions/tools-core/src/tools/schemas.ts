@@ -122,19 +122,24 @@ export const LsParams = Type.Object(
 // blocked is a judgement about the world that the operator and the kernel make, not the model.
 export const TodoParams = Type.Object(
   {
-    items: Type.Array(
-      Type.Object(
-        {
-          content: Type.String({ minLength: 1 }),
-          status: Type.Union([
-            Type.Literal('pending'),
-            Type.Literal('in_progress'),
-            Type.Literal('completed'),
-          ]),
-        },
-        { additionalProperties: false },
+    action: Type.Optional(Type.Union([Type.Literal('get'), Type.Literal('replace'), Type.Literal('revoke')])),
+    goal: Type.Optional(Type.String({ minLength: 1, maxLength: 2048 })),
+    reason: Type.Optional(Type.String({ maxLength: 1024 })),
+    items: Type.Optional(
+      Type.Array(
+        Type.Object(
+          {
+            content: Type.String({ minLength: 1 }),
+            status: Type.Union([
+              Type.Literal('pending'),
+              Type.Literal('in_progress'),
+              Type.Literal('completed'),
+            ]),
+          },
+          { additionalProperties: false },
+        ),
+        { minItems: 1 },
       ),
-      { minItems: 1 },
     ),
   },
   { additionalProperties: false },

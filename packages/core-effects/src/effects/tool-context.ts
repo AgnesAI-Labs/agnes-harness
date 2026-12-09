@@ -275,7 +275,8 @@ export type ToolContextDeps = {
   admitMcpCatalog?(serverId: string, signal: AbortSignal): Promise<void>
   authorizeMcpCatalog?(serverId: string): boolean
   watchMcpCatalog?(serverId: string, onWithdrawn: () => void): () => void
-  appendPlan(items: PlanItem[]): Promise<Seq>
+  appendPlan(items: PlanItem[], change?: import('@agnes/extension-api').PlanChange): Promise<Seq>
+  planHistory?: NonNullable<ToolContext['plan']['history']>
   requestCompaction(instructions?: string): void
   readImages?: ToolContext['session']['readImages']
   imageInputPolicy?: ToolContext['session']['imageInputPolicy']
@@ -725,7 +726,10 @@ export function buildToolContext(
           }
         : {}),
     },
-    plan: { set: (items) => d.appendPlan(items as unknown as PlanItem[]) },
+    plan: {
+      set: (items, change) => d.appendPlan(items as unknown as PlanItem[], change),
+      ...(d.planHistory ? { history: d.planHistory } : {}),
+    },
     requestCompaction: (instructions) => d.requestCompaction(instructions),
     progress: (note) => d.progress(note),
     signal: call.signal,

@@ -1811,6 +1811,9 @@
                 }
               }
             },
+            "goal": { "type": "string", "minLength": 1, "maxLength": 2048 },
+            "reason": { "type": "string", "maxLength": 1024 },
+            "revoked": { "type": "boolean" },
             "customInstructions": {
               "type": "string",
               "maxLength": 8192
