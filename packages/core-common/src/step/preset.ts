@@ -125,7 +125,7 @@ export function presetDefaults(): PresetView {
     deferred: { pollMs: 2000 },
     depthLimit: 2,
     generationLimit: 1,
-    maxFanOut: 8,
+    maxFanOut: 16,
     budgetInherit: 'aggregate',
     treeBudgetCredits: null,
     isolation: 'shared',

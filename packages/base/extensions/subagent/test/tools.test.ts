@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import {
   buildToolContext,
   CoreError,
+  createWorkspaceInvocationPort,
   Kernel,
   MemoryStorage,
   presetDefaults,
@@ -16,8 +17,11 @@ import {
   fakeSeams,
   fencedFs,
   noTimers,
+  type Script,
+  sent,
   testFsPolicy,
   textTurn,
+  usage,
 } from '@agnes/core/testkit'
 import { checkToolDef, defaultToolPolicy, type ToolContext, type ToolDef } from '@agnes/extension-api'
 import { extensionFactoryOf } from '@agnes/plugin-runtime/bundled'
@@ -272,7 +276,150 @@ describe('subagent_fork', () => {
   })
 })
 
+function childKernel(infer: ReturnType<typeof fakeProvider>['infer'], maxFanOut: number) {
+  const storage = new MemoryStorage()
+  const silentLog = { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} }
+  const realFsOps = fencedFs(
+    {
+      read: async () => new Uint8Array(),
+      write: async () => undefined,
+      list: async () => [],
+      stat: async () => ({ kind: 'file' as const, size: 0, mtimeMs: 0 }),
+    },
+    testFsPolicy('/w'),
+  )
+  const k = Kernel.create({
+    loops: defaultLoops(),
+    storage,
+    seams: fakeSeams(),
+    provider: Object.assign(
+      { infer },
+      {
+        models: () => [
+          {
+            id: 'm1',
+            name: 'm1',
+            api: 'openai-completions' as const,
+            route: 'default',
+            baseUrl: 'https://example.invalid/v1',
+            reasoning: false,
+            input: ['text' as const],
+            cost: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 },
+            contextWindow: 8192,
+            maxTokens: 128,
+            toolCallFormats: ['native' as const],
+            thinkingReplay: 'native' as const,
+            contract_id: null,
+          },
+        ],
+      },
+    ),
+    contract: { contract_id: null, parser_version: '1' },
+    preset: { ...presetDefaults(), treeBudgetCredits: 100, generationLimit: 1, maxFanOut },
+    fsOps: realFsOps,
+    netFetch: async () => new Response(''),
+    logger: silentLog,
+    timers: noTimers,
+    clock: () => 1_757_203_200_000,
+  })
+  return { k, storage, realFsOps, silentLog }
+}
+
 describe('subagent_spawn', () => {
+  it.each([{ count: 6 }, { count: 12 }, { count: 6, maxParallel: 2 }])(
+    'runs bound native children with the configured concurrency ($count calls, cap $maxParallel)',
+    async ({ count, maxParallel }) => {
+      let release!: () => void
+      const hold = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      const entered = new Set<string>()
+      const calls: Script = Array.from({ length: count }, (_, ordinal) => ({
+        type: 'toolcall_end',
+        via: 'native',
+        call: {
+          toolUseId: '',
+          name: 'subagent_spawn',
+          args: { task: `lane ${ordinal}`, wait: true },
+          ordinal,
+        },
+      }))
+      const parentProvider = fakeProvider([
+        [sent(), ...calls, usage(), { type: 'done', reason: 'toolUse' }],
+        textTurn('joined'),
+      ])
+      const { k, storage, realFsOps } = childKernel(async function* (req, options) {
+        if (req.sessionKey === 'parent') {
+          yield* parentProvider.infer(req, options)
+          return
+        }
+        entered.add(req.sessionKey)
+        await hold
+        yield* fakeProvider([textTurn(req.sessionKey)]).infer(req, options)
+      }, 16)
+      try {
+        k.tools.add(subagentSpawnTool(deps({ isolation: 'shared', maxDepth: 1, maxFanOut: 16 })), {
+          source: 'fixture/subagent',
+          trust: 'builtin',
+        })
+        const seams = fakeSeams()
+        const parent = await k.session('parent', {
+          ...(maxParallel ? { preset: { ...k.o.preset, tools: { ...k.o.preset.tools, maxParallel } } } : {}),
+          workspaceInvocation: createWorkspaceInvocationPort(() => ({
+            source: {
+              root: '/w',
+              fs: realFsOps,
+              ready: async () => ({ confine: async (argv) => [...argv] }),
+              hookSnapshot: async () => ({ workspaceDigest: 'test', policyRevision: 'test', hooks: [] }),
+              hookSandbox: seams.sandbox,
+              approval: seams.approval,
+              checkpoint: seams.checkpoint,
+            },
+            release() {},
+          })),
+
+          actor,
+          resolvedProfileHash: 'h1',
+          cwd: '/w',
+          writerRunId: 'r1',
+        })
+        await parent.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'delegate all lanes' }] })
+        const run = parent.run({ until: 'turn-end', signal: new AbortController().signal })
+        try {
+          await vi.waitFor(() => expect(entered.size).toBe(maxParallel ?? count), { timeout: 4000 })
+        } finally {
+          release()
+          await run
+        }
+        const dispatches = await parent.scan({ type: 'tool/call', limit: count })
+        const results = await parent.scan({ type: 'tool/result', limit: count })
+        expect(results).toHaveLength(count)
+        for (const row of results) {
+          const data = row.data as {
+            toolUseId: string
+            structured: { childKey: string; dispatchSeq: number; laneId: string; toolUseId: string }
+          }
+          const dispatch = dispatches.find((call) => call.seq === data.structured.dispatchSeq)
+          expect(dispatch?.data).toMatchObject({ toolUseId: data.toolUseId })
+          expect(data.structured).toMatchObject({ toolUseId: data.toolUseId, laneId: parent.lane })
+          const [binding] = await storage.scan(data.structured.childKey, {
+            type: 'x/core/child-dispatch',
+            limit: 1,
+          })
+          expect(binding?.data).toMatchObject({
+            childKey: data.structured.childKey,
+            dispatchSeq: dispatch?.seq,
+            toolUseId: data.toolUseId,
+          })
+          expect(entered.has(data.structured.childKey)).toBe(true)
+        }
+      } finally {
+        release()
+        await k.close()
+      }
+    },
+  )
+
   it('creates worktree isolation and passes model, budget and cwd without asking core for a second worktree', async () => {
     const wt = worktrees()
     const d = deps({ worktrees: wt.manager })
@@ -1157,48 +1304,10 @@ describe('child allowlist and continuable controls', () => {
     expect(wtPlain.calls.finish).toEqual([])
 
     // Real Core joint verification: transient parent ledger receipt failure keeps child committed/idle and retryable.
-    const storage = new MemoryStorage()
-    const silentLog = { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} }
-    const realFsOps = fencedFs(
-      {
-        read: async () => new Uint8Array(),
-        write: async () => undefined,
-        list: async () => [],
-        stat: async () => ({ kind: 'file' as const, size: 0, mtimeMs: 0 }),
-      },
-      testFsPolicy('/w'),
+    const { k, storage, realFsOps, silentLog } = childKernel(
+      fakeProvider([textTurn('real core findings')]).infer,
+      2,
     )
-    const k = Kernel.create({
-      loops: defaultLoops(),
-      storage,
-      seams: fakeSeams(),
-      provider: Object.assign(fakeProvider([textTurn('real core findings')]), {
-        models: () => [
-          {
-            id: 'm1',
-            name: 'm1',
-            api: 'openai-completions' as const,
-            route: 'default',
-            baseUrl: 'https://example.invalid/v1',
-            reasoning: false,
-            input: ['text' as const],
-            cost: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 },
-            contextWindow: 8192,
-            maxTokens: 128,
-            toolCallFormats: ['native' as const],
-            thinkingReplay: 'native' as const,
-            contract_id: null,
-          },
-        ],
-      }),
-      contract: { contract_id: null, parser_version: '1' },
-      preset: { ...presetDefaults(), treeBudgetCredits: 100, generationLimit: 1, maxFanOut: 2 },
-      fsOps: realFsOps,
-      netFetch: async () => new Response(''),
-      logger: silentLog,
-      timers: noTimers,
-      clock: () => 1_757_203_200_000,
-    })
     try {
       const parent = await k.session('p1d-real-core', {
         actor,

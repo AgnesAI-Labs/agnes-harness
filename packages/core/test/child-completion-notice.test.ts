@@ -333,6 +333,7 @@ describe('child completion notice', () => {
         cwd: '/w',
         input: 'summarise the repo\nsecond line',
         parentEffectId: 'call-1',
+        dispatchSeq: 23,
       })
       if (role && child) {
         const session = k.get(child.key)!
@@ -350,7 +351,14 @@ describe('child completion notice', () => {
       expect(notice).toMatchObject({
         source: 'agnes/child',
         type: 'child-completed',
-        data: { childKey: child?.key, status: 'completed', result: 'child says hi' },
+        data: {
+          childKey: child?.key,
+          status: 'completed',
+          result: 'child says hi',
+          dispatchSeq: 23,
+          laneId: parent.lane,
+          toolUseId: 'call-1',
+        },
         presentation: {
           kind: 'child-completed',
           status: 'completed',

@@ -1269,6 +1269,7 @@ export async function approveAndExecute(
           },
           {
             toolUseId: call.toolUseId,
+            dispatchSeq: call.argsSeq,
             name: call.name,
             signal: ac.signal,
             ...toolCallLimits(s, t, softTimeoutMs),

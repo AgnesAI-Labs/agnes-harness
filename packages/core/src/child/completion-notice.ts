@@ -9,6 +9,7 @@ import { bestEffort } from '../best-effort.js'
 import type { SessionImpl } from '../step/session.js'
 import { reconcileChildCost, settlementAcknowledgements } from './child-cost-summary.js'
 import { childResultCollected, childResultSequence } from './collected-result.js'
+import { childDispatch } from './creation.js'
 import { type ChildEnd, childEnd, childFailureSuffix, clipText as clip } from './failure.js'
 import { retiredCompletionIdentity } from './idle-retirement-fact.js'
 import { childBatchCounts } from './recap-snapshot.js'
@@ -140,6 +141,7 @@ export async function childCompletionInput(
     type: CHILD_COMPLETED,
     data: {
       ...batch.data,
+      ...(await childDispatch(parent, record)),
       childKey: record.childKey,
       ...(role ? { role } : {}),
       status,

@@ -22,6 +22,7 @@ import { NO_TOOL_FILTER } from '../step/tool-filter.js'
 import { childCompletedTurnBounds, childResultSequence } from './collected-result.js'
 import { childCompletionId } from './completion-notice.js'
 import { childControlMetrics } from './control-metrics.js'
+import { childDispatch } from './creation.js'
 import { childExecutionReceipt } from './execution-receipt.js'
 import { type ChildEnd, childEnd } from './failure.js'
 import { retiredCompletionIdentity } from './idle-retirement-fact.js'
@@ -238,6 +239,7 @@ export async function snapshotFromLedger(
       return {
         ...base,
         ...(await lifecycleFacts(parent, current)),
+        ...(await childDispatch(parent, current)),
         ...(failedEnd ?? {}),
         ...(completionId && completionSeq !== undefined ? { completionId, completionSeq } : {}),
         lastSeq: upperSeq || base.lastSeq,
@@ -291,6 +293,7 @@ export async function snapshotFromLive(
     return {
       ...snapshotFromRecord(record),
       ...(await lifecycleFacts(parent, record)),
+      ...(await childDispatch(parent, record)),
       lastSeq,
       ...(state === 'failed' ? snapshot.end : state === 'cancelled' ? { cancelled: true as const } : {}),
       ...(idle ? { idle: true } : {}),

@@ -75,6 +75,9 @@ export function memoryRefusedBeforeEffect(error: unknown): RejectedBeforeEffectE
 
 export type ChildStatus = {
   state: 'running' | 'done' | 'error'
+  dispatchSeq?: Seq
+  laneId?: string
+  toolUseId?: string
   lastSeq: Seq
   text?: string
   /** Why a failed child's last turn ended in error; the message is clipped adapter text. */
@@ -141,6 +144,7 @@ export type ChildrenFactory = {
     isolation?: 'worktree' | 'shared'
     input?: string
     parentEffectId?: string
+    dispatchSeq?: Seq
     start?: boolean
     resident?: boolean
     toolFilter?: ChildAgentToolFilter
@@ -302,6 +306,7 @@ export function buildToolContext(
   d: ToolContextDeps,
   call: {
     toolUseId: string
+    dispatchSeq?: Seq
     name: string
     /** Host-granted port fitted before binding; only invoke starts an effect. */
     sideCall?: ToolContext['sideCall']
@@ -514,6 +519,7 @@ export function buildToolContext(
           cwd: d.cwd,
           input: question,
           parentEffectId: call.toolUseId,
+          ...(call.dispatchSeq === undefined ? {} : { dispatchSeq: call.dispatchSeq }),
           ...(opts?.model !== undefined ? { model: opts.model } : {}),
         }
         const child = d.children.createWithKind
@@ -531,6 +537,7 @@ export function buildToolContext(
           cwd: opts?.cwd ?? d.cwd,
           input: task,
           parentEffectId: call.toolUseId,
+          ...(call.dispatchSeq === undefined ? {} : { dispatchSeq: call.dispatchSeq }),
           ...(opts?.role !== undefined ? { role: opts.role } : {}),
           ...(opts?.model !== undefined ? { model: opts.model } : {}),
           ...(opts?.budget !== undefined ? { budget: opts.budget } : {}),
@@ -545,6 +552,9 @@ export function buildToolContext(
         if (opts?.start !== false) void child.run(task).catch(() => undefined)
         return {
           childKey: child.key,
+          ...(call.dispatchSeq === undefined
+            ? {}
+            : { dispatchSeq: call.dispatchSeq, laneId: d.lane, toolUseId: call.toolUseId }),
           ...(child.role ? { role: child.role } : {}),
           ...(child.worktree ? { worktree: child.worktree } : {}),
         }
@@ -625,6 +635,9 @@ export function buildToolContext(
           return {
             childKey: child?.key ?? childKey,
             status,
+            ...(snap.dispatchSeq === undefined || snap.laneId === undefined || snap.toolUseId === undefined
+              ? {}
+              : { dispatchSeq: snap.dispatchSeq, laneId: snap.laneId, toolUseId: snap.toolUseId }),
             ...(snap.executionState ? { executionState: snap.executionState } : {}),
             ...(snap.completionId === undefined ? {} : { completionId: snap.completionId }),
             ...(snap.completionSeq === undefined ? {} : { completionSeq: snap.completionSeq }),

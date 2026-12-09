@@ -199,8 +199,12 @@ export type PlanItem = {
   status: 'todo' | 'doing' | 'done' | 'blocked'
   check?: string
 }
+/** The parent ledger address and model call that dispatched this child. */
 export type ChildStatus = {
   childKey: string
+  dispatchSeq?: number
+  laneId?: string
+  toolUseId?: string
   status:
     | 'starting'
     | 'running'
@@ -487,7 +491,12 @@ export interface ToolContext {
         resident?: boolean
         toolFilter?: ChildAgentToolFilter
       },
-    ): Promise<{ childKey: string; worktree?: string; role?: import('./child-agent.js').ChildRole }>
+    ): Promise<
+      Pick<ChildStatus, 'childKey' | 'dispatchSeq' | 'laneId' | 'toolUseId'> & {
+        worktree?: string
+        role?: import('./child-agent.js').ChildRole
+      }
+    >
     collect(childKey: string, opts?: { wait?: boolean }): Promise<ChildStatus>
     cancel(childKey: string): Promise<ChildStatus>
     resume(childKey: string): Promise<{

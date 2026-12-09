@@ -187,6 +187,14 @@ function modelRefusal(error: unknown, ctx: ToolContext): ToolResult | undefined 
   return { ...fail(text), details: { code: error.code } }
 }
 
+function dispatchFields(
+  child: Pick<ChildStatus, 'dispatchSeq' | 'laneId' | 'toolUseId'>,
+): Record<string, JsonValue> {
+  return child.dispatchSeq !== undefined && child.laneId !== undefined && child.toolUseId !== undefined
+    ? { dispatchSeq: child.dispatchSeq, laneId: child.laneId, toolUseId: child.toolUseId }
+    : {}
+}
+
 /** Why a failed child ended, for `details`; nothing for any other outcome. */
 function failureDetails(status: ChildStatus): Record<string, JsonValue> {
   if (status.status !== 'failed') return {}
@@ -291,7 +299,7 @@ const forkDefinition: ToolDef<typeof forkParameters> = {
 // Preserve the standalone tool's shared-cwd default. Official assembly supplies resolved
 // isolation and worktree preparation through subagentForkToolWithDeps.
 const standaloneForkDeps: SubagentDeps = {
-  limits: { maxDepth: 1, maxFanOut: 8, isolation: 'shared' },
+  limits: { maxDepth: 1, maxFanOut: 16, isolation: 'shared' },
   worktrees: {
     async create() {
       throw new Error('worktree isolation requires the assembled subagent extension')
@@ -510,6 +518,7 @@ export function subagentSpawnTool(deps: SubagentDeps, fork = false): ToolDef<typ
       }
       const details: Record<string, JsonValue> = {
         childKey: spawned.childKey,
+        ...dispatchFields(spawned),
         ...(spawned.role
           ? {
               role: spawned.role,
@@ -537,7 +546,7 @@ export function subagentSpawnTool(deps: SubagentDeps, fork = false): ToolDef<typ
           },
         ],
         details,
-        ...(spawned.role ? { structured: details } : {}),
+        structured: details,
         ...(collected?.status === 'failed' ? { isError: true } : {}),
       }
     },
@@ -630,6 +639,7 @@ export function subagentCollectTool(deps: SubagentDeps): ToolDef<typeof collectP
       const record = state?.children.get(args.childKey)
       const details: Record<string, JsonValue> = {
         childKey: result.childKey,
+        ...dispatchFields(result),
         status: result.status,
         ...failureDetails(result),
         ...(result.completionId === undefined ? {} : { completionId: result.completionId }),
