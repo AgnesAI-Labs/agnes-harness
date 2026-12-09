@@ -154,11 +154,13 @@
   /* ── 3. Controls ─────────────────────────────────────────────────────────────────── */
   /* Buttons: weightless macOS Sequoia satin micro-bevel secondary buttons, specular primary edge. */
   :is(.agh-btn--secondary, .secondary-button):not(:disabled):not([aria-disabled="true"]) {
+    color: var(--agnes-button-outline-content);
     background: var(--agnes-bg-control);
     border-color: var(--agnes-control-border);
     box-shadow: var(--shadow-control);
   }
   :is(.agh-btn--secondary, .secondary-button):hover:not(:disabled):not([aria-disabled="true"]) {
+    color: var(--agnes-button-outline-content);
     background: var(--agnes-bg-control-hover);
     border-color: var(--agnes-control-border-hover);
   }
