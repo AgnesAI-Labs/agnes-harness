@@ -888,12 +888,14 @@ export function deriveRequest(input: DeriveInput): DeriveOutput {
     // A progress check goes after the live notes, the last of the notes written with the request.
     const rank = (prefix: string) => NOTE_RANK.get(prefix) ?? 2
     const candidates = [...(input.notes ?? []), ...liveContextNotes(input.merged.sections, input.surface)]
+    // Include notes already admitted to this request in the same dedupe view as committed rows.
+    const noteSurface = [...input.surface]
     for (const note of candidates.sort((a, b) => rank(a.prefix) - rank(b.prefix))) {
-      const previous = lastNoteText(input.surface, note.prefix)
+      const previous = lastNoteText(noteSurface, note.prefix)
       if (note.dedup.kind === 'present') {
         const key = sanitize(note.dedup.key)
         if (
-          input.surface.some((node) => {
+          noteSurface.some((node) => {
             if (node.kind !== 'user' || node.event.type !== 'user/message') return false
             const data = node.event.data as { kind?: unknown; content?: unknown }
             const text = textOf(blocksOf(data.content))
@@ -916,6 +918,7 @@ export function deriveRequest(input: DeriveInput): DeriveOutput {
       if (note.dedup.kind === 'latest' && `${rendered}${data ?? ''}` === previous) continue
       const event = noteEvent(rendered, data)
       notes.push(event)
+      noteSurface.push(pendingUserNode(event))
       // Rendered by `toMessage` itself, as every later request renders the committed row.
       messages.push(
         data === undefined

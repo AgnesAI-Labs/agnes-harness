@@ -382,8 +382,8 @@ export async function printTurn(booted: Booted, p: ParsedArgs, io: PrintIO, stdo
     const ledger = session.events()[Symbol.asyncIterator]()
     const collector = (async () => {
       for await (const e of { [Symbol.asyncIterator]: () => ledger }) {
-        if (e.seq <= startSeq) continue
-        if (e.seq > lastEventSeq) lastEventSeq = e.seq
+        if (e.seq <= startSeq || e.seq <= lastEventSeq) continue
+        lastEventSeq = e.seq
         if (!sawToken && (e.type === 'assistant/output' || e.type === 'assistant/message')) {
           sawToken = true
           timingMark('first-token')
