@@ -1,3 +1,4 @@
+import { networkInterfaces } from 'node:os'
 import type { SearchProvider, SearchResult } from '@agnes/extension-api'
 import { queryBackend } from './backends.js'
 import {
@@ -92,7 +93,10 @@ function readSecret(resolveSecret: (ref: string) => string | undefined, ref: str
 }
 
 export function createOfficialSearchProvider(
-  options: SearchRuntimeOptions & { resolveSecret(ref: string): string | undefined },
+  options: SearchRuntimeOptions & {
+    resolveSecret(ref: string): string | undefined
+    interfaces?: typeof networkInterfaces
+  },
 ): SearchProvider {
   const runtime = createRuntime(options)
   // The selected backend and its key, when it is ready to search; undefined otherwise.
@@ -103,6 +107,24 @@ export function createOfficialSearchProvider(
     const provider = resolveProvider(loaded.config, selected)
     const secret = readSecret(options.resolveSecret, provider.secretRef)
     if (!providerReady(provider, provider.needsKey ? Boolean(secret) : true)) return undefined
+    // A network-isolated container can still reach a loopback search service.
+    const hostname = new URL(provider.endpoint).hostname
+    if (
+      !['localhost', '[::1]'].includes(hostname) &&
+      !/^127(?:\.\d+){3}$/.test(hostname) &&
+      !hostname.endsWith('.localhost')
+    ) {
+      try {
+        if (
+          !Object.values((options.interfaces ?? networkInterfaces)()).some((addresses) =>
+            addresses?.some((address) => !address.internal),
+          )
+        )
+          return undefined
+      } catch {
+        // An unavailable interface inventory does not establish that the backend is offline.
+      }
+    }
     return { config: loaded.config, provider, secret }
   }
   return {

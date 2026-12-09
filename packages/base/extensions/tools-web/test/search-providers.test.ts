@@ -157,6 +157,12 @@ describe('official search providers', () => {
     })
     expect(store.values.get(searchSecretRef('brave'))).toBe(KEY)
     expect(readiness.ready?.()).toBe(true)
+    const offline = createOfficialSearchProvider({
+      dataDir: dir,
+      resolveSecret: (ref) => store.values.get(ref),
+      interfaces: () => ({}),
+    })
+    expect(offline.ready?.()).toBe(false)
     // A keyed backend without its key is not ready.
     expect(createOfficialSearchProvider({ dataDir: dir, resolveSecret: () => undefined }).ready?.()).toBe(
       false,
