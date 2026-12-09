@@ -40,6 +40,7 @@ export function normalizeConfigModel(value: unknown): ConfigModel | undefined {
           'mediaWire',
           'input',
           'inputUserOverride',
+          'limitsUserOverride',
         ].includes(key),
     )
   )
@@ -74,6 +75,7 @@ export function normalizeConfigModel(value: unknown): ConfigModel | undefined {
     (typeof value.inputUserOverride !== 'boolean' || (value.inputUserOverride && !value.input))
   )
     return undefined
+  if ('limitsUserOverride' in value && value.limitsUserOverride !== true) return undefined
   if ('reasoning' in value && typeof value.reasoning !== 'boolean') return undefined
   if (
     'contextWindow' in value &&

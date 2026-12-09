@@ -142,7 +142,11 @@ export const TOOL_NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/
 
 // The author-facing content shape is deliberately not the ledger's tool-result shape; the
 // kernel converts between them when it records the call.
-export interface ToolResult {
+/** The four command-provider fields form a single optional receipt. */
+export type CommandReceipt =
+  | { exitCode: number | null; signal: string | null; timedOut: boolean; providerExecuted: true }
+  | { exitCode?: never; signal?: never; timedOut?: never; providerExecuted?: never }
+export type ToolResult = CommandReceipt & {
   content: Array<
     | { type: 'text'; text: string }
     | { type: 'image'; ref: ArtifactRef; mime: string }
@@ -207,8 +211,12 @@ export type PlanRevision = {
   reason?: string
 }
 export type PlanChange = { goal?: string; reason?: string; revoked?: boolean }
+/** The parent ledger address and model call that dispatched this child. */
 export type ChildStatus = {
   childKey: string
+  dispatchSeq?: number
+  laneId?: string
+  toolUseId?: string
   status:
     | 'starting'
     | 'running'
@@ -230,6 +238,9 @@ export type ChildStatus = {
   /** The cap a `failed` child's last turn stopped at, when it did not end in error. */
   stopReason?: 'budget' | 'max_steps'
   credits?: number
+  /** Ledger step number in the latest child turn, when available. */
+  stepsUsed?: number
+  terminalReason?: string
   waitTimedOut?: boolean
   completionId?: string
   completionSeq?: number
@@ -423,6 +434,8 @@ export interface ToolContext {
     openProcess?: (
       request: Readonly<{
         argv: readonly string[]
+        /** Complete POSIX one-shot program. A Host supporting sealed input returns stdinSealed. */
+        oneShotScript?: string
         /** Cancellation while opening; returning a handle detaches its lifetime from this call. */
         signal?: AbortSignal
         /** Execution directory snapshot at the start of this call (or the explicitly requested operation).
@@ -448,7 +461,7 @@ export interface ToolContext {
     /** Admit one already-authorized MCP server into the current turn. Builtin discovery only. */
     admitMcpCatalog?(serverId: string): Promise<void>
     /** Whether this turn may wait for one MCP server. Builtin discovery only. */
-    authorizeMcpCatalog?(serverId: string): boolean
+    authorizeMcpCatalog?(serverId: string, name?: string): boolean
     /**
      * Notifies when one server loses scoped discovery authority, including once if it already has.
      * The returned function removes the subscription. Builtin discovery only.
@@ -496,7 +509,12 @@ export interface ToolContext {
         resident?: boolean
         toolFilter?: ChildAgentToolFilter
       },
-    ): Promise<{ childKey: string; worktree?: string; role?: import('./child-agent.js').ChildRole }>
+    ): Promise<
+      Pick<ChildStatus, 'childKey' | 'dispatchSeq' | 'laneId' | 'toolUseId'> & {
+        worktree?: string
+        role?: import('./child-agent.js').ChildRole
+      }
+    >
     collect(childKey: string, opts?: { wait?: boolean }): Promise<ChildStatus>
     cancel(childKey: string): Promise<ChildStatus>
     resume(childKey: string): Promise<{

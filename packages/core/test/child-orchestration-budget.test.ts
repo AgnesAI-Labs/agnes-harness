@@ -653,7 +653,15 @@ describe('background completion notices', () => {
     const { q, wakes, owner } = queue()
     const deliveries = [q.enqueue(owner, notice(1)), q.enqueue(owner, notice(1))]
     vi.advanceTimersByTime(45)
-    deliveries.push(q.enqueue(owner, notice(2)))
+    const second = notice(2)
+    const capsule = JSON.stringify({
+      artifact: 'a'.repeat(700),
+      build: 'passed',
+      test: 'green',
+      ref: 'release',
+    })
+    second.system.data.result = capsule
+    deliveries.push(q.enqueue(owner, { ...second, handoffOnly: true }))
     expect(wakes).toHaveLength(0)
     deliveries.push(q.enqueue(owner, { ...notice(3), omitClosingText: true }, true))
     expect(wakes).toHaveLength(1)
@@ -665,6 +673,7 @@ describe('background completion notices', () => {
           childKey: `p/${i}`,
           commandId: `command-${i}`,
           resultSeq: i + 10,
+          ...(i === 2 ? { handoff: capsule } : {}),
         })),
       },
     })

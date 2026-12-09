@@ -3,9 +3,11 @@ import type { ChildTaskRecord } from '@agnes/core-child-control/child/types'
 import { sha256Hex } from '@agnes/core-common/request/hash'
 import { CoreError } from '@agnes/core-common/types'
 import { scanPages } from '@agnes/core-ledger/log/scan-pages'
+import type { Inbox } from '@agnes/core-ledger/reduce/shapes'
 import { withNoteLanguage } from '../request/note-language.js'
+import { inboxEvent } from '../step/inbox.js'
 import type { SessionImpl } from '../step/session.js'
-import { childResultSequence } from './collected-result.js'
+import { childResultSequence, pruneChildFromInbox } from './collected-result.js'
 import { childCompletionId } from './completion-notice.js'
 import { retiredCompletionIdentity } from './idle-retirement-fact.js'
 
@@ -18,10 +20,10 @@ type CollectedFacts = {
   observedApprovalRevisions: Set<number>
 }
 
-async function hasStateObserved(
+export async function hasStateObserved(
   parent: SessionImpl,
   childKey: string,
-  state: 'waiting_approval',
+  state: 'waiting_approval' | 'paused' | 'disconnected',
   stateRevision: number,
 ): Promise<boolean> {
   if (typeof parent.scan !== 'function') return false
@@ -45,7 +47,7 @@ async function hasStateObserved(
 export async function recordChildStateObserved(
   parent: SessionImpl,
   childKey: string,
-  state: 'waiting_approval',
+  state: 'waiting_approval' | 'paused' | 'disconnected',
   stateRevision: number,
 ): Promise<void> {
   if (parent.closingOrClosed) return
@@ -54,7 +56,13 @@ export async function recordChildStateObserved(
     throw new CoreError('E_CHILD_NOT_FOUND', `unknown child ${childKey}`, { childKey })
   await parent.locked(async () => {
     if (await hasStateObserved(parent, childKey, state, stateRevision)) return
+    const commandId = `child-state:${sha256Hex(JSON.stringify([childKey, stateRevision, state]))}`
+    const items = pruneChildFromInbox(
+      parent.latest('inbox') as Inbox | undefined,
+      (entry) => entry.commandId === commandId,
+    )
     await parent.d.log.append([
+      ...(items ? [inboxEvent(parent.lane, parent.d.actor, { items })] : []),
       parent.ev(STATE_OBSERVED, { childKey, state, stateRevision }, { ignorable: true }),
     ])
   })

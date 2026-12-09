@@ -130,3 +130,47 @@ for (const theme of ['light', 'dark'])
     })
     await readable(page, `${theme}/enabled beneath pointer`)
   })
+
+for (const theme of ['light', 'dark'])
+  test(`${theme} buttons inherit skin colors and recover their defaults when the skin is removed`, async ({
+    page,
+  }) => {
+    await page.setContent(
+      `<html class="${theme}"><head><style>${css}</style></head><body><main id="fixture"></main></body></html>`,
+    )
+    await page.addScriptTag({ content: fixture })
+    const primary = page.locator('.agh-btn--primary').first()
+    const secondary = page.locator('button.secondary-button')
+    const nativePrimary = page.locator('button.primary-button')
+    const defaultFill = theme === 'light' ? 'rgb(239, 241, 247)' : 'rgb(43, 48, 64)'
+    for (const button of [primary, nativePrimary, secondary])
+      await expect(button).toHaveCSS('background-color', defaultFill)
+
+    const skin = {
+      '--agnes-button-primary-bg': '#137253',
+      '--agnes-button-primary-bg-hover': '#085941',
+      '--agnes-button-primary-content': '#ffffff',
+      '--agnes-bg-control': '#e2f5ec',
+      '--agnes-button-outline-content': '#154933',
+    }
+    await page.evaluate((tokens) => {
+      for (const [name, value] of Object.entries(tokens))
+        document.documentElement.style.setProperty(name, value)
+    }, skin)
+    for (const button of [primary, nativePrimary]) {
+      await expect(button).toHaveCSS('background-color', 'rgb(19, 114, 83)')
+      await expect(button).toHaveCSS('color', 'rgb(255, 255, 255)')
+      await button.hover()
+      await expect(button).toHaveCSS('background-color', 'rgb(8, 89, 65)')
+    }
+    await expect(secondary).toHaveCSS('background-color', 'rgb(226, 245, 236)')
+    await expect(secondary).toHaveCSS('color', 'rgb(21, 73, 51)')
+    await secondary.hover()
+    await expect(secondary).toHaveCSS('color', 'rgb(21, 73, 51)')
+    await page.mouse.move(0, 0)
+    await page.evaluate((names) => {
+      for (const name of names) document.documentElement.style.removeProperty(name)
+    }, Object.keys(skin))
+    for (const button of [primary, nativePrimary, secondary])
+      await expect(button).toHaveCSS('background-color', defaultFill)
+  })

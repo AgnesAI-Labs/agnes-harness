@@ -508,7 +508,7 @@ function inferenceContext(
   const active = currentCatalogSnapshot(s, snapshot)
   const coreTools = toolNamesForModel(
     (requestedTools ? [...requestedTools] : discloseTools(s)).filter(
-      (name) => !toolArgumentsDisabled(s, name) && (requestedTools ? true : active.byName.has(name)),
+      (name) => !toolArgumentsDisabled(s, name) && (!snapshot.byName.has(name) || active.byName.has(name)),
     ),
     active,
     computerUseAllowed,
@@ -1055,6 +1055,7 @@ export async function runInference(s: SessionImpl): Promise<StepOutcome> {
       ...(headerEvent ? [headerEvent] : []),
       effect.intent,
     ]
+    const stepIndex = pre.findIndex((row) => row.type === 'step/start')
     const headerIndex = headerEvent ? pre.indexOf(headerEvent) : -1
     const intentIndex = pre.indexOf(effect.intent)
     const freshness = experienceCommitCheck(s, preparedOutput.stamp)
@@ -1072,6 +1073,12 @@ export async function runInference(s: SessionImpl): Promise<StepOutcome> {
       },
       {
         ...freshness,
+        batchParents: headerEvent
+          ? [
+              [headerIndex, stepIndex],
+              [intentIndex, stepIndex],
+            ]
+          : [[intentIndex, stepIndex]],
         commitCheck() {
           if (requestEvidenceRevision(s) !== revision)
             throw new CoreError('E_REQUEST_FROZEN', 'Model context changed')
@@ -1362,7 +1369,7 @@ export async function runInference(s: SessionImpl): Promise<StepOutcome> {
     // text blocks refuses the whole request over a block core invented.
     const stopReason = truncated ? 'max_tokens' : calls.length ? 'tool_use' : 'end_turn'
     const rawContent = [
-      ...(thinking
+      ...(thinking || done?.thinkingSignature
         ? [
             {
               type: 'thinking' as const,

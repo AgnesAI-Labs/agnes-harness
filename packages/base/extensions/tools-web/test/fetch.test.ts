@@ -193,7 +193,7 @@ describe('web_fetch tool', () => {
     expect(output.isError).toBe(true)
     expect(JSON.stringify(output.content)).toContain('WEB_FETCH_UNAVAILABLE')
   })
-  it('preserves capability denial and caller cancellation', async () => {
+  it('preserves network policy, capability denial and caller cancellation', async () => {
     const ctx = fakeToolContext()
     ctx.net.fetchPublic = async () => {
       throw Object.assign(new Error('Destination refused https://example.test/?q=private-marker'), {

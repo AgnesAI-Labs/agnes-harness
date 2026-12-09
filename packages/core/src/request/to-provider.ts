@@ -1,4 +1,5 @@
 import { CoreError } from '@agnes/core-common/types'
+import { processReceipt } from '@agnes/core-effects/effects/tool-dispatch'
 import {
   SLOT_NAMES,
   validateAgainst,
@@ -141,6 +142,7 @@ function toWireMessage(
       toolUseId: first.toolUseId,
       content: [{ type: 'text', text: first.text }, ...legacy, ...media],
       isError: first.isError,
+      ...processReceipt(first),
     }
   }
   if (m.role === 'assistant') {

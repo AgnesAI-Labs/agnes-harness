@@ -455,8 +455,8 @@
           "items": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 128,
-            "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,127}$"
+            "maxLength": 256,
+            "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,255}$"
           }
         }
       }
@@ -586,6 +586,7 @@
             "properties": {
               "code": {
                 "enum": [
+                  "superseded",
                   "malformed",
                   "invalid-name",
                   "invalid-schema",
@@ -593,7 +594,10 @@
                   "description-too-long"
                 ]
               },
-              "name": { "type": "string", "minLength": 1, "maxLength": 128 }
+              "name": { "type": "string", "minLength": 1, "maxLength": 256 },
+              "declarationIndex": { "type": "integer", "minimum": 0 },
+              "winnerIndex": { "type": "integer", "minimum": 0 },
+              "schemaJson": { "type": "string", "maxLength": 4096 }
             }
           }
         },
@@ -621,7 +625,7 @@
       "additionalProperties": false,
       "required": ["name", "description", "inputSchema"],
       "properties": {
-        "name": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 256 },
         "description": { "type": "string", "maxLength": 4096 },
         "inputSchema": { "$ref": "#/$defs/McpInputSchema" }
       }

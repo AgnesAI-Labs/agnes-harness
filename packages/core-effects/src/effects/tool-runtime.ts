@@ -16,7 +16,7 @@ const skipped = () => ({
 export const defaultToolRuntimeProvider = {
   id: 'default',
   version: '1.0.0',
-  create(options: ToolSchedulingPolicy): ToolRuntime {
+  create(options: ToolSchedulingPolicy & { childParallel?: number }): ToolRuntime {
     if (!Number.isSafeInteger(options.maxParallel) || options.maxParallel < 1)
       throw new Error('tools.max_parallel must be a positive integer')
     let lifetime = new AbortController()
@@ -47,6 +47,12 @@ export const defaultToolRuntimeProvider = {
           const batchSignal = AbortSignal.any([combined, stopped.signal])
           let failed = false
           let failure: unknown
+          // An awaited child occupies a tool slot until it finishes. Pure delegation batches
+          // may use the child limit; ordinary calls and exclusive barriers retain their policy.
+          const childBatch = calls.every(
+            (call) => call.name === 'subagent_spawn' || call.name === 'subagent_fork',
+          )
+          const maxParallel = (childBatch ? options.childParallel : undefined) ?? options.maxParallel
           const results = await scheduleBatch(
             calls.map((call, ordinal) => ({
               ordinal,
@@ -64,7 +70,7 @@ export const defaultToolRuntimeProvider = {
                 }
               },
             })),
-            { maxParallel: options.maxParallel, signal: batchSignal, onSkipped: skipped },
+            { maxParallel, signal: batchSignal, onSkipped: skipped },
           )
           if (failed) throw failure
           return results
@@ -78,3 +84,37 @@ export const defaultToolRuntimeProvider = {
     }
   },
 } satisfies ToolRuntimeProvider
+
+export type CachedToolRuntime = {
+  provider: ToolRuntimeProvider
+  maxParallel: number
+  childParallel: number
+  runtime: ToolRuntime
+}
+
+/** Retain each session-owned runtime through close so preset switches can drain existing batches. */
+export async function sessionToolRuntime(
+  instances: CachedToolRuntime[],
+  provider: ToolRuntimeProvider,
+  configuredParallel: number | undefined,
+  maxFanOut: number,
+  signal: AbortSignal,
+): Promise<ToolRuntime> {
+  const maxParallel = configuredParallel ?? 4
+  const childParallel = configuredParallel ?? Math.max(1, maxFanOut)
+  const cached = instances.find(
+    (entry) =>
+      entry.provider === provider &&
+      entry.maxParallel === maxParallel &&
+      entry.childParallel === childParallel,
+  )
+  if (cached) return cached.runtime
+  const policy = provider.id === 'default' ? { maxParallel, childParallel } : { maxParallel }
+  const runtime = await provider.create(policy, signal)
+  instances.push({ provider, maxParallel, childParallel, runtime })
+  if (signal.aborted) {
+    await runtime.cancel()
+    signal.throwIfAborted()
+  }
+  return runtime
+}

@@ -218,6 +218,7 @@ const run = async (
     sampling?: RequestBody['sampling']
     networkTimeouts?: ManualRoute['networkTimeouts']
     signal?: AbortSignal
+    maxRetries?: number
   } = {},
 ): Promise<WireEvent[]> => {
   const model = fakeModel({
@@ -236,7 +237,11 @@ const run = async (
     models: [model],
     ...(options.networkTimeouts ? { networkTimeouts: options.networkTimeouts } : {}),
   }
-  const adapter = new PiAdapter({ manualRoutes: [decl], maxRetries: 0, sleep: async () => {} })
+  const adapter = new PiAdapter({
+    manualRoutes: [decl],
+    maxRetries: options.maxRetries ?? 0,
+    sleep: async () => {},
+  })
   adapter.bindCredential('gw', credential)
   const out: WireEvent[] = []
   for await (const event of adapter.stream(
@@ -260,6 +265,28 @@ const run = async (
 }
 
 describe('the request goes to the endpoint the route declared', () => {
+  it('recovers an HTTP 200 stream that closes before its first completion frame', async () => {
+    let requests = 0
+    stall = (response) => {
+      response.writeHead(200, { 'content-type': 'text/event-stream' })
+      if (++requests <= 3) response.end(': keepalive\n\n')
+      else
+        response.end(
+          'data: {"choices":[{"index":0,"delta":{"content":"recovered"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+        )
+    }
+    try {
+      const events = await run('openai-completions', 'BOUND-KEY', declaredUrl(), { maxRetries: 5 })
+      expect(events.filter((event) => event.type === 'text_delta')).toEqual([
+        { type: 'text_delta', delta: 'recovered' },
+      ])
+      expect(events.at(-1)).toMatchObject({ type: 'done' })
+      expect(requests).toBe(4)
+    } finally {
+      stall = undefined
+    }
+  })
+
   it('ignores ambient long cache retention for Anthropic requests', async () => {
     const previous = process.env.PI_CACHE_RETENTION
     setEnv('PI_CACHE_RETENTION', 'long')

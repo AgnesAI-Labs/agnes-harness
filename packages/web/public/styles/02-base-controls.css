@@ -156,7 +156,7 @@
     left: 0.75rem;
     padding: 0.625rem 0.75rem;
     border-radius: var(--radius-lg);
-    color: var(--agnes-text-inverse);
+    color: var(--agnes-button-primary-content);
     background: var(--agnes-button-primary-bg);
     transform: translateY(-180%);
     transition: transform var(--transition-fast);

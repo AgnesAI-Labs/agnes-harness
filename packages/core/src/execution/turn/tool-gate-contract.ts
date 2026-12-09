@@ -181,7 +181,9 @@ async function beforeToolCall(
     undefined,
     true,
   )
-  return decision.allow ? undefined : { reason: decision.reason, rows: deniedCallRows(s, call, source) }
+  return decision.allow
+    ? undefined
+    : { reason: decision.reason, source, rows: deniedCallRows(s, call, source) }
 }
 
 export async function hasLoopEffect(s: SessionImpl, call: PlannedCall) {

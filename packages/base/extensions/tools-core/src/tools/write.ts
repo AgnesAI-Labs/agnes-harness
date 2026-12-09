@@ -2,7 +2,7 @@ import { type Bytes, supportsBoundCreate, type ToolResult } from '@agnes/extensi
 import { defineTool } from '@agnes/plugin-runtime'
 import type { LspSessions } from '../../../lsp/src/registry.js'
 import type { FileChangeRecorder } from '../file-change.js'
-import { fsFailure, notObservedText } from '../guards/feedback.js'
+import { fsFailure, notObservedText, shellWritePreview } from '../guards/feedback.js'
 import { withFileLock } from '../guards/mutation-queue.js'
 import { ABSENT, observe, observedVersion, UNKNOWN_VERSION, versionOf } from '../guards/observed.js'
 import { osWriteFailure } from '../guards/os-write-errors.js'
@@ -21,7 +21,7 @@ export function createWriteTool(record?: FileChangeRecorder, lsp?: LspSessions) 
   return defineTool({
     name: 'write',
     description:
-      'Create or overwrite a file with the given content. For large generated files, first write a small valid scaffold with unique section markers, then fill the sections with multiple edit calls. Aim for at most 8 KiB of generated content per call to avoid model output truncation; do not generate a whole large file in one call. Read an existing file in this session before overwriting it. Overwriting an existing file is destructive, and content that looks like a partial copy of what is already there is refused rather than written.',
+      'Create or overwrite a file with the given content. For large generated files, first write a small valid scaffold with unique section markers, then fill the sections with multiple edit calls. Aim for at most 8 KiB of generated content per call to avoid model output truncation; do not generate a whole large file in one call. Read a nonempty file in this session before overwriting it, or use edit with a unique search string. Overwriting an existing file is destructive, and content that looks like a partial copy of what is already there is refused rather than written.',
     parameters: WriteParams,
     meta: {
       paths: [{ arg: 'path', access: 'write' }],
@@ -63,7 +63,7 @@ export function createWriteTool(record?: FileChangeRecorder, lsp?: LspSessions) 
           existed = false
         }
         const seen = observedVersion(ctx.session.key, abs)
-        if (existed && seen === undefined)
+        if (existed && oldBytes.length > 0 && seen === undefined)
           return {
             content: [
               {
@@ -80,21 +80,29 @@ export function createWriteTool(record?: FileChangeRecorder, lsp?: LspSessions) 
               ? await versionOf(ctx, target, oldBytes, MAX_READ_BYTES)
               : (currentVersion ?? (await versionOf(ctx, target, oldBytes, MAX_READ_BYTES)))
             : ABSENT
-          if (seen === UNKNOWN_VERSION || now === undefined || now !== seen)
+          if (seen === UNKNOWN_VERSION || now === undefined || now !== seen) {
+            const preview =
+              seen !== UNKNOWN_VERSION && existed
+                ? shellWritePreview(ctx, oldBytes, old, currentVersion)
+                : undefined
             return {
               content: [
                 {
                   type: 'text',
-                  text: `write refused (stale read): ${args.path} ${seen === UNKNOWN_VERSION || now === undefined ? 'could not be verified since you last read it' : 'changed after you last read it'} - another session, a shell command or an external process modified it, and writing now would discard those changes. Read the file again, merge your intended change into the current content, then write; or use edit to change only the part you mean to.`,
+                  text: preview
+                    ? `write refused (stale read): the file changed. Nothing was written. A shell ran recently in this session. Read the file again before submitting merged content. Current file (JSON string):`
+                    : `write refused (stale read): ${args.path} ${seen === UNKNOWN_VERSION || now === undefined ? 'could not be verified since you last read it' : 'changed after you last read it'} - another session, a shell command or an external process modified it, and writing now would discard those changes. Read the file again, merge your intended change into the current content, then write; or use edit to change only the part you mean to.`,
                 },
+                ...(preview ? [{ type: 'text' as const, text: preview }] : []),
               ],
               isError: true,
               details: { code: 'FS_STALE_VERSION', path: args.path },
             }
+          }
         }
         const content = writeContent(target, args.content, old)
         const after = enc.encode(content)
-        const t = looksTruncated(old, content, { allowShrink: args.allowShrink === true })
+        const t = looksTruncated(old, content, { allowShrink: args.allowShrink === true, path: target })
         if (t.truncated)
           return {
             content: [

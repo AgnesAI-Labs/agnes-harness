@@ -1,5 +1,6 @@
 import type { InferenceEvent } from '@agnes/protocol'
 
+import { streamDisconnect } from '../../retry.js'
 import { finishGrace } from './stream-watchdog.js'
 
 type Failure = { phase: 'connect' | 'body' | 'stream'; code: string; retryable: boolean }
@@ -37,6 +38,7 @@ function retryable(code: string, phase: Failure['phase']): boolean {
 
 /** Keep only known transport facts. Neither exception bodies nor URLs enter stored events. */
 export function networkFailure(error: unknown, phase: Failure['phase']): Failure | undefined {
+  let disconnected = false
   const seen = new Set<unknown>()
   const pending: unknown[] = [error]
   for (let inspected = 0; pending.length && inspected < 16; inspected++) {
@@ -44,12 +46,17 @@ export function networkFailure(error: unknown, phase: Failure['phase']): Failure
     if (!next || typeof next !== 'object' || seen.has(next)) continue
     seen.add(next)
     const value = next as { code?: unknown; cause?: unknown; errors?: unknown }
+    if (
+      value.code === 'TRANSPORT' ||
+      (next instanceof Error && next.name !== 'AbortError' && streamDisconnect.test(next.message))
+    )
+      disconnected = true
     if (typeof value.code === 'string' && (TRANSIENT.has(value.code) || PERMANENT.has(value.code)))
       return { phase, code: value.code, retryable: retryable(value.code, phase) }
     pending.push(value.cause)
     if (Array.isArray(value.errors)) pending.push(...value.errors.slice(0, 8))
   }
-  return undefined
+  return disconnected ? { phase, code: 'TRANSPORT', retryable: true } : undefined
 }
 export function networkEvent(failure: Failure): Extract<InferenceEvent, { type: 'error' }> {
   return {

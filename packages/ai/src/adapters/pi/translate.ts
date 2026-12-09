@@ -2,6 +2,7 @@ import type { ResponseMeta, ToolCall } from '@agnes/protocol'
 import type { Api, AssistantMessage, AssistantMessageEvent, Model } from '@earendil-works/pi-ai'
 import type { WireEvent } from '../../adapter.js'
 import { type BadRequestBody, classifyPiError } from './errors.js'
+import type { geminiToolSignatures } from './wire.js'
 
 export function wireTokens(u: AssistantMessage['usage']) {
   const { input, output, cacheRead, cacheWrite, reasoning } = u
@@ -42,6 +43,7 @@ export function translateEvent(
   wire: ResponseMeta = {},
   badRequest?: BadRequestBody,
   contentSeen = false,
+  toolSignatures?: ReturnType<typeof geminiToolSignatures>,
 ): WireEvent[] {
   switch (ev.type) {
     case 'start':
@@ -94,7 +96,9 @@ export function translateEvent(
                 b.thinkingSignature !== '',
             )
           : undefined
-      const thinkingSignature = signature?.type === 'thinking' ? signature.thinkingSignature : undefined
+      const reasoning = signature?.type === 'thinking' ? signature.thinkingSignature : undefined
+      const thinkingSignature =
+        reason !== 'length' && toolSignatures ? toolSignatures.encode(ev.message, reasoning) : reasoning
       // Some transports deliver the truncated tool block only on the terminal message.
       // Mark its presence for Core without manufacturing a completed call or a result.
       const truncatedTool =

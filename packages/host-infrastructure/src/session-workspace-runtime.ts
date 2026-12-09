@@ -569,6 +569,9 @@ export class SessionWorkspaceRuntimeTable implements ChildWorkspaceRuntimePort {
                   )
                   const handle: SandboxProcess = {
                     enforcement: process.enforcement,
+                    ...(process.stdinSealed ? { stdinSealed: true } : {}),
+                    ...(process.pid ? { pid: process.pid } : {}),
+                    ...(process.ptyOutputEnded ? { ptyOutputEnded: process.ptyOutputEnded } : {}),
                     exited: process.exited,
                     onOutput: (listener) => process.onOutput(listener),
                     write: (text) => process.write(text),
