@@ -88,7 +88,7 @@ function contextWire(snapshot: unknown): ContextReturn {
 }
 
 /** Largest tool result a hook may hand back before the session's own budget cuts it down. */
-const HOOK_TOOL_RESULT_MAX_BYTES = 16_777_216
+export const HOOK_TOOL_RESULT_MAX_BYTES = 16_777_216
 
 /**
  * Closed author return validation. Never execute getters or reuse an extension-owned object.

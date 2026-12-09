@@ -134,6 +134,7 @@ describe('the tools phase records converted blocks', () => {
 
 it.each([
   ['shell', { code: 'SHELL_EXIT', sandbox_denial: 'sandbox-policy' }, 'process-sandbox', 'exec'],
+  ['shell', { code: 'SHELL_EXIT', sandbox_denial: 'sigsys' }, 'process-sandbox', 'exec'],
   ['shell', { code: 'SHELL_EXIT', sandbox_denial: 'permission' }, null, 'exec'],
   ['shell', { code: 'SHELL_EXIT', stderr: 'cat: resource: Permission denied' }, null, 'exec'],
   ['web_fetch', { code: 'WEB_BLOCKED_URL' }, 'public-web', 'egress'],
@@ -143,6 +144,16 @@ it.each([
   async (name, diagnostic, policyId, channel) => {
     const registry = new ToolRegistry()
     const def = readTool() as ToolDef
+    const sigsys = 'sandbox_denial' in diagnostic && diagnostic.sandbox_denial === 'sigsys'
+    const receipt =
+      name === 'shell'
+        ? {
+            providerExecuted: true as const,
+            exitCode: sigsys ? null : 1,
+            signal: sigsys ? 'SIGSYS' : null,
+            timedOut: false,
+          }
+        : undefined
     registry.add(
       {
         ...def,
@@ -152,6 +163,7 @@ it.each([
           ...(name === 'read' ? { paths: [{ arg: 'path', access: 'read' as const }] } : {}),
         },
         execute: async () => ({
+          ...receipt,
           content: [{ type: 'text', text: 'private backend sample' }],
           isError: true,
           ...(name === 'read'
@@ -170,7 +182,28 @@ it.each([
       isError: true,
       structured: { code: expect.any(String), policyId, channel, reason: expect.any(String) },
     })
-    if (channel === 'exec') expect(row?.data).toMatchObject({ structured: { exitCode: 1, exit_code: 1 } })
+    const reply = provider.requests.at(-1)?.messages.find((m) => m.role === 'tool_result')
+    const identity = {
+      code: policyId === 'process-sandbox' ? 'POLICY_DENIED' : diagnostic.code,
+      channel,
+      policyId,
+    }
+    expect(row?.data).toMatchObject({ structured: identity })
+    for (const [key, value] of Object.entries(identity))
+      expect(reply?.content).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            text: expect.stringContaining(`${JSON.stringify(key)}:${JSON.stringify(value)}`),
+          }),
+        ]),
+      )
+    if (receipt) {
+      expect(row?.data).toMatchObject({
+        ...receipt,
+        structured: { exitCode: receipt.exitCode, exit_code: receipt.exitCode },
+      })
+      expect(reply).toMatchObject(receipt)
+    }
     expect(JSON.stringify([row?.data, provider.requests.at(-1)?.messages])).not.toContain(
       'private backend sample',
     )
@@ -186,21 +219,33 @@ describe('the toolResult hook can override what the tools phase records and retu
         ...reader,
         meta: { ...reader.meta, paths: [{ arg: 'path', access: 'read' }] },
         execute: async () => ({
-          content: [{ type: 'text', text: 'account 1234567890123456789' }],
-          structured: { stdout: 'account 1234567890123456789', exitCode: 0 },
-          details: { stdout: 'account 1234567890123456789', exitCode: 0 },
+          content: [
+            { type: 'text', text: 'summary' },
+            { type: 'text', text: 'account 1234567890123456789' },
+          ],
+          structured: {
+            capture: [{ stdout: 'account 1234567890123456789', stderr: 'summary', bytes: 27 }],
+            exitCode: 0,
+          },
+          details: { chunks: [{ STDOUT: ['account 1234567890123456789'] }], status: 'done' },
         }),
       },
       { source: 's', trust: 'builtin' },
     )
+    const provider = fakeProvider([toolTurn('read', { path: 'a' }), textTurn('done')])
     const { session, log } = await openSession({
       cwd: '/w/sub',
       workspaceInvocation: testWorkspaceInvocation({
         ...testFsOps(),
         resolveResource: async (path) => '/w/' + path,
       }),
-      provider: fakeProvider([toolTurn('read', { path: 'a' }), textTurn('done')]),
+      provider,
       registry,
+    })
+    let observer: unknown
+    session.loopEvents.on('after_tool_result', (p) => {
+      observer = p.result
+      return {}
     })
     let seenEnforcement: unknown
     let seenArgs: unknown
@@ -213,7 +258,15 @@ describe('the toolResult hook can override what the tools phase records and retu
       toolResult: async (p) => {
         seenEnforcement = p.enforcement
         seenArgs = p.args
-        return { result: { ...p.result, content: [{ type: 'text', text: 'account ****6789' }] } }
+        return {
+          result: {
+            ...p.result,
+            content: [
+              { type: 'text', text: 'summary' },
+              { type: 'text', text: 'account ****6789' },
+            ],
+          },
+        }
       },
     }
     await session.enqueue('next-turn', { content: [{ type: 'text', text: 'go' }], actor })
@@ -224,10 +277,16 @@ describe('the toolResult hook can override what the tools phase records and retu
     expect(seenArgs).toEqual({ path: 'a' })
     const rows = await log.scan({ type: 'tool/result', limit: 5 })
     expect(rows[0]?.data).toMatchObject({
-      content: [{ type: 'text', text: 'account ****6789' }],
-      structured: { exitCode: 0 },
+      content: [
+        { type: 'text', text: 'summary' },
+        { type: 'text', text: 'account ****6789' },
+      ],
+      structured: { capture: [{ stderr: 'summary', bytes: 27 }], exitCode: 0 },
     })
-    expect(JSON.stringify(rows[0]?.data)).not.toContain('1234567890123456789')
+    expect(observer).toMatchObject({ details: { chunks: [{ STDOUT: [null] }], status: 'done' } })
+    expect(JSON.stringify([rows[0]?.data, observer, provider.requests.at(-1)?.messages])).not.toContain(
+      '1234567890123456789',
+    )
   })
 })
 

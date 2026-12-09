@@ -9,7 +9,7 @@ import { raisedRisk } from '../step/approval-ask.js'
 import type { HookPort } from '../step/session.js'
 import { type DispatchContext, HOOK_UNHANDLED, type HookEngine } from './engine.js'
 import { discoverResources, type ResourceDiscovery, type ResourceDiscoveryInputs } from './resources.js'
-import { reconcileStreamPreviews } from './stream-previews.js'
+import { reconcileStreamPreviews, retainsResultContent } from './stream-previews.js'
 
 type CachedContextResult = { ext: string; result: ContextResult; hook?: number }
 
@@ -275,14 +275,16 @@ export class SessionHookPort implements HookPort {
     signal?: AbortSignal,
   ): ReturnType<NonNullable<HookPort['toolResult']>> {
     const reminders = new Map<string, import('../execution/turn/tool-gate-contract.js').BoundReminder>()
+    const { originalResult: _original, ...payload } = p
     let result = p.result
+    let exposeOriginal = true
     // Each handler must see the *current* accumulated result, not the original one: otherwise a
     // handler placed after another (e.g. a third-party hook after hooks-runner's own tool-result
     // interception) would read stale data and its accepted return would silently wipe out an
     // earlier accepted rewrite instead of building on it.
     const outcome = await this.engine.dispatch(
       'tool_result',
-      () => ({ ...p, originalResult: p.result, result }),
+      () => ({ ...payload, ...(exposeOriginal ? { originalResult: p.result } : {}), result }),
       this.callContext(signal),
       {
         snapshot: this.snapshot(),
@@ -296,7 +298,11 @@ export class SessionHookPort implements HookPort {
             }
             reminders.set(JSON.stringify(reminder), reminder)
           }
-          if (value.result) result = reconcileStreamPreviews(result, value.result)
+          if (value.result) {
+            // Later handlers may inspect originalResult for provenance until a transform masks the source.
+            exposeOriginal &&= retainsResultContent(result, value.result) && !value.reminder?.secretRedacted
+            result = reconcileStreamPreviews(result, value.result)
+          }
         },
       },
     )

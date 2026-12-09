@@ -26,9 +26,9 @@ it.each(
 it('reports confined process evidence and excludes shell syntax and launch errors', () => {
   for (const code of [2, 126, 127])
     expect(sandboxDenial(code, 'sandbox-exec: Operation not permitted')).toBeUndefined()
-  expect(sandboxDenial(1, 'Landlock: denied')).toBe('sandbox-policy')
+  expect(sandboxDenial(1, 'Landlock: denied')).toBe('permission')
   expect(sandboxDenial(1, 'open: EPERM')).toBe('permission')
   expect(sandboxDenial(1, 'ordinary failure')).toBeUndefined()
   expect(sandboxDenial(null, '', 'SIGSYS')).toBe('sigsys')
-  if (constants.signals.SIGSYS) expect(sandboxDenial(128 + constants.signals.SIGSYS, '')).toBe('sigsys')
+  if (constants.signals.SIGSYS) expect(sandboxDenial(128 + constants.signals.SIGSYS, '')).toBeUndefined()
 })

@@ -14,7 +14,7 @@ import type {
 import { toolAuthentication } from '@agnes/extension-api/host'
 import { automaticPermissionDecision, inspectJsonData } from '@agnes/protocol'
 import { preflightDeclaredPaths } from '../execution/turn/preflight-paths.js'
-import { authorHookReturn } from '../hooks/returns.js'
+import { authorHookReturn, HOOK_TOOL_RESULT_MAX_BYTES } from '../hooks/returns.js'
 import { reconcileStreamPreviews } from '../hooks/stream-previews.js'
 import { resolveValidatedToolCallPolicy } from '../registry/tool-policy.js'
 import type { DeriveOutput } from '../request/derive.js'
@@ -23,8 +23,6 @@ import { verifiedToolMeta } from '../step/history.js'
 import type { SessionImpl } from '../step/session.js'
 import { toolArgumentError } from '../step/tool-args.js'
 import { sessionTool } from '../step/tool-policy.js'
-
-const LOOP_RESULT_MAX_BYTES = 16_777_216
 
 const EVENTS: Record<LoopEventName, true> = {
   before_model_request: true,
@@ -131,7 +129,7 @@ export class LoopEventRegistry implements LoopEventRegistryPort {
 
 /** Copies a handler's replacement under a ceiling and cuts it to the budget before it is validated or fanned out. */
 function boundedLoopResult(next: unknown, resultMaxBytes: number): ToolResult | undefined {
-  const inspected = inspectJsonData(next, LOOP_RESULT_MAX_BYTES)
+  const inspected = inspectJsonData(next, HOOK_TOOL_RESULT_MAX_BYTES)
   const result = inspected.ok ? (inspected.value as { result?: unknown } | null)?.result : undefined
   const bounded = result === undefined ? undefined : boundToolResult(result, resultMaxBytes)
   return isToolResult(bounded) ? bounded : undefined
@@ -267,7 +265,12 @@ export async function dispatchLoopEvent<E extends LoopEventName>(
   }
   if (event === 'after_tool_result') {
     const p = payload as HookPayloadMap['tool_result']
-    const { builtinReadPage: _claim, authenticationArgs: _declared, ...resultInput } = p
+    const {
+      builtinReadPage: _claim,
+      authenticationArgs: _declared,
+      originalResult: _original,
+      ...resultInput
+    } = p
     const observation = { ...resultInput, ...toolAuthentication(sessionTool(s, p.name)?.parameters) }
     const source = onReminders && s.turn?.snapshot.byName.get(p.name)?.source
     const builtinReadPage =

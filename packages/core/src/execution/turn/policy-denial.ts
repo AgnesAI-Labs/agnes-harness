@@ -1,3 +1,4 @@
+import { processReceipt } from '@agnes/core-effects/effects/tool-dispatch'
 import { redactSecrets, type ToolMeta, type ToolResult } from '@agnes/extension-api'
 
 type Channel = 'file' | 'exec' | 'egress' | 'tool'
@@ -14,16 +15,27 @@ export function policyDenial(
   policyId: string | null,
   channel: Channel,
   message: string,
-  exitCode?: number,
+  observed?: ToolResult,
 ): ToolResult {
   const reason = redactSecrets(message)
-  const denial: Denial = { code, policyId, channel, reason }
-  const structured = exitCode === undefined ? denial : { ...denial, exitCode, exit_code: exitCode }
+  const identity = { code, channel, policyId: policyId === null ? null : redactSecrets(policyId) }
+  const denial: Denial = { ...identity, reason }
+  const receipt = observed && channel === 'exec' ? processReceipt(observed) : {}
+  const fields = observed?.structured as Record<string, unknown> | undefined
+  const details = observed?.details as Record<string, unknown> | undefined
+  const status = receipt.providerExecuted
+    ? receipt.exitCode
+    : (fields?.exitCode ?? fields?.exit_code ?? details?.exitCode ?? details?.exit_code)
+  const structured =
+    channel === 'exec' && (status === null || (typeof status === 'number' && Number.isSafeInteger(status)))
+      ? { ...denial, exitCode: status, exit_code: status }
+      : denial
   return {
+    ...receipt,
     isError: true,
     structured,
     details: structured,
-    content: [{ type: 'text', text: reason }],
+    content: [{ type: 'text', text: `${reason}\n${JSON.stringify(identity)}` }],
   }
 }
 
@@ -40,6 +52,7 @@ export function channelResult(result: ToolResult, channel: Channel): ToolResult 
       'workspace-path',
       channel,
       'Workspace file policy denied this operation. Choose an allowed path.',
+      result,
     )
   if (channel === 'egress' && code === 'WEB_BLOCKED_URL')
     return policyDenial(
@@ -50,15 +63,13 @@ export function channelResult(result: ToolResult, channel: Channel): ToolResult 
     )
   if (channel !== 'exec') return result
   const evidence = fields?.sandbox_denial ?? details?.sandbox_denial
-  const status = fields?.exitCode ?? fields?.exit_code ?? details?.exitCode ?? details?.exit_code
-  const exitCode = typeof status === 'number' && Number.isSafeInteger(status) ? status : undefined
   if (evidence === 'sandbox-policy' || evidence === 'sigsys')
     return policyDenial(
       'POLICY_DENIED',
       'process-sandbox',
       channel,
       'The confined process reported a sandbox denial. Choose an operation allowed by the sandbox policy.',
-      exitCode,
+      result,
     )
   const processPermission =
     code === 'SHELL_EXIT' &&
@@ -66,11 +77,11 @@ export function channelResult(result: ToolResult, channel: Channel): ToolResult 
     /(?:^|: )(?:Permission denied|Operation not permitted)[.\r]?$/im.test(fields.stderr)
   if (evidence === 'permission' || code === 'EACCES' || code === 'EPERM' || processPermission)
     return policyDenial(
-      typeof code === 'string' ? code : 'EACCES',
+      code === 'SHELL_EXIT' || code === 'EPERM' ? code : 'EACCES',
       null,
       channel,
       'The process reported a permission error. Check filesystem permissions and the active sandbox policy.',
-      exitCode,
+      result,
     )
   return result
 }

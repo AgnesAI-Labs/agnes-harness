@@ -741,7 +741,9 @@ describe('v3 approval modes and grants', () => {
       toolPolicySettings: async () => ({ policy: 'floor-deny' }),
     })
     await blocked.session.runToolsPhase()
-    expect((await blocked.log.scan({ type: 'tool/result', limit: 10 })).at(-1)?.data).toMatchObject({
+    const deniedRow = (await blocked.log.scan({ type: 'tool/result', limit: 10 })).at(-1)?.data
+    expect(deniedRow).not.toHaveProperty('providerExecuted')
+    expect(deniedRow).toMatchObject({
       code: 'POLICY_DENIED',
       isError: true,
       structured: {
