@@ -1356,7 +1356,7 @@ export async function runInference(s: SessionImpl): Promise<StepOutcome> {
     // text blocks refuses the whole request over a block core invented.
     const stopReason = truncated ? 'max_tokens' : calls.length ? 'tool_use' : 'end_turn'
     const rawContent = [
-      ...(thinking
+      ...(thinking || done?.thinkingSignature
         ? [
             {
               type: 'thinking' as const,

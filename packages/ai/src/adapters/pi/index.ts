@@ -37,7 +37,7 @@ import { requireAbsoluteHttpUrl } from './route-url.js'
 import { observeAttempt, StreamAttempt, StreamWatchdog } from './stream-watchdog.js'
 import { toContext } from './to-context.js'
 import { measuredWireTokens, translateEvent, withResponse } from './translate.js'
-import { AMBIENT_CREDENTIAL_APIS, streamOverApi } from './wire.js'
+import { AMBIENT_CREDENTIAL_APIS, compatiblePayload, geminiToolSignatures, streamOverApi } from './wire.js'
 
 /**
  * DEPLOYMENT NOTES — read these before deploying a route table, and carry them into the delivery
@@ -481,6 +481,7 @@ export class PiAdapter extends WireAdapter {
         }
         // Per attempt, not shared: two streams in flight in one process must not draw tool-call
         // ordinals from one counter.
+        const toolSignatures = dropThinking ? undefined : geminiToolSignatures(decl.api, req.model)
         let ordinal = 0
         const nextOrdinal = () => ordinal++
         let emitted = false
@@ -581,7 +582,9 @@ export class PiAdapter extends WireAdapter {
         const it = network.run(() =>
           this.streamImpl(requestModel, context, {
             ...this.streamOptions(route, req, { ...opts, signal: attemptWatch.signal }),
+            ...(toolSignatures ? { onProviderStreamEvent: toolSignatures.observe } : {}),
             onPayload: (payload) => {
+              compatiblePayload(decl.api, payload, req, dropThinking)
               keepCacheBreakpointOnHistory(decl.api, payload, req)
               payloadError = providerPayloadImageError(payload, record.inputLimits)
               if (payloadError) throw new Error(payloadError)
@@ -656,6 +659,7 @@ export class PiAdapter extends WireAdapter {
               wire,
               badRequests.get(wire)?.verdict,
               contentSeen,
+              toolSignatures,
             )) {
               const failure = failures.get(wire)
               let w =

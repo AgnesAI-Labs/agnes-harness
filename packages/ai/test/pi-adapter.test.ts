@@ -653,6 +653,43 @@ describe('PiAdapter', () => {
     expect(wire.seen[0]?.model.compat).toMatchObject({ maxTokensField: field })
   })
 
+  it.each([
+    ['anthropic/claude-opus-5-5', 'max', undefined, undefined],
+    ['claude-sonnet-4-6', 'off', 0.3, undefined],
+    ['other-reasoner', 'max', 0.3, false],
+  ] as const)(
+    'sends compatible sampling and storage fields for %s',
+    async (id, thinking, temperature, store) => {
+      const model = fakeModel({
+        id,
+        route: 'gw',
+        reasoning: true,
+        thinkingLevelMap: { off: 'none', max: 'maximum' },
+      })
+      const adapter = bound({ manualRoutes: [{ ...route, models: [model] }], maxRetries: 0 })
+      let body: Record<string, unknown> = {}
+      const send = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+        body = await new Request(input, init).json()
+        return new Response('{}', { status: 400 })
+      })
+      try {
+        await collect(
+          adapter.stream(
+            'gw',
+            fakeRequest({ route: 'gw', model: id, sampling: { thinking, temperature: 0.3 } }),
+            opts(),
+          ),
+        )
+        expect(body.model).toBe(id)
+        expect(body.temperature).toBe(temperature)
+        expect(body.store).toBe(store)
+        if (thinking === 'max') expect(body.reasoning_effort).toBe('maximum')
+      } finally {
+        send.mockRestore()
+      }
+    },
+  )
+
   it('hands pi the bound credential and the declared endpoint', async () => {
     const { impl, seen } = fakeStream([[{ type: 'done', reason: 'stop', message: assistant() }]])
     const a = bound({ manualRoutes: [route], streamImpl: impl })
