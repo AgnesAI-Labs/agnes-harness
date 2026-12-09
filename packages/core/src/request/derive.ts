@@ -4,11 +4,13 @@ import type { SurfaceNode } from '@agnes/core-ledger/project/surface'
 import type { ToolDef } from '@agnes/extension-api'
 import type { RequestHeader, SystemInput, ThinkingLevel } from '@agnes/protocol'
 import { uploadedAttachment } from '@agnes/protocol'
+import { inheritDelegatedModelMessages } from '@agnes/protocol/input-author'
 import type { RequestMediaHashMaterial } from '../orchestrator/request-media.js'
 import {
   isLedgerPreparedRequestMedia,
   type LedgerPreparedRequestMedia,
 } from '../orchestrator/request-media-surface.js'
+import { markDelegatedTaskMessage } from '../step/delegated-task.js'
 import {
   type AuxiliaryVisionDerivedText,
   consumeAuxiliaryVisionDerivedText,
@@ -250,6 +252,7 @@ export function remintAfterBeforeRequest(
     throw new CoreError('E_ENVELOPE', 'before_request changed immutable request fields')
   const derivedHash = hashDerivedRequest(body, media?.hashMaterial)
   const request = mintFrom(body)
+  inheritDelegatedModelMessages(source.messages, request.messages)
   inheritRenderedMessages(source.messages, request.messages)
   carryRequestMediaAuthority(source, request, media, derivedHash)
   const memoryRevision = memoryRevisions.get(source)
@@ -509,6 +512,7 @@ export function toMessage(
         })
     }
     msg = { role: 'user', seq: node.seq, content }
+    markDelegatedTaskMessage(node.event, blocks, msg)
   } else {
     // Trusted assistant and summary nodes record this harness's model output and stay unwrapped.
     // Imported assistant history is external data, including thinking: preserve its untrusted
@@ -1092,6 +1096,7 @@ export function deriveRequest(input: DeriveInput): DeriveOutput {
   }
   const { media, omittedThrough } = selectRequestImages(body, input.inlineImages, input.media)
   const request = mintFrom(body)
+  inheritDelegatedModelMessages(body.messages, request.messages)
   inheritRenderedMessages(body.messages, request.messages)
   const header: RequestHeaderData = {
     // The nonce is dropped: it is minted once per turn and does not vary within one, so leaving it
