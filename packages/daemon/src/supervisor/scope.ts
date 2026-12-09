@@ -205,20 +205,28 @@ async function profileForScope(
     workspace,
   )
   // Admin-enabled code must be present before Host assembly: a selected bundle may own the
-  // initial loop. The worker resolves these exact lock identities from immutable snapshots.
+  // initial loop. The worker resolves these exact identities from immutable snapshots.
   // Explicit package declarations (including disabled ones) still win over inventory defaults.
   const declared = new Set(inputs.user?.packages?.map((pkg) => pkg.id))
   const snapshots =
     !input.ignorePackageLock && inputs.lock ? await manager.runtimePluginSnapshots(profileDir) : []
-  const installed = Object.entries(inputs.lock?.packages ?? {})
-    .filter(
-      ([id, pkg]) =>
-        pkg.enabled &&
-        pkg.trust !== 'builtin' &&
-        !declared.has(id) &&
-        snapshots.some(({ snapshot }) => snapshot.packageId === id && snapshot.integrity === pkg.integrity),
-    )
-    .map(([id, pkg]) => ({ id, source: 'installed', version: pkg.version }))
+  // A daemon stopped after an update published the new lock entry, but before the runtime target
+  // pinned its snapshot, leaves the previous version as the package's only active snapshot. Boot
+  // with that identity, as the runtime ran before the stop: the resumed update activates the new
+  // one. Without it a selected provider from this package is unknown and no worker can start.
+  const packages = { ...inputs.lock?.packages }
+  const installed: { id: string; source: string; version: string }[] = []
+  for (const [id, pkg] of Object.entries(packages)) {
+    if (!pkg.enabled || pkg.trust === 'builtin' || declared.has(id)) continue
+    const active = snapshots.filter(({ snapshot }) => snapshot.packageId === id)
+    const previous = active.length === 1 ? active[0]?.snapshot : undefined
+    if (!active.some(({ snapshot }) => snapshot.integrity === pkg.integrity)) {
+      if (!previous) continue
+      packages[id] = { ...pkg, version: previous.version, integrity: previous.integrity }
+    }
+    installed.push({ id, source: 'installed', version: packages[id]?.version ?? pkg.version })
+  }
+  if (inputs.lock) inputs.lock = { ...inputs.lock, packages }
   const user = {
     ...(inputs.user ?? {}),
     packages: [...(inputs.user?.packages ?? []), ...installed],
