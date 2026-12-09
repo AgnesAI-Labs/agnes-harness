@@ -60,6 +60,7 @@ import {
   effectiveCompositionTarget,
   profileForComposition,
   projectCompositionRows,
+  retainedBundlePackage,
 } from './composition-selection.js'
 import { mergeCompositionStatuses } from './composition-status.js'
 import { modelCatalogPublisher } from './model-catalog-publication.js'
@@ -147,17 +148,11 @@ export async function createCompositionHost(
       [...containers.values()].flatMap((container) => builtinRows.get(container.host) ?? []),
     )
   const draining = (rows: readonly PluginRow[], tree: ResolvedComposition, host?: Host) => {
-    const loop = tree.selection.loop
-    const source =
-      loop &&
-      host?.kernel.loops.catalog().find((entry) => entry.id === loop.id && entry.version === loop.version)
-        ?.sourcePackage
+    const source = retainedBundlePackage(tree, trustedPackages, host)
     // Only a removed package-provided selected loop makes this composition dormant.
     // Bundles containing solely live resources need no retained code container.
     return (
       !!source &&
-      trustedPackages.has(source) &&
-      (tree.toolScope?.activePackages ?? []).includes(source) &&
       !rows.some((row) => !row.disabled && pluginSnapshotIdentity(row.plugin)?.packageId === source)
     )
   }
@@ -527,7 +522,13 @@ export async function createCompositionHost(
     kernel,
     runtimeTargetSnapshot: () => latestTarget ?? initial.host.runtimeTargetSnapshot!(),
     ordinaryConvergence: () => convergence(),
-    providerCatalogs: () => [...containers.values()].map(({ host }) => host.providers.catalog()),
+    // A retained bundle package keeps serving its own sessions after disable, so its selections
+    // there do not hold the package.
+    providerCatalogs: () =>
+      [...containers.values()].map(({ host, tree }) => {
+        const retained = retainedBundlePackage(tree, trustedPackages, host)
+        return host.providers.catalog().filter((entry) => entry.sourcePackage !== retained)
+      }),
     compositionSessions: liveStatus.sessions,
     securityStatus: () => {
       const initialStatus = initial.host.securityStatus?.()

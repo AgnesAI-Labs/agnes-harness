@@ -335,6 +335,12 @@ it('drains a disabled business bundle while existing sessions retain their code'
     expect(await fixture.host.sessionBundleCatalog?.()).toHaveProperty('acme/a#a')
     const normal = await fixture.host.createSession({ key: 'default-tools', cwd: dataDir })
     const a = await fixture.host.createSession({ key: 'bundle-a', cwd: dataDir, bundles: ['acme/a#a'] })
+    // The bundle session's own loop does not hold its package against a disable: its code is retained.
+    expect(
+      fixture.host.providerCatalogs!()
+        .flat()
+        .filter((entry) => entry.sourcePackage === 'acme/a' && entry.selectedFor.length > 0),
+    ).toEqual([])
     expect(
       (await fixture.host.applyRuntimeTarget(targetOf(ids.map((vendor) => row(vendor, vendor === 'acme/a')))))
         .ok,
