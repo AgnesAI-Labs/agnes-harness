@@ -256,7 +256,7 @@ export function AutoReviewPanel({ canSave }: { canSave: boolean }) {
                 action={
                   <Button
                     size="small"
-                    href="?settings=model#auxiliary-models"
+                    href="?settings=model/auxiliary-models"
                     data-testid="auto-review-model-link"
                   >
                     {t('modelLink')}
