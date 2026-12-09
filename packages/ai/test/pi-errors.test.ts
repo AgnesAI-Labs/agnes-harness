@@ -1037,6 +1037,9 @@ describe('timeouts and cancellation', () => {
     '503 Service Unavailable',
     'Unexpected end of JSON input',
     'terminated',
+    'socket closed',
+    'unexpected EOF',
+    'TRANSPORT',
     'Stream ended without finish_reason',
     'silent EOF',
   ])('bounds persistent %s at six requests', async (message) => {
@@ -1056,6 +1059,38 @@ describe('timeouts and cancellation', () => {
     a.bindCredential('gw', 'k')
     expect((await drain(a, { timeoutMs: slow })).at(-1)).toMatchObject({ retryable: false })
     expect(attempts).toBe(6)
+  })
+
+  it.each([
+    'terminated',
+    'socket closed',
+    'unexpected EOF',
+    'TRANSPORT',
+    'Stream ended without finish_reason',
+  ])('bounds billed or visible generation for %s', async (message) => {
+    for (const visible of [false, true]) {
+      for (const output of [0, 8]) {
+        let attempts = 0
+        const a = adapter({
+          maxRetries: 5,
+          sleep: async () => {},
+          streamImpl: () =>
+            (async function* () {
+              attempts++
+              if (visible)
+                yield { type: 'text_delta', contentIndex: 0, delta: 'a', partial: msg('') } as never
+              yield {
+                type: 'error',
+                reason: 'error',
+                error: msg(message, 'error', { input: 0, output }),
+              } as never
+            })(),
+        })
+        a.bindCredential('gw', 'k')
+        expect((await drain(a, { timeoutMs: slow })).at(-1)).toMatchObject({ type: 'error' })
+        expect(attempts).toBe(visible ? 1 : output ? 2 : 6)
+      }
+    }
   })
 
   const flakyAdapter = (config: { maxRetries?: number } = {}) => {

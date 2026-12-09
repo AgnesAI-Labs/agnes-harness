@@ -772,10 +772,8 @@ export class PiAdapter extends WireAdapter {
                 // A zero-output EOF can use the transport budget. Bound repeated discarded generation
                 // separately, including output billed by the SDK without a corresponding delta.
                 const billedIncomplete =
-                  next.value.type === 'error' &&
-                  next.value.error.usage?.output > 0 &&
-                  /stream ended without finish_reason/i.test(next.value.error.errorMessage ?? '')
-                emptyFailures = billedIncomplete || provisional.length ? emptyFailures + 1 : 0
+                  next.value.type === 'error' && next.value.error.usage?.output > 0 && w.code === 'TRANSPORT'
+                if (billedIncomplete || provisional.length) emptyFailures++
                 if (emptyFailures >= 2) {
                   yield { ...w, retryable: false }
                   return
@@ -827,7 +825,7 @@ export class PiAdapter extends WireAdapter {
             attempt < this.maxRetries &&
             !inner.signal.aborted
           ) {
-            emptyFailures = attemptWatch.idleExpired || provisional.length ? emptyFailures + 1 : 0
+            if (attemptWatch.idleExpired || provisional.length) emptyFailures++
             if (emptyFailures >= 2) {
               yield { ...event, retryable: false, ...withResponse(wire) }
               return
@@ -888,7 +886,7 @@ export class PiAdapter extends WireAdapter {
             yield { ...event, retryable: false }
             return
           }
-          emptyFailures = provisional.length ? emptyFailures + 1 : 0
+          if (provisional.length) emptyFailures++
           if (emitted || !mayRetry || emptyFailures >= 2) {
             yield { ...event, retryable: emitted || (attempt === 0 && this.maxRetries === 0 && !mayRetry) }
             return
