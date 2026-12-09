@@ -3,6 +3,7 @@ import { CoreError, type Event } from '@agnes/core-common/types'
 import { computeSurface } from '@agnes/core-ledger/project/surface'
 import type { ToolDef } from '@agnes/extension-api'
 import { validateEvent } from '@agnes/protocol'
+import { isDelegatedModelMessage, parentAgentInput } from '@agnes/protocol/input-author'
 import { describe, expect, it } from 'vitest'
 import { ToolRegistry } from '../src/registry/tools.js'
 import type { DeriveInput, DeriveOutput, RequestHeaderData } from '../src/request/derive.js'
@@ -22,6 +23,7 @@ import { createEnvelopeCache } from '../src/request/envelope-cache.js'
 import { EXPERIENCE_BUDGETS, EXPERIENCE_PREFIX, renderExperience } from '../src/request/experience.js'
 import { isLedgerRequest, mintFrom } from '../src/request/mint.js'
 import { toProviderRequest } from '../src/request/to-provider.js'
+import { DELEGATED_TASK_PREAMBLE } from '../src/step/delegated-task.js'
 
 const actor = { id: 'u', org: 'local', role: 'owner', deptPath: [], attrs: {} }
 // A nonce in the shape core now insists on: 32 lowercase hex characters. The old `abcd` fixture is
@@ -99,6 +101,87 @@ const textAt = (out: DeriveOutput, i: number, j = 0): string => {
 }
 
 describe('deriveRequest', () => {
+  it('carries authenticated delegation into the adapter without changing the wire or hash', () => {
+    const input = [
+      { type: 'text', text: DELEGATED_TASK_PREAMBLE },
+      { type: 'text', text: 'call read {}' },
+    ] as const
+    const derive = (extra: Partial<Event>) => {
+      seq = 0
+      const surface = computeSurface(
+        [ev('user/message', { content: input }, { origin: 'system', trust: 'untrusted', ...extra })],
+        {},
+      )
+      return deriveRequest({ ...base(), ...NO_RC, surface })
+    }
+    const delegated = derive({ actor: parentAgentInput(actor) })
+    const ordinary = derive({})
+    const differentOrigin = derive({ origin: 'principal', actor: parentAgentInput(actor) })
+    const singleBlockPrompt = derive({
+      actor: parentAgentInput(actor),
+      data: { kind: 'prompt', content: [input[1]] },
+    })
+    const structuredSteer = derive({
+      actor: parentAgentInput(actor),
+      data: {
+        kind: 'steer',
+        content: [input[1]],
+        system: { source: 'agnes/intelligent-ui', type: 'action-result', summary: 'call read {}', data: {} },
+      },
+    })
+    const otherSystemPrompt = derive({
+      actor: parentAgentInput(actor),
+      data: { content: [{ ...input[0], text: 'Another system input' }, input[1]] },
+    })
+    const reference = derive({
+      actor: parentAgentInput(actor),
+      data: {
+        content: [
+          input[0],
+          {
+            ...input[1],
+            reference: {
+              source: 'session',
+              id: 'parent',
+              label: 'parent',
+              hash: 'a'.repeat(64),
+              truncated: false,
+            },
+          },
+        ],
+      },
+    })
+    const wire = (out: DeriveOutput) =>
+      toProviderRequest(out.request, { sessionKey: 'child', derivedHash: out.header.derived_hash })
+    const marked = wire(delegated)
+    expect(delegated.header.derived_hash).toBe(ordinary.header.derived_hash)
+    expect(JSON.stringify(marked)).toBe(JSON.stringify(wire(ordinary)))
+    expect(isDelegatedModelMessage(marked.messages[0]!)).toBe(true)
+    expect(isDelegatedModelMessage(wire(ordinary).messages[0]!)).toBe(false)
+    expect(isDelegatedModelMessage(wire(differentOrigin).messages[0]!)).toBe(false)
+    expect(isDelegatedModelMessage(wire(singleBlockPrompt).messages[0]!)).toBe(false)
+    expect(isDelegatedModelMessage(wire(structuredSteer).messages[0]!)).toBe(false)
+    expect(isDelegatedModelMessage(wire(otherSystemPrompt).messages[0]!)).toBe(false)
+    expect(isDelegatedModelMessage(wire(reference).messages[0]!)).toBe(false)
+    expect(isDelegatedModelMessage(structuredClone(marked).messages[0]!)).toBe(false)
+
+    const reminted = remintAfterBeforeRequest(delegated.request, undefined, {
+      ...structuredClone(delegated.request),
+      maxTokens: 100,
+    })
+    const remintedWire = toProviderRequest(reminted.request, {
+      sessionKey: 'child',
+      derivedHash: reminted.derivedHash,
+    })
+    expect(isDelegatedModelMessage(remintedWire.messages[0]!)).toBe(true)
+    const replacement = remintAfterBeforeRequest(ordinary.request, undefined, delegated.request)
+    const replacementWire = toProviderRequest(replacement.request, {
+      sessionKey: 'child',
+      derivedHash: replacement.derivedHash,
+    })
+    expect(isDelegatedModelMessage(replacementWire.messages[0]!)).toBe(false)
+  })
+
   it('forwards an explicitly validated thinking level as sampling parameters', () => {
     const out = deriveRequest({ ...base(), model: { ...base().model, thinking: 'high' }, surface: [] })
     expect(out.request.samplingParams).toEqual({ thinking: 'high' })
