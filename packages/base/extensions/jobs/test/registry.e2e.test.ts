@@ -1,11 +1,13 @@
 import { execFileSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
+import { openLocalProcess } from '@agnes/host-infrastructure/adapters/process'
 import { validateMethod } from '@agnes/protocol'
 import { describe, expect, it, vi } from 'vitest'
 import { fakeToolContext } from '../../../testkit/tool-context.js'
 import { createShellTool } from '../../tools-core/src/tools/shell.js'
 import { createJobTools } from '../src/index.js'
 import { legacyProcess } from '../src/legacy-process.js'
+import { createPtyTools } from '../src/pty-tools.js'
 import { ShellJobs } from '../src/registry.js'
 import { createJobsServices } from '../src/services.js'
 
@@ -472,4 +474,117 @@ describe.skipIf(process.platform === 'win32')('persistent shells', () => {
       }
     },
   )
+})
+
+describe.skipIf(process.platform === 'win32')('native PTY tool receipts', () => {
+  const nativeContext = (key: string) => {
+    const ctx = context(key)
+    ctx.sandbox.openProcess = (request) => openLocalProcess({ ...request, cwd: request.cwd ?? ctx.cwd })
+    return ctx
+  }
+  it('correlates prompt, line, EOT and exit on the same PTY without waiting out a long read', async () => {
+    const jobs = new ShellJobs()
+    const ctx = nativeContext('interactive')
+    const [open, read, send] = createPtyTools(jobs)
+    try {
+      const opened = await open!.execute({ shell: 'bash' }, ctx)
+      const { jobId } = opened.structured as { jobId: string }
+      const write = async (text: string, id: string) => {
+        Object.assign(ctx.session, { toolUseId: id })
+        return (await send!.execute({ jobId, text }, ctx)).structured
+      }
+      expect(
+        await write(
+          `stty -echo; PS1='READY> '; printf 'LINE> '; IFS= read -r line; printf 'got[%s] EOF> ' "$line"; IFS= read -r rest || printf 'finished:%s\\n' "$line"\n`,
+          'launch',
+        ),
+      ).toMatchObject({
+        inputSeq: 1,
+        state: 'awaiting_input',
+        inputToolUseId: 'launch',
+      })
+      const line = await write('volume-42\n', 'answer')
+      expect(line).toMatchObject({
+        jobId,
+        inputSeq: 2,
+        inputToolUseId: 'answer',
+        state: 'awaiting_input',
+        outputAfterInput: { inputSeq: 2, stdout: expect.stringContaining('got[volume-42] EOF> ') },
+      })
+      const started = Date.now()
+      const snapshot = await read!.execute({ jobId, waitMs: 60_000 }, { ...ctx, timeoutMs: 60_100 })
+      expect(Date.now() - started).toBeLessThan(2000)
+      expect(snapshot.structured).toMatchObject({ inputSeq: 2, state: 'awaiting_input' })
+      expect(await write('\u0004', 'eot')).toMatchObject({
+        inputSeq: 3,
+        inputToolUseId: 'eot',
+        eofInput: true,
+        state: 'awaiting_input',
+        outputAfterInput: { stdout: expect.stringContaining('finished:volume-42') },
+      })
+      await write('exit 7\n', 'exit')
+      await expect
+        .poll(async () => (await read!.execute({ jobId }, ctx)).structured)
+        .toMatchObject({
+          inputSeq: 4,
+          state: 'exited',
+          exitCode: 7,
+          signal: null,
+        })
+    } finally {
+      await jobs.dispose()
+    }
+  })
+
+  it('reports output EOF before exit and joins a leader whose descendant holds the slave', async () => {
+    const jobs = new ShellJobs()
+    const ctx = nativeContext('pty-eof')
+    const openProcess = ctx.sandbox.openProcess!
+    const [open, read, send] = createPtyTools(jobs)
+    try {
+      const launch = async (script: string) => {
+        const result = await open!.execute({ shell: 'bash' }, ctx)
+        const { jobId } = result.structured as { jobId: string }
+        await send!.execute({ jobId, text: script + '\n' }, ctx)
+        return jobId
+      }
+      // Launch a session leader that closes every slave descriptor, then stays alive.
+      ctx.sandbox.openProcess = (request) =>
+        openProcess({
+          ...request,
+          argv: [
+            process.execPath,
+            '-e',
+            "const fs=require('node:fs'); for (const fd of [0,1,2]) fs.closeSync(fd); setTimeout(() => {}, 20000)",
+          ],
+        })
+      const { structured } = await open!.execute({ shell: 'bash' }, ctx)
+      const eof = (structured as { jobId: string }).jobId
+      ctx.sandbox.openProcess = openProcess
+      await expect
+        .poll(async () => (await read!.execute({ jobId: eof }, ctx)).structured, { interval: 5 })
+        .toMatchObject({
+          state: 'eof',
+          exitCode: null,
+        })
+      await jobs.signal(ctx, eof, 'SIGTERM')
+      await expect
+        .poll(async () => (await read!.execute({ jobId: eof }, ctx)).structured)
+        .toMatchObject({
+          state: 'exited',
+          exitCode: 143,
+          signal: 'SIGTERM',
+        })
+      const held = await launch(`exec sh -c 'trap "" HUP; sleep 20 & printf "terminal %s\\n" tail; exit 17'`)
+      await expect
+        .poll(async () => (await read!.execute({ jobId: held }, ctx)).structured, { timeout: 2000 })
+        .toMatchObject({
+          state: 'exited',
+          exitCode: 17,
+          outputAfterInput: { stdout: expect.stringContaining('terminal tail') },
+        })
+    } finally {
+      await jobs.dispose()
+    }
+  })
 })

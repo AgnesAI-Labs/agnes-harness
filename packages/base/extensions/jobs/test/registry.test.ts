@@ -189,6 +189,60 @@ it('refuses a query-side launch or a service without Host session identity', asy
   expect(jobs.list(tool)).toEqual([])
 })
 
+it('bounds an unacknowledged PTY write and preserves its input boundary through cancellation', async () => {
+  const jobs = new ShellJobs(),
+    ctx = fakeToolContext()
+  let acknowledge!: () => void
+  let finish!: (status: { code: number }) => void
+  const ack = new Promise<void>((resolve) => {
+    acknowledge = resolve
+  })
+  const exited = new Promise<{ code: number }>((resolve) => {
+    finish = resolve
+  })
+  const writes: string[] = []
+  ctx.sandbox.openProcess = async () => ({
+    enforcement: { level: 'none', scope: [] },
+    exited,
+    onOutput: () => () => {},
+    async write(text) {
+      writes.push(text)
+      if (text === 'fail') throw new Error('closed stdin')
+      await ack
+    },
+    signal: async () => {},
+    resize: async () => {},
+    close: async () => {
+      finish({ code: 0 })
+    },
+  })
+  try {
+    const { id } = await jobs.openTerminal(ctx, 'bash')
+    const sent = await jobs.send(ctx, id, 'password', 0, 'input-1')
+    expect(sent).toMatchObject({
+      inputSeq: 1,
+      delivery: 'pending',
+      state: 'running',
+      outputAfterInput: { stdout: '', stderr: '' },
+    })
+    await expect(jobs.send(ctx, id, 'duplicate', 0)).rejects.toThrow('pending')
+    const cancel = new AbortController()
+    const waiting = jobs.readPty({ ...ctx, signal: cancel.signal }, id, 60_000)
+    cancel.abort(new Error('turn ended'))
+    await expect(waiting).rejects.toThrow('turn ended')
+    await expect(jobs.send(ctx, id, 'cancelled', 0, 'unused', cancel.signal)).rejects.toThrow('turn ended')
+    acknowledge()
+    await expect
+      .poll(async () => (await jobs.readPty(ctx, id, 0)).receipt)
+      .toMatchObject({ inputSeq: 1, delivery: 'written' })
+    await expect(jobs.send(ctx, id, 'fail')).rejects.toThrow('closed stdin')
+    expect((await jobs.readPty(ctx, id, 0)).receipt).toMatchObject({ inputSeq: 2, delivery: 'failed' })
+    expect(writes).toEqual(['password', 'fail'])
+  } finally {
+    await jobs.dispose()
+  }
+})
+
 it('joins a launch racing session shutdown and never republishes its process', async () => {
   const jobs = new ShellJobs(),
     ctx = fakeToolContext({ cwd: resolve('/work/proj') })

@@ -24,6 +24,8 @@ export interface SandboxProcess {
   /** PID of the supervised process when the provider exposes one. */
   readonly pid?: number
   readonly enforcement: SandboxEnforcement
+  /** Resolves after the PTY output stream ends, even if its process is still alive. */
+  readonly ptyOutputEnded?: Promise<void>
   readonly exited: Promise<ProcessExit>
   onOutput(listener: (chunk: ProcessOutput) => void): () => void
   write(text: string): Promise<void>

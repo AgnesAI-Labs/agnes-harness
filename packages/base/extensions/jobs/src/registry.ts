@@ -13,7 +13,7 @@ import {
   stopChildJob,
   upsertChildProjection,
 } from './child-jobs.js'
-import { captureBounds, copy, copySummary, type Job, jobView } from './job-record.js'
+import { copy, copySummary, type Job, jobView, outputPage } from './job-record.js'
 import { legacyProcess } from './legacy-process.js'
 import { OutputCapture } from './output-capture.js'
 import { OutputCursors, outputPosition } from './output-cursor.js'
@@ -24,6 +24,7 @@ import {
   type ShellName,
   shellArgv,
 } from './persistent-shell.js'
+import { PtyInteraction } from './pty-interaction.js'
 
 export type { ShellJobView }
 export type ProcessJobContext = Pick<ToolContext, 'session' | 'cwd' | 'signal' | 'fs'> & {
@@ -141,6 +142,7 @@ export class ShellJobs {
   private append(job: Job, chunk: ProcessOutput) {
     job.activeAt = Date.now()
     job.capture.append(job.view, job.position, chunk, job.activeAt - job.startedAt)
+    job.pty?.output(chunk)
   }
   private watchIdle(): void {
     if (this.sweeper) return
@@ -375,6 +377,7 @@ export class ShellJobs {
     }
     if (handle.pid) job.view.pid = handle.pid
     this.processes.set(job.view.id, handle)
+    if (pty) job.pty = new PtyInteraction(handle)
     const off = handle.onOutput((chunk) => this.append(job, chunk))
     void handle.exited.then(({ code, error, signal }) => {
       off()
@@ -616,26 +619,7 @@ export class ShellJobs {
   output(ctx: JobOwner, id: string, cursor?: string) {
     const job = this.get(ctx, id)
     job.activeAt = Date.now()
-    const page = this.cursors.read(
-      owner(ctx),
-      id,
-      job.position,
-      job.capture.tail(job.view, 'stdout'),
-      job.capture.tail(job.view, 'stderr'),
-      cursor,
-    )
-    const capture = captureBounds(job)
-    return {
-      ...job.view,
-      startedAt: job.startedAt,
-      ...page,
-      capture,
-      // Stream reads page the rolling tail. A foreground shell preview also has the retained prefix.
-      cursorSlice:
-        cursor !== undefined || capture?.kind === 'prefix-tail'
-          ? { stdoutBytes: Buffer.byteLength(page.stdout), stderrBytes: Buffer.byteLength(page.stderr) }
-          : undefined,
-    }
+    return outputPage(job, this.cursors, owner(ctx), cursor)
   }
   async wait(
     ctx: JobOwner & Pick<ToolContext, 'signal'> & Partial<Pick<ToolContext, 'cwd' | 'subagent'>>,
@@ -720,12 +704,19 @@ export class ShellJobs {
     }
     return copy(job)
   }
-  async send(ctx: JobOwner, id: string, text: string): Promise<void> {
+  async readPty(ctx: JobOwner & { signal: AbortSignal }, id: string, ms: number) {
     const job = this.get(ctx, id)
-    if (job.view.kind !== 'pty' || job.view.status !== 'running') throw new Error('job is not a running PTY')
+    if (!job.pty) throw new Error('job is not a PTY')
+    job.activeAt = Date.now()
+    const receipt = await job.pty.read(job.view, ms, ctx.signal)
+    return { job: copy(job), receipt }
+  }
+  async send(ctx: JobOwner, id: string, text: string, ms?: number, toolUseId?: string, signal?: AbortSignal) {
+    const job = this.get(ctx, id)
+    if (!job.pty || job.view.status !== 'running') throw new Error('job is not a running PTY')
     if (Buffer.byteLength(text) > 65536) throw new Error('terminal input exceeds 64KiB')
     job.activeAt = Date.now()
-    await this.processes.get(id)!.write(text)
+    return job.pty.send(job.view, text, ms, toolUseId, signal)
   }
   async resize(ctx: JobOwner, id: string, columns: number, rows: number): Promise<void> {
     this.get(ctx, id)

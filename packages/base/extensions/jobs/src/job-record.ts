@@ -1,9 +1,11 @@
 import { randomUUID } from 'node:crypto'
 import { CHILD_OUTPUT_LIMIT, type ChildJobListing, type ShellJobView } from './child-jobs.js'
 import type { OutputCapture } from './output-capture.js'
-import type { OutputPosition } from './output-cursor.js'
+import type { OutputCursors, OutputPosition } from './output-cursor.js'
+import type { PtyInteraction } from './pty-interaction.js'
 
 export interface Job {
+  pty?: PtyInteraction
   view: ShellJobView
   /** When the registry took the job on; a read of a running job says how long it has run. */
   startedAt: number
@@ -57,5 +59,28 @@ export function jobView(kind: ShellJobView['kind'], command: string, cwd: string
     stdout: '',
     stderr: '',
     truncated: false,
+  }
+}
+
+export function outputPage(job: Job, cursors: OutputCursors, owner: string, cursor?: string) {
+  const page = cursors.read(
+    owner,
+    job.view.id,
+    job.position,
+    job.capture.tail(job.view, 'stdout'),
+    job.capture.tail(job.view, 'stderr'),
+    cursor,
+  )
+  const capture = captureBounds(job)
+  return {
+    ...job.view,
+    startedAt: job.startedAt,
+    ...page,
+    capture,
+    // Stream reads page the rolling tail. A foreground shell preview also has the retained prefix.
+    cursorSlice:
+      cursor !== undefined || capture?.kind === 'prefix-tail'
+        ? { stdoutBytes: Buffer.byteLength(page.stdout), stderrBytes: Buffer.byteLength(page.stderr) }
+        : undefined,
   }
 }

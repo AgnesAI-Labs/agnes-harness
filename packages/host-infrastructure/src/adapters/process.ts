@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process'
+import { constants } from 'node:os'
 import { dirname, join } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import { fileURLToPath } from 'node:url'
@@ -70,6 +71,15 @@ export async function openLocalProcess(
   child.stderr!.on('data', (bytes: Buffer) => {
     if (!detachedOutput) emit({ stream: 'stderr', text: stderr.write(bytes) })
   })
+  const ptyOutputEnded = request.pty
+    ? new Promise<void>((resolve) => {
+        child.stdout!.once('end', () => {
+          const tail = stdout.end()
+          if (tail) emit({ stream: 'stdout', text: tail })
+          resolve()
+        })
+      })
+    : undefined
   let settle!: (exit: import('@agnes/extension-api').ProcessExit) => void
   const exited = new Promise<import('@agnes/extension-api').ProcessExit>((resolve) => {
     settle = resolve
@@ -79,7 +89,7 @@ export async function openLocalProcess(
     emit({ stream: 'stdout', text: stdout.end() })
     emit({ stream: 'stderr', text: stderr.end() })
     settle({
-      code,
+      code: request.pty && signal ? 128 + constants.signals[signal] : code,
       ...(signal ? { signal } : {}),
       ...(cleanupError ? { error: cleanupError } : {}),
       ...(stoppedProcesses === undefined ? {} : { stoppedProcesses }),
@@ -160,6 +170,7 @@ export async function openLocalProcess(
   const handle: SandboxProcess = {
     ...(child.pid ? { pid: child.pid } : {}),
     enforcement: request.enforcement ?? { level: 'none', scope: [] },
+    ...(ptyOutputEnded ? { ptyOutputEnded } : {}),
     exited,
     onOutput(listener) {
       listeners.add(listener)
