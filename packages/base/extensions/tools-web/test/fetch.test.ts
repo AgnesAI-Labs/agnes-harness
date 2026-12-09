@@ -61,11 +61,16 @@ describe('web_fetch tool', () => {
       else expect(output.structured).toBeUndefined()
     },
   )
-  it.each([false, true])('bounds source and model output even if artifacts fail: %s', async (fail) => {
+  it.each([
+    [404, false],
+    [410, false],
+    [404, true],
+  ] as const)('bounds HTTP %s output even if artifacts fail: %s', async (statusCode, fail) => {
     // The page is sized against an 8 KiB limit, so the case asks for it rather than the default.
     const ctx = fakeToolContext({ outputMaxBytes: 8192, ...(fail ? { artifactsFail: 'offline' } : {}) })
     ctx.net.fetchPublic = async () => ({
       ...result('正文'.repeat(10_000), 'text'),
+      statusCode,
       truncation: { bytes: true, decoded: false },
     })
     const output = await webFetchTool.execute({ url: 'https://example.com' }, ctx)
@@ -87,6 +92,9 @@ describe('web_fetch tool', () => {
       tail = text.slice(note.index + note[0].length)
     const ref = output.content.find((block) => block.type === 'ref')
     expect(output.structured).toEqual({
+      statusCode,
+      url: 'https://example.com/final',
+      kind: 'http_response',
       ...(fail
         ? {}
         : {
@@ -187,6 +195,16 @@ describe('web_fetch tool', () => {
   })
   it('preserves capability denial and caller cancellation', async () => {
     const ctx = fakeToolContext()
+    ctx.net.fetchPublic = async () => {
+      throw Object.assign(new Error('Destination refused https://example.test/?q=private-marker'), {
+        code: 'WEB_BLOCKED_URL',
+      })
+    }
+    expect(await webFetchTool.execute({ url: 'https://example.com' }, ctx)).toMatchObject({
+      isError: true,
+      structured: { code: 'WEB_BLOCKED_URL' },
+      content: [{ type: 'text', text: expect.not.stringContaining('private-marker') }],
+    })
     ctx.net.fetchPublic = async () => {
       throw Object.assign(new Error('denied'), { code: 'E_CAPABILITY_UNDECLARED' })
     }

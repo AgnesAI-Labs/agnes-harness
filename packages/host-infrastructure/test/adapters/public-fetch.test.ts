@@ -63,7 +63,7 @@ describe('public fetch address boundary', () => {
   })
   it.each([
     'file:///etc/passwd',
-    'https://u:p@example.com',
+    'https://u:p@example.com/?q=private-marker',
     'https://example.com/\npath',
     '',
     `https://example.com/${'a'.repeat(2048)}`,
@@ -124,18 +124,21 @@ describe('bounded HTTP lifecycle', () => {
     expect(first.close).toHaveBeenCalledOnce()
     expect(last.close).toHaveBeenCalledOnce()
   })
-  it.each(['http://example.com', 'https://other.test', 'https://u:p@example.com'])(
-    'blocks redirect %s before another request',
-    async (location) => {
-      const r = response('', 302, { location }),
-        transport = vi.fn(async () => r)
-      await expect(createPublicFetch({}, transport)('https://example.com', options())).rejects.toMatchObject({
-        code: 'WEB_REDIRECT_BLOCKED',
-      })
-      expect(transport).toHaveBeenCalledOnce()
-      expect(r.close).toHaveBeenCalledOnce()
-    },
-  )
+  it.each([
+    'http://example.com',
+    'https://other.test',
+    'https://u:p@example.com',
+    'ftp://example.com/readme',
+  ])('blocks redirect %s before another request', async (location) => {
+    const r = response('', 302, { location }),
+      transport = vi.fn(async () => r)
+    await expect(createPublicFetch({}, transport)('https://example.com', options())).rejects.toMatchObject({
+      code: 'WEB_BLOCKED_URL',
+      message: expect.not.stringMatching(/private-marker|u:p/),
+    })
+    expect(transport).toHaveBeenCalledOnce()
+    expect(r.close).toHaveBeenCalledOnce()
+  })
   it('returns the anonymous response from the final public HTTPS origin', async () => {
     const transport: PublicTransport = async (url) =>
       url.hostname === 'source.example'
@@ -156,7 +159,7 @@ describe('bounded HTTP lifecycle', () => {
     const transport: PublicTransport = async () => response('', 302, { location: '/other' })
     await expect(
       createPublicFetch({}, transport)('http://source.example', { ...options(), publicHttpsRedirects: true }),
-    ).rejects.toMatchObject({ code: 'WEB_REDIRECT_BLOCKED' })
+    ).rejects.toMatchObject({ code: 'WEB_BLOCKED_URL' })
   })
   it('preserves a missing-resource HTTP status with an unsupported response body', async () => {
     const transport: PublicTransport = async () =>
@@ -175,15 +178,27 @@ describe('bounded HTTP lifecycle', () => {
     const transport = vi
       .fn<PublicTransport>()
       .mockResolvedValueOnce(response('', 302, { location: 'https://other.test/page' }))
-      .mockResolvedValueOnce(response('', 307, { location: 'http://third.test/' }))
+      .mockResolvedValueOnce(response('', 307, { location: 'http://third.test/?q=private-marker' }))
     await expect(
       createPublicFetch({}, transport)('https://example.com', { ...options(), publicHttpsRedirects: true }),
-    ).rejects.toMatchObject({ code: 'WEB_REDIRECT_BLOCKED' })
+    ).rejects.toMatchObject({
+      code: 'WEB_BLOCKED_URL',
+      message: expect.not.stringContaining('private-marker'),
+    })
     expect(transport.mock.calls.map(([url]) => url.href)).toEqual([
       'https://example.com/',
       'https://other.test/page',
     ])
   })
+  it.each([{}, { location: 'https://[' }])(
+    'keeps malformed redirect responses distinct from destination refusals',
+    async (headers) => {
+      const transport: PublicTransport = async () => response('', 302, headers)
+      await expect(
+        createPublicFetch({}, transport)('https://example.com', { ...options(), publicHttpsRedirects: true }),
+      ).rejects.toMatchObject({ code: 'WEB_REDIRECT_BLOCKED' })
+    },
+  )
   it('caps loops at five followed redirects', async () => {
     const transport = vi.fn(async () => response('', 302, { location: '/loop' }))
     await expect(createPublicFetch({}, transport)('https://example.com', options())).rejects.toMatchObject({

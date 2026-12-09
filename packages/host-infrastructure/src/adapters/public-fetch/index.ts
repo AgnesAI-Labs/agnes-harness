@@ -52,15 +52,17 @@ export function createPublicFetch(
           if (!location) throw new WebFetchError('Redirect has no Location', 'WEB_REDIRECT_BLOCKED')
           let target: URL
           try {
-            target = fetchUrl(new URL(location, url).href)
-          } catch {
+            target = new URL(location, url)
+            if (options.publicHttpsRedirects ? target.protocol !== 'https:' : target.origin !== url.origin)
+              throw new WebFetchError(
+                'Public network policy refused the redirect destination',
+                'WEB_BLOCKED_URL',
+              )
+            target = fetchUrl(target.href)
+          } catch (error) {
+            if (error instanceof WebFetchError && error.code === 'WEB_BLOCKED_URL') throw error
             throw new WebFetchError('Invalid redirect target', 'WEB_REDIRECT_BLOCKED')
           }
-          if (options.publicHttpsRedirects ? target.protocol !== 'https:' : target.origin !== url.origin)
-            throw new WebFetchError(
-              `Redirect policy blocked the next destination: ${target.href}`,
-              'WEB_REDIRECT_BLOCKED',
-            )
           url = target
         } finally {
           await response.close()
