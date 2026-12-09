@@ -173,11 +173,13 @@ it('v3 home entries, deep links and browser back/forward retain the selected pag
 
   await local.locator('#settings').click()
   await local.getByTestId('settings-nav-general').click()
+  await expect(local.locator('#appearance-settings-pane')).toBeVisible()
   await expect(local.locator('#settings-section-tabs')).toBeHidden()
   await expect(local.getByTestId('settings-nav-refinement-tab')).toHaveCount(0)
   await expect(local.getByTestId('settings-nav-voice-tab')).toHaveCount(0)
   await local.getByTestId('settings-nav-model').click()
-  await expect(local.getByTestId('specialized-drill-voice')).toBeVisible()
+  await local.getByTestId('specialized-drill-voice').click()
+  await expect(local.getByTestId('settings-subpage-header')).toContainText('Voice models')
 })
 
 it('v3 home entries preserve local routes across cloud and session switches', async ({ page, runtime }) => {
