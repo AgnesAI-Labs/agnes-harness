@@ -299,6 +299,65 @@ describe('session decision authority', () => {
       await f.session.close()
     }
   })
+  it('settles clarification answers at the durable deadline and preserves both outcomes on reopen', async () => {
+    let now = Date.parse('2026-01-01T00:00:00Z')
+    const first = await fixture({ clock: () => now })
+    const port = first.session.decisions.port({
+      owner: 'agnes/interaction',
+      sourcePackage: '@agnes/base',
+      packageVersion: '1',
+      operationId: 'q',
+      alive() {},
+    })
+    const question = {
+      ...spec,
+      purpose: 'interaction.clarify',
+      subject: { timeoutMs: 10 },
+      options: ['answer'],
+    }
+    const early = await port.request({ ...question, key: 'early' })
+    const late = await port.request({ ...question, key: 'late' })
+    expect((await port.get(early)).request.expiresAt).toBe(new Date(now + 10).toISOString())
+    const reply = (handle: typeof early) =>
+      first.session.decisions.answer(
+        {
+          handle,
+          revision: 1,
+          commandId: 'answer-' + handle.id,
+          response: { option: 'answer', value: null },
+        },
+        context,
+      )
+    now += 9
+    await reply(early)
+    now++
+    await expect(reply(late)).rejects.toThrow('NOT_PENDING')
+    expect(await port.wait(early)).toMatchObject({
+      status: 'resolved',
+      snapshot: { result: { reason: 'answered' }, invalidation: null },
+    })
+    expect(await port.wait(late)).toMatchObject({
+      status: 'resolved',
+      snapshot: { result: { reason: 'expired' } },
+    })
+    await first.session.close()
+    const reopened = await fixture({ storage: first.storage, writerRunId: 'second', clock: () => now })
+    try {
+      expect(await reopened.session.decisions.list()).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            handle: early,
+            result: expect.objectContaining({ reason: 'answered' }),
+            invalidation: null,
+          }),
+          expect.objectContaining({ handle: late, result: expect.objectContaining({ reason: 'expired' }) }),
+        ]),
+      )
+    } finally {
+      await reopened.session.close()
+    }
+  })
+
   it('serializes answer races and invalidates answered but unconsumed requests at expiry and stop', async () => {
     let now = 1_757_203_200_000
     const f = await fixture({ clock: () => now })

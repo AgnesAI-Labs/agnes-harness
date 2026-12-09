@@ -139,10 +139,12 @@ export default defineAgnesPlugin({
                 options: ['answer'],
                 responseSchema: answerSchema(questions),
               })
-              const signal = AbortSignal.any([ctx.signal, AbortSignal.timeout(timeoutMs)])
-              const decision = await ctx.decisions.wait(handle, { signal })
+              const decision = await ctx.decisions.wait(handle, { signal: ctx.signal })
               ctx.signal.throwIfAborted()
-              const answer = decision.status === 'resolved' ? decision.snapshot.result : null
+              const answer =
+                decision.status === 'resolved' && !decision.snapshot.invalidation
+                  ? decision.snapshot.result
+                  : null
               if (answer?.reason === 'answered' && answer.response.option === 'answer')
                 return {
                   content: [{ type: 'text', text: JSON.stringify(answer.response.value) }],

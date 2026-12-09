@@ -1,6 +1,7 @@
 import { type JsonValue, validateAgainst } from '@agnes/protocol'
 import { DecisionSnapshot } from '@agnes/protocol/gen/session-v1'
 import type { Client } from './client.js'
+import { JsonRpcError } from './errors.js'
 import type { LedgerEvent } from './session.js'
 
 type Question = {
@@ -19,10 +20,13 @@ export type ClarificationHandler = (
 const object = (value: JsonValue): value is Record<string, JsonValue> =>
   value !== null && typeof value === 'object' && !Array.isArray(value)
 
+export type ClarificationApproval = Pick<Client['approval'], 'decide'> &
+  Partial<Pick<Client['approval'], 'list'>>
+
 export async function answerClarification(
   event: LedgerEvent,
   sessionId: string,
-  approval: Pick<Client['approval'], 'decide'>,
+  approval: ClarificationApproval,
   answer: ClarificationHandler,
   seen: Set<string>,
   signal: AbortSignal,
@@ -54,11 +58,17 @@ export async function answerClarification(
   seen.add(handle.id)
   signal.throwIfAborted()
   const duration = subject.timeoutMs
-  const deadline = AbortSignal.timeout(
+  const window =
     typeof duration === 'number' && Number.isSafeInteger(duration) && duration > 0 && duration <= 60000
       ? duration
-      : 60000,
+      : 60000
+  const expires = Math.min(
+    request.expiresAt === null ? Infinity : Date.parse(request.expiresAt),
+    Date.parse(request.createdAt) + window,
   )
+  const remaining = expires - Date.now()
+  if (remaining <= 0) return
+  const deadline = AbortSignal.timeout(Math.min(2147483647, remaining))
   const timeout = AbortSignal.any([signal, deadline])
   let abort!: () => void
   const cancelled = new Promise<never>((_, reject) => {
@@ -77,16 +87,38 @@ export async function answerClarification(
       ),
     ])
     timeout.throwIfAborted()
-    await approval.decide({
-      sessionId,
-      id: handle.id,
-      revision,
-      commandId: 'answer-' + handle.id,
-      response: { option: 'answer', value },
-    })
+    const timeoutMs = expires - Date.now()
+    if (timeoutMs <= 0) return
+    await Promise.race([
+      cancelled,
+      approval
+        .decide(
+          {
+            sessionId,
+            id: handle.id,
+            revision,
+            commandId: 'answer-' + handle.id,
+            response: { option: 'answer', value },
+          },
+          undefined,
+          { signal: timeout, timeoutMs },
+        )
+        .catch(async (error: unknown) => {
+          timeout.throwIfAborted()
+          if (error instanceof JsonRpcError && error.data.code === 'APPROVAL_REJECTED' && approval.list) {
+            const state = await approval.list(sessionId, { signal: timeout })
+            if (
+              state.decisions.some((row) => row.handle.id === handle.id && (row.result || row.invalidation))
+            )
+              return
+          }
+          throw error
+        }),
+    ])
   } catch (error) {
-    if (signal.aborted || !deadline.aborted) throw error
-    // The tool reports a missed deadline in its own result and the run can continue.
+    signal.throwIfAborted()
+    if (deadline.aborted || Date.now() >= expires) return
+    throw error
   } finally {
     timeout.removeEventListener('abort', abort)
   }

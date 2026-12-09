@@ -1,6 +1,10 @@
 import type { ContentBlock, LoopSelection, TurnEndReason } from '@agnes/protocol'
 import type { Client } from './client.js'
-import { answerClarification, type ClarificationHandler } from './headless-clarification.js'
+import {
+  answerClarification,
+  type ClarificationApproval,
+  type ClarificationHandler,
+} from './headless-clarification.js'
 import { promptWithPolicy } from './prompt-policy.js'
 import type { LedgerEvent, Session, TurnResult } from './session.js'
 
@@ -48,7 +52,7 @@ export type HeadlessSessionPort = Pick<
   | 'onPermissionRequest'
 >
 export type HeadlessClientPort = {
-  approval?: Pick<Client['approval'], 'decide'>
+  approval?: ClarificationApproval
   createSession(options: Parameters<Client['createSession']>[0]): Promise<HeadlessSessionPort>
 }
 export type HeadlessOptions = {
@@ -119,6 +123,13 @@ export async function runHeadless(
   const caughtUp = new Promise<void>((resolve) => {
     reached = resolve
   })
+  const replies = new Set<Promise<void>>()
+  const failStream = async (error: unknown) => {
+    if (streamError !== undefined) return
+    streamError = error
+    reached()
+    await session.cancel().catch(() => undefined)
+  }
   let terminal: TurnEndReason | undefined
   const turns = new Map<string, OpenTurn>()
   try {
@@ -136,8 +147,15 @@ export async function runHeadless(
         const event = row.value
         if (event.seq <= watermark) continue
         await options.write({ schemaVersion: 1, runId, sessionId: session.id, type: 'event', event })
-        if (clarification && approval)
-          await answerClarification(event, session.id, approval, clarification, seen, signal)
+        if (clarification && approval && event.type === 'decision/state') {
+          const reply = answerClarification(event, session.id, approval, clarification, seen, signal).catch(
+            async (error: unknown) => {
+              if (!end.signal.aborted || options.signal?.aborted) await failStream(error)
+            },
+          )
+          replies.add(reply)
+          void reply.then(() => replies.delete(reply))
+        }
         const data = dataObject(event)
         const lane = event.lane ?? ''
         if (event.type === 'turn/start' && typeof data.turn === 'number') {
@@ -192,11 +210,7 @@ export async function runHeadless(
         processedSeq = Math.max(processedSeq, event.seq)
         if (terminal !== undefined && targetSeq !== undefined && processedSeq >= targetSeq) reached()
       }
-    })().catch(async (error: unknown) => {
-      streamError = error
-      reached()
-      await session.cancel().catch(() => undefined)
-    })
+    })().catch(failStream)
     let result: TurnResult | undefined
     let promptError: unknown
     try {
@@ -234,6 +248,7 @@ export async function runHeadless(
     stopping = true
     await iterator.return?.()
     await collecting
+    await Promise.all(replies)
     if (streamError !== undefined) throw streamError
     const outcome: HeadlessResult = {
       sessionId: session.id,
@@ -251,6 +266,7 @@ export async function runHeadless(
     stopping = true
     await iterator?.return?.()
     await collecting
+    await Promise.all(replies)
     offPermission()
     await session.detach()
   }
