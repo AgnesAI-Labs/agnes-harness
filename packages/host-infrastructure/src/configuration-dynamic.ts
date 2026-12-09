@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import type { ConfigModel, ConfigSaveInput, ConfigTestResult, ModelRecord } from '@agnes/protocol'
 import type { ProviderListing as Listing } from './configuration.js'
+import type { KnownModels } from './configuration-compatible.js'
 import { ConfigurationError } from './configuration-error.js'
 import {
   applyModelConfiguration,
@@ -23,12 +24,14 @@ function discoveredModels(
   saved: ConfigModel[],
   isChatModelId: (id: string) => boolean,
   endpoint: string,
+  knownModel: KnownModels,
 ) {
   const address = endpoint.replace(/\/$/, '')
   const known = new Map(reviewed.map((row) => [row.id, row]))
   const preferences = new Map(saved.map((row) => [row.id, row]))
   return listing.ids.filter(isChatModelId).map((id): ConfigModel => {
     const record = known.get(id)
+    const defaults = knownModel(id)
     const pref = preferences.get(id)
     const offered = own(listing.inputs, id)
     const exactEndpoint = record?.baseUrl.replace(/\/$/, '') === address
@@ -39,15 +42,15 @@ function discoveredModels(
       ? pref?.input
       : record
         ? record.input.filter((type) => (offered ? offered.includes(type) : exactEndpoint || type === 'text'))
-        : (offered ?? ['text' as const])
+        : (offered ?? defaults?.input ?? ['text' as const])
     const contextWindow = Math.min(
       record?.contextWindow ?? Infinity,
-      own(listing.contextWindows, id) ?? record?.contextWindow ?? 128_000,
+      own(listing.contextWindows, id) ?? record?.contextWindow ?? defaults?.contextWindow ?? 128_000,
     )
     const maxTokens = Math.min(
       contextWindow,
       record?.maxTokens ?? Infinity,
-      own(listing.maxTokens, id) ?? record?.maxTokens ?? 8192,
+      own(listing.maxTokens, id) ?? record?.maxTokens ?? defaults?.maxTokens ?? 8192,
     )
     const model: ConfigModel = {
       ...(record ? configModel(record, pref) : { id, name: id, reasoning: false }),
@@ -73,7 +76,7 @@ const identity = (scope: Identity) =>
 /** Only the digest of the credential is retained. Draft probes and installed accounts use
  * separate bindings; an earlier response cannot replace a newer probe of the same account.
  */
-export function dynamicCatalogues(isChatModelId: (id: string) => boolean) {
+export function dynamicCatalogues(isChatModelId: (id: string) => boolean, knownModel: KnownModels) {
   const published = new Map<string, ConfigModel[]>()
   const latest = new Map<string, symbol>()
   const loading = new Map<string, Promise<unknown>>()
@@ -180,7 +183,7 @@ export function dynamicCatalogues(isChatModelId: (id: string) => boolean) {
             verified: false,
             catalogueError: result.failure,
           }
-        const models = discoveredModels(result, reviewed, saved, isChatModelId, scope.endpoint)
+        const models = discoveredModels(result, reviewed, saved, isChatModelId, scope.endpoint, knownModel)
         await commit(models)
         return { models, verified: true }
       } finally {
@@ -237,11 +240,13 @@ export function catalogueRecords(
   auth: string,
   saved: ConfigModel[],
   reviewed: ModelRecord[],
+  knownModel: KnownModels,
 ) {
   const known = new Map(reviewed.map((record) => [record.id, record]))
   return saved.flatMap((model) => {
     const base = known.get(model.id)
     if (!dynamicChat(entry, auth) && !base) return []
+    const defaults = knownModel(model.id)
     const record: ModelRecord = base ?? {
       id: model.id,
       name: model.name,
@@ -249,13 +254,13 @@ export function catalogueRecords(
       route: entry.id,
       baseUrl: entry.baseUrl,
       reasoning: false,
-      input: ['text'],
+      input: [...(defaults?.input ?? ['text'])],
       pricingUnknown: true,
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-      contextWindow: 128_000,
-      maxTokens: 8192,
+      contextWindow: defaults?.contextWindow ?? 128_000,
+      maxTokens: defaults?.maxTokens ?? 8192,
       toolCallFormats: ['native'],
-      thinkingReplay: 'drop',
+      thinkingReplay: defaults?.thinkingReplay ?? 'drop',
       contract_id: null,
     }
     return [

@@ -658,7 +658,7 @@ export function createConfigurationService(
   const request = options.request ?? deploymentFetch
   const credentialStore = createCredentialStore({ root: home })
   let loading: Promise<StoredConfiguration | undefined> | undefined
-  const dynamic = dynamicCatalogues(isChatModelId)
+  const dynamic = dynamicCatalogues(isChatModelId, knownModel)
   const savedApplications = new WeakMap<ConfigSnapshot, () => void>()
   const staticCatalogue = providerCatalogues()
   let saveTail: Promise<unknown> = Promise.resolve({
@@ -802,6 +802,7 @@ export function createConfigurationService(
           row.authType,
           saved,
           (await staticCatalogue(entry)).records,
+          knownModel,
         ).map(({ record }) => [record.id, record]),
       )
       const api = (record: ModelRecord) =>
@@ -1508,6 +1509,7 @@ export function createConfigurationService(
             row.authType,
             saved,
             catalogue.records,
+            knownModel,
           )
           return configuredRoutes(row, entry.api, records)
         }),

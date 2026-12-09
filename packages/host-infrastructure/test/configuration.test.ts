@@ -886,7 +886,13 @@ it('saves a payload-only account bound to a generic credential and renders its r
     ...jevAccount(ref),
     models: [
       JEV_MODEL,
-      { id: 'typesafe/jev-1.12-20260801', name: 'Jev 1.12', contextWindow: 65536, maxTokens: 32768 },
+      {
+        id: 'typesafe/jev-1.12-20260801',
+        name: 'Jev 1.12',
+        contextWindow: 65536,
+        maxTokens: 32768,
+        input: ['text', 'image'],
+      },
     ],
     expectedRevision: 0,
   })
@@ -933,7 +939,7 @@ it('saves a payload-only account bound to a generic credential and renders its r
           route: 'account-jev',
           baseUrl: 'https://openrouter.ai/api/v1',
           reasoning: false,
-          input: ['text'],
+          input: ['text', 'image'],
           cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
           contextWindow: 65536,
           maxTokens: 32768,
@@ -2034,80 +2040,83 @@ it.each(['missing', 'unreadable'] as const)(
   },
 )
 
-it('discovers image input and keeps explicit choices through retesting, reopening and runtime projection', async () => {
-  const server = await fixture([{ id: 'vision', input_modalities: ['text', 'image'] }, { id: 'plain' }])
-  const root = await home()
-  const service = createConfigurationService({ home: root, profile: 'local-dev' })
-  const account = { providerId: 'openai-compatible', accountId: 'vision', baseUrl: server.baseUrl }
-  const found = await service.test(account)
-  expect(found.models[0]).toMatchObject({ input: ['text', 'image'] })
-  expect(found.models[1]).not.toHaveProperty('input')
-  await service.save({ ...account, model: 'vision', models: found.models })
-  let reopened = createConfigurationService({ home: root, profile: 'local-dev' })
-  const route = (await reopened.profileInput()).provider!.routes![0]!
-  expect(route.models?.[0]?.input).toEqual(['text', 'image'])
-  let received: unknown
-  const endpoint = createServer(async (request, response) => {
-    const chunks: Buffer[] = []
-    for await (const chunk of request) chunks.push(Buffer.from(chunk))
-    received = JSON.parse(Buffer.concat(chunks).toString())
-    response.writeHead(200, { 'content-type': 'text/event-stream' })
-    response.end(
-      'data: {"id":"local-image","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":"seen"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
-    )
-  })
-  servers.push(endpoint)
-  await new Promise<void>((resolve) => endpoint.listen(0, '127.0.0.1', resolve))
-  const address = endpoint.address() as { port: number }
-  const adapter = new PiAdapter({
-    manualRoutes: [{ ...route, baseUrl: `http://127.0.0.1:${address.port}/v1`, models: route.models! }],
-    maxRetries: 0,
-  })
-  adapter.bindCredential(route.route, 'synthetic-test-key')
-  const png =
-    'iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAAAAAA6mKC9AAAADUlEQVR4nGNgGAXIAAABEAABoJMRpQAAAABJRU5ErkJggg=='
-  const events = []
-  for await (const event of adapter.stream(
-    route.route,
-    fakeRequest({
-      route: route.route,
-      model: 'vision',
-      messages: [{ role: 'user', content: [{ type: 'image', mimeType: 'image/png', data: png }] }],
-    }),
-    {
-      signal: new AbortController().signal,
-      toolNames: [],
-      sessionKey: 'image-test',
-      timeoutMs: { firstToken: 5000, total: 10000 },
-    },
-  ))
-    events.push(event)
-  expect(
-    events.some((event) => event.type === 'error'),
-    JSON.stringify(events),
-  ).toBe(false)
-  expect(JSON.stringify(received)).toContain(`data:image/png;base64,${png}`)
-  expect(JSON.stringify(received)).toContain('image_url')
-  await reopened.save({
-    ...account,
-    model: 'vision',
-    models: [{ ...found.models[0]!, input: ['text'], inputUserOverride: true }],
-  } as never)
-  reopened = createConfigurationService({ home: root, profile: 'local-dev' })
-  expect((await reopened.test(account)).models[0]?.input).toEqual(['text'])
-  expect((await reopened.get()).accounts?.[0]?.models[0]?.input).toEqual(['text'])
-  expect((await reopened.profileInput()).provider?.routes?.[0]?.models?.[0]?.input).toEqual(['text'])
-  const before = (await reopened.get()).revision
-  for (const input of [[], ['audio'], ['text', 'text']])
-    await expect(
-      reopened.save({
-        ...account,
-        model: 'vision',
-        models: [{ id: 'vision', name: 'vision', input }],
-      } as never),
-    ).rejects.toMatchObject({ code: 'CONFIG_INVALID_INPUT' })
-  expect((await reopened.get()).revision).toBe(before)
-})
+it.each([{ id: 'vision', input_modalities: ['text', 'image'] }, { id: 'gpt-6.2-astra' }])(
+  'sends native image input for $id and keeps explicit choices through retesting and reopening',
+  async (model) => {
+    const server = await fixture([model, { id: 'plain' }])
+    const root = await home()
+    const service = createConfigurationService({ home: root, profile: 'local-dev' })
+    const account = { providerId: 'openai-compatible', accountId: 'vision', baseUrl: server.baseUrl }
+    const found = await service.test(account)
+    expect(found.models[0]).toMatchObject({ input: ['text', 'image'] })
+    expect(found.models[1]).not.toHaveProperty('input')
+    await service.save({ ...account, model: model.id, models: found.models })
+    let reopened = createConfigurationService({ home: root, profile: 'local-dev' })
+    const route = (await reopened.profileInput()).provider!.routes![0]!
+    expect(route.models?.[0]?.input).toEqual(['text', 'image'])
+    let received: unknown
+    const endpoint = createServer(async (request, response) => {
+      const chunks: Buffer[] = []
+      for await (const chunk of request) chunks.push(Buffer.from(chunk))
+      received = JSON.parse(Buffer.concat(chunks).toString())
+      response.writeHead(200, { 'content-type': 'text/event-stream' })
+      response.end(
+        'data: {"id":"local-image","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":"seen"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+      )
+    })
+    servers.push(endpoint)
+    await new Promise<void>((resolve) => endpoint.listen(0, '127.0.0.1', resolve))
+    const address = endpoint.address() as { port: number }
+    const adapter = new PiAdapter({
+      manualRoutes: [{ ...route, baseUrl: `http://127.0.0.1:${address.port}/v1`, models: route.models! }],
+      maxRetries: 0,
+    })
+    adapter.bindCredential(route.route, 'synthetic-test-key')
+    const png =
+      'iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAAAAAA6mKC9AAAADUlEQVR4nGNgGAXIAAABEAABoJMRpQAAAABJRU5ErkJggg=='
+    const events = []
+    for await (const event of adapter.stream(
+      route.route,
+      fakeRequest({
+        route: route.route,
+        model: model.id,
+        messages: [{ role: 'user', content: [{ type: 'image', mimeType: 'image/png', data: png }] }],
+      }),
+      {
+        signal: new AbortController().signal,
+        toolNames: [],
+        sessionKey: 'image-test',
+        timeoutMs: { firstToken: 5000, total: 10000 },
+      },
+    ))
+      events.push(event)
+    expect(
+      events.some((event) => event.type === 'error'),
+      JSON.stringify(events),
+    ).toBe(false)
+    expect(JSON.stringify(received)).toContain(`data:image/png;base64,${png}`)
+    expect(JSON.stringify(received)).toContain('image_url')
+    await reopened.save({
+      ...account,
+      model: model.id,
+      models: [{ ...found.models[0]!, input: ['text'], inputUserOverride: true }],
+    } as never)
+    reopened = createConfigurationService({ home: root, profile: 'local-dev' })
+    expect((await reopened.test(account)).models[0]?.input).toEqual(['text'])
+    expect((await reopened.get()).accounts?.[0]?.models[0]?.input).toEqual(['text'])
+    expect((await reopened.profileInput()).provider?.routes?.[0]?.models?.[0]?.input).toEqual(['text'])
+    const before = (await reopened.get()).revision
+    for (const input of [[], ['audio'], ['text', 'text']])
+      await expect(
+        reopened.save({
+          ...account,
+          model: model.id,
+          models: [{ id: model.id, name: model.id, input }],
+        } as never),
+      ).rejects.toMatchObject({ code: 'CONFIG_INVALID_INPUT' })
+    expect((await reopened.get()).revision).toBe(before)
+  },
+)
 
 it('inherits image input from the matching official catalogue, else from the catalogues that know the id', async () => {
   const entry = getApiKeyProvider('moonshotai-cn')!
@@ -2124,7 +2133,7 @@ it('inherits image input from the matching official catalogue, else from the cat
     providerId: 'openai-compatible',
     baseUrl: 'https://gateway.invalid/v1',
   })
-  expect(gateway.models[0]).not.toHaveProperty('input')
+  expect(gateway.models[0]?.input).toEqual(['text', 'image'])
   // Its capacity comes from the same catalogue entry rather than the 128K default.
   expect(gateway.models[0]).toMatchObject({ contextWindow: model.contextWindow, maxTokens: model.maxTokens })
   expect(model.contextWindow).not.toBe(128_000)
@@ -2133,7 +2142,7 @@ it('inherits image input from the matching official catalogue, else from the cat
   expect(gateway.models[1]).toMatchObject({ contextWindow: 128_000, maxTokens: 8_192 })
 })
 
-it('leaves a saved account on an arbitrary gateway as it was saved, and infers only while listing', async () => {
+it('applies known vision defaults to a saved compatible account without rewriting it', async () => {
   const service = createConfigurationService({
     home: await home(),
     profile: 'local-dev',
@@ -2147,9 +2156,8 @@ it('leaves a saved account on an arbitrary gateway as it was saved, and infers o
     models: [{ id: 'kimi-k3', name: 'kimi-k3', contextWindow: 128_000, maxTokens: 8_192 }],
   } as never)
   expect((await service.get()).accounts?.[0]?.models[0]).not.toHaveProperty('input')
-  expect((await service.profileInput()).provider?.routes?.[0]?.models?.[0]?.input).toEqual(['text'])
-  // Fetching the list again offers what the catalogues know, for the person to save.
-  expect((await service.test(gateway)).models[0]).not.toHaveProperty('input')
+  expect((await service.profileInput()).provider?.routes?.[0]?.models?.[0]?.input).toEqual(['text', 'image'])
+  expect((await service.test(gateway)).models[0]?.input).toEqual(['text', 'image'])
 })
 
 it('projects installed input types and permits only named per-model input overrides', async () => {

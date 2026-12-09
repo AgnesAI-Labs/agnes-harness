@@ -385,7 +385,7 @@ export class PiAdapter extends WireAdapter {
       req.messages.some((m) => m.role === 'assistant' && m.content.some((c) => c.type === 'thinking'))
     )
       transforms.push({ event: 'thinking_replay', ext: 'pi' })
-    const compat = wireCompat(decl.api, record)
+    const compat = wireCompat(decl.api, decl.baseUrl, record)
     if (compat && Object.keys(compat).length > 0) transforms.push({ event: 'compat', ext: 'pi' })
     // These APIs accept fetch and serialize their final request before calling it. Google rejects
     // custom fetch and Bedrock uses Smithy; those remain unreported. Codex uses SSE so

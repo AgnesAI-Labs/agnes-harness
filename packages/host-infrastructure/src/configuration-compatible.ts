@@ -23,8 +23,14 @@ type CompatibleEntry = Readonly<{
   capabilities?: Readonly<{ declaredModels?: boolean }>
 }>
 /** What the injected known-model table says about an id; the table itself lives in the AI package. */
-type KnownLimits = Readonly<{ contextWindow: number; maxTokens: number; thinkingReplay: 'native' }>
-type KnownModels = (id: string) => KnownLimits | undefined
+export type KnownModels = (id: string) =>
+  | Readonly<{
+      contextWindow: number
+      maxTokens: number
+      thinkingReplay: 'native'
+      input?: readonly ModelRecord['input'][number][]
+    }>
+  | undefined
 type Listing =
   | Readonly<{
       excludedModelIds?: readonly string[]
@@ -166,7 +172,7 @@ async function testCompatibleAccount(
           : undefined
       const input = savedModel?.inputUserOverride
         ? savedModel.input
-        : (inputs.get(id) ?? catalog.get(id)?.input)
+        : (inputs.get(id) ?? catalog.get(id)?.input ?? deps.knownModel(id)?.input)
       const { input: _oldInput, ...base } = savedModel ?? declared(id, deps.knownModel)
       return revalidateDefaults(
         {
@@ -204,7 +210,7 @@ export async function reconcileDeclaredInputs(
 
 /**
  * A declared model as a chat record: declared input or text fallback, native tool calls. A model the known-model table
- * describes (DeepSeek V4) replays its reasoning signature and takes the table's limits unless the
+ * describes replays its reasoning signature and takes the table's limits unless the
  * person gave their own; any other model has the default capacity and drops reasoning. Reasoning
  * stays false for every record: a declared model has no thinking-level map, so with
  * `reasoning: true` pi-ai would send thinking as disabled on DeepSeek's API and switch the system
@@ -224,7 +230,7 @@ function compatibleModelRecord(
     route: account.route,
     baseUrl: account.baseUrl,
     reasoning: false,
-    input: ['text'],
+    input: [...(known?.input ?? ['text'])],
     ...(model.cost ? {} : { pricingUnknown: true as const }),
     cost: model.cost ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     contextWindow: model.contextWindow ?? known?.contextWindow ?? CONTEXT_WINDOW,

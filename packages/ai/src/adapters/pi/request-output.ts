@@ -11,21 +11,21 @@ export function defaultOutputCap(api: string, baseUrl: string, record: ModelReco
   if (DEEPSEEK_API.test(baseUrl)) return Math.min(32_768, record.maxTokens)
   const known = knownModel(record.id)
   if (known) return Math.min(known.maxTokens, record.maxTokens)
-  if (record.reasoning) return Math.min(16_384, record.maxTokens)
+  if (record.reasoning) return Math.min(65_536, record.maxTokens)
 }
 
-/**
- * The record's compat flags as the wire library reads them. A known model takes its cap as
- * `max_tokens`, the field DeepSeek documents: pi chooses it only for DeepSeek's own host, and a
- * gateway in front of the model may ignore `max_completion_tokens` (one did, 2026-11-12). A field
- * the record names wins.
- */
-export function wireCompat(api: string, record: ModelRecord): ModelRecord['compat'] {
-  if (api !== 'openai-completions' || !knownModel(record.id)) return record.compat
-  if (record.compat === undefined) return { maxTokensField: 'max_tokens' }
-  if (typeof record.compat !== 'object' || record.compat === null || Array.isArray(record.compat))
+// Use the actual request destination: a record from the OpenAI catalogue can be routed to a relay.
+export function wireCompat(api: string, baseUrl: string, record: ModelRecord): ModelRecord['compat'] {
+  if (api !== 'openai-completions') return record.compat
+  if (
+    record.compat !== undefined &&
+    (typeof record.compat !== 'object' || record.compat === null || Array.isArray(record.compat))
+  )
     return record.compat
-  return { maxTokensField: 'max_tokens', ...record.compat }
+  const native =
+    URL.parse(baseUrl)?.origin === 'https://api.openai.com' &&
+    /^(?:o[134]|gpt-[56])(?:[.-]|$)/i.test(record.id)
+  return { maxTokensField: native ? 'max_completion_tokens' : 'max_tokens', ...record.compat }
 }
 
 /** The declared record, in the shape the wire library reads it. */
@@ -46,7 +46,7 @@ export function toPiModel(
         ]),
       )
     : undefined
-  const compat = wireCompat(decl.api, record)
+  const compat = wireCompat(decl.api, decl.baseUrl, record)
   return {
     id: record.id,
     name: record.name,

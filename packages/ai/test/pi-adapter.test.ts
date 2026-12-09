@@ -579,7 +579,7 @@ describe('PiAdapter', () => {
         api,
         reasoning: true,
         contextWindow: 20_000,
-        maxTokens: 32_000,
+        maxTokens: 18_000,
       })
       const adapter = bound({ manualRoutes: [{ ...route, api, models: [model] }], streamImpl: wire.impl })
       for (const size of [1, 78_000, 80_000]) {
@@ -593,7 +593,7 @@ describe('PiAdapter', () => {
         if (size === 80_000) {
           expect(events.at(-1)).toMatchObject({ type: 'error', code: 'OVERFLOW' })
           expect(wire.seen).toHaveLength(2)
-        } else if (size === 1) expect(wire.seen.at(-1)?.options?.maxTokens).toBe(16_384)
+        } else if (size === 1) expect(wire.seen.at(-1)?.options?.maxTokens).toBe(18_000)
         else {
           expect(wire.seen.at(-1)?.options?.maxTokens).toBeGreaterThan(0)
           expect(wire.seen.at(-1)?.options?.maxTokens).toBeLessThan(500)
@@ -615,7 +615,8 @@ describe('PiAdapter', () => {
       try {
         for (const [id, reasoning, gatewayCap] of [
           ['deepseek-v4-flash', true, 256_000],
-          ['reasoner', true, 16_384],
+          ['reasoner', true, 65_536],
+          ['glm-5.3', false, 131_072],
           ['flash', false, undefined],
         ] as const) {
           const model = fakeModel({
@@ -630,15 +631,27 @@ describe('PiAdapter', () => {
           await collect(adapter.stream('gw', fakeRequest({ route: 'gw', model: id }), opts()))
           const body = bodies.at(-1)!
           expect(body.model).toBe(id)
-          expect(body.max_tokens ?? body.max_completion_tokens).toBe(
-            baseUrl === route.baseUrl ? gatewayCap : 32_768,
-          )
+          expect(body.max_completion_tokens).toBeUndefined()
+          expect(body.max_tokens).toBe(baseUrl === route.baseUrl ? gatewayCap : 32_768)
         }
       } finally {
         send.mockRestore()
       }
     },
   )
+
+  it.each([
+    ['https://api.openai.com/v1', 'o3-mini', 'max_completion_tokens'],
+    ['https://api.openai.com/v1', 'gpt-6.2-astra', 'max_completion_tokens'],
+    ['https://api.openai.com/v1', 'gpt-4o', 'max_tokens'],
+    ['https://api.openai.com.example/v1', 'gpt-5', 'max_tokens'],
+  ])('chooses the cap field for route %s and %s', async (baseUrl, id, field) => {
+    const wire = fakeStream([[{ type: 'done', reason: 'stop', message: assistant() }]])
+    const model = fakeModel({ id, route: 'gw', baseUrl: 'https://catalogue.invalid/v1' })
+    const adapter = bound({ manualRoutes: [{ ...route, baseUrl, models: [model] }], streamImpl: wire.impl })
+    await collect(adapter.stream('gw', fakeRequest({ route: 'gw', model: id }), opts()))
+    expect(wire.seen[0]?.model.compat).toMatchObject({ maxTokensField: field })
+  })
 
   it('hands pi the bound credential and the declared endpoint', async () => {
     const { impl, seen } = fakeStream([[{ type: 'done', reason: 'stop', message: assistant() }]])
