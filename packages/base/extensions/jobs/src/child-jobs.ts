@@ -23,6 +23,7 @@ export interface ShellJobView {
   /** The signal that ended the job's own shell when it did not exit by itself. */
   signal?: string
   /** A shell command's own exit code, known before the processes it backgrounded have ended. */
+  shellStateResetReason?: string
   foregroundCode?: number
   shell?: PersistentShellName
   sessionId?: string

@@ -1,3 +1,4 @@
+import { constants } from 'node:os'
 import {
   type ArtifactRef,
   DEFAULT_OUTPUT_MAX_BYTES,
@@ -227,15 +228,44 @@ export function streamPreview(text: string, budget: number) {
 
 export function shellFields(
   ctx: ToolContext,
-  streams: { stdout: string; stderr: string; truncated: boolean; sandboxDenial?: string },
+  streams: {
+    stdout: string
+    stderr: string
+    truncated: boolean
+    sandboxDenial?: string
+    signal?: string
+    shellStateResetReason?: string
+  },
   exitCode: number | null,
   timedOut: boolean,
 ) {
+  const signals: Record<string, number> = constants.signals
+  // -1 is the process port's unknown-status sentinel. An explicit signal is authoritative.
+  const rawCode = exitCode
+  const signal =
+    streams.signal ??
+    (rawCode !== null && rawCode < -1
+      ? Object.keys(signals).find((name) => signals[name] === -rawCode)
+      : undefined)
+  exitCode = timedOut
+    ? 124
+    : signal && signals[signal]
+      ? 128 + signals[signal]!
+      : exitCode !== null && exitCode < 0
+        ? null
+        : exitCode
   const budget = Math.max(0, Math.floor(ctx.outputMaxBytes / 4))
   return {
     ...(streams.sandboxDenial ? { sandbox_denial: streams.sandboxDenial } : {}),
     exitCode,
     exit_code: exitCode,
+    timedOut,
+    signal: signal ?? null,
+    terminatedBySignal: Boolean(signal),
+    ...(streams.shellStateResetReason
+      ? { shellStateReset: true, shellStateResetReason: streams.shellStateResetReason }
+      : {}),
+
     timed_out: timedOut,
     stdout: streamPreview(streams.stdout, budget),
     stderr: streamPreview(streams.stderr, budget),

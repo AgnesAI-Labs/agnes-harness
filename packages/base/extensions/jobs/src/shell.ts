@@ -40,10 +40,30 @@ export async function runShellJob(
 ): Promise<ToolResult> {
   let id: string | undefined
   try {
-    const started =
-      args.persistent || args.sessionId
-        ? await jobs.startPersistent(args.command, args.cwd, ctx, args.shell, args.sessionId)
-        : await jobs.start(args.command, args.cwd ?? ctx.cwd, ctx)
+    const implicit =
+      ctx.platform.shell === 'posix' &&
+      !args.background &&
+      !args.timeoutToBackground &&
+      args.persistent !== false &&
+      (args.shell === undefined || args.shell === 'bash')
+    const start = () => jobs.start(args.command, args.cwd ?? ctx.cwd, ctx)
+    let started
+    if (implicit || args.persistent || args.sessionId || (args.shell && args.persistent !== false)) {
+      try {
+        started = await jobs.startPersistent(args.command, args.cwd, ctx, args.shell, args.sessionId)
+      } catch (error) {
+        // A missing default executable is safe to fall back from only before the command was sent.
+        if (
+          !implicit ||
+          args.shell ||
+          args.sessionId ||
+          args.persistent ||
+          (error as NodeJS.ErrnoException).code !== 'ENOENT'
+        )
+          throw error
+        started = await start()
+      }
+    } else started = await start()
     id = started.id
     const notes = shellGuidance(ctx, args.command)
     const requested = args.timeoutMs
@@ -57,23 +77,23 @@ export async function runShellJob(
     )
     // A wait whose process continues also ends at a fixed bound, whatever the turn has left; one that
     // kills its process at the timeout keeps the time it asked for.
-    const continues = args.timeoutToBackground !== false
+    const continues = args.timeoutToBackground === true
     const boundedMs = continues ? Math.min(ownWaitMs, observationMs) : ownWaitMs
     const { waitMs, capped } = args.background
       ? { waitMs: ownWaitMs, capped: false }
       : deadlineWait(ctx, boundedMs, { continues })
-    const job = args.background ? started : await jobs.wait(ctx, id, waitMs, { foreground: true })
+    let job = args.background ? started : await jobs.wait(ctx, id, waitMs, { foreground: true })
     noteShellActivity(ctx.session.key)
     const hint = jobToolsHint(ctx, id)
     if (job.status === 'running' && job.foregroundCode === undefined) {
-      if (!args.background && args.timeoutToBackground === false) {
-        const killed = await jobs.kill(ctx, id)
+      if (!args.background && !continues) {
+        job = await jobs.kill(ctx, id)
         jobs.acknowledge(ctx, id)
         const text = capped
           ? `${job.stdout}${job.stderr ? `\n[stderr]\n${job.stderr}` : ''}\n${notes.join('\n')}\n[${deadlineStop(ctx, waitMs)}; job ${id} and its process group were killed. ${DEADLINE_ADVICE}]`
           : `${job.stdout}${job.stderr ? `\n[stderr]\n${job.stderr}` : ''}\n${notes.join('\n')}\n${timeoutGuidance(ctx, args.command, args.cwd ?? ctx.cwd, !job.stdout && !job.stderr)}\n[timed out after ${waitMs}ms; job ${id} and its process group were killed]`
         const details = {
-          ...shellFields(ctx, job, killed?.code ?? null, true),
+          ...shellFields(ctx, job, 124, true),
           jobId: id,
           code: capped ? 'SHELL_TURN_DEADLINE' : 'SHELL_TIMEOUT',
         }
@@ -101,7 +121,9 @@ export async function runShellJob(
       }
     }
     // The command has ended. Its code is the job's, or its own while what it backgrounded still runs.
-    const code = job.status === 'running' ? (job.foregroundCode as number) : job.code
+    const rawCode = job.status === 'running' ? (job.foregroundCode as number) : job.code
+    const fields = shellFields(ctx, job, rawCode, false)
+    const code = fields.exitCode
     // This result tells the model how the job ended; a completion notice would only repeat it.
     if (job.status !== 'running') jobs.acknowledge(ctx, id)
     const ended = job.status === 'failed' && job.signal ? `\n${signalNote(args.command, job.signal)}` : ''
@@ -112,7 +134,7 @@ export async function runShellJob(
     const outputNotes = commandNotes(ctx, job.signal ? -1 : (code ?? -1), job.stdout, job.stderr)
     if (job.detachedOutput) outputNotes.push(DETACHED_OUTPUT_NOTE)
     const details = {
-      ...shellFields(ctx, job, code, false),
+      ...fields,
       jobId: id,
       status: job.status,
       code,
@@ -125,7 +147,7 @@ export async function runShellJob(
           .map((note) => `${note}\n`)
           .join(
             '',
-          )}${job.stdout}${job.stderr ? `\n[stderr]\n${job.stderr}` : ''}${outputNotes.map((note) => `\n${note}`).join('')}${ended}${kept}${code === 0 ? '' : `\n${COMMAND_FAILED}`}\n[exit ${code}]${job.truncated ? ' [capture limit reached]' : ''}`,
+          )}${job.stdout}${job.stderr ? `\n[stderr]\n${job.stderr}` : ''}${outputNotes.map((note) => `\n${note}`).join('')}${ended}${job.shellStateResetReason ? `\n[shell state reset: ${job.shellStateResetReason}]` : ''}${kept}${code === 0 ? '' : `\n${COMMAND_FAILED}`}\n[exit ${code ?? 'unknown'}]${job.truncated ? ' [capture limit reached]' : ''}`,
         { stderr: job.stderr, fields: details, capture: job.capture },
       )),
       ...(code === 0 ? {} : { isError: true }),

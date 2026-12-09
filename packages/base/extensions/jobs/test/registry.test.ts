@@ -580,7 +580,7 @@ it('announces each ended job once, and never one whose end a tool result already
     await ends[1]!(1)
     expect(JSON.stringify(await output!.execute({ jobId: tests.id }, tool))).toContain('[failed; exit 1]')
     await kill!.execute({ jobId: server.id }, tool)
-    const foreground = runShellJob(jobs, { command: 'ls' }, call('ls'))
+    const foreground = runShellJob(jobs, { command: 'ls', persistent: false }, call('ls'))
     await new Promise((settled) => setTimeout(settled, 0))
     await ends[4]!(0)
     expect((await foreground).details).toMatchObject({ status: 'completed', code: 0 })
@@ -752,7 +752,7 @@ it.each(['fits', 'cut', 'stdout', 'stderr', 'both'])('reports shell output trunc
     }
   }
   try {
-    const result = await runShellJob(jobs, { command: 'produce' }, tool)
+    const result = await runShellJob(jobs, { command: 'produce', persistent: false }, tool)
     const structured = result.structured as Record<string, unknown>
     expect(structured).toMatchObject({ jobId: expect.any(String), status: 'completed' })
     const text = result.content.map((block) => (block.type === 'text' ? block.text : '')).join('')

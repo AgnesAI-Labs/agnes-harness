@@ -89,6 +89,8 @@ export class ShellJobs {
   private readonly descendants = new Map<string, Map<string, Job>>()
   private readonly processes = new Map<string, SandboxProcess>()
   private readonly shells = new Map<string, PersistentShell>()
+  private readonly selecting = new Set<string>()
+  private readonly preferred = new Map<string, string>()
   private readonly calls = new Map<string, string>()
   private readonly notifications = new Map<string, ShellJobView[]>()
   /** Per owner, the ended jobs the model has been told about, by a tool result or a notice. */
@@ -215,6 +217,8 @@ export class ShellJobs {
     await Promise.all(
       idle.map(async (job) => {
         job.view.status = 'killed'
+        if (job.view.kind === 'shell-session')
+          job.view.shellStateResetReason = 'interpreter idle limit reached'
         try {
           await job.stop()
           job.cleanupPending = false
@@ -249,13 +253,13 @@ export class ShellJobs {
       ? ctx.sandbox.openProcess({
           argv,
           cwd,
-          env: { PYTHONUNBUFFERED: '1', PYTHONUTF8: '1' },
+          env: { PYTHONUNBUFFERED: '1', PYTHONUTF8: '1', WORKSPACE: ctx.cwd, AGH_WORKSPACE: ctx.cwd },
           signal: ctx.signal,
           ...(pty ? { pty } : {}),
         })
       : pty || argv[0] === SHELL_STDIN_SENTINEL || !('confine' in ctx.sandbox)
         ? undefined
-        : legacyProcess({ signal: ctx.signal, sandbox: ctx.sandbox }, argv, cwd)
+        : legacyProcess({ signal: ctx.signal, sandbox: ctx.sandbox, cwd: ctx.cwd }, argv, cwd)
     if (!opening) throw new Error('SANDBOX_UNAVAILABLE: this Host has no PTY process port')
     const starts = this.starting.get(owner(ctx)) ?? new Set<Promise<SandboxProcess>>()
     this.starting.set(owner(ctx), starts)
@@ -407,8 +411,12 @@ export class ShellJobs {
     }
     this.processes.set(job.view.id, handle)
     const off = handle.onOutput((chunk) => this.append(job, chunk))
-    void handle.exited.then(({ code, error }) => {
+    void handle.exited.then(({ code, error, signal }) => {
       off()
+      if (signal) job.view.signal = signal
+      job.view.shellStateResetReason ??= signal
+        ? `interpreter ended by ${signal}`
+        : `interpreter exited (status ${code ?? 'unknown'})`
       job.cleanupPending = error !== undefined
       if (error) this.append(job, { stream: 'stderr', text: String(error) })
       job.finish(error ? null : code)
@@ -431,14 +439,30 @@ export class ShellJobs {
     if (prior) return copy(this.get(ctx, prior))
     const selected: PersistentShellName =
       shell ?? (ctx.platform.shell === 'powershell' ? 'powershell' : 'bash')
-    let session = sessionId
-      ? this.get(ctx, sessionId)
-      : [...this.table(ctx).values()].find(
-          (job) =>
-            job.view.kind === 'shell-session' && job.view.shell === selected && job.view.status === 'running',
-        )
-    if (!session)
-      session = this.get(ctx, (await this.openTerminal(ctx, selected, cwd ?? ctx.cwd, undefined, false)).id)
+    const key = owner(ctx) + '\0' + selected
+    const priorId = this.preferred.get(key)
+    let session = sessionId ? this.get(ctx, sessionId) : priorId ? this.table(ctx).get(priorId) : undefined
+    let reset: string | undefined
+    if (
+      !sessionId &&
+      (!session || session.view.status !== 'running' || this.shells.get(session.view.id)?.background)
+    ) {
+      if (this.selecting.has(key)) throw new Error('SHELL_BUSY: interpreter is starting')
+      if (priorId)
+        reset =
+          session?.view.shellStateResetReason ??
+          (session
+            ? 'previous interpreter is supervising a background job'
+            : 'previous interpreter record expired')
+      this.selecting.add(key)
+      try {
+        session = this.get(ctx, (await this.openTerminal(ctx, selected, cwd ?? ctx.cwd, undefined, false)).id)
+        this.preferred.set(key, session.view.id)
+      } finally {
+        this.selecting.delete(key)
+      }
+    }
+    if (!session) throw new Error('shell session is closed or is not a persistent shell')
     const transport = this.shells.get(session.view.id)
     if (!transport || session.view.status !== 'running')
       throw new Error('shell session is closed or is not a persistent shell')
@@ -449,6 +473,7 @@ export class ShellJobs {
         ...this.view('shell', command, session.view.cwd),
         shell: session.view.shell!,
         sessionId: session.view.id,
+        ...(reset ? { shellStateResetReason: reset } : {}),
       },
       async () => {
         await this.kill(ctx, session!.view.id)
@@ -458,9 +483,19 @@ export class ShellJobs {
     const shellJob = session
     shellJob.activeAt = Date.now()
     void transport
-      .run(command, cwd, (chunk) => this.append(job, chunk))
+      .run(
+        command,
+        cwd,
+        (chunk) => this.append(job, chunk),
+        (code) => job.endForeground(code),
+      )
       .then(
-        ({ code, cwd: next }) => {
+        ({ code, cwd: next, exit }) => {
+          if (exit) {
+            job.view.shellStateResetReason = shellJob.view.shellStateResetReason ?? 'interpreter exited'
+            if (exit.signal) job.view.signal = exit.signal
+            if (exit.detachedOutput) job.view.detachedOutput = true
+          }
           shellJob.activeAt = Date.now()
           if (next) {
             shellJob.view.cwd = next
@@ -470,6 +505,8 @@ export class ShellJobs {
         },
         (error: unknown) => {
           shellJob.activeAt = Date.now()
+          job.view.shellStateResetReason = 'interpreter framing failed'
+          void this.kill(ctx, shellJob.view.id).catch(() => undefined)
           this.append(job, { stream: 'stderr', text: String(error) })
           job.finish(null)
         },
@@ -773,6 +810,7 @@ export class ShellJobs {
       this.notifications.delete(ownerKey)
       this.told.delete(ownerKey)
       this.starting.delete(ownerKey)
+      for (const key of this.preferred.keys()) if (key.startsWith(ownerKey + '\0')) this.preferred.delete(key)
       for (const call of this.calls.keys()) if (call.startsWith(`${ownerKey}\0`)) this.calls.delete(call)
       this.closing.delete(ownerKey)
     }
