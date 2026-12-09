@@ -208,6 +208,8 @@ HTML 同目录资源只使用同一次 `present` 已登记的不可变快照，�
 
 ## 终端与后台任务
 
+内置 Windows 后端通过管道执行 shell 命令。在 Windows 打开交互式终端需要支持 ConPTY 的沙箱提供方。终端启动失败时，工作台在刷新任务列表期间保留错误和诊断 ID。 遇到 Windows 写限制失败时，可运行 `agh doctor windows-acl --cwd "<工作区>"` 检查授权状态。使用[桌面包内的 CLI](install.zh-CN.md#windowsmacos-和-linux-桌面端)时，将 `AGH_HOME` 指向桌面应用数据中的 `harness` 目录，并加上 `--profile local-dev`。
+
 打开会话，在工作台选择**终端**。引导卡使用上次选择的 Shell 新建终端（macOS 默认 zsh，Windows 默认 pwsh，其他平台默认 bash），旁边的箭头可选择其他 Shell。有页签时，点击 **+** 使用记住的 Shell；右键、长按或聚焦 **+** 后按 Shift+F10，可选择 Shell 或连接 Agent 的任务。
 
 xterm.js 画面跟随应用主题，保留 ANSI/OSC 颜色，并随面板大小调整 PTY。聚焦画面后可以输入、粘贴（每次最多 64 KiB UTF-8）、使用方向键或 Ctrl+C。刷新会重新连接同一 PTY。双击用户终端的页签名称，或在菜单中选择**重命名**，可就地改名；Enter 或失焦保存，Escape 取消。名称按会话保存在当前浏览器。

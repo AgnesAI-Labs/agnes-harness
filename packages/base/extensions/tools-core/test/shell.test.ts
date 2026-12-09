@@ -294,6 +294,13 @@ describe('shell', () => {
     [false, 'E_ACL_ACCESS_DENIED', 'WRITE_DAC and WRITE_OWNER', 5, 'E_ACL_ACCESS_DENIED, Win32 5'],
     [true, 'E_ACL_ACCESS_DENIED', 'use file tools', '/private/native-detail', 'E_ACL_ACCESS_DENIED'],
     [false, 'E_ACL_ACCESS_DENIED', 'use file tools', undefined, 'E_ACL_ACCESS_DENIED'],
+    [
+      true,
+      'E_ACL_STALE_INHERITANCE',
+      'review the parent and inherited permissions',
+      undefined,
+      'E_ACL_STALE_INHERITANCE',
+    ],
     [true, 'E_ACL_ROOT_OVERLAP', 'agh doctor', undefined, 'E_ACL_ROOT_OVERLAP'],
     [false, 'E_ACL_STATE_UNSAFE', 'agh doctor', undefined, 'E_ACL_STATE_UNSAFE'],
     [true, 'E_POWERSHELL_UNAVAILABLE', 'AGNES_POWERSHELL=auto', undefined, 'E_POWERSHELL_UNAVAILABLE'],

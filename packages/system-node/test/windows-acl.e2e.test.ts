@@ -310,6 +310,19 @@ describe.skipIf(process.platform !== 'win32')('Windows ACL primitives on NTFS', 
     expect(inspectWindowsAcl(root).fingerprint).toBe(before.fingerprint)
   })
 
+  it('can grant a writable workspace through an ancestor without explicit traverse access', () => {
+    const ancestor = join(base, 'ancestor')
+    const root = join(ancestor, '工作 区')
+    mkdirSync(root, { recursive: true })
+    // The normal Windows token can traverse a path without FILE_TRAVERSE on an open handle.
+    // Apply a deny to the ancestor only; it must not affect the workspace's own permissions.
+    icacls(ancestor, '/deny', `*${currentUserSid()}:(X)`)
+    const before = inspectWindowsAcl(root)
+    const { result, root: change } = grant(before, writeSid())
+    expect(result.complete, JSON.stringify(result.failures)).toBe(true)
+    expect(change?.added).toHaveLength(3)
+  })
+
   it('grants, keeps every other entry, allows ordinary work and restores exactly', () => {
     const root = workspace()
     const before = inspectWindowsAcl(root)

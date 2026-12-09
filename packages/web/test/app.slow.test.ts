@@ -5263,6 +5263,7 @@ describe('session that cannot continue on this build', () => {
       expect((document.getElementById('prompt') as HTMLTextAreaElement).disabled).toBe(false)
       expect((document.getElementById('send') as HTMLButtonElement).disabled).toBe(true)
       expect(document.body.textContent).not.toContain('这个会话在这里只读')
+      history.replaceState(null, '', '/?session=source')
       opening.reject(error)
       const banner = await vi.waitFor(() => {
         const found = document.querySelector<HTMLElement>('[data-testid="session-read-only"]')
@@ -5280,6 +5281,7 @@ describe('session that cannot continue on this build', () => {
         '会话详情',
         ...buttons,
       ])
+      expect(new URL(location.href).searchParams.get('session')).toBe('old')
       // The conversation is rendered from the record, and nothing can be sent into it.
       expect(document.getElementById('transcript')?.textContent).toContain('历史问题')
       expect((document.getElementById('prompt') as HTMLTextAreaElement).disabled).toBe(true)

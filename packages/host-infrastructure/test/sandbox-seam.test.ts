@@ -242,6 +242,10 @@ describe('Host-started Windows write restriction', () => {
     const ws = windows()
     const seam = await createSandboxSeam().forWorkspace(ws.value)
     await seam.exec(['node', '-v'], { cwd: '/work/proj' })
+    await expect(
+      seam.openProcess!({ argv: ['pwsh'], pty: { columns: 100, rows: 30 } }),
+    ).rejects.toMatchObject({ code: 'SANDBOX_UNAVAILABLE', reason: 'windows-conpty-unavailable' })
+    expect(ws.value.openProcess).not.toHaveBeenCalled()
     await seam.openProcess!({ argv: [SHELL_STDIN_SENTINEL] })
     expect(ws.confine).not.toHaveBeenCalled()
     const sandbox = {

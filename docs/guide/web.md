@@ -219,6 +219,8 @@ Implementation: [Web entry](../../packages/web/src/serve-entry.ts), [application
 
 ## Terminal and background jobs
 
+The built-in Windows backend runs shell commands through pipes. To open an interactive terminal on Windows, use a sandbox provider that supports ConPTY. The Workbench keeps a terminal startup error and its diagnostic ID visible across job refreshes. For Windows write-restriction failures, run `agh doctor windows-acl --cwd "<workspace>"` to inspect the grant. With the [bundled desktop CLI](install.md#desktop-app-on-windows-macos-and-linux), set `AGH_HOME` to its `harness` data directory and use `--profile local-dev`.
+
 Open a session and select **Terminal** in the workbench. The guide card starts a terminal with your last-used shell (zsh on macOS, pwsh on Windows, bash otherwise). Its chevron lets you choose another shell. With tabs open, **+** starts the remembered shell; right-click, long-press, or press Shift+F10 on **+** to choose a shell or attach an Agent job.
 
 The xterm.js screen follows the app theme, preserves ANSI/OSC colors and fits the PTY when the panel resizes. Focus it to type, paste (up to 64 KiB of UTF-8 per paste), use arrow keys or Ctrl+C. Refresh reconnects to the same PTY. Double-click a human terminal's tab name, or choose **Rename** from its menu, to rename it; Enter or blur saves and Escape cancels. Names are stored in this browser per session.
