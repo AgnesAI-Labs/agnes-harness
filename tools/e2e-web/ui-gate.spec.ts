@@ -243,18 +243,21 @@ for (const locale of ['en', 'zh-CN'])
             await expect(mode.locator('.agh-segmented-thumb')).toHaveCSS('background-color', popupSurface)
             await expect(page.getByTestId('memory-actions')).toContainText('MEMORY.md')
             const editor = page.getByTestId('memory-content')
-            const codeSurface = await editor.evaluate((node) => {
+            const [codeSurface, focusedSurface] = await editor.evaluate((node) => {
               const probe = document.createElement('div')
-              probe.style.backgroundColor = getComputedStyle(node).getPropertyValue('--agnes-bg-fill')
+              const style = getComputedStyle(node)
               node.parentElement!.appendChild(probe)
-              const color = getComputedStyle(probe).backgroundColor
+              probe.style.backgroundColor = style.getPropertyValue('--agnes-bg-fill')
+              const idle = getComputedStyle(probe).backgroundColor
+              probe.style.backgroundColor = style.getPropertyValue('--agnes-input-surface-focus')
+              const focused = getComputedStyle(probe).backgroundColor
               probe.remove()
-              return color
+              return [idle, focused] as const
             })
             await page.mouse.move(0, 0)
             await expect(editor).toHaveCSS('background-color', codeSurface)
             await editor.focus()
-            await expect(editor).toHaveCSS('background-color', inputSurface)
+            await expect(editor).toHaveCSS('background-color', focusedSurface)
           }
           if (id === 'mcp') {
             await page

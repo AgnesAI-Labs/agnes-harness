@@ -158,6 +158,7 @@ test('reviewer defaults and session overrides are configurable from Web in both 
   await expect(drill).toContainText('辅助模型')
   await drill.click()
   await expect(page.getByTestId('auxiliary-models-panel')).toBeVisible()
+  await expect(page.getByTestId('settings-subpage-header')).toContainText('辅助模型')
   await expect(page.getByTestId('model-slot-fast')).toHaveValue(selected!)
   await selectValue(page, 'model-slot-fast', '')
   await expect(page.getByRole('status').filter({ hasText: '已保存' })).toBeVisible()

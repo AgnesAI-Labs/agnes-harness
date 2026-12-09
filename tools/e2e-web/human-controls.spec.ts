@@ -82,10 +82,10 @@ test('human controls queue, interrupt, persist pause and stop/continue a child',
   await child.getByTestId('child-open').click()
   const report = page.getByRole('region', { name: 'Subagent messages', exact: true })
   await expect(report).toBeVisible()
-  await expect(page.getByTestId('terminal-tab').filter({ hasText: 'Subagent' })).toHaveAttribute(
-    'aria-pressed',
-    'true',
-  )
+  const childTab = page
+    .getByRole('toolbar', { name: 'Attached terminal tabs' })
+    .getByRole('button', { name: /^Agent job · Read-only call e2e_wait_for_cancel/ })
+  await expect(childTab).toHaveAttribute('aria-pressed', 'true')
   expect(page.url()).toBe(sessionUrl)
   await page.screenshot({ path: info.outputPath('subagent-tray-and-report.png'), animations: 'disabled' })
   await page.getByTestId('workbench-right-toggle').click()

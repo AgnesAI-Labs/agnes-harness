@@ -3954,6 +3954,9 @@
           "type": "string",
           "maxLength": 2048
         },
+        "metricsSessionResource": {
+          "type": "boolean"
+        },
         "logsEndpoint": {
           "type": "string",
           "maxLength": 2048
