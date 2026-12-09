@@ -13,6 +13,7 @@ import {
   wireInputUpperBound,
 } from '../model-tokens.js'
 import { recordRequestComposition } from '../request-composition.js'
+import { currentPlanNote } from './plan.js'
 import { requestEvidenceRevision } from './tool-gate-contract.js'
 
 export { estimateTokens, wireInputUpperBound } from '../model-tokens.js'
@@ -683,6 +684,7 @@ export async function prepareInferenceRequest(
   const stamp = options.messages || isChildSession(s) ? undefined : experienceStamp(s)
   const experience = stamp ? await experienceForRequest(s, surface, options === PRIMARY, stamp) : []
   if (!Array.isArray(experience)) return experience
+  const planNote = currentPlanNote(s)
   let out = deriveRequest({
     ...(memoryRevision === undefined ? {} : { memoryRevision }),
     ...(s.d.systemPrompt ? { systemPrompt: s.d.systemPrompt } : {}),
@@ -720,7 +722,10 @@ export async function prepareInferenceRequest(
     ],
     ...(requestMedia ? { media: requestMedia, mediaSessionKey: s.key } : {}),
     ...(auxiliaryVision ? { auxiliaryVision } : {}),
-    ...(turnTime ? { requestNotes: [{ prefix: TURN_TIME_PREFIX, text: turnTime }] } : {}),
+    requestNotes: [
+      ...(turnTime ? [{ prefix: TURN_TIME_PREFIX, text: turnTime }] : []),
+      ...(planNote ? [planNote] : []),
+    ],
     ...(tailNote ? { tailNote } : {}),
   })
   out = withExperienceRows(s, out)

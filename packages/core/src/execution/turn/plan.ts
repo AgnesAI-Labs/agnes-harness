@@ -8,12 +8,26 @@ function goalOf(plan: PlanItems): string {
   return plan?.goal ?? plan?.items.find((item) => item.status === 'doing')?.text ?? plan?.items[0]?.text ?? ''
 }
 
+export function currentPlanNote(s: SessionImpl) {
+  const cell = s.state.registers.planItems.get(s.lane)
+  const plan = cell?.value
+  if (!cell || !plan || plan.revoked) return undefined
+  const goal = goalOf(plan)
+  if (!goal) return undefined
+  const items = plan.items.slice(0, 8).map((item) => ({ text: item.text.slice(0, 192), status: item.status }))
+  return {
+    prefix: 'Current plan',
+    text: ` (revision ${cell.seq})`,
+    data: JSON.stringify({ goal: goal.slice(0, 2048), items, totalItems: plan.items.length }),
+  }
+}
+
 /** Revisions share the lane register and ledger sequence numbers used by existing clients. */
 export function planPorts(s: SessionImpl): Pick<ToolContextDeps, 'appendPlan' | 'planHistory'> {
   return {
     appendPlan: async (items, change) => {
       const cell = s.state.registers.planItems.get(s.lane)
-      const previous = cell?.value as PlanItems | undefined
+      const previous = cell?.value
       const goal =
         change?.goal ??
         (change?.revoked ? goalOf(previous ?? null) : previous?.revoked ? undefined : previous?.goal)

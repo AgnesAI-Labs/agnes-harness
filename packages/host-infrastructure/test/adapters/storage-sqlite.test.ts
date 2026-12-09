@@ -662,6 +662,46 @@ describe('storage-sqlite', () => {
     ).toEqual([3])
     expect((await s.scan('c', { fromSeq: 1, limit: 10 })).map((e) => e.seq)).toEqual([1, 2, 3])
   })
+  it('compares inherited plan revisions at the fork boundary and honors local tombstones after reopening', async () => {
+    const claim = { writerRunId: 'writer', ttlMs: 1000 }
+    const set = (key: string, seq: number | null, goal: string | null) =>
+      s.commit(key, {
+        expectedWriterRunId: 'writer',
+        expectedRegisterSeq: { register: 'plan.items', key: 'main', seq },
+        events: [ev('plan.items', goal === null ? null : { goal, items: [] }, { register: 'plan.items' })],
+      })
+    await s.open('p', claim)
+    await set('p', null, 'Original')
+    await s.createChild('p', 1, 'c')
+    await set('p', 1, 'Parent only')
+    await s.open('c', claim)
+    const writes = await Promise.allSettled([set('c', 1, 'Child'), set('c', 1, 'Competing')])
+    expect(writes.map((w) => w.status).sort()).toEqual(['fulfilled', 'rejected'])
+    expect(writes.find((w) => w.status === 'rejected')?.reason).toMatchObject({ code: 'E_CAS' })
+    await s.commit('c', {
+      expectedWriterRunId: 'writer',
+      expectedRegisterSeq: { register: 'plan.items', key: 'main', seq: 2 },
+      events: [ev('plan.items', { items: [], goal: 'Child', revoked: true }, { register: 'plan.items' })],
+    })
+    expect((await s.scan('c', { type: 'plan.items', order: 'desc', limit: 1 }))[0]?.data).toMatchObject({
+      revoked: true,
+    })
+    await set('c', 3, null)
+    await s.release('c', 'writer')
+    await s.close()
+    s = createSqliteStorage({
+      file: join(dir, 'sessions.db'),
+      clock: () => now,
+      tablesDir: join(dir, 'tables'),
+    })
+    await s.open('c', claim)
+    await expect(set('c', 1, 'stale')).rejects.toMatchObject({ code: 'E_CAS' })
+    await set('c', null, 'New plan')
+    expect((await s.scan('p', { type: 'plan.items', order: 'desc', limit: 1 }))[0]?.data).toMatchObject({
+      goal: 'Parent only',
+    })
+  })
+
   it('a child never sees what the parent appended after the fork boundary', async () => {
     await s.open('p', { writerRunId: 'r1', ttlMs: 1000 })
     await s.commit('p', {
