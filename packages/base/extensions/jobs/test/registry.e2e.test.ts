@@ -1,5 +1,7 @@
 import { execFileSync } from 'node:child_process'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { openLocalProcess } from '@agnes/host-infrastructure/adapters/process'
 import { validateMethod } from '@agnes/protocol'
 import { describe, expect, it, vi } from 'vitest'
@@ -390,6 +392,28 @@ describe.skipIf(process.platform === 'win32')('persistent shells', () => {
       expect(jobs.list(ctx)).toHaveLength(1)
     } finally {
       await jobs.dispose()
+    }
+  })
+
+  it('keeps completion frames on the original streams after redirection and close', async () => {
+    const jobs = new ShellJobs()
+    const dir = mkdtempSync(join(tmpdir(), 'agh-bash-redir-'))
+    const ctx = fakeToolContext({ cwd: dir, sessionKey: 'redirect', timeoutMs: 2000 })
+    ctx.sandbox.confine = async (argv) => argv
+    const tool = createShellTool(jobs)
+    try {
+      for (const [i, command] of [
+        'saved=ok; exec > build.log; printf done',
+        'exec 1>&- 2>&-',
+        'test "$saved" = ok',
+      ].entries()) {
+        Object.assign(ctx.session, { toolUseId: String(i) })
+        expect(await tool.execute({ command }, ctx)).toMatchObject({ exitCode: 0 })
+      }
+      expect(readFileSync(join(dir, 'build.log'), 'utf8')).toBe('done')
+    } finally {
+      await jobs.dispose()
+      rmSync(dir, { recursive: true, force: true })
     }
   })
 

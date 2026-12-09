@@ -27,6 +27,7 @@ export class PersistentShell {
   busy = false
   background = false
   private onExit: ((exit: ProcessExit) => void) | undefined
+  private initialized = false
   private exited = false
   constructor(
     private readonly process: SandboxProcess,
@@ -114,13 +115,14 @@ export class PersistentShell {
       }
       // An explicit exit runs this trap too. Keep this interpreter and its group joined to the
       // original job until its background children finish, without feeding their bytes to a later call.
-      const waitChildren = `if [ -n "$(jobs -p)" ]; then command printf '\\036${token}:background:%s\\037' "$__agh_job_code" >&2; wait; fi`
+      const waitChildren = `if [ -n "$(jobs -p)" ]; then command printf '\\036${token}:background:%s\\037' "$__agh_job_code" >&9; wait; fi`
       const script =
         this.shell === 'pwsh' || this.shell === 'powershell'
           ? `$global:LASTEXITCODE = 0; try { ${cwd ? 'Set-Location -LiteralPath ' + "'" + cwd.replaceAll("'", "''") + "' -ErrorAction Stop; " : ''}. ([scriptblock]::Create([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${Buffer.from(command).toString('base64')}')))); $aghJobCode = if ($?) { 0 } elseif ($LASTEXITCODE) { $LASTEXITCODE } else { 1 } } catch { [Console]::Error.WriteLine($_); $aghJobCode = 1 }; [Console]::Out.Write([char]30 + '${token}:' + $aghJobCode + [char]10 + (Get-Location).Path + [char]31); [Console]::Error.Write([char]30 + '${token}:' + [char]31)\n`
-          : `trap ${quote('__agh_job_code=$?; ' + waitChildren)} EXIT
+          : `${this.initialized ? '' : 'exec 8>&1 9>&2\n'}trap ${quote('__agh_job_code=$?; ' + waitChildren)} EXIT
 ${cwd ? 'builtin cd -- ' + quote(cwd) + ' && ' : ''}builtin eval -- ${quote(command)} </dev/null
-__agh_job_code=$?; trap - EXIT; ${waitChildren}; command printf '\\036${token}:%s\\n%s\\037' "$__agh_job_code" "$PWD"; command printf '\\036${token}:\\037' >&2\n`
+__agh_job_code=$?; trap - EXIT; ${waitChildren}; command printf '\\036${token}:%s\\n%s\\037' "$__agh_job_code" "$PWD" >&8; command printf '\\036${token}:\\037' >&9\n`
+      this.initialized = true
       void this.process.write(script).catch((error: unknown) => finish(error))
     })
   }

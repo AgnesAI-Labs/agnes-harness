@@ -13,7 +13,7 @@ import {
   stopChildJob,
   upsertChildProjection,
 } from './child-jobs.js'
-import { copy, copySummary, type Job, jobView, outputPage } from './job-record.js'
+import { copy, copySummary, type Job, JobCapacity, jobView, outputPage } from './job-record.js'
 import { legacyProcess } from './legacy-process.js'
 import { OutputCapture } from './output-capture.js'
 import { OutputCursors, outputPosition } from './output-cursor.js'
@@ -55,6 +55,7 @@ export class ShellJobs {
   private readonly descendants = new Map<string, Map<string, Job>>()
   private readonly processes = new Map<string, SandboxProcess>()
   private readonly shells = new Map<string, PersistentShell>()
+  private readonly capacity = new JobCapacity(MAX_JOBS)
   private readonly selecting = new Set<string>()
   private readonly preferred = new Map<string, string>()
   private readonly calls = new Map<string, string>()
@@ -129,12 +130,8 @@ export class ShellJobs {
   private add(ctx: JobOwner, view: ShellJobView, stop: () => Promise<void>, quiet = false): Job {
     view.ownerSessionId = ctx.session.key
     const jobs = this.table(ctx)
-    if (jobs.size >= MAX_JOBS) {
-      const old = [...jobs].find(([, job]) => job.view.status !== 'running' && !job.cleanupPending)
-      if (!old) throw new Error('session job limit reached; close a running job first')
-      jobs.delete(old[0])
-      for (const [call, id] of this.calls) if (id === old[0]) this.calls.delete(call)
-    }
+    const evicted = this.capacity.evict(jobs)
+    if (evicted) for (const [call, id] of this.calls) if (id === evicted) this.calls.delete(call)
     const job = this.createJob(ctx, view, stop, quiet)
     jobs.set(view.id, job)
     return job
@@ -422,11 +419,13 @@ export class ShellJobs {
           (session
             ? 'previous interpreter is supervising a background job'
             : 'previous interpreter record expired')
+      const releaseSlot = this.capacity.reserveCommand(this.table(ctx))
       this.selecting.add(key)
       try {
         session = this.get(ctx, (await this.openTerminal(ctx, selected, cwd ?? ctx.cwd, undefined, false)).id)
         this.preferred.set(key, session.view.id)
       } finally {
+        releaseSlot()
         this.selecting.delete(key)
       }
     }

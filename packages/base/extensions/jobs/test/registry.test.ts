@@ -945,3 +945,37 @@ it.each(['fits', 'cut', 'stdout', 'stderr', 'both'])('reports shell output trunc
     await jobs.dispose()
   }
 })
+
+it.each([126, 127, 128])('admits both persistent shell slots atomically with %i occupied', async (count) => {
+  const jobs = new ShellJobs()
+  const ctx = fakeToolContext({ sessionKey: 'admission' })
+  ctx.sandbox.openProcess = async () => {
+    let finish!: (exit: { code: number }) => void
+    const exited = new Promise<{ code: number }>((resolve) => {
+      finish = resolve
+    })
+    return {
+      enforcement: { level: 'none', scope: [] },
+      resize: async () => {},
+      signal: async () => {},
+      exited,
+      write: async () => {},
+      onOutput: () => () => {},
+      close: async () => finish({ code: 0 }),
+    }
+  }
+  try {
+    for (let i = 0; i < count; i++) {
+      Object.assign(ctx.session, { toolUseId: String(i) })
+      await jobs.start('fixture', ctx.cwd, ctx)
+    }
+    Object.assign(ctx.session, { toolUseId: 'foreground' })
+    const start = jobs.startPersistent('printf done', undefined, ctx)
+    if (count === 126) await expect(start).resolves.toMatchObject({ kind: 'shell' })
+    else await expect(start).rejects.toThrow('session job limit')
+    expect(jobs.list(ctx)).toHaveLength(count === 126 ? 128 : count)
+    expect(jobs.list(ctx).filter((job) => job.kind === 'shell-session')).toHaveLength(count === 126 ? 1 : 0)
+  } finally {
+    await jobs.dispose()
+  }
+})

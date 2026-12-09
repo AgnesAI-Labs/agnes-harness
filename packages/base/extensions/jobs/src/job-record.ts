@@ -84,3 +84,32 @@ export function outputPage(job: Job, cursors: OutputCursors, owner: string, curs
         : undefined,
   }
 }
+
+/** Reserve the command's slot while its persistent interpreter starts. Completed, clean jobs are evictable. */
+export class JobCapacity {
+  private readonly reserved = new WeakMap<Map<string, Job>, number>()
+  constructor(private readonly limit: number) {}
+
+  private available(jobs: Map<string, Job>, needed: number) {
+    const reserved = this.reserved.get(jobs) ?? 0
+    if (jobs.size + reserved + needed <= this.limit) return
+    let occupied = reserved
+    for (const job of jobs.values()) if (job.view.status === 'running' || job.cleanupPending) occupied++
+    if (occupied + needed > this.limit)
+      throw new Error('session job limit reached; close a running job first')
+  }
+
+  reserveCommand(jobs: Map<string, Job>) {
+    this.available(jobs, 2)
+    this.reserved.set(jobs, (this.reserved.get(jobs) ?? 0) + 1)
+    return () => this.reserved.set(jobs, this.reserved.get(jobs)! - 1)
+  }
+
+  evict(jobs: Map<string, Job>): string | undefined {
+    this.available(jobs, 1)
+    if (jobs.size < this.limit) return
+    const old = [...jobs].find(([, job]) => job.view.status !== 'running' && !job.cleanupPending)!
+    jobs.delete(old[0])
+    return old[0]
+  }
+}
