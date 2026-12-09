@@ -769,10 +769,13 @@ export class PiAdapter extends WireAdapter {
               ) {
                 retryAfter = w.retryAfterMs ?? nextRetryDelay(attempt + 1)
                 retryError = w
-                const emptyStream =
+                // A zero-output EOF can use the transport budget. Bound repeated discarded generation
+                // separately, including output billed by the SDK without a corresponding delta.
+                const billedIncomplete =
                   next.value.type === 'error' &&
+                  next.value.error.usage?.output > 0 &&
                   /stream ended without finish_reason/i.test(next.value.error.errorMessage ?? '')
-                emptyFailures = emptyStream || provisional.length ? emptyFailures + 1 : 0
+                emptyFailures = billedIncomplete || provisional.length ? emptyFailures + 1 : 0
                 if (emptyFailures >= 2) {
                   yield { ...w, retryable: false }
                   return
@@ -885,7 +888,8 @@ export class PiAdapter extends WireAdapter {
             yield { ...event, retryable: false }
             return
           }
-          if (emitted || !mayRetry || ++emptyFailures >= 2) {
+          emptyFailures = provisional.length ? emptyFailures + 1 : 0
+          if (emitted || !mayRetry || emptyFailures >= 2) {
             yield { ...event, retryable: emitted || (attempt === 0 && this.maxRetries === 0 && !mayRetry) }
             return
           }

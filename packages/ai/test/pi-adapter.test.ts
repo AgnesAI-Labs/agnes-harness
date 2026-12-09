@@ -998,38 +998,42 @@ describe('PiAdapter', () => {
     },
   )
 
-  it.each(['503 upstream', '429 Too Many Requests, retry-after: 0'])(
-    'commits retries before output for %s but never retries after a delta',
-    async (failure) => {
-      const { impl, seen } = fakeStream([
-        [err(failure)],
-        [{ type: 'done', reason: 'stop', message: assistant() }],
-      ])
-      const ledger = memoryRetryLedger()
-      const a = bound({
-        manualRoutes: [route],
-        streamImpl: impl,
-        maxRetries: 2,
-        ledger,
-        sleep: async (ms) => {
-          expect(ledger.read('k\0gw\0flash')?.count).toBe(1)
-          if (failure.startsWith('429')) expect(ms).toBe(0)
-        },
-      })
-      const events = await collect(a.stream('gw', fakeRequest({ route: 'gw', model: 'flash' }), opts()))
-      expect(events.map((e) => e.type)).toEqual(['usage', 'done'])
-      expect(seen).toHaveLength(2)
+  it.each([
+    '503 upstream',
+    '429 Too Many Requests, retry-after: 0',
+    'terminated',
+    'unexpected EOF',
+    'socket closed',
+    'TRANSPORT',
+  ])('commits retries before output for %s but never retries after a delta', async (failure) => {
+    const { impl, seen } = fakeStream([
+      [err(failure)],
+      [{ type: 'done', reason: 'stop', message: assistant() }],
+    ])
+    const ledger = memoryRetryLedger()
+    const a = bound({
+      manualRoutes: [route],
+      streamImpl: impl,
+      maxRetries: 2,
+      ledger,
+      sleep: async (ms) => {
+        expect(ledger.read('k\0gw\0flash')?.count).toBe(1)
+        if (failure.startsWith('429')) expect(ms).toBe(0)
+      },
+    })
+    const events = await collect(a.stream('gw', fakeRequest({ route: 'gw', model: 'flash' }), opts()))
+    expect(events.map((e) => e.type)).toEqual(['usage', 'done'])
+    expect(seen).toHaveLength(2)
 
-      const late = fakeStream([
-        [{ type: 'text_delta', contentIndex: 0, delta: 'a', partial }, err('503 upstream')],
-        [{ type: 'done', reason: 'stop', message: assistant() }],
-      ])
-      const b = bound({ manualRoutes: [route], streamImpl: late.impl, maxRetries: 2, sleep: async () => {} })
-      const ev2 = await collect(b.stream('gw', fakeRequest({ route: 'gw', model: 'flash' }), opts()))
-      expect(ev2.map((e) => e.type)).toEqual(['text_delta', 'error'])
-      expect(late.seen).toHaveLength(1)
-    },
-  )
+    const late = fakeStream([
+      [{ type: 'text_delta', contentIndex: 0, delta: 'a', partial }, err(failure)],
+      [{ type: 'done', reason: 'stop', message: assistant() }],
+    ])
+    const b = bound({ manualRoutes: [route], streamImpl: late.impl, maxRetries: 2, sleep: async () => {} })
+    const ev2 = await collect(b.stream('gw', fakeRequest({ route: 'gw', model: 'flash' }), opts()))
+    expect(ev2.map((e) => e.type)).toEqual(['text_delta', 'error'])
+    expect(late.seen).toHaveLength(1)
+  })
 
   it('discards whitespace when retrying a stream before its first visible text', async () => {
     const wire = fakeStream([
@@ -1045,29 +1049,36 @@ describe('PiAdapter', () => {
     expect(wire.seen).toHaveLength(2)
   })
 
-  it('gives up after the configured number of attempts and reports the failure', async () => {
-    const waits: number[] = []
-    const { impl, seen } = fakeStream([[err('503 upstream')]])
-    const a = bound({
-      manualRoutes: [route],
-      streamImpl: impl,
-      maxRetries: 2,
-      sleep: async (ms) => {
-        waits.push(ms)
-      },
-    })
-    const events = await collect(a.stream('gw', fakeRequest({ route: 'gw', model: 'flash' }), opts()))
-    expect(seen).toHaveLength(3)
-    expect(waits).toHaveLength(2)
-    for (const [index, base] of [500, 1000].entries()) {
-      expect(waits[index]).toBeGreaterThanOrEqual(base * 0.9)
-      expect(waits[index]).toBeLessThanOrEqual(base * 1.1)
-    }
-    expect(events).toHaveLength(1)
-    // Its own retries are spent, so the failure is final: a caller asking again gets the same answer after
-    // the same waits.
-    expect(events[0]).toMatchObject({ type: 'error', code: 'TRANSPORT', retryable: false })
-  })
+  it.each(['503 upstream', '429 Too Many Requests', 'unexpected EOF'])(
+    'backs off until the retry budget for %s is spent',
+    async (failure) => {
+      const waits: number[] = []
+      const { impl, seen } = fakeStream([[err(failure)]])
+      const a = bound({
+        manualRoutes: [route],
+        streamImpl: impl,
+        maxRetries: 2,
+        sleep: async (ms) => {
+          waits.push(ms)
+        },
+      })
+      const events = await collect(a.stream('gw', fakeRequest({ route: 'gw', model: 'flash' }), opts()))
+      expect(seen).toHaveLength(3)
+      expect(waits).toHaveLength(2)
+      for (const [index, base] of [500, 1000].entries()) {
+        expect(waits[index]).toBeGreaterThanOrEqual(base * 0.9)
+        expect(waits[index]).toBeLessThanOrEqual(base * 1.1)
+      }
+      expect(events).toHaveLength(1)
+      // Its own retries are spent, so the failure is final: a caller asking again gets the same answer after
+      // the same waits.
+      expect(events[0]).toMatchObject({
+        type: 'error',
+        code: failure.startsWith('429') ? 'RATE_LIMIT' : 'TRANSPORT',
+        retryable: false,
+      })
+    },
+  )
 
   it.each(['503 upstream', '429 Too Many Requests, retry-after: 0'])(
     'stops when the attempt ledger cannot commit for %s',
@@ -1247,18 +1258,26 @@ describe('PiAdapter', () => {
 
   // A cancelled run stops asking. Retrying after an abort would keep a route busy on work the
   // caller has already walked away from.
-  it('does not retry once the caller has aborted', async () => {
-    const ac = new AbortController()
-    const { impl, seen } = fakeStream([[err('503 upstream')]])
-    const a = bound({ manualRoutes: [route], streamImpl: impl, maxRetries: 2, sleep: async () => {} })
-    ac.abort()
-    const events = await collect(
-      a.stream('gw', fakeRequest({ route: 'gw', model: 'flash' }), opts(ac.signal)),
-    )
-    expect(seen).toHaveLength(0)
-    expect(events).toHaveLength(1)
-    expect(events[0]).toMatchObject({ type: 'error', code: 'ABORTED', retryable: false })
-  })
+  it.each(['before dispatch', 'during transport backoff'])(
+    'stops when the caller aborts %s',
+    async (when) => {
+      const ac = new AbortController()
+      const { impl, seen } = fakeStream([[err('terminated')]])
+      const a = bound({
+        manualRoutes: [route],
+        streamImpl: impl,
+        sleep: async () => {
+          ac.abort()
+        },
+      })
+      if (when === 'before dispatch') ac.abort()
+      const events = await collect(
+        a.stream('gw', fakeRequest({ route: 'gw', model: 'flash' }), opts(ac.signal)),
+      )
+      expect(events).toMatchObject([{ type: 'error', code: 'ABORTED', retryable: false }])
+      expect(seen).toHaveLength(when === 'before dispatch' ? 0 : 1)
+    },
+  )
 
   it('reports an abort as ABORTED and does not offer a retry', async () => {
     const { impl } = fakeStream([
