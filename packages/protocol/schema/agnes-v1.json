@@ -919,6 +919,10 @@
           "type": "integer",
           "minimum": 1
         },
+        "unattended": {
+          "type": "boolean",
+          "description": "Nobody attends this input, as session/prompt's unattended flag says per prompt. A turn this input opens offers no tool that waits on a person, and a decision nobody answers there is refused back to the model unless the preset parks for approval. A steer into a running turn leaves that turn as it is."
+        },
         "references": {
           "type": "array",
           "maxItems": 8,

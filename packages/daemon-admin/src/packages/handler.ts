@@ -1817,9 +1817,11 @@ class Service implements PackageAdminService {
         )
           ? 'yes'
           : 'no'
-      case 'update':
+      case 'update': {
         if (!dependentUpdatesApplied(record.request.params, inventory)) return 'no'
         if (!row || row.entry.integrity !== record.request.params.expectedIntegrity) return 'no'
+        const source = record.request.params.source as PackageSource
+        if (row.entry.source.type !== source.type || row.entry.source.ref !== source.ref) return 'no'
         if (record.request.params.activation !== undefined) {
           const activation = record.request.params.activation as Record<string, unknown>
           const trust = activation.trust as Record<string, unknown>
@@ -1831,6 +1833,7 @@ class Service implements PackageAdminService {
             : 'no'
         }
         return 'yes'
+      }
       case 'trust':
         return row?.trusted &&
           row.entry.integrity === record.request.params.expectedIntegrity &&

@@ -226,23 +226,42 @@ describe('a generation', () => {
     await shutdown('disable')
   })
 
-  it('runs the start again when the setup is checked again, and refuses the check once everything is set up', async () => {
+  it('runs the start again when the setup is checked again, and checks a running setup again instead of refusing it', async () => {
     let attempts = 0
     let problem: SetupError | undefined = new SetupError('repositoryUnset')
-    const { call, shutdown } = await start({
-      lifecycle: {
-        environment: async () => {
-          attempts++
-          if (problem) throw problem
-          throw new SetupError('agentCliUnset')
+    const { call, shutdown } = await start(
+      {
+        probe: async (argv) =>
+          argv.includes('user') ? '{"login":"agent-bot","id":42}' : '{"name":"acme/app","push":true}',
+        lifecycle: {
+          environment: async () => {
+            attempts++
+            if (problem) throw problem
+            return { stateDir: '/state', account: { login: 'agent-bot', email: 'a@x', blocked: [] } }
+          },
+          writeEnvironment: async () => {},
+          verifyEnvironment: async () => {},
         },
       },
-    })
+      createHookStateHolder(),
+      (store) =>
+        store.saveSettings(
+          SettingsSchema.parse({
+            sources: { github: { enabled: true, config: { repository: 'acme/app', cli: process.execPath } } },
+          }),
+        ),
+    )
     await vi.waitFor(async () => expect(await setupOf(call)).toMatchObject({ code: 'repositoryUnset' }))
     problem = undefined
     expect(await call('superagent.setup.check')).toEqual({ restarting: true })
-    await vi.waitFor(async () => expect(await setupOf(call)).toMatchObject({ code: 'agentCliUnset' }))
+    const runtime = async () =>
+      ((await call('superagent.state')).health as { runtime?: { state: string } }).runtime?.state
+    await vi.waitFor(async () => expect(await runtime()).toBe('ready'), { timeout: 10_000 })
     expect(attempts).toBe(2)
+    // Running and set up, a check is not refused: it resolves the agent account again, once.
+    expect(await call('superagent.setup.check')).toEqual({ restarting: true })
+    await vi.waitFor(() => expect(attempts).toBe(3))
+    expect(await setupOf(call)).toBeNull()
     await shutdown('disable')
   })
 })
@@ -275,7 +294,7 @@ it('keeps the sessions of earlier runs refused after the app is ready, until the
             read.push(id)
             seen ??= (sessionId) => holder.get().guardTool({ sessionId, toolName: 'read', input: {} })
             await reading
-            return { running: false, pending: [], jobs: 0 }
+            return { running: false, parked: false, pending: [], jobs: 0 }
           },
         },
       },

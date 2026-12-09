@@ -38,8 +38,9 @@ export function runningTicket(
 }
 
 type SessionState = Awaited<ReturnType<SessionAdapter['state']>>
-/** A Session as the fakes keep it; `onCancel` runs when its turn is cancelled. */
-export interface FakeSession extends SessionState {
+/** A Session as the fakes keep it: `parked` while its turn waits on a decision; `onCancel` runs when its turn is cancelled. */
+export interface FakeSession extends Omit<SessionState, 'parked'> {
+  parked?: boolean
   onCancel?: () => void
 }
 
@@ -62,12 +63,13 @@ export function fakeSessions(log: string[], sessions: Map<string, FakeSession>):
       log.push(`cancel ${id}`)
       const session = get(id)
       session.running = false
+      session.parked = false
       session.onCancel?.()
     },
     async state(id) {
       log.push(`state ${id}`)
-      const { running, pending, jobs } = get(id)
-      return { running, pending: pending.map((item) => ({ ...item })), jobs }
+      const { running, parked = false, pending, jobs } = get(id)
+      return { running, parked, pending: pending.map((item) => ({ ...item })), jobs }
     },
     async dropPending(id, itemIds) {
       log.push(`drop ${id} ${itemIds.join(',')}`)

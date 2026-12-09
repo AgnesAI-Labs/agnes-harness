@@ -788,8 +788,12 @@ describe('a package named instead of a source', () => {
     id: '@agnes/superagent',
     source: { type: 'file' as const, ref: 'file:./bundled-plugins/superagent' },
   }
-  async function failure(argv: string[], catalog: unknown[] = [bundled]) {
-    const fixture = client()
+  async function failure(
+    argv: string[],
+    catalog: unknown[] = [bundled],
+    options: Parameters<typeof client>[0] = {},
+  ) {
+    const fixture = client(options)
     const packages = fixture.value.packages as unknown as {
       catalog: { get(params: { id: string }): Promise<unknown> }
     }
@@ -811,6 +815,7 @@ describe('a package named instead of a source', () => {
     })
     const code = reportCommandFailure(caught, argv[0], { env: {}, stderr: sink })
     expect(fixture.installs()).toBe(0)
+    expect(fixture.updates).toEqual([])
     return { code, stderr }
   }
 
@@ -830,6 +835,24 @@ describe('a package named instead of a source', () => {
     expect(code).toBe(2)
     expect(stderr).toContain('Use a git HTTPS URL, folder/archive path, or npm:package@version')
     expect(stderr).toContain('marketplace')
+  })
+
+  it.each([
+    ['install', []],
+    ['upgrade', [{ ...bundled, trusted: true, desired: 'enabled', actual: 'running' }]],
+  ])('names the bundled source when the shipped copy is added from a path (%s)', async (_name, installed) => {
+    const path = join(process.cwd(), 'bundled-plugins', 'superagent')
+    const { code, stderr } = await failure(['plugins', 'add', path, '--yes'], [bundled], {
+      installed,
+      preview: {
+        ...bundled,
+        source: { type: 'file' as const, ref: `file:${path.split(sep).join('/')}` },
+        blockers: [{ code: 'policy', references: ['bundled-origin-required', bundled.source.ref] }],
+      },
+    })
+    expect(code).toBe(2)
+    expect(stderr).toContain('@agnes/superagent')
+    expect(stderr).toContain('agh plugins add file:./bundled-plugins/superagent')
   })
 })
 

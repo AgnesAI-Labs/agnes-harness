@@ -170,14 +170,18 @@ describe('enable', () => {
     expect(childEnvironment().GIT_CONFIG_GLOBAL).toBeUndefined()
   })
 
-  it('reconciles by the real session state: a running turn is left alone, an aborted one is re-dispatched once after its superseded inputs are dropped, a queued input resumes once', async () => {
-    // A: its turn still runs — nothing is re-dispatched or sent again.
+  it('reconciles by the real session state: a turn the previous process left running or parked is wound down and reconciled as aborted, an aborted one is re-dispatched once after its superseded inputs are dropped, a queued input resumes once', async () => {
+    // A: its turn still reads as running, though nothing of Superagent runs before its start: the process that ran it is
+    // gone and nothing advances it. It is cancelled and its job killed, and then re-dispatched like an aborted turn.
     store.tickets.save(runningTicket('A'))
     sessions.set(workerKey('A'), {
       running: true,
       pending: [{ itemId: 'a1', commandId: 'superagent:m-a' }],
       jobs: 1,
     })
+    // P: its turn is parked on a decision nobody will answer; it is wound down the same way.
+    store.tickets.save(runningTicket('P'))
+    sessions.set(workerKey('P'), { running: false, parked: true, pending: [], jobs: 0 })
     // B: its turn was aborted mid-work; the input queued behind it is superseded by the re-dispatch, the owner's is not.
     store.tickets.save(
       runningTicket('B', { deliveredAt: later(5), report: { state: 'progress', summary: '', at: later(1) } }),
@@ -202,9 +206,14 @@ describe('enable', () => {
       ],
       jobs: 0,
     })
-    // The main Session: an input queued before the restart.
+    // E: an ended ticket's worker, idle with nothing queued: it is left as it is.
+    store.tickets.save(
+      runningTicket('E', { state: 'ended' }, { ended: { at: AT, by: 'human', outcome: 'stopped' } }),
+    )
+    sessions.set(workerKey('E'), { running: false, pending: [], jobs: 0 })
+    // The main Session: a turn left running, and an input queued behind it before the restart.
     sessions.set(ORCHESTRATOR, {
-      running: false,
+      running: true,
       pending: [{ itemId: 'o1', commandId: 'superagent:m-o' }],
       jobs: 0,
     })
@@ -218,19 +227,58 @@ describe('enable', () => {
     await lifecycle.start()
     await lifecycle.settled()
     // The guarded snapshot is in place after the reads and before any session is acted on.
-    expect(seenByReconcile).toEqual(['deny', 'deny', 'deny', 'deny'])
-    expect(seenAtAct).toEqual(['drop real', 'interrupted real', 'sendNow real', 'sendNow real'])
+    expect(seenByReconcile.slice(0, sessions.size)).toEqual(Array(sessions.size).fill('deny'))
+    expect(seenByReconcile.slice(sessions.size)).not.toContain('deny')
+    expect(seenAtAct).toEqual([
+      'drop real',
+      'interrupted real',
+      'interrupted real',
+      'drop real',
+      'interrupted real',
+      'sendNow real',
+      'sendNow real',
+    ])
     const reconcile = log.filter(
-      (line) => !line.startsWith('state') && log.indexOf(line) > log.indexOf('app.start'),
+      (line) => !/^(state|kill) /.test(line) && log.indexOf(line) > log.indexOf('app.start'),
     )
     expect(reconcile).toEqual([
+      // Cancelled once, its queued delivery dropped, and re-dispatched with a recovery note.
+      'cancel superagent:worker:A',
+      'drop superagent:worker:A a1',
+      'interrupted A a-A',
+      'cancel superagent:worker:P',
+      'interrupted P a-P',
       'drop superagent:worker:B b1',
       'interrupted B a-B',
       'sendNow superagent:worker:C c1',
+      // Cancelled once, then its queued input runs.
+      'cancel superagent:orchestrator',
       'sendNow superagent:orchestrator o1',
     ])
+    expect(sessions.get(workerKey('A'))).toMatchObject({ running: false, jobs: 0 })
+    expect(sessions.get(workerKey('P'))).toMatchObject({ running: false, parked: false })
     expect(sessions.get(workerKey('B'))!.pending.map((item) => item.itemId)).toEqual(['b2'])
     expect(store.get(KV.runtime.paused), 'the pause ends with the reconcile').toBeUndefined()
+    expect(lifecycle.status()).toEqual({ state: 'running' })
+  })
+
+  it('leaves a session alone whose leftover turn does not stop within the stop budget, and says so', async () => {
+    sessions.set(workerKey('A'), {
+      running: true,
+      pending: [{ itemId: 'a1', commandId: 'superagent:m-a' }],
+      jobs: 0,
+      onCancel: () => {
+        sessions.get(workerKey('A'))!.running = true
+      },
+    })
+    store.tickets.save(runningTicket('A'))
+    const warnings: string[] = []
+    const { lifecycle } = setup({ log: { warn: (text) => warnings.push(text) }, stopBudgetMs: 400 })
+    await lifecycle.start()
+    await lifecycle.settled()
+    expect(log.filter((line) => /^(drop|interrupted|sendNow) /.test(line))).toEqual([])
+    expect(warnings.join('\n')).toContain(`could not reconcile session ${workerKey('A')}`)
+    expect(lifecycle.status()).toEqual({ state: 'running' })
   })
 
   it('reports setup required and opens no session when the configuration is incomplete', async () => {
@@ -295,12 +343,25 @@ describe('enable', () => {
     expect(hooks.get().isSuperagentSession('owner-session')).toBe(false)
   })
 
-  it('reports a started app that waits for setup, reconciles nothing until it is set up, and reconciles once a recheck has set it up', async () => {
+  it('reports a started app that waits for setup, reconciles nothing until it is set up, reconciles once a recheck has set it up, and applies a changed agent account on a recheck while it runs', async () => {
     // A session with a queued input and no assignment to restart: its reconcile runs the input.
     sessions.set(workerKey('A'), { running: false, pending: [{ itemId: 'q1' }], jobs: 0 })
     let problem: ReturnType<typeof setupTaken> | undefined = setupTaken()
     const refusals: string[] = []
+    let account = plan.account
+    let mismatch = false
     const { lifecycle, app, hooks } = setup({
+      environment: async () => {
+        log.push('environment')
+        return { stateDir: '/state', account }
+      },
+      writeEnvironment: async (stateDir, cfg) => {
+        log.push(`write ${stateDir} ${cfg.login} ${cfg.email}`)
+      },
+      verifyEnvironment: async (stateDir, cfg) => {
+        log.push(`verify ${stateDir} ${cfg.login}`)
+        if (mismatch) throw new SetupError('agentLoginMismatch', { account: 'operator', login: cfg.login })
+      },
       startingState: () => {
         refusals.push('starting')
         return refusingState('starting')
@@ -336,6 +397,46 @@ describe('enable', () => {
     expect(log).toContain('app.reconfigure')
     expect(log).toContain(`sendNow ${workerKey('A')} q1`)
     expect(lifecycle.status()).toEqual({ state: 'running' })
+    const guard = () => hooks.get().guardTool({ sessionId: workerKey('A'), toolName: 'shell', input: {} })
+    expect(guard()).toBeUndefined()
+
+    // While it runs, the agent CLI is logged in as another account: a recheck resolves the account again, writes the
+    // environment for it and checks it there, and resolves the app's deployment again, as a start does.
+    account = { login: 'agent-two', email: '2+agent-two@users.noreply.github.com', blocked: [] }
+    log.length = 0
+    lifecycle.recheck()
+    await lifecycle.settled()
+    expect(log).toEqual([
+      'environment',
+      'write /state agent-two 2+agent-two@users.noreply.github.com',
+      'verify /state agent-two',
+      'app.reconfigure',
+    ])
+    expect(lifecycle.status()).toEqual({ state: 'running' })
+
+    // A check that fails is handled as a start that fails: the problem shows and the sessions are refused.
+    mismatch = true
+    log.length = 0
+    lifecycle.recheck()
+    await lifecycle.settled()
+    expect(lifecycle.status()).toMatchObject({
+      state: 'setupFailed',
+      problem: { code: 'agentLoginMismatch' },
+    })
+    expect(guard()).toMatch(
+      /^Superagent cannot start: gh acts as @operator, not the agent account @agent-two/,
+    )
+    expect(log).not.toContain('app.reconfigure')
+
+    // The next check that passes runs it again as it ran, without another start or reconcile.
+    mismatch = false
+    log.length = 0
+    lifecycle.recheck()
+    await lifecycle.settled()
+    expect(lifecycle.status()).toEqual({ state: 'running' })
+    expect(guard()).toBeUndefined()
+    expect(log.filter((line) => /^(app\.start|state|sendNow|interrupted|drop) /.test(`${line} `))).toEqual([])
+    expect(log).toContain('app.reconfigure')
   })
 
   it('runs a start that waited for setup again on a recheck, from the agent environment on, and ignores a recheck while it starts', async () => {
@@ -379,7 +480,11 @@ describe('enable', () => {
 describe('disable', () => {
   it('mid-turn: stops polling and sending first, drops pending inputs, cancels the turn and kills agent jobs, records the pause, then clears the hooks', async () => {
     store.tickets.save(runningTicket('A'))
-    // The first cancel returns a steer to the inbox; it is dropped as well.
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    const { lifecycle, hooks, app, archive } = setup()
+    await lifecycle.start()
+    await lifecycle.settled()
+    // The turn that runs when the stop comes. The first cancel returns a steer to the inbox; it is dropped as well.
     let handedBack = false
     sessions.set(workerKey('A'), {
       running: true,
@@ -391,10 +496,6 @@ describe('disable', () => {
         handedBack = true
       },
     })
-    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
-    const { lifecycle, hooks, app, archive } = setup()
-    await lifecycle.start()
-    await lifecycle.settled()
     app.poll()
     expect(app.polls).toBe(1)
     log.length = 0
@@ -475,14 +576,14 @@ describe('disable', () => {
   })
 
   it('on a daemon shutdown cancels turns and kills jobs but keeps queued inputs for the restart to resume', async () => {
+    const { lifecycle } = setup()
+    await lifecycle.start()
+    await lifecycle.settled()
     sessions.set(ORCHESTRATOR, {
       running: true,
       pending: [{ itemId: 'o1', commandId: 'superagent:m' }],
       jobs: 1,
     })
-    const { lifecycle } = setup()
-    await lifecycle.start()
-    await lifecycle.settled()
     log.length = 0
     await lifecycle.stop('shutdown')
     expect(log).toEqual([
@@ -498,6 +599,9 @@ describe('disable', () => {
   })
 
   it('stops a turn the follow-up runner starts from a steer the cancel handed back, and a parked turn', async () => {
+    const { lifecycle } = setup()
+    await lifecycle.start()
+    await lifecycle.settled()
     let cancels = 0
     sessions.set(workerKey('A'), {
       running: true,
@@ -510,10 +614,7 @@ describe('disable', () => {
       },
     })
     // A turn parked on an approval reads as not running; it is cancelled all the same.
-    sessions.set(workerKey('P'), { running: false, pending: [], jobs: 0 })
-    const { lifecycle } = setup()
-    await lifecycle.start()
-    await lifecycle.settled()
+    sessions.set(workerKey('P'), { running: false, parked: true, pending: [], jobs: 0 })
     log.length = 0
     await lifecycle.stop('disable')
     expect(sessions.get(workerKey('A'))).toMatchObject({ running: false, pending: [], jobs: 0 })
@@ -524,6 +625,10 @@ describe('disable', () => {
   })
 
   it('gives up on a session that keeps running when the budget ends, after a last sweep, and says so', async () => {
+    const warnings: string[] = []
+    const { lifecycle } = setup({ log: { warn: (text) => warnings.push(text) }, stopBudgetMs: 800 })
+    await lifecycle.start()
+    await lifecycle.settled()
     sessions.set(workerKey('A'), {
       running: true,
       pending: [],
@@ -532,10 +637,6 @@ describe('disable', () => {
         sessions.get(workerKey('A'))!.running = true
       },
     })
-    const warnings: string[] = []
-    const { lifecycle } = setup({ log: { warn: (text) => warnings.push(text) }, stopBudgetMs: 800 })
-    await lifecycle.start()
-    await lifecycle.settled()
     log.length = 0
     const began = Date.now()
     await lifecycle.stop('disable')
@@ -573,9 +674,30 @@ describe('disable', () => {
     expect(lifecycle.status()).toEqual({ state: 'stopped' })
   })
 
+  it('during the wind-down of a turn an earlier process left starts nothing in the session after the stop', async () => {
+    // A's turn still runs from before the restart, with a delivery queued behind it; the disable comes while the start
+    // winds that turn down.
+    store.tickets.save(runningTicket('A'))
+    let stopped: Promise<void> | undefined
+    sessions.set(workerKey('A'), {
+      running: true,
+      pending: [{ itemId: 'a1', commandId: 'superagent:m-a' }],
+      jobs: 0,
+      onCancel: () => {
+        stopped ??= lifecycle.stop('disable')
+      },
+    })
+    const { lifecycle } = setup()
+    await lifecycle.start()
+    const started = lifecycle.settled()
+    await vi.waitFor(() => expect(stopped).toBeDefined())
+    await Promise.all([stopped, started])
+    expect(log.filter((line) => /^(interrupted|sendNow) /.test(line))).toEqual([])
+    expect(lifecycle.status()).toEqual({ state: 'stopped' })
+  })
+
   it("kills a session's jobs while its cancel waits for a command that holds the turn up, and counts it stopped", async () => {
     // The turn runs a command (a job). Its cancel returns only once that command ended, which it does when killed.
-    sessions.set(workerKey('A'), { running: true, pending: [], jobs: 1 })
     let release: () => void = () => {}
     const commandEnded = new Promise<void>((resolve) => {
       release = resolve
@@ -600,6 +722,7 @@ describe('disable', () => {
     })
     await lifecycle.start()
     await lifecycle.settled()
+    sessions.set(workerKey('A'), { running: true, pending: [], jobs: 1 })
     log.length = 0
     await lifecycle.stop('disable')
     expect(log.slice(1, 4)).toEqual([
@@ -614,7 +737,6 @@ describe('disable', () => {
   it('waits out a slow cancel within the budget and kills a job the turn started while it wound down', async () => {
     // The turn runs a command. Killed, it stops at once and the session reads not running, but core's cancel
     // returns only once the turn wound down, 600 ms later, and the wind-down starts one more job as it ends.
-    sessions.set(workerKey('A'), { running: true, pending: [], jobs: 1 })
     const adapter = fakeSessions(log, sessions)
     let windDown: () => void = () => {}
     adapter.cancel = async (id) => {
@@ -626,7 +748,7 @@ describe('disable', () => {
     }
     // The wind-down ends while a state read is in flight: the read answers from before it.
     const { state } = adapter
-    const began = Date.now()
+    let began = Date.now()
     let windDownJobCreated = false
     adapter.state = async (id) => {
       const read = await state(id)
@@ -641,6 +763,8 @@ describe('disable', () => {
     const { lifecycle } = setup({ sessions: adapter, log: { warn: (text) => warnings.push(text) } })
     await lifecycle.start()
     await lifecycle.settled()
+    sessions.set(workerKey('A'), { running: true, pending: [], jobs: 1 })
+    began = Date.now()
     log.length = 0
     await lifecycle.stop('disable')
     const ms = Date.now() - began
@@ -676,8 +800,6 @@ describe('disable', () => {
   })
 
   it('keeps going when one session cannot be stopped', async () => {
-    sessions.set(workerKey('A'), { running: true, pending: [], jobs: 0 })
-    sessions.set(workerKey('B'), { running: true, pending: [], jobs: 0 })
     const warnings: string[] = []
     const control = fakeControl(log, sessions)
     const { lifecycle } = setup({
@@ -692,6 +814,8 @@ describe('disable', () => {
     })
     await lifecycle.start()
     await lifecycle.settled()
+    sessions.set(workerKey('A'), { running: true, pending: [], jobs: 0 })
+    sessions.set(workerKey('B'), { running: true, pending: [], jobs: 0 })
     await lifecycle.stop('disable')
     expect(log).toContain(`cancel ${workerKey('B')}`)
     expect(log).toContain(`kill ${workerKey('B')}`)

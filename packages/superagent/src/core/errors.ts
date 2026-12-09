@@ -88,7 +88,6 @@ export const USER_ERRORS = {
     'refused',
     'Source fields that setup reads, such as account CLIs, can only be changed in the management panel',
   ],
-  setupComplete: ['refused', 'Setup is complete'],
   modelUnavailable: ['refused', 'The {block} model is not available: {error}'],
   promptTooLong: ['refused', 'Prompt configuration exceeds {limit} characters'],
   promptPlaceholders: [

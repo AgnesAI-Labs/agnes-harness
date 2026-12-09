@@ -15,7 +15,7 @@ import {
 import { readApplicationAssets } from './application-assets.js'
 import { parseApplicationContract } from './application-contract.js'
 import { parsePackageBundleContract, preflightPackageBundles } from './bundle-contract.js'
-import { provenBundledOrigin } from './bundled-origin.js'
+import { provenBundledOrigin, requiredBundledSource } from './bundled-origin.js'
 import { normalizeClientContribution, resolveClientAssets } from './client-assets.js'
 import { isVerifiedPackageManifest } from './directory-digest.js'
 import { containedEntry } from './entry-path.js'
@@ -500,6 +500,8 @@ export function inspectVerifiedTree(
   // Content-bound, never a signature: the shipped copy under its canonical source, or nothing.
   const identity = { id: String(pkg.name), version: String(pkg.version), source: input.source }
   const bundledOrigin = provenBundledOrigin({ ...identity, treeIntegrity, rows: plugins })
+  const reserved = requiredBundledSource({ ...identity, rows: plugins })
+  if (reserved) blockers.push({ code: 'policy', references: ['bundled-origin-required', reserved] })
   const preview = {
     id: pkg.name,
     version: pkg.version,

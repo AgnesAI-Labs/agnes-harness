@@ -125,6 +125,29 @@ export async function killTree(
   }
 }
 
+/**
+ * Ends `pid` and every process below it at once with SIGKILL, as a crash ends them: none of them gets to shut down or to
+ * finish what it was doing. Windows ends the whole tree by its root with taskkill.
+ */
+export function crashTree(pid: number, io: ProcessIo = realIo): void {
+  if (windows && io === realIo) {
+    try {
+      execFileSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true })
+    } catch {
+      /* gone already */
+    }
+    return
+  }
+  const tree = [pid, ...below(pid, io.table()).keys()]
+  for (const each of tree) started.add(each)
+  for (const each of tree)
+    try {
+      io.kill(each, 'SIGKILL')
+    } catch {
+      /* gone already */
+    }
+}
+
 // A last resort for a runner that exits while a fixture process is still alive: kill by pid, synchronously.
 // Only roots whose process is still running are touched (an exited one is dropped from `roots` on its 'exit').
 process.once('exit', () => {

@@ -50,27 +50,36 @@ const daemonRefusal = (error: unknown) =>
     ? { code: 'INVALID_PARAMS', message: 'remote_action refused the request before changing anything' }
     : undefined
 
+/** The default preset refuses an approval nobody answers in an unattended turn; `park` is a preset that parks it. */
+const presetFor = (unattended?: 'refuse' | 'park') => {
+  const preset = presetDefaults()
+  if (unattended === 'park') preset.approval.onUnavailable = 'park'
+  return preset
+}
+
 async function open(
   run: Run,
   script: Script,
   ask?: Parameters<typeof fakeSeams>[0],
-  options: Pick<Parameters<typeof openSession>[0], 'fsOps'> & { unattended?: 'refuse' | 'park' } = {},
+  options: Pick<Parameters<typeof openSession>[0], 'fsOps'> & {
+    unattended?: 'refuse' | 'park'
+    kind?: 'follow_up'
+  } = {},
 ) {
   const registry = new ToolRegistry()
   registry.add(remoteTool(run), { source: 's', trust: 'builtin' })
-  const preset = presetDefaults()
-  if (options.unattended === 'park') preset.approval.onUnavailable = 'park'
   const deps = {
     provider: fakeProvider([script, textTurn('done')]),
     registry,
     seams: fakeSeams(ask),
-    preset,
+    preset: presetFor(options.unattended),
     ...(options.fsOps ? { fsOps: options.fsOps } : {}),
   }
   const s = await openSession(deps)
   await s.session.enqueue('next-turn', {
     content: [{ type: 'text', text: 'go' }],
     actor: options.unattended ? { ...actor, attrs: { interaction: 'unattended' } } : actor,
+    ...(options.kind ? { kind: options.kind } : {}),
   })
   await s.session.acceptInput()
   const fromSeq = s.log.lastSeq + 1
@@ -205,6 +214,91 @@ describe('an unknown outcome the user answers', () => {
         expect(await reconciliations(s)).toEqual([
           expect.objectContaining({ result: expect.objectContaining({ code: 'unattended-refused' }) }),
         ])
+      }
+    },
+  )
+
+  // An application's follow-up that says nobody attends it, and the process killed while the call is out: recovery
+  // reads the declaration back from the turn's own input, so the question nobody can answer does not park the turn.
+  it.each([
+    ['refuse', false],
+    ['park', true],
+  ] as const)(
+    'left by a crash in an unattended follow-up turn (%s): parks=%s after recovery, and the call never runs again',
+    async (unattended, parks) => {
+      let ran = 0
+      let entered!: () => void
+      const inFlight = new Promise<void>((resolve) => {
+        entered = resolve
+      })
+      let release!: () => void
+      const gate = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      const first = await open(
+        async () => {
+          ran++
+          entered()
+          await gate
+          return { content: [{ type: 'text', text: 'pushed' }] }
+        },
+        calls('push'),
+        undefined,
+        { unattended, kind: 'follow_up' },
+      )
+      const stuck = first.session.runToolsPhase().catch(() => undefined)
+      await inFlight
+      expect(first.session.op()?.phase).toMatchObject({
+        batch: { calls: [expect.objectContaining({ dispatchPhase: 'may_have_sent' })] },
+      })
+      await first.log.close()
+      release()
+      await stuck
+      const registry = new ToolRegistry()
+      registry.add(
+        remoteTool(async () => {
+          ran++
+          return { content: [{ type: 'text', text: 'must not run' }] }
+        }),
+        { source: 's', trust: 'builtin' },
+      )
+      const reopened = await openSession({
+        provider: fakeProvider([textTurn('checked the remote before going on')]),
+        registry,
+        storage: first.storage,
+        preset: presetFor(unattended),
+        seams: fakeSeams({ approval: { ask: async () => 'unavailable' as const } }),
+      })
+      const s = { ...reopened, fromSeq: first.fromSeq }
+      try {
+        expect((await s.session.resume()).actions).toEqual([
+          { effectId: expect.any(String), action: 'unknown' },
+        ])
+        expect(ran).toBe(1)
+        const [status] = await results(s)
+        expect(status).toMatchObject({ code: 'TOOL_OUTCOME_UNKNOWN', isError: true })
+        // Recovery commits the unknown result before it asks, so the result says only that nobody saw the outcome.
+        expect(status?.content[0]?.text).toBe(
+          'the outcome of remote_action is unknown: the process died after the call went out',
+        )
+        const ends = async () =>
+          (await s.log.scan({ type: 'turn/end', fromSeq: s.fromSeq, limit: 5 })).map(
+            (row) => (row.data as { reason: string }).reason,
+          )
+        if (parks) expect(await ends()).toEqual(['parked'])
+        else {
+          expect(await reconciliations(s)).toEqual([
+            expect.objectContaining({ result: expect.objectContaining({ code: 'unattended-refused' }) }),
+          ])
+          expect(await ends()).toEqual([])
+          expect(
+            (await s.session.run({ until: 'turn-end', signal: new AbortController().signal })).reason,
+          ).toBe('completed')
+          expect(await ends()).toEqual(['completed'])
+        }
+        expect(ran).toBe(1)
+      } finally {
+        await s.session.close()
       }
     },
   )
