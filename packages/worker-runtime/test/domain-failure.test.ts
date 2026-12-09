@@ -144,6 +144,19 @@ it('keeps startup failures closed while sharing their codes with the public cont
   expect(workerBootFailureCode('UNKNOWN_DENIED')).toBeUndefined()
 })
 
+it('reports a startup provider cause as the public provider refusal', async () => {
+  const { workerBootRefusal } = await import('../src/boot-failure.js')
+  const seam = (reason: string) => ({ code: 'E_SEAM_INIT', message: 'private', detail: { reason } })
+  expect(workerBootRefusal(seam('provider-unknown'))).toEqual({ code: 'E_PROVIDER_UNKNOWN' })
+  expect(workerBootRefusal(seam('provider-incompatible'))).toEqual({ code: 'E_PROVIDER_INCOMPATIBLE' })
+  expect(workerBootRefusal(seam('native-glibc-incompatible'))).toEqual({
+    code: 'E_SEAM_INIT',
+    reason: 'native-glibc-incompatible',
+  })
+  expect(workerBootRefusal(seam('private-reason'))).toEqual({ code: 'E_SEAM_INIT' })
+  expect(workerBootRefusal({ code: 'E_BUDGET' })).toBeUndefined()
+})
+
 it('keeps unknown worker failures generic even when exception accessors throw', async () => {
   const { workerDomainFailure } = await import('../src/worker-errors.js')
   const failures = [

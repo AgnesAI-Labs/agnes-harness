@@ -120,3 +120,13 @@ it.each(['E_SEAM_INIT', 'E_SECRET_UNRESOLVED', 'E_PACKAGE_INTEGRITY'])(
     expect(acquire).toHaveBeenCalledTimes(2)
   },
 )
+
+it('answers three failed starts on an unknown provider with the public refusal', () => {
+  const failures = new WorkerBootFailures()
+  for (let attempt = 0; attempt < 3; attempt++)
+    failures.record('@shared', 'E_PROVIDER_UNKNOWN', failures.epoch)
+  expect(failures.blocked('@shared')).toMatchObject({
+    message: 'SEMANTIC_REJECTED',
+    data: { code: 'E_PROVIDER_UNKNOWN' },
+  })
+})

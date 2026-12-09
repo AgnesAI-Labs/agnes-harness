@@ -819,10 +819,14 @@ describe('assemble', () => {
     }
   })
 
-  it('preserves the startup error code for an unknown memory provider', async () => {
+  it('keeps the provider cause of an unknown memory provider in the startup error', async () => {
     const p = await profileFor({ providers: { memory: { provider: 'unknown-test-provider' } } })
     const d = deps(allModules())
-    await expect(assemble(p, d)).rejects.toMatchObject({ code: 'E_PROVIDER_UNKNOWN' })
+    // A worker start reports this as E_PROVIDER_UNKNOWN (worker-runtime boot-failure).
+    await expect(assemble(p, d)).rejects.toMatchObject({
+      code: 'E_SEAM_INIT',
+      detail: { reason: 'provider-unknown' },
+    })
   })
 
   it('B1 records a data-directory creation failure in startup audit', async () => {
