@@ -329,18 +329,24 @@ describe.skipIf(process.platform !== 'win32')('Windows configured job shells', (
         await jobs.kill(ctx, (running.details as { jobId: string }).jobId)
         const foreground = new AbortController()
         ctx.signal = foreground.signal
-        const cancelling = run("Write-Output 'cancel-ready'; Start-Sleep -Seconds 60", {
+        const command = "Write-Output 'cancel-ready'; Start-Sleep -Seconds 60"
+        const cancelling = run(command, {
           timeoutMs: SHELL_COMPLETION_MS + 5_000,
           timeoutToBackground: false,
         })
+        const findForegroundJob = () => jobs.list(ctx).find((job) => job.command === command)
         await expect
-          .poll(() => jobs.list(ctx).find((job) => job.stdout.includes('cancel-ready'))?.status, {
-            timeout: SHELL_COMPLETION_MS,
-          })
-          .toBe('running')
+          .poll(
+            () => {
+              const job = findForegroundJob()
+              return job && jobs.output(ctx, job.id)
+            },
+            { timeout: SHELL_COMPLETION_MS },
+          )
+          .toMatchObject({ stdout: expect.stringContaining('cancel-ready'), status: 'running' })
         foreground.abort()
         expect((await cancelling).isError).toBe(true)
-        expect(jobs.list(ctx).find((job) => job.stdout.includes('cancel-ready'))?.status).toBe('killed')
+        expect(findForegroundJob()?.status).toBe('killed')
       } finally {
         await jobs.dispose()
         await exec.killAll()
