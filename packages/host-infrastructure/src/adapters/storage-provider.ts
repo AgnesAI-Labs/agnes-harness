@@ -226,6 +226,9 @@ function bridge(
     ...(childControl.peekReservation
       ? { peekReservation: childControl.peekReservation.bind(childControl) }
       : {}),
+    ...(childControl.claimReservationSend
+      ? { claimReservationSend: childControl.claimReservationSend.bind(childControl) }
+      : {}),
     ...(childControl.lookupReservationByIdentity
       ? { lookupReservationByIdentity: childControl.lookupReservationByIdentity.bind(childControl) }
       : {}),

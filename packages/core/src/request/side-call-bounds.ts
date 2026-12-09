@@ -1,5 +1,6 @@
 import type { RequestBody } from '@agnes/protocol'
 import { contextWindowFor } from '../execution/turn/gate.js'
+import { fallbackImageInputTokens, wireImageCount } from '../execution/turn/image-input-bound.js'
 import { attemptProviderCount } from '../step/calibrate.js'
 import type { SessionImpl } from '../step/session.js'
 import { fitsPrimaryBounds, inputBound } from './model-limits.js'
@@ -19,6 +20,10 @@ export async function sideCallInputBound(
     const result = await attemptProviderCount(s, wire, estimate, signal, false)
     if (result.kind === 'counted') input = inputBound(s.d.provider, wire, result.count.tokens)
   }
+  if (input === undefined && wireImageCount(wire))
+    input =
+      (await fallbackImageInputTokens(s, wire, undefined, wireImageCount(wire), estimate, signal)) ??
+      undefined
   const window = contextWindowFor(s, wire.route, wire.model, wire.slot)
   if (input !== undefined && fitsPrimaryBounds(s.d.provider, wire, record, input, window)) return input
 }

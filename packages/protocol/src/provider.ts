@@ -46,7 +46,14 @@ export const SLOT_NAMES = [
 // gone through the single derivation point belongs to the package that mints it and does not travel
 // across this boundary, or no other package could construct a request at all — including in tests.
 //
-export type RenderedBounds = Readonly<{ inputTokens: number; requestBytes: number }>
+export type RenderedBounds = Readonly<{
+  /** Infinity denotes an unknown bound for this part of a multimodal request. */
+  inputTokens: number
+  requestBytes: number
+  /** Serialization may impose a minimum or omit a limit entirely. Null denotes unbounded. */
+  outputTokens?: number | null
+  minimumOutputTokens?: number
+}>
 export type CatalogPricing = Readonly<{
   unit: 'USD/1M tokens'
   rounding: 'nearest-microcredit'
@@ -123,6 +130,7 @@ export interface Provider {
           route: string
           model: string
           sentHash: string
+          outputTokens?: number | null
           pricing?: CatalogPricing
         }>,
         /** Resolves after the physical dispatcher drains, including after cancellation. */

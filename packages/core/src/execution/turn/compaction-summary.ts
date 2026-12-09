@@ -19,6 +19,7 @@ import { freezeContextHistory } from '../../request/context-history.js'
 import { bindWire } from '../../request/context-send.js'
 import { deriveRequest, requestMemoryRevision } from '../../request/derive.js'
 import type { RequestBody as MintedRequestBody } from '../../request/mint.js'
+import { fundedOutputLimit } from '../../request/model-limits.js'
 import { primaryPriceGate } from '../../request/primary-price-gate.js'
 import { toProviderRequest } from '../../request/to-provider.js'
 import { applyBeforeRequestPatches } from '../../request/transforms.js'
@@ -405,7 +406,7 @@ export async function admitSummaryWire(
   wire: import('@agnes/protocol').RequestBody,
 ) {
   const target = resolveModel(s, 'compaction')
-  const cap = wire.sampling?.maxTokens
+  const cap = wire.sampling?.maxTokens && fundedOutputLimit(s.d.provider, wire)
   const contract = s.d.contractForModel?.(target) ?? s.d.contract
   if (
     wire.route !== target.route ||
@@ -543,7 +544,7 @@ function physicalPermission(
       throw error
     }
   }
-  return tree ? primaryPriceGate(s, wire, tree.quote, authorize) : authorize
+  return tree ? primaryPriceGate(s, wire, tree, authorize) : authorize
 }
 
 async function summarize(
@@ -560,13 +561,12 @@ async function summarize(
   const { wire, inputTokens: counted } =
     segment.frozen ?? (await summaryRequest(s, plan, segment, calls, target, prefix, thinkingOverride))
   const inputTokens = counted ?? summaryInputTokens(wire)
-  if (
-    segment.issued &&
-    inputTokens + plan.maxTokens > contextWindowFor(s, target.route, target.model, 'compaction')
-  )
+  const output = fundedOutputLimit(s.d.provider, wire, plan.maxTokens)
+  if (!Number.isSafeInteger(output)) return refuseSpend(s, segment)
+  if (segment.issued && inputTokens + output > contextWindowFor(s, target.route, target.model, 'compaction'))
     throw new CoreError('E_ENVELOPE', 'frozen summary exceeds compaction window')
   const projected = await s.d.runtime.billingProjected({
-    tokensEstimate: inputTokens + plan.maxTokens,
+    tokensEstimate: inputTokens + output,
     model: target.model,
   })
   const pricing = segment.paid && structuredClone(s.d.provider.catalogPricing?.(target.route, target.model))
@@ -574,7 +574,7 @@ async function summarize(
   if (segment.paid) {
     try {
       if (!pricing) return refuseSpend(s, segment)
-      quote = Math.max(quote, summaryQuote(s, target, inputTokens, plan.maxTokens, pricing))
+      quote = Math.max(quote, summaryQuote(s, target, inputTokens, output, pricing))
     } catch {
       return refuseSpend(s, segment)
     }
@@ -622,7 +622,7 @@ async function summarize(
       requestHash: sha256Hex(canonicalJson(wire)),
     },
     inputTokens,
-    { maxOutputTokens: plan.maxTokens, ...(segment.paid ? { syncSummary: true } : {}) },
+    { maxOutputTokens: output, ...(segment.paid ? { syncSummary: true } : {}) },
   )
   if (tree.status === 'blocked' || tree.status === 'terminal') {
     await s.append([effect.settle('error')])

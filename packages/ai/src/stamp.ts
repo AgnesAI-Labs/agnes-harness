@@ -59,7 +59,12 @@ export function localRequestBounds(
   adapter?: WireAdapter,
 ) {
   const bounds = adapter?.localBounds?.(route, renderAdapterRequest(req, contract, contractId))
-  if (bounds && [bounds.inputTokens, bounds.requestBytes].every((n) => Number.isSafeInteger(n) && n > 0))
+  if (
+    bounds &&
+    [bounds.inputTokens, bounds.requestBytes].every(
+      (n) => n === Infinity || (Number.isSafeInteger(n) && n > 0),
+    )
+  )
     return bounds
 }
 

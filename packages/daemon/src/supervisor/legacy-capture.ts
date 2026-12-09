@@ -21,6 +21,17 @@ type Capture = {
 }
 function deliveredImage(result: ToolResult, action: string) {
   const body = result.structured as (Capture & { capture_after?: Capture }) | undefined
+  if (result.isError) return
+  if (body === undefined) {
+    const link = result.content.find((b) => b.type === 'resource_link' && b.name === 'image')
+    if (link?.type !== 'resource_link') return
+    return result.artifactRefs?.find(
+      (ref) =>
+        ['image/png', 'image/jpeg'].includes(ref.mime) &&
+        link.uri === 'artifact://' + ref.sha256 &&
+        link.mimeType === ref.mime,
+    )
+  }
   if (!body || body.action !== action) return
   const capture = action === 'capture' ? body : body.capture_after
   const image = capture?.image

@@ -1,40 +1,47 @@
 import { chargeToMicrocredits, conservativeModelCredits } from '@agnes/core-child-control/child/credits'
+import { hasChildControl } from '@agnes/core-child-control/child/store'
 import { canonicalJson } from '@agnes/core-common/request/hash'
 import { CoreError } from '@agnes/core-common/types'
 import type { RequestBody } from '@agnes/protocol'
 import type { TreePermit } from '../child/runtime-budget.js'
 import type { SessionImpl } from '../step/session.js'
 import type { SendOptions } from './context-send.js'
+import { fundedOutputLimit } from './model-limits.js'
 
 type Gate = NonNullable<SendOptions['beforePhysicalSend']>
-
-const spent = new WeakSet<NonNullable<TreePermit['quote']>>()
 
 /** The attempt and live catalogue must still match the price used for the held upper bound. */
 export function primaryPriceGate(
   s: SessionImpl,
   wire: RequestBody,
-  quote: TreePermit['quote'],
+  permit: TreePermit,
   inner?: Gate,
   onRefused?: () => void,
 ): Gate {
+  const quote = permit.quote
+  const funded = quote && fundedOutputLimit(s.d.provider, wire)
   const frozen = quote && canonicalJson(quote.pricing)
   return async (attempt, transport) => {
     const checkPrice = () => {
       if (!quote && !attempt.pricing && typeof s.d.provider.catalogPricing !== 'function') return
       if (
         !quote ||
-        spent.has(quote) ||
         attempt.route !== wire.route ||
         attempt.model !== wire.model ||
         canonicalJson(attempt.pricing ?? null) !== frozen ||
         canonicalJson(s.d.provider.catalogPricing?.(wire.route, wire.model) ?? null) !== frozen ||
         !attempt.pricing ||
-        !wire.sampling?.maxTokens ||
+        !funded ||
+        !Number.isSafeInteger(funded) ||
+        attempt.outputTokens === null ||
+        (attempt.outputTokens !== undefined &&
+          (!Number.isSafeInteger(attempt.outputTokens) ||
+            attempt.outputTokens < 1 ||
+            attempt.outputTokens > funded)) ||
         chargeToMicrocredits(
           conservativeModelCredits(
             quote.inputTokens,
-            wire.sampling.maxTokens,
+            funded,
             attempt.pricing.rates,
             attempt.pricing.creditsPerUsd,
           ),
@@ -49,7 +56,17 @@ export function primaryPriceGate(
     return () => {
       verify?.()
       checkPrice()
-      if (quote) spent.add(quote)
+      const storage = s.d.log.storage
+      const durable = hasChildControl(storage) && storage.claimReservationSend
+      if (
+        (quote || durable) &&
+        (!durable ||
+          permit.writerGeneration === undefined ||
+          !durable.call(storage, permit.permitId, permit.writerGeneration))
+      ) {
+        onRefused?.()
+        throw new CoreError('E_BUDGET', 'Model reservation already dispatched or unavailable')
+      }
     }
   }
 }

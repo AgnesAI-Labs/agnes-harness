@@ -37,16 +37,30 @@ export async function fallbackImageInputTokens(
   media: RequestHeaderData['media'],
   imageCount: number,
   estimate: number,
+  signal = s.ac.signal,
 ): Promise<number | null> {
   const fallback = s.d.imageInputTokenFallback
-  if (!fallback || (typeof s.d.provider.catalogPricing === 'function' && wire.contractId !== null))
+  if (!fallback) return null
+  const priced = typeof s.d.provider.catalogPricing === 'function'
+  const record = priced && s.d.provider.models().find((r) => r.route === wire.route && r.id === wire.model)
+  if (
+    priced &&
+    (wire.contractId !== null ||
+      !record ||
+      record.contract_id !== null ||
+      Object.entries(record.samplingParams ?? {}).some(
+        ([key, value]) =>
+          !Number.isFinite(value) ||
+          !['temperature', 'top_p', 'max_tokens', 'max_output_tokens', 'max_completion_tokens'].includes(key),
+      ))
+  )
     return null
   try {
     const bound = await withTimeout(
-      Promise.resolve(fallback({ wire, ...(media ? { media } : {}), imageCount, signal: s.ac.signal })),
+      Promise.resolve(fallback({ wire, ...(media ? { media } : {}), imageCount, signal })),
       5000,
       'imageInputTokenFallback',
-      s.ac.signal,
+      signal,
     )
     return bound &&
       bound.imageCount === imageCount &&

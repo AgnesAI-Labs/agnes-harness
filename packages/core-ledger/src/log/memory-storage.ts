@@ -54,6 +54,7 @@ export class MemoryStorage extends MemoryBooks implements StorageAdapter, ChildC
   private readonly childTasks = new Map<SessionKey, ChildTaskRecord>()
   private readonly creationIndex = new Map<string, SessionKey>()
   private readonly scopes = new Map<string, BudgetScopeRecord>()
+  private readonly dispatchedPermits = new Set<string>()
   private readonly reservations = new Map<string, ReservationRecord>()
   private readonly origins = new Map<string, CostOriginBinding>()
   private readonly workspaces = new Map<string, PlannedWorkspace>()
@@ -641,6 +642,9 @@ export class MemoryStorage extends MemoryBooks implements StorageAdapter, ChildC
         prior.scopeIds.length === req.scopeIds.length &&
         prior.scopeIds.every((scopeId, index) => scopeId === req.scopeIds[index])
       if (
+        prior.owner?.sessionKey !== req.owner?.sessionKey ||
+        prior.owner?.lane !== req.owner?.lane ||
+        prior.owner?.incarnation !== req.owner?.incarnation ||
         prior.requestHash !== req.requestHash ||
         prior.qMicro !== req.qMicro ||
         prior.writerGeneration !== req.writerGeneration ||
@@ -658,6 +662,7 @@ export class MemoryStorage extends MemoryBooks implements StorageAdapter, ChildC
     for (const scope of check.scopes) scope.heldMicro = addMicro(scope.heldMicro, req.qMicro)
     const permitId = `p${++this.permitSeq}`
     this.reservations.set(permitId, {
+      ...(req.owner ? { owner: { ...req.owner } } : {}),
       permitId,
       rootTaskId: req.rootTaskId,
       scopeIds: [...req.scopeIds],
@@ -668,6 +673,20 @@ export class MemoryStorage extends MemoryBooks implements StorageAdapter, ChildC
       status: 'held',
     })
     return { ok: true, permitId, status: 'held', existing: false }
+  }
+
+  claimReservationSend(permitId: string, generation: number): boolean {
+    const permit = this.reservations.get(permitId)
+    if (
+      permit?.status !== 'held' ||
+      !permit.owner ||
+      permit.writerGeneration !== generation ||
+      (this.writerGens.get(permit.rootTaskId) ?? 1) !== generation ||
+      this.dispatchedPermits.has(permitId)
+    )
+      return false
+    this.dispatchedPermits.add(permitId)
+    return true
   }
 
   async settleOrigin(req: SettleRequest): Promise<void> {

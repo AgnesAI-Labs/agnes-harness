@@ -30,7 +30,7 @@ import { privateOutputError, producerEvents } from './private-output.js'
 import { probeInference } from './probe.js'
 import { probeModelsEndpoint } from './probe-models.js'
 import { buffersToolCalls } from './providers/agnes-ai.js'
-import { defaultOutputCap, wireCompat } from './request-output.js'
+import { defaultOutputCap, physicalOutput, wireCompat } from './request-output.js'
 import { toContext } from './to-context.js'
 
 export { toPiModel } from './pi-model.js'
@@ -482,15 +482,22 @@ export class PiAdapter extends WireAdapter {
           }
         }
         observed.adapter.endpoint = `${new URL(request.url).origin}${new URL(request.url).pathname}`
-        if (opts.beforePhysicalSend) {
+        const { uncovered, ...output } = physicalOutput(
+          decl.api,
+          bytes,
+          req.sampling?.maxTokens,
+          !!opts.beforePhysicalSend,
+        )
+        if (opts.beforePhysicalSend || uncovered) {
           try {
             if (refused) throw new Error()
-            const check = await opts.beforePhysicalSend(
-              { attemptId, route, model: req.model, sentHash },
+            const check = await opts.beforePhysicalSend?.(
+              { attemptId, route, model: req.model, sentHash, ...output },
               { drained, signal: inner.signal },
             )
-            check?.()
+            if (uncovered) throw new Error()
             inner.signal.throwIfAborted()
+            check?.()
           } catch {
             refused = true
             const observer = opts.observeTerminal
@@ -695,7 +702,7 @@ export class PiAdapter extends WireAdapter {
           ),
         )
         if (this.providerId) requestModel.provider = this.providerId
-        const defaultOutput = buffered ? record.maxTokens : defaultOutputCap(decl.api, decl.baseUrl, record)
+        const defaultOutput = defaultOutputCap(decl.api, decl.baseUrl, record, buffered)
         const observer = terminal?.streamObserver(
           opts.observeTerminal!,
           inner.signal,

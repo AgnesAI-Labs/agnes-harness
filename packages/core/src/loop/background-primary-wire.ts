@@ -5,6 +5,7 @@ import { resolveModel } from '../execution/turn/inference.js'
 import type { ContextHistory } from '../request/context-history.js'
 import { bindWire } from '../request/context-send.js'
 import type { DeriveOutput } from '../request/derive.js'
+import { fundedOutputLimit } from '../request/model-limits.js'
 import { attemptProviderCount, calibrationFingerprint, type ProviderCountAttempt } from '../step/calibrate.js'
 import { contextConfigHash } from '../step/context-writer.js'
 import { observeAdmittedInput } from '../step/inbox.js'
@@ -108,7 +109,7 @@ export async function measurePrimaryWire(
     controller.abort()
   }
   const model = s.d.provider.models().find((m) => m.id === wire.model && m.route === wire.route)
-  const output = wire.sampling?.maxTokens ?? model?.maxTokens
+  const output = fundedOutputLimit(s.d.provider, wire, model?.maxTokens)
   const fits =
     model !== undefined &&
     Number.isSafeInteger(model.contextWindow) &&

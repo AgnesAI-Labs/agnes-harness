@@ -5,7 +5,6 @@ import { CoreError } from '@agnes/core-common/types'
 import type { SurfaceNode } from '@agnes/core-ledger/project/surface'
 import type { RequestBody } from '@agnes/protocol'
 import type { ContextSummaryData } from '@agnes/protocol/gen/context-pipeline'
-import { treeBudgetApplies } from '../../child/runtime-budget.js'
 import { planDisclosure } from '../../request/assembly-snapshot.js'
 import { attachmentSurface } from '../../request/attachment-surface.js'
 import { bindWire } from '../../request/context-send.js'
@@ -18,7 +17,7 @@ import {
   TURN_TIME_PREFIX,
 } from '../../request/derive.js'
 import { experienceNotes, experienceStamp, messageText, stampChanged } from '../../request/experience.js'
-import { checkRequestBytes, primaryOutputLimit } from '../../request/model-limits.js'
+import { checkRequestBytes, fundedOutputLimit, primaryOutputLimit } from '../../request/model-limits.js'
 import { promptLanguage } from '../../request/note-language.js'
 import { projectionStamp, projectionSurfaceStamp } from '../../request/projected-primary.js'
 import { structuredBlocks } from '../../request/structured-history.js'
@@ -277,10 +276,7 @@ export async function freezePrimary(
     routeStamp,
     experience,
     hydrated: new Map(surface.map((n) => [n.seq, n])),
-    output: primaryOutputLimit(
-      s.preset.model.maxTokens ?? ((await treeBudgetApplies(s)) ? inlineImageModel?.maxTokens : undefined),
-      inlineImageModel,
-    ),
+    output: primaryOutputLimit(s.preset.model.maxTokens, inlineImageModel),
     routeOutput: inlineImageModel?.maxTokens,
   }
 }
@@ -350,8 +346,9 @@ export async function renderPrimaryProjection(
     derivedHash: derived.header.derived_hash,
     compactionBoundary: boundary,
   })
-  const output = wire.sampling?.maxTokens ?? frozen.routeOutput
-  if (!output) return budgetError('route has no effective primary output bound')
+  const output = fundedOutputLimit(s.d.provider, wire, frozen.routeOutput)
+  if (!Number.isSafeInteger(output) || output <= 0 || output > (frozen.routeOutput ?? 0))
+    return budgetError('route has no effective primary output bound')
   const check = () => {
     checkProjectionHooks(s)
     frozen.checkContext()

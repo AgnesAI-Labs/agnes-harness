@@ -152,7 +152,7 @@ export function artifactHistoryReader(
           const roots = projectionRoots(checked.value as EventEnvelope)
           if (!roots?.length) continue
           for (const ref of roots) {
-            const identity = JSON.stringify([ref.sha256, ref.mime, !!ref.verificationOnly])
+            const identity = JSON.stringify([ref.sha256, ref.mime])
             const prev = seenRoots.get(identity)
             if (!prev) {
               seenRoots.set(identity, {
@@ -168,11 +168,17 @@ export function artifactHistoryReader(
               })
             } else if (prev.ref.size !== undefined && ref.size !== undefined && prev.ref.size !== ref.size) {
               throw new Error('artifact history unavailable')
-            } else if (
-              ref.size !== undefined &&
-              (prev.ref.size === undefined || (ref.localCapture && !ref.verificationOnly))
-            ) {
-              seenRoots.set(identity, { ref, seq: row.seq, ts: row.ts, id: row.id, actor: row.actor })
+            } else {
+              // Either source can supply read authority. A local verification obligation survives
+              // a later header, and a historical receipt alone never supplies authority.
+              const size = prev.ref.size ?? ref.size
+              prev.ref = {
+                sha256: ref.sha256,
+                mime: ref.mime,
+                ...(size !== undefined ? { size } : {}),
+                ...(prev.ref.localCapture || ref.localCapture ? { localCapture: true } : {}),
+                ...(prev.ref.verificationOnly && ref.verificationOnly ? { verificationOnly: true } : {}),
+              }
             }
             if (seenRoots.size > MAX_RETAINED_ARTIFACT_ROOTS) throw new Error('artifact history unavailable')
           }

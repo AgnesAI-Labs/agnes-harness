@@ -32,7 +32,10 @@ import { bindCallRows } from './request-offer.js'
 export { estimateTokens } from '../model-tokens.js'
 export { mediaLedgerForHeader } from './request-freeze.js'
 
-import { conservativeSerializedTokens } from '@agnes/core-child-control/child/credits'
+import { fitImplicitOutput, wireInputUpperBound } from './implicit-output.js'
+
+export { wireInputUpperBound } from './implicit-output.js'
+
 import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
 import { type OpStateObj, withPhase } from '@agnes/core-common/step/op-state'
 import { CoreError, type EventInput, type Seq } from '@agnes/core-common/types'
@@ -121,29 +124,6 @@ export const unattendedNote = (language?: string): string =>
     'Unattended run\nThis run is unattended: nobody can answer questions, review a plan or look at a UI surface before it ends, and your final reply is all that is returned. Do not ask the user or wait for input. Finish the task end to end on your own best judgment: where it is ambiguous, choose the least destructive reasonable interpretation, make reversible changes, and state assumptions and any further steps in the final reply. Do not take irreversible actions the user did not explicitly request (rewriting or pruning version-control history, gc or reflog expiry, force-pushing, or deleting unnamed data).',
     language,
   )
-
-/**
- * Conservative upper bound on the input tokens of the wire body that will be sent: one per serialized
- * UTF-16 unit, so a reservation made from it is never short. Not an estimate (that is
- * `estimateTokens`). Null when a field has no supported bound.
- */
-export function wireInputUpperBound(wire: WireBody): number | null {
-  for (const message of wire.messages) {
-    for (const block of message.content) {
-      if (block.type !== 'text' && block.type !== 'thinking') return null
-    }
-  }
-  try {
-    const tokens = conservativeSerializedTokens({
-      system: wire.system,
-      messages: wire.messages,
-      tools: wire.tools,
-    })
-    return Number.isSafeInteger(tokens) ? tokens : null
-  } catch {
-    return null
-  }
-}
 
 async function releaseTreeReservationOnError<T>(
   s: SessionImpl,
@@ -614,6 +594,18 @@ export async function prepareInferenceRequest(
   )
 }
 
+function composeAdmissionWire(s: SessionImpl, out: DeriveOutput, initial: DeriveOutput) {
+  const wire = toProviderRequest(out.request, {
+    sessionKey: s.key,
+    derivedHash: out.header.derived_hash,
+    compactionBoundary: s.d.surface
+      .nodes()
+      .findLast((n) => n.masked && out.request.messages.some((m) => m.seq === n.seq))?.masked?.end,
+  })
+  bindPreparedWire(wire, initial)
+  return wire
+}
+
 /** Shared request admission, including image bounds, tree reservations and overage disposition. */
 export async function admitInferenceRequest(
   s: SessionImpl,
@@ -626,23 +618,12 @@ export async function admitInferenceRequest(
   let out: DeriveOutput = initial
   const slot = out.request.model.slot
   const target = { route: out.request.model.route, model: out.request.model.model }
-  const compose = () => {
-    const wire = toProviderRequest(out.request, {
-      sessionKey: s.key,
-      derivedHash: out.header.derived_hash,
-      compactionBoundary: s.d.surface
-        .nodes()
-        .findLast((n) => n.masked && out.request.messages.some((m) => m.seq === n.seq))?.masked?.end,
-    })
-    bindPreparedWire(wire, initial)
-    return wire
-  }
   const remint = (limit: number) => {
     const { request, derivedHash } = remintRequestWithMaxTokens(out.request, out.media, limit)
     out = { ...out, request, header: { ...out.header, derived_hash: derivedHash } }
-    return compose()
+    return composeAdmissionWire(s, out, initial)
   }
-  const owner = compose()
+  const owner = composeAdmissionWire(s, initial, initial)
   let wire = owner
   const contextError = contextBudgetError(s, slot, { system: wire.system, tools: wire.tools })
   if (contextError) {
@@ -673,7 +654,11 @@ export async function admitInferenceRequest(
   const strictBounds =
     typeof s.d.provider.catalogPricing === 'function' ||
     (!!s.d.log.contextIdentity && s.d.log.contextIdentity.metadata.contextPipeline.summary !== 'legacy')
-  if (treeApplies) {
+  const pricedWire =
+    !treeApplies &&
+    s.d.provider.catalogPricing?.(target.route, target.model) &&
+    s.d.provider.localBounds?.(wire)?.outputTokens !== undefined
+  if (treeApplies || pricedWire) {
     const output = resolvedModelRecord(s.d.provider, target)?.maxTokens
     if (!output && strictBounds) {
       await s.endTurn('budget')
@@ -699,7 +684,7 @@ export async function admitInferenceRequest(
   }
   const record = resolvedModelRecord(s.d.provider, target)
   const unlistedWindow = !record && s.preset.model.contextWindow?.[slot]
-  if (treeApplies || unlistedWindow) {
+  if (treeApplies || pricedWire || unlistedWindow) {
     if (strictBounds || unlistedWindow) earlyCount ??= await attemptProviderCount(s, wire, estimate)
     const quotedInput = () =>
       inputBound(s.d.provider, wire, earlyCount?.kind === 'counted' ? earlyCount.count.tokens : undefined)
@@ -707,13 +692,17 @@ export async function admitInferenceRequest(
       ? (quotedInput() ?? imageInputTokens)
       : (imageInputTokens ?? quotedInput() ?? wireInputUpperBound(wire))
     if (unlistedWindow && !wire.sampling?.maxTokens && inputTokens != null && inputTokens < unlistedWindow) {
-      wire = remint(unlistedWindow - inputTokens)
-      earlyCount = await attemptProviderCount(s, wire, estimate)
-      inputTokens =
-        quotedInput() ??
-        (imageCount
-          ? ((await fallbackImageInputTokens(s, wire, out.header.media, imageCount, estimate)) ?? undefined)
-          : wireInputUpperBound(wire))
+      const fitted = await fitImplicitOutput(
+        s,
+        remint,
+        unlistedWindow,
+        inputTokens,
+        estimate,
+        out.header.media,
+      )
+      wire = fitted.wire
+      earlyCount = fitted.count
+      inputTokens = fitted.input
       if (imageCount) imageInputTokens = inputTokens ?? undefined
     }
     if (

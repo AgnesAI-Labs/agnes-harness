@@ -3,6 +3,7 @@ import type { Readable, Writable } from 'node:stream'
 import { createPlatform, type PlatformBackend } from '@agnes/host-infrastructure/adapters/platform'
 import { defaultProcessIdentity } from '@agnes/host-infrastructure/adapters/process-identity-default'
 import { startWindowsJobProcess } from '@agnes/system-node/process-spawn'
+import { driverAuthorization } from '../dispatch-authorization.js'
 import { PosixDescendantTracker, PosixRootGroupOwner } from './posix-process-tree.js'
 
 export type OwnedFakeProcess = Readonly<{
@@ -132,6 +133,8 @@ export async function startOwnedFakeProcess(
   env: Readonly<Record<string, string>>,
   signal: AbortSignal,
 ): Promise<OwnedFakeProcess> {
+  const check = await driverAuthorization(false)
+  check?.()
   if (signal.aborted) throw new DOMException('fake Computer Use process start cancelled', 'AbortError')
   const platform = createPlatform()
   if (platform.os !== 'win32') return posixProcess(command, args, env, platform)
@@ -140,6 +143,7 @@ export async function startOwnedFakeProcess(
     cwd: process.cwd(),
     env: { ...env },
     nodeExecutable: process.execPath,
+    ...(check ? { checkLaunch: check } : {}),
     signal,
   })
   return {

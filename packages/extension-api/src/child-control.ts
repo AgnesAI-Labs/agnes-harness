@@ -82,7 +82,10 @@ export type BudgetScopeRecord = {
   heldMicro: bigint
 }
 
+type ReservationOwner = { sessionKey: string; lane: string; writerEpoch: string; incarnation?: string }
+
 export type ReservationRecord = {
+  owner?: ReservationOwner
   permitId: string
   rootTaskId: string
   scopeIds: string[]
@@ -180,6 +183,7 @@ export type CreateDelegatedChildResult =
     }
 
 export type ReserveRequest = {
+  owner?: ReservationOwner
   rootTaskId: string
   /** Includes the tree root and the enclosing scopes of each charge, once each. */
   scopeIds: string[]
@@ -390,6 +394,8 @@ export interface ChildControlStore {
   ensureRootScope(rootTaskId: string, capMicro: bigint): Promise<BudgetScopeRecord>
   scopeForChild(childKey: SessionKey): Promise<BudgetScopeRecord | null>
   reserve(req: ReserveRequest): Promise<ReserveResult>
+  /** Atomically claim the one physical send for a held permit, at the synchronous transport boundary. */
+  claimReservationSend?(permitId: string, writerGeneration: number): boolean
   settleOrigin(req: SettleRequest): Promise<void>
   releaseReservation(request: string | ReleaseRequest): Promise<void>
   projectTree(rootTaskId: string): Promise<TreeUsage | null>

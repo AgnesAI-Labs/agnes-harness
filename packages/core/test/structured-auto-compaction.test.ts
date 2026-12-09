@@ -21,6 +21,11 @@ import { createSqliteStorage } from '@agnes/host-infrastructure/adapters/storage
 import type { Provider } from '@agnes/protocol'
 import type { ContextRefBatchData } from '@agnes/protocol/gen/context-pipeline'
 import { afterEach, expect, it, vi } from 'vitest'
+import {
+  releaseTreeReservationHandle,
+  reserveTakeoverBudget,
+  reserveTreeBudgetHandle,
+} from '../src/child/runtime-budget.js'
 import { freezeStructuredPlan } from '../src/execution/turn/compaction-producer.js'
 import { startPlanning } from '../src/execution/turn/structured-compaction.js'
 import { classifySource } from '../src/execution/turn/summary-origin.js'
@@ -806,6 +811,9 @@ it.each([
   'same writer',
   'after reserve',
   'proof before cost',
+  'proof with cost',
+  'takeover receipt',
+  'legacy takeover receipt',
   'one unresolved attempt',
   'flat',
   'measured',
@@ -814,11 +822,14 @@ it.each([
   const rawSummary = {
     inputTotal: 1000,
     output: 100,
-    ...(mode === 'measured' ? { buckets: { input: 700, cacheRead: 200, cacheWrite: 100, output: 100 } } : {}),
+    ...(mode === 'measured' || mode.includes('takeover')
+      ? { buckets: { input: 700, cacheRead: 200, cacheWrite: 100, output: 100 } }
+      : {}),
   }
   let late: ((buckets: import('@agnes/protocol').TokenCounts) => void) | undefined
   const { s, turn, compact, storage, log, provider, dir, pins } = await isolatedSummary({
     rawSummary,
+    ...(mode.includes('takeover') ? { summary: 'structured-async' } : {}),
     receiptSpool: true,
     repeats: 1250,
     gateway: mode === 'gateway',
@@ -854,7 +865,7 @@ it.each([
   provider.catalogPricing = offlinePricing(provider, 100)
   s.preset.treeBudgetCredits = 100
   s.preset.compaction.reserveTokens = 512
-  if (mode === 'proof before cost' || mode === 'one unresolved attempt') {
+  if (mode.startsWith('proof') || mode === 'one unresolved attempt') {
     let notSent: (() => Promise<void>) | undefined
     s.d.sideCallQuota = Object.assign(async (request: { notSent?: () => Promise<void> }) => {
       notSent = request.notSent
@@ -878,7 +889,10 @@ it.each([
     }
     const commit = storage.commit.bind(storage)
     vi.spyOn(storage, 'commit').mockImplementation((key, tx) => {
-      if (tx.events.some((e) => e.type === 'cost/ledger' && (e.data as CostLedger).purpose === 'compaction'))
+      if (
+        mode !== 'proof with cost' &&
+        tx.events.some((e) => e.type === 'cost/ledger' && (e.data as CostLedger).purpose === 'compaction')
+      )
         throw Error('writer lost')
       return commit(key, tx)
     })
@@ -893,9 +907,63 @@ it.each([
       mode === 'one unresolved attempt' ? 2 : 1,
     )
     vi.mocked(storage.commit).mockRestore()
+    if (mode === 'proof with cost')
+      expect(
+        (await s.scan({ type: 'cost/ledger', limit: 100 })).some(
+          (row) => (row.data as CostLedger).effectId === q.effectId,
+        ),
+      ).toBe(true)
     const session = await reopen()
     await session.catchUpSummaryReceipts!(true)
+    await recoverSummaryReceipts(session, session.lastSeq)
+    if (mode === 'proof with cost') {
+      const next = await reserveTreeBudgetHandle(
+        session,
+        0.1,
+        { route: 'default', model: record().id },
+        { effectId: 'after-proof', requestHash: sha256Hex('next') },
+        10,
+        { rootTaskId: q.rootTaskId, rootCredits: 100 },
+      )
+      expect(next.status).toBe('reserved')
+      if (next.status === 'reserved') await releaseTreeReservationHandle(session, next.handle)
+    }
     expect(await hold()).toMatchObject({ status: mode === 'one unresolved attempt' ? 'held' : 'released' })
+    return
+  }
+  if (mode.includes('takeover')) {
+    await s.requestCompaction({ actor, admissionId: 'takeover' })
+    await reserveTakeoverBudget(
+      s,
+      sha256Hex('takeover'),
+      { route: 'default', model: record().id },
+      32000,
+      null,
+    )
+    if (mode === 'legacy takeover receipt') {
+      const append = log.append.bind(log)
+      vi.spyOn(log, 'append').mockImplementation((rows, options) =>
+        append(
+          rows.map((row) => {
+            if (row.type !== 'x/core/compaction-attempt') return row
+            const data = row.data as { tree: { effectId?: string } }
+            const { effectId: _legacy, ...tree } = data.tree
+            return { ...row, data: { ...data, tree } }
+          }),
+          options,
+        ),
+      )
+    }
+    await s.runCompaction()
+    const [row] = await s.scan({ type: 'x/core/compaction-attempt', limit: 1 })
+    const tree = (row!.data as { tree: { permitId: string; effectId?: string } }).tree
+    const permit = await storage.peekReservation!(tree.permitId)
+    expect(permit).toMatchObject({ effectId: expect.stringMatching(/^takeover-/), status: 'settled' })
+    expect(tree.effectId).toBe(mode === 'legacy takeover receipt' ? undefined : permit!.effectId)
+    const session = await reopen()
+    await session.catchUpSummaryReceipts!(true)
+    await recoverSummaryReceipts(session, session.lastSeq)
+    expect((await storage.peekReservation!(tree.permitId))?.status).toBe('settled')
     return
   }
   if (mode === 'after reserve') {

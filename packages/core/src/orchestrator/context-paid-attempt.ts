@@ -64,7 +64,13 @@ export async function reservePaidAttempt(
   binding: PaidBinding,
   attempt: Attempt,
   check?: () => void,
-  tree?: { permitId: string; writerGeneration: number; requestHash: string; rootTaskId: string },
+  tree?: {
+    effectId?: string
+    permitId: string
+    writerGeneration: number
+    requestHash: string
+    rootTaskId: string
+  },
 ) {
   await s.catchUpSummaryReceipts?.()
   let reservedSeq: number | undefined
@@ -104,7 +110,13 @@ async function recordAttempt(
   binding: PaidBinding,
   attempt: Attempt,
   check?: () => void,
-  tree?: { permitId: string; writerGeneration: number; requestHash: string; rootTaskId: string },
+  tree?: {
+    effectId?: string
+    permitId: string
+    writerGeneration: number
+    requestHash: string
+    rootTaskId: string
+  },
 ) {
   const moved = new Error('paid effect ledger advanced')
   for (;;) {
@@ -184,6 +196,7 @@ async function recordAttempt(
               ...(tree
                 ? {
                     tree: {
+                      ...(tree.effectId ? { effectId: tree.effectId } : {}),
                       permitId: tree.permitId,
                       rootTaskId: tree.rootTaskId,
                       requestHash: tree.requestHash,

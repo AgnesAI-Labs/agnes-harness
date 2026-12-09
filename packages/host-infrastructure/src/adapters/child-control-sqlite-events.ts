@@ -17,6 +17,7 @@ import {
 type Db = Pick<DatabaseSync, 'prepare' | 'exec'>
 
 export type ReservationRecord = {
+  owner?: NonNullable<import('@agnes/core').ReserveRequest['owner']>
   permitId: string
   rootTaskId: string
   scopeIds: string[]

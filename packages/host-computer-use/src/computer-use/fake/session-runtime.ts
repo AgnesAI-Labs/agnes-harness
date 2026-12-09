@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto'
+import { driverStartupSignal } from '../dispatch-authorization.js'
 import { connectFakeComputerUseDriver } from './connection.js'
 import { captureFakeObserveConnection } from './observe.js'
 import type {
@@ -204,7 +205,7 @@ export function createFakeComputerUseSessionRuntime(
       let openingError: unknown
       let openingSignal: ReturnType<typeof combinedOpeningSignal> | undefined
       try {
-        openingSignal = combinedOpeningSignal(signal, reservation.cancel.signal)
+        openingSignal = combinedOpeningSignal(driverStartupSignal(signal), reservation.cancel.signal)
         const mode = modes.get(key) ?? initialMode
         const selectedCommand = options.commandForMode?.(mode, command) ?? command
         const connection = await connect(selectedCommand, generation, sessionToken(), openingSignal.signal)

@@ -1,5 +1,6 @@
 import type { ModelRecord } from '@agnes/protocol'
 import { knownModel } from '../../known-models.js'
+import { guardedApis } from './physical-send.js'
 
 const DEEPSEEK_API = /^https:\/\/api\.deepseek\.com(?:\/(?:v1|beta))?\/?$/
 
@@ -14,7 +15,13 @@ const DEEPSEEK_API = /^https:\/\/api\.deepseek\.com(?:\/(?:v1|beta))?\/?$/
  * mid-reasoning (2026-11-12). Never above the catalog capacity, which also prices child/compaction
  * holds. Any other model is sent without a cap.
  */
-export function defaultOutputCap(api: string, baseUrl: string, record: ModelRecord): number | undefined {
+export function defaultOutputCap(
+  api: string,
+  baseUrl: string,
+  record: ModelRecord,
+  buffered: boolean,
+): number | undefined {
+  if (buffered) return record.maxTokens
   if (DEEPSEEK_API.test(baseUrl)) return Math.min(32768, record.maxTokens)
   const known = api === 'openai-completions' ? knownModel(record.id) : undefined
   return known ? Math.min(known.maxTokens, record.maxTokens) : undefined
@@ -32,4 +39,59 @@ export function wireCompat(api: string, record: ModelRecord): ModelRecord['compa
   if (typeof record.compat !== 'object' || record.compat === null || Array.isArray(record.compat))
     return record.compat
   return { maxTokensField: 'max_tokens', ...record.compat }
+}
+
+function limits(values: unknown[]) {
+  return values.length && values.every((n) => typeof n === 'number' && Number.isSafeInteger(n) && n > 0)
+    ? Math.max(...(values as number[]))
+    : null
+}
+
+function serializedOutputLimit(api: string, bytes: Uint8Array) {
+  const payload = JSON.parse(new TextDecoder().decode(bytes))
+  if (api === 'pi-messages') return limits([payload.options?.maxTokens])
+  if (api.endsWith('responses')) return limits([payload.max_output_tokens])
+  if (api === 'openai-completions')
+    return limits(['max_tokens', 'max_completion_tokens'].filter((k) => k in payload).map((k) => payload[k]))
+  return limits([payload.max_tokens])
+}
+
+const minimumOutput = (api: string) => (api.endsWith('responses') ? 16 : 1)
+
+export function physicalOutput(api: string, bytes: Uint8Array, cap: number | undefined, gated: boolean) {
+  if ((!gated && cap === undefined) || !guardedApis.has(api)) return { uncovered: false }
+  const outputTokens = serializedOutputLimit(api, bytes)
+  const uncovered =
+    cap !== undefined && (outputTokens === null || outputTokens > Math.max(cap, minimumOutput(api)))
+  return { outputTokens, uncovered }
+}
+
+export function piOutputBounds(api: string, record: ModelRecord, requested: number | undefined) {
+  const minimumOutputTokens = minimumOutput(api)
+  const compat = record.compat as { supportsMaxOutputTokens?: boolean } | undefined
+  if (
+    api.endsWith('responses') &&
+    api !== 'azure-openai-responses' &&
+    compat?.supportsMaxOutputTokens === false
+  )
+    return { outputTokens: null, minimumOutputTokens }
+  const defaults = record.samplingParams as Record<string, unknown> | undefined
+  // These are the serializers that apply model sampling parameters to the top-level JSON.
+  // Other guarded APIs take the stream option directly. Anthropic also supplies its model limit.
+  const fields =
+    api === 'openai-completions'
+      ? ['max_tokens', 'max_completion_tokens']
+      : api === 'openai-responses' || api === 'azure-openai-responses'
+        ? ['max_output_tokens']
+        : []
+  const overrides = defaults
+    ? fields.filter((key) => Object.hasOwn(defaults, key)).map((key) => defaults[key])
+    : []
+  const cap = requested ?? (api === 'anthropic-messages' ? record.maxTokens : undefined)
+  const outputTokens = overrides.length
+    ? limits(overrides)
+    : cap === undefined
+      ? null
+      : Math.max(minimumOutputTokens, cap)
+  return { outputTokens, minimumOutputTokens }
 }

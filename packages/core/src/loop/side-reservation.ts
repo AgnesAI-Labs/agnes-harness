@@ -37,6 +37,9 @@ export async function releaseUnsentSideReservation(s: SessionImpl, row: Event, g
 
 async function releaseOldHold(s: SessionImpl, row: Event) {
   const d = row.data as {
+    sessionKey?: string
+    lane?: string
+    scopeIds?: string[]
     incarnation?: string
     writerEpoch: string
     rootTaskId: string
@@ -56,6 +59,22 @@ async function releaseOldHold(s: SessionImpl, row: Event) {
   const record = await store.lookupReservationByIdentity(d.rootTaskId, d.effectId, d.requestHash)
   if (
     record?.status === 'held' &&
+    record.rootTaskId === d.rootTaskId &&
+    record.effectId === d.effectId &&
+    record.requestHash === d.requestHash &&
+    (record.owner
+      ? d.sessionKey === s.key &&
+        d.lane === s.lane &&
+        record.owner.sessionKey === s.key &&
+        record.owner.lane === s.lane &&
+        record.owner.writerEpoch === d.writerEpoch &&
+        record.owner.incarnation === d.incarnation &&
+        JSON.stringify(d.scopeIds) === JSON.stringify(record.scopeIds)
+      : !d.sessionKey &&
+        !d.scopeIds &&
+        d.rootTaskId.startsWith(s.key + ':' + s.lane + ':') &&
+        /^\d+$/.test(d.rootTaskId.slice((s.key + ':' + s.lane + ':').length)) &&
+        !(await store.lookupByKey(s.key))) &&
     record.writerGeneration === d.writerGeneration &&
     record.qMicro.toString() === d.qMicro
   )

@@ -229,86 +229,106 @@ function fixture(historyTools = false, computerUse = false) {
   }
 }
 
-it.each([false, true])('dispatches a bundled capture on the v2 worker with revoked=%s', async (revoked) => {
-  const f = fixture(true, true)
-  try {
-    await f.boot()
-    expect(f.owners.bindNew(key, principal) && f.owners.activateNew(key, principal)).toBe(true)
-    const s = await f.open(key)
-    const ref = { sha256: sha256Hex('screenshot'), size: 10, mime: 'image/png' }
-    const driver = vi.fn(async () => ({
-      mode: 'vision',
-      width: 100,
-      height: 100,
-      target: {},
-      elements: [],
-      image: { ref, mime: ref.mime, width: 100, height: 100, digest: ref.sha256 },
-    }))
-    const tool = createComputerUseTool({
-      acquire: async (session) => ({
-        profileHash: 'fixture',
-        generation: 1,
-        runtimePolicy: {
-          mode: 'standard',
-          authorization: 'driver-standard',
-          sessionKey: session.key,
-          lane: session.lane,
-        },
-        modifierActions: [],
-        call: driver,
-      }),
-    })
-    // Preserve the mounted tool's attestation and disclosure policy while substituting the hardware.
-    const tools = s.currentTools()
-    const mounted = tools.resolve(tool.name)!
-    expect(mounted.executionDomain).toBe('host-computer-use')
-    const replacement = new ToolRegistry()
-    replacement.add(tool, {
-      ...mounted.source,
-      packageIdentity: mounted.packageIdentity!,
-      packageVersion: mounted.packageVersion!,
-      executionDomain: mounted.executionDomain,
-    })
-    const swap = tools.prepareOwnerReplacement(mounted.source.source, replacement)
-    swap.commit()
-    swap.finalize()
-    const send = s.d.dispatchContextTool!
-    expect(send).toBeTypeOf('function')
-    if (revoked)
-      s.d.dispatchContextTool = (input, authorize) =>
-        send(input, async () => {
-          const verify = await authorize()
-          return () => {
-            verify()
-            throw Error('workspace authority revoked')
-          }
-        })
-    f.selectTool('computer_use', { action: 'capture', mode: 'vision' })
-    await s.enqueue('next-turn', {
-      content: [{ type: 'text', text: 'Capture the screen.' }],
-      actor: s.d.actor,
-    })
-    const outcome = await s.run({ until: 'turn-end', signal: new AbortController().signal })
-    const receipts = await s.scan({ type: 'tool/result', limit: 10 })
-    expect(outcome.reason).toBe('completed')
-    const receipt = receipts.at(-1)!
-    expect(receipt.data).toMatchObject({ isError: revoked })
-    expect(driver).toHaveBeenCalledTimes(revoked ? 0 : 1)
-    if (!revoked) expect(receipt.data).toMatchObject({ artifactRefs: [ref] })
-    expect(await s.scan({ type: 'x/core/tool-dispatch', limit: 10 })).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          data: expect.objectContaining({ phase: revoked ? 'not_sent' : 'responded' }),
+it.each(['allowed', 'host entry', 'before builtin'])(
+  'dispatches a bundled capture on the v2 worker at %s',
+  async (stage) => {
+    const revoked = stage !== 'allowed'
+    const f = fixture(true, true)
+    try {
+      await f.boot()
+      expect(f.owners.bindNew(key, principal) && f.owners.activateNew(key, principal)).toBe(true)
+      const s = await f.open(key)
+      const ref = { sha256: sha256Hex('screenshot'), size: 10, mime: 'image/png' }
+      const driver = vi.fn(async () => ({
+        mode: 'vision',
+        width: 100,
+        height: 100,
+        target: {},
+        elements: [],
+        image: { ref, mime: ref.mime, width: 100, height: 100, digest: ref.sha256 },
+      }))
+      const tool = createComputerUseTool({
+        acquire: async (session) => ({
+          profileHash: 'fixture',
+          generation: 1,
+          runtimePolicy: {
+            mode: 'standard',
+            authorization: 'driver-standard',
+            sessionKey: session.key,
+            lane: session.lane,
+          },
+          modifierActions: [],
+          call: driver,
         }),
-      ]),
-    )
-    const registered = await s.scan({ type: 'x/core/artifact.registered', limit: 10 })
-    if (revoked) expect(registered).toEqual([])
-    else expect(registered).toMatchObject([{ data: { artifact: ref, source: 'host-computer-use' } }])
-  } finally {
-    await f.close()
-  }
-})
+      })
+      // Preserve the mounted tool's attestation and disclosure policy while substituting the hardware.
+      const tools = s.currentTools()
+      const mounted = tools.resolve(tool.name)!
+      expect(mounted.executionDomain).toBe('host-computer-use')
+      const replacement = new ToolRegistry()
+      replacement.add(tool, {
+        ...mounted.source,
+        packageIdentity: mounted.packageIdentity!,
+        packageVersion: mounted.packageVersion!,
+        executionDomain: mounted.executionDomain,
+      })
+      const swap = tools.prepareOwnerReplacement(mounted.source.source, replacement)
+      swap.commit()
+      swap.finalize()
+      const send = s.d.dispatchContextTool!
+      expect(send).toBeTypeOf('function')
+      if (stage === 'before builtin') {
+        const execute = s.executeTool.bind(s)
+        vi.spyOn(s, 'executeTool').mockImplementation((name, args, context, started, builtin, dispatch) => {
+          let checks = 0
+          return execute(name, args, context, started, builtin, {
+            ...dispatch,
+            authorize: async () => {
+              const check = await dispatch.authorize!()
+              return () => {
+                check()
+                if (++checks === 3) throw Error('workspace revoked before builtin')
+              }
+            },
+          })
+        })
+      }
+      if (stage === 'host entry')
+        s.d.dispatchContextTool = (input, authorize) =>
+          send(input, async () => {
+            const verify = await authorize()
+            return () => {
+              verify()
+              throw Error('workspace authority revoked')
+            }
+          })
+      f.selectTool('computer_use', { action: 'capture', mode: 'vision' })
+      await s.enqueue('next-turn', {
+        content: [{ type: 'text', text: 'Capture the screen.' }],
+        actor: s.d.actor,
+      })
+      const outcome = await s.run({ until: 'turn-end', signal: new AbortController().signal })
+      const receipts = await s.scan({ type: 'tool/result', limit: 10 })
+      expect(outcome.reason).toBe('completed')
+      const receipt = receipts.at(-1)!
+      expect(receipt.data).toMatchObject({ isError: revoked })
+      expect(driver).toHaveBeenCalledTimes(revoked ? 0 : 1)
+      if (!revoked) expect(receipt.data).toMatchObject({ artifactRefs: [ref] })
+      expect(await s.scan({ type: 'x/core/tool-dispatch', limit: 10 })).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            data: expect.objectContaining({ phase: revoked ? 'not_sent' : 'responded' }),
+          }),
+        ]),
+      )
+      const registered = await s.scan({ type: 'x/core/artifact.registered', limit: 10 })
+      if (revoked) expect(registered).toEqual([])
+      else expect(registered).toMatchObject([{ data: { artifact: ref, source: 'host-computer-use' } }])
+    } finally {
+      await f.close()
+    }
+  },
+)
 
 type Fixture = ReturnType<typeof fixture>
 

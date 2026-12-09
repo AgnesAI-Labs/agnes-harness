@@ -281,7 +281,14 @@ async function reserveTreeBudgetPermit(
   const effectId = identity?.effectId ?? s.d.ids.effectId()
   const boundRequestHash = identity?.requestHash ?? requestHash
   const writerGeneration = (await storage.writerGeneration?.(rootTaskId)) ?? 1
+  const reservationOwner = {
+    sessionKey: s.key,
+    lane: s.lane,
+    writerEpoch: s.contextWriter.writerEpoch,
+    ...(s.d.log.contextIdentity ? { incarnation: s.d.log.contextIdentity.incarnation } : {}),
+  }
   const request = {
+    owner: reservationOwner,
     rootTaskId,
     scopeIds,
     qMicro: chargeToMicrocredits(hold),
@@ -300,8 +307,8 @@ async function reserveTreeBudgetPermit(
           requestHash: boundRequestHash,
           writerGeneration,
           qMicro: request.qMicro.toString(),
-          writerEpoch: s.contextWriter.writerEpoch,
-          ...(s.d.log.contextIdentity ? { incarnation: s.d.log.contextIdentity.incarnation } : {}),
+          ...reservationOwner,
+          scopeIds,
         },
         { ignorable: true },
       ),

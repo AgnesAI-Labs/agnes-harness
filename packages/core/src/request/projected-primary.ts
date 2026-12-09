@@ -14,7 +14,7 @@ import type { SessionImpl, TurnMemory } from '../step/session.js'
 import type { ContextHistory } from './context-history.js'
 import { preparedHistory } from './context-send.js'
 import type { DeriveOutput } from './derive.js'
-import { checkRequestBytes, inputBound } from './model-limits.js'
+import { checkRequestBytes, fundedOutputLimit, inputBound } from './model-limits.js'
 
 const expected = new WeakMap<TurnMemory, { step: number; trigger: number }>()
 
@@ -89,7 +89,7 @@ export async function verifyProjectedPrimary(
   const route = calibrationRouteFingerprint(s, wire)
   const generation = s.d.surface.replaceGeneration
   const record = resolvedModelRecord(s.d.provider, wire)
-  const output = wire.sampling?.maxTokens ?? record?.maxTokens
+  const output = fundedOutputLimit(s.d.provider, wire, record?.maxTokens)
   if (
     !record ||
     !Number.isSafeInteger(record.contextWindow) ||

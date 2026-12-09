@@ -214,7 +214,13 @@ it.each(apis)('%s reports final real HTTP bodies on defaults, errors and recover
       expect(response[0]?.headerNames).toEqual(expect.arrayContaining(['set-cookie', 'x-litellm-call-id']))
       expect(body.toString()).toContain(system)
       expect(body.toString()).toContain('hello é')
-      return { events, body: JSON.parse(body.toString()) as Record<string, unknown> }
+      const payload = JSON.parse(body.toString())
+      const limit =
+        api === 'pi-messages'
+          ? payload.options.maxTokens
+          : (payload.max_output_tokens ?? payload.max_tokens ?? payload.max_completion_tokens)
+      expect(provider.localBounds?.(request)?.outputTokens).toBe(limit ?? null)
+      return { events, body: payload as Record<string, unknown> }
     }
     const first = await execute()
     expect(first.events.at(-1)).toMatchObject({ type: 'done', reason: 'stop' })

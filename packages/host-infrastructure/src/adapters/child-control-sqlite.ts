@@ -60,6 +60,7 @@ import {
   saveSqliteUnboundedFloor,
   sqliteChildEventPort,
 } from './child-control-sqlite-events.js'
+import { sqliteReservationDispatch } from './sqlite-reservation-dispatch.js'
 
 type Db = Pick<DatabaseSync, 'prepare' | 'exec'>
 
@@ -100,6 +101,7 @@ export function sqliteChildControl(
   clock: () => number,
   context: import('./sqlite-context.js').SqliteContext,
 ): ChildControlStore {
+  const dispatch = sqliteReservationDispatch(db)
   const q = {
     task: db.prepare(`${TASK_SELECT} WHERE t.child_key = ?`),
     byCreation: db.prepare(`${TASK_SELECT} WHERE t.creation_id = ?`),
@@ -227,7 +229,9 @@ export function sqliteChildControl(
   }
   const reservationOf = (row: Record<string, unknown> | undefined): ReservationRecord | null => {
     if (!row) return null
+    const owner = dispatch.owner(String(row.permit_id))
     return {
+      ...(owner ? { owner } : {}),
       permitId: String(row.permit_id),
       rootTaskId: String(row.root_task_id),
       scopeIds: JSON.parse(String(row.scope_ids)) as string[],
@@ -565,6 +569,9 @@ export function sqliteChildControl(
             prior.scopeIds.length === req.scopeIds.length &&
             prior.scopeIds.every((scopeId, index) => scopeId === req.scopeIds[index])
           if (
+            prior.owner?.sessionKey !== req.owner?.sessionKey ||
+            prior.owner?.lane !== req.owner?.lane ||
+            prior.owner?.incarnation !== req.owner?.incarnation ||
             prior.requestHash !== req.requestHash ||
             prior.qMicro !== req.qMicro ||
             prior.writerGeneration !== req.writerGeneration ||
@@ -599,8 +606,12 @@ export function sqliteChildControl(
           req.writerGeneration,
           'held',
         )
+        if (req.owner) dispatch.bind(permitId, req.owner)
         return { ok: true, permitId, status: 'held', existing: false }
       })
+    },
+    claimReservationSend(permitId, generation) {
+      return dispatch.claim(permitId, generation)
     },
     async takeoverReservation(permitId, expectedWriterGeneration) {
       return tx(() => {

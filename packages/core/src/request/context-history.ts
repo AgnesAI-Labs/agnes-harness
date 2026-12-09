@@ -52,6 +52,7 @@ export interface ContextPorts {
   dispatchContextTool?: (
     input: HostToolDispatchInput,
     authorize: () => Promise<() => void>,
+    preInvokeDenied?: () => boolean,
   ) => Promise<unknown>
   contextArtifactApproval?: ContextArtifactPort
   contextRecall?: boolean

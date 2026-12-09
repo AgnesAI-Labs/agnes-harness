@@ -1,5 +1,4 @@
 import { chargeToMicrocredits } from '@agnes/core-child-control/child/credits'
-import { hasDurableReservations } from '@agnes/core-child-control/child/store'
 import type { CompactionTicket, MissReason } from '@agnes/core-common/context-pipeline'
 import { isDiscardReason, parseTicketId, ticketId } from '@agnes/core-common/context-pipeline'
 import type { EventInput } from '@agnes/core-common/types'
@@ -14,6 +13,7 @@ import type { TicketDisposition } from './background-compaction-policy.js'
 import { namespacedInvocationId } from './scoped-side-call.js'
 import { releaseUnsentSideReservation } from './side-reservation.js'
 import { accounted, costRows, type PaidRow, receiptCost } from './summary-receipt-reconcile.js'
+import { boundTreeReceipt, receiptTree, releasedUnsent } from './summary-tree-receipt.js'
 
 export async function claimedCompaction(s: SessionImpl, trigger: number, fromSeq = trigger) {
   for await (const rows of scanPages((q) => s.scan(q), {
@@ -444,8 +444,11 @@ async function recoverAtCut(s: SessionImpl, rows: Event[], cut: number, groups: 
       bill.charged !== null &&
       Math.abs(bill.charged - credits) <= 1e-12
     const tree = receiptTree(attempts)
-    if (complete && tree)
-      complete = (await boundTreeReceipt(s, segment.effectId, tree)).permit.status === 'settled'
+    if (complete && tree) {
+      const { permit } = await boundTreeReceipt(s, segment.effectId, tree, intentSeq)
+      complete =
+        permit.status === 'settled' || releasedUnsent(permit.status, bill.microCredits, group, attempts)
+    }
     if (!complete || version !== group.length) {
       const raw = saved.map((data) => s.ev(USAGE, JSON.parse(data), { ignorable: true }))
       credits = (await reconcileCompactionReceipt(s, ticket, segment, reason, raw, undefined, false, group))
@@ -510,31 +513,6 @@ function supplementalUsage(rows: Event[], attempts: Event[], raw: readonly Event
     if (add) supplemental.push({ ...add, sourceEventSeqs: [attempt.seq] })
   }
   return supplemental
-}
-
-type ReceiptTree = {
-  effectId?: string
-  permitId: string
-  writerGeneration: number
-  requestHash: string
-  rootTaskId: string
-}
-
-function receiptTree(attempts: Event[]) {
-  return (attempts[0]?.data as { tree?: ReceiptTree } | undefined)?.tree
-}
-
-async function boundTreeReceipt(s: SessionImpl, effectId: string, tree: ReceiptTree) {
-  const store = s.d.log.storage
-  if (!hasDurableReservations(store)) throw new CoreError('E_BUDGET', 'summary tree owner unavailable')
-  const permit = await store.peekReservation(tree.permitId)
-  if (
-    permit?.rootTaskId !== tree.rootTaskId ||
-    permit.effectId !== (tree.effectId ?? effectId) ||
-    permit.requestHash !== tree.requestHash
-  )
-    throw new CoreError('E_RELATION', 'unbound summary tree receipt')
-  return { store, permit }
 }
 
 /** May run after the source turn ended. The raw terminal can arrive after logical revocation.
@@ -692,7 +670,8 @@ export async function reconcileCompactionReceipt(
       if (!usageOnly && originSeq && microCredits !== null) {
         const tree = receiptTree(attempts)
         if (tree) {
-          const { store } = await boundTreeReceipt(s, seg.effectId, tree)
+          const { store, permit } = await boundTreeReceipt(s, seg.effectId, tree, effect.seq)
+          if (releasedUnsent(permit.status, microCredits, rows, attempts)) return { credits }
           await store.settleOrigin({
             permitId: tree.permitId,
             writerGeneration: tree.writerGeneration,

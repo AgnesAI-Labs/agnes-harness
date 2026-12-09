@@ -20,6 +20,7 @@ import { speculativeSpend } from '../loop/late-receipt.js'
 import type { ContextHistory } from '../request/context-history.js'
 import { freezeContextHistory } from '../request/context-history.js'
 import { bindWire } from '../request/context-send.js'
+import { fundedOutputLimit } from '../request/model-limits.js'
 import { sideCallInputBound } from '../request/side-call-bounds.js'
 import type { SessionImpl } from '../step/session.js'
 import { reservePaidAttempt, SummaryEvidence } from './context-paid-attempt.js'
@@ -320,7 +321,7 @@ export async function executeSideCall(
     const wire = plan.request
     const physical = prepared.estimate.contextWindow
     const window = Math.min(physical ?? Infinity, s.preset.model.contextWindow?.compaction ?? Infinity)
-    const reserve = wire.sampling?.maxTokens
+    const reserve = fundedOutputLimit(s.d.provider, wire)
     if (
       !Number.isSafeInteger(physical) ||
       !Number.isSafeInteger(window) ||
@@ -374,7 +375,7 @@ export async function executeSideCall(
           independent && !independent.compaction
             ? {
                 ...(plan.request.sampling?.maxTokens
-                  ? { maxOutputTokens: plan.request.sampling.maxTokens }
+                  ? { maxOutputTokens: fundedOutputLimit(s.d.provider, plan.request) }
                   : {}),
                 rootTaskId: `${s.key}:${s.lane}:${independent.source.startSeq}`,
                 ...(independent.source.treeBudgetCap === null
@@ -383,13 +384,16 @@ export async function executeSideCall(
               }
             : {
                 ...(plan.request.sampling?.maxTokens
-                  ? { maxOutputTokens: plan.request.sampling.maxTokens }
+                  ? { maxOutputTokens: fundedOutputLimit(s.d.provider, plan.request) }
                   : {}),
                 ...(independent?.source.inheritedPath
                   ? { inheritedPath: independent.source.inheritedPath }
                   : {}),
                 ...(independent?.compaction
-                  ? { maxOutputTokens: plan.request.sampling!.maxTokens!, backgroundSummary: true }
+                  ? {
+                      maxOutputTokens: fundedOutputLimit(s.d.provider, plan.request),
+                      backgroundSummary: true,
+                    }
                   : {}),
               },
         )
@@ -491,6 +495,7 @@ function paidTransport(
           attempt,
           combined,
           hold && {
+            effectId: hold.effectId,
             permitId: hold.permitId,
             writerGeneration: hold.writerGeneration,
             requestHash: hold.requestHash,

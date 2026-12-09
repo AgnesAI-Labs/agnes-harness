@@ -315,6 +315,7 @@ describe('sqlite child control', () => {
       rootTaskId: 'root',
       scopeIds: ['root:root'],
       qMicro: 2_000_000n,
+      owner: { sessionKey: 'parent', lane: 'main', writerEpoch: 'epoch' },
       effectId: 'effect-idempotent',
       requestHash: 'a'.repeat(64),
       writerGeneration: 1,
@@ -324,10 +325,12 @@ describe('sqlite child control', () => {
     expect(concurrent).toMatchObject({ ok: true, existing: true, status: 'held' })
     if (!first.ok || !concurrent.ok) return
     expect(concurrent.permitId).toBe(first.permitId)
+    expect(s.claimReservationSend!(first.permitId, 1)).toBe(true)
     expect((await s.projectTree('root'))?.heldMicro).toBe(2_000_000n)
 
     await s.close()
     s = createSqliteStorage({ file: join(dir, 'sessions.db'), tablesDir: join(dir, 'tables') })
+    expect(s.claimReservationSend!(concurrent.permitId, 1)).toBe(false)
     await expect(s.reserve(request)).resolves.toMatchObject({
       ok: true,
       existing: true,

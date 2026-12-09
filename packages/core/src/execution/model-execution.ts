@@ -281,7 +281,7 @@ export class ModelExecution {
               beforePhysicalSend: primaryPriceGate(
                 s,
                 input.wire,
-                permit.quote,
+                permit,
                 input.transport?.beforePhysicalSend,
                 () => {
                   this.reservationRefused = true

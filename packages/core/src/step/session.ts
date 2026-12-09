@@ -1750,6 +1750,7 @@ export class SessionImpl {
     lifecycle.assertActive()
     this.loopScope.assertAlive()
     const authorize = dispatch.authorize
+    let preInvokeDenied = false
     let hostPort = this.d.hostToolDispatch
     if (authorize) {
       try {
@@ -1765,7 +1766,7 @@ export class SessionImpl {
         const send = this.d.dispatchContextTool
         if (!send)
           throw new CoreError('E_ENVELOPE', 'Host tool dispatch requires a physical authorization gate')
-        hostPort = { ...hostPort, dispatch: (input) => send(input, authorize) }
+        hostPort = { ...hostPort, dispatch: (input) => send(input, authorize, () => preInvokeDenied) }
       }
     }
     const binding = { ...started, owner: this.executePermitOwner, attempt: dispatch.attempt }
@@ -1781,7 +1782,14 @@ export class SessionImpl {
       concurrencySafe: this.turn?.snapshot.byName.get(name)?.meta.isConcurrencySafe === true,
       ...(hostPort ? { hostPort } : {}),
       invoke: async () => {
-        if (authorize) (await authorize())()
+        if (authorize) {
+          try {
+            ;(await authorize())()
+          } catch (error) {
+            preInvokeDenied = true
+            throw error
+          }
+        }
         lifecycle.assertActive()
         if (!this.d.segments?.ToolExecution) return builtin()
         return runCoreReplacement(

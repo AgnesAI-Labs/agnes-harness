@@ -2,7 +2,8 @@ import { CoreError } from '@agnes/core-common/types'
 import type { ModelRecord, Provider, RequestBody } from '@agnes/protocol'
 
 export function primaryOutputLimit(configured: number | undefined, record: ModelRecord | undefined) {
-  return configured === undefined ? undefined : Math.min(configured, record?.maxTokens ?? configured)
+  // Structured projections and their eventual requests must carry the same explicit window reserve.
+  return configured === undefined ? record?.maxTokens : Math.min(configured, record?.maxTokens ?? configured)
 }
 
 function fitsRequestBytes(provider: Provider, wire: RequestBody, record: ModelRecord | undefined) {
@@ -17,6 +18,19 @@ export function checkRequestBytes(provider: Provider, wire: RequestBody, record:
     throw new CoreError('E_BUDGET', 'route request byte bound unavailable or too large')
 }
 
+export function fundedOutputLimit(provider: Provider, wire: RequestBody, fallback = Infinity) {
+  const requested = wire.sampling?.maxTokens ?? fallback
+  const bounds = provider.localBounds?.(wire)
+  const funded = Math.max(requested, bounds?.minimumOutputTokens ?? 1)
+  const effective = bounds?.outputTokens
+  if (
+    effective === null ||
+    (effective !== undefined && (!Number.isSafeInteger(effective) || effective < 1 || effective > funded))
+  )
+    return Infinity
+  return funded
+}
+
 export function fitsPrimaryBounds(
   provider: Provider,
   wire: RequestBody,
@@ -24,11 +38,12 @@ export function fitsPrimaryBounds(
   input: number,
   window: number,
 ) {
+  const output = fundedOutputLimit(provider, wire, record?.maxTokens)
   if (
     !Number.isSafeInteger(window) ||
     (record && !Number.isSafeInteger(record.contextWindow)) ||
-    input + (wire.sampling?.maxTokens ?? record?.maxTokens ?? Infinity) >
-      Math.min(window, record?.contextWindow ?? Infinity)
+    (record && output > record.maxTokens) ||
+    input + output > Math.min(window, record?.contextWindow ?? Infinity)
   )
     return false
   return fitsRequestBytes(provider, wire, record)

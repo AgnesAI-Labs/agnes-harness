@@ -260,7 +260,7 @@ export function sideCallRequests(
           : requested
       const subject = { system, messages, payload, sampling }
       const subjectHash = digest(subject)
-      const requestHash = digest({ label, target, ...subject, output, deadlineMs })
+      const requestHash = digest({ label, target, ...subject, sampling: requested, output, deadlineMs })
       const derivedHash = digest({ purpose: 'side-call', label, target, subjectHash, deadlineMs, output })
       const request: RequestBody = deepFreeze({
         kind: 'inference',
