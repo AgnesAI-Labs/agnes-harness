@@ -21,6 +21,9 @@ type Manifest = {
   corpusDocs: number
   queryIdsFile: string
   queryIdsFileSha256: string
+  /** The weekly 100-query set; its first 50 ids are `queryIdsFile`. */
+  queryIds100File: string
+  queryIds100FileSha256: string
 }
 type Doc = { id: string; title: string; text: string }
 type Query = { id: string; text: string }
@@ -36,9 +39,49 @@ export type ArmRun = {
   samples?: number
   unstable?: string[]
   rankings: Record<string, string[]>
+  /** Ranking depth kept per query when it is not the default 20 (Recall@100 needs 100). */
+  depth?: number
+  /** Size of the text the product path hands the model for one query (see `returnedSize`). */
+  returned?: Returned
+  /** Incremental update after the build: changed documents and the time to make them searchable. */
+  update?: { docs: number; totalMs: number; perDocMs: number; how: string }
   perQuery?: Record<string, unknown>
   extra?: Record<string, unknown>
 }
+
+export type Returned = {
+  /** Results per query, the product tool's default where there is one. */
+  k: number
+  unit: string
+  queries: number
+  charsMean: number
+  charsP95: number
+  charsMax: number
+  /** Estimated tokens: characters / 4 (the corpus is English prose). */
+  tokensEstMean: number
+}
+
+/** Characters returned per query for `k` results; tokens estimated as characters / 4. */
+export function returnedSize(k: number, unit: string, perQuery: readonly number[]): Returned {
+  const mean = perQuery.length ? perQuery.reduce((a, b) => a + b, 0) / perQuery.length : 0
+  return {
+    k,
+    unit,
+    queries: perQuery.length,
+    charsMean: round(mean, 1),
+    charsP95: percentile(perQuery, 0.95),
+    charsMax: perQuery.length ? Math.max(...perQuery) : 0,
+    tokensEstMean: Math.round(mean / 4),
+  }
+}
+
+/** The documents the update step changes: the first ten by number, each with one sentence appended. */
+export const UPDATED = ' This abstract was updated.'
+export const updatedIds = (corpus: readonly Doc[]) =>
+  corpus
+    .map((d) => d.id)
+    .sort((a, b) => Number(a) - Number(b))
+    .slice(0, 10)
 
 export const manifest = (): Manifest =>
   JSON.parse(readFileSync(join(TOOL_ROOT, 'manifests', 'scifact.json'), 'utf8')) as Manifest
@@ -73,6 +116,8 @@ export type Loaded =
       queries: Query[]
       /** Every query of the test split (qrels/test.tsv), in id order: the memory path runs all of them. */
       testQueries: Query[]
+      /** The weekly 100-query set (first 100 test queries by number). */
+      queries100: Query[]
       qrels: Buffer
       hashes: Record<string, string>
     }
@@ -94,6 +139,13 @@ export function loadSciFact(dir: string): Loaded {
   if (hashes[m.queryIdsFile] !== m.queryIdsFileSha256)
     return { status: 'env_failure', reason: 'ENV_SHA256_MISMATCH: query id list' }
   const ids = JSON.parse(idsBytes.toString('utf8')) as string[]
+  const ids100Bytes = readFileSync(join(TOOL_ROOT, m.queryIds100File))
+  hashes[m.queryIds100File] = sha256(ids100Bytes)
+  if (hashes[m.queryIds100File] !== m.queryIds100FileSha256)
+    return { status: 'env_failure', reason: 'ENV_SHA256_MISMATCH: 100-query id list' }
+  const ids100 = JSON.parse(ids100Bytes.toString('utf8')) as string[]
+  if (ids100.slice(0, ids.length).join() !== ids.join())
+    return { status: 'env_failure', reason: 'ENV_QUERY_LIST: the 100-query list must start with the 50' }
   const corpus = jsonl<{ _id: string; title?: string; text?: string }>(
     bytes['corpus.jsonl'] ?? Buffer.alloc(0),
   ).map((d) => ({
@@ -108,7 +160,7 @@ export function loadSciFact(dir: string): Loaded {
       q.text,
     ]),
   )
-  const missing = ids.filter((id) => !text.has(id))
+  const missing = ids100.filter((id) => !text.has(id))
   if (missing.length) return { status: 'env_failure', reason: `ENV_QUERY_MISSING: ${missing.join(',')}` }
   const qrels = bytes['qrels/test.tsv'] ?? Buffer.alloc(0)
   const testIds = [
@@ -128,6 +180,7 @@ export function loadSciFact(dir: string): Loaded {
     corpus,
     queries: ids.map((id) => ({ id, text: text.get(id) ?? '' })),
     testQueries: testIds.map((id) => ({ id, text: text.get(id) ?? '' })),
+    queries100: ids100.map((id) => ({ id, text: text.get(id) ?? '' })),
     qrels,
     hashes,
   }
@@ -172,6 +225,8 @@ export function timed(
 }
 
 const TOP = 20
+/** Ranking depth of the 100-query arms, for Recall@100. */
+export const DEEP = 100
 
 /** Arm R: the #20/#21 report's A2 — bare FTS5 unicode61, OR query, top 20 (run-scifact.ts on the jev-eval branch). */
 function toFtsOrQuery(raw: string): string {
@@ -186,7 +241,7 @@ function toFtsOrQuery(raw: string): string {
   return tokens.map((t) => `"${t.replaceAll('"', '')}"`).join(' OR ')
 }
 
-export function armR(corpus: readonly Doc[], queries: readonly Query[]): ArmRun {
+export function armR(corpus: readonly Doc[], queries: readonly Query[], top = TOP): ArmRun {
   const tmp = freshDir('r')
   const path = join(tmp.dir, 'scifact-fts.db')
   const db = new DatabaseSync(path)
@@ -206,17 +261,18 @@ export function armR(corpus: readonly Doc[], queries: readonly Query[]): ArmRun 
     db.exec('COMMIT')
     const buildMs = round(performance.now() - t0, 1)
     const stmt = db.prepare(`SELECT d.doc_id FROM docs_fts JOIN docs d ON d.rowid = docs_fts.rowid
-      WHERE docs_fts MATCH ? ORDER BY bm25(docs_fts) ASC LIMIT ${TOP}`)
+      WHERE docs_fts MATCH ? ORDER BY bm25(docs_fts) ASC LIMIT ${top}`)
     const result = timed(queries, (q) => {
       const match = toFtsOrQuery(q.text)
       return match ? (stmt.all(match) as { doc_id: string }[]).map((r) => r.doc_id) : []
     })
     return {
       status: 'ok',
-      note: 'bare SQLite FTS5 unicode61 on (title, body), OR of up to 16 tokens, bm25, top 20 — #20/#21 arm A2',
+      note: `bare SQLite FTS5 unicode61 on (title, body), OR of up to 16 tokens, bm25, top ${top} — #20/#21 arm A2`,
       buildMs,
       diskBytes: statSync(path).size,
       ...result,
+      ...(top === TOP ? {} : { depth: top }),
     }
   } finally {
     db.close()
@@ -246,6 +302,7 @@ export function armA(
   variant: 'default' | 'noalias' | 'noporter' = 'default',
   /** Receives every `search()` hit of every query (all fields, not only the top 20 docs). */
   full?: (rows: { query: string; hits: unknown[] }[]) => void,
+  top = TOP,
 ): ArmRun {
   const noAliases = variant === 'noalias'
   const tmp = freshDir(`a-${variant}`)
@@ -286,7 +343,7 @@ export function armA(
     const result = timed(queries, (q) =>
       lexical
         .search(db, q.text, { aliases, aggregate: true })
-        .slice(0, TOP)
+        .slice(0, top)
         .map((hit) => hit.doc),
     )
     full?.(
@@ -296,17 +353,57 @@ export function armA(
       queries.map((q) => [q.id, { aliases: noAliases ? [] : aliasTriggers(q.text) }]),
     )
     db.exec('PRAGMA wal_checkpoint(TRUNCATE)')
+    const diskBytes = statSync(path).size
+    // The plain 50-query arm also records the returned text and an incremental update, after every
+    // ranking and the size above are taken, so neither changes.
+    const measured = variant === 'default' && top === TOP
+    const returned = measured
+      ? returnedSize(
+          10,
+          'chunk text of the top 10 documents (kernel search(), aggregate); no product tool calls the kernel directly',
+          queries.map((q) =>
+            lexical
+              .search(db, q.text, { aliases, aggregate: true })
+              .slice(0, 10)
+              .reduce((n, hit) => n + hit.text.length, 0),
+          ),
+        )
+      : undefined
+    let update: ArmRun['update']
+    if (measured) {
+      const byId = new Map(corpus.map((d) => [d.id, d]))
+      const ids = updatedIds(corpus)
+      const t1 = performance.now()
+      for (const id of ids) {
+        const d = byId.get(id) as Doc
+        lexical.upsertDoc(db, {
+          doc: d.id,
+          title: d.title,
+          fingerprint: 'updated',
+          chunks: [{ text: d.text + UPDATED, lineStart: 1, lineEnd: 1 }],
+        })
+      }
+      const totalMs = round(performance.now() - t1, 1)
+      update = {
+        docs: ids.length,
+        totalMs,
+        perDocMs: round(totalMs / ids.length, 2),
+        how: 'upsertDoc per changed document',
+      }
+    }
     return {
       status: 'ok',
       note: {
-        default:
-          'lexical-search kernel (develop search()), one chunk per doc, title column, aggregate, default aliases, top 20',
+        default: `lexical-search kernel (develop search()), one chunk per doc, title column, aggregate, default aliases, top ${top}`,
         noalias: 'as A with an empty alias map (G9 diagnostic)',
         noporter: 'as A with fts_en re-indexed by unicode61 without porter (G7 diagnostic)',
       }[variant],
       buildMs,
-      diskBytes: statSync(path).size,
+      diskBytes,
       ...result,
+      ...(top === TOP ? {} : { depth: top }),
+      ...(returned ? { returned } : {}),
+      ...(update ? { update } : {}),
       perQuery,
     }
   } finally {
@@ -322,7 +419,12 @@ export function armA(
  * (128 files, 1 MiB total at most: store.ts:57, content.ts:54), so files are handed to SearchIndex
  * directly. Chunk hits are folded to documents in rank order, top 20.
  */
-export function armAMem(corpus: readonly Doc[], queries: readonly Query[]): ArmRun {
+export function armAMem(
+  corpus: readonly Doc[],
+  queries: readonly Query[],
+  top = TOP,
+  measure = false,
+): ArmRun {
   const tmp = freshDir('a-mem')
   try {
     const protectedRoot = join(tmp.dir, 'memory')
@@ -346,16 +448,49 @@ export function armAMem(corpus: readonly Doc[], queries: readonly Query[]): ArmR
           if (seen.has(id)) continue
           seen.add(id)
           out.push(id)
-          if (out.length === TOP) break
+          if (out.length === top) break
         }
         return out
       })
+      const diskBytes = statSync(meta.pathOf('index.sqlite')).size
+      let returned: Returned | undefined
+      let update: ArmRun['update']
+      if (measure) {
+        // memory_recall's defaults: 8 hits, 6,144 bytes, cut by the product's fitHits (memory-file recall.ts).
+        returned = returnedSize(
+          8,
+          'chunk text of memory_recall hits at its defaults (8 hits, 6,144 bytes, fitHits)',
+          queries.map((q) =>
+            lexical
+              .fitHits(index.queryIndex(q.text), 8, 6144)
+              .hits.reduce((n, hit) => n + hit.text.length, 0),
+          ),
+        )
+        const changed = new Set(updatedIds(corpus))
+        const files2: MemoryFile[] = corpus.map((d) =>
+          file(`${d.id}.md`, `# ${d.title}\n\n${d.text}${changed.has(d.id) ? UPDATED : ''}\n`),
+        )
+        const views2 = new Map(files2.map((f) => [f.path, buildIndexView(f, [])]))
+        const docs2 = readDocuments(files2, views2, FILE_MEMORY_DEFAULTS)
+        const t1 = performance.now()
+        index.committed(docs2)
+        const totalMs = round(performance.now() - t1, 1)
+        update = {
+          docs: changed.size,
+          totalMs,
+          perDocMs: round(totalMs / changed.size, 2),
+          how: 'SearchIndex.committed (compares every file fingerprint, re-indexes the changed ones)',
+        }
+      }
       return {
         status: 'ok',
-        note: 'memory-file SearchIndex path (paragraph chunks <=600 chars, title column = file path), docs folded from chunk hits, top 20',
+        note: `memory-file SearchIndex path (paragraph chunks <=600 chars, title column = file path), docs folded from chunk hits, top ${top}`,
         buildMs,
-        diskBytes: statSync(meta.pathOf('index.sqlite')).size,
+        diskBytes,
         ...result,
+        ...(top === TOP ? {} : { depth: top }),
+        ...(returned ? { returned } : {}),
+        ...(update ? { update } : {}),
         extra: { indexedFiles: docs.length, skippedFiles: files.length - docs.length, chunks },
       }
     } finally {
@@ -400,7 +535,14 @@ function singleCharProbe(run: (query: string) => { items: unknown[] }) {
  * session of one workspace; the caller is another session there. unicode61 without porter plus the
  * hand-written English variants (recall.ts:21-62). Event text is capped at 4,000 chars (text.ts:4).
  */
-export function armAHist(corpus: readonly Doc[], queries: readonly Query[]): ArmRun {
+export function armAHist(
+  corpus: readonly Doc[],
+  queries: readonly Query[],
+  top = TOP,
+  measure = false,
+): ArmRun {
+  // The history page holds at most 50 items (HISTORY_PAGE_MAX), so a deeper ranking stops at 50.
+  const limit = Math.min(top, 50)
   const tmp = freshDir('a-hist')
   const workspace = '/eval/scifact'
   try {
@@ -424,10 +566,12 @@ export function armAHist(corpus: readonly Doc[], queries: readonly Query[]): Arm
         recaller.sync()
       const buildMs = round(performance.now() - t0, 1)
       const errors: Record<string, string> = {}
-      const singleChar = singleCharProbe((q) => recaller.recall({ session: 'asker', workspace }, q, TOP))
+      const singleChar = measure
+        ? singleCharProbe((q) => recaller.recall({ session: 'asker', workspace }, q, TOP))
+        : undefined
       const result = timed(queries, (q) => {
         try {
-          const page = recaller.recall({ session: 'asker', workspace }, q.text, TOP)
+          const page = recaller.recall({ session: 'asker', workspace }, q.text, limit)
           const ids = page.items.map((item) => sessions.get(item.sessionId) ?? '').filter(Boolean)
           return [...new Set(ids)]
         } catch (error) {
@@ -435,13 +579,52 @@ export function armAHist(corpus: readonly Doc[], queries: readonly Query[]): Arm
           return []
         }
       })
+      const diskBytes = statSync(recaller.indexPath).size
+      let returned: Returned | undefined
+      let update: ArmRun['update']
+      if (measure) {
+        returned = returnedSize(
+          8,
+          'snippets of session_recall items at its default limit (8)',
+          queries.map((q) =>
+            recaller
+              .recall({ session: 'asker', workspace }, q.text, 8)
+              .items.reduce((n, item) => n + item.snippet.length, 0),
+          ),
+        )
+        // Ten changed documents arrive as new messages in their sessions; the next recall syncs them in.
+        const byId = new Map(corpus.map((d) => [d.id, d]))
+        const ids = updatedIds(corpus)
+        const more = openLedger(tmp.dir)
+        more.bulk(() => {
+          for (const id of ids) {
+            const d = byId.get(id) as Doc
+            more.say(`doc-${id}`, `${d.title}\n${d.text}${UPDATED}`)
+          }
+        })
+        more.close()
+        const t1 = performance.now()
+        recaller.sync()
+        for (let i = 0; i < 200 && recaller.recall({ session: 'asker', workspace }, 'warm').partial; i++)
+          recaller.sync()
+        const totalMs = round(performance.now() - t1, 1)
+        update = {
+          docs: ids.length,
+          totalMs,
+          perDocMs: round(totalMs / ids.length, 2),
+          how: 'one new message per changed document, then the sync session_recall runs before a query',
+        }
+      }
       return {
         status: 'ok',
-        note: 'history-index recall path (session_recall): unicode61 + hand-written English variants, top 20',
+        note: `history-index recall path (session_recall): unicode61 + hand-written English variants, top ${limit}`,
         buildMs,
-        diskBytes: statSync(recaller.indexPath).size,
+        diskBytes,
         ...result,
-        extra: { queryErrors: errors, singleChar },
+        ...(top === TOP ? {} : { depth: limit }),
+        ...(returned ? { returned } : {}),
+        ...(update ? { update } : {}),
+        extra: { queryErrors: errors, ...(singleChar ? { singleChar } : {}) },
       }
     } finally {
       recaller.close()

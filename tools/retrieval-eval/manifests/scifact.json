@@ -20,5 +20,8 @@
   "corpusDocs": 5183,
   "queryIdsFile": "manifests/scifact-50-query-ids.json",
   "queryIdsFileSha256": "30579323a67db2fb714b29837c9b7cae5932413628d424aea77208fafafffc93",
+  "queryIds100File": "manifests/scifact-100-query-ids.json",
+  "queryIds100FileSha256": "25d7a1c7caed774dc55bc83c5e21c8979b61d4878ea4c34caf23a8826a482cc8",
+  "queryIds100Rule": "weekly set (03 sheet #23 C451/C455: daily 50, weekly 100). No fixed 100-id list exists from item #12 (its frozen-20-21-v1 manifest has 50 only), so this is our own pick by the same rule as the 50: the first 100 test queries by numeric id; the first 50 are the 50-id list.",
   "referenceR": { "ndcg10": 0.7972, "tolerance": 0.0005 }
 }

@@ -61,6 +61,9 @@ type Scored = {
       status: string
       ndcg10?: number
       recall10?: number
+      recall100?: number
+      mrr10?: number
+      depth?: number
       perQuery?: Record<string, { ndcg10: number; recall10: number }>
     }
   >
@@ -71,15 +74,25 @@ type Rankings = {
     {
       status: string
       rankings: Record<string, string[]>
+      p50LatencyMs?: number
       p95LatencyMs?: number
       buildMs?: number
       diskBytes?: number
+      returned?: { k: number; charsMean: number; charsP95: number; tokensEstMean: number }
+      update?: { docs: number; totalMs: number; perDocMs: number }
       unstable?: string[]
       extra?: { singleChar?: Record<string, { p95LatencyMs: number }> }
     }
   >
 }
-type ZhRow = { id: string; set: string; source: string; boundary?: boolean; rank: number | null }
+type ZhRow = {
+  id: string
+  set: string
+  source: string
+  boundary?: boolean
+  rank: number | null
+  top10?: unknown[]
+}
 export type Run = {
   dir: string
   rankings?: Rankings
@@ -547,6 +560,54 @@ export function judge(a: Run, b: Run, baseline?: Run): Row[] {
       'hard',
       crashed.length === 0 && unstable.length === 0,
       `crashed: ${crashed.join(', ') || 'none'}; unstable arms: ${unstable.join(', ') || 'none'}`,
+    ),
+  )
+  rows.push(...weekly(a, b))
+  return rows
+}
+
+/** Report rows with no pass mark: the weekly 100-query set, returned text size, build/update/query cost. */
+export function weekly(a: Run, b: Run): Row[] {
+  const info = (row: string, observed: string): Row => ({ row, kind: 'info', verdict: 'INFO', observed })
+  const rows: Row[] = []
+  const deep = Object.keys(b.scored?.arms ?? {}).filter((name) => name.endsWith('-100q'))
+  const scores = (run: Run, name: string) => {
+    const s = run.scored?.arms[name]
+    if (s?.status !== 'ok') return s ? s.status : '-'
+    const r100 = s.depth !== undefined && s.depth < 100 ? `R@100 (top ${s.depth}) ` : 'R@100 '
+    return `nDCG@10 ${s.ndcg10} R@10 ${s.recall10} ${r100}${s.recall100} MRR@10 ${s.mrr10}`
+  }
+  for (const name of deep)
+    rows.push(info(`SciFact ${name} (weekly 100 queries)`, `A ${scores(a, name)}; B ${scores(b, name)}`))
+  const sized = Object.keys(b.rankings?.arms ?? {}).filter((name) => b.rankings?.arms[name]?.returned)
+  const returned = (run: Run, name: string) => {
+    const r = run.rankings?.arms[name]?.returned
+    return r ? `${r.charsMean} chars (p95 ${r.charsP95}), ~${r.tokensEstMean} tokens` : '-'
+  }
+  for (const name of sized) {
+    const k = b.rankings?.arms[name]?.returned?.k
+    rows.push(
+      info(
+        `Returned text per query, ${name} top ${k} (tokens = chars / 4)`,
+        `A ${returned(a, name)}; B ${returned(b, name)}`,
+      ),
+    )
+  }
+  const cost = (run: Run, name: string) => {
+    const arm = run.rankings?.arms[name]
+    if (arm?.status !== 'ok') return '-'
+    const update = arm.update ? `update ${arm.update.docs} docs ${arm.update.totalMs} ms` : 'update -'
+    return `build ${arm.buildMs ?? '-'} ms, ${update}, query p50 ${arm.p50LatencyMs ?? '-'} / p95 ${arm.p95LatencyMs ?? '-'} ms`
+  }
+  for (const name of Object.keys(b.rankings?.arms ?? {}).filter((n) => b.rankings?.arms[n]?.update))
+    rows.push(
+      info(`Cost ${name}: build, incremental update, query`, `A ${cost(a, name)}; B ${cost(b, name)}`),
+    )
+  const zh = (b.zh?.rows ?? []).filter((r) => r.set === 'main' && r.top10).length
+  rows.push(
+    info(
+      'Chinese main set: top 10 per query for manual relevance',
+      zh ? `${zh} queries in each run's zh-top10.json` : 'not recorded',
     ),
   )
   return rows

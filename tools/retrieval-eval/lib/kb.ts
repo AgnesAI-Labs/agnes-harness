@@ -3,7 +3,7 @@ import { join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { pathToFileURL } from 'node:url'
 import { freshDir, REPO_ROOT, round } from './common.js'
-import { type ArmRun, timed } from './scifact.js'
+import { type ArmRun, returnedSize, timed } from './scifact.js'
 
 /**
  * The knowledge plugin's modules, imported from the product checkout at run time (this checkout, or
@@ -204,10 +204,10 @@ export function sourcesByRank(hits: readonly KbHit[]): string[] {
   return [...best.entries()].sort((a, b) => a[1] - b[1]).map(([uri]) => uri)
 }
 
-/** SciFact doc ids of the top 20 sources. */
-export const rankSources = (hits: readonly KbHit[]): string[] =>
+/** SciFact doc ids of the top `top` sources (20 by default). */
+export const rankSources = (hits: readonly KbHit[], top = TOP): string[] =>
   sourcesByRank(hits)
-    .slice(0, TOP)
+    .slice(0, top)
     .map((uri) => uri.slice('scifact:'.length))
 
 /** Every 10th document by number gets a second version: the 10% perturbation. */
@@ -227,11 +227,28 @@ const unavailable = (): ArmRun => ({ status: 'unavailable', note: ABSENT, reason
 export async function knowledgeArms(
   corpus: readonly Doc[],
   queries: readonly Query[],
-): Promise<Record<'KB' | 'KB-chunks' | 'KB-revised', ArmRun>> {
+): Promise<Record<'KB' | 'KB-chunks' | 'KB-revised', ArmRun>>
+export async function knowledgeArms(
+  corpus: readonly Doc[],
+  queries: readonly Query[],
+  deep: number,
+): Promise<Record<'KB', ArmRun>>
+/**
+ * With `deep`, only arm KB, ranked to that depth (the store returns at most 60 passages, so fewer sources
+ * may come back), without the returned-size and update measurements.
+ */
+export async function knowledgeArms(
+  corpus: readonly Doc[],
+  queries: readonly Query[],
+  deep?: number,
+): Promise<Record<string, ArmRun>> {
   const tmp = freshDir('kb')
   try {
     const kb = await openEvalKnowledge(tmp.dir)
-    if (!kb) return { KB: unavailable(), 'KB-chunks': unavailable(), 'KB-revised': unavailable() }
+    if (!kb)
+      return deep
+        ? { KB: unavailable() }
+        : { KB: unavailable(), 'KB-chunks': unavailable(), 'KB-revised': unavailable() }
     const { store } = kb
     try {
       const shared = { principal: null }
@@ -242,18 +259,31 @@ export async function knowledgeArms(
           shared,
         )
       const buildMs = round(performance.now() - t0, 1)
+      const top = deep ?? TOP
       const run = (q: Query) =>
-        rankSources(store.search({ query: q.text, limit: 60, principal: 'eval' }).hits)
-      const note = 'knowledge store: one version per abstract, search limit 60, sources by best rank, top 20'
+        rankSources(store.search({ query: q.text, limit: 60, principal: 'eval' }).hits, top)
+      const note = `knowledge store: one version per abstract, search limit 60, sources by best rank, top ${top}`
       const KB: ArmRun = {
         status: 'ok',
         note,
         buildMs,
         diskBytes: statSync(kb.file).size,
         ...timed(queries, run),
+        ...(deep ? { depth: deep } : {}),
       }
+      if (deep) return { KB }
+      KB.returned = returnedSize(
+        10,
+        'passage text of knowledge_search hits at its default limit (10)',
+        queries.map((q) =>
+          store
+            .search({ query: q.text, limit: 10, principal: 'eval' })
+            .hits.reduce((n, hit) => n + hit.text.length, 0),
+        ),
+      )
 
       const revised = new Set(revisedIds(corpus))
+      const t1 = performance.now()
       for (const d of corpus)
         if (revised.has(d.id))
           store.ingest(
@@ -266,6 +296,13 @@ export async function knowledgeArms(
             },
             shared,
           )
+      const updateMs = round(performance.now() - t1, 1)
+      KB.update = {
+        docs: revised.size,
+        totalMs: updateMs,
+        perDocMs: round(updateMs / revised.size, 2),
+        how: 'ingest of a second version per changed abstract (indexed in the same call)',
+      }
       const stale = new Map<string, number>()
       const after = timed(queries, (q) => {
         const hits = store.search({ query: q.text, limit: 60, principal: 'eval' }).hits

@@ -20,10 +20,28 @@ type Item = {
   tags: string[]
   boundary?: boolean
 }
-export type ZhRow = Item & { rank: number | null; top: string[]; error?: string; partial?: boolean }
+/** One returned result, for reading the top 10 of a main-set query by hand. */
+export type ZhHit = {
+  rank: number
+  path?: string
+  lines?: string
+  session?: string
+  seq?: number
+  text: string
+}
+export type ZhRow = Item & {
+  rank: number | null
+  top: string[]
+  /** Main set only: the top 10 as returned, text cut to 200 characters. */
+  top10?: ZhHit[]
+  error?: string
+  partial?: boolean
+}
 
 export const WORKSPACE = '/work/zh'
 const LIMIT = 10
+const SNIPPET = 200
+const cut = (text: string) => [...text].slice(0, SNIPPET).join('')
 
 export function loadZh() {
   const corpusBytes = readFileSync(join(TOOL_ROOT, 'manifests', 'zh-corpus.json'))
@@ -91,6 +109,16 @@ export async function runChinese() {
             ...item,
             rank: at < 0 ? null : at + 1,
             top: result.hits.slice(0, 5).map((h) => `${h.path}:${h.lineStart} ${h.text.slice(0, 40)}`),
+            ...(item.set === 'main'
+              ? {
+                  top10: result.hits.slice(0, LIMIT).map((h, i) => ({
+                    rank: i + 1,
+                    path: h.path,
+                    lines: `${h.lineStart}-${h.lineEnd}`,
+                    text: cut(h.text),
+                  })),
+                }
+              : {}),
           })
         } else {
           try {
@@ -100,6 +128,16 @@ export async function runChinese() {
               ...item,
               rank: at < 0 ? null : at + 1,
               top: page.items.slice(0, 5).map((h) => `${h.sessionId}#${h.seq} ${h.snippet.slice(0, 40)}`),
+              ...(item.set === 'main'
+                ? {
+                    top10: page.items.slice(0, LIMIT).map((h, i) => ({
+                      rank: i + 1,
+                      session: h.sessionId,
+                      seq: h.seq,
+                      text: cut(h.snippet),
+                    })),
+                  }
+                : {}),
               ...(page.partial ? { partial: true } : {}),
             })
           } catch (error) {

@@ -14,7 +14,7 @@ uv venv --python 3.12 ~/.cache/agh-retrieval-eval/venv
 uv pip install --python ~/.cache/agh-retrieval-eval/venv/bin/python ranx==0.3.21
 ```
 
-数据：SciFact 用 Hugging Face `mteb/scifact`（revision cf10ab6856b15b0e670ef8ae5dae4e266c12d035）。缺文件时脚本自动下载到 `~/.cache/agh-retrieval-eval/scifact` 并核对 sha256（`manifests/scifact.json`）。50 题 id 固定在 `manifests/scifact-50-query-ids.json`。中文集自建 30 题（记忆 15、历史会话 15）：`manifests/zh-corpus.json`、`manifests/zh-queries.jsonl`。
+数据：SciFact 用 Hugging Face `mteb/scifact`（revision cf10ab6856b15b0e670ef8ae5dae4e266c12d035）。缺文件时脚本自动下载到 `~/.cache/agh-retrieval-eval/scifact` 并核对 sha256（`manifests/scifact.json`）。50 题 id 固定在 `manifests/scifact-50-query-ids.json`（日常集）；每周集 100 题在 `manifests/scifact-100-query-ids.json`：没有现成的 100 题清单可复用（frozen-20-21-v1 只有 50 题），按同一规则自选——test 集按数字 id 排序的前 100 题，前 50 题就是日常集。中文集自建 30 题（记忆 15、历史会话 15）：`manifests/zh-corpus.json`、`manifests/zh-queries.jsonl`。
 
 ## 2. 复测步骤
 
@@ -48,8 +48,10 @@ mise exec -- node --import tsx tools/retrieval-eval/compare.ts --a <A> --b <B>
 `<输出目录>/`：
 
 - `scifact-rankings.json`：每臂每题前 20 名、耗时（先预热一遍，再整组重复 20 遍，p50/p95 取全部样本）、别名触发；A-hist 的 `extra.singleChar` 是单字耗时探针（10 条罕见字、10 条各 8 个常见字，在 A-hist 库上经真实可见性条件跑）；
-- `scifact-scored.json`：每臂每题 nDCG@10、Recall@10、Recall@20、MRR 及同一次运行内的配对区间（`score.py`，ranx 官方实现）；臂 `A-mem-300` 是记忆路径跑 test 集全部 300 题；
-- `zh-results.json`：中文集每题名次与前 5 条（记忆题经记忆 provider，历史题经 `session_recall`）；
+- `scifact-scored.json`：每臂每题 nDCG@10、Recall@10、Recall@20、MRR 及同一次运行内的配对区间（`score.py`，ranx 官方实现）；臂 `A-mem-300` 是记忆路径跑 test 集全部 300 题；名字以 `-100q` 结尾的臂（R、A、A-mem、A-hist、KB）跑每周集 100 题、排到第 100 名，另算 Recall@100（历史页最多 50 条、知识库一次最多 60 段，这两臂按实际返回算，`depth` 写明）；
+- `zh-results.json`：中文集每题名次与前 5 条（记忆题经记忆 provider，历史题经 `session_recall`）；主集 30 题另带 `top10`（名次、路径与行号或会话与 seq、正文前 200 字）；
+- `zh-top10.json`：主集 30 题的期望答案与 `top10`，供人工判相关性；
+- A、A-mem、A-hist、KB 四臂（50 题）在 `scifact-rankings.json` 里另有 `returned`（每题交给模型的正文：A 取内核前 10 块；A-mem 按 `memory_recall` 默认 8 条、6,144 字节经 `fitHits` 截断；A-hist 取 `session_recall` 默认 8 条的摘要；KB 取 `knowledge_search` 默认 10 条段落；字符数均值/p95/最大，token 按字符数 ÷ 4 估）和 `update`（建库后改 10 篇的增量更新耗时：A 每篇 `upsertDoc`；A-mem `SearchIndex.committed`；A-hist 10 条新消息后 `session_recall` 前的同步；KB 为 KB-revised 的 518 篇第二版导入），在排名、耗时和库大小都取完之后才测，不影响这些数；
 - `lifecycle.json`：增量、删除与权限、重建（含 G10 `last_rebuild` 原因）、G12 新鲜度（含 WAL 重用、侧表原地改主体，各 20 次）、内核 `where` 挤占；
 - `kernel.json`：4,096 字符、2,048 个孤立单字查询不报错；
 - `full/`：两臂逐字节比较的完整输出——`kernel-scifact.jsonl`（SciFact A 50 题 `search()` 的全部命中：id、doc、ord、行号、text、fingerprint、score）、`kernel-isolated-han.jsonl`（超过 8 个孤立单字的 3 条查询）、`history-search.jsonl`（15 道历史题和 10 个历史探针的 `session_search` 完整页）；

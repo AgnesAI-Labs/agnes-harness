@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Score SciFact rankings with ranx==0.3.21 (nDCG@10, Recall@10, Recall@20, MRR@10), per arm and per query,
 plus paired bootstrap 95% intervals (10,000 resamples, fixed seed) for the requested arm pairs.
+Arms that carry a "depth" (ranked deeper than the default 20) also get Recall@100; an arm whose depth is
+below 100 (history 50, knowledge store 60 passages) is scored on what it returned and says so in "depth".
 
 Usage: score.py --input <scifact-rankings.json> --qrels <test.tsv> --output <scored.json>
 Input: {"arms": {name: {"status": "ok", "rankings": {qid: [doc, ...]}}}, "pairs": [[b, a], ...]}
@@ -14,7 +16,13 @@ from pathlib import Path
 from ranx import Qrels, Run, evaluate
 
 METRICS = ["ndcg@10", "recall@10", "recall@20", "mrr@10"]
-KEYS = {"ndcg@10": "ndcg10", "recall@10": "recall10", "recall@20": "recall20", "mrr@10": "mrr10"}
+KEYS = {
+    "ndcg@10": "ndcg10",
+    "recall@10": "recall10",
+    "recall@20": "recall20",
+    "mrr@10": "mrr10",
+    "recall@100": "recall100",
+}
 
 
 def load_qrels(path: Path):
@@ -38,13 +46,15 @@ def score_arm(arm, qrels):
     for qid, docs in rankings.items():
         run_dict[qid] = {doc: float(len(docs) - i) for i, doc in enumerate(docs)} or {"__EMPTY_NO_HIT__": 0.0}
     run = Run(run_dict)
-    means = evaluate(Qrels({q: qrels[q] for q in rankings}), run, METRICS, make_comparable=True)
-    per_query = {qid: {KEYS[m]: round(float(run.scores[m][qid]), 4) for m in METRICS} for qid in rankings}
+    metrics = METRICS + (["recall@100"] if arm.get("depth") else [])
+    means = evaluate(Qrels({q: qrels[q] for q in rankings}), run, metrics, make_comparable=True)
+    per_query = {qid: {KEYS[m]: round(float(run.scores[m][qid]), 4) for m in metrics} for qid in rankings}
     return {
         "status": "ok",
         "scoredQueries": len(rankings),
         "emptyRankings": sum(1 for docs in rankings.values() if not docs),
-        **{KEYS[m]: round(float(means[m]), 4) for m in METRICS},
+        **({"depth": arm["depth"]} if arm.get("depth") else {}),
+        **{KEYS[m]: round(float(means[m]), 4) for m in metrics},
         "perQuery": per_query,
     }
 

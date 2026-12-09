@@ -33,6 +33,7 @@ import {
   armAHist,
   armAMem,
   armR,
+  DEEP,
   fetchSciFact,
   loadSciFact,
   manifest,
@@ -76,7 +77,7 @@ if (parts.has('scifact')) {
   if (!values['no-fetch']) await fetchSciFact(data)
   const loaded = loadSciFact(data)
   if (loaded.status !== 'ok') throw new Error(`SciFact input: ${loaded.reason}`)
-  const { corpus, queries, testQueries } = loaded
+  const { corpus, queries, testQueries, queries100 } = loaded
   const arms: Record<string, ArmRun> = {}
   const step = (name: string, run: () => ArmRun) => {
     console.log(`scifact arm ${name} …`)
@@ -86,11 +87,17 @@ if (parts.has('scifact')) {
   step('A', () => armA(corpus, queries, 'default', (rows) => writeFull(out, 'kernel-scifact', rows)))
   step('A-noalias', () => armA(corpus, queries, 'noalias'))
   step('A-noporter', () => armA(corpus, queries, 'noporter'))
-  step('A-mem', () => armAMem(corpus, queries))
+  step('A-mem', () => armAMem(corpus, queries, undefined, true))
   step('A-mem-300', () => armAMem(corpus, testQueries))
-  step('A-hist', () => armAHist(corpus, queries))
+  step('A-hist', () => armAHist(corpus, queries, undefined, true))
+  // The weekly 100-query set, ranked to depth 100 for Recall@100 (history stops at 50, the store at 60).
+  step('R-100q', () => armR(corpus, queries100, DEEP))
+  step('A-100q', () => armA(corpus, queries100, 'default', undefined, DEEP))
+  step('A-mem-100q', () => armAMem(corpus, queries100, DEEP))
+  step('A-hist-100q', () => armAHist(corpus, queries100, DEEP))
   console.log('scifact knowledge arms …')
   Object.assign(arms, await knowledgeArms(corpus, queries))
+  arms['KB-100q'] = (await knowledgeArms(corpus, queries100, DEEP)).KB
   // Fault injection: a missing corpus directory must be an env_failure, never a zero score.
   const missing = loadSciFact(join(tmpdir(), 'agh-retrieval-eval-no-such-corpus'))
   const pairs = [
@@ -103,6 +110,10 @@ if (parts.has('scifact')) {
     ['KB', 'KB-chunks'],
     ['KB', 'A'],
     ['KB-revised', 'KB'],
+    ['A-100q', 'R-100q'],
+    ['A-mem-100q', 'R-100q'],
+    ['A-hist-100q', 'R-100q'],
+    ['KB-100q', 'A-100q'],
   ]
   const rankingsPath = join(out, 'scifact-rankings.json')
   writeJson(rankingsPath, {
@@ -112,6 +123,7 @@ if (parts.has('scifact')) {
       corpusDocs: corpus.length,
       queries: queries.length,
       testQueries: testQueries.length,
+      queries100: queries100.length,
     },
     // Only the failure code is kept: the probed path is machine-specific.
     envFailureInjection:
@@ -148,6 +160,22 @@ if (parts.has('zh')) {
   console.log('chinese set …')
   const zh = await runChinese()
   writeJson(join(out, 'zh-results.json'), zh)
+  // The main set's top 10 per query on its own, for reading relevance by hand.
+  writeJson(
+    join(out, 'zh-top10.json'),
+    zh.rows
+      .filter((r) => r.set === 'main')
+      .map(({ id, query, source, path, contains, session, boundary, tags, rank, top10 }) => ({
+        id,
+        query,
+        source,
+        expected: source === 'memory' ? { path, contains } : { session },
+        ...(boundary ? { boundary } : {}),
+        tags,
+        rank,
+        top10,
+      })),
+  )
   console.log(JSON.stringify(zh.summary))
 }
 
