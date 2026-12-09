@@ -49,10 +49,24 @@ export function createPtyTools(jobs: ShellJobs) {
             args.cwd ?? ctx.cwd,
             { columns: args.columns ?? 100, rows: args.rows ?? 30 },
           )
-          const { job: opened, receipt } = await jobs.readPty(ctx, job.id, Math.min(250, ctx.timeoutMs))
-          return {
-            ...(await guardedResult(ctx, JSON.stringify({ ...opened, ...receipt }), receipt)),
-            details: { jobId: job.id },
+          try {
+            const { job: opened, receipt } = await jobs.readPty(ctx, job.id, Math.min(250, ctx.timeoutMs))
+            const result = await guardedResult(ctx, JSON.stringify({ ...opened, ...receipt }), receipt)
+            ctx.signal.throwIfAborted()
+            return { ...result, details: { jobId: job.id } }
+          } catch (error) {
+            try {
+              await jobs.kill(ctx, job.id)
+            } catch (cleanup) {
+              return {
+                content: [
+                  { type: 'text' as const, text: `PTY cleanup failed for ${job.id}: ${String(cleanup)}` },
+                ],
+                isError: true,
+                details: { jobId: job.id },
+              }
+            }
+            throw error
           }
         } catch (error) {
           return { content: [{ type: 'text' as const, text: String(error) }], isError: true }

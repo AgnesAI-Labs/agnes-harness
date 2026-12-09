@@ -101,7 +101,7 @@ export function createJobTools(jobs: ShellJobs) {
           return {
             ...(await guardedCommandResult(
               ctx,
-              `${job.gap ? '[output gap: cursor reset to retained output; continue with nextCursor]\n' : ''}${job.stdout}${job.stderr ? `\n[stderr]\n${job.stderr}` : ''}${job.detachedOutput ? `\n${DETACHED_OUTPUT_NOTE}` : ''}${processInfo}\n[${status}; exit ${receipt.exitCode ?? (job.status === 'running' ? 'pending' : 'unknown')}]${job.truncated ? ' [capture limit reached]' : ''}`,
+              `${job.gap ? '[output gap: cursor reset to retained output; continue with nextCursor]\n' : ''}${job.kind === 'child' && job.cursorReset ? `nextCursor=${job.nextCursor}\n` : ''}${job.stdout}${job.stderr ? `\n[stderr]\n${job.stderr}` : ''}${job.detachedOutput ? `\n${DETACHED_OUTPUT_NOTE}` : ''}${processInfo}\n[${status}; exit ${receipt.exitCode ?? (job.status === 'running' ? 'pending' : 'unknown')}]${job.truncated ? ' [capture limit reached]' : ''}`,
               {
                 stderr: job.stderr,
                 structured: {

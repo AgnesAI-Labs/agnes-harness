@@ -1,4 +1,6 @@
 import { resolve } from 'node:path'
+import { ToolRegistry } from '@agnes/core'
+import { actor, fakeProvider, openSession, readTool, textTurn, toolTurn } from '@agnes/core/testkit'
 import type { HookContext, ServiceContext, ToolResult } from '@agnes/extension-api'
 import { validateMethod } from '@agnes/protocol'
 import { expect, it, vi } from 'vitest'
@@ -65,12 +67,19 @@ it('unifies child output/cancellation with owner isolation and completion notifi
   expect(recovered.isError).toBeUndefined()
   expect(recovered.structured).toMatchObject({ cursorReset: true, gap: true, nextCursor: expect.any(String) })
   expect(JSON.stringify(recovered.content)).toContain('cursor reset')
-  const resumed = await output!.execute(
-    { jobId: 'child:child-1', cursor: (recovered.structured as { nextCursor: string }).nextCursor },
-    ctx,
+  const registry = new ToolRegistry()
+  registry.add(
+    readTool(async () => recovered),
+    { source: 's', trust: 'builtin' },
   )
-  expect(resumed.structured).toMatchObject({ cursorReset: false, gap: false })
-  expect(JSON.stringify(resumed.content)).not.toContain('child output')
+  const provider = fakeProvider([toolTurn('read', {}), textTurn('done')])
+  const { session } = await openSession({ registry, provider })
+  await session.enqueue('next-turn', { content: [{ type: 'text', text: 'read child output' }], actor })
+  await session.run({ until: 'turn-end', signal: ctx.signal })
+  const visible = provider.requests[1]?.messages.find((m) => m.role === 'tool_result')
+  const first = visible?.role === 'tool_result' && visible.content[0]
+  const visibleCursor = first && first.type === 'text' && /nextCursor=([A-Za-z0-9_.-]+)/.exec(first.text)?.[1]
+  expect(visibleCursor).toBeTruthy()
   const incremental = await output!.execute({ jobId: 'child:child-1', cursor: firstCursor }, ctx)
   // A running job says how long it has run, so a poll with nothing new still reads as progress.
   expect(incremental.content[0]).toEqual({
@@ -78,10 +87,8 @@ it('unifies child output/cancellation with owner isolation and completion notifi
     text: expect.stringMatching(/^, and more\n\[running for 0m\d\ds; exit pending\]$/),
   })
   latest += '中😀'
-  const utf8 = await output!.execute(
-    { jobId: 'child:child-1', cursor: (incremental.structured as { cursor: string }).cursor },
-    ctx,
-  )
+  const utf8 = await output!.execute({ jobId: 'child:child-1', cursor: String(visibleCursor) }, ctx)
+  expect(utf8.structured).toMatchObject({ cursorReset: false, gap: false })
   expect(utf8.content[0]).toEqual({
     type: 'text',
     text: expect.stringMatching(/^中😀\n\[running for 0m\d\ds; exit pending\]$/),
@@ -152,12 +159,17 @@ it('unifies child output/cancellation with owner isolation and completion notifi
   expect(
     (await output!.execute({ jobId: 'child:child-1', cursor: ownCursor }, ctx)).structured,
   ).toMatchObject({ cursorReset: true, gap: true })
+  const [payload, signature] = ownCursor.split('.')
+  const corrupt = payload + '.' + (signature![0] === 'A' ? 'B' : 'A') + signature!.slice(1)
+  expect((await output!.execute({ jobId: 'child:child-1', cursor: corrupt }, ctx)).isError).toBe(true)
   const replacement = new ShellJobs()
   try {
     const restarted = createJobTools(replacement)[1]!
-    expect(
-      (await restarted.execute({ jobId: 'child:child-1', cursor: firstCursor }, ctx)).structured,
-    ).toMatchObject({ cursorReset: true, gap: true })
+    for (const cursor of [firstCursor, firstCursor + 'x'])
+      expect((await restarted.execute({ jobId: 'child:child-1', cursor }, ctx)).isError).toBe(true)
+    expect((await restarted.execute({ jobId: 'child:child-1' }, ctx)).structured).toMatchObject({
+      gap: false,
+    })
   } finally {
     await replacement.dispose()
   }
@@ -238,6 +250,39 @@ it('bounds an unacknowledged PTY write and preserves its input boundary through 
     await expect(jobs.send(ctx, id, 'fail')).rejects.toThrow('closed stdin')
     expect((await jobs.readPty(ctx, id, 0)).receipt).toMatchObject({ inputSeq: 2, delivery: 'failed' })
     expect(writes).toEqual(['password', 'fail'])
+  } finally {
+    await jobs.dispose()
+  }
+})
+
+it('reclaims a quiet PTY when the initial observation is cancelled', async () => {
+  const jobs = new ShellJobs()
+  const cancel = new AbortController()
+  const ctx = { ...fakeToolContext(), signal: cancel.signal }
+  let finish!: (exit: { code: number }) => void
+  const exited = new Promise<{ code: number }>((resolve) => {
+    finish = resolve
+  })
+  let closed = false
+  ctx.sandbox.openProcess = async () => ({
+    enforcement: { level: 'none', scope: [] },
+    exited,
+    onOutput: () => {
+      queueMicrotask(() => cancel.abort())
+      return () => {}
+    },
+    write: async () => {},
+    resize: async () => {},
+    signal: async () => {},
+    close: async () => {
+      closed = true
+      finish({ code: 1 })
+    },
+  })
+  try {
+    expect((await createPtyTools(jobs)[0]!.execute({}, ctx)).isError).toBe(true)
+    expect(closed).toBe(true)
+    expect(jobs.list(ctx).filter((j) => j.status === 'running')).toEqual([])
   } finally {
     await jobs.dispose()
   }

@@ -70,12 +70,8 @@ export class OutputCursors {
           const signature = decode(parts[1]!)
           if (signature.length !== 32) throw invalid()
           const stale = data[2] !== position.generation
-          // After restart the old signer is gone. An obsolete token can only request a new read
-          // of the independently authorized current job. It never selects a job or an offset.
-          if (!stale || data[6] === this.epoch) {
-            const mac = createHmac('sha256', this.key).update(payload).digest()
-            if (!timingSafeEqual(mac, signature)) throw invalid()
-          }
+          const mac = createHmac('sha256', this.key).update(payload).digest()
+          if (!timingSafeEqual(mac, signature)) throw invalid()
           if (stale || data[3] > ends[0]! || data[4] > ends[1]! || data[5] > position.lost) gap = true
           else {
             offsets = [data[3], data[4]]
