@@ -69,3 +69,25 @@ export function prepareEvents(
   }
   return out
 }
+
+/** An explicit batch parent replaces the pre-append fallback before relation and integrity checks. */
+export function bindBatchParents(
+  events: PreparedEvent[],
+  firstSeq: number,
+  parents: readonly (readonly [number, number])[],
+) {
+  for (const [child, parent] of parents) {
+    const row = events[child],
+      source = events[parent]
+    if (
+      !Number.isSafeInteger(child) ||
+      !Number.isSafeInteger(parent) ||
+      !row ||
+      !source ||
+      parent >= child ||
+      source.lane !== row.lane
+    )
+      throw new CoreError('E_RELATION', 'batch parent must precede its child on the same lane')
+    row.sourceEventSeqs = [firstSeq + parent]
+  }
+}

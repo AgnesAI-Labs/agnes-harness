@@ -1,6 +1,6 @@
 import { parseAgentRef, parseLoopSpecifier } from '@agnes/protocol/command-line'
 import { UsageError } from './errors.js'
-import { refuseFlagConflicts } from './flag-conflicts.js'
+import { HOST_LIFETIME_FLAGS, refuseFlagConflicts } from './flag-conflicts.js'
 import { parseModel } from './model-flag.js'
 import { resolveSessionSelector, takeNewSessionFlags } from './new-session-args.js'
 import { canBeFlag, unknownFlagMessage } from './suggest.js'
@@ -126,8 +126,7 @@ export const BOOL_FLAGS: Record<string, keyof ParsedArgs> = Object.assign(Object
   '--print': 'print',
   '--continue': 'continue',
   '--park': 'park',
-  '--ephemeral': 'ephemeral',
-  '--standalone': 'standalone',
+  ...HOST_LIFETIME_FLAGS,
   '--new': 'newSession',
   '--new-session': 'newSession',
   '--all': 'all',

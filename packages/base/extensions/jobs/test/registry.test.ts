@@ -1,4 +1,6 @@
 import { resolve } from 'node:path'
+import { ToolRegistry } from '@agnes/core'
+import { actor, fakeProvider, openSession, readTool, textTurn, toolTurn } from '@agnes/core/testkit'
 import type { HookContext, ServiceContext, ToolResult } from '@agnes/extension-api'
 import { validateMethod } from '@agnes/protocol'
 import { expect, it, vi } from 'vitest'
@@ -55,6 +57,29 @@ it('unifies child output/cancellation with owner isolation and completion notifi
     'child output, and more',
   )
   const firstCursor = (running.structured as { cursor: string }).cursor
+  const recovered = await output!.execute(
+    {
+      jobId: 'child:child-1',
+      cursor: 'eyJ2IjoxLCJzIjo0MjIsImMiOjQyMn0',
+    },
+    ctx,
+  )
+  expect(recovered.isError).toBeUndefined()
+  expect(recovered.structured).toMatchObject({ cursorReset: true, gap: true, nextCursor: expect.any(String) })
+  expect(JSON.stringify(recovered.content)).toContain('cursor reset')
+  const registry = new ToolRegistry()
+  registry.add(
+    readTool(async () => recovered),
+    { source: 's', trust: 'builtin' },
+  )
+  const provider = fakeProvider([toolTurn('read', {}), textTurn('done')])
+  const { session } = await openSession({ registry, provider })
+  await session.enqueue('next-turn', { content: [{ type: 'text', text: 'read child output' }], actor })
+  await session.run({ until: 'turn-end', signal: ctx.signal })
+  const visible = provider.requests[1]?.messages.find((m) => m.role === 'tool_result')
+  const first = visible?.role === 'tool_result' && visible.content[0]
+  const visibleCursor = first && first.type === 'text' && /nextCursor=([A-Za-z0-9_.-]+)/.exec(first.text)?.[1]
+  expect(visibleCursor).toBeTruthy()
   const incremental = await output!.execute({ jobId: 'child:child-1', cursor: firstCursor }, ctx)
   // A running job says how long it has run, so a poll with nothing new still reads as progress.
   expect(incremental.content[0]).toEqual({
@@ -62,10 +87,8 @@ it('unifies child output/cancellation with owner isolation and completion notifi
     text: expect.stringMatching(/^, and more\n\[running for 0m\d\ds; exit pending\]$/),
   })
   latest += '中😀'
-  const utf8 = await output!.execute(
-    { jobId: 'child:child-1', cursor: (incremental.structured as { cursor: string }).cursor },
-    ctx,
-  )
+  const utf8 = await output!.execute({ jobId: 'child:child-1', cursor: String(visibleCursor) }, ctx)
+  expect(utf8.structured).toMatchObject({ cursorReset: false, gap: false })
   expect(utf8.content[0]).toEqual({
     type: 'text',
     text: expect.stringMatching(/^中😀\n\[running for 0m\d\ds; exit pending\]$/),
@@ -94,6 +117,12 @@ it('unifies child output/cancellation with owner isolation and completion notifi
   })
   expect((await kill!.execute({ jobId: 'child:child-1' }, ctx)).structured).toEqual({
     jobId: 'child:child-1',
+    pid: null,
+    workerAlive: null,
+    progressSamples: [],
+    exitCode: null,
+    signal: null,
+    terminalStatus: 'killed',
     status: 'killed',
   })
   expect(cancelled).toBe(true)
@@ -104,6 +133,8 @@ it('unifies child output/cancellation with owner isolation and completion notifi
   const capture = { kind: 'child-transcript', limitCodeUnits: 65536 }
   expect(gap.structured).toMatchObject({
     gap: true,
+    cursorReset: true,
+    nextCursor: expect.any(String),
     truncation: { capture, cursorSlice: { stdoutBytes: Buffer.byteLength(childTail), stderrBytes: 0 } },
   })
   expect(JSON.stringify(gap.content)).toContain('output gap')
@@ -125,11 +156,20 @@ it('unifies child output/cancellation with owner isolation and completion notifi
   }
   expect((await output!.execute({ jobId: 'child:child-2', cursor: ownCursor }, another)).isError).toBe(true)
   await jobs.closeSession(ctx.session.key)
-  expect((await output!.execute({ jobId: 'child:child-1', cursor: ownCursor }, ctx)).isError).toBe(true)
+  expect(
+    (await output!.execute({ jobId: 'child:child-1', cursor: ownCursor }, ctx)).structured,
+  ).toMatchObject({ cursorReset: true, gap: true })
+  const [payload, signature] = ownCursor.split('.')
+  const corrupt = payload + '.' + (signature![0] === 'A' ? 'B' : 'A') + signature!.slice(1)
+  expect((await output!.execute({ jobId: 'child:child-1', cursor: corrupt }, ctx)).isError).toBe(true)
   const replacement = new ShellJobs()
   try {
     const restarted = createJobTools(replacement)[1]!
-    expect((await restarted.execute({ jobId: 'child:child-1', cursor: firstCursor }, ctx)).isError).toBe(true)
+    for (const cursor of [firstCursor, firstCursor + 'x'])
+      expect((await restarted.execute({ jobId: 'child:child-1', cursor }, ctx)).isError).toBe(true)
+    expect((await restarted.execute({ jobId: 'child:child-1' }, ctx)).structured).toMatchObject({
+      gap: false,
+    })
   } finally {
     await replacement.dispose()
   }
@@ -159,6 +199,93 @@ it('refuses a query-side launch or a service without Host session identity', asy
     control!.handler({ operation: 'open' }, { ...context, session: tool.session }),
   ).rejects.toThrow('SANDBOX_UNAVAILABLE')
   expect(jobs.list(tool)).toEqual([])
+})
+
+it('bounds an unacknowledged PTY write and preserves its input boundary through cancellation', async () => {
+  const jobs = new ShellJobs(),
+    ctx = fakeToolContext({ cwd: resolve('/work/proj') })
+  let acknowledge!: () => void
+  let finish!: (status: { code: number }) => void
+  const ack = new Promise<void>((resolve) => {
+    acknowledge = resolve
+  })
+  const exited = new Promise<{ code: number }>((resolve) => {
+    finish = resolve
+  })
+  const writes: string[] = []
+  ctx.sandbox.openProcess = async () => ({
+    enforcement: { level: 'none', scope: [] },
+    exited,
+    onOutput: () => () => {},
+    async write(text) {
+      writes.push(text)
+      if (text === 'fail') throw new Error('closed stdin')
+      await ack
+    },
+    signal: async () => {},
+    resize: async () => {},
+    close: async () => {
+      finish({ code: 0 })
+    },
+  })
+  try {
+    const { id } = await jobs.openTerminal(ctx, 'bash')
+    const sent = await jobs.send(ctx, id, 'password', 0, 'input-1')
+    expect(sent).toMatchObject({
+      inputSeq: 1,
+      delivery: 'pending',
+      state: 'running',
+      outputAfterInput: { stdout: '', stderr: '' },
+    })
+    await expect(jobs.send(ctx, id, 'duplicate', 0)).rejects.toThrow('pending')
+    const cancel = new AbortController()
+    const waiting = jobs.readPty({ ...ctx, signal: cancel.signal }, id, 60_000)
+    cancel.abort(new Error('turn ended'))
+    await expect(waiting).rejects.toThrow('turn ended')
+    await expect(jobs.send(ctx, id, 'cancelled', 0, 'unused', cancel.signal)).rejects.toThrow('turn ended')
+    acknowledge()
+    await expect
+      .poll(async () => (await jobs.readPty(ctx, id, 0)).receipt)
+      .toMatchObject({ inputSeq: 1, delivery: 'written' })
+    await expect(jobs.send(ctx, id, 'fail')).rejects.toThrow('closed stdin')
+    expect((await jobs.readPty(ctx, id, 0)).receipt).toMatchObject({ inputSeq: 2, delivery: 'failed' })
+    expect(writes).toEqual(['password', 'fail'])
+  } finally {
+    await jobs.dispose()
+  }
+})
+
+it('reclaims a quiet PTY when the initial observation is cancelled', async () => {
+  const jobs = new ShellJobs()
+  const cancel = new AbortController()
+  const ctx = { ...fakeToolContext({ cwd: resolve('/work/proj') }), signal: cancel.signal }
+  let finish!: (exit: { code: number }) => void
+  const exited = new Promise<{ code: number }>((resolve) => {
+    finish = resolve
+  })
+  let closed = false
+  ctx.sandbox.openProcess = async () => ({
+    enforcement: { level: 'none', scope: [] },
+    exited,
+    onOutput: () => {
+      queueMicrotask(() => cancel.abort())
+      return () => {}
+    },
+    write: async () => {},
+    resize: async () => {},
+    signal: async () => {},
+    close: async () => {
+      closed = true
+      finish({ code: 1 })
+    },
+  })
+  try {
+    expect((await createPtyTools(jobs)[0]!.execute({}, ctx)).isError).toBe(true)
+    expect(closed).toBe(true)
+    expect(jobs.list(ctx).filter((j) => j.status === 'running')).toEqual([])
+  } finally {
+    await jobs.dispose()
+  }
 })
 
 it('joins a launch racing session shutdown and never republishes its process', async () => {
@@ -425,19 +552,21 @@ it('runs a human one-shot command with output, exit codes, a timeout kill and no
 })
 
 function fakeProcesses(tool: ReturnType<typeof fakeToolContext>) {
-  const opened: { argv: readonly string[]; closed: boolean }[] = []
+  const opened: { argv: readonly string[]; script: string; closed: boolean }[] = []
   tool.sandbox.openProcess = async (request) => {
     let end!: () => void
     const exited = new Promise<{ code: number }>((resolve) => {
       end = () => resolve({ code: 0 })
     })
-    const record = { argv: request.argv, closed: false }
+    const record = { argv: request.argv, script: '', closed: false }
     opened.push(record)
     return {
       enforcement: { level: 'none', scope: [] },
       exited,
       onOutput: () => () => {},
-      write: async () => {},
+      write: async (script) => {
+        record.script += script
+      },
       resize: async () => {},
       signal: async () => {},
       close: async () => {
@@ -485,9 +614,8 @@ it('runs a model command with its input at /dev/null, so a prompt fails instead 
   const opened = fakeProcesses(tool)
   try {
     await jobs.start('npm init', tool.cwd, tool)
-    const [sh, flag, script] = opened.at(-1)?.argv ?? []
-    expect([sh, flag]).toEqual(['sh', '-c'])
-    expect(script).toMatch(/^exec <\/dev\/null; trap '[^']+' EXIT\nnpm init$/)
+    expect(opened.at(-1)?.argv).toEqual(['sh', '-s'])
+    expect(opened.at(-1)?.script).toContain("eval 'npm init' </dev/null")
   } finally {
     await jobs.dispose()
   }
@@ -580,7 +708,7 @@ it('announces each ended job once, and never one whose end a tool result already
     await ends[1]!(1)
     expect(JSON.stringify(await output!.execute({ jobId: tests.id }, tool))).toContain('[failed; exit 1]')
     await kill!.execute({ jobId: server.id }, tool)
-    const foreground = runShellJob(jobs, { command: 'ls' }, call('ls'))
+    const foreground = runShellJob(jobs, { command: 'ls', persistent: false }, call('ls'))
     await new Promise((settled) => setTimeout(settled, 0))
     await ends[4]!(0)
     expect((await foreground).details).toMatchObject({ status: 'completed', code: 0 })
@@ -752,7 +880,7 @@ it.each(['fits', 'cut', 'stdout', 'stderr', 'both'])('reports shell output trunc
     }
   }
   try {
-    const result = await runShellJob(jobs, { command: 'produce' }, tool)
+    const result = await runShellJob(jobs, { command: 'produce', persistent: false }, tool)
     const structured = result.structured as Record<string, unknown>
     expect(structured).toMatchObject({ jobId: expect.any(String), status: 'completed' })
     const text = result.content.map((block) => (block.type === 'text' ? block.text : '')).join('')
@@ -812,6 +940,47 @@ it.each(['fits', 'cut', 'stdout', 'stderr', 'both'])('reports shell output trunc
       expect(stored).toContain(`${stream} TAIL`)
       expect(slice).not.toContain(`${stream} HEAD`)
       expect(slice).toContain(`${stream} TAIL`)
+    }
+  } finally {
+    await jobs.dispose()
+  }
+})
+
+it.each([126, 127, 128])('admits both persistent shell slots atomically with %i occupied', async (count) => {
+  const jobs = new ShellJobs()
+  const ctx = fakeToolContext({ cwd: resolve('/work/proj'), sessionKey: 'admission' })
+  let launches = 0
+  ctx.sandbox.openProcess = async () => {
+    launches++
+    let finish!: (exit: { code: number }) => void
+    const exited = new Promise<{ code: number }>((resolve) => {
+      finish = resolve
+    })
+    return {
+      enforcement: { level: 'none', scope: [] },
+      resize: async () => {},
+      signal: async () => {},
+      exited,
+      write: async () => {},
+      onOutput: () => () => {},
+      close: async () => finish({ code: 0 }),
+    }
+  }
+  try {
+    for (let i = 0; i < count; i++) {
+      Object.assign(ctx.session, { toolUseId: String(i) })
+      await jobs.start('fixture', ctx.cwd, ctx)
+    }
+    Object.assign(ctx.session, { toolUseId: 'foreground' })
+    const start = jobs.startPersistent('printf done', undefined, ctx)
+    if (count === 126) await expect(start).resolves.toMatchObject({ kind: 'shell' })
+    else await expect(start).rejects.toThrow('session job limit')
+    expect(jobs.list(ctx)).toHaveLength(count === 126 ? 128 : count)
+    expect(jobs.list(ctx).filter((job) => job.kind === 'shell-session')).toHaveLength(count === 126 ? 1 : 0)
+    if (count === 128) {
+      Object.assign(ctx.session, { toolUseId: 'rejected-background' })
+      await expect(jobs.start('unused', ctx.cwd, ctx)).rejects.toThrow('session job limit')
+      expect(launches).toBe(count)
     }
   } finally {
     await jobs.dispose()

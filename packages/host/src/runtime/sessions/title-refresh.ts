@@ -7,6 +7,7 @@ import {
 } from '@agnes/extension-api'
 import { readSessionTitle, SESSION_TITLE_EVENT, type SessionTitleRecord } from '@agnes/protocol'
 import type { HostSession } from '../lifecycle/host.js'
+import { titleEvent } from './session-title.js'
 import { TITLE_COST_EVENT, titleEffectId } from './title-accounting.js'
 import type { AutoTitleEligibility } from './title-eligibility.js'
 import { generateTitleWithModelSnapshot } from './title-generator.js'
@@ -201,7 +202,7 @@ export function createTitleRefresh(
                   },
                   { ignorable: true },
                 ),
-                ...(apply ? [session.ev(SESSION_TITLE_EVENT, outcome, { ignorable: true })] : []),
+                ...(apply ? [titleEvent(session, outcome)] : []),
               ])
             })
           },

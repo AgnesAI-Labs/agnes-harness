@@ -105,7 +105,9 @@ describe('Host-bound sandbox seam', () => {
     }
     const ws = workspace({
       policy: { ...testFsPolicy('/work/proj'), loopbackServe: true },
-      openProcess: async () => handle,
+      openProcess: vi.fn(async (_argv, opts) =>
+        opts.stdin ? { ...handle, stdinSealed: true as const } : handle,
+      ),
     })
     const seam = await createSandboxSeam().forWorkspace(ws.value)
     await seam.exec(['/bin/true'], { cwd: ws.value.root })
@@ -119,6 +121,24 @@ describe('Host-bound sandbox seam', () => {
     )
     await expect(seam.openProcess!({ argv: ['$SHELL', 'node server.js'] })).resolves.toBe(handle)
     await expect(seam.openProcess!({ argv: ['sh', '-c', 'node server.js'] })).resolves.toBe(handle)
+    const program = 'printf done'
+    await expect(seam.openProcess!({ argv: ['sh', '-s'], oneShotScript: program })).resolves.toMatchObject({
+      stdinSealed: true,
+    })
+    expect(ws.value.openProcess).toHaveBeenLastCalledWith(
+      ['sandbox', 'sh', '-s'],
+      expect.objectContaining({
+        stdin: program,
+        sandbox: expect.objectContaining({
+          policy: expect.objectContaining({ network: { mode: 'loopback-serve', hosts: [] } }),
+        }),
+      }),
+    )
+    for (const request of [
+      { argv: ['sh', '-i'], oneShotScript: program },
+      { argv: ['sh', '-s'], oneShotScript: program, pty: { columns: 80, rows: 24 } },
+    ])
+      await expect(seam.openProcess!(request)).rejects.toThrow('invalid one-shot shell request')
     for (const request of [
       { argv: ['bash', '--noprofile', '--norc', '-s'] },
       { argv: ['zsh', '-f', '-s'] },

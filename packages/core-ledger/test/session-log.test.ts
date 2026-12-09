@@ -234,6 +234,21 @@ describe('SessionLogImpl', () => {
     expect(() => log.replaceRegisterCache([])).toThrow('E_STORAGE_FAULT')
   })
 
+  it('binds batch parents after earlier queued rows and refuses invalid edges atomically', async () => {
+    const { log } = await openLog()
+    const first = log.append([note(), note()])
+    const second = log.append([note(), note()], { batchParents: [[1, 0]] })
+    await first
+    const { seqs } = await second
+    const [child] = await log.scan({ fromSeq: seqs[1]!, limit: 1 })
+    expect(child?.sourceEventSeqs).toEqual([seqs[0]])
+    for (const parents of [[[0, 1]], [[1, 0]]] as const)
+      await expect(
+        log.append([note('main'), note('other')], { batchParents: parents }),
+      ).rejects.toMatchObject({ code: 'E_RELATION' })
+    expect(log.lastSeq).toBe(seqs[1])
+  })
+
   it('a batch queued behind a faulting one never reaches storage', async () => {
     // The fault state is a seal, so it has to hold against batches that were already waiting their
     // turn in the serialization chain when the earlier batch failed.

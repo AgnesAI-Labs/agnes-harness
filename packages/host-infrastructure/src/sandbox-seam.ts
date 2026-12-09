@@ -161,7 +161,24 @@ async function bindLocal(workspace: SeamWorkspace): Promise<SandboxSeam> {
       const singleCommand =
         (request.argv.length === 2 && request.argv[0] === SHELL_SENTINEL) ||
         (request.argv.length === 3 && request.argv[0] === 'sh' && request.argv[1] === '-c')
-      if (policy.loopbackServe && (request.pty || !singleCommand))
+      const script = request.oneShotScript
+      if (
+        script !== undefined &&
+        (typeof script !== 'string' ||
+          !script ||
+          script.includes('\0') ||
+          request.pty ||
+          ![
+            ['sh', '-s'],
+            ['bash', '--noprofile', '--norc', '-s'],
+            ['zsh', '-f', '-s'],
+          ].some(
+            (args) => args.length === request.argv.length && args.every((arg, i) => arg === request.argv[i]),
+          ))
+      )
+        throw fault('SANDBOX_UNAVAILABLE', 'invalid one-shot shell request')
+      const sealed = script !== undefined && !external && !hostSpawn && workspace.shell === 'posix'
+      if (policy.loopbackServe && (request.pty || !(singleCommand || sealed)))
         throw fault(
           'SANDBOX_UNAVAILABLE',
           'loopback serving requires one shell command; persistent shells and PTYs are unsupported',
@@ -174,9 +191,10 @@ async function bindLocal(workspace: SeamWorkspace): Promise<SandboxSeam> {
         ? [SHELL_STDIN_SENTINEL]
         : expandShell([...request.argv], workspace.shell, workspace.shellCommand)
       const argv = external || hostSpawn ? raw : [...(await backend.confine({ argv: raw, cwd }))]
-      return workspace.openProcess(argv, {
+      const handle = await workspace.openProcess(argv, {
         cwd,
         // Configured one-shot commands never consume caller input; persistent shells keep it open.
+        ...(sealed ? { stdin: script } : {}),
         ...(!request.pty && request.argv[0] === SHELL_SENTINEL ? { stdin: '' } : {}),
         ...(request.signal ? { signal: request.signal } : {}),
         ...(request.env ? { env: { ...request.env } } : {}),
@@ -190,6 +208,11 @@ async function bindLocal(workspace: SeamWorkspace): Promise<SandboxSeam> {
           ...(external ? {} : { enforcement: localEnforcement(workspace) }),
         },
       })
+      if (sealed && !handle.stdinSealed) {
+        await handle.close()
+        throw fault('SANDBOX_UNAVAILABLE', 'local process backend did not seal one-shot stdin')
+      }
+      return handle
     },
     async exec(cmd, opts) {
       const raw = expandShell(cmd, workspace.shell, workspace.shellCommand)
