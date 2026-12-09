@@ -89,8 +89,12 @@ it(`stops ${SESSIONS} running sessions within the stop budget`, async () => {
         ),
       ),
     )
+    // Wait for the commands themselves, which the daemon lists as running jobs once started: starting 36 shells on
+    // Windows can take longer than the stop budget, which measures stopping running commands, not starting them.
     await until('every turn running its command', async () =>
-      (await Promise.all(ids.map((id) => sessions.state(id)))).every((state) => state.running),
+      (await Promise.all(ids.map((id) => sessions.state(id)))).every(
+        (state) => state.running && state.jobs > 0,
+      ),
     )
 
     const began = Date.now()
