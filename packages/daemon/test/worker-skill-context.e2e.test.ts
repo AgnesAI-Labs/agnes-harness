@@ -33,7 +33,8 @@ const roots: string[] = []
 // shell says each call runs in a fresh shell (#728); present names ask_user_question and ui_render
 // only for when they are offered (#729).
 // present now exposes the optional ZIP bundle argument and accepts up to 64 file entries.
-const EXPECTED_SKILL_TOOL_SCHEMA_HASH = 'ccf48f49361e202a1e24779b87440553a0a87f495946b925de242abffa69d256'
+// shell now defaults to a session-persistent bash interpreter (#815).
+const EXPECTED_SKILL_TOOL_SCHEMA_HASH = 'bc224d1c9a9094e118038f310aeec3e842f81ca329a4ede03f5484e8fc92211d'
 const expectedToolNames = [
   'ask_user_question',
   'compact',
