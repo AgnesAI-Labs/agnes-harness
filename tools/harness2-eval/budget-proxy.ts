@@ -16,7 +16,9 @@
 // otherwise write the key into a job file (the Codex executor's job YAML). The key is never logged.
 //
 // A 400 whose body names the encrypted reasoning content (a multi-region gateway routed the request to a region
-// that cannot decrypt an earlier answer's reasoning items) is retried with the same body, up to 3 more times.
+// that cannot decrypt an earlier answer's reasoning items) is sent again without the reasoning items of its
+// `input` (the model loses its earlier reasoning, the conversation goes on), up to 3 more times. Sending the same
+// body again did not help on the #26 gateway: once a session's reasoning items failed, every resend failed too.
 import { appendFileSync, existsSync, readFileSync } from 'node:fs'
 import http from 'node:http'
 import { dirname, join } from 'node:path'
@@ -41,6 +43,24 @@ function decoded(body: Buffer, encoding: string | undefined): string {
   } catch {
     return ''
   }
+}
+
+/**
+ * A Responses API request body without the reasoning items of its `input`; undefined when the body is encoded,
+ * is not JSON, or has no reasoning item to drop.
+ */
+export function withoutReasoning(body: Buffer, encoding: string | string[] | undefined): Buffer | undefined {
+  if (encoding !== undefined && encoding !== 'identity') return undefined
+  let request: { input?: unknown }
+  try {
+    request = JSON.parse(body.toString('utf8')) as { input?: unknown }
+  } catch {
+    return undefined
+  }
+  if (!Array.isArray(request.input)) return undefined
+  const kept = request.input.filter((item) => (item as { type?: unknown } | null)?.type !== 'reasoning')
+  if (kept.length === request.input.length) return undefined
+  return Buffer.from(JSON.stringify({ ...request, input: kept }), 'utf8')
 }
 
 export function spentUsd(logFile: string, prices: Prices): number {
@@ -93,17 +113,26 @@ async function main(): Promise<void> {
       return
     }
     const headers = { ...req.headers }
+    // The body is sent whole with its own length (it can change on a retry), never chunked.
+    delete headers['transfer-encoding']
     if (injected && headers.authorization === `Bearer ${INJECT_PLACEHOLDER}`) headers.authorization = `Bearer ${injected}`
     // The body is kept so a request can be sent again: a multi-region gateway may route a follow-up request to a
     // region that cannot decrypt the reasoning items an earlier answer carried (a 400 that names the encrypted
-    // content). Such a request is sent again as it is, up to RETRIES more times; every other answer streams back.
+    // content). Such a request is sent again without its reasoning items, up to RETRIES more times; every other
+    // answer streams back.
     const chunks: Buffer[] = []
     req.on('data', (chunk: Buffer) => chunks.push(chunk))
     req.on('end', () => {
       const body = Buffer.concat(chunks)
-      const send = (left: number) => {
+      const send = (payload: Buffer, left: number) => {
         const forward = http.request(
-          { host: '127.0.0.1', port: inner.port, method: req.method, path: req.url, headers },
+          {
+            host: '127.0.0.1',
+            port: inner.port,
+            method: req.method,
+            path: req.url,
+            headers: { ...headers, 'content-length': String(payload.length) },
+          },
           (answer) => {
             if (answer.statusCode === 400 && left > 0) {
               const parts: Buffer[] = []
@@ -111,7 +140,11 @@ async function main(): Promise<void> {
               answer.on('end', () => {
                 const text = Buffer.concat(parts)
                 if (ENCRYPTED_MISMATCH.test(decoded(text, answer.headers['content-encoding']))) {
-                  send(left - 1)
+                  const stripped = withoutReasoning(payload, headers['content-encoding'])
+                  process.stderr.write(
+                    `${new Date().toISOString()} encrypted-content 400 on ${req.url}; resend ${stripped ? 'without reasoning items' : 'unchanged'}, ${left - 1} left\n`,
+                  )
+                  send(stripped ?? payload, left - 1)
                   return
                 }
                 res.writeHead(400, answer.statusMessage, answer.headers)
@@ -130,9 +163,9 @@ async function main(): Promise<void> {
         res.on('close', () => {
           if (!res.writableFinished) forward.destroy()
         })
-        forward.end(body)
+        forward.end(payload)
       }
-      send(RETRIES)
+      send(body, RETRIES)
     })
   })
   await new Promise<void>((resolve) => server.listen(Number(values.port), values.host, resolve))

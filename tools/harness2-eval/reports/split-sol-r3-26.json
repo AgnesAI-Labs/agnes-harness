@@ -1,0 +1,13 @@
+{
+  "benchmark": "wb-code",
+  "seed": 42,
+  "train_fraction": 0.5,
+  "derived_from": "split-wb-code-seed42.json",
+  "note": "#26 strong-improver run, rep 3: the three tasks of split-sol-26.json whose rep-2 base1 was below 0.5 (headroom), cut to fit the $100 total budget",
+  "train": [
+    "bug_fix-easy-a_crash_in_local",
+    "feature-medium-add_support_for_dependencies",
+    "schema_behavior-hard-oneof_best_error"
+  ],
+  "test": []
+}
