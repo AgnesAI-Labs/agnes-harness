@@ -28,7 +28,7 @@ const oneLine = (text: string): string => text.replace(/[\p{C}\s]+/gu, ' ').trim
 export function childEnd(turnEnd: unknown): ChildEnd {
   const end = turnEnd as { reason?: unknown; error?: { code?: unknown; message?: unknown } } | undefined
   if (end?.reason === 'budget' || end?.reason === 'max_steps') return { stopReason: end.reason }
-  if (end?.reason !== 'error' || typeof end.error?.code !== 'string') return {}
+  if ((end?.reason !== 'error' && end?.reason !== 'blocked') || typeof end.error?.code !== 'string') return {}
   const code = clipText(oneLine(end.error.code), MAX_CODE_CHARS)
   if (!code) return {}
   const message = typeof end.error.message === 'string' ? end.error.message : ''
@@ -68,6 +68,36 @@ export function childFailureSuffix(end: ChildEnd): string {
   if (end.stopReason === 'budget') return ': stopped at its budget'
   if (end.stopReason === 'max_steps') return ': stopped at its step limit'
   return ''
+}
+
+/** Read the last turn only. A resident child's previous work is not evidence for this handoff. */
+export async function latestChildTurn(parent: SessionImpl, record: ChildTaskRecord, toSeq?: number) {
+  const fromSeq = record.boundarySeq + 1
+  if (toSeq !== undefined && toSeq < fromSeq) return { fromSeq, stepsUsed: 0 }
+  const storage = parent.d.log.storage
+  const [turn] = await storage.scan(record.childKey, {
+    type: 'turn/start',
+    fromSeq,
+    ...(toSeq === undefined ? {} : { toSeq }),
+    order: 'desc',
+    limit: 1,
+  })
+  if (!turn) return { fromSeq, stepsUsed: 0 }
+  const range = {
+    fromSeq: turn.seq,
+    ...(toSeq === undefined ? {} : { toSeq }),
+    order: 'desc' as const,
+  }
+  const [[step], [end]] = await Promise.all([
+    storage.scan(record.childKey, { ...range, type: 'step/start', limit: 1 }),
+    storage.scan(record.childKey, { ...range, type: 'turn/end', limit: 1 }),
+  ])
+  const reason = (end?.data as { reason?: string } | undefined)?.reason
+  return {
+    fromSeq: turn.seq,
+    stepsUsed: (step?.data as { step: number } | undefined)?.step ?? 0,
+    ...(reason ? { terminalReason: reason } : {}),
+  }
 }
 
 export async function lastChildText(child: SessionImpl): Promise<string> {

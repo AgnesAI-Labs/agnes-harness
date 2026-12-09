@@ -79,6 +79,8 @@ export type ChildStatus = {
   laneId?: string
   toolUseId?: string
   lastSeq: Seq
+  stepsUsed?: number
+  terminalReason?: string
   text?: string
   /** Why a failed child's last turn ended in error; the message is clipped adapter text. */
   error?: NonNullable<ChildResult['error']>
@@ -638,6 +640,8 @@ export function buildToolContext(
             ...(snap.dispatchSeq === undefined || snap.laneId === undefined || snap.toolUseId === undefined
               ? {}
               : { dispatchSeq: snap.dispatchSeq, laneId: snap.laneId, toolUseId: snap.toolUseId }),
+            ...(snap.stepsUsed === undefined ? {} : { stepsUsed: snap.stepsUsed }),
+            ...(snap.terminalReason ? { terminalReason: snap.terminalReason } : {}),
             ...(snap.executionState ? { executionState: snap.executionState } : {}),
             ...(snap.completionId === undefined ? {} : { completionId: snap.completionId }),
             ...(snap.completionSeq === undefined ? {} : { completionSeq: snap.completionSeq }),

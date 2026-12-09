@@ -226,6 +226,9 @@ export type ChildStatus = {
   /** The cap a `failed` child's last turn stopped at, when it did not end in error. */
   stopReason?: 'budget' | 'max_steps'
   credits?: number
+  /** Ledger step number in the latest child turn, when available. */
+  stepsUsed?: number
+  terminalReason?: string
   waitTimedOut?: boolean
   completionId?: string
   completionSeq?: number

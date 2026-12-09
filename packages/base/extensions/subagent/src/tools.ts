@@ -21,6 +21,15 @@ import type {
 import { defineTool } from '@agnes/plugin-runtime'
 import type { JsonValue } from '@agnes/protocol'
 import { Type } from '@sinclair/typebox'
+import {
+  backgroundFollowUp,
+  childShortfall,
+  collectionFailure,
+  dispatchFields,
+  failureDetails,
+  refusedDispatch,
+  spawnReceipt,
+} from './result.js'
 import type { WorktreeFinishResult, WorktreeManager } from './worktree.js'
 
 export type SubagentLimits = {
@@ -187,23 +196,6 @@ function modelRefusal(error: unknown, ctx: ToolContext): ToolResult | undefined 
   return { ...fail(text), details: { code: error.code } }
 }
 
-function dispatchFields(
-  child: Pick<ChildStatus, 'dispatchSeq' | 'laneId' | 'toolUseId'>,
-): Record<string, JsonValue> {
-  return child.dispatchSeq !== undefined && child.laneId !== undefined && child.toolUseId !== undefined
-    ? { dispatchSeq: child.dispatchSeq, laneId: child.laneId, toolUseId: child.toolUseId }
-    : {}
-}
-
-/** Why a failed child ended, for `details`; nothing for any other outcome. */
-function failureDetails(status: ChildStatus): Record<string, JsonValue> {
-  if (status.status !== 'failed') return {}
-  return {
-    ...(status.error ? { error: status.error } : {}),
-    ...(status.stopReason ? { stopReason: status.stopReason } : {}),
-  }
-}
-
 function allowChild(ctx: ToolContext, model?: string): ToolResult | undefined {
   try {
     assertChildAgentAllowed(ctx.session.key, {
@@ -289,9 +281,9 @@ const forkDefinition: ToolDef<typeof forkParameters> = {
     requiresApproval: 'never',
   },
   async execute(args, ctx) {
-    if (args.question.length === 0) return fail('question must not be empty')
+    if (args.question.length === 0) return refusedDispatch(fail('question must not be empty'))
     const refused = allowChild(ctx, args.model)
-    if (refused) return refused
+    if (refused) return refusedDispatch(refused)
     return subagentSpawnTool(standaloneForkDeps, true).execute({ ...args, task: args.question }, ctx)
   },
 }
@@ -493,22 +485,11 @@ export function subagentSpawnTool(deps: SubagentDeps, fork = false): ToolDef<typ
           if (collected.childKey !== spawned.childKey)
             throw new Error('subagent backend returned a mismatched child key')
         } catch (error) {
-          const readError = error instanceof Error ? error.message : String(error)
-          const details: Record<string, JsonValue> = {
-            childKey: spawned.childKey,
-            code: error instanceof CoreError ? error.code : 'E_STORAGE_FAULT',
-            retryable: true,
-            readError,
+          const code = error instanceof CoreError ? error.code : 'E_STORAGE_FAULT'
+          return collectionFailure(spawned, error, code, {
             isolation: worktree ? 'worktree' : 'shared',
             ...(worktree ? { worktree } : {}),
-          }
-          return {
-            ...fail(
-              `Delegated task ${spawned.childKey} was created, but reading its result failed (${readError}). Retry with subagent_collect.`,
-            ),
-            details,
-            structured: details,
-          }
+          })
         }
       }
       if (collected && !isActiveChild(collected)) {
@@ -516,24 +497,8 @@ export function subagentSpawnTool(deps: SubagentDeps, fork = false): ToolDef<typ
         if (state.children.get(spawned.childKey) === committedRecord) state.children.delete(spawned.childKey)
         prune(runtime, sessionKey, state)
       }
-      const details: Record<string, JsonValue> = {
-        childKey: spawned.childKey,
-        ...dispatchFields(spawned),
-        ...(spawned.role
-          ? {
-              role: spawned.role,
-              task: args.task,
-              status: collected?.status === 'idle' ? 'completed' : (collected?.status ?? 'running'),
-            }
-          : {}),
-        isolation: worktree ? 'worktree' : 'shared',
-      }
-      if (worktree) details.worktree = worktree
-      if (collected) Object.assign(details, failureDetails(collected))
-      const followUp =
-        ctx.tools.availability?.('subagent_list').status === 'offered'
-          ? 'Use subagent_list for the handle if follow-up is needed'
-          : 'Keep the task reference for follow-up'
+      const { details, shortfall } = spawnReceipt(spawned, args.task, worktree, collected)
+      const followUp = backgroundFollowUp(ctx)
       return {
         content: [
           {
@@ -541,7 +506,7 @@ export function subagentSpawnTool(deps: SubagentDeps, fork = false): ToolDef<typ
             text:
               (sharedNonGit ? 'Child ran in the shared folder because it is not a git repository.\n' : '') +
               (collected
-                ? `Delegated task ${collected.status}${collected.status === 'failed' ? childFailureSuffix(collected) : ''}.\n${collected.text ?? 'No findings returned.'}`
+                ? `Delegated task ${collected.status}${collected.status === 'failed' ? childFailureSuffix(collected) : ''}.\n${collected.text?.trim() ? collected.text : (shortfall?.recoveryHint ?? 'The child is still running.')}`
                 : `Task delegated in the background. A completion notice will carry the findings. ${followUp}; do not repeat internal handles to the user.`),
           },
         ],
@@ -551,7 +516,13 @@ export function subagentSpawnTool(deps: SubagentDeps, fork = false): ToolDef<typ
       }
     },
   }
-  return defineTool(definition)
+  return defineTool({
+    ...definition,
+    async execute(args, ctx) {
+      const result = await definition.execute(args, ctx)
+      return result.isError ? refusedDispatch(result) : result
+    },
+  })
 }
 
 function narrowFilter(parent?: ChildAgentToolFilter, child?: ChildAgentToolFilter): ChildAgentToolFilter {
@@ -628,11 +599,19 @@ export function subagentCollectTool(deps: SubagentDeps): ToolDef<typeof collectP
         result = await ctx.subagent.collect(args.childKey, { wait: args.wait ?? true })
       } catch (error) {
         const ext = missedChild(error) ? externalChild(ctx.session.key, args.childKey)?.listing : undefined
-        if (!ext) return controlFailure(error)
+        if (!ext) {
+          const code = error instanceof CoreError ? error.code : 'E_STORAGE_FAULT'
+          return collectionFailure({ childKey: args.childKey }, error, code)
+        }
         const status = ext.status === 'starting' ? 'running' : ext.status
         result = { childKey: ext.id, status, ...(ext.text ? { text: ext.text } : {}) }
       }
-      if (result.childKey !== args.childKey) return fail('subagent backend returned a mismatched child key')
+      if (result.childKey !== args.childKey)
+        return collectionFailure(
+          { childKey: args.childKey },
+          'subagent backend returned a mismatched child key',
+          'E_RELATION',
+        )
 
       const runtime = runtimeOf(deps)
       const state = runtime.sessions.get(ctx.session.key)
@@ -663,10 +642,17 @@ export function subagentCollectTool(deps: SubagentDeps): ToolDef<typeof collectP
       // A failed or cancelled child says so ahead of anything it wrote; other results are the text.
       const reason = result.status === 'failed' ? childFailureSuffix(result) : ''
       const status = `child ${args.childKey}: ${result.status}${reason}${reason ? '.' : ''}`
+      const shortfall = childShortfall(result, args.wait ?? true)
+      if (shortfall) Object.assign(details, shortfall)
       const prefix = result.status === 'failed' || result.status === 'cancelled'
       const text = prefix ? [status, result.text].filter(Boolean).join('\n') : (result.text ?? status)
       return {
-        content: [{ type: 'text', text }],
+        content: [
+          {
+            type: 'text',
+            text: shortfall && !result.text?.trim() ? [status, shortfall.recoveryHint].join('\n') : text,
+          },
+        ],
         details,
         structured: details,
         ...(result.status === 'failed' ? { isError: true } : {}),

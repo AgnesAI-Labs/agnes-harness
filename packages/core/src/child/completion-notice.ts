@@ -10,7 +10,7 @@ import type { SessionImpl } from '../step/session.js'
 import { reconcileChildCost, settlementAcknowledgements } from './child-cost-summary.js'
 import { childResultCollected, childResultSequence } from './collected-result.js'
 import { childDispatch } from './creation.js'
-import { type ChildEnd, childEnd, childFailureSuffix, clipText as clip } from './failure.js'
+import { type ChildEnd, childEnd, childFailureSuffix, clipText as clip, latestChildTurn } from './failure.js'
 import { retiredCompletionIdentity } from './idle-retirement-fact.js'
 import { childBatchCounts } from './recap-snapshot.js'
 import { recordedChildRole } from './roles.js'
@@ -36,8 +36,8 @@ export function childCompletionId(childKey: string, outcome: ChildOutcome, endSe
 async function childOutcome(
   parent: SessionImpl,
   record: ChildTaskRecord,
-): Promise<{ text: string; endReason?: string; endSeq: number; end: ChildEnd }> {
-  const fromSeq = (record.boundarySeq + 1) as typeof record.boundarySeq
+): Promise<{ text: string; endReason?: string; stepsUsed?: number; endSeq: number; end: ChildEnd }> {
+  const { fromSeq, stepsUsed } = await latestChildTurn(parent, record)
   const [message, end] = await Promise.all([
     parent.d.log.storage.scan(record.childKey, {
       type: 'assistant/message',
@@ -52,6 +52,7 @@ async function childOutcome(
     ?.content
   return {
     endSeq: end[0]?.seq ?? 0,
+    ...(stepsUsed === undefined ? {} : { stepsUsed }),
     text: (content ?? [])
       .filter((block) => block.type === 'text' && typeof block.text === 'string')
       .map((block) => block.text)
@@ -102,7 +103,7 @@ export async function childCompletionInput(
   outcome: ChildOutcome,
   options: ChildCompletionOptions = {},
 ): Promise<{ system: SystemInput; commandId: string; resultSeq: number }> {
-  const { text, endReason, endSeq, end } = await childOutcome(parent, record)
+  const { text, endReason, endSeq, end, stepsUsed } = await childOutcome(parent, record)
   const status =
     outcome === 'failed' && (endReason === 'budget' || endReason === 'max_steps')
       ? ('budget_stopped' as const)
@@ -118,6 +119,17 @@ export async function childCompletionInput(
   const batch = await batchFacts(parent)
   const summaryLimit = MAX_SUMMARY_CHARS - batch.suffix.length
   const result = text.trim()
+  const shortfall =
+    !result || outcome !== 'completed'
+      ? {
+          isShortfall: true,
+          stopReason:
+            outcome === 'completed' ? 'empty_output' : (options.end?.stopReason ?? endReason ?? outcome),
+          stepsUsed: stepsUsed ?? null,
+          lastError: error ?? null,
+          recoveryHint: 'Call subagent_collect for the child session details or report the missing evidence.',
+        }
+      : undefined
   const truncated = result.length > MAX_RESULT_CHARS
   const handled = role ? `Handled by ${clip(role.title.en, MAX_LABEL_CHARS)} / 由 ${label} 处理. ` : ''
   const lead = options.continuable
@@ -130,7 +142,7 @@ export async function childCompletionInput(
   const summary =
     clip(
       !result
-        ? `${handled}${lead}`
+        ? `${handled}${lead} ${shortfall?.recoveryHint ?? more}`
         : room < 1
           ? `${handled}${lead}${more}`
           : `${head}${clip(result, room)}${result.length > room ? more : ''}`,
@@ -144,6 +156,7 @@ export async function childCompletionInput(
       ...(await childDispatch(parent, record)),
       childKey: record.childKey,
       ...(role ? { role } : {}),
+      ...shortfall,
       status,
       ...(options.continuable ? { continuable: true } : {}),
       ...(error ? { error } : {}),
@@ -258,13 +271,28 @@ export async function deliverChildStateNotice(
   const batch = await batchFacts(parent)
   const text = detail ? clip(detail, MAX_SUMMARY_RESULT_CHARS) : ''
   const lead = `Background child ${childKey} is ${state}.${text ? ` ${text}` : ''}`
-  const summary = clip(lead, MAX_SUMMARY_CHARS - batch.suffix.length) + batch.suffix
+  const recoveryHint =
+    state === 'waiting_approval'
+      ? 'Resolve the pending approval before collecting again.'
+      : 'Inspect the child state before resuming or collecting it.'
+  const summary = clip(`${lead} ${recoveryHint}`, MAX_SUMMARY_CHARS - batch.suffix.length) + batch.suffix
   const commandId = `child-state:${sha256Hex(JSON.stringify([childKey, stateRevision, state]))}`
   const system: SystemInput = {
     source: CHILD_COMPLETION_SOURCE,
     type: 'child-state',
     summary,
-    data: { ...batch.data, childKey, state, ...(text ? { detail: text } : {}) },
+    data: {
+      ...batch.data,
+      ...(await childDispatch(parent, record)),
+      childKey,
+      state,
+      isShortfall: true,
+      stopReason: state,
+      stepsUsed: (await latestChildTurn(parent, record)).stepsUsed,
+      lastError: null,
+      recoveryHint,
+      ...(text ? { detail: text } : {}),
+    },
   }
   await parent.enqueue(
     'next-turn',

@@ -630,7 +630,10 @@ describe('subagent_spawn', () => {
     const result = await subagentSpawnTool(deps()).execute({ task: 't', wait: true }, failed.ctx)
     expect(result.isError).toBe(true)
     expect(result.content).toEqual([
-      { type: 'text', text: 'Delegated task failed: AUTH (route=google).\nNo findings returned.' },
+      {
+        type: 'text',
+        text: 'Delegated task failed: AUTH (route=google).\nInspect the child session before retrying or reporting partial findings.',
+      },
     ])
     expect(result.details).toMatchObject({ childKey: 'c-failed', error })
 
@@ -652,7 +655,12 @@ describe('subagent_spawn', () => {
     })
     const plain = await subagentSpawnTool(deps()).execute({ task: 't', wait: true }, bare.ctx)
     expect(plain.isError).toBe(true)
-    expect(plain.content).toEqual([{ type: 'text', text: 'Delegated task failed.\nNo findings returned.' }])
+    expect(plain.content).toEqual([
+      {
+        type: 'text',
+        text: 'Delegated task failed.\nInspect the child session before retrying or reporting partial findings.',
+      },
+    ])
     expect(plain.details).not.toHaveProperty('error')
 
     // A cap names itself; a cancelled child is not an error and reads cancelled.
@@ -663,7 +671,10 @@ describe('subagent_spawn', () => {
     const stopped = await subagentSpawnTool(deps()).execute({ task: 't', wait: true }, capped.ctx)
     expect(stopped.isError).toBe(true)
     expect(stopped.content).toEqual([
-      { type: 'text', text: 'Delegated task failed: stopped at its step limit.\nNo findings returned.' },
+      {
+        type: 'text',
+        text: 'Delegated task failed: stopped at its step limit.\nDelegate a narrower task or adjust its limit before retrying.',
+      },
     ])
     expect(stopped.details).toMatchObject({ stopReason: 'max_steps' })
     const cancelled = context({
@@ -673,8 +684,30 @@ describe('subagent_spawn', () => {
     const halted = await subagentSpawnTool(deps()).execute({ task: 't', wait: true }, cancelled.ctx)
     expect(halted.isError).toBeUndefined()
     expect(halted.content).toEqual([
-      { type: 'text', text: 'Delegated task cancelled.\nNo findings returned.' },
+      {
+        type: 'text',
+        text: 'Delegated task cancelled.\nInspect the child session before retrying or reporting partial findings.',
+      },
     ])
+
+    for (const [status, stopReason] of [
+      ['completed', 'empty_output'],
+      ['waiting_approval', 'waiting_approval'],
+    ] as const) {
+      const empty = context({ collect: async (childKey) => ({ childKey, status, text: '  ', stepsUsed: 3 }) })
+      const result = await subagentSpawnTool(deps()).execute({ task: 'find evidence', wait: true }, empty.ctx)
+      expect(result.structured).toMatchObject({
+        childKey: 'child-1',
+        isShortfall: true,
+        stopReason,
+        stepsUsed: 3,
+        lastError: null,
+        recoveryHint: expect.any(String),
+      })
+      expect(result.content[0]).toMatchObject({
+        text: expect.stringContaining(status === 'completed' ? 'no findings' : 'approval'),
+      })
+    }
 
     // A completed child is not an error.
     const done = await subagentSpawnTool(deps()).execute({ task: 't', wait: true }, context().ctx)
@@ -817,7 +850,11 @@ describe('subagent_spawn', () => {
 
     const runC = await spawn.execute({ task: 'C' }, c.ctx)
     expect(runC.isError).toBe(true)
-    expect(runC.structured).toEqual({
+    expect(runC.structured).toMatchObject({
+      isShortfall: true,
+      stopReason: 'admission_refused',
+      childKey: null,
+      stepsUsed: 0,
       code: 'E_CHILD_LIMIT',
       limit: 2,
       active: 2,
@@ -971,8 +1008,20 @@ describe('subagent_collect on a failed child', () => {
     const failed = context({ collect: async (childKey) => ({ childKey, status: 'failed', error }) })
     const result = await subagentCollectTool(deps()).execute({ childKey: 'c1' }, failed.ctx)
     expect(result.isError).toBe(true)
-    expect(result.content).toEqual([{ type: 'text', text: 'child c1: failed: AUTH (route=anthropic).' }])
-    expect(result.details).toEqual({ childKey: 'c1', status: 'failed', error })
+    expect(result.content).toEqual([
+      {
+        type: 'text',
+        text: 'child c1: failed: AUTH (route=anthropic).\nInspect the child session before retrying or reporting partial findings.',
+      },
+    ])
+    expect(result.structured).toMatchObject({
+      childKey: 'c1',
+      status: 'failed',
+      isShortfall: true,
+      lastError: error,
+      stepsUsed: null,
+      error,
+    })
 
     const partial = context({
       collect: async (childKey) => ({ childKey, status: 'failed', text: 'half done', error }),
@@ -986,7 +1035,12 @@ describe('subagent_collect on a failed child', () => {
     const bare = context({ collect: async (childKey) => ({ childKey, status: 'failed' }) })
     const plain = await subagentCollectTool(deps()).execute({ childKey: 'c3' }, bare.ctx)
     expect(plain.isError).toBe(true)
-    expect(plain.content).toEqual([{ type: 'text', text: 'child c3: failed' }])
+    expect(plain.content).toEqual([
+      {
+        type: 'text',
+        text: 'child c3: failed\nInspect the child session before retrying or reporting partial findings.',
+      },
+    ])
 
     const capped = context({
       collect: async (childKey) => ({ childKey, status: 'failed', stopReason: 'budget', text: 'so far' }),
@@ -996,7 +1050,12 @@ describe('subagent_collect on a failed child', () => {
     expect(stopped.content).toEqual([
       { type: 'text', text: 'child c4: failed: stopped at its budget.\nso far' },
     ])
-    expect(stopped.details).toEqual({ childKey: 'c4', status: 'failed', stopReason: 'budget' })
+    expect(stopped.structured).toMatchObject({
+      childKey: 'c4',
+      status: 'failed',
+      stopReason: 'budget',
+      isShortfall: true,
+    })
 
     // A cancelled child is not an error, and its result says cancelled ahead of anything it wrote.
     for (const text of [undefined, 'half done']) {
@@ -1006,7 +1065,12 @@ describe('subagent_collect on a failed child', () => {
       const result5 = await subagentCollectTool(deps()).execute({ childKey: 'c5' }, cancelled.ctx)
       expect(result5.isError).toBeUndefined()
       expect(result5.content).toEqual([
-        { type: 'text', text: text ? `child c5: cancelled\n${text}` : 'child c5: cancelled' },
+        {
+          type: 'text',
+          text: text
+            ? `child c5: cancelled\n${text}`
+            : 'child c5: cancelled\nInspect the child session before retrying or reporting partial findings.',
+        },
       ])
     }
   })
@@ -1201,7 +1265,11 @@ describe('child allowlist and continuable controls', () => {
     expect(first.isError).toBeUndefined()
     const second = await spawn.execute({ task: 'lane-2' }, ctx)
     expect(second.isError).toBe(true)
-    expect(second.structured).toEqual({
+    expect(second.structured).toMatchObject({
+      isShortfall: true,
+      stopReason: 'admission_refused',
+      childKey: null,
+      stepsUsed: 0,
       code: 'E_CHILD_LIMIT',
       limit: 1,
       active: 1,
@@ -1512,7 +1580,11 @@ describe('child allowlist and continuable controls', () => {
     ]
     const overLimit = await spawn3.execute({ task: 'C' }, c3.ctx)
     expect(overLimit.isError).toBe(true)
-    expect(overLimit.structured).toEqual({
+    expect(overLimit.structured).toMatchObject({
+      isShortfall: true,
+      stopReason: 'admission_refused',
+      childKey: null,
+      stepsUsed: 0,
       code: 'E_CHILD_LIMIT',
       limit: 1,
       active: 1,
@@ -1635,7 +1707,11 @@ describe('child allowlist and continuable controls', () => {
 
       const blocked = await spawn.execute({ task: 'new child' }, realCtx)
       expect(blocked.isError).toBe(true)
-      expect(blocked.structured).toEqual({
+      expect(blocked.structured).toMatchObject({
+        isShortfall: true,
+        stopReason: 'admission_refused',
+        childKey: null,
+        stepsUsed: 0,
         code: 'E_CHILD_LIMIT',
         limit: 1,
         active: 1,
