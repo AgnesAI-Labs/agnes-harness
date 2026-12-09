@@ -16,12 +16,13 @@ import {
   SettingsGroup,
   SettingsItem,
   SettingsTag,
-  trackPageRequest,
+  scopedResourceKey,
+  setResource,
   useAutosave,
+  useResource,
   useUiText,
 } from '@agnes/web-ui'
-import { useEffect, useState } from 'react'
-import { choiceName, type ResolvedComposition, readComposition } from '../../settings/choices.js'
+import { choiceName, readComposition } from '../../settings/choices.js'
 import { SETTINGS_NAMESPACE, settingsCatalog } from '../../settings/locales.js'
 import { AdminApiError, type PluginAdminApi } from './api.js'
 import { identity } from './composition-labels.js'
@@ -50,50 +51,35 @@ export function SessionDefaultsPanel({
   canSave,
   t,
   providers = [],
+  modelOnly = false,
 }: {
   api: PluginAdminApi | undefined
   canSave: boolean
   t: Text
   /** The runtime catalog's providers; without it only the saved defaults are listed. */
   providers?: readonly Provider[] | undefined
+  modelOnly?: boolean
 }) {
   const { t: choiceText } = useUiText(SETTINGS_NAMESPACE, settingsCatalog)
-  const [composition, setComposition] = useState<ResolvedComposition>()
-  const [catalog, setCatalog] = useState<{
-    loops: readonly AdminLoop[]
-    adapters: readonly AdminModelAdapter[]
-    snapshot: SessionDefaultsSnapshot
-  }>()
-  const [busy, setBusy] = useState(false)
-  const [failed, setFailed] = useState(false)
-  const [reload, setReload] = useState(0)
-  // biome-ignore lint/correctness/useExhaustiveDependencies: reload is an explicit request to reread host catalogs.
-  useEffect(() => {
-    let current = true
-    setFailed(false)
-    if (!api)
-      return () => {
-        current = false
-      }
-    setBusy(true)
-    trackPageRequest(
-      Promise.all([api.loops(), api.modelAdapters(), api.composition().catch(() => undefined)]),
-    )
-      .then(([loops, adapters, resolved]) => {
-        if (!current) return
-        setComposition(readComposition(resolved))
-        setCatalog({ loops: loops.loops, adapters: adapters.modelAdapters, snapshot: loops })
-      })
-      .catch(() => {
-        if (current) setFailed(true)
-      })
-      .finally(() => {
-        if (current) setBusy(false)
-      })
-    return () => {
-      current = false
+  const resourceKey = api ? scopedResourceKey(api, 'settings:session-defaults') : undefined
+  const read = useResource(resourceKey, async () => {
+    if (!api) throw new Error('Admin unavailable')
+    const [loops, adapters, resolved] = await Promise.all([
+      api.loops(),
+      api.modelAdapters(),
+      api.composition().catch(() => undefined),
+    ])
+    return {
+      loops: loops.loops,
+      adapters: adapters.modelAdapters,
+      snapshot: loops as SessionDefaultsSnapshot,
+      composition: readComposition(resolved),
     }
-  }, [api, reload])
+  })
+  const catalog = read.data
+  const composition = catalog?.composition
+  const busy = read.loading
+  const failed = !!read.error
   const storedLoop = catalog && defaultLoop(catalog.snapshot.defaults)
   const storedAdapter = catalog && defaultModelAdapter(catalog.snapshot.defaults)
   const stored: Choice | undefined = catalog && {
@@ -103,13 +89,18 @@ export function SessionDefaultsPanel({
   }
   const choice = useAutosave<Choice>({
     resourceKey: 'settings:session-defaults',
-    onSaved: () => reportSuccess('session-defaults', fallbackT('ui.defaultsSaved')),
+    onSaved: () =>
+      reportSuccess(modelOnly ? 'primary-default-model' : 'session-defaults', fallbackT('ui.defaultsSaved')),
     stored,
     equal: sameChoice,
     save: async (next) => {
-      if (!api || !catalog) throw new Error('not ready')
-      const loop = catalog.loops.find((entry) => identity(entry) === next.loop)
-      const adapter = catalog.adapters.find((entry) => identity(entry) === next.adapter)
+      if (!api || !catalog || !resourceKey) throw new Error('not ready')
+      const loop =
+        catalog.loops.find((entry) => identity(entry) === next.loop) ??
+        (next.loop === stored?.loop ? storedLoop : undefined)
+      const adapter =
+        catalog.adapters.find((entry) => identity(entry) === next.adapter) ??
+        (next.adapter === stored?.adapter ? storedAdapter : undefined)
       const { preset, permission } = catalog.snapshot.defaults
       const snapshot = await api
         .saveDefaults({
@@ -134,10 +125,10 @@ export function SessionDefaultsPanel({
         .catch((error: unknown) => {
           // Saved elsewhere first: read the current defaults so Retry saves on their revision.
           if (error instanceof AdminApiError && error.details.code === 'CONFIG_REVISION_CONFLICT')
-            setReload((count) => count + 1)
+            read.reload()
           throw error
         })
-      setCatalog((known) => (known ? { ...known, snapshot } : known))
+      setResource(resourceKey, { ...catalog, snapshot })
     },
   })
   const value = choice.value ?? { loop: '', adapter: '', model: '' }
@@ -198,99 +189,161 @@ export function SessionDefaultsPanel({
   const follow = (name?: string) =>
     name ? `${t('defaults.configured')} · ${name}` : t('defaults.configured')
   const set = (next: Partial<Choice>) => choice.set({ ...value, ...next })
-  return (
-    <SettingsBlock
-      label={t('defaults.title')}
-      className="plugin-session-defaults"
-      data-testid="session-defaults"
-      aria-busy={busy || choice.busy}
-      failed={choice.failed}
-      onRetry={choice.retry}
-      state={failed ? 'error' : busy && !catalog ? 'loading' : undefined}
-      onReload={() => setReload((count) => count + 1)}
-    >
-      {catalog && (
-        <>
-          <SettingsDrill
-            id="session-loop"
-            data-testid="session-default-loop"
-            label={t('defaults.loop')}
-            info={t('defaults.loop-hint')}
-            value={
-              <>
-                {staleLoop && staleTag}
-                {selectedLoop ? loopName(selectedLoop) : follow(resolvedLoop && loopName(resolvedLoop))}
-              </>
-            }
-            description={t('defaults.loop-hint')}
-          >
-            <SettingsGroup
-              role="radiogroup"
-              aria-label={t('defaults.loop')}
-              className="agnes-settings-choices"
-            >
-              <SettingsChoice
-                type="radio"
-                name="session-default-loop"
-                value=""
-                data-testid="session-loop-follow"
-                checked={!value.loop}
-                disabled={locked}
-                onChange={() => set({ loop: '' })}
-                label={follow(resolvedLoop && loopName(resolvedLoop))}
-                hint={source && `${t('defaults.source')}: ${source}`}
-              />
-              {catalog.loops.map((entry) => (
-                <SettingsChoice
-                  key={identity(entry)}
-                  type="radio"
-                  name="session-default-loop"
-                  value={identity(entry)}
-                  data-testid={`session-loop-${entry.id}`}
-                  checked={value.loop === identity(entry)}
-                  disabled={locked}
-                  onChange={() => set({ loop: identity(entry) })}
-                  label={loopName(entry)}
-                  hint={[
-                    t('defaults.loop-from', { name: `${entry.sourcePackage} ${entry.version}` }),
-                    entry.capabilities.length
-                      ? t('defaults.loop-can', { list: entry.capabilities.join('、') })
-                      : '',
-                  ]
-                    .filter(Boolean)
-                    .join(' · ')}
-                />
-              ))}
-            </SettingsGroup>
-            {staleLoop && <p className="agnes-settings-note">{t('defaults.stale')}</p>}
-            <p className="agnes-settings-note">
-              {t('defaults.loop-source', {
-                source: value.loop
-                  ? choiceText('choiceSourceAdmin')
-                  : (source ?? choiceText('choiceSourceProfile')),
-              })}
-            </p>
-          </SettingsDrill>
+  if (modelOnly)
+    return (
+      <SettingsBlock
+        id="settings-primary-default-model"
+        label={t('defaults.title')}
+        className="plugin-session-defaults"
+        data-testid="session-defaults"
+        aria-busy={busy || choice.busy}
+        failed={choice.failed}
+        onRetry={choice.retry}
+        state={failed ? 'error' : busy && !catalog ? 'loading' : undefined}
+        onReload={read.reload}
+      >
+        {catalog && (
           <SettingsItem label={t('defaults.model')}>
-            {staleModel && staleTag}
+            {(staleModel || staleAdapter) && staleTag}
             <Select<string>
               aria-label={t('defaults.model')}
-              data-testid="session-default-model"
-              value={selectedAdapter ? value.model || null : ''}
-              disabled={locked || !selectedAdapter}
+              data-testid="primary-session-default-model"
+              value={value.adapter && value.model ? JSON.stringify([value.adapter, value.model]) : ''}
+              disabled={locked}
               popupMatchSelectWidth={false}
-              onChange={(next) => set({ model: next })}
-              options={
-                selectedAdapter
-                  ? selectedAdapter.models.map((entry) => ({
-                      value: entry.id,
-                      label: entry.label ?? entry.id,
-                    }))
-                  : [{ value: '', label: t('defaults.model-follow') }]
-              }
+              onChange={(next) => {
+                if (!next) set({ adapter: '', model: '' })
+                else {
+                  const [adapter, model] = JSON.parse(next) as [string, string]
+                  set({ adapter, model })
+                }
+              }}
+              options={[
+                { value: '', label: t('defaults.model-follow') },
+                ...(staleModel || staleAdapter
+                  ? [
+                      {
+                        value: JSON.stringify([value.adapter, value.model]),
+                        label: value.model,
+                        disabled: true,
+                      },
+                    ]
+                  : []),
+                ...defaultAdapterChoices(catalog.adapters).flatMap((adapter) =>
+                  adapter.models.map((model) => ({
+                    value: JSON.stringify([identity(adapter), model.id]),
+                    label: `${model.label ?? model.id} · ${adapter.label ?? adapter.id}`,
+                  })),
+                ),
+              ]}
             />
           </SettingsItem>
-          {EVERYDAY_SLOTS.map((kind) => slotRow(kind, false))}
+        )}
+      </SettingsBlock>
+    )
+  return (
+    <div className="agnes-settings-stack" data-testid="session-defaults">
+      <SettingsBlock
+        label={t('defaults.title')}
+        className="plugin-session-defaults"
+        aria-busy={busy || choice.busy}
+        failed={choice.failed}
+        onRetry={choice.retry}
+        state={failed ? 'error' : busy && !catalog ? 'loading' : undefined}
+        onReload={read.reload}
+      >
+        {catalog && (
+          <>
+            <SettingsDrill
+              id="session-loop"
+              data-testid="session-default-loop"
+              label={t('defaults.loop')}
+              info={t('defaults.loop-hint')}
+              value={
+                <>
+                  {staleLoop && staleTag}
+                  {selectedLoop ? loopName(selectedLoop) : follow(resolvedLoop && loopName(resolvedLoop))}
+                </>
+              }
+              description={t('defaults.loop-hint')}
+            >
+              <SettingsGroup
+                role="radiogroup"
+                aria-label={t('defaults.loop')}
+                className="agnes-settings-choices"
+              >
+                <SettingsChoice
+                  type="radio"
+                  name="session-default-loop"
+                  value=""
+                  data-testid="session-loop-follow"
+                  checked={!value.loop}
+                  disabled={locked}
+                  onChange={() => set({ loop: '' })}
+                  label={follow(resolvedLoop && loopName(resolvedLoop))}
+                  hint={source && `${t('defaults.source')}: ${source}`}
+                />
+                {catalog.loops.map((entry) => (
+                  <SettingsChoice
+                    key={identity(entry)}
+                    type="radio"
+                    name="session-default-loop"
+                    value={identity(entry)}
+                    data-testid={`session-loop-${entry.id}`}
+                    checked={value.loop === identity(entry)}
+                    disabled={locked}
+                    onChange={() => set({ loop: identity(entry) })}
+                    label={loopName(entry)}
+                    hint={[
+                      t('defaults.loop-from', { name: `${entry.sourcePackage} ${entry.version}` }),
+                      entry.capabilities.length
+                        ? t('defaults.loop-can', { list: entry.capabilities.join('、') })
+                        : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')}
+                  />
+                ))}
+              </SettingsGroup>
+              {staleLoop && <p className="agnes-settings-note">{t('defaults.stale')}</p>}
+              <p className="agnes-settings-note">
+                {t('defaults.loop-source', {
+                  source: value.loop
+                    ? choiceText('choiceSourceAdmin')
+                    : (source ?? choiceText('choiceSourceProfile')),
+                })}
+              </p>
+            </SettingsDrill>
+            <SettingsItem label={t('defaults.model')}>
+              {staleModel && staleTag}
+              <Select<string>
+                aria-label={t('defaults.model')}
+                data-testid="session-default-model"
+                value={selectedAdapter ? value.model || null : ''}
+                disabled={locked || !selectedAdapter}
+                popupMatchSelectWidth={false}
+                onChange={(next) => set({ model: next })}
+                options={
+                  selectedAdapter
+                    ? selectedAdapter.models.map((entry) => ({
+                        value: entry.id,
+                        label: entry.label ?? entry.id,
+                      }))
+                    : [{ value: '', label: t('defaults.model-follow') }]
+                }
+              />
+            </SettingsItem>
+            {EVERYDAY_SLOTS.map((kind) => slotRow(kind, false))}
+          </>
+        )}
+      </SettingsBlock>
+      {catalog && (
+        <SettingsBlock
+          label={t('defaults.advanced-services')}
+          className="plugin-session-defaults-advanced"
+          data-testid="session-defaults-advanced"
+          aria-busy={busy || choice.busy}
+        >
           <SettingsItem label={t('defaults.adapter')} info={t('defaults.adapter-hint')}>
             {staleAdapter && staleTag}
             <Select<string>
@@ -332,8 +385,8 @@ export function SessionDefaultsPanel({
               <SettingsBlock>{moreSlots.map((kind) => slotRow(kind, true))}</SettingsBlock>
             </SettingsDrill>
           )}
-        </>
+        </SettingsBlock>
       )}
-    </SettingsBlock>
+    </div>
   )
 }

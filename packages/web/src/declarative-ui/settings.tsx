@@ -48,6 +48,8 @@ export function PluginUiSettingsPage() {
     const closed = prior.current
     prior.current = settings
     const closeButton = document.getElementById('config-close')
+    const form = closeButton?.closest('form')
+    form?.toggleAttribute('data-declarative-page', !!settings)
     if (
       !settings &&
       closed &&
@@ -56,6 +58,7 @@ export function PluginUiSettingsPage() {
       closeButton?.closest('dialog')?.open
     )
       returnPluginUiFocus(closed.trigger, document.getElementById('settings-back'), closeButton)
+    return () => form?.removeAttribute('data-declarative-page')
   }, [settings])
   if (!settings) return null
   return (

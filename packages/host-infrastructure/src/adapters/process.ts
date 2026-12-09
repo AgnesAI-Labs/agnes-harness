@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process'
+import { constants } from 'node:os'
 import { dirname, join } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import { fileURLToPath } from 'node:url'
@@ -59,6 +60,7 @@ export async function openLocalProcess(
   const stdout = new StringDecoder('utf8'),
     stderr = new StringDecoder('utf8')
   let ended = false
+  let groupReleased = false
   let stoppedProcesses: number | undefined, cleanupError: Error | undefined
   let drain: ReturnType<typeof setTimeout> | undefined,
     detachedOutput = false
@@ -69,6 +71,15 @@ export async function openLocalProcess(
   child.stderr!.on('data', (bytes: Buffer) => {
     if (!detachedOutput) emit({ stream: 'stderr', text: stderr.write(bytes) })
   })
+  const ptyOutputEnded = request.pty
+    ? new Promise<void>((resolve) => {
+        child.stdout!.once('end', () => {
+          const tail = stdout.end()
+          if (tail) emit({ stream: 'stdout', text: tail })
+          resolve()
+        })
+      })
+    : undefined
   let settle!: (exit: import('@agnes/extension-api').ProcessExit) => void
   const exited = new Promise<import('@agnes/extension-api').ProcessExit>((resolve) => {
     settle = resolve
@@ -78,7 +89,7 @@ export async function openLocalProcess(
     emit({ stream: 'stdout', text: stdout.end() })
     emit({ stream: 'stderr', text: stderr.end() })
     settle({
-      code,
+      code: request.pty && signal ? 128 + constants.signals[signal] : code,
       ...(signal ? { signal } : {}),
       ...(cleanupError ? { error: cleanupError } : {}),
       ...(stoppedProcesses === undefined ? {} : { stoppedProcesses }),
@@ -90,6 +101,7 @@ export async function openLocalProcess(
     if (!windows && !request.pty && child.pid)
       try {
         stoppedProcesses = stopProcessGroup(child.pid)
+        groupReleased = true
       } catch (error) {
         cleanupError = error as Error
       }
@@ -137,7 +149,8 @@ export async function openLocalProcess(
   const control = child.stdio[3] as NodeJS.WritableStream | undefined
   control?.on('error', () => undefined)
   const signal = async (name: 'SIGINT' | 'SIGTERM' | 'SIGHUP' | 'SIGKILL') => {
-    if (ended) return
+    // The exit handler has reaped this group. Pipes held by a detached process may still be draining.
+    if (ended || groupReleased) return
     if (request.pty) return write(control!, `${name === 'SIGKILL' ? 'close' : name}\n`)
     if (windows && name === 'SIGKILL') {
       await new Promise<void>((resolve, reject) => {
@@ -155,7 +168,10 @@ export async function openLocalProcess(
   }
   let closing: Promise<void> | undefined
   const handle: SandboxProcess = {
+    ...(request.stdin === undefined ? {} : { stdinSealed: true }),
+    ...(child.pid ? { pid: child.pid } : {}),
     enforcement: request.enforcement ?? { level: 'none', scope: [] },
+    ...(ptyOutputEnded ? { ptyOutputEnded } : {}),
     exited,
     onOutput(listener) {
       listeners.add(listener)
@@ -163,7 +179,10 @@ export async function openLocalProcess(
       pendingBytes = 0
       return () => listeners.delete(listener)
     },
-    write: (text) => write(child.stdin!, text),
+    write: (text) =>
+      request.stdin === undefined
+        ? write(child.stdin!, text)
+        : Promise.reject(new Error('process stdin is sealed')),
     resize: async (columns, rows) => {
       dimensions(columns, rows)
       if (!request.pty) throw new Error('process is not a PTY')
@@ -179,6 +198,10 @@ export async function openLocalProcess(
       return closing
     },
   }
+  if (request.stdin !== undefined)
+    child.stdin!.end(request.stdin, (error?: Error | null) => {
+      if (error) cleanupError ??= error
+    })
   if (request.signal?.aborted) {
     await handle.close()
     request.signal.throwIfAborted()

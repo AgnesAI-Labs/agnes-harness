@@ -42,20 +42,26 @@ async function rows(locale: 'en' | 'zh-CN', providers: ReturnType<typeof provide
   }))
 }
 
-it('says in the model adapter list that the built-in Jev adapter takes payloads only', async () => {
+it('says in the model adapter list that the built-in decision adapter handles background tasks only', async () => {
   const jev = provider('typesafe-systemone', ['payload', 'payloadOnly'])
   // The summary keeps three items, so the line that matters is the one shown, not only listed below.
   expect(await rows('en', [jev])).toEqual([
-    { title: 'TypeSafe Jev (side calls)', summary: 'Available · 1.0.0 · Payload requests only, no chat' },
+    {
+      title: 'TypeSafe Decision (workflow)',
+      summary: 'Available · 1.0.0 · Background task model, not for chat',
+    },
   ])
   await act(async () => root?.unmount())
   document.body.replaceChildren()
   expect(await rows('zh-CN', [jev])).toEqual([
-    { title: 'TypeSafe Jev（旁路调用）', summary: expect.stringContaining('仅载荷请求，不用于对话') },
+    {
+      title: 'TypeSafe 决策模型（工作流）',
+      summary: expect.stringContaining('仅用于后台任务，不用于对话'),
+    },
   ])
 })
 
-it('names a mixed adapter by the payload capability alone', async () => {
+it('names a mixed adapter by the structured-task capability alone', async () => {
   const [row] = await rows('en', [provider('acme', ['payload'])])
-  expect(row?.summary).toBe('Available · 1.0.0 · Payload requests')
+  expect(row?.summary).toBe('Available · 1.0.0 · Structured tasks')
 })

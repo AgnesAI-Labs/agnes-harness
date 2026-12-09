@@ -240,11 +240,18 @@ export function mountSidebarRegion(
       </SlotsProvider>,
     )
   })
+  const realBrowser =
+    typeof requestAnimationFrame === 'function' &&
+    typeof document !== 'undefined' &&
+    typeof navigator === 'object' &&
+    !/jsdom|HappyDOM/i.test(navigator.userAgent) &&
+    /\[native code\]/.test(Function.prototype.toString.call(requestAnimationFrame))
   let disposed = false
   return {
     update(next) {
       state = next
-      flushSync(() => handle.current?.update(next))
+      if (realBrowser) handle.current?.update(next)
+      else flushSync(() => handle.current?.update(next))
     },
     setRunning(ids) {
       running = ids

@@ -1,4 +1,10 @@
 import type { ThinkingLevel } from '@agnes/protocol'
+import { ANTHROPIC_MODELS } from '@earendil-works/pi-ai/providers/anthropic.models'
+import { GOOGLE_MODELS } from '@earendil-works/pi-ai/providers/google.models'
+import { MOONSHOTAI_MODELS } from '@earendil-works/pi-ai/providers/moonshotai.models'
+import { OPENAI_MODELS } from '@earendil-works/pi-ai/providers/openai.models'
+import { QWEN_TOKEN_PLAN_MODELS } from '@earendil-works/pi-ai/providers/qwen-token-plan.models'
+import { ZAI_MODELS } from '@earendil-works/pi-ai/providers/zai.models'
 
 /**
  * Corrections for models whose installed pi-ai catalogue entry is incomplete or wrong,
@@ -20,3 +26,13 @@ export const KNOWN_THINKING_CORRECTIONS: Readonly<
   'deepseek-v4-pro': { low: 'low', high: 'high', max: 'max' },
   'deepseek-v4-flash': { low: 'low', high: 'high', max: 'max' },
 }
+
+/** Chat model facts from the pinned wire library, with first-party catalogues taking precedence. */
+export const piChatModels = Object.values({
+  ...QWEN_TOKEN_PLAN_MODELS,
+  ...ZAI_MODELS,
+  ...MOONSHOTAI_MODELS,
+  ...ANTHROPIC_MODELS,
+  ...GOOGLE_MODELS,
+  ...OPENAI_MODELS,
+})

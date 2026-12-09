@@ -50,7 +50,14 @@ export function SearchBar({
           {...(onChange ? { onChange: (event) => onChange(event.target.value) } : {})}
           onKeyDown={(event) => {
             inputProps?.onKeyDown?.(event)
-            if (event.key !== 'Enter' || event.defaultPrevented || !onSubmit) return
+            if (event.defaultPrevented) return
+            if (event.key === 'Escape' && onChange && value) {
+              event.preventDefault()
+              event.stopPropagation()
+              onChange('')
+              return
+            }
+            if (event.key !== 'Enter' || !onSubmit) return
             event.preventDefault()
             onSubmit()
           }}

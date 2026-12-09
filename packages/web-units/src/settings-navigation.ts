@@ -2,7 +2,7 @@ import { setDisclosureOpen } from '@agnes/web-ui'
 import type { SettingsNavigationEntry } from './settings.js'
 
 const merged: Readonly<Record<string, readonly [string, string]>> = {
-  bundles: ['models', 'bundles'],
+  bundles: ['diagnostics', 'bundles'],
   'system-prompt': ['models', 'system-prompt'],
   context: ['models', 'context'],
   // Adding an account is a page of Models and accounts.
@@ -10,13 +10,14 @@ const merged: Readonly<Record<string, readonly [string, string]>> = {
   // Subpages of Permissions and security open from their rows.
   'auto-review': ['security', 'auto-review'],
   'approval-rules': ['security', 'approval-rules'],
-  isolation: ['security', 'isolation'],
+  isolation: ['diagnostics', 'isolation'],
+  'background-jobs': ['diagnostics', 'background-jobs'],
   // Subpages of Runtime configuration open from their rows.
   'prompt-preview': ['models', 'prompt-preview'],
-  'agent-fde': ['models', 'bundles'],
+  'agent-fde': ['diagnostics', 'bundles'],
   'runtime-config': ['models', 'models'],
   'runtime-configuration': ['models', 'models'],
-  'additional-combinations': ['models', 'bundles'],
+  'additional-combinations': ['diagnostics', 'bundles'],
   'session-slots': ['models', 'session-slots'],
   // The loop is chosen in New session defaults → Execution method; memory and instructions are the General page's Personalization.
   execution: ['models', 'session-loop'],
@@ -78,7 +79,13 @@ export function settingsMoved(id: string): SettingsMoveTarget | undefined {
   return Object.hasOwn(SETTINGS_MOVED, id) ? SETTINGS_MOVED[id] : undefined
 }
 
-export const SETTINGS_EVERYDAY_GROUPS = ['general', 'accounts', 'security', 'application'] as const
+export const SETTINGS_EVERYDAY_GROUPS = [
+  'general',
+  'accounts',
+  'security',
+  'cloud-connection',
+  'application',
+] as const
 
 export function settingsGroup(group: string): string {
   if (group === 'advanced') return group
@@ -92,13 +99,13 @@ export function advancedSettings(group: string): boolean {
 
 /** Groups whose pages are each listed by name; an everyday group is one entry for all its pages. */
 export function listedSettingsGroup(group: string): boolean {
-  return settingsGroup(group) !== group || group === 'advanced'
+  return settingsGroup(group) === 'extensions'
 }
 
 /** Pages shown as tabs of one screen: the sections of one everyday group. Listed pages stand alone. */
 export function settingsTabGroup(entry: Pick<SettingsNavigationEntry, 'id' | 'group'>): string {
   const group = settingsGroup(entry.group)
-  return listedSettingsGroup(entry.group) ? `${group}:${entry.id}` : group
+  return group === 'advanced' || listedSettingsGroup(entry.group) ? `${group}:${entry.id}` : group
 }
 
 /** The entries the dialog lists: every registered section, the advanced ones only while they show. */
@@ -147,7 +154,12 @@ export function revealSettingsAnchor(anchor: string): void {
   const node =
     document.getElementById(anchor) ??
     document.getElementById(`settings-subsection-${anchor}`) ??
-    (anchor === 'side-models' ? document.getElementById('settings-subsection-decision-models') : null)
+    (anchor === 'auxiliary-models'
+      ? document.getElementById('config-auxiliary-models')
+      : anchor === 'side-models'
+        ? (document.getElementById('settings-subsection-decision-models') ??
+          document.getElementById('config-side-models'))
+        : null)
   if (!node) return
   // A row that opens a subpage is revealed by opening that subpage, unless a subpage is already open.
   if (node.dataset.settingsDrill !== undefined) {

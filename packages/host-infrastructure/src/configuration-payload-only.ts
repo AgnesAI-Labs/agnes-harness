@@ -12,6 +12,7 @@ import {
   JevAdapter,
   KNOWN_IMAGE_MODELS,
   KNOWN_VIDEO_MODELS,
+  knownModel,
   MEDIA_IMAGE_WIRE_API,
   MediaImageWireError,
   MediaVideoWireError,
@@ -201,7 +202,7 @@ export function payloadOnlyAccountRow(args: {
 }
 
 /**
- * The fixed payload-only model template: no reasoning, text input only, no tool-call formats,
+ * The fixed payload-only model template: declared or known inputs, no reasoning or tool-call formats,
  * thinking dropped on replay and no contract to carry — the fields the account form never offers.
  */
 export function payloadOnlyModelRecord(
@@ -218,7 +219,7 @@ export function payloadOnlyModelRecord(
     route: account.route,
     baseUrl: account.baseUrl,
     reasoning: false,
-    input: ['text'],
+    input: [...(model.input ?? knownModel(model.id)?.input ?? ['text'])],
     ...(model.cost ? {} : { pricingUnknown: true as const }),
     cost: model.cost ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     contextWindow: model.contextWindow,

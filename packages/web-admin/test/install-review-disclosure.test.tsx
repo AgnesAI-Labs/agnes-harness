@@ -1,6 +1,6 @@
 /** @vitest-environment happy-dom */
 import { readFileSync } from 'node:fs'
-import type { PackagePreview, PluginCapabilities } from '@agnes/protocol'
+import type { PackageInstalledDescriptor, PackagePreview, PluginCapabilities } from '@agnes/protocol'
 import { createDocumentLocaleSource, UiLocaleProvider } from '@agnes/web-ui'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
@@ -40,7 +40,15 @@ const preview = {
   },
 } satisfies PackagePreview
 
-async function renderReview(locale: 'en' | 'zh-CN', value: PackagePreview) {
+async function renderReview(
+  locale: 'en' | 'zh-CN',
+  value: PackagePreview,
+  options: {
+    mode?: 'install' | 'update'
+    current?: PackageInstalledDescriptor
+    combined?: boolean
+  } = {},
+) {
   document.documentElement.lang = locale
   const localeState = createDocumentLocaleSource({ plugins: pluginAdminLocaleCatalog })
   const host = document.body.appendChild(document.createElement('div')),
@@ -54,9 +62,9 @@ async function renderReview(locale: 'en' | 'zh-CN', value: PackagePreview) {
         createElement(PluginInstallReview, {
           review: {
             preview: value,
-            mode: 'install',
-            current: undefined,
-            combined: false,
+            mode: options.mode ?? 'install',
+            current: options.current,
+            combined: options.combined ?? false,
             enables: true,
             enableAfter: true,
             busy: false,
@@ -197,9 +205,25 @@ it('keeps the source warning and grants no app access without the exact bundled 
       const banner = f.host.querySelector('[data-testid="install-review-unverified"]')?.textContent
       if (value === external) {
         expect(banner).toContain(text('en', 'provenance.unverified'))
+        // Unverified warning appears only once in the banner, never duplicated inside technical details.
+        expect(f.host.textContent?.split(text('en', 'provenance.unverified')).length).toBe(2)
+        // Technical details keep one unified copyable SHA256 fact list without a nested provenance card.
+        const technical = f.host.querySelector('[data-testid="install-review-technical"]')
+        expect(technical?.querySelectorAll('.confirm-facts-list')).toHaveLength(1)
+        expect(technical?.querySelector('.confirm-facts-list pre')?.textContent).toBe(external.integrity)
+        expect(technical?.querySelector('.confirm-facts-list button')?.getAttribute('aria-label')).toBe(
+          'Copy',
+        )
+        // Local file source uses accurate local copy rather than community plugin copy.
+        expect(f.host.textContent).toContain(text('en', 'capability.local'))
+        expect(f.host.textContent).not.toContain(text('en', 'capability.community'))
         expect(f.host.textContent).not.toContain(text('en', 'review.bundled'))
         expect(f.host.querySelector('[data-testid="provenance-bundled"]')).toBeNull()
-      } else expect(banner).toBeUndefined()
+      } else {
+        expect(banner).toBeUndefined()
+        expect(f.host.textContent).toContain(text('en', 'capability.builtin'))
+        expect(f.host.textContent).not.toContain(text('en', 'capability.community'))
+      }
     } finally {
       await f.close()
     }
@@ -258,6 +282,81 @@ it.each(['en', 'zh-CN'] as const)('summarizes every capability a manifest can de
   )
   for (const line of full) expect(line).toContain('a.five')
 })
+
+it.each(['en', 'zh-CN'] as const)(
+  'honestly states trusted code execution for local plugins, deduplicates warnings by code, and never inherits builtin origin on external updates in %s',
+  async (locale) => {
+    const localMinimal: PackagePreview = {
+      ...preview,
+      declaredCapabilities: {},
+      warnings: [
+        { code: 'unverified-provenance', safeMessage: 'Package signature has not been verified.' },
+        { code: 'capability-change', safeMessage: 'Adds remote network host' },
+      ],
+    }
+    const f = await renderReview(locale, localMinimal)
+    try {
+      const fullText = f.host.textContent ?? ''
+      // P1-1: honest wording (trusted code + review aid + host-controlled sandbox/network scope).
+      expect(fullText).toContain(text(locale, 'capability.local'))
+      expect(fullText).not.toContain('runs with its declared permissions')
+      expect(fullText).not.toContain('按其声明权限运行')
+      // P2-2: English unverified warning and already-rendered warning codes do not duplicate inside technical details.
+      expect(fullText).not.toContain('Package signature has not been verified.')
+      expect(fullText).not.toContain('Adds remote network host')
+      expect(fullText.split(text(locale, 'review.warning.capability-change'))).toHaveLength(2)
+      expect(
+        f.host
+          .querySelector('[data-testid="install-review-technical"] .confirm-facts-list')
+          ?.getAttribute('data-flat'),
+      ).toBe('true')
+    } finally {
+      await f.close()
+    }
+
+    // P1-2: Built-in current updated to external npm target must NOT label target as builtin.
+    const builtinCurrent = {
+      id: '@agnes/judgment',
+      version: '0.1.0',
+      source: { type: 'file', ref: 'file:./bundled-plugins/judgment' },
+      integrity: 'sha256-' + '1'.repeat(64),
+      trusted: true,
+      desired: 'enabled',
+      actual: 'running',
+      contributions: [],
+      blockers: [],
+      cleanupPending: false,
+      presentation: { origin: 'official', rows: [] },
+      bundledOrigin: {},
+    } as unknown as PackageInstalledDescriptor
+    const externalTarget: PackagePreview = {
+      ...preview,
+      id: '@agnes/judgment',
+      version: '2.0.0',
+      source: { type: 'npm', ref: 'npm:@third-party/judgment@2.0.0' },
+      provenance: {
+        source: { type: 'npm', ref: 'npm:@third-party/judgment@2.0.0' },
+        integrity: 'sha256-' + '2'.repeat(64),
+        signatureVerified: false,
+      },
+      warnings: [{ code: 'unverified-provenance', safeMessage: 'Package signature has not been verified.' }],
+    }
+    const updateView = await renderReview(locale, externalTarget, {
+      mode: 'update',
+      current: builtinCurrent,
+      combined: true,
+    })
+    try {
+      const fullText = updateView.host.textContent ?? ''
+      expect(fullText).toContain(text(locale, 'capability.community'))
+      expect(fullText).not.toContain(text(locale, 'capability.builtin'))
+      expect(updateView.host.querySelector('[data-testid="provenance-bundled"]')).toBeNull()
+      expect(fullText).not.toContain('Package signature has not been verified.')
+    } finally {
+      await updateView.close()
+    }
+  },
+)
 
 it.each(['en', 'zh-CN'] as const)(
   'lists the MCP connections the bundles need with their state, without blocking install (%s)',

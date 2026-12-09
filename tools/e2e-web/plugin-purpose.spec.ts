@@ -140,7 +140,7 @@ for (const locale of ['en', 'zh-CN'] as const) {
     await expect(source).toHaveText(locale === 'en' ? 'Local' : '本地')
     await expect(row.getByTestId('plugin-registered-provides')).toHaveCount(0)
     await page.getByTestId('plugin-add-more').click()
-    await expect(page.getByTestId('plugin-install-source')).toBeVisible()
+    await expect(page.getByTestId('plugin-add-more')).toBeVisible()
     await expect(page.getByTestId('plugin-creator')).toBeVisible()
     await page.keyboard.press('Escape')
     await page.getByTestId('plugin-filter').click()

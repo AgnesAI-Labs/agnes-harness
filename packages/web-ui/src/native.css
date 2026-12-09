@@ -59,8 +59,7 @@
 
   /* After a pointer action no control draws a ring, whichever rule or library would have: a
    control focused from script in response to a click is not keyboard navigation. */
-  :root[data-agnes-input="pointer"]
-  :is(button, a, summary, [role], [tabindex]):focus-visible:not(input, textarea, select, [contenteditable]) {
+  [data-agnes-pointer-focus]:focus-visible:not(input, textarea, select, [contenteditable]) {
     outline: none;
   }
 

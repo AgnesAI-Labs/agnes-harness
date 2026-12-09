@@ -240,7 +240,7 @@ it('previews a declared role without adopting an application and resets stale co
       </SettingsSubpageFrame>,
     ),
   )
-  await act(async () => fireEvent.click(getByRole(document.body, 'button', { name: '高级界面选择' })))
+  await act(async () => fireEvent.click(getByRole(document.body, 'button', { name: '高级界面绑定详情' })))
   await waitFor(() =>
     expect(getByRole(document.body, 'button', { name: '预览' }).hasAttribute('disabled')).toBe(false),
   )
@@ -431,7 +431,7 @@ it.each(['en', 'zh-CN'])(
     ).toBe(false)
     expect(
       getByRole(document.body, 'button', {
-        name: language === 'zh-CN' ? '高级界面选择' : 'Advanced interface choices',
+        name: language === 'zh-CN' ? '高级界面绑定详情' : 'Advanced interface bindings',
       }).getAttribute('aria-expanded'),
     ).toBe('false')
   },

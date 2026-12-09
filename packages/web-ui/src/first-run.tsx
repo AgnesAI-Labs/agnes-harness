@@ -31,6 +31,7 @@ export function FirstRunGuide({
   step,
   connecting,
   accountReady,
+  accountEndpointValid = true,
   demo,
   workspace,
   busy,
@@ -51,6 +52,7 @@ export function FirstRunGuide({
   step: number
   connecting: boolean
   accountReady: boolean
+  accountEndpointValid?: boolean
   demo: boolean
   workspace: string
   busy: boolean
@@ -188,8 +190,18 @@ export function FirstRunGuide({
               appearance="primary"
               data-testid="first-run-next"
               loading={busy}
-              disabled={(step === 0 && !connecting && !demo && !accountReady) || (step === 1 && !workspace)}
-              disabledReason={t(step === 1 ? 'firstRun.workspaceHelp' : 'firstRun.accountHelp')}
+              disabled={
+                (step === 0 &&
+                  ((!connecting && !demo && !accountReady) || (connecting && !accountEndpointValid))) ||
+                (step === 1 && !workspace)
+              }
+              disabledReason={t(
+                step === 1
+                  ? 'firstRun.workspaceHelp'
+                  : step === 0 && connecting && !accountEndpointValid
+                    ? 'firstRun.invalidEndpoint'
+                    : 'firstRun.accountHelp',
+              )}
               onClick={onContinue}
             >
               {t(

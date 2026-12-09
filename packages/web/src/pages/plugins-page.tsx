@@ -2,7 +2,7 @@ import { resolvePluginMetadata } from '@agnes/protocol'
 import type { SkillFeedEntry } from '@agnes/resource-control-web/types'
 import { PluginRowConfiguration } from '@agnes/web-admin/admin/plugins/admin'
 import { sessionStartUrl } from '@agnes/web-admin/settings/runtime-panels'
-import type { UiExtensionContext } from '@agnes/web-client'
+import { homeNavigation, type UiExtensionContext } from '@agnes/web-client'
 import { createComputerUsePaneController } from '@agnes/web-conversation/computer-use-pane'
 import {
   Banner,
@@ -12,11 +12,12 @@ import {
   Icon,
   IconButton,
   Menu,
+  ScrollTabs,
   SettingsState,
-  Tabs,
+  useBadgePresence,
   useUiText,
 } from '@agnes/web-ui'
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { type ReactNode, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { skillsWorkspaceId } from '../backends/local-route.js'
 import { matchesUiConfiguration, pluginUiConfiguration } from '../declarative-ui/configuration.js'
 import { pluginUiLabels } from '../declarative-ui/presentation.js'
@@ -33,6 +34,7 @@ import {
 import { MarketTab } from './plugins/market-tab.js'
 import { PLUGINS_PAGE_NAMESPACE, pluginsPageCatalog } from './plugins/page-locale.js'
 import { PluginStatus, PluginsTab } from './plugins/plugins-tab.js'
+import { PLUGIN_ACTIONS_NAMESPACE, pluginActionsCatalog } from './plugins/polish-locale.js'
 import { PluginsPushPages } from './plugins/push-pages.js'
 import { ResourcesTab } from './plugins/resources-tab.js'
 import { ReviewTab } from './plugins/review-tab.js'
@@ -41,6 +43,7 @@ import { recordMarketSkillVersion } from './plugins/skill-feed-match.js'
 import { SkillInstallDialog } from './plugins/skill-import.js'
 import { SkillMarketTab } from './plugins/skill-market-view.js'
 import { useCapabilitySummaries } from './plugins/summaries.js'
+import { usePluginTabScroll } from './plugins/tab-scroll.js'
 import { removeUserSkillForUpdate, useSkillMarket } from './plugins/use-skill-market.js'
 
 const noSkillsWorkspace = { subscribe: () => () => undefined, getSnapshot: () => undefined }
@@ -115,9 +118,47 @@ function usePendingReviews(api: PluginView['api']) {
 export function PluginsPage({ context }: { context: UiExtensionContext }) {
   const data = context.data as HomePageData
   const { t } = useUiText(PLUGINS_PAGE_NAMESPACE, pluginsPageCatalog)
+  const { t: actionText } = useUiText(PLUGIN_ACTIONS_NAMESPACE, pluginActionsCatalog)
   const route = pluginsRoute(context.selection)
   const hasSkillFilter = route.tab === 'skills' && new URLSearchParams(location.search).has('skill')
   const segment = route.segment ?? (hasSkillFilter ? 'installed' : DEFAULT_SEGMENT[route.tab])
+  const panels = useRef(new Map<PluginTab, ReactNode>())
+  const mountedResourceTabs = useRef(new Set<PluginTab>())
+  const [warmMcp, setWarmMcp] = useState(false)
+  useEffect(() => {
+    if (warmMcp || mountedResourceTabs.current.has('mcp')) return
+    const frame = requestAnimationFrame(() => setWarmMcp(true))
+    return () => cancelAnimationFrame(frame)
+  }, [warmMcp])
+  if (warmMcp) mountedResourceTabs.current.add('mcp')
+  mountedResourceTabs.current.add(route.tab)
+  const [actionsHost, setActionsHost] = useState<HTMLDivElement | null>(null)
+  const { capture: captureScroll, panelMounted } = usePluginTabScroll(route.tab, actionsHost)
+  const pendingTab = useRef<() => void>()
+  useEffect(() => () => pendingTab.current?.(), [])
+  const changeTab = (tab: PluginTab, pointer: boolean) => {
+    pendingTab.current?.()
+    if (tab === route.tab) return
+    captureScroll.current()
+    if (!pointer || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+      openPlugins(tab)
+      return
+    }
+    const from = homeNavigation.getSnapshot()
+    let task: number | undefined
+    // Paint the press before the new tab mounts its contents.
+    const frame = requestAnimationFrame(() => {
+      task = window.setTimeout(() => {
+        pendingTab.current = undefined
+        if (homeNavigation.getSnapshot() !== from) return
+        openPlugins(tab)
+      }, 0)
+    })
+    pendingTab.current = () => {
+      cancelAnimationFrame(frame)
+      window.clearTimeout(task)
+    }
+  }
   const workspace = data.plugins?.skillsWorkspace ?? noSkillsWorkspace
   const sessionWorkspace = useSyncExternalStore(workspace.subscribe, workspace.getSnapshot)
   const skillsWorkspace = skillsWorkspaceId(new URLSearchParams(location.search)) ?? sessionWorkspace
@@ -173,14 +214,17 @@ export function PluginsPage({ context }: { context: UiExtensionContext }) {
     return () => clearTimeout(timer)
   }, [moved, data])
   const pending = usePendingReviews(view?.api)
+  const pendingBadge = useBadgePresence(pending)
   const channelsAvailable = useChannelsAvailable(data, view?.state.installed)
   const appliedRouteKind = useRef<string | undefined>()
   useEffect(() => {
     if (!view || route.tab !== 'market' || !route.kind) {
-      if (route.tab !== 'market') appliedRouteKind.current = undefined
+      appliedRouteKind.current = undefined
       return
     }
-    if (appliedRouteKind.current === route.kind) return
+    // selectTab saves the outgoing filters and restores the incoming ones. Apply the link only
+    // after that transition so we never overwrite the installed list's remembered kind.
+    if (view.tab !== 'discover' || appliedRouteKind.current === route.kind) return
     appliedRouteKind.current = route.kind
     if (view.kind !== route.kind) {
       view.kind = route.kind
@@ -193,50 +237,55 @@ export function PluginsPage({ context }: { context: UiExtensionContext }) {
   )
   const computerUse = useMemo(() => createComputerUsePaneController({ call: data.call }), [data])
   useEffect(() => () => computerUse.dispose(), [computerUse])
+  // Only the two package tabs change which filters and operations the controller exposes.
+  const listed = view?.tab
+  const wanted = route.tab === 'market' ? 'discover' : route.tab === 'plugins' ? 'installed' : undefined
+  const selectTab = view?.selectTab
+  useEffect(() => {
+    if (!selectTab || !wanted || !listed || listed === wanted) return
+    let current = true
+    // Switching lists makes the controller commit; let this commit finish first.
+    queueMicrotask(() => {
+      if (current) void selectTab(wanted)
+    })
+    return () => {
+      current = false
+    }
+  }, [selectTab, listed, wanted])
   const canInstall = view?.canEffect('packages.install') ?? false
   const creatorPrompt = view?.settingsText('creatorPrompt')
-  const add = (
-    <span className="plugins-page-split">
-      <Button
-        id="install-source"
-        appearance="primary"
-        icon={<Icon name="plus" />}
-        data-testid="plugin-install-source"
-        disabled={!canInstall}
-        disabledReason={t('add.forbidden')}
-        onClick={() => view?.openSourceDialog('install')}
-      >
-        {t('add.label')}
-      </Button>
-      <Menu
-        label={t('add.more')}
-        trigger={
-          <Button
-            appearance="primary"
-            aria-label={t('add.more')}
-            data-testid="plugin-add-more"
-            icon={<Icon name="chevron-down" />}
-          />
-        }
-        items={[
-          {
-            id: 'source',
-            label: t('add.source'),
-            title: t('add.sourceHelp'),
-            disabled: !canInstall,
-            disabledReason: t('add.forbidden'),
-            onSelect: () => view?.openSourceDialog('install'),
-          },
-          {
-            id: 'creator',
-            testId: 'plugin-creator',
-            label: t('add.agent'),
-            title: t('add.agentHelp'),
-            onSelect: () => location.assign(sessionStartUrl(undefined, creatorPrompt)),
-          },
-        ]}
-      />
-    </span>
+  const actionLabel = actionText('install')
+  const action = (
+    <Menu
+      label={actionLabel}
+      trigger={
+        <Button
+          appearance="primary"
+          id="install-source"
+          className="plugins-page-primary"
+          icon={<Icon name="plus" />}
+          data-testid="plugin-add-more"
+        >
+          {actionLabel}
+        </Button>
+      }
+      items={[
+        {
+          id: 'source',
+          testId: 'plugin-install-source',
+          label: actionText('fromSource'),
+          disabled: !canInstall,
+          disabledReason: t('add.forbidden'),
+          onSelect: () => view?.openSourceDialog('install'),
+        },
+        {
+          id: 'creator',
+          testId: 'plugin-creator',
+          label: actionText('withAgent'),
+          onSelect: () => location.assign(sessionStartUrl(undefined, creatorPrompt)),
+        },
+      ]}
+    />
   )
   const packageNameOf = (id: string) => {
     if (id.startsWith('resource:')) {
@@ -251,8 +300,7 @@ export function PluginsPage({ context }: { context: UiExtensionContext }) {
   }
   const skillInstallSource = sourceImport ?? marketSkillInstall?.source
   const body = (tab: PluginTab) =>
-    tab !== route.tab || (tab === 'skills' && skillsWorkspace === null) ? null : tab === 'skills' &&
-      skillsWorkspace === false ? (
+    tab === 'skills' && skillsWorkspace === null ? null : tab === 'skills' && skillsWorkspace === false ? (
       <Banner tone="error">{t('resource.failed')}</Banner>
     ) : tab === 'channels' ? (
       <ChannelsPanel
@@ -273,6 +321,8 @@ export function PluginsPage({ context }: { context: UiExtensionContext }) {
         installedPanel={
           <ResourcesTab
             tab="skills"
+            active={route.tab === 'skills'}
+            actionsHost={actionsHost}
             t={t}
             workspaceId={typeof skillsWorkspace === 'string' ? skillsWorkspace : undefined}
             canSave={view?.canEffect('packages.activate') ?? false}
@@ -285,6 +335,8 @@ export function PluginsPage({ context }: { context: UiExtensionContext }) {
     ) : tab === 'mcp' ? (
       <ResourcesTab
         tab={tab}
+        active={route.tab === tab}
+        actionsHost={actionsHost}
         t={t}
         workspaceId={undefined}
         canSave={view?.canEffect('packages.activate') ?? false}
@@ -298,6 +350,14 @@ export function PluginsPage({ context }: { context: UiExtensionContext }) {
     ) : (
       <MarketTab view={view} t={t} />
     )
+  const retainedBody = (tab: PluginTab) => {
+    // Resource tabs mount lazily on first visit and stay mounted afterward so scroll and filter state survive.
+    if (tab === 'skills' || tab === 'mcp' || tab === 'channels')
+      return mountedResourceTabs.current.has(tab) ? body(tab) : null
+    const ready = tab === 'market' ? listed === 'discover' : tab === 'plugins' ? listed === 'installed' : true
+    if (tab === route.tab && ready) panels.current.set(tab, body(tab))
+    return panels.current.get(tab)
+  }
   if (configure && exactRow && route.tab === 'plugins' && !rejected) {
     return (
       <>
@@ -372,26 +432,22 @@ export function PluginsPage({ context }: { context: UiExtensionContext }) {
           id="plugins"
           pushTitle={context.t('home.entry.plugins')}
           title={context.t('home.entry.plugins')}
-          description={context.t('home.plugins.description')}
           actions={
-            <>
-              {/* Skills and MCP refresh from their own toolbars. */}
-              {route.tab === 'skills' || route.tab === 'mcp' ? null : (
+            <div ref={setActionsHost} className="plugins-page-action-slot">
+              {route.tab === 'channels' && (
                 <IconButton
                   name="refresh-cw"
                   label={t('refresh')}
                   data-testid="plugins-refresh"
-                  disabled={route.tab !== 'channels' && (!view || view.state.loading)}
                   onClick={() => {
                     void view?.refresh()
-                    window.dispatchEvent(new Event('agnes:candidates-changed'))
-                    if (route.tab === 'channels') channelsChanged()
+                    channelsChanged()
                     channelsAvailable.refresh()
                   }}
                 />
               )}
-              {route.tab === 'plugins' || route.tab === 'market' ? add : null}
-            </>
+              {route.tab === 'plugins' || route.tab === 'market' ? action : null}
+            </div>
           }
         >
           <PluginsPushPages
@@ -406,24 +462,42 @@ export function PluginsPage({ context }: { context: UiExtensionContext }) {
             computerUse={() => computerUse.renderCapability()}
           />
           {view && <PluginStatus view={view} t={t} data={data} />}
-          <Tabs
+          <ScrollTabs
             className="plugins-page-tabs"
-            aria-label={t('tabs.aria')}
+            label={t('tabs.aria')}
             activeKey={route.tab}
-            destroyOnHidden
-            onChange={(key) => openPlugins(PLUGIN_TABS.find((id) => id === key) ?? 'plugins')}
+            onChange={changeTab}
             items={visibleTabs.map((id) => ({
               key: id,
               label:
                 id === 'review' ? (
                   <span data-testid="plugins-tab-review">
                     {t('tab.review')}
-                    <Count value={pending} label={t('tab.reviewCount', { count: pending })} />
+                    <Count
+                      value={pendingBadge.value}
+                      label={t('tab.reviewCount', { count: pendingBadge.value })}
+                      aria-hidden={pendingBadge.leaving || undefined}
+                      data-badge-motion={pendingBadge.leaving ? 'leaving' : 'entering'}
+                    />
                   </span>
                 ) : (
                   <span data-testid={`plugins-tab-${id}`}>{t(`tab.${id}`)}</span>
                 ),
-              children: <div className="plugins-page-panel">{body(id)}</div>,
+              children: (
+                <div
+                  className="plugins-page-panel"
+                  data-plugin-tab={id}
+                  ref={(node) => {
+                    if (!node) return
+                    const inactive = id !== route.tab
+                    if (node.inert !== inactive) node.inert = inactive
+                    if (!inactive) panelMounted.current()
+                  }}
+                  hidden={id !== route.tab}
+                >
+                  {retainedBody(id)}
+                </div>
+              ),
             }))}
           />
           {route.tab === 'channels' && !channelsAvailable.available && (
@@ -439,13 +513,7 @@ export function PluginsPage({ context }: { context: UiExtensionContext }) {
                     <Button
                       appearance="primary"
                       data-testid="channels-browse-market"
-                      onClick={() => {
-                        if (view) {
-                          view.kind = 'channel'
-                          view.render()
-                        }
-                        openPlugins('market', undefined, { kind: 'channel' })
-                      }}
+                      onClick={() => openPlugins('market', undefined, { kind: 'channel' })}
                     >
                       {t('channels.empty.cta')}
                     </Button>

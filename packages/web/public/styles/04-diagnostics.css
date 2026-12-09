@@ -75,13 +75,13 @@
     /* 每一行（置顶、项目内、临时会话、单列表）同一套 10px 内边距；层级由引导线表达，不靠缩进。 */
     padding: 0 0.625rem;
     border-color: transparent;
-    border-radius: var(--radius-control);
-    color: var(--agnes-text-primary);
+    border-radius: var(--radius-sm);
+    color: var(--agnes-text-secondary);
     text-align: start;
     text-overflow: ellipsis;
     white-space: nowrap;
     background: transparent;
-    font-size: 0.84375rem;
+    font-size: var(--font-size-body);
     font-weight: 400;
     line-height: 1.25rem;
   }
@@ -99,15 +99,14 @@
   .sidebar-footer {
     /* 底部操作行不参与压缩：侧栏是 flex column，空间紧张时若不显式 flex:none，
      这一行会被 `#sessions` 挤扁。配合 `.sidebar` 的 overflow:hidden，
-     「设置」始终完整留在侧栏底部。52px 高，顶部一条通栏细线，延伸到侧栏两侧内边距之外。 */
+     「设置」始终完整留在侧栏底部。以留白代替通栏硬分隔线，贴近 macOS 原生侧栏质感。 */
     flex: none;
-    min-height: 3.25rem;
     display: flex;
     align-items: center;
     gap: var(--s4);
-    margin: var(--s8) -0.75rem 0;
-    padding: 0 0.75rem;
-    border-top: 1px solid var(--agnes-line-primary);
+    margin: var(--s8) 0 0;
+    padding: var(--s8) 0 var(--s12);
+    border-top: 0;
   }
   /* Settings and the host-owned application actions share one icon column and type scale. */
   :is(.sidebar-footer button, .application-footer-item) {
@@ -115,20 +114,33 @@
     align-items: center;
     width: 100%;
     justify-content: flex-start;
-    gap: var(--s8);
-    min-height: var(--control-height);
-    padding: 0 var(--s8);
+    gap: 0.5625rem;
+    height: 1.875rem;
+    min-height: 1.875rem;
+    padding: 0 0.625rem;
     border: 1px solid transparent;
-    border-radius: var(--radius-control);
+    border-radius: var(--radius-sm);
+    color: var(--agnes-text-secondary);
     font-family: var(--font-sans);
-    font-size: var(--font-size-sm);
+    font-size: var(--font-size-body);
     font-weight: 400;
     line-height: 1.25rem;
+    transition:
+      background-color var(--transition-fast),
+      color var(--transition-fast);
+  }
+  :is(.sidebar-footer button, .application-footer-item):hover:not(:disabled) {
+    color: var(--agnes-text-primary);
+    background: var(--agnes-bg-hover);
   }
   :is(.sidebar-footer button, .application-footer-item) svg {
-    width: 16px;
-    height: 16px;
+    width: 0.9375rem;
+    height: 0.9375rem;
     flex: none;
+    color: var(--agnes-icon-secondary);
+  }
+  :is(.sidebar-footer button, .application-footer-item):hover:not(:disabled) svg {
+    color: var(--agnes-text-primary);
   }
 
   /* 设置 › 运行时与诊断 › 近期错误: summary, kind filters, day groups and one row per kind. */
@@ -220,6 +232,7 @@
   /* The count never yields to the message; the message wraps instead. */
   .agnes-diagnostics-error.agnes-settings-drill > .agnes-settings-value {
     flex: none;
+    max-width: none;
     white-space: nowrap;
     font-variant-numeric: tabular-nums;
   }
@@ -243,6 +256,10 @@
     min-width: 0;
   }
   .agnes-diagnostics-id code {
+    padding: var(--s2) var(--s8);
+    border: 1px solid var(--agnes-line-subtle);
+    border-radius: var(--radius-sm);
+    background: var(--agnes-bg-code);
     overflow-wrap: anywhere;
   }
   .agnes-diagnostics-occurrences {

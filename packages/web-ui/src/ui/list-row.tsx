@@ -1,12 +1,15 @@
 import { type HTMLAttributes, type ReactNode, useRef } from 'react'
 import { Button } from './button.js'
 import { NestedSurfaceContext } from './disclosure.js'
+import type { IconTileTone } from './icon-tile.js'
 
 export type ListRowProps = Omit<HTMLAttributes<HTMLElement>, 'title'> & {
   title: ReactNode
   titleLabel?: string
+  titleDescribedBy?: string | undefined
   titleClassName?: string
   icon?: ReactNode
+  iconTone?: IconTileTone | undefined
   description?: ReactNode
   meta?: ReactNode
   status?: ReactNode
@@ -20,7 +23,9 @@ export function ListRow({
   title,
   titleClassName,
   titleLabel,
+  titleDescribedBy,
   icon,
+  iconTone,
   description,
   meta,
   status,
@@ -53,7 +58,11 @@ export function ListRow({
       }}
     >
       {icon && (
-        <div className={file ? undefined : 'agh-list-row-icon'} aria-hidden="true">
+        <div
+          className={file ? undefined : 'agh-list-row-icon'}
+          data-tile-tone={file ? undefined : iconTone}
+          aria-hidden="true"
+        >
           {icon}
         </div>
       )}
@@ -68,6 +77,7 @@ export function ListRow({
                 ref={trigger}
                 appearance="ghost"
                 aria-label={titleLabel}
+                aria-describedby={titleDescribedBy}
                 className={['agh-list-row-title', titleClassName].filter(Boolean).join(' ')}
                 onClick={onOpen}
               >

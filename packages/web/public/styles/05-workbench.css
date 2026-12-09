@@ -5,7 +5,30 @@
     min-height: 0;
     display: flex;
     flex-direction: column;
-    background: var(--agnes-bg-app-content);
+    background: var(--agnes-bg-page);
+  }
+  main:not([data-home-page]) {
+    background: var(--agnes-bg-canvas);
+  }
+  /* Desktop floating macOS Sequoia window-in-window content sheet. */
+  @media (min-width: 901px) {
+    body[data-agnes-region="app"]:not([data-agh-backend-frame="cloud"]) main {
+      --agh-workbench-block-margin: calc(2 * var(--s8));
+      height: calc(100dvh - var(--agh-workbench-block-margin));
+      margin: var(--s8) var(--s8) var(--s8) 0;
+      border: 1px solid var(--agnes-line-subtle);
+      border-radius: 14px;
+      box-shadow: var(--shadow-sheet);
+      overflow: hidden;
+    }
+  }
+  main[data-home-page="superagent"] main[role="tabpanel"] {
+    height: auto;
+    overflow: visible;
+    padding: clamp(var(--s12), 2vw, var(--s16));
+  }
+  main[data-home-page="superagent"] .dt-settings-body .dt-field small {
+    overflow-wrap: anywhere;
   }
   /* The main area is focusable only as the skip link's target. A ring around the whole pane says
    nothing about where typing goes, so it draws none; the next Tab lands on a real control. */
@@ -24,7 +47,7 @@
     min-height: 2.75rem;
     padding: 0 var(--s12) 0 var(--s16);
     border-bottom: var(--hairline) solid var(--agnes-line-hairline);
-    background: var(--agnes-bg-app-content);
+    background: var(--agnes-bg-canvas);
   }
   .topbar {
     min-width: 0;
@@ -56,28 +79,30 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+  /* The Agent bound to this session: quiet inline metadata separated by a hairline dot, no pill box. */
   .task-heading .topbar-agent {
+    flex: 0 1 auto;
     min-width: 0;
+    max-width: 12rem;
+    display: inline-flex;
+    align-items: center;
+    gap: var(--s4);
     overflow: hidden;
     color: var(--agnes-text-tertiary);
     font-size: var(--font-size-xs);
-    line-height: 1.125rem;
-    text-overflow: ellipsis;
+    line-height: 1.25rem;
     white-space: nowrap;
   }
-  /* The Agent bound to this session: a quiet chip, never accent-coloured. */
-  .task-heading .topbar-agent {
-    flex: 0 1 auto;
-    max-width: 12rem;
-    padding: 0 var(--s8);
-    border: 1px solid var(--agnes-line-primary);
-    border-radius: var(--radius-pill);
-    color: var(--agnes-text-secondary);
-    background: var(--agnes-bg-surface);
-    line-height: 1.25rem;
+  .task-heading .topbar-agent::before {
+    content: "·";
+    flex: none;
+    color: var(--agnes-text-tertiary);
   }
   .task-heading .topbar-agent > span {
+    min-width: 0;
+    overflow: hidden;
     color: inherit;
+    text-overflow: ellipsis;
   }
   #status:is(
     [data-state="error"],
@@ -132,6 +157,11 @@
     display: flex;
     align-items: center;
     gap: var(--s4);
+  }
+  /* Reserve the workbench toggle slot width before client mount to eliminate mobile cold-load CLS. */
+  #workbench-controls:empty {
+    min-width: 1.75rem;
+    min-height: 1.75rem;
   }
   /* Compact actions keep the workbench closest to its panel. */
   .topbar-actions :is(.agh-btn--icon, .workbench-toggle) {
@@ -282,7 +312,7 @@
     width: 100%;
     min-height: 0;
     overflow: hidden;
-    background: var(--agnes-bg-app-content);
+    background: transparent;
   }
   .conversation-region-root {
     position: absolute;

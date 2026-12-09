@@ -1,7 +1,6 @@
 import { type Context, Service } from '@agnes/cordis'
 import type { ArtifactReadResult } from '@agnes/protocol'
 import { downloadArtifact } from './artifact-download.js'
-import { prepareHtmlPreview } from './html-preview-resources.js'
 import type {
   ClientDocumentArtifact,
   ClientDocumentKind,
@@ -235,6 +234,8 @@ export class ClientResourceService extends Service {
     const needsUrl = input.kind === 'image'
     let content = needsUrl ? undefined : new TextDecoder().decode(bytes)
     if (input.kind === 'html') {
+      // Keep the HTML parser off the workbench's cold path until an HTML preview is requested.
+      const { prepareHtmlPreview } = await import('./html-preview-resources.js')
       content = await prepareHtmlPreview(
         content ?? '',
         input.artifact,

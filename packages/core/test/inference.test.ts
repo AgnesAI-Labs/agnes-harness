@@ -1229,6 +1229,13 @@ describe('Inference segment', () => {
       (e) => e.data as RequestHeaderData,
     )
     expect(headers).toHaveLength(2)
+    const [turn] = await log.scan({ type: 'turn/start', limit: 10 })
+    const steps = await log.scan({ type: 'step/start', limit: 10 })
+    expect(steps.map((s) => s.sourceEventSeqs)).toEqual([[turn?.seq], [turn?.seq]])
+    for (const type of ['request/header', 'effect/intent']) {
+      const rows = await log.scan({ type, limit: 10 })
+      expect(rows.map((r) => r.sourceEventSeqs)).toEqual(steps.map((s) => [s.seq]))
+    }
     expect(bodies[0]?.derivedHash).toBe(headers[0]?.derived_hash)
     expect(headerEquals(headers[0] as RequestHeaderData, headers[1] as RequestHeaderData)).toBe(false)
     expect(headerEquals(headers[0] as RequestHeaderData, headers[0] as RequestHeaderData)).toBe(true)
@@ -1816,6 +1823,28 @@ describe('Inference segment (fix round 1)', () => {
     const bare = (await run()).content
     expect(bare[0]).toEqual({ type: 'thinking', text: 'let me think' })
     expect('signature' in (bare[0] ?? {})).toBe(false)
+  })
+
+  it('replays a signed tool turn without visible reasoning after reopening the ledger', async () => {
+    const call = toolTurn('read', { path: 'a' })
+    call[call.length - 1] = { type: 'done', reason: 'toolUse', thinkingSignature: 'opaque-tool-signature' }
+    const first = await primed([call], readRegistry())
+    await first.session.runInference()
+    await first.log.close()
+    const provider = fakeProvider([textTurn('done')])
+    const reopened = await openSession({
+      storage: first.storage,
+      registry: readRegistry(),
+      provider,
+      writerRunId: 'replacement',
+    })
+    await reopened.session.resume()
+    await reopened.session.run({ until: 'turn-end', signal: new AbortController().signal })
+    expect(provider.requests[0]?.messages.find((m) => m.role === 'assistant')).toMatchObject({
+      content: [{ type: 'thinking', text: '', signature: 'opaque-tool-signature' }],
+      toolCalls: [{ name: 'read', args: { path: 'a' } }],
+    })
+    await reopened.session.close()
   })
 
   // The history goes out labelled with the request's own model, so the wire library cannot tell one

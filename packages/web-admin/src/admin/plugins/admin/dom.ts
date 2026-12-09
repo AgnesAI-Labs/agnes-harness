@@ -1,6 +1,7 @@
 import type { PackageAdminError, PackageOperation } from '@agnes/protocol'
 import { settingsSections } from '@agnes/web-client'
 import { isPageDialog, showDialogHost } from '@agnes/web-ui'
+import type { ReactNode } from 'react'
 
 export function element<K extends keyof HTMLElementTagNameMap>(id: string, tag: K): HTMLElementTagNameMap[K] {
   const found = document.getElementById(id)
@@ -88,4 +89,16 @@ export function markSettingsPage(page: string, listHost: HTMLElement): void {
     .closest('.settings-content')
     ?.querySelector<HTMLElement>('.config-heading')
     ?.setAttribute('hidden', '')
+}
+
+export type PendingConfirm = {
+  title: string | (() => string)
+  description: string | (() => string)
+  label: string | (() => string)
+  run: () => Promise<void>
+  facts?: ReactNode
+  /** The main action destroys or revokes something. */
+  danger?: boolean
+  /** A second path beside the main action, e.g. install without enabling. */
+  secondary?: { label: () => string; run: () => Promise<void> }
 }

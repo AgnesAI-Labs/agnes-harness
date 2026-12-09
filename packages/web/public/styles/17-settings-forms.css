@@ -71,8 +71,9 @@
     font-weight: var(--font-weight-medium);
   }
   #computer-use-blockers {
-    margin: var(--s4) 0 0;
-    padding-inline-start: var(--s16);
+    margin: 0.375rem 0 0;
+    padding-inline-start: 0;
+    list-style: none;
   }
   #computer-use-blockers:empty,
   #computer-use-runtime:empty {
@@ -123,37 +124,59 @@
     gap: var(--s8);
     overflow: visible;
   }
-  /* An account is one row: logo, name over its default model and count, its state, then the menu. */
+  /* An account is one row: monochrome squircle, name + inline badge over model summary, then toggle + menu. */
   .config-account {
+    background: transparent;
     transition: background-color var(--transition-fast);
+  }
+  .config-account > .agnes-settings-logo {
+    width: 2rem;
+    height: 2rem;
   }
   .config-account[data-enabled="false"] > :not(.config-account-actions) {
     opacity: 0.6;
   }
-  .config-account:hover,
-  .config-account[data-selected="true"] {
+  .config-account:hover {
     background: var(--agnes-bg-hover);
+  }
+  .config-account-title {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--s4) var(--s8);
+    min-width: 0;
   }
   .config-account-select {
     min-width: 0;
-    min-height: var(--s32);
-    display: flex;
+    min-height: 1.25rem;
+    display: inline-flex;
     align-items: center;
     justify-content: flex-start;
     gap: var(--s8);
     padding: 0;
     overflow: hidden;
     border: 0;
-    border-radius: var(--radius-md);
+    border-radius: var(--radius-sm);
     color: var(--agnes-text-primary);
     background: transparent;
-    font-size: var(--font-size-sm);
-    font-weight: 500;
+    font-size: var(--font-size-body);
+    font-weight: var(--font-weight-medium);
+    line-height: var(--line-sm);
     text-align: start;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .config-account-select:hover:not(:disabled) {
+  .config-account .agnes-ui-button.config-account-select {
+    height: auto;
+    min-height: 1.25rem;
+    padding: 0;
+    color: var(--agnes-text-primary);
+    font-size: var(--font-size-body);
+    font-weight: var(--font-weight-medium);
+    line-height: var(--line-sm);
+  }
+  .config-account-select:hover:not(:disabled),
+  .config-account .agnes-ui-button.config-account-select:hover:not(:disabled) {
     border-color: transparent;
     color: var(--agnes-text-primary);
     background: transparent;
@@ -163,11 +186,11 @@
     display: flex;
     align-items: center;
     flex-wrap: wrap;
-    gap: var(--s4) 0.375rem;
+    gap: var(--s2) 0.375rem;
     overflow: hidden;
     color: var(--agnes-text-secondary);
-    font-size: var(--font-size-sm);
-    line-height: 1.6;
+    font-size: var(--font-size-caption);
+    line-height: 1.5;
   }
   .config-account-meta > :first-child {
     min-width: 0;
@@ -177,12 +200,19 @@
   }
   .config-account-status {
     flex: 0 0 auto;
+    padding: 0 0.375rem;
+    border-radius: var(--radius-sm);
+    font-size: 0.6875rem;
+    font-weight: var(--font-weight-medium);
+    line-height: 1.125rem;
   }
   .config-account-actions {
+    flex: 0 0 auto;
     display: flex;
+    align-items: center;
     flex-wrap: wrap;
     justify-content: flex-end;
-    gap: var(--s4);
+    gap: var(--s8);
   }
   .config-account button:focus-visible {
     outline: var(--focus-outline);
@@ -204,7 +234,7 @@
     justify-content: space-between;
     gap: var(--s16);
     padding: var(--s16) var(--s20);
-    border-bottom: 1px solid var(--agnes-line-primary);
+    border-bottom: 1px solid var(--agnes-line-subtle);
   }
   #config-form .config-detail-heading .eyebrow {
     margin-bottom: var(--s4);
@@ -277,18 +307,19 @@
     align-items: center;
     justify-content: space-between;
     gap: var(--s12);
-    min-height: var(--control-height);
+    min-height: var(--control-height-form);
     box-sizing: border-box;
     padding: var(--s2) var(--s8);
     border-radius: var(--radius-menu-item);
-    line-height: 1.6;
+    line-height: var(--line-sm);
     overflow-wrap: anywhere;
     cursor: pointer;
   }
   .select-picker-option[aria-selected="true"] {
-    font-weight: 500;
+    color: var(--agnes-action-soft-text);
+    background: var(--agnes-action-soft-bg);
+    font-weight: var(--font-weight-medium);
   }
-  /* The pointed or keyboard-current row takes the accent fill with its own content colour. */
   .select-picker-option:hover,
   .select-picker-option:active,
   .select-picker-panel[data-keyboard="true"] .select-picker-option[data-active="true"] {
@@ -297,12 +328,8 @@
   }
   .select-picker-check {
     flex: 0 0 1rem;
-    color: var(--agnes-brand-primary);
-    text-align: center;
-  }
-  .select-picker-option:is(:hover, :active) .select-picker-check,
-  .select-picker-panel[data-keyboard="true"] .select-picker-option[data-active="true"] .select-picker-check {
     color: inherit;
+    text-align: center;
   }
   @media (max-width: 767px) {
     .select-picker-option {
@@ -486,7 +513,7 @@
     justify-content: space-between;
     gap: var(--s16);
     padding: var(--s16) var(--s20);
-    border-top: 1px solid var(--agnes-line-primary);
+    border-top: 1px solid var(--agnes-line-subtle);
     background: var(--agnes-bg-surface);
   }
   /* Actions end at the trailing edge whether or not a status sits on the left. */
@@ -536,6 +563,7 @@
       margin: 0;
       border: 0;
       border-radius: 0;
+      background: var(--agnes-bg-page);
     }
     #config-form {
       grid-template-columns: 1fr;
@@ -609,9 +637,6 @@
       width: 2.75rem;
       min-width: 2.75rem;
       padding: 0;
-    }
-    .config-account-select {
-      grid-template-columns: 2rem minmax(0, 1fr);
     }
     #config-form .config-validation-section .config-validation-controls,
     .config-detail-footer {
@@ -723,6 +748,19 @@
     font-weight: var(--font-weight-medium);
     line-height: var(--line-sm);
   }
+  .agnes-settings-choices--inline .appearance-option-name {
+    color: inherit;
+    font-size: var(--font-size-xs);
+    font-weight: inherit;
+    line-height: 1.35;
+    white-space: nowrap;
+  }
+  @media (max-width: 520px) {
+    .agnes-settings-choices--inline .appearance-option-name {
+      white-space: normal;
+      overflow-wrap: break-word;
+    }
+  }
   .appearance-option-hint {
     color: var(--agnes-text-secondary);
     font-size: var(--font-size-sm);
@@ -755,10 +793,10 @@
     padding: 0;
     border: 0;
     background: none;
-    accent-color: var(--agnes-brand-primary);
+    accent-color: var(--agnes-action-indicator);
   }
   /* A permission card draws its own edge and fill (components.css), so its choice is bare: icon tile
-   and radio on the first line, name and meaning under them, no row fill on hover or pick. */
+   and radio on the first line, name below them, no row fill on hover or pick. */
   .agnes-settings-modes .appearance-option {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;
@@ -782,7 +820,7 @@
   }
   .agnes-settings-modes .appearance-option-copy {
     grid-column: 1 / -1;
-    gap: var(--s4);
+    gap: 0;
   }
   .agnes-settings-modes .appearance-option-name {
     display: flex;
@@ -977,6 +1015,61 @@
     opacity: 0;
     cursor: pointer;
   }
+  /* Inline segmented-pill choices (Prompt preview view, OTLP policies) keep real radios while
+     overriding @layer app .appearance-option card padding and checked tint. */
+  fieldset.agnes-settings-choices.agnes-settings-choices--inline {
+    display: inline-flex;
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--s2);
+    width: fit-content;
+    max-width: 100%;
+    padding: 3px;
+    border: 1px solid var(--agnes-line-subtle);
+    border-radius: var(--radius-segmented);
+    background: var(--agnes-segment-track);
+    box-shadow: none;
+  }
+  fieldset.agnes-settings-choices.agnes-settings-choices--inline > * + *::before {
+    content: none;
+  }
+  .agnes-settings-choices.agnes-settings-choices--inline > .appearance-option {
+    align-items: center;
+    min-height: 1.875rem;
+    padding: var(--s4) var(--s10);
+    border-radius: calc(var(--radius-segmented) - 3px);
+    gap: 0.375rem;
+    color: var(--agnes-text-secondary);
+  }
+  .agnes-settings-choices.agnes-settings-choices--inline > .appearance-option:hover {
+    color: var(--agnes-text-primary);
+    background: transparent;
+  }
+  .agnes-settings-choices.agnes-settings-choices--inline > .appearance-option:has(input:checked) {
+    color: var(--agnes-text-primary);
+    background: var(--agnes-bg-control);
+    box-shadow: var(--shadow-control);
+    font-weight: var(--font-weight-semibold);
+  }
+  .agnes-settings-choices.agnes-settings-choices--inline > .appearance-option:has(input:focus-visible) {
+    outline-offset: 1px;
+  }
+  #config-form .agnes-settings-choices.agnes-settings-choices--inline .appearance-option input {
+    margin-top: 0;
+  }
+  @media (max-width: 520px) {
+    fieldset.agnes-settings-choices.agnes-settings-choices--inline {
+      display: flex;
+      width: 100%;
+    }
+    .agnes-settings-choices.agnes-settings-choices--inline > .appearance-option {
+      flex: 1 1 auto;
+      justify-content: center;
+      min-height: var(--control-height-touch);
+      padding: var(--s4) var(--s8);
+    }
+  }
 
   /* On a settings page the page header names the account form, so the form drops its own title
    bar and the dialog's dividers: the steps follow the page description, 取消 / 继续 close the page. */
@@ -1041,52 +1134,319 @@
     max-height: none;
     overflow: visible;
   }
-  /* Popular providers, then the rest in a fold. */
-  .config-account-add.agnes-ui-button {
-    width: 100%;
-    min-height: 58px;
-    justify-content: flex-start;
-    padding: 12px 16px;
-    border: 1px dashed var(--agnes-line-primary);
-    border-radius: var(--radius-md);
-    color: var(--agnes-text-secondary);
+  /* Primary model summary row: serene top row inside the unified SettingsGroup card. */
+  .config-accounts-summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--s12) var(--s16);
+    min-width: 0;
+    min-height: 3.5rem;
+    padding: var(--s12) var(--s16);
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
   }
-  .config-accounts-welcome {
-    padding: 24px;
+  .config-accounts-summary-copy {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: grid;
+    gap: var(--s2);
   }
-  .config-accounts-welcome .account-provider-choices {
-    grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  .config-accounts-summary-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.375rem;
+    min-width: 0;
+    color: var(--agnes-text-primary);
+    font-size: var(--font-size-body);
+    font-weight: var(--font-weight-medium);
+    line-height: var(--line-sm);
   }
-  .config-accounts-welcome [data-provider="agnes-ai"] {
-    border-color: var(--agnes-brand-primary);
-    background: var(--agnes-brand-emphasis-soft);
-  }
-  .config-accounts-demo {
-    margin: 16px 0 0;
-    text-align: center;
+  .config-accounts-summary-meta {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.375rem;
+    min-width: 0;
     color: var(--agnes-text-secondary);
     font-size: var(--font-size-xs);
+    line-height: 1.45;
+  }
+  .config-accounts-summary-title > .agh-status-dot,
+  .config-accounts-summary-meta > .agh-status-dot {
+    flex: 0 0 auto;
+  }
+  .config-accounts-summary-note {
+    margin: var(--s2) 0 0;
+    color: var(--agnes-text-secondary);
+    font-size: var(--font-size-xs);
+    line-height: 1.5;
+  }
+  .config-accounts-summary[data-state="missing"] .config-accounts-summary-note {
+    color: var(--agnes-status-danger-text);
+  }
+  /* Inline smart gateway guide rendered right beneath the API Key field. */
+  #config-relay-guide[hidden] {
+    display: none;
+  }
+  .account-relay-guide {
+    display: grid;
+    gap: var(--s12);
+    padding: 0.875rem var(--s16);
+    border: 1px solid color-mix(in srgb, var(--agnes-brand-primary) 28%, var(--agnes-line-primary));
+    border-radius: var(--radius-card);
+    background: var(--agnes-bg-surface-tinted);
+    box-shadow: var(--agnes-card-highlight), var(--shadow-hairline);
+  }
+  .account-relay-guide-head {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--s10);
+  }
+  .account-relay-guide-icon {
+    flex: 0 0 auto;
+    width: 1.75rem;
+    height: 1.75rem;
+    display: grid;
+    place-items: center;
+    border-radius: var(--radius-control);
+    color: var(--agnes-brand-primary);
+    background: var(--agnes-brand-emphasis-soft);
+  }
+  .account-relay-guide-copy {
+    min-width: 0;
+    display: grid;
+    gap: var(--s2);
+  }
+  .account-relay-guide-copy strong {
+    color: var(--agnes-text-primary);
+    font-size: var(--font-size-sm);
+    font-weight: var(--font-weight-semibold);
+  }
+  .account-relay-guide-copy p {
+    margin: 0;
+    color: var(--agnes-text-secondary);
+    font-size: var(--font-size-xs);
+    line-height: 1.6;
+  }
+  .account-relay-guide-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--s8);
+  }
+  /* Quick-add common model pills inside OpenAI-compatible accounts. */
+  .account-quick-models {
+    display: grid;
+    gap: var(--s8);
+    padding-top: var(--s4);
+  }
+  .account-quick-models-label {
+    color: var(--agnes-text-tertiary);
+    font-size: var(--font-size-xs);
+    font-weight: var(--font-weight-medium);
+  }
+  .account-quick-models-list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--s8);
+  }
+  .account-quick-models-list .agh-btn {
+    border: 1px solid var(--agnes-line-primary);
+    border-radius: var(--radius-pill);
+    background: var(--agnes-bg-surface);
+    font-family: var(--font-mono);
+    font-size: var(--font-size-xs);
+  }
+  .account-quick-models-list .agh-btn:hover:not(:disabled) {
+    border-color: var(--agnes-brand-primary);
+    color: var(--agnes-brand-primary);
+    background: var(--agnes-brand-emphasis-soft);
+  }
+  /* Grouped inset action row at the foot of the account card: hairline separated, quiet neutral text. */
+  .config-account-add.agnes-ui-button {
+    width: 100%;
+    height: auto;
+    min-height: 2.75rem;
+    justify-content: flex-start;
+    gap: var(--s8);
+    padding: var(--s10) var(--s16);
+    border: 0;
+    border-radius: 0;
+    color: var(--agnes-text-secondary);
+    background: transparent;
+    font-size: var(--font-size-sm);
+    font-weight: var(--font-weight-medium);
+    box-shadow: none;
+  }
+  .config-account-add.agnes-ui-button:hover:not(:disabled) {
+    color: var(--agnes-text-primary);
+    background: var(--agnes-bg-hover);
+  }
+  .config-accounts-summary-controls {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: var(--s4) var(--s8);
+    flex: 0 1 auto;
+    min-width: 0;
+  }
+  .config-accounts-summary-controls .select-picker-trigger {
+    width: auto;
+    min-width: 9rem;
+    max-width: 15rem;
+    height: var(--control-height);
+    min-height: var(--control-height);
+  }
+  .config-accounts-summary-manage.agnes-ui-button {
+    height: var(--control-height);
+    min-height: var(--control-height);
+    padding-inline: var(--s8);
+    font-size: var(--font-size-sm);
+    font-weight: var(--font-weight-medium);
+  }
+  @container settings-content (max-width: 520px) {
+    .config-accounts-summary {
+      flex-wrap: wrap;
+      padding: var(--s12) var(--s16);
+    }
+    .config-accounts-summary-controls {
+      flex: 1 0 100%;
+      justify-content: flex-start;
+    }
+    .config-accounts-summary-controls .select-picker-trigger {
+      flex: 1 1 9rem;
+      max-width: none;
+    }
+    .config-account {
+      flex-wrap: wrap;
+    }
+    .config-account-actions {
+      margin-inline-start: auto;
+    }
+  }
+  .config-account-list {
+    overflow: hidden;
+  }
+  .config-advanced-models-section {
+    padding-top: var(--s16);
+    border-top: 1px solid var(--agnes-line-subtle);
+  }
+  .advanced-models-stack {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--s20);
+    min-width: 0;
+  }
+  #config-auxiliary-models:empty {
+    min-height: 11rem;
+  }
+  #config-side-models:empty {
+    min-height: 5.25rem;
+  }
+  .auxiliary-models-block {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--s8);
+    min-width: 0;
+    min-height: 11rem;
+  }
+  .config-accounts-welcome {
+    padding: 0;
+    overflow: hidden;
+    contain: layout style;
+  }
+  .config-accounts-empty-row,
+  .config-accounts-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--s8);
+  }
+  .config-accounts-empty-row {
+    justify-content: space-between;
+    gap: var(--s12) var(--s16);
+    padding: var(--s12) var(--s16);
+  }
+  .config-accounts-empty-copy {
+    min-width: 0;
+    color: var(--agnes-text-secondary);
+    font-size: var(--font-size-sm);
+    font-weight: var(--font-weight-regular);
+    line-height: var(--line-sm);
+  }
+  .config-accounts-demo {
+    display: inline-flex;
+  }
+  .config-accounts-actions .agnes-ui-button {
+    min-height: var(--control-height-form);
+    padding-inline: var(--s10);
+    gap: var(--s8);
+    font-size: var(--font-size-sm);
+    font-weight: var(--font-weight-medium);
+    line-height: var(--line-sm);
+  }
+  .config-accounts-actions .icon {
+    width: 1rem;
+    height: 1rem;
   }
   .config-auxiliary-disabled {
     opacity: 0.55;
   }
   .account-provider-groups {
     display: grid;
+    gap: var(--s16);
+  }
+  .account-provider-search {
+    width: 100%;
+  }
+  .account-provider-sections {
+    display: grid;
+    gap: var(--s20);
+  }
+  .account-provider-empty {
+    margin: 0;
+    padding: var(--s24);
+    border: 1px solid var(--agnes-line-subtle);
+    border-radius: var(--radius-card);
+    background: var(--agnes-bg-group);
+    text-align: center;
+    color: var(--agnes-text-tertiary);
+    font-size: var(--font-size-sm);
+  }
+  .account-provider-section {
+    display: grid;
     gap: var(--s8);
+  }
+  .account-provider-section-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: var(--s4) var(--s12);
+    padding-inline: var(--s4);
   }
   .account-provider-choices {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(9.5rem, 1fr));
-    gap: var(--s8);
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+    border: 1px solid var(--agnes-line-subtle);
+    border-radius: var(--radius-card);
+    background: var(--agnes-bg-group);
+    box-shadow: var(--shadow-card);
+    overflow: hidden;
   }
   .account-provider-relays {
     display: grid;
-    gap: var(--s4);
+    gap: var(--s8);
   }
   .account-provider-group-label {
     margin: 0;
     color: var(--agnes-text-secondary);
     font-size: var(--font-size-xs);
+    font-weight: var(--font-weight-semibold);
   }
   /* A relay can list hundreds of models: the picked list scrolls instead of pushing the form away. */
   .account-compatible-models .agnes-settings-chips {
@@ -1103,30 +1463,70 @@
     flex: 0 1 16rem;
   }
   .account-provider-choices > button {
+    position: relative;
     white-space: normal;
+    width: 100%;
     height: auto;
-    min-height: 3.25rem;
+    min-height: 3rem;
     display: flex;
-    flex-direction: column;
-    align-items: flex-start;
-    justify-content: center;
-    gap: var(--s2);
-    padding: var(--s8) var(--s12);
+    flex-direction: row;
+    align-items: center;
+    justify-content: flex-start;
+    gap: var(--s12);
+    padding: var(--s10) var(--s16);
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
     text-align: start;
+    transition: background-color var(--transition-fast);
   }
-  /* In the dialog the tiles choose the provider and the title names it; the select stays for the
-   first-run guide, which shows no tiles. */
+  .account-provider-choices > button + button::before {
+    content: "";
+    position: absolute;
+    inset: 0 var(--s16) auto;
+    border-top: 1px solid var(--agnes-line-subtle);
+    pointer-events: none;
+  }
+  .account-provider-choices > button:hover:not(:disabled) {
+    background: var(--agnes-bg-hover);
+  }
+  .account-provider-badge {
+    flex: 0 0 auto;
+    min-width: 1.75rem;
+    height: 1.75rem;
+    padding: 0 0.25rem;
+    display: inline-grid;
+    place-items: center;
+    border: 1px solid var(--agnes-line-subtle);
+    border-radius: var(--radius-sm);
+    color: var(--agnes-text-secondary);
+    background: var(--agnes-bg-fill);
+    font-size: 0.6875rem;
+    font-weight: var(--font-weight-semibold);
+    line-height: 1;
+    letter-spacing: 0.01em;
+  }
+  .account-provider-chevron {
+    flex: 0 0 auto;
+    width: 0.875rem;
+    height: 0.875rem;
+    color: var(--agnes-icon-secondary);
+    opacity: 0.7;
+  }
+  /* In the dialog the rows choose the provider and the title names it; the select stays for the
+   first-run guide, which shows no rows. */
   :is(#account-dialog, .account-page-host) .account-provider-step {
     display: none;
   }
-  /* A provider tile: its name, and under it how it connects. */
-  .account-provider-choices > button strong {
+  .account-provider-row-copy {
+    flex: 1 1 auto;
+    min-width: 0;
+    color: var(--agnes-text-primary);
+    font-size: var(--font-size-sm);
     font-weight: var(--font-weight-medium);
-  }
-  .account-provider-choices > button small {
-    color: var(--agnes-text-secondary);
-    font-size: var(--font-size-xs);
-    font-weight: var(--font-weight-regular);
+    line-height: var(--line-sm);
+    overflow-wrap: anywhere;
   }
   /* Two steps, named once above the form; the step on screen is the emphasised one. */
   .account-steps {
@@ -1335,18 +1735,23 @@
   /* The provider being connected: its logo, name and address, and 换一个服务商. */
   .account-provider-card {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    gap: var(--s12);
+    gap: var(--s8) var(--s12);
+    min-width: 0;
+    max-width: 100%;
+    box-sizing: border-box;
     padding: var(--s12) var(--s16);
     border: 1px solid var(--agnes-line-primary);
     border-radius: var(--radius-md);
+    background: var(--agnes-bg-surface);
   }
   .account-dialog-body[data-inline="true"] .account-provider-card {
     display: none;
   }
   .account-provider-card-copy {
     display: grid;
-    flex: 1;
+    flex: 1 1 10rem;
     min-width: 0;
     gap: var(--s2);
   }
@@ -1358,7 +1763,8 @@
     font-family: var(--font-mono);
   }
   #config-provider-host {
-    overflow-wrap: anywhere;
+    overflow-wrap: break-word;
+    word-break: normal;
     color: var(--agnes-text-secondary);
     font-size: var(--font-size-xs);
   }
@@ -1367,6 +1773,7 @@
     display: grid;
     gap: 0.375rem;
     min-width: 0;
+    max-width: 100%;
   }
   .account-field[hidden] {
     display: none;
@@ -1381,13 +1788,22 @@
   }
   .account-field-head {
     display: flex;
+    flex-wrap: wrap;
     align-items: baseline;
     justify-content: space-between;
-    gap: var(--s8);
+    gap: var(--s4) var(--s8);
+    min-width: 0;
+    max-width: 100%;
+  }
+  .account-field-head > .agh-field {
+    width: auto;
+    flex: 0 1 auto;
   }
   .account-field-head > .agh-btn {
     height: auto;
     padding: 0;
+    flex: 0 0 auto;
+    max-width: 100%;
   }
   .account-field-aside {
     margin-inline-start: var(--s8);
@@ -1429,7 +1845,7 @@
   }
   .account-input > .agh-tooltip-anchor {
     position: absolute;
-    inset-inline-end: var(--s4);
+    inset-inline-end: var(--s8);
   }
   .account-input-suffix {
     position: absolute;
@@ -1469,9 +1885,36 @@
     padding-top: 0;
     border-top: 0;
   }
+  .account-dialog-body[data-page] .account-steps,
+  .account-dialog-body[data-page] .account-connect-hint,
+  .account-dialog-body[data-page] .account-connection > legend {
+    display: none;
+  }
+  #config-provider-host:empty,
+  #config-model-fields[hidden] {
+    display: none;
+  }
   :where(#account-dialog, .account-page-host) .account-connection-step {
-    display: grid;
-    gap: var(--s20);
+    display: flex;
+    flex-direction: column;
+    gap: var(--s16);
+    min-width: 0;
+    max-width: 100%;
+  }
+  .account-connection-step > .account-connect-hint {
+    margin: 0;
+  }
+  .account-endpoint-slot:empty,
+  .account-dialog-body[data-oauth="true"] .account-endpoint-host,
+  .account-dialog-body[data-oauth="true"] .account-endpoint {
+    display: none;
+  }
+  :is(#account-dialog, .account-page-host) .account-dialog-body,
+  :is(#account-dialog, .account-page-host) .config-detail-grid {
+    min-width: 0;
+    max-width: 100%;
+    box-sizing: border-box;
+    scroll-padding-top: var(--s20);
   }
   @media (max-width: 767px) {
     .account-network,
@@ -1512,6 +1955,9 @@
       width: auto;
       padding-inline: var(--s16);
     }
+    #config-add-account.config-account-add {
+      width: 100%;
+    }
     #config-add-account span {
       display: inline;
     }
@@ -1543,9 +1989,10 @@
   }
   .side-models-note {
     margin: 0;
+    padding-inline: var(--s4);
     color: var(--agnes-text-secondary);
-    font-size: var(--font-size-sm);
-    line-height: 1.6;
+    font-size: var(--font-size-xs);
+    line-height: 1.5;
   }
   :is(.side-models-note, .side-model-confirm, .side-editor-route) code {
     font-family: var(--font-mono);
@@ -1554,11 +2001,67 @@
   .side-models-note code {
     color: var(--agnes-brand-primary);
   }
-  .side-models-empty .agh-empty-state {
-    max-width: none;
-    justify-items: start;
-    padding: var(--s24);
-    text-align: start;
+  .side-models-empty-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: var(--s8) var(--s12);
+    min-height: 2.75rem;
+    padding: var(--s10) var(--s16);
+    color: var(--agnes-text-tertiary);
+    font-size: var(--font-size-sm);
+    line-height: 1.5;
+  }
+  .side-models-empty-copy {
+    flex: 1 1 12rem;
+    min-width: 0;
+  }
+  .side-models-empty-row > strong {
+    color: var(--agnes-text-secondary);
+    font-weight: var(--font-weight-medium);
+  }
+  .side-models-add-btn.agnes-ui-button {
+    gap: var(--s4);
+    padding-inline: var(--s10);
+    font-size: var(--font-size-xs);
+  }
+  /* Inline expanding side-model editor: framed as an Apple Grouped Inset Card right inside the section. */
+  .side-models .side-editor {
+    margin-top: var(--s8);
+    padding: var(--s16) var(--s20);
+    border: 1px solid var(--agnes-line-primary);
+    border-radius: var(--radius-card);
+    background: var(--agnes-bg-surface);
+    box-shadow: var(--agnes-card-highlight), var(--shadow-card);
+  }
+  .side-editor-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--s12);
+    padding-bottom: var(--s12);
+    border-bottom: 1px solid var(--agnes-line-subtle);
+  }
+  .side-editor-title {
+    margin: 0;
+    color: var(--agnes-text-primary);
+    font-size: var(--font-size-body);
+    font-weight: var(--font-weight-semibold);
+    line-height: 1.35;
+  }
+  .side-models .side-editor > .agnes-settings-section {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--s12);
+    padding: var(--s16) 0;
+  }
+  .side-models .side-editor > .side-editor-header + .agnes-settings-section {
+    padding-top: var(--s16);
+  }
+  .side-models .side-editor > .side-editor-footer {
+    position: static;
+    padding: var(--s16) 0 0;
+    background: transparent;
   }
   .side-models-empty-actions {
     display: flex;
@@ -1693,6 +2196,17 @@
     color: var(--agnes-brand-primary);
     background: var(--agnes-brand-emphasis-soft);
   }
+  .side-editor-route[data-draft="true"] {
+    gap: var(--s4);
+    color: var(--agnes-text-tertiary);
+    font-size: var(--font-size-xs);
+  }
+  .side-editor-route[data-draft="true"] code {
+    padding: 0;
+    color: var(--agnes-text-secondary);
+    background: transparent;
+    font-size: var(--font-size-xs);
+  }
   .side-editor-mono {
     font-family: var(--font-mono);
     font-size: 0.8125rem;
@@ -1789,5 +2303,97 @@
       grid-template-columns: minmax(0, 1fr);
       gap: var(--s12);
     }
+  }
+
+  /* ── V5/V6 Settings secondary subpages: Credential editor, OTLP header builder, Interface roles ── */
+  .credential-editor-form {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--s16);
+    min-width: 0;
+  }
+  .credential-editor-form .agh-field,
+  .credential-editor-form .agh-field > .agnes-settings-input {
+    width: 100%;
+    max-width: none;
+  }
+  .credential-editor-card {
+    padding: var(--s20);
+    border: 1px solid var(--agnes-line-primary);
+    border-radius: var(--radius-card);
+    background: var(--agnes-bg-group);
+    box-shadow: var(--shadow-card);
+  }
+  .credential-secret-group {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    min-width: 0;
+  }
+  .otlp-header-form {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+    align-items: end;
+    gap: var(--s8);
+    width: 100%;
+    min-width: 0;
+  }
+  @media (max-width: 560px) {
+    .otlp-header-form {
+      grid-template-columns: minmax(0, 1fr);
+      align-items: stretch;
+    }
+    .otlp-header-form > .agnes-ui-button {
+      justify-self: end;
+    }
+  }
+  .interface-role-card {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--s8);
+    min-width: 0;
+    padding: var(--s12) var(--s16);
+    border: 1px solid var(--agnes-line-primary);
+    border-radius: var(--radius-card);
+    background: var(--agnes-bg-group);
+    box-shadow: var(--shadow-card);
+  }
+  .agnes-settings-prose > .interface-role-card {
+    padding: var(--s12) var(--s16);
+    border-top: 1px solid var(--agnes-line-primary);
+  }
+  .agnes-settings-prose > .interface-role-card + .interface-role-card {
+    margin-top: var(--s12);
+  }
+  .interface-role-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: var(--s8) var(--s12);
+    min-width: 0;
+  }
+  .interface-role-head h4 {
+    margin: 0;
+    color: var(--agnes-text-primary);
+    font-size: var(--font-size-body);
+    font-weight: var(--font-weight-medium);
+  }
+  .interface-role-effective {
+    margin: var(--s2) 0 0;
+    color: var(--agnes-text-secondary);
+    font-size: var(--font-size-xs);
+    overflow-wrap: anywhere;
+  }
+  .interface-role-candidate {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--s8);
+    margin: 0;
+    padding-top: var(--s8);
+    border-top: 1px solid var(--agnes-line-subtle);
+    color: var(--agnes-text-secondary);
+    font-size: var(--font-size-xs);
+    overflow-wrap: anywhere;
   }
 }

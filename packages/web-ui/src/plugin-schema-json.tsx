@@ -33,8 +33,8 @@ export function PluginSchemaJson({
   useEffect(() => () => onInvalid(path, false), [path, onInvalid])
   const id = `plugin-config-json-${encodeURIComponent(path)}`
   return (
-    <div>
-      <p>{t('fallback')}</p>
+    <div className="plugin-schema-json-card">
+      <p className="plugin-schema-json-note">{t('fallback')}</p>
       <SettingsTextArea
         id={id}
         rows={8}
