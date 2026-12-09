@@ -298,6 +298,7 @@ describe('shell', () => {
   ])('returns a bounded recovery action for %s', async (message, code, next) => {
     const jobs = new ShellJobs()
     vi.spyOn(jobs, 'start').mockRejectedValue(new Error(message))
+    vi.spyOn(jobs, 'startPersistent').mockRejectedValue(new Error(message))
     const ctx = fakeToolContext()
     const result = await createShellTool(jobs).execute({ command: 'echo ready' }, ctx)
     expect(result.isError).toBe(true)
@@ -311,6 +312,7 @@ describe('shell', () => {
   it('says a started job ran when its result cannot be read, instead of that it could not start', async () => {
     const jobs = new ShellJobs()
     vi.spyOn(jobs, 'start').mockResolvedValue({ id: 'job-7' } as never)
+    vi.spyOn(jobs, 'startPersistent').mockResolvedValue({ id: 'job-7' } as never)
     vi.spyOn(jobs, 'wait').mockRejectedValue(new Error('backend lost'))
     const result = await createShellTool(jobs).execute({ command: 'echo ready' }, fakeToolContext())
     expect(result.isError).toBe(true)
@@ -343,6 +345,7 @@ describe('shell', () => {
       })
       const jobs = new ShellJobs()
       vi.spyOn(jobs, 'start').mockRejectedValue(denied)
+      vi.spyOn(jobs, 'startPersistent').mockRejectedValue(denied)
       ctx.sandbox.openProcess = async () => {
         throw denied
       }
@@ -387,6 +390,7 @@ describe('shell', () => {
       const jobs = new ShellJobs()
       const view = { id: 'job-tls', status: 'failed', stdout: '', stderr, code: 35 }
       vi.spyOn(jobs, 'start').mockResolvedValue({ ...view, status: 'running', code: null } as never)
+      vi.spyOn(jobs, 'startPersistent').mockResolvedValue({ ...view, status: 'running', code: null } as never)
       vi.spyOn(jobs, 'wait').mockResolvedValue(view as never)
       const result = await createShellTool(useJobs ? jobs : undefined).execute(
         { command: 'curl.exe https://example.com' },
@@ -835,6 +839,7 @@ describe('shell near the turn deadline', () => {
     const waits: number[] = []
     const view = { id: 'job-1', status, stdout: 'so far', stderr: '', code: status === 'exited' ? 0 : null }
     vi.spyOn(jobs, 'start').mockResolvedValue(view as never)
+    vi.spyOn(jobs, 'startPersistent').mockResolvedValue(view as never)
     vi.spyOn(jobs, 'wait').mockImplementation(async (_ctx, _id, ms) => {
       waits.push(ms)
       return view as never
@@ -997,6 +1002,7 @@ describe('shell ended by a signal', () => {
       ...(signal ? { signal } : {}),
     }
     vi.spyOn(jobs, 'start').mockResolvedValue({ ...view, status: 'running', code: null } as never)
+    vi.spyOn(jobs, 'startPersistent').mockResolvedValue({ ...view, status: 'running', code: null } as never)
     vi.spyOn(jobs, 'wait').mockResolvedValue(view as never)
     return createShellTool(jobs).execute({ command }, fakeToolContext())
   }
@@ -1027,6 +1033,7 @@ describe('shell when apt has no package lists', () => {
     const jobs = new ShellJobs()
     const view = { id: 'job-1', status: code === 0 ? 'completed' : 'failed', stdout, stderr, code }
     vi.spyOn(jobs, 'start').mockResolvedValue({ ...view, status: 'running', code: null } as never)
+    vi.spyOn(jobs, 'startPersistent').mockResolvedValue({ ...view, status: 'running', code: null } as never)
     vi.spyOn(jobs, 'wait').mockResolvedValue(view as never)
     return createShellTool(jobs).execute({ command: 'apt-get install -y foo' }, fakeToolContext())
   }
@@ -1151,6 +1158,7 @@ describe('shell when a sandboxed command reports a permission error', () => {
     const jobs = new ShellJobs()
     const view = { id: 'job-1', status: code === 0 ? 'completed' : 'failed', stdout, stderr, code }
     vi.spyOn(jobs, 'start').mockResolvedValue({ ...view, status: 'running', code: null } as never)
+    vi.spyOn(jobs, 'startPersistent').mockResolvedValue({ ...view, status: 'running', code: null } as never)
     vi.spyOn(jobs, 'wait').mockResolvedValue(view as never)
     return createShellTool(jobs).execute({ command: 'touch ~/x' }, sandboxed(fakeToolContext(), level))
   }
