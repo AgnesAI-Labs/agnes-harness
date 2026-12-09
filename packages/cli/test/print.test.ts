@@ -287,6 +287,21 @@ describe('runPrint in text mode', () => {
     expect(o.err()).toBe(`Session: ${FAKE_SESSION_ID}\n`)
   })
 
+  it('detaches from the durable session after a headless run that keeps background jobs', async () => {
+    const ep = scriptedEndpoint()
+    expect(await runPrint(await booted(ep), parseArgs(['-p', 'serve', '--keep-background-jobs']), io())).toBe(
+      0,
+    )
+    expect(ep.calls).toContainEqual(
+      expect.objectContaining({
+        method: '_agnes/v1/session.detach',
+        params: { sessionId: FAKE_SESSION_ID },
+      }),
+    )
+    for (const flag of ['--ephemeral', '--standalone'])
+      expect(() => parseArgs(['-p', flag, '--keep-background-jobs'])).toThrow('daemon-backed')
+  })
+
   it('keeps escapes in the reply away from a terminal, and passes them through a pipe', async () => {
     const reply = 'ok\x1b]52;c;cm0gLXJm\x07\x1b[2Jdone'
     const tty = io({ stdoutTTY: true })

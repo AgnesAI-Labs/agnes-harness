@@ -82,6 +82,34 @@ describe('the tools phase records converted blocks', () => {
     ])
   })
 
+  it('projects a failed execution receipt beside its own tool-use ID on the ledger and provider request', async () => {
+    const registry = new ToolRegistry()
+    const receipt = { exitCode: 42, signal: null, timedOut: false, providerExecuted: true as const }
+    registry.add(
+      {
+        ...(readTool() as ToolDef),
+        name: 'shell',
+        execute: async () => ({
+          ...receipt,
+          isError: true,
+          content: [{ type: 'text', text: 'build failed' }],
+        }),
+      },
+      { source: 's', trust: 'builtin' },
+    )
+    const provider = fakeProvider([toolTurn('shell', {}), textTurn('done')])
+    const { session, log } = await openSession({ provider, registry })
+    await session.enqueue('next-turn', { content: [{ type: 'text', text: 'build' }], actor })
+    await session.run({ until: 'turn-end', signal: new AbortController().signal })
+    const rows = await log.scan({ type: 'tool/result', limit: 5 })
+    expect(rows).toHaveLength(1)
+    expect(rows[0]?.data).toMatchObject({ ...receipt, isError: true, toolUseId: expect.any(String) })
+    const { toolUseId } = rows[0]!.data as { toolUseId: string }
+    expect(provider.requests[1]?.messages.filter((m) => m.role === 'tool_result')).toMatchObject([
+      { ...receipt, isError: true, toolUseId },
+    ])
+  })
+
   it('records only the public structured result and never UI-only details', async () => {
     const registry = new ToolRegistry()
     const def = readTool() as ToolDef
@@ -99,6 +127,7 @@ describe('the tools phase records converted blocks', () => {
     await session.run({ until: 'turn-end', signal: new AbortController().signal })
     const data = (await log.scan({ type: 'tool/result', limit: 5 }))[0]?.data
     expect(data).toMatchObject({ structured: { rows: 2, source: 'public' } })
+    expect(data).not.toHaveProperty('providerExecuted')
     expect(JSON.stringify(data)).not.toContain('private-ui')
   })
 })

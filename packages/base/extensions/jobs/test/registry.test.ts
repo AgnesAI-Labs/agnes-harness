@@ -94,6 +94,12 @@ it('unifies child output/cancellation with owner isolation and completion notifi
   })
   expect((await kill!.execute({ jobId: 'child:child-1' }, ctx)).structured).toEqual({
     jobId: 'child:child-1',
+    pid: null,
+    workerAlive: null,
+    progressSamples: [],
+    exitCode: null,
+    signal: null,
+    terminalStatus: 'killed',
     status: 'killed',
   })
   expect(cancelled).toBe(true)
@@ -425,19 +431,21 @@ it('runs a human one-shot command with output, exit codes, a timeout kill and no
 })
 
 function fakeProcesses(tool: ReturnType<typeof fakeToolContext>) {
-  const opened: { argv: readonly string[]; closed: boolean }[] = []
+  const opened: { argv: readonly string[]; script: string; closed: boolean }[] = []
   tool.sandbox.openProcess = async (request) => {
     let end!: () => void
     const exited = new Promise<{ code: number }>((resolve) => {
       end = () => resolve({ code: 0 })
     })
-    const record = { argv: request.argv, closed: false }
+    const record = { argv: request.argv, script: '', closed: false }
     opened.push(record)
     return {
       enforcement: { level: 'none', scope: [] },
       exited,
       onOutput: () => () => {},
-      write: async () => {},
+      write: async (script) => {
+        record.script += script
+      },
       resize: async () => {},
       signal: async () => {},
       close: async () => {
@@ -485,9 +493,8 @@ it('runs a model command with its input at /dev/null, so a prompt fails instead 
   const opened = fakeProcesses(tool)
   try {
     await jobs.start('npm init', tool.cwd, tool)
-    const [sh, flag, script] = opened.at(-1)?.argv ?? []
-    expect([sh, flag]).toEqual(['sh', '-c'])
-    expect(script).toMatch(/^exec <\/dev\/null; trap '[^']+' EXIT\nnpm init$/)
+    expect(opened.at(-1)?.argv).toEqual(['sh', '-s'])
+    expect(opened.at(-1)?.script).toContain("eval 'npm init' </dev/null")
   } finally {
     await jobs.dispose()
   }

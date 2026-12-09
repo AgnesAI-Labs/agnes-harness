@@ -168,15 +168,11 @@ export function createShellTool(jobs?: ShellJobs, observationMs?: number) {
       parts.push(
         `[exit ${fields.exitCode ?? 'unknown'}]${r.truncated ? ' [output truncated by sandbox]' : ''}`,
       )
-      const out = await guardedCommandResult(ctx, parts.join('\n'), r.stderr)
-      // Strictly zero, not "not positive": a process killed by a signal is reported with a negative
-      // code, and `> 0` would call that a success.
-      const details = {
-        ...(out.structured as object),
+      const out = await guardedCommandResult(ctx, parts.join('\n'), r.stderr, {
         ...fields,
         ...(r.code !== 0 ? { code: 'SHELL_EXIT' } : {}),
-      }
-      return { ...out, ...(r.code !== 0 ? { isError: true } : {}), structured: details, details }
+      })
+      return { ...out, ...(r.code !== 0 ? { isError: true } : {}) }
     },
   })
 }

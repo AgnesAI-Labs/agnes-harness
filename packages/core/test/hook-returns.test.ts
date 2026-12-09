@@ -63,6 +63,21 @@ describe('author hook return boundary', () => {
     )
   })
 
+  it('accepts a complete execution receipt and rejects malformed or incomplete receipts', () => {
+    const receipt = { exitCode: 143, signal: 'SIGTERM', timedOut: false, providerExecuted: true }
+    expect(authorHookReturn('tool_result', { result: { content: [], ...receipt } })).toEqual({
+      result: { content: [], ...receipt },
+    })
+    for (const bad of [
+      { exitCode: -1 },
+      { timedOut: 0 },
+      { signal: 'unbounded text' },
+      { providerExecuted: false },
+    ])
+      expect(() => authorHookReturn('tool_result', { result: { content: [], ...receipt, ...bad } })).toThrow()
+    expect(() => authorHookReturn('tool_result', { result: { content: [], exitCode: 1 } })).toThrow()
+  })
+
   it('uses an independent detached snapshot for nested author fields', () => {
     const input = structuredClone(valid.tool_result)
     const output = authorHookReturn('tool_result', input)

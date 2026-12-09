@@ -21,6 +21,8 @@ export type SandboxProcessRequest = SandboxExecRequest &
     pty?: Readonly<{ columns: number; rows: number }>
   }>
 export interface SandboxProcess {
+  /** PID of the supervised process when the provider exposes one. */
+  readonly pid?: number
   readonly enforcement: SandboxEnforcement
   readonly exited: Promise<ProcessExit>
   onOutput(listener: (chunk: ProcessOutput) => void): () => void

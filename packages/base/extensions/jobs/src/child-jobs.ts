@@ -11,6 +11,8 @@ export interface ShellJobView {
   command: string
   cwd: string
   status: 'running' | 'completed' | 'failed' | 'killed'
+  pid?: number
+  progressSamples?: Array<{ elapsedMs: number; stream: string; bytes: number }>
   code: number | null
   stdout: string
   stderr: string

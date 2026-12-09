@@ -55,7 +55,45 @@ type DispatchInput = Omit<HostToolDispatchInput, 'invoke'> &
     concurrencySafe?: boolean
   }>
 
-const TOOL_RESULT_KEYS = new Set(['content', 'isError', 'details', 'terminate', 'structured', 'deferred'])
+export type ProcessReceipt = Pick<ToolResult, 'exitCode' | 'signal' | 'timedOut' | 'providerExecuted'>
+
+/** Preserve a complete, typed command receipt on the same tool-use ID. Older results omit it. */
+export function processReceipt(input: {
+  exitCode?: unknown
+  signal?: unknown
+  timedOut?: unknown
+  providerExecuted?: unknown
+}): ProcessReceipt {
+  const { exitCode, signal, timedOut, providerExecuted } = input
+  if (
+    providerExecuted !== true ||
+    typeof timedOut !== 'boolean' ||
+    !(
+      exitCode === null ||
+      (typeof exitCode === 'number' && Number.isSafeInteger(exitCode) && exitCode >= 0)
+    ) ||
+    !(signal === null || (typeof signal === 'string' && /^SIG[A-Z0-9]{1,29}$/.test(signal)))
+  )
+    return {}
+  return { exitCode, signal, timedOut, providerExecuted }
+}
+
+const RECEIPT_KEYS = ['exitCode', 'signal', 'timedOut', 'providerExecuted']
+export function validProcessReceipt(value: Parameters<typeof processReceipt>[0]): boolean {
+  return (
+    !RECEIPT_KEYS.some((key) => Object.hasOwn(value, key)) || processReceipt(value).providerExecuted === true
+  )
+}
+
+const TOOL_RESULT_KEYS = new Set([
+  'content',
+  'isError',
+  'details',
+  'terminate',
+  'structured',
+  'deferred',
+  ...RECEIPT_KEYS,
+])
 const ARTIFACT_REF_KEYS = new Set(['sha256', 'size', 'mime'])
 const DEFERRED_KEYS = new Set(['jobId'])
 const TOOL_TEXT_MAX_LENGTH = 1_048_576
@@ -229,6 +267,7 @@ export function boundToolResult<T>(value: T, outputMaxBytes: number, kept?: stri
 
 export function isToolResult(value: unknown): value is ToolResult {
   if (!isRecord(value) || !hasOnlyKeys(value, TOOL_RESULT_KEYS) || !Array.isArray(value.content)) return false
+  if (!validProcessReceipt(value)) return false
   if (!value.content.every(isContentBlock)) return false
   if (value.isError !== undefined && typeof value.isError !== 'boolean') return false
   if (value.terminate !== undefined && typeof value.terminate !== 'boolean') return false

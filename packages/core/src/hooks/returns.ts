@@ -1,5 +1,5 @@
 import { CoreError } from '@agnes/core-common/types'
-import { boundToolResult } from '@agnes/core-effects/effects/tool-dispatch'
+import { boundToolResult, validProcessReceipt } from '@agnes/core-effects/effects/tool-dispatch'
 import { type HookEvent, type HookReturnMap, redactSecrets } from '@agnes/extension-api'
 import { HOOK_TABLE, inspectJsonData, validateAgainst, validateHook } from '@agnes/protocol'
 import type { ContextReturn } from '@agnes/protocol/gen/hooks'
@@ -24,6 +24,12 @@ const authorToolResult = Type.Object(
               ),
             ]),
           ),
+          exitCode: Type.Optional(Type.Union([Type.Integer({ minimum: 0 }), Type.Null()])),
+          signal: Type.Optional(
+            Type.Union([Type.String({ pattern: '^SIG[A-Z0-9]+$', maxLength: 32 }), Type.Null()]),
+          ),
+          timedOut: Type.Optional(Type.Boolean()),
+          providerExecuted: Type.Optional(Type.Literal(true)),
           isError: Type.Optional(Type.Boolean()),
           details: Type.Optional(JsonValue),
           structured: Type.Optional(JsonValue),
@@ -108,7 +114,8 @@ export function authorHookReturn<E extends HookEvent>(
   if (event === 'context') contextWire(snapshot)
   else if (event === 'tool_result') {
     if (!validateAgainst(authorToolResult, snapshot).ok) invalid()
-    const { reminder } = snapshot as HookReturnMap['tool_result']
+    const { result, reminder } = snapshot as HookReturnMap['tool_result']
+    if (result && !validProcessReceipt(result)) invalid()
     if (reminder !== undefined) {
       if (!validateHook(event, 'return', { reminder }).ok) invalid()
       if ([reminder.reasonCode, ...reminder.ruleIds].some((id) => redactSecrets(id) !== id)) invalid()

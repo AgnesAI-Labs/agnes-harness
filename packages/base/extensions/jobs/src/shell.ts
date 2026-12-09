@@ -16,7 +16,7 @@ import {
   signalNote,
   timeoutGuidance,
 } from '../../tools-core/src/shell-guidance.js'
-import type { ShellJobs } from './registry.js'
+import type { ShellJobs, ShellJobView } from './registry.js'
 
 // The same advice the tools-core shell gives. The command's stdout and [stderr] are already above
 // it, so it points there: sending the model to job_output for a finished command only repeats them.
@@ -46,8 +46,8 @@ export async function runShellJob(
       !args.timeoutToBackground &&
       args.persistent !== false &&
       (args.shell === undefined || args.shell === 'bash')
-    const start = () => jobs.start(args.command, args.cwd ?? ctx.cwd, ctx)
-    let started
+    const start = () => jobs.start(args.command, args.cwd ?? ctx.cwd, ctx, args.shell)
+    let started: ShellJobView
     if (implicit || args.persistent || args.sessionId || (args.shell && args.persistent !== false)) {
       try {
         started = await jobs.startPersistent(args.command, args.cwd, ctx, args.shell, args.sessionId)
@@ -126,7 +126,10 @@ export async function runShellJob(
     const code = fields.exitCode
     // This result tells the model how the job ended; a completion notice would only repeat it.
     if (job.status !== 'running') jobs.acknowledge(ctx, id)
-    const ended = job.status === 'failed' && job.signal ? `\n${signalNote(args.command, job.signal)}` : ''
+    const ended =
+      job.status === 'failed' && job.signal
+        ? `\n${signalNote(ctx.platform.shell === 'posix' ? '' : args.command, job.signal)}`
+        : ''
     const kept =
       job.status === 'running'
         ? `\n[processes this command started in the background (with & or nohup) keep running as background job ${id}; ${hint}]`

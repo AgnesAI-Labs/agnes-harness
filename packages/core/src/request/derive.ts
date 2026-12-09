@@ -1,5 +1,6 @@
 import { canonicalJson, sha256Hex, utf8 } from '@agnes/core-common/request/hash'
 import { CoreError, type EventInput, type Seq } from '@agnes/core-common/types'
+import { processReceipt } from '@agnes/core-effects/effects/tool-dispatch'
 import type { SurfaceNode } from '@agnes/core-ledger/project/surface'
 import type { ToolDef } from '@agnes/extension-api'
 import type { RequestHeader, SystemInput, ThinkingLevel } from '@agnes/protocol'
@@ -448,6 +449,7 @@ export function toMessage(
         toolUseId: sanitize(String(d.toolUseId)),
         text: wrap(textOf(blocks)),
         isError: d.isError === true,
+        ...processReceipt(d),
       },
     ]
     // An image cannot ride inside the envelope's text, so it travels beside it — which leaves an

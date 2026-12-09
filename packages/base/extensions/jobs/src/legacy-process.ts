@@ -125,6 +125,7 @@ export async function legacyProcess(
   })
   child.stdin.on('error', () => undefined)
   return {
+    ...(child.pid ? { pid: child.pid } : {}),
     enforcement: ctx.sandbox.enforcement(),
     exited,
     onOutput(listener) {

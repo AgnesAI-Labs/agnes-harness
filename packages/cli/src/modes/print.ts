@@ -621,6 +621,7 @@ export async function printTurn(booted: Booted, p: ParsedArgs, io: PrintIO, stdo
     }
     if (machine && reviewCode)
       io.stderr.write(`agh: turn ended: ${reason} (exit ${exitCode}): ${errorCause(turnError, io.locale)}\n`)
+    if (p.keepBackgroundJobs) await session.detach()
     return exitCode
   } finally {
     offNotice()

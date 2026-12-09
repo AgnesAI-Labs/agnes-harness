@@ -124,7 +124,11 @@ describe('shell observation window with a live job registry', () => {
       h.emit({ stream: 'stdout', text: '中😀' })
       h.emit({ stream: 'stderr', text: 'new error' })
       const delta = await output.execute({ jobId: id, cursor }, h.ctx)
-      expect(textOf(delta)).toBe('中😀\n[stderr]\nnew error\n[running for 0m10s; exit pending]')
+      const [streams, status] = textOf(delta).split('\n[job]\n')
+      expect(streams).toBe('中😀\n[stderr]\nnew error')
+      const [receipt, timing] = status!.split('\n')
+      expect(JSON.parse(receipt!)).toMatchObject({ jobId: id, workerAlive: true, terminalStatus: null })
+      expect(timing).toBe('[running for 0m10s; exit pending]')
       expect(
         (
           await output.execute(
@@ -434,6 +438,24 @@ describe('shell', () => {
     expect(textOf(r)).toContain('current state')
     expect(textOf(r)).toMatch(/\[exit unknown\]$/)
     expect(r.details).toMatchObject({ code: 'SHELL_EXIT', exitCode: null })
+  })
+
+  it('normalizes a negative POSIX signal number without mistaking a normal nonzero exit for a signal', async () => {
+    for (const [code, exitCode, signal] of [
+      [-15, 143, 'SIGTERM'],
+      [1, 1, null],
+    ] as const) {
+      const ctx = fakeToolContext({ exec: () => ({ code, stdout: 'out', stderr: 'err' }) })
+      const result = await shellTool.execute({ command: 'build' }, ctx)
+      expect(result).toMatchObject({
+        isError: true,
+        exitCode,
+        signal,
+        timedOut: false,
+        providerExecuted: true,
+        structured: { stdout: 'out', stderr: 'err', terminatedBySignal: signal !== null },
+      })
+    }
   })
 
   it('reports an exit code of zero with no output at all', async () => {
@@ -955,12 +977,10 @@ describe('shell ended by a signal', () => {
     return createShellTool(jobs).execute({ command }, fakeToolContext())
   }
 
-  it('says the shell was ended by a signal the command probably sent itself', async () => {
+  it('reports the signal without attributing a process-name match to the supervising interpreter', async () => {
     const r = await ended('pkill -f "http.server 8080"; python3 -m http.server 8080 &', 'SIGTERM')
     expect(r.isError).toBe(true)
-    expect(textOf(r)).toContain(
-      "[the command's shell was ended by SIGTERM, which AGH did not send. pkill -f and killall match the command line of the shell running them, which contains the pattern, so this command probably ended its own shell. Match a narrower pattern (for example pkill -f '[s]erver.py') or use a PID.]",
-    )
+    expect(textOf(r)).toContain("[the command's shell was ended by SIGTERM, which AGH did not send.]")
     expect(textOf(r)).toMatch(/\[exit 143\]$/)
   })
 

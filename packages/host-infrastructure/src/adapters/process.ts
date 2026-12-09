@@ -59,6 +59,7 @@ export async function openLocalProcess(
   const stdout = new StringDecoder('utf8'),
     stderr = new StringDecoder('utf8')
   let ended = false
+  let groupReleased = false
   let stoppedProcesses: number | undefined, cleanupError: Error | undefined
   let drain: ReturnType<typeof setTimeout> | undefined,
     detachedOutput = false
@@ -90,6 +91,7 @@ export async function openLocalProcess(
     if (!windows && !request.pty && child.pid)
       try {
         stoppedProcesses = stopProcessGroup(child.pid)
+        groupReleased = true
       } catch (error) {
         cleanupError = error as Error
       }
@@ -137,7 +139,8 @@ export async function openLocalProcess(
   const control = child.stdio[3] as NodeJS.WritableStream | undefined
   control?.on('error', () => undefined)
   const signal = async (name: 'SIGINT' | 'SIGTERM' | 'SIGHUP' | 'SIGKILL') => {
-    if (ended) return
+    // The exit handler has reaped this group. Pipes held by a detached process may still be draining.
+    if (ended || groupReleased) return
     if (request.pty) return write(control!, `${name === 'SIGKILL' ? 'close' : name}\n`)
     if (windows && name === 'SIGKILL') {
       await new Promise<void>((resolve, reject) => {
@@ -155,6 +158,7 @@ export async function openLocalProcess(
   }
   let closing: Promise<void> | undefined
   const handle: SandboxProcess = {
+    ...(child.pid ? { pid: child.pid } : {}),
     enforcement: request.enforcement ?? { level: 'none', scope: [] },
     exited,
     onOutput(listener) {

@@ -661,6 +661,10 @@
         "structured": { "$ref": "#/$defs/JsonValue" },
         "artifactRefs": { "type": "array", "maxItems": 64, "items": { "$ref": "#/$defs/ArtifactRef" } },
         "artifactRefsTruncated": { "const": true },
+        "exitCode": { "type": ["integer", "null"], "minimum": 0 },
+        "signal": { "type": ["string", "null"], "pattern": "^SIG[A-Z0-9]+$", "maxLength": 32 },
+        "timedOut": { "type": "boolean" },
+        "providerExecuted": { "const": true },
         "isError": { "type": "boolean" },
         "code": { "type": "string", "maxLength": 64 },
         "enforcement": {

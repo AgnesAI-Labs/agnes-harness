@@ -106,6 +106,10 @@
           "required": ["role", "toolUseId", "content", "isError"],
           "properties": {
             "role": { "const": "tool_result" },
+            "exitCode": { "type": ["integer", "null"], "minimum": 0 },
+            "signal": { "type": ["string", "null"], "pattern": "^SIG[A-Z0-9]+$", "maxLength": 32 },
+            "timedOut": { "type": "boolean" },
+            "providerExecuted": { "const": true },
             "toolUseId": { "type": "string", "maxLength": 128 },
             "content": { "type": "array", "items": { "$ref": "#/$defs/ContentBlock" } },
             "isError": { "type": "boolean" }

@@ -226,6 +226,20 @@ export function streamPreview(text: string, budget: number) {
   return cutHead(text, half) + '\n…\n' + cutTail(text, bytes - half)
 }
 
+export function processStatus(exitCode: number | null, reportedSignal?: string) {
+  const signals: Record<string, number> = constants.signals
+  // -1 is the process port's unknown-status sentinel. An explicit signal is authoritative.
+  const rawCode = exitCode
+  const signal =
+    reportedSignal ??
+    (rawCode !== null && rawCode < -1
+      ? Object.keys(signals).find((name) => signals[name] === -rawCode)
+      : undefined)
+  const number = signal ? signals[signal] : undefined
+  const normalized = number ? 128 + number : exitCode
+  return { exitCode: normalized !== null && normalized < 0 ? null : normalized, signal: signal ?? null }
+}
+
 export function shellFields(
   ctx: ToolContext,
   streams: {
@@ -239,26 +253,15 @@ export function shellFields(
   exitCode: number | null,
   timedOut: boolean,
 ) {
-  const signals: Record<string, number> = constants.signals
-  // -1 is the process port's unknown-status sentinel. An explicit signal is authoritative.
-  const rawCode = exitCode
-  const signal =
-    streams.signal ??
-    (rawCode !== null && rawCode < -1
-      ? Object.keys(signals).find((name) => signals[name] === -rawCode)
-      : undefined)
-  exitCode = timedOut
-    ? 124
-    : signal && signals[signal]
-      ? 128 + signals[signal]!
-      : exitCode !== null && exitCode < 0
-        ? null
-        : exitCode
+  const status = processStatus(exitCode, streams.signal)
+  const signal = status.signal
+  exitCode = timedOut ? 124 : status.exitCode
   const budget = Math.max(0, Math.floor(ctx.outputMaxBytes / 4))
   return {
     ...(streams.sandboxDenial ? { sandbox_denial: streams.sandboxDenial } : {}),
     exitCode,
     exit_code: exitCode,
+    providerExecuted: true as const,
     timedOut,
     signal: signal ?? null,
     terminatedBySignal: Boolean(signal),
@@ -617,6 +620,14 @@ export async function guardedCommandResult(
   const hasStructured = Object.keys(merged).length > 0
   return {
     content: g.ref ? [block, refBlock(g.ref)] : [block],
+    ...(opts.fields?.providerExecuted === true
+      ? {
+          providerExecuted: true as const,
+          exitCode: typeof opts.fields.exitCode === 'number' ? opts.fields.exitCode : null,
+          signal: typeof opts.fields.signal === 'string' ? opts.fields.signal : null,
+          timedOut: opts.fields.timedOut === true,
+        }
+      : {}),
     ...(opts.fields ? { details: merged, structured: merged } : hasStructured ? { structured: merged } : {}),
   }
 }

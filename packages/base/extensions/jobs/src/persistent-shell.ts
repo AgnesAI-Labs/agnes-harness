@@ -16,6 +16,12 @@ export function shellArgv(shell: PersistentShellName, pty: boolean): string[] {
 }
 const quote = (text: string) => "'" + text.replaceAll("'", "'\\''") + "'"
 
+/** Report the foreground status, then supervise children in the original isolated job group. */
+export function oneShotScript(command: string, mark: string): string {
+  const onExit = `__agh_rc=$?; printf "\\n${mark}%s\\n" "$__agh_rc" >&2; wait; printf "${mark}exit\\n" >&2; exit "$__agh_rc"`
+  return `trap ${quote(onExit)} EXIT\neval ${quote(command)} </dev/null\nexit $?\n`
+}
+
 /** Serialized commands execute in the same interpreter. Framing is independent of output retention. */
 export class PersistentShell {
   busy = false
