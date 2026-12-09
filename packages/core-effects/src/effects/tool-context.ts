@@ -159,7 +159,11 @@ export type ChildrenFactory = {
   get?(childKey: string): ChildHandle | undefined
   inspect?(childKey: string): Promise<ChildStatus | null>
   collected?(childKey: string, completionId: string, resultSeq: Seq): Promise<void>
-  observedState?(childKey: string, state: 'waiting_approval', stateRevision: number): Promise<void>
+  observedState?(
+    childKey: string,
+    state: 'waiting_approval' | 'paused' | 'disconnected',
+    stateRevision: number,
+  ): Promise<void>
   /** Backend recovery on an explicit owning-session run; not a model operation. */
   recover?(): Promise<void>
   /** Release owned child instances when the parent session closes. */
@@ -617,9 +621,12 @@ export function buildToolContext(
                 },
               )
             }
-          } else if (status === 'waiting_approval' && snap.stateRevision !== undefined) {
+          } else if (
+            (status === 'waiting_approval' || status === 'paused' || status === 'disconnected') &&
+            snap.stateRevision !== undefined
+          ) {
             try {
-              await d.children.observedState?.(childKey, 'waiting_approval', snap.stateRevision)
+              await d.children.observedState?.(childKey, status, snap.stateRevision)
             } catch (error) {
               const readError = error instanceof Error ? error.message : String(error)
               throw new CoreError(

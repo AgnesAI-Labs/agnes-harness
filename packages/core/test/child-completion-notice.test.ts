@@ -14,6 +14,7 @@ import {
 } from '../src/child/completion-notice.js'
 import { retireIdleChildren } from '../src/child/idle-retirement.js'
 import { deliverCoalescedChildCompletion } from '../src/child/notice-coalescer.js'
+import { waitForChildHandoff } from '../src/child/passive-handoff.js'
 import { childReceiptNarrative } from '../src/child/receipts.js'
 import { snapshotFromLedger, withChildLog } from '../src/child/status.js'
 import { Kernel } from '../src/kernel.js'
@@ -181,6 +182,74 @@ describe('child completion notice', () => {
         ).toMatchObject({ content: [{ type: 'text', text: 'final answer' }] })
         expect(notices(parent)).toEqual([])
         expect(await parent.acceptInput()).toBe(false)
+      } finally {
+        await k.close()
+      }
+    },
+  )
+
+  it.each(['before', 'after', 'collected', 'paused', 'disconnected'] as const)(
+    'joins a parked child revision once (%s)',
+    async (timing) => {
+      const storage = new MemoryStorage()
+      const k = kernel(storage)
+      try {
+        const parent = await k.session('parent', sessionOpts)
+        await parent.enqueue('next-turn', {
+          actor: { ...actor, attrs: { ...actor.attrs, interaction: 'unattended' } },
+          content: [{ type: 'text', text: 'join child' }],
+        })
+        await parent.acceptInput()
+        const child = await parent.d.children.create({
+          parent: parent.key,
+          cwd: '/w',
+          input: 'pending',
+          parentEffectId: 'bg',
+        })
+        const store = requireChildControl(storage)
+        const move = async (state: 'running' | 'waiting_approval' | 'paused' | 'disconnected') => {
+          const row = (await store.lookupByKey(child.key))!
+          expect(await store.casState(child.key, row.stateRevision, state)).toBe(true)
+        }
+        await move('running')
+        const state = timing === 'paused' || timing === 'disconnected' ? timing : 'waiting_approval'
+        let snapshot!: () => void
+        const captured = new Promise<void>((resolve) => {
+          snapshot = resolve
+        })
+        const list = store.listByParent.bind(store)
+        if (timing === 'after') {
+          let reads = 0
+          vi.spyOn(store, 'listByParent').mockImplementation(async (key) => {
+            const rows = await list(key)
+            if (++reads === 2) snapshot()
+            return rows
+          })
+        } else await move(state)
+        if (timing === 'collected') await collectContext(parent).collect(child.key, { wait: false })
+        const gate = waitForChildHandoff(parent)
+        if (timing === 'after') {
+          await captured
+          await move(state)
+        }
+        expect(await gate).toBe(timing === 'collected' ? 'none' : 'claimed')
+        expect(await waitForChildHandoff(parent)).toBe('none')
+        const rows = await parent.scan({ type: 'user/message', limit: 10 })
+        const notices = rows.filter(
+          (row) => (row.data as { system?: SystemInput }).system?.type === 'child-state',
+        )
+        expect(notices).toHaveLength(timing === 'collected' ? 0 : 1)
+        if (notices.length)
+          expect(notices[0]?.data).toMatchObject({
+            system: {
+              data: {
+                childKey: child.key,
+                state,
+                isShortfall: true,
+                stateRevision: (await store.lookupByKey(child.key))!.stateRevision,
+              },
+            },
+          })
       } finally {
         await k.close()
       }

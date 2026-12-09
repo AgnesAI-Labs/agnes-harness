@@ -14,6 +14,7 @@ import { childDispatch } from './creation.js'
 import { type ChildEnd, childEnd, childFailureSuffix, clipText as clip, latestChildTurn } from './failure.js'
 import { retiredCompletionIdentity } from './idle-retirement-fact.js'
 import { childBatchCounts } from './recap-snapshot.js'
+import { hasStateObserved } from './receipts.js'
 import { recordedChildRole } from './roles.js'
 
 export const CHILD_COMPLETION_SOURCE = 'agnes/child'
@@ -318,6 +319,7 @@ export async function deliverChildStateNotice(
       ...(await childDispatch(parent, record)),
       childKey,
       state,
+      stateRevision,
       isShortfall: true,
       stopReason: state,
       stepsUsed: (await latestChildTurn(parent, record)).stepsUsed,
@@ -341,7 +343,11 @@ export async function deliverChildStateNotice(
       dedupeByCommandId: true,
       skipIf: async () => {
         const current = await requireChildControl(parent.d.log.storage).lookupByKey(childKey)
-        return current?.state !== state || current.stateRevision !== stateRevision
+        return (
+          current?.state !== state ||
+          current.stateRevision !== stateRevision ||
+          (await hasStateObserved(parent, childKey, state, stateRevision))
+        )
       },
     },
   )

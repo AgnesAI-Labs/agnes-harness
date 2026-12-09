@@ -8,10 +8,12 @@ import { turnTimeLimit } from '../step/time-limit.js'
 import { sessionUnattended } from '../step/turn-restore.js'
 import {
   CHILD_COMPLETION_SOURCE,
+  deliverChildStateNotice,
   isBackgroundChild,
   recoverChildCompletions,
   scopedChild,
 } from './completion-notice.js'
+import { ChildEventStream, supportsChildEvents } from './event-stream.js'
 
 function belongsToChildren(item: InboxItem, keys: Set<string>) {
   if (
@@ -86,23 +88,54 @@ export async function waitForChildHandoff(
   const signal = AbortSignal.any([s.ac.signal, AbortSignal.timeout(timeout)])
   // Subscribe before each snapshot. A receipt may withdraw the notice while the
   // gate waits; recheck the remaining children inside the original deadline.
+  const stream = supportsChildEvents(storage) ? new ChildEventStream(storage) : undefined
+  const notifiedRevision = new Map<string, number>()
   while (!signal.aborted) {
     let wake!: () => void
     const notified = new Promise<void>((resolve) => {
       wake = resolve
     })
     const off = s.d.log.observeCommitted(['inbox', 'x/core/child-result-collected'], wake)
+    const stop = [...keys].map((key) =>
+      stream?.listen(key, (event) => {
+        if (event.type === 'envelope' && event.envelope.state) wake()
+      }),
+    )
+    // An external writer can commit a durable state without this process's live channel.
+    const timer = setTimeout(wake, 250)
     signal.addEventListener('abort', wake, { once: true })
     try {
       if (await claimHandoffs(s, keys)) return 'claimed'
-      const current = (await storage.listByParent(s.key)).filter((row) => keys.has(row.childKey))
+      const current = (await storage.listByParent(s.key))
+        .filter((row) => keys.has(row.childKey))
+        .map((row) => ({ ...row }))
+      for (const row of current) {
+        if (
+          (row.state === 'waiting_approval' || row.state === 'paused' || row.state === 'disconnected') &&
+          notifiedRevision.get(row.childKey) !== row.stateRevision
+        ) {
+          await deliverChildStateNotice(s, row, row.state)
+          notifiedRevision.set(row.childKey, row.stateRevision)
+        }
+      }
+      if (await claimHandoffs(s, keys)) return 'claimed'
       if (!current.some((row) => ['creating', 'ready', 'running', 'cancelling'].includes(row.state))) {
         // The child may have committed its state just before the live notice reached the inbox.
         await recoverChildCompletions(s, undefined, current)
-        return (await claimHandoffs(s, keys)) ? 'claimed' : s.ac.signal.aborted ? 'aborted' : 'none'
+        if (await claimHandoffs(s, keys)) return 'claimed'
+        const revisions = new Map(current.map((row) => [row.childKey, row.stateRevision]))
+        if (
+          (await storage.listByParent(s.key)).some(
+            (row) => keys.has(row.childKey) && revisions.get(row.childKey) !== row.stateRevision,
+          )
+        )
+          continue
+        return s.ac.signal.aborted ? 'aborted' : 'none'
       }
       if (!signal.aborted) await notified
     } finally {
+      clearTimeout(timer)
+      for (const dispose of stop) dispose?.()
       off()
       signal.removeEventListener('abort', wake)
     }

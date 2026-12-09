@@ -137,7 +137,7 @@ export class KernelChildren implements ChildrenFactory {
     this.controls().pauseChild(key, opts?.reason ?? 'parent_pause')
   close = (key: string) => this.controls().closeChild(key)
   recap = (opts?: { childKey?: string }) => buildChildRecap(this.parent(), opts)
-  observedState = (key: string, state: 'waiting_approval', rev: number) =>
+  observedState = (key: string, state: 'waiting_approval' | 'paused' | 'disconnected', rev: number) =>
     recordChildStateObserved(this.parent(), key, state, rev)
 
   async create(opts: Parameters<ChildrenFactory['create']>[0]): Promise<ChildHandle> {
