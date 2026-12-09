@@ -1,5 +1,7 @@
 # jiti 2.7.0 loader contract patch
 
+The workspace registers this patch in [`pnpm-workspace.yaml`](../pnpm-workspace.yaml).
+
 The host loader needs fresh extension module graphs while retaining the host's three shared
 module instances. Upstream `moduleCache:false` only controls its runtime/CommonJS cache;
 native ESM evaluation can retain both old code and dependencies outside `virtualModules`.
