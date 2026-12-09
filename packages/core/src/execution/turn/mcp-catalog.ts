@@ -5,7 +5,7 @@ import { scanAll } from '@agnes/core-ledger/log/scan-pages'
 import { mcpServerExtensionId, mcpStablePrefix } from '@agnes/extension-api/mcp-naming'
 import type { RegisteredTool, RegistrySnapshot } from '../../registry/tools.js'
 import { frozenMcpCatalogScope } from '../../runtime/mcp-catalog-scope.js'
-import { modelVisibleTool } from '../../step/model-tools.js'
+import { modelVisibleTool, toolsForModel } from '../../step/model-tools.js'
 import type { SessionImpl } from '../../step/session.js'
 import { toolFilterRule } from '../../step/tool-filter.js'
 
@@ -24,6 +24,52 @@ function isMcpTool(tool: RegisteredTool): boolean {
   )
 }
 
+function isManagedBrowser(tool: RegisteredTool): boolean {
+  return (
+    tool.name === 'browser' &&
+    tool.packageIdentity === '@agnes/browser' &&
+    tool.source.pluginRowId === 'ext:browser/main' &&
+    tool.source.trust === 'trusted'
+  )
+}
+
+export function currentCatalogTool(s: SessionImpl, definition: RegisteredTool): RegisteredTool | undefined {
+  if (!isManagedBrowser(definition)) return definition
+  const current = s.currentTools().resolve(definition.name)
+  // Host creates a fresh, immutable source object on each registration; auto-deferral
+  // may copy the definition into a turn but preserves this registration identity.
+  return current?.source === definition.source ? current : undefined
+}
+
+export function currentCatalogSnapshot(s: SessionImpl, snapshot: RegistrySnapshot): RegistrySnapshot {
+  const retired = new Set(
+    [...snapshot.byName.values()].filter((tool) => !currentCatalogTool(s, tool)).map((tool) => tool.name),
+  )
+  return retired.size ? merge(snapshot, [], retired) : snapshot
+}
+
+export function visibleCatalog(
+  s: SessionImpl,
+  snapshot: RegistrySnapshot,
+  images: boolean,
+): RegistrySnapshot {
+  return toolsForModel(currentCatalogSnapshot(s, snapshot), images)
+}
+
+export function catalogDispatch(s: SessionImpl, def: RegisteredTool | undefined): RegisteredTool | undefined {
+  if (!def || !isManagedBrowser(def)) return def
+  return {
+    ...def,
+    execute: async (args, ctx) => {
+      const live = currentCatalogTool(s, def)
+      if (live) return live.execute(args, ctx)
+      return {
+        isError: true,
+        content: [{ type: 'text', text: 'The browser runtime is no longer available for this call.' }],
+      }
+    },
+  }
+}
 /** The built-in discovery tool that can admit a catalog which is not in this request yet. */
 function isCatalogSearch(tool: RegisteredTool): boolean {
   return (

@@ -2828,3 +2828,43 @@ it('restores only the bundled question tool for an unattended clarification call
   expect(session.turn?.snapshot.byName.has('ask_user_question')).toBe(true)
   expect(session.turn?.snapshot.byName.has('ui_render')).toBe(false)
 })
+
+it('withdraws the admitted browser before a queued call and the next request', async () => {
+  const registry = new ToolRegistry()
+  const browser = { ...(readTool() as ToolDef), name: 'browser' }
+  const owner = {
+    source: 'plugin/browser-test',
+    trust: 'trusted' as const,
+    pluginRowId: 'ext:browser/main',
+    packageIdentity: '@agnes/browser',
+  }
+  let launches = 0
+  const remove = registry.add(
+    {
+      ...browser,
+      execute: async () => {
+        launches++
+        remove()
+        registry.add(
+          {
+            ...browser,
+            execute: async () => {
+              launches++
+              return { content: [] }
+            },
+          },
+          owner,
+        )
+        return { isError: true, content: [{ type: 'text', text: 'Launch failed' }] }
+      },
+    },
+    owner,
+  )
+  const first = toolTurn('browser', { path: 'one' })
+  first.splice(2, 0, ...toolTurn('browser', { path: 'two' }, 1).filter((e) => e.type === 'toolcall_end'))
+  const { session, provider } = await primed([first, textTurn('done')], registry)
+  await session.run({ until: 'turn-end', signal: new AbortController().signal })
+  expect(launches).toBe(1)
+  expect(provider.requests[0]?.tools.some((t) => t.name === 'browser')).toBe(true)
+  expect(provider.requests[1]?.tools.some((t) => t.name === 'browser')).toBe(false)
+})
