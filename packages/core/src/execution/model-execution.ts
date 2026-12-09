@@ -195,7 +195,7 @@ export class ModelExecution {
   get mayHaveSent(): boolean {
     return this.dispatched
   }
-  private readonly primaryQuote
+  private readonly primaryPermit
   private readonly turn
   private readonly op
 
@@ -203,8 +203,8 @@ export class ModelExecution {
     private readonly s: SessionImpl,
     private readonly input: ModelExecutionInput,
   ) {
-    this.primaryQuote = input.settleTreeBudget ? undefined : treePermitOf(s, input.wire)?.quote
-    if (this.primaryQuote) this.deferredTreeSpend = takeTreeSpend(s, () => this.dispatched, input.wire)
+    this.primaryPermit = input.settleTreeBudget ? undefined : treePermitOf(s, input.wire)
+    if (this.primaryPermit) this.deferredTreeSpend = takeTreeSpend(s, () => this.dispatched, input.wire)
     this.turn = input.memory
     this.op = { turn: input.turnId, step: input.step }
     this.cancellation = AbortSignal.any([input.signal, s.ac.signal])
@@ -236,9 +236,17 @@ export class ModelExecution {
     try {
       s.loopScope.assertAlive()
       this.signal.throwIfAborted()
-      const guarded = !!(s.d.log.contextIdentity || s.d.resolveAuthSnapshot || this.primaryQuote)
-      const quote = this.primaryQuote
-      if (quote && !s.d.provider.physicalSendGate) {
+      const permit = this.primaryPermit
+      const guarded = !!(
+        s.d.log.contextIdentity ||
+        s.d.resolveAuthSnapshot ||
+        (permit && (permit.quote || s.d.provider.physicalSendGate))
+      )
+      if (
+        permit &&
+        (permit.quote || typeof s.d.provider.catalogPricing === 'function') &&
+        !s.d.provider.physicalSendGate
+      ) {
         this.error = {
           type: 'error',
           reason: 'error',
@@ -258,9 +266,14 @@ export class ModelExecution {
             }
           : {}),
         ...input.transport,
-        ...(quote
+        ...(permit && (s.d.provider.physicalSendGate || input.transport?.beforePhysicalSend)
           ? {
-              beforePhysicalSend: primaryPriceGate(s, input.wire, quote, input.transport?.beforePhysicalSend),
+              beforePhysicalSend: primaryPriceGate(
+                s,
+                input.wire,
+                permit.quote,
+                input.transport?.beforePhysicalSend,
+              ),
             }
           : {}),
         ...(draft

@@ -121,6 +121,7 @@ export class HookEngine {
     readPayload: () => HookPayloadMap[E],
     context: DispatchContext,
     options: {
+      resultOwner?: object
       checkDelivery?: () => void
       snapshot?: HookSnapshot
       accept?: (value: HookReturnMap[E], source: string) => void
@@ -178,7 +179,7 @@ export class HookEngine {
               signal.throwIfAborted()
               return value === (HOOK_UNHANDLED as unknown)
                 ? (value as never)
-                : authorHookReturn(event, value, this.options.toolResultMaxBytes)
+                : authorHookReturn(event, value, this.options.toolResultMaxBytes, options.resultOwner)
             }
             // Emit dispatches and timeout arbitration may stop awaiting a handler before its raw
             // promise settles. When a Host-fitted workspace sandbox is present, register that raw

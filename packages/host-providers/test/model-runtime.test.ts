@@ -173,7 +173,7 @@ it('describes nothing when the image in force cannot describe routes', async () 
   await runtime.dispose()
 })
 
-it('forwards the audio facts of the image a call runs on', async () => {
+it('forwards only the pricing, physical-send and audio capabilities of the pinned image', async () => {
   const audio = { wav: () => undefined, units: () => 1 }
   const image = (provider: Provider) => ({
     provider,
@@ -185,7 +185,16 @@ it('forwards the audio facts of the image a call runs on', async () => {
   const plain: Provider = { models: () => [], infer: async function* () {} }
   const runtime = modelRuntime(image(plain), () => {})
   expect(runtime.provider.audio).toBeUndefined()
-  runtime.publish(image({ ...plain, audio }))
+  expect(runtime.provider.catalogPricing).toBeUndefined()
+  expect(runtime.provider.physicalSendGate).toBeUndefined()
+  const priced: Provider = { ...plain, physicalSendGate: true, catalogPricing: () => undefined, audio }
+  await runtime.run(async () => {
+    runtime.publish(image(priced))
+    expect(runtime.provider.catalogPricing).toBeUndefined()
+    expect(runtime.provider.physicalSendGate).toBeUndefined()
+  })
+  expect(typeof runtime.provider.catalogPricing).toBe('function')
+  expect(runtime.provider.physicalSendGate).toBe(true)
   expect(runtime.provider.audio).toBe(audio)
   await runtime.dispose()
 })

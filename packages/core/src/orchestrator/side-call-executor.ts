@@ -10,9 +10,9 @@ import {
   releaseTreeReservationHandle,
   reserveTreeBudgetHandle,
   settleTreeSpendHandle,
-  summaryQuote,
   type TreeReservationHandle,
 } from '../child/runtime-budget.js'
+import { summaryQuote } from '../child/runtime-budget-quote.js'
 import { ModelExecution } from '../execution/model-execution.js'
 import { type PhysicalAdmission, physicalPermit } from '../execution/turn/compaction-admission.js'
 import { speculativeSpend } from '../loop/late-receipt.js'

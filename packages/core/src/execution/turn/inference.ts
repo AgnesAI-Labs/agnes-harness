@@ -710,13 +710,16 @@ export async function admitInferenceRequest(
     }
   }
   const treeApplies = await treeBudgetApplies(s)
+  const strictBounds =
+    typeof s.d.provider.catalogPricing === 'function' ||
+    (!!s.d.log.contextIdentity && s.d.log.contextIdentity.metadata.contextPipeline.summary !== 'legacy')
   if (treeApplies) {
     const output = resolvedModelRecord(s.d.provider, target)?.maxTokens
-    if (!output) {
+    if (!output && strictBounds) {
       await s.endTurn('budget')
       return { phase: 'terminal', reason: 'budget' }
     }
-    wire = remint(output)
+    if (output) wire = remint(output)
   }
   let earlyCount: ProviderCountAttempt | undefined = measuredPrimaryCount(s, wire)
   const imageCount = wireImageCount(wire)
@@ -748,21 +751,23 @@ export async function admitInferenceRequest(
     }
   }
   if (treeApplies) {
-    earlyCount ??= await attemptProviderCount(s, wire, estimate)
-    const inputTokens = inputBound(
-      s.d.provider,
-      wire,
-      earlyCount.kind === 'counted' ? earlyCount.count.tokens : undefined,
-    )
+    if (strictBounds) earlyCount ??= await attemptProviderCount(s, wire, estimate)
+    const quotedInput = () =>
+      inputBound(s.d.provider, wire, earlyCount?.kind === 'counted' ? earlyCount.count.tokens : undefined)
+    const inputTokens = strictBounds
+      ? quotedInput()
+      : (imageInputTokens ?? quotedInput() ?? wireInputUpperBound(wire))
+    const record = resolvedModelRecord(s.d.provider, target)
     if (
-      inputTokens === undefined ||
-      !fitsPrimaryBounds(
-        s.d.provider,
-        wire,
-        resolvedModelRecord(s.d.provider, target),
-        inputTokens,
-        contextWindowFor(s, wire.route, wire.model, slot),
-      )
+      inputTokens == null ||
+      ((strictBounds || record) &&
+        !fitsPrimaryBounds(
+          s.d.provider,
+          wire,
+          record,
+          inputTokens,
+          contextWindowFor(s, wire.route, wire.model, slot),
+        ))
     ) {
       await s.endTurn('budget')
       return { phase: 'terminal', reason: 'budget' }
@@ -781,12 +786,8 @@ export async function admitInferenceRequest(
         earlyCount = await releaseTreeReservationOnError(s, owner, () =>
           attemptProviderCount(s, wire, estimate),
         )
-        const finalInput = inputBound(
-          s.d.provider,
-          wire,
-          earlyCount.kind === 'counted' ? earlyCount.count.tokens : undefined,
-        )
-        if (finalInput === undefined || finalInput > inputTokens || s.ac.signal.aborted) {
+        const finalInput = quotedInput() ?? (strictBounds ? undefined : wireInputUpperBound(wire))
+        if (finalInput == null || finalInput > inputTokens || s.ac.signal.aborted) {
           await releaseTreeReservation(s, owner)
           const reason = s.ac.signal.aborted ? 'aborted' : 'budget'
           await s.endTurn(reason)

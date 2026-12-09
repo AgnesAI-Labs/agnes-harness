@@ -1,5 +1,4 @@
 import {
-  bundledHistoryTool,
   checkManifest,
   checkToolDef,
   type ExtensionContext,
@@ -12,6 +11,7 @@ import {
 import type { ExtensionAPI } from '@agnes/extension-api/host'
 import type { HostCapabilityGrant } from '@agnes/package-manager'
 import { inspectJsonData, type JsonValue, jcs, validateAgainst, validateSlotPayload } from '@agnes/protocol'
+import { bundledHistoryTool } from '@agnes/protocol/bundled-history-tool'
 import { ResourceEntry as ResourceSchema } from '@agnes/protocol/gen/hooks'
 import type { DisposerBag } from './disposers.js'
 import { hookTimeout } from './hook-options.js'

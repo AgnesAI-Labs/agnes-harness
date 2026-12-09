@@ -2,7 +2,7 @@ import { type OpStateObj, type ToolCallState, withPhase } from '@agnes/core-comm
 import { CoreError, type EventInput } from '@agnes/core-common/types'
 import { type EffectHandle, effectOutcome } from '@agnes/core-effects/effects/effect'
 import type { ExecuteAttempt } from '@agnes/core-effects/effects/execute-permits'
-import { withResultHookRetention } from '@agnes/core-effects/effects/tool-dispatch'
+import { type BindResultRetention, withResultHookRetention } from '@agnes/core-effects/effects/tool-dispatch'
 import { finalRetention, toLedgerContent } from '@agnes/core-effects/effects/tool-result'
 import type { LoopEventPayloadMap, ToolResult } from '@agnes/extension-api'
 import type { Actor, ResolvedToolCallPolicy } from '@agnes/protocol'
@@ -137,7 +137,7 @@ function executionFailed(s: SessionImpl, id: string) {
 export function withToolResultHooks<T>(
   s: SessionImpl,
   p: LoopEventPayloadMap['after_tool_result'],
-  run: () => Promise<T>,
+  run: (bind: BindResultRetention) => Promise<T>,
 ) {
   if (p.result.isError) {
     const owner = s.turn ?? s

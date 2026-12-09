@@ -1,14 +1,17 @@
 import { CoreError } from '@agnes/core-common/types'
-import { TokenEstimate } from '@agnes/extension-api'
+
+// Same BMP ranges and weights as the public estimateTokens algorithm.
+const CJK_CHAR = /[　-〿぀-ヿ㐀-䶿一-鿿豈-﫿＀-￯가-힣]/
 
 /** Count UTF-8 without retaining model text or allocating an encoded copy of a delta. */
 export class PrivateDraftSize {
   private bytes = 0
   private readonly high = new Set<string>()
 
-  private readonly estimate = new TokenEstimate()
+  private cjk = 0
+  private other = 0
   get estimatedTokens() {
-    return this.estimate.tokens
+    return Math.ceil(this.cjk / 1.7 + this.other / 4)
   }
 
   add(stream: string, delta: string) {
@@ -22,7 +25,8 @@ export class PrivateDraftSize {
       } else this.bytes += 3
     }
     for (; i < delta.length; i++) {
-      this.estimate.countCodePoint(delta.charAt(i))
+      if (CJK_CHAR.test(delta.charAt(i))) this.cjk++
+      else this.other++
       const code = delta.charCodeAt(i)
       if (code >= 0xd800 && code <= 0xdbff && i + 1 === delta.length) this.high.add(stream)
       else if (

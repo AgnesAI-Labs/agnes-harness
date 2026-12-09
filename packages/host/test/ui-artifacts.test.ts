@@ -108,7 +108,8 @@ it('checks session/lane registration metadata, legacy results, cold replay and c
         },
       },
     ] as EventEnvelope[]
-    expect(await check(session('legacy', 'main', legacyRows), ref, signal)).toBe('available')
+    // Even a trusted tool result needs independent Core delivery registration.
+    expect(await check(session('legacy', 'main', legacyRows), ref, signal)).toBe('not_found')
     expect(await check(legacy, ref, signal)).toBe('not_found')
     await rm(join(shard, ref.sha256))
     expect(await check(main, ref, signal)).toBe('unavailable')

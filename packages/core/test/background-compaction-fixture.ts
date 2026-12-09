@@ -588,6 +588,7 @@ export async function fixture(opts: FixtureOptions = {}) {
     startJob,
     drain,
     summaries,
+    provider,
     started,
     reply,
     physical,

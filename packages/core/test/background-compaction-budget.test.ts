@@ -369,7 +369,7 @@ it.each([
         ? { sideModel: { contract_id: 'contract-v1' } }
         : {}),
   })
-  if (mode === 'missing-pricing') vi.spyOn(f.s.d.provider, 'catalogPricing').mockReturnValue(undefined)
+  if (mode === 'missing-pricing') vi.spyOn(f.provider, 'catalogPricing').mockReturnValue(undefined)
   if (mode !== 'physical-unknown')
     f.s.preset.model.contextWindow = {
       compaction: mode === 'soft-window' ? 100 : mode === 'contract-escape' ? 1309 : 600,

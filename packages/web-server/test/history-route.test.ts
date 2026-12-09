@@ -21,10 +21,16 @@ function seed(workspace = '/work/a'): string {
     source_event_seqs TEXT, data TEXT
   )`)
   ledger.exec(`CREATE TABLE sessions (session_key TEXT PRIMARY KEY, parent_key TEXT, created_at TEXT)`)
+  ledger.exec("INSERT INTO sessions VALUES ('mine', NULL, 't')")
+  ledger
+    .prepare(
+      "INSERT INTO events VALUES ('mine',1,'t','mine:start','session/start','system','trusted',NULL,?)",
+    )
+    .run(JSON.stringify({ key: 'mine' }))
   ledger
     .prepare(
       `INSERT INTO events (session_key, seq, ts, id, type, origin, trust, source_event_seqs, data)
-       VALUES ('mine', 1, 't', 'mine:1', 'user/message', 'user', 'untrusted', NULL, ?)`,
+       VALUES ('mine', 2, 't', 'mine:2', 'user/message', 'user', 'untrusted', NULL, ?)`,
     )
     .run(JSON.stringify({ text: 'alpha bridge repair' }))
   ledger.close()
@@ -37,6 +43,10 @@ function seed(workspace = '/work/a'): string {
   side
     .prepare(`INSERT INTO session_workspaces (session_key, cwd, title) VALUES (?, ?, ?)`)
     .run('mine', workspace, 'Bridge notes')
+  side.exec(`CREATE TABLE session_preferences (session_key TEXT PRIMARY KEY, title TEXT);
+    CREATE TABLE session_title_instances (session_key TEXT PRIMARY KEY, incarnation TEXT, title TEXT);
+    INSERT INTO session_preferences VALUES ('mine', 'Bridge notes');
+    INSERT INTO session_title_instances VALUES ('mine', 'mine:start', 'Bridge notes')`)
   side
     .prepare(`INSERT INTO session_principal_ownership (session_id, principal_id) VALUES (?, ?)`)
     .run('mine', 'owner-a')
@@ -59,12 +69,13 @@ function call(dir: string, search: string, extra: { method?: string; origin?: st
         return { items: page.items, truncated: page.truncated, ...(page.next ? { next: page.next } : {}) }
       } catch (error) {
         throw {
-          rpc: rpcError(
-            error instanceof HistoryIndexError && error.code === 'MULTIPLE_OWNERS'
-              ? 'CAPABILITY_DENIED'
-              : 'INVALID_PARAMS',
-            { reason: error instanceof HistoryIndexError ? error.code : 'UNAVAILABLE' },
-          ),
+          rpc:
+            error instanceof HistoryIndexError &&
+            (error.code === 'DENIED' || error.code === 'MULTIPLE_OWNERS')
+              ? rpcError('CAPABILITY_DENIED')
+              : rpcError('INVALID_PARAMS', {
+                  reason: error instanceof HistoryIndexError ? error.code : 'UNAVAILABLE',
+                }),
         }
       }
     },
@@ -134,17 +145,19 @@ describe('history search route', () => {
       )
       .run()
     side.close()
-    expect((await call(dir, '')).body).toMatchObject({
+    const denied = await call(dir, '')
+    expect(denied.status).toBe(403)
+    expect(denied.body).toMatchObject({
       error: {
         code: -32006,
         data: {
           code: 'CAPABILITY_DENIED',
-          reason: 'MULTIPLE_OWNERS',
           messageKey: 'appServer.errors.forbidden',
           diagnosticId: expect.any(String),
         },
       },
     })
+    expect(JSON.stringify(denied.body)).not.toContain('MULTIPLE_OWNERS')
   })
 })
 

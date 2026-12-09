@@ -8,11 +8,8 @@ import type { CostLedger, TokenCounts } from '@agnes/core-ledger/reduce/shapes'
 import type { HookPayloadMap, HookReturnMap } from '@agnes/extension-api'
 import type { Billing, InferenceEvent, ThinkingLevel } from '@agnes/protocol'
 import { childReceiptNarrative } from '../../child/receipts.js'
-import {
-  reserveTreeBudgetHandle,
-  summaryQuote,
-  type TreeReservationHandle,
-} from '../../child/runtime-budget.js'
+import { reserveTreeBudgetHandle, type TreeReservationHandle } from '../../child/runtime-budget.js'
+import { summaryQuote } from '../../child/runtime-budget-quote.js'
 import {
   type PaidBinding,
   reservePaidAttempt,
@@ -569,11 +566,12 @@ async function summarize(
     tokensEstimate: inputTokens + plan.maxTokens,
     model: target.model,
   })
-  const pricing = s.d.provider.catalogPricing?.(target.route, target.model)
+  const pricing = segment.paid && structuredClone(s.d.provider.catalogPricing?.(target.route, target.model))
   let quote = projected.credits
-  if (segment.paid && (pricing || s.turnBudgetCap() !== null)) {
+  if (segment.paid) {
     try {
-      quote = Math.max(quote, summaryQuote(s, target, inputTokens, plan.maxTokens))
+      if (!pricing) return refuseSpend(s, segment)
+      quote = Math.max(quote, summaryQuote(s, target, inputTokens, plan.maxTokens, pricing))
     } catch {
       return refuseSpend(s, segment)
     }
@@ -614,7 +612,7 @@ async function summarize(
   })
   const tree = await reserveTreeBudgetHandle(
     s,
-    projected.credits,
+    quote,
     target,
     {
       effectId: effect.effectId,
@@ -664,11 +662,10 @@ async function summarize(
               evidence,
               (attempt) =>
                 spendAllowed() &&
-                ((s.turnBudgetCap() === null && tree.status !== 'reserved') ||
-                  (!!pricing &&
-                    canonicalJson(attempt.pricing ?? null) === canonicalJson(pricing) &&
-                    canonicalJson(s.d.provider.catalogPricing?.(target.route, target.model) ?? null) ===
-                      canonicalJson(pricing))),
+                !!pricing &&
+                canonicalJson(attempt.pricing ?? null) === canonicalJson(pricing) &&
+                canonicalJson(s.d.provider.catalogPricing?.(target.route, target.model) ?? null) ===
+                  canonicalJson(pricing),
               tree.status === 'reserved' ? tree.handle : undefined,
               (error) => {
                 const budget = error instanceof CoreError && error.code === 'E_BUDGET'

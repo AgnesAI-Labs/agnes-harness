@@ -7,10 +7,10 @@ import {
   SESSION_ARTIFACT_ROOT_EVENT_TYPES,
   type SessionRuntimeParams,
   type SessionViewParams,
-  sessionArtifactRoots,
   validateEvent,
 } from '@agnes/protocol'
 import type { TrustedArtifactHistory } from './artifact-authority-projection.js'
+import { type ProjectionRoot, projectionRoots } from './artifact-projection-roots.js'
 import type { WorkerPool } from './worker-pool.js'
 
 /** A recorded session's view read from the daemon's own ledger connection. */
@@ -24,7 +24,7 @@ const MAX_SINGLE_EVENT_BYTES = 16 * 1024 * 1024 + 65_536
 const MAX_SCANNED_CANDIDATE_ROWS = 250_000
 
 type RetainedArtifactRoot = {
-  ref: Readonly<{ sha256: string; mime: string; size?: number }>
+  ref: ProjectionRoot
   header?: EventEnvelope
   seq: number
   ts: string
@@ -89,6 +89,7 @@ function compactArtifactHistoryEnvelopes(
         trust: 'trusted',
         ignorable: true,
         data: {
+          ...(entry.ref.localCapture ? { source: 'host-computer-use' } : {}),
           artifact: {
             sha256: entry.ref.sha256,
             size: entry.ref.size,
@@ -145,7 +146,7 @@ export function artifactHistoryReader(
             throw new Error('artifact history unavailable')
           const checked = validateEvent(row)
           if (!checked.ok) throw new Error('artifact history unavailable')
-          const roots = sessionArtifactRoots(checked.value as EventEnvelope)
+          const roots = projectionRoots(checked.value as EventEnvelope)
           if (!roots?.length) continue
           for (const ref of roots) {
             const identity = `${ref.sha256}:${ref.mime}`
@@ -161,10 +162,10 @@ export function artifactHistoryReader(
                 id: row.id,
                 actor: row.actor,
               })
-            } else if (prev.ref.size === undefined && ref.size !== undefined) {
-              seenRoots.set(identity, { ref, seq: row.seq, ts: row.ts, id: row.id, actor: row.actor })
             } else if (prev.ref.size !== undefined && ref.size !== undefined && prev.ref.size !== ref.size) {
               throw new Error('artifact history unavailable')
+            } else if (ref.size !== undefined && (prev.ref.size === undefined || ref.localCapture)) {
+              seenRoots.set(identity, { ref, seq: row.seq, ts: row.ts, id: row.id, actor: row.actor })
             }
             if (seenRoots.size > MAX_RETAINED_ARTIFACT_ROOTS) throw new Error('artifact history unavailable')
           }

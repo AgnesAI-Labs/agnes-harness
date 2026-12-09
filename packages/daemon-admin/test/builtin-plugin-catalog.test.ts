@@ -123,7 +123,7 @@ it.each([
       })
     expect(result.entries.find((entry) => entry.id === '@agnes/document-reader')).toMatchObject({
       id: '@agnes/document-reader',
-      version: '0.1.4',
+      version: '0.1.5',
       source: { ref: 'file:./bundled-plugins/document-reader' },
     })
     for (const pkg of OPTIONAL_BUNDLED_PACKAGES)

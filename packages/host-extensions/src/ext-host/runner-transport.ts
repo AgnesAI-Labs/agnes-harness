@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
-import { checkToolResultDelivery } from '@agnes/core'
+import { checkToolResultDelivery } from '@agnes/core/delivery'
 import { ExtensionError } from '@agnes/extension-api'
 import { HostError } from '@agnes/host-common/errors'
 import { inspectJsonData } from '@agnes/protocol'

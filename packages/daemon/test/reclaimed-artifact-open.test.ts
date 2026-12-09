@@ -21,12 +21,16 @@ afterEach(async () => {
 })
 
 /** A data directory whose one screenshot was reclaimed by retention: tombstone, no bytes. */
-async function reclaimedStore(options: { tombstone: boolean; maxArtifactBytes?: number }) {
+async function reclaimedStore(options: {
+  tombstone: boolean
+  classified?: boolean
+  maxArtifactBytes?: number
+}) {
   const dataDir = await mkdtemp(join(tmpdir(), 'agnes-reclaimed-open-'))
   roots.push(dataDir)
   const bytes = new TextEncoder().encode('screenshot reclaimed by retention')
   const sha256 = createHash('sha256').update(bytes).digest('hex')
-  if (options.tombstone) {
+  if (options.tombstone || options.classified) {
     const metadataRoot = join(dataDir, 'artifacts', 'computer-use-meta')
     const shard = join(metadataRoot, sha256.slice(0, 2))
     await mkdir(shard, { recursive: true, mode: 0o700 })
@@ -35,7 +39,9 @@ async function reclaimedStore(options: { tombstone: boolean; maxArtifactBytes?: 
     await writeFile(
       path,
       `${JSON.stringify(
-        { schemaVersion: 2, sha256, size: bytes.byteLength, createdAtMs: 0, collectedAtMs: 1 },
+        options.tombstone
+          ? { schemaVersion: 2, sha256, size: bytes.byteLength, createdAtMs: 0, collectedAtMs: 1 }
+          : { schemaVersion: 1, sha256, size: bytes.byteLength, createdAtMs: 0 },
         null,
         2,
       )}\n`,
@@ -82,11 +88,32 @@ function screenshotRow(sha256: string): EventEnvelope {
   } as unknown as EventEnvelope
 }
 
-/** Opens `key` on a worker whose replay scan is `scan` (by default: just the screenshot row). */
+function registration(artifact: ArtifactRef, seq: number, localCapture = false): EventEnvelope {
+  return {
+    ...screenshotRow(artifact.sha256),
+    seq,
+    id: `01J6ZM2Q3R4S5T6V7W8X9Y0Z${String(seq).padStart(2, '0')}`,
+    type: 'x/core/artifact.registered',
+    origin: 'system',
+    trust: 'trusted',
+    ignorable: true,
+    data: { artifact, ...(localCapture ? { source: 'host-computer-use' } : {}) },
+  } as EventEnvelope
+}
+
+function deliveredScreenshot(sha256: string, size: number, seq: number, marked = true) {
+  const row = screenshotRow(sha256)
+  return [
+    { ...row, seq, id: `01J6ZM2Q3R4S5T6V7W8X9Y0Z${String(seq).padStart(2, '0')}` },
+    registration({ sha256, size, mime: 'image/png' }, seq + 1, marked),
+  ]
+}
+
 async function openOnWorker(
   store: Awaited<ReturnType<typeof reclaimedStore>>,
   key: string,
-  scan: (params: Record<string, unknown>) => Promise<unknown> = async () => [screenshotRow(store.sha256)],
+  scan: (params: Record<string, unknown>) => Promise<unknown> = async () =>
+    deliveredScreenshot(store.sha256, store.size, 1),
 ) {
   const link = {
     alive: true,
@@ -180,15 +207,6 @@ describe.skipIf(process.platform === 'win32')('reopening a session whose screens
       }
       await put(later, laterBytes)
       if (scenario === 'large storage') await put(problematic, new Uint8Array(problematic.size))
-      const registration = (artifact: ArtifactRef, seq: number): EventEnvelope =>
-        ({
-          ...screenshotRow(artifact.sha256),
-          seq,
-          type: 'x/core/artifact.registered',
-          origin: 'system',
-          trust: 'trusted',
-          data: { artifact },
-        }) as EventEnvelope
       const rows = [registration(ordinary, 1), registration(problematic, 2), registration(later, 3)]
       const read = (artifact: ArtifactRef, laneId = 'main') =>
         store.projected.rpc.read(
@@ -257,40 +275,45 @@ describe.skipIf(process.platform === 'win32')('reopening a session whose screens
     },
   )
 
-  it('opens an old session without retiring it, and readers see the screenshot as reclaimed', async () => {
-    const key = 'old-session'
-    {
-      const store = await reclaimedStore({ tombstone: true })
-      const { opened, retire } = await openOnWorker(store, key)
-      await expect(opened).resolves.toBeDefined()
-      expect(retire).not.toHaveBeenCalled()
-      const artifact = { sha256: store.sha256, size: store.size, mime: 'image/png' }
-      await expect(
-        store.projected.rpc.read(
-          { sessionId: key, laneId: 'main', artifact },
-          { principalId: 'local', authKind: 'local', sessionId: key, laneId: 'main' },
-        ),
-      ).resolves.toMatchObject({ ok: false, status: 410, code: 'artifact_reclaimed' })
-      await expect(
-        store.projected.workerRead({
-          sessionId: key,
-          laneId: 'main',
-          ownerId: 'local',
-          sha256: store.sha256,
-        }),
-      ).resolves.toEqual({ reclaimed: true })
-      // A lane the screenshot was never bound to learns nothing, reclaimed or not.
-      await expect(
-        store.projected.workerRead({
-          sessionId: key,
-          laneId: 'side',
-          ownerId: 'local',
-          sha256: store.sha256,
-        }),
-      ).resolves.toBeUndefined()
-      await store.tables.close()
-    }
-  })
+  it.each([false, true])(
+    'opens a reclaimed screenshot and reports it only to its lane (marked: %s)',
+    async (marked) => {
+      const key = 'old-session'
+      {
+        const store = await reclaimedStore({ tombstone: true })
+        const { opened, retire } = await openOnWorker(store, key, async () =>
+          deliveredScreenshot(store.sha256, store.size, 1, marked),
+        )
+        await expect(opened).resolves.toBeDefined()
+        expect(retire).not.toHaveBeenCalled()
+        const artifact = { sha256: store.sha256, size: store.size, mime: 'image/png' }
+        await expect(
+          store.projected.rpc.read(
+            { sessionId: key, laneId: 'main', artifact },
+            { principalId: 'local', authKind: 'local', sessionId: key, laneId: 'main' },
+          ),
+        ).resolves.toMatchObject({ ok: false, status: 410, code: 'artifact_reclaimed' })
+        await expect(
+          store.projected.workerRead({
+            sessionId: key,
+            laneId: 'main',
+            ownerId: 'local',
+            sha256: store.sha256,
+          }),
+        ).resolves.toEqual({ reclaimed: true })
+        // A lane the screenshot was never bound to learns nothing, reclaimed or not.
+        await expect(
+          store.projected.workerRead({
+            sessionId: key,
+            laneId: 'side',
+            ownerId: 'local',
+            sha256: store.sha256,
+          }),
+        ).resolves.toBeUndefined()
+        await store.tables.close()
+      }
+    },
+  )
 
   it('opens a real fork whose inherited screenshot was reclaimed, and nothing past its fork point', async () => {
     const store = await reclaimedStore({ tombstone: true })
@@ -300,15 +323,15 @@ describe.skipIf(process.platform === 'win32')('reopening a session whose screens
     })
     try {
       const later = createHash('sha256').update('parent screenshot after the fork').digest('hex')
-      const shot = (sha256: string) => {
-        const row = screenshotRow(sha256) as unknown as Record<string, unknown>
-        const { seq: _seq, ...prepared } = row
-        return { ...prepared, id: `01J6ZM2Q3R4S5T6V7W8X9Y0Z${sha256 === later ? '06' : '03'}` }
-      }
+      const append = (sha256: string, seq: number) =>
+        storage.commit('parent', {
+          events: deliveredScreenshot(sha256, store.size, seq).map(({ seq: _seq, ...row }) => row),
+          expectedWriterRunId: 'r1',
+        })
       await storage.open('parent', { writerRunId: 'r1', ttlMs: 1_000 })
-      await storage.commit('parent', { events: [shot(store.sha256) as never], expectedWriterRunId: 'r1' })
-      await storage.createChild('parent', 1, 'child')
-      await storage.commit('parent', { events: [shot(later) as never], expectedWriterRunId: 'r1' })
+      await append(store.sha256, 1)
+      await storage.createChild('parent', 2, 'child')
+      await append(later, 3)
       const { opened, retire } = await openOnWorker(store, 'child', (params) =>
         storage.scan('child', params as never),
       )
@@ -331,11 +354,16 @@ describe.skipIf(process.platform === 'win32')('reopening a session whose screens
     }
   })
 
-  it('still retires a session whose screenshot is missing without a tombstone', async () => {
-    const store = await reclaimedStore({ tombstone: false })
-    const { opened, retire } = await openOnWorker(store, 'lost-session')
-    await expect(opened).rejects.toThrow()
-    expect(retire).toHaveBeenCalledWith(['lost-session'], 'artifact-authority-replay-failed')
-    await store.tables.close()
-  })
+  it.each([false, true])(
+    'retires a session with a missing screenshot and no tombstone (marked: %s)',
+    async (marked) => {
+      const store = await reclaimedStore({ tombstone: false, classified: !marked })
+      const { opened, retire } = await openOnWorker(store, 'lost-session', async () =>
+        deliveredScreenshot(store.sha256, store.size, 1, marked),
+      )
+      await expect(opened).rejects.toThrow()
+      expect(retire).toHaveBeenCalledWith(['lost-session'], 'artifact-authority-replay-failed')
+      await store.tables.close()
+    },
+  )
 })

@@ -97,7 +97,10 @@ type PhysicalTerminal = Readonly<{
 // must check and size a voice payload before it sends one without depending on the AI package. An
 // implementation without it serves no voice calls.
 export interface Provider {
-  /** The same deployment pricing that this route binds to its physical attempt. */
+  /** Deployment pricing bound to the physical attempt. Implementing this capability makes its
+   * quote authoritative for reservations. An unavailable quote refuses the reservation.
+   * Ordinary v1 providers without the capability use their model record and the ledger projection.
+   * Paid structured compaction requires an authoritative quote. */
   catalogPricing?(route: string, model: string): CatalogPricing | undefined
   /** Synchronous, offline upper bounds including contract, transport serialization and model framing. */
   localBounds?(req: RequestBody): RenderedBounds | undefined

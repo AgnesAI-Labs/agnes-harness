@@ -13,7 +13,7 @@ import type { UIProjectionCell } from '@agnes/core-ledger/project/ui'
 import type { InferenceEvent, Provider } from '@agnes/protocol'
 import { Type } from '@sinclair/typebox'
 import { ToolRegistry } from '../src/registry/tools.js'
-import type { CompactionPort } from '../src/step/session.js'
+import { CompactionRunner } from '../src/step/compaction.js'
 import { answerToolDecision } from '../test/helpers/decision.js'
 import {
   fakeProvider,
@@ -276,7 +276,10 @@ const SCENARIOS: Record<string, (open: Open, record: Record_) => Promise<void>> 
     await h.session.run(turnEnd())
   },
   async 'compaction-threshold'(open) {
-    const compaction: CompactionPort = { shouldCompact: () => true, onOverflow: () => 'failure' }
+    const compaction = new CompactionRunner({
+      engine: { shouldCompact: () => true, compact: async () => null },
+      onCompact: async () => {},
+    })
     const h = await open({
       provider: fakeProvider([textTurn('after compaction')]),
       registry: registryOf(readTool()),

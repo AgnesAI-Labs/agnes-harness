@@ -239,6 +239,7 @@ async function setup(
       }
     },
   }
+  provider.catalogPricing = offlinePricing(provider)
   const start = {
     type: 'session/start',
     origin: 'system' as const,

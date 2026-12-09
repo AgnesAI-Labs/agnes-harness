@@ -6,7 +6,11 @@ import { isAbsolute, join, resolve } from 'node:path'
 import { types as utilTypes } from 'node:util'
 import type { ArtifactRef } from '@agnes/protocol'
 import type { UiArtifactStatus } from '@agnes/protocol/gen/intelligent-ui'
-import { readComputerUseTombstone } from './computer-use-marker.js'
+import {
+  MAX_COMPUTER_USE_ARTIFACT_BYTES,
+  readComputerUseMarker,
+  readComputerUseTombstone,
+} from './computer-use-marker.js'
 
 const HASH = /^[0-9a-f]{64}$/u
 const MIME = /^[a-z0-9][a-z0-9!#$&^_.+-]{0,63}\/[a-z0-9][a-z0-9!#$&^_.+-]{0,127}$/u
@@ -98,7 +102,11 @@ export function createLocalArtifactReadStore(
     dataDir: string
     maxArtifactBytes: number
   }>,
-): LocalArtifactReadStore {
+): LocalArtifactReadStore &
+  Readonly<{
+    /** Check the CAS identity or retention tombstone of a registered local screenshot. */
+    verifyCapture(ref: ArtifactRef, marked: boolean, signal: AbortSignal): Promise<void>
+  }> {
   if (
     !input ||
     typeof input !== 'object' ||
@@ -129,7 +137,24 @@ export function createLocalArtifactReadStore(
     throw fixedFailure()
   const artifactRoot = resolve(rawDataDir, 'artifacts', 'sha256')
   const maxArtifactBytes = maximum as number
+  let captureStore: LocalArtifactReadStore | undefined
   return Object.freeze({
+    async verifyCapture(value, marked, signal) {
+      const ref = snapshotRef(value, Number.MAX_SAFE_INTEGER)
+      if (
+        !marked &&
+        (!ref?.mime.startsWith('image/') || !(await readComputerUseMarker(rawDataDir, ref.sha256)))
+      )
+        return
+      if (!ref || ref.size > MAX_COMPUTER_USE_ARTIFACT_BYTES) throw fixedFailure()
+      // Projection uses the capture writer's limit independently of a reader's response limit.
+      captureStore ??= createLocalArtifactReadStore({
+        dataDir: rawDataDir,
+        maxArtifactBytes: MAX_COMPUTER_USE_ARTIFACT_BYTES,
+      })
+      const stored = await captureStore.inspect({ sha256: ref.sha256, mime: ref.mime }, signal)
+      if (stored.size !== ref.size) throw fixedFailure()
+    },
     async status(value, signal) {
       const ref = snapshotRef(value, maxArtifactBytes)
       if (!ref || signal.aborted) return 'unavailable'

@@ -1,4 +1,4 @@
-import { checkToolResultDelivery } from '@agnes/core'
+import { checkToolResultDelivery } from '@agnes/core/delivery'
 import { ExtensionError, type ExtensionManifest, type ToolContext } from '@agnes/extension-api'
 
 function refuse(extId: string, capability: string): never {

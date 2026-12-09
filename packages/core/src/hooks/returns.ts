@@ -1,5 +1,5 @@
 import { CoreError } from '@agnes/core-common/types'
-import { boundToolResult } from '@agnes/core-effects/effects/tool-dispatch'
+import { boundHookToolResult } from '@agnes/core-effects/effects/tool-dispatch'
 import type { HookEvent, HookReturnMap } from '@agnes/extension-api'
 import { HOOK_TABLE, inspectJsonData, validateAgainst, validateHook } from '@agnes/protocol'
 import type { ContextReturn } from '@agnes/protocol/gen/hooks'
@@ -91,6 +91,7 @@ export function authorHookReturn<E extends HookEvent>(
   event: E,
   value: unknown,
   resultMaxBytes = Number.POSITIVE_INFINITY,
+  resultOwner?: object,
 ): HookReturnMap[E] {
   if (HOOK_TABLE[event].category === 'observe') {
     if (value !== undefined || !validateHook(event, 'return', null).ok) invalid()
@@ -102,7 +103,9 @@ export function authorHookReturn<E extends HookEvent>(
   )
   if (!inspected.ok) invalid()
   const snapshot =
-    event === 'tool_result' ? boundedHookResult(inspected.value, resultMaxBytes) : inspected.value
+    event === 'tool_result'
+      ? boundedHookResult(inspected.value, resultMaxBytes, resultOwner)
+      : inspected.value
   if (event === 'context') contextWire(snapshot)
   else if (event === 'tool_result') {
     if (!validateAgainst(authorToolResult, snapshot).ok) invalid()
@@ -117,9 +120,9 @@ export function contextReturnToWire(value: HookReturnMap['context']): ContextRet
   return contextWire(authorHookReturn('context', value))
 }
 
-function boundedHookResult(snapshot: unknown, resultMaxBytes: number): unknown {
+function boundedHookResult(snapshot: unknown, resultMaxBytes: number, owner?: object): unknown {
   const result = (snapshot as { result?: unknown } | null)?.result
   return result === undefined
     ? snapshot
-    : { ...(snapshot as object), result: boundToolResult(result, resultMaxBytes, undefined, true) }
+    : { ...(snapshot as object), result: boundHookToolResult(result, resultMaxBytes, owner, true) }
 }

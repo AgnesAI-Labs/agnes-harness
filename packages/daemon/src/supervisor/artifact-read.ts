@@ -220,7 +220,10 @@ export function composeProductionProjectedArtifactRead(
     const projection = createArtifactAuthorityProjection({
       writer: descriptors.writer?.value as ArtifactAuthorityProjectionWriter,
       ownership: descriptors.ownership?.value as TrustedArtifactOwnership,
-      inspector: Object.freeze({ inspect: artifacts.inspect.bind(artifacts) }),
+      inspector: Object.freeze({
+        inspect: artifacts.inspect.bind(artifacts),
+        verifyCapture: artifacts.verifyCapture.bind(artifacts),
+      }),
       ...(descriptors.history === undefined
         ? {}
         : { history: descriptors.history.value as TrustedArtifactHistory }),

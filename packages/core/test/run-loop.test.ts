@@ -4,6 +4,7 @@ import { defaultLoopFactory } from '@agnes/loop-default'
 import type { ModelRecord } from '@agnes/protocol'
 import { describe, expect, it, vi } from 'vitest'
 import { ToolRegistry } from '../src/registry/tools.js'
+import { CompactionRunner } from '../src/step/compaction.js'
 import { turnMaxSteps } from '../src/step/step-cap.js'
 import { fakeProvider, sent, textTurn, toolTurn } from './helpers/fake-provider.js'
 import { fakeSeams } from './helpers/fake-seams.js'
@@ -619,7 +620,10 @@ describe('run loop', () => {
     const { session, log, opWrites } = await openSession({
       provider: fakeProvider([textTurn('a'), textTurn('b')]),
     })
-    session.compaction = { shouldCompact: () => true, onOverflow: () => 'failure' }
+    session.compaction = new CompactionRunner({
+      engine: { shouldCompact: () => true, compact: async () => null },
+      onCompact: async () => {},
+    })
     session.hooks = {
       ...session.hooks,
       turnStopping: async () => ({ action: 'stop' }),
@@ -642,10 +646,10 @@ describe('run loop', () => {
     const { session, log, opWrites } = await openSession({
       provider: fakeProvider([textTurn('a'), textTurn('b')]),
     })
-    session.compaction = {
-      shouldCompact: () => asked++ === 0,
-      onOverflow: () => 'failure',
-    }
+    session.compaction = new CompactionRunner({
+      engine: { shouldCompact: () => asked++ === 0, compact: async () => null },
+      onCompact: async () => {},
+    })
     await session.enqueue('next-turn', { content: [{ type: 'text', text: 'do' }], actor })
     expect((await session.run({ until: 'turn-end', signal: sig() })).reason).toBe('completed')
     // One compaction phase was entered and left; the threshold was not re-asked on the same trigger.

@@ -1,5 +1,6 @@
-import { bundledHistoryTool, type ExtensionManifest, type ToolContext } from '@agnes/extension-api'
+import type { ExtensionManifest, ToolContext } from '@agnes/extension-api'
 import { assertCapabilityCeiling, manifestCapabilities } from '@agnes/package-manager'
+import { bundledHistoryTool } from '@agnes/protocol/bundled-history-tool'
 import { describe, expect, it, vi } from 'vitest'
 import { capabilityToolContext } from '../../src/ext-host/tool-context-capabilities.js'
 

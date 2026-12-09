@@ -4,12 +4,15 @@ import type {
   ArtifactAuthorityWriteResult,
 } from '@agnes/daemon-rpc/local/artifact-read-authority'
 import type { ArtifactReadScopeAuthority } from '@agnes/daemon-rpc/local/methods/artifacts'
-import { type ArtifactRef, sessionArtifactRoots, validateEvent } from '@agnes/protocol'
+import { type ArtifactRef, type EventEnvelope, validateEvent } from '@agnes/protocol'
+
+import { type ProjectionRoot, projectionRoots } from './artifact-projection-roots.js'
 
 export type TrustedArtifactOwnership = Readonly<{
   resolve(sessionId: string, signal: AbortSignal): Promise<unknown>
 }>
 export type TrustedArtifactInspector = Readonly<{
+  verifyCapture?(ref: ArtifactRef, marked: boolean, signal: AbortSignal): Promise<void>
   inspect(identity: Readonly<{ sha256: string; mime: string }>, signal: AbortSignal): Promise<unknown>
 }>
 export type TrustedArtifactHistory = Readonly<{
@@ -39,7 +42,7 @@ function revocationUnavailable(): Error {
   return new Error('artifact authority revocation unavailable')
 }
 
-function exactMethods<T extends object>(value: unknown, names: readonly string[]): T {
+function exactMethods<T extends object>(value: unknown, required: readonly string[], optional?: string): T {
   try {
     if (
       !value ||
@@ -50,6 +53,7 @@ function exactMethods<T extends object>(value: unknown, names: readonly string[]
     )
       throw unavailable()
     const descriptors = Object.getOwnPropertyDescriptors(value)
+    const names = optional && Object.hasOwn(descriptors, optional) ? [...required, optional] : required
     if (
       Reflect.ownKeys(descriptors).length !== names.length ||
       names.some((name) => {
@@ -130,7 +134,7 @@ function recordedArtifactScope(input: {
   projectRoots(
     sessionId: string,
     laneId: string,
-    roots: readonly Readonly<{ sha256: string; mime: string; size?: number }>[],
+    roots: readonly ProjectionRoot[],
     signal: AbortSignal,
     observed: ProjectionEpoch,
     expectedOwner: string,
@@ -185,18 +189,16 @@ function recordedArtifactScope(input: {
             const events = await source.read(target.sessionId, target.laneId, controller.signal)
             if (!Array.isArray(events) || utilTypes.isProxy(events) || events.length > 4096)
               throw unavailable()
-            const roots = new Map<string, Readonly<{ sha256: string; mime: string; size?: number }>>()
+            const roots = new Map<string, ProjectionRoot>()
             for (const raw of events) {
               const checked = validateEvent(raw)
               if (!checked.ok || (checked.value.lane ?? 'main') !== target.laneId) throw unavailable()
-              for (const ref of sessionArtifactRoots(
-                checked.value as import('@agnes/protocol').EventEnvelope,
-              ) ?? []) {
+              for (const ref of projectionRoots(checked.value as EventEnvelope)) {
                 const identity = `${ref.sha256}:${ref.mime}`
                 const previous = roots.get(identity)
                 if (previous?.size !== undefined && ref.size !== undefined && previous.size !== ref.size)
                   throw unavailable()
-                if (!previous || ref.size !== undefined) roots.set(identity, ref)
+                if (!previous || (ref.size !== undefined && !previous.localCapture)) roots.set(identity, ref)
                 if (roots.size > 4096) throw unavailable()
               }
             }
@@ -326,7 +328,11 @@ function projectionConfiguration(input: unknown) {
     )
       throw unavailable()
     writer = exactMethods<ArtifactAuthorityProjectionWriter>(descriptors.writer?.value, ['append', 'revoke'])
-    inspector = exactMethods<TrustedArtifactInspector>(descriptors.inspector?.value, ['inspect'])
+    inspector = exactMethods<TrustedArtifactInspector>(
+      descriptors.inspector?.value,
+      ['inspect'],
+      'verifyCapture',
+    )
     ownership = exactMethods<TrustedArtifactOwnership>(descriptors.ownership?.value, ['resolve'])
     if (Object.hasOwn(descriptors, 'history')) {
       if (!descriptors.history?.enumerable || !Object.hasOwn(descriptors.history, 'value'))
@@ -399,7 +405,7 @@ function createRootProjector(input: {
   return async (
     sessionId: string,
     laneId: string,
-    roots: readonly Readonly<{ sha256: string; mime: string; size?: number }>[],
+    roots: readonly ProjectionRoot[],
     signal: AbortSignal,
     observedEpoch = epoch(sessionId, laneId),
     expectedOwner?: string,
@@ -419,12 +425,16 @@ function createRootProjector(input: {
       if (existingState && existingState.ownerId !== ownerId) throw unavailable()
       const bindings: ArtifactAuthorityBinding[] = []
       for (const entry of roots) {
-        // A Core registration attests storage, not this adapter's Web readability or byte limit.
-        // Legacy roots have no size and still require the existing trusted inspector.
+        // The registration supplies identity. Local captures additionally require bytes or a tombstone.
         const registered = existingState?.bindings.get(`${entry.sha256}:${entry.mime}`)?.artifact
         let inspected: unknown
-        if (entry.size !== undefined) inspected = entry
-        else if (registered !== undefined) inspected = registered
+        if (entry.size !== undefined) {
+          const ref = { sha256: entry.sha256, mime: entry.mime, size: entry.size }
+          inspected = ref
+          if (inspector.verifyCapture) await inspector.verifyCapture(ref, !!entry.localCapture, signal)
+          else if (entry.localCapture)
+            inspected = await inspector.inspect({ sha256: ref.sha256, mime: ref.mime }, signal)
+        } else if (registered !== undefined) inspected = registered
         else {
           try {
             inspected = await inspector.inspect({ sha256: entry.sha256, mime: entry.mime }, signal)
@@ -435,7 +445,7 @@ function createRootProjector(input: {
         }
         const ref = artifact(inspected, entry.sha256, entry.mime)
         if (signal.aborted || !current(sessionId, laneId, observedEpoch)) throw unavailable()
-        if (!ref) {
+        if (!ref || (entry.size !== undefined && ref.size !== entry.size)) {
           if (cold && entry.size === undefined) continue
           throw unavailable()
         }
@@ -513,8 +523,8 @@ export function createArtifactAuthorityProjection(
     try {
       const checked = validateEvent(raw)
       if (!checked.ok || signal.aborted) return
-      const event = checked.value as import('@agnes/protocol').EventEnvelope
-      const roots = sessionArtifactRoots(event)
+      const event = checked.value as EventEnvelope
+      const roots = projectionRoots(event)
       if (roots?.length) await projectRoots(sessionId, event.lane ?? 'main', roots, signal)
     } catch {
       throw unavailable()

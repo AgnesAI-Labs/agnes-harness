@@ -7,7 +7,7 @@ import { createSqliteStorage } from '@agnes/host-infrastructure/adapters/storage
 import type { InferenceEvent, Provider } from '@agnes/protocol'
 import { afterEach } from 'vitest'
 import { type ActionRoles, ToolRegistry } from '../../src/registry/tools.js'
-import { fakeProvider, type Script, textTurn } from './fake-provider.js'
+import { fakeProvider, offlinePricing, type Script, textTurn } from './fake-provider.js'
 import { actor, openSession, readTool } from './open-session.js'
 import { record } from './side-call-session.js'
 export const pins = {
@@ -59,7 +59,9 @@ export async function fixture(
     physicalSendGate: true,
     async *infer(wire, transport) {
       const attemptId = 'attempt-' + ++calls
+      const pricing = provider.catalogPricing?.(wire.route, wire.model)
       const check = await transport.beforePhysicalSend!({
+        ...(pricing ? { pricing } : {}),
         attemptId,
         route: wire.route,
         model: wire.model,
@@ -82,6 +84,7 @@ export async function fixture(
       }
     },
   }
+  provider.catalogPricing = offlinePricing(provider)
   const contextPipeline = {
     ...pins,
     assembly: options.assembly ?? pins.assembly,

@@ -38,7 +38,7 @@ export function captureRegistrations(s: SessionImpl, call: PlannedCall, result: 
       ? [
           s.ev(
             'x/core/artifact.registered',
-            { artifact: ref },
+            { artifact: ref, source: 'host-computer-use' },
             { ignorable: true, sourceEventSeqs: [call.argsSeq] },
           ),
         ]

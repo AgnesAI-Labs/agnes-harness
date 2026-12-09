@@ -1153,6 +1153,10 @@ it('preserves POSIX backslashes and a Windows drive in an admitted refresh ident
   expect(admittedFileResource('a\\b', '/w', '/')).toBe('/w/a\\b')
   expect(admittedFileResource('a/b', '/w', '/')).toBe('/w/a/b')
   expect(admittedFileResource('C:relative', 'C:\\root', '\\')).toBeUndefined()
+  expect(admittedFileResource('../c', '/w/sub', '/')).toBe('/w/c')
+  expect(admittedFileResource('../c', '\\\\host\\share', '\\')).toBe('\\\\host\\share\\c')
+  expect(admittedFileResource('dir/../a', 'D:\\base', '\\')).toBe('D:\\base\\a')
+  expect(admittedFileResource('\\rooted', 'D:\\base', '\\')).toBeUndefined()
   const path = 'C:\\root\\a'
   const tool = {
     ...onceTool(),

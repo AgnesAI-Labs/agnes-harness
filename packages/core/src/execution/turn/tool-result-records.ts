@@ -1,4 +1,3 @@
-import { posix, win32 } from 'node:path'
 import {
   type AuthDep,
   formatShortRef,
@@ -285,16 +284,25 @@ export function jobRetention(
 // The Host opens a relative read against the bound workspace root. Preserve its admitted
 // spelling for replay and use the adapter's native path grammar for the resource identity.
 export function admittedFileResource(path: string, root: string, separator: string) {
-  const native = separator === '\\' ? win32 : separator === '/' ? posix : undefined
-  if (!native || !path || path.includes('\0')) return
-  if (/^[a-z][a-z0-9+.-]*:/i.test(path) && !(native === win32 && /^[a-z]:[\\/]/i.test(path))) return
-  if (native === win32) {
-    const fullyQualified = (value: string) =>
-      /^(?:[a-z]:[\\/]|[\\/]{2}(?![?.][\\/])[^\\/]+[\\/][^\\/]+)/i.test(value)
-    if (!fullyQualified(native.isAbsolute(path) ? path : root)) return
+  if (!path || path.includes('\0') || (separator !== '/' && separator !== '\\')) return
+  const windows = separator === '\\'
+  if (/^[a-z][a-z0-9+.-]*:/i.test(path) && !(windows && /^[a-z]:[\\/]/i.test(path))) return
+  const absolute = windows ? /^(?:[a-z]:[\\/]|[\\/])/i.test(path) : path.startsWith('/')
+  const base = absolute ? path : root
+  // Drive-relative and device paths depend on process state or a different namespace.
+  const anchor = windows
+    ? /^(?:[a-z]:[\\/]|[\\/]{2}(?![?.][\\/])[^\\/]+[\\/][^\\/]+(?:[\\/]|$))/i.exec(base)?.[0]
+    : base.startsWith('/') && '/'
+  if (!anchor || base.includes('\0')) return
+  if (absolute) return path
+  const split = windows ? /[\\/]+/ : /\/+/
+  const segments: string[] = []
+  for (const part of [...root.slice(anchor.length).split(split), ...path.split(split)]) {
+    if (part === '..') segments.pop()
+    else if (part && part !== '.') segments.push(part)
   }
-  if (!native.isAbsolute(path) && !native.isAbsolute(root)) return
-  return native.isAbsolute(path) ? path : native.resolve(root, path)
+  const prefix = windows ? anchor.replaceAll('/', '\\').replace(/\\$/, '') + '\\' : '/'
+  return prefix + segments.join(separator)
 }
 function readRole(s: SessionImpl, call: PlannedCall, trusted: boolean) {
   if (

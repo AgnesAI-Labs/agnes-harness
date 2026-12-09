@@ -131,8 +131,9 @@ export class LoopEventsService extends Service implements LoopEventRegistryPort 
     event: E,
     payload: LoopEventPayloadMap[E],
     context: LoopEventContext,
+    resultMaxBytes?: number,
   ): Promise<LoopEventReturnMap[E]> {
-    return this.registry.dispatch(event, payload, context)
+    return this.registry.dispatch(event, payload, context, resultMaxBytes)
   }
 }
 export function installToolProviders(root: Context, origins?: RowOriginLookup): void {

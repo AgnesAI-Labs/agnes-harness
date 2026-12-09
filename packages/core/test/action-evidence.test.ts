@@ -1,4 +1,5 @@
 import type { ToolDef } from '@agnes/extension-api'
+import { estimateTokens } from '@agnes/extension-api'
 import { Type } from '@sinclair/typebox'
 import { expect, it, vi } from 'vitest'
 import { actionDispatchGuard } from '../src/execution/turn/action-evidence.js'
@@ -815,14 +816,15 @@ it('answers a standalone extension query and denies its attempted write', async 
 })
 
 it('settles a default-loop draft overflow without a network retry', async () => {
-  const { session, fake } = await fixture([textTurn('X'.repeat(100000)), textTurn(marker)], {
+  const draft = 'X中😀한'.repeat(12000)
+  const { session, fake } = await fixture([textTurn(draft), textTurn(marker)], {
     tool: writer([]),
     action: roles,
   })
   await send(session, 'post ' + JSON.stringify(args))
   expect(fake.calls).toBe(1)
   const rows = await session.scan({ type: ['assistant/message', 'assistant/output'], toSeq: session.lastSeq })
-  expect(JSON.stringify(rows)).not.toContain('X'.repeat(16))
+  expect(JSON.stringify(rows)).not.toContain(draft.slice(0, 16))
   const [cost] = await session.scan({ type: 'cost/ledger', limit: 1 })
-  expect(cost?.data).toMatchObject({ tokens: { output: 25000 } })
+  expect(cost?.data).toMatchObject({ tokens: { output: estimateTokens(draft) } })
 })

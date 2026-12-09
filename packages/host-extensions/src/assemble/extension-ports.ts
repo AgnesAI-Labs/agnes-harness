@@ -1,4 +1,5 @@
-import { CoreError, checkToolResultDelivery, type ProjectionRegistry, type SessionImpl } from '@agnes/core'
+import { CoreError, type ProjectionRegistry, type SessionImpl } from '@agnes/core'
+import { checkToolResultDelivery } from '@agnes/core/delivery'
 import type { SessionRef } from '@agnes/extension-api'
 import type { PublicationDispatch } from '@agnes/host-common/publication-dispatch'
 import type { ExtensionActivationBarrier } from '../ext-host/activation-barrier.js'

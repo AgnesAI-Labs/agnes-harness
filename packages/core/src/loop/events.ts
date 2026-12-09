@@ -1,4 +1,4 @@
-import { boundToolResult, isToolResult } from '@agnes/core-effects/effects/tool-dispatch'
+import { boundHookToolResult, isToolResult } from '@agnes/core-effects/effects/tool-dispatch'
 import { withTimeout } from '@agnes/core-effects/effects/wrap'
 import type {
   HookPayloadMap,
@@ -117,7 +117,7 @@ export class LoopEventRegistry implements LoopEventRegistryPort {
           } as LoopEventPayloadMap[E]
         }
       } else if (event === 'after_tool_result') {
-        const result = boundedLoopResult(next, resultMaxBytes)
+        const result = boundedLoopResult(next, resultMaxBytes, payload)
         if (result) {
           value = { result }
           current = { ...current, result }
@@ -129,10 +129,10 @@ export class LoopEventRegistry implements LoopEventRegistryPort {
 }
 
 /** Copies a handler's replacement under a ceiling and cuts it to the budget before it is validated or fanned out. */
-function boundedLoopResult(next: unknown, resultMaxBytes: number): ToolResult | undefined {
+function boundedLoopResult(next: unknown, resultMaxBytes: number, owner: object): ToolResult | undefined {
   const inspected = inspectJsonData(next, LOOP_RESULT_MAX_BYTES)
   const result = inspected.ok ? (inspected.value as { result?: unknown } | null)?.result : undefined
-  const bounded = result === undefined ? undefined : boundToolResult(result, resultMaxBytes)
+  const bounded = result === undefined ? undefined : boundHookToolResult(result, resultMaxBytes, owner)
   return isToolResult(bounded) ? bounded : undefined
 }
 
@@ -201,8 +201,9 @@ export async function dispatchLoopEvent<E extends LoopEventName>(
     if (!result.allow) return result as LoopEventReturnMap[E]
   }
   if (event === 'after_tool_result') {
-    const p = payload as HookPayloadMap['tool_result']
-    return withToolResultHooks(s, p, async () => {
+    const original = payload as HookPayloadMap['tool_result']
+    return withToolResultHooks(s, original, async (bind) => {
+      const p = bind(inheritDelivery({ ...original }, original))
       if (!readableDelivery(p.result)) return {} as LoopEventReturnMap[E]
       const hooked = await s.hooks.toolResult?.(p).catch((error: unknown) => {
         if (readableDelivery(p.result)) throw error
@@ -211,7 +212,7 @@ export async function dispatchLoopEvent<E extends LoopEventName>(
       if (!readableDelivery(p.result)) return {} as LoopEventReturnMap[E]
       const result = await s.loopEvents.dispatch(
         'after_tool_result',
-        inheritDelivery(hooked?.result ? { ...p, result: hooked.result } : p, p.result),
+        bind(inheritDelivery(hooked?.result ? { ...p, result: hooked.result } : p, p.result)),
         loopEventContext(s, signal),
         s.preset.tools.outputMaxBytes,
       )
@@ -219,7 +220,7 @@ export async function dispatchLoopEvent<E extends LoopEventName>(
       // A hook may replace the result; the replacement meets the same budget as the tool's own.
       return (
         final.result
-          ? { ...final, result: boundToolResult(final.result, s.preset.tools.outputMaxBytes) }
+          ? { ...final, result: boundHookToolResult(final.result, s.preset.tools.outputMaxBytes, p) }
           : final
       ) as LoopEventReturnMap[E]
     })

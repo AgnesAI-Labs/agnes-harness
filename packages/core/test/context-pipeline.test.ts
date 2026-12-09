@@ -263,10 +263,11 @@ it.each(['pending', 'busy', 'closed'] as const)(
 
 it.each([
   { rawReason: 'stop', missingUsage: false, accepted: true },
+  { rawReason: 'stop', missingUsage: false, accepted: false, unpriced: true },
   { rawReason: 'length', missingUsage: false, accepted: false },
   { rawReason: 'stop', missingUsage: true, accepted: false },
 ])(
-  'admits paid summary text only for matched normal terminal and usage ($rawReason, $missingUsage)',
+  'admits paid summary text only for matched normal terminal and usage ($rawReason, missing usage $missingUsage, unpriced $unpriced)',
   async (row) => {
     const {
       session: s,
@@ -296,11 +297,13 @@ it.each([
       },
       onCompact: async () => {},
     })
+    if (row.unpriced) delete s.d.provider.catalogPricing
     await s.requestCompaction({ actor, admissionId: 'paid' })
     await s.runCompaction()
-    expect(fake.requests).toHaveLength(3)
+    expect(fake.requests).toHaveLength(row.unpriced ? 2 : 3)
     const [paid] = await log.scan({ type: 'x/core/compaction-attempt', limit: 2 })
-    expect(paid?.data).toMatchObject({ ordinal: 1, segment: 0, attemptId: 'attempt-3' })
+    if (row.unpriced) expect(paid).toBeUndefined()
+    else expect(paid?.data).toMatchObject({ ordinal: 1, segment: 0, attemptId: 'attempt-3' })
     const rows = await log.scan({ type: 'x/core/context-summary', limit: 2 })
     expect(
       rows.length,

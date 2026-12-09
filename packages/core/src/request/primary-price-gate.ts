@@ -12,13 +12,15 @@ type Gate = NonNullable<SendOptions['beforePhysicalSend']>
 export function primaryPriceGate(
   s: SessionImpl,
   wire: RequestBody,
-  quote: NonNullable<TreePermit['quote']>,
+  quote: TreePermit['quote'],
   inner?: Gate,
 ): Gate {
-  const frozen = canonicalJson(quote.pricing)
+  const frozen = quote && canonicalJson(quote.pricing)
   return async (attempt, transport) => {
     const checkPrice = () => {
+      if (!quote && !attempt.pricing && typeof s.d.provider.catalogPricing !== 'function') return
       if (
+        !quote ||
         attempt.route !== wire.route ||
         attempt.model !== wire.model ||
         canonicalJson(attempt.pricing ?? null) !== frozen ||

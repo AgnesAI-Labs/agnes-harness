@@ -1,4 +1,5 @@
 export type { SystemInput, SystemInputPresentation } from '@agnes/protocol'
+
 // `@agnes/extension-api` author API version (independent semver). Compare the manifest `apiRange`
 // against it; a mismatch yields `E_API_RANGE`.
 
@@ -31,7 +32,6 @@ export type {
   ResultPolicy,
   ShortRef,
 } from './context-pipeline.js'
-export { bundledHistoryTool } from './context-pipeline.js'
 export * from './decisions.js'
 export * from './errors.js'
 export * from './extension.js'

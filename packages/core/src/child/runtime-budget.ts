@@ -1,8 +1,4 @@
-import {
-  capToMicrocredits,
-  chargeToMicrocredits,
-  conservativeModelCredits,
-} from '@agnes/core-child-control/child/credits'
+import { capToMicrocredits, chargeToMicrocredits } from '@agnes/core-child-control/child/credits'
 import { hasChildControl, hasDurableReservations } from '@agnes/core-child-control/child/store'
 import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
 import { CoreError, type Seq } from '@agnes/core-common/types'
@@ -16,6 +12,7 @@ import {
 } from '../loop/background-takeover-hold.js'
 import { sessionIdentity } from '../loop/scope.js'
 import type { SessionImpl, TurnEndReason } from '../step/session.js'
+import { reservationQuote, summaryQuote } from './runtime-budget-quote.js'
 
 export type TreePermit = {
   permitId: string
@@ -87,32 +84,6 @@ type ExplicitReservationIdentity = {
 const lastTreePermit = new WeakMap<object, TreePermit>()
 const explicitTreeReservations = new WeakMap<TreeReservationHandle, ExplicitReservationState>()
 const explicitReservationIdentities = new WeakMap<object, Map<string, ExplicitReservationIdentity>>()
-
-/** Quote the same deployment credits the provider binds to the original physical attempt. */
-export function summaryQuote(
-  s: SessionImpl,
-  target: TreeBudgetTarget,
-  input: number,
-  output: number,
-  pricing = s.d.provider.catalogPricing?.(target.route, target.model),
-) {
-  if (
-    !pricing ||
-    pricing.unit !== 'USD/1M tokens' ||
-    pricing.rounding !== 'nearest-microcredit' ||
-    !Number.isFinite(pricing.creditsPerUsd) ||
-    pricing.creditsPerUsd <= 0 ||
-    [pricing.rates.input, pricing.rates.output, pricing.rates.cacheRead, pricing.rates.cacheWrite].some(
-      (n) => !Number.isFinite(n) || n < 0,
-    ) ||
-    !Number.isSafeInteger(input) ||
-    input < 0 ||
-    !Number.isSafeInteger(output) ||
-    output <= 0
-  )
-    throw new CoreError('E_BUDGET', 'summary has no authoritative price bound')
-  return conservativeModelCredits(input, output, pricing.rates, pricing.creditsPerUsd)
-}
 
 const takeoverHolds = new WeakMap<object, TakeoverHold>()
 
@@ -295,22 +266,15 @@ async function reserveTreeBudgetPermit(
     }
     recModel = catalogue.find((item) => item.route === target.route && item.id === target.model)
   }
-  const complete = !!recModel && Number.isSafeInteger(recModel.maxTokens) && recModel.maxTokens > 0
-  const price = s.d.provider.catalogPricing?.(target.route, target.model)
-  const pricing = price && structuredClone(price)
-  let upper: number
-  try {
-    if (!complete || !recModel || !pricing)
-      throw new CoreError('E_BUDGET', 'tree reservation requires a bounded model')
-    upper = summaryQuote(s, target, inputTokens, opts.maxOutputTokens ?? recModel.maxTokens, pricing)
-  } catch (error) {
-    if (!(error instanceof CoreError) || error.code !== 'E_BUDGET') throw error
+  const quote = reservationQuote(s, target, recModel, hardCap, inputTokens, opts)
+  if (!quote) {
     if (endTurnOnBlocked) await s.endTurn('budget')
     return { reason: 'budget' }
   }
+  const { upper, pricing, maxTokens } = quote
   const hold = Math.max(projectedCredits, upper)
   const requestHash =
-    complete && recModel
+    maxTokens !== undefined && recModel
       ? `${recModel.route}/${recModel.id}/${recModel.maxTokens}/${recModel.cost.input}/${recModel.cost.output}`
       : `${target.route}/${target.model}/unlisted`
   const effectId = identity?.effectId ?? `preflight:${s.d.ids.effectId()}`
@@ -373,8 +337,8 @@ async function reserveTreeBudgetPermit(
       requestHash: boundRequestHash,
       rootTaskId,
       writerGeneration,
-      ...(!identity ? { quote: { pricing, microCredits: request.qMicro, inputTokens } } : {}),
-      ...(complete && recModel ? { maxTokens: recModel.maxTokens } : {}),
+      ...(!identity && pricing ? { quote: { pricing, microCredits: request.qMicro, inputTokens } } : {}),
+      ...(maxTokens === undefined ? {} : { maxTokens }),
     },
   }
 }

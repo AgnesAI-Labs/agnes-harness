@@ -114,8 +114,8 @@ export async function readPrivateMarker(path: string): Promise<Uint8Array> {
   }
 }
 
-/** A valid tombstone for `sha256`, or undefined when there is none or it cannot be trusted. */
-export async function readComputerUseTombstone(
+/** A private classification marker from capture or retention. */
+export async function readComputerUseMarker(
   dataDir: string,
   sha256: string,
 ): Promise<ComputerUseMarker | undefined> {
@@ -126,11 +126,15 @@ export async function readComputerUseTombstone(
     if (!pathEntryExists(path)) return undefined
     validatePrivateMarkerDirectory(join(dataDir, 'artifacts', 'computer-use-meta'))
     validatePrivateMarkerDirectory(join(dataDir, 'artifacts', 'computer-use-meta', sha256.slice(0, 2)))
-    const marker = parseComputerUseMarker(await readPrivateMarker(path), sha256)
-    return marker.schemaVersion === 2 ? marker : undefined
+    return parseComputerUseMarker(await readPrivateMarker(path), sha256)
   } catch {
     return undefined
   }
+}
+
+export async function readComputerUseTombstone(dataDir: string, sha256: string) {
+  const marker = await readComputerUseMarker(dataDir, sha256)
+  return marker?.schemaVersion === 2 ? marker : undefined
 }
 
 /** The temporary names a private marker write uses (POSIX and Windows) before its rename. */

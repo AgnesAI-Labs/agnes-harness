@@ -699,8 +699,8 @@ describe('SessionHookPort.toolResult', () => {
         sourceVersion: a.sourceVersion,
         currentRead: a.currentRead,
       }
-      await withResultHookRetention(a, async () => {
-        const pending = port.toolResult({ ...payload(), result: { content } })
+      await withResultHookRetention(a, async (bind) => {
+        const pending = port.toolResult(bind({ ...payload(), result: { content } }))
         await vi.advanceTimersByTimeAsync(3)
         expect(await pending).toEqual({ result: { content } })
         finish()

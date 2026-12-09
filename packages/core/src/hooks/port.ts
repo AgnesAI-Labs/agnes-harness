@@ -265,6 +265,7 @@ export class SessionHookPort implements HookPort {
       () => ({ ...p, result }),
       this.inputs.context(),
       {
+        resultOwner: p,
         checkDelivery: () => checkDelivery(p.result),
         snapshot: this.snapshot(),
         accept: (value) => {
