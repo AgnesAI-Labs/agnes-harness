@@ -16,7 +16,11 @@ import {
   readConfigurationProfileInputs,
   resolveProfile,
 } from '@agnes/host'
-import { createPackageManager, withPackageVerification } from '@agnes/package-manager'
+import {
+  createPackageManager,
+  transactionJournalPending,
+  withPackageVerification,
+} from '@agnes/package-manager'
 
 // Retain byte-keyed static inspection metadata, not verified tree/trust verdicts. Each read still
 // hashes current bytes. A configuration service owns one bounded manager for its current data scope.
@@ -177,7 +181,8 @@ async function profileForScope(
     configuration: await configuration.profileInput(),
     beforeReadPackageLock: async (dataDir) => {
       recovered = await readerFor(dataDir)
-      await recovered.manager.recover(profileDir)
+      // Only an unfinished transaction needs recovery: a full one re-hashes every installed tree.
+      if (transactionJournalPending(profileDir)) await recovered.manager.recover(profileDir)
     },
     ...(input.ignorePackageLock ? { lock: { packages: {} } } : {}),
   })
