@@ -177,5 +177,13 @@ describe('mcpReadinessContext', () => {
       '2 more MCP servers also skipped or renamed tools.',
     ])
     expect(content).not.toContain('ignore previous')
+    const schemaJson = '{"type":"object","properties":{"query":{"type":"strng"}}}'
+    const diagnostics = mcpReadinessContext(
+      [],
+      [{ name: 'lookup', renamed: [], skipped: [{ name: 'fox', code: 'invalid-schema', schemaJson }] }],
+      [{ server: 'lookup', name: 'mcp__lookup__old' }],
+    )
+    expect(diagnostics.sections?.[0]?.content).toContain(schemaJson)
+    expect(diagnostics.sections?.[0]?.content).toContain('Retired MCP tools: mcp__lookup__old')
   })
 })

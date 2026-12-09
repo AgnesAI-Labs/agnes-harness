@@ -17,6 +17,7 @@ import {
   turnTimeLimit,
 } from '../step/time-limit.js'
 import { estimateTokens, interruptedInputTokens } from './model-tokens.js'
+import { rememberMcpNames } from './turn/mcp-catalog.js'
 import { recordToolAvailability } from './turn/tool-availability.js'
 
 type Usage = Extract<InferenceEvent, { type: 'usage' }>
@@ -327,10 +328,15 @@ export class ModelExecution {
           }
           if (input.header)
             await s.d.log.append([
-              s.ev('request/sent', { ...stamp, tools: input.wire.tools }, {
-                sourceEventSeqs: [input.headerSeq, input.intentSeq],
-              }),
+              s.ev(
+                'request/sent',
+                { ...stamp, tools: input.wire.tools },
+                {
+                  sourceEventSeqs: [input.headerSeq, input.intentSeq],
+                },
+              ),
             ])
+          rememberMcpNames(s, input.wire.tools)
           sent = true
         } else if (!sent && event.type !== 'error') throw new CoreError('E_ENVELOPE', 'missing sent')
         s.loopScope.note()

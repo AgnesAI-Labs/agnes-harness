@@ -82,7 +82,8 @@ function hardCatalogError(error: unknown): boolean {
   return typeof code === 'string' && HARD_CATALOG.has(code)
 }
 
-type DiscoveryIndex = ToolIndexReader & Pick<McpCatalogHub, 'discoverySources' | 'ownerOf'>
+type DiscoveryIndex = ToolIndexReader &
+  Partial<Pick<McpCatalogHub, 'discoverySources' | 'ownerOf' | 'retiredBy' | 'adjustments'>>
 
 type CatalogPorts = {
   admitMcpCatalog?(serverId: string): Promise<void>
@@ -235,7 +236,7 @@ function matchingSkills(runtime: SkillRuntimeDiscovery | undefined, query: strin
 }
 
 const SEARCH_DESCRIPTION =
-  'Search all available tools and ready Skills by name, description or parameter keywords. Call skill_read with the exact Skill name. Use tool_describe to load deferred tool schemas; each result reports availability in the current model request.'
+  'Search all available tools and ready Skills by name, description or parameter keywords. Call skill_read with the exact Skill name. Search loads matching deferred tools for the next request. Use tool_describe to inspect one tool by name.'
 
 // The model keeps the historical query/limit schema. `source` stays on the execution schema so a
 // caller can name one server without rewriting provider bytes for sessions that never search MCP.
@@ -279,6 +280,11 @@ export const toolSearchTool = (index: DiscoveryIndex, skills?: SkillRuntimeDisco
         const toolLimit = reserveSkillSlot ? limit - 1 : limit
         // A ready row can arrive after the turn snapshot was frozen. Its index identifies
         // the owner, but only Core can admit the live definition under this session's filter.
+        const aliases = new Map(
+          (index.adjustments?.() ?? []).flatMap((server) =>
+            server.renamed.map(({ name, as }) => [as, name] as const),
+          ),
+        )
         if (!args.source && index.ownerOf && ctx.tools.admitMcpCatalog) {
           const present = new Set(ctx.tools.list().map((tool) => tool.name))
           const owners = new Set(
@@ -301,6 +307,7 @@ export const toolSearchTool = (index: DiscoveryIndex, skills?: SkillRuntimeDisco
             ? `${tool.description} ${tool.meta.discoveryGroup}`
             : tool.description,
           schema: JSON.stringify(tool.parameters),
+          ...(aliases.has(tool.name) ? { remoteName: aliases.get(tool.name)! } : {}),
         }))
         const hits = [
           ...scoreToolIndexRows(local, args.query, toolLimit),
@@ -375,40 +382,56 @@ export const toolDescribeTool = (index: DiscoveryIndex) =>
     description:
       'Load an available tool by exact name for subsequent model requests and show its parameters. An MCP tool may also be named without its mcp__<server>__ prefix when only one server offers it. Loading grants no permission; normal validation and authorization still apply.',
     parameters: Type.Object(
-      { name: Type.String({ minLength: 1, maxLength: 128 }) },
+      { name: Type.String({ minLength: 1, maxLength: 256 }) },
       { additionalProperties: false },
     ),
     meta: READ_ONLY,
     async execute(args, ctx) {
       const tools = ctx.tools.list()
-      let name = args.name
-      if (!tools.some((tool) => tool.name === name) && !index.get(name)) {
-        const named = mcpToolsNamed(
-          name,
-          tools.map((tool) => tool.name),
-          index,
-        )
-        if (named.length > 1)
-          return textResult(
-            `ambiguous tool name: ${args.name}; more than one MCP server offers it. Use one exact name: ${named.join(', ')}`,
-            true,
-          )
-        if (named.length === 1) name = named[0] as string
-      }
-      const owner = index.ownerOf?.(name)
-      if (
-        owner &&
-        !tools.some((tool) => tool.name === name) &&
-        ctx.tools.authorizeMcpCatalog?.(owner) !== false
+      const visibleNames = new Set(tools.map((tool) => tool.name))
+      const raw = args.name
+      const candidates =
+        visibleNames.has(raw) || index.get(raw)
+          ? [raw]
+          : [
+              ...new Set([
+                ...mcpToolsNamed(raw, [...visibleNames], index),
+                ...(index.adjustments?.() ?? []).flatMap((server) =>
+                  server.renamed.filter((row) => row.name === raw).map((row) => row.as),
+                ),
+              ]),
+            ]
+      const owners = new Set(
+        candidates.filter((name) => !visibleNames.has(name)).map((name) => index.ownerOf?.(name)),
       )
-        await ctx.tools.admitMcpCatalog?.(owner)
-      const visible = ctx.tools.list().find((tool) => tool.name === name)
+      for (const owner of owners)
+        if (owner && ctx.tools.authorizeMcpCatalog?.(owner) !== false)
+          await ctx.tools.admitMcpCatalog?.(owner)
+      const admitted = new Map(ctx.tools.list().map((tool) => [tool.name, tool]))
+      const named = candidates
+        .filter((name) => admitted.has(name) || (!ctx.tools.availability && index.get(name)))
+        .sort()
+      if (named.length > 1)
+        return textResult(
+          `ambiguous tool name: ${raw}; more than one MCP server offers it. Use one exact name: ${named.join(', ')}`,
+          true,
+        )
+      const name = named[0] ?? raw
+      const visible = admitted.get(name)
       const row = visible
         ? { name: visible.name, description: visible.description, schema: JSON.stringify(visible.parameters) }
         : ctx.tools.availability
           ? undefined
           : index.get(name)
-      if (!row) return textResult(`unknown tool: ${args.name}`, true)
+      if (!row) {
+        const retired = index.retiredBy?.(name)
+        if (retired && ctx.tools.authorizeMcpCatalog?.(retired) !== false)
+          return textResult(
+            `Retired MCP tool ${name} from server ${retired}; search the current catalog for a replacement.`,
+            true,
+          )
+        return textResult(`unknown tool: ${args.name}`, true)
+      }
       if (visible) await ctx.tools.disclose?.(visible.name)
       return textResult(`${row.name}: ${row.description}\nparameters: ${capUtf8(row.schema, 8192)}`)
     },

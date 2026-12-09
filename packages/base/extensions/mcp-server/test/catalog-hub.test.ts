@@ -59,8 +59,10 @@ describe('createMcpCatalogHub', () => {
     // alpha no longer contributes 'b'.
     hub.upsert('alpha', [row('a')])
     expect(index.get('b')).toBeUndefined()
+    expect(hub.retirements?.()).toEqual([{ name: 'b', server: 'alpha' }])
     // 'b' is claimable by another server now.
     expect(() => hub.upsert('beta', [row('b')])).not.toThrow()
+    expect(hub.retiredBy?.('b')).toBeUndefined()
   })
 
   it('clear releases every claim and empties the index', () => {

@@ -70,6 +70,9 @@ export type McpCatalogHub = Readonly<{
   adjusted(serverId: string, claimant: object, value?: McpCatalogAdjustment): void
   /** Servers whose catalog skipped or renamed tools, ordered by name. */
   adjustments(): readonly McpCatalogAdjustment[]
+  /** Recently withdrawn public names. A live registration always clears its tombstone. */
+  retiredBy?(name: string): string | undefined
+  retirements?(): readonly { name: string; server: string }[]
   ownerOf?(name: string): string | undefined
   /** Read-through to the wrapped index; see `ToolIndex.search`. */
   search(query: string, limit: number): ToolIndexHit[]
@@ -115,6 +118,16 @@ export function createMcpCatalogHub(index: ToolIndex): McpCatalogHub {
   const adjustments: Claimed<McpCatalogAdjustment> = new Map()
   /** Tool name -> the one serverId that currently owns it. */
   const owners = new Map<string, string>()
+  const retired = new Map<string, string>()
+  function withdraw(names: readonly string[], server: string) {
+    if (!names.length) return
+    index.delete(names)
+    for (const name of names) {
+      owners.delete(name)
+      retired.set(name, server)
+    }
+    while (retired.size > 1000) retired.delete(retired.keys().next().value!)
+  }
   /** serverId -> whoever made its latest upsert (only when the caller passed a claimant). */
   const claimants = new Map<string, object>()
   const sources = new Set<McpDiscoverySource>()
@@ -132,12 +145,12 @@ export function createMcpCatalogHub(index: ToolIndex): McpCatalogHub {
       const stale = [...owners].filter(([, owner]) => owner === serverId).map(([name]) => name)
       const keep = new Set(rows.map((row) => row.name))
       const toRemove = stale.filter((name) => !keep.has(name))
-      if (toRemove.length) {
-        index.delete(toRemove)
-        for (const name of toRemove) owners.delete(name)
-      }
+      withdraw(toRemove, serverId)
       index.upsert([...rows])
-      for (const row of rows) owners.set(row.name, serverId)
+      for (const row of rows) {
+        owners.set(row.name, serverId)
+        retired.delete(row.name)
+      }
       if (claimant) claimants.set(serverId, claimant)
       else claimants.delete(serverId)
     },
@@ -145,13 +158,12 @@ export function createMcpCatalogHub(index: ToolIndex): McpCatalogHub {
       if (claimant && claimants.has(serverId) && claimants.get(serverId) !== claimant) return
       claimants.delete(serverId)
       const owned = [...owners].filter(([, owner]) => owner === serverId).map(([name]) => name)
-      if (owned.length === 0) return
-      index.delete(owned)
-      for (const name of owned) owners.delete(name)
+      withdraw(owned, serverId)
     },
     clear() {
       index.clear()
       owners.clear()
+      retired.clear()
       claimants.clear()
       readiness.clear()
       adjustments.clear()
@@ -171,6 +183,8 @@ export function createMcpCatalogHub(index: ToolIndex): McpCatalogHub {
     adjustments() {
       return byName(adjustments)
     },
+    retiredBy: (name) => retired.get(name),
+    retirements: () => [...retired].map(([name, server]) => ({ name, server })),
     ownerOf: (name) => owners.get(name),
     search(query, limit) {
       return index.search(query, limit)

@@ -45,14 +45,14 @@ import { finishAborted } from '../../step/control.js'
 import type { DecisionSource } from '../../step/decisions.js'
 import { deferredEffectId } from '../../step/deferred.js'
 import { verifiedToolMeta } from '../../step/history.js'
-import { modelAllowsTool, modelVisibleTool } from '../../step/model-tools.js'
+import { modelAllowsTool } from '../../step/model-tools.js'
 import type { ChainStep, SessionImpl, StepOutcome } from '../../step/session.js'
 import { summarizeCall } from '../../step/summarize-call.js'
 import { toolFilterRule } from '../../step/tool-filter.js'
 import { dispatchable } from '../../step/tool-recovery.js'
 import { stepVerifyInput, toolVerifyInput } from '../../step/verify-input.js'
 import { deferredMarker } from './deferred-marker.js'
-import { searchCatalogAdmission } from './mcp-catalog.js'
+import { catalogDispatch, searchCatalogAdmission, visibleCatalog } from './mcp-catalog.js'
 import { toolMemoryPort } from './memory-approval.js'
 import { callFailureNotes, executedNotes, refusalNotes } from './nested-note.js'
 import { type NestedPark, parkOutcome } from './nested-parks.js'
@@ -354,7 +354,7 @@ export async function approveAndExecute(
   if (!t) return { result: errorResult('no open turn') }
   // A recovered attempt may already have reached the OS and must finish its exactly-once
   // settlement. New/planned calls are still refused before hooks, approval, or effect intent.
-  const def = t.snapshot.byName.get(call.name)
+  const def = catalogDispatch(s, t.snapshot.byName.get(call.name))
   if (!def) return { result: await refuse(s, call.toolUseId, 'TOOL_NOT_FOUND', `unknown tool ${call.name}`) }
   if (!o.resumeDispatch && toolFilterRule(s.toolFilter, call.name))
     return {
@@ -1228,8 +1228,7 @@ export async function approveAndExecute(
             discloseTool: (name, signal) => discloseTool(s, name, signal),
             ...searchCatalogAdmission(s, call.name, def),
             toolAvailability: (name) => toolAvailability(s, name),
-            listTools: () =>
-              t.snapshot.defs.filter((definition) => modelVisibleTool(definition, computerUseAllowed)),
+            listTools: () => visibleCatalog(s, t.snapshot, computerUseAllowed).defs.slice(),
             appendPlan: (items) =>
               s.d.log
                 .append([s.ev('plan.items', { items }, { register: 'plan.items' })])

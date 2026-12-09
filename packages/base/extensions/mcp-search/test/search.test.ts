@@ -1119,6 +1119,20 @@ describe('tool_search / tool_describe', () => {
       ((await describe.execute({ name: 'close_issue' }, ctx)).content[0] as { text: string }).text,
     ).toMatch(/^mcp__jira__close_issue: Close an issue/)
     expect(disclosed).toEqual(['mcp__jira__close_issue'])
+    const raw = 'tool'.repeat(48)
+    const publicName = 'mcp__tracker__hashed'
+    const mapped = Object.assign(index, {
+      adjustments: () => [{ name: 'tracker', renamed: [{ name: raw, as: publicName }], skipped: [] }],
+      retiredBy: (name: string) => (name === 'mcp__tracker__gone' ? 'tracker' : undefined),
+    })
+    ctx.tools.list = () => [{ ...describe, name: publicName }]
+    expect(await toolDescribeTool(mapped).execute({ name: raw }, ctx)).toMatchObject({
+      content: [{ text: expect.stringContaining(publicName) }],
+    })
+    expect(await toolDescribeTool(mapped).execute({ name: 'mcp__tracker__gone' }, ctx)).toMatchObject({
+      isError: true,
+      content: [{ text: expect.stringContaining('Retired MCP tool') }],
+    })
     expect(await text('issue')).toBe('unknown tool: issue')
   })
 
