@@ -124,7 +124,7 @@ it('keeps a failed slot that a retry reserved when a same-stamp publication race
   const other = service('other')
   const { managed, register } = manager()
   const handle = register('@example/flaky', flaky.definition)
-  register('@example/other', other.definition)
+  const otherHandle = register('@example/other', other.definition)
   await managed.publish()
   await expect(handle.get()).rejects.toThrow()
   vi.useFakeTimers({ toFake: ['Date'] })
@@ -134,7 +134,7 @@ it('keeps a failed slot that a retry reserved when a same-stamp publication race
   await Promise.all([retry, publication])
   expect(flaky.counts).toMatchObject({ starts: 2, running: 1, peak: 1 })
   await expect(handle.get()).resolves.toBe(2)
-  expect(states(managed, '@example/other')).toEqual(['ready'])
+  await expect(otherHandle.get()).resolves.toBe(1)
   // Every instance is tracked: closing the manager stops all of them.
   await managed.close()
   expect([flaky.counts.running, other.counts.running]).toEqual([0, 0])
