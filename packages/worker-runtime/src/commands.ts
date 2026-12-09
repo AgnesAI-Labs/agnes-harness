@@ -34,6 +34,7 @@ import type { McpRowRuntime } from './mcp-row-runtime.js'
 import { noticeConnectingMcp } from './mcp-turn-notice.js'
 import { selectSessionModel } from './model-selection.js'
 import { deliverBoundSystemInput, isProfileCommand, profileServiceCommand } from './profile-commands.js'
+import { sessionProviderSelections } from './provider-selections.js'
 import { commandReferences } from './references.js'
 import { sessionServiceCommand } from './service-commands.js'
 import { auditSessionHistory } from './session-integrity.js'
@@ -887,6 +888,8 @@ export async function handleServiceCommand(
       if (!host?.resolveAgent || typeof p.ref !== 'string') throw new Error('agent resolution unavailable')
       return host.resolveAgent(p.ref)
     }
+    case 'session.providerSelections':
+      return sessionProviderSelections(host)
     case 'session.runtime': {
       if (!host?.sessionRuntime) throw new Error('Session runtime requires an assembled Host')
       if (typeof p.sessionId !== 'string') throw new TypeError('invalid session key')

@@ -47,6 +47,7 @@ import {
   scopedPackageProfileDirectory,
 } from '../src/packages/index.js'
 import { CompositeTargetStore } from '../src/storage/composite-target-store.js'
+import { createCompositeTargetActivation } from '../src/supervisor/publication/composite-target-activation.js'
 import { runAgnesd } from '../src/supervisor/supervisor.js'
 
 const fixtures = join(dirname(fileURLToPath(import.meta.url)), '../../package-manager/test/fixtures')
@@ -953,6 +954,42 @@ it('removes a package that failed to start once nothing runs it, and refuses whi
   expect(remove).toHaveBeenCalledTimes(1)
 })
 
+it.each(['running', 'not-running'] as const)(
+  'refuses provider-selected removal before stopped checks or removal preparation (actual: %s)',
+  async (actual) => {
+    const preview = await manager.inspect(profileDir, source)
+    await manager.install(profileDir, source, { expectedIntegrity: preview.integrity })
+    const store = new CompositeTargetStore(sqliteTables().table('composite'), profile)
+    const providerReferences = ['providers.memory:eval01-memory']
+    const activation = createCompositeTargetActivation({
+      store,
+      providerSelections: async () => [
+        {
+          kind: 'memory',
+          provider: 'eval01-memory',
+          sourcePackage: preview.id,
+          containers: 1,
+        },
+      ],
+    })
+    const prepareRemoval = vi.fn(activation.prepareRemoval)
+    const admin = service({
+      activation: { ...activation, actual: async () => actual, stopped: async () => false, prepareRemoval },
+    })
+    const receipt = (await admin.call(
+      '_agnes/v1/packages.remove',
+      { profile, clientId, commandId: 'remove-selected-provider', id: preview.id },
+      authority,
+    )) as { operationId: string }
+    expect(await operation(admin, profile, receipt.operationId)).toMatchObject({
+      state: 'failed',
+      error: { blockers: [{ code: 'profile', references: providerReferences }] },
+    })
+    expect(prepareRemoval).not.toHaveBeenCalled()
+    expect((await manager.inventory(profileDir)).packages[0]?.id).toBe(preview.id)
+  },
+)
+
 it('keeps the package installed when preparing its removal fails, such as when its grants cannot be revoked', async () => {
   const preview = await manager.inspect(profileDir, source)
   await manager.install(profileDir, source, { expectedIntegrity: preview.integrity })
@@ -1443,6 +1480,143 @@ it('keeps a cancellation reported before the run starts its effect, and never ru
   expect(states.slice(reported).filter((state) => state !== 'cancelled')).toEqual([])
   expect(effects).toEqual([])
   expect((await manager.inventory(profileDir)).packages[0]?.enabled).toBe(true)
+})
+
+it.each([true, false])(
+  'restores only the reviewed previous target after an update fails (matches: %s)',
+  async (matches) => {
+    const first = await manager.inspect(profileDir, source)
+    await manager.install(profileDir, source, { expectedIntegrity: first.integrity })
+    const initial = (await manager.inventory(profileDir)).packages[0]!
+    await manager.trust(profileDir, initial.id, {
+      integrity: initial.entry.integrity,
+      capabilityHash: initial.capabilityHash,
+    })
+    await manager.setEnabled(profileDir, initial.id, true)
+    const packageFile = join(root, 'candidate', 'package.json')
+    const manifest = JSON.parse(readFileSync(packageFile, 'utf8'))
+    writeFileSync(packageFile, JSON.stringify({ ...manifest, version: '2.0.0' }))
+    const next = await manager.inspect(profileDir, source)
+    const snapshot = matches ? first.integrity : next.integrity
+    const previous = encodeRuntimeTargetArtifact(
+      buildRuntimeTarget({
+        rows: [
+          createPluginRow({
+            id: 'ext:acme/pkg-a/main',
+            plugin: `${initial.id}@${snapshot}/main`,
+            snapshotDigest: snapshot,
+            exportName: 'main',
+            entryRevision: snapshot,
+            extrasRevision: 'none',
+            mountRevision: 'host-ordinary-row:v1',
+          }),
+        ],
+        resources: { mcp: [], skills: {} },
+        resourceRevision: 'b'.repeat(64),
+        compositeRevision: 'b'.repeat(64),
+      }),
+    )
+    const error = { code: 'E_PACKAGE_TRUST' as const, safeMessage: 'Activation failed.', blockers: [] }
+    const admin = service({
+      activation: {
+        previousTarget: () => previous,
+        actual: async () => ({ actual: 'running', actualIntegrity: first.integrity }),
+        reconcile: async ({ operation: kind }) =>
+          kind === 'update'
+            ? { actual: 'failed', error }
+            : { actual: 'running', actualIntegrity: first.integrity, actualVersion: first.version },
+      },
+    })
+    const receipt = (await admin.call(
+      '_agnes/v1/packages.update',
+      {
+        ...command('restore-failed-update'),
+        id: initial.id,
+        expectedIntegrity: next.integrity,
+        activation: {
+          expectedInstalledIntegrity: first.integrity,
+          expectedActiveIntegrity: first.integrity,
+          trust: { integrity: next.integrity, capabilityHash: next.capabilityHash! },
+        },
+      },
+      authority,
+    )) as { operationId: string }
+    expect(await operation(admin, profile, receipt.operationId)).toMatchObject({
+      state: matches ? 'rolled-back' : 'failed',
+      error: { code: error.code },
+      installed: { integrity: matches ? first.integrity : next.integrity, trusted: true, desired: 'enabled' },
+    })
+    expect((await manager.inventory(profileDir)).packages[0]).toMatchObject({
+      entry: { integrity: matches ? first.integrity : next.integrity },
+      enabled: true,
+      trusted: true,
+    })
+  },
+)
+
+it('finishes a journaled update rollback after the older bytes have already been restored', async () => {
+  const preview = await manager.inspect(profileDir, source)
+  await manager.install(profileDir, source, { expectedIntegrity: preview.integrity })
+  const installed = (await manager.inventory(profileDir)).packages[0]!
+  await manager.trust(profileDir, installed.id, {
+    integrity: installed.entry.integrity,
+    capabilityHash: installed.capabilityHash,
+  })
+  await manager.setEnabled(profileDir, installed.id, true)
+  const expectedIntegrity = `sha256-${'a'.repeat(64)}`
+  const commandId = 'replay-update-restore'
+  const params = {
+    profile,
+    id: installed.id,
+    source,
+    expectedIntegrity,
+    activation: {
+      expectedInstalledIntegrity: installed.entry.integrity,
+      expectedActiveIntegrity: installed.entry.integrity,
+      trust: { integrity: expectedIntegrity, capabilityHash: installed.capabilityHash },
+    },
+  }
+  const operationId = 'pkg-restore-after-crash'
+  const operations = new FilePackageOperationStore(join(root, 'daemon', 'package-operations'))
+  await operations.admit({
+    operation: {
+      operationId,
+      profile,
+      operation: 'update',
+      state: 'switching',
+      progress: 100,
+      startedAt: now,
+      updatedAt: now,
+      error: { code: 'E_PACKAGE_TRUST', safeMessage: 'Activation failed.', blockers: [] },
+    },
+    identity: { principalId: authority.principalId, clientId, commandId },
+    payloadHash: createHash('sha256')
+      .update(jcs({ method: '_agnes/v1/packages.update', payload: params }))
+      .digest('hex'),
+    request: { kind: 'update', params: { ...params, clientId, commandId } },
+  })
+  await operations.update(operationId, (record) => ({
+    ...record,
+    recovery: { rollbackTargetIntegrity: installed.entry.integrity },
+  }))
+  const update = vi.fn(manager.update)
+  const rollback = vi.fn(manager.rollback)
+  const admin = service({
+    operations: new FilePackageOperationStore(join(root, 'daemon', 'package-operations')),
+    manager: { ...manager, update, rollback },
+    activation: {
+      actual: async () => ({ actual: 'running', actualIntegrity: installed.entry.integrity }),
+      reconcile: async () => ({ actual: 'running' }),
+    },
+  })
+  await admin.recover()
+  expect(await operation(admin, profile, operationId)).toMatchObject({
+    state: 'rolled-back',
+    error: { code: 'E_PACKAGE_TRUST' },
+    installed: { integrity: installed.entry.integrity, desired: 'enabled', trusted: true },
+  })
+  expect(update).not.toHaveBeenCalled()
+  expect(rollback).not.toHaveBeenCalled()
 })
 
 it('keeps committed desired state and projects safe activation and unload-blocker failures', async () => {
@@ -2215,7 +2389,7 @@ it('serves exact selected CSS and assets; stale revision, bare IDs and changed f
     id: 'aurora',
     kind: 'manual',
     cssUrl: cssPath,
-    css: expect.stringContaining('url(\"assets/'),
+    css: expect.stringContaining('url("assets/'),
   })
   const proof = vi.spyOn(packageManager, 'hashDirectoryAsync')
   try {

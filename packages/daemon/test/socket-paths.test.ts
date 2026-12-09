@@ -17,7 +17,11 @@ import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { buildConfig } from '../src/supervisor/config.js'
 import { listenUnix } from '../src/supervisor/socket.js'
-import { prepareDaemonSocketPaths, validateSocketPath } from '../src/supervisor/socket-paths.js'
+import {
+  prepareDaemonSocketPaths,
+  removeDaemonSocketFallback,
+  validateSocketPath,
+} from '../src/supervisor/socket-paths.js'
 
 const roots: string[] = []
 const listeners: Array<{ close(): Promise<void> }> = []
@@ -110,6 +114,21 @@ describe.skipIf(process.platform === 'win32')('Unix daemon socket path policy', 
       expect(lstatSync(dirname(path)).mode & 0o777).toBe(0o700)
       expect(lstatSync(path).mode & 0o777).toBe(0o600)
     }
+  })
+  it('removes an empty short directory after the last listener closes', async () => {
+    const paths = longConfig()
+    prepareDaemonSocketPaths(paths)
+    const directory = dirname(paths.workersSocketPath)
+    expect(paths.fallbackDirectory).toBe(directory)
+    const client = await listenUnix(paths.socketPath, (socket) => socket.end())
+    const worker = await listenUnix(paths.workersSocketPath, (socket) => socket.end())
+    listeners.push(client, worker)
+    await client.close()
+    removeDaemonSocketFallback(paths.fallbackDirectory)
+    expect(existsSync(directory)).toBe(true)
+    await worker.close()
+    removeDaemonSocketFallback(paths.fallbackDirectory)
+    expect(existsSync(directory)).toBe(false)
   })
   it('keeps an explicit short client endpoint while independently shortening workers', () => {
     const initial = longConfig()

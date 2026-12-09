@@ -8,6 +8,8 @@ import {
 } from '@agnes/protocol'
 import { BundleLaunch as LaunchSchema } from '@agnes/protocol/gen/extension-manifest'
 import { CompositionPatch as PatchSchema } from '@agnes/protocol/gen/profile'
+import { invalidManifestField } from './authoring-diagnostics.js'
+import { PackageError } from './errors.js'
 
 export type PackageBundleDocument = {
   extends?: string[]
@@ -69,7 +71,8 @@ export function parsePackageBundleContract(packageId: string, input: unknown): P
       if (p.composition?.providers) fail(`preset ${id}: select providers in the preset's providers table`)
     }
     if (doc.launch !== undefined) {
-      if (!validateAgainst(LaunchSchema, doc.launch).ok) fail(`invalid launch in ${name}`)
+      if (!validateAgainst(LaunchSchema, doc.launch).ok)
+        throw invalidManifestField(`agnes.bundles.${name}.launch`)
       const launch = doc.launch as BundleLaunch
       for (const value of Object.values(launch.prompt?.text ?? {}))
         if (new TextEncoder().encode(value).byteLength > 16384 || /secret:\/\//i.test(value))
@@ -88,6 +91,7 @@ export function parsePackageBundleContract(packageId: string, input: unknown): P
 export type StaticPreflight = {
   level: 'structural' | 'static-references' | 'deployment-dependent' | 'refused'
   reasons: string[]
+  diagnostics?: unknown[]
   next: 'resolve-static-references' | 'validate-deployment' | 'review-trust' | 'fix-declaration'
 }
 
@@ -208,6 +212,9 @@ export function preflightPackageBundles(input: {
     return {
       level: 'refused',
       reasons: [error instanceof Error ? error.message : 'invalid declaration'],
+      ...(error instanceof PackageError && Array.isArray(error.detail.diagnostics)
+        ? { diagnostics: error.detail.diagnostics }
+        : {}),
       next: 'fix-declaration',
     }
   }

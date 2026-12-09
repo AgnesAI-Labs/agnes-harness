@@ -23,11 +23,13 @@ import type {
   RuntimePinReleaseResult,
 } from '@agnes/protocol'
 import { idle, type SettleOptions, settle } from './composite-target-settle.js'
+import { providerSelectionFacts, type ReadProviderSelections } from './provider-selection-facts.js'
 import { type createRuntimePinCoordinator, referencedRuntimePins } from './runtime-pin-coordinator.js'
 import { publishProbedRuntimeTarget } from './runtime-target-publisher.js'
 
 export type CompositeTargetActivationOptions = Readonly<{
   store: CompositeTargetStore
+  providerSelections?: ReadProviderSelections
   /** Drops state keyed by plugin rows no installed package declares; runs after every reconcile, and must not throw. */
   pruneGrants?(): Promise<void>
   /**
@@ -270,7 +272,16 @@ const unavailable: PackageAdminError = Object.freeze({
 export function createCompositeTargetActivation(
   options: CompositeTargetActivationOptions,
 ): PackageActivationAdapter {
+  const providerReferences = providerSelectionFacts(options.providerSelections)
   const adapter: PackageActivationAdapter = {
+    previousTarget: () => options.store.previous(),
+    async assertProviderRemoval(packageId) {
+      const references = await providerReferences(packageId, 'remove')
+      if (references.length)
+        throw new PackageError('E_API_RANGE', 'package provides a selected provider', {
+          detail: { blockers: [{ code: 'profile', references }] },
+        })
+    },
     ...(options.generationStatus ? { generations: options.generationStatus } : {}),
     ...(options.publicationStatus ? { publicationStatus: options.publicationStatus } : {}),
     ...(options.migrateSession ? { migrateSession: options.migrateSession } : {}),
@@ -344,6 +355,8 @@ export function createCompositeTargetActivation(
           if (options.lifecycleEligible && !options.lifecycleEligible(input.packageId))
             return { actual: 'failed', error: unavailable }
           next = options.store.previous()
+          if (input.rollbackTargetDigest !== undefined && next?.digest !== input.rollbackTargetDigest)
+            return { actual: 'failed', error: unavailable }
         } else {
           next =
             (await options.desiredFor?.({
@@ -400,6 +413,8 @@ export function createCompositeTargetActivation(
         await options.revertFailedDesired?.()
         return { ...observation(options, input.packageId), error: unavailable }
       }
+      if (input.rollbackTargetDigest !== undefined && outcome !== 'converged')
+        return { ...observation(options, input.packageId), error: unavailable }
       if (packageStopped(options.store, options.workerGeneration?.(), input.packageId))
         await options.releaseRetiring?.(input.packageId)
       if (packageStopped(options.store, options.workerGeneration?.(), input.packageId))
@@ -423,8 +438,10 @@ export function createCompositeTargetActivation(
 export function createCompositeReferenceFacts(
   store: CompositeTargetStore,
   workerGeneration?: () => number | undefined,
+  readProviderSelections?: ReadProviderSelections,
 ): PackageReferenceFactReader {
-  return async ({ packageId }) => {
+  const providerReferences = providerSelectionFacts(readProviderSelections)
+  return async ({ packageId, operation }) => {
     const desired = store.desired()
     const pins = store.pins()
     // The desired tree only holds a package while it may still run. Holding every package for as long
@@ -432,7 +449,7 @@ export function createCompositeReferenceFacts(
     const stopped = packageStopped(store, workerGeneration?.(), packageId)
     return Object.freeze({
       dependencies: [],
-      profile: [],
+      profile: await providerReferences(packageId, operation),
       deployments: [],
       runtime: Object.freeze([
         ...(desired && !stopped

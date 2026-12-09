@@ -269,7 +269,12 @@ it('accepts multiple declared package kinds, preserves absence and rejects unsup
   expect(parseAgnesPluginProvides(['channel'])).toEqual(['channel'])
   expect(Object.isFrozen(parseAgnesPluginProvides(['tool', 'ui']))).toBe(true)
   for (const input of [null, 'tool', ['tool', 'tool'], ['channel', 'channel'], ['unknown'], [1]])
-    expect(() => parseAgnesPluginProvides(input)).toThrow('agnes.provides')
+    expect(() => parseAgnesPluginProvides(input)).toThrow(
+      expect.objectContaining({
+        code: 'E_PACKAGE_SOURCE',
+        detail: { diagnostics: [expect.objectContaining({ field: 'agnes.provides' })] },
+      }),
+    )
 })
 
 it('validates explicit launch blocks without inheriting them and reports static preflight stages', () => {

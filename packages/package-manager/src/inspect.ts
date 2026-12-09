@@ -272,6 +272,7 @@ export function inspectVerifiedTree(
     plugins = parseAgnesPluginEntries(String(pkg.name), metadata.plugins)
     declaredCapabilities = mergePluginCapabilities(plugins.map((entry) => entry.capabilities))
   } catch (error) {
+    if (error instanceof PackageError && Array.isArray(error.detail.diagnostics)) throw error
     if (isReservedPluginRowIdError(error))
       throw new PackageError('E_EXT_LOAD', 'plugin row id prefix web: is reserved; choose another id', {
         detail: { reason: 'reserved-row-id', prefix: 'web:' },
@@ -446,7 +447,13 @@ export function inspectVerifiedTree(
     ),
     runtime: plugins,
   })
-  if (preflight.level === 'refused') invalid(preflight.reasons.join('; '))
+  if (preflight.level === 'refused') {
+    if (preflight.diagnostics?.length)
+      throw new PackageError('E_DEP_MISSING', 'package bundle field is invalid', {
+        detail: { diagnostics: preflight.diagnostics },
+      })
+    invalid(preflight.reasons.join('; '))
+  }
   const agents = Object.values(parsePackageBundleContract(String(pkg.name), bundles))
     .flatMap((entry) => (entry.document.launch ? [{ ref: entry.id, launch: entry.document.launch }] : []))
     .sort((a, b) => compare(a.ref, b.ref))
