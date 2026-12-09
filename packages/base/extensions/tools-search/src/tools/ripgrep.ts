@@ -280,6 +280,17 @@ export const ripgrepGrepTool = defineTool({
           timeoutMs: left,
         })
         if (r.timedOut) stoppedAt = i
+        else if (
+          r.code === 2 &&
+          !r.truncated &&
+          !r.stdout &&
+          /^(?:rg: )?regex parse error:\r?\n/u.test(r.stderr)
+        )
+          return toolFailure(
+            ctx,
+            'FS_INVALID_PATTERN',
+            `grep pattern ${cutHead(scrubFeedback(JSON.stringify(args.pattern)), 160)} is not a valid regular expression; correct it or use literal=true.`,
+          )
         else if ((r.code > 1 || r.code < 0) && !r.stdout)
           throw new Error(r.stderr || 'bundled ripgrep failed')
         if (!r.timedOut && (r.code > 1 || r.code < 0)) failedSearch = true
@@ -349,12 +360,6 @@ export const ripgrepGrepTool = defineTool({
       return failed ? { ...response, isError: true, details: { code: 'FS_SEARCH_UNREADABLE' } } : response
     } catch (e) {
       if (unavailable(e)) return artifactGrep.execute(args, ctx)
-      if (e instanceof Error && e.message.includes('regex parse error'))
-        return toolFailure(
-          ctx,
-          'FS_INVALID_PATTERN',
-          `grep pattern ${cutHead(scrubFeedback(JSON.stringify(args.pattern)), 160)} is not a valid regular expression; correct it or use literal=true.`,
-        )
       return fsFailure(ctx, 'grep (check pattern or use literal=true)', args.path ?? ctx.cwd, e)
     }
   }),

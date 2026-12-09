@@ -147,7 +147,7 @@ describe('grep', () => {
         ? {
             code: 2,
             stdout: '',
-            stderr: 'regex parse error: invalid class /private/backend',
+            stderr: 'rg: regex parse error:\n    ([\nerror: unclosed character class',
             truncated: false,
           }
         : listing(argv, opts)
@@ -156,6 +156,19 @@ describe('grep', () => {
     const primary = await registered.execute({ pattern: '([' }, ctx)
     expect(primary.details).toMatchObject({ literalFallback: true })
     expect(textOf(primary)).not.toContain('/private/backend')
+    ctx.exec = async (argv, opts) => {
+      if (!argv.includes('--json')) return listing(argv, opts)
+      if (argv.includes('--fixed-strings')) throw new Error('unexpected literal retry')
+      return {
+        code: 2,
+        stdout: '',
+        stderr: 'rg: regex parse error: Permission denied',
+        truncated: false,
+      }
+    }
+    const unreadable = await registered.execute({ pattern: 'ordinary' }, ctx)
+    expect(unreadable.isError).toBe(true)
+    expect(unreadable.details).not.toHaveProperty('literalFallback')
   })
 
   it('shows context lines around a match, marked apart from the match itself', async () => {
@@ -509,6 +522,31 @@ describe('grep in an artifact the output guard stored', () => {
         mime: 'text/plain',
       }),
     )
+
+  it('uses the same regex dialect for workspace and artifact searches', async () => {
+    const ctx = ctxOf({ files: { 'code.txt': 'foobar foo(?=bar)' } })
+    const artifact = await store(ctx, 'foobar foo(?=bar)')
+    const list = ctx.exec
+    ctx.exec = async (argv, opts) => {
+      if (!argv.includes('--json')) return list(argv, opts)
+      expect(argv).toContain('--fixed-strings')
+      const row = {
+        type: 'match',
+        data: { path: { text: argv.at(-1) }, lines: { text: 'foobar foo(?=bar)' }, line_number: 1 },
+      }
+      return { code: 0, stderr: '', truncated: false, stdout: JSON.stringify(row) }
+    }
+    const primary = TOOLS_SEARCH.find((tool) => tool.name === 'grep')!
+    for (const path of ['code.txt', artifact]) {
+      for (const pattern of ['foo(?=bar)', String.raw`(o)\1`]) {
+        const result = await primary.execute({ pattern, path }, ctx)
+        expect(result).toMatchObject({ isError: true, details: { code: 'FS_UNSUPPORTED_PATTERN' } })
+      }
+      expect(
+        textOf(await primary.execute({ pattern: 'foo(?=bar)', fixedStrings: true, path }, ctx)),
+      ).toContain('foo(?=bar)')
+    }
+  })
 
   it('reports line numbers that are the offsets read pages by, with context and a limit', async () => {
     const ctx = ctxOf()
