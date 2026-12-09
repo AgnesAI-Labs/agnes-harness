@@ -1,4 +1,5 @@
-import { mkdirSync, readlinkSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import { mkdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -28,7 +29,6 @@ import { assertSessionTreeTableName } from '@agnes/host-common/session-tree-sche
 import { sqliteChildControl } from './child-control-sqlite.js'
 import { DDL } from './ddl.js'
 import { preparedStatement } from './prepared-statements.js'
-import { defaultProcessIdentity } from './process-identity-default.js'
 import { assertOwnedSql, confineToOwnFile } from './sql-guard.js'
 import { syncCheckpointsToMedium } from './sqlite-durability.js'
 import { guardedTransaction, ownerConnections, recoverableLedger } from './sqlite-guard.js'
@@ -41,6 +41,7 @@ import {
 } from './storage-sqlite-data-dir.js'
 import { assertStoredHead, recordStoredHead } from './storage-sqlite-head.js'
 import { verifiedHeadStore } from './storage-sqlite-verified-head.js'
+import { writerLeases } from './writer-leases.js'
 
 // Re-exported from the module that uses it: a caller wanting the schema reaches for the storage
 // adapter, not for a file whose name it would have to know.
@@ -296,42 +297,6 @@ function rowToIntegrity(r: Row): IntegrityRow {
   }
 }
 
-// A PID probe is meaningful only in the issuing kernel boot and PID namespace. An
-// unavailable identity (including platforms without a boot identifier) falls back to TTL.
-async function identifyWriterScope(): Promise<string | null> {
-  const self = await defaultProcessIdentity(process.pid)
-  if (self.state !== 'alive') return null
-  const [os, boot] = self.startId.split(':')
-  if (os === 'darwin') return `darwin:${boot}`
-  if (os === 'linux') {
-    try {
-      return `linux:${boot}:${readlinkSync('/proc/self/ns/pid')}`
-    } catch {
-      return null
-    }
-  }
-  return null
-}
-let writerScope: Promise<string | null> | undefined
-
-function writerIsDead(owner: { pid: number; scope: string } | undefined, scope: string | null): boolean {
-  if (
-    !owner ||
-    owner.scope !== scope ||
-    !Number.isSafeInteger(owner.pid) ||
-    owner.pid <= 0 ||
-    owner.pid > 2147483647 ||
-    owner.pid === process.pid
-  )
-    return false
-  try {
-    process.kill(owner.pid, 0)
-    return false
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === 'ESRCH'
-  }
-}
-
 export function createSqliteStorage(opts: {
   file: string
   clock?: () => number
@@ -342,9 +307,10 @@ export function createSqliteStorage(opts: {
     tablesDir: opts.tablesDir ?? join(dirname(opts.file), 'tables'),
   })
   const owned = ownerConnections()
+  const grants = { active: new Map<string, string>(), idle: randomUUID() }
   const storage = recoverableLedger(
     opts.file,
-    (db, retire) => openSqliteStorage(db, opts, owned, retire),
+    (db, retire) => openSqliteStorage(db, opts, owned, retire, grants),
     owned.close,
   )
   const openOnce = storage.open
@@ -367,6 +333,7 @@ function openSqliteStorage(
   opts: Parameters<typeof createSqliteStorage>[0],
   owned: ReturnType<typeof ownerConnections>,
   retire: (error: unknown) => void,
+  grants: Parameters<typeof writerLeases>[2],
 ): SqliteStorage {
   const tablesDir = opts.tablesDir ?? join(dirname(opts.file), 'tables')
   let closed = false
@@ -382,18 +349,9 @@ function openSqliteStorage(
   syncCheckpointsToMedium(db)
   db.exec('PRAGMA foreign_keys = ON')
   prepareDataDir(db, { file: opts.file, tablesDir }, DDL, retire)
-  let scope: string | null = null
+  const leases = writerLeases(db, clock, grants)
   const q = {
-    owner: db.prepare('SELECT scope, pid FROM writer_claim_owners WHERE session_key = ? AND run_id = ?'),
-    recordOwner: db.prepare(
-      'INSERT INTO writer_claim_owners (session_key, run_id, scope, pid) VALUES (?, ?, ?, ?)',
-    ),
-    lease: db.prepare('SELECT run_id, until, ttl_ms FROM writer_claims WHERE session_key = ?'),
-    upsertLease: db.prepare(
-      'INSERT INTO writer_claims (session_key, run_id, until, ttl_ms, generation) VALUES (?, ?, ?, ?, 1) ON CONFLICT(session_key) DO UPDATE SET run_id = excluded.run_id, until = excluded.until, ttl_ms = excluded.ttl_ms, generation = generation + CASE WHEN writer_claims.run_id = excluded.run_id THEN 0 ELSE 1 END',
-    ),
-    renew: db.prepare('UPDATE writer_claims SET until = ? WHERE session_key = ? AND run_id = ?'),
-    release: db.prepare('DELETE FROM writer_claims WHERE session_key = ? AND run_id = ?'),
+    lease: db.prepare('SELECT run_id, until FROM writer_claims WHERE session_key = ?'),
     session: db.prepare(
       'SELECT format_version, parent_key, boundary_seq FROM sessions WHERE session_key = ?',
     ),
@@ -435,30 +393,6 @@ function openSqliteStorage(
   }
   const tx = <T>(fn: () => T): T => guardedTransaction(db, fn, retire)
 
-  function takeLease(key: SessionKey, runId: string, ttl: number, ownerScope = scope): void {
-    q.upsertLease.run(key, runId, clock() + ttl, ttl)
-    if (ownerScope !== null) q.recordOwner.run(key, runId, ownerScope, process.pid)
-  }
-
-  function assertLease(key: SessionKey, runId: string): void {
-    const l = q.lease.get(key) as { run_id: string; until: number } | undefined
-    if (!l || l.run_id !== runId || l.until < clock())
-      throw new CoreError('E_WRITER_LEASE', 'writer lease not held', {
-        expected: l?.run_id ?? null,
-        actual: runId,
-      })
-  }
-  // Renew on write: a held lease is extended; a lapsed or missing one is taken back only while no
-  // other writer has the row and nothing was written since `claim.expectedLastSeq`.
-  function holdLease(key: SessionKey, runId: string, claim: LeaseClaim | undefined): void {
-    const l = q.lease.get(key) as { run_id: string; until: number; ttl_ms: number } | undefined
-    if (l?.run_id === runId && l.until >= clock()) {
-      if (claim) q.renew.run(clock() + l.ttl_ms, key, runId)
-      return
-    }
-    if (!claim || (l && l.run_id !== runId) || lastSeq(key) !== claim.expectedLastSeq) assertLease(key, runId)
-    takeLease(key, runId, (claim as LeaseClaim).ttlMs)
-  }
   function parentOf(key: SessionKey): { key: SessionKey; boundarySeq: number } | undefined {
     checkSessionKey?.(key)
     const s = q.session.get(key) as { parent_key: string | null; boundary_seq: number | null } | undefined
@@ -571,43 +505,35 @@ function openSqliteStorage(
       })
     },
     async open(key, claim): Promise<OpenResult> {
-      writerScope ??= identifyWriterScope().catch(() => null)
-      scope = await writerScope
-      return tx(() => {
+      const probe = await leases.probe(key)
+      const opened = tx(() => {
         checkSessionKey?.(key)
-        const l = q.lease.get(key) as { run_id: string; until: number } | undefined
-        let ownerScope = scope
-        if (l && l.until >= clock()) {
-          const owner = q.owner.get(key, l.run_id) as { pid: number; scope: string } | undefined
-          const sameRun = l.run_id === claim.writerRunId
-          const sameWriter = sameRun && (!owner || (owner.scope === scope && owner.pid === process.pid))
-          if (!sameWriter && !writerIsDead(owner, scope))
-            throw new CoreError('E_WRITER_LEASE', 'session held by another writer', { holder: l.run_id })
-          // A same-run reopen of a legacy claim proves no PID. Keep it TTL-only until a fresh claim.
-          if (sameRun && !owner) ownerScope = null
-        }
         const created =
           Number(q.insertSession.run(key, null, null, new Date(clock()).toISOString()).changes) === 1
         const version = (q.session.get(key) as { format_version: number }).format_version
         if (version !== LEDGER_FORMAT_VERSION) throw ledgerFormatError(key, version, opts.file)
         if (created) recordStoredHead(db, key, 0, null)
-        takeLease(key, claim.writerRunId, claim.ttlMs, ownerScope)
+        const token = leases.acquire(key, claim.writerRunId, claim.ttlMs, probe)
         // New-product histories are never salvaged into an executable prefix after damage.
         assertStoredHead(db, key)
         const parent = parentOf(key)
         return {
+          token,
           lastSeq: lastSeq(key),
-          formatVersion: 1,
+          formatVersion: 1 as const,
           ...(created ? { created: true } : {}),
           ...(parent ? { parent } : {}),
         }
       })
+      const { token, ...result } = opened
+      grants.active.set(key, token)
+      return result
     },
     async commit(key, c: CommitTx) {
       if (c.opState && c.events.length === 0)
         throw new CoreError('E_STORAGE_FAULT', 'an op write needs at least one row in its batch')
       return tx(() => {
-        holdLease(key, c.expectedWriterRunId, c.claim)
+        leases.hold(key, c.expectedWriterRunId, c.claim, lastSeq)
         if (c.expectedRegisterSeq) {
           const cur =
             (
@@ -675,25 +601,21 @@ function openSqliteStorage(
     // never moved the deadline. The ttl the writer opened with is stored on the claim so a renewal
     // can extend by it without the caller having to repeat it (StorageAdapter.renew takes no ttl).
     async renew(key, runId, claim) {
-      tx(() => {
-        if (claim) return holdLease(key, runId, claim)
-        assertLease(key, runId)
-        const l = q.lease.get(key) as { ttl_ms: number }
-        q.renew.run(clock() + l.ttl_ms, key, runId)
-      })
+      tx(() => leases.hold(key, runId, claim, lastSeq, true))
     },
     async release(key, runId) {
-      q.release.run(key, runId)
+      if (tx(() => leases.release(key, runId))) grants.active.delete(key)
     },
     async discardNewSession(key, runId, claim) {
       tx(() => {
-        holdLease(key, runId, claim)
+        leases.hold(key, runId, claim, lastSeq)
         q.deleteEvents.run(key)
         q.deleteRegisters.run(key)
         q.deleteLease.run(key, runId)
         q.deleteSession.run(key)
         q.deleteVerifiedHead.run(key)
       })
+      grants.active.delete(key)
     },
     async scan(key, qy) {
       if (qy.toSeq === undefined && qy.limit === undefined)

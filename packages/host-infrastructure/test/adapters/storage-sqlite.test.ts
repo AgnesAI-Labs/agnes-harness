@@ -213,6 +213,7 @@ describe('storage-sqlite', () => {
       'registers',
       'sessions',
       'writer_claim_owners',
+      'writer_claim_tokens',
       'writer_claims',
     ])
     expect(s.journalMode()).toBe('wal')
@@ -591,6 +592,19 @@ describe('storage-sqlite', () => {
     ).rejects.toThrow()
     expect(await s.registers('k')).toEqual([{ register: 'op.state', key: 'main', seq: 1, data: { step: 1 } }])
   })
+  it('preserves the live writer incarnation on a same-process reopen', async () => {
+    const peer = createSqliteStorage({ file: s.file, clock: () => now })
+    try {
+      const claim = { writerRunId: 'same', ttlMs: 1000 }
+      await s.open('k', claim)
+      await peer.open('k', claim)
+      await s.renew('k', 'same')
+      await peer.renew('k', 'same')
+    } finally {
+      await peer.close()
+    }
+  })
+
   it('waits for a pending writer release without blocking the storage queue', async () => {
     await s.open('k', { writerRunId: 'first', ttlMs: 1000 })
     const opened = expect(s.open('k', { writerRunId: 'next', ttlMs: 1000 })).resolves.toBeDefined()

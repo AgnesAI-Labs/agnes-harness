@@ -99,3 +99,114 @@ it.skipIf(process.platform === 'win32')(
     }
   },
 )
+
+it('fences delayed mutations and release after a same-run takeover by another process', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'agnes-writer-incarnation-'))
+  const file = join(root, 'sessions.db')
+  const storage = createSqliteStorage({ file, clock: () => 1000 })
+  try {
+    await storage.open('s', { writerRunId: 'r', ttlMs: 10 })
+    const child = spawn(
+      process.execPath,
+      [
+        '--import',
+        'tsx',
+        '--input-type=module',
+        '-e',
+        `
+      const {createSqliteStorage} = await import(process.argv[1])
+      const s = createSqliteStorage({file:process.argv[2], clock:()=>2000})
+      await s.open('s', {writerRunId:'r',ttlMs:300000})
+      process.stdout.write('held')
+      for await (const _ of process.stdin) break
+      await s.renew('s','r')
+      await s.release('s','r')
+      await s.close()
+    `,
+        new URL('../../src/adapters/storage-sqlite.ts', import.meta.url).href,
+        file,
+      ],
+      { stdio: ['pipe', 'pipe', 'inherit'] },
+    )
+    const exit = once(child, 'exit')
+    try {
+      expect(String((await Promise.race([once(child.stdout, 'data'), exit]))[0])).toBe('held')
+      const claim = { ttlMs: 1000, expectedLastSeq: 0 }
+      const commit = () =>
+        storage.commit('s', { events: [ev('user/message', {})], expectedWriterRunId: 'r', claim })
+      await expect(commit()).rejects.toMatchObject({ code: 'E_WRITER_LEASE' })
+      await expect(storage.renew('s', 'r', claim)).rejects.toMatchObject({ code: 'E_WRITER_LEASE' })
+      await expect(storage.discardNewSession('s', 'r', claim)).rejects.toMatchObject({
+        code: 'E_WRITER_LEASE',
+      })
+      await storage.release('s', 'r')
+      child.stdin.end('renew')
+      expect(await exit).toEqual([0, null])
+      await expect(commit()).rejects.toMatchObject({ code: 'E_WRITER_LEASE' })
+      expect(await storage.scan('s', { limit: 1 })).toEqual([])
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) child.kill()
+      await exit
+    }
+  } finally {
+    await storage.close()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+it.skipIf(!['darwin', 'linux'].includes(process.platform))(
+  'takes a local lease from an unreaped zombie before TTL',
+  async () => {
+    const root = await mkdtemp(join(tmpdir(), 'agnes-zombie-lease-'))
+    const file = join(root, 'sessions.db')
+    const storage = createSqliteStorage({ file })
+    // Node reaps its own children. Keep the writer under a parent that waits only after the assertion.
+    const parent = spawn(
+      'python3',
+      [
+        '-c',
+        `
+import subprocess,sys,time
+writer=subprocess.Popen(sys.argv[1:], stdin=subprocess.DEVNULL)
+try:
+    for _ in range(200):
+        state=subprocess.run(['ps','-o','stat=','-p',str(writer.pid)],capture_output=True,text=True).stdout.strip()
+        if state.startswith('Z'):
+            break
+        time.sleep(.025)
+    else:
+        raise RuntimeError('writer did not reach zombie state')
+    print('zombie',flush=True)
+    sys.stdin.read()
+finally:
+    writer.wait()
+`,
+        process.execPath,
+        '--import',
+        'tsx',
+        '--input-type=module',
+        '-e',
+        `
+const {createSqliteStorage} = await import(process.argv[1])
+const storage = createSqliteStorage({file:process.argv[2]})
+await storage.open('s',{writerRunId:'writer',ttlMs:300000})
+await storage.close()
+`,
+        new URL('../../src/adapters/storage-sqlite.ts', import.meta.url).href,
+        file,
+      ],
+      { stdio: ['pipe', 'pipe', 'inherit'] },
+    )
+    const exit = once(parent, 'exit')
+    try {
+      expect(String((await Promise.race([once(parent.stdout, 'data'), exit]))[0]).trim()).toBe('zombie')
+      await storage.open('s', { writerRunId: 'next', ttlMs: 1000 })
+      await storage.renew('s', 'next')
+    } finally {
+      parent.stdin.end()
+      await exit
+      await storage.close()
+      await rm(root, { recursive: true, force: true })
+    }
+  },
+)

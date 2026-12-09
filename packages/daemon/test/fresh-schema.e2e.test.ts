@@ -154,6 +154,7 @@ describe('fresh data directory schema', () => {
         'registers',
         'sessions',
         'writer_claim_owners',
+        'writer_claim_tokens',
         'writer_claims',
       ])
       expect(sessions.version).toBe(DATA_DIR_VERSION)
