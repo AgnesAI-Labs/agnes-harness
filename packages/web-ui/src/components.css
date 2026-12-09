@@ -576,6 +576,11 @@
       background: var(--agnes-brand-primary);
     }
   }
+  .agh-tag:not([data-tone]),
+  .agh-tag[data-tone="neutral"] {
+    color: var(--agnes-action-soft-text);
+    background: var(--agnes-action-soft-bg);
+  }
   .agh-tag {
     display: inline-flex;
     align-items: center;
@@ -3138,7 +3143,7 @@
   }
   .agnes-settings-modes > div:has(input:checked) {
     border-color: var(--agnes-brand-mark);
-    background: color-mix(in srgb, var(--agnes-brand-mark) 5%, var(--agnes-bg-surface));
+    background: var(--agnes-action-soft-bg);
   }
   /* Only the full-access card grows while its five exceptions are open. */
   fieldset.agnes-settings-modes:has(.agh-disclosure[data-open="true"]) {

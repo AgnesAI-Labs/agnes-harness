@@ -597,7 +597,7 @@
   /* Single-highlight rule: when a conversation is active, its row carries the same Apple elevated
    pill and inset leading accent mark as an active home entry; when a home page is showing, it yields cleanly. */
   .session-conversations .session-row[data-active="true"] {
-    background: var(--agnes-bg-selected);
+    background: var(--agnes-action-soft-bg);
     box-shadow: none;
   }
   .session-conversations .session-row[data-active="true"]::before {

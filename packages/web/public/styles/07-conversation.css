@@ -576,7 +576,7 @@
     font: inherit;
   }
   .approval-reason-input:focus-visible {
-    outline: 2px solid var(--agnes-button-primary-bg);
+    outline: 2px solid var(--agnes-brand-focus-ring);
     outline-offset: 1px;
   }
   .approval-actions button {
