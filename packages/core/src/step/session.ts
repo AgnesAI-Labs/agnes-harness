@@ -1289,7 +1289,10 @@ export class SessionImpl {
   transition(
     events: EventInput[] | ((nextSeq: Seq) => EventInput[]),
     next: OpStateObj | null | ((cur: OpStateObj | null, nextSeq: Seq) => OpStateObj | null),
-    opts: Pick<AppendOptions, 'refineCaller' | 'beforeCommit' | 'commitCheck' | 'reminderSignal'> = {},
+    opts: Pick<
+      AppendOptions,
+      'refineCaller' | 'beforeCommit' | 'commitCheck' | 'reminderSignal' | 'batchParents'
+    > = {},
   ): Promise<Seq[]> {
     const expected = this.opSeq()
     const step: ChainStep = {

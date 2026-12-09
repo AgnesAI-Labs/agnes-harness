@@ -278,33 +278,37 @@ export async function continueParked(s: SessionImpl): Promise<'opened' | 'waitin
           }),
         ),
       )
-    await s.transition(events, (cur, seq) => {
-      if (cur) throw new CoreError('E_LANE_BUSY', 'continuation lane occupied')
-      const op = newOpState(
-        {
-          turn,
-          lane: s.lane,
-          acceptedAt: new Date(s.d.clock()).toISOString(),
-          triggerSeq: seq,
-          presetName: s.preset.name,
-          profileHash: s.d.resolvedProfileHash,
-          depthLimit: s.preset.depthLimit,
-        },
-        seq,
-      )
-      return {
-        ...op,
-        step: 1,
-        latestAssistantSeq: assistant?.seq ?? null,
-        phase: {
-          kind: 'tools',
-          batch: {
-            assistantSeq,
-            calls: [continuedCall],
+    await s.transition(
+      events,
+      (cur, seq) => {
+        if (cur) throw new CoreError('E_LANE_BUSY', 'continuation lane occupied')
+        const op = newOpState(
+          {
+            turn,
+            lane: s.lane,
+            acceptedAt: new Date(s.d.clock()).toISOString(),
+            triggerSeq: seq,
+            presetName: s.preset.name,
+            profileHash: s.d.resolvedProfileHash,
+            depthLimit: s.preset.depthLimit,
           },
-        },
-      }
-    })
+          seq,
+        )
+        return {
+          ...op,
+          step: 1,
+          latestAssistantSeq: assistant?.seq ?? null,
+          phase: {
+            kind: 'tools',
+            batch: {
+              assistantSeq,
+              calls: [continuedCall],
+            },
+          },
+        }
+      },
+      { batchParents: [[1, 0]] },
+    )
     await s.rehydrateTurn(s.op() as OpStateObj)
     return 'opened'
   }
