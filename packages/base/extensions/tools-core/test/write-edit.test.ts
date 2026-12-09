@@ -1,6 +1,8 @@
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve, sep } from 'node:path'
+import { ToolRegistry } from '@agnes/core'
+import { actor, fakeProvider, openSession, textTurn, toolTurn } from '@agnes/core/testkit'
 import { checkToolDef, type ToolResult } from '@agnes/extension-api'
 import { Value } from '@sinclair/typebox/value'
 import { describe, expect, it, vi } from 'vitest'
@@ -302,7 +304,7 @@ describe('edit', () => {
     ['head\n\tvalue = 1  \nend', '    value = 1', '    value = 2', 'head\n\tvalue = 2\nend'],
     ['head\nvalue = 1\r\nend', 'value = 1\nend', 'a\nb', 'head\na\r\nb'],
     ['head\nvalue = 1\nend', 'value = 1\r\nend', 'a\r\nb', 'head\na\nb'],
-    ['\tif x:\n\t\tf(x)  \n', '  if x:\n    f(x)', 'if y:\n  g(y)', '\tif y:\n\t\tg(y)\n'],
+    ['\tif x:\n\t\tf(x)  \n', '  if x:\n    f(x)', 'if y:\n  g(y)', 'if y:\n\tg(y)\n'],
     [
       'head\n\tif x:\r\n\t\tf(x)  \r\nend',
       '  if x:\n    f(x)\n',
@@ -325,6 +327,28 @@ describe('edit', () => {
       expect(dec.decode(ctx.mem.files.get('/work/proj/a.ts'))).toBe(expected)
     },
   )
+
+  it.each(['\n', '\r\n'])('maps block and outdented replacement lines with %j endings', async (eol) => {
+    const original = ['if enabled:', '    if current:', '        work()', '    after()', ''].join(eol)
+    const ctx = ctxOf({ files: { 'a.py': original } })
+    const oldText = '  if current:\n    work()\n'
+    const edit = (newText: string) => editTool.execute({ path: 'a.py', edits: [{ oldText, newText }] }, ctx)
+    expect((await edit(oldText + ' report()\n')).isError).toBe(true)
+    expect(dec.decode(ctx.mem.files.get('/work/proj/a.py'))).toBe(original)
+    expect((await edit(oldText + '    audit()\nreport()\nif enabled:\n')).isError).toBeFalsy()
+    expect(dec.decode(ctx.mem.files.get('/work/proj/a.py'))).toBe(
+      [
+        'if enabled:',
+        '    if current:',
+        '        work()',
+        '        audit()',
+        'report()',
+        'if enabled:',
+        '    after()',
+        '',
+      ].join(eol),
+    )
+  })
 
   it('rejects ambiguous normalized matches, mixed forms and partial aliases without committing a batch', async () => {
     const original = '\tvalue  \n  value\nend'
@@ -704,7 +728,7 @@ describe('write refuses to replace a file that changed after it was read', () =>
       }
     },
   )
-  it('shows the changed file after a shell call and binds the merged retry to that version', async () => {
+  it('refuses both preplanned writes after a shell change until the next request reads the file', async () => {
     const { a } = twoSessions(base)
     const write = TOOLS_CORE.find((tool) => tool.name === 'write')!
     const shell = createShellTool()
@@ -714,17 +738,67 @@ describe('write refuses to replace a file that changed after it was read', () =>
       return { code: 0, stdout: '', stderr: '', truncated: false }
     }
     expect((await shell.execute({ command: 'fixture' }, a)).isError).toBeFalsy()
-    const result = await write.execute({ path: 'shared.txt', content: 'replace' }, a)
-    expect(result.details).toEqual({ code: 'FS_STALE_VERSION', path: 'shared.txt' })
-    expect(textOf(result)).toContain('A shell ran recently in this session')
-    expect(onDisk(a)).toBe('updated')
-    expect(result.content).toContainEqual({ type: 'text', text: '"updated"' })
-    put(a, 'changed again')
-    expect((await write.execute({ path: 'shared.txt', content: 'updated and merged' }, a)).isError).toBe(true)
-    expect(onDisk(a)).toBe('changed again')
-    expect(
-      (await write.execute({ path: 'shared.txt', content: 'changed again and merged' }, a)).isError,
-    ).toBeUndefined()
+    const registry = new ToolRegistry()
+    const results: ToolResult[] = []
+    const owner = {
+      source: 'agnes/tools-core',
+      trust: 'builtin' as const,
+      packageIdentity: '@agnes/base',
+      packageVersion: '1.0.0',
+    }
+    registry.add(
+      {
+        ...write,
+        execute: async (args) => {
+          const result = await write.execute(args, a)
+          results.push(result)
+          return result
+        },
+      },
+      owner,
+    )
+    let afterBatch: string | undefined
+    const trackedRead: typeof readTool = {
+      ...readTool,
+      execute: async (args) => {
+        afterBatch = onDisk(a)
+        return readTool.execute(args, a)
+      },
+    }
+    registry.add(trackedRead, owner)
+    const path = 'shared.txt'
+    const batch = toolTurn('write', { path, content: 'replace' })
+    batch.splice(2, 0, toolTurn('write', { path, content: 'second replacement' }, 1)[1]!)
+    const provider = fakeProvider([
+      batch,
+      toolTurn('read', { path }),
+      toolTurn('write', { path, content: 'updated and merged' }),
+      textTurn('done'),
+    ])
+    const { session } = await openSession({
+      provider,
+      registry,
+      fsOps: {
+        ...a.fs,
+        preflight: async (path) => {
+          await a.fs.stat(path)
+        },
+      },
+    })
+    try {
+      await session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'merge' }] })
+      await session.run({ until: 'turn-end', signal: new AbortController().signal })
+      expect(afterBatch).toBe('updated')
+      expect(results).toHaveLength(3)
+      for (const result of results.slice(0, 2)) {
+        expect(result.details).toEqual({ code: 'FS_STALE_VERSION', path })
+        expect(result.content).toContainEqual({ type: 'text', text: '"updated"' })
+      }
+      expect(results[2]?.isError).toBeFalsy()
+      expect(onDisk(a)).toBe('updated and merged')
+    } finally {
+      await session.close()
+    }
   })
 
   it('lets the write through once the file is read again, and the merged content lands', async () => {

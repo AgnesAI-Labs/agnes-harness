@@ -2,7 +2,7 @@ import { isUtf8 } from 'node:buffer'
 import { looksLikeSecret, redactText } from '@agnes/error-sanitization'
 import type { ToolContext, ToolDef, ToolResult } from '@agnes/extension-api'
 import { normalizeWorkspacePath } from '../paths.js'
-import { hasRecentShell, observe } from './observed.js'
+import { hasRecentShell } from './observed.js'
 import { guardedResult } from './output.js'
 
 /** Never reflect backend exception messages: they can contain secrets and resolved private paths. */
@@ -73,11 +73,9 @@ export async function fsFailure(
 
 const DIGEST_SEGMENT = /(?<=["/])[A-Fa-f0-9]{32,128}(?=["/])/g
 
-/** A complete visible version lets the next call merge a shell change. A recent command
- * alone cannot attribute the change, and a clipped or redacted preview cannot attest to it. */
+/** A preview is diagnostic. Only a read may refresh the stale observation. */
 export function shellWritePreview(
   ctx: ToolContext,
-  abs: string,
   bytes: Uint8Array,
   text: string,
   version: string | undefined,
@@ -93,7 +91,6 @@ export function shellWritePreview(
     return
   const preview = JSON.stringify(text)
   if (Buffer.byteLength(preview) + 1024 > ctx.outputMaxBytes) return
-  observe(ctx.session.key, abs, version)
   return preview
 }
 

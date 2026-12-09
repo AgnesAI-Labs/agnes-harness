@@ -34,6 +34,21 @@ function reindent(line: string, source: string, target: string, from?: string, t
   return prefix + rest
 }
 
+// Preserve negative indentation deltas only when both blocks establish the same number
+// of complete levels. The replacement alone cannot establish an indentation unit.
+function replacementLine(line: string, source: string, target: string, from?: string, to?: string) {
+  if (!line.trim() || line.startsWith(source)) return reindent(line, source, target, from, to)
+  const leading = indent(line)
+  if (!source.startsWith(leading) || !from || !to) return
+  let removed = source.slice(leading.length)
+  let prefix = target
+  while (removed.startsWith(from) && prefix.endsWith(to)) {
+    removed = removed.slice(from.length)
+    prefix = prefix.slice(0, -to.length)
+  }
+  if (!removed) return prefix + line.trimStart()
+}
+
 // Only compare complete lines. Internal whitespace, quotes and relative block structure
 // carry meaning in source code. An empty search cannot establish an anchor.
 export function matchEdit(text: string, oldText: string, newText: string) {
@@ -71,12 +86,9 @@ export function matchEdit(text: string, oldText: string, newText: string) {
       result.oldText = endsLine ? `${region}\n` : region.replace(/\r$/, '')
       result.at = start
       const eol = region.includes('\r\n') || rows[i]!.endsWith('\r') ? '\r\n' : '\n'
-      const replacementBase = replacement.every((line) => !line.trim() || line.startsWith(source))
-        ? source
-        : commonIndent(replacement)
-      result.newText = replacement
-        .map((line) => reindent(line, replacementBase, target, inputUnit, targetUnit))
-        .join(eol)
+      const mapped = replacement.map((line) => replacementLine(line, source, target, inputUnit, targetUnit))
+      if (mapped.includes(undefined)) return { ...result, count: 0, lines: [], at: -1 }
+      result.newText = mapped.join(eol)
     }
     if (result.count) break
   }

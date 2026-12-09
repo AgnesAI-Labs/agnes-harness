@@ -83,14 +83,14 @@ export function createWriteTool(record?: FileChangeRecorder, lsp?: LspSessions) 
           if (seen === UNKNOWN_VERSION || now === undefined || now !== seen) {
             const preview =
               seen !== UNKNOWN_VERSION && existed
-                ? shellWritePreview(ctx, abs, oldBytes, old, currentVersion)
+                ? shellWritePreview(ctx, oldBytes, old, currentVersion)
                 : undefined
             return {
               content: [
                 {
                   type: 'text',
                   text: preview
-                    ? `write refused (stale read): the file changed. Nothing was written. A shell ran recently in this session. Review the complete current file below (JSON string), then submit your merged content.`
+                    ? `write refused (stale read): the file changed. Nothing was written. A shell ran recently in this session. Read the file again before submitting merged content. Current file (JSON string):`
                     : `write refused (stale read): ${args.path} ${seen === UNKNOWN_VERSION || now === undefined ? 'could not be verified since you last read it' : 'changed after you last read it'} - another session, a shell command or an external process modified it, and writing now would discard those changes. Read the file again, merge your intended change into the current content, then write; or use edit to change only the part you mean to.`,
                 },
                 ...(preview ? [{ type: 'text' as const, text: preview }] : []),
