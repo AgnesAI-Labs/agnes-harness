@@ -10,7 +10,7 @@
 
 <!-- 按 docs/develop/contributing.zh-CN.md 的「提交前验证」选测试。写明命令、系统与架构、Node 版本和通过、失败、跳过数。影响调用方时，列出实测的已有调用方及结果。
 Choose tests from docs/develop/contributing.md. Give the commands, OS/architecture, Node version and pass/fail/skip counts. If callers are affected, name an existing caller you tested and the outcome.
-仅修改文档时，请记录公开文档检查及修改链接的验证结果。 For documentation-only changes, report the public documentation check and verification of any changed links. -->
+For documentation-only changes, report the public documentation check and verification of any changed links. -->
 
 ## 验证缺口 / Coverage gaps
 
