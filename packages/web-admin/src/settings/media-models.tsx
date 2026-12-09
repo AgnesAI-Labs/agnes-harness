@@ -357,24 +357,9 @@ export function MediaModelsPanel({
       : undefined
     const autoDefault = options.find((opt) => opt.group === 'dedicated')?.label ?? options[0]?.label
     const defaultText = matched ? matched.label : autoDefault
-    const dedicatedText =
-      dedicated.length > 0
-        ? zh
-          ? `${dedicated.length} 个专用账户`
-          : `${dedicated.length} dedicated`
-        : zh
-          ? '尚未添加专用账户'
-          : 'No dedicated accounts'
-    if (defaultText) {
-      return zh ? `默认：${defaultText} · ${dedicatedText}` : `Default: ${defaultText} · ${dedicatedText}`
-    }
-    return kind === 'image'
-      ? zh
-        ? '点击配置默认生图模型或添加专用图像模型账户'
-        : 'Configure default image model or add dedicated image accounts'
-      : zh
-        ? '点击配置默认生视频模型或添加专用视频模型账户'
-        : 'Configure default video model or add dedicated video accounts'
+    if (defaultText) return defaultText
+    if (!dedicated.length) return ''
+    return zh ? `${dedicated.length} 个专用账号` : `${dedicated.length} dedicated`
   }
 
   const openDetail = (kind: MediaKind, account: ConfigAccount) => {

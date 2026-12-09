@@ -87,7 +87,16 @@ export class OutputCapture {
     }
   }
 
-  append(view: ShellJobView, position: OutputPosition, { stream, text }: ProcessOutput) {
+  append(view: ShellJobView, position: OutputPosition, { stream, text }: ProcessOutput, elapsedMs = 0) {
+    if (text)
+      view.progressSamples = [
+        ...(view.progressSamples ?? []).slice(-7),
+        {
+          elapsedMs: Math.max(0, elapsedMs),
+          stream,
+          bytes: Buffer.byteLength(text),
+        },
+      ]
     const lost = this.windows[stream].append(text)
     if (!lost) return
     view.truncated = true

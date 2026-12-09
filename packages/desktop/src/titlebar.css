@@ -21,7 +21,7 @@
   html[data-agh-desktop-chrome]
     body:has(> #agh-desktop-chrome:not([hidden]))
     :is(#main-content, .backend-cloud-stage) {
-    height: calc(100dvh - var(--agh-desktop-caption-inset));
+    height: calc(100dvh - var(--agh-desktop-caption-inset) - var(--agh-workbench-block-margin, 0px));
   }
 
   html[data-agh-desktop-chrome] body:has(> #agh-desktop-chrome:not([hidden])) .agh-top-progress {

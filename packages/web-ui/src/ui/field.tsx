@@ -1,6 +1,7 @@
 import {
   Children,
   cloneElement,
+  type HTMLAttributes,
   isValidElement,
   type LabelHTMLAttributes,
   type ReactNode,
@@ -21,6 +22,8 @@ export type FieldProps = Omit<LabelHTMLAttributes<HTMLLabelElement>, 'children'>
   error?: ReactNode
   hint?: ReactNode
   label: ReactNode
+  /** Trailing action button placed in a non-overlapping header row beside the label. */
+  labelAction?: ReactNode
   htmlFor?: string
   optional?: boolean
   optionalLabel?: string
@@ -30,6 +33,7 @@ export function Field({
   error,
   hint,
   label,
+  labelAction,
   htmlFor,
   optional = false,
   optionalLabel,
@@ -68,27 +72,42 @@ export function Field({
         : {}),
     })
   })
-  return (
-    <label
-      {...props}
-      className={['agnes-ui-field', 'agh-field', props.className].filter(Boolean).join(' ')}
-      htmlFor={controlId}
+  const messageNode = hasMessage && (
+    <span
+      id={ownId ? undefined : messageId}
+      className={failed ? 'agnes-ui-field-error' : 'agnes-ui-field-hint'}
+      role={failed ? 'alert' : undefined}
     >
+      {failed && <Icon name="circle-alert" />}
+      {message}
+    </span>
+  )
+  const fieldClasses = ['agnes-ui-field', 'agh-field', props.className].filter(Boolean).join(' ')
+  if (labelAction !== undefined && labelAction !== null && labelAction !== false) {
+    return (
+      <div {...(props as HTMLAttributes<HTMLDivElement>)} className={fieldClasses}>
+        <div className="agh-field-head">
+          <label className="agnes-ui-field-label" htmlFor={controlId}>
+            {label}
+            {optional && (
+              <span className="agh-field-optional"> {optionalLabel ?? fallbackT('ui.optional')}</span>
+            )}
+          </label>
+          <div className="agh-field-action">{labelAction}</div>
+        </div>
+        {controls}
+        {messageNode}
+      </div>
+    )
+  }
+  return (
+    <label {...props} className={fieldClasses} htmlFor={controlId}>
       <span className="agnes-ui-field-label">
         {label}
         {optional && <span className="agh-field-optional"> {optionalLabel ?? fallbackT('ui.optional')}</span>}
       </span>
       {controls}
-      {hasMessage && (
-        <span
-          id={ownId ? undefined : messageId}
-          className={failed ? 'agnes-ui-field-error' : 'agnes-ui-field-hint'}
-          role={failed ? 'alert' : undefined}
-        >
-          {failed && <Icon name="circle-alert" />}
-          {message}
-        </span>
-      )}
+      {messageNode}
     </label>
   )
 }

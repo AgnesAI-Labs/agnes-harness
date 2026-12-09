@@ -10,12 +10,18 @@ import {
   SettingsGroup,
   SettingsItem,
   SettingsTechnicalDetails,
+  sourceLabel,
   UpdateDiff,
   useUiText,
 } from '@agnes/web-ui'
 import type { ReactNode } from 'react'
 import { PreviewTechnicalFacts } from './admin/confirms.js'
-import { capabilityRequests } from './capability-review.js'
+import {
+  capabilityRequests,
+  isLocalSource,
+  resolveTrustOrigin,
+  samePackageSource,
+} from './capability-review.js'
 import { PLUGIN_ADMIN_LOCALE_NAMESPACE, pluginAdminLocaleCatalog } from './locales/admin.js'
 import { McpRequirements } from './mcp-requirements.js'
 import type { InstallReviewState } from './types.js'
@@ -39,6 +45,7 @@ export function InstallReview({
   verified,
   bundled = false,
   source,
+  recordedSource,
   notices,
   warnings = [],
   technical,
@@ -66,6 +73,8 @@ export function InstallReview({
   bundled?: boolean
   /** A short name for where it comes from, never an absolute path. */
   source: string
+  /** Optional provenance source shown separately when it differs from the requested source. */
+  recordedSource?: string | undefined
   notices?: ReactNode
   warnings?: readonly string[]
   technical: ReactNode
@@ -116,10 +125,17 @@ export function InstallReview({
         <SettingsGroup data-testid="install-review-source">
           <SettingsItem
             icon={verified ? 'shield-check' : bundled ? 'circle-check' : 'folder-open'}
-            label={t('review.source')}
+            label={recordedSource ? t('review.requestedSource') : t('review.source')}
             info={bundled ? t('provenance.bundled') : undefined}
             description={bundled ? `${t('review.bundled')} · ${source}` : source}
           />
+          {recordedSource && (
+            <SettingsItem
+              icon="file-text"
+              label={t('provenance.recordedSource')}
+              description={recordedSource}
+            />
+          )}
           {bundled && verified !== true && (
             <SettingsItem
               icon="info"
@@ -149,6 +165,12 @@ export function InstallReview({
 }
 
 const LOCAL_SOURCES = new Set(['file', 'local', 'workspace', 'path'])
+
+function isAbsoluteLocalRef(source: PackageSource): boolean {
+  if (!LOCAL_SOURCES.has(source.type)) return false
+  const stripped = source.ref.replace(/^[a-z]+:/i, '')
+  return stripped.startsWith('/') || /^[A-Za-z]:[\\/]/.test(stripped)
+}
 
 /** The last part of a folder or archive path, so the review never shows an absolute local path. */
 export function shortSource(source: PackageSource): string {
@@ -205,17 +227,52 @@ export function PluginInstallReview({
   const requests = capabilityRequests(preview.declaredCapabilities, t)
   const blocked = preview.blockers.length > 0
   const bundled = preview.bundledOrigin !== undefined
+  const origin = resolveTrustOrigin({
+    bundled,
+    provenance: preview.provenance,
+    source: preview.source,
+  })
+  const bannerWarnings: PackagePreview['warnings'][number][] = []
+  const seenWarningCodes = new Set<string>()
+  for (const warning of preview.warnings) {
+    if (warning.code === 'unverified-provenance' && preview.provenance.signatureVerified !== true) continue
+    if (seenWarningCodes.has(warning.code)) continue
+    seenWarningCodes.add(warning.code)
+    bannerWarnings.push(warning)
+  }
+  const omitWarningCodes = [
+    ...(preview.provenance.signatureVerified !== true ? ['unverified-provenance'] : []),
+    ...bannerWarnings.map((warning) => warning.code),
+  ]
+  const sourcesDiffer = !samePackageSource(preview.source, preview.provenance.source)
+  const recordedSource = sourcesDiffer
+    ? sourceLabel(
+        {
+          type: preview.provenance.source.type,
+          ref: isAbsoluteLocalRef(preview.provenance.source)
+            ? shortSource(preview.provenance.source)
+            : preview.provenance.source.ref,
+        },
+        adminText,
+      )
+    : undefined
+  const requestedTier =
+    bundled || (sourcesDiffer && origin === 'authored' && !isLocalSource(preview.source)) ? undefined : tier
   return (
     <InstallReview
       name={name}
       meta={[kind, preview.version, tier]}
-      lead={t(`preview.description.${describe}`)}
+      lead={mode === 'install' ? undefined : t(`preview.description.${describe}`)}
       before={
         <>
           {description && (
-            <section data-testid="install-review-data-use" aria-label={t('review.dataUse')}>
+            <section
+              className="install-review-data-use"
+              data-testid="install-review-data-use"
+              aria-label={t('review.dataUse')}
+            >
               <h3>{t('review.dataUse')}</h3>
-              <p>{description}</p>
+              <p className="install-review-data-use-card">{description}</p>
             </section>
           )}
           {current && <UpdateDiff preview={preview} fromVersion={current.version} current={current} />}
@@ -252,31 +309,33 @@ export function PluginInstallReview({
           )}
         </>
       }
-      getsNote={t('capability.community')}
+      getsNote={t(`capability.${origin}`)}
       verified={preview.provenance.signatureVerified}
       bundled={bundled}
-      source={[tier, shortSource(preview.source)].filter(Boolean).join(' · ')}
-      warnings={preview.warnings
-        .filter(
-          (warning) =>
-            warning.code !== 'unverified-provenance' || preview.provenance.signatureVerified === true,
-        )
-        .map((warning) => warningText(warning, t))}
+      source={[requestedTier, shortSource(preview.source)].filter(Boolean).join(' · ')}
+      recordedSource={recordedSource}
+      warnings={bannerWarnings.map((warning) => warningText(warning, t))}
       notices={
-        <>
-          {blocked && (
-            <Banner tone="error" data-testid="install-review-blocked">
-              {preview.blockers.map((blocker) => blockerText(blocker, adminText)).join(t('review.separator'))}
-              {onReviewDependents && preview.blockers.some((blocker) => blocker.code === 'dependency') && (
-                <Button data-testid="review-dependent-updates" disabled={busy} onClick={onReviewDependents}>
-                  {t('update.dependents.review')}
-                </Button>
-              )}
-            </Banner>
-          )}
-        </>
+        blocked ? (
+          <Banner tone="error" data-testid="install-review-blocked">
+            {preview.blockers.map((blocker) => blockerText(blocker, adminText)).join(t('review.separator'))}
+            {onReviewDependents && preview.blockers.some((blocker) => blocker.code === 'dependency') && (
+              <Button data-testid="review-dependent-updates" disabled={busy} onClick={onReviewDependents}>
+                {t('update.dependents.review')}
+              </Button>
+            )}
+          </Banner>
+        ) : undefined
       }
-      technical={<PreviewTechnicalFacts preview={preview} current={current} combined={combined} t={t} />}
+      technical={
+        <PreviewTechnicalFacts
+          preview={preview}
+          current={current}
+          combined={combined}
+          omitWarningCodes={omitWarningCodes}
+          t={t}
+        />
+      }
       error={error ? (error.message ? error.message : t('error.operation-failed')) : undefined}
       {...(error ? { onRetry: () => onConfirm(enableAfter) } : {})}
       actions={

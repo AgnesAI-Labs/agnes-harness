@@ -20,7 +20,6 @@ import {
   SettingsState,
   StateSwitch,
   StatusDot,
-  StatusMessage,
   setResource,
   Tag,
   usePushStack,
@@ -33,7 +32,12 @@ import { captureRequest, useRequestScope } from './async-request.js'
 import { AUTOMATION_NAMESPACE, automationCatalog } from './automation-locale.js'
 import { SETTINGS_NAMESPACE, settingsCatalog } from './locales.js'
 import { useSettingsOverlay } from './overlay.js'
-import { matchesSchedule, ScheduleFilters, type TaskStatus } from './schedule-filters.js'
+import {
+  type ScheduleAction,
+  ScheduleControlFeedback,
+  type ScheduleControlResult,
+} from './schedule-control-feedback.js'
+import { matchesSchedule, ScheduleFilters, type TaskStatus, type TaskTarget } from './schedule-filters.js'
 import {
   draftOf,
   emptyDraft,
@@ -75,9 +79,10 @@ export type SchedulesApi = ScheduleRecordsApi & {
   upsert(params: unknown): Promise<unknown>
   archive(params: { id: string }): Promise<unknown>
   /** Run now, pause or resume; absent on a daemon without `schedules.control`. */
-  control?(params: { id: string; action: 'run' | 'pause' | 'resume' }): Promise<unknown>
+  control?(params: { id: string; action: ScheduleAction }): Promise<unknown>
   /** The session the user came from: the default for a session target and for the workspace. */
   sessionKey(): string | undefined
+  selectedWorkspace?(): string | undefined
   /** `workspace.list` and `session.list` results, read once when the page opens. */
   workspaces?(): Promise<unknown>
   sessions?(): Promise<unknown>
@@ -85,7 +90,6 @@ export type SchedulesApi = ScheduleRecordsApi & {
   choices?(): Promise<ScheduleChoices>
 }
 
-type Filter = 'all' | 'new-session' | 'session'
 const NO_CHOICES: ScheduleChoices = { modes: [], presets: [], models: [] }
 
 /** The session a run happened in, opened in the workbench. */
@@ -197,7 +201,7 @@ export function SchedulesPage({
   actionsHost?: HTMLElement | null | undefined
 }) {
   const { t: ux } = useUiText(AUTOMATION_NAMESPACE, automationCatalog)
-  const [filter, setFilter] = useState<Filter>('all')
+  const [filter, setFilter] = useState<TaskTarget>('all')
   const [includeArchived, setIncludeArchived] = useState(false)
   const [view, setView] = useState('tasks')
   const [search, setSearch] = useState('')
@@ -209,13 +213,13 @@ export function SchedulesPage({
         ? { scope: 'all', includeArchived: true }
         : {
             scope: 'all',
-            includeArchived,
+            includeArchived: true,
             ...(search.trim() ? { search: search.trim() } : {}),
             ...(status !== 'all' ? { status } : {}),
             ...(workspaceFilter ? { workspace: workspaceFilter } : {}),
             ...(filter !== 'all' ? { targetKind: filter } : {}),
           },
-    [includeArchived, search, status, workspaceFilter, view, filter],
+    [search, status, workspaceFilter, view, filter],
   )
   // The list is a cached read: shown at once when the page opens again, refreshed behind.
   const listKey = api ? `schedules:${apiKey(api)}:${JSON.stringify(query)}` : undefined
@@ -231,7 +235,7 @@ export function SchedulesPage({
   const setNotice = (message: string | undefined) => {
     if (message) reportSuccess('schedules', message)
   }
-  const [runRequested, setRunRequested] = useState(false)
+  const [controlResult, setControlResult] = useState<ScheduleControlResult>()
   const [pending, setPending] = useState<string>()
   // Two busy states: the form/dialog write, and the row whose control request is running. A row
   // action must not grey out unrelated buttons (the header's new-task button in particular).
@@ -256,6 +260,7 @@ export function SchedulesPage({
     setSaving(false)
     setPendingRow(undefined)
     setError(undefined)
+    setControlResult(undefined)
     setFormError(undefined)
   }, [api, top])
   // Names for targets: workspace and session titles, and what a new session may be started with.
@@ -304,7 +309,7 @@ export function SchedulesPage({
   const sessionTitle = useMemo(() => new Map(sessions.map((item) => [item.id, item])), [sessions])
   const workspaceName = useMemo(() => new Map(workspaces.map((item) => [item.path, item.name])), [workspaces])
   const homeWorkspace = () => {
-    const from = sessionKey ? sessionTitle.get(sessionKey)?.cwd : undefined
+    const from = api?.selectedWorkspace?.() ?? (sessionKey ? sessionTitle.get(sessionKey)?.cwd : undefined)
     return (
       (from &&
       workspaces.some((item) => item.path === from && item.available && item.managedRole !== 'legacy')
@@ -316,12 +321,17 @@ export function SchedulesPage({
   }
   const visible = rows.filter(
     (row) =>
+      (row.status !== 'archived' || includeArchived || status === 'archived') &&
       (filter === 'all' || row.target.kind === filter) &&
       matchesSchedule(row, search, status, workspaceFilter, sessionTitle),
   )
   // A filtered-out list is not an empty schedule list: it offers a way back to all rows instead of
   // the button that creates one, and the missed-run note stays with a list that has rows.
-  const filtered = search !== '' || status !== 'all' || workspaceFilter !== ''
+  const nonArchivedCount = rows.filter((row) => row.status !== 'archived').length
+  const hasArchived = rows.length > nonArchivedCount
+  const filtered = search !== '' || status !== 'all' || workspaceFilter !== '' || filter !== 'all'
+  const toolsVisible = nonArchivedCount > 0 || filtered || includeArchived
+  const filtersVisible = nonArchivedCount >= 2 || filtered || includeArchived
   const save = async () => {
     if (!api || saving || pendingRow) return
     const request = captureRequest(lifetime)
@@ -355,25 +365,24 @@ export function SchedulesPage({
     // The list reloads on its own; the page stays usable meanwhile.
     void refresh()
   }
-  const control = async (row: ScheduleRow, action: 'run' | 'pause' | 'resume') => {
+  const control = async (row: ScheduleRow, action: ScheduleAction) => {
     if (!api?.control || saving || pendingRow) return
     const request = captureRequest(lifetime)
-    setError(undefined)
+    setControlResult(undefined)
     setPendingRow(row.id)
     try {
       const result = (await api.control({ id: row.id, action })) as { updated?: boolean; code?: string }
       if (!request.isCurrent()) return
       if (result.updated === false) {
-        setNotice(undefined)
-        setError({ code: result.code })
+        setControlResult({ id: row.id, action, error: { code: result.code } })
         return
       }
       if (action === 'run') {
         live.expectRun()
-        setRunRequested(true)
+        setControlResult({ id: row.id, action, requested: true })
       } else setNotice(ux(action === 'pause' ? 'noticePaused' : 'noticeResumed'))
     } catch (reason) {
-      if (request.isCurrent()) setError(reason)
+      if (request.isCurrent()) setControlResult({ id: row.id, action, error: reason })
       return
     } finally {
       if (request.isCurrent()) setPendingRow(undefined)
@@ -441,18 +450,18 @@ export function SchedulesPage({
     <section data-testid="schedules-page" className="automation-panel">
       {actionsHost === undefined ? (
         <>
-          <SettingsPageActions>{create}</SettingsPageActions>
+          {(list.data === undefined || toolsVisible) && <SettingsPageActions>{create}</SettingsPageActions>}
           <SettingsPageDescription>{ux('schedulesIntro')}</SettingsPageDescription>
         </>
       ) : (
-        actionsHost && createPortal(create, actionsHost)
+        actionsHost && (list.data === undefined || toolsVisible) && createPortal(create, actionsHost)
       )}
       {!api && (
         <SettingsState tone="error" data-testid="schedules-error">
           {t('schedulesUnavailable')}
         </SettingsState>
       )}
-      {api?.history && (
+      {api?.history && toolsVisible && (
         <Segmented
           label={ux('automationView')}
           value={view}
@@ -464,51 +473,34 @@ export function SchedulesPage({
         />
       )}
       {view === 'results' && api && <ScheduleRecords api={api} refreshKey={rows} />}
-      {view === 'tasks' && (
-        <>
-          <ScheduleFilters
-            search={search}
-            status={status}
-            workspace={workspaceFilter}
-            workspaces={workspaces}
-            onSearch={setSearch}
-            onStatus={setStatus}
-            onWorkspace={setWorkspaceFilter}
-            ux={ux}
-          />
-          <div className="automation-toolbar" data-testid="schedules-toolbar">
-            <Segmented<Filter>
-              label={ux('filterLabel')}
-              testId="schedules-scope"
-              value={filter}
-              onChange={setFilter}
-              options={[
-                { value: 'all', label: ux('filterAll'), testId: 'schedules-scope-all' },
-                { value: 'new-session', label: ux('filterNew'), testId: 'schedules-scope-new-session' },
-                { value: 'session', label: ux('filterSession'), testId: 'schedules-scope-session' },
-              ]}
+      {view === 'tasks' && filtersVisible && (
+        <ScheduleFilters
+          search={search}
+          status={status}
+          target={filter}
+          workspace={workspaceFilter}
+          workspaces={workspaces}
+          onSearch={setSearch}
+          onStatus={setStatus}
+          onTarget={setFilter}
+          onWorkspace={setWorkspaceFilter}
+          ux={ux}
+        >
+          <label
+            className="agnes-settings-checkbox automation-toolbar-switch"
+            htmlFor="schedules-include-archived"
+          >
+            <StateSwitch
+              id="schedules-include-archived"
+              testId="schedules-include-archived"
+              label={t('schedulesIncludeArchived')}
+              disabled={false}
+              checked={includeArchived}
+              onToggle={setIncludeArchived}
             />
-            <label
-              className="agnes-settings-checkbox automation-toolbar-switch"
-              htmlFor="schedules-include-archived"
-            >
-              <StateSwitch
-                id="schedules-include-archived"
-                testId="schedules-include-archived"
-                label={t('schedulesIncludeArchived')}
-                disabled={false}
-                checked={includeArchived}
-                onToggle={setIncludeArchived}
-              />
-              <span>{t('schedulesIncludeArchived')}</span>
-            </label>
-          </div>
-        </>
-      )}
-      {runRequested && (
-        <StatusMessage kind="pending" data-testid="schedules-run-requested">
-          {ux('runStarted')}
-        </StatusMessage>
+            <span>{t('schedulesIncludeArchived')}</span>
+          </label>
+        </ScheduleFilters>
       )}
       <ScheduleEditor
         pageId={formOpen && top ? top : schedulePageId(undefined)}
@@ -525,20 +517,6 @@ export function SchedulesPage({
         onCancel={nav.back}
         onSubmit={() => void save()}
       />
-      {error !== undefined && api && !pending && (
-        <StatusMessage
-          kind="error"
-          data-testid="schedules-error"
-          action={{
-            label: t('retry'),
-            onSelect: () => {
-              void refresh()
-            },
-          }}
-        >
-          {failureText(error, ux, t)}
-        </StatusMessage>
-      )}
       {api && view === 'tasks' && (
         <Loadable
           loading={loading}
@@ -557,18 +535,29 @@ export function SchedulesPage({
               data-testid="schedules-empty"
               icon={<Icon name="clock" size={48} />}
               title={filtered ? ux('noMatchingTasks') : t('schedulesEmpty')}
-              description={filtered ? ux('changeFilters') : t('schedulesHelp')}
+              description={filtered ? ux('changeFilters') : undefined}
               actions={
                 filtered ? undefined : (
-                  <Button
-                    appearance="primary"
-                    icon={<Icon name="plus" size={16} />}
-                    data-testid="schedules-empty-create"
-                    disabled={!api}
-                    onClick={openNew}
-                  >
-                    {ux('newSchedule')}
-                  </Button>
+                  <>
+                    <Button
+                      appearance="primary"
+                      icon={<Icon name="plus" size={16} />}
+                      data-testid="schedules-new"
+                      disabled={!api}
+                      onClick={openNew}
+                    >
+                      {ux('newSchedule')}
+                    </Button>
+                    {hasArchived && !includeArchived && (
+                      <Button
+                        appearance="ghost"
+                        data-testid="schedules-show-archived"
+                        onClick={() => setIncludeArchived(true)}
+                      >
+                        {ux('viewArchived')}
+                      </Button>
+                    )}
+                  </>
                 )
               }
             />
@@ -577,6 +566,7 @@ export function SchedulesPage({
             <SettingsList>
               {visible.map((row) => {
                 const live = row.status === 'active' || row.status === 'paused'
+                const result = controlResult?.id === row.id ? controlResult : undefined
                 const last = row.runs.at(-1)
                 const outstanding = row.runs.findLast((run) =>
                   ['running', 'waiting_approval', 'needs_attention'].includes(run.outcome),
@@ -585,6 +575,10 @@ export function SchedulesPage({
                 const resultSession = statusRun?.sessionKey ?? last?.sessionKey
                 const target = row.target
                 const link = target.kind === 'session' ? target.sessionKey : undefined
+                const displayTitle =
+                  row.status === 'paused'
+                    ? row.title.replace(/\s*[（(](?:已暂停|paused)[）)]\s*$/i, '').trim() || row.title
+                    : row.title
                 return (
                   <ListRow
                     key={row.id}
@@ -593,7 +587,7 @@ export function SchedulesPage({
                     data-status={row.status}
                     data-target={target.kind}
                     icon={<Icon name="clock" size={16} />}
-                    title={row.title}
+                    title={displayTitle}
                     {...(resultSession ? { onOpen: () => location.assign(sessionHref(resultSession)) } : {})}
                     description={
                       <>
@@ -624,7 +618,9 @@ export function SchedulesPage({
                           </span>
                         )
                       ) : (
-                        <MetaText data-testid="schedules-status">{ux(`status.${row.status}`)}</MetaText>
+                        <Tag tone="info" data-testid="schedules-status">
+                          {ux(`status.${row.status}`)}
+                        </Tag>
                       )
                     }
                     actions={
@@ -635,16 +631,29 @@ export function SchedulesPage({
                               {ux('viewResults')}
                             </a>
                           )}
-                          <Button size="small" data-testid="schedules-edit" onClick={() => openEdit(row)}>
-                            {ux('edit')}
-                          </Button>
                           <StateSwitch
                             testId="schedules-enabled"
                             label={ux('enabledLabel', { title: row.title })}
-                            disabled={pendingRow === row.id || !api?.control}
+                            busy={pendingRow === row.id}
+                            disabled={!api?.control}
                             checked={row.status === 'active'}
                             onToggle={(checked) => void control(row, checked ? 'resume' : 'pause')}
                           />
+                          {api?.control && (
+                            <Button
+                              size="small"
+                              appearance="ghost"
+                              data-testid="schedules-run-now"
+                              disabled={
+                                row.status !== 'active' ||
+                                pendingRow === row.id ||
+                                last?.outcome === 'running'
+                              }
+                              onClick={() => void control(row, 'run')}
+                            >
+                              {ux('runNow')}
+                            </Button>
+                          )}
                           <Menu
                             label={ux('more', { title: row.title })}
                             trigger={
@@ -657,17 +666,12 @@ export function SchedulesPage({
                               />
                             }
                             items={[
-                              ...(api?.control && row.status === 'active'
-                                ? [
-                                    {
-                                      id: 'run',
-                                      label: ux('runNow'),
-                                      testId: 'schedules-run-now',
-                                      disabled: pendingRow === row.id || last?.outcome === 'running',
-                                      onSelect: () => void control(row, 'run'),
-                                    },
-                                  ]
-                                : []),
+                              {
+                                id: 'edit',
+                                label: ux('edit'),
+                                testId: 'schedules-edit',
+                                onSelect: () => openEdit(row),
+                              },
                               {
                                 id: 'archive',
                                 label: ux('archive'),
@@ -685,6 +689,27 @@ export function SchedulesPage({
                       )
                     }
                   >
+                    {api?.control && live && (
+                      <ScheduleControlFeedback
+                        result={result}
+                        message={
+                          !result
+                            ? ''
+                            : 'requested' in result
+                              ? ux('runStarted')
+                              : result.action === 'run' && !codeOf(result.error)
+                                ? ux('runUnconfirmed')
+                                : failureText(result.error, ux, t)
+                        }
+                        actionLabel={result?.action === 'run' ? ux('checkRun') : t('retry')}
+                        busy={saving || !!pendingRow}
+                        onAction={() => {
+                          if (!result || !('error' in result)) return
+                          if (result.action === 'run') void refresh(true)
+                          else void control(row, result.action)
+                        }}
+                      />
+                    )}
                     {api?.history ? (
                       <ScheduleHistory api={api} id={row.id} refreshKey={rows} />
                     ) : (

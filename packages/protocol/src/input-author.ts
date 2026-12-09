@@ -1,6 +1,7 @@
 import type { Actor } from '../gen/ts/session-v1.js'
 
 const parentAgent = 'parent'
+const delegatedModelMessages = new WeakSet<object>()
 
 /** Set by child dispatch after authenticating the controlling parent. Preserve the subject and restrictions. */
 export function parentAgentInput(actor: Actor): Actor {
@@ -14,4 +15,21 @@ export function isParentAgentInput(attrs: unknown): boolean {
     'inputDelegation' in attrs &&
     attrs.inputDelegation === parentAgent
   )
+}
+
+/** Core-owned, in-process provenance. Request text and serialized copies cannot carry this mark. */
+export function markDelegatedModelMessage(message: object): void {
+  delegatedModelMessages.add(message)
+}
+
+export function isDelegatedModelMessage(message: object): boolean {
+  return delegatedModelMessages.has(message)
+}
+
+/** Carry provenance across an exact copy of a message list. */
+export function inheritDelegatedModelMessages(source: readonly object[], target: readonly object[]): void {
+  source.forEach((message, index) => {
+    const copy = target[index]
+    if (copy && delegatedModelMessages.has(message)) delegatedModelMessages.add(copy)
+  })
 }

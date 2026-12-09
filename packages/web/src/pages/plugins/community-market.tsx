@@ -2,15 +2,18 @@ import type { PackageCatalogPage, PackageCommunityVersionV3, PackageSource } fro
 import {
   Button,
   Drawer,
+  FactList,
   IconTile,
   MetaText,
   PLUGIN_PRESENTATION_NAMESPACE,
+  pluginIconName,
+  pluginIconTone,
   pluginPresentationCatalog,
   Select,
   Tag,
   useUiText,
 } from '@agnes/web-ui'
-import { useEffect, useState } from 'react'
+import { memo, useEffect, useState } from 'react'
 import type { PluginView } from './admin-view.js'
 
 type Snapshot = NonNullable<PackageCatalogPage['communityIndex']>
@@ -55,7 +58,7 @@ export function useCommunityDiscovery(view: PluginView) {
   return { snapshot: view.state.community, failed: view.state.communityReadFailed ?? false }
 }
 
-export function CommunityCard({
+export const CommunityCard = memo(function CommunityCard({
   row,
   t,
   onView,
@@ -66,10 +69,13 @@ export function CommunityCard({
 }) {
   const { locale } = useUiText(PLUGIN_PRESENTATION_NAMESPACE, pluginPresentationCatalog)
   const name = communityText(row.title, locale) || row.name || row.fullName
+  const firstVersion = row.versions?.[0]
+  const provides = firstVersion && 'compatibility' in firstVersion ? firstVersion.provides : undefined
+  const seedId = row.name || row.fullName
   return (
     <article className="plugins-page-card community-market-card" data-testid="community-card">
       <header>
-        <IconTile name="puzzle" />
+        <IconTile name={pluginIconName(seedId, provides)} tone={pluginIconTone({ id: seedId, provides })} />
         <div>
           <h3>
             <Button
@@ -91,6 +97,7 @@ export function CommunityCard({
         <MetaText>{row.versions?.[0]?.version || '—'}</MetaText>
         <Button
           size="small"
+          className="plugins-page-install-pill"
           data-testid="community-view"
           onClick={(event) => onView(row, event.currentTarget)}
         >
@@ -99,7 +106,7 @@ export function CommunityCard({
       </footer>
     </article>
   )
-}
+})
 
 /** Read-only marketplace detail is the deliberately scoped drawer exception. */
 export function CommunityDetails({
@@ -180,21 +187,87 @@ export function CommunityDetails({
       }
     >
       {row && (
-        <div data-testid="community-details">
+        <div className="agnes-settings-stack" data-testid="community-details">
           <MetaText>{t('source.community')}</MetaText>
-          <h3>{t('community.about')}</h3>
-          <p className="community-market-description">
-            {communityText(row.summary, locale) || row.description || t('community.noDescription')}
-          </p>
-          <dl className="community-market-facts">
-            <div>
-              <dt>{t('community.author')}</dt>
-              <dd>{row.author || row.fullName.split('/')[0]}</dd>
-            </div>
-          </dl>
+          <section className="plugin-review-section" aria-label={t('community.about')}>
+            <h3 className="plugin-review-heading">{t('community.about')}</h3>
+            <p className="community-market-description">
+              {communityText(row.summary, locale) || row.description || t('community.noDescription')}
+            </p>
+          </section>
+          <FactList
+            rows={[
+              {
+                key: 'author',
+                label: t('community.author'),
+                value: row.author || row.fullName.split('/')[0],
+              },
+              ...(selected && metadata
+                ? [
+                    {
+                      key: 'type',
+                      label: t('market.type'),
+                      value:
+                        metadata.provides?.map((kind) => view.t(`kind.${kind}`)).join(' · ') ??
+                        t('community.typeUnknown'),
+                    },
+                    {
+                      key: 'compatibility',
+                      label: t('community.compatibility'),
+                      value: (
+                        <span className="community-market-verdict">
+                          <Tag tone={compatibility?.kind === 'incompatible' ? 'bad' : 'info'}>
+                            {t(`community.compatibility.${compatibility?.kind ?? 'unknown'}`)}
+                          </Tag>
+                          {range && <code>{range}</code>}
+                        </span>
+                      ),
+                    },
+                    {
+                      key: 'commitTime',
+                      label: t('community.commitTime'),
+                      value: committedAt ? (
+                        <time dateTime={committedAt.toISOString()}>
+                          {new Intl.DateTimeFormat(locale, {
+                            dateStyle: 'medium',
+                            timeStyle: 'short',
+                          }).format(committedAt)}
+                        </time>
+                      ) : (
+                        t('community.notRecorded')
+                      ),
+                    },
+                  ]
+                : []),
+              ...(selected
+                ? [
+                    {
+                      key: 'repository',
+                      label: t('community.repository'),
+                      value: row.fullName,
+                      mono: true,
+                    },
+                    ...(commit
+                      ? [
+                          {
+                            key: 'commit',
+                            label: t('community.commit'),
+                            value: (
+                              <a href={`${url}/commit/${commit}`} target="_blank" rel="noopener noreferrer">
+                                <code>{commit}</code>
+                              </a>
+                            ),
+                            mono: true,
+                          },
+                        ]
+                      : []),
+                  ]
+                : []),
+            ]}
+          />
           {row.versions && (
-            <label htmlFor="community-version">
-              {t('community.version')}
+            <label className="community-market-version-picker" htmlFor="community-version">
+              <span>{t('community.version')}</span>
               <Select<string>
                 id="community-version"
                 data-testid="community-version-picker"
@@ -208,59 +281,6 @@ export function CommunityDetails({
                 }}
               />
             </label>
-          )}
-          {selected && (
-            <dl className="community-market-facts">
-              {metadata && (
-                <>
-                  <div>
-                    <dt>{t('market.type')}</dt>
-                    <dd>
-                      {metadata.provides?.map((kind) => view.t(`kind.${kind}`)).join(' · ') ??
-                        t('community.typeUnknown')}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt>{t('community.compatibility')}</dt>
-                    <dd className="community-market-verdict">
-                      <Tag tone={compatibility?.kind === 'incompatible' ? 'bad' : 'info'}>
-                        {t(`community.compatibility.${compatibility?.kind ?? 'unknown'}`)}
-                      </Tag>
-                      {range && <code>{range}</code>}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt>{t('community.commitTime')}</dt>
-                    <dd>
-                      {committedAt ? (
-                        <time dateTime={committedAt.toISOString()}>
-                          {new Intl.DateTimeFormat(locale, {
-                            dateStyle: 'medium',
-                            timeStyle: 'short',
-                          }).format(committedAt)}
-                        </time>
-                      ) : (
-                        t('community.notRecorded')
-                      )}
-                    </dd>
-                  </div>
-                </>
-              )}
-              <div>
-                <dt>{t('community.repository')}</dt>
-                <dd>{row.fullName}</dd>
-              </div>
-              {commit && (
-                <div>
-                  <dt>{t('community.commit')}</dt>
-                  <dd>
-                    <a href={`${url}/commit/${commit}`} target="_blank" rel="noopener noreferrer">
-                      <code>{commit}</code>
-                    </a>
-                  </dd>
-                </div>
-              )}
-            </dl>
           )}
           <div className="community-market-compatibility">
             {metadata ? (

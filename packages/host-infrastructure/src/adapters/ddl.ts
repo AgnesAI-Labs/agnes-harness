@@ -30,6 +30,20 @@ export const DDL = [
   `CREATE TABLE IF NOT EXISTS writer_claims (
      session_key TEXT PRIMARY KEY, run_id TEXT NOT NULL, until INTEGER NOT NULL, ttl_ms INTEGER NOT NULL,
      generation INTEGER NOT NULL DEFAULT 1)`,
+  `CREATE TABLE IF NOT EXISTS writer_claim_owners (
+     session_key TEXT PRIMARY KEY REFERENCES writer_claims(session_key) ON DELETE CASCADE,
+     run_id TEXT NOT NULL, scope TEXT NOT NULL, pid INTEGER NOT NULL)`,
+  // Older writers also upsert run_id, but cannot refresh this evidence, even for a reused run ID.
+  `CREATE TRIGGER IF NOT EXISTS invalidate_writer_owner AFTER UPDATE OF run_id ON writer_claims
+     BEGIN DELETE FROM writer_claim_owners WHERE session_key = OLD.session_key; END`,
+  // Survives idle release so a former holder cannot reacquire after a same-run handoff.
+  `CREATE TABLE IF NOT EXISTS writer_claim_tokens (
+     session_key TEXT PRIMARY KEY REFERENCES sessions(session_key) ON DELETE CASCADE,
+     run_id TEXT NOT NULL, instance TEXT NOT NULL, token TEXT NOT NULL)`,
+  `CREATE TRIGGER IF NOT EXISTS invalidate_writer_token AFTER UPDATE OF run_id ON writer_claims
+     BEGIN DELETE FROM writer_claim_tokens WHERE session_key = OLD.session_key; END`,
+  `CREATE TRIGGER IF NOT EXISTS invalidate_idle_writer_token AFTER INSERT ON writer_claims
+     BEGIN DELETE FROM writer_claim_tokens WHERE session_key = NEW.session_key; END`,
   // head_seq/head_digest are the append watermark; head_version = 1 with head_seq IS NULL means it was removed.
   `CREATE TABLE IF NOT EXISTS sessions (
      session_key TEXT PRIMARY KEY, format_version INTEGER NOT NULL DEFAULT 1, parent_key TEXT, boundary_seq INTEGER, created_at TEXT NOT NULL,

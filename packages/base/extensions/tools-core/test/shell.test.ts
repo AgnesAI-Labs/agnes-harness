@@ -67,10 +67,19 @@ describe('shell observation window with a live job registry', () => {
       const h = setup(windowMs)
       try {
         let returned = false
-        const pending = h.tool.execute({ command: 'serve', timeoutMs: 600_000 }, h.ctx).then((result) => {
-          returned = true
-          return result
-        })
+        const pending = h.tool
+          .execute(
+            {
+              command: 'serve',
+              ...(windowMs === undefined ? { timeoutToBackground: true } : {}),
+              timeoutMs: 600_000,
+            },
+            h.ctx,
+          )
+          .then((result) => {
+            returned = true
+            return result
+          })
         await vi.advanceTimersByTimeAsync(0)
         h.emit({ stream: 'stdout', text: 'server ready\n' })
         h.emit({ stream: 'stderr', text: 'startup warning\n' })
@@ -122,7 +131,11 @@ describe('shell observation window with a live job registry', () => {
       h.emit({ stream: 'stdout', text: '中😀' })
       h.emit({ stream: 'stderr', text: 'new error' })
       const delta = await output.execute({ jobId: id, cursor }, h.ctx)
-      expect(textOf(delta)).toBe('中😀\n[stderr]\nnew error\n[running for 0m10s; exit pending]')
+      const [streams, status] = textOf(delta).split('\n[job]\n')
+      expect(streams).toBe('中😀\n[stderr]\nnew error')
+      const [receipt, timing] = status!.split('\n')
+      expect(JSON.parse(receipt!)).toMatchObject({ jobId: id, workerAlive: true, terminalStatus: null })
+      expect(timing).toBe('[running for 0m10s; exit pending]')
       expect(
         (
           await output.execute(
@@ -184,7 +197,7 @@ describe('shell observation window with a live job registry', () => {
     const h = setup(10_000)
     try {
       const start = Date.now()
-      const pending = h.tool.execute({ command: 'fast' }, h.ctx)
+      const pending = h.tool.execute({ command: 'fast', persistent: false }, h.ctx)
       await vi.advanceTimersByTimeAsync(0)
       h.emit({ stream: 'stdout', text: 'done' })
       h.finish({ code: 0 })
@@ -230,7 +243,10 @@ describe('shell observation window with a live job registry', () => {
     try {
       let returned = false
       const pending = terminating.tool
-        .execute({ command: 'bounded', timeoutMs: 40_000, timeoutToBackground: false }, terminating.ctx)
+        .execute(
+          { command: 'bounded', timeoutMs: 40_000, timeoutToBackground: false, persistent: false },
+          terminating.ctx,
+        )
         .then((result) => {
           returned = true
           return result
@@ -238,10 +254,24 @@ describe('shell observation window with a live job registry', () => {
       await vi.advanceTimersByTimeAsync(10_000)
       expect(returned).toBe(false)
       await vi.advanceTimersByTimeAsync(30_000)
-      expect((await pending).details).toMatchObject({ code: 'SHELL_TIMEOUT' })
+      expect((await pending).details).toMatchObject({ code: 'SHELL_TIMEOUT', exitCode: 124 })
       expect(terminating.jobs.list(terminating.ctx)[0]?.status).toBe('killed')
     } finally {
       await terminating.jobs.dispose()
+    }
+    const defaultKill = setup()
+    try {
+      const pending = defaultKill.tool.execute(
+        { command: 'bounded', timeoutMs: 40_000, persistent: false },
+        defaultKill.ctx,
+      )
+      await vi.advanceTimersByTimeAsync(40_000)
+      const result = await pending
+      expect(result.isError).toBe(true)
+      expect(result.details).toMatchObject({ code: 'SHELL_TIMEOUT', exitCode: 124, timed_out: true })
+      expect(defaultKill.jobs.list(defaultKill.ctx)[0]?.status).toBe('killed')
+    } finally {
+      await defaultKill.jobs.dispose()
     }
   })
 })
@@ -268,6 +298,7 @@ describe('shell', () => {
   ])('returns a bounded recovery action for %s', async (message, code, next) => {
     const jobs = new ShellJobs()
     vi.spyOn(jobs, 'start').mockRejectedValue(new Error(message))
+    vi.spyOn(jobs, 'startPersistent').mockRejectedValue(new Error(message))
     const ctx = fakeToolContext()
     const result = await createShellTool(jobs).execute({ command: 'echo ready' }, ctx)
     expect(result.isError).toBe(true)
@@ -281,6 +312,7 @@ describe('shell', () => {
   it('says a started job ran when its result cannot be read, instead of that it could not start', async () => {
     const jobs = new ShellJobs()
     vi.spyOn(jobs, 'start').mockResolvedValue({ id: 'job-7' } as never)
+    vi.spyOn(jobs, 'startPersistent').mockResolvedValue({ id: 'job-7' } as never)
     vi.spyOn(jobs, 'wait').mockRejectedValue(new Error('backend lost'))
     const result = await createShellTool(jobs).execute({ command: 'echo ready' }, fakeToolContext())
     expect(result.isError).toBe(true)
@@ -313,6 +345,7 @@ describe('shell', () => {
       })
       const jobs = new ShellJobs()
       vi.spyOn(jobs, 'start').mockRejectedValue(denied)
+      vi.spyOn(jobs, 'startPersistent').mockRejectedValue(denied)
       ctx.sandbox.openProcess = async () => {
         throw denied
       }
@@ -357,6 +390,7 @@ describe('shell', () => {
       const jobs = new ShellJobs()
       const view = { id: 'job-tls', status: 'failed', stdout: '', stderr, code: 35 }
       vi.spyOn(jobs, 'start').mockResolvedValue({ ...view, status: 'running', code: null } as never)
+      vi.spyOn(jobs, 'startPersistent').mockResolvedValue({ ...view, status: 'running', code: null } as never)
       vi.spyOn(jobs, 'wait').mockResolvedValue(view as never)
       const result = await createShellTool(useJobs ? jobs : undefined).execute(
         { command: 'curl.exe https://example.com' },
@@ -405,7 +439,7 @@ describe('shell', () => {
     expect(ctx.calls.execOpts[0]).toEqual({
       cwd: ctx.cwd,
       timeoutMs: ctx.timeoutMs,
-      env: { PYTHONUNBUFFERED: '1', PYTHONUTF8: '1' },
+      env: { PYTHONUNBUFFERED: '1', PYTHONUTF8: '1', WORKSPACE: ctx.cwd, AGH_WORKSPACE: ctx.cwd },
     })
     expect(r.isError).toBeUndefined()
     expect(r.structured).toMatchObject({ exitCode: 0, timed_out: false })
@@ -430,8 +464,26 @@ describe('shell', () => {
     expect(r.isError).toBe(true)
     expect(textOf(r)).toContain('partial\n')
     expect(textOf(r)).toContain('current state')
-    expect(textOf(r)).toMatch(/\[exit -1\]$/)
-    expect(r.details).toMatchObject({ code: 'SHELL_EXIT', exitCode: -1 })
+    expect(textOf(r)).toMatch(/\[exit unknown\]$/)
+    expect(r.details).toMatchObject({ code: 'SHELL_EXIT', exitCode: null })
+  })
+
+  it('normalizes a negative POSIX signal number without mistaking a normal nonzero exit for a signal', async () => {
+    for (const [code, exitCode, signal] of [
+      [-15, 143, 'SIGTERM'],
+      [1, 1, null],
+    ] as const) {
+      const ctx = fakeToolContext({ exec: () => ({ code, stdout: 'out', stderr: 'err' }) })
+      const result = await shellTool.execute({ command: 'build' }, ctx)
+      expect(result).toMatchObject({
+        isError: true,
+        exitCode,
+        signal,
+        timedOut: false,
+        providerExecuted: true,
+        structured: { stdout: 'out', stderr: 'err', terminatedBySignal: signal !== null },
+      })
+    }
   })
 
   it('reports an exit code of zero with no output at all', async () => {
@@ -645,7 +697,7 @@ describe('shell timeout', () => {
     })
     const r = await shellTool.execute({ command: 'sleep 9' }, ctx)
     expect(r.isError).toBe(true)
-    expect(r.structured).toMatchObject({ timed_out: true, exit_code: result.code })
+    expect(r.structured).toMatchObject({ timedOut: true, timed_out: true, exitCode: 124, exit_code: 124 })
     expect(r.structured).toEqual(r.details)
     expect(textOf(r).startsWith(before)).toBe(true)
     expect(textOf(r).endsWith(marker(1000))).toBe(true)
@@ -698,7 +750,7 @@ describe('shell timeout', () => {
     const result = await shellTool.execute({ command: 'x' }, ctx)
     expect(textOf(result)).toContain('o\n')
     expect(textOf(result)).not.toContain('timed out')
-    expect(textOf(result)).toMatch(/\[exit -1\]$/)
+    expect(textOf(result)).toMatch(/\[exit unknown\]$/)
   })
 
   // An exec that never says (a third-party seam, an older host) still has the kernel's cut-off behind
@@ -787,6 +839,7 @@ describe('shell near the turn deadline', () => {
     const waits: number[] = []
     const view = { id: 'job-1', status, stdout: 'so far', stderr: '', code: status === 'exited' ? 0 : null }
     vi.spyOn(jobs, 'start').mockResolvedValue(view as never)
+    vi.spyOn(jobs, 'startPersistent').mockResolvedValue(view as never)
     vi.spyOn(jobs, 'wait').mockImplementation(async (_ctx, _id, ms) => {
       waits.push(ms)
       return view as never
@@ -801,7 +854,7 @@ describe('shell near the turn deadline', () => {
     vi.spyOn(Date, 'now').mockImplementation(() => NOW)
     const { tool, waits, kill } = jobsFor('running')
     const ctx = fakeToolContext({ timeoutMs: 598_000, defaultTimeoutMs: 120_000, turnTimeLimit: limit })
-    const r = await tool.execute({ command: 'make all' }, ctx)
+    const r = await tool.execute({ command: 'make all', timeoutToBackground: true }, ctx)
     expect(waits).toEqual([35_000])
     expect(kill).not.toHaveBeenCalled()
     expect(textOf(r)).toBe(
@@ -817,17 +870,20 @@ describe('shell near the turn deadline', () => {
       timeoutMs: 1_800_000,
       turnTimeLimit: { timeLimitMs: 840_000, deadlineAt: NOW + 125_000 },
     })
-    await tool.execute({ command: 'sqlite3 db < slow.sql', timeoutMs: 900_000 }, ctx)
+    await tool.execute(
+      { command: 'sqlite3 db < slow.sql', timeoutMs: 900_000, timeoutToBackground: true },
+      ctx,
+    )
     expect(waits).toEqual([41_500])
     // A wait that fits in half the usable time is left alone.
-    await tool.execute({ command: 'make', timeoutMs: 30_000 }, ctx)
+    await tool.execute({ command: 'make', timeoutMs: 30_000, timeoutToBackground: true }, ctx)
     expect(waits).toEqual([41_500, 30_000])
     // The five-minute bound is no exception: 500 s of a 30-minute turn left (margin 90 s) is 205 s.
     const later = fakeToolContext({
       timeoutMs: 1_800_000,
       turnTimeLimit: { timeLimitMs: 1_800_000, deadlineAt: NOW + 500_000 },
     })
-    await tool.execute({ command: 'make world', timeoutMs: 600_000 }, later)
+    await tool.execute({ command: 'make world', timeoutMs: 600_000, timeoutToBackground: true }, later)
     expect(waits).toEqual([41_500, 30_000, 205_000])
   })
 
@@ -843,7 +899,10 @@ describe('shell near the turn deadline', () => {
       vi.spyOn(Date, 'now').mockImplementation(() => NOW)
       const { tool, waits, kill } = jobsFor('running')
       const ctx = fakeToolContext({ timeoutMs: 1_800_000, ...(turnTimeLimit ? { turnTimeLimit } : {}) })
-      const r = await tool.execute({ command: 'apt-get install -y coq', timeoutMs: 600_000 }, ctx)
+      const r = await tool.execute(
+        { command: 'apt-get install -y coq', timeoutMs: 600_000, timeoutToBackground: true },
+        ctx,
+      )
       expect(waits).toEqual([300_000])
       expect(kill).not.toHaveBeenCalled()
       expect(r.details).toMatchObject({ jobId: 'job-1', status: 'running' })
@@ -868,11 +927,15 @@ describe('shell near the turn deadline', () => {
         }),
       })
     offer(['job_output'])
-    const one = textOf(await tool.execute({ command: 'make', timeoutMs: 600_000 }, ctx))
+    const one = textOf(
+      await tool.execute({ command: 'make', timeoutMs: 600_000, timeoutToBackground: true }, ctx),
+    )
     expect(one).toMatch(/; use job_output with jobId job-1$/)
     expect(one).not.toMatch(/job_list|job_kill/)
     offer(['tool_describe'])
-    const none = textOf(await tool.execute({ command: 'make', timeoutMs: 600_000 }, ctx))
+    const none = textOf(
+      await tool.execute({ command: 'make', timeoutMs: 600_000, timeoutToBackground: true }, ctx),
+    )
     expect(none).toMatch(/; to check on it, load job_output with tool_describe$/)
     expect(none).not.toMatch(/job_list|job_kill/)
   })
@@ -919,7 +982,7 @@ describe('shell near the turn deadline', () => {
       timeoutMs: 1_800_000,
       turnTimeLimit: { timeLimitMs: 1_800_000, deadlineAt: NOW + 360_000 },
     })
-    await tool.execute({ command: 'make world', timeoutMs: 600_000 }, later)
+    await tool.execute({ command: 'make world', timeoutMs: 600_000, timeoutToBackground: true }, later)
     await output?.execute({ jobId: 'job-1', waitMs: 300_000 }, later)
     expect(waits).toEqual([5_000, 60_000, 135_000, 135_000])
   })
@@ -939,17 +1002,16 @@ describe('shell ended by a signal', () => {
       ...(signal ? { signal } : {}),
     }
     vi.spyOn(jobs, 'start').mockResolvedValue({ ...view, status: 'running', code: null } as never)
+    vi.spyOn(jobs, 'startPersistent').mockResolvedValue({ ...view, status: 'running', code: null } as never)
     vi.spyOn(jobs, 'wait').mockResolvedValue(view as never)
     return createShellTool(jobs).execute({ command }, fakeToolContext())
   }
 
-  it('says the shell was ended by a signal the command probably sent itself', async () => {
+  it('reports the signal without attributing a process-name match to the supervising interpreter', async () => {
     const r = await ended('pkill -f "http.server 8080"; python3 -m http.server 8080 &', 'SIGTERM')
     expect(r.isError).toBe(true)
-    expect(textOf(r)).toContain(
-      "[the command's shell was ended by SIGTERM, which AGH did not send. pkill -f and killall match the command line of the shell running them, which contains the pattern, so this command probably ended its own shell. Match a narrower pattern (for example pkill -f '[s]erver.py') or use a PID.]",
-    )
-    expect(textOf(r)).toMatch(/\[exit -1\]$/)
+    expect(textOf(r)).toContain("[the command's shell was ended by SIGTERM, which AGH did not send.]")
+    expect(textOf(r)).toMatch(/\[exit 143\]$/)
   })
 
   it('names the signal without guessing a cause when the command sent none', async () => {
@@ -971,6 +1033,7 @@ describe('shell when apt has no package lists', () => {
     const jobs = new ShellJobs()
     const view = { id: 'job-1', status: code === 0 ? 'completed' : 'failed', stdout, stderr, code }
     vi.spyOn(jobs, 'start').mockResolvedValue({ ...view, status: 'running', code: null } as never)
+    vi.spyOn(jobs, 'startPersistent').mockResolvedValue({ ...view, status: 'running', code: null } as never)
     vi.spyOn(jobs, 'wait').mockResolvedValue(view as never)
     return createShellTool(jobs).execute({ command: 'apt-get install -y foo' }, fakeToolContext())
   }
@@ -1095,6 +1158,7 @@ describe('shell when a sandboxed command reports a permission error', () => {
     const jobs = new ShellJobs()
     const view = { id: 'job-1', status: code === 0 ? 'completed' : 'failed', stdout, stderr, code }
     vi.spyOn(jobs, 'start').mockResolvedValue({ ...view, status: 'running', code: null } as never)
+    vi.spyOn(jobs, 'startPersistent').mockResolvedValue({ ...view, status: 'running', code: null } as never)
     vi.spyOn(jobs, 'wait').mockResolvedValue(view as never)
     return createShellTool(jobs).execute({ command: 'touch ~/x' }, sandboxed(fakeToolContext(), level))
   }

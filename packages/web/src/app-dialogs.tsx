@@ -224,7 +224,12 @@ function McpDialogScaffold() {
         >
           {t('wizard.credentialHelp')}
         </a>
-        <Disclosure className="agnes-settings-details" id="mcp-advanced" summary={t('wizard.advanced')}>
+        <Disclosure
+          variant="card"
+          className="agnes-settings-details"
+          id="mcp-advanced"
+          summary={t('wizard.advanced')}
+        >
           <div className="agnes-settings-stack">
             <label className="form-field" htmlFor="mcp-name">
               <span>{t('index-shell.mcpNameLabel')}</span>

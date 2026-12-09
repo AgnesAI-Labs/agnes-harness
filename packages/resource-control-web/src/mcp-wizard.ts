@@ -18,7 +18,17 @@ export function mountMcpWizard(text: () => LocaleTranslator, sync: () => void) {
   const name = $('mcp-name', 'input')
   const identity = $('mcp-id', 'input')
   const credential = $('mcp-credential', 'select')
-  let picker = createSelectPicker(credential, { label: text()('wizard.credential'), includeEmpty: true })
+  let picker: ReturnType<typeof createSelectPicker> | undefined
+  const ensurePicker = () => {
+    if (!picker)
+      picker = createSelectPicker(credential, { label: text()('wizard.credential'), includeEmpty: true })
+    return picker
+  }
+  const syncAgentHref = () => {
+    const agent = document.getElementById('mcp-method-agent') as HTMLAnchorElement | null
+    if (agent) agent.href = '/?' + new URLSearchParams({ new: '1', prompt: text()('wizard.agentPrompt') })
+  }
+  syncAgentHref()
   let manualId = false
   let manualName = false
   const url = $('mcp-url', 'input')
@@ -63,7 +73,7 @@ export function mountMcpWizard(text: () => LocaleTranslator, sync: () => void) {
     $('mcp-credential-status', 'p').hidden = on
     $('mcp-token-env-row', 'label').hidden = remote || !credential.value
     $('mcp-token-env', 'input').required = !remote && !!credential.value
-    picker.sync()
+    picker?.sync()
     workspace.refresh()
   }
   let editingMode = false
@@ -91,7 +101,8 @@ export function mountMcpWizard(text: () => LocaleTranslator, sync: () => void) {
       if (!configuring) input.disabled = true
       else if (input !== identity) input.disabled = false
     }
-    picker.sync()
+    if (configuring) ensurePicker().sync()
+    else picker?.sync()
   }
   function updateCommand() {
     try {
@@ -148,7 +159,7 @@ export function mountMcpWizard(text: () => LocaleTranslator, sync: () => void) {
       }),
     )
     credential.value = selected ?? ''
-    picker.sync()
+    picker?.sync()
   }
   function applyCredential() {
     const local = transport.value === 'stdio'
@@ -278,12 +289,13 @@ export function mountMcpWizard(text: () => LocaleTranslator, sync: () => void) {
   })
   window.addEventListener(CREDENTIALS_CHANGED, () => void loadCredentials(), { signal: abort.signal })
   function localize() {
-    picker.destroy()
-    picker = createSelectPicker(credential, { label: text()('wizard.credential') })
+    if (picker) {
+      picker.destroy()
+      picker = createSelectPicker(credential, { label: text()('wizard.credential') })
+    }
     choices(credential.value || undefined)
     workspace.refresh()
-    const agent = document.getElementById('mcp-method-agent') as HTMLAnchorElement | null
-    if (agent) agent.href = '/?' + new URLSearchParams({ new: '1', prompt: text()('wizard.agentPrompt') })
+    syncAgentHref()
   }
   return {
     reset(editing = false) {
@@ -300,13 +312,14 @@ export function mountMcpWizard(text: () => LocaleTranslator, sync: () => void) {
       command.setCustomValidity('')
       choices()
       stage(editing, editing)
+      syncAgentHref()
       void loadCredentials()
       if (editing) filled()
       if (oauth && editing) {
         oauth.checked = $('mcp-secret-kind', 'select').value === 'oauth'
         if (oauthClient && oauth.checked) oauthClient.value = $('mcp-secret', 'textarea').value
       }
-      syncOAuth()
+      if (editing) syncOAuth()
       deriveName()
     },
     filled,
@@ -314,7 +327,8 @@ export function mountMcpWizard(text: () => LocaleTranslator, sync: () => void) {
     dispose() {
       abort.abort()
       disposeCreate()
-      picker.destroy()
+      picker?.destroy()
+      picker = undefined
     },
   }
 }

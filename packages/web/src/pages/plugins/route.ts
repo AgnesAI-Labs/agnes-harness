@@ -1,7 +1,7 @@
 import { PLUGIN_KINDS, type PluginKind } from '@agnes/web-admin/admin/plugins/control-panel'
 import { homeNavigation } from '@agnes/web-client'
 
-export const PLUGIN_TABS = ['plugins', 'channels', 'skills', 'mcp', 'review', 'market'] as const
+export const PLUGIN_TABS = ['plugins', 'market', 'skills', 'mcp', 'channels', 'review'] as const
 export type PluginTab = (typeof PLUGIN_TABS)[number]
 export type PluginSegment = 'market' | 'installed'
 export const DEFAULT_SEGMENT: Readonly<Partial<Record<PluginTab, PluginSegment>>> = {

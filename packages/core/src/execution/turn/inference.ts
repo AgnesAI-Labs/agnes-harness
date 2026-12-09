@@ -1049,6 +1049,7 @@ export async function runInference(s: SessionImpl): Promise<StepOutcome> {
       ...(headerEvent ? [headerEvent] : []),
       effect.intent,
     ]
+    const stepIndex = pre.findIndex((row) => row.type === 'step/start')
     const headerIndex = headerEvent ? pre.indexOf(headerEvent) : -1
     const intentIndex = pre.indexOf(effect.intent)
     const freshness = experienceCommitCheck(s, preparedOutput.stamp)
@@ -1066,6 +1067,12 @@ export async function runInference(s: SessionImpl): Promise<StepOutcome> {
       },
       {
         ...freshness,
+        batchParents: headerEvent
+          ? [
+              [headerIndex, stepIndex],
+              [intentIndex, stepIndex],
+            ]
+          : [[intentIndex, stepIndex]],
         commitCheck() {
           if (requestEvidenceRevision(s) !== revision)
             throw new CoreError('E_REQUEST_FROZEN', 'Model context changed')
@@ -1356,7 +1363,7 @@ export async function runInference(s: SessionImpl): Promise<StepOutcome> {
     // text blocks refuses the whole request over a block core invented.
     const stopReason = truncated ? 'max_tokens' : calls.length ? 'tool_use' : 'end_turn'
     const rawContent = [
-      ...(thinking
+      ...(thinking || done?.thinkingSignature
         ? [
             {
               type: 'thinking' as const,

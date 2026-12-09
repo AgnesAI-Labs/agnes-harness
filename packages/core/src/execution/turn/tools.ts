@@ -1,7 +1,7 @@
 import { hasChildControl, transitionChildState } from '@agnes/core-child-control/child/store'
 import { coveredByPrefixes, offerPrefix } from '@agnes/core-common/command-table/prefix'
 import { canonicalJson } from '@agnes/core-common/request/hash'
-import { type OpStateObj, type ToolCallState, withPhase } from '@agnes/core-common/step/op-state'
+import { type OpStateObj, withPhase } from '@agnes/core-common/step/op-state'
 import { CoreError, type EventInput, type Seq } from '@agnes/core-common/types'
 import { approvalRefusal } from '@agnes/core-effects/effects/approval-answer'
 import { type EffectHandle, type EffectOutcome, effectOutcome } from '@agnes/core-effects/effects/effect'
@@ -57,6 +57,7 @@ import { toolMemoryPort } from './memory-approval.js'
 import { callFailureNotes, executedNotes, refusalNotes } from './nested-note.js'
 import { type NestedPark, parkOutcome } from './nested-parks.js'
 import { approvalContinuation } from './parked.js'
+import { channelResult, policyDenial, toolChannel } from './policy-denial.js'
 import { decideToolPolicy } from './policy-review.js'
 import { honouredPrefixes, prefixActivation, prefixCommand } from './prefix-approval.js'
 import { touchesAghConfig } from './preflight-paths.js'
@@ -64,6 +65,7 @@ import { withRepeatReminder } from './repeat-reminder.js'
 import { terminalDecisionRefusal } from './terminal-decision-refusal.js'
 import { modelCapabilityUnavailable, toolAvailability } from './tool-availability.js'
 import { toolCallLimits } from './tool-call-limits.js'
+import { updateCall } from './tool-call-state.js'
 import {
   deliverToolDecision,
   requestToolDecision,
@@ -144,72 +146,6 @@ const timeoutActor = (a: Actor): Actor => ({
   deptPath: [],
   attrs: {},
 })
-
-/**
- * The status patch for one call, applied to whatever the lock holder finds rather than to a base
- * read before the queue. Two members of a concurrent batch both read the phase, so a patch built on
- * a base read outside the lock silently drops the sibling's write; and once a sibling has ended the
- * turn there is no phase left to patch, which a base read outside the lock dereferences as null.
- */
-type ToolCallPatch = {
-  status?: ToolCallState['status']
-  effectId?: string
-  dispatchAttempt?: ExecuteAttempt
-  dispatchPhase?: 'not_sent' | 'may_have_sent' | 'responded'
-  terminate?: boolean
-}
-
-function normalizedCallState(call: ToolCallState, patch: ToolCallPatch): ToolCallState {
-  const next = { ...call, ...patch } as Record<string, unknown>
-  const status = next.status as ToolCallState['status']
-  if (status === 'planned' || status === 'awaiting_approval' || status === 'approved') {
-    delete next.effectId
-    delete next.dispatchAttempt
-    delete next.dispatchPhase
-  } else if (status === 'effect_pending') {
-    if (typeof next.effectId !== 'string')
-      throw new CoreError('E_RELATION', 'effect_pending call lacks effect')
-    delete next.dispatchAttempt
-    delete next.dispatchPhase
-  } else if (status === 'dispatch_pending') {
-    if (typeof next.effectId !== 'string' || (next.dispatchAttempt !== 1 && next.dispatchAttempt !== 2))
-      throw new CoreError('E_RELATION', 'dispatch_pending call lacks effect or attempt')
-    if (next.dispatchPhase !== 'not_sent') delete next.dispatchPhase
-  } else if (status === 'dispatched') {
-    if (
-      typeof next.effectId !== 'string' ||
-      (next.dispatchAttempt !== 1 && next.dispatchAttempt !== 2) ||
-      next.dispatchPhase !== 'may_have_sent'
-    )
-      throw new CoreError('E_RELATION', 'dispatched call has an invalid transport binding')
-  } else if (status === 'responded') {
-    if (
-      typeof next.effectId !== 'string' ||
-      (next.dispatchAttempt !== 1 && next.dispatchAttempt !== 2) ||
-      next.dispatchPhase !== 'responded'
-    )
-      throw new CoreError('E_RELATION', 'responded call has an invalid transport binding')
-  } else if (status === 'completed' && next.dispatchAttempt !== undefined) {
-    if (
-      typeof next.effectId !== 'string' ||
-      (next.dispatchAttempt !== 1 && next.dispatchAttempt !== 2) ||
-      !['not_sent', 'may_have_sent', 'responded'].includes(String(next.dispatchPhase))
-    )
-      throw new CoreError('E_RELATION', 'completed dispatch call has an invalid transport binding')
-  }
-  return next as ToolCallState
-}
-
-function updateCall(op: OpStateObj | null, toolUseId: string, patch: ToolCallPatch): OpStateObj | null {
-  if (op?.phase.kind !== 'tools') return op
-  return withPhase(op, {
-    ...op.phase,
-    batch: {
-      ...op.phase.batch,
-      calls: op.phase.batch.calls.map((c) => (c.toolUseId === toolUseId ? normalizedCallState(c, patch) : c)),
-    },
-  })
-}
 
 function dispatchErrorResult(code: string, message: string): ToolResult {
   return { content: [{ type: 'text', text: message }], isError: true, details: { code } }
@@ -321,12 +257,20 @@ export async function refuse(
   toolUseId: string,
   code: string,
   message: string,
-  decisionId = 'n/a',
+  decision: string | { decisionId: string; policyId: string } = 'n/a',
   settled?: { handles: readonly DecisionHandle[]; source: DecisionSource },
   denialRows: EventInput[] = [],
 ): Promise<ToolResult> {
-  const result = dispatchErrorResult(code, message)
-  const callSeq = s.state.toolCalls.get(toolUseId)?.seq
+  const original = s.state.toolCalls.get(toolUseId)
+  const channel = original
+    ? toolChannel(original.name, s.turn?.snapshot.byName.get(original.name)?.meta)
+    : 'tool'
+  const result =
+    typeof decision === 'string'
+      ? dispatchErrorResult(code, message)
+      : policyDenial(code, decision.policyId, channel, message)
+  const decisionId = typeof decision === 'string' ? decision : decision.decisionId
+  const callSeq = original?.seq
   await s.transition(
     [
       s.ev(
@@ -334,6 +278,7 @@ export async function refuse(
         {
           toolUseId,
           content: result.content,
+          ...resultMetadata(result),
           isError: true,
           code,
           enforcement: s.d.runtime.enforcement(),
@@ -415,6 +360,9 @@ export async function approveAndExecute(
   }
   const invalid = (message: string) =>
     refuse(s, call.toolUseId, 'APPROVAL_STATE_INVALID', message, decisionId, settled())
+  const denied = async (code: string, message: string, policyId: string) => ({
+    result: await refuse(s, call.toolUseId, code, message, { decisionId, policyId }),
+  })
   const sessionActivations: string[] = []
   const prefixActivations: Array<{ key: string; scope: string }> = []
   const grantChecks: (() => Promise<void>)[] = []
@@ -431,12 +379,10 @@ export async function approveAndExecute(
     const stepId = originalCall ? `${originalCall.turn}/${originalCall.step}` : `${op.meta.turn}/${op.step}`
     const decision = await s.d.runtime.authorize(s.d.actor, 'execute', { kind: 'skill', id: call.name })
     decisionId = decision.decisionId
-    if (decision.effect === 'deny')
-      return { result: await refuse(s, call.toolUseId, 'AUTHZ_DENIED', decision.reason, decisionId) }
+    if (decision.effect === 'deny') return denied('AUTHZ_DENIED', decision.reason, 'authorization')
     // Code-shipped and ahead of every policy, permission mode, approval mode and grant: no request.
     const hardBlock = hardBlockedCall(call.name, call.args, meta.commandArg)
-    if (hardBlock)
-      return { result: await refuse(s, call.toolUseId, 'POLICY_HARD_BLOCKED', hardBlock.reason, decisionId) }
+    if (hardBlock) return denied('POLICY_HARD_BLOCKED', hardBlock.reason, hardBlock.id)
     if ((o.signal ?? s.ac.signal).aborted) {
       await s.transition([], (cur) => updateCall(cur, call.toolUseId, { status: 'approved' }))
       return { result: await refuse(s, call.toolUseId, 'CANCELLED', 'cancelled before dispatch', decisionId) }
@@ -452,6 +398,8 @@ export async function approveAndExecute(
         ),
       }
     const pathRefusal = await review.preflight()
+    if (pathRefusal?.code === 'E_FS_DENIED')
+      return denied(pathRefusal.code, pathRefusal.message, 'workspace-path')
     if (pathRefusal)
       return { result: await refuse(s, call.toolUseId, pathRefusal.code, pathRefusal.message, decisionId) }
     const approvalMode = s.d.approvalMode ?? 'manual'
@@ -495,8 +443,7 @@ export async function approveAndExecute(
       typeof permission.reason !== 'string'
     )
       throw new CoreError('E_ENVELOPE', 'invalid ToolPolicy decision')
-    if (permission.effect === 'deny')
-      return { result: await refuse(s, call.toolUseId, 'POLICY_DENIED', permission.reason, decisionId) }
+    if (permission.effect === 'deny') return denied('POLICY_DENIED', permission.reason, selectedPolicy.id)
     const denial = await review.decide(taint)
     if (denial)
       return {
@@ -505,7 +452,7 @@ export async function approveAndExecute(
           call.toolUseId,
           'HOOK_DENIED',
           denial.reason,
-          undefined,
+          { decisionId, policyId: denial.source ?? 'before_tool_call' },
           undefined,
           denial.rows,
         ),
@@ -1482,7 +1429,7 @@ export async function approveAndExecute(
       failed = true
       settledDispatchPhase = 'may_have_sent'
     } else {
-      result = observation.result
+      result = channelResult(observation.result, toolChannel(call.name, meta))
     }
     const terminalSignal = AbortSignal.any([parent, s.ac.signal])
     const verdict = await s.d.runtime.verify('tool', await toolVerifyInput(s, call, true), terminalSignal)

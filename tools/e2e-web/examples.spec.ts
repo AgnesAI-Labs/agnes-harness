@@ -16,6 +16,7 @@ for (const [locale, example, loop] of [
     // Teaching Loops are installed deliberately from their source; the marketplace advertises the
     // showcase applications only.
     await page.goto('/?page=plugins')
+    await page.getByTestId('plugin-add-more').click()
     await page.getByTestId('plugin-install-source').click()
     await page.locator('#source-type').selectOption('file')
     await page.locator('#source-ref').fill(`file:${resolve('examples/loops', example).split(sep).join('/')}`)

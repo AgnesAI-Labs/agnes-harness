@@ -49,7 +49,7 @@ it('keeps every exported frontend catalog paired across all frontend packages', 
           if (!entries || typeof entries !== 'object') continue
           for (const [key, text] of Object.entries(entries)) {
             if (typeof text !== 'string') continue
-            // Only this explanation, rendered inside Technical details, names the wire concepts.
+            // Only the new-session combinations introduction names the wire concepts.
             const technical =
               ['settingsCatalog', 'shellCatalog'].includes(name) && key === 'compositionDetailsHelp'
             expect(text, `${name}/${language}/${key}`).not.toMatch(

@@ -4,6 +4,13 @@ API additions require a minor version; removals or semantic changes require a ma
 
 ## Unreleased
 
+- A command provider that reports execution supplies `exitCode`, `signal`, `timedOut` and
+  `providerExecuted: true` together. Tools without an execution receipt omit all four keys.
+  Use `ToolResult & { ... }` when adding plugin-specific fields to the result union.
+- A local POSIX `openProcess` request can supply its full `oneShotScript` at launch. The
+  returned `stdinSealed: true` handle rejects further writes. Jobs check the acknowledgement
+  before using the streaming input path on older providers.
+
 - `ProcessExit` may carry `detachedOutput: true`. The Host's process port now stops capturing a
   non-PTY process's output about a second after the process exits when something outside the
   process tree it stopped (such as a daemon that moved to its own session) still holds the pipes,
@@ -837,6 +844,13 @@ Adds optional `ToolPolicyDecision.allowedBy`. The command-table floor sets it to
 
 
 ## Unreleased
+
+- A command provider that reports execution supplies `exitCode`, `signal`, `timedOut` and
+  `providerExecuted: true` together. Tools without an execution receipt omit all four keys.
+  Use `ToolResult & { ... }` when adding plugin-specific fields to the result union.
+- A local POSIX `openProcess` request can supply its full `oneShotScript` at launch. The
+  returned `stdinSealed: true` handle rejects further writes. Jobs check the acknowledgement
+  before using the streaming input path on older providers.
 
 ### Added (protocol, additive)
 

@@ -1,4 +1,5 @@
 import type { EventInput } from '@agnes/core-common/types'
+import { processReceipt } from '@agnes/core-effects/effects/tool-dispatch'
 import type { ToolResult } from '@agnes/extension-api'
 import type { DispatchPhase } from '@agnes/protocol'
 import type { SessionImpl } from '../../step/session.js'
@@ -27,6 +28,7 @@ export function toolResultRecords(
 export function resultMetadata(result: ToolResult) {
   const refs = result.content.flatMap((b) => (b.type === 'text' ? [] : [b.ref]))
   return {
+    ...processReceipt(result),
     ...(result.structured === undefined ? {} : { structured: result.structured }),
     ...(refs.length ? { artifactRefs: refs.slice(0, 64) } : {}),
     ...(refs.length > 64 ? { artifactRefsTruncated: true as const } : {}),

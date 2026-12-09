@@ -64,9 +64,10 @@ test('credentials create inline, replace in place, rename and protect referenced
   try {
     await preferences(page)
     await openMcp()
-    const createMcp = workbench.getByTestId('mcp-create')
+    const createMcp = workbench.getByTestId('mcp-actions')
     await expect(createMcp).toBeEnabled({ timeout: 30_000 })
     await createMcp.click()
+    await workbench.getByTestId('mcp-add-service-action').click()
     await workbench.locator('#mcp-method-remote').click()
     await expand(workbench.locator('#mcp-advanced'))
     await workbench.locator('#mcp-name').fill('Credential flow service')

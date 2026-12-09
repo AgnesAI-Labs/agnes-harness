@@ -254,6 +254,7 @@ const PAGE_ID = /^[a-z][a-z0-9.-]*$/
  */
 export function bindHomeRouting(): () => void {
   let restoring = false
+  let skillsWorkspace: string | undefined
   const readLocation = () => {
     const params = new URLSearchParams(location.search)
     if (!backendFrame() && params.has('remote')) return
@@ -271,12 +272,30 @@ export function bindHomeRouting(): () => void {
             : undefined
         const owner = params.get('pagePackage')
         const destination = !owner && Object.hasOwn(LEGACY_PAGES, page) ? (LEGACY_PAGES[page] ?? page) : page
+        const nextWorkspace = skillsWorkspaceId(params)
+        const sameWorkspace = skillsWorkspace === nextWorkspace
+        skillsWorkspace = nextWorkspace
         if (destination !== page) {
           const url = new URL(location.href)
           url.searchParams.set('page', destination)
           history.replaceState(history.state, '', preserveRouteParams(url))
         }
-        if (owner) homeNavigation.openRef(`${owner}#${destination}`, selection)
+        const ref = owner ? `${owner}#${destination}` : undefined
+        const current = homeNavigation.getSnapshot()
+        const currentSelection = current?.selection as Record<string, unknown> | undefined
+        const selectionKeys = selection ? Object.keys(selection) : []
+        const sameSelection = selection
+          ? Boolean(
+              currentSelection &&
+                Object.keys(currentSelection).length === selectionKeys.length &&
+                selectionKeys.every(
+                  (key) => currentSelection[key] === selection[key as keyof typeof selection],
+                ),
+            )
+          : currentSelection === undefined
+        // The settings address can traverse history without changing the page underneath it.
+        if (sameWorkspace && current?.id === destination && current.pageRef === ref && sameSelection) return
+        if (ref) homeNavigation.openRef(ref, selection)
         else homeNavigation.open(destination, selection)
       } else homeNavigation.close()
     } finally {
@@ -317,6 +336,7 @@ export function bindHomeRouting(): () => void {
     // A plain tab click neither creates a scoped link nor carries that scope to another page.
     if (!isDraftRoute(url.searchParams) && scopedSkills !== skillsWorkspaceId(url.searchParams))
       url.searchParams.delete('workspaceId')
+    skillsWorkspace = skillsWorkspaceId(url.searchParams)
     const address = preserveRouteParams(url)
     if (new URL(address, url.origin).href !== before) history.pushState(null, '', address)
   })
