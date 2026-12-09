@@ -215,6 +215,7 @@ describe('standard.yaml', () => {
         'find',
         'ls',
         'todo',
+        'update_plan',
         'web_fetch',
         'web_search',
         'ask_user_question',
