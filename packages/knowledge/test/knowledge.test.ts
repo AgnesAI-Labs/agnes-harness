@@ -1,6 +1,6 @@
 import { mkdtempSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { basename, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import type {
   ExtensionContext,
   HookReturnMap,
@@ -22,10 +22,13 @@ const encode = (text: string) => new TextEncoder().encode(text)
 const CREDENTIAL = 'api_key = abcdefgh12345678'
 
 let stateDir: string
+/** Unloads every plugin a test applied, so its open knowledge base files can be deleted on Windows. */
+const unloads: AbortController[] = []
 beforeEach(() => {
   stateDir = mkdtempSync(join(tmpdir(), 'agnes-knowledge-'))
 })
 afterEach(() => {
+  for (const controller of unloads.splice(0)) controller.abort()
   rmSync(stateDir, { recursive: true, force: true })
 })
 
@@ -69,6 +72,7 @@ function plugin(principal: string | null = 'alice', files: Files = new Map()) {
   const tools = new Map<string, ToolDef>()
   const hooks = new Map<string, ContextHook>()
   const controller = new AbortController()
+  unloads.push(controller)
   const self = {
     extId: 'ext:agnes.knowledge/main',
     signal: controller.signal,
@@ -369,7 +373,9 @@ it('assertNoSecret ignores absent values and refuses secret-like ones', () => {
 describe('runtime', () => {
   it('hashes the workspace root verbatim', () => {
     expect(knowledgeDbPath('/s', '/a/b')).not.toBe(knowledgeDbPath('/s', '/a/b/'))
-    expect(knowledgeDbPath('/s', '/a/b')).toMatch(/^\/s\/[0-9a-f]{64}\.db$/)
+    const path = knowledgeDbPath('/s', '/a/b')
+    expect(dirname(path)).toBe(join('/s'))
+    expect(basename(path)).toMatch(/^[0-9a-f]{64}\.db$/)
   })
 
   it('opens one store per workspace under stateDir and reads the principal per call', () => {
