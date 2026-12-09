@@ -119,6 +119,111 @@ function collectContext(parent: Parent) {
 }
 
 describe('child completion notice', () => {
+  it.each([false, true])(
+    'joins the child handoff before the unattended turn ends (already complete=%s)',
+    async (early) => {
+      const capsule = JSON.stringify({
+        build: 'passed',
+        revision: 'release',
+        test: 'green',
+        artifact: 'ready',
+      })
+      const steps = early ? [capsule, 'waiting', 'final answer'] : ['waiting', capsule, 'final answer']
+      const provider = Object.assign(fakeProvider(steps.map(textTurn)), { models: () => [catalogue()] })
+      const k = kernel(new MemoryStorage(), provider)
+      try {
+        const parent = await k.session('parent', sessionOpts)
+        await parent.enqueue('next-turn', {
+          actor: {
+            ...actor,
+            attrs: { ...actor.attrs, interaction: 'unattended', unattendedApproval: 'refuse' },
+          },
+          content: [{ type: 'text', text: 'gather evidence' }],
+        })
+        await parent.acceptInput()
+        const dispatchSeq = parent.lastSeq
+        const child = await parent.d.children.create({
+          parent: parent.key,
+          cwd: '/w',
+          input: 'find evidence',
+          resident: true,
+          parentEffectId: 'spawn-evidence',
+          dispatchSeq,
+        })
+        if (early) await child.run('find evidence')
+        const turn = parent.run({ until: 'turn-end', signal: new AbortController().signal })
+        if (!early) {
+          await vi.waitFor(async () =>
+            expect(await parent.scan({ type: 'assistant/message', limit: 1 })).toHaveLength(1),
+          )
+          expect(await parent.scan({ type: 'turn/end', limit: 1 })).toHaveLength(0)
+          await child.run('find evidence')
+        }
+        expect((await turn).reason).toBe('completed')
+        expect(await parent.scan({ type: 'turn/end', limit: 10 })).toHaveLength(1)
+        const messages = await parent.scan({ type: 'user/message', limit: 10 })
+        const handoffs = messages
+          .filter((row) => row.origin === 'system')
+          .map((row) => (row.data as { system?: SystemInput }).system)
+          .filter((system) => system?.source === 'agnes/child')
+        expect(handoffs).toHaveLength(1)
+        expect(handoffs[0]?.data).toEqual({
+          childKey: child.key,
+          dispatchSeq,
+          laneId: parent.lane,
+          toolUseId: 'spawn-evidence',
+          status: 'completed',
+          result: capsule,
+        })
+        expect(handoffs[0]?.summary).toBe(`Child ${child.key} (completed):\n${capsule}`)
+        expect(
+          (await parent.scan({ type: 'assistant/message', order: 'desc', limit: 1 }))[0]?.data,
+        ).toMatchObject({ content: [{ type: 'text', text: 'final answer' }] })
+        expect(notices(parent)).toEqual([])
+        expect(await parent.acceptInput()).toBe(false)
+      } finally {
+        await k.close()
+      }
+    },
+  )
+
+  it.each(['timeout', 'abort'])('ends a headless wait when its %s fires', async (mode) => {
+    const k = kernel()
+    try {
+      const parent = await k.session('parent', sessionOpts)
+      parent.preset = {
+        ...parent.preset,
+        tools: { ...parent.preset.tools, timeoutMs: mode === 'timeout' ? 30 : 10000 },
+      }
+      await parent.enqueue('next-turn', {
+        actor: { ...actor, attrs: { ...actor.attrs, interaction: 'unattended' } },
+        content: [{ type: 'text', text: 'join child' }],
+      })
+      await parent.acceptInput()
+      await parent.d.children.create({
+        parent: parent.key,
+        cwd: '/w',
+        input: 'pending',
+        parentEffectId: 'background',
+      })
+      const cancel = new AbortController()
+      const run = parent.run({ until: 'turn-end', signal: cancel.signal })
+      if (mode === 'abort') {
+        await vi.waitFor(async () =>
+          expect(await parent.scan({ type: 'assistant/message', limit: 1 })).toHaveLength(1),
+        )
+        cancel.abort()
+      }
+      expect((await run).reason).toBe(mode === 'abort' ? 'aborted' : 'blocked')
+      if (mode === 'timeout')
+        expect((await parent.scan({ type: 'turn/end', limit: 1 }))[0]?.data).toMatchObject({
+          error: { code: 'CHILD_WAIT_TIMEOUT' },
+        })
+    } finally {
+      await k.close()
+    }
+  })
+
   it('retains the result of a scoped background child without admitting an autonomous follow-up', async () => {
     const k = kernel()
     try {

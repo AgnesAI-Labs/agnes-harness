@@ -7,6 +7,7 @@ import type { Inbox } from '@agnes/core-ledger/reduce/shapes'
 import type { SystemInput } from '@agnes/protocol'
 import { bestEffort } from '../best-effort.js'
 import type { SessionImpl } from '../step/session.js'
+import { sessionUnattended } from '../step/turn-restore.js'
 import { reconcileChildCost, settlementAcknowledgements } from './child-cost-summary.js'
 import { childResultCollected, childResultSequence } from './collected-result.js'
 import { childDispatch } from './creation.js'
@@ -67,7 +68,9 @@ async function childOutcome(
  * loop-owned children report through their caller, so the effect id of their creation says no.
  */
 export function isBackgroundChild(parent: SessionImpl, record: ChildTaskRecord): boolean {
-  const effect = record.creationId.slice(`${parent.key}:${parent.lane}:`.length)
+  const prefix = `${parent.key}:${parent.lane}:`
+  if (record.parentKey !== parent.key || !record.creationId.startsWith(prefix)) return false
+  const effect = record.creationId.slice(prefix.length)
   return effect.length > 0 && !effect.startsWith('direct:') && !effect.startsWith('loop-child-')
 }
 
@@ -102,13 +105,55 @@ export async function childCompletionInput(
   record: ChildTaskRecord,
   outcome: ChildOutcome,
   options: ChildCompletionOptions = {},
-): Promise<{ system: SystemInput; commandId: string; resultSeq: number }> {
+): Promise<{ system: SystemInput; commandId: string; resultSeq: number; handoffOnly?: boolean }> {
   const { text, endReason, endSeq, end, stepsUsed } = await childOutcome(parent, record)
   const status =
     outcome === 'failed' && (endReason === 'budget' || endReason === 'max_steps')
       ? ('budget_stopped' as const)
       : outcome
   const error = status === 'failed' ? (options.end ?? end).error : undefined
+  // A terminal notice is keyed by the durable outcome alone: the child's last turn/end may still land
+  // after a cancel, so a ledger-derived sequence would differ between live delivery and recovery.
+  const resultSeq = await childResultSequence(parent, record)
+  const retiredId =
+    outcome === 'completed' && !options.continuable
+      ? await retiredCompletionIdentity(parent, record, resultSeq)
+      : undefined
+  const receipt = {
+    resultSeq,
+    commandId:
+      retiredId ?? childCompletionId(record.childKey, outcome, options.continuable ? endSeq : undefined),
+  }
+  const binding = await childDispatch(parent, record)
+  const result = text.trim()
+  const trigger = parent.op()?.meta.triggerSeq
+  if (
+    outcome === 'completed' &&
+    result &&
+    sessionUnattended(parent) &&
+    trigger !== undefined &&
+    record.admissionSeq !== undefined &&
+    record.admissionSeq >= trigger
+  ) {
+    const handoff = clip(result, MAX_RESULT_CHARS)
+    return {
+      ...receipt,
+      handoffOnly: true,
+      system: {
+        source: CHILD_COMPLETION_SOURCE,
+        type: CHILD_COMPLETED,
+        data: {
+          childKey: record.childKey,
+          ...binding,
+          status,
+          result: handoff,
+          ...(result.length > MAX_RESULT_CHARS ? { truncated: true } : {}),
+        },
+        summary: clip(`Child ${record.childKey} (${status}):\n${handoff}`, MAX_SUMMARY_CHARS),
+        presentation: { kind: 'child-completed', status, label: clip(record.childKey, MAX_LABEL_CHARS) },
+      },
+    }
+  }
   const role = await recordedChildRole(parent, record.childKey)
   const label = clip(
     role
@@ -118,7 +163,6 @@ export async function childCompletionInput(
   )
   const batch = await batchFacts(parent)
   const summaryLimit = MAX_SUMMARY_CHARS - batch.suffix.length
-  const result = text.trim()
   const shortfall =
     !result || outcome !== 'completed'
       ? {
@@ -153,7 +197,7 @@ export async function childCompletionInput(
     type: CHILD_COMPLETED,
     data: {
       ...batch.data,
-      ...(await childDispatch(parent, record)),
+      ...binding,
       childKey: record.childKey,
       ...(role ? { role } : {}),
       ...shortfall,
@@ -166,19 +210,7 @@ export async function childCompletionInput(
     summary,
     presentation: { kind: 'child-completed', status, label },
   }
-  // A terminal notice is keyed by the durable outcome alone: the child's last turn/end may still land
-  // after a cancel, so a ledger-derived sequence would differ between live delivery and recovery.
-  const resultSeq = await childResultSequence(parent, record)
-  const retiredId =
-    outcome === 'completed' && !options.continuable
-      ? await retiredCompletionIdentity(parent, record, resultSeq)
-      : undefined
-  return {
-    system,
-    resultSeq,
-    commandId:
-      retiredId ?? childCompletionId(record.childKey, outcome, options.continuable ? endSeq : undefined),
-  }
+  return { system, ...receipt }
 }
 
 /** True when `commandId` was already queued either standalone or inside a coalesced `child-batch-completed` item. */
