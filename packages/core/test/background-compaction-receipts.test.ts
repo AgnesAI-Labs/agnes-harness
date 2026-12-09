@@ -121,7 +121,9 @@ it.each([
       expect((await f.storage.peekReservation!(paid.tree.permitId))?.status).toBe(factor ? 'settled' : 'held')
       const costs = (await s.scan({ type: 'cost/ledger', limit: 10 })).map((r) => r.data as CostLedger)
       expect(costs.find((r) => r.purpose === 'side-call')?.credits).toBe(400)
-      expect(costs.filter((r) => r.adjustment)).toEqual([])
+      expect(costs.filter((r) => r.adjustment).map((r) => r.adjustment)).toMatchObject(
+        factor ? [{ delta: 0, usdMicrosDelta: 4_000_000, fillsBilling: true }] : [],
+      )
       const middle = (await f.storage.scopeForChild('middle'))!
       expect(middle.settledMicro - baseline).toBe(factor ? 400_000_000n : 0n)
       expect(middle.capMicro - middle.settledMicro - middle.heldMicro).toBeLessThanOrEqual(2_000_000n)
@@ -397,6 +399,24 @@ it.each(['before-open', 'after-open', 'at-query', 'before-abort'])(
       sideModel: { cost: { input: 1, output: 1, cacheRead: 4, cacheWrite: 9 } },
     })
     const baseline = (await f.storage.scopeForChild('middle'))!.settledMicro
+    const estimatedUsd = timing === 'after-open'
+    const ev = f.s.ev.bind(f.s)
+    vi.spyOn(f.s, 'ev').mockImplementation((type, data, extra) => {
+      const cost = data as CostLedger
+      if (type === 'cost/ledger' && cost.purpose === 'side-call' && !cost.adjustment)
+        return ev(
+          type,
+          {
+            ...cost,
+            tokens: { input: 1000, output: 0, cacheRead: 0, cacheWrite: 0 },
+            ...(estimatedUsd
+              ? { billing: { source: 'estimated', subscription: false, usdMicros: 1100 } }
+              : {}),
+          },
+          extra,
+        )
+      return ev(type, data, extra)
+    })
     const store = contextTransportQuota(f.dir).sideCallQuota
     const kept = barrier()
     const replayed = barrier()
@@ -452,6 +472,20 @@ it.each(['before-open', 'after-open', 'at-query', 'before-abort'])(
           },
         },
       ])
+      const costs = (await s.scan({ type: 'cost/ledger', limit: 50 }))
+        .map((r) => r.data as CostLedger)
+        .filter((c) => c.purpose === 'side-call')
+      const original = costs.find((c) => !c.adjustment)!
+      expect(original.billing?.usdMicros).toBe(estimatedUsd ? 1100 : undefined)
+      const adjusted = costs.find((c) => c.adjustment)!
+      expect(adjusted.adjustment).toMatchObject({
+        usdMicrosDelta: estimatedUsd ? 1400 : 2500,
+        tokensDelta: { input: -300, output: 100, cacheRead: 200, cacheWrite: 100 },
+        ...(!estimatedUsd ? { fillsBilling: true } : {}),
+      })
+      const head = s.lastSeq
+      await recoverSummaryReceipts(s, head)
+      expect(s.lastSeq).toBe(head)
       expect(store.pendingReceiptEffects(ownerId)).toEqual([])
     } finally {
       vi.useRealTimers()

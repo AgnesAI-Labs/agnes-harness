@@ -39,7 +39,6 @@ export function modelRuntime(initial: ModelSnapshot, onDisposeError: (error: unk
   }
   const provider: Provider = {
     models: () => current().provider.models(),
-    localBounds: (req) => current().provider.localBounds?.(req),
     describeRoute: (route, model) => current().provider.describeRoute?.(route, model),
     get audio() {
       return current().provider.audio
@@ -70,6 +69,13 @@ export function modelRuntime(initial: ModelSnapshot, onDisposeError: (error: unk
   // A pinned v1 provider can lack either capability. A wrapper function would advertise it.
   Object.defineProperties(provider, {
     physicalSendGate: { enumerable: true, get: () => current().provider.physicalSendGate },
+    localBounds: {
+      enumerable: true,
+      get() {
+        const pinned = current().provider
+        return pinned.localBounds?.bind(pinned)
+      },
+    },
     catalogPricing: {
       enumerable: true,
       get() {

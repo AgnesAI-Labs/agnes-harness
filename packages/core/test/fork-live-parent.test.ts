@@ -1,3 +1,4 @@
+import * as coreIds from '@agnes/core-common/ids'
 import { canonicalJson } from '@agnes/core-common/request/hash'
 import { presetDefaults } from '@agnes/core-common/step/preset'
 import type { Event, IdMinter, Seq } from '@agnes/core-common/types'
@@ -8,7 +9,7 @@ import { type OpenLogOptions, SessionLogImpl } from '@agnes/core-ledger/log/sess
 import type { StorageAdapter } from '@agnes/core-ledger/log/storage'
 import { encodeLedgerState } from '@agnes/core-ledger/testkit/encode-ledger-state'
 import type { ModelRecord } from '@agnes/protocol'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Kernel } from '../src/kernel.js'
 import { CompactionRunner } from '../src/step/compaction.js'
 import type { SessionImpl } from '../src/step/session.js'
@@ -119,12 +120,17 @@ type ParentState = 'cold' | 'reopened'
 type Path = 'fast' | 'cold'
 type Scenario = { parent: ParentState; kind: 'fork' | 'spawn'; beforeHead?: boolean; twice?: boolean }
 
+afterEach(() => vi.restoreAllMocks())
+
 /**
  * A parent with a compacted tool-heavy turn, a plain turn, and an accepted turn to delegate from;
  * optionally closed and reopened first. The child is made on the live parent,
  * by the live-parent path or (with the parent's fork point withheld) by a cold open.
  */
 async function delegate(sc: Scenario, path: Path) {
+  // Reservation rows include a fresh writer epoch for each open. Reproduce the same sequence
+  // of epochs in the two independent histories being compared byte for byte.
+  vi.spyOn(coreIds, 'defaultIds').mockReturnValue(fixedIds())
   const storage = new MemoryStorage({ clock: () => CLOCK })
   const scripts = [
     ...reads(20),

@@ -164,13 +164,15 @@ export function contextProvider(
             )
               denied()
             if (primary) primary()
-            caller?.()
             for (const verify of auth) verify?.()
             for (const verify of binding.checks) verify()
             options.signal.throwIfAborted()
           }
           check()
-          return check
+          return () => {
+            check()
+            caller?.()
+          }
         }
         return target.infer(structuredClone(wire), { ...options, beforePhysicalSend })
       }

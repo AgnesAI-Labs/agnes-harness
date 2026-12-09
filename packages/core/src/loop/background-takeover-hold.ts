@@ -25,6 +25,7 @@ type Saved = Owner & {
   incarnation: string
   admissionSeq?: number
   maxTokens?: number
+  quote?: NonNullable<TreeReservationHandle['quote']>
   handle?: TreeReservationHandle
   reservation?: Omit<Reserve, 'qMicro'> & { qMicro: string }
   claim?: Claim & { intentSeq?: number }
@@ -58,6 +59,7 @@ export async function prepareTakeoverHold(
   owner: Owner,
   request: Reserve,
   maxTokens?: number,
+  quote?: TreeReservationHandle['quote'],
 ) {
   const incarnation = s.d.log.contextIdentity?.incarnation
   if (!incarnation) throw new CoreError('E_BUDGET', 'takeover escrow requires its original session')
@@ -78,6 +80,7 @@ export async function prepareTakeoverHold(
       incarnation,
       admissionSeq: s.latestAdmissionSeq,
       ...(maxTokens === undefined ? {} : { maxTokens }),
+      ...(quote ? { quote } : {}),
       reservation: { ...request, qMicro: String(request.qMicro) },
     },
     () => {
@@ -176,6 +179,7 @@ export async function recoverTakeoverHold(
     }
   }
   const handle = Object.freeze({
+    ...(saved.quote ? { quote: saved.quote } : {}),
     ...(saved.maxTokens === undefined ? {} : { maxTokens: saved.maxTokens }),
     ...saved.handle,
     effectId: record.effectId,

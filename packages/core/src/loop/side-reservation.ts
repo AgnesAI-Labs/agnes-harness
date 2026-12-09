@@ -1,11 +1,43 @@
 import { hasDurableReservations } from '@agnes/core-child-control/child/store'
 import { CoreError, type Event } from '@agnes/core-common/types'
+import { scanPages } from '@agnes/core-ledger/log/scan-pages'
+import { excludedAttempts } from '../orchestrator/context-paid-attempt.js'
 import type { SessionImpl } from '../step/session.js'
 
-/** The old writer can no longer append an attempt. Look up precisely the debit it prepared. */
+// The local prefix starts after the fork cut. An inherited marker belongs to the parent's writer.
+export async function recoverModelReservations(s: SessionImpl) {
+  const range = { fromSeq: (s.d.log.parent?.boundarySeq ?? 0) + 1, toSeq: s.lastSeq, lane: s.lane }
+  const read = (type: string[]) => scanPages((q) => s.d.log.scan(q), { ...range, type })
+  const pending = new Map<string, Event>()
+  const trusted = (row: Event) => row.origin === 'system' && row.trust === 'trusted'
+  for await (const page of read(['x/core/model-reservation']))
+    for (const row of page) if (trusted(row)) pending.set((row.data as { effectId: string }).effectId, row)
+  if (!pending.size) return
+  for await (const page of read(['effect/intent', 'x/core/side-call-intent', 'x/core/compaction-attempt']))
+    for (const row of page) {
+      const d = row.data as { effectId?: string; binding?: { effectId: string } }
+      const id = d.binding?.effectId ?? d.effectId
+      if (id && trusted(row)) pending.delete(id)
+    }
+  for (const marker of pending.values()) await releaseOldHold(s, marker)
+}
+
 export async function releaseUnsentSideReservation(s: SessionImpl, row: Event, groups: Map<string, Event[]>) {
+  const { effectId } = row.data as { effectId: string }
+  const related = groups.get(effectId) ?? []
+  if (
+    !effectId.startsWith('side:') &&
+    !related.some((r) => r.type === 'x/core/compaction-intent' && r.seq < row.seq)
+  )
+    return
+  const excluded = excludedAttempts(related)
+  if (related.some((r) => r.type === 'x/core/compaction-attempt' && !excluded.has(r.seq))) return
+  await releaseOldHold(s, row)
+}
+
+async function releaseOldHold(s: SessionImpl, row: Event) {
   const d = row.data as {
-    incarnation: string
+    incarnation?: string
     writerEpoch: string
     rootTaskId: string
     effectId: string
@@ -14,11 +46,9 @@ export async function releaseUnsentSideReservation(s: SessionImpl, row: Event, g
     qMicro: string
   }
   if (
-    d.incarnation !== s.d.log.contextIdentity?.incarnation ||
+    !d.writerEpoch ||
     d.writerEpoch === s.contextWriter.writerEpoch ||
-    (!d.effectId.startsWith('side:') &&
-      !groups.get(d.effectId)?.some((r) => r.type === 'x/core/compaction-intent' && r.seq < row.seq)) ||
-    groups.get(d.effectId)?.some((r) => r.type === 'x/core/compaction-attempt')
+    d.incarnation !== s.d.log.contextIdentity?.incarnation
   )
     return
   const store = s.d.log.storage

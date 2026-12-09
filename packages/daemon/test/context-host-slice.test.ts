@@ -5,7 +5,8 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { fileURLToPath } from 'node:url'
 import { PARSER_VERSION } from '@agnes/ai'
-import { CompactionRunner, sanitize } from '@agnes/core'
+import { createComputerUseTool } from '@agnes/base/computer-use'
+import { CompactionRunner, sanitize, ToolRegistry } from '@agnes/core'
 import { fakeProvider, readTool, textTurn, toolTurn } from '@agnes/core/testkit'
 import { createAppServerAdmin } from '@agnes/daemon-admin/app-server'
 import { localPackageAdminAuthority } from '@agnes/daemon-admin/packages/index'
@@ -49,7 +50,7 @@ const partialText = 'partial object '.repeat(700),
 const text = sanitize(raw),
   sha = sha256Hex(text)
 
-function fixture(historyTools = false) {
+function fixture(historyTools = false, computerUse = false) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'agh-w3-slice-')))
   function openStores() {
     const storage = createSqliteStorage({ file: join(root, 'sessions.db') })
@@ -82,7 +83,7 @@ function fixture(historyTools = false) {
         route: 'gw',
         baseUrl: 'https://fixture.invalid',
         reasoning: false,
-        input: ['text'],
+        input: computerUse ? ['text', 'image'] : ['text'],
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
         contextWindow: 128000,
         maxTokens: 4096,
@@ -134,7 +135,13 @@ function fixture(historyTools = false) {
   const build = () =>
     createTestHost({
       dataDir: root,
-      profileInputs: { user: { name: 'local-dev', dataDir: root } },
+      profileInputs: {
+        user: {
+          name: 'local-dev',
+          dataDir: root,
+          ...(computerUse ? { computerUse: { enabled: true } } : {}),
+        },
+      },
       ...(historyTools
         ? {
             packageDirs: {
@@ -221,6 +228,87 @@ function fixture(historyTools = false) {
     },
   }
 }
+
+it.each([false, true])('dispatches a bundled capture on the v2 worker with revoked=%s', async (revoked) => {
+  const f = fixture(true, true)
+  try {
+    await f.boot()
+    expect(f.owners.bindNew(key, principal) && f.owners.activateNew(key, principal)).toBe(true)
+    const s = await f.open(key)
+    const ref = { sha256: sha256Hex('screenshot'), size: 10, mime: 'image/png' }
+    const driver = vi.fn(async () => ({
+      mode: 'vision',
+      width: 100,
+      height: 100,
+      target: {},
+      elements: [],
+      image: { ref, mime: ref.mime, width: 100, height: 100, digest: ref.sha256 },
+    }))
+    const tool = createComputerUseTool({
+      acquire: async (session) => ({
+        profileHash: 'fixture',
+        generation: 1,
+        runtimePolicy: {
+          mode: 'standard',
+          authorization: 'driver-standard',
+          sessionKey: session.key,
+          lane: session.lane,
+        },
+        modifierActions: [],
+        call: driver,
+      }),
+    })
+    // Preserve the mounted tool's attestation and disclosure policy while substituting the hardware.
+    const tools = s.currentTools()
+    const mounted = tools.resolve(tool.name)!
+    expect(mounted.executionDomain).toBe('host-computer-use')
+    const replacement = new ToolRegistry()
+    replacement.add(tool, {
+      ...mounted.source,
+      packageIdentity: mounted.packageIdentity!,
+      packageVersion: mounted.packageVersion!,
+      executionDomain: mounted.executionDomain,
+    })
+    const swap = tools.prepareOwnerReplacement(mounted.source.source, replacement)
+    swap.commit()
+    swap.finalize()
+    const send = s.d.dispatchContextTool!
+    expect(send).toBeTypeOf('function')
+    if (revoked)
+      s.d.dispatchContextTool = (input, authorize) =>
+        send(input, async () => {
+          const verify = await authorize()
+          return () => {
+            verify()
+            throw Error('workspace authority revoked')
+          }
+        })
+    f.selectTool('computer_use', { action: 'capture', mode: 'vision' })
+    await s.enqueue('next-turn', {
+      content: [{ type: 'text', text: 'Capture the screen.' }],
+      actor: s.d.actor,
+    })
+    const outcome = await s.run({ until: 'turn-end', signal: new AbortController().signal })
+    const receipts = await s.scan({ type: 'tool/result', limit: 10 })
+    expect(outcome.reason).toBe('completed')
+    const receipt = receipts.at(-1)!
+    expect(receipt.data).toMatchObject({ isError: revoked })
+    expect(driver).toHaveBeenCalledTimes(revoked ? 0 : 1)
+    if (!revoked) expect(receipt.data).toMatchObject({ artifactRefs: [ref] })
+    expect(await s.scan({ type: 'x/core/tool-dispatch', limit: 10 })).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          data: expect.objectContaining({ phase: revoked ? 'not_sent' : 'responded' }),
+        }),
+      ]),
+    )
+    const registered = await s.scan({ type: 'x/core/artifact.registered', limit: 10 })
+    if (revoked) expect(registered).toEqual([])
+    else expect(registered).toMatchObject([{ data: { artifact: ref, source: 'host-computer-use' } }])
+  } finally {
+    await f.close()
+  }
+})
 
 type Fixture = ReturnType<typeof fixture>
 

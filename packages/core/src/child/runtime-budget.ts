@@ -16,8 +16,9 @@ import { reservationQuote, summaryQuote } from './runtime-budget-quote.js'
 
 export type TreePermit = {
   permitId: string
+  effectId?: string
   requestHash: string
-  quote?: { pricing: CatalogPricing; microCredits: bigint; inputTokens: number }
+  quote?: { pricing: CatalogPricing; microCredits: string; inputTokens: number }
   maxTokens?: number
   rootTaskId?: string
   writerGeneration?: number
@@ -277,7 +278,7 @@ async function reserveTreeBudgetPermit(
     maxTokens !== undefined && recModel
       ? `${recModel.route}/${recModel.id}/${recModel.maxTokens}/${recModel.cost.input}/${recModel.cost.output}`
       : `${target.route}/${target.model}/unlisted`
-  const effectId = identity?.effectId ?? `preflight:${s.d.ids.effectId()}`
+  const effectId = identity?.effectId ?? s.d.ids.effectId()
   const boundRequestHash = identity?.requestHash ?? requestHash
   const writerGeneration = (await storage.writerGeneration?.(rootTaskId)) ?? 1
   const request = {
@@ -288,10 +289,11 @@ async function reserveTreeBudgetPermit(
     requestHash: boundRequestHash,
     writerGeneration,
   }
-  if (opts.backgroundSummary || opts.syncSummary)
+  const frozenQuote = pricing && { pricing, microCredits: request.qMicro.toString(), inputTokens }
+  if (!opts.takeover && hasDurableReservations(storage))
     await s.d.log.append([
       s.ev(
-        'x/core/side-reservation',
+        opts.backgroundSummary || opts.syncSummary ? 'x/core/side-reservation' : 'x/core/model-reservation',
         {
           rootTaskId,
           effectId,
@@ -299,7 +301,7 @@ async function reserveTreeBudgetPermit(
           writerGeneration,
           qMicro: request.qMicro.toString(),
           writerEpoch: s.contextWriter.writerEpoch,
-          incarnation: s.d.log.contextIdentity?.incarnation,
+          ...(s.d.log.contextIdentity ? { incarnation: s.d.log.contextIdentity.incarnation } : {}),
         },
         { ignorable: true },
       ),
@@ -307,7 +309,7 @@ async function reserveTreeBudgetPermit(
   const escrow = opts.takeover
   const reserved = escrow
     ? await s.locked(async () => {
-        await prepareTakeoverHold(s, escrow, request, recModel?.maxTokens)
+        await prepareTakeoverHold(s, escrow, request, maxTokens, frozenQuote)
         return storage.reserve(request)
       })
     : await storage.reserve(request)
@@ -315,8 +317,8 @@ async function reserveTreeBudgetPermit(
     if (endTurnOnBlocked) await s.endTurn('budget')
     return { reason: 'budget' }
   }
-  if (identity === undefined && reserved.status !== 'held') {
-    if (endTurnOnBlocked) await s.endTurn('budget')
+  if (endTurnOnBlocked && (reserved.existing || reserved.status !== 'held')) {
+    await s.endTurn('budget')
     return { reason: 'budget' }
   }
   if (reserved.existing && identity !== undefined) {
@@ -333,11 +335,12 @@ async function reserveTreeBudgetPermit(
     existing: reserved.existing,
     durableStatus: reserved.status,
     permit: {
+      effectId,
       permitId: reserved.permitId,
       requestHash: boundRequestHash,
       rootTaskId,
       writerGeneration,
-      ...(!identity && pricing ? { quote: { pricing, microCredits: request.qMicro, inputTokens } } : {}),
+      ...(frozenQuote ? { quote: frozenQuote } : {}),
       ...(maxTokens === undefined ? {} : { maxTokens }),
     },
   }
@@ -349,8 +352,10 @@ export async function reserveTreeBudget(
   target: TreeBudgetTarget,
   inputTokens = 0,
   owner: object = s.loopScope,
+  requestHash?: string,
 ): Promise<'ok' | { reason: TurnEndReason }> {
-  const reserved = await reserveTreeBudgetPermit(s, projectedCredits, target, undefined, true, inputTokens)
+  const identity = requestHash ? { effectId: s.d.ids.effectId(), requestHash } : undefined
+  const reserved = await reserveTreeBudgetPermit(s, projectedCredits, target, identity, true, inputTokens)
   if (reserved === 'unreserved') return 'ok'
   if ('reason' in reserved) return reserved
   lastTreePermit.set(owner, reserved.permit)

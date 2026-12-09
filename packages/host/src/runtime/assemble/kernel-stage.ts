@@ -301,7 +301,7 @@ export async function createKernel(
     loopEvents: {
       hasHandlers: (event) => pluginTree.root.loopEvents.hasHandlers?.(event) ?? true,
       on: (event, handler) => pluginTree.root.loopEvents.on(event, handler),
-      dispatch: (event, payload, context) => pluginTree.root.loopEvents.dispatch(event, payload, context),
+      dispatch: (...args) => pluginTree.root.loopEvents.dispatch(...args),
     },
     seams: input.seamSet.seams,
     provider: models.provider,

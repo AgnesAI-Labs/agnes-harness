@@ -1,0 +1,66 @@
+import { withTimeout } from '@agnes/core-effects/effects/wrap'
+import type { RequestHeader as RequestHeaderData, RequestBody as WireBody } from '@agnes/protocol'
+import { inputBound } from '../../request/model-limits.js'
+import { attemptProviderCount, type ProviderCountAttempt } from '../../step/calibrate.js'
+import type { SessionImpl } from '../../step/session.js'
+
+export async function measureImageInput(
+  s: SessionImpl,
+  wire: WireBody,
+  media: RequestHeaderData['media'],
+  images: number,
+  estimate: number,
+  counted?: ProviderCountAttempt,
+) {
+  let count = counted ?? (await attemptProviderCount(s, wire, estimate))
+  if (count.kind === 'counted' && count.count.tokens > 0) return { count, tokens: count.count.tokens }
+  // A zero count cannot describe a nonempty image request.
+  if (count.kind === 'counted') count = { kind: 'unavailable', reason: 'failed' }
+  const tokens = !s.ac.signal.aborted
+    ? (inputBound(s.d.provider, wire) ??
+      (await fallbackImageInputTokens(s, wire, media, images, estimate)) ??
+      undefined)
+    : undefined
+  return { count, tokens }
+}
+
+export function wireImageCount(wire: WireBody): number {
+  let count = 0
+  for (const message of wire.messages)
+    for (const block of message.content) if (block.type === 'image') count++
+  return count
+}
+
+export async function fallbackImageInputTokens(
+  s: SessionImpl,
+  wire: WireBody,
+  media: RequestHeaderData['media'],
+  imageCount: number,
+  estimate: number,
+): Promise<number | null> {
+  const fallback = s.d.imageInputTokenFallback
+  if (!fallback || (typeof s.d.provider.catalogPricing === 'function' && wire.contractId !== null))
+    return null
+  try {
+    const bound = await withTimeout(
+      Promise.resolve(fallback({ wire, ...(media ? { media } : {}), imageCount, signal: s.ac.signal })),
+      5000,
+      'imageInputTokenFallback',
+      s.ac.signal,
+    )
+    return bound &&
+      bound.imageCount === imageCount &&
+      Number.isSafeInteger(bound.imageCount) &&
+      Number.isSafeInteger(bound.tokens) &&
+      bound.tokens > 0
+      ? bound.tokens
+      : null
+  } catch (error) {
+    await s.diag('budget-recount', {
+      failed: true,
+      estimate,
+      message: `image token fallback failed: ${error instanceof Error ? error.message : String(error)}`,
+    })
+    return null
+  }
+}

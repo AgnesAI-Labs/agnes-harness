@@ -25,10 +25,10 @@ export function fitsPrimaryBounds(
   window: number,
 ) {
   if (
-    !record ||
     !Number.isSafeInteger(window) ||
-    !Number.isSafeInteger(record.contextWindow) ||
-    input + (wire.sampling?.maxTokens ?? record.maxTokens) > Math.min(window, record.contextWindow)
+    (record && !Number.isSafeInteger(record.contextWindow)) ||
+    input + (wire.sampling?.maxTokens ?? record?.maxTokens ?? Infinity) >
+      Math.min(window, record?.contextWindow ?? Infinity)
   )
     return false
   return fitsRequestBytes(provider, wire, record)

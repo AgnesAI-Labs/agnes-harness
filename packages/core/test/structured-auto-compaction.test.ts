@@ -805,6 +805,8 @@ it.each([
   'absent credits',
   'same writer',
   'after reserve',
+  'proof before cost',
+  'one unresolved attempt',
   'flat',
   'measured',
   'gateway',
@@ -852,6 +854,50 @@ it.each([
   provider.catalogPricing = offlinePricing(provider, 100)
   s.preset.treeBudgetCredits = 100
   s.preset.compaction.reserveTokens = 512
+  if (mode === 'proof before cost' || mode === 'one unresolved attempt') {
+    let notSent: (() => Promise<void>) | undefined
+    s.d.sideCallQuota = Object.assign(async (request: { notSent?: () => Promise<void> }) => {
+      notSent = request.notSent
+      return () => {}
+    }, quota)
+    const infer = provider.infer.bind(provider)
+    provider.infer = async function* (wire, opts) {
+      if (wire.kind !== 'summary') return yield* infer(wire, opts)
+      const attempt = {
+        attemptId: 'unsent',
+        route: wire.route,
+        model: wire.model,
+        sentHash: wire.derivedHash,
+        pricing: provider.catalogPricing!(wire.route, wire.model)!,
+      }
+      await opts.beforePhysicalSend!(attempt)
+      await notSent!()
+      if (mode === 'one unresolved attempt')
+        await opts.beforePhysicalSend!({ ...attempt, attemptId: 'unresolved' })
+      throw Error('writer lost before cost commit')
+    }
+    const commit = storage.commit.bind(storage)
+    vi.spyOn(storage, 'commit').mockImplementation((key, tx) => {
+      if (tx.events.some((e) => e.type === 'cost/ledger' && (e.data as CostLedger).purpose === 'compaction'))
+        throw Error('writer lost')
+      return commit(key, tx)
+    })
+    await s.requestCompaction({ actor, admissionId: 'proof' })
+    await s.runCompaction().catch(() => {})
+    const [marker] = await storage.scan(s.key, { type: 'x/core/side-reservation', limit: 1 })
+    const q = marker!.data as { rootTaskId: string; effectId: string; requestHash: string }
+    const hold = () => storage.lookupReservationByIdentity!(q.rootTaskId, q.effectId, q.requestHash)
+    expect(await hold()).toMatchObject({ status: 'held' })
+    expect(await storage.scan(s.key, { type: 'x/core/compaction-not-sent', limit: 10 })).toHaveLength(1)
+    expect(await storage.scan(s.key, { type: 'x/core/compaction-attempt', limit: 10 })).toHaveLength(
+      mode === 'one unresolved attempt' ? 2 : 1,
+    )
+    vi.mocked(storage.commit).mockRestore()
+    const session = await reopen()
+    await session.catchUpSummaryReceipts!(true)
+    expect(await hold()).toMatchObject({ status: mode === 'one unresolved attempt' ? 'held' : 'released' })
+    return
+  }
   if (mode === 'after reserve') {
     const reserve = storage.reserve.bind(storage)
     vi.spyOn(storage, 'reserve').mockImplementation(async (q) => {

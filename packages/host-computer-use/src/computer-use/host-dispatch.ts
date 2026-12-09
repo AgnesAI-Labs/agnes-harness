@@ -1,5 +1,7 @@
 import type { HostToolDispatchPort } from '@agnes/core'
 
+export { authorizedComputerUseDispatch } from './dispatch-authorization.js'
+
 /** Host-private final hop for the one built-in Computer Use tool. Core has already consumed the
  * durable execute permit and verified the Host execution-domain attestation before this runs. */
 export function createComputerUseHostDispatchPort(): HostToolDispatchPort {

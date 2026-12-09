@@ -15,7 +15,7 @@ import type {
 import { type ContentBlock, type InferenceEvent, type RequestBody, validateEvent } from '@agnes/protocol'
 import { guardRecapMessage } from '../child/recap-validator.js'
 import { releaseTreeReservation } from '../child/runtime-budget.js'
-import { ModelExecution } from '../execution/model-execution.js'
+import { ModelExecution, startInferenceEffect } from '../execution/model-execution.js'
 import { observePrefixAttempts, recordRequestComposition } from '../execution/request-composition.js'
 import {
   actionBinding,
@@ -216,7 +216,7 @@ export async function createLoopContext(s: SessionImpl, restoreCheckpoint = fals
     stamp?: ExperienceStamp,
   ): AsyncIterable<InferenceEvent> {
     await recordRequestComposition(s, output, request, requireOp().step, actionBinding(preparedOutput))
-    const effect = s.effects.start({ kind: 'inference', replay: 'never', slot: request.slot })
+    const effect = startInferenceEffect(s, request)
     const baseline = await turnMcpBaselineEvent(s, requestPendingMcpCatalog(output.request))
     const pre = [
       ...(baseline ? [baseline] : []),

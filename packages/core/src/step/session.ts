@@ -135,6 +135,7 @@ import { drivenOutcome, isAdmissionEnding, publicOutcome, shouldStopLoop } from 
 import { bindPrimaryResend } from '../loop/overflow-recovery.js'
 import { createLoopContext, disposeLoopContext } from '../loop/ports.js'
 import { settleSideCalls } from '../loop/side-call-receipts.js'
+import { recoverModelReservations } from '../loop/side-reservation.js'
 import { drainMaintenance } from '../maintenance/recovery.js'
 import type {
   AuxiliaryVisionAssemblyInput,
@@ -1159,6 +1160,7 @@ export class SessionImpl {
         throw new Error('Session loop does not match its persisted identity')
       if (!this.initialModelSettingsRestored)
         this.restoreInitialModelSettings(this.state.session.modelSettings)
+      await recoverModelReservations(this)
       scheduleReceiptReplay(this)
       await recoverResultImages(this)
       await this.restoreYolo()

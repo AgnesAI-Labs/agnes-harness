@@ -524,7 +524,7 @@ it('uses a local wire bound without a completed source, and refuses N=1 before f
   await measurePrimaryWire(first.s, projection, 10000, 100)
   bindStrictPrimaryWire(first.s, projection.wire)
   const bound = vi
-    .spyOn(first.s.d.provider, 'localBounds')
+    .spyOn(first.provider, 'localBounds')
     .mockReturnValue({ inputTokens: 2050, requestBytes: 2050 })
   await measurePrimaryWire(first.s, projection, 512, 128)
   expect(() => bindStrictPrimaryWire(first.s, projection.wire)).toThrow()

@@ -194,7 +194,7 @@ function recordedArtifactScope(input: {
               const checked = validateEvent(raw)
               if (!checked.ok || (checked.value.lane ?? 'main') !== target.laneId) throw unavailable()
               for (const ref of projectionRoots(checked.value as EventEnvelope)) {
-                const identity = `${ref.sha256}:${ref.mime}`
+                const identity = JSON.stringify([ref.sha256, ref.mime, !!ref.verificationOnly])
                 const previous = roots.get(identity)
                 if (previous?.size !== undefined && ref.size !== undefined && previous.size !== ref.size)
                   throw unavailable()
@@ -449,9 +449,10 @@ function createRootProjector(input: {
           if (cold && entry.size === undefined) continue
           throw unavailable()
         }
+        if (entry.verificationOnly) continue
         bindings.push(Object.freeze({ sessionId, laneId, ownerId, artifact: ref }))
       }
-      if (cold && bindings.length === 0) return
+      if (bindings.length === 0) return
       const confirmedOwner = owner(await ownership.resolve(sessionId, signal))
       if (confirmedOwner !== ownerId || signal.aborted || !current(sessionId, laneId, observedEpoch))
         throw unavailable()

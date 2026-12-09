@@ -8,7 +8,8 @@ import {
   type WorkspaceBindingEnvelope,
 } from '@agnes/daemon-foundation/storage/workspaces'
 import type { LoopSelection } from '@agnes/protocol'
-import { type EventEnvelope, rpcError, SESSION_ARTIFACT_ROOT_EVENT_TYPES } from '@agnes/protocol'
+import { type EventEnvelope, rpcError, validateEvent } from '@agnes/protocol'
+import { captureReplay, replayTypes } from './legacy-capture.js'
 import { type HistoryConsumer, historyIndex, readRange } from './open-history.js'
 import { RemoteSession } from './remote-session.js'
 import type { WorkerPool } from './worker-pool.js'
@@ -205,7 +206,7 @@ export class WorkerRegistry implements Registry<RemoteEntry> {
     private readonly artifactAuthority?: ArtifactAuthorityLifecycle,
     private readonly options: RegistryOptions = {},
   ) {
-    this.authorityTypes = new Set(artifactAuthority ? SESSION_ARTIFACT_ROOT_EVENT_TYPES : [])
+    this.authorityTypes = new Set(artifactAuthority ? replayTypes : [])
     this.history = historyIndex(options.history ?? [], [...this.authorityTypes])
   }
 
@@ -448,10 +449,13 @@ export class WorkerRegistry implements Registry<RemoteEntry> {
       this.artifactProjectedThrough.set(key, Math.max(this.artifactProjectedThrough.get(key) ?? 0, seq))
       this.resolveArtifactProjectionWaiters(key)
     }
+    const observe = captureReplay()
     if (this.history.types.length > 0)
       await readRange(scan, { fromSeq: 1, toSeq: head, types: this.history.types }, async (event) => {
         current()
         if (this.artifactAuthority && this.authorityTypes.has(event.type)) {
+          const checked = validateEvent(event)
+          if (checked.ok) observe(checked.value as EventEnvelope)
           await this.artifactAuthority.observe(key, event, entry.ac.signal)
           project(event.seq)
         }

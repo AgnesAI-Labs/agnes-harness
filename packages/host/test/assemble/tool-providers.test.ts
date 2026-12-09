@@ -325,6 +325,33 @@ it('registers the Base default and custom policies through plugin fibers and fai
   await root.fiber.dispose()
 })
 
+it('clamps the first Host loop listener replacement before delivering it to the second', async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'agnes-loop-result-'))
+  const { host } = await createTestHost({ dataDir, script: [], disableSessionTitle: true })
+  try {
+    const s = await host.createSession({ key: 'preview', cwd: dataDir })
+    const seen: number[] = []
+    s.loopEvents.on('after_tool_result', () => ({
+      result: { content: [{ type: 'text', text: '中'.repeat(50000) }] },
+    }))
+    s.loopEvents.on('after_tool_result', ({ result }) => {
+      const block = result.content[0]
+      seen.push(block?.type === 'text' ? Buffer.byteLength(block.text) : 0)
+      return {}
+    })
+    await s.loopEvents.dispatch(
+      'after_tool_result',
+      { result: { content: [{ type: 'text', text: 'ok' }] } } as never,
+      { session: { key: s.key, lane: s.lane, workspaceRoot: dataDir }, signal: s.ac.signal },
+      2048,
+    )
+    expect(seen).toEqual([2046])
+  } finally {
+    await host.close()
+    rmSync(dataDir, { recursive: true, force: true })
+  }
+})
+
 it('disposes loop event registrations with their owner', async () => {
   const root = new Context()
   installToolProviders(root)

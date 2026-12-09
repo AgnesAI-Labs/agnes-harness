@@ -94,6 +94,8 @@ export function installProfileRuntime(
       )
         throw rpcError('CAPABILITY_DENIED')
       channelKind.validate(provider)
+      const providers = this.ctx.get('providers')
+      if (!providers) throw rpcError('CAPABILITY_DENIED')
       deps.channelRemember?.(row.origin.packageId, row.owner)
       const registered = Object.freeze({
         id: provider.id,
@@ -105,7 +107,7 @@ export function installProfileRuntime(
         create: provider.create.bind(provider),
       })
       // Register through the same row-attributed provider port; no plugin can select another owner.
-      this.ctx.get('providers').register(channelKind, registered)
+      providers.register(channelKind, registered)
       const definition: ProfileManagedDefinition<import('@agnes/extension-api').ChannelRuntime> = {
         id: 'channel',
         configSchema: CHANNEL_CONFIG_SCHEMA,

@@ -36,7 +36,6 @@ import { conservativeSerializedTokens } from '@agnes/core-child-control/child/cr
 import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
 import { type OpStateObj, withPhase } from '@agnes/core-common/step/op-state'
 import { CoreError, type EventInput, type Seq } from '@agnes/core-common/types'
-import { withTimeout } from '@agnes/core-effects/effects/wrap'
 import { scanAll } from '@agnes/core-ledger/log/scan-pages'
 import { isNestedCall, type SurfaceNode } from '@agnes/core-ledger/project/surface'
 import type { BudgetState } from '@agnes/core-ledger/reduce/shapes'
@@ -94,7 +93,7 @@ import { runSlot } from '../../step/reentry.js'
 import type { OpContext, SessionImpl, StepOutcome, TurnMemory } from '../../step/session.js'
 import { restoreToolArgumentRecovery, toolArgumentsDisabled } from '../../step/tool-argument-recovery.js'
 import { isUnattended } from '../../step/turn-restore.js'
-import { ModelExecution } from '../model-execution.js'
+import { ModelExecution, startInferenceEffect } from '../model-execution.js'
 import {
   beforeStepGate,
   builtinBudgetPreflight,
@@ -103,6 +102,7 @@ import {
   contextWindowFor,
 } from './gate.js'
 import { appendHookData } from './hook-data-note.js'
+import { fallbackImageInputTokens, measureImageInput, wireImageCount } from './image-input-bound.js'
 import { settleInferenceFailure } from './inference-failure.js'
 import { planModelToolCalls } from './inference-tools.js'
 import { turnMcpBaselineEvent } from './mcp-catalog.js'
@@ -141,46 +141,6 @@ export function wireInputUpperBound(wire: WireBody): number | null {
     })
     return Number.isSafeInteger(tokens) ? tokens : null
   } catch {
-    return null
-  }
-}
-
-function wireImageCount(wire: WireBody): number {
-  let count = 0
-  for (const message of wire.messages)
-    for (const block of message.content) if (block.type === 'image') count++
-  return count
-}
-
-async function fallbackImageInputTokens(
-  s: SessionImpl,
-  wire: WireBody,
-  media: RequestHeaderData['media'],
-  imageCount: number,
-  estimate: number,
-): Promise<number | null> {
-  const fallback = s.d.imageInputTokenFallback
-  if (!fallback) return null
-  try {
-    const bound = await withTimeout(
-      Promise.resolve(fallback({ wire, ...(media ? { media } : {}), imageCount, signal: s.ac.signal })),
-      5000,
-      'imageInputTokenFallback',
-      s.ac.signal,
-    )
-    return bound &&
-      bound.imageCount === imageCount &&
-      Number.isSafeInteger(bound.imageCount) &&
-      Number.isSafeInteger(bound.tokens) &&
-      bound.tokens > 0
-      ? bound.tokens
-      : null
-  } catch (error) {
-    await s.diag('budget-recount', {
-      failed: true,
-      estimate,
-      message: `image token fallback failed: ${error instanceof Error ? error.message : String(error)}`,
-    })
     return null
   }
 }
@@ -725,42 +685,40 @@ export async function admitInferenceRequest(
   const imageCount = wireImageCount(wire)
   let imageInputTokens: number | undefined
   if (imageCount > 0) {
-    earlyCount ??= await attemptProviderCount(s, wire, estimate)
+    const measured = await measureImageInput(s, wire, out.header.media, imageCount, estimate, earlyCount)
+    earlyCount = measured.count
+    imageInputTokens = measured.tokens
     if (s.ac.signal.aborted) {
       await s.endTurn('aborted')
       return { phase: 'terminal', reason: 'aborted' }
-    }
-    if (earlyCount.kind === 'counted' && earlyCount.count.tokens > 0) {
-      imageInputTokens = earlyCount.count.tokens
-    } else {
-      // A zero provider count is schema-valid but cannot conservatively describe a non-empty
-      // image request. Do not expose it to the later calibration path as a usable recount.
-      if (earlyCount.kind === 'counted') earlyCount = { kind: 'unavailable', reason: 'failed' }
-      imageInputTokens =
-        inputBound(s.d.provider, wire) ??
-        (await fallbackImageInputTokens(s, wire, out.header.media, imageCount, estimate)) ??
-        undefined
-      if (s.ac.signal.aborted) {
-        await s.endTurn('aborted')
-        return { phase: 'terminal', reason: 'aborted' }
-      }
     }
     if (imageInputTokens === undefined) {
       await s.endTurn('budget')
       return { phase: 'terminal', reason: 'budget' }
     }
   }
-  if (treeApplies) {
-    if (strictBounds) earlyCount ??= await attemptProviderCount(s, wire, estimate)
+  const record = resolvedModelRecord(s.d.provider, target)
+  const unlistedWindow = !record && s.preset.model.contextWindow?.[slot]
+  if (treeApplies || unlistedWindow) {
+    if (strictBounds || unlistedWindow) earlyCount ??= await attemptProviderCount(s, wire, estimate)
     const quotedInput = () =>
       inputBound(s.d.provider, wire, earlyCount?.kind === 'counted' ? earlyCount.count.tokens : undefined)
-    const inputTokens = strictBounds
-      ? quotedInput()
+    let inputTokens = strictBounds
+      ? (quotedInput() ?? imageInputTokens)
       : (imageInputTokens ?? quotedInput() ?? wireInputUpperBound(wire))
-    const record = resolvedModelRecord(s.d.provider, target)
+    if (unlistedWindow && !wire.sampling?.maxTokens && inputTokens != null && inputTokens < unlistedWindow) {
+      wire = remint(unlistedWindow - inputTokens)
+      earlyCount = await attemptProviderCount(s, wire, estimate)
+      inputTokens =
+        quotedInput() ??
+        (imageCount
+          ? ((await fallbackImageInputTokens(s, wire, out.header.media, imageCount, estimate)) ?? undefined)
+          : wireInputUpperBound(wire))
+      if (imageCount) imageInputTokens = inputTokens ?? undefined
+    }
     if (
       inputTokens == null ||
-      ((strictBounds || record) &&
+      ((strictBounds || record || unlistedWindow) &&
         !fitsPrimaryBounds(
           s.d.provider,
           wire,
@@ -772,33 +730,54 @@ export async function admitInferenceRequest(
       await s.endTurn('budget')
       return { phase: 'terminal', reason: 'budget' }
     }
-    const projected = await s.d.runtime.billingProjected({
-      tokensEstimate: inputTokens,
-      model: target.model,
-    })
-    const tree = await reserveTreeBudget(s, projected.credits, target, inputTokens, owner)
-    if (tree !== 'ok') return { phase: 'terminal', reason: tree.reason }
-    const bound = treePermitOf(s, owner)
-    if (bound?.maxTokens !== undefined) {
-      const previousDerivedHash = wire.derivedHash
-      wire = await releaseTreeReservationOnError(s, owner, () => remint(bound.maxTokens!))
-      if (previousDerivedHash !== wire.derivedHash) {
-        earlyCount = await releaseTreeReservationOnError(s, owner, () =>
-          attemptProviderCount(s, wire, estimate),
-        )
-        const finalInput = quotedInput() ?? (strictBounds ? undefined : wireInputUpperBound(wire))
-        if (finalInput == null || finalInput > inputTokens || s.ac.signal.aborted) {
-          await releaseTreeReservation(s, owner)
-          const reason = s.ac.signal.aborted ? 'aborted' : 'budget'
-          await s.endTurn(reason)
-          return { phase: 'terminal', reason }
+    if (treeApplies) {
+      const projected = await s.d.runtime.billingProjected({
+        tokensEstimate: inputTokens,
+        model: target.model,
+      })
+      const tree = await reserveTreeBudget(s, projected.credits, target, inputTokens, owner, wire.derivedHash)
+      if (tree !== 'ok') return { phase: 'terminal', reason: tree.reason }
+      const bound = treePermitOf(s, owner)
+      if (bound?.maxTokens !== undefined) {
+        const previousDerivedHash = wire.derivedHash
+        wire = await releaseTreeReservationOnError(s, owner, () => remint(bound.maxTokens!))
+        if (previousDerivedHash !== wire.derivedHash) {
+          earlyCount = await releaseTreeReservationOnError(s, owner, () =>
+            attemptProviderCount(s, wire, estimate),
+          )
+          const finalInput =
+            quotedInput() ??
+            (imageCount
+              ? await releaseTreeReservationOnError(s, owner, () =>
+                  fallbackImageInputTokens(s, wire, out.header.media, imageCount, estimate),
+                )
+              : strictBounds
+                ? undefined
+                : wireInputUpperBound(wire))
+          if (
+            finalInput == null ||
+            finalInput > inputTokens ||
+            s.ac.signal.aborted ||
+            !fitsPrimaryBounds(
+              s.d.provider,
+              wire,
+              resolvedModelRecord(s.d.provider, target),
+              finalInput,
+              contextWindowFor(s, wire.route, wire.model, slot),
+            )
+          ) {
+            await releaseTreeReservation(s, owner)
+            const reason = s.ac.signal.aborted ? 'aborted' : 'budget'
+            await s.endTurn(reason)
+            return { phase: 'terminal', reason }
+          }
+          if (imageCount) imageInputTokens = finalInput
         }
-        if (imageCount) imageInputTokens = finalInput
-      }
-      if (wire.sampling?.maxTokens !== out.request.maxTokens) {
-        await releaseTreeReservation(s, owner)
-        await s.endTurn('budget')
-        return { phase: 'terminal', reason: 'budget' }
+        if (wire.sampling?.maxTokens !== out.request.maxTokens) {
+          await releaseTreeReservation(s, owner)
+          await s.endTurn('budget')
+          return { phase: 'terminal', reason: 'budget' }
+        }
       }
     }
   }
@@ -927,7 +906,7 @@ export async function runInference(s: SessionImpl): Promise<StepOutcome> {
     s,
     wire,
     async () => {
-      const effect = s.effects.start({ kind: 'inference', replay: 'never', slot })
+      const effect = startInferenceEffect(s, wire)
       const header: RequestHeaderData = out.header
       const writesHeader = !!assemblyObservation(out) || !t.lastHeader || !headerEquals(t.lastHeader, header)
       const headerEvent = writesHeader ? s.ev('request/header', header) : undefined

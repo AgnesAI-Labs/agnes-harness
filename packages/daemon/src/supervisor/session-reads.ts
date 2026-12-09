@@ -4,13 +4,13 @@ import {
   type EventEnvelope,
   type RequestHeader,
   rpcError,
-  SESSION_ARTIFACT_ROOT_EVENT_TYPES,
   type SessionRuntimeParams,
   type SessionViewParams,
   validateEvent,
 } from '@agnes/protocol'
 import type { TrustedArtifactHistory } from './artifact-authority-projection.js'
 import { type ProjectionRoot, projectionRoots } from './artifact-projection-roots.js'
+import { captureReplay, replayTypes } from './legacy-capture.js'
 import type { WorkerPool } from './worker-pool.js'
 
 /** A recorded session's view read from the daemon's own ledger connection. */
@@ -76,7 +76,8 @@ function compactArtifactHistoryEnvelopes(
 ): EventEnvelope[] {
   const envelopes: EventEnvelope[] = []
   for (const entry of roots) {
-    if (entry.ref.size !== undefined) {
+    if (entry.ref.verificationOnly && entry.header) envelopes.push(entry.header)
+    else if (entry.ref.size !== undefined) {
       envelopes.push({
         seq: entry.seq,
         ts: entry.ts,
@@ -111,6 +112,7 @@ export function artifactHistoryReader(
   return Object.freeze({
     async read(sessionId, laneId, signal) {
       const scan = read(sessionId)
+      const observe = captureReplay()
       const seenRoots = new Map<string, RetainedArtifactRoot>()
       let fromSeq = 1,
         scanned = 0,
@@ -129,7 +131,7 @@ export function artifactHistoryReader(
           fromSeq,
           toSeq: head,
           lane: laneId,
-          type: [...SESSION_ARTIFACT_ROOT_EVENT_TYPES],
+          type: replayTypes,
           order: 'asc',
           limit: 100,
         })
@@ -146,14 +148,16 @@ export function artifactHistoryReader(
             throw new Error('artifact history unavailable')
           const checked = validateEvent(row)
           if (!checked.ok) throw new Error('artifact history unavailable')
+          observe(checked.value as EventEnvelope)
           const roots = projectionRoots(checked.value as EventEnvelope)
           if (!roots?.length) continue
           for (const ref of roots) {
-            const identity = `${ref.sha256}:${ref.mime}`
+            const identity = JSON.stringify([ref.sha256, ref.mime, !!ref.verificationOnly])
             const prev = seenRoots.get(identity)
             if (!prev) {
               seenRoots.set(identity, {
                 ref,
+                ...(ref.verificationOnly ? { header: checked.value as EventEnvelope } : {}),
                 ...(ref.size === undefined && row.type === 'request/header'
                   ? { header: mediaHeader(row, ref) }
                   : {}),
@@ -164,7 +168,10 @@ export function artifactHistoryReader(
               })
             } else if (prev.ref.size !== undefined && ref.size !== undefined && prev.ref.size !== ref.size) {
               throw new Error('artifact history unavailable')
-            } else if (ref.size !== undefined && (prev.ref.size === undefined || ref.localCapture)) {
+            } else if (
+              ref.size !== undefined &&
+              (prev.ref.size === undefined || (ref.localCapture && !ref.verificationOnly))
+            ) {
               seenRoots.set(identity, { ref, seq: row.seq, ts: row.ts, id: row.id, actor: row.actor })
             }
             if (seenRoots.size > MAX_RETAINED_ARTIFACT_ROOTS) throw new Error('artifact history unavailable')

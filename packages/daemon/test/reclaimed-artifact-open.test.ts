@@ -2,6 +2,8 @@ import { createHash } from 'node:crypto'
 import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { captureToolResult } from '@agnes/base/computer-use'
+import { toLedgerContent } from '@agnes/core-effects/effects/tool-result'
 import {
   createArtifactReadAuthorityPort,
   PersistentArtifactReadAuthorityIndex,
@@ -13,6 +15,7 @@ import { sqliteTables } from '../../daemon-foundation/test/sqlite-tables.js'
 import { workspaceBinding } from '../../daemon-foundation/test/workspace-authority.js'
 import { composeProductionProjectedArtifactRead } from '../src/supervisor/artifact-read.js'
 import { WorkerRegistry } from '../src/supervisor/registry.js'
+import { artifactHistoryReader } from '../src/supervisor/session-reads.js'
 import type { WorkerPool } from '../src/supervisor/worker-pool.js'
 
 const roots: string[] = []
@@ -114,6 +117,7 @@ async function openOnWorker(
   key: string,
   scan: (params: Record<string, unknown>) => Promise<unknown> = async () =>
     deliveredScreenshot(store.sha256, store.size, 1),
+  head = 3,
 ) {
   const link = {
     alive: true,
@@ -124,7 +128,7 @@ async function openOnWorker(
       writerRunId: `run-${key}`,
       generation: 1,
       profileHash: 'sha256-profile',
-      lastSeq: 3,
+      lastSeq: head,
     }),
     onExit: vi.fn(),
     closeSession: vi.fn(async () => undefined),
@@ -268,6 +272,114 @@ describe.skipIf(process.platform === 'win32')('reopening a session whose screens
                   ? 'artifact_unavailable'
                   : 'invalid_request',
           })
+        }
+      } finally {
+        await store.tables.close()
+      }
+    },
+  )
+
+  it.each([false, true])(
+    'verifies a settled baseline capture on worker and compacted replay (tombstone %s)',
+    async (tombstone) => {
+      const store = await reclaimedStore({ tombstone })
+      const ref = { sha256: store.sha256, size: store.size, mime: 'image/png' }
+      const result = screenshotRow(ref.sha256)
+      const unused = async () => {
+        throw Error('unexpected artifact access')
+      }
+      const capture = await captureToolResult(
+        {
+          mode: 'vision',
+          width: 100,
+          height: 100,
+          target: {},
+          elements: [],
+          image: { ref, mime: 'image/png', width: 100, height: 100, digest: ref.sha256 },
+        },
+        { artifacts: { put: unused, get: unused, submitJob: unused, poll: unused, cancel: unused } },
+      )
+      const tool = { toolUseId: 'call-1', name: 'computer_use' }
+      const envelope = (seq: number, type: string, data: unknown, extra = {}) =>
+        ({
+          ...result,
+          seq,
+          id: '01J6ZM2Q3R4S5T6V7W8X9Y0Z0' + seq,
+          type,
+          origin: 'system',
+          trust: 'trusted',
+          data,
+          sourceEventSeqs: [],
+          ...extra,
+        }) as EventEnvelope
+      const policy = {
+        isReadOnly: true,
+        isDestructive: false,
+        isOpenWorld: true,
+        isConcurrencySafe: false,
+        requiresApproval: 'never',
+        replay: 'safe',
+        approvalScopes: [],
+        policyVersion: 'v1',
+      }
+      const rows = [
+        envelope(
+          1,
+          'tool/call',
+          {
+            ...tool,
+            args: { action: 'capture' },
+            ordinal: 0,
+            executionDomain: 'host-computer-use',
+            resolvedPolicy: policy,
+            definitionFingerprint: 'a'.repeat(64),
+            policyHash: 'b'.repeat(64),
+          },
+          { origin: 'model' },
+        ),
+        envelope(2, 'effect/intent', { effectId: 'capture', kind: 'tool', replay: 'safe', tool, argsSeq: 1 }),
+        envelope(
+          3,
+          'x/core/tool-dispatch',
+          { version: 1, toolUseId: tool.toolUseId, phase: 'responded' },
+          { ignorable: true, sourceEventSeqs: [1] },
+        ),
+        envelope(
+          4,
+          'tool/result',
+          {
+            ...(result.data as object),
+            content: toLedgerContent(capture.content),
+            artifactRefs: capture.content.flatMap((block) => (block.type === 'text' ? [] : [block.ref])),
+            structured: capture.structured,
+          },
+          { origin: 'tool:computer_use', trust: 'untrusted', sourceEventSeqs: [1] },
+        ),
+        envelope(5, 'effect/settled', { effectId: 'capture', outcome: 'ok', durationMs: 12 }),
+      ]
+      const compacted = await artifactHistoryReader(
+        () => async (q) => (q.order === 'desc' ? [rows[4]!] : rows.filter((r) => q.type?.includes(r.type))),
+      ).read('old', 'main', new AbortController().signal)
+      expect(compacted).toHaveLength(1)
+      try {
+        for (const [index, events] of [structuredClone(rows), compacted].entries()) {
+          const key = 'baseline-' + index
+          const { opened, retire } = await openOnWorker(store, key, async () => events, 5)
+          if (!tombstone) {
+            await expect(opened).rejects.toThrow()
+            expect(retire).toHaveBeenCalledWith([key], 'artifact-authority-replay-failed')
+          } else {
+            await expect(opened).resolves.toBeDefined()
+            expect(retire).not.toHaveBeenCalled()
+            expect(
+              await store.projected.workerRead({
+                sessionId: key,
+                laneId: 'main',
+                ownerId: 'local',
+                sha256: ref.sha256,
+              }),
+            ).toBeUndefined()
+          }
         }
       } finally {
         await store.tables.close()

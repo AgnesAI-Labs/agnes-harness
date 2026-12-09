@@ -1,9 +1,10 @@
 import { watch } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { Kernel, type SessionOptions, type StorageAdapter } from '@agnes/core'
+import { type HostToolDispatchPort, Kernel, type SessionOptions, type StorageAdapter } from '@agnes/core'
 import { createContextSpillStore, createSpillProjection } from '@agnes/host-artifacts'
 import type { WorkspaceBinding } from '@agnes/host-common/workspace-authority'
+import { authorizedComputerUseDispatch } from '@agnes/host-computer-use/computer-use/host-dispatch'
 import { ownerFile, sqliteHistoryRows } from '@agnes/host-infrastructure/adapters/storage-sqlite'
 import {
   createContextRefReaders,
@@ -209,6 +210,7 @@ export function workerHistoryContext(
   storage: StorageAdapter,
   bound: WorkspaceBinding,
   spills = createContextSpillStore(dataDir),
+  hostToolDispatch?: HostToolDispatchPort,
 ): NonNullable<SessionOptions['context']> {
   const quota = contextTransportQuota(dataDir)
   return {
@@ -254,6 +256,7 @@ export function workerHistoryContext(
       let projection: ReturnType<typeof createSpillProjection> | undefined
       return {
         ...history,
+        ...(hostToolDispatch ? { dispatchContextTool: authorizedComputerUseDispatch(hostToolDispatch) } : {}),
         bindHistoryTool(log, lane, name, invocation) {
           if (log.key !== bound.sessionKey || invocation.aborted) return {}
           const binding = { ...history, log, lane }

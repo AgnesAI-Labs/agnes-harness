@@ -329,7 +329,7 @@ describe('side model calls through the loop port', () => {
   })
 
   describe('admission', () => {
-    const refusedWithNothingWritten = async (setup: Setup, expected: string, before?: (t: Harness) => void) =>
+    const refusedBeforeIntent = async (setup: Setup, expected: string, before?: (t: Harness) => void) =>
       withSession(setup, async (t) => {
         const prepared = await t.port.prepare(options())
         before?.(t)
@@ -339,24 +339,25 @@ describe('side model calls through the loop port', () => {
           invocationId: 'call-1',
           reason: expected,
         })
-        expect(await t.rows()).toHaveLength(count)
+        const writes = (await t.rows()).slice(count).map((r) => r.type)
+        expect(writes).toEqual(setup.preset?.treeBudgetCredits ? ['x/core/model-reservation'] : [])
         expect(t.provider.calls).toHaveLength(0)
       })
 
     it('refuses a call whose estimate is over the per-request cap', async () => {
       const preset = presetDefaults()
       preset.budget.perRequestCap = 0.000001
-      await refusedWithNothingWritten({ preset }, 'budget')
+      await refusedBeforeIntent({ preset }, 'budget')
     })
 
     it('refuses a call the tree budget blocks', async () => {
       const preset = presetDefaults()
       preset.treeBudgetCredits = 0.000001
-      await refusedWithNothingWritten({ preset }, 'budget')
+      await refusedBeforeIntent({ preset }, 'budget')
     })
 
     it('refuses to spend once the turn could not record usage', async () => {
-      await refusedWithNothingWritten({}, 'usage-unrecorded', (t) => {
+      await refusedBeforeIntent({}, 'usage-unrecorded', (t) => {
         if (t.session.turn) t.session.turn.ledgerFailed = true
       })
     })
@@ -608,7 +609,7 @@ describe('side model calls through the loop port', () => {
     })
   })
 
-  it('writes nothing and releases its budget hold when cancelled before the intent', async () => {
+  it('releases its budget hold and records only its recovery identity when cancelled before the intent', async () => {
     const preset = presetDefaults()
     preset.treeBudgetCredits = 10
     await withSession({ preset }, async (t) => {
@@ -627,7 +628,9 @@ describe('side model calls through the loop port', () => {
         latencyMs: expect.any(Number),
         replayed: false,
       })
-      expect(await t.rows()).toHaveLength(count)
+      expect((await t.rows()).slice(count)).toMatchObject([
+        { type: 'x/core/model-reservation', ignorable: true },
+      ])
       expect(t.provider.calls).toHaveLength(0)
       expect(reserve).toHaveBeenCalledTimes(1)
       expect(release).toHaveBeenCalledTimes(1)

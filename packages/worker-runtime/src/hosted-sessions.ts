@@ -638,7 +638,14 @@ export class HostedSessions {
     const host = this.options.host
     return {
       ...withCompactionDrain(
-        workerHistoryContext(host.profile?.dataDir, '@agnes/daemon', host.kernel?.o?.storage, binding),
+        workerHistoryContext(
+          host.profile?.dataDir,
+          '@agnes/daemon',
+          host.kernel?.o?.storage,
+          binding,
+          undefined,
+          host.kernel?.o?.hostToolDispatch,
+        ),
       ),
       ...(this.options.contextPipeline ? { pins: this.options.contextPipeline } : {}),
     }

@@ -4,7 +4,7 @@ import type { CostLedger } from '@agnes/extension-api/seams'
 import { type InferenceEvent, type RequestBody, type Timing, validateAgainst } from '@agnes/protocol'
 import { CostLedger as CostLedgerSchema } from '@agnes/protocol/gen/session-v1'
 import { bestEffort } from '../best-effort.js'
-import { settleTreeSpend, takeTreeSpend, treePermitOf } from '../child/runtime-budget.js'
+import { settleTreeSpend, type TreePermit, takeTreeSpend, treePermitOf } from '../child/runtime-budget.js'
 import type { RequestHeaderData } from '../request/derive.js'
 import { primaryPriceGate } from '../request/primary-price-gate.js'
 import { runCoreReplacement } from '../step/reentry.js'
@@ -20,6 +20,7 @@ type AuditFields = Pick<CostLedger, 'route' | 'adapter' | 'endpointHost' | 'call
 
 /** Every optional control left out keeps the behaviour of a conversation request. */
 type ModelExecutionInput = {
+  sidePermit?: TreePermit
   publicationCheck?: (() => void) | undefined
   action?: ActionRequirement
   wire: RequestBody
@@ -121,12 +122,20 @@ function interruptible<T>(work: Promise<T>, signal: AbortSignal, late?: (value: 
   })
 }
 
+export function startInferenceEffect(s: SessionImpl, wire: RequestBody) {
+  return s.effects.start(
+    { kind: 'inference', replay: 'never', slot: wire.slot },
+    treePermitOf(s, wire)?.effectId,
+  )
+}
+
 /** Transport, receipts and spend belong to Core; retry and continuation policy belongs to the Loop. */
 export class ModelExecution {
   readonly controller = new AbortController()
   readonly cancellation: AbortSignal
   readonly signal: AbortSignal
   private usage: Usage | undefined
+  reservationRefused = false
   private error: Failure | undefined
   private timing: Timing | undefined
   private rawDraft?: PrivateDraftSize
@@ -236,7 +245,7 @@ export class ModelExecution {
     try {
       s.loopScope.assertAlive()
       this.signal.throwIfAborted()
-      const permit = this.primaryPermit
+      const permit = input.sidePermit ?? this.primaryPermit
       const guarded = !!(
         s.d.log.contextIdentity ||
         s.d.resolveAuthSnapshot ||
@@ -247,6 +256,7 @@ export class ModelExecution {
         (permit.quote || typeof s.d.provider.catalogPricing === 'function') &&
         !s.d.provider.physicalSendGate
       ) {
+        this.reservationRefused = true
         this.error = {
           type: 'error',
           reason: 'error',
@@ -273,6 +283,9 @@ export class ModelExecution {
                 input.wire,
                 permit.quote,
                 input.transport?.beforePhysicalSend,
+                () => {
+                  this.reservationRefused = true
+                },
               ),
             }
           : {}),

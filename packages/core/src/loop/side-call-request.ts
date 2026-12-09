@@ -12,9 +12,11 @@ import {
 } from '@agnes/protocol'
 import { RequestMessage as MessageSchema, ThinkingLevel as ThinkingSchema } from '@agnes/protocol/gen/model'
 import { estimateTokens } from '../execution/model-tokens.js'
+import { contextWindowFor } from '../execution/turn/gate.js'
 import { SIDE_CALL_DEADLINE_MS, sideCallEffectId } from '../orchestrator/side-call-effect-port.js'
 import type { SideCallPlan } from '../orchestrator/side-call-executor.js'
 import { bounded, ownData } from '../orchestrator/side-call-terminal.js'
+import { inputBound } from '../request/model-limits.js'
 import type { SessionImpl } from '../step/session.js'
 
 const LABEL = /^[a-z][a-z0-9._-]{0,63}$/u
@@ -157,7 +159,11 @@ async function inputTokensOf(
   request: RequestBody,
 ): Promise<{ inputTokens: number; source: 'provider' | 'estimate' }> {
   const provider = s.d.provider
-  if (request.payload === undefined && request.messages.length > 0 && typeof provider.count === 'function') {
+  if (
+    typeof provider.count === 'function' &&
+    (typeof provider.catalogPricing === 'function' ||
+      (request.payload === undefined && request.messages.length > 0))
+  ) {
     const controller = new AbortController()
     try {
       const counted = await withTimeout(
@@ -178,7 +184,8 @@ async function inputTokensOf(
       controller.abort()
     }
   }
-  return { inputTokens: estimateTokens(canonicalJson(request)), source: 'estimate' }
+  const rendered = typeof provider.catalogPricing === 'function' ? inputBound(provider, request) : undefined
+  return { inputTokens: rendered ?? estimateTokens(canonicalJson(request)), source: 'estimate' }
 }
 
 async function projectedCreditsOf(
@@ -226,7 +233,7 @@ export function sideCallRequests(
       if (typeof system !== 'string' || system.length > MAX_SYSTEM_CHARS)
         throw envelope('system', 'Side call system prompt must be a string of at most 1 MiB')
       const messages = messagesOf(given.messages)
-      const sampling = samplingOf(given.sampling)
+      const requested = samplingOf(given.sampling)
       const { payload, bytes } = payloadOf(given.payload)
       const resolved = resolveTarget(s, given.target?.route, given.target?.model)
       if (!resolved)
@@ -241,6 +248,16 @@ export function sideCallRequests(
         throw envelope('image-input', 'Side call target model does not accept images')
 
       const target = Object.freeze({ route: record.route, model: record.id })
+      const priced = typeof s.d.provider.catalogPricing === 'function'
+      const limit = Math.min(
+        record.maxTokens,
+        record.contextWindow,
+        contextWindowFor(s, record.route, record.id, record.slot ?? 'primary'),
+      )
+      const sampling =
+        caller !== 'core:compaction' && (priced || (requested?.maxTokens && requested.maxTokens > limit))
+          ? { ...requested, maxTokens: Math.min(requested?.maxTokens ?? limit, limit) }
+          : requested
       const subject = { system, messages, payload, sampling }
       const subjectHash = digest(subject)
       const requestHash = digest({ label, target, ...subject, output, deadlineMs })

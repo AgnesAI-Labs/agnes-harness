@@ -181,7 +181,16 @@ async function recordAttempt(
             {
               ...binding,
               ...attempt,
-              ...(tree ? { tree } : {}),
+              ...(tree
+                ? {
+                    tree: {
+                      permitId: tree.permitId,
+                      rootTaskId: tree.rootTaskId,
+                      requestHash: tree.requestHash,
+                      writerGeneration: tree.writerGeneration,
+                    },
+                  }
+                : {}),
               effectId,
               ordinal: prior.length + 1,
             },

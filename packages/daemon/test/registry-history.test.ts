@@ -373,6 +373,12 @@ describe('typed history read at open', () => {
       'inbox',
       'request/header',
       'x/core/artifact.registered',
+      // Verification-only baseline captures need their attested call, physical response and settlement.
+      'tool/call',
+      'effect/intent',
+      'x/core/tool-dispatch',
+      'tool/result',
+      'effect/settled',
       ...SESSION_REQUEST_EVENT_TYPES,
       ...RUN_PROGRESS_EVENT_TYPES,
       ...APPROVAL_TICKET_EVENT_TYPES,

@@ -11,6 +11,7 @@ import {
   reserveTreeBudgetHandle,
   settleTreeSpendHandle,
   type TreeReservationHandle,
+  treeBudgetApplies,
 } from '../child/runtime-budget.js'
 import { summaryQuote } from '../child/runtime-budget-quote.js'
 import { ModelExecution } from '../execution/model-execution.js'
@@ -19,6 +20,7 @@ import { speculativeSpend } from '../loop/late-receipt.js'
 import type { ContextHistory } from '../request/context-history.js'
 import { freezeContextHistory } from '../request/context-history.js'
 import { bindWire } from '../request/context-send.js'
+import { sideCallInputBound } from '../request/side-call-bounds.js'
 import type { SessionImpl } from '../step/session.js'
 import { reservePaidAttempt, SummaryEvidence } from './context-paid-attempt.js'
 import type {
@@ -268,7 +270,7 @@ async function settleHold(
 
 /**
  * Admits, records and sends one prepared side call, then commits how it ended. Admission refusals
- * and a cancellation before the intent write nothing. After the intent, the call runs on a model
+ * and a cancellation before the intent can write only a durable reservation marker. After the intent, the call runs on a model
  * execution that races its own deadline timer and the caller's and session's signals, and the cost
  * row, settlement and terminal are committed together through the effect port, which appends them
  * without a phase transition. The commit always runs, even when the stream fails, because the
@@ -292,6 +294,28 @@ export async function executeSideCall(
   bindWire(plan.request, history, independent?.compaction?.current)
   let projected = prepared.estimate.projectedCredits
   let verifiedInput = prepared.estimate.inputTokens
+  if (
+    !binding.compaction &&
+    typeof s.d.provider.catalogPricing === 'function' &&
+    (s.d.provider.catalogPricing(prepared.target.route, prepared.target.model) ||
+      (independent ? independent.source.treeBudgetCap !== null : await treeBudgetApplies(s)))
+  ) {
+    const input = await sideCallInputBound(
+      s,
+      plan.request,
+      verifiedInput,
+      audit.estimateSource === 'provider',
+      signal,
+    )
+    if (input === undefined) return refused(prepared.invocationId, 'budget')
+    if (input !== verifiedInput) {
+      projected = (await s.d.runtime.billingProjected({ model: plan.request.model, tokensEstimate: input }))
+        .credits
+      if (!Number.isFinite(projected) || projected < 0) return refused(prepared.invocationId, 'budget')
+      verifiedInput = input
+      plan = { ...plan, audit: { ...audit, inputTokens: input, projectedCredits: projected } }
+    }
+  }
   if (independent?.compaction) {
     const wire = plan.request
     const physical = prepared.estimate.contextWindow
@@ -349,12 +373,18 @@ export async function executeSideCall(
           verifiedInput,
           independent && !independent.compaction
             ? {
+                ...(plan.request.sampling?.maxTokens
+                  ? { maxOutputTokens: plan.request.sampling.maxTokens }
+                  : {}),
                 rootTaskId: `${s.key}:${s.lane}:${independent.source.startSeq}`,
                 ...(independent.source.treeBudgetCap === null
                   ? {}
                   : { rootCredits: independent.source.treeBudgetCap }),
               }
             : {
+                ...(plan.request.sampling?.maxTokens
+                  ? { maxOutputTokens: plan.request.sampling.maxTokens }
+                  : {}),
                 ...(independent?.source.inheritedPath
                   ? { inheritedPath: independent.source.inheritedPath }
                   : {}),
@@ -560,6 +590,7 @@ async function dispatch(
   }
   const execution = new ModelExecution(s, {
     wire: plan.request,
+    ...(hold ? { sidePermit: hold } : {}),
     ...(paid ? { transport: paid.transport } : {}),
     effect,
     intentSeq,
@@ -579,6 +610,8 @@ async function dispatch(
     unobserved: { inputTokens: audit.inputTokens, ...(projected === null ? {} : { credits: projected }) },
     settleTreeBudget: async (credits, costSeq) => {
       if (independent?.compaction && evidence?.hasAttempt) return
+      if (hold && execution.reservationRefused && !execution.mayHaveSent)
+        return releaseTreeReservationHandle(s, hold)
       if (hold) await settleHold(s, hold, credits, costSeq, spendSource ?? usageSource())
     },
     outcomeFromCaller: true,

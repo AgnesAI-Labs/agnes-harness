@@ -187,12 +187,22 @@ it('forwards only the pricing, physical-send and audio capabilities of the pinne
   expect(runtime.provider.audio).toBeUndefined()
   expect(runtime.provider.catalogPricing).toBeUndefined()
   expect(runtime.provider.physicalSendGate).toBeUndefined()
-  const priced: Provider = { ...plain, physicalSendGate: true, catalogPricing: () => undefined, audio }
+  expect(runtime.provider.localBounds).toBeUndefined()
+  const bounds = { inputTokens: 123, requestBytes: 456 }
+  const priced: Provider = {
+    ...plain,
+    localBounds: () => bounds,
+    physicalSendGate: true,
+    catalogPricing: () => undefined,
+    audio,
+  }
   await runtime.run(async () => {
     runtime.publish(image(priced))
+    expect(runtime.provider.localBounds).toBeUndefined()
     expect(runtime.provider.catalogPricing).toBeUndefined()
     expect(runtime.provider.physicalSendGate).toBeUndefined()
   })
+  expect(runtime.provider.localBounds?.({} as RequestBody)).toEqual(bounds)
   expect(typeof runtime.provider.catalogPricing).toBe('function')
   expect(runtime.provider.physicalSendGate).toBe(true)
   expect(runtime.provider.audio).toBe(audio)

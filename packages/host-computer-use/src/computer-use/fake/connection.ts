@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { baseEnvironment } from '@agnes/host-infrastructure/adapters/exec'
 import { inspectJsonData, type JsonValue } from '@agnes/protocol'
+import { driverAuthorization } from '../dispatch-authorization.js'
 import { type OwnedFakeProcess, startOwnedFakeProcess } from './owned-process.js'
 import type {
   ComputerUseResetReason,
@@ -317,7 +318,7 @@ class Connection implements FakeComputerUseDriverConnection {
       { timeoutMs: startupTimeoutMs, signal },
     )
     const initializedCapabilityVersion = parseInitialize(initialized)
-    this.#notify('notifications/initialized', {})
+    await this.#notify('notifications/initialized', {}, signal)
     const listed = parseCatalog(
       await this.#request('tools/list', {}, { timeoutMs: startupTimeoutMs, signal }),
       initializedCapabilityVersion,
@@ -379,15 +380,26 @@ class Connection implements FakeComputerUseDriverConnection {
     return this.#beginClose({ generation: this.generation, reason: 'cancel', resetReason: 'cancel' })
   }
 
-  #notify(method: string, params: JsonValue): void {
+  async #notify(method: string, params: JsonValue, signal: AbortSignal): Promise<void> {
+    const pending = driverAuthorization(false)
+    if (pending) {
+      const check = await pending
+      signal.throwIfAborted()
+      check()
+    }
     this.#send({ jsonrpc: '2.0', method, params })
   }
 
-  #request(
+  async #request(
     method: string,
     params: JsonValue,
     options: { timeoutMs: number; signal?: AbortSignal },
   ): Promise<unknown> {
+    const pending = driverAuthorization(method === 'tools/call')
+    if (pending) {
+      const check = await pending
+      if (!options.signal?.aborted && this.#state === 'open') check()
+    }
     if (this.#state !== 'open')
       return Promise.reject(this.#terminalError ?? new Error('fake runtime is closed'))
     if (options.signal?.aborted) {

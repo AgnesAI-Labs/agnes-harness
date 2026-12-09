@@ -84,9 +84,9 @@ export function receiptCost(rows: Event[], extra: EventInput[], attempts: Event[
   let correction: CostLedger | undefined
   const model = (possible[0]?.data as { model?: string } | undefined)?.model
   const knownUsd =
-    sync &&
     possible.length > 0 &&
     cost?.billing?.source !== 'gateway' &&
+    !adjustments.some((a) => a.billing?.source === 'gateway') &&
     Number.isSafeInteger(dollars) &&
     dollars >= 0
   const billing = knownUsd
@@ -110,7 +110,7 @@ export function receiptCost(rows: Event[], extra: EventInput[], attempts: Event[
     const fillsBilling = knownUsd && !cost.billing && !adjustments.some((a) => a.adjustment?.fillsBilling)
     const usdMicrosDelta = knownUsd ? dollars - previousUsd : 0
     const tokensDelta = zero()
-    if (sync && split)
+    if (split)
       for (const k of buckets)
         tokensDelta[k] =
           tokens[k] -
@@ -128,7 +128,7 @@ export function receiptCost(rows: Event[], extra: EventInput[], attempts: Event[
           sha256Hex(
             JSON.stringify([effectId, original.seq, adjustments.length, microCredits, dollars, tokensDelta]),
           ),
-        tokens: sync && split ? { ...cost.tokens, ...tokens } : cost.tokens,
+        tokens: split ? tokens : cost.tokens,
         adjustment: {
           of: original.seq,
           delta,

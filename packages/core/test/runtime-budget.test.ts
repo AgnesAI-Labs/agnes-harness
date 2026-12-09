@@ -202,14 +202,24 @@ describe('explicit tree budget reservation handles', () => {
     await kernel.close()
   })
 
-  it('recovers the durable handle identity after the session object is replaced', async () => {
+  it('recovers the durable handle of an existing effect after the session object is replaced', async () => {
     const storage = new MemoryStorage()
     const firstKernel = setup(storage).kernel
     const firstSession = await firstKernel.session('s', sessionOpts)
+    await firstSession.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'Open the turn.' }] })
+    await firstSession.acceptInput()
     const identity = { effectId: 'aux:crash-recovery', requestHash: 'd'.repeat(64) }
     const first = await reserveTreeBudgetHandle(firstSession, 2, target, identity, 10)
     if (first.status !== 'reserved') return
     expect(first.existing).toBe(false)
+    await firstSession.d.log.append([
+      firstSession.ev('effect/intent', {
+        effectId: identity.effectId,
+        kind: 'inference',
+        slot: 'primary',
+        replay: 'never',
+      }),
+    ])
     await firstKernel.close()
 
     const recoveredKernel = setup(storage).kernel
@@ -221,7 +231,7 @@ describe('explicit tree budget reservation handles', () => {
       durableStatus: 'held',
       handle: { permitId: first.handle.permitId, requestHash: first.handle.requestHash },
     })
-    expect((await storage.projectTree('s:main:0'))?.heldMicro).toBe(2_000_000n)
+    expect((await storage.projectTree(first.handle.rootTaskId))?.heldMicro).toBe(2_000_000n)
     if (recovered.status === 'reserved')
       await releaseTreeReservationHandle(recoveredSession, recovered.handle)
     await recoveredKernel.close()

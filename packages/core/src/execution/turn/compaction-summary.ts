@@ -6,7 +6,7 @@ import type { SurfaceNode } from '@agnes/core-ledger/project/surface'
 import { pairClosed, validateReplace } from '@agnes/core-ledger/project/surface'
 import type { CostLedger, TokenCounts } from '@agnes/core-ledger/reduce/shapes'
 import type { HookPayloadMap, HookReturnMap } from '@agnes/extension-api'
-import type { Billing, InferenceEvent, ThinkingLevel } from '@agnes/protocol'
+import type { Billing, InferenceEvent, RequestBody, ThinkingLevel } from '@agnes/protocol'
 import { childReceiptNarrative } from '../../child/receipts.js'
 import { reserveTreeBudgetHandle, type TreeReservationHandle } from '../../child/runtime-budget.js'
 import { summaryQuote } from '../../child/runtime-budget-quote.js'
@@ -19,6 +19,7 @@ import { freezeContextHistory } from '../../request/context-history.js'
 import { bindWire } from '../../request/context-send.js'
 import { deriveRequest, requestMemoryRevision } from '../../request/derive.js'
 import type { RequestBody as MintedRequestBody } from '../../request/mint.js'
+import { primaryPriceGate } from '../../request/primary-price-gate.js'
 import { toProviderRequest } from '../../request/to-provider.js'
 import { applyBeforeRequestPatches } from '../../request/transforms.js'
 import { calibrationRouteFingerprint, quoteBudget } from '../../step/calibrate.js'
@@ -517,6 +518,7 @@ async function refuseSpend(
 
 function physicalPermission(
   s: SessionImpl,
+  wire: RequestBody,
   segment: SummarySegment,
   effectId: string,
   evidence: SummaryEvidence,
@@ -524,7 +526,7 @@ function physicalPermission(
   tree: TreeReservationHandle | undefined,
   refuse: (error: unknown) => void,
 ) {
-  return async (attempt: Parameters<SummaryEvidence['dispatched']>[0]) => {
+  const authorize = async (attempt: Parameters<SummaryEvidence['dispatched']>[0]) => {
     const check = () => {
       if (!allowed(attempt)) throw new CoreError('E_BUDGET', 'summary spending authority changed')
       if (segment.issued) s.contextWriter.assertCurrent(segment.issued.plan.ticket)
@@ -541,6 +543,7 @@ function physicalPermission(
       throw error
     }
   }
+  return tree ? primaryPriceGate(s, wire, tree.quote, authorize) : authorize
 }
 
 async function summarize(
@@ -657,6 +660,7 @@ async function summarize(
         ? {
             beforePhysicalSend: physicalPermission(
               s,
+              wire,
               segment,
               effect.effectId,
               evidence,
