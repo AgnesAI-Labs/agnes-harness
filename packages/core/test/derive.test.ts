@@ -384,7 +384,8 @@ describe('deriveRequest', () => {
       ...NO_RC,
       notes: [{ prefix: '[hook context]\n', text: 'A', dedup: { kind: 'latest' as const } }],
     }
-    const first = deriveRequest({ ...input, surface: [] })
+    const first = deriveRequest({ ...input, notes: [...input.notes, ...input.notes], surface: [] })
+    expect(first.request.messages).toHaveLength(1)
     expect(textAt(first, 0)).toBe('[hook context]\nA')
     expect(first.notes).toHaveLength(1)
     const sent = ev('user/message', first.notes[0]?.data, { origin: 'system' })
@@ -775,6 +776,14 @@ describe('deriveRequest', () => {
       { type: 'image', data: 'AAA', mimeType: 'image/png' },
       { type: 'text', text: '[resource file:///a.txt]' },
     ])
+  })
+
+  it('refuses a ledger result with a partial command receipt during request derivation', () => {
+    const event = toolResult('done')
+    Object.assign(event.data as object, { exitCode: 0 })
+    expect(() => deriveRequest({ ...base(), surface: computeSurface([event], {}), ...NO_RC })).toThrow(
+      'invalid process receipt',
+    )
   })
 
   it('keeps thinking blocks and a tool result image instead of dropping them', () => {
@@ -1227,6 +1236,7 @@ describe('a tail note', () => {
       ...base(),
       surface: [],
       notes: [
+        { prefix: '[skill loaded]\n', text: 'skill-a\nbody', dedup: { kind: 'present', key: 'skill-a' } },
         { prefix: '[skill loaded]\n', text: 'skill-a\nbody', dedup: { kind: 'present', key: 'skill-a' } },
         { prefix: '[hook context]\n', text: 'hooked', dedup: { kind: 'latest' } },
       ],

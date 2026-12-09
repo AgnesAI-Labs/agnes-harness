@@ -38,7 +38,7 @@ import {
   type ScanQuery,
   type StorageAdapter,
 } from './storage.js'
-import { prepareEvents } from './validate.js'
+import { bindBatchParents, prepareEvents } from './validate.js'
 import { makeVerifiedHead } from './verified-head.js'
 
 export type { FullVerifyReport } from './history-verification.js'
@@ -58,6 +58,8 @@ export type AppendOptions = {
   /** The program counter of one lane, committed as a register cell at the seq of the batch's last row. */
   opState?: OpWrite
   opStateAt?: (firstSeq: Seq) => OpWrite
+  /** Zero-based [child, parent] pairs resolved against this append's assigned sequence range. */
+  batchParents?: readonly (readonly [number, number])[]
   /** Refuse a pending evidence write when the caller already holds its own writer lock. */
   beforeFullVerify?: 'allow' | 'refuse'
 }
@@ -747,7 +749,9 @@ export class SessionLogImpl {
       // one must not reach storage if that earlier batch sealed the session while this one waited.
       // `closed` is deliberately not re-checked, because close() promises to drain what it admitted.
       this.sealCheck()
-      const op = opts.opStateAt?.((this.lastSeqValue + 1) as Seq) ?? opts.opState
+      const firstSeq = this.lastSeqValue + 1
+      if (opts.batchParents) bindBatchParents(events, firstSeq, opts.batchParents)
+      const op = opts.opStateAt?.(firstSeq) ?? opts.opState
       if (op) {
         const checked = validateOpState(op.data)
         if (!checked.ok)

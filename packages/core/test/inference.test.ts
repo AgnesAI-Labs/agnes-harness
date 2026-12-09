@@ -1229,6 +1229,13 @@ describe('Inference segment', () => {
       (e) => e.data as RequestHeaderData,
     )
     expect(headers).toHaveLength(2)
+    const [turn] = await log.scan({ type: 'turn/start', limit: 10 })
+    const steps = await log.scan({ type: 'step/start', limit: 10 })
+    expect(steps.map((s) => s.sourceEventSeqs)).toEqual([[turn?.seq], [turn?.seq]])
+    for (const type of ['request/header', 'effect/intent']) {
+      const rows = await log.scan({ type, limit: 10 })
+      expect(rows.map((r) => r.sourceEventSeqs)).toEqual(steps.map((s) => [s.seq]))
+    }
     expect(bodies[0]?.derivedHash).toBe(headers[0]?.derived_hash)
     expect(headerEquals(headers[0] as RequestHeaderData, headers[1] as RequestHeaderData)).toBe(false)
     expect(headerEquals(headers[0] as RequestHeaderData, headers[0] as RequestHeaderData)).toBe(true)

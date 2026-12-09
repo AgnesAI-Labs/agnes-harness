@@ -592,7 +592,18 @@ describe('SessionHookPort.toolResult', () => {
       },
       meta,
     )
+    let downstream: unknown
+    engine.on(
+      'tool_result',
+      (p) => {
+        downstream = p
+        return {}
+      },
+      { ...meta, source: 'agnes/observer' },
+    )
     await expect(port.toolResult(payload())).resolves.toEqual({ result: overridden })
+    expect(downstream).toMatchObject({ result: overridden })
+    expect(downstream).not.toHaveProperty('originalResult')
   })
 
   it('chains: a later handler sees the earlier handler’s accepted result, not the original', async () => {

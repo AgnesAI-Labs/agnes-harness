@@ -33,8 +33,8 @@ const roots: string[] = []
 // shell says each call runs in a fresh shell (#728); present names ask_user_question and ui_render
 // only for when they are offered (#729).
 // present now exposes the optional ZIP bundle argument and accepts up to 64 file entries.
-// edit now documents anchored matching, aliases and allowShrink on write (#824).
-const EXPECTED_SKILL_TOOL_SCHEMA_HASH = '3fcc32c348459dcaf492b722d6c23187e002bc382533c8d28e2b1dfa549bc25b'
+// Includes edit/write guard schemas (#824) and session-persistent bash default (#815).
+const EXPECTED_SKILL_TOOL_SCHEMA_HASH = 'a917f349a73e2c4a94bb144169870827fa7d1b4b48b3a3085d103bbf1e5e9b66'
 const expectedToolNames = [
   'ask_user_question',
   'compact',
