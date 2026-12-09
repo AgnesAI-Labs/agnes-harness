@@ -282,7 +282,7 @@ export type ToolContextDeps = {
   toolAvailability?: ToolContext['tools']['availability']
   discloseTool?(name: string, signal: AbortSignal): Promise<void>
   admitMcpCatalog?(serverId: string, signal: AbortSignal): Promise<void>
-  authorizeMcpCatalog?(serverId: string): boolean
+  authorizeMcpCatalog?(serverId: string, name?: string): boolean
   watchMcpCatalog?(serverId: string, onWithdrawn: () => void): () => void
   appendPlan(items: PlanItem[]): Promise<Seq>
   requestCompaction(instructions?: string): void

@@ -21,6 +21,7 @@ describe('author hook contracts', () => {
       [HookPayloadMap['context'], HookContext]
     >()
     expectTypeOf<keyof HookContext>().toEqualTypeOf<
+      | 'canDescribeMcp'
       | 'sideCall'
       | 'session'
       | 'replayed'

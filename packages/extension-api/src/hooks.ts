@@ -155,6 +155,8 @@ export interface HookReturnMap {
 }
 
 export interface HookContext {
+  /** Session-scoped permission to disclose MCP catalog metadata to this model request. */
+  readonly canDescribeMcp?: (serverId: string, publicToolName?: string) => boolean
   /** Invocation-scoped side calls, present only with Host authorization. */
   readonly sideCall?: import('./side-call.js').SideCallPort
   /** Only available at turn_stopping. Competing input wins; false means nothing was queued.

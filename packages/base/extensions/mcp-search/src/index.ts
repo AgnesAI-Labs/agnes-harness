@@ -32,12 +32,14 @@ export function mcpSearchExtension(deps: McpSearchExtensionDeps) {
       const disposers: Disposer[] = [
         ctx.tools.register(toolSearchTool(deps.catalogHub, deps.skillDiscovery)),
         ctx.tools.register(toolDescribeTool(deps.catalogHub)),
-        ctx.hooks.register('context', async () =>
-          mcpReadinessContext(
-            deps.catalogHub.unready(),
-            deps.catalogHub.adjustments(),
-            deps.catalogHub.retirements?.(),
-          ),
+        ctx.hooks.register('context', async (_, { canDescribeMcp }) =>
+          canDescribeMcp
+            ? mcpReadinessContext(
+                deps.catalogHub.unready(canDescribeMcp),
+                deps.catalogHub.adjustments(canDescribeMcp),
+                deps.catalogHub.retirements?.().filter(({ server, name }) => canDescribeMcp(server, name)),
+              )
+            : mcpReadinessContext([]),
         ),
       ]
       let disposed = false

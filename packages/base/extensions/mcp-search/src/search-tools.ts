@@ -87,7 +87,7 @@ type DiscoveryIndex = ToolIndexReader &
 
 type CatalogPorts = {
   admitMcpCatalog?(serverId: string): Promise<void>
-  authorizeMcpCatalog?(serverId: string): boolean
+  authorizeMcpCatalog?(serverId: string, name?: string): boolean
   watchMcpCatalog?(serverId: string, onWithdrawn: () => void): () => void
 }
 
@@ -286,16 +286,22 @@ export const toolSearchTool = (index: DiscoveryIndex, skills?: SkillRuntimeDisco
           ),
         )
         if (!args.source && index.ownerOf && ctx.tools.admitMcpCatalog) {
-          const present = new Set(ctx.tools.list().map((tool) => tool.name))
-          const owners = new Set(
-            index
-              .search(args.query, toolLimit)
-              .filter((hit) => !present.has(hit.name))
-              .map((hit) => index.ownerOf?.(hit.name)),
-          )
-          for (const owner of owners)
-            if (owner && ctx.tools.authorizeMcpCatalog?.(owner) !== false)
+          // The index ranks all servers. Only rows actually admitted by Core may occupy a slot.
+          let present = new Set(ctx.tools.list().map((tool) => tool.name))
+          const checked = new Set<string>()
+          for (let size = toolLimit; size > 0; size *= 2) {
+            const hits = index.search(args.query, size)
+            for (const hit of hits) {
+              if (present.has(hit.name)) continue
+              const owner = index.ownerOf(hit.name)
+              if (!owner || checked.has(owner)) continue
+              checked.add(owner)
+              if (ctx.tools.authorizeMcpCatalog?.(owner) === false) continue
               await ctx.tools.admitMcpCatalog(owner)
+              present = new Set(ctx.tools.list().map((tool) => tool.name))
+            }
+            if (hits.length < size || hits.filter((hit) => present.has(hit.name)).length >= toolLimit) break
+          }
         }
         const catalog = ctx.tools.list()
         const names = new Set(catalog.map((tool) => tool.name))
@@ -425,7 +431,7 @@ export const toolDescribeTool = (index: DiscoveryIndex) =>
           : index.get(name)
       if (!row) {
         const retired = index.retiredBy?.(name)
-        if (retired && ctx.tools.authorizeMcpCatalog?.(retired) !== false)
+        if (retired && ctx.tools.authorizeMcpCatalog?.(retired, name) === true)
           return textResult(
             `Retired MCP tool ${name} from server ${retired}; search the current catalog for a replacement.`,
             true,

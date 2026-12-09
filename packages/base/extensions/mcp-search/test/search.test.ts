@@ -118,6 +118,34 @@ describe('tool_search / tool_describe', () => {
     ])
   })
 
+  it('applies the limit after session admission even when several forbidden tools rank first', async () => {
+    const candidates = ['a_widget', 'aa_widget', 'b_widget', 'z_widget']
+    const index = Object.assign(new MemFts(), { ownerOf: (name: string) => name.split('_')[0] })
+    index.upsert(candidates.map((name) => ({ name, description: 'widget', schema: '{}' })))
+    for (const limit of [1, 2]) {
+      const ctx = fakeToolContext()
+      const def = readTool(async () => ({ content: [] })) as ToolDef
+      const visible = [{ ...def, name: 'z_widget', description: 'widget' }]
+      const result = await toolSearchTool(index).execute(
+        { query: 'widget', limit },
+        {
+          ...ctx,
+          tools: {
+            ...ctx.tools,
+            list: () => visible,
+            authorizeMcpCatalog: (id) => id === 'b',
+            admitMcpCatalog: async () => {
+              visible.push({ ...def, name: 'b_widget', description: 'widget' })
+            },
+            availability: () => ({ status: 'offered', message: 'available' }),
+          },
+        },
+      )
+      const text = (result.content[0] as { text: string }).text
+      expect(text.match(/\w+_widget/g)).toEqual(['b_widget', 'z_widget'].slice(0, limit))
+    }
+  })
+
   it('joins one connecting catalog and admits its tools before listing', async () => {
     let state: 'connecting' | 'ready' | 'failed' = 'connecting'
     let waited = false
@@ -1129,6 +1157,10 @@ describe('tool_search / tool_describe', () => {
     expect(await toolDescribeTool(mapped).execute({ name: raw }, ctx)).toMatchObject({
       content: [{ text: expect.stringContaining(publicName) }],
     })
+    expect(await toolDescribeTool(mapped).execute({ name: 'mcp__tracker__gone' }, ctx)).toMatchObject({
+      content: [{ text: 'unknown tool: mcp__tracker__gone' }],
+    })
+    ctx.tools.authorizeMcpCatalog = (server, name) => server === 'tracker' && name === 'mcp__tracker__gone'
     expect(await toolDescribeTool(mapped).execute({ name: 'mcp__tracker__gone' }, ctx)).toMatchObject({
       isError: true,
       content: [{ text: expect.stringContaining('Retired MCP tool') }],

@@ -446,7 +446,7 @@ export interface ToolContext {
     /** Admit one already-authorized MCP server into the current turn. Builtin discovery only. */
     admitMcpCatalog?(serverId: string): Promise<void>
     /** Whether this turn may wait for one MCP server. Builtin discovery only. */
-    authorizeMcpCatalog?(serverId: string): boolean
+    authorizeMcpCatalog?(serverId: string, name?: string): boolean
     /**
      * Notifies when one server loses scoped discovery authority, including once if it already has.
      * The returned function removes the subscription. Builtin discovery only.

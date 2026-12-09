@@ -4,6 +4,7 @@ import {
   type ToolIndexHit,
   type ToolIndexRow,
 } from '../../../src/mcp/index-table.js'
+import { mcpPublicToolName, mcpStablePrefix } from '../../../src/mcp/naming.js'
 import type { McpRenamedTool, McpSkippedTool } from '../../../src/mcp/register.js'
 import type { SeamAdaptersView } from '../../../src/seam-init.js'
 
@@ -62,14 +63,14 @@ export type McpCatalogHub = Readonly<{
    */
   readiness(serverId: string, claimant: object, value?: McpServerReadiness): void
   /** Mounted servers that are not ready, ordered by name. */
-  unready(): readonly McpServerReadiness[]
+  unready(visible?: (server: string) => boolean): readonly McpServerReadiness[]
   /**
    * Records which of a server's tools its last catalog skipped or renamed, for the model's note.
    * `undefined`, or nothing skipped or renamed, drops the server; the same claimant rule applies.
    */
   adjusted(serverId: string, claimant: object, value?: McpCatalogAdjustment): void
   /** Servers whose catalog skipped or renamed tools, ordered by name. */
-  adjustments(): readonly McpCatalogAdjustment[]
+  adjustments(visible?: (server: string, name?: string) => boolean): readonly McpCatalogAdjustment[]
   /** Recently withdrawn public names. A live registration always clears its tombstone. */
   retiredBy?(name: string): string | undefined
   retirements?(): readonly { name: string; server: string }[]
@@ -110,8 +111,7 @@ function claim<T>(map: Claimed<T>, serverId: string, claimant: object, value: T 
   else if (map.get(serverId)?.claimant === claimant) map.delete(serverId)
 }
 
-const byName = <T extends { name: string }>(map: Claimed<T>): T[] =>
-  [...map.values()].map((entry) => entry.value).sort((a, b) => a.name.localeCompare(b.name))
+const byName = (a: { name: string }, b: { name: string }) => a.name.localeCompare(b.name)
 
 export function createMcpCatalogHub(index: ToolIndex): McpCatalogHub {
   const readiness: Claimed<McpServerReadiness> = new Map()
@@ -172,16 +172,46 @@ export function createMcpCatalogHub(index: ToolIndex): McpCatalogHub {
     readiness(serverId, claimant, value) {
       claim(readiness, serverId, claimant, value)
     },
-    unready() {
-      return byName(readiness).filter((value) => value.state !== 'ready')
+    unready(visible) {
+      return [...readiness]
+        .filter(([id, { value }]) => value.state !== 'ready' && (!visible || visible(id)))
+        .map(([, { value }]) => value)
+        .sort(byName)
     },
     adjusted(serverId, claimant, value) {
       const some = value && (value.skipped.length > 0 || value.renamed.length > 0)
       if (some) claim(adjustments, serverId, claimant, value)
       else if (adjustments.get(serverId)?.claimant === claimant) adjustments.delete(serverId)
     },
-    adjustments() {
-      return byName(adjustments)
+    adjustments(visible) {
+      const prefixes = visible
+        ? [
+            ...new Set([...readiness.keys(), ...adjustments.keys(), ...owners.values(), ...retired.values()]),
+          ].map((id) => ({ id, prefix: mcpStablePrefix(id) }))
+        : []
+      return [...adjustments]
+        .flatMap(([id, { value }]) => {
+          if (!visible) return [value]
+          if (!visible(id)) return []
+          const allowed = (name: string) => {
+            const owner = owners.get(name) ?? retired.get(name)
+            if (
+              owner !== undefined
+                ? owner !== id
+                : prefixes.some((other) => other.id !== id && name.startsWith(other.prefix))
+            )
+              return false
+            return visible(id, name)
+          }
+          const aliases = new Map(value.renamed.map((row) => [row.name, row.as]))
+          const renamed = value.renamed.filter((row) => allowed(row.as))
+          const skipped = value.skipped.filter(
+            (row) =>
+              row.name !== undefined && allowed(aliases.get(row.name) ?? mcpPublicToolName(id, row.name)),
+          )
+          return skipped.length || renamed.length ? [{ ...value, renamed, skipped }] : []
+        })
+        .sort(byName)
     },
     retiredBy: (name) => retired.get(name),
     retirements: () => [...retired].map(([name, server]) => ({ name, server })),

@@ -156,6 +156,20 @@ export function mcpCatalogAuthorized(s: SessionImpl, serverId: string): boolean 
   })
 }
 
+/** Diagnostic rows can be absent from the live registry. Check their canonical name
+ * against the same role, preset and session restrictions as tool discovery. */
+export function canDescribeMcp(s: SessionImpl, serverId: string, name?: string): boolean {
+  if (!mcpCatalogAuthorized(s, serverId)) return false
+  if (name === undefined) return true
+  const names = effectiveCatalogNames(s)
+  const owner = knownCatalogOwner(s, name)
+  return (
+    !toolFilterRule(s.toolFilter, name) &&
+    (!names || names.includes(name)) &&
+    (owner === undefined || owner === mcpServerExtensionId(serverId))
+  )
+}
+
 /**
  * Subscribe, then recheck. The callback runs when this server is not authorized, including immediately,
  * and stays quiet while it remains eligible. Later registry and filter changes both reach the same check.
@@ -183,7 +197,7 @@ export function searchCatalogAdmission(
   def: RegisteredTool,
 ): {
   admitMcpCatalog?: (serverId: string, signal: AbortSignal) => Promise<void>
-  authorizeMcpCatalog?: (serverId: string) => boolean
+  authorizeMcpCatalog?: (serverId: string, name?: string) => boolean
   watchMcpCatalog?: (serverId: string, onWithdrawn: () => void) => () => void
 } {
   if (
@@ -195,7 +209,7 @@ export function searchCatalogAdmission(
     return {}
   return {
     admitMcpCatalog: (serverId, signal) => admitTurnMcpCatalog(s, serverId, signal),
-    authorizeMcpCatalog: (serverId) => mcpCatalogAuthorized(s, serverId),
+    authorizeMcpCatalog: (serverId, name) => canDescribeMcp(s, serverId, name),
     watchMcpCatalog: (serverId, onWithdrawn) => watchMcpCatalogAuthority(s, serverId, onWithdrawn),
   }
 }
