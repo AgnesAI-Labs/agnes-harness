@@ -482,6 +482,9 @@ it('keeps focus on details when an explicit lookup succeeds before history finis
     ?.closest('[data-open]')
     ?.querySelector<HTMLButtonElement>('button')
     ?.click()
+  await vi.waitFor(() => {
+    expect(details?.closest('.agh-expand-track')?.getAttribute('data-expanded')).toBe('true')
+  })
   details?.focus()
   finishHistory?.(false)
   await vi.waitFor(() => expect(context.approvalSearch).toBe('not-found'))

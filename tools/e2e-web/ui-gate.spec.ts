@@ -87,12 +87,17 @@ for (const locale of ['en', 'zh-CN'])
           exact: true,
         })
         if (!(await workspace.isVisible())) {
-          await expect(page.locator('#composer-workspace')).toBeEnabled({ timeout: 30_000 })
-          await page.locator('#composer-workspace').click()
-          await page
+          const createWorkspace = page
             .getByRole('region', { name: locale === 'en' ? 'Select workspace' : '选择工作区', exact: true })
             .getByRole('button', { name: locale === 'en' ? 'New workspace…' : '新建工作区…', exact: true })
-            .click()
+          await expect(async () => {
+            if (await workspace.isVisible()) return
+            await expect(page.locator('#composer-workspace')).toBeEnabled({ timeout: 10_000 })
+            if (!(await createWorkspace.isVisible())) await page.locator('#composer-workspace').click()
+            await expect(createWorkspace).toBeVisible({ timeout: 2_000 })
+            await createWorkspace.click({ timeout: 2_000 })
+            await expect(workspace).toBeVisible({ timeout: 2_000 })
+          }).toPass({ timeout: 30_000 })
         }
 
         await expect(
@@ -135,9 +140,10 @@ for (const locale of ['en', 'zh-CN'])
           await page.keyboard.press('Escape')
           await settings(page, locale)
           await section(page, 'model')
-          const add = page.locator('.config-accounts-welcome [data-provider="deepseek"]')
+          const add = page.locator('#config-add-account')
           await expect(add).toBeEnabled()
           await page.getByTestId('specialized-drill-auxiliary').click()
+          await expect(page.getByTestId('auxiliary-models-panel')).toBeVisible()
           await expect(page.getByTestId('model-slot-fast')).toHaveValue('')
           await expect(page.getByTestId('model-slot-verifier')).toHaveValue('')
           await page.getByTestId('settings-subpage-back').click()
@@ -145,9 +151,11 @@ for (const locale of ['en', 'zh-CN'])
           await add.click()
           const account = page.getByTestId('account-page-add')
           await expect(account).toBeVisible()
+          await account.locator('[data-provider="deepseek"]').click()
+          await expect(account.locator('#config-api-key')).toBeVisible()
           await quality('add-account', true)
           await page.locator('#config-account-cancel').click()
-          await page.locator('#config-account-discard-confirm').click()
+          await expect(page.locator('#config-account-discard')).toBeHidden()
           await expect(account).toBeHidden()
           await expect(add).toBeVisible()
         } else await advanced(page)
@@ -235,18 +243,21 @@ for (const locale of ['en', 'zh-CN'])
             await expect(mode.locator('.agh-segmented-thumb')).toHaveCSS('background-color', popupSurface)
             await expect(page.getByTestId('memory-actions')).toContainText('MEMORY.md')
             const editor = page.getByTestId('memory-content')
-            const codeSurface = await editor.evaluate((node) => {
+            const [codeSurface, focusedSurface] = await editor.evaluate((node) => {
               const probe = document.createElement('div')
-              probe.style.backgroundColor = getComputedStyle(node).getPropertyValue('--agnes-bg-fill')
+              const style = getComputedStyle(node)
               node.parentElement!.appendChild(probe)
-              const color = getComputedStyle(probe).backgroundColor
+              probe.style.backgroundColor = style.getPropertyValue('--agnes-bg-fill')
+              const idle = getComputedStyle(probe).backgroundColor
+              probe.style.backgroundColor = style.getPropertyValue('--agnes-input-surface-focus')
+              const focused = getComputedStyle(probe).backgroundColor
               probe.remove()
-              return color
+              return [idle, focused] as const
             })
             await page.mouse.move(0, 0)
             await expect(editor).toHaveCSS('background-color', codeSurface)
             await editor.focus()
-            await expect(editor).toHaveCSS('background-color', inputSurface)
+            await expect(editor).toHaveCSS('background-color', focusedSurface)
           }
           if (id === 'mcp') {
             await page
@@ -284,7 +295,8 @@ for (const locale of ['en', 'zh-CN'])
             await quality('mcp-form', true)
             await page.locator('#mcp-cancel').click()
             await page.keyboard.press('Escape')
-            await page.getByTestId('mcp-create').click()
+            await page.getByTestId('mcp-actions').click()
+            await page.getByTestId('mcp-add-service-action').click()
             await expect(page.locator('#mcp-methods')).toBeVisible()
             await quality('mcp-choose-method')
             await info.attach('mcp-choose-method.png', {
@@ -296,7 +308,7 @@ for (const locale of ['en', 'zh-CN'])
             await expect(page.locator('#mcp-command')).toBeFocused()
             await quality('mcp-local-connection')
             await page.locator('#mcp-cancel').click()
-            await expect(page.getByTestId('mcp-create')).toBeFocused()
+            await expect(page.getByTestId('mcp-actions')).toBeFocused()
             await expect(page.getByRole('dialog', { name: 'Synthetic MCP', exact: true })).toBeHidden()
           }
           if (id === 'providers') {

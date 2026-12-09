@@ -1762,13 +1762,22 @@ describe('web session selection', () => {
     }))
 
     await bootApp()
-    const createInBeta = await vi.waitFor(() => {
+    const betaMenuButton = await vi.waitFor(() => {
       const button = document.querySelector<HTMLButtonElement>(
-        '[data-workspace-new-session="/workspace/beta"]',
+        'button[aria-label="项目操作「Beta」"], button[aria-label="Project actions for “Beta”"]',
       )
       expect(button).toBeTruthy()
       expect(button?.disabled).toBe(false)
       return button as HTMLButtonElement
+    })
+    betaMenuButton.click()
+    const createInBeta = await vi.waitFor(() => {
+      expect(betaMenuButton.getAttribute('aria-expanded')).toBe('true')
+      const item = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((node) =>
+        /新建会话|New session/.test(node.textContent ?? ''),
+      )
+      expect(item).toBeTruthy()
+      return item as HTMLElement
     })
     createInBeta.click()
 

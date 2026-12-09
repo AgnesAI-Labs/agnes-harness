@@ -10,9 +10,10 @@ import {
   Button,
   Loadable,
   reportSuccess,
-  SettingsAdvanced,
+  SettingsBlock,
   SettingsState,
   type Translate,
+  useAdvancedSettings,
 } from '@agnes/web-ui'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { PluginAdminApi } from '../admin/plugins/api.js'
@@ -124,6 +125,7 @@ export function ModelSlotsPanel({
   /** When true, renders directly inside a dedicated subpage without the collapsible disclosure wrapper. */
   inline?: boolean
 }) {
+  const showAdvanced = useAdvancedSettings()
   const [state, setState] = useState<ModelSlotsState>()
   const [busy, setBusy] = useState(true)
   const [catalog, setCatalog] = useState<ModelSlotCatalog>()
@@ -202,7 +204,6 @@ export function ModelSlotsPanel({
     : t('modelSettings.slots.unset')
   const content = (
     <>
-      <p className={inline ? 'agnes-settings-note' : undefined}>{t('modelSettings.slots.help')}</p>
       {optionsState === 'loading' && (
         <SettingsState tone="loading" data-testid="model-slots-options-loading">
           {t('modelSettings.slots.optionsLoading')}
@@ -264,25 +265,31 @@ export function ModelSlotsPanel({
   )
   if (inline) {
     return (
-      <div className="agnes-settings-stack" data-testid="auxiliary-models-panel">
+      <div className="agnes-settings-stack auxiliary-models-block" data-testid="auxiliary-models-panel">
+        <p className="agnes-settings-note" data-testid="model-slots-scope">
+          {t('modelSettings.slots.help')}
+        </p>
         {content}
       </div>
     )
   }
+  if (!showAdvanced) return null
   return (
-    <SettingsAdvanced
+    <SettingsBlock
+      bare
       id="auxiliary-models"
       tabIndex={-1}
-      title={t('modelSettings.slots.title')}
+      className="auxiliary-models-block"
       data-testid="auxiliary-models"
-      summary={
-        state
-          ? `${t('modelSettings.slots.fast')} ${named(state.slots.fast) ?? fastUnset} · ${t('modelSettings.slots.verifier')} ${named(state.slots.verifier) ?? t('modelSettings.slots.unset')}`
-          : undefined
+      label={t('modelSettings.slots.title')}
+      actions={
+        <span className="agnes-settings-note" data-testid="model-slots-scope">
+          {t('modelSettings.slots.help')}
+        </span>
       }
     >
       {content}
-    </SettingsAdvanced>
+    </SettingsBlock>
   )
 }
 /** The panel for one saved configuration: a new revision remounts it, and its accounts name the models. */

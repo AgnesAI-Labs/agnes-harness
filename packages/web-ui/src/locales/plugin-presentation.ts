@@ -28,9 +28,8 @@ export const pluginPresentationCatalog: LocaleCatalog = {
     conversationOnly:
       'This plugin only provides conversation entries (agents). Choose one under Agents or when starting a new conversation.',
     none: 'No available feature information yet.',
-    appearanceHelp: 'Features can appear here depending on the current conversation’s choices.',
     settingsHelp: 'Open the Configuration tab to review and edit this package’s configuration.',
-    settingsSlots: 'This package has a registered settings area in the current browser.',
+    settingsSlots: 'This plugin has a settings page.',
     noSettings: 'This plugin has no settings to change here.',
     rowPurpose: 'Plugin rows',
     rowPurposeHelp:
@@ -103,9 +102,8 @@ export const pluginPresentationCatalog: LocaleCatalog = {
     unavailable: '暂时无法读取功能信息。',
     conversationOnly: '此插件只提供对话入口（智能体），可在「智能体」或新对话中选择使用。',
     none: '暂无可用功能信息。',
-    appearanceHelp: '功能可能出现在这些位置，具体取决于当前对话的选择。',
     settingsHelp: '打开“配置”标签页，查看和编辑此包的配置。',
-    settingsSlots: '此包在当前浏览器注册了设置区域。',
+    settingsSlots: '此插件有自己的设置页面。',
     noSettings: '此插件没有需要在这里设置的选项。',
     rowPurpose: '插件行',
     rowPurposeHelp: '由包作者声明用途；注册情况与选用状态另行展示。',

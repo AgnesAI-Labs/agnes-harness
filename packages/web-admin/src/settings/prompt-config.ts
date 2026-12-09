@@ -79,6 +79,23 @@ export function withInstructions(latest: SystemPromptConfig, draft: SystemPrompt
   return next
 }
 
+function isVisibleInDialog(node: HTMLElement): boolean {
+  if (node.closest('[hidden]')) return false
+  const dialog = node.closest('dialog')
+  return !dialog || (dialog.open && !dialog.hasAttribute('data-opening'))
+}
+
+function hasNativeRaf(): boolean {
+  return (
+    typeof requestAnimationFrame === 'function' &&
+    typeof document !== 'undefined' &&
+    typeof navigator === 'object' &&
+    !/jsdom|HappyDOM/i.test(navigator.userAgent) &&
+    document.visibilityState !== 'hidden' &&
+    /\[native code\]/.test(Function.prototype.toString.call(requestAnimationFrame))
+  )
+}
+
 /** Whether an element's pane and dialog are open, so a hidden settings pane reads nothing. */
 export function useShown<T extends HTMLElement = HTMLDivElement>(eager: boolean) {
   const ref = useRef<T>(null)
@@ -86,15 +103,27 @@ export function useShown<T extends HTMLElement = HTMLDivElement>(eager: boolean)
   useEffect(() => {
     const node = ref.current
     if (shown || !node) return
+    let frame: number | undefined
     const check = () => {
-      if (!node.closest('[hidden]') && (node.closest('dialog')?.open ?? true)) setShown(true)
+      if (!isVisibleInDialog(node)) return
+      observer.disconnect()
+      if (hasNativeRaf()) {
+        if (frame === undefined)
+          frame = requestAnimationFrame(() => {
+            frame = undefined
+            setShown(true)
+          })
+      } else setShown(true)
     }
-    check()
     // The pane and the dialog around it are shown by attribute changes on its ancestors.
     const observer = new MutationObserver(check)
     for (let parent: HTMLElement | null = node; parent; parent = parent.parentElement)
-      observer.observe(parent, { attributes: true, attributeFilter: ['hidden', 'open'] })
-    return () => observer.disconnect()
+      observer.observe(parent, { attributes: true, attributeFilter: ['hidden', 'open', 'data-opening'] })
+    check()
+    return () => {
+      if (frame !== undefined) cancelAnimationFrame(frame)
+      observer.disconnect()
+    }
   }, [shown])
   return [ref, shown] as const
 }
@@ -110,16 +139,28 @@ export function useVisits<T extends HTMLElement = HTMLDivElement>() {
     const node = ref.current
     if (!node) return
     let visible = false
+    let frame: number | undefined
     const check = () => {
-      const now = !node.closest('[hidden]') && (node.closest('dialog')?.open ?? true)
-      if (now && !visible) setVisits((count) => count + 1)
+      const now = isVisibleInDialog(node)
+      if (now && !visible) {
+        if (hasNativeRaf()) {
+          if (frame === undefined)
+            frame = requestAnimationFrame(() => {
+              frame = undefined
+              setVisits((count) => count + 1)
+            })
+        } else setVisits((count) => count + 1)
+      }
       visible = now
     }
     check()
     const observer = new MutationObserver(check)
     for (let parent: HTMLElement | null = node; parent; parent = parent.parentElement)
-      observer.observe(parent, { attributes: true, attributeFilter: ['hidden', 'open'] })
-    return () => observer.disconnect()
+      observer.observe(parent, { attributes: true, attributeFilter: ['hidden', 'open', 'data-opening'] })
+    return () => {
+      if (frame !== undefined) cancelAnimationFrame(frame)
+      observer.disconnect()
+    }
   }, [])
   return [ref, visits] as const
 }

@@ -158,10 +158,24 @@ it('searches and combines task status and workspace filters without mistaking no
   await vi.waitFor(() => expect(host.textContent).toContain(ux('noMatchingTasks')))
   await act(async () => {
     fill('schedules-search', '')
-    fill('schedules-status-filter', 'all')
-    fill('schedules-workspace-filter', '/work/app')
+    fill('schedules-status-filter', 'workspace:/work/app')
   })
   await vi.waitFor(() => expect(host.querySelectorAll('[data-testid="schedules-row"]')).toHaveLength(3))
+})
+
+it('hides the top search and status filter bar when only archived tasks exist, and offers a quiet link to view archived tasks', async () => {
+  const archivedA = { ...standup, id: 'sched_aaaaaaaaaaaaaaaa', title: 'Archived A', status: 'archived' }
+  const archivedB = { ...report, id: 'sched_bbbbbbbbbbbbbbbb', title: 'Archived B', status: 'archived' }
+  const daemon = api([archivedA, archivedB])
+  const host = await mount(createElement(SchedulesPage, { api: daemon, t }))
+  await vi.waitFor(() => expect(host.querySelector('[data-testid="schedules-empty"]')).not.toBeNull())
+  expect(host.querySelector('[data-testid="schedules-search"]')).toBeNull()
+  expect(host.querySelector('[data-testid="schedules-status-filter"]')).toBeNull()
+  expect(host.querySelector('[data-testid="schedules-show-archived"]')).not.toBeNull()
+  await click('schedules-show-archived', host)
+  await vi.waitFor(() => expect(host.querySelectorAll('[data-testid="schedules-row"]')).toHaveLength(2))
+  expect(host.querySelector('[data-testid="schedules-search"]')).not.toBeNull()
+  expect(host.querySelector('[data-testid="schedules-status-filter"]')).not.toBeNull()
 })
 
 const receiptFixture = (n: number): ScheduleHistoryEntry => ({
@@ -300,7 +314,7 @@ it('updates an expanded history with its parent list while preserving loaded old
 it('collects results, pages history, preserves saved instructions and persists handled status through the API', async () => {
   const newest = receiptFixture(2)
   const { snapshot: _snapshot, ...older } = receiptFixture(1)
-  const daemon = api([standup], {
+  const daemon = api([standup, { ...standup, id: 'sched_2222222222222222', name: 'Evening check' }], {
     history: vi.fn(async (query) => ({
       runs: query.before ? [older] : query.unreadOnly && newest.read ? [] : [newest],
       ...(!query.before ? { nextCursor: newest.id } : {}),
@@ -486,16 +500,16 @@ it('lists where each task runs, filters by target, and links a session target', 
   expect(host.querySelector('[data-testid="schedules-view-results"]')?.getAttribute('href')).toBe(
     '/?session=s1',
   )
-  expect(host.querySelectorAll('[data-testid="schedules-edit"]')).toHaveLength(2)
+  expect(host.querySelectorAll('[data-testid="schedules-actions"]')).toHaveLength(2)
   expect(host.querySelector('[data-testid="schedules-row"]')?.textContent).toContain('Weekly Tue, Thu 14:30')
-  await click('schedules-scope-new-session', host)
+  await act(async () => fill('schedules-status-filter', 'target:new-session'))
   await vi.waitFor(() =>
     expect(daemon.list).toHaveBeenLastCalledWith(expect.objectContaining({ targetKind: 'new-session' })),
   )
   expect(
     [...host.querySelectorAll('[data-testid="schedules-row"]')].map((row) => row.getAttribute('data-target')),
   ).toEqual(['new-session'])
-  await click('schedules-scope-session', host)
+  await act(async () => fill('schedules-status-filter', 'target:session'))
   expect(
     [...host.querySelectorAll('[data-testid="schedules-row"]')].map((row) => row.getAttribute('data-target')),
   ).toEqual(['session'])
@@ -650,6 +664,32 @@ it('greys out only the task being switched, never the header action', async () =
   )
 })
 
+it('retries the refused switch on its own row and checks a run with an unknown outcome', async () => {
+  const control = vi
+    .fn()
+    .mockResolvedValueOnce({ updated: false, code: 'schedule_running' })
+    .mockRejectedValueOnce(new Error('connection reset'))
+    .mockResolvedValue({ updated: true })
+  const daemon = api([standup, report], { control })
+  const host = await mount(createElement(SchedulesPage, { api: daemon, t }))
+  const row = () => host.querySelectorAll('[data-testid="schedules-row"]')[1]!
+  await vi.waitFor(() => expect(row()).toBeDefined())
+  await click('schedules-enabled', row())
+  const feedback = () => row().querySelector('.automation-control-feedback')!
+  expect(feedback().querySelector('[data-testid="schedules-error"]')).not.toBeNull()
+  expect(row().querySelector('[data-testid="schedules-enabled"]')?.getAttribute('aria-checked')).toBe('true')
+  const recover = () => act(async () => feedback().querySelector('button')?.click())
+  await recover()
+  expect(control.mock.calls).toEqual([
+    [{ id: report.id, action: 'pause' }],
+    [{ id: report.id, action: 'pause' }],
+  ])
+  await click('schedules-run-now', row())
+  await recover()
+  expect(control.mock.calls[2]).toEqual([{ id: report.id, action: 'run' }])
+  expect(control).toHaveBeenCalledTimes(3)
+})
+
 it('opens a saved task with its values and archives it after confirmation', async () => {
   let rows: unknown[] = [standup]
   const daemon = api([], {
@@ -661,7 +701,8 @@ it('opens a saved task with its values and archives it after confirmation', asyn
   })
   const host = await mount(createElement(SchedulesPage, { api: daemon, t }))
   await vi.waitFor(() => expect(host.querySelector('[data-testid="schedules-row"]')).not.toBeNull())
-  await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="schedules-edit"]')?.click())
+  await click('schedules-actions', host)
+  await click('schedules-edit')
   expect(document.querySelector<HTMLInputElement>('[data-testid="schedules-kind-weekly"]')?.checked).toBe(
     true,
   )
@@ -763,22 +804,39 @@ it('round-trips a task through the form and orders Agnes AI models first', () =>
   expect(draft).toMatchObject({ frequency: 'cron', cron: '*/5 * * * *', zone: 'UTC', preset: 'review' })
   expect(targetOf(draft, choices)).toEqual(target)
   expect(selectorOf(draft)).toEqual({ cron: { expr: '*/5 * * * *', timeZone: 'UTC' } })
+  expect(selectorOf({ ...draft, zone: 'Asia/Tokyo' })).toEqual({
+    cron: { expr: '*/5 * * * *', timeZone: 'Asia/Tokyo' },
+  })
   for (const unattendedApproval of ['notify', 'refuse'] as const) {
     const target = { kind: 'session' as const, sessionKey: 's1', unattendedApproval }
-    const [saved] = rowsOf({ schedules: [{ ...standup, target }] })
+    const selector = { cron: { expr: '15 4 * * 1-5' } }
+    const [saved] = rowsOf({ schedules: [{ ...standup, target, selector }] })
     if (!saved) throw new Error('saved schedule')
     const edited = { ...draftOf(saved, choices, Date.now()), title: 'Renamed only' }
     expect(edited.unattendedApproval).toBe(unattendedApproval)
     expect(targetOf(edited, choices)).toEqual(target)
+    expect(edited.zone).toBe('UTC')
+    expect(selectorOf(edited)).toEqual(selector)
+    expect(selectorOf({ ...edited, zone: 'America/Los_Angeles' })).toEqual({
+      cron: { ...selector.cron, timeZone: 'America/Los_Angeles' },
+    })
   }
+  const precise = { at: '2030-01-01T10:00:37.275Z' }
+  const [oneTime] = rowsOf({ schedules: [{ ...standup, selector: precise }] })
+  if (!oneTime) throw new Error('one-time task')
+  expect(selectorOf({ ...draftOf(oneTime, choices, Date.now()), title: 'Renamed only' })).toEqual(precise)
+
   // A create-only "after N seconds" reminder edits as a one-time task at its next run.
   const [later] = rowsOf({
     schedules: [
-      { ...standup, selector: { after_seconds: 600 }, nextRunAt: Date.parse('2030-01-01T10:00:00Z') },
+      { ...standup, selector: { after_seconds: 600 }, nextRunAt: Date.parse('2030-01-01T10:00:47.583Z') },
     ],
   })
   if (!later) throw new Error('later')
-  expect(selectorOf(draftOf(later, choices, Date.now()))).toEqual({ at: '2030-01-01T10:00:00.000Z' })
+  const reminder = draftOf(later, choices, Date.now())
+  expect(selectorOf({ ...reminder, title: 'Renamed reminder' })).toEqual({ at: '2030-01-01T10:00:47.583Z' })
+  const changeTime = { ...reminder, at: '2030-01-01T10:02' }
+  expect(selectorOf(changeTime)).toEqual({ at: new Date(changeTime.at).toISOString() })
   // Rows of an unexpected shape are left out instead of breaking the list.
   expect(rowsOf({ schedules: [{ id: 'x' }, standup] })).toHaveLength(1)
   expect(
@@ -873,7 +931,8 @@ it('keeps the saved loop, ordered bundles and model when only the title changes 
     }),
   )
   await vi.waitFor(() => expect(host.querySelector('[data-testid="schedules-row"]')).not.toBeNull())
-  await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="schedules-edit"]')?.click())
+  await click('schedules-actions', host)
+  await click('schedules-edit')
   expect(document.querySelector('[data-testid="schedules-mode-saved"]')?.textContent).toContain(
     'saved, not available now',
   )
@@ -966,7 +1025,6 @@ it('keeps run and approval states current while the page is open, and rests whil
     })
     expect(list).toHaveBeenCalledTimes(settled + 1)
     // «Run now» polls quickly until the run shows, even before the list says it is running.
-    await click('schedules-actions')
     await click('schedules-run-now')
     expect(document.querySelector('[data-testid="schedules-run-requested"] button')).toBeNull()
     const afterRun = list.mock.calls.length
@@ -1279,8 +1337,9 @@ it('excludes legacy chats on creation and retains only the unchanged legacy edit
     }),
   })
   const host = await mount(createElement(SchedulesPage, { api: daemon, t }))
-  await vi.waitFor(() => expect(host.querySelector('[data-testid="schedules-edit"]')).not.toBeNull())
-  await click('schedules-edit', host)
+  await vi.waitFor(() => expect(host.querySelector('[data-testid="schedules-actions"]')).not.toBeNull())
+  await click('schedules-actions', host)
+  await click('schedules-edit')
   const choices = () =>
     [...document.querySelectorAll<HTMLOptionElement>('[data-testid="schedules-workspace"] option')].map(
       (option) => option.value,

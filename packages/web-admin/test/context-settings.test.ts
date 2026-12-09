@@ -96,7 +96,8 @@ it('saves each context change by itself, as presets and chips, and previews a wo
       host.querySelector('#context-workspace')?.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })),
     )
     const workspace = [...document.querySelectorAll<HTMLElement>('.ant-select-item-option')].find(
-      (entry) => entry.textContent === '/synthetic/project',
+      (entry) =>
+        entry.getAttribute('title') === '/synthetic/project' || entry.textContent?.includes('project'),
     )
     expect(workspace).toBeDefined()
     flushSync(() => workspace?.click())

@@ -267,7 +267,7 @@ export function AutoReviewPanel({ canSave }: { canSave: boolean }) {
               </Banner>
             )}
             <SettingsBlock label={t('scope')}>
-              <SettingsItem label={t('tools')} description={t('allWhenEmpty')}>
+              <SettingsItem label={t('tools')} info={t('allWhenEmpty')}>
                 <SettingsChips
                   data-testid="auto-review-tools"
                   label={t('tools')}
@@ -277,7 +277,7 @@ export function AutoReviewPanel({ canSave }: { canSave: boolean }) {
                   onChange={(next) => edit({ eligibleTools: next.length ? next : undefined })}
                 />
               </SettingsItem>
-              <SettingsItem label={t('categories')} description={t('allWhenEmpty')}>
+              <SettingsItem label={t('categories')} info={t('allWhenEmpty')}>
                 <SettingsChipToggle<(typeof CATEGORIES)[number]>
                   data-testid="auto-review-categories"
                   label={t('categories')}

@@ -234,6 +234,28 @@ it.each([undefined, 'http://cloud.test:8443'])(
   },
 )
 
+it('keeps the home selection during settings history traversal and restores a changed Skills scope', () => {
+  const first = 'a'.repeat(64)
+  const second = 'b'.repeat(64)
+  const route = `/?page=plugins&tab=skills&workspaceId=${first}`
+  history.replaceState(null, '', route)
+  const stop = bindHomeRouting()
+  try {
+    const skills = homeNavigation.getSnapshot()
+    expect(skills).toEqual({ id: 'plugins', selection: { tab: 'skills' } })
+    history.replaceState(null, '', `${route}&settings=diagnostics/isolation`)
+    window.dispatchEvent(new PopStateEvent('popstate'))
+    expect(homeNavigation.getSnapshot()).toBe(skills)
+
+    history.replaceState(null, '', route.replace(first, second))
+    window.dispatchEvent(new PopStateEvent('popstate'))
+    expect(homeNavigation.getSnapshot()).toEqual(skills)
+    expect(homeNavigation.getSnapshot()).not.toBe(skills)
+  } finally {
+    stop()
+  }
+})
+
 it('restores page history and drops the Skills workspace when leaving its scope', () => {
   const workspaceId = 'a'.repeat(64)
   const skills = `/?page=plugins&tab=skills&session=s&workspaceId=${workspaceId}`

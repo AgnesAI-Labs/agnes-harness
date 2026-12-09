@@ -105,21 +105,33 @@
     line-height: 1.6;
     color: var(--agnes-text-secondary);
   }
-  .resource-facts {
+  .resource-roots ul {
+    margin: 0.375rem 0 0;
+    padding: 0;
+    list-style: none;
+  }
+  .resource-roots li {
+    padding: 0.375rem 0;
+    color: var(--agnes-text-secondary);
+    font-size: var(--font-size-xs);
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+  }
+  .resource-facts:not(.agh-fact-list) {
     display: grid;
     grid-template-columns: minmax(104px, 0.75fr) minmax(0, 1.25fr);
     gap: var(--s8) var(--s16);
     margin: var(--s20) 0;
     padding: var(--s16);
-    border: 1px solid var(--agnes-line-primary);
+    border: 1px solid var(--agnes-line-subtle);
     border-radius: var(--radius-card);
-    background: var(--agnes-bg-page);
+    background: var(--agnes-bg-surface);
   }
-  .resource-facts dt {
+  .resource-facts:not(.agh-fact-list) dt {
     color: var(--agnes-text-secondary);
     font-size: var(--font-size-xs);
   }
-  .resource-facts dd {
+  .resource-facts:not(.agh-fact-list) dd {
     margin: 0;
     color: var(--agnes-text-primary);
     font-size: var(--font-size-sm);
@@ -140,7 +152,7 @@
     gap: 0.625rem;
     margin-top: var(--s12);
     padding: 0.625rem var(--s12);
-    border: 1px solid var(--agnes-line-primary);
+    border: 1px solid var(--agnes-line-subtle);
     border-radius: var(--radius-card);
     color: var(--agnes-text-secondary);
     background: var(--agnes-bg-surface);
@@ -164,11 +176,11 @@
     .resource-toolbar-actions:has(> #skill-refresh[hidden]) > #mcp-create {
       grid-column: 1 / -1;
     }
-    .resource-facts {
+    .resource-facts:not(.agh-fact-list) {
       grid-template-columns: 1fr;
       gap: 0.125rem;
     }
-    .resource-facts dt {
+    .resource-facts:not(.agh-fact-list) dt {
       margin-top: var(--s8);
     }
   }
@@ -390,10 +402,9 @@
     border: 0;
     border-radius: var(--radius-full);
     background: var(--agnes-switch-track);
-    /* The hairline is the track's 3:1 boundary; the fill alone is only a tint. */
-    box-shadow: inset 0 0 0 var(--hairline) var(--agnes-input-border);
+    box-shadow: inset 0 0 0 var(--hairline) var(--agnes-line-subtle);
     cursor: pointer;
-    transition: background-color var(--motion-medium) var(--motion-ease-out);
+    transition: background-color var(--transition-fast);
   }
   .switch:hover:not(:disabled) {
     background: var(--agnes-switch-track);
@@ -414,18 +425,15 @@
     background: var(--agnes-switch-knob);
     box-shadow: var(--shadow-knob);
     transform: translateY(-50%);
-    /* The knob settles on a slight spring; the colour simply follows. */
-    transition: transform var(--motion-medium) var(--motion-spring);
+    transition: transform var(--transition-fast);
   }
   .switch[aria-checked="true"],
   .switch[aria-checked="true"]:hover:not(:disabled) {
-    background: var(--agnes-brand-primary);
+    background: var(--agnes-switch-checked-bg);
     box-shadow: none;
   }
   .switch[aria-checked="true"] .switch-knob {
-    /* 轨道是品牌填充色，圆钮沿用"品牌填充上的内容色"这个既有语义 token，
-     深浅色各自取到正确的前景（浅色白、深色近黑）。 */
-    background: var(--agnes-button-primary-content);
+    background: var(--agnes-switch-checked-knob);
     transform: translate(calc(var(--switch-width) - var(--switch-height)), -50%);
   }
   .switch:focus-visible {
@@ -534,21 +542,23 @@
     color: var(--agnes-text-emphasis);
     font-weight: 600;
   }
-  .plugin-facts {
+  .plugin-facts:not(.agh-fact-list) {
     display: grid;
     grid-template-columns: 5.25rem minmax(0, 1fr);
     gap: var(--s8) var(--s12);
     margin: var(--s20) 0 0;
-    padding: var(--s12);
+    padding: var(--s12) var(--s16);
+    border: 1px solid var(--agnes-line-subtle);
     border-radius: var(--radius-card);
-    background: var(--agnes-bg-card);
+    background: var(--agnes-bg-group);
+    box-shadow: var(--agnes-card-highlight), var(--shadow-card);
     font-size: var(--font-size-xs);
     line-height: 1.6;
   }
-  .plugin-facts dt {
+  .plugin-facts:not(.agh-fact-list) dt {
     color: var(--agnes-text-secondary);
   }
-  .plugin-facts dd {
+  .plugin-facts:not(.agh-fact-list) dd {
     min-width: 0;
     margin: 0;
     overflow-wrap: anywhere;
@@ -561,18 +571,161 @@
     min-width: 0;
     display: grid;
     grid-template-columns: minmax(0, 1fr);
-    gap: var(--s24);
+    gap: var(--s16);
   }
   .plugin-detail-stack > .plugin-facts {
     margin-block: 0;
   }
-  /* The config panel's parts — notice, toolbar, row picker, notes, form, technical fold — are
-     separate blocks in plain flow; the stack keeps them from touching. */
+  /* Plugin configuration panel: Apple Grouped Inset Card header, schema card, and right-aligned footer. */
   .plugin-config-panel {
     min-width: 0;
     display: grid;
     grid-template-columns: minmax(0, 1fr);
+    gap: var(--s16);
+  }
+  .plugin-config-empty {
+    margin: 0;
+    padding: var(--s16);
+    border: 1px solid var(--agnes-line-subtle);
+    border-radius: var(--radius-card);
+    background: var(--agnes-bg-surface);
+    color: var(--agnes-text-secondary);
+    font-size: var(--font-size-sm);
+  }
+  .plugin-config-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: var(--s8) var(--s12);
+    min-width: 0;
+    padding: var(--s10) var(--s12);
+    border: 1px solid var(--agnes-line-subtle);
+    border-radius: var(--radius-card);
+    background: var(--agnes-bg-surface);
+    box-shadow: var(--agnes-card-highlight), var(--shadow-card);
+  }
+  .plugin-config-header-meta {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--s8);
+    flex: 1 1 12rem;
+    min-width: 0;
+  }
+  .plugin-config-entry-select {
+    width: auto;
+    max-width: 100%;
+    min-width: 10rem;
+  }
+  .plugin-config-row-badge {
+    display: inline-flex;
+    align-items: center;
+    max-width: 100%;
+    padding: var(--s2) var(--s8);
+    border: 1px solid var(--agnes-line-primary);
+    border-radius: var(--radius-sm);
+    background: var(--agnes-bg-subtle);
+    color: var(--agnes-text-secondary);
+    font-family: var(--font-mono);
+    font-size: var(--font-size-xs);
+    line-height: 1.4;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .plugin-config-reload-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: var(--s2) var(--s10);
+    border-radius: var(--radius-pill);
+    background: var(--agnes-status-info-bg);
+    color: var(--agnes-status-info-text);
+    font-size: var(--font-size-xs);
+    font-weight: var(--font-weight-medium);
+    line-height: 1.4;
+  }
+  .plugin-config-reload-pill[data-reload="live"] {
+    background: var(--agnes-status-success-bg);
+    color: var(--agnes-status-success-text);
+  }
+  .plugin-config-errors {
+    display: grid;
+    margin: 0;
+    padding: var(--s10) var(--s16);
+    list-style: none;
+    border: 1px solid var(--agnes-status-danger-border);
+    border-radius: var(--radius-card);
+    background: var(--agnes-status-danger-bg);
+    color: var(--agnes-status-danger-text);
+    font-size: var(--font-size-xs);
+    line-height: 1.5;
+  }
+  .plugin-config-errors > li {
+    padding: var(--s4) 0;
+    overflow-wrap: anywhere;
+  }
+  .plugin-config-form {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--s16);
+    min-width: 0;
+  }
+  .plugin-config-fields {
+    min-width: 0;
+  }
+  .plugin-config-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
     gap: var(--s12);
+    padding-top: var(--s12);
+    border-top: 1px solid var(--agnes-line-subtle);
+  }
+  .plugin-config-validating {
+    color: var(--agnes-text-tertiary);
+    font-size: var(--font-size-xs);
+  }
+  .plugin-config-footer-actions {
+    display: flex;
+    align-items: center;
+    gap: var(--s8);
+    margin-inline-start: auto;
+  }
+  .plugin-config-history {
+    padding-top: var(--s4);
+    border-top: 1px solid var(--agnes-line-subtle);
+  }
+  .plugin-config-revision {
+    margin: 0 0 var(--s8);
+    color: var(--agnes-text-tertiary);
+    font-size: var(--font-size-xs);
+    font-variant-numeric: tabular-nums;
+  }
+  .plugin-config-audit-item {
+    display: grid;
+    gap: var(--s8);
+    padding: var(--s10) var(--s12);
+    border: 1px solid var(--agnes-line-subtle);
+    border-radius: var(--radius-md);
+    background: var(--agnes-bg-surface);
+  }
+  .plugin-config-audit-item + .plugin-config-audit-item {
+    margin-top: var(--s8);
+  }
+  .plugin-config-audit-item > p {
+    margin: 0;
+    color: var(--agnes-text-secondary);
+    font-size: var(--font-size-xs);
+  }
+  .plugin-config-audit-item > pre {
+    margin: 0;
+    padding: var(--s8);
+    border-radius: var(--radius-sm);
+    background: var(--agnes-bg-code);
+    font-size: var(--font-size-xs);
+    overflow-x: auto;
   }
   .plugin-blockers,
   .plugin-operations {
@@ -583,7 +736,7 @@
     background: var(--agnes-status-danger-bg);
   }
   .plugin-operations {
-    border-color: var(--agnes-line-primary);
+    border-color: var(--agnes-line-subtle);
     background: var(--agnes-bg-surface);
   }
   .plugin-blockers h3,
@@ -594,11 +747,16 @@
   }
   .plugin-blockers ul {
     display: grid;
-    gap: var(--s8);
-    margin: 0.625rem 0 0;
-    padding-left: var(--s16);
+    margin: var(--s8) 0 0;
+    padding: 0;
+    list-style: none;
     color: var(--agnes-status-danger-text);
     font-size: var(--font-size-xs);
+    line-height: 1.55;
+  }
+  .plugin-blockers li {
+    padding: 0.375rem 0;
+    overflow-wrap: anywhere;
   }
   .danger-button {
     min-height: 2.25rem;
@@ -645,7 +803,7 @@
   }
   /* Each connection method is one native button or link covering the entire card. */
   #mcp-methods {
-    gap: var(--s8);
+    gap: var(--s10);
   }
   #mcp-methods > .mcp-method-card {
     /* Keep edge clicks inside the native action while it is pressed. */
@@ -659,21 +817,83 @@
     padding: var(--s12) var(--s16);
     border: 1px solid var(--agnes-line-primary);
     border-radius: var(--radius-card);
-    background: var(--agnes-bg-group);
+    background: var(--agnes-bg-surface);
+    box-shadow: var(--agnes-card-highlight), var(--shadow-card);
     text-align: start;
     white-space: normal;
     transition:
       border-color var(--transition-fast),
-      background-color var(--transition-fast);
+      background-color var(--transition-fast),
+      box-shadow var(--transition-fast);
   }
   #mcp-methods > .mcp-method-card:hover {
     border-color: var(--agnes-line-emphasis);
-    background: var(--agnes-bg-card);
+    background: var(--agnes-bg-surface-elevated);
+    box-shadow: var(--shadow-card-hover);
   }
   #mcp-methods > .mcp-method-card:focus-visible {
     border-color: var(--agnes-brand-focus-ring);
     outline: var(--focus-outline);
     outline-offset: 1px;
+  }
+  #mcp-connection-fields:not([hidden]) {
+    padding: var(--s16) var(--s20);
+    border: 1px solid var(--agnes-line-primary);
+    border-radius: var(--radius-card);
+    background: var(--agnes-bg-surface);
+    box-shadow: var(--agnes-card-highlight), var(--shadow-card);
+    gap: var(--s12);
+  }
+  #mcp-connection-fields .form-field {
+    display: grid;
+    gap: var(--s4);
+    min-width: 0;
+  }
+  #mcp-connection-fields .form-field > span:first-child {
+    color: var(--agnes-text-primary);
+    font-size: var(--font-size-sm);
+    font-weight: var(--font-weight-medium);
+  }
+  #mcp-connection-fields .form-hint {
+    margin: 0;
+    color: var(--agnes-text-tertiary);
+    font-size: var(--font-size-xs);
+    line-height: 1.5;
+  }
+  #mcp-connection-fields > a {
+    color: var(--agnes-brand-primary);
+    font-size: var(--font-size-xs);
+    justify-self: start;
+  }
+  #mcp-connection-fields > #mcp-advanced {
+    margin-top: var(--s4);
+  }
+  @media (max-width: 520px) {
+    #mcp-dialog .plugin-dialog-form {
+      padding: var(--s12);
+    }
+    .plugins-page-hosted > #mcp-dialog[data-presentation="page"] .plugin-dialog-form {
+      padding: 0;
+    }
+    #mcp-connection-fields:not([hidden]) {
+      padding: var(--s12);
+    }
+    #mcp-dialog .agnes-settings-row,
+    #mcp-connection-fields .form-field,
+    #mcp-advanced .form-field {
+      display: flex;
+      flex-direction: column;
+      align-items: stretch;
+      min-width: 0;
+    }
+    #mcp-dialog
+      :is(#mcp-connection-fields, #mcp-advanced)
+      :is(#mcp-url, #mcp-command, .agnes-settings-input:not([type="checkbox"]):not([type="radio"])) {
+      width: 100%;
+      min-width: 0;
+      max-width: 100%;
+      box-sizing: border-box;
+    }
   }
   #mcp-methods .mcp-method-copy {
     flex: 1;
@@ -705,7 +925,7 @@
     font-size: var(--font-size-xs);
     line-height: 1.6;
   }
-  .confirm-facts-list {
+  .confirm-facts-list:not(.agh-fact-list) {
     display: grid;
     grid-template-columns: minmax(5.75rem, 7rem) minmax(0, 1fr);
     gap: var(--s4) 0.625rem;
@@ -717,14 +937,14 @@
     font-size: var(--font-size-xs);
     line-height: 1.6;
   }
-  .confirm-facts-list pre {
+  .confirm-facts-list:not(.agh-fact-list) pre {
     white-space: pre-wrap;
     overflow-wrap: anywhere;
   }
-  .confirm-facts-list dt {
+  .confirm-facts-list:not(.agh-fact-list) dt {
     color: var(--agnes-text-tertiary);
   }
-  .confirm-facts-list dd {
+  .confirm-facts-list:not(.agh-fact-list) dd {
     min-width: 0;
     margin: 0;
     overflow-wrap: anywhere;
@@ -737,42 +957,50 @@
     border: 1px solid var(--agnes-line-primary);
     border-radius: var(--radius-card);
     background: var(--agnes-bg-group);
+    box-shadow: var(--shadow-card);
   }
   .confirm-review-section > .agh-disclosure-summary {
-    padding: 0.625rem var(--s12);
+    padding: var(--s10, 0.625rem) var(--s16);
     cursor: pointer;
     color: var(--agnes-text-primary);
-    font-size: var(--font-size-xs);
-    font-weight: var(--font-weight-semibold);
+    font-size: var(--font-size-sm);
+    font-weight: var(--font-weight-medium);
     list-style-position: inside;
   }
   .confirm-review-content {
     display: grid;
-    gap: 0.625rem;
+    gap: var(--s10, 0.625rem);
     min-width: 0;
-    padding: var(--s12);
+    padding: 0 var(--s16) var(--s12);
   }
   .confirm-review-content ul {
     display: grid;
-    gap: var(--s8);
     margin: 0;
-    padding-left: var(--s16);
+    padding: 0;
+    list-style: none;
     color: var(--agnes-text-secondary);
     font-size: var(--font-size-xs);
     line-height: 1.6;
   }
   .confirm-review-content li {
+    padding: 0.375rem 0;
     overflow-wrap: anywhere;
   }
   .confirm-contributions {
-    padding-left: var(--s16);
+    padding: 0;
+    margin: 0;
+    list-style: none;
   }
   .confirm-contributions li {
     padding: var(--s8) 0;
-    border-bottom: 1px solid var(--agnes-line-primary);
   }
-  .confirm-contributions li:last-child {
-    border-bottom: 0;
+  .resource-roots li + li,
+  .confirm-review-content li + li {
+    border-top: 1px solid var(--agnes-line-subtle);
+  }
+  .plugin-config-errors > li + li,
+  .plugin-blockers li + li {
+    border-top: 1px solid var(--agnes-status-danger-border);
   }
   .confirm-contributions p,
   .confirm-empty-fact {
@@ -855,11 +1083,11 @@
     .plugin-dialog-form {
       padding: var(--s16);
     }
-    .confirm-facts-list {
+    .confirm-facts-list:not(.agh-fact-list) {
       grid-template-columns: 1fr;
       gap: 0.125rem;
     }
-    .confirm-facts-list dd {
+    .confirm-facts-list:not(.agh-fact-list) dd {
       margin-bottom: var(--s8);
     }
   }

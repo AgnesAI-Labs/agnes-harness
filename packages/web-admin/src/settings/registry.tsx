@@ -14,11 +14,11 @@ import {
   SettingsExpand,
   SettingsGroup,
   SettingsItem,
-  SettingsTechnicalDetails,
   scopedResourceKey,
   useResource,
+  useSettingsSubpages,
 } from '@agnes/web-ui'
-import { type ReactNode, useState } from 'react'
+import { type ReactNode, useEffect, useState } from 'react'
 import type { PluginAdminApi } from '../admin/plugins/api.js'
 import { BundlesPanel, SessionDefaultsPanel } from '../admin/plugins/control-panel.js'
 import { ApplicationPanel } from './application.js'
@@ -26,6 +26,7 @@ import { AutoReviewPanel } from './auto-review.js'
 import { ContextPanel } from './context.js'
 import { DiagnosticsPanel } from './diagnostics.js'
 import { ExamplesPanel } from './examples.js'
+import { useJobsAvailable } from './jobs-api.js'
 import { JobsPanel } from './jobs-panel.js'
 import { PermissionDefaults } from './permission-defaults.js'
 import { PinsPanel } from './pins.js'
@@ -58,6 +59,16 @@ export type RuntimeSettingsContext = {
   schedules?: SchedulesApi | undefined
   snapshot: RuntimeAdminSnapshot | undefined
 }
+
+/** The everyday model setting uses the same defaults as the registered Run configuration page. */
+export function PrimarySessionModel({
+  api,
+  canSave,
+  pluginText,
+}: Pick<RuntimeSettingsContext, 'api' | 'canSave' | 'pluginText'>) {
+  return <SessionDefaultsPanel api={api} canSave={canSave} t={pluginText} modelOnly />
+}
+
 // Native account/resource panes keep their stable IDs and controller lifetime.
 const NativePaneBridge = () => null
 for (const [id, group, pane, navigationId, key, order] of [
@@ -72,7 +83,7 @@ for (const [id, group, pane, navigationId, key, order] of [
       nativePane: pane,
       navigationId,
       titleKey: `settings-shell.${key}`,
-      groupTitleKey: `settings-shell.${key}`,
+      groupTitleKey: id === 'general' ? 'settings-shell.group.general' : `settings-shell.${key}`,
       icon: group,
       order,
       component: NativePaneBridge,
@@ -141,7 +152,7 @@ function RuntimeDetails({ c, t }: { c: RuntimeSettingsContext; t: UiExtensionCon
         )}
         <SettingsExpand
           label={t('generation')}
-          hint={t('generationHelp')}
+          info={t('generationHelp')}
           value={generations.length ? t('generationCount', { count: generations.length }) : undefined}
           data-testid="runtime-generations"
         >
@@ -159,7 +170,7 @@ function RuntimeDetails({ c, t }: { c: RuntimeSettingsContext; t: UiExtensionCon
           </SettingsExpand>
         )}
         {snapshot && c.api && (
-          <SettingsExpand label={t('local')} hint={t('localShort')} data-testid="runtime-local">
+          <SettingsExpand label={t('local')} info={t('localShort')} data-testid="runtime-local">
             <LocalPluginsPanel
               api={c.api}
               snapshot={snapshot}
@@ -174,6 +185,108 @@ function RuntimeDetails({ c, t }: { c: RuntimeSettingsContext; t: UiExtensionCon
     </SettingsDrill>
   )
 }
+
+function DiagnosticJobs({ t }: { t: UiExtensionContext['t'] }) {
+  const available = useJobsAvailable()
+  const { stack, back, close } = useSettingsSubpages()
+  useEffect(() => {
+    if (!available && stack.at(-1) === 'background-jobs') close()
+  }, [available, stack, close])
+  if (!available) return null
+  return (
+    <SettingsDrill id="background-jobs" data-testid="diagnostics-open-jobs" label={t('settings-shell.jobs')}>
+      <JobsPanel onBackToDiagnostics={back} />
+    </SettingsDrill>
+  )
+}
+
+function DiagnosticIsolation({
+  api,
+  t,
+}: Pick<RuntimeSettingsContext, 'api'> & { t: UiExtensionContext['t'] }) {
+  const { stack } = useSettingsSubpages()
+  const [intended, setIntended] = useState(false)
+  const read = intended || stack.includes('isolation')
+  const prepare = () => setIntended(true)
+  // Warm this drill on pointer or keyboard intent. Other diagnostic actions do not need the catalog.
+  const status = useResource(
+    read && api ? scopedResourceKey(api, 'settings:security-details') : undefined,
+    async () => {
+      if (!api) throw new Error('Admin unavailable')
+      return api.runtime()
+    },
+    { page: false },
+  )
+  return (
+    <SettingsDrill
+      id="isolation"
+      data-testid="sandbox-isolation"
+      label={t('security')}
+      onPointerEnter={prepare}
+      onFocus={prepare}
+    >
+      <SettingsBlock
+        state={!status.data ? (status.error ? 'error' : status.loading ? 'loading' : undefined) : undefined}
+        onReload={status.reload}
+      >
+        {status.data && <SecurityStatusPanel status={status.data.security} t={t} view="details" />}
+      </SettingsBlock>
+    </SettingsDrill>
+  )
+}
+function hasNativeRaf(): boolean {
+  return (
+    typeof requestAnimationFrame === 'function' &&
+    typeof document !== 'undefined' &&
+    typeof navigator === 'object' &&
+    !/jsdom|HappyDOM/i.test(navigator.userAgent) &&
+    document.visibilityState !== 'hidden' &&
+    /\[native code\]/.test(Function.prototype.toString.call(requestAnimationFrame))
+  )
+}
+
+function ModelsSettingsSection({
+  c,
+  t,
+}: {
+  c: RuntimeSettingsContext
+  t: (key: string, vars?: Record<string, string | number>) => string
+}) {
+  const [stage, setStage] = useState(() => (hasNativeRaf() ? 0 : 3))
+  useEffect(() => {
+    if (stage >= 3) return
+    const frame = requestAnimationFrame(() => setStage((current) => current + 1))
+    return () => cancelAnimationFrame(frame)
+  }, [stage])
+  return (
+    <>
+      <SettingsGroup>
+        <SettingsItem icon="bot" label={t('agentGallery')}>
+          <Button appearance="link" onClick={() => c.navigate('examples')}>
+            {t('browseAgents')} <Icon name="chevron-right" />
+          </Button>
+        </SettingsItem>
+      </SettingsGroup>
+      {stage >= 1 && (
+        <div id="settings-subsection-models" tabIndex={-1} className="agnes-settings-anchor">
+          <SessionDefaultsPanel
+            api={c.api}
+            canSave={c.canSave}
+            t={c.pluginText}
+            providers={c.snapshot?.providers}
+          />
+        </div>
+      )}
+      {stage >= 2 && (
+        <div id="settings-subsection-context" tabIndex={-1} className="agnes-settings-anchor">
+          <ContextPanel canSave={c.canSave} />
+        </div>
+      )}
+      {stage >= 3 && <PromptRows canSave={c.canSave} />}
+    </>
+  )
+}
+
 const definitions: readonly [
   string,
   string,
@@ -185,7 +298,7 @@ const definitions: readonly [
     'security',
     'security',
     20,
-    (c, t) => (
+    (c) => (
       <>
         {c.snapshot && (
           <>
@@ -197,7 +310,6 @@ const definitions: readonly [
               security={c.snapshot.security}
             />
             <AutoReviewPanel canSave={c.canSave} />
-            <SecurityStatusPanel status={c.snapshot.security} t={t} />
           </>
         )}
         {/* Keys are part of what the agent may use; they need no runtime catalog to list. */}
@@ -207,44 +319,7 @@ const definitions: readonly [
       </>
     ),
   ],
-  [
-    'accounts',
-    'models',
-    11,
-    (c, t) => (
-      <>
-        <p className="agnes-settings-note">{t('runConfigIntro')}</p>
-        <SettingsGroup>
-          <SettingsItem icon="bot" label={t('agentGallery')}>
-            <Button appearance="link" onClick={() => c.navigate('examples')}>
-              {t('open')} <Icon name="chevron-right" />
-            </Button>
-          </SettingsItem>
-        </SettingsGroup>
-        <div id="settings-subsection-models" tabIndex={-1} className="agnes-settings-anchor">
-          <SessionDefaultsPanel
-            api={c.api}
-            canSave={c.canSave}
-            t={c.pluginText}
-            providers={c.snapshot?.providers}
-          />
-        </div>
-        <SettingsTechnicalDetails title={t('technicalDetails')} data-testid="run-config-technical">
-          <p>{t('compositionDetailsHelp')}</p>
-          <BundlesPanel
-            api={c.api}
-            canSave={c.canSave}
-            t={c.pluginText}
-            presets={c.snapshot?.presets ?? []}
-          />
-        </SettingsTechnicalDetails>
-        <div id="settings-subsection-context" tabIndex={-1} className="agnes-settings-anchor">
-          <ContextPanel canSave={c.canSave} />
-        </div>
-        <PromptRows canSave={c.canSave} />
-      </>
-    ),
-  ],
+  ['accounts', 'models', 11, (c, t) => <ModelsSettingsSection c={c} t={t} />],
   [
     'advanced',
     'diagnostics',
@@ -252,14 +327,19 @@ const definitions: readonly [
     (c, t) => (
       <DiagnosticsPanel
         maintenance={
-          <SettingsDrill
-            id="plugin-file-cleanup"
-            data-testid="runtime-pins"
-            label={t('pinsTitle')}
-            description={t('pinsHelp')}
-          >
-            <PinsPanel api={c.api} canRelease={!!c.canRelease} t={t} />
-          </SettingsDrill>
+          <>
+            <DiagnosticJobs t={t} />
+            <DiagnosticIsolation api={c.api} t={t} />
+            <BundlesPanel api={c.api} canSave={c.canSave} t={c.pluginText} />
+            <SettingsDrill
+              id="plugin-file-cleanup"
+              data-testid="runtime-pins"
+              label={t('pinsTitle')}
+              description={t('pinsHelp')}
+            >
+              <PinsPanel api={c.api} canRelease={!!c.canRelease} t={t} />
+            </SettingsDrill>
+          </>
         }
         integrations={<RuntimeDetails c={c} t={t} />}
       />
@@ -329,18 +409,3 @@ export const PLUGIN_ADMIN_PAGES: readonly SettingsSection[] = (
   runtimeCatalog: false,
   component: ({ context }) => render(context.data as RuntimeSettingsContext, context.t),
 }))
-
-/** Installed by the provider-independent jobs client contribution. */
-export function registerJobsSettingsContribution(): () => void {
-  if (settingsSections.get('background-jobs')) return () => undefined
-  return settingsSections.register({
-    id: 'background-jobs',
-    group: 'advanced',
-    order: 80,
-    icon: 'terminal',
-    runtimeCatalog: false,
-    titleKey: 'settings-shell.jobs',
-    groupTitleKey: 'settings-shell.advanced',
-    component: () => <JobsPanel />,
-  })
-}

@@ -80,6 +80,7 @@ export const operationsCatalog: LocaleCatalog = {
     'review.policy': 'Sandbox and network',
     'review.policy.current': 'Follows the current policy',
     'review.source': 'Source',
+    'review.requestedSource': 'Requested source',
     'review.bundled': 'Provided with this AGH',
     'review.signature': 'Publisher signature',
     'review.signatureBundled':
@@ -272,6 +273,7 @@ export const operationsCatalog: LocaleCatalog = {
     'review.policy': '沙箱与网络',
     'review.policy.current': '沿用当前策略',
     'review.source': '来源',
+    'review.requestedSource': '请求来源',
     'review.bundled': '随当前 AGH 提供',
     'review.signature': '发布者签名',
     'review.signatureBundled': '未单独验证。随 AGH 提供不改变信任；请审阅它会获得的能力。',

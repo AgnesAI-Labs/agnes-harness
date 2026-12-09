@@ -127,10 +127,31 @@ export function AppNotice() {
       setNoticeContainer(
         dialog?.hasAttribute('open') ? document.getElementById('settings-operation-notices') : null,
       )
-    const observer = new MutationObserver(sync)
+    const realBrowser =
+      typeof requestAnimationFrame === 'function' &&
+      typeof navigator === 'object' &&
+      !/jsdom|HappyDOM/i.test(navigator.userAgent) &&
+      document.visibilityState !== 'hidden' &&
+      /\[native code\]/.test(Function.prototype.toString.call(requestAnimationFrame))
+    let frame: number | undefined
+    const schedule = () => {
+      if (!realBrowser) {
+        sync()
+        return
+      }
+      if (frame !== undefined) return
+      frame = requestAnimationFrame(() => {
+        frame = undefined
+        sync()
+      })
+    }
+    const observer = new MutationObserver(schedule)
     if (dialog) observer.observe(dialog, { attributes: true, attributeFilter: ['open'] })
     sync()
-    return () => observer.disconnect()
+    return () => {
+      if (frame !== undefined) cancelAnimationFrame(frame)
+      observer.disconnect()
+    }
   }, [])
   const view = useStoreSelector(store, (value) => value)
   const outcomes = useStoreSelector(feedback, (value) => value)

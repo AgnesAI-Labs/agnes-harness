@@ -30,7 +30,13 @@ export function hasPermission(permissions: readonly string[], permission: string
 export function sourceLabel(
   source: { type: string; ref: string },
   t: LocaleTranslator = englishText,
+  options?: { bundled?: boolean },
 ): string {
+  if (options?.bundled === true) {
+    const bundled = t('source.bundled')
+    const label = bundled === 'source.bundled' ? 'Built-in plugin' : bundled
+    return `${label} · ${source.ref}`
+  }
   const sourceTypeKey = `source.${source.type}`
   const translatedType = t(sourceTypeKey)
   const type = translatedType === sourceTypeKey ? source.type : translatedType

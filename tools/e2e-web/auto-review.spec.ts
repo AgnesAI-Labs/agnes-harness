@@ -121,6 +121,7 @@ test('reviewer defaults and session overrides are configurable from Web in both 
   await closeSettings(page, 'en')
   const input = page.getByRole('textbox', { name: 'Task content', exact: true })
   await input.fill('hello')
+  await expect(page.locator('#send')).toBeEnabled()
   await input.press('Enter')
   await expect(page.getByTestId('conversation-turn').last()).toHaveAttribute('data-status', 'completed', {
     timeout: 25000,
@@ -130,12 +131,15 @@ test('reviewer defaults and session overrides are configurable from Web in both 
   await page.locator('#model-picker-auxiliary').click()
   const auxiliary = page.getByTestId('session-auxiliary-models')
   await expect(auxiliary).toContainText(reviewedModel)
-  await auxiliary.getByTestId('session-model-slot-verifier').getByRole('combobox').click()
+  const verifier = auxiliary.getByTestId('session-model-slot-verifier')
+  await verifier.getByRole('combobox').click()
   await page
     .locator('.ant-select-dropdown:visible .ant-select-item-option-content')
     .filter({ hasText: /^demo-model · demo$/ })
     .click()
-  await expect(page.getByRole('status').filter({ hasText: 'Background models updated.' })).toBeVisible()
+  // Check the persistent selection and the server snapshot below, even after the success toast expires.
+  await expect(verifier.getByRole('combobox')).toBeEnabled()
+  await expect(verifier).toContainText('demo-model · demo')
   const sessionId = new URL(page.url()).searchParams.get('session')!
   const client = await runtime.connect()
   const session = await client.session.load(sessionId, { cwd: runtime.workspace })
@@ -150,7 +154,9 @@ test('reviewer defaults and session overrides are configurable from Web in both 
   await page.reload()
   await settings(page, 'zh-CN')
   await section(page, 'model')
-  await page.getByTestId('specialized-drill-auxiliary').click()
+  const drill = page.getByTestId('specialized-drill-auxiliary')
+  await expect(drill).toContainText('辅助模型')
+  await drill.click()
   await expect(page.getByTestId('auxiliary-models-panel')).toBeVisible()
   await expect(page.getByTestId('settings-subpage-header')).toContainText('辅助模型')
   await expect(page.getByTestId('model-slot-fast')).toHaveValue(selected!)

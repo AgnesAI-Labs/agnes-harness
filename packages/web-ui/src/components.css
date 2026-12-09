@@ -97,16 +97,16 @@
   .agh-btn--link:is(:hover, :focus-visible):not(:disabled):not([aria-disabled="true"]) {
     text-decoration: underline;
   }
-  /* Destructive: a soft red fill; the label carries the colour. */
+  /* Destructive: soft rose fill with whisper rose hairline; the label carries the colour. */
   .agh-btn--danger:not(:disabled):not([aria-disabled="true"]) {
     color: var(--agnes-status-danger-text);
-    border-color: transparent;
+    border-color: var(--agnes-danger-border);
     background: var(--agnes-status-danger-bg);
   }
   .agh-btn--danger:hover:not(:disabled):not([aria-disabled="true"]) {
     color: var(--agnes-status-danger-text);
-    border-color: transparent;
-    background: color-mix(in srgb, var(--agnes-status-danger-text) 6%, var(--agnes-status-danger-bg));
+    border-color: var(--agnes-danger-border-hover);
+    background: color-mix(in srgb, var(--agnes-status-danger-text) 8%, var(--agnes-status-danger-bg));
   }
   /* Filled danger is reserved for destructive confirmation footers. */
   .agh-btn--danger-filled:not(:disabled):not([aria-disabled="true"]),
@@ -139,10 +139,15 @@
   :is(.agh-btn, .agnes-ui-button, .primary-button, .secondary-button, .icon-button):disabled,
   :is(.agh-btn, .agnes-ui-button, .primary-button, .secondary-button, .icon-button)[aria-disabled="true"] {
     color: var(--agnes-text-tertiary);
-    background: var(--agnes-bg-card);
+    background: var(--agnes-bg-subtle);
     border-color: transparent;
+    box-shadow: none;
     opacity: 1;
     cursor: not-allowed;
+  }
+  :is(.agh-btn--link, .icon-button):is(:disabled, [aria-disabled="true"]) {
+    background: transparent;
+    border-color: transparent;
   }
   .agh-btn[aria-busy="true"] {
     cursor: progress;
@@ -178,11 +183,14 @@
   }
   .agh-btn--secondary:not(:disabled):not([aria-disabled="true"]) {
     color: var(--agnes-text-primary);
-    background: var(--agnes-bg-fill);
-    border-color: transparent;
+    background: var(--agnes-bg-control);
+    border-color: var(--agnes-control-border);
+    box-shadow: var(--shadow-control);
   }
   .agh-btn--secondary:hover:not(:disabled):not([aria-disabled="true"]) {
-    background: var(--agnes-bg-fill-hover);
+    color: var(--agnes-text-primary);
+    background: var(--agnes-bg-control-hover);
+    border-color: var(--agnes-control-border-hover);
   }
   /* Keyboard hint: one small rounded keycap per key, a light fill and no outline, never the primary
    label. */
@@ -260,6 +268,51 @@
   .agh-push-body[hidden] {
     display: none;
   }
+  .agh-push-exit-layer {
+    position: fixed;
+    inset: 0;
+    z-index: 2;
+    pointer-events: none;
+  }
+  .agh-push-exit {
+    position: absolute;
+    inset: 0;
+    overflow: clip;
+    pointer-events: none;
+  }
+  .agh-push-exit > .agh-push-exit-part {
+    position: absolute;
+    overflow: clip;
+    margin: 0;
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .agh-push-exit {
+      animation: agh-push-out var(--motion-layer-exit) var(--ease-fluid-in) both;
+    }
+    [data-push-arrive="forward"] {
+      animation: agh-push-in var(--motion-base) var(--ease-fluid-spring);
+    }
+    [data-push-arrive="back"] {
+      animation: agh-push-reveal var(--motion-short) var(--ease-fluid-out);
+    }
+  }
+  @keyframes agh-push-in {
+    from {
+      opacity: 0;
+      transform: translate3d(16px, 0, 0);
+    }
+  }
+  @keyframes agh-push-out {
+    to {
+      opacity: 0;
+      transform: translate3d(16px, 0, 0);
+    }
+  }
+  @keyframes agh-push-reveal {
+    from {
+      opacity: 0.82;
+    }
+  }
   .agh-push-header {
     display: flex;
     align-items: flex-start;
@@ -303,30 +356,36 @@
     min-width: 0;
   }
   .agh-push-crumb {
-    padding: 0;
-    border: 0;
-    color: inherit;
-    background: transparent;
-    font: inherit;
-    cursor: pointer;
-  }
-  .agh-push-crumb {
     display: inline-flex;
     align-items: center;
     gap: var(--s2);
+    padding: 2px 6px;
+    margin-inline: -6px;
+    border: 0;
+    border-radius: var(--radius-xs);
+    color: inherit;
+    background: transparent;
+    font: inherit;
+    text-decoration: none;
+    cursor: pointer;
+    transition:
+      background-color var(--transition-fast),
+      color var(--transition-fast);
   }
   .agh-push-crumb:disabled {
     cursor: default;
     opacity: 0.6;
   }
   .agh-push-crumb:hover:not(:disabled) {
+    background: var(--agnes-bg-hover);
     color: var(--agnes-text-primary);
-    text-decoration: underline;
+    text-decoration: none;
   }
   .agh-push-crumb:focus-visible {
-    outline: var(--focus-outline);
+    outline: 2px solid var(--agnes-brand-focus-ring);
     outline-offset: 2px;
-    border-radius: var(--radius-sm);
+    box-shadow: none;
+    border-radius: var(--radius-xs);
   }
   .agh-push-crumb-separator {
     width: 0.75rem;
@@ -351,10 +410,12 @@
   }
   .agh-push-header--line > .agh-push-heading {
     flex: 1 1 auto;
+    min-width: 0;
     display: flex;
     align-items: center;
   }
   .agh-push-crumbs--title {
+    width: 100%;
     min-width: 0;
   }
   .agh-push-crumbs--title ol {
@@ -366,10 +427,13 @@
   }
   .agh-push-crumbs--title li {
     gap: var(--s4);
-    flex: none;
+    flex: 0 1 auto;
+    min-width: 0;
   }
   .agh-push-crumbs--title .agh-push-crumb {
+    display: block;
     max-width: 14rem;
+    min-width: 0;
     margin-inline-start: calc(-1 * var(--s4));
     padding: var(--s2) var(--s4);
     border-radius: var(--radius-sm);
@@ -377,12 +441,28 @@
     overflow: hidden;
     text-overflow: ellipsis;
   }
+  .agh-push-crumbs--title .agh-push-crumb-separator {
+    flex: 0 0 auto;
+  }
   .agh-push-crumbs--title .agh-push-crumb:hover:not(:disabled) {
     background: var(--agnes-bg-hover);
+    color: var(--agnes-text-primary);
+    text-decoration: none;
   }
   .agh-push-crumbs--title .agh-push-crumb-current {
     flex: 1 1 auto;
     min-width: 0;
+  }
+  @media (max-width: 767px) {
+    /* On narrow viewports, let parent breadcrumb ellipsize first so the active subpage title stays readable. */
+    .agh-push-crumbs--title li:not(.agh-push-crumb-current) {
+      flex: 0 10 auto;
+      min-width: 3.5rem;
+      max-width: 42%;
+    }
+    .agh-push-crumbs--title li:not(.agh-push-crumb-current) .agh-push-crumb {
+      max-width: 100%;
+    }
   }
   .agh-push-header--line .agh-push-crumbs--title .agh-push-crumb-current h2 {
     margin: 0;
@@ -499,16 +579,27 @@
   .agh-tag {
     display: inline-flex;
     align-items: center;
-    gap: var(--s4);
+    gap: 5px;
     max-width: 100%;
-    padding: var(--s2) var(--s8);
-    border: 1px solid var(--agnes-line-primary);
-    border-radius: var(--radius-sm);
+    padding: 2px var(--s8);
+    border: 1px solid var(--agnes-line-subtle);
+    border-radius: var(--radius-pill);
     color: var(--agnes-text-secondary);
     background: var(--agnes-bg-subtle);
     font-size: var(--font-size-xs);
-    line-height: var(--line-sm);
+    font-weight: var(--font-weight-medium);
+    line-height: 1.125rem;
     overflow-wrap: anywhere;
+  }
+  .agh-tag:is([data-tone="ok"], [data-tone="warn"], [data-tone="bad"], [data-tone="info"]):not(
+    :has(> span[aria-hidden="true"])
+  )::before {
+    content: "";
+    flex: 0 0 auto;
+    width: 6px;
+    height: 6px;
+    border-radius: var(--radius-full);
+    background: currentColor;
   }
   .agh-tag[data-tone="warn"] {
     color: var(--agnes-status-warning-text);
@@ -534,6 +625,26 @@
   .agh-meta {
     color: var(--agnes-text-secondary);
     font-size: var(--font-size-sm);
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    [data-badge-motion="entering"] {
+      animation: agh-count-enter var(--motion-fast) var(--ease-fluid-out);
+    }
+    [data-badge-motion="leaving"] {
+      animation: agh-count-exit var(--motion-fast) var(--ease-fluid-in) both;
+    }
+  }
+  @keyframes agh-count-enter {
+    from {
+      opacity: 0;
+      scale: 0.88;
+    }
+  }
+  @keyframes agh-count-exit {
+    to {
+      opacity: 0;
+      scale: 0.88;
+    }
   }
   .agh-count {
     display: inline-flex;
@@ -691,19 +802,20 @@
   }
   /* Shared settings page order: heading, banner, toolbar, content, dirty save bar. */
   :is(.agnes-settings-card, .config-card) {
-    border: 1px solid var(--agnes-line-primary);
+    border: 1px solid var(--agnes-line-subtle);
     border-radius: var(--radius-card);
     background: var(--agnes-bg-group);
-    box-shadow: var(--elevation-0);
+    box-shadow: var(--shadow-card);
   }
-  /* Icon tile: the small tinted square that leads a row, a card header or an empty state. */
+  /* Icon tile: ultra-restrained monochrome squircle on calm neutral surface. */
   .agh-icon-tile {
     flex: 0 0 auto;
     display: grid;
     place-items: center;
-    width: 28px;
-    height: 28px;
-    border-radius: var(--radius-chip);
+    width: 30px;
+    height: 30px;
+    border: 1px solid var(--agnes-line-subtle);
+    border-radius: var(--radius-tile);
     color: var(--agnes-icon-secondary);
     background: var(--agnes-bg-fill);
   }
@@ -782,30 +894,34 @@
   ) {
     box-sizing: border-box;
     max-width: none;
-    padding: var(--s32) var(--s24);
+    padding: var(--s48) var(--s24);
     border: 1px solid var(--agnes-line-primary);
     border-radius: var(--radius-card);
-    background: var(--agnes-bg-group);
+    background: var(--agnes-empty-glow), var(--agnes-bg-group);
+    box-shadow: var(--shadow-card);
   }
   .agh-empty-state-icon {
     display: grid;
     place-items: center;
-    width: 40px;
-    height: 40px;
+    width: 52px;
+    height: 52px;
     margin-bottom: var(--s12);
+    border: 1px solid var(--agnes-line-primary);
     border-radius: var(--radius-lg);
-    color: var(--agnes-icon-secondary);
-    background: var(--agnes-bg-fill);
+    color: var(--agnes-brand-primary);
+    background: var(--agnes-bg-surface-tinted);
+    box-shadow: var(--shadow-card);
   }
   /* One mark size wherever the state appears, whatever size the icon was authored at. */
   .agh-empty-state .agh-empty-state-icon > svg {
-    width: var(--s20);
-    height: var(--s20);
+    width: 22px;
+    height: 22px;
   }
   .agh-empty-state h3 {
     margin: 0;
-    font-size: var(--font-size-body);
+    font-size: var(--font-size-md);
     font-weight: var(--font-weight-semibold);
+    letter-spacing: -0.014em;
     line-height: var(--line-md);
     text-wrap: balance;
   }
@@ -894,12 +1010,16 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    width: var(--s32);
-    height: var(--s32);
+    width: 2.125rem;
+    height: 2.125rem;
     flex: 0 0 auto;
-    border-radius: var(--radius-chip);
+    border-radius: var(--radius-tile);
     color: var(--agnes-icon-secondary);
     background: var(--agnes-bg-fill);
+  }
+  .agh-list-row > .agh-list-row-icon > svg {
+    width: 1.125rem;
+    height: 1.125rem;
   }
   .agh-list-row-copy {
     flex: 1;
@@ -946,6 +1066,40 @@
     width: 100%;
     max-width: 560px;
   }
+  .agh-field-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--s4) var(--s12);
+    min-width: 0;
+  }
+  :where(.agh-field-head) > .agnes-ui-field-label {
+    min-height: var(--control-height-xs);
+    display: inline-flex;
+    align-items: center;
+  }
+  .agh-field-action {
+    display: inline-flex;
+    align-items: center;
+    flex: 0 0 auto;
+    margin-inline-start: auto;
+  }
+  @media (max-width: 767px) {
+    .agh-field-head {
+      min-height: var(--control-height-touch);
+      /* Add 8px below the 44px header slot (12px total with the 4px field gap) so mobile touch adjustment
+       cannot snap taps inside the top edge of the input onto the trailing action button. */
+      margin-block-end: var(--s8);
+    }
+    .agh-field-action > .agh-btn {
+      height: var(--s32);
+      min-height: var(--s32);
+      min-width: var(--control-height-touch);
+      /* Reserve the 44px touch target inside the header row so ::after never reaches the input below. */
+      margin-block: calc((var(--control-height-touch) - var(--s32)) / 2);
+    }
+  }
   .agh-field-optional {
     color: var(--agnes-text-secondary);
     font-weight: var(--font-weight-regular);
@@ -967,6 +1121,7 @@
   }
   .agh-dialog .ant-modal-container,
   .agh-dialog .ant-modal-content {
+    border: 1px solid var(--agnes-line-subtle);
     border-radius: var(--radius-modal);
     box-shadow: var(--elevation-2);
     max-height: var(--dialog-max-height);
@@ -1559,6 +1714,36 @@
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
   }
+  @media (prefers-reduced-motion: no-preference) {
+    .agh-completion[data-animated] {
+      animation:
+        agh-completion-enter var(--motion-base) var(--ease-fluid-out),
+        agh-completion-exit var(--motion-feedback-exit) var(--ease-fluid-in) var(--motion-feedback-hold)
+        forwards;
+    }
+    .agh-completion[data-animated] > .agh-icon :is(path, polyline) {
+      stroke-dasharray: 24;
+      animation: agh-completion-stroke var(--motion-base) var(--ease-fluid-out);
+    }
+  }
+  @keyframes agh-completion-enter {
+    from {
+      opacity: 0;
+    }
+  }
+  @keyframes agh-completion-exit {
+    to {
+      opacity: 0;
+    }
+  }
+  @keyframes agh-completion-stroke {
+    from {
+      stroke-dashoffset: 24;
+    }
+    to {
+      stroke-dashoffset: 0;
+    }
+  }
   .agh-completion > .agh-icon {
     color: var(--agnes-status-success-solid);
   }
@@ -1625,31 +1810,71 @@
     min-height: var(--s32);
   }
 
-  /* Phone navigation shares the available strip; long labels wrap inside full touch targets. */
+  /* Phone navigation scrolls horizontally as crisp single-line tabs; never splits words mid-word. */
   @media (max-width: 767px) {
     .ant-tabs-dropdown .ant-tabs-dropdown-menu-item {
       min-height: var(--control-height-touch);
     }
+    .agnes-ui-tabs:is(.ant-tabs-top, .ant-tabs-bottom) > .ant-tabs-nav .ant-tabs-nav-wrap {
+      overflow-x: auto;
+      overflow-y: hidden;
+      scrollbar-width: none;
+      -webkit-overflow-scrolling: touch;
+    }
+    .agnes-ui-tabs:is(.ant-tabs-top, .ant-tabs-bottom) > .ant-tabs-nav .ant-tabs-nav-wrap::-webkit-scrollbar {
+      display: none;
+    }
+    .agnes-ui-tabs:is(.ant-tabs-top, .ant-tabs-bottom) > .ant-tabs-nav .ant-tabs-nav-wrap::before,
+    .agnes-ui-tabs:is(.ant-tabs-top, .ant-tabs-bottom) > .ant-tabs-nav .ant-tabs-nav-wrap::after {
+      display: none;
+    }
+    .agnes-ui-tabs:is(.ant-tabs-top, .ant-tabs-bottom) > .ant-tabs-nav .ant-tabs-nav-more {
+      display: none;
+    }
     .agnes-ui-tabs:is(.ant-tabs-top, .ant-tabs-bottom) > .ant-tabs-nav .ant-tabs-nav-list {
-      flex: 1 1 auto;
-      width: 100%;
-      min-width: 0;
+      flex: 0 0 auto;
+      width: max-content;
+      min-width: 100%;
     }
     .agnes-ui-tabs:is(.ant-tabs-top, .ant-tabs-bottom) > .ant-tabs-nav .ant-tabs-tab {
-      flex: 1 1 0;
+      flex: 0 0 auto;
       min-width: var(--control-height-touch);
       min-height: var(--control-height-touch);
-      padding: var(--s8) var(--s4);
+      padding: var(--s8) var(--s8);
+      justify-content: center;
+      white-space: nowrap;
+      word-break: normal;
+      overflow-wrap: normal;
     }
     .agnes-ui-tabs:is(.ant-tabs-top, .ant-tabs-bottom) > .ant-tabs-nav .ant-tabs-tab-btn {
-      width: 100%;
-      white-space: normal;
-      overflow-wrap: anywhere;
+      white-space: nowrap;
+      word-break: normal;
+      overflow-wrap: normal;
+      line-height: 1.25;
       text-align: center;
     }
   }
 
   /* Tabs are frequent navigation; their final indicator/scroll positions remain immediate. */
+  .agnes-ui-tabs > .ant-tabs-nav::before {
+    border-bottom: 1px solid var(--agnes-line-subtle);
+  }
+  .agnes-ui-tabs > .ant-tabs-nav .ant-tabs-tab {
+    padding: var(--s8) 0;
+    color: var(--agnes-text-secondary);
+    font-weight: var(--font-weight-medium);
+  }
+  .agnes-ui-tabs > .ant-tabs-nav .ant-tabs-tab:hover {
+    color: var(--agnes-text-primary);
+  }
+  .agnes-ui-tabs > .ant-tabs-nav .ant-tabs-tab-active .ant-tabs-tab-btn {
+    color: var(--agnes-text-primary);
+    font-weight: var(--font-weight-semibold);
+  }
+  .agnes-ui-tabs > .ant-tabs-nav .ant-tabs-ink-bar {
+    height: 2px;
+    border-radius: var(--radius-pill);
+  }
   .agnes-ui-tabs :is(.ant-tabs-ink-bar, .ant-tabs-nav-list) {
     transition: none;
   }
@@ -1715,11 +1940,35 @@
   .agh-disclosure-content {
     display: contents;
   }
-  .agh-disclosure-content.agh-disclosure-body {
-    display: block;
-  }
   .agh-disclosure-content[hidden] {
     display: none;
+  }
+  .agh-expand-track {
+    display: grid;
+    grid-template-rows: 1fr;
+    opacity: 1;
+    transition:
+      grid-template-rows var(--transition),
+      opacity var(--transition);
+  }
+  .agh-expand-track[data-expanded="false"] {
+    grid-template-rows: 0fr;
+    opacity: 0;
+    pointer-events: none;
+  }
+  .agh-expand-track[data-expanded="false"] > .agh-expand-clip {
+    content-visibility: hidden;
+  }
+  .agh-expand-clip {
+    overflow: clip;
+    min-block-size: 0;
+  }
+  .agh-disclosure-chevron,
+  .agnes-settings-expand > .agnes-settings-drill > .agnes-settings-chevron {
+    transition: transform var(--transition);
+  }
+  .agnes-settings-expand > .agnes-settings-drill[aria-expanded="true"] > .agnes-settings-chevron {
+    transform: rotate(90deg);
   }
   .agh-disclosure[data-variant] {
     min-width: 0;
@@ -1755,11 +2004,11 @@
   .agh-disclosure-title {
     min-width: 0;
   }
-  /* An advanced fold is a card with a dashed outline: present only while advanced settings show. */
+  /* An advanced fold keeps the same refined Apple card surface as sibling cards (no dashed wireframe). */
   .agh-disclosure[data-variant="card"].agnes-settings-advanced {
-    border-style: dashed;
-    border-color: var(--agnes-line-emphasis);
-    background: transparent;
+    border-style: solid;
+    border-color: var(--agnes-line-primary);
+    background: var(--agnes-bg-group);
   }
   .agh-advanced-mark {
     display: inline-flex;
@@ -1767,11 +2016,12 @@
     height: 1.25rem;
     margin-inline-start: var(--s8);
     padding-inline: var(--s8);
-    border: 1px dashed var(--agnes-line-emphasis);
+    border: 1px solid var(--agnes-line-primary);
     border-radius: 999px;
     color: var(--agnes-text-secondary);
+    background: var(--agnes-bg-subtle);
     font-size: var(--font-size-xs);
-    font-weight: var(--font-weight-regular);
+    font-weight: var(--font-weight-medium);
     line-height: 1;
     vertical-align: middle;
     white-space: nowrap;
@@ -1789,7 +2039,7 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .agh-disclosure[data-variant] > .agh-disclosure-body {
+  .agh-disclosure[data-variant] > .agh-expand-track > .agh-expand-clip > .agh-disclosure-body {
     min-width: 0;
     padding-block: var(--s8);
     overflow-wrap: anywhere;
@@ -1800,7 +2050,7 @@
     color: var(--agnes-text-primary);
     font-weight: var(--font-weight-medium);
   }
-  .agh-disclosure[data-variant="row"] > .agh-disclosure-body {
+  .agh-disclosure[data-variant="row"] > .agh-expand-track > .agh-expand-clip > .agh-disclosure-body {
     padding-block: var(--s4) var(--s16);
   }
   /* A card disclosure is a grouped card of its own: the header names the section and states its
@@ -1809,11 +2059,12 @@
     border: 1px solid var(--agnes-line-primary);
     border-radius: var(--radius-card);
     background: var(--agnes-bg-group);
+    box-shadow: var(--shadow-card);
   }
   .agh-disclosure[data-variant="card"] > .agh-disclosure-summary {
     gap: var(--s12);
-    min-height: 3.25rem;
-    padding: var(--s12) var(--s16);
+    min-height: 3rem;
+    padding: var(--s10) var(--s16);
     /* One pixel inside the card's own corner. */
     border-radius: calc(var(--radius-card) - 1px);
     color: var(--agnes-text-primary);
@@ -1840,7 +2091,7 @@
     max-width: 45%;
   }
   .agh-disclosure[data-variant="card"] > .agh-disclosure-summary:hover {
-    background: var(--agnes-bg-card);
+    background: var(--agnes-bg-hover);
   }
   .agh-disclosure[data-variant="card"][data-open="true"] > .agh-disclosure-summary {
     border-end-start-radius: 0;
@@ -1851,50 +2102,22 @@
     > .agh-disclosure-title:not(:has(+ .agh-disclosure-meta)) {
     flex: 1 1 auto;
   }
-  .agh-disclosure[data-variant="card"] > .agh-disclosure-body {
+  .agh-disclosure[data-variant="card"] > .agh-expand-track > .agh-expand-clip > .agh-disclosure-body {
     position: relative;
     box-sizing: border-box;
     padding: var(--s16);
   }
-  .agh-disclosure[data-variant="card"] > .agh-disclosure-body::before {
+  .agh-disclosure[data-variant="card"] > .agh-expand-track > .agh-expand-clip > .agh-disclosure-body::before {
     content: "";
     position: absolute;
     inset: 0 var(--s16) auto;
-    border-top: 1px solid var(--agnes-line-primary);
+    border-top: 1px solid var(--agnes-line-subtle);
   }
-  @media (prefers-reduced-motion: no-preference) {
-    .agh-disclosure-chevron {
-      transition: transform var(--transition-fast);
-    }
-    /* The content grows out of its header; where the browser cannot interpolate to its natural
-     height it opens at once. */
-    .agh-disclosure[data-variant="card"] {
-      interpolate-size: allow-keywords;
-    }
-    .agh-disclosure[data-variant="card"] > .agh-disclosure-body {
-      overflow: clip;
-      transition:
-        height var(--transition),
-        padding-block var(--transition),
-        opacity var(--transition),
-        display var(--transition) allow-discrete;
-    }
-    .agh-disclosure[data-variant="card"] > .agh-disclosure-body[hidden] {
-      height: 0;
-      padding-block: 0;
-      opacity: 0;
-    }
-    @starting-style {
-      .agh-disclosure[data-variant="card"] > .agh-disclosure-body:not([hidden]) {
-        height: 0;
-        padding-block: 0;
-        opacity: 0;
-      }
-    }
-  }
-
   /* Search bar: one field, then filters, then the action. */
   .agh-search-bar {
+    box-sizing: border-box;
+    width: 100%;
+    max-width: 100%;
     display: flex;
     align-items: center;
     flex-wrap: wrap;
@@ -1903,7 +2126,7 @@
   }
   .agh-search-bar-field {
     position: relative;
-    flex: 1 1 14rem;
+    flex: 1 1 12rem;
     min-width: 0;
     display: flex;
     align-items: center;
@@ -1942,8 +2165,10 @@
   .agh-search-bar-actions {
     display: flex;
     align-items: center;
+    flex-wrap: wrap;
     gap: var(--s8);
     min-width: 0;
+    max-width: 100%;
   }
   .agh-search-bar-filters > select {
     width: auto;
@@ -2017,12 +2242,13 @@
     font-size: var(--font-size-sm);
     line-height: 1.6;
   }
-  /* Group: a single quiet outline around setting rows; rows are divided, never boxed again. */
+  /* Group: a single quiet elevated card around setting rows; rows are divided, never boxed again. */
   .agnes-settings-group {
     min-width: 0;
-    border: 1px solid var(--agnes-line-primary);
+    border: 1px solid var(--agnes-line-subtle);
     border-radius: var(--radius-card);
     background: var(--agnes-bg-group);
+    box-shadow: var(--shadow-card);
   }
   /* Rows are divided by one inset hairline; the last row never draws one beneath it. */
   .agnes-settings-group > * {
@@ -2032,7 +2258,7 @@
     content: "";
     position: absolute;
     inset: 0 var(--s16) auto;
-    border-top: 1px solid var(--agnes-line-primary);
+    border-top: 1px solid var(--agnes-line-subtle);
     pointer-events: none;
   }
   /* Prose that is not made of setting rows keeps one rhythm: a paragraph, then one divided
@@ -2083,6 +2309,43 @@
     line-height: var(--line-sm);
     overflow-wrap: anywhere;
   }
+  /* Compact inline radio choices (e.g. Prompt preview view, OTLP content policy) keep real radios
+     without stacking into a tall floating sidebar box. */
+  .agnes-settings-choices.agnes-settings-choices--inline {
+    display: inline-flex;
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--s2);
+    width: fit-content;
+    max-width: 100%;
+    padding: 3px;
+    border-radius: var(--radius-segmented);
+    background: var(--agnes-segment-track);
+    border-color: var(--agnes-line-subtle);
+    box-shadow: none;
+  }
+  .agnes-settings-choices.agnes-settings-choices--inline > * + *::before {
+    content: none;
+  }
+  .agnes-settings-choices.agnes-settings-choices--inline > .appearance-option {
+    align-items: center;
+    min-height: 1.875rem;
+    padding: var(--s4) var(--s10);
+    border-radius: calc(var(--radius-segmented) - 3px);
+    gap: 0.375rem;
+    color: var(--agnes-text-secondary);
+  }
+  .agnes-settings-choices.agnes-settings-choices--inline > .appearance-option:has(input:checked) {
+    color: var(--agnes-text-primary);
+    background: var(--agnes-bg-control);
+    box-shadow: var(--shadow-control);
+  }
+  .agnes-settings-choices.agnes-settings-choices--inline .appearance-option-name {
+    color: inherit;
+    font-size: var(--font-size-xs);
+    line-height: 1.35;
+  }
   .agnes-settings-item-description {
     max-width: 60ch;
     color: var(--agnes-text-secondary);
@@ -2119,11 +2382,24 @@
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: var(--s8);
+    gap: 0.375rem;
     margin: 0;
+    padding-inline: var(--s4);
+    color: var(--agnes-text-tertiary);
+    font-size: var(--font-size-xs);
+    line-height: 1.5;
   }
   .agh-plugin-source-line > .agh-tag {
     flex: 0 0 auto;
+    padding: 1px 0.375rem;
+    border-color: var(--agnes-line-subtle);
+    background: var(--agnes-bg-subtle);
+    color: var(--agnes-text-secondary);
+    font-size: var(--font-size-xs);
+  }
+  .agh-plugin-source-line > .agh-meta {
+    color: var(--agnes-text-tertiary);
+    font-size: var(--font-size-xs);
   }
   /* Computer use states carry a sentence and a button: in a narrow host the button drops below. */
   .agh-computer-use .agnes-settings-item {
@@ -2143,12 +2419,16 @@
     padding-inline: var(--s16);
   }
   /* Disclosed settings content has one rhythm, whatever mix of text, fields and tables it holds. */
-  .agnes-settings-details > .agh-disclosure-body {
+  .agnes-settings-details > .agh-expand-track > .agh-expand-clip > .agh-disclosure-body {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
     gap: var(--s12);
   }
-  .agnes-settings-details > .agh-disclosure-body > :is(p, h3, h4, h5, dl, ul, ol) {
+  .agnes-settings-details
+    > .agh-expand-track
+    > .agh-expand-clip
+    > .agh-disclosure-body
+    > :is(p, h3, h4, h5, dl, ul, ol) {
     margin-block: 0;
   }
   .agnes-settings-section > div:empty {
@@ -2177,6 +2457,8 @@
   /* Rows inside an open section are already framed by it: a group there keeps its rows and
    hairlines and draws no second outline, however deep in the section it sits. */
   .agh-disclosure[data-variant="card"]
+    > .agh-expand-track
+    > .agh-expand-clip
     > .agh-disclosure-body
     :is(.agnes-settings-stack, .agnes-settings-section)
     > .agnes-settings-group {
@@ -2185,6 +2467,8 @@
     background: transparent;
   }
   .agh-disclosure[data-variant="card"]
+    > .agh-expand-track
+    > .agh-expand-clip
     > .agh-disclosure-body
     :is(.agnes-settings-stack, .agnes-settings-section)
     > .agnes-settings-group
@@ -2192,6 +2476,8 @@
     padding-inline: 0;
   }
   .agh-disclosure[data-variant="card"]
+    > .agh-expand-track
+    > .agh-expand-clip
     > .agh-disclosure-body
     :is(.agnes-settings-stack, .agnes-settings-section)
     > .agnes-settings-group
@@ -2200,13 +2486,19 @@
     inset-inline: 0;
   }
   /* Rows revealed by a fold inside a group line up with the group's own rows. */
-  .agnes-settings-group > .agh-disclosure[data-variant="row"] > .agh-disclosure-body > .agnes-settings-item {
+  .agnes-settings-group
+    > .agh-disclosure[data-variant="row"]
+    > .agh-expand-track
+    > .agh-expand-clip
+    > .agh-disclosure-body
+    > .agnes-settings-item {
     min-height: 0;
     padding-inline: 0;
   }
   /* Read-only code or prompt text: one quiet block that scrolls inside itself, copy in its corner. */
   .agnes-settings-code {
     position: relative;
+    display: block;
     min-width: 0;
   }
   .agnes-settings-code > pre {
@@ -2214,6 +2506,7 @@
     margin: 0;
     padding: var(--s12);
     overflow: auto;
+    border: 1px solid var(--agnes-line-subtle);
     border-radius: var(--radius-md);
     background: var(--agnes-bg-code);
     color: var(--agnes-text-secondary);
@@ -2224,13 +2517,14 @@
     overflow-wrap: anywhere;
     scrollbar-width: thin;
   }
-  .agnes-settings-code > .agh-btn {
+  .agnes-settings-code > :is(.agh-btn, .agh-tooltip-anchor) {
     position: absolute;
     inset-block-start: var(--s4);
     inset-inline-end: var(--s4);
+    z-index: 1;
   }
-  .agnes-settings-code:has(> .agh-btn) > pre {
-    padding-inline-end: var(--s32);
+  .agnes-settings-code:has(> :is(.agh-btn, .agh-tooltip-anchor)) > pre {
+    padding-inline-end: 2.5rem;
   }
   /* Where a chosen item sits in an ordered list of rows. */
   .agnes-settings-order {
@@ -2258,13 +2552,22 @@
     color: var(--agnes-text-secondary);
     font-size: var(--font-size-sm);
   }
-  .agnes-settings-details > .agh-disclosure-body > section:not([class]) {
+  .agnes-settings-details
+    > .agh-expand-track
+    > .agh-expand-clip
+    > .agh-disclosure-body
+    > section:not([class]) {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
     gap: var(--s12);
     justify-items: start;
   }
-  .agnes-settings-details > .agh-disclosure-body > section:not([class]) > .agnes-ui-field {
+  .agnes-settings-details
+    > .agh-expand-track
+    > .agh-expand-clip
+    > .agh-disclosure-body
+    > section:not([class])
+    > .agnes-ui-field {
     width: 100%;
   }
   .agnes-settings-summary {
@@ -2276,6 +2579,8 @@
   /* What a disclosure row reveals belongs to that row: a card directly inside it draws no second
    outline. Cards further in are objects and keep theirs. */
   .agnes-settings-details:is([data-variant="row"], [data-variant="card"])
+    > .agh-expand-track
+    > .agh-expand-clip
     > .agh-disclosure-body
     > .agnes-settings-card {
     padding: 0;
@@ -2284,7 +2589,7 @@
     background: transparent;
   }
   /* A review section keeps its own framed layout; the shared body adds no padding to it. */
-  .confirm-review-section > .agh-disclosure-body {
+  .confirm-review-section > .agh-expand-track > .agh-expand-clip > .agh-disclosure-body {
     padding: 0;
   }
   .confirm-review-section.agh-disclosure[data-variant] > .agh-disclosure-summary {
@@ -2296,6 +2601,8 @@
   /* What an open card reveals is already inside its outline: a group or list directly in it keeps
    its rows and hairlines and draws no second frame. */
   .agh-disclosure[data-variant="card"]
+    > .agh-expand-track
+    > .agh-expand-clip
     > .agh-disclosure-body
     > :is(.agnes-settings-group, .agnes-settings-list) {
     margin-inline: calc(-1 * var(--s16));
@@ -2304,16 +2611,24 @@
     background: transparent;
   }
   .agh-disclosure[data-variant="card"]
+    > .agh-expand-track
+    > .agh-expand-clip
     > .agh-disclosure-body
     > :is(.agnes-settings-group, .agnes-settings-list):first-child {
     margin-top: calc(-1 * var(--s12));
   }
   .agh-disclosure[data-variant="card"]
+    > .agh-expand-track
+    > .agh-expand-clip
     > .agh-disclosure-body
     > :is(.agnes-settings-group, .agnes-settings-list):last-child {
     margin-bottom: calc(-1 * var(--s12));
   }
-  .agh-disclosure[data-variant="card"] > .agh-disclosure-body > .agnes-settings-list {
+  .agh-disclosure[data-variant="card"]
+    > .agh-expand-track
+    > .agh-expand-clip
+    > .agh-disclosure-body
+    > .agnes-settings-list {
     margin-inline: calc(-1 * var(--s12));
   }
   /* A list further inside an open section is already framed by it: rows and hairlines only. */
@@ -2334,7 +2649,7 @@
     background: transparent;
   }
   /* Technical facts read as a two-column grid: the name, then its value. */
-  :is(.agnes-settings-details, .agnes-settings-technical) dl {
+  :is(.agnes-settings-details, .agnes-settings-technical) dl:not(.agh-fact-list) {
     display: grid;
     grid-template-columns: minmax(6rem, 11rem) minmax(0, 1fr);
     gap: var(--s4) var(--s16);
@@ -2342,21 +2657,21 @@
     font-size: var(--font-size-sm);
     line-height: 1.6;
   }
-  :is(.agnes-settings-details, .agnes-settings-technical) dt {
+  :is(.agnes-settings-details, .agnes-settings-technical) dl:not(.agh-fact-list) > dt {
     color: var(--agnes-text-tertiary);
   }
-  :is(.agnes-settings-details, .agnes-settings-technical) dd {
+  :is(.agnes-settings-details, .agnes-settings-technical) dl:not(.agh-fact-list) > dd {
     min-width: 0;
     margin: 0;
     overflow-wrap: anywhere;
     font-variant-numeric: tabular-nums;
   }
   @media (max-width: 640px) {
-    :is(.agnes-settings-details, .agnes-settings-technical) dl {
+    :is(.agnes-settings-details, .agnes-settings-technical) dl:not(.agh-fact-list) {
       grid-template-columns: minmax(0, 1fr);
       gap: 0;
     }
-    :is(.agnes-settings-details, .agnes-settings-technical) dd {
+    :is(.agnes-settings-details, .agnes-settings-technical) dl:not(.agh-fact-list) > dd {
       margin-bottom: var(--s8);
     }
   }
@@ -2367,7 +2682,11 @@
     color: var(--agnes-text-secondary);
     font-weight: var(--font-weight-regular);
   }
-  :is(.agh-list-row, .agnes-settings-row) .agh-disclosure[data-variant="row"] > .agh-disclosure-body {
+  :is(.agh-list-row, .agnes-settings-row)
+    .agh-disclosure[data-variant="row"]
+    > .agh-expand-track
+    > .agh-expand-clip
+    > .agh-disclosure-body {
     padding-block: var(--s4) var(--s8);
   }
   /* A card disclosure met inside another outline gives its own up: one outline per group. */
@@ -2399,17 +2718,22 @@
   }
   .agnes-settings-block-label {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    gap: var(--s8);
+    column-gap: var(--s8);
+    row-gap: var(--s2);
     min-height: var(--s24);
     padding-inline: var(--s4);
   }
   .agnes-settings-block-label > h3 {
+    flex: 0 1 auto;
+    min-width: 0;
     margin: 0;
     color: var(--agnes-text-secondary);
     font-size: var(--font-size-sm);
     font-weight: var(--font-weight-medium);
     line-height: var(--line-sm);
+    overflow-wrap: anywhere;
   }
   .agnes-settings-block-actions {
     display: inline-flex;
@@ -2418,6 +2742,18 @@
     justify-content: flex-end;
     gap: var(--s4);
     margin-inline-start: auto;
+    min-width: 0;
+  }
+  @media (max-width: 640px) {
+    .agnes-settings-block-actions:has(> .agnes-settings-note) {
+      flex: 1 0 100%;
+      justify-content: flex-start;
+      margin-inline-start: 0;
+      margin-block-end: var(--s4);
+    }
+    .agnes-settings-block-actions > .agnes-settings-note {
+      padding-inline: 0;
+    }
   }
   /* A second group under the cards of the same block is its own choice, not a footnote to them. */
   .agnes-settings-default-recipe {
@@ -2506,10 +2842,11 @@
     /* The icon only explains on hover and focus; the system help cursor would add a question mark. */
     cursor: default;
   }
-  /* The tooltip anchor is the inline box around the icon, so the optical nudge lives there;
-     vertical-align on the icon itself would be inert inside the anchor's flex layout. */
   .agh-tooltip-anchor:has(> .agnes-settings-info) {
-    vertical-align: -2px;
+    vertical-align: middle;
+  }
+  .agnes-settings-info:is(:hover, :focus-visible) {
+    color: var(--agnes-text-primary);
   }
   .agnes-settings-info:focus-visible {
     border-radius: var(--radius-full);
@@ -2681,7 +3018,7 @@
     background: var(--agnes-bg-subtle);
   }
   /* A page in the navigation that needs attention carries one small dot. */
-  [data-attention]::after {
+  .settings-nav-item[data-attention]::after {
     content: "";
     flex: 0 0 auto;
     width: 6px;
@@ -2690,7 +3027,7 @@
     border-radius: var(--radius-full);
     background: var(--agnes-status-warning-solid);
   }
-  [data-attention="error"]::after {
+  .settings-nav-item[data-attention="error"]::after {
     background: var(--agnes-status-danger-solid);
   }
 
@@ -2702,10 +3039,20 @@
     font-size: var(--font-size-xs);
     line-height: 1.6;
   }
+  .agnes-settings-group + .agnes-settings-note,
+  .agnes-settings-card + .agnes-settings-note {
+    margin-top: calc(-1 * var(--s8));
+  }
   /* A block's content is one loading wrapper with no rhythm of its own, so a note would sit flush
      on what it explains (the permission cards, another note, a row). Give the note room below. */
   .agnes-settings-block .agh-loadable-content > .agnes-settings-note {
     margin-block-end: var(--s12);
+  }
+  .agnes-settings-list + .plugin-held-history-summary {
+    margin-block-start: var(--s8);
+  }
+  .agnes-settings-list + .agnes-settings-state[data-tone="loading"]:has(.agh-skeleton) {
+    margin-block-start: var(--s12);
   }
   /* A value that is text the user wrote: one line, cut with an ellipsis. */
   .agnes-settings-value-text {
@@ -2761,9 +3108,7 @@
     cursor: grab;
   }
 
-  /* Three permission modes as cards side by side. The chosen card has one accent edge (1px border
-   plus a 0.5px inset) on a faint accent fill; hover only darkens the edge, so it never reads as
-   disabled. A card that cannot be picked sits on the quieter fill and keeps its words readable. */
+  /* A tinted surface and an accent edge distinguish the selected mode. */
   fieldset.agnes-settings-modes {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -2776,22 +3121,24 @@
   .agnes-settings-modes > div {
     display: flex;
     flex-direction: column;
-    gap: var(--s10);
+    gap: var(--s8);
     min-width: 0;
     box-sizing: border-box;
-    padding: var(--s16);
-    border: 1px solid var(--agnes-line-primary);
+    padding: var(--s12) var(--s16);
+    border: 1px solid var(--agnes-line-subtle);
     border-radius: var(--radius-card);
     background: var(--agnes-bg-group);
-    transition: border-color 120ms ease;
+    transition:
+      border-color var(--transition-fast),
+      background-color var(--transition-fast);
   }
-  .agnes-settings-modes > div:not(:has(input:disabled)):hover {
+  .agnes-settings-modes > div:not(:has(input:disabled, input:checked)):hover {
     border-color: var(--agnes-line-emphasis);
+    background: var(--agnes-bg-hover);
   }
   .agnes-settings-modes > div:has(input:checked) {
-    border-color: var(--agnes-brand-primary);
-    box-shadow: inset 0 0 0 0.5px var(--agnes-brand-primary);
-    background: color-mix(in srgb, var(--agnes-brand-primary) 5%, var(--agnes-bg-group));
+    border-color: var(--agnes-brand-mark);
+    background: color-mix(in srgb, var(--agnes-brand-mark) 5%, var(--agnes-bg-surface));
   }
   /* Only the full-access card grows while its five exceptions are open. */
   fieldset.agnes-settings-modes:has(.agh-disclosure[data-open="true"]) {
@@ -2801,7 +3148,7 @@
     background: var(--agnes-bg-subtle);
   }
   .agnes-settings-modes:not([data-busy]) > div:has(input:disabled:checked) {
-    border-color: color-mix(in srgb, var(--agnes-brand-primary) 55%, var(--agnes-line-primary));
+    border-color: color-mix(in srgb, var(--agnes-brand-mark) 55%, var(--agnes-line-primary));
     box-shadow: none;
   }
   .agnes-settings-modes > div:has(input:focus-visible) {
@@ -2809,8 +3156,8 @@
     outline-offset: 2px;
   }
   .agnes-settings-modes > div:has(input:checked) .agh-icon-tile {
-    color: var(--agnes-brand-primary);
-    background: var(--agnes-brand-emphasis-soft);
+    color: var(--agnes-brand-mark);
+    background: color-mix(in srgb, var(--agnes-brand-mark) 9%, transparent);
   }
   /* The bottom line of a card: what happens to commands, and full access's five exceptions. */
   .agnes-settings-mode-foot {
@@ -2820,8 +3167,6 @@
     justify-content: space-between;
     gap: var(--s4) var(--s8);
     margin-top: auto;
-    padding-top: var(--s10);
-    border-top: 1px solid var(--agnes-line-hairline);
     color: var(--agnes-text-secondary);
     font-size: var(--font-size-xs);
   }
@@ -2842,7 +3187,7 @@
     order: 1;
     color: inherit;
   }
-  .agnes-settings-mode-foot > .agh-disclosure > .agh-disclosure-body {
+  .agnes-settings-mode-foot > .agh-disclosure > .agh-expand-track > .agh-expand-clip > .agh-disclosure-body {
     flex-basis: 100%;
   }
   .agnes-settings-exceptions {
@@ -2899,33 +3244,19 @@
     text-align: end;
   }
 
-  /* A provider's logo tile: its initial on one of six stable colours. */
+  /* A provider's logo tile: restrained monochrome neutral monogram, never ID-hashed rainbow squares. */
   .agnes-settings-logo {
     display: grid;
     flex: 0 0 auto;
     place-items: center;
     width: 30px;
     height: 30px;
+    border: 1px solid var(--agnes-line-subtle);
     border-radius: var(--radius-control);
-    color: var(--agnes-text-inverse);
-    background: var(--agnes-brand-primary);
-    font-size: var(--font-size-sm);
+    color: var(--agnes-text-secondary);
+    background: var(--agnes-bg-fill);
+    font-size: var(--font-size-xs);
     font-weight: var(--font-weight-semibold);
-  }
-  .agnes-settings-logo[data-hue="1"] {
-    background: var(--agnes-status-info-solid);
-  }
-  .agnes-settings-logo[data-hue="2"] {
-    background: var(--agnes-status-success-solid);
-  }
-  .agnes-settings-logo[data-hue="3"] {
-    background: var(--agnes-status-warning-solid);
-  }
-  .agnes-settings-logo[data-hue="4"] {
-    background: var(--agnes-status-danger-solid);
-  }
-  .agnes-settings-logo[data-hue="5"] {
-    background: var(--agnes-text-secondary);
   }
 
   /* A drill row stays one line at any width: the value gives way, the chevron stays at the end. */
@@ -2935,6 +3266,9 @@
   .agnes-settings-drill > .agnes-settings-value {
     flex: 0 1 auto;
     max-width: 55%;
+  }
+  .agnes-settings-drill > .agnes-settings-value:has(> .agnes-settings-tag) {
+    flex: 0 0 auto;
   }
 
   /* An ID shown only because no name exists: small and monospace, never a title. */
@@ -3058,6 +3392,570 @@
   .agnes-settings-drill[hidden] {
     display: none;
   }
+
+  /* Plugin schema forms: Apple Grouped Inset Card rows, clean nested cards, and native-checkbox switches. */
+  .plugin-schema-node {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--s8);
+    min-width: 0;
+  }
+  .plugin-schema-node[data-schema-kind="boolean"] {
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    column-gap: var(--s16);
+  }
+  .plugin-schema-node[data-schema-kind="boolean"] > .plugin-schema-help {
+    grid-column: 1 / -1;
+  }
+  .plugin-schema-node > label {
+    color: var(--agnes-text-primary);
+    font-size: var(--font-size-sm);
+    font-weight: var(--font-weight-medium);
+    line-height: var(--line-sm);
+  }
+  .plugin-schema-help:empty {
+    display: none;
+  }
+  .plugin-schema-help > p {
+    margin: 0;
+    color: var(--agnes-text-tertiary);
+    font-size: var(--font-size-xs);
+    line-height: 1.5;
+  }
+  .plugin-schema-help > p[role="alert"] {
+    color: var(--agnes-status-danger-text);
+  }
+  .plugin-schema-group {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    min-width: 0;
+    border: 1px solid var(--agnes-line-primary);
+    border-radius: var(--radius-card);
+    background: var(--agnes-bg-group);
+    box-shadow: var(--agnes-card-highlight), var(--shadow-card);
+    overflow: hidden;
+  }
+  .plugin-schema-group .plugin-schema-group {
+    background: var(--agnes-bg-subtle);
+    box-shadow: none;
+    border-radius: var(--radius-md);
+  }
+  .plugin-schema-fieldset {
+    position: relative;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--s8);
+    min-width: 0;
+    margin: 0;
+    padding: var(--s12) var(--s16);
+    border: 0;
+  }
+  .plugin-schema-fieldset + .plugin-schema-fieldset::before {
+    content: "";
+    position: absolute;
+    inset: 0 var(--s16) auto;
+    border-top: var(--hairline) solid var(--agnes-line-hairline);
+    pointer-events: none;
+  }
+  .plugin-schema-fieldset > legend {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: var(--s8);
+    width: 100%;
+    padding: 0;
+    margin: 0 0 var(--s4);
+    color: var(--agnes-text-primary);
+    font-size: var(--font-size-sm);
+    font-weight: var(--font-weight-medium);
+    line-height: 1.4;
+  }
+  .plugin-schema-legend-meta {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--s4);
+    margin-inline-start: auto;
+  }
+  .plugin-schema-customized {
+    display: inline-flex;
+    align-items: center;
+    padding: 0.125rem var(--s8);
+    border-radius: var(--radius-pill);
+    background: var(--agnes-brand-emphasis-soft);
+    color: var(--agnes-text-emphasis);
+    font-size: var(--font-size-xs);
+    font-weight: var(--font-weight-medium);
+    line-height: 1.3;
+  }
+  .plugin-schema-secret-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--s4) var(--s8);
+  }
+  .plugin-schema-secret-meta > p {
+    margin: 0;
+    color: var(--agnes-text-tertiary);
+    font-size: var(--font-size-xs);
+    line-height: 1.5;
+  }
+  .plugin-schema-secret-meta > p[role="alert"] {
+    color: var(--agnes-status-danger-text);
+  }
+  .plugin-schema-secret-status {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--s4);
+    color: var(--agnes-status-success-text);
+    font-size: var(--font-size-xs);
+    font-weight: var(--font-weight-medium);
+  }
+  .plugin-schema-fieldset-actions {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: var(--s8);
+  }
+  .plugin-schema-subcard {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--s10);
+    min-width: 0;
+    padding: var(--s12) var(--s16);
+    border: 1px solid var(--agnes-line-primary);
+    border-radius: var(--radius-md);
+    background: var(--agnes-bg-subtle);
+  }
+  .plugin-schema-json-card {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--s8);
+    min-width: 0;
+    padding: var(--s12) var(--s16);
+    border: 1px solid var(--agnes-line-primary);
+    border-radius: var(--radius-card);
+    background: var(--agnes-bg-group);
+    box-shadow: var(--agnes-card-highlight), var(--shadow-card);
+  }
+  .plugin-schema-json-note {
+    margin: 0;
+    color: var(--agnes-text-secondary);
+    font-size: var(--font-size-xs);
+    line-height: 1.5;
+  }
+  .plugin-schema-subcard > legend {
+    padding: 0;
+    margin: 0 0 var(--s4);
+    color: var(--agnes-text-secondary);
+    font-size: var(--font-size-xs);
+    font-weight: var(--font-weight-semibold);
+  }
+  .plugin-schema-add-key {
+    display: flex;
+    align-items: center;
+    gap: var(--s8);
+    padding: var(--s12) var(--s16);
+    border-top: var(--hairline) solid var(--agnes-line-hairline);
+  }
+  .plugin-schema-add-key > .agnes-settings-input {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+  .plugin-schema-variant {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--s10);
+    min-width: 0;
+  }
+  .plugin-schema-variant-bar {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--s8);
+  }
+  .plugin-schema-variant-bar > .agnes-settings-input {
+    flex: 1 1 12rem;
+    min-width: 0;
+  }
+  .plugin-schema-variant > p {
+    margin: 0;
+    color: var(--agnes-text-tertiary);
+    font-size: var(--font-size-xs);
+    line-height: 1.5;
+  }
+  .agh-palette-thumbnail {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.375rem;
+    width: 3.875rem;
+    height: 2.25rem;
+    border-radius: var(--radius-control);
+    box-shadow: 0 0 0 1px var(--agnes-line-primary);
+    transition: box-shadow var(--transition-fast);
+  }
+  .agh-palette-thumbnail-swatch {
+    width: 1rem;
+    height: 1rem;
+    border-radius: var(--radius-full);
+    box-shadow: inset 0 0 0 1px var(--agnes-line-subtle);
+  }
+  .agh-palette-thumbnail[data-palette="graphite"],
+  .agh-palette-thumbnail[data-palette="agnes"] {
+    background: var(--agnes-palette-graphite-surface);
+  }
+  .agh-palette-thumbnail[data-palette="graphite"] .agh-palette-thumbnail-swatch {
+    background: var(--agnes-palette-graphite-accent);
+  }
+  .agh-palette-thumbnail[data-palette="linen"] {
+    background: var(--agnes-palette-linen-surface);
+  }
+  .agh-palette-thumbnail[data-palette="linen"] .agh-palette-thumbnail-swatch {
+    background: var(--agnes-palette-linen-accent);
+  }
+  .agh-palette-thumbnail[data-palette="fjord"] {
+    background: var(--agnes-palette-fjord-surface);
+  }
+  .agh-palette-thumbnail[data-palette="fjord"] .agh-palette-thumbnail-swatch {
+    background: var(--agnes-palette-fjord-accent);
+  }
+  .agh-palette-thumbnail[data-palette="agnes"] .agh-palette-thumbnail-swatch {
+    background: var(--agnes-palette-agnes-accent);
+  }
+
+  /* Apple-style toggle switch built directly on the native checkbox input so contracts stay intact. */
+  input[type="checkbox"].plugin-schema-switch {
+    position: relative;
+    appearance: none;
+    -webkit-appearance: none;
+    flex: 0 0 auto;
+    width: var(--switch-width);
+    height: var(--switch-height);
+    min-height: var(--switch-height);
+    margin: 0;
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-pill);
+    background: var(--agnes-switch-track);
+    box-shadow: inset 0 0 0 var(--hairline) var(--agnes-line-subtle);
+    cursor: pointer;
+    transition: background-color var(--motion-base) var(--ease-fluid-out);
+  }
+  input[type="checkbox"].plugin-schema-switch::after {
+    content: "";
+    position: absolute;
+    top: calc((var(--switch-height) - var(--switch-knob)) / 2);
+    inset-inline-start: calc((var(--switch-height) - var(--switch-knob)) / 2);
+    width: var(--switch-knob);
+    height: var(--switch-knob);
+    border-radius: var(--radius-full);
+    background: var(--agnes-switch-knob);
+    box-shadow: var(--shadow-knob);
+    transition: transform var(--motion-base) var(--ease-fluid-spring);
+  }
+  input[type="checkbox"].plugin-schema-switch:checked {
+    background: var(--agnes-switch-checked-bg);
+    box-shadow: none;
+  }
+  input[type="checkbox"].plugin-schema-switch:checked::after {
+    background: var(--agnes-switch-checked-knob);
+    transform: translateX(
+      calc(var(--switch-width) - var(--switch-knob) - (var(--switch-height) - var(--switch-knob)))
+    );
+  }
+  input[type="checkbox"].plugin-schema-switch:focus-visible {
+    outline: var(--focus-outline);
+    outline-offset: 2px;
+    box-shadow: var(--focus-line);
+  }
+  input[type="checkbox"].plugin-schema-switch:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+
+  /* ── Shared V5 technical value, key-value fact list & capability list primitives ──────────── */
+  .agh-copy-value {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: var(--s8);
+    min-width: 0;
+    max-width: 100%;
+    padding: var(--s4) var(--s8) var(--s4) var(--s10);
+    border: 1px solid var(--agnes-line-subtle);
+    border-radius: var(--radius-control);
+    background: var(--agnes-bg-code);
+  }
+  @media (max-width: 767px) {
+    /* Full 44x44 touch hit target fits inside the padding box on single-line values without clipping. */
+    .agh-copy-value {
+      min-height: var(--control-height-touch);
+      padding: var(--s8) var(--s8) var(--s8) var(--s10);
+    }
+  }
+  .agh-copy-value-text {
+    margin: 0;
+    min-width: 0;
+    overflow: hidden;
+    color: var(--agnes-text-primary);
+    font-family: var(--font-mono);
+    font-size: var(--font-size-xs);
+    line-height: 1.5;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  .agh-copy-value-text:focus-visible {
+    outline: var(--focus-outline);
+    outline-offset: 2px;
+    border-radius: var(--radius-xs);
+  }
+  .agh-copy-value-btn {
+    flex: none;
+  }
+
+  .agh-fact-list {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    border: 1px solid var(--agnes-line-primary);
+    border-radius: var(--radius-card);
+    background: var(--agnes-bg-group);
+    box-shadow: var(--shadow-card);
+    font-size: var(--font-size-sm);
+    line-height: 1.55;
+  }
+  .agh-fact-list[data-flat="true"] {
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+  }
+  .agh-fact-row {
+    position: relative;
+    display: grid;
+    grid-template-columns: fit-content(min(16rem, 45%)) minmax(0, 1fr);
+    align-items: center;
+    gap: var(--s8) var(--s24);
+    min-height: var(--row-min-height);
+    min-width: 0;
+    box-sizing: border-box;
+    padding: var(--s10) var(--s16);
+  }
+  .agh-fact-row:is([data-layout="stacked"], :has(.agh-copy-value)) {
+    grid-template-columns: minmax(0, 1fr);
+    align-items: stretch;
+    gap: 0.375rem;
+    min-height: 0;
+    padding: var(--s12) var(--s16);
+  }
+  .agh-fact-list[data-flat="true"] > .agh-fact-row {
+    padding-inline: 0;
+  }
+  .agh-fact-row + .agh-fact-row::before {
+    content: "";
+    position: absolute;
+    inset: 0 var(--s16) auto;
+    border-top: 1px solid var(--agnes-line-subtle);
+    pointer-events: none;
+  }
+  .agh-fact-list[data-flat="true"] > .agh-fact-row + .agh-fact-row::before {
+    inset: 0 0 auto;
+  }
+  .agh-fact-label {
+    min-width: 0;
+    color: var(--agnes-text-secondary);
+    font-size: var(--font-size-sm);
+    font-weight: var(--font-weight-medium);
+    overflow-wrap: anywhere;
+  }
+  .agh-fact-row:is([data-layout="stacked"], :has(.agh-copy-value)) > .agh-fact-label {
+    color: var(--agnes-text-tertiary);
+    font-size: var(--font-size-xs);
+  }
+  .agh-fact-value {
+    margin: 0;
+    min-width: 0;
+    justify-self: end;
+    text-align: end;
+    color: var(--agnes-text-primary);
+    font-size: var(--font-size-sm);
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere;
+  }
+  .agh-fact-row:is([data-layout="stacked"], :has(.agh-copy-value)) > .agh-fact-value {
+    width: 100%;
+    justify-self: stretch;
+    text-align: start;
+  }
+  .agh-fact-row[data-mono="true"] > .agh-fact-value {
+    color: var(--agnes-text-secondary);
+    font-family: var(--font-mono);
+    font-size: var(--font-size-xs);
+  }
+  @media (max-width: 520px) {
+    .agh-fact-row {
+      gap: 0.375rem var(--s12);
+      padding: var(--s10) var(--s12);
+    }
+    .agh-fact-row:is([data-layout="stacked"], :has(.agh-copy-value)) {
+      padding: var(--s10) var(--s12);
+    }
+    .agh-fact-list[data-flat="true"] > .agh-fact-row {
+      padding-inline: 0;
+    }
+  }
+
+  /* Structured bullet-free hairline rows replacing raw HTML <ul> lists across settings and details. */
+  .agh-structured-list {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .agh-structured-list > li {
+    position: relative;
+    min-width: 0;
+    padding: var(--s8) 0;
+    color: var(--agnes-text-primary);
+    font-size: var(--font-size-sm);
+    line-height: 1.55;
+    overflow-wrap: anywhere;
+  }
+  .agh-structured-list--compact > li {
+    padding: var(--s4) 0;
+    color: var(--agnes-text-secondary);
+    font-size: var(--font-size-xs);
+  }
+  .agh-structured-list--card {
+    border: 1px solid var(--agnes-line-primary);
+    border-radius: var(--radius-card);
+    background: var(--agnes-bg-group);
+    box-shadow: var(--shadow-card);
+  }
+  .agh-structured-list--card > li {
+    padding: var(--s10) var(--s16);
+  }
+  .agh-structured-list > li + li {
+    border-top: 1px solid var(--agnes-line-subtle);
+  }
+  .agh-structured-list--card > li + li {
+    border-top: 0;
+  }
+  .agh-structured-list--card > li + li::before {
+    content: "";
+    position: absolute;
+    inset: 0 var(--s16) auto;
+    border-top: 1px solid var(--agnes-line-subtle);
+    pointer-events: none;
+  }
+  .agh-structured-list > li > p {
+    margin: 0;
+  }
+  .agh-structured-list > li > p + p {
+    margin-top: var(--s4);
+    color: var(--agnes-text-secondary);
+    font-size: var(--font-size-xs);
+  }
+  .agh-fact-inline-copy {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--s8);
+    min-width: 0;
+    padding: var(--s4) var(--s8) var(--s4) var(--s10);
+    border: 1px solid var(--agnes-line-subtle);
+    border-radius: var(--radius-control);
+    background: var(--agnes-bg-code);
+  }
+  .agh-fact-inline-copy > code {
+    min-width: 0;
+    color: var(--agnes-text-primary);
+    font-family: var(--font-mono);
+    font-size: var(--font-size-xs);
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+  }
+
+  .agh-capability-list {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    min-width: 0;
+  }
+  .agh-capability-list[data-variant="rows"] {
+    display: grid;
+    border: 1px solid var(--agnes-line-primary);
+    border-radius: var(--radius-card);
+    background: var(--agnes-bg-group);
+    box-shadow: var(--shadow-card);
+  }
+  .agh-capability-list[data-variant="rows"] > .agh-capability-item {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: var(--s10, 0.625rem);
+    min-width: 0;
+    padding: var(--s10, 0.625rem) var(--s16);
+    color: var(--agnes-text-primary);
+    font-size: var(--font-size-sm);
+    line-height: 1.5;
+  }
+  .agh-capability-list[data-variant="rows"] > .agh-capability-item + .agh-capability-item::before {
+    content: "";
+    position: absolute;
+    inset: 0 var(--s16) auto;
+    border-top: 1px solid var(--agnes-line-subtle);
+    pointer-events: none;
+  }
+  .agh-capability-icon {
+    flex: none;
+    color: var(--agnes-text-tertiary);
+  }
+  .agh-capability-label {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .agh-capability-list[data-variant="tags"] {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--s8);
+  }
+  .agh-capability-list[data-variant="tags"] > .agh-capability-item {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--s4);
+    max-width: 100%;
+    padding: var(--s4) var(--s10, 0.625rem);
+    border: 1px solid var(--agnes-line-primary);
+    border-radius: var(--radius-pill);
+    background: var(--agnes-bg-surface);
+    color: var(--agnes-text-primary);
+    font-size: var(--font-size-xs);
+    font-weight: var(--font-weight-medium);
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+  }
+  .agh-disclosure[data-variant="card"].agnes-settings-technical > .agh-disclosure-summary {
+    min-height: var(--row-min-height);
+    color: var(--agnes-text-secondary);
+    font-size: var(--font-size-sm);
+    font-weight: var(--font-weight-medium);
+  }
+  .agh-disclosure[data-variant="card"].agnes-settings-technical > .agh-disclosure-summary:hover,
+  .agh-disclosure[data-variant="card"].agnes-settings-technical[data-open="true"] > .agh-disclosure-summary {
+    color: var(--agnes-text-primary);
+  }
+  .agh-disclosure[data-variant="card"].agnes-settings-technical > .agh-disclosure-summary > .agh-icon-tile {
+    width: 24px;
+    height: 24px;
+    border-radius: var(--radius-xs);
+  }
 }
 
 @layer base {
@@ -3106,30 +4004,16 @@
   .agh-catalog-card-icon {
     flex: 0 0 auto;
   }
+  /* Skill/catalog tiles: ultra-restrained monochrome squircle matching V7 plugin & settings tiles. */
   .agh-catalog-icon {
     width: 2.25rem;
     height: 2.25rem;
     display: grid;
     place-items: center;
-    border-radius: var(--radius-md);
+    border: 1px solid var(--agnes-line-subtle);
+    border-radius: var(--radius-tile);
     background: var(--agnes-bg-fill);
-    color: var(--agnes-text-secondary);
-  }
-  .agh-catalog-icon[data-tone="brand"] {
-    background: var(--agnes-brand-emphasis-soft);
-    color: var(--agnes-brand-primary);
-  }
-  .agh-catalog-icon[data-tone="info"] {
-    background: var(--agnes-status-info-bg);
-    color: var(--agnes-status-info-text);
-  }
-  .agh-catalog-icon[data-tone="ok"] {
-    background: var(--agnes-status-success-bg);
-    color: var(--agnes-status-success-text);
-  }
-  .agh-catalog-icon[data-tone="warn"] {
-    background: var(--agnes-status-warning-bg);
-    color: var(--agnes-status-warning-text);
+    color: var(--agnes-icon-secondary);
   }
   .agh-catalog-card-body {
     min-width: 0;

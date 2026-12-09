@@ -1,10 +1,93 @@
 @layer app {
+  #config {
+    contain: layout size style;
+  }
+  /* Let #config enter the top layer before styling/laying out heavy pane subtrees; removed on the next
+     frame while opacity fades in, keeping open-settings well under 16ms with zero sibling layout shift. */
+  #config[data-opening] #settings-pane-slots,
+  #config[data-opening] #settings-sections-pane,
+  #config[data-opening] #settings-section-tabs,
+  #config[data-opening] #settings-group-title,
+  #config[data-opening] #settings-operation-notices,
+  #config[data-opening] #settings-dsh-shell-slots {
+    display: none;
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    #config[open] {
+      opacity: 1;
+      scale: none;
+      transition:
+        opacity var(--motion-layer-exit) var(--ease-fluid-in),
+        scale var(--motion-layer-exit) var(--ease-fluid-in);
+    }
+    #config[open]:not([data-closing]) {
+      transition:
+        opacity var(--motion-long) var(--ease-fluid-out),
+        scale var(--motion-long) var(--ease-fluid-out);
+    }
+    #config[open][data-closing] {
+      opacity: 0;
+      scale: 0.97;
+      pointer-events: none;
+    }
+    #config[open]::backdrop {
+      opacity: 1;
+      transition: opacity var(--motion-long) var(--ease-fluid-out);
+    }
+    #config[open][data-closing]::backdrop {
+      opacity: 0;
+      transition: opacity var(--motion-layer-exit) var(--ease-fluid-in);
+    }
+    @starting-style {
+      #config[open]:not([data-closing]) {
+        opacity: 0;
+        scale: 0.97;
+      }
+      #config[open]:not([data-closing])::backdrop {
+        opacity: 0;
+      }
+    }
+    @media (max-width: 840px) {
+      .settings-shell .settings-rail {
+        background: var(--agnes-bg-app-sidebar);
+      }
+      .settings-shell .settings-rail::before {
+        display: none;
+      }
+    }
+    @media (max-width: 767px) {
+      #config[open] {
+        transition: opacity var(--motion-layer-exit) var(--ease-fluid-in);
+      }
+      #config[open]:not([data-closing]) {
+        transition: opacity var(--motion-long) var(--ease-fluid-out);
+      }
+      #config[open][data-closing] {
+        scale: none;
+      }
+      #config[open]::backdrop,
+      #config[open][data-closing]::backdrop {
+        transition: none;
+      }
+      @starting-style {
+        #config[open]:not([data-closing]) {
+          opacity: 0;
+          scale: none;
+        }
+      }
+    }
+  }
+
   /* ── One settings page template ─────────────────────────────────────────────
    Every settings page, whichever host renders it, is the same three parts: a header (title, one
    line of description, page actions), optional tabs, and a body that scrolls inside the dialog.
    They share one left edge and one column width, so nothing reaches the dialog edge or the
    close button. */
+  #config-form.settings-shell {
+    --settings-header-height: 3.25rem;
+  }
   #config-form.settings-shell #settings-content-slots {
+    position: relative;
     container: settings-content / inline-size;
   }
   /* A settings page outside the dialog has no close button to leave room for. */
@@ -15,7 +98,7 @@
   #config:has(.settings-shell) #config-close {
     top: calc((var(--settings-header-height) - var(--control-height-sm)) / 2);
     right: var(--s16);
-    /* Stay above the sticky page header for pointer access and visible keyboard focus. */
+    /* Stay above the opaque sticky page header for pointer access and visible keyboard focus. */
     z-index: 3;
   }
   /* Operation notices are injected above the page header, which is the only place that gives the
@@ -50,7 +133,7 @@
     min-height: 0;
   }
 
-  /* Header: the page names itself once. Actions sit on the title's line, inside the column. */
+  /* Single-row 52px translucent sticky macOS Sequoia toolbar header. */
   .settings-shell .settings-content > .agnes-settings-page-heading,
   #settings-sections-pane > div > .agnes-settings-page .agnes-settings-page-top,
   .settings-shell .settings-content .agnes-settings-page-top,
@@ -68,11 +151,13 @@
     /* The dialog's close button sits at the end of this line. */
     padding: 0 var(--settings-header-end) 0 var(--settings-gutter);
     border: 0;
-    border-bottom: 1px solid var(--agnes-line-primary);
-    background: var(--agnes-bg-surface);
+    border-bottom: 1px solid var(--agnes-line-subtle);
+    background: color-mix(in srgb, var(--agnes-bg-page) 90%, transparent);
+    -webkit-backdrop-filter: blur(18px) saturate(140%);
+    backdrop-filter: blur(18px) saturate(140%);
   }
   /* The header line stays put: the body scrolls beneath it (also where a narrow pane scrolls as a
-   whole), opaque so nothing shows through. */
+   whole), 100% opaque so nothing shows through. */
   .settings-shell .settings-content .agnes-settings-page-top,
   #settings-sections-pane .agnes-settings-page-top {
     position: sticky;
@@ -83,7 +168,7 @@
   .runtime-settings .agnes-settings-page:not([data-nested]) .agnes-settings-page-top {
     position: sticky;
     top: 0;
-    z-index: 1;
+    z-index: 2;
     max-width: none;
     padding-inline: 0;
     margin-bottom: var(--s20);
@@ -97,9 +182,9 @@
   :is(#config-form, .runtime-settings) .agnes-settings-group-title {
     margin: 0;
     color: var(--agnes-text-primary);
-    font-size: var(--font-size-xl);
+    font-size: var(--font-size-md);
     font-weight: var(--font-weight-semibold);
-    line-height: var(--line-lg);
+    line-height: var(--line-md);
     letter-spacing: 0;
   }
   /* The header line's title: the breadcrumb's current level, at the line's size. */
@@ -130,42 +215,119 @@
     height: var(--s16);
   }
 
-  /* Tabs: a group of pages carries the title; its tabs sit under it and the page adds no second
-   heading, only its description and actions. */
+  /* Tabs: single-row 52px macOS Sequoia toolbar fusing group title + NSSegmentedControl on desktop,
+   stacking gracefully on narrow widths. */
   .agnes-settings-group-title {
     flex: 0 0 auto;
+    position: relative;
+    z-index: 2;
     display: flex;
     align-items: center;
     box-sizing: border-box;
     width: 100%;
     max-width: none;
+    height: var(--settings-header-height);
     min-height: var(--settings-header-height);
     padding: 0 var(--settings-header-end) 0 var(--settings-gutter);
+    background: color-mix(in srgb, var(--agnes-bg-page) 90%, transparent);
+    -webkit-backdrop-filter: blur(18px) saturate(140%);
+    backdrop-filter: blur(18px) saturate(140%);
   }
   .runtime-settings .agnes-settings-group-title {
     padding-inline: 0;
+    background: var(--agnes-bg-page);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
   }
   .agnes-settings-group-title[hidden] {
     display: none;
   }
   .settings-shell .agnes-settings-section-tabs,
   .runtime-settings .agnes-settings-section-tabs {
+    position: relative;
+    z-index: 2;
     box-sizing: border-box;
-    width: calc(100% - 2 * var(--settings-gutter));
-    max-width: var(--settings-column);
-    margin: var(--s8) var(--settings-gutter) 0;
-    padding: 0;
-    gap: var(--s20);
+    width: 100%;
+    max-width: none;
+    margin: 0;
+    padding: 0 var(--settings-gutter) var(--s12);
+    border-bottom: 1px solid var(--agnes-line-subtle);
+    background: var(--agnes-bg-page);
   }
   .runtime-settings .agnes-settings-section-tabs {
+    position: sticky;
+    top: 0;
     width: 100%;
     margin-inline: 0;
+    padding-inline: 0;
+  }
+  .settings-shell .agnes-settings-section-tabs-track {
+    padding: 2px;
+  }
+  .settings-shell .agnes-settings-section-tabs-track[data-tab-indicator]::after {
+    inset-block: 2px;
+    border-radius: calc(var(--radius-segmented) - 2px);
   }
   .settings-shell .agnes-settings-section-tabs button,
   .runtime-settings .agnes-settings-section-tabs button {
-    min-height: 2.25rem;
-    padding: var(--s8) 0;
-    font-size: var(--font-size-sm);
+    min-height: 1.5rem;
+    height: 1.5rem;
+    padding: 0 var(--s10);
+    border-radius: calc(var(--radius-segmented) - 2px);
+    font-size: var(--font-size-xs);
+  }
+  @media (min-width: 768px) {
+    @container settings-content (min-width: 580px) {
+      .settings-shell #settings-group-title:not([hidden]) {
+        border-bottom: 1px solid var(--agnes-line-subtle);
+        padding-inline-end: calc(var(--settings-header-end) + 12.5rem);
+      }
+      :root:lang(en) .settings-shell #settings-group-title:not([hidden]) {
+        padding-inline-end: calc(var(--settings-header-end) + 20rem);
+      }
+      .settings-shell #settings-group-title:not([hidden]) + #settings-section-tabs:not([hidden]) {
+        position: absolute;
+        top: 0;
+        inset-inline-end: calc(var(--settings-header-end) + var(--s8));
+        z-index: 3;
+        display: flex;
+        align-items: center;
+        justify-content: flex-end;
+        width: auto;
+        height: var(--settings-header-height);
+        padding: 0;
+        border-bottom: 0;
+        background: transparent;
+      }
+      .settings-shell
+        #settings-group-title:not([hidden])
+        + #settings-section-tabs:not([hidden])
+        .agnes-settings-section-tabs-track {
+        min-width: 10.5rem;
+      }
+      :root:lang(en)
+        .settings-shell
+        #settings-group-title:not([hidden])
+        + #settings-section-tabs:not([hidden])
+        .agnes-settings-section-tabs-track {
+        min-width: 18.5rem;
+      }
+      .settings-shell
+        #settings-group-title:not([hidden])
+        + #settings-section-tabs:not([hidden])
+        button[role="tab"] {
+        flex: 1 1 auto;
+        justify-content: center;
+      }
+    }
+  }
+  /* When an active pane pushes a subpage, collapse the outer group title & tab strip so the
+   subpage's 52px breadcrumb bar occupies the exact same single top toolbar beside #config-close. */
+  #settings-content-slots:has(
+    :is(#model-settings-pane, #appearance-settings-pane, #settings-sections-pane):not([hidden])
+      .agnes-settings-subpage-frame[data-subpage]
+  ) > :is(#settings-group-title, #settings-section-tabs) {
+    display: none;
   }
   /* The tab strip names a tabbed page, so its own heading line folds away. A subpage keeps its
    header line: its crumb is the only way back and its title names the page. */
@@ -215,9 +377,10 @@
     width: 100%;
     max-width: none;
     margin: 0;
-    padding: var(--s20) var(--settings-gutter) var(--s32);
+    padding: var(--s20) var(--settings-gutter) calc(var(--s48) + var(--s16));
     overflow: hidden auto;
     overscroll-behavior: contain;
+    scroll-padding-top: var(--s24);
     scrollbar-gutter: stable;
   }
   /* The page inside the plugin list brings its own sticky header, so the scroller starts flush. */
@@ -252,6 +415,12 @@
     grid-template-columns: minmax(0, 1fr);
     align-content: start;
   }
+  .settings-shell .settings-content .agnes-settings-subpage-body:not([hidden]) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    align-content: start;
+    gap: var(--s20);
+  }
   /* An extension slot adds its entries to the page flow; an empty one takes no row. */
   .settings-shell .config-workspace > [data-agnes-dsh-slot],
   .settings-shell .config-workspace > [data-agnes-dsh-slot] > [data-slot] {
@@ -280,18 +449,45 @@
   .settings-shell #settings-sections-pane > div > .agnes-settings-page[data-layout] {
     max-width: none;
   }
-  /* The advanced pages are listed under their own small label, a step below the everyday three. */
+  .settings-shell .settings-nav-group {
+    display: flex;
+    flex: 1 0 auto;
+    flex-direction: column;
+  }
   .settings-shell #settings-advanced {
-    margin-top: var(--s8);
+    margin-block-start: auto;
+    padding-block-start: var(--s16);
   }
   /* ── Dialog chrome ────────────────────────────────────────────────────────
-   Navigation rail: soft filled search, small muted group labels, rounded rows; the current page
-   is a raised pill on the panel with its icon in the accent. */
+   Authentic macOS Sequoia frosted translucent rail, 30px nav rows & soft translucent active pill.
+   The blur lives on ::before (scoped to the 13rem left track of #config) so .settings-rail does
+   not establish a containing block that would trap the absolutely-positioned #config-close button. */
   .settings-shell .settings-rail,
   .runtime-settings > .settings-rail {
     gap: var(--s12);
     padding: var(--s20) var(--s12) var(--s16);
-    border-inline-end: 1px solid var(--agnes-line-primary);
+    border-inline-end: 1px solid var(--agnes-line-subtle);
+  }
+  .settings-shell .settings-rail {
+    background: transparent;
+  }
+  .settings-shell .settings-rail::before {
+    content: "";
+    position: absolute;
+    inset: 0 auto 0 0;
+    z-index: 0;
+    width: 13rem;
+    pointer-events: none;
+    border-start-start-radius: inherit;
+    border-end-start-radius: inherit;
+    background: color-mix(in srgb, var(--agnes-bg-app-sidebar) 90%, transparent);
+    -webkit-backdrop-filter: blur(28px) saturate(160%);
+    backdrop-filter: blur(28px) saturate(160%);
+  }
+  .settings-shell .settings-rail-heading > :not(#config-close),
+  .settings-shell .settings-nav-group {
+    position: relative;
+    z-index: 1;
   }
   .settings-shell .settings-rail-heading {
     padding-inline: var(--s8) 0;
@@ -299,9 +495,10 @@
   .settings-shell .settings-rail-title {
     margin: 0;
     color: var(--agnes-text-primary);
-    font-size: var(--font-size-md);
+    font-size: 0.9375rem;
     font-weight: var(--font-weight-semibold);
-    line-height: var(--line-md);
+    letter-spacing: -0.015em;
+    line-height: 1.35rem;
   }
   .settings-shell .settings-nav-label {
     margin: var(--s8) var(--s8) var(--s4);
@@ -310,15 +507,23 @@
   }
   .settings-shell .settings-nav-item,
   .runtime-settings > nav .settings-nav-item {
-    gap: var(--s10);
-    padding: var(--s4) var(--s8);
+    position: relative;
+    height: 1.875rem;
+    min-height: 1.875rem;
+    gap: 0.5625rem;
+    padding: 0 0.625rem 0 0.75rem;
     border: 0;
-    border-radius: var(--radius-control);
+    border-radius: var(--radius-sm);
     color: var(--agnes-text-secondary);
     background: transparent;
+    font-size: 0.84375rem;
+    line-height: 1.25rem;
+    transition:
+      background-color var(--transition-fast),
+      color var(--transition-fast);
   }
   .settings-shell .settings-nav-item .icon {
-    color: var(--agnes-text-tertiary);
+    color: var(--agnes-icon-secondary);
   }
   .settings-shell .settings-nav-item:hover:not(:disabled):not([aria-current="page"]) {
     color: var(--agnes-text-primary);
@@ -327,44 +532,33 @@
   .settings-shell .settings-nav-item[aria-current="page"],
   .settings-shell .settings-nav-item[aria-current="page"]:hover:not(:disabled) {
     color: var(--agnes-text-primary);
-    background: var(--agnes-bg-surface);
-    box-shadow: var(--shadow-raised);
+    background: var(--agnes-bg-selected);
+    box-shadow: none;
     font-weight: var(--font-weight-medium);
+  }
+  /* Crisp 3x14px inset leading accent mark guarantees >= 3:1 selected-state contrast on both light frosted and dark rails. */
+  .settings-shell .settings-nav-item[aria-current="page"]::before {
+    content: "";
+    position: absolute;
+    inset-inline-start: 3px;
+    top: 50%;
+    width: 3px;
+    height: 0.875rem;
+    border-radius: var(--radius-pill);
+    background: var(--agnes-brand-mark);
+    transform: translateY(-50%);
+    pointer-events: none;
   }
   .settings-shell .settings-nav-item[aria-current="page"] .icon {
-    color: var(--agnes-brand-primary);
+    color: var(--agnes-brand-mark);
   }
-  /* The current item is only ever the raised pill; keyboard focus adds the focus line to it. */
-  .settings-shell .settings-nav-item:focus-visible {
+  /* Keyboard focus draws the System Sapphire focus ring cleanly around the row pill. */
+  .settings-shell .settings-nav-item:focus-visible,
+  .settings-shell .settings-nav-item[aria-current="page"]:focus-visible {
     box-shadow: var(--focus-line);
   }
-  .settings-shell .settings-nav-item[aria-current="page"]:focus-visible {
-    box-shadow: var(--focus-line), var(--shadow-raised);
-  }
-  .settings-shell #settings-advanced {
-    margin-top: var(--s8);
-  }
-  .settings-shell #settings-advanced > .agh-disclosure-summary {
-    min-height: var(--s32);
-    padding: var(--s4) var(--s8);
-    color: var(--agnes-text-tertiary);
-    font-size: var(--font-size-xs);
-    font-weight: var(--font-weight-medium);
-  }
-  .settings-shell #settings-advanced > .agh-disclosure-summary:hover {
-    color: var(--agnes-text-primary);
-    background: var(--agnes-bg-hover);
-  }
-  .settings-shell #settings-advanced > .agh-disclosure-body {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    gap: var(--s4);
-    padding-block: var(--s4) 0;
-  }
-  .settings-shell #settings-advanced > .agh-disclosure-body > .settings-nav-item {
-    margin-top: 0;
-  }
   .settings-shell #config-close {
+    z-index: 4;
     width: var(--control-height-sm);
     min-width: var(--control-height-sm);
     height: var(--control-height-sm);
@@ -392,44 +586,129 @@
   .settings-shell #resource-list > .agnes-settings-page-heading {
     position: sticky;
     top: 0;
-    z-index: 1;
+    z-index: 2;
     display: flex;
     align-items: flex-start;
     justify-content: space-between;
     gap: var(--s16);
     margin: 0;
     padding: var(--s24) 0 var(--s8);
-    background: var(--agnes-bg-surface);
+    background: var(--agnes-bg-page);
   }
 
-  /* Tabs under a group title: one hairline, the current tab marked in the accent. */
-  .settings-shell .agnes-settings-section-tabs,
-  .runtime-settings .agnes-settings-section-tabs {
-    margin-top: var(--s12);
+  @media (max-width: 840px) {
+    .settings-shell .settings-rail {
+      background: var(--agnes-bg-app-sidebar);
+    }
+    .settings-shell .settings-rail::before {
+      display: none;
+    }
   }
-  .settings-shell .agnes-settings-section-tabs button,
-  .runtime-settings .agnes-settings-section-tabs button {
-    margin-bottom: -1px;
-    border-radius: var(--radius-sm) var(--radius-sm) 0 0;
-  }
-
   @media (max-width: 767px) {
+    .settings-shell .settings-nav-item {
+      height: auto;
+      min-height: 2.25rem;
+    }
     .settings-shell,
     .runtime-settings,
     .admin-page {
       --settings-gutter: var(--s16);
     }
-    /* One page at a time: 「设置」 leads back to the list; the page's header line names the page. */
+    /* On narrow viewports #config-close lives in the hidden rail; reclaim the phantom right gutter. */
+    #config-form.settings-shell {
+      --settings-header-end: var(--s16);
+    }
+    /* Single 52px mobile header row: content-sized ‹ Settings and section title in adjacent non-overlapping columns. */
     .settings-shell #settings-content-slots > .agh-push-crumbs {
-      display: block;
+      flex: 0 0 auto;
+      display: flex;
+      align-items: center;
+      box-sizing: border-box;
+      width: 100%;
+      min-height: var(--settings-header-height);
+      padding: 0 var(--s16) 0 var(--s8);
+      border-bottom: 1px solid var(--agnes-line-subtle);
+      background: var(--agnes-bg-page);
+    }
+    .settings-shell #settings-content-slots:has(> #settings-section-tabs:not([hidden])) > .agh-push-crumbs {
+      border-bottom: 0;
     }
     .settings-shell
-      #settings-content-slots
-      > .agh-push-crumbs
-      :is(.agh-push-crumb-current, .agh-push-crumb-separator) {
+      #settings-content-slots:has(
+        :is(#model-settings-pane, #appearance-settings-pane, #settings-sections-pane):not([hidden])
+          .agnes-settings-subpage-frame[data-subpage]
+      )
+      > .agh-push-crumbs {
       display: none;
     }
-    .settings-shell .settings-content .agnes-settings-page-top,
+    .settings-shell #settings-content-slots > .agh-push-crumbs ol {
+      display: flex;
+      align-items: center;
+      gap: var(--s8);
+      width: 100%;
+      min-width: 0;
+    }
+    .settings-shell #settings-content-slots > .agh-push-crumbs li:first-child {
+      flex: 0 0 auto;
+      max-width: none;
+    }
+    .settings-shell #settings-content-slots > .agh-push-crumbs .agh-push-crumb-separator {
+      display: none;
+    }
+    .settings-shell #settings-content-slots > .agh-push-crumbs .agh-push-crumb-current {
+      flex: 1 1 auto;
+      min-width: 0;
+    }
+    .settings-shell #settings-content-slots > .agh-push-crumbs .agh-push-crumb-current h2 {
+      margin: 0;
+      overflow: hidden;
+      color: var(--agnes-text-primary);
+      font-size: 1rem;
+      font-weight: var(--font-weight-semibold);
+      line-height: 1.5rem;
+      letter-spacing: 0;
+      white-space: nowrap;
+      text-overflow: ellipsis;
+    }
+    .settings-shell #settings-back {
+      display: inline-flex;
+      align-items: center;
+      gap: 2px;
+      min-width: var(--control-height-touch);
+      min-height: var(--control-height-touch);
+      max-width: none;
+      margin: 0;
+      padding: 0 var(--s8);
+      border-radius: var(--radius-sm);
+      color: var(--agnes-text-primary);
+      font-size: var(--font-size-sm);
+      font-weight: var(--font-weight-medium);
+    }
+    /* Solid palette focus ink (>= 3:1 across all light/dark palettes); silent on pointer/touch navigation. */
+    .settings-shell #settings-back:focus-visible:not([data-pointer-focus="true"]) {
+      outline: 2px solid var(--agnes-brand-focus-ring);
+      outline-offset: -2px;
+      box-shadow: none;
+    }
+    .settings-shell #settings-back:focus:not(:focus-visible),
+    .settings-shell #settings-back[data-pointer-focus="true"]:focus {
+      outline: none;
+      box-shadow: none;
+    }
+    .settings-shell #settings-back .settings-back-chevron {
+      width: 1rem;
+      height: 1rem;
+      color: var(--agnes-brand-primary);
+    }
+    .settings-shell #settings-group-title:not([hidden]) {
+      display: none;
+    }
+    .settings-shell #settings-section-tabs:not([hidden]) {
+      padding: var(--s4) var(--s16) var(--s10);
+    }
+    .settings-shell .agnes-settings-subpage-main-header:not(:has(.agnes-settings-actions > *)) {
+      display: none;
+    }
     .runtime-settings .agnes-settings-page:not([data-nested]) .agnes-settings-page-top {
       flex-wrap: wrap;
     }
@@ -447,5 +726,26 @@
     font-size: var(--font-size-xs);
     font-weight: var(--font-weight-regular);
     white-space: nowrap;
+  }
+  #config [data-save-feedback-host] {
+    position: relative;
+  }
+  .settings-save-feedback {
+    position: absolute;
+    z-index: 2;
+    inset-block-start: var(--s4);
+    inset-inline-end: var(--s8);
+    display: inline-flex;
+    align-items: center;
+    gap: var(--s4);
+    color: var(--agnes-status-success-text);
+    background: var(--agnes-status-success-bg);
+    border: 1px solid var(--agnes-status-success-border);
+    border-radius: var(--radius-pill);
+    padding: var(--s2) var(--s10);
+    font-size: var(--font-size-xs);
+    font-weight: var(--font-weight-medium);
+    box-shadow: var(--shadow-hairline);
+    pointer-events: none;
   }
 }

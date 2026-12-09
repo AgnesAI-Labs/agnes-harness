@@ -12607,9 +12607,16 @@ const METHOD_RESULT_SAMPLE: Partial<Record<MethodName, Sample>> = {
   '_agnes/v1/admin.observability': {
     valid: {
       settings: { enabled: false },
-      health: { status: 'disabled', queued: 0, dropped: 0, failures: 0 },
+      health: { status: 'disabled', queued: 0, seriesDropped: 0, dropped: 0, failures: 0 },
+      workerHealth: { status: 'ok', queued: 0, seriesDropped: 2, dropped: 2, failures: 0 },
     },
-    invalid: [null],
+    invalid: [
+      null,
+      {
+        settings: { enabled: false },
+        health: { status: 'ok', queued: 0, seriesDropped: -1, dropped: 0, failures: 0 },
+      },
+    ],
     note: 'Exporter admin result',
   },
   '_agnes/v1/admin.memory': {

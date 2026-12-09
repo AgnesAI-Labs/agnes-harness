@@ -104,26 +104,45 @@
     flex: none;
     padding-top: var(--s4);
   }
-  /* New session is the one prominent action: a 36px surface button with a hairline, its label on
-   the left and its shortcut chip on the right. */
+  /* Quiet macOS sidebar utility row: transparent and borderless at rest so only the active
+   destination carries the elevated pill highlight. */
   .sidebar-actions :where(#new) {
     width: 100%;
-    height: 2.25rem;
-    min-height: 2.25rem;
-    gap: 0.625rem;
+    height: 1.875rem;
+    min-height: 1.875rem;
+    gap: 0.5625rem;
     padding: 0 0.625rem;
     justify-content: flex-start;
-    background: var(--agnes-bg-surface);
-    font-size: 0.84375rem;
+    border: 1px solid transparent;
+    border-radius: var(--radius-sm);
+    color: var(--agnes-text-primary);
+    background: transparent;
+    box-shadow: none;
+    font-size: var(--font-size-body);
     font-weight: var(--font-weight-medium);
+    transition:
+      background-color var(--transition-fast),
+      color var(--transition-fast);
+  }
+  .sidebar-actions #new > .icon {
+    width: 0.9375rem;
+    height: 0.9375rem;
+    color: var(--agnes-icon-secondary);
   }
   body:not(.sidebar-collapsed) .sidebar-actions #new:not(:disabled) {
-    border-color: var(--agnes-line-primary);
+    border-color: transparent;
     border-radius: var(--radius-sm);
-    box-shadow: var(--shadow-hairline);
+    background: transparent;
+    box-shadow: none;
   }
-  body:not(.sidebar-collapsed) .sidebar-actions #new:hover:not(:disabled) {
-    border-color: var(--agnes-line-emphasis);
+  body:not(.sidebar-collapsed) .sidebar-actions #new:hover:not(:disabled),
+  body:not(.sidebar-collapsed) .sidebar-actions #new:focus-visible:not(:disabled) {
+    border-color: transparent;
+    background: var(--agnes-bg-hover);
+    box-shadow: none;
+  }
+  body:not(.sidebar-collapsed) .sidebar-actions #new:hover:not(:disabled) > .icon {
+    color: var(--agnes-text-primary);
   }
   body:not(.sidebar-collapsed) .sidebar-actions #new:disabled {
     border-radius: var(--radius-sm);
@@ -133,30 +152,44 @@
     border-radius: var(--radius-control);
     font-weight: 400;
   }
-  /* Search reads as a field, not a toolbar icon: full width, a quiet fill, its shortcut at the end. */
+  /* Search sits flush with sidebar navigation rows at rest; hover/focus softly reveals its pill. */
   .sidebar-search {
     flex: none;
     display: grid;
-    padding: 0.875rem 0 0.375rem;
+    padding: var(--s2) 0 var(--s4);
   }
   .sidebar-search :where(#session-search) {
     width: 100%;
-    height: 2rem;
-    min-height: 2rem;
-    gap: var(--s8);
+    height: 1.875rem;
+    min-height: 1.875rem;
+    gap: 0.5625rem;
     padding: 0 0.625rem;
     justify-content: flex-start;
-    border-color: transparent;
+    border: 1px solid transparent;
     border-radius: var(--radius-sm);
-    color: var(--agnes-text-tertiary);
-    background: var(--agnes-bg-hover);
-    font-size: 0.84375rem;
-    font-weight: 400;
-  }
-  .sidebar-search #session-search:hover:not(:disabled) {
-    border-color: transparent;
     color: var(--agnes-text-secondary);
-    background: var(--agnes-bg-selected);
+    background: transparent;
+    box-shadow: none;
+    font-size: var(--font-size-body);
+    font-weight: 400;
+    transition:
+      background-color var(--transition-fast),
+      color var(--transition-fast);
+  }
+  .sidebar-search #session-search > .icon {
+    width: 0.9375rem;
+    height: 0.9375rem;
+    color: var(--agnes-icon-secondary);
+  }
+  .sidebar-search #session-search:hover:not(:disabled),
+  .sidebar-search #session-search:focus-visible:not(:disabled) {
+    border-color: transparent;
+    color: var(--agnes-text-primary);
+    background: var(--agnes-bg-hover);
+    box-shadow: none;
+  }
+  .sidebar-search #session-search:hover:not(:disabled) > .icon {
+    color: var(--agnes-text-primary);
   }
   .sidebar-search-label {
     flex: 1;
@@ -293,7 +326,7 @@
     display: flex;
     align-items: center;
     gap: var(--s2);
-    border-radius: 0.375rem;
+    border-radius: var(--radius-sm);
   }
   .workspace-heading-row.is-nested:hover {
     background: var(--agnes-bg-hover);
@@ -308,10 +341,10 @@
     justify-content: flex-start;
     padding: 0 0.625rem;
     border-color: transparent;
-    border-radius: 0.375rem;
+    border-radius: var(--radius-sm);
     color: var(--agnes-text-secondary);
     background: transparent;
-    font-size: 0.84375rem;
+    font-size: var(--font-size-body);
     font-weight: var(--font-weight-medium);
     line-height: 1.25rem;
     transition: none;
@@ -329,12 +362,6 @@
     font-size: 0.71875rem;
     font-weight: 400;
     font-variant-numeric: tabular-nums;
-  }
-  /* The count gives way to the project's actions while they show. */
-  .workspace-heading-row.is-nested:hover .workspace-count,
-  .workspace-heading-row.is-nested:has(:focus-visible) .workspace-count,
-  .workspace-heading-row.is-nested:has(.workspace-row-actions [aria-expanded="true"]) .workspace-count {
-    display: none;
   }
   /* 三个分区标题没有前置图标，折叠状态由标题后的小箭头表达：收起指右，展开转 90° 指下。 */
   .workspace-chevron {
@@ -388,10 +415,12 @@
     pointer-events: none;
   }
   .sidebar-section > .workspace-heading-row:hover > :not(.workspace-heading),
-  .sidebar-section > .workspace-heading-row:has(:focus-visible) > :not(.workspace-heading),
+  .sidebar-section
+    > .workspace-heading-row:has(:focus-visible)
+    > :is(.workspace-row-actions, .sidebar-section-tools),
   .sidebar-section > .workspace-heading-row > :not(.workspace-heading):has([aria-expanded="true"]),
   .sidebar-section-heading:hover > :not(.section-label),
-  .sidebar-section-heading:has(:focus-visible) > :not(.section-label),
+  .sidebar-section-heading:has(:focus-visible) > .sidebar-section-heading-tools,
   .sidebar-section-heading > :not(.section-label):has([aria-expanded="true"]) {
     opacity: 1;
     pointer-events: auto;
@@ -422,21 +451,35 @@
   .sidebar-section > .workspace-heading-row .workspace-row-actions {
     margin-right: 0;
   }
-  /* A project's actions sit in the row after the heading, never over it: at rest they take no
-     width and the count holds the row end; while they show they take their room and the name
-     ellipsizes before them. Width 0 (not display:none) keeps them in the tab order. */
-  .workspace-heading-row.is-nested .workspace-row-actions {
-    flex: none;
-    width: 0;
-    margin-right: 0;
-    overflow: hidden;
+  .workspace-tail {
+    display: grid;
+    flex: 0 0 28px;
+    grid-template-areas: "tail";
+    align-items: center;
+    justify-items: center;
+    margin-inline-end: var(--s4);
   }
-  .workspace-heading-row.is-nested:hover .workspace-row-actions,
-  .workspace-heading-row.is-nested:has(:focus-visible) .workspace-row-actions,
-  .workspace-heading-row.is-nested .workspace-row-actions:has([aria-expanded="true"]) {
-    width: auto;
-    margin-right: var(--s4);
-    overflow: visible;
+  .workspace-tail > :is(.workspace-count, .workspace-row-actions) {
+    grid-area: tail;
+    margin: 0;
+    transition: opacity var(--transition-fast);
+  }
+  .workspace-heading-row.is-nested:is(
+      :hover,
+      :has(:focus-visible),
+      :has(.workspace-menu-trigger[aria-expanded="true"])
+    )
+    .workspace-tail[data-has-actions="true"]
+    .workspace-count {
+    opacity: 0;
+    pointer-events: none;
+  }
+  .workspace-tail .workspace-menu-trigger {
+    inline-size: 28px;
+    min-inline-size: 28px;
+  }
+  .workspace-tail [data-menu="true"] .workspace-new-session {
+    display: none;
   }
   .workspace-row-actions .agh-btn {
     width: 1.5rem;
@@ -470,14 +513,9 @@
       opacity: 1;
       pointer-events: auto;
     }
-    .workspace-heading-row.is-nested .workspace-row-actions {
-      width: auto;
-      margin-right: var(--s4);
-      overflow: visible;
-    }
-    /* Touch keeps the project's actions showing, so they hold the row end instead of the count. */
-    .workspace-heading-row.is-nested .workspace-count {
-      display: none;
+    .workspace-tail[data-has-actions="true"] .workspace-count {
+      opacity: 0;
+      pointer-events: none;
     }
   }
   /* The name takes the room before the count; its text still starts at the left edge. */
@@ -490,7 +528,7 @@
     white-space: nowrap;
   }
   /* 折叠用高度过渡而不是直接消失：内容常驻，收起的 body 高度归零后由 allow-discrete
-     再把 display 切到 none，展开时从 @starting-style 的 0 高度长出来。 */
+     再把 display 切到 none；省略 @starting-style 以免首次挂载从 0 高度展开引发冷启动布局抖动。 */
   @media (prefers-reduced-motion: no-preference) {
     .workspace-sessions,
     .sidebar-section-body {
@@ -505,13 +543,6 @@
     .sidebar-section-body[hidden] {
       height: 0;
       opacity: 0;
-    }
-    @starting-style {
-      .workspace-sessions:not([hidden]),
-      .sidebar-section-body:not([hidden]) {
-        height: 0;
-        opacity: 0;
-      }
     }
   }
   /* A folder can hold no session yet: say so on the same indent as a row title, small and muted,
@@ -539,7 +570,7 @@
     min-height: 1.875rem;
     gap: 0;
     padding: 0;
-    border-radius: 0.375rem;
+    border-radius: var(--radius-sm);
     cursor: default;
     transition: none;
   }
@@ -548,6 +579,9 @@
     display: flex;
     align-items: center;
     overflow: visible;
+  }
+  .session-conversations .session-row {
+    position: relative;
   }
   .session-row :where(.session) {
     flex: 1;
@@ -560,10 +594,36 @@
   .session-conversations .session-row[data-menu-open="true"] {
     background: var(--agnes-bg-hover);
   }
-  /* The current session is a quiet selected fill and a medium-weight title: no card, no border. */
+  /* Single-highlight rule: when a conversation is active, its row carries the same Apple elevated
+   pill and inset leading accent mark as an active home entry; when a home page is showing, it yields cleanly. */
   .session-conversations .session-row[data-active="true"] {
     background: var(--agnes-bg-selected);
     box-shadow: none;
+  }
+  .session-conversations .session-row[data-active="true"]::before {
+    content: "";
+    position: absolute;
+    inset-inline-start: 2px;
+    top: 50%;
+    width: 3px;
+    height: 0.875rem;
+    border-radius: var(--radius-pill);
+    background: var(--agnes-brand-primary);
+    transform: translateY(-50%);
+    pointer-events: none;
+  }
+  body:has(main[data-home-page]) .session-conversations .session-row[data-active="true"] {
+    background: transparent;
+    box-shadow: none;
+  }
+  body:has(main[data-home-page]) .session-conversations .session-row[data-active="true"]::before {
+    display: none;
+  }
+  body:has(main[data-home-page]) .session-conversations .session-row[data-active="true"]:hover,
+  body:has(main[data-home-page])
+    .session-conversations
+    .session-row[data-active="true"][data-menu-open="true"] {
+    background: var(--agnes-bg-hover);
   }
   .session .session-title {
     min-width: 0;
@@ -572,12 +632,31 @@
     white-space: nowrap;
   }
   .session-row[data-active="true"] .session-title {
+    color: var(--agnes-text-primary);
     font-weight: var(--font-weight-medium);
   }
-  /* An empty list teaches the next step in the space the list will fill. */
+  .session-row[data-active="true"] .session-time {
+    color: var(--agnes-text-secondary);
+  }
+  body:has(main[data-home-page]) .session-row[data-active="true"] .session-title {
+    font-weight: var(--font-weight-regular);
+  }
+  /* Serene centered typography without a boxed icon tile. */
   .session-list-empty {
-    padding: var(--s24) var(--s8);
+    padding: var(--s32) var(--s12);
+    gap: var(--s4);
     text-align: center;
+  }
+  .session-list-empty > h3 {
+    color: var(--agnes-text-secondary);
+    font-size: var(--font-size-sm);
+    font-weight: var(--font-weight-medium);
+    line-height: 1.25rem;
+  }
+  .session-list-empty > p {
+    color: var(--agnes-text-tertiary);
+    font-size: var(--font-size-xs);
+    line-height: 1.125rem;
   }
   /* The row's menu takes no room until the row is pointed at or focused; the time steps aside for
      it. Width 0 (not display:none) keeps its trigger in the tab order. */
@@ -652,8 +731,11 @@
   }
 
   @media (min-width: 901px) {
+    .sidebar {
+      border-right: 0;
+    }
     body[data-agnes-region="app"]:not(.sidebar-collapsed) {
-      grid-template-columns: 264px minmax(0, 1fr);
+      grid-template-columns: 260px minmax(0, 1fr);
     }
   }
 }
@@ -681,6 +763,7 @@
     margin: 0.625rem 0 0;
   }
   /* The heading's tools sit together at the end of the row instead of spreading out. */
+  .sidebar-section-heading-tools,
   .sidebar-section-tools,
   :is(.sidebar-section-heading, .sidebar-section-tools) .sidebar-session-tools {
     display: flex;
@@ -820,5 +903,20 @@
   }
   .workspace-action-error {
     color: var(--agnes-status-danger-text);
+  }
+  .home-entry[data-secondary="true"] .icon {
+    opacity: 0.78;
+    transition: opacity var(--transition-fast);
+  }
+  .home-entry[data-secondary="true"]:is(:hover, [aria-current="page"]) .icon {
+    opacity: 1;
+  }
+  .home-entries
+    > .agh-tooltip-anchor:has(.home-entry[data-secondary="true"]):not(
+      .agh-tooltip-anchor:has(.home-entry[data-secondary="true"]) ~ .agh-tooltip-anchor
+    ) {
+    margin-block-start: var(--s12);
+    padding-block-start: 0;
+    border-block-start: 0;
   }
 }

@@ -49,7 +49,7 @@ describe('sidebar narrow breakpoint', () => {
     expect(railBreakpoint()).toBe(drawerBreakpoint() + 1)
   })
 
-  it('centers every rail action in the same square hit area and hides only its copy', () => {
+  it('keeps rail controls on the same anchors when the rail width changes', () => {
     const flat = css.replace(/\s+/g, ' ')
     const rule = (selector: string) => {
       const start = flat.indexOf(`${selector} {`)
@@ -59,26 +59,15 @@ describe('sidebar narrow breakpoint', () => {
     const buttons = rule(
       'body.sidebar-collapsed .sidebar :is(#new, .home-entry, #session-search, .sidebar-footer button, .application-footer-item)',
     )
-    for (const declaration of [
-      'width: 2.25rem;',
-      'height: 2.25rem;',
-      'min-height: 2.25rem;',
-      'padding: 0;',
-      'justify-content: center;',
-    ])
+    for (const declaration of ['width: 100%;', 'min-width: 0;', 'justify-content: flex-start;'])
       expect(buttons).toContain(declaration)
-    expect(
-      rule(
-        'body.sidebar-collapsed :is(.sidebar-actions, .home-entries, .sidebar-search, .sidebar-footer, .application-footer)',
-      ),
-    ).toContain('width: 2.25rem;')
     expect(rule('body.sidebar-collapsed .sidebar-actions #new')).toContain('box-shadow: none;')
     expect(
       rule(
-        'body.sidebar-collapsed .home-entry :is(.home-entry-label, .home-entry-badge), body.sidebar-collapsed .application-footer-item > span, body.sidebar-collapsed .sidebar-footer button span',
+        'body.sidebar-collapsed .sidebar :is( .brand-wordmark-text, .home-entry-label, .home-entry-badge, .application-footer-item > span, .sidebar-footer button span, #new :is(span, kbd), #session-search :is(span, kbd) )',
       ),
     ).toContain('display: none;')
-    expect(rule('body.sidebar-collapsed .sidebar')).toContain('align-items: center;')
+    expect(rule('body.sidebar-collapsed .sidebar')).toContain('overflow: hidden;')
     expect(rule('.sidebar-backdrop, .sidebar-close')).toContain('display: none;')
   })
 })
