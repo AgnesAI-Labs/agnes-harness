@@ -787,6 +787,7 @@
           "oneOf": [{ "type": "string", "pattern": "^[0-9a-f]{64}$" }, { "type": "null" }]
         },
         "tool_schema_hash": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "tools": { "type": "array", "items": { "$ref": "model.json#/$defs/ToolSchema" } },
         "parser_version": { "type": "string", "maxLength": 32 },
         "contract_id": { "type": ["string", "null"], "maxLength": 128 },
         "model": {

@@ -327,7 +327,9 @@ export class ModelExecution {
           }
           if (input.header)
             await s.d.log.append([
-              s.ev('request/sent', stamp, { sourceEventSeqs: [input.headerSeq, input.intentSeq] }),
+              s.ev('request/sent', { ...stamp, tools: input.wire.tools }, {
+                sourceEventSeqs: [input.headerSeq, input.intentSeq],
+              }),
             ])
           sent = true
         } else if (!sent && event.type !== 'error') throw new CoreError('E_ENVELOPE', 'missing sent')
