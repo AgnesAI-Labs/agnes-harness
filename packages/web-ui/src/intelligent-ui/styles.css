@@ -1716,7 +1716,7 @@
   .agnes-question-step[data-state="current"] .agnes-question-step-mark {
     border-color: transparent;
     background: var(--agnes-brand-primary);
-    color: var(--agnes-button-primary-content);
+    color: var(--agnes-text-inverse);
   }
   .agnes-question-step-label {
     max-width: 12em;

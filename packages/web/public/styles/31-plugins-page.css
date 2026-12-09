@@ -512,7 +512,6 @@
     flex: 1 1 auto;
     min-width: 6.5rem;
   }
-  /* Restrained soft-tinted action pill: whisper tint at rest, theme-coordinated solid primary on hover. */
   .plugins-page-install-pill.agh-btn {
     flex: 0 0 auto;
     height: 1.75rem;
@@ -520,16 +519,16 @@
     padding: 0 0.875rem;
     border: 1px solid transparent;
     border-radius: var(--radius-pill);
-    background: var(--agnes-brand-emphasis-soft);
-    color: var(--agnes-text-emphasis);
+    background: var(--agnes-action-soft-bg);
+    color: var(--agnes-action-soft-text);
     box-shadow: none;
     font-size: var(--font-size-xs);
     font-weight: var(--font-weight-semibold);
   }
   .plugins-page-install-pill.agh-btn:hover:not(:disabled) {
     border-color: transparent;
-    background: var(--agnes-button-primary-bg);
-    color: var(--agnes-button-primary-content);
+    background: var(--agnes-action-soft-hover);
+    color: var(--agnes-action-soft-text);
     box-shadow: none;
   }
   .plugins-page-install-pill.agh-btn:disabled {

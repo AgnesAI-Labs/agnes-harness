@@ -316,17 +316,19 @@
     cursor: pointer;
   }
   .select-picker-option[aria-selected="true"] {
+    color: var(--agnes-action-soft-text);
+    background: var(--agnes-action-soft-bg);
     font-weight: var(--font-weight-medium);
   }
   .select-picker-option:hover,
   .select-picker-option:active,
   .select-picker-panel[data-keyboard="true"] .select-picker-option[data-active="true"] {
-    color: var(--agnes-text-primary);
-    background: var(--agnes-bg-hover);
+    color: var(--agnes-menu-active-text);
+    background: var(--agnes-menu-active-bg);
   }
   .select-picker-check {
     flex: 0 0 1rem;
-    color: var(--agnes-brand-mark);
+    color: inherit;
     text-align: center;
   }
   @media (max-width: 767px) {
@@ -791,7 +793,7 @@
     padding: 0;
     border: 0;
     background: none;
-    accent-color: var(--agnes-brand-mark);
+    accent-color: var(--agnes-action-indicator);
   }
   /* A permission card draws its own edge and fill (components.css), so its choice is bare: icon tile
    and radio on the first line, name below them, no row fill on hover or pick. */

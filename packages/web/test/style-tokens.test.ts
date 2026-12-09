@@ -651,7 +651,7 @@ it('puts every sidebar row on one inset and hangs project sessions on a guide li
   )
   // 当前会话：选中底色，没有白卡片、描边或阴影。
   expect(declarationsFor('.session-conversations .session-row[data-active="true"]')).toEqual([
-    'background: var(--agnes-bg-selected)',
+    'background: var(--agnes-action-soft-bg)',
     'box-shadow: none',
   ])
   // 三个分区标题：12px、中等字重、三级灰。

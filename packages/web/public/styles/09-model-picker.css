@@ -133,11 +133,16 @@
     font-size: var(--font-size-sm);
   }
   .model-picker-option[data-active="true"] {
-    background: var(--agnes-bg-hover);
+    color: var(--agnes-menu-active-text);
+    background: var(--agnes-menu-active-bg);
   }
   .model-picker-option[aria-selected="true"],
   .model-picker-choice[aria-checked="true"] {
-    background: var(--agnes-bg-selected);
+    color: var(--agnes-action-soft-text);
+    background: var(--agnes-action-soft-bg);
+  }
+  .model-picker-option[data-active="true"] :is(.model-picker-capacity, .model-picker-check) {
+    color: inherit;
   }
   .model-picker-option[aria-disabled="true"] {
     cursor: progress;
