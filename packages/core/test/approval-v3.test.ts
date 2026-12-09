@@ -743,6 +743,13 @@ describe('v3 approval modes and grants', () => {
     await blocked.session.runToolsPhase()
     expect((await blocked.log.scan({ type: 'tool/result', limit: 10 })).at(-1)?.data).toMatchObject({
       code: 'POLICY_DENIED',
+      isError: true,
+      structured: {
+        code: 'POLICY_DENIED',
+        policyId: 'floor-deny',
+        channel: 'tool',
+        reason: 'blocked by the command policy',
+      },
     })
   })
 
@@ -772,6 +779,8 @@ describe('v3 approval modes and grants', () => {
       await blocked.session.runToolsPhase()
       expect((await blocked.log.scan({ type: 'tool/result', limit: 10 })).at(-1)?.data).toMatchObject({
         code: 'E_FS_DENIED',
+        isError: true,
+        structured: { code: 'E_FS_DENIED', policyId: 'workspace-path', channel: 'file' },
       })
       let executions = 0
       const undeclared = await atTools({

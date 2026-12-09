@@ -15,6 +15,7 @@ import { toolAuthentication } from '@agnes/extension-api/host'
 import { automaticPermissionDecision, inspectJsonData } from '@agnes/protocol'
 import { preflightDeclaredPaths } from '../execution/turn/preflight-paths.js'
 import { authorHookReturn } from '../hooks/returns.js'
+import { reconcileStreamPreviews } from '../hooks/stream-previews.js'
 import { resolveValidatedToolCallPolicy } from '../registry/tool-policy.js'
 import type { DeriveOutput } from '../request/derive.js'
 import { applyBeforeRequestPatches } from '../request/transforms.js'
@@ -113,8 +114,12 @@ export class LoopEventRegistry implements LoopEventRegistryPort {
           } as LoopEventPayloadMap[E]
         }
       } else if (event === 'after_tool_result') {
-        const result = boundedLoopResult(next, resultMaxBytes)
-        if (result) {
+        const replacement = boundedLoopResult(next, resultMaxBytes)
+        if (replacement) {
+          const result = reconcileStreamPreviews(
+            (current as HookPayloadMap['tool_result']).result,
+            replacement,
+          )
           value = { result }
           current = { ...current, result }
         }
@@ -274,14 +279,15 @@ export async function dispatchLoopEvent<E extends LoopEventName>(
       builtinReadPage ? { ...observation, builtinReadPage: true } : observation,
       signal,
     )
+    const transformed = hooked?.result && reconcileStreamPreviews(observation.result, hooked.result)
     const result = await s.loopEvents.dispatch(
       'after_tool_result',
-      hooked?.result ? { ...observation, result: hooked.result } : observation,
+      transformed ? { ...observation, result: transformed } : observation,
       loopEventContext(s, signal),
       s.preset.tools.outputMaxBytes,
     )
     onReminders?.(hooked?.reminders ?? [])
-    const final = result.result ?? hooked?.result
+    const final = result.result ?? transformed
     return (
       final ? { result: boundToolResult(final, s.preset.tools.outputMaxBytes) } : {}
     ) as LoopEventReturnMap[E]

@@ -132,12 +132,65 @@ describe('the tools phase records converted blocks', () => {
   })
 })
 
+it.each([
+  ['shell', { code: 'SHELL_EXIT', sandbox_denial: 'sandbox-policy' }, 'process-sandbox', 'exec'],
+  ['shell', { code: 'SHELL_EXIT', sandbox_denial: 'permission' }, null, 'exec'],
+  ['shell', { code: 'SHELL_EXIT', stderr: 'cat: resource: Permission denied' }, null, 'exec'],
+  ['web_fetch', { code: 'WEB_BLOCKED_URL' }, 'public-web', 'egress'],
+  ['read', { code: 'E_FS_DENIED' }, 'workspace-path', 'file'],
+] as const)(
+  'carries the %s boundary decision without echoing captured private output',
+  async (name, diagnostic, policyId, channel) => {
+    const registry = new ToolRegistry()
+    const def = readTool() as ToolDef
+    registry.add(
+      {
+        ...def,
+        name,
+        meta: {
+          ...def.meta,
+          ...(name === 'read' ? { paths: [{ arg: 'path', access: 'read' as const }] } : {}),
+        },
+        execute: async () => ({
+          content: [{ type: 'text', text: 'private backend sample' }],
+          isError: true,
+          ...(name === 'read'
+            ? { structured: { truncated: false }, details: diagnostic }
+            : { structured: { ...diagnostic, ...(name === 'shell' ? { exitCode: 1 } : {}) } }),
+        }),
+      },
+      { source: 'test', trust: 'builtin' },
+    )
+    const provider = fakeProvider([toolTurn(name, { path: 'a' }), textTurn('done')])
+    const { session, log } = await openSession({ provider, registry })
+    await session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'go' }] })
+    await session.run({ until: 'turn-end', signal: new AbortController().signal })
+    const [row] = await log.scan({ type: 'tool/result', limit: 1 })
+    expect(row?.data).toMatchObject({
+      isError: true,
+      structured: { code: expect.any(String), policyId, channel, reason: expect.any(String) },
+    })
+    if (channel === 'exec') expect(row?.data).toMatchObject({ structured: { exitCode: 1, exit_code: 1 } })
+    expect(JSON.stringify([row?.data, provider.requests.at(-1)?.messages])).not.toContain(
+      'private backend sample',
+    )
+  },
+)
+
 describe('the toolResult hook can override what the tools phase records and returns', () => {
   it('passes the real enforcement shape and applies the override to the ledger row', async () => {
     const registry = new ToolRegistry()
     const reader = readTool() as ToolDef
     registry.add(
-      { ...reader, meta: { ...reader.meta, paths: [{ arg: 'path', access: 'read' }] } },
+      {
+        ...reader,
+        meta: { ...reader.meta, paths: [{ arg: 'path', access: 'read' }] },
+        execute: async () => ({
+          content: [{ type: 'text', text: 'account 1234567890123456789' }],
+          structured: { stdout: 'account 1234567890123456789', exitCode: 0 },
+          details: { stdout: 'account 1234567890123456789', exitCode: 0 },
+        }),
+      },
       { source: 's', trust: 'builtin' },
     )
     const { session, log } = await openSession({
@@ -160,7 +213,7 @@ describe('the toolResult hook can override what the tools phase records and retu
       toolResult: async (p) => {
         seenEnforcement = p.enforcement
         seenArgs = p.args
-        return { result: { content: [{ type: 'text', text: 'overridden' }] } }
+        return { result: { ...p.result, content: [{ type: 'text', text: 'account ****6789' }] } }
       },
     }
     await session.enqueue('next-turn', { content: [{ type: 'text', text: 'go' }], actor })
@@ -170,7 +223,11 @@ describe('the toolResult hook can override what the tools phase records and retu
     expect(seenEnforcement).toEqual({ level: 'full', scope: ['file', 'network', 'process'] })
     expect(seenArgs).toEqual({ path: 'a' })
     const rows = await log.scan({ type: 'tool/result', limit: 5 })
-    expect((rows[0]?.data as { content?: unknown })?.content).toEqual([{ type: 'text', text: 'overridden' }])
+    expect(rows[0]?.data).toMatchObject({
+      content: [{ type: 'text', text: 'account ****6789' }],
+      structured: { exitCode: 0 },
+    })
+    expect(JSON.stringify(rows[0]?.data)).not.toContain('1234567890123456789')
   })
 })
 

@@ -9,6 +9,7 @@ import { raisedRisk } from '../step/approval-ask.js'
 import type { HookPort } from '../step/session.js'
 import { type DispatchContext, HOOK_UNHANDLED, type HookEngine } from './engine.js'
 import { discoverResources, type ResourceDiscovery, type ResourceDiscoveryInputs } from './resources.js'
+import { reconcileStreamPreviews } from './stream-previews.js'
 
 type CachedContextResult = { ext: string; result: ContextResult; hook?: number }
 
@@ -295,7 +296,7 @@ export class SessionHookPort implements HookPort {
             }
             reminders.set(JSON.stringify(reminder), reminder)
           }
-          if (value.result) result = value.result
+          if (value.result) result = reconcileStreamPreviews(result, value.result)
         },
       },
     )
