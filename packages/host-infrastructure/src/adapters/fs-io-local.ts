@@ -21,6 +21,38 @@ function identity(fd: number) {
   return [st.dev, st.ino, st.size, st.mtimeNs, st.ctimeNs].join(':')
 }
 
+// Partial and full reads must return the same opaque stamp. Retain a bounded set of
+// full-content witnesses for the rare case where a writable open changes that stamp.
+const digests = new Map<string, string>()
+function rememberBytes(version: string, bytes: Uint8Array) {
+  digests.delete(version)
+  digests.set(version, createHash('sha256').update(bytes).digest('hex'))
+  if (digests.size > 4096) digests.delete(digests.keys().next().value!)
+}
+
+async function verifyDrift(abs: string, fd: number, actual: string, expected: string) {
+  const digest = digests.get(expected)
+  if (!digest || actual.split(':')[2] !== expected.split(':')[2]) throw stale()
+  // Existing writable descriptors are write-only. Bind the canonical reader to the locked
+  // descriptor on both sides of the scan, and keep truncation on the original writable fd.
+  const reader = openCanonicalFileSync(abs)
+  try {
+    if (identity(reader) !== actual) throw stale()
+    const hash = createHash('sha256')
+    const buffer = Buffer.alloc(64 * 1024)
+    const size = fstatSync(fd).size
+    for (let offset = 0; offset < size; ) {
+      const { bytesRead } = await readFd(reader, buffer, 0, Math.min(buffer.length, size - offset), offset)
+      if (!bytesRead) throw stale()
+      hash.update(buffer.subarray(0, bytesRead))
+      offset += bytesRead
+    }
+    if (hash.digest('hex') !== digest || identity(reader) !== actual) throw stale()
+  } finally {
+    await closeFd(reader)
+  }
+}
+
 const primitives: FsIo = {
   async readVersioned(abs, limit) {
     const fd = openCanonicalFileSync(abs)
@@ -40,6 +72,7 @@ const primitives: FsIo = {
               return bytes.subarray(0, at)
             })()
       if (identity(fd) !== version) throw stale()
+      if (String(bytes.length) === version.split(':')[2]) rememberBytes(version, bytes)
       return { bytes, version }
     } finally {
       await closeFd(fd)
@@ -56,7 +89,11 @@ const primitives: FsIo = {
     let mutationStarted = expected === null
     try {
       try {
-        if (expected !== null && identity(fd) !== expected) throw stale()
+        const actual = identity(fd)
+        if (expected !== null && actual !== expected) {
+          await verifyDrift(abs, fd, actual, expected)
+          if (identity(fd) !== actual) throw stale()
+        }
         mutationStarted = true
         if (expected !== null) await truncateFd(fd, 0)
         await writeFd(fd, data)
