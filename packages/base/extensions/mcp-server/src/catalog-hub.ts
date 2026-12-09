@@ -70,6 +70,7 @@ export type McpCatalogHub = Readonly<{
   adjusted(serverId: string, claimant: object, value?: McpCatalogAdjustment): void
   /** Servers whose catalog skipped or renamed tools, ordered by name. */
   adjustments(): readonly McpCatalogAdjustment[]
+  ownerOf?(name: string): string | undefined
   /** Read-through to the wrapped index; see `ToolIndex.search`. */
   search(query: string, limit: number): ToolIndexHit[]
   /** Read-through to the wrapped index; see `ToolIndex.get`. */
@@ -170,6 +171,7 @@ export function createMcpCatalogHub(index: ToolIndex): McpCatalogHub {
     adjustments() {
       return byName(adjustments)
     },
+    ownerOf: (name) => owners.get(name),
     search(query, limit) {
       return index.search(query, limit)
     },

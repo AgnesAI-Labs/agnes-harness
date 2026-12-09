@@ -120,7 +120,7 @@ export function searchCatalogAdmission(
   watchMcpCatalog?: (serverId: string, onWithdrawn: () => void) => () => void
 } {
   if (
-    name !== 'tool_search' ||
+    (name !== 'tool_search' && name !== 'tool_describe') ||
     def.source.trust !== 'builtin' ||
     def.source.source !== 'agnes/mcp-search' ||
     def.packageIdentity !== '@agnes/base'

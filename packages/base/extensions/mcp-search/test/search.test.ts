@@ -563,7 +563,7 @@ describe('tool_search / tool_describe', () => {
   })
 
   it('returns the ordinary result when authority is withdrawn during the wait', async () => {
-    let connected = false
+    const connected = false
     let child: AbortSignal | undefined
     let notify: (() => void) | undefined
     let subscribed!: () => void
@@ -975,7 +975,7 @@ describe('tool_search / tool_describe', () => {
 
   it.each([
     ['read', {}, 'offered', undefined],
-    ['later', { deferLoading: true }, 'deferred', undefined],
+    ['cx_brief', { deferLoading: true }, 'deferred', undefined],
     ['run_code', {}, 'unavailable', 'mode'],
     ['compact', {}, 'unavailable', 'policy'],
     ['internal', { modelVisible: false }, 'unavailable', 'policy'],
@@ -1026,10 +1026,26 @@ describe('tool_search / tool_describe', () => {
         const results = await session.scan({ type: 'tool/result', toSeq: session.lastSeq })
         const message = (states[0] as { message: string }).message
         expect(results[0]?.data).toMatchObject({
-          content: [{ type: 'text', text: expect.stringContaining(message) }],
+          content: [
+            {
+              type: 'text',
+              text: expect.stringContaining(
+                ['internal', 'camera'].includes(name)
+                  ? 'no matching tools'
+                  : status === 'deferred'
+                    ? 'Loaded for the next model request'
+                    : message,
+              ),
+            },
+          ],
         })
         expect(provider.requests[0]?.tools.some((tool) => tool.name === name)).toBe(status === 'offered')
         if (status === 'deferred') {
+          expect(provider.requests[1]?.tools.map((tool) => tool.name)).toContain(name)
+          const calls = await session.scan({ type: 'tool/call', toSeq: session.lastSeq })
+          const ids = calls.map((call) => (call.data as { toolUseId: string }).toolUseId)
+          expect(new Set(ids).size).toBe(ids.length)
+          expect(results.map((row) => (row.data as { toolUseId: string }).toolUseId)).toEqual(ids)
           expect(states[1]).toMatchObject({ status: 'offered' })
           expect(provider.requests[3]?.tools.some((tool) => tool.name === name)).toBe(true)
           expect(results[3]?.data).toMatchObject({
@@ -1037,16 +1053,15 @@ describe('tool_search / tool_describe', () => {
           })
           expect(results[4]?.data).not.toMatchObject({ isError: true })
         }
-        if (status === 'offered') expect(results[1]?.data).not.toMatchObject({ isError: true })
+        if (status === 'offered' || status === 'deferred')
+          expect(results[1]?.data).not.toMatchObject({ isError: true })
         else
           expect(results[1]?.data).toMatchObject({
             code: 'TOOL_NOT_DISCLOSED',
             // A deferred tool the model calls directly is loaded by that refusal, as describe would.
             content: [
               {
-                text: expect.stringContaining(
-                  status === 'deferred' ? 'now loaded for the next request' : message,
-                ),
+                text: expect.stringContaining(message),
               },
             ],
           })

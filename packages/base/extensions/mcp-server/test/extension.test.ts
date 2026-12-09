@@ -192,7 +192,7 @@ describe('mcpServerExtension', () => {
     await vi.waitFor(() => expect(failing.unready()).toEqual([{ name: 'gh', state: 'failed' }]))
   })
 
-  it('a non-deferred server never contributes rows to the catalog hub (eager tools are already disclosed directly)', async () => {
+  it('indexes eager tools under the same names that are registered for dispatch', async () => {
     const { api, tools } = fakeApi()
     const eagerCfg: McpServerConfig = { ...cfg, defer: false }
     const conn = fakeConnection('gh', ['ping'])
@@ -203,7 +203,7 @@ describe('mcpServerExtension', () => {
     extensionFactoryOf(factory)(api)
 
     await vi.waitFor(() => expect(tools).toHaveLength(1))
-    expect(catalogHub.upserts).toEqual([])
+    expect(catalogHub.upserts[0]?.rows.map((row) => row.name)).toEqual(tools.map((tool) => tool.name))
   })
 
   it('dispose closes the connection, unregisters the tools/resource, and releases the catalog hub claim', async () => {

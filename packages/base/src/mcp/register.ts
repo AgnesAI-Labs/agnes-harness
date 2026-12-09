@@ -650,9 +650,7 @@ export async function registerRemoteToolsStrict(
     disposers.push(bindMcpResourceServer(cfg.id, conn, cfg))
     for (const definition of [...definitions, ...resourceTools])
       disposers.push(host.tools.register(definition))
-    // `tool_search` discovers only tools omitted from the default disclosure. Eager MCP tools
-    // are already offered directly in every request and must not be duplicated in that index.
-    if (cfg.defer) opts.onCatalog?.(catalog)
+    opts.onCatalog?.(catalog)
     for (const definition of [...definitions, ...resourceTools]) opts.claimedNames?.add(definition.name)
   } catch (error) {
     for (const dispose of disposers.reverse()) dispose()

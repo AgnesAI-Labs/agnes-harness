@@ -82,6 +82,8 @@ function hardCatalogError(error: unknown): boolean {
   return typeof code === 'string' && HARD_CATALOG.has(code)
 }
 
+type DiscoveryIndex = ToolIndexReader & Pick<McpCatalogHub, 'discoverySources' | 'ownerOf'>
+
 type CatalogPorts = {
   admitMcpCatalog?(serverId: string): Promise<void>
   authorizeMcpCatalog?(serverId: string): boolean
@@ -245,10 +247,7 @@ const SEARCH_MODEL_PARAMETERS = Type.Object(
   { additionalProperties: false },
 )
 
-export const toolSearchTool = (
-  index: ToolIndexReader & Pick<McpCatalogHub, 'discoverySources'>,
-  skills?: SkillRuntimeDiscovery,
-) =>
+export const toolSearchTool = (index: DiscoveryIndex, skills?: SkillRuntimeDiscovery) =>
   defineTool({
     name: 'tool_search',
     description: SEARCH_DESCRIPTION,
@@ -278,6 +277,20 @@ export const toolSearchTool = (
         // index. Otherwise an exact Skill can be silently hidden by an unrelated MCP result.
         const reserveSkillSlot = skillHits.length > 0 && (asksForSkills(args.query) || exactSkill)
         const toolLimit = reserveSkillSlot ? limit - 1 : limit
+        // A ready row can arrive after the turn snapshot was frozen. Its index identifies
+        // the owner, but only Core can admit the live definition under this session's filter.
+        if (!args.source && index.ownerOf && ctx.tools.admitMcpCatalog) {
+          const present = new Set(ctx.tools.list().map((tool) => tool.name))
+          const owners = new Set(
+            index
+              .search(args.query, toolLimit)
+              .filter((hit) => !present.has(hit.name))
+              .map((hit) => index.ownerOf?.(hit.name)),
+          )
+          for (const owner of owners)
+            if (owner && ctx.tools.authorizeMcpCatalog?.(owner) !== false)
+              await ctx.tools.admitMcpCatalog(owner)
+        }
         const catalog = ctx.tools.list()
         const names = new Set(catalog.map((tool) => tool.name))
         // A deferred tool's group label (an MCP server's name) is searchable with its description,
@@ -293,18 +306,33 @@ export const toolSearchTool = (
           ...scoreToolIndexRows(local, args.query, toolLimit),
           // Visible catalog rows are authoritative. Overfetch so indexed duplicates cannot hide
           // lower-ranked MCP-only results, then use the same canonical ranking for both sources.
-          ...index.search(args.query, toolLimit + names.size).filter((hit) => !names.has(hit.name)),
+          ...(ctx.tools.availability
+            ? []
+            : index.search(args.query, toolLimit + names.size).filter((hit) => !names.has(hit.name))),
         ]
           .sort((a, b) => b.score - a.score || a.name.localeCompare(b.name))
           .filter((hit, i, all) => all.findIndex((row) => row.name === hit.name) === i)
           .slice(0, toolLimit)
-        const toolRows = hits.map(({ name }) => {
+        const toolRows = []
+        for (const { name } of hits) {
           const tool = catalog.find((item) => item.name === name)
-          return (
+          const availability = ctx.tools.availability?.(name)
+          if (
+            ctx.tools.disclose &&
+            tool?.meta.deferLoading === true &&
+            (availability?.status === 'deferred' || availability?.reason === 'catalog')
+          ) {
+            await ctx.tools.disclose(name)
+            toolRows.push(
+              `${name} — ${tool.description}\nLoaded for the next model request. Normal validation and authorization still apply.`,
+            )
+            continue
+          }
+          toolRows.push(
             `${name} — ${tool?.description ?? index.get(name)?.description ?? ''}` +
-            `\n${ctx.tools.availability?.(name).message ?? 'Availability unknown (request snapshot unavailable); use the schemas supplied in the current model request and refresh discovery after the next model request.'}`
+              `\n${ctx.tools.availability?.(name).message ?? 'Availability unknown (request snapshot unavailable); use the schemas supplied in the current model request and refresh discovery after the next model request.'}`,
           )
-        })
+        }
         const visibleTools = toolRows.slice(0, toolLimit)
         const visibleSkills = skillHits.slice(0, limit - visibleTools.length)
         if (visibleTools.length === 0 && visibleSkills.length === 0)
@@ -341,7 +369,7 @@ function mcpToolsNamed(name: string, visible: readonly string[], index: ToolInde
     .sort()
 }
 
-export const toolDescribeTool = (index: ToolIndexReader) =>
+export const toolDescribeTool = (index: DiscoveryIndex) =>
   defineTool({
     name: 'tool_describe',
     description:
@@ -367,10 +395,19 @@ export const toolDescribeTool = (index: ToolIndexReader) =>
           )
         if (named.length === 1) name = named[0] as string
       }
-      const visible = tools.find((tool) => tool.name === name)
+      const owner = index.ownerOf?.(name)
+      if (
+        owner &&
+        !tools.some((tool) => tool.name === name) &&
+        ctx.tools.authorizeMcpCatalog?.(owner) !== false
+      )
+        await ctx.tools.admitMcpCatalog?.(owner)
+      const visible = ctx.tools.list().find((tool) => tool.name === name)
       const row = visible
         ? { name: visible.name, description: visible.description, schema: JSON.stringify(visible.parameters) }
-        : index.get(name)
+        : ctx.tools.availability
+          ? undefined
+          : index.get(name)
       if (!row) return textResult(`unknown tool: ${args.name}`, true)
       if (visible) await ctx.tools.disclose?.(visible.name)
       return textResult(`${row.name}: ${row.description}\nparameters: ${capUtf8(row.schema, 8192)}`)
