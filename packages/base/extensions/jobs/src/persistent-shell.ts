@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { ProcessExit, ProcessOutput, SandboxProcess } from '@agnes/extension-api'
-import { SHELL_STDIN_SENTINEL } from '@agnes/extension-api'
+import { SHELL_SENTINEL, SHELL_STDIN_SENTINEL } from '@agnes/extension-api'
 
 export type ShellName = 'bash' | 'zsh' | 'pwsh'
 export type PersistentShellName = ShellName | 'powershell'
@@ -13,6 +13,11 @@ export function shellArgv(shell: PersistentShellName, pty: boolean): string[] {
   if (shell === 'bash') return ['bash', '--noprofile', '--norc', pty ? '-i' : '-s']
   if (shell === 'zsh') return ['zsh', '-f', pty ? '-i' : '-s']
   throw new Error('unsupported shell; choose bash, zsh or pwsh')
+}
+export function oneShotArgv(command: string, shell: ShellName | undefined, posix: boolean): string[] {
+  if (shell === 'pwsh') return ['pwsh', '-NoLogo', '-NoProfile', '-NonInteractive', '-Command', command]
+  if (shell) return shellArgv(shell, false)
+  return posix ? ['sh', '-s'] : [SHELL_SENTINEL, command]
 }
 const quote = (text: string) => "'" + text.replaceAll("'", "'\\''") + "'"
 

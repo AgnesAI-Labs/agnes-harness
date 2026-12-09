@@ -23,6 +23,8 @@ export type SandboxProcessRequest = SandboxExecRequest &
 export interface SandboxProcess {
   /** PID of the supervised process when the provider exposes one. */
   readonly pid?: number
+  /** Launch supplied all input and closed stdin. */
+  readonly stdinSealed?: true
   readonly enforcement: SandboxEnforcement
   /** Resolves after the PTY output stream ends, even if its process is still alive. */
   readonly ptyOutputEnded?: Promise<void>

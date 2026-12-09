@@ -50,6 +50,8 @@ The same holds for the work such a turn delegates: a sub-agent or child session 
 
 Background jobs that such a turn started outlive its answer, and nobody is there to stop them. So when the turn is about to finish with jobs it started still running (`shell` jobs and terminals), the model is shown each one, by job ID and command, once, before the turn may end: it stops with `job_kill` those the task does not need and leaves running what the task asks to stay up, such as a server. Nothing is stopped automatically, because a job does not say whether it is such a server. Plugin hooks see the same fact as `HookContext.unattended`; the built-in browser, for example, does not repeat its "failed" or "off" note into an unattended turn, since nobody can re-enable it there.
 
+For daemon-backed sessions, `agh -p --keep-background-jobs` requests detach before writing the terminal result. If the daemon rejects detach or takes more than one second to confirm, the CLI reports that on stderr. The terminal result and process exit code both describe the completed turn.
+
 A schedule or webhook trigger whose unattended policy is **Refuse** (`--unattended refuse`) declares that nobody will answer, so its turns are unattended in the same way. Under the default **Hand off and notify** the owner can answer later in the Web or a bound channel, so those turns stay attended and keep `ask_user_question` and the UI surface tools.
 
 ## Turn limits

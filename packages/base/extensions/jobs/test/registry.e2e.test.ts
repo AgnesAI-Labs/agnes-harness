@@ -2,7 +2,9 @@ import { execFileSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { testFsPolicy } from '@agnes/core/testkit'
 import { openLocalProcess } from '@agnes/host-infrastructure/adapters/process'
+import { createSandboxSeam } from '@agnes/host-infrastructure/sandbox-seam'
 import { validateMethod } from '@agnes/protocol'
 import { describe, expect, it, vi } from 'vitest'
 import { fakeToolContext } from '../../../testkit/tool-context.js'
@@ -19,6 +21,40 @@ const context = (sessionKey = 'jobs') => {
   return ctx
 }
 describe.skipIf(process.platform === 'win32')('session shell jobs', () => {
+  it('starts a background one-shot with its entire script sealed by the Host', async () => {
+    const jobs = new ShellJobs()
+    const ctx = context('sealed')
+    const policy = { ...testFsPolicy(ctx.cwd), loopbackServe: true }
+    const seam = await createSandboxSeam().forWorkspace({
+      root: ctx.cwd,
+      policy,
+      shell: 'posix',
+      execBackend: 'l1',
+      enforcement: { level: 'full', scope: ['file', 'network', 'process'] },
+      binding: () => ({ policyDigest: policy.digest }),
+      readiness: { ready: async () => ({ confine: async ({ argv }) => argv }) },
+      exec: async () => {
+        throw new Error('expected session-owned process')
+      },
+      openProcess: async (argv, options) => {
+        expect(argv).toEqual(['sh', '-s'])
+        expect(options.stdin).toContain('printf sealed')
+        expect(options.sandbox.policy?.network.mode).toBe('loopback-serve')
+        const handle = await openLocalProcess({ argv, cwd: options.cwd, stdin: options.stdin! })
+        await expect(handle.write('unused')).rejects.toThrow('sealed')
+        return handle
+      },
+    })
+    ctx.sandbox.openProcess = seam.openProcess!
+    try {
+      const result = await createShellTool(jobs).execute({ command: 'printf sealed', background: true }, ctx)
+      expect(result.isError).toBeUndefined()
+      const id = jobs.list(ctx)[0]!.id
+      expect(await jobs.wait(ctx, id, 2000)).toMatchObject({ stdout: 'sealed', code: 0 })
+    } finally {
+      await jobs.dispose()
+    }
+  })
   it.each(['SIGKILL', 'SIGTERM'] as const)(
     'does not revisit a process group missing at %s when its pending exit event arrives',
     async (name) => {

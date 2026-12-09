@@ -1,6 +1,6 @@
 import { canonicalJson } from '@agnes/core-common/request/hash'
 import { CoreError } from '@agnes/core-common/types'
-import type { ToolContext, ToolResult, ToolRuntime } from '@agnes/extension-api'
+import type { CommandReceipt, ToolContext, ToolResult, ToolRuntime } from '@agnes/extension-api'
 import { type ExecutionDomain, inspectJsonData } from '@agnes/protocol'
 import { attestedRejection } from './effect-scope.js'
 import type { ExecuteAttempt } from './execute-permits.js'
@@ -55,15 +55,13 @@ type DispatchInput = Omit<HostToolDispatchInput, 'invoke'> &
     concurrencySafe?: boolean
   }>
 
-export type ProcessReceipt = Pick<ToolResult, 'exitCode' | 'signal' | 'timedOut' | 'providerExecuted'>
+export type ProcessReceipt = CommandReceipt
 
-/** Preserve a complete, typed command receipt on the same tool-use ID. Older results omit it. */
-export function processReceipt(input: {
-  exitCode?: unknown
-  signal?: unknown
-  timedOut?: unknown
-  providerExecuted?: unknown
-}): ProcessReceipt {
+type ReceiptInput = { exitCode?: unknown; signal?: unknown; timedOut?: unknown; providerExecuted?: unknown }
+const RECEIPT_KEYS = ['exitCode', 'signal', 'timedOut', 'providerExecuted']
+
+function readReceipt(input: ReceiptInput): ProcessReceipt | undefined {
+  if (!RECEIPT_KEYS.some((key) => Object.hasOwn(input, key))) return {}
   const { exitCode, signal, timedOut, providerExecuted } = input
   if (
     providerExecuted !== true ||
@@ -74,15 +72,19 @@ export function processReceipt(input: {
     ) ||
     !(signal === null || (typeof signal === 'string' && /^SIG[A-Z0-9]{1,29}$/.test(signal)))
   )
-    return {}
+    return undefined
   return { exitCode, signal, timedOut, providerExecuted }
 }
 
-const RECEIPT_KEYS = ['exitCode', 'signal', 'timedOut', 'providerExecuted']
-export function validProcessReceipt(value: Parameters<typeof processReceipt>[0]): boolean {
-  return (
-    !RECEIPT_KEYS.some((key) => Object.hasOwn(value, key)) || processReceipt(value).providerExecuted === true
-  )
+/** A legacy result has no receipt. Malformed partial receipts must not become legacy results during replay. */
+export function processReceipt(input: ReceiptInput): ProcessReceipt {
+  const receipt = readReceipt(input)
+  if (!receipt) throw new CoreError('E_ENVELOPE', 'invalid process receipt')
+  return receipt
+}
+
+export function validProcessReceipt(input: ReceiptInput): boolean {
+  return readReceipt(input) !== undefined
 }
 
 const TOOL_RESULT_KEYS = new Set([

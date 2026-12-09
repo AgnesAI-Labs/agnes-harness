@@ -85,7 +85,7 @@ export function outputPage(job: Job, cursors: OutputCursors, owner: string, curs
   }
 }
 
-/** Reserve the command's slot while its persistent interpreter starts. Completed, clean jobs are evictable. */
+/** Keep handoff slots available while a process starts. Completed, clean jobs are evictable. */
 export class JobCapacity {
   private readonly reserved = new WeakMap<Map<string, Job>, number>()
   constructor(private readonly limit: number) {}
@@ -99,8 +99,8 @@ export class JobCapacity {
       throw new Error('session job limit reached; close a running job first')
   }
 
-  reserveCommand(jobs: Map<string, Job>) {
-    this.available(jobs, 2)
+  reserve(jobs: Map<string, Job>, needed: 1 | 2) {
+    this.available(jobs, needed)
     this.reserved.set(jobs, (this.reserved.get(jobs) ?? 0) + 1)
     return () => this.reserved.set(jobs, this.reserved.get(jobs)! - 1)
   }

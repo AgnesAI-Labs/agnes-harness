@@ -18,6 +18,7 @@ import { legacyProcess } from './legacy-process.js'
 import { OutputCapture } from './output-capture.js'
 import { OutputCursors, outputPosition } from './output-cursor.js'
 import {
+  oneShotArgv,
   oneShotScript,
   PersistentShell,
   type PersistentShellName,
@@ -192,6 +193,7 @@ export class ShellJobs {
     argv: string[],
     cwd: string,
     pty?: { columns: number; rows: number },
+    oneShotScript?: string,
   ): Promise<SandboxProcess> {
     ctx.signal.throwIfAborted()
     cwd = resolvePath(ctx.cwd, cwd)
@@ -201,6 +203,7 @@ export class ShellJobs {
     const opening = ctx.sandbox.openProcess
       ? ctx.sandbox.openProcess({
           argv,
+          ...(oneShotScript === undefined ? {} : { oneShotScript }),
           cwd,
           env: { PYTHONUNBUFFERED: '1', PYTHONUTF8: '1', WORKSPACE: ctx.cwd, AGH_WORKSPACE: ctx.cwd },
           signal: ctx.signal,
@@ -241,15 +244,16 @@ export class ShellJobs {
     if (prior) return copy(this.get(ctx, prior))
     const mark = `AGH_FG_${randomUUID().slice(0, 8)}:`
     const posix = shell ? shell !== 'pwsh' : ctx.platform.shell === 'posix'
-    const argv =
-      shell === 'pwsh'
-        ? ['pwsh', '-NoLogo', '-NoProfile', '-NonInteractive', '-Command', command]
-        : shell
-          ? shellArgv(shell, false)
-          : posix
-            ? ['sh', '-s']
-            : [SHELL_SENTINEL, command]
-    const handle = await this.open(ctx, argv, cwd)
+    const argv = oneShotArgv(command, shell, posix)
+    const body = posix ? oneShotScript(command, mark) : undefined
+    // A sealed launch may execute before open returns. Admit the job before sending its script.
+    const releaseSlot = this.capacity.reserve(this.table(ctx), 1)
+    let handle: SandboxProcess
+    try {
+      handle = await this.open(ctx, argv, cwd, undefined, body)
+    } finally {
+      releaseSlot()
+    }
     let job: Job
     try {
       job = this.add(ctx, jobView('shell', command, cwd), () => handle.close())
@@ -281,10 +285,9 @@ export class ShellJobs {
       if (error) this.append(job, { stream: 'stderr', text: String(error) })
       job.finish(error || deliveryFailed ? null : code)
     })
-    if (posix) {
+    if (body !== undefined && !handle.stdinSealed) {
       // Keep the supervision shell's argv free of the service name the command may search for.
       // Read the complete script before redirecting its command's input away from the control pipe.
-      const body = oneShotScript(command, mark)
       void handle.write(body).catch(async (error: unknown) => {
         deliveryFailed = true
         this.append(job, { stream: 'stderr', text: String(error) })
@@ -419,7 +422,7 @@ export class ShellJobs {
           (session
             ? 'previous interpreter is supervising a background job'
             : 'previous interpreter record expired')
-      const releaseSlot = this.capacity.reserveCommand(this.table(ctx))
+      const releaseSlot = this.capacity.reserve(this.table(ctx), 2)
       this.selecting.add(key)
       try {
         session = this.get(ctx, (await this.openTerminal(ctx, selected, cwd ?? ctx.cwd, undefined, false)).id)

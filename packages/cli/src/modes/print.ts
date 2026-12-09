@@ -485,6 +485,18 @@ export async function printTurn(booted: Booted, p: ParsedArgs, io: PrintIO, stdo
         `agh: no turn/end row arrived within ${DRAIN_MS} ms; the reason below is the one the reply carried\n`,
       )
 
+    if (p.keepBackgroundJobs) {
+      let detached = false
+      await settleWithin(
+        session.detach().then(() => {
+          detached = true
+        }),
+        DRAIN_MS,
+      )
+      if (!detached)
+        io.stderr.write('agh: session detach was not confirmed; check the daemon for background jobs\n')
+    }
+
     // The ledger row wins over what the response implied. sdk derives the reason from the terminal
     // notification if it has already arrived and otherwise falls back to the ACP stop reason, which
     // is coarser: end_turn reads as `completed` for a turn that actually parked, was blocked, or ran
@@ -603,7 +615,6 @@ export async function printTurn(booted: Booted, p: ParsedArgs, io: PrintIO, stdo
     }
     if (machine && reviewCode)
       io.stderr.write(`agh: turn ended: ${reason} (exit ${exitCode}): ${errorCause(turnError, io.locale)}\n`)
-    if (p.keepBackgroundJobs) await session.detach()
     return exitCode
   } finally {
     offNotice()

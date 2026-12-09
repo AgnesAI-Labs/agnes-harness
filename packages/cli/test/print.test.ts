@@ -302,6 +302,27 @@ describe('runPrint in text mode', () => {
       expect(() => parseArgs(['-p', flag, '--keep-background-jobs'])).toThrow('daemon-backed')
   })
 
+  it.each(['success', 'failure', 'timeout'])('writes one consistent result after detach %s', async (mode) => {
+    const ep = scriptedEndpoint()
+    const o = io()
+    let atDetach: string | undefined
+    ep.on('_agnes/v1/session.detach', async () => {
+      atDetach = o.out()
+      if (mode === 'failure') throw new Error('refused')
+      if (mode === 'timeout') return new Promise(() => {})
+      return {}
+    })
+    const code = await runPrint(
+      await booted(ep),
+      parseArgs(['-p', 'q', '--mode', 'json', '--keep-background-jobs']),
+      o,
+    )
+    expect(atDetach).toBe('')
+    expect(JSON.parse(o.out())).toMatchObject({ reason: 'completed', exitCode: code })
+    expect(code).toBe(0)
+    expect(o.err().includes('detach was not confirmed')).toBe(mode !== 'success')
+  })
+
   it('keeps escapes in the reply away from a terminal, and passes them through a pipe', async () => {
     const reply = 'ok\x1b]52;c;cm0gLXJm\x07\x1b[2Jdone'
     const tty = io({ stdoutTTY: true })

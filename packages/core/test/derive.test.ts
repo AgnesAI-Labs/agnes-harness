@@ -695,6 +695,14 @@ describe('deriveRequest', () => {
     ])
   })
 
+  it('refuses a ledger result with a partial command receipt during request derivation', () => {
+    const event = toolResult('done')
+    Object.assign(event.data as object, { exitCode: 0 })
+    expect(() => deriveRequest({ ...base(), surface: computeSurface([event], {}), ...NO_RC })).toThrow(
+      'invalid process receipt',
+    )
+  })
+
   it('keeps thinking blocks and a tool result image instead of dropping them', () => {
     seq = 0
     const surface = computeSurface(

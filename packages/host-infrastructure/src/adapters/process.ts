@@ -168,6 +168,7 @@ export async function openLocalProcess(
   }
   let closing: Promise<void> | undefined
   const handle: SandboxProcess = {
+    ...(request.stdin === undefined ? {} : { stdinSealed: true }),
     ...(child.pid ? { pid: child.pid } : {}),
     enforcement: request.enforcement ?? { level: 'none', scope: [] },
     ...(ptyOutputEnded ? { ptyOutputEnded } : {}),
@@ -178,7 +179,10 @@ export async function openLocalProcess(
       pendingBytes = 0
       return () => listeners.delete(listener)
     },
-    write: (text) => write(child.stdin!, text),
+    write: (text) =>
+      request.stdin === undefined
+        ? write(child.stdin!, text)
+        : Promise.reject(new Error('process stdin is sealed')),
     resize: async (columns, rows) => {
       dimensions(columns, rows)
       if (!request.pty) throw new Error('process is not a PTY')
@@ -194,6 +198,10 @@ export async function openLocalProcess(
       return closing
     },
   }
+  if (request.stdin !== undefined)
+    child.stdin!.end(request.stdin, (error?: Error | null) => {
+      if (error) cleanupError ??= error
+    })
   if (request.signal?.aborted) {
     await handle.close()
     request.signal.throwIfAborted()

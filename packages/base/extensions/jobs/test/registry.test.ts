@@ -949,7 +949,9 @@ it.each(['fits', 'cut', 'stdout', 'stderr', 'both'])('reports shell output trunc
 it.each([126, 127, 128])('admits both persistent shell slots atomically with %i occupied', async (count) => {
   const jobs = new ShellJobs()
   const ctx = fakeToolContext({ sessionKey: 'admission' })
+  let launches = 0
   ctx.sandbox.openProcess = async () => {
+    launches++
     let finish!: (exit: { code: number }) => void
     const exited = new Promise<{ code: number }>((resolve) => {
       finish = resolve
@@ -975,6 +977,11 @@ it.each([126, 127, 128])('admits both persistent shell slots atomically with %i 
     else await expect(start).rejects.toThrow('session job limit')
     expect(jobs.list(ctx)).toHaveLength(count === 126 ? 128 : count)
     expect(jobs.list(ctx).filter((job) => job.kind === 'shell-session')).toHaveLength(count === 126 ? 1 : 0)
+    if (count === 128) {
+      Object.assign(ctx.session, { toolUseId: 'rejected-background' })
+      await expect(jobs.start('unused', ctx.cwd, ctx)).rejects.toThrow('session job limit')
+      expect(launches).toBe(count)
+    }
   } finally {
     await jobs.dispose()
   }
