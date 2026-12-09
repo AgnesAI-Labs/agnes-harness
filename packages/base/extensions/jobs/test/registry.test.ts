@@ -55,6 +55,22 @@ it('unifies child output/cancellation with owner isolation and completion notifi
     'child output, and more',
   )
   const firstCursor = (running.structured as { cursor: string }).cursor
+  const recovered = await output!.execute(
+    {
+      jobId: 'child:child-1',
+      cursor: 'eyJ2IjoxLCJzIjo0MjIsImMiOjQyMn0',
+    },
+    ctx,
+  )
+  expect(recovered.isError).toBeUndefined()
+  expect(recovered.structured).toMatchObject({ cursorReset: true, gap: true, nextCursor: expect.any(String) })
+  expect(JSON.stringify(recovered.content)).toContain('cursor reset')
+  const resumed = await output!.execute(
+    { jobId: 'child:child-1', cursor: (recovered.structured as { nextCursor: string }).nextCursor },
+    ctx,
+  )
+  expect(resumed.structured).toMatchObject({ cursorReset: false, gap: false })
+  expect(JSON.stringify(resumed.content)).not.toContain('child output')
   const incremental = await output!.execute({ jobId: 'child:child-1', cursor: firstCursor }, ctx)
   // A running job says how long it has run, so a poll with nothing new still reads as progress.
   expect(incremental.content[0]).toEqual({
@@ -110,6 +126,8 @@ it('unifies child output/cancellation with owner isolation and completion notifi
   const capture = { kind: 'child-transcript', limitCodeUnits: 65536 }
   expect(gap.structured).toMatchObject({
     gap: true,
+    cursorReset: true,
+    nextCursor: expect.any(String),
     truncation: { capture, cursorSlice: { stdoutBytes: Buffer.byteLength(childTail), stderrBytes: 0 } },
   })
   expect(JSON.stringify(gap.content)).toContain('output gap')
@@ -131,11 +149,15 @@ it('unifies child output/cancellation with owner isolation and completion notifi
   }
   expect((await output!.execute({ jobId: 'child:child-2', cursor: ownCursor }, another)).isError).toBe(true)
   await jobs.closeSession(ctx.session.key)
-  expect((await output!.execute({ jobId: 'child:child-1', cursor: ownCursor }, ctx)).isError).toBe(true)
+  expect(
+    (await output!.execute({ jobId: 'child:child-1', cursor: ownCursor }, ctx)).structured,
+  ).toMatchObject({ cursorReset: true, gap: true })
   const replacement = new ShellJobs()
   try {
     const restarted = createJobTools(replacement)[1]!
-    expect((await restarted.execute({ jobId: 'child:child-1', cursor: firstCursor }, ctx)).isError).toBe(true)
+    expect(
+      (await restarted.execute({ jobId: 'child:child-1', cursor: firstCursor }, ctx)).structured,
+    ).toMatchObject({ cursorReset: true, gap: true })
   } finally {
     await replacement.dispose()
   }

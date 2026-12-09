@@ -92,16 +92,25 @@ export function createJobTools(jobs: ShellJobs) {
           // The model now knows how a finished job ended; a completion notice would only repeat it.
           if (job.status !== 'running') jobs.acknowledge(ctx, job.id)
           const receipt = jobReceipt(job)
-          const processInfo = job.kind === 'child' ? '' : `\n[job]\n${JSON.stringify(receipt)}`
+          const processInfo =
+            job.kind === 'child'
+              ? ''
+              : `\n[job]\n${JSON.stringify({ ...receipt, nextCursor: job.nextCursor })}`
           const status =
             job.status === 'running' ? `running for ${runningFor(Date.now() - job.startedAt)}` : job.status
           return {
             ...(await guardedCommandResult(
               ctx,
-              `${job.gap ? '[output gap: job buffer discarded unread output]\n' : ''}${job.stdout}${job.stderr ? `\n[stderr]\n${job.stderr}` : ''}${job.detachedOutput ? `\n${DETACHED_OUTPUT_NOTE}` : ''}${processInfo}\n[${status}; exit ${receipt.exitCode ?? (job.status === 'running' ? 'pending' : 'unknown')}]${job.truncated ? ' [capture limit reached]' : ''}`,
+              `${job.gap ? '[output gap: cursor reset to retained output; continue with nextCursor]\n' : ''}${job.stdout}${job.stderr ? `\n[stderr]\n${job.stderr}` : ''}${job.detachedOutput ? `\n${DETACHED_OUTPUT_NOTE}` : ''}${processInfo}\n[${status}; exit ${receipt.exitCode ?? (job.status === 'running' ? 'pending' : 'unknown')}]${job.truncated ? ' [capture limit reached]' : ''}`,
               {
                 stderr: job.stderr,
-                structured: { ...receipt, cursor: job.cursor, gap: job.gap },
+                structured: {
+                  ...receipt,
+                  cursor: job.cursor,
+                  nextCursor: job.nextCursor,
+                  cursorReset: job.cursorReset,
+                  gap: job.gap,
+                },
                 capture: job.capture,
                 cursorSlice: job.cursorSlice,
               },
