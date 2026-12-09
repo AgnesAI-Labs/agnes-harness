@@ -37,6 +37,15 @@
     --agnes-ui-input-font-size: var(--font-size-sm);
   }
 
+  :is(.agh-btn--primary, .primary-button, .agh-btn--secondary, .secondary-button) {
+    --agnes-button-primary-bg: var(--agnes-action-soft-bg);
+    --agnes-button-primary-bg-hover: var(--agnes-action-soft-hover);
+    --agnes-button-primary-content: var(--agnes-action-soft-text);
+    --agnes-bg-control: var(--agnes-action-soft-bg);
+    --agnes-bg-control-hover: var(--agnes-action-soft-hover);
+    --agnes-text-primary: var(--agnes-action-soft-text);
+  }
+
   /* Public component contracts and native aliases share one declaration source. */
   :is(.agh-btn, .agnes-ui-button, .primary-button, .secondary-button, .icon-button) {
     position: relative;
@@ -575,6 +584,11 @@
     .agh-top-progress[data-active] {
       background: var(--agnes-brand-primary);
     }
+  }
+  .agh-tag:not([data-tone]),
+  .agh-tag[data-tone="neutral"] {
+    color: var(--agnes-action-soft-text);
+    background: var(--agnes-action-soft-bg);
   }
   .agh-tag {
     display: inline-flex;
@@ -3138,7 +3152,7 @@
   }
   .agnes-settings-modes > div:has(input:checked) {
     border-color: var(--agnes-brand-mark);
-    background: color-mix(in srgb, var(--agnes-brand-mark) 5%, var(--agnes-bg-surface));
+    background: var(--agnes-action-soft-bg);
   }
   /* Only the full-access card grows while its five exceptions are open. */
   fieldset.agnes-settings-modes:has(.agh-disclosure[data-open="true"]) {

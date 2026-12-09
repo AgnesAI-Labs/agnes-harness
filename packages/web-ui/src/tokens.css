@@ -82,9 +82,13 @@
     --agnes-control-border-hover: rgb(25 28 31 / 18%);
     --agnes-danger-border: rgb(136 61 54 / 22%);
     --agnes-danger-border-hover: rgb(136 61 54 / 34%);
-    --agnes-switch-track: #85888c;
+    --agnes-switch-track: #858b98;
     --agnes-switch-knob: #ffffff;
-    --agnes-switch-checked-bg: #454c50;
+    --agnes-switch-checked-bg: var(--agnes-action-indicator);
+    --agnes-action-soft-bg: #eff1f7;
+    --agnes-action-soft-hover: #e4e8f2;
+    --agnes-action-soft-text: #394463;
+    --agnes-action-indicator: #566583;
     --agnes-switch-checked-knob: #ffffff;
 
     /* Buttons & menus */
@@ -92,7 +96,7 @@
     --agnes-button-primary-bg-hover: #25292c;
     --agnes-button-primary-content: #ffffff;
     --agnes-button-outline-content: #191c1f;
-    --agnes-menu-active-bg: #33383c;
+    --agnes-menu-active-bg: var(--agnes-action-indicator);
     --agnes-menu-active-text: #ffffff;
 
     /* Muted status capsules (WCAG AA >= 4.5:1) */
@@ -215,7 +219,11 @@
     --agnes-danger-border-hover: rgb(231 181 173 / 36%);
     --agnes-switch-track: #6c706b;
     --agnes-switch-knob: #f2f3ee;
-    --agnes-switch-checked-bg: #bdc8c9;
+    --agnes-switch-checked-bg: var(--agnes-action-indicator);
+    --agnes-action-soft-bg: #2b3040;
+    --agnes-action-soft-hover: #353d52;
+    --agnes-action-soft-text: #d2daf0;
+    --agnes-action-indicator: #aebdd9;
     --agnes-switch-checked-knob: #202524;
 
     /* Buttons & menus */
@@ -223,7 +231,7 @@
     --agnes-button-primary-bg-hover: #e3e8e9;
     --agnes-button-primary-content: #202524;
     --agnes-button-outline-content: #f2f3ee;
-    --agnes-menu-active-bg: #d2d8d9;
+    --agnes-menu-active-bg: var(--agnes-action-indicator);
     --agnes-menu-active-text: #202524;
 
     /* Muted status capsules */
@@ -797,10 +805,10 @@
     --ant-modal-title-color: var(--agnes-text-primary);
     --ant-select-selector-bg: var(--agnes-input-surface);
     --ant-select-clear-bg: var(--agnes-input-surface);
-    --ant-select-option-selected-color: var(--agnes-text-primary);
-    --ant-select-option-selected-bg: var(--agnes-bg-selected);
-    --ant-select-option-active-bg: var(--agnes-bg-hover);
-    --ant-select-multiple-item-bg: var(--agnes-bg-hover);
+    --ant-select-option-selected-color: var(--agnes-action-soft-text);
+    --ant-select-option-selected-bg: var(--agnes-action-soft-bg);
+    --ant-select-option-active-bg: var(--agnes-menu-active-bg);
+    --ant-select-multiple-item-bg: var(--agnes-action-soft-bg);
     --ant-select-multiple-selector-bg-disabled: var(--agnes-bg-card);
     --ant-select-multiple-item-color-disabled: var(--agnes-text-disabled);
     --ant-select-hover-border-color: var(--agnes-brand-primary);
@@ -1053,7 +1061,7 @@
     padding: 0;
     flex: 0 0 auto;
     margin: 0;
-    accent-color: var(--agnes-text-emphasis);
+    accent-color: var(--agnes-action-indicator);
   }
   .agnes-settings-checkbox,
   .agnes-ui-field:has(> input[type="checkbox"]) {

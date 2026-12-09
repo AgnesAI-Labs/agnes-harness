@@ -355,7 +355,8 @@
     cursor: inherit;
   }
   .agh-segmented-option:has(input:checked) {
-    color: var(--agnes-text-primary);
+    color: var(--agnes-action-soft-text);
+    background: var(--agnes-action-soft-bg);
   }
   .agh-segmented-option:has(input:focus-visible),
   .agh-segmented-option:focus-visible {
@@ -754,7 +755,8 @@
     background: var(--agnes-bg-hover);
   }
   .agh-scroll-tabs-list > button[role="tab"][aria-selected="true"] {
-    color: var(--agnes-text-primary);
+    color: var(--agnes-action-soft-text);
+    background: var(--agnes-action-soft-bg);
     font-weight: var(--font-weight-semibold);
   }
   .agh-scroll-tabs-list > button[role="tab"]:focus-visible {
@@ -767,7 +769,7 @@
     inline-size: var(--agh-scroll-tab-width);
     block-size: 2px;
     border-radius: var(--radius-pill);
-    background: var(--agnes-brand-primary);
+    background: var(--agnes-action-indicator);
     translate: calc(var(--agh-scroll-tab-index) * 100%) 0;
     pointer-events: none;
   }
@@ -938,6 +940,10 @@
     border-color: var(--agnes-input-border-focus);
     background-color: var(--agnes-input-surface-focus);
     box-shadow: 0 0 0 3px var(--agnes-focus-ring-soft);
+  }
+  :is(.agnes-ui-select.ant-select, select.agnes-settings-input, .select-picker-trigger) {
+    --agnes-input-border-focus: var(--agnes-action-indicator);
+    --agnes-focus-ring-soft: color-mix(in srgb, var(--agnes-action-indicator) 22%, transparent);
   }
   :is(.agnes-settings-input, .agnes-ui-select.ant-select, .select-picker-trigger)[aria-invalid="true"],
   .agnes-ui-select.ant-select-status-error {
