@@ -1,5 +1,6 @@
 import type { ContentBlock, LoopSelection, TurnEndReason } from '@agnes/protocol'
 import type { Client } from './client.js'
+import { answerClarification, type ClarificationHandler } from './headless-clarification.js'
 import { promptWithPolicy } from './prompt-policy.js'
 import type { LedgerEvent, Session, TurnResult } from './session.js'
 
@@ -47,6 +48,7 @@ export type HeadlessSessionPort = Pick<
   | 'onPermissionRequest'
 >
 export type HeadlessClientPort = {
+  approval?: Pick<Client['approval'], 'decide'>
   createSession(options: Parameters<Client['createSession']>[0]): Promise<HeadlessSessionPort>
 }
 export type HeadlessOptions = {
@@ -58,6 +60,7 @@ export type HeadlessOptions = {
   loop?: LoopSelection
   systemPromptAppend?: string
   model?: Parameters<Session['setModel']>[0]
+  onClarification?: ClarificationHandler
   unattendedApproval?: 'notify' | 'refuse'
   runId?: string
   signal?: AbortSignal
@@ -83,6 +86,13 @@ export async function runHeadless(
   options: HeadlessOptions,
 ): Promise<HeadlessResult> {
   options.signal?.throwIfAborted()
+  const clarification = options.onClarification
+  const approval = client.approval
+  if (clarification && !approval)
+    throw new Error('Headless clarification requires the decision response port')
+  const end = new AbortController()
+  const signal = options.signal ? AbortSignal.any([options.signal, end.signal]) : end.signal
+  const seen = new Set<string>()
   const drainMs = options.drainMs ?? 1000
   if (!Number.isFinite(drainMs) || drainMs < 0) throw new Error('invalid headless drainMs')
   const runId = options.runId ?? globalThis.crypto.randomUUID()
@@ -126,6 +136,8 @@ export async function runHeadless(
         const event = row.value
         if (event.seq <= watermark) continue
         await options.write({ schemaVersion: 1, runId, sessionId: session.id, type: 'event', event })
+        if (clarification && approval)
+          await answerClarification(event, session.id, approval, clarification, seen, signal)
         const data = dataObject(event)
         const lane = event.lane ?? ''
         if (event.type === 'turn/start' && typeof data.turn === 'number') {
@@ -189,9 +201,10 @@ export async function runHeadless(
     let promptError: unknown
     try {
       options.signal?.throwIfAborted()
-      // Nobody attends a headless run: the turn offers no tool that waits on a person.
+      // A clarification responder has no authority to answer permission requests.
       const prompt = {
         unattended: true,
+        ...(clarification ? { clarificationCallback: true as const } : {}),
         ...(options.signal ? { signal: options.signal } : {}),
       }
       result = options.unattendedApproval
@@ -217,6 +230,7 @@ export async function runHeadless(
         if (timer !== undefined) clearTimeout(timer)
       }
     }
+    end.abort()
     stopping = true
     await iterator.return?.()
     await collecting
@@ -233,6 +247,7 @@ export async function runHeadless(
     await options.write({ schemaVersion: 1, runId, type: 'result', ...outcome })
     return outcome
   } finally {
+    end.abort()
     stopping = true
     await iterator?.return?.()
     await collecting

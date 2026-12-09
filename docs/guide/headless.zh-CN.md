@@ -34,7 +34,9 @@ CLI 将临时 profile inputs 交给 Host composition 和常规验证，不保存
 
 SDK 调用方可在 `runHeadless` 中显式请求相同策略。请求无人值守拒绝或服务端硬超时时，SDK 会在每次提交前核对当前连接声明的能力。转发客户端可以按值复制提示选项和引用数组。守护进程缺少相应能力时，SDK 会在轮次开始前报告兼容性错误。
 
-`agh run`、`runHeadless` 和 `agh -p`（任何 `--mode`）把提示作为无人值守提示发送（SDK 中为 `session.prompt(input, { unattended: true })`）：运行结束前没有人能回答问题。由该提示开启的轮次不向模型提供需要有人在场、会等待或面向在场用户的工具（`ToolMeta.requiresUser`）：`ask_user_question` 以及界面工具 `ui_render`、`ui_update`、`ui_close`、`ui_guide` 不出现在该轮的工具 schema 和发现结果中，对它们的调用按未知工具拒绝。
+`agh run`、默认配置下的 `runHeadless` 和 `agh -p`（任何 `--mode`）把提示作为无人值守提示发送（SDK 中为 `session.prompt(input, { unattended: true })`）：运行结束前没有人能回答问题。由该提示开启的轮次不向模型提供需要有人在场、会等待或面向在场用户的工具（`ToolMeta.requiresUser`）：`ask_user_question` 以及界面工具 `ui_render`、`ui_update`、`ui_close`、`ui_guide` 不出现在该轮的工具 schema 和发现结果中，对它们的调用按未知工具拒绝。
+
+SDK 调用方可向 `runHeadless` 传入 `onClarification({ questions, context }, signal)` 回调。回调返回以问题 ID 为键的对象，值为字符串，多选题为字符串数组。该轮向模型提供内置 `ask_user_question`。会话记录提问和通过校验的回答，然后工具将回答交回模型。权限请求继续按无人值守策略处理。
 
 默认情况下，`runHeadless` 发送 `unattended: true`，并注册处理器拒绝送达它的权限请求。对于仍然无人回答的审批，Core 默认拒绝。启用 `limits."approval.park"` 会关闭这项兜底策略，未获答复的审批可以挂起，等待稍后处理（退出码 3）。插件自行发起的 `business.confirm` 在完全访问无法提供符合响应 schema 的签名时，也遵循这项兜底策略。启用挂起后，这类确认会保持待处理状态。
 

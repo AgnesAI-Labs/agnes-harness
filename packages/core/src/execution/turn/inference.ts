@@ -98,7 +98,7 @@ import {
 import { runSlot } from '../../step/reentry.js'
 import type { OpContext, SessionImpl, StepOutcome, TurnMemory } from '../../step/session.js'
 import { restoreToolArgumentRecovery, toolArgumentsDisabled } from '../../step/tool-argument-recovery.js'
-import { isUnattended } from '../../step/turn-restore.js'
+import { hasClarificationCallback, isUnattended } from '../../step/turn-restore.js'
 import { ModelExecution } from '../model-execution.js'
 import { beforeStepGate, builtinBudgetPreflight, contextBudgetError } from './gate.js'
 import { appendHookData } from './hook-data-note.js'
@@ -316,7 +316,7 @@ export async function assembleRequestPrefix(
           id: 'core:unattended-run',
           order: 116,
           source: 'core',
-          text: unattendedNote(language),
+          text: unattendedNote(language, hasClarificationCallback(t)),
           delivery: 'live-note',
         },
       ],

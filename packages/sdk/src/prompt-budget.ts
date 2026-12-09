@@ -11,7 +11,8 @@ export type TurnLimits = {
 /** Longest time limit a server accepts: one day. */
 const TIME_LIMIT_MAX_MS = 86_400_000
 /** Per-prompt metadata: the limits above, and whether a person attends the turn. */
-export type TurnOptions = TurnLimits & PromptPolicy & { unattended?: boolean | undefined }
+export type TurnOptions = TurnLimits &
+  PromptPolicy & { unattended?: boolean | undefined; clarificationCallback?: true }
 
 export function negotiatePrompt(limits: TurnOptions & { signal?: AbortSignal } = {}) {
   limits.signal?.throwIfAborted()
@@ -98,6 +99,7 @@ export function promptMetadata(
             ...(maxSteps === undefined ? {} : { maxSteps }),
             ...(timeLimitMs === undefined ? {} : { timeLimitMs }),
             ...(unattended === true ? { unattended: true } : {}),
+            ...(limits.clarificationCallback ? { clarificationCallback: true } : {}),
           },
         },
       }

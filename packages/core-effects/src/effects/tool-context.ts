@@ -226,6 +226,7 @@ export type FsOps = {
 }
 
 export type ToolContextDeps = {
+  clarificationCallback?: true
   boundResources?: ReadonlyMap<string, string>
   lexicalPaths?: ReadonlyMap<string, string>
   decisions?: import('@agnes/extension-api').DecisionPort
@@ -374,6 +375,7 @@ export function buildToolContext(
     ...(d.approval ? { approval: structuredClone(d.approval) } : {}),
     session: {
       key: d.sessionKey,
+      ...(d.clarificationCallback ? { clarificationCallback: true as const } : {}),
       lane: d.lane,
       workspaceRoot: d.workspaceRoot,
       fullAccess: d.fullAccess === true,

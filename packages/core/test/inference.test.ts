@@ -2805,3 +2805,26 @@ it.each(['primary', 'custom'])(
     expect(context[0]).toBeLessThan(16384)
   },
 )
+
+it('restores only the bundled question tool for an unattended clarification callback', async () => {
+  const registry = new ToolRegistry()
+  const read = readTool() as ToolDef
+  registry.add(
+    { ...read, name: 'ask_user_question', meta: { ...read.meta, requiresUser: true } },
+    { source: 'agnes/interaction', trust: 'builtin', packageIdentity: '@agnes/base' },
+  )
+  registry.add(
+    { ...read, name: 'ui_render', meta: { ...read.meta, requiresUser: true } },
+    { source: 'other', trust: 'builtin' },
+  )
+  const provider = fakeProvider([textTurn('done')])
+  const { session } = await openSession({ provider, registry })
+  await session.enqueue('next-turn', {
+    content: [{ type: 'text', text: 'Choose' }],
+    actor: { ...actor, attrs: { interaction: 'unattended', clarificationCallback: 'available' } },
+  })
+  await session.acceptInput()
+  await session.rehydrateTurn(session.op() as never)
+  expect(session.turn?.snapshot.byName.has('ask_user_question')).toBe(true)
+  expect(session.turn?.snapshot.byName.has('ui_render')).toBe(false)
+})

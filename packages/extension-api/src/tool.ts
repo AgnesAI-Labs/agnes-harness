@@ -304,6 +304,7 @@ export interface ToolContext {
   readonly skillInstall?: import('./skill-install.js').SkillInstallPort
   readonly projections: ProjectionReader
   readonly session: SessionRef & {
+    readonly clarificationCallback?: true
     readonly toolUseId: string
     readonly depth: number
     readonly generationDepth: number

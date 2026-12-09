@@ -27,7 +27,7 @@ const event = (seq: number, type: string, data: JsonValue) => ({
     },
   },
 })
-function setup(prompt: Handler) {
+function setup(prompt: Handler, decide?: Handler) {
   const f = fakeEndpoint({
     initialize: () => ({
       protocolVersion: 1,
@@ -37,6 +37,7 @@ function setup(prompt: Handler) {
     '_agnes/v1/session.attach': () => ({ generation: 1, lastSeq: 0, resolvedProfileHash: null }),
     '_agnes/v1/session.detach': () => ({}),
     'session/prompt': prompt,
+    ...(decide ? { '_agnes/v1/approval.decide': decide } : {}),
     'session/cancel': () => ({}),
   })
   const client = createClient({
@@ -46,6 +47,81 @@ function setup(prompt: Handler) {
   })
   return { client, f }
 }
+it('answers only the bundled clarification through the authenticated session before the turn completes', async () => {
+  const questions = [{ id: 'scope', question: 'Which release?', options: ['A', 'B'] }]
+  const actor = { id: 'u', org: 'local', role: 'owner', deptPath: [], attrs: {} }
+  const request = {
+    owner: 'agnes/interaction',
+    sourcePackage: '@agnes/base',
+    spec: {
+      key: 'q',
+      purpose: 'interaction.clarify',
+      subject: { questions, context: 'Pick a release' },
+      prompt: 'Which release?',
+      options: ['answer'],
+    },
+    subjectDigest: '0'.repeat(64),
+    operationId: 'q',
+    packageVersion: '1',
+    requestedBy: actor,
+    lane: 'main',
+    createdAt: '2026-10-07T00:00:00.000Z',
+    expiresAt: null,
+  }
+  const state = {
+    handle: { sessionId: 'session-key', id: 'd1' },
+    revision: 1,
+    request,
+    result: null,
+    answerCommand: null,
+    consumption: null,
+    invalidation: null,
+  }
+  let finish!: () => void
+  const completed = new Promise<void>((resolve) => {
+    finish = resolve
+  })
+  const { client, f } = setup(
+    async (params, ctx) => {
+      expect(params).toMatchObject({
+        _meta: { [META_KEY]: { clarificationCallback: true, unattended: true } },
+      })
+      ctx.push(event(1, 'decision/state', { ...state, request: { ...request, sourcePackage: 'other' } }))
+      ctx.push(event(2, 'decision/state', state))
+      await completed
+      ctx.push(event(3, 'turn/end', { reason: 'completed', lastAssistantSeq: null }))
+      return { stopReason: 'end_turn' }
+    },
+    (params) => {
+      expect(params).toMatchObject({
+        sessionId: 's',
+        id: 'd1',
+        revision: 1,
+        response: { option: 'answer', value: { scope: 'A' } },
+      })
+      finish()
+      return { commandId: 'answer-d1', digest: '1'.repeat(64), revision: 2, seq: 3 }
+    },
+  )
+  const received: unknown[] = []
+  try {
+    const result = await runHeadless(client, {
+      cwd: '/work',
+      input: 'Review',
+      onClarification: (input) => {
+        received.push(input)
+        return { scope: 'A' }
+      },
+      write() {},
+    })
+    expect(result.reason).toBe('completed')
+    expect(received).toEqual([{ questions, context: 'Pick a release' }])
+    expect(f.calls.filter((c) => c.method === '_agnes/v1/approval.decide')).toHaveLength(1)
+  } finally {
+    await client.close()
+  }
+})
+
 it.each([undefined, 'refuse'] as const)(
   'streams durable JSONL records and per-turn usage (approval=%s)',
   async (approval) => {

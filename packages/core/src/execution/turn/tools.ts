@@ -55,6 +55,7 @@ import type { ChainStep, SessionImpl, StepOutcome } from '../../step/session.js'
 import { summarizeCall } from '../../step/summarize-call.js'
 import { toolFilterRule } from '../../step/tool-filter.js'
 import { dispatchable } from '../../step/tool-recovery.js'
+import { hasClarificationCallback } from '../../step/turn-restore.js'
 import { stepVerifyInput, toolVerifyInput } from '../../step/verify-input.js'
 import { deferredMarker } from './deferred-marker.js'
 import { searchCatalogAdmission } from './mcp-catalog.js'
@@ -1228,6 +1229,7 @@ export async function approveAndExecute(
             ...(workspace ? { workspace } : {}),
             netFetch: s.d.netFetch,
             ...fetchPorts(s.d.publicFetch, def),
+            ...(hasClarificationCallback(t) ? { clarificationCallback: true as const } : {}),
             log: s.d.logger,
             invoke: invokeNested,
             discloseTool: (name, signal) => discloseTool(s, name, signal),
