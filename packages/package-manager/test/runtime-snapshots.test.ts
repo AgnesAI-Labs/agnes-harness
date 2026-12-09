@@ -1067,3 +1067,63 @@ it.each(['single', 'batch'] as const)('rechecks warmed installed bytes before a 
   expect(await m.listRuntimePins(profile)).toEqual([])
   expect(readFileSync(file, 'utf8')).toContain('v2-json')
 })
+
+it.each([
+  ['package install after its audit', '.agnes-package-transaction.json'],
+  ['runtime pin after it prepared', '.agnes-runtime-transaction.json'],
+] as const)(
+  'recovers a %s left by a killed process before a lock-free runtime read',
+  async (_, journal) => {
+    // A process killed mid-commit leaves its journal and a lock file naming its exited pid. The next
+    // daemon start reads runtime sources without the lock; no writer will ever finish that journal.
+    const crash = () => {
+      throw new Error('killed')
+    }
+    if (journal === '.agnes-package-transaction.json') {
+      const m = manager({ checkpoint: (point) => (point === 'audit-written' ? crash() : undefined) })
+      const preview = await m.inspect(profile, source)
+      await expect(m.install(profile, source, { expectedIntegrity: preview.integrity })).rejects.toThrow(
+        'killed',
+      )
+    } else {
+      const m = await installTrusted()
+      const selected = await identity()
+      await expect(
+        manager({
+          runtimeCheckpoint: (point) => (point === 'runtime-prepared' ? crash() : undefined),
+        }).pinRuntimeSnapshot(profile, {
+          pinId: activeRuntimePinId({ packageId: id, integrity: selected.integrity }),
+          operationId: 'enable-v1',
+          packageId: id,
+          purpose: 'active',
+          selector: {
+            kind: 'installed',
+            expectedIntegrity: selected.integrity,
+            expectedTreeIntegrity: selected.treeIntegrity,
+          },
+        }),
+      ).rejects.toThrow('killed')
+      expect(m).toBeDefined()
+    }
+    expect(existsSync(join(profile, journal))).toBe(true)
+    const exited = 2147483647
+    writeFileSync(join(profile, '.agnes-lock.lock'), String(exited))
+    const kill = process.kill.bind(process)
+    const probe = vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
+      if (pid === exited) throw Object.assign(new Error('exited owner'), { code: 'ESRCH' })
+      return kill(pid, signal)
+    })
+    try {
+      const started = Date.now()
+      await expect(manager().runtimePluginSnapshots(profile)).resolves.toBeInstanceOf(Array)
+      // Recovery, not the bounded wait for a live writer, cleared the way.
+      expect(Date.now() - started).toBeLessThan(5_000)
+    } finally {
+      probe.mockRestore()
+    }
+    expect(existsSync(join(profile, journal))).toBe(false)
+    expect(existsSync(join(profile, '.agnes-lock.lock'))).toBe(false)
+    expect((await manager().inventory(profile)).packages.map((row) => row.id)).toEqual([id])
+  },
+  30_000,
+)

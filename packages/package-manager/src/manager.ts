@@ -50,7 +50,7 @@ import {
   localWorkspaceTrustHash,
 } from './local-workspace-trust.js'
 import { entryOf, writable } from './lock-state.js'
-import { type LockEntry, type Lockfile, readLock, withLock, writeLock } from './lockfile.js'
+import { type LockEntry, type Lockfile, packageLockHeld, readLock, withLock, writeLock } from './lockfile.js'
 import { readBundledManifest } from './manifest.js'
 import { createPackageDocumentationReader, type PackageDocumentationReader } from './package-documentation.js'
 import type { RuntimePluginSnapshot } from './package-plugin-loader.js'
@@ -762,6 +762,15 @@ export function createPackageManager(options: ManagerOptions): PackageManager {
       })
     },
     async runtimePluginSnapshots(profileDir) {
+      // This read takes no lock and waits out a journal's writer. A writer killed mid-commit never
+      // finishes, so with no live lock holder, recover its journal under the lock first.
+      if (
+        ['.agnes-package-transaction.json', '.agnes-runtime-transaction.json'].some((file) =>
+          existsSync(join(profileDir, file)),
+        ) &&
+        !packageLockHeld(profileDir)
+      )
+        await manager.recover(profileDir)
       // One read boundary, as the daemon's reader uses: inventory reads share its verified digests.
       return withPackageVerification(
         () =>
