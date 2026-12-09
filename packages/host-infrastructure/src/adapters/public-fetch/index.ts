@@ -26,8 +26,27 @@ export function createPublicFetch(
         const response = await transport(url, signal)
         try {
           signal.throwIfAborted()
-          if (!REDIRECTS.has(response.statusCode))
-            return await readResponse(response, url, signal, options.responseType)
+          if (!REDIRECTS.has(response.statusCode)) {
+            try {
+              return await readResponse(response, url, signal, options.responseType)
+            } catch (error) {
+              if (
+                !options.publicHttpsRedirects ||
+                response.statusCode < 400 ||
+                !(error instanceof WebFetchError) ||
+                error.code !== 'WEB_UNSUPPORTED_CONTENT_TYPE'
+              )
+                throw error
+              signal.throwIfAborted()
+              return {
+                url: url.href,
+                statusCode: response.statusCode,
+                contentType: header(response, 'content-type').slice(0, 256),
+                body: { kind: 'text', content: '[Unsupported response body omitted.]' },
+                truncation: { bytes: false, decoded: false },
+              }
+            }
+          }
           if (hops >= LIMITS.hops) throw new WebFetchError('Too many redirects', 'WEB_REDIRECT_BLOCKED')
           const location = header(response, 'location')
           if (!location) throw new WebFetchError('Redirect has no Location', 'WEB_REDIRECT_BLOCKED')
@@ -37,9 +56,9 @@ export function createPublicFetch(
           } catch {
             throw new WebFetchError('Invalid redirect target', 'WEB_REDIRECT_BLOCKED')
           }
-          if (target.origin !== url.origin)
+          if (options.publicHttpsRedirects ? target.protocol !== 'https:' : target.origin !== url.origin)
             throw new WebFetchError(
-              `Cross-origin redirect blocked; call web_fetch directly with ${target.href}`,
+              `Redirect policy blocked the next destination: ${target.href}`,
               'WEB_REDIRECT_BLOCKED',
             )
           url = target

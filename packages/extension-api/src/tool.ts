@@ -189,7 +189,7 @@ export interface PublicFetchResult {
 }
 export type PublicFetch = (
   url: string,
-  options: { signal: AbortSignal; timeoutMs: number; responseType?: 'zip' },
+  options: { signal: AbortSignal; timeoutMs: number; responseType?: 'zip'; publicHttpsRedirects?: boolean },
 ) => Promise<PublicFetchResult>
 // Four states, matching the plan register the kernel keeps. A tool whose own surface exposes
 // fewer states maps onto these in its implementation.

@@ -136,6 +136,54 @@ describe('bounded HTTP lifecycle', () => {
       expect(r.close).toHaveBeenCalledOnce()
     },
   )
+  it('returns the anonymous response from the final public HTTPS origin', async () => {
+    const transport: PublicTransport = async (url) =>
+      url.hostname === 'source.example'
+        ? response('', 308, { location: 'https://target.example/page' })
+        : response('public page', 200, { 'content-type': 'text/plain' })
+    await expect(
+      createPublicFetch({}, transport)('https://source.example', {
+        ...options(),
+        publicHttpsRedirects: true,
+      }),
+    ).resolves.toMatchObject({
+      url: 'https://target.example/page',
+      statusCode: 200,
+      body: { content: 'public page' },
+    })
+  })
+  it('requires HTTPS on every followed web tool redirect', async () => {
+    const transport: PublicTransport = async () => response('', 302, { location: '/other' })
+    await expect(
+      createPublicFetch({}, transport)('http://source.example', { ...options(), publicHttpsRedirects: true }),
+    ).rejects.toMatchObject({ code: 'WEB_REDIRECT_BLOCKED' })
+  })
+  it('preserves a missing-resource HTTP status with an unsupported response body', async () => {
+    const transport: PublicTransport = async () =>
+      response('', 410, { 'content-type': 'application/octet-stream' })
+    await expect(
+      createPublicFetch({}, transport)('https://source.example', {
+        ...options(),
+        publicHttpsRedirects: true,
+      }),
+    ).resolves.toMatchObject({
+      statusCode: 410,
+      body: { kind: 'text', content: expect.stringContaining('omitted') },
+    })
+  })
+  it('follows a cross-origin HTTPS redirect only with the public-web grant and rejects a subsequent downgrade', async () => {
+    const transport = vi
+      .fn<PublicTransport>()
+      .mockResolvedValueOnce(response('', 302, { location: 'https://other.test/page' }))
+      .mockResolvedValueOnce(response('', 307, { location: 'http://third.test/' }))
+    await expect(
+      createPublicFetch({}, transport)('https://example.com', { ...options(), publicHttpsRedirects: true }),
+    ).rejects.toMatchObject({ code: 'WEB_REDIRECT_BLOCKED' })
+    expect(transport.mock.calls.map(([url]) => url.href)).toEqual([
+      'https://example.com/',
+      'https://other.test/page',
+    ])
+  })
   it('caps loops at five followed redirects', async () => {
     const transport = vi.fn(async () => response('', 302, { location: '/loop' }))
     await expect(createPublicFetch({}, transport)('https://example.com', options())).rejects.toMatchObject({

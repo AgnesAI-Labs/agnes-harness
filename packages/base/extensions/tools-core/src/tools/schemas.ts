@@ -90,6 +90,7 @@ export const GrepParams = Type.Object(
     glob: Type.Optional(Type.String()),
     ignoreCase: Type.Optional(Type.Boolean()),
     literal: Type.Optional(Type.Boolean()),
+    fixedStrings: Type.Optional(Type.Boolean({ description: 'Search for literal text (alias of literal).' })),
     context: Type.Optional(
       Type.Integer({
         minimum: 0,

@@ -47,7 +47,7 @@ describe('web_fetch tool', () => {
     expect(() => renderHtml('<div/>'.repeat(600), 'https://example.com')).toThrow('WEB_CONVERSION_FAILED')
   })
   it.each([200, 204, 206, 302, 403, 404, 429, 500, 503])(
-    'preserves HTTP %s response text and marks non-success as a tool error',
+    'preserves HTTP %s response text and distinguishes HTTP responses from retrieval failures',
     async (statusCode) => {
       const ctx = fakeToolContext()
       ctx.net.fetchPublic = vi.fn(async () => ({ ...result('response body', 'text'), statusCode }))
@@ -56,8 +56,9 @@ describe('web_fetch tool', () => {
       expect(JSON.stringify(output.content)).toContain('response body')
       expect(JSON.stringify(output.content).includes('non-success response')).toBe(failed)
       expect(output.details).toMatchObject({ statusCode, truncated: false })
-      expect(output.isError).toBe(failed ? true : undefined)
-      expect(output.structured).toBeUndefined()
+      expect(output.isError).toBeUndefined()
+      if (failed) expect(output.structured).toMatchObject({ statusCode, kind: 'http_response' })
+      else expect(output.structured).toBeUndefined()
     },
   )
   it.each([false, true])('bounds source and model output even if artifacts fail: %s', async (fail) => {

@@ -702,7 +702,7 @@ describe('runPrint in text mode', () => {
     await expect(
       runPrint(
         await booted(ep),
-        parseArgs(['-p', 'q', '--resume', FAKE_SESSION_ID, '--permission', 'read-only']),
+        parseArgs(['-p', '- Review the files', '--resume', FAKE_SESSION_ID, '--permission', 'read-only']),
         io(),
       ),
     ).rejects.toThrow()

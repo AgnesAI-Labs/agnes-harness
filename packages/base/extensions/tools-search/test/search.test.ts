@@ -126,7 +126,7 @@ describe('grep', () => {
 
   it('treats literal patterns literally and says when nothing matched', async () => {
     const ctx = ctxOf({ files })
-    const r = await grepTool.execute({ pattern: 'ba.', literal: true }, ctx)
+    const r = await grepTool.execute({ pattern: 'ba.', fixedStrings: true }, ctx)
     expect(textOf(r).split('\n')[0]).toBe('no matches')
     expect((await grepTool.execute({ pattern: 'ba.' }, ctx)).content[0]).toMatchObject({
       text: expect.stringContaining('src/a.ts:2:bar foo'),
@@ -136,13 +136,14 @@ describe('grep', () => {
   it('reports an unparseable pattern instead of throwing', async () => {
     const ctx = ctxOf({ files })
     const r = await grepTool.execute({ pattern: '([', ignoreCase: false }, ctx)
-    expect(r.isError).toBe(true)
-    expect(textOf(r)).toContain('invalid pattern')
-    expect(textOf(r)).toContain('literal=true')
-    expect(r.details).toMatchObject({ code: 'FS_INVALID_PATTERN' })
+    expect(r.isError).not.toBe(true)
+    expect(r.details).toMatchObject({ literalFallback: true })
+    expect(r.content).toContainEqual(
+      expect.objectContaining({ text: expect.stringContaining('literalFallback: true') }),
+    )
     const listing = ctx.exec
     ctx.exec = async (argv, opts) =>
-      argv.includes('--json')
+      argv.includes('--json') && !argv.includes('--fixed-strings')
         ? {
             code: 2,
             stdout: '',
@@ -153,8 +154,7 @@ describe('grep', () => {
     const registered = TOOLS_SEARCH.find((tool) => tool.name === 'grep')
     if (!registered) throw new Error('registered grep missing')
     const primary = await registered.execute({ pattern: '([' }, ctx)
-    expect(primary.details).toMatchObject({ code: 'FS_INVALID_PATTERN' })
-    expect(textOf(primary)).toContain('literal=true')
+    expect(primary.details).toMatchObject({ literalFallback: true })
     expect(textOf(primary)).not.toContain('/private/backend')
   })
 

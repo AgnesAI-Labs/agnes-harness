@@ -7,7 +7,12 @@ import { approvalRefusal } from '@agnes/core-effects/effects/approval-answer'
 import { type EffectHandle, type EffectOutcome, effectOutcome } from '@agnes/core-effects/effects/effect'
 import type { ExecuteAttempt } from '@agnes/core-effects/effects/execute-permits'
 import type { NestedToolLease } from '@agnes/core-effects/effects/scheduler'
-import { buildToolContext, type FsOps, type ToolContextDeps } from '@agnes/core-effects/effects/tool-context'
+import {
+  buildToolContext,
+  type FsOps,
+  fetchPorts,
+  type ToolContextDeps,
+} from '@agnes/core-effects/effects/tool-context'
 import type { HostDispatchObservation } from '@agnes/core-effects/effects/tool-dispatch'
 import { toLedgerContent } from '@agnes/core-effects/effects/tool-result'
 import { settlesWithin, withTimeout } from '@agnes/core-effects/effects/wrap'
@@ -1222,7 +1227,7 @@ export async function approveAndExecute(
             ...(memory && workspace ? { memory } : {}),
             ...(workspace ? { workspace } : {}),
             netFetch: s.d.netFetch,
-            ...(s.d.publicFetch ? { publicFetch: s.d.publicFetch } : {}),
+            ...fetchPorts(s.d.publicFetch, def),
             log: s.d.logger,
             invoke: invokeNested,
             discloseTool: (name, signal) => discloseTool(s, name, signal),

@@ -53,7 +53,9 @@ export const webFetchTool = defineTool({
         truncation: { ...response.truncation, output: guarded.truncated },
       }
       return {
-        ...(nonSuccess ? { isError: true } : {}),
+        ...(nonSuccess
+          ? { structured: { statusCode: response.statusCode, url: response.url, kind: 'http_response' } }
+          : {}),
         content: [{ type: 'text', text: guarded.text }, ...(guarded.ref ? [refBlock(guarded.ref)] : [])],
         ...withTruncation(undefined, guarded),
         details,

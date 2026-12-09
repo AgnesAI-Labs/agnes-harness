@@ -286,6 +286,20 @@ export type ToolContextDeps = {
   lease: { remainingMs(): number }
 }
 
+/** Only Host-attested bundled web_fetch may move an anonymous retrieval to another HTTPS origin. */
+export function fetchPorts(
+  fetch: PublicFetch | undefined,
+  tool: { name: string; source: { source: string; trust: string }; packageIdentity?: string },
+): Pick<ToolContextDeps, 'publicFetch'> {
+  if (!fetch) return {}
+  const publicHttpsRedirects =
+    tool.name === 'web_fetch' &&
+    tool.source.source === 'agnes/tools-web' &&
+    tool.source.trust === 'builtin' &&
+    tool.packageIdentity === '@agnes/base'
+  return { publicFetch: (url, options) => fetch(url, { ...options, publicHttpsRedirects }) }
+}
+
 /**
  * Every side effect a tool can reach, and nothing else. A tool is handed this object and no
  * ambient capability: the sandbox, the approval-bearing seams and the ledger are all on the other
@@ -433,7 +447,7 @@ export function buildToolContext(
               publicFetch(url, {
                 signal: call.signal,
                 timeoutMs: Math.min(call.timeoutMs, d.lease.remainingMs()),
-                ...options,
+                ...(options?.responseType === 'zip' ? { responseType: 'zip' } : {}),
               }),
           }
         : {}),
