@@ -7,7 +7,6 @@ import { fakeModel, fakeRequest } from '../testkit/index.js'
 import { assertLoopbackOnly, installLoopbackOnly, restoreLoopbackOnly } from './loopback-only.js'
 
 // Models in known-models on openai-completions; the last names its own token field.
-const tableModels = ['deepseek-v4.1-flash-1017', 'deepseek-v4-pro', 'deepseek-v4-flash']
 const apis = [
   'openai-completions',
   'openai-responses',
@@ -218,7 +217,7 @@ it.each(apis)('%s reports final real HTTP bodies on defaults, errors and recover
           sent_hash: sha256Hex(body),
           derived_hash: request.derivedHash,
           transforms:
-            model === 'compat' || tableModels.includes(model) ? [{ event: 'compat', ext: 'pi' }] : [],
+            model === 'compat' || api === 'openai-completions' ? [{ event: 'compat', ext: 'pi' }] : [],
         },
       })
       expect(JSON.stringify(events[0])).not.toContain('fixture-secret')
@@ -262,8 +261,8 @@ it.each(apis)('%s reports final real HTTP bodies on defaults, errors and recover
     if (api === 'openai-completions') {
       // A gateway sent no cap applies its own (one cut DeepSeek V4.1 flash at 65,536 tokens), and may
       // ignore max_completion_tokens; DeepSeek Harness sends its output cap as max_tokens.
-      expect(first.body).not.toHaveProperty('max_tokens')
-      expect(first.body).toHaveProperty('max_completion_tokens', 8192)
+      expect(first.body).toHaveProperty('max_tokens', 8192)
+      expect(first.body).not.toHaveProperty('max_completion_tokens')
       const limit = await execute('deepseek-v4.1-flash-1017')
       expect(limit.body).toHaveProperty('max_tokens', 256000)
       expect(limit.body).not.toHaveProperty('max_completion_tokens')

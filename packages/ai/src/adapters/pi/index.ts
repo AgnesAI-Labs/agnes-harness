@@ -37,7 +37,7 @@ import { requireAbsoluteHttpUrl } from './route-url.js'
 import { observeAttempt, StreamAttempt, StreamWatchdog } from './stream-watchdog.js'
 import { toContext } from './to-context.js'
 import { measuredWireTokens, translateEvent, withResponse } from './translate.js'
-import { AMBIENT_CREDENTIAL_APIS, streamOverApi } from './wire.js'
+import { AMBIENT_CREDENTIAL_APIS, compatiblePayload, geminiToolSignatures, streamOverApi } from './wire.js'
 
 /**
  * DEPLOYMENT NOTES — read these before deploying a route table, and carry them into the delivery
@@ -385,7 +385,7 @@ export class PiAdapter extends WireAdapter {
       req.messages.some((m) => m.role === 'assistant' && m.content.some((c) => c.type === 'thinking'))
     )
       transforms.push({ event: 'thinking_replay', ext: 'pi' })
-    const compat = wireCompat(decl.api, record)
+    const compat = wireCompat(decl.api, decl.baseUrl, record)
     if (compat && Object.keys(compat).length > 0) transforms.push({ event: 'compat', ext: 'pi' })
     // These APIs accept fetch and serialize their final request before calling it. Google rejects
     // custom fetch and Bedrock uses Smithy; those remain unreported. Codex uses SSE so
@@ -481,6 +481,7 @@ export class PiAdapter extends WireAdapter {
         }
         // Per attempt, not shared: two streams in flight in one process must not draw tool-call
         // ordinals from one counter.
+        const toolSignatures = dropThinking ? undefined : geminiToolSignatures(decl.api, req.model)
         let ordinal = 0
         const nextOrdinal = () => ordinal++
         let emitted = false
@@ -581,7 +582,9 @@ export class PiAdapter extends WireAdapter {
         const it = network.run(() =>
           this.streamImpl(requestModel, context, {
             ...this.streamOptions(route, req, { ...opts, signal: attemptWatch.signal }),
+            ...(toolSignatures ? { onProviderStreamEvent: toolSignatures.observe } : {}),
             onPayload: (payload) => {
+              compatiblePayload(decl.api, payload, req, dropThinking)
               keepCacheBreakpointOnHistory(decl.api, payload, req)
               payloadError = providerPayloadImageError(payload, record.inputLimits)
               if (payloadError) throw new Error(payloadError)
@@ -656,6 +659,7 @@ export class PiAdapter extends WireAdapter {
               wire,
               badRequests.get(wire)?.verdict,
               contentSeen,
+              toolSignatures,
             )) {
               const failure = failures.get(wire)
               let w =
@@ -765,10 +769,11 @@ export class PiAdapter extends WireAdapter {
               ) {
                 retryAfter = w.retryAfterMs ?? nextRetryDelay(attempt + 1)
                 retryError = w
-                const emptyStream =
-                  next.value.type === 'error' &&
-                  /stream ended without finish_reason/i.test(next.value.error.errorMessage ?? '')
-                emptyFailures = emptyStream || provisional.length ? emptyFailures + 1 : 0
+                // A zero-output EOF can use the transport budget. Bound repeated discarded generation
+                // separately, including output billed by the SDK without a corresponding delta.
+                const billedIncomplete =
+                  next.value.type === 'error' && next.value.error.usage?.output > 0 && w.code === 'TRANSPORT'
+                if (billedIncomplete || provisional.length) emptyFailures++
                 if (emptyFailures >= 2) {
                   yield { ...w, retryable: false }
                   return
@@ -820,7 +825,7 @@ export class PiAdapter extends WireAdapter {
             attempt < this.maxRetries &&
             !inner.signal.aborted
           ) {
-            emptyFailures = attemptWatch.idleExpired || provisional.length ? emptyFailures + 1 : 0
+            if (attemptWatch.idleExpired || provisional.length) emptyFailures++
             if (emptyFailures >= 2) {
               yield { ...event, retryable: false, ...withResponse(wire) }
               return
@@ -881,7 +886,8 @@ export class PiAdapter extends WireAdapter {
             yield { ...event, retryable: false }
             return
           }
-          if (emitted || !mayRetry || ++emptyFailures >= 2) {
+          if (provisional.length) emptyFailures++
+          if (emitted || !mayRetry || emptyFailures >= 2) {
             yield { ...event, retryable: emitted || (attempt === 0 && this.maxRetries === 0 && !mayRetry) }
             return
           }

@@ -188,7 +188,11 @@ it.each([false, true])('hashes actual Pi HTTP bytes and preserves prefix (BOM=%s
     if (!secondBody) throw new Error('missing default body')
     expect(defaultEvents[0]).toMatchObject({
       type: 'sent',
-      stamp: { sent_hash: sha256Hex(secondBody), transforms: [], prompt_prefix_hash: null },
+      stamp: {
+        sent_hash: sha256Hex(secondBody),
+        transforms: [{ event: 'compat', ext: 'pi' }],
+        prompt_prefix_hash: null,
+      },
     })
     expect(
       (JSON.parse(secondBody.toString()) as { messages: Array<{ content: string }> }).messages[0]?.content,
