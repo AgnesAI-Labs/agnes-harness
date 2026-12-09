@@ -29,6 +29,7 @@ import {
   type HostToolDispatchPort,
 } from '@agnes/core-effects/effects/tool-dispatch'
 import { ToolPolicyRegistry, ToolRuntimeRegistry } from '@agnes/core-effects/effects/tool-providers'
+import { type CachedToolRuntime, sessionToolRuntime } from '@agnes/core-effects/effects/tool-runtime'
 import type { SeamRuntime } from '@agnes/core-effects/effects/wrap'
 import type { InvariantRegistry } from '@agnes/core-ledger/invariants/registry'
 import { scanAll, scanPages } from '@agnes/core-ledger/log/scan-pages'
@@ -79,7 +80,6 @@ import type {
   ToolPolicyRegistryPort,
   ToolResult,
   ToolRuntime,
-  ToolRuntimeProvider,
   ToolRuntimeRegistryPort,
 } from '@agnes/extension-api'
 import { ProviderError } from '@agnes/extension-api'
@@ -993,28 +993,17 @@ export class SessionImpl {
   readonly loopEvents: LoopEventRegistryPort
   private readonly toolRuntimes: ToolRuntimeRegistryPort
   private readonly toolPolicies: ToolPolicyRegistryPort
-  private readonly runtimeInstances: Array<{
-    provider: ToolRuntimeProvider
-    maxParallel: number
-    runtime: ToolRuntime
-  }> = []
+  private readonly runtimeInstances: CachedToolRuntime[] = []
 
   async toolRuntime(): Promise<ToolRuntime> {
     const provider = this.toolRuntimes.resolve(this.preset.tools.runtime ?? 'default')
-    const maxParallel = this.preset.tools.maxParallel ?? 4
-    let instance = this.runtimeInstances.find(
-      (entry) => entry.provider === provider && entry.maxParallel === maxParallel,
+    return sessionToolRuntime(
+      this.runtimeInstances,
+      provider,
+      this.preset.tools.maxParallel,
+      this.preset.maxFanOut,
+      this.ac.signal,
     )
-    if (!instance) {
-      instance = { provider, maxParallel, runtime: await provider.create({ maxParallel }, this.ac.signal) }
-      this.runtimeInstances.push(instance)
-      if (this.ac.signal.aborted) {
-        await instance.runtime.cancel()
-        this.ac.signal.throwIfAborted()
-      }
-    }
-    // Keep previous instances until close: an in-flight batch may still own one after a preset switch.
-    return instance.runtime
   }
   private readonly commandFloor = sessionFloor(this)
   /** The selected policy inside this session's effective command and captured role floors. */

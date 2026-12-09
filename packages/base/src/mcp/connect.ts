@@ -19,6 +19,7 @@ import {
   McpError,
   PaginatedResultSchema,
   ResourceListChangedNotificationSchema,
+  ToolSchema as SdkToolSchema,
   ToolListChangedNotificationSchema,
 } from '@modelcontextprotocol/sdk/types.js'
 import { normalizeRemoteInputSchema } from '../mcp-json-schema.js'
@@ -261,24 +262,26 @@ async function bounded<T>(
 const realSdk: McpSdkDeps = {
   createClient: () => {
     const client = new Client({ name: 'agnes', version: '0.0.0' }, { capabilities: { elicitation: {} } })
-    const refusedRoots = new WeakMap<object, SdkTool[]>()
+    const refusedRoots = new WeakMap<object, Map<number, SdkTool>>()
     const request = client.request.bind(client)
     client.request = ((...args: Parameters<Client['request']>) => {
       const [input, schema, options] = args
       if (schema !== ListToolsResultSchema) return request(input, schema, options)
-      const refused: SdkTool[] = []
+      const refused = new Map<number, SdkTool>()
       // Normalize or refuse each root before the unchanged SDK page validator runs.
       // Refused roots return to the Host's catalog admission for visible skip reasons.
       const admitted = PaginatedResultSchema.transform((page) => {
         if (!Array.isArray(page.tools)) return page
         return {
           ...page,
-          tools: page.tools.flatMap((tool: SdkTool) => {
+          tools: page.tools.flatMap((tool: SdkTool, index: number) => {
             if (!tool || typeof tool !== 'object') return [tool]
             try {
-              return [{ ...tool, inputSchema: normalizeRemoteInputSchema(tool.inputSchema) }]
+              const inputSchema = normalizeRemoteInputSchema(tool.inputSchema)
+              SdkToolSchema.shape.inputSchema.parse(inputSchema)
+              return [{ ...tool, inputSchema }]
             } catch {
-              refused.push(tool)
+              refused.set(index, tool)
               return []
             }
           }),
@@ -304,8 +307,14 @@ const realSdk: McpSdkDeps = {
       connect: (transport) => client.connect(transport as Parameters<typeof client.connect>[0]),
       async listTools(params) {
         const page = await client.listTools(params)
+        const refused = refusedRoots.get(page)
+        const accepted = page.tools[Symbol.iterator]()
+        const rows = Array.from(
+          { length: page.tools.length + (refused?.size ?? 0) },
+          (_, index) => refused?.get(index) ?? accepted.next().value!,
+        )
         return {
-          tools: [...page.tools, ...(refusedRoots.get(page) ?? [])].map((tool) => ({
+          tools: rows.map((tool) => ({
             name: tool.name,
             ...(tool.description === undefined ? {} : { description: tool.description }),
             inputSchema: tool.inputSchema,

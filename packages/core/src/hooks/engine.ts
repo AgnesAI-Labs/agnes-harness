@@ -10,8 +10,11 @@ import type {
   PlatformFacts,
 } from '@agnes/extension-api'
 import { unavailableProjections } from '@agnes/extension-api'
+import { canDescribeMcp } from '../execution/turn/mcp-catalog.js'
+import { hookSideCallFactory } from '../loop/scoped-side-call.js'
 import { HookRegistry, type HookSnapshot } from '../registry/hooks.js'
 import type { ToolSource } from '../registry/tools.js'
+import type { SessionImpl } from '../step/session.js'
 import { type DispatchOutcome, HookDispatch } from './dispatch.js'
 import { authorHookReturn } from './returns.js'
 
@@ -34,8 +37,18 @@ type EngineOptions = ConstructorParameters<typeof HookDispatch>[0] & {
   /** Read-only facts every hook context carries (spec 2026-09-15 §4 row 9). Required: no default platform. */
   platform: PlatformFacts
   sideCallFor?: (caller: string) => import('../loop/scoped-side-call.js').ScopedSideCallPort
+  canDescribeMcp?: HookContext['canDescribeMcp']
   /** Text budget a `tool_result` return is cut to before it is validated or cloned. */
   toolResultMaxBytes?: number
+}
+
+export function sessionHookPorts(session?: SessionImpl) {
+  return session
+    ? {
+        sideCallFor: hookSideCallFactory(session),
+        canDescribeMcp: (serverId: string, name?: string) => canDescribeMcp(session, serverId, name),
+      }
+    : {}
 }
 
 function freeze<T>(value: T): T {
@@ -157,6 +170,12 @@ export class HookEngine {
               sideCall = this.options.sideCallFor?.(registration.meta.pluginRowId)
             const handlerContext: HookContext = Object.freeze({
               ...identity,
+              ...(event === 'context' &&
+              registration.meta.trust === 'builtin' &&
+              registration.meta.source === 'agnes/mcp-search' &&
+              this.options.canDescribeMcp
+                ? { canDescribeMcp: this.options.canDescribeMcp }
+                : {}),
               ...(sideCall ? { sideCall } : {}),
               projections: unavailableProjections,
               platform: this.options.platform,

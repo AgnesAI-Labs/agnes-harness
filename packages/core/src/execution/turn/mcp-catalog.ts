@@ -3,9 +3,10 @@ import type { OpStateObj } from '@agnes/core-common/step/op-state'
 import type { EventInput } from '@agnes/core-common/types'
 import { scanAll } from '@agnes/core-ledger/log/scan-pages'
 import { mcpServerExtensionId, mcpStablePrefix } from '@agnes/extension-api/mcp-naming'
+import { sessionIdentity } from '../../loop/scope.js'
 import type { RegisteredTool, RegistrySnapshot } from '../../registry/tools.js'
 import { frozenMcpCatalogScope } from '../../runtime/mcp-catalog-scope.js'
-import { modelVisibleTool } from '../../step/model-tools.js'
+import { modelVisibleTool, toolsForModel } from '../../step/model-tools.js'
 import type { SessionImpl } from '../../step/session.js'
 import { toolFilterRule } from '../../step/tool-filter.js'
 
@@ -22,6 +23,72 @@ function isMcpTool(tool: RegisteredTool): boolean {
     tool.source.trust === 'builtin' &&
     tool.packageIdentity === '@agnes/base'
   )
+}
+
+const sentNames = new WeakMap<object, Set<string>>()
+
+/** Remember only attested names that were actually offered to this session. */
+export function rememberMcpNames(s: SessionImpl, tools: readonly { name: string }[]): void {
+  for (const { name } of tools) {
+    const def = s.turn?.snapshot.byName.get(name)
+    if (!def || !isMcpTool(def)) continue
+    const session = sessionIdentity(s)
+    const names = sentNames.get(session) ?? new Set<string>()
+    names.delete(name)
+    names.add(name)
+    if (names.size > 1000) names.delete(names.values().next().value!)
+    sentNames.set(session, names)
+  }
+}
+
+export function missingToolMessage(s: SessionImpl, name: string): string {
+  return sentNames.get(sessionIdentity(s))?.has(name)
+    ? `Previously offered MCP tool ${name} is retired or unavailable in this catalog; search for a replacement.`
+    : `unknown tool ${name}`
+}
+
+// A frozen turn may only continue to use the same admitted MCP definition. Its connection
+// can change between model requests or while an authorization prompt is outstanding.
+export function currentCatalogTool(s: SessionImpl, definition: RegisteredTool): RegisteredTool | undefined {
+  if (!isMcpTool(definition)) return definition
+  const live = s.currentTools().resolve(definition.name)
+  return live &&
+    isOwnedMcpTool(live, definition.source.source) &&
+    live.definitionFingerprint === definition.definitionFingerprint
+    ? live
+    : undefined
+}
+
+export function currentCatalogSnapshot(s: SessionImpl, snapshot: RegistrySnapshot): RegistrySnapshot {
+  const retired = new Set(
+    [...snapshot.byName.values()].filter((tool) => !currentCatalogTool(s, tool)).map((tool) => tool.name),
+  )
+  return retired.size ? merge(snapshot, [], retired) : snapshot
+}
+
+export function visibleCatalog(
+  s: SessionImpl,
+  snapshot: RegistrySnapshot,
+  images: boolean,
+): RegistrySnapshot {
+  return toolsForModel(currentCatalogSnapshot(s, snapshot), images)
+}
+
+export function catalogDispatch(s: SessionImpl, def: RegisteredTool | undefined): RegisteredTool | undefined {
+  if (!def || !isMcpTool(def)) return def
+  return {
+    ...def,
+    execute: async (args, ctx) => {
+      const live = currentCatalogTool(s, def)
+      if (live) return live.execute(args, ctx)
+      return {
+        isError: true,
+        content: [
+          { type: 'text', text: `MCP tool ${def.name} was retired or replaced; search the current catalog.` },
+        ],
+      }
+    },
+  }
 }
 
 /** The built-in discovery tool that can admit a catalog which is not in this request yet. */
@@ -89,6 +156,20 @@ export function mcpCatalogAuthorized(s: SessionImpl, serverId: string): boolean 
   })
 }
 
+/** Diagnostic rows can be absent from the live registry. Check their canonical name
+ * against the same role, preset and session restrictions as tool discovery. */
+export function canDescribeMcp(s: SessionImpl, serverId: string, name?: string): boolean {
+  if (!mcpCatalogAuthorized(s, serverId)) return false
+  if (name === undefined) return true
+  const names = effectiveCatalogNames(s)
+  const owner = knownCatalogOwner(s, name)
+  return (
+    !toolFilterRule(s.toolFilter, name) &&
+    (!names || names.includes(name)) &&
+    (owner === undefined || owner === mcpServerExtensionId(serverId))
+  )
+}
+
 /**
  * Subscribe, then recheck. The callback runs when this server is not authorized, including immediately,
  * and stays quiet while it remains eligible. Later registry and filter changes both reach the same check.
@@ -116,11 +197,11 @@ export function searchCatalogAdmission(
   def: RegisteredTool,
 ): {
   admitMcpCatalog?: (serverId: string, signal: AbortSignal) => Promise<void>
-  authorizeMcpCatalog?: (serverId: string) => boolean
+  authorizeMcpCatalog?: (serverId: string, name?: string) => boolean
   watchMcpCatalog?: (serverId: string, onWithdrawn: () => void) => () => void
 } {
   if (
-    name !== 'tool_search' ||
+    (name !== 'tool_search' && name !== 'tool_describe') ||
     def.source.trust !== 'builtin' ||
     def.source.source !== 'agnes/mcp-search' ||
     def.packageIdentity !== '@agnes/base'
@@ -128,7 +209,7 @@ export function searchCatalogAdmission(
     return {}
   return {
     admitMcpCatalog: (serverId, signal) => admitTurnMcpCatalog(s, serverId, signal),
-    authorizeMcpCatalog: (serverId) => mcpCatalogAuthorized(s, serverId),
+    authorizeMcpCatalog: (serverId, name) => canDescribeMcp(s, serverId, name),
     watchMcpCatalog: (serverId, onWithdrawn) => watchMcpCatalogAuthority(s, serverId, onWithdrawn),
   }
 }
@@ -225,12 +306,15 @@ export async function admitTurnMcpCatalog(
   if (!turn || !op || !mcpCatalogAuthorized(s, serverId)) return
   const owner = mcpServerExtensionId(serverId)
   const eligible = () =>
-    [...s.currentTools().snapshot(s.lastSeq).byName.values()].filter(
-      (tool) =>
+    [...s.currentTools().snapshot(s.lastSeq).byName.values()].filter((tool) => {
+      const prior = turn.snapshot.byName.get(tool.name)
+      return (
         isOwnedMcpTool(tool, owner) &&
-        !turn.snapshot.byName.has(tool.name) &&
-        modelVisibleTool(tool, s.computerUseAllowed()),
-    )
+        modelVisibleTool(tool, s.computerUseAllowed()) &&
+        (!prior ||
+          (isOwnedMcpTool(prior, owner) && prior.definitionFingerprint !== tool.definitionFingerprint))
+      )
+    })
   const tools: ToolIdentity[] = eligible().map((tool) => ({
     name: tool.name,
     fingerprint: tool.definitionFingerprint,
@@ -265,11 +349,10 @@ export async function admitTurnMcpCatalog(
     if (error instanceof CatalogAdmissionRefused) return
     throw error
   }
-  if (s.turn === turn && s.op()?.meta.turn === op.meta.turn)
-    turn.snapshot = merge(
-      turn.snapshot,
-      eligible().filter((tool) => fingerprints.get(tool.name) === tool.definitionFingerprint),
-    )
+  if (s.turn === turn && s.op()?.meta.turn === op.meta.turn) {
+    const additions = eligible().filter((tool) => fingerprints.get(tool.name) === tool.definitionFingerprint)
+    turn.snapshot = merge(turn.snapshot, additions, new Set(additions.map((tool) => tool.name)))
+  }
   signal.throwIfAborted()
 }
 

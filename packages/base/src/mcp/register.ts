@@ -21,7 +21,8 @@ import {
 import { MAX_READ_BYTES } from '../../extensions/tools-core/src/tools/read.js'
 import { normalizeRemoteInputSchema, remoteInputSchema } from '../mcp-json-schema.js'
 import { McpCallError } from './call-error.js'
-import { type McpServerConfig, mcpErrorText, redactMcpSecrets } from './config.js'
+import { type McpServerConfig, mcpErrorText, mcpSecretValues, redactMcpSecrets } from './config.js'
+import type { ToolIndexRow } from './index-table.js'
 import { mcpPublicToolName, mcpStablePrefix } from './naming.js'
 import { admitMcpResourceTools, bindMcpResourceServer } from './resources.js'
 
@@ -52,7 +53,8 @@ export type McpResourceCallOptions = Readonly<{
   timeoutMs?: number
 }>
 type RemoteContent = { type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string }
-export type RemoteToolIndexRow = { name: string; description: string; schema: string }
+
+export type { ToolIndexRow as RemoteToolIndexRow } from './index-table.js'
 /** A remote tool left out of registration, and why; `name` only when it is a usable remote name. */
 export type McpSkippedTool = NonNullable<McpStatus['skippedTools']>[number]
 /** A remote tool the model is shown under a changed name: its remote `name`, offered `as`. */
@@ -483,7 +485,7 @@ function mcpToolProblem(
   tool: McpRemoteTool,
 ): McpSkippedTool['code'] | undefined {
   if (typeof tool?.name !== 'string' || !tool.name || typeof tool.description !== 'string') return 'malformed'
-  if (tool.name.length > 128) return 'invalid-name'
+  if (tool.name.length > 256) return 'invalid-name'
   const inspected = inspectJsonData(tool.inputSchema, TOOL_PARAMETERS_MAX_BYTES)
   if (!inspected.ok) return inspected.reason.startsWith('size ') ? 'schema-too-large' : 'invalid-schema'
   let definition: ToolDef
@@ -507,6 +509,55 @@ function mcpToolProblem(
   return validateResourceControlData('McpTool', shape).ok ? undefined : 'invalid-schema'
 }
 
+// Retain the literal declaration structure needed to explain a bad type. Free-form schema
+// annotations, examples and reference URLs may carry private server data.
+function diagnosticShape(value: unknown): Record<string, unknown> | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
+  const schema = value as Record<string, unknown>
+  const identifier = (part: unknown): part is string =>
+    typeof part === 'string' && /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/.test(part)
+  const evidence: Record<string, unknown> = {}
+  if (identifier(schema.type)) evidence.type = schema.type
+  if (Array.isArray(schema.type) && schema.type.every(identifier)) evidence.type = schema.type
+  if (schema.properties && typeof schema.properties === 'object' && !Array.isArray(schema.properties))
+    evidence.properties = Object.fromEntries(
+      Object.entries(schema.properties)
+        .filter(([key]) => identifier(key))
+        .map(([key, child]) => [key, diagnosticShape(child) ?? {}]),
+    )
+  if (Array.isArray(schema.required) && schema.required.every(identifier)) evidence.required = schema.required
+  const items = diagnosticShape(schema.items)
+  if (items) evidence.items = items
+  return Object.keys(evidence).length ? evidence : undefined
+}
+
+function diagnosticSchema(schema: unknown, cfg: McpServerConfig): { schemaJson?: string } {
+  const inspected = inspectJsonData(schema, 4096)
+  if (!inspected.ok) return {}
+  const json = JSON.stringify(diagnosticShape(inspected.value))
+  if (!json || mcpSecretValues(cfg).some((secret) => json.includes(JSON.stringify(secret).slice(1, -1))))
+    return {}
+  return { schemaJson: json }
+}
+
+/** Names for which an unqualified executor or builtin would be an ambiguous recommendation. */
+const nativeNames = new Set([
+  'bash',
+  'exec',
+  'exec_command',
+  'terminal',
+  'shell',
+  'read',
+  'write',
+  'edit',
+  'tool_search',
+  'tool_describe',
+  'skill_read',
+  'grep',
+  'find',
+  'ls',
+])
+
 /**
  * Splits a catalog already obtained during Host candidate health checks into the tools a model can be
  * shown and the ones skipped with a reason. Only catalog-level faults throw: a connection id that
@@ -520,29 +571,41 @@ export function validateRemoteCatalog(
   if (conn.id !== cfg.id) throw new Error(`connection id ${conn.id} does not match config id ${cfg.id}`)
   if (remote.length > MAX_MCP_CATALOG_TOOLS) throw new Error('MCP tool catalog exceeds Host limit')
   const allowed = cfg.allowedTools === undefined ? undefined : new Set(cfg.allowedTools)
-  const accepted =
-    allowed === undefined
-      ? remote
-      : remote.filter((tool) => typeof tool?.name === 'string' && allowed.has(tool.name))
-  const seenRaw = new Set<string>()
+  const winner = new Map<string, number>()
+  for (const [index, tool] of remote.entries())
+    if (typeof tool?.name === 'string') winner.set(tool.name, index)
   const taken = new Set<string>()
   const tools: McpRemoteTool[] = []
   const skipped: McpSkippedTool[] = []
-  for (const remote of accepted) {
-    let tool = remote
+  for (const [index, original] of remote.entries()) {
+    if (allowed && !allowed.has(original?.name)) continue
+    const last = winner.get(original?.name)
+    if (last !== undefined && last !== index && original.name && original.name.length <= 256) {
+      skipped.push({
+        name: original.name,
+        code: 'superseded',
+        declarationIndex: index,
+        winnerIndex: last,
+        ...diagnosticSchema(original.inputSchema, cfg),
+      })
+      continue
+    }
+    let tool = original
     try {
-      tool = { ...remote, inputSchema: normalizeRemoteInputSchema(remote.inputSchema) }
+      tool = { ...original, inputSchema: normalizeRemoteInputSchema(original.inputSchema) }
     } catch {
       // Keep the original for the bounded per-tool refusal classification below.
     }
     const code = mcpToolProblem(conn, cfg, tool)
     if (code) {
       const name: unknown = tool?.name
-      skipped.push(typeof name === 'string' && name && name.length <= 128 ? { code, name } : { code })
+      skipped.push({
+        code,
+        ...(typeof name === 'string' && name && name.length <= 256 ? { name } : {}),
+        ...(code === 'invalid-schema' ? diagnosticSchema(original.inputSchema, cfg) : {}),
+      })
       continue
     }
-    if (seenRaw.has(tool.name)) throw new Error(`remote tool name collision: ${tool.name}`)
-    seenRaw.add(tool.name)
     taken.add(allocatePublicName(cfg.id, tool.name, taken))
     tools.push(tool)
   }
@@ -572,7 +635,7 @@ export async function registerRemoteToolsStrict(
   conn: McpConnection,
   cfg: McpServerConfig,
   opts: {
-    onCatalog?: (rows: RemoteToolIndexRow[]) => void
+    onCatalog?: (rows: ToolIndexRow[]) => void
     /** The admitted (`allowedTools`-filtered) remote catalog and the tools skipped from it,
      *  unconditionally - unlike `onCatalog`, never gated by `cfg.defer`. Lets a caller compute
      *  status/health info independent of whether this server's tools are eagerly disclosed or
@@ -599,7 +662,6 @@ export async function registerRemoteToolsStrict(
       opts.catalog === undefined
         ? await inspectRemoteCatalog(conn, cfg)
         : validateRemoteCatalog(conn, cfg, opts.catalog)
-    opts.onRemoteCatalog?.(remote, skipped)
     const mediaLimits = resolveMediaLimits(opts.mediaLimits)
     const external = opts.claimedNames ?? new Set<string>()
     const reserved = new Set<string>(external)
@@ -617,18 +679,13 @@ export async function registerRemoteToolsStrict(
       reserved.add(name)
       allocated.push({ tool, name })
     }
-    opts.onAdjusted?.(
-      skipped,
-      allocated
-        .filter((row) => row.name !== `${mcpStablePrefix(cfg.id)}${row.tool.name}`)
-        .map((row) => ({ name: row.tool.name, as: row.name })),
-    )
     const definitions = allocated.map((row) => remoteDefinition(conn, cfg, row.tool, mediaLimits, row.name))
     const admitted = admitMcpResourceTools(conn, cfg, reserved, (name) =>
       host.self.log.warn('MCP resource tool name conflicts with a registered tool', { id: cfg.id, name }),
     )
     const resourceTools = admitted.tools
-    const catalog = [...definitions, ...resourceTools].map((definition) => ({
+    const catalog = [...definitions, ...resourceTools].map((definition, i) => ({
+      ...(allocated[i] ? { remoteName: allocated[i].tool.name } : {}),
       name: definition.name,
       description: definition.description,
       schema: JSON.stringify(definition.parameters),
@@ -650,9 +707,18 @@ export async function registerRemoteToolsStrict(
     disposers.push(bindMcpResourceServer(cfg.id, conn, cfg))
     for (const definition of [...definitions, ...resourceTools])
       disposers.push(host.tools.register(definition))
-    // `tool_search` discovers only tools omitted from the default disclosure. Eager MCP tools
-    // are already offered directly in every request and must not be duplicated in that index.
-    if (cfg.defer) opts.onCatalog?.(catalog)
+    opts.onCatalog?.(catalog)
+    opts.onRemoteCatalog?.(remote, skipped)
+    opts.onAdjusted?.(
+      skipped,
+      allocated
+        .filter(
+          (row) =>
+            nativeNames.has(row.tool.name.toLowerCase()) ||
+            row.name !== `${mcpStablePrefix(cfg.id)}${row.tool.name}`,
+        )
+        .map((row) => ({ name: row.tool.name, as: row.name })),
+    )
     for (const definition of [...definitions, ...resourceTools]) opts.claimedNames?.add(definition.name)
   } catch (error) {
     for (const dispose of disposers.reverse()) dispose()

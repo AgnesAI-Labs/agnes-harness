@@ -104,7 +104,7 @@ import { beforeStepGate, builtinBudgetPreflight, contextBudgetError } from './ga
 import { appendHookData } from './hook-data-note.js'
 import { settleInferenceFailure } from './inference-failure.js'
 import { planModelToolCalls } from './inference-tools.js'
-import { turnMcpBaselineEvent } from './mcp-catalog.js'
+import { currentCatalogSnapshot, turnMcpBaselineEvent } from './mcp-catalog.js'
 import { surfaceProducers } from './message-producers.js'
 import { appendContinuation, continuationThinking } from './output-limit.js'
 import { progressCheckNote } from './progress-check.js'
@@ -504,9 +504,10 @@ function inferenceContext(
   computerUseAllowed: boolean,
   model: OpContext['model'],
 ): OpContext {
+  const active = currentCatalogSnapshot(s, snapshot)
   const coreTools = toolNamesForModel(
     (requestedTools ? [...requestedTools] : discloseTools(s)).filter(
-      (name) => !toolArgumentsDisabled(s, name),
+      (name) => !toolArgumentsDisabled(s, name) && (!snapshot.byName.has(name) || active.byName.has(name)),
     ),
     snapshot,
     computerUseAllowed,
@@ -517,7 +518,7 @@ function inferenceContext(
     session: s,
     preset: s.preset,
     state: op,
-    snapshot: toolsForModel(snapshot, computerUseAllowed),
+    snapshot: toolsForModel(active, computerUseAllowed),
     signal: s.ac.signal,
     disclosed: coreTools,
     model: { ...model },

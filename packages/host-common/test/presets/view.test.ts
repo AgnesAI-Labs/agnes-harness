@@ -77,7 +77,7 @@ describe('toPresetView', () => {
       // The document counts the depth a subagent may add; the view counts the total.
       depthLimit: 3,
       generationLimit: 2,
-      maxFanOut: 8,
+      maxFanOut: 16,
       budgetInherit: 'aggregate',
       treeBudgetCredits: null,
       isolation: 'shared',
