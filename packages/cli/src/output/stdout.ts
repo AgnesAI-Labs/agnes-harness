@@ -1,3 +1,4 @@
+import { fstatSync, fsyncSync, WriteStream } from 'node:fs'
 import type { Writable } from 'node:stream'
 import {
   acquireCommandOutputs,
@@ -9,6 +10,7 @@ import {
   STALL_MS,
 } from './fd-output.js'
 import { reportOutputAdmissionFailure } from './output-admission.js'
+import { outputEndpoint } from './stream-endpoint.js'
 import { streamReceipt } from './stream-receipts.js'
 
 export { acquireOutputPipes, OutputStall } from './fd-output.js'
@@ -95,6 +97,13 @@ export async function withCommandOutput<
     const code = await run(lease.io)
     const deadline = outputFlushDeadline(lease.outputs, code !== 0)
     delivered = await flushOutputs(lease.outputs, deadline)
+    if (delivered && (code === 129 || code === 130 || code === 143 || code === 124)) {
+      const file =
+        io.stdout === process.stdout || io.stdout instanceof WriteStream
+          ? outputEndpoint(io.stdout)
+          : undefined
+      if (file && typeof file === 'object' && fstatSync(file.fd).isFile()) fsyncSync(file.fd)
+    }
     if (code || delivered) return code
     lease.io.stderr.write('agh: output did not finish draining. Output is incomplete.\n')
     await flushOutputs(lease.outputs, deadline ?? outputFlushDeadline(lease.outputs, true))

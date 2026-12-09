@@ -26,7 +26,7 @@ import { parseTimeoutMs, parseTurnCaps, requireTurnCaps, timeLimitCap } from '..
 import type { Booted, ParsedArgs } from '../types.js'
 import { resolveAppendSystemPrompt, verifyAppendApplied } from './append-system-prompt.js'
 import { promptWords, readPromptInput } from './prompt-input.js'
-import { cliEventLine, cliResultLine, collectPrintAnswer, findParkedTicket } from './result-line.js'
+import { cliEventLine, collectPrintAnswer, findParkedTicket, printTranscript } from './result-line.js'
 import { applyToolFilter } from './tool-filter.js'
 
 export type Breadcrumb = {
@@ -55,7 +55,7 @@ export type PrintIO = {
    * result line. The function writes an `aborted` line with the exit code, once, and only if the
    * run has not written its own result line.
    */
-  registerForcedResult?: (write: (exitCode: number) => void) => void
+  registerForcedResult?: (write: (exitCode: number) => Promise<void>) => void
 }
 
 /** Output operations needed by a print turn. The caller owns delivery and cleanup. */
@@ -275,13 +275,15 @@ export async function printTurn(booted: Booted, p: ParsedArgs, io: PrintIO, stdo
   const machine = p.mode === 'json' || p.mode === 'stream-json'
   // Switched off before the result line so a late row cannot land after it.
   let streaming = p.mode === 'stream-json'
-  let resultWritten = false
-  const claimResult = () => {
-    if (resultWritten) return false
-    resultWritten = true
-    streaming = false
-    return true
-  }
+  const transcript = printTranscript(streaming, (line) => stdout.write(line))
+  let sessionId = resumedSessionId(p) ?? p.key ?? ''
+  let lastEventSeq = 0
+  if (machine)
+    io.registerForcedResult?.((code) => {
+      streaming = false
+      stdout.interrupt(code)
+      return transcript.finish({ sessionId, reason: 'aborted', exitCode: code, lastSeq: lastEventSeq }, true)
+    })
 
   // Before anything is sent: a schema that cannot be used is a usage error, not a failed run.
   const outputSchema = p.outputSchema === undefined ? undefined : loadOutputSchema(p.outputSchema, io.cwd)
@@ -315,9 +317,10 @@ export async function printTurn(booted: Booted, p: ParsedArgs, io: PrintIO, stdo
   const signalledBeforePrompt = (id = resumedSessionId(p) ?? p.key ?? ''): number | undefined => {
     const signal = io.signal?.()
     if (!signal) return undefined
-    if (machine && claimResult())
-      stdout.write(
-        cliResultLine({ sessionId: id, reason: 'aborted', exitCode: SIGNAL_EXIT_CODES[signal], lastSeq: 0 }),
+    if (machine)
+      void transcript.finish(
+        { sessionId: id, reason: 'aborted', exitCode: SIGNAL_EXIT_CODES[signal], lastSeq: 0 },
+        true,
       )
     if (!machine) io.stderr.write(`agh: ${signal}; prompt not sent (exit ${SIGNAL_EXIT_CODES[signal]})\n`)
     return SIGNAL_EXIT_CODES[signal]
@@ -340,13 +343,7 @@ export async function printTurn(booted: Booted, p: ParsedArgs, io: PrintIO, stdo
     await requireTurnCaps(booted.client, caps)
     Object.assign(caps, await timeLimitCap(booted.client, timeoutMs))
     const session = await openSession(booted, p, io.cwd, io.breadcrumb, append, io.locale)
-    let lastEventSeq = 0
-    if (machine)
-      io.registerForcedResult?.((code) => {
-        if (!claimResult()) return
-        const lastSeq = Math.max(session.lastServerSeq, lastEventSeq)
-        io.stdout.write(cliResultLine({ sessionId: session.id, reason: 'aborted', exitCode: code, lastSeq }))
-      })
+    sessionId = session.id
     io.breadcrumb?.write(session.id, io.cwd)
     stdout.announceSession(session.id, io.stderr)
     // Before the model switch, attach and the one prompt: the agent never sees a tool the user took away.
@@ -373,7 +370,6 @@ export async function printTurn(booted: Booted, p: ParsedArgs, io: PrintIO, stdo
     // is the join that gets a name and a duration onto the same printed line.
     const toolNames = new Map<string, string>()
     const toolEffects = new Map<string, string>()
-    const pendingTools = new Map<string, string>()
     let ended: EventEnvelope | undefined
     const openTickets = new Set<string>()
     const answer = collectPrintAnswer()
@@ -397,10 +393,7 @@ export async function printTurn(booted: Booted, p: ParsedArgs, io: PrintIO, stdo
             if (findParkedTicket([e])) openTickets.add(id)
           }
         }
-        if (e.type === 'tool/call') {
-          const call = e.data as ToolCall
-          pendingTools.set(call.toolUseId, call.name)
-        } else if (e.type === 'tool/result') pendingTools.delete((e.data as { toolUseId: string }).toolUseId)
+        transcript.observe(e)
         // Pull the next cursor only once this frame has drained.
         if (streaming) {
           writing = stdout.write(cliEventLine(e))
@@ -472,11 +465,11 @@ export async function printTurn(booted: Booted, p: ParsedArgs, io: PrintIO, stdo
       if (!reason) {
         void session.cancel().catch(() => {})
         void ledger.return?.().catch(() => {})
-        throw e
+        if (!machine) throw e
       }
       threw = true
       thrownError = (e as { data?: { error?: TurnExit['turnError'] } }).data?.error
-      outcome = { reason, lastSeq: session.lastSeq }
+      outcome = { reason: reason ?? 'error', lastSeq: session.lastSeq }
     } finally {
       clearTimeout(deadline)
     }
@@ -562,26 +555,14 @@ export async function printTurn(booted: Booted, p: ParsedArgs, io: PrintIO, stdo
       }
     }
     if (machine) {
-      // A forced exit that already wrote the aborted line leaves nothing more to write.
-      if (!claimResult()) return exitCode
-      // The result line is last in both machine modes; stream-json has already written the events.
-      stdout.write(
-        cliResultLine({
+      await transcript.finish(
+        {
           sessionId: session.id,
           reason,
           exitCode,
           lastSeq,
           ...(outcome.credits ? { credits: outcome.credits } : {}),
           ...(ticket ? { ticket } : {}),
-          ...(signal && pendingTools.size
-            ? {
-                cancelledTools: Array.from(pendingTools, ([toolUseId, name]) => ({
-                  toolUseId,
-                  name,
-                  outcome: 'aborted' as const,
-                })),
-              }
-            : {}),
           // A turn can end in `error` with no turn/end row behind it; the code is what a wrapper has.
           ...(typeof errorCode === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(errorCode)
             ? {
@@ -590,7 +571,8 @@ export async function printTurn(booted: Booted, p: ParsedArgs, io: PrintIO, stdo
             : {}),
           text,
           ...(structured?.ok ? { structured: structured.value } : {}),
-        }),
+        },
+        !!signal || timedOut || reason === 'error' || reason === 'aborted' || reason === 'interrupted',
       )
     } else if (reason === 'parked') {
       stdout.write(`parked ticket=${ticket ?? '?'} session=${session.id}\n`)

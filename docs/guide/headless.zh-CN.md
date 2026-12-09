@@ -22,7 +22,9 @@ CLI 将临时 profile inputs 交给 Host composition 和常规验证，不保存
 
 可选参数为 `--profile`、`--preset`、`--permission LEVEL`（`read-only`、`workspace-write`、`full-access` 或 `default`，见[权限与预设](security.zh-CN.md#permissions-and-presets)）、`--loop ID@VERSION`、`--model primary=ROUTE/MODEL`、`--cwd`，均放在 `run` 后。输入为 UTF-8 文本，最大 4 MiB；bundle JSON 最大 1 MiB。`--batch` 按文件名顺序处理目录第一层普通文件，每个文件一个会话，不递归、不跟随符号链接。每条记录带输入路径，可按 input 和 runId 分组。符合完全访问条件的权限请求会自动获准并记录。无界面客户端会拒绝送达它的权限请求。
 
-退出码：completed 为 0，错误或事件未完整排空为 1，用法/启动失败为 2，parked 为 3，blocked/budget 为 4，max steps 为 5，SIGINT/SIGTERM/SIGHUP 分别为 130/143/129。batch 在单项失败后继续，返回首个非零状态。信号取消当前 prompt 并停止后续输入，关闭宽限期为五秒。每次 `agh -p` 运行都会保存一个新会话；基准测试或批量循环之后用不到这些会话时，加上 `--ephemeral`，运行就不会留下会话。在 `--mode json` 和 `stream-json` 下，会话打开后的强制退出仍写出一行 `aborted` 结果行；会话打开前若强制退出，则不写结果行。
+退出码：completed 为 0，错误或事件未完整排空为 1，用法/启动失败为 2，parked 为 3，blocked/budget 为 4，max steps 为 5，SIGINT/SIGTERM/SIGHUP 分别为 130/143/129。batch 在单项失败后继续，返回首个非零状态。信号取消当前 prompt 并停止后续输入，关闭宽限期为五秒。每次 `agh -p` 运行都会保存一个新会话；基准测试或批量循环之后用不到这些会话时，加上 `--ephemeral`，运行就不会留下会话。当 print 信号处理器已安装时，`json` 或 `stream-json` 模式的强制退出会写出一行 `agnes-cli-result/v1`，原因为 `aborted`。启动期间会话 ID 可能为空。
+
+在 `stream-json` 模式下，观察中断时，每个已观察到且仍在等待结果的工具调用都会收到一条 `agnes-cli-interruption/v1` 回执。其 `event.type` 为 `tool/result`，`sourceEventSeqs` 指向原调用。这条回执描述 CLI 的观察状态，远端操作可能已经生效。终态结果跟在回执之后，保留最后一个服务端游标。CLI 等待可写的输出排空，在因信号退出时同步已重定向的常规输出文件。
 
 定时任务与 Webhook 会话沿用有效权限级别。完全访问的权限请求自动允许并记录证据，不转交人工审批；其他权限级别继续遵循无人值守的交接或拒绝设置。明确选择的计划／只读模式保持原有行为。
 

@@ -423,6 +423,7 @@ describe('runPrint in text mode', () => {
         await entered
         proc.emit('SIGTERM')
         proc.emit('SIGTERM')
+        await vi.waitFor(() => expect(o.out()).toContain('agnes-cli-result/v1'))
         const forced = o.out()
         expect(JSON.parse(forced)).toMatchObject({
           sessionId: FAKE_SESSION_ID,
@@ -439,6 +440,42 @@ describe('runPrint in text mode', () => {
         await run.catch(() => undefined)
         await b.close()
       }
+    },
+  )
+
+  it.each([130, 143])(
+    'drains the observed call and one synthetic receipt before forced exit %d',
+    async (code) => {
+      const output = io()
+      let finish!: (exitCode: number) => Promise<void>
+      let delivered: Promise<void> | undefined
+      output.stdout.on('data', (bytes: Buffer) => {
+        if (String(bytes).includes('"type":"tool/call"')) delivered = finish(code)
+      })
+      const ep = scriptedEndpoint({ toolCall: { toolUseId: 'pending', name: 'read' } })
+      await runPrint(await booted(ep), parseArgs(['-p', 'q', '--mode=stream-json']), {
+        ...output,
+        registerForcedResult: (fn) => {
+          finish = fn
+        },
+      })
+      await delivered
+      const rows = output
+        .out()
+        .trimEnd()
+        .split('\n')
+        .map((line) => JSON.parse(line))
+      expect(rows.map((row) => row.event?.type ?? row.v)).toEqual([
+        'turn/start',
+        'tool/call',
+        'tool/result',
+        'agnes-cli-result/v1',
+      ])
+      expect(rows[2].event).toMatchObject({
+        sourceEventSeqs: [rows[1].event.seq],
+        data: { toolUseId: 'pending', isError: true, aborted: true },
+      })
+      expect(rows[3]).toMatchObject({ reason: 'aborted', exitCode: code, lastSeq: rows[1].event.seq })
     },
   )
 
@@ -517,10 +554,10 @@ describe('runPrint in text mode', () => {
         expect(lines).toHaveLength(1)
         expect(JSON.parse(lines[0] as string)).toEqual({
           v: 'agnes-cli-result/v1',
-          sessionId: FAKE_SESSION_ID,
+          sessionId: '',
           reason: 'aborted',
           exitCode: 143,
-          lastSeq: expect.any(Number),
+          lastSeq: 0,
         })
       },
     )
@@ -546,6 +583,7 @@ describe('runPrint in text mode', () => {
     it.each([
       ['completed', 0, { reply: 'done' }],
       ['parked', 3, { parkedTicket: 'tk-9' }],
+      ['aborted', 130, { toolCall: { toolUseId: 'unfinished', name: 'read' } }],
     ])(
       'stream-json writes each event as its own line before the %s result line',
       async (reason, code, extra) => {
@@ -560,7 +598,23 @@ describe('runPrint in text mode', () => {
           .map((line) => JSON.parse(line))
         const result = lines.at(-1)
         expect(result).toMatchObject({ v: 'agnes-cli-result/v1', reason, exitCode: code })
-        const events = lines.slice(0, -1)
+        const receipts = lines.slice(0, -1).filter((line) => line.schema === 'agnes-cli-interruption/v1')
+        const events = lines.slice(0, -1).filter((line) => line.schema === 'agnes-cli-event/v1')
+        if (reason === 'aborted') {
+          const call = events.find((line) => line.event.type === 'tool/call').event
+          expect(receipts).toMatchObject([
+            {
+              event: {
+                type: 'tool/result',
+                sourceEventSeqs: [call.seq],
+                data: { toolUseId: call.data.toolUseId, isError: true, aborted: true },
+              },
+            },
+          ])
+          expect(result.cancelledTools).toEqual([
+            { toolUseId: call.data.toolUseId, name: 'read', outcome: 'aborted' },
+          ])
+        } else expect(receipts).toHaveLength(0)
         expect(events.filter((line) => line.event.type === 'turn/start')).toHaveLength(1)
         expect(events.filter((line) => line.event.type === 'turn/end')).toHaveLength(1)
         expect(new Set(events.map((line) => line.event.seq)).size).toBe(events.length)
