@@ -531,8 +531,8 @@
   }
   .settings-shell .settings-nav-item[aria-current="page"],
   .settings-shell .settings-nav-item[aria-current="page"]:hover:not(:disabled) {
-    color: var(--agnes-text-primary);
-    background: var(--agnes-bg-selected);
+    color: var(--agnes-action-soft-text);
+    background: var(--agnes-action-soft-bg);
     box-shadow: none;
     font-weight: var(--font-weight-medium);
   }

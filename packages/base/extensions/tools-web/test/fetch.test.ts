@@ -184,8 +184,15 @@ describe('web_fetch tool', () => {
     expect(output.isError).toBe(true)
     expect(JSON.stringify(output.content)).toContain('WEB_FETCH_UNAVAILABLE')
   })
-  it('preserves capability denial and caller cancellation', async () => {
+  it('preserves network policy, capability denial and caller cancellation', async () => {
     const ctx = fakeToolContext()
+    ctx.net.fetchPublic = async () => {
+      throw Object.assign(new Error('Destination refused'), { code: 'WEB_BLOCKED_URL' })
+    }
+    expect(await webFetchTool.execute({ url: 'https://example.com' }, ctx)).toMatchObject({
+      isError: true,
+      structured: { code: 'WEB_BLOCKED_URL' },
+    })
     ctx.net.fetchPublic = async () => {
       throw Object.assign(new Error('denied'), { code: 'E_CAPABILITY_UNDECLARED' })
     }

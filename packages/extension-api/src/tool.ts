@@ -142,7 +142,11 @@ export const TOOL_NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/
 
 // The author-facing content shape is deliberately not the ledger's tool-result shape; the
 // kernel converts between them when it records the call.
-export interface ToolResult {
+/** The four command-provider fields form a single optional receipt. */
+export type CommandReceipt =
+  | { exitCode: number | null; signal: string | null; timedOut: boolean; providerExecuted: true }
+  | { exitCode?: never; signal?: never; timedOut?: never; providerExecuted?: never }
+export type ToolResult = CommandReceipt & {
   content: Array<
     | { type: 'text'; text: string }
     | { type: 'image'; ref: ArtifactRef; mime: string }
@@ -421,6 +425,8 @@ export interface ToolContext {
     openProcess?: (
       request: Readonly<{
         argv: readonly string[]
+        /** Complete POSIX one-shot program. A Host supporting sealed input returns stdinSealed. */
+        oneShotScript?: string
         /** Cancellation while opening; returning a handle detaches its lifetime from this call. */
         signal?: AbortSignal
         /** Execution directory snapshot at the start of this call (or the explicitly requested operation).

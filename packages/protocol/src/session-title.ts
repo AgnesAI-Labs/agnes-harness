@@ -7,6 +7,7 @@ export { type ApplicationWorkRequest, applicationWorkText } from './application-
 export const SESSION_TITLE_EVENT = 'x/host/session-title'
 
 const identity = {
+  purpose: Type.Optional(Type.Literal('controller_internal')),
   turn: Type.Integer({ minimum: 1 }),
   startSeq: Type.Integer({ minimum: 1 }),
   route: Type.String({ minLength: 1, maxLength: 128 }),

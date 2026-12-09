@@ -1,4 +1,4 @@
-import type { DecisionSnapshot, EventEnvelope, TurnEndReason } from '@agnes/protocol'
+import type { DecisionSnapshot, EventEnvelope, ToolCall, TurnEndReason } from '@agnes/protocol'
 
 export const RESULT_V = 'agnes-cli-result/v1' as const
 
@@ -20,6 +20,74 @@ export type CliResult = {
 /** One line, machine-first: the last thing `--mode json` writes, and the only thing it promises. */
 export function cliResultLine(o: CliResult): string {
   return `${JSON.stringify({ v: RESULT_V, ...o })}\n`
+}
+
+export type TerminalFrame = { exitCode: number; written: Promise<void> }
+
+/**
+ * Only the server assigns ledger cursors. A CLI interruption receipt references its observed
+ * call without inventing a server seq or claiming a remote effect was rolled back.
+ */
+export function printTranscript(streamEvents: boolean, write: (text: string) => Promise<void>) {
+  const pending = new Map<string, { toolUseId: string; name: string; seq: number; lane: string }>()
+  let terminal: TerminalFrame | undefined
+  return {
+    observe(event: EventEnvelope) {
+      if (terminal) return
+      if (event.type !== 'tool/call' && event.type !== 'tool/result') return
+      const { toolUseId, name } = event.data as ToolCall
+      if (event.type === 'tool/call')
+        pending.set(toolUseId, { toolUseId, name, seq: event.seq, lane: event.lane ?? 'main' })
+      if (event.type === 'tool/result') pending.delete(toolUseId)
+    },
+    finish(result: CliResult, interrupted: boolean) {
+      if (terminal) return terminal
+      const cancelled = interrupted ? [...pending.values()] : []
+      const receipts = streamEvents
+        ? cancelled.map(
+            ({ toolUseId, seq, lane }) =>
+              JSON.stringify({
+                schema: 'agnes-cli-interruption/v1',
+                sessionId: result.sessionId,
+                event: {
+                  type: 'tool/result',
+                  lane,
+                  sourceEventSeqs: [seq],
+                  data: {
+                    toolUseId,
+                    isError: true,
+                    aborted: true,
+                    code: 'CLI_INTERRUPTED',
+                    content: [
+                      {
+                        type: 'text',
+                        text: 'Observation interrupted before the tool returned a result. Its outcome is unknown.',
+                      },
+                    ],
+                  },
+                },
+              }) + '\n',
+          )
+        : []
+      const written = write(
+        receipts.join('') +
+          cliResultLine({
+            ...result,
+            ...(cancelled.length
+              ? {
+                  cancelledTools: cancelled.map(({ toolUseId, name }) => ({
+                    toolUseId,
+                    name,
+                    outcome: 'aborted' as const,
+                  })),
+                }
+              : {}),
+          }),
+      )
+      terminal = { exitCode: result.exitCode, written }
+      return terminal
+    },
+  }
 }
 
 /** Keep only the current answer and the candidate needed if completion review is interrupted. */

@@ -654,6 +654,12 @@
       "type": "object",
       "additionalProperties": false,
       "required": ["toolUseId", "content", "isError", "enforcement", "authz"],
+      "dependentRequired": {
+        "exitCode": ["signal", "timedOut", "providerExecuted"],
+        "signal": ["exitCode", "timedOut", "providerExecuted"],
+        "timedOut": ["exitCode", "signal", "providerExecuted"],
+        "providerExecuted": ["exitCode", "signal", "timedOut"]
+      },
       "properties": {
         "dispatchPhase": { "enum": ["not_sent", "may_have_sent", "responded"] },
         "toolUseId": { "type": "string", "maxLength": 128 },
@@ -661,6 +667,10 @@
         "structured": { "$ref": "#/$defs/JsonValue" },
         "artifactRefs": { "type": "array", "maxItems": 64, "items": { "$ref": "#/$defs/ArtifactRef" } },
         "artifactRefsTruncated": { "const": true },
+        "exitCode": { "type": ["integer", "null"], "minimum": 0, "maximum": 9007199254740991 },
+        "signal": { "type": ["string", "null"], "pattern": "^SIG[A-Z0-9]+$", "maxLength": 32 },
+        "timedOut": { "type": "boolean" },
+        "providerExecuted": { "const": true },
         "isError": { "type": "boolean" },
         "code": { "type": "string", "maxLength": 64 },
         "enforcement": {

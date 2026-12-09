@@ -93,6 +93,7 @@ export type ParsedArgs = {
   park: boolean
   ephemeral: boolean
   /** Keep the historical embedded Host/daemon form for an intentional one-shot run. */
+  keepBackgroundJobs?: boolean
   standalone?: boolean
   json: boolean
   repair: boolean

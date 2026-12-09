@@ -23,8 +23,14 @@ type CompatibleEntry = Readonly<{
   capabilities?: Readonly<{ declaredModels?: boolean }>
 }>
 /** What the injected known-model table says about an id; the table itself lives in the AI package. */
-type KnownLimits = Readonly<{ contextWindow: number; maxTokens: number; thinkingReplay: 'native' }>
-type KnownModels = (id: string) => KnownLimits | undefined
+export type KnownModels = (id: string) =>
+  | Readonly<{
+      contextWindow: number
+      maxTokens: number
+      thinkingReplay: 'native'
+      input?: readonly ModelRecord['input'][number][]
+    }>
+  | undefined
 type Listing =
   | Readonly<{
       excludedModelIds?: readonly string[]
@@ -71,6 +77,14 @@ const declared = (id: string, knownModel: KnownModels): ConfigModel => {
   }
 }
 
+/** Older declared accounts materialized both fallback limits even when neither was set. */
+export function upgradeLegacyLimits(model: ConfigModel, knownModel: KnownModels): ConfigModel {
+  if (model.limitsUserOverride || model.contextWindow !== CONTEXT_WINDOW || model.maxTokens !== MAX_TOKENS)
+    return model
+  const known = knownModel(model.id)
+  return known ? { ...model, contextWindow: known.contextWindow, maxTokens: known.maxTokens } : model
+}
+
 /** The registry's stand-in address is not an address: an account has to give one. */
 function requireAddress(entry: CompatibleEntry, baseUrl: string): void {
   if (baseUrl.replace(/\/$/, '') === entry.baseUrl.replace(/\/$/, ''))
@@ -114,7 +128,14 @@ function compatibleModels(
       throw new ConfigurationError('CONFIG_INVALID_INPUT')
     if (!chatModelAllowed(model.id)) throw new ConfigurationError('CONFIG_CHAT_MODEL_REQUIRED')
     const legacy = model.input && Object.keys(model).every((k) => ['id', 'name', 'input'].includes(k))
-    return { ...declared(model.id, knownModel), ...model, ...(legacy ? { inputUserOverride: true } : {}) }
+    const declaredModel = { ...declared(model.id, knownModel), ...model }
+    if (
+      model.maxTokens !== undefined &&
+      declaredModel.contextWindow === CONTEXT_WINDOW &&
+      declaredModel.maxTokens === MAX_TOKENS
+    )
+      declaredModel.limitsUserOverride = true
+    return { ...declaredModel, ...(legacy ? { inputUserOverride: true } : {}) }
   })
   if (new Set(models.map((model) => model.id)).size !== models.length)
     throw new ConfigurationError('CONFIG_INVALID_INPUT')
@@ -166,13 +187,22 @@ async function testCompatibleAccount(
           : undefined
       const input = savedModel?.inputUserOverride
         ? savedModel.input
-        : (inputs.get(id) ?? catalog.get(id)?.input)
+        : (inputs.get(id) ?? catalog.get(id)?.input ?? deps.knownModel(id)?.input)
       const { input: _oldInput, ...base } = savedModel ?? declared(id, deps.knownModel)
+      const ceiling = base.limitsUserOverride ? base : undefined
       return revalidateDefaults(
         {
           ...structuredClone(base),
-          ...(contextWindow === undefined ? {} : { contextWindow }),
-          ...(maxTokens === undefined ? {} : { maxTokens }),
+          ...(contextWindow === undefined
+            ? {}
+            : {
+                contextWindow: Math.min(contextWindow, ceiling?.contextWindow ?? Infinity),
+              }),
+          ...(maxTokens === undefined
+            ? {}
+            : {
+                maxTokens: Math.min(maxTokens, ceiling?.maxTokens ?? Infinity),
+              }),
           ...(input === undefined ? {} : { input: [...input] }),
         },
         base.defaultSettings,
@@ -204,7 +234,7 @@ export async function reconcileDeclaredInputs(
 
 /**
  * A declared model as a chat record: declared input or text fallback, native tool calls. A model the known-model table
- * describes (DeepSeek V4) replays its reasoning signature and takes the table's limits unless the
+ * describes replays its reasoning signature and takes the table's limits unless the
  * person gave their own; any other model has the default capacity and drops reasoning. Reasoning
  * stays false for every record: a declared model has no thinking-level map, so with
  * `reasoning: true` pi-ai would send thinking as disabled on DeepSeek's API and switch the system
@@ -224,7 +254,7 @@ function compatibleModelRecord(
     route: account.route,
     baseUrl: account.baseUrl,
     reasoning: false,
-    input: ['text'],
+    input: [...(known?.input ?? ['text'])],
     ...(model.cost ? {} : { pricingUnknown: true as const }),
     cost: model.cost ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     contextWindow: model.contextWindow ?? known?.contextWindow ?? CONTEXT_WINDOW,
