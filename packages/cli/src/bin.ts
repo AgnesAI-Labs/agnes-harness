@@ -22,6 +22,7 @@ import { commandHelp } from './command-help.js'
 import type { BranchContext, DaemonCommandArgs } from './commands/bin-branches.js'
 import type { ExportIntoRequest } from './commands/export-into.js'
 import { BootError, ExitCode, SIGNAL_EXIT_CODES, type SignalName, UsageError } from './errors.js'
+import type { ForcePrintResult } from './modes/print.js'
 import type { DiagnosticWriteMethods } from './output/fd-output.js'
 import { reportOutputAdmissionFailure } from './output/output-admission.js'
 import {
@@ -94,9 +95,9 @@ const FLUSH_MS = 100
  * ends first and flushes on the way out; if something is, the timer fires and takes it down anyway,
  * which is the case this rung exists for.
  */
-function hardExit(code: number): void {
+function hardExit(code: number, deadline = Infinity): void {
   process.exitCode = code
-  setTimeout(() => process.exit(code), FLUSH_MS).unref()
+  setTimeout(() => process.exit(code), Math.min(FLUSH_MS, Math.max(0, deadline - performance.now()))).unref()
 }
 
 /**
@@ -207,6 +208,7 @@ async function execute(argv: string[], io: MainIO, boot: Partial<LocalBootDeps>)
     }
   }
   const { makeEphemeralHome, resolveHome } = await import('./boot/inputs.js')
+  let releasePrintSignals: (() => void) | undefined
   let ladderInstalled = false
   const eph = p.ephemeral ? ephemeralHome(io, () => ladderInstalled, makeEphemeralHome) : undefined
   const home = eph?.home ?? daemonArgs?.args.home ?? resolveHome(io.env)
@@ -580,7 +582,7 @@ async function execute(argv: string[], io: MainIO, boot: Partial<LocalBootDeps>)
       }
       let cancel: () => Promise<void> = async () => undefined
       // A forced exit's own `aborted` result line, set by a machine-mode one-shot run.
-      let forcedResult: ((code: number) => Promise<void>) | undefined
+      let forcedResult: ForcePrintResult | undefined
       let interruptIgnored: () => boolean = () => false
       // Remembered rather than acted on here: the turn the signal cancels ends as `aborted`, and which
       // code that becomes -- 130, 143 or 129 -- is only knowable from the signal that caused it. The
@@ -616,11 +618,14 @@ async function execute(argv: string[], io: MainIO, boot: Partial<LocalBootDeps>)
           graceMs: GRACE_MS,
           exit: (code) => {
             // A forced exit must also settle the embedding contract and release its temporary home.
+            const frame = forcedResult?.(code)
             const exit = () => {
-              leave(code)
-              ;(io.exit ?? hardExit)(code)
+              const chosen = frame?.exitCode ?? code
+              leave(chosen)
+              if (io.exit) io.exit(chosen)
+              else hardExit(chosen, frame?.deadline)
             }
-            if (forcedResult) void forcedResult(code).then(exit, exit)
+            if (frame) void frame.written.then(exit, exit)
             else exit()
           },
           log,
@@ -713,8 +718,12 @@ async function execute(argv: string[], io: MainIO, boot: Partial<LocalBootDeps>)
         settled = run
         return await Promise.race([run, exited])
       } finally {
-        off()
-        ladderInstalled = false
+        // A sealed machine result still owns the exit code while the backend closes.
+        if (forcedResult) releasePrintSignals = off
+        else {
+          off()
+          ladderInstalled = false
+        }
       }
     } finally {
       opening?.abandon()
@@ -745,6 +754,7 @@ async function execute(argv: string[], io: MainIO, boot: Partial<LocalBootDeps>)
       p.json || p.mode === 'json' || p.mode === 'stream-json',
     )
   } finally {
+    releasePrintSignals?.()
     stopDiagnostics?.()
     eph?.release()
   }

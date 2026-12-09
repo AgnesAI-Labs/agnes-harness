@@ -26,7 +26,13 @@ import { parseTimeoutMs, parseTurnCaps, requireTurnCaps, timeLimitCap } from '..
 import type { Booted, ParsedArgs } from '../types.js'
 import { resolveAppendSystemPrompt, verifyAppendApplied } from './append-system-prompt.js'
 import { promptWords, readPromptInput } from './prompt-input.js'
-import { cliEventLine, collectPrintAnswer, findParkedTicket, printTranscript } from './result-line.js'
+import {
+  cliEventLine,
+  collectPrintAnswer,
+  findParkedTicket,
+  printTranscript,
+  type TerminalFrame,
+} from './result-line.js'
 import { applyToolFilter } from './tool-filter.js'
 
 export type Breadcrumb = {
@@ -35,6 +41,8 @@ export type Breadcrumb = {
   /** Remember `sessionKey` for this pane. Failures are ignored: a breadcrumb is a convenience. */
   write(sessionKey: string, cwd: string): void
 }
+
+export type ForcePrintResult = (exitCode: number) => TerminalFrame & { deadline: number }
 
 export type PrintIO = {
   stdout: NodeJS.WritableStream & { isTTY?: boolean }
@@ -55,7 +63,7 @@ export type PrintIO = {
    * result line. The function writes an `aborted` line with the exit code, once, and only if the
    * run has not written its own result line.
    */
-  registerForcedResult?: (write: (exitCode: number) => Promise<void>) => void
+  registerForcedResult?: (write: ForcePrintResult) => void
 }
 
 /** Output operations needed by a print turn. The caller owns delivery and cleanup. */
@@ -63,6 +71,7 @@ type PrintOutput = {
   readonly failed: Promise<Error>
   write(text: string): Promise<void>
   interrupt(exitCode?: number): void
+  forceDrain(exitCode: number): number
   announceSession(id: string, stderr: PrintIO['stderr']): void
 }
 
@@ -281,8 +290,11 @@ export async function printTurn(booted: Booted, p: ParsedArgs, io: PrintIO, stdo
   if (machine)
     io.registerForcedResult?.((code) => {
       streaming = false
-      stdout.interrupt(code)
-      return transcript.finish({ sessionId, reason: 'aborted', exitCode: code, lastSeq: lastEventSeq }, true)
+      const result = transcript.finish(
+        { sessionId, reason: 'aborted', exitCode: code, lastSeq: lastEventSeq },
+        true,
+      )
+      return { ...result, deadline: stdout.forceDrain(result.exitCode) }
     })
 
   // Before anything is sent: a schema that cannot be used is a usage error, not a failed run.
@@ -318,11 +330,11 @@ export async function printTurn(booted: Booted, p: ParsedArgs, io: PrintIO, stdo
     const signal = io.signal?.()
     if (!signal) return undefined
     if (machine)
-      void transcript.finish(
-        { sessionId: id, reason: 'aborted', exitCode: SIGNAL_EXIT_CODES[signal], lastSeq: 0 },
+      return transcript.finish(
+        { sessionId: id, reason: 'aborted', exitCode: SIGNAL_EXIT_CODES[signal], lastSeq: lastEventSeq },
         true,
-      )
-    if (!machine) io.stderr.write(`agh: ${signal}; prompt not sent (exit ${SIGNAL_EXIT_CODES[signal]})\n`)
+      ).exitCode
+    io.stderr.write(`agh: ${signal}; prompt not sent (exit ${SIGNAL_EXIT_CODES[signal]})\n`)
     return SIGNAL_EXIT_CODES[signal]
   }
   const early = signalledBeforePrompt()
@@ -359,7 +371,7 @@ export async function printTurn(booted: Booted, p: ParsedArgs, io: PrintIO, stdo
     // Everything at or below this is history: a fresh session has its session/start row, and a
     // resumed one replays its whole transcript through the same attach. Without the watermark the
     // collector would stop on a turn/end from a turn that ended yesterday.
-    const startSeq = session.lastServerSeq
+    lastEventSeq = session.lastServerSeq
     // runPrint does not await again before session.prompt: a signal from here on goes to the cancel
     // registered above rather than to this check.
     const opening = signalledBeforePrompt(session.id)
@@ -378,7 +390,7 @@ export async function printTurn(booted: Booted, p: ParsedArgs, io: PrintIO, stdo
     const ledger = session.events()[Symbol.asyncIterator]()
     const collector = (async () => {
       for await (const e of { [Symbol.asyncIterator]: () => ledger }) {
-        if (e.seq <= startSeq || e.seq <= lastEventSeq) continue
+        if (e.seq <= lastEventSeq) continue
         lastEventSeq = e.seq
         if (!sawToken && (e.type === 'assistant/output' || e.type === 'assistant/message')) {
           sawToken = true
@@ -506,7 +518,7 @@ export async function printTurn(booted: Booted, p: ParsedArgs, io: PrintIO, stdo
     const reason = typeof rowReason === 'string' ? (rowReason as TurnEndReason) : outcome.reason
     // Same reading for the position: sdk reports the session's own `seq`, which is behind whenever
     // the row had not landed by the time the reply did.
-    const lastSeq = ended ? Math.max(ended.seq, outcome.lastSeq) : outcome.lastSeq
+    const lastSeq = Math.max(lastEventSeq, outcome.lastSeq)
     // A signal decides the code, whatever the turn reported. Not only when the turn came back
     // `aborted`: a cancel is a request, so the turn can finish first and report `completed`, and a
     // caller that sent SIGTERM being told 0 is the one answer that hides what happened. The ladder
@@ -567,11 +579,12 @@ export async function printTurn(booted: Booted, p: ParsedArgs, io: PrintIO, stdo
       }
     }
     if (machine) {
-      await transcript.finish(
+      const terminalSignal = io.signal?.()
+      const result = transcript.finish(
         {
           sessionId: session.id,
-          reason,
-          exitCode,
+          reason: terminalSignal ? 'aborted' : reason,
+          exitCode: terminalSignal ? SIGNAL_EXIT_CODES[terminalSignal] : exitCode,
           lastSeq,
           ...(outcome.credits ? { credits: outcome.credits } : {}),
           ...(ticket ? { ticket } : {}),
@@ -584,8 +597,14 @@ export async function printTurn(booted: Booted, p: ParsedArgs, io: PrintIO, stdo
           text,
           ...(structured?.ok ? { structured: structured.value } : {}),
         },
-        !!signal || timedOut || reason === 'error' || reason === 'aborted' || reason === 'interrupted',
+        !!terminalSignal ||
+          timedOut ||
+          reason === 'error' ||
+          reason === 'aborted' ||
+          reason === 'interrupted',
       )
+      await result.written
+      exitCode = result.exitCode
     } else if (reason === 'parked') {
       stdout.write(`parked ticket=${ticket ?? '?'} session=${session.id}\n`)
     } else if (structured?.ok) {

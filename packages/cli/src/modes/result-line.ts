@@ -22,13 +22,15 @@ export function cliResultLine(o: CliResult): string {
   return `${JSON.stringify({ v: RESULT_V, ...o })}\n`
 }
 
+export type TerminalFrame = { exitCode: number; written: Promise<void> }
+
 /**
  * Only the server assigns ledger cursors. A CLI interruption receipt references its observed
  * call without inventing a server seq or claiming a remote effect was rolled back.
  */
 export function printTranscript(streamEvents: boolean, write: (text: string) => Promise<void>) {
   const pending = new Map<string, { toolUseId: string; name: string; seq: number; lane: string }>()
-  let terminal: Promise<void> | undefined
+  let terminal: TerminalFrame | undefined
   return {
     observe(event: EventEnvelope) {
       if (terminal) return
@@ -67,7 +69,7 @@ export function printTranscript(streamEvents: boolean, write: (text: string) => 
               }) + '\n',
           )
         : []
-      terminal = write(
+      const written = write(
         receipts.join('') +
           cliResultLine({
             ...result,
@@ -82,6 +84,7 @@ export function printTranscript(streamEvents: boolean, write: (text: string) => 
               : {}),
           }),
       )
+      terminal = { exitCode: result.exitCode, written }
       return terminal
     },
   }

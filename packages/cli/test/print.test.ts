@@ -302,26 +302,31 @@ describe('runPrint in text mode', () => {
       expect(() => parseArgs(['-p', flag, '--keep-background-jobs'])).toThrow('daemon-backed')
   })
 
-  it.each(['success', 'failure', 'timeout'])('writes one consistent result after detach %s', async (mode) => {
-    const ep = scriptedEndpoint()
-    const o = io()
-    let atDetach: string | undefined
-    ep.on('_agnes/v1/session.detach', async () => {
-      atDetach = o.out()
-      if (mode === 'failure') throw new Error('refused')
-      if (mode === 'timeout') return new Promise(() => {})
-      return {}
-    })
-    const code = await runPrint(
-      await booted(ep),
-      parseArgs(['-p', 'q', '--mode', 'json', '--keep-background-jobs']),
-      o,
-    )
-    expect(atDetach).toBe('')
-    expect(JSON.parse(o.out())).toMatchObject({ reason: 'completed', exitCode: code })
-    expect(code).toBe(0)
-    expect(o.err().includes('detach was not confirmed')).toBe(mode !== 'success')
-  })
+  it.each(['success', 'failure', 'timeout', 'signal'])(
+    'writes one consistent result after detach %s',
+    async (mode) => {
+      const ep = scriptedEndpoint()
+      const o = io()
+      let atDetach: string | undefined
+      let signal: SignalName | undefined
+      ep.on('_agnes/v1/session.detach', async () => {
+        atDetach = o.out()
+        if (mode === 'signal') signal = 'SIGTERM'
+        if (mode === 'failure') throw new Error('refused')
+        if (mode === 'timeout') return new Promise(() => {})
+        return {}
+      })
+      const code = await runPrint(
+        await booted(ep),
+        parseArgs(['-p', 'q', '--mode', 'json', '--keep-background-jobs']),
+        { ...o, signal: () => signal },
+      )
+      expect(atDetach).toBe('')
+      expect(JSON.parse(o.out())).toMatchObject({ reason: signal ? 'aborted' : 'completed', exitCode: code })
+      expect(code).toBe(signal ? 143 : 0)
+      expect(o.err().includes('detach was not confirmed')).toBe(mode === 'failure' || mode === 'timeout')
+    },
+  )
 
   it('keeps escapes in the reply away from a terminal, and passes them through a pipe', async () => {
     const reply = 'ok\x1b]52;c;cm0gLXJm\x07\x1b[2Jdone'
@@ -387,6 +392,32 @@ describe('runPrint in text mode', () => {
     const methods = ep.calls.map((c) => c.method)
     expect(methods.indexOf('_agnes/v1/session.attach')).toBeGreaterThan(methods.indexOf('session/new'))
     expect(methods.indexOf('_agnes/v1/session.attach')).toBeLessThan(methods.indexOf('session/prompt'))
+  })
+
+  it('reports the confirmed resume cursor when interrupted during attach before prompting', async () => {
+    let signal: SignalName | undefined
+    const ep = scriptedEndpoint({ history: 'previous answer' }).on('_agnes/v1/session.attach', () => {
+      signal = 'SIGTERM'
+      return { generation: 1, lastSeq: 3, resolvedProfileHash: 'h' }
+    })
+    const streams = io()
+    const b = await booted(ep)
+    try {
+      const code = await runPrint(b, parseArgs(['--resume', FAKE_SESSION_ID, '-p', 'q', '--mode=json']), {
+        ...streams,
+        signal: () => signal,
+      })
+      expect(code).toBe(143)
+      expect(JSON.parse(streams.out())).toMatchObject({
+        sessionId: FAKE_SESSION_ID,
+        reason: 'aborted',
+        exitCode: code,
+        lastSeq: 3,
+      })
+      expect(ep.calls.some((call) => call.method === 'session/prompt')).toBe(false)
+    } finally {
+      await b.close()
+    }
   })
 
   it.each(['attach', 'setModel'])(
@@ -468,10 +499,10 @@ describe('runPrint in text mode', () => {
     'drains the observed call and one synthetic receipt before forced exit %d',
     async (code) => {
       const output = io()
-      let finish!: (exitCode: number) => Promise<void>
+      let finish!: (exitCode: number) => { written: Promise<void> }
       let delivered: Promise<void> | undefined
       output.stdout.on('data', (bytes: Buffer) => {
-        if (String(bytes).includes('"type":"tool/call"')) delivered = finish(code)
+        if (String(bytes).includes('"type":"tool/call"')) delivered = finish(code).written
       })
       const ep = scriptedEndpoint({ toolCall: { toolUseId: 'pending', name: 'read' } })
       await runPrint(await booted(ep), parseArgs(['-p', 'q', '--mode=stream-json']), {
@@ -569,7 +600,7 @@ describe('runPrint in text mode', () => {
             },
           },
         )
-        expect(code).toBe(0)
+        expect(code).toBe(143)
         expect(forced).toHaveLength(1)
         const lines = o.out().trimEnd().split('\n')
         expect(lines).toHaveLength(1)
