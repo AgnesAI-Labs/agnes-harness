@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync } from 'node:fs'
 import { readFile, writeFile } from 'node:fs/promises'
 import { join, sep } from 'node:path'
-import type { Page } from '@playwright/test'
+import type { Locator, Page } from '@playwright/test'
 import { assertRunbookBackendRefusal } from './agent-outcome.js'
 import { installAgentSource } from './developer-example.js'
 import { expect, test } from './fixtures.js'
@@ -49,7 +49,8 @@ function agents(
   return found.sort((a, b) => a.ref.localeCompare(b.ref))
 }
 
-async function answerControls(page: Page) {
+/** `confirmed` holds the surface revisions this run has already confirmed. */
+async function answerControls(page: Page, confirmed: Set<string>) {
   const allow = page.getByTestId('approval-action').filter({ hasText: /^Allow once$/ })
   if (await allow.first().isVisible()) {
     await allow.first().click()
@@ -79,16 +80,43 @@ async function answerControls(page: Page) {
     .last()
   const expand = inline.getByTestId('ui-expand').last()
   if (await expand.isVisible()) await expand.click()
+  // A person confirms a reviewed revision once. Once that action succeeds the panel shows the same
+  // revision with its action enabled until the workflow's ui_update arrives, which on a slow runner
+  // spans several passes. Confirming it again either keeps the surface busy, so the workflow's own
+  // update fails, or is refused as stale, and the refusal starts another turn.
+  const panel = page.getByTestId('intelligent-ui-panel')
+  const review = panel
+    .locator('[data-testid^="ui-surface-"]')
+    .filter({ has: page.getByTestId('ui-action-approve') })
+    .first()
+  if (!(await review.isVisible())) return
+  const reviewed = await review
+    .evaluate(
+      (node) => ({ id: node.getAttribute('data-testid'), revision: node.getAttribute('data-revision') }),
+      undefined,
+      { timeout: 2_000 },
+    )
+    .catch(() => undefined)
+  if (!reviewed?.id || !reviewed.revision) return
+  const key = `${reviewed.id}@${reviewed.revision}`
+  if (confirmed.has(key)) return
+  const surface = panel.locator(`[data-testid="${reviewed.id}"][data-revision="${reviewed.revision}"]`)
   // The caller polls: a control that the previous click has already disabled or replaced is
   // answered, so hand back to the loop instead of waiting on it.
-  const settledClick = (control: import('@playwright/test').Locator) =>
-    control.click({ timeout: 2_000 }).catch(async (error: unknown) => {
-      if ((await control.isVisible()) && (await control.isEnabled())) throw error
-    })
-  const action = page.getByTestId('intelligent-ui-panel').getByTestId('ui-action-approve').first()
-  if ((await action.isVisible()) && (await action.isEnabled())) await settledClick(action)
-  const confirm = page.getByTestId('ui-confirm').first()
-  if ((await confirm.isVisible()) && (await confirm.isEnabled())) await settledClick(confirm)
+  const ready = async (control: Locator) =>
+    (await control.isVisible()) && (await control.isEnabled({ timeout: 2_000 }).catch(() => false))
+  const settledClick = (control: Locator) =>
+    control.click({ timeout: 2_000 }).then(
+      () => true,
+      async (error: unknown) => {
+        if (await ready(control)) throw error
+        return false
+      },
+    )
+  const action = surface.getByTestId('ui-action-approve').first()
+  if (await ready(action)) await settledClick(action)
+  const confirm = surface.getByTestId('ui-confirm').first()
+  if ((await ready(confirm)) && (await settledClick(confirm))) confirmed.add(key)
 }
 
 /** Adopts an application from its gallery card; adoption reloads the shell with its identity. */
@@ -288,8 +316,9 @@ test.describe('shipped agent acceptance', () => {
         }, 6 * 60_000)
         if (!general) await send(page, draft)
         const deadline = Date.now() + 6 * 60_000
+        const confirmed = new Set<string>()
         while (Date.now() < deadline) {
-          await answerControls(page)
+          await answerControls(page, confirmed)
           const timeline = await session.projectUI(undefined, { surface: 'web' })
           if (totalUsd + (timeline.usage?.cost?.usdMicros ?? 0) / 1e6 > 5) {
             await session.cancel()
