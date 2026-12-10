@@ -163,7 +163,7 @@ describe('human Loop controls', () => {
     const storage = new MemoryStorage()
     const deliveredBy = { kind: 'bundled-app' as const, appId: '@agnes/superagent/superagent' }
     // The inbox as the release that kept the marker on the item left it, without integrity metadata.
-    await storage.open('k', { writerRunId: 'legacy', ttlMs: 1 })
+    await storage.open('k', { writerRunId: 'legacy', ttlMs: 60_000 })
     const legacyItem = {
       itemId: 'legacy-1',
       target: 'next-turn',
