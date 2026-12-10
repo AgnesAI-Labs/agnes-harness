@@ -18,8 +18,7 @@ beforeAll(() => {
     const args = process.argv.slice(1);
     args[0] = basename(args[0] ?? '');
     appendFileSync(${JSON.stringify(calls)}, JSON.stringify(args) + '\\n');
-    if (args[0] === 'version') { process.stdout.write('27.0'); process.exit(0); }
-    if (args[0] === 'info') {
+    if (args[0] === 'version') {
       process.stdout.write(process.env.AGH_DOCKER_OS ?? 'linux');
       process.exit(Number(process.env.AGH_DOCKER_EXIT ?? 0));
     }
@@ -63,14 +62,16 @@ describe('Docker Linux container capability probe', () => {
         .trim()
         .split('\n')
         .map((line) => JSON.parse(line))
-      expect(commands.every((args) => args[0] === 'info')).toBe(true)
+      expect(commands.every((args) => args[0] === 'version')).toBe(true)
     },
   )
 
   it('recognizes a proven Linux daemon without running a container in the probe', async () => {
     cli('linux\n')
     expect(await probeDocker()).toMatchObject({ available: true, network: true })
-    expect(JSON.parse(readFileSync(calls, 'utf8'))).toEqual(['info', '--format', '{{.OSType}}'])
+    // `docker info` first runs every installed CLI plugin's metadata command, which can
+    // outlast the probe budget on a cold runner; `docker version` asks only the daemon.
+    expect(JSON.parse(readFileSync(calls, 'utf8'))).toEqual(['version', '--format', '{{.Server.Os}}'])
   })
 
   it('does not turn a failing daemon query into support even when stdout says linux', async () => {
@@ -118,7 +119,7 @@ describe('Docker Linux container capability probe', () => {
         .trim()
         .split('\n')
         .map((line) => JSON.parse(line))
-      expect(commands.every((args) => args[0] === 'info')).toBe(true)
+      expect(commands.every((args) => args[0] === 'version')).toBe(true)
     },
   )
 
