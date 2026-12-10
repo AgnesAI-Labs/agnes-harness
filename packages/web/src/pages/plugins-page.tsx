@@ -215,6 +215,14 @@ export function PluginsPage({ context }: { context: UiExtensionContext }) {
   }, [moved, data])
   const pending = usePendingReviews(view?.api)
   const pendingBadge = useBadgePresence(pending)
+  // The review panel stays mounted while hidden, so showing it again does not remount the inbox.
+  // Re-read it then, or drafts the agent made meanwhile stay missing although the entry counts them.
+  const reviewShown = useRef(false)
+  useEffect(() => {
+    if (route.tab !== 'review') return
+    if (reviewShown.current) window.dispatchEvent(new Event('agnes:candidates-changed'))
+    reviewShown.current = true
+  }, [route.tab])
   const channelsAvailable = useChannelsAvailable(data, view?.state.installed)
   const appliedRouteKind = useRef<string | undefined>()
   useEffect(() => {
