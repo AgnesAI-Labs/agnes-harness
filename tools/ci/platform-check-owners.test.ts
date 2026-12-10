@@ -116,7 +116,7 @@ it('runs story once on Linux with actual sandbox and shell prerequisites', () =>
     ).toBe(os === 'Linux')
   const sandbox = steps.get('Linux sandbox and shells') ?? ''
   expect(sandbox).toContain("if: runner.os == 'Linux'")
-  expect(sandbox).toContain('sudo apt-get update && sudo apt-get install -y bubblewrap zsh')
+  expect(sandbox).toContain('bash tools/ci/apt-install.sh bubblewrap zsh')
   expect(sandbox).toContain('bash tools/e2e-web/provision-linux-sandbox.sh')
   expect(workflow.indexOf('Linux sandbox and shells')).toBeLessThan(workflow.indexOf('run: pnpm test:story'))
 })

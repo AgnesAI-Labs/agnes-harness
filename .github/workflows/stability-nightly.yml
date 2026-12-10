@@ -28,7 +28,7 @@ jobs:
       - run: node tools/acceptance/stability-regression/run.mjs
       - name: Prepare Linux sandbox and bundled CLI
         run: |
-          sudo apt-get update && sudo apt-get install -y bubblewrap zsh
+          bash tools/ci/apt-install.sh bubblewrap zsh
           bash tools/e2e-web/provision-linux-sandbox.sh
           node tools/toolchain/run.mjs --filter @agnes/cli build:local
           node tools/toolchain/run.mjs exec tsx tools/ci/prepare-source-transpile.ts

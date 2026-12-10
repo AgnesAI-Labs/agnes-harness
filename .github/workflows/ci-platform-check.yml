@@ -67,7 +67,7 @@ jobs:
       - name: Linux sandbox and shells
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get update && sudo apt-get install -y bubblewrap zsh
+          bash tools/ci/apt-install.sh bubblewrap zsh
           bash tools/e2e-web/provision-linux-sandbox.sh
       # Fresh-runtime tests still compile their own addon; shared binaries do not replace headers.
       - name: Prepare Windows native headers for source-build tests
