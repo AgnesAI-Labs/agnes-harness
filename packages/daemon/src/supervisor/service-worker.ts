@@ -70,6 +70,7 @@ async function callWorker(
         call: params,
         credential,
         ...(admission ? { effectCommandId: admission.commandId } : {}),
+        ...(admission?.handoff ? { handoff: admission.handoff } : {}),
         ...(additive ? { additiveUi: additive.proof } : {}),
       },
       // Public capabilities cap their own deadline at 30s. This outer bound catches a wedged
@@ -314,6 +315,11 @@ export function createClientServiceDispatcher(
       ? callAdditiveService(params, credential, undefined, undefined, additive)
       : callService(params, credential)
   }
+}
+
+export type ClientServicePorts = {
+  inspectService: Host['inspectService']
+  callAdditiveService: AdditiveServiceCaller
 }
 
 /** One set of Host service adapters for the shared worker and its private web dispatcher. */

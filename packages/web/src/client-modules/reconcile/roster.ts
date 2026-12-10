@@ -119,6 +119,7 @@ export function readyRosterModules(
         contentDigest: row.contentDigest,
         extIds: row.extIds,
         services: row.services ?? [],
+        ...(additive && row.handoffActions?.length ? { handoffActions: row.handoffActions } : {}),
         backendOwner: row.moduleName,
         streams: row.streams ?? [],
         ...(row.publicConfig ? { publicConfig: row.publicConfig } : {}),

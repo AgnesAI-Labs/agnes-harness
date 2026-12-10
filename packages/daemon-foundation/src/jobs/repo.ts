@@ -107,6 +107,14 @@ export class JobsRepo {
     return this.table.transaction(() => this.insertRow(job))
   }
 
+  /** Both writes use the daemon owner's same database transaction. */
+  insertHandoffWake(job: JobRow, transition: () => void): void {
+    this.table.transaction(() => {
+      this.insertRow(job)
+      transition()
+    })
+  }
+
   /** Inserts a job, or checks it against the stored one. Runs in the caller's transaction. */
   private insertRow(job: JobRow): boolean {
     const existing = this.get(job.idempotencyKey)
@@ -203,6 +211,24 @@ export class JobsRepo {
   get(key: string): JobRow | undefined {
     const raw = this.table.get<RawJobRow>('SELECT * FROM jobs WHERE idempotency_key = ?', [key])
     return raw ? toRow(raw) : undefined
+  }
+
+  /** Requeue the original bound job after its handoff owner confirms the first slot is empty. */
+  retryBoundWake(key: string, sessionKey: string, transition: () => void): boolean {
+    return this.table.transaction(() => {
+      const wake = this.get(key)
+      if (!wake?.protected || !('pluginNotification' in wake.payload) || wake.sessionKey !== sessionKey ||
+          !['failed', 'dead', 'cancelled'].includes(wake.status)) return false
+      const now = this.clock()
+      this.table.exec(
+        `UPDATE jobs SET status = 'waiting', attempts = 0, stalled_counter = 0,
+         lease_owner = NULL, lease_until = NULL, heartbeat = NULL, error = NULL, result = NULL,
+         delay_until = ?, updated_at = ? WHERE idempotency_key = ?`,
+        [now, now, key],
+      )
+      transition()
+      return true
+    })
   }
 
   claimDue(now: number, owner: string, lockMs: number, max: number): JobRow[] {

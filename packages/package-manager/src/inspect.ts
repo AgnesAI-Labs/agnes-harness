@@ -426,7 +426,7 @@ export function inspectVerifiedTree(
     if (
       c.kind === 'client' &&
       'client' in c &&
-      (c.client.supportsAdditiveUi !== undefined || c.authoredClientFields !== undefined)
+      (c.client.supportsAdditiveUi !== undefined || c.client.handoffs !== undefined || c.authoredClientFields !== undefined)
     )
       invalid('additive-client-descriptor-required')
     containedEntry(input.dir, c.path, 'file', 'package.json')
@@ -479,6 +479,12 @@ export function inspectVerifiedTree(
   const agents = Object.values(parsePackageBundleContract(String(pkg.name), bundles))
     .flatMap((entry) => (entry.document.launch ? [{ ref: entry.id, launch: entry.document.launch }] : []))
     .sort((a, b) => compare(a.ref, b.ref))
+  for (const item of contributions) {
+    if (!('client' in item)) continue
+    for (const action of item.client?.handoffs ?? []) {
+      if (!agents.some((agent) => agent.ref === action.agent)) invalid('handoff-agent-not-declared')
+    }
+  }
 
   let application: import('@agnes/protocol').ApplicationTemplate | undefined
   try {

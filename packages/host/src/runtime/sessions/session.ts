@@ -89,6 +89,8 @@ export type CreateSessionOptions = {
   writerRunId?: string
   historySignal?: AbortSignal
   onHistoryProgress?: (progress: { verifiedSeq: number; lastSeq: number }) => void
+  /** Set only by the worker opening a server-owned initial-input reservation. */
+  inputAdmission?: (commandId: string | undefined, first: boolean) => Promise<void>
   lane?: string
   /** Pinned seams are chosen by registered provider and repin only; a session cannot bring its own object. */
   seams?: Partial<Omit<SeamImplementations, PinnedSeamKind>>
@@ -544,6 +546,7 @@ export async function createSession(
   // 5 open: core takes the writer lease and writes session/start. `writerRunId` is required and
   // nothing upstream mints it, so it is minted here when the caller did not bring one.
   const session = await a.kernel.session(key, {
+    ...(opts.inputAdmission ? { inputAdmission: opts.inputAdmission } : {}),
     ...(opts.resumePermission ? { scopedPermission: true } : {}),
     ...(opts.roleDelegation
       ? {

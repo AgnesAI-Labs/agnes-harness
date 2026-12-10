@@ -33,6 +33,8 @@ export const contract = (
   result: TSchema,
   execution: 'read' | 'effect' | 'unblock',
   permission: P.PackageAdminPermission,
+  identity: 'none' | 'principal-client-command' | 'principal-operation' =
+    execution === 'read' ? 'none' : 'principal-client-command',
 ) =>
   Object.freeze({
     kind: 'request' as const,
@@ -42,6 +44,6 @@ export const contract = (
     administration: Object.freeze({
       execution,
       permission,
-      identity: execution === 'read' ? ('none' as const) : ('principal-client-command' as const),
+      identity,
     }),
   })

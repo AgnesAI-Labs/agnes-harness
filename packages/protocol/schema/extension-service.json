@@ -550,6 +550,7 @@
       "required": ["extension", "service", "operationId"],
       "properties": {
         "clientModule": { "$ref": "#/$defs/ProfileServiceClientModuleBinding" },
+        "includeApprovalStatus": { "const": true },
         "extension": {
           "type": "string",
           "pattern": "^[a-z0-9-]+/[a-z0-9-]+$"
@@ -581,6 +582,10 @@
         },
         "decision": {
           "$ref": "session-v1.json#/$defs/DecisionHandle"
+        },
+        "approvalStatus": {
+          "description": "Native decision state for this approval-required operation, projected only when requested. Allowed is not a dispatch receipt.",
+          "enum": ["pending", "allowed", "rejected", "expired", "withdrawn"]
         },
         "output": {
           "$ref": "session-v1.json#/$defs/JsonValue"

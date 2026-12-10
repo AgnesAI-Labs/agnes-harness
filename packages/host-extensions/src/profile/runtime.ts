@@ -46,7 +46,7 @@ import {
   hostDecisionPending,
   hostOperation,
 } from './host-decisions.js'
-import { type DecisionsChanged, ProfileJournal, type ProfileOperation } from './journal.js'
+import { type DecisionsChanged, ProfileJournal, type ProfileOperation, type ProfileOperationBinding } from './journal.js'
 import {
   configurationPrecondition,
   conflictReceipt,
@@ -60,6 +60,9 @@ import { retainProfileJournal } from './shared-journal.js'
 export { HOST_DECISION_ACTIVATION, type HostDecisionOwner } from './host-decisions.js'
 export type { ProfileJournal, ProfileOperation } from './journal.js'
 export type ProfileServiceRuntime = ReturnType<typeof createProfileServiceRuntime>
+
+type AdditiveDispatch = ProfileOperationBinding & Readonly<{ guard: ServiceDispatchGuard }>
+
 export function createProfileServiceRuntime(deps: {
   /** Host parts that keep their own decisions in this journal, by the owner name their operations carry. */
   hostOwners?: ReadonlyMap<string, HostDecisionOwner>
@@ -233,38 +236,59 @@ export function createProfileServiceRuntime(deps: {
   const readOperation = async (
     params: ProfileServiceOperationParams,
     credential: unknown,
-    guard?: ServiceDispatchGuard,
+    additive?: AdditiveDispatch,
   ): Promise<ProfileServiceReceipt> => {
     if (!validateAgainst(OperationSchema, params).ok) throw rpcError('INVALID_PARAMS')
+    if (params.clientModule) throw rpcError('CAPABILITY_DENIED')
     const id = await resolve(params, credential)
-    const check = guard ? () => {
+    const check = () => {
       id.alive()
-      guard(id.entry, id.source)
-    } : id.alive
-    if (guard) check()
+      additive?.guard(id.entry, id.source)
+    }
+    check()
     const log = await journal()
-    if (guard) check()
-    const operation = log.operations.get(keyFor(id, params.operationId))
+    check()
+    const key = keyFor(id, params.operationId)
+    const operation = log.operations.get(key)
+    if (!operation && additive && params.includeApprovalStatus && id.source === 'client-web' &&
+        id.entry.capability.kind === 'effect')
+      return { operationId: params.operationId, state: 'refused', code: 'OPERATION_NOT_RECORDED' }
     if (!operation || operation.service !== params.service) throw rpcError('CAPABILITY_DENIED')
+    requireOperationBinding(operation, additive)
     if (operation.activationId !== id.activationId)
       return { operationId: params.operationId, state: 'refused', code: 'ACTIVATION_CHANGED' }
-    const withdraw = withdrawStale(log.decisions(id.actor), sourceFor(id, params.operationId, check))
-    const settled = await settleStaleConfiguration(log, deps.managed, operation, withdraw, check)
-    if (guard) check()
+    const decisions = log.decisions(id.actor)
+    const source = sourceFor(id, params.operationId, check)
+    const settled = await settleStaleConfiguration(log, deps.managed, operation, withdrawStale(decisions, source), check)
+    check()
     if (settled) return settled
-    if (operation.receipt.state === 'approval-required' && !operation.receipt.decision)
-      return { operationId: params.operationId, state: 'running' }
-    return structuredClone(operation.receipt)
+    const receipt = log.operations.get(key)?.receipt ?? operation.receipt
+    if (receipt.state !== 'approval-required') return structuredClone(receipt)
+    if (!receipt.decision) return { operationId: params.operationId, state: 'running' }
+    if (!params.includeApprovalStatus) return structuredClone(receipt)
+    const snapshot = await log.decisionSnapshot(receipt.decision.id)
+    check()
+    if (!snapshot) throw rpcError('CAPABILITY_DENIED')
+    requireDecisionBinding(snapshot, id.actor, operation)
+    // Consumption and dispatch update the same journal transaction. Prefer that receipt if it landed
+    // while the native lookup was waiting for the journal lock.
+    const latest = log.operations.get(key)?.receipt ?? receipt
+    return latest.state === 'approval-required'
+      ? { ...structuredClone(latest), approvalStatus: approvalStatus(snapshot, deps.clock()) }
+      : structuredClone(latest)
   }
   const callUnchecked = async (
     raw: ProfileServiceCallParams,
     credential: unknown,
     callerSignal?: AbortSignal,
-    guard?: ServiceDispatchGuard,
+    additive?: AdditiveDispatch,
   ): Promise<ProfileServiceCallResult> => {
     const checked = inspectJsonData(raw, 1049600)
     if (!checked.ok || !validateAgainst(CallSchema, checked.value).ok) throw rpcError('INVALID_PARAMS')
     const params = frozenJson(checked.value) as ProfileServiceCallParams
+    if (params.clientModule) throw rpcError('CAPABILITY_DENIED')
+    const guard = additive?.guard
+    const binding = additive && { rowId: additive.rowId, bindingDigest: additive.bindingDigest }
     const id = await resolve(params, credential)
     const cap = id.entry.capability
     const signal = AbortSignal.any([
@@ -323,6 +347,7 @@ export function createProfileServiceRuntime(deps: {
       })
       const existing = log.operations.get(key)
       if (existing) {
+        requireOperationBinding(existing, binding)
         if (existing.requestDigest !== requestDigest)
           throw rpcError('SEMANTIC_REJECTED', { code: 'ID_CONFLICT' })
         if (existing.activationId !== id.activationId)
@@ -347,9 +372,10 @@ export function createProfileServiceRuntime(deps: {
         activationId: id.activationId,
         input: params.input,
         prepared,
+        ...(binding ? { additive: binding } : {}),
       })
       if (existing && existing.digest !== digest) throw rpcError('SEMANTIC_REJECTED', { code: 'ID_CONFLICT' })
-      const base = { key, digest, requestDigest, input: params.input, prepared }
+      const base = { key, digest, requestDigest, input: params.input, prepared, ...(binding ? { additive: binding } : {}) }
       const policy = await defaultToolPolicy.decide(
         {
           sessionKey: '',
@@ -381,30 +407,33 @@ export function createProfileServiceRuntime(deps: {
         return receipt
       }
       if (guard) check()
-      const decision = needsApproval
-        ? await decisions.port(source).request({
-            key,
-            purpose: 'service.effect',
-            subject: {
-              digest,
-              service: cap.name,
-              owner: id.entry.owner,
-              presentation: prepared.presentation,
-              input: params.input,
-              preparedInput: prepared.input,
-              resourceRevision: prepared.resourceRevision ?? null,
-            },
-            prompt: `Approve ${cap.name}?`,
-            options: ['allowed-once', 'rejected'],
-            responseSchema: { type: 'null' },
-          })
-        : undefined
+      const decision = existing?.receipt.decision ??
+        (needsApproval
+          ? await decisions.port(source).request({
+              key,
+              purpose: 'service.effect',
+              subject: {
+                digest,
+                service: cap.name,
+                owner: id.entry.owner,
+                presentation: prepared.presentation,
+                input: params.input,
+                preparedInput: prepared.input,
+                resourceRevision: prepared.resourceRevision ?? null,
+              },
+              prompt: `Approve ${cap.name}?`,
+              options: ['allowed-once', 'rejected'],
+              responseSchema: { type: 'null' },
+            })
+          : undefined)
       const row = await log.locked(async () => {
         check()
         const existing = log.operations.get(key)
         if (existing) {
+          requireOperationBinding(existing, binding)
           if (existing.digest !== digest) throw rpcError('SEMANTIC_REJECTED', { code: 'ID_CONFLICT' })
-          return existing
+          if (existing.receipt.state !== 'approval-required' || existing.receipt.decision || !decision)
+            return existing
         }
         const operation = operationRow(id, base, {
           state: 'approval-required',
@@ -414,8 +443,9 @@ export function createProfileServiceRuntime(deps: {
         await log.write(operation, [], check)
         return operation
       })
-      const snapshot =
-        row.receipt.state === 'approval-required' && decision ? await decisions.get(decision, source) : undefined
+      const handle = row.receipt.state === 'approval-required' ? row.receipt.decision : undefined
+      const snapshot = handle ? await decisions.get(handle, source) : undefined
+      if (snapshot) requireDecisionBinding(snapshot, id.actor, row)
       if (row.receipt.state !== 'approval-required' || (snapshot && !snapshot.result)) {
         if (guard) check()
         return structuredClone(row.receipt)
@@ -424,6 +454,7 @@ export function createProfileServiceRuntime(deps: {
         check()
         const current = log.operations.get(key)
         if (!current) throw rpcError('INTERNAL_ERROR')
+        requireOperationBinding(current, binding)
         if (current.receipt.state !== 'approval-required') return { receipt: current.receipt }
         await id.authorize()
         if (guard) check()
@@ -447,7 +478,7 @@ export function createProfileServiceRuntime(deps: {
           await log.write({ ...current, receipt }, [], check)
           return { receipt }
         }
-        const events = decision ? decisions.consumptionEvents([decision], source, operationId) : []
+        const events = handle ? decisions.consumptionEvents([handle], source, operationId) : []
         const control = cap.controlLeaseMs
           ? { grantId: randomUUID(), expiresAt: deps.clock() + cap.controlLeaseMs }
           : null
@@ -527,7 +558,7 @@ export function createProfileServiceRuntime(deps: {
         activationId: id.activationId,
         actorId: id.actor.id,
         source: id.source,
-        decisionId: decision?.id ?? null,
+        decisionId: handle?.id ?? null,
         outcome: receipt.state,
       })
       return receipt
@@ -537,9 +568,9 @@ export function createProfileServiceRuntime(deps: {
     params: ProfileServiceCallParams,
     credential: unknown,
     signal?: AbortSignal,
-    guard?: ServiceDispatchGuard,
+    additive?: AdditiveDispatch,
   ): Promise<ProfileServiceCallResult> => {
-    const invoke = () => callUnchecked(params, credential, signal, guard)
+    const invoke = () => callUnchecked(params, credential, signal, additive)
     const pending = Promise.resolve(deps.barrier ? deps.barrier.admit('service').run(invoke) : invoke())
     calls.add(pending)
     void pending.finally(() => calls.delete(pending)).catch(() => undefined)
@@ -601,7 +632,11 @@ export function createProfileServiceRuntime(deps: {
       const id = await resolve(params, credential)
       return { packageId: id.entry.packageId, integrity: id.entry.integrity }
     },
-    async authorizeControl(params: ProfileServiceOperationParams, credential: unknown) {
+    async authorizeControl(
+      params: ProfileServiceOperationParams,
+      credential: unknown,
+      additive?: AdditiveDispatch,
+    ) {
       if (!validateAgainst(OperationSchema, params).ok) throw rpcError('INVALID_PARAMS')
       const id = await resolve(params, credential),
         log = await journal()
@@ -621,8 +656,10 @@ export function createProfileServiceRuntime(deps: {
         !['running', 'completed'].includes(operation.receipt.state)
       )
         throw rpcError('CAPABILITY_DENIED')
+      requireOperationBinding(operation, additive)
       await id.authorize()
       id.alive()
+      additive?.guard(id.entry, id.source)
       return Object.freeze({
         ...operation.control,
         operationId: params.operationId,
@@ -735,7 +772,38 @@ export function createProfileServiceRuntime(deps: {
   })
 }
 
-type OperationBase = Pick<ProfileOperation, 'key' | 'digest' | 'requestDigest' | 'input'> & {
+function requireOperationBinding(operation: ProfileOperation, binding: ProfileOperationBinding | undefined): void {
+  if (operation.additive?.rowId !== binding?.rowId || operation.additive?.bindingDigest !== binding?.bindingDigest)
+    throw rpcError('CAPABILITY_DENIED')
+}
+
+function requireDecisionBinding(snapshot: DecisionSnapshot, actor: Actor, operation: ProfileOperation): void {
+  const { requestedBy, operationId, spec } = snapshot.request
+  const { subject } = spec
+  if (
+    requestedBy.id !== actor.id ||
+    requestedBy.org !== actor.org ||
+    operationId !== operation.receipt.operationId ||
+    spec.key !== operation.key ||
+    spec.purpose !== 'service.effect' ||
+    !subject || typeof subject !== 'object' || !('digest' in subject) || subject.digest !== operation.digest
+  ) throw rpcError('CAPABILITY_DENIED')
+}
+
+function approvalStatus(
+  snapshot: DecisionSnapshot,
+  now: number,
+): NonNullable<ProfileServiceReceipt['approvalStatus']> {
+  if (snapshot.invalidation?.code === 'deadline' || snapshot.result?.reason === 'expired') return 'expired'
+  if (snapshot.invalidation || snapshot.consumption) return 'withdrawn'
+  if (snapshot.result?.reason === 'answered' && snapshot.result.response.option !== 'allowed-once')
+    return 'rejected'
+  if (snapshot.result && snapshot.result.reason !== 'answered') return 'withdrawn'
+  if (snapshot.request.expiresAt !== null && now >= Date.parse(snapshot.request.expiresAt)) return 'expired'
+  return snapshot.result ? 'allowed' : 'pending'
+}
+
+type OperationBase = Pick<ProfileOperation, 'key' | 'digest' | 'requestDigest' | 'input' | 'additive'> & {
   prepared: PreparedServiceEffect
 }
 type OperationIdentity = {

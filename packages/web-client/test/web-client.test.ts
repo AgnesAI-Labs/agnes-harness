@@ -1,4 +1,5 @@
 /** @vitest-environment happy-dom */
+/// <reference lib="es2024.promise" />
 // WC6 合同测试：注册/撤销、未知槽位 fail-closed、排序、fiber 绑定门面、outlet 渲染与错误边界。
 
 import { Context } from '@agnes/cordis'
@@ -67,17 +68,18 @@ async function makeRegistry(
   profileCaller?: ConstructorParameters<typeof AgnesClientService>[4],
   effectCaller?: ConstructorParameters<typeof AgnesClientService>[3],
   sessionChanged?: ConstructorParameters<typeof AgnesClientService>[5],
+  handoffCaller?: ConstructorParameters<typeof AgnesClientService>[6],
 ) {
   const ctx = new Context()
   await ctx.plugin(SlotRegistry)
-  new AgnesClientService(ctx, client, serviceCaller, effectCaller, profileCaller, sessionChanged)
+  new AgnesClientService(ctx, client, serviceCaller, effectCaller, profileCaller, sessionChanged, handoffCaller)
   new CommandService(ctx, async () => true)
   const session = new SessionService(ctx, undefined, client)
   new ClientResourceService(ctx, client, session)
   new ThemeService(ctx, 'light')
   new LocaleService(ctx, 'zh-CN')
   const registry = (ctx as unknown as ClientContext).slots as SlotRegistry
-  return { ctx, registry }
+  return { ctx, registry, session }
 }
 
 it('mounts only reviewed pages and session right panels, with rollback on a legacy conflict', async () => {
@@ -171,6 +173,70 @@ it('mounts only reviewed pages and session right panels, with rollback on a lega
   } finally {
     legacy?.()
     await fiber.dispose()
+    await ctx.fiber.dispose()
+  }
+})
+
+it('scopes handoffs to the reviewed row while preserving the selected conversation', async () => {
+  const receipt = { state: 'queued', sessionId: 'ordinary-session', workspaceId: 'task-workspace' } as const
+  const handoffCaller = vi.fn<NonNullable<AgnesClientService['handoffCaller']>>(async () => receipt)
+  const profileCaller = vi.fn<NonNullable<AgnesClientService['profileCaller']>>(async () => ({ state: 'approval-required' }))
+  const sessionChanged = vi.fn()
+  const { ctx, session } = await makeRegistry(undefined, undefined, profileCaller, undefined, sessionChanged, handoffCaller)
+  const bindingDigest = 'b'.repeat(64)
+  async function install(packageId: string, handoffActions?: string[]) {
+    let context: ClientContext | undefined
+    const owner = `web:${packageId}`
+    const fiber = ctx.plugin(clientModule({ apply(cctx) { context = cctx } }, () => {}), {
+      packageId, rowId: owner, revision: 'one', binding: { ...profileBinding(owner), packageId },
+      additiveUi: { bindingDigest, approvedAt: '2026-12-08T00:00:00Z' },
+      homeEntries: [{ id: 'scoped-page', placement: 'primary' }],
+      services: ['fixture.write'],
+      ...(handoffActions === undefined ? {} : { handoffActions }),
+    })
+    await fiber
+    if (!context) throw new Error('module did not mount')
+    return context
+  }
+  try {
+    expect(await install('unmarked-addon')).not.toHaveProperty('profile.handoffs')
+    const scoped = await install('handoff-addon', ['assist'])
+    const handoffs = scoped.profile.handoffs
+    if (!handoffs) throw new Error('reviewed handoff was not exposed')
+    await expect(handoffs.readOperation('other', 'attempt')).rejects.toThrow('CAPABILITY_DENIED')
+    expect(handoffCaller).not.toHaveBeenCalled()
+    const pending = Promise.withResolvers<typeof receipt>()
+    handoffCaller.mockReturnValueOnce(pending.promise)
+    const result = handoffs.start('assist', { taskRef: 'accepted-task' }, { operationId: 'attempt' })
+    session.setSession('unrelated', 'ready')
+    pending.resolve(receipt)
+    expect(await result).toEqual({ state: 'queued', sessionId: 'ordinary-session' })
+    const selector = { rowId: 'web:handoff-addon', bindingDigest, actionId: 'assist', operationId: 'attempt' }
+    expect(handoffCaller).toHaveBeenLastCalledWith({
+      ...selector, taskRef: 'accepted-task', locale: 'zh-CN',
+    }, expect.any(AbortSignal))
+    await handoffs.readOperation('assist', 'attempt')
+    expect(handoffCaller).toHaveBeenLastCalledWith(selector, expect.any(AbortSignal))
+    expect(sessionChanged.mock.calls).toEqual([[{
+      sessionId: 'ordinary-session', created: true, workspaceId: 'task-workspace',
+    }]])
+    expect(session.sessionId).toBe('unrelated')
+    await scoped.profile.services.readOperation('fixture.write', 'approval-attempt')
+    expect(profileCaller).toHaveBeenLastCalledWith(expect.anything(), 'fixture.write', undefined, {
+      operationId: 'approval-attempt', read: true,
+    }, expect.any(AbortSignal))
+    await scoped.profile.services.readOperation('fixture.write', 'approval-attempt', { includeApprovalStatus: true })
+    expect(profileCaller).toHaveBeenLastCalledWith(expect.anything(), 'fixture.write', undefined, {
+      operationId: 'approval-attempt', read: true, includeApprovalStatus: true,
+    }, expect.any(AbortSignal))
+
+    const late = Promise.withResolvers<typeof receipt>()
+    handoffCaller.mockReturnValueOnce(late.promise)
+    const withdrawn = handoffs.readOperation('assist', 'attempt')
+    revokeContributionOwner('web:handoff-addon')
+    late.resolve(receipt)
+    await expect(withdrawn).rejects.toMatchObject({ name: 'AbortError' })
+  } finally {
     await ctx.fiber.dispose()
   }
 })

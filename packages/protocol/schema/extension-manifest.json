@@ -252,6 +252,29 @@
       "maxLength": 256,
       "pattern": "^(?!.*url\\()[^;{}@]*$"
     },
+    "ClientHandoffActionId": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{0,63}$"
+    },
+    "ClientHandoffDeclaration": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "workspace", "agent", "prepare", "start"],
+      "properties": {
+        "id": { "$ref": "#/$defs/ClientHandoffActionId" },
+        "workspace": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[^\\u0000-\\u001f]+$" },
+        "agent": { "$ref": "#/$defs/AgentRef" },
+        "prepare": { "type": "string", "maxLength": 128, "pattern": "^[a-z][a-z0-9]*(\\.[a-z][a-z0-9]*)*$" },
+        "start": { "type": "string", "maxLength": 128, "pattern": "^[a-z][a-z0-9]*(\\.[a-z][a-z0-9]*)*$" }
+      }
+    },
+    "ClientHandoffDeclarations": {
+      "description": "Exact ordinary-session handoff actions reserved for explicitly reviewed additive native UI.",
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 16,
+      "items": { "$ref": "#/$defs/ClientHandoffDeclaration" }
+    },
     "ClientContribution": {
       "description": "One in-page web client module (design WC1). `entry` is a package-relative ESM path that must export `apply`; the daemon serves the files from an immutable snapshot. Format checks only — not a security boundary. Declaring it requires capabilities.ui to contain 'client', and vice versa.",
       "type": "object",
@@ -269,6 +292,7 @@
           "description": "Opt in to review for additive native Web UI. This declaration alone grants no execution authority.",
           "type": "boolean"
         },
+        "handoffs": { "$ref": "#/$defs/ClientHandoffDeclarations" },
         "entry": {
           "type": "string",
           "minLength": 1,

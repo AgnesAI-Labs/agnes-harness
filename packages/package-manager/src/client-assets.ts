@@ -124,6 +124,7 @@ export type NormalizedClientContribution = {
   examplePages?: ClientContribution['examplePages']
   assets?: ClientContribution['assets']
   streams?: ClientContribution['streams']
+  handoffs?: ClientContribution['handoffs']
   intelligentComponents?: ClientContribution['intelligentComponents']
   id?: string
   entry: string
@@ -151,6 +152,9 @@ export function normalizeClientContribution(client: ClientContribution): Normali
     ...(client.examplePages === undefined ? {} : { examplePages: set(client.examplePages) }),
     ...(client.assets === undefined ? {} : { assets: set(client.assets.map(normalizeClientPath)) }),
     ...(client.streams === undefined ? {} : { streams: set(client.streams) }),
+    ...(client.handoffs === undefined
+      ? {}
+      : { handoffs: client.handoffs.map(({ id, workspace, agent, prepare, start }) => ({ id, workspace, agent, prepare, start })) }),
     ...(client.presentationRoles ? { presentationRoles: [...client.presentationRoles].sort() } : {}),
     ...(client.id === undefined ? {} : { id: client.id }),
     entry: normalizeClientPath(client.entry),

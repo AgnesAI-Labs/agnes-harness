@@ -249,6 +249,7 @@ describe('methods (I1 set)', () => {
         '_agnes/v1/clientModules.callEffect',
         '_agnes/v1/clientModules.callService',
         '_agnes/v1/clientModules.frontendPublication',
+        '_agnes/v1/clientModules.handoff',
         '_agnes/v1/clientModules.list',
         '_agnes/v1/clientModules.listAdditive',
         '_agnes/v1/clientModules.read',

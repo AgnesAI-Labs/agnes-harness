@@ -34,6 +34,17 @@ A query that filters session-owned records can request `query(name, input, { ses
 
 Effects return `approval-required`, `running`, `completed`, `refused`, `cancelled` or `unknown` receipts. An approval-required receipt contains the existing durable DecisionRequest handle. Open **Approvals** at the bottom of the Web sidebar, even with no selected conversation. The host-owned card displays the immutable subject and offers **Allow once** and **Reject**. After approval, retry the original effect with the same operation id. The plugin's own confirmation dialog does not authorize execution. Profile approval uses the native durable decision primitive and conservative manual risk policy; it does not inherit a conversation's full-access setting.
 
+For a single pending operation, use
+`ctx.profile.services.readOperation(name, operationId, { includeApprovalStatus: true })`.
+An `approval-required` receipt can report `pending`, `allowed`, `rejected`, `expired`, or
+`withdrawn` in `approvalStatus`. Only `allowed` makes the original request eligible to retry;
+the host still checks and consumes the decision when it dispatches the effect. Do not retry
+when the status is absent, and do not use the global approval inbox to infer a decision.
+In an approved added interface, `refused / OPERATION_NOT_RECORDED` means the ledger has no
+record for the authenticated operation. Do not submit it in the background. If the user chooses
+to continue, send the same service, input, and operation ID. An unavailable ledger or a denied read
+does not establish absence.
+
 Decision consumption and dispatch intent commit atomically in the existing ledger. A completed receipt is replayed without executing again. A dispatch whose terminal receipt is lost becomes `unknown` after restart, including for an idempotent declaration; reconcile the external outcome before starting another operation. A reused id with different parameters is rejected. Disable, untrust, changed row configuration and package replacement invalidate old authority. Restoring a pinned session does not publish profile activation or restore a control grant.
 
 Profile contexts have no session, workspace, child-job cancellation, process or arbitrary jobs port. Their filesystem and artifact mutation methods refuse access. Network access remains constrained by the package declaration and deployment allowlist. Query networking is limited to GET/HEAD with no body.

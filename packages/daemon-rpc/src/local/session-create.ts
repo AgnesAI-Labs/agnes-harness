@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { CallContext } from '@agnes/daemon-foundation/local/endpoint'
 import type { WorkspaceCatalog } from '@agnes/daemon-foundation/storage/workspaces'
-import { sessionKey as canonicalSessionKey } from '@agnes/host'
+import { HANDOFF_SESSION_PREFIX, sessionKey as canonicalSessionKey } from '@agnes/host'
 import { parseAgentRef, parseLoopSelection, parseSessionBundles, rpcError } from '@agnes/protocol'
 import type { LocalContext } from './methods/acp.js'
 import { admitSessionEnvironment } from './methods/session-environment.js'
@@ -21,11 +21,12 @@ const SESSION_PERMISSIONS: ReadonlySet<string> = new Set([
 ])
 
 export type InternalSessionOrigin = {
+  handoff?: true
   validateWorkspace(
     cwd: string,
     sessionKey: string,
   ): Promise<Awaited<ReturnType<WorkspaceCatalog['validate']>>>
-  afterBind(sessionKey: string): void
+  afterBind(sessionKey: string): void | Promise<void>
 }
 
 /** The authenticated session/new admission path, also used by trusted daemon launchers. */
@@ -133,6 +134,9 @@ export async function createSessionWithAdmission(
           await cx.resolveNewSessionActor(c.conn.credential, 'session'),
           workspace.path,
         )}${agent ? `:agent:${randomUUID()}` : loop ? `:loop:${randomUUID()}` : bundles !== undefined ? `:composition:${randomUUID()}` : extraRoots.length ? `:dirs:${randomUUID()}` : ''}`
+  if (requestedKey.startsWith(HANDOFF_SESSION_PREFIX) &&
+      !origin?.handoff && cx.sessionOwnership?.resolve(requestedKey)?.principalId !== c.conn.principalId)
+    return denyOwnership('session/new', requestedKey)
   const hasSessionFact =
     cx.registry.get(requestedKey) !== undefined ||
     cx.workspaces.sessionPath(requestedKey) !== undefined ||
@@ -157,7 +161,8 @@ export async function createSessionWithAdmission(
       extraRoots,
       hasSessionFact,
       // Derived from the connection the auth gate verified, never from the request.
-      ...(c.conn.bundledApp === true ? { creator: 'bundled-app' as const } : {}),
+      ...(origin?.handoff ? { creator: 'handoff' as const } :
+        c.conn.bundledApp === true ? { creator: 'bundled-app' as const } : {}),
     })
     reservedNew = reserved.reservedNew
     binding = reserved.envelope
@@ -170,7 +175,7 @@ export async function createSessionWithAdmission(
     // Kept before the session opens, so its very first command already runs with it; the Host reads it on each command.
     if (environment) await cx.sessionEnvironment?.write(requestedKey, environment)
     if (origin) {
-      origin.afterBind(requestedKey)
+      await origin.afterBind(requestedKey)
       binding = await cx.workspaces.restoreBinding(requestedKey)
     }
     entry = await cx.registry.open({

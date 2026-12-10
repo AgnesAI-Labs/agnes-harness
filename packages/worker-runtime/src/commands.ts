@@ -30,6 +30,7 @@ import { sessionFileUpload } from './file-upload.js'
 import type { SessionCommandFrame, WorkerCommandFrame } from './frames.js'
 import { migrateSessionGeneration } from './generation-migration.js'
 import { GRANT_COMMANDS, grantCommand } from './grant-commands.js'
+import { deliverHandoffInput } from './handoff-input.js'
 import type { McpRowRuntime } from './mcp-row-runtime.js'
 import { noticeConnectingMcp } from './mcp-turn-notice.js'
 import { selectSessionModel } from './model-selection.js'
@@ -445,7 +446,11 @@ export async function handleCommand(
         String(p.admissionId),
       )
     case 'deliverSystemInput':
-      return deliverBoundSystemInput(session, o.host, p)
+      return p.handoff === undefined
+        ? deliverBoundSystemInput(session, o.host, p)
+        : deliverHandoffInput(session, o.host, p)
+    case 'inspectHandoffInput':
+      return (await session.inspectFirstInput()) ?? null
     case 'enqueue':
       return session.enqueue(p.target as 'next-turn' | 'next-step', p.msg as never, {
         dedupeByCommandId: p.dedupeByCommandId === true,

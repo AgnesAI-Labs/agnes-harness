@@ -372,6 +372,53 @@ test.describe('real PostTrain archive review', () => {
     await stagedEntry(candidateEntry, 'AGH_WEB_TEST_ENTRY')
   })
 
+  test('task handoff refuses an unaccepted task from the reviewed PostTrain archive', async ({ page, runtime }) => {
+    test.setTimeout(90_000)
+    const { ref } = await verifiedPosttrainArchive()
+    const client = await runtime.connect()
+    await openWorkspace(page, runtime)
+    await homePage(page, 'plugins')
+    const review = await reviewLocalArchive(page, ref)
+    await expect(review.getByTestId('additive-ui-opt-in')).toBeChecked()
+    await expect(review.getByText(/^Task handoff\b/)).toBeVisible()
+    await review.getByTestId('install-review-confirm').click()
+    await expect(review).toBeHidden({ timeout: 30_000 })
+    await expect.poll(() => installedPackage(client, posttrainId), { timeout: 40_000 })
+      .toMatchObject({ actual: 'running', desired: 'enabled', trusted: true })
+    const entry = page.getByTestId(`home-entry-${posttrainClientId}`)
+    await expect(entry).toBeVisible({ timeout: 30_000 })
+    await entry.click()
+    await expect(page.getByRole('heading', { name: 'Sign in to your workbench', exact: true })).toBeVisible()
+
+    const { rows } = await client.clientModules.listAdditive(profile)
+    const row = rows.find((candidate) => candidate.packageId === posttrainId)
+    if (row?.documentAdmission?.kind !== 'approved-additive') throw new Error('PostTrain was not admitted')
+    expect(row.handoffActions).toEqual(['assist'])
+    const sessionsBefore = (await client.session.list()).items.map(({ sessionId }) => sessionId)
+    const workspacesBefore = (await client.workspace.list()).items.map(({ workspaceId }) => workspaceId)
+    const result = await page.evaluate(
+      async (request) => {
+        const response = await fetch('/api/client-modules/handoffs', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(request),
+        })
+        return { status: response.status, body: await response.json() }
+      },
+      {
+        rowId: row.rowId,
+        bindingDigest: row.documentAdmission.bindingDigest,
+        actionId: 'assist',
+        operationId: '00000000-0000-4000-8000-000000000001',
+        taskRef: '00000000-0000-4000-8000-000000000002',
+        locale: 'en',
+      },
+    )
+    expect(result).toMatchObject({ status: 200, body: { state: 'refused' } })
+    expect((await client.session.list()).items.map(({ sessionId }) => sessionId)).toEqual(sessionsBefore)
+    expect((await client.workspace.list()).items.map(({ workspaceId }) => workspaceId)).toEqual(workspacesBefore)
+  })
+
   for (const mode of ['keep the default approval', 'uncheck and enable without UI'] as const) {
     test(mode, async ({ page, runtime }, info) => {
       test.setTimeout(150_000)

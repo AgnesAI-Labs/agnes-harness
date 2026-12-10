@@ -40,7 +40,9 @@ describe('session preferences', () => {
           else table.exec(sql)
         },
       })
+      expect(store.initializeTitle('s', 'Task from Post-training').title).toBe('Task from Post-training')
       store.rename('s', '持久名称')
+      expect(store.initializeTitle('s', 'Do not overwrite').title).toBe('持久名称')
       expect(store.archive('s', true)).toEqual({ title: '持久名称', archived: true })
       expect(store.setBookmarks('s', ['01JTURN']).bookmarks).toEqual(['01JTURN'])
       expect(store.setBookmarks('s', [])).toEqual({ title: '持久名称', archived: true })

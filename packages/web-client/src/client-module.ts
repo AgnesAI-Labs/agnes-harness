@@ -20,6 +20,7 @@ import { scopedPresentationRoles } from './presentation-roles.js'
 import { scopedProfileStreams } from './profile-streams.js'
 import { type RegisterOptions, SlotRegistry } from './registry.js'
 import { bindContributions } from './scoped-contributions.js'
+import type { ClientProfileCallOptions, ClientProfileHandoffs } from './service-contracts.js'
 import {
   AgnesClientService,
   type ClientCommand,
@@ -54,6 +55,7 @@ export interface ClientContext extends Context {
   profile: Readonly<{
     streams: ReturnType<typeof scopedProfileStreams>
     services: import('./service-contracts.js').ClientProfileServices
+    handoffs?: ClientProfileHandoffs
     examples: ExamplePackages
     launch: ExampleLaunches & { openPage(exampleId: string): void }
   }>
@@ -184,7 +186,7 @@ export function clientModule(
       const profileCall = async (
         name: string,
         input: Record<string, unknown> | undefined,
-        options?: { operationId?: string; read?: boolean; sessionReads?: readonly string[] },
+        options?: ClientProfileCallOptions,
       ) => {
         if (
           availability.getSnapshot()?.lifetime !== 'profile' ||
@@ -227,8 +229,11 @@ export function clientModule(
           },
           effect: (name: string, input: Record<string, unknown>, options: { operationId: string }) =>
             profileCall(name, input, options),
-          readOperation: (name: string, operationId: string) =>
-            profileCall(name, undefined, { operationId, read: true }),
+          readOperation: (name: string, operationId: string, options?: { includeApprovalStatus?: true }) =>
+            profileCall(name, undefined, {
+              operationId, read: true,
+              ...(options?.includeApprovalStatus === true ? { includeApprovalStatus: true } : {}),
+            }),
         }),
       })
       const theme = getService?.('theme', false)
@@ -241,6 +246,41 @@ export function clientModule(
       }
       if (onAdditiveConflict) {
         if (!config.additiveUi) throw new Error('Missing additive UI approval')
+        const { rowId, handoffActions, additiveUi: { bindingDigest } } = config
+        const caller = agnes.handoffCaller
+        let handoffs: ClientProfileHandoffs | undefined
+        if (rowId && handoffActions?.length && caller) {
+          const notified = new Set<string>()
+          const request = async (actionId: string, operationId: string, taskRef?: string) => {
+            if (!isActive() || !handoffActions.includes(actionId)) throw new Error('CAPABILITY_DENIED')
+            const controller = new AbortController()
+            const stop = availability.subscribe(() => {
+              if (!isActive()) controller.abort()
+            })
+            try {
+              const { workspaceId, ...result } = await caller({
+                rowId, bindingDigest, actionId, operationId,
+                ...(taskRef === undefined ? {} : { taskRef, locale: locale.locale === 'zh-CN' ? 'zh-CN' : 'en' }),
+              }, controller.signal)
+              controller.signal.throwIfAborted()
+              if (result.sessionId && !notified.has(result.sessionId)) {
+                notified.add(result.sessionId)
+                agnes.notifySessionChanged({
+                  sessionId: result.sessionId, created: true,
+                  ...(workspaceId === undefined ? {} : { workspaceId }),
+                })
+              }
+              return result
+            } finally {
+              stop()
+            }
+          }
+          handoffs = Object.freeze({
+            start: (actionId: string, { taskRef }: { taskRef: string }, { operationId }: { operationId: string }) =>
+              request(actionId, operationId, taskRef),
+            readOperation: (actionId: string, operationId: string) => request(actionId, operationId),
+          })
+        }
         return applyAdditiveModule({
           mod,
           ctx,
@@ -251,6 +291,7 @@ export function clientModule(
           session,
           services: serviceApi,
           profileServices: profile.services,
+          ...(handoffs === undefined ? {} : { handoffs }),
           onConflict: onAdditiveConflict,
         })
       }

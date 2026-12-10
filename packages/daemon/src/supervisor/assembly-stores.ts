@@ -7,6 +7,7 @@ import {
   createResourceControlStore,
   resourceControlDirectory as resourceControlPath,
 } from '@agnes/daemon-admin/resources/index'
+import { JobsRepo } from '@agnes/daemon-foundation/jobs/repo'
 import type { ConnectionState, LocalEndpoint } from '@agnes/daemon-foundation/local/endpoint'
 import { NoticeSink } from '@agnes/daemon-foundation/local/notice'
 import { MemoryClaims, MemoryJournal } from '@agnes/daemon-foundation/local/ports'
@@ -72,6 +73,7 @@ export async function openStores(state: AssemblyBase, lifetime: AssemblyLifetime
     throw new Error('artifact authority projection conflicts with another artifact read composition')
   const conns = new Set<Conn>()
   const jobTables = o.jobTables
+  const jobsRepo = jobTables ? new JobsRepo(jobTables.table('jobs'), clock) : undefined
   const tickets = jobTables ? new TicketIndex(jobTables.table('approval_tickets')) : undefined
   const workspaces: SessionWorkspacePort = jobTables
     ? new SessionWorkspaceIndex(jobTables.table('session_workspaces'))
@@ -256,6 +258,7 @@ export async function openStores(state: AssemblyBase, lifetime: AssemblyLifetime
   return {
     conns,
     jobTables,
+    jobsRepo,
     tickets,
     workspaces,
     sessionOwnership,

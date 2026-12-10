@@ -670,4 +670,4 @@ export {
   voiceStatus,
   voiceTranscribe,
 } from './runtime/sessions/session-voice.js'
-export { enqueueSystemInput } from './runtime/sessions/system-input.js'
+export { enqueueSystemInput, HANDOFF_SESSION_PREFIX } from './runtime/sessions/system-input.js'

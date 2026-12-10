@@ -8,7 +8,7 @@ export type ActiveSessionPrincipal = Readonly<{ active: true; principalId: strin
  * Who made a session's first reservation, when the server could prove it: `bundled-app` for the release-granted bundled
  * application's verified connection. Absent for every other creator, and for any session reserved before this was kept.
  */
-export type SessionCreator = 'bundled-app'
+export type SessionCreator = 'bundled-app' | 'handoff'
 
 /** Private server-owned binding. Both values come from authenticated server state, never payloads. */
 export interface SessionPrincipalOwnership {
@@ -69,7 +69,7 @@ function unavailable(): Error {
   return new Error('session principal ownership unavailable')
 }
 
-const isCreator = (value: unknown): value is SessionCreator => value === 'bundled-app'
+const isCreator = (value: unknown): value is SessionCreator => value === 'bundled-app' || value === 'handoff'
 
 /** Durable insert-only ownership. Existing rows can be read or inherited, never reassigned. */
 export class SessionPrincipalOwnershipIndex implements SessionPrincipalOwnership {

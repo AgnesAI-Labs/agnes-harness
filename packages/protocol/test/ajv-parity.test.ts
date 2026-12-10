@@ -7224,7 +7224,22 @@ const PROFILE_SAMPLES: Record<string, Sample> = {
   SlotName: MODEL_SAMPLES.SlotName as Sample,
   JsonValue: SESSION_SAMPLES.JsonValue as Sample,
 }
+const handoffDeclaration = {
+  id: 'assist', workspace: 'Work', agent: 'acme/panel#assistant',
+  prepare: 'panel.assist.prepare', start: 'panel.assist.start',
+}
 const EXTENSION_SAMPLES: Record<string, Sample> = {
+  ClientHandoffActionId: { valid: 'assist', invalid: ['Assist', ''], note: 'Exact action selector' },
+  ClientHandoffDeclaration: {
+    valid: handoffDeclaration,
+    invalid: [{ ...handoffDeclaration, agent: 'ordinary-session' }, { ...handoffDeclaration, sessionId: 'other' }],
+    note: 'Static action has no caller-selected target',
+  },
+  ClientHandoffDeclarations: {
+    valid: [handoffDeclaration],
+    invalid: [[], Array.from({ length: 17 }, () => handoffDeclaration)],
+    note: 'Bounded action inventory',
+  },
   UiComponentDeclaration: {
     valid: {
       kind: 'finance/diff@1',
@@ -7568,6 +7583,9 @@ const LockfileDefs: Record<string, TSchema> = {
 }
 const ExtensionManifestDefs: Record<string, TSchema> = {
   HomeContributionDeclaration: ExtensionManifestGen.HomeContributionDeclaration,
+  ClientHandoffActionId: ExtensionManifestGen.ClientHandoffActionId,
+  ClientHandoffDeclaration: ExtensionManifestGen.ClientHandoffDeclaration,
+  ClientHandoffDeclarations: ExtensionManifestGen.ClientHandoffDeclarations,
   UiComponentDeclaration: ExtensionManifestGen.UiComponentDeclaration,
   PluginProvide: ExtensionManifestGen.PluginProvide,
   PluginLocalizedText: ExtensionManifestGen.PluginLocalizedText,
@@ -8017,6 +8035,16 @@ const additiveRow = {
   },
 }
 Object.assign(PackageAdminSamples, {
+  ClientModuleHandoffParams: {
+    valid: PackageAdminRows.find((row) => row.id === 'cm-handoff-valid-start')?.payload,
+    invalid: [PackageAdminRows.find((row) => row.id === 'cm-handoff-invalid-target')?.payload],
+    note: 'Browser selector cannot name a target session',
+  },
+  ClientModuleHandoffResult: {
+    valid: PackageAdminRows.find((row) => row.id === 'cm-handoff-valid-result')?.payload,
+    invalid: [{ state: 'running' }, { state: 'queued', cwd: '/somewhere' }],
+    note: 'Only stable receipt data',
+  },
   AdditiveUiIntentId: { valid: 'an-id', invalid: ['', 'a'.repeat(129)], note: 'Bounded opaque ID' },
   AdditiveUiApprovedAt: { valid: additiveApproval.approvedAt, invalid: ['now'], note: 'Approval time' },
   AdditiveUiPackageId: { valid: '@acme/panel', invalid: ['../panel'], note: 'Package identity' },
@@ -9821,6 +9849,8 @@ const DEFS_BY_FILE: Record<string, Record<string, TSchema>> = {
     ClientModuleServiceCallParams: PackageAdminGen.ClientModuleServiceCallParams,
     ClientModuleEffectCallParams: PackageAdminGen.ClientModuleEffectCallParams,
     ClientModuleEffectCallResult: PackageAdminGen.ClientModuleEffectCallResult,
+    ClientModuleHandoffParams: PackageAdminGen.ClientModuleHandoffParams,
+    ClientModuleHandoffResult: PackageAdminGen.ClientModuleHandoffResult,
     FrontendPublicationOwnerResult: PackageAdminGen.FrontendPublicationOwnerResult,
     PackageDocsGetParams: PackageAdminGen.PackageDocsGetParams,
     PackageDocsGetResult: PackageAdminGen.PackageDocsGetResult,
@@ -10824,6 +10854,11 @@ const METHOD_DEF: Record<MethodName, MethodDefRef> = {
     fileId: 'https://agnes.ai/schema/package-admin.json',
     params: 'ClientModuleEffectCallParams',
     result: 'ClientModuleEffectCallResult',
+  },
+  '_agnes/v1/clientModules.handoff': {
+    fileId: 'https://agnes.ai/schema/package-admin.json',
+    params: 'ClientModuleHandoffParams',
+    result: 'ClientModuleHandoffResult',
   },
   '_agnes/v1/packages.inspect': {
     fileId: 'https://agnes.ai/schema/package-admin.json',
@@ -12125,6 +12160,35 @@ const METHOD_PARAMS_SAMPLE: Record<MethodName, Sample> = {
   '_agnes/v1/clientModules.frontendPublication': PackageAdminSamples.PackageListParams as Sample,
   '_agnes/v1/clientModules.callService': PackageAdminSamples.ClientModuleServiceCallParams as Sample,
   '_agnes/v1/clientModules.callEffect': PackageAdminSamples.ClientModuleEffectCallParams as Sample,
+  '_agnes/v1/clientModules.handoff': {
+    valid: {
+      profile: 'local-dev',
+      rowId: 'web:acme/panel',
+      bindingDigest: 'a'.repeat(64),
+      actionId: 'assist',
+      operationId: 'dispatch-1',
+      taskRef: 'task-1',
+      locale: 'en',
+    },
+    invalid: [
+      {
+        profile: 'local-dev',
+        rowId: 'web:acme/panel',
+        bindingDigest: 'a'.repeat(64),
+        actionId: 'assist',
+        operationId: 'dispatch-1',
+        sessionId: 'unrelated',
+      },
+      {
+        profile: 'local-dev',
+        rowId: 'web:acme/panel',
+        bindingDigest: 'a'.repeat(63),
+        actionId: 'assist',
+        operationId: 'dispatch-1',
+      },
+    ],
+    note: 'Request cannot select a session and the browser binding digest is exactly 64 lowercase hex digits.',
+  },
   '_agnes/v1/packages.inspect': PackageAdminSamples.PackageInspectParams as Sample,
   '_agnes/v1/packages.install': PackageAdminSamples.PackageInstallParams as Sample,
   '_agnes/v1/packages.trust': PackageAdminSamples.PackageTrustParams as Sample,
@@ -13027,6 +13091,15 @@ const METHOD_RESULT_SAMPLE: Partial<Record<MethodName, Sample>> = {
   '_agnes/v1/clientModules.frontendPublication': PackageAdminSamples.FrontendPublicationOwnerResult as Sample,
   '_agnes/v1/clientModules.callService': PackageAdminSamples.ClientModuleServiceCallResult as Sample,
   '_agnes/v1/clientModules.callEffect': PackageAdminSamples.ClientModuleEffectCallResult as Sample,
+  '_agnes/v1/clientModules.handoff': {
+    valid: { state: 'queued', sessionId: 'session-1', workspaceId: 'project-1' },
+    invalid: [
+      { state: 'running', sessionId: 'session-1' },
+      { state: 'queued', sessionId: 'session-1', cwd: '/user/path' },
+      { state: 'refused', code: 'invalid code' },
+    ],
+    note: 'The receipt returns a native workspace ID, not the workspace path.',
+  },
   '_agnes/v1/packages.inspect': PackageAdminSamples.PackageOperationReceipt as Sample,
   '_agnes/v1/packages.install': PackageAdminSamples.PackageOperationReceipt as Sample,
   '_agnes/v1/packages.trust': PackageAdminSamples.PackageOperationReceipt as Sample,

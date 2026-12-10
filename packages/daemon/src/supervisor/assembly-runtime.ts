@@ -74,6 +74,7 @@ export async function initializeRuntime(
     hostFacade,
     services,
     dispatchClientEffect,
+    taskHandoffs,
   } = state
   if (o.packageRuntime) {
     const packageRuntime = o.packageRuntime
@@ -154,6 +155,7 @@ export async function initializeRuntime(
               activeProfileBackendRows,
               clientServiceCall: services.dispatchClientService,
               clientEffectCall: dispatchClientEffect,
+              ...(taskHandoffs ? { executeClientModuleHandoff: taskHandoffs.execute } : {}),
               clientModules: createClientModuleRegistry({
                 composition: () => composition,
                 snapshotDirectory: (profile) =>

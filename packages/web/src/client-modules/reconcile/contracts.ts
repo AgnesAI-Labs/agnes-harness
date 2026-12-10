@@ -30,6 +30,7 @@ export interface ReadyClientModule {
   contentDigest: string
   extIds: string[]
   services?: string[]
+  handoffActions?: string[]
   backendOwner?: string
   streams?: string[]
   /** Explicit browser-safe manifest metadata; never a daemon runtime row config. */

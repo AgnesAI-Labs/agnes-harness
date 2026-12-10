@@ -110,3 +110,21 @@ Extension API 5.26 起，声明 `wake: true` 的插件行，其获准进入原�
 拒绝设备保留名、重复注册名及符号链接。调用方不能指定父目录，底座验证私有目录及其身份。
 这不会向插件授予文件系统权限，也不改变 `workspace.add(path)` 和历史绑定。使用配套的运行时与
 SDK 构建；旧版本不提供 `workspace.ensure` 和会话 effect 唤醒绑定。
+
+## 从追加界面交接任务
+
+获准的 profile 追加客户端可以在描述符中声明 `handoffs`。每项声明动作 `id`、`workspace`、
+同包的 `agent`、profile `prepare` 查询和 session `start` effect，并将两个服务列入客户端允许名单。
+宿主在审阅追加界面时展示这些声明。新制品不继承旧批准。
+
+插件后端受理任务后，若宿主提供 `ctx.profile.handoffs`，调用
+`start(actionId, { taskRef }, { operationId })`。同一请求沿用该操作 ID，重连后通过
+`readOperation(actionId, operationId)` 核对。交接失败时不要重提原业务操作。
+
+准备查询收到 `{ taskRef, locale }`，返回 `{ title, input }`。查询必须核验任务归属和用户意图。
+宿主创建具名普通会话，并仅向该会话派发已声明的启动 effect。此调用的 `ServiceContext.handoff`
+携带已校验的任务引用、目标会话和首条输入专用的 `bindWake()`。后续状态通知仍用普通
+`ServiceContext.wake.bind()`。这两个入口都不授权其他会话，也不切换当前会话。
+`queued` 只证明已入队，不能当作首条系统输入已经接纳；应等待 `completed` 再报告送达。
+在追加界面模式中，这两个服务只通过已审阅的交接动作调用，不能走普通客户端查询或 effect。
+中断后先读取原操作；仅在宿主返回 `HANDOFF_NOT_FOUND` 或 `HANDOFF_RETRY_START` 时按原参数重试。

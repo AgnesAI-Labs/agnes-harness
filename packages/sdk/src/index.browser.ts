@@ -66,6 +66,7 @@ function browserControlPlaneMethod(method: string): boolean {
     method === '_agnes/v1/clientModules.frontendPublication' ||
     method === '_agnes/v1/clientModules.callService' ||
     method === '_agnes/v1/clientModules.callEffect' ||
+    method === '_agnes/v1/clientModules.handoff' ||
     isResourceControlMethod(method)
   )
 }

@@ -9,6 +9,7 @@ import {
   type AgnesClient,
   AgnesClientService,
   type ClientEffectCaller,
+  type ClientHandoffCaller,
   type ClientProfileCaller,
   ClientResourceService,
   type ClientServiceCaller,
@@ -144,6 +145,7 @@ export async function startClientModules(options: {
   presentation?: PresentationHost
   /** Same-origin BFF only; absent keeps browser service calls fail-closed. */
   clientProfileCaller?: ClientProfileCaller | undefined
+  clientHandoffCaller?: ClientHandoffCaller
   clientServiceCaller?: ClientServiceCaller | undefined
   /** Separate authorized effect relay; absent keeps effect commands fail-closed. */
   clientEffectCaller?: ClientEffectCaller | undefined
@@ -207,6 +209,7 @@ export async function startClientModules(options: {
       ? profileAttentionCaller(options.clientProfileCaller, attention, session)
       : undefined,
     options.sessionChanged,
+    options.clientHandoffCaller,
   )
   const stopAttentionPage = homeNavigation.subscribe(attention.reconcile)
   const stopAttentionSession = session.readiness.subscribe(attention.reconcile)

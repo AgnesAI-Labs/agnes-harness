@@ -1,12 +1,17 @@
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import type { PackageProfileDirectory } from '@agnes/daemon-admin/packages/index'
+import type {
+  ClientModuleHandoffAdmission,
+  ClientModuleHandoffRequest,
+  PackageProfileDirectory,
+} from '@agnes/daemon-admin/packages/index'
 import { BoundWakeService, deliverBoundWake } from '@agnes/daemon-foundation/jobs/bound-wakes'
 import type { JobsRepo } from '@agnes/daemon-foundation/jobs/repo'
 import type { SessionPrincipalOwnership } from '@agnes/daemon-foundation/storage/session-ownership'
 import type { WorkspaceCatalog } from '@agnes/daemon-foundation/storage/workspaces'
+import type { HandoffStartProof } from '@agnes/daemon-foundation/storage/task-handoffs'
 import type { ManagedSessions } from '@agnes/extension-api'
-import { pluginRowSource } from '@agnes/host'
+import { createPackageUiApprovalAssertion, pluginRowSource } from '@agnes/host'
 import {
   isRuntimePackageEligible,
   type PackageManager,
@@ -18,11 +23,18 @@ import { parseResolution } from './managed-input-resolution.js'
 import type { ManagedSessionCaller } from './managed-sessions.js'
 import type { WorkerRegistry } from './registry.js'
 import { workerProfileServices, workerWakeBindings } from './service-worker.js'
+import type { TaskHandoffEngine } from './task-handoffs.js'
 import type { WorkerPool } from './worker-pool.js'
 
 /** The session key the worker's profile-scope producers send under (worker-runtime profile-*-producer.ts). */
 const PROFILE_LANE = '@profile'
 const GROUP_REQUEST_KEY = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/u
+
+function hasRpcErrorCode(error: unknown, code: string): boolean {
+  if (!error || typeof error !== 'object' || !('data' in error)) return false
+  const { data } = error
+  return data !== null && typeof data === 'object' && 'code' in data && data.code === code
+}
 
 const MANAGED_SESSION_ACTIONS = new Set<string>([
   'start',
@@ -212,6 +224,11 @@ export function createSupervisorProfileServices(input: {
   ownership: Pick<SessionPrincipalOwnership, 'resolve'>
   workspaces: Pick<WorkspaceCatalog, 'restoreBinding'>
   registry: WorkerRegistry
+  handoffs?: {
+    engine: TaskHandoffEngine
+    directory: string
+    authorize(request: ClientModuleHandoffRequest): Promise<ClientModuleHandoffAdmission>
+  }
 }) {
   const profileAuthority = async (identity: { packageId: string; integrity: string }) => {
     if (!input.runtime) throw rpcError('CAPABILITY_DENIED')
@@ -289,6 +306,16 @@ export function createSupervisorProfileServices(input: {
     )
   }
   const internalProducers = new WeakMap<object, { owner: string; integrity: string }>()
+  const handoffs = input.handoffs
+  const assertHandoffApproval = handoffs && createPackageUiApprovalAssertion(handoffs.directory, input.profile)
+  const handoffApprovalRevoked = (proof: HandoffStartProof): boolean => {
+    try {
+      assertHandoffApproval?.(proof)
+      return false
+    } catch (error) {
+      return error instanceof Error && 'code' in error && error.code === 'ADDITIVE_UI_REVOKED'
+    }
+  }
   const boundWakes = input.repo
     ? new BoundWakeService({
         repo: input.repo,
@@ -310,15 +337,27 @@ export function createSupervisorProfileServices(input: {
           }
           return { binding, active }
         },
+        ...(handoffs ? {
+          async enqueueHandoff(binding, wakeId, credential, insert) {
+            if (!credential || typeof credential !== 'object' || !internalProducers.has(credential))
+              throw rpcError('CAPABILITY_DENIED')
+            await handoffs.engine.registerWake(binding, wakeId, handoffs.authorize, insert)
+          },
+        } : {}),
       })
     : undefined
-  const boundWake = (job: Parameters<typeof deliverBoundWake>[0], signal: AbortSignal) =>
-    deliverBoundWake(job, signal, {
-      requireTarget: wakeBindings.require,
+  const boundWake = (job: Parameters<typeof deliverBoundWake>[0], signal: AbortSignal) => {
+    const candidate = handoffs?.engine.wake(job.sessionKey, job.idempotencyKey)
+    return deliverBoundWake(job, signal, {
+      requireTarget: candidate ? wakeBindings.read : wakeBindings.require,
       deliver: async (target, commandId, event, deliverySignal) => {
+        const task = target.handoff ? candidate : undefined
+        if (target.handoff && (!task || !handoffs)) throw rpcError('CAPABILITY_DENIED')
         if (!input.ownership.resolve(target.sessionId)) throw rpcError('CAPABILITY_DENIED')
         const binding = await input.workspaces.restoreBinding(target.sessionId)
-        await wakeBindings.require(target.bindingId)
+        if (!task) await wakeBindings.require(target.bindingId)
+        if (task && (task.workspaceId !== binding.workspaceId || task.cwd !== binding.canonicalRoot || !target.handoff))
+          throw rpcError('CAPABILITY_DENIED')
         const entry = await input.registry.open({
           key: target.sessionId,
           cwd: binding.canonicalRoot,
@@ -326,9 +365,40 @@ export function createSupervisorProfileServices(input: {
           resume: true,
         })
         deliverySignal.throwIfAborted()
-        await wakeBindings.require(target.bindingId)
+        let lockedHandoff: { proof: HandoffStartProof; directory: string } | undefined
+        if (task && handoffs) {
+          const first = await entry.session.inspectHandoffInput()
+          if (first?.commandId === commandId) {
+            handoffs.engine.complete(task, commandId)
+            if (first.pending && !entry.inflight)
+              await entry.session.run({ until: 'turn-end', signal: deliverySignal })
+            return first.seq
+          }
+          if (first) {
+            handoffs.engine.refuse(task, 'HANDOFF_FIRST_INPUT_TAKEN')
+            throw rpcError('CAPABILITY_DENIED')
+          }
+          if (!handoffs.engine.available(task)) {
+            handoffs.engine.refuse(task, 'HANDOFF_TARGET_UNAVAILABLE')
+            throw rpcError('CAPABILITY_DENIED')
+          }
+          try {
+            const admission = await handoffs.authorize(task.request).catch((error: unknown) => {
+              if (hasRpcErrorCode(error, 'CAPABILITY_DENIED') && !handoffApprovalRevoked(task.proof))
+                throw rpcError('SEMANTIC_REJECTED', { code: 'HANDOFF_AUTHORITY_UNAVAILABLE' })
+              throw error
+            })
+            await wakeBindings.require(target.bindingId)
+            lockedHandoff = { proof: admission.start.proof, directory: handoffs.directory }
+          } catch (error) {
+            if (hasRpcErrorCode(error, 'CAPABILITY_DENIED'))
+              handoffs.engine.refuse(task, 'HANDOFF_TARGET_REVOKED')
+            throw error
+          }
+        } else await wakeBindings.require(target.bindingId)
         const seq = await entry.session.deliverSystemInput({
           commandId,
+          ...(lockedHandoff ? { handoff: lockedHandoff } : {}),
           laneId: target.laneId,
           generationId: target.generationId,
           targetActorId: target.actorId,
@@ -346,11 +416,20 @@ export function createSupervisorProfileServices(input: {
             data: event.data ?? null,
             summary: event.summary,
           },
+        }).catch((error: unknown) => {
+          if (task && handoffs &&
+              (error as { data?: { code?: string } })?.data?.code === 'HANDOFF_FIRST_INPUT_TAKEN') {
+            handoffs.engine.refuse(task, 'HANDOFF_FIRST_INPUT_TAKEN')
+            throw rpcError('CAPABILITY_DENIED')
+          }
+          throw error
         })
+        if (task && handoffs) handoffs.engine.complete(task, commandId)
         if (!entry.inflight) await entry.session.run({ until: 'turn-end', signal: deliverySignal })
         return seq
       },
     })
+  }
   const ownedWake = async (params: unknown) => {
     const p = params as {
       owner?: string
@@ -377,6 +456,18 @@ export function createSupervisorProfileServices(input: {
     channelInteraction,
     features: ['services.profile.v1', 'store.owned.v1', ...(boundWakes ? ['jobs.bound-wake.v1'] : [])],
     ownedWake,
+    handoffInputAdmission(sessionId: string, params: unknown) {
+      if (!params || typeof params !== 'object' || !('first' in params)) return false
+      if (!handoffs) return params.first === false
+      if (handoffs.engine.inputAdmission(sessionId, params)) return true
+      if (params.first !== false) return false
+      const pending = handoffs.engine.pending(sessionId)
+      if (!pending) return false
+      // Core holds the inbox lock here. First-wake delivery takes the package lock before Core.
+      if (!handoffApprovalRevoked(pending.proof)) return false
+      handoffs.engine.refuse(pending, 'HANDOFF_TARGET_REVOKED')
+      return true
+    },
     managedSessionAuthority,
     /** Whether a grant key's package is installed, enabled and trusted: held owner inputs wait while it is not. */
     managedSessionEnabled: async (owner: string): Promise<boolean> => {

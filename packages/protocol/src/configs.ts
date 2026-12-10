@@ -1,3 +1,4 @@
+import { WorkspaceEnsureParams } from '../gen/ts/agnes-v1.js'
 import * as AZ from '../gen/ts/authz.js'
 import * as BR from '../gen/ts/bridge.js'
 import * as CH from '../gen/ts/channel.js'
@@ -112,6 +113,27 @@ export const validateExtensionManifest = (
         }
       names.add(projection.name)
     }
+  }
+  const client = checked.value.contributes?.client
+  const services = checked.value.capabilities.services
+  const actions = new Set<string>()
+  for (const [index, action] of (client?.handoffs ?? []).entries()) {
+    const prepare = services?.find((service) => service.name === action.prepare)
+    const start = services?.find((service) => service.name === action.start)
+    if (
+      client?.supportsAdditiveUi !== true || client.lifetime !== 'profile' ||
+      actions.has(action.id) || !validateAgainst(WorkspaceEnsureParams, { name: action.workspace }).ok ||
+      prepare?.kind !== 'query' || prepare.scope !== 'profile' ||
+      start?.kind !== 'effect' || (start.scope !== undefined && start.scope !== 'session')
+    ) return {
+      ok: false,
+      errors: [{
+        path: `/contributes/client/handoffs/${index}`,
+        code: 'OTHER',
+        message: 'Handoff needs a unique ID, an additive profile client, and own profile query and session effect services',
+      }],
+    }
+    actions.add(action.id)
   }
   return checked
 }

@@ -347,9 +347,14 @@ export class WorkspaceCatalog {
   async ensure(name: string): Promise<WorkspaceEntry> {
     if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/.test(name) || /^(con|prn|aux|nul|com[0-9]|lpt[0-9])$/i.test(name))
       throw new Error('Invalid project name')
-    const matches = (await this.list()).items.filter((row) => row.available && !row.kind && row.name === name)
+    const matches = (await this.list()).items.filter((row) => !row.kind && row.name === name)
     if (matches.length > 1) throw new Error('Ambiguous project name')
-    if (matches[0]) return matches[0]
+    const project = matches[0]
+    if (project) {
+      if (!project.available) throw this.notRegistered()
+      await this.validate(project.path)
+      return project
+    }
     if (!this.createNamedDirectory) throw new Error('Managed project creation unavailable')
     return this.add(await this.createNamedDirectory(name))
   }

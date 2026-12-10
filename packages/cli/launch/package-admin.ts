@@ -51,6 +51,7 @@ import type { PluginRebuiltEvent } from '@agnes/web/server'
 import { localPipeFactories } from '../src/boot/pipe-factory.js'
 import type { LocalBackend } from './backend.js'
 import { channelRelay } from './channel-relay.js'
+import { clientHandoffRelay } from './client-handoff-relay.js'
 import { localClientExamples } from './client-examples.js'
 import { cloudAuthorizationRelay, shareCloudAuthorization } from './cloud-authorization.js'
 import { createCloudGateway } from './cloud-gateway.js'
@@ -152,6 +153,13 @@ export function localPackageAdmin(
       ready = undefined
       throw error
     }))
+  const handleClientHandoff = clientHandoffRelay({
+    call: (params) => client.request('_agnes/v1/clientModules.handoff', params),
+    origin,
+    profile: backend.scope.profile,
+    body: jsonBody,
+    reply: serviceReply,
+  })
   const examples = localClientExamples(backend, client, initialize)
   const cloudGateway = createCloudGateway(new URL(origin).origin)
   const cloudLifetime = new AbortController()
@@ -667,6 +675,7 @@ export function localPackageAdmin(
         })(request, response)
       )
         return true
+      if (await handleClientHandoff(request, response)) return true
       const url = new URL(request.url ?? '/', origin)
       if (url.pathname !== CLIENT_SERVICE_PATH) return false
       if (

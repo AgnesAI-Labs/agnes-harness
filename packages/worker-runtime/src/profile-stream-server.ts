@@ -265,6 +265,13 @@ async function start(
                     subjectCredential: { kind: 'local' },
                     grants: [{ extension: request.owner, name: controlService, range: '*' }],
                   },
+                  additiveLease && row && bindingDigest
+                    ? {
+                        rowId: row.rowId,
+                        bindingDigest,
+                        guard: () => additiveLease.assertCurrent(),
+                      }
+                    : undefined,
                 )
               : undefined
         if (

@@ -31,7 +31,7 @@ import {
 import { ToolPolicyRegistry, ToolRuntimeRegistry } from '@agnes/core-effects/effects/tool-providers'
 import type { SeamRuntime } from '@agnes/core-effects/effects/wrap'
 import type { InvariantRegistry } from '@agnes/core-ledger/invariants/registry'
-import { scanAll, scanPages } from '@agnes/core-ledger/log/scan-pages'
+import { scanPages } from '@agnes/core-ledger/log/scan-pages'
 import type { AppendOptions, SessionLogImpl, Timers } from '@agnes/core-ledger/log/session-log'
 import { SCAN_PAGE_MAX, type ScanQuery } from '@agnes/core-ledger/log/storage'
 import {
@@ -184,6 +184,7 @@ import { compactionSettingsFor, contextWindowFor } from './gate.js'
 import { createChildTraceCache, exportVerifiedRlaf } from './history.js'
 import { claimFrom, type EnqueueMsg, inboxEvent, inputTainted, TRIGGER } from './inbox.js'
 import { discloseTools, resolveModel, runInference } from './inference.js'
+import { admitQueuedInput, type FirstInput, firstQueuedInput, type InputAdmissionOptions } from './input-admission.js'
 import { LoopScope, stepWithinLoopDeadline } from './loop-deadline.js'
 import { resolvedModelInput, supportsComputerUse, toolNamesForModel, toolsForModel } from './model-tools.js'
 import type { OperationCommon } from './operation-common.js'
@@ -450,6 +451,7 @@ export interface SessionDeps
   log: SessionLogImpl
   tracker: StateTracker
   surface: SurfaceCache
+  inputAdmission?: (commandId: string | undefined, first: boolean) => Promise<void>
   ui: UIProjectionCell
   /** Fresh registry runner for inline tool cards. Explicit dynamic fills override it. */
   slotFills?: () => import('@agnes/core-ledger/project/ui').SlotFillRunner
@@ -1437,6 +1439,10 @@ export class SessionImpl {
     return this.d.log.append([this.ev(`x/core/${name}`, data, { ignorable: true })]).catch(() => undefined)
   }
 
+  inspectFirstInput(): Promise<FirstInput | undefined> {
+    return this.locked(() => firstQueuedInput(this))
+  }
+
   /**
    * Under the same lock as the phase edges. It is a public entry point a channel adapter calls from
    * another task, and it appends to a register cell it read a moment earlier: outside the lock, two
@@ -1446,7 +1452,7 @@ export class SessionImpl {
   async enqueue(
     target: 'next-turn' | 'next-step',
     msg: EnqueueMsg,
-    options: { dedupeByCommandId?: boolean; skipIf?: () => boolean | Promise<boolean> } = {},
+    options: InputAdmissionOptions = {},
   ): Promise<Seq> {
     let content: ContentBlock[]
     const system = msg.system === undefined ? undefined : structuredClone(msg.system)
@@ -1464,20 +1470,9 @@ export class SessionImpl {
       // Backend lifecycle checks must share the inbox writer lock with result collection.
       if (this.closingOrClosed) throw new CoreError('E_CLOSED', 'session closed')
       if (await options.skipIf?.()) return this.lastSeq
-      if (options.dedupeByCommandId) {
-        if (!msg.commandId) throw new CoreError('E_ENVELOPE', 'input deduplication requires commandId')
-        const rows = await scanAll((query) => this.scan(query), {
-          type: 'inbox',
-          lane: this.lane,
-          toSeq: this.lastSeq,
-        })
-        const original = rows.find(
-          (row) =>
-            row.origin === 'system' &&
-            row.trust === 'trusted' &&
-            (row.data as Inbox | null)?.items.some((item) => item.commandId === msg.commandId),
-        )
-        if (original) return original.seq
+      if (this.d.inputAdmission || options.requireFirst || options.dedupeByCommandId) {
+        const original = await admitQueuedInput(this, msg.commandId, system !== undefined, options)
+        if (original !== undefined) return original
       }
       validateTurnOverrides(msg, target)
       const cur = (this.latest('inbox') as Inbox | undefined) ?? { items: [] }

@@ -84,6 +84,7 @@ export const operationsCatalog: LocaleCatalog = {
     'additive.scope': 'Browser access',
     'additive.codeStyles': 'Native JavaScript and declared styles',
     'additive.codeOnly': 'Native JavaScript, no declared styles',
+    'additive.handoff': 'Task handoff (action · workspace · agent · prepare service · start service)',
     'additive.warning':
       'Native plugin code runs in the same document as the workbench. It is not sandboxed.',
     'additive.recovery':
@@ -312,6 +313,7 @@ export const operationsCatalog: LocaleCatalog = {
     'additive.scope': '浏览器访问范围',
     'additive.codeStyles': '原生 JavaScript 和已声明的样式',
     'additive.codeOnly': '原生 JavaScript，无已声明的样式',
+    'additive.handoff': '任务交接（动作 · 工作区 · 智能体 · 准备服务 · 启动服务）',
     'additive.warning': '插件原生代码与工作台在同一文档中运行，不受沙箱隔离。',
     'additive.recovery': '在插件详情或 /?admin 恢复页撤销此权限。',
     'additive.install': '安装并启用，同时允许此版本的插件前端运行',

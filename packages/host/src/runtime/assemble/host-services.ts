@@ -40,7 +40,7 @@ export function createHostServices(
   const { services } = host
   const { seams } = input
   const servicesInvocation = serviceInvoker({
-    bindWake: async (entry, session, commandId) =>
+    bindWake: async (entry, session, commandId, handoff) =>
       bindSessionWake(ctx, proc, {
         owner: entry.owner,
         packageId: entry.packageId,
@@ -48,7 +48,8 @@ export function createHostServices(
         integrity: entry.integrity,
         ...(entry.activationRevision ? { revision: entry.activationRevision } : {}),
         session,
-        operationId: `service:${entry.capability.name}:${commandId}`,
+        operationId: `service:${entry.capability.name}:${commandId}${handoff ? ':handoff' : ''}`,
+        ...(handoff ? { handoff } : {}),
       }),
     authorize: async (entry, params, actor, workspace, signal) => {
       if (

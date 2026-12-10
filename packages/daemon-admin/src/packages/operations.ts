@@ -178,7 +178,7 @@ export function legacyPackageContributions(contributions: PackagePreview['contri
   return contributions.map((item) => {
     if (!('client' in item) || !item.client ||
         (item.client.supportsAdditiveUi === undefined && !('authoredClientFields' in item))) return item
-    const { supportsAdditiveUi: _supported, ...client } = item.client
+    const { supportsAdditiveUi: _supported, handoffs: _handoffs, ...client } = item.client
     if (item.kind !== 'client') return { ...item, client }
     const { authoredClientFields: _fields, ...contribution } = item
     return { ...contribution, client }

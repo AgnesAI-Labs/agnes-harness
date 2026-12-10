@@ -164,13 +164,16 @@ describe('PM4 management contracts', () => {
       if (!policy) throw new Error('missing policy')
       expect(PACKAGE_ADMIN_PERMISSIONS).toContain(policy.permission)
       expect(['read', 'effect', 'unblock']).toContain(policy.execution)
-      expect(policy.identity).toBe(policy.execution === 'read' ? 'none' : 'principal-client-command')
+      expect(policy.identity).toBe(
+        name === '_agnes/v1/clientModules.handoff' ? 'principal-operation'
+          : policy.execution === 'read' ? 'none' : 'principal-client-command',
+      )
       expect(Object.isFrozen(policy)).toBe(true)
       const params = structuredClone(
         rows.find((row) => row.name === name && row.side === 'params' && row.kind === 'valid').payload,
       )
       if (policy.execution !== 'read') {
-        delete params.commandId
+        delete params[policy.identity === 'principal-operation' ? 'operationId' : 'commandId']
         expect(validateMethod(name, 'params', params).ok).toBe(false)
       }
     }

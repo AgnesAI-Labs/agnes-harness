@@ -201,11 +201,20 @@ export async function profileServiceCommand(
           p.call as import('@agnes/protocol').ProfileDecisionAnswerParams,
           p.credential,
         )
+      const proof = p.additiveUi
+      const approvalScope = (() => {
+        if (proof === undefined) return
+        if (!proof || typeof proof !== 'object' ||
+            !('rowId' in proof) || typeof proof.rowId !== 'string' ||
+            !('bindingDigest' in proof) || typeof proof.bindingDigest !== 'string')
+          throw rpcError('CAPABILITY_DENIED')
+        return { rowId: proof.rowId, bindingDigest: proof.bindingDigest, guard: additiveServiceGuard(host, proof) }
+      })()
       if (method === 'readOperation')
         return host.profileServices.readOperation(
           p.call as import('@agnes/protocol').ProfileServiceOperationParams,
           p.credential,
-          p.additiveUi === undefined ? undefined : additiveServiceGuard(host, p.additiveUi),
+          approvalScope,
         )
       const callId = String(p.callId)
       if (!callId || aborts.has(callId)) throw rpcError('CAPABILITY_DENIED')
@@ -216,7 +225,7 @@ export async function profileServiceCommand(
           p.call as import('@agnes/protocol').ProfileServiceCallParams,
           p.credential,
           controller.signal,
-          p.additiveUi === undefined ? undefined : additiveServiceGuard(host, p.additiveUi),
+          approvalScope,
         )
       } finally {
         aborts.delete(callId)

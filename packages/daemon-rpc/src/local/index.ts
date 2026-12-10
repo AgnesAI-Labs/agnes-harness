@@ -698,13 +698,21 @@ export function createLocalEndpoint(
           await authority.revalidate()
           signal.throwIfAborted()
           if (!host.profileServices) throw rpcError('CAPABILITY_DENIED')
-          return host.profileServices.call(params, credential, signal, additiveServiceGuard(host, authority.proof))
+          return host.profileServices.call(params, credential, signal, {
+            rowId: authority.proof.rowId,
+            bindingDigest: authority.proof.bindingDigest,
+            guard: additiveServiceGuard(host, authority.proof),
+          })
         },
         async readAdditiveOperation(params, credential, signal, authority) {
           await authority.revalidate()
           signal.throwIfAborted()
           if (!host.profileServices) throw rpcError('CAPABILITY_DENIED')
-          return host.profileServices.readOperation(params, credential, additiveServiceGuard(host, authority.proof))
+          return host.profileServices.readOperation(params, credential, {
+            rowId: authority.proof.rowId,
+            bindingDigest: authority.proof.bindingDigest,
+            guard: additiveServiceGuard(host, authority.proof),
+          })
         },
         listDecisions: (...args) => {
           if (!host.profileServices) throw rpcError('CAPABILITY_DENIED')

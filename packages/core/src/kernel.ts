@@ -210,6 +210,8 @@ export type KernelOptions = {
 export type { RuntimePromptPreload } from './runtime/current.js'
 export type SessionOptions = {
   scopedPermission?: boolean
+  /** Trusted Host input gate, evaluated under the Core inbox writer lock. */
+  inputAdmission?: SessionDeps['inputAdmission']
   roleDelegation?: RoleDelegation
   /**
    * Hold calls whose shell text trips an outward command rule for a person, and refuse terminals and
@@ -696,6 +698,7 @@ export class Kernel {
       const workspaceRoot = workspaceIdentity?.canonicalRoot ?? so.cwd
       memory = this.o.memoryFor?.({ key, workspaceRoot, child })
       session = new SessionImpl({
+        ...(so.inputAdmission ? { inputAdmission: so.inputAdmission } : {}),
         ...(this.o.commandPathScopeFor
           ? {
               commandPathScope: this.o.commandPathScopeFor({

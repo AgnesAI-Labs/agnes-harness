@@ -198,6 +198,8 @@ export function createWorkerRequests(
     if (f.method === 'scheduling')
       return callWorkerScheduling(schedules, workspaceCatalog, sessionKey, f.params, workerSignal)
     if (f.method === 'bound-wake') return profilePorts.ownedWake(f.params)
+    if (f.method === 'handoff-input-admission')
+      return sharedWorker && !workerSignal.aborted && profilePorts.handoffInputAdmission(sessionKey, f.params)
     if (f.method === 'channel-interaction')
       return profilePorts.channelInteraction({ sharedWorker, sessionKey }, f.params, workerSignal)
     if (f.method === 'managed-session')

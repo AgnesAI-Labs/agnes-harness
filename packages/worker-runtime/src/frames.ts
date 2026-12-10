@@ -13,6 +13,7 @@ import { workerGeneration } from '@agnes/protocol'
 export type SessionMethod =
   | 'permissionContext'
   | 'deliverSystemInput'
+  | 'inspectHandoffInput'
   | 'enqueue'
   | 'control'
   | 'controlState'
@@ -257,6 +258,7 @@ export type RequestFrame = {
   method:
     | 'scheduling'
     | 'bound-wake'
+    | 'handoff-input-admission'
     | 'managed-session'
     | 'channel-interaction'
     | 'permission'

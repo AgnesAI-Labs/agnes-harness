@@ -55,7 +55,18 @@ export async function sessionServiceCommand(
       const ac = new AbortController()
       aborts.set(callId, ac)
       try {
-        const admission = typeof p.effectCommandId === 'string' ? { commandId: p.effectCommandId } : undefined
+        const handoff = p.handoff
+        const taskRef = handoff && typeof handoff === 'object' && 'taskRef' in handoff
+          ? handoff.taskRef : undefined
+        if (handoff !== undefined && (
+          p.additiveUi === undefined || typeof p.effectCommandId !== 'string' || typeof taskRef !== 'string'
+        )) throw rpcError('CAPABILITY_DENIED')
+        const admission = typeof p.effectCommandId === 'string'
+          ? {
+              commandId: p.effectCommandId,
+              ...(typeof taskRef === 'string' ? { handoff: { sessionId: params.sessionId, taskRef } } : {}),
+            }
+          : undefined
         if (p.additiveUi === undefined) return await host.callService(params, p.credential, ac.signal, admission)
         return await host.callService(
           params, p.credential, ac.signal, admission, additiveServiceGuard(host, p.additiveUi),

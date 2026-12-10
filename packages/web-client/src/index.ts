@@ -122,10 +122,12 @@ export type {
   ClientDocumentResource,
   ClientEffectCaller,
   ClientEffectCommand,
+  ClientHandoffCaller,
   ClientImageArtifact,
   ClientImageLoader,
   ClientImageResource,
   ClientProfileCaller,
+  ClientProfileHandoffs,
   ClientProfileServices,
   ClientServiceApi,
   ClientServiceCaller,
@@ -150,6 +152,7 @@ export {
   ThemeService,
   UI_LOCALES,
 } from './services.js'
+export type { ClientModuleSessionChange } from './services-agnes.js'
 export { type PresentationHost, PresentationService } from './services-presentation.js'
 export type {
   ChainRenderOpts,

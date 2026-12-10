@@ -28,7 +28,7 @@ const MAX_REVIEWS = 256
 const MAX_RECEIPTS = 1024
 const AUTHORED_FIELDS = new Set([
   'id', 'entry', 'styles', 'lifetime', 'supportsAdditiveUi', 'homeEntries', 'assets',
-  'requiresBackendRows', 'services', 'streams', 'publicConfig',
+  'requiresBackendRows', 'services', 'streams', 'publicConfig', 'handoffs',
 ])
 const SHA256 = /^(?:sha256-)?[a-f0-9]{64}$/
 const VERIFIED_INTEGRITY = /^(?:sha256-[a-f0-9]{64}|sha512-[A-Za-z0-9+/]{86}==)$/
@@ -43,7 +43,7 @@ export type AdditiveUiActiveTarget = Pick<Identity, 'packageId' | 'rowId' | 'int
   backendRowId: string
   requiredBackendRows: readonly string[]
 }
-type Candidate = Identity & AdditiveUiActiveTarget & { hasStyles: boolean }
+type Candidate = Identity & AdditiveUiActiveTarget & Pick<AdditiveUiReview, 'hasStyles' | 'handoffs'>
 type IssuedReview = {
   id: string
   candidate: Candidate
@@ -72,7 +72,7 @@ type ApprovalOptions = {
 
 const exact = (left: unknown, right: unknown) => jcs(left) === jcs(right)
 const identity = (value: Candidate): Identity => {
-  const { hasStyles: _, backendRowId: _owner, requiredBackendRows: _dependencies, ...identity } = value
+  const { hasStyles: _, handoffs: _handoffs, backendRowId: _owner, requiredBackendRows: _dependencies, ...identity } = value
   return identity
 }
 const approval = ({ approvalId, approvedAt, packageId, moduleClientId, rowId }: AdditiveUiGrant): AdditiveUiApproval =>
@@ -133,6 +133,12 @@ export function declaredAdditiveBackend(row: InstalledPackage, rowId: string): r
   if (declared?.rowId === rowId) return [declared.part.rowId, ...(declared.client.requiresBackendRows ?? [])]
 }
 
+export function declaredAdditiveHandoffs(row: InstalledPackage, rowId: string) {
+  const declared = declaredClient({ id: row.id, contributions: row.contributions, application: row.entry.application })
+  if (declared?.rowId === rowId && declared.part.authoredClientFields?.includes('handoffs'))
+    return declared.client.handoffs
+}
+
 async function inspectCandidate(input: {
   directory: string
   id: string
@@ -158,6 +164,7 @@ async function inspectCandidate(input: {
     packageId, rowId, moduleClientId, pages, source, version, integrity, treeIntegrity, capabilityHash,
     declarationDigest: sha256Hex(jcs(client)), closureDigest, hasStyles: (client.styles?.length ?? 0) > 0,
     backendRowId: part.rowId, requiredBackendRows: client.requiresBackendRows ?? [],
+    ...(client.handoffs === undefined ? {} : { handoffs: client.handoffs }),
   }
 }
 
@@ -438,8 +445,11 @@ export class AdditiveUi {
   }
 
   private projectReview({ id, candidate }: IssuedReview): AdditiveUiReview {
-    const { packageId, version, source, rowId, moduleClientId, integrity, pages, hasStyles } = candidate
-    return { id, packageId, version, source, rowId, moduleClientId, integrity, pages: [...pages], hasStyles }
+    const { packageId, version, source, rowId, moduleClientId, integrity, pages, hasStyles, handoffs } = candidate
+    return {
+      id, packageId, version, source, rowId, moduleClientId, integrity, pages: [...pages], hasStyles,
+      ...(handoffs === undefined ? {} : { handoffs }),
+    }
   }
 
   private running(identity: Pick<Identity, 'version' | 'integrity'>, actual: PackageActivationObservation | undefined): boolean {

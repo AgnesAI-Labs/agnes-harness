@@ -20,6 +20,7 @@ describe('service context surface', () => {
       | 'controlGrant'
       | 'store'
       | 'wake'
+      | 'handoff'
       | 'actor'
       | 'source'
       | 'requestId'

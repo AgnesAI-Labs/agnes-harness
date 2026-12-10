@@ -75,6 +75,7 @@ export const METHOD_TIERS: Record<MethodName, MethodTier> = {
   '_agnes/v1/clientModules.frontendPublication': 'admin',
   '_agnes/v1/clientModules.callService': 'admin',
   '_agnes/v1/clientModules.callEffect': 'admin',
+  '_agnes/v1/clientModules.handoff': 'admin',
   '_agnes/v1/packages.inspect': 'admin',
   '_agnes/v1/packages.install': 'admin',
   '_agnes/v1/packages.trust': 'admin',

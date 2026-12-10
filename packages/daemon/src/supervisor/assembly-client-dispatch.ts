@@ -12,6 +12,7 @@ import type { AssemblyLifetime } from './assembly-lifetime.js'
 import type { AssemblyBase } from './assembly-options.js'
 import type { StoresState } from './assembly-stores.js'
 import type { WorkersState } from './assembly-workers.js'
+import { openTaskHandoffs } from './assembly-task-handoffs.js'
 import { supervisorHostFacade } from './host-facade.js'
 import { workerClientServices } from './service-worker.js'
 
@@ -33,6 +34,7 @@ export function createClientDispatch(
   const hostFacade = supervisorHostFacade(o.profile, activationBarrier, pool)
   const host = hostFacade.host
   const services = workerClientServices(pool, () => host.profile)
+  const taskHandoffs = openTaskHandoffs(state, host, services, commandQueue)?.create(state.jobsRepo)
   const dispatchClientEffect = async (
     input: ClientModuleEffectCallParams & Readonly<{ packageId: string; extension: string }>,
     authority: PackageAdminAuthority,
@@ -86,7 +88,7 @@ export function createClientDispatch(
     })
   }
 
-  return { commandQueue, hostFacade, host, services, dispatchClientEffect }
+  return { commandQueue, hostFacade, host, services, dispatchClientEffect, taskHandoffs }
 }
 
 export type DispatchState = ReturnType<typeof createClientDispatch>

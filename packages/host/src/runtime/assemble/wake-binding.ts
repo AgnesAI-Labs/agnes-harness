@@ -14,6 +14,7 @@ export function bindSessionWake(
     revision?: string
     session: Pick<SessionRef, 'key' | 'lane'>
     operationId?: string
+    handoff?: true
   },
 ) {
   const session = ctx.live.kernel.get().get(input.session.key)
@@ -32,6 +33,7 @@ export function bindSessionWake(
       laneId: session.lane,
       generationId: ctx.deps.sessionGeneration?.(session.key) ?? ctx.profile.hash,
       actorId: session.d.actor.id,
+      ...(input.handoff ? { handoff: input.handoff } : {}),
     },
     input.operationId,
   )

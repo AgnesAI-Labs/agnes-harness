@@ -23,10 +23,14 @@ export type AdditiveServiceAdmission = Readonly<{
   revalidate(): Promise<void>
 }>
 
-const assertions = new WeakMap<Host, ReturnType<typeof createPackageUiApprovalAssertion>>()
+const assertions = new WeakMap<Host, { directory: string; assertCurrent: ReturnType<typeof createPackageUiApprovalAssertion> }>()
 
 /** Runs synchronously at the Host's dispatch point, after ordinary principal and service checks. */
-export function additiveServiceGuard(host: Host, proof: unknown): ServiceDispatchGuard {
+export function additiveServiceGuard(
+  host: Host,
+  proof: unknown,
+  directory = join(agnesHome(process.env), 'profiles', host.profile.name),
+): ServiceDispatchGuard {
   return (entry, source) => {
     if (
       source !== 'client-web' ||
@@ -45,14 +49,12 @@ export function additiveServiceGuard(host: Host, proof: unknown): ServiceDispatc
       if (report.ok && proof.backendRows.every((id: unknown) =>
         report.rows.some((row) => row.id === id && row.state === 'active'),
       )) {
-        let assertCurrent = assertions.get(host)
-        if (!assertCurrent) {
-          assertCurrent = createPackageUiApprovalAssertion(
-            join(agnesHome(process.env), 'profiles', host.profile.name), host.profile.name,
-          )
-          assertions.set(host, assertCurrent)
+        let assertion = assertions.get(host)
+        if (assertion?.directory !== directory) {
+          assertion = { directory, assertCurrent: createPackageUiApprovalAssertion(directory, host.profile.name) }
+          assertions.set(host, assertion)
         }
-        assertCurrent({
+        assertion.assertCurrent({
           packageId: entry.packageId, integrity: entry.integrity,
           rowId: proof.rowId, bindingDigest: proof.bindingDigest,
         })

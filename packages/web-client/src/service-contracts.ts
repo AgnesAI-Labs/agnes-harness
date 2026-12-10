@@ -1,4 +1,6 @@
-import type { ArtifactRef, ContributionBinding, HomeContributionDeclaration } from '@agnes/protocol'
+import type {
+  ArtifactRef, ClientModuleHandoffParams, ClientModuleHandoffResult, ContributionBinding, HomeContributionDeclaration,
+} from '@agnes/protocol'
 
 export type HostAgnesClient = import('@agnes/sdk/browser').Client
 
@@ -152,6 +154,7 @@ export interface ModuleIdentity {
   publicConfig?: Readonly<Record<string, unknown>>
   /** Immutable manifest allow-list for own-extension query services. */
   services?: readonly string[]
+  handoffActions?: readonly string[]
   /** Exact same-row backend owner and stream allowlist from the verified roster. */
   backendOwner?: string
   streams?: readonly string[]
@@ -161,9 +164,28 @@ export type ClientProfileCaller = (
   module: ModuleIdentity,
   service: string,
   input: Record<string, unknown> | undefined,
-  options?: { operationId?: string; read?: boolean; sessionReads?: readonly string[] },
+  options?: ClientProfileCallOptions,
   signal?: AbortSignal,
 ) => Promise<unknown>
+
+export type ClientProfileCallOptions = {
+  operationId?: string
+  read?: boolean
+  sessionReads?: readonly string[]
+  includeApprovalStatus?: true
+}
+
+export type ClientHandoffCaller = (
+  request: Omit<ClientModuleHandoffParams, 'profile'>,
+  signal: AbortSignal,
+) => Promise<ClientModuleHandoffResult>
+
+type ClientHandoffReceipt = Omit<ClientModuleHandoffResult, 'workspaceId'>
+
+export interface ClientProfileHandoffs {
+  start(actionId: string, input: { taskRef: string }, options: { operationId: string }): Promise<ClientHandoffReceipt>
+  readOperation(actionId: string, operationId: string): Promise<ClientHandoffReceipt>
+}
 
 export interface ClientProfileServices {
   query(
@@ -172,5 +194,5 @@ export interface ClientProfileServices {
     options?: { sessionReads?: readonly string[] },
   ): Promise<unknown>
   effect(service: string, input: Record<string, unknown>, options: { operationId: string }): Promise<unknown>
-  readOperation(service: string, operationId: string): Promise<unknown>
+  readOperation(service: string, operationId: string, options?: { includeApprovalStatus?: true }): Promise<unknown>
 }

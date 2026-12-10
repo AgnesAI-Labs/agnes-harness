@@ -29,7 +29,10 @@ export interface ServiceAuthority {
 /** A daemon-owned proof that an effect has already entered the durable command journal. This is
  * intentionally not part of ExtensionCallParams: a wire caller may name commandId, but cannot mint
  * the matching trusted admission. */
-export type ServiceEffectAdmission = Readonly<{ commandId: string }>
+export type ServiceEffectAdmission = Readonly<{
+  commandId: string
+  handoff?: Pick<NonNullable<ServiceContext['handoff']>, 'sessionId' | 'taskRef'>
+}>
 export type ServiceDispatchGuard = (
   entry: Pick<ServiceRegistration, 'owner' | 'packageId' | 'integrity'> & {
     capability: Pick<ServiceRegistration['capability'], 'name'>
@@ -60,6 +63,7 @@ export type ServiceInvocationDeps = {
     entry: ServiceRegistration,
     session: NonNullable<ServiceContext['session']>,
     commandId: string,
+    handoff?: true,
   ): Promise<import('@agnes/extension-api').WakeTarget>
   context(
     entry: ServiceRegistration,
@@ -202,6 +206,10 @@ export function serviceInvoker(deps: ServiceInvocationDeps) {
       if (cap.kind === 'effect') {
         if (!params.commandId) throw fail('INVALID_PARAMS')
         if (mode.admission?.commandId !== params.commandId) throw fail('CAPABILITY_DENIED')
+        if (mode.admission?.handoff && (
+          !mode.guard || mode.admission.handoff.sessionId !== params.sessionId ||
+          entry.declaredCapabilities?.wake !== true || !deps.bindWake
+        )) throw fail('CAPABILITY_DENIED')
       } else if (mode.admission) throw fail('CAPABILITY_DENIED')
       const control = cap.kind === 'effect' ? controls.prepare(entry, params, actor, sourceId!) : undefined
       const baseContext = deps.context(
@@ -229,24 +237,20 @@ export function serviceInvoker(deps: ServiceInvocationDeps) {
       const bindWake = deps.bindWake
       const targetSession = baseContext.session
       const effectCommandId = params.commandId
+      const handoff = mode.admission?.handoff
+      const bind = cap.kind === 'effect' && entry.declaredCapabilities?.wake === true &&
+        bindWake && targetSession && effectCommandId
+        ? async (first?: true) => {
+            alive()
+            const target = await bindWake(entry, targetSession, effectCommandId, first)
+            alive()
+            return target
+          }
+        : undefined
       const context: ServiceContext = Object.freeze({
         ...baseContext,
-        ...(cap.kind === 'effect' &&
-        entry.declaredCapabilities?.wake === true &&
-        bindWake &&
-        targetSession &&
-        effectCommandId
-          ? {
-              wake: Object.freeze({
-                bind: async () => {
-                  alive()
-                  const target = await bindWake(entry, targetSession, effectCommandId)
-                  alive()
-                  return target
-                },
-              }),
-            }
-          : {}),
+        ...(bind ? { wake: Object.freeze({ bind: () => bind() }) } : {}),
+        ...(handoff && bind ? { handoff: Object.freeze({ ...handoff, bindWake: () => bind(true) }) } : {}),
       })
       const value = await entry.handler(input.value, context)
       alive()

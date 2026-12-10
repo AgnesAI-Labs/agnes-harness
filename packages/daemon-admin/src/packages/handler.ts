@@ -21,6 +21,7 @@ import {
   type AuthoringWriteParams,
   automaticPermissionDecision,
   type ClientModuleEffectCallParams,
+  type ClientModuleHandoffParams,
   type ClientModuleReadParams,
   type ClientModuleServiceCallParams,
   type FrontendPublicationOwnerResult,
@@ -101,6 +102,7 @@ import {
 import {
   type AdditiveClientServiceProof, type ClientEffectDispatch, type ClientServiceDispatch, PackageClientModules,
   type AdditiveStreamProjection, type AdditiveStreamSelector,
+  type ClientModuleHandoffAdmission, type ClientModuleHandoffDispatch, type ClientModuleHandoffRequest,
 } from './package-client-modules.js'
 import { PluginConfiguration } from './plugin-config.js'
 import { projectPluginUiEntries } from './plugin-ui-entries.js'
@@ -195,6 +197,7 @@ export type PackageAdminService = Readonly<{
   rebuildClientModules(profile: string): Promise<void>
   subscribe(listener: (operation: PackageOperation) => void): () => void
   authorizeAdditiveClient?(input: AdditiveClientServiceProof): Promise<AdditiveServiceAdmission>
+  authorizeClientModuleHandoff?(request: ClientModuleHandoffRequest): Promise<ClientModuleHandoffAdmission>
   authorizeAdditiveStream?(
     input: AdditiveStreamSelector,
   ): Promise<AdditiveStreamProjection>
@@ -495,6 +498,7 @@ type PackageAdminServiceOptions = {
   clientServiceCall?: ClientServiceDispatch
   /** Explicitly authorized effect dispatch; row authority is rechecked immediately before it. */
   clientEffectCall?: ClientEffectDispatch
+  executeClientModuleHandoff?: ClientModuleHandoffDispatch
   clock?: () => string
 }
 
@@ -586,6 +590,8 @@ class Service implements PackageAdminService {
         additive: (profile, directory, inventory) => this.additiveUi.observe(profile, directory, inventory),
         callService: options.clientServiceCall,
         callEffect: options.clientEffectCall,
+        executeHandoff: options.executeClientModuleHandoff,
+        workerGeneration: options.workerGeneration,
       },
     )
     // A malformed journal must never become an unhandled rejection during daemon startup. Hold the
@@ -742,6 +748,7 @@ class Service implements PackageAdminService {
           // recovery risk.
           method === '_agnes/v1/clientModules.callService' ||
           method === '_agnes/v1/clientModules.callEffect' ||
+          method === '_agnes/v1/clientModules.handoff' ||
           method === '_agnes/v1/packages.operation.get' ||
           method === '_agnes/v1/packages.operation.cancel' ||
           // packages.trustWorkspace: unlike pins.*, this destructively rewrites the profile lock
@@ -912,6 +919,8 @@ class Service implements PackageAdminService {
           return await this.clientModules.callService(data as ClientModuleServiceCallParams)
         if (method === '_agnes/v1/clientModules.callEffect')
           return await this.clientModules.callEffect(data as ClientModuleEffectCallParams, granted)
+        if (method === '_agnes/v1/clientModules.handoff')
+          return await this.clientModules.handoff(data as ClientModuleHandoffParams, granted)
         if (method === '_agnes/v1/packages.operation.get')
           return await this.operationGet(data as { profile: string; operationId: string; includeAdditiveUi?: true }, granted)
         if (method === '_agnes/v1/packages.operation.cancel')
@@ -1206,6 +1215,12 @@ class Service implements PackageAdminService {
     await this.boot
     if (this.recoveryError) throw rpcError('CAPABILITY_DENIED')
     return this.clientModules.authorizeAdditiveClient(input)
+  }
+
+  async authorizeClientModuleHandoff(request: ClientModuleHandoffRequest): Promise<ClientModuleHandoffAdmission> {
+    await this.boot
+    if (this.recoveryError) throw rpcError('SEMANTIC_REJECTED', { code: 'HANDOFF_AUTHORITY_UNAVAILABLE' })
+    return this.clientModules.authorizeClientModuleHandoff(request)
   }
 
   async authorizeAdditiveStream(
@@ -2115,6 +2130,9 @@ export function registerPackageAdmin(
 ): void {
   for (const method of Object.keys(PACKAGE_ADMIN_METHODS) as PackageAdminMethodName[])
     endpoint.register(method, async (params, context) => {
+      if (method === '_agnes/v1/clientModules.handoff' &&
+          (!allowAdditiveEffects || context.conn.authKind !== 'local' || context.conn.credentialKind !== 'local'))
+        throw rpcError('CAPABILITY_DENIED')
       if (!allowAdditiveEffects &&
           ((method.startsWith('_agnes/v1/additiveUi.') && method !== '_agnes/v1/additiveUi.list') ||
             ((method === '_agnes/v1/packages.enable' || method === '_agnes/v1/packages.update') &&

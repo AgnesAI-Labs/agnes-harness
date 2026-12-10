@@ -45,6 +45,12 @@ export function AdditiveUiDisclosure({
             <dd>{value}</dd>
           </div>
         ))}
+        {review.handoffs?.map(({ id, workspace, agent, prepare, start }) => (
+          <div key={id}>
+            <dt>{t('additive.handoff')}</dt>
+            <dd>{[id, workspace, agent, prepare, start].join(' · ')}</dd>
+          </div>
+        ))}
       </dl>
       <p>{t('additive.warning')}</p>
       <p>{t('additive.recovery')}</p>

@@ -352,6 +352,8 @@ function projectClientModuleRoster(
       if (source.extIds !== undefined) row.extIds = [...source.extIds]
       if (source.services !== undefined) row.services = [...source.services]
       if (source.streams !== undefined) row.streams = [...source.streams]
+      if (row.documentAdmission?.kind === 'approved-additive' && source.handoffActions !== undefined)
+        row.handoffActions = [...source.handoffActions]
       if (source.intelligentComponents !== undefined)
         row.intelligentComponents = copyUiComponents(source.intelligentComponents)
       if (source.publicConfig !== undefined) row.publicConfig = { ...source.publicConfig }
@@ -419,7 +421,7 @@ export const PACKAGE_ADMIN_PERMISSIONS = Object.freeze([
 export type PackageAdminAccessPolicy = Readonly<{
   execution: 'read' | 'effect' | 'unblock'
   permission: P.PackageAdminPermission
-  identity: 'none' | 'principal-client-command'
+  identity: 'none' | 'principal-client-command' | 'principal-operation'
 }>
 export const PACKAGE_ADMIN_METHODS = Object.freeze({
   '_agnes/v1/additiveUi.preview': contract(
@@ -599,6 +601,13 @@ export const PACKAGE_ADMIN_METHODS = Object.freeze({
     P.ClientModuleEffectCallResult,
     'effect',
     'extensions.execute',
+  ),
+  '_agnes/v1/clientModules.handoff': contract(
+    P.ClientModuleHandoffParams,
+    P.ClientModuleHandoffResult,
+    'effect',
+    'extensions.execute',
+    'principal-operation',
   ),
   '_agnes/v1/packages.inspect': contract(
     P.PackageInspectParams,

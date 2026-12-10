@@ -54,6 +54,11 @@ export function packageAdminHandoff(catalog: PackageAdminService) {
       if (!selected.authorizeAdditiveClient) throw new Error('E_PACKAGE_STATE')
       return selected.authorizeAdditiveClient(input)
     },
+    async authorizeClientModuleHandoff(input) {
+      const selected = read()
+      if (!selected.authorizeClientModuleHandoff) throw new Error('E_PACKAGE_STATE')
+      return selected.authorizeClientModuleHandoff(input)
+    },
     async authorizeAdditiveStream(input) {
       const selected = read()
       if (!selected.authorizeAdditiveStream) throw new Error('E_PACKAGE_STATE')

@@ -1,5 +1,6 @@
-import { defaultLoop, defaultModelAdapter } from '@agnes/protocol'
+import { defaultLoop, defaultModelAdapter, validateAgainst } from '@agnes/protocol'
 import type { SessionControlStateResult } from '@agnes/protocol/gen/agnes-v1'
+import { ClientModuleHandoffResult } from '@agnes/protocol/gen/package-admin'
 import { PluginAdminApi } from '@agnes/web-admin/admin/plugins/api'
 import type { StartedSession } from '@agnes/web-admin/agents'
 import { createFirstRunController, needsFirstRun } from '@agnes/web-admin/first-run'
@@ -61,6 +62,7 @@ import { loadAuxiliaryModelDefaults, loadRuntimeCatalog } from '@agnes/web-admin
 import { settingsCatalog } from '@agnes/web-admin/settings/locales'
 import { mountStatusCheck } from '@agnes/web-admin/settings/status-check'
 import {
+  type ClientModuleSessionChange,
   composerCommands,
   effectiveApplication,
   homeEntries,
@@ -739,9 +741,8 @@ const references = composerReferences(prepareComposerSession, renderControls)
 // Reserve host entries before installed modules can register their reviewed declarations.
 const removeHomeEntries = registerBuiltinHomeEntries(ownerCall)
 homeEntries.subscribe(openApplicationHome)
-type ModuleSessionChange = { sessionId: string; cwd?: string; created?: boolean }
-const pendingModuleSessionChanges: ModuleSessionChange[] = []
-let moduleSessionChanged: ((change: ModuleSessionChange) => Promise<void>) | undefined
+const pendingModuleSessionChanges: ClientModuleSessionChange[] = []
+let moduleSessionChanged: ((change: ClientModuleSessionChange) => Promise<void>) | undefined
 const clientModules = await startClientModules({
   agnes: client,
   sessionChanged: (change) => {
@@ -773,6 +774,19 @@ const clientModules = await startClientModules({
     })
     if (!response.ok) throw new Error(t('app.plugin.serviceUnavailable'))
     return response.json()
+  },
+  clientHandoffCaller: async (request, signal) => {
+    const response = await fetch('/api/client-modules/handoffs', {
+      method: 'POST',
+      credentials: 'same-origin',
+      signal,
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify(request),
+    })
+    if (!response.ok) throw new Error(t('app.plugin.serviceUnavailable'))
+    const result = validateAgainst<ClientModuleHandoffResult>(ClientModuleHandoffResult, await response.json())
+    if (!result.ok) throw new Error(t('app.plugin.serviceUnavailable'))
+    return result.value
   },
   ...clientSessionServices((key) => t(key)),
   authorizeCommand: ({ owner, command }) =>
@@ -1635,15 +1649,15 @@ function searchApproval(limit?: number): void {
   turnController.searchApproval(limit)
 }
 async function list(
-  change?: { sessionId: string; cwd?: string; created?: boolean },
+  change?: ClientModuleSessionChange,
   metadata = false,
 ): Promise<PageSessionMeta> {
   const epoch = ++listGeneration
-  if (change) sidebarPages.invalidateSession(change.sessionId, change.cwd, workspaceRows)
+  if (change) sidebarPages.invalidateSession(change.sessionId, change.cwd, workspaceRows, change.workspaceId)
   // A session that has just started is not in the cached full list yet.
   if (change?.created) sessionInventory.invalidate()
   if (change?.created) {
-    const groupId = workspaceRows.find((row) => row.path === change.cwd)?.workspaceId ?? 'unassigned'
+    const groupId = change.workspaceId ?? workspaceRows.find((row) => row.path === change.cwd)?.workspaceId ?? 'unassigned'
     await sidebarPages.created(groupId)
   } else await sidebarPages.refresh(metadata)
   const page = { items: sidebarPages.rows() }

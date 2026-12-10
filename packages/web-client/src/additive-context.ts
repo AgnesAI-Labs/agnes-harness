@@ -5,7 +5,7 @@ import type { ClientContext, ClientModule } from './client-module.js'
 import { type ContributionAvailability, ownContribution, revokeContributionOwner } from './contribution-scope.js'
 import { scopedProfileStreams } from './profile-streams.js'
 import { contributionScope } from './scoped-contributions.js'
-import type { ClientProfileServices, ClientServiceApi, ModuleIdentity } from './service-contracts.js'
+import type { ClientProfileHandoffs, ClientProfileServices, ClientServiceApi, ModuleIdentity } from './service-contracts.js'
 import type { LocaleCatalog, LocaleService } from './services-locale.js'
 import type { SessionService } from './services-session.js'
 import type { ThemeService } from './services-theme.js'
@@ -29,6 +29,7 @@ export async function applyAdditiveModule(options: {
   session: SessionService
   services: ClientServiceApi
   profileServices: ClientProfileServices
+  handoffs?: ClientProfileHandoffs
   onConflict(): void
 }): Promise<void> {
   const { mod, ctx, config, availability, locale, theme, session, services, profileServices, onConflict } = options
@@ -118,7 +119,11 @@ export async function applyAdditiveModule(options: {
     }),
     availability,
     agnes: Object.freeze({ services }),
-    profile: Object.freeze({ services: profileServices, streams: scopedProfileStreams(config, availability, scope.effect) }),
+    profile: Object.freeze({
+      services: profileServices,
+      streams: scopedProfileStreams(config, availability, scope.effect),
+      ...(options.handoffs === undefined ? {} : { handoffs: options.handoffs }),
+    }),
     sessionStreams: scopedProfileStreams(config, availability, scope.effect, session),
     locale: localeFacade,
     theme: Object.freeze({ getSnapshot: theme.getSnapshot, subscribe: theme.subscribe }),

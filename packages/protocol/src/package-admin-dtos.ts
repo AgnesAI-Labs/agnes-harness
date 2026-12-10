@@ -25,6 +25,8 @@ export type {
   AuthoringTests,
   AuthoringWriteParams,
   ClientModuleEffectCallParams,
+  ClientModuleHandoffParams,
+  ClientModuleHandoffResult,
   ClientModuleListAdditiveResult,
   ClientModuleListParams,
   ClientModuleListResult,

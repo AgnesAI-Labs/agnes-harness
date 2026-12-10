@@ -334,6 +334,7 @@ export function createReconcileLifecycle(context: ReconcileLifecycleContext) {
               : { slotCatalogVersion: target.slotCatalogVersion }),
             contentDigest: target.contentDigest,
             ...(target.services === undefined ? {} : { services: target.services }),
+            ...(target.handoffActions === undefined ? {} : { handoffActions: target.handoffActions }),
             ...(target.backendOwner ? { backendOwner: target.backendOwner } : {}),
             ...(target.streams ? { streams: target.streams } : {}),
             ...(target.publicConfig === undefined ? {} : { publicConfig: target.publicConfig }),

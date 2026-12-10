@@ -120,3 +120,26 @@ cannot choose the filesystem parent. Duplicate registered names are refused as a
 Creation verifies private directory identity and refuses symlinks. This adds no plugin filesystem
 grant and does not change `workspace.add(path)` or historical bindings. Use a matching runtime
 and SDK build; older builds do not provide `workspace.ensure` or session-effect wake binding.
+
+## Hand off work from an added interface
+
+An approved additive profile client can declare `handoffs` on its client descriptor. Each entry
+names an action `id`, a `workspace`, a same-package `agent`, a profile `prepare` query, and a
+session `start` effect. Declare both services in the client allowlist. The host reviews the
+declaration with the interface; old approvals do not authorize a changed package.
+
+After your backend accepts a task, call
+`ctx.profile.handoffs.start(actionId, { taskRef }, { operationId })` if the host supplies `handoffs`.
+Reuse the operation ID for the same request and read it with `readOperation(actionId, operationId)`
+after reconnect. Do not retry the original business action on a handoff error.
+
+The preparation query receives `{ taskRef, locale }` and returns `{ title, input }`. Verify the
+task and the user's intent in the query. The host uses its result to create a named ordinary
+conversation and run the declared start effect for that conversation. The marked invocation
+provides `ServiceContext.handoff` with the verified task reference, target session, and `bindWake()`
+for the first system input. Use ordinary `ServiceContext.wake.bind()` for later status notifications.
+Neither port opens access to another conversation or changes the current selection. A `queued`
+receipt is not proof that the first system input reached Core; wait for `completed` before reporting delivery.
+Both declared services are reachable only through the reviewed action in added-interface mode,
+not through the ordinary client query or effect bridge. After interruption, read the original
+operation; retry the same `start` only if the host reports `HANDOFF_NOT_FOUND` or `HANDOFF_RETRY_START`.

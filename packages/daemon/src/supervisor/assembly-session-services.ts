@@ -1,5 +1,4 @@
 import { openDaemonScheduleDb } from '@agnes/base/schedule'
-import { JobsRepo } from '@agnes/daemon-foundation/jobs/repo'
 import { Scheduler } from '@agnes/daemon-foundation/jobs/scheduler'
 import { JobsService } from '@agnes/daemon-foundation/jobs/service'
 import { type ReclaimRecord, type ResumeReport, reclaimExpired } from '@agnes/daemon-foundation/lease/reclaim'
@@ -32,6 +31,7 @@ export async function openSessionServices(
     clock,
     lock,
     jobTables,
+    jobsRepo,
 
     sessionOwnership,
     workspaceCatalog,
@@ -50,6 +50,7 @@ export async function openSessionServices(
     hostFacade,
     host,
     effectivePackageAdmin,
+    taskHandoffs,
   } = state
   const profileApplication = o.configuration
     ? await configurationApplication({
@@ -77,7 +78,6 @@ export async function openSessionServices(
     () => sharedSessionCatalog(pool),
     modelCatalog,
   )
-  const jobsRepo = jobTables ? new JobsRepo(jobTables.table('jobs'), clock) : undefined
   let admissions: ReturnType<typeof createScheduledSessionAdmission> | undefined
   const legacy = createLegacyScheduledLauncher(state, jobsRepo, () => admissions)
   const schedules =
@@ -103,6 +103,8 @@ export async function openSessionServices(
   admissions = schedules?.admissions
   automationEvents.schedules = schedules
   if (schedules) lifetime.own({ dispose: () => schedules.close() })
+  const admin = effectivePackageAdmin?.service
+  const authorizeHandoff = admin?.authorizeClientModuleHandoff?.bind(admin)
   const profilePorts = createSupervisorProfileServices({
     runtime: o.packageRuntime,
     profile: o.profile.name,
@@ -113,6 +115,13 @@ export async function openSessionServices(
     ownership: sessionOwnership,
     workspaces: workspaceCatalog,
     registry,
+    ...(taskHandoffs && o.packageRuntime && authorizeHandoff ? {
+      handoffs: {
+        engine: taskHandoffs,
+        authorize: authorizeHandoff,
+        directory: await o.packageRuntime.profileDirectory(o.profile.name),
+      },
+    } : {}),
   })
   const boundWakes = profilePorts.boundWakes
   const scheduler = jobsRepo

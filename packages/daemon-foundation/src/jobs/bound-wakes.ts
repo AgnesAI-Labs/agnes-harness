@@ -6,6 +6,7 @@ import { BoundWakeEnqueueParams as EnqueueSchema } from '@agnes/protocol/gen/ext
 import type { JobRow, JobsRepo } from './repo.js'
 
 export type BoundWakeTarget = { binding: PluginWakeBinding; active: boolean }
+export type CommitHandoffWake = (transition: () => void) => void
 /** A narrow producer port over the ordinary durable jobs queue; no arbitrary prompt/command. */
 export class BoundWakeService {
   constructor(
@@ -14,6 +15,7 @@ export class BoundWakeService {
       profileHash: string
       clock(): number
       resolve(bindingId: string, credential: unknown): Promise<BoundWakeTarget>
+      enqueueHandoff?(binding: PluginWakeBinding, wakeId: string, credential: unknown, commit: CommitHandoffWake): Promise<void>
     },
   ) {}
   async enqueue(raw: BoundWakeEnqueueParams, credential: unknown): Promise<BoundWakeReceipt> {
@@ -26,7 +28,7 @@ export class BoundWakeService {
       .digest('hex')}`
     const previous = this.deps.repo.get(wakeId)
     const now = this.deps.clock()
-    this.deps.repo.insert({
+    const job: JobRow = {
       idempotencyKey: wakeId,
       sessionKey: binding.sessionId,
       profileHash: previous?.profileHash ?? this.deps.profileHash,
@@ -48,7 +50,12 @@ export class BoundWakeService {
       ...(active ? {} : { result: { reason: 'refused', code: 'TARGET_REVOKED' } }),
       createdAt: now,
       updatedAt: now,
-    })
+    }
+    if (binding.handoff) {
+      if (!this.deps.enqueueHandoff) throw rpcError('CAPABILITY_DENIED')
+      await this.deps.enqueueHandoff(binding, wakeId, credential, (transition) =>
+        this.deps.repo.insertHandoffWake(job, transition))
+    } else this.deps.repo.insert(job)
     return this.read(wakeId, credential)
   }
   async read(wakeId: string, credential: unknown): Promise<BoundWakeReceipt> {

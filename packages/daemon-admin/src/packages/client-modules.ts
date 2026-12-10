@@ -1140,8 +1140,14 @@ export function createClientModuleRegistry(options: ClientModuleRegistryOptions)
             ? {}
             : { slotCatalogVersion: item.client.slotCatalogVersion }),
           extIds: [...item.extIds],
-          services: [...(item.client.services ?? [])],
+          services: (item.client.services ?? []).filter(
+            (service) => documentAdmission.kind !== 'approved-additive' ||
+              !item.client.handoffs?.some((action) => action.prepare === service || action.start === service),
+          ),
           ...(item.client.streams ? { streams: [...item.client.streams] } : {}),
+          ...(documentAdmission?.kind === 'approved-additive' && item.client.handoffs?.length
+            ? { handoffActions: item.client.handoffs.map((action) => action.id) }
+            : {}),
           ...(item.client.publicConfig === undefined ? {} : { publicConfig: item.client.publicConfig }),
         })
       }

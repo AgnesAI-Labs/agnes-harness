@@ -33,7 +33,7 @@ export function profileServiceRelay(input: {
     if (
       !body ||
       !Object.keys(body).every((key) =>
-        ['rowId', 'service', 'input', 'operationId', 'read', 'sessionReads', 'bindingDigest'].includes(key),
+        ['rowId', 'service', 'input', 'operationId', 'read', 'sessionReads', 'bindingDigest', 'includeApprovalStatus'].includes(key),
       ) ||
       typeof body.rowId !== 'string' ||
       (body.bindingDigest !== undefined &&
@@ -75,7 +75,10 @@ export function profileServiceRelay(input: {
         body.read === true ? '_agnes/v1/extension.readOperation' : '_agnes/v1/extension.callScoped'
       const call =
         body.read === true
-          ? params
+          ? {
+              ...params,
+              ...(body.includeApprovalStatus === true ? { includeApprovalStatus: true } : {}),
+            }
           : {
               ...params,
               input: body.input ?? {},
@@ -83,6 +86,8 @@ export function profileServiceRelay(input: {
             }
       if (
         (body.read !== undefined && body.read !== true) ||
+        (body.includeApprovalStatus !== undefined &&
+          (body.read !== true || body.includeApprovalStatus !== true)) ||
         (body.read && (body.input !== undefined || body.sessionReads !== undefined)) ||
         !validateMethod(method, 'params', call).ok
       ) {
