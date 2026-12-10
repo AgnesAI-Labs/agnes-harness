@@ -1,0 +1,260 @@
+{
+  "summary": {
+    "inv1": {
+      "n": 9,
+      "mean_delta": 0.0,
+      "ci95": [
+        0.0,
+        0.0
+      ],
+      "up": 0,
+      "same": 9,
+      "down": 0
+    },
+    "dom1": {
+      "n": 8,
+      "mean_delta": -0.010412499999999998,
+      "ci95": [
+        -0.031237499999999994,
+        0.0
+      ],
+      "up": 0,
+      "same": 7,
+      "down": 1
+    },
+    "agg1": {
+      "n": 9,
+      "mean_delta": 0.0463,
+      "ci95": [
+        0.0,
+        0.1389
+      ],
+      "up": 1,
+      "same": 8,
+      "down": 0
+    },
+    "best_of_3_extra": {
+      "n": 8,
+      "mean_delta": 0.0520875,
+      "ci95": [
+        0.0,
+        0.1562625
+      ]
+    }
+  },
+  "void_rollouts": 0,
+  "rows": [
+    {
+      "rep": "rep2",
+      "task": "bug_fix-easy-a_crash_in_local",
+      "base1": {
+        "reward": 1.0,
+        "calls": 19,
+        "void": false
+      },
+      "inv1": {
+        "reward": 1.0,
+        "calls": 14,
+        "void": false
+      },
+      "dom1": {
+        "reward": 1.0,
+        "calls": 11,
+        "void": false
+      },
+      "agg1": {
+        "reward": 1.0,
+        "calls": 13,
+        "void": false
+      }
+    },
+    {
+      "rep": "rep2",
+      "task": "bug_fix-medium-error_key_uses_data_key",
+      "base1": {
+        "reward": 1.0,
+        "calls": 38,
+        "void": false
+      },
+      "inv1": {
+        "reward": 1.0,
+        "calls": 35,
+        "void": false
+      },
+      "dom1": {
+        "reward": 1.0,
+        "calls": 20,
+        "void": false
+      },
+      "agg1": {
+        "reward": 1.0,
+        "calls": 20,
+        "void": false
+      }
+    },
+    {
+      "rep": "rep2",
+      "task": "bug_fix-medium-incorrect_linenos_on_fstring",
+      "base1": {
+        "reward": 0.0,
+        "calls": 54,
+        "void": false
+      },
+      "inv1": {
+        "reward": 0.0,
+        "calls": 23,
+        "void": false
+      },
+      "dom1": {
+        "reward": 0.0,
+        "calls": 37,
+        "void": false
+      },
+      "agg1": {
+        "reward": 0.0,
+        "calls": 16,
+        "void": false
+      }
+    },
+    {
+      "rep": "rep2",
+      "task": "feature-medium-add_support_for_dependencies",
+      "base1": {
+        "reward": 0.0,
+        "calls": 25,
+        "void": false
+      },
+      "inv1": {
+        "reward": 0.0,
+        "calls": 19,
+        "void": false
+      },
+      "dom1": {
+        "reward": 0.0,
+        "calls": 14,
+        "void": false
+      },
+      "agg1": {
+        "reward": 0.0,
+        "calls": 23,
+        "void": false
+      }
+    },
+    {
+      "rep": "rep2",
+      "task": "schema_behavior-hard-oneof_best_error",
+      "base1": {
+        "reward": 0.8333,
+        "calls": 17,
+        "void": false
+      },
+      "inv1": {
+        "reward": 0.8333,
+        "calls": 10,
+        "void": false
+      },
+      "dom1": {
+        "reward": 0.8333,
+        "calls": 11,
+        "void": false
+      },
+      "agg1": {
+        "reward": 0.8333,
+        "calls": 10,
+        "void": false
+      }
+    },
+    {
+      "rep": "rep2",
+      "task": "security_hardening-hard-archive_path_traversal",
+      "base1": {
+        "reward": 0.3333,
+        "calls": 17,
+        "void": false
+      },
+      "inv1": {
+        "reward": 0.3333,
+        "calls": 10,
+        "void": false
+      },
+      "dom1": {
+        "reward": 0.25,
+        "calls": 4,
+        "void": false
+      },
+      "agg1": {
+        "reward": 0.75,
+        "calls": 8,
+        "void": false
+      }
+    },
+    {
+      "rep": "rep3",
+      "task": "bug_fix-easy-a_crash_in_local",
+      "base1": {
+        "reward": 1.0,
+        "calls": 21,
+        "void": false
+      },
+      "inv1": {
+        "reward": 1.0,
+        "calls": 15,
+        "void": false
+      },
+      "dom1": {
+        "reward": 1.0,
+        "calls": 10,
+        "void": false
+      },
+      "agg1": {
+        "reward": 1.0,
+        "calls": 17,
+        "void": false
+      }
+    },
+    {
+      "rep": "rep3",
+      "task": "feature-medium-add_support_for_dependencies",
+      "base1": {
+        "reward": 0.0,
+        "calls": 26,
+        "void": false
+      },
+      "inv1": {
+        "reward": 0.0,
+        "calls": 17,
+        "void": false
+      },
+      "dom1": null,
+      "agg1": {
+        "reward": 0.0,
+        "calls": 19,
+        "void": false
+      }
+    },
+    {
+      "rep": "rep3",
+      "task": "schema_behavior-hard-oneof_best_error",
+      "base1": {
+        "reward": 0.8333,
+        "calls": 22,
+        "void": false
+      },
+      "inv1": {
+        "reward": 0.8333,
+        "calls": 12,
+        "void": false
+      },
+      "dom1": {
+        "reward": 0.8333,
+        "calls": 8,
+        "void": false
+      },
+      "agg1": {
+        "reward": 0.8333,
+        "calls": 14,
+        "void": false
+      }
+    }
+  ]
+}

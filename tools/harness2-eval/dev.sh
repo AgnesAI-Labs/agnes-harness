@@ -7,7 +7,8 @@
 #                                 DEV_SUBSTRATE: executor, ag by default, oc for the Harness² default executor control;
 #                                 DEV_EXEC_RUN: the executor's proxy run id, dev-exec by default)
 #                                 DEV_IMPROVER: cx runs the improver on the Codex channel with run-config.sol.json's model,
-#                                 through the second proxy (dev.sh proxy-sol); the default is OpenCode with deepseek)
+#                                 through the second proxy (dev.sh proxy-sol); cxds the Codex channel with deepseek
+#                                 through the first proxy; the default is OpenCode with deepseek)
 #   dev.sh proxy-sol             restart the second budget proxy, for the Codex improver's model (SOL_CAP_USD, default 50)
 #   dev.sh spend                 tokens and dollars per run id of the dev log and of the second proxy's log
 set -euo pipefail
@@ -68,11 +69,15 @@ case "${1:-}" in
     export HARNESS2_CODEX_MODEL=deepseek-v4.1-flash-1017
     # The Codex improver (DEV_IMPROVER=cx): a host Codex CLI whose config.toml names the second proxy; the key is the
     # proxy's placeholder here too.
-    if [ "${DEV_IMPROVER:-oc}" = cx ]; then
+    # DEV_IMPROVER=cxds: the same Codex improver with the executor's deepseek model, through the first proxy
+    # (codex-improver-home-ds/config.toml names run id dev-improver-cxds).
+    if [ "${DEV_IMPROVER:-oc}" = cx ] || [ "${DEV_IMPROVER:-oc}" = cxds ]; then
+      if [ "$DEV_IMPROVER" = cx ]; then cfg=run-config.sol.json home=codex-improver-home
+      else cfg=run-config.deepseek.json home=codex-improver-home-ds; fi
       export HARNESS2_IMPROVER_CHANNEL=codex
-      export HARNESS2_IMPROVER_MODEL=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["model"])' "$T/run-config.sol.json")
+      export HARNESS2_IMPROVER_MODEL=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["model"])' "$T/$cfg")
       export HARNESS2_IMPROVER_CODEX_BIN="$E26/codex-host/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex"
-      export HARNESS2_IMPROVER_CODEX_HOME="$E26/codex-improver-home"
+      export HARNESS2_IMPROVER_CODEX_HOME="$E26/$home"
       export HARNESS2_IMPROVER_CODEX_KEY=budget-proxy-injects-key
     fi
     log="$OUT/sweep-$(date +%Y%m%d-%H%M%S).log"
