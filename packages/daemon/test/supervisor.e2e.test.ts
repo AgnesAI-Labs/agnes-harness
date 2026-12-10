@@ -735,10 +735,18 @@ describe('agnesd supervisor: real end-to-end', () => {
             result: {},
           })
 
-          const res = await c.call(6, 'session/prompt', {
-            sessionId,
-            prompt: [{ type: 'text', text: 'hi' }],
-          })
+          // The follow-up runner can still hold the session after the final turn is projected.
+          const res = await vi.waitFor(
+            async () => {
+              const reply = await c.call(6, 'session/prompt', {
+                sessionId,
+                prompt: [{ type: 'text', text: 'hi' }],
+              })
+              expect((reply.error as { message: string } | undefined)?.message).not.toBe('SESSION_BUSY')
+              return reply
+            },
+            { timeout: 10_000 },
+          )
           expect(res.error).toBeUndefined()
           expect((res.result as { stopReason: string }).stopReason).toBe('end_turn')
         } finally {

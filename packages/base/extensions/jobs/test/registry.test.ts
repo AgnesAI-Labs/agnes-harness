@@ -197,7 +197,7 @@ it('refuses a query-side launch or a service without Host session identity', asy
   await expect(read!.handler({}, context)).rejects.toThrow('session-bound')
   await expect(
     control!.handler({ operation: 'open' }, { ...context, session: tool.session }),
-  ).rejects.toThrow('SANDBOX_UNAVAILABLE')
+  ).resolves.toEqual({ openRefused: 'sandbox-unavailable' })
   expect(jobs.list(tool)).toEqual([])
 })
 

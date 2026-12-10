@@ -116,22 +116,38 @@ export function createJobsServices(jobs: ShellJobs): ServiceDef[] {
         const input = objectInput(raw)
         const scope = owner(ctx)
         if (input.operation === 'open') {
-          if (!ctx.sandbox?.openProcess)
-            throw new Error('SANDBOX_UNAVAILABLE: interactive process service is unavailable')
+          if (!ctx.sandbox?.openProcess) return { openRefused: 'sandbox-unavailable' }
           const shell = input.shell ?? 'bash'
           if (shell !== 'bash' && shell !== 'zsh' && shell !== 'pwsh') throw new Error('invalid shell')
-          const job = await jobs.openTerminal(
-            { ...scope, cwd: ctx.cwd, fs: ctx.fs, signal: ctx.signal, sandbox: ctx.sandbox },
-            shell,
-            ctx.cwd,
-            {
-              columns: typeof input.columns === 'number' ? input.columns : 100,
-              rows: typeof input.rows === 'number' ? input.rows : 30,
-            },
-            true,
-            'human',
-          )
-          return publicJob(job)
+          try {
+            const job = await jobs.openTerminal(
+              { ...scope, cwd: ctx.cwd, fs: ctx.fs, signal: ctx.signal, sandbox: ctx.sandbox },
+              shell,
+              ctx.cwd,
+              {
+                columns: typeof input.columns === 'number' ? input.columns : 100,
+                rows: typeof input.rows === 'number' ? input.rows : 30,
+              },
+              true,
+              'human',
+            )
+            return publicJob(job)
+          } catch (error) {
+            // Startup refusals are durable outcomes. Unexpected errors still go through the
+            // journal's unknown-outcome path, since a process might already exist.
+            const failure = error as { code?: unknown; reason?: unknown } | null
+            if (failure?.code === 'SANDBOX_UNAVAILABLE')
+              return {
+                openRefused:
+                  failure.reason === 'windows-conpty-unavailable'
+                    ? 'windows-conpty-unavailable'
+                    : 'sandbox-unavailable',
+              }
+            if (failure?.code === 'E_ACL_ACCESS_DENIED') return { openRefused: 'windows-acl-access-denied' }
+            if (failure?.code === 'E_ACL_STALE_INHERITANCE')
+              return { openRefused: 'windows-acl-stale-inheritance' }
+            throw error
+          }
         }
         if (input.operation === 'run') {
           const { command, timeoutMs = RUN_DEFAULT_TIMEOUT_MS } = input

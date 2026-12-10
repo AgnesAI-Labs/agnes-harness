@@ -193,6 +193,7 @@ export const ConversationMarkdown = memo(function ConversationMarkdown({
       : protectedSource.content
   const config = useMemo<NonNullable<XMarkdownProps['config']>>(
     () => ({
+      breaks: part === 'body',
       hooks: {
         postprocess(html) {
           let codeIndex = 0
@@ -245,7 +246,7 @@ export const ConversationMarkdown = memo(function ConversationMarkdown({
         },
       },
     }),
-    [protectedSource, shown, syntax],
+    [part, protectedSource, shown, syntax],
   )
   const callbacks = useMemo(
     () => ({ onCopy, onFragment, onRelease, syntax, t }),

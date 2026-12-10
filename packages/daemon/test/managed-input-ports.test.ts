@@ -1,6 +1,7 @@
 import { SessionPreferencesStore } from '@agnes/daemon-foundation/storage/session-preferences'
 import { CommandQueue } from '@agnes/daemon-rpc/local/command-queue'
 import { createFollowUpRunner } from '@agnes/daemon-rpc/local/follow-up-runner'
+import { sessionArchiveQueueKey } from '@agnes/daemon-rpc/local/methods/session-preferences'
 import type { ScanRead } from '@agnes/host'
 import type { Actor, EventEnvelope } from '@agnes/protocol'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -68,7 +69,7 @@ function world(facts: Fact[] = [], options: { factRead?: boolean } = {}) {
     },
     commandQueue,
     continueTurn: (queued) => continued.push(queued),
-    preferences,
+    archived: (sessionId) => preferences.get(sessionId).archived,
     ...(options.factRead ? { sessionFactRead: () => log.scan } : {}),
   })
   return { ports, entry, log, removed, opened, continued, preferences, commandQueue }
@@ -121,6 +122,29 @@ describe('managed input ports', () => {
     w.entry.session.enqueue.mockRejectedValueOnce(new Error('session closed'))
     await expect(w.ports.submitInput('session-1', input(false))).rejects.toThrow('session closed')
   })
+
+  it.each([false, true])(
+    'archive ahead of submitInput prevents enqueue and restart (dedupe=%s)',
+    async (dedupe) => {
+      const w = world()
+      queues.push(w.commandQueue)
+      let commitArchive!: () => void
+      const archiveReady = new Promise<void>((resolve) => {
+        commitArchive = resolve
+      })
+      const archive = w.commandQueue.run(sessionArchiveQueueKey(w.entry.key), w.entry.ac.signal, async () => {
+        await archiveReady
+        w.preferences.archive(w.entry.key, true)
+      })
+      const submitted = w.ports.submitInput(w.entry.key, input(dedupe))
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      commitArchive()
+      await archive
+      expect(await submitted).toEqual({ state: 'archived' })
+      expect(w.entry.session.enqueue).not.toHaveBeenCalled()
+      expect(w.continued).toEqual([])
+    },
+  )
 
   it('findUserMessage scans user/message from fromSeq and takes turn from the next turn/start', async () => {
     const w = world([
@@ -280,7 +304,7 @@ describe('managed input ports on a real session', () => {
         commandQueue,
         // Until `resume`, nothing runs the queued input: a daemon stopped before its turn started.
         continueTurn: (queued) => resume && runner(queued as never),
-        preferences: new SessionPreferencesStore(),
+        archived: () => false,
       })
       const message = { text: 'Owner said hello.', actor: core.d.actor }
       const withdrawn = await ports.submitInput('managed-real', {
