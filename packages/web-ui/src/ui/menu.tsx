@@ -104,6 +104,13 @@ function useMenuDismiss({ open, close, anchor, popup }: MenuDismissOptions) {
   return { fromPointer, cancelLeave, scheduleLeave }
 }
 
+/**
+ * antd mounts the popup at an off-screen parking spot and aligns it a frame later. A focus that
+ * scrolls would drag the dialog or page holding the portal toward that spot, and the anchor's move
+ * would then trip the scroll dismissal, closing the menu as it opens.
+ */
+const OPENING_FOCUS: FocusOptions = { preventScroll: true }
+
 type AntMenuItem = NonNullable<AntMenuProps['items']>[number]
 /** antd owns placement and menu semantics; this adapter preserves the existing keyboard contract. */
 export function Menu({
@@ -190,9 +197,10 @@ export function Menu({
     return out
   }, [ordered, selectedLabel])
   const enabled = useMemo(() => ordered.flatMap((item, i) => (item.disabled ? [] : [i])), [ordered])
-  const focus = (index: number | undefined) => {
-    if (index !== undefined) popup.current?.querySelectorAll<HTMLElement>('[role="menuitem"]')[index]?.focus()
-    else popup.current?.querySelector<HTMLElement>('[role="menu"]')?.focus()
+  const focus = (index: number | undefined, options?: FocusOptions) => {
+    if (index !== undefined)
+      popup.current?.querySelectorAll<HTMLElement>('[role="menuitem"]')[index]?.focus(options)
+    else popup.current?.querySelector<HTMLElement>('[role="menu"]')?.focus(options)
   }
   useEffect(() => {
     if (!open) return
@@ -210,7 +218,7 @@ export function Menu({
         const menu = popup.current?.querySelector<HTMLElement>('[role="menu"]')
         const node =
           index === undefined ? menu : menu?.querySelectorAll<HTMLElement>('[role="menuitem"]')[index]
-        node?.focus()
+        node?.focus(OPENING_FOCUS)
       }
       endOnOpen.current = false
     }
@@ -254,7 +262,7 @@ export function Menu({
         <div
           ref={(node) => {
             popup.current = node
-            if (node && open) focus(endOnOpen.current ? enabled.at(-1) : enabled[0])
+            if (node && open) focus(endOnOpen.current ? enabled.at(-1) : enabled[0], OPENING_FOCUS)
           }}
           onPointerEnter={cancelLeave}
           onPointerLeave={scheduleLeave}
