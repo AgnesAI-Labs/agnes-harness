@@ -1,0 +1,67 @@
+{
+  "name": "@nk3750/agh-clawlens",
+  "version": "1.0.1",
+  "description": "Agent observability and guardrails for the AGH Harness workbench.",
+  "type": "module",
+  "main": "./index.mjs",
+  "exports": {
+    ".": "./index.mjs",
+    "./package.json": "./package.json"
+  },
+  "license": "MIT",
+  "engines": {
+    "node": ">=22"
+  },
+  "files": [
+    "index.mjs",
+    "src/",
+    "README.md",
+    "README.zh-CN.md"
+  ],
+  "agnesDocs": {
+    "en": "README.md",
+    "zh-CN": "README.zh-CN.md"
+  },
+  "openclaw": {
+    "compat": {
+      "pluginApi": ">=2026.3.24-beta.2",
+      "minGatewayVersion": "2026.4.0"
+    }
+  },
+  "agnes": {
+    "metadata": {
+      "displayName": "ClawLens",
+      "summary": "Agent observability and guardrails for the AGH Harness workbench.",
+      "description": "ClawLens records agent tool calls, scores their risk, keeps a local audit log, and turns guardrails into block, approval or notify decisions. The approvalGrants.list tool reports which approvals are still usable and when they expire.",
+      "locales": {
+        "zh-CN": {
+          "displayName": "ClawLens",
+          "summary": "面向 AGH Harness 工作台的智能体可观测性与护栏插件。",
+          "description": "ClawLens 记录智能体的工具调用、评估调用风险、维护本地审计日志，并把护栏落成阻断、审批或通知三种决策；approvalGrants.list 工具用于查询当前仍然可用的审批授权及其失效时间。"
+        }
+      }
+    },
+    "plugins": [
+      {
+        "name": "clawlens",
+        "targetName": "agh-clawlens",
+        "entry": "./index.mjs",
+        "capabilities": [
+          "tool:approvalGrants.list"
+        ],
+        "metadata": {
+          "displayName": "ClawLens",
+          "summary": "Agent observability and guardrails for the AGH Harness workbench.",
+          "description": "ClawLens watches agent tool calls, scores their risk and keeps a local audit trail. It registers the approvalGrants.list tool so an agent can reuse approvals an operator already granted instead of prompting again.",
+          "locales": {
+            "zh-CN": {
+              "displayName": "ClawLens",
+              "summary": "面向 AGH Harness 工作台的智能体可观测性与护栏插件。",
+              "description": "ClawLens 观察智能体的工具调用、评估风险并保留本地审计轨迹；它注册 approvalGrants.list 工具，让智能体复用操作者已经批准的授权，避免重复发起审批。"
+            }
+          }
+        }
+      }
+    ]
+  }
+}
