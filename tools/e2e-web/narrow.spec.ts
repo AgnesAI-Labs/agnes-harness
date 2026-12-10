@@ -305,11 +305,7 @@ for (const [locale, theme] of [
       await expand(account.locator('#config-account-advanced'))
       await inspect('wizard-account-form')
       // Traverse every wizard step with a real loopback account.
-      const catalog = (await client.config.test({ providerId: 'deepseek' })).models
-      const model = catalog[0]?.id
-      const modelLabel = catalog[0]?.name ?? model
-      if (!model || !modelLabel) throw new Error('The installed provider must declare a fixture model')
-      const { startProviderFixture } = await import('../acceptance/provider-fixture.js')
+      const { FIXTURE_MODEL: model, startProviderFixture } = await import('../acceptance/provider-fixture.js')
       const provider = await startProviderFixture('NARROW_READY', undefined, model)
       try {
         await expand(account.locator('#config-account-advanced'))
@@ -372,6 +368,11 @@ for (const [locale, theme] of [
           )
           .toBe(true)
         const offered = (await client.apis()).profile.models
+        // The composer names a model from the saved account, exactly as the Web model picker does.
+        const modelLabel =
+          (await client.config.get()).accounts
+            ?.find((entry) => entry.route === route)
+            ?.models.find((entry) => entry.id === model)?.name ?? model
         expect(offered).not.toEqual(
           expect.arrayContaining([expect.objectContaining({ route: 'demo', id: 'demo-model' })]),
         )

@@ -1,11 +1,17 @@
 import { randomBytes } from 'node:crypto'
 import { createServer } from 'node:http'
 
+/**
+ * The model the loopback fixture lists and serves. DeepSeek is a dynamic catalogue: a keyless
+ * `config.test` lists no models, so tests take the id from here and read names from the saved account.
+ */
+export const FIXTURE_MODEL = 'deepseek-v4-flash'
+
 /** Loopback-only deterministic provider used by real-process acceptance, never an external model. */
 export async function startProviderFixture(
   reply = 'Shared backend acceptance reply.',
   initialTool?: { name: string; args: Record<string, unknown> },
-  model = 'deepseek-v4-flash',
+  model = FIXTURE_MODEL,
   stream?: () => AsyncIterable<string>,
   captureSchemas = false,
 ) {
