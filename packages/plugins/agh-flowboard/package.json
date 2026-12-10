@@ -1,0 +1,71 @@
+{
+  "name": "agh-flowboard",
+  "version": "5.3.1",
+  "description": "FlowBoard project workspaces, Kanban tasks, and project rules as a callable tool for AGH Harness agents.",
+  "type": "module",
+  "license": "MIT",
+  "main": "./index.mjs",
+  "exports": {
+    ".": "./index.mjs",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.mjs",
+    "src/**",
+    "README.md",
+    "README.zh-CN.md"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "keywords": [
+    "agh-plugin",
+    "flowboard",
+    "project-management",
+    "kanban"
+  ],
+  "agnes": {
+    "metadata": {
+      "displayName": "FlowBoard",
+      "summary": "Project workspaces, a Kanban task board, and project rule sections served by a local FlowBoard dashboard.",
+      "description": "Registers the flowboard tool that reads the workspace manifest, one agent's assignment state, and project rule sections from a FlowBoard dashboard over HTTP.",
+      "locales": {
+        "zh-CN": {
+          "displayName": "FlowBoard 项目看板",
+          "summary": "把本机 FlowBoard 仪表盘的项目、看板任务与项目规则接入 AGH Harness 工作台。",
+          "description": "注册 flowboard 工具，通过 HTTP 读取 FlowBoard 仪表盘的工作区清单、单个智能体的任务状态与项目规则分节。"
+        }
+      },
+      "agnesDocs": {
+        "en": "./README.md",
+        "zh-CN": "./README.zh-CN.md"
+      }
+    },
+    "plugins": [
+      {
+        "id": "rasimme-flowboard",
+        "name": "flowboard",
+        "entry": "./index.mjs",
+        "capabilities": [
+          "tool:main"
+        ],
+        "metadata": {
+          "displayName": "FlowBoard",
+          "summary": "Project workspaces, a Kanban task board, and project rule sections served by a local FlowBoard dashboard.",
+          "description": "Registers the flowboard tool that reads the workspace manifest, one agent's assignment state, and project rule sections from a FlowBoard dashboard over HTTP.",
+          "locales": {
+            "zh-CN": {
+              "displayName": "FlowBoard 项目看板",
+              "summary": "把本机 FlowBoard 仪表盘的项目、看板任务与项目规则接入 AGH Harness 工作台。",
+              "description": "注册 flowboard 工具，通过 HTTP 读取 FlowBoard 仪表盘的工作区清单、单个智能体的任务状态与项目规则分节。"
+            }
+          },
+          "agnesDocs": {
+            "en": "./README.md",
+            "zh-CN": "./README.zh-CN.md"
+          }
+        }
+      }
+    ]
+  }
+}
