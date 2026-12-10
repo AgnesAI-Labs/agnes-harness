@@ -313,6 +313,8 @@ export async function section(page: Page, id: string) {
         .getByTestId('review-view')
         .getByRole('radio', { name: /^(Feedback|反馈记录)$/ })
         .check()
+    // The Skills tab opens on the market; local skill management lives under Installed.
+    if (id === 'skills') await page.getByTestId('skills-segment-installed').click()
     return
   }
   if (id === 'history' || id === 'archived') {

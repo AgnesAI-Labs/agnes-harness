@@ -414,16 +414,12 @@ test('UI background jobs and schedule cards persist observable results', async (
   await section(page, 'jobs')
   const terminal = page.getByTestId('terminal-panel')
   await expect(terminal).toBeVisible()
-  await terminal.getByTestId('terminal-tab').filter({ hasText: 'E2E_JOB_OK' }).click()
   const job = (await session.jobsRead()).jobs.find((row) => row.command.includes('E2E_JOB_OK'))
   if (!job) throw new Error('Completed agent job required')
   expect(job.status).toBe('completed')
-  await expect(
-    page.getByTestId('workbench-terminal-output').locator('.xterm-accessibility-tree'),
-  ).toContainText(`Process exited (${job.code})`)
-  await expect(
-    page.getByTestId('workbench-terminal-output').locator('.xterm-accessibility-tree'),
-  ).toContainText('E2E_JOB_OK')
+  expect((await session.jobsRead(job.id)).job?.stdout).toContain('E2E_JOB_OK')
+  // An exited one-shot agent shell keeps its result on the job but opens no terminal tab.
+  await expect(terminal.getByTestId('terminal-tab').filter({ hasText: 'E2E_JOB_OK' })).toHaveCount(0)
   // The interactive PTY flow is covered in workbench.spec.ts, where terminals now live.
   await section(page, 'schedules')
   await expect(page.getByTestId('schedules-row')).toContainText('E2E tool reminder')
