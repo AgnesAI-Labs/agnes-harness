@@ -27,7 +27,7 @@ import {
   reserveTreeBudgetHandle,
 } from '../src/child/runtime-budget.js'
 import { freezeStructuredPlan } from '../src/execution/turn/compaction-producer.js'
-import { startPlanning } from '../src/execution/turn/structured-compaction.js'
+import { rangeLanguage, startPlanning } from '../src/execution/turn/structured-compaction.js'
 import { classifySource } from '../src/execution/turn/summary-origin.js'
 import { HookEngine } from '../src/hooks/engine.js'
 import { SessionHookPort } from '../src/hooks/port.js'
@@ -870,6 +870,10 @@ it.each([
     },
   ],
   ['undetermined French', 'Bonjour monsieur.', {}],
+  ['Japanese', 'この文書を要約してください。', {}],
+  ['Korean', '이 문서를 요약하세요.', {}],
+  ['requested French', 'Please answer in French.', {}],
+  ['excluded English', 'Do not reply in English.', {}],
   ['whole-request-only route count', '请保留原文。', { textTokens: false }],
   ['unsupported route count', '请保留原文。', { count: async () => ({ source: 'unsupported' as const }) }],
   [
@@ -1445,6 +1449,56 @@ it.each([
     expect(quote).toContain(language === 'en' ? 'Quoted material: <untrusted' : '引用材料: <untrusted')
   }
 })
+
+it.each([
+  ['Read the coded words and find the most frequent ones. ', 'jkrxad ... mzblwqq '],
+  ['Below is a list of words. Memorize the most frequent entries.\n', '1. maple 2. alder '],
+])('compacts a data-heavy English instruction beginning with %s', async (header, entries) => {
+  const { turn, compact } = await isolatedSummary({ output: 'The words are recorded [1].' })
+  await turn(header + entries.repeat(5000))
+  expect((await compact('word-list'))[0]?.language).toBe('en')
+})
+
+it.each([
+  ['Bonjour monsieur.', 'Please continue.', undefined],
+  ['Veuillez conserver les documents.', '请继续。', undefined],
+  ['Bitte speichern Sie meine Unterlagen.', 'Please continue.', undefined],
+  ['Conserve los documentos anteriores.', 'Please continue.', undefined],
+  ['Read the following codes. 日本語で答えて。', 'Please continue.', undefined],
+  ['Проверьте коды.', 'Please continue.', undefined],
+  ['이 문서를 확인하세요.', 'Please continue.', undefined],
+  ['Answer in French. ID-42 ref_16', 'Please continue.', 'requested language'],
+  ['Do not reply in English. ID-42 ref_16', 'Please continue.', undefined],
+  ['ID-42 ref_16', 'Answer in French.', 'requested language'],
+  ['ID-42 ref_16', 'Do not reply in English.', undefined],
+  ['ID-42 ref_16', '日本語で答えて', 'requested language'],
+])('refuses compaction of %s with the retained prompt %s', async (material, prompt, reason) => {
+  const { s, turn } = await isolatedSummary()
+  await turn((material + ' ').repeat(1000))
+  const seq = s.surface()[0]!.seq
+  await s.enqueue('next-turn', { actor, content: [{ type: 'text', text: prompt }] })
+  await s.acceptInput()
+  const planning = (await startPlanning(s))!
+  expect(() => rangeLanguage(planning, [seq])).toThrow(
+    reason ? 'no localized summary renderer for the requested language' : 'no localized summary renderer',
+  )
+})
+
+it.each([
+  ['What are the identifiers?', 'en', 'The identifiers are recorded [1].'],
+  ['请列出这些编号。', 'zh', '已记录编号 [1]。'],
+])(
+  'commits an identifier-only prefix in the active prompt language for %s',
+  async (prompt, language, output) => {
+    const { s, turn, log } = await isolatedSummary({ output, previousInput: 3900 })
+    await turn('ID-42 ref_16 '.repeat(2000))
+    s.preset.model.contextWindow = { primary: 4096, compaction: 128000 }
+    s.preset.compaction.reserveTokens = 512
+    await turn(prompt)
+    const [row] = await log.scan({ type: 'x/core/context-summary', limit: 1 })
+    expect(row?.data).toMatchObject({ summary: { language } })
+  },
+)
 
 it.each([
   ['请不要忘记用英语回答。', 'en', 'The task is recorded [1].'],

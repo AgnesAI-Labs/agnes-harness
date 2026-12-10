@@ -7,9 +7,9 @@ import type { DecisionSnapshot } from '@agnes/extension-api'
 import { DEFAULT_JSON_DATA_MAX_BYTES, type UserMessage } from '@agnes/protocol'
 import { hasTrustedToolCallProvenance } from '../../registry/tool-policy.js'
 import type { ContextHistory } from '../../request/context-history.js'
-import { promptLanguage } from '../../request/note-language.js'
+import { promptLanguage, promptProse } from '../../request/note-language.js'
 import { originalBlockBytes } from '../../request/structured-history.js'
-import { classifySource, documentEvidence } from './summary-origin.js'
+import { classifySource, documentEvidence, sourceParts } from './summary-origin.js'
 
 export { sourceParts } from './summary-origin.js'
 
@@ -33,9 +33,9 @@ function original(history: ContextHistory, b: SourceBlock) {
 
 function requestedLanguage(text: string, excluded: Set<string>) {
   const directives =
-    /(?:使用|用|以)\s*((?:简体)?中文|英语|英文|[\p{Script=Han}]{1,6}(?:语|文))(?:回答|写|总结|回复|生成|输出)|\b(?:summari[sz]e|write|respond|answer|reply) in ((?:simplified )?Chinese|English|French|German|Japanese|Korean|Spanish|Portuguese|Russian|Arabic|Italian|Hindi|Thai)\b/giu
+    /(?:使用|用|以)\s*((?:简体)?中文|英语|英文|[\p{Script=Han}]{1,6}(?:语|文))(?:回答|写|总结|回复|生成|输出)|\b(?:summari[sz]e|write|respond|answer|reply) in ((?:simplified )?Chinese|English|French|German|Japanese|Korean|Spanish|Portuguese|Russian|Arabic|Italian|Hindi|Thai)\b|(日本語)で(?:答え|回答|返信|要約)/giu
   for (const match of [...text.matchAll(directives)].reverse()) {
-    const name = match[1] ?? match[2]!
+    const name = match[1] ?? match[2] ?? match[3]!
     const language = /^(?:英语|英文|English)$/iu.test(name)
       ? 'en'
       : /^(?:(?:简体)?中文|(?:simplified )?Chinese)$/iu.test(name)
@@ -53,11 +53,55 @@ function requestedLanguage(text: string, excluded: Set<string>) {
   }
 }
 
+// Only remove recognizable data. Undetermined prose is a refusal, while identifiers
+// alone leave the choice open for a retained user message.
+function dataLanguage(source: string) {
+  const text = promptProse(source)
+  if (/[^\p{Script=Latin}\p{Script=Common}\p{Script=Inherited}]/u.test(text)) return 'unsupported'
+  const unnumbered = text.replace(/\b\d+[.)][ \t]+[\p{Script=Latin}'-]+(?=\s|$)/gu, ' ')
+  const prose = unnumbered.replace(/\S+/gu, (token) =>
+    /^[\w./:-]+$/u.test(token) && /[\d_]/u.test(token) ? ' ' : token,
+  )
+  if (!/\p{L}/u.test(prose)) return undefined
+  // A long run of codes may share a line with the introductory sentence. Require
+  // either fixed-width fields or explicit list separators before setting it aside.
+  const sentences = prose.split(/(?<=\p{L}[.!?:])\s+|\n+/u)
+  const headers = sentences.filter((sentence) => {
+    const fields = sentence
+      .trim()
+      .split(/[\s,]+|\.{3,}/u)
+      .filter(Boolean)
+    if (fields.length < 16 || !fields.every((field) => /^[a-z]+$/iu.test(field))) return true
+    return !/,|\.{3,}/u.test(sentence) && !fields.every((field) => field.length === fields[0]!.length)
+  })
+  return promptLanguage(headers.join(' ')) ?? 'unsupported'
+}
+
+function retainedLanguage(p: Planning, end: number, excluded: Set<string>) {
+  for (const node of p.surface.toReversed()) {
+    if (node.seq === end) break
+    if (node.kind !== 'user') continue
+    const data = node.event.data as UserMessage
+    const owner = data.content.flatMap((block, i) =>
+      block.type === 'text'
+        ? sourceParts(node.event, i, block.text).filter((part) => part.purpose === 'owner-task')
+        : [],
+    )
+    if (!owner.length) continue
+    const text = owner.map((part) => part.text).join('\n')
+    const explicit = requestedLanguage(text, excluded)
+    if (explicit) return explicit === 'en' ? 'English' : 'Chinese'
+    return promptLanguage(text) ?? 'unsupported'
+  }
+}
+
 export function summaryLanguage(
-  history: ContextHistory,
+  p: Planning,
   blocks: SourceBlock[],
+  end: number,
   instructions?: string,
 ): 'en' | 'zh' {
+  const { history } = p
   const excluded = new Set<string>()
   let explicit = requestedLanguage(instructions ?? '', excluded)
   let inferred: string | undefined
@@ -66,13 +110,21 @@ export function summaryLanguage(
     const text = original(history, b)
     if (!text.trim()) continue
     explicit ??= requestedLanguage(text, excluded)
-    inferred ??= promptLanguage(text) ?? 'unsupported'
+    inferred ??= promptLanguage(text) ?? dataLanguage(text)
   }
-  if (!inferred) {
-    const document = blocks.findLast((b) => b.role === 'user' && b.purpose === 'material')
-    if (document) inferred = promptLanguage(original(history, document))
+  for (const b of blocks.toReversed()) {
+    if (inferred) break
+    if (b.role !== 'user' || b.purpose !== 'material') continue
+    const text = original(history, b)
+    inferred = promptLanguage(text)
+    // A long owner prompt is stored as material. Preserve its language veto, without
+    // treating a quoted material directive as the owner's choice of renderer.
+    if (classifySource(history.rows.get(b.origin.seq)!.event, b.block) === 'owner-task')
+      requestedLanguage(text, excluded)
+    inferred ??= dataLanguage(text)
   }
   if (explicit) return explicit
+  if (!inferred && blocks.some((b) => b.role === 'user')) inferred = retainedLanguage(p, end, excluded)
   if (inferred === 'Chinese' && !excluded.has('zh')) return 'zh'
   if (inferred === 'English' && !excluded.has('en')) return 'en'
   const locale = blocks.filter((b) => b.purpose === 'owner-task').at(-1)

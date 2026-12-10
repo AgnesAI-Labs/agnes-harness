@@ -30,6 +30,10 @@ const ENGLISH_WORDS = new Set(
   ),
 )
 
+/** Remove fenced and inline code before inferring a language from prose. */
+export const promptProse = (text: string): string =>
+  text.replace(/```[\s\S]*?(```|$)/g, ' ').replace(/`[^`\n]*`/g, ' ')
+
 /**
  * The language a prompt is written in, read from its script alone (no model call): Chinese,
  * Japanese, Korean or English, or none when the prompt is empty, mixed or in another language, so
@@ -37,7 +41,7 @@ const ENGLISH_WORDS = new Set(
  * a Chinese request that pastes an English log is still a Chinese request.
  */
 export function promptLanguage(text: string): string | undefined {
-  const prose = text.replace(/```[\s\S]*?(```|$)/g, ' ').replace(/`[^`\n]*`/g, ' ')
+  const prose = promptProse(text)
   const han = prose.match(/\p{Script=Han}/gu)?.length ?? 0
   const kana = prose.match(/[\p{Script=Hiragana}\p{Script=Katakana}]/gu)?.length ?? 0
   const hangul = prose.match(/\p{Script=Hangul}/gu)?.length ?? 0

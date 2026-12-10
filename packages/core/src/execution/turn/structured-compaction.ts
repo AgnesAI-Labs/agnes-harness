@@ -191,7 +191,7 @@ function sources(p: Planning, seqs: readonly number[]) {
 }
 
 export function rangeLanguage(p: Planning, seqs: readonly number[], instructions?: string) {
-  return summaryLanguage(p.history, sources(p, seqs).blocks, instructions)
+  return summaryLanguage(p, sources(p, seqs).blocks, seqs.at(-1)!, instructions)
 }
 
 export function planStructured(
@@ -220,7 +220,7 @@ export function planStructured(
   const selected = new Set(a.replace.seqs)
   if (!blocks.length || !p.budget) throw new CoreError('E_BUDGET', 'no mappable sources or primary budget')
   const visible = p.budget.visible
-  const language = summaryLanguage(p.history, blocks, a.plan.customInstructions)
+  const language = summaryLanguage(p, blocks, a.replace.end, a.plan.customInstructions)
   const spec: Omit<FrozenPlan, 'ticket' | 'mode'> = {
     language,
     maxSummaryTokens: direct ? visible : Math.min(visible, a.plan.maxTokens),
