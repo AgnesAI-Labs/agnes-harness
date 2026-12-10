@@ -61,10 +61,11 @@ it('an unlisted action is still refused', async () => {
   expect(calls).toEqual([])
 })
 
-it('admits only the active Feishu row and trusted group credentials, and withdraws an in-flight answer', async () => {
+const feishuPackageIds = ['@agnes/channel-feishu', '@yuzigewmy/channel-feishu']
+
+it.each(feishuPackageIds)('admits and cancels trusted %s group questions', async (packageId) => {
   const directory = mkdtempSync(join(tmpdir(), 'agh-channel-group-admission-'))
   const rowId = 'ext:agnes.channel-feishu'
-  const packageId = '@agnes/channel-feishu'
   const integrity = 'sha256-feishu-test'
   const pkg = {
     id: packageId,
@@ -80,7 +81,7 @@ it('admits only the active Feishu row and trusted group credentials, and withdra
       JSON.stringify({ agnes: { plugins: [{ id: rowId, export: 'main', apiRange: '^5.26.0' }] } }),
     )
     const { created } = services({
-      manager: { inventory: async () => ({ packages: [pkg] }) },
+      manager: { inventory: async () => ({ packages: [pkg, { ...pkg, id: '@other/feishu' }] }) },
       profileDirectory: async () => directory,
     })
     const answer = { text: 'public answer', model: 'model' }
@@ -107,7 +108,11 @@ it('admits only the active Feishu row and trusted group credentials, and withdra
     const dispatch = (value: unknown, source = lane) =>
       created.channelInteraction(source, value, worker.signal)
     for (const invalid of [
-      { ...frame, caller: { ...caller, provider: 'dingtalk' } },
+      {
+        ...frame,
+        caller: { ...caller, provider: 'dingtalk' },
+        credential: { ...credential, channel: 'dingtalk' },
+      },
       { ...frame, caller: { ...caller, packageId: '@other/feishu' } },
       { ...frame, caller: { ...caller, owner: 'different' } },
       { ...frame, caller: { ...caller, integrity: 'stale' } },
@@ -141,6 +146,9 @@ it('admits only the active Feishu row and trusted group credentials, and withdra
     const inFlight = dispatch(frame)
     await vi.waitFor(() => expect(ask).toHaveBeenCalledTimes(2))
     const signal = ask.mock.calls[1]?.[1]
+    await expect(
+      dispatch({ ...cancel, caller: { ...caller, packageId: '@other/feishu' } }),
+    ).rejects.toMatchObject({ data: { code: 'CAPABILITY_DENIED' } })
     await dispatch({ ...cancel, caller: { ...caller, owner: 'different' } })
     expect(signal?.aborted).toBe(false)
     await dispatch(cancel)

@@ -139,7 +139,11 @@ function createChannelInteractionAdmission(
         throw rpcError('CAPABILITY_DENIED')
     }
     if (p.kind === 'group' || p.kind === 'cancel-group') {
-      if (provider !== 'feishu' || packageId !== '@agnes/channel-feishu') throw rpcError('CAPABILITY_DENIED')
+      if (
+        provider !== 'feishu' ||
+        (packageId !== '@agnes/channel-feishu' && packageId !== '@yuzigewmy/channel-feishu')
+      )
+        throw rpcError('CAPABILITY_DENIED')
       const { requestKey } = p
       if (typeof requestKey !== 'string' || !GROUP_REQUEST_KEY.test(requestKey))
         throw rpcError('INVALID_PARAMS')
