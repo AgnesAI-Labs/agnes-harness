@@ -1,5 +1,5 @@
 import type { SourceBlock } from '@agnes/core-common/context-pipeline'
-import { CoreError, type Event } from '@agnes/core-common/types'
+import type { Event } from '@agnes/core-common/types'
 import type { UserMessage } from '@agnes/protocol'
 
 const htmlBoundary = /<\/?(?:blockquote|pre|code|details)\b/iu
@@ -36,6 +36,10 @@ export function classifySource(event: Event, index: number): SourceBlock['purpos
 // Only split a plain owner preface followed entirely by explicitly marked material.
 export function sourceParts(event: Event, index: number, text: string) {
   const purpose = classifySource(event, index)
+  // A pasted document has no reliable internal role boundaries. Keep it as a single
+  // physical citation, and never promote its embedded instructions to owner constraints.
+  if (purpose === 'owner-task' && Buffer.byteLength(text) > 8192)
+    return [{ text, purpose: 'material' as const }]
   if (purpose !== 'mixed') return [{ text, purpose }]
   const html = htmlBoundary.exec(text)
   if (html) {
@@ -59,7 +63,7 @@ export function sourceParts(event: Event, index: number, text: string) {
         ...(preface ? [{ text: preface, purpose: 'owner-task' as const }] : []),
         { text: material, purpose: 'material' as const },
       ]
-    throw new CoreError('E_ENVELOPE', 'owner message contains ambiguous HTML material')
+    return [{ text, purpose: 'material' as const }]
   }
   const start = /^(?: {0,3}>| {4}| *\t)/mu.exec(text)?.index
   if (start !== undefined && start > 0) {
@@ -75,5 +79,27 @@ export function sourceParts(event: Event, index: number, text: string) {
         { text: material, purpose: 'material' as const },
       ]
   }
-  throw new CoreError('E_ENVELOPE', 'owner message contains unseparated quoted material')
+  return [{ text, purpose: 'material' as const }]
+}
+
+// A pasted receipt or constraint stays quoted evidence. Keep only exact, bounded
+// sentence spans; the SHA on their enclosing source binds every byte offset.
+export function documentEvidence(text: string, startByte: number) {
+  const spans: [number, number][] = []
+  const statements = /[^。！？.!?\n]+[。！？.!?]?/gu
+  const relevant =
+    /(?:\b(?:must not|never|do not|already (?:completed|confirmed|booked|paid)|receipt(?: id)?[=:#])\b|不得|禁止|不可重复|已完成|已付款|回执)/iu
+  let offset = startByte,
+    prior = 0
+  for (const match of text.matchAll(statements)) {
+    const start = offset + Buffer.byteLength(text.slice(prior, match.index))
+    const end = start + Buffer.byteLength(match[0])
+    if (end - start <= 256 && relevant.test(match[0])) {
+      spans.push([start, end])
+      if (spans.length === 3) break
+    }
+    offset = end
+    prior = match.index + match[0].length
+  }
+  return spans
 }

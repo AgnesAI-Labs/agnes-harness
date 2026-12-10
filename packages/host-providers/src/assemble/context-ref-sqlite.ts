@@ -1,5 +1,5 @@
-import type { DatabaseSync } from 'node:sqlite'
-import { type IntegrityRow, verifyIntegrityRows } from '@agnes/core'
+import { DatabaseSync } from 'node:sqlite'
+import { type IntegrityRow, Kernel, verifyIntegrityRows } from '@agnes/core'
 import { sqliteHistoryRows } from '@agnes/host-infrastructure/adapters/storage-sqlite'
 import type { ContextPageStorage } from './context-ref-reader.js'
 import type { HistoryWitness } from './history-authorizer.js'
@@ -93,6 +93,23 @@ export function sqliteContextPageStorage(
   }
   return {
     confirm,
+    peerCut: (key) =>
+      Number(ledger.prepare('SELECT max(seq) AS head FROM events WHERE session_key=?').get(key)?.head ?? 0),
+    async peerPrefix(base, scope, reserve, signal) {
+      const file = ledger
+        .prepare('PRAGMA database_list')
+        .all()
+        .find((d) => d.name === 'main')?.file
+      if (typeof file !== 'string' || !file) throw new Error('history authority unavailable')
+      const db = new DatabaseSync(file, { readOnly: true })
+      try {
+        db.exec('BEGIN')
+        const reader = sqliteHistoryRows(db).prefixStorage(base, reserve, () => {})
+        return await Kernel.contextHistory.readContextPrefix(reader, scope.session, scope.cut, signal)
+      } finally {
+        db.close()
+      }
+    },
     creationSeq: (key, incarnation) => Number(creation.get(key, incarnation)?.seq ?? 0),
     readBlock(entry, reserve) {
       ledger.exec('BEGIN')

@@ -549,10 +549,7 @@ export function retentionOf(context: object) {
 function freshnessNote(a: RetentionAttempt) {
   if (a.policy.volatility !== 'volatile' && a.policy.maxAgeMs === undefined) return []
   const age = a.policy.maxAgeMs === undefined ? '' : ', maximum age ' + a.policy.maxAgeMs + ' ms'
-  const instruction = a.currentRead
-    ? 'For the current value, request a new read with ' + a.currentRead + ' through normal tool admission.'
-    : 'The current value is unverified. Only this historical observation is available.'
-  return [textBlock('[Observed ' + a.observedAt + age + '. ' + instruction + ']')]
+  return [textBlock('[Observed ' + a.observedAt + age + '.]')]
 }
 
 export async function boundTyped(content: Content, a: RetentionAttempt) {

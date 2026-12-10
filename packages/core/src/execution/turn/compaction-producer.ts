@@ -140,7 +140,17 @@ export async function freezeStructuredPlan(
   const target = resolveModel(s, 'compaction')
   const cap = s.d.provider.models().find((m) => m.route === target.route && m.id === target.model)?.maxTokens
   const plan = { ...structuredClone(requested), maxTokens: Math.min(cap ?? Infinity, requested.maxTokens) }
-  const replace = summaryRange(plan, p.surface)
+  let replace = summaryRange(plan, p.surface)
+  const completed = p.surface.filter((n, i) => n.seq <= completedThrough && i < p.active)
+  const last = completed.at(-1)
+  if (last && replace.end > last.seq && last.seq >= replace.start) {
+    const next = p.surface[completed.length]
+    if (!next) throw new CoreError('E_SURFACE_RANGE', 'no retained suffix')
+    delete plan.turnPrefixRange
+    plan.summarizeRange = [plan.summarizeRange[0], last.seq]
+    plan.keepFromSeq = next.seq
+    replace = summaryRange(plan, p.surface)
+  }
   const draft = planStructured(s, p, { replace, plan }, completedThrough)
   signal.throwIfAborted()
   return {

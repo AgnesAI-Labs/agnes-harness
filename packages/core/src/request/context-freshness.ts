@@ -1,8 +1,89 @@
 import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
+import {
+  hasAuthenticToolPolicyHash,
+  hasTrustedToolCallProvenance,
+  type PersistedToolPolicyFields,
+} from '../registry/tool-policy.js'
 import type { SessionImpl } from '../step/session.js'
-import type { ContextHistory } from './context-history.js'
+import type { ContextHistory, PhysicalRow } from './context-history.js'
 
 const prefix = '[live context result freshness]\n'
+
+export function receiptFreshness(s: SessionImpl, rows: ReadonlyMap<number, PhysicalRow>) {
+  const now = s.d.clock()
+  const freshReceipts = new Set<number>()
+  const hints = new Map<number, { text: string; refreshTool?: string }>()
+  const calls = new Map<
+    number,
+    { id: string; seq: number; name: string; safe: boolean; fingerprint?: string }
+  >()
+  const activeTurn = s.op()?.meta.turn
+  let turnStart: number | undefined
+  let lastMutation = 0
+  for (const { event } of rows.values()) {
+    if (
+      event.type === 'turn/start' &&
+      event.trust === 'trusted' &&
+      event.origin === 'system' &&
+      activeTurn !== undefined &&
+      (event.data as { turn: number }).turn === activeTurn
+    )
+      turnStart = event.seq
+    if (!hasTrustedToolCallProvenance(event)) continue
+    const d = event.data as PersistedToolPolicyFields & { toolUseId: string; name: string }
+    const safe =
+      hasAuthenticToolPolicyHash(d) && !!d.resolvedPolicy?.isReadOnly && !d.resolvedPolicy.isDestructive
+    calls.set(event.seq, {
+      id: d.toolUseId,
+      seq: event.seq,
+      name: d.name,
+      safe,
+      ...(d.definitionFingerprint ? { fingerprint: d.definitionFingerprint } : {}),
+    })
+    if (!safe) lastMutation = event.seq
+  }
+  for (const { event, origin } of rows.values()) {
+    if (event.type !== 'tool/result') continue
+    const record = s.d.log.contextToolRetention(origin.lane, event.id, event.seq)
+    if (!record || canonicalJson(origin) !== canonicalJson(record.origin)) continue
+    const { policy, observedAt } = record.stamp
+    const bound = calls.get(event.sourceEventSeqs?.[0] ?? -1)
+    const call = bound?.id === (event.data as { toolUseId: string }).toolUseId ? bound : undefined
+    if (
+      call &&
+      turnStart !== undefined &&
+      call.seq < event.seq &&
+      call.seq >= turnStart &&
+      call.seq >= lastMutation &&
+      !(event.data as { isError?: boolean }).isError
+    ) {
+      freshReceipts.add(event.seq)
+      continue
+    }
+    if (
+      policy.volatility !== 'volatile' &&
+      (policy.maxAgeMs === undefined || now - Date.parse(observedAt) < policy.maxAgeMs)
+    )
+      continue
+    const def = call && s.turn?.snapshot.byName.get(call.name)
+    const named =
+      call && def && def.definitionFingerprint === call.fingerprint && policy.rereadCost !== 'unavailable'
+    let advice = ''
+    if (named)
+      advice = call.safe
+        ? ' Before answering with its current value, re-invoke ' +
+          call.name +
+          ' through normal tool admission.'
+        : ' Before answering with its current value, re-invoke ' +
+          call.name +
+          ' only for an authorized read-only operation. If it would repeat a side effect, verify through a separate read tool.'
+    hints.set(event.seq, {
+      text: 'Earlier snapshot. The current value is unverified.' + advice,
+      ...(named && call.safe ? { refreshTool: call.name } : {}),
+    })
+  }
+  return { receiptHints: hints, freshReceipts }
+}
 
 /** Project the approved C3 receipt companion. Source keys and versions remain private.
  * A fresh historical snapshot alone cannot establish the current state of a volatile resource. */
@@ -12,6 +93,7 @@ export function observationFreshness(
   visible: readonly number[],
   now: number,
 ) {
+  const visibleReceipts = new Set(visible)
   const selected = new Set(visible)
   const dependencies = new Map<string, number>()
   const unknown = new Set<number>()
@@ -64,6 +146,7 @@ export function observationFreshness(
     }
   }
   const stale = new Map<number, string>()
+  const refreshTools = new Set<string>()
   let sourceSeq = 0
   for (const { origin, event } of history.rows.values()) {
     if (event.type !== 'tool/result') continue
@@ -88,6 +171,9 @@ export function observationFreshness(
       (age === undefined || (Number.isFinite(observed) && now >= observed && now - observed < age))
     )
       continue
+    if (history.freshReceipts?.has(receipt)) continue
+    const refreshTool = history.receiptHints?.get(receipt)?.refreshTool
+    if (refreshTool && !visibleReceipts.has(receipt)) refreshTools.add(refreshTool)
     stale.set(
       receipt,
       sha256Hex(canonicalJson([event.id, stamp.sourceKey, stamp.sourceVersion, stamp.observedAt])),
@@ -101,6 +187,11 @@ export function observationFreshness(
     : ''
   const text = [
     observations,
+    refreshTools.size
+      ? 'Before answering with a current value from the summary, re-invoke its source tool through normal admission: ' +
+        [...refreshTools].slice(-8).join(', ') +
+        '.'
+      : '',
     unknown.size ? 'Summary freshness is unknown because exact sources could not be established.' : '',
   ]
     .filter(Boolean)

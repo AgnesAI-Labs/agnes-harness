@@ -7,6 +7,7 @@ import {
   type HistoryScope,
   type HistoryWitness,
   pageHistorySnapshot,
+  peerHistorySnapshot,
   renewHistorySnapshot,
   snapshotHead,
 } from './history-authorizer.js'
@@ -19,6 +20,13 @@ type Reserve = (bytes: number) => boolean
 export interface ContextPageStorage {
   /** Check all physical witnesses in one snapshot and reserve variable-size rows before loading them. */
   confirm(rows: HistoryWitness[], reserve: Reserve): boolean
+  peerCut?(session: string): number
+  peerPrefix?(
+    storage: Bound['log']['storage'],
+    scope: HistoryScope,
+    reserve: Reserve,
+    signal?: AbortSignal,
+  ): ReturnType<typeof Kernel.contextHistory.readContextPrefix>
   creationSeq(session: string, incarnation: string): number
   /** Size, reserve and select the issued physical block in one storage snapshot. */
   readBlock(entry: Entry, reserve: Reserve): { code: RefError } | { text: string }
@@ -42,6 +50,7 @@ type Bound = Pick<SessionDeps, 'log' | 'lane' | 'historyAuthorizer' | 'resolveAu
 const statusBudget = 16 * 1024
 type Intent = { physical: number; status: number; delivered: number; expires: number }
 type Cursor = {
+  peer?: { replay: Replay & { viewSession: string }; cut: number }
   snapshot: Snapshot
   caller: Snapshot['ctx']
   entry: Entry
@@ -137,9 +146,8 @@ function replayError(
   if (!check([{ origin: replay.issuance, requiredSeq: replay.issuance.seq }])) return 'DENIED'
 }
 
-function withObservation(log: Bound['log'], entry: Entry): Entry {
+function withObservation(entry: Entry, retained: ReturnType<Bound['log']['contextToolRetention']>): Entry {
   const { origin } = entry
-  const retained = log.contextToolRetention(origin.lane, origin.eventId, origin.seq)
   if (
     !retained ||
     retained.origin.session !== origin.session ||
@@ -158,7 +166,7 @@ function withObservation(log: Bound['log'], entry: Entry): Entry {
 /** One pool per Host lifetime. A tool invocation gets only the returned bound methods. */
 export function createContextRefReaders(storage: ContextPageStorage, clock = Date.now) {
   const cursors = new Map<string, Cursor>()
-  function bind(binding: Bound, replay?: Replay & { viewSession: string }): BoundRefReader {
+  function bind(binding: Bound, attached?: Replay & { viewSession: string }): BoundRefReader {
     const issuedCut = binding.log.lastSeq
     const issuedLane = binding.lane
     async function page(
@@ -212,7 +220,8 @@ export function createContextRefReaders(storage: ContextPageStorage, clock = Dat
       } catch (err) {
         return failed(authorityError(err))
       }
-      const { ctx } = snap
+      const caller = snap
+      const { ctx } = caller
       if (
         ctx.viewSession !== log.key ||
         ctx.lane !== lane ||
@@ -227,8 +236,39 @@ export function createContextRefReaders(storage: ContextPageStorage, clock = Dat
         return historyAuthorizer.authorize(snap.ctx, [...snap.deps, ...deps], snap.snapshot)
       }
       if (!check([]).allow) return failed('DENIED')
+      const replay = previous?.peer?.replay ?? attached
+      let peerSource = previous?.peer
+      let peer: Awaited<ReturnType<typeof Kernel.contextHistory.readContextPrefix>> | undefined
+      if (
+        replay &&
+        replay.viewSession !== log.key &&
+        !check([{ origin: replay.issuance, requiredSeq: replay.issuance.seq }]).allow
+      ) {
+        if (
+          !storage.peerCut ||
+          !storage.peerPrefix ||
+          replay.viewLane !== lane ||
+          replay.ref !== requested ||
+          replay.issuance.session !== replay.viewSession ||
+          replay.issuance.incarnation !== replay.viewIncarnation
+        )
+          return failed('DENIED')
+        const target = {
+          ...scope,
+          session: replay.viewSession,
+          incarnation: replay.viewIncarnation,
+          cut: peerSource?.cut ?? storage.peerCut(replay.viewSession),
+        }
+        const other = await peerHistorySnapshot(historyAuthorizer, caller, target, reserve, confirm)
+        if (!other) return failed('DENIED')
+        snap = other
+        peerSource = { replay, cut: target.cut }
+        peer = await storage.peerPrefix(log.storage, target, reserve, signal)
+        if (peer.identity.incarnation !== target.incarnation || peer.digest !== snapshotHead(other)?.digest)
+          return failed('VERSION_MISMATCH')
+      }
       if (replay) {
-        const issue = replayError(storage, replay, requested, ctx, (deps) => check(deps).allow)
+        const issue = replayError(storage, replay, requested, snap.ctx, (deps) => check(deps).allow)
         if (issue) return failed(issue)
       }
       if (previous) {
@@ -236,14 +276,19 @@ export function createContextRefReaders(storage: ContextPageStorage, clock = Dat
         if (!old.allow) return failed('DENIED')
         if (old.authEpoch !== previous.epoch) return failed('VERSION_MISMATCH')
       }
-      const resolved = log.contextRef(lane, requested)
-      const entry = resolved && withObservation(log, resolved)
-      if (!entry || entry.issuance.seq > cut) return failed('NOT_FOUND')
+      const resolved = peer ? peer.ref(lane, requested) : log.contextRef(lane, requested)
+      const entry =
+        resolved &&
+        withObservation(
+          resolved,
+          (peer ?? log).contextToolRetention(lane, resolved.origin.eventId, resolved.origin.seq),
+        )
+      if (!entry || entry.issuance.seq > (peer?.throughSeq ?? cut)) return failed('NOT_FOUND')
       const deps = allDeps(entry)
       const decision = check(deps)
       if (!decision.allow || entry.viewLane !== lane) return failed('DENIED')
       const expected = previous?.entry ?? replay
-      if (entry.viewIncarnation !== incarnation || (expected && !sameIssued(expected, entry)))
+      if (entry.viewIncarnation !== snap.ctx.viewIncarnation || (expected && !sameIssued(expected, entry)))
         return failed('VERSION_MISMATCH')
       const offset = previous?.offset ?? 0
       if (previous && (previous.pageNumber > 2 || previous.intent.delivered >= 16384))
@@ -254,7 +299,7 @@ export function createContextRefReaders(storage: ContextPageStorage, clock = Dat
           const head = snapshotHead(snap)
           if (!storage.readPage || !head) return failed('UNAVAILABLE')
           result = await storage.readPage(
-            log.key,
+            snap.ctx.viewSession,
             lane,
             requested,
             entry.version,
@@ -273,7 +318,7 @@ export function createContextRefReaders(storage: ContextPageStorage, clock = Dat
       }
       signal?.throwIfAborted()
       let final = check(deps)
-      if (!final.allow && !snap.current()) {
+      if (!final.allow && !snap.current() && !peer) {
         // A binding changed during the physical read. Decide against fresh evidence before
         // distinguishing a revoked grant from a still-authorized reader on a different epoch.
         try {
@@ -321,7 +366,8 @@ export function createContextRefReaders(storage: ContextPageStorage, clock = Dat
         if (cursors.size >= 4096) return failed('UNAVAILABLE')
         cursors.set(cursor, {
           caller: ctx,
-          snapshot: snap,
+          ...(peerSource ? { peer: peerSource } : {}),
+          snapshot: caller,
           entry,
           requested,
           mode,
@@ -472,6 +518,24 @@ export async function readPhysicalHistoryView(
   if (!(await verifyDelivery())) throw new Error('history authority unavailable')
   return {
     ...scope,
+    async independent(
+      session: string,
+      peerIncarnation: string,
+      cut: number,
+    ): Promise<import('@agnes/extension-api').BoundHistoryView | undefined> {
+      if (purpose !== 'search' || !current() || session === scope.session) return
+      const target = { session, incarnation: peerIncarnation, lane, purpose, cut } as const
+      const peer = await peerHistorySnapshot(historyAuthorizer, snap, target)
+      if (!peer) return
+      return readPhysicalHistoryView(
+        storage,
+        target,
+        { historyAuthorizer, resolveAuthSnapshot: async () => peer },
+        workspaceRoot,
+        current,
+        signal,
+      )
+    },
     physicalEvent: prefix.physicalEvent,
     authorizeMessage(coord: Parameters<typeof authorizePhysical>[0]) {
       const type = types.get(coord.seq)

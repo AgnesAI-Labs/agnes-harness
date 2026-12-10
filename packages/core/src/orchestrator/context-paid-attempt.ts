@@ -129,12 +129,13 @@ async function recordAttempt(
         BINDING,
         NOT_SENT,
         RECONCILED,
+        'x/core/compaction-takeover',
         'x/core/compaction-intent',
         'x/core/side-call-intent',
         'effect/intent',
       ],
     })
-    const bound = rows.some((r) => {
+    const bound = rows.find((r) => {
       if (r.trust !== 'trusted' || r.origin !== 'system') return false
       const d = r.data as {
         effectId?: string
@@ -160,6 +161,23 @@ async function recordAttempt(
         row.trust === 'trusted' &&
         (row.data as PaidBinding).logicalId === binding.logicalId,
     )
+    // A real overflow can supersede one background send. Its original reservation
+    // remains charged. A capped tree must have funded the separate takeover permit.
+    const trigger = s.op()?.meta.triggerSeq
+    const phase = s.op()?.phase
+    const takeover =
+      phase?.kind === 'compaction' &&
+      phase.reason === 'overflow' &&
+      bound?.type === 'x/core/compaction-intent' &&
+      rows.findLast(
+        (r) =>
+          r.type === 'x/core/compaction-takeover' &&
+          r.origin === 'system' &&
+          r.trust === 'trusted' &&
+          r.seq < bound.seq &&
+          (r.data as { trigger: number; reason: string }).trigger === trigger &&
+          (r.data as { reason: string }).reason === 'provider-overflow',
+      )
     const data = (row: Event) => row.data as { effectId: string; attemptId: string; ordinal: number }
     if (
       !bound ||
@@ -168,19 +186,23 @@ async function recordAttempt(
       rows.some((r) => r.type === BINDING && data(r).attemptId === attempt.attemptId) ||
       prior.some((row, i) => {
         const d = data(row)
-        return (
-          d.ordinal !== i + 1 ||
-          d.attemptId === attempt.attemptId ||
-          !rows.some(
-            (r) =>
-              r.type === RECONCILED &&
-              r.trust === 'trusted' &&
-              r.origin === 'system' &&
-              r.seq > row.seq &&
-              data(r).effectId === d.effectId &&
-              data(r).attemptId === d.attemptId &&
-              completeUsage(r.data),
-          )
+        if (d.ordinal !== i + 1 || d.attemptId === attempt.attemptId) return true
+        const supersedesBackground =
+          takeover && prior.length === 1 && row.seq < takeover.seq && d.effectId.startsWith('side:')
+        if (supersedesBackground) {
+          if (tree?.effectId?.startsWith('takeover-')) return false
+          if (!tree && s.turn && s.turnBudgetCap() === null && s.preset.treeBudgetCredits === null)
+            return false
+        }
+        return !rows.some(
+          (r) =>
+            r.type === RECONCILED &&
+            r.trust === 'trusted' &&
+            r.origin === 'system' &&
+            r.seq > row.seq &&
+            data(r).effectId === d.effectId &&
+            data(r).attemptId === d.attemptId &&
+            completeUsage(r.data),
         )
       })
     )

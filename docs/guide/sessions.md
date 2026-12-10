@@ -62,6 +62,10 @@ Search sessions matches literal substrings in session titles (including Chinese)
 
 <a id="导出与导入"></a>
 
+Independent sessions with scoped history can search and recall each other’s records when the recorded principal and workspace match. A spawned child can read its own records. A fork can also read its inherited prefix through its recorded cut. Event reads report a historical version and the index generation.
+
+Structured compaction stores citations as verified byte ranges. If a summary reaches its output limit or the summary request exceeds the compaction window, Core can substitute a measured excerpt marked `[... truncated]`. The excerpt retains protected evidence and identifies missing history. A later turn that needs a current value can request a fresh observation from the original read tool.
+
 ## Export and import
 
 ```sh

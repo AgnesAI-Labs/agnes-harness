@@ -301,7 +301,8 @@ it('binds freshness to the admitted read arguments and leaves the first observat
   expect(records[2]!.stamp.refresh).toBeNull()
   const observations = (n: number) => requests[n]!.messages.filter((m) => m.role === 'tool_result')
   expect(observations(2)[0]).toEqual(observations(1)[0])
-  expect(JSON.stringify(observations(1))).toContain('request a new read')
+  expect(JSON.stringify(observations(1))).not.toContain('unverified')
+  expect(JSON.stringify(observations(3)[0])).toContain('re-invoke read')
 })
 
 it('resolves the stamped alias to the verified final bytes in the receipt batch', async () => {

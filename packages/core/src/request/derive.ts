@@ -581,6 +581,11 @@ export function deriveRequest(input: DeriveInput): DeriveOutput {
       ),
     input.toolCalls,
   )
+  for (const message of messages) {
+    const hint = input.history?.receiptHints?.get(message.seq)?.text
+    const block = message.content[0]
+    if (hint && block?.type === 'tool_result') block.text += '\n' + sanitize(hint)
+  }
   if (input.media !== undefined) validatePreparedMedia(messages, input.surface, input.media)
   let auxiliaryVisionBindingHash: string | undefined
   if (input.auxiliaryVision !== undefined) {

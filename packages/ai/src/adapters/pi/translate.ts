@@ -161,14 +161,48 @@ export class PiTerminalEvidence {
   private inputTotal: number | null = null
   private output: number | null = null
   private cachedRead: number | null = null
+  private reasoning: number | null = null
   private split?: { input: number; cacheRead: number; cacheWrite: number }
   private pendingUsageTrailer: string | undefined
   private usages = 0
-  constructor(private readonly api: string) {}
+  constructor(
+    private readonly api: string,
+    private readonly cacheWriteRate?: number,
+  ) {}
+
+  normalize(event: AssistantMessageEvent, interrupted: boolean): AssistantMessageEvent {
+    const usage = this.lengthUsage()
+    if (!usage || event.type !== 'error' || event.reason === 'aborted' || interrupted) return event
+    return {
+      type: 'done',
+      reason: 'length',
+      message: { ...event.error, stopReason: 'length', usage: { ...event.error.usage, ...usage } },
+    }
+  }
+
+  private lengthUsage() {
+    if (
+      !this.api.endsWith('responses') ||
+      this.usages !== 1 ||
+      this.finishReasons.length !== 1 ||
+      this.finishReasons[0] !== 'length' ||
+      this.inputTotal === null ||
+      this.output === null
+    )
+      return
+    const cacheRead = this.cachedRead ?? 0
+    if (cacheRead > this.inputTotal) return
+    return {
+      ...(this.split ?? { input: this.inputTotal - cacheRead, cacheRead, cacheWrite: 0 }),
+      output: this.output,
+      totalTokens: this.inputTotal + this.output,
+      ...(this.reasoning !== null && this.reasoning <= this.output ? { reasoning: this.reasoning } : {}),
+    }
+  }
 
   private observeInclusiveSplit(total: number | null, read: unknown, write: unknown) {
     const cacheRead = rawCount(read)
-    const cacheWrite = rawCount(write)
+    const cacheWrite = write === undefined && this.cacheWriteRate === 0 ? 0 : rawCount(write)
     if (total !== null && cacheRead !== null && cacheWrite !== null && cacheRead + cacheWrite <= total)
       this.split = { input: total - cacheRead - cacheWrite, cacheRead, cacheWrite }
   }
@@ -212,7 +246,8 @@ export class PiTerminalEvidence {
         this.inputTotal = rawCount(usage.prompt_tokens)
         this.cachedRead = rawCount(
           usage.prompt_cache_hit_tokens ??
-            (usage.prompt_tokens_details as { cached_tokens?: unknown } | undefined)?.cached_tokens,
+            (usage.prompt_tokens_details as { cached_tokens?: unknown } | undefined)?.cached_tokens ??
+            usage.cached_tokens,
         )
         this.output = rawCount(usage.completion_tokens)
         const detail = usage.prompt_tokens_details as Record<string, unknown> | undefined
@@ -242,13 +277,22 @@ export class PiTerminalEvidence {
             (item.status === undefined || item.status === 'completed') &&
             !item.content?.some((part) => part.type === 'refusal'),
         )
-      this.finishReasons.push(completed ? 'stop' : event.type)
+      const length =
+        event.type === 'response.incomplete' &&
+        response?.status === 'incomplete' &&
+        !response.error &&
+        ['max_output_tokens', 'length'].includes(response.incomplete_details?.reason ?? '')
+      this.finishReasons.push(completed ? 'stop' : length ? 'length' : event.type)
       this.usages++
       this.inputTotal = rawCount(response?.usage?.input_tokens)
       this.cachedRead = rawCount(
         (response?.usage?.input_tokens_details as { cached_tokens?: unknown } | undefined)?.cached_tokens,
       )
       this.output = rawCount(response?.usage?.output_tokens)
+      this.reasoning = rawCount(
+        (response?.usage?.output_tokens_details as { reasoning_tokens?: unknown } | undefined)
+          ?.reasoning_tokens,
+      )
       const detail = response?.usage?.input_tokens_details as Record<string, unknown> | undefined
       this.observeInclusiveSplit(this.inputTotal, detail?.cached_tokens, detail?.cache_write_tokens)
     } else if (this.api === 'anthropic-messages') {

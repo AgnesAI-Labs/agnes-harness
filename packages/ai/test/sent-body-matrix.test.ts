@@ -452,6 +452,58 @@ it.each([
   },
 )
 
+it.each([
+  [0, 12, { input: 19, cacheRead: 12, cacheWrite: 0, output: 4 }],
+  [3, 12, undefined],
+  [0, 32, undefined],
+])(
+  'derives missing inclusive cache writes only at zero cost with valid read counts',
+  (price, cached, expected) => {
+    const terminal = new PiTerminalEvidence('openai-completions', Number(price))
+    terminal.observe({
+      choices: [{ finish_reason: 'stop' }],
+      usage: {
+        prompt_tokens: 31,
+        prompt_tokens_details: { cached_tokens: cached },
+        completion_tokens: 4,
+      },
+    })
+    expect(terminal.finish('attempt', 'provider', 'account').buckets).toEqual(expected)
+  },
+)
+
+it.each(['max_output_tokens', 'length'])(
+  'translates incomplete Responses %s with its physical usage',
+  (reason) => {
+    const terminal = new PiTerminalEvidence('openai-responses', 0)
+    terminal.observe({
+      type: 'response.incomplete',
+      response: {
+        status: 'incomplete',
+        incomplete_details: { reason },
+        usage: {
+          input_tokens: 31,
+          input_tokens_details: { cached_tokens: 12 },
+          output_tokens: 4,
+          output_tokens_details: { reasoning_tokens: 2 },
+        },
+      },
+    })
+    const failed = { type: 'error', reason: 'error', error: { usage: {} } } as Parameters<
+      typeof terminal.normalize
+    >[0]
+    expect(terminal.normalize(failed, false)).toMatchObject({
+      type: 'done',
+      reason: 'length',
+      message: {
+        stopReason: 'length',
+        usage: { input: 19, cacheRead: 12, cacheWrite: 0, output: 4, reasoning: 2, totalTokens: 35 },
+      },
+    })
+    expect(terminal.normalize(failed, true)).toBe(failed)
+  },
+)
+
 it.each(['matching', 'conflicting', 'other response', 'missing id', 'second stop', 'extra trailer'] as const)(
   'checks a completion usage trailer against its terminal frame (%s)',
   (mode) => {

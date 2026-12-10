@@ -49,6 +49,24 @@ type Domain = {
 type Snapshot = Awaited<ReturnType<NonNullable<SessionDeps['resolveAuthSnapshot']>>>
 type Proof = { storage: StorageAdapter; scope: HistoryScope; domains: Map<string, Domain> }
 const proofs = new WeakMap<Handle, Proof>()
+type PeerResolver = (
+  caller: Snapshot,
+  target: HistoryScope,
+  reserve?: Reserve,
+  confirm?: (rows: HistoryWitness[]) => boolean,
+) => Promise<Snapshot | undefined>
+const peers = new WeakMap<Authorizer, PeerResolver>()
+
+export async function peerHistorySnapshot(
+  authorizer: Authorizer,
+  caller: Snapshot,
+  target: HistoryScope,
+  reserve?: Reserve,
+  confirm?: (rows: HistoryWitness[]) => boolean,
+): Promise<Snapshot | undefined> {
+  return peers.get(authorizer)?.(caller, target, reserve, confirm)
+}
+
 const metered = new WeakMap<
   Authorizer,
   (scope: HistoryScope, confirm: (rows: HistoryWitness[]) => boolean, reserve: Reserve) => Promise<Snapshot>
@@ -176,6 +194,7 @@ export function createHistoryAuthority(input: {
     request: HistoryScope,
     reserve?: Reserve,
     confirm?: (rows: HistoryWitness[]) => boolean,
+    admit = input.admitView,
   ): Promise<Snapshot & { refresh(): boolean }> {
     const q = { ...request }
     const storage = input.storage
@@ -189,7 +208,7 @@ export function createHistoryAuthority(input: {
     const node = reserve && (input.readHistoryNode ?? sqliteHistoryNode(port))
     if (reserve && !node) throw new Error('storage has no metered history reader')
     const view = bindingFor(q.session, reserve)
-    if (!view || !input.admitView(view)) denied()
+    if (!view || !admit(view)) denied()
     if (reserve && !reserve(pageMetadataBytes)) throw new Error('history read budget exhausted')
     const domains = await readDomains(
       storage,
@@ -205,10 +224,44 @@ export function createHistoryAuthority(input: {
         : undefined,
     )
     if (confirm && !confirm(Array.from(domains.values(), (d) => d.witness))) denied()
-    return issue(q, view, domains, reserve)
+    return issue(q, view, domains, reserve, admit)
   }
   metered.set(historyAuthorizer, (scope, confirm, reserve) => resolveAuthSnapshot(scope, reserve, confirm))
-  function issue(q: HistoryScope, view: HistoryBinding, domains: Map<string, Domain>, reserve?: Reserve) {
+  peers.set(historyAuthorizer, async (caller, target, reserve, confirm) => {
+    const proof = proofs.get(caller.snapshot)
+    const self = proof?.domains.get(caller.ctx.viewSession)
+    if (
+      !historyAuthorizer.authorize(caller.ctx, [], caller.snapshot).allow ||
+      !self ||
+      self.source.delegationKind !== 'root' ||
+      !self.binding.principal ||
+      !self.binding.workspace ||
+      !caller.current() ||
+      caller.refresh?.() === false ||
+      target.lane !== caller.ctx.lane ||
+      target.purpose !== caller.ctx.purpose ||
+      !['search', 'model-read'].includes(target.purpose)
+    )
+      return
+    const admit = (peer: HistoryBinding) =>
+      peer.parent === null &&
+      peer.principal === self.binding.principal &&
+      peer.workspace === self.binding.workspace &&
+      caller.current() &&
+      caller.refresh?.() !== false
+    const binding = bindingFor(target.session, reserve)
+    if (!binding || !admit(binding)) return
+    const snap = await resolveAuthSnapshot(target, reserve, confirm, admit)
+    if (proofs.get(snap.snapshot)?.domains.get(target.session)?.source.delegationKind !== 'root') return
+    return snap
+  })
+  function issue(
+    q: HistoryScope,
+    view: HistoryBinding,
+    domains: Map<string, Domain>,
+    reserve?: Reserve,
+    admit = input.admitView,
+  ) {
     const ctx: Ctx = Object.freeze({
       principal: view.principal,
       workspace: view.workspace,
@@ -234,7 +287,7 @@ export function createHistoryAuthority(input: {
               binding.workspaceBindingHash === domain.binding.workspaceBindingHash
             )
           }) &&
-          input.admitView(view) &&
+          admit(view) &&
           (q.purpose !== 'audit' || input.audit?.())
         )
           return true

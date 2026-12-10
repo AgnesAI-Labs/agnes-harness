@@ -30,6 +30,8 @@ export class ContextPhysicalHistory {
   private readonly events = new Map<number, PhysicalEvent>()
   private readonly incarnations = new Map<string, string>()
   private readonly laneDeps = new Map<string, Map<string, DependencyChange[]>>()
+  private dependencyRoot = ''
+  private readonly roots = new Map<string, string>()
   private readonly approvals = new Map<number, ContextApproval>()
 
   constructor(
@@ -43,17 +45,22 @@ export class ContextPhysicalHistory {
       | undefined
     for (const row of rows) {
       const { event, sessionKey, integrity } = row
-      if (event.type === 'session/start' && (event.data as { key?: string }).key === sessionKey)
+      if (event.type === 'session/start' && (event.data as { key?: string }).key === sessionKey) {
         this.incarnations.set(sessionKey, event.id)
+        const kind = privateFields(event)?.creation?.parentAnchor?.delegationKind
+        if (kind === 'spawn' || kind === 'fresh') this.dependencyRoot = event.id
+        this.roots.set(event.id, this.dependencyRoot)
+      }
       const incarnation = this.incarnations.get(sessionKey)
       if (!integrity || !incarnation) continue
       const lane = event.lane ?? 'main'
       const owner = { session: sessionKey, incarnation, lane }
       const origin = { ...owner, seq: event.seq, eventId: event.id }
-      let deps = this.laneDeps.get(lane)
+      const laneKey = JSON.stringify([this.dependencyRoot, lane])
+      let deps = this.laneDeps.get(laneKey)
       if (!deps) {
         deps = new Map()
-        this.laneDeps.set(lane, deps)
+        this.laneDeps.set(laneKey, deps)
       }
       const include = (dep: AuthDep) => {
         const k = dependencyDomain(dep.origin)
@@ -95,7 +102,9 @@ export class ContextPhysicalHistory {
     const row = this.events.get(origin.seq)
     if (!row || jcs(row.origin) !== jcs(origin)) return
     const deps = new Map<string, AuthDep>()
-    for (const [domain, changes] of this.laneDeps.get(origin.lane)!) {
+    for (const [domain, changes] of this.laneDeps.get(
+      JSON.stringify([this.roots.get(origin.incarnation), origin.lane]),
+    )!) {
       const dep = dependencyAt(changes, origin.seq)
       if (dep) deps.set(domain, dep)
     }

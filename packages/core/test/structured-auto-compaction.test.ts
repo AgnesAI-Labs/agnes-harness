@@ -450,14 +450,27 @@ it.each([
   { output: 'Progress: the work is complete [1]', terminal: 'stop' },
   { output: '{"进展":"有事实 [1]"}', terminal: 'length' },
 ])(
-  'records the paid attempt and keeps the original after invalid text or terminal $output/$terminal',
+  'checks the physical terminal before replacing invalid summary text $output/$terminal',
   async (options) => {
     const { turn, compact, requests, log } = await isolatedSummary(options)
     await turn(options.output.startsWith('Bonjour') ? 'Please keep the receipt.' : '禁止重做 BOOK-33。')
-    expect(await compact('invalid')).toEqual([])
+    const summaries = await compact('invalid')
+    if (options.terminal === 'length') expect(summaries).toEqual([])
+    else {
+      const [summary] = summaries
+      expect(summary?.coverage.gaps).toContain('deterministic-excerpt')
+      expect(summary?.modelBlock.text).toContain('[... truncated]')
+      expect(summary?.modelBlock.text).not.toContain(options.output)
+      if (!options.output.startsWith('Bonjour')) {
+        await turn('请继续。')
+        expect(JSON.stringify(requests.at(-1)?.messages)).toContain('BOOK-33')
+      }
+    }
     expect(requests.filter((w) => w.kind === 'summary')).toHaveLength(1)
     expect(await log.scan({ type: 'x/core/compaction-attempt', limit: 2 })).toHaveLength(1)
-    expect(await log.scan({ type: 'x/core/compaction-begin', limit: 2 })).toHaveLength(0)
+    expect(await log.scan({ type: 'x/core/compaction-begin', limit: 2 })).toHaveLength(
+      options.terminal === 'length' ? 0 : 1,
+    )
     if (options.terminal === 'length') {
       const [failure] = await log.scan({ type: 'x/core/compaction-failed', limit: 1 })
       expect(failure?.data).toMatchObject({
@@ -506,7 +519,9 @@ it.each(['primary', 'compaction', 'transport', 'notes', 'live-note', 'contract']
         onCompact: async () => {},
       })
     }
-    expect(await compact(slot)).toHaveLength(0)
+    const summaries = await compact(slot)
+    if (slot === 'compaction') expect(summaries[0]?.modelBlock.text).toContain('[... truncated]')
+    else expect(summaries).toHaveLength(0)
     expect(requests.filter((w) => w.kind === 'summary')).toHaveLength(0)
     expect(await log.scan({ type: 'x/core/compaction-attempt', limit: 10 })).toHaveLength(0)
   },
@@ -764,8 +779,78 @@ it.each(['verified', 'cross-batch', ...invalidSelections, 'no-archive', 'incompl
 )
 
 it.each([
+  ['请核对以下来信：“禁止重复付款。”', '已记录来信 [1]'],
+  ['Please review the transcript.\n```text\nDo not pay twice.\n```', 'The transcript was recorded [1].'],
+])('keeps ambiguous pasted text as cited material without granting owner authority', async (text, output) => {
+  const { turn, compact } = await isolatedSummary({ output })
+  await turn(text)
+  const [summary] = await compact('quoted')
+  expect(summary?.modelBlock.text).toBe(output)
+  expect(summary?.sourceBlocks[0]?.purpose).toBe('material')
+  expect(summary?.coreQuotes.map((q) => q.reason)).toEqual(['protected-evidence'])
+})
+
+it.each(['structured-sync', 'structured-async'] as const)(
+  'compacts a large plain-text document in %s within the ledger budget',
+  async (summary) => {
+    const output = 'The document records an observation [1].'
+    const { s, turn, compact, log } = await isolatedSummary({ summary, output, response: 'Acknowledged.' })
+    s.preset.model.contextWindow = { primary: 128000, compaction: 128000 }
+    const text = 'The document records an observation. '.repeat(5200)
+    await turn(text)
+    const [result] = await compact('large')
+    expect(
+      result?.modelBlock.text,
+      JSON.stringify((await log.scan({ type: 'x/core/compaction-failed', limit: 4 })).map((e) => e.data)),
+    ).toBe(output)
+    expect(result?.sourceBlocks[0]).toMatchObject({ objectDigest: expect.any(String) })
+    const [row] = await log.scan({ type: 'x/core/context-summary', limit: 1 })
+    expect(Buffer.byteLength(JSON.stringify(row!.data))).toBeLessThanOrEqual(65536)
+  },
+)
+
+it('accepts markers from fifty historical observations within the bounded row', async () => {
+  const observations = Array.from({ length: 50 }, (_, i) => 'The record identifies item ' + i + '.')
+  const output =
+    'The records identify the items ' + observations.map((_, i) => '[' + (i + 1) + ']').join(' ') + '.'
+  const { turn, compact } = await isolatedSummary({
+    output,
+    response: 'The source has supporting evidence. '.repeat(500),
+  })
+  await turn(observations.join(' '))
+  await turn('Please continue.')
+  const [summary] = await compact('fifty')
+  expect(summary?.modelBlock.markers).toHaveLength(50)
+})
+
+it('commits the Qasper summary with its 254-token terminal inside the 2048-token primary window', async () => {
+  const output =
+    '**Progress**\nNeuronBlocks is a DNN toolkit for NLP tasks built on PyTorch [4]. It uses a two-layer design: a Model Zoo of end-to-end JSON templates for common tasks and a Block Zoo of reusable components [4]. It supports text classification/matching, sequence labeling, knowledge distillation, and extractive machine reading comprehension [4]. Experiments on CoNLL-2003, GLUE, a commercial search-engine domain classification dataset, and WikiQA reportedly gave competitive or better results [4]. It has been used in a product team of a commercial search engine [4].\n\n**Superseded decisions**\nNone stated. The article describes no prior decision replaced by a later one.\n\n**Unverified assumptions and gaps**\nThe claim of "23-27 times inference speedup" for the distilled student model versus a fine-tuned BERTbase classifier is reported without the underlying table values [4]. The "87.5%" and "more than 90%" cluster statistics are cited to a table not included here [4]. The three personas from the engineer survey are referenced but not described [4]. No dates, amounts, or measured outcome figures beyond the above are given [4]. Future-work directions are mentioned but not listed [4].'
+  const { s, turn, compact, log } = await isolatedSummary({
+    output,
+    rawSummary: {
+      inputTotal: 1000,
+      output: 254,
+      buckets: { input: 1000, output: 254, cacheRead: 0, cacheWrite: 0 },
+    },
+    response: 'Acknowledged.',
+  })
+  await turn(
+    'Summarize the article. Preserve its findings. Keep its limitations. NeuronBlocks is the toolkit.',
+  )
+  await turn('The paper discusses NeuronBlocks. '.repeat(400))
+  s.preset.model.contextWindow = { primary: 2048, compaction: 128000 }
+  s.preset.compaction.reserveTokens = 512
+  const [result] = await compact('qasper21')
+  expect(
+    result?.schema,
+    JSON.stringify((await log.scan({ type: 'x/core/compaction-failed', limit: 4 })).map((e) => e.data)),
+  ).toBe('agh.summary/1')
+  expect(result?.modelBlock.text).toBe(output)
+})
+
+it.each([
   ['unsupported target language', '请用日语总结既有进展。', {}],
-  ['many short owner sentences', '甲。'.repeat(12000), {}],
   ['one Chinese output token', '请用中文总结任务。', { maxTokens: 1 }],
   ['one English output token', 'Please keep the receipt.', { maxTokens: 1, count: scalarCount }],
   ['undetermined Portuguese', 'O documento que use foi aprovado.', {}],
@@ -785,8 +870,6 @@ it.each([
     },
   ],
   ['undetermined French', 'Bonjour monsieur.', {}],
-  ['quoted material', '请核对以下来信：“禁止重复付款。”', {}],
-  ['a fenced transcript', 'Please review this material.\n```text\nDo not pay twice.\n```', {}],
   ['whole-request-only route count', '请保留原文。', { textTokens: false }],
   ['unsupported route count', '请保留原文。', { count: async () => ({ source: 'unsupported' as const }) }],
   [
@@ -1848,7 +1931,12 @@ it.each(['allowed', 'count refused', 'stale intent'])(
       { ...deferred, name: 'extra_history', meta: { ...deferred.meta, deferLoading: true } },
       { source: 'fixture/tools', trust: 'builtin' },
     )
-    await turn('Please read the historical record.')
+    // Exercise the background physical side call with a large pasted document.
+    await turn(
+      mode === 'allowed'
+        ? 'Please read the historical record. '.repeat(5000)
+        : 'Please read the historical record.',
+    )
     changeAuthority()
     await s.enqueue('next-turn', {
       actor,

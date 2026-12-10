@@ -123,18 +123,11 @@ function sources(p: Planning, seqs: readonly number[]) {
   const expanded = new Set<number>()
   const originals = new Map<number, SurfaceNode[]>()
   const authorized = new Map(p.history.deps.map((dep) => [canonicalJson(dep.origin), dep.requiredSeq]))
-  let root: number
-  let size = 0
-  const overflow = (reason: string): never => {
-    throw new CoreError('E_BUDGET', reason, { keepFromSeq: root })
-  }
   const add = (b: Omit<SourceBlock, 'id'>) => {
     const key = canonicalJson([b.origin, b.block, b.bytes])
     if (seen.has(key)) return
     seen.add(key)
     const block = { ...b, id: blocks.length + 1 }
-    size += Buffer.byteLength(canonicalJson(block)) + 1
-    if (size > DEFAULT_JSON_DATA_MAX_BYTES) overflow('source evidence exceeds persistence budget')
     blocks.push(block)
   }
   p.originalsIndex ??= indexOriginals(p.history)
@@ -189,7 +182,6 @@ function sources(p: Planning, seqs: readonly number[]) {
     }
   }
   for (const seq of seqs) {
-    root = seq
     const pending = [seq]
     const leaves: SurfaceNode[] = []
     while (pending.length) visit(pending.pop()!, pending, leaves)
@@ -298,7 +290,7 @@ export async function measureMinimum(s: SessionImpl, issued: Issued, id: number)
   const summary = { ...minimum, modelBlock, refTable }
   if (new TextEncoder().encode(canonicalJson(summary)).length + 4096 > DEFAULT_JSON_DATA_MAX_BYTES)
     throw new CoreError('E_BUDGET', 'summary evidence exceeds persistence budget')
-  const reading = await measureProjection(s, issued, summary)
+  const reading = await measureProjection(s, issued, summary, true)
   const output = await countContent(s, issued.p, 'compaction', [{ type: 'text', text: minText }])
   if (output.tokens > plan.maxSummaryTokens)
     throw new CoreError('E_BUDGET', 'insufficient room for a legal cited summary')
@@ -342,6 +334,7 @@ export type Issued = {
   approvals: ReturnType<typeof receiptApprovals>['approvals']
   protectedSpans: ReturnType<typeof receiptApprovals>['protectedSpans']
   citable: Set<number>
+  verifiedOutput?: number | undefined
   minimumId?: number
   minimumOutput?: Awaited<ReturnType<typeof countContent>>
   excerpt?: boolean
@@ -379,7 +372,7 @@ function sourceRefs(s: SessionImpl, history: ContextHistory, blocks: SourceBlock
 
 /** Publish the original physical selection once and inherit its reference on later generations. */
 function summaryRefs(s: SessionImpl, issued: Issued, markers: number[]) {
-  const refs = new Map(issued.archived)
+  const refs = new Map([...issued.archived].filter(([id]) => markers.includes(id)))
   const high = s.d.log.contextRefHighWater(s.lane)
   const entries: ContextRefBatchData['entries'] = []
   if (s.d.log.contextIdentity?.metadata.contextPipeline.refs === 'scoped-v1') {
@@ -421,10 +414,13 @@ async function buildStructuredCandidate(
   const output = await countContent(s, p, 'compaction', [{ type: 'text', text }])
   if (
     output.modelSnapshot !== issued.minimumOutput?.modelSnapshot ||
-    output.routeFingerprint !== issued.minimumOutput.routeFingerprint ||
-    output.tokens > plan.maxSummaryTokens
+    output.routeFingerprint !== issued.minimumOutput.routeFingerprint
   )
-    throw new CoreError('E_BUDGET', 'proposed text exceeds its authorized output budget')
+    throw new CoreError('E_BUDGET', 'compaction route changed since admission')
+  if ((issued.verifiedOutput ?? output.tokens) > plan.maxSummaryTokens)
+    throw new CoreError('E_BUDGET', 'proposed text exceeds its authorized output budget', {
+      recovery: 'output',
+    })
   const { refs, high, entries } = summaryRefs(s, issued, summary.modelBlock.markers)
   const mappings = [...refs.keys()].map((source, i) => ({ source, provisionalId: i + 1, ref: null }))
   const proposed = { ...summary, refTable: mappings }
@@ -443,7 +439,7 @@ async function buildStructuredCandidate(
       canonicalJson({ ticketId: ticketId(plan.ticket), replaceEventId: 'X'.repeat(26), summary: final }),
     ) > DEFAULT_JSON_DATA_MAX_BYTES
   )
-    throw new CoreError('E_BUDGET', 'summary exceeds persistence budget')
+    throw new CoreError('E_BUDGET', 'summary exceeds persistence budget', { recovery: 'output' })
   return { candidate, issued, final, measured, high, entries }
 }
 export type ProducedSummary = Awaited<ReturnType<typeof buildStructuredCandidate>>
@@ -584,7 +580,8 @@ export async function backgroundCandidate(
   ids: readonly string[],
   admission: PhysicalAdmission,
 ) {
-  const text = await confirmedSideCall(s, issued.plan, texts, ids, admission)
+  const { text, verifiedOutput } = await confirmedSideCall(s, issued.plan, texts, ids, admission)
+  issued.verifiedOutput = verifiedOutput
   const product = await buildStructuredCandidate(s, issued, { text, attemptIds: ids })
   const bracket = foregroundBracket(s, product, plan)
   bindStructuredAdoption(s, product, bracket.events, 1, bracket.next, bracket.published)
@@ -610,7 +607,11 @@ export async function structuredReplace(
     return s.contextWriter.tryCommit(product.candidate)
   } catch (error) {
     if (error instanceof CoreError && (error.code === 'E_ENVELOPE' || error.code === 'E_BUDGET'))
-      return { kind: 'discarded', reason: error.code === 'E_BUDGET' ? 'budget' : 'invalid-output' } as const
+      return {
+        kind: 'discarded',
+        reason: error.code === 'E_BUDGET' ? 'budget' : 'invalid-output',
+        recoverable: !!(error.detail as { recovery?: string } | undefined)?.recovery,
+      } as const
     throw error
   }
 }

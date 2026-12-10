@@ -266,15 +266,24 @@ export function runSessionEventRead(
 ): Promise<ToolResult> {
   return queryHistory(mount, ctx, sessionId, seq, (index, access) => {
     const read = index.readEvent(access, sessionId, seq, windowCount(before), windowCount(after))
+    const identity = mount?.dataDir && historyIdentity(mount.dataDir, sessionId)
+    const scoped = identity && identity.format === 2
     const version =
-      'legacy:' +
+      (scoped ? 'scoped-v1:' : 'legacy:') +
       createHash('sha256')
-        .update(JSON.stringify([sessionId, seq, read.event.body]))
+        .update(
+          JSON.stringify(
+            scoped
+              ? [sessionId, identity.incarnation, seq, read.event.body]
+              : [sessionId, seq, read.event.body],
+          ),
+        )
         .digest('hex')
     const lines = [
       `event ${read.event.sessionId} #${read.event.seq} ${read.event.type}`,
-      `freshness: unknown\nversion: ${version}`,
+      `freshness: ${scoped ? 'historical' : 'unknown'}\nversion: ${version}`,
       read.event.body,
+      ...(scoped ? ['generation: ' + index.generation()] : []),
     ]
     if (read.event.truncated) lines.push('[truncated]')
     if (read.before.length) lines.push('before:', ...read.before.map((event) => brief(event)))

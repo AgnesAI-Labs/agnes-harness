@@ -420,11 +420,19 @@ export async function countContent(
   }
 }
 
-export async function measureProjection(s: SessionImpl, issued: Issued, summary: StructuredSummaryV1) {
+export async function measureProjection(
+  s: SessionImpl,
+  issued: Issued,
+  summary: StructuredSummaryV1,
+  minimum = false,
+) {
   const { p, selected } = issued
   const content = structuredBlocks(p.history, p.stamps.baseUpto, summary, s.turn!.nonce)
   const visible = await countContent(s, p, 'primary', content)
-  if (visible.tokens > issued.visible)
+  // The protected minimum must fit the planner's allowance. For a completed model
+  // summary the provider cap applies to generated text; the final wire check below
+  // measures the actual primary request including all Core framing and citations.
+  if ((minimum || !issued.requestHash) && visible.tokens > issued.visible)
     throw new CoreError('E_BUDGET', 'visible summary budget exceeded', { cut: 'shorter' })
   const before = await primaryProjection(s, p, p.surface, undefined, 'baseline')
   const start = p.surface.findIndex((n) => selected.has(n.seq))
@@ -457,11 +465,15 @@ export async function measureProjection(s: SessionImpl, issued: Issued, summary:
     ],
     summary,
   )
-  if (after.tokens > after.room) return budgetError('primary budget exceeded')
+  if (after.tokens > after.room)
+    throw new CoreError('E_BUDGET', 'primary budget exceeded', { recovery: 'projection' })
   if (visible.modelSnapshot !== before.modelSnapshot || before.modelSnapshot !== after.modelSnapshot)
     return budgetError('primary token counts lack a common model snapshot')
   if (after.tokens >= before.tokens)
-    throw new CoreError('E_BUDGET', 'replacement saves no primary tokens', { cut: 'longer' })
+    throw new CoreError('E_BUDGET', 'replacement saves no primary tokens', {
+      cut: 'longer',
+      recovery: 'projection',
+    })
   return {
     ...after,
     before: before.tokens,

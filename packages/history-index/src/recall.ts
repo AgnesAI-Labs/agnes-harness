@@ -124,6 +124,7 @@ export function recallEvents(
 
 /** Host-supplied proof for this call. An index entry only proposes coordinates to it. */
 export interface HistoryView {
+  independent?(session: string, incarnation: string, cut: number): Promise<HistoryView | undefined>
   session: string
   incarnation: string
   lane: string
@@ -203,31 +204,44 @@ export function inHistoryView<T>(
   read: () => T,
   hashes: ReadonlyMap<number, string>,
   seq?: number,
+  peers: readonly { view: HistoryView; hashes: ReadonlyMap<number, string> }[] = [],
 ): T {
   if (!view.current() || db.isTransaction) throw new HistoryIndexError('DENIED')
   db.exec('SAVEPOINT history_view')
   try {
     const ranges = rangesOf(db, view)
+    const primary = { view, hashes }
+    const proofs = new Map(ranges.map((r) => [r.key, primary]))
+    for (const peer of peers) {
+      const independent = rangesOf(db, peer.view)
+      if (independent.length !== 1 || independent[0]!.parent || proofs.has(peer.view.session))
+        throw new HistoryIndexError('DENIED')
+      proofs.set(peer.view.session, peer)
+      ranges.push(...independent)
+    }
     const at = target ? ranges.findIndex((r) => r.key === target) : 0
     if (at < 0 || (seq !== undefined && seq > ranges[at]!.last)) throw new HistoryIndexError('DENIED')
+    const shown = target ? ranges.slice(at).filter((r) => proofs.get(r.key) === proofs.get(target)) : ranges
     const origins = new Map(
-      ranges.slice(at).map((r) => [r.key, { session: r.key, incarnation: r.inc, lane: view.lane }]),
+      shown.map((r) => [r.key, { session: r.key, incarnation: r.inc, lane: view.lane }]),
     )
     if (seq !== undefined) {
-      const src = ranges.slice(at).find((r) => r.first <= seq && seq <= r.last)
-      if (src && !view.authorize(origins.get(src.key)!, seq)) throw new HistoryIndexError('DENIED')
+      const src = shown.find((r) => r.first <= seq && seq <= r.last)
+      if (src && !proofs.get(src.key)!.view.authorize(origins.get(src.key)!, seq))
+        throw new HistoryIndexError('DENIED')
     }
     // Check each physical candidate, including every neighbor and citation, before it reaches FTS or the DTO.
     db.function('history_event_allowed', { varargs: true }, (session, seq, id, digest, type, ...columns) => {
       const origin = typeof session === 'string' && origins.get(session)
-      return origin &&
+      const proof = origin && proofs.get(origin.session)
+      return proof &&
         typeof seq === 'number' &&
         typeof id === 'string' &&
         typeof digest === 'string' &&
-        view.authorize(origin, seq) &&
+        proof.view.authorize(origin, seq) &&
         typeof type === 'string' &&
-        view.authorizeEvent(origin, seq, id, digest, type) &&
-        hashes.get(seq) === projectionHash([type, ...columns])
+        proof.view.authorizeEvent(origin, seq, id, digest, type) &&
+        proof.hashes.get(seq) === projectionHash([type, ...columns])
         ? 1
         : 0
     })
@@ -237,7 +251,7 @@ export function inHistoryView<T>(
       'CREATE TEMP TABLE history_scope(origin TEXT PRIMARY KEY, shown TEXT, parent TEXT, lo INTEGER, hi INTEGER, lane BLOB, workspace TEXT)',
     )
     const put = db.prepare('INSERT INTO history_scope VALUES(?,?,?,?,?,?,?)')
-    for (const r of ranges.slice(at).filter((r) => r.last >= r.first))
+    for (const r of shown.filter((r) => r.last >= r.first))
       put.run(r.key, target || r.key, r.parent, r.first, r.last, Buffer.from(view.lane), view.workspace)
     db.exec(`CREATE TEMP VIEW docs AS
       SELECT e.rowid AS rowid, h.shown AS session_id, e.seq, e.ts, e.type, e.text, e.body, e.sources, e.truncated, e.trusted_title, e.derived

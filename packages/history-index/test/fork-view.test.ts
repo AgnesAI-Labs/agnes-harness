@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -57,6 +57,15 @@ it('uses a single physical document for nested forks, bounds all event reads and
       JSON.stringify({ text: 'surrogate' }),
     )
     event('root', 7, 'user/message', { text: 'replacement' }, '�')
+    start('independent', null, 0)
+    event('independent', 2, 'user/message', { text: 'peerneedle historical observation' })
+    mkdirSync(join(dir, 'tables'))
+    using ownership = new DatabaseSync(join(dir, 'tables', 'owners.db'))
+    ownership.exec(
+      'CREATE TABLE session_workspaces(session_key PRIMARY KEY,cwd); CREATE TABLE session_principal_ownership(session_id PRIMARY KEY,principal_id)',
+    )
+    ownership.prepare('INSERT INTO session_workspaces VALUES(?,?)').run('independent', dir)
+    ownership.prepare('INSERT INTO session_principal_ownership VALUES(?,?)').run('independent', 'owner')
     start('spawn', 'root', 4, 'spawn')
     start('fresh', 'root', 4, 'fresh')
     let parent = 'root',
@@ -115,6 +124,27 @@ it('uses a single physical document for nested forks, bounds all event reads and
       }
       const access: HistoryAccess = { kind: 'caller', self: 'fork-64', workspace: dir, principal: '' }
       const view = scope(access.self, 67)
+      const caller = scope('root', 1)
+      const peer = { ...scope('independent', 2), incarnation: id('independent', 1) }
+      const proof: HistoryView = {
+        ...caller,
+        independent: async (key, incarnation, cut) =>
+          key === peer.session && incarnation === peer.incarnation && cut === peer.cut ? peer : undefined,
+      }
+      for (const kind of ['search', 'recall'] as const) {
+        const read = () =>
+          idx.query({
+            access: { ...access, self: 'root' },
+            kind,
+            query: 'peerneedle',
+            workspace: '',
+            title: '',
+            sessionId: '',
+            omitSelf: true,
+          })
+        expect((await idx.withView(caller, '', read)).items).toEqual([])
+        expect((await idx.withView(proof, '', read)).items).toMatchObject([{ sessionId: 'independent' }])
+      }
       for (const kind of ['search', 'recall'] as const) {
         const query = () =>
           idx.query({

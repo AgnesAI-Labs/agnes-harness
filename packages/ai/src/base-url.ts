@@ -3,7 +3,7 @@ import { AGNES_SYS1_WIRE_API } from './adapters/agnes-sys1/index.js'
 import { JEV_WIRE_API } from './adapters/jev/wire.js'
 import { OPENAI_AUDIO_WIRE_API } from './adapters/openai-audio/wire.js'
 import { checkedPayloadBase } from './adapters/payload-wire.js'
-import { requireAbsoluteHttpUrl } from './adapters/pi/index.js'
+import { requireAbsoluteHttpUrl } from './adapters/pi/base-url.js'
 import { AiSetupError } from './errors.js'
 
 /** Validate with the serving adapter's policy, without opening a transport or echoing input. */

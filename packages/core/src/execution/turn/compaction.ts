@@ -462,6 +462,8 @@ async function executePlan(
       segments.push(result.segment)
     } catch (error) {
       if (error instanceof CoreError && (error.code === 'E_BUDGET' || error.code === 'E_ENVELOPE')) {
+        if ((error.detail as { recovery?: string } | undefined)?.recovery === 'window')
+          return elide(s, attempt, 'compaction window', error.message)
         await s.diag('compaction-failed', {
           reason: error.code === 'E_BUDGET' ? 'budget' : 'unsafe',
           attemptIds: [],

@@ -63,7 +63,7 @@ it('accounts for the committed replacement when abort occurs after the storage c
   ])
 })
 
-it.each(['repeat', 'reopen', 'network', 'pending'] as const)(
+it.each(['repeat', 'reopen', 'network', 'pending', 'in-flight'] as const)(
   'charges one successful overflow takeover before a second real overflow (reopen %s)',
   async (mode) => {
     const f = await fixture({
@@ -89,10 +89,21 @@ it.each(['repeat', 'reopen', 'network', 'pending'] as const)(
     })
     const stages = vi.spyOn(f.s.d.logger, 'debug')
     f.s.compaction = engine
+    if (mode === 'in-flight') {
+      f.startJob()
+      await f.started.promise
+    }
     while (f.s.op()?.phase.kind !== 'compaction') expect((await f.s.step()).phase).not.toBe('terminal')
     const result = await f.s.runCompaction()
     expect(result, JSON.stringify(f.s.op()?.phase)).toMatchObject({ phase: 'checkpoint' })
     expect(await f.summaries()).toHaveLength(1)
+    if (mode === 'in-flight') {
+      expect(f.policy.jobState).toBe('revoked')
+      const permits = await f.s.scan({ type: 'x/core/compaction-attempt', limit: 8 })
+      expect(permits).toHaveLength(2)
+      f.reply.release()
+      await f.drain()
+    }
     const takeover = stages.mock.calls.filter(
       ([name, fields]) => name === 'compaction stage' && (fields as { stage?: string })?.stage === 'takeover',
     )
@@ -126,9 +137,16 @@ it.each(['repeat', 'reopen', 'network', 'pending'] as const)(
     }
     expect((await run(s)).reason).toBe('error')
     expect(await s.scan({ type: 'x/core/compaction-takeover', limit: 5 })).toHaveLength(1)
-    expect(await s.scan({ type: 'x/core/compaction-attempt', limit: 5 })).toHaveLength(1)
+    expect(await s.scan({ type: 'x/core/compaction-attempt', limit: 5 })).toHaveLength(
+      mode === 'in-flight' ? 2 : 1,
+    )
     expect(await s.scan({ type: 'x/core/overflow-resend', limit: 3 })).toHaveLength(1)
-    expect(f.wires.map((w) => w.kind)).toEqual(['inference', 'inference', 'summary', 'inference'])
+    expect(f.wires.filter((w) => w.route === 'default').map((w) => w.kind)).toEqual([
+      'inference',
+      'inference',
+      'summary',
+      'inference',
+    ])
   },
 )
 

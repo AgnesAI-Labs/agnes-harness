@@ -16,6 +16,7 @@ import type { Provider } from '@agnes/protocol'
 import type { ContextSummaryData } from '@agnes/protocol/gen/context-pipeline'
 import type { ContextArtifactPort } from '../execution/turn/context-artifact-approval.js'
 import type { SessionImpl } from '../step/session.js'
+import { receiptFreshness } from './context-freshness.js'
 import { selectRenderEpoch } from './context-send.js'
 
 type Send = NonNullable<Parameters<Provider['infer']>[1]['beforePhysicalSend']>
@@ -237,6 +238,7 @@ export async function freezeContextHistory(s: SessionImpl, cut: Seq = s.lastSeq)
     deps,
     recall,
     rendererPolicyHash,
+    ...receiptFreshness(s, rows),
     checkReplayRead(original: readonly AuthDep[]) {
       // A late or compacted response can carry private receipt dependencies that
       // are absent from today's visible surface. The physical lane prefix is monotone.

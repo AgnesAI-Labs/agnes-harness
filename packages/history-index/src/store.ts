@@ -241,6 +241,23 @@ export class HistoryIndex {
   async withView<T>(view: HistoryView, target: string, read: () => T, seq?: number): Promise<T> {
     if (!view.current() || !view.projectAuthorized) throw new HistoryIndexError('DENIED')
     const hashes = await view.projectAuthorized(physicalProjectionHash)
+    const peers: { view: HistoryView; hashes: ReadonlyMap<number, string> }[] = []
+    if (view.independent && target !== view.session && view.purpose === 'search') {
+      const candidates = this.db
+        .prepare(`SELECT session_id, indexed_seq, json_extract(basis,'$.incarnation') AS incarnation
+        FROM main.sessions WHERE session_id <> ? AND (? = '' OR session_id = ?) AND parent_id IS NULL AND
+        principal = ? AND workspace = ? AND json_extract(basis,'$.format')=2`)
+        .all(view.session, target, target, view.principal, view.workspace)
+      for (const c of candidates) {
+        const peer = await view.independent(
+          String(c.session_id),
+          String(c.incarnation),
+          Number(c.indexed_seq),
+        )
+        if (!peer) continue
+        peers.push({ view: peer, hashes: await peer.projectAuthorized(physicalProjectionHash) })
+      }
+    }
     const result = inHistoryView(
       this.db,
       view,
@@ -253,6 +270,7 @@ export class HistoryIndex {
           view.lane,
           view.cut,
           view.digest,
+          peers.map((p) => [p.view.session, p.view.authEpoch, p.view.digest]),
         ])
         try {
           return read()
@@ -262,8 +280,11 @@ export class HistoryIndex {
       },
       hashes,
       seq,
+      peers,
     )
-    if (!(await view.verifyDelivery()) || !view.current()) throw new HistoryIndexError('DENIED')
+    for (const peer of peers) if (!(await peer.view.verifyDelivery())) throw new HistoryIndexError('DENIED')
+    if (!(await view.verifyDelivery()) || peers.some((p) => !p.view.current()) || !view.current())
+      throw new HistoryIndexError('DENIED')
     return result
   }
 

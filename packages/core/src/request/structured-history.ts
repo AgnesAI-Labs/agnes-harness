@@ -134,6 +134,8 @@ export function structuredBlocks(
     'unmarked-model-text': ['Uncited summary text', '摘要中有未标注来源的文字'],
     'unresolved-owner-correction': ['Unresolved owner correction', '委托人的更正未能唯一关联'],
     'partial-prior-summary': ['Incomplete earlier summary', '上一次摘要存在缺口'],
+    'abridged-document': ['The source document is abridged', '已节略原文'],
+    'additional-omitted-sources': ['Additional source references omitted', '另有未列出的省略来源'],
     'deterministic-excerpt': ['Deterministic excerpt', '确定性节选'],
     'partial-tool-evidence': ['Incomplete tool evidence', '工具证据不完整'],
     'non-text-history': ['Non-text history omitted', '省略了非文本历史'],

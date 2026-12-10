@@ -228,6 +228,8 @@ async function commitReplace(
       if (issued.excerpt && result.reason === 'invalid-output')
         throw new CoreError('E_ENVELOPE', 'deterministic excerpt fails the text contract')
       const settle = events.find((e) => e.type === 'effect/settled')
+      if (!issued.excerpt && 'recoverable' in result && result.recoverable && settle)
+        return recoverExcerpt(s, a, result.reason, settle)
       if (settle)
         await s.append([{ ...settle, data: { ...(settle.data as { effectId: string }), outcome: 'error' } }])
       const live = s.op()
@@ -246,6 +248,48 @@ async function commitReplace(
     await published(seqs[replaceIndex]!)
   }
   return { phase: 'checkpoint' }
+}
+
+// Reissue the same frozen range for a Core-authored replacement. All receipt, quote,
+// source, authorization and primary-wire checks also apply to the deterministic text.
+async function recoverExcerpt(s: SessionImpl, a: Attempt, cause: string, settlement?: EventInput) {
+  const failed = settlement && {
+    ...settlement,
+    data: { ...(settlement.data as { effectId: string }), outcome: 'error' },
+  }
+  try {
+    const issued = await issueStructured(s, a.planning!, a, true)
+    const id = [...issued.citable].find((n) => issued.blocks[n - 1]?.role !== 'tool')
+    if (id === undefined) throw new CoreError('E_ENVELOPE', 'No safe cited excerpt')
+    issued.excerpt = true
+    const text =
+      (issued.plan.language === 'zh'
+        ? '早期记录已截断。无法核实省略的细节。'
+        : 'Earlier history is incomplete. Omitted details cannot be verified.') +
+      ' [... truncated] [' +
+      id +
+      ']'
+    const events = [
+      ...(failed ? [failed] : []),
+      beginEvent(s, a, {}, { mode: 'elided', cause }),
+      replaceEvent(s, a, text, 'system'),
+      s.ev('x/core/compaction-end', { tokensAfter: tokensAfter(a, text) }, { ignorable: true }),
+    ]
+    return await commitReplace(s, { ...a, issued }, events, events.length - 2)
+  } catch (error) {
+    if (!(error instanceof CoreError) || !['E_BUDGET', 'E_ENVELOPE', 'E_CAS'].includes(error.code))
+      throw error
+    if (failed && s.state.pendingEffects.has(failed.data.effectId)) await s.append([failed])
+    const live = s.op()
+    if (
+      !live ||
+      live.phase.kind !== 'compaction' ||
+      live.control.status !== 'running' ||
+      live.meta.triggerSeq !== a.planning!.trigger
+    )
+      return { phase: 'checkpoint' } as const
+    return leaveWithoutEffect(s, live, error.message)
+  }
 }
 
 async function settleFailed(
@@ -299,6 +343,8 @@ export async function elide(
   call?: SummaryCall,
 ): Promise<StepOutcome> {
   if (a.planning) {
+    if (cause === 'summary stopped at the max_tokens cap' || cause === 'compaction window')
+      return recoverExcerpt(s, a, cause, call?.effect.settle('error'))
     const message = failed + '; original protected history retained'
     return call
       ? settleFailed(s, a.phase, call, 'error', message)

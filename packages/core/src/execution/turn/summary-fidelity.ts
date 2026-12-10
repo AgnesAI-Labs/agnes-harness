@@ -9,7 +9,7 @@ import { hasTrustedToolCallProvenance } from '../../registry/tool-policy.js'
 import type { ContextHistory } from '../../request/context-history.js'
 import { promptLanguage } from '../../request/note-language.js'
 import { originalBlockBytes } from '../../request/structured-history.js'
-import { classifySource } from './summary-origin.js'
+import { classifySource, documentEvidence } from './summary-origin.js'
 
 export { sourceParts } from './summary-origin.js'
 
@@ -67,6 +67,10 @@ export function summaryLanguage(
     if (!text.trim()) continue
     explicit ??= requestedLanguage(text, excluded)
     inferred ??= promptLanguage(text) ?? 'unsupported'
+  }
+  if (!inferred) {
+    const document = blocks.findLast((b) => b.role === 'user' && b.purpose === 'material')
+    if (document) inferred = promptLanguage(original(history, document))
   }
   if (explicit) return explicit
   if (inferred === 'Chinese' && !excluded.has('zh')) return 'zh'
@@ -210,9 +214,16 @@ function protectedQuotes(issued: Issued, gaps: Set<string>) {
       })
       continue
     }
+    if (b.role === 'user' && b.purpose === 'material' && b.bytes[1] - b.bytes[0] > 8192) {
+      gaps.add('abridged-document')
+      for (const bytes of documentEvidence(original(issued.p.history, b), b.bytes[0]))
+        quotes.push({ source: b.id, bytes, reason: 'protected-evidence' })
+      continue
+    }
     if (
       b.role === 'user' &&
       b.purpose === 'material' &&
+      b.bytes[1] - b.bytes[0] <= 2048 &&
       classifySource(issued.p.history.rows.get(b.origin.seq)!.event, b.block) === 'mixed'
     ) {
       quotes.push({ source: b.id, bytes: b.bytes, reason: 'protected-evidence' })
@@ -487,7 +498,7 @@ function ledgerEffects({ p, blocks, expanded, approvals }: Issued) {
 export function summaryFacts(issued: Issued, text: string) {
   const { p, blocks, plan } = issued
   if (Buffer.byteLength(text) > DEFAULT_JSON_DATA_MAX_BYTES)
-    throw new CoreError('E_BUDGET', 'summary exceeds persistence budget')
+    throw new CoreError('E_BUDGET', 'summary exceeds persistence budget', { recovery: 'output' })
   const matches = [...text.matchAll(/\[([0-9]+)\]/g)]
   const ids = issued.citable
   const markers = [...new Set(matches.map((m) => Number(m[1])))]
@@ -499,7 +510,7 @@ export function summaryFacts(issued: Issued, text: string) {
     if (
       !text.trim() ||
       !markers.length ||
-      matches.length > 32 ||
+      matches.length > 256 ||
       [...text.matchAll(/\[\s*[+-]?\d[^\]\n]*\]/gu)].some(([marker]) => !/^\[\d+\]$/.test(marker)) ||
       matches.some((m) => !ids.has(Number(m[1])) || String(Number(m[1])) !== m[1]) ||
       /\br1\.[0-9a-z]+\.\d+/i.test(text) ||
@@ -516,7 +527,9 @@ export function summaryFacts(issued: Issued, text: string) {
           lang === 'Japanese' ||
           lang === 'Korean')
     )
-      invalid('summary violates source, language or visible text contract')
+      throw new CoreError('E_ENVELOPE', 'summary violates source, language or visible text contract', {
+        recovery: 'format',
+      })
   }
   const gaps = new Set<string>()
   if (issued.excerpt) gaps.add('deterministic-excerpt')
@@ -543,17 +556,21 @@ export function summaryFacts(issued: Issued, text: string) {
       .map((q) => q.source),
   ])
   const omittedSources = blocks.filter((b) => !coverage.has(b.id)).map((b) => b.id)
+  const effects = ledgerEffects(issued)
+  const used = new Set([...markers, ...coreQuotes.map((q) => q.source), ...effects.map((e) => e.source)])
+  const sourceBlocks = blocks.filter((b) => used.has(b.id))
+  if (omittedSources.length > 256) gaps.add('additional-omitted-sources')
   return {
     schema: 'agh.summary/1' as const,
     language: plan.language,
     rendererVersion: '1',
-    sourceBlocks: blocks,
+    sourceBlocks,
     coreQuotes,
-    effects: ledgerEffects(issued),
+    effects,
     modelBlock: { text, markers, deps: p.history.deps },
     coverage: {
       status: omittedSources.length || gaps.size ? ('partial' as const) : ('complete-for-range' as const),
-      omittedSources,
+      omittedSources: omittedSources.slice(0, 256),
       gaps: [...gaps],
     },
   }
