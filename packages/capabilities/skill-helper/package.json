@@ -1,0 +1,65 @@
+{
+  "name": "@agh/capability-skill-helper",
+  "version": "0.1.0",
+  "description": "Harness capability that registers the skill-helper tool for reading a skill index and its reference files.",
+  "type": "module",
+  "main": "./index.mjs",
+  "types": "./index.d.ts",
+  "exports": {
+    ".": "./index.mjs",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.mjs",
+    "index.d.ts",
+    "README.md",
+    "README.zh-CN.md"
+  ],
+  "scripts": {
+    "test": "node --test test/"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "agnes": {
+    "metadata": {
+      "displayName": "Skill Helper",
+      "summary": "Read a harness skill index and its reference files at tool time.",
+      "description": "Adds the skill-helper tool: one read-only entry point that resolves a skill directory, returns its SKILL.md front matter and shipped markdown files, and reads a single reference file confined to that directory.",
+      "locales": {
+        "zh-CN": {
+          "displayName": "技能助手",
+          "summary": "在工具调用期读取 harness 技能索引与其引用文件。",
+          "description": "新增 skill-helper 工具：一个只读入口，解析技能目录，返回 SKILL.md 的 front matter 与随包 markdown 文件清单，并在该目录内读取单个引用文件。"
+        }
+      },
+      "agnesDocs": {
+        "en": "README.md",
+        "zh-CN": "README.zh-CN.md"
+      }
+    },
+    "plugins": [
+      {
+        "name": "skill-helper",
+        "entry": "./index.mjs",
+        "export": "apply",
+        "metadata": {
+          "displayName": "Skill Helper",
+          "summary": "Read a harness skill index and its reference files at tool time.",
+          "description": "Adds the skill-helper tool: one read-only entry point that resolves a skill directory, returns its SKILL.md front matter and shipped markdown files, and reads a single reference file confined to that directory.",
+          "locales": {
+            "zh-CN": {
+              "displayName": "技能助手",
+              "summary": "在工具调用期读取 harness 技能索引与其引用文件。",
+              "description": "新增 skill-helper 工具：一个只读入口，解析技能目录，返回 SKILL.md 的 front matter 与随包 markdown 文件清单，并在该目录内读取单个引用文件。"
+            }
+          },
+          "agnesDocs": {
+            "en": "README.md",
+            "zh-CN": "README.zh-CN.md"
+          }
+        }
+      }
+    ]
+  }
+}
