@@ -4,6 +4,12 @@ API additions require a minor version; removals or semantic changes require a ma
 
 ## Unreleased
 
+Journal-admitted session effect services of a plugin row declaring `wake: true` receive
+`ServiceContext.wake`. Its target is bound by the Host to the invocation's session, actor,
+producer activation and generation. Queries and profile services receive no binding port;
+retained ports expire when the invocation ends. Subsequent delivery uses the existing durable
+system-input wake path, without owner-identity input or additional approval authority.
+
 - `ProcessExit` may carry `detachedOutput: true`. The Host's process port now stops capturing a
   non-PTY process's output about a second after the process exits when something outside the
   process tree it stopped (such as a daemon that moved to its own session) still holds the pipes,

@@ -55,6 +55,12 @@ export type ServiceInvocationDeps = {
     workspace: WorkspaceInvocationView,
     signal: AbortSignal,
   ) => Promise<void>
+  /** Only journal-admitted effects of a row declaring wake receive this bound port. */
+  bindWake?(
+    entry: ServiceRegistration,
+    session: NonNullable<ServiceContext['session']>,
+    commandId: string,
+  ): Promise<import('@agnes/extension-api').WakeTarget>
   context(
     entry: ServiceRegistration,
     identity: Pick<
@@ -198,7 +204,7 @@ export function serviceInvoker(deps: ServiceInvocationDeps) {
         if (mode.admission?.commandId !== params.commandId) throw fail('CAPABILITY_DENIED')
       } else if (mode.admission) throw fail('CAPABILITY_DENIED')
       const control = cap.kind === 'effect' ? controls.prepare(entry, params, actor, sourceId!) : undefined
-      const context = deps.context(
+      const baseContext = deps.context(
         entry,
         {
           actor,
@@ -220,6 +226,28 @@ export function serviceInvoker(deps: ServiceInvocationDeps) {
       }
       entry.consume()
       admitted = true
+      const bindWake = deps.bindWake
+      const targetSession = baseContext.session
+      const effectCommandId = params.commandId
+      const context: ServiceContext = Object.freeze({
+        ...baseContext,
+        ...(cap.kind === 'effect' &&
+        entry.declaredCapabilities?.wake === true &&
+        bindWake &&
+        targetSession &&
+        effectCommandId
+          ? {
+              wake: Object.freeze({
+                bind: async () => {
+                  alive()
+                  const target = await bindWake(entry, targetSession, effectCommandId)
+                  alive()
+                  return target
+                },
+              }),
+            }
+          : {}),
+      })
       const value = await entry.handler(input.value, context)
       alive()
       const output = inspectJsonData(value, cap.maxResultBytes)

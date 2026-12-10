@@ -25,6 +25,8 @@ export interface ServiceContext {
   /** Server-validated session read scope; this never opens or mutates a conversation. */
   readonly sessionAccess?: { requireRead(sessionId: string): Promise<void> }
   readonly store?: import('./profile-services.js').OwnedStore
+  /** Present only on journal-admitted session effects of a row declaring wake.
+   * Binds this invocation's session; queries and profile services receive no port. */
   readonly wake?: import('./profile-services.js').SessionWakePort
   readonly childJobs?: SessionChildJobs
   /** Host-bound identity, never caller input. Use session.workspaceRoot for workspace-owned state, policy and config. Non-session services may omit it; refuse identity-dependent operations when absent. */

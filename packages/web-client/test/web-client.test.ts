@@ -65,10 +65,12 @@ async function makeRegistry(
   client = { sessions: { get: () => undefined } } as never,
   serviceCaller?: ConstructorParameters<typeof AgnesClientService>[2],
   profileCaller?: ConstructorParameters<typeof AgnesClientService>[4],
+  effectCaller?: ConstructorParameters<typeof AgnesClientService>[3],
+  sessionChanged?: ConstructorParameters<typeof AgnesClientService>[5],
 ) {
   const ctx = new Context()
   await ctx.plugin(SlotRegistry)
-  new AgnesClientService(ctx, client, serviceCaller, undefined, profileCaller)
+  new AgnesClientService(ctx, client, serviceCaller, effectCaller, profileCaller, sessionChanged)
   new CommandService(ctx, async () => true)
   const session = new SessionService(ctx, undefined, client)
   new ClientResourceService(ctx, client, session)
@@ -79,30 +81,48 @@ async function makeRegistry(
 }
 
 it('mounts only reviewed pages and session right panels, with rollback on a legacy conflict', async () => {
-  const { ctx } = await makeRegistry()
+  const effect = vi.fn(async () => ({ output: 'ready' }))
+  const { ctx } = await makeRegistry(undefined, undefined, undefined, effect)
   const owner = 'web:scoped-addon'
   let scoped: ClientContext | undefined
   const lost = vi.fn()
   const panel = {
-    id: 'scoped-addon', order: -100, edge: 'right' as const, titleKey: 'addon.title', component: () => null,
+    id: 'scoped-addon',
+    order: -100,
+    edge: 'right' as const,
+    titleKey: 'addon.title',
+    component: () => null,
   }
-  const fiber = ctx.plugin(clientModule({
-    inject: ['unsupported-legacy-service'],
-    apply(cctx) {
-      scoped = cctx
-      cctx.effect(() => cctx.locale.register('addon', { en: { 'addon.title': 'Added panel' } }))
-      cctx.homeEntries.register({
-        id: 'scoped-page', placement: 'primary', icon: 'file', order: -100,
-        titleKey: 'addon.title', component: () => null,
-      })
-      cctx.workbenchPanels.register(panel)
+  const fiber = ctx.plugin(
+    clientModule(
+      {
+        inject: ['unsupported-legacy-service'],
+        apply(cctx) {
+          scoped = cctx
+          cctx.effect(() => cctx.locale.register('addon', { en: { 'addon.title': 'Added panel' } }))
+          cctx.homeEntries.register({
+            id: 'scoped-page',
+            placement: 'primary',
+            icon: 'file',
+            order: -100,
+            titleKey: 'addon.title',
+            component: () => null,
+          })
+          cctx.workbenchPanels.register(panel)
+        },
+      },
+      lost,
+    ),
+    {
+      packageId: 'scoped-addon',
+      rowId: owner,
+      revision: 'one',
+      binding: { ...profileBinding(owner), packageId: 'scoped-addon' },
+      additiveUi: { bindingDigest: 'a'.repeat(64), approvedAt: '2026-12-08T00:00:00Z' },
+      homeEntries: [{ id: 'scoped-page', placement: 'primary' }],
+      services: ['fixture.start'],
     },
-  }, lost), {
-    packageId: 'scoped-addon', rowId: owner, revision: 'one',
-    binding: { ...profileBinding(owner), packageId: 'scoped-addon' },
-    additiveUi: { bindingDigest: 'a'.repeat(64), approvedAt: '2026-12-08T00:00:00Z' },
-    homeEntries: [{ id: 'scoped-page', placement: 'primary' }],
-  })
+  )
   let legacy: (() => void) | undefined
   try {
     await fiber
@@ -114,8 +134,35 @@ it('mounts only reviewed pages and session right panels, with rollback on a lega
     expect(scoped?.presentationRoles).toBeUndefined()
     expect(scoped?.workbenchNavigation).toBeUndefined()
     expect(scoped?.commands).toBeUndefined()
-    expect(() => scoped?.workbenchPanels.register({ ...panel, id: 'blocked-bottom', edge: 'bottom' }))
-      .toThrow('only registers right panels')
+    expect(() =>
+      scoped?.workbenchPanels.register({ ...panel, id: 'blocked-bottom', edge: 'bottom' }),
+    ).toThrow('only registers right panels')
+    expect(scoped?.agnes.createSession).toBeUndefined()
+    const nativeSession = (ctx as unknown as { session: SessionService }).session
+    nativeSession.setSession('selected-session', 'ready')
+    await expect(
+      scoped!.agnes.services.effect(
+        'fixture.start',
+        {},
+        {
+          operationId: 'foreign',
+          sessionId: 'another-session',
+        },
+      ),
+    ).rejects.toThrow('ready session')
+    expect(effect).not.toHaveBeenCalled()
+    let finish!: () => void
+    effect.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = () => resolve({ output: 'late' })
+        }),
+    )
+    const pending = scoped!.agnes.services.effect('fixture.start', {}, { operationId: 'selected' })
+    await vi.waitFor(() => expect(effect).toHaveBeenCalled())
+    nativeSession.setSession('next-session', 'ready')
+    finish()
+    await expect(pending).rejects.toThrow('scope expired')
     legacy = workbenchPanels.register({ ...panel, titleKey: 'Legacy panel' })
     expect(workbenchPanels.get(panel.id)?.titleKey).toBe('Legacy panel')
     expect(homeEntries.resolve('scoped-addon#scoped-page')).toBeUndefined()
@@ -359,6 +406,46 @@ describe('clientModule fiber 绑定', () => {
       await fiber.dispose()
     }
   })
+  it('lets an active profile contribution address its created session without changing the selected conversation', async () => {
+    const effect = vi.fn(async () => ({ output: { queued: true } }))
+    const changed = vi.fn()
+    const { ctx } = await makeRegistry(undefined, undefined, undefined, effect, changed)
+    let service: ClientContext['agnes']['services'] | undefined
+    const fiber = ctx.plugin(
+      clientModule({
+        apply(c) {
+          service = c.agnes.services
+        },
+      }),
+      {
+        binding: profileBinding('web:acme/kickoff'),
+        packageId: 'acme/kickoff',
+        revision: 'r1',
+        services: ['task.start'],
+      },
+    )
+    await fiber
+    await expect(
+      service!.effect('task.start', {}, { operationId: 'stable-one', sessionId: 'created-session' }),
+    ).resolves.toEqual({ output: { queued: true } })
+    expect(effect).toHaveBeenCalledWith(expect.anything(), 'created-session', 'task.start', 'stable-one', {})
+    await vi.waitFor(() => expect(changed).toHaveBeenCalledWith({ sessionId: 'created-session' }))
+    effect.mockRejectedValueOnce(new Error('Effect refused'))
+    await expect(
+      service!.effect('task.start', {}, { operationId: 'refused', sessionId: 'created-session' }),
+    ).rejects.toThrow('Effect refused')
+    expect(changed).toHaveBeenCalledTimes(1)
+    await expect(service!.effect('task.start', {}, { operationId: 'two' })).rejects.toThrow('ready session')
+    await expect(
+      service!.effect('foreign.start', {}, { operationId: 'three', sessionId: 'created-session' }),
+    ).rejects.toThrow('unavailable')
+    revokeContributionOwner('web:acme/kickoff')
+    await expect(
+      service!.effect('task.start', {}, { operationId: 'four', sessionId: 'created-session' }),
+    ).rejects.toThrow('unavailable')
+    await fiber.dispose()
+  })
+
   it('fails closed before a current session exists', async () => {
     const caller = vi.fn()
     const { ctx } = await makeRegistry(undefined, caller)
@@ -1766,7 +1853,7 @@ it('a client module cannot call managedInput.list, managedInput.get or managedIn
 })
 
 /** The page's real browser client with the wire replaced: what reaches `sent` is what the daemon would see. */
-async function reservedPageClient() {
+async function reservedPageClient(sessionChanged?: ConstructorParameters<typeof AgnesClientService>[5]) {
   const { createClient } = await import('@agnes/sdk/browser')
   // Imported here, not at the top, so the line numbers the secrets scan allowance pins stay put.
   const { reserveOwnerOnly } = await import('../src/index.js')
@@ -1782,7 +1869,7 @@ async function reservedPageClient() {
   Object.defineProperty(client, 'call', { value: wire, configurable: true })
   Object.defineProperty(client, 'notify', { value: wire, configurable: true })
   const ownerCall = reserveOwnerOnly(client)
-  const { ctx } = await makeRegistry(client as never)
+  const { ctx } = await makeRegistry(client as never, undefined, undefined, undefined, sessionChanged)
   let agnes: ClientContext['agnes'] | undefined
   const fiber = ctx.plugin(
     clientModule({
@@ -1823,7 +1910,10 @@ it('a session listed by ctx.agnes.sessions cannot reach managedInput.decide thro
 })
 
 it('a session from createSession or session.new cannot reach managedInput.decide', async () => {
-  const { agnes, sent, fiber } = await reservedPageClient()
+  const changed = vi.fn(() => {
+    throw new Error('Sidebar refresh failed')
+  })
+  const { client, agnes, sent, fiber } = await reservedPageClient(changed)
   for (const session of [
     await agnes.createSession({ cwd: '/work' }),
     await agnes.session.new({ cwd: '/work' }),
@@ -1834,6 +1924,11 @@ it('a session from createSession or session.new cannot reach managedInput.decide
     ).rejects.toMatchObject(refused)
   }
   expect(sent).toEqual(['session/new', 'session/new'])
+  await vi.waitFor(() => expect(changed).toHaveBeenCalledTimes(2))
+  expect(changed).toHaveBeenLastCalledWith({ sessionId: 's-new', cwd: '/work', created: true })
+  vi.spyOn(client, 'createSession').mockRejectedValueOnce(new Error('Creation refused'))
+  await expect(agnes.createSession({ cwd: '/work' })).rejects.toThrow('Creation refused')
+  expect(changed).toHaveBeenCalledTimes(2)
   await fiber.dispose()
 })
 

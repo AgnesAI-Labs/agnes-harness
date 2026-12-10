@@ -1,3 +1,4 @@
+/// <reference lib="es2024.promise" />
 import { MemoryJournal } from '@agnes/daemon-foundation/local/ports'
 import { CommandQueue } from '@agnes/daemon-rpc/local/command-queue'
 import { executeJournaledEffect } from '@agnes/daemon-rpc/local/methods/extensions'
@@ -8,45 +9,59 @@ import { workerClientServices, workerProfileServices } from '../src/supervisor/s
 
 const target = { extension: 'plugin/0123456789abcdef', service: 'reports.read' }
 const proof = {
-  ...target, profile: 'default', packageId: '@fixture/reports', rowId: 'web:fixture-reports',
-  bindingDigest: 'a'.repeat(64), integrity: `sha256-${'b'.repeat(64)}`, backendRows: ['ext:fixture/reports'],
+  ...target,
+  profile: 'default',
+  packageId: '@fixture/reports',
+  rowId: 'web:fixture-reports',
+  bindingDigest: 'a'.repeat(64),
+  integrity: `sha256-${'b'.repeat(64)}`,
+  backendRows: ['ext:fixture/reports'],
 }
 const credential = { kind: 'local' }
 
-it.each(['call', 'receipt'] as const)('refuses a scoped %s if approval ends during worker acquisition', async (kind) => {
-  const acquired = Promise.withResolvers<void>()
-  const workerCommands: string[] = []
-  const pool = {
-    acquireSharedWorker: async () => {
-      await acquired.promise
-      return {
-        command: async (method: string) => {
-          workerCommands.push(method)
-          return kind === 'call' ? { output: 'ready' } : { operationId: 'old', state: 'completed' }
-        },
-      }
-    },
-  }
-  const runtime = workerProfileServices(pool as never)
-  let approved = true
-  const additive: AdditiveServiceAdmission = {
-    proof,
-    async revalidate() {
-      if (!approved) throw rpcError('CAPABILITY_DENIED')
-    },
-  }
-  const signal = new AbortController().signal
-  const call = kind === 'call'
-    ? runtime.callAdditive({ ...target, input: {} }, credential, signal, additive)
-    : runtime.readAdditiveOperation({ ...target, operationId: 'old' }, credential, signal, additive)
-  const denied = expect(call).rejects.toMatchObject({ data: { code: 'CAPABILITY_DENIED' } })
-  approved = false
-  acquired.resolve()
-  await denied
-  expect(workerCommands).toEqual([])
-  if (kind === 'call') await expect(runtime.call({ ...target, input: {} }, credential)).resolves.toEqual({ output: 'ready' })
-  else await expect(runtime.readOperation({ ...target, operationId: 'old' }, credential)).resolves.toEqual({ operationId: 'old', state: 'completed' })
-})
+it.each(['call', 'receipt'] as const)(
+  'refuses a scoped %s if approval ends during worker acquisition',
+  async (kind) => {
+    const acquired = Promise.withResolvers<void>()
+    const workerCommands: string[] = []
+    const pool = {
+      acquireSharedWorker: async () => {
+        await acquired.promise
+        return {
+          command: async (method: string) => {
+            workerCommands.push(method)
+            return kind === 'call' ? { output: 'ready' } : { operationId: 'old', state: 'completed' }
+          },
+        }
+      },
+    }
+    const runtime = workerProfileServices(pool as never)
+    let approved = true
+    const additive: AdditiveServiceAdmission = {
+      proof,
+      async revalidate() {
+        if (!approved) throw rpcError('CAPABILITY_DENIED')
+      },
+    }
+    const signal = new AbortController().signal
+    const call =
+      kind === 'call'
+        ? runtime.callAdditive({ ...target, input: {} }, credential, signal, additive)
+        : runtime.readAdditiveOperation({ ...target, operationId: 'old' }, credential, signal, additive)
+    const denied = expect(call).rejects.toMatchObject({ data: { code: 'CAPABILITY_DENIED' } })
+    approved = false
+    acquired.resolve()
+    await denied
+    expect(workerCommands).toEqual([])
+    if (kind === 'call')
+      await expect(runtime.call({ ...target, input: {} }, credential)).resolves.toEqual({ output: 'ready' })
+    else
+      await expect(runtime.readOperation({ ...target, operationId: 'old' }, credential)).resolves.toEqual({
+        operationId: 'old',
+        state: 'completed',
+      })
+  },
+)
 
 it('preserves completed effect replay and abandons a denied queued effect before sending it to the worker', async () => {
   const entered = Promise.withResolvers<void>()
@@ -80,18 +95,19 @@ it('preserves completed effect replay and abandons a denied queued effect before
     },
   }
   const signal = new AbortController().signal
-  const invoke = (commandId: string) => executeJournaledEffect({
-    commandQueue,
-    journal,
-    params: { ...target, sessionId: 'session', commandId, input: {} },
-    credential,
-    signal,
-    serviceId: 'report',
-    identity: { principalId: 'person', clientId: 'workbench', sessionId: 'scope:session', commandId },
-    bindingKind: 'client-module.effect',
-    callService: (params, principal, cancel, admission) =>
-      worker.callAdditiveService(params, principal, cancel, admission, additive),
-  })
+  const invoke = (commandId: string) =>
+    executeJournaledEffect({
+      commandQueue,
+      journal,
+      params: { ...target, sessionId: 'session', commandId, input: {} },
+      credential,
+      signal,
+      serviceId: 'report',
+      identity: { principalId: 'person', clientId: 'workbench', sessionId: 'scope:session', commandId },
+      bindingKind: 'client-module.effect',
+      callService: (params, principal, cancel, admission) =>
+        worker.callAdditiveService(params, principal, cancel, admission, additive),
+    })
   try {
     const running = invoke('active')
     await entered.promise

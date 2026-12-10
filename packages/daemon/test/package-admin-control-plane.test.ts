@@ -177,7 +177,7 @@ async function qualifyInstalledSkin(tree: CompositeTargetStore): Promise<void> {
 }
 
 function recordingClientModules(events: ClientModulesChanged[]): ClientModuleRegistry {
-  const empty = { revision: `sha256-${'0'.repeat(64)}`, modules: [], statuses: [], serverTime: now }
+  const empty = { revision: `sha256-${'0'.repeat(64)}`, rows: [], modules: [], statuses: [], serverTime: now }
   return {
     list: async () => empty,
     read: async () => ({ found: false }),

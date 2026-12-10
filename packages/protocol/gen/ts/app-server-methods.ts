@@ -236,6 +236,7 @@ export interface AppServerMethods {
   "_agnes/v1/session.activity": { params: Static<typeof import("./agnes-v1.js").SessionActivityParams>; result: Static<typeof import("./agnes-v1.js").SessionActivityResult>; direction: "c2s"; kind: "request" }
   "_agnes/v1/session.groups": { params: Static<typeof import("./agnes-v1.js").SessionGroupsParams>; result: Static<typeof import("./agnes-v1.js").SessionGroupsResult>; direction: "c2s"; kind: "request" }
   "_agnes/v1/workspace.list": { params: Static<typeof import("./agnes-v1.js").WorkspaceListParams>; result: Static<typeof import("./agnes-v1.js").WorkspaceListResult>; direction: "c2s"; kind: "request" }
+  "_agnes/v1/workspace.ensure": { params: Static<typeof import("./agnes-v1.js").WorkspaceEnsureParams>; result: Static<typeof import("./agnes-v1.js").WorkspaceAddResult>; direction: "c2s"; kind: "request" }
   "_agnes/v1/workspace.add": { params: Static<typeof import("./agnes-v1.js").WorkspaceAddParams>; result: Static<typeof import("./agnes-v1.js").WorkspaceAddResult>; direction: "c2s"; kind: "request" }
   "_agnes/v1/workspace.reveal": { params: Static<typeof import("./agnes-v1.js").WorkspaceRevealParams>; result: Static<typeof import("./agnes-v1.js").WorkspaceRevealResult>; direction: "c2s"; kind: "request" }
   "_agnes/v1/workspace.remove": { params: Static<typeof import("./agnes-v1.js").WorkspaceRemoveParams>; result: Static<typeof import("./agnes-v1.js").WorkspaceRemoveResult>; direction: "c2s"; kind: "request" }

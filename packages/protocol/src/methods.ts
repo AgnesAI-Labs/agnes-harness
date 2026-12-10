@@ -199,6 +199,7 @@ export type MethodName =
   | '_agnes/v1/session.activity'
   | '_agnes/v1/session.groups'
   | '_agnes/v1/workspace.list'
+  | '_agnes/v1/workspace.ensure'
   | '_agnes/v1/workspace.add'
   | '_agnes/v1/workspace.reveal'
   | '_agnes/v1/workspace.remove'
@@ -499,6 +500,7 @@ export const METHODS: Record<MethodName, MethodSpec> = {
   '_agnes/v1/session.activity': clientRequest(A.SessionActivityParams, A.SessionActivityResult),
   '_agnes/v1/session.groups': clientRequest(A.SessionGroupsParams, A.SessionGroupsResult),
   '_agnes/v1/workspace.list': clientRequest(A.WorkspaceListParams, A.WorkspaceListResult),
+  '_agnes/v1/workspace.ensure': clientRequest(A.WorkspaceEnsureParams, A.WorkspaceAddResult),
   '_agnes/v1/workspace.add': clientRequest(A.WorkspaceAddParams, A.WorkspaceAddResult),
   '_agnes/v1/workspace.reveal': clientRequest(A.WorkspaceRevealParams, A.WorkspaceRevealResult),
   '_agnes/v1/workspace.remove': clientRequest(A.WorkspaceRemoveParams, A.WorkspaceRemoveResult),

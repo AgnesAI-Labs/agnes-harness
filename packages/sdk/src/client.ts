@@ -399,6 +399,8 @@ export class Client {
 
   readonly workspace = {
     list: (): Promise<WorkspaceListResult> => this.call('_agnes/v1/workspace.list', {}),
+    /** Reuse a named project or create it under the daemon-managed chats directory. */
+    ensure: (name: string): Promise<WorkspaceAddResult> => this.call('_agnes/v1/workspace.ensure', { name }),
     add: (path: string): Promise<WorkspaceAddResult> => this.call('_agnes/v1/workspace.add', { path }),
   }
 
@@ -814,7 +816,9 @@ export class Client {
       const features = r._meta?.agnes?.features
       return {
         agnesVersion: r._meta?.agnes?.agnesVersion ?? 'unknown',
-        ...(Array.isArray(features) && features.every((value) => typeof value === 'string') ? { features } : {}),
+        ...(Array.isArray(features) && features.every((value) => typeof value === 'string')
+          ? { features }
+          : {}),
         ...(typeof r._meta?.agnes?.platform === 'string' ? { platform: r._meta.agnes.platform } : {}),
         capabilities: r.agentCapabilities ?? {},
       }

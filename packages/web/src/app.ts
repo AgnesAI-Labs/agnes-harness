@@ -5,7 +5,6 @@ import type { StartedSession } from '@agnes/web-admin/agents'
 import { createFirstRunController, needsFirstRun } from '@agnes/web-admin/first-run'
 import { factChainLinks, reserveOwnerOnly } from '@agnes/web-client'
 import {
-  appServerErrorMessage,
   bindDialogSheets,
   createCatalogTranslator,
   createExternalStore,
@@ -74,9 +73,8 @@ import { workbenchLocaleCatalog } from '@agnes/web-conversation/workbench'
 import { installBrowserLogCapture } from '@agnes/web-foundation/browser-log'
 import { setLocaleTranslator } from '@agnes/web-foundation/locale-bridge'
 import { safeThemeStorage } from '@agnes/web-foundation/theme'
-import { attachmentErrorMessage } from '@agnes/web-units/shell'
 import { createWorkspaceController } from './app/workspace-controller.js'
-import { appNotice, setConnectionNotice, setReconnectNotice } from './app-notices.js'
+import { appErrorMessage, appNotice, setConnectionNotice, setReconnectNotice } from './app-notices.js'
 import { mountAppShell } from './app-shell.js'
 import { createLocalManagementSettings as createSettingsController } from './backends/local-management.js'
 import { channelBindingsStore } from './channels/draft-channel-state.js'
@@ -741,8 +739,15 @@ const references = composerReferences(prepareComposerSession, renderControls)
 // Reserve host entries before installed modules can register their reviewed declarations.
 const removeHomeEntries = registerBuiltinHomeEntries(ownerCall)
 homeEntries.subscribe(openApplicationHome)
+type ModuleSessionChange = { sessionId: string; cwd?: string; created?: boolean }
+const pendingModuleSessionChanges: ModuleSessionChange[] = []
+let moduleSessionChanged: ((change: ModuleSessionChange) => Promise<void>) | undefined
 const clientModules = await startClientModules({
   agnes: client,
+  sessionChanged: (change) => {
+    if (moduleSessionChanged) return moduleSessionChanged(change)
+    pendingModuleSessionChanges.push(change)
+  },
   presentation: {
     revealConversation: () => tracePanel.setOpen(false),
     focusApproval: () => {
@@ -1472,35 +1477,7 @@ onSurfaceEvent('agnes:compose-suggestion', (event) => {
 })
 let sessionRecovery: { id: string; error: unknown } | undefined
 function errorMessage(error: unknown): string {
-  const attachment = attachmentErrorMessage(error, t)
-  if (attachment) return attachment
-  const publicMessage = appServerErrorMessage(error, clientModules.locale.getSnapshot())
-  if (publicMessage) return publicMessage
-  // Provider values are redacted by settings before leaving that controller.
-  const message = error instanceof Error ? error.message : t('app.error.fallback')
-  const diagnostic =
-    error instanceof Error && 'data' in error && error.data && typeof error.data === 'object'
-      ? (error.data as {
-          code?: unknown
-          reason?: unknown
-          diagnosticId?: unknown
-          diagnosticUnavailable?: unknown
-          modelRoute?: unknown
-          error?: { code?: unknown }
-        })
-      : undefined
-  return errorNotice(
-    message,
-    diagnostic?.diagnosticId,
-    diagnostic?.diagnosticUnavailable,
-    diagnostic?.code === 'CONFIG_CREDENTIAL_REJECTED'
-      ? 'AUTH'
-      : diagnostic?.code === 'TURN_ERROR'
-        ? diagnostic.error?.code
-        : diagnostic?.code,
-    diagnostic?.reason,
-    t,
-  )
+  return appErrorMessage(error, t, clientModules.locale.getSnapshot())
 }
 function showError(error: unknown): void {
   const message = () => errorMessage(error)
@@ -2337,6 +2314,12 @@ const startup = backendFrameStartup(async () => {
       selectedWorkspace = requested
   } else showError(new Error(t('app.workspaceList.unreadable'), { cause: workspaces.reason }))
   if (sessions.status === 'rejected') throw sessions.reason
+  moduleSessionChanged = async (change) => {
+    if (change.created) workspaceController.apply(await client.workspace.list())
+    await list(change, !change.created)
+  }
+  for (const change of pendingModuleSessionChanges.splice(0))
+    void moduleSessionChanged(change).catch(showError)
   const page = sessions.value
   const sidebar = sidebarPages.snapshot()
   const sidebarReady = sidebar.ready && !sidebar.loading && !sidebar.error

@@ -308,6 +308,7 @@ export type {
   VoiceStatusResult,
   WorkspaceAddParams,
   WorkspaceAddResult,
+  WorkspaceEnsureParams,
   WorkspaceEntry,
   WorkspaceListParams,
   WorkspaceListResult,

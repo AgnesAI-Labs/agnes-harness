@@ -286,6 +286,7 @@ export class WorkspaceCatalog {
     /** Paths no extra directory may be, contain or lie inside. Without it, extra directories are refused. */
     private readonly extraRootGuard?: Readonly<{ protectedRoots: readonly string[] }>,
     readonly managedChatAuthority?: ManagedChatAuthority,
+    private readonly createNamedDirectory?: (name: string) => Promise<string>,
   ) {
     this.usedSessionKeys = new Set(bindings.keys())
   }
@@ -340,6 +341,17 @@ export class WorkspaceCatalog {
         // An advisory listener cannot undo the workspace binding.
       }
     }
+  }
+
+  /** No arbitrary paths: creation is supplied by the daemon's managed directory owner. */
+  async ensure(name: string): Promise<WorkspaceEntry> {
+    if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/.test(name) || /^(con|prn|aux|nul|com[0-9]|lpt[0-9])$/i.test(name))
+      throw new Error('Invalid project name')
+    const matches = (await this.list()).items.filter((row) => row.available && !row.kind && row.name === name)
+    if (matches.length > 1) throw new Error('Ambiguous project name')
+    if (matches[0]) return matches[0]
+    if (!this.createNamedDirectory) throw new Error('Managed project creation unavailable')
+    return this.add(await this.createNamedDirectory(name))
   }
 
   async add(path: string): Promise<WorkspaceEntry> {

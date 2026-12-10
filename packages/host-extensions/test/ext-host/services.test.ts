@@ -1,3 +1,4 @@
+/// <reference lib="es2024.promise" />
 import type { WorkspaceInvocationView } from '@agnes/core'
 import type { ExtensionManifest, ServiceContext, ServiceDef } from '@agnes/extension-api'
 import { serviceFixture } from '@agnes/extension-api/testkit'
@@ -144,6 +145,43 @@ function setup(over: Partial<SessionServiceDef> = {}, budget = Infinity, version
 }
 
 describe('S3 Service registration and invocation', () => {
+  it('binds wakes only for a declared, admitted session effect and expires the invocation port', async () => {
+    let held: ServiceContext['wake']
+    const h = setup({
+      kind: 'effect',
+      handler: async (_input, c) => {
+        held = c.wake
+        if (c.wake) expect((await c.wake.bind()).bindingId).toBe('bound-session-one')
+        return { value: c.wake ? 1 : 0 }
+      },
+    })
+    const entry = h.registry.resolve(h.manifest.id, h.def.name)!
+    let declared = true
+    h.deps.registry = { resolve: () => ({ ...entry, declaredCapabilities: { wake: declared } }) }
+    h.deps.bindWake = vi.fn(async (_entry, target, command) => {
+      expect(target.key).toBe('session-1')
+      expect(command).toBe('effect-one')
+      return { bindingId: 'bound-session-one' }
+    })
+    await expect(h.call({ value: 1 }, { commandId: 'effect-one' })).rejects.toMatchObject({
+      data: { code: 'CAPABILITY_DENIED' },
+    })
+    expect(h.deps.bindWake).not.toHaveBeenCalled()
+    expect(
+      await h.call({ value: 1 }, { commandId: 'effect-one' }, undefined, { commandId: 'effect-one' }),
+    ).toEqual({ output: { value: 1 } })
+    await expect(held!.bind()).rejects.toBeDefined()
+    declared = false
+    expect(
+      await h.call({ value: 1 }, { commandId: 'effect-two' }, undefined, { commandId: 'effect-two' }),
+    ).toEqual({ output: { value: 0 } })
+    const query = setup({ handler: async (_input, c) => ({ value: c.wake ? 1 : 0 }) })
+    const qentry = query.registry.resolve(query.manifest.id, query.def.name)!
+    query.deps.registry = { resolve: () => ({ ...qentry, declaredCapabilities: { wake: true } }) }
+    query.deps.bindWake = h.deps.bindWake
+    expect(await query.call()).toEqual({ output: { value: 0 } })
+  })
+
   it('issues renewable, target-bound control only after native effect admission and audit', async () => {
     let now = 100_000
     const clock = vi.spyOn(Date, 'now').mockImplementation(() => now)
@@ -588,7 +626,9 @@ describe('S3 Service registration and invocation', () => {
     }
     const dispatch = (commandId: string, value: number) =>
       h.call({ value }, { commandId }, undefined, { commandId }, guard)
-    const denied = expect(dispatch('before', 1)).rejects.toMatchObject({ data: { code: 'CAPABILITY_DENIED' } })
+    const denied = expect(dispatch('before', 1)).rejects.toMatchObject({
+      data: { code: 'CAPABILITY_DENIED' },
+    })
     await authorized.promise
     current = false
     continueAuthorization.resolve()

@@ -66,6 +66,47 @@ describe('workspace RPC methods', () => {
     })
   })
 
+  it('ensures one named project for the local owner, without accepting filesystem paths', async () => {
+    const base = await mkdtemp(join(tmpdir(), 'workspace-project-'))
+    try {
+      const { mkdir } = await import('node:fs/promises')
+      const catalog = new WorkspaceCatalog(
+        new MemoryWorkspaceStore(),
+        new MemorySessionWorkspaces(),
+        resolveWorkspaceDirectory,
+        () => 0,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        async (name) => {
+          const path = join(base, name)
+          await mkdir(path, { recursive: true })
+          return path
+        },
+      )
+      const ep = endpoint(catalog)
+      const first = await ep.handle(request(1, '_agnes/v1/workspace.ensure', { name: 'Team-project' }))
+      expect(first).toHaveProperty('result.workspace.name', 'Team-project')
+      expect(await ep.handle(request(1, '_agnes/v1/workspace.ensure', { name: 'Team-project' }))).toEqual(
+        first,
+      )
+      expect((await catalog.list()).items).toHaveLength(1)
+      for (const name of ['../escape', 'a/b', 'CON', '']) await expect(catalog.ensure(name)).rejects.toThrow()
+      expect(
+        await ep.handle(request(1, '_agnes/v1/workspace.ensure', { name: 'X', path: '/outside' })),
+      ).toHaveProperty('error')
+      ep.conn.authKind = 'jwt'
+      ep.conn.credentialKind = 'remote' as never
+      expect(
+        await ep.handle(request(1, '_agnes/v1/workspace.ensure', { name: 'Unauthorized' })),
+      ).toHaveProperty('error')
+      expect((await catalog.list()).items).toHaveLength(1)
+    } finally {
+      await rm(base, { recursive: true, force: true })
+    }
+  })
+
   it('refuses to remove the managed chats workspace', async () => {
     const catalog = new WorkspaceCatalog(
       new MemoryWorkspaceStore(),

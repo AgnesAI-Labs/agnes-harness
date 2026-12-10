@@ -6,8 +6,14 @@ import { additiveServiceGuard, createPackageUiStreamAuthority, type Host } from 
 import { createPackageManager, emptyLock, parseSource, readLock, writeLock } from '@agnes/package-manager'
 import { buildRuntimeTarget, createPluginRow, encodeRuntimeTargetArtifact } from '@agnes/plugin-runtime/host'
 import type {
-  AdditiveUiListResult, AdditiveUiPreviewResult, ClientModuleListAdditiveResult,
-  PackageAdminMethodName, PackageCatalogDescriptor, PackageCatalogPage, PackageOperation, PackageOperationReceipt,
+  AdditiveUiListResult,
+  AdditiveUiPreviewResult,
+  ClientModuleListAdditiveResult,
+  PackageAdminMethodName,
+  PackageCatalogDescriptor,
+  PackageCatalogPage,
+  PackageOperation,
+  PackageOperationReceipt,
 } from '@agnes/protocol'
 import { expect, it, vi } from 'vitest'
 import { createClientModuleRegistry } from '../src/packages/client-modules.js'
@@ -17,7 +23,12 @@ import { PACKAGE_ADMIN_ALL_PERMISSIONS, type PackageAdminAuthority } from '../sr
 
 const profile = 'local-dev'
 const packageId = '@fixture/additive-panel'
-const owner = { audience: 'admin', principalId: 'local-user', clientId: 'reviewer', permissions: PACKAGE_ADMIN_ALL_PERMISSIONS } satisfies PackageAdminAuthority
+const owner = {
+  audience: 'admin',
+  principalId: 'local-user',
+  clientId: 'reviewer',
+  permissions: PACKAGE_ADMIN_ALL_PERMISSIONS,
+} satisfies PackageAdminAuthority
 
 function fixture(slots: boolean) {
   const root = mkdtempSync(join(tmpdir(), 'agnes-additive-lifecycle-'))
@@ -29,40 +40,86 @@ function fixture(slots: boolean) {
   writeLock(directory, {
     ...emptyLock(profile, '0.1.0'),
     resolvedProfileHash: `sha256-${'0'.repeat(64)}`,
-    seams: Object.fromEntries(['approval', 'checkpoint', 'billing', 'verifier', 'repair', 'artifacts', 'principals'].map((name) => [name, { provider: 'local' }])),
+    seams: Object.fromEntries(
+      ['approval', 'checkpoint', 'billing', 'verifier', 'repair', 'artifacts', 'principals'].map((name) => [
+        name,
+        { provider: 'local' },
+      ]),
+    ),
     policySnapshot: { capabilityCeiling: ['ui'], workspacePackages: 'require-project-trust' },
   })
-  writeFileSync(join(sourceDirectory, 'package.json'), JSON.stringify({
-    name: packageId, version: '1.0.0', license: 'MIT', exports: './plugin.mjs',
-    agnes: {
-      plugins: [
-        { id: 'ext:fixture/additive', export: 'main', apiRange: '^5.0.0', runtime: 'in-process', capabilities: { ui: true } },
-        { id: 'ext:fixture/sibling', export: 'sibling', apiRange: '^5.0.0', runtime: 'in-process', capabilities: { ui: true } },
-      ],
-      clientDescriptors: [
-        { rowId: 'ext:fixture/additive', path: './agnes.client.json' },
-        { rowId: 'ext:fixture/sibling', path: './sibling/agnes.client.json' },
-      ],
-      application: { id: 'fixture-panel', presentation: { navigation: { entries: [`${packageId}#fixture-page`] } } },
-    },
-  }))
+  writeFileSync(
+    join(sourceDirectory, 'package.json'),
+    JSON.stringify({
+      name: packageId,
+      version: '1.0.0',
+      license: 'MIT',
+      exports: './plugin.mjs',
+      agnes: {
+        plugins: [
+          {
+            id: 'ext:fixture/additive',
+            export: 'main',
+            apiRange: '^5.0.0',
+            runtime: 'in-process',
+            capabilities: { ui: true },
+          },
+          {
+            id: 'ext:fixture/sibling',
+            export: 'sibling',
+            apiRange: '^5.0.0',
+            runtime: 'in-process',
+            capabilities: { ui: true },
+          },
+        ],
+        clientDescriptors: [
+          { rowId: 'ext:fixture/additive', path: './agnes.client.json' },
+          { rowId: 'ext:fixture/sibling', path: './sibling/agnes.client.json' },
+        ],
+        application: {
+          id: 'fixture-panel',
+          presentation: { navigation: { entries: [`${packageId}#fixture-page`] } },
+        },
+      },
+    }),
+  )
   mkdirSync(join(sourceDirectory, 'sibling'))
   writeFileSync(join(sourceDirectory, 'plugin.mjs'), 'export const main = {}; export const sibling = {};\n')
   writeFileSync(join(sourceDirectory, 'client.mjs'), 'export function apply() {}\n')
   writeFileSync(join(sourceDirectory, 'sibling', 'client.mjs'), 'export function apply() {}\n')
-  writeFileSync(join(sourceDirectory, 'agnes.client.json'), JSON.stringify({ client: {
-    id: 'fixture-panel', entry: './client.mjs', lifetime: 'profile', supportsAdditiveUi: true,
-    services: ['fixture.read'], requiresBackendRows: ['ext:fixture/sibling'],
-    homeEntries: [{ id: 'fixture-page', placement: 'primary' }], ...(slots ? { slots: [] } : {}),
-  } }))
-  writeFileSync(join(sourceDirectory, 'sibling', 'agnes.client.json'), JSON.stringify({ client: {
-    id: 'sibling-panel', entry: './client.mjs', lifetime: 'profile',
-  } }))
+  writeFileSync(
+    join(sourceDirectory, 'agnes.client.json'),
+    JSON.stringify({
+      client: {
+        id: 'fixture-panel',
+        entry: './client.mjs',
+        lifetime: 'profile',
+        supportsAdditiveUi: true,
+        services: ['fixture.read'],
+        requiresBackendRows: ['ext:fixture/sibling'],
+        homeEntries: [{ id: 'fixture-page', placement: 'primary' }],
+        ...(slots ? { slots: [] } : {}),
+      },
+    }),
+  )
+  writeFileSync(
+    join(sourceDirectory, 'sibling', 'agnes.client.json'),
+    JSON.stringify({
+      client: {
+        id: 'sibling-panel',
+        entry: './client.mjs',
+        lifetime: 'profile',
+      },
+    }),
+  )
   execFileSync('tar', ['-czf', archive, '-C', root, 'package'])
   const manager = createPackageManager({
-    dataDir: root, cwd: root, agnesVersion: '0.1.0', references: async () => [],
+    dataDir: root,
+    cwd: root,
+    agnesVersion: '0.1.0',
+    references: async () => [],
   })
-  const source = parseSource('file:./candidate.tgz')
+  const source = { ...parseSource('file:./candidate.tgz'), type: 'file' as const }
   const operationsDirectory = join(root, 'operations')
   let active = true
   let target: ReturnType<typeof encodeRuntimeTargetArtifact> | undefined
@@ -78,68 +135,111 @@ function fixture(slots: boolean) {
         { id: 'ext:fixture/additive', exportName: 'main' },
         { id: 'ext:fixture/sibling', exportName: 'sibling' },
       ]
-      target = encodeRuntimeTargetArtifact(buildRuntimeTarget({
-        rows: rows.map(({ id, exportName }) => createPluginRow({
-          id, plugin: `${packageId}@${row.integrity}/${exportName}`, exportName,
-          snapshotDigest: row.integrity, entryRevision: row.integrity, extrasRevision: 'none',
-          mountRevision: 'fixture', runtime: 'in-process',
-        })),
-        resources: { mcp: [], skills: {} },
-        resourceRevision: 'a'.repeat(64),
-        compositeRevision: 'b'.repeat(64),
-      }))
+      target = encodeRuntimeTargetArtifact(
+        buildRuntimeTarget({
+          rows: rows.map(({ id, exportName }) =>
+            createPluginRow({
+              id,
+              plugin: `${packageId}@${row.integrity}/${exportName}`,
+              exportName,
+              snapshotDigest: row.integrity,
+              entryRevision: row.integrity,
+              extrasRevision: 'none',
+              mountRevision: 'fixture',
+              runtime: 'in-process',
+            }),
+          ),
+          resources: { mcp: [], skills: {} },
+          resourceRevision: 'a'.repeat(64),
+          compositeRevision: 'b'.repeat(64),
+        }),
+      )
     }
     return active && row?.state.enabled
       ? { actual: 'running' as const, actualVersion: row.version, actualIntegrity: row.integrity }
       : { actual: 'not-running' as const }
   }
-  const service = () => createPackageAdminService({
-    manager, profileDirectory(wanted) {
-      if (wanted !== profile) throw new Error('wrong profile')
-      return directory
-    },
-    operations: new FilePackageOperationStore(operationsDirectory),
-    activation: { actual, reconcile: actual },
-    clientModules: createClientModuleRegistry({
-      snapshotDirectory: () => join(root, 'client-modules'),
-      runtimeArtifacts: () => target ? { desired: target, lastGood: target, activeBackendRows } : undefined,
-      activeProfileBackendRows: async () => new Set(activeBackendRows),
-    }),
-    catalog: {
-      async read() {
-        const { id, version, license, integrity, contributions } = await manager.inspect(directory, source)
-        return {
-          entries: [{
-            id, version, license, integrity, contributions, source,
-            sourceId: 'local-examples', retrievedAt: '2026-12-08T00:00:00.000Z', compatibility: 'supported',
-          }],
-          conflicts: [],
-          sources: [{ sourceId: 'local-examples', status: 'fresh' }],
-        }
+  const service = () =>
+    createPackageAdminService({
+      manager,
+      profileDirectory(wanted) {
+        if (wanted !== profile) throw new Error('wrong profile')
+        return directory
       },
-    },
-  })
+      operations: new FilePackageOperationStore(operationsDirectory),
+      activation: { actual, reconcile: actual },
+      clientModules: createClientModuleRegistry({
+        snapshotDirectory: () => join(root, 'client-modules'),
+        runtimeArtifacts: () =>
+          target ? { desired: target, lastGood: target, activeBackendRows } : undefined,
+        activeProfileBackendRows: async () => new Set(activeBackendRows),
+      }),
+      catalog: {
+        async read() {
+          const { id, version, license, integrity, contributions } = await manager.inspect(directory, source)
+          return {
+            entries: [
+              {
+                id,
+                version,
+                license,
+                integrity,
+                contributions,
+                source,
+                sourceId: 'local-examples',
+                retrievedAt: '2026-12-08T00:00:00.000Z',
+                compatibility: 'supported',
+              },
+            ],
+            conflicts: [],
+            sources: [{ sourceId: 'local-examples', status: 'fresh' }],
+          }
+        },
+      },
+    })
   let admin = service()
   let commandIndex = 0
-  const call = <T>(method: PackageAdminMethodName, params: object = {}, authority: PackageAdminAuthority = owner) =>
-    admin.call(method, { profile, ...params }, authority) as Promise<T>
-  const effect = <T>(method: PackageAdminMethodName, params: object = {}, authority: PackageAdminAuthority = owner) =>
-    call<T>(method, { commandId: `command-${++commandIndex}`, clientId: authority.clientId, ...params }, authority)
+  const call = <T>(
+    method: PackageAdminMethodName,
+    params: object = {},
+    authority: PackageAdminAuthority = owner,
+  ) => admin.call(method, { profile, ...params }, authority) as Promise<T>
+  const effect = <T>(
+    method: PackageAdminMethodName,
+    params: object = {},
+    authority: PackageAdminAuthority = owner,
+  ) =>
+    call<T>(
+      method,
+      { commandId: `command-${++commandIndex}`, clientId: authority.clientId, ...params },
+      authority,
+    )
   const waitForOperation = async (receipt: PackageOperationReceipt) => {
     let completed: PackageOperation | undefined
-    await expect.poll(async () => {
-      completed = await call<PackageOperation>('_agnes/v1/packages.operation.get', {
-        operationId: receipt.operationId, includeAdditiveUi: true,
+    await expect
+      .poll(async () => {
+        completed = await call<PackageOperation>('_agnes/v1/packages.operation.get', {
+          operationId: receipt.operationId,
+          includeAdditiveUi: true,
+        })
+        return completed.state
       })
-      return completed.state
-    }).toMatch(/^(completed|failed|cancelled)$/)
+      .toMatch(/^(completed|failed|cancelled)$/)
     if (!completed) throw new Error('missing operation')
     return completed
   }
   return {
-    manager, directory, root, source, sourceDirectory, call, effect,
+    manager,
+    directory,
+    root,
+    source,
+    sourceDirectory,
+    call,
+    effect,
     operationJournal: join(operationsDirectory, 'operations.json'),
-    setActive(value: boolean) { active = value },
+    setActive(value: boolean) {
+      active = value
+    },
     setDependencyActive(value: boolean) {
       if (value) activeBackendRows.add('ext:fixture/sibling')
       else activeBackendRows.delete('ext:fixture/sibling')
@@ -173,12 +273,16 @@ it('keeps a marked archive discoverable through the legacy catalog projection', 
   const f = fixture(false)
   try {
     const installedMetadata = await f.manager.inspect(f.directory, f.source)
-    expect(installedMetadata.contributions).toContainEqual(expect.objectContaining({
-      client: expect.objectContaining({ id: 'fixture-panel', supportsAdditiveUi: true }),
-      authoredClientFields: expect.arrayContaining(['supportsAdditiveUi']),
-    }))
+    expect(installedMetadata.contributions).toContainEqual(
+      expect.objectContaining({
+        client: expect.objectContaining({ id: 'fixture-panel', supportsAdditiveUi: true }),
+        authoredClientFields: expect.arrayContaining(['supportsAdditiveUi']),
+      }),
+    )
     const page = await f.call<PackageCatalogPage>('_agnes/v1/packages.catalog.list', { query: packageId })
-    const selected = await f.call<PackageCatalogDescriptor>('_agnes/v1/packages.catalog.get', { id: packageId })
+    const selected = await f.call<PackageCatalogDescriptor>('_agnes/v1/packages.catalog.get', {
+      id: packageId,
+    })
     expect(page.items).toEqual([selected])
     const descriptor = selected.contributions.find(
       (value) => 'client' in value && value.client?.id === 'fixture-panel',
@@ -201,38 +305,63 @@ it('binds a confirmed archive review to the one exact active client and retires 
     const inspected = await f.run('_agnes/v1/packages.inspect', { source: f.source })
     expect(inspected.preview).toMatchObject({ additiveUiEligible: true })
     const { review } = await f.effect<AdditiveUiPreviewResult>('_agnes/v1/additiveUi.preview', {
-      packageId, inspectOperationId: inspected.operationId,
+      packageId,
+      inspectOperationId: inspected.operationId,
     })
     expect(review).toMatchObject({ moduleClientId: 'fixture-panel', pages: ['fixture-page'] })
     if (!review || !inspected.preview?.capabilityHash) throw new Error('fixture missing its review')
     expect(await f.approvals()).toEqual({ approvals: [] })
-    await expect(f.effect('_agnes/v1/additiveUi.confirm', { reviewId: review.id }, {
-      ...owner, clientId: 'another-connection',
-    })).rejects.toBeDefined()
+    await expect(
+      f.effect(
+        '_agnes/v1/additiveUi.confirm',
+        { reviewId: review.id },
+        {
+          ...owner,
+          clientId: 'another-connection',
+        },
+      ),
+    ).rejects.toBeDefined()
     await f.effect('_agnes/v1/additiveUi.confirm', { reviewId: review.id })
-    const installed = await f.run('_agnes/v1/packages.install', { source: f.source, expectedIntegrity: review.integrity })
+    const installed = await f.run('_agnes/v1/packages.install', {
+      source: f.source,
+      expectedIntegrity: review.integrity,
+    })
     expect(installed.state).toBe('completed')
     const trust = await f.run('_agnes/v1/packages.trust', {
-      id: packageId, expectedIntegrity: review.integrity, capabilityHash: inspected.preview.capabilityHash,
+      id: packageId,
+      expectedIntegrity: review.integrity,
+      capabilityHash: inspected.preview.capabilityHash,
     })
     expect(trust.state).toBe('completed')
     const enabled = await f.run('_agnes/v1/packages.enable', {
-      id: packageId, expectedInstalledIntegrity: review.integrity, additiveUiReviewId: review.id,
+      id: packageId,
+      expectedInstalledIntegrity: review.integrity,
+      additiveUiReviewId: review.id,
     })
-    expect(enabled).toMatchObject({ state: 'completed', installed: { actual: 'running' }, additiveUi: {
-      status: 'approved', approval: { rowId: review.rowId, moduleClientId: 'fixture-panel' },
-    } })
+    expect(enabled).toMatchObject({
+      state: 'completed',
+      installed: { actual: 'running' },
+      additiveUi: {
+        status: 'approved',
+        approval: { rowId: review.rowId, moduleClientId: 'fixture-panel' },
+      },
+    })
     const legacyJournal = readFileSync(f.operationJournal, 'utf8')
     expect(legacyJournal).not.toContain('additiveUi')
     expect(legacyJournal).not.toContain('supportsAdditiveUi')
     expect(legacyJournal).not.toContain('authoredClientFields')
-    const legacyRead = await f.call<PackageOperation>('_agnes/v1/packages.operation.get', { operationId: enabled.operationId })
+    const legacyRead = await f.call<PackageOperation>('_agnes/v1/packages.operation.get', {
+      operationId: enabled.operationId,
+    })
     expect(legacyRead.additiveUi).toBeUndefined()
     f.restart()
     expect(await f.approvals()).toMatchObject({ approvals: [{ rowId: review.rowId }] })
-    expect(await f.call('_agnes/v1/packages.operation.get', {
-      operationId: enabled.operationId, includeAdditiveUi: true,
-    })).toMatchObject({ additiveUi: enabled.additiveUi })
+    expect(
+      await f.call('_agnes/v1/packages.operation.get', {
+        operationId: enabled.operationId,
+        includeAdditiveUi: true,
+      }),
+    ).toMatchObject({ additiveUi: enabled.additiveUi })
     const roster = await f.call<ClientModuleListAdditiveResult>('_agnes/v1/clientModules.listAdditive')
     const member = roster.rows.find((row) => row.rowId === review.rowId)
     expect(member?.documentAdmission?.kind).toBe('approved-additive')
@@ -241,7 +370,10 @@ it('binds a confirmed archive review to the one exact active client and retires 
       throw new Error('missing approved stream row')
     const trackProof = createPackageUiStreamAuthority(f.directory, profile, streamLifetime.signal)
     const proof = {
-      packageId, rowId: member.rowId, bindingDigest: member.documentAdmission.bindingDigest, integrity: member.revision,
+      packageId,
+      rowId: member.rowId,
+      bindingDigest: member.documentAdmission.bindingDigest,
+      integrity: member.revision,
     }
     const releasedConsumer = new AbortController()
     const released = trackProof(proof, releasedConsumer.signal)
@@ -252,17 +384,23 @@ it('binds a confirmed archive review to the one exact active client and retires 
     expect(lease.signal.aborted).toBe(false)
     lease.assertCurrent()
     const bridgeRequest = {
-      profile, rowId: member.rowId, bindingDigest: member.documentAdmission.bindingDigest,
-      extension: member.moduleName, service: 'fixture.read',
+      profile,
+      rowId: member.rowId,
+      bindingDigest: member.documentAdmission.bindingDigest,
+      extension: member.moduleName,
+      service: 'fixture.read',
     }
     const gettingAdmission = f.bridge(bridgeRequest)
     await expect(gettingAdmission).resolves.toMatchObject({
       proof: { packageId, backendRows: ['ext:fixture/additive', 'ext:fixture/sibling'] },
     })
     const admission = await gettingAdmission
-    const invoker = { profile: { name: profile }, ordinaryConvergence: f.report } as Host
+    const invoker = { profile: { name: profile }, ordinaryConvergence: f.report } as unknown as Host
     const service = {
-      owner: member.moduleName, packageId, integrity: member.revision, capability: { name: 'fixture.read' },
+      owner: member.moduleName,
+      packageId,
+      integrity: member.revision,
+      capability: { name: 'fixture.read' },
     }
     const assertBridge = additiveServiceGuard(invoker, admission.proof)
     assertBridge(service, 'client-web')
@@ -289,7 +427,8 @@ it('binds a confirmed archive review to the one exact active client and retires 
     await f.manager.update(f.directory, packageId, next, { expectedIntegrity: nextPreview.integrity })
     await f.manager.rollback(f.directory, packageId)
     await f.manager.trust(f.directory, packageId, {
-      integrity: review.integrity, capabilityHash: inspected.preview.capabilityHash,
+      integrity: review.integrity,
+      capabilityHash: inspected.preview.capabilityHash,
     })
     await f.manager.setEnabled(f.directory, packageId, true)
     f.restart()
@@ -307,11 +446,18 @@ it('does not treat explicitly authored empty slots or editable directories as ad
     const inspected = await f.run('_agnes/v1/packages.inspect', { source: f.source })
     expect(inspected.state).toBe('completed')
     expect(inspected.preview?.additiveUiEligible).toBeUndefined()
-    expect(await f.effect('_agnes/v1/additiveUi.preview', { packageId, inspectOperationId: inspected.operationId })).toEqual({})
+    expect(
+      await f.effect('_agnes/v1/additiveUi.preview', {
+        packageId,
+        inspectOperationId: inspected.operationId,
+      }),
+    ).toEqual({})
     const editable = await f.run('_agnes/v1/packages.inspect', { source: parseSource('file:./package') })
     expect(editable.state).toBe('completed')
     expect(editable.preview?.additiveUiEligible).toBeUndefined()
-  } finally { f.close() }
+  } finally {
+    f.close()
+  }
 })
 
 it('keeps successful enable separate from failed active proof and requires a new decision after a revocation race', async () => {
@@ -320,49 +466,79 @@ it('keeps successful enable separate from failed active proof and requires a new
     vi.stubEnv('AGH_HOME', f.root)
     const inspected = await f.run('_agnes/v1/packages.inspect', { source: f.source })
     const { review } = await f.effect<AdditiveUiPreviewResult>('_agnes/v1/additiveUi.preview', {
-      packageId, inspectOperationId: inspected.operationId,
+      packageId,
+      inspectOperationId: inspected.operationId,
     })
     if (!review || !inspected.preview?.capabilityHash) throw new Error('fixture missing its review')
     await f.effect('_agnes/v1/additiveUi.confirm', { reviewId: review.id })
     await f.manager.install(f.directory, f.source, { expectedIntegrity: review.integrity })
-    await f.manager.trust(f.directory, packageId, { integrity: review.integrity, capabilityHash: inspected.preview.capabilityHash })
+    await f.manager.trust(f.directory, packageId, {
+      integrity: review.integrity,
+      capabilityHash: inspected.preview.capabilityHash,
+    })
     f.setActive(false)
-    expect(await f.run('_agnes/v1/packages.enable', {
-      id: packageId, expectedInstalledIntegrity: review.integrity, additiveUiReviewId: review.id,
-    })).toMatchObject({ state: 'completed', additiveUi: { status: 'unapproved' } })
+    expect(
+      await f.run('_agnes/v1/packages.enable', {
+        id: packageId,
+        expectedInstalledIntegrity: review.integrity,
+        additiveUiReviewId: review.id,
+      }),
+    ).toMatchObject({ state: 'completed', additiveUi: { status: 'unapproved' } })
     f.setActive(true)
     const first = await f.effect<AdditiveUiPreviewResult>('_agnes/v1/additiveUi.preview', { packageId })
     const stale = await f.effect<AdditiveUiPreviewResult>('_agnes/v1/additiveUi.preview', { packageId })
-    const approved = await f.effect<{ approvalId: string }>('_agnes/v1/additiveUi.approve', { reviewId: first.review?.id })
+    const approved = await f.effect<{ approvalId: string }>('_agnes/v1/additiveUi.approve', {
+      reviewId: first.review?.id,
+    })
     const roster = await f.call<ClientModuleListAdditiveResult>('_agnes/v1/clientModules.listAdditive')
     const member = roster.rows.find((row) => row.rowId === review.rowId)
     if (member?.documentAdmission?.kind !== 'approved-additive' || !member.revision)
       throw new Error('Missing approved bridge row')
     const { proof, revalidate } = await f.bridge({
-      profile, rowId: member.rowId, bindingDigest: member.documentAdmission.bindingDigest,
-      extension: member.moduleName, service: 'fixture.read',
+      profile,
+      rowId: member.rowId,
+      bindingDigest: member.documentAdmission.bindingDigest,
+      extension: member.moduleName,
+      service: 'fixture.read',
     })
-    const assertDispatch = additiveServiceGuard({ profile: { name: profile }, ordinaryConvergence: f.report } as Host, proof)
+    const assertDispatch = additiveServiceGuard(
+      { profile: { name: profile }, ordinaryConvergence: f.report } as unknown as Host,
+      proof,
+    )
     const service = {
-      packageId, owner: member.moduleName, integrity: member.revision, capability: { name: 'fixture.read' },
+      packageId,
+      owner: member.moduleName,
+      integrity: member.revision,
+      capability: { name: 'fixture.read' },
     }
     assertDispatch(service, 'client-web')
     const notice = vi.fn()
     f.subscribeClientModules(notice)
     const revoke = { approvalId: approved.approvalId, commandId: 'revoke-approved' }
     expect(await f.effect('_agnes/v1/additiveUi.revoke', revoke)).toEqual({ revoked: true })
-    expect(notice.mock.calls).toEqual([[expect.objectContaining({ profile, packageId, reason: 'inventory' })]])
+    expect(notice.mock.calls).toEqual([
+      [expect.objectContaining({ profile, packageId, reason: 'inventory' })],
+    ])
     notice.mockClear()
     expect(await f.effect('_agnes/v1/additiveUi.revoke', revoke)).toEqual({ revoked: true })
-    await expect(f.effect('_agnes/v1/additiveUi.revoke', {
-      ...revoke, approvalId: '00000000-0000-4000-8000-000000000000',
-    })).rejects.toMatchObject({ data: { reason: 'ADDITIVE_UI_REVIEW_STALE' } })
-    expect(await f.effect('_agnes/v1/additiveUi.revoke', { approvalId: approved.approvalId })).toEqual({ revoked: false })
+    await expect(
+      f.effect('_agnes/v1/additiveUi.revoke', {
+        ...revoke,
+        approvalId: '00000000-0000-4000-8000-000000000000',
+      }),
+    ).rejects.toMatchObject({ data: { reason: 'ADDITIVE_UI_REVIEW_STALE' } })
+    expect(await f.effect('_agnes/v1/additiveUi.revoke', { approvalId: approved.approvalId })).toEqual({
+      revoked: false,
+    })
     expect(notice).not.toHaveBeenCalled()
-    expect(readLock(f.directory, { profile, agnesVersion: '0.1.0' }).packages[packageId]?.state.enabled).toBe(true)
+    expect(readLock(f.directory, { profile, agnesVersion: '0.1.0' }).packages[packageId]?.state.enabled).toBe(
+      true,
+    )
     await expect(revalidate()).rejects.toMatchObject({ data: { code: 'CAPABILITY_DENIED' } })
     expect(() => assertDispatch(service, 'client-web')).toThrow('CAPABILITY_DENIED')
-    await expect(f.effect('_agnes/v1/additiveUi.approve', { reviewId: stale.review?.id })).rejects.toBeDefined()
+    await expect(
+      f.effect('_agnes/v1/additiveUi.approve', { reviewId: stale.review?.id }),
+    ).rejects.toBeDefined()
     expect(await f.approvals()).toEqual({ approvals: [] })
   } finally {
     vi.unstubAllEnvs()

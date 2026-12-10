@@ -651,6 +651,7 @@ const AGNES_DEFS: Record<string, TSchema> = {
   WorkspaceRevealResult: AgnesGen.WorkspaceRevealResult,
   WorkspaceRemoveParams: AgnesGen.WorkspaceRemoveParams,
   WorkspaceRemoveResult: AgnesGen.WorkspaceRemoveResult,
+  WorkspaceEnsureParams: AgnesGen.WorkspaceEnsureParams,
   WorkspaceAddParams: AgnesGen.WorkspaceAddParams,
   WorkspaceAddResult: AgnesGen.WorkspaceAddResult,
   PluginRuntimeStatusParams: AgnesGen.PluginRuntimeStatusParams,
@@ -5021,6 +5022,11 @@ const AGNES_SAMPLES: Record<string, Sample> = {
     invalid: [{ removed: true }, { removed: true, archivedSessionCount: -1 }],
     note: 'workspace removal reports listing and archive outcomes',
   },
+  WorkspaceEnsureParams: {
+    valid: { name: 'Team-project' },
+    invalid: [{ name: '../escape' }, { name: 'a/b' }, { name: 'x', path: '/outside' }, { name: '' }],
+    note: 'bounded managed project name, never a caller path',
+  },
   WorkspaceAddParams: {
     valid: { path: '/workspace/project' },
     invalid: [{ path: '' }],
@@ -7993,7 +7999,12 @@ const additiveConfirm = {
   invalid: [{ ...additiveScope }, { ...additiveScope, reviewId: additiveReview.id, pages: ['workbench'] }],
   note: 'Confirmation supplies an opaque review ID, not a declared grant',
 }
-const bareAdditiveRoster = { revision: 'roster-1', serverTime: additiveApproval.approvedAt, modules: [], statuses: [] }
+const bareAdditiveRoster = {
+  revision: 'roster-1',
+  serverTime: additiveApproval.approvedAt,
+  modules: [],
+  statuses: [],
+}
 const additiveRow = {
   rowId: additiveApproval.rowId,
   moduleName: 'panel',
@@ -8009,7 +8020,11 @@ Object.assign(PackageAdminSamples, {
   AdditiveUiIntentId: { valid: 'an-id', invalid: ['', 'a'.repeat(129)], note: 'Bounded opaque ID' },
   AdditiveUiApprovedAt: { valid: additiveApproval.approvedAt, invalid: ['now'], note: 'Approval time' },
   AdditiveUiPackageId: { valid: '@acme/panel', invalid: ['../panel'], note: 'Package identity' },
-  AdditiveUiRowId: { valid: additiveApproval.rowId, invalid: ['ext:acme/panel'], note: 'Browser row identity' },
+  AdditiveUiRowId: {
+    valid: additiveApproval.rowId,
+    invalid: ['ext:acme/panel'],
+    note: 'Browser row identity',
+  },
   AdditiveUiPreviewParams: {
     valid: { ...additiveScope, packageId: additiveApproval.packageId, inspectOperationId: 'inspect-1' },
     invalid: [{ ...additiveScope }, { ...additiveScope, packageId: additiveApproval.packageId, assets: [] }],
@@ -8017,7 +8032,10 @@ Object.assign(PackageAdminSamples, {
   },
   AdditiveUiReview: {
     valid: additiveReview,
-    invalid: [{ ...additiveReview, pages: [] }, { ...additiveReview, pages: ['workbench', 'workbench'] }],
+    invalid: [
+      { ...additiveReview, pages: [] },
+      { ...additiveReview, pages: ['workbench', 'workbench'] },
+    ],
     note: 'Review binds one native client and a unique page list',
   },
   AdditiveUiPreviewResult: {
@@ -8034,7 +8052,10 @@ Object.assign(PackageAdminSamples, {
   AdditiveUiApproveParams: additiveConfirm,
   AdditiveUiApproval: {
     valid: additiveApproval,
-    invalid: [{ ...additiveApproval, approvedAt: 'now' }, { ...additiveApproval, source: additiveReview.source }],
+    invalid: [
+      { ...additiveApproval, approvedAt: 'now' },
+      { ...additiveApproval, source: additiveReview.source },
+    ],
     note: 'Approval receipt identifies one instance',
   },
   AdditiveUiListResult: {
@@ -8058,7 +8079,11 @@ Object.assign(PackageAdminSamples, {
     invalid: [{ 'web:acme/legacy': 'ext:acme/panel' }],
     note: 'Legacy row aliases target browser rows',
   },
-  ClientModuleLegacyModules: { valid: [], invalid: [[additiveRow]], note: 'Legacy modules grant no additive authority' },
+  ClientModuleLegacyModules: {
+    valid: [],
+    invalid: [[additiveRow]],
+    note: 'Legacy modules grant no additive authority',
+  },
   ClientModuleStatuses: { valid: [], invalid: [[{ packageId: 'acme/panel' }]], note: 'Legacy roster status' },
   ClientModuleListAdditiveResult: {
     valid: { ...bareAdditiveRoster, rows: [additiveRow] },
@@ -11185,6 +11210,11 @@ const METHOD_DEF: Record<MethodName, MethodDefRef> = {
     params: 'WorkspaceRemoveParams',
     result: 'WorkspaceRemoveResult',
   },
+  '_agnes/v1/workspace.ensure': {
+    fileId: 'https://agnes.ai/schema/agnes-v1.json',
+    params: 'WorkspaceEnsureParams',
+    result: 'WorkspaceAddResult',
+  },
   '_agnes/v1/workspace.add': {
     fileId: AGNES_ID,
     params: 'WorkspaceAddParams',
@@ -12308,6 +12338,11 @@ const METHOD_PARAMS_SAMPLE: Record<MethodName, Sample> = {
   '_agnes/v1/session.activity': AGNES_SAMPLES.SessionActivityParams as Sample,
   '_agnes/v1/session.groups': AGNES_SAMPLES.SessionGroupsParams as Sample,
   '_agnes/v1/workspace.list': AGNES_SAMPLES.WorkspaceListParams as Sample,
+  '_agnes/v1/workspace.ensure': {
+    valid: { name: 'Team-project' },
+    invalid: [{ name: '../escape' }, { name: 'a/b' }, { name: 'x', path: '/outside' }, { name: '' }],
+    note: 'managed project creation accepts a name, never a caller path',
+  },
   '_agnes/v1/workspace.add': AGNES_SAMPLES.WorkspaceAddParams as Sample,
   '_agnes/v1/workspace.reveal': AGNES_SAMPLES.WorkspaceRevealParams as Sample,
   '_agnes/v1/workspace.remove': AGNES_SAMPLES.WorkspaceRemoveParams as Sample,
@@ -13109,6 +13144,7 @@ const METHOD_RESULT_SAMPLE: Partial<Record<MethodName, Sample>> = {
   '_agnes/v1/voice.settings.save': AGNES_SAMPLES.VoiceSettingsSnapshot as Sample,
   '_agnes/v1/session.list': AGNES_SAMPLES.PageSessionMeta as Sample,
   '_agnes/v1/workspace.list': AGNES_SAMPLES.WorkspaceListResult as Sample,
+  '_agnes/v1/workspace.ensure': AGNES_SAMPLES.WorkspaceAddResult as Sample,
   '_agnes/v1/workspace.add': AGNES_SAMPLES.WorkspaceAddResult as Sample,
   '_agnes/v1/workspace.reveal': AGNES_SAMPLES.WorkspaceRevealResult as Sample,
   '_agnes/v1/workspace.remove': AGNES_SAMPLES.WorkspaceRemoveResult as Sample,

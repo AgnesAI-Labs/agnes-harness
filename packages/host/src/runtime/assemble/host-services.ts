@@ -18,6 +18,7 @@ import type { ProcessServices } from './process-services.js'
 import type { RefinementHost } from './refinement.js'
 import { authorizeServiceProcess } from './service-process-policy.js'
 import { resolveLegacyChannelService } from './session-channels.js'
+import { bindSessionWake } from './wake-binding.js'
 
 const LOCAL_OWNER = Object.freeze({ kind: 'local' })
 
@@ -39,6 +40,16 @@ export function createHostServices(
   const { services } = host
   const { seams } = input
   const servicesInvocation = serviceInvoker({
+    bindWake: async (entry, session, commandId) =>
+      bindSessionWake(ctx, proc, {
+        owner: entry.owner,
+        packageId: entry.packageId,
+        version: entry.version,
+        integrity: entry.integrity,
+        ...(entry.activationRevision ? { revision: entry.activationRevision } : {}),
+        session,
+        operationId: `service:${entry.capability.name}:${commandId}`,
+      }),
     authorize: async (entry, params, actor, workspace, signal) => {
       if (
         entry.capability.name === 'jobs.control' &&

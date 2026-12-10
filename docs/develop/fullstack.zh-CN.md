@@ -87,3 +87,26 @@ mise exec -- node tools/toolchain/run.mjs exec vitest run tools/public-docs/exam
 ```
 
 这些测试覆盖样本注册和授权，不能替代上面的真实浏览器步骤。会话以外的操作请参阅 [Profile 服务与持久通知](profile-services.zh-CN.md)。
+
+## 从工作台任务启动会话
+
+客户端模块的 `createSession` 或 `session.new` 成功后，Web 宿主刷新工作区与分页侧边栏投影；
+声明的会话 effect 成功后也会刷新对应会话展示。刷新保留当前会话选择和打开的页面，失败不会把
+已成功的原生操作改报创建失败，也不会重新提交。创建与准入事实仍由 SDK 和后端负责。
+
+活跃的 profile 客户端贡献可通过
+`ctx.agnes.services.effect(name, input, { operationId, sessionId })`，向自己声明的会话 effect
+传入显式目标，无需切换用户正在阅读的会话。省略 `sessionId` 时仍使用当前已就绪会话；session
+贡献不能覆盖目标。原生转发层继续验证目标会话的服务目录，并将 effect 记入执行日志。
+
+Extension API 5.26 起，声明 `wake: true` 的插件行，其获准进入原生日志的会话 effect 可获得
+`ServiceContext.wake`。`bind()` 只能绑定本次调用的当前会话；输入参数不能指定其他会话、身份、
+激活代或会话代。调用结束、取消或插件行退役后，保留的端口会拒绝使用。查询和 profile effect
+不获得绑定端口。profile 运行时随后使用既有 `wakes` 端口幂等投递系统事件；普通会话按原有工具策略
+执行。界面显示系统状态行，可展开查看事件数据，不冒充用户发言；模型可见信息仍完整留在账本中。
+
+本地所有者可通过 `client.workspace.ensure(name)` 复用唯一可用的同名工作区，或在已验证的当前
+受管聊天目录下创建项目。名称以 ASCII 字母或数字开头，仅含字母、数字、`_`、`-`，长度 1–80；
+拒绝设备保留名、重复注册名及符号链接。调用方不能指定父目录，底座验证私有目录及其身份。
+这不会向插件授予文件系统权限，也不改变 `workspace.add(path)` 和历史绑定。使用配套的运行时与
+SDK 构建；旧版本不提供 `workspace.ensure` 和会话 effect 唤醒绑定。

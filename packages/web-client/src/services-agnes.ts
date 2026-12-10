@@ -13,7 +13,19 @@ export class AgnesClientService extends Service {
     readonly serviceCaller?: ClientServiceCaller,
     readonly effectCaller?: ClientEffectCaller,
     readonly profileCaller?: ClientProfileCaller,
+    readonly sessionChanged?: (change: {
+      sessionId: string
+      cwd?: string
+      created?: boolean
+    }) => void | Promise<void>,
   ) {
     super(ctx, 'agnes')
+  }
+
+  /** Presentation invalidation only. A failed refresh cannot undo a successful native operation. */
+  notifySessionChanged(change: { sessionId: string; cwd?: string; created?: boolean }): void {
+    void Promise.resolve()
+      .then(() => this.sessionChanged?.(change))
+      .catch(() => {})
   }
 }

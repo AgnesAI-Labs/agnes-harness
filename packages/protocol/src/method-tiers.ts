@@ -247,6 +247,7 @@ export const METHOD_TIERS: Record<MethodName, MethodTier> = {
   '_agnes/v1/session.activity': 'client',
   '_agnes/v1/session.groups': 'client',
   '_agnes/v1/workspace.list': 'client',
+  '_agnes/v1/workspace.ensure': 'client',
   '_agnes/v1/workspace.add': 'client',
   '_agnes/v1/workspace.reveal': 'client',
   '_agnes/v1/workspace.remove': 'client',

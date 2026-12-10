@@ -1,13 +1,25 @@
-import { createHash } from 'node:crypto'
-import { createReadStream } from 'node:fs'
-import { realpath, stat, writeFile } from 'node:fs/promises'
-import { isAbsolute, join, sep } from 'node:path'
+import { writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import type { NodeClient } from '@agnes/sdk'
 import type { Locator, Page, TestInfo } from '@playwright/test'
+import { stagedEntry, verifiedPosttrainArchive } from './artifact-input.js'
+import {
+  applicationCard,
+  assertNoPosttrainPanel,
+  observePrivateAssets,
+  openPosttrainPanel,
+  openPosttrainWorkbenchFromAgents,
+  posttrainClientId,
+  posttrainId,
+  posttrainProgress,
+  posttrainTab,
+  posttrainWorkbench,
+  privateAssetUrls,
+  reviewLocalArchive,
+} from './artifact-ui.js'
 import { expect, test } from './fixtures.js'
-import { settled } from './quality.js'
 import { command, complete, install, prompt, toolResult } from './sdk.js'
-import { closeSettings, homePage, openWorkspace, pluginTab, section, settings, sidebar, workbenchTab } from './ui.js'
+import { closeSettings, homePage, openWorkspace, section, settings, sidebar, workbenchTab } from './ui.js'
 
 const profile = 'local-dev'
 const baselineEntry = process.env.AGH_WEB_TEST_BASELINE_ENTRY
@@ -22,42 +34,7 @@ const devboardSource = {
   ref: `git:https://github.com/AgnesAI-Labs/agh-app-devboard#${devboardRevision}`,
 } as const
 const devboardIntegrity = 'sha256-d76f97a018a264c381705db9baa8457e93a66460e3fbde8be6a9dac2e35b7656'
-const posttrainId = '@agh/posttrain-plugin'
-const posttrainClientId = 'posttrain-workbench'
-const posttrainTab = 'Post-training'
-const posttrainProgress = 'Post-training progress'
-const posttrainWorkbench = '后训练工作台'
 const posttrainEntryLabel = 'Post-training workbench'
-
-async function stagedFile(value: string | undefined, variable: string) {
-  if (!value || !isAbsolute(value)) throw new Error(`Set ${variable} to an absolute staged artifact path`)
-  const path = await realpath(value)
-  if (!(await stat(path)).isFile()) throw new Error(`${variable} must name a staged file`)
-  return path
-}
-
-async function stagedEntry(value: string | undefined, variable: string) {
-  const path = await stagedFile(value, variable)
-  if (path.split(sep).join('/').includes('/dist/local/'))
-    throw new Error(`${variable} must point to an isolated build output, not dist/local`)
-  return path
-}
-
-async function verifiedPosttrainArchive(mode: 'install' | 'update' | 'unmarked' = 'install') {
-  const prefix = {
-    install: 'AGH_WEB_TEST_POSTTRAIN',
-    update: 'AGH_WEB_TEST_POSTTRAIN_UPDATE',
-    unmarked: 'AGH_WEB_TEST_POSTTRAIN_UNMARKED',
-  }[mode]
-  const path = await stagedFile(process.env[`${prefix}_ARCHIVE`], `${prefix}_ARCHIVE`)
-  const expected = process.env[`${prefix}_SHA256`]
-  if (!expected || !/^[a-f0-9]{64}$/.test(expected))
-    throw new Error(`Set ${prefix}_SHA256 to the reviewed archive SHA-256 in lowercase hex`)
-  const hash = createHash('sha256')
-  for await (const chunk of createReadStream(path)) hash.update(chunk)
-  expect(hash.digest('hex'), `PostTrain ${mode} archive SHA-256`).toBe(expected)
-  return { path, ref: `file:${path.split(sep).join('/')}`, sha256: expected }
-}
 
 function application(client: NodeClient) {
   return client.request('_agnes/v1/applications.get', { profile })
@@ -85,9 +62,11 @@ async function openSeededSession(page: Page, rootUrl: string, title: string, id:
 
 async function observeLegacyNavigation(page: Page) {
   const nav = page.getByTestId('home-entries')
-  const buttons = await nav.getByRole('button').evaluateAll((buttons) =>
-    buttons.map((button) => [button.getAttribute('aria-label'), button.getAttribute('aria-current')]),
-  )
+  const buttons = await nav
+    .getByRole('button')
+    .evaluateAll((buttons) =>
+      buttons.map((button) => [button.getAttribute('aria-label'), button.getAttribute('aria-current')]),
+    )
   const more = nav.getByTestId('home-entry-more')
   if (!(await more.isVisible())) return { buttons, moreItems: [] }
   await more.click()
@@ -97,10 +76,6 @@ async function observeLegacyNavigation(page: Page) {
   await page.keyboard.press('Escape')
   await expect(menu.first()).toBeHidden()
   return { buttons, moreItems }
-}
-
-function applicationCard(page: Page, packageId: string) {
-  return page.getByTestId('home-page-agents').locator(`[data-application="${packageId}"]`)
 }
 
 async function adoptInstalledApplicationFromAgents(page: Page, packageId: string) {
@@ -150,7 +125,11 @@ async function seedDevboard(client: NodeClient) {
   await install(client, 'examples/packages/skin-example/v1')
 
   const app = { packageId: devboardId }
-  const role = { packageId: '@community/deliverables-gallery', role: 'deliverables', targetClientId: 'gallery' } as const
+  const role = {
+    packageId: '@community/deliverables-gallery',
+    role: 'deliverables',
+    targetClientId: 'gallery',
+  } as const
   for (const choice of [app, role]) {
     const consent = await client.request('_agnes/v1/applications.preview', { profile, ...choice })
     await client.request('_agnes/v1/applications.adopt', {
@@ -182,7 +161,10 @@ test.describe('real DevBoard in-place upgrade', () => {
     expect(candidate, 'Upgrade requires separate baseline and candidate builds').not.toBe(baseline)
   })
 
-  test('reopens the adopted workbench and the same records without reapproving', async ({ page, runtime }, info) => {
+  test('reopens the adopted workbench and the same records without reapproving', async ({
+    page,
+    runtime,
+  }, info) => {
     test.setTimeout(240_000)
     await openWorkspace(page, runtime)
     let client = await runtime.connect()
@@ -190,9 +172,16 @@ test.describe('real DevBoard in-place upgrade', () => {
     const projectName = 'Upgrade acceptance project'
     const sessionTitle = 'DevBoard upgrade handoff'
     const deliverable = 'Saved DevBoard upgrade evidence'
-    const session = await client.session.new({ cwd: runtime.workspace, preset: 'standard', permission: 'full-access' })
+    const session = await client.session.new({
+      cwd: runtime.workspace,
+      preset: 'standard',
+      permission: 'full-access',
+    })
     await session.attach()
-    await prompt(session, `call present ${JSON.stringify({ files: [{ path: 'report.md', name: deliverable }] })}`)
+    await prompt(
+      session,
+      `call present ${JSON.stringify({ files: [{ path: 'report.md', name: deliverable }] })}`,
+    )
     await client.session.rename(session.id, sessionTitle)
 
     const currentAuthority = async () => {
@@ -213,7 +202,11 @@ test.describe('real DevBoard in-place upgrade', () => {
       expect(provenance.installedAt).toBeTruthy()
       const { revision, selection, roleSelections, status, effective } = await application(client)
       expect(status).toBe('active')
-      expect(selection).toMatchObject({ packageId: devboardId, applicationId: 'devboard', integrity: devboardIntegrity })
+      expect(selection).toMatchObject({
+        packageId: devboardId,
+        applicationId: 'devboard',
+        integrity: devboardIntegrity,
+      })
       expect(selection?.adoptionGeneration).toBeTruthy()
       expect(selection?.consentDigest).toMatch(/^[a-f0-9]{64}$/)
       expect(roleSelections?.deliverables).toMatchObject({
@@ -251,7 +244,9 @@ test.describe('real DevBoard in-place upgrade', () => {
       await page.goto(runtime.url)
       await sidebar(page)
       await xiaochuan.click({ timeout: 30_000 })
-      await expect(page.getByRole('heading', { name: '小川 · 研发助理', level: 1, exact: true })).toBeVisible()
+      await expect(
+        page.getByRole('heading', { name: '小川 · 研发助理', level: 1, exact: true }),
+      ).toBeVisible()
       await expect(page).toHaveTitle(/^(?:小川 · )?DevBoard R&D Lifecycle Workbench$/)
       await expect(page.locator('.brand-wordmark-text')).toHaveText('DevBoard')
       await expect(page.locator('html')).toHaveCSS('--agnes-bg-page', '#fbfbfb')
@@ -281,7 +276,9 @@ test.describe('real DevBoard in-place upgrade', () => {
       await expect(page.getByTestId('settings-nav-general')).toBeVisible()
       await closeSettings(page)
       await openSeededSession(page, runtime.url, sessionTitle, session.id)
-      await expect(page.getByTestId('deliverables-gallery').filter({ hasText: deliverable }).first()).toBeVisible()
+      await expect(
+        page.getByTestId('deliverables-gallery').filter({ hasText: deliverable }).first(),
+      ).toBeVisible()
       if (stage === 'baseline') await workbenchTab(page, 'changed-files')
       else if (!(await right.isVisible())) await page.getByTestId('workbench-right-toggle').click()
       await expect(changes).toHaveAttribute('aria-selected', 'true')
@@ -316,103 +313,13 @@ test.describe('real DevBoard in-place upgrade', () => {
     expect(await application(client)).toMatchObject({ status: 'host', selection: null })
     await adoptInstalledApplicationFromAgents(page, devboardId)
     await expect(restore).toBeVisible()
-    expect(await application(client)).toMatchObject({ status: 'active', selection: { packageId: devboardId } })
+    expect(await application(client)).toMatchObject({
+      status: 'active',
+      selection: { packageId: devboardId },
+    })
     expect((await client.request('_agnes/v1/additiveUi.list', { profile })).approvals).toEqual([])
   })
 })
-
-async function reviewLocalArchive(page: Page, ref: string, mode: 'install' | 'update' = 'install') {
-  if (mode === 'install') await page.getByTestId('plugin-install-source').click()
-  else {
-    await page.locator(`.plugin-row[data-plugin-id="${posttrainId}"] .plugin-details-button`).click()
-    await pluginTab(page, 'versions').click()
-    await page.getByRole('button', { name: 'Update from a new source', exact: true }).click()
-  }
-  const title = mode === 'install' ? 'Check a plugin source' : `Update ${posttrainId} from a new source`
-  const source = page.getByRole('dialog', { name: title, exact: true })
-  await source.getByRole('combobox', { name: 'Source type', exact: true }).selectOption('file')
-  await source.getByRole('textbox', { name: 'Source reference', exact: true }).fill(ref)
-  await source.getByRole('button', { name: 'Check source', exact: true }).click()
-  const review = page.getByTestId('install-review')
-  await expect(review).toBeVisible({ timeout: 30_000 })
-  await expect(review).toContainText('AGH Post-training')
-  await expect(review.getByTestId('install-review-blocked')).toHaveCount(0)
-  return review
-}
-
-async function openRightDock(page: Page) {
-  const right = page.locator('#workbench-right')
-  if (!(await right.isVisible())) await page.getByTestId('workbench-right-toggle').click()
-  await expect(right).toBeVisible()
-  await settled(page)
-  return right
-}
-
-async function openPosttrainPanel(page: Page) {
-  const right = await openRightDock(page)
-  const tab = right.getByRole('tab', { name: posttrainTab, exact: true })
-  if (await tab.isVisible()) await tab.click()
-  else {
-    await right.locator('.workbench-dock-heading').getByRole('button', { name: 'More', exact: true }).click()
-    await page.getByRole('menuitem', { name: posttrainTab, exact: true }).click()
-  }
-  const panel = right.getByRole('region', { name: posttrainProgress, exact: true })
-  await expect(panel).toBeVisible()
-  return panel
-}
-
-async function assertNoPosttrainPanel(page: Page) {
-  const right = await openRightDock(page)
-  await expect(right.getByRole('tab', { name: posttrainTab, exact: true })).toHaveCount(0)
-  const overflow = right.locator('.workbench-dock-heading').getByRole('button', { name: 'More', exact: true })
-  if (await overflow.isVisible()) {
-    await overflow.click()
-    await expect(page.getByRole('menuitem', { name: posttrainTab, exact: true })).toHaveCount(0)
-    await page.keyboard.press('Escape')
-  }
-}
-
-async function openPosttrainWorkbenchFromAgents(page: Page) {
-  await homePage(page, 'agents')
-  await applicationCard(page, posttrainId).getByRole('button', { name: 'Open workbench', exact: true }).click()
-  await expect(page).toHaveURL(
-    (url) => url.searchParams.get('page') === posttrainClientId && url.searchParams.get('pagePackage') === posttrainId,
-  )
-  const workbench = page.getByRole('region', { name: posttrainWorkbench, exact: true })
-  await expect(workbench.getByRole('heading', { name: posttrainWorkbench, exact: true })).toBeVisible()
-  await expect(workbench.getByRole('navigation', { name: '后训练功能分区', exact: true })).toBeVisible()
-  return workbench
-}
-
-function privateAssetUrls(root: string, entryUrl: string, styleUrls: readonly string[] = []) {
-  const urls = [new URL(entryUrl, root).href]
-  for (const path of styleUrls) {
-    const style = new URL(path, root)
-    urls.push(style.href)
-    style.searchParams.set('agnes_css_layer', 'app')
-    urls.push(style.href)
-  }
-  return urls
-}
-
-async function observePrivateAssets(page: Page, urls: readonly string[], expectedStatus: 200 | 404) {
-  const results = []
-  for (const url of urls) {
-    for (const method of ['GET', 'HEAD']) {
-      const response = await page.request.fetch(url, { method, maxRedirects: 0 })
-      const body = await response.body()
-      expect(response.status(), `${method} ${url}`).toBe(expectedStatus)
-      if (expectedStatus === 404) expect(response.headers()['cache-control']).toBe('no-store')
-      if (expectedStatus === 404 || method === 'HEAD') expect(body.byteLength).toBe(0)
-      else {
-        expect(body.byteLength).toBeGreaterThan(0)
-        if (new URL(url).searchParams.has('agnes_css_layer')) expect(body.toString()).toContain('layer(app);')
-      }
-      results.push({ method, url, status: response.status(), bytes: body.byteLength })
-    }
-  }
-  return results
-}
 
 test.describe('unmarked PostTrain archive', () => {
   test.skip(!process.env.AGH_WEB_TEST_POSTTRAIN_UNMARKED_ARCHIVE, 'Set the unmarked PostTrain archive path.')
@@ -428,15 +335,22 @@ test.describe('unmarked PostTrain archive', () => {
     const review = await reviewLocalArchive(page, artifact.ref)
     await expect(review.getByTestId('additive-ui-opt-in')).toHaveCount(0)
     await review.getByTestId('install-review-confirm').click()
-    await expect.poll(() => installedPackage(client, posttrainId), { timeout: 40_000 }).toMatchObject({
-      version: '0.8.3', actual: 'running', trusted: true,
-    })
+    await expect
+      .poll(() => installedPackage(client, posttrainId), { timeout: 40_000 })
+      .toMatchObject({
+        version: '0.8.3',
+        actual: 'running',
+        trusted: true,
+      })
     const entry = page.getByTestId(`home-entry-${posttrainClientId}`)
     const restore = page.getByTestId('application-return')
     await expect(entry).toHaveCount(0)
     await expect(restore).toHaveCount(0)
     await adoptInstalledApplicationFromAgents(page, posttrainId)
-    expect(await application(client)).toMatchObject({ status: 'active', selection: { packageId: posttrainId } })
+    expect(await application(client)).toMatchObject({
+      status: 'active',
+      selection: { packageId: posttrainId },
+    })
     await expect(restore).toBeVisible()
     await entry.click()
     await expect(page.getByRole('heading', { name: posttrainWorkbench, exact: true })).toBeVisible()
@@ -468,7 +382,8 @@ test.describe('real PostTrain archive review', () => {
       page.on('request', (request) => {
         const url = new URL(request.url())
         const path = decodeURIComponent(url.pathname)
-        if (path.startsWith('/plugins/') && path.includes(`${posttrainId}/`)) requests.push(url.pathname + url.search)
+        if (path.startsWith('/plugins/') && path.includes(`${posttrainId}/`))
+          requests.push(url.pathname + url.search)
       })
       const client = await runtime.connect()
       await openWorkspace(page, runtime)
@@ -490,7 +405,11 @@ test.describe('real PostTrain archive review', () => {
       const consoleHeading = page.getByRole('heading', { name: posttrainWorkbench, exact: true })
       const restore = page.getByTestId('application-return')
       const expectOfficialApplication = async () => {
-        expect(await application(client)).toMatchObject({ revision: beforeApp.revision, selection: null, status: 'host' })
+        expect(await application(client)).toMatchObject({
+          revision: beforeApp.revision,
+          selection: null,
+          status: 'host',
+        })
         await expect(restore).toHaveCount(0)
       }
       const assertNotAdmitted = async () => {
@@ -528,17 +447,23 @@ test.describe('real PostTrain archive review', () => {
       await capture(info, 'posttrain-review', page, review)
       await confirm.click()
       await expect(review).toBeHidden({ timeout: 30_000 })
-      await expect.poll(() => installedPackage(client, posttrainId), { timeout: 40_000 }).toMatchObject({
-        source: { type: 'file', ref },
-        actual: 'running',
-        trusted: true,
-        desired: 'enabled',
-        provenance: { sourceKind: 'tarball' },
-      })
+      await expect
+        .poll(() => installedPackage(client, posttrainId), { timeout: 40_000 })
+        .toMatchObject({
+          source: { type: 'file', ref },
+          actual: 'running',
+          trusted: true,
+          desired: 'enabled',
+          provenance: { sourceKind: 'tarball' },
+        })
       const pkg = await installedPackage(client, posttrainId)
       if (!pkg) throw new Error('The exact PostTrain archive did not install')
       const provenance = await client.request('_agnes/v1/packages.provenance', { profile, id: posttrainId })
-      expect(provenance).toMatchObject({ source: pkg.source, sourceKind: 'tarball', resolvedLocation: artifact.path })
+      expect(provenance).toMatchObject({
+        source: pkg.source,
+        sourceKind: 'tarball',
+        resolvedLocation: artifact.path,
+      })
       expect(provenance.treeIntegrity).toMatch(/^sha256-[a-f0-9]{64}$/)
       const { revision, selection, status, roleSelections, effective } = await application(client)
       expect({ revision, selection, status, roleSelections, effective }).toEqual({
@@ -612,7 +537,9 @@ test.describe('real PostTrain archive review', () => {
         await expect(page.locator('#config[open]')).toBeVisible()
         await homePage(page, 'agents')
         await expect(restore).toBeVisible()
-        await expect(applicationCard(page, posttrainId).getByRole('button', { name: 'Open', exact: true })).toBeVisible()
+        await expect(
+          applicationCard(page, posttrainId).getByRole('button', { name: 'Open', exact: true }),
+        ).toBeVisible()
 
         await Promise.all([page.waitForEvent('load'), restore.click()])
         const restored = await application(client)
@@ -627,7 +554,9 @@ test.describe('real PostTrain archive review', () => {
 
       await expect(entry).toBeVisible({ timeout: 30_000 })
       expect(await nav.getByRole('button').allTextContents()).toEqual([...official, posttrainEntryLabel])
-      const approvedRows = (await roster()).filter((row) => row.documentAdmission?.kind === 'approved-additive')
+      const approvedRows = (await roster()).filter(
+        (row) => row.documentAdmission?.kind === 'approved-additive',
+      )
       expect(approvedRows).toHaveLength(1)
       const [approved] = approvedRows
       const admission = approved?.documentAdmission
@@ -637,7 +566,12 @@ test.describe('real PostTrain archive review', () => {
         clientId: posttrainClientId,
         phase: 'ready',
         enabled: true,
-        binding: { profileId: profile, packageId: posttrainId, integrity: pkg.integrity, availability: 'active' },
+        binding: {
+          profileId: profile,
+          packageId: posttrainId,
+          integrity: pkg.integrity,
+          availability: 'active',
+        },
         homeEntries: [{ id: posttrainClientId, placement: 'primary' }],
       })
       const receipts = await approvals()
@@ -648,8 +582,10 @@ test.describe('real PostTrain archive review', () => {
           approvedAt: admission.approvedAt,
         },
       ])
-      expect((await client.clientModules.list(profile)).rows.find((row) => row.packageId === posttrainId)?.entryUrl)
-        .toBeUndefined()
+      expect(
+        (await client.clientModules.list(profile)).rows.find((row) => row.packageId === posttrainId)
+          ?.entryUrl,
+      ).toBeUndefined()
       const entryUrl = new URL(approved.entryUrl, runtime.url)
       expect(requests).toContain(entryUrl.pathname + entryUrl.search)
       const assetUrls = privateAssetUrls(runtime.url, approved.entryUrl, approved.styleUrls)
@@ -659,16 +595,27 @@ test.describe('real PostTrain archive review', () => {
       // The real plugin prepares one local record, not an evaluation or upload, before either pane is opened.
       const name = 'PostTrain isolated release evidence'
       const path = join(runtime.workspace, 'local-example.jsonl')
-      await writeFile(path, `${JSON.stringify({ instruction: 'Synthetic question', output: 'Synthetic answer' })}\n`)
-      await prompt(session, `call posttrain_eval_prepare ${JSON.stringify({
+      await writeFile(
         path,
-        name,
-        inputFormat: 'alpaca-sft-v1',
-        benchmarkId: 'additive-ui-local',
-        expectedCases: 1,
-      })}`)
+        `${JSON.stringify({ instruction: 'Synthetic question', output: 'Synthetic answer' })}\n`,
+      )
+      await prompt(
+        session,
+        `call posttrain_eval_prepare ${JSON.stringify({
+          path,
+          name,
+          inputFormat: 'alpaca-sft-v1',
+          benchmarkId: 'additive-ui-local',
+          expectedCases: 1,
+        })}`,
+      )
       const prepared = await toolResult(session, 'posttrain_eval_prepare')
-      expect(prepared?.structured).toMatchObject({ name, caseCount: 1, phase: 'prepared', evaluationSubmitted: false })
+      expect(prepared?.structured).toMatchObject({
+        name,
+        caseCount: 1,
+        phase: 'prepared',
+        evaluationSubmitted: false,
+      })
       const blank = await client.session.new({
         cwd: runtime.workspace,
         preset: 'standard',
@@ -689,7 +636,11 @@ test.describe('real PostTrain archive review', () => {
       await openSeededSession(page, runtime.url, blankTitle, blank.id)
       await expect(entry).toBeVisible()
       const other = await openPosttrainPanel(page)
-      await expect(other.getByText('Start a post-training task in the conversation to see its progress.', { exact: true })).toBeVisible()
+      await expect(
+        other.getByText('Start a post-training task in the conversation to see its progress.', {
+          exact: true,
+        }),
+      ).toBeVisible()
       await expect(other.getByText(name, { exact: false })).toHaveCount(0)
       await expect(consoleHeading).toHaveCount(0)
       const workbench = await openPosttrainWorkbenchFromAgents(page)
@@ -742,10 +693,15 @@ test.describe('real PostTrain archive review', () => {
   }
 
   test.describe('update from a new PostTrain archive', () => {
-    test.skip(!posttrainUpdateArchive, 'Set AGH_WEB_TEST_POSTTRAIN_UPDATE_ARCHIVE to the reviewed update archive.')
+    test.skip(
+      !posttrainUpdateArchive,
+      'Set AGH_WEB_TEST_POSTTRAIN_UPDATE_ARCHIVE to the reviewed update archive.',
+    )
 
     for (const approve of [false, true]) {
-      const title = approve ? 'grants only the explicitly reviewed new UI' : 'retires old UI without granting new UI'
+      const title = approve
+        ? 'grants only the explicitly reviewed new UI'
+        : 'retires old UI without granting new UI'
       test(title, async ({ page, runtime }, info) => {
         test.setTimeout(150_000)
         const original = await verifiedPosttrainArchive()
@@ -758,16 +714,20 @@ test.describe('real PostTrain archive review', () => {
           )
         const approvedRows = async () => {
           const { rows } = await client.clientModules.listAdditive(profile)
-          return rows.filter((row) => row.packageId === posttrainId && row.documentAdmission?.kind === 'approved-additive')
+          return rows.filter(
+            (row) => row.packageId === posttrainId && row.documentAdmission?.kind === 'approved-additive',
+          )
         }
         const activePackage = async (ref: string, version: string) => {
-          await expect.poll(() => installedPackage(client, posttrainId), { timeout: 40_000 }).toMatchObject({
-            source: { type: 'file', ref },
-            version,
-            actual: 'running',
-            desired: 'enabled',
-            trusted: true,
-          })
+          await expect
+            .poll(() => installedPackage(client, posttrainId), { timeout: 40_000 })
+            .toMatchObject({
+              source: { type: 'file', ref },
+              version,
+              actual: 'running',
+              desired: 'enabled',
+              trusted: true,
+            })
           const pkg = await installedPackage(client, posttrainId)
           if (!pkg) throw new Error(`PostTrain ${version} is no longer installed`)
           expect(pkg.actualIntegrity).toBe(pkg.integrity)

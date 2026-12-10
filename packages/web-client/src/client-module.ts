@@ -73,7 +73,10 @@ export interface ClientContext extends Context {
   presentationRoles: ReturnType<typeof scopedPresentationRoles>
 }
 
-export function clientModule(mod: ClientModule, onAdditiveConflict?: () => void): {
+export function clientModule(
+  mod: ClientModule,
+  onAdditiveConflict?: () => void,
+): {
   inject: string[]
   apply(ctx: Context, config: ModuleIdentity): unknown
 } {
@@ -81,10 +84,17 @@ export function clientModule(mod: ClientModule, onAdditiveConflict?: () => void)
     // `ctx.agnes` is a host-owned, already-authenticated browser SDK.  Make
     // it an explicit Cordis dependency so client modules never race a partial
     // context and never manufacture a second client.
-    inject: [...new Set([
-      'slots', 'agnes', 'commands', 'session', 'theme', 'locale',
-      ...(onAdditiveConflict ? [] : mod.inject ?? []),
-    ])],
+    inject: [
+      ...new Set([
+        'slots',
+        'agnes',
+        'commands',
+        'session',
+        'theme',
+        'locale',
+        ...(onAdditiveConflict ? [] : (mod.inject ?? [])),
+      ]),
+    ],
     apply(ctx, config) {
       const registry = (ctx as ClientContext).slots
       if (!(registry instanceof SlotRegistry)) {
@@ -121,16 +131,29 @@ export function clientModule(mod: ClientModule, onAdditiveConflict?: () => void)
       })
       const isActive = () => availability.getSnapshot()?.availability === 'active'
       const serviceApi = Object.freeze({
-        effect: async (name: string, input: Record<string, unknown>, options: { operationId: string }) => {
+        effect: async (
+          name: string,
+          input: Record<string, unknown>,
+          options: { operationId: string; sessionId?: string },
+        ) => {
           if (!isActive() || !agnes.effectCaller || !config.services?.includes(name) || !options.operationId)
             throw new Error('client effect is unavailable')
           const selected = session.readiness.getSnapshot()
-          if (!selected.sessionId || selected.status !== 'ready')
+          if (
+            options.sessionId !== undefined &&
+            (config.binding?.lifetime !== 'profile' || !options.sessionId)
+          )
+            throw new Error('explicit session effects require an active profile contribution')
+          const target = options.sessionId ?? (selected.status === 'ready' ? selected.sessionId : undefined)
+          if (!target) throw new Error('client effect requires a ready session')
+          if (config.additiveUi && (selected.status !== 'ready' || target !== selected.sessionId))
             throw new Error('client effect requires a ready session')
-          const output = await agnes.effectCaller(config, selected.sessionId, name, options.operationId, input)
+          // The native relay independently checks ownership and the target session's own service grant.
+          const result = await agnes.effectCaller(config, target, name, options.operationId, input)
           if (config.additiveUi && (!isActive() || selected !== session.readiness.getSnapshot()))
             throw new Error('client effect scope expired')
-          return output
+          agnes.notifySessionChanged({ sessionId: target })
+          return result
         },
         call: async (name: string, input: Record<string, unknown>) => {
           if (!isActive() || !agnes.serviceCaller || !config.services?.includes(name))
@@ -219,7 +242,13 @@ export function clientModule(mod: ClientModule, onAdditiveConflict?: () => void)
       if (onAdditiveConflict) {
         if (!config.additiveUi) throw new Error('Missing additive UI approval')
         return applyAdditiveModule({
-          mod, ctx, config, availability, locale, theme, session,
+          mod,
+          ctx,
+          config,
+          availability,
+          locale,
+          theme,
+          session,
           services: serviceApi,
           profileServices: profile.services,
           onConflict: onAdditiveConflict,
@@ -227,7 +256,7 @@ export function clientModule(mod: ClientModule, onAdditiveConflict?: () => void)
       }
       if (config.additiveUi) throw new Error('Additive UI requires its scoped adapter')
       const moduleAgnes = Object.freeze(
-        Object.assign(bindClient(agnes.client), {
+        Object.assign(bindClient(agnes), {
           services: serviceApi,
         }),
       )
@@ -368,7 +397,8 @@ export function clientModule(mod: ClientModule, onAdditiveConflict?: () => void)
  * refuses the owner-only methods on `call` and `notify` and hides the raw connection, which the
  * prototype link would otherwise expose as `ctx.agnes.conn`.
  */
-function bindClient(client: import('./services.js').HostAgnesClient): import('./services.js').AgnesClient {
+function bindClient(service: AgnesClientService): import('./services.js').AgnesClient {
+  const client = service.client
   const facade = Object.create(client) as import('./services.js').AgnesClient
   Object.defineProperty(facade, 'conn', { value: null })
   const bound = new Set<string>()
@@ -378,7 +408,7 @@ function bindClient(client: import('./services.js').HostAgnesClient): import('./
     owner = Object.getPrototypeOf(owner)
   ) {
     for (const name of Object.getOwnPropertyNames(owner)) {
-      if (name === 'constructor' || bound.has(name)) continue
+      if (name === 'constructor' || name === 'createSession' || bound.has(name)) continue
       const value = Object.getOwnPropertyDescriptor(owner, name)?.value
       if (typeof value !== 'function') continue
       const send = value.bind(client)
@@ -388,6 +418,13 @@ function bindClient(client: import('./services.js').HostAgnesClient): import('./
       bound.add(name)
     }
   }
+  const created = async (options: Parameters<typeof client.createSession>[0]) => {
+    const session = await client.createSession(options)
+    service.notifySessionChanged({ sessionId: session.id, cwd: options.cwd, created: true })
+    return session
+  }
+  Object.defineProperty(facade, 'createSession', { value: created, configurable: true })
+  Object.defineProperty(facade, 'session', { value: Object.freeze({ ...client.session, new: created }) })
   return facade
 }
 

@@ -89,3 +89,34 @@ mise exec -- node tools/toolchain/run.mjs exec vitest run tools/public-docs/exam
 ```
 
 Those tests exercise fixture registration and authorization. They do not replace the real-browser steps above. For operations outside a conversation, see [profile services and durable notifications](profile-services.md).
+
+## Start a conversation from a workbench task
+
+The Web host refreshes its workspace and paged sidebar projections when a client module's
+`createSession` or `session.new` succeeds. A successful declared session effect also invalidates
+that session's presentation. These notifications preserve the selected conversation and open page;
+a failed projection refresh does not turn a successful native operation into a failed creation or
+resubmit it. The SDK and backend remain authoritative for creation and admission.
+
+An active profile client contribution can call a declared own session effect with
+`ctx.agnes.services.effect(name, input, { operationId, sessionId })`, addressing a session it
+created without changing the selected conversation. Omitting `sessionId` retains the existing
+ready-session behavior. Session contributions cannot override the target. The native relay
+still resolves the target session's verified service roster and journals the effect.
+
+Since Extension API 5.26, a journal-admitted session effect of a row declaring `wake: true`
+receives `ServiceContext.wake`. `bind()` names only the invocation's current session, not an
+arbitrary session passed in input. The Host fixes producer identity, activation, generation and
+actor from runtime facts. Calls retained after completion, cancellation or row retirement are
+refused. Queries and profile effects receive no binding port. A profile runtime can enqueue an
+idempotent event to this target through its existing `wakes` port; the ordinary conversation
+then runs under normal tool policy. System inputs render as status lines with expandable data,
+not as the owner's words. Model-visible event data remains in the ledger.
+
+The local owner can use `client.workspace.ensure(name)` to reuse one available named workspace
+or create it under the verified current managed chats root. Names are 1–80 ASCII letters,
+digits, `_` or `-`, starting with a letter or digit; reserved device names are refused. Callers
+cannot choose the filesystem parent. Duplicate registered names are refused as ambiguous.
+Creation verifies private directory identity and refuses symlinks. This adds no plugin filesystem
+grant and does not change `workspace.add(path)` or historical bindings. Use a matching runtime
+and SDK build; older builds do not provide `workspace.ensure` or session-effect wake binding.
