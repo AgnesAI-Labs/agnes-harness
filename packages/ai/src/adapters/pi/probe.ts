@@ -1,6 +1,7 @@
-import type { ModelRecord, ProbeReport, RequestBody } from '@agnes/protocol'
+import type { ModelRecord, ProbeReport, RequestBody, RouteDecl } from '@agnes/protocol'
 import type { WireAdapter } from '../../adapter.js'
 import type { Observation } from '../../quality/doctor.js'
+import { probeModelsEndpoint } from './probe-models.js'
 
 /** Runs through the adapter's ordinary credential, transport and translation path. */
 export async function probeInference(
@@ -113,4 +114,40 @@ export async function probeInference(
     }),
   })
   return report()
+}
+
+/** The catalogue check, then one real inference per declared model, under one 30-second deadline. */
+export async function probeRoute(
+  adapter: WireAdapter,
+  route: string,
+  signal: AbortSignal,
+  decl: (RouteDecl & { keyless?: boolean }) | undefined,
+  credential: string | undefined,
+): Promise<ProbeReport> {
+  const started = performance.now()
+  const ac = new AbortController()
+  const onAbort = () => ac.abort()
+  if (signal.aborted) ac.abort()
+  else signal.addEventListener('abort', onAbort, { once: true })
+  const timer = setTimeout(() => ac.abort(), 30_000)
+  try {
+    const models = [...adapter.models(route)]
+    const catalogue = await probeModelsEndpoint(decl, credential, decl?.keyless === true, ac.signal)
+    // Codex has no compatible /models endpoint; its real inference checks remain authoritative.
+    const checks = decl?.api === 'openai-codex-responses' ? [] : [catalogue]
+    for (const model of models.length > 0 ? models : [undefined]) {
+      const result = await probeInference(adapter, route, model, ac.signal)
+      checks.push(...result.checks.filter((check) => check.name !== 'models_endpoint'))
+    }
+    return {
+      route,
+      checks,
+      ok: checks.every((check) => check.ok),
+      latencyMs: Math.max(0, Math.round(performance.now() - started)),
+    }
+  } finally {
+    clearTimeout(timer)
+    signal.removeEventListener('abort', onAbort)
+    ac.abort()
+  }
 }

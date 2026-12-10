@@ -587,11 +587,15 @@ describe('HTTP statuses', () => {
     expect(errorOf(events)).toMatchObject({ code: 'TRANSPORT', retryable: true })
   })
 
-  it('maps 529 to a retryable RATE_LIMIT without usage', async () => {
-    const { adapter } = harness([failed(529)])
+  it.each([
+    [529, 'RATE_LIMIT', true],
+    [408, 'TIMEOUT', true],
+    [408, 'TIMEOUT', false],
+  ] as const)('maps %i to %s without claiming zero usage (retryable %s)', async (status, code, retryable) => {
+    const { adapter } = harness([failed(status, retryable ? {} : { 'x-should-retry': 'false' })])
     const events = await run(adapter)
     expect(types(events)).toEqual(['error'])
-    expect(errorOf(events)).toMatchObject({ code: 'RATE_LIMIT', retryable: true })
+    expect(errorOf(events)).toMatchObject({ code, retryable })
   })
 
   it('maps 429 to a retryable RATE_LIMIT with retryAfterMs and a zero-usage event', async () => {

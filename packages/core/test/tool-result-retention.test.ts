@@ -1548,11 +1548,12 @@ it.each(['second write fails', 'revoked', 'cancelled', 'reopen'] as const)(
 )
 
 it.each(['stdout', 'stderr'] as const)(
-  'certifies closed job_output lines while %s has an open tail at the shared capture limit',
+  'certifies closed job_output lines while %s has an open tail at the capture limit',
   async (stream) => {
     const module = (file: string) =>
       new URL('../../base/extensions/jobs/src/' + file + '.ts', import.meta.url).href
-    const { ShellJobs, JOB_CAPTURE_LIMIT_BYTES } = await import(module('registry'))
+    const { ShellJobs } = await import(module('registry'))
+    const limits = { stdout: 3 * 1024 * 1024, stderr: 1024 * 1024 }
     const { createJobTools } = await import(module('index'))
     const { fakeToolContext } = await import(
       new URL('../../base/testkit/tool-context.ts', import.meta.url).href
@@ -1582,7 +1583,7 @@ it.each(['stdout', 'stderr'] as const)(
       const tail = 'nonce=cursor-fragment\nfirst=kept\nnonce=unfinished'
       send({ stream, text: tail })
       const other = stream === 'stdout' ? 'stderr' : 'stdout'
-      const cap = JOB_CAPTURE_LIMIT_BYTES - tail.length - 'prefix'.length
+      const cap = limits[other]
       const closed = '\ncut=closed\n'
       send({ stream: other, text: 'z'.repeat(cap - closed.length) + closed + 'extra' })
       const output = createJobTools(jobs).find((t: ToolDef) => t.name === 'job_output')

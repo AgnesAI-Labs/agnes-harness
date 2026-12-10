@@ -2,6 +2,8 @@ import type { OpStateObj } from '@agnes/core-common/step/op-state'
 import { CoreError, type Event } from '@agnes/core-common/types'
 import { scanAll } from '@agnes/core-ledger/log/scan-pages'
 import type { SurfaceNode } from '@agnes/core-ledger/project/surface'
+import type { ModelRecord } from '@agnes/protocol'
+import { resolveImageDeliveryLimits } from '@agnes/protocol-validation'
 import { sessionIdentity } from '../../loop/scope.js'
 import {
   auxiliaryVisionAvailableForSession,
@@ -18,14 +20,18 @@ import {
   type RequestMediaScanTruncation,
   restoreRequestMediaFromLedger,
 } from '../../orchestrator/request-media-surface.js'
+import { toolMediaLimits } from '../../request/attachment-image-policy.js'
 import {
   type AuxiliaryVisionDerivedText,
   prepareAuxiliaryVisionDerivedText,
 } from '../../request/auxiliary-vision-derived-text.js'
 import type { RequestHeaderData } from '../../request/derive.js'
-import { inlineImageMediaSurface } from '../../request/inline-images.js'
+import { renderImage } from '../../request/image-rendition.js'
+import { inlineImageMediaSurface, toolImageBudget } from '../../request/inline-images.js'
+import { originalToolNode } from '../../request/legacy-image-surface.js'
+import { finishAborted } from '../../step/control.js'
 import { type ModelInput, requestModelInput } from '../../step/model-tools.js'
-import type { SessionImpl, TurnMemory } from '../../step/session.js'
+import type { SessionImpl, StepOutcome, TurnMemory } from '../../step/session.js'
 
 /** Truncation reasons already reported per session in this process: one diagnostic row each. */
 const reportedMediaWindows = new WeakMap<object, Set<RequestMediaScanTruncation['reason']>>()
@@ -113,12 +119,17 @@ export async function freezeRequestMedia(
   attempt: number,
   surface: readonly SurfaceNode[],
   modelInput: ModelInput,
+  inlineImageModel: ModelRecord | undefined,
+  requiredImageSeqs: ReadonlySet<number> | undefined,
 ): Promise<
   | { requestMedia: LedgerPreparedRequestMedia; auxiliaryVision: AuxiliaryVisionDerivedText | undefined }
-  | { phase: 'terminal'; reason: 'aborted' }
+  | StepOutcome
 > {
   let requestMedia: LedgerPreparedRequestMedia
   let auxiliaryVision: AuxiliaryVisionDerivedText | undefined
+  const mediaLimits = toolMediaLimits(inlineImageModel, mediaRuntime.mediaLimits)
+  const render = (bytes: Uint8Array, mimeType: string, signal: AbortSignal) =>
+    renderImage(s, { bytes, mimeType }, resolveImageDeliveryLimits(inlineImageModel, 'tool'), signal)
   const preflightBinding = {
     sessionKey: s.key,
     lane: s.lane,
@@ -134,39 +145,32 @@ export async function freezeRequestMedia(
   let mediaLedger: Event[]
   try {
     durablePreflight = await loadAuxiliaryVisionPreflight(s, preflightBinding)
-    const persistedMedia = attempt > 0 ? t.lastHeader?.media : undefined
-    if (durablePreflight) {
-      mediaLedger = await mediaLedgerForHeader(s, durablePreflight.header)
-      requestMedia = await restoreRequestMediaFromLedger({
-        header: durablePreflight.header,
-        ledgerEvents: mediaLedger,
-        readArtifact: mediaRuntime.readArtifact,
-        surfaceLimits: mediaRuntime.surfaceLimits,
-        mediaLimits: mediaRuntime.mediaLimits,
-        sessionKey: s.key,
-        lane: s.lane,
-        signal: s.ac.signal,
-      })
-      verifyAuxiliaryVisionPreflightMedia(durablePreflight, requestMedia, preflightBinding)
-    } else if (persistedMedia) {
+    const persistedMedia = durablePreflight?.header ?? (attempt > 0 ? t.lastHeader?.media : undefined)
+    if (persistedMedia) {
       mediaLedger = await mediaLedgerForHeader(s, persistedMedia)
       requestMedia = await restoreRequestMediaFromLedger({
         header: persistedMedia,
         ledgerEvents: mediaLedger,
         readArtifact: mediaRuntime.readArtifact,
+        render,
         surfaceLimits: mediaRuntime.surfaceLimits,
-        mediaLimits: mediaRuntime.mediaLimits,
+        mediaLimits,
         sessionKey: s.key,
         lane: s.lane,
         signal: s.ac.signal,
       })
+      if (durablePreflight)
+        verifyAuxiliaryVisionPreflightMedia(durablePreflight, requestMedia, preflightBinding)
     } else {
-      mediaLedger = surface.filter((node) => node.kind === 'tool_result').map((node) => node.event)
+      mediaLedger = surface
+        .filter((node) => node.kind === 'tool_result')
+        .map((node) => originalToolNode(node).event)
       let truncation: RequestMediaScanTruncation | undefined
       try {
         requestMedia = await prepareRequestMediaFromSurface({
           sessionKey: s.key,
-          surface: inlineImageMediaSurface(surface),
+          surface: inlineImageMediaSurface(surface, requiredImageSeqs),
+          ...toolImageBudget(surface, requiredImageSeqs, inlineImageModel),
           lookupToolCalls: async (seqs) => {
             const rows = await Promise.all(
               seqs.map((seq) =>
@@ -179,8 +183,9 @@ export async function freezeRequestMedia(
             truncation = info
           },
           readArtifact: mediaRuntime.readArtifact,
+          render,
           surfaceLimits: mediaRuntime.surfaceLimits,
-          mediaLimits: mediaRuntime.mediaLimits,
+          mediaLimits,
           lane: s.lane,
           signal: s.ac.signal,
           mainModelInput: modelInput,
@@ -196,8 +201,7 @@ export async function freezeRequestMedia(
     }
   } catch (error) {
     if (!s.ac.signal.aborted) throw error
-    await s.endTurn('aborted')
-    return { phase: 'terminal', reason: 'aborted' }
+    return finishAborted(s)
   }
   if (requestMedia.header.route === 'auxiliary-vision') {
     const auxiliary = mediaRuntime.auxiliaryVision

@@ -71,7 +71,7 @@ it.each(scenarios)(
         api,
         baseUrl,
         maxTokens: 100,
-        contextWindow: mode === 'window' || mode === 'small prompt' ? 512 : 128000,
+        contextWindow: mode === 'window' || mode === 'small prompt' ? 768 : 128000,
         contract_id: contractId,
         ...(mode !== 'ungated' ? { inputLimits: { maxRequestBytes: mode === 'bytes' ? 1 : 131072 } } : {}),
         cost: { input: 1, output: 1, cacheWrite: 1, cacheRead: 1 },

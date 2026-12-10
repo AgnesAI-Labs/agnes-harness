@@ -1,7 +1,8 @@
 import type { Event } from '@agnes/core-common/types'
 import type { ModelRecord } from '@agnes/protocol'
 import { describe, expect, it } from 'vitest'
-import { contextTokensAtCut, projectUsage } from '../src/project/usage.js'
+import { UIProjectionCell } from '../src/project/ui.js'
+import { contextTokensAtCut, projectTreeSpend, projectUsage } from '../src/project/usage.js'
 
 const model: ModelRecord = {
   id: 'deepseek-v4-pro',
@@ -355,4 +356,126 @@ it('accounts for more than a budget page and keeps absent credits distinct from 
   expect(result.credits).toEqual({ amount: 205, complete: false, source: 'estimated' })
   expect(result.reasoningComplete).toBe(false)
   expect(result.cost).toBeUndefined()
+})
+
+it('sums decimal credits at ledger precision and leaves interrupted estimates out of context', () => {
+  const events = [
+    row(1, cost('first', { input: 11, output: 2 }, { credits: 0.1 })),
+    row(2, cost('cut', { input: 42, output: 3 }, { credits: 0.2, interrupted: true })),
+  ]
+  expect(projectUsage(input(events)).credits?.amount).toBe(0.3)
+  expect(contextTokensAtCut(events, 'main', 2)).toBe(13)
+})
+
+it('uses only matching latest child revisions, excluding inherited spend and superseded details', () => {
+  const identity = { childKey: 'child', originSessionKey: 'child' }
+  const summary = (seq: number, revision: number, tokens: number): Event[] => [
+    {
+      ...row(seq, { ...identity, settlementRevision: revision, originCostSeq: 1, complete: true }),
+      type: 'subagent/cost',
+    },
+    {
+      ...row(seq + 1, {
+        ...identity,
+        settlementRevision: revision,
+        forkBoundarySeq: 0,
+        tokens: { input: tokens, output: 1, reasoning: 0, cacheRead: 0, cacheWrite: 0 },
+        billingComplete: true,
+        billing: gatewayBilling(2 * tokens),
+        treeTokens: { input: tokens, output: 1, reasoning: 0, cacheRead: 0, cacheWrite: 0 },
+        treeBilling: gatewayBilling(2 * tokens),
+        treeBillingComplete: true,
+      }),
+      type: 'x/core/subagent-cost-detail',
+      ignorable: true,
+    },
+  ]
+  const events = [
+    ...summary(1, 15, 999),
+    { ...row(3, { parent: { boundarySeq: 2 } }), type: 'session/start' as const },
+    row(4, cost('own', { input: 1, output: 2 }, { billing: gatewayBilling(3) })),
+    ...summary(5, 2, 8),
+    ...summary(7, 1, 5),
+  ]
+  const view = projectTreeSpend(events, 8)
+  expect(view.totals.input).toBe(1)
+  expect(view.treeTotals.input).toBe(9)
+  expect(view.treeCost?.usdMicros).toBe(19)
+  expect(view.treeBillingComplete).toBe(true)
+})
+
+it('preserves repeated sub-microcredit charges and exact reversals', () => {
+  const events = Array.from({ length: 4 }, (_, i) =>
+    row(i + 1, cost(String(i), { input: 1, output: 0 }, { credits: 0.0000005 })),
+  )
+  expect(projectUsage(input(events)).credits?.amount).toBe(0.000002)
+  for (let i = 0; i < 4; i++)
+    events.push(row(i + 5, { effectId: 'reverse-' + i, adjustment: { of: i + 1, delta: -0.0000005 } }))
+  expect(projectUsage(input(events)).credits?.amount).toBe(0)
+})
+
+it('keeps live, turn, and replay credits identical through fractional charges and a reversal', async () => {
+  const events: Event[] = [{ ...row(1, { turn: 1 }), type: 'turn/start' }]
+  const charge = (seq: number, credits: number) =>
+    row(seq, cost('e' + seq, { input: 1, output: 1 }, { credits }))
+  events.push(
+    charge(2, 0.1),
+    charge(3, 0.2),
+    charge(4, 0.0000005),
+    row(
+      5,
+      cost('a', { input: 0, output: 0 }, { adjustment: { of: 4, delta: -0.0000005, reason: 'reversal' } }),
+    ),
+  )
+  const cell = new UIProjectionCell('billing')
+  cell.apply(events)
+  const opts = input(events)
+  expect(projectUsage(opts).credits?.amount).toBe(0.3)
+  expect(cell.usage(opts).credits?.amount).toBe(0.3)
+  expect((await cell.view()).turns?.[0]?.usage.credits?.amount).toBe(0.3)
+})
+
+it.each([
+  [1, 1e-17],
+  [5e9, 1e-7],
+  [1e10, 0.25],
+])('retains the low decimal digits after reversing %s', async (large, small) => {
+  const { initialState, reduce } = await import('../src/reduce/reducer.js')
+  const events: Event[] = [
+    { ...row(1, { turn: 1 }), type: 'turn/start' },
+    row(2, cost('large', { input: 1, output: 1 }, { credits: large })),
+    row(3, cost('small', { input: 1, output: 1 }, { credits: small })),
+    row(
+      4,
+      cost('reversal', { input: 0, output: 0 }, { adjustment: { of: 2, delta: -large, reason: 'reversal' } }),
+    ),
+  ]
+  const state = events.reduce(reduce, initialState())
+  expect(state.creditsUsed).toBe(small)
+  const options = input(events)
+  expect(projectUsage(options).credits?.amount).toBe(small)
+  const ui = new UIProjectionCell('s')
+  ui.apply(events)
+  expect(ui.usage(options).credits?.amount).toBe(small)
+  expect((await ui.view()).turns?.[0]?.usage.credits?.amount).toBe(small)
+})
+
+it('keeps the inherited turn price after a branch corrects an inherited row', async () => {
+  const events: Event[] = [
+    { ...row(1, { turn: 1 }), type: 'turn/start' },
+    row(2, cost('original', { input: 1, output: 1 }, { credits: 10 })),
+    { ...row(3, { reason: 'completed', lastAssistantSeq: null }), type: 'turn/end' },
+    { ...row(4, { parent: { key: 'parent', boundarySeq: 3 } }), type: 'session/start' },
+    row(
+      5,
+      cost(
+        'correction',
+        { input: 0, output: 0 },
+        { adjustment: { of: 2, delta: -2, reason: 'reconciliation' } },
+      ),
+    ),
+  ]
+  const ui = new UIProjectionCell('branch')
+  ui.apply(events)
+  expect((await ui.view()).turns?.[0]?.usage.credits?.amount).toBe(10)
 })

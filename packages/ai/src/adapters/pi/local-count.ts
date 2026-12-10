@@ -32,7 +32,11 @@ export function piLocalCount(
   )
     return { source: 'unsupported' }
   const context = renderedContext(decl, record, req, provider)
-  const settings = [wireCompat(decl.api, record), record.samplingParams, record.thinkingLevelMap]
+  const settings = [
+    wireCompat(decl.api, decl.baseUrl, record),
+    record.samplingParams,
+    record.thinkingLevelMap,
+  ]
   const modelSnapshot =
     'pi-local-v1:' +
     sha256Hex(

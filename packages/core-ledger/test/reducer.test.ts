@@ -203,6 +203,16 @@ describe('reducer', () => {
     expect(s.registers.decisionStates.get('a1')?.value.request.lane).toBe('main')
     expect(s.taint.get('main')).toBe(true)
     expect(s.creditsUsed).toBe(2.5)
+    expect(
+      reduce(
+        s,
+        ev('cost/ledger', {
+          effectId: 'x',
+          credits: 2.5,
+          tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+        }),
+      ).creditsUsed,
+    ).toBe(2.5)
     const contextAnchor = s.lastLedgerTokens
     s = reduce(
       s,
@@ -511,7 +521,7 @@ describe('reducer', () => {
     ]
     const was = tables(s1)
     const now = tables(s2)
-    expect(was).toHaveLength(19)
+    expect(was).toHaveLength(22)
     expect(now.map(([n]) => n)).toEqual(was.map(([n]) => n))
     for (const [i, [name, table]] of was.entries()) {
       if (name === 'openStep' || name === 'lastStep') expect(now[i]?.[1], name).not.toBe(table)

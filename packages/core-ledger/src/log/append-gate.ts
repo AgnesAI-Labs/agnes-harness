@@ -15,13 +15,15 @@ import { forkChecks } from './fork-seed.js'
 import type { FullVerifyReport } from './history-verification.js'
 import type { SessionLogImpl } from './session-log.js'
 import type { IntegrityCommit, OpWrite, StorageAdapter } from './storage.js'
-import { prepareEvents } from './validate.js'
+import { bindBatchParents, prepareEvents } from './validate.js'
 
 export type AppendOptions = {
   contextAuthority?: object
 
   /** Internal per-invocation writer claim, never serialized or exposed to extensions. */
   backgroundAuthority?: object
+  /** Cancellation discards optional rule notifications while preserving settled effects and row indices. */
+  reminderSignal?: AbortSignal
   /** Backend command authority recheck after queued writes, immediately before storage commit. */
   beforeCommit?: () => void | Promise<void>
   /** Synchronous authority fence after async rechecks, with no await before commit admission. */
@@ -31,6 +33,9 @@ export type AppendOptions = {
   refineCaller?: boolean
   /** The program counter of one lane, committed as a register cell at the seq of the batch's last row. */
   opState?: OpWrite
+  opStateAt?: (firstSeq: Seq) => OpWrite
+  /** Zero-based [child, parent] pairs resolved against this append's assigned sequence range. */
+  batchParents?: readonly (readonly [number, number])[]
   /** Refuse a pending evidence write when the caller already holds its own writer lock. */
   beforeFullVerify?: 'allow' | 'refuse'
 }
@@ -81,12 +86,17 @@ export type OpenLogOptions = {
 
 export function prepareAppend(o: OpenLogOptions, tx: EventInput[], opts: AppendOptions) {
   // No closed row is written with a delivery marker inline; see delivery-marker.ts.
-  const events = prepareEvents(withoutInlineMarkers(tx), {
+  return prepareEvents(withoutInlineMarkers(tx), {
     ids: o.ids,
     clock: o.clock,
     refineCaller: opts.refineCaller === true,
   })
-  const op = opts.opState
+}
+
+/** Resolves what depends on the sequence range the batch is assigned once it holds the gate. */
+export function bindAppend(events: PreparedEvent[], firstSeq: Seq, opts: AppendOptions): OpWrite | undefined {
+  if (opts.batchParents) bindBatchParents(events, firstSeq, opts.batchParents)
+  const op = opts.opStateAt?.(firstSeq) ?? opts.opState
   if (op) {
     const checked = validateOpState(op.data)
     if (!checked.ok)
@@ -94,7 +104,7 @@ export function prepareAppend(o: OpenLogOptions, tx: EventInput[], opts: AppendO
         errors: checked.errors,
       })
   }
-  return { events, op }
+  return op
 }
 
 export class AppendGate {
@@ -145,6 +155,12 @@ export function checkAppendCommit(
   o.relationCheck?.(events, log, op, opts.backgroundAuthority)
   if (batch.history) requireVerifiedHistory(log)
   opts.commitCheck?.()
+  if (opts.reminderSignal?.aborted) {
+    for (const [i, row] of events.entries())
+      if (row.type === 'x/core/tool-reminder') {
+        events[i] = { ...row, type: 'x/core/cancelled-reminder', data: {} }
+      }
+  }
   forkChecks.get(log)?.()
   return batch.protocol
 }

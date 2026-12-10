@@ -19,6 +19,7 @@ export type ModelAdapterStreamOptions = Pick<
   'beforePhysicalSend' | 'observeTerminal' | 'checkPrivateDelta'
 > & {
   signal: AbortSignal
+  inputTokens?: number
   toolNames: string[]
   retry?: false
   sessionKey: string

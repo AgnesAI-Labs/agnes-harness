@@ -5,7 +5,12 @@ import { boundTyped, toLedgerContent, unknownResultPolicy } from '@agnes/core-ef
 import { scanPages } from '@agnes/core-ledger/log/scan-pages'
 import type { ArtifactJob } from '@agnes/core-ledger/reduce/shapes'
 import type { ToolResult } from '@agnes/extension-api'
-import { type ExecutionDomain, type ResolvedToolCallPolicy, validateAgainst } from '@agnes/protocol'
+import {
+  type ExecutionDomain,
+  type JsonValue,
+  type ResolvedToolCallPolicy,
+  validateAgainst,
+} from '@agnes/protocol'
 import { ResultPolicy as ResultPolicySchema } from '@agnes/protocol/gen/context-pipeline'
 import {
   hasAuthenticToolPolicyHash,
@@ -18,7 +23,43 @@ import type { SessionImpl, StepOutcome } from '../../step/session.js'
 import { stepVerifyInput } from '../../step/verify-input.js'
 import { contextReceipt } from './context-receipt.js'
 import { deferredNestedNote } from './nested-note.js'
-import { jobRetention } from './tool-result-records.js'
+import { afterToolResult, toolReminderRows } from './tool-gate-contract.js'
+import { jobRetention, resultMetadata } from './tool-result-records.js'
+
+/** Both loop APIs bind the terminal result to the recorded tool call before any plugin sees it. */
+export async function judgeDeferred(
+  s: SessionImpl,
+  job: ArtifactJob,
+  provenance: JobProvenance,
+  signal: AbortSignal,
+) {
+  const ok = job.status === 'done' && job.ref !== undefined
+  const original: ToolResult = ok
+    ? { content: [{ type: 'ref', ref: job.ref! }], isError: false }
+    : {
+        content: [
+          {
+            type: 'text',
+            text:
+              job.error ?? (job.status === 'done' ? 'artifact job completed without a result' : job.status),
+          },
+        ],
+        isError: true,
+      }
+  const call = provenance.call
+  const judged = call ? await afterToolResult(s, call, original, signal) : { result: original, reminders: [] }
+  signal.throwIfAborted()
+  return {
+    // Jobs own their terminal outcome. A presentation hook may replace content and structured data.
+    result: {
+      content: judged.result.content,
+      isError: !ok,
+      ...(ok && judged.result.terminate ? { terminate: true } : {}),
+      ...(judged.result.structured === undefined ? {} : { structured: judged.result.structured }),
+    } satisfies ToolResult,
+    reminders: call ? toolReminderRows(s, call, judged.reminders) : [],
+  }
+}
 
 /** Polls external artifact jobs without closing their owning step until every result is known. */
 export async function runDeferred(s: SessionImpl): Promise<StepOutcome> {
@@ -26,6 +67,7 @@ export async function runDeferred(s: SessionImpl): Promise<StepOutcome> {
   if (op.phase.kind !== 'deferred') return { phase: 'checkpoint' }
   const events: EventInput[] = []
   const remaining: typeof op.phase.jobs = []
+  let resumeAfter = op.phase.resumeAfter as Extract<OpStateObj['phase'], { kind: 'checkpoint' }>
   for (const pending of op.phase.jobs) {
     const provenance = await deferredResultProvenance(s, pending)
     const job = await pollOwnedJob(s, pending.jobId, provenance)
@@ -33,7 +75,9 @@ export async function runDeferred(s: SessionImpl): Promise<StepOutcome> {
       remaining.push(pending)
       continue
     }
-    const finished = await deferredReceipt(s, pending, job, provenance)
+    const judged = await judgeDeferred(s, job, provenance, s.ac.signal)
+    const finished = await deferredReceipt(s, pending, job, provenance, judged)
+    if (finished.result.terminate) resumeAfter = { ...resumeAfter, continuation: 'may_finish' }
     const note = await deferredNestedNote(
       s,
       pending.toolUseId,
@@ -55,15 +99,26 @@ export async function runDeferred(s: SessionImpl): Promise<StepOutcome> {
             jobs: cur.phase.jobs.filter(
               (j) => j.jobId !== pending.jobId || j.toolUseId !== pending.toolUseId,
             ),
+            resumeAfter,
           })
         },
-        finished.options,
+        {
+          ...finished.options,
+          commitCheck: () => {
+            s.ac.signal.throwIfAborted()
+            finished.options.commitCheck()
+          },
+        },
       )
       finished.committed()
     } else events.push(...finished.rows)
   }
+  s.ac.signal.throwIfAborted()
   if (remaining.length > 0) {
-    if (events.length > 0) await s.transition(events, withPhase(op, { ...op.phase, jobs: remaining }))
+    if (events.length > 0)
+      await s.transition(events, withPhase(op, { ...op.phase, jobs: remaining, resumeAfter }), {
+        commitCheck: () => s.ac.signal.throwIfAborted(),
+      })
     return { phase: 'deferred' }
   }
   const openStep = s.state.openStep.get(s.lane)
@@ -79,7 +134,10 @@ export async function runDeferred(s: SessionImpl): Promise<StepOutcome> {
       s.ev('step/end', { turn: openStep.turn, step: openStep.step }),
     )
   }
-  await s.transition(events, withPhase(op, op.phase.resumeAfter as OpStateObj['phase']))
+  s.ac.signal.throwIfAborted()
+  await s.transition(events, withPhase(op, resumeAfter), {
+    commitCheck: () => s.ac.signal.throwIfAborted(),
+  })
   return { phase: 'checkpoint' }
 }
 
@@ -121,6 +179,7 @@ export async function deferredReceipt(
   pending: PendingJob,
   job: ArtifactJob,
   provenance: JobProvenance,
+  judged: Awaited<ReturnType<typeof judgeDeferred>>,
 ) {
   const effectId = deferredEffectId(pending.jobId, pending.toolUseId)
   const effect = s.state.pendingEffects.get(effectId)
@@ -134,20 +193,9 @@ export async function deferredReceipt(
     effect.parentEffectId === provenance.parentEffectId &&
     effect.tool?.toolUseId === pending.toolUseId
   const ok = owned && job.status === 'done' && !!job.ref
-  const result: ToolResult = {
-    content: ok
-      ? [{ type: 'ref', ref: job.ref! }]
-      : [
-          {
-            type: 'text',
-            text: !owned
-              ? 'unverified deferred job submission'
-              : (job.error ??
-                (job.status === 'done' ? 'artifact job completed without a result' : job.status)),
-          },
-        ],
-    isError: !ok,
-  }
+  const result: ToolResult = owned
+    ? { ...judged.result }
+    : { content: [{ type: 'text', text: 'unverified deferred job submission' }], isError: true }
   const a = typed
     ? jobRetention(
         s,
@@ -159,13 +207,14 @@ export async function deferredReceipt(
     : undefined
   if (a) result.content = await boundTyped(result.content, a)
   const rows = [
-    ...(owned ? [s.ev('artifact/job', job, { register: 'artifact/job' })] : []),
+    ...(owned ? [...judged.reminders, s.ev('artifact/job', job, { register: 'artifact/job' })] : []),
     s.ev(
       'tool/result',
       {
         toolUseId: pending.toolUseId,
         content: toLedgerContent(result.content),
         isError: !ok,
+        ...resultMetadata(result),
         ...(a?.allocated === undefined ? {} : { deliveredBytes: a.allocated }),
         ...(!ok ? { code: 'JOB_FAILED' } : {}),
         ...(a?.cut ? { partial: true } : {}),
@@ -217,6 +266,7 @@ export async function deferredResultProvenance(
 ): Promise<{
   trust: 'trusted' | 'untrusted'
   callSeq?: Seq
+  call?: { argsSeq: Seq; name: string; toolUseId: string; args: JsonValue }
   policy?: ResultPolicy
   sourceKey?: string
   observed?: boolean
@@ -265,6 +315,8 @@ export async function deferredResultProvenance(
   const [call] = await s.d.log.scan({ fromSeq: callSeq, toSeq: callSeq, limit: 1 })
   if (!hasTrustedToolCallProvenance(call) || call?.lane !== s.lane) return { trust: 'untrusted', callSeq }
   const policy = call.data as {
+    name: string
+    args: JsonValue
     toolUseId?: unknown
     resolvedPolicy?: ResolvedToolCallPolicy
     policyHash?: string
@@ -319,6 +371,7 @@ export async function deferredResultProvenance(
       signal.verdict === 'pass'
   }
   return {
+    call: { argsSeq: callSeq, name: policy.name, args: policy.args, toolUseId: pending.toolUseId },
     trust: policy.resolvedPolicy.isOpenWorld ? 'untrusted' : 'trusted',
     ...(declared && binding.resultPolicy ? { policy: binding.resultPolicy } : {}),
     ...(typeof binding.sourceKey === 'string' ? { sourceKey: binding.sourceKey } : {}),

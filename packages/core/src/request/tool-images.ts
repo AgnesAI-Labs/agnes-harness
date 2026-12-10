@@ -1,10 +1,12 @@
 import type { ToolContext, ToolResult } from '@agnes/extension-api'
 import { ARTIFACT_REGISTERED_EVENT, userImagePolicy } from '@agnes/protocol'
-import { decodeSafeImageBytes } from '@agnes/protocol-validation'
-import { REQUEST_MEDIA_MIN_DIMENSION } from '../orchestrator/request-media.js'
+import { resolveImageDeliveryLimits } from '@agnes/protocol-validation'
 import { resolveModel } from '../step/inference.js'
 import { resolvedModelRecord } from '../step/model-tools.js'
 import type { SessionImpl } from '../step/session.js'
+
+import { toolMediaLimits } from './attachment-image-policy.js'
+import { renderImage, verifyImageReceipt } from './image-rendition.js'
 
 const text = (message: string, isError = false): ToolResult => ({
   content: [{ type: 'text', text: message }],
@@ -14,15 +16,19 @@ const text = (message: string, isError = false): ToolResult => ({
 export function imageInputPolicy(session: SessionImpl) {
   const model = resolvedModelRecord(session.d.provider, resolveModel(session, 'primary'))
   const policy = userImagePolicy(model)
-  const limits = session.d.requestMedia?.mediaLimits
+  const limits = session.d.requestMedia && toolMediaLimits(model, session.d.requestMedia.mediaLimits)
+  const delivery = resolveImageDeliveryLimits(model, 'tool')
   return {
+    ...delivery,
+    maxCount: policy.maxCount,
+    minDimension: limits?.minDimensionPerImage ?? delivery.minDimension,
     supported: policy.supported && !!limits && policy.maxCount >= 1,
     maxWidth: Math.min(policy.maxWidth, limits?.maxDimensionPerImage ?? 1456),
     maxHeight: Math.min(policy.maxHeight, limits?.maxDimensionPerImage ?? 1456),
     maxBytes: Math.min(
       limits?.maxBytesPerImage ?? 4 * 1024 * 1024,
       limits?.maxSelectedBytes ?? Infinity,
-      policy.maxBase64Bytes === undefined ? Infinity : Math.floor(policy.maxBase64Bytes / 4) * 3,
+      delivery.maxBytes,
     ),
     maxPixels: Math.min(limits?.maxPixelsPerImage ?? 1456 ** 2, limits?.maxSelectedPixels ?? Infinity),
   }
@@ -43,23 +49,14 @@ export async function imageInput(
       'The selected model does not support image input. Image pixels were not inspected; select a vision-capable model to read them.',
     )
   try {
-    const image = decodeSafeImageBytes(input, {
-      maxBytesPerImage: limits.maxBytes,
-      maxAggregateBytes: limits.maxBytes,
-      maxPixelsPerImage: limits.maxPixels,
-      maxAggregatePixels: limits.maxPixels,
-    })
-    if (
-      image.width < REQUEST_MEDIA_MIN_DIMENSION ||
-      image.height < REQUEST_MEDIA_MIN_DIMENSION ||
-      image.width > limits.maxWidth ||
-      image.height > limits.maxHeight
-    )
-      return text('The image exceeds the active model or runtime dimension limits.', true)
+    const image = await renderImage(session, input, limits, signal)
+    if (image.pixels > limits.maxPixels)
+      return text('The image exceeds the active model or runtime pixel limits.', true)
     abort()
     const ref = stage
       ? stage(image.bytes, image.mime)
       : await session.d.runtime.artifactPut(image.bytes, { mime: image.mime, name: input.name })
+    verifyImageReceipt(ref, image.bytes, image.mime)
     abort()
     if (!stage)
       await session.d.log.append([

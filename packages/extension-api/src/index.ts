@@ -7,9 +7,11 @@ export { checkApiRange, parseSemver, type Semver, satisfiesApiRange } from './ap
 export * from './attachments.js'
 export type * from './bundled-app.js'
 export * from './channel.js'
+export * from './channel-helpers.js'
 export * from './channel-targets.js'
 export * from './child-agent.js'
 export type * from './child-control.js'
+export { budgetEffectIdError } from './child-control.js'
 export * from './common.js'
 export type {
   CompactionBudget,
@@ -56,7 +58,13 @@ export * from './profile-runtime.js'
 export * from './profile-services.js'
 export * from './projections.js'
 export * from './provider-kind.js'
-export { redactSecrets } from './redact.js'
+export {
+  isCredentialFieldName,
+  redactionEditSteps,
+  redactionEdits,
+  redactionFeatures,
+  redactSecrets,
+} from './redact.js'
 export type {
   ReferenceCandidate,
   ReferenceContext,
@@ -87,7 +95,7 @@ export {
   systemPromptKind,
 } from './system-prompt.js'
 export type { TaskScope, TaskScopePhase, TaskScopeReader, TaskScopeSource } from './task-scope.js'
-export * from './tokens.js'
+export { estimateTokens } from './tokens.js'
 export * from './tool.js'
 export * from './tool-policy.js'
 export * from './tool-references.js'

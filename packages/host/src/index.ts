@@ -4,6 +4,7 @@ export const PACKAGE_NAME = '@agnes/host' as const
 export {
   projectDeliverableSources,
   projectFactChain,
+  projectTreeSpend,
   REQUEST_MEDIA_ARTIFACT_RECLAIMED,
   SCAN_PAGE_MAX,
   type ScanRead,
@@ -42,6 +43,7 @@ export {
   initializeHome,
   initializeHomeLocked,
   initializeLlmsgHomeLocked,
+  prepareWindowsPrivateDatabase,
 } from '@agnes/host-common/home-initialize'
 export {
   HOME_LAYOUT_VERSION,
@@ -438,6 +440,7 @@ export {
 } from '@agnes/host-infrastructure/adapters/secrets'
 export {
   openConfiguredPersistence,
+  sqliteMetadata,
   sqlitePersistenceProvider,
 } from '@agnes/host-infrastructure/adapters/storage-provider'
 export {
@@ -535,6 +538,7 @@ export {
   type AssemblyStep,
   assemble,
 } from './runtime/assemble/assemble.js'
+export { detachPersistedSessionChannels } from './runtime/assemble/channel-state.js'
 export { ChildAgentRegistry, childAgentCatalog } from './runtime/assemble/child-agents.js'
 export {
   childEnginePluginLayers,

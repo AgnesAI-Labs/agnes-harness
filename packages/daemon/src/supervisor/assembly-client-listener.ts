@@ -59,7 +59,7 @@ export async function listenClients(
   if (wsServer) lifetime.own({ stop: () => wsServer.stopAccepting(), dispose: () => wsServer.close() })
 
   const evictIdleNow = (): number =>
-    pool.evictIdle(clock(), (sessionKey) => !!registry.get(sessionKey)?.inflight)
+    pool.evictIdle(clock(), (sessionKey) => registry.liveFacts(sessionKey)?.busy === true)
   const retireSharedWorkerNow = (): boolean => pool.retireSharedWorkerNow()
   const evict = setInterval(() => {
     evictIdleNow()

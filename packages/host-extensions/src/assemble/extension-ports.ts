@@ -179,12 +179,12 @@ export function bindExtensionInvocations(
     },
     projections: {
       register: ports.projections.register.bind(ports.projections),
-      read: (key, meta, beforeFold) =>
+      read: (key, meta, beforeFold, laneOnly) =>
         publication
           ? publication.ordinary(
-              () => () => invocation.readProjection(readProjections, key, meta, beforeFold),
+              () => () => invocation.readProjection(readProjections, key, meta, beforeFold, laneOnly),
             )
-          : invocation.readProjection(readProjections, key, meta, beforeFold),
+          : invocation.readProjection(readProjections, key, meta, beforeFold, laneOnly),
     },
     resources: ports.resources,
     registrations: (owner) => [...ports.registrations(owner), ...services.registrations(owner)].sort(),

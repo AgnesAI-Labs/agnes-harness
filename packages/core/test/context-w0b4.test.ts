@@ -155,7 +155,7 @@ it.each(['text', 'image', 'tree'])(
               {
                 type: 'image',
                 mimeType: 'image/png',
-                data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+                data: 'iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAAAAAA6mKC9AAAADUlEQVR4nGNgGAXIAAABEAABoJMRpQAAAABJRU5ErkJggg==',
               },
             ]
           : [{ type: 'text', text: 'hello' }],

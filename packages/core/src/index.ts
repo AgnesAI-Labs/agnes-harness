@@ -100,6 +100,7 @@ export {
   type FsRuleSource,
   isDenial,
   validateFsPolicy,
+  WorkspaceOpenRefusal,
 } from '@agnes/core-effects/effects/fs-guard'
 export { platformFacts, platformView } from '@agnes/core-effects/effects/platform-facts'
 export { type RemoteTransport, RemoteTransportClosed } from '@agnes/core-effects/effects/remote-transport'
@@ -218,7 +219,7 @@ export type {
 } from '@agnes/core-ledger/project/ui'
 export { boundedTimelinePage, projectUI } from '@agnes/core-ledger/project/ui'
 export type { UsageProjectionInput } from '@agnes/core-ledger/project/usage'
-export { contextTokensAtCut, projectUsage } from '@agnes/core-ledger/project/usage'
+export { contextTokensAtCut, projectTreeSpend, projectUsage } from '@agnes/core-ledger/project/usage'
 export { foldEvents, initialState, reduce } from '@agnes/core-ledger/reduce/reducer'
 export type * from '@agnes/core-ledger/reduce/shapes'
 export type { EffectNode, EffectTree, LedgerState, RegisterCell } from '@agnes/core-ledger/reduce/state'
@@ -444,7 +445,7 @@ export {
 } from './step/decisions.js'
 export { budgetPreflight, checkpointRoutine, contextTokens, contextWindowFor, stopGate } from './step/gate.js'
 export type { EnqueueMsg } from './step/inbox.js'
-export { claimFrom, inboxEvent } from './step/inbox.js'
+export { claimFrom, inboxEvent, isUnattendedRefuse } from './step/inbox.js'
 export { estimateTokens } from './step/inference.js'
 export { modelAllowsTool } from './step/model-tools.js'
 export type { PreviewDelta, PreviewSnapshot } from './step/preview.js'

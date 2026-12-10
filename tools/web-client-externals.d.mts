@@ -12,3 +12,13 @@ export const clientPlatformExternals: {
     ): void
   }): void
 }
+export const channelDraftStateEntry: string
+export const channelDraftStateExternal: {
+  name: string
+  setup(build: {
+    onResolve(
+      options: { filter: RegExp },
+      callback: (args: { path: string; resolveDir: string }) => { path: string; external: true } | undefined,
+    ): void
+  }): void
+}

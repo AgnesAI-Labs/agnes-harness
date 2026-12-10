@@ -344,6 +344,9 @@ export class LoopInvocations {
             checkpoint: row.checkpoint,
             result: structuredClone({
               content: data.content,
+              ...(data.code === 'UNATTENDED_APPROVAL_REFUSED'
+                ? { details: { code: data.code, reason: 'no-approver' } }
+                : {}),
               ...(data.structured === undefined ? {} : { structured: data.structured }),
               ...(data.isError === undefined ? {} : { isError: data.isError }),
             }),

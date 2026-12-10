@@ -244,7 +244,7 @@ export function DiagnosticsPanel({
           load={loadChecks}
           worker={{
             text: workerIdle ? t('workerIdle') : t(`state.${workerStatus ?? 'unavailable'}`),
-            status: workerStatus ?? 'unavailable',
+            status: workerIdle ? 'idle' : (workerStatus ?? 'unavailable'),
           }}
           version={bundle?.agh.version}
           node={bundle?.runtime.node}

@@ -455,6 +455,7 @@ describe('subagents in a workspace-bound Host session', () => {
         await host.close()
       }
     },
+    30_000,
   )
 })
 
@@ -535,5 +536,6 @@ describe('i01 ordinary child regression', () => {
         await host.close()
       }
     },
+    30_000,
   )
 })

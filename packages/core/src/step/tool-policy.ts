@@ -3,12 +3,16 @@ import { rolePolicyCeiling } from '../child/role-authority.js'
 import { carriesFloor, sessionCommandFloor } from '../command-table/floor.js'
 import type { SessionImpl } from './session.js'
 
+export function sessionTool(session: Pick<SessionImpl, 'turn' | 'currentTools'>, name: string) {
+  return session.turn ? session.turn.snapshot.byName.get(name) : session.currentTools().resolve(name)
+}
+
 /** One session's floor, reading what the current turn's tools declared and the session's switches. */
-export function sessionFloor(session: Pick<SessionImpl, 'turn' | 'd'>) {
+export function sessionFloor(session: Pick<SessionImpl, 'turn' | 'd' | 'currentTools'>) {
   return sessionCommandFloor(
-    (tool) => session.turn?.snapshot.byName.get(tool)?.meta.commandArg,
+    (tool) => sessionTool(session, tool)?.meta.commandArg,
     (input, signal) => session.d.commandPathScope?.(input, signal) ?? Promise.resolve(undefined),
-    (tool) => session.turn?.snapshot.byName.get(tool)?.meta,
+    (tool) => sessionTool(session, tool)?.meta,
     () => session.d.outwardCommandRules === true,
   )
 }

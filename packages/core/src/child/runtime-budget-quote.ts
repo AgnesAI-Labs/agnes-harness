@@ -1,4 +1,5 @@
 import { conservativeModelCredits } from '@agnes/core-child-control/child/credits'
+import { canonicalJson } from '@agnes/core-common/request/hash'
 import { CoreError } from '@agnes/core-common/types'
 import type { ModelRecord } from '@agnes/protocol'
 import type { SessionImpl } from '../step/session.js'
@@ -37,20 +38,6 @@ export function reservationQuote(
   input: number,
   opts: TreeRootOptions,
 ) {
-  const hasCatalogPricing = typeof s.d.provider.catalogPricing === 'function'
-  if (hasCatalogPricing || opts.backgroundSummary || opts.syncSummary || opts.takeover) {
-    const price = s.d.provider.catalogPricing?.(target.route, target.model)
-    if (!price || !model || !Number.isSafeInteger(model.maxTokens) || model.maxTokens <= 0) return
-    const pricing = structuredClone(price)
-    try {
-      const upper = summaryQuote(s, target, input, opts.maxOutputTokens ?? model.maxTokens, pricing)
-      return { upper, pricing, maxTokens: model.maxTokens }
-    } catch (error) {
-      if (!(error instanceof CoreError) || error.code !== 'E_BUDGET') throw error
-      return
-    }
-  }
-  // A v1 provider can resolve a pinned model without publishing it in its local catalogue.
   const complete =
     model &&
     Number.isFinite(model.maxTokens) &&
@@ -59,16 +46,49 @@ export function reservationQuote(
     Number.isFinite(model.cost.output)
   if (
     hardCap !== undefined &&
-    (!complete ||
+    (!model ||
+      model.pricingUnknown === true ||
+      (opts.quotedCost && s.d.provider.bindPricing && opts.creditsPerUsd === undefined) ||
+      (opts.quotedCost && canonicalJson(opts.quotedCost) !== canonicalJson(model.cost)) ||
+      (Object.values(model.cost).some((n) => n > 0) &&
+        !(Number.isFinite(opts.creditsPerUsd) && opts.creditsPerUsd! > 0)) ||
+      !complete ||
       !Number.isFinite(model.cost.cacheRead) ||
       !Number.isFinite(model.cost.cacheWrite) ||
       Object.values(model.cost).some((rate) => rate < 0))
   )
     return
-  return complete
-    ? {
-        upper: conservativeModelCredits(input, opts.maxOutputTokens ?? model.maxTokens, model.cost),
+  const hasCatalogPricing = typeof s.d.provider.catalogPricing === 'function'
+  if (hasCatalogPricing || opts.backgroundSummary || opts.syncSummary || opts.takeover) {
+    const price = s.d.provider.catalogPricing?.(target.route, target.model)
+    if (!price || !model || !Number.isSafeInteger(model.maxTokens) || model.maxTokens <= 0) return
+    const pricing = structuredClone(price)
+    try {
+      const upper = summaryQuote(s, target, input, opts.maxOutputTokens ?? model.maxTokens, pricing)
+      return {
+        upper: hardCap === undefined ? upper : Math.max(upper, ratedCredits(model, input, opts)),
+        pricing,
         maxTokens: model.maxTokens,
       }
+    } catch (error) {
+      if (!(error instanceof CoreError) || error.code !== 'E_BUDGET') throw error
+      return
+    }
+  }
+  // A v1 provider can resolve a pinned model without publishing it in its local catalogue.
+  return complete
+    ? {
+        upper: ratedCredits(model, input, opts),
+        maxTokens: Math.min(opts.maxOutputTokens ?? Infinity, model.maxTokens),
+      }
     : { upper: 0 }
+}
+
+function ratedCredits(model: ModelRecord, input: number, opts: TreeRootOptions) {
+  return conservativeModelCredits(
+    input,
+    Math.min(opts.maxOutputTokens ?? Infinity, model.maxTokens),
+    model.cost,
+    opts.creditsPerUsd ?? 1,
+  )
 }

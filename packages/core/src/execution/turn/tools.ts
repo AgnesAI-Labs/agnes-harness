@@ -11,6 +11,7 @@ import { buildToolContext, type FsOps, type ToolContextDeps } from '@agnes/core-
 import type { HostDispatchObservation } from '@agnes/core-effects/effects/tool-dispatch'
 import { toLedgerContent } from '@agnes/core-effects/effects/tool-result'
 import { settlesWithin, withTimeout } from '@agnes/core-effects/effects/wrap'
+import type { WorkspaceInvocationView } from '@agnes/core-effects/workspace/runtime'
 import { scanAll } from '@agnes/core-ledger/log/scan-pages'
 import type { DecisionHandle, ToolResult } from '@agnes/extension-api'
 import type { Actor, ExecutionDomain, JsonValue, ResolvedToolCallPolicy } from '@agnes/protocol'
@@ -19,7 +20,6 @@ import { bundledHistoryTool } from '@agnes/protocol/bundled-history-tool'
 import { dispatchChildEffect } from '../../child/non-interruptible-receipt.js'
 import { hardBlockedCall } from '../../command-table/floor.js'
 import { bindDelivery, inheritDelivery } from '../../loop/delivery.js'
-import { dispatchLoopEvent } from '../../loop/events.js'
 import { type ScopedSideCallPort, toolSideCallPort } from '../../loop/scoped-side-call.js'
 import { onToolSettled } from '../../refinement/triggers.js'
 import { persistedDefinitionMatches } from '../../registry/persisted-definition.js'
@@ -43,6 +43,7 @@ import {
   permanentGrantMatches,
   persistedToolApproval,
   sessionGrantKey,
+  sessionPolicyBinding,
 } from '../../step/approval-grants.js'
 import { finishAborted } from '../../step/control.js'
 import type { DecisionSource } from '../../step/decisions.js'
@@ -64,9 +65,10 @@ import { toolMemoryPort } from './memory-approval.js'
 import { callFailureNotes, executedNotes, refusalNotes } from './nested-note.js'
 import { type NestedPark, parkOutcome } from './nested-parks.js'
 import { approvalContinuation } from './parked.js'
+import { channelResult, policyDenial, toolChannel } from './policy-denial.js'
 import { decideToolPolicy } from './policy-review.js'
 import { honouredPrefixes, prefixActivation, prefixCommand } from './prefix-approval.js'
-import { preflightDeclaredPaths, touchesAghConfig } from './preflight-paths.js'
+import { touchesAghConfig } from './preflight-paths.js'
 import { withRepeatReminder } from './repeat-reminder.js'
 import { boundOfferGuard, callImageInput, fixedRenderer, inheritOffer } from './request-offer.js'
 import { terminalDecisionRefusal } from './terminal-decision-refusal.js'
@@ -79,6 +81,7 @@ import {
 } from './tool-artifacts.js'
 import { modelCapabilityUnavailable, toolAvailability } from './tool-availability.js'
 import { toolCallLimits } from './tool-call-limits.js'
+import { updateCall } from './tool-call-state.js'
 import {
   deliverToolDecision,
   requestToolDecision,
@@ -87,18 +90,21 @@ import {
 } from './tool-decision.js'
 import { discloseTool } from './tool-disclosure.js'
 import {
+  afterToolResult,
+  hasLoopEffect,
+  recoveredToolEffect,
+  ToolReviewChanged,
+  toolReminderRows,
+  toolReview,
+} from './tool-gate-contract.js'
+import {
   boundedDiagnostic,
   receiptAttempt,
   reserveToolFrame,
+  resultMetadata,
   toolResultRecords,
 } from './tool-result-records.js'
-import {
-  commitToolSettlement,
-  settlementRows,
-  stopRequestedBy,
-  updateCall,
-  userStoppedMessage,
-} from './tool-settle.js'
+import { commitToolSettlement, settlementRows, stopRequestedBy, userStoppedMessage } from './tool-settle.js'
 import {
   notStartedResults,
   reconciledMessage,
@@ -253,12 +259,21 @@ export async function refuse(
   toolUseId: string,
   code: string,
   message: string,
-  decisionId = 'n/a',
+  decision: string | { decisionId: string; policyId: string } = 'n/a',
   settled?: { handles: readonly DecisionHandle[]; source: DecisionSource },
+  denialRows: EventInput[] = [],
 ): Promise<ToolResult> {
-  const result = dispatchErrorResult(code, message)
+  const original = s.state.toolCalls.get(toolUseId)
+  const channel = original
+    ? toolChannel(original.name, s.turn?.snapshot.byName.get(original.name)?.meta)
+    : 'tool'
+  const result =
+    typeof decision === 'string'
+      ? dispatchErrorResult(code, message)
+      : policyDenial(code, decision.policyId, channel, message)
   const cost = boundedDiagnostic(s, toolUseId, result)
-  const callSeq = s.state.toolCalls.get(toolUseId)?.seq
+  const decisionId = typeof decision === 'string' ? decision : decision.decisionId
+  const callSeq = original?.seq
   await s.transition(
     [
       s.ev(
@@ -267,6 +282,7 @@ export async function refuse(
           toolUseId,
           content: result.content,
           ...cost,
+          ...resultMetadata(result),
           isError: true,
           code,
           enforcement: s.d.runtime.enforcement(),
@@ -274,6 +290,7 @@ export async function refuse(
         },
         callSeq === undefined ? {} : { sourceEventSeqs: [callSeq] },
       ),
+      ...denialRows,
       ...(await refusalNotes(s, toolUseId, code)),
       ...(settled ? settledDecisionEvents(s, settled.handles, settled.source) : []),
     ],
@@ -377,17 +394,7 @@ export async function approveAndExecute(
   const meta = await verifiedToolMeta(s.d.log, def.meta)
   const policy = call.resolvedPolicy
   const fenceCall = { ...meta, ...call, isReadOnly: policy.isReadOnly }
-  const recoveredEffect = o.resumeDispatch ? s.state.pendingEffects.get(o.resumeDispatch.effectId) : undefined
-  if (
-    o.resumeDispatch &&
-    (!recoveredEffect ||
-      recoveredEffect.intentSeq !== o.resumeDispatch.startSeq ||
-      recoveredEffect.kind !== 'tool' ||
-      recoveredEffect.tool?.toolUseId !== call.toolUseId ||
-      recoveredEffect.tool.name !== call.name ||
-      recoveredEffect.replay !== policy.replay)
-  )
-    throw new CoreError('E_RELATION', 'recovered dispatch does not match its pending effect')
+  const recoveredEffect = recoveredToolEffect(s, call, o.resumeDispatch)
   let decisionId = 'n/a'
   let approvalProof: import('@agnes/extension-api').ToolContext['approval']
   const approvalRefs: DecisionHandle[] = []
@@ -401,9 +408,13 @@ export async function approveAndExecute(
   }
   const invalid = (message: string) =>
     refuse(s, call.toolUseId, 'APPROVAL_STATE_INVALID', message, decisionId, settled())
+  const denied = async (code: string, message: string, policyId: string) => ({
+    result: await refuse(s, call.toolUseId, code, message, { decisionId, policyId }),
+  })
   const sessionActivations: string[] = []
   const prefixActivations: Array<{ key: string; scope: string }> = []
   const grantChecks: (() => Promise<void>)[] = []
+  const review = toolReview(s, call, meta, def.parameters, op.meta.turn, o.signal ?? s.ac.signal)
   let recheckPermission: (() => Promise<void>) | undefined
   if (!o.resumeDispatch) {
     const blocked = await fence.checkUncertainRetryFence(s, call)
@@ -411,36 +422,15 @@ export async function approveAndExecute(
     // Read from the fold, not from the counter: the counter's copy is a transaction behind the row
     // that taints, so the first call after an untrusted result would be judged against a clean turn.
     const taint = op.taint || s.laneTaint()
-    const gate = await dispatchLoopEvent(
-      s,
-      'before_tool_call',
-      {
-        toolUseId: call.toolUseId,
-        name: call.name,
-        args: call.args as JsonValue,
-        meta,
-        actor: s.d.actor,
-        taint,
-        resolvedPolicy: policy,
-        executionDomain: call.executionDomain,
-        definitionFingerprint: call.definitionFingerprint,
-        policyHash: call.policyHash,
-      },
-      o.signal ?? s.ac.signal,
-    )
-    // A hook denial is not an approval question: nobody is asked, because the answer is already no.
-    if (!gate.allow) return { result: await refuse(s, call.toolUseId, 'HOOK_DENIED', gate.reason) }
     const risk = policy.requiresApproval
     const originalCall = s.state.toolCalls.get(call.toolUseId)
     const stepId = originalCall ? `${originalCall.turn}/${originalCall.step}` : `${op.meta.turn}/${op.step}`
     const decision = await s.d.runtime.authorize(s.d.actor, 'execute', { kind: 'skill', id: call.name })
     decisionId = decision.decisionId
-    if (decision.effect === 'deny')
-      return { result: await refuse(s, call.toolUseId, 'AUTHZ_DENIED', decision.reason, decisionId) }
+    if (decision.effect === 'deny') return denied('AUTHZ_DENIED', decision.reason, 'authorization')
     // Code-shipped and ahead of every policy, permission mode, approval mode and grant: no request.
     const hardBlock = hardBlockedCall(call.name, call.args, meta.commandArg)
-    if (hardBlock)
-      return { result: await refuse(s, call.toolUseId, 'POLICY_HARD_BLOCKED', hardBlock.reason, decisionId) }
+    if (hardBlock) return denied('POLICY_HARD_BLOCKED', hardBlock.reason, hardBlock.id)
     if ((o.signal ?? s.ac.signal).aborted) {
       await s.transition([], (cur) => updateCall(cur, call.toolUseId, { status: 'approved' }))
       return { result: await refuse(s, call.toolUseId, 'CANCELLED', 'cancelled before dispatch', decisionId) }
@@ -455,7 +445,9 @@ export async function approveAndExecute(
           decisionId,
         ),
       }
-    const pathRefusal = await preflightDeclaredPaths(s, call, op.meta.turn, meta, o.signal ?? s.ac.signal)
+    const pathRefusal = await review.preflight()
+    if (pathRefusal?.code === 'E_FS_DENIED')
+      return denied(pathRefusal.code, pathRefusal.message, 'workspace-path')
     if (pathRefusal)
       return { result: await refuse(s, call.toolUseId, pathRefusal.code, pathRefusal.message, decisionId) }
     const approvalMode = s.d.approvalMode ?? 'manual'
@@ -464,13 +456,11 @@ export async function approveAndExecute(
       o.signal ?? s.ac.signal,
     )
     const selectedPolicy = s.toolPolicy(initialSettings?.policy)
-    const policyBinding = sha256Hex(
-      canonicalJson({
-        policy,
-        settings: initialSettings ?? null,
-        id: selectedPolicy.id,
-        version: selectedPolicy.version,
-      }),
+    const policyBinding = sessionPolicyBinding(
+      policy,
+      initialSettings,
+      selectedPolicy,
+      review.approvalBinding(),
     )
     const permission = await decideToolPolicy(
       s,
@@ -501,8 +491,20 @@ export async function approveAndExecute(
       typeof permission.reason !== 'string'
     )
       throw new CoreError('E_ENVELOPE', 'invalid ToolPolicy decision')
-    if (permission.effect === 'deny')
-      return { result: await refuse(s, call.toolUseId, 'POLICY_DENIED', permission.reason, decisionId) }
+    if (permission.effect === 'deny') return denied('POLICY_DENIED', permission.reason, selectedPolicy.id)
+    const denial = await review.decide(taint)
+    if (denial)
+      return {
+        result: await refuse(
+          s,
+          call.toolUseId,
+          'HOOK_DENIED',
+          denial.reason,
+          { decisionId, policyId: denial.source ?? 'before_tool_call' },
+          undefined,
+          denial.rows,
+        ),
+      }
     const humanOnly = permission.approval !== undefined
     if (
       humanOnly &&
@@ -533,10 +535,11 @@ export async function approveAndExecute(
       (needsAsk || !policy.isReadOnly) &&
       !humanOnly &&
       !!meta.paths?.length &&
-      (await touchesAghConfig(s, call, meta))
+      (await touchesAghConfig(s, call, meta, review.boundResources))
     const onceOnly = humanOnly || s.roleAuthority !== undefined || configGuarded
     const scopes = approvalScopesForCall(call.name, policy.approvalScopes)
     recheckPermission = async () => {
+      await review.recheck()
       toolDecisionSource(s, call).alive()
       const authority = await s.d.runtime.authorize(s.d.actor, 'execute', { kind: 'skill', id: call.name })
       if (authority.effect === 'deny') throw new CoreError('E_RELATION', 'DECISION_AUTHORITY_REVOKED')
@@ -837,7 +840,7 @@ export async function approveAndExecute(
         requestId,
         kind: 'tool' as const,
         toolUseId: call.toolUseId,
-        summary: `${summarizeCall(call.name, call.args, meta.presentation, def.description)} — ${permission.reason}`,
+        summary: `${summarizeCall(call.name, review.approvedArgs(), meta.presentation, def.description)} — ${permission.reason}`,
         risk: risk === 'never' ? ('unknown' as const) : risk,
         bindingHash,
         scope,
@@ -1013,7 +1016,8 @@ export async function approveAndExecute(
     }
   try {
     s.assertToolDispatchAvailable(call.executionDomain)
-  } catch {
+    if (o.resumeDispatch) await review.recover(o.resumeDispatch.startSeq)
+  } catch (error) {
     if (o.resumeDispatch) {
       if (!recoveredEffect) throw new CoreError('E_RELATION', 'recovered dispatch lacks its pending effect')
       const result = await settleSyntheticDispatch(
@@ -1029,7 +1033,10 @@ export async function approveAndExecute(
         decisionId,
         {
           code: 'TOOL_DISPATCH_NOT_SENT',
-          message: 'host-computer-use dispatch is unavailable during recovered attempt',
+          message:
+            error instanceof ToolReviewChanged
+              ? error.message
+              : 'host-computer-use dispatch is unavailable during recovered attempt',
           outcome: 'error',
         },
         o,
@@ -1100,7 +1107,7 @@ export async function approveAndExecute(
         next: (cur) => updateCall(dispatchable(cur, call.toolUseId), call.toolUseId, { status: 'approved' }),
       },
       {
-        events: [started.intent],
+        events: [started.intent, ...review.intentRows()],
         next: (cur) => {
           chain[1]!.events.push(
             ...s.decisions.consumptionEvents(
@@ -1129,13 +1136,24 @@ export async function approveAndExecute(
           }),
       })
     // The intent's own seq: the only one a dispatch permit may be bound to.
-    const [, startedSeqs] = await s.transitionChain(chain, {
-      beforeCommit: () => recheckPermission?.(),
-      commitCheck: () => {
-        actionGuard?.()
-        s.decisions.consumptionEvents(approvalRefs, toolDecisionSource(s, call, true), started.effectId)
-      },
-    })
+    const receipt = await s
+      .transitionChain(chain, {
+        beforeCommit: () => recheckPermission?.(),
+        commitCheck: () => {
+          review.commitCheck()
+          actionGuard?.()
+          s.decisions.consumptionEvents(approvalRefs, toolDecisionSource(s, call, true), started.effectId)
+        },
+      })
+      .catch((error: unknown) => {
+        if (error instanceof ToolReviewChanged) return error
+        throw error
+      })
+    if (receipt instanceof ToolReviewChanged)
+      return {
+        result: await refuse(s, call.toolUseId, 'HOOK_DENIED', receipt.message, decisionId, settled()),
+      }
+    const [, startedSeqs] = receipt
     for (const key of sessionActivations) s.sessionAllows.add(key)
     for (const activation of prefixActivations) {
       s.sessionAllows.add(activation.key)
@@ -1211,6 +1229,7 @@ export async function approveAndExecute(
             runtime: s.d.runtime,
             preset: s.preset,
             children: s.d.children,
+            ...review.fileBindings,
             fsOps,
             ...(memory && workspace ? { memory } : {}),
             ...(workspace ? { workspace } : {}),
@@ -1257,11 +1276,12 @@ export async function approveAndExecute(
             ...(scoped ? { sideCall: scoped } : {}),
           },
         )
+      const args = structuredClone(call.args)
       const invoke = (ctx: ReturnType<typeof context>) => {
         const permit = { effectId: effect.effectId, startSeq }
-        const delivered = approved ? JSON.parse(approved) : call.args
+        const delivered = approved ? JSON.parse(approved) : structuredClone(args)
         const execute = async () => {
-          if (!actionGuard) return def.execute(call.args as never, ctx)
+          if (!actionGuard) return def.execute(args as never, ctx)
           return executeWithReceipt(
             s,
             history!,
@@ -1288,16 +1308,17 @@ export async function approveAndExecute(
       }
       const workspaceInvocation = s.d.workspaceInvocation
       if (workspaceInvocation) {
-        const handler = async (
-          view: import('@agnes/core-effects/workspace/runtime').WorkspaceInvocationView,
-        ) => {
+        const handler = async (view: WorkspaceInvocationView) => {
           const confined = await view.ready(ac.signal)
-          const ctx = context(view.fs(), {
+          const fs = view.fs()
+          const ctx = context(fs, {
             sandbox: view.hookSandbox(),
             confine: (argv) => confined.confine(argv),
             checkpoint: view.checkpointContext(),
           })
-          return invoke(ctx)
+          return fs.withReviewedResources && review.reviewingResources()
+            ? fs.withReviewedResources(review.boundResources, () => invoke(ctx))
+            : invoke(ctx)
         }
         return s.d.workspacePublication
           ? s.d.workspacePublication.workspace(() => ({ port: workspaceInvocation, handler }))
@@ -1475,10 +1496,11 @@ export async function approveAndExecute(
       failed = true
       settledDispatchPhase = 'may_have_sent'
     } else {
-      result = observation.result
+      result = channelResult(observation.result, toolChannel(call.name, meta))
     }
     if (history && s.d.log.contextIdentity) bindDelivery(result, () => history.checkReplayRead(history.deps))
-    const verdict = await s.d.runtime.verify('tool', await toolVerifyInput(s, call, true), ac.signal)
+    const terminalSignal = AbortSignal.any([parent, s.ac.signal])
+    const verdict = await s.d.runtime.verify('tool', await toolVerifyInput(s, call, true), terminalSignal)
     // A transform hook: an extension may override the result surfaced to the ledger and to the
     // model, the same `accept`-callback waterfall `context`/`before_request` already use. Verified
     // above against the tool's real, unoverridden result — the hook gets the final say over what is
@@ -1488,19 +1510,9 @@ export async function approveAndExecute(
       result.content.flatMap((b) => (b.type === 'text' ? [] : [deliveredMediaKey(b)])),
     )
     const originallySuccessful = !failed && !cancelled && !result.isError
-    const hooked = await dispatchLoopEvent(
-      s,
-      'after_tool_result',
-      {
-        toolUseId: call.toolUseId,
-        name: call.name,
-        args: call.args as JsonValue,
-        result,
-        enforcement: s.d.runtime.enforcement(),
-      },
-      ac.signal,
-    )
-    const finalResult = hooked?.result ?? result
+    const { result: finalResult, reminders } = original.present
+      ? { result, reminders: [] }
+      : await afterToolResult(s, call, result, terminalSignal)
     if (['read', 'document_read', 'computer_use'].includes(call.name))
       finalResult.content = finalResult.content.filter(
         (b) =>
@@ -1540,17 +1552,7 @@ export async function approveAndExecute(
           s.preset.tools.outputMaxBytes,
         )
     if (marker.present && !deferred) failed = true
-    const [loopEffect] = await s.d.log.scan({
-      type: 'x/core/loop-effect',
-      lane: s.lane,
-      fromSeq: call.argsSeq + 1,
-      toSeq: call.argsSeq + 1,
-      limit: 1,
-    })
-    const identifiedLoopCall =
-      loopEffect?.origin === 'system' &&
-      loopEffect.trust === 'trusted' &&
-      (loopEffect.data as { toolUseId?: string }).toolUseId === call.toolUseId
+    const identifiedLoopCall = await hasLoopEffect(s, call)
     const settlement = {
       call,
       effect,
@@ -1559,6 +1561,7 @@ export async function approveAndExecute(
       deferred,
       cancelled,
       stopped: () => parent.aborted || s.ac.signal.aborted || !!stopRequestedBy(s),
+      reminders: { rows: () => toolReminderRows(s, call, reminders), signal: terminalSignal },
     }
 
     const resultRows = settlementRows(s, settlement, {

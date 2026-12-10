@@ -3,14 +3,23 @@ import { withTimeout } from '@agnes/core-effects/effects/wrap'
 import { scanAll } from '@agnes/core-ledger/log/scan-pages'
 import type { LoopContext, LoopJobStatus } from '@agnes/extension-api'
 import { numberReceiptRefs } from '../execution/turn/context-receipt.js'
-import { deferredReceipt, deferredResultProvenance, pollOwnedJob } from '../execution/turn/deferred.js'
+import {
+  deferredReceipt,
+  deferredResultProvenance,
+  judgeDeferred,
+  pollOwnedJob,
+} from '../execution/turn/deferred.js'
 import type { SessionImpl } from '../step/session.js'
 import type { LoopInvocations } from './invocations.js'
 
 const RECEIPT = 'x/core/loop-job-result'
 
 /** Joins one tool-owned job, independent of the default deferred phase and scheduler. */
-export function loopJobs(s: SessionImpl, invocations: LoopInvocations): LoopContext['jobs'] {
+export function loopJobs(
+  s: SessionImpl,
+  invocations: LoopInvocations,
+  settle: (signal: AbortSignal) => Promise<void>,
+): LoopContext['jobs'] {
   const active = new Set<string>()
   async function binding(id: string) {
     const toolUseId = await invocations.toolUseId(id)
@@ -112,11 +121,13 @@ export function loopJobs(s: SessionImpl, invocations: LoopInvocations): LoopCont
             })
             continue
           }
-          return await s.locked(async () => {
+          const judged = await judgeDeferred(s, job, pending.provenance, signal)
+          const result = await s.locked(async () => {
             signal.throwIfAborted()
             const saved = await receipt(id, pending)
+            signal.throwIfAborted()
             if (saved?.result) return saved.result
-            const final = await deferredReceipt(s, pending, job, pending.provenance)
+            const final = await deferredReceipt(s, pending, job, pending.provenance, judged)
             final.rows.push(
               s.ev(
                 RECEIPT,
@@ -131,10 +142,12 @@ export function loopJobs(s: SessionImpl, invocations: LoopInvocations): LoopCont
             )
             numberReceiptRefs(s, final.rows)
             signal.throwIfAborted()
-            await s.d.log.append(final.rows, final.options)
+            await s.d.log.append(final.rows, { ...final.options, reminderSignal: signal })
             final.committed()
             return final.result
           })
+          await settle(signal)
+          return result
         }
       } finally {
         active.delete(id)

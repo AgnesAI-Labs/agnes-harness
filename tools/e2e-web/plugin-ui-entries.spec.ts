@@ -113,7 +113,7 @@ test('declarative plugin entries coexist with reviewed legacy UI and preserve na
 
   await settings(page)
   await section(page, 'application')
-  await page.getByRole('button', { name: 'Advanced interface choices', exact: true }).click()
+  await page.getByRole('button', { name: /^Advanced interface (bindings|choices)$/ }).click()
   const role = page.getByRole('region', { name: 'Deliverables', exact: true })
   await role
     .locator('p')
@@ -193,24 +193,32 @@ test('declarative plugin entries coexist with reviewed legacy UI and preserve na
   const reloadLegacy = page
     .getByTestId('presentation-reload-required')
     .getByRole('button', { name: 'Reload', exact: true })
-  const compareNativeLayout = async (expected: Awaited<ReturnType<typeof nativeLayout>>) => {
-    let measured = expected
+  const verifyLegacyPresentation = async (verify: () => Promise<void>) => {
     let reloaded = false
     await expect(async () => {
       // The existing native UI gate can require a clean document while a package generation changes.
       if (!reloaded && (await reloadLegacy.isVisible())) {
+        await expect(gallery).toHaveCount(0)
+        await expect(page.getByTestId('turn-deliverables')).toContainText('Legacy handoff evidence')
         await Promise.all([page.waitForEvent('domcontentloaded'), reloadLegacy.click()])
         reloaded = true
         info.annotations.push({
           type: 'legacy-presentation-reload',
           description: 'Used the existing workbench recovery without changing the saved approval.',
         })
-        await expect(gallery).toBeVisible()
-        await oldSelection()
       }
+      expect(await reloadLegacy.isVisible()).toBe(false)
+      expect(await gallery.isVisible()).toBe(true)
+      expect(await selectedLegacyTab.getAttribute('aria-selected', { timeout: 500 })).toBe('true')
+      await verify()
+    }).toPass({ timeout: 12_000 })
+  }
+  const compareNativeLayout = async (expected: Awaited<ReturnType<typeof nativeLayout>>) => {
+    let measured = expected
+    await verifyLegacyPresentation(async () => {
       measured = await nativeLayout(page)
       expect(measured).toEqual(expected)
-    }).toPass({ timeout: 12_000 })
+    })
     return measured
   }
   await rightToggle.click()
@@ -311,11 +319,30 @@ test('declarative plugin entries coexist with reviewed legacy UI and preserve na
   await expect(page.getByRole('img', { name: 'Route diagram' })).toHaveCount(0)
   await dispatchSettings.click()
   await expect(page.getByText('Set the name of the secondary dispatch queue.', { exact: true })).toBeVisible()
+  // Make the modal exit overlap a fast configuration read, even on a lightly loaded machine.
+  const settingsDialog = page.locator('#config')
+  await settingsDialog.evaluate((dialog) => dialog.style.setProperty('--motion-layer-exit', '800ms'))
   await page.getByRole('button', { name: 'Configure', exact: true }).click()
   await expect(configName).toHaveValue('Secondary dispatch')
+  expect(await settingsDialog.evaluate((dialog: HTMLDialogElement) => dialog.open)).toBe(false)
+  await settingsDialog.evaluate((dialog) => dialog.style.removeProperty('--motion-layer-exit'))
   await expect(configPanel.getByTestId('plugin-config-entry')).toHaveCount(0)
+  await expect(configPanel.getByTestId('plugin-config-exact-row')).toHaveText('ext:e2e/dispatch-secondary')
+  const save = configPanel.getByTestId('plugin-config-save')
+  await expect(save).toBeEnabled()
+  const nextRequest = (action: 'validate' | 'save') =>
+    page.waitForRequest((request) => {
+      if (new URL(request.url()).pathname !== `/admin/plugins/api/config/${action}`) return false
+      const body = request.postDataJSON()
+      return body.id === dispatch.id && body.rowId === 'ext:e2e/dispatch-secondary'
+    })
+  const validated = nextRequest('validate')
   await configName.fill('Prepared dispatch')
-  await configPanel.getByTestId('plugin-config-save').click()
+  await expect(configName).toHaveValue('Prepared dispatch')
+  expect((await validated).postDataJSON().value).toEqual({ name: 'Prepared dispatch' })
+  const saved = nextRequest('save')
+  await save.click()
+  expect((await saved).postDataJSON().value).toEqual({ name: 'Prepared dispatch' })
   await expect
     .poll(async () => {
       const { entries } = await client.packages.config.get({ profile, id: dispatch.id })
@@ -367,6 +394,8 @@ test('declarative plugin entries coexist with reviewed legacy UI and preserve na
   if (!(await right.isVisible())) await rightToggle.click()
   await oldSelection()
   await fitCompactDock(page)
+  // Observe the settled legacy presentation before starting the next package mutation.
+  await compareNativeLayout(beforeCompact)
   await openChoice(page, rightMore, 'Dispatch reference')
   await expect(right.getByText('Look up the receiving team first.', { exact: true })).toBeVisible()
   await complete(client, await client.packages.disable({ ...(await command(client)), id: dispatch.id }))
@@ -378,8 +407,9 @@ test('declarative plugin entries coexist with reviewed legacy UI and preserve na
   const { packages } = await client.packages.list({ profile })
   expect(packages).not.toContainEqual(expect.objectContaining({ id: dispatch.id }))
 
-  await expect(gallery).toBeVisible()
-  expect((await galleryRow())?.documentAdmission).toEqual(approved.documentAdmission)
+  await verifyLegacyPresentation(async () => {
+    expect((await galleryRow())?.documentAdmission).toEqual(approved.documentAdmission)
+  })
   expect(await legacyGrants()).toEqual(beforeGrants)
   expect((await config()).entries).toEqual(savedLegacy.entries)
   expect((await client.session.runtime(session.id)).generation.id).toBe(pinnedGeneration)

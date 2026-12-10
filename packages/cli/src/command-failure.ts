@@ -97,7 +97,7 @@ export function safeExpectedSessionRpcFailureLine(error: unknown): string | unde
 export function reportCommandFailure(
   e: unknown,
   command: string | undefined,
-  io: { env: NodeJS.ProcessEnv; stderr: NodeJS.WritableStream },
+  io: { env: NodeJS.ProcessEnv; stderr: Pick<NodeJS.WritableStream, 'write'> },
   json = false,
 ): number {
   const packageFailure = safePackageFailureLine(e)

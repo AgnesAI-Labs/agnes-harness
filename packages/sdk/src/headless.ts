@@ -1,5 +1,6 @@
 import type { ContentBlock, LoopSelection, TurnEndReason } from '@agnes/protocol'
 import type { Client } from './client.js'
+import { promptWithPolicy } from './prompt-policy.js'
 import type { LedgerEvent, Session, TurnResult } from './session.js'
 
 export type HeadlessTokens = {
@@ -57,6 +58,7 @@ export type HeadlessOptions = {
   loop?: LoopSelection
   systemPromptAppend?: string
   model?: Parameters<Session['setModel']>[0]
+  unattendedApproval?: 'notify' | 'refuse'
   runId?: string
   signal?: AbortSignal
   /** Awaited in stream order; rejection cancels the turn and rejects the run. */
@@ -188,10 +190,16 @@ export async function runHeadless(
     try {
       options.signal?.throwIfAborted()
       // Nobody attends a headless run: the turn offers no tool that waits on a person.
-      result = await session.prompt(options.input, {
+      const prompt = {
         unattended: true,
         ...(options.signal ? { signal: options.signal } : {}),
-      })
+      }
+      result = options.unattendedApproval
+        ? await promptWithPolicy(session, options.input, {
+            ...prompt,
+            unattendedApproval: options.unattendedApproval,
+          })
+        : await session.prompt(options.input, prompt)
     } catch (error) {
       promptError = error
     }

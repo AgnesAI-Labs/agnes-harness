@@ -260,6 +260,7 @@ export async function runCompaction(s: SessionImpl, signal = s.ac.signal): Promi
           })
     signal.throwIfAborted()
     const choice = await selectOutput(s, output, surface, {
+      signal,
       phase,
       calls,
       argsTokens,
@@ -452,7 +453,7 @@ async function executePlan(
   if (outputCap && outputCap > 0) plan = { ...plan, maxTokens: Math.min(plan.maxTokens, outputCap) }
   const segments: SummarySegment[] = []
   let prefix = currentPrefix
-  const attempt: Attempt = { phase, plan, replace, calls, argsTokens, tokensBefore, planning }
+  const attempt: Attempt = { signal, phase, plan, replace, calls, argsTokens, tokensBefore, planning }
 
   if (planning) {
     try {
@@ -562,7 +563,7 @@ async function executePlan(
       if (!fitsWindow(selected))
         return elide(
           s,
-          { phase, plan, replace, calls, argsTokens, tokensBefore, planning },
+          { signal, phase, plan, replace, calls, argsTokens, tokensBefore, planning },
           'preflight-overflow',
           'summary request would not fit the compaction window',
         )

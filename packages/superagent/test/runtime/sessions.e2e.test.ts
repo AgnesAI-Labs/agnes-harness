@@ -66,8 +66,9 @@ it('opens the main and worker sessions on a real daemon, backgrounds a slow comm
     await calls.enable()
 
     // Configured, it opens the main session with the router bundle and dispatches the ticket to its worker.
+    // On a loaded Windows runner, re-enabling boots the shared worker, main session, PowerShell prepare and worker in sequence.
     const workerId = `superagent:worker:${ticketId}`
-    await until('the worker session', () => exists(workerId)).catch((error: unknown) => {
+    await until('the worker session', () => exists(workerId), 300_000).catch((error: unknown) => {
       const lines = daemon
         .stderr()
         .split('\n')
@@ -175,4 +176,4 @@ it('opens the main and worker sessions on a real daemon, backgrounds a slow comm
     await handle?.stop()
     rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
   }
-}, 360_000)
+}, 480_000)

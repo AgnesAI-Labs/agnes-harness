@@ -8,7 +8,7 @@ import type { HostAgnesClient, LocaleService } from '@agnes/web-client'
 import { Button, Dialog, decisionPresentation, getOverlayContainer, Icon, Tooltip } from '@agnes/web-ui'
 import { Approval, type ApprovalHandle, type ApprovalView } from '@agnes/web-units/shell'
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { onBroadcast } from '../app/global-events.js'
+import { broadcast, onBroadcast } from '../app/global-events.js'
 import { homeAdmin } from '../pages/admin-api.js'
 import {
   profileExpiry,
@@ -183,9 +183,12 @@ export function ProfileApprovals({
       void read()
     }
     const stopNotice = client.on?.('notice', (payload) => {
-      const notice = payload as { kind?: unknown }
+      const notice = payload as { kind?: unknown; detail?: unknown }
       // The daemon routes this signal to the authorized profile/principal, never as list data.
-      if (notice?.kind === 'decisions_changed' || notice?.kind === 'automation_attention') wake()
+      if (notice?.kind === 'decisions_changed') {
+        broadcast('agnes:decisions-changed', notice.detail)
+        wake()
+      } else if (notice?.kind === 'automation_attention') wake()
     })
     const stopAutomation = onBroadcast('agnes:automation-invalidated', wake)
     let connectionState = client.connectionState
@@ -233,6 +236,7 @@ export function ProfileApprovals({
       })
       if (!current()) return
       setDecisions((values) => values.filter((value) => value.handle.id !== snapshot.handle.id))
+      broadcast('agnes:decisions-changed', { decisionId: snapshot.handle.id })
       await reread(true)
       if (current() && attention.getSnapshot().mode === 'decision') attention.close()
     } catch {

@@ -18,9 +18,10 @@ it('refreshes the composer RPC catalog after account changes following a bundle 
   const fixtureRoot = await mkdtemp(join(tmpdir(), 'agnes-config-catalog-'))
   const home = join(fixtureRoot, 'home')
   createPrivateDirectorySync(home)
+  let offered = ['deepseek-flash', 'deepseek-v4-pro']
   const server = createServer((_request, response) => {
     response.setHeader('content-type', 'application/json')
-    response.end(JSON.stringify({ data: [{ id: 'deepseek-flash' }, { id: 'deepseek-v4-pro' }] }))
+    response.end(JSON.stringify({ data: offered.map((id) => ({ id })) }))
   })
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
   const address = server.address()
@@ -38,6 +39,7 @@ it('refreshes the composer RPC catalog after account changes following a bundle 
   })
   const initial = host.profile
   const service = createConfigurationService({ home, profile: 'local-dev' })
+  let rejectSaveActivation = true
   const application = await configurationApplication({
     profile: initial,
     service,
@@ -57,6 +59,10 @@ it('refreshes the composer RPC catalog after account changes following a bundle 
       }
     },
     activate: async (profile) => {
+      if (rejectSaveActivation) {
+        rejectSaveActivation = false
+        throw Error('injected activation failure')
+      }
       await host.applyModelProfile(profile)
     },
   })
@@ -84,7 +90,7 @@ it('refreshes the composer RPC catalog after account changes following a bundle 
     ).toMatchObject({ route, id })
     const session = await host.createSession({
       cwd: join(home, 'data'),
-      key: `new-default-${saved.revision}`,
+      key: `new-default-${saved.revision}-${saved.executionRevision}`,
     })
     try {
       expect(session.preset.model.route.primary).toBe(route)
@@ -104,8 +110,19 @@ it('refreshes the composer RPC catalog after account changes following a bundle 
       expectedRevision: 0,
       makeDefault: true,
     })
-    await assertSelection(work, 'account-work', 'deepseek-flash')
+    expect(work.effect).toBe('restart-required')
+    expect(await config.config.test({ providerId: 'deepseek', accountId: 'work' })).toMatchObject({
+      catalogueEffect: 'new-sessions',
+    })
+    await assertSelection(await config.config.get(), 'account-work', 'deepseek-flash')
     expect((await catalog()).map((model) => model.id)).toEqual(['deepseek-flash', 'deepseek-v4-pro'])
+    offered = ['deepseek-flash', 'replacement']
+    await config.config.test({ providerId: 'deepseek', accountId: 'work' })
+    expect((await catalog()).map((model) => model.id)).toEqual(offered)
+    const updated = await config.config.get()
+    expect(updated.executionRevision).toBeGreaterThan(work.executionRevision!)
+    await assertSelection(updated, 'account-work', 'deepseek-flash')
+    offered = ['deepseek-flash', 'deepseek-v4-pro']
     const personal = await config.config.save({
       accountId: 'personal',
       providerId: 'deepseek',

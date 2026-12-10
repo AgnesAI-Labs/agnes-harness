@@ -49,9 +49,6 @@ const hostCss = () =>
     readWebStyleSource(join(root, 'packages/web/public/style.css')),
     inCssLayer(readFileSync(webUi.resolve('antd/dist/antd.css'), 'utf8'), 'vendor'),
     readWebUiStyleSource(join(root, 'packages/web-ui/src/tokens.css')),
-    // The shell around a home page: the main area is a column and the page host scrolls.
-    'html, body { height: 100%; margin: 0; } body { display: block; }',
-    'main[data-home-page] { display: flex; flex-direction: column; height: 100vh; }',
   ].join('\n')
 
 /** The packaged files the fake services read (prompts, skills, locale), keyed by their path in a virtual package. */
@@ -183,7 +180,7 @@ export async function openPanel(
     '/': {
       type: 'text/html',
       body: `<!doctype html>
-<html lang="${scenario.language}"${theme === 'dark' ? ' class="dark"' : ''}>
+<html lang="${scenario.language}" data-agnes-shell="workbench"${theme === 'dark' ? ' class="dark"' : ''}>
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -192,8 +189,13 @@ export async function openPanel(
 <link rel="stylesheet" href="/host.css" />
 ${sheets.map(({ path }) => `<link rel="stylesheet" href="${path}?agnes_css_layer=app" />`).join('\n')}
 </head>
-<body>
-<main data-home-page="superagent"><div id="home-page-host" class="home-page-host"></div></main>
+<body data-agnes-region="app">
+<div id="app-root">
+  <aside class="sidebar" data-agnes-region="sidebar"></aside>
+  <main id="main-content" tabindex="-1" data-home-page="superagent">
+    <section id="home-page-host" class="home-page-host" data-agnes-region="home-page"></section>
+  </main>
+</div>
 <script src="/scenario.js"></script>
 <script src="/panel.js"></script>
 </body>

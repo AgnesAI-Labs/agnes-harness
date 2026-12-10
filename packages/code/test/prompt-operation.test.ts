@@ -1,7 +1,7 @@
 import { type Enforcement, type OpContext, readPreset } from '@agnes/core'
 import { actor, fakeProvider, openSession, textTurn } from '@agnes/core/testkit'
 import { describe, expect, it } from 'vitest'
-import { createPromptOperation, operations, PROMPT_SECTIONS } from '../src/index.js'
+import { createPromptOperation, loadPreset, operations, PROMPT_SECTIONS } from '../src/index.js'
 
 const platform = {
   shell: () => 'posix',
@@ -171,15 +171,15 @@ describe('the prompt operation', () => {
     expect(second?.runtimeContext).toMatchObject({ environment: { date: '2026-12-25' } })
   })
 
-  it("lists a session's extra directories sorted, and leaves the facts untouched without them", () => {
-    const env = (extraDirectories?: string[]): Record<string, unknown> => {
-      const ctx = ctxFor({ ...(extraDirectories ? { extraDirectories } : {}) })
-      const c = createPromptOperation(deps).contribute?.(ctx)
-      return (c?.runtimeContext?.environment ?? {}) as Record<string, unknown>
+  it('keeps search guidance stable and lists authorized directories only in runtime context', () => {
+    const op = createPromptOperation(deps)
+    const configured = op.contribute?.(ctxFor({ extraDirectories: ['/z/lib', '/a/data'] }))
+    expect(configured?.runtimeContext?.environment).toMatchObject({ extraDirectories: ['/a/data', '/z/lib'] })
+    for (const ctx of [ctxFor({}), ctxFor({ extraDirectories: [] })]) {
+      const c = op.contribute?.(ctx)
+      expect(c?.promptSections).toEqual(configured?.promptSections)
+      expect(c?.runtimeContext?.environment).not.toHaveProperty('extraDirectories')
     }
-    expect(env(['/z/lib', '/a/data']).extraDirectories).toEqual(['/a/data', '/z/lib'])
-    expect('extraDirectories' in env([])).toBe(false)
-    expect('extraDirectories' in env()).toBe(false)
   })
 
   it('renders tool guidance as prompt text, keeping runtime context limited to facts', () => {
@@ -215,9 +215,19 @@ describe('the prompt operation', () => {
     ])
   })
 
-  it('drops the direct-editing rules under the code preset', () => {
+  it('drops the direct-editing rules under code disclosure', () => {
     const ids = contribute(ctxFor({ disclosure: 'code', disclosed: ['run_code'] })).map((s) => s.id)
     expect(ids).toEqual(['persona', 'environment', 'tools-available', 'code-doctrine', 'tools:sdk'])
+  })
+
+  it.each(['minimal', 'ptc'] as const)('shares delivery and workspace lookup rules with %s', (name) => {
+    const preset = readPreset(loadPreset(name), name)
+    const disclosed = name === 'ptc' ? ['run_code'] : ['read', 'grep', 'find', 'ls']
+    const sections = contribute({ ...ctxFor({ disclosed }), preset })
+    expect(sections.map((s) => s.id)).not.toContain('coding-doctrine')
+    const text = sections.map((s) => s.text).join('\n')
+    expect(text).toContain('complete requested content in the final reply')
+    expect(text).toContain('search once by filename under cwd')
   })
 
   it('keeps the assembled system string byte-identical across a model switch, a preset-name switch, and a cwd change, holding disclosure fixed', () => {

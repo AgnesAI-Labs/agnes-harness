@@ -1,3 +1,4 @@
+import { newOpState } from '@agnes/core-common/step/op-state'
 import { MemoryStorage } from '@agnes/core-ledger/log/memory-storage'
 import type { AttachmentReceipt, AttachmentScope, AttachmentStore } from '@agnes/extension-api'
 import {
@@ -8,9 +9,12 @@ import {
   storedAttachment,
 } from '@agnes/protocol'
 import { describe, expect, it, vi } from 'vitest'
+import { answeredDecision, pendingDecision } from '../../core-ledger/testkit/decision.js'
+import { primaryPrefix, summaryRequest } from '../src/execution/turn/compaction-summary.js'
 import { visibleAttachmentRefs } from '../src/request/attachment-admission.js'
 import { attachmentIndex } from '../src/request/attachment-index.js'
 import { attachmentSurface } from '../src/request/attachment-surface.js'
+import { renderImage } from '../src/request/image-rendition.js'
 import { readSessionAttachment } from '../src/request/session-files.js'
 import { readSessionImages } from '../src/request/session-images.js'
 import { fakeProvider, textTurn } from './helpers/fake-provider.js'
@@ -246,11 +250,11 @@ describe('artifact-backed input admission', () => {
     const f = fixture(),
       { session } = await openSession(f)
     const data =
-      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
+      'iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAAAAAA6mKC9AAAADUlEQVR4nGNgGAXIAAABEAABoJMRpQAAAABJRU5ErkJggg=='
     await session.enqueue('next-turn', { actor, content: [{ type: 'image', data, mimeType: 'image/png' }] })
     expect(queued(session)[0]).toMatchObject({
       type: 'resource_link',
-      attachment: { image: { width: 1, height: 1 } },
+      attachment: { image: { width: 16, height: 16 } },
     })
     await session.acceptInput()
     const surface = session.surface()
@@ -263,7 +267,7 @@ describe('artifact-backed input admission', () => {
     forgedContent[0] = attachmentLink(
       { sha256: 'f'.repeat(64), size: 68, mime: 'image/png' },
       'foreign.png',
-      { image: { width: 1, height: 1 } },
+      { image: { width: 16, height: 16 } },
     )
     await expect(attachmentSurface(session, forged)).rejects.toMatchObject({
       code: 'ATTACHMENT_NOT_AUTHORIZED',
@@ -359,7 +363,8 @@ it('keeps an omitted image prefix across model changes and verified reopen, pres
   f.provider = fakeProvider(Array.from({ length: 5 }, () => textTurn('saved')))
   f.provider.models = () => baseModels().map((m) => ({ ...m, inputLimits: { images: { maxPerRequest: 4 } } }))
   const { session, log } = await openSession({ ...f, storage, key: 'image-prefix' })
-  const data = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
+  const data =
+    'iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAAAAAA6mKC9AAAADUlEQVR4nGNgGAXIAAABEAABoJMRpQAAAABJRU5ErkJggg=='
   for (let turn = 0; turn < 5; turn++) {
     await session.enqueue('next-turn', { actor, content: [{ type: 'image', data, mimeType: 'image/png' }] })
     await session.acceptInput()
@@ -381,62 +386,46 @@ it('keeps an omitted image prefix across model changes and verified reopen, pres
   const [original] = [...f.objects.values()]
   expect(Buffer.from(original!).toString('base64')).toBe(data)
   f.objects.clear()
-  await expect(attachmentSurface(reopened.session, reopened.session.surface())).rejects.toBeDefined()
+  const lookup = vi.spyOn(reopened.session.d.runtime, 'artifactGet')
+  expect(
+    JSON.stringify((await attachmentSurface(reopened.session, reopened.session.surface())).surface),
+  ).toContain('original missing')
+  expect(lookup).toHaveBeenCalledTimes(1) // All surviving historical references share this digest.
   await reopened.log.close()
 })
 
 it('degrades a missing historical original while retaining the current image and refusing corrupt history', async () => {
   const f = fixture()
   const { session } = await openSession(f)
-  const jpeg = Uint8Array.of(
-    255,
-    216,
-    255,
-    192,
-    0,
-    11,
-    8,
-    0,
-    1,
-    0,
-    1,
-    1,
-    1,
-    17,
-    0,
-    255,
-    218,
-    0,
-    8,
-    1,
-    1,
-    0,
-    0,
-    63,
-    0,
-    1,
-    2,
-    3,
-    255,
-    217,
+  const historical = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAgAAAAIAQAAAADsdIMmAAAACHRFWHRtYXJrZXIAME95DiIAAAALSURBVHicY2BABQAAEAABOb2PZQAAAABJRU5ErkJggg==',
+    'base64',
   )
   await session.enqueue('next-turn', {
     actor,
     content: [
-      { type: 'image', data: Buffer.from(jpeg).toString('base64'), mimeType: 'image/jpeg' },
+      { type: 'image', data: historical.toString('base64'), mimeType: 'image/png' },
       {
         type: 'image',
-        data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+        data: 'iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAAAAAA6mKC9AAAADUlEQVR4nGNgGAXIAAABEAABoJMRpQAAAABJRU5ErkJggg==',
         mimeType: 'image/png',
       },
     ],
   })
   await session.acceptInput()
   await session.run({ until: 'turn-end', signal: new AbortController().signal })
-  const oldSha = new IncrementalSha256().update(jpeg).digest()
-  const data = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
+  const oldSha = new IncrementalSha256().update(historical).digest()
+  const data =
+    'iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAAAAAA6mKC9AAAADUlEQVR4nGNgGAXIAAABEAABoJMRpQAAAABJRU5ErkJggg=='
   await session.enqueue('next-turn', { actor, content: [{ type: 'image', data, mimeType: 'image/png' }] })
   await session.acceptInput()
+  const previous = f.provider.models
+  f.provider.models = () =>
+    previous().map((m) => ({ ...m, baseUrl: 'https://ark.cn-beijing.volces.com/api/v3' }))
+  expect(JSON.stringify((await attachmentSurface(session, session.surface())).surface)).toContain(
+    'below this model',
+  )
+  f.provider.models = previous
   f.objects.delete(oldSha)
   const projected = await attachmentSurface(session, session.surface())
   const oldSeq = session.surface().find((node) => node.kind === 'user')!.seq
@@ -458,4 +447,509 @@ it('degrades a missing historical original while retaining the current image and
   await expect(attachmentSurface(session, session.surface())).rejects.toMatchObject({
     code: 'ATTACHMENT_HASH_MISMATCH',
   })
+})
+
+const validImage = {
+  type: 'image' as const,
+  mimeType: 'image/png',
+  data: 'iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAAAAAA6mKC9AAAADUlEQVR4nGNgGAXIAAABEAABoJMRpQAAAABJRU5ErkJggg==',
+}
+
+it.each(['split', 'steer', 'resume', 'compacted', 'compacted-present'] as const)(
+  'refuses a lost image before inference in a %s turn',
+  async (mode) => {
+    const f = fixture()
+    const { session, log } = await openSession(f)
+    await session.enqueue('next-turn', {
+      actor,
+      deliveredBy: { kind: 'bundled-app', appId: 'test' },
+      content: [
+        { type: 'text', text: 'inspect' },
+        {
+          type: 'text',
+          text: 'reference',
+          reference: { source: 'session', id: 's', label: 's', hash: 'a'.repeat(64), truncated: false },
+        },
+        ...(mode === 'steer' ? [] : [validImage]),
+      ],
+    })
+    await session.acceptInput()
+    if (mode === 'steer') {
+      await session.enqueue('next-step', { actor, kind: 'steer', content: [validImage] })
+      await session.controls.claim()
+    }
+    if (mode === 'resume') {
+      const original = session.op()!
+      await session.endTurn('completed')
+      const asked = pendingDecision('r1', { owner: 'core/gate', lane: session.lane })
+      await log.append(
+        [asked, answeredDecision(asked, log.lastSeq + 2)].map((data) =>
+          session.ev('decision/state', data, { register: 'decision/state' }),
+        ),
+      )
+      const seq = log.lastSeq + 1
+      await session.transition(
+        [
+          session.ev('turn/start', {
+            turn: 2,
+            trigger: 'approval-resume',
+            continues: { turn: 1, step: 0, toolUseId: '', requestId: 'r1' },
+          }),
+        ],
+        newOpState({ ...original.meta, turn: 2, triggerSeq: seq }, seq),
+      )
+      await session.rehydrateTurn(session.op()!)
+    }
+    if (mode.startsWith('compacted')) {
+      const rows = session.surface()
+      const last = rows.at(-1)!
+      if (mode === 'compacted-present') {
+        await log.append([
+          session.ev('assistant/message', {
+            content: [{ type: 'text', text: 'retained suffix' }],
+            stopReason: 'end_turn',
+          }),
+        ])
+      }
+      await log.append([
+        session.ev(
+          'assistant/message',
+          { content: [{ type: 'text', text: 'summary' }], stopReason: 'end_turn' },
+          {
+            surfaceOp: { op: 'replace', start: rows[0]!.seq, end: last.seq },
+            sourceEventSeqs: rows.map((r) => r.seq),
+          },
+        ),
+      ])
+      expect(JSON.stringify(session.surface())).not.toContain('attachment":')
+      const prepared = await attachmentSurface(session, session.surface())
+      expect(JSON.stringify(prepared.surface)).toContain(validImage.data)
+      if (mode === 'compacted-present') {
+        await session.run({ until: 'turn-end', signal: session.ac.signal })
+        expect(
+          f.provider.requests.some((r) =>
+            r.messages.some((m) => m.content.some((b) => b.type === 'image' && b.data === validImage.data)),
+          ),
+        ).toBe(true)
+        const sent = JSON.stringify(f.provider.requests.at(-1)?.messages)
+        expect(sent).toContain('retained suffix')
+        expect(sent.indexOf('summary')).toBeLessThan(sent.indexOf('retained suffix'))
+        await log.close()
+        return
+      }
+    }
+    f.objects.clear()
+    await expect(attachmentSurface(session, session.surface())).rejects.toMatchObject({
+      code: 'ATTACHMENT_MISSING',
+    })
+    const outcome = await session
+      .run({ until: 'turn-end', signal: new AbortController().signal })
+      .catch((error) => error)
+    expect(outcome).not.toMatchObject({ reason: 'completed' })
+    expect(f.provider.calls).toBe(0)
+    await log.close()
+  },
+)
+
+it.each([
+  'ATTACHMENT_NOT_AUTHORIZED',
+  'ATTACHMENT_HASH_MISMATCH',
+  'ATTACHMENT_UNAVAILABLE',
+  'ATTACHMENT_DATA',
+] as const)('keeps %s fatal before the provider is called', async (code) => {
+  const f = fixture()
+  const { session } = await openSession(f)
+  await session.enqueue('next-turn', { actor, content: [validImage] })
+  await session.acceptInput()
+  if (code === 'ATTACHMENT_HASH_MISMATCH') {
+    for (const key of f.objects.keys()) f.objects.set(key, Uint8Array.of(0))
+  } else if (code === 'ATTACHMENT_DATA') {
+    f.attachments.imageVersion = async (scope, _original, _policy, signal) => ({
+      ...(await f.attachments.store(scope, Uint8Array.of(42), 'image/png', signal)),
+      width: 16,
+      height: 16,
+    })
+  } else {
+    vi.spyOn(session.d.runtime, 'artifactGet').mockRejectedValue(
+      code === 'ATTACHMENT_UNAVAILABLE' ? new Error('disk busy') : new AttachmentError(code),
+    )
+  }
+  await expect(attachmentSurface(session, session.surface())).rejects.toMatchObject({ code })
+  await session.run({ until: 'turn-end', signal: new AbortController().signal }).catch(() => undefined)
+  expect(f.provider.calls).toBe(0)
+})
+it('scales verified inline originals before checking model delivery dimensions', async () => {
+  const f = fixture()
+  // A 1500 × 1500 one-bit PNG exceeds the delivery pixel budget before scaling.
+  const original = {
+    ...validImage,
+    data:
+      'iVBORw0KGgoAAAANSUhEUgAABdwAAAXcAQAAAAAQTnHJAAABKUlEQVR42u3BAQ0AAADCoPdPbQ8HFAAAAAAAAAAAAAAAAAA' +
+      'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA' +
+      'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA' +
+      'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA' +
+      'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB8GlOoAAEt3GInAAAAAElFTkSuQmCC',
+  }
+  const records = f.provider.models()
+  f.provider.models = () =>
+    records.map((m) => ({
+      ...m,
+      inputLimits: { images: { maxPerMessage: 1, resize: { maxWidth: 8, maxHeight: 8 } } },
+    }))
+  f.attachments.imageVersion = async (scope, _original, _policy, signal) => ({
+    ...(await f.attachments.store(
+      scope,
+      Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAAgAAAAIAQAAAADsdIMmAAAACHRFWHRtYXJrZXIAME95DiIAAAALSURBVHicY2BABQAAEAABOb2PZQAAAABJRU5ErkJggg==',
+        'base64',
+      ),
+      'image/png',
+      signal,
+    )),
+    width: 8,
+    height: 8,
+  })
+  const { session } = await openSession(f)
+  await expect(session.enqueue('next-turn', { actor, content: [validImage, validImage] })).rejects.toThrow(
+    /at most 1/,
+  )
+  await session.enqueue('next-turn', { actor, content: [original] })
+  await session.acceptInput()
+  expect((await session.run({ until: 'turn-end', signal: new AbortController().signal })).reason).toBe(
+    'completed',
+  )
+  expect(JSON.stringify(f.provider.requests)).toContain(
+    'iVBORw0KGgoAAAANSUhEUgAAAAgAAAAIAQAAAADsdIMmAAAACHRFWHRtYXJrZXIAME95DiIAAAALSURBVHicY2BABQAAEAABOb2PZQAAAABJRU5ErkJggg==',
+  )
+  installReloadRuntime(session, f)
+  const user = session.surface().find((n) => n.kind === 'user')!
+  const path = `session-image://${user.seq}/1`
+  const reloaded = await readSessionImages(session, { path }, session.ac.signal)
+  expect(reloaded.content).toContainEqual(
+    expect.objectContaining({ type: 'image', ref: expect.objectContaining({ mime: 'image/png' }) }),
+  )
+  const emitted = reloaded.content.find((b) => b.type === 'image')
+  if (emitted?.type !== 'image') throw Error('missing rendition')
+  await session.append([session.ev('user/message', user.event.data)])
+  const duplicate = session.surface().at(-1)!
+  session.d.requestMedia = {
+    ...session.d.requestMedia!,
+    mediaLimits: {
+      ...session.d.requestMedia!.mediaLimits,
+      maxSelectedPixels: 64,
+      maxSelectedBytes: emitted.ref.size,
+    },
+  }
+  f.provider.models = () => records
+  const rendition = vi.spyOn(f.attachments, 'imageVersion')
+  const both = await readSessionImages(
+    session,
+    { path: `${path},${duplicate.seq}/1`, max_edge: 8 },
+    session.ac.signal,
+  )
+  expect(rendition.mock.calls.at(-1)?.[2]).toMatchObject({ maxWidth: 8, maxHeight: 8 })
+  expect((await readSessionImages(session, { path, max_edge: 7 }, session.ac.signal)).isError).toBe(true)
+  expect(both.isError).not.toBe(true)
+  expect(both.content.filter((b) => b.type === 'image')).toHaveLength(1)
+  const read = vi.spyOn(session.d.runtime, 'artifactGet')
+  expect(
+    (await readSessionImages(session, { path: `${path},${user.seq}/2` }, session.ac.signal)).isError,
+  ).toBe(true)
+  expect(read).not.toHaveBeenCalled()
+  expect(JSON.stringify(f.provider.requests)).not.toContain(original.data)
+})
+
+it('honours a replacement history and its target even while the ledger owns a required image', async () => {
+  const f = fixture()
+  const { session, log } = await openSession(f)
+  await session.enqueue('next-turn', { actor, content: [validImage] })
+  await session.acceptInput()
+  const read = vi.spyOn(session.d.runtime, 'artifactGet')
+  const model = f.provider.models()[0]!
+  expect((await attachmentSurface(session, [], { model, history: 'explicit' })).surface).toEqual([])
+  expect(read).not.toHaveBeenCalled()
+  await expect(
+    attachmentSurface(session, session.surface(), {
+      model: { ...model, input: ['text'] },
+      history: 'ledger',
+    }),
+  ).rejects.toMatchObject({ code: 'ATTACHMENT_COUNT' })
+  expect(read).not.toHaveBeenCalled()
+  await log.close()
+})
+it('rejects swapped receipts and over-cap visual counts before publishing the inbox', async () => {
+  const f = fixture()
+  const { session, log } = await openSession(f)
+  const storing = f.attachments.store.bind(f.attachments)
+  const spy = vi.spyOn(f.attachments, 'store').mockImplementation((scope, bytes, mime, signal) => {
+    const other = bytes.slice()
+    other[other.length - 1] = other[other.length - 1]! ^ 1
+    return storing(scope, other, mime, signal)
+  })
+  await expect(session.enqueue('next-turn', { actor, content: Array(9).fill(validImage) })).rejects.toThrow()
+  expect(spy).not.toHaveBeenCalled()
+  await expect(session.enqueue('next-turn', { actor, content: [validImage] })).rejects.toThrow()
+  expect(f.pending.size).toBe(0)
+  expect(f.provider.calls).toBe(0)
+  await log.close()
+})
+
+it('cancels a pending rendition upload and discards its late receipt', async () => {
+  const f = fixture(),
+    { session } = await openSession(f)
+  let start!: () => void, release!: () => void
+  const started = new Promise<void>((r) => {
+      start = r
+    }),
+    gate = new Promise<void>((r) => {
+      release = r
+    })
+  const put = f.attachments.store.bind(f.attachments)
+  f.attachments.store = async (scope, bytes, mime) => {
+    start()
+    await gate
+    return put(scope, bytes, mime, new AbortController().signal)
+  }
+  f.attachments.imageVersion = async () => {
+    throw Error('cancelled rendition must not run')
+  }
+  const aborted = new AbortController(),
+    discard = vi.spyOn(f.attachments, 'discard')
+  const work = renderImage(
+    session,
+    { bytes: Buffer.from(validImage.data, 'base64'), mimeType: 'image/png' },
+    { maxBytes: 4096, maxWidth: 16, maxHeight: 16, jpegQuality: 85 },
+    aborted.signal,
+  )
+  await started
+  aborted.abort()
+  await expect(work).rejects.toThrow()
+  release()
+  await vi.waitFor(() => expect(discard).toHaveBeenCalledTimes(1))
+  expect(f.pending.size).toBe(0)
+})
+
+it('converts only the selected legacy photo into a pixel-only summary on the final wire', async () => {
+  const f = fixture(),
+    { session, log } = await openSession(f)
+  await session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'summarize' }] })
+  await session.acceptInput()
+  const marked = {
+    ...validImage,
+    data: 'iVBORw0KGgoAAAANSUhEUgAAAAgAAAAIAQAAAADsdIMmAAAACHRFWHRtYXJrZXIAME95DiIAAAALSURBVHicY2BABQAAEAABOb2PZQAAAABJRU5ErkJggg==',
+  }
+  await log.append([session.ev('user/message', { content: [marked] })])
+  const node = session.surface().at(-1)!
+  const { wire } = await summaryRequest(
+    session,
+    {
+      keepFromSeq: node.seq + 1,
+      summarizeRange: [node.seq, node.seq],
+      prompts: { system: 'summarize', history: 'history' },
+      details: { readFiles: [], modifiedFiles: [] },
+      maxTokens: 64,
+    },
+    { nodes: [node], instruction: 'summary', wide: false, quote: { node, text: 'photo' } },
+    [],
+    { route: 'default', model: 'default' },
+    await primaryPrefix(session),
+  )
+  const photos = wire.messages.flatMap((m) => m.content.flatMap((b) => (b.type === 'image' ? [b] : [])))
+  expect(photos).toHaveLength(1)
+  expect(Buffer.from(photos[0]!.data, 'base64').includes(Buffer.from('marker'))).toBe(false)
+  expect(JSON.stringify(wire)).not.toContain(marked.data)
+})
+
+it('stops an over-quota cold attachment scan on its first page', async () => {
+  const f = fixture(),
+    { session, log } = await openSession(f)
+  await log.append(Array.from({ length: 210 }, () => session.ev('user/message', { content: [validImage] })))
+  const scan = vi.spyOn(log, 'scan')
+  await expect(attachmentIndex(session, 2)).rejects.toThrow('ATTACHMENT_QUOTA')
+  expect(scan.mock.calls).toHaveLength(1)
+})
+
+it('persists the final wire-byte history cut across reopen and a larger model limit', async () => {
+  const f = fixture(),
+    storage = new MemoryStorage(),
+    base = f.provider.models()[0]!
+  let maxRequestBytes = 50000
+  f.provider.models = () => [{ ...base, inputLimits: { maxRequestBytes } }]
+  const { session, log } = await openSession({ ...f, storage, key: 'wire-cut' })
+  const turn = async (content: ContentBlock[]) => {
+    await session.enqueue('next-turn', { actor, content })
+    await session.acceptInput()
+    expect((await session.run({ until: 'turn-end', signal: session.ac.signal })).reason).toBe('completed')
+  }
+  await turn([validImage])
+  const seq = session.surface().find((n) => n.kind === 'user')!.seq
+  maxRequestBytes = 350
+  await turn([{ type: 'text', text: 'continue' }])
+  expect(
+    f.provider.requests.at(-1)?.messages.flatMap((m) => m.content.filter((b) => b.type === 'image')),
+  ).toEqual([])
+  expect((await log.scan({ type: 'request/header', limit: 1, order: 'desc' }))[0]?.data).toMatchObject({
+    attachmentImagesOmittedThrough: seq,
+  })
+  await log.close()
+  maxRequestBytes = 50000
+  const reopened = await openSession({ ...f, storage, key: 'wire-cut', writerRunId: 'reopened' })
+  expect(
+    JSON.stringify((await attachmentSurface(reopened.session, reopened.session.surface())).surface),
+  ).toContain('original not included')
+  await reopened.log.close()
+})
+it.each(['inline', 'receipt', 'without-store'] as const)(
+  'checks required Base64 against request capacity before intake for %s',
+  async (mode) => {
+    const f = fixture(),
+      model = f.provider.models()[0]!
+    const maxRequestBytes = 180
+    f.provider.models = () => [{ ...model, inputLimits: { maxRequestBytes } }]
+    const { session } = await openSession(mode === 'without-store' ? { ...f, seams: fakeSeams() } : f)
+    const submit = async (image: typeof validImage) => {
+      const receipt =
+        mode === 'receipt'
+          ? await f.attachments.store(
+              { sessionKey: session.key, lane: session.lane },
+              Buffer.from(image.data, 'base64'),
+              'image/png',
+              session.ac.signal,
+            )
+          : undefined
+      const content = receipt
+        ? attachmentLink(receipt.artifact, 'pic.png', {
+            receiptId: receipt.id,
+            image: { width: 16, height: 16 },
+          })
+        : image
+      return session.enqueue('next-turn', { actor, content: [content] })
+    }
+    const textured = {
+      ...validImage,
+      data: 'iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAAAAAA6mKC9AAABDklEQVR4nGNgEFQydglNK++YuWr3mbvv/jPwyuk7BCYVt0xdtv3EzVe/eRiktG184/IbJi7afOTqs+8ckgzqFp5R2TW989YfuPjoM4uoGoOJa1h6Rees1XvO3nsPMo/BMSi5pHXa8h0nb73+AzKPwS++oHHS4i1Hrz3/wQkyjyE6p7Zv/oaDlx5/YRUDmceQUdk1e83ec/c/MAopg8xjKG2bvmLnqdtv/vLJG4DMY2iavGTrsesvfnJJ69iCzGPoX7Dx0OUnX9nENSy9QOYxzFm77/yDj0zCKqZu4SDzGFbuOn3n7T9+BUOn4BSQeQzbjt94+YtbRtfOP6EQZB7D4StPv7FLaFp5x+TWgcwDABFufgH6uZn8AAAAAElFTkSuQmCC',
+    }
+    await expect(submit(textured)).rejects.toMatchObject({ detail: { code: 'ATTACHMENT_BYTES' } })
+    expect((session.latest('inbox') as { items?: unknown[] } | undefined)?.items ?? []).toEqual([])
+    await submit(validImage)
+    expect(queued(session)).toHaveLength(1)
+  },
+)
+
+function installReloadRuntime(
+  session: Awaited<ReturnType<typeof openSession>>['session'],
+  f: ReturnType<typeof fixture>,
+) {
+  session.d.requestMedia = {
+    readArtifact: ({ sha256 }) => f.objects.get(sha256),
+    surfaceLimits: {
+      maxLedgerEvents: 64,
+      maxSurfaceNodes: 32,
+      maxContentBlocks: 32,
+      maxManifestEntries: 8,
+      maxCandidateBytes: 4096,
+      maxCandidatePixels: 65_536,
+    },
+    mediaLimits: {
+      maxManifestEntries: 8,
+      maxSelectedImages: 1,
+      maxSelectedBlocks: 2,
+      maxBytesPerImage: 4096,
+      maxDimensionPerImage: 1456,
+      maxPixelsPerImage: 65_536,
+      maxSelectedBytes: 4096,
+      maxSelectedPixels: 65_536,
+    },
+  }
+}
+
+it.each(['read', 'publish'] as const)(
+  'cancels an explicit reload while its %s port is stalled',
+  async (mode) => {
+    const f = fixture(),
+      { session } = await openSession(f)
+    await session.enqueue('next-turn', { actor, content: [validImage] })
+    await session.acceptInput()
+    installReloadRuntime(session, f)
+    const seq = session.surface().find((n) => n.kind === 'user')!.seq
+    let resume!: () => void, started!: () => void
+    const pending = new Promise<void>((r) => {
+        resume = r
+      }),
+      invoked = new Promise<void>((r) => {
+        started = r
+      })
+    if (mode === 'read') {
+      const read = session.d.runtime.artifactGet.bind(session.d.runtime)
+      vi.spyOn(session.d.runtime, 'artifactGet').mockImplementationOnce(async (ref) => {
+        started()
+        await pending
+        return read(ref)
+      })
+    } else {
+      const put = session.d.runtime.artifactPut.bind(session.d.runtime)
+      vi.spyOn(session.d.runtime, 'artifactPut').mockImplementationOnce(async (...args) => {
+        started()
+        await pending
+        return put(...args)
+      })
+    }
+    const ac = new AbortController()
+    const result = readSessionImages(session, { path: `session-image://${seq}/1` }, ac.signal)
+    await invoked
+    ac.abort()
+    try {
+      await expect(result).rejects.toThrow(/cancel/i)
+    } finally {
+      resume()
+    }
+  },
+)
+it('deduplicates identical verified legacy sources before charging a one-image reload limit', async () => {
+  const f = fixture(),
+    { session } = await openSession(f)
+  await session.append([
+    session.ev('user/message', {
+      content: [
+        validImage,
+        validImage,
+        {
+          ...validImage,
+          data: 'iVBORw0KGgoAAAANSUhEUgAAAAgAAAAIAQAAAADsdIMmAAAACHRFWHRtYXJrZXIAME95DiIAAAALSURBVHicY2BABQAAEAABOb2PZQAAAABJRU5ErkJggg==',
+        },
+      ],
+    }),
+  ])
+  installReloadRuntime(session, f)
+  const seq = session.surface().find((n) => n.kind === 'user')!.seq
+  const read = (i: number) =>
+    readSessionImages(session, { path: `session-image://${seq}/1,${seq}/${i}` }, session.ac.signal)
+  expect((await read(2)).content.filter((b) => b.type === 'image')).toHaveLength(1)
+  expect(await read(3)).toMatchObject({
+    isError: true,
+    content: [{ type: 'text', text: expect.stringMatching(/up to 1/) }],
+  })
+})
+it('omits optional legacy tool and user pixels without hydration at zero delivery bytes, and refuses a required photo', async () => {
+  const f = fixture(),
+    { session } = await openSession(f),
+    model = { ...f.provider.models()[0]!, inputLimits: { images: { resize: { maxBytes: 3 } } } }
+  await session.append([session.ev('user/message', { content: [validImage] })])
+  const user = session.surface()[0]!
+  const tool = {
+    ...user,
+    kind: 'tool_result' as const,
+    seq: user.seq + 1,
+    event: { ...user.event, origin: 'tool:read' as const, data: { toolUseId: 'x', content: [validImage] } },
+  }
+  const historical = await attachmentSurface(session, [user, tool], { model, history: 'ledger' })
+  expect(JSON.stringify(historical.surface)).not.toContain(validImage.data)
+  expect(JSON.stringify(historical.surface)).toContain('original not included')
+  await expect(
+    attachmentSurface(
+      session,
+      session.surface().filter((n) => n.kind === 'user'),
+      { model, history: 'explicit' },
+    ),
+  ).rejects.toMatchObject({ code: 'ATTACHMENT_BYTES' })
 })

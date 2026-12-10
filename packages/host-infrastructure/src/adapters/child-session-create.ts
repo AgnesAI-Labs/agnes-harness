@@ -31,7 +31,11 @@ export function parseTask(row: Record<string, unknown>, unboundedFloorMicro?: bi
     generationDepth: Number(row.generation_depth),
     generationLimit: Number(row.generation_limit),
     boundarySeq: Number(row.boundary_seq ?? 0),
+    ...(row.parent_seq == null ? {} : { admissionSeq: Number(row.parent_seq) }),
     inputHash: String(row.input_hash),
+    ...(row.attendance == null
+      ? {}
+      : { attendance: row.attendance as NonNullable<ChildTaskRecord['attendance']> }),
     inputText: String(row.input_text ?? ''),
     cwd: String(row.cwd),
     actorId: String(row.actor_id),

@@ -1,5 +1,5 @@
 import { withPhase } from '@agnes/core-common/step/op-state'
-import type { EventInput, Seq } from '@agnes/core-common/types'
+import { CoreError, type EventInput, type Seq } from '@agnes/core-common/types'
 import { settlesWithin } from '@agnes/core-effects/effects/wrap'
 import type { Actor } from '@agnes/protocol'
 import { persistChildLifecycleStop, revokeChildLifecycle } from '../child/lifecycle.js'
@@ -7,6 +7,7 @@ import { refusalNotes } from '../execution/turn/nested-note.js'
 import { installedCompaction } from '../loop/background-compaction.js'
 import { deferredEffectId } from './deferred.js'
 import type { SessionImpl, StepOutcome, TurnEndReason } from './session.js'
+import { closeStoppedAdmission, TurnAdmissionStopped, timeoutError } from './time-limit.js'
 
 export type AbortResult = { seq: Seq | null; alreadyTerminal: boolean }
 
@@ -17,11 +18,19 @@ export type AbortResult = { seq: Seq | null; alreadyTerminal: boolean }
  * current. Pulling the signal first would leave a window in which the work has stopped and nothing
  * on the ledger says anyone asked it to.
  */
-export async function abortSession(s: SessionImpl, by: Actor): Promise<AbortResult> {
+export async function abortSession(s: SessionImpl, by: Actor, expectedTurn?: number): Promise<AbortResult> {
+  const controller = s.ac
+  const current = () =>
+    s.ac === controller && (expectedTurn === undefined || s.op()?.meta.turn === expectedTurn)
+  if (!current()) return { seq: null, alreadyTerminal: true }
   revokeChildLifecycle(s)
   s.decisions.revokeScope()
+  // Capture this epoch before releasing the writer to another turn. Descendant I/O
+  // can proceed independently of the child writer that must record its own cancellation.
+  const descendants = persistChildLifecycleStop(s)
+  void descendants.catch(() => {})
   try {
-    await persistChildLifecycleStop(s)
+    if (!current()) return { seq: null, alreadyTerminal: true }
     const op = s.op()
     // No open turn leaves nothing to mark, but the caller still asked for whatever is running to
     // stop, and a `run({ until: 'idle' })` sitting between two turns is running.
@@ -37,16 +46,30 @@ export async function abortSession(s: SessionImpl, by: Actor): Promise<AbortResu
     }
     const requestedAt = new Date(s.d.clock()).toISOString()
     const seqs = await s.transition([], (cur) =>
-      cur ? withPhase(cur, cur.phase, { control: { status: 'cancel_requested', requestedAt, by } }) : null,
+      cur && current() && cur.control.status !== 'cancel_requested'
+        ? withPhase(cur, cur.phase, { control: { status: 'cancel_requested', requestedAt, by } })
+        : cur,
     )
-    s.ac.abort('stopped')
+    if (current()) controller.abort('stopped')
     return { seq: seqs[seqs.length - 1] as Seq, alreadyTerminal: false }
   } finally {
     // A refused write must not leave the request undelivered. The phases end a cancelled turn off
     // the signal as well as off the row, so an unrecorded cancel still stops the session instead of
     // running on with a caller who believes it was stopped.
-    s.ac.abort()
+    if (current()) controller.abort()
+    await descendants
   }
+}
+
+export async function finishStoppedAdmission(s: SessionImpl, turn: number, error: unknown): Promise<null> {
+  if (
+    !(error instanceof TurnAdmissionStopped) &&
+    !(error instanceof CoreError && error.code === 'E_CAS' && s.op()?.control.status === 'cancel_requested')
+  )
+    throw error
+  await closeStoppedAdmission(s, turn)
+  await finishAborted(s)
+  return null
 }
 
 /** Keep the owning writer alive while cancelled producers settle, with the existing time bound. */
@@ -180,7 +203,14 @@ export async function finishAborted(s: SessionImpl): Promise<StepOutcome> {
   await drainAborted(s)
   const op = s.op()
   if (!op) return { phase: 'terminal', reason: 'aborted' }
-  const error = op.phase.kind === 'failure_drain' ? op.phase.error : undefined
+  const error =
+    op.control.status === 'cancel_requested' &&
+    op.control.by.role === 'system' &&
+    op.control.by.id === 'core:turn-deadline'
+      ? timeoutError
+      : op.phase.kind === 'failure_drain'
+        ? op.phase.error
+        : undefined
   const reason = (await s.controls.ending())?.reason ?? 'aborted'
   await closeTurn(s, reason, error ? { error } : {})
   return { phase: 'terminal', reason }

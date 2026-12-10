@@ -17,6 +17,13 @@ What third-party clients rely on: sessions, submit, decisions and events. These 
 - `session/new`
 - `_agnes/v1/session.open`
 - `session/load`
+- `_agnes/v1/session.promptWithPermission`
+- `_agnes/v1/session.resumePermission`
+- `_agnes/v1/session.share.audit`
+- `_agnes/v1/session.share.create`
+- `_agnes/v1/session.share.open`
+- `_agnes/v1/session.share.revoke`
+- `_agnes/v1/session.treeUsage`
 - `session/set_mode`
 - `_agnes/v1/session.attach`
 - `_agnes/v1/session.detach`
@@ -68,6 +75,10 @@ and use the voice model account named in the voice settings. `voice.status` repo
 available and why not (no account, no model for the role, missing credential, ambiguous account) together
 with the saved settings. `voice.settings.get` and `voice.settings.save` (admin tier, compare-and-swap on the
 revision) read and write those settings.
+
+A local session owner can create an immutable redacted snapshot of a loaded session with `session.share.create`. The response includes its preview, SHA-256 digest, expiration and bearer token. An authenticated reader supplies the share ID and token to `session.share.open`. The owner can revoke the share or inspect its audit entries. The default lifetime is one hour, with a maximum of seven days. Each snapshot is limited to 10 MiB, and the daemon profile holds up to 100 snapshots totaling 256 MiB.
+
+The ordinary UI projection reports the session’s own usage. For a loaded session, request `session.treeUsage` with its ID for totals, billing completeness and the latest settled breakdown by child.
 
 ### Submit and turn control
 
@@ -291,6 +302,14 @@ Package administration, resource control, configuration, scheduling, diagnostics
 - `_agnes/v1/extension.call`
 - `_agnes/v1/channels.catalog`
 - `_agnes/v1/channels.pairing`
+- `_agnes/v1/channels.auth.start`
+- `_agnes/v1/channels.auth.poll`
+- `_agnes/v1/channels.auth.submitCode`
+- `_agnes/v1/channels.auth.cancel`
+- `_agnes/v1/session.channels.list`
+- `_agnes/v1/session.channels.bind`
+- `_agnes/v1/session.channels.update`
+- `_agnes/v1/session.channels.unbind`
 - `_agnes/v1/directory.upsert`
 - `_agnes/v1/apis.list`
 - `_agnes/v1/pluginRuntime.status`

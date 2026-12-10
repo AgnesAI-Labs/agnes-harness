@@ -43,6 +43,10 @@ const EXT_VALUE_ALLOWED = new Set([
   'unavailableProjections', // authority-free default; Host supplies the scoped invocation reader
   'isWorkflowRunId', // the one rule for a well-formed workflow run id, shared with the planner parser
   'estimateTokens', // the one token estimator, shared with every token budget outside Core
+  'estimateRequestTokens', // request-level token estimator built on estimateTokens, shared with Core execution
+  'budgetEffectIdError', // authority-free validation of budget effect identifiers, shared with recovered-spend
+  'supportsBoundCreate', // authority-free capability check on ToolContext['fs']
+  'toolAuthentication', // authority-free extraction of tool authentication metadata from parameter schemas
 ])
 
 function moduleSpecifiers(text: string): string[] {

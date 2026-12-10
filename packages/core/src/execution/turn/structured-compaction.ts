@@ -521,6 +521,7 @@ function bindStructuredAdoption(
       return 'auth-changed'
     }
     check()
+    let evidence: EventInput
     try {
       const current = await liveProjection(s, issued)
       liveHistory = current.issued.p.history
@@ -550,6 +551,7 @@ function bindStructuredAdoption(
         reading.check()
       }
       updateMeasures(reading.before, reading.tokens)
+      evidence = reading.evidence
       check()
     } catch (error) {
       if (error instanceof CoreError && error.code === 'E_BUDGET') return 'budget'
@@ -557,7 +559,7 @@ function bindStructuredAdoption(
     }
     return {
       append: async (validate) => {
-        const seqs = await s.transition(batch, next, {
+        const seqs = await s.transition([...batch, evidence], next, {
           contextAuthority: createContextAppendAuthority((sessionIdentity(s) as SessionImpl).d.log),
           beforeFullVerify: 'refuse',
           commitCheck: () => {

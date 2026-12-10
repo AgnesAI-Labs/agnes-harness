@@ -1,12 +1,15 @@
+import { EventEmitter } from 'node:events'
 import { mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { PassThrough, Readable } from 'node:stream'
+import { PassThrough, Readable, Writable } from 'node:stream'
 import { createClient, memoryJournal } from '@agnes/sdk'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { parseArgs } from '../src/args.js'
-import { runPrint } from '../src/modes/print.js'
+import { installSignalLadder } from '../src/boot/signals.js'
+import type { SignalName } from '../src/errors.js'
 import { cliResultLine, findParkedTicket, lastAssistantText } from '../src/modes/result-line.js'
+import { runPrint } from '../src/run-print.js'
 import type { Booted } from '../src/types.js'
 import { FAKE_SESSION_ID, type FakeEndpoint, scriptedEndpoint } from './fake-endpoint.js'
 
@@ -117,6 +120,161 @@ describe('runPrint in text mode', () => {
         })
     },
   )
+  it('finishes a streamed turn after the source releases each drained envelope', async () => {
+    const b = await booted(scriptedEndpoint({ reply: 'retained result' }))
+    const session = await b.client.session.new({ cwd: '/w' })
+    vi.spyOn(b.client.session, 'new').mockResolvedValue(session)
+    const events = session.events.bind(session)
+    vi.spyOn(session, 'events').mockImplementation((options) => ({
+      async *[Symbol.asyncIterator]() {
+        for await (const event of events(options)) {
+          const { proxy, revoke } = Proxy.revocable(event, {})
+          yield proxy
+          revoke()
+        }
+      },
+    }))
+    const o = io()
+    expect(await runPrint(b, parseArgs(['-p', 'q', '--mode=stream-json']), o)).toBe(0)
+    expect(JSON.parse(o.out().trimEnd().split('\n').at(-1)!)).toMatchObject({
+      v: 'agnes-cli-result/v1',
+      reason: 'completed',
+      text: 'retained result',
+    })
+  })
+  it('drains the final JSON frame even when stdout is below its high water mark', async () => {
+    let release!: () => void
+    let text = ''
+    let notifyWriting!: () => void
+    const writing = new Promise<void>((resolve) => {
+      notifyWriting = resolve
+    })
+    const stdout = new Writable({
+      write(chunk, _encoding, callback) {
+        text += chunk.toString()
+        release = callback
+        notifyWriting()
+      },
+    })
+    let finished = false
+    const result = runPrint(await booted(), parseArgs(['-p', 'q', '--mode', 'json']), {
+      ...io(),
+      stdout,
+    }).finally(() => {
+      finished = true
+    })
+    await writing
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    expect(finished).toBe(false)
+    release()
+    expect(await result).toBe(0)
+    expect(JSON.parse(text)).toMatchObject({ v: 'agnes-cli-result/v1', exitCode: 0 })
+  })
+
+  it.each(['json', 'stream-json'])(
+    'terminates a stalled %s output and reports incomplete delivery',
+    async (mode) => {
+      let entered!: () => void
+      const writing = new Promise<void>((resolve) => {
+        entered = resolve
+      })
+      const stdout = new Writable({
+        write() {
+          entered()
+        },
+      })
+      const host = await booted()
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      try {
+        const run = runPrint(host, parseArgs(['-p', 'q', '--mode', mode]), { ...io(), stdout })
+        const result = expect(run).rejects.toThrow(/stdout.*incomplete/)
+        await writing
+        await vi.advanceTimersByTimeAsync(10_000)
+        await result
+      } finally {
+        vi.useRealTimers()
+      }
+    },
+  )
+  it('interrupts an in-flight final frame when the caller cancels during drain', async () => {
+    let entered!: () => void, cancel!: () => Promise<void>
+    const writing = new Promise<void>((resolve) => {
+      entered = resolve
+    })
+    const stdout = new Writable({
+      write() {
+        entered()
+      },
+    })
+    const run = runPrint(await booted(), parseArgs(['-p', 'q', '--mode', 'json']), {
+      ...io(),
+      stdout,
+      registerCancel: (callback) => {
+        cancel = callback
+      },
+    })
+    const result = expect(run).rejects.toThrow(/stdout.*incomplete/)
+    await writing
+    await cancel()
+    await result
+  })
+  it('drains slow streaming output in order even when the pipe exceeds the ledger idle deadline', async () => {
+    const lines: string[] = []
+    const stdout = new Writable({
+      write(chunk, _encoding, done) {
+        lines.push(chunk.toString())
+        setTimeout(done, lines.length === 2 ? 1200 : 1)
+      },
+    })
+    const streams = io()
+    expect(
+      await runPrint(await booted(), parseArgs(['-p', 'q', '--mode', 'stream-json']), { ...streams, stdout }),
+    ).toBe(0)
+    const frames = lines.map((line) => JSON.parse(line))
+    expect(frames.at(-1)).toMatchObject({ v: 'agnes-cli-result/v1' })
+    const sequences = frames.slice(0, -1).map((frame) => frame.event.seq)
+    expect(sequences).toEqual(Array.from({ length: sequences.length }, (_, i) => sequences[0] + i))
+    expect(frames.at(-2)?.event.type).toBe('turn/end')
+    expect(streams.err()).not.toContain('no turn/end')
+  })
+  it('finishes cleanly when a stream-json reader closes its pipe', async () => {
+    const stdout = new Writable({
+      write(_chunk, _encoding, callback) {
+        callback(Object.assign(new Error('pipe closed'), { code: 'EPIPE' }))
+      },
+    })
+    expect(
+      await runPrint(await booted(), parseArgs(['-p', 'q', '--mode', 'stream-json']), { ...io(), stdout }),
+    ).toBe(0)
+  })
+  it('reports a server-side deadline through the final machine result', async () => {
+    const ep = scriptedEndpoint({
+      reason: 'aborted',
+      turnEndError: { code: 'TIMEOUT', message: 'Turn deadline reached' },
+    })
+    const o = io()
+    expect(await runPrint(await booted(ep), parseArgs(['-p', 'q', '--mode', 'json']), o)).toBe(124)
+    expect(JSON.parse(o.out())).toMatchObject({
+      error: { code: 'TIMEOUT' },
+      reason: 'aborted',
+      exitCode: 124,
+    })
+  })
+  it('uses the typed timeout on the ACP reply when no terminal row arrives', async () => {
+    const ep = scriptedEndpoint()
+    ep.on('session/prompt', () => ({
+      stopReason: 'cancelled',
+      _meta: { 'ai.agnes.harness.turnError': { code: 'TIMEOUT', message: 'deadline reached' } },
+    }))
+    const o = io()
+    expect(await runPrint(await booted(ep), parseArgs(['-p', 'q', '--mode', 'json']), o)).toBe(124)
+    expect(JSON.parse(o.out())).toMatchObject({
+      reason: 'aborted',
+      error: { code: 'TIMEOUT' },
+      exitCode: 124,
+    })
+  })
+
   it('prints the last assistant text and identifies the session on stderr', async () => {
     const o = io()
     const code = await runPrint(
@@ -128,6 +286,47 @@ describe('runPrint in text mode', () => {
     expect(o.out()).toBe('answer 42\n')
     expect(o.err()).toBe(`Session: ${FAKE_SESSION_ID}\n`)
   })
+
+  it('detaches from the durable session after a headless run that keeps background jobs', async () => {
+    const ep = scriptedEndpoint()
+    expect(await runPrint(await booted(ep), parseArgs(['-p', 'serve', '--keep-background-jobs']), io())).toBe(
+      0,
+    )
+    expect(ep.calls).toContainEqual(
+      expect.objectContaining({
+        method: '_agnes/v1/session.detach',
+        params: { sessionId: FAKE_SESSION_ID },
+      }),
+    )
+    for (const flag of ['--ephemeral', '--standalone'])
+      expect(() => parseArgs(['-p', flag, '--keep-background-jobs'])).toThrow('daemon-backed')
+  })
+
+  it.each(['success', 'failure', 'timeout', 'signal'])(
+    'writes one consistent result after detach %s',
+    async (mode) => {
+      const ep = scriptedEndpoint()
+      const o = io()
+      let atDetach: string | undefined
+      let signal: SignalName | undefined
+      ep.on('_agnes/v1/session.detach', async () => {
+        atDetach = o.out()
+        if (mode === 'signal') signal = 'SIGTERM'
+        if (mode === 'failure') throw new Error('refused')
+        if (mode === 'timeout') return new Promise(() => {})
+        return {}
+      })
+      const code = await runPrint(
+        await booted(ep),
+        parseArgs(['-p', 'q', '--mode', 'json', '--keep-background-jobs']),
+        { ...o, signal: () => signal },
+      )
+      expect(atDetach).toBe('')
+      expect(JSON.parse(o.out())).toMatchObject({ reason: signal ? 'aborted' : 'completed', exitCode: code })
+      expect(code).toBe(signal ? 143 : 0)
+      expect(o.err().includes('detach was not confirmed')).toBe(mode === 'failure' || mode === 'timeout')
+    },
+  )
 
   it('keeps escapes in the reply away from a terminal, and passes them through a pipe', async () => {
     const reply = 'ok\x1b]52;c;cm0gLXJm\x07\x1b[2Jdone'
@@ -148,7 +347,7 @@ describe('runPrint in text mode', () => {
     }
     expect(prompt.prompt).toEqual([{ type: 'text', text: 'what is six times seven' }])
     // Nobody can answer a -p run: its one prompt says so, and the daemon withholds human-waiting tools.
-    expect(prompt._meta).toEqual({ 'ai.agnes.harness': { unattended: true } })
+    expect(prompt._meta).toEqual({ 'ai.agnes.harness': { unattended: true, unattendedApproval: 'refuse' } })
   })
 
   it('takes the prompt off a pipe when there is no positional', async () => {
@@ -194,6 +393,143 @@ describe('runPrint in text mode', () => {
     expect(methods.indexOf('_agnes/v1/session.attach')).toBeGreaterThan(methods.indexOf('session/new'))
     expect(methods.indexOf('_agnes/v1/session.attach')).toBeLessThan(methods.indexOf('session/prompt'))
   })
+
+  it('reports the confirmed resume cursor when interrupted during attach before prompting', async () => {
+    let signal: SignalName | undefined
+    const ep = scriptedEndpoint({ history: 'previous answer' }).on('_agnes/v1/session.attach', () => {
+      signal = 'SIGTERM'
+      return { generation: 1, lastSeq: 3, resolvedProfileHash: 'h' }
+    })
+    const streams = io()
+    const b = await booted(ep)
+    try {
+      const code = await runPrint(b, parseArgs(['--resume', FAKE_SESSION_ID, '-p', 'q', '--mode=json']), {
+        ...streams,
+        signal: () => signal,
+      })
+      expect(code).toBe(143)
+      expect(JSON.parse(streams.out())).toMatchObject({
+        sessionId: FAKE_SESSION_ID,
+        reason: 'aborted',
+        exitCode: code,
+        lastSeq: 3,
+      })
+      expect(ep.calls.some((call) => call.method === 'session/prompt')).toBe(false)
+    } finally {
+      await b.close()
+    }
+  })
+
+  it.each(['attach', 'setModel'])(
+    'writes one aborted result when signalled twice during %s',
+    async (wait) => {
+      let notifyEntered!: () => void
+      let release!: () => void
+      const entered = new Promise<void>((resolve) => {
+        notifyEntered = resolve
+      })
+      const released = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      const ep = scriptedEndpoint().on(`_agnes/v1/session.${wait}`, async () => {
+        notifyEntered()
+        await released
+        return wait === 'attach'
+          ? { generation: 1, lastSeq: 0, resolvedProfileHash: 'h' }
+          : { effectiveFromSeq: 1 }
+      })
+      const o = io()
+      const b = await booted(ep)
+      const flags = wait === 'attach' ? [] : ['--model', 'primary=r/m']
+      let signal: SignalName | undefined
+      let cancel!: () => Promise<void>
+      let force: (code: number) => void = () => {}
+      const run = runPrint(b, parseArgs(['-p', 'q', '--mode=stream-json', ...flags]), {
+        ...o,
+        signal: () => signal,
+        registerCancel: (fn) => {
+          cancel = fn
+        },
+        registerForcedResult: (fn) => {
+          force = fn
+        },
+      })
+      const proc = new EventEmitter()
+      const off = installSignalLadder(
+        {
+          cancel: () => cancel(),
+          close: async () => {
+            await run
+          },
+        },
+        {
+          proc,
+          graceMs: 5000,
+          exit: (code) => force(code),
+          onSignal: (s) => {
+            signal = s
+          },
+        },
+      )
+      try {
+        await entered
+        proc.emit('SIGTERM')
+        proc.emit('SIGTERM')
+        await vi.waitFor(() => expect(o.out()).toContain('agnes-cli-result/v1'))
+        const forced = o.out()
+        expect(JSON.parse(forced)).toMatchObject({
+          sessionId: FAKE_SESSION_ID,
+          reason: 'aborted',
+          exitCode: 143,
+        })
+        release()
+        expect(await run).toBe(143)
+        expect(o.out()).toBe(forced)
+        expect(ep.calls.some((call) => call.method === 'session/prompt')).toBe(false)
+      } finally {
+        release()
+        off()
+        await run.catch(() => undefined)
+        await b.close()
+      }
+    },
+  )
+
+  it.each([130, 143])(
+    'drains the observed call and one synthetic receipt before forced exit %d',
+    async (code) => {
+      const output = io()
+      let finish!: (exitCode: number) => { written: Promise<void> }
+      let delivered: Promise<void> | undefined
+      output.stdout.on('data', (bytes: Buffer) => {
+        if (String(bytes).includes('"type":"tool/call"')) delivered = finish(code).written
+      })
+      const ep = scriptedEndpoint({ toolCall: { toolUseId: 'pending', name: 'read' } })
+      await runPrint(await booted(ep), parseArgs(['-p', 'q', '--mode=stream-json']), {
+        ...output,
+        registerForcedResult: (fn) => {
+          finish = fn
+        },
+      })
+      await delivered
+      const rows = output
+        .out()
+        .trimEnd()
+        .split('\n')
+        .map((line) => JSON.parse(line))
+      expect(rows.map((row) => row.event?.type ?? row.v)).toEqual([
+        'turn/start',
+        'tool/call',
+        'tool/result',
+        'agnes-cli-result/v1',
+      ])
+      expect(rows[2].event).toMatchObject({
+        sourceEventSeqs: [rows[1].event.seq],
+        data: { toolUseId: 'pending', isError: true, aborted: true },
+      })
+      expect(rows[3]).toMatchObject({ reason: 'aborted', exitCode: code, lastSeq: rows[1].event.seq })
+    },
+  )
 
   it('a parked turn exits 3, prints the ticket, and names the reason on stderr', async () => {
     const o = io()
@@ -264,16 +600,16 @@ describe('runPrint in text mode', () => {
             },
           },
         )
-        expect(code).toBe(0)
+        expect(code).toBe(143)
         expect(forced).toHaveLength(1)
         const lines = o.out().trimEnd().split('\n')
         expect(lines).toHaveLength(1)
         expect(JSON.parse(lines[0] as string)).toEqual({
           v: 'agnes-cli-result/v1',
-          sessionId: FAKE_SESSION_ID,
+          sessionId: '',
           reason: 'aborted',
           exitCode: 143,
-          lastSeq: expect.any(Number),
+          lastSeq: 0,
         })
       },
     )
@@ -299,6 +635,7 @@ describe('runPrint in text mode', () => {
     it.each([
       ['completed', 0, { reply: 'done' }],
       ['parked', 3, { parkedTicket: 'tk-9' }],
+      ['aborted', 130, { toolCall: { toolUseId: 'unfinished', name: 'read' } }],
     ])(
       'stream-json writes each event as its own line before the %s result line',
       async (reason, code, extra) => {
@@ -313,8 +650,26 @@ describe('runPrint in text mode', () => {
           .map((line) => JSON.parse(line))
         const result = lines.at(-1)
         expect(result).toMatchObject({ v: 'agnes-cli-result/v1', reason, exitCode: code })
-        const events = lines.slice(0, -1)
-        expect(events.length).toBeGreaterThan(0)
+        const receipts = lines.slice(0, -1).filter((line) => line.schema === 'agnes-cli-interruption/v1')
+        const events = lines.slice(0, -1).filter((line) => line.schema === 'agnes-cli-event/v1')
+        if (reason === 'aborted') {
+          const call = events.find((line) => line.event.type === 'tool/call').event
+          expect(receipts).toMatchObject([
+            {
+              event: {
+                type: 'tool/result',
+                sourceEventSeqs: [call.seq],
+                data: { toolUseId: call.data.toolUseId, isError: true, aborted: true },
+              },
+            },
+          ])
+          expect(result.cancelledTools).toEqual([
+            { toolUseId: call.data.toolUseId, name: 'read', outcome: 'aborted' },
+          ])
+        } else expect(receipts).toHaveLength(0)
+        expect(events.filter((line) => line.event.type === 'turn/start')).toHaveLength(1)
+        expect(events.filter((line) => line.event.type === 'turn/end')).toHaveLength(1)
+        expect(new Set(events.map((line) => line.event.seq)).size).toBe(events.length)
         for (const line of events)
           expect(line).toMatchObject({ schema: 'agnes-cli-event/v1', event: { type: expect.any(String) } })
         expect(events.at(-1).event.type).toBe('turn/end')
@@ -459,12 +814,24 @@ describe('runPrint in text mode', () => {
     [['-p', 'q', '--park'], '--park'],
     [['-p', 'q', '--preset', 'standard', '--continue'], '--preset'],
     [['-p', 'q', '--preset', 'standard', '--resume', FAKE_SESSION_ID], '--preset'],
-    [['-p', 'q', '--permission', 'read-only', '--continue'], '--permission'],
-    [['-p', 'q', '--permission', 'read-only', '--resume', FAKE_SESSION_ID], '--permission'],
   ])('%j is refused by the flag it names, with exit 2', async (argv, flag) => {
     const e = await runPrint(await booted(), parseArgs(argv as string[]), io()).catch((x: unknown) => x)
     expect(e).toMatchObject({ name: 'UsageError', code: 2 })
     expect((e as Error).message.startsWith(flag as string)).toBe(true)
+  })
+
+  it('rejects an old daemon before a permission-bound prompt or ordinary load', async () => {
+    const ep = scriptedEndpoint()
+    await expect(
+      runPrint(
+        await booted(ep),
+        parseArgs(['-p', 'q', '--resume', FAKE_SESSION_ID, '--permission', 'read-only']),
+        io(),
+      ),
+    ).rejects.toThrow()
+    expect(ep.calls.map((c) => c.method)).toContain('_agnes/v1/session.resumePermission')
+    expect(ep.calls.map((c) => c.method)).not.toContain('session/load')
+    expect(ep.calls.map((c) => c.method)).not.toContain('session/prompt')
   })
 
   describe('--max-budget', () => {
@@ -478,7 +845,9 @@ describe('runPrint in text mode', () => {
     it('travels as the hard credit limit on the one prompt', async () => {
       const ep = scriptedEndpoint({ harnessCapabilities: { hardTurnBudget: true } })
       expect(await runPrint(await booted(ep), parseArgs(['-p', 'q', '--max-budget', '2.5']), io())).toBe(0)
-      expect(promptMeta(ep)).toEqual({ 'ai.agnes.harness': { creditLimit: 2.5, unattended: true } })
+      expect(promptMeta(ep)).toEqual({
+        'ai.agnes.harness': { creditLimit: 2.5, unattended: true, unattendedApproval: 'refuse' },
+      })
     })
 
     it.each([['0'], ['abc'], ['1e3'], ['Infinity'], ['1.'], ['99999999999999999']])(
@@ -520,7 +889,14 @@ describe('runPrint in text mode', () => {
     it('travels as the step cap on the one prompt', async () => {
       const ep = scriptedEndpoint({ harnessCapabilities: { turnMaxSteps: true } })
       expect(await runPrint(await booted(ep), parseArgs(['-p', 'q', '--max-turns', '3']), io())).toBe(0)
-      expect(harness(ep)).toEqual({ 'ai.agnes.harness': { maxSteps: 3, unattended: true } })
+      expect(harness(ep)).toEqual({
+        'ai.agnes.harness': {
+          maxSteps: 3,
+          wrapUpOnMaxSteps: true,
+          unattended: true,
+          unattendedApproval: 'refuse',
+        },
+      })
     })
 
     it.each([['0'], ['1001'], ['1.5'], ['abc'], ['1e2'], ['']])(
@@ -547,23 +923,63 @@ describe('runPrint in text mode', () => {
     })
 
     it('a turn that reaches the cap exits 5', async () => {
-      const ep = scriptedEndpoint({ reason: 'max_steps', harnessCapabilities: { turnMaxSteps: true } })
-      expect(await runPrint(await booted(ep), parseArgs(['-p', 'q', '--max-turns', '1']), io())).toBe(5)
+      const ep = scriptedEndpoint({
+        reason: 'max_steps',
+        reply: 'Checked one file.',
+        harnessCapabilities: { turnMaxSteps: true },
+      })
+      const output = io()
+      expect(
+        await runPrint(
+          await booted(ep),
+          parseArgs(['-p', 'q', '--max-turns', '1', '--mode', 'json']),
+          output,
+        ),
+      ).toBe(5)
+      expect(JSON.parse(output.out())).toMatchObject({
+        v: 'agnes-cli-result/v1',
+        reason: 'max_steps',
+        exitCode: 5,
+        text: 'Checked one file.',
+      })
     })
 
     it('travels together with --max-budget', async () => {
       const ep = scriptedEndpoint({ harnessCapabilities: { hardTurnBudget: true, turnMaxSteps: true } })
       await runPrint(await booted(ep), parseArgs(['-p', 'q', '--max-budget', '2', '--max-turns', '4']), io())
-      expect(harness(ep)).toEqual({ 'ai.agnes.harness': { creditLimit: 2, maxSteps: 4, unattended: true } })
+      expect(harness(ep)).toEqual({
+        'ai.agnes.harness': {
+          creditLimit: 2,
+          maxSteps: 4,
+          wrapUpOnMaxSteps: true,
+          unattended: true,
+          unattendedApproval: 'refuse',
+        },
+      })
     })
   })
 
   describe('--timeout and --output-file', () => {
     // A turn that never ends on its own: it answers only once a cancel command has been submitted.
-    async function hung(): Promise<FakeEndpoint> {
+    async function hung(emitStart = false): Promise<FakeEndpoint> {
       // A daemon that takes the time limit: it is told the deadline, and the CLI still enforces it.
       const ep = scriptedEndpoint({ harnessCapabilities: { turnTimeLimit: true } })
       ep.on('session/prompt', async (_p, e) => {
+        if (emitStart)
+          e.pushEvent(
+            FAKE_SESSION_ID,
+            {
+              seq: 1,
+              ts: new Date(0).toISOString(),
+              id: '01J6ZM2Q3R4S5T6V7W8X9Y0000',
+              type: 'turn/start',
+              data: { turn: 1, trigger: 'prompt' },
+              origin: 'system',
+              trust: 'trusted',
+              actor: { id: 'u', org: 'local', role: 'owner', deptPath: [], attrs: {} },
+            },
+            { promptTurnId: '1', eventSequence: 1, generation: 1, lane: 'main', phase: 'event' },
+          )
         while (!e.calls.some((c) => JSON.stringify(c.params ?? {}).includes('"cancel"')))
           await new Promise((r) => setTimeout(r, 5))
         return {
@@ -583,6 +999,35 @@ describe('runPrint in text mode', () => {
       return ep
     }
 
+    it.each([true, false])(
+      'preserves deadline exit 124 with an in-flight frame (reader drains %s)',
+      async (drains) => {
+        const lines: string[] = []
+        const streams = io()
+        const stdout = new Writable({
+          write(chunk, _enc, done) {
+            if (drains)
+              setTimeout(() => {
+                lines.push(chunk.toString())
+                done()
+              }, 150)
+          },
+        })
+        const result = await runPrint(
+          await booted(await hung(true)),
+          parseArgs(['-p', 'q', '--mode', 'stream-json', '--timeout', '0.075']),
+          { ...streams, stdout },
+        )
+        expect(result).toBe(124)
+        if (drains) {
+          expect(lines.map((line) => JSON.parse(line))).toMatchObject([
+            { schema: 'agnes-cli-event/v1', event: { type: 'turn/start' } },
+            { v: 'agnes-cli-result/v1', exitCode: 124 },
+          ])
+          expect(streams.err()).not.toMatch(/incomplete/i)
+        } else expect(streams.err()).toMatch(/stdout.*incomplete/i)
+      },
+    )
     const sentMeta = (ep: FakeEndpoint) =>
       (
         ep.calls.find((c) => c.method === 'session/prompt')?.params as
@@ -595,7 +1040,14 @@ describe('runPrint in text mode', () => {
       const ep = await hung()
       const code = await runPrint(await booted(ep), parseArgs(['-p', 'q', '--timeout', '0.05']), o)
       expect(code).toBe(124)
-      expect(sentMeta(ep)).toEqual({ 'ai.agnes.harness': { timeLimitMs: 50, unattended: true } })
+      expect(sentMeta(ep)).toEqual({
+        'ai.agnes.harness': {
+          timeLimitMs: 50,
+          hardTimeLimit: true,
+          unattended: true,
+          unattendedApproval: 'refuse',
+        },
+      })
       expect(o.err()).toContain('agh: timeout after 0.05s; turn cancelled (exit 124)')
       expect(o.err()).not.toContain('turn ended')
     })
@@ -621,12 +1073,21 @@ describe('runPrint in text mode', () => {
       const argv = ['-p', 'q', '--timeout', '90', '--max-turns', '7']
       expect(await runPrint(await booted(ep), parseArgs(argv), io())).toBe(0)
       expect(sentMeta(ep)).toEqual({
-        'ai.agnes.harness': { maxSteps: 7, timeLimitMs: 90_000, unattended: true },
+        'ai.agnes.harness': {
+          maxSteps: 7,
+          wrapUpOnMaxSteps: true,
+          timeLimitMs: 90_000,
+          hardTimeLimit: true,
+          unattended: true,
+          unattendedApproval: 'refuse',
+        },
       })
       // Without turnTimeLimit the deadline is the CLI's alone, as before: nothing extra is sent.
       const older = scriptedEndpoint()
       expect(await runPrint(await booted(older), parseArgs(['-p', 'q', '--timeout', '90']), io())).toBe(0)
-      expect(sentMeta(older)).toEqual({ 'ai.agnes.harness': { unattended: true } })
+      expect(sentMeta(older)).toEqual({
+        'ai.agnes.harness': { unattended: true, unattendedApproval: 'refuse' },
+      })
     })
 
     it('writes the final text to --output-file and still prints it', async () => {
@@ -905,6 +1366,24 @@ describe('runPrint with --output-schema', () => {
     expect(o.out()).toBe('{"n":4}\n')
     expect(o.err()).toBe(`Session: ${FAKE_SESSION_ID}\n`)
   })
+
+  it.each(['system', 'model'] as const)(
+    'validates and writes text joined by a %s continuation',
+    async (origin) => {
+      const o = setup()
+      const ep = scriptedEndpoint({
+        reply: '{"n":',
+        replyStopReason: 'max_tokens',
+        continuationOrigin: origin,
+        trailingAssistantText: '4}',
+        trailingAssistantStopReason: 'end_turn',
+      })
+      const code = await run(o, ['--output-file', 'answer'], ep)
+      expect(code).toBe(origin === 'system' ? 0 : 6)
+      expect(readFileSync(join(o.cwd, 'answer'), 'utf8')).toBe(origin === 'system' ? '{"n":4}\n' : '4}\n')
+      expect(o.out()).toContain(origin === 'system' ? '{"n":4}' : '4}')
+    },
+  )
 
   it('appends the instruction and the schema to the prompt, in the locale', async () => {
     const o = setup()
@@ -1245,5 +1724,24 @@ describe('runPrint --append-system-prompt', () => {
     ).catch((x: unknown) => x)
     expect(e).toMatchObject({ name: 'CommandError' })
     expect(methodsOf(ep)).not.toContain('session/prompt')
+  })
+})
+
+it('opens distinct headless conversations by default and loads an explicit session', async () => {
+  const keys = []
+  for (let i = 0; i < 2; i++) {
+    const ep = scriptedEndpoint()
+    await runPrint(await booted(ep), parseArgs(['-p', 'q']), io())
+    const created = ep.calls.find((c) => c.method === 'session/new')?.params as
+      | { _meta: Record<string, Record<string, unknown>> }
+      | undefined
+    keys.push(created?._meta['ai.agnes.harness']?.sessionKey)
+  }
+  expect(keys.every((key) => typeof key === 'string')).toBe(true)
+  expect(new Set(keys).size).toBe(2)
+  const ep = scriptedEndpoint()
+  await runPrint(await booted(ep), parseArgs(['-p', 'q', '--session', FAKE_SESSION_ID]), io())
+  expect(ep.calls.find((call) => call.method === 'session/load')?.params).toMatchObject({
+    sessionId: FAKE_SESSION_ID,
   })
 })

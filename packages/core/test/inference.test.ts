@@ -1,3 +1,4 @@
+import { piHttpError, windowErrorRoutes } from '@agnes/ai/testkit'
 import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
 import { presetDefaults } from '@agnes/core-common/step/preset'
 import { CoreError } from '@agnes/core-common/types'
@@ -29,6 +30,7 @@ import {
 } from './helpers/fake-provider.js'
 import { fakeSeams } from './helpers/fake-seams.js'
 import { actor, immediateTimers, openSession, readTool, shellTool } from './helpers/open-session.js'
+import { mediaPng } from './helpers/request-media-png.js'
 
 async function copyLedger(opened: Awaited<ReturnType<typeof openSession>>) {
   const rows = await scanAll((query) => opened.log.scan(query), { fromSeq: 1, toSeq: opened.log.lastSeq })
@@ -72,8 +74,7 @@ it('reuses context hooks within a turn and moves changed context to a tail note'
   )
   expect(calls).toBe(1)
   expect(provider.requests).toHaveLength(3)
-  const first = provider.requests[0]
-  const second = provider.requests[1]
+  const [first, second] = provider.requests
   if (!first || !second) throw new Error('missing request')
   expect(second.system).toBe(first.system)
   expect(first.messages.at(-1)?.content).toEqual([{ type: 'text', text: '[hook context]\nfirst' }])
@@ -133,13 +134,12 @@ it('recomputes the context hook when the primary model changes mid-turn', async 
   expect(calls).toBe(2)
 })
 
-const mediaJpeg = Uint8Array.from([
-  0xff, 0xd8, 0xff, 0xc0, 0, 11, 8, 0, 8, 0, 8, 1, 1, 0x11, 0, 0xff, 0xda, 0, 8, 1, 1, 0, 0, 63, 0, 0xff,
-  0xd9,
-])
-const mediaDigest = sha256Hex(mediaJpeg)
+const mediaDigest = sha256Hex(mediaPng)
 const mediaRuntime = {
-  readArtifact: async ({ sha256 }: { sha256: string }) => (sha256 === mediaDigest ? mediaJpeg : undefined),
+  readArtifact: async ({ sha256 }: { sha256: string }) => {
+    if (sha256 !== mediaDigest) return undefined
+    return mediaPng
+  },
   surfaceLimits: {
     maxLedgerEvents: 32,
     maxSurfaceNodes: 32,
@@ -160,7 +160,7 @@ const mediaRuntime = {
   },
 }
 
-function mediaRegistry(toolName = 'computer_use'): ToolRegistry {
+function mediaRegistry(toolName = 'computer_use', bytes = mediaPng, mime = 'image/png'): ToolRegistry {
   const registry = new ToolRegistry()
   registry.add(
     {
@@ -183,8 +183,8 @@ function mediaRegistry(toolName = 'computer_use'): ToolRegistry {
           { type: 'text', text: '1: Save button' },
           {
             type: 'image',
-            ref: { sha256: mediaDigest, size: mediaJpeg.byteLength, mime: 'image/jpeg' },
-            mime: 'image/jpeg',
+            ref: { sha256: sha256Hex(bytes), size: bytes.byteLength, mime },
+            mime,
           },
         ],
       }),
@@ -332,7 +332,7 @@ describe('Inference segment', () => {
         readArtifact: async ({ sha256 }: { sha256: string }) => {
           reads += 1
           if (sha256 !== mediaDigest) return undefined
-          return reads === 1 ? mediaJpeg : REQUEST_MEDIA_ARTIFACT_RECLAIMED
+          return reads === 1 ? mediaPng : REQUEST_MEDIA_ARTIFACT_RECLAIMED
         },
       },
       imageInputTokenFallback: ({ imageCount }) => ({ tokens: 128, imageCount }),
@@ -370,7 +370,7 @@ describe('Inference segment', () => {
         surfaceLimits: { ...mediaRuntime.surfaceLimits, maxSurfaceNodes: 2 },
         readArtifact: async ({ sha256 }: { sha256: string }) => {
           reads += 1
-          return reads === 1 && sha256 === mediaDigest ? mediaJpeg : undefined
+          return reads === 1 && sha256 === mediaDigest ? mediaPng : undefined
         },
       },
       imageInputTokenFallback: ({ imageCount }) => ({ tokens: 128, imageCount }),
@@ -1229,6 +1229,13 @@ describe('Inference segment', () => {
       (e) => e.data as RequestHeaderData,
     )
     expect(headers).toHaveLength(2)
+    const [turn] = await log.scan({ type: 'turn/start', limit: 10 })
+    const steps = await log.scan({ type: 'step/start', limit: 10 })
+    expect(steps.map((s) => s.sourceEventSeqs)).toEqual([[turn?.seq], [turn?.seq]])
+    for (const type of ['request/header', 'effect/intent']) {
+      const rows = await log.scan({ type, limit: 10 })
+      expect(rows.map((r) => r.sourceEventSeqs)).toEqual(steps.map((s) => [s.seq]))
+    }
     expect(bodies[0]?.derivedHash).toBe(headers[0]?.derived_hash)
     expect(headerEquals(headers[0] as RequestHeaderData, headers[1] as RequestHeaderData)).toBe(false)
     expect(headerEquals(headers[0] as RequestHeaderData, headers[0] as RequestHeaderData)).toBe(true)
@@ -1247,7 +1254,7 @@ describe('Inference segment', () => {
   })
 
   it.each([true, false])(
-    'ends truncated output without automatic retries (tool call: %s)',
+    'continues truncated text once and discards truncated tool calls (tool call: %s)',
     async (withCall) => {
       const script: Script = [
         sent(),
@@ -1264,7 +1271,27 @@ describe('Inference segment', () => {
         usage(),
         { type: 'done', reason: 'length' },
       ]
-      const { session, log, provider } = await primed([script, textTurn('continued')], readRegistry())
+      const { session, log, provider, ui } = await primed([script, textTurn('continued')], readRegistry())
+      if (!withCall) {
+        expect(await session.runInference()).toEqual({ phase: 'inference' })
+        expect(await log.scan({ type: 'x/core/output-continuation', limit: 2 })).toHaveLength(1)
+        expect((await session.run({ until: 'turn-end', signal: new AbortController().signal })).reason).toBe(
+          'completed',
+        )
+        expect(await log.scan({ type: 'cost/ledger', limit: 3 })).toHaveLength(2)
+        const [first, second] = provider.requests
+        if (!first || !second) throw new Error('Missing continuation request')
+        expect(second.system).toBe(first.system)
+        expect(second.tools).toEqual(first.tools)
+        expect(second.messages.slice(0, first.messages.length)).toEqual(first.messages)
+        const assistants = (await ui.view()).nodes.filter((node) => node.kind === 'assistant')
+        expect(assistants.map((node) => node.text)).toEqual(['partial text', 'continued'])
+        for (const node of assistants) {
+          expect(node.streaming).toBe(false)
+          expect(node.lostChars).toBeUndefined()
+        }
+        return
+      }
       expect(await session.runInference()).toEqual({ phase: 'failure_drain' })
       expect(await log.scan({ type: 'tool/call', limit: 10 })).toHaveLength(0)
       expect(session.op()?.phase).toMatchObject({ kind: 'failure_drain', error: { code: 'OUTPUT_LIMIT' } })
@@ -1288,6 +1315,84 @@ describe('Inference segment', () => {
         'completed',
       )
       expect(provider.calls).toBe(2)
+    },
+  )
+
+  it.each(['repeated tail', 'full context', 'spent hard cap', 'expired deadline'] as const)(
+    'stops a truncated reply with %s',
+    async (kind) => {
+      const accounting = {
+        ...usage(),
+        ...(kind === 'full context'
+          ? { tokens: { input: 128_000, output: 1, cacheRead: 0, cacheWrite: 0 } }
+          : {}),
+      } as InferenceEvent
+      const script: Script = [
+        sent(),
+        { type: 'text_delta', delta: kind === 'repeated tail' ? 'repeat'.repeat(1000) : 'partial' },
+        accounting,
+        { type: 'done', reason: 'length' },
+      ]
+      const provider = fakeProvider([script])
+      let now = 1_757_203_200_000
+      if (kind === 'spent hard cap') {
+        provider.models = () => [modelRecord('default', 'm')]
+        provider.count = async (req) => ({ source: 'provider', tokens: 100, boundHash: req.derivedHash })
+        provider.bindPricing = () => 1
+      }
+      const { session, log } = await openSession({ provider, clock: () => now })
+      session.loopEvents.on('after_model_response', () => {
+        if (kind === 'expired deadline') now += 60_000
+      })
+      await session.enqueue('next-turn', {
+        actor,
+        content: [{ type: 'text', text: 'hi' }],
+        ...(kind === 'spent hard cap' ? { budget: 1, hardBudget: true } : {}),
+        ...(kind === 'expired deadline' ? { timeLimitMs: 60_000 } : {}),
+      })
+      await session.acceptInput()
+      expect(await session.runInference()).toEqual({ phase: 'failure_drain' })
+      expect(await log.scan({ type: 'x/core/output-continuation', limit: 1 })).toHaveLength(0)
+      expect(provider.requests).toHaveLength(1)
+    },
+  )
+
+  it.each(['off', 'medium'] as const)(
+    'recovers the single reasoning-only continuation at %s',
+    async (lowest) => {
+      const cut: Script = [
+        sent(),
+        { type: 'thinking_delta', delta: 'unfinished' },
+        usage(),
+        { type: 'done', reason: 'length' },
+      ]
+      const first = await primed([cut])
+      first.session.preset.model.thinking.primary = 'high'
+      expect(await first.session.runInference()).toEqual({ phase: 'inference' })
+      await first.log.close()
+      const provider = fakeProvider([
+        [{ type: 'error', reason: 'error', code: 'TRANSPORT', message: 'fixture', retryable: true }],
+        cut,
+      ])
+      if (lowest === 'medium')
+        provider.models = () => [
+          {
+            ...modelRecord('default', 'm'),
+            reasoning: true,
+            thinkingLevelMap: { medium: 'medium', high: 'high' },
+          },
+        ]
+      const recovered = await openSession({ storage: first.storage, provider, writerRunId: 'replacement' })
+      await recovered.session.resume()
+      recovered.session.preset.model.retry.baseDelayMs = 0
+      expect(await recovered.session.runInference()).toEqual({ phase: 'inference' })
+      expect(await recovered.session.runInference()).toEqual({ phase: 'failure_drain' })
+      expect(provider.requests.map((req) => req.sampling?.thinking)).toEqual([lowest, lowest])
+      expect(await recovered.log.scan({ type: 'x/core/output-continuation', limit: 2 })).toHaveLength(1)
+      expect(await recovered.log.scan({ type: 'assistant/message', limit: 3 })).toHaveLength(2)
+      expect(await recovered.log.scan({ type: 'cost/ledger', limit: 3 })).toHaveLength(3)
+      expect(recovered.session.pendingEffects()).toEqual([])
+      await recovered.log.close()
     },
   )
 
@@ -1427,6 +1532,7 @@ describe('Inference segment', () => {
     ['TIMEOUT', true],
     ['TRANSPORT', false],
     ['TRANSPORT', true],
+    ['EOF', true],
   ] as const)(
     'recovers a mid-stream %s (visible output: %s) with feedback and no replay of partial work',
     async (code, visible) => {
@@ -1443,14 +1549,15 @@ describe('Inference segment', () => {
               },
             ] satisfies Script)
           : []),
-        {
+      ]
+      if (code !== 'EOF')
+        partial.push({
           type: 'error',
           reason: 'error',
           code,
           message: code === 'TIMEOUT' ? 'total timeout' : 'status=?',
           retryable: true,
-        },
-      ]
+        })
       const { session, provider, log } = await primed([partial, textTurn('recovered')], readRegistry())
       session.preset.model.retry.baseDelayMs = 0
       expect((await session.run({ until: 'turn-end', signal: new AbortController().signal })).reason).toBe(
@@ -1459,7 +1566,7 @@ describe('Inference segment', () => {
       expect(provider.requests).toHaveLength(2)
       const retry = JSON.stringify(provider.requests[1]?.messages)
       expect(retry).toContain('interrupted')
-      expect(retry).toContain(code)
+      expect(retry).toContain(code === 'EOF' ? 'TRANSPORT' : code)
       expect(retry).not.toContain('discard this private reasoning')
       expect(retry).not.toContain('unfinished answer')
       expect(await log.scan({ type: 'tool/call', limit: 10 })).toEqual([])
@@ -1486,14 +1593,16 @@ describe('Inference segment', () => {
       await s.session.acceptInput()
       await s.session.runInference()
       now += 10_000
+      expect(await s.session.runInference()).toEqual({ phase: 'inference' })
+      now += 10_000
       expect(await s.session.runInference()).toEqual({ phase: 'failure_drain' })
       expect((await s.session.run({ until: 'turn-end', signal: new AbortController().signal })).reason).toBe(
         'error',
       )
-      expect(provider.requests).toHaveLength(2)
+      expect(provider.requests).toHaveLength(3)
       expect((await s.log.scan({ type: 'turn/end', limit: 5 }))[0]?.data).toMatchObject({
         reason: 'error',
-        error: { code, message: expect.stringContaining('retries exhausted after 2 attempts') },
+        error: { code, message: expect.stringContaining('retries exhausted after 3 attempts') },
       })
       expect(s.session.pendingEffects()).toEqual([])
     },
@@ -1525,6 +1634,21 @@ describe('Inference segment', () => {
       expect(session.pendingEffects()).toEqual([])
     },
   )
+
+  describe.each(windowErrorRoutes)('%s', (api, cases) => {
+    it.each(cases.map(([label, error, overflow, envelope]) => ({ label, error, overflow, envelope })))(
+      'handles $label from the SDK during normal inference',
+      async ({ error, overflow, envelope }) => {
+        const event = await piHttpError(api, error, 400, envelope)
+        expect(event).toMatchObject({ code: overflow ? 'OVERFLOW' : 'FORMAT', retryable: false })
+        const { session } = await primed([[sent(), event]])
+        session.compaction = { shouldCompact: () => false, onOverflow: () => 'compaction' }
+        expect(await session.runInference()).toEqual({ phase: overflow ? 'compaction' : 'failure_drain' })
+        if (overflow) expect(session.op()?.phase).toMatchObject({ kind: 'compaction', reason: 'overflow' })
+        await session.close()
+      },
+    )
+  })
 
   it('an overflow becomes a compaction only when the port asks for one', async () => {
     const over: Script = [
@@ -1701,6 +1825,28 @@ describe('Inference segment (fix round 1)', () => {
     expect('signature' in (bare[0] ?? {})).toBe(false)
   })
 
+  it('replays a signed tool turn without visible reasoning after reopening the ledger', async () => {
+    const call = toolTurn('read', { path: 'a' })
+    call[call.length - 1] = { type: 'done', reason: 'toolUse', thinkingSignature: 'opaque-tool-signature' }
+    const first = await primed([call], readRegistry())
+    await first.session.runInference()
+    await first.log.close()
+    const provider = fakeProvider([textTurn('done')])
+    const reopened = await openSession({
+      storage: first.storage,
+      registry: readRegistry(),
+      provider,
+      writerRunId: 'replacement',
+    })
+    await reopened.session.resume()
+    await reopened.session.run({ until: 'turn-end', signal: new AbortController().signal })
+    expect(provider.requests[0]?.messages.find((m) => m.role === 'assistant')).toMatchObject({
+      content: [{ type: 'thinking', text: '', signature: 'opaque-tool-signature' }],
+      toolCalls: [{ name: 'read', args: { path: 'a' } }],
+    })
+    await reopened.session.close()
+  })
+
   // The history goes out labelled with the request's own model, so the wire library cannot tell one
   // model's reasoning from another's. Core sends a stored signature back only to the route and model
   // that produced it, as the receipt of that message's own request recorded them.
@@ -1754,6 +1900,59 @@ describe('Inference segment (fix round 1)', () => {
       { type: 'thinking', text: 'why two' },
       { type: 'thinking', text: 'why three', signature: 'reasoning_content' },
     ])
+  })
+
+  it('uses the prepared media-aware estimate when a visible image response is interrupted before usage', async () => {
+    const { estimateRequestTokens } = await import('@agnes/extension-api/host')
+    const run = async (counted?: number) => {
+      const provider = fakeProvider([
+        toolTurn('computer_use', {}),
+        [
+          sent(),
+          { type: 'text_delta', delta: 'partial' },
+          { type: 'error', reason: 'error', code: 'TRANSPORT', message: 'closed', retryable: false },
+        ],
+      ])
+      Object.assign(provider, {
+        models: () => [primaryModel(['text', 'image'])],
+        ...(counted !== undefined
+          ? {
+              count: async (wire: { derivedHash: string }) => ({
+                source: 'provider' as const,
+                tokens: counted,
+                boundHash: wire.derivedHash,
+              }),
+            }
+          : {}),
+      })
+      const { session, log } = await openSession({
+        provider,
+        registry: mediaRegistry(),
+        requestMedia: mediaRuntime,
+        imageInputTokenFallback: ({ imageCount }) => ({ tokens: 123456, imageCount }),
+        hostToolDispatch: {
+          dispatch: async (input) => ({ phase: 'responded', result: await input.invoke() }),
+        },
+      })
+      try {
+        await session.enqueue('next-turn', { content: [{ type: 'text', text: 'capture' }], actor })
+        await session.acceptInput()
+        await session.runInference()
+        await session.runToolsPhase()
+        await session.runInference()
+        const [cost] = await log.scan({ type: 'cost/ledger', order: 'desc', limit: 1 })
+        return { cost: cost?.data, wire: provider.requests.at(-1)! }
+      } finally {
+        await session.close()
+      }
+    }
+    const uncounted = await run()
+    expect(uncounted.cost).toMatchObject({
+      interrupted: true,
+      tokens: { input: estimateRequestTokens(uncounted.wire) },
+    })
+    const counted = await run(12345)
+    expect(counted.cost).toMatchObject({ interrupted: true, tokens: { input: 12345 } })
   })
 
   it('an interrupted spend is told to the ledger seam, so a failing ledger can still fail closed', async () => {
@@ -2513,3 +2712,131 @@ it('exhausts the empty-output retry budget without claiming completion', async (
   expect(session.pendingEffects()).toEqual([])
   expect((await log.scan({ type: 'cost/ledger', limit: 10 })).length).toBe(2)
 })
+
+it('retains the provider error for a retry delay outside the representable timer horizon', async () => {
+  const provider = fakeProvider([
+    [
+      {
+        type: 'error',
+        reason: 'error',
+        code: 'RATE_LIMIT',
+        message: 'capacity exhausted',
+        retryable: true,
+        retryAfterMs: Number.MAX_VALUE,
+      },
+    ],
+  ])
+  const { session } = await openSession({ provider })
+  try {
+    await session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'go' }] })
+    expect(await session.run({ until: 'turn-end', signal: new AbortController().signal })).toMatchObject({
+      reason: 'error',
+      error: { code: 'RATE_LIMIT' },
+    })
+    expect(provider.calls).toBe(1)
+  } finally {
+    await session.close()
+  }
+})
+
+it.each(['primary', 'custom'])(
+  'keeps %s context tokens independent of PNG compression and its financial upper bound',
+  async (loop) => {
+    const { crc32, deflateSync } = await import('node:zlib')
+    function chunk(type: string, data: Buffer) {
+      const body = Buffer.concat([Buffer.from(type), data])
+      const length = Buffer.alloc(4)
+      const crc = Buffer.alloc(4)
+      length.writeUInt32BE(data.length)
+      crc.writeUInt32BE(crc32(body))
+      return Buffer.concat([length, body, crc])
+    }
+    const header = Buffer.alloc(13)
+    header.writeUInt32BE(256, 0)
+    header.writeUInt32BE(256, 4)
+    header[8] = 8
+    header[9] = 6
+    const context: number[] = []
+    const financial: number[] = []
+    for (const compressible of [false, true]) {
+      const stride = 256 * 4 + 1
+      const raw = Buffer.alloc(256 * stride)
+      if (!compressible) {
+        let state = 0x12345678
+        for (let y = 0; y < 256; y++) {
+          const row = y * stride
+          for (let i = 1; i < stride; i++) {
+            state ^= state << 13
+            state ^= state >>> 17
+            state ^= state << 5
+            raw[row + i] = state & 0xff
+          }
+        }
+      }
+      const image = Buffer.concat([
+        Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+        chunk('IHDR', header),
+        chunk('IDAT', deflateSync(raw, { level: compressible ? 9 : 0 })),
+        chunk('IEND', Buffer.alloc(0)),
+      ])
+      const provider = fakeProvider([toolTurn('computer_use', {}), textTurn('done')])
+      provider.models = () => [primaryModel(['text', 'image'])]
+      const infer = provider.infer.bind(provider)
+      provider.infer = (req, opts) => {
+        if (opts.inputTokens !== undefined) context.push(opts.inputTokens)
+        return infer(req, opts)
+      }
+      const { session } = await openSession({
+        provider,
+        registry: mediaRegistry('computer_use', Uint8Array.from(image), 'image/png'),
+        requestMedia: {
+          readArtifact: async () => Uint8Array.from(image),
+          surfaceLimits: {
+            ...mediaRuntime.surfaceLimits,
+            maxCandidateBytes: 400000,
+            maxCandidatePixels: 100000,
+          },
+          mediaLimits: {
+            ...mediaRuntime.mediaLimits,
+            maxBytesPerImage: 400000,
+            maxSelectedBytes: 400000,
+            maxPixelsPerImage: 100000,
+            maxSelectedPixels: 100000,
+          },
+        },
+        imageInputTokenFallback: ({ wire, imageCount }) => {
+          const tokens = Buffer.byteLength(JSON.stringify(wire))
+          financial.push(tokens)
+          return { tokens, imageCount }
+        },
+        hostToolDispatch: {
+          dispatch: async (input) => ({ phase: 'responded', result: await input.invoke() }),
+        },
+      })
+      try {
+        await session.enqueue('next-turn', { content: [{ type: 'text', text: 'capture' }], actor })
+        await session.acceptInput()
+        expect(await session.runInference()).toMatchObject({ phase: 'tools' })
+        expect(await session.runToolsPhase()).toMatchObject({ phase: 'checkpoint' })
+        if (loop === 'custom') {
+          const { createLoopContext } = await import('../src/loop/ports.js')
+          const ctx = await createLoopContext(session)
+          const result = await ctx.model.complete(await ctx.prepareRequest({}), new AbortController().signal)
+          expect(result.at(-1)).toMatchObject({ type: 'done' })
+        } else {
+          expect(await session.runInference()).toMatchObject({ phase: 'checkpoint' })
+        }
+        const wire = provider.requests.at(-1)
+        if (!wire) throw Error('Missing image request')
+        const { interruptedInputTokens } = await import('../src/execution/model-tokens.js')
+        expect(interruptedInputTokens(wire, undefined, financial.at(-1))).toBe(context.at(-1))
+      } finally {
+        await session.close()
+      }
+    }
+    expect(financial[0]!).toBeGreaterThan(financial[1]! + 300000)
+    expect(context).toHaveLength(2)
+    expect(Math.abs(context[0]! - context[1]!)).toBeLessThan(8)
+    expect(context[0]).toBeLessThan(16384)
+  },
+)

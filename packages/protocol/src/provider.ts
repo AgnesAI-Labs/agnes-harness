@@ -120,6 +120,7 @@ export interface Provider {
       signal: AbortSignal
       toolNames: string[]
       retry?: false
+      inputTokens?: number
       /** Synchronous Core limit at the raw adapter boundary, before decoding or trace retention. */
       checkPrivateDelta?: (stream: 'text_delta' | 'thinking_delta', delta: string) => void
       onPhysicalDispatch?: () => void
@@ -144,6 +145,8 @@ export interface Provider {
       }
     },
   ): AsyncIterable<InferenceEvent>
+  /** Pin the deployment conversion and model tariff for this finalized transport request. */
+  bindPricing?: ((req: RequestBody, model: ModelRecord) => number | undefined) | undefined
   models(): ModelRecord[]
   count?(req: RequestBody, opts: { signal: AbortSignal }): Promise<CountResult>
   describeRoute?(

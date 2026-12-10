@@ -9,9 +9,10 @@ import {
   unlinkSync,
   writeFileSync,
 } from 'node:fs'
-import { join, resolve, sep } from 'node:path'
+import { dirname, join, resolve, sep } from 'node:path'
 import { type PackageLock, type Lockfile as ValidatedLockfile, validateLockfile } from '@agnes/protocol'
 import { renameWriteThroughSync, retryWindowsBusySync, syncFileSync } from '@agnes/system-node'
+import { nativeRealpathSync } from '@agnes/system-node/realpath'
 import { PackageError } from './errors.js'
 import { assertCurrentPackageFormat } from './package-format.js'
 import { checkCancelled } from './ports.js'
@@ -150,15 +151,34 @@ export function prepareLockPublication(profileDir: string, lock: Lockfile) {
   }
 }
 
-export async function withLock<T>(
-  profileDir: string,
+const lockQueues = new Map<string, Set<symbol>>()
+
+function checkLockDeadline(lockFile: string, deadline: number): void {
+  if (Date.now() > deadline)
+    throw new PackageError(
+      'E_LOCK_MISMATCH',
+      `could not acquire the package lock ${lockFile}; if no AGH process is running, remove that file and retry`,
+      {
+        // Another holder is alive; this is contention, not an integrity failure.
+        code: 'E_PACKAGE_BUSY',
+        source: { file: 'agnes-lock.json' },
+        detail: {
+          reason: 'busy',
+          lockPath: lockFile,
+          recovery: 'Stop other AGH processes; if none run, delete the lock file and retry.',
+        },
+      },
+    )
+}
+
+async function withDiskLock<T>(
+  lockFile: string,
+  deadline: number,
   fn: () => Promise<T>,
-  opts: { signal?: AbortSignal } = {},
+  signal?: AbortSignal,
 ): Promise<T> {
-  const lockFile = join(profileDir, '.agnes-lock.lock')
-  const deadline = Date.now() + 10_000
   for (;;) {
-    checkCancelled(opts.signal)
+    checkCancelled(signal)
     // The owner is written to a private file first and linked into place, so a running process never
     // sees the lock without its owner. The write is not flushed: the lock only matters while its
     // holder runs, and after power loss an empty or zero-filled owner is malformed, which ownerIsDead
@@ -222,28 +242,43 @@ export async function withLock<T>(
           }
         }
       }
-      if (Date.now() > deadline)
-        throw new PackageError(
-          'E_LOCK_MISMATCH',
-          `could not acquire the package lock ${lockFile}; if no AGH process is running, remove that file and retry`,
-          {
-            // Another holder is alive; this is contention, not an integrity failure.
-            code: 'E_PACKAGE_BUSY',
-            source: { file: 'agnes-lock.json' },
-            detail: {
-              reason: 'busy',
-              lockPath: lockFile,
-              recovery: 'Stop other AGH processes; if none run, delete the lock file and retry.',
-            },
-          },
-        )
+      checkLockDeadline(lockFile, deadline)
       await new Promise((r) => setTimeout(r, 20))
     }
   }
   try {
-    checkCancelled(opts.signal)
+    checkCancelled(signal)
     return await fn()
   } finally {
     removeLockArtifact(lockFile)
+  }
+}
+
+export async function withLock<T>(
+  profileDir: string,
+  fn: () => Promise<T>,
+  opts: { signal?: AbortSignal } = {},
+): Promise<T> {
+  checkCancelled(opts.signal)
+  const deadline = Date.now() + 10_000
+  const lockFile = join(profileDir, '.agnes-lock.lock')
+  const lockDir = dirname(lockFile)
+  const key = existsSync(lockDir) ? nativeRealpathSync(lockDir) : resolve(lockDir)
+  const queue = lockQueues.get(key) ?? new Set<symbol>()
+  const ticket = Symbol()
+  queue.add(ticket)
+  lockQueues.set(key, queue)
+  try {
+    for (;;) {
+      checkCancelled(opts.signal)
+      checkLockDeadline(lockFile, deadline)
+      // Only the first local waiter polls the disk. Other processes still arbitrate via the file.
+      if (queue.values().next().value === ticket)
+        return await withDiskLock(lockFile, deadline, fn, opts.signal)
+      await new Promise((r) => setTimeout(r, 20))
+    }
+  } finally {
+    queue.delete(ticket)
+    if (!queue.size) lockQueues.delete(key)
   }
 }

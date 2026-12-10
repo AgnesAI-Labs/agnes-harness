@@ -7,7 +7,11 @@ import { buildPdfPreview, copyPdfPreviewNotice } from '../../../tools/pdf-previe
 import { buildPresentations } from '../../../tools/presentation-build.mjs'
 import { collectThirdPartyNotices } from '../../../tools/third-party-notices.mjs'
 import { productionWebOptions } from '../../../tools/web-build-options.mjs'
-import { clientPlatformExternals } from '../../../tools/web-client-externals.mjs'
+import {
+  channelDraftStateEntry,
+  channelDraftStateExternal,
+  clientPlatformExternals,
+} from '../../../tools/web-client-externals.mjs'
 import { scrollbarCsp } from '../../../tools/web-scrollbar-csp.mjs'
 import {
   inCssLayer,
@@ -71,7 +75,7 @@ export async function buildWeb(
       banner: {
         js: "import __agnesSharedReact from 'react'; var require = (id) => { if (id === 'react') return __agnesSharedReact; throw Error('Unexpected external require: ' + id) };",
       },
-      plugins: [clientPlatformExternals, scrollbarCsp],
+      plugins: [clientPlatformExternals, channelDraftStateExternal, scrollbarCsp],
       metafile: true,
     }),
   )
@@ -123,10 +127,11 @@ export async function buildWeb(
         'web-locale-catalog': join(root, 'tools', 'vendor', 'web-locale-catalog-entry.js'),
         'goal-renderers': join(root, 'tools', 'vendor', 'goal-renderers-entry.js'),
         'interaction-renderer': join(root, 'tools', 'vendor', 'interaction-renderer-entry.js'),
+        'channel-draft-state': channelDraftStateEntry,
         'presentation-renderers': join(root, 'tools', 'vendor', 'presentation-renderers-entry.js'),
       },
       ...vendorOptions,
-      plugins: [scrollbarCsp, tabsAria, xSurface],
+      plugins: [channelDraftStateExternal, scrollbarCsp, tabsAria, xSurface],
       external: ['react', 'react/jsx-runtime', 'react/jsx-dev-runtime', 'react-dom', 'react-dom/client'],
       // html-react-parser's ESM wrapper enters CJS and calls require('react'). Bind exactly that
       // call to the import-map singleton in every generated vendor chunk; reject other requires.

@@ -18,7 +18,15 @@ const TARGETS: Array<{
     out: 'gen/ts/context-pipeline.ts',
     module: 'ContextPipelineSchema',
   },
-  { schema: 'schema/app-server.json', out: 'gen/ts/app-server.ts', module: 'AppServerV1' },
+  {
+    schema: 'schema/app-server.json',
+    out: 'gen/ts/app-server.ts',
+    module: 'AppServerV1',
+    imports: [
+      { from: 'schema/extension-service.json', defs: ['ProfileServiceReceipt'] },
+      { from: 'schema/session-v1.json', defs: ['DecisionHandle'] },
+    ],
+  },
   { schema: 'schema/worker.json', out: 'gen/ts/worker.ts', module: 'WorkerSchema' },
   {
     schema: 'schema/resource-control.json',
@@ -129,6 +137,7 @@ const TARGETS: Array<{
           'PackageOperationReceipt',
           'PackageOperation',
           'PackageCatalogPage',
+          'PackageCollectionSummary',
           'PackageCommunityVersionV2',
           'PackageCommunityVersionV3',
           'PackageCommunityProvides',

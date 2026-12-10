@@ -23,7 +23,7 @@ import { RELEASE_DEFAULTS } from '@agnes/package-manager'
 import { retainProcessStore } from './storage-live.js'
 import { sqlitePersistenceProvider } from './storage-sqlite-provider.js'
 
-export { sqlitePersistenceProvider } from './storage-sqlite-provider.js'
+export { sqliteMetadata, sqlitePersistenceProvider } from './storage-sqlite-provider.js'
 
 import { ProviderRegistry } from '@agnes/host-common/assemble/provider-registry'
 import type { CrashReclaimStore, TableStore } from './storage-sqlite.js'
@@ -228,6 +228,9 @@ function bridge(
       : {}),
     ...(childControl.claimReservationSend
       ? { claimReservationSend: childControl.claimReservationSend.bind(childControl) }
+      : {}),
+    ...(childControl.listHeldReservations
+      ? { listHeldReservations: childControl.listHeldReservations.bind(childControl) }
       : {}),
     ...(childControl.lookupReservationByIdentity
       ? { lookupReservationByIdentity: childControl.lookupReservationByIdentity.bind(childControl) }

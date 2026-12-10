@@ -2,12 +2,11 @@ import { CoreError, type Seq } from '@agnes/core-common/types'
 import { scanAll, scanPages } from '@agnes/core-ledger/log/scan-pages'
 import type { Inbox, InboxItem } from '@agnes/core-ledger/reduce/shapes'
 import type { Actor, ContentBlock } from '@agnes/protocol'
-import { MAX_FRAME_BYTES, modelImageInputError, validateAgainst } from '@agnes/protocol'
+import { MAX_FRAME_BYTES, validateAgainst } from '@agnes/protocol'
 import { SystemInput as SystemInputSchema } from '@agnes/protocol/gen/session-v1'
 import { commitSessionAttachments, queuedInputSizeFloor } from '../request/attachment-admission.js'
-import { validateUserMessageImages } from '../request/user-message-images.js'
+import { validateQueuedImages } from '../request/user-message-images.js'
 import { type EnqueueMsg, inboxEvent } from './inbox.js'
-import { resolveModel } from './inference.js'
 import type { SessionImpl, TurnEndReason } from './session.js'
 import { inboxOverrideEvents, validateTurnOverrides } from './step-cap.js'
 
@@ -114,13 +113,7 @@ export async function enqueueInput(
     // inbox before decoding large media or allocating its entire serialized frame.
     if (queuedInputSizeFloor([...cur.items, { content }], MAX_FRAME_BYTES - 4096) > MAX_FRAME_BYTES - 4096)
       throw oversized()
-    validateUserMessageImages(content)
-    if (content.some((block) => block.type === 'image')) {
-      const target = resolveModel(s, 'primary')
-      const model = s.d.provider.models().find((m) => m.route === target.route && m.id === target.model)
-      const error = modelImageInputError(model, [{ content }])
-      if (error) throw new CoreError('E_ENVELOPE', error)
-    }
+    validateQueuedImages(s, content)
     if (msg.ifEmpty && cur.items.length)
       throw new CoreError('E_RELATION', 'continuation input competed with pending input')
     // Completion and admission share this lock. A late steer has the same next-turn

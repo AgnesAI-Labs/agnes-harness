@@ -11,7 +11,6 @@ import { fakeModel, fakeRequest } from '../testkit/index.js'
 import { assertLoopbackOnly, installLoopbackOnly, restoreLoopbackOnly } from './loopback-only.js'
 
 // Models in known-models on openai-completions; the last names its own token field.
-const tableModels = ['deepseek-v4.1-flash-1017', 'deepseek-v4-pro', 'deepseek-v4-flash']
 const apis = [
   'openai-completions',
   'openai-responses',
@@ -61,7 +60,13 @@ function reply(api: string): string {
           id: 'resp-loopback',
           status: 'completed',
           output: [],
-          usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 },
+          usage: {
+            input_tokens: 10,
+            output_tokens: 5,
+            total_tokens: 15,
+            input_tokens_details: { cached_tokens: 4 },
+            output_tokens_details: { reasoning_tokens: 2 },
+          },
         },
       },
     ]
@@ -97,7 +102,14 @@ function reply(api: string): string {
         id: 'chatcmpl-loopback',
         model: 'served-model',
         choices: [{ index: 0, delta: { role: 'assistant', content: 'matrix-ok' }, finish_reason: 'stop' }],
-        usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+        usage: {
+          prompt_tokens: 10,
+          completion_tokens: 5,
+          total_tokens: 15,
+          prompt_cache_hit_tokens: 4,
+          prompt_cache_miss_tokens: 6,
+          completion_tokens_details: { reasoning_tokens: 2 },
+        },
       },
     ]
   } else if (api === 'mistral-conversations') {
@@ -169,6 +181,7 @@ it.each(apis)('%s reports final real HTTP bodies on defaults, errors and recover
                     route: 'matrix',
                     api,
                     baseUrl,
+                    contextWindow: 1_000_000,
                     input: ['text', 'image'],
                     maxTokens: 256000,
                   }),
@@ -185,6 +198,7 @@ it.each(apis)('%s reports final real HTTP bodies on defaults, errors and recover
                     route: 'matrix',
                     api,
                     baseUrl,
+                    contextWindow: 1_000_000,
                     input: ['text', 'image'],
                     maxTokens: 256000,
                     compat: { maxTokensField: 'max_completion_tokens' },
@@ -214,7 +228,7 @@ it.each(apis)('%s reports final real HTTP bodies on defaults, errors and recover
       const image = {
         type: 'image' as const,
         mimeType: 'image/png',
-        data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+        data: 'iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAAAAAA6mKC9AAAADUlEQVR4nGNgGAXIAAABEAABoJMRpQAAAABJRU5ErkJggg==',
       }
       const request = fakeRequest({
         route: 'matrix',
@@ -246,11 +260,15 @@ it.each(apis)('%s reports final real HTTP bodies on defaults, errors and recover
           sent_hash: sha256Hex(body),
           derived_hash: request.derivedHash,
           transforms:
-            model === 'compat' || tableModels.includes(model) ? [{ event: 'compat', ext: 'pi' }] : [],
+            model === 'compat' || api === 'openai-completions' ? [{ event: 'compat', ext: 'pi' }] : [],
         },
       })
       expect(JSON.stringify(events[0])).not.toContain('fixture-secret')
       expect(JSON.stringify(events)).not.toContain('cookie-value-never-recorded')
+      if (!fail && (api.endsWith('responses') || api === 'openai-completions'))
+        expect(events.find((e) => e.type === 'usage')).toMatchObject({
+          tokens: { input: 6, output: 5, cacheRead: 4, cacheWrite: 0, reasoning: 2 },
+        })
       const response = events.flatMap((e) => (e.type === 'usage' || e.type === 'error' ? [e.response] : []))
       expect(response).toHaveLength(1)
       expect(response[0]?.headers).toEqual({ 'x-request-id': 'req-loopback' })
@@ -306,7 +324,7 @@ it.each(apis)('%s reports final real HTTP bodies on defaults, errors and recover
     if (api === 'openai-completions') {
       // A gateway sent no cap applies its own (one cut DeepSeek V4.1 flash at 65,536 tokens), and may
       // ignore max_completion_tokens; DeepSeek Harness sends its output cap as max_tokens.
-      expect(first.body).not.toHaveProperty('max_tokens')
+      expect(first.body).toHaveProperty('max_tokens', 8192)
       expect(first.body).not.toHaveProperty('max_completion_tokens')
       const limit = await execute('deepseek-v4.1-flash-1017')
       expect(limit.body).toHaveProperty('max_tokens', 256000)

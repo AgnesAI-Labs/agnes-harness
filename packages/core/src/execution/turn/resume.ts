@@ -3,12 +3,14 @@ import type { EventInput, Seq } from '@agnes/core-common/types'
 import { isNestedCall } from '@agnes/core-ledger'
 import { scanAll } from '@agnes/core-ledger/log/scan-pages'
 import type { EffectNode } from '@agnes/core-ledger/reduce/state'
+import { reconcileInferenceTreeCost } from '../../child/recovered-spend.js'
 import { releaseAbandonedTakeover } from '../../loop/background-takeover-hold.js'
 import { spentOverflowResend } from '../../loop/overflow-recovery.js'
 import { anySideCallInFlight, settleSideCalls } from '../../loop/side-call-receipts.js'
 import { paidEffectsSince } from '../../orchestrator/context-paid-attempt.js'
 import { closeTurn } from '../../step/control.js'
 import type { SessionImpl } from '../../step/session.js'
+import { requestTimeout } from '../../step/time-limit.js'
 import { interruptedRequestNote } from './inference-failure.js'
 import { failureNotes } from './nested-note.js'
 import {
@@ -36,6 +38,78 @@ export type ResumeReport = {
   actions: Array<{ effectId: string; action: ResumeAction }>
 }
 
+async function recoverInference(
+  s: SessionImpl,
+  cur: OpStateObj,
+  root: EffectNode,
+  stepEnd: () => EventInput[],
+): Promise<ResumeAction> {
+  const { cost, output } = await interruptedInferenceCost(s, root)
+  if (cur.control.status === 'cancel_requested') {
+    await s.transition(
+      [cost, s.ev('effect/settled', { effectId: root.effectId, outcome: 'aborted' }), ...stepEnd()],
+      withPhase(cur, {
+        kind: 'failure_drain',
+        error: { code: 'ABORTED', message: 'cancelled before the process died' },
+        provenance: { kind: 'inference', seq: root.intentSeq },
+      }),
+    )
+    return 'aborted'
+  }
+  // A phase that is not an inference holding a pending inference effect is a broken counter.
+  // Defaulting the attempt to 0 would silently hand back a full retry budget and let a wedged
+  // route be retried for ever, so the gap is recorded and the budget is treated as spent.
+  const attempt = cur.phase.kind === 'inference' ? cur.phase.gen.attempt : undefined
+  if (attempt === undefined)
+    await s.diag('invariant', {
+      kind: 'resume-attempt-unknown',
+      effectId: root.effectId,
+      phase: cur.phase.kind,
+    })
+  const [closing] = await s.d.log.scan({
+    type: 'x/core/closing-request',
+    lane: s.lane,
+    fromSeq: cur.meta.triggerSeq,
+    toSeq: root.intentSeq,
+    limit: 1,
+  })
+  const closingReason = (closing?.data as { reason?: string } | undefined)?.reason
+  if (closingReason === 'max_steps' || closingReason === 'deadline') {
+    if (closingReason === 'deadline') await requestTimeout(s)
+    const live = s.op() ?? cur
+    await s.transition(
+      [cost, s.ev('effect/settled', { effectId: root.effectId, outcome: 'error' }), ...stepEnd()],
+      withPhase(live, { kind: 'checkpoint', continuation: 'may_finish', triggerSeq: cur.meta.triggerSeq }),
+    )
+    return 'error'
+  }
+  if (
+    attempt !== undefined &&
+    attempt + 1 < s.preset.model.retry.maxAttempts &&
+    !(await spentOverflowResend(s, cur.meta.triggerSeq, root.intentSeq))
+  ) {
+    await s.transition(
+      [
+        cost,
+        s.ev('effect/settled', { effectId: root.effectId, outcome: 'error' }),
+        ...(output > 0 ? [interruptedRequestNote(s, 'INTERRUPTED')] : []),
+        ...stepEnd(),
+      ],
+      withPhase(cur, { kind: 'inference', gen: { status: 'ready', attempt: attempt + 1 } }),
+    )
+    return 'retry'
+  }
+  await s.transition(
+    [cost, s.ev('effect/settled', { effectId: root.effectId, outcome: 'error' }), ...stepEnd()],
+    withPhase(cur, {
+      kind: 'failure_drain',
+      error: { code: 'INTERRUPTED', message: 'inference interrupted; retries exhausted' },
+      provenance: { kind: 'inference', seq: root.intentSeq },
+    }),
+  )
+  return 'error'
+}
+
 /**
  * Reconciles what the ledger says was in flight when the process died. It reads the program counter
  * and the effects that were announced and never settled; it never folds history back, because the
@@ -52,9 +126,10 @@ export type ResumeReport = {
  * continued.
  */
 export async function resumeSession(s: SessionImpl, o: { mode?: ResumeMode } = {}): Promise<ResumeReport> {
-  if (o.mode === 'close') return closeInterrupted(s)
   const op = s.op()
+  await reconcileInferenceTreeCost(s, op?.meta.triggerSeq)
   if (!op) return { state: 'idle', actions: [] }
+  if (o.mode === 'close') return closeInterrupted(s)
   await s.rehydrateTurn(op)
   const actions: ResumeReport['actions'] = []
   // Read afresh at each use rather than once at the top, the way `closeTurn` reads it: a branch that
@@ -67,55 +142,8 @@ export async function resumeSession(s: SessionImpl, o: { mode?: ResumeMode } = {
     const cur = s.op()
     if (!cur) break
     if (root.kind === 'inference') {
-      const { cost, output } = await interruptedInferenceCost(s, root)
-      if (cur.control.status === 'cancel_requested') {
-        await s.transition(
-          [cost, s.ev('effect/settled', { effectId: root.effectId, outcome: 'aborted' }), ...stepEnd()],
-          withPhase(cur, {
-            kind: 'failure_drain',
-            error: { code: 'ABORTED', message: 'cancelled before the process died' },
-            provenance: { kind: 'inference', seq: root.intentSeq },
-          }),
-        )
-        actions.push({ effectId: root.effectId, action: 'aborted' })
-        continue
-      }
-      // A phase that is not an inference holding a pending inference effect is a broken counter.
-      // Defaulting the attempt to 0 would silently hand back a full retry budget and let a wedged
-      // route be retried for ever, so the gap is recorded and the budget is treated as spent.
-      const attempt = cur.phase.kind === 'inference' ? cur.phase.gen.attempt : undefined
-      if (attempt === undefined)
-        await s.diag('invariant', {
-          kind: 'resume-attempt-unknown',
-          effectId: root.effectId,
-          phase: cur.phase.kind,
-        })
-      if (
-        attempt !== undefined &&
-        attempt + 1 < s.preset.model.retry.maxAttempts &&
-        !(await spentOverflowResend(s, cur.meta.triggerSeq, root.intentSeq))
-      ) {
-        await s.transition(
-          [
-            cost,
-            s.ev('effect/settled', { effectId: root.effectId, outcome: 'error' }),
-            ...(output > 0 ? [interruptedRequestNote(s, 'INTERRUPTED')] : []),
-            ...stepEnd(),
-          ],
-          withPhase(cur, { kind: 'inference', gen: { status: 'ready', attempt: attempt + 1 } }),
-        )
-        actions.push({ effectId: root.effectId, action: 'retry' })
-        continue
-      }
-      await s.transition(
-        [cost, s.ev('effect/settled', { effectId: root.effectId, outcome: 'error' }), ...stepEnd()],
-        withPhase(cur, {
-          kind: 'failure_drain',
-          error: { code: 'INTERRUPTED', message: 'inference interrupted; retries exhausted' },
-          provenance: { kind: 'inference', seq: root.intentSeq },
-        }),
-      )
-      actions.push({ effectId: root.effectId, action: 'error' })
+      actions.push({ effectId: root.effectId, action: await recoverInference(s, cur, root, stepEnd) })
+      await reconcileInferenceTreeCost(s, cur.meta.triggerSeq)
       continue
     }
     if (root.kind === 'media') {
@@ -272,5 +300,6 @@ export async function closeInterrupted(
     const cost = inferenceCosts.get(effectId)
     if (cost) await settlement?.committed(cost, seq)
   }
+  await reconcileInferenceTreeCost(s, op.meta.triggerSeq)
   return { state: 'resumed', phase: 'terminal', actions }
 }

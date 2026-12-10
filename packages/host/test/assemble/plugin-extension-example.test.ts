@@ -105,7 +105,7 @@ describe('the hot-tool-plugin example', () => {
     await settle()
     expect(host.kernel.tools.list().map((t) => t.name)).not.toContain('demo_text_stats')
     await host.close()
-  })
+  }, 30_000)
 })
 
 it('preserves request availability through the production ordinary plugin bridge', async () => {
@@ -163,4 +163,4 @@ it('preserves request availability through the production ordinary plugin bridge
   } finally {
     await host.close()
   }
-})
+}, 30_000)

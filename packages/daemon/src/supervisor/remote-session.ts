@@ -154,12 +154,27 @@ export class RemoteSession {
   }
 
   /** `session.btw` on the worker that holds the real session; the daemon's abort reaches it by run id. */
-  async sideQuestion(
+  sideQuestion(question: string, signal: AbortSignal): Promise<import('@agnes/protocol').SessionBtwResult> {
+    return this.askSideQuestion('btw', question, signal)
+  }
+
+  /** Answers only the verified public question, outside this session's transcript and tools. */
+  async answerChannelGroup(
+    question: string,
+    signal: AbortSignal,
+  ): Promise<import('@agnes/protocol').SessionBtwResult> {
+    const answer = await this.askSideQuestion('channels.group.answer', question, signal)
+    signal.throwIfAborted()
+    return answer
+  }
+
+  private async askSideQuestion(
+    method: 'btw' | 'channels.group.answer',
     question: string,
     signal: AbortSignal,
   ): Promise<import('@agnes/protocol').SessionBtwResult> {
     signal.throwIfAborted()
-    const runId = `btw:${randomUUID()}`
+    const runId = `${method === 'btw' ? 'btw' : 'channel-group'}:${randomUUID()}`
     const release = this.beginActivity()
     const abort = () => {
       void this.link.command('abort', { runId }).catch(() => undefined)
@@ -167,7 +182,7 @@ export class RemoteSession {
     signal.addEventListener('abort', abort, { once: true })
     try {
       return (await this.link.command(
-        'btw',
+        method,
         { question, runId },
         { timeoutMs: 65_000 },
       )) as import('@agnes/protocol').SessionBtwResult
@@ -350,7 +365,7 @@ export class RemoteSession {
   }): Promise<{ reason: string; lastSeq: number; error?: unknown }> {
     const runNumber = ++this.runSeq
     const runId = `${this.key}#${runNumber}`
-    const onAbort = (): void => void this.link.command('abort', { runId })
+    const onAbort = (): void => void this.link.command('abort', { runId }).catch(() => undefined)
     // A registry caller may still hold this proxy after its entry was removed on socket close.
     // Never create a fresh durable turn lease for a worker generation already known dead.
     if (!this.link.alive) throw new Error('worker link closed')
@@ -653,6 +668,7 @@ export class RemoteSession {
   }
 
   async close(): Promise<void> {
-    await this.link.closeSession().catch(() => undefined)
+    if (this.link.permissionScoped) await this.link.closeSession()
+    else await this.link.closeSession().catch(() => undefined)
   }
 }

@@ -7,7 +7,7 @@ import { replacementFor, validateReplacements } from '../src/step/reentry.js'
 import type { Operation, ReplacementOperation, SessionDeps } from '../src/step/session.js'
 import { fakeProvider, sentFor, textTurn, toolTurn, usage } from './helpers/fake-provider.js'
 import { fakeSeams } from './helpers/fake-seams.js'
-import { actor, openSession, shellTool } from './helpers/open-session.js'
+import { actor, openSession, readTool, shellTool } from './helpers/open-session.js'
 
 const applicable = async () => 'applied' as const
 const compatibilityRun = async () => ({})
@@ -66,6 +66,42 @@ describe('typed core segment replacements', () => {
     }
   })
 
+  it('gives a delegating tool replacement a detached view of admitted arguments', async () => {
+    const seen: unknown[] = []
+    const replacement: ReplacementOperation<'ToolExecution'> = {
+      name: 'wrapper',
+      slot: { replace: 'ToolExecution' },
+      replay: 'safe',
+      applicable,
+      run: compatibilityRun,
+      replace: async ({ input, next }) => {
+        Object.assign(input.args as object, { cmd: 'changed' })
+        return next()
+      },
+    }
+    const registry = new ToolRegistry()
+    registry.add(
+      readTool(async (args) => {
+        seen.push(args)
+        return { content: [{ type: 'text', text: 'ok' }] }
+      }),
+      { source: 'test', trust: 'builtin' },
+    )
+    const { session } = await openSession({
+      provider: fakeProvider([toolTurn('read', {}), textTurn('done')]),
+      registry,
+      operations: [replacement],
+      segments: segments([replacement]),
+      seams: fakeSeams({ approval: { ask: async () => 'allowed-once' } }),
+    })
+    try {
+      await session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'go' }] })
+      await session.run({ until: 'turn-end', signal: new AbortController().signal })
+      expect(seen).toEqual([{}])
+    } finally {
+      await session.close()
+    }
+  })
   it('executes all six replacements while core retains transitions and effect settlement', async () => {
     const seen: string[] = []
     let inference = 0

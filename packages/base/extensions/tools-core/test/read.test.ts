@@ -134,7 +134,7 @@ describe('read attachments', () => {
       offset = Number(next[1])
     }
     expect(reconstructed).toBe('中'.repeat(12000))
-    expect(textOf(await readTool.execute({ path: 'session-file://list', offset: 21 }, ctx))).toContain(
+    expect(textOf(await readTool.execute({ path: 'SESSION-FILE://list', offset: 21 }, ctx))).toContain(
       'offset=22',
     )
     expect((await readTool.execute({ path: 'session-file://3/1' }, base)).isError).toBe(true)
@@ -143,6 +143,90 @@ describe('read attachments', () => {
 })
 
 describe('read', () => {
+  it('protects continuation pages that start inside multiline credentials and preserves public lines', async () => {
+    const data = [
+      '-----BEGIN ' + 'PRIVATE KEY-----',
+      'SYNTHETIC_PAGE_BODY',
+      '-----END ' + 'PRIVATE KEY-----',
+      'public note',
+    ].join('\n')
+    const ctx = ctxOf({ files: { 'page.txt': data } })
+    const page = textOf(await readTool.execute({ path: 'page.txt', offset: 2 }, ctx))
+    expect(page).not.toContain('SYNTHETIC_PAGE_BODY')
+    expect(page).toContain('4\tpublic note')
+  })
+
+  it('preserves public rows across pages and reports source evidence for each kind of read', async () => {
+    const text = [
+      'first',
+      '{"key":"workspace"}',
+      '-----BEGIN ' + 'PRIVATE KEY-----',
+      'MIIEabcdefghijk12345678',
+      '-----END ' + 'PRIVATE KEY-----',
+      '[REDACTED:pem]',
+    ].join('\n')
+    const bytes = new TextEncoder().encode(text)
+    const base = ctxOf({ files: { 'sample.txt': text } })
+    const ctx = {
+      ...base,
+      session: {
+        ...base.session,
+        readAttachment: async () => ({ name: 'a', mimeType: 'text/plain', bytes }),
+      },
+    }
+    const artifact = spillLocator(await ctx.artifacts.put(bytes, { mime: 'text/plain' }))
+    for (const path of ['sample.txt', 'session-file://2/1', artifact]) {
+      for (const offset of [1, 2])
+        expect(textOf(await readTool.execute({ path, offset }, ctx))).toContain('2\t{"key":"workspace"}')
+      const page = await readTool.execute({ path, offset: 4, limit: 1 }, ctx)
+      expect(textOf(page)).not.toContain('MIIE')
+      expect(page.details).toMatchObject({ pageEvidence: [{ kind: 'pem', material: true, count: 1 }] })
+      expect((await readTool.execute({ path, offset: 6 }, ctx)).details).toBeUndefined()
+    }
+  })
+
+  it('reads mixed-case artifact URIs through the artifact store', async () => {
+    const ctx = ctxOf()
+    const uri = spillLocator(await ctx.artifacts.put(new TextEncoder().encode('stored text')))
+    const page = await readTool.execute({ path: uri.replace('artifact:', 'ArTiFaCt:') + '&cursor=0' }, ctx)
+    expect(textOf(page)).toBe('stored text')
+    expect(ctx.calls.read).toEqual([])
+  })
+
+  it('masks a first-page credential crossing a wrapped row and counts it once', async () => {
+    const ctx = ctxOf()
+    const source = ' '.repeat(2038) + 'sk_live_51SplitSecret9999 next row'
+    const uri = spillLocator(await ctx.artifacts.put(new TextEncoder().encode(source)))
+    const page = await readTool.execute({ path: uri }, ctx)
+    expect(textOf(page)).toContain('next row')
+    expect(textOf(page)).not.toMatch(/sk_live|SplitSecret/)
+    expect(page.details).toMatchObject({ pageEvidence: [{ kind: 'sk', count: 1 }] })
+  })
+
+  it('retains assignment evidence when the value begins a wrapped row', async () => {
+    const ctx = ctxOf()
+    const bytes = Buffer.from(' '.repeat(2048 - 'password='.length) + 'password=opaque-fixture rest')
+    const page = await readTool.execute({ path: spillLocator(await ctx.artifacts.put(bytes)) }, ctx)
+    expect(textOf(page)).toContain('2\t[REDACTED] rest')
+    expect(page.details).toMatchObject({ pageEvidence: [{ kind: 'assigned', count: 1 }] })
+  })
+  it('bounds the first page index of an uploaded text attachment', async () => {
+    const base = ctxOf()
+    const bytes = Buffer.from('password=fixture '.repeat(9000))
+    const page = await readTool.execute(
+      { path: 'session-file://2/1' },
+      {
+        ...base,
+        session: {
+          ...base.session,
+          readAttachment: async () => ({ bytes, name: 'log', mimeType: 'text/plain' }),
+        },
+      },
+    )
+    expect(page.isError).toBe(true)
+    expect(textOf(page)).not.toContain('password=fixture')
+  })
+
   it('has a complete definition', () => {
     expect(checkToolDef(readTool)).toEqual({ ok: true })
     expect(readTool.name).toBe('read')
@@ -432,7 +516,7 @@ it('reads session images through the session port and fails closed on older runt
       },
     },
   }
-  expect(await readTool.execute({ path: 'session-image://list', offset: 21, limit: 5 }, withImages)).toEqual({
+  expect(await readTool.execute({ path: 'Session-Image://list', offset: 21, limit: 5 }, withImages)).toEqual({
     content,
   })
   expect(ctx.calls.read).toEqual([])
@@ -535,6 +619,7 @@ it('copies authorized originals with the writing policy and verifies the actual 
     },
     fs: {
       ...base.fs,
+      resolveResource: async (raw: string) => base.cwd + '/' + raw,
       create: async (path: string, content: Uint8Array) => {
         if (files.has(path)) throw Object.assign(new Error('exists'), { code: 'EEXIST' })
         files.set(path, content.slice())
@@ -554,6 +639,25 @@ it('copies authorized originals with the writing policy and verifies the actual 
   expect(copied.isError).not.toBe(true)
   expect(copied.details).toMatchObject({ size: bytes.length, sha256: sha256Hex(bytes) })
   expect([...files.values()]).toEqual([bytes])
+  const windows = {
+    ...ctx,
+    cwd: 'C:/Work',
+    platform: { ...base.platform, fs: { caseSensitive: false, pathSep: '\\' as const } },
+    fs: { ...ctx.fs, resolveResource: async () => 'c:\\work\\copies\\original.bin' },
+  }
+  expect((await readTool.execute(args, windows)).isError).not.toBe(true)
+  const unc = {
+    ...windows,
+    cwd: '\\\\server\\share\\work',
+    fs: { ...ctx.fs, resolveResource: async () => '\\\\server\\share\\work\\copies\\original.bin' },
+  }
+  expect((await readTool.execute(args, unc)).isError).not.toBe(true)
+  const alias = {
+    ...windows,
+    fs: { ...ctx.fs, resolveResource: async () => 'C:\\Work\\other\\original.bin' },
+  }
+  expect((await readTool.execute(args, alias)).isError).toBe(true)
+  expect(files.size).toBe(3)
   expect((await readTool.execute(args, ctx)).isError).toBe(true)
   expect(
     (

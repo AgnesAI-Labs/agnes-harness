@@ -143,11 +143,27 @@
         }
       }
     },
+    "InstalledChannelSummary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["packageId", "state"],
+      "properties": {
+        "packageId": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "state": { "enum": ["active", "disabled", "failed", "untrusted"] },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 160 }
+      }
+    },
     "ChannelCatalogResult": {
       "type": "object",
       "additionalProperties": false,
       "required": ["providers"],
-      "properties": { "providers": { "type": "array", "items": { "$ref": "#/$defs/JsonValue" } } }
+      "properties": {
+        "providers": { "type": "array", "items": { "$ref": "#/$defs/JsonValue" } },
+        "installedChannels": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/InstalledChannelSummary" }
+        }
+      }
     },
     "ChannelPairingParams": {
       "description": "Channel pairing administration. Minting a pairing code requires a person's approval: the first call returns an approval-required receipt and the call repeated with the same operationId after approval returns the code once.",
@@ -192,6 +208,280 @@
     "ChannelPairingResult": {
       "type": "object",
       "additionalProperties": { "$ref": "#/$defs/JsonValue" }
+    },
+    "ChannelAuthSessionBinding": {
+      "anyOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["sessionId"],
+          "properties": {
+            "sessionId": { "type": "string", "minLength": 1, "maxLength": 512 },
+            "instanceId": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,47}$" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "operationId"],
+          "properties": {
+            "kind": { "const": "new-session" },
+            "operationId": { "type": "string", "minLength": 1, "maxLength": 128 }
+          }
+        }
+      ]
+    },
+    "ChannelAuthStartParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["extension", "mode"],
+      "properties": {
+        "extension": { "type": "string", "minLength": 1, "maxLength": 512 },
+        "mode": { "enum": ["qr", "device-code"] },
+        "config": { "$ref": "#/$defs/JsonValue" },
+        "bind": { "$ref": "#/$defs/ChannelAuthSessionBinding" }
+      }
+    },
+    "ChannelAuthPollParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["attemptId"],
+      "properties": {
+        "attemptId": { "type": "string", "pattern": "^[a-f0-9]{32}$" },
+        "bind": { "$ref": "#/$defs/ChannelAuthSessionBinding" }
+      }
+    },
+    "ChannelAuthSubmitCodeParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["attemptId", "code"],
+      "properties": {
+        "attemptId": { "type": "string", "pattern": "^[a-f0-9]{32}$" },
+        "code": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "bind": { "$ref": "#/$defs/ChannelAuthSessionBinding" }
+      }
+    },
+    "ChannelAuthCancelParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["attemptId"],
+      "properties": {
+        "attemptId": { "type": "string", "pattern": "^[a-f0-9]{32}$" },
+        "bind": { "$ref": "#/$defs/ChannelAuthSessionBinding" }
+      }
+    },
+    "ChannelAuthCancelResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["cancelled"],
+      "properties": {
+        "cancelled": { "type": "boolean" }
+      }
+    },
+    "ChannelAuthAccountMeta": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "accountId": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 128 }
+      }
+    },
+    "ChannelAuthStepResult": {
+      "description": "Host-sanitized interactive channel authentication step. Plaintext credentials never cross this boundary.",
+      "anyOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["attemptId", "state", "receipt"],
+          "properties": {
+            "attemptId": { "type": "string", "pattern": "^[a-f0-9]{32}$" },
+            "state": { "const": "approval-required" },
+            "receipt": { "$ref": "extension-service.json#/$defs/ProfileServiceReceipt" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["attemptId", "state", "instanceId"],
+          "properties": {
+            "attemptId": { "type": "string", "pattern": "^[a-f0-9]{32}$" },
+            "state": { "const": "bound" },
+            "instanceId": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,47}$" },
+            "sessionId": { "type": "string", "minLength": 1, "maxLength": 512 },
+            "created": { "type": "boolean" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["attemptId", "state", "qrPayload", "expiresAt"],
+          "properties": {
+            "attemptId": { "type": "string", "pattern": "^[a-f0-9]{32}$" },
+            "state": { "const": "qr" },
+            "qrPayload": { "type": "string", "minLength": 1, "maxLength": 2048 },
+            "expiresAt": { "type": "string", "format": "date-time" },
+            "hint": { "type": "string", "maxLength": 512 }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["attemptId", "state", "userCode", "verificationUrl", "expiresAt"],
+          "properties": {
+            "attemptId": { "type": "string", "pattern": "^[a-f0-9]{32}$" },
+            "state": { "const": "device-code" },
+            "userCode": { "type": "string", "minLength": 1, "maxLength": 64 },
+            "verificationUrl": { "type": "string", "minLength": 8, "maxLength": 2048 },
+            "expiresAt": { "type": "string", "format": "date-time" },
+            "hint": { "type": "string", "maxLength": 512 }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["attemptId", "state"],
+          "properties": {
+            "attemptId": { "type": "string", "pattern": "^[a-f0-9]{32}$" },
+            "state": { "const": "scanned" },
+            "hint": { "type": "string", "maxLength": 512 }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["attemptId", "state"],
+          "properties": {
+            "attemptId": { "type": "string", "pattern": "^[a-f0-9]{32}$" },
+            "state": { "const": "verify-code" },
+            "prompt": { "type": "string", "maxLength": 512 },
+            "minLength": { "type": "integer", "minimum": 1, "maximum": 32 },
+            "maxLength": { "type": "integer", "minimum": 1, "maximum": 32 },
+            "expiresAt": { "type": "string", "format": "date-time" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["attemptId", "state", "credentialRefs"],
+          "properties": {
+            "attemptId": { "type": "string", "pattern": "^[a-f0-9]{32}$" },
+            "state": { "const": "completed" },
+            "credentialRefs": {
+              "type": "object",
+              "maxProperties": 32,
+              "propertyNames": { "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,63}$" },
+              "additionalProperties": {
+                "type": "string",
+                "pattern": "^secret://[a-z0-9-]+/[a-z0-9._-]+$",
+                "maxLength": 256
+              }
+            },
+            "accountMeta": { "$ref": "#/$defs/ChannelAuthAccountMeta" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["attemptId", "state"],
+          "properties": {
+            "attemptId": { "type": "string", "pattern": "^[a-f0-9]{32}$" },
+            "state": { "const": "expired" },
+            "message": { "type": "string", "maxLength": 512 }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["attemptId", "state"],
+          "properties": {
+            "attemptId": { "type": "string", "pattern": "^[a-f0-9]{32}$" },
+            "state": { "const": "failed" },
+            "code": { "type": "string", "pattern": "^[a-z0-9-]{1,48}$" },
+            "message": { "type": "string", "maxLength": 512 }
+          }
+        }
+      ]
+    },
+    "SessionChannelsListParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sessionId"],
+      "properties": {
+        "sessionId": { "type": "string", "minLength": 1, "maxLength": 512 }
+      }
+    },
+    "SessionChannelsListResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["channels"],
+      "properties": {
+        "channels": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["extension", "providerId", "instances"],
+            "properties": {
+              "extension": { "type": "string", "minLength": 1, "maxLength": 512 },
+              "providerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+              "instances": { "$ref": "#/$defs/JsonValue" }
+            }
+          }
+        }
+      }
+    },
+    "SessionChannelBindingCapabilities": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "readHistory": { "type": "boolean" },
+        "postMessage": { "type": "boolean" }
+      }
+    },
+    "SessionChannelsBindParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sessionId", "extension", "instanceId", "targetId", "expectedVersion", "commandId"],
+      "properties": {
+        "sessionId": { "type": "string", "minLength": 1, "maxLength": 512 },
+        "extension": { "type": "string", "minLength": 1, "maxLength": 512 },
+        "instanceId": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,47}$" },
+        "targetId": { "type": "string", "pattern": "^[a-f0-9]{32}$" },
+        "mode": { "type": "string", "enum": ["sync", "notify-approve", "context-only"] },
+        "verbosity": { "type": "string", "enum": ["concise", "verbose"] },
+        "capabilities": { "$ref": "#/$defs/SessionChannelBindingCapabilities" },
+        "expectedVersion": { "type": "integer", "minimum": 0 },
+        "commandId": { "type": "string", "minLength": 1, "maxLength": 128 }
+      }
+    },
+    "SessionChannelsUpdateParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sessionId", "extension", "instanceId", "expectedVersion", "commandId"],
+      "properties": {
+        "sessionId": { "type": "string", "minLength": 1, "maxLength": 512 },
+        "extension": { "type": "string", "minLength": 1, "maxLength": 512 },
+        "instanceId": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,47}$" },
+        "targetId": { "type": "string", "pattern": "^[a-f0-9]{32}$" },
+        "mode": { "type": "string", "enum": ["sync", "notify-approve", "context-only"] },
+        "verbosity": { "type": "string", "enum": ["concise", "verbose"] },
+        "capabilities": { "$ref": "#/$defs/SessionChannelBindingCapabilities" },
+        "expectedVersion": { "type": "integer", "minimum": 0 },
+        "commandId": { "type": "string", "minLength": 1, "maxLength": 128 }
+      }
+    },
+    "SessionChannelsUnbindParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sessionId", "extension", "instanceId", "expectedVersion", "commandId"],
+      "properties": {
+        "sessionId": { "type": "string", "minLength": 1, "maxLength": 512 },
+        "extension": { "type": "string", "minLength": 1, "maxLength": 512 },
+        "instanceId": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,47}$" },
+        "targetId": { "type": "string", "pattern": "^[a-f0-9]{32}$" },
+        "expectedVersion": { "type": "integer", "minimum": 0 },
+        "commandId": { "type": "string", "minLength": 1, "maxLength": 128 }
+      }
     },
     "JsonValue": {
       "anyOf": [
@@ -3664,6 +3954,9 @@
           "type": "string",
           "maxLength": 2048
         },
+        "metricsSessionResource": {
+          "type": "boolean"
+        },
         "logsEndpoint": {
           "type": "string",
           "maxLength": 2048
@@ -3719,6 +4012,10 @@
           "enum": ["disabled", "idle", "ok", "backoff", "rejected", "closed"]
         },
         "queued": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "seriesDropped": {
           "type": "integer",
           "minimum": 0
         },
@@ -4477,6 +4774,38 @@
     },
     "_agnes/v1/channels.catalog": { "params": "AdminEmpty", "result": "ChannelCatalogResult" },
     "_agnes/v1/channels.pairing": { "params": "ChannelPairingParams", "result": "ChannelPairingResult" },
+    "_agnes/v1/channels.auth.start": {
+      "params": "ChannelAuthStartParams",
+      "result": "ChannelAuthStepResult"
+    },
+    "_agnes/v1/channels.auth.poll": {
+      "params": "ChannelAuthPollParams",
+      "result": "ChannelAuthStepResult"
+    },
+    "_agnes/v1/channels.auth.submitCode": {
+      "params": "ChannelAuthSubmitCodeParams",
+      "result": "ChannelAuthStepResult"
+    },
+    "_agnes/v1/channels.auth.cancel": {
+      "params": "ChannelAuthCancelParams",
+      "result": "ChannelAuthCancelResult"
+    },
+    "_agnes/v1/session.channels.list": {
+      "params": "SessionChannelsListParams",
+      "result": "SessionChannelsListResult"
+    },
+    "_agnes/v1/session.channels.bind": {
+      "params": "SessionChannelsBindParams",
+      "result": "JsonValue"
+    },
+    "_agnes/v1/session.channels.update": {
+      "params": "SessionChannelsUpdateParams",
+      "result": "JsonValue"
+    },
+    "_agnes/v1/session.channels.unbind": {
+      "params": "SessionChannelsUnbindParams",
+      "result": "JsonValue"
+    },
     "_agnes/v1/admin.search.get": {
       "params": "AdminEmpty",
       "result": "AdminSearchResult"

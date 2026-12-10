@@ -1,4 +1,4 @@
-import { dirname } from 'node:path'
+import { basename, dirname } from 'node:path'
 import { hasChildControl, recoverCreatingChildAttempts } from '@agnes/core'
 import { ownHomes, ownStateRoots, privateStateRoots } from '@agnes/host-common/paths'
 import {
@@ -6,10 +6,18 @@ import {
   type HostLockedPackageMutationRuntime,
 } from '@agnes/host-computer-use/computer-use/locked-package-mutation-runtime'
 import { ProfileActivations } from '@agnes/host-extensions/profile/activation'
+import {
+  type ChannelAuthManager,
+  type ChannelAuthProviderEntry,
+  createChannelAuthManager,
+} from '@agnes/host-extensions/profile/channel-auth'
 import { ChannelTargets } from '@agnes/host-extensions/profile/channel-targets'
 import { ProfileManagedResources } from '@agnes/host-extensions/profile/managed'
+import type { SessionChannelHub } from '@agnes/host-extensions/profile/session-channel-hub'
 import { ProfileStreams } from '@agnes/host-extensions/profile/streams'
 import { ProfileWakeBindings } from '@agnes/host-extensions/profile/wakes'
+import { createCredentialStore } from '@agnes/host-infrastructure/adapters/credential-store'
+import { resolveFileSecretsDirectory } from '@agnes/host-infrastructure/adapters/file-secrets-dir'
 import { createPlatform } from '@agnes/host-infrastructure/adapters/platform'
 import { createSessionGitWorktreeService } from '@agnes/host-infrastructure/git-worktrees'
 import type { WindowsAclExecution } from '@agnes/host-infrastructure/windows-acl/execution'
@@ -17,9 +25,12 @@ import { createWindowsAclExecution } from '@agnes/host-infrastructure/windows-ac
 import type { SandboxProviderSlot } from '@agnes/host-providers/adapters/sandbox-providers'
 import { SessionEnvironmentStore } from '@agnes/host-providers/profile/session-environment'
 import { RELEASE_DEFAULTS } from '@agnes/package-manager'
+import { sha256Hex } from '@agnes/protocol'
 import { type AdapterBundle, openAdapters } from '../adapters/index.js'
+import { channelAuthCredentialStages } from './channel-auth-credentials.js'
 import type { AssemblyContext } from './context.js'
 import type { PackageSet } from './packages.js'
+import { createProcessSessionChannelHub } from './session-channel-hub.js'
 
 /**
  * Process scope: what is opened against the host's own storage, platform and secrets, and is
@@ -29,8 +40,12 @@ import type { PackageSet } from './packages.js'
  */
 export type ProcessServices = Readonly<{
   channelDirectory: Map<string, () => import('@agnes/protocol').JsonValue>
+  channelAuthProviders: Map<string, () => ChannelAuthProviderEntry>
+  channelAuth: ChannelAuthManager
   /** Pairings of channel chats to managed services; one per profile in this process. */
   channelTargets: ChannelTargets
+  /** Host-owned session channel tool hub exposing opt-in read/post tools per session. */
+  sessionChannelHub: SessionChannelHub
   profileManaged: ProfileManagedResources
   profileStreams: ProfileStreams
   profileWakes: ProfileWakeBindings
@@ -76,6 +91,40 @@ async function openWindowsAcl(
     localProviderId: RELEASE_DEFAULTS.sandboxProvider,
     pid: process.pid,
     nodeExecutable: adapters.windowsNodeExecutable,
+  })
+}
+
+function openChannelAuth(
+  ctx: AssemblyContext,
+  adapters: AdapterBundle,
+  providers: ReadonlyMap<string, () => ChannelAuthProviderEntry>,
+): ChannelAuthManager {
+  const secretsConfig = ctx.profile.adapters.secrets
+  const secretsDir =
+    secretsConfig.kind === 'file'
+      ? resolveFileSecretsDirectory({ path: secretsConfig.path, dataDir: ctx.dataDir })
+      : undefined
+  const store =
+    secretsDir && basename(secretsDir) === 'secrets'
+      ? createCredentialStore({ root: dirname(secretsDir) })
+      : undefined
+  return createChannelAuthManager({
+    providers,
+    ...(store && secretsDir
+      ? {
+          writeSecret: (ref, value) => store.putApiKey(ref, value),
+          removeSecret: (ref) => store.remove(ref),
+          credentialStages: channelAuthCredentialStages({
+            metadata: adapters.storage.metadata,
+            profile: ctx.profile.name,
+            storeIdentity: sha256Hex(secretsDir),
+            remove: (ref, admission) => store.remove(ref, admission),
+            log: ctx.deps.log,
+            clock: Date.now,
+          }),
+        }
+      : {}),
+    log: ctx.deps.log,
   })
 }
 
@@ -171,9 +220,17 @@ export async function openProcessServices(ctx: AssemblyContext, pkgs: PackageSet
     channelTargets.targets,
   )
   rollback.push('profile-managed', () => profileManaged.close())
+  const channelDirectory = new Map<string, () => import('@agnes/protocol').JsonValue>()
+  const sessionChannelHub = createProcessSessionChannelHub(profileManaged)
+  const channelAuthProviders = new Map<string, () => ChannelAuthProviderEntry>()
+  const channelAuth = openChannelAuth(ctx, adapters, channelAuthProviders)
+  rollback.push('channel-auth', () => channelAuth.close())
   return {
-    channelDirectory: new Map(),
+    channelDirectory,
+    channelAuthProviders,
+    channelAuth,
     channelTargets: channelTargets.targets,
+    sessionChannelHub,
     profileManaged,
     profileStreams: new ProfileStreams(ctx.profile.name, profileActivations),
     profileActivations,

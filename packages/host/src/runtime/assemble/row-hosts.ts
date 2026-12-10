@@ -31,6 +31,7 @@ export function createRowHosts(
   const { deps, say } = ctx
   const { activeRuntimeSources } = pkgs
   const bootCatalogue = deps.runtimePluginCatalogue ?? activeRuntimeSources
+  let latestSources = bootCatalogue
   const channels = channelState(proc.adapters.storage.metadata, ctx.profile.name)
   channels.rememberSources(bootCatalogue)
   const pluginCatalogue = new RuntimePluginCatalogue(bootCatalogue)
@@ -184,6 +185,7 @@ export function createRowHosts(
     resolveSecret: proc.secrets,
     channelLog: deps.log,
     channelDirectory: proc.channelDirectory,
+    ...channelAuthBackend(proc),
     channelRemember: channels.remember,
     channelTargets: proc.channelTargets,
     channelCurrent: (owner, integrity, revision) =>
@@ -199,11 +201,13 @@ export function createRowHosts(
   // Like a loader importing by name at update time: each target sees what is installed now.
   const refreshPluginCatalogue = async () => {
     if (!deps.runtimePluginSources) return
+    const latest = await deps.runtimePluginSources()
+    latestSources = latest
     const sources = new Map(
       bootCatalogue.map((source) => [`${source.snapshot.packageId}\0${source.snapshot.snapshotId}`, source]),
     )
     // The refreshed record wins: it carries the current trust decision for that snapshot.
-    for (const source of await deps.runtimePluginSources()) {
+    for (const source of latest) {
       sources.set(`${source.snapshot.packageId}\0${source.snapshot.snapshotId}`, source)
     }
     const refreshed = [...sources.values()]
@@ -218,6 +222,7 @@ export function createRowHosts(
       notifySideModels()
     },
     bootCatalogue,
+    currentSources: () => latestSources,
     pluginCatalogue,
     extensionInfo,
     extensionOrder,
@@ -261,6 +266,16 @@ function bundledAppBackend(ctx: AssemblyContext, scope: ReturnType<typeof backen
   // One hub per assembly: its channel rows attach here and the bundled app's grant reads it.
   const channels = new BundledAppChannelHub()
   return { bundledApp: { stateRoot: join(ctx.deps.dataDir, 'bundled-apps'), scope, client, channels } }
+}
+
+/** Channel auth provider registry and unload cleanup bound to the profile's Host-held auth manager. */
+function channelAuthBackend(proc: ProcessServices) {
+  return {
+    channelAuthProviders: proc.channelAuthProviders,
+    onChannelUnloaded: (extension: string) => {
+      void proc.channelAuth.cancelExtension(extension)
+    },
+  }
 }
 
 export type RowHosts = ReturnType<typeof createRowHosts>

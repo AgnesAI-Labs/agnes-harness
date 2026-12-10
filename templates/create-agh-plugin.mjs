@@ -3,7 +3,7 @@ import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
-export const templateNames = ['tool', 'tool-with-panel', 'mcp-skills', 'model-adapter', 'loop']
+export const templateNames = ['tool', 'tool-with-panel', 'mcp-skills', 'model-adapter', 'loop', 'channel']
 const root = dirname(fileURLToPath(import.meta.url))
 
 /** Copy sources without installing dependencies or overwriting an existing destination. */
@@ -18,6 +18,8 @@ export async function scaffold(template, name, destination = name?.split('/').at
   }
   const leaf = name.split('/').at(-1)
   const skillName = leaf.replace(/[._]+/g, '-').replace(/-+/g, '-').replace(/-$/, '')
+  const channelId =
+    (/^[a-z]/.test(skillName) ? skillName : `c-${skillName}`).slice(0, 32).replace(/-+$/, '') || 'channel'
   const toolName = `plugin_${skillName.replace(/-/g, '_')}`
   if (toolName.length > 64)
     throw new TypeError('Name is too long for a tool identifier (57 characters maximum)')
@@ -58,6 +60,7 @@ The linker is safe to repeat and uses the checkout's dependencies and built decl
     __TOOL_NAME__: toolName,
     __SERVICE_NAME__: toolName.replaceAll('_', ''),
     __SKILL_NAME__: skillName,
+    __CHANNEL_ID__: channelId,
     __SETUP_GUIDE__: setupGuide,
   }
   const replace = (text) => {

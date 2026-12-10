@@ -36,14 +36,14 @@ it('uses the injected catalog for provider, base URL and API key field labels', 
     )
     const advanced = host.querySelector<HTMLElement>('#config-account-advanced')!
     expect(advanced.dataset.open).toBe('false')
-    // Advanced options hold only the account's name and its timeouts; the address is asked for in place.
-    for (const id of ['config-account-name', 'config-account-network'])
+    // Optional Base URL lives inside Advanced options in natural DOM/Tab order by default;
+    // OpenAI-compatible accounts move the same portal host into #config-endpoint-top-slot.
+    for (const id of ['config-account-name', 'config-base-url', 'config-account-network'])
       expect(advanced.querySelector(`#${id}`)).not.toBeNull()
-    expect(advanced.querySelector('#config-base-url')).toBeNull()
-    // The address, the provider, how it connects, the key and its result, and the default model group
+    expect(host.querySelector('#config-endpoint-top-slot')).not.toBeNull()
+    // The provider, how it connects, the key and its result, and the default model group
     // with its context budget are the main area.
     const main = [
-      'config-base-url',
       'config-provider-card',
       'config-auth-method',
       'config-api-key',
@@ -59,21 +59,23 @@ it('uses the injected catalog for provider, base URL and API key field labels', 
       expect(host.querySelector(`#${id}`)).not.toBeNull()
       expect(advanced.querySelector(`#${id}`)).toBeNull()
     }
-    // Reading order: the provider, how it connects, the key, its result, then what it unlocks.
+    // Reading order: the provider, how it connects, the key, its result, what it unlocks, then advanced options (including optional Base URL).
     const order = [
       ...host.querySelectorAll(
-        '#config-provider-card, #config-base-url, #config-auth-method, #config-api-key, #config-state, #config-model, #config-context-window, #config-account-advanced',
+        '#config-provider-card, #config-auth-method, #config-api-key, #config-state, #config-model, #config-context-window, #config-account-advanced, #config-account-name, #config-base-url, #config-account-network',
       ),
     ].map((element) => element.id)
     expect(order).toEqual([
       'config-provider-card',
-      'config-base-url',
       'config-auth-method',
       'config-api-key',
       'config-state',
       'config-model',
       'config-context-window',
       'config-account-advanced',
+      'config-account-name',
+      'config-base-url',
+      'config-account-network',
     ])
     expect(host.querySelectorAll('.agh-btn--primary')).toHaveLength(1)
     const labelOf = (id: string) => host.querySelector(`label[for="${id}"]`)?.textContent

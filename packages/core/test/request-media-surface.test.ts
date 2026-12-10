@@ -774,7 +774,7 @@ describe('request media node window', () => {
     },
   )
 
-  it('matches the pre-window output byte for byte when every image node is in the window', async () => {
+  it('preserves source selection and binds a sanitized delivery when all nodes fit', async () => {
     const small = png(4, 4, 1)
     const first = png(8, 8, 2)
     const second = png(9, 8, 3)
@@ -791,8 +791,14 @@ describe('request media node window', () => {
       const next = await windowed(surface, artifacts, route)
       const before = await legacy(surface, artifacts, route)
       expect(next.header.route).toBe(route)
-      expect(canonicalJson(next.header)).toBe(canonicalJson(before.header))
-      expect(canonicalJson(next.hashMaterial)).toBe(canonicalJson(before.hashMaterial))
+      expect(next.header.manifest.map(({ deliverySha256: _, ...entry }) => entry)).toEqual(
+        before.header.manifest,
+      )
+      for (const image of next.selected) {
+        const bytes = Buffer.from(image.data, 'base64')
+        expect(bytes.includes(Buffer.from('marker'))).toBe(false)
+        expect(next.header.manifest[image.manifestIndex]?.deliverySha256).toBe(sha256Hex(bytes))
+      }
     }
   })
 
@@ -806,10 +812,11 @@ describe('request media node window', () => {
       const next = await windowed(surface, artifacts, route)
       const before = await legacy(surface, artifacts, route)
       expect(next.header.route).toBe(before.header.route)
-      expect(next.header.manifest).toEqual(
+      expect(next.header.manifest.map(({ deliverySha256: _, ...entry }) => entry)).toEqual(
         before.header.manifest.filter((entry) => entry.reason !== 'latest-three'),
       )
-      const sent = (media: typeof next) => media.selected.map(({ manifestIndex: _index, ...image }) => image)
+      const sent = (media: typeof next) =>
+        media.selected.map((image) => [image.nodeSeq, image.artifactUri, image.width, image.height])
       expect(sent(next)).toEqual(sent(before))
     }
   })
@@ -1129,4 +1136,63 @@ describe('reclaimed window images', () => {
       }),
     ).rejects.toMatchObject({ code: 'ARTIFACT_RECLAIMED' })
   })
+})
+
+it.each([0, 1, 3, 4])(
+  'keeps text usable at a %s-byte effective image allowance',
+  async (maxBytesPerImage) => {
+    const bytes = png(),
+      surface = [node(1, [ref(bytes)])]
+    const input = {
+      sessionKey: 'quota-test',
+      lane: 'main',
+      surface,
+      lookupToolCalls: async () => {
+        throw Error('unneeded lookup')
+      },
+      readArtifact: () => {
+        throw Error('unneeded read')
+      },
+      surfaceLimits,
+      mediaLimits: { ...mediaLimits, maxBytesPerImage },
+      signal: AbortSignal.timeout(5000),
+      ...routeInput('native-image'),
+      userImageBudget: { remaining: 0, perMessage: 1 },
+    }
+    const first = await prepareRequestMediaFromSurface(input)
+    expect(first.selected).toEqual([])
+    expect(
+      (
+        await restoreRequestMediaFromLedger({
+          ...input,
+          header: first.header,
+          ledgerEvents: ledgerEvents(surface),
+        })
+      ).selected,
+    ).toEqual([])
+  },
+)
+
+it('re-encodes an indexed PNG without unused source palette entries', async () => {
+  const privateEntry = Buffer.from('unused-color')
+  const bytes = Uint8Array.from([
+    137,
+    80,
+    78,
+    71,
+    13,
+    10,
+    26,
+    10,
+    ...chunk('IHDR', [...u32(8), ...u32(8), 8, 3, 0, 0, 0]),
+    ...chunk('PLTE', [1, 2, 3, ...privateEntry]),
+    ...chunk('IDAT', [...deflateSync(Buffer.alloc(72))]),
+    ...chunk('IEND', []),
+  ])
+  const media = await windowed([node(1, [ref(bytes)])], artifactStore([bytes]))
+  expect(media.selected).toHaveLength(1)
+  const delivered = Buffer.from(media.selected[0]!.data, 'base64')
+  expect(delivered.includes(privateEntry)).toBe(false)
+  expect(delivered.includes(Buffer.from('PLTE'))).toBe(false)
+  expect(delivered.readUInt32BE(16)).toBe(8)
 })

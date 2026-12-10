@@ -20,8 +20,10 @@ export const DENIED_PATHS = ['.git', ...WORKSPACE_SECRET_DIRS, 'secrets', 'table
 // The meta the three search tools share. All eight keys are written out here rather than in each
 // tool, because they genuinely are the same answer: reading a tree changes nothing, costs nothing
 // worth quoting, and accesses local files through the Host's filesystem port.
+const searchPath = { arg: 'path', access: 'read', default: '.', relativeTo: 'cwd' } as const
+
 export const SEARCH_META: ToolMeta = {
-  paths: [{ arg: 'path', access: 'read', default: '.', nonWorkspaceSchemes: ['artifact'] }],
+  paths: [searchPath],
   isReadOnly: true,
   isDestructive: false,
   isConcurrencySafe: true,
@@ -30,6 +32,11 @@ export const SEARCH_META: ToolMeta = {
   costHint: {},
   deferLoading: false,
   requiresApproval: 'never',
+}
+
+export const GREP_META: ToolMeta = {
+  ...SEARCH_META,
+  paths: [{ ...searchPath, nonWorkspaceSchemes: ['artifact'] }],
 }
 
 export function toolError(text: string, code = 'FS_SEARCH_FAILED'): ToolResult {
@@ -41,6 +48,12 @@ export function allowed(ctx: ToolContext, abs: string): boolean {
   const w = normalizeWorkspacePath(abs, ctx.session.workspaceRoot)
   if (!w.inside) return ctx.session.fullAccess === true
   return !DENIED_PATHS.some((d) => w.rel === d || w.rel.startsWith(`${d}/`))
+}
+
+export async function searchRoot(ctx: ToolContext, path?: string) {
+  const abs = normalizeWorkspacePath(path ?? ctx.cwd, ctx.cwd).abs
+  if (!allowed(ctx, abs)) return abs
+  return (await ctx.fs.resolveResource?.(abs)) ?? abs
 }
 
 export function searchPathError(ctx: ToolContext, tool: string, path: string): ToolResult | undefined {

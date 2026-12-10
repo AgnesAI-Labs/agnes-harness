@@ -320,9 +320,7 @@ describe('model execution guarantees across Loop implementations', () => {
         billing.push(row)
       }
       const preset = presetDefaults()
-      preset.model.retry.maxAttempts = ['no-done', 'no-sent', 'done-tail-throw', 'error-tail-throw'].includes(
-        scenario,
-      )
+      preset.model.retry.maxAttempts = ['no-sent', 'done-tail-throw', 'error-tail-throw'].includes(scenario)
         ? 3
         : 1
       const f = await openSession({ provider, loopFactory, seams, preset })
@@ -380,6 +378,11 @@ describe('model execution guarantees across Loop implementations', () => {
             expect(row).toMatchObject({ timing: { providerCallMs: 50, finalizeMs: 10 } })
         if (scenario === 'provider-error')
           for (const row of [costs[0], records[0]]) expect(row).toMatchObject({ timing: { outputMs: 20 } })
+        if (scenario === 'cancel') {
+          expect((costs[0]?.tokens as { input: number } | undefined)?.input).toBeGreaterThan(0)
+          expect(costs[0]?.interrupted).toBe(true)
+          expect(costs[0]?.billing).toBeUndefined()
+        }
         if (scenario === 'cancel-with-usage') {
           expect(costs[0]).toMatchObject({ interrupted: true })
           expect(costs[0]).not.toHaveProperty('timing.finalizeMs')
@@ -700,7 +703,7 @@ describe('optional ModelExecution controls for calls outside the conversation', 
       }
     }
 
-    it('keeps the conversation rows unchanged: no input estimate and no credits', async () => {
+    it('estimates dispatched conversation tokens and keeps unreported credits unknown', async () => {
       for (const loopFactory of conversationLoops) {
         const cut = await converse(
           loopFactory,
@@ -714,11 +717,14 @@ describe('optional ModelExecution controls for calls outside the conversation', 
         )
         expect(costs(cut.rows).map((row) => row.data)).toEqual([
           expect.objectContaining({
-            tokens: { input: 0, output: 4, cacheRead: 0, cacheWrite: 0 },
+            tokens: { input: expect.any(Number), output: 4, cacheRead: 0, cacheWrite: 0 },
             creditSource: 'estimated',
             interrupted: true,
           }),
         ])
+        expect(
+          (costs(cut.rows)[0]?.data as { tokens: { input: number } } | undefined)?.tokens.input,
+        ).toBeGreaterThan(0)
         expect(costs(cut.rows)[0]?.data).not.toHaveProperty('credits')
         const refused = await converse(loopFactory, () => refusal)
         expect(costs(refused.rows).map((row) => row.data)).toEqual([
@@ -746,7 +752,11 @@ describe('optional ModelExecution controls for calls outside the conversation', 
         })
         expect(costs(rows).map((cost) => cost.data)).toEqual([
           expect.objectContaining({
-            tokens: { ...zero, output: mode === 'cut after sending' ? 4 : 0 },
+            tokens: {
+              ...zero,
+              input: mode === 'refused before sending' ? 0 : expect.any(Number),
+              output: mode === 'cut after sending' ? 4 : 0,
+            },
             creditSource: 'estimated',
           }),
         ])

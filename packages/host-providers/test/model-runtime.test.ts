@@ -14,6 +14,7 @@ it('pins preparation, catalogue, counting and inference together while a new ima
     let disposed = false
     const provider: Provider = {
       models: vi.fn(() => []),
+      bindPricing: () => (id === 'old' ? 11 : 37),
       catalogPricing: () => ({
         unit: 'USD/1M tokens',
         rounding: 'nearest-microcredit',
@@ -52,6 +53,7 @@ it('pins preparation, catalogue, counting and inference together while a new ima
     runtime.provider.models()
     expect(runtime.contractForModel({ route: 'r', model: 'm' }).contract_id).toBe('old')
     await barrier
+    expect(runtime.provider.bindPricing?.(request, {} as never)).toBe(11)
     expect(runtime.provider.catalogPricing?.('r', 'm')?.creditsPerUsd).toBe(100)
     await runtime.provider.count?.(request, options)
     expect(runtime.contractForModel({ route: 'r', model: 'm' }).contract_id).toBe('old')
@@ -60,6 +62,7 @@ it('pins preparation, catalogue, counting and inference together while a new ima
   runtime.publish(fresh)
   await runtime.run(async () => {
     runtime.provider.models()
+    expect(runtime.provider.bindPricing?.(request, {} as never)).toBe(37)
     expect(runtime.contractForModel({ route: 'r', model: 'm' }).contract_id).toBe('fresh')
     expect(runtime.provider.catalogPricing?.('r', 'm')?.creditsPerUsd).toBe(200)
     expect(await collect(runtime.provider.infer(request, options))).toEqual([

@@ -1,6 +1,6 @@
 import { canonicalJson } from '@agnes/core-common/request/hash'
 import { CoreError } from '@agnes/core-common/types'
-import type { ToolContext, ToolResult, ToolRuntime } from '@agnes/extension-api'
+import type { CommandReceipt, ToolContext, ToolResult, ToolRuntime } from '@agnes/extension-api'
 import { type ExecutionDomain, inspectJsonData } from '@agnes/protocol'
 import { attestedRejection } from './effect-scope.js'
 import type { ExecuteAttempt } from './execute-permits.js'
@@ -56,7 +56,47 @@ type DispatchInput = Omit<HostToolDispatchInput, 'invoke'> &
     concurrencySafe?: boolean
   }>
 
-const TOOL_RESULT_KEYS = new Set(['content', 'isError', 'details', 'terminate', 'structured', 'deferred'])
+export type ProcessReceipt = CommandReceipt
+
+type ReceiptInput = { exitCode?: unknown; signal?: unknown; timedOut?: unknown; providerExecuted?: unknown }
+const RECEIPT_KEYS = ['exitCode', 'signal', 'timedOut', 'providerExecuted']
+
+function readReceipt(input: ReceiptInput): ProcessReceipt | undefined {
+  if (!RECEIPT_KEYS.some((key) => Object.hasOwn(input, key))) return {}
+  const { exitCode, signal, timedOut, providerExecuted } = input
+  if (
+    providerExecuted !== true ||
+    typeof timedOut !== 'boolean' ||
+    !(
+      exitCode === null ||
+      (typeof exitCode === 'number' && Number.isSafeInteger(exitCode) && exitCode >= 0)
+    ) ||
+    !(signal === null || (typeof signal === 'string' && /^SIG[A-Z0-9]{1,29}$/.test(signal)))
+  )
+    return undefined
+  return { exitCode, signal, timedOut, providerExecuted }
+}
+
+/** A legacy result has no receipt. Malformed partial receipts must not become legacy results during replay. */
+export function processReceipt(input: ReceiptInput): ProcessReceipt {
+  const receipt = readReceipt(input)
+  if (!receipt) throw new CoreError('E_ENVELOPE', 'invalid process receipt')
+  return receipt
+}
+
+export function validProcessReceipt(input: ReceiptInput): boolean {
+  return readReceipt(input) !== undefined
+}
+
+const TOOL_RESULT_KEYS = new Set([
+  'content',
+  'isError',
+  'details',
+  'terminate',
+  'structured',
+  'deferred',
+  ...RECEIPT_KEYS,
+])
 const ARTIFACT_REF_KEYS = new Set(['sha256', 'size', 'mime'])
 const DEFERRED_KEYS = new Set(['jobId'])
 const TOOL_TEXT_MAX_LENGTH = 1_048_576
@@ -294,6 +334,7 @@ export function boundToolResult<T>(value: T, outputMaxBytes: number, kept?: stri
 
 export function isToolResult(value: unknown): value is ToolResult {
   if (!isRecord(value) || !hasOnlyKeys(value, TOOL_RESULT_KEYS) || !Array.isArray(value.content)) return false
+  if (!validProcessReceipt(value)) return false
   if (!value.content.every(isContentBlock)) return false
   if (value.isError !== undefined && typeof value.isError !== 'boolean') return false
   if (value.terminate !== undefined && typeof value.terminate !== 'boolean') return false
@@ -452,7 +493,7 @@ export async function dispatchTool(input: DispatchInput): Promise<HostDispatchOb
     try {
       const value = await input.hostPort.preflight({
         name: input.name,
-        args: input.args,
+        args: structuredClone(input.args),
         context: input.context,
         attempt: input.attempt,
       })
@@ -530,7 +571,7 @@ export async function dispatchTool(input: DispatchInput): Promise<HostDispatchOb
   try {
     const value = await input.hostPort?.dispatch({
       name: input.name,
-      args: input.args,
+      args: structuredClone(input.args),
       context: input.context,
       attempt: input.attempt,
       invoke,

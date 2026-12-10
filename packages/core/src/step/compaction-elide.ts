@@ -1,8 +1,9 @@
 import { canonicalJson } from '@agnes/core-common/request/hash'
 import { CoreError, type Seq } from '@agnes/core-common/types'
 import type { SurfaceNode } from '@agnes/core-ledger/project/surface'
+import { estimateTokens } from '../execution/model-tokens.js'
+import { callArgsTokens, nodeTokens } from '../execution/turn/compaction-summary.js'
 import { disposableReceipt } from '../execution/turn/summary-fidelity.js'
-import { estimateTokens } from './inference.js'
 
 const HEADER_MAX = 240
 const TEXT_MAX = 1000
@@ -29,7 +30,11 @@ function texts(node: SurfaceNode): string[] {
   const content = (node.event.data as { content?: unknown } | null)?.content
   if (!Array.isArray(content)) return []
   return content.flatMap((block) =>
-    block && typeof block === 'object' && block.type === 'text' && typeof block.text === 'string'
+    block &&
+    typeof block === 'object' &&
+    block.type === 'text' &&
+    block.reference === undefined &&
+    typeof block.text === 'string'
       ? [block.text]
       : [],
   )
@@ -51,6 +56,9 @@ export function elideSpan(
   cause: string,
   cap: number,
 ): string {
+  const argsTokens = callArgsTokens(calls)
+  const replacedTokens = nodes.reduce((sum, node) => sum + nodeTokens(node, argsTokens), 0)
+  cap = Math.min(cap, replacedTokens - 1)
   const header = cut(
     `[compaction] No model summary (${cause}); earlier tool outputs are elided below and the full record stays in the session ledger.`,
     HEADER_MAX - 3,
@@ -111,7 +119,8 @@ export function elideSpan(
     else low = mid + 1
   }
   while (low < entries.length && !fits(low)) low++
-  return render(low)
+  const text = render(low)
+  return estimateTokens(text) <= cap ? text : ''
 }
 
 /** A plugin cannot decide which evidence to truncate. Core attests this limited excerpt

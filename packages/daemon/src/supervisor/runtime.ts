@@ -8,11 +8,13 @@ import {
   createPlatform,
   createSqliteStorage,
   defaultProcessIdentity,
+  detachPersistedSessionChannels,
   type ExtensionActivationBarrier,
   initializeHome,
   initializeHomeLocked,
   type ResolvedProfile,
   resolveComposition,
+  sqliteMetadata,
 } from '@agnes/host'
 import { acquireObservability, installDiagnosticJournal } from '@agnes/observability'
 import { connectContextProjection } from './artifact-authority-projection.js'
@@ -250,6 +252,8 @@ export async function startProductionSupervisor(
         artifactAuthorityTable: adaptHostTables(
           storage.tables('@agnes/daemon/artifact-read-authority'),
         ).table('artifact_read_authority'),
+        detachPersistedChannels: (sessionId) =>
+          detachPersistedSessionChannels(sqliteMetadata(storage.tables), o.profile.name, sessionId),
         reclaim: storage.crashReclaim,
         ...reads,
         telemetry,

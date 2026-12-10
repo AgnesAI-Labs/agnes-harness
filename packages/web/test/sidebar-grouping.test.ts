@@ -1,6 +1,8 @@
 /** @vitest-environment happy-dom */
 import { afterEach, expect, it, vi } from 'vitest'
 import { sidebarGrouping } from '../src/sidebar-grouping.js'
+import { flatLeadingRows, flatMainRows, sessionGroupViews } from '../src/sidebar-groups.js'
+import { sectionViews } from '../src/sidebar-rendering.js'
 
 afterEach(() => {
   vi.unstubAllGlobals()
@@ -63,9 +65,7 @@ it('keeps working when local storage throws', () => {
   })
 })
 
-it('keeps both managed roots as separately named and paged groups', async () => {
-  const { sectionViews } = await import('../src/sidebar-rendering.js')
-  const { sessionGroupViews, flatLeadingRows, flatMainRows } = await import('../src/sidebar-groups.js')
+it('keeps both managed roots as separately named and paged groups', () => {
   const workspaces = [
     {
       path: '/old',

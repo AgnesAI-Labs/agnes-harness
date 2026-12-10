@@ -135,7 +135,7 @@ describe('redact', () => {
   })
   it('recurses through JSON values without changing keys or the input', () => {
     const input = {
-      'a.b@example.com': ['token: ACME-12345', 1, true, null],
+      'a.b@example.com': ['token: ACME-12345', 'sample: ACME-6789', 1, true, null],
       nested: { value: `${workspaceRoot}/private.txt` },
     }
     const output = redact(input, {
@@ -144,9 +144,91 @@ describe('redact', () => {
     })
 
     expect(output).toEqual({
-      'a.b@example.com': ['token: [ACME]', 1, true, null],
+      'a.b@example.com': ['token: [REDACTED:secret]', 'sample: [ACME]', 1, true, null],
       nested: { value: '<workspace>/private.txt' },
     })
     expect(input.nested.value).toBe(`${workspaceRoot}/private.txt`)
   })
+})
+
+it('removes synthetic Ark credentials split by display controls', () => {
+  const body = 'synthetic_observer_fixture'
+  expect(redactText('ark-\u200b' + body, DEFAULT_RULES).text).not.toContain(body)
+  for (const label of ['task-configuration-loader', 'desk-configuration-loader'])
+    expect(redactText(label, DEFAULT_RULES).text).toBe(label)
+  expect(redactText('benchmark-run dark-mode bookmark-icon', DEFAULT_RULES).text).toBe(
+    'benchmark-run dark-mode bookmark-icon',
+  )
+})
+
+it('handles custom matches across scan windows and rejects ambiguous repetitions', () => {
+  const rule = { pattern: 'fixture-[0-9]+', replace: '[fixture]' }
+  const padding = 'a'.repeat(16380)
+  const value = padding + 'fixture-' + '1'.repeat(40000) + ' tail'
+  expect(redactText(value, { ...DEFAULT_RULES, pii: false, custom: [rule] }).text).toBe(
+    padding + '[fixture] tail',
+  )
+  expect(() => redactText('', { ...DEFAULT_RULES, custom: [{ ...rule, pattern: '(a+)+$' }] })).toThrow()
+})
+
+it('masks escaped quoted reference bindings and Markdown or sentence path delimiters', () => {
+  const rules = {
+    ...DEFAULT_RULES,
+    paths: { workspaceRoot: '/work/project', extraRoots: [String.raw`C:\data\project`] },
+  }
+  for (const depth of [1, 2, 3]) {
+    let numeric = JSON.stringify({ 'secret://pin': 12345, public: true })
+    for (let i = 0; i < depth; i++) numeric = JSON.stringify(numeric)
+    let redacted = redactText(numeric, rules).text
+    for (let i = 0; i < depth; i++) redacted = JSON.parse(redacted)
+    expect(JSON.parse(redacted)).toEqual({ 'secret://pin': '[REDACTED:secret]', public: true })
+    let source = JSON.stringify({ 'secret://ref': 'private "quoted" value', public: 'visible' })
+    for (let i = 0; i < depth; i++) source = JSON.stringify(source)
+    let masked = redactText(source, rules).text
+    for (let i = 0; i < depth; i++) masked = JSON.parse(masked)
+    expect(JSON.parse(masked)).toEqual({ 'secret://ref': '[REDACTED:secret]', public: 'visible' })
+  }
+  for (const [url, expected] of [
+    ['manual#intro', 'manual#[REDACTED:url]'],
+    ['page?k=v', 'page?k=[REDACTED:url]'],
+    ['page?token=v', 'page?token=[REDACTED:url]'],
+    ['a(b)?k=(v)', 'a(b)?k=[REDACTED:url]'],
+  ])
+    expect(redactText('[guide](https://example.org/' + url + ').', rules).text).toBe(
+      '[guide](https://example.org/' + expected + ').',
+    )
+  expect(redactText('[x](https://x.org/#one)[y](https://y.org/#two)', rules).text).toBe(
+    '[x](https://x.org/#[REDACTED:url])[y](https://y.org/#[REDACTED:url])',
+  )
+  const nested = 'log "secret://ref": {"v":["first",{"q":"}"}],"other":"last"}; public'
+  expect(redactText(nested, rules).text).toBe('log "secret://ref": "[REDACTED:secret]"; public')
+  const begin = '-----BEGIN ' + 'RSA PRIVATE KEY-----\n'
+  const end = '\n-----END ' + 'RSA PRIVATE KEY-----'
+  for (const input of [begin + begin + 'body' + end, begin + 'body\n-----END EC PRIVATE KEY-----'])
+    expect(redactText(input + '\nstill private', rules).text).toBe('[REDACTED:secret]')
+  const text =
+    String.raw`"secret://binding": "first\" last" C:\data\project.` + ' `/work/project` /work/project.sibling'
+  const result = redactText(text, rules).text
+  expect(result).not.toContain('last')
+  expect(result).toContain('<workspace>. `<workspace>` /work/project.sibling')
+})
+
+it('redacts the admitted canonical temp workspace and its public path in diagnostics from macOS', () => {
+  const local = { ...rules, paths: { workspaceRoot: '/private/tmp/project' } }
+  expect(redactText('Use `/tmp/project` or /private/tmp/project/file. Keep /tmp/project2.', local).text).toBe(
+    'Use `<workspace>` or <workspace>/file. Keep /tmp/project2.',
+  )
+})
+
+it('masks primitive diagnostic credentials while preserving exact numeric metrics', async () => {
+  const { REDACTED, redactDiagnostic, redactDiagnosticText } = await import('../src/diagnostics-redact.js')
+  expect(redactDiagnostic({ passwd: 123n, private_key: false, 'secret://pin': 10, firstToken: 5 })).toEqual({
+    passwd: REDACTED,
+    private_key: REDACTED,
+    'secret://pin': REDACTED,
+    firstToken: 5,
+  })
+  expect(redactDiagnosticText('{"api_key":12345678901234567890,"count":12345678901234567890}')).toBe(
+    '{"api_key":"***REDACTED***","count":12345678901234567890}',
+  )
 })

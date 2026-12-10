@@ -45,10 +45,13 @@ export function conservativeSerializedTokens(value: unknown): number {
   }
   if (typeof json !== 'string' || !Number.isSafeInteger(json.length))
     throw new CoreError('E_BUDGET', 'billable request content cannot be serialized')
-  return json.length
+  return new TextEncoder().encode(json).length
 }
 
-/** The input count bounds all disjoint input buckets. Catalogue rates are USD per million. */
+/**
+ * Upper-bound fee in the currency of the supplied per-million tariff (USD for catalogue prices),
+ * converted by `creditsPerUsd`. The input count bounds all disjoint input buckets.
+ */
 export function conservativeModelCredits(
   inputTokens: number,
   maxTokens: number,

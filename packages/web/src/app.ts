@@ -32,7 +32,7 @@ import {
 } from './app/global-events.js'
 import { createReadOnlyController } from './app/read-only-controller.js'
 import { SessionActivityView } from './app/session-activity.js'
-import { createSessionController } from './app/session-controller.js'
+import { createSessionController, type OpenSessionOptions } from './app/session-controller.js'
 import { SessionBindingOwner } from './app/session-owner.js'
 import { createSubmissionController } from './app/submission-controller.js'
 import { SubmissionOwner } from './app/submission-owner.js'
@@ -79,6 +79,7 @@ import { createWorkspaceController } from './app/workspace-controller.js'
 import { appNotice, setConnectionNotice, setReconnectNotice } from './app-notices.js'
 import { mountAppShell } from './app-shell.js'
 import { createLocalManagementSettings as createSettingsController } from './backends/local-management.js'
+import { channelBindingsStore } from './channels/draft-channel-state.js'
 import { startClientModules } from './client-modules/boot.js'
 import { startPluginHotReload } from './client-modules/hot-reload.js'
 import { bindJobsClient } from './client-modules/jobs.js'
@@ -101,6 +102,7 @@ import { namedModels } from './model-picker/state.js'
 import type { ModelPickerOption } from './model-picker.js'
 import { businessAgentSuggestions } from './pages/business-agents.js'
 import { callChannel } from './pages/channel-api.js'
+import { channelsChanged } from './pages/channel-model.js'
 import { registerBuiltinHomeEntries } from './pages/entries.js'
 import { activeHomeEntry, bindHomeRouting, mountHomePages, watchActiveHomeEntry } from './pages/host.js'
 import { openPlugins } from './pages/plugins/route.js'
@@ -129,6 +131,7 @@ import {
   isDeferredCloudSettings,
   movedSettingsTarget,
   needsModelNotice,
+  needsSettingsSectionRoute,
   openMovedSettings,
   openMovedSettingsLink,
   resolveRestoredSettingsLink,
@@ -733,7 +736,7 @@ let moduleSessionId: string | undefined
 const clientRoster = createBrowserClientRoster(client, () => ({
   profile: profileName,
   sessionId: moduleSessionId,
-  generation: sessionBinding.generation,
+  generation: moduleSessionId ? sessionBinding.generation : 0,
 }))
 const references = composerReferences(prepareComposerSession, renderControls)
 // Reserve host entries before installed modules can register their reviewed declarations.
@@ -794,14 +797,7 @@ const clientModules = await startClientModules({
         settingsRegion.open('model')
         run(() => settings.open())
       },
-      openSession: (id) =>
-        run(async () => {
-          pluginUiEntries.close('sidebar')
-          homeNavigation.close()
-          // The session already showing behind a page needs no second open.
-          if (id !== sessionBinding.session?.id || draftingNew) await open(id)
-          clientModules.sidebar?.close()
-        }),
+      openSession: openWorkbenchSession,
       workspaceAction: async (action, workspace) => {
         if (action === 'reveal') {
           await client.call(
@@ -946,9 +942,10 @@ if (!settingsRegion) throw new Error('missing settings region')
 onPageHide(installCloudConnectionSettings(clientModules.locale, client))
 const openSettingsSection = async (section: string, fromWorkbench = false) => {
   if (!fromWorkbench && requestDiagnosticBackend(section)) return
-  settingsRegion.open('model')
+  const routeNeeded = needsSettingsSectionRoute(settingsRegion.form(), section)
+  if (!settings.isOpen() && section !== 'model') settingsRegion.open('model')
   const loading = settings.open(section)
-  if (settings.isOpen()) settingsRegion.route(applySettingsSectionRoute(section))
+  if (settings.isOpen() && routeNeeded) settingsRegion.route(applySettingsSectionRoute(section))
   await loading
 }
 // The sidebar's application switch asks for the settings page in place; its href stays the fallback.
@@ -964,6 +961,8 @@ const initialSkillsBinding = sessionBinding.capture()
 let startupSkillsScope: 'loading' | 'ready' | 'unavailable' = 'loading'
 const homePages = mountHomePages(hosts.homePage, {
   locale: clientModules.locale,
+  channelAuthScope: () => JSON.stringify([frontendBackendIdentity(), profileName]),
+  openChannelConversation: openWorkbenchSession,
   data: {
     call: (method, params) => client.call(method, params),
     sessionId: () => sessionBinding.session?.id,
@@ -1005,8 +1004,8 @@ setLocaleTranslator(t)
 clientModules.locale.register('@agnes/web-workbench', workbenchLocaleCatalog)
 
 // Notices are invalidation hints; only the daemon's fresh roster can start client code.
-function scheduleClientRosterRead(initial = false): void {
-  void (initial ? clientModules.reconciler.reconcileNow() : clientModules.reconciler.invalidate()).catch(
+function scheduleClientRosterRead(initial = false): Promise<void> {
+  return (initial ? clientModules.reconciler.reconcileNow() : clientModules.reconciler.invalidate()).catch(
     (error) => console.warn('[client-modules] 名册重读失败', error),
   )
 }
@@ -1048,7 +1047,10 @@ let sessionPending = localStartupSearchParams().get('new') === '1'
 let stopAfterSeq = 0
 let approvalBusy = false
 let runtimeModels: ModelPickerOption[] = []
-const modelCatalogSource = contributedModelCatalog(() => void refreshModels().catch(showError))
+const modelCatalogSource = contributedModelCatalog(
+  () => void refreshModels().catch(showError),
+  () => JSON.stringify([frontendBackendIdentity(), profileName]),
+)
 let configuredAccounts: ConfigSnapshot['accounts'] = []
 let accountProvider: { route?: string; id?: string; model?: string } | null = null
 let knownSessionModel: KnownSessionModel | undefined
@@ -1293,8 +1295,9 @@ const restoreSettingsLocation = () => {
   if (!settings.isOpen()) {
     settingsRegion.open('model')
     run(async () => {
-      await settings.open(resolved.id)
+      const loading = settings.open(resolved.id)
       if (settings.isOpen()) settingsRegion.route(resolved.target)
+      await loading
     })
     return
   }
@@ -1308,7 +1311,7 @@ const firstRun = createFirstRunController({
   banner: hosts.doctorNotice,
   client,
   storage: safeThemeStorage(),
-  attachAccount: (host) => settings.attachInline(host),
+  attachAccount: (host, onState) => settings.attachInline(host, onState),
   connectAccount: () => settings.submitInline(),
   selectDemo: async () => {
     await modelRefresh.request()
@@ -1345,10 +1348,12 @@ const sessionActions = createSessionActions({
   client,
   loopLabel: (id) => newSessionCatalog?.loops.find((loop) => loop.id === id)?.label,
   permissionOf: (id) => sessionRows.find((row) => row.sessionId === id)?.permission,
+  isChannelSession: channelBindingsStore.hasBinding,
   // Pin/unpin move a row between groups; the full-list views read their own cache, so mark it
   // stale as well, otherwise a pin only shows up after a page reload.
   changed: () => {
     sessionInventory.invalidate()
+    channelsChanged()
     return list()
   },
   renamed: (id, title) => {
@@ -1397,8 +1402,14 @@ const sessionActions = createSessionActions({
 })
 sessionInventory.bind({
   list: (params) => client.session.list(params),
-  restore: (id) => client.session.archive(id, false),
-  changed: () => list(),
+  restore: async (id) => {
+    await client.session.archive(id, false)
+    channelBindingsStore.forgetSession(id)
+  },
+  changed: () => {
+    channelsChanged()
+    return list()
+  },
   error: showError,
 })
 /**
@@ -1676,19 +1687,18 @@ async function list(
     topbarRuntime.setTaskTitle(selectedRow.title ?? t('app.status.newTask'))
   return page
 }
-function open(
-  id: string,
-  options: {
-    created?: Session
-    preserveSending?: boolean
-    /** An attachment opened this session before sending; keep the typed draft in it. */
-    carryDraft?: boolean
-    workspace?: WorkspaceEntry
-    initialModel?: KnownSessionModel
-  } = {},
-): Promise<void> {
+function open(id: string, options: OpenSessionOptions = {}): Promise<void> {
   pluginUiEntries.close('sidebar')
   return sessionController.open(id, options)
+}
+function openWorkbenchSession(id: string): void {
+  run(async () => {
+    pluginUiEntries.close('sidebar')
+    homeNavigation.close()
+    // The session already showing behind a page needs no second open.
+    if (id !== sessionBinding.session?.id || draftingNew) await open(id)
+    clientModules.sidebar?.close()
+  })
 }
 function forkSidebar(id: string, title: string): Promise<void> {
   pluginUiEntries.close('sidebar')
@@ -1749,6 +1759,7 @@ async function beginNewDraft(
   draftPermission = undefined
   draftBundles = []
   pendingSessionKey = crypto.randomUUID()
+  broadcast('agnes:draft-started')
   knownSessionModel = defaultDraftModel()
   syncDraftPermission()
   permissionRefreshPending = false
@@ -1838,23 +1849,27 @@ async function refreshModels(catalogReady?: Promise<void>): Promise<ModelPickerO
   const apis = await measurePreparation('models', () => client.apis())
   // Start the model read immediately; defaults and labels must settle before selection is applied.
   await catalogReady
-  const models = modelCatalogSource.visible(namedModels(apis.profile.models ?? [], configuredAccounts ?? []))
-  if (generation > modelAppliedGeneration) {
-    modelAppliedGeneration = generation
-    runtimeModels = models
-    configured = runtimeModels.length > 0
-    if (
-      draftingNew &&
-      !draftModelExplicit &&
-      !draftModelSettingsEdited &&
-      !modelChangePending &&
-      !permissionChangePending
-    ) {
-      knownSessionModel = defaultDraftModel()
-      syncDraftPermission()
-    }
-    renderControls()
+  if (generation <= modelAppliedGeneration) return runtimeModels
+  const models = modelCatalogSource.visible(
+    namedModels(apis.profile.models ?? [], configuredAccounts ?? []).map((m) => ({
+      ...m,
+      authority: 'backend' as const,
+    })),
+  )
+  modelAppliedGeneration = generation
+  runtimeModels = models
+  configured = runtimeModels.length > 0
+  if (
+    draftingNew &&
+    !draftModelExplicit &&
+    !draftModelSettingsEdited &&
+    !modelChangePending &&
+    !permissionChangePending
+  ) {
+    knownSessionModel = defaultDraftModel()
+    syncDraftPermission()
   }
+  renderControls()
   return models
 }
 async function selectPermission(mode: PermissionMode): Promise<boolean> {
@@ -2111,8 +2126,8 @@ function handleComposerDraftChange(value: string): void {
   composerDrafts.setReferences(composerRuntime.getDraftReferences())
   composerController.handleComposerDraftChange(value)
 }
-function prepareComposerSession(): Promise<Session> {
-  return submissionController.prepareComposerSession()
+function prepareComposerSession(options?: { carryDraft?: boolean }): Promise<Session> {
+  return submissionController.prepareComposerSession(options)
 }
 
 function submitComposer(options?: { steer?: boolean }): void {

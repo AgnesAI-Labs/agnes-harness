@@ -131,6 +131,7 @@ export { localStorageJournal, type StorageLike } from './journal-local-storage.j
 export { loginCodex, loginSubscription, type OAuthClient, type OAuthInteraction } from './oauth.js'
 export * from './plugin-streams.js'
 export * from './preview-merger.js'
+export { type PromptPolicy, promptWithPolicy } from './prompt-policy.js'
 export * from './rpc.js'
 export * from './session.js'
 export * from './text.js'

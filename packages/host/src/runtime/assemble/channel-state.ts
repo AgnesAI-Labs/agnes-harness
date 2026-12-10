@@ -1,12 +1,40 @@
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import type { PersistenceMetadataPort } from '@agnes/extension-api'
+import type { Kernel, SeamImplementations } from '@agnes/core'
+import type { Logger, PersistenceMetadataPort } from '@agnes/extension-api'
 import { pluginRowSource } from '@agnes/host-extensions/ext-host/row-extension-host'
+import type { createChannelBindApprovals } from '@agnes/host-extensions/profile/channel-bind-approval'
 import type { createChannelPairingApprovals } from '@agnes/host-extensions/profile/channel-pairing'
-import { parseAgnesPluginEntries, type RuntimePluginSnapshot } from '@agnes/package-manager'
+import { pluginSnapshotIdentity } from '@agnes/host-providers/runtime-plugin-catalogue'
+import {
+  capabilityHash,
+  lockPath,
+  parseAgnesPluginEntries,
+  parseAgnesPluginProvides,
+  type RuntimePluginSnapshot,
+  readLock,
+  summarizePackageIncludes,
+} from '@agnes/package-manager'
 import { grantKey } from '@agnes/plugin-runtime/host'
-import { type AppServerMethods, type JsonValue, rpcError } from '@agnes/protocol'
+import {
+  type AppServerMethods,
+  type InstalledChannelSummary,
+  type JsonValue,
+  type PackageLock,
+  rpcError,
+} from '@agnes/protocol'
+import { createChannelAuthBinding } from './channel-auth-binding.js'
+import { checkNewChannelBinding, createChannelAuthCompletion } from './channel-auth-complete.js'
+import type { AssemblyContext } from './context.js'
 import type { ProcessServices } from './process-services.js'
+import type { RowHosts } from './row-hosts.js'
+import { authorizeChannelAction, createSessionChannels, resolveCallerActor } from './session-channels.js'
+
+export {
+  detachLiveChannelResource,
+  detachPersistedSessionChannels,
+  unbindLiveChannelTarget,
+} from './channel-detach.js'
 
 /** Host-owned index: package removal must not erase credentials or unrelated plugin stores. */
 export function channelState(metadata: PersistenceMetadataPort, profile: string) {
@@ -39,7 +67,12 @@ export function channelState(metadata: PersistenceMetadataPort, profile: string)
         const store = metadata.namespace(owner, `profile:${profile}:managed:channel`)
         store.transaction(() => {
           for (const { key } of store.entries())
-            if (key === 'managed-config:channel' || key.startsWith('bindings:')) store.delete(key)
+            if (
+              key === 'managed-config:channel' ||
+              key.startsWith('bindings:') ||
+              key.startsWith('checkpoint:')
+            )
+              store.delete(key)
         })
       }
       index.delete(packageId)
@@ -49,23 +82,229 @@ export function channelState(metadata: PersistenceMetadataPort, profile: string)
 
 type PairingParams = AppServerMethods['_agnes/v1/channels.pairing']['params']
 
-export function channelControls(
+type ChannelRowRef = Readonly<{ plugin: string; disabled?: boolean }>
+
+export type ChannelCatalogContext = Readonly<{
+  profileDir: string
+  agnesVersion: string
+  currentSources: () => readonly Readonly<RuntimePluginSnapshot>[]
+  currentRows: () => readonly ChannelRowRef[]
+  profilePackages: () => readonly Readonly<{ id: string; enabled: boolean }>[]
+}>
+
+function safeDisplayName(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  return trimmed.length > 0 && trimmed.length <= 160 ? trimmed : undefined
+}
+
+function inspectChannelManifest(
+  packageId: string,
+  directory: string,
+  log: Logger,
+): { isChannel: boolean; displayName?: string } | undefined {
+  let raw: {
+    agnes?: { provides?: unknown; plugins?: unknown; metadata?: { displayName?: unknown } }
+  }
+  try {
+    raw = JSON.parse(readFileSync(join(directory, 'package.json'), 'utf8'))
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
+    log.warn('Channel manifest omitted from installed channel catalog', { packageId, error: String(error) })
+    return undefined
+  }
+  try {
+    const provides = parseAgnesPluginProvides(raw.agnes?.provides)
+    const plugins = parseAgnesPluginEntries(packageId, raw.agnes?.plugins)
+    const includes = summarizePackageIncludes({ provides, plugins })
+    const isChannel = includes?.provides.includes('channel') === true
+    const rowName = plugins.find(
+      (row) =>
+        row.metadata?.displayName &&
+        row.capabilities?.managedServices?.some((s) => s.id === 'channel' && s.scope === 'profile'),
+    )?.metadata?.displayName
+    const displayName = safeDisplayName(raw.agnes?.metadata?.displayName) ?? safeDisplayName(rowName)
+    return { isChannel, ...(displayName ? { displayName } : {}) }
+  } catch (error) {
+    log.warn('Invalid package manifest omitted from installed channel catalog', {
+      packageId,
+      error: String(error),
+    })
+    return undefined
+  }
+}
+
+function isLockEntryTrusted(entry: PackageLock): boolean {
+  return (
+    entry.trust === 'builtin' ||
+    (entry.state.trusted !== null &&
+      entry.trustDecision?.integrity === entry.integrity &&
+      entry.trustDecision.capabilityHash === capabilityHash(entry))
+  )
+}
+
+function isLockEntryChannel(entry: PackageLock): boolean {
+  return (
+    entry.declaredProvides?.includes('channel') === true ||
+    entry.declaredCapabilities?.managedServices?.some(
+      (service) => service.id === 'channel' && service.scope === 'profile',
+    ) === true
+  )
+}
+
+function classifyChannelState(
+  packageId: string,
+  trusted: boolean,
+  enabled: boolean,
+  activeInDirectory: boolean,
+  profileManaged: ProcessServices['profileManaged'],
+): InstalledChannelSummary['state'] {
+  if (!trusted) return 'untrusted'
+  if (!enabled) return 'disabled'
+  const statuses = profileManaged.statuses(packageId).filter((row) => row.id === 'channel')
+  if (statuses.some((row) => row.state === 'failed')) return 'failed'
+  if (activeInDirectory || statuses.some((row) => row.state === 'ready')) return 'active'
+  return 'failed'
+}
+
+function collectInstalledChannels(
   proc: ProcessServices,
   profile: string,
-  pairing: Pick<ReturnType<typeof createChannelPairingApprovals>, 'mint'>,
-  log: import('@agnes/extension-api').Logger,
+  catalogCtx: ChannelCatalogContext,
+  providers: readonly JsonValue[],
+  log: Logger,
+): InstalledChannelSummary[] {
+  const activeByPackage = new Map<string, string | undefined>()
+  for (const item of providers) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue
+    const row = item as { packageId?: unknown; manifest?: { displayName?: unknown } }
+    if (typeof row.packageId === 'string' && row.packageId.length > 0)
+      activeByPackage.set(row.packageId, safeDisplayName(row.manifest?.displayName))
+  }
+  const sourceByPackage = new Map<string, Readonly<RuntimePluginSnapshot>>()
+  for (const source of catalogCtx.currentSources()) sourceByPackage.set(source.snapshot.packageId, source)
+  const byPackage = new Map<string, InstalledChannelSummary>()
+  const lockFile = lockPath(catalogCtx.profileDir)
+  let lockLoaded = false
+  if (existsSync(lockFile)) {
+    try {
+      const lock = readLock(catalogCtx.profileDir, { profile, agnesVersion: catalogCtx.agnesVersion })
+      lockLoaded = true
+      for (const [packageId, entry] of Object.entries(lock.packages)) {
+        let isChannel = isLockEntryChannel(entry)
+        let manifestInfo: { isChannel: boolean; displayName?: string } | undefined
+        const source = sourceByPackage.get(packageId)
+        if (source && (!isChannel || !entry.metadata?.displayName)) {
+          manifestInfo = inspectChannelManifest(packageId, source.snapshot.directory, log)
+          if (manifestInfo?.isChannel) isChannel = true
+        }
+        if (activeByPackage.has(packageId)) isChannel = true
+        if (!isChannel) continue
+        const displayName =
+          safeDisplayName(entry.metadata?.displayName) ??
+          manifestInfo?.displayName ??
+          activeByPackage.get(packageId)
+        const state = classifyChannelState(
+          packageId,
+          isLockEntryTrusted(entry),
+          entry.state.enabled,
+          activeByPackage.has(packageId),
+          proc.profileManaged,
+        )
+        byPackage.set(packageId, { packageId, state, ...(displayName ? { displayName } : {}) })
+      }
+    } catch (error) {
+      log.warn('Channel catalog could not read profile lockfile', { error: String(error) })
+    }
+  }
+  if (!lockLoaded) {
+    const targetRows = catalogCtx.currentRows()
+    const profilePackages = catalogCtx.profilePackages()
+    for (const [packageId, source] of sourceByPackage) {
+      const manifestInfo = inspectChannelManifest(packageId, source.snapshot.directory, log)
+      const active = activeByPackage.has(packageId)
+      if (!active && !manifestInfo?.isChannel) continue
+      const rows = targetRows.filter((row) => pluginSnapshotIdentity(row.plugin)?.packageId === packageId)
+      const enabled =
+        rows.length > 0
+          ? rows.some((row) => !row.disabled)
+          : source.enabled !== undefined
+            ? source.enabled
+            : (profilePackages.find((pkg) => pkg.id === packageId)?.enabled ?? active)
+      const displayName =
+        safeDisplayName(source.snapshot.metadata?.displayName) ??
+        manifestInfo?.displayName ??
+        activeByPackage.get(packageId)
+      const state = classifyChannelState(packageId, source.trusted, enabled, active, proc.profileManaged)
+      byPackage.set(packageId, { packageId, state, ...(displayName ? { displayName } : {}) })
+    }
+  }
+  for (const [packageId, displayName] of activeByPackage) {
+    if (byPackage.has(packageId)) continue
+    const state = classifyChannelState(packageId, true, true, true, proc.profileManaged)
+    byPackage.set(packageId, { packageId, state, ...(displayName ? { displayName } : {}) })
+  }
+  return [...byPackage.values()].sort((a, b) => a.packageId.localeCompare(b.packageId))
+}
+
+type ChannelTreeContext = Readonly<{
+  seams: SeamImplementations
+  rowHosts: Pick<RowHosts, 'currentSources'>
+  runtimeTarget: {
+    publisher: {
+      current(): { value: { current?: { target: { tree: { rows: readonly ChannelRowRef[] } } } } }
+    }
+  }
+}>
+
+export function channelControls(
+  ctx: AssemblyContext,
+  proc: ProcessServices,
+  approvals: {
+    pairing: Pick<ReturnType<typeof createChannelPairingApprovals>, 'mint'>
+    bindingApprovals: Pick<ReturnType<typeof createChannelBindApprovals>, 'request' | 'poll'>
+  },
+  kernel: Kernel,
+  tree: ChannelTreeContext,
 ) {
+  const profile = ctx.profile.name
+  const log = ctx.deps.log
+  const catalogCtx: ChannelCatalogContext = {
+    profileDir: ctx.deps.profileDir,
+    agnesVersion: ctx.deps.agnesVersion ?? '0.0.0',
+    currentSources: tree.rowHosts.currentSources,
+    currentRows: () => tree.runtimeTarget.publisher.current().value.current?.target.tree.rows ?? [],
+    profilePackages: () => ctx.profile.packages,
+  }
+  const channels = createSessionChannels({ proc, kernel, seams: tree.seams, log, profile })
   return {
-    channelCatalog: () => ({
-      providers: [...proc.channelDirectory].flatMap(([extension, read]) => {
+    ...channels,
+    channelAuth: createChannelAuthBinding({
+      auth: proc.channelAuth,
+      approvals: approvals.bindingApprovals,
+      provider: (extension) => proc.channelAuthProviders.get(extension)?.(),
+      authorize: async (extension) => {
+        const actor = await resolveCallerActor(tree.seams, { kind: 'local' })
+        await authorizeChannelAction(tree.seams, actor, extension, 'bind')
+      },
+      finish: createChannelAuthCompletion(proc, channels.sessionChannels, log),
+      checkNew: (binding) => checkNewChannelBinding(proc, binding),
+      signal: ctx.abort.signal,
+    }),
+    channelCatalog: () => {
+      const providers = [...proc.channelDirectory].flatMap(([extension, read]) => {
         try {
           return [read()]
         } catch (error) {
           log.warn('Channel provider omitted from the catalog', { extension, error: String(error) })
           return []
         }
-      }),
-    }),
+      })
+      return {
+        providers,
+        installedChannels: collectInstalledChannels(proc, profile, catalogCtx, providers, log),
+      }
+    },
     clearChannelState: (packageId: string) => {
       if (proc.profileManaged.statuses(packageId).some((row) => row.state !== 'stopped'))
         throw new Error('Channel package is not stopped')
@@ -94,7 +333,7 @@ export function channelControls(
         instanceId: params.instanceId,
       }
       const target = { owner: params.target.owner, service: params.target.service }
-      return (await pairing.mint({ instance, target }, params.operationId)) as unknown as JsonValue
+      return (await approvals.pairing.mint({ instance, target }, params.operationId)) as unknown as JsonValue
     },
     channelReceipts: (params: Record<string, unknown>): JsonValue =>
       proc.channelTargets.receipts.command(params),

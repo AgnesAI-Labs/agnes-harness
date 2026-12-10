@@ -4,7 +4,7 @@ English | [简体中文](channel-targets.zh-CN.md)
 
 [Author kit](README.md) · [Plugin-managed sessions](managed-sessions.md) · [Write an IM channel plugin](channel-plugins.md)
 
-A profile-scoped, in-process managed service can receive the text its owner sends to a channel bot in a direct message, and send text or buttons back to that chat. The owner's clicks on those buttons come back to the service. The service never holds a platform client or credentials: the installed channel plugin keeps its connection, and the Host routes one paired chat to one service. The owner pairs the chat on the Channels page; until then the service receives nothing.
+A profile-scoped, in-process managed service can receive the text its owner sends to a channel bot in a direct message, and send text or buttons back to that chat. The owner's clicks on those buttons come back to the service. The service never holds a platform client or credentials: the installed channel plugin keeps its connection, and the Host routes one paired chat to one service. The service begins receiving messages after the owner pairs the chat using the local administration RPC.
 
 ## Declare it
 
@@ -18,11 +18,11 @@ Channel plugins need no change: any installed channel provider can carry a pairi
 
 ## Pair a chat
 
-1. On the Channels page, open a bot connection's details and choose **Pair with a plugin service**, then pick the service.
-2. Minting a pairing code requires a person's approval. The request waits beside the other approvals and is answered in the same place; then choose **Continue**. The code is shown once, as `XXXX-XXXX`, and is valid for one hour. Only a digest of it is kept, in memory.
+1. Call `_agnes/v1/channels.pairing` with `action: "targets"` using a local authenticated client to list eligible services.
+2. Call the same method with `action: "mint"`, the channel extension and instance ID, the target service owner and name, and an operation ID. After native approval, repeat the request with the same operation ID. The code is returned once in the form `XXXX-XXXX` and is valid for one hour.
 3. Send the code to the bot in a direct message from the chat to pair. The bot confirms in that chat. The sender becomes the owner of the pairing.
 
-A service has at most one pairing, and a chat is either bound to an AGH session or paired with a service, never both. An instance that a bundled app claimed whole (an application's dedicated bot, for example) pairs no chat and writes no receipt while the claim lasts, and an instance with a pairing cannot be claimed whole: give the bundled app its own bot instance. A code-shaped message reaches the session path as usual when no code is waiting. Five wrong codes for one bot void its waiting codes. **Unpair** on the Channels page removes a pairing at once.
+A service has at most one pairing, and a chat is either bound to an AGH session or paired with a service, never both. An instance that a bundled app claimed whole (an application's dedicated bot, for example) pairs no chat and writes no receipt while the claim lasts, and an instance with a pairing cannot be claimed whole: give the bundled app its own bot instance. A code-shaped message reaches the session path as usual when no code is waiting. Five wrong codes for one bot void its waiting codes. Call the local administration method with `action: "revoke"` and the pairing ID to remove it.
 
 ## Use it
 

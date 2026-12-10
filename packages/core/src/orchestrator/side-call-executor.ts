@@ -141,7 +141,8 @@ function ending(
     : stopping
       ? ({ reason: 'session_cancelled', outcome: 'aborted' } as const)
       : ({ reason: 'caller_cancelled', outcome: 'error' } as const)
-  const spent = seen.usage ? 'known_spend' : 'unknown_spend'
+  const pricedUsage = seen.usage && seen.usage.creditSource !== 'unknown'
+  const spent = pricedUsage ? 'known_spend' : 'unknown_spend'
   if (!execution.mayHaveSent)
     return cut
       ? { kind: 'no_spend', interrupted: true, ...cutBy, reason: 'cancelled_before_dispatch' }
@@ -157,7 +158,7 @@ function ending(
   if (cut) return { kind: spent, interrupted: true, ...cutBy }
   if (seen.done && !seen.error) {
     // A completed call that reports no usage cannot be accounted as a success.
-    if (!seen.usage)
+    if (!pricedUsage)
       return {
         kind: 'unknown_spend',
         outcome: 'error',
@@ -182,7 +183,7 @@ function ending(
     kind: spent,
     outcome: 'error',
     interrupted: true,
-    reason: seen.usage ? 'driver_failed' : 'adapter_error',
+    reason: pricedUsage ? 'driver_failed' : 'adapter_error',
     code: seen.error?.code ?? 'TRANSPORT',
     retryable: seen.error?.retryable ?? true,
     ...retryHint(seen.error),
@@ -254,7 +255,7 @@ async function settleHold(
   hold: TreeReservationHandle,
   credits: number | undefined,
   costSeq: Seq,
-  source: 'gateway' | 'estimated',
+  source: CostLedger['creditSource'],
 ): Promise<void> {
   const creditSource = credits === undefined ? 'unknown' : source
   try {
@@ -583,7 +584,7 @@ async function dispatch(
   }
   // Where the committed cost row's credits came from, for the tree budget settlement. A revoked call
   // settles through the model execution alone, with the usage it saw.
-  let spendSource: 'gateway' | 'estimated' | undefined
+  let spendSource: CostLedger['creditSource'] | undefined
   const usageSource = () =>
     seen.usage?.credits !== undefined && seen.usage.creditSource === 'gateway' ? 'gateway' : 'estimated'
   // The settlement row carries the code the terminal records, decided before the rows are built.
@@ -706,7 +707,9 @@ async function dispatch(
       const [row, ...rest] = execution.rows(end.outcome, end.interrupted) as [EventInput, ...EventInput[]]
       // Usage that names no credits is priced at the frozen estimate, so the spend is never blank.
       const cost =
-        seen.usage && (row.data as CostLedger).credits === undefined
+        seen.usage &&
+        (row.data as CostLedger).creditSource !== 'unknown' &&
+        (row.data as CostLedger).credits === undefined
           ? {
               ...row,
               data: { ...(row.data as CostLedger), credits: projected ?? 0, creditSource: 'estimated' },

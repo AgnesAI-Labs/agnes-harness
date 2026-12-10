@@ -1,6 +1,6 @@
 import { presetDefaults } from '@agnes/core-common/step/preset'
 import { ToolPolicyRegistry } from '@agnes/core-effects/effects/tool-providers'
-import type { DecisionSpec, LoopContext, LoopFactory } from '@agnes/extension-api'
+import type { DecisionSnapshot, DecisionSpec, LoopContext, LoopFactory } from '@agnes/extension-api'
 import { loopCheckpointCodec } from '@agnes/extension-api'
 import { expect, it, vi } from 'vitest'
 import { fakeProvider, textTurn, toolTurn } from './helpers/fake-provider.js'
@@ -511,18 +511,23 @@ it.each([
   ['unattended with approval.park', 'park', null],
   ['attended', 'deny', null],
 ] as const)(
-  'business consent: an ambiguous contract in an %s turn under full access',
+  'business consent: unanswerable contracts in an %s turn under full access',
   async (label, onUnavailable, expected) => {
     const preset = presetDefaults()
     preset.name = 'standard'
     preset.permission = 'full-access'
     preset.approval.onUnavailable = onUnavailable
     const f = await openSession({ preset, provider: fakeProvider([toolTurn('read', {}), textTurn('done')]) })
-    let result: unknown
+    const results: DecisionSnapshot['result'][] = []
     f.session.d.registry.add(
       readTool(async (_args, ctx) => {
-        const handle = await ctx.decisions.request({ ...business, presentation: {}, key: 'ambiguous' })
-        result = (await ctx.decisions.get(handle)).result
+        for (const variant of [
+          { key: 'ambiguous', presentation: {} },
+          { key: 'incompatible', responseSchema: { type: 'null' } },
+        ]) {
+          const handle = await ctx.decisions.request({ ...business, ...variant })
+          results.push((await ctx.decisions.get(handle)).result)
+        }
         return { content: [{ type: 'text', text: 'asked' }] }
       }),
       {
@@ -541,8 +546,7 @@ it.each([
         'completed',
       )
       // Nobody can answer an unattended turn, so the waiting plugin reads an unavailable answer at once.
-      if (expected) expect(result).toMatchObject(expected)
-      else expect(result).toBeNull()
+      expect(results).toMatchObject([expected, expected])
     } finally {
       await f.session.close()
     }

@@ -14,13 +14,20 @@ import {
   useUiText,
 } from '@agnes/web-ui'
 import { revealSettingsAnchor, settingsMoved } from '@agnes/web-units/shell'
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import {
+  startTransition,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react'
 import { PluginAdminApi } from '../admin/plugins/api.js'
 import { PLUGIN_ADMIN_LOCALE_NAMESPACE, pluginAdminLocaleCatalog } from '../admin/plugins/locales/admin.js'
 import type { AdminContext } from '../admin/plugins/types.js'
 import { SETTINGS_NAMESPACE, settingsCatalog } from './locales.js'
-import type { RuntimeSettingsContext } from './registry.js'
-import './registry.js'
+import { PrimarySessionModel, type RuntimeSettingsContext } from './registry.js'
 
 export type SettingsAdmin = Readonly<{ api: PluginAdminApi; context: AdminContext }>
 type Admin = SettingsAdmin
@@ -41,6 +48,91 @@ function requestedPage(): string | undefined {
 }
 
 let documentLocale: UiLocaleSource | undefined
+
+/** The everyday default-model choice shares the legacy run configuration and its save contract. */
+export function SettingsPrimaryModel() {
+  documentLocale ??= createDocumentLocaleSource({}).source
+  return (
+    <UiLocaleProvider source={documentLocale}>
+      <PrimaryModelHost />
+    </UiLocaleProvider>
+  )
+}
+
+function hasNativeRaf(): boolean {
+  return (
+    typeof requestAnimationFrame === 'function' &&
+    typeof document !== 'undefined' &&
+    typeof navigator === 'object' &&
+    !/jsdom|HappyDOM/i.test(navigator.userAgent) &&
+    document.visibilityState !== 'hidden' &&
+    /\[native code\]/.test(Function.prototype.toString.call(requestAnimationFrame))
+  )
+}
+
+function PrimaryModelHost() {
+  const host = useRef<HTMLDivElement>(null)
+  const [mounted, setMounted] = useState(false)
+  const { t } = useUiText(SETTINGS_NAMESPACE, settingsCatalog)
+  const { t: pluginText } = useUiText(PLUGIN_ADMIN_LOCALE_NAMESPACE, pluginAdminLocaleCatalog)
+  useEffect(() => {
+    const pane = host.current?.closest<HTMLElement>('#model-settings-pane')
+    const dialog = pane?.closest('dialog')
+    if (!pane || !dialog) return
+    const form = pane.closest<HTMLElement>('#config-form')
+    let frame: number | undefined
+    const update = () => {
+      const mobileList =
+        form?.dataset.settingsView === 'list' &&
+        typeof window !== 'undefined' &&
+        window.matchMedia?.('(max-width: 767px)').matches
+      const visible = dialog.open && !dialog.hasAttribute('data-opening') && !pane.hidden && !mobileList
+      if (host.current) host.current.hidden = !visible
+      if (visible) {
+        observer.disconnect()
+        if (hasNativeRaf()) {
+          if (frame === undefined)
+            frame = requestAnimationFrame(() => {
+              frame = undefined
+              setMounted(true)
+            })
+        } else setMounted(true)
+      }
+    }
+    const observer = new MutationObserver(update)
+    observer.observe(pane, { attributes: true, attributeFilter: ['hidden'] })
+    observer.observe(dialog, { attributes: true, attributeFilter: ['open', 'data-opening'] })
+    if (form) observer.observe(form, { attributes: true, attributeFilter: ['data-settings-view'] })
+    update()
+    return () => {
+      observer.disconnect()
+      if (frame !== undefined) cancelAnimationFrame(frame)
+    }
+  }, [])
+  const read = useResource(mounted ? scopedResourceKey(readAdmin, 'settings:admin') : undefined, readAdmin)
+  const admin = read.data
+  return (
+    <div ref={host} hidden={!mounted}>
+      {mounted &&
+        (admin ? (
+          <PrimarySessionModel
+            api={admin.api}
+            canSave={!admin.context.readOnly && hasPermission(admin.context.permissions, 'packages.activate')}
+            pluginText={pluginText}
+          />
+        ) : (
+          <Loadable
+            loading={read.loading}
+            hasData={false}
+            error={read.error}
+            errorText={t('readFailed')}
+            onRetry={read.reload}
+            shape="rows"
+          />
+        ))}
+    </div>
+  )
+}
 
 /**
  * The settings dialog's own pages: every section without a native pane, one at a time, in the
@@ -80,12 +172,23 @@ function SettingsPageHost({
   const needsRuntimeCatalog = !!section && section.runtimeCatalog !== false
 
   useEffect(() => {
+    let frame: number | undefined
     const listener = (event: Event) => {
       const id = ownedSection(String((event as CustomEvent<unknown>).detail))?.id
-      if (id) setPage(id)
+      if (!id) return
+      if (hasNativeRaf()) {
+        if (frame !== undefined) cancelAnimationFrame(frame)
+        frame = requestAnimationFrame(() => {
+          frame = undefined
+          startTransition(() => setPage(id))
+        })
+      } else setPage(id)
     }
     document.addEventListener('agnes:settings-page', listener)
-    return () => document.removeEventListener('agnes:settings-page', listener)
+    return () => {
+      document.removeEventListener('agnes:settings-page', listener)
+      if (frame !== undefined) cancelAnimationFrame(frame)
+    }
   }, [])
 
   const connection = useRef<Admin>()

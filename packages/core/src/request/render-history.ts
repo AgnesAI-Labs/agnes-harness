@@ -1,5 +1,6 @@
 import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
 import { CoreError } from '@agnes/core-common/types'
+import { processReceipt } from '@agnes/core-effects/effects/tool-dispatch'
 import type { SurfaceNode } from '@agnes/core-ledger/project/surface'
 import type { SystemInput } from '@agnes/protocol'
 import { uploadedAttachment } from '@agnes/protocol'
@@ -7,10 +8,12 @@ import {
   isLedgerPreparedRequestMedia,
   type LedgerPreparedRequestMedia,
 } from '../orchestrator/request-media-surface.js'
+import { markDelegatedTaskMessage } from '../step/delegated-task.js'
 import { type ContextHistory, denied } from './context-history.js'
 import { sanitize, wrapNoteData, wrapUntrusted } from './envelope.js'
 import type { EnvelopeCache } from './envelope-cache.js'
 import { EXPERIENCE_PREFIX } from './experience-guidance.js'
+import { inheritRenderedImage } from './legacy-image-surface.js'
 import type { RequestMessage } from './mint.js'
 import { structuredBlocks } from './structured-history.js'
 
@@ -122,7 +125,7 @@ export function toMessage(
   const cached = memoizable ? envelopeCache.get(memoKey) : undefined
   if (history && companion) {
     const content =
-      cached?.map((text) => ({ type: 'text' as const, text })) ??
+      cached?.map(({ text }) => ({ type: 'text' as const, text })) ??
       structuredBlocks(
         history,
         node.seq - 1,
@@ -132,11 +135,11 @@ export function toMessage(
     if (!cached)
       envelopeCache.set(
         memoKey,
-        content.map((block) => block.text),
+        content.map((block) => ({ source: block.text, dataNote: false, text: block.text })),
       )
     return { role: 'assistant', seq: node.seq, content }
   }
-  const produced: string[] = []
+  const produced: { source: string; dataNote: boolean; text: string }[] = []
   // One region per wrapped block, numbered within the node, so no two envelopes in the request
   // carry the same id — see wrapUntrusted. The count and order are a function of the node's own
   // content, which is immutable, so a cache hit always has exactly as many entries as this pass
@@ -150,8 +153,12 @@ export function toMessage(
     const idx = block++
     const hit = cached?.[idx]
     const text =
-      hit !== undefined ? hit : dataNote ? wrapNoteData(nonce, t, idx) : wrapUntrusted(node, nonce, t, idx)
-    produced.push(text)
+      hit?.source === t && hit.dataNote === dataNote
+        ? hit.text
+        : dataNote
+          ? wrapNoteData(nonce, t, idx)
+          : wrapUntrusted(node, nonce, t, idx)
+    produced.push({ source: t, dataNote, text })
     return text
   }
   let msg: RequestMessage
@@ -167,6 +174,7 @@ export function toMessage(
         toolUseId: sanitize(String(d.toolUseId)),
         text: wrap(textOf(blocks)),
         isError: d.isError === true,
+        ...processReceipt(d),
       },
     ]
     // An image cannot ride inside the envelope's text, so it travels beside it — which leaves an
@@ -175,7 +183,7 @@ export function toMessage(
     // adapter, where image parts are shaped anyway. Both fields are scrubbed all the same: a base64
     // payload is unaffected by the scrub, and `mimeType` is a short string an adapter is going to
     // interpolate somewhere.
-    for (const b of blocks) if (b.type === 'image') content.push(imageBlock(b))
+    for (const b of blocks) if (b.type === 'image') content.push(inheritRenderedImage(b, imageBlock(b)))
     msg = { role: 'tool', seq: node.seq, content }
   } else if (node.kind === 'user') {
     const content: RequestMessage['content'] = []
@@ -228,6 +236,7 @@ export function toMessage(
         })
     }
     msg = { role: 'user', seq: node.seq, content }
+    markDelegatedTaskMessage(node.event, blocks, msg)
   } else {
     // Trusted assistant and summary nodes record this harness's model output and stay unwrapped.
     // Imported assistant history is external data, including thinking: preserve its untrusted
@@ -251,7 +260,7 @@ export function toMessage(
     msg = { role: 'assistant', seq: node.seq, content }
   }
   // Locked in the first time this node is rendered, never again.
-  if (memoizable && produced.length > 0 && !cached) envelopeCache.set(memoKey, produced)
+  if (memoizable && produced.length > 0) envelopeCache.set(memoKey, produced)
   return msg
 }
 /**

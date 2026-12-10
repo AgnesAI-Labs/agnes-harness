@@ -1,7 +1,15 @@
 import type { ReferenceSearchResult, ReferenceSelection } from '@agnes/protocol'
+import { sameFilter } from './attach-filter.js'
 import { PermissionGate, type PermissionHandler, type PermissionRequest } from './permission.js'
-import { checkTurnLimits, promptMetadata, type TurnOptions, toContentBlocks } from './prompt-budget.js'
+import {
+  negotiatePrompt,
+  promptMetadata,
+  type TurnOptions,
+  terminalError,
+  toContentBlocks,
+} from './prompt-budget.js'
 import { listSessionWorkspace, searchSessionReferences } from './reference-search.js'
+import * as scoped from './scoped-prompt.js'
 
 export type { PermissionOption, PermissionOutcome, PermissionRequest } from './permission.js'
 export { toContentBlocks } from './prompt-budget.js'
@@ -82,6 +90,7 @@ type JobControlInput<P = SessionJobsControlParams> = P extends unknown
 
 export type TurnResult = {
   stopReason: AcpStopReason
+  error?: { code: string; message: string }
   reason: TurnEndReason
   lastSeq: number
   credits?: NonNullable<HarnessMeta['credits']>
@@ -110,31 +119,18 @@ const PREVIEW_METHOD = '_agnes/v1/session.preview'
 const CURSOR_EVERY = 50
 const CURSOR_INTERVAL_MS = 2_000
 
-// Two filters ask for the same stream, so an attach that is already in force does not
-// have to be replaced. Order matters inside `types` / `lanes`: a reordered list re-attaches,
-// which costs one round trip and never the wrong stream.
-function sameFilter(a: AttachFilter, b: AttachFilter): boolean {
-  return (
-    a.acpUpdates === b.acpUpdates &&
-    a.preview === b.preview &&
-    sameList(a.types, b.types) &&
-    sameList(a.lanes, b.lanes)
-  )
-}
-
-function sameList(a: string[] | undefined, b: string[] | undefined): boolean {
-  if (a === b) return true
-  if (!a || !b || a.length !== b.length) return false
-  return a.every((x, i) => x === b[i])
-}
-
 export type SessionNotificationListener = (
   method: string,
   params: Record<string, unknown>,
   meta: HarnessMeta | undefined,
 ) => void
 
-type TurnEndRecord = { reason: TurnEndReason; seq: number; credits?: TurnResult['credits'] }
+type TurnEndRecord = {
+  error?: TurnResult['error']
+  reason: TurnEndReason
+  seq: number
+  credits?: TurnResult['credits']
+}
 
 // The other direction from REASON_FROM_STOP: a turn end observed after the fact (either
 // from `lastTurnEnd` or from a terminalQuiescence/parked notification reached while
@@ -146,6 +142,7 @@ function resultFromTurnEnd(end: TurnEndRecord): TurnResult {
   return {
     stopReason: end.reason === 'error' ? 'end_turn' : toAcpStopReason(end.reason),
     reason: end.reason,
+    ...(end.error ? { error: end.error } : {}),
     lastSeq: end.seq,
     ...(end.credits ? { credits: end.credits } : {}),
   }
@@ -340,6 +337,7 @@ export class Session {
       if (meta.generation > this.gen) this.gen = meta.generation
       if (meta.turnEnd)
         this.lastTurnEnd = {
+          ...terminalError(params._meta, params.event),
           reason: meta.turnEnd.reason,
           seq: meta.eventSequence,
           ...(meta.credits ? { credits: meta.credits } : {}),
@@ -639,6 +637,7 @@ export class Session {
       sessionId: this.id,
       commandId: opts.commandId ?? crypto.randomUUID(),
       ...filter,
+      ...scoped.configurationReceipt(this),
     })
   }
 
@@ -649,7 +648,11 @@ export class Session {
     thinking?: ThinkingLevel | null
     contextWindow?: number | null
   }): Promise<EffectiveFromResult> {
-    return this.client.call<EffectiveFromResult>('_agnes/v1/session.setModel', { sessionId: this.id, ...sel })
+    return this.client.call<EffectiveFromResult>('_agnes/v1/session.setModel', {
+      sessionId: this.id,
+      ...sel,
+      ...scoped.configurationReceipt(this),
+    })
   }
 
   setYolo(enabled: boolean): Promise<EffectiveFromResult> {
@@ -749,7 +752,7 @@ export class Session {
     return readToolDetail(this.client, this.id, callSeq, resultSeq, opts)
   }
 
-  /** One bounded page of `present` results recorded after `afterSeq`; continue from `nextAfterSeq`. */
+  /** One bounded page of durable deliverable results recorded after `afterSeq`; continue from `nextAfterSeq`. */
   async deliverables(opts: DeliverablesOptions = {}): Promise<SessionDeliverablesResult> {
     const params = { ...opts, sessionId: this.id }
     return checkDeliverablesPage(params, await this.reads.read('_agnes/v1/session.deliverables', params))
@@ -757,36 +760,16 @@ export class Session {
 
   async prompt(
     input: ContentBlock[] | string,
-    opts: {
+    opts: TurnOptions & {
       signal?: AbortSignal
       titleLocale?: 'en' | 'zh-CN'
-      /** Durable total turn ceiling. Refuses servers without hard-turn budget support. */
-      creditLimit?: number
-      /** Model steps this prompt may take (1 to 1000); only lowers the preset's ceiling. Refuses servers without `turnMaxSteps`. */
-      maxSteps?: number
-      /**
-       * Wall-clock milliseconds this turn may take (1 to 86400000). The model is told the limit and
-       * how much of it remains; the server does not stop the turn at it, so cancel the turn at the
-       * deadline yourself (`agh -p --timeout` does). Refuses servers without `turnTimeLimit`.
-       */
-      timeLimitMs?: number
       references?: readonly ReferenceSelection[]
-      /**
-       * Nobody attends this turn (a script, CI, an evaluation run): the turn offers the model no tool
-       * that waits on a person and tells it to finish on its own judgment. A daemon that predates
-       * the flag ignores it.
-       */
-      unattended?: boolean
     } = {},
   ): Promise<TurnResult> {
+    opts.signal?.throwIfAborted()
     // Captured by identity: the outcome of *this* turn is only the record that was
     // installed while the request was in flight, never one left over from a past turn.
     const before = this.lastTurnEnd
-    const limits = { creditLimit: opts.creditLimit, maxSteps: opts.maxSteps, timeLimitMs: opts.timeLimitMs }
-    const meta: TurnOptions = { ...limits, ...(opts.unattended ? { unattended: true } : {}) }
-    // Skipped, not awaited, with no limit: an extra tick here reorders a prompt against a lazy attach.
-    if (limits.creditLimit !== undefined || limits.maxSteps !== undefined || limits.timeLimitMs !== undefined)
-      await checkTurnLimits(this.client, limits, opts.signal)
     // Best effort: the turn's own outcome is what the caller gets either way, so a
     // cancel that cannot be sent must not become an unhandled rejection. Held for the
     // whole call, including a fallback wait on quiescence: an abort during that wait
@@ -794,9 +777,10 @@ export class Session {
     const onAbort = () => {
       this.cancel().catch(() => undefined)
     }
+    opts.signal?.throwIfAborted()
     opts.signal?.addEventListener('abort', onAbort, { once: true })
     try {
-      return await this.requestPrompt(input, before, false, opts.titleLocale, opts.references, meta)
+      return await this.requestPrompt(input, before, false, opts.titleLocale, opts.references, opts)
     } finally {
       opts.signal?.removeEventListener('abort', onAbort)
     }
@@ -808,18 +792,15 @@ export class Session {
     restored = false,
     titleLocale?: 'en' | 'zh-CN',
     references?: readonly ReferenceSelection[],
-    limits?: TurnOptions,
+    limits?: TurnOptions & { signal?: AbortSignal },
   ): Promise<TurnResult> {
     try {
       // No deadline: a turn is bounded by the transport's liveness, not by a stopwatch.
-      const r = await this.client.call<{ stopReason: AcpStopReason }>(
-        'session/prompt',
-        {
-          sessionId: this.id,
-          prompt: toAcpPrompt(toContentBlocks(input)),
-          ...promptMetadata(titleLocale, references, limits),
-        },
-        { timeoutMs: null },
+      const r = await scoped.callPrompt(
+        this,
+        toAcpPrompt(toContentBlocks(input)),
+        promptMetadata(titleLocale, references, limits),
+        { timeoutMs: null, ...negotiatePrompt(limits) },
       )
       // A queued cancellation can finish without opening a turn; an older completed turn is not its result.
       const end =
@@ -830,6 +811,8 @@ export class Session {
           ? this.lastTurnEnd
           : null
       return {
+        ...(end?.error ? { error: end.error } : {}),
+        ...terminalError(r._meta),
         stopReason: r.stopReason,
         reason: end?.reason ?? REASON_FROM_STOP[r.stopReason],
         lastSeq: end?.seq ?? this.seq,
@@ -839,6 +822,7 @@ export class Session {
       // daemon rejected before enqueue/run: the durable ledger still exists, only its idle worker
       // was reclaimed. Recreate runtime state, restore the raw-event cursor, and retry this prompt
       // exactly once. No other failure is safe to replay here.
+      if (scoped.hasPromptReceipt(this)) throw e
       if (!restored && this.workspace && this.isSessionNotFound(e)) {
         await this.restoreAfterReclaim()
         return this.requestPrompt(input, before, true, titleLocale, references, limits)
@@ -872,6 +856,7 @@ export class Session {
         cleanup()
         resolve(
           resultFromTurnEnd({
+            ...terminalError(_params._meta, _params.event),
             reason: meta.turnEnd?.reason ?? 'completed',
             seq: meta.eventSequence,
             ...(meta.credits ? { credits: meta.credits } : {}),
@@ -1010,6 +995,7 @@ export class Session {
 
   /** Durable cancellation ends the turn and returns pending steers on the ledger. */
   async cancel(): Promise<void> {
+    if (scoped.hasPromptReceipt(this)) return scoped.cancelScopedPrompt(this)
     await this.control('cancel')
   }
 

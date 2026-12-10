@@ -23,7 +23,7 @@ export const BUNDLED_HELPERS = Object.freeze([
   {
     name: 'plugin-helper',
     id: '@agnes/plugin-helper',
-    version: '0.2.50',
+    version: '0.2.52',
     license: 'Apache-2.0',
     ref: 'file:./bundled-plugins/plugin-helper',
   },
@@ -86,7 +86,7 @@ export const OPTIONAL_BUNDLED_PACKAGES: readonly BundledPackage[] = Object.freez
   {
     name: 'judgment',
     id: '@agnes/judgment',
-    version: '0.1.6',
+    version: '0.1.8',
     license: 'Apache-2.0',
     ref: 'file:./bundled-plugins/judgment',
     sourcePath: 'package-manager/bundled-plugins/judgment',
@@ -110,7 +110,7 @@ export const DEFAULT_ENABLED_BUNDLED_PACKAGES: readonly (BundledPackage & {
   {
     name: 'superagent',
     id: '@agnes/superagent',
-    version: '0.2.5',
+    version: '0.2.6',
     // The payload is Apache-2.0; its NOTICE carries the MIT license of the ported code and of zod.
     license: 'Apache-2.0',
     ref: 'file:./bundled-plugins/superagent',

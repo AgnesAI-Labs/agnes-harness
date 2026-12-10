@@ -1,4 +1,4 @@
-import type { Conflict, ContextBreakdownDiag } from '@agnes/core-common/context-diagnostics'
+import type { ContextBreakdownDiag } from '@agnes/core-common/context-diagnostics'
 import { canonicalJson } from '@agnes/core-common/request/hash'
 import { CoreError, type Event, type Seq } from '@agnes/core-common/types'
 import { estimateTokens } from '@agnes/extension-api'
@@ -52,6 +52,7 @@ import {
   initialCacheHealthState,
 } from './cache-health.js'
 import { clipUtf16 as clip } from './clip.js'
+import { addCredits } from './credits-math.js'
 import { pendingCommandId } from './pending-command-id.js'
 import { createCostNode, SideCallDisplay } from './side-call-display.js'
 import { SurfaceCache } from './surface.js'
@@ -197,7 +198,7 @@ export class UIProjectionCell {
   private readonly usageTotals = emptyTotals()
   private readonly laneUsage = new Map<string, UsageTotals>()
   private readonly seenCostEffects = new Map<string, number>()
-  private usageCredits = 0
+  private usageCredits: number | string = 0
   private hasCredits = false
   private missingCredits = 0
   private creditsGateway = true
@@ -283,7 +284,7 @@ export class UIProjectionCell {
       ...(this.hasCredits
         ? {
             credits: {
-              amount: Math.max(0, this.usageCredits),
+              amount: Math.max(0, Number(this.usageCredits)),
               source:
                 this.creditsGateway && this.missingCredits === 0
                   ? ('gateway' as const)
@@ -567,10 +568,9 @@ export class UIProjectionCell {
       const row = event.data as CostLedger
       if (recordCostRow(row, event.seq, this.seenCostEffects) === undefined) return
       const boundary = this.state.session?.parent?.boundarySeq
-      if (!row.adjustment || boundary === undefined || row.adjustment.of > boundary)
-        addLaneShare(this.laneUsage, lane, row)
+      if (row.adjustment && boundary !== undefined && row.adjustment.of <= boundary) return
+      addLaneShare(this.laneUsage, lane, row)
       if (row.adjustment) {
-        if (boundary !== undefined && row.adjustment.of <= boundary) return
         adjustUsageTokens(this.usageTotals, row.adjustment)
         if (row.adjustment.fillsCredits) {
           this.hasCredits = true
@@ -583,14 +583,14 @@ export class UIProjectionCell {
           this.allGateway &&= row.billing?.source === 'gateway'
           this.allSubscription &&= row.billing?.subscription === true
         }
-        if (this.hasCredits) this.usageCredits += row.adjustment.delta
+        if (this.hasCredits) this.usageCredits = addCredits(this.usageCredits, row.adjustment.delta)
         if (this.hasBilling && row.adjustment.usdMicrosDelta !== undefined)
           this.usageUsdMicros += row.adjustment.usdMicrosDelta
         return
       }
       if (row.credits !== undefined) {
         this.hasCredits = true
-        this.usageCredits += row.credits
+        this.usageCredits = addCredits(this.usageCredits, row.credits)
         this.creditsGateway &&= row.creditSource === 'gateway'
       } else this.missingCredits++
       this.usageTotals.input += row.tokens.input
@@ -961,18 +961,7 @@ export class UIProjectionCell {
         changed.add(id)
         break
       }
-      case 'x/core/contribute-conflict': {
-        const conflict = data as Conflict
-        this.pushNode({
-          kind: 'contribute-conflict',
-          id,
-          seq,
-          key: clip(conflict.key, 256),
-          ops: conflict.ops.map((op) => clip(op, 128)),
-        })
-        changed.add(id)
-        break
-      }
+      case 'x/core/contribute-conflict':
       case 'x/core/ledger-tail-recovered':
       case 'x/core/workspace-undo':
       case 'x/core/memory-external-change':

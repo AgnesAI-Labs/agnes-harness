@@ -118,12 +118,18 @@ export async function settleInferenceFailure(
     cur.phase.kind === 'inference' && cur.phase.gen.status === 'effect_pending'
       ? s.state.pendingEffects.get(cur.phase.gen.effectId)
       : undefined
+  const delay = Math.max(error.retryAfterMs ?? 0, s.preset.model.retry.baseDelayMs * 2 ** attempt)
+  const retryAt = s.d.clock() + delay
   if (
     error.retryable &&
     attempt + 1 < s.preset.model.retry.maxAttempts &&
+    Number.isFinite(delay) &&
+    delay >= 0 &&
+    delay <= 2_147_483_647 &&
+    Math.abs(retryAt) <= 8.64e15 &&
     !(await spentOverflowResend(s, cur.meta.triggerSeq, pending?.intentSeq ?? s.lastSeq))
   ) {
-    const notBefore = new Date(s.d.clock() + s.preset.model.retry.baseDelayMs * 2 ** attempt).toISOString()
+    const notBefore = new Date(retryAt).toISOString()
     await execution.commit(
       [
         ...execution.rows('error', true),

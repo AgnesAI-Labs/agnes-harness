@@ -9,7 +9,7 @@ import {
   spillLocator,
   typedGuard,
 } from '../../../tools-core/src/guards/output.js'
-import { normalizeWorkspacePath } from '../../../tools-core/src/paths.js'
+import { declaredReference, normalizeWorkspacePath } from '../../../tools-core/src/paths.js'
 import { MAX_ARTIFACT_READ_BYTES } from '../../../tools-core/src/tools/read.js'
 import { FindParams, GREP_MAX_CONTEXT, GrepParams } from '../../../tools-core/src/tools/schemas.js'
 import { findTool as fallbackFind } from './find.js'
@@ -20,9 +20,11 @@ import {
   allowed,
   DEFAULT_SKIP,
   DENIED_PATHS,
+  GREP_META,
   globToRegExp,
   SEARCH_META,
   searchPathError,
+  searchRoot,
   toolError,
 } from './walk.js'
 
@@ -202,7 +204,7 @@ export const ripgrepFindTool = defineTool({
   parameters: FindParams,
   meta: SEARCH_META,
   async execute(args, ctx) {
-    const root = normalizeWorkspacePath(args.path ?? ctx.cwd, ctx.cwd).abs
+    const root = await searchRoot(ctx, args.path)
     const denied = searchPathError(ctx, 'find', root)
     if (denied) return denied
     try {
@@ -251,10 +253,10 @@ export const ripgrepGrepTool = defineTool({
   description:
     'Search file contents with bundled ripgrep regular expressions (literal for exact text). Returns path:line:text and optional context. Does not follow symlinks or search denied/build/dependency paths. Results beyond limit spill to an artifact readable with read; artifact paths may also be searched.',
   parameters: GrepParams,
-  meta: SEARCH_META,
+  meta: GREP_META,
   async execute(args, ctx) {
-    if (args.path?.startsWith('artifact://')) return artifactGrep.execute(args, ctx)
-    const root = normalizeWorkspacePath(args.path ?? ctx.cwd, ctx.cwd).abs
+    if (declaredReference(args.path, ['artifact'])) return artifactGrep.execute(args, ctx)
+    const root = await searchRoot(ctx, args.path)
     const denied = searchPathError(ctx, 'grep', root)
     if (denied) return denied
     const deadline = Date.now() + SEARCH_MS

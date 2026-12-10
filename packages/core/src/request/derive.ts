@@ -3,17 +3,20 @@ import { CoreError, type EventInput, type Seq } from '@agnes/core-common/types'
 import type { SurfaceNode } from '@agnes/core-ledger/project/surface'
 import type { ToolDef } from '@agnes/extension-api'
 import type { RequestHeader, ThinkingLevel } from '@agnes/protocol'
+import { inheritDelegatedModelMessages } from '@agnes/protocol/input-author'
 import type { RequestMediaHashMaterial } from '../orchestrator/request-media.js'
 import type { LedgerPreparedRequestMedia } from '../orchestrator/request-media-surface.js'
 import {
   type AuxiliaryVisionDerivedText,
   consumeAuxiliaryVisionDerivedText,
 } from './auxiliary-vision-derived-text.js'
+import { closeToolResultMessages } from './close-tool-results.js'
 import type { Merged } from './contribute.js'
 import { assertNonce, sanitize, sanitizeJson, UNTRUSTED_RULE_SECTION, wrapUntrusted } from './envelope.js'
 import type { EnvelopeCache } from './envelope-cache.js'
 import { EXPERIENCE_PREFIX } from './experience-guidance.js'
-import { type InlineImagePolicy, selectInlineImages } from './inline-images.js'
+import { type InlineImagePolicy, selectRequestImages } from './inline-images.js'
+import { inheritRenderedMessages } from './legacy-image-surface.js'
 import { LIVE_CONTEXT_PREFIX, liveContextNotes } from './live-context.js'
 import { type LedgerRequest, mintFrom, type RequestBody, type RequestMessage } from './mint.js'
 import {
@@ -249,6 +252,8 @@ export function remintAfterBeforeRequest(
     throw new CoreError('E_ENVELOPE', 'before_request changed immutable request fields')
   const derivedHash = hashDerivedRequest(body, media?.hashMaterial)
   const request = mintFrom(body)
+  inheritDelegatedModelMessages(source.messages, request.messages)
+  inheritRenderedMessages(source.messages, request.messages)
   carryRequestMediaAuthority(source, request, media, derivedHash)
   const memoryRevision = memoryRevisions.get(source)
   if (memoryRevision !== undefined) memoryRevisions.set(request, memoryRevision)
@@ -378,10 +383,6 @@ const NOTE_RANK: ReadonlyMap<string, number> = new Map([
   [PROGRESS_CHECK_PREFIX, 4],
 ])
 
-/** The user line placed between a summary and an assistant message that directly follows it. */
-const SUMMARY_BRIDGE_TEXT =
-  '[harness] Earlier context was compacted into the summary above; the current turn continues.'
-
 /**
  * The newest runtime-context snapshot still on the surface, or null when it carries none.
  *
@@ -441,71 +442,6 @@ function noteEvent(text: string, data?: string): EventInput {
     actor: { id: 'system', org: 'local', role: 'system', deptPath: [], attrs: {} },
     data: { content, kind: 'runtime_context' },
   }
-}
-
-/**
- * Mint surface nodes as provider messages, with two reorders: an assistant that asked for tools
- * keeps its results immediately after it, and those results follow the order of its calls.
- *
- * A concurrent batch writes each result when its call finishes, so the ledger holds them in
- * completion order. The model reads them back against the calls it made, in the order it made them.
- *
- * A steer or a runtime note is a real surface row and may land between the call and its results.
- * Pairing already treats that row as inside the pair. OpenAI-style providers do not: a user
- * message between `tool_calls` and the tool result is rejected. The ledger order stays; only the
- * minted request closes the pair and then emits the notes. A span with no result, or no note
- * inside it, is left in surface order so an already-valid prefix does not move.
- */
-function closeToolResultMessages(
-  surface: readonly SurfaceNode[],
-  render: (node: SurfaceNode) => RequestMessage,
-  toolCalls: DeriveInput['toolCalls'],
-): RequestMessage[] {
-  const owners = new Map<Seq, Map<string, number>>()
-  for (const call of toolCalls ?? []) {
-    const calls = owners.get(call.assistantSeq) ?? new Map<string, number>()
-    calls.set(call.toolUseId, call.ordinal)
-    owners.set(call.assistantSeq, calls)
-  }
-  const messages: RequestMessage[] = []
-  for (let k = 0; k < surface.length; k++) {
-    const node = surface[k]
-    if (node === undefined) continue
-    if (node.kind === 'summary' && surface[k + 1]?.kind === 'assistant') {
-      messages.push(render(node), {
-        role: 'user',
-        seq: 0,
-        content: [{ type: 'text', text: SUMMARY_BRIDGE_TEXT }],
-      })
-      continue
-    }
-    if (node.kind !== 'assistant' || !owners.has(node.seq)) {
-      messages.push(render(node))
-      continue
-    }
-    const results: SurfaceNode[] = []
-    const between: SurfaceNode[] = []
-    let end = k + 1
-    while (end < surface.length) {
-      const next = surface[end]
-      if (next === undefined || next.kind === 'assistant' || next.kind === 'summary') break
-      if (next.kind === 'tool_result') results.push(next)
-      else between.push(next)
-      end++
-    }
-    messages.push(render(node))
-    if (results.length === 0) continue
-    const calls = owners.get(node.seq)
-    const ordinal = (n: SurfaceNode) =>
-      calls?.get(String((n.event.data as { toolUseId?: unknown } | null)?.toolUseId)) ??
-      Number.MAX_SAFE_INTEGER
-    const ordered = results.toSorted((a, b) => ordinal(a) - ordinal(b))
-    if (between.length === 0 && ordered.every((result, i) => result === results[i])) continue
-    for (const result of ordered) messages.push(render(result))
-    for (const note of between) messages.push(render(note))
-    k = end - 1
-  }
-  return messages
 }
 
 /**
@@ -673,12 +609,14 @@ export function deriveRequest(input: DeriveInput): DeriveOutput {
     // A progress check goes after the live notes, the last of the notes written with the request.
     const rank = (prefix: string) => NOTE_RANK.get(prefix) ?? 2
     const candidates = [...(input.notes ?? []), ...liveContextNotes(input.merged.sections, input.surface)]
+    // Include notes already admitted to this request in the same dedupe view as committed rows.
+    const noteSurface = [...input.surface]
     for (const note of candidates.sort((a, b) => rank(a.prefix) - rank(b.prefix))) {
-      const previous = lastNoteText(input.surface, note.prefix)
+      const previous = lastNoteText(noteSurface, note.prefix)
       if (note.dedup.kind === 'present') {
         const key = sanitize(note.dedup.key)
         if (
-          input.surface.some((node) => {
+          noteSurface.some((node) => {
             if (node.kind !== 'user' || node.event.type !== 'user/message') return false
             const data = node.event.data as { kind?: unknown; content?: unknown }
             const text = textOf(blocksOf(data.content))
@@ -701,6 +639,7 @@ export function deriveRequest(input: DeriveInput): DeriveOutput {
       if (note.dedup.kind === 'latest' && `${rendered}${data ?? ''}` === previous) continue
       const event = noteEvent(rendered, data)
       notes.push(event)
+      noteSurface.push(pendingUserNode(event))
       // Rendered by `toMessage` itself, as every later request renders the committed row.
       messages.push(
         data === undefined
@@ -878,17 +817,14 @@ export function deriveRequest(input: DeriveInput): DeriveOutput {
     ...(requestOnly.length ? { requestOnlyMessages: requestOnly.length } : {}),
     ...(input.model.thinking === undefined ? {} : { samplingParams: { thinking: input.model.thinking } }),
   }
-  if (input.inlineImages)
-    selectInlineImages(
-      body,
-      input.inlineImages,
-      input.media?.header.route === 'native-image' ? input.media.selected : [],
-    )
+  const { media, omittedThrough } = selectRequestImages(body, input.inlineImages, input.media)
   const request = mintFrom(body)
+  inheritDelegatedModelMessages(body.messages, request.messages)
+  inheritRenderedMessages(body.messages, request.messages)
   const header: RequestHeaderData = {
     // The nonce is dropped: it is minted once per turn and does not vary within one, so leaving it
     // in would only make two derivations of the same turn look different.
-    derived_hash: hashDerivedRequest(body, input.media?.hashMaterial),
+    derived_hash: hashDerivedRequest(body, media?.hashMaterial),
     // Hashed even when there is no contract prefix, so the two derivations of one turn compare
     // equal; the real prefix bytes are injected by the provider and reported back on `sent.stamp`.
     // The kind is hashed in front of the text: every `turn` carries the rule section and so cannot
@@ -908,7 +844,8 @@ export function deriveRequest(input: DeriveInput): DeriveOutput {
     contract_id: contractId,
     model: model.model,
     envelopeNonce: input.nonce,
-    ...(input.media === undefined ? {} : { media: input.media.header }),
+    ...(media === undefined ? {} : { media: media.header }),
+    ...(omittedThrough === undefined ? {} : { attachmentImagesOmittedThrough: omittedThrough }),
   }
   if (
     input.memoryRevision !== undefined &&
@@ -917,10 +854,10 @@ export function deriveRequest(input: DeriveInput): DeriveOutput {
   )
     memoryRevisions.set(request, input.memoryRevision)
   if (input.kind === 'turn') notePendingMcpCatalog(request, input.merged.sections)
-  if (input.media !== undefined)
+  if (media !== undefined)
     bindRequestMediaAuthority(
       request,
-      input.media,
+      media,
       input.mediaSessionKey as string,
       header.derived_hash,
       auxiliaryVisionBindingHash,
@@ -928,7 +865,7 @@ export function deriveRequest(input: DeriveInput): DeriveOutput {
   return {
     request,
     header,
-    ...(input.media === undefined ? {} : { media: input.media }),
+    ...(media === undefined ? {} : { media: media }),
     runtimeContext: { changed, ...(event ? { event } : {}) },
     notes,
   }

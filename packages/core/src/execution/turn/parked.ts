@@ -10,7 +10,6 @@ import {
   hasCompleteToolPolicyEnvelope,
   hasTrustedToolCallProvenance,
 } from '../../registry/tool-policy.js'
-import { usesLayeredAssembly } from '../../request/context-layers.js'
 import { domainDecisionEvents, domainDecisionSource } from '../../step/domain-decision.js'
 import type { SessionImpl } from '../../step/session.js'
 import { nestedOutcomeNote, nestedParentName } from './nested-note.js'
@@ -251,7 +250,7 @@ export async function continueParked(s: SessionImpl): Promise<'opened' | 'waitin
           trigger: 'approval-resume',
           continues: { turn: call.turn, step: call.step, toolUseId: toolUseId, requestId },
         },
-        usesLayeredAssembly(s) ? { sourceEventSeqs: [call.seq] } : {},
+        { sourceEventSeqs: [turnStart.seq, call.seq] },
       ),
       s.ev('step/start', { turn, step: 1 }),
     ]
@@ -279,33 +278,37 @@ export async function continueParked(s: SessionImpl): Promise<'opened' | 'waitin
           }),
         ),
       )
-    await s.transition(events, (cur, seq) => {
-      if (cur) throw new CoreError('E_LANE_BUSY', 'continuation lane occupied')
-      const op = newOpState(
-        {
-          turn,
-          lane: s.lane,
-          acceptedAt: new Date(s.d.clock()).toISOString(),
-          triggerSeq: seq,
-          presetName: s.preset.name,
-          profileHash: s.d.resolvedProfileHash,
-          depthLimit: s.preset.depthLimit,
-        },
-        seq,
-      )
-      return {
-        ...op,
-        step: 1,
-        latestAssistantSeq: assistant?.seq ?? null,
-        phase: {
-          kind: 'tools',
-          batch: {
-            assistantSeq,
-            calls: [continuedCall],
+    await s.transition(
+      events,
+      (cur, seq) => {
+        if (cur) throw new CoreError('E_LANE_BUSY', 'continuation lane occupied')
+        const op = newOpState(
+          {
+            turn,
+            lane: s.lane,
+            acceptedAt: new Date(s.d.clock()).toISOString(),
+            triggerSeq: seq,
+            presetName: s.preset.name,
+            profileHash: s.d.resolvedProfileHash,
+            depthLimit: s.preset.depthLimit,
           },
-        },
-      }
-    })
+          seq,
+        )
+        return {
+          ...op,
+          step: 1,
+          latestAssistantSeq: assistant?.seq ?? null,
+          phase: {
+            kind: 'tools',
+            batch: {
+              assistantSeq,
+              calls: [continuedCall],
+            },
+          },
+        }
+      },
+      { batchParents: [[1, 0]] },
+    )
     await s.rehydrateTurn(s.op() as OpStateObj)
     return 'opened'
   }
@@ -337,7 +340,7 @@ async function reopenAfterReconciliation(s: SessionImpl, snapshot: DecisionSnaps
           trigger: 'approval-resume',
           continues: { turn: call.turn, step: call.step, toolUseId, requestId: snapshot.handle.id },
         },
-        usesLayeredAssembly(s) ? { sourceEventSeqs: [call.seq] } : {},
+        { sourceEventSeqs: [call.seq] },
       ),
       ...domainDecisionEvents(s, snapshot, domainDecisionSource(s, 'unknown-outcome', toolUseId)),
       s.ev('user/message', {

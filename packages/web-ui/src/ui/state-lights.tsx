@@ -82,11 +82,11 @@ export function StateSwitch({
       aria-busy={busy || undefined}
       aria-label={label}
       title={label}
-      disabled={disabled}
+      disabled={disabled || busy}
       onClick={(event) => {
         // The row also opens details; toggling must not open them as well.
         event.stopPropagation()
-        if (disabled) return
+        if (disabled || busy) return
         onToggle(!checked)
       }}
     >

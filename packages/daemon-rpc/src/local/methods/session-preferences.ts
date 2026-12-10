@@ -8,6 +8,8 @@ import {
   type SessionPinParams,
   type SessionRenameParams,
 } from '@agnes/protocol'
+import { type CommandQueue, runQueued } from '../command-queue.js'
+import { sessionChannelQueueKey } from './session-channels.js'
 
 /** One page of a session's ledger, oldest first; the fork copy reads only user prompts. */
 export type ForkPromptScan = (query: {
@@ -55,6 +57,12 @@ export function registerSessionPreferences(
   endpoint: LocalEndpoint,
   lister: SessionLister,
   store: SessionPreferencesStore,
+  hooks?: {
+    commandQueue?: CommandQueue
+    onArchiving?(sessionId: string): Promise<boolean>
+    onArchived?(sessionId: string): Promise<void> | void
+    onUnarchived?(sessionId: string): Promise<void> | void
+  },
   creation?: (key: string) => Promise<string | undefined>,
 ): void {
   const requireSession = async (sessionId: string, context: CallContext) => {
@@ -80,7 +88,23 @@ export function registerSessionPreferences(
   endpoint.register('_agnes/v1/session.archive', async (params, context) => {
     const request = params as SessionArchiveParams
     await requireSession(request.sessionId, context)
-    return store.archive(request.sessionId, request.archived)
+    const archive = async () => {
+      const detached =
+        request.archived && !store.get(request.sessionId).archived
+          ? await hooks?.onArchiving?.(request.sessionId)
+          : false
+      const preferences = store.archive(request.sessionId, request.archived)
+      try {
+        if (!request.archived) await hooks?.onUnarchived?.(request.sessionId)
+        else if (!detached) await hooks?.onArchived?.(request.sessionId)
+      } catch {
+        // Channel cleanup is best-effort after saving the archive preference.
+      }
+      return preferences
+    }
+    return hooks?.commandQueue
+      ? runQueued(hooks.commandQueue, sessionChannelQueueKey(request.sessionId), context.signal, archive)
+      : archive()
   })
   endpoint.register('_agnes/v1/session.pin', async (params, context) => {
     const request = params as SessionPinParams

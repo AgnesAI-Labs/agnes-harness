@@ -1,11 +1,16 @@
 import type { HookContext, HookPayloadMap, HookReturnMap } from '@agnes/extension-api'
 import { type Context, defineAgnesPlugin, defineTool } from '@agnes/plugin-runtime'
 import { Type } from '@sinclair/typebox'
-import { guardedCommandResult, guardedResult, typedGuard } from '../../tools-core/src/guards/output.js'
+import {
+  guardedCommandResult,
+  guardedResult,
+  processStatus,
+  typedGuard,
+} from '../../tools-core/src/guards/output.js'
 import { DETACHED_OUTPUT_NOTE, deadlineWait } from '../../tools-core/src/shell-guidance.js'
 import { createPtyTools } from './pty-tools.js'
-import { type ShellJobs, standaloneShellJobs } from './registry.js'
-import { captured, commandOutput } from './shell.js'
+import { type ShellJobs, type ShellJobView, standaloneShellJobs } from './registry.js'
+import { captured, capturedStream, commandOutput } from './shell.js'
 
 /** The longest one job_output call waits for its job; a wait still ends as soon as the job does. */
 export const JOB_OUTPUT_WAIT_MAX_MS = 300_000
@@ -20,6 +25,20 @@ export function runningFor(ms: number): string {
   const [h, m, sec] = [Math.floor(total / 3600), Math.floor((total % 3600) / 60), total % 60]
   const tail = `${String(sec).padStart(2, '0')}s`
   return h > 0 ? `${h}h${String(m).padStart(2, '0')}m${tail}` : `${m}m${tail}`
+}
+
+function jobReceipt(
+  job: Pick<ShellJobView, 'id' | 'pid' | 'kind' | 'status' | 'code' | 'signal' | 'progressSamples'>,
+) {
+  return {
+    jobId: job.id,
+    pid: job.pid ?? null,
+    status: job.status,
+    terminalStatus: job.status === 'running' ? null : job.status,
+    workerAlive: job.kind === 'child' ? null : job.status === 'running',
+    ...processStatus(job.code, job.signal),
+    progressSamples: job.progressSamples ?? [],
+  }
 }
 
 export function createJobTools(jobs: ShellJobs) {
@@ -44,7 +63,12 @@ export function createJobTools(jobs: ShellJobs) {
       meta,
       async execute(_args, ctx) {
         await jobs.syncChildren(ctx)
-        return guardedResult(ctx, JSON.stringify(jobs.list(ctx).map(({ stdout, stderr, ...view }) => view)))
+        const views = jobs.list(ctx)
+        return guardedResult(
+          ctx,
+          JSON.stringify(views.map(({ stdout, stderr, ...view }) => ({ ...view, ...jobReceipt(view) }))),
+          { jobs: views.map(jobReceipt) },
+        )
       },
     }),
     defineTool({
@@ -73,18 +97,33 @@ export function createJobTools(jobs: ShellJobs) {
           const job = jobs.output(ctx, args.jobId, args.cursor)
           // The model now knows how a finished job ended; a completion notice would only repeat it.
           if (job.status !== 'running') jobs.acknowledge(ctx, job.id)
+          const receipt = jobReceipt(job)
+          const processInfo =
+            job.kind === 'child'
+              ? ''
+              : `\n[job]\n${JSON.stringify({ ...receipt, nextCursor: job.nextCursor })}`
           const status =
             job.status === 'running' ? `running for ${runningFor(Date.now() - job.startedAt)}` : job.status
+          const marked = !!typedGuard(ctx)
           return {
             ...(await guardedCommandResult(
               ctx,
-              `${job.gap ? '[output gap: job buffer discarded unread output]\n' : ''}${commandOutput(job, !!typedGuard(ctx))}${job.detachedOutput ? `\n${DETACHED_OUTPUT_NOTE}` : ''}\n[${status}; exit ${job.code ?? 'pending'}]${job.truncated ? ' [capture limit reached]' : ''}`,
+              `${job.gap ? '[output gap: cursor reset to retained output; continue with nextCursor]\n' : ''}${job.kind === 'child' && job.cursorReset ? `nextCursor=${job.nextCursor}\n` : ''}${commandOutput(job, marked)}${job.detachedOutput ? `\n${DETACHED_OUTPUT_NOTE}` : ''}${processInfo}\n[${status}; exit ${receipt.exitCode ?? (job.status === 'running' ? 'pending' : 'unknown')}]${job.truncated ? ' [capture limit reached]' : ''}`,
               {
-                structured: { jobId: job.id, status: job.status, cursor: job.cursor, gap: job.gap },
+                stderr: capturedStream(job, 'stderr', marked),
+                structured: {
+                  ...receipt,
+                  cursor: job.cursor,
+                  nextCursor: job.nextCursor,
+                  cursorReset: job.cursorReset,
+                  gap: job.gap,
+                },
+                capture: job.capture,
+                cursorSlice: job.cursorSlice,
                 ...captured(job),
               },
             )),
-            details: { jobId: job.id, status: job.status, code: job.code, truncated: job.truncated },
+            details: { ...receipt, code: receipt.exitCode, truncated: job.truncated },
           }
         } catch (e) {
           return { content: [{ type: 'text', text: String(e) }], isError: true }
@@ -100,15 +139,16 @@ export function createJobTools(jobs: ShellJobs) {
         try {
           await jobs.syncChildren(ctx)
           const job = await jobs.kill(ctx, args.jobId)
+          const receipt = jobReceipt(job)
           jobs.acknowledge(ctx, job.id)
           return {
             content: [
               {
                 type: 'text',
-                text: `${job.id}: ${job.status}${job.detachedOutput ? `\n${DETACHED_OUTPUT_NOTE}` : ''}`,
+                text: `${job.id}: ${job.status}\n${JSON.stringify(receipt)}${job.detachedOutput ? `\n${DETACHED_OUTPUT_NOTE}` : ''}`,
               },
             ],
-            structured: { jobId: job.id, status: job.status },
+            structured: receipt,
           }
         } catch (e) {
           return { content: [{ type: 'text', text: String(e) }], isError: true }

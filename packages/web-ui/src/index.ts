@@ -95,6 +95,8 @@ export {
 export * from './popover.js'
 export { promptSourceLabel } from './prompt-source.js'
 export * from './provider-config-form.js'
+export { QrCodeSvg, type QrCodeSvgProps } from './qr-code.js'
+export { encodeQrMatrix, type QrMatrix, qrMatrixToSvgPath } from './qr-encode.js'
 export { RegionErrorBoundary } from './region-error-boundary.js'
 export {
   createRegionHost,
@@ -121,6 +123,7 @@ export {
 export * from './settings-control-templates.js'
 export { SettingsIcon, settingsIconName } from './settings-icon.js'
 export {
+  PaletteThumbnail,
   SchemeThumbnail,
   SettingsAdvanced,
   SettingsCard,
@@ -177,6 +180,7 @@ export { terminalKey, terminalScreen } from './terminal-screen.js'
 export { approvalSummary, baseToolTitle, localizeToolSummary } from './tool-presentation.js'
 export { AttachmentThumbnail, AttachmentThumbnailGroup } from './ui/attachment-thumbnail.js'
 export { Badge } from './ui/badge.js'
+export { useBadgePresence } from './ui/badge-presence.js'
 export { Banner, type BannerProps } from './ui/banner.js'
 export { Button, type ButtonProps } from './ui/button.js'
 export { CatalogCard, type CatalogCardProps } from './ui/catalog-card.js'
@@ -191,6 +195,7 @@ export { Chart, type ChartProps, type ChartSeries } from './ui/chart.js'
 export { CompletionCheck, type CompletionCheckProps } from './ui/completion-check.js'
 export { ConfirmDialog, type ConfirmDialogProps } from './ui/confirm-dialog.js'
 export { CopyButton, type CopyButtonProps } from './ui/copy-button.js'
+export { CopyableValue, type CopyableValueProps } from './ui/copy-value.js'
 export { DataList, type DataListProps } from './ui/data-list.js'
 export {
   DecisionFields,
@@ -206,6 +211,14 @@ export {
 } from './ui/disclosure.js'
 export { Drawer, type DrawerProps } from './ui/drawer.js'
 export { EmptyState, type EmptyStateProps } from './ui/empty-state.js'
+export { ExpandTrack } from './ui/expand-track.js'
+export {
+  CapabilityList,
+  type CapabilityListProps,
+  FactList,
+  type FactListProps,
+  type FactRow,
+} from './ui/fact-list.js'
 export { Field, type FieldProps } from './ui/field.js'
 export {
   FILE_MENTION_DIRECTORY_MIME,
@@ -221,7 +234,7 @@ export {
 export { Icon, type IconProps } from './ui/icon.js'
 export { IconButton, type IconButtonProps } from './ui/icon-button.js'
 export { type IconName, icons } from './ui/icon-set.js'
-export { IconTile } from './ui/icon-tile.js'
+export { IconTile, type IconTileTone } from './ui/icon-tile.js'
 export { Kbd, type KbdProps, type ShortcutKey, shortcutKeys, shortcutLabel } from './ui/kbd.js'
 export { LabeledSwitch, type LabeledSwitchProps } from './ui/labeled-switch.js'
 export { ListRow, type ListRowProps } from './ui/list-row.js'
@@ -253,6 +266,7 @@ export {
   usePushNavigation,
   usePushStack,
 } from './ui/push-stack.js'
+export { ScrollTabs } from './ui/scroll-tabs.js'
 export { SearchBar, type SearchBarProps } from './ui/search-bar.js'
 export { Segmented, type SegmentedOption, type SegmentedProps } from './ui/segmented.js'
 export { Select, type SelectProps } from './ui/select.js'
@@ -285,6 +299,7 @@ export {
 } from './ui/state-lights.js'
 export { StatusDot, type StatusDotProps, type StatusDotTone } from './ui/status-dot.js'
 export { Switch, type SwitchProps } from './ui/switch.js'
+export { useTabIndicator } from './ui/tab-indicator.js'
 export { Table, type TableProps } from './ui/table.js'
 export { Tabs, type TabsProps } from './ui/tabs.js'
 export { Count, MetaText, Tag, type TagProps, type TagTone } from './ui/tag.js'

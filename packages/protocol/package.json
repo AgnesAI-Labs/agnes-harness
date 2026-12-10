@@ -6,6 +6,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./bundled-history-tool": "./src/bundled-history-tool.ts",
+    "./input-author": "./src/input-author.ts",
     "./command-line": "./src/command-line.ts",
     "./intelligent-ui": "./src/ui-surface-validation.ts",
     "./memory-expiry": "./src/memory-expiry.ts",

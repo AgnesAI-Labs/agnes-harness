@@ -1564,10 +1564,10 @@ describe('without announce', () => {
 
   it('keeps omitted, empty and false announce options byte-identical', async () => {
     const omitted = await ledger('omitted')
-    // Ledger includes request composition and the atomic turn wait summary.
+    // Ledger includes request composition, turn ancestry and the atomic turn wait summary.
     // Keep full byte equivalence across all omitted forms and input-ordered results.
     expect(sha256Hex(canonicalJson(omitted as never))).toBe(
-      'fd29549cd29a4cae17a9a97f0bf961f2c49be6a1ea749ff87aa93b80c703b0c1',
+      'd27876c853f5bd84e35f4a3c2f018c2fe133c779e15679730dad5f0e6242e370',
     )
     expect(await ledger(undefined)).toEqual(omitted)
     expect(await ledger({})).toEqual(omitted)

@@ -22,6 +22,7 @@ import {
   historicalCost,
   receiptAttempt,
   receiptWireCost,
+  resultMetadata,
   toolResultRecords,
 } from './tool-result-records.js'
 import type { PlannedCall } from './tools.js'
@@ -124,6 +125,7 @@ export type ToolSettlement = {
   deferred: string | undefined
   cancelled: boolean
   stopped?: () => boolean
+  reminders?: { rows: () => EventInput[]; signal: AbortSignal }
 }
 
 // The author-facing replacement may clear isError. Retain the original observation for the
@@ -224,18 +226,7 @@ export function settlementRows(
             ...(retention?.cut ? { partial: true } : {}),
             content: toLedgerContent(delivery.content),
             ...cost,
-            ...(() => {
-              const refs = recordedResult.content.flatMap((block) =>
-                block.type === 'text' ? [] : [block.ref],
-              )
-              return refs.length
-                ? {
-                    artifactRefs: refs.slice(0, 64),
-                    ...(refs.length > 64 ? { artifactRefsTruncated: true as const } : {}),
-                  }
-                : {}
-            })(),
-            ...(recordedResult.structured !== undefined ? { structured: recordedResult.structured } : {}),
+            ...resultMetadata(recordedResult),
             dispatchPhase: settledDispatchPhase,
             isError: cancelled || recordedResult.isError === true,
             ...(cancelled
@@ -399,7 +390,7 @@ export async function commitToolSettlement(
 
 async function writeSettlement(
   s: SessionImpl,
-  { call, effect, recordedResult, settledDispatchPhase, deferred, cancelled }: ToolSettlement,
+  { call, effect, recordedResult, settledDispatchPhase, deferred, cancelled, reminders }: ToolSettlement,
   attempt: ExecuteAttempt,
   failed: boolean,
   resultRows: EventInput[],
@@ -434,12 +425,23 @@ async function writeSettlement(
       check?.()
     },
   }
+  const reminded = reminders ? { ...options, reminderSignal: reminders.signal } : options
+  const addReminders = () => {
+    if (reminders && !cancelled && !reminders.signal.aborted) resultRows.unshift(...reminders.rows())
+  }
   if (settledDispatchPhase === 'may_have_sent') {
     // A workspace/Host call that threw after dispatch keeps the transport fact while preserving
     // the long-standing ordinary tool error contract. It cannot enter `responded`, whose schema
     // requires an actual response attestation, so result and settlement close atomically here.
     return s.transition(
-      [...resultRows, effect.settle(effectOutcome({ failed, aborted: effectAborted })), verifierSignal],
+      () => {
+        addReminders()
+        return [
+          ...resultRows,
+          effect.settle(effectOutcome({ failed, aborted: effectAborted })),
+          verifierSignal,
+        ]
+      },
       (cur) =>
         updateCall(cur, call.toolUseId, {
           status: 'completed',
@@ -448,7 +450,7 @@ async function writeSettlement(
           dispatchPhase: settledDispatchPhase,
           ...(recordedResult.terminate ? { terminate: true } : {}),
         }),
-      options,
+      reminded,
     )
   } else if (deferred) {
     // A deferred response has no terminal tool/result row yet. Keep its marker, child intent and
@@ -471,14 +473,16 @@ async function writeSettlement(
     // settlement row runs between them, so a crash leaves the call either dispatched with no
     // result (the window every call already has while it runs) or completed. `responded` is still
     // a state recovery understands, but this path no longer stores it on its own.
-    const done = (status: 'responded' | 'completed') => (cur: OpStateObj | null) =>
-      updateCall(cur, call.toolUseId, {
+    const done = (status: 'responded' | 'completed') => (cur: OpStateObj | null) => {
+      if (status === 'responded') addReminders()
+      return updateCall(cur, call.toolUseId, {
         status,
         effectId: effect.effectId,
         dispatchAttempt: attempt,
         dispatchPhase: 'responded',
         ...(recordedResult.terminate ? { terminate: true } : {}),
       })
+    }
     return s.transitionChain(
       [
         { events: resultRows, next: done('responded') },
@@ -487,7 +491,7 @@ async function writeSettlement(
           next: done('completed'),
         },
       ],
-      options,
+      reminded,
     )
   }
 }

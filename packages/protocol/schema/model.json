@@ -104,8 +104,18 @@
           "type": "object",
           "additionalProperties": false,
           "required": ["role", "toolUseId", "content", "isError"],
+          "dependentRequired": {
+            "exitCode": ["signal", "timedOut", "providerExecuted"],
+            "signal": ["exitCode", "timedOut", "providerExecuted"],
+            "timedOut": ["exitCode", "signal", "providerExecuted"],
+            "providerExecuted": ["exitCode", "signal", "timedOut"]
+          },
           "properties": {
             "role": { "const": "tool_result" },
+            "exitCode": { "type": ["integer", "null"], "minimum": 0, "maximum": 9007199254740991 },
+            "signal": { "type": ["string", "null"], "pattern": "^SIG[A-Z0-9]+$", "maxLength": 32 },
+            "timedOut": { "type": "boolean" },
+            "providerExecuted": { "const": true },
             "toolUseId": { "type": "string", "maxLength": 128 },
             "content": { "type": "array", "items": { "$ref": "#/$defs/ContentBlock" } },
             "isError": { "type": "boolean" }
@@ -230,7 +240,7 @@
                 "maxWidth": { "type": "integer", "minimum": 1 },
                 "maxHeight": { "type": "integer", "minimum": 1 },
                 "maxBytes": { "type": "integer", "minimum": 1 },
-                "jpegQuality": { "type": "number", "minimum": 1, "maximum": 100 }
+                "jpegQuality": { "type": "integer", "minimum": 1, "maximum": 100 }
               }
             }
           }
@@ -266,6 +276,10 @@
         "input": { "type": "array", "items": { "enum": ["text", "image"] } },
         "inputLimits": { "$ref": "#/$defs/ModelInputLimits" },
         "cost": { "$ref": "#/$defs/ModelCost" },
+        "pricingUnknown": {
+          "const": true,
+          "description": "Discovered model with no reviewed price. Hard-budget requests require a known price."
+        },
         "contextWindow": { "type": "integer", "minimum": 1 },
         "defaultSettings": { "$ref": "#/$defs/ModelSettings" },
         "maxTokens": { "type": "integer", "minimum": 1 },
@@ -475,7 +489,7 @@
             "type": { "const": "usage" },
             "tokens": { "$ref": "#/$defs/TokenCounts" },
             "credits": { "type": "number", "minimum": 0 },
-            "creditSource": { "enum": ["gateway", "estimated"] },
+            "creditSource": { "enum": ["gateway", "estimated", "unknown"] },
             "billing": { "$ref": "#/$defs/Billing" },
             "timing": { "$ref": "#/$defs/Timing" },
             "response": { "$ref": "#/$defs/ResponseMeta" }

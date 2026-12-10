@@ -8,7 +8,12 @@ import type {
   SessionDefaults,
 } from '@agnes/protocol'
 import { ConfigurationError } from './configuration-error.js'
-import { applyModelConfiguration, type CatalogueFacts, normalizeConfigModel } from './configuration-models.js'
+import {
+  applyModelConfiguration,
+  type CatalogueFacts,
+  normalizeConfigModel,
+  revalidateDefaults,
+} from './configuration-models.js'
 import { isPayloadOnlyEntry } from './configuration-payload-only.js'
 
 type CompatibleEntry = Readonly<{
@@ -18,10 +23,17 @@ type CompatibleEntry = Readonly<{
   capabilities?: Readonly<{ declaredModels?: boolean }>
 }>
 /** What the injected known-model table says about an id; the table itself lives in the AI package. */
-type KnownLimits = Readonly<{ contextWindow: number; maxTokens: number; thinkingReplay: 'native' }>
-type KnownModels = (id: string) => KnownLimits | undefined
+export type KnownModels = (id: string) =>
+  | Readonly<{
+      contextWindow: number
+      maxTokens: number
+      thinkingReplay: 'native'
+      input?: readonly ModelRecord['input'][number][]
+    }>
+  | undefined
 type Listing =
   | Readonly<{
+      excludedModelIds?: readonly string[]
       ids: readonly string[]
       contextWindows?: Readonly<Record<string, number>>
       maxTokens?: Readonly<Record<string, number>>
@@ -63,6 +75,14 @@ const declared = (id: string, knownModel: KnownModels): ConfigModel => {
     contextWindow: known?.contextWindow ?? CONTEXT_WINDOW,
     maxTokens: known?.maxTokens ?? MAX_TOKENS,
   }
+}
+
+/** Older declared accounts materialized both fallback limits even when neither was set. */
+export function upgradeLegacyLimits(model: ConfigModel, knownModel: KnownModels): ConfigModel {
+  if (model.limitsUserOverride || model.contextWindow !== CONTEXT_WINDOW || model.maxTokens !== MAX_TOKENS)
+    return model
+  const known = knownModel(model.id)
+  return known ? { ...model, contextWindow: known.contextWindow, maxTokens: known.maxTokens } : model
 }
 
 /** The registry's stand-in address is not an address: an account has to give one. */
@@ -107,7 +127,15 @@ function compatibleModels(
     )
       throw new ConfigurationError('CONFIG_INVALID_INPUT')
     if (!chatModelAllowed(model.id)) throw new ConfigurationError('CONFIG_CHAT_MODEL_REQUIRED')
-    return { ...declared(model.id, knownModel), ...model }
+    const legacy = model.input && Object.keys(model).every((k) => ['id', 'name', 'input'].includes(k))
+    const declaredModel = { ...declared(model.id, knownModel), ...model }
+    if (
+      model.maxTokens !== undefined &&
+      declaredModel.contextWindow === CONTEXT_WINDOW &&
+      declaredModel.maxTokens === MAX_TOKENS
+    )
+      declaredModel.limitsUserOverride = true
+    return { ...declaredModel, ...(legacy ? { inputUserOverride: true } : {}) }
   })
   if (new Set(models.map((model) => model.id)).size !== models.length)
     throw new ConfigurationError('CONFIG_INVALID_INPUT')
@@ -124,7 +152,7 @@ async function testCompatibleAccount(
     entry: CompatibleEntry
     baseUrl: string
     apiKey: string | undefined
-    row: Readonly<{ models: ConfigModel[]; credentialRef: string }> | undefined
+    row: Readonly<{ models: ConfigModel[]; credentialRef: string; baseUrl: string }> | undefined
   },
   deps: {
     chatModelAllowed: (id: string) => boolean
@@ -136,7 +164,7 @@ async function testCompatibleAccount(
 ): Promise<ConfigTestResult> {
   const { entry, row } = args
   requireAddress(entry, args.baseUrl)
-  const stored = row && args.apiKey === undefined ? await deps.readCredential(row.credentialRef) : null
+  const stored = row ? await deps.readCredential(row.credentialRef) : null
   const saved =
     stored?.kind === 'api-key' && stored.provider === entry.id && stored.value !== KEYLESS_CREDENTIAL
       ? stored.value
@@ -153,21 +181,60 @@ async function testCompatibleAccount(
       // What the endpoint reports wins, then what the catalogues know about the same id.
       const contextWindow = contexts.get(id) ?? catalog.get(id)?.contextWindow
       const maxTokens = outputs.get(id) ?? catalog.get(id)?.maxTokens
-      const input = row?.models.find((m) => m.id === id)?.input ?? inputs.get(id) ?? catalog.get(id)?.input
-      return {
-        ...(structuredClone(row?.models.find((m) => m.id === id)) ?? declared(id, deps.knownModel)),
-        ...(contextWindow === undefined ? {} : { contextWindow }),
-        ...(maxTokens === undefined ? {} : { maxTokens }),
-        ...(input === undefined ? {} : { input: [...input] }),
-      }
+      const savedModel =
+        row?.baseUrl === args.baseUrl && (args.apiKey === undefined || args.apiKey === saved)
+          ? row.models.find((m) => m.id === id)
+          : undefined
+      const input = savedModel?.inputUserOverride
+        ? savedModel.input
+        : (inputs.get(id) ?? catalog.get(id)?.input ?? deps.knownModel(id)?.input)
+      const { input: _oldInput, ...base } = savedModel ?? declared(id, deps.knownModel)
+      const ceiling = base.limitsUserOverride ? base : undefined
+      return revalidateDefaults(
+        {
+          ...structuredClone(base),
+          ...(contextWindow === undefined
+            ? {}
+            : {
+                contextWindow: Math.min(contextWindow, ceiling?.contextWindow ?? Infinity),
+              }),
+          ...(maxTokens === undefined
+            ? {}
+            : {
+                maxTokens: Math.min(maxTokens, ceiling?.maxTokens ?? Infinity),
+              }),
+          ...(input === undefined ? {} : { input: [...input] }),
+        },
+        base.defaultSettings,
+      )
     }),
     verified: true,
+    ...(listing.excludedModelIds?.length ? { excludedModelIds: [...listing.excludedModelIds] } : {}),
   }
+}
+
+/** A returning draft may contain an older echo. Verify those input declarations on save;
+ * a hand-declared id absent from the listing still belongs to the account. */
+export async function reconcileDeclaredInputs(
+  models: ConfigModel[],
+  reset: ReadonlySet<string>,
+  refresh: () => Promise<ConfigTestResult>,
+): Promise<ConfigModel[]> {
+  const fresh = await refresh()
+  const offered = new Map(fresh.models.map((model) => [model.id, model]))
+  return models
+    .filter((m) => !fresh.excludedModelIds?.includes(m.id))
+    .map((model) => {
+      if (model.inputUserOverride || (!model.input && !reset.has(model.id))) return model
+      const { input: _echo, inputUserOverride: _flag, ...rest } = model
+      const input = fresh.verified ? offered.get(model.id)?.input : ['text' as const]
+      return { ...rest, ...(input ? { input: [...input] } : {}) }
+    })
 }
 
 /**
  * A declared model as a chat record: declared input or text fallback, native tool calls. A model the known-model table
- * describes (DeepSeek V4) replays its reasoning signature and takes the table's limits unless the
+ * describes replays its reasoning signature and takes the table's limits unless the
  * person gave their own; any other model has the default capacity and drops reasoning. Reasoning
  * stays false for every record: a declared model has no thinking-level map, so with
  * `reasoning: true` pi-ai would send thinking as disabled on DeepSeek's API and switch the system
@@ -187,7 +254,8 @@ function compatibleModelRecord(
     route: account.route,
     baseUrl: account.baseUrl,
     reasoning: false,
-    input: ['text'],
+    input: [...(known?.input ?? ['text'])],
+    ...(model.cost ? {} : { pricingUnknown: true as const }),
     cost: model.cost ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     contextWindow: model.contextWindow ?? known?.contextWindow ?? CONTEXT_WINDOW,
     maxTokens: model.maxTokens ?? known?.maxTokens ?? MAX_TOKENS,
@@ -253,7 +321,11 @@ export function chatModelPolicy(chatModelAllowed: (id: string) => boolean, known
       if (slots.fast) requireModel(slots.fast.model)
       if (slots.verifier) requireModel(slots.verifier.model)
     },
-    defaults(defaults: SessionDefaults | undefined): SessionDefaults | undefined {
+    defaults(defaults: SessionDefaults | undefined, installed = false): SessionDefaults | undefined {
+      if (installed && defaults?.model && !chatModelAllowed(defaults.model)) {
+        const { model: _removed, ...remaining } = defaults
+        return remaining
+      }
       if (defaults?.model) requireModel(defaults.model)
       return defaults
     },

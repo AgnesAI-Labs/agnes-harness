@@ -1,6 +1,7 @@
 import { hasDurableReservations } from '@agnes/core-child-control/child/store'
 import { CoreError, type Event } from '@agnes/core-common/types'
 import { scanPages } from '@agnes/core-ledger/log/scan-pages'
+import { reservedEffectId } from '../child/primary-permit.js'
 import { excludedAttempts } from '../orchestrator/context-paid-attempt.js'
 import type { SessionImpl } from '../step/session.js'
 
@@ -11,7 +12,8 @@ export async function recoverModelReservations(s: SessionImpl) {
   const pending = new Map<string, Event>()
   const trusted = (row: Event) => row.origin === 'system' && row.trust === 'trusted'
   for await (const page of read(['x/core/model-reservation']))
-    for (const row of page) if (trusted(row)) pending.set((row.data as { effectId: string }).effectId, row)
+    for (const row of page)
+      if (trusted(row)) pending.set(reservedEffectId(s.key, (row.data as { effectId: string }).effectId), row)
   if (!pending.size) return
   for await (const page of read(['effect/intent', 'x/core/side-call-intent', 'x/core/compaction-attempt']))
     for (const row of page) {

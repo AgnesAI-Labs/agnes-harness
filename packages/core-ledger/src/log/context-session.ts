@@ -179,7 +179,8 @@ export function admitContext(
       .some(
         (e) =>
           !((e.type === 'budget.state' || e.type === 'inbox') && e.register === e.type && e.data === null) &&
-          !(e.type === 'x/core/model-switch' && e.register === undefined),
+          !(e.type === 'x/core/model-switch' && e.register === undefined) &&
+          !(e.type === 'x/core/human-fork' && e.register === undefined),
       )
   )
     relation('context creation batch contains execution facts')

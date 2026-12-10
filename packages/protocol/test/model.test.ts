@@ -44,6 +44,10 @@ describe('model.json', () => {
     expect(SLOT_NAMES).toEqual(['primary', 'escalation', 'fast', 'compaction', 'verifier', 'image', 'video'])
   })
   it('validates ModelRecord and RouteTable as shipped', () => {
+    for (const jpegQuality of [85, 85.5])
+      expect(validateModelRecord({ ...rec, inputLimits: { images: { resize: { jpegQuality } } } }).ok).toBe(
+        Number.isInteger(jpegQuality),
+      )
     const r = validateModelRecord(rec)
     expect(r.ok, r.ok ? '' : JSON.stringify(r.errors)).toBe(true)
     expect(validateModelRecord({ ...rec, thinkingReplay: 'summarize' }).ok).toBe(false)

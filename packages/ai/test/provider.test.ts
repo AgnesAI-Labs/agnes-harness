@@ -85,6 +85,30 @@ describe('createProvider', () => {
     expect(events).toMatchObject([{ type: 'error', code: 'AUTH', retryable: false }])
   })
 
+  it('releases terminal delivery when a passive trace finish stalls and the caller cancels', async () => {
+    const controller = new AbortController()
+    let finishing!: () => void
+    const entered = new Promise<void>((resolve) => {
+      finishing = resolve
+    })
+    const { provider } = mk(undefined, {
+      trace: {
+        begin: async () => ({
+          id: 'test',
+          event() {},
+          wire: async () => {},
+          finish: async () => {
+            finishing()
+            return new Promise<void>(() => {})
+          },
+        }),
+      },
+    })
+    const result = collect(provider.infer(body(), { signal: controller.signal, toolNames: [] }))
+    await entered
+    controller.abort()
+    expect((await result).at(-1)).toMatchObject({ type: 'done' })
+  })
   it.each([false, true])(
     'measures capture, dispatch, visible output and cleanup (capture failure: %s)',
     async (failCapture) => {
@@ -481,11 +505,38 @@ describe('createProvider', () => {
 
   it('encodes an abort as a non-retryable ABORTED error', async () => {
     const ac = new AbortController()
-    const { provider } = mk(() => {
-      ac.abort()
-      throw new Error('aborted')
+    const observed: string[] = []
+    const { provider, adapter } = mk(undefined, {
+      trace: {
+        begin: async () => ({
+          id: 'fixture',
+          wire: async () => {},
+          event() {},
+          attempt: async (event) => {
+            observed.push(event.status)
+            if (event.status === 'cancelled') await new Promise<void>(() => {})
+          },
+          finish: async () => {
+            observed.push('finish')
+            await new Promise<void>(() => {})
+          },
+        }),
+      },
     })
+    adapter.stream = async function* (_route, _request, opts) {
+      const attempt = {
+        attemptId: 'fixture',
+        index: 0,
+        adapter: { id: 'fake', version: null, api: 'custom', endpoint: null },
+      }
+      await opts.reportAttempt?.({ ...attempt, status: 'sent' })
+      yield { type: 'text_delta', delta: 'before cancellation' }
+      ac.abort()
+      await opts.reportAttempt?.({ ...attempt, status: 'cancelled' })
+      throw new Error('aborted')
+    }
     const events = await collect(provider.infer(body(), { signal: ac.signal, toolNames: [] }))
+    expect(observed).toEqual(['sent', 'cancelled', 'finish'])
     expect(events.at(-1)).toMatchObject({
       type: 'error',
       reason: 'aborted',

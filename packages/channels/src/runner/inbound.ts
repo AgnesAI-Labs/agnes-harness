@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import type { ChannelAuthFirstMessage } from '@agnes/extension-api'
 import { AGNES_ERRORS, attachmentErrorCode } from '@agnes/protocol'
 import { JsonRpcError } from '@agnes/sdk'
 import type {
@@ -7,6 +8,7 @@ import type {
   ChannelEvent,
   ChatTarget,
   InboundIntent,
+  MessageRef,
 } from '../adapter.js'
 import { whitelistCredential } from '../adapter.js'
 import { isApprovalText } from './approval.js'
@@ -35,6 +37,7 @@ export type InboundDeps = {
   claim: { once(kind: string, value: string, expiresAtMs?: number): Promise<boolean> }
   joinParticipant?: (sessionId: string, credential: ChannelCredential) => Promise<void>
   cache: CachePort
+  queueWhileBusy?: boolean
   config: {
     allowFrom: string[]
     requireMention: boolean
@@ -49,9 +52,13 @@ export type InboundDeps = {
     key: string,
     session: BoundSession,
     event: Extract<ChannelEvent, { kind: 'message' }>,
+    isRouteLive: () => boolean,
   ) => Promise<boolean>
   onNewSession?: (oldKey: string) => Promise<void>
   onHistoryRefused?: (key: string) => void
+  canRoute?: (key: string, session?: BoundSession) => boolean
+  assertSendable?: () => void
+  onSent?: (ref: MessageRef) => void
   signal?: AbortSignal
   maxPendingLanes?: number
   ackTimeoutMs?: number
@@ -61,10 +68,43 @@ export class Inbound {
   private readonly paused = new Set<string>()
   async pause(key: string): Promise<void> {
     this.paused.add(key)
-    await this.lanes.get(key)
+    await this.lanes.get(key)?.catch(() => undefined)
   }
   resume(key: string): void {
     this.paused.delete(key)
+  }
+  ready(key: string): boolean {
+    return !this.paused.has(key) && !this.refused.has(key)
+  }
+
+  /** A durably staged binding input retries the same native command, even after losing its reply. */
+  async submitBindingMessage(
+    key: string,
+    sessionId: string,
+    accountId: string,
+    message: ChannelAuthFirstMessage,
+  ) {
+    const session = this.dependencies.cache.current(key)
+    if (session?.id !== sessionId) return false
+    await this.joinParticipant(key, sessionId, {
+      kind: 'channel',
+      channel: this.dependencies.adapter.manifest.id,
+      accountId,
+      userId: message.userId,
+      chatId: message.chatId,
+      chatType: 'dm',
+      raw: {},
+    })
+    try {
+      return await this.submit(
+        session,
+        { sessionKey: key, messageId: message.messageId, content: message.content },
+        false,
+      )
+    } catch {
+      this.safeWarn('channel binding input could not be submitted', { sessionKey: key })
+      return false
+    }
   }
   private readonly lanes = new Map<string, Promise<void>>()
   // Keep refusals even after cache eviction: queued/new messages must never reopen that history.
@@ -115,14 +155,17 @@ export class Inbound {
     this.refused.add(key)
     const sessionId = this.dependencies.cache.current(key)?.id ?? key
     this.dependencies.onHistoryRefused?.(key)
-    if (this.isStopped()) return true
+    if (this.dependencies.adapter.renderPassiveReply || this.isStopped() || !this.canSendAdapter())
+      return true
     try {
+      this.dependencies.assertSendable?.()
       // One delivery attempt, with a stable id for adapters that support deduplication. A send
       // failure must neither retry the session nor erase its terminal marker.
-      await this.dependencies.adapter.send(
+      const ref = await this.dependencies.adapter.send(
         { ...target, deliveryKey: commandIdFor(sessionId, 'history-refusal') },
         { blocks: [{ kind: 'text', markdown: text }] },
       )
+      this.dependencies.onSent?.(ref)
     } catch {
       this.safeWarn('channel history refusal notice delivery failed')
     }
@@ -130,12 +173,18 @@ export class Inbound {
   }
 
   private async process(event: ChannelEvent, intent: InboundIntent): Promise<void> {
-    if (this.paused.has(intent.sessionKey)) return
-    if (this.isStopped() || (this.refused.has(intent.sessionKey) && !isNewSession(intent))) return
+    if (this.paused.has(intent.sessionKey) || !this.canRoute(intent.sessionKey)) return
+    if (
+      this.isStopped() ||
+      !this.canSendAdapter() ||
+      (this.refused.has(intent.sessionKey) && !isNewSession(intent))
+    )
+      return
     const attention =
       this.dependencies.adapter.attention?.(event) ??
       decideAttention(event, this.dependencies.config, intent.kind === 'command')
-    const possibleApproval = event.kind === 'message' && isApprovalText(event.text)
+    const possibleApproval =
+      !this.dependencies.adapter.renderPassiveReply && event.kind === 'message' && isApprovalText(event.text)
     if (attention !== 'respond' && !possibleApproval) return
 
     const claimKey = `${this.dependencies.adapter.manifest.id}:${intent.credential.accountId}:${intent.eventId}`
@@ -145,16 +194,38 @@ export class Inbound {
     } catch {
       this.safeWarn('channel event claim unavailable; treating event as already processed')
     }
-    if (!fresh) return
+    if (
+      !fresh ||
+      !this.canSendAdapter() ||
+      this.paused.has(intent.sessionKey) ||
+      !this.canRoute(intent.sessionKey)
+    )
+      return
 
     if (this.refused.has(intent.sessionKey)) {
+      if (this.dependencies.adapter.renderPassiveReply) return
       if (this.dependencies.onNewSession === undefined) return
+      if (
+        this.isStopped() ||
+        !this.canSendAdapter() ||
+        this.paused.has(intent.sessionKey) ||
+        !this.canRoute(intent.sessionKey)
+      )
+        return
       await this.dependencies.onNewSession(intent.sessionKey)
+      if (
+        this.isStopped() ||
+        !this.canSendAdapter() ||
+        this.paused.has(intent.sessionKey) ||
+        !this.canRoute(intent.sessionKey)
+      )
+        return
       this.refused.delete(intent.sessionKey)
-      await this.dependencies.adapter.send(chatTarget(event), {
+      const ref = await this.dependencies.adapter.send(chatTarget(event), {
         blocks: [{ kind: 'text', markdown: '已开始新会话' }],
         ephemeral: true,
       })
+      this.dependencies.onSent?.(ref)
       return
     }
 
@@ -168,18 +239,25 @@ export class Inbound {
         event.mentions.bot || event.mentions.replyToBot || event.mentions.quoteBot,
       )
     ) {
-      this.acknowledge(event)
+      this.acknowledge(event, intent.sessionKey)
     }
 
     const { session, created } = await this.dependencies.cache.get(intent.sessionKey)
-    if (this.refused.has(intent.sessionKey)) return
+    const isRouteLive = () =>
+      this.canSendAdapter() &&
+      !this.paused.has(intent.sessionKey) &&
+      !this.refused.has(intent.sessionKey) &&
+      this.dependencies.cache.current(intent.sessionKey) === session &&
+      this.canRoute(intent.sessionKey, session)
+    if (!isRouteLive()) return
     if (
       possibleApproval &&
       event.kind === 'message' &&
-      (await this.dependencies.handleText?.(intent.sessionKey, session, event))
+      (await this.dependencies.handleText?.(intent.sessionKey, session, event, isRouteLive))
     ) {
       return
     }
+    if (!isRouteLive()) return
     if (attention !== 'respond') return
     if (created) this.dependencies.onCreated?.(intent.sessionKey, session)
     const credential = whitelistCredential(
@@ -196,30 +274,25 @@ export class Inbound {
       },
       credential.userId,
     )
-    if (
-      this.dependencies.joinParticipant !== undefined &&
-      this.dependencies.cache.markParticipant(intent.sessionKey, credential.userId)
-    ) {
-      try {
-        await this.dependencies.joinParticipant(session.id, credential)
-      } catch {
-        // A failed daemon call must remain retryable on the next event. Keeping the optimistic
-        // marker would permanently skip identity binding while continuing to submit messages.
-        this.dependencies.cache.unmarkParticipant(intent.sessionKey, credential.userId)
-        this.safeWarn('channel participant join failed', { sessionKey: intent.sessionKey })
-      }
-    }
+    await this.joinParticipant(intent.sessionKey, session.id, credential)
+    if (!isRouteLive()) return
 
     if (intent.kind === 'command' && intent.command !== undefined) {
       const command = parseCommand(`/${intent.command.name} ${intent.command.args.join(' ')}`)
       if (command !== null) {
+        if (this.dependencies.adapter.renderPassiveReply) return
+        const openNew = this.dependencies.onNewSession
         const text = await runCommand(command, {
           session,
-          newSession: async () => {
-            await this.dependencies.onNewSession?.(intent.sessionKey)
-          },
+          ...(openNew ? { newSession: () => openNew(intent.sessionKey) } : {}),
         })
-        await this.dependencies.adapter.send(
+        if (
+          !this.canSendAdapter() ||
+          this.paused.has(intent.sessionKey) ||
+          !this.canRoute(intent.sessionKey, command.name === 'new' ? undefined : session)
+        )
+          return
+        const ref = await this.dependencies.adapter.send(
           {
             chatId: event.chat.id,
             accountId: event.accountId,
@@ -227,6 +300,7 @@ export class Inbound {
           },
           { blocks: [{ kind: 'text', markdown: text }], ephemeral: true },
         )
+        this.dependencies.onSent?.(ref)
         return
       }
     }
@@ -266,22 +340,53 @@ export class Inbound {
     }
   }
 
-  private async submit(session: BoundSession, intent: InboundIntent): Promise<void> {
-    if (this.paused.has(intent.sessionKey) || this.dependencies.cache.current(intent.sessionKey) !== session)
+  private async joinParticipant(sessionKey: string, sessionId: string, credential: ChannelCredential) {
+    if (
+      !this.dependencies.joinParticipant ||
+      !this.dependencies.cache.markParticipant(sessionKey, credential.userId)
+    )
       return
-    if (this.refused.has(intent.sessionKey)) return
+    try {
+      await this.dependencies.joinParticipant(sessionId, credential)
+    } catch {
+      this.dependencies.cache.unmarkParticipant(sessionKey, credential.userId)
+      this.safeWarn('channel participant join failed', { sessionKey })
+    }
+  }
+
+  private async submit(
+    session: BoundSession,
+    intent: Pick<InboundIntent, 'sessionKey' | 'messageId' | 'content'>,
+    allowSteer = true,
+  ): Promise<boolean> {
+    if (
+      !this.canSendAdapter() ||
+      this.paused.has(intent.sessionKey) ||
+      this.dependencies.cache.current(intent.sessionKey) !== session ||
+      !this.canRoute(intent.sessionKey, session)
+    )
+      return false
+    if (this.refused.has(intent.sessionKey)) return false
     // Correlation survives queuing and restart. This namespace prevents echo; it grants no authority.
     const options = { commandId: `channel:${commandIdFor(intent.sessionKey, intent.messageId)}` }
-    if (this.dependencies.cache.busy(intent.sessionKey)) {
+    if (allowSteer && !this.dependencies.queueWhileBusy && this.dependencies.cache.busy(intent.sessionKey)) {
       try {
         await session.steer(intent.content, options)
-        return
+        return true
       } catch (error) {
         if (!(error instanceof JsonRpcError) || error.code !== AGNES_ERRORS.SESSION_BUSY) throw error
       }
     }
-    if (this.refused.has(intent.sessionKey)) return
+    if (
+      this.refused.has(intent.sessionKey) ||
+      !this.canSendAdapter() ||
+      this.paused.has(intent.sessionKey) ||
+      this.dependencies.cache.current(intent.sessionKey) !== session ||
+      !this.canRoute(intent.sessionKey, session)
+    )
+      return false
     await session.followUp(intent.content, options)
+    return true
   }
 
   private safeWarn(message: string, meta?: Record<string, unknown>): void {
@@ -292,16 +397,51 @@ export class Inbound {
     }
   }
 
-  private acknowledge(event: Extract<ChannelEvent, { kind: 'message' }>): void {
+  private acknowledge(event: Extract<ChannelEvent, { kind: 'message' }>, sessionKey: string): void {
     const reaction = this.dependencies.adapter.react
-    if (reaction === undefined || this.isStopped()) return
+    if (
+      reaction === undefined ||
+      this.isStopped() ||
+      !this.canSendAdapter() ||
+      this.paused.has(sessionKey) ||
+      !this.canRoute(sessionKey)
+    )
+      return
     void settleReaction(
-      Promise.resolve().then(() =>
-        reaction.call(this.dependencies.adapter, { chatId: event.chat.id, messageId: event.messageId }, '👀'),
-      ),
+      Promise.resolve().then(() => {
+        if (
+          this.isStopped() ||
+          !this.canSendAdapter() ||
+          this.paused.has(sessionKey) ||
+          !this.canRoute(sessionKey)
+        )
+          return
+        return reaction.call(
+          this.dependencies.adapter,
+          { chatId: event.chat.id, messageId: event.messageId },
+          '👀',
+        )
+      }),
       this.dependencies.ackTimeoutMs ?? 1_000,
       this.dependencies.signal,
     ).catch(() => this.safeWarn('channel acknowledgement reaction failed', { eventId: event.eventId }))
+  }
+
+  private canRoute(key: string, session?: BoundSession): boolean {
+    try {
+      return this.dependencies.canRoute?.(key, session) ?? true
+    } catch {
+      return false
+    }
+  }
+
+  private canSendAdapter(): boolean {
+    try {
+      this.dependencies.assertSendable?.()
+      return true
+    } catch {
+      return false
+    }
   }
 
   private isStopped(): boolean {

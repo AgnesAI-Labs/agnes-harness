@@ -10,7 +10,6 @@ import {
   type ConfirmController,
   createConfirmController,
   createDocumentLocaleSource,
-  createSelectPicker,
   createUiTranslator,
   isPageDialog,
   type LocaleTranslator,
@@ -27,7 +26,6 @@ import {
   resourceFailureKey,
   resourceFailureLabel,
   resourceListLocaleCatalog,
-  type SelectPicker,
   SkillDetailContent,
   showDialogHost,
   UiLocaleProvider,
@@ -35,19 +33,25 @@ import {
   unmountRegion,
 } from '@agnes/web-ui'
 import { $, type ResourceNotice, renderNotice } from './admin-dom.js'
+import type { ResourceAdminMount, ResourceAdminOptions, ResourceScope, Tab } from './admin-options.js'
 import { resourceAdminError as errorOf, ResourceAdminApi, ResourceAdminApiError } from './api.js'
 import { RESOURCE_ADMIN_LOCALE_NAMESPACE, resourceAdminLocaleCatalog } from './locales/admin.js'
 import { authorizeFromDetail } from './mcp-authorize.js'
 import { writeMcpDefinition } from './mcp-definition-fields.js'
+import { readMcpStatus, readMcpTools } from './mcp-detail-status.js'
 import {
   createMcpForm,
+  createMcpPickers,
+  focusMcpDialog,
   keepToolDisclosure,
   McpFormValidationError,
   sandboxProfileOf,
   saveToolDisclosure,
+  scheduleMcpWarm,
+  syncMcpTransport,
 } from './mcp-form.js'
 import { mountMcpPresets } from './mcp-presets.js'
-import { pollResourceOperation, watchMcpPanel } from './mcp-refresh.js'
+import { pollResourceOperation, watchResourcePanel } from './mcp-refresh.js'
 import { mountMcpWizard } from './mcp-wizard.js'
 import { type ResourceCompletion, ResourcePageFeedback } from './operation-feedback.js'
 import { resourceActionMenu, skillDetailActions } from './skill-actions.js'
@@ -61,35 +65,24 @@ import type { ResourceAdminContext } from './types.js'
 
 export type { ResourceAdminSurface } from './settings-chrome.js'
 
-let list!: HTMLElement
 let detail!: HTMLDialogElement
-let notice!: HTMLElement
 let dialog!: HTMLDialogElement
 let form!: HTMLFormElement
 let mcpTransport!: HTMLSelectElement
 let mcpSecretKind!: HTMLSelectElement
 let mcpForm!: ReturnType<typeof createMcpForm>
-let mcpPickers: SelectPicker[] = []
+let mcpPickers: ReturnType<typeof createMcpPickers> | undefined
 let mcpWizard: ReturnType<typeof mountMcpWizard> | undefined
 let mcpPresets: ReturnType<typeof mountMcpPresets> | undefined
-let surface: ResourceAdminSurface | undefined
-let refreshButton!: HTMLButtonElement
-let createButton!: HTMLButtonElement
-// The dialogs and form are single: the latest mount owns them and an earlier page stops drawing.
+// The lists have independent lifetimes. Only the foreground list may use the shared dialogs.
 let activePage: ResourceAdminPage | undefined
-let stopMcpRefresh: (() => void) | undefined
+let releaseControls: (() => void) | undefined
+let ensureMcpControls: (() => void) | undefined
 
-type Tab = 'skills' | 'mcp'
+export type { ResourceAdminMount, ResourceAdminOptions, ResourceScope } from './admin-options.js'
+
 type Item = SkillDescriptor | McpServerDescriptor
 type ResourceLoadState = 'idle' | 'loading' | 'ready' | 'empty' | 'error'
-export type ResourceAdminOptions = {
-  workspaceId?: string
-  tab?: Tab
-  locale?: UiLocaleSource
-  surface?: ResourceAdminSurface
-  onSkillScanReport?(report: SkillScanReport | undefined): void
-}
-export type ResourceScope = Readonly<{ tab: Tab; workspaceId?: string }>
 
 const resourceAdminCatalogs = {
   [RESOURCE_ADMIN_LOCALE_NAMESPACE]: resourceAdminLocaleCatalog,
@@ -114,6 +107,7 @@ async function confirmEffect(summary: string, t: LocaleTranslator = activeResour
 /** Three-part detail layout: fixed header / scrolling body / fixed actions, keeping action buttons visible. */
 class ResourceAdminPage {
   readonly lifetime = new AbortController()
+  readonly elements: ResourceAdminSurface
   readonly #locale: UiLocaleSource
   readonly #localeStop: () => void
   readonly #localeCleanup?: () => void
@@ -143,11 +137,18 @@ class ResourceAdminPage {
   #loadedWorkspace: string | undefined
   #notice: ResourceNotice = { raw: '', kind: '' }
 
-  constructor(options: ResourceAdminOptions) {
+  constructor(private readonly options: ResourceAdminOptions) {
+    this.elements = options.surface ?? {
+      list: $('resource-list', 'section'),
+      notice: $('resource-notice', 'p'),
+      refresh: $('skill-refresh', 'button'),
+      create: $('mcp-create', 'button'),
+    }
     this.#scan = new SkillScanController(options.onSkillScanReport)
     this.#workspaceId = normalizeWorkspaceId(options.workspaceId)
     this.#tab = options.tab ?? 'skills'
-    this.#skillQuery = new URLSearchParams(location.search).get('skill')?.slice(0, 128) ?? ''
+    this.#skillQuery =
+      options.initialSkillQuery ?? new URLSearchParams(location.search).get('skill')?.slice(0, 128) ?? ''
     if (options.locale) this.#locale = options.locale
     else {
       const documentLocale = createDocumentLocaleSource(resourceAdminCatalogs)
@@ -160,29 +161,27 @@ class ResourceAdminPage {
       RESOURCE_DETAIL_LOCALE_NAMESPACE,
       resourceDetailLocaleCatalog,
     )
-    activeResourceText = this.#t
     this.#localeStop = this.#locale.subscribe(() => {
-      activeResourceText = this.#t
-      syncResourcePickers(this.#t)
-      syncTransport(this.#t)
-      mcpPresets?.localize()
-      mcpWizard?.localize()
-      if (dialog?.open)
-        $('mcp-dialog-title', 'h2').textContent = editing
-          ? this.#t('form.title.edit', { name: editing.displayName })
-          : this.#t('form.title.create')
+      if (activePage === this) localizeResourceControls(this.#t)
       this.render()
     })
   }
 
+  get text(): LocaleTranslator {
+    return this.#t
+  }
+  get embedded(): boolean {
+    return !!this.options.surface
+  }
   locale(): 'en' | 'zh-CN' {
     return this.#locale.getSnapshot()
   }
 
   async confirm(summary: string): Promise<boolean> {
-    if (this.lifetime.signal.aborted) return false
+    if (activePage !== this) return false
+    const owner = releaseControls
     const confirmed = await confirmEffect(summary, this.#t)
-    return confirmed && !this.lifetime.signal.aborted
+    return confirmed && releaseControls === owner && !this.lifetime.signal.aborted
   }
 
   showError(error: unknown): void {
@@ -224,21 +223,23 @@ class ResourceAdminPage {
     if (tabChanged || workspaceChanged) await this.#ensureLoaded()
     else if (options.refresh) await this.reload()
   }
-  async refreshMcpIfChanged(): Promise<void> {
+  async revalidateVisible(): Promise<void> {
     if (
-      this.#tab !== 'mcp' ||
+      activePage !== this ||
       !this.#api ||
       this.#reloadPromise ||
       this.#nextCursor ||
       detail.open ||
-      dialog.open
+      dialog?.open
     )
       return
+    if (this.#tab === 'skills') return this.reload(true)
     const page = await this.#api.mcp()
     if (
+      activePage === this &&
       this.#tab === 'mcp' &&
       !detail.open &&
-      !dialog.open &&
+      !dialog?.open &&
       JSON.stringify(page.items) !== JSON.stringify(this.#items)
     )
       await this.reload(true)
@@ -254,8 +255,6 @@ class ResourceAdminPage {
       this.#items = []
       this.#skillRoots = []
       this.#nextCursor = undefined
-      this.#loadState = 'loading'
-      this.render()
     }
     await this.reload()
     if (this.#loadedTab !== this.#tab || this.#loadedWorkspace !== this.#workspaceId) await this.reload()
@@ -263,20 +262,24 @@ class ResourceAdminPage {
   async reload(preserveNotice = false): Promise<void> {
     if (this.lifetime.signal.aborted) return
     if (this.#reloadPromise) return this.#reloadPromise
-    this.#reloadPromise = this.#reload(preserveNotice).finally(() => {
-      this.#reloadPromise = undefined
-      this.render()
-    })
+    this.#reloadPromise = Promise.resolve()
+      .then(() => this.#reload(preserveNotice))
+      .finally(() => {
+        this.#reloadPromise = undefined
+        this.render()
+      })
     return this.#reloadPromise
   }
   async #reload(preserveNotice: boolean): Promise<void> {
     const generation = ++this.#generation
     const requestTab = this.#tab
     const requestWorkspace = this.#workspaceId
-    this.#loadState = 'loading'
-    this.render()
     // The list shows its own placeholder while it reads; the notice line stays for outcomes.
-    if (!preserveNotice) this.setNotice(undefined)
+    if (!preserveNotice || !this.#loadedTab) {
+      this.#loadState = 'loading'
+      if (!preserveNotice) this.#notice = { raw: '', kind: '' }
+      this.render()
+    }
     try {
       const context = this.#context ?? (await ResourceAdminApi.context())
       if (this.lifetime.signal.aborted) return
@@ -298,15 +301,11 @@ class ResourceAdminPage {
       // do not auto-select the first item as the old two-column drawer did, or merely entering a tab would open details.
       if (this.#selected !== undefined && !this.#items.some((item) => item.resourceId === this.#selected))
         this.#selected = undefined
-      if (!preserveNotice) {
-        this.setNotice(context.readOnly ? 'notice.read-only' : undefined, context.readOnly ? 'warning' : '')
-      }
-      this.render()
+      if (!preserveNotice && context.readOnly) this.#notice = { key: 'notice.read-only', kind: 'warning' }
     } catch (error) {
       if (generation === this.#generation) {
         this.#loadState = 'error'
         this.showError(error)
-        this.render()
       }
     }
   }
@@ -318,6 +317,7 @@ class ResourceAdminPage {
     return !!this.#context && !this.#context.readOnly
   }
   select(resourceId: string, trigger?: HTMLElement): void {
+    if (activePage !== this) return
     this.#selected = resourceId
     this.#detailTrigger = trigger
     this.render()
@@ -339,13 +339,14 @@ class ResourceAdminPage {
   }
   /** Return focus by resource ID: rendering may have replaced the original trigger row. */
   closeDetail(): void {
+    if (activePage !== this) return
     const targetId = this.#detailTrigger?.dataset.resourceId
     this.#closeDetailDialog()
     this.#selected = undefined
     this.#detailTrigger = undefined
     this.render()
     if (!targetId) return
-    for (const row of list.querySelectorAll<HTMLElement>('.resource-row')) {
+    for (const row of this.elements.list.querySelectorAll<HTMLElement>('.resource-row')) {
       if (row.dataset.resourceId !== targetId) continue
       row
         .querySelector<HTMLButtonElement>('.agh-list-row-title, .plugin-details-button')
@@ -445,7 +446,7 @@ class ResourceAdminPage {
         if (index >= 0) this.#items[index] = item
         this.#cursorStale = !!this.#nextCursor
       }
-      if (!publish(op, activeResourceText, completion, deferSuccess)) return false
+      if (!publish(op, this.#t, completion, deferSuccess)) return false
       if (op.state === 'succeeded') {
         this.setNotice(undefined)
       } else if (op.lastSafeError?.message) this.setNotice(resourceFailureKey(op.lastSafeError.code), 'error')
@@ -471,6 +472,7 @@ class ResourceAdminPage {
   scanSkills(): Promise<SkillScanReport | undefined> {
     return this.#scan.run({
       allowed:
+        activePage === this &&
         this.#tab === 'skills' &&
         this.writable() &&
         this.#loadedTab === 'skills' &&
@@ -491,20 +493,16 @@ class ResourceAdminPage {
   }
 
   render(renderList = true): void {
-    if (activePage !== this) return
-    if (!surface) renderSettingsChrome(this.#tab, this.#t)
-    const failure = renderNotice(notice, this.#notice, this.#t, !!surface)
-    refreshButton.hidden = true
+    if (this.lifetime.signal.aborted) return
+    const { list, notice, refresh, create } = this.elements
+    if (!this.embedded && activePage === this) renderSettingsChrome(this.#tab, this.#t)
+    const failure = renderNotice(notice, this.#notice, this.#t, this.embedded)
+    refresh.hidden = true
     const busy = this.#reloadPromise !== undefined || this.#loadMorePromise !== undefined
-    refreshButton.disabled = !this.writable() || busy
-    createButton.hidden = this.#tab !== 'mcp'
-    createButton.disabled = !this.writable() || busy || this.#activeOperation !== undefined
-    if (mcpPresets) {
-      mcpPresets.setAvailability({
-        hidden: this.#tab !== 'mcp',
-        disabled: !this.writable() || busy || this.#activeOperation !== undefined,
-      })
-    }
+    refresh.disabled = !this.writable() || busy
+    create.hidden = this.#tab !== 'mcp'
+    create.disabled = !this.writable() || busy || this.#activeOperation !== undefined
+    if (activePage === this) mcpPresets?.setAvailability({ hidden: create.hidden, disabled: create.disabled })
     list.dataset.state = this.#loadState
     list.setAttribute('aria-busy', String(this.#loadState === 'loading'))
     if (renderList) {
@@ -513,13 +511,15 @@ class ResourceAdminPage {
         <UiLocaleProvider source={this.#locale}>
           {this.#tab === 'skills' ? (
             <SkillsPage
-              embedded={!!surface}
+              embedded={this.embedded}
+              renderActions={this.options.renderActions}
               query={this.#skillQuery}
               onQuery={(query) => {
                 this.#skillQuery = query
+                this.options.onSkillQuery?.(query)
                 this.render()
               }}
-              onRefresh={() => refreshButton.click()}
+              onRefresh={() => refresh.click()}
               busy={busy || this.#activeOperation !== undefined}
               writable={this.writable()}
               locations={<ResourceRoots roots={this.#skillRoots} />}
@@ -532,10 +532,11 @@ class ResourceAdminPage {
         </UiLocaleProvider>,
       )
     }
+    if (activePage !== this) return
     const selected = this.#items.find((item) => item.resourceId === this.#selected)
     if (!selected) {
       this.#closeDetailDialog()
-      renderRegion(detail, <UiLocaleProvider source={this.#locale} />)
+      clearResourceDetail()
       return
     }
     const operationId = this.#activeOperation
@@ -585,43 +586,8 @@ class ResourceAdminPage {
             progress={progress}
             failure={failure}
             onAction={(action) => void this.#runAction(action)}
-            onStatus={async () => {
-              const value = await this.api().mcpStatus(selected.serverId)
-              const panel: (readonly [string, string])[] = [
-                [this.#t('fact.connection'), value.connectionState],
-                ...(selected.transportKind === 'stdio'
-                  ? [
-                      [
-                        this.#t('sandbox.title'),
-                        this.#t(`sandbox.${sandboxProfileOf(selected.definition)}`),
-                      ] as const,
-                    ]
-                  : []),
-                [this.#t('fact.tools'), String(value.toolCount)],
-                [this.#t('fact.observed-revision'), value.observedRevision ?? this.#t('fact.none')],
-                [this.#t('fact.catalog-revision'), value.catalogRevision ?? this.#t('fact.none')],
-                [
-                  this.#t('fact.updated-at'),
-                  new Date(value.observedAt).toLocaleString(this.#locale.getSnapshot()),
-                ],
-              ]
-              if (value.lastSafeError)
-                panel.push([
-                  this.#t('fact.safe-error'),
-                  this.#detailT('safe-error', {
-                    code: value.lastSafeError.code,
-                    message: resourceFailureLabel(value.lastSafeError.code, this.#t),
-                  }),
-                ])
-              return panel
-            }}
-            onTools={async (cursor) => {
-              const result = await this.api().mcpTools(selected.serverId, cursor)
-              return {
-                items: result.items,
-                nextCursor: result.nextCursor,
-              }
-            }}
+            onStatus={() => readMcpStatus(this.api(), selected, this.#t, this.#detailT, this.locale())}
+            onTools={(cursor) => readMcpTools(this.api(), selected.serverId, cursor)}
             onEdit={() => openMcpDialog(selected)}
             onClose={() => this.closeDetail()}
             onToolDisclosure={(mode) => void saveToolDisclosure(this, selected, mode)}
@@ -636,8 +602,9 @@ class ResourceAdminPage {
   /** Find the resource row in the **new** list; React keyed rows reuse DOM for precise focus restoration. */
   #rowOf(resourceId: string): HTMLElement | undefined {
     return (
-      list.querySelector<HTMLElement>(`.resource-row[data-resource-id="${CSS.escape(resourceId)}"]`) ??
-      undefined
+      this.elements.list.querySelector<HTMLElement>(
+        `.resource-row[data-resource-id="${CSS.escape(resourceId)}"]`,
+      ) ?? undefined
     )
   }
 
@@ -837,30 +804,25 @@ class ResourceAdminPage {
       await this.track(await this.api().skillPriority(skill.resourceId, skill.revision, skill.priority, next))
   }
 
+  clearDetail(): void {
+    this.#selected = undefined
+    this.#detailTrigger = undefined
+  }
+
   dispose(): void {
+    if (this.lifetime.signal.aborted) return
+    if (activePage === this) releaseControls?.()
     this.lifetime.abort()
     this.#clearScope()
-    this.#generation += 1
     this.#localeStop()
     this.#localeCleanup?.()
-    // A later mount already took the shared form, dialogs and hosts over.
-    if (activePage !== this) return
-    activePage = undefined
-    stopMcpRefresh?.()
-    stopMcpRefresh = undefined
-    for (const picker of mcpPickers) picker.destroy()
-    mcpPickers = []
-    mcpWizard?.dispose()
-    mcpWizard = undefined
-    mcpPresets?.dispose()
-    mcpPresets = undefined
-    unmountRegion(list)
-    unmountRegion(detail)
+    unmountRegion(this.elements.list)
   }
 }
 
 let editing: McpServerDescriptor | undefined
 function openMcpDialog(server?: McpServerDescriptor, t: LocaleTranslator = activeResourceText): void {
+  ensureMcpControls?.()
   editing = server
   form.reset()
   mcpPresets?.reset()
@@ -876,99 +838,69 @@ function openMcpDialog(server?: McpServerDescriptor, t: LocaleTranslator = activ
   const focus = server
     ? $('mcp-name', 'input')
     : (document.getElementById('mcp-method-local') ?? $('mcp-name', 'input'))
-  focus.focus()
+  focusMcpDialog(dialog, focus, isPageDialog(dialog))
 }
-function syncResourcePickers(t: LocaleTranslator = activeResourceText): void {
-  for (const picker of mcpPickers) picker.destroy()
-  mcpPickers = [
-    createSelectPicker($('mcp-sandbox', 'select'), { label: t('sandbox.title') }),
-    createSelectPicker(mcpTransport, { label: t('select.transport') }),
-    createSelectPicker(mcpSecretKind, { label: t('select.secret') }),
-    createSelectPicker($('mcp-header-name', 'select'), { label: t('select.header') }),
-  ]
-}
-
 function syncTransport(t: LocaleTranslator = activeResourceText): void {
-  const stdio = mcpTransport.value === 'stdio'
-  $('mcp-workspace-row', 'label').hidden = !stdio
-  $('mcp-sandbox-row', 'label').hidden = !stdio
-  $('mcp-executable-row', 'label').hidden = !stdio
-  $('mcp-args-row', 'label').hidden = !stdio
-  $('mcp-url-row', 'label').hidden = stdio
-  const allowed = stdio ? ['none', 'stdio-env'] : ['none', 'http-bearer', 'http-header', 'oauth']
-  for (const option of mcpSecretKind.options) option.hidden = !allowed.includes(option.value)
-  if (!allowed.includes(mcpSecretKind.value)) mcpSecretKind.value = 'none'
-  $('mcp-secret-row', 'label').hidden = ['none', 'oauth'].includes(mcpSecretKind.value)
-  $('mcp-header-row', 'label').hidden = mcpSecretKind.value !== 'http-header'
-  $('mcp-secret', 'textarea').placeholder =
-    mcpSecretKind.value === 'stdio-env' ? t('placeholder.env') : 'secret://namespace/name'
-  for (const picker of mcpPickers) picker.sync()
+  syncMcpTransport(mcpTransport, mcpSecretKind, t)
+  mcpPickers?.sync(t)
   syncMcpFieldFeedback()
 }
-
-export type ResourceAdminMount = Readonly<{
-  ready: Promise<void>
-  reload(): Promise<void>
-  scanSkills(): Promise<SkillScanReport | undefined>
-  dispose(): void
-  /** Re-scopes to the workbench's current workspace, or clears the scope when none is selected. */
-  setWorkspace(workspaceId?: string): Promise<void>
-  /** Settings exposes Skills and MCP as separate tabs; the host chooses which category to open. */
-  setTab(tab: Tab): void
-  /** Open one resource's detail, as a click on its row does. */
-  select(resourceId: string): void
-  sync(scope: ResourceScope, options?: { refresh?: boolean }): Promise<void>
-}>
 
 /**
  * Binds the Skill / MCP admin surface to markup already present in the current document.
  * Importing this module never touches the DOM; the host decides when to mount.
  */
 export function mountResourceAdmin(options: ResourceAdminOptions = {}): ResourceAdminMount {
-  let mcpSubmitting = false
-  activePage?.dispose()
-  surface = options.surface
-  list = surface?.list ?? $('resource-list', 'section')
-  detail = $('resource-detail', 'dialog')
-  notice = surface?.notice ?? $('resource-notice', 'p')
-  refreshButton = surface?.refresh ?? $('skill-refresh', 'button')
-  createButton = surface?.create ?? $('mcp-create', 'button')
-  dialog = $('mcp-dialog', 'dialog')
-  form = $('mcp-form', 'form')
-  mcpTransport = $('mcp-transport', 'select')
-  mcpSecretKind = $('mcp-secret-kind', 'select')
-  mcpForm = createMcpForm({
-    transport: mcpTransport,
-    secretKind: mcpSecretKind,
-    text: () => activeResourceText,
-  })
   const page = new ResourceAdminPage(options)
-  activePage = page
-  mcpWizard?.dispose()
-  mcpWizard = mountMcpWizard(
-    () => activeResourceText,
-    () => syncTransport(),
-  )
-  mcpWizard.localize()
-  syncResourcePickers(activeResourceText)
-  mcpPresets?.dispose()
-  mcpPresets = mountMcpPresets({
-    form,
-    toolbar: createButton.parentElement as HTMLElement,
-    open: () => openMcpDialog(),
-    fill: (definition) => {
-      writeMcpDefinition(definition)
-      mcpWizard?.filled()
-      syncTransport()
-    },
-    locale: () => page.locale(),
-    text: () => activeResourceText,
+  const setActive = (active: boolean) => {
+    if (!active && activePage === page) releaseControls?.()
+    if (active && activePage !== page && !page.lifetime.signal.aborted) {
+      if (activePage?.elements.list === page.elements.list) activePage.dispose()
+      else releaseControls?.()
+      bindResourceControls(page)
+      // The retained list already has its data. Only the shared controls need binding again.
+      page.render(false)
+    }
+  }
+  if (options.active !== false) setActive(true)
+  const stopWatch = watchResourcePanel({
+    root: page.elements.list,
+    visible: () =>
+      activePage === page &&
+      !page.elements.list.closest('[hidden]') &&
+      (page.embedded ||
+        document.getElementById('mcp-tab')?.getAttribute('aria-selected') === 'true' ||
+        document.getElementById('mcp-tab')?.getAttribute('aria-current') === 'page'),
+    refreshOnReveal: () => page.tab() === 'mcp',
+    refresh: () => page.revalidateVisible(),
   })
-  mcpPresets.localize()
+  page.lifetime.signal.addEventListener('abort', stopWatch, { once: true })
+  return {
+    ready: page.start(),
+    reload: () => page.reload(),
+    scanSkills: () => page.scanSkills(),
+    dispose: () => page.dispose(),
+    setActive,
+    openMcpPreset() {
+      if (activePage !== page || page.elements.create.disabled) return
+      ensureMcpControls?.()
+      mcpPresets?.button.click()
+    },
+    setWorkspace: (id) => page.setWorkspace(id),
+    setTab: (tab) => page.setTab(tab),
+    select: (resourceId) => page.select(resourceId),
+    sync: (scope, options) => page.sync(scope, options),
+  }
+}
 
+function bindResourceControls(page: ResourceAdminPage): void {
+  activePage = page
+  activeResourceText = page.text
+  detail = $('resource-detail', 'dialog')
+  const hasMcpForm = !page.embedded || page.tab() === 'mcp'
   // Modal details use the same cleanup path, including focus restoration, for backdrop clicks, Escape and Close details.
   // The dialogs and the form are shared between mounts: every listener leaves with its mount.
-  const stop = page.lifetime
+  const stop = new AbortController()
   const bound = { signal: stop.signal }
   detail.addEventListener(
     'cancel',
@@ -985,16 +917,7 @@ export function mountResourceAdmin(options: ResourceAdminOptions = {}): Resource
     },
     bound,
   )
-  // Add/edit MCP dialogs also close on backdrop clicks.
-  dialog.addEventListener(
-    'click',
-    (event) => {
-      if (event.target === dialog) dialog.close()
-    },
-    bound,
-  )
-
-  refreshButton.addEventListener(
+  page.elements.refresh.addEventListener(
     'click',
     () =>
       void (async () => {
@@ -1006,7 +929,78 @@ export function mountResourceAdmin(options: ResourceAdminOptions = {}): Resource
       }),
     bound,
   )
-  createButton.addEventListener('click', () => openMcpDialog(undefined, activeResourceText), bound)
+  if (hasMcpForm) {
+    ensureMcpControls = () => {
+      if (!mcpWizard) bindMcpControls(page, stop)
+    }
+    page.elements.create.addEventListener('click', () => openMcpDialog(), bound)
+    if (!page.embedded) ensureMcpControls()
+    else scheduleMcpWarm(stop.signal, () => ensureMcpControls?.())
+  }
+  releaseControls = () => {
+    stop.abort()
+    activePage = undefined
+    releaseControls = undefined
+    page.clearDetail()
+    if (detail.open) detail.close()
+    clearResourceDetail()
+    if (mcpWizard && dialog.open) dialog.close()
+    ensureMcpControls = undefined
+    editing = undefined
+    mcpPickers?.destroy()
+    mcpPickers = undefined
+    mcpWizard?.dispose()
+    mcpWizard = undefined
+    mcpPresets?.dispose()
+    mcpPresets = undefined
+  }
+}
+
+function clearResourceDetail(): void {
+  if (!detail.dataset.resourceId) return
+  delete detail.dataset.resourceId
+  unmountRegion(detail)
+}
+
+function bindMcpControls(page: ResourceAdminPage, stop: AbortController): void {
+  let mcpSubmitting = false
+  const createButton = page.elements.create
+  const bound = { signal: stop.signal }
+  dialog = $('mcp-dialog', 'dialog')
+  form = $('mcp-form', 'form')
+  mcpTransport = $('mcp-transport', 'select')
+  mcpSecretKind = $('mcp-secret-kind', 'select')
+  mcpForm = createMcpForm({
+    transport: mcpTransport,
+    secretKind: mcpSecretKind,
+    text: () => activeResourceText,
+  })
+  mcpPickers = createMcpPickers(mcpTransport, mcpSecretKind)
+  mcpWizard = mountMcpWizard(
+    () => activeResourceText,
+    () => syncTransport(),
+  )
+  mcpPresets = mountMcpPresets({
+    form,
+    toolbar: createButton.parentElement as HTMLElement,
+    open: () => openMcpDialog(),
+    fill: (definition) => {
+      writeMcpDefinition(definition)
+      mcpWizard?.filled()
+      syncTransport()
+    },
+    locale: () => page.locale(),
+    text: () => activeResourceText,
+  })
+  // Add/edit MCP dialogs also close on backdrop clicks.
+  dialog.addEventListener(
+    'click',
+    (event) => {
+      if (event.target === dialog) dialog.close()
+    },
+    bound,
+  )
+
   $('mcp-cancel', 'button').addEventListener('click', () => dialog.close(), bound)
   mcpTransport.addEventListener('change', () => syncTransport(activeResourceText), bound)
   mcpSecretKind.addEventListener('change', () => syncTransport(activeResourceText), bound)
@@ -1043,7 +1037,7 @@ export function mountResourceAdmin(options: ResourceAdminOptions = {}): Resource
       } finally {
         if (!confirmed && !stop.signal.aborted) showDialogHost(dialog)
       }
-      if (!confirmed) return
+      if (!confirmed || stop.signal.aborted) return
       let receipt: ResourceOperationReceipt
       try {
         receipt = editing
@@ -1053,11 +1047,13 @@ export function mountResourceAdmin(options: ResourceAdminOptions = {}): Resource
         if (!stop.signal.aborted) showDialogHost(dialog)
         throw cause
       }
-      if (stop.signal.aborted) return
-      editing = undefined
-      if (dialog.open) dialog.close()
+      if (page.lifetime.signal.aborted) return
+      if (!stop.signal.aborted) {
+        editing = undefined
+        if (dialog.open) dialog.close()
+      }
       await page.track(receipt, {
-        message: activeResourceText(creating ? 'notice.created' : 'notice.updated', {
+        message: page.text(creating ? 'notice.created' : 'notice.updated', {
           name: definition.displayName,
         }),
       })
@@ -1079,33 +1075,25 @@ export function mountResourceAdmin(options: ResourceAdminOptions = {}): Resource
       })
   }
   form.addEventListener('submit', submit, bound)
-  syncTransport(activeResourceText)
-  stopMcpRefresh?.()
-  stopMcpRefresh = watchMcpPanel({
-    root: list,
-    visible: () =>
-      !list.closest('[hidden]') &&
-      (surface
-        ? page.tab() === 'mcp'
-        : document.getElementById('mcp-tab')?.getAttribute('aria-selected') === 'true' ||
-          document.getElementById('mcp-tab')?.getAttribute('aria-current') === 'page'),
-    refresh: () => page.refreshMcpIfChanged(),
-  })
-  const ready = page.start()
-  return {
-    ready,
-    reload: () => page.reload(),
-    scanSkills: () => page.scanSkills(),
-    dispose: () => {
-      stop.abort()
-      page.dispose()
-    },
-    setWorkspace: (id) => page.setWorkspace(id),
-    setTab: (tab) => page.setTab(tab),
-    select: (resourceId) => page.select(resourceId),
-    sync: (scope, options) => page.sync(scope, options),
-  }
+  mcpWizard?.localize()
+  mcpPickers.sync(page.text, true)
+  syncTransport(page.text)
+  mcpPresets.setAvailability({ hidden: createButton.hasAttribute('hidden'), disabled: createButton.disabled })
 }
+
+function localizeResourceControls(t: LocaleTranslator): void {
+  activeResourceText = t
+  if (!mcpWizard) return
+  mcpPickers?.sync(t, true)
+  syncTransport(t)
+  mcpPresets?.localize()
+  mcpWizard?.localize()
+  if (dialog.open)
+    $('mcp-dialog-title', 'h2').textContent = editing
+      ? t('form.title.edit', { name: editing.displayName })
+      : t('form.title.create')
+}
+
 function syncMcpFieldFeedback(requireFilled = false, t: LocaleTranslator = activeResourceText) {
   return mcpForm.syncMcpFieldFeedback(requireFilled, t)
 }

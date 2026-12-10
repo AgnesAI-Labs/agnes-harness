@@ -11,6 +11,7 @@ import type {
   UserMessage,
 } from '@earendil-works/pi-ai'
 import { toolParameters } from './tool-parameters.js'
+import { decodeToolReplay } from './wire.js'
 
 type Blocks = Array<TextContent | ImageContent>
 
@@ -50,17 +51,16 @@ function toMessage(
     case 'assistant': {
       const content: AssistantMessage['content'] = m.content
         .filter((c) => !dropThinking || c.type !== 'thinking')
-        .map((c) =>
-          c.type === 'thinking'
-            ? {
-                type: 'thinking',
-                thinking: c.text,
-                // The wire library writes the reasoning back under this field name, and only when the
-                // block carries it; a turn stored before signatures existed has none and replays as before.
-                ...(replaySignature && c.signature ? { thinkingSignature: c.signature } : {}),
-              }
-            : { type: 'text', text: c.text },
-        )
+        .map((c) => {
+          if (c.type === 'text') return { type: 'text', text: c.text }
+          const replay = replaySignature ? decodeToolReplay(c.signature) : undefined
+          const signature = replay ? replay.thinking : c.signature
+          return {
+            type: 'thinking',
+            thinking: c.text,
+            ...(replaySignature && signature ? { thinkingSignature: signature } : {}),
+          }
+        })
       for (const tc of m.toolCalls ?? [])
         content.push({
           type: 'toolCall',

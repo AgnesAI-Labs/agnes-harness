@@ -1,6 +1,5 @@
 import { ticketId } from '@agnes/core-common/context-pipeline'
 import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
-import { withPhase } from '@agnes/core-common/step/op-state'
 import { CoreError, type Seq } from '@agnes/core-common/types'
 import type { SurfaceNode } from '@agnes/core-ledger/project/surface'
 import { pairClosed, validateReplace } from '@agnes/core-ledger/project/surface'
@@ -15,6 +14,7 @@ import {
   reservePaidAttempt,
   type SummaryEvidence,
 } from '../../orchestrator/context-paid-attempt.js'
+import { attachmentSurface } from '../../request/attachment-surface.js'
 import { freezeContextHistory } from '../../request/context-history.js'
 import { bindWire } from '../../request/context-send.js'
 import { deriveRequest, requestMemoryRevision } from '../../request/derive.js'
@@ -23,11 +23,12 @@ import { fundedOutputLimit, reservationInput } from '../../request/model-limits.
 import { primaryPriceGate } from '../../request/primary-price-gate.js'
 import { toProviderRequest } from '../../request/to-provider.js'
 import { applyBeforeRequestPatches } from '../../request/transforms.js'
-import { calibrationRouteFingerprint, quoteBudget } from '../../step/calibrate.js'
+import { attemptProviderCount, calibrationRouteFingerprint, quoteBudget } from '../../step/calibrate.js'
 import { resolvedModelRecord } from '../../step/model-tools.js'
 import type { SessionImpl, TurnEndReason } from '../../step/session.js'
 import { checkProjectionHooks, countStructuredWire, inferenceAssembly } from './compaction-projection.js'
 import { recordSummaryUsage, summaryEvidence } from './compaction-receipt.js'
+import { classify, recordSummaryIntent, thrownFailure } from './compaction-summary-attempt.js'
 import { contextWindowFor } from './gate.js'
 import {
   assembleRequestPrefix,
@@ -77,26 +78,6 @@ export const FAILURE_ORDER: readonly SummaryFailure[] = [
   'retryable',
 ]
 
-const CONFIG_CODES = new Set([
-  'AUTH',
-  'NO_MODEL',
-  'NO_ADAPTER',
-  'FORMAT',
-  'CONTRACT_MISMATCH',
-  'SECRET_UNRESOLVED',
-  'INVALID_BASE_URL',
-  'DUPLICATE_ROUTE',
-  'UNSEALED',
-])
-
-/** The class of a provider failure by its code; `retryable` decides only for codes with no class. */
-function classify(code: string | undefined, retryable: boolean): SummaryFailure {
-  if (code === 'QUOTA') return 'budget'
-  if (code === 'OVERFLOW') return 'permanent'
-  if (code !== undefined && CONFIG_CODES.has(code)) return 'config'
-  return retryable ? 'retryable' : 'config'
-}
-
 const completed = new WeakMap<
   Issued,
   { ticket: Issued['plan']['ticket']; segment: number; requestHash: string; text: string; attemptId: string }
@@ -115,6 +96,7 @@ export function hasSyncTerminal(issued: Issued, text: string) {
 }
 
 export type SummaryResult = {
+  wireReasoningEffort?: string
   text: string
   verifiedOutput?: number
   tokens: TokenCounts
@@ -144,7 +126,9 @@ export type ToolCallForSummary = {
 
 export const zeroTokens = (): TokenCounts => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 })
 /** Each assistant message's call arguments, estimated as the model sees them: they are sent too. */
-export function callArgsTokens(calls: readonly ToolCallForSummary[]): Map<Seq, number> {
+export function callArgsTokens(
+  calls: readonly Pick<ToolCallForSummary, 'assistantSeq' | 'args'>[],
+): Map<Seq, number> {
   const out = new Map<Seq, number>()
   for (const call of calls)
     out.set(call.assistantSeq, (out.get(call.assistantSeq) ?? 0) + estimateTokens(canonicalJson(call.args)))
@@ -298,6 +282,19 @@ function sourceLabels(issued: Issued, messages: MintedRequestBody['messages']) {
   return labels
 }
 
+function supportedThinking(
+  s: SessionImpl,
+  target: { route: string; model: string },
+  levels: ThinkingLevel[],
+) {
+  const record = resolvedModelRecord(s.d.provider, target)
+  if (!record?.reasoning || !record.thinkingLevelMap) return undefined
+  const map = record.thinkingLevelMap as Record<string, string>
+  return levels.find(
+    (level) => Object.hasOwn(map, level) && typeof map[level] === 'string' && map[level]?.trim(),
+  )
+}
+
 export async function summaryRequest(
   s: SessionImpl,
   plan: CompactionPlan,
@@ -312,7 +309,7 @@ export async function summaryRequest(
   const thinking =
     thinkingOverride ??
     s.preset.model.thinking.compaction ??
-    (prefix.samplingParams?.thinking as ThinkingLevel | undefined)
+    supportedThinking(s, target, ['off', 'minimal', 'low'])
   const issued = segment.issued
   const localized = (
     plan as CompactionPlan & { localized?: Partial<Record<'en' | 'zh', CompactionPlan['prompts']>> }
@@ -342,16 +339,22 @@ export async function summaryRequest(
     ? await surfaceToolCalls(s, nodes, issued.p.stamps.baseUpto)
     : calls
   const producers = await surfaceProducers(s, nodes)
+  const model = resolvedModelRecord(s.d.provider, target)
+  const prepared = await attachmentSurface(s, nodes, { model, history: 'summary' })
+  const quoteNode =
+    segment.quote && nodes.includes(segment.quote.node)
+      ? prepared.surface.find((node) => node.seq === segment.quote!.node.seq)
+      : undefined
   const derive = (instruction: string) =>
     deriveRequest({
       history,
       kind: 'summary',
       inlineImages: {
-        model: resolvedModelRecord(s.d.provider, target),
+        model,
         canRead: false,
       },
       merged: { tools: [], sections: [], runtimeContext: {}, conflicts: [] },
-      surface: nodes,
+      surface: prepared.surface,
       disclosed: [],
       toolCalls: visibleCalls,
       producers,
@@ -373,7 +376,7 @@ export async function summaryRequest(
       summaryPlan: {
         ...(segment.wide ? {} : { system }),
         instruction,
-        ...(segment.quote ? { quote: segment.quote } : {}),
+        ...(segment.quote ? { quote: { ...segment.quote, node: quoteNode ?? segment.quote.node } } : {}),
       },
     })
   let derived = derive(taskInstruction)
@@ -564,23 +567,41 @@ async function summarize(
   calls: readonly ToolCallForSummary[],
   target: { route: string; model: string },
   prefix: Prefix,
-  // Only the length-cutoff retry overrides the configured thinking level.
-  thinkingOverride?: ThinkingLevel,
+  retryAfterLength?: SummaryResult,
   signal = s.ac.signal,
 ): Promise<SummaryResult> {
   const {
     wire,
     inputTokens: counted,
     reservationTokens,
-  } = segment.frozen ?? (await summaryRequest(s, plan, segment, calls, target, prefix, thinkingOverride))
-  const inputTokens = counted ?? summaryInputTokens(wire)
+  } = segment.frozen ??
+  (await summaryRequest(s, plan, segment, calls, target, prefix, retryAfterLength ? 'low' : undefined))
+  const record = resolvedModelRecord(s.d.provider, target)
+  const firstLevel = wire.sampling?.thinking
+  const levelMap = record?.thinkingLevelMap as Record<string, string> | undefined
+  const wireReasoningEffort = firstLevel && levelMap?.[firstLevel]
+  let inputTokens = counted ?? summaryInputTokens(wire)
+  const priced = s.turn?.hardBudgetCap === undefined ? undefined : record
+  if (s.turn?.hardBudgetCap !== undefined && (!priced || priced.pricingUnknown))
+    return refuseSpend(s, segment)
+  const factor = priced && s.d.provider.bindPricing?.(wire, priced)
+  if (priced && (priced.cost.input > 0 || priced.cost.cacheRead > 0 || priced.cost.cacheWrite > 0)) {
+    const count = await attemptProviderCount(s, wire, inputTokens)
+    if (count.kind !== 'counted' || count.count.tokens <= 0) return refuseSpend(s, segment)
+    inputTokens = count.count.tokens
+  }
   const output = fundedOutputLimit(s.d.provider, wire, plan.maxTokens)
   if (!Number.isSafeInteger(output)) return refuseSpend(s, segment)
   if (segment.issued && inputTokens + output > contextWindowFor(s, target.route, target.model, 'compaction'))
     throw new CoreError('E_ENVELOPE', 'frozen summary exceeds compaction window')
+  if (
+    retryAfterLength &&
+    inputTokens + output > contextWindowFor(s, target.route, target.model, 'compaction')
+  )
+    return retryAfterLength
   const forHold = reservationTokens ?? inputTokens
   const projected = await s.d.runtime.billingProjected({
-    tokensEstimate: forHold + output,
+    tokensEstimate: priced ? forHold : forHold + output,
     model: target.model,
   })
   const pricing = segment.paid && structuredClone(s.d.provider.catalogPricing?.(target.route, target.model))
@@ -593,40 +614,14 @@ async function summarize(
       return refuseSpend(s, segment)
     }
   }
+  const cap = s.turnBudgetCap()
+  if (retryAfterLength && cap !== null && quote > cap) return retryAfterLength
   const { allowed: spendAllowed, ended } = await summarySpendPermission(s, quote)
   if (!spendAllowed()) return refuseSpend(s, segment, ended)
   const effect = s.effects.start({ kind: 'compaction', replay: 'never', slot: 'compaction' })
   const op = s.op()
   if (!op || op.phase.kind !== 'compaction') throw new CoreError('E_RELATION', 'summary outside compaction')
-  const intent = segment.paid
-    ? [
-        effect.intent,
-        s.ev(
-          'x/core/compaction-intent',
-          {
-            ...segment.paid,
-            effectId: effect.effectId,
-            ticketId: ticketId(segment.issued!.plan.ticket),
-            requestHash: wire.derivedHash,
-          },
-          { ignorable: true },
-        ),
-      ]
-    : [effect.intent]
-  await s.transition(intent, (current) => {
-    if (
-      !current ||
-      current.phase.kind !== 'compaction' ||
-      current.control.status !== 'running' ||
-      current.meta.triggerSeq !== op.meta.triggerSeq ||
-      signal.aborted
-    )
-      throw new CoreError('E_CAS', 'summary operation changed')
-    return withPhase(current, {
-      ...current.phase,
-      effectIds: [...(current.phase.effectIds ?? []), effect.effectId],
-    })
-  })
+  await recordSummaryIntent(s, segment, effect, wire, op, signal)
   const tree = await reserveTreeBudgetHandle(
     s,
     quote,
@@ -636,7 +631,12 @@ async function summarize(
       requestHash: sha256Hex(canonicalJson(wire)),
     },
     forHold,
-    { maxOutputTokens: output, ...(segment.paid ? { syncSummary: true } : {}) },
+    {
+      maxOutputTokens: output,
+      ...(segment.paid ? { syncSummary: true } : {}),
+      ...(priced ? { quotedCost: priced.cost } : {}),
+      ...(factor === undefined ? {} : { creditsPerUsd: factor }),
+    },
   )
   if (tree.status === 'blocked' || tree.status === 'terminal') {
     await s.append([effect.settle('error')])
@@ -714,7 +714,7 @@ async function summarize(
         // Only a closed-shape code travels on: it ends up in a ledger row and an assistant message.
         const code = /^[A-Z0-9_]{1,32}$/.test(event.code) ? event.code : 'UNKNOWN'
         fail(
-          classify(event.code, event.retryable),
+          event.reason === 'aborted' ? 'cancelled' : classify(event.code, event.retryable, event.message),
           `summary provider error ${code}`,
           code === 'TRANSPORT' ? 'transport-error' : 'provider-error',
         )
@@ -722,18 +722,7 @@ async function summarize(
       }
     }
   } catch (error) {
-    // A throw is treated as transport trouble unless it names a code that says otherwise.
-    const raw = (error as { code?: unknown } | null)?.code
-    const code = typeof raw === 'string' && /^[A-Z0-9_]{1,32}$/.test(raw) ? raw : undefined
-    fail(
-      code === 'E_BUDGET' ? 'budget' : classify(code, true),
-      code ? `summary provider error ${code}` : 'summary transport failed',
-      code === 'E_BUDGET'
-        ? 'budget'
-        : code === 'E_ENVELOPE' || code === 'E_CAS'
-          ? 'dispatch-refused'
-          : 'transport-error',
-    )
+    fail(...thrownFailure(error))
   } finally {
     evidence?.releaseQuota()
   }
@@ -766,6 +755,7 @@ async function summarize(
   const verifiedOutput = evidence?.associated()?.output
   return {
     text,
+    ...(wireReasoningEffort ? { wireReasoningEffort } : {}),
     ...spend,
     ...(verifiedOutput != null ? { verifiedOutput } : {}),
     failed: failure !== undefined,
@@ -816,19 +806,20 @@ export async function summarizeWithRetry(
     return summarize(s, plan, { ...segment, nodes, wide: false }, calls, target, prefix, undefined, signal)
   }
   if (first.cause !== 'summary stopped at the max_tokens cap') return first
-  // Match summaryRequest's effective level; a low retry cannot reduce one already at low or below.
-  const thinking = s.preset.model.thinking.compaction ?? prefix.samplingParams?.thinking
-  if (thinking === 'off' || thinking === 'minimal' || thinking === 'low') return first
-  const record = resolvedModelRecord(s.d.provider, target)
-  const levels = record?.thinkingLevelMap
+  const levels = resolvedModelRecord(s.d.provider, target)?.thinkingLevelMap as
+    | Record<string, string>
+    | undefined
+  const explicit = s.preset.model.thinking.compaction
+  if (explicit === 'off' || explicit === 'minimal' || explicit === 'low') return first
+  const firstEffort = first.wireReasoningEffort
+  const rank = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
   if (
-    !record?.reasoning ||
-    !levels ||
-    !('low' in levels) ||
-    !Object.hasOwn(levels, 'low') ||
-    typeof levels.low !== 'string' ||
-    !levels.low.trim()
+    !firstEffort ||
+    !supportedThinking(s, target, ['low']) ||
+    !levels?.low ||
+    rank.indexOf(levels.low) < 0 ||
+    rank.indexOf(firstEffort) <= rank.indexOf(levels.low)
   )
     return first
-  return summarize(s, plan, segment, calls, target, prefix, 'low', signal)
+  return summarize(s, plan, segment, calls, target, prefix, first, signal)
 }

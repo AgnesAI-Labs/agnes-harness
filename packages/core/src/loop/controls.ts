@@ -5,7 +5,7 @@ import { scanPages } from '@agnes/core-ledger/log/scan-pages'
 import type { Inbox } from '@agnes/core-ledger/reduce/shapes'
 import { type Actor, type ContentBlock, MAX_FRAME_BYTES } from '@agnes/protocol'
 import { commitSessionAttachments } from '../request/attachment-admission.js'
-import { validateUserMessageImages } from '../request/user-message-images.js'
+import { validateQueuedImages } from '../request/user-message-images.js'
 import { claimedInputEvents, inboxDeliveredBy } from '../step/delivery-marker.js'
 import { inboxEvent } from '../step/inbox.js'
 import type { SessionImpl } from '../step/session.js'
@@ -178,7 +178,7 @@ export class SessionControls {
 
   async edit(itemId: string, content: ContentBlock[], actor: Actor, admissionId: string): Promise<Seq> {
     await this.require('steer', actor)
-    validateUserMessageImages(content)
+    validateQueuedImages(this.s, content)
     content = structuredClone(content)
     return this.s.locked(async () => {
       const inbox = (this.s.latest('inbox') as Inbox | undefined) ?? { items: [] }
@@ -194,14 +194,14 @@ export class SessionControls {
         throw new CoreError('E_RELATION', 'queued input is no longer pending', { itemId })
       }
       return commitSessionAttachments(this.s, content, undefined, async (content) => {
-        // Edited, the words are the person's: nothing shows them as an app's delivery any more.
+        // The final author owns the replacement words and their provenance.
         const target = inbox.items.find((item) => item.itemId === itemId)
         const marked = target !== undefined && (await inboxDeliveredBy(this.s, target)) !== undefined
         const next = {
           items: inbox.items.map((item) => {
             if (item.itemId !== itemId) return item
-            const { deliveredBy: _inline, ...edited } = item
-            return { ...edited, content }
+            const { deliveredBy: _inline, system: _deliverySystem, ...edited } = item
+            return { ...edited, actor, origin: 'principal' as const, trust: 'trusted' as const, content }
           }),
         }
         if (new TextEncoder().encode(JSON.stringify(next)).byteLength > MAX_FRAME_BYTES - 4096)

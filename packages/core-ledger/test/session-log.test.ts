@@ -179,8 +179,41 @@ describe('SessionLogImpl', () => {
     const { log } = await openLog(broken)
     await expect(log.append([user('a')])).rejects.toThrow(/disk full/)
     expect(log.faulted).toBe(true)
+    await storage.open('k', { writerRunId: 'replacement', ttlMs: 30_000 })
     await expect(log.append([user('b')])).rejects.toMatchObject({ code: 'E_STORAGE_FAULT' })
     await expect(log.scan({ limit: 1 })).rejects.toMatchObject({ code: 'E_STORAGE_FAULT' })
+  })
+
+  it('drains an admitted renewal before releasing a faulted writer', async () => {
+    const storage = new MemoryStorage()
+    let finishRenew!: () => void
+    const delayed = new Promise<void>((resolve) => {
+      finishRenew = resolve
+    })
+    const writes: string[] = []
+    const broken = wrap(storage, {
+      renew: async (...args) => {
+        await delayed
+        await storage.renew(...args)
+        writes.push('renew')
+      },
+      release: async (...args) => {
+        await storage.release(...args)
+        writes.push('release')
+      },
+      commit: async () => {
+        throw new Error('failed commit')
+      },
+    })
+    const { log, t } = await openLog(broken)
+    log.holdRenewal()
+    t.flush()
+    await expect(log.append([user('a')])).rejects.toThrow('failed commit')
+    t.flush()
+    finishRenew()
+    await log.close()
+    expect(writes).toEqual(['renew', 'release'])
+    await storage.open('k', { writerRunId: 'replacement', ttlMs: 30_000 })
   })
 
   it('only a refusal is exempt from faulting; any other CoreError seals the session', async () => {
@@ -199,6 +232,21 @@ describe('SessionLogImpl', () => {
     // The seal covers the cache reseed as well: a faulted log's registers are exactly what nobody
     // should be able to rewrite from outside.
     expect(() => log.replaceRegisterCache([])).toThrow('E_STORAGE_FAULT')
+  })
+
+  it('binds batch parents after earlier queued rows and refuses invalid edges atomically', async () => {
+    const { log } = await openLog()
+    const first = log.append([note(), note()])
+    const second = log.append([note(), note()], { batchParents: [[1, 0]] })
+    await first
+    const { seqs } = await second
+    const [child] = await log.scan({ fromSeq: seqs[1]!, limit: 1 })
+    expect(child?.sourceEventSeqs).toEqual([seqs[0]])
+    for (const parents of [[[0, 1]], [[1, 0]]] as const)
+      await expect(
+        log.append([note('main'), note('other')], { batchParents: parents }),
+      ).rejects.toMatchObject({ code: 'E_RELATION' })
+    expect(log.lastSeq).toBe(seqs[1])
   })
 
   it('a batch queued behind a faulting one never reaches storage', async () => {
@@ -716,4 +764,36 @@ it('refuses context pins on undeclared storage before acquiring a writer lease',
     }),
   ).rejects.toMatchObject({ code: 'E_FORMAT' })
   expect(await storage.existsSession('v2')).toBe(false)
+})
+
+it('drops an optional reminder cancelled in the writer queue while preserving the other rows and positions', async () => {
+  const { log } = await openLog()
+  let release!: () => void
+  let entered!: () => void
+  const waiting = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const acquired = new Promise<void>((resolve) => {
+    entered = resolve
+  })
+  const first = log.append([note()], {
+    beforeCommit: async () => {
+      entered()
+      await waiting
+    },
+  })
+  await acquired
+  const controller = new AbortController()
+  const next = log.append([{ ...note(), type: 'x/core/tool-reminder', data: { toolUseId: 't' } }, note()], {
+    reminderSignal: controller.signal,
+  })
+  controller.abort()
+  release()
+  await Promise.all([first, next])
+  expect((await log.scan({ fromSeq: 1, limit: 3 })).map((r) => [r.seq, r.type])).toEqual([
+    [1, 'x/core/note'],
+    [2, 'x/core/cancelled-reminder'],
+    [3, 'x/core/note'],
+  ])
+  await log.close()
 })

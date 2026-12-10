@@ -76,6 +76,39 @@ function attachedActorResolver(
   )
 }
 
+function createChannelGroupQuestion({
+  sessionOwnership,
+  preferences,
+  workspaceCatalog,
+  registry,
+}: Pick<StoresState & WorkersState, 'sessionOwnership' | 'preferences' | 'workspaceCatalog' | 'registry'>) {
+  return async (
+    { sessionId, question }: { sessionId: string; question: string },
+    workerSignal: AbortSignal,
+  ) => {
+    const principal = sessionOwnership.resolve(sessionId)?.principalId
+    const requireCurrentOwner = () => {
+      workerSignal.throwIfAborted()
+      if (
+        !principal ||
+        sessionOwnership.resolve(sessionId)?.principalId !== principal ||
+        preferences.get(sessionId).archived
+      )
+        throw rpcError('CAPABILITY_DENIED')
+    }
+    requireCurrentOwner()
+    const binding = await workspaceCatalog.restoreBinding(sessionId)
+    requireCurrentOwner()
+    const entry = await registry.open({ key: sessionId, cwd: binding.canonicalRoot, binding, resume: true })
+    const signal = AbortSignal.any([workerSignal, entry.ac.signal])
+    requireCurrentOwner()
+    const answer = await entry.session.answerChannelGroup(question, signal)
+    signal.throwIfAborted()
+    requireCurrentOwner()
+    return answer
+  }
+}
+
 export function openClientServices(
   state: AssemblyBase & StoresState & WorkersState & DispatchState & RuntimeState & SessionsState,
   lifetime: AssemblyLifetime,
@@ -119,6 +152,7 @@ export function openClientServices(
     async () => undefined,
   )
   state.childFollowUps.wake = wakeIdleSession(supervisorRegistry, continueTrigger)
+  profilePorts.channelInteractions.groupQuestion = createChannelGroupQuestion(state)
   profilePorts.channelInteractions.submit = async (kind, value, credential) => {
     const method = kind === 'surface' ? '_agnes/v1/ui.action' : '_agnes/v1/approval.decide'
     if (!validateMethod(method, 'params', value).ok) throw rpcError('INVALID_PARAMS')

@@ -49,8 +49,8 @@ const WIRE_PRESETS: Readonly<Record<MediaKind, readonly MediaWirePreset[]>> = {
     {
       wire: 'openrouter-images',
       baseUrl: 'https://openrouter.ai/api/v1',
-      labelZh: 'OpenRouter 图像模型（/v1/chat/completions）',
-      labelEn: 'OpenRouter image models (/v1/chat/completions)',
+      labelZh: 'OpenRouter 图像模型（按模型选择端点）',
+      labelEn: 'OpenRouter image models (endpoint depends on model)',
       shortZh: 'OpenRouter 图像模型',
       shortEn: 'OpenRouter Images',
     },

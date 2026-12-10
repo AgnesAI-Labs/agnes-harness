@@ -6,6 +6,7 @@ import {
 } from '@agnes/core-common/context-pipeline'
 import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
 import type { Event, EventInput } from '@agnes/core-common/types'
+import { processReceipt } from '@agnes/core-effects/effects/tool-dispatch'
 import {
   declaredEvidence,
   isImageResource,
@@ -47,6 +48,16 @@ export function toolResultRecords(
   // The fact precedes the result, including results arriving after turn/end.
   rows.push(session.ev('tool/result', result, extra))
   return rows
+}
+
+export function resultMetadata(result: ToolResult) {
+  const refs = result.content.flatMap((b) => (b.type === 'text' ? [] : [b.ref]))
+  return {
+    ...processReceipt(result),
+    ...(result.structured === undefined ? {} : { structured: result.structured }),
+    ...(refs.length ? { artifactRefs: refs.slice(0, 64) } : {}),
+    ...(refs.length > 64 ? { artifactRefsTruncated: true as const } : {}),
+  }
 }
 
 type CallRetention = RetentionAttempt & {

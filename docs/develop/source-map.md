@@ -14,6 +14,7 @@ Links point to source at the same revision as this document. See [verification](
 | --- | --- | --- |
 | Arguments / startup / runtime directory | [cli](../../packages/cli/src), [launch resources](../../packages/cli/launch/resources.ts) | [CLI arguments](../../packages/cli/test/args.test.ts), [shared local acceptance](../../tools/acceptance/shared-local-delivery.e2e.test.ts) |
 | TUI | [cli-tui](../../packages/cli-tui/src) | [Tests](../../packages/cli-tui/test) |
+| Desktop window, local Web process and packaging | [desktop](../../packages/desktop/src), [packaging](../../packages/desktop/scripts/package.mjs) | [Web launch tests](../../packages/cli/launch/web-command.test.ts), [desktop startup](../guide/install.md#desktop) |
 | Web presentation and connections | [web](../../packages/web/src), [web-server](../../packages/web-server/src) | [Web tests](../../packages/web/test) |
 | Web appearance and locale foundation | [web-foundation](../../packages/web-foundation/src) | [Foundation tests](../../packages/web-foundation/test) |
 | Web conversation presentation | [web-conversation](../../packages/web-conversation/src) | [Module tests](../../packages/web-conversation/test) |

@@ -185,11 +185,13 @@ describe('compaction trigger', () => {
     provider.models = () => [
       model('answer-model', 'primary', 100),
       {
-        ...model('summary-model', 'compaction', 1000),
+        // The retry must fit the complete serialized request, including message framing.
+        ...model('summary-model', 'compaction', 100_000),
         reasoning: true,
-        thinkingLevelMap: { low: 'low' },
+        thinkingLevelMap: { high: 'high', low: 'low' },
       },
     ]
+    session.preset.model.thinking.compaction = 'high'
     await session.requestCompaction({ actor, admissionId: 'trigger-retry' })
     expect(await session.runCompaction()).toEqual({ phase: 'checkpoint' })
     // Two summary calls (the cut-off one and its retry), one committed replacement, one offer.

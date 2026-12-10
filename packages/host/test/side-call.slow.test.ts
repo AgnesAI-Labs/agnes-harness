@@ -4,7 +4,6 @@ import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { getApiKeyProvider } from '@agnes/ai'
 import {
   assertLoopbackOnly,
   type FakeSystemOne,
@@ -2388,10 +2387,8 @@ describe('side model calls through the built-in typesafe-systemone adapter', () 
     it('serves side calls from the saved account and stays out of every conversation surface', async () => {
       const fake = await startJev({ answers: CONFIDENT })
       const dataDir = join(scratch(), 'home')
-      const openai = getApiKeyProvider('openai')
-      if (!openai) throw new Error('openai registry entry missing')
-      const chatModel = (await openai.createAdapter()).models('openai')[0]?.id
-      if (!chatModel) throw new Error('openai catalogue is empty')
+      // A relay without a reviewed tariff can still offer a light-tier model for the fast slot.
+      const chatModel = 'gpt-4o-mini'
       // The chat account's save probe asks the provider's models endpoint; a loopback stand-in serves it.
       const server = createServer((request, response) => {
         if (request.url !== '/v1/models') {

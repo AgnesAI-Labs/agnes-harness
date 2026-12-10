@@ -529,4 +529,52 @@ describe('version 2 records', () => {
     store.release('s')
     expect(existsSync(recordFile(profileDir, 's'))).toBe(false)
   })
+
+  it('verifies temporary permission downgrades without rewriting the v2 record and refuses weakening or replaced roots', () => {
+    const { profileDir, store } = setup()
+    store.verifyWindowsExecution('acl', verified(), false)
+    const beforeAcl = readFileSync(recordFile(profileDir, 'acl'), 'utf8')
+    const tempId = store.verifyTemporaryWindows(
+      'acl',
+      { ...aclExecution, policyDigest: 'd'.repeat(64), staticConfigHash: 'e'.repeat(64) },
+      { volumeId: 'vol-1', fileId: 'file-1' },
+    )
+    expect(tempId).toMatch(/^[0-9a-f]{32}$/)
+    expect(readFileSync(recordFile(profileDir, 'acl'), 'utf8')).toBe(beforeAcl)
+    // Weakening windows-acl -> none is refused.
+    expect(() =>
+      store.verifyTemporaryWindows('acl', { ...legacyExecution, policyDigest: 'd'.repeat(64) }),
+    ).toThrow(refusedAsInvalid)
+    // Replaced root identity requires confirmation.
+    expect(() =>
+      store.verifyTemporaryWindows(
+        'acl',
+        { ...aclExecution, policyDigest: 'd'.repeat(64) },
+        { volumeId: 'vol-1', fileId: 'file-2' },
+      ),
+    ).toThrow(/was replaced/)
+    // Strengthening none (full-access) -> windows-acl (read-only) is allowed without changing disk state.
+    store.verifyWindowsExecution(
+      'full',
+      verified({
+        currentExecution: { ...legacyExecution, staticConfigHash: 'c'.repeat(64) },
+        rootIdentity: undefined,
+        permissionEvidence: {
+          intent: { ...officialIntent, permission: 'full-access', access: 'full-access' },
+          recordedPermission: 'full-access',
+          legacyStaticConfigHash: 'c'.repeat(64),
+        },
+      }),
+      false,
+    )
+    const beforeFull = readFileSync(recordFile(profileDir, 'full'), 'utf8')
+    expect(
+      store.verifyTemporaryWindows(
+        'full',
+        { ...aclExecution, policyDigest: 'f'.repeat(64), staticConfigHash: 'e'.repeat(64) },
+        { volumeId: 'vol-1', fileId: 'file-1' },
+      ),
+    ).toMatch(/^[0-9a-f]{32}$/)
+    expect(readFileSync(recordFile(profileDir, 'full'), 'utf8')).toBe(beforeFull)
+  })
 })

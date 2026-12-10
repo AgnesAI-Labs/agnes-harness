@@ -4,6 +4,7 @@ import { MemoryStorage } from '@agnes/core-ledger/log/memory-storage'
 import type { ModelRecord } from '@agnes/protocol'
 import { describe, expect, it, vi } from 'vitest'
 import {
+  primaryReservationPrefix,
   reconcileTreeReservationHandle,
   releaseTreeReservation,
   releaseTreeReservationHandle,
@@ -61,6 +62,48 @@ const sessionOpts = { actor, resolvedProfileHash: 'h1', cwd: '/w', writerRunId: 
 const target = { route: 'aux', model: 'vision' }
 
 describe('explicit tree budget reservation handles', () => {
+  it('keeps legacy preflight keys and gives each unsupported UTF-16 sequence a distinct prefix', () => {
+    expect(primaryReservationPrefix('ascii')).toBe('preflight:ascii:')
+    const keys = ['x\uFFFF', 'x\uFFFE', 'x\uD800', 'x\uDC00', 'x\uFFFD']
+    expect(new Set(keys.map(primaryReservationPrefix)).size).toBe(keys.length)
+    for (const key of keys.slice(0, -1))
+      expect(primaryReservationPrefix(key)).toMatch(/^preflight-u16:[0-9a-f]+:$/)
+  })
+
+  it.each(['unknown', 'duplicate', 'missing', 'free'])(
+    'checks the exact compaction slot under a hard primary budget (%s)',
+    async (kind) => {
+      const { kernel } = setup()
+      try {
+        const session = await kernel.session('hard', sessionOpts)
+        const primary = {
+          ...model(),
+          id: 'default',
+          route: 'default',
+          cost: { input: 2, output: 4, cacheRead: 1, cacheWrite: 2 },
+        }
+        const auxiliary = { ...model(), ...(kind === 'unknown' ? { pricingUnknown: true as const } : {}) }
+        session.d.provider.models = () => [
+          primary,
+          ...(kind === 'missing' ? [] : kind === 'duplicate' ? [auxiliary, auxiliary] : [auxiliary]),
+        ]
+        await session.enqueue('next-turn', {
+          actor,
+          content: [{ type: 'text', text: 'summary' }],
+          budget: 1,
+          hardBudget: true,
+        })
+        await session.acceptInput()
+        const hold = await reserveTreeBudgetHandle(session, 0, target, {
+          effectId: 'compaction',
+          requestHash: 'a'.repeat(64),
+        })
+        expect(hold.status).toBe(kind === 'free' ? 'reserved' : 'blocked')
+      } finally {
+        await kernel.close()
+      }
+    },
+  )
   it('fences stale primary permit release and settlement after writer takeover', async () => {
     for (const terminal of ['release', 'settle'] as const) {
       const { kernel, storage } = setup()
@@ -535,3 +578,39 @@ describe('hard ordinary turn budget', () => {
     },
   )
 })
+
+it.each([
+  [10, 1000, 1000, 0.015, 'blocked'],
+  [10, 1000, 256, 0.009, 'blocked'],
+  [10, 0, 256, 0.006, 'reserved'],
+  [undefined, 0, 256, 1, 'blocked'],
+] as const)(
+  'binds cache and output tariffs to the deployment conversion (%s, %s, %s, %s)',
+  async (factor, input, output, cap, expected) => {
+    const { kernel } = setup()
+    try {
+      const s = await kernel.session('hard-currency', sessionOpts)
+      s.d.provider.models = () => [
+        { ...model(), maxTokens: 8192, cost: { input: 0, output: 2, cacheRead: 3, cacheWrite: 0 } },
+      ]
+      await s.enqueue('next-turn', {
+        actor,
+        content: [{ type: 'text', text: '价格' }],
+        budget: cap,
+        hardBudget: true,
+      })
+      await s.acceptInput()
+      const held = await reserveTreeBudgetHandle(
+        s,
+        0,
+        target,
+        { effectId: 'summary-quote', requestHash: 'e'.repeat(64) },
+        input,
+        { maxOutputTokens: output, ...(factor === undefined ? {} : { creditsPerUsd: factor }) },
+      )
+      expect(held.status).toBe(expected)
+    } finally {
+      await kernel.close()
+    }
+  },
+)

@@ -568,7 +568,7 @@ export class RequestTraceStore implements ModelRequestTrace {
             }
             current.wireHash = await this.blob(await pack(safeBody))
             current.wireRefs = [...refs]
-            current.status = 'sent'
+            if (current.status === 'not-sent' || current.status === 'unknown') current.status = 'sent'
             capturedWireBytes += wireBytes
             current.estimatedTokens = { input: estimateTokens(wireText), method: 'estimateTokens' }
             current.wireUnavailable = null

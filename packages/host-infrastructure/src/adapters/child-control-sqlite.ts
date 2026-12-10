@@ -22,7 +22,9 @@ import {
   checkReservationScopes,
   inheritAncestorScopeIds,
 } from '@agnes/core-ledger/log/child-budget'
+import { budgetEffectIdError } from '@agnes/extension-api'
 import { CHILD_CONTROL_FORMAT, insertChildSession, parseTask } from './child-session-create.js'
+import { heldReservationsByPrefix } from './held-reservations-sqlite.js'
 
 /** Active states a live child may sit in without writing: they take a fan-out slot regardless. */
 const UNLEASED = ['creating', 'ready'] as const
@@ -84,7 +86,7 @@ function parseWorkspace(row: WorkspaceRow | undefined): PlannedWorkspace | null 
 }
 
 const TASK_SELECT =
-  'SELECT t.*, s.boundary_seq AS boundary_seq FROM child_tasks t LEFT JOIN sessions s ON s.session_key = t.child_key'
+  'SELECT t.*, att.mode AS attendance, s.boundary_seq AS boundary_seq, adm.parent_seq FROM child_tasks t LEFT JOIN child_attendance att ON att.child_key = t.child_key LEFT JOIN sessions s ON s.session_key = t.child_key LEFT JOIN child_admissions adm ON adm.child_key = t.child_key'
 
 function creationCasError(input: ChildCreationCasInput): CoreError {
   return new CoreError('E_CAS', 'child creation attempt changed', {
@@ -102,6 +104,8 @@ export function sqliteChildControl(
   context: import('./sqlite-context.js').SqliteContext,
 ): ChildControlStore {
   const dispatch = sqliteReservationDispatch(db)
+  const listHeldReservations = heldReservationsByPrefix(db)
+  const resByEffect = db.prepare('SELECT * FROM budget_reservations WHERE root_task_id = ? AND effect_id = ?')
   const q = {
     task: db.prepare(`${TASK_SELECT} WHERE t.child_key = ?`),
     byCreation: db.prepare(`${TASK_SELECT} WHERE t.creation_id = ?`),
@@ -171,10 +175,6 @@ export function sqliteChildControl(
       'INSERT INTO budget_reservations (permit_id, root_task_id, scope_ids, q_micro, effect_id, request_hash, writer_generation, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
     ),
     res: db.prepare('SELECT * FROM budget_reservations WHERE permit_id = ?'),
-    resByEffect: db.prepare('SELECT * FROM budget_reservations WHERE root_task_id = ? AND effect_id = ?'),
-    resByIdentity: db.prepare(
-      'SELECT * FROM budget_reservations WHERE root_task_id = ? AND effect_id = ? AND request_hash = ?',
-    ),
     updateRes: db.prepare('UPDATE budget_reservations SET status = ? WHERE permit_id = ?'),
     heldResByRoot: db.prepare("SELECT * FROM budget_reservations WHERE root_task_id = ? AND status = 'held'"),
     updateHeldGeneration: db.prepare(
@@ -419,6 +419,8 @@ export function sqliteChildControl(
       })
     },
     async nextOrdinal(parentKey, effectId) {
+      const error = budgetEffectIdError(effectId)
+      if (error) throw error
       return tx(() => {
         q.upsertOrdinal.run(parentKey, effectId)
         return (q.ordinal.get(parentKey, effectId) as { n: number }).n
@@ -510,6 +512,10 @@ export function sqliteChildControl(
         context.save(input.childKey, metadata)
         if (budgetCheck.grantedFloorMicro !== undefined)
           saveSqliteUnboundedFloor(db, input.childKey, budgetCheck.grantedFloorMicro)
+        if (input.admissionSeq !== undefined)
+          db.prepare('INSERT INTO child_admissions VALUES (?, ?)').run(input.childKey, input.admissionSeq)
+        if (input.attendance !== undefined)
+          db.prepare('INSERT INTO child_attendance VALUES (?, ?)').run(input.childKey, input.attendance)
         q.insertWs.run(input.workspaceId, input.childKey, input.isolation, input.cwd, 'planned')
         return {
           status: 'created',
@@ -532,10 +538,12 @@ export function sqliteChildControl(
     async peekReservation(permitId) {
       return reservationOf(q.res.get(permitId) as Record<string, unknown> | undefined)
     },
+    listHeldReservations,
     async lookupReservationByIdentity(rootTaskId, effectId, requestHash) {
-      return reservationOf(
-        q.resByIdentity.get(rootTaskId, effectId, requestHash) as Record<string, unknown> | undefined,
-      )
+      const error = budgetEffectIdError(effectId)
+      if (error) throw error
+      const row = resByEffect.get(rootTaskId, effectId)
+      return row?.request_hash === requestHash ? reservationOf(row) : null
     },
     async updateWorkspace(workspaceId, patch) {
       tx(() => {
@@ -555,15 +563,15 @@ export function sqliteChildControl(
       })
     },
     async reserve(req: ReserveRequest): Promise<ReserveResult> {
+      const error = budgetEffectIdError(req.effectId)
+      if (error) return { ok: false, reason: 'invalid', message: error.message }
       return tx(() => {
         if (req.qMicro < 0n) return { ok: false, reason: 'invalid', message: 'reservation is negative' }
         const currentGen =
           (q.writerGen.get(req.rootTaskId) as { generation: number } | undefined)?.generation ?? 1
         if (req.writerGeneration !== currentGen)
           return { ok: false, reason: 'invalid', message: 'writer generation is not current' }
-        const prior = reservationOf(
-          q.resByEffect.get(req.rootTaskId, req.effectId) as Record<string, unknown> | undefined,
-        )
+        const prior = reservationOf(resByEffect.get(req.rootTaskId, req.effectId))
         if (prior) {
           const sameScopes =
             prior.scopeIds.length === req.scopeIds.length &&

@@ -29,7 +29,10 @@ const event = (seq: number, type: string, data: JsonValue) => ({
 })
 function setup(prompt: Handler) {
   const f = fakeEndpoint({
-    initialize: fakeEndpoint({}).initialize,
+    initialize: () => ({
+      protocolVersion: 1,
+      agentCapabilities: { _meta: { [META_KEY]: { unattendedRefusal: true } } },
+    }),
     'session/new': () => ({ sessionId: 's' }),
     '_agnes/v1/session.attach': () => ({ generation: 1, lastSeq: 0, resolvedProfileHash: null }),
     '_agnes/v1/session.detach': () => ({}),
@@ -43,72 +46,79 @@ function setup(prompt: Handler) {
   })
   return { client, f }
 }
-it('streams durable JSONL records and per-turn usage, without reusing a session key', async () => {
-  const { client, f } = setup((_params, ctx) => {
-    ctx.push(event(1, 'turn/start', { turn: 1, trigger: 'prompt' }))
-    ctx.push(
-      event(2, 'cost/ledger', {
-        purpose: 'inference',
-        effectId: 'i',
-        tokens: { input: 5, output: 2, cacheRead: 1, cacheWrite: 0 },
-        creditSource: 'estimated',
-        model: 'demo',
-      }),
-    )
-    ctx.push(event(3, 'turn/end', { reason: 'completed', lastAssistantSeq: null }))
-    return { stopReason: 'end_turn' }
-  })
-  const records: HeadlessRecord[] = []
-  try {
-    expect(
-      await runHeadless(client, {
-        cwd: '/workspace',
-        input: 'Hello',
-        runId: 'run-1',
-        preset: 'standard',
-        permission: 'read-only',
-        write: (record) => {
-          records.push(record)
-        },
-      }),
-    ).toMatchObject({ reason: 'completed', lastSeq: 3, eventsComplete: true })
-    expect(records.map((row) => row.type)).toEqual([
-      'start',
-      'event',
-      'event',
-      'event',
-      'turn-metrics',
-      'result',
-    ])
-    expect(records.find((row) => row.type === 'turn-metrics')).toMatchObject({
-      schemaVersion: 1,
-      runId: 'run-1',
-      metrics: {
-        turn: 1,
-        durationMs: 2000,
-        toolCalls: 0,
-        tokens: { input: 5, output: 2, cacheRead: 1, cacheWrite: 0, reasoning: 0 },
-        usageRecords: 1,
-      },
+it.each([undefined, 'refuse'] as const)(
+  'streams durable JSONL records and per-turn usage (approval=%s)',
+  async (approval) => {
+    const { client, f } = setup((_params, ctx) => {
+      ctx.push(event(1, 'turn/start', { turn: 1, trigger: 'prompt' }))
+      ctx.push(
+        event(2, 'cost/ledger', {
+          purpose: 'inference',
+          effectId: 'i',
+          tokens: { input: 5, output: 2, cacheRead: 1, cacheWrite: 0 },
+          creditSource: 'estimated',
+          model: 'demo',
+        }),
+      )
+      ctx.push(event(3, 'turn/end', { reason: 'completed', lastAssistantSeq: null }))
+      return { stopReason: 'end_turn' }
     })
-    expect(f.calls.find((row) => row.method === 'session/new')?.params).toMatchObject({
-      _meta: {
-        [META_KEY]: {
-          sessionKey: expect.stringMatching(/^agnes:headless:/),
+    const records: HeadlessRecord[] = []
+    try {
+      expect(
+        await runHeadless(client, {
+          cwd: '/workspace',
+          input: 'Hello',
+          runId: 'run-1',
+          ...(approval ? { unattendedApproval: approval } : {}),
           preset: 'standard',
           permission: 'read-only',
+          write: (record) => {
+            records.push(record)
+          },
+        }),
+      ).toMatchObject({ reason: 'completed', lastSeq: 3, eventsComplete: true })
+      expect(records.map((row) => row.type)).toEqual([
+        'start',
+        'event',
+        'event',
+        'event',
+        'turn-metrics',
+        'result',
+      ])
+      expect(records.find((row) => row.type === 'turn-metrics')).toMatchObject({
+        schemaVersion: 1,
+        runId: 'run-1',
+        metrics: {
+          turn: 1,
+          durationMs: 2000,
+          toolCalls: 0,
+          tokens: { input: 5, output: 2, cacheRead: 1, cacheWrite: 0, reasoning: 0 },
+          usageRecords: 1,
         },
-      },
-    })
-    // Nobody attends a headless run, so its prompt asks for a turn without human-waiting tools.
-    expect(f.calls.find((row) => row.method === 'session/prompt')?.params).toMatchObject({
-      _meta: { [META_KEY]: { unattended: true } },
-    })
-    expect(f.calls.at(-1)?.method).toBe('_agnes/v1/session.detach')
-  } finally {
-    await client.close()
-  }
-})
+      })
+      expect(f.calls.find((row) => row.method === 'session/new')?.params).toMatchObject({
+        _meta: {
+          [META_KEY]: {
+            sessionKey: expect.stringMatching(/^agnes:headless:/),
+            preset: 'standard',
+            permission: 'read-only',
+          },
+        },
+      })
+      // Nobody attends a headless run, so its prompt asks for a turn without human-waiting tools.
+      expect(
+        (f.calls.find((row) => row.method === 'session/prompt')?.params as { _meta: unknown } | undefined)
+          ?._meta,
+      ).toEqual({
+        [META_KEY]: { unattended: true, ...(approval ? { unattendedApproval: approval } : {}) },
+      })
+      expect(f.calls.at(-1)?.method).toBe('_agnes/v1/session.detach')
+    } finally {
+      await client.close()
+    }
+  },
+)
 it('reports missing usage as null and preserves a backend error outcome', async () => {
   const { client } = setup((_params, ctx) => {
     ctx.push(event(1, 'turn/start', { turn: 1, trigger: 'prompt' }))

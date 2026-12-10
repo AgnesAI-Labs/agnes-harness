@@ -1,9 +1,11 @@
 import { presetDefaults } from '@agnes/core-common/step/preset'
+import { WorkspaceOpenRefusal } from '@agnes/core-effects/effects/fs-guard'
 import {
   buildToolContext,
   type ChildHandle,
   type ChildrenFactory,
 } from '@agnes/core-effects/effects/tool-context'
+import { dispatchTool } from '@agnes/core-effects/effects/tool-dispatch'
 import { SeamRuntime } from '@agnes/core-effects/effects/wrap'
 import type { PublicFetch } from '@agnes/extension-api'
 import { describe, expect, it, vi } from 'vitest'
@@ -17,6 +19,9 @@ function setup(
     invoke?: Parameters<typeof buildToolContext>[0]['invoke']
     parentSignal?: AbortSignal
     netFetch?: Parameters<typeof buildToolContext>[0]['netFetch']
+    boundResources?: ReadonlyMap<string, string>
+    memory?: Parameters<typeof buildToolContext>[0]['memory']
+    fsOps?: Partial<Parameters<typeof buildToolContext>[0]['fsOps']>
     workspaceRoot?: string
     remainingMs?: number
     defaultTimeoutMs?: number
@@ -57,11 +62,14 @@ function setup(
       runtime,
       preset: presetDefaults(),
       children,
+      ...(over.boundResources ? { boundResources: over.boundResources } : {}),
+      ...(over.memory ? { memory: over.memory } : {}),
       fsOps: {
         read: async () => new Uint8Array(),
         write: async () => undefined,
         list: async () => [],
         stat: async () => ({ kind: 'file', size: 0, mtimeMs: 0 }),
+        ...over.fsOps,
       },
       netFetch: over.netFetch ?? (async () => new Response('')),
       ...(publicFetch ? { publicFetch } : {}),
@@ -500,25 +508,119 @@ describe('ToolContext platform view and sandbox enforcement (spec 2026-09-15 §4
   })
 })
 
+it('indexes a dynamic conditional create checkpoint under both spellings', async () => {
+  const dynamic = setup(fakeSeams(), undefined, {
+    fsOps: {
+      resolveResource: async () => '/workspace/parent/new.txt',
+      writeVersioned: async () => 'created',
+    },
+  })
+  await dynamic.context.fs.writeVersioned!('new.txt', new Uint8Array(), null)
+  await expect(
+    dynamic.context.fs.writeVersioned!('/workspace/other', new Uint8Array(), null, 'new.txt'),
+  ).rejects.toMatchObject({ code: 'FS_STALE_VERSION' })
+  expect(dynamic.context.fs.checkpointOf?.('/workspace/other')).toBeUndefined()
+  const canonical = dynamic.context.fs.checkpointOf?.('/workspace/parent/new.txt')
+  expect(canonical).toEqual(expect.any(String))
+  expect(dynamic.context.fs.checkpointOf?.('new.txt')).toBe(canonical)
+})
+
 it('names the checkpoint taken before a write, per path', async () => {
-  const ids = ['cp-a', 'cp-b']
+  const ids = ['cp-a', 'cp-b', 'cp-c']
+  const snapshots: string[][] = []
   const owners: unknown[] = []
   const { context } = setup(
     fakeSeams({
       checkpoint: {
         snapshot: async (_paths, _step, options) => {
+          snapshots.push([..._paths])
           owners.push(options?.owner)
           return { id: ids.shift() ?? 'none' }
         },
       },
     }),
+    undefined,
+    {
+      boundResources: new Map([['c.txt', '/workspace/parent/c.txt']]),
+      fsOps: { writeVersioned: async () => 'version' },
+    },
   )
   expect(context.fs.checkpointOf?.('a.txt')).toBeUndefined()
   await context.fs.write('a.txt', 'x')
   await context.fs.write('b.txt', 'y')
   expect(context.fs.checkpointOf?.('a.txt')).toBe('cp-a')
   expect(context.fs.checkpointOf?.('b.txt')).toBe('cp-b')
-  expect(owners).toEqual(['parent-1', 'parent-1'])
+  await context.fs.writeVersioned!('c.txt', new Uint8Array(), null)
+  expect(snapshots.at(-1)).toEqual(['/workspace/parent/c.txt'])
+  expect(context.fs.checkpointOf?.('/workspace/parent/c.txt')).toBe('cp-c')
+  expect(context.fs.checkpointOf?.('c.txt')).toBe('cp-c')
+  expect(owners).toEqual(['parent-1', 'parent-1', 'parent-1'])
+  await expect(
+    context.fs.writeVersioned!('/workspace/other', new Uint8Array(), null, 'c.txt'),
+  ).rejects.toMatchObject({ code: 'FS_STALE_VERSION' })
+  expect(snapshots).toHaveLength(3)
+  // A memory provider written against the three-argument API can transparently delegate a create.
+  const legacy = setup(fakeSeams(), undefined, {
+    boundResources: new Map([['note', '/workspace/parent/note']]),
+    fsOps: {
+      writeVersioned: async (path, _data, _expected, lexical) => {
+        expect({ path, lexical }).toEqual({ path: '/workspace/parent/note', lexical: 'note' })
+        return 'version'
+      },
+    },
+    memory: {
+      session: {
+        files: (fallback) => ({
+          ...fallback,
+          writeVersioned: (path, data, expected) => {
+            expect(path).toBe('note')
+            return fallback.writeVersioned!(path, data, expected)
+          },
+        }),
+      },
+      approve: async () => ({ status: 'approved' }),
+    },
+  })
+  await legacy.context.fs.writeVersioned!('note', new Uint8Array(), null)
+  for (const refuseAt of ['admission', 'mutation']) {
+    const taken: string[][] = []
+    const refuse = () => {
+      throw WorkspaceOpenRefusal.denied(new Error('E_FS_DENIED: bound target changed'))
+    }
+    const { context } = setup(
+      fakeSeams({
+        checkpoint: {
+          snapshot: async (paths) => {
+            taken.push([...paths])
+            return { id: 'check' }
+          },
+        },
+      }),
+      undefined,
+      {
+        boundResources: new Map([['note', '/workspace/parent/note']]),
+        fsOps: {
+          authorizeWrite: async (_name, createTarget) => {
+            if (createTarget !== undefined && refuseAt === 'admission') refuse()
+          },
+          writeVersioned: async () => refuse(),
+        },
+      },
+    )
+    const observation = await dispatchTool({
+      context,
+      name: 'write',
+      args: { path: 'note' },
+      executionDomain: 'workspace',
+      attempt: 1,
+      invoke: async () => {
+        await context.fs.writeVersioned!('note', new Uint8Array(), null)
+        return { content: [] }
+      },
+    })
+    expect(observation).toMatchObject({ phase: 'rejected_before_effect', error: { code: 'E_FS_DENIED' } })
+    expect(taken).toEqual(refuseAt === 'admission' ? [] : [['/workspace/parent/note']])
+  }
 })
 
 it('returns an artifact only after its session registration commits and refuses cancelled or failed registration', async () => {

@@ -83,7 +83,7 @@ function deriveAction(
     call.turn === continuation.turn &&
     call.step === continuation.step &&
     call.lane === s.lane &&
-    trigger.event.sourceEventSeqs?.[0] === call.seq
+    trigger.event.sourceEventSeqs?.includes(call.seq)
       ? callHeader(history, history.rows.get(call.seq)?.event)
       : undefined
   const anchor = evidence?.find((d) => d.decision === 'action-owner')?.reason

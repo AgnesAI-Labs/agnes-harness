@@ -147,7 +147,7 @@ export function MemoryPanel({ canSave, visit = 1 }: { canSave: boolean; visit?: 
       {noWorkspace ? (
         <SettingsItem label={t('noWorkspace')} data-testid="memory-no-workspace" />
       ) : (
-        <SettingsItem label={t('workspace')} info={t('workspaceHelp')}>
+        <SettingsItem label={t('workspace')}>
           <SettingsPickerSelect
             id="memory-workspace"
             data-testid="memory-workspace"
@@ -171,11 +171,25 @@ export function MemoryPanel({ canSave, visit = 1 }: { canSave: boolean; visit?: 
             }}
           >
             {!cwd && <option value="">{t('choose')}</option>}
-            {workspaces.map((workspace) => (
-              <option key={workspace.path} value={workspace.path} disabled={!workspace.available}>
-                {workspace.path}
-              </option>
-            ))}
+            {workspaces.map((workspace) => {
+              const parts = workspace.path
+                .replace(/[\\/]+$/, '')
+                .split(/[\\/]/)
+                .filter(Boolean)
+              const base = parts.at(-1) || workspace.path
+              const parent = parts.length > 2 ? `…/${parts.slice(-2, -1)[0]}` : parts.slice(0, -1).join('/')
+              const label = parent ? `${base} · ${parent}` : base
+              return (
+                <option
+                  key={workspace.path}
+                  value={workspace.path}
+                  title={workspace.path}
+                  disabled={!workspace.available}
+                >
+                  {label}
+                </option>
+              )
+            })}
           </SettingsPickerSelect>
         </SettingsItem>
       )}
@@ -202,7 +216,6 @@ export function MemoryPanel({ canSave, visit = 1 }: { canSave: boolean; visit?: 
           data-testid="memory-open"
           label={t('files')}
           hint={`${t('fileCount', { count: files.length })} · ${t('usedShort', { used, limit })}`}
-          description={t('filesHelp')}
           // The open file's actions sit in the subpage's header line, beside ×.
           actions={
             file && (
@@ -245,7 +258,9 @@ export function MemoryPanel({ canSave, visit = 1 }: { canSave: boolean; visit?: 
                 >
                   <Button
                     size="small"
+                    appearance={file?.path === path ? 'ghost' : 'secondary'}
                     data-testid={path === 'MEMORY.md' ? 'memory-open-index' : 'memory-open-file'}
+                    aria-current={file?.path === path ? 'true' : undefined}
                     disabled={busy || file?.path === path}
                     onClick={() => void request({ cwd, file: path })}
                   >
@@ -377,6 +392,7 @@ export function MemoryPanel({ canSave, visit = 1 }: { canSave: boolean; visit?: 
             <SettingsItem label={t('location')}>
               <span
                 className="agnes-settings-value agnes-settings-value-path"
+                title={inspection.root}
                 translate="no"
                 data-testid="memory-root"
               >
@@ -391,7 +407,6 @@ export function MemoryPanel({ canSave, visit = 1 }: { canSave: boolean; visit?: 
               </span>
             </SettingsItem>
           </SettingsBlock>
-          <p className="agnes-settings-note">{t('conflict')}</p>
           <p className="agnes-settings-note">{t('privacy')}</p>
         </SettingsDrill>
       )}

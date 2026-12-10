@@ -218,7 +218,7 @@ describe('apis.list / auth.claim', () => {
         expect(validateAgainst(schema, r.result).ok).toBe(true)
         expect(userImagePolicy(r.result.profile.models?.[0])).toMatchObject({
           supported: capabilities.input.some((mode) => mode === 'image'),
-          maxCount: 'inputLimits' in capabilities ? 4 : Infinity,
+          maxCount: 'inputLimits' in capabilities ? 4 : 8,
         })
       } finally {
         await ep.close()

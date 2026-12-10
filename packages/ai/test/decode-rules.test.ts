@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { proseCallRules } from '../src/decode/prose-calls.js'
 import { RULES } from '../src/decode/rules/index.js'
 import { balancedClose } from '../src/decode/rules/inline-json.js'
 import { parseLenient } from '../src/decode/rules/lenient-json.js'
@@ -18,6 +19,11 @@ describe('decode rules', () => {
       'hermes_tool_call',
       'inline_json',
     ])
+  })
+
+  it('enables only the prose formats declared by the provider', () => {
+    expect(proseCallRules(undefined)).toEqual([])
+    expect(proseCallRules(['native', 'qwen3_coder'])).toEqual(['qwen3_coder'])
   })
 
   it('extracts typed qwen and anthropic parameters', () => {

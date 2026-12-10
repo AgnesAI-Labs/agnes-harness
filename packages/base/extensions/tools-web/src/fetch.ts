@@ -45,6 +45,7 @@ export const webFetchTool = defineTool({
       const guarded = await guardOutput(ctx, heading + body, { mime: 'text/markdown' })
       ctx.signal.throwIfAborted()
       const details = {
+        ...guarded.page,
         url: response.url,
         statusCode: response.statusCode,
         contentType: response.contentType,
@@ -63,7 +64,11 @@ export const webFetchTool = defineTool({
       if (code === 'E_CAPABILITY_UNDECLARED') throw error
       const message =
         error instanceof Error && code.startsWith('WEB_') ? error.message : 'Web retrieval failed'
-      return { isError: true, content: [{ type: 'text', text: `${code}: ${message.slice(0, 2600)}` }] }
+      return {
+        isError: true,
+        structured: { code },
+        content: [{ type: 'text', text: `${code}: ${message.slice(0, 2600)}` }],
+      }
     }
   },
 })

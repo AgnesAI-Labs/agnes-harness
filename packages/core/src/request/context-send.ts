@@ -1,9 +1,10 @@
 import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
 import type { Provider, RequestBody } from '@agnes/protocol'
 import { type ContextHistory, denied } from './context-history.js'
+import type { EnvelopeCache } from './envelope-cache.js'
 
 export type SendOptions = Parameters<Provider['infer']>[1]
-type Cache = Map<string, readonly string[]>
+type Cache = EnvelopeCache
 type WireBinding = {
   route: string
   hash: string
@@ -67,18 +68,14 @@ export function bindPreparedWire(wire: RequestBody, preparedRequest: object, che
   primaryWires.add(wire)
 }
 
-export function invalidateContext(cache: Map<string, readonly string[]>) {
+export function invalidateContext(cache: Cache) {
   const generation = epochs.get(cache)
   epochs.delete(cache)
   cache.clear()
   generation?.counts.abort()
 }
 
-export function selectRenderEpoch(
-  cache: Map<string, readonly string[]>,
-  authEpoch: string,
-  sendEpoch: string,
-) {
+export function selectRenderEpoch(cache: Cache, authEpoch: string, sendEpoch: string) {
   const key = canonicalJson([authEpoch, sendEpoch])
   let generation = epochs.get(cache)
   if (generation?.key !== key) {

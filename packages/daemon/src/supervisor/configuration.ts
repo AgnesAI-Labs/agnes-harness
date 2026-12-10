@@ -72,12 +72,18 @@ export async function configurationApplication(o: {
     async apply(snapshot) {
       const operation = pending.then(async () => {
         if (!o.reloadProfile) return
+        const current = async () => {
+          const latest = await o.service.get()
+          return (
+            latest.revision === snapshot.revision && latest.executionRevision === snapshot.executionRevision
+          )
+        }
         // Another client may have saved a newer revision before this callback acquired its turn.
         // Do not associate its profile with the older revision being acknowledged here.
-        if ((await o.service.get()).revision !== snapshot.revision) return
+        if (!(await current())) return
         const next = await o.reloadProfile()
         if (fixedRuntime(next) !== fixedRuntime(profile)) return
-        if ((await o.service.get()).revision !== snapshot.revision) return
+        if (!(await current())) return
         const candidate = modelProfile(profile, next)
         await o.activate(candidate)
         profile = candidate

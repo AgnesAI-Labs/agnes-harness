@@ -43,6 +43,7 @@ import { checkRequestBytes } from '../src/request/model-limits.js'
 import { projectionStamp } from '../src/request/projected-primary.js'
 import { structuredBlocks } from '../src/request/structured-history.js'
 import { CompactionRunner } from '../src/step/compaction.js'
+import { activeSessionRules } from '../src/step/session-rules.js'
 import { fakeProvider, offlineBounds, offlinePricing, textTurn, toolTurn } from './helpers/fake-provider.js'
 import { fakeSeams } from './helpers/fake-seams.js'
 import { actor, openSession, readTool, writeTool } from './helpers/open-session.js'
@@ -1335,7 +1336,7 @@ it('renders one issued ticket, validates a physical terminal and waits for foreg
       {
         type: 'image',
         mimeType: 'image/png',
-        data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+        data: 'iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAAAAAA6mKC9AAAADUlEQVR4nGNgGAXIAAABEAABoJMRpQAAAABJRU5ErkJggg==',
       },
     ],
   })
@@ -2073,3 +2074,174 @@ it.each(['allowed', 'count refused', 'stale intent'])(
     }
   },
 )
+
+const rulesNote = (wire: Parameters<Provider['infer']>[0] | undefined) =>
+  wire?.messages
+    .flatMap((m) => m.content.flatMap((b) => (b.type === 'text' ? [b.text] : [])))
+    .findLast((text) => text.includes('core:session-rules\n'))
+
+it.each(['summary', 'engine', 'excerpt'] as const)(
+  'checkpoints session rules behind a structured %s replacement and restores them after reopen',
+  async (mode) => {
+    const { s, turn, compact, requests, log, provider, pins } = await isolatedSummary({
+      output: mode === 'excerpt' ? 'Bonjour [1]' : 'The standing rule is recorded [1].',
+      response: 'The observation is recorded. '.repeat(300),
+    })
+    const directive = 'Always reply in complete sentences.'
+    await turn(directive)
+    await turn('Please continue the review.')
+    if (mode === 'engine')
+      s.compaction = replacement('summary', 'The standing rule is recorded [1].', (c) => c.at(-2)!.seq)
+    const summaries = await compact('rules')
+    expect(
+      summaries,
+      JSON.stringify((await log.scan({ type: 'x/core/compaction-failed', limit: 4 })).map((e) => e.data)),
+    ).toHaveLength(1)
+    expect(summaries[0]!.coverage.gaps.includes('deterministic-excerpt')).toBe(mode === 'excerpt')
+    const [begin] = await log.scan({ type: 'x/core/compaction-begin', limit: 2 })
+    const [checkpoint] = await log.scan({ type: 'x/core/session-rules', limit: 2 })
+    const bracket = await log.scan({ fromSeq: begin!.seq, toSeq: checkpoint!.seq })
+    expect(bracket.map((row) => row.type)).toEqual([
+      'x/core/compaction-begin',
+      'assistant/message',
+      'x/core/context-summary',
+      'x/core/context-ref-batch',
+      ...(mode === 'summary' ? ['effect/settled'] : []),
+      'x/core/compaction-end',
+      'x/core/session-rules',
+    ])
+    expect(checkpoint!.sourceEventSeqs).toEqual([bracket[1]!.sourceEventSeqs![0]])
+    expect((await activeSessionRules(s)).map((rule) => rule.text)).toEqual([directive])
+    await turn('Please answer the next question.')
+    expect(rulesNote(requests.at(-1))).toContain(directive)
+    await s.close()
+    const { session: reopened } = await openSession({
+      provider,
+      clock: Date.now,
+      preset: structuredClone(s.preset),
+      tracked: { storage: log.storage, contextPipeline: pins },
+      historyAuthorizer: s.d.historyAuthorizer!,
+      resolveAuthSnapshot: s.d.resolveAuthSnapshot!,
+    })
+    cleanup.push(() => reopened.close())
+    expect((await activeSessionRules(reopened)).map((rule) => rule.text)).toEqual([directive])
+    await reopened.enqueue('next-turn', {
+      actor,
+      content: [{ type: 'text', text: 'Please repeat the answer.' }],
+    })
+    expect((await reopened.run({ until: 'turn-end', signal })).reason).toBe('completed')
+    expect(rulesNote(requests.at(-1))).toContain(directive)
+  },
+)
+
+it('counts the session-rules note in the adopted threshold projection', async () => {
+  const { s, turn, requests, log } = await isolatedSummary({ previousInput: 3900, repeats: 1100 })
+  const directive = '本次会话始终用中文回复'
+  await turn(directive)
+  s.preset.compaction.reserveTokens = 512
+  s.preset.model.contextWindow = { primary: 4096 }
+  await turn('请继续检查。')
+  expect(requests.map((r) => r.kind)).toEqual(['inference', 'summary', 'inference'])
+  const wire = requests.at(-1)!
+  expect(rulesNote(wire)).toContain(directive)
+  const [end] = await log.scan({ type: 'x/core/compaction-end', limit: 2 })
+  expect((end!.data as { tokensAfter: number }).tokensAfter).toBe(offlineCount(wire))
+  const [row] = await log.scan({ type: 'x/core/context-summary', limit: 2 })
+  expect(row!.data).toMatchObject({
+    primaryProjection: { wireStamp: projectionStamp(wire), input: offlineCount(wire) },
+  })
+  expect(await log.scan({ type: 'x/core/session-rules', limit: 2 })).toHaveLength(1)
+})
+
+it('settles the structured compaction intent when Stop interrupts the rules checkpoint', async () => {
+  const { s, turn, requests, log } = await isolatedSummary({
+    output: 'The standing rule is recorded [1].',
+    response: 'The observation is recorded. '.repeat(300),
+  })
+  await turn('Always reply in complete sentences.')
+  await turn('Please continue the review.')
+  await s.requestCompaction({ actor, admissionId: 'stop-during-checkpoint' })
+  const read = s.scan.bind(s)
+  let stopped = false
+  s.scan = async (q) => {
+    if (
+      !stopped &&
+      q.type === 'x/core/session-rules' &&
+      requests.some((w) => w.kind === 'summary') &&
+      [...s.state.pendingEffects.values()].some((e) => e.kind === 'compaction')
+    ) {
+      stopped = true
+      await s.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'queued follow-up' }] })
+      await s.abort(actor)
+    }
+    return read(q)
+  }
+  await s.run({ until: 'turn-end', signal })
+  expect(stopped).toBe(true)
+  expect(s.pendingEffects()).toEqual([])
+  expect(s.surface().some((n) => n.kind === 'summary')).toBe(false)
+  expect(await log.scan({ type: ['x/core/context-summary', 'x/core/session-rules'], limit: 2 })).toEqual([])
+  expect((await log.scan({ type: 'x/core/compaction-failed', limit: 5 })).at(-1)?.data).toMatchObject({
+    reason: 'compaction cancelled',
+  })
+  expect((await s.run({ until: 'turn-end', signal })).reason).toBe('completed')
+  expect(s.surface().some((n) => JSON.stringify(n.event.data).includes('queued follow-up'))).toBe(true)
+})
+
+it('checkpoints session rules when the foreground adopts a background summary', async () => {
+  const { s, log, turn, requests, provider, pins } = await setup({
+    summary: 'structured-async',
+    output: 'The standing rule is recorded [1].',
+    response: 'The record is complete. '.repeat(500),
+  })
+  provider.models = () => [record({ contextWindow: 64000 }), sideRecord]
+  provider.catalogPricing = offlinePricing(provider)
+  s.preset.model.route.compaction = SIDE.route
+  s.preset.model.id.compaction = SIDE.model
+  const directive = 'Always reply in complete sentences.'
+  await turn(directive + '\n\n' + 'Please read the historical record. '.repeat(5000))
+  await s.enqueue('next-turn', {
+    actor,
+    content: [{ type: 'text', text: 'Please explain the earlier record.' }],
+  })
+  await s.acceptInput()
+  const existing = s.compaction as CompactionRunner
+  s.compaction = new CompactionRunner({
+    engine: { shouldCompact: () => false, compact: (input, ports) => existing.compact(input, ports) },
+    onCompact: async () => {},
+  })
+  s.d.sideCallQuota = async () => Object.assign(() => {}, { drained: Promise.resolve() })
+  const scheduler = backgroundCompaction(s)
+  scheduler.start({ input: 930, window: 1000, reserve: 60 }, true)
+  await scheduler.wait()
+  expect(scheduler.jobState).toBe('ready')
+  expect(await log.scan({ type: 'x/core/session-rules', limit: 2 })).toHaveLength(0)
+  expect(await scheduler.apply()).toMatchObject({ kind: 'applied' })
+  while (scheduler.pending.size) await Promise.all([...scheduler.pending])
+  const [begin] = await log.scan({ type: 'x/core/compaction-begin', limit: 2 })
+  const [checkpoint] = await log.scan({ type: 'x/core/session-rules', limit: 2 })
+  const bracket = await log.scan({ fromSeq: begin!.seq, toSeq: checkpoint!.seq })
+  expect(bracket.map((row) => row.type)).toEqual([
+    'x/core/compaction-begin',
+    'assistant/message',
+    'x/core/context-summary',
+    'x/core/context-ref-batch',
+    'x/core/compaction-end',
+    'x/core/session-rules',
+  ])
+  expect((await s.run({ until: 'turn-end', signal })).reason).toBe('completed')
+  const primary = requests.at(-1)!
+  expect(rulesNote(primary)).toContain(directive)
+  expect(bracket[2]!.data).toMatchObject({ primaryProjection: { wireStamp: projectionStamp(primary) } })
+  await s.close()
+  const { session: reopened } = await openSession({
+    provider,
+    clock: Date.now,
+    preset: structuredClone(s.preset),
+    tracked: { storage: log.storage, contextPipeline: pins },
+    historyAuthorizer: s.d.historyAuthorizer!,
+    resolveAuthSnapshot: s.d.resolveAuthSnapshot!,
+  })
+  cleanup.push(() => reopened.close())
+  expect((await activeSessionRules(reopened)).map((rule) => rule.text)).toEqual([directive])
+})

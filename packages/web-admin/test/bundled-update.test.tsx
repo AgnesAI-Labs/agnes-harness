@@ -124,7 +124,7 @@ it.each(
     expect(host.textContent).toContain(locale === 'en' ? 'Update available' : '有可用更新')
     expect(host.textContent).toContain('1.0.0 → 1.1.0')
     expect(host.querySelector('[data-testid=plugin-primary-status]')?.textContent).toContain(
-      locale === 'en' ? 'Available for new sessions.' : '新会话可用。',
+      locale === 'en' ? 'Enabled' : '已启用',
     )
     expect(host.textContent).toContain(locale === 'en' ? 'Status dimensions' : '状态维度')
     expect(host.querySelectorAll('[data-testid=plugin-primary-status] .agh-tag')).toHaveLength(1)

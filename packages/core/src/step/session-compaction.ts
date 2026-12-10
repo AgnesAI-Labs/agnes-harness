@@ -2,6 +2,7 @@ import { newOpState, withPhase } from '@agnes/core-common/step/op-state'
 import type { Seq } from '@agnes/core-common/types'
 import type { Actor } from '@agnes/protocol'
 import type { SessionImpl } from './session.js'
+import { linkedTurnStart } from './trace-sources.js'
 
 export async function openCompactionTurn(
   s: SessionImpl,
@@ -16,10 +17,7 @@ export async function openCompactionTurn(
         { content: [{ type: 'text', text: command }], kind: 'steer' },
         { origin: 'principal', trust: 'trusted', actor: input.actor },
       ),
-      s.ev('turn/start', {
-        turn,
-        trigger: 'steer',
-      }),
+      await linkedTurnStart(s, { turn, trigger: 'steer' }),
       s.ev(
         'x/core/manual-compaction',
         {

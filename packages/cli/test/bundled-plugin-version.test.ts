@@ -12,6 +12,7 @@ import {
   parseBuildArgs,
   resolveBuildMetadata,
   resolveBuildTarget,
+  writeDesktopRuntimeManifest,
 } from '../tools/build-local.js'
 import { bundledReleaseVersion, stampBundledPackageVersion } from '../tools/bundled-version.js'
 import { PUBLIC_PACKAGE_VERSION } from '../tools/release-version.mjs'
@@ -67,6 +68,27 @@ it.each(['dev', 'npm', 'sea', 'desktop'])(
     expect(resolveBuildTarget(parsed, '0.0.0').out).toBe(out)
   },
 )
+
+it('changes the desktop runtime identity when the daemon bundle changes in place', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'agh-desktop-runtime-'))
+  try {
+    for (const name of ['agnes', 'daemon', 'worker']) {
+      await writeFile(join(root, `${name}.mjs`), `import './${name}-main.mjs'`)
+      await writeFile(join(root, `${name}-main.mjs`), 'export const revision = 1')
+    }
+    const manifest = join(root, 'desktop-runtime.json')
+    await writeDesktopRuntimeManifest(root, '0.1.0')
+    const original = JSON.parse(await readFile(manifest, 'utf8'))
+
+    await writeFile(join(root, 'daemon-main.mjs'), 'export const revision = 2')
+    await writeDesktopRuntimeManifest(root, '0.1.0')
+    const replacement = JSON.parse(await readFile(manifest, 'utf8'))
+    expect(replacement.version).toBe(original.version)
+    expect(replacement.runtimeId).not.toBe(original.runtimeId)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
 
 it.each([undefined, 'preview', 'NPM'])('rejects --distribution value %s', (distribution) => {
   const args = distribution === undefined ? ['--distribution'] : ['--distribution', distribution]

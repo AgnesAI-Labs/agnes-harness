@@ -48,10 +48,10 @@ const catalogue = (): ModelRecord => ({
 })
 
 const vision = (): ModelRecord => ({ ...catalogue(), input: ['text', 'image'] })
-/** 1×1 PNG：发送入口现在会真正解码校验，占位串不再能通过。 */
+/** 16×16 PNG，满足发送时的最小尺寸。 */
 const png = {
   type: 'image' as const,
-  data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+  data: 'iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAAAAAA6mKC9AAAADUlEQVR4nGNgGAXIAAABEAABoJMRpQAAAABJRU5ErkJggg==',
   mimeType: 'image/png',
 }
 
@@ -767,10 +767,16 @@ describe('independent-review V1–V7', () => {
     selected.budget = { ...selected.budget, preflight: 'count' }
     const k = kernel({ provider, preset: selected }, provider)
     const parent = await k.session('parent', sessionOpts)
+    let fallbackCalls = 0
+    parent.d.imageInputTokenFallback = async ({ imageCount }) => {
+      fallbackCalls++
+      return { tokens: 17, imageCount }
+    }
     await parent.enqueue('next-turn', { content: [png], actor })
     const result = await parent.run({ until: 'turn-end', signal: new AbortController().signal })
     expect(result.reason).toBe('completed')
     expect(countCalls).toBe(1)
+    expect(fallbackCalls).toBe(0)
     expect(provider.calls).toBe(1)
     // The output clamp is already on the counted wire, so calibration keeps its exact hash.
     expect(provider.requests[0]?.sampling?.maxTokens).toBe(vision().maxTokens)

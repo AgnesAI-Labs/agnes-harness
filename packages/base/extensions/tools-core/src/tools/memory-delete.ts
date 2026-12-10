@@ -6,8 +6,8 @@ import { isAttestedPreEffect } from './hidden-paragraphs.js'
 import { MemoryDeleteParams } from './schemas.js'
 
 function isWithinMemoryRoot(abs: string, memoryRoot: string): boolean {
-  const root = memoryRoot.replace(/\/+$/, '')
-  const norm = abs.replace(/\/+$/, '')
+  const root = memoryRoot.replace(/\\/g, '/').replace(/\/+$/, '')
+  const norm = abs.replace(/\\/g, '/').replace(/\/+$/, '')
   if (norm.toLowerCase().startsWith(`${root.toLowerCase()}/`)) return true
   const unprivate = root.startsWith('/private/') ? root.slice('/private'.length) : undefined
   return unprivate !== undefined && norm.toLowerCase().startsWith(`${unprivate.toLowerCase()}/`)
@@ -36,6 +36,8 @@ export const memoryDeleteTool = defineTool({
         content: [{ type: 'text', text: 'Memory topic deletion is unavailable.' }],
       }
     const revision = ctx.fs.revision?.bind(ctx.fs)
+    const resource = await ctx.fs.resolveResource?.(args.path)
+    if (resource) args = { ...args, path: resource }
     const rawMemoryRoot = (ctx.fs as Record<symbol, unknown>)[Symbol.for('agnes.fs.memoryRoot')]
     const memoryRoot =
       typeof rawMemoryRoot === 'string' && rawMemoryRoot
@@ -50,7 +52,7 @@ export const memoryDeleteTool = defineTool({
     if (fullPath !== undefined) candidateSet.add(fullPath)
     if (leaf && (revision || memoryRoot)) {
       for (const path of observedPaths(ctx.session.key)) {
-        const entryLeaf = path.split('/').at(-1)?.toLowerCase() ?? ''
+        const entryLeaf = path.split(/[\\/]/).at(-1)?.toLowerCase() ?? ''
         if (entryLeaf === leaf) candidateSet.add(path)
       }
     }

@@ -57,7 +57,8 @@ const SPECIAL_TOKEN = /<\|[a-z0-9_-]{1,64}\|>/gi
 // The two alternatives are exhaustive and disjoint: after `<...untrusted` either a `>` follows on
 // the same line within the bound (second) or it does not (first), so no tag-shaped run falls
 // between them and none is matched by both.
-const ENVELOPE_TAG = /<(?=\s*\/?\s*untrusted\b)(?![^>\n]{0,200}>)|<\s*\/?\s*untrusted\b[^>\n]{0,200}>/gi
+const ENVELOPE_TAG =
+  /<(?=\s*(?:\/\s*)?untrusted\b)(?![^>\n]{0,200}>)|<\s*(?:\/\s*)?untrusted\b[^>\n]{0,200}>/gi
 // Neutralised text is replaced, not deleted. Deleting is what let a payload reassemble a tag out of
 // its own fragments: removing an inner match splices the surrounding characters together behind the
 // cursor, and a single left-to-right pass never looks there again. A non-empty replacement holding
@@ -66,10 +67,17 @@ const ENVELOPE_TAG = /<(?=\s*\/?\s*untrusted\b)(?![^>\n]{0,200}>)|<\s*\/?\s*untr
 const TAG_MARK = '[removed:untrusted-tag]'
 const TOKEN_MARK = '[removed:special-token]'
 
+export const sanitizationSteps = [
+  [ZERO_WIDTH, ''],
+  [SPECIAL_TOKEN, TOKEN_MARK],
+  [ENVELOPE_TAG, TAG_MARK],
+] as const
+
 function scrubOnce(text: string): string {
   // Ordered: zero-width removal is the one deletion left, so it runs first and every later pattern
   // sees the text reassembled rather than split across an invisible character.
-  return text.replace(ZERO_WIDTH, '').replace(SPECIAL_TOKEN, TOKEN_MARK).replace(ENVELOPE_TAG, TAG_MARK)
+  for (const [pattern, mark] of sanitizationSteps) text = text.replace(pattern, mark)
+  return text
 }
 
 /**

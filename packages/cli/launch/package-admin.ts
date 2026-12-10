@@ -636,7 +636,6 @@ export function localPackageAdmin(
         await channelRelay({
           client,
           origin,
-          profile: backend.scope.profile,
           initialize,
           body: jsonBody,
           reply: serviceReply,

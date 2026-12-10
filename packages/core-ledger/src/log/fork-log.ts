@@ -29,6 +29,33 @@ type ForkOpeners = {
   ): Promise<SessionLogImpl>
 }
 
+export type ForkOpener = {
+  contextPipeline?: import('@agnes/core-common/context-pipeline').ContextPipelinePins
+  actor: Event['actor']
+  agnesVersion: string
+  preset: string | null
+  permission?: 'read-only' | 'workspace-write' | 'full-access'
+  resolvedProfileHash: string | null
+  resolvedPresetHash?: string
+  writerRunId: string
+  commitCheck?: () => void
+  lane: string
+  loop?: { id: string; version: string }
+  modelSelections?: Array<{
+    slot: string
+    route: string
+    model: string
+    thinking?: ThinkingLevel
+    contextWindow?: number
+  }>
+  delegation?: {
+    kind: 'fork' | 'spawn'
+    creationId: string
+    rootTaskId: string
+    generationDepth: number
+  }
+}
+
 export async function forkInto(
   parent: SessionLogImpl,
   o: OpenLogOptions,
@@ -36,32 +63,7 @@ export async function forkInto(
   openers: ForkOpeners,
   boundarySeq: Seq,
   childKey: SessionKey,
-  opener: {
-    contextPipeline?: import('@agnes/core-common/context-pipeline').ContextPipelinePins
-    actor: Event['actor']
-    agnesVersion: string
-    preset: string | null
-    permission?: 'read-only' | 'workspace-write' | 'full-access'
-    resolvedProfileHash: string | null
-    resolvedPresetHash?: string
-    writerRunId: string
-    commitCheck?: () => void
-    lane: string
-    loop?: { id: string; version: string }
-    modelSelections?: Array<{
-      slot: string
-      route: string
-      model: string
-      thinking?: ThinkingLevel
-      contextWindow?: number
-    }>
-    delegation?: {
-      kind: 'fork' | 'spawn'
-      creationId: string
-      rootTaskId: string
-      generationDepth: number
-    }
-  },
+  opener: ForkOpener,
 ): Promise<SessionLogImpl> {
   const historyCheck = parent.forkCheck()
   const checkParent = () => {
@@ -135,6 +137,18 @@ export async function forkInto(
         ...(opener.delegation ? { delegation: opener.delegation } : {}),
       },
     },
+    ...(!opener.delegation
+      ? [
+          {
+            type: 'x/core/human-fork' as const,
+            origin: 'system' as const,
+            trust: 'trusted' as const,
+            actor: opener.actor,
+            data: {},
+            ignorable: true as const,
+          },
+        ]
+      : []),
     {
       type: 'budget.state',
       actor: opener.actor,

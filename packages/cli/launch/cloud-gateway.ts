@@ -407,6 +407,10 @@ export function createCloudGateway(ownerOrigin?: string) {
     async handleUpgrade(request: IncomingMessage, socket: Duplex, head: Buffer): Promise<boolean> {
       const route = resolve(request, true)
       if (route === undefined) return false
+      let onSocketError: () => void = () => {
+        socket.destroy()
+      }
+      socket.on('error', () => onSocketError())
       if (!route) {
         socket.destroy()
         return true
@@ -445,6 +449,7 @@ export function createCloudGateway(ownerOrigin?: string) {
         peerSocket?.destroy()
         socket.destroy()
       }
+      onSocketError = abortUpgrade
       const cancelExpiry = scheduleDeadline(route.grant.expiresAt, abortUpgrade)
       route.grant.exchanges.add(abortUpgrade)
       upstream = own(
@@ -454,6 +459,7 @@ export function createCloudGateway(ownerOrigin?: string) {
       )
       upstream.setTimeout(20_000, () => abortUpgrade())
       upstream.on('upgrade', (incoming, peer, upstreamHead) => {
+        peer.on('error', abortUpgrade)
         if (
           closed ||
           socket.destroyed ||
@@ -482,8 +488,6 @@ export function createCloudGateway(ownerOrigin?: string) {
         const close = abortUpgrade
         socket.once('close', close)
         peer.once('close', close)
-        socket.on('error', close)
-        peer.on('error', close)
         socket.pipe(peer).pipe(socket)
       })
       upstream.on('response', async (incoming) => {

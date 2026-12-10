@@ -1,9 +1,11 @@
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import type { CreateDelegatedChildInput } from '@agnes/core'
 import { MemoryStorage } from '@agnes/core-ledger/log/memory-storage'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { HELD_BY_PREFIX } from '../../src/adapters/held-reservations-sqlite.js'
 import { createSqliteStorage, type SqliteStorage } from '../../src/adapters/storage-sqlite.js'
 
 describe('sqlite child control', () => {
@@ -16,6 +18,46 @@ describe('sqlite child control', () => {
   afterEach(async () => {
     await s.close()
     rmSync(dir, { recursive: true, force: true })
+  })
+
+  it('seeks held reservations by literal UTF-8 prefix in the covering index', async () => {
+    const db = new DatabaseSync(join(dir, 'sessions.db'))
+    try {
+      db.exec(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i < 9600)
+        INSERT INTO budget_reservations SELECT 'p' || i, 'root', '[]', '0',
+        'preflight:other:' || i, 'hash', 1, 'held' FROM n`)
+      const ids = [
+        'preflight:%_:one',
+        'preflight:X_:two',
+        'preflight:%_:\ufffd',
+        'preflight:%_:\u{10000}',
+        '\ufffd',
+        '\ufffd\ufffdmore',
+        '\u{10000}',
+        '\u{10ffff}tail',
+      ]
+      const insert = db.prepare("INSERT INTO budget_reservations VALUES (?, 'root', '[]', '0', ?, 'h', 1, ?)")
+      for (const id of ids) insert.run(id, id, 'held')
+      insert.run('released', 'preflight:%_:released', 'released')
+      for (const prefix of [
+        'preflight:missing:',
+        'preflight:%_:',
+        'preflight:%_:\ufffd',
+        '\ufffd',
+        '\ufffd\ufffd',
+        '\u{10ffff}',
+      ]) {
+        const plan = db.prepare(`EXPLAIN QUERY PLAN ${HELD_BY_PREFIX}`).all({ prefix })
+        expect(plan).toHaveLength(1)
+        expect(plan[0]?.detail).toMatch(
+          /SEARCH budget_reservations USING COVERING INDEX budget_held_effect \(effect_id>\? AND effect_id<\?\)/,
+        )
+        const rows = await s.listHeldReservations!(prefix)
+        expect(rows.map((r) => r.effectId).sort()).toEqual(ids.filter((id) => id.startsWith(prefix)).sort())
+      }
+    } finally {
+      db.close()
+    }
   })
 
   it('reports the one child-control format without a format table', () => {
@@ -121,6 +163,7 @@ describe('sqlite child control', () => {
       childKey: 'parent/child',
       parentKey: 'parent',
       boundarySeq: 1,
+      admissionSeq: 5,
       creationId: 'parent:main:direct:1',
       kind: 'spawn',
       rootTaskId: 'root',
@@ -167,6 +210,7 @@ describe('sqlite child control', () => {
     const otherIdle = (await s.lookupByKey(otherRecord.childKey))!
     const competing = createSqliteStorage({ file: join(dir, 'sessions.db'), tablesDir: join(dir, 'tables') })
     try {
+      expect(await competing.lookupByKey(input.childKey)).toMatchObject({ boundarySeq: 1, admissionSeq: 5 })
       const results = await Promise.allSettled([
         s.casState(idle.childKey, idle.stateRevision, 'running', { maxFanOut: 1 }),
         competing.casState(otherIdle.childKey, otherIdle.stateRevision, 'running', { maxFanOut: 1 }),

@@ -1,6 +1,6 @@
 import { conservativeSerializedTokens } from '@agnes/core-child-control/child/credits'
 import type { RequestBody as WireBody } from '@agnes/protocol'
-import { reserveTreeBudget } from '../../child/runtime-budget.js'
+import { reserveTreeBudget, type TreeRootOptions } from '../../child/runtime-budget.js'
 import { inputBound, reservationInput } from '../../request/model-limits.js'
 import { attemptProviderCount, type ProviderCountAttempt } from '../../step/calibrate.js'
 import type { SessionImpl } from '../../step/session.js'
@@ -84,6 +84,7 @@ export async function reservePrimaryInput(
   owner: object,
   input: number,
   count?: ProviderCountAttempt,
+  opts: TreeRootOptions = {},
 ) {
   const reservedInput = primaryReservationInput(s, wire, input, count)
   const projected = await s.d.runtime.billingProjected({ tokensEstimate: reservedInput, model: wire.model })
@@ -94,6 +95,7 @@ export async function reservePrimaryInput(
     reservedInput,
     owner,
     wire.derivedHash,
+    opts,
   )
   return { tree, reservedInput }
 }

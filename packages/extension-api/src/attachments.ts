@@ -10,6 +10,7 @@ export type AttachmentRootSnapshot = Readonly<{
 }>
 
 export type AttachmentImagePolicy = Readonly<{
+  minDimension?: number
   maxWidth: number
   maxHeight: number
   maxBytes: number
@@ -21,6 +22,7 @@ export type AttachmentImageVersion = AttachmentReceipt & { width: number; height
 export interface AttachmentStore {
   /** Caller must first authorize and verify the original. Cache entries never grant read authority.
    * A returned receipt protects derived bytes until publication (thumbnail) or expiry (request input).
+   * Delivery bytes must be freshly encoded from visually oriented pixels, preserving alpha and excluding source metadata and nonvisual payloads.
    * Implementations must bound native decode memory, concurrency and total duration.
    */
   imageVersion?(

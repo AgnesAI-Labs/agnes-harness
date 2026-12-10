@@ -56,8 +56,11 @@ export type Assembled = {
   channelPairing(
     params: import('@agnes/protocol').AppServerMethods['_agnes/v1/channels.pairing']['params'],
   ): Promise<import('@agnes/protocol').JsonValue>
+  channelAuth: import('@agnes/host-extensions/profile/channel-auth').ChannelAuthControl
   /** The owner's parked channel receipts: list, redeliver or discard. */
   channelReceipts(params: Record<string, unknown>): import('@agnes/protocol').JsonValue
+  sessionChannels: import('./session-channels.js').SessionChannelControl
+  detachSessionChannels(sessionId: string, workspace?: string): Promise<void>
   serviceBinding: (names: readonly string[]) => { extension: string; packageId: string } | undefined
   callService: ReturnType<typeof serviceInvoker>['call']
   inspectService: ReturnType<typeof serviceInvoker>['inspect']

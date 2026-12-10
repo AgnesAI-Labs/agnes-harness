@@ -111,6 +111,22 @@ async function enqueue(session: Awaited<ReturnType<Kernel['session']>>, text = '
 const run = (session: Awaited<ReturnType<Kernel['session']>>) =>
   session.run({ until: 'turn-end', signal: signal() })
 
+it('ends the independent loop on the third identical hook denial before another model request', async () => {
+  const call = toolTurn('read', { path: 'x' })
+  const f = setup([call, call, call, textTurn('unexpected')])
+  f.k.tools.add(readTool(), { source: 'test', trust: 'builtin' })
+  const session = await f.k.session('denied', { ...options, loop: f.loop })
+  session.hooks.toolCall = async (_call, refused) => {
+    refused?.('plugin/test')
+    return { allow: false, reason: 'denied' }
+  }
+  await enqueue(session)
+  const result = await run(session)
+  expect(result.reason, JSON.stringify(result)).toBe('blocked')
+  expect(f.provider.requests).toHaveLength(3)
+  expect(await session.scan({ type: 'tool/result', limit: 10 })).toHaveLength(3)
+})
+
 it.each([1, 2])(
   'runs a %i-tool model loop, overlapping safe siblings and preserving result history',
   async (count) => {
@@ -434,6 +450,11 @@ it('compacts at a low-level step boundary and uses the resulting visible history
   expect(await run(session)).toMatchObject({ reason: 'completed' })
   await enqueue(session, 'new user')
   expect(await run(session)).toMatchObject({ reason: 'completed' })
+  const starts = await session.scan({ type: 'turn/start', lane: session.lane, limit: 10 })
+  expect(starts).toHaveLength(2)
+  expect(starts[1]?.sourceEventSeqs).toEqual([starts[0]?.seq])
+  const [end] = await session.scan({ type: 'turn/end', order: 'desc', limit: 1 })
+  expect(end?.sourceEventSeqs).toEqual([starts[1]?.seq])
   const messages = JSON.stringify(f.provider.requests.at(-1)?.messages)
   expect(messages).toContain('SAVED SUMMARY')
   expect(messages).not.toContain('old answer')
@@ -786,12 +807,30 @@ it.each(['failed', 'cancelled', 'missing-result'] as const)(
       { source: 'test', trust: 'builtin' },
     )
     const session = await f.k.session('job-error', { ...options, loop: f.loop })
+    const judged: string[] = []
+    session.hooks.toolResult = async (p) => {
+      judged.push(JSON.stringify(p.result.content))
+      return {
+        result: {
+          content: p.result.content,
+          isError: false,
+          structured: { outcome: 'checked' },
+          terminate: true,
+        },
+        reminders: [{ source: 'plugin/test', reasonCode: 'job', ruleIds: ['terminal'] }],
+      }
+    }
+
     await enqueue(session)
     expect(await run(session)).toMatchObject({ reason: 'completed' })
     expect((await session.scan({ type: 'tool/result', limit: 10 }))[0]?.data).toMatchObject({
       isError: true,
       code: 'JOB_FAILED',
+      structured: { outcome: 'checked' },
     })
+    expect(judged).toHaveLength(1)
+    expect(judged[0]).toContain('job stopped')
+    expect(JSON.stringify(f.provider.requests[1]?.messages)).toContain('triggered a security rule')
     expect(JSON.stringify(f.provider.requests[1]?.messages)).toContain('job stopped')
     expect(session.pendingEffects()).toEqual([])
   },

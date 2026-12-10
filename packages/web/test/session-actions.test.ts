@@ -4,6 +4,7 @@ import type { Client } from '@agnes/sdk/browser'
 import { unmountRegion } from '@agnes/web-ui'
 import { flushSync } from 'react-dom'
 import { afterEach, expect, it, vi } from 'vitest'
+import { channelBindingsStore, registerChannelCaller } from '../src/channels/draft-channel-state.js'
 import { renderSessionNavigation, renderWorkspaceOptions } from '../src/navigation.js'
 import { createSessionActions, forkTitle } from '../src/session-actions.js'
 import { enT, zhT } from './helpers/locale.js'
@@ -69,7 +70,7 @@ const runtimeDescriptor = (id: string) => ({
   restartRequired: ['sandbox'],
 })
 
-function setup(translate = zhT) {
+function setup(translate = zhT, isChannelSession?: (id: string) => boolean | Promise<boolean>) {
   document.body.innerHTML = `<button id="trigger">菜单</button>`
   const session = {
     list: vi.fn<(options: unknown) => Promise<PageSessionMeta>>(async () => ({ items: [] })),
@@ -90,6 +91,7 @@ function setup(translate = zhT) {
     changed,
     fork,
     error,
+    ...(isChannelSession ? { isChannelSession } : {}),
     translate,
   })
   controllers.push(actions)
@@ -282,6 +284,60 @@ it('retries only refresh after a successful rename and failed list read', async 
   expect(session.rename).toHaveBeenCalledOnce()
   expect(changed).toHaveBeenCalledTimes(2)
   await vi.waitFor(() => expect(visible(dialog)).toBe(false))
+})
+
+it('asks before archiving from the row menu even before the channel badges load', async () => {
+  const id = `channel:${'a'.repeat(32)}`
+  const { actions, session } = setup(zhT, channelBindingsStore.hasBinding)
+  const unregister = registerChannelCaller(async <T>(method: string): Promise<T> => {
+    if (method !== 'channels.overview') throw new Error(`Unexpected channel call: ${method}`)
+    return { channels: [{ instances: [{ bindings: [{ sessionId: id }] }] }] } as T
+  })
+  try {
+    const nav = document.body.appendChild(document.createElement('nav'))
+    renderSessionNavigation(
+      {
+        nav,
+        sessions: [row(id)],
+        workspaces: [],
+        labels: new Map(),
+        newSession: vi.fn(),
+        open: vi.fn(),
+        action: (action, sessionId, title, trigger) => void actions.act(action, sessionId, title, trigger),
+      },
+      zhT,
+    )
+    const menu = nav.querySelector<HTMLButtonElement>('.session-menu-trigger')
+    if (!menu) throw new Error('Missing conversation menu')
+    const archive = async () => {
+      menu.click()
+      await vi.waitFor(() => {
+        const action = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
+          (item) => item.textContent === '归档会话',
+        )
+        if (!action) throw new Error('Missing archive action')
+        action.click()
+      })
+      await vi.waitFor(() => expect(document.body.textContent).toContain('渠道会话归档将自动解绑机器人。'))
+    }
+    const click = (label: string) => {
+      const button = [...document.querySelectorAll('button')].find((node) => node.textContent === label)
+      if (!button) throw new Error(`Missing button: ${label}`)
+      button.click()
+    }
+
+    await archive()
+    expect(session.archive).not.toHaveBeenCalled()
+    click('取消')
+    await vi.waitFor(() => expect(menu.hasAttribute('aria-busy')).toBe(false))
+    expect(session.archive).not.toHaveBeenCalled()
+
+    await archive()
+    click('归档')
+    await vi.waitFor(() => expect(session.archive).toHaveBeenCalledExactlyOnceWith(id, true))
+  } finally {
+    unregister()
+  }
 })
 
 it('distinguishes a committed archive from a failed refresh', async () => {

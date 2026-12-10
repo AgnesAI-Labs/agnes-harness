@@ -22,7 +22,7 @@ import { actor, openSession } from './helpers/open-session.js'
 
 const png = {
   type: 'image' as const,
-  data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+  data: 'iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAAAAAA6mKC9AAAADUlEQVR4nGNgGAXIAAABEAABoJMRpQAAAABJRU5ErkJggg==',
   mimeType: 'image/png',
 }
 function latch() {
@@ -158,7 +158,12 @@ it.each(cases)('funds the physical request across %s', async (mode) => {
       input: ['text', 'image'],
       cost: rates,
       contextWindow: (mode.includes('listed ') && !unlisted) || mode.includes('clipped') ? 8192 : 128000,
-      maxTokens: mode.includes('listed ') && !unlisted ? 8192 : 100,
+      maxTokens:
+        (mode.includes('listed ') && !unlisted) ||
+        mode === 'unlisted window implicit output' ||
+        mode === 'unlisted remint headroom'
+          ? 8192
+          : 100,
       ...(mode.includes('multiple choices') ? { samplingParams: { n: 2 } } : {}),
       ...(mode.includes('template')
         ? { compat: { chatTemplateKwargs: { instruction: 'long prompt' } } }
@@ -637,7 +642,7 @@ it.each(['implicit', 'explicit', 'image', 'image reserved', 'image contract', 'i
         baseUrl = server.baseUrl(api),
         route = 'default'
       const image = mode.startsWith('image')
-      const groq = getApiKeyProvider('groq')!
+      const huggingface = getApiKeyProvider('huggingface')!
       const record = image
         ? fakeModel({
             id: 'vision',
@@ -652,7 +657,9 @@ it.each(['implicit', 'explicit', 'image', 'image reserved', 'image contract', 'i
               ? { compat: { chatTemplateKwargs: { instruction: 'extra prompt' } } }
               : {}),
           })
-        : (await groq.createAdapter({ modelIds: ['llama-3.1-8b-instant'] })).models('groq')[0]!
+        : (await huggingface.createAdapter({ modelIds: ['meta-llama/Llama-3.2-3B-Instruct'] })).models(
+            'huggingface',
+          )[0]!
       if (!image) expect(record).toMatchObject({ contextWindow: 131072, maxTokens: 131072 })
       const model = { ...record, route, baseUrl }
       const provider = createProvider({

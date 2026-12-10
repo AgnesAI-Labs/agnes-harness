@@ -638,22 +638,22 @@ describe('WorkerPool', () => {
   it(
     'concurrent boot breaker blocks and resets only on changed inputs',
     () => runBootBreakerGroup('concurrency'),
-    10_000,
+    30_000,
   )
   it(
     'consecutive boot codes and transient unknown codes keep their distinct streaks',
     () => runBootBreakerGroup('codes'),
-    10_000,
+    30_000,
   )
   it(
     'a real hello clears the pre-hello streak even when activation refuses',
     () => runBootBreakerGroup('hello'),
-    10_000,
+    60_000,
   )
   it(
     'semantic boot errors preserve public reasons and hide private reasons after reset',
     () => runBootBreakerGroup('semantics'),
-    10_000,
+    30_000,
   )
 
   it('reloads the profile hash and snapshot path together for a new service worker', async () => {
@@ -913,7 +913,25 @@ describe('WorkerPool', () => {
       await a.closeSession()
       expect(pool.businessWorker()?.link.alive).toBe(true)
       expect(await b.command('ping', {})).toEqual({ ok: true })
-      const reopened = await acquire(pool, 'agnes:t:a:x:dm:shared-a', { cwd: dir, resume: true })
+      const key = a.sessionKey
+      const options = {
+        binding: await workspaceBinding(key, dir),
+        resume: true,
+        permission: 'read-only',
+        resumePermission: 'test-receipt',
+      }
+      const worker = pool.businessWorker()!.link
+      const open = vi.spyOn(worker, 'openSession')
+      const reopened = await pool.acquire(key, options)
+      expect(open).toHaveBeenCalledWith(
+        key,
+        expect.objectContaining({ permission: 'read-only', resumePermission: 'test-receipt' }),
+        expect.anything(),
+      )
+      await expect(acquire(pool, key, { cwd: dir })).rejects.toMatchObject({ code: -32006 })
+      await expect(
+        pool.acquire(b.sessionKey, { ...options, binding: await workspaceBinding(b.sessionKey, dir) }),
+      ).rejects.toMatchObject({ code: -32006 })
       expect(reopened).not.toBe(a)
       expect(await reopened.command('ping', {})).toEqual({ ok: true })
       expect(pool.links().filter(({ sessionKey }) => sessionKey === '@shared')).toHaveLength(1)

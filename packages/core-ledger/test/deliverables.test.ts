@@ -1,5 +1,9 @@
 import type { Event } from '@agnes/core-common/types'
-import type { SessionDeliverableSource as DeliverableSource, UITurn } from '@agnes/protocol'
+import {
+  ARTIFACT_REGISTERED_EVENT,
+  type SessionDeliverableSource as DeliverableSource,
+  type UITurn,
+} from '@agnes/protocol'
 import { describe, expect, it } from 'vitest'
 import type { ScanQuery } from '../src/log/storage.js'
 import { projectDeliverableSources } from '../src/project/deliverables.js'
@@ -209,6 +213,75 @@ const interleaved: Row[] = [
 ]
 
 describe('present sources from typed ledger reads', () => {
+  it('projects registered generated media and refuses mismatched artifacts or tool results', async () => {
+    const image = { sha256: 'a'.repeat(64), size: 12, mime: 'image/png' }
+    const video = { sha256: 'b'.repeat(64), size: 18, mime: 'video/mp4' }
+    const webp = { sha256: 'c'.repeat(64), size: 24, mime: 'image/webp' }
+    const generated = (id: string, name: string, ref = image) => ({
+      deliverables: [{ name, description: '', ref }],
+      laneId: 'main',
+      owner: 'agnes/media-gen',
+      surfaceId: `card-${id.repeat(48)}`,
+    })
+    const imageResult = generated('a', 'picture.png')
+    const videoResult = generated('b', 'clip.mp4', video)
+    const webpResult = generated('c', 'picture.webp', webp)
+    const rows = [turnStart(1)]
+    const media = (
+      id: string,
+      tool: string,
+      structured: ReturnType<typeof generated>,
+      ref: typeof image,
+      options: {
+        origin?: Event['origin']
+        isError?: boolean
+        registeredUnder?: number
+        artifactRefs?: (typeof image)[]
+      } = {},
+    ) => {
+      const callSeq = rows.length + 1
+      const [type, data] = result(id, structured)
+      rows.push(
+        call(id, tool),
+        [
+          ARTIFACT_REGISTERED_EVENT,
+          { artifact: ref },
+          { sourceEventSeqs: [options.registeredUnder ?? callSeq] },
+        ],
+        [
+          type,
+          {
+            ...(data as object),
+            ...(options.artifactRefs ? { artifactRefs: options.artifactRefs } : {}),
+            isError: options.isError ?? false,
+          },
+          { origin: options.origin ?? `tool:${tool}`, sourceEventSeqs: [callSeq] },
+        ],
+      )
+    }
+    media('image', 'generate_image', imageResult, image, { artifactRefs: [image] })
+    // Video and WebP are saved but do not become image feedback in the tool result.
+    media('video', 'generate_video', videoResult, video)
+    media('webp', 'generate_image', webpResult, webp)
+    media('other', 'read', imageResult, image)
+    media('mismatch', 'generate_image', imageResult, { ...image, size: 1 })
+    media('wrong-lane', 'generate_image', { ...imageResult, laneId: 'side' }, image)
+    media('wrong-origin', 'generate_image', imageResult, image, { origin: 'tool:read' })
+    media('failed', 'generate_image', imageResult, image, { isError: true })
+    media('borrowed', 'generate_image', imageResult, image, { registeredUnder: 2, artifactRefs: [image] })
+    const events = ledger([...rows, turnEnd()])
+    const sources = await projectDeliverableSources(store(events).scan, {
+      lane: 'main',
+      afterSeq: 3,
+      toSeq: events.length,
+    })
+    expect(sources.map(({ toolUseId, structured }) => ({ toolUseId, structured }))).toEqual([
+      { toolUseId: 'image', structured: imageResult },
+      { toolUseId: 'video', structured: videoResult },
+      { toolUseId: 'webp', structured: webpResult },
+    ])
+  })
+
   it.each(
     Object.entries({ ...scenarios, 'a turn runs between a parked turn and its continuation': interleaved }),
   )('%s: equal to the UI projection path', async (_name, rows) => {

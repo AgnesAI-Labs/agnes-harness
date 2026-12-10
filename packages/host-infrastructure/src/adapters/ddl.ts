@@ -1,6 +1,9 @@
 import { VERIFIED_HEAD_DDL } from './storage-sqlite-verified-head.js'
 
 export const DDL = [
+  `CREATE TABLE IF NOT EXISTS child_attendance (
+     child_key TEXT PRIMARY KEY REFERENCES child_tasks(child_key) ON DELETE CASCADE,
+     mode TEXT NOT NULL CHECK (mode IN ('attended', 'unattended', 'notify', 'refuse')))`,
   // `lane` is a BLOB for the same reason `key` below is, and it is the same value: a lane is the
   // register key for every register except harness/entry and artifact/job. Read back through a TEXT
   // column a lane stops at its first NUL, so the durable event and the register it keys disagreed -
@@ -27,6 +30,20 @@ export const DDL = [
   `CREATE TABLE IF NOT EXISTS writer_claims (
      session_key TEXT PRIMARY KEY, run_id TEXT NOT NULL, until INTEGER NOT NULL, ttl_ms INTEGER NOT NULL,
      generation INTEGER NOT NULL DEFAULT 1)`,
+  `CREATE TABLE IF NOT EXISTS writer_claim_owners (
+     session_key TEXT PRIMARY KEY REFERENCES writer_claims(session_key) ON DELETE CASCADE,
+     run_id TEXT NOT NULL, scope TEXT NOT NULL, pid INTEGER NOT NULL)`,
+  // Older writers also upsert run_id, but cannot refresh this evidence, even for a reused run ID.
+  `CREATE TRIGGER IF NOT EXISTS invalidate_writer_owner AFTER UPDATE OF run_id ON writer_claims
+     BEGIN DELETE FROM writer_claim_owners WHERE session_key = OLD.session_key; END`,
+  // Survives idle release so a former holder cannot reacquire after a same-run handoff.
+  `CREATE TABLE IF NOT EXISTS writer_claim_tokens (
+     session_key TEXT PRIMARY KEY REFERENCES sessions(session_key) ON DELETE CASCADE,
+     run_id TEXT NOT NULL, instance TEXT NOT NULL, token TEXT NOT NULL)`,
+  `CREATE TRIGGER IF NOT EXISTS invalidate_writer_token AFTER UPDATE OF run_id ON writer_claims
+     BEGIN DELETE FROM writer_claim_tokens WHERE session_key = OLD.session_key; END`,
+  `CREATE TRIGGER IF NOT EXISTS invalidate_idle_writer_token AFTER INSERT ON writer_claims
+     BEGIN DELETE FROM writer_claim_tokens WHERE session_key = NEW.session_key; END`,
   // head_seq/head_digest are the append watermark; head_version = 1 with head_seq IS NULL means it was removed.
   `CREATE TABLE IF NOT EXISTS sessions (
      session_key TEXT PRIMARY KEY, format_version INTEGER NOT NULL DEFAULT 1, parent_key TEXT, boundary_seq INTEGER, created_at TEXT NOT NULL,
@@ -51,6 +68,7 @@ export const DDL = [
      q_micro TEXT NOT NULL, effect_id TEXT NOT NULL, request_hash TEXT NOT NULL,
      writer_generation INTEGER NOT NULL, status TEXT NOT NULL)`,
   `CREATE UNIQUE INDEX IF NOT EXISTS budget_reservations_root_effect ON budget_reservations (root_task_id, effect_id)`,
+  `CREATE INDEX IF NOT EXISTS budget_held_effect ON budget_reservations (effect_id, permit_id) WHERE status = 'held'`,
   `CREATE TABLE IF NOT EXISTS cost_origins (
      origin_key TEXT PRIMARY KEY, micro TEXT NOT NULL, scope_ids TEXT NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS child_workspaces (
@@ -62,6 +80,7 @@ export const DDL = [
      PRIMARY KEY (parent_key, effect_id))`,
   `CREATE TABLE IF NOT EXISTS child_writer_gens (
      root_task_id TEXT PRIMARY KEY, generation INTEGER NOT NULL)`,
+  'CREATE TABLE IF NOT EXISTS child_admissions (child_key TEXT PRIMARY KEY REFERENCES child_tasks(child_key) ON DELETE CASCADE, parent_seq INTEGER NOT NULL)',
   VERIFIED_HEAD_DDL,
   `CREATE TABLE IF NOT EXISTS ledger_context_sessions_v2 (
     session_key TEXT PRIMARY KEY REFERENCES sessions(session_key) ON DELETE CASCADE, metadata TEXT NOT NULL)`,

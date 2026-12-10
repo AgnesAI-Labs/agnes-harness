@@ -161,7 +161,11 @@ export function turnLimitSection(
     id: 'core:turn-limits',
     order: 114,
     source: 'core',
-    text: limitNoteText(limits, notice, language),
+    text:
+      limitNoteText(limits, notice, language) +
+      (limits.steps && limits.steps.max <= 4 && limits.steps.used === limits.steps.max - 1
+        ? '\nThis is the last regular step. Finish the requested work and report the result.'
+        : ''),
     delivery: 'live-note',
   }
 }

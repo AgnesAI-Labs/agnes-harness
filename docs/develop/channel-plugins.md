@@ -35,8 +35,8 @@ Profile activation publication lives in `assemble/profile-publication.ts`; extra
 owner operation keeps the runtime-target assembler within its stage budget. The architecture
 guard records the exact moved `RuntimeTarget` references rather than relaxing any size ceiling.
 
-Extension API 5.6 adds Plugins → Channels for configuring and managing connections. Configuration
-uses native `channel.configure` approval; provider `configSchema` renders non-sensitive options.
+Extension API 5.6 adds channel configuration and management services. Configuration uses native
+`channel.configure` approval and provider `configSchema` describes non-sensitive options.
 Packages must declare `channelServiceCapabilities()` for Host-owned session query/bind/unbind services.
 Only authenticated, observed chat targets in the session's canonical workspace can be bound.
 Unbound chats do not create sessions. Binding exports only projection nodes after its watermark;
@@ -45,13 +45,37 @@ session and one session per target. Unbind pauses and drains forwarding. Incompl
 remain pending across restart. Native approvals remain in AGH rather than replaying existing
 approvals into the external chat. Other platform plugins reuse the same interface and bridge.
 
-Browser SDK control-plane restrictions remain unchanged. The fixed same-origin channel BFF checks
-the method, typed parameters and current provider catalog. Backend session ownership, workspace
-identity and native command receipts remain authoritative.
+Archiving a session waits for admitted channel binding changes before detaching. An archived session
+can still list or remove its bindings. Restore the session before adding or updating a binding.
 
-The compact session dialog and connection overview discover provider declarations without a vendor list. The fixed same-origin BFF derives workspace, agent and instance identity from authorized session reads, merges managed configuration and rejects stale configuration digests. Native approvals, effect receipts and binding versions remain the authority. The overview labels only readable sessions; inaccessible bindings hide identities and prevent replacement. Removed or replaced instance fingerprints are pruned so restoring old configuration cannot restore old routing.
+Providers with one verified direct chat per account can declare `auth.sessionBinding` with a QR
+auth flow and implement `credentialAccountKey` to identify existing connections. After native
+approval for the originating session, the Host uses the QR result to create a workspace-scoped
+shared connection or reuse a verified existing one. The adapter returns its confirmed direct chat
+from `listChats`, with the raw chat ID for sending and an optional `routeId` matching inbound
+routing. The bridge puts an exclusive binding on that route at the existing session watermark.
+
+For workbench bot binding, the Host verifies a direct route before the daemon admits an empty
+conversation in the managed Chats workspace. The Host activates the exclusive route before
+returning the session ID. A provider can include an identity-verified private message in
+`ChannelAuthStep.completed.firstMessage`. The Host checks the raw chat ID against the verified
+route and stores the message with the active binding until its session command is acknowledged.
+The field stays inside the Host and uses the existing 64 KiB metadata entry limit. After Feishu
+confirms the published bot and its owner, a scoped QR flow can invoke `beginPrivateMessageWait`
+to start one five-minute private-message window. The callback returns the Host deadline as an epoch
+timestamp in milliseconds. Reauthorizing a connection rechecks the original owner, route and
+conversation. The same identity keeps the same conversation.
+
+The same-origin Web relay accepts catalog reads, connection overview, QR bot binding,
+reauthorization and approved removal. The backend checks ownership, workspace, native receipts
+and binding versions. The overview projects only readable conversation links and connection
+status. Removing an instance prunes routing metadata while retaining conversation history.
 
 Bound sessions mirror new AGH user text, labeled as an AGH user message, alongside assistant replies through the same durable outbound queue. Channel ingress uses a `channel:<sha256>` command correlation, preserved from the native inbox into `user/message.commandId` and the projected user node. All channel inputs are suppressed on outbound to prevent echoes. Correlation is presentation and deduplication metadata, never authorization. Only messages after the binding baseline are eligible; legacy user nodes without correlation are not backfilled. System inputs and reference material are omitted. User attachments produce an open-in-AGH notice rather than exporting their contents. Existing logs need no migration, and adapter interfaces and plugin permissions are unchanged.
+
+Pending approval requests can be shown on the channel. Decisions and expiry update an existing approval card when the adapter supports editing. Approval outcomes remain in the session history and do not create separate channel messages.
+
+Bound conversations also deliver files registered by the built-in `present`, `generate_image` and `generate_video` tools. The runner reads successful deliverable records after the binding baseline and hydrates the original bytes through the authenticated session artifact reader. Adapters that advertise attachments can send those bytes as native media or files. Attachment limits and the open-in-AGH fallback also apply to these files. Draft workspace paths, plain-text artifact URIs and user uploads do not register an outbound deliverable.
 
 Activated bindings also reconcile the authoritative projection every five seconds when live events are missed. Each route has at most one pending reconciliation; detach and shutdown cancel its timer. Reconciliation retains the binding baseline and durable delivery references, so delivered content is not replayed.
 

@@ -8,6 +8,7 @@ import {
   reportSuccess,
   SettingsBlock,
   SettingsChoice,
+  SettingsInfo,
   SettingsItem,
   SettingsPickerSelect,
   SettingsState,
@@ -17,7 +18,7 @@ import {
   trackPageRequest,
   useUiText,
 } from '@agnes/web-ui'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { PluginAdminApi } from '../admin/plugins/api.js'
 import { captureRequest } from './async-request.js'
 import { SETTINGS_NAMESPACE, settingsCatalog } from './locales.js'
@@ -213,33 +214,47 @@ export function PermissionDefaults({
     const state = security.platform.l1.level
     return [isolationTone[state], `${t('commandIsolation')} · ${t(`state.${state}`)}`]
   }
+  const scopeId = useId()
   const locked = !canSave || !snapshot || busy
   const retry = () => pending && void save(pending)
   return (
     <SettingsBlock
-      label={t('defaultPermissions')}
+      label={
+        <>
+          {t('defaultPermissions')}
+          <SettingsInfo text={t('defaultHelp')} />
+        </>
+      }
       bare
       data-testid="security-default-permissions"
       aria-busy={busy}
       state={readFailed ? 'error' : busy && !snapshot ? 'loading' : undefined}
       onReload={() => setRevision((value) => value + 1)}
     >
-      <p className="agnes-settings-note">{t('defaultHelp')}</p>
       {snapshot && lockReason && <Banner data-testid="security-default-locked">{t(lockReason)}</Banner>}
       {snapshot && saved?.preset && !recipes.some((preset) => preset.id === saved.preset) && (
         <Banner data-testid="security-default-other">{t('otherPreset', { name: name(saved.preset) })}</Banner>
       )}
       {/* While a save or reread is in flight the cards wait without greying out (data-busy). */}
+      <span className="agh-visually-hidden" id={scopeId} data-testid="security-default-scope">
+        {t('defaultHelp')}
+      </span>
       <fieldset
         className="agnes-settings-modes"
         aria-label={t('defaultPermissions')}
+        aria-describedby={scopeId}
         data-busy={(busy && !!snapshot) || undefined}
       >
         {PERMISSION_LEVELS.map((level) => {
           const permitted = allowed.includes(level)
           const [tone, status] = isolation(level)
           return (
-            <div key={level} data-testid={`security-${level}`} data-on={chosen === level || undefined}>
+            <div
+              key={level}
+              title={t(`${level}Help`)}
+              data-testid={`security-${level}`}
+              data-on={chosen === level || undefined}
+            >
               <SettingsChoice
                 type="radio"
                 name="security-default-permission"
@@ -256,7 +271,7 @@ export function PermissionDefaults({
                     {!permitted && <SettingsTag tone="muted">{t('notAllowed')}</SettingsTag>}
                   </>
                 }
-                hint={t(`${level}Help`)}
+                hint={<span className="agh-visually-hidden">{t(`${level}Help`)}</span>}
                 onChange={() => {
                   if (level === 'full-access') setConfirm(true)
                   else void save({ field: 'permission', value: level })
@@ -292,8 +307,7 @@ export function PermissionDefaults({
         <SettingsBlock className="agnes-settings-default-recipe">
           <SettingsItem
             label={t('defaultRecipe')}
-            info={t('defaultRecipeHelp')}
-            description={[
+            info={[
               t('defaultRecipeHelp'),
               recipeHelp(more.includes(chosenPreset) ? chosenPreset : defaultRecipe),
             ]
