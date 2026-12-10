@@ -89,7 +89,7 @@ jobs:
       - name: Linux sandbox and shells
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get update && sudo apt-get install -y bubblewrap zsh
+          bash tools/ci/apt-install.sh bubblewrap zsh
           bash tools/e2e-web/provision-linux-sandbox.sh
       # The demo, agent-sweep and built-distribution gates start packages/cli/dist/local.
       - name: Download prepared local package
