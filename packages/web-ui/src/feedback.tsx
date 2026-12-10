@@ -114,7 +114,8 @@ export function StatusMessage({
 const settingsSaveAnchors: Readonly<Record<string, string>> = {
   'settings:appearance': '.appearance-group',
   personalization: '[data-testid="custom-instructions"]',
-  memory: '[data-testid="personalization-memory"]',
+  // The file editor saves inside the Memory files subpage, which hides the personalization page.
+  memory: '[data-testid="settings-subpage-memory-files"], [data-testid="personalization-memory"]',
   'session-defaults': '#settings-subsection-models',
   'primary-default-model': '#settings-primary-default-model',
   'permission-defaults': '[data-testid="security-default-permissions"]',
@@ -167,7 +168,11 @@ export function FeedbackHost({
   const settings = document.querySelector('#config[open]:not([data-closing])')
   const scope =
     current && settings && inlineSettingsSave(current) ? settingsSaveAnchors[current.scope] : undefined
-  const inlineHost = scope ? settings?.querySelector(`${scope}:not([hidden], [hidden] *)`) : undefined
+  // An anchor may name several places; the first one on screen hosts the confirmation.
+  const inlineHost = scope
+    ?.split(',')
+    .map((anchor) => settings?.querySelector(`${anchor.trim()}:not([hidden], [hidden] *)`))
+    .find(Boolean)
   const notices = snapshot.notices.map((result) => {
     const dismissible = result.outcome === 'unknown' || result.outcome === 'error'
     return (
