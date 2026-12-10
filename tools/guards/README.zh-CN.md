@@ -2,8 +2,8 @@
 
 [English](README.md) | 简体中文
 
-在仓库根目录通过[固定工具链](../../docs/maintainers/verification.zh-CN.md)运行
-`pnpm test:guards`，执行完整 guards 及其正反夹具。
+在仓库根目录运行 `mise exec -- node tools/toolchain/run.mjs test:guards`，执行完整门禁及其正反夹具。
+参见[固定工具链指南](../../docs/maintainers/verification.zh-CN.md)。
 
 ## 三种不同的源码行数合同
 
