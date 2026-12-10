@@ -101,7 +101,8 @@ export function assertRunbookBackendRefusal(
   assert.equal(response.data.version, 1)
   assert.equal(response.data.result?.isError, true)
   assert.deepEqual(response.data.result?.details, { code: 'SHELL_JOB_BACKEND_UNAVAILABLE' })
-  assert.equal(response.data.result?.structured, undefined)
+  // The refusal carries its code and nothing else: no receipt or job id from an unavailable backend.
+  assert.deepEqual(response.data.result?.structured, { code: 'SHELL_JOB_BACKEND_UNAVAILABLE' })
   const authorized = events.some((event) => {
     if (event.type !== 'decision/state' || event.seq <= shell.seq || event.seq >= (shell.resultSeq ?? 0))
       return false

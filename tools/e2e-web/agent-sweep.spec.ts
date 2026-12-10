@@ -357,9 +357,15 @@ test.describe('shipped agent acceptance', () => {
             if (await process.isVisible()) await expand(process.locator('..'))
           for (const turn of await page.getByTestId('conversation-turn').all())
             if (await turn.getByTestId('turn-process-toggle').isVisible()) await expandActivityGroups(turn)
-          const label = 'Support triage'
-          await expect(page.getByRole('region', { name: label, exact: true }).first()).toBeVisible()
-          row.panel = label
+          // Installing an example from source does not approve its native tool view: the turn completes
+          // on the generic tool row and the roster records why the triage panel stays closed.
+          const packageId = agent.ref.split('#')[0]
+          await expect
+            .poll(async () => (await client.clientModules.list('local-dev')).statuses)
+            .toContainEqual(
+              expect.objectContaining({ packageId, state: 'blocked', reason: 'native-ui-not-admitted' }),
+            )
+          await expect(page.getByRole('region', { name: 'Support triage', exact: true })).toHaveCount(0)
         }
         if (agent.ref.includes('finance-reconcile')) {
           // Each turn keeps its own render of the surface; the latest one carries the reviewed data.

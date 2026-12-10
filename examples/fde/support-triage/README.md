@@ -6,7 +6,7 @@ A support lead needs consistent incident routing and a reviewable customer reply
 
 **Workflow:** Ticket lookup → classification → draft → human approval → simulated send receipt.
 
-The triage panel shows ticket, classification and send status in the public tool-result slot. No email is delivered.
+The triage panel shows ticket, classification and send status in the public tool-result slot once its native UI is approved; installing the example from source does not approve it, so the turn shows the standard tool rows. No email is delivered.
 
 ## What ships
 
