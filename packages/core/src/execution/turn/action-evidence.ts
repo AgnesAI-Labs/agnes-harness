@@ -13,6 +13,7 @@ import {
   type Mandate,
   object,
   readOnlyInput,
+  requestsAction,
 } from './action-intent.js'
 import { effectStatus, resolveReadSource, type Status } from './action-outcome.js'
 import { callHeader, codeDelegate, disclosureIdentity, headerEvidence } from './request-offer.js'
@@ -46,6 +47,8 @@ function deriveAction(
   requestTools?: readonly { name: string }[],
 ): ActionRequirement | undefined {
   if (!usesLayeredAssembly(s) || !history || !s.turn) return
+  const tools = [...s.turn.snapshot.byName.values()].filter((tool) => tool.source.action)
+  if (!tools.length) return
   const trigger = history.rows.get(triggerSeq)
   if (!trigger || trigger.origin.incarnation !== history.incarnation)
     throw new CoreError('E_ENVELOPE', 'The active input has no verified owner in this view.')
@@ -55,9 +58,6 @@ function deriveAction(
     trigger.event.trust === 'trusted' &&
     object(trigger.event.data) &&
     trigger.event.data.trigger === 'approval-resume'
-  const tools = [...s.turn.snapshot.byName.values()].filter(
-    (t) => t.source.action || t.meta.outward || !t.meta.isReadOnly,
-  )
   const offered = requestTools && new Set(requestTools.map((t) => t.name))
   const lastOffer = offered ? undefined : headerEvidence(history, s.turn.lastHeaderSeq ?? undefined)
   const available = (tool: RegisteredTool) =>
@@ -126,8 +126,17 @@ function deriveAction(
       block.type !== 'text' ||
       typeof block.text !== 'string'
     ) {
+      const ordinaryOwnerInput =
+        !mandate &&
+        row.actor.role === 'owner' &&
+        Array.isArray(row.data.content) &&
+        row.data.content.every(
+          (b) =>
+            object(b) &&
+            (b.type !== 'text' || (typeof b.text === 'string' && !requestsAction(b.text, tools))),
+        )
       mandate =
-        readOnlyInput(row) && !resume
+        (ordinaryOwnerInput || readOnlyInput(row)) && !resume
           ? undefined
           : { event: row, tool: undefined, needsOwner: true, fields: {} }
       continue
@@ -149,7 +158,8 @@ function deriveAction(
     else if (mandate?.tool || (mandate && resume)) {
       mandate.conflict = true
       mandate.ownerUpdate = row.id
-    } else mandate = { event: row, tool: undefined, fields: {} }
+    } else
+      mandate = requestsAction(block.text, tools) ? { event: row, tool: undefined, fields: {} } : undefined
   }
   if (resume && (!anchor || mandate?.event.id !== anchor))
     mandate = { event: trigger.event, tool: undefined, conflict: true, fields: {} }
@@ -348,21 +358,9 @@ export function actionDispatchGuard(
   tool: RegisteredTool,
   ownEffect?: string,
 ) {
-  if (
-    !usesLayeredAssembly(s) ||
-    (!tool.source.action && !tool.meta.outward && call.resolvedPolicy.isReadOnly)
-  )
-    return
+  if (!tool.source.action || !usesLayeredAssembly(s)) return
   const op = s.op()
   const req = history && op ? deriveAction(s, history, op.meta.triggerSeq, ownEffect) : undefined
-  if (
-    codeDelegate(tool) &&
-    !s.preset.codeRuntime?.rawIo &&
-    call.resolvedPolicy.requiresApproval === 'always' &&
-    !req?.mandate.needsOwner &&
-    !req?.mandate.conflict
-  )
-    return
   const origin = history?.rows.get(call.argsSeq)
   const data = origin?.event.data
   const latestClaim = watchClaims(s, tool.name)
@@ -447,19 +445,10 @@ export function checkAction(
   tool: RegisteredTool,
   args: unknown,
   offered: ReadonlySet<string>,
-  readOnly: boolean,
 ) {
-  if (!usesLayeredAssembly(s)) return
+  if (!tool.source.action || !usesLayeredAssembly(s)) return
   const req = bindings.get(offered)
-  if (
-    codeDelegate(tool) &&
-    !s.preset.codeRuntime?.rawIo &&
-    !req?.mandate.needsOwner &&
-    !req?.mandate.conflict
-  )
-    return
-  if (!tool.source.action && !tool.meta.outward && readOnly) return
-  if (!req || req.mandate.tool?.definitionFingerprint !== tool.definitionFingerprint || !tool.source.action)
+  if (!req || req.mandate.tool?.definitionFingerprint !== tool.definitionFingerprint)
     return 'Ask the owner to specify the action and destination. No matching delegation is bound.'
   req.check()
   if (req.status !== 'ready')

@@ -23,11 +23,13 @@ const scenarios = [
   ['structured', 'late reprice'],
   ['structured', 'bytes'],
   ['structured', 'window'],
+  ['structured', 'small prompt'],
   ['v1', 'balance'],
   ['v1', 'ungated'],
   ['v1', 'missing output evidence'],
   ['v1', 'unproven route'],
   ['v1', 'window'],
+  ['v1', 'small prompt'],
   ['v1', 'bytes'],
 ] as const
 
@@ -69,7 +71,7 @@ it.each(scenarios)(
         api,
         baseUrl,
         maxTokens: 100,
-        contextWindow: mode === 'window' ? 512 : 128000,
+        contextWindow: mode === 'window' || mode === 'small prompt' ? 512 : 128000,
         contract_id: contractId,
         ...(mode !== 'ungated' ? { inputLimits: { maxRequestBytes: mode === 'bytes' ? 1 : 131072 } } : {}),
         cost: { input: 1, output: 1, cacheWrite: 1, cacheRead: 1 },
@@ -122,6 +124,8 @@ it.each(scenarios)(
         ['unit', 'hundred', 'reprice', 'late reprice', 'unpriced', 'invalid price', 'ungated'].includes(mode)
       )
         provider.count = async (wire) => ({ source: 'provider', boundHash: wire.derivedHash, tokens: 1000 })
+      // Exercise transport bounds independently of a route's optional text counter.
+      if (mode === 'bounds') delete provider.count
       if (mode === 'late reprice') {
         const infer = provider.infer.bind(provider)
         provider.infer = (wire, opts) =>
@@ -212,7 +216,8 @@ it.each(scenarios)(
         credits: 0,
         creditSource: 'estimated',
       })
-      await session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'Read status.' }] })
+      const prompt = mode === 'window' ? 'Read status. '.repeat(200) : 'Read status.'
+      await session.enqueue('next-turn', { actor, content: [{ type: 'text', text: prompt }] })
       const result = await runtime.run(() =>
         session.run({ until: 'turn-end', signal: new AbortController().signal }),
       )
@@ -235,7 +240,7 @@ it.each(scenarios)(
         await instance.dispose()
         expect(() => instance.adapter.localBounds!(route, probe)).toThrow(/disposed/)
       }
-      const success = ['unit', 'hundred', 'bounds'].includes(mode)
+      const success = ['unit', 'hundred', 'bounds', 'small prompt'].includes(mode)
       expect(sent).toBe(success ? 1 : 0)
       if (success) expect(result.reason).toBe('completed')
       if (mode === 'unit' || mode === 'hundred' || mode.endsWith('reprice'))

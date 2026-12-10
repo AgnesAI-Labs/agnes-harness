@@ -1,7 +1,8 @@
 import { conservativeSerializedTokens } from '@agnes/core-child-control/child/credits'
 import type { RequestBody as WireBody } from '@agnes/protocol'
-import { inputBound } from '../../request/model-limits.js'
-import { attemptProviderCount } from '../../step/calibrate.js'
+import { reserveTreeBudget } from '../../child/runtime-budget.js'
+import { inputBound, reservationInput } from '../../request/model-limits.js'
+import { attemptProviderCount, type ProviderCountAttempt } from '../../step/calibrate.js'
 import type { SessionImpl } from '../../step/session.js'
 import { type MeasureHostImages, wireImageCount } from './image-input-bound.js'
 
@@ -61,4 +62,38 @@ export async function fitImplicitOutput(
       return { wire, count, input }
     cap = window - input
   }
+}
+
+export function primaryReservationInput(
+  s: SessionImpl,
+  wire: WireBody,
+  input: number,
+  count?: ProviderCountAttempt,
+) {
+  return reservationInput(
+    s.d.provider,
+    wire,
+    input,
+    count?.kind === 'counted' && count.count.source === 'local-tokenizer',
+  )
+}
+
+export async function reservePrimaryInput(
+  s: SessionImpl,
+  wire: WireBody,
+  owner: object,
+  input: number,
+  count?: ProviderCountAttempt,
+) {
+  const reservedInput = primaryReservationInput(s, wire, input, count)
+  const projected = await s.d.runtime.billingProjected({ tokensEstimate: reservedInput, model: wire.model })
+  const tree = await reserveTreeBudget(
+    s,
+    projected.credits,
+    { route: wire.route, model: wire.model },
+    reservedInput,
+    owner,
+    wire.derivedHash,
+  )
+  return { tree, reservedInput }
 }

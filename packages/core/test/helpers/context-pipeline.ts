@@ -24,7 +24,7 @@ export async function fixture(
   scripts: Script[] = [textTurn('done')],
   options: {
     assembly?: 'legacy' | 'layered'
-    summary?: 'legacy' | 'structured-sync'
+    summary?: 'legacy' | 'structured-sync' | 'structured-async'
     rawReason?: string
     missingUsage?: boolean
     tool?: ToolDef

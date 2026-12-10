@@ -77,6 +77,7 @@ export type IndependentSideCallExecution = {
 /** One prepared side call: what the loop holds, the frozen request, and its ledger identity. */
 export type SideCallPlan = Readonly<{
   prepared: PreparedSideCall
+  localCount?: boolean
   compactionAdmission?: PhysicalAdmission
   request: RequestBody
   binding: SideCallEffectBinding
@@ -295,20 +296,24 @@ export async function executeSideCall(
   bindWire(plan.request, history, independent?.compaction?.current)
   let projected = prepared.estimate.projectedCredits
   let verifiedInput = prepared.estimate.inputTokens
+  let reservation = verifiedInput
   if (
     !binding.compaction &&
     typeof s.d.provider.catalogPricing === 'function' &&
     (s.d.provider.catalogPricing(prepared.target.route, prepared.target.model) ||
       (independent ? independent.source.treeBudgetCap !== null : await treeBudgetApplies(s)))
   ) {
-    const input = await sideCallInputBound(
+    const measurement = await sideCallInputBound(
       s,
       plan.request,
       verifiedInput,
       audit.estimateSource === 'provider',
+      plan.localCount === true,
       signal,
     )
-    if (input === undefined) return refused(prepared.invocationId, 'budget')
+    if (!measurement) return refused(prepared.invocationId, 'budget')
+    const { input } = measurement
+    reservation = measurement.reservation
     if (input !== verifiedInput) {
       projected = (await s.d.runtime.billingProjected({ model: plan.request.model, tokensEstimate: input }))
         .credits
@@ -332,6 +337,7 @@ export async function executeSideCall(
     )
       throw new CoreError('E_BUDGET', 'summary input or output window is unknown')
     verifiedInput = plan.compactionAdmission!.inputTokens
+    reservation = plan.compactionAdmission!.reservationTokens ?? verifiedInput
     independent.compaction.current()
     const record = s.d.provider.models().find((m) => m.route === wire.route && m.id === wire.model)
     const byteCap = record?.inputLimits?.maxRequestBytes
@@ -353,7 +359,7 @@ export async function executeSideCall(
       tokensEstimate: verifiedInput,
       model: wire.model,
     })
-    projected = Math.max(projectedAtCount.credits, summaryQuote(s, prepared.target, verifiedInput, reserve))
+    projected = Math.max(projectedAtCount.credits, summaryQuote(s, prepared.target, reservation, reserve))
     if (!Number.isFinite(projected)) throw new CoreError('E_BUDGET', 'invalid summary credit quote')
   }
   const { invocationId } = prepared
@@ -371,7 +377,7 @@ export async function executeSideCall(
           projected ?? Number.POSITIVE_INFINITY,
           prepared.target,
           { effectId: binding.effectId, requestHash: binding.auditBindingHash },
-          verifiedInput,
+          reservation,
           independent && !independent.compaction
             ? {
                 ...(plan.request.sampling?.maxTokens

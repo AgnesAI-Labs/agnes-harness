@@ -1,8 +1,10 @@
 import { createServer } from 'node:http'
 import { zstdDecompressSync } from 'node:zlib'
+import { estimateTokens } from '@agnes/extension-api'
 import type { InferenceEvent } from '@agnes/protocol'
 import { expect, it } from 'vitest'
 import { physicalOutput, piOutputBounds } from '../src/adapters/pi/request-output.js'
+import { PiTerminalEvidence } from '../src/adapters/pi/translate.js'
 import { sha256Hex } from '../src/hash.js'
 import { createProvider, NullContractStore, PiAdapter } from '../src/index.js'
 import { fakeModel, fakeRequest } from '../testkit/index.js'
@@ -258,6 +260,9 @@ it.each(apis)('%s reports final real HTTP bodies on defaults, errors and recover
       expect(json).toContain('hello é')
       const payload = JSON.parse(json)
       const bounds = provider.localBounds?.(request)
+      expect(await provider.count?.(request, { signal: new AbortController().signal })).toEqual({
+        source: 'unsupported',
+      })
       expect(json).toContain(image.data)
       expect(bounds?.requestBytes).toBeGreaterThanOrEqual(body.byteLength)
       expect(bounds?.requestBytes).toBeLessThan(1_048_576)
@@ -342,6 +347,67 @@ it.each(apis)('%s reports final real HTTP bodies on defaults, errors and recover
   }
 })
 
+it('binds rendered text counts to the route and model settings while measuring content independently', async () => {
+  const route = 'local'
+  const baseUrl = 'http://127.0.0.1'
+  const api = 'openai-responses'
+  const instructions = 'x'.repeat(63000)
+  const models = ['plain', 'configured'].map((id) =>
+    fakeModel({
+      id,
+      route,
+      baseUrl,
+      api,
+      ...(id === 'configured' ? { samplingParams: { instructions } } : {}),
+    }),
+  )
+  const adapter = new PiAdapter({
+    manualRoutes: [
+      { route, baseUrl, api, models },
+      { route: 'bedrock', baseUrl, api: 'bedrock-converse-stream', models },
+    ],
+  })
+  const options = { signal: new AbortController().signal }
+  const text = '好的 OK'
+  const request = fakeRequest({
+    route,
+    model: 'plain',
+    system: '',
+    messages: [{ role: 'assistant', content: [{ type: 'text', text }] }],
+  })
+  const short = await adapter.count(route, request, options)
+  expect(short).toMatchObject({
+    source: 'local-tokenizer',
+    boundHash: request.derivedHash,
+    contentTokens: { input: estimateTokens(text), output: estimateTokens(text) },
+  })
+  expect(await adapter.count(route, request, options)).toEqual(short)
+  const long = await adapter.count(
+    route,
+    { ...request, model: 'configured', system: 'c'.repeat(30000) },
+    options,
+  )
+  if (long.source === 'unsupported' || short.source === 'unsupported') throw new Error('missing text count')
+  expect(long.tokens - short.tokens).toBeGreaterThanOrEqual(estimateTokens(instructions) + 7500)
+  expect(short.tokens).toBeLessThan(128)
+  expect(long.modelSnapshot).not.toEqual(short.modelSnapshot)
+  expect(long.contentTokens).toEqual(short.contentTokens)
+  expect(await adapter.count('bedrock', request, options)).toEqual({ source: 'unsupported' })
+  expect(
+    await adapter.count(
+      route,
+      {
+        ...request,
+        messages: [
+          { role: 'user', content: [{ type: 'file', name: 'note', mimeType: 'text/plain', data: 'eA==' }] },
+        ],
+      },
+      options,
+    ),
+  ).toEqual({ source: 'unsupported' })
+  await expect(adapter.count(route, request, { signal: AbortSignal.abort() })).rejects.toThrow()
+})
+
 it.each([2, 0, -1, 1.5, '1', null])('refuses a bounded multi-result request with count %s', (count) => {
   for (const [api, key] of [
     ['openai-completions', 'n'],
@@ -362,3 +428,47 @@ it.each([2, 0, -1, 1.5, '1', null])('refuses a bounded multi-result request with
     })
   }
 })
+
+it.each([
+  ['response.completed', { status: 'completed', output: [{ type: 'message' }] }, true],
+  ['response.incomplete', { status: 'completed', output: [] }, false],
+  ['response.failed', { status: 'completed', output: [] }, false],
+  [
+    'response.completed',
+    { status: 'incomplete', incomplete_details: { reason: 'max_output_tokens' } },
+    false,
+  ],
+  [
+    'response.completed',
+    { status: 'completed', output: [{ type: 'message', content: [{ type: 'refusal' }] }] },
+    false,
+  ],
+] as const)(
+  'recognizes the Responses terminal from its event and status (%s, %j)',
+  (type, response, accepted) => {
+    const terminal = new PiTerminalEvidence('openai-responses')
+    terminal.observe({ type, response })
+    expect(terminal.finish('attempt', 'provider', 'account').finishReasons.includes('stop')).toBe(accepted)
+  },
+)
+
+it.each(['matching', 'conflicting', 'other response', 'missing id', 'second stop', 'extra trailer'] as const)(
+  'checks a completion usage trailer against its terminal frame (%s)',
+  (mode) => {
+    const observer = new PiTerminalEvidence('openai-completions')
+    const usage = { prompt_tokens: 31, completion_tokens: 4, total_tokens: 35 }
+    const id = mode === 'missing id' ? undefined : 'completion-1'
+    observer.observe({ id, model: 'fixture', choices: [{ index: 0, finish_reason: 'stop' }], usage })
+    const trailer = {
+      id: mode === 'other response' ? 'completion-2' : id,
+      model: 'fixture',
+      choices: mode === 'second stop' ? [{ index: 0, finish_reason: 'stop' }] : [],
+      usage: mode === 'conflicting' ? { ...usage, prompt_tokens: 32 } : usage,
+    }
+    observer.observe(trailer)
+    if (mode === 'extra trailer') observer.observe(trailer)
+    const result = observer.finish('attempt', 'provider', 'account')
+    expect(result.inputTotal).toBe(mode === 'matching' ? 31 : null)
+    expect(result.output).toBe(mode === 'matching' ? 4 : null)
+  },
+)

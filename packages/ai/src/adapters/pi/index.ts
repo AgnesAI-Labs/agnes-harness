@@ -24,6 +24,7 @@ import {
 } from '../../retry.js'
 import { keepCacheBreakpointOnHistory, physicalPrefixCapture } from './cache-breakpoint.js'
 import { providerPayloadImageError, serializedPayloadBytes } from './input-limits.js'
+import { piLocalCount, renderedContext } from './local-count.js'
 import { networkEvent, networkFailure, watchResponse } from './network.js'
 import { guardedApis, sendRefused } from './physical-send.js'
 import { privateOutputError, producerEvents } from './private-output.js'
@@ -31,7 +32,6 @@ import { probeInference } from './probe.js'
 import { probeModelsEndpoint } from './probe-models.js'
 import { buffersToolCalls } from './providers/agnes-ai.js'
 import { decodedOutputBody, defaultOutputCap, physicalOutput, wireCompat } from './request-output.js'
-import { toContext } from './to-context.js'
 
 export { toPiModel } from './pi-model.js'
 
@@ -188,6 +188,14 @@ const DEFAULT_MAX_RETRIES = 5
 export class PiAdapter extends WireAdapter {
   readonly toolUpdate = 'schema-epoch' as const
   override readonly physicalSendGate = true
+  override async count(route: string, req: RequestBody, { signal }: { signal: AbortSignal }) {
+    return piLocalCount(
+      this.streamImpl === streamOverApi ? this.manual.get(route) : undefined,
+      req,
+      signal,
+      this.providerId,
+    )
+  }
   override localBounds(route: string, req: RequestBody) {
     return this.streamImpl === streamOverApi
       ? piLocalBounds(this.manual.get(route), req, this.providerId)
@@ -421,11 +429,7 @@ export class PiAdapter extends WireAdapter {
     const dropThinking = record.thinkingReplay === 'drop'
     let context: Context
     try {
-      context = toContext(req, {
-        dropThinking,
-        provider: this.providerId ?? decl.route,
-        replaySignature: decl.api === 'openai-completions',
-      }).context
+      context = renderedContext(decl, record, req, this.providerId)
     } catch (error) {
       yield {
         type: 'error',

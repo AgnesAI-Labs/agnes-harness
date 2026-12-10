@@ -25,28 +25,30 @@ function readObject(text: string): Record<string, unknown> | undefined {
   }
 }
 
+const commandText = (text: string) =>
+  text.trimStart().replace(/^(?:(?:can|could|would) you (?:please )?|please\s+|请\s*)/iu, '')
+
+function leadingVerb(tool: RegisteredTool, command: string) {
+  return [tool.name, tool.source.action?.verb].find(
+    (verb) =>
+      verb &&
+      command.toLowerCase().startsWith(verb.toLowerCase()) &&
+      /^(?:\s|到|至|$)/u.test(command.slice(verb.length)),
+  )
+}
+
 // A verb only identifies a candidate capability. Bind values from the owner's explicit
 // arguments, or the delimited literal following an unambiguous destination.
 export function instruction(row: Event, text: string, tools: readonly RegisteredTool[]): Mandate | undefined {
-  const command = text.trimStart().replace(/^(?:(?:can|could|would) you (?:please )?|please\s+|请\s*)/iu, '')
-  const matches = tools.filter((t) =>
-    [t.name, t.source.action?.verb].some(
-      (verb) =>
-        verb &&
-        command.toLowerCase().startsWith(verb.toLowerCase()) &&
-        /^(?:\s|到|至|$)/u.test(command.slice(verb.length)),
-    ),
-  )
+  const command = commandText(text)
+  const matches = tools.filter((tool) => leadingVerb(tool, command))
   const candidate = matches.length === 1 ? matches[0] : undefined
   if (!matches.length) return
   const fields: Record<string, unknown> = Object.create(null)
   const mandate: Mandate = { event: row, tool: candidate, fields }
   const roles = candidate?.source.action
   if (!roles || !candidate) return mandate
-  const verb = [candidate.name, roles.verb].find(
-    (v) =>
-      command.toLowerCase().startsWith(v.toLowerCase()) && /^(?:\s|到|至|$)/u.test(command.slice(v.length)),
-  )!
+  const verb = leadingVerb(candidate, command)!
   const tail = command.slice(verb.length).trimStart()
   const args = readObject(tail)
   if (args) return { ...mandate, fields: args }
@@ -93,13 +95,17 @@ function separateChineseClauses(text: string) {
   }).join('')
 }
 
-// Only positively identified conversational clauses release free-form model output. Unknown
-// instructions remain unresolved even when the registry is empty. Quoted text is data.
-export function explicitReadOnly(text: string): boolean {
+function instructionClauses(text: string) {
   const clean = text.trim().replace(/"[^"\n]*"|“[^”\n]*”|`[^`\n]*`/gu, '"literal"')
-  const clauses = separateChineseClauses(clean)
+  return separateChineseClauses(clean)
     .split(/(?:[.!?]+(?:\s+|$)|[,;。！？，；、]+|接着|同时|再|\n+|\b(?:and then|then|and please)\b)/iu)
     .filter((c) => c.trim())
+}
+
+// A positive read releases a prior delegation. Independent conversation does not need
+// to match this grammar to stream when there is no delegation.
+export function explicitReadOnly(text: string): boolean {
+  const clauses = instructionClauses(text)
   return (
     clauses.length > 0 &&
     clauses.every((clause) => {
@@ -124,7 +130,7 @@ export function explicitReadOnly(text: string): boolean {
           subject,
         ) ||
         /^do (?:you|we|they|I)\b/iu.test(subject) ||
-        (clean.endsWith('?') && /^(?:the )?[\w-]+ (?:status|state|progress)$/iu.test(subject)) ||
+        (text.trimEnd().endsWith('?') && /^(?:the )?[\w-]+ (?:status|state|progress)$/iu.test(subject)) ||
         /^tell me (?:about|what|where|when|how|why|whether)\b/iu.test(subject) ||
         (/^(?:read|list|show|explain|summari[sz]e|inspect|describe|quote|repeat)\b/iu.test(subject) &&
           !outsideReply(subject)) ||
@@ -137,6 +143,27 @@ export function explicitReadOnly(text: string): boolean {
         )
       )
     })
+  )
+}
+
+/** Recognizing an outward request only withholds publication. Only instruction() binds arguments. */
+export function requestsAction(text: string, tools: readonly RegisteredTool[]): boolean {
+  if (explicitReadOnly(text)) return false
+  return instructionClauses(text).some((clause) =>
+    clause.split(/\band\b/iu).some((part) => {
+      const command = commandText(part)
+      if (explicitReadOnly(part)) return false
+      return (
+        tools.some((tool) => leadingVerb(tool, command)) ||
+        /^(?:post|publish|distribute|send|email|forward|submit|share|update|modify|edit|delete|remove|duplicate|copy|move|save|upload|archive|deploy)\b/iu.test(
+          command,
+        ) ||
+        /^have\s+.+\s+(?:duplicated|copied|moved|deleted|sent|updated|published|saved)\b/iu.test(command) ||
+        (/^(?:summari[sz]e|write|read|list|show|describe|quote|repeat)\b/iu.test(command) &&
+          outsideReply(command)) ||
+        /^(?:发邮件|发送|转发|分发|提交|发布|删除|移除|复制|移动|修改|更新|上传|保存|写入)/u.test(command)
+      )
+    }),
   )
 }
 

@@ -157,7 +157,7 @@ function payloadOf(value: unknown): { payload?: JsonValue; bytes: number | null 
 async function inputTokensOf(
   s: SessionImpl,
   request: RequestBody,
-): Promise<{ inputTokens: number; source: 'provider' | 'estimate' }> {
+): Promise<{ inputTokens: number; source: 'provider' | 'estimate'; localCount?: boolean }> {
   const provider = s.d.provider
   if (
     typeof provider.count === 'function' &&
@@ -177,7 +177,11 @@ async function inputTokensOf(
         Number.isSafeInteger(counted.tokens) &&
         counted.tokens > 0
       )
-        return { inputTokens: counted.tokens, source: 'provider' }
+        return {
+          inputTokens: counted.tokens,
+          source: 'provider',
+          localCount: counted.source === 'local-tokenizer',
+        }
     } catch {
       // A count is advisory; the estimate below stands in for it.
     } finally {
@@ -277,7 +281,7 @@ export function sideCallRequests(
         ...(sampling ? { sampling } : {}),
         timeoutMs: { firstToken: deadlineMs, total: deadlineMs },
       })
-      const { inputTokens, source } =
+      const { inputTokens, source, localCount } =
         boundary && caller === 'core:compaction'
           ? { inputTokens: estimateTokens(canonicalJson(request)), source: 'estimate' as const }
           : await inputTokensOf(s, request)
@@ -301,6 +305,7 @@ export function sideCallRequests(
         call,
         Object.freeze({
           prepared: call,
+          localCount: localCount === true,
           request,
           binding: Object.freeze({
             effectId: sideCallEffectId(invocationId),

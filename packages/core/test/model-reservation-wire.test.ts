@@ -16,6 +16,7 @@ import { createSideCallPort } from '../src/loop/side-call.js'
 import { sideCallRequests } from '../src/loop/side-call-request.js'
 import { createSideCallEffectPort } from '../src/orchestrator/side-call-effect-port.js'
 import { executeSideCall } from '../src/orchestrator/side-call-executor.js'
+import { CompactionRunner } from '../src/step/compaction-runner.js'
 import { fixture as structuredSession } from './helpers/context-pipeline.js'
 import { actor, openSession } from './helpers/open-session.js'
 
@@ -64,6 +65,9 @@ const cases = [
   'priced image instructions',
   'unlisted remint headroom',
   'side contract prefix',
+  'priced text instructions',
+  'priced text byte limit',
+  'priced text bytes exceeded',
   'primary dropped response',
   'primary reserve crash',
   'side reserve crash',
@@ -221,7 +225,12 @@ it.each(cases)('funds the physical request across %s', async (mode) => {
             : {}),
         }
       : physical
-    if (!image && mode !== 'side contract prefix' && mode !== 'unlisted remint headroom')
+    if (
+      !image &&
+      !mode.startsWith('priced text') &&
+      mode !== 'side contract prefix' &&
+      mode !== 'unlisted remint headroom'
+    )
       provider.count = async (wire) => ({
         source: 'provider',
         boundHash: wire.derivedHash,
@@ -241,6 +250,11 @@ it.each(cases)('funds the physical request across %s', async (mode) => {
     if (mode.startsWith('primary uncapped')) delete preset.model.maxTokens
     if (mode.endsWith(' explicit')) preset.model.maxTokens = 8192
     preset.model.id.primary = 'm'
+    if (mode.startsWith('priced text')) {
+      if (mode !== 'priced text instructions') preset.treeBudgetCredits = 1
+      preset.model.contextWindow = { primary: 2048 }
+      preset.model.maxTokens = 100
+    }
     if (unlisted) {
       preset.model.contextWindow = { primary: mode === 'unlisted remint headroom' ? 8192 : 4096 }
       if (mode === 'unlisted window implicit output' || mode === 'unlisted remint headroom')
@@ -482,6 +496,8 @@ it.each(cases)('funds the physical request across %s', async (mode) => {
       expect(held).toHaveLength(0)
     } else {
       expect(bodies).toHaveLength(1)
+      if (mode === 'priced text byte limit')
+        expect(await permit(held[0]!)).toMatchObject({ status: 'settled' })
       if (mode === 'primary uncapped responses bounded') expect(bodies[0]?.max_output_tokens).toBe(100)
       if (mode === 'side responses minimum') {
         expect(outcome).toMatchObject({ status: 'ok' })
@@ -523,6 +539,94 @@ it.each(cases)('funds the physical request across %s', async (mode) => {
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+it.each(['structured-sync', 'structured-async'] as const)(
+  'commits %s with a real Pi count in a 2048-token window',
+  async (summary) => {
+    const api = summary === 'structured-sync' ? 'openai-responses' : 'openai-completions'
+    const doc = '这批设备已经完成巡检。'.repeat(620)
+    const replies = ['已收到。', '巡检已经完成。[2]', '已完成巡检。']
+    const server = await startWireCapture(() => ({ text: replies.shift() ?? 'unexpected' }))
+    try {
+      const route = 'default'
+      const baseUrl = server.baseUrl(api)
+      const model = fakeModel({ id: 'm', route, api, baseUrl, maxTokens: 512, contextWindow: 32000 })
+      const provider = createProvider({
+        adapters: [
+          new PiAdapter({
+            manualRoutes: [{ route, api, baseUrl, models: [model], credentialRef: 'secret://fixture/model' }],
+            maxRetries: 0,
+          }),
+        ],
+        routes: { primary: { route, model: 'm' }, compaction: { route, model: 'm' } },
+        contract: new NullContractStore(),
+        clock: Date.now,
+        secrets: () => 'loopback',
+        pricing: { creditsPerUsd: 1 },
+      })
+      const { session, log } = await structuredSession([], {
+        summary,
+        deps: {
+          provider,
+          contract: { contract_id: null, parser_version: PARSER_VERSION },
+          compaction: new CompactionRunner({
+            async plan(payload) {
+              const nodes = payload.getSurface()
+              return {
+                keepFromSeq: nodes.at(-1)!.seq,
+                summarizeRange: [nodes[0]!.seq, nodes.at(-2)!.seq],
+                maxTokens: 300,
+                prompts: { system: '写中文摘要并引用来源。', history: '总结巡检记录。' },
+                details: { readFiles: [], modifiedFiles: [] },
+              }
+            },
+            onCompact: async () => {},
+          }),
+        },
+      })
+      const run = () => session.run({ until: 'turn-end', signal: new AbortController().signal })
+      session.preset.model.maxTokens = 256
+      await session.enqueue('next-turn', {
+        actor,
+        content: [
+          { type: 'text', text: '请阅读巡检记录。' },
+          {
+            type: 'text',
+            text: doc,
+            reference: {
+              source: 'session',
+              id: 'inspection',
+              label: '巡检记录',
+              hash: sha256Hex(doc),
+              truncated: false,
+            },
+          },
+        ],
+      })
+      const seed = await run()
+      expect(seed, JSON.stringify(seed)).toMatchObject({ reason: 'completed' })
+      session.preset.model.contextWindow = { primary: 2048, compaction: 32000 }
+      session.preset.compaction.reserveTokens = 512
+      session.preset.compaction.keepRecentTokens = 1
+      await session.enqueue('next-turn', { actor, content: [{ type: 'text', text: '巡检结果是什么？' }] })
+      const outcome = await run()
+      const failures = await log.scan({ type: 'x/core/compaction-failed', limit: 10 })
+      expect(failures.map((e) => e.data)).toEqual([])
+      expect(outcome).toMatchObject({ reason: 'completed' })
+      const [commit] = await log.scan({ type: 'x/core/context-summary', limit: 1 })
+      expect(commit?.data).toMatchObject({
+        summary: { schema: 'agh.summary/1' },
+        primaryProjection: { modelSnapshot: expect.stringMatching(/^pi-local-v1:/) },
+      })
+      expect(server.requests).toHaveLength(3)
+      expect(server.requests[1]!.raw).toContain(doc)
+      expect(server.requests[2]!.raw).toContain('巡检已经完成')
+      expect(server.requests[2]!.raw).not.toContain(doc)
+    } finally {
+      await server.close()
+    }
+  },
+)
 
 it.each(['implicit', 'explicit', 'image', 'image reserved', 'image contract', 'image prompt default'])(
   'admits the exact final wire on a structured primary (%s)',

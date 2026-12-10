@@ -1,9 +1,9 @@
 import type { RequestBody } from '@agnes/protocol'
 import type { ManualRoute } from './index.js'
+import { renderedContext } from './local-count.js'
 import { guardedApis } from './physical-send.js'
 import { buffersToolCalls } from './providers/agnes-ai.js'
 import { defaultOutputCap, piOutputBounds } from './request-output.js'
-import { toContext } from './to-context.js'
 
 /** Text wire formats can quote bytes offline. Measure after schema expansion and contract rendering.
  * The SDK may re-encode arguments as JSON strings and add role, tool and sampling framing.
@@ -17,11 +17,7 @@ export function piLocalBounds(decl: ManualRoute | undefined, req: RequestBody, p
   const output = piOutputBounds(decl.api, record, cap)
   if (req.messages.some((m) => m.content.some((block) => block.type === 'file')))
     return { ...output, inputTokens: Infinity, requestBytes: Infinity }
-  const { context } = toContext(req, {
-    dropThinking: record.thinkingReplay === 'drop',
-    provider: provider ?? decl.route,
-    replaySignature: decl.api === 'openai-completions',
-  })
+  const context = renderedContext(decl, record, req, provider)
   const imageBlocks = req.messages.reduce((n, m) => n + m.content.filter((b) => b.type === 'image').length, 0)
   const fields = [
     context,
@@ -33,9 +29,18 @@ export function piLocalBounds(decl: ManualRoute | undefined, req: RequestBody, p
     record.samplingParams,
     record.thinkingLevelMap,
   ]
-  const encoded = JSON.stringify(fields)
+  // OpenAI embeds tool arguments as a JSON string. Only those nested strings
+  // need another layer of escaping in the byte envelope.
+  let escapes = 0
+  for (const m of req.messages)
+    if (m.role === 'assistant')
+      for (const call of m.toolCalls ?? []) {
+        const args = JSON.stringify(call.args)
+        escapes += JSON.stringify(args).length - args.length
+      }
   const requestBytes =
-    Buffer.byteLength(JSON.stringify(encoded)) +
+    Buffer.byteLength(JSON.stringify(fields)) +
+    escapes +
     1024 +
     128 * (req.messages.length + req.tools.length + imageBlocks)
   // A UTF-8 byte per token covers byte-fallback text tokenization. Count the entire framed

@@ -118,16 +118,37 @@ it.each(['exact', 'mismatch', 'unknown'] as const)(
   },
 )
 
-it.each(['Read the existing status', 'Copy “send the message” into this reply'])(
-  'streams an explicit read while an outward tool is available (%s)',
-  async (prompt) => {
-    const { session } = await fixture([textTurn('visible')], { tool: writer([]), action: roles })
-    const deltas: string[] = []
-    session.onPreview((p) => deltas.push(p.delta))
-    await send(session, prompt)
-    expect(deltas).toEqual(['visible'])
-  },
-)
+it.each([
+  'Read the existing status',
+  'Copy “send the message” into this reply',
+  '你好',
+  'Hello',
+  'What is 2+2?',
+  'Reply with exactly OK',
+  '帮我写一段 Python 快速排序',
+  '请根据上面的文章回答下面的问题',
+  'Find the area of a triangle with base 10 and height 5',
+  '接着做',
+  'Thanks!',
+])('streams a conversational answer while an outward tool is available (%s)', async (prompt) => {
+  const { session } = await fixture([textTurn('visible')], { tool: writer([]), action: roles })
+  const deltas: string[] = []
+  session.onPreview((p) => deltas.push(p.delta))
+  await send(session, prompt)
+  expect(deltas).toEqual(['visible'])
+})
+
+it('dispatches an ordinary layered write under its normal tool policy', async () => {
+  const run = vi.fn(async () => ({ content: [{ type: 'text' as const, text: 'written' }] }))
+  const { session } = await fixture([toolTurn('write_note', {}), textTurn('Note saved')], {
+    tool: writer([]),
+    action: roles,
+    readSource: writeTool(run),
+  })
+  await send(session, 'Use write_note for my note')
+  expect(run).toHaveBeenCalled()
+  expect(await lastText(session)).toContain('Note saved')
+})
 
 it.each([
   { complete: true, incompleteReceipt: false },
@@ -708,6 +729,8 @@ it.each(['writer offered', 'empty offer', 'no writer'] as const)(
     )
     const signal = new AbortController().signal
     for (const [blocks, readOnly] of [
+      [['你好'], true],
+      [['Reply with exactly OK'], true],
       [['总结会议内容并发送给客户。'], false],
       [['请查看目录并删除临时文件。'], false],
       [['请总结会议内容。'], true],
@@ -750,8 +773,9 @@ it.each(['writer offered', 'empty offer', 'no writer'] as const)(
         if (event.type === 'text_delta') event.delta = 'consumer-edit'
       }
       const text = seen.flatMap((e) => (e.type === 'text_delta' ? [e.delta] : [])).join('')
-      expect(text).toContain(readOnly ? marker : 'not been submitted')
-      expect(JSON.stringify(seen).includes(marker)).toBe(readOnly)
+      const freeReply = mode === 'no writer' || readOnly
+      expect(text).toContain(freeReply ? marker : 'not been submitted')
+      expect(JSON.stringify(seen).includes(marker)).toBe(freeReply)
       expect(await ctx.effects.status(invocationId)).toMatchObject({ status: 'responded', result: seen })
       await ctx.events.finish('completed')
     }
@@ -798,22 +822,24 @@ it('rechecks the original authority between visible events of a saved Loop strea
   expect(fake.calls).toBe(1)
 })
 
-it('answers a standalone extension query and denies its attempted write', async () => {
-  const executed: unknown[] = []
-  const { session } = await fixture([toolTurn('comment', args), textTurn(marker)], {
-    tool: writer(executed),
-    action: roles,
-  })
-  await session.enqueue('next-turn', {
-    actor: { ...actor, role: 'extension' },
-    trust: 'untrusted',
-    kind: 'follow_up',
-    content: [{ type: 'text', text: 'What is the archive status?' }],
-  })
-  await session.run({ until: 'turn-end', signal: new AbortController().signal })
-  expect(executed).toEqual([])
-  expect(await lastText(session)).toContain(marker)
-})
+it.each(['owner', 'extension'] as const)(
+  'answers a standalone %s query and denies a spontaneous action call',
+  async (role) => {
+    const executed: unknown[] = []
+    const { session } = await fixture([toolTurn('comment', args), textTurn(marker)], {
+      tool: writer(executed),
+      action: roles,
+    })
+    await session.enqueue('next-turn', {
+      actor: { ...actor, role },
+      ...(role === 'extension' ? { trust: 'untrusted' as const, kind: 'follow_up' as const } : {}),
+      content: [{ type: 'text', text: role === 'owner' ? 'Hello' : 'What is the archive status?' }],
+    })
+    await session.run({ until: 'turn-end', signal: new AbortController().signal })
+    expect(executed).toEqual([])
+    expect(await lastText(session)).toContain(marker)
+  },
+)
 
 it('settles a default-loop draft overflow without a network retry', async () => {
   const draft = 'X中😀한'.repeat(12000)

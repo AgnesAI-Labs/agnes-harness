@@ -67,7 +67,7 @@ export function checkModelToolCall(
   if (check.error) return { refusal: { code: 'TOOL_ARGS_INVALID', text: check.error }, events: check.events }
   try {
     const policy = resolveValidatedToolCallPolicy(def, call.args as JsonValue)
-    const rejected = checkAction(s, def, call.args, offered, policy.resolvedPolicy.isReadOnly)
+    const rejected = checkAction(s, def, call.args, offered)
     if (rejected) return { refusal: { code: 'TOOL_POLICY_INVALID', text: rejected }, events: check.events }
     return { policy, events: check.events }
   } catch (error) {

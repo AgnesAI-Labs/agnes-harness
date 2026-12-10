@@ -78,6 +78,7 @@ export type PhysicalAdmission = Readonly<{
   tailCut: number
   projectionProof: string
   inputTokens: number
+  reservationTokens?: number
 }>
 
 const admitted = new WeakMap<
@@ -133,7 +134,7 @@ export async function admitPhysical(s: SessionImpl, issued: Issued, wire: Reques
     reading.routeFingerprint !== issued.p.primary?.routeStamp
   )
     throw new CoreError('E_BUDGET', 'frozen compaction routes changed before physical admission')
-  const inputTokens = await admitSummaryWire(s, live.issued, wire)
+  const measurement = await admitSummaryWire(s, live.issued, wire)
   if (!matchesSegment(s, issued.segmentWire, wire))
     throw new CoreError('E_ENVELOPE', 'physical request differs from issued summary sources')
   const check = () => {
@@ -156,7 +157,7 @@ export async function admitPhysical(s: SessionImpl, issued: Issued, wire: Reques
       reading.tokens,
       reading.room,
     ]),
-    inputTokens,
+    ...measurement,
   })
   return issuePhysicalAdmission(issued.plan.ticket, wire, proof, check)
 }

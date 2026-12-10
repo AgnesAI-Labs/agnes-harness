@@ -34,8 +34,10 @@ export { mediaLedgerForHeader } from './request-freeze.js'
 
 import {
   fitImplicitOutput,
+  primaryReservationInput,
   rememberOutputLimit,
   requestedOutputLimit,
+  reservePrimaryInput,
   wireInputUpperBound,
 } from './implicit-output.js'
 
@@ -52,7 +54,6 @@ import { childReceiptNarrative } from '../../child/receipts.js'
 import {
   bindPrimaryPermit,
   releaseTreeReservation,
-  reserveTreeBudget,
   treeBudgetApplies,
   treePermitOf,
 } from '../../child/runtime-budget.js'
@@ -742,11 +743,7 @@ export async function admitInferenceRequest(
       return { phase: 'terminal', reason: 'budget' }
     }
     if (treeApplies) {
-      const projected = await s.d.runtime.billingProjected({
-        tokensEstimate: inputTokens,
-        model: target.model,
-      })
-      const tree = await reserveTreeBudget(s, projected.credits, target, inputTokens, owner, wire.derivedHash)
+      const { tree, reservedInput } = await reservePrimaryInput(s, wire, owner, inputTokens, earlyCount)
       if (tree !== 'ok') return { phase: 'terminal', reason: tree.reason }
       const bound = treePermitOf(s, owner)
       if (bound?.maxTokens !== undefined) {
@@ -766,6 +763,7 @@ export async function admitInferenceRequest(
           if (
             finalInput == null ||
             finalInput > inputTokens ||
+            primaryReservationInput(s, wire, finalInput, earlyCount) > reservedInput ||
             s.ac.signal.aborted ||
             !fitsPrimaryBounds(
               s.d.provider,

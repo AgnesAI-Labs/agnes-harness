@@ -155,6 +155,7 @@ export const localOpenAIAdapter = defineModelAdapter({
     })
     const instance: ModelAdapterInstance = {
       id: pi.id,
+      count: pi.count.bind(pi),
       localBounds: pi.localBounds.bind(pi),
       physicalSendGate: pi.physicalSendGate,
       routes: () =>

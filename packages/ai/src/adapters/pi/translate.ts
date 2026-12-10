@@ -1,6 +1,7 @@
 import type { ResponseMeta, ToolCall } from '@agnes/protocol'
 import type { Api, AssistantMessageEvent, Model } from '@earendil-works/pi-ai'
 import type { WireEvent } from '../../adapter.js'
+import { canonicalJson } from '../../hash.js'
 import { classifyPiError } from './errors.js'
 
 /**
@@ -161,6 +162,7 @@ export class PiTerminalEvidence {
   private output: number | null = null
   private cachedRead: number | null = null
   private split?: { input: number; cacheRead: number; cacheWrite: number }
+  private pendingUsageTrailer: string | undefined
   private usages = 0
   constructor(private readonly api: string) {}
 
@@ -175,6 +177,8 @@ export class PiTerminalEvidence {
     if (!value || typeof value !== 'object') return
     const event = value as {
       type?: string
+      id?: string
+      model?: string
       choices?: { finish_reason?: unknown; usage?: Record<string, unknown> }[]
       usage?: Record<string, unknown>
       message?: { usage?: Record<string, unknown> }
@@ -182,15 +186,28 @@ export class PiTerminalEvidence {
       response?: {
         status?: string
         incomplete_details?: { reason?: string }
+        error?: unknown
+        output?: { type?: string; status?: string; content?: { type?: string }[] }[]
         usage?: Record<string, unknown>
       }
     }
     if (this.api === 'openai-completions' || this.api === 'mistral-conversations') {
+      const pending = this.pendingUsageTrailer
+      this.pendingUsageTrailer = undefined
       if (!Array.isArray(event.choices)) return
       for (const choice of event.choices)
         if (typeof choice?.finish_reason === 'string') this.finishReasons.push(choice.finish_reason)
       const usage = event.usage ?? event.choices[0]?.usage
       if (usage) {
+        // Some Completions servers repeat the finish frame's cumulative usage in the
+        // following empty-choice trailer. Accept one identical, response-bound copy.
+        const stamp =
+          typeof event.id === 'string' && event.id && typeof event.model === 'string' && event.model
+            ? canonicalJson([event.id, event.model, usage])
+            : undefined
+        if (!event.choices.length && pending && stamp === pending) return
+        if (!this.usages && event.choices.length === 1 && event.choices[0]?.finish_reason === 'stop')
+          this.pendingUsageTrailer = stamp
         this.usages++
         this.inputTotal = rawCount(usage.prompt_tokens)
         this.cachedRead = rawCount(
@@ -207,15 +224,25 @@ export class PiTerminalEvidence {
       }
     } else if (
       this.api.endsWith('responses') &&
-      ['response.completed', 'response.incomplete', 'response.failed'].includes(event.type ?? '')
+      typeof event.type === 'string' &&
+      ['response.completed', 'response.incomplete', 'response.failed'].includes(event.type)
     ) {
       const response = event.response
-      if (typeof response?.status === 'string')
-        this.finishReasons.push(
-          response.incomplete_details?.reason
-            ? response.status + '.' + response.incomplete_details.reason
-            : response.status,
+      // Responses names a normal stop on the envelope. An incomplete, failed or
+      // refused response cannot authorize a summary even when it streamed text.
+      const completed =
+        event.type === 'response.completed' &&
+        response?.status === 'completed' &&
+        !response.error &&
+        !response.incomplete_details &&
+        Array.isArray(response.output) &&
+        response.output.every(
+          (item) =>
+            (item.type === 'message' || item.type === 'reasoning') &&
+            (item.status === undefined || item.status === 'completed') &&
+            !item.content?.some((part) => part.type === 'refusal'),
         )
+      this.finishReasons.push(completed ? 'stop' : event.type)
       this.usages++
       this.inputTotal = rawCount(response?.usage?.input_tokens)
       this.cachedRead = rawCount(

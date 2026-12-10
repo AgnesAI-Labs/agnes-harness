@@ -208,6 +208,17 @@ it.each([false, true])('sends a priced local-openai primary with recording=%s', 
       secrets: () => 'loopback',
       pricing: { creditsPerUsd: 1 },
     })
+    const request = {
+      ...body(),
+      route,
+      model: model.id,
+      messages: [{ role: 'user' as const, content: [{ type: 'text' as const, text: 'Ready?' }] }],
+    }
+    expect(await provider.count?.(request, { signal: new AbortController().signal })).toMatchObject({
+      source: 'local-tokenizer',
+      boundHash: request.derivedHash,
+      contentTokens: { input: 2, output: 2 },
+    })
     const { session } = await openSession({
       provider,
       contract: { contract_id: null, parser_version: PARSER_VERSION },

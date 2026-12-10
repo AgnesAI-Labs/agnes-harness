@@ -54,3 +54,10 @@ export function inputBound(provider: Provider, wire: RequestBody, counted?: numb
   const bound = counted && counted > 0 ? counted : provider.localBounds?.(wire)?.inputTokens
   return bound !== undefined && Number.isSafeInteger(bound) && bound > 0 ? bound : undefined
 }
+
+/** A local text count can size a window without bounding the provider's bill.
+ * Use the adapter's conservative token envelope for holds when available. */
+export function reservationInput(provider: Provider, wire: RequestBody, tokens: number, local: boolean) {
+  const upper = local && provider.localBounds?.(wire)?.inputTokens
+  return typeof upper === 'number' && Number.isSafeInteger(upper) ? Math.max(tokens, upper) : tokens
+}

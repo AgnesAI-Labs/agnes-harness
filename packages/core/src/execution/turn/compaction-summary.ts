@@ -19,7 +19,7 @@ import { freezeContextHistory } from '../../request/context-history.js'
 import { bindWire } from '../../request/context-send.js'
 import { deriveRequest, requestMemoryRevision } from '../../request/derive.js'
 import type { RequestBody as MintedRequestBody } from '../../request/mint.js'
-import { fundedOutputLimit } from '../../request/model-limits.js'
+import { fundedOutputLimit, reservationInput } from '../../request/model-limits.js'
 import { primaryPriceGate } from '../../request/primary-price-gate.js'
 import { toProviderRequest } from '../../request/to-provider.js'
 import { applyBeforeRequestPatches } from '../../request/transforms.js'
@@ -50,7 +50,7 @@ export type Prefix = Pick<MintedRequestBody, 'sections' | 'tools' | 'model' | 's
 }
 export type SummarySegment = {
   issued?: Issued
-  frozen?: { wire: import('@agnes/protocol').RequestBody; inputTokens: number | undefined }
+  frozen?: { wire: import('@agnes/protocol').RequestBody; inputTokens?: number; reservationTokens?: number }
   paid?: PaidBinding
   narrowNodes?: readonly SurfaceNode[]
   nodes: readonly SurfaceNode[]
@@ -389,13 +389,12 @@ export async function summaryRequest(
     sessionKey: s.key,
     derivedHash: derived.header.derived_hash,
   })
-  let inputTokens: number | undefined
+  const measurement = issued ? await admitSummaryWire(s, issued, wire) : undefined
   if (issued) {
-    inputTokens = await admitSummaryWire(s, issued, wire)
     issued.requestHash = wire.derivedHash
     if (issued.plan.mode === 'async') issued.segmentWire = structuredClone(wire)
   } else bindWire(wire, history)
-  return { derived, wire, inputTokens }
+  return { derived, wire, ...measurement }
 }
 
 /** Reapply the summary window to the actual final wire, including adapter contract
@@ -443,7 +442,7 @@ export async function admitSummaryWire(
     record?.contextWindow ?? Infinity,
     contextWindowFor(s, target.route, target.model, 'compaction'),
   )
-  const { tokens, modelSnapshot } = await countStructuredWire(s, issued.p, wire, check)
+  const { tokens, modelSnapshot, source } = await countStructuredWire(s, issued.p, wire, check)
   if (modelSnapshot !== issued.minimumOutput.modelSnapshot)
     throw new CoreError('E_BUDGET', 'summary output and physical input count use different model snapshots')
   check()
@@ -452,7 +451,10 @@ export async function admitSummaryWire(
       'E_BUDGET',
       'authorized summary input and thinking/output reserve exceed compaction window',
     )
-  return tokens
+  return {
+    inputTokens: tokens,
+    reservationTokens: reservationInput(s.d.provider, wire, tokens, source === 'local-tokenizer'),
+  }
 }
 
 export function summaryInputTokens(wire: Awaited<ReturnType<typeof summaryRequest>>['wire']): number {
@@ -558,15 +560,19 @@ async function summarize(
   thinkingOverride?: ThinkingLevel,
   signal = s.ac.signal,
 ): Promise<SummaryResult> {
-  const { wire, inputTokens: counted } =
-    segment.frozen ?? (await summaryRequest(s, plan, segment, calls, target, prefix, thinkingOverride))
+  const {
+    wire,
+    inputTokens: counted,
+    reservationTokens,
+  } = segment.frozen ?? (await summaryRequest(s, plan, segment, calls, target, prefix, thinkingOverride))
   const inputTokens = counted ?? summaryInputTokens(wire)
   const output = fundedOutputLimit(s.d.provider, wire, plan.maxTokens)
   if (!Number.isSafeInteger(output)) return refuseSpend(s, segment)
   if (segment.issued && inputTokens + output > contextWindowFor(s, target.route, target.model, 'compaction'))
     throw new CoreError('E_ENVELOPE', 'frozen summary exceeds compaction window')
+  const forHold = reservationTokens ?? inputTokens
   const projected = await s.d.runtime.billingProjected({
-    tokensEstimate: inputTokens + output,
+    tokensEstimate: forHold + output,
     model: target.model,
   })
   const pricing = segment.paid && structuredClone(s.d.provider.catalogPricing?.(target.route, target.model))
@@ -574,7 +580,7 @@ async function summarize(
   if (segment.paid) {
     try {
       if (!pricing) return refuseSpend(s, segment)
-      quote = Math.max(quote, summaryQuote(s, target, inputTokens, output, pricing))
+      quote = Math.max(quote, summaryQuote(s, target, forHold, output, pricing))
     } catch {
       return refuseSpend(s, segment)
     }
@@ -621,7 +627,7 @@ async function summarize(
       effectId: effect.effectId,
       requestHash: sha256Hex(canonicalJson(wire)),
     },
-    inputTokens,
+    forHold,
     { maxOutputTokens: output, ...(segment.paid ? { syncSummary: true } : {}) },
   )
   if (tree.status === 'blocked' || tree.status === 'terminal') {
