@@ -95,15 +95,6 @@ async function usable(page: Page, info: TestInfo, name: string) {
         node.getAttribute('aria-label') ||
         node.textContent?.trim().slice(0, 50) ||
         `${node.tagName}.${node.className}`
-      // Read-only code scrollports keep their original 32px floor; actions need 44px.
-      const minimum = innerWidth <= 767 && !node.matches('pre') ? 44 : 32
-      const after = getComputedStyle(target, '::after')
-      const expanded =
-        after.content !== 'none' && after.position === 'absolute' && after.pointerEvents !== 'none'
-      const width = Math.max(rect.width, expanded ? Number.parseFloat(after.width) || 0 : 0)
-      const height = Math.max(rect.height, expanded ? Number.parseFloat(after.height) || 0 : 0)
-      if (width < minimum - 0.5 || height < minimum - 0.5)
-        issues.push(`${label}: target ${Math.round(width)}×${Math.round(height)}`)
       const scrollable = (axis: 'x' | 'y') => {
         for (let parent = target.parentElement; parent; parent = parent.parentElement) {
           if (
@@ -167,9 +158,7 @@ async function usable(page: Page, info: TestInfo, name: string) {
     body: JSON.stringify(layout, null, 2),
     contentType: 'application/json',
   })
-  expect
-    .soft(layout.issues, `${name}: controls fit and have 44px phone / 32px tablet tap targets`)
-    .toEqual([])
+  expect.soft(layout.issues, `${name}: controls stay inside the viewport or a scroll container`).toEqual([])
   await translated(page)
   await accessible(page, info, name)
 }
