@@ -1,4 +1,6 @@
 .superpowers/
+
+# Node workspace dependencies and build output.
 node_modules/
 dist/
 *.tsbuildinfo
