@@ -32,6 +32,7 @@ it('resolves managed cloud credentials privately, refuses rejected/missing crede
   const key = 'agh_sk_synthetic-cloud-key'
   const token = `zzzzzzzz.${'A'.repeat(22)}.${'B'.repeat(43)}`
   const expiresAt = Date.now() + 3_600_000
+  const metadata = { label: 'Cloud fixture', createdAt: new Date().toISOString() }
   try {
     await expect(authorizeCloudConnection(input, store)).rejects.toMatchObject({
       data: { reason: 'CONFIG_CREDENTIAL_NOT_FOUND' },
@@ -158,39 +159,79 @@ it('resolves managed cloud credentials privately, refuses rejected/missing crede
       await expect(
         authorizeCloudConnection(sandbox, store, async () => Response.json(body)),
       ).rejects.toMatchObject({ data: { reason: 'CONFIG_AUTH_UNAVAILABLE' } })
-    vi.stubEnv('AGH_LLMSG_API_BASE_URL', undefined)
-    const defaultAddresses: string[] = []
-    await expect(
-      authorizeCloudConnection({ credentialRef: id }, store, async (url, init) => {
-        defaultAddresses.push(String(url))
-        if (String(url).endsWith('/llmsg/api/agh/connection')) {
-          expect(new Headers(init?.headers).get('authorization')).toBe(`Bearer ${key}`)
-          expect(JSON.parse(String(init?.body))).toEqual({})
-          return Response.json({
-            code: 200,
-            data: { sandbox_url: sandbox.origin, traffic_token: 'business-fixture' },
-          })
-        }
-        expect(new Headers(init?.headers).get('e2b-traffic-access-token')).toBe('business-fixture')
-        return Response.json({ token, expiresAt })
-      }),
-    ).resolves.toEqual({ origin: sandbox.origin, token, expiresAt, trafficToken: 'business-fixture' })
-    expect(defaultAddresses).toEqual([
-      'https://api.llm.sg/llmsg/api/agh/connection',
-      `${sandbox.origin}/_agnes/remote-frontend/auth`,
-    ])
-    for (const failure of ['network', 'http'] as const) {
-      vi.stubEnv('AGH_LLMSG_API_BASE_URL', 'https://broker.fixture')
-      const failedAddresses: string[] = []
-      await expect(
-        authorizeCloudConnection({ credentialRef: id }, store, async (url) => {
-          failedAddresses.push(String(url))
-          if (failure === 'network') throw Error('synthetic network failure')
-          return new Response('', { status: 500 })
-        }),
-      ).rejects.toMatchObject({ data: { reason: 'CONFIG_AUTH_UNAVAILABLE' } })
-      expect(failedAddresses).toEqual(['https://broker.fixture/llmsg/api/agh/connection'])
+    for (const [selectedKey, override, endpoint] of [
+      [key, undefined, 'https://api.llm.sg/llmsg/api/agh/connection'],
+      ['agh_sk_lgl_synthetic', undefined, 'https://api.llm.sg/llmsg/api/agh/connection'],
+      ['agh_sk_pgl_synthetic', undefined, 'https://platform-backend.agnes-ai.com/api/agh/connection'],
+      ['agh_sk_pcn_synthetic', undefined, 'https://platform-backend.agnes-ai.cn/api/agh/connection'],
+      [key, 'https://broker.fixture', 'https://broker.fixture/llmsg/api/agh/connection'],
+      ['agh_sk_lgl_synthetic', 'https://broker.fixture', 'https://broker.fixture/llmsg/api/agh/connection'],
+      ['agh_sk_pgl_synthetic', 'https://broker.fixture', 'https://broker.fixture/api/agh/connection'],
+      ['agh_sk_pcn_synthetic', 'https://broker.fixture', 'https://broker.fixture/api/agh/connection'],
+      ['agh_sk_lcn_synthetic', 'https://broker.fixture', 'https://broker.fixture/llmsg/api/agh/connection'],
+    ] as const) {
+      vi.stubEnv('AGH_LLMSG_API_BASE_URL', override)
+      await store.putGeneric(id, selectedKey, metadata)
+      for (const origin of [undefined, sandbox.origin]) {
+        const addresses: string[] = []
+        await expect(
+          authorizeCloudConnection(
+            { credentialRef: id, ...(origin === undefined ? {} : { origin }) },
+            store,
+            async (url, init) => {
+              addresses.push(String(url))
+              if (String(url) === endpoint) {
+                expect(new Headers(init?.headers).get('authorization')).toBe(`Bearer ${selectedKey}`)
+                expect(JSON.parse(String(init?.body))).toEqual(origin ? { sandbox_url: origin } : {})
+                return Response.json({
+                  code: 200,
+                  data: { sandbox_url: sandbox.origin, traffic_token: 'business-fixture' },
+                })
+              }
+              expect(String(url)).toBe(`${sandbox.origin}/_agnes/remote-frontend/auth`)
+              expect(JSON.parse(String(init?.body))).toEqual({ key: selectedKey })
+              expect(new Headers(init?.headers).get('e2b-traffic-access-token')).toBe('business-fixture')
+              return Response.json({ token, expiresAt })
+            },
+          ),
+        ).resolves.toEqual({
+          ...(origin ? {} : { origin: sandbox.origin }),
+          token,
+          expiresAt,
+          trafficToken: 'business-fixture',
+        })
+        expect(addresses).toEqual([endpoint, `${sandbox.origin}/_agnes/remote-frontend/auth`])
+      }
     }
+    vi.stubEnv('AGH_LLMSG_API_BASE_URL', undefined)
+    const unavailable = vi.fn<typeof fetch>()
+    await expect(authorizeCloudConnection({ credentialRef: id }, store, unavailable)).rejects.toMatchObject({
+      data: { reason: 'CLOUD_BROKER_REQUIRED' },
+    })
+    expect(unavailable).not.toHaveBeenCalled()
+    for (const [selectedKey, override, endpoint] of [
+      [key, 'https://broker.fixture', 'https://broker.fixture/llmsg/api/agh/connection'],
+      ['agh_sk_pgl_synthetic', undefined, 'https://platform-backend.agnes-ai.com/api/agh/connection'],
+      ['agh_sk_pcn_synthetic', undefined, 'https://platform-backend.agnes-ai.cn/api/agh/connection'],
+      ['agh_sk_pgl_synthetic', 'https://broker.fixture', 'https://broker.fixture/api/agh/connection'],
+      ['agh_sk_pcn_synthetic', 'https://broker.fixture', 'https://broker.fixture/api/agh/connection'],
+      ['agh_sk_lcn_synthetic', 'https://broker.fixture', 'https://broker.fixture/llmsg/api/agh/connection'],
+    ] as const) {
+      vi.stubEnv('AGH_LLMSG_API_BASE_URL', override)
+      await store.putGeneric(id, selectedKey, metadata)
+      for (const failure of ['network', 'http'] as const) {
+        const failedAddresses: string[] = []
+        await expect(
+          authorizeCloudConnection({ credentialRef: id }, store, async (url) => {
+            failedAddresses.push(String(url))
+            if (failure === 'network') throw Error('synthetic network failure')
+            return new Response('', { status: 500 })
+          }),
+        ).rejects.toMatchObject({ data: { reason: 'CONFIG_AUTH_UNAVAILABLE' } })
+        expect(failedAddresses).toEqual([endpoint])
+      }
+    }
+    await store.putGeneric(id, key, metadata)
     vi.stubEnv('AGH_LLMSG_API_BASE_URL', '')
     await expect(
       authorizeCloudConnection(sandbox, store, async () => {
