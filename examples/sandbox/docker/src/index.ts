@@ -57,7 +57,10 @@ export function probeDocker(signal?: AbortSignal): Promise<SandboxCapabilities> 
     }
     let child: ChildProcess
     try {
-      child = spawn('docker', ['info', '--format', '{{.OSType}}'], {
+      // Server.Os is the daemon's OS, the same value as `docker info`'s OSType. `docker info`
+      // also runs every installed CLI plugin's metadata command before it answers, which can
+      // outlast the timeout below on a cold runner while the daemon itself is healthy.
+      child = spawn('docker', ['version', '--format', '{{.Server.Os}}'], {
         stdio: ['ignore', 'pipe', 'ignore'],
         windowsHide: true,
       })
