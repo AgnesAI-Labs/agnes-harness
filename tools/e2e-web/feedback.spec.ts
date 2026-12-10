@@ -1,4 +1,4 @@
-import { startProviderFixture } from '../acceptance/provider-fixture.js'
+import { FIXTURE_MODEL, startProviderFixture } from '../acceptance/provider-fixture.js'
 import { expect, test } from './fixtures.js'
 import { accessible, translated } from './quality.js'
 import { advanced, chooseWorkspace, fresh, preferences, section, settings, turn } from './ui.js'
@@ -9,8 +9,7 @@ test('message feedback drafts a Skill with a scripted local model and publishes 
 }, info) => {
   test.setTimeout(240_000)
   const client = await runtime.connect()
-  const model = (await client.config.test({ providerId: 'deepseek' })).models[0]?.id
-  if (!model) throw new Error('Missing reviewed fixture model')
+  const model = FIXTURE_MODEL
   const fixture = await startProviderFixture(
     JSON.stringify({
       name: 'review-evidence',

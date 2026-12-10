@@ -2,7 +2,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { AGH_DIR, type ArtifactReadResult } from '@agnes/protocol'
 import type { Page } from '@playwright/test'
-import { startProviderFixture } from '../acceptance/provider-fixture.js'
+import { FIXTURE_MODEL, startProviderFixture } from '../acceptance/provider-fixture.js'
 import { expect, test } from './fixtures.js'
 import { accessible, screen, settled, translated } from './quality.js'
 import type { Runtime } from './runtime.js'
@@ -144,8 +144,7 @@ test('UI first run, Agent selection, demo read/cancel, account save and restart 
   await turn(page, 'Recovered after explicit cancellation')
   await quality(page, info, 'demo-cancel')
   const client = await runtime.connect()
-  const model = (await client.config.test({ providerId: 'deepseek' })).models[0]?.id
-  if (!model) throw new Error('The installed provider catalog must supply a local fixture model')
+  const model = FIXTURE_MODEL
   const provider = await startProviderFixture('UI_CREDENTIAL_PERSISTED', undefined, model)
   try {
     await settings(page)
@@ -239,8 +238,7 @@ test('UI MCP stdio and skills slash reach the real host', async ({ page, runtime
   await runtime.cli(['mcp', 'trust', 'e2e', '--expected-revision', await revision(), '--yes'])
   await runtime.cli(['mcp', 'enable', 'e2e', '--expected-revision', await revision(), '--yes'])
   const client = await runtime.connect()
-  const model = (await client.config.test({ providerId: 'deepseek' })).models[0]?.id
-  if (!model) throw new Error('The local provider catalog must contain a model')
+  const model = FIXTURE_MODEL
   const provider = await startProviderFixture(
     'E2E_SKILL_RESPONSE',
     { name: 'tool_describe', args: { name: 'mcp__e2e__echo' } },
@@ -416,16 +414,12 @@ test('UI background jobs and schedule cards persist observable results', async (
   await section(page, 'jobs')
   const terminal = page.getByTestId('terminal-panel')
   await expect(terminal).toBeVisible()
-  await terminal.getByTestId('terminal-tab').filter({ hasText: 'E2E_JOB_OK' }).click()
   const job = (await session.jobsRead()).jobs.find((row) => row.command.includes('E2E_JOB_OK'))
   if (!job) throw new Error('Completed agent job required')
   expect(job.status).toBe('completed')
-  await expect(
-    page.getByTestId('workbench-terminal-output').locator('.xterm-accessibility-tree'),
-  ).toContainText(`Process exited (${job.code})`)
-  await expect(
-    page.getByTestId('workbench-terminal-output').locator('.xterm-accessibility-tree'),
-  ).toContainText('E2E_JOB_OK')
+  expect((await session.jobsRead(job.id)).job?.stdout).toContain('E2E_JOB_OK')
+  // An exited one-shot agent shell keeps its result on the job but opens no terminal tab.
+  await expect(terminal.getByTestId('terminal-tab').filter({ hasText: 'E2E_JOB_OK' })).toHaveCount(0)
   // The interactive PTY flow is covered in workbench.spec.ts, where terminals now live.
   await section(page, 'schedules')
   await expect(page.getByTestId('schedules-row')).toContainText('E2E tool reminder')
