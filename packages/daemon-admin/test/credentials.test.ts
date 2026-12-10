@@ -175,21 +175,25 @@ it('resolves managed cloud credentials privately, refuses rejected/missing crede
       for (const origin of [undefined, sandbox.origin]) {
         const addresses: string[] = []
         await expect(
-          authorizeCloudConnection({ credentialRef: id, origin }, store, async (url, init) => {
-            addresses.push(String(url))
-            if (String(url) === endpoint) {
-              expect(new Headers(init?.headers).get('authorization')).toBe(`Bearer ${selectedKey}`)
-              expect(JSON.parse(String(init?.body))).toEqual(origin ? { sandbox_url: origin } : {})
-              return Response.json({
-                code: 200,
-                data: { sandbox_url: sandbox.origin, traffic_token: 'business-fixture' },
-              })
-            }
-            expect(String(url)).toBe(`${sandbox.origin}/_agnes/remote-frontend/auth`)
-            expect(JSON.parse(String(init?.body))).toEqual({ key: selectedKey })
-            expect(new Headers(init?.headers).get('e2b-traffic-access-token')).toBe('business-fixture')
-            return Response.json({ token, expiresAt })
-          }),
+          authorizeCloudConnection(
+            { credentialRef: id, ...(origin === undefined ? {} : { origin }) },
+            store,
+            async (url, init) => {
+              addresses.push(String(url))
+              if (String(url) === endpoint) {
+                expect(new Headers(init?.headers).get('authorization')).toBe(`Bearer ${selectedKey}`)
+                expect(JSON.parse(String(init?.body))).toEqual(origin ? { sandbox_url: origin } : {})
+                return Response.json({
+                  code: 200,
+                  data: { sandbox_url: sandbox.origin, traffic_token: 'business-fixture' },
+                })
+              }
+              expect(String(url)).toBe(`${sandbox.origin}/_agnes/remote-frontend/auth`)
+              expect(JSON.parse(String(init?.body))).toEqual({ key: selectedKey })
+              expect(new Headers(init?.headers).get('e2b-traffic-access-token')).toBe('business-fixture')
+              return Response.json({ token, expiresAt })
+            },
+          ),
         ).resolves.toEqual({
           ...(origin ? {} : { origin: sandbox.origin }),
           token,
