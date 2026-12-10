@@ -128,7 +128,7 @@ jobs:
       - name: Windows conversation MCP registration
         if: runner.os == 'Windows' && matrix.shard == '2/6'
         run: pnpm exec vitest run packages/daemon/test/conversation-mcp.e2e.test.ts --maxWorkers=1
-      # These metadata cases invoke the real system shell under its original 10s probe deadline.
+      # These metadata cases invoke the real system shell under its 30s probe deadline.
       - name: Windows PowerShell metadata
         if: runner.os == 'Windows' && matrix.shard == '3/6'
         env: { AGNES_POWERSHELL_PROBE_TRACE: '1' }

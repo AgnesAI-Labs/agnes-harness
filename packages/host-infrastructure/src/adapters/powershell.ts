@@ -277,7 +277,9 @@ export async function probePowerShell(path: string): Promise<PowerShellDescripto
         '-EncodedCommand',
         Buffer.from(probeScript, 'utf16le').toString('base64'),
       ],
-      { encoding: 'utf8', timeout: 10_000, maxBuffer: 16_384, windowsHide: true },
+      // A cold Windows PowerShell 5.1 start on a loaded machine can exceed 10s. A healthy shell
+      // answers long before this deadline, which only bounds one that hangs.
+      { encoding: 'utf8', timeout: 30_000, maxBuffer: 16_384, windowsHide: true },
     )
     output = { stdout, stderr }
     next('decode')
