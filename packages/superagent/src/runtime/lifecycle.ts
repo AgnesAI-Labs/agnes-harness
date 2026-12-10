@@ -52,7 +52,8 @@ export interface Lifecycle {
    * Checks the setup again, as "check again" in the panel and a saved Source ask: a start that waits for setup or failed
    * runs again, from the agent environment on. A running app resolves its agent account again, has its environment
    * written and checked as a start does, and resolves its deployment again; a check that fails refuses its sessions as a
-   * failed start does, until a recheck passes. Returns at once.
+   * failed start does, until a recheck passes. One asked while a start is in progress runs once that start settles.
+   * Returns at once.
    */
   recheck(): void
 }
@@ -415,6 +416,26 @@ async function applyEnvironment(
   return plan
 }
 
+/** Refuses the tools of every Superagent session the store knows, for `reason`; the owner's sessions are untouched. */
+function refuseAll(deps: LifecycleDeps, reason: string, warn: (text: string) => void): void {
+  if (deps.refusingState) {
+    try {
+      deps.hooks.set(deps.refusingState(reason))
+      return
+    } catch (error) {
+      warn(`Superagent could not read its sessions: ${message(error)}`)
+    }
+  }
+  let ids: string[]
+  try {
+    ids = (deps.registeredSessions ?? (() => storedSessionIds(deps.store)))()
+  } catch (error) {
+    warn(`Superagent could not list its sessions: ${message(error)}`)
+    ids = [ORCHESTRATOR_KEY]
+  }
+  deps.hooks.set(refusingSessions(new Set(ids), reason))
+}
+
 export function createLifecycle(deps: LifecycleDeps): Lifecycle {
   const { store, sessions, hooks } = deps
   const now = deps.now ?? Date.now
@@ -433,25 +454,7 @@ export function createLifecycle(deps: LifecycleDeps): Lifecycle {
   const reconcile = (running: SuperagentApp, sessionId: string, state: SessionState) =>
     reconcileSession(deps, running, sessionId, state, () => stopping)
 
-  /** Refuses the tools of every Superagent session the store knows, for `reason`; the owner's sessions are untouched. */
-  const refuse = (reason: string): void => {
-    if (deps.refusingState) {
-      try {
-        hooks.set(deps.refusingState(reason))
-        return
-      } catch (error) {
-        warn(`Superagent could not read its sessions: ${message(error)}`)
-      }
-    }
-    let ids: string[]
-    try {
-      ids = (deps.registeredSessions ?? (() => storedSessionIds(store)))()
-    } catch (error) {
-      warn(`Superagent could not list its sessions: ${message(error)}`)
-      ids = [ORCHESTRATOR_KEY]
-    }
-    hooks.set(refusingSessions(new Set(ids), reason))
-  }
+  const refuse = (reason: string): void => refuseAll(deps, reason, warn)
 
   /** Refuses Superagent's sessions while it starts, until the reconcile has read them. */
   const holdWhileStarting = (): void => {
@@ -568,9 +571,30 @@ export function createLifecycle(deps: LifecycleDeps): Lifecycle {
     retries.reset()
     attempt()
   }
+  /** A recheck asked while a start was in progress, which read the setup before it: it runs once that start settles. */
+  let again = false
+  const afterStart = async (signal: AbortSignal): Promise<void> => {
+    again = false
+    if (stopping || signal.aborted) return
+    if (live) return recheckRunning(live, signal)
+    if (status.state === 'setupRequired' || status.state === 'setupFailed' || status.state === 'failed')
+      await reopen(signal)
+  }
+  /** A start from the agent environment on, which replaces a pending attempt. */
+  function reopen(signal: AbortSignal): Promise<void> {
+    retries.cancel()
+    status = { state: 'starting' }
+    holdWhileStarting()
+    return open(signal)
+  }
   function attempt(): void {
     if (!work || stopping || !aborter) return
     const { signal } = aborter
+    if (status.state === 'starting' && !live) {
+      if (!again) work = work.then(() => afterStart(signal))
+      again = true
+      return
+    }
     if (live) {
       // After the one before it, if any; this replaces a pending attempt.
       const running = live
@@ -580,17 +604,14 @@ export function createLifecycle(deps: LifecycleDeps): Lifecycle {
     }
     if (status.state !== 'setupRequired' && status.state !== 'setupFailed' && status.state !== 'failed')
       return
-    // This attempt replaces a pending one.
-    retries.cancel()
-    status = { state: 'starting' }
-    holdWhileStarting()
-    work = open(signal)
+    work = reopen(signal)
   }
 
   return {
     async start() {
       if (work) return
       stopping = false
+      again = false
       retries.reset()
       status = { state: 'starting' }
       holdWhileStarting()

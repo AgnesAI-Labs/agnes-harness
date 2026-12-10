@@ -439,7 +439,7 @@ describe('enable', () => {
     expect(log).toContain('app.reconfigure')
   })
 
-  it('runs a start that waited for setup again on a recheck, from the agent environment on, and ignores a recheck while it starts', async () => {
+  it('runs a start that waited for setup again on a recheck, from the agent environment on, and a recheck while it starts once it runs', async () => {
     let unset = true
     const { lifecycle } = setup({
       environment: async () => {
@@ -454,10 +454,85 @@ describe('enable', () => {
     unset = false
     lifecycle.recheck()
     lifecycle.recheck()
+    lifecycle.recheck()
     await lifecycle.settled()
-    expect(log.filter((line) => line === 'environment')).toHaveLength(2)
+    expect(
+      log.filter((line) => line === 'environment'),
+      'the rechecks during the start run once',
+    ).toHaveLength(3)
     expect(log.filter((line) => line === 'app.start')).toHaveLength(1)
     expect(lifecycle.status()).toEqual({ state: 'running' })
+  })
+
+  it('applies a setting saved during a slow start once that start settles, and none after a stop', async () => {
+    // The start reads the setup, then waits; a person saves a setting and the panel asks for a recheck meanwhile.
+    let cli: string | undefined
+    let gate: Promise<void> | undefined
+    const { lifecycle, app } = setup({
+      environment: async () => {
+        const read = cli
+        log.push(`environment ${read ?? 'unset'}`)
+        await gate
+        if (!read) throw new SetupError('agentCliUnset')
+        return { stateDir: '/state', account: { ...plan.account, cli: read } }
+      },
+      verifyEnvironment: async (_stateDir, cfg) => {
+        log.push(`verify ${cfg.cli}`)
+      },
+    })
+    Object.assign(app, { reconfigure: async () => log.push('app.reconfigure') })
+    const slowly = async (save: () => void) => {
+      let release = () => {}
+      gate = new Promise<void>((resolve) => (release = resolve))
+      await vi.waitFor(() => expect(log.at(-1)).toMatch(/^environment /))
+      save()
+      lifecycle.recheck()
+      release()
+    }
+
+    // A start that read no CLI ends waiting for setup: the recheck starts it again with the saved one.
+    await lifecycle.start()
+    await slowly(() => (cli = '/bin/one'))
+    await lifecycle.settled()
+    expect(lifecycle.status()).toEqual({ state: 'running' })
+    expect(log.filter((line) => /^(environment|verify) /.test(line))).toEqual([
+      'environment unset',
+      'environment /bin/one',
+      'verify /bin/one',
+    ])
+
+    // A start that ends running with the old CLI (the same app, reconfigured) is rechecked with the new one.
+    await lifecycle.stop('disable')
+    log.length = 0
+    await lifecycle.start()
+    await slowly(() => (cli = '/bin/two'))
+    await lifecycle.settled()
+    expect(lifecycle.status()).toEqual({ state: 'running' })
+    expect(log.filter((line) => /^(environment|verify|app\.reconfigure)/.test(line))).toEqual([
+      'environment /bin/one',
+      'verify /bin/one',
+      'app.reconfigure',
+      'environment /bin/two',
+      'verify /bin/two',
+      'app.reconfigure',
+    ])
+
+    // A stop before the start settles drops the recheck.
+    await lifecycle.stop('disable')
+    log.length = 0
+    cli = undefined
+    await lifecycle.start()
+    let release = () => {}
+    gate = new Promise<void>((resolve) => (release = resolve))
+    await vi.waitFor(() => expect(log).toEqual(['environment unset']))
+    cli = '/bin/three'
+    lifecycle.recheck()
+    const stopped = lifecycle.stop('disable')
+    release()
+    await stopped
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(log).toEqual(['environment unset'])
+    expect(lifecycle.status()).toEqual({ state: 'stopped' })
   })
 
   it('starts from an empty database and never reads a DSH Superagent database beside it', async () => {
