@@ -2,12 +2,13 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { createProvider, NullContractStore, PARSER_VERSION, PiAdapter } from '@agnes/ai'
+import { createProvider, getApiKeyProvider, NullContractStore, PARSER_VERSION, PiAdapter } from '@agnes/ai'
 import { fakeModel } from '@agnes/ai/testkit'
 import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
 import { presetDefaults } from '@agnes/core-common/step/preset'
 import type { ReserveRequest } from '@agnes/extension-api'
 import { createProductionImageInputTokenFallback } from '@agnes/host'
+import { startWireCapture } from '@agnes/host/testkit'
 import { createSqliteStorage } from '@agnes/host-infrastructure/adapters/storage-sqlite'
 import type { Provider } from '@agnes/protocol'
 import { expect, it, vi } from 'vitest'
@@ -15,6 +16,7 @@ import { createSideCallPort } from '../src/loop/side-call.js'
 import { sideCallRequests } from '../src/loop/side-call-request.js'
 import { createSideCallEffectPort } from '../src/orchestrator/side-call-effect-port.js'
 import { executeSideCall } from '../src/orchestrator/side-call-executor.js'
+import { fixture as structuredSession } from './helpers/context-pipeline.js'
 import { actor, openSession } from './helpers/open-session.js'
 
 const png = {
@@ -41,7 +43,7 @@ const cases = [
   'side image',
   'side image instructions',
   'side legacy replay',
-  'side effective replay',
+  'side explicit replay',
   'side multiple choices',
   'side final multiple choices',
   'side image template',
@@ -278,9 +280,17 @@ it.each(cases)('funds the physical request across %s', async (mode) => {
       return result
     })
     const firstWriter = session
-    const invoke = async (id: string, owner = session, message = 'hello', deadlineMs = 10000) => {
+    const explicitReplay = mode === 'side explicit replay'
+    const invoke = async (
+      id: string,
+      owner = session,
+      message = 'hello',
+      deadlineMs = 10000,
+      explicit = explicitReplay,
+    ) => {
       if (!mode.startsWith('side')) return session.runInference()
       const port = createSideCallPort(owner)
+      const maxTokens = mode.endsWith('replay') ? (explicit ? 100 : undefined) : responses ? 1 : 2000
       const options = {
         invocationId: id,
         label: 'lookup',
@@ -289,12 +299,13 @@ it.each(cases)('funds the physical request across %s', async (mode) => {
         messages: [
           { role: 'user' as const, content: image ? [png] : [{ type: 'text' as const, text: message }] },
         ],
-        ...(mode.endsWith('replay') ? {} : { sampling: { maxTokens: responses ? 1 : 2000 } }),
+        ...(maxTokens === undefined ? {} : { sampling: { maxTokens } }),
       }
       if (mode.endsWith('replay') && owner === firstWriter) {
         const requests = sideCallRequests(owner)
         const plan = requests.resolve(await requests.prepare(options))
         const { requestHashVersion: _version, ...audit } = plan.audit
+        // Published bb4b55ad6 receipts bind exactly the caller's sampling.
         const hash = sha256Hex(
           canonicalJson({
             label: options.label,
@@ -302,7 +313,7 @@ it.each(cases)('funds the physical request across %s', async (mode) => {
             system: '',
             messages: options.messages,
             payload: undefined,
-            sampling: mode === 'side effective replay' ? { maxTokens: 100 } : undefined,
+            sampling: options.sampling,
             output: 'text',
             deadlineMs,
           }),
@@ -320,23 +331,6 @@ it.each(cases)('funds the physical request across %s', async (mode) => {
         )
       }
       const call = await port.prepare(options)
-      if (mode.endsWith('replay')) {
-        // A pre-clamp ledger hashed the caller's omitted sampling. Pin that historical contract.
-        expect(call.requestHash).toBe(
-          sha256Hex(
-            canonicalJson({
-              label: 'lookup',
-              target: call.target,
-              system: '',
-              messages: [{ role: 'user', content: [{ type: 'text', text: message }] }],
-              payload: undefined,
-              sampling: undefined,
-              output: 'text',
-              deadlineMs,
-            }),
-          ),
-        )
-      }
       return port.invoke(call, owner.ac.signal)
     }
     const permit = (q: ReserveRequest) =>
@@ -462,6 +456,9 @@ it.each(cases)('funds the physical request across %s', async (mode) => {
       await session.close()
       session = await open('upgraded')
       expect(await invoke('first')).toMatchObject({ status: 'ok', replayed: true })
+      await expect(invoke('first', session, 'hello', 10000, !explicitReplay)).rejects.toMatchObject({
+        code: 'E_RELATION',
+      })
       await expect(invoke('first', session, 'different')).rejects.toMatchObject({ code: 'E_RELATION' })
       await expect(invoke('first', session, 'hello', 9000)).rejects.toMatchObject({ code: 'E_RELATION' })
       expect(bodies).toHaveLength(1)
@@ -526,3 +523,89 @@ it.each(cases)('funds the physical request across %s', async (mode) => {
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+it.each(['implicit', 'explicit', 'image', 'image reserved', 'image contract', 'image prompt default'])(
+  'admits the exact final wire on a structured primary (%s)',
+  async (mode) => {
+    const server = await startWireCapture(() => ({ text: 'ok' }))
+    try {
+      const api = 'openai-completions',
+        baseUrl = server.baseUrl(api),
+        route = 'default'
+      const image = mode.startsWith('image')
+      const groq = getApiKeyProvider('groq')!
+      const record = image
+        ? fakeModel({
+            id: 'vision',
+            route,
+            input: ['text', 'image'],
+            contextWindow: 8192,
+            maxTokens: 8192,
+            cost: { input: 1, output: 1, cacheRead: 1, cacheWrite: 1 },
+            inputLimits: { maxRequestBytes: 1_048_576 },
+            ...(mode === 'image contract' ? { contract_id: 'fixture@1' } : {}),
+            ...(mode === 'image prompt default'
+              ? { compat: { chatTemplateKwargs: { instruction: 'extra prompt' } } }
+              : {}),
+          })
+        : (await groq.createAdapter({ modelIds: ['llama-3.1-8b-instant'] })).models('groq')[0]!
+      if (!image) expect(record).toMatchObject({ contextWindow: 131072, maxTokens: 131072 })
+      const model = { ...record, route, baseUrl }
+      const provider = createProvider({
+        adapters: [
+          new PiAdapter({
+            manualRoutes: [{ route, api, baseUrl, models: [model], credentialRef: 'secret://test/key' }],
+            maxRetries: 0,
+          }),
+        ],
+        routes: { primary: { route, model: model.id } },
+        contract: model.contract_id
+          ? {
+              prefixHash: () => sha256Hex('image policy'),
+              prefixBytes: () => Buffer.from('image policy'),
+              tools: () => [],
+              syntax: () => ({ toolCallFormats: ['native'] }),
+            }
+          : new NullContractStore(),
+        clock: Date.now,
+        secrets: () => 'loopback',
+        ...(mode === 'image reserved' ? { pricing: { creditsPerUsd: 1 } } : {}),
+      })
+      const preset = presetDefaults()
+      preset.model.id.primary = model.id
+      if (mode === 'image reserved') preset.treeBudgetCredits = 1
+      if (image || mode === 'explicit') preset.model.maxTokens = image ? 128 : 131072
+      const { session } = await structuredSession([], {
+        deps: {
+          provider,
+          preset,
+          imageInputTokenFallback: createProductionImageInputTokenFallback(),
+          contract: { contract_id: model.contract_id, parser_version: PARSER_VERSION },
+        },
+      })
+      await session.enqueue('next-turn', {
+        actor,
+        content: image ? [png] : [{ type: 'text', text: 'Hello' }],
+      })
+      await session.acceptInput()
+      const allowed = mode === 'implicit' || mode === 'image' || mode === 'image reserved'
+      expect(await session.runInference()).toMatchObject(
+        allowed ? { phase: 'checkpoint' } : { phase: 'terminal', reason: 'budget' },
+      )
+      expect(server.requests).toHaveLength(allowed ? 1 : 0)
+      if (allowed) {
+        const body = server.requests[0]!.body as { max_tokens?: number; max_completion_tokens?: number }
+        const cap = body.max_tokens ?? body.max_completion_tokens
+        if (image) {
+          expect(cap).toBe(128)
+          expect(server.requests[0]!.raw).toContain(png.data)
+        } else {
+          expect(cap).toBeGreaterThan(0)
+          expect(cap).toBeLessThan(131072)
+        }
+      }
+    } finally {
+      await server.close()
+    }
+  },
+)

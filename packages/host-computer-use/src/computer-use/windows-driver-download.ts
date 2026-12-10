@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { createPlatform } from '@agnes/host-infrastructure/adapters/platform'
 import { request } from 'undici'
+import { authorizedDriverCommand } from './dispatch-authorization.js'
 import type { ComputerUseDriverLock } from './driver-lock.js'
 
 export type ComputerUseDownloadResponse = Readonly<{
@@ -106,11 +107,12 @@ export async function downloadLockedComputerUseDriver(
   try {
     if (options.signal?.aborted) controller.abort(options.signal.reason)
     const transport = options.transport ?? trustedHttpsGet
-    let response = await transport(artifact.url, controller.signal)
+    const get = (url: string) => authorizedDriverCommand(() => transport(url, controller.signal))
+    let response = await get(artifact.url)
     if ([301, 302, 303, 307, 308].includes(response.statusCode)) {
       const redirected = trustedReleaseRedirect(response.location)
       await discardRedirectBody(response.body)
-      response = await transport(redirected, controller.signal)
+      response = await get(redirected)
       if ([301, 302, 303, 307, 308].includes(response.statusCode))
         throw new Error('Computer Use download returned too many redirects')
     }

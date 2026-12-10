@@ -2,10 +2,11 @@ import { closeSync, cpSync, mkdtempSync, readFileSync, realpathSync, rmSync, wri
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { createProvider, NullContractStore, PARSER_VERSION } from '@agnes/ai'
 import * as adapterHelpers from '@agnes/ai/model-adapter'
 import { fakeModel } from '@agnes/ai/testkit'
 import { Context } from '@agnes/cordis'
-import { fakeSeams, testFsPolicy } from '@agnes/core/testkit'
+import { actor, fakeSeams, openSession, testFsPolicy } from '@agnes/core/testkit'
 import type { ExtensionManifest, ModelAdapter, ModelAdapterInstance } from '@agnes/extension-api'
 import { bundledExtensionManifest, modelAdapterKind } from '@agnes/extension-api'
 import { SEAM_KINDS } from '@agnes/extension-api/seams'
@@ -19,6 +20,7 @@ import {
   ModelAdapterRegistry,
   modelAdapterCatalog,
 } from '@agnes/host-providers/assemble/model-adapters'
+import { localOpenAIAdapter, readModelResponses } from '@agnes/model-adapters'
 import { hashDirectory, type RuntimePluginSnapshot } from '@agnes/package-manager'
 import { providedExternalModules } from '@agnes/plugin-runtime/provided-externals'
 import type { InferenceEvent, RequestBody } from '@agnes/protocol'
@@ -27,6 +29,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { assemble } from '../../src/runtime/assemble/assemble.js'
 import { modelCatalogPublisher } from '../../src/runtime/profile/model-catalog-publication.js'
 import { attachTestSeamPlugins, seamFactories } from '../../testkit/cordis-seams.js'
+import { startWireCapture } from '../../testkit/wire-capture.js'
 
 const dirs: string[] = []
 afterEach(() => {
@@ -166,6 +169,62 @@ it('validates payload capabilities at registration and carries them into the cat
   })
   expect(Object.isFrozen(capabilities('payload-only'))).toBe(true)
   await root.fiber.dispose()
+})
+
+it.each([false, true])('sends a priced local-openai primary with recording=%s', async (recording) => {
+  const root = new Context()
+  const registry = new ModelAdapterRegistry(root)
+  root.providers.registerHost(modelAdapterKind, '@agnes/model-adapters', localOpenAIAdapter)
+  const server = await startWireCapture(() => ({ text: 'ready' }))
+  try {
+    const baseUrl = server.baseUrl('openai-completions'),
+      route = 'default'
+    const model = fakeModel({
+      id: 'm',
+      route,
+      baseUrl,
+      cost: { input: 1, output: 1, cacheRead: 1, cacheWrite: 1 },
+    })
+    const dir = mkdtempSync(join(tmpdir(), 'agh-local-trace-'))
+    dirs.push(dir)
+    const recordFile = join(dir, 'response.jsonl')
+    const instance = await registry.create('local-openai', {
+      routes: [
+        {
+          route,
+          api: 'local-openai',
+          baseUrl,
+          credentialRef: 'secret://fixture/model',
+          models: [model],
+          ...(recording ? { compat: { recordFile } } : {}),
+        },
+      ],
+    })
+    const provider = createProvider({
+      adapters: [instance.adapter],
+      routes: { primary: { route, model: 'm' } },
+      clock: Date.now,
+      contract: new NullContractStore(),
+      secrets: () => 'loopback',
+      pricing: { creditsPerUsd: 1 },
+    })
+    const { session } = await openSession({
+      provider,
+      contract: { contract_id: null, parser_version: PARSER_VERSION },
+    })
+    try {
+      await session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'Ready?' }] })
+      await session.acceptInput()
+      expect(await session.runInference()).toMatchObject({ phase: 'checkpoint' })
+      expect(server.requests).toHaveLength(1)
+      if (recording) expect(await readModelResponses(recordFile)).toHaveLength(1)
+    } finally {
+      await session.close()
+    }
+  } finally {
+    await root.fiber.dispose()
+    await server.close()
+  }
 })
 
 // The facade refuses a payload for any adapter that is not marked as reading one. For an assembled

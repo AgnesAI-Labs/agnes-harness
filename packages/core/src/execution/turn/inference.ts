@@ -110,7 +110,7 @@ import {
   contextWindowFor,
 } from './gate.js'
 import { appendHookData } from './hook-data-note.js'
-import { fallbackImageInputTokens, measureImageInput, wireImageCount } from './image-input-bound.js'
+import { hostImageMeasurement, measureImageInput, wireImageCount } from './image-input-bound.js'
 import { settleInferenceFailure } from './inference-failure.js'
 import { planModelToolCalls } from './inference-tools.js'
 import { turnMcpBaselineEvent } from './mcp-catalog.js'
@@ -618,6 +618,12 @@ function composeAdmissionWire(s: SessionImpl, out: DeriveOutput, initial: Derive
   return wire
 }
 
+function admissionEstimate(s: SessionImpl, wire: WireBody, projectPreparedWire: boolean) {
+  return projectPreparedWire
+    ? estimateTokens(canonicalJson({ system: wire.system, messages: wire.messages, tools: wire.tools }))
+    : ((s.latest('budget.state') as BudgetState | undefined)?.lastPreflight?.tokens ?? 0)
+}
+
 /** Shared request admission, including image bounds, tree reservations and overage disposition. */
 export async function admitInferenceRequest(
   s: SessionImpl,
@@ -642,9 +648,7 @@ export async function admitInferenceRequest(
     await s.endTurn('budget', { error: contextError })
     return { phase: 'terminal', reason: 'budget' }
   }
-  const estimate = projectPreparedWire
-    ? estimateTokens(canonicalJson({ system: wire.system, messages: wire.messages, tools: wire.tools }))
-    : ((s.latest('budget.state') as BudgetState | undefined)?.lastPreflight?.tokens ?? 0)
+  const estimate = admissionEstimate(s, wire, projectPreparedWire)
   // A custom loop can replace messages, prompts or model slots after step admission. Recheck
   // its complete prepared wire so a tiny inbox prompt cannot authorize a large private request.
   const cap = s.turnBudgetCap()
@@ -677,10 +681,11 @@ export async function admitInferenceRequest(
     if (record) wire = remint(record.maxTokens)
   }
   let earlyCount: ProviderCountAttempt | undefined = measuredPrimaryCount(s, wire)
+  const hostImages = hostImageMeasurement(s, out.header.media, estimate)
   const imageCount = wireImageCount(wire)
   let imageInputTokens: number | undefined
   if (imageCount > 0) {
-    const measured = await measureImageInput(s, wire, out.header.media, imageCount, estimate, earlyCount)
+    const measured = await measureImageInput(s, wire, hostImages.measure, imageCount, estimate, earlyCount)
     earlyCount = measured.count
     imageInputTokens = measured.tokens
     if (s.ac.signal.aborted) {
@@ -693,8 +698,11 @@ export async function admitInferenceRequest(
     }
   }
   const unlistedWindow = !record && s.preset.model.contextWindow?.[slot]
-  if (treeApplies || pricedWire || unlistedWindow) {
-    if (strictBounds || unlistedWindow) earlyCount ??= await attemptProviderCount(s, wire, estimate)
+  const preparedCap = wire.sampling?.maxTokens
+  const checkPreparedCap = !!record && preparedCap !== undefined && requested !== preparedCap
+  if (treeApplies || pricedWire || unlistedWindow || checkPreparedCap) {
+    if (strictBounds || unlistedWindow || checkPreparedCap)
+      earlyCount ??= await attemptProviderCount(s, wire, estimate)
     const quotedInput = () =>
       inputBound(s.d.provider, wire, earlyCount?.kind === 'counted' ? earlyCount.count.tokens : undefined)
     let inputTokens = strictBounds
@@ -716,7 +724,7 @@ export async function admitInferenceRequest(
         window,
         inputTokens,
         estimate,
-        out.header.media,
+        hostImages.measure,
         strictBounds,
       )
       wire = fitted.wire
@@ -751,9 +759,7 @@ export async function admitInferenceRequest(
           const finalInput =
             quotedInput() ??
             (imageCount
-              ? await releaseTreeReservationOnError(s, owner, () =>
-                  fallbackImageInputTokens(s, wire, out.header.media, imageCount, estimate),
-                )
+              ? await releaseTreeReservationOnError(s, owner, () => hostImages.measure(wire, imageCount))
               : strictBounds
                 ? undefined
                 : wireInputUpperBound(wire))
@@ -820,7 +826,7 @@ export async function admitInferenceRequest(
   let check: (() => void) | undefined
   try {
     checkStrictPrimarySend(s, wire, initial.notes)
-    check = await verifyProjectedPrimary(s, wire, initial, cal.attempt ?? earlyCount)
+    check = await verifyProjectedPrimary(s, wire, initial, cal.attempt ?? earlyCount, hostImages.tokens)
   } catch (error) {
     await releaseTreeReservation(s, owner)
     if (!(error instanceof CoreError && error.code === 'E_BUDGET')) throw error

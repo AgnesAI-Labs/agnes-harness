@@ -1,13 +1,35 @@
 import { withTimeout } from '@agnes/core-effects/effects/wrap'
 import type { RequestHeader as RequestHeaderData, RequestBody as WireBody } from '@agnes/protocol'
 import { inputBound } from '../../request/model-limits.js'
-import { attemptProviderCount, type ProviderCountAttempt } from '../../step/calibrate.js'
+import {
+  attemptProviderCount,
+  calibrationFingerprint,
+  type ProviderCountAttempt,
+} from '../../step/calibrate.js'
 import type { SessionImpl } from '../../step/session.js'
+
+/** Keep the latest successful Host measurement within this admission, including equivalent remints. */
+export function hostImageMeasurement(s: SessionImpl, media: RequestHeaderData['media'], estimate: number) {
+  let bound: { stamp: string; tokens: number } | undefined
+  return {
+    async measure(wire: WireBody, images: number) {
+      const stamp = calibrationFingerprint(s, wire)
+      const tokens = await fallbackImageInputTokens(s, wire, media, images, estimate)
+      if (tokens !== null) bound = { stamp, tokens }
+      return tokens
+    },
+    tokens(wire: WireBody) {
+      return bound && bound.stamp === calibrationFingerprint(s, wire) ? bound.tokens : undefined
+    },
+  }
+}
+
+export type MeasureHostImages = ReturnType<typeof hostImageMeasurement>['measure']
 
 export async function measureImageInput(
   s: SessionImpl,
   wire: WireBody,
-  media: RequestHeaderData['media'],
+  host: MeasureHostImages,
   images: number,
   estimate: number,
   counted?: ProviderCountAttempt,
@@ -17,9 +39,7 @@ export async function measureImageInput(
   // A zero count cannot describe a nonempty image request.
   if (count.kind === 'counted') count = { kind: 'unavailable', reason: 'failed' }
   const tokens = !s.ac.signal.aborted
-    ? (inputBound(s.d.provider, wire) ??
-      (await fallbackImageInputTokens(s, wire, media, images, estimate)) ??
-      undefined)
+    ? (inputBound(s.d.provider, wire) ?? (await host(wire, images)) ?? undefined)
     : undefined
   return { count, tokens }
 }

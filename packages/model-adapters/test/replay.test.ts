@@ -73,6 +73,8 @@ it('records private responses and replays with independent session cursors, mism
     },
   }
   const recorder = await recordModelResponses(source, path)
+  expect(recorder).not.toHaveProperty('localBounds')
+  expect(recorder).not.toHaveProperty('physicalSendGate')
   expect(await collect(recorder)).toEqual(events)
   await recorder.dispose?.()
   // Windows has no POSIX permission bits (Node reports 0o666 for any writable file).

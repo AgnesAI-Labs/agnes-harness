@@ -654,7 +654,7 @@ export type SideCallEffectPort = Readonly<{
    */
   write(events: EventInput[], evidence?: SummaryEvidence): Promise<readonly Seq[]>
   /** What the ledger holds for an invocation: absent, in flight, or finished with its result. */
-  status(invocationId: string, replay?: { caller: string; effective: string }): Promise<SideCallStatus>
+  status(invocationId: string, requestHash?: string): Promise<SideCallStatus>
 }>
 
 /**
@@ -803,10 +803,7 @@ export function createSideCallEffectPort(session: SessionImpl): SideCallEffectPo
         return committed.seqs
       })
     },
-    async status(
-      invocationId: string,
-      replay?: { caller: string; effective: string },
-    ): Promise<SideCallStatus> {
+    async status(invocationId: string, requestHash?: string): Promise<SideCallStatus> {
       const effectId = sideCallEffectId(invocationId)
       const entries = await index()
       const pending = entries.get(effectId)
@@ -815,11 +812,7 @@ export function createSideCallEffectPort(session: SessionImpl): SideCallEffectPo
       if (!entry) return Object.freeze({ status: 'absent', invocationId })
       const known = await durable(entry, effectId)
       if (inFlight(entry)) return Object.freeze({ status: 'in-flight', invocationId })
-      if (
-        replay &&
-        known.binding.auditBindingHash !== replay.caller &&
-        (known.audit.requestHashVersion === 2 || known.binding.auditBindingHash !== replay.effective)
-      )
+      if (requestHash !== undefined && known.binding.auditBindingHash !== requestHash)
         throw new CoreError('E_RELATION', 'Side call invocation id was used for another request', {
           reason: 'invocation-reused',
         })

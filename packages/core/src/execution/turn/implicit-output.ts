@@ -1,9 +1,9 @@
 import { conservativeSerializedTokens } from '@agnes/core-child-control/child/credits'
-import type { RequestHeader, RequestBody as WireBody } from '@agnes/protocol'
+import type { RequestBody as WireBody } from '@agnes/protocol'
 import { inputBound } from '../../request/model-limits.js'
 import { attemptProviderCount } from '../../step/calibrate.js'
 import type { SessionImpl } from '../../step/session.js'
-import { fallbackImageInputTokens, wireImageCount } from './image-input-bound.js'
+import { type MeasureHostImages, wireImageCount } from './image-input-bound.js'
 
 // Preparation may clamp the catalogue cap before admission measures the input. Keep the
 // original caller limit so the window check can distinguish it from a fitted default.
@@ -46,7 +46,7 @@ export async function fitImplicitOutput(
   window: number,
   initialInput: number,
   estimate: number,
-  media: RequestHeader['media'],
+  host: MeasureHostImages,
   strict: boolean,
 ) {
   let cap = window - initialInput
@@ -56,11 +56,7 @@ export async function fitImplicitOutput(
     const images = wireImageCount(wire)
     const input =
       inputBound(s.d.provider, wire, count.kind === 'counted' ? count.count.tokens : undefined) ??
-      (images
-        ? await fallbackImageInputTokens(s, wire, media, images, estimate)
-        : strict
-          ? null
-          : wireInputUpperBound(wire))
+      (images ? await host(wire, images) : strict ? null : wireInputUpperBound(wire))
     if (input === null || input + cap <= window || input >= window || pass === 4)
       return { wire, count, input }
     cap = window - input

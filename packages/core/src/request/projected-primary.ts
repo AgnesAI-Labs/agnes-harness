@@ -69,6 +69,7 @@ export async function verifyProjectedPrimary(
   wire: RequestBody,
   prepared: DeriveOutput,
   prior?: ProviderCountAttempt,
+  hostImageTokens?: (wire: RequestBody) => number | undefined,
 ) {
   if (wire.slot !== 'primary') return
   const op = s.op()
@@ -136,7 +137,9 @@ export async function verifyProjectedPrimary(
     prior.wireStamp === calibrationFingerprint(s, wire)
       ? prior
       : await attemptProviderCount(s, wire, 0, s.ac.signal, false)
-  const tokens = inputBound(s.d.provider, wire, count.kind === 'counted' ? count.count.tokens : undefined)
+  const tokens =
+    inputBound(s.d.provider, wire, count.kind === 'counted' ? count.count.tokens : undefined) ??
+    (!pending && !original ? hostImageTokens?.(wire) : undefined)
   if (
     tokens === undefined ||
     ((original || pending) &&

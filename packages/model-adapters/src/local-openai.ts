@@ -155,6 +155,8 @@ export const localOpenAIAdapter = defineModelAdapter({
     })
     const instance: ModelAdapterInstance = {
       id: pi.id,
+      localBounds: pi.localBounds.bind(pi),
+      physicalSendGate: pi.physicalSendGate,
       routes: () =>
         routes.map(({ models: _models, keyless: _keyless, ...route }) => ({ ...route, api: 'local-openai' })),
       models: (route) => pi.models(route),

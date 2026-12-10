@@ -39,10 +39,7 @@ export function createSideCallPort(s: SessionImpl, caller?: string): LoopSideCal
         // The end of the turn cuts a claimed call through the claim's signal and waits for it.
         const claim = claimSideCall(s, call.binding.effectId, op.meta.turn, caller)
         try {
-          const prior = await effects.status(call.prepared.invocationId, {
-            caller: call.prepared.requestHash,
-            effective: call.effectiveRequestHash,
-          })
+          const prior = await effects.status(call.prepared.invocationId, call.prepared.requestHash)
           if (prior.status === 'in-flight') throw inFlight()
           if (prior.status === 'finished') return prior.result
           return await executeSideCall(s, effects, call, AbortSignal.any([signal, claim.signal]))

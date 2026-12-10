@@ -111,6 +111,8 @@ export async function recordModelResponses(
   let closed = false
   return {
     id: adapter.id,
+    ...(adapter.localBounds ? { localBounds: adapter.localBounds.bind(adapter) } : {}),
+    ...(adapter.physicalSendGate === true ? { physicalSendGate: true } : {}),
     routes: () => adapter.routes(),
     models: (route) => adapter.models(route),
     ...(adapter.bindCredential
