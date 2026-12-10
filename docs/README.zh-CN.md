@@ -29,9 +29,7 @@ node "$AGH_SOURCE/agnes.mjs" dev .agh/plugins/hello-tool
 node "$AGH_SOURCE/agnes.mjs" --new -p 'call plugin_hello_tool {"message":"hello"}'
 ```
 
-[五步工具教程](extend/quickstart.zh-CN.md) · [四步 Loop 教程](extend/first-loop.zh-CN.md) · [Acme 参考应用](../examples/acme/README.zh-CN.md)
-
-[产品演示](guide/demos.zh-CN.md)
+[五步工具教程](extend/quickstart.zh-CN.md) · [四步 Loop 教程](extend/first-loop.zh-CN.md) · [Acme 参考应用](../examples/acme/README.zh-CN.md) · [产品演示](guide/demos.zh-CN.md)
 
 ## 选择你的起点
 

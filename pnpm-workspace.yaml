@@ -20,6 +20,7 @@ packages:
   - examples/persistence
   - examples/sandbox/docker
   - tools/*
+# Patch files are resolved relative to the workspace root.
 patchedDependencies:
   '@earendil-works/pi-ai@1.8.0': patches/@earendil-works__pi-ai@1.8.0.patch
   jiti@2.7.0: patches/jiti@2.7.0.patch
