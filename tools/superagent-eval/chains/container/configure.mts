@@ -126,14 +126,27 @@ if (cfg.feishu)
   }))
 const st = await settle('done')
 // Wait until the configured Sources leave "starting" (ready, or an error the log then shows).
+// A Source save that lands while the lifecycle is still starting (its start began on an earlier save and has not
+// reconciled yet; slow under load) asks for a recheck that the lifecycle drops (lifecycle.ts attempt() takes one only
+// in setupRequired/setupFailed/failed or once running). That start read the settings before the save, so Feishu stays
+// "starting" with no feishuProblem and no bot. A setup check once the start is done resolves the bot again.
 const wanted = cfg.feishu ? ['github', 'feishu'] : ['github']
 let states: [string, string][] = []
-for (let i = 0; i < 45; i++) {
+let checks = 0
+for (let i = 0; i < 90; i++) {
   const sources = await query('superagent.sources.list')
   states = (Array.isArray(sources) ? sources : (sources?.items ?? [])).map((s: any) => [s.id, s.state])
   if (wanted.every((id) => states.some(([s, state]) => s === id && state !== 'starting'))) break
+  if (cfg.feishu && i % 15 === 14 && checks < 4) {
+    const setup = (await query('superagent.state'))?.setup
+    if (setup && !setup.problem && !setup.feishuProblem && !setup.accounts?.feishu) {
+      checks++
+      log('feishu starting with no bot resolved; setup.check', checks, JSON.stringify(await effect('superagent.setup.check', {})))
+    }
+  }
   await sleep(2000)
 }
+const accounts = checks ? (await query('superagent.state'))?.setup?.accounts : st.setup?.accounts
 log('sources', JSON.stringify(states))
-log('accounts', JSON.stringify(st.setup?.accounts ?? null))
+log('accounts', JSON.stringify(accounts ?? null))
 process.exit(st.setup?.problem ? 2 : 0)
